@@ -113,7 +113,7 @@ mode with no window (`HOS_HEADLESS=1`; `--window` to watch it) and prints the re
 
 In its test mode the game:
 
-- loads that mod alone (or every mod of a folder of mods), from where it is, in [dev mode](dev.md), granted what its
+- loads that mod alone (or every mod of a folder of mods), from where it is, in [dev mode](dev.md) (`dev.enabled()` true), granted what its
   manifest lists, with a mod list of the run's own (`modcache/mod-tests/mods.json`: your own `mods.json` is not touched);
 - loads your newest save, as Skip title screen does, and waits until Link is in play;
 - runs each test file of `test/` (`*.test.ts`, `.mts`, `.tsx`, `.js` or `.mjs`), as it is, in a script runtime of the runner's own,

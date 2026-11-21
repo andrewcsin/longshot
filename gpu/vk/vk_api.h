@@ -10,7 +10,7 @@
 #include <stdint.h>
 
 #include "../render/rx_nvn.h"   /* (the NVN objects and command records: C) */
-#include "modpage.h"              /* (version 45: a script mod's page, the permission prompt, the dev overlay) */
+#include "modpage.h"              /* (version 45: a script mod's page, the permission prompt) */
 #include "mod_gfx.h"              /* (version 45: mods' screen effects and render-target recipes) */
 
 #ifdef __cplusplus
@@ -464,10 +464,9 @@ typedef struct MkwVkHost {
        permission k (mod_permission: its permissions, then its optional ones) and an optional one switched (mod_permission_set).
        The game's permission prompt: mod_prompt 1 while one waits (the menu opens on it, above everything), mod_prompt_answer
        the player's answer to the prompt of that serial (MkwVkModPrompt.serial; 1 allow), which the host ignores when that
-       prompt is not the one waiting any more (it went, with its mod, between the drawing and the answer). The dev overlay: mod_dev, running mod k's numbers (1; 0 past the end; -1 when dev
-       mode is off; k -1: 1 while the built-in mod inspector holds plain F8, out unused), mod_reload a reload of running mod k asked for (k < 0: of every
-       folder mod dev mode watches, running or not). Every string the host's until the next call of the same
-       function, on the menu's thread */
+       prompt is not the one waiting any more (it went, with its mod, between the drawing and the answer). mod_dev and
+       mod_reload are unused (the dev overlay's, gone; the mod inspector shows a mod's numbers and reloads it): kept for the
+       table's layout, NULL. Every string the host's until the next call of the same function, on the menu's thread */
     int (*mod_page)(int i, struct MkwVkModPage *out);
     int (*mod_setting)(int i, int k, struct MkwVkModSetting *out);
     int (*mod_setting_set)(int i, int k, const char *json);
@@ -475,8 +474,8 @@ typedef struct MkwVkHost {
     void (*mod_permission_set)(int i, int k, int on);
     int (*mod_prompt)(struct MkwVkModPrompt *out);
     void (*mod_prompt_answer)(uint32_t serial, int allow);
-    int (*mod_dev)(int k, struct MkwVkModDev *out);
-    void (*mod_reload)(int k);
+    int (*mod_dev)(int k, void *out);   /* (unused: NULL) */
+    void (*mod_reload)(int k);          /* (unused: NULL) */
     /* (version 45, longshot) texture packs (host/texture_packs.c; docs/dev/reference/architecture.md#texture-packs-replace-at-upload): replacement
        i of the packs that are on, 0 past the end (0 for i = 0: no pack, and the renderer adds nothing for them). The pack's
        image of replacement i decoded to RGBA8, *w x *h, no side over max_side (malloc'd; NULL when it cannot be read, and the

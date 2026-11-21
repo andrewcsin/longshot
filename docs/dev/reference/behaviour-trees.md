@@ -118,7 +118,7 @@ starts at a new sequence of a OneShot hop and the command's old root; it confirm
 3. They run in order: the sequence runs the hop, then the Octorok's own behaviour (it rose, it still fights); a
    selector picks the child its input says.
 4. Their parameters and input values are the ones written.
-5. No crash on load, on a dev-mode reload of the mod, or on a map change and back with the actor in the map (the node
+5. No crash on load, on a reload of the mod, or on a map change and back with the actor in the map (the node
    and query arrays sized by the new counts, not clamped to slot 0).
 6. The tree's other nodes behave as before, and the file hash at +0x70 (kept from the copied tree) does not matter.
 

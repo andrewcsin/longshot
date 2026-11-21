@@ -10,7 +10,7 @@
 //                    frame and over a second, the mods running, their faults and their heap (and their native code's
 //                    time, with a native mod), coloured past their budgets;
 //   three tabs       Mods: every mod in a table of columns (the numbers right-aligned) that sorts by any of them, with a
-//                    totals row, and beside it the mod chosen: its actions (Restart, Turn off or on, Reload in dev mode),
+//                    totals row, and beside it the mod chosen: its actions (Restart, Turn off or on, Reload a folder mod),
 //                    its numbers, its last 120 frames as a graph with the 2, 5 and 8 ms budget lines, the frame under the
 //                    mouse read out and a frame to mark (a slider: the controller's and keyboard's way to point), its
 //                    native code's time, where the time of its last slow frame went (inspect()'s lastSlow), its log.
@@ -634,7 +634,7 @@ function actionsOf(mod: InspectedMod): UiNode[] {
   if (mod.id !== self && !(on && mod.required))
     out.push(button("switch", "Its switch in the Mods tab", () => void setEnabled(mod.id, !on), on ? "Turn off" : "Turn on"));
   if (mod.canReload)
-    out.push(button("reload", "Loads its files again (dev mode)", () => void reload(mod.id), "Reload"));
+    out.push(button("reload", "Loads its files again", () => void reload(mod.id), "Reload"));
   return out;
 }
 

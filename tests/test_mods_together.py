@@ -261,8 +261,7 @@ def check_net_grants(exe, tmp, c):
     lines = modrt.drive(exe, ["noengine"] + load_mods(mods, cache, [("local/po", ["state.read", "net:wss://echo.example.org"])],
                                                       ["frames 2", "prompt", "answer cur 1", "frames 3", "perm local/po 2",
                                                        "reload local/po", "frames 3", "permset local/po 2 0", "frames 2",
-                                                       "perm local/po 2", "reload local/po", "frames 3"]),
-                        env={"HOS_MODS_DEV": "1"})
+                                                       "perm local/po 2", "reload local/po", "frames 3"]))
     prompts = [l.split()[2:] for l in lines if l.startswith("prompt ") and l != "prompt none"]
     c.eq("net grants: the request is a prompt naming the origin", prompts[:1], [["3", "local/po", api]])
     c.eq("net grants: allowed, refused before, reached after, at the reload; taken back, refused, at the reload too",

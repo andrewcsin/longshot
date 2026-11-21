@@ -669,7 +669,7 @@ export class Together {
       out.push({
         id: m.manifest.id, name: m.manifest.name ?? m.manifest.id, version: m.manifest.version ?? "",
         system: isSystem(m), required: false, state, why: state === "stopped" && last ? `stopped after faults: ${last.message}` : "",
-        live: true, canRestart: state === "stopped", canReload: !m.isStandIn && m.devMode === true && on,
+        live: true, canRestart: state === "stopped", canReload: !m.isStandIn && !isSystem(m) && on,
         frameMs, averageMs: avg, maxMs: on ? st.maxMs ?? frameMs : 0, budgetUsed: frameMs / 8,
         history: on ? [...(st.history ?? [])] : [], faults: st.faults ?? faultList.length, warnings: st.warnings ?? 0,
         lastFault: st.lastFault ?? (last ? `${last.where}: ${last.name}: ${last.message}` : ""),
@@ -748,7 +748,7 @@ export class Together {
       if (op === "modsRestart")
         return !target.isStandIn && target.stopped && !target.turnedOff;
       if (op === "modsReload")
-        return !target.isStandIn && target.devMode === true && this.running(target);
+        return !target.isStandIn && !isSystem(target) && this.running(target);
       return true;
     }
     case "modsRunning":

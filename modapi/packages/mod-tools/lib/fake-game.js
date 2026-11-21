@@ -305,7 +305,8 @@ export class FakeGame {
    * @param {boolean} [options.textShown] the game runs game.textShown's filters (showText); false as in the game today
    * @param {boolean} [options.hudHidable] the game's HUD can be hidden by a mod (longshot/ui hideGameHud): true, as that
    *                                     build; false for one without it (hideGameHud throws NotAvailableError)
-   * @param {boolean} [options.dev]      dev mode (HOS_MODS_DEV=1): what dev.enabled() says (default false)
+   * @param {boolean} [options.dev]      dev mode (the game started by `longshot mod run`, or a test run): what
+   *                                     dev.enabled() says (default false)
    * @param {object} [options.romfs]    the fake RomFS the content stage's outputs name and are checked against
    *                                     (lib/fake-content.js DEFAULT_ROMFS: { mals, tables, actors, maps })
    */
@@ -455,7 +456,7 @@ export class FakeGame {
     this._answers = [];
     this._declined = new Set();
     this._permChanges = [];
-    /** Dev mode: dev.enabled(), dev.keep's values across hotReload(), and how many reloads */
+    /** Dev mode: what dev.enabled() says */
     this.devMode = options.dev ?? false;
     /** The content stage (spec 6.2; lib/fake-content.js): the fake RomFS, and what the mod's content module declared and
      *  the files made of it, after start(): { names, results, plan, outputs, problems, error } (null: no content module).
@@ -1769,7 +1770,7 @@ export class FakeGame {
   }
 
   /**
-   * A hot reload, as dev mode makes one when the mod's files change (spec 7.6; host/modapi/dev.c): dev.reloading fires,
+   * A hot reload, as the game makes one when the mod's files change (spec 7.6; host/modapi/watch.c): dev.reloading fires,
    * dev.keep's values are taken (as JSON), everything the instance made ends (subscriptions, timers, callbacks, its UI,
    * its Promises and its permission requests), and its entry module runs again in a new realm, from its files as they
    * are now. The game's state, storage and settings stay. reason: "request" (the default) or "files".

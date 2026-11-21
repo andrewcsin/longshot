@@ -630,7 +630,7 @@ In the C harness with 500 actors (`tests/test_modrt.py check_actors_list`), a `l
     fired, and nothing is left (no invisible actor, no crash). Then: a type the game has no actor file for
     (`Enemy_Nothing`) settles with null and logs the request's end (given up, failed or 20 s), with no crash; a map
     change through a door while one stands deletes it at once (`play stopped`) and the next map has none; a mod turned
-    off in the Mods tab, and a dev-mode reload, take theirs; a spawn asked during the pause menu or a cutscene is made
+    off in the Mods tab, and a reload, take theirs; a spawn asked during the pause menu or a cutscene is made
     only after it; a defeated spawned enemy ends its slot as gone and is never deleted again; 16 Octoroks at once keep
     the frame rate; and with no mod spawning, parity gate 5 (the hook's one load in Link's update).
 20. **Attaching** (the bind CONFIRMED made on 2026-11-20, nothing more: a spawned pot bound to Link's `Weapon_R` with

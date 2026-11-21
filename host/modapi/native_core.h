@@ -11,7 +11,7 @@
    Its time: every callback is timed. Those on the game's main thread (the entry, frame, update, the functions a script calls)
    by the thread's CPU time (modrt_cpu_ns, what the script budgets count); a site's, called inline on any thread and often,
    by the wall clock (hos_now_ns: a cheap read, where the thread's CPU clock is a system call on Linux), counted apart. Each
-   frame's sums are kept (lsn_core_stats) for the mod inspector (host/modapi/inspect.c) and the dev overlay (dev.c).
+   frame's sums are kept (lsn_core_stats) for the mod inspector (host/modapi/inspect.c).
 
    Storage (LSN 1.1): storage_get and storage_set check their arguments here (the scope, the key, the JSON) and the mod's
    permission (lsn_core_allow_storage), then call the host's store (lsn_core_storage: host/modapi/native.c over

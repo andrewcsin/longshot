@@ -29,8 +29,7 @@ same either way, so one you accepted as a folder stays accepted when you install
 starts once its package is unpacked for the game, after its script's permissions are granted.
 
 Its time shows in the mod inspector (F8): each native mod's main-thread time in the last frame, over a second and the
-most, and its hook sites' time and count. With dev mode on (`HOS_MODS_DEV=1`) the dev overlay shows the same, on the
-mod's row, or on a row of its own for a mod with no script.
+most, and its hook sites' time and count.
 
 ## For authors
 

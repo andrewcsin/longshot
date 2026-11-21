@@ -1,12 +1,12 @@
 /* The game's test mode (docs/modding/testing.md): `longshot --mod-tests <folder>` (or HOS_MOD_TESTS=<folder>) starts the
-   game with the mod in that folder, or every mod of a suite folder, in dev mode, runs each mod's own tests in the game,
+   game with the mod in that folder, or every mod of a suite folder, in dev mode (host/modapi/dev.c: a test run is), runs each mod's own tests in the game,
    writes the results and quits with an exit code. The same test files run against the fake game (`longshot-mod test`);
    here their `game` is the real game, through the API (modapi/testing/runner.js says what it does with each call).
 
      the start      modrt_tests_args, before the options file, the sandbox and the mods are looked at (host/hos_main.c):
                     the folder made whole, and the switches the rest of the start already follows set from it: HOS_MODS
                     (the suite's folder, or the mod's parent with HOS_MOD_TESTS_ONLY its folder's name: host/mods.c looks at
-                    nothing else), HOS_MODS_DEV=1, and HOS_MODS_LIST=<game>/modcache/mod-tests/mods.json, a list of the
+                    nothing else) and HOS_MODS_LIST=<game>/modcache/mod-tests/mods.json, a list of the
                     run's own made empty each time, so the player's mods.json is never read or written. Every mod tested is
                     on, granted what its manifest lists (host/mods.c, loader.c modrt_listed): asking for it is the run, but of
                     the unsafe tier (native, memory.*, hooks.unsafe) only what the player's trust file grants that id
@@ -136,7 +136,6 @@ void modrt_tests_args(int argc, char **argv, const char *game_dir, const ModRtTe
     } else {
         set_env("HOS_MODS", whole);
     }
-    if (!getenv("HOS_MODS_DEV")) set_env("HOS_MODS_DEV", "1");
     /* (a list of the run's own, empty: the player's mods.json is neither read nor written by a test run) */
     char dir[1000];
     snprintf(dir, sizeof dir, "%s%smodcache", game_dir, *game_dir ? "/" : "");

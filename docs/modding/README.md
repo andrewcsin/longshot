@@ -20,7 +20,7 @@ Most mods are script mods, often with some files of their own.
 ## Where to start
 
 1. **[Your first mod](getting-started.md)**: a tutorial, from an empty folder to a packed mod: the tools, `mod.json`, a
-   script, the game's dev mode, tests in the fake game, a HUD, a setting, lint and pack. The setup: install
+   script, the game's hot reload, tests in the fake game, a HUD, a setting, lint and pack. The setup: install
    [mise](https://mise.jdx.dev), then in the mod's folder `mise use node@26` (any Node 22 or later works too); TypeScript
    7, the type checker, comes with each mod through npm, pinned in its `package.json`. There is no build step: the game
    compiles a mod's TypeScript itself.
@@ -67,7 +67,7 @@ How to do one thing, each starting with an example:
 
 - [The author's guide](scripting.md): the TypeScript setup (no build: the game compiles `src/`), the fake game, the dev loop, the API's
   conventions, permissions and the prompt, phases and threads, errors, and the limits.
-- [Hot reload and dev mode](dev.md): reloads while the game runs, `dev.keep`, `HOS_MODS_DEV=1`'s overlay, source maps, timers.
+- [Hot reload and dev mode](dev.md): reloads while the game runs, `dev.keep`, dev mode (`longshot mod run`), source maps, timers.
 - [Testing your mod](testing.md): one test file for the fake game and the real game, the setup API (saves, teleports,
   presses, replays, waits), and the game's test mode (`longshot --mod-tests`).
 - [The tools](tools.md): every `longshot-mod` command (`test`, `check`, `pack`, `types`, `shaders`, `anim`, `skeleton`,

@@ -21,7 +21,7 @@
 #pragma once
 #include <stddef.h>
 
-#include "../../gpu/vk/modpage.h"   /* (the Mods tab's page, the prompt and the dev overlay: MkwVkHost version 37) */
+#include "../../gpu/vk/modpage.h"   /* (the Mods tab's page and the prompt: MkwVkHost version 37) */
 
 #ifdef __cplusplus
 extern "C" {
@@ -156,10 +156,13 @@ int modrt_content(const char *id, const char *romfs_dir, const char *cache_dir, 
    does now; its declarations replace the start's (modrt_content_resolve) */
 int modrt_content_again(const char *id, const char *romfs_dir, const char *cache_dir, char *out, size_t cap);
 
-/* (longshot) Dev mode (HOS_MODS_DEV=1, host/modapi/dev.c): 1 when it is on */
+/* (longshot) Dev mode (host/modapi/dev.c): 1 when it is on, the game started with --mod-dev (`longshot mod run` passes it)
+   or a test run (modrt_tests_on) */
 int modrt_dev_mode(void);
 /* (longshot) host/hos_main.c, at the start: --mod-dev on the command line (`longshot mod run` passes it) turns dev mode on */
 void modrt_dev_args(int argc, char **argv);
+/* (tests/modrt_test.c) dev mode on or off, as --mod-dev turns it on */
+void modrt_dev_set(int on);
 
 /* ---- (longshot) hot reload, every player's (host/modapi/watch.c; spec 7.6): the mods folder and mods.json watched while
    the game runs ---- */
@@ -232,8 +235,8 @@ typedef struct ModRtTestHooks {
 /* 1 when the run is a test run (HOS_MOD_TESTS set; read once) */
 int modrt_tests_on(void);
 /* host/hos_main.c, before the options file, the sandbox and the mods are looked at (game_dir: the game's folder, no
-   separator after it): --mod-tests <folder> or HOS_MOD_TESTS made whole, and HOS_MODS, HOS_MOD_TESTS_ONLY, HOS_MODS_DEV
-   and HOS_MODS_LIST set from it (a list of the run's own in modcache/mod-tests/, made empty), the results' folder
+   separator after it): --mod-tests <folder> or HOS_MOD_TESTS made whole, and HOS_MODS, HOS_MOD_TESTS_ONLY and HOS_MODS_LIST
+   set from it (a list of the run's own in modcache/mod-tests/, made empty), the results' folder
    logs/mod-tests/ made and emptied, and the game's part kept. Nothing when neither is given */
 void modrt_tests_args(int argc, char **argv, const char *game_dir, const ModRtTestHooks *hooks);
 /* host/mods.c, walking the mods folder: whether a folder directly in it is one the run tests (always 1 outside a test run,
@@ -245,7 +248,7 @@ void modrt_tests_setup(const char *out_dir, const ModRtTestHooks *hooks);
 /* The Mods tab's two lines for one of the loader's rows: what it is, and what keeps it off or what it is doing */
 void modrt_tab(const char *id, char *detail, size_t detail_cap, char *note, size_t note_cap);
 
-/* ---- the Mods tab's page of a script mod, the permission prompt and the dev overlay (MkwVkHost version 37, through
+/* ---- the Mods tab's page of a script mod and the permission prompt (MkwVkHost version 37, through
    host/mods.c and host/rx_backend.c; gpu/vk/modpage.h). The menu's thread; every string valid until the next call ---- */
 
 /* The page of the mod with this id: 1, or 0 when it is no mod with a manifest (host/modapi/loader.c) */
@@ -296,12 +299,6 @@ int modrt_restart(const char *id);
    the Mods tab's switch would turn it: host/mods.c's, kept in mods.json. set returns 1 when it was switched (or asks for
    its permissions first, as the tab does), 0 when it cannot be (no such mod, a required system mod off). The main thread */
 void modrt_control_hook(int (*set)(const char *id, int on));
-
-/* The dev overlay's running mod k (load order): 1, 0 past the end, -1 when dev mode is off (host/modapi/dev.c). k -1: 1
-   while the built-in mod inspector runs on F8 (the overlay gives plain F8 up, keeps Shift+F8), 0 not; out unused */
-int modrt_dev(int k, MkwVkModDev *out);
-/* A reload of running mod k asked for (the overlay's key): done at the next frame */
-void modrt_reload(int k);
 
 /* (longshot) The control bridge's mod commands (host/modapi/control_mods.c, host/control.c): sink given each mod's log line
    from now on (any thread; NULL stops); the main thread's part (a GAME_PHASE_ACQUIRE callback); the last list of the mods as

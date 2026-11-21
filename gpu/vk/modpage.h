@@ -1,7 +1,7 @@
-/* (longshot) A script mod's page in the Insert menu's Mods tab, the game's permission prompt, and the dev overlay (Modding API
-   spec 11.5, 12.4, 13): what the host's loader of script mods gives the menu (MkwVkHost version 37: mod_page, mod_setting,
-   mod_setting_set, mod_permission, mod_permission_set, mod_prompt, mod_prompt_answer, mod_dev and mod_reload; gpu/vk/vk_api.h).
-   host/modapi/modrt.h fills them (host/modapi/loader.c, settings.c, perms.c, dev.c); gpu/vk/vk_menu.cpp draws them.
+/* (longshot) A script mod's page in the Insert menu's Mods tab and the game's permission prompt (Modding API spec 11.5,
+   12.4, 13): what the host's loader of script mods gives the menu (MkwVkHost version 37: mod_page, mod_setting,
+   mod_setting_set, mod_permission, mod_permission_set, mod_prompt and mod_prompt_answer; gpu/vk/vk_api.h).
+   host/modapi/modrt.h fills them (host/modapi/loader.c, settings.c, perms.c); gpu/vk/vk_menu.cpp draws them.
 
    Every string, and every array, is the host's and stays valid until the next call of the same function, which the menu
    makes from one thread. Plain C: the host's C and the renderer's C++ both include it. */
@@ -101,21 +101,6 @@ typedef struct MkwVkModPrompt {
     const int *risks;             /* MkwVkModPermission.risk */
     uint32_t serial;              /* this prompt's own number (never 0): the answer names it (mod_prompt_answer) */
 } MkwVkModPrompt;
-
-/* A running mod as the dev overlay shows it */
-typedef struct MkwVkModDev {
-    const char *id;
-    double frame_ms, frame_avg_ms, frame_max_ms;   /* its script's time: the last frame, a running average, the most */
-    double heap_kb;               /* its heap in use */
-    int subs, faults;             /* live subscriptions and callbacks; faults since it started */
-    const char *last_error;       /* its last fault, "" none */
-    int folder;                   /* it is a folder: it reloads when its files change */
-    /* (version 37, longshot: native source mods) the rows after the running scripts are the native mods that run no script */
-    int script;                   /* a script runs (the fields above are its): 0 for a native mod alone */
-    int native;                   /* it has native code that started: the four below are its time */
-    double native_ms, native_avg_ms, native_max_ms;   /* its main-thread callbacks (CPU time): the last frame, a second, the most */
-    double native_sites_ms;       /* its site callbacks in the last frame, every thread (wall clock) */
-} MkwVkModDev;
 
 #ifdef __cplusplus
 }

@@ -15,7 +15,7 @@ export default {
   "dev mode is on in a test run": async (game, assert) => {
     await game.loadSave("kokiri-start");
     assert.equal(said(game, "dev: ").length, 1);
-    if (game.isReal)   // (the game's test mode is dev mode: HOS_MODS_DEV=1)
+    if (game.isReal)   // (the game's test mode is dev mode: host/modapi/dev.c)
       assert.deepEqual(said(game, "dev: "), ["dev: true"]);
   },
 

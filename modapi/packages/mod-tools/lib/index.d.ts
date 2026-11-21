@@ -324,7 +324,7 @@ export interface FakeGameOptions {
   hudHidable?: boolean;
   /** The game runs game.textShown's filters (showText); false, as in the game today. */
   textShown?: boolean;
-  /** Dev mode (HOS_MODS_DEV=1): what `dev.enabled()` says. Default false. */
+  /** Dev mode (the game started by `longshot mod run`, or a test run): what `dev.enabled()` says. Default false. */
   dev?: boolean;
 }
 
@@ -836,7 +836,7 @@ export declare class FakeGame {
   answer(allow: boolean): this;
   /** Dev mode: what dev.enabled() says (the `dev` option). */
   devMode: boolean;
-  /** A hot reload, as dev mode makes one: dev.reloading, dev.keep's values kept, everything the instance made ended,
+  /** A hot reload, as the game makes one: dev.reloading, dev.keep's values kept, everything the instance made ended,
    *  its entry run again in a new realm. The game's state, storage and settings stay. */
   hotReload(options?: { reason?: "files" | "request" }): Promise<this>;
   /** The hot reloads made so far. */

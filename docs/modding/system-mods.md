@@ -29,7 +29,7 @@ The first one is [`system/mod-inspector`](#the-mod-inspector), a debugger and pr
 | Order | the player's | first, before every mod of the player's. It cannot be moved |
 | Uninstalling | the player's | not possible. It can be switched off unless it is `required` |
 | Budgets, faults, sandbox | [the same](scripting.md#the-limits) | the same. A fault is logged as an error that names it as a bug in Longshot |
-| Dev mode | reloaded when its files change | never reloaded or watched. Its files are checked again before each start |
+| Hot reload | reloaded when its files change | never reloaded or watched. Its files are checked again before each start |
 
 ## Trust: the build's hash, not the manifest
 
@@ -126,7 +126,7 @@ import { inspect, logs, restart, setEnabled, reload } from "longshot/mods";
 | `logs(id)` | `mods.inspect` | That mod's last 50 lines: its log, its faults, its stop (`{ frame, level, text }`) |
 | `restart(id)` | `mods.control` | Starts again a mod that was stopped by its faults, or whose entry failed (true), at the next frame |
 | `setEnabled(id, on)` | `mods.control` | The Mods tab's switch, kept in `mods.json`. It returns false for a required system mod switched off, and for a mod whose code waits for the player's acceptance. A mod that lacks a grant gets the prompt first, as from the tab |
-| `reload(id)` | `mods.control` | A dev-mode reload of a folder mod (true when there is one to make) |
+| `reload(id)` | `mods.control` | A reload of a folder mod, dev mode or not (true when there is one to make) |
 
 An id that is no mod's is `ArgumentError`. A call without the permission is `PermissionError`. The types are in
 `@longshot/api` (`InspectedMod`, `ModsSnapshot`, `ModLogLine`, `SlowFrame`).
@@ -163,8 +163,8 @@ permission of the caller's (`guard`), keys what it keeps by `caller()`, and limi
 ## The mod inspector
 
 `system/mod-inspector` is on whenever the player has a mod. Its key opens it: **F8** until the player binds another in
-its page of the Mods tab (with dev mode on, the [dev overlay](dev.md#the-dev-overlay) then gives plain F8 up and keeps
-Shift+F8, its reload of every folder mod). It is a [fullscreen window](ui.md#windows-and-the-games-input) that takes the
+its page of the Mods tab. Shift+F8 is the game's, not the inspector's: it reloads every folder mod
+([hot reload](dev.md)), and holds no action on F8. It is a [fullscreen window](ui.md#windows-and-the-games-input) that takes the
 input as it opens: the player opened it on purpose to read it, so the game gets no input while it is open, the arrows or
 the D-pad move between its controls, the shoulder buttons (PageUp and PageDown) between its tabs, Enter or A presses, and
 Esc or B closes it (its key does not reach it then: a mod's keys only reach its actions while the game has the input). It
@@ -183,7 +183,7 @@ the window opens. Three tabs:
 
 | Tab | Shows |
 |---|---|
-| **Mods** | every mod in a table: its name, its state (running, starting, waiting for permissions, stopped by faults, did not start, off, not loaded), its script's time this frame, over a second and the most, a bar of the frame's budget it used, its faults / frames over the 2 ms warning, its heap; a totals row (the mods' time against the 4 ms all of them may take). A column's header sorts by it, the most first (a name: A first), an arrow beside its title saying which way; again turns the order round; again is the load order. Beside the table, the mod chosen in it (moving the table's selection with the arrows or the D-pad shows each in turn): its state and why, **Restart** for a mod stopped by its faults, **Turn off** or **Turn on** (not the inspector's own, nor a required system mod off), **Reload** in dev mode; its last fault; its numbers as tiles (this frame, over a second, the most, the budget used, heap, collector, faults, slow frames: over the warning); a graph of its last 120 frames, a bar each, amber past the 2 ms warning and red past the 5 ms a callback may, with the warning, the callback's and the 8 ms fault's lines; the mouse over the graph reads the frame under it, and a click marks it; for the keyboard and the controller, **Frames ago** (a slider), **Slowest** and **Newest** mark a frame and say its time; its subscriptions, UI nodes and ops, claims and switch; its native code's time (a native mod); its last slow frame (`lastSlow`: over the warning or a fault for time) as bars: each of the API's costliest calls by name, the API's other calls, the collector, its own JavaScript, with its CPU and wall-clock time and major page faults; its log, level-coloured, with **Show** (everything, info and up, warnings and errors, errors) |
+| **Mods** | every mod in a table: its name, its state (running, starting, waiting for permissions, stopped by faults, did not start, off, not loaded), its script's time this frame, over a second and the most, a bar of the frame's budget it used, its faults / frames over the 2 ms warning, its heap; a totals row (the mods' time against the 4 ms all of them may take). A column's header sorts by it, the most first (a name: A first), an arrow beside its title saying which way; again turns the order round; again is the load order. Beside the table, the mod chosen in it (moving the table's selection with the arrows or the D-pad shows each in turn): its state and why, **Restart** for a mod stopped by its faults, **Turn off** or **Turn on** (not the inspector's own, nor a required system mod off), **Reload** for a folder mod; its last fault; its numbers as tiles (this frame, over a second, the most, the budget used, heap, collector, faults, slow frames: over the warning); a graph of its last 120 frames, a bar each, amber past the 2 ms warning and red past the 5 ms a callback may, with the warning, the callback's and the 8 ms fault's lines; the mouse over the graph reads the frame under it, and a click marks it; for the keyboard and the controller, **Frames ago** (a slider), **Slowest** and **Newest** mark a frame and say its time; its subscriptions, UI nodes and ops, claims and switch; its native code's time (a native mod); its last slow frame (`lastSlow`: over the warning or a fault for time) as bars: each of the API's costliest calls by name, the API's other calls, the collector, its own JavaScript, with its CPU and wall-clock time and major page faults; its log, level-coloured, with **Show** (everything, info and up, warnings and errors, errors) |
 | **Log** | every mod's last lines together by frame (the newest 200; each mod keeps its last 50), with **Mod** and **Show** filters |
 | **Frame** | every mod's last 120 frames stacked across the screen, the six of the most time over a second by name and the rest together, with the 4 ms all-mods warning; the mouse reads a frame's total, a click or **Frames ago** marks one, and beside the graph the marked frame's total and each mod's time in it |
 

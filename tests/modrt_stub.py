@@ -69,7 +69,10 @@ int modrt_content_again(const char *id, const char *romfs_dir, const char *cache
    are kept for the check to name (modrt_stub_folders), and the function it gives modrt_watch_start is kept for the check
    to call, as the watch's acquire phase would: tests/test_mods_hot.py) */
 int strcmp(const char *a, const char *b);
-int modrt_dev_mode(void) { const char *v = getenv("HOS_MODS_DEV"); return v && !strcmp(v, "1"); }
+static int stub_dev;   /* (dev mode: --mod-dev or a test run in the game; off here unless modrt_dev_set turns it on) */
+int modrt_dev_mode(void) { return stub_dev; }
+void modrt_dev_args(int argc, char **argv) { (void)argc; (void)argv; }
+void modrt_dev_set(int on) { stub_dev = on != 0; }
 int modrt_watch_mode(void) {
     const char *v = getenv("HOS_MODS_WATCH");
     return v && !strcmp(v, "0") ? 0 : v && !strcmp(v, "poll") ? 2 : 1;

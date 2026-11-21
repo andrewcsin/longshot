@@ -254,7 +254,6 @@ class Game:
     def __init__(self, exe, g, watch):
         env = dict(os.environ, HOS_MODS=str(g / "mods"), TEST_ROMFS=str(g / "romfs"), TEST_GAME_EXE=str(exe),
                    ASAN_OPTIONS="detect_leaks=0")
-        env.pop("HOS_MODS_DEV", None)
         env.pop("HOS_MODS_WATCH", None)
         if not watch:
             env["HOS_MODS_WATCH"] = "0"

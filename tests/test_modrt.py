@@ -2608,16 +2608,16 @@ def check_perms(exe, tmp, c):
     lines = drive(exe, boot + ["setting local/asks 1"])
     c.true("settings: a value out of the new range reads as the default", "setting local/asks n 1 1 0" in lines,
            "\n".join(lines))
-    # a reload starts with the grants as they are now: one taken back, then one given, in the Mods tab
+    # a reload (the mod inspector's, without dev mode: every player's) starts with the grants as they are now: one taken
+    # back, then one given, in the Mods tab
     rel = write_mod(tmp / "mods" / "local" / "rel", RELOADS, {"id": "local/rel", "permissions": ["state.read"],
                                                               "optionalPermissions": ["storage"]}, imports=False)
     lines = drive(exe, ["found %s local/rel 0" % rel, 'listed local/rel 1 - ["state.read","storage"]',
                         "resolve %s" % cache, "start", "frames 2", "permset local/rel 1 0", "frames 1", "reload local/rel",
-                        "frames 3", "permset local/rel 1 1", "frames 1", "reload local/rel", "frames 3"],
-                  env={"HOS_MODS_DEV": "1"})
-    c.eq("dev: a reload starts with the grants of now", mod_lines(lines, "local/rel"), ["has true", "has false", "has true"])
-    c.true("dev: the reload is asked for a watched mod", lines.count("reload 1") == 2, "\n".join(lines))
-    c.true("dev: the log says it reloads", any("local/rel: reloading (asked for)" in l for l in lines), "\n".join(lines))
+                        "frames 3", "permset local/rel 1 1", "frames 1", "reload local/rel", "frames 3"])
+    c.eq("reload: a reload starts with the grants of now", mod_lines(lines, "local/rel"), ["has true", "has false", "has true"])
+    c.true("reload: asked for a watched folder mod without dev mode", lines.count("reload 1") == 2, "\n".join(lines))
+    c.true("reload: the log says it reloads", any("local/rel: reloading (asked for)" in l for l in lines), "\n".join(lines))
 
 
 # ---- hot reload, every player's (host/modapi/watch.c over host/mod_watch.c): a real folder watched by the system's notices ----
@@ -2731,7 +2731,7 @@ def check_void_null(exe, tmp, c):
            "\n".join(lines))
 
 
-# ---- dev mode's Shift+F8: the dev overlay's reload of every folder mod, never a mod's F8 (host/modapi/input.c) ----
+# ---- Shift+F8, every player's: a reload of every folder mod, never a mod's F8 (host/modapi/dev.c, input.c) ----
 
 F8_MAIN = r"""
 import { action } from "longshot/input";
@@ -2764,18 +2764,39 @@ def check_test_grants(exe, tmp, c):
 
 
 def check_dev_shift_f8(exe, tmp, c):
-    """An action on F8 (the built-in mod inspector's key) is held by plain F8; in dev mode not while Shift is, since
-    Shift+F8 is the dev overlay's reload of every folder mod (the inspector once took all of F8 from the overlay)"""
+    """Shift+F8 reloads every folder mod, for every player (host/modapi/dev.c reload_key): an action on F8 (the built-in
+    mod inspector's key) is held by plain F8, never while Shift is, dev mode or not"""
     mods, cache = tmp / "mods", tmp / "game" / "modcache"
     cache.parent.mkdir(parents=True)
     f8 = write_mod(mods / "local" / "f8", F8_MAIN, {"id": "local/f8", "permissions": ["input.read"], "settings": [
         {"id": "open", "type": "keybind", "label": "Open", "default": "F8"}]}, imports=False)
     boot = ["found %s local/f8 0" % f8, 'listed local/f8 1 - ["input.read"]', "resolve %s" % cache, "start", "frames 2"]
-    keys = ["keys F8", "frames 1", "keys", "frames 1", "keys Shift F8", "frames 1", "keys", "frames 1"]
-    dev = mod_lines(drive(exe, boot + keys, env={"HOS_MODS_DEV": "1"}), "local/f8")
-    c.eq("dev mode: plain F8 presses an action on F8, Shift+F8 does not (the dev overlay's)", dev, ["pressed 3"])
-    plain = mod_lines(drive(exe, boot + keys, env={"HOS_MODS_DEV": "0"}), "local/f8")
-    c.eq("without dev mode Shift+F8 is a mod's F8 as any key is", plain, ["pressed 3", "pressed 5"])
+    keys = ["keys F8", "frames 1", "keys", "frames 1", "keys Shift F8", "frames 1", "keys", "frames 3"]
+    for name, pre in (("without dev mode", []), ("dev mode", ["devmode 1"])):
+        lines = drive(exe, pre + boot + keys)
+        c.eq("%s: plain F8 presses an action on F8, Shift+F8 does not" % name, mod_lines(lines, "local/f8"), ["pressed 3"])
+        c.true("%s: Shift+F8 reloads the folder mod" % name, any("local/f8: reloading" in l for l in lines),
+               "\n".join(lines))
+
+
+# ---- dev mode (host/modapi/dev.c): the game's --mod-dev or a test run, which dev.enabled() says; log.debug lines either way ----
+
+DEV_MAIN = r"""
+import dev from "longshot/dev";
+log.debug("d " + dev.enabled());
+"""
+
+
+def check_dev_mode(exe, tmp, c):
+    """dev.enabled() is false in a plain run, true with dev mode on (--mod-dev: modrt_dev_set here) and in a test run
+    (HOS_MOD_TESTS); a log.debug line is in the log in every one (the mod inspector filters by level)"""
+    root = write_mod(tmp / "dev", DEV_MAIN)
+    run = ["grant state.read", "run local/dev %s main.js" % root]
+    c.eq("dev mode: off in a plain run, and log.debug still writes its line", mod_lines(drive(exe, run), "local/dev"),
+         ["debug: d false"])
+    c.eq("dev mode: on with --mod-dev", mod_lines(drive(exe, ["devmode 1"] + run), "local/dev"), ["debug: d true"])
+    c.eq("dev mode: on in a test run", mod_lines(drive(exe, run, env={"HOS_MOD_TESTS": str(root)}), "local/dev"),
+         ["debug: d true"])
 
 
 # ---- the Mods tab's switch while the game runs (host/modapi/loader.c "switched while the game runs"; spec 7.6) ----
@@ -4099,7 +4120,7 @@ def main():
                       check_actor_life, check_actor_more, check_player_life, check_behaviour, check_spawn, check_attach, check_answer,
                       check_input, check_pause, check_world, check_enemy_names, check_first_flush, check_example,
                       check_timers, check_perms, check_switches, check_system, check_reserve, check_system_always, check_ipc, check_discord_idle, check_unsafe, check_audio,
-                      check_log_lines_whole, check_content_read, check_test_grants, check_dev_shift_f8, check_void_null, check_source_maps,
+                      check_log_lines_whole, check_content_read, check_test_grants, check_dev_shift_f8, check_dev_mode, check_void_null, check_source_maps,
                       check_typescript, check_watch):
             if a.only and a.only not in check.__name__:
                 continue

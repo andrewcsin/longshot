@@ -831,7 +831,7 @@ bool mod_live(int i) { return host && host->version >= 37 && host->mod_live && h
 /// mod's id, an emulator mod's folder name), what the menu matches a mod by. names: a manifest mod's name (its page's, a version
 /// 37 host's MkwVkModPage.name: the id when its mod.json names none or cannot be read), an emulator mod's folder name. shown: the
 /// name, followed by the id ("Twins (local/a)") where another mod on the list has the same name, so the two can be told
-/// apart: the list, the help, the restart texts, the dev overlay. A mod's page title is its name, its id beside it
+/// apart: the list, the help, the restart texts. A mod's page title is its name, its id beside it
 struct ModNames {
     std::vector<std::string> ids, names, shown;
 };
@@ -2566,7 +2566,7 @@ struct ModLine {
                  // them), 'g' the heading over its settings, 'v' a setting (sub: its k), 'P' its own settings page, 'h' the
                  // heading over its cheats, 's' a cheat file's own heading and 'c' a cheat (index: the cheat's), 'a' the
                  // heading over what it has, 'i' a line of that (sub: MOD_INFO_*), 'x' Start again (a script mod stopped by
-                 // its faults), 'L' Reload (dev mode), 'M' Move in the list, 'D' Debug (its debug page: opens it), the last.
+                 // its faults), 'M' Move in the list, 'D' Debug (its debug page: opens it), the last.
                  // Its Permissions (index: the mod's place): 't' the title, 'q' a permission (sub: its k)
     int index;
     int sub = 0;
@@ -2620,14 +2620,6 @@ bool mod_info_line(int i, int sub, std::string& label, std::string& text) {
     default: return false;
     }
 }
-/// (dev mode) the dev overlay's slot of mod id, a folder mod that runs (mod_reload's k), or -1: no Reload line
-int mod_dev_slot(const char* id) {
-    MkwVkModDev d{};
-    if (!id || !host || host->version < 37 || !host->mod_dev || !host->mod_reload) return -1;
-    for (int k = 0; k < 64 && host->mod_dev(k, &d) > 0; k++)
-        if (d.folder && d.id && !strcmp(d.id, id)) return k;
-    return -1;
-}
 /// The page that is open still has its mod, found again by its name should its place have changed; the list when it went
 bool mods_view_valid() {
     if (mods_view == MODS_LIST) return false;
@@ -2659,7 +2651,6 @@ std::vector<ModLine> mod_lines() {
         if (page && pg.permissions > 0) out.push_back({'p', i});
         const bool own_page = page && pg.id && mods_has_page(pg.id);
         const bool debug_page = page && pg.id && mods_has_debug(pg.id);   // (a debug page: its key's row, and the Debug line)
-        const std::string dev_id = page && pg.id ? pg.id : "";   // (mod_page's strings are the host's until its next call)
         const bool can_restart = page && can_mod_live() && pg.can_restart;
         if (page && (pg.settings > 0 || own_page || debug_page)) {
             out.push_back({'g', i});
@@ -2679,7 +2670,6 @@ std::vector<ModLine> mod_lines() {
         for (int s = 0; s < MOD_INFO_N; s++)
             if (mod_info_line(i, s, label, text)) out.push_back({'i', i, s});
         if (can_restart) out.push_back({'x', i});
-        if (!dev_id.empty() && mod_dev_slot(dev_id.c_str()) >= 0) out.push_back({'L', i});
         if (!mod_is_system(name.c_str())) out.push_back({'M', i});
         if (debug_page) out.push_back({'D', i});
         return out;
@@ -2838,12 +2828,6 @@ void mods_tick(const bool* press, bool& changed) {
     case 'x':   // (Start again: a script mod stopped by its faults, at the next frame)
         if (press[7] || press[4]) host->mod_restart(l.index), changed = true;
         return;
-    case 'L': {   // (dev mode's Reload: this folder mod's, as Shift+F8's of every one)
-        MkwVkModPage pg{};
-        const int k = press[7] && host->mod_page(l.index, &pg) ? mod_dev_slot(pg.id) : -1;
-        if (k >= 0) host->mod_reload(k), changed = true;
-        return;
-    }
     case 'e':   // (its switch: Left Off, Right On, Enter the other)
         if (host->mod_info(l.index, &n, &d, &o, &on)) {
             const char* w;
@@ -2914,7 +2898,7 @@ PromptAnswer prompt_keys(PromptState& st, const PromptKeys& k) {
 // ---- (end of the permission prompt's keys) ----
 
 // ---- (longshot, version 37) a script mod's page: its settings' and its permissions' lines (mod_lines), their keys, its own
-// settings page, the permission prompt and the dev overlay (gpu/vk/modpage.h) ----
+// settings page and the permission prompt (gpu/vk/modpage.h) ----
 
 constexpr ImU32 kModDanger = ui::rgba(226, 104, 80);   // (an unsafe permission, a fault, a slow frame)
 /// The words for a permission's risk (MkwVkModPermission.risk), and its colour
@@ -3266,63 +3250,6 @@ void draw_prompt(ui::Ctx& c) {
     ui::prompt_bar(c, prompt_list, 3);
 }
 
-/// The dev overlay (HOS_MODS_DEV=1; F8 shows and hides it, Shift+F8 reloads every folder mod): each running mod's frame time,
-/// heap, subscriptions, faults and last fault, over the game in the menu's style
-std::atomic<bool> dev_overlay{false};
-bool dev_shown() { return dev_overlay.load(std::memory_order_relaxed); }
-void dev_overlay_tick() {
-    MkwVkModDev d{};
-    if (!host || host->version < 37 || !host->mod_dev || !host->take_key_press || host->mod_dev(0, &d) < 0) {
-        dev_overlay = false;
-        return;
-    }
-    // (plain F8 is the built-in mod inspector's window while it runs on F8, mod_dev(-1): the overlay stays hidden then, and
-    // Shift+F8 still reloads every folder mod, which an action on F8 does not take: host/modapi/input.c dev_shift_f8)
-    const bool inspector = host->mod_dev(-1, nullptr) == 1;
-    if (inspector) dev_overlay = false;
-    if (!host->take_key_press(VK_F8)) return;
-    if (GetAsyncKeyState(VK_SHIFT) & 0x8000) {   // (every folder mod dev mode watches: running, failed or stopped)
-        if (host->mod_reload) host->mod_reload(-1);
-        dev_overlay = !inspector;
-        return;
-    }
-    if (!inspector) dev_overlay = !dev_overlay.load();
-}
-void draw_dev_overlay(ui::Ctx& c) {
-    if (!dev_shown() || !host || !host->mod_dev) return;
-    const float s = c.s, x0 = 16 * s + c.safe, w = 560 * s, rowh = 40 * s;
-    MkwVkModDev d{};
-    int n = 0;
-    while (n < 32 && host->mod_dev(n, &d) > 0) n++;
-    const ModNames names = mod_names();   // (each row by the mod's name, mod_dev's id: mod_shown)
-    const float h = 44 * s + std::max(1, n) * rowh;
-    const ImVec2 a(x0, 16 * s + c.safe), b = a + ImVec2(w, h);
-    c.d->AddRectFilled(a, b, ui::rgba(20, 15, 9, 220));
-    c.d->AddRect(a, b, ui::rgba(122, 98, 64, 230), 0, std::max(1.0f, s));
-    ui::text_mid(c, c.f.heading, 17 * s, a.x + 12 * s, a.y + 18 * s, ui::kGoldHi, "Mods (dev mode)");
-    ui::text_mid(c, c.f.body, 13 * s, b.x - 200 * s, a.y + 18 * s, ui::kSoft, "F8 hides, Shift+F8 reloads");
-    if (!n) ui::text_mid(c, c.f.body, 15 * s, a.x + 12 * s, a.y + 44 * s + rowh * 0.4f, ui::kSoft, "None runs.");
-    for (int k = 0; k < n && host->mod_dev(k, &d) > 0; k++) {
-        const float y = a.y + 36 * s + k * rowh;
-        char line[200], native[160] = "";
-        snprintf(line, sizeof line, "%.2f ms (avg %.2f, max %.2f)   %.0f KB   %d subs   %d faults", d.frame_ms, d.frame_avg_ms,
-                 d.frame_max_ms, d.heap_kb, d.subs, d.faults);
-        // (a native mod's time: its main thread's CPU time, and its sites' on every thread; on its own row with no script)
-        if (d.native)
-            snprintf(native, sizeof native, "native %.2f ms (avg %.2f, max %.2f), sites %.2f ms", d.native_ms, d.native_avg_ms,
-                     d.native_max_ms, d.native_sites_ms);
-        const ImU32 ink = (d.script ? d.frame_ms : d.native_ms) > 2.0 ? kModDanger : ui::kInk;
-        ui::text_mid(c, c.f.strong, 15 * s, a.x + 12 * s, y + 9 * s, ui::kInkBright,
-                     fit(c, c.f.strong, 15 * s, 180 * s, mod_shown(names, d.id), false).c_str());
-        ui::text_mid(c, c.f.body, 14 * s, a.x + 200 * s, y + 9 * s, ink, d.script ? line : native);
-        if (*d.last_error)   // (a fault first; else a script's native time under it)
-            ui::text_mid(c, c.f.body, 12.5f * s, a.x + 24 * s, y + 27 * s, kModDanger,
-                         fit(c, c.f.body, 12.5f * s, w - 36 * s, d.last_error, false).c_str());
-        else if (d.script && d.native)
-            ui::text_mid(c, c.f.body, 12.5f * s, a.x + 24 * s, y + 27 * s, d.native_ms > 2.0 ? kModDanger : ui::kSoft, native);
-    }
-}
-
 /// Mod i's line on the list: its words, and whether they are a warning (a fault, the unsafe mark)
 std::string mod_status(int i, bool* danger) {
     const char *n = "", *d = "", *o = "";
@@ -3435,10 +3362,6 @@ void draw_mods(ui::Ctx& c, float cx0, float cx1, float hx0, float hx1, bool narr
         title = "Debug";
         help = "Its debug page: a page of the mod's own, over the whole screen, for what it shows while you test it.";
         hint = "Enter opens it; Esc, or B, comes back here. Its Open debug page key, under Settings, opens it in play.";
-    } else if (sel_kind == 'L') {
-        title = "Reload";
-        help = "Dev mode: reloads this folder mod now, its script afresh, as Shift+F8 does for every folder mod.";
-        hint = "Enter reloads it. Its storage and settings are kept.";
     } else if (sel_kind == 'x') {
         MkwVkModPage pg{};
         if (host->mod_page(sel.index, &pg)) title = std::string("Start ") + pg.name + " again", help = pg.state;
@@ -3478,7 +3401,7 @@ void draw_mods(ui::Ctx& c, float cx0, float cx1, float hx0, float hx1, bool narr
         if (own_switch || perm_switch || cheat_switch) prompt_list[prompts_n++] = {ui::kLeftRight, "On / Off"};
         else if (sel_kind == 'v') prompt_list[prompts_n++] = {ui::kLeftRight, "Change"};
         const char* verb = sel_kind == 'm' || sel_kind == 'p' || sel_kind == 'P' ? "Open" : sel_kind == 'v' ? "Select"
-                         : sel_kind == 'R' ? "Restart now" : sel_kind == 'x' ? "Start again" : sel_kind == 'L' ? "Reload"
+                         : sel_kind == 'R' ? "Restart now" : sel_kind == 'x' ? "Start again"
                          : sel_kind == 'M' ? "Move" : sel_kind == 'D' ? "Open" : nullptr;
         if (verb) prompt_list[prompts_n++] = {ui::kConfirm, verb};
         prompt_list[prompts_n++] = {ui::kTabs, "Tabs"}, prompt_list[prompts_n++] = {ui::kBack, back};
@@ -3621,15 +3544,15 @@ void draw_mods(ui::Ctx& c, float cx0, float cx1, float hx0, float hx1, bool narr
             choice_cell(c, va, vb, text, selected, false, false, true);
             break;
         }
-        default: {   // (an action: Restart now, Start again, Reload, Move in the list)
-            std::string label = l.kind == 'R' ? "Restart the game now" : l.kind == 'L' ? "Reload" : l.kind == 'M' ? "Move in the list"
+        default: {   // (an action: Restart now, Start again, Move in the list)
+            std::string label = l.kind == 'R' ? "Restart the game now" : l.kind == 'M' ? "Move in the list"
                               : l.kind == 'D' ? "Debug" : "";
             if (l.kind == 'x') {
                 MkwVkModPage pg{};
                 label = std::string("Start ") + (host->mod_page(l.index, &pg) && pg.name ? pg.name : "?") + " again";
             }
             name_cell(c, na, nb, label.c_str(), selected);
-            choice_cell(c, va, vb, l.kind == 'R' ? "Restart" : l.kind == 'L' ? "Reload" : l.kind == 'M' ? "Move"
+            choice_cell(c, va, vb, l.kind == 'R' ? "Restart" : l.kind == 'M' ? "Move"
                                    : l.kind == 'D' ? "Open" : "Start", selected, false, true);
             break;
         }
@@ -6290,7 +6213,6 @@ void menu_tick() {
         if (moved) pad_last = false;
         if (!mouse) ptr.pressed = 0, ptr.wheel = 0;
     }
-    if (mods_present()) dev_overlay_tick();   // (longshot: the dev overlay's key, F8, with HOS_MODS_DEV=1)
     if (mods_present()) mods_debug_keys();    // (longshot: a mod's debug page by its key, the Open debug page row's)
     {   // (longshot) the permission prompt (host/modapi/perms.c, MkwVkHost version 37): a script mod asks, and the menu opens on
         // it, over everything; Not now (the default) or Allow, by the player's own keys, mouse and controller, nothing else
@@ -6877,8 +6799,7 @@ void menu_record(VkCommandBuffer cmd, uint32_t index, uint32_t w, uint32_t h, in
     const bool start = startup_on.load(std::memory_order_acquire);
     const bool fps = opts.show_fps && !start;   // (no game frames yet: not "0 FPS" over the start-up screen)
     const bool open = open_now.load(std::memory_order_relaxed);
-    const bool mods = modui_shown() || dev_shown();   // (script mods' HUD and windows, and the dev overlay: false while no mod
-                                                       // has mounted any and dev mode's overlay is hidden)
+    const bool mods = modui_shown();   // (script mods' HUD and windows: false while no mod has mounted any)
     if (!start && !fps && !open && !mods) {   // (nothing shows: no ImGui frame, no render pass)
         // (but a new window size or Menu size since the last bake: one frame with nothing drawn that bakes the menu's glyphs
         // and measures its page for the new size, so the next open has no hitch whatever was resized while nothing showed)
@@ -6903,7 +6824,6 @@ void menu_record(VkCommandBuffer cmd, uint32_t index, uint32_t w, uint32_t h, in
     prebake(c);   // (the menu's glyphs at this size, before it opens: no hitch then)
     if (start) draw_startup(c);   // (under the menu)
     if (mods && !start) modui_draw(c, open);   // (over the game, under the menu)
-    if (mods && !start) draw_dev_overlay(c);   // (longshot: HOS_MODS_DEV's numbers, over the mods' UI)
     if (open) draw_menu(c);
     if (fps) draw_fps(c, open);
     ::mkwvk::rec::boundary(::mkwvk::rec::B_DIRECT);   // (Dear ImGui records into cmd directly, its backend through its own pointers: what this thread recorded through vk_work.h reaches cmd first)
@@ -6913,12 +6833,11 @@ void menu_record(VkCommandBuffer cmd, uint32_t index, uint32_t w, uint32_t h, in
 void menu_record_image(VkCommandBuffer cmd, VkImage image, VkImageView view, uint32_t w, uint32_t h) {
     const bool open = open_now.load(std::memory_order_relaxed);
     const bool fps = opts.show_fps && !startup_on.load(std::memory_order_acquire);
-    const bool mods = modui_shown() || dev_shown();
+    const bool mods = modui_shown();
     if (!open && !fps && !mods) return;
     if (!ui::begin(w, h)) return;
     ui::Ctx c = ui_ctx(w, h);
     if (mods) modui_draw(c, open);
-    if (mods) draw_dev_overlay(c);
     if (open) draw_menu(c);
     if (fps) draw_fps(c, open);
     ::mkwvk::rec::boundary(::mkwvk::rec::B_DIRECT);   // (Dear ImGui records into cmd directly, its backend through its own pointers: what this thread recorded through vk_work.h reaches cmd first)

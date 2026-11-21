@@ -617,11 +617,10 @@ static int pastes;
 void hos_display_paste(void) { pastes++; }
 struct MkwVkUiSnapshot;   /* (gpu/vk/vk_api.h's, which the cut's declarations of the mods' UI name) */
 struct MkwVkUiEvent;
-typedef struct MkwVkModPage MkwVkModPage;   /* (and the mods' pages, settings, permissions, prompt and dev overlay) */
+typedef struct MkwVkModPage MkwVkModPage;   /* (and the mods' pages, settings, permissions and prompt) */
 typedef struct MkwVkModSetting MkwVkModSetting;
 typedef struct MkwVkModPermission MkwVkModPermission;
 typedef struct MkwVkModPrompt MkwVkModPrompt;
-typedef struct MkwVkModDev MkwVkModDev;
 typedef struct MkwVkTextureReplacement MkwVkTextureReplacement;   /* (and the texture packs' replacements, version 37) */
 typedef struct MkwVkEffect MkwVkEffect;   /* (and the mods' screen effects, version 37) */
 @@CUT@@

@@ -300,7 +300,7 @@ export async function dev({ modDir = ".", game, mods, once = false, types = true
   }
   if (once)
     return round.ok ? 0 : 1;
-  print(`watching ${modDir} (Ctrl+C to stop). The game reloads a folder mod when it runs with HOS_MODS_DEV=1; a mod `
+  print(`watching ${modDir} (Ctrl+C to stop). The game reloads a folder mod when its files change; a mod `
     + "new to the game is found at its next start, and is off until it is turned on in the Mods tab.");
   const stopLog = log && target.game ? tailLog(target.game, manifest.id, print) : () => {};
   const ts = isTypeScriptMod(modDir);

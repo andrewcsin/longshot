@@ -61,7 +61,7 @@ every callback. What it may not count on:
   off does not undo them (spec 9.3).
 - **No later frame.** Timers set, Promises started and UI mounted in the listener never run or show.
 - **It is not called for every stop.** A mod stopped for its faults (three in a minute) gets no `stopping`, nor does
-  one stopped for a reload (its files changed, or Shift+F8: that is `dev.reloading`), nor does any mod when the game quits. Keep what must
+  one stopped for a reload (its files changed, or the mod inspector's Reload: that is `dev.reloading`), nor does any mod when the game quits. Keep what must
   survive in storage as you go, not only in `stopping`.
 
 ## What is kept

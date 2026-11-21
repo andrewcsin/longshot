@@ -340,7 +340,7 @@ export default {
     game.ui.press("Turn off");
     await game.frames(1);
     assert.deepEqual(game.controls, [{ op: "setEnabled", id: "mooki/heart-hud", on: false }]);
-    assert.equal(game.ui.query("Reload"), null, "Reload only in dev mode");
+    assert.equal(game.ui.query("Reload"), null, "no Reload for a stand-in, which is no folder mod");
   },
 
   "Restart for a mod stopped by its faults, and the card counts it": async (game, assert) => {

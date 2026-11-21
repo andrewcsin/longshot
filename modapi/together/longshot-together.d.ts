@@ -74,7 +74,7 @@ declare module "longshot/mods" {
     readonly live: boolean;
     /** `restart(id)` starts it again (stopped by its faults, or its entry failed). */
     readonly canRestart: boolean;
-    /** `reload(id)` reloads it (dev mode, a folder mod). */
+    /** `reload(id)` reloads it (a folder mod, not a system mod). */
     readonly canReload: boolean;
     /** The last frame. */
     readonly frameMs: number;
@@ -189,7 +189,7 @@ declare module "longshot/mods" {
   /** (mods.control) A mod switched as the Mods tab switches it (kept in mods.json): false when it cannot be (a required
    *  system mod off, a mod whose code waits for the player's acceptance). */
   export function setEnabled(id: string, on: boolean): boolean;
-  /** (mods.control) A dev-mode reload of a folder mod (HOS_MODS_DEV=1): false when there is none to make. */
+  /** (mods.control) A reload of a folder mod, dev mode or not: false when there is none to make. */
   export function reload(id: string): boolean;
 
   /** Another mod's exports, as `load()` gives them: whatever each function returned, as a Promise. */

@@ -94,7 +94,8 @@ def source_checks():
     check(re.search(r"void \(\*cheat_set\)\(int i, int on\);\s*/\*.*?\*/\s*const struct MkwVkUiSnapshot \*\(\*ui_snapshot\)\(void\);"
                     r"\s*void \(\*ui_post\)\(const struct MkwVkUiEvent \*event\);\s*/\*.*?\*/\s*int \(\*mod_page\)", host, re.S),
           "gpu/vk/vk_api.h: MkwVkHost does not have ui_snapshot and ui_post after the Mods tab's functions, then version 37's")
-    # (version 37: a script mod's page, the permission prompt and the dev overlay, after them: gpu/vk/modpage.h)
+    # (version 37: a script mod's page and the permission prompt, after them: gpu/vk/modpage.h; mod_dev and mod_reload,
+    #  the dev overlay's, stay in their place unused)
     v39 = ["mod_page", "mod_setting", "mod_setting_set", "mod_permission", "mod_permission_set", "mod_prompt",
            "mod_prompt_answer", "mod_dev", "mod_reload"]
     # (then version 37's, the texture packs': tests/test_texture_pack.py checks them)
@@ -112,8 +113,7 @@ def source_checks():
     at = names.index("modui_host_snapshot") if "modui_host_snapshot" in names else 0
     check(names[at:at + 2] == ["modui_host_snapshot", "modui_host_post"] and
           names[at + 2:at + 11] == ["hos_mod_page", "hos_mod_setting", "hos_mod_setting_set", "hos_mod_permission",
-                                    "hos_mod_permission_set", "modrt_prompt", "modrt_prompt_answer", "modrt_dev",
-                                    "modrt_reload"] and
+                                    "hos_mod_permission_set", "modrt_prompt", "modrt_prompt_answer", "NULL", "NULL"] and
           names[at + 14:at + 17] == ["hos_mod_live", "hos_mod_dependents", "hos_mod_restart"],
           "host/rx_backend.c: vk_host does not have modui_host_snapshot and modui_host_post, then version 37's, before "
           "the texture packs' three and the live switch's three (%r)" % names[-18:])

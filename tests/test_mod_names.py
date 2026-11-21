@@ -6,7 +6,7 @@ name on its page (mod_page: "Enemy Names", the id when mod.json names none); an 
 Checked by behaviour: the restart texts (mods_now, then menu_restart.h's mod_changes) say "Enemy Names (On)", not the id; a
 name two mods share is followed by the id ("Twins (local/a)"); a mod without a name, and an emulator mod, keep what they
 have. And the Mods tab's helpers (mod_names, mod_shown), where they are. By text: the list, a mod's page title and its
-Permissions title, the help's title, a cheat's mod and the dev overlay draw the names, not mod_info's id.
+Permissions title, the help's title and a cheat's mod draw the names, not mod_info's id.
 
     python -I -B tests/test_mod_names.py [--cxx g++]
 """
@@ -111,7 +111,7 @@ def main():
         if r.returncode:
             failures.append("%s mods_now, mod_names: the mods' names (above)" % where)
 
-    # (by text: what the Mods tab and the dev overlay draw)
+    # (by text: what the Mods tab draws)
     draw = srccut.block(menu, "void draw_mods(ui::Ctx& c,", where)
     if "mod_names()" not in draw:
         failures.append("%s draw_mods: the mods' names are not asked (mod_names)" % where)
@@ -123,9 +123,6 @@ def main():
         failures.append("%s draw_mods: the help names the mod by its id" % where)
     if 'std::string("A cheat of ") + mod +' in draw:
         failures.append("%s draw_mods: a cheat's help names its mod by its id" % where)
-    overlay = srccut.block(menu, "void draw_dev_overlay(ui::Ctx& c) {", where)
-    if re.search(r"ui::kInkBright, d\.id\)", overlay):
-        failures.append("%s draw_dev_overlay: a mod's row is its id" % where)
     for f in failures:
         print("FAIL:", f)
     if not failures:

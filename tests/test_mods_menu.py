@@ -10,10 +10,11 @@ the list, and is the menu's on the list; the page follows its mod when its place
 went. A master code or an unsupported cheat does not switch; an older host (version 34) shows no Mods tab. With a version
 36 host, On for a mod whose code waits for acceptance opens its warning instead of turning it on: Left or Esc closes it,
 Enter accepts (mod_edit op 4), and an accepted mod switches as any other; Off for a library that running mods need asks
-again first; Restart now under the list, Start again and Reload (dev mode) on the page; the list's words for a mod; the
-Built in group of system mods, whose page has no Move; a mod with a debug page: its Open debug page key among its settings
-and its Debug line last, which opens the page, and Back from the page to that line. And by text: the API's version and functions, the
-host's table, the tab strip's title, the restart question's slot for the mods, that its texts name the mods switched
+again first; Restart now under the list, Start again on the page (and no Reload line: the mod inspector's); the list's
+words for a mod; the Built in group of system mods, whose page has no Move; a mod with a debug page: its Open debug page
+key among its settings and its Debug line last, which opens the page, and Back from the page to that line. And by text:
+the API's version and functions, the host's
+table, the tab strip's title, the restart question's slot for the mods, that its texts name the mods switched
 (by behaviour: tests/test_menu_restart.cpp), that a mod's change is told to the restart state, and that menu_tick gives the
 tab its Back and its clicks.
 
@@ -156,15 +157,6 @@ static ModLine selected() {
     if (!mod_line_chosen(lines[i])) i = mods_step(lines, i, 1);   /* (as the tick and the drawing: the first line chosen) */
     return lines[i];
 }
-/* (version 37: the dev overlay's list: b runs, a folder mod dev mode watches) */
-static int reloads = -2;
-static int mod_dev(int k, MkwVkModDev* out) {
-    if (k != 0) return 0;
-    *out = MkwVkModDev{};
-    out->id = "local/b", out->last_error = "", out->folder = 1;
-    return 1;
-}
-static void mod_reload(int k) { reloads = k; }
 int main() {
     MkwVkHost h{};
     h.version = 34, h.mod_info = mod_info, h.mod_edit = mod_edit, h.mods_changed = mods_changed, h.cheat_info = cheat_info,
@@ -275,13 +267,12 @@ int main() {
     CHECK(kinds_now() == "mmm" && mods_view == MODS_LIST);
     fmods[b].name = "b";
     /* (version 37: Off for b, which App needs, asks again first; Restart now under the mods while a switch waits for a
-       restart; Start again for b, stopped by its faults, and Reload in dev mode, on its page) */
+       restart; Start again for b, stopped by its faults, on its page) */
     h.mod_live = mod_live_fake, h.mod_dependents = mod_dependents, h.mod_restart = mod_restart;
     fmods[b].on = 1, restart_offered = true, b_can_restart = 1;
     CHECK(kinds_now() == "mmmR");
-    h.mod_dev = mod_dev, h.mod_reload = mod_reload;
     mods_go(MODS_PAGE, b);
-    CHECK(kinds_now() == "tepgvvaiixLM");
+    CHECK(kinds_now() == "tepgvvaiixM");
     const int edits_41 = edits;
     key(DOWN), key(UP), key(LEFT);   /* (on its switch) */
     CHECK(fmods[b].on == 1 && edits == edits_41 && mods_off_confirm == b && mods_off_names == "App");   /* (asked first) */
@@ -292,16 +283,14 @@ int main() {
     for (int i = 0; i < 9; i++) key(DOWN);
     CHECK(selected().kind == 'M');
     key(UP), key(ENTER);
-    CHECK(selected().kind == 'L' && reloads == 0);
-    key(UP), key(ENTER);
     CHECK(selected().kind == 'x' && mod_restarts == 1);
     key(ESC);
     for (int i = 0; i < 4; i++) key(DOWN);
     CHECK(mods_view == MODS_LIST && selected().kind == 'R');
     key(ENTER);
     CHECK(restarts_now == 1);
-    h.mod_live = nullptr, h.mod_dependents = nullptr, h.mod_restart = nullptr, h.mod_dev = nullptr;   /* (a host without the live
-                                                                                     switch or dev mode: none of those lines) */
+    h.mod_live = nullptr, h.mod_dependents = nullptr, h.mod_restart = nullptr;   /* (a host without the live switch: none of
+                                                                                    those lines) */
     CHECK(kinds_now() == "mmm");
     mods_go(MODS_PAGE, b);
     CHECK(kinds_now() == "tepgvvaiiM");
@@ -372,7 +361,7 @@ int main() {
     CHECK(!tab_shown(TAB_MODS));
     printf("PASS: the Mods tab: the list of mods alone, each opening its page (its switch, Permissions and their page, its "
            "settings, cheats and what it has, a debug page's key and Debug line), Back to the line it came from, moving a mod on the list, a code mod's warning, a "
-           "library's dependents asked about, Restart now, Start again and Reload, the Built in group; hidden without mods or "
+           "library's dependents asked about, Restart now and Start again, the Built in group; hidden without mods or "
            "an older host\n");
     return 0;
 }
@@ -469,7 +458,7 @@ def main():
     need("mod_switched(n, e != 0)" in menu, "a mod switched otherwise than at the start is not marked on its line")
     tick = block(menu, "void menu_tick() {")
     # (a mod's debug page: its Debug line closes the menu under the page; the page's close opens the menu again on the mod's
-    # page at the next tick, before the window's keys are read; its key read in play, with the dev overlay's)
+    # page at the next tick, before the window's keys are read; its key read in play)
     need("modui_open_debug(pg.id, true)" in block(menu, "void mods_open_debug(int i) {") and
          "open_now = false" in block(menu, "void mods_open_debug(int i) {"),
          "the Debug line does not open the debug page from the Mods tab, or leaves the menu open over it")

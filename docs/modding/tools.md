@@ -70,7 +70,7 @@ longshot-mod dev --game /path/to/the/game/folder
 Watches the mod's folder; at each change it checks its types (`tsc --noEmit`, with the mod's `tsc`), and copies what a
 package of the mod would hold (`mod.json`, `src/`, your assets: the same files as
 [pack](scripting.md#the-dev-loop)) into the game's `mods` folder, as `mods/<owner>/<name>/`. The game reloads the
-mod by itself ([hot reload](dev.md), dev mode or not; `HOS_MODS_DEV=1` adds the overlay): it watches the mods folder
+mod by itself ([hot reload](dev.md), dev mode or not): it watches the mods folder
 and reloads a folder mod once its files have been still for 0.3 s, so the copy is the signal. A module that does not
 compile, or a type error, is printed, and nothing is copied until it is fixed (`--no-types` copies with type errors).
 Lines of the game's log that name the mod (`logs/longshot_log.txt`:

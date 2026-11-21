@@ -122,7 +122,8 @@
      permset <id> <k> <0|1>       modrt_permission_set (an optional one)
      setting <id> <k>             modrt_setting: "setting <id> <setting> <editable> <default> <value>"
      settingset <id> <k> <json>   modrt_setting_set, as the player: "settingset 0|1"
-     reload <id>                  modrt_dev_request (HOS_MODS_DEV=1 in the environment): "reload 0|1"
+     reload <id>                  modrt_dev_request, the mod inspector's Reload (dev mode or not): "reload 0|1"
+     devmode <0|1>                modrt_dev_set: dev mode on or off, as the game's --mod-dev turns it on
 
    Hot reload (host/modapi/watch.c over host/mod_watch.c, the system's notices of a real folder; tests/test_modrt.py
    check_watch):
@@ -1519,6 +1520,8 @@ int main(void) {
             printf("\n");
         } else if (!strcmp(c, "reload") && argc == 2) {
             printf("reload %d\n", modrt_dev_request(argv[1]));
+        } else if (!strcmp(c, "devmode") && argc == 2) {
+            modrt_dev_set(atoi(argv[1]));
         } else if (!strcmp(c, "watchstart") && argc == 3) {
             printf("watchstart %d\n", modrt_watch_start(argv[1], argv[2], watch_changed, NULL));
         } else if (!strcmp(c, "watchcontent") && argc == 3) {

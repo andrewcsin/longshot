@@ -4,8 +4,8 @@ permissions of scripting.md).
 The source, read as text: the acquire phase's order in host/modapi/loader.c (the player's answers and the API's Promises
 before the frame event; timers after frame and storage.save.loaded; settings.changed, permissions.changed and
 dev.reloading after update, before the UI's batch and the writes), the menu's interface at version 37 with its functions
-filled in host/rx_backend.c, HOS_MODS_DEV's switch row and its read, the permission prompt drawn above everything and
-answered only by the menu's own input, and the manifest reader's setting rules beside lib/settings.js's limits.
+filled in host/rx_backend.c, dev mode from --mod-dev or a test run and a reload (the inspector's, Shift+F8) and
+log.debug lines every player's, the permission prompt drawn above everything and answered only by the menu's own input, and the manifest reader's setting rules beside lib/settings.js's limits.
 
 With Node 22 or later, tests/mod_settings_fake.mjs runs the manifest vectors' settings through the fake game's reader and
 small mods through the fake game (skipped, saying so, without Node). No game data.
@@ -67,10 +67,19 @@ def source_checks():
     check(int(re.search(r"#define MKWVK_API_VERSION (\d+)", api).group(1)) >= 37, "gpu/vk/vk_api.h: not version 37")
     check('#include "modpage.h"' in api, "gpu/vk/vk_api.h does not include modpage.h")
 
+    # (dev mode is --mod-dev, `longshot mod run`'s, or a test run: no switch, and the game's argument loop skips the flag)
     switches = read("gpu/vk/switches.def")
-    check("SW(HOS_MODS_DEV," in switches, "gpu/vk/switches.def has no HOS_MODS_DEV row")
+    check("GONE(HOS_MODS_DEV," in switches and "SW(HOS_MODS_DEV," not in switches,
+          "gpu/vk/switches.def: HOS_MODS_DEV is not a GONE row")
     dev = read("host/modapi/dev.c")
-    check('"HOS_MODS_DEV"' in dev, "host/modapi/dev.c does not read HOS_MODS_DEV")
+    mode = srccut.block(dev, "int modrt_dev_mode(void) {", "host/modapi/dev.c")
+    check("dev_flag" in mode and "modrt_tests_on()" in mode, "host/modapi/dev.c modrt_dev_mode: not --mod-dev or a test run")
+    args = srccut.block(dev, "void modrt_dev_args(int argc, char **argv) {", "host/modapi/dev.c")
+    check('!strcmp(argv[i], "--mod-dev")' in args, "host/modapi/dev.c modrt_dev_args: --mod-dev does not turn dev mode on")
+    hos = read("host/hos_main.c")
+    check(hos.count("modrt_dev_args(argc, argv);") == 2, "host/hos_main.c: modrt_dev_args is not called in both mains")
+    check('else if (!strcmp(argv[i], "--mod-dev")) {}' in hos,
+          "host/hos_main.c: --mod-dev is not skipped, so it is taken as the image's path")
     # (hot reload is every player's: host/modapi/watch.c. A walked folder's reload waits for two walks alike; a watched mod
     #  that does not run starts again; a reloading listener's writes go; dev.keep's values are taken for every reload)
     watch = read("host/modapi/watch.c")
@@ -81,34 +90,46 @@ def source_checks():
                      "modrt_dev_take_kept(m);"],
              "host/modapi/watch.c modrt_watch_reloads: a stopped mod is not started again, or a reloading listener's writes stay")
     devf = srccut.block(dev, "void modrt_dev_frame(void) {", "host/modapi/dev.c")
-    check("modrt_watch_reloads();" in devf and "if (modrt_dev_mode()) inspector_look();" in devf,
-          "host/modapi/dev.c modrt_dev_frame: the reloads are dev mode's only, or the inspector's look is everyone's")
-    # (the built-in mod inspector on F8 takes plain F8 from the dev overlay, never Shift+F8, its reload of every folder mod)
-    devk = srccut.block(dev, "int modrt_dev(int k, MkwVkModDev *out) {", "host/modapi/dev.c")
-    in_order(devk, ["if (!modrt_dev_mode()) return -1;", "if (k < 0) return __atomic_load_n(&inspector_f8",
-                    "modrt_stats(k, id"],
-             "host/modapi/dev.c modrt_dev: with the inspector on F8 the overlay is not told so (k -1), or loses dev mode")
+    check("modrt_watch_reloads();" in devf, "host/modapi/dev.c modrt_dev_frame: the reloads are not made")
+    # (Shift+F8 reloads every folder mod, for every player, and an action on F8 is not held while Shift is)
+    keyf = srccut.block(dev, "static void reload_key(void) {", "host/modapi/dev.c")
+    check("reload_key();" in devf and "modrt_watch_all();" in keyf and "modrt_dev_mode" not in keyf,
+          "host/modapi/dev.c: Shift+F8 does not reload every folder mod, or asks for dev mode")
+    # (a reload, the mod inspector's, and a debug line are every player's: neither asks for dev mode)
+    req = srccut.block(dev, "int modrt_dev_request(const char *id) {", "host/modapi/dev.c")
+    check("modrt_watch_request(id);" in req and "modrt_dev_mode" not in req,
+          "host/modapi/dev.c modrt_dev_request: a reload asks for dev mode")
+    check("modrt_dev_mode" not in srccut.block(loader, "int modrt_inspect_row(", "host/modapi/loader.c"),
+          "host/modapi/loader.c: a folder mod's canReload asks for dev mode")
+    check("modrt_dev_mode" not in srccut.block(read("host/modapi/services.c"), "static lsapi_status log_line(",
+                                               "host/modapi/services.c"),
+          "host/modapi/services.c log_line: a log.debug line is dropped without dev mode")
+    # (a stopped mod stays watched, the watching on or off: its next change or the inspector's Reload starts it again)
     gone = srccut.block(loader, "static void on_gone(const ModRt *m) {", "host/modapi/loader.c")
-    check("if (!modrt_watch_on() && !modrt_dev_mode()) modrt_watch_script(" in gone,
-          "host/modapi/loader.c: a stopped mod is not kept watched while the watching is on")
+    check("modrt_watch_script(rows[i].id, NULL, NULL);" in gone and gone.count("modrt_watch_script(") == 1,
+          "host/modapi/loader.c on_gone: a stopped mod is no longer watched (only one switched off is)")
+    ws = srccut.block(watch, "void modrt_watch_script(const char *id, const char *root, const char *entry) {",
+                      "host/modapi/watch.c")
+    check("modrt_watch_on()" not in ws, "host/modapi/watch.c modrt_watch_script: a folder mod is not registered with "
+          "HOS_MODS_WATCH=0, so the inspector cannot reload it")
     start = srccut.block(loader, "static int start_pending(void) {", "host/modapi/loader.c")
     in_order(start, ["r->start_grants = grants_now(r, &lacks);", "modrt_create(r->id, r->root, r->start_grants"],
              "host/modapi/loader.c start_pending: a mod does not start with the grants of now")
 
+    # (the dev overlay is gone, the mod inspector shows what it showed: dev mode takes no key from a mod, and the host's
+    #  mod_dev and mod_reload are NULL)
     menu = read("gpu/vk/vk_menu.cpp")
-    overlay = srccut.block(menu, "void dev_overlay_tick() {", "gpu/vk/vk_menu.cpp")
-    in_order(overlay, ["const bool inspector = host->mod_dev(-1, nullptr) == 1;", "host->take_key_press(VK_F8)",
-                       "GetAsyncKeyState(VK_SHIFT)", "host->mod_reload(-1);", "if (!inspector) dev_overlay = !dev_overlay"],
-             "gpu/vk/vk_menu.cpp dev_overlay_tick: Shift+F8 does not reload every folder mod while the inspector has F8")
-    inp = read("host/modapi/input.c")
-    check('!strcmp(key, "F8") && modrt_dev_mode() && modrt_game_key_down("Shift") > 0' in inp and
-          "&& !dev_shift_f8(a->key);" in inp,
-          "host/modapi/input.c: in dev mode an action on F8 is held by Shift+F8, the dev overlay's")
+    check("dev_overlay" not in menu and "mod_dev" not in menu and "mod_reload" not in menu,
+          "gpu/vk/vk_menu.cpp: the dev overlay or its Reload line is still there")
+    check("modrt_dev_mode" not in read("host/modapi/input.c"), "host/modapi/input.c: dev mode holds back a mod's key")
+    table = srccut.block(read("host/rx_backend.c"), "static const MkwVkHost vk_host = {", "host/rx_backend.c")
+    check("modrt_prompt, modrt_prompt_answer, NULL, NULL," in table,
+          "host/rx_backend.c vk_host: mod_dev and mod_reload are not NULL")
     draw = srccut.block(menu, "void draw_menu(ui::Ctx& c) {", "gpu/vk/vk_menu.cpp")
     check("if (page == 6) draw_prompt(k);" in draw, "gpu/vk/vk_menu.cpp: the permission prompt is not drawn first")
     record = srccut.block(menu, "void menu_record(VkCommandBuffer cmd, uint32_t index, uint32_t w, uint32_t h, int colour_vision) {",
                           "gpu/vk/vk_menu.cpp")
-    in_order(record, ["modui_draw(c, open);", "draw_dev_overlay(c);", "if (open) draw_menu(c);"],
+    in_order(record, ["modui_draw(c, open);", "if (open) draw_menu(c);"],
              "gpu/vk/vk_menu.cpp menu_record: the menu (and its prompt) is not drawn over the mods' UI")
     tick = srccut.between(menu, "    {   // (longshot) the permission prompt", "    // (closing with a setting that takes",
                           "gpu/vk/vk_menu.cpp")

@@ -15,7 +15,7 @@
      restart(id)          (mods.control) a mod stopped by its faults, or whose entry failed, started again (its page's Start
                           again)
      setEnabled(id, on)   (mods.control) the Mods tab's switch of a mod, kept in mods.json (host/mods.c, modrt_control_hook)
-     reload(id)           (mods.control) a dev-mode reload of a folder mod (HOS_MODS_DEV=1; host/modapi/dev.c)
+     reload(id)           (mods.control) a reload of a folder mod (host/modapi/dev.c), dev mode or not
 
    Each checks its permission here, in C, and a permission only a system mod holds (lsapi_permissions[].system): a mod that
    is not one never has it, whatever it asks (the loader refuses such a mod before it starts). Nothing here runs unless a
@@ -434,7 +434,7 @@ static JSValue n_reload(JSContext *cx, JSValueConst this_val, int argc, JSValueC
     ModRtInspectRow row;
     const char *id = row_arg(m, argc, argv, "reload()", &row);
     if (!id) return JS_EXCEPTION;
-    const int ok = row.can_reload && modrt_dev_request(id);   /* (dev mode, a folder mod: host/modapi/dev.c) */
+    const int ok = row.can_reload && modrt_dev_request(id);   /* (a watched folder mod: host/modapi/dev.c) */
     JS_FreeCString(cx, id);
     return JS_NewBool(cx, ok);
 }

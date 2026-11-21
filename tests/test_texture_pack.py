@@ -273,8 +273,9 @@ def check_source():
     backend = (ROOT / "host/rx_backend.c").read_text(encoding="utf-8")
     table = re.sub(r"/\*.*?\*/", "", block(backend, "static const MkwVkHost vk_host = {"), flags=re.S)
     names = [v.strip() for v in table.split(",") if re.fullmatch(r"\w+", v.strip())]
-    at = names.index("modrt_reload") if "modrt_reload" in names else -1
-    if at < 0 or names[at:at + 4] != ["modrt_reload", "hos_texture_replacement", "hos_texture_replacement_image",
+    # (mod_reload's place, after mod_dev's: both NULL, unused)
+    at = names.index("modrt_prompt_answer") + 2 if "modrt_prompt_answer" in names else -1
+    if at < 0 or names[at:at + 4] != ["NULL", "hos_texture_replacement", "hos_texture_replacement_image",
                                       "hos_texture_replacement_free"] or len(names) - at != len(fns) - fns.index("mod_reload"):
         raise SystemExit("host/rx_backend.c: vk_host does not have version 37's, then the texture packs', in MkwVkHost's "
                          "order (%r)" % names[at:at + 5])

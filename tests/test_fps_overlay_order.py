@@ -61,22 +61,18 @@ void draw_fps(ui::Ctx&, bool under_banner) { calls += under_banner ? "F" : "f"; 
 bool mods_on = false;   // (script mods' UI: gpu/vk/vk_modui.cpp, "u", or "U" under the open menu)
 bool modui_shown() { return mods_on; }
 void modui_draw(ui::Ctx&, bool menu_open) { calls += menu_open ? "U" : "u"; }
-bool dev_on = false;   // (dev mode's overlay, HOS_MODS_DEV and F8: "v", over the mods' UI; it draws nothing while hidden)
-bool dev_shown() { return dev_on; }
-void draw_dev_overlay(ui::Ctx&) { if (dev_on) calls += "v"; }
 ''' + fn + r'''
 int main() {
     for (bool startup : {false, true}) for (bool fps : {false, true}) for (bool menu : {false, true}) for (bool can : {true, false})
-    for (bool mods : {false, true}) for (bool dev : {false, true}) {
+    for (bool mods : {false, true}) {
         opts.show_fps = fps;
         mods_on = mods;
-        dev_on = dev;
         open_now = menu;
         startup_on = startup;
         can_draw = can;
         calls.clear();
         menu_record(1, 2, 640, 360);
-        if (!startup && !fps && !menu && !mods && !dev) {   // (nothing shows: no ImGui frame at all, only the reaping; after a resize, one bake)
+        if (!startup && !fps && !menu && !mods) {   // (nothing shows: no ImGui frame at all, only the reaping; after a resize, one bake)
             CHECK(calls == "i");
             calls.clear(), resized = true;
             menu_record(1, 2, 640, 360);
@@ -87,14 +83,13 @@ int main() {
         if (!can) { CHECK(calls == "b"); continue; }                           // (no ImGui here: nothing recorded)
         std::string want = "bp";
         if (startup) want += "s";
-        if ((mods || dev) && !startup) want += menu ? "U" : "u";   // (over the game, under the menu)
-        if (dev && !startup) want += "v";                          // (the dev overlay over the mods' UI)
+        if (mods && !startup) want += menu ? "U" : "u";   // (over the game, under the menu)
         if (menu) want += "m";
         if (fps && !startup) want += menu ? "F" : "f";
         want += "dr";   // (the recorder boundary right before the recording)
         CHECK(calls == want);
     }
-    std::printf("PASS: one ImGui frame and recording for whatever shows (mods' UI and the dev overlay too), in order, nothing while nothing shows\n");
+    std::printf("PASS: one ImGui frame and recording for whatever shows (mods' UI too), in order, nothing while nothing shows\n");
 }
 '''
     with tempfile.TemporaryDirectory(prefix="fps-overlay-") as tmp:

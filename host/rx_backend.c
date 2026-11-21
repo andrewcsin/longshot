@@ -464,7 +464,7 @@ int hos_mod_build(int i);
 /* (version 45) script mods' UI: host/modapi/ui.h */
 const struct MkwVkUiSnapshot *modui_host_snapshot(void);
 void modui_host_post(const struct MkwVkUiEvent *e);
-/* (version 45) script mods' pages, the permission prompt, the dev overlay: host/mods.c, host/modapi/modrt.h */
+/* (version 45) script mods' pages and the permission prompt: host/mods.c, host/modapi/modrt.h */
 int hos_mod_page(int i, MkwVkModPage *out);
 int hos_mod_setting(int i, int k, MkwVkModSetting *out);
 int hos_mod_setting_set(int i, int k, const char *json);
@@ -472,8 +472,6 @@ int hos_mod_permission(int i, int k, MkwVkModPermission *out);
 void hos_mod_permission_set(int i, int k, int on);
 int modrt_prompt(MkwVkModPrompt *out);
 void modrt_prompt_answer(uint32_t serial, int allow);
-int modrt_dev(int k, MkwVkModDev *out);
-void modrt_reload(int k);
 /* (longshot, version 45) the texture packs' replacements: host/texture_packs.c */
 int hos_texture_replacement(int i, MkwVkTextureReplacement *out);
 void *hos_texture_replacement_image(int i, uint32_t max_side, uint32_t *w, uint32_t *h);
@@ -552,7 +550,7 @@ static const MkwVkHost vk_host = {
     hos_mod_build,   /* (version 45, longshot: a switched mod whose code waits for a build, host/mods.c) */
     modui_host_snapshot, modui_host_post,   /* (version 45: script mods' UI, host/modapi/ui.h) */
     hos_mod_page, hos_mod_setting, hos_mod_setting_set, hos_mod_permission, hos_mod_permission_set,   /* (version 45: host/mods.c) */
-    modrt_prompt, modrt_prompt_answer, modrt_dev, modrt_reload,   /* (version 45: host/modapi/modrt.h) */
+    modrt_prompt, modrt_prompt_answer, NULL, NULL,   /* (version 45: host/modapi/modrt.h; mod_dev and mod_reload unused) */
     hos_texture_replacement, hos_texture_replacement_image, hos_texture_replacement_free,   /* (version 45: texture packs) */
     hos_mod_live, hos_mod_dependents, hos_mod_restart,   /* (version 45: script mods switched while the game runs) */
     modrt_fx_generation, modrt_fx_list, modrt_fx_code, modrt_fx_note,   /* (version 45: screen effects, host/modapi/gfx.c) */

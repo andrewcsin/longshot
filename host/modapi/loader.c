@@ -1155,7 +1155,7 @@ static int start_pending(void) {
             modrt_destroy(m);
             m = NULL;
         }
-        if (!r->chosen->package && !r->system) modrt_watch_script(r->id, r->root, man->entry);   /* (dev mode: a folder reloads when it changes, even after a
+        if (!r->chosen->package && !r->system) modrt_watch_script(r->id, r->root, man->entry);   /* (a folder reloads when it changes, even after a
                                                                          reload's entry failed) */
         if (!m) {
             set_state(r, ROW_FAILED, "%s", why);
@@ -1196,13 +1196,12 @@ static void on_gone(const ModRt *m) {
                 else set_state(&rows[i], ROW_OFF, NULL);
                 continue;
             }
-            if (m->reloading) {   /* (dev mode: started again at the next frame, its entry module afresh: host/modapi/dev.c) */
+            if (m->reloading) {   /* (a reload: started again at the next frame, its entry module afresh: host/modapi/watch.c) */
                 set_state(&rows[i], ROW_PENDING, NULL);
                 want_start = 1;
                 continue;
             }
-            if (!modrt_watch_on() && !modrt_dev_mode()) modrt_watch_script(rows[i].id, NULL, NULL);   /* (dev mode: still watched, its next change
-                                                                                  starts it again: modrt_rows_restart) */
+            /* (still watched: its next change, or the inspector's Reload, starts it again: modrt_rows_restart) */
             set_state(&rows[i], ROW_STOPPED, "%s", m->stop_why);
         }
 }
@@ -1950,7 +1949,7 @@ int modrt_inspect_row(int k, ModRtInspectRow *out, char *version, size_t version
         out->name = r->id, out->version = "", out->status = MKWVK_MOD_STATUS_NOT_LOADED;
         out->why = f ? f->why : (r->why[0] ? r->why : "");
     }
-    out->can_reload = modrt_dev_mode() && r->chosen && !r->chosen->package && !r->system &&
+    out->can_reload = r->chosen && !r->chosen->package && !r->system &&
                       (r->rt || out->can_restart);
     out->rt = r->rt && !r->rt->stopped ? r->rt : NULL;
     if (r->rt) {

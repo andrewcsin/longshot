@@ -151,7 +151,7 @@ from a mod.
   - **The cache.** `modcache/js/<key>`, the key the SHA-256 of the compiler's version line (`lsts_version`, which names
     oxc's version and the options), the module's path in the mod and its source: `LSTS2 <key> <code bytes> <map bytes> <sha256 of code and map>`, then
     the code and the map; a record that names another key or whose bytes do not hash to its line is compiled again. A
-    start with the same sources compiles nothing; a dev-mode reload compiles the changed file again. A player's build
+    start with the same sources compiles nothing; a hot reload compiles the changed file again. A player's build
     fills it beforehand for the player's mods installed then (`nx2/mod_ts.py`, through the small `host/ts/lsts_tool.c`
     linked with the same library), so a first start compiles nothing either. **A system mod never uses it**: trusted by
     the hash of its shipped files, `src/` among them, it is compiled from those files at each start (about 1 ms for
@@ -307,8 +307,10 @@ mods does.
 ## Hot reload
 
 On for every player (spec 7.6; `HOS_MODS_WATCH=0` turns it off for an A/B, `=poll` walks instead of asking the system;
-[switches](switches.md#mods)). Dev mode (`HOS_MODS_DEV=1`) adds only the overlay, Shift+F8, the inspector's Reload and the
-mods' `log.debug` lines.
+[switches](switches.md#mods)). The mod inspector's Reload (`modrt_dev_request`) asks for a folder mod's reload, and Shift+F8
+(`dev.c` `reload_key`, at the acquire phase; `input.c` holds an action on F8 back while Shift is down) for every one's
+(`modrt_watch_all`), with the watching off too. Dev mode (`--mod-dev`, which `longshot mod run` passes, or a test run: `host/modapi/dev.c`) makes only
+`dev.enabled()` true.
 
 - **Started** at the end of `hos_mods_init` (`hot_begin`). A game that started with no mod (`hot_begin_empty`) starts only
   the watch: the thread asleep in the system's call on the mods folder (or, with none yet, on its parent for it to be
@@ -593,7 +595,7 @@ It has three pages, one shown at a time (`mods_view`):
 | Page | Lines (`ModLine.kind`) |
 |---|---|
 | The list (`MODS_LIST`) | Safe start's line (`S`, `HOS_NO_MODS`), **Built in** (`b`) and **Your mods** (`u`) over the mods (`m`, a short status from `mod_status`), **Restart now** (`R`) under them while a switch waits for a restart |
-| A mod's page (`MODS_PAGE`) | its name (`t`), **Enabled** (`e`), **Permissions** (`p`), **Settings** (`g`, `v`, `P` its own settings page), **Cheats** (`h`, `s`, `c`), **About** (`a`, `i`: Version, State, Has, Notes), **Start again** (`x`), **Reload** (`L`, dev mode), **Move in the list** (`M`, not for a system mod), **Debug** (`D`, while it has a debug page mounted: `mods_open_debug`; the Open debug page key is a `v` line, `sub` `MKWVK_MOD_SETTING_DEBUG_KEY`) |
+| A mod's page (`MODS_PAGE`) | its name (`t`), **Enabled** (`e`), **Permissions** (`p`), **Settings** (`g`, `v`, `P` its own settings page), **Cheats** (`h`, `s`, `c`), **About** (`a`, `i`: Version, State, Has, Notes), **Start again** (`x`), **Move in the list** (`M`, not for a system mod), **Debug** (`D`, while it has a debug page mounted: `mods_open_debug`; the Open debug page key is a `v` line, `sub` `MKWVK_MOD_SETTING_DEBUG_KEY`) |
 | Its Permissions (`MODS_PERMS`) | the title (`t`), a permission each (`q`): its words, a risk mark, an optional one's switch; a system mod's read only |
 
 - **Opening and Back.** Enter (or a click: `mods_click_press`) on a mod's line, on Permissions or on Move goes to its

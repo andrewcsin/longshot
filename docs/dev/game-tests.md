@@ -52,8 +52,8 @@ build of this checkout (`dev.py pack`, `dev.py rt`): the test mode is the game's
 - **The start** (`modrt_tests_args`, from `host/hos_main.c` before the options file, the sandbox and the mods are looked
   at): `--mod-tests <folder>` or `HOS_MOD_TESTS` made whole, then the switches the start already follows: `HOS_MODS`
   (the suite's folder, or a mod's parent with `HOS_MOD_TESTS_ONLY` its folder's name: `host/mods.c` looks at nothing
-  else there), `HOS_MODS_DEV=1`, and `HOS_MODS_LIST` pointing at `modcache/mod-tests/mods.json`, made empty. The
-  sandbox reads `HOS_MODS` and writes the list as it does for the launcher's. Every mod tested is on and granted its
+  else there) and `HOS_MODS_LIST` pointing at `modcache/mod-tests/mods.json`, made empty. A test run is dev mode
+  (`modrt_dev_mode`, `host/modapi/dev.c`). The sandbox reads `HOS_MODS` and writes the list as it does for the launcher's. Every mod tested is on and granted its
   manifest's permissions (`host/mods.c` resolve_manifests, `loader.c` modrt_listed).
 - **The runners** (`modrt_tests_frame`, from `loader.c`'s acquire phase): once the mods started, one mod at a time, a
   runtime of the runner's own (`tests:<id>`, the mod's folder as its root, a mod's heap and budgets), whose entry is made

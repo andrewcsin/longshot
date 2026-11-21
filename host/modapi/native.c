@@ -399,7 +399,7 @@ static int storage_asked(const char *id) {
     return asks;
 }
 
-/* ---- its time, for longshot/mods inspect() and the dev overlay (any thread: the core's stats are published under a lock) ---- */
+/* ---- its time, for longshot/mods inspect() (any thread: the core's stats are published under a lock) ---- */
 
 static int native_stats(const char *id, ModRtNativeStats *out) {
     LsnCoreStats st;

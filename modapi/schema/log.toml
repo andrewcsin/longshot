@@ -13,7 +13,7 @@ name = "debug"
 since = "0.1"
 permission = "none"
 contexts = ["mod", "worker", "content"]
-doc = "A line only shown with dev mode on."
+doc = "A line at the debug level, in the log as the others are (the mod inspector's Log tab filters by level)."
 params = [{ name = "parts", type = "value", variadic = true, doc = "What to print." }]
 
 [[function]]

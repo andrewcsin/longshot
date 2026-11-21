@@ -142,10 +142,9 @@ Its name (its id beside it, in small type: `local/enemy-names`), then these rows
 5. **About**: **Version** (and its author), **State**, **Has** (what the mod holds) and **Notes**. The help box shows
    each in full.
 6. **Start <mod> again**, for a mod that faulted.
-7. **Reload**, in [dev mode](../modding/dev.md), for a running folder mod.
-8. **Move in the list** (not for built-in mods): back to the list with the mod picked up. Up and Down move it; Enter or
+7. **Move in the list** (not for built-in mods): back to the list with the mod picked up. Up and Down move it; Enter or
    Back puts it down ([When two mods change the same file](#when-two-mods-change-the-same-file)).
-9. **Debug**, for a mod that has a debug page: Enter opens it over the whole screen (the mod's own page for testing);
+8. **Debug**, for a mod that has a debug page: Enter opens it over the whole screen (the mod's own page for testing);
    Back (Esc, B or a right click) comes back here.
 
 Back returns to the list, with that mod selected.
@@ -308,7 +307,8 @@ A built-in mod's files are checked against the build each time it starts, so a m
 ### The mod inspector
 
 The mod inspector shows what your mods are doing. It is on whenever you have a mod. Press <kbd>F8</kbd> to open it
-(you can bind another key, or turn it off, on its page of the Mods tab). It opens over the whole screen and takes the
+(you can bind another key, or turn it off, on its page of the Mods tab; <kbd>Shift</kbd>+<kbd>F8</kbd> is not its: it
+reloads the mods you have as folders, for their authors). It opens over the whole screen and takes the
 keyboard and the controller while it is open, so the game waits: the arrows or the D-pad move, Enter or A presses, and
 <kbd>Esc</kbd> or B closes it. Along its top, cards show the mods' time this frame and over a second, how many are
 running, their faults and their memory, in green, amber or red against their budgets; **Pause** holds the numbers still

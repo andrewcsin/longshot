@@ -1,7 +1,8 @@
 /* (longshot) Hot reload, on for every player (Modding API spec 7.6): the mods folder and mods.json watched while the game
    runs, and what changed applied without a restart where it can be. HOS_MODS_WATCH=0 turns it off (an A/B switch,
-   gpu/vk/switches.def), =poll walks instead of asking the system. Dev mode (HOS_MODS_DEV=1, host/modapi/dev.c) adds only
-   its extras: the overlay, Shift+F8 and dev.enabled().
+   gpu/vk/switches.def), =poll walks instead of asking the system. The mod inspector's Reload asks for a folder mod's reload
+   (modrt_watch_request) and Shift+F8 for every one's (modrt_watch_all), with the watching off too; dev mode
+   (host/modapi/dev.c) is dev.enabled() alone.
 
    One thread, "lsmod-watch", started at the end of host/mods.c's start, with no mods too (hot_begin_empty: a mod the
    launcher adds later is found; gate 5 allows this one thread, idle: scripts/parity_gates.py IDLE_THREAD), waits on the
@@ -80,7 +81,7 @@ static int started;
 static int64_t root_at, list_at;
 static int root_due, list_due;
 static int files_due, scripts_due;   /* (__atomic: the frames' one load) */
-static char asked[ASKED][136];       /* reloads asked for by id (the dev overlay's, a package that changed) */
+static char asked[ASKED][136];       /* reloads asked for by id (the inspector's Reload, Shift+F8, a package that changed) */
 static int nasked;
 static int held;                     /* (__atomic) modrt_hot_hold */
 static ModRtWatchChanged *changed_fn;
@@ -381,7 +382,6 @@ static void folder_trim(void) {   /* (folders with nothing watched in them dropp
 }
 
 void modrt_watch_script(const char *id, const char *root, const char *entry) {
-    if (!modrt_watch_on() && !modrt_dev_mode()) return;
     wtake();
     if (!root) {
         for (int i = 0; i < nfolders; i++)

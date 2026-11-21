@@ -179,7 +179,7 @@ typedef struct {
 } ModRtSlow;
 void modrt_slow_keep(ModRtSlow *out, const ModRtCost *cost, int64_t frame, int faulted);
 
-/* What the Mods tab and the dev overlay show of a running mod, published at each frame's end (modrt_frame_end) for the
+/* What the Mods tab and the mod inspector show of a running mod, published at each frame's end (modrt_frame_end) for the
    menu's thread (host/modapi/loader.c reads it under its lock) */
 typedef struct {
     int64_t frame_ns, frame_avg_ns, frame_max_ns;   /* its script's time in the last frame, a running average, the most */
@@ -647,18 +647,19 @@ int modrt_tests_row(int k, const char **id, const char **root, const char **why)
    native part. NULL with the exception pending */
 JSModuleDef *modrt_tests_module(JSContext *cx, ModRt *m);
 
-/* ---- dev mode (dev.c): dev.keep and the overlay; hot reload (watch.c): the watched folders, the reloads ---- */
+/* ---- dev mode (dev.c): dev.keep and dev.enabled(); hot reload (watch.c): the watched folders, the reloads ---- */
 
-/* HOS_MODS_DEV=1: dev mode (read once) */
+/* Dev mode: --mod-dev, or a test run (modrt.h) */
 int modrt_dev_mode(void);
 /* What dev.keep returns: the value this instance holds under key when it has one (out freed and replaced), else out kept
    as this instance's (a new reference either way) */
 JSValue modrt_dev_kept(ModRt *m, JSValue out);
 /* The values a mod gave dev.keep taken as JSON for its next instance, as it is stopped for a reload (watch.c) */
 void modrt_dev_take_kept(ModRt *m);
-/* At the acquire phase after the frame's events: the reloads due (modrt_watch_reloads), and dev mode's own look */
+/* At the acquire phase after the frame's events: Shift+F8's reload of every folder mod, and the reloads due
+   (modrt_watch_reloads) */
 void modrt_dev_frame(void);
-/* A reload asked for (the dev overlay, the inspector's Reload; dev mode only): 1 when the mod is watched */
+/* A reload asked for (the mod inspector's Reload; dev mode or not): 1 when the mod is watched */
 int modrt_dev_request(const char *id);
 /* (watch.c) Each mod due for a reload (its folder changed, or asked) gets dev.reloading, its kept values are taken, and it
    is stopped for a reload (m->reloading); the loader starts it again. One that does not run (it failed or stopped) is
@@ -666,11 +667,11 @@ int modrt_dev_request(const char *id);
 void modrt_watch_reloads(void);
 /* (watch.c) A script mod's folder watched (a folder mod, from its first start), and its entry (a top-level src/ or test/
    that holds the entry is watched too); NULL root: no longer. A mod stays watched after it stops or faults, so its next
-   change starts it again. Registered in dev mode too with the watching off (HOS_MODS_WATCH=0: Shift+F8 still reloads) */
+   change starts it again. Registered with the watching off too (HOS_MODS_WATCH=0: the inspector's Reload and Shift+F8 still reload) */
 void modrt_watch_script(const char *id, const char *root, const char *entry);
-/* (watch.c) A reload of this mod at the next frame (a package that changed, the dev overlay's key) */
+/* (watch.c) A reload of this mod at the next frame (a package that changed, the inspector's Reload) */
 void modrt_watch_request(const char *id);
-/* (watch.c) 1 when the mod's folder is watched; every watched script mod's reload asked (Shift+F8) */
+/* (watch.c) 1 when the mod's folder is watched; every watched script mod's reload asked (Shift+F8: dev.c) */
 int modrt_watch_has(const char *id);
 void modrt_watch_all(void);
 /* ---- the loader's side of a reload: a watched mod that does not run (it failed or stopped) set to start again at the next
@@ -864,8 +865,8 @@ int modrt_sites_take_native(const char *id, const char *name, int *slot, int *wo
 int modrt_setting_value(const char *mod, const char *setting, char **json);
 /* (services.c) longshot/native's call, native.c's when a native mod loads (NULL: none does, every call is a ModCallError) */
 extern lsapi_status (*modrt_native_call)(lsapi_ctx *ctx, lsapi_str name, lsapi_json args, lsapi_json *out);
-/* (inspect.c) a native mod's time, native.c's once a native mod starts (NULL: none did), for longshot/mods inspect() and the
-   dev overlay (dev.c): the last frame's main-thread callbacks (CPU time), their average over a second, the most, the last
+/* (inspect.c) a native mod's time, native.c's once a native mod starts (NULL: none did), for longshot/mods inspect(): the
+   last frame's main-thread callbacks (CPU time), their average over a second, the most, the last
    frame's site callbacks on every thread (wall clock) and how many, all of it since the start; on: its switch. Any thread */
 typedef struct {
     int64_t frame_ns, average_ns, max_ns, sites_ns, total_ns;

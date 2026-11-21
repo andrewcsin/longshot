@@ -1114,7 +1114,7 @@ void modrt_frame_end(void) {
         const int64_t gc = frame_gc(m);
         all += m->frame_ns + gc;
         m->last_frame_ns = m->frame_ns + gc;
-        /* (what the Mods tab and the dev overlay show: the loader hands it to the menu's thread) */
+        /* (what the Mods tab and the mod inspector show: the loader hands it to the menu's thread) */
         const int64_t spent = m->frame_ns + gc;
         if (spent > m->frame_max_ns) m->frame_max_ns = spent;
         m->stats.frame_ns = spent;

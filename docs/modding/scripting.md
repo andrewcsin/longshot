@@ -12,7 +12,7 @@
 > Mods that replace the game's files work today: see [Using mods](../user/using-mods.md).
 
 <!-- generated:version -->
-This guide describes API **0.1** (schema sha256 `ddea445cd41a8599`).
+This guide describes API **0.1** (schema sha256 `493cf1a9b99051fc`).
 <!-- /generated:version -->
 The tables marked *from the schema* below are written by the API's generator, as are the [reference](reference.md)
 and the [permission table](permissions.md), so they always say what the API really has.
@@ -169,7 +169,7 @@ transformer, built into the game. It compiles one file at a time and checks no t
 
 The compiled module is kept in the game folder's `modcache/js/` (a system mod's never is: it is compiled from its
 trusted files at each start), by its source's hash and the compiler's version: the
-next start loads it from there, and a changed file (a [dev mode](dev.md) reload) is compiled again. A file that does not
+next start loads it from there, and a changed file (a [hot reload](dev.md)) is compiled again. A file that does not
 parse is the mod's fault, named by its place: `src/main.ts:3:7: Expected a semicolon or an implicit semicolon after a
 statement, but found none`. A `.js` file is loaded as you wrote it.
 
@@ -375,7 +375,7 @@ for the network (`game.net.server`: [the network](net.md)) are there, and so are
 ## The dev loop
 
 The loop is: edit, `longshot-mod test` (and your editor's red marks, or `longshot-mod check`), `longshot-mod dev`
-beside a game in dev mode to try it there, `longshot-mod lint` before you share it, and `longshot-mod pack` (or
+beside the game to try it there, `longshot-mod lint` before you share it, and `longshot-mod pack` (or
 `publish`) to share it.
 
 | Command | Does |
@@ -398,7 +398,7 @@ and that the entry is in the package before it writes anything, and writes a pla
 stamps, so the same files make the same package).
 
 In the game, a folder mod reloads when its files change ([hot reload](dev.md), for everyone), keeping what you ask it
-to across the reload (`dev.keep`), and dev mode (`HOS_MODS_DEV=1`) shows each mod's frame time, heap and faults (F8);
+to across the reload (`dev.keep`), and the mod inspector (F8) shows each mod's frame time, heap and faults;
 `longshot-mod dev` is the other half of that loop, and prints the game's log lines that name your mod. A fault's line,
 and a warning or error you log with an error's stack, name your source's line and column (`at tick (src/main.ts:12:5)`):
 the game keeps the source map of every module it compiles ([source maps](dev.md#source-maps)).
@@ -566,7 +566,7 @@ storage and settings are kept ([When the player turns your mod off](lifecycle.md
 ### Logging
 
 `log.debug`, `info`, `warn` and `error` take any number of values and join them with spaces, as `console.log` does.
-Lines go to the game's log under your mod's id and to the Mods tab; `debug` lines only with dev mode on. Logging never
+Lines go to the game's log under your mod's id and to the Mods tab, `debug` lines too. Logging never
 throws: past 100 lines a second the mod's lines are dropped and counted, and when the second is over the log says how
 many were dropped. So do not log every frame. In a test, `game.logs` has them all.
 
@@ -846,7 +846,7 @@ Insert menu's Mods tab under its id. Then:
    too long). From then on its callbacks run at the frame's serial point, mods in load order.
 
 Lines your mod logs go to the game's log as `mod runtime: <id>: <text>` (one line each: control characters become
-spaces). `log.debug` lines are there in [dev mode](dev.md) only. A folder mod reloads when its files change, dev mode
+spaces), `log.debug` lines too. A folder mod reloads when its files change, dev mode
 or not ([hot reload](dev.md)); a script mod's switch in the Mods tab applies at once ([lifecycle](lifecycle.md)).
 
 ### The limits

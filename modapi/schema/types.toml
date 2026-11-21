@@ -275,8 +275,8 @@ name = "ReloadReason"
 since = "0.1"
 doc = "Why a mod is reloaded (spec 7.6)."
 values = [
-  { name = "files", doc = "A file in its folder changed, with dev mode on (HOS_MODS_DEV=1)." },
-  { name = "request", doc = "Someone asked for it: the dev overlay's reload key, or a tool." },
+  { name = "files", doc = "A file in its folder changed." },
+  { name = "request", doc = "Someone asked for it: the mod inspector's Reload, Shift+F8, or a tool." },
 ]
 
 [[record]]

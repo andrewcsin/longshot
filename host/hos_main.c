@@ -28,7 +28,7 @@
 #include "game/spawn.h"   /* (the actor spawner's calls, made from Link's update: host/game/spawn.c) */
 #include "game_layout.h"
 #include "options_path.h"
-#include "modapi/modrt.h"   /* (the game's test mode: modrt_tests_args) */
+#include "modapi/modrt.h"   /* (the game's test mode and dev mode: modrt_tests_args, modrt_dev_args) */
 #include "sandbox.h"   /* (the process sandbox: hos_sandbox_start in main, hos_sandbox_log in game_main) */
 #include "hos_wide_size.h"   /* (the widescreen picture's size, shared with the Insert menu) */
 #include "ws_floor.h"        /* (the game's memory kept in RAM: HOS_WS_FLOOR_MB) */

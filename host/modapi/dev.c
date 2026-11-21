@@ -1,8 +1,8 @@
-/* Dev mode (Modding API spec 7.6, 13): the module "longshot/dev" (keep, enabled, reloading) and the dev overlay.
-   HOS_MODS_DEV=1 turns it on (gpu/vk/switches.def). Hot reload itself is every player's, dev mode or not
-   (host/modapi/watch.c: the folders watched, the reloads, the files rebuilt); dev mode adds only its extras: the overlay on
-   F8, Shift+F8's reload of every folder mod, the inspector's Reload, dev.enabled() true and the mods' debug lines in the
-   log (host/modapi/services.c). With it off nothing here runs past one load of the switch.
+/* Dev mode (Modding API spec 7.6, 13): the module "longshot/dev" (keep, enabled, reloading). Dev mode is the game started
+   with --mod-dev (`longshot mod run` passes it: modrt_dev_args) or a test run (host/modapi/testing.c); all it changes is
+   dev.enabled(). Hot reload is every player's, dev mode or not (host/modapi/watch.c: the folders watched, the reloads, the
+   files rebuilt), and so are the mod inspector's Reload of a folder mod (modrt_dev_request), Shift+F8's of every folder
+   mod (reload_key) and the mods' debug lines in the log (host/modapi/services.c).
 
    dev.keep works for every reload, dev mode or not: the values a mod gave it are taken as JSON as it is stopped for a
    reload (modrt_dev_take_kept, from watch.c), and handed back to its next instance's dev.keep. */
@@ -16,21 +16,14 @@
 #define KEEP_KEYS 256            /* dev.keep's keys a mod may hold */
 #define KEEP_KEY_BYTES 256
 
-static int dev_flag;   /* (--mod-dev: modrt_dev_args) */
+static int dev_flag;   /* --mod-dev (modrt_dev_args, before any thread), or modrt_dev_set */
 
 void modrt_dev_args(int argc, char **argv) {
     for (int i = 1; i < argc; i++)
         if (!strcmp(argv[i], "--mod-dev")) dev_flag = 1;
 }
-
-int modrt_dev_mode(void) {
-    static int mode = -1;
-    if (mode < 0) {
-        const char *v = getenv("HOS_MODS_DEV");
-        mode = dev_flag || (v && !strcmp(v, "1"));
-    }
-    return mode;
-}
+void modrt_dev_set(int on) { dev_flag = on != 0; }
+int modrt_dev_mode(void) { return dev_flag || modrt_tests_on(); }
 
 /* ---- dev.keep: the values kept for the session, by mod and key, as JSON (main thread) ---- */
 
@@ -174,100 +167,26 @@ void modrt_dev_take_kept(ModRt *m) {
     }
 }
 
-/* ---- the acquire phase after the frame's events (main thread, loader.c on_update): the reloads due (every player's:
-   host/modapi/watch.c), and dev mode's look at the inspector's keybind ---- */
+/* ---- the acquire phase after the frame's events (main thread, loader.c on_update): Shift+F8, and the reloads due (every
+   player's: host/modapi/watch.c) ---- */
 
-static void inspector_look(void);
+/* Shift+F8, every player's: a reload of every watched folder mod (running, failed or stopped), on the press. An action on
+   F8 is not held while Shift is (host/modapi/input.c), so the mod inspector on F8 does not open with it */
+static void reload_key(void) {
+    static int was;
+    const int down = modrt_game_key_down("F8") > 0 && modrt_game_key_down("Shift") > 0;
+    if (down && !was) modrt_watch_all();
+    was = down;
+}
 
 void modrt_dev_frame(void) {
-    if (modrt_dev_mode()) inspector_look();
+    reload_key();
     modrt_watch_reloads();
 }
 
-/* A reload asked for (the dev overlay, the inspector's Reload): 1 when the mod is a watched folder mod */
+/* A reload asked for (the mod inspector's Reload): 1 when the mod is a watched folder mod, dev mode or not */
 int modrt_dev_request(const char *id) {
-    if (!modrt_dev_mode() || !modrt_watch_has(id)) return 0;
+    if (!modrt_watch_has(id)) return 0;
     modrt_watch_request(id);
     return 1;
-}
-
-/* ---- the dev overlay (the menu's thread: what the loader published at the last frame's end) ---- */
-
-/* (longshot) the built-in mod inspector (modapi/system/mod-inspector) runs, its window on F8: it shows what the overlay
-   shows and more, so the overlay gives plain F8 up (with its "open" keybind elsewhere the overlay keeps F8). Shift+F8 stays
-   the overlay's, reloading every folder mod (an action on F8 is not held while Shift is: input.c). Looked at on the main
-   thread, twice a second in dev mode (the keybind's value is the settings' and its manifest's), read by the menu's: modrt_dev
-   with k -1 */
-static int inspector_f8;   /* (__atomic) */
-static void inspector_look(void) {
-    static int countdown;
-    if (--countdown > 0) return;
-    countdown = 30;
-    static const char *const id = "system/mod-inspector";
-    char key[64], pad[64];
-    const int has = modrt_runs(id) && modrt_keybind_setting(id, "open", key, sizeof key, pad, sizeof pad) == 1 &&
-                    !strcmp(key, "F8");
-    __atomic_store_n(&inspector_f8, has, __ATOMIC_RELAXED);
-}
-
-/* (longshot) a native mod's time on its row (native.c's, through inspect.c's modrt_native_stats): 1 when it has native code */
-static int dev_native(const char *id, MkwVkModDev *out) {
-    int (*const nstats)(const char *, ModRtNativeStats *) = __atomic_load_n(&modrt_native_stats, __ATOMIC_ACQUIRE);
-    ModRtNativeStats ns;
-    if (!nstats || !nstats(id, &ns)) return 0;
-    out->native = 1;
-    out->native_ms = (double)ns.frame_ns / 1e6, out->native_avg_ms = (double)ns.average_ns / 1e6;
-    out->native_max_ms = (double)ns.max_ns / 1e6, out->native_sites_ms = (double)ns.sites_ns / 1e6;
-    return 1;
-}
-
-int modrt_dev(int k, MkwVkModDev *out) {
-    if (!modrt_dev_mode()) return -1;
-    if (k < 0) return __atomic_load_n(&inspector_f8, __ATOMIC_RELAXED) ? 1 : 0;   /* (plain F8 is the inspector's) */
-    static char id[136], err[200];
-    ModRtStats st;
-    int folder = 0;
-    if (!modrt_stats(k, id, sizeof id, &st, &folder)) {
-        /* (past the running scripts: the native mods that run no script, in their order; their time alone) */
-        int scripts = 0;
-        while (modrt_stats(scripts, id, sizeof id, &st, &folder)) scripts++;
-        const char *(*const at)(int) = __atomic_load_n(&modrt_native_at, __ATOMIC_ACQUIRE);
-        for (int i = 0, seen = scripts; at && at(i); i++) {
-            const char *nid = at(i);
-            int has_script = 0;
-            for (int j = 0; nid[0] && j < scripts && !has_script; j++)
-                has_script = modrt_stats(j, id, sizeof id, &st, &folder) && !strcmp(id, nid);
-            if (!nid[0] || has_script || seen++ != k) continue;
-            memset(out, 0, sizeof *out);
-            snprintf(id, sizeof id, "%s", nid);
-            err[0] = 0;
-            out->id = id, out->last_error = err;
-            return dev_native(id, out);
-        }
-        return 0;
-    }
-    snprintf(err, sizeof err, "%s", st.last_error);
-    memset(out, 0, sizeof *out);
-    out->id = id;
-    out->script = 1;
-    out->frame_ms = (double)st.frame_ns / 1e6, out->frame_avg_ms = (double)st.frame_avg_ns / 1e6;
-    out->frame_max_ms = (double)st.frame_max_ns / 1e6;
-    out->heap_kb = (double)st.heap / 1024.0;
-    out->subs = st.subs, out->faults = st.faults;
-    out->last_error = err;
-    out->folder = folder;
-    dev_native(id, out);
-    return 1;
-}
-
-void modrt_reload(int k) {
-    if (!modrt_dev_mode()) return;
-    if (k < 0) {   /* (every watched folder mod: running, failed or stopped) */
-        modrt_watch_all();
-        return;
-    }
-    char id[136];
-    ModRtStats st;
-    int folder = 0;
-    if (modrt_stats(k, id, sizeof id, &st, &folder)) modrt_dev_request(id);
 }

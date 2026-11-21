@@ -195,7 +195,7 @@ int main(int argc, char **argv) {
     check(logged("1200 frames, 0 actor updates") && count("frames, 0 actor updates") == 2,
           "turned on again, it is called again (its count went on from where it stopped)", logbuf);
 
-    /* its time: published at each frame point, for the mod inspector and the dev overlay */
+    /* its time: published at each frame point, for the mod inspector */
     LsnCoreStats ts;
     check(lsn_core_stats(hello, &ts) && ts.frames == 2400 && ts.max_ns >= ts.frame_ns && ts.total_ns >= ts.max_ns,
           "its time is published at each frame point (2400 frames, the most, the total)", NULL);

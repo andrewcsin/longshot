@@ -10,8 +10,8 @@
    A file made in modcache/ is served in the copies' place (romfs_made): an archive of several mods' copies. A path can also
    be served a host file whatever the layers have (romfs_serve): the resource size table.
 
-   Everything here is built at the start (hos_mods_init), before the game's first open, and only read afterwards, but in
-   dev mode (HOS_MODS_DEV=1), where a changed mod file rebuilds the layers while the game runs (host/mods.c hos_mods_hot):
+   Everything here is built at the start (hos_mods_init), before the game's first open, and only read afterwards, but for
+   hot reload, where a changed mod file rebuilds the layers while the game runs (host/mods.c hos_mods_hot):
    the rebuild fills a new table (romfs_build_begin; romfs_add and the rest write it, romfs_find reads it) and publishes it
    whole in the old one's place (romfs_build_publish), so an open sees either table, never one half made. The old one is
    freed once no open that loaded it is still inside hos_romfs_resolve (romfs_layers.c says how). What an open already

@@ -6,16 +6,17 @@ restart and without leaving the place you were testing. The same watch picks up 
 runs (a mod added, updated or removed, a switch changed in `mods.json`). The example is
 [rupee-alarm](../../modapi/examples/rupee-alarm).
 
-**Dev mode** adds an author's extras on top: the [dev overlay](#the-dev-overlay) on F8, **Shift+F8** to reload every
-folder mod, the inspector's **Reload**, your mod's `log.debug` lines in the game's log, and `dev.enabled()` true.
+The [mod inspector](system-mods.md#the-mod-inspector) (F8) reloads a folder mod by hand: its **Reload** button.
+<kbd>Shift</kbd>+<kbd>F8</kbd> reloads every folder mod at once (running, failed or stopped); an action on F8 is not
+pressed by it, so the inspector does not open. Your
+mod's `log.debug` lines are always in the game's log (`mod runtime: <id>: debug: ...`); the inspector's Log tab filters
+them by level.
 
-```sh
-HOS_MODS_DEV=1 ./longshot            # Linux
-set HOS_MODS_DEV=1 && longshot.exe   # Windows (cmd)
-```
+**Dev mode** is the game started by `longshot mod run`, or a [test run](testing.md). All it changes is `dev.enabled()`,
+which is true in it: a mod's permissions, budgets, limits, reloads and log are the same.
 
-Nothing in it changes what a mod may do: its permissions, budgets and limits are the same. `HOS_MODS_WATCH=0` turns the
-watching off (for an A/B: everything then waits for the next start); `HOS_MODS_WATCH=poll` walks the folders every 2 s
+`HOS_MODS_WATCH=0` turns the watching off (for an A/B: a change then waits for the next start, the inspector's
+Reload or Shift+F8); `HOS_MODS_WATCH=poll` walks the folders every 2 s
 instead of asking the system.
 
 ## Dev runs: `longshot mod run`
@@ -35,7 +36,7 @@ checked against what the mod started with (by name, size and time; dot files and
 `test/` at the top unless the entry is in them, are left out: a mod whose entry is `src/main.ts` has `src/` watched). Changed, at the end of a frame:
 
 1. `dev.reloading` fires (order 17, after `update`, the settings' and permissions' events and the input's), with
-   `{ reason: "files" }`, or `"request"` for Shift+F8;
+   `{ reason: "files" }`, or `"request"` for the inspector's Reload and Shift+F8;
 2. the values the mod keeps with `dev.keep` are taken (as JSON);
 3. the mod stops as when it is turned off ([lifecycle](lifecycle.md), without `lifecycle.stopping`): every subscription and timer ends, its UI is unmounted, its Promises stay
    pending for ever, and what the `dev.reloading` listener asked to write is not made;
@@ -49,8 +50,7 @@ entry takes a restart of the game. It starts with the permissions granted *now*:
 tab since is not there, and one they granted is.
 
 A mod whose entry failed, or that stopped (its faults, or a reload's new code that throws), stays watched: its next
-change starts it again, with `script runtime: <id>: starting again (...)` in the log. In dev mode the mod's
-`log.debug` lines are in the game's log too (`mod runtime: <id>: debug: ...`).
+change starts it again (or the inspector's Reload does), with `script runtime: <id>: starting again (...)` in the log.
 
 A script mod turned on, or added, while the game runs starts at once only in a game that is confined (the sandbox
 confines it at the start when a script mod in the mods folder is on, not for a built-in one, or always with
@@ -133,17 +133,11 @@ a function, a `Map` or a class instance is not kept (the log says so, and the ne
 
 `dev.reloading` is the place to save what a reload would lose, or to log what the instance did.
 
-## The dev overlay
+## Reload by hand
 
-In dev mode **F8** shows and hides the overlay: each running script mod's script time (this frame, its average and its
-most), its heap, its live subscriptions and callbacks, its faults since it started, and its last fault's message.
-**Shift+F8** reloads every watched folder mod at once, and starts again those that failed or stopped. A frame over 2 ms is marked.
-
-While the built-in [mod inspector](system-mods.md#the-mod-inspector) runs with its key on F8 (it does whenever you have a
-mod, unless you switch it off), plain F8 opens the inspector instead; **Shift+F8** still reloads every folder mod (in dev
-mode no mod's action on F8 is held while Shift is). The inspector shows everything the overlay does, and more, and its
-**Reload** button reloads the selected folder mod. Bind the inspector to another key in its page of the Mods tab, or
-switch it off, to have the overlay on F8 again.
+The mod inspector's **Reload** reloads the folder mod chosen in its table, as a change of its files would (`reason:
+"request"`), and starts again one that failed or stopped. A packaged mod and a built-in one have no Reload. It works with
+`HOS_MODS_WATCH=0` too, where nothing reloads by itself.
 
 ## Timers
 

@@ -2,7 +2,7 @@
 
 This tutorial makes a small script mod from an empty folder: it writes Link's hearts to the log when they change, shows
 them on the HUD, and turns them red at a number of hearts the player chooses. On the way it covers the tools, the
-manifest, the game's dev mode, tests without the game, a HUD, a setting, and packing the mod to share it. It takes about
+manifest, the game's hot reload, tests without the game, a HUD, a setting, and packing the mod to share it. It takes about
 half an hour.
 
 The finished mod is in the repository as [`modapi/examples/first-mod`](../../modapi/examples/first-mod), with its tests:
@@ -217,16 +217,9 @@ Your editor shows the same type errors as you type. The game checks no types: a 
 
 ## 5. Run it in the game
 
-**Turn on dev mode.** In the game folder (the folder with `image.bin` in it; the launcher's **Open folder**), make a
-text file `longshot_env.txt` with this line, or add it to the file that is there:
-
-```text
-HOS_MODS_DEV=1
-```
-
-The game reloads a mod in its `mods` folder when its files change, dev mode or not, without a restart and without
-leaving the place you are testing ([hot reload](dev.md)); dev mode adds the overlay, Shift+F8 to reload and your
-`log.debug` lines. Players never need it, and it changes nothing a mod may do.
+There is nothing to turn on. The game reloads a mod in its `mods` folder when its files change, without a restart and
+without leaving the place you are testing ([hot reload](dev.md)), and your `log.debug` lines are in its log. (Dev mode,
+the game started by `longshot mod run`, only makes `dev.enabled()` true.)
 
 **Start the loop.** In `first-mod/`:
 
@@ -259,7 +252,7 @@ the new code within a second; the log says `script runtime: local/first-mod: rel
 A change to `mod.json` (its permissions, its settings) takes a restart of the game: `longshot-mod dev` says so.
 
 **F8** opens the [mod inspector](system-mods.md#the-mod-inspector): what each mod is doing, its time each frame against
-its budget, its faults and its last log lines. **Shift+F8** reloads every folder mod at once.
+its budget, its faults and its last log lines. Its **Reload** reloads the folder mod chosen in its table; <kbd>Shift</kbd>+<kbd>F8</kbd> reloads every folder mod.
 
 ## 6. Test it without the game
 

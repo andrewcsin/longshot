@@ -9,9 +9,13 @@ are stubs, and the SRW locks are real. The checks are:
 - a free and reallocation on another thread cannot land between the slot check and the
   store: the store holds the slot lock, so the free waits for it;
 - a raw nonzero mask with no bit inside the virtual cores stays pinned;
+- a same-core remask (the real setter, hos_thread_affinity, on another thread) that writes the cell as a take's write
+  of it begins: the cell is the one of the mask current under tls_slot_lock;
 - a take through hos_vcore_back takes the core vc_free_for would (a mask-0 thread's cached core while it is free) and
-  writes the cell, with HOS_VCORE_FAST off and on; with it on, a mask change that lands between the take's choice and
-  its take, and so sees no core held, is not lost: the take asks itself to move, and the next checkpoint moves it.
+  writes the cell, with HOS_VCORE_FAST off and on; with it on, the cached core is read under tls_slot_lock (a free and
+  reuse of its slot on another thread waits), and a remask that lands during a take, and so sees no core held, still
+  leaves the thread where the mask then current puts it: away from mask 0 (to the one core allowed) and back to mask 0
+  (#1972's review: its cached core, not the one chosen under the one-core mask), the cell naming that core.
 
 The checks run with HOS_VCORE_FAST off (unset) and on (=1).
 
@@ -60,7 +64,15 @@ typedef struct { void *p; } CONDITION_VARIABLE, *PCONDITION_VARIABLE;
 #define HOS_TLS_SLOTS 16
 typedef struct { uint64_t x[32]; volatile int poll; } Ctx;
 static int64_t now_ns = 1000000000;
-static int64_t hos_now_ns(void) { return now_ns; }
+static void (*clock_hook)(void);   /* (once, at the next read of the clock: another thread's turn) */
+static int64_t hos_now_ns(void) {
+    if (clock_hook) {
+        void (*h)(void) = clock_hook;
+        clock_hook = 0;
+        h();
+    }
+    return now_ns;
+}
 enum { HOS_CHAIN_WAIT = 1, HOS_CHAIN_WOKE, HOS_CHAIN_SIGNAL, HOS_CHAIN_SLEEP, HOS_CHAIN_AWAKE, HOS_CHAIN_PRESENT };
 #define HOS_CHAIN(kind, key) ((void)(kind), (void)(key))
 static void hos_log(const char *fmt, ...) { (void)fmt; }
@@ -132,6 +144,14 @@ static int hos_thread_wrapper_mask(HosThread *t, uint32_t *out) {
     return 1;
 }
 @VCORES@
+static void pin_by_core(HosThread *t) { (void)t; }   /* (HOS_PIN_BY_CORE off) */
+@AFFINITY@
+static HosThread *M;   /* (the hooks' thread: a lambda that is a plain function captures nothing) */
+/* the setter's turn on a host thread of its own, as SetThreadCoreMask runs on the game's thread that calls it */
+static void on_other_thread(void (*f)(void)) {
+    std::thread th(f);
+    th.join();
+}
 static int bad;
 static void check(int ok, const char *what) { if (!ok) { printf("FAIL: %s\n", what); bad = 1; } }
 static void thread(HosThread *t, const char *name, int prio, uint64_t mask) {
@@ -241,9 +261,42 @@ int main(void) {
     vc_take(&t, 0);
     check(t.tls_slots[0] == 1, "the pinned thread's cell is its core + 1");
 
+    const int fast = env_on("HOS_VCORE_FAST");
+
+    /* a same-core remask (the real setter, on another thread) that writes the cell as a take's write of it begins: the
+       take writes the cell of the mask it finds under tls_slot_lock, not of one it read before (BeanBot, #1972 L3) */
+    thread(&t, "order", 16, 3);
+    wrapper_valid = 1, wrapper_mask = 3, alias_now = 0, core_tls_slot = 0;
+    vc_nq = 0;
+    memset(vc_owner, 0, sizeof vc_owner);
+    vc_owner[1].t = &t;
+    t.vc_held = 2, t.vc_last = 2, t.tls_slots[0] = 9;
+    M = &t;
+    wrapper_hook = [] { on_other_thread([] { hos_thread_affinity(M, -1, 2); }); };   /* (to its own core alone) */
+    vc_sync_tls(&t, 1);
+    check(!wrapper_hook && t.core_mask == 2 && t.vc_kick == 0, "(the remask to the held core alone came as the take wrote)");
+    check(t.tls_slots[0] == 2, "a take's write of the cell after a same-core remask's: the cell names the core (one-core mask)");
+    memset(vc_owner, 0, sizeof vc_owner);
+
+    /* HOS_VCORE_FAST: the cached core is read with its slot validated under tls_slot_lock, as a take without vc_lock and a
+       remask on another thread read it: a free and reuse of the slot on another thread waits for the read (BeanBot, #1973
+       L5). Off, as on main: every write of the cell is under vc_lock then */
+    if (fast) {
+        thread(&t, "pref", 16, 0);
+        wrapper_valid = 1, wrapper_mask = 0, alias_now = 0;
+        core_tls_slot = 3, t.tls_slots[3] = 2;   /* the guest cached core 1 */
+        alias_helper_start.store(0), alias_helper_done.store(0), alias_helper_blocked.store(0);
+        std::thread helper(alias_helper);
+        alias_thread_arm = 1;
+        const int p = vc_pref_core(&t);
+        helper.join();
+        alias_thread_arm = 0;
+        check(p == 1 && core_tls_slot == 5, "the cached core is read before a free and reuse of its slot on another thread");
+        core_tls_slot = 0;
+    }
+
     /* a take through hos_vcore_back: the core vc_free_for would choose (a mask-0 thread's cached one while it is free),
        and the cell written; HOS_VCORE_FAST off and on */
-    const int fast = env_on("HOS_VCORE_FAST");
     thread(&t, "take0", 16, 0), thread(&other, "holder", 16, 2);
     wrapper_valid = 1, wrapper_mask = 0, alias_now = 0, core_tls_slot = 0;
     t.tls_slots[0] = 2;   /* the guest cached core 1 */
@@ -260,21 +313,43 @@ int main(void) {
     hos_vcore_away();
     vc_owner[1].t = NULL;
 
-    /* HOS_VCORE_FAST: a mask change that lands after the take chose its core, and before it took it, sees no core held
-       (vc_note_mask_change asks nobody to move); the take reads the mask again after it and asks itself */
+    /* HOS_VCORE_FAST: a remask (the real setter, on another thread) that lands while a take chooses its core sees no core
+       held and asks nobody to move; the thread still ends on a core the new mask allows, and the cell names it */
     if (fast) {
-        static HosThread *M;
         thread(&t, "remask", 16, 0);
         t.tls_slots[0] = 1;   /* the guest cached core 0 */
         M = &t;
-        wrapper_hook = [] { M->core_mask = 2; vc_note_mask_change(M); };   /* (in vc_pref_core: the choice) */
+        wrapper_hook = [] { on_other_thread([] { hos_thread_affinity(M, -1, 2); }); };   /* (in the take's choice) */
         cur = &t;
         hos_vcore_back();
-        check(!wrapper_hook && t.vc_held == 1 && t.vc_kick == 2 && t.ctx.poll == 1,
-              "a mask change between a take's choice and its take is not lost: the take asks itself to move");
         hos_vcore_checkpoint();
-        check(t.vc_held == 2 && vc_holder(1) == &t && !vc_holder(0) && t.tls_slots[0] == 2,
-              "and its next checkpoint moves it to the core the new mask allows");
+        check(!wrapper_hook && t.vc_held == 2 && vc_holder(1) == &t && !vc_holder(0) && t.tls_slots[0] == 2,
+              "a remask to one core during a take: after it and its next checkpoint the thread is on that core, the cell too");
+        hos_vcore_away();
+    }
+
+    /* HOS_VCORE_FAST, #1972 review: the other way, back to mask 0. A thread left core 0 (its cache still names it) and was
+       remasked to core 1 while it held none; its take chooses core 1, and the remask back to mask 0 lands before the take
+       is published (it sees no core held). Both cores are allowed under mask 0, so eligibility alone misses it: the take
+       must not keep core 1 and write it into the cell over the cached core 0, so that its checkpoint finds nothing to do */
+    if (fast) {
+        thread(&t, "back-to-0", 16, 0);
+        wrapper_valid = 1, wrapper_mask = 0, alias_now = 0, core_tls_slot = 0;
+        vc_nq = 0;
+        memset(vc_owner, 0, sizeof vc_owner);
+        t.tls_slots[0] = 1;   /* the guest cached core 0 */
+        cur = &t;
+        hos_vcore_back();
+        check(t.vc_held == 1 && t.tls_slots[0] == 1, "a mask-0 thread takes its cached core 0");
+        hos_vcore_away();
+        hos_thread_affinity(&t, -1, 2);   /* (while it holds no core: nobody to ask) */
+        M = &t;
+        clock_hook = [] { on_other_thread([] { hos_thread_affinity(M, -1, 0); }); };   /* (during the take) */
+        hos_vcore_back();
+        hos_vcore_checkpoint();
+        check(!clock_hook && t.core_mask == 0, "(the remask back to mask 0 came during the take)");
+        check(t.vc_held == 1 && vc_holder(0) == &t && !vc_holder(1) && t.tls_slots[0] == 1,
+              "a remask back to mask 0 during a take: the thread ends on its cached core 0, free, and the cell keeps it");
         hos_vcore_away();
     }
 
@@ -286,7 +361,8 @@ int main(void) {
 
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
-    parser.add_argument("--cxx", default="clang++")
+    # (the compiler: --cxx, then CXX, then as tests/run_all.py finds one)
+    parser.add_argument("--cxx", default=os.environ.get("CXX") or shutil.which("clang++") or shutil.which("g++") or "c++")
     parser.add_argument("--source", type=Path, default=ROOT / "host/hos_thread.c")
     args = parser.parse_args()
     src = args.source.read_text(encoding="utf-8")
@@ -294,7 +370,8 @@ def main():
     end = src.index("\n#else", src.index("int hos_cv_sleep(void *cv, void *lk, unsigned ms) {", start))
     fixture = (HARNESS.replace("@STRUCT@", block(src, "struct HosThread {") + "\ntypedef struct HosThread HosThread;")
                .replace("@CORE@", block(src, "int hos_thread_core(HosThread *t) {"))
-               .replace("@VCORES@", src[start:end]))
+               .replace("@VCORES@", src[start:end])
+               .replace("@AFFINITY@", block(src, "void hos_thread_affinity(HosThread *t, int ideal, uint64_t mask) {")))
     compiler = shutil.which(args.cxx)
     if not compiler:
         raise SystemExit("C++ compiler not found: " + args.cxx)

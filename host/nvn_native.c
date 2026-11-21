@@ -1742,9 +1742,9 @@ static size_t sweep_overwritten_copies(void) {   /* (copy_lock held) */
     logged++;
     return swept;
 }
-/* (longshot) HOS_NVN_COPY_LOCK_ONCE=1 (any value but 0, off, false, no or empty): AddControlMemory's release of the
-   recordings made in that control memory is put off to the command buffer's next EndRecording; unset or off it is made
-   at the call, as before. Off by default until a run in the game measures it; read once */
+/* (longshot) HOS_NVN_COPY_LOCK_ONCE, on unless 0 (or off, false, no, empty): AddControlMemory's release of the
+   recordings made in that control memory is put off to the command buffer's next EndRecording; =0 makes it at the call,
+   as before. Read once */
 static int copy_lock_once(void) {
     /* (read once, at the first AddControlMemory. Threads recording at once can come first together: each reads the
        switch, and the first answer stored is the one every thread keeps; -1 until then) */
@@ -1752,7 +1752,7 @@ static int copy_lock_once(void) {
     int on = __atomic_load_n(&v, __ATOMIC_RELAXED);
     if (on < 0) {
         int unread = -1;
-        on = env_on_or("HOS_NVN_COPY_LOCK_ONCE", 0);
+        on = env_on_or("HOS_NVN_COPY_LOCK_ONCE", 1);
         if (!__atomic_compare_exchange_n(&v, &unread, on, 0, __ATOMIC_RELAXED, __ATOMIC_RELAXED)) on = unread;
     }
     return on;

@@ -1,8 +1,8 @@
 """Check the recording table and guest core are available while the periodic log sink is blocked.
 
-Run python -I -B tests/test_recording_log_handoff.py [--cc <C compiler>] (default: tests/cccmd.py: $CC, else on
-Windows LONGSHOT_MINGW's clang, else clang, gcc or cc). The fixture compiles the publication section of EndRecording and
-holds its log call until the parent replies.
+Run python -I -B tests/test_recording_log_handoff.py [--cc <C compiler>] (default: tests/compiler_command.py's
+fixture_compiler: $CC, else on Windows LONGSHOT_MINGW's clang, else clang, gcc or cc). The fixture compiles the
+publication section of EndRecording and holds its log call until the parent replies.
 """
 import argparse
 from pathlib import Path
@@ -12,7 +12,7 @@ import tempfile
 from threading import Timer
 
 sys.path.insert(0, str(Path(__file__).resolve().parent))
-from cccmd import c_compiler  # noqa: E402
+from compiler_command import fixture_compiler  # noqa: E402
 from srccut import between, block  # noqa: E402
 
 ROOT = Path(__file__).resolve().parents[1]
@@ -76,7 +76,7 @@ def main():
     parser.add_argument("--cc", help="C compiler command (default: $CC, else LONGSHOT_MINGW's clang on Windows, else clang, "
                                      "gcc or cc)")
     args = parser.parse_args()
-    cc = c_compiler(args.cc, "test_recording_log_handoff")
+    cc = fixture_compiler(args.cc, "test_recording_log_handoff")
     source = (ROOT / "host/nvn_native.c").read_text()
     func = block(source, "NV(nvnCommandBufferEndRecording)")
     publish = between(func, "    AcquireSRWLockExclusive(&copy_lock);", "    if (watch_draw_cmd")

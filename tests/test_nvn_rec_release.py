@@ -24,8 +24,8 @@ recording): allocated by the host's checked allocation with copy_lock not held, 
 published first wins, the other is freed), HOS_NVN_REC_SHIFT read once, in a fresh process for each value: unset, 0, 12,
 24, 25, 99999999999999999999 and x, and 12 again.
 
-python -I -B tests/test_nvn_rec_release.py [--cc <C compiler>]   (default: tests/cccmd.py: $CC, else on Windows
-LONGSHOT_MINGW's clang, else clang, gcc or cc)
+python -I -B tests/test_nvn_rec_release.py [--cc <C compiler>]   (default: tests/compiler_command.py's fixture_compiler:
+$CC, else on Windows LONGSHOT_MINGW's clang, else clang, gcc or cc)
 """
 import argparse
 import os
@@ -35,7 +35,7 @@ import sys
 import tempfile
 
 sys.path.insert(0, str(Path(__file__).resolve().parent))   # (tests/srccut.py: python -I leaves this folder off the path)
-from cccmd import c_compiler   # noqa: E402
+from compiler_command import fixture_compiler   # noqa: E402
 from srccut import block, between   # noqa: E402
 
 
@@ -583,7 +583,7 @@ def main():
     parser.add_argument("--cc", help="C compiler command (default: $CC, else LONGSHOT_MINGW's clang on Windows, else clang, "
                                      "gcc or cc)")
     args = parser.parse_args()
-    cc = c_compiler(args.cc, "test_nvn_rec_release")
+    cc = fixture_compiler(args.cc, "test_nvn_rec_release")
     nvn = (ROOT / "host" / "nvn_native.c").read_text(encoding="utf-8")
     ref, new = sources(nvn)
     fails = 0

@@ -55,3 +55,20 @@ def compiler_command(variable, *fallbacks):
     if configured:
         return parse_compiler(configured)
     return [next((path for name in fallbacks if (path := shutil.which(name))), None)]
+
+
+def fixture_compiler(given, who):
+    """The C compiler a game-free check builds its fixture with, as a command: --cc `given` (None: not passed), else
+    $CC, each a program or a command with its arguments (parse_compiler); else on Windows the configured llvm-mingw's
+    clang (LONGSHOT_MINGW: run_all.py sets it to the clone's folder); else clang, gcc or cc on PATH. `who` names the
+    check in the stop when there is none"""
+    for value in (given, os.environ.get("CC")):
+        if value and value.strip():
+            return parse_compiler(value.strip())
+    mingw = os.environ.get("LONGSHOT_MINGW", "") if sys.platform == "win32" else ""
+    if mingw and os.path.isfile(os.path.join(mingw, "bin", "clang.exe")):
+        return [os.path.join(mingw, "bin", "clang.exe")]
+    for name in ("clang", "gcc", "cc"):
+        if path := shutil.which(name):
+            return [path]
+    raise SystemExit("%s: no C compiler (pass --cc or set CC)" % who)

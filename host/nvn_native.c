@@ -1171,19 +1171,22 @@ static void wait_note(int kind, int64_t t0) {
         InterlockedCompareExchange64(&last, now, 0);
     }
 }
-/* (longshot) HOS_NVN_NO_IDLE_AWAY=1 (experiment, off): the virtual core is kept across NVN calls that do not wait, an
-   nvnSyncWait poll of a fence the GPU has not reached (nvnSyncWait) and an nvnWindowAcquireTexture with no pacing to
-   sleep for (the pacing's sleep gives the core up itself: nn_vi.c hos_vi_native_acquire, hos_thread.c sleep_away).
-   Given up and taken again around a wait of no time, the core can go to a waiter and this thread then waits for one
-   (vc_acquire: up to a time slice when the holder is as good). Read once, said once in the log */
+/* (longshot) HOS_NVN_NO_IDLE_AWAY=1 (experiment, off): a thread that holds its virtual core keeps it across an
+   nvnWindowAcquireTexture with no pacing to sleep for (nvnWindowAcquireTexture). Given up and taken again around a wait
+   of no time, the core can go to a waiter and this thread then waits for one (vc_acquire: up to a time slice when the
+   holder is as good). A thread with no core (one that escaped a long wait for one, or inside an outer block) goes the
+   usual way, so an escaped thread still takes a free core after the call. nvnSyncWait is not changed: its second probe
+   can flush queued work and take the renderer's locks even at timeout 0, so the core is given up around it. Read once,
+   through an atomic (two first callers may both read it: both have the same value), said once in the log */
 static int no_idle_away(void) {
-    static volatile LONG v = -1;
-    const LONG s = v;
-    if (s >= 0) return (int)s;
-    const LONG on = env_on("HOS_NVN_NO_IDLE_AWAY");
-    if (InterlockedCompareExchange(&v, on, -1) == -1 && on)
-        hos_log("nvn: the virtual core is kept across NVN calls that do not wait (HOS_NVN_NO_IDLE_AWAY)");
-    return (int)on;
+    static int v = -1;
+    int on = __atomic_load_n(&v, __ATOMIC_RELAXED);
+    if (on >= 0) return on;
+    on = env_on("HOS_NVN_NO_IDLE_AWAY");
+    int unread = -1;
+    if (__atomic_compare_exchange_n(&v, &unread, on, 0, __ATOMIC_RELAXED, __ATOMIC_RELAXED) && on)
+        hos_log("nvn: the virtual core is kept across an nvnWindowAcquireTexture with no pacing to sleep for (HOS_NVN_NO_IDLE_AWAY)");
+    return on;
 }
 /* never fenced: times out, as on the console; fenced: released once the GPU reached the fence */
 NV(nvnSyncWait) {
@@ -1196,11 +1199,6 @@ NV(nvnSyncWait) {
     if (rx_nvn_wait(s->fence, 0)) { RET(NVN_SYNC_WAIT_RESULT_ALREADY_SIGNALED); return; }
     static int block = -1;   /* HOS_NVN_SYNC_BLOCK=1 (experiment): a poll waits for the GPU */
     if (block < 0) block = env_on("HOS_NVN_SYNC_BLOCK");
-    if (!block && !U64(1) && no_idle_away()) {   /* (a poll: timed out already, the core kept; counted as before) */
-        wait_note(1, hos_now_ns());
-        RET(NVN_SYNC_WAIT_RESULT_TIMEOUT_EXPIRED);
-        return;
-    }
 #ifdef TRACY_ENABLE
     HT_WAIT(tz, "nvnSyncWait");
     HT_ZONE_TEXTF(tz, "fence %llu, timeout %.3f ms, lr %#llx", (unsigned long long)s->fence, U64(1) / 1e6,
@@ -2581,6 +2579,8 @@ static const nvn_tex *win_tex(const nvn_win *o, int i) {
     return (const nvn_tex *)gw(o->tex[i], sizeof(nvn_tex));
 }
 void hos_vi_native_acquire(int active);
+int64_t hos_vi_native_until(int active);
+void hos_vi_native_sleep_until(int64_t until);
 int hos_vi_present_trace_enabled(void);
 void hos_vi_native_presented(const int64_t phases[4]);
 NV(nvnWindowBuilderSetDefaults) {
@@ -2663,11 +2663,17 @@ NV(nvnWindowAcquireTexture) {
 #ifdef TRACY_ENABLE
         HT_WAIT(tz, "nvnWindowAcquireTexture");   /* (the frame's pacing: host/nn_vi.c) */
 #endif
-        if (no_idle_away()) {   /* (the pacing's sleep gives the core up when there is something to sleep for) */
-            hos_vi_native_acquire(o->active ? o->active : o->ntex);
+        const int active = o->active ? o->active : o->ntex;
+        if (no_idle_away() && hos_vcore_held()) {   /* (HOS_NVN_NO_IDLE_AWAY: the core kept when there is no sleep) */
+            const int64_t until = hos_vi_native_until(active);
+            if (until) {   /* (as below; the pacing's deadline kept, its sleep counted apart from the wait for a core) */
+                const int away = hos_vcore_away();
+                hos_vi_native_sleep_until(until);
+                if (away) hos_vcore_back();
+            }
         } else {
             const int away = hos_vcore_away();
-            hos_vi_native_acquire(o->active ? o->active : o->ntex);
+            hos_vi_native_acquire(active);
             if (away) hos_vcore_back();
         }
     }

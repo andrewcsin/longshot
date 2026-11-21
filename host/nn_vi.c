@@ -229,16 +229,22 @@ int hos_vi_native_interval(Ctx *c, int requested) {
    that behaviour */
 static int64_t shown_at[16];
 static volatile LONG64 shown_count;
-void hos_vi_native_acquire(int active) {
+/* The pacing's deadline for this acquire (ns, hos_now_ns's clock), or 0 when there is nothing to sleep for */
+int64_t hos_vi_native_until(int active) {
     static int no_pacing = -1, double_buffered = -1;
     if (no_pacing < 0) no_pacing = env_on("HOS_NO_PACING");
     if (double_buffered < 0) double_buffered = env_on("HOS_VI_DOUBLE");
-    if (no_pacing || !next_frame_at) return;
+    if (no_pacing || !next_frame_at) return 0;
     int64_t until = next_frame_at;
     if (!double_buffered && active >= 2) {
         const int64_t n = shown_count, frame = n - active + 1;   /* (the frame whose showing frees this texture) */
         until = frame >= 0 && frame < n ? shown_at[frame & 15] : 0;
     }
+    return until > hos_now_ns() ? until : 0;
+}
+/* Sleeps until the deadline, the time left taken now, and counts the sleep as the pacing's. A caller that gives its
+   virtual core up around it (nvn_native.c) does so outside: the wait to take one again is not the pacing's */
+void hos_vi_native_sleep_until(int64_t until) {
     const int64_t now = hos_now_ns();
     if (until > now) {
         extern volatile int64_t hos_acquire_slept_ns;   /* (host/hos_thread.c: the FPS counter's Breakdown, its pacing) */
@@ -246,6 +252,10 @@ void hos_vi_native_acquire(int active) {
         hos_sleep_ns(until - now);
         if (hos_fps_timing) InterlockedAdd64(&hos_acquire_slept_ns, hos_now_ns() - now);
     }
+}
+void hos_vi_native_acquire(int active) {
+    const int64_t until = hos_vi_native_until(active);
+    if (until) hos_vi_native_sleep_until(until);
 }
 /* (mkw-recomp) MKW's frame pacer (0x806bcbb0, x19 when it sets the interval: nvn_native.c): its measured frame time
    (+0x128, ticks), its running excess (+0x218) and interval (+0x214), logged with the frame rate */

@@ -123,7 +123,7 @@ SW(HOS_NVN_DEVINFO_LOG, diag, bool, "off", "Logs every nvnDeviceGetInteger query
 SW(HOS_NVN_HOLD, attempt, bool, "off: command buffers go to the replay at the submit", "Holds submitted command buffers until the queue is flushed, as NVN does.")
 SW(HOS_NVN_LOG_OBJECTS, diag, bool, "off", "Logs NVN object creation and setup calls.")
 SW(HOS_NVN_LOG_VMAP, diag, string, "off", "Logs virtual pools and the mappings into pools from the given GPU address (hex) up.")
-SW(HOS_NVN_NO_IDLE_AWAY, attempt, bool, "off: the virtual core is given up around every nvnSyncWait and nvnWindowAcquireTexture", "=1 keeps it across an nvnSyncWait poll of a fence not reached and an nvnWindowAcquireTexture with no pacing to sleep for (the pacing's sleep still gives it up); read once.")
+SW(HOS_NVN_NO_IDLE_AWAY, attempt, bool, "off: with virtual cores on, nvnWindowAcquireTexture gives the thread's core up around the frame's pacing and takes it again, also when there is nothing to sleep for", "=1: a thread that holds its core keeps it when there is nothing to sleep for; a paced acquire still gives it up around the sleep, and a thread with no core (after an escape) still takes one after the call. nvnSyncWait is not changed. Read once, at the first acquire.")
 SW(HOS_NVN_NO_SWEEP, kill, bool, "sweep on: overwritten command recordings' copies are freed in slices", "Never sweeps the copies of command recordings the game has overwritten.")
 SW(HOS_NVN_REC_SHIFT, tune, int, "16", "The page shift (12-24) the command recordings' hash buckets are keyed by.")
 SW(HOS_NVN_STRICT, diag, bool, "off: an unimplemented NVN call is logged once and answered 0", "Stops the game at the first NVN call that is not implemented.")

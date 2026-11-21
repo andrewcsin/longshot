@@ -2189,6 +2189,11 @@ int hos_vcore_away(void) {
     vc_release(t);
     return 1;
 }
+/* 1 when the calling guest thread holds a virtual core now (0 with none: escaped, inside a block, or no virtual cores) */
+int hos_vcore_held(void) {
+    HosThread *t = cur;
+    return hos_vcores_on() && t && t->vc_held;
+}
 void hos_vcore_back(void) {
     HosThread *t = cur;
     if (!hos_vcores_on() || !t) return;
@@ -2234,6 +2239,7 @@ int hos_cv_sleep(void *cv, void *lk, unsigned ms) {
 #else
 int hos_vcores_on(void) { return 0; }
 int hos_vcore_away(void) { return 0; }
+int hos_vcore_held(void) { return 0; }
 void hos_vcore_back(void) {}
 void hos_vcore_checkpoint(void) {}
 void hos_vcore_yield(void) {}

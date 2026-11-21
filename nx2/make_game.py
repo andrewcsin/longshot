@@ -3261,9 +3261,11 @@ def main(a=None):
                     write_lift_key(work, key)
                 else:
                     inputs = lift_key(exefs, work, env, planning=False)   # (what the lift reads and does not write, as it starts)
+                    lift_started = time.monotonic()
                     run(PY + ["nx2/lift.py", "--standalone", "--write", "--exefs", exefs, "--work", work], env, lift_progress(work))
                     if os.path.isfile(os.path.join(work, "sa", "gen", "code_hot.c")):
                         run(PY + ["nx2/split_hot.py", os.path.join(work, "sa", "gen")], env)   # (eight files side by side: ~6 minutes, not 79)
+                    print("lift and split: %.1fs wall time" % (time.monotonic() - lift_started), flush=True)
                     # (the lift writes inputs of the next one: split_hot's kept pieces, image/hot_pieces.txt, which the key hashes. Its key is
                     # taken again now, from what the next build reads: taken before, in a fresh work folder (no hot_pieces.txt yet) it never
                     # matches the next build's, which translates the game again for nothing). Only when nothing else it reads changed while it ran: a
@@ -3559,6 +3561,9 @@ def main(a=None):
     print("\n".join(PHASES.table()), flush=True)
     print("the build took %s, compiled in %s%s" % (clock(total_seconds), clock(compile_seconds),
                                                     "" if previous is None else " (the last one %s)" % clock(previous)), flush=True)
+    executable = os.path.join(game_dir, BESIDE[0])
+    if os.path.isfile(executable):
+        print("executable size: %d bytes" % os.path.getsize(executable), flush=True)
     say("times", "%.0f" % total_seconds, "%.0f" % compile_seconds, "-1" if previous is None else "%.0f" % previous)
     # (after the times: they stay comparable from build to build, without a GPU's minutes that can be switched off)
     if getattr(a, "compile_shaders", None):   # (the choice kept in the folder: the game's own preparations at a start follow it)

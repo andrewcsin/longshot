@@ -437,6 +437,10 @@ int main(int argc, char **argv) {
     CHECK(modui_host_snapshot() == NULL);
 
     ModRt *a = mod("a"), *b = mod("b"), *c = mod("c");
+    /* (their manifests' names: a's and c's the same, b's none, so b is its id) */
+    static ModManifest man_a, man_c;
+    man_a.name = (char *)"Alpha", man_c.name = (char *)"Alpha";
+    a->man = &man_a, c->man = &man_c;
     ModRt *run[3] = {a, b, c};
     modrt_running = run, modrt_nrunning = 3;
 
@@ -447,6 +451,7 @@ int main(int argc, char **argv) {
     CHECK(faults == 0);
     const MkwVkUiSnapshot *s1 = frame();
     CHECK(s1 && s1->version == MKWVK_UI_SNAPSHOT_VERSION && s1->nsurfaces == 1 && s1->nmods == 1);
+    CHECK(!strcmp(s1->mods[0].id, "a") && !strcmp(s1->mods[0].name, "Alpha"));   /* (its name for the title bar, not its id) */
     CHECK(s1->surfaces[0].kind == MKWVK_UI_SURFACE_WINDOW && !strcmp(s1->surfaces[0].key, "main") &&
           !strcmp(s1->surfaces[0].title, "Hi") && !s1->surfaces[0].focus);   /* (no focus unless asked) */
     const MkwVkUiNode *w = &s1->nodes[s1->surfaces[0].root];
@@ -709,6 +714,8 @@ int main(int argc, char **argv) {
     modui_frame_begin();
     const MkwVkUiSnapshot *s9 = frame();
     CHECK(s9 && !by_id(s9, "b", 1) && by_id(s9, "c", 1) && surfaces(s9, MKWVK_UI_SURFACE_HUD) == 1 && s9->nmods == 2);
+    /* (a and c share a name: each is told apart by its id) */
+    CHECK(!strcmp(s9->mods[0].name, "Alpha (a)") && !strcmp(s9->mods[1].name, "Alpha (c)"));
 
     /* ---- a stopped mod: refused, no fault ---- */
     a->stopped = 1;

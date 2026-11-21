@@ -158,6 +158,25 @@ export default {
       assert.ok(text.includes(s), `${s} in: ${text}`);
   },
 
+  "mods by their names; the id only beside a name two mods share, and under the name in the mod's pane": async (game, assert) => {
+    game.fakeMod("mooki/enemy-names", { name: "Enemy Names" });
+    game.fakeMod("mooki/aaa", { name: "Twins" });
+    game.fakeMod("mooki/bbb", { name: "Twins" });
+    game.modStats("mooki/bbb", { logs: [{ frame: 7, level: "warn", text: "b1" }] });
+    await open(game);
+    const t = listText(game);
+    for (const s of ["Enemy Names", "Twins (mooki/aaa)", "Twins (mooki/bbb)"])
+      assert.ok(t.includes(s), `${s} in: ${t}`);
+    assert.ok(!t.includes("mooki/enemy-names"), t);
+    await choose(game, 1);
+    assert.ok(game.ui.query({ type: "Text", text: /^Enemy Names / }) && windowText(game).includes("mooki/enemy-names"),
+      windowText(game));
+    await tab(game, 1);
+    assert.ok(game.ui.query("7  [Twins (mooki/bbb)]  warn: b1"), game.ui.text(game.ui.find({ type: "List" })));
+    const options = game.ui.find({ type: "Choice", label: "Mod" }).props.options as string[];
+    assert.deepEqual(options.slice(2), ["Enemy Names", "Twins (mooki/aaa)", "Twins (mooki/bbb)"]);
+  },
+
   "moving the table's selection (the arrows, the D-pad) shows that mod, and it is kept": async (game, assert) => {
     game.fakeMod("mooki/aaa", {});
     game.fakeMod("mooki/bbb", {});

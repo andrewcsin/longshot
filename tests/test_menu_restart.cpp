@@ -91,6 +91,12 @@ int main() {
     CHECK("a live mod's switch is not a restart's", ch.switched.empty() && !ch.moved);
     ch = mr::mod_changes(start, {{"Textures", false}, {"Randomizer", false}, {"Music", false, false, true}}, "On", "Off");
     CHECK("beside a mod a restart switches", ch.switched == Texts{"Textures (Off)"});
+    // (a manifest mod: matched by its id, said by its name, Mod::label; none given, its name as before)
+    const Mods ids = {{"local/enemy-names", false, false, false, "Enemy Names"}, {"Folder mod", true}};
+    ch = mr::mod_changes(ids, {{"local/enemy-names", true, false, false, "Enemy Names"}, {"Folder mod", false}}, "On", "Off");
+    CHECK("a mod by its name, not its id", ch.switched == (Texts{"Enemy Names (On)", "Folder mod (Off)"}) && !ch.moved);
+    ch = mr::mod_changes(ids, {{"local/enemy-names", false, false, false, "Renamed"}, {"Folder mod", true}}, "On", "Off");
+    CHECK("a new name alone is not a switch", ch.switched.empty() && !ch.moved);
 
     // the restart line's forms, the fullest first (the menu shows the first that fits)
     const Texts two = {"Output resolution", "Profile"};

@@ -314,6 +314,10 @@ void memory_collect_written();
 /// RX_VK_CAPTURE (on with the mirrors; =0 off): at a submit, on the submitting thread, the pages the CPU wrote since the
 /// last one, and a copy of them as they are then; the replay stamps them and fills the mirrors from that copy
 void memory_capture_submit();
+/// (longshot) the same, on the submitting thread's submit with the replay on that thread, which collects next: with
+/// RX_VK_COLLECT_AHEAD=1 its capture starts the collection's scan on a thread of its own once its own scan is done
+/// (vk_memory.cpp collect_ahead_start)
+void memory_capture_submit_collecting();
 /// The replay of the next submit: its capture (false: none, the pages are collected now as before)
 bool memory_take_capture(uint64_t value, uint64_t completed);
 int64_t memory_late_wait_ns();   // (longshot: RX_VK_FRAME_TRACE's late_wait_ms)

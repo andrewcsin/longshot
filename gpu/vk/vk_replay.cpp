@@ -7747,7 +7747,7 @@ void submit_q(const uint64_t* handles, int n, uint64_t queue) {
         // frames. OoT's GPU culling alternates two list sets: every other frame its setup read the next frame's records,
         // counted into the other set, and the foliage, grass, characters and particles of that frame were never drawn.
         // With it the syncs take the submits' captures, as the console's GPU sees its memory.
-        memory_capture_submit();
+        memory_capture_submit_collecting();   // (longshot: RX_VK_COLLECT_AHEAD's scan from it, for submit_memory_work)
         memory_check_expect_capture(memory_check_capture_seq());   // (RX_VK_MEM_CHECK: taken below, on this thread)
         // (RX_VK_SUBMIT_DELAY_US=<us> (a test): a console's GPU starts later than this replay does. Does what a submission reads
         // arrive just after it, from the game's other threads?)

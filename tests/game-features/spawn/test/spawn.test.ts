@@ -26,6 +26,7 @@ export default {
     assert.deepEqual(said(game, "spawn "), ["spawn Enemy_NoSuchActor: null"]);
     game.setFlag(TYPE, 2).setFlag(ASK, 2);
     await game.frames(3);
+    assert.deepEqual(game.actors({ file: "Obj_Pot_A_01" }).map((a) => a.file), ["Obj_Pot_A_01"]);
     game.enterMap("LostWood_Child");
     await game.frames(1);
     assert.deepEqual(game.spawned.ended.map((s) => s.why), ["refused", "closed"]);
@@ -42,7 +43,7 @@ export default {
       await made;
       assert.deepEqual(said(game, "spawn Enemy_Octorok"), ["spawn Enemy_Octorok: made"]);
       const me = game.player()!.position!;
-      const near = game.actors({ type: "Enemy_Octorok" }).filter((a) => a.position !== null
+      const near = game.actors({ file: "Enemy_Octorok" }).filter((a) => a.position !== null
         && Math.hypot(a.position.x - me.x, a.position.z - (me.z + 4)) < 1.5);
       assert.ok(near.length >= 1, "the Octorok stands where it was asked for");
       const gone = game.waitFor(() => said(game, "removed Enemy_Octorok").length > 0, 600);

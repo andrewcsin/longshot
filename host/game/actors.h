@@ -7,16 +7,18 @@
      - at the acquire phase (main thread) game_actors_poll turns what was recorded into the list: an actor seen for the
        first time is spawned, one not seen for GAME_ACTORS_GONE_FRAMES frames that saw actors (or whose class is no
        longer GameActor) is removed, one whose life went from above 0 to 0 died. Another actor at a known address (its
-       components or life component others, its type another or readable for the first time, or dead and alive again)
-       is the old one removed and a new one spawned, with a new generation. The game's own creation and deletion of
+       components or life component others, its type or file another or readable for the first time, or dead and alive
+       again) is the old one removed and a new one spawned, with a new generation. The game's own creation and deletion of
        actors were not found as hook sites, so spawned and removed are what the frames show, not the game's own moments
        (an actor the game stops updating, frozen out of range, is removed and spawns again when it is updated). The
        events are fired once the list is whole, removed first, then spawned, then died;
      - the type is the name of the actor's resource (its life component's, its LifeParam's name: "Player",
        "Enemy_Octorok", "Pot" for a pot of any file); an actor with no life component (most of a map's) has its actor
-       file's name instead ([actor + 0x260]: "Obj_Pot_A_01", what a spawn asks for and checks its actor by,
-       host/game/spawn.c), so a type is the file name only where the life's is not there; its position the
-       three floats at +0x31c (metres; Link's, read the same way by host/game/player.c), its life and maximum its life
+       file's name instead, so a type is the file name only where the life's is not there. The file's name is every
+       actor's own too (file: [actor + 0x260], "Obj_Pot_A_01", what a spawn asks for and checks its actor by,
+       host/game/spawn.c), its text read once an actor (again only when its pointer changes): what tells apart the
+       actors of one type (every pot "Pot", every character "NpcCommon"). Its position the three floats at +0x31c
+       (metres; Link's, read the same way by host/game/player.c), its life and maximum its life
        component's (the event query QueryActorLife reads them there). Actors without a life component have no life.
      - its rotation (a 3x3 by rows), scale, velocity (its main rigid body's), ground (its character controller's), shown
        (its model's) and its liftable component's state, each where the game's own queries read it (GAME_ACTOR_*_AT
@@ -96,6 +98,8 @@ typedef struct {
     uint32_t id, generation;     /* the handle: the slot (from 1) and its use; never the actor's address */
     uint64_t address;            /* (the host's own: never handed to a script) */
     char type[GAME_ACTOR_TYPE];  /* "" when it could not be read */
+    char file[GAME_ACTOR_TYPE];  /* its actor file's name ([actor + GAME_ACTOR_FILE_AT]); "" when it could not be read */
+    uint64_t file_at;            /* (the host's own: the pointer file was read from, so it is read again only when it changes) */
     unsigned have;               /* GAME_ACTOR_* */
     float pos[3];
     int32_t life, max_life;      /* quarter hearts */

@@ -60,7 +60,9 @@
      actor <address> <type> <life|-> <max|-> [x y z]   the scripted game has this actor (added, or its values
                                   changed; at (1.5, 2, -3) unless given); the next frame's poll sees it
      actors <n> <address>         n actors from address on (+0x100 each), on a grid 4 m apart (25 a row, from (0, 0, 0)):
-                                  every fifth an Enemy_Octorok or an Enemy_Keese, the rest Npc_Mido and Obj_Pot; life 8 8
+                                  every fifth an Enemy_Octorok or an Enemy_Keese, the rest Npc_Mido and Obj_Pot; life 8 8;
+                                  each one's file its type, but a pot's: Obj_Pot_A_01 in the even tens, Obj_Pot_B_01 the odd
+     actorfile <address> <file>   the actor's file is that (an `actor` line gives it its type's)
      cost                         each running mod's last frame: "cost <id> <cpu ns> <average ns> <API ns> <calls>
                                   <GC runs>" (ModRtCost), then "costname <id> <name> <ns> <calls>" for each API call by name
      uicost                       each running mod's UI since it was made: "uicost <id> <commits> <ops> <bytes>
@@ -529,7 +531,8 @@ uint32_t game_flag_hash(const char *name, size_t n) { return modrt_game_flag_has
 
 /* (actors: host/game/actors.c's place. The scripted actors, and the list the last poll made of them, with the same
    rules: a new address is spawned, a missing one removed, a life gone to 0 died; handles are slot and generation) */
-static struct { uint64_t address; char type[GAME_ACTOR_TYPE]; int life, max, lift; float pos[3]; } scripted[GAME_ACTORS_MAX];
+static struct { uint64_t address; char type[GAME_ACTOR_TYPE], file[GAME_ACTOR_TYPE]; int life, max, lift; float pos[3]; }
+    scripted[GAME_ACTORS_MAX];
 static int nscripted, actors_on;
 static GameActor alist[GAME_ACTORS_MAX];
 static int nalist;
@@ -547,6 +550,7 @@ void game_actors_watch(int on) {
 int game_actors_watching(void) { return actors_on; }
 static void scripted_into(GameActor *a, int k) {
     snprintf(a->type, sizeof a->type, "%s", scripted[k].type);
+    snprintf(a->file, sizeof a->file, "%s", scripted[k].file);
     a->have = GAME_ACTOR_POS;
     for (int i = 0; i < 3; i++) a->pos[i] = scripted[k].pos[i];
     if (scripted[k].life >= 0 && life_component) a->have |= GAME_ACTOR_HAS_LIFE, a->life = scripted[k].life;
@@ -1634,12 +1638,17 @@ int main(void) {
             if (k < nscripted) {
                 scripted[k].address = address;
                 snprintf(scripted[k].type, sizeof scripted[k].type, "%s", argv[2]);
+                snprintf(scripted[k].file, sizeof scripted[k].file, "%s", argv[2]);   /* (actorfile gives another) */
                 scripted[k].life = strcmp(argv[3], "-") ? atoi(argv[3]) : -1;
                 scripted[k].max = strcmp(argv[4], "-") ? atoi(argv[4]) : -1;
                 if (argc == 8)
                     for (int i = 0; i < 3; i++) scripted[k].pos[i] = (float)atof(argv[5 + i]);
                 scripted[k].lift = -1;
             }
+        } else if (!strcmp(c, "actorfile") && argc == 3) {   /* (its actor file's name: its type's unless given) */
+            const uint64_t address = strtoull(argv[1], NULL, 0);
+            for (int k = 0; k < nscripted; k++)
+                if (scripted[k].address == address) snprintf(scripted[k].file, sizeof scripted[k].file, "%s", argv[2]);
         } else if (!strcmp(c, "actorlift") && argc == 3) {   /* (a liftable's state: GAME_LIFT_*) */
             const uint64_t address = strtoull(argv[1], NULL, 0);
             for (int k = 0; k < nscripted; k++)
@@ -1652,6 +1661,9 @@ int main(void) {
             for (int i = 0; i < n && nscripted < GAME_ACTORS_MAX; i++, nscripted++) {
                 scripted[nscripted].address = base + 0x100u * (uint64_t)i;
                 snprintf(scripted[nscripted].type, sizeof scripted[nscripted].type, "%s", types[i % 10]);
+                /* (its file its type's, but the pots': Obj_Pot_A_01 in the even tens, Obj_Pot_B_01 in the odd) */
+                snprintf(scripted[nscripted].file, sizeof scripted[nscripted].file, "%s",
+                         strcmp(types[i % 10], "Obj_Pot") ? types[i % 10] : (i / 10) % 2 ? "Obj_Pot_B_01" : "Obj_Pot_A_01");
                 scripted[nscripted].life = 8, scripted[nscripted].max = 8;
                 scripted[nscripted].lift = -1;
                 scripted[nscripted].pos[0] = 4.0f * (float)(i % 25), scripted[nscripted].pos[1] = 0;

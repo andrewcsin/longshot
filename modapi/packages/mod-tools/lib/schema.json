@@ -1,6 +1,6 @@
 {
  "generated": "modapi/generate.py from modapi/schema/*.toml; do not edit",
- "schemaSha256": "7409435851f3943985d0f9555c2b6db94464b64323fe1b20fdca8d857f883f64",
+ "schemaSha256": "1f88be4aaa893da1763b123825f31955b02adbab189427c07885d83aaff90a6c",
  "version": "0.1",
  "modules": [
   {
@@ -3614,6 +3614,13 @@
      "feature": null
     },
     {
+     "name": "file",
+     "type": {
+      "kind": "string"
+     },
+     "feature": null
+    },
+    {
      "name": "key",
      "type": {
       "kind": "string"
@@ -3683,6 +3690,13 @@
     },
     {
      "name": "typePrefix",
+     "type": {
+      "kind": "string"
+     },
+     "feature": null
+    },
+    {
+     "name": "file",
      "type": {
       "kind": "string"
      },
@@ -3814,6 +3828,13 @@
      "feature": null
     },
     {
+     "name": "file",
+     "type": {
+      "kind": "string"
+     },
+     "feature": null
+    },
+    {
      "name": "key",
      "type": {
       "kind": "string"
@@ -3872,6 +3893,13 @@
     },
     {
      "name": "type",
+     "type": {
+      "kind": "string"
+     },
+     "feature": null
+    },
+    {
+     "name": "file",
      "type": {
       "kind": "string"
      },
@@ -4026,6 +4054,13 @@
      "feature": null
     },
     {
+     "name": "file",
+     "type": {
+      "kind": "string"
+     },
+     "feature": null
+    },
+    {
      "name": "lift",
      "type": {
       "kind": "enum",
@@ -4102,6 +4137,13 @@
      "feature": null
     },
     {
+     "name": "file",
+     "type": {
+      "kind": "string"
+     },
+     "feature": null
+    },
+    {
      "name": "amount",
      "type": {
       "kind": "unit",
@@ -4164,6 +4206,13 @@
     },
     {
      "name": "type",
+     "type": {
+      "kind": "string"
+     },
+     "feature": null
+    },
+    {
+     "name": "file",
      "type": {
       "kind": "string"
      },

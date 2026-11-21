@@ -227,3 +227,29 @@ run("answer: a hook that throws or answers something else gives no answer, and i
     JSON.stringify(game.faults));
 }, { strict: false });
 
+
+// (an actor's file beside its type, as host/game/actors.c reads them: a filter of list(), the events and answer() by it;
+// an actor with no type has its file's as its type)
+run("file: list(), the events and answer() by an actor's file; no type: its file's", mod(`
+  import { answer, list, spawned } from "longshot/actors";
+  import { update } from "longshot/game";
+  import log from "longshot/log";
+  spawned.on((e) => log.info("spawned " + e.type + "/" + e.file), { file: "Obj_Pot_A_01" });
+  answer("isThrown", { file: "Obj_Pot_B_01" }, () => true);
+  try { answer("isThrown", { file: "" }, () => true); log.info("took"); } catch (e) { log.info("empty " + e.name); }
+  let n = 0;
+  update.on(() => {
+    if (++n !== 2) return;
+    log.info("list " + list({ type: "Pot" }).length + " " + list({ file: "Obj_Pot_A_01" }).map((a) => a.key).length + " "
+      + list({ type: "Pot", file: "Obj_Pot_B_01" }).length + " " + list({ file: "Obj_Box" }).map((a) => a.type).join(","));
+  });
+`), async (game) => {
+  game.enterMap("KokiriForest_Child")
+    .setActor("a1", { type: "Pot", file: "Obj_Pot_A_01" }).setActor("a2", { type: "Pot", file: "Obj_Pot_A_01" })
+    .setActor("b", { type: "Pot", file: "Obj_Pot_B_01" }).setActor("box", { file: "Obj_Box" });
+  await game.frames(3);
+  check(eq(texts(game), ["empty ArgumentError", "spawned Pot/Obj_Pot_A_01", "spawned Pot/Obj_Pot_A_01", "list 3 2 1 Obj_Box"]),
+    "file: the event filter, list(), a type from the file", JSON.stringify(texts(game)));
+  check(eq(game.answers("isThrown"), { b: true }), "file: answer() asked about that file's only",
+    JSON.stringify(game.answers("isThrown")));
+});

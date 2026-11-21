@@ -27,7 +27,8 @@ frame and hides behind walls.
 |---|---|
 | `actor` | the actor's handle (below) |
 | `key` | a text naming this actor, the same in each of its snapshots and events and never another's: to keep things by actor |
-| `type` | the game's own name for its kind: the name of its life parameters, `Player` for Link, `Enemy_Octorok`, `Pot` for every pot (an actor with no life component: its actor file's name); empty when it could not be read. Not always the name `spawn` takes: see [Spawning](#spawning) |
+| `type` | the game's own name for its kind: the name of its life parameters, `Player` for Link, `Enemy_Octorok`, `Pot` for every pot, `NpcCommon` for every character (an actor with no life component: its actor file's name); empty when it could not be read. Not always the name `spawn` takes: see [Spawning](#spawning) |
+| `file` | the name of its actor file, `Obj_Pot_A_01`, `Enemy_Octorok`: what `spawn` takes to make another, and what tells apart the actors that share a type (each character, each kind of pot); empty when it could not be read |
 | `frame` | the game frame of the snapshot |
 | the fields below | what the game keeps of it, [each with its unit and how sure it is](#what-an-actor-reads) |
 
@@ -42,6 +43,7 @@ and the host chooses them before any object is made:
 |---|---|
 | `type` | the actors of exactly this type (`"Enemy_Octorok"`) |
 | `typePrefix` | the actors whose type starts with it (`"Enemy_"`: every enemy) |
+| `file` | the actors of exactly this actor file (`"Obj_Pot_A_01"`), or `:id` for the mod's own |
 | `key` | one actor, by its key |
 | `near: { position, within }` | the actors within `within` metres of `position` (`player.state().position`, or an actor's); one whose position could not be read is never near |
 | `nearest: true` | nearest to `near`'s point first (`near` must be given) |
@@ -109,11 +111,12 @@ that takes its place. Handles are not compared with `===` (two snapshots of one 
 | `lifted`, `thrown`, `dropped` | something liftable was picked up, thrown, or left the hand ([below](#lifting-and-throwing)) |
 | `damaged` | an actor was hit: once a hit, with `amount` (after the mods' [rules](rules.md)), the `life` it left and `sourceKind` (`player`, `other` or null) |
 
-The first three carry `{ actor, key, type, frame }`, and every event takes a filter instead of options:
-`spawned.on(fn, { type: "Enemy_BigOcto" })` calls `fn` for that type only, `died.on(fn, { key })` for one actor (every
-field given must hold). They fire in the table's order, after the items' events, once the frame's list is whole: a listener
+The first three carry `{ actor, key, type, file, frame }` (every event has the actor's `type` and `file`), and every
+event takes a filter instead of options: `spawned.on(fn, { type: "Enemy_BigOcto" })` calls `fn` for that type only,
+`spawned.on(fn, { file: "Obj_Pot_A_01" })` for that actor file, `died.on(fn, { key })` for one actor (every field given
+must hold). They fire in the table's order, after the items' events, once the frame's list is whole: a listener
 calling `list()` sees it all. When a mod starts listening, the actors already there are not told again; `list()` has
-them. Another actor in a gone one's place (a respawned enemy, or one whose type could not be read at first) is a new
+them. Another actor in a gone one's place (a respawned enemy, or one whose type or file could not be read at first) is a new
 actor: `removed` for the old one, `spawned` for it, with a new key.
 
 **How the game shows its actors** ([docs/dev/reference/actors.md](../dev/reference/actors.md)): Longshot sees each actor the game updates in a
@@ -202,7 +205,8 @@ characters, enemies and things appear in your game, and take away the ones it ma
 `actors.write`: a mod that only heals or moves actors cannot add them). It asks the game's own create for the actor's
 type (the game's name of its actor file, `Enemy_Octorok`, `Obj_Pot_A_01`; or the mod's own actor, `:id`) at the
 place, as the game's events ask for one. That name and `list()`'s `type` are different names where an actor's kind is
-not its file: a pot is spawned as `Obj_Pot_A_01` and listed as `Pot` (an enemy's are often the same, `Enemy_Octorok`). The game loads the actor over the next frames; once it is made it is taken into the map at that place,
+not its file: a pot is spawned as `Obj_Pot_A_01` and listed as `Pot` (an enemy's are often the same, `Enemy_Octorok`);
+the name it was spawned by is its `file`, so `list({ file: "Obj_Pot_A_01" })` finds the pots of that kind. The game loads the actor over the next frames; once it is made it is taken into the map at that place,
 and the Promise settles with its **key** (`ActorInfo.key`: `list({ key })` gives the actor, and `spawned` tells it to a
 mod that holds `actors.read`):
 
@@ -264,7 +268,7 @@ as `mode` says:
 import { attach, attached, detach, list } from "longshot/actors";
 
 const [link] = list({ type: "Player", limit: 1 });
-const [pot] = list({ type: "Pot", limit: 1 });   // (list()'s type: "Pot" for every pot; spawn takes "Obj_Pot_A_01")
+const [pot] = list({ file: "Obj_Pot_A_01", limit: 1 });   // (its file, what spawn takes; its type is "Pot", every pot's)
 if (link && pot && attach(pot.actor, link.actor, { bone: "Head", offset: { x: 0, y: 0.15, z: 0 } })) {
   // ... later
   if (attached(pot.actor))
@@ -317,8 +321,8 @@ const hook = answer("isDead", { type: "Enemy_Keese" }, (keese) => {
 | `isThrown` | `QueryLiftableIsThrownState`: is it in the air, thrown | actors Link can lift |
 | `isPutAway` | `QueryLiftableIsPutState`: is it being put away, or put away | actors Link can lift (a bomb back in the bag) |
 
-- **The filter** names a `type` (or `:id` for one of the mod's own), a `typePrefix` or a `key`, at least one
-  (ArgumentError with none): a hook is only ever asked about the actors it names.
+- **The filter** names a `type` (or `:id` for one of the mod's own), a `typePrefix`, a `file` (an actor file's name, or
+  `:id`) or a `key`, at least one (ArgumentError with none): a hook is only ever asked about the actors it names.
 - **`fn(actor)`** is called once a frame, at the frame's serial point after the `update` listeners, for each actor in
   the list that the filter matches (the first **32**), with its snapshot (an `ActorInfo`). It returns `true` or `false`,
   or `null` or `undefined` to leave the game's own answer. Its answer stands for that actor's trees **from the next
@@ -356,8 +360,9 @@ attach("Enemy_Octorok", glow);
 
 ## Testing
 
-The fake game's actors are the ones a test places: `game.setActor(key, { type, life, maxLife, position, movable, body,
-rotation, scale, velocity, onGround, visible, lift, thrownVelocity })` (the key is the test's own name for it; `movable:
+The fake game's actors are the ones a test places: `game.setActor(key, { type, file, life, maxLife, position, movable,
+body, rotation, scale, velocity, onGround, visible, lift, thrownVelocity })` (the key is the test's own name for it; an
+actor with `file` and no `type` has its file's name as its type, as the game's without a life component; `movable:
 false` is an actor without a character controller, and with `body: true` a physics object with a rigid body: the
 writes answer false for one with neither; `visible: null` is one without a model; a change of `lift` fires `lifted`,
 `thrown` or `dropped` at the next poll, `thrown` carrying `thrownVelocity`), `game.removeActor(key)`, and `game.damage({ target: key, hit })` to hit one. As in the game, a placed

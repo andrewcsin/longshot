@@ -431,7 +431,7 @@ options = true
 doc = """Which hits a rule applies to: every field given must hold (a field left out holds for every hit). The hit is \
 the game's own, before any rule changed it."""
 fields = [
-  { name = "target", type = "string", doc = "The hit actor's type, by the game's own name (an actor's `type`, such as `Enemy_Octorok`). Link is `Player`." },
+  { name = "target", type = "string", doc = "The hit actor's type, by the game's own name (an actor's `type`, such as `Enemy_Octorok`). Link is `Player`. Its type, not its `file`: the rule is applied where the game writes a life, which has the life component, not the actor." },
   { name = "sourceKind", type = "DamageSourceKind", doc = "Who dealt it, as the game marks the hit (read from its code, not confirmed by a run yet: docs/dev/reference/actors.md)." },
   { name = "damage", type = "DamageRange", doc = "How big the hit is." },
 ]
@@ -459,7 +459,7 @@ since = "0.1"
 options = true
 doc = "Which actors an actor-life rule applies to: every field given must hold (a field left out holds for every actor but Link)."
 fields = [
-  { name = "target", type = "string", doc = "The actor's type, by the game's own name (an actor's `type`, such as `Enemy_Octorok`)." },
+  { name = "target", type = "string", doc = "The actor's type, by the game's own name (an actor's `type`, such as `Enemy_Octorok`); its type, not its `file`, as for the damage rules." },
 ]
 
 [[record]]
@@ -515,6 +515,7 @@ options = true
 doc = "Which actors: every field given must equal the actor's; a field left out matches every actor."
 fields = [
   { name = "type", type = "string", doc = "The actor's type, by the game's own name, such as `Enemy_Octorok`." },
+  { name = "file", type = "string", doc = "The actor's file, by the game's own name (what `actors.spawn` takes), such as `Obj_Pot_A_01`: one kind of actor where its type is shared (`Pot`, `NpcCommon`)." },
   { name = "key", type = "string", doc = "One actor, by its key (`ActorInfo.key`): its own events only." },
 ]
 
@@ -550,6 +551,7 @@ actor it leaves out; and a list asked for again in the same frame, with the same
 fields = [
   { name = "type", type = "string", doc = "The actor's type, by the game's own name, such as `Enemy_Octorok`." },
   { name = "typePrefix", type = "string", doc = "The start of the actor's type, such as `Enemy_` for every enemy." },
+  { name = "file", type = "string", doc = "The actor's file, by the game's own name (what `actors.spawn` takes), such as `Obj_Pot_A_01`, or `:id` for the mod's own: one kind of actor where its type is shared (`Pot`, `NpcCommon`)." },
   { name = "key", type = "string", doc = "One actor, by its key (`ActorInfo.key`)." },
   { name = "near", type = "ActorNear", doc = "Only the actors within a distance of a point." },
   { name = "nearest", type = "bool", doc = "True: nearest to `near`'s point first (`near` must be given). Left out or false: in the order they appeared." },
@@ -610,11 +612,12 @@ values = [
 name = "AnswerFilter"
 since = "0.1"
 options = true
-doc = """Which actors `answer` answers for: every field given must hold, and at least one is given, so that a hook \
-is called only for the actors it is about."""
+doc = """Which actors `answer` answers for: every field given must hold, and at least one (a type, a type prefix, a \
+file or a key) is given, so that a hook is called only for the actors it is about."""
 fields = [
   { name = "type", type = "string", doc = "The actor's type, by the game's own name, such as `Enemy_Octorok`, or `:id` for the mod's own." },
   { name = "typePrefix", type = "string", doc = "The start of the actor's type, such as `Enemy_`." },
+  { name = "file", type = "string", doc = "The actor's file, by the game's own name (what `actors.spawn` takes), such as `Obj_Pot_A_01`, or `:id` for the mod's own." },
   { name = "key", type = "string", doc = "One actor, by its key (`ActorInfo.key`)." },
 ]
 
@@ -622,8 +625,9 @@ fields = [
 name = "ActorSpawn"
 since = "0.1"
 options = true
-doc = """The actor `actors.spawn` asks the game for: its type (the game's own name of its actor file, `Obj_Pot_Middle`, or \
-the mod's own actor by its id, `:id`) and where it appears. `type` and `position` must be given."""
+doc = """The actor `actors.spawn` asks the game for: its type (the game's own name of its actor file, `Obj_Pot_Middle`, \
+as an actor's `ActorInfo.file` gives it, or the mod's own actor by its id, `:id`) and where it appears. `type` and \
+`position` must be given."""
 fields = [
   { name = "type", type = "string", doc = "The actor's type: 1 to 63 letters, digits and `_` (the game loads `Pack/Actor/<type>.pack`), or `:id` for the mod's own." },
   { name = "position", type = "ActorPoint", doc = "Where it appears, in metres: every field given." },
@@ -638,7 +642,8 @@ values; ask `info()` or `actors.list()` in a later frame for new ones."""
 fields = [
   { name = "actor", type = "Actor", doc = "The actor, to ask again later (`info()`, `alive()`)." },
   { name = "key", type = "string", doc = "A text naming this actor, the same in each of its snapshots and events and never another actor's: to keep things by actor (a Map's key, a list's key). A handle itself is not compared." },
-  { name = "type", type = "string", doc = "Its type, by the game's own name (`Player` for Link, `Enemy_Octorok`); empty when it could not be read." },
+  { name = "type", type = "string", doc = "Its type, by the game's own name: its life parameters' (`Player` for Link, `Enemy_Octorok`, `Pot` for a pot of any file, `NpcCommon` for every character), or its file's for an actor without health; empty when it could not be read." },
+  { name = "file", type = "string", doc = "Its actor file's name, as the game names it (`Obj_Pot_A_01`): what `actors.spawn` takes to make another, and what tells apart actors that share a type; empty when it could not be read." },
   { name = "position", type = "Vec3?", doc = "Where it is, in metres; null when it could not be read." },
   { name = "life", type = "QuarterHearts?", doc = "Its health; null for an actor that has none, or when it could not be read." },
   { name = "maxLife", type = "QuarterHearts?", doc = "Its most health; null as for life." },
@@ -660,6 +665,7 @@ fields = [
   { name = "actor", type = "Actor", doc = "The actor lifted, thrown or dropped." },
   { name = "key", type = "string", doc = "The actor's key, as its snapshots (`ActorInfo.key`) have it." },
   { name = "type", type = "string", doc = "Its type, by the game's own name (`Weapon_Bomb`); empty when it could not be read." },
+  { name = "file", type = "string", doc = "Its actor file's name (`ActorInfo.file`); empty when it could not be read." },
   { name = "lift", type = "LiftState", doc = "Its liftable state now." },
   { name = "velocity", type = "Vec3?", doc = "For `thrown`: the velocity the game threw it with, in metres a second; null otherwise or when it could not be read." },
   { name = "how", type = "DropKind?", doc = "For `dropped`: put down or away, or dropped by the game; null otherwise." },
@@ -675,6 +681,7 @@ fields = [
   { name = "actor", type = "Actor", doc = "The actor hit." },
   { name = "key", type = "string", doc = "The actor's key, as its snapshots (`ActorInfo.key`) have it." },
   { name = "type", type = "string", doc = "Its type, by the game's own name; empty when it could not be read." },
+  { name = "file", type = "string", doc = "Its actor file's name (`ActorInfo.file`); empty when it could not be read." },
   { name = "amount", type = "QuarterHearts", doc = "The hit, after the mods' damage rules: the whole hit, even past the life it had left. For Link, before the Insert menu's Damage taken scales it." },
   { name = "life", type = "QuarterHearts", doc = "Its life after the hit, as the rules left it (0 when the hit was lethal)." },
   { name = "sourceKind", type = "DamageSourceKind?", doc = "Who dealt it, as the game marks the hit (read from its code, not confirmed by a run yet); null when it could not be read." },
@@ -689,6 +696,7 @@ fields = [
   { name = "actor", type = "Actor", doc = "The actor. After `removed`, its methods say it is gone." },
   { name = "key", type = "string", doc = "The actor's key, as its snapshots (`ActorInfo.key`) have it." },
   { name = "type", type = "string", doc = "Its type, by the game's own name; empty when it could not be read." },
+  { name = "file", type = "string", doc = "Its actor file's name (`ActorInfo.file`); empty when it could not be read." },
   { name = "frame", type = "int", doc = "The game frame it was seen at." },
 ]
 

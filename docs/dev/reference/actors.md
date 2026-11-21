@@ -95,7 +95,12 @@ in the repository beyond function names, offsets and the masked words of each si
 - **What is read.** The type: the name of the actor's life parameters (the life component's resource record `+0x10`,
   its name at `+0x58`: `Pot` for every pot, `Enemy_Octorok`, `Player` for Link), or, for an actor with no life
   component, its actor file's name; a word of letters, digits and `_` (anything else is "not readable"). It is not
-  the name `spawn` takes, which is always the actor file's (`Obj_Pot_A_01`); the position from `+0x31c` (three floats in
+  the name `spawn` takes, which is always the actor file's (`Obj_Pot_A_01`). The file: every actor's own, the text
+  `[actor + 0x260]` points to (the name a spawn checks its actor by, at the take and the delete: below), read with the
+  same check, its text once an actor and again only when the pointer changes, so a poll costs one load more an actor;
+  an actor whose file is another, or readable for the first time, is a new actor, as for its type. It is what tells
+  apart the actors of one type: every pot is `Pot`, every character `NpcCommon`, many objects `Obj_Invincible`; the
+  position from `+0x31c` (three floats in
   metres, finite and within 1e6), life and maximum from the life component. All through bounded reads
   (`game_peek`), at the acquire phase, while the job threads may be updating or deleting actors: a deleted actor's
   memory may be read, which is never a crash and at worst a value one frame late; an actor whose memory no longer holds

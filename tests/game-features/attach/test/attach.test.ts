@@ -15,7 +15,7 @@ export default {
   "the nearest pot is attached to Link's bone, then detached": { fake: true, run: async (game, assert) => {
     game.enterMap("KokiriForest_Child").setPlayer({ position: { x: 0, y: 0, z: 0 } })
       .setActor("link", { type: "Player", life: 12, maxLife: 12, position: { x: 0, y: 0, z: 0 } })
-      .setActor("pot", { type: "Pot", position: { x: 2, y: 0, z: 0 } });
+      .setActor("pot", { type: "Pot", file: "Obj_Pot_A_01", position: { x: 2, y: 0, z: 0 } });
     await game.frames(2);
     game.setFlag(ASK, 1);
     await game.frames(3);
@@ -32,12 +32,12 @@ export default {
   "a pot the game holds is not attached; one that goes ends its attachment": { fake: true, run: async (game, assert) => {
     game.enterMap("KokiriForest_Child").setPlayer({ position: { x: 0, y: 0, z: 0 } })
       .setActor("link", { type: "Player", life: 12, maxLife: 12, position: { x: 0, y: 0, z: 0 } })
-      .setActor("pot", { type: "Pot", position: { x: 2, y: 0, z: 0 } }).holdActor("pot");
+      .setActor("pot", { type: "Pot", file: "Obj_Pot_A_01", position: { x: 2, y: 0, z: 0 } }).holdActor("pot");
     await game.frames(2);
     game.setFlag(ASK, 1);
     await game.frames(2);
     assert.deepEqual(said(game, "attach "), ["attach Weapon_R: false"]);
-    game.setActor("pot2", { type: "Pot", position: { x: 1, y: 0, z: 0 } });
+    game.setActor("pot2", { type: "Pot", file: "Obj_Pot_A_01", position: { x: 1, y: 0, z: 0 } });
     await game.frames(1);
     game.setFlag(ASK, 2);
     await game.frames(2);

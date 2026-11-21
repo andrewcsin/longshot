@@ -2,7 +2,8 @@
 // content.ts: game.setFlag("Ma405dbba.Ask", n)), the mod spawns the type the flag "Ma405dbba.Type" names (1:
 // Enemy_Octorok, 2: Obj_Pot_A_01, 3: a type the game has none of) 4 m ahead of Link (+z), and logs what came of it (its
 // `spawned` comes in the frame its Promise settles, before the mod knows its key: the key is what the Promise gives);
-// "Ma405dbba.Remove" takes away the last one it spawned.
+// "Ma405dbba.Remove" takes away the last one it spawned, logged by its file (what spawn took; its type may be another:
+// every pot's is "Pot").
 
 import { remove, removed, spawn } from "longshot/actors";
 import { flags, update } from "longshot/game";
@@ -18,7 +19,7 @@ const mine = new Set<string>();
 
 removed.on((e) => {
   if (mine.delete(e.key))
-    log.info(`removed ${e.type}`);
+    log.info(`removed ${e.file}`);
 });
 
 update.on(() => {

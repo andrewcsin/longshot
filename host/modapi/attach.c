@@ -239,8 +239,8 @@ typedef struct {
     uint32_t cb;
     int query;                   /* GAME_QUERY_* */
     lsapi_behaviour_query api;   /* (its name, for the fault's where) */
-    int has_type, has_prefix, has_key;
-    char type[TEXT_CAP], prefix[TEXT_CAP], key[TEXT_CAP];
+    int has_type, has_prefix, has_file, has_key;
+    char type[TEXT_CAP], prefix[TEXT_CAP], file[TEXT_CAP], key[TEXT_CAP];
 } Hook;
 
 static Hook hooks[HOOKS_MAX];
@@ -264,8 +264,9 @@ lsapi_status lsapi_impl_actors_answer(lsapi_ctx *ctx, lsapi_behaviour_query quer
     Hook h;
     memset(&h, 0, sizeof h);
     h.mod = m, h.cb = fn, h.query = query_of(query), h.api = query;
-    if (!f->has_type && !f->has_type_prefix && !f->has_key) {
-        modrt_message(ctx, "the filter names a type, a typePrefix or a key: a hook is called only for the actors it is about");
+    if (!f->has_type && !f->has_type_prefix && !f->has_file && !f->has_key) {
+        modrt_message(ctx, "the filter names a type, a typePrefix, a file or a key: a hook is called only for the actors it "
+                      "is about");
         return LSAPI_E_ARGUMENT;
     }
     if (f->has_type) {
@@ -274,6 +275,15 @@ lsapi_status lsapi_impl_actors_answer(lsapi_ctx *ctx, lsapi_behaviour_query quer
         if (memchr(f->type.ptr, ':', f->type.len) ? !modrt_content_resolve(m->id, f->type.ptr, f->type.len, h.type, TEXT_CAP)
                                                   : !copy_text(h.type, f->type)) {
             modrt_message(ctx, "filter.type is an actor's type of 1 to %d bytes, or :id for one of the mod's own", TEXT_CAP - 1);
+            return LSAPI_E_ARGUMENT;
+        }
+    }
+    if (f->has_file) {
+        h.has_file = 1;
+        if (memchr(f->file.ptr, ':', f->file.len) ? !modrt_content_resolve(m->id, f->file.ptr, f->file.len, h.file, TEXT_CAP)
+                                                  : !copy_text(h.file, f->file)) {
+            modrt_message(ctx, "filter.file is an actor file's name of 1 to %d bytes, or :id for one of the mod's own",
+                          TEXT_CAP - 1);
             return LSAPI_E_ARGUMENT;
         }
     }
@@ -305,6 +315,7 @@ static int matches(const Hook *h, const GameActor *a) {
     char key[24];
     if (h->has_type && strcmp(a->type, h->type)) return 0;
     if (h->has_prefix && strncmp(a->type, h->prefix, strlen(h->prefix))) return 0;
+    if (h->has_file && strcmp(a->file, h->file)) return 0;
     if (h->has_key) {
         snprintf(key, sizeof key, "%u.%u", a->id, a->generation);
         if (strcmp(key, h->key)) return 0;

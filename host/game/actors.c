@@ -167,13 +167,18 @@ static void read_more(GameActor *a, uint64_t components) {
     if (lift >= 0) a->lift = lift, a->have |= GAME_ACTOR_LIFT;
 }
 
-/* The actor's file name ([actor + GAME_ACTOR_FILE_AT], "Obj_Pot_A_01"), the type of an actor with no life component (most
-   of a map's: no resource name of their own) when it is a word of letters, digits and _ (a torn record's bytes are not) */
-static void file_type(uint64_t actor, char *out, int cap) {
+/* The actor's file name ([actor + GAME_ACTOR_FILE_AT], "Obj_Pot_A_01") into a->file, when it is a word of letters,
+   digits and _ (a torn record's bytes are not). The text is read only when the pointer is not the one it was read from
+   last (an actor's file never changes): a poll after the first costs the pointer's one load */
+static void read_file(GameActor *a) {
     uint64_t p = 0;
+    if (!game_peek_at(a->address, GAME_ACTOR_FILE_AT, &p, 8) || !p) {
+        a->file[0] = 0, a->file_at = 0;
+        return;
+    }
+    if (p == a->file_at && a->file[0]) return;
     char buf[GAME_ACTOR_TYPE];
-    out[0] = 0;
-    if (!game_peek_at(actor, GAME_ACTOR_FILE_AT, &p, 8) || !p) return;
+    a->file[0] = 0, a->file_at = p;
     int n = 0;
     for (; n < (int)sizeof buf; n++) {
         if (!game_peek_at(p, (uint64_t)n, &buf[n], 1)) return;
@@ -181,8 +186,8 @@ static void file_type(uint64_t actor, char *out, int cap) {
         if (!ch) break;
         if (!((ch >= 'a' && ch <= 'z') || (ch >= 'A' && ch <= 'Z') || (ch >= '0' && ch <= '9') || ch == '_')) return;
     }
-    if (!n || n == (int)sizeof buf || n >= cap) return;
-    memcpy(out, buf, (size_t)n + 1);
+    if (!n || n == (int)sizeof buf) return;
+    memcpy(a->file, buf, (size_t)n + 1);
 }
 
 /* its type, position and life, read now (bounded reads; a value that cannot be one is left out), and its components' and
@@ -198,7 +203,8 @@ static void read_actor(GameActor *a, unsigned features, uint64_t *components_out
     *components_out = components, *life_out = life;
     a->type[0] = 0;
     if (life) game_life_type(life, a->type, sizeof a->type);
-    if (!a->type[0]) file_type(actor, a->type, sizeof a->type);   /* (no life component, or its name unreadable) */
+    read_file(a);
+    if (!a->type[0] && a->file[0]) memcpy(a->type, a->file, sizeof a->type);   /* (no life component, or its name unreadable) */
     int ok = 1;
     for (int k = 0; k < 3; k++) a->pos[k] = read_f32(actor, GAME_ACTOR_POS_AT + 4u * (unsigned)k, &ok);
     for (int k = 0; k < 3 && ok; k++) ok = isfinite(a->pos[k]) && fabsf(a->pos[k]) <= 1e6f;
@@ -346,12 +352,15 @@ void game_actors_poll(const GameActorsSink *sink, void *user, int64_t frame) {
         uint64_t components, life;
         read_actor(&e->a, features, &components, &life);
         if (!e->a.type[0] && before.type[0]) memcpy(e->a.type, before.type, sizeof e->a.type);   /* (unreadable now) */
+        if (!e->a.file[0] && before.file[0]) memcpy(e->a.file, before.file, sizeof e->a.file), e->a.file_at = before.file_at;
         /* Another actor here when: its components or its life component are others (the game makes them with each
            actor); its type is another, or it has one now and had none (so a filter by type hears of it); or it was
            dead and lives (a dead actor's memory reused for one of the same type, or the game reviving it: a new actor
-           either way, so a handle never reaches another actor and died fires for each) */
+           either way, so a handle never reaches another actor and died fires for each). The same for its file */
         const int other = (before.type[0] && e->a.type[0] && strcmp(before.type, e->a.type)) ||
                           (!before.type[0] && e->a.type[0]) ||
+                          (before.file[0] && e->a.file[0] && strcmp(before.file, e->a.file)) ||
+                          (!before.file[0] && e->a.file[0]) ||
                           (components && e->components && components != e->components) ||
                           (life && e->life && life != e->life) ||
                           (e->dead && (e->a.have & GAME_ACTOR_HAS_LIFE) && e->a.life > 0);

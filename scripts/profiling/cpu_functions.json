@@ -302,7 +302,7 @@
   "source": "read"
  },
  "cmp_range": {
-  "does": "The comparison of hos_gpu_guest_ranges' sort.",
+  "does": "The comparison of hos_gpu_guest_ranges' sort on CPUs other than x86-64 (qsort's; on x86-64 lsasm_sort_ranges sorts).",
   "source": "read"
  },
  "collect_in": {
@@ -508,6 +508,10 @@
  },
  "logged_wait": {
   "does": "HOS_WAIT_LOG=1 (diagnostic): event waits by guest caller and thread every 5 s (count, total, longest), the longest first: what a thread blocks on.",
+  "source": "read"
+ },
+ "lsasm_sort_ranges": {
+  "does": "hos_gpu_guest_ranges' sort of the GPU-visible ranges by start on x86-64 (host/asm/ranges.S): a merge sort with no comparison call.",
   "source": "read"
  },
  "mcmp60": {

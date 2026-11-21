@@ -359,11 +359,15 @@ written near guest address 0; it is checked now. Names stay a word of letters, d
 ### Attaching
 
 **The model bind** (read from the lifted code of this build, not run). An actor's ModelBind component is its
-components' `+0x18` (class `0x84c81388`). It keeps the bound parent as an actor link at `+0x70` (`+0x78` the parent's
+components' `+0x18` (class `0x84c81350`: the vtable its constructor `f_83b3d8a0` stores, the image's one pointer to
+it `[0x84ca7960] + 0x10`; the constructor sets the fields below: `+0x38` `0xffffffff`, the link at `+0x70` with id -1,
+the name's buffer at `+0x94` with its capacity `0x100`, `+0x1a0`..`+0x1a8` 0. The notes' `0x84c81388` is `0x38` into that
+table and no object holds it: the first game run refused a pot for it. A subclass, such as `0x84b6f1d8`, whose set-up and
+calc are its own, is refused). It keeps the bound parent as an actor link at `+0x70` (`+0x78` the parent's
 handle object, `+0x80` its id, -1 while nothing is bound), the bone's name in a buffer at `+0x88` (its capacity at
 `+0x90`), the bind type at `+0x1a0`, flags at `+0x1a4`, and the offset from the bone at `+0x40..+0x6f`, a 3x4 by rows
-(the rotation, the translation in the fourth lane). Its vtable's `+0x30` (`f_8097f570`) reads the `ModelBind` settings
-at set-up and clears any old bind; its `+0xc0` (`f_83b3dea0`) is the per-frame calc: the bone resolved by name once
+(the rotation, the translation in the fourth lane). Its vtable's `+0x68` (`f_8097f570`) reads the `ModelBind` settings
+at set-up and clears any old bind; its `+0xf8` (`f_83b3dea0`) is the per-frame calc: the bone resolved by name once
 (`f_801d3460`, into `+0x38`/`+0x3a`; `0xffff`: not yet), its world matrix from the parent's model instance, times the
 offset, given to the caller as the child's transform.
 
@@ -600,7 +604,8 @@ In the C harness with 500 actors (`tests/test_modrt.py check_actors_list`), a `l
     off in the Mods tab, and a dev-mode reload, take theirs; a spawn asked during the pause menu or a cutscene is made
     only after it; a defeated spawned enemy ends its slot as gone and is never deleted again; 16 Octoroks at once keep
     the frame rate; and with no mod spawning, parity gate 5 (the hook's one load in Link's update).
-20. **Attaching** (UNCONFIRMED: no game run of a mod's attachment yet): the pot-hat example in Kokiri Forest, and
+20. **Attaching** (UNCONFIRMED: the first game run, on 2026-11-20, refused a spawned pot for every bone because the
+    ModelBind's class was misread, `0x84c81388` for `0x84c81350`; no run has made a bind yet): the pot-hat example in Kokiri Forest, and
     `tests/game-features/attach`. A pot near Link goes on his head 2 s after the map is entered and follows him as he
     runs, jumps and turns (`Weapon_R`, `Head`, `Spine_2` and `Root` are real bones of Link's child model; which one
     a bind follows as expected is still to confirm in the game: a pot that stays where it was means the bind did not

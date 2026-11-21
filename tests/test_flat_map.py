@@ -4,9 +4,10 @@ FlatMap (gpu/vk/flat_map.h) is checked against std::unordered_map on random keys
 values the caches hold, through growth and the whole clears the replay does. texture_view_of is cut out of the source
 and built twice, once over FlatMap and once over std::unordered_map, and fed the same calls while slots are registered
 anew, textures destroyed (between lookups and inside a resolution) and submissions pass: the views, the stubs called and
-their order must match. It runs with RX_VK_TEX_HIT_FLAT unset, 0 and 1: the FlatMap side takes the map's branch, then the flat
-table's (vk_draw.cpp HitTable), against the same std::unordered_map one; with RX_VK_LOG_HITS=1 both log the 200000-binding
-line, and unset neither counts. Then a view refused for want of memory is not kept: made again from the next frame on.
+their order must match. It runs with RX_VK_TEX_HIT_FLAT unset, 0 and 1: the FlatMap side takes the flat table's branch
+(vk_draw.cpp HitTable, on by default), then the map's with 0, against the same std::unordered_map one; with RX_VK_LOG_HITS=1
+both log the 200000-binding line, and unset neither counts. Then a view refused for want of memory is not kept: made again
+from the next frame on, also when another thread's present moves the frame on during its resolution.
 
 python -I -B tests/test_flat_map.py --cxx clang++
 """
@@ -60,6 +61,7 @@ uint64_t destroy_gen = 1;
 uint32_t epoch = 1;
 uint64_t frame_no = 1;
 bool no_memory = false;   // (texture_view: a view refused for want of memory, as cached_image_view marks it)
+bool present_meanwhile = false;   // (and another thread's present moves the frame on before texture_view_of looks)
 uint64_t gen_bumps = 0;   // (texture_get's moves of the destroy generation)
 int* hit_lines = nullptr; // (where the logged "vk: handle hits" lines are counted: the side called)
 Texture textures[4096];
@@ -106,7 +108,11 @@ VkImageView texture_view(Texture* tex, const nvn_tex*, const nvn_view* v, VkImag
                          VkFormat storage_as) {
     note("texture_view", (uint64_t)tex->id, (uint64_t)want << 8 | (uint64_t)use << 4 | (v != nullptr));
     *last = storage_as;
-    if (no_memory) tex->view_failed_frame = frame_no;   // (cached_image_view: no memory for it; uncached views wait a frame)
+    if (no_memory) {   // (cached_image_view: no memory for it; uncached views wait a frame)
+        tex->view_failed_frame = frame_no;
+        if (present_meanwhile) frame_no++;
+        return VK_NULL_HANDLE;
+    }
     if (tex->view_failed_frame == frame_no) return VK_NULL_HANDLE;
     if ((tex->id + (int)want) % 11 == 0) return VK_NULL_HANDLE;
     return (VkImageView)(uintptr_t)(((uint64_t)tex->id << 16 | (uint64_t)want << 8 | (uint64_t)use << 4) + destroy_gen * 0x1000000 +
@@ -285,8 +291,28 @@ int main() {
         }
         return true;
     };
+    // (the same, with the frame moved on by another thread's present between the refusal and texture_view_of's look at it:
+    // still not kept, so the next call, in the new frame, resolves it again and has its view)
+    auto refused_late = [](auto view_of, const char* side) {
+        const uint32_t handle = 2;
+        versions[2]++, frame_no++;
+        no_memory = present_meanwhile = true;
+        const VkImageView v1 = view_of(handle);
+        no_memory = present_meanwhile = false;
+        trace.clear();
+        const VkImageView v2 = view_of(handle);
+        const bool again = trace.find("texture_of") != std::string::npos;
+        if (v1 || !again || !v2) {
+            fprintf(stderr, "%s: a view refused as the frame moved on was kept (%p, resolved again: %d, then %p)\n", side,
+                    (void*)v1, (int)again, (void*)v2);
+            return false;
+        }
+        return true;
+    };
     if (!refused([](uint32_t h) { return old_impl::texture_view_of(h, VK_IMAGE_VIEW_TYPE_2D, ViewUse::Sample); }, "std::unordered_map") ||
-        !refused([](uint32_t h) { return new_impl::texture_view_of(h, VK_IMAGE_VIEW_TYPE_2D, ViewUse::Sample); }, flat ? "the table" : "FlatMap"))
+        !refused([](uint32_t h) { return new_impl::texture_view_of(h, VK_IMAGE_VIEW_TYPE_2D, ViewUse::Sample); }, flat ? "the table" : "FlatMap") ||
+        !refused_late([](uint32_t h) { return old_impl::texture_view_of(h, VK_IMAGE_VIEW_TYPE_2D, ViewUse::Sample); }, "std::unordered_map") ||
+        !refused_late([](uint32_t h) { return new_impl::texture_view_of(h, VK_IMAGE_VIEW_TYPE_2D, ViewUse::Sample); }, flat ? "the table" : "FlatMap"))
         return 1;
     const long long counted = new_impl::st_hit_kept.load() + new_impl::st_hit_new.load() + new_impl::st_hit_ver.load() +
                               new_impl::st_hit_gen.load() + new_impl::st_flat_stale.load() + new_impl::st_flat_touch.load() +
@@ -308,7 +334,7 @@ def harness():
     tls = re.search(r"TLS_OBJECT\(handle_hits, (.+)\)\s*$", hits, re.M)
     if not tls:
         raise SystemExit("handle_hits is no longer a TLS_OBJECT: update this check")
-    # (and what follows it, the flat table of RX_VK_TEX_HIT_FLAT: compiled too, the run below takes the map's branch, =0)
+    # (and what follows it, the flat table of RX_VK_TEX_HIT_FLAT: compiled too, the runs below take either branch)
     hits = hits[:tls.start()] + "inline %s& handle_hits() { static %s m; return m; }\n" % (tls.group(1), tls.group(1)) + \
         hits[tls.end():]
     view_of = cut(draw, "VkImageView texture_view_of(", "/// A uniform buffer's descriptor range")
@@ -333,7 +359,7 @@ def harness():
 
 
 # (RX_VK_TEX_HIT_FLAT, RX_VK_LOG_HITS) -> the way the FlatMap side takes, and whether the lookups are counted and logged
-RUNS = (((None, None), "map", False), (("0", None), "map", False), (("1", None), "flat", False), (("1", "1"), "flat", True),
+RUNS = (((None, None), "flat", False), (("0", None), "map", False), (("1", None), "flat", False), (("1", "1"), "flat", True),
         (("0", "1"), "map", True))
 
 

@@ -1,8 +1,8 @@
 """The resolved texture handles' flat table answers as the map it stands in for (gpu/vk/vk_draw.cpp HitTable, texture_view_of).
 
 texture_view_of keeps what each texture handle resolved to (a view, its texture, the level), by the handle's slot, view type,
-use and storage format, in a map with each entry's own destroy generation; RX_VK_TEX_HIT_FLAT=1 (off by default) keeps them in
-one flat table, the generation once for the table as an era. A wrong hit is a wrong picture, so:
+use and storage format, in a map with each entry's own destroy generation; RX_VK_TEX_HIT_FLAT (on by default; 0: the map) keeps
+them in one flat table, the generation once for the table as an era. A wrong hit is a wrong picture, so:
 
   - HitSlot and HitTable are cut out of the source and run against a model, a std::unordered_map with the map's rules (an
     entry is good when its version is the slot's and its destroy generation is the one now), over random keys, slots
@@ -393,7 +393,7 @@ def main():
          "else if (handle_hits().size() > 65536) handle_hits().clear();" in fresh,
          "a submission's start does not keep the bound of the way in use alone (the map's past 65536 keys as before)")
     switches = (ROOT / "gpu" / "vk" / "switches.def").read_text(encoding="utf-8")
-    need("SW(RX_VK_TEX_HIT_FLAT, attempt, bool," in switches, "gpu/vk/switches.def has no attempt row for the switch (off by default)")
+    need("SW(RX_VK_TEX_HIT_FLAT, kill, bool," in switches, "gpu/vk/switches.def has no kill row for the switch (on by default)")
 
     fixture = FIXTURE.replace("@SLOT@", block(src, "struct HitSlot {")).replace("@TABLE@", table)
     with tempfile.TemporaryDirectory(prefix="tex-hit-flat-") as tmp:
@@ -402,7 +402,7 @@ def main():
         c.write_text(fixture, encoding="utf-8")
         subprocess.run([a.cxx, "-std=c++17", "-O2", "-Wall", "-Wextra", "-Werror", str(c), "-o", str(exe)], check=True)
         subprocess.run([str(exe)], check=True, timeout=120)
-        check_switch(a.cxx, src, "tex_hit_flat", "RX_VK_TEX_HIT_FLAT", 0, True, tmp)
+        check_switch(a.cxx, src, "tex_hit_flat", "RX_VK_TEX_HIT_FLAT", 1, True, tmp)
     print("ok: the resolved handles' flat table, against the map")
 
 

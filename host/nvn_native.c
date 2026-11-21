@@ -2684,6 +2684,7 @@ static uint64_t detached_old_window, detached_graphics;
 static uint64_t detached_old_textures[3];
 static int detached_published;
 static int64_t detached_activate_until;
+static int64_t detached_rollback_since;   /* (when a published preview first needed its way back; 0: none pending) */
 static volatile LONG detached_capture_claim;
 
 /* The presentation queue owns its length. The marker exists only until its receiver wakes and may dequeue. */
@@ -2745,6 +2746,7 @@ static void detached_publish(void *state, uint64_t generation) {
     detached_trial_queue_lock = detached_idle_queue_lock;
     detached_trial_queue_instance = detached_idle_queue_instance;
     detached_published = 1;
+    detached_rollback_since = 0;
     __atomic_store_n(&detached_published_generation, generation, __ATOMIC_RELEASE);
 }
 
@@ -2816,6 +2818,25 @@ static void detached_publish_at_acquire(Ctx *c, int may_restore) {
         hos_log("detached activation: published 1024x576 at native acquisition");
 }
 
+/* A way back the native swap could not make within a second still ends the trial: its presents stop carrying the
+   generation (the renderer drops a tagged present once its trial is gone) and the game's own rebuild is no longer held.
+   The candidate stays allocated, and the rollback above keeps being tried without waiting, until the owner names none
+   of its textures. */
+static void detached_rollback_overdue(void) {
+    if (!detached_published) {
+        detached_rollback_since = 0;
+        return;
+    }
+    const int64_t now = hos_now_ns();
+    if (!detached_rollback_since) detached_rollback_since = now;
+    if (now - detached_rollback_since < 1000000000LL || !__atomic_load_n(&detached_published_generation, __ATOMIC_ACQUIRE))
+        return;
+    rx_output_trial_phase(detached_candidate->textures[0].serial, 1);
+    __atomic_store_n(&detached_published_generation, 0, __ATOMIC_RELEASE);
+    __atomic_store_n(&detached_rebuild_pending, 0, __ATOMIC_RELEASE);
+    hos_log("detached activation: native rollback did not land; presenting the preview window untagged");
+}
+
 void nvn_detached_pre_acquire(Ctx *c) {
     if (!__atomic_load_n(&detached_idle_enabled, __ATOMIC_ACQUIRE) || GetCurrentThreadId() != detached_boot_thread ||
         !detached_candidate || c->x[30] != 0x81207a6c) return;
@@ -2829,7 +2850,8 @@ void nvn_detached_pre_acquire(Ctx *c) {
           recomp_load64(c, detached_owner + 0x70) != h2g(&detached_candidate->window)) ||
          rx_output_trial_phase(detached_candidate->textures[0].serial, 0) == OUTPUT_TRIAL_EXPIRED);
     if (detached_published && !rollback) return;
-    const int64_t wait_until = rollback ? hos_now_ns() + 50000000 : 0;
+    const int64_t wait_until =
+        rollback && __atomic_load_n(&detached_published_generation, __ATOMIC_ACQUIRE) ? hos_now_ns() + 50000000 : 0;
     for (;;) {
         AcquireSRWLockExclusive(&detached_idle_lock);
         if (detached_idle_queue_lock && TryAcquireSRWLockExclusive(detached_idle_queue_lock)) {
@@ -2851,12 +2873,13 @@ void nvn_detached_pre_acquire(Ctx *c) {
             ReleaseSRWLockExclusive(detached_idle_queue_lock);
         }
         ReleaseSRWLockExclusive(&detached_idle_lock);
-        if (!rollback || !detached_published || hos_now_ns() >= wait_until) return;
+        if (!rollback || !detached_published || hos_now_ns() >= wait_until) break;
         // The main thread stops producing new work while the previous presentation finishes.
         const int away = hos_vcore_away();
         hos_sleep_ns(1000000);
         if (away) hos_vcore_back();
     }
+    if (rollback) detached_rollback_overdue();
 }
 
 static void detached_probe_capture(Ctx *c, const nvn_win *win) {

@@ -51,7 +51,11 @@
    save it starts from in its header (HOS_INPUT_SAVE).
 
    A replay is exact only where the game is: the 60 cap with the Per frame game speed (HOS_REALTIME_STEP=0), the same clock
-   (HOS_FIXED_TIME), the same save and the same settings. The log says at the start when the step is the wall clock's. */
+   (HOS_FIXED_TIME), the same save and the same settings. The log says at the start when the step is the wall clock's: a
+   cap above 60 or Real time, where the frames are the game clock's sixtieths of a second, several of the game's frames to
+   one, and a replay follows the recording by its time (corrected at each update), not frame for frame. A run that records
+   or plays from its start also takes the host's own time-based choices by the game clock (hos_input_movie_time), and has
+   no movie pacing (host/nn_vi.c). */
 #include "hos.h"
 #include "input_movie.h"
 #include <math.h>
@@ -422,11 +426,15 @@ static void movie_start(double clock) {
     S.started = 1, S.reads = 0, S.k0 = S.updates, S.cams = S.gyros = 0;
     const double clock_from = clock - S.link_clock;
     const int realtime = rx_option(0, 1) != 0, timed = __atomic_load_n(&hos_frame_seconds_bits, __ATOMIC_RELAXED) != 0;
-    S.clock0 = clock, S.by_clock = clock >= 0 && !realtime && !timed;   /* (else each change of the clock a frame) */
+    /* (frames are the game clock's sixtieths of a second, whatever the step: at the 60 cap's Per frame step one a frame; at
+       a cap above 60 or Real time several of the game's frames share one, so a route recorded at 60 plays at its own speed
+       in a run measured uncapped (dev.py ab --route), Link and the camera put back at each update. No clock: each change
+       of it a frame) */
+    S.clock0 = clock, S.by_clock = clock >= 0;
     if (realtime || timed)
-        hos_log("input: the game's step follows the wall clock here (%s): a %s will not match frame for frame; the 60 cap and "
-                "HOS_REALTIME_STEP=0 make it the game's own", timed ? "a cap above 60" : "Game speed Real time",
-                movie_mode == MOVIE_RECORD ? "replay of this recording" : "replay");
+        hos_log("input: the game's step follows the wall clock here (%s): a %s follows the recording by the game clock's time, "
+                "not frame for frame; the 60 cap and HOS_REALTIME_STEP=0 make it the game's own", timed ? "a cap above 60" :
+                "Game speed Real time", movie_mode == MOVIE_RECORD ? "replay of this recording" : "replay");
     const long long present = (long long)__atomic_load_n(&hos_present_count, __ATOMIC_RELAXED);
     if (!hos_oot_current_map(S.map, sizeof S.map)) S.map[0] = 0;
     if (S.rec) {
@@ -936,6 +944,14 @@ void hos_input_play_stop(void) {
         else __atomic_store_n(&movie_mode, MOVIE_OFF, __ATOMIC_RELEASE), movie_reset();
     }
     ReleaseSRWLockExclusive(&movie_lock);
+}
+
+/* The host's clock for its own decisions by time (host/oot_ocb_hold.c, host/oot_tex_compact.c): wall_ns with nothing
+   recorded or played; while a recording is recorded or played (or one is wanted from the start), the game clock's time, so
+   the decision falls on the same game frame in a replay as in the recording. t is the caller's, under its lock */
+int64_t hos_input_movie_time(HosMovieTime *t, int64_t wall_ns) {
+    const double c = movie_mode_now() > MOVIE_OFF ? movie_clock() : -1.0;
+    return c >= 0 ? movie_time_step(t, 1, (int64_t)(c * (1e9 / 60.0))) : movie_time_step(t, 0, wall_ns);
 }
 
 /* what is recorded or played now, for the menu's rows and the bridge's status */

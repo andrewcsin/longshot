@@ -265,6 +265,15 @@ int main(void) {
     char names[128];
     movie_button_names((1ULL << 0) | (1ULL << 8) | (1ULL << 15) | (1ULL << 40), names, sizeof names);
     CHECK(!strcmp(names, "A+ZL+DOWN+b40"));
+    {   /* (the host's decisions' clock: the wall's, then the game clock's from a recording's start, and back: going on from
+           where it was each time, never back) */
+        HosMovieTime t;
+        memset(&t, 0, sizeof t);
+        CHECK(movie_time_step(&t, 0, 5000) == 5000 && movie_time_step(&t, 0, 6000) == 6000);
+        CHECK(movie_time_step(&t, 1, 100) == 6000 && movie_time_step(&t, 1, 350) == 6250);   /* (game: +250 from there) */
+        CHECK(movie_time_step(&t, 0, 9000) == 6250 && movie_time_step(&t, 0, 9100) == 6350);   /* (wall again: +100) */
+        CHECK(movie_time_step(&t, 0, 1000) == 6350);   /* (never back) */
+    }
     if (!fails) printf("PASS\n");
     return fails != 0;
 }
@@ -392,9 +401,11 @@ int main(int argc, char **argv) {
     if (getenv("LOAD")) sscanf(getenv("LOAD"), "%d:%d", &load_at, &load_len);
     const int action_at = getenv("ACTIONAT") ? atoi(getenv("ACTIONAT")) : -1;
     float x = 0;
+    /* (CLOCKSTEP=<x>: the game clock goes on by x a frame, as above 60 fps: 0.5 at 120) */
+    const double clock_step = getenv("CLOCKSTEP") ? atof(getenv("CLOCKSTEP")) : 1.0;
     for (int fr = 0; fr < frames; fr++) {
         game_fr = fr;
-        game_clock((double)fr);
+        game_clock((double)fr * clock_step);
         if (fr == 25 && getenv("RUNREC")) printf("RECSTART %d %d\n", fr, hos_input_record_start(getenv("RUNREC"), getenv("RUNROUTE") != NULL));
         if (fr == 25 && getenv("RUNPLAY")) printf("PLAYSTART %d %d\n", fr, hos_input_play_start(getenv("RUNPLAY"), 1, 1.0f));
         if (fr == 100 && getenv("RUNREC")) hos_input_record_stop();
@@ -611,7 +622,7 @@ def run(exe, env_extra, frames=150):
     env = dict(os.environ)
     for k in ("HOS_INPUT_RECORD", "HOS_INPUT_PLAY", "HOS_INPUT_FROM", "DRIFT", "SCRAMBLE", "FAKE_REALTIME", "MENUSCREEN", "TWOREADS",
               "LINKMID", "EXTRA", "VIEWDRIFT", "HOS_INPUT_SYNC", "HOS_INPUT_SYNC_MAX", "INDRIFT", "MENUREFUSE", "EXTRAHOOKS",
-              "SKIPHOOKS", "LOAD", "ACTIONAT", "FAKEOPT", "FAKEMAP", "RUNREC", "RUNPLAY", "RUNROUTE", "HOS_INPUT_ROUTE",
+              "SKIPHOOKS", "LOAD", "ACTIONAT", "CLOCKSTEP", "FAKEOPT", "FAKEMAP", "RUNREC", "RUNPLAY", "RUNROUTE", "HOS_INPUT_ROUTE",
               "HOS_INPUT_SAVE"):
         env.pop(k, None)
     env.update(env_extra)
@@ -886,6 +897,20 @@ def glue(cc, tmp):
           any("playback over at frame 129 of 129: 0 of 129 updates of Link's apart" in ln for ln in logs),
           "a route's replay: the camera's angles not put back, or Link apart: %s" % logs[-3:])
     print("PASS: a route holds no guest words; its replay puts the camera's angles back")
+
+    # a run above 60 fps (dev.py ab --route measures uncapped): the game clock half a frame a frame. The frames are the
+    # clock's sixtieths of a second: each read gets the recording's pad of the frame the clock is in, the route at its own
+    # speed (two of the game's frames to each of the recording's)
+    got, logs = run(exe, {"HOS_INPUT_PLAY": str(rec), "SCRAMBLE": "1", "CLOCKSTEP": "0.5", "FAKE_REALTIME": "1"}, 300)
+
+    def rec_bits(n):   # (the recording's button word at its frame n: its game frame n + 21)
+        fr = n + 21
+        return "1" if 30 <= fr < 40 else "2" if fr >= 100 else "0"
+    played = [(fr, v) for fr, v in got["READ"].items() if v[0] == "1"]
+    wrong = [(fr, v[1], rec_bits(int(0.5 * fr - 10.5 + 0.5))) for fr, v in played if v[1] != rec_bits(int(0.5 * fr - 10.5 + 0.5))]
+    check(len(played) > 250 and not wrong and any("follows the recording by the game clock's time" in ln for ln in logs),
+          "above 60 fps: %d reads played, wrong %s; %s" % (len(played), wrong[:4], logs[:3]))
+    print("PASS: above 60 fps the recording plays at its own speed, by the game clock's time")
 
     # from the boot: read 0 is the game's first; the wall-clock step is said
     rec2 = tmp / "boot.jsonl"

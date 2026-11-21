@@ -402,6 +402,23 @@ typedef struct {
     char path[512];  /* (the file recorded or played; nothing: the last recording made) */
 } HosInputMovieStatus;
 
+/* (a clock for the host's own decisions by time (host/oot_ocb_hold.c's hold, host/oot_tex_compact.c's gap): the wall clock,
+   or while a recording is recorded or played the game clock's time (1/60 s a frame), so a decision lands on the same frame
+   of the replay as of the recording; kept going on from where it was when it changes from one to the other. One a caller,
+   under the caller's lock: host/input_movie.c hos_input_movie_time) */
+typedef struct {
+    int game;               /* (the last value was the game clock's) */
+    int64_t offset, last;   /* (ns: added to the clock to go on from last) */
+} HosMovieTime;
+
+static inline int64_t movie_time_step(HosMovieTime *t, int game, int64_t raw) {
+    if (game != t->game) t->offset = t->last ? t->last - raw : 0, t->game = game;
+    int64_t v = raw + t->offset;
+    if (v < t->last) v = t->last;   /* (never back) */
+    t->last = v;
+    return v;
+}
+
 /* ---- actions, options and anchors ---- */
 
 typedef struct {

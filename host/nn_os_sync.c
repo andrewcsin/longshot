@@ -36,6 +36,9 @@ typedef struct Obj {
     /* how many times the address was made again (obj_lookup), kept like lk and cv: a condition variable's waiter still
        in from an earlier one (a misuse) is told apart by it (cv_same_life) */
     unsigned life;
+    /* (longshot) the identity's sequence: odd while obj_lookup gives the object another identity, even otherwise; read
+       with the key and kind by obj_is. Kept like life */
+    unsigned seq;
     /* mutex / rwlock */
     HosThread *owner;
     int count, readers;
@@ -102,7 +105,7 @@ static int64_t *grave_times;
 static size_t grave_head, grave_count, grave_cap;
 
 /* Objects are not given back to the heap: a freed one goes to this list (under table_lock) and a new object takes it,
-   so a pointer obj()'s per-thread caches hold always points to an object, which they check by its key and kind. (A
+   so a pointer obj()'s per-thread caches hold always points to an object, which they check by its identity (obj_is). (A
    global count of frees that invalidated every cache missed nearly always: the game's ~25 short-lived objects a frame
    are freed 30 s later, each its own invalidation.) */
 static Obj *spares;
@@ -198,15 +201,22 @@ static void insert_locked(Obj *o) {
     __atomic_store_n(&table[i], o, __ATOMIC_RELEASE);
 }
 
-/* Whether o is key's object of that kind, read without table_lock (the caches, find_unlocked). The kind first, with
-   acquire, then the key: a spare given to another address (obj_lookup) is stored kind 0, its new key, then its new kind
-   (release), so a reader that sees the new kind sees the new key, and one that sees the old kind (0 since it was dropped)
-   fails. Read the other way, the old key then the new kind could pass: the spare, now another address's, returned for
-   the old one (tests/test_obj_cache_size.py, reuse). What it returns stays that address's until the guest drops it: an
-   object is never freed, and a dropped one is reused only after 30 s in the graves, not while a condition variable
-   waiter or a multi-wait holds it (bury_locked) */
+/* Whether o is key's object of that kind, read without table_lock (the caches, find_unlocked): its key and kind as one
+   identity, of one life. obj_lookup gives an object another identity (a spare given to another address, a tombstone
+   made again at its address) between two steps of its seq, to odd (then a release fence) and back to even (release);
+   the key and kind count only if seq was even and the same before and after them (a seqlock: the acquire fence keeps
+   the second read after them), so a kind read before a reassignment never pairs with a key read after it, whatever
+   happened between (tests/test_obj_cache_size.py, reuse: a reassignment after each of a lookup's loads). A new object
+   needs no step: no reader has it before it is published (its kind stored with release, then its slot). What it
+   returns was that address's object of that kind when it was read, and stays so until the guest drops it: an object
+   is never freed, and a dropped one is reused only after 30 s in the graves, not while a condition variable waiter or a
+   multi-wait holds it (bury_locked) */
 static inline int obj_is(Obj *o, uint64_t key, int kind) {
-    return __atomic_load_n(&o->kind, __ATOMIC_ACQUIRE) == kind && __atomic_load_n(&o->key, __ATOMIC_RELAXED) == key;
+    const unsigned seq = __atomic_load_n(&o->seq, __ATOMIC_ACQUIRE);
+    const int k = __atomic_load_n(&o->kind, __ATOMIC_ACQUIRE);
+    const uint64_t a = __atomic_load_n(&o->key, __ATOMIC_RELAXED);
+    __atomic_thread_fence(__ATOMIC_ACQUIRE);
+    return !(seq & 1) && k == kind && a == key && __atomic_load_n(&o->seq, __ATOMIC_RELAXED) == seq;
 }
 
 static Obj *find_unlocked(uint64_t key, int kind) {
@@ -492,16 +502,23 @@ static Obj *obj_lookup(uint64_t key, int kind) {
            lock and condition variable stay as they are: nothing holds them now) */
         free(o->q);
         free(o->links);
-        /* (the life first: a condition variable's waiter that comes in after the clear is of the new life, and counted
-           in it; one that came in before it is of the old one, its count cleared. Writers hold table_lock) */
+        /* (another identity: seq odd until it is made, see obj_is; writers hold table_lock. Then the life: a condition
+           variable's waiter that comes in after the clear is of the new life, and counted in it; one that came in before
+           it is of the old one, its count cleared) */
+        __atomic_store_n(&o->seq, o->seq + 1, __ATOMIC_RELAXED);
+        __atomic_thread_fence(__ATOMIC_RELEASE);
         __atomic_store_n(&o->life, o->life + 1, __ATOMIC_SEQ_CST);
         memset(&o->owner, 0, sizeof *o - offsetof(Obj, owner));
         __atomic_store_n(&o->kind, kind, __ATOMIC_RELEASE);
+        __atomic_store_n(&o->seq, o->seq + 1, __ATOMIC_RELEASE);
     }
     if (!o) {
-        if ((o = spares)) {   /* (its old address's caches see the new key: see spares) */
+        Obj *const spare = spares;
+        if ((o = spare)) {   /* (its old address's caches see the new identity: see spares, obj_is) */
             spares = o->spare;
-            __atomic_store_n(&o->life, o->life + 1, __ATOMIC_SEQ_CST);   /* (as above) */
+            __atomic_store_n(&o->seq, o->seq + 1, __ATOMIC_RELAXED);   /* (as above: odd, then the fence) */
+            __atomic_thread_fence(__ATOMIC_RELEASE);
+            __atomic_store_n(&o->life, o->life + 1, __ATOMIC_SEQ_CST);
             memset(&o->owner, 0, sizeof *o - offsetof(Obj, owner));
             __atomic_store_n(&o->kind, 0, __ATOMIC_RELAXED);
         } else {   /* (numbered for HOS_OBJ_CACHE=sets only; the mode is read before any lookup reaches here) */
@@ -512,6 +529,7 @@ static Obj *obj_lookup(uint64_t key, int kind) {
         InitializeConditionVariable(&o->cv);
         __atomic_store_n(&o->key, key, __ATOMIC_RELAXED);
         __atomic_store_n(&o->kind, kind, __ATOMIC_RELEASE);
+        if (spare) __atomic_store_n(&o->seq, o->seq + 1, __ATOMIC_RELEASE);   /* (even again) */
         insert_locked(o);
     }
     ReleaseSRWLockExclusive(&table_lock);

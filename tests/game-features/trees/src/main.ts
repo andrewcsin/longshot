@@ -8,7 +8,7 @@ import log from "longshot/log";
 import { state } from "longshot/player";
 
 const ASK = "Ma4f642d0.Ask";
-let asked = 0, key: string | null = null, frames = 0, base = 0, top = 0;
+let asked = 0, key: string | null = null, frames = 0, base = NaN, top = NaN;
 
 update.on(() => {
   if (flags.has(ASK) && flags.get(ASK) !== asked) {
@@ -16,16 +16,19 @@ update.on(() => {
     const at = state()?.position ?? { x: 0, y: 0, z: 0 };
     spawn({ type: ":Hopper", position: { x: at.x, y: at.y, z: at.z + 4 }, rotation: { yaw: 180 } }).then((k) => {
       log.info(`hopper: ${k === null ? "null" : "made"}`);
-      key = k, frames = 0, base = at.y, top = at.y;
+      key = k, frames = 0, base = NaN, top = NaN;   // (measured from the Hopper itself: the ground 4 m ahead is not Link's)
     });
   }
   if (key === null)
     return;
   const me = list().find((a) => a.key === key);
-  if (me?.position)
+  if (me?.position) {
+    if (Number.isNaN(base))
+      base = me.position.y, top = me.position.y;   // (where it was made: its first position listed)
     top = Math.max(top, me.position.y);
+  }
   if (++frames === 180) {
-    log.info(`hopper rose ${(top - base).toFixed(2)}`);
+    log.info(`hopper rose ${(Number.isNaN(base) ? 0 : top - base).toFixed(2)}`);
     log.info(`hopper there: ${me !== undefined}`);
     key = null;
   }

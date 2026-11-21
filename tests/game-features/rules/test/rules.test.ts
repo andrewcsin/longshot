@@ -9,7 +9,8 @@ export default {
   "the rules are added at the start": async (game, assert) => {
     await game.loadSave("kokiri-start");
     await game.frames(1);
-    assert.deepEqual(said(game, "rules: "), ["rules: added"]);
+    // (with features/placements on too, it leaves rewards to that mod and says so first: tests/game-features runs both)
+    assert.deepEqual(said(game, "rules: ").filter((t) => !t.startsWith("rules: rewards left to another mod")), ["rules: added"]);
     assert.deepEqual(game.faults, []);
   },
 

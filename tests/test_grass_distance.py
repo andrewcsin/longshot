@@ -1,19 +1,23 @@
 """The Grass distance row (gpu/vk/menu/detail.cpp) and the reach it gives (gpu/vk/vk_draw.cpp grass_reach) agree: as many
 choices on the row as labels in tx_grass_distance and reaches in grass_reach's table, Game's the first at 1x, the default
-(vk_menu.h) one of them; and the programs grass_words changes are the three that pick and draw the short grass blades and the one that
-thins the main grass by distance.
-Nothing runs; no game or GPU.
+(vk_menu.h) one of them. A game-free C++ check exercises the actual buffer patch.
 
     python -I -B tests/test_grass_distance.py
 """
 from pathlib import Path
+import argparse
+import os
 import re
+import subprocess
+import tempfile
 import unittest
 
 VK = Path(__file__).resolve().parents[1] / "gpu" / "vk"
 MENU = (VK / "menu" / "detail.cpp").read_text(encoding="utf-8")
 DRAW = (VK / "vk_draw.cpp").read_text(encoding="utf-8")
 HEADER = (VK / "vk_menu.h").read_text(encoding="utf-8")
+RUN_ALL_ARGS = ["--cxx", "{cxx}"]
+CXX = os.environ.get("CXX", "g++")
 
 
 class GrassDistance(unittest.TestCase):
@@ -36,11 +40,18 @@ class GrassDistance(unittest.TestCase):
         default = int(re.search(r'int grass_distance = (\d+);', HEADER).group(1))
         self.assertTrue(lo <= default <= hi)
 
-    def test_the_programs(self):
-        body = re.search(r'int grass_words\(.*?\n\}', DRAW, re.S).group(0)
-        keys = set(re.findall(r'case 0x([0-9a-f]{16})ull', body))
-        self.assertEqual(keys, {"383a566958350efe", "43ec86f35fd937b9", "8a8304edb7bdf4bf", "d5a9475f2790532e"})
+    def test_buffer_patch(self):
+        self.assertIn('grass_patch(ub_prog_key, index, cur->mapped + at, n, reach,', DRAW)
+        with tempfile.TemporaryDirectory() as tmp:
+            exe = Path(tmp) / "grass_test"
+            subprocess.run([CXX, "-std=c++20", "-Wall", "-Wextra", "-Werror",
+                            str(VK.parent.parent / "tests" / "grass_distance_test.cpp"), "-o", str(exe)], check=True)
+            subprocess.run([str(exe)], check=True)
 
 
 if __name__ == "__main__":
-    unittest.main()
+    parser = argparse.ArgumentParser()
+    parser.add_argument("--cxx", default=CXX)
+    args, rest = parser.parse_known_args()
+    CXX = args.cxx
+    unittest.main(argv=[__file__, *rest])

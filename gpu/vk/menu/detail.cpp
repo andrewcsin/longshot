@@ -45,9 +45,8 @@ MENU_MODULE(detail) {
               .text = [](int v) { return std::string(tx_anisotropy(v)); }})
         .row({.key = "grass_distance",
               .label = "Grass distance",
-              .help = "How far away the grass stays full. The short blades, such as Kokiri Forest's tufts and the moss on its stones, the game "
-                      "stops at about 20 m; Hyrule Field's grass it thins out from 8 m. Higher keeps both further out, for some GPU time. The "
-                      "short blades change at once, the field's grass as you move on or the area loads again.",
+              .help = "How far away short grass blades reach, such as Kokiri Forest's tufts and the moss on its stones. The game "
+                      "stops them at about 20 m. Higher extends their reach for some GPU time and applies at once.",
               .value = &opts.grass_distance,
               .lo = 0, .hi = 3,
               .preset_exempt = true,

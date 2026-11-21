@@ -30,7 +30,9 @@ obj_lookup counted). Checks:
 - HOS_OBJ_CACHE=sets, Windows (mode fiber): a thread makes its cache on a guest fiber (a Win32 fiber, as hos_thread.c
   runs the game's), switches back, deletes the fiber and looks the same objects up again: the cache is still live and
   hits, nothing is written in freed memory (the harness keeps a freed allocation of 64 KB and up filled with 0xA5), and
-  it is freed as the thread ends.
+  it is freed as the thread ends;
+- a lookup reads the cache mode inline, a load and a compare, as `main`'s two static reads were: the fixture's assembly
+  has no call to obj_cache_mode_read (712ee7e7 made one on every lookup, in every mode, before the cache).
 
 `--bench` prints a micro-benchmark (not a frame rate): ns per lookup for that 4,000-object walk among 60,000 objects, with
 the fixed cache (HOS_OBJ_CACHE=0), with 4096, 16384 and 65536 entries, and with HOS_OBJ_CACHE=sets; built without the
@@ -42,6 +44,7 @@ cc, clang or gcc on PATH)
 import argparse
 import os
 from pathlib import Path
+import re
 import shutil
 import subprocess
 import sys
@@ -500,11 +503,23 @@ def main():
         if r.returncode:
             sys.stderr.write(r.stdout + r.stderr)
             raise SystemExit("FAIL: the fixture does not build")
+        # (the lookup's own path: the mode word read inline, no call on every lookup; its first read, the switches, out of
+        # line. 712ee7e7's obj_cache_mode_read was a function of its own that every lookup called, in every mode)
+        s = os.path.join(tmp, "obj_cache.s")
+        r = subprocess.run([cc, *flags, "-S", c, "-o", s], capture_output=True, text=True)
+        if r.returncode:
+            sys.stderr.write(r.stdout + r.stderr)
+            raise SystemExit("FAIL: the fixture's assembly does not build")
+        failed = []   # (every check and run, then the failures together)
+        if re.search(r"\bcall[lq]?\s+\*?obj_cache_mode_read\b", Path(s).read_text(encoding="utf-8", errors="replace")):
+            print("FAIL: a lookup calls obj_cache_mode_read: the mode is to be read inline (a load and a compare)")
+            failed.append("the mode read inline")
+        else:
+            print("ok: the cache mode is read inline (no call to obj_cache_mode_read)")
         runs = [("entries", None)] + ([("bench", v) for v in ("0", "4096", None, "65536", "sets")] if a.bench else
                                       [("check", v) for v in (None, "0", "256", "sets")] +
                                       [("reuse", v) for v in ("sets", None, "0", "off")] +
                                       [("churn", "sets"), ("fiber", "sets")])
-        failed = []   # (every run, then the failures together)
         for mode, value in runs:
             env = dict(os.environ)
             for name in ("HOS_OBJ_CACHE", "HOS_NO_OBJ_CACHE", "HOS_KEEP_DEAD_OBJECTS", "HOS_SYNC_TABLE_LOCK"):

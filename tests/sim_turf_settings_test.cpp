@@ -1,7 +1,12 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 // The per-area simulated-turf settings over a sparse stand-in for the guest window, without Vulkan or the game.
 #define NOMINMAX
+#ifdef _WIN32
 #include <windows.h>
+#else
+#include <sys/mman.h>
+#include <unistd.h>
+#endif
 
 #include <array>
 #include <cassert>
@@ -30,7 +35,10 @@ static const char* mock_perf(char* out, int size, int64_t[5], float[5], int* has
 }
 static MkwVkHost mock;
 const MkwVkHost* host = &mock;
-std::string options_path() { return (fixture / "longshot_options.ini").string(); }
+std::string options_path() {
+    const auto path = (fixture / "longshot_options.ini").u8string();
+    return {reinterpret_cast<const char*>(path.data()), path.size()};
+}
 void logf(const char*, ...) {}
 void menu_redraw() {}
 } // namespace mkwvk
@@ -78,17 +86,26 @@ int main(int argc, char** argv) {
     assert(argc == 2);
     using namespace mkwvk;
     using namespace mkwvk::sim_turf_settings;
-    fixture = argv[1];
+    fixture = std::filesystem::path(argv[1]) / std::filesystem::path(u8"sim-turf-測試");
+    assert(std::filesystem::create_directories(fixture));
     assert(!std::filesystem::exists(config_path()));
 
     mock.guest_base = mock_base;
     mock.guest_size = mock_size;
     mock.now_ns = mock_now;
     mock.perf_info = mock_perf;
+#ifdef _WIN32
     memory = static_cast<uint8_t*>(VirtualAlloc(nullptr, mock_size(), MEM_RESERVE, PAGE_READWRITE));
     assert(memory);
     assert(VirtualAlloc(memory + 0x10000, 0x10000, MEM_COMMIT, PAGE_READWRITE));
     assert(VirtualAlloc(memory + 0x84e42000, 4096, MEM_COMMIT, PAGE_READWRITE));
+#else
+    void* reserved = mmap(nullptr, mock_size(), PROT_NONE, MAP_PRIVATE | MAP_ANONYMOUS, -1, 0);
+    assert(reserved != MAP_FAILED);
+    memory = static_cast<uint8_t*>(reserved);
+    assert(mprotect(memory + 0x10000, 0x10000, PROT_READ | PROT_WRITE) == 0);
+    assert(mprotect(memory + 0x84e42000, 4096, PROT_READ | PROT_WRITE) == 0);
+#endif
     put<uint64_t>(0x84e42540, 0x10000);
     put<uint64_t>(0x100f0, 0x11000);
     put<uint64_t>(0x13a90, 0x14000);
@@ -140,7 +157,11 @@ int main(int argc, char** argv) {
     assert(can_reset_area() && get<int>(market + 0x70) == 4 && get<float>(market + 0x6c) == 3.0f);
     const auto before_reset = config_text();
     auto blocked_temp = config_path();
+#ifdef _WIN32
     blocked_temp += L".tmp." + std::to_wstring(GetCurrentProcessId());
+#else
+    blocked_temp += ".tmp." + std::to_string((long long)getpid());
+#endif
     assert(std::filesystem::create_directory(blocked_temp));
     reset_area();
     assert(save_failed && can_reset_area() && config_text() == before_reset);
@@ -155,5 +176,10 @@ int main(int argc, char** argv) {
     assert(get<float>(field + 0x7c) == 0.0f && get<int>(field + 0x70) == 0);
     load(market, "Market_Adult (adult)");
     assert(get<int>(market + 0x70) == 2 && !can_reset_area());
+#ifdef _WIN32
+    assert(VirtualFree(memory, 0, MEM_RELEASE));
+#else
+    assert(munmap(memory, mock_size()) == 0);
+#endif
     std::puts("PASS: per-area simulated-turf settings, zero-turf mode, inheritance, persistence and reset rollback");
 }

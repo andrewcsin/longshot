@@ -172,7 +172,9 @@ bool capture(const Scene& current) {
 
 std::filesystem::path config_path() {
     const std::string options = options_path();
-    return options.empty() ? std::filesystem::path{} : std::filesystem::path(options).parent_path() / "sim_turf_settings.ini";
+    if (options.empty()) return {};
+    const std::u8string utf8(reinterpret_cast<const char8_t*>(options.data()), options.size());
+    return std::filesystem::path(utf8).parent_path() / "sim_turf_settings.ini";
 }
 
 void load_config() {

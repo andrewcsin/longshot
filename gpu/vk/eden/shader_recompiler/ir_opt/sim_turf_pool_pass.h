@@ -16,6 +16,8 @@
 //  - the readers' record loads go through another, which the back end binds to that buffer when there is one, and to the
 //    game's own otherwise;
 //  - every cap comes from the descriptor's runtime length, so allocation failure and live resize stay memory-safe.
+// After a producer dispatch, the back end copies the stock-sized compatible window into the game's record storage. A reader
+// variant this pass cannot patch therefore still sees a valid bounded list instead of records written only to the private one.
 // The producers are found by key; the mesh readers by what they do (their keys mix in the draw's state: vk_shader.cpp mesh_key),
 // including both cached phase-0 keys and all four observed phase-1 keys.
 // Every edit is checked first; a program that does not look exactly as expected is left as it is.

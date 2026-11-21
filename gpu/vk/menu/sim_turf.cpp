@@ -16,6 +16,10 @@
 
 namespace mkwvk {
 namespace {
+constexpr char sim_turf_about[] =
+    "Simulated turf is the broad field grass animated by the game's fluid simulation: the dense carpet that bends and "
+    "ripples around Link. Grass distance controls separate short decorative blades.";
+
 std::string sim_turf_decimal_text(int value, int scale, int decimals, bool multiplier = false) {
 #ifndef MENU_LAYOUT_ONLY
     return sim_turf_settings::decimal(value, scale, decimals, multiplier);
@@ -41,7 +45,11 @@ void sim_turf_settings_flush() {}
 
 MENU_MODULE(sim_turf) {
     menu::tab("graphics")
-        .link("@Simulated turf", "Simulated turf", "sim_turf_settings", menu::after("grass_distance"));
+        .row({.key = "@Simulated turf",
+              .label = "Simulated turf",
+              .help = sim_turf_about,
+              .kind = menu::Kind::Page,
+              .opens = "sim_turf_settings"}, menu::after("grass_distance"));
 
 #ifndef MENU_LAYOUT_ONLY
     using namespace sim_turf_settings;
@@ -59,6 +67,7 @@ MENU_MODULE(sim_turf) {
               .value = &global,
               .lo = 0, .hi = 1,
               .preset_exempt = true,
+              .hint = [](int, int variant) -> const char* { return variant <= 0 ? sim_turf_about : nullptr; },
               .on_change = MENU_HOOK([](int) { mode_changed(); })}, menu::order(10));
 
     page.row({.key = "sim_turf_fade_start_multiplier",

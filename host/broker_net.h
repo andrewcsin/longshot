@@ -7,7 +7,9 @@
    The engine holds each mod's granted origins and enforces them itself: the game's side only names a mod by its number
    and a URL, and the engine refuses an origin the mod was not granted, an address on the player's own network without
    net.lan, a redirect to an origin not granted, and anything past the limits. What it checks it checks again, whoever
-   asks: a game whose script runtime was taken over can ask, and is refused the same way.
+   asks: a game whose script runtime was taken over can ask, and is refused the same way. The grants themselves are the
+   game's to send; in the broker, each is held to what the mod's own mod.json declares, which the broker reads itself
+   (host/broker_grants.h): a grant wider than that, or for an id no manifest has, grants nothing.
 
    Where the engine runs:
      - in the broker process (host/broker.c) whenever the sandbox confines the game: the game has no network of its own; it
@@ -93,9 +95,11 @@ int bnet_shutdown(void);
 /* What one mod may reach: its granted origins ("wss://host[:port]", "https://host[:port]", lower case, as the manifest
    writes them), whether it holds net:* (any origin) and net.lan. n == 0 with any == 0: the mod has none (its connections
    are closed), and its local endpoints (longshot/ipc: the patterns of its manifest's "ipc", host/ipc_endpoint.h; nipc 0:
-   none). Replaces what the mod had. 1 sent */
-int bnet_grant(BNetLink *l, uint32_t mod, int any, int lan, const char *const *origins, int n, const char *const *ipc,
-               int nipc);
+   none). Replaces what the mod had. id: the mod's id ("owner/name", "system/<name>"), at most BNET_ID_MAX bytes: the
+   broker's engine reads that id's mod.json itself and refuses a grant wider than it declares (the mod then holds nothing,
+   its connections are closed, and its opens are refused saying why); the in-process engine takes the grant as it is. 1 sent */
+int bnet_grant(BNetLink *l, uint32_t mod, const char *id, int any, int lan, const char *const *origins, int n,
+               const char *const *ipc, int nipc);
 
 /* A connection for a mod: conn is the game's number for it (unique while it lives, never 0). kind BNET_FETCH: method
    ("GET"...), headers ("name: value\n" lines, may be NULL), body (may be NULL), timeout_ms (whole request). BNET_WEBSOCKET:

@@ -118,7 +118,7 @@ static int ready(ModRt *m, NetMod *n) {
         const ModRt *g = m->parent ? m->parent : m;
         /* (its local endpoints too, longshot/ipc: its manifest's "ipc", while it holds the permission) */
         const int ipc = (g->granted >> LSAPI_PERM_IPC & 1u) && g->man && g->man->nipc;
-        n->granted = bnet_grant(link_, n->no, (g->granted >> LSAPI_PERM_NET_ANY & 1u) != 0,
+        n->granted = bnet_grant(link_, n->no, g->id, (g->granted >> LSAPI_PERM_NET_ANY & 1u) != 0,
                                 (g->granted >> LSAPI_PERM_NET_LAN & 1u) != 0, (const char *const *)g->origins,
                                 g->norigins, ipc ? (const char *const *)g->man->ipc : NULL, ipc ? g->man->nipc : 0);
     }
@@ -849,7 +849,7 @@ void modnet_gone(ModRt *m) {
     for (NetMod **pp = &nmods; *pp; pp = &(*pp)->next)
         if ((*pp)->m == m) {
             NetMod *n = *pp;
-            if (link_ && n->granted) bnet_grant(link_, n->no, 0, 0, NULL, 0, NULL, 0);
+            if (link_ && n->granted) bnet_grant(link_, n->no, NULL, 0, 0, NULL, 0, NULL, 0);
             *pp = n->next;
             free(n);
             break;

@@ -45,7 +45,8 @@
      broker_net_test ipcbroker <dir>             (Linux) the same through bnet_use_broker, the engine in a child process
      broker_net_test bound <dir>                 (Linux) the broker's engine keeps a grant to what the mod's own mod.json
                                                  declares: a grant the game made up (net:*, net.lan, a local endpoint, for
-                                                 an id no manifest has) is refused, "bound <case> <result>" a line */
+                                                 an id no manifest has) is refused, "bound <case> <result>" a line
+   A broker's engine reads the mods' mod.json from BNET_TEST_MODS and BNET_TEST_SYSTEM (bgr_roots), which the check makes */
 #if !defined(_WIN32) && !defined(_GNU_SOURCE)
 #define _GNU_SOURCE
 #endif
@@ -53,6 +54,7 @@
 #include <stdlib.h>
 #include <string.h>
 
+#include "broker_grants.h"
 #include "broker_net.h"
 #include "broker_net_frame.h"
 #include "ipc_endpoint.h"
@@ -67,6 +69,7 @@
 #include <pthread.h>
 #include <signal.h>
 #include <sys/socket.h>
+#include <sys/stat.h>
 #include <sys/wait.h>
 #include <time.h>
 #include <unistd.h>
@@ -146,9 +149,10 @@ static void codec(void) {
         bnet_wr32(&w, 7), bnet_wr8(&w, 0), bnet_wr8(&w, 1), bnet_wr16(&w, 2);
         bnet_wrcstr(&w, "wss://a.example"), bnet_wrcstr(&w, "https://b.example:8443");
         bnet_wr16(&w, 1), bnet_wrcstr(&w, "unix:$XDG_RUNTIME_DIR/x-{0-9}");
+        bnet_wrcstr(&w, "mooki/fish");
         CHECK(round_trip(BNET_M_GRANT, 0, &w, 0, m, &keep, NULL) && m->mod == 7 && !m->any && m->lan && m->norigins == 2 &&
               str_is(m->origins[1], "https://b.example:8443") && m->nipc == 1 &&
-              str_is(m->ipc[0], "unix:$XDG_RUNTIME_DIR/x-{0-9}"), "grant");
+              str_is(m->ipc[0], "unix:$XDG_RUNTIME_DIR/x-{0-9}") && str_is(m->id, "mooki/fish"), "grant");
         free(keep);
     }
     {
@@ -302,6 +306,16 @@ static void codec(void) {
         bnet_wr32(&g4, 1), bnet_wr8(&g4, 0), bnet_wr8(&g4, 0), bnet_wr16(&g4, 0);
         CHECK(!bnet_msg_parse(BNET_M_GRANT, g4.p, g4.n, m), "grant: version 1's, without its local endpoints");
         free(g4.p);
+        BNetWriter g5 = {0};
+        bnet_wr32(&g5, 1), bnet_wr8(&g5, 0), bnet_wr8(&g5, 0), bnet_wr16(&g5, 0), bnet_wr16(&g5, 0);
+        CHECK(!bnet_msg_parse(BNET_M_GRANT, g5.p, g5.n, m), "grant: version 2's, without the mod's id");
+        free(g5.p);
+        BNetWriter g6 = {0};
+        static char long_id[BNET_ID_MAX + 2];
+        memset(long_id, 'a', BNET_ID_MAX + 1);
+        bnet_wr32(&g6, 1), bnet_wr8(&g6, 0), bnet_wr8(&g6, 0), bnet_wr16(&g6, 0), bnet_wr16(&g6, 0), bnet_wrcstr(&g6, long_id);
+        CHECK(!bnet_msg_parse(BNET_M_GRANT, g6.p, g6.n, m), "grant: an id past BNET_ID_MAX");
+        free(g6.p);
         BNetWriter oi = {0};   /* (an IPC open with a method: refused) */
         bnet_wr32(&oi, 1), bnet_wr8(&oi, BNET_IPC), bnet_wr32(&oi, 0), bnet_wrcstr(&oi, "unix:/a"), bnet_wrcstr(&oi, "GET");
         for (int i = 0; i < 3; i++) bnet_wrcstr(&oi, "");
@@ -409,8 +423,8 @@ static void sleep_a_bit(void) {
 static int link_run(BNetLink *l) {
     const char *one[] = {"https://api.example.org"};
     const char *local[] = {"https://localhost:8443"};
-    bnet_grant(l, 1, 0, 0, one, 1, NULL, 0);
-    bnet_grant(l, 2, 0, 0, local, 1, NULL, 0);
+    bnet_grant(l, 1, "test/one", 0, 0, one, 1, NULL, 0);
+    bnet_grant(l, 2, "test/two", 0, 0, local, 1, NULL, 0);
     bnet_open(l, 1, 10, BNET_FETCH, "https://other.example.org/x", "GET", NULL, NULL, NULL, 0, 5000);   /* not granted */
     bnet_open(l, 1, 11, BNET_WEBSOCKET, "https://api.example.org/ws", NULL, NULL, NULL, NULL, 0, 5000);   /* scheme */
     bnet_open(l, 1, 12, BNET_FETCH, "https://api.example.org/", "GET", "host: evil.example\n", NULL, NULL, 0, 5000);
@@ -574,11 +588,11 @@ static int blocked(void) {
     BNetLink *l = bnet_link_open();
     if (!l) return printf("unavailable\n"), 0;
     const char *mine[] = {origin}, *other[] = {"https://other.example"};
-    bnet_grant(l, 1, 0, 1, mine, 1, NULL, 0);
+    bnet_grant(l, 1, "test/blocked", 0, 1, mine, 1, NULL, 0);
     bnet_open(l, 1, 1, BNET_FETCH, url, "GET", NULL, NULL, NULL, 0, 60000);
     struct timespec t = {0, 300000000L};
     nanosleep(&t, NULL);   /* (its thread is in the TLS handshake now: the listener never answers) */
-    bnet_grant(l, 1, 0, 1, other, 1, NULL, 0);   /* (the grant no longer covers it) */
+    bnet_grant(l, 1, "test/blocked", 0, 1, other, 1, NULL, 0);   /* (the grant no longer covers it) */
     int result = -1;
     for (int i = 0; i < 1000 && result < 0; i++) {   /* (up to 10 s) */
         BNetEvent ev;
@@ -589,7 +603,7 @@ static int blocked(void) {
         else sleep_a_bit();
     }
     printf("regrant %s\n", result < 0 ? "none" : bnet_result_name(result));
-    bnet_grant(l, 1, 0, 1, mine, 1, NULL, 0);
+    bnet_grant(l, 1, "test/blocked", 0, 1, mine, 1, NULL, 0);
     bnet_open(l, 1, 2, BNET_FETCH, url, "GET", NULL, NULL, NULL, 0, 60000);
     nanosleep(&t, NULL);
     struct timespec t0, t1;
@@ -797,10 +811,10 @@ static int ipc_cases(const char *dir, int broker) {
     BNetLink *l = bnet_link_open();
     if (!l) return printf("FAIL no link\n"), 1;
     const char *mine[] = {"unix:$XDG_RUNTIME_DIR/t-ipc-{0-9}", "unix:$XDG_RUNTIME_DIR/x-ipc-{0-9}", "unix:$TMPDIR/t-ipc-{0-9}"};
-    bnet_grant(l, 1, 0, 0, NULL, 0, mine, 3);
-    bnet_grant(l, 2, 0, 0, NULL, 0, mine, 1);
-    bnet_grant(l, 3, 0, 0, NULL, 0, mine, 1);
-    bnet_grant(l, 4, 0, 0, NULL, 0, mine, 1);
+    bnet_grant(l, 1, "system/tipc", 0, 0, NULL, 0, mine, 3);
+    bnet_grant(l, 2, "system/tipc", 0, 0, NULL, 0, mine, 1);
+    bnet_grant(l, 3, "system/tipc", 0, 0, NULL, 0, mine, 1);
+    bnet_grant(l, 4, "system/tipc", 0, 0, NULL, 0, mine, 1);
     const char *ep = "unix:$XDG_RUNTIME_DIR/t-ipc-0";
 
     /* sent before it is connected: queued, in order; echoed; the peer's close is a clean CLOSED */
@@ -868,7 +882,7 @@ static int ipc_cases(const char *dir, int broker) {
     bnet_open(l, 1, 71, BNET_IPC, ep, NULL, NULL, NULL, NULL, 0, 2000);
     bnet_send(l, 71, 1, (const uint8_t *)"hold", 4);
     WAIT(l, seen[71].opened, 5000);
-    bnet_grant(l, 1, 0, 0, NULL, 0, mine + 1, 1);
+    bnet_grant(l, 1, "system/tipc", 0, 0, NULL, 0, mine + 1, 1);
     WAIT(l, seen[71].closed, 5000);
     CHECK(seen[71].opened_result == BNET_OK && seen[71].closed_result == BNET_E_REFUSED, "ipc: a grant taken back closes it");
 
@@ -899,14 +913,44 @@ static int bound_case(const char *dir) {
     BNetLink *l = bnet_link_open();
     if (!l) return printf("FAIL no link\n"), 1;
     const char *ep[] = {"unix:$XDG_RUNTIME_DIR/t-ipc-{0-9}"};
+    const char *one[] = {"https://localhost:1"};
     /* a made-up mod: any server, the home network, and a local endpoint, with no manifest that declares them */
-    bnet_grant(l, 1, 1, 1, NULL, 0, NULL, 0);
-    bnet_grant(l, 2, 0, 0, NULL, 0, ep, 1);
-    bnet_open(l, 1, 1, BNET_FETCH, "https://localhost:1/", "GET", NULL, NULL, NULL, 0, 5000);
-    bnet_open(l, 2, 2, BNET_IPC, "unix:$XDG_RUNTIME_DIR/t-ipc-3", NULL, NULL, NULL, NULL, 0, 2000);
-    WAIT(l, seen[1].closed && seen[2].closed, 10000);
-    printf("bound made-up-any %s\n", seen[1].closed ? bnet_result_name(seen[1].opened_result) : "none");
-    printf("bound made-up-ipc %s\n", seen[2].closed ? bnet_result_name(seen[2].opened_result) : "none");
+    bnet_grant(l, 1, "test/made-up", 1, 1, NULL, 0, NULL, 0);
+    bnet_grant(l, 2, "system/made-up", 0, 0, NULL, 0, ep, 1);
+    /* test/net's mod.json declares net.lan and https://localhost:1: kept; net:* beside them is wider: refused */
+    bnet_grant(l, 3, "test/net", 0, 1, one, 1, NULL, 0);
+    bnet_grant(l, 4, "test/net", 1, 1, one, 1, NULL, 0);
+    /* a package's mod.json counts as a folder's; a folder in an owner's folder that is not at its id's place does not */
+    bnet_grant(l, 5, "test/pkg", 0, 1, one, 1, NULL, 0);
+    bnet_grant(l, 6, "test/c", 1, 1, NULL, 0, NULL, 0);
+    /* a local endpoint: a system mod's that declares it (and the permission ipc), never a player's mod's */
+    bnet_grant(l, 7, "system/tipc", 0, 0, NULL, 0, ep, 1);
+    bnet_grant(l, 8, "test/net", 0, 0, NULL, 0, ep, 1);
+    /* a mod added while the game runs (hot reload): its mod.json is read when its grant comes, not at the start */
+    char path[600];
+    snprintf(path, sizeof path, "%s/test/late", getenv("BNET_TEST_MODS") ? getenv("BNET_TEST_MODS") : ".");
+    mkdir(path, 0755);
+    snprintf(path + strlen(path), sizeof path - strlen(path), "/mod.json");
+    FILE *f = fopen(path, "wb");
+    if (f) fputs("{\"id\":\"test/late\",\"name\":\"Late\",\"version\":\"1.0.0\",\"api\":\"0.1\",\"runtime\":\"js\","
+                 "\"entry\":\"main.js\",\"permissions\":[\"net.lan\"],\"net\":[\"https://localhost:1\"]}", f), fclose(f);
+    bnet_grant(l, 9, "test/late", 0, 1, one, 1, NULL, 0);
+    for (uint32_t c = 1; c <= 9; c++)
+        if (c == 2 || c == 7 || c == 8) bnet_open(l, c, c, BNET_IPC, "unix:$XDG_RUNTIME_DIR/t-ipc-3", NULL, NULL, NULL, NULL, 0, 2000);
+        else bnet_open(l, c, c, BNET_FETCH, "https://localhost:1/", "GET", NULL, NULL, NULL, 0, 5000);
+    static const char *const names[] = {"", "made-up-any", "made-up-ipc", "declared", "wider", "package", "misplaced",
+                                        "system-ipc", "player-ipc", "late"};
+    int all = 0;
+    for (int64_t until = ms_now() + 15000; !all && ms_now() < until;) {
+        pump(l);
+        all = 1;
+        for (uint32_t c = 1; c <= 9; c++) all &= seen[c].closed;
+        if (!all) sleep_a_bit();
+    }
+    for (uint32_t c = 1; c <= 9; c++) {
+        printf("bound %s %s\n", names[c], seen[c].closed ? bnet_result_name(seen[c].opened_result) : "none");
+        if (seen[c].opened_result == BNET_E_REFUSED) printf("why %s %s\n", names[c], seen[c].reason);
+    }
     bnet_link_close(l);
     if (broker_child > 0) {
         int status = -1, waited = 0;
@@ -943,6 +987,8 @@ static int ipc_grammar(int argc, char **argv) {
 
 int main(int argc, char **argv) {
     if (argc < 2) return 2;
+    /* (a broker's engine reads the mods' own mod.json: tests/test_broker_net.py's made-up folders) */
+    bgr_roots(getenv("BNET_TEST_MODS"), getenv("BNET_TEST_SYSTEM"));
     const char *cmd = argv[1];
     if (!strcmp(cmd, "pattern") || !strcmp(cmd, "endpoint") || !strcmp(cmd, "match") || !strcmp(cmd, "where") ||
         !strcmp(cmd, "allowed"))

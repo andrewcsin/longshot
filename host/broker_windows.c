@@ -42,6 +42,7 @@
 
 #include "broker.h"
 #include "broker_frame.h"
+#include "broker_grants.h"   /* (where the mods' own mod.json are: each network grant is held to its mod's) */
 #include "broker_net.h"
 #include "hos_crash_dialog.h"   /* (hos_crash_stamp_address: the stamp read as the crash window reads it) */
 #include "sandbox_win_plan.h"
@@ -860,6 +861,7 @@ int hos_broker_win_serve(void *pipe, const char *name, void *job, void *game, co
     (void)name;
     the_job = (HANDLE)job, the_sid = (PSID)container_sid;
     read_policy(game_dir);
+    bgr_roots_of_game(game_dir);   /* (the mods' manifests: read at each network grant, never taken from the game) */
     HANDLE t = CreateThread(NULL, 0, listen_thread, pipe, 0, NULL);
     if (t) CloseHandle(t);
     /* (until every process of the job has gone (the game, a restart of it, its crash window) and every client with them) */

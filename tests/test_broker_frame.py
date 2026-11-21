@@ -34,8 +34,12 @@ import argparse
 import os
 import re
 import subprocess
+import sys
 import tempfile
 from pathlib import Path
+
+sys.path.insert(0, str(Path(__file__).resolve().parent))   # (python -I leaves the check's own folder off the path)
+import mods_build  # noqa: E402
 
 RUN_ALL_ARGS = ["--cc", "gcc"]
 RUN_ALL_SKIP = {"windows": "the broker is Linux's for now (socket pairs, SCM_RIGHTS)"}
@@ -510,9 +514,14 @@ def main():
         tmp = Path(tmp)
         src, exe = tmp / "driver.c", tmp / "driver"
         src.write_text(DRIVER, encoding="utf-8")
-        subprocess.run([args.cc, "-std=gnu11", "-D_GNU_SOURCE", "-DHOS_BROKER_TEST", "-O1", "-Wall", "-Wextra", "-I", str(ROOT / "host"),
-                        str(src), str(ROOT / "host/broker.c"), str(ROOT / "host/broker_net.c"),
-                        str(ROOT / "host/broker_dbus.c"), "-o", str(exe), "-pthread", "-ldl"],
+        # (the broker's network grants are held to the mods' own mod.json: host/broker_grants.c, over the manifest and
+        # package readers, mods_build.archive's copy of the latter and miniz)
+        (tmp / "lib").mkdir()
+        archive = mods_build.archive(ROOT / "host", tmp / "lib")
+        subprocess.run([args.cc, "-std=gnu11", "-D_GNU_SOURCE", "-DHOS_BROKER_TEST", "-O1", "-Wall", "-Wextra", "-I", str(tmp / "lib"),
+                        "-I", str(ROOT / "host"), str(src), str(ROOT / "host/broker.c"), str(ROOT / "host/broker_net.c"),
+                        str(ROOT / "host/broker_dbus.c"), str(ROOT / "host/broker_grants.c"), str(ROOT / "host/mod_manifest.c"),
+                        str(ROOT / "host/mod_json.c")] + archive + ["-o", str(exe), "-pthread", "-ldl"],
                        check=True, timeout=120)
         game = tmp / "game"
         (game / "logs").mkdir(parents=True)

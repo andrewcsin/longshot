@@ -3,8 +3,9 @@
 The game can confine itself at its start: it can read the game folder, write its own folders and files, and nothing
 else of your home folder; it has no network of its own. On Linux it does so in place (Landlock and seccomp); on Windows
 it starts itself again inside an AppContainer ([below](#windows)). A mod that finds a bug in the script interpreter, a
-hostile file, or a bug in the game's own parsers then wins a process that can touch only Longshot's folders and cannot
-send anything anywhere. Why, and what it is for: the Modding API spec, section 12.2. The rules the code keeps:
+hostile file, or a bug in the game's own parsers then wins a process that can touch only Longshot's folders and can
+send nothing anywhere but where a mod you installed declares it may (the broker holds each grant to that mod's own
+`mod.json`, [below](#the-broker)). Why, and what it is for: the Modding API spec, section 12.2. The rules the code keeps:
 [the architecture page](architecture.md#the-process-sandbox).
 
 **When it is on** (decided for now, pending the owner, so that a game with no mods starts nothing new, spec gate 16.5):
@@ -117,7 +118,10 @@ not, and nothing more:
   started, at most four a run.
 - **Mods' network and local IPC** (`longshot/net`, `longshot/ipc`, spec 9.4). The game asks for a channel of its own, one
   at a time, and the broker runs mods' network engine on it, on a thread of its own: every grant, origin, address rule,
-  pin and limit is checked there, as it is in-process ([broker-net.md](broker-net.md#what-runs-where)); a local endpoint
+  pin and limit is checked there, as it is in-process ([broker-net.md](broker-net.md#what-runs-where)), and each grant the
+  game sends is held to what its mod's own `mod.json` declares, which the broker reads itself from the mods folder and
+  `system_mods/` (the game cannot write them): a grant the game made up grants nothing
+  ([broker-net.md](broker-net.md#grants-in-the-broker)); a local endpoint
   (the Discord status's socket, for system/discord) is opened by the broker only when it is one a mod this build ships
   declares ([ipc.md](../../modding/ipc.md)). libcurl is loaded only when a mod first uses the network. A confined game never runs the engine itself: with no broker, a mod's connection is refused as `unavailable`.
 

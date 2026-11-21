@@ -27,6 +27,7 @@
 
 #ifdef __linux__
 #include "broker_dbus.h"   /* (the session bus's filter) */
+#include "broker_grants.h"   /* (where the mods' own mod.json are: each network grant is held to its mod's) */
 #include "broker_frame.h"
 #include "hos_crash_dialog.h"   /* (hos_crash_stamp_address: the stamp read as the crash window reads it) */
 #include <dirent.h>
@@ -827,6 +828,7 @@ int hos_broker_main(int argc, char **argv) {
     add_channel(first);
     game_channel = first;
     read_policy(argv[3]);
+    bgr_roots_of_game(argv[3]);   /* (the mods' manifests: read at each network grant, never taken from the game) */
     static uint8_t buf[BUF_CAP];
     for (;;) {
         struct pollfd p[CHANNELS_MAX + JOBS];

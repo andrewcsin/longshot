@@ -35,6 +35,7 @@
 #include <unistd.h>
 #endif
 
+#include "broker_grants.h"   /* (the broker's engine: a grant held to the mod's own mod.json) */
 #include "broker_net.h"
 #include "broker_net_frame.h"
 #include "ipc_endpoint.h"
@@ -885,6 +886,7 @@ typedef struct Grant {
     uint64_t ipc_window, ipc_used[2];            /* the local connections' own rate (BNET_IPC_RATE) */
     uint64_t attempts[BNET_IPC_CONNECTS];        /* the times of its last connect attempts, a ring */
     int attempt_at;
+    char refused[240];      /* (the broker) why its grant was refused (it holds nothing then); "" it was not */
 } Grant;
 
 typedef struct OutMsg {
@@ -923,6 +925,7 @@ struct Engine {
     Conn *conns;
     int threads;            /* connection threads running */
     Asms asms;
+    int bounded;            /* the broker's: each grant held to the mod's own mod.json (host/broker_grants.h) */
 };
 
 static Lock live_lock = LOCK_STATIC;
@@ -2332,7 +2335,27 @@ static int handle(Engine *e, uint32_t conn, const BNetMsg *m) {
             if (o && ipc_pattern_ok(o, NULL, 0)) g->ipc[g->nipc++] = o;
             else free(o);
         }
-        const int keep = g->any || g->n || g->nipc;
+        if (e->bounded && (g->any || g->lan || g->n || g->nipc)) {
+            /* (the broker: no wider than the mod's own mod.json says, read now, never the game's word; a grant that takes
+               everything back needs no look) */
+            char id[BNET_ID_MAX + 1], why[200] = "";
+            const size_t k = m->id.n < sizeof id ? m->id.n : 0;
+            memcpy(id, m->id.p, k), id[k] = 0;
+            BgrBound b;
+            const int found = k && memchr(id, 0, k) == NULL && bgr_bound_of(id, &b);
+            const int ok = found && bgr_within(&b, g->any, g->lan, (const char *const *)g->origins, g->n,
+                                               (const char *const *)g->ipc, g->nipc, why, sizeof why);
+            if (found) bgr_bound_free(&b);
+            if (!ok) {
+                if (!found) snprintf(why, sizeof why, "no mod.json of the mods folder or system_mods/ declares the id \"%.100s\"", id);
+                fprintf(stderr, "broker: refused mod %u's network grant (%.100s): %s\n", m->mod, id, why);
+                for (int i = 0; i < g->n; i++) free(g->origins[i]);
+                for (int i = 0; i < g->nipc; i++) free(g->ipc[i]);
+                g->any = g->lan = g->n = g->nipc = 0;
+                snprintf(g->refused, sizeof g->refused, "%s", why);
+            }
+        }
+        const int keep = g->any || g->n || g->nipc || g->refused[0];
         lock(&e->lk);
         for (Grant **pp = &e->grants; *pp; pp = &(*pp)->next)
             if ((*pp)->mod == m->mod) {
@@ -2364,8 +2387,10 @@ static int handle(Engine *e, uint32_t conn, const BNetMsg *m) {
         const int exists = conn_of(e, conn) != NULL;
         for (Conn *c = e->conns; c; c = c->next) count += c->mod == m->mod && (c->kind == BNET_IPC) == ipc;
         Grant *gr = grant_of(e, m->mod);
-        int granted = gr != NULL;
-        if (ipc && gr) {   /* (the endpoint one of its patterns; every attempt counted, refused or not) */
+        char refused[sizeof gr->refused] = "";
+        if (gr) memcpy(refused, gr->refused, sizeof refused);
+        int granted = gr != NULL && !refused[0];
+        if (ipc && granted) {   /* (the endpoint one of its patterns; every attempt counted, refused or not) */
             granted = ipc_endpoint_ok(url) && ipc_endpoint_in((const char *const *)gr->ipc, gr->nipc, url);
             const uint64_t now = now_ms();
             for (int i = 0; i < BNET_IPC_CONNECTS; i++)
@@ -2384,6 +2409,7 @@ static int handle(Engine *e, uint32_t conn, const BNetMsg *m) {
         if (ipc) {   /* (a local endpoint: no TLS library needed; the build's own list holds whatever was granted) */
             if (!headers) result = BNET_E_FAILED, snprintf(why, sizeof why, "out of memory");
             else if (!ipc_endpoint_ok(url)) result = BNET_E_REFUSED, snprintf(why, sizeof why, "not a local endpoint");
+            else if (refused[0]) result = BNET_E_REFUSED, snprintf(why, sizeof why, "the broker refused the mod's grant: %.200s", refused);
             else if (!granted) result = BNET_E_REFUSED, snprintf(why, sizeof why, "%.200s is not an endpoint the mod declares", url);
             else if (!bnet_ipc_allowed(url))
                 result = BNET_E_REFUSED, snprintf(why, sizeof why, "%.200s is not an endpoint this build's mods declare", url);
@@ -2393,6 +2419,7 @@ static int handle(Engine *e, uint32_t conn, const BNetMsg *m) {
                 result = BNET_E_LIMIT, snprintf(why, sizeof why, "more than %d connect attempts in %u s", BNET_IPC_CONNECTS,
                                                 BNET_IPC_CONNECTS_WINDOW_MS / 1000);
         } else if (!engine_ready()) result = BNET_E_UNAVAILABLE, snprintf(why, sizeof why, "no network engine on this system");
+        else if (refused[0]) result = BNET_E_REFUSED, snprintf(why, sizeof why, "the broker refused the mod's grant: %.200s", refused);
         else if (!granted) result = BNET_E_REFUSED, snprintf(why, sizeof why, "the mod holds no network permission");
         else if (count >= BNET_CONNECTIONS) result = BNET_E_LIMIT, snprintf(why, sizeof why, "a mod has at most %d connections", BNET_CONNECTIONS);
         else if (!headers || !bnet_headers_ok(headers, why, sizeof why)) result = BNET_E_REFUSED;
@@ -2563,6 +2590,7 @@ int broker_net_serve_handle(void *h) {
     p->h = (HANDLE)h;
     Engine *e = engine_new(p);
     if (!e) return pipe_free(p), 0;   /* (closes h) */
+    e->bounded = 1;
     engine_serve(e);
     engine_free(e);
     pipe_unref(p);   /* (closes h) */
@@ -2580,6 +2608,7 @@ int broker_net_serve(int fd) {
         if (p) pipe_free(p);
         return 0;
     }
+    e->bounded = 1;
     engine_serve(e);
     engine_free(e);
     pipe_unref(p);   /* (closes fd) */
@@ -2690,9 +2719,11 @@ void bnet_link_close(BNetLink *l) {
     free(l);
 }
 
-int bnet_grant(BNetLink *l, uint32_t mod, int any, int lan, const char *const *origins, int n, const char *const *ipc,
-               int nipc) {
-    if (!l || l->dead || n < 0 || n > BNET_ORIGINS_MAX || nipc < 0 || nipc > BNET_IPC_PATTERNS_MAX) return 0;
+int bnet_grant(BNetLink *l, uint32_t mod, const char *id, int any, int lan, const char *const *origins, int n,
+               const char *const *ipc, int nipc) {
+    if (!l || l->dead || n < 0 || n > BNET_ORIGINS_MAX || nipc < 0 || nipc > BNET_IPC_PATTERNS_MAX ||
+        (id && strlen(id) > BNET_ID_MAX))
+        return 0;
     BNetWriter w = {0};
     bnet_wr32(&w, mod);
     bnet_wr8(&w, (uint8_t)!!any);
@@ -2717,6 +2748,7 @@ int bnet_grant(BNetLink *l, uint32_t mod, int any, int lan, const char *const *o
         const size_t k = bnet_clean(o, sizeof o, ipc[i], strlen(ipc[i]), 0);
         bnet_wrstr(&w, o, k);
     }
+    bnet_wrstr(&w, id ? id : "", id ? strlen(id) : 0);
     return send_message(l->pipe, 1, BNET_M_GRANT, 0, &w);
 }
 

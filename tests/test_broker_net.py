@@ -18,11 +18,16 @@ localhost alone (which is refused without net.lan).
     python -I tests/test_broker_net.py [--cc gcc]
 """
 import argparse
+import json
 import os
 from pathlib import Path
 import subprocess
 import sys
 import tempfile
+import zipfile
+
+sys.path.insert(0, str(Path(__file__).resolve().parent))   # (python -I leaves the check's own folder off the path)
+import mods_build  # noqa: E402
 
 RUN_ALL_ARGS = ["--cc", "gcc"]
 ROOT = Path(__file__).resolve().parents[1]
@@ -31,10 +36,46 @@ ROOT = Path(__file__).resolve().parents[1]
 def build(cc, out):
     exe = out / ("broker_net_test" + (".exe" if os.name == "nt" else ""))
     libs = ["-lwinhttp", "-lws2_32"] if os.name == "nt" else ["-lpthread", "-ldl"]
+    # (the broker's grants read the mods' mod.json, folders and packages: host/broker_grants.c over the manifest reader and
+    # the package reader, mods_build.archive's copy of it and miniz)
+    src = out / "src"
+    src.mkdir()
+    archive = mods_build.archive(ROOT / "host", src)
     subprocess.run([cc, "-std=gnu11", "-O1", "-Wall", "-Werror=implicit-function-declaration", "-D_GNU_SOURCE", "-DBNET_IPC_TEST",
-                    "-I", str(ROOT / "host"), str(ROOT / "tests/broker_net_test.c"), str(ROOT / "host/broker_net.c"),
-                    "-o", str(exe)] + libs, check=True)
+                    "-I", str(src), "-I", str(ROOT / "host"), str(ROOT / "tests/broker_net_test.c"),
+                    str(ROOT / "host/broker_net.c"), str(ROOT / "host/broker_grants.c"), str(ROOT / "host/mod_manifest.c"),
+                    str(ROOT / "host/mod_json.c")] + archive + ["-o", str(exe)] + libs, check=True)
     return exe
+
+
+def manifest(id, **more):
+    m = {"id": id, "name": "A test mod", "version": "1.0.0", "api": "0.1", "runtime": "js", "entry": "main.js"}
+    m.update(more)
+    return json.dumps(m)
+
+
+def mods_folders(root):
+    """The mods folder and system_mods/ a broker's engine reads (BNET_TEST_MODS, BNET_TEST_SYSTEM): the mods the link and
+    ipc cases grant, and the bound case's (a package, a folder away from its id's place)"""
+    mods, system = root / "mods", root / "system_mods"
+    folders = {
+        "test/one": manifest("test/one", net=["https://api.example.org"]),
+        "test/two": manifest("test/two", net=["https://localhost:8443"]),
+        "test/net": manifest("test/net", permissions=["net.lan"], net=["https://localhost:1"]),
+        "a/b": manifest("test/c", net=["*"], permissions=["net.lan"]),   # (in an owner's folder, not at test/c: not loaded)
+    }
+    for rel, text in folders.items():
+        (mods / rel).mkdir(parents=True)
+        (mods / rel / "mod.json").write_text(text, encoding="utf-8")
+    (mods / "test").mkdir(exist_ok=True)
+    with zipfile.ZipFile(mods / "pkg.lsmod", "w") as z:
+        z.writestr("mod.json", manifest("test/pkg", permissions=["net.lan"], net=["https://localhost:1"]))
+        z.writestr("main.js", "")
+    (system / "tipc").mkdir(parents=True)
+    (system / "tipc" / "mod.json").write_text(manifest("system/tipc", permissions=["ipc"], ipc=[
+        "unix:$XDG_RUNTIME_DIR/t-ipc-{0-9}", "unix:$XDG_RUNTIME_DIR/x-ipc-{0-9}", "unix:$TMPDIR/t-ipc-{0-9}"]),
+        encoding="utf-8")
+    return mods, system
 
 
 def run(exe, *args, timeout=60, env=None):
@@ -296,6 +337,8 @@ def main(argv=None):
 
     with tempfile.TemporaryDirectory() as tmp:
         exe = build(args.cc, Path(tmp))
+        mods, system = mods_folders(Path(tmp))
+        os.environ["BNET_TEST_MODS"], os.environ["BNET_TEST_SYSTEM"] = str(mods), str(system)
         out = run(exe, "codec")
         if not out.startswith("codec ok"):
             failures.append("codec:\n  " + out.replace("\n", "\n  "))
@@ -372,7 +415,11 @@ def main(argv=None):
                 got = dict(l.split(" ")[1:3] for l in run(exe, "bound", short, env=env, timeout=120).splitlines()
                            if l.startswith("bound ") and len(l.split(" ")) == 3)
                 tls = run(exe, "link") != "unavailable"   # (no TLS library: a fetch is "unavailable" before any grant)
-                want = {"made-up-any": "refused" if tls else "unavailable", "made-up-ipc": "refused"}
+                tried = "failed" if tls else "unavailable"   # (let through: tried, and nobody answers)
+                refused = "refused" if tls else "unavailable"
+                want = {"made-up-any": refused, "made-up-ipc": "refused", "declared": tried, "wider": refused,
+                        "package": tried, "misplaced": refused, "system-ipc": "failed", "player-ipc": "refused",
+                        "late": tried}
                 for case, result in want.items():
                     if got.get(case) != result:
                         failures.append("bound %s: want %s, got %s" % (case, result, got.get(case)))
@@ -424,7 +471,7 @@ def main(argv=None):
 
         if sys.platform.startswith("linux"):
             out = run(exe, "strict").splitlines()
-            if len(out) != 2 or not out[0].startswith("hello 2 ") or out[1] != "closed":
+            if len(out) != 2 or not out[0].startswith("hello 3 ") or out[1] != "closed":
                 failures.append("strict: want a HELLO answered, then the channel closed at a bad frame: %r" % out)
 
             # One connection's unreadable message fails that connection, never the link

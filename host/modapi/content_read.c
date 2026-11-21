@@ -13,12 +13,21 @@
    language's archive some 2.5 MB: nothing of that runs inside a mod's callback, where its CPU budget would count it.
 
    The cache: every file read is kept for the session, MODREAD_CACHE bytes at most (the oldest used let go past it, read
-   again when asked), and goes with the process. With no call (no mod granted content.read uses it), nothing here runs:
+   again when asked), and goes with the process.
+
+   A map's placements are not kept: each call finds the map's files on the reader thread, among Banc/'s folders as the
+   RomFS has them (the game's and the ones only a mod's layer has), reads them and delivers the JSON in parts of about
+   MODREAD_PART bytes (modrt_settle_part: each parsed at an acquire phase of its own, under the frame's budget), waiting
+   while the answers not yet taken pass MODREAD_PENDING; at most MODREAD_PLACED_MAX bytes together (LimitError past it).
+   A map neither file of which is there is null; one whose file cannot be read, is broken, or is out of memory is refused
+   whole (HostError): what was delivered of it is dropped, never given as the map. With no call (no mod granted content.read uses it), nothing here runs:
    no thread, no listing, no read (gate 5). docs/dev/reference/content.md#reading-the-merged-data. */
 #include "modrt.h"
 #include "modrt_internal.h"
 #include "mod_read.h"
 #include "mod_content.h"
+
+#include "romfs_layers.h"
 
 #include <stdio.h>
 #include <stdlib.h>
@@ -29,10 +38,11 @@
 #include <windows.h>   /* (Windows' own, or host/posix's on Linux: SRWLOCK, CONDITION_VARIABLE, CreateThread) */
 #ifndef _WIN32
 #include <dirent.h>
+#include <errno.h>
+#include <sys/stat.h>
 #endif
 
 extern const char *hos_romfs_dir;                                  /* nn_fs.c */
-int hos_romfs_resolve(const char *rel, char *out, size_t cap);     /* nn_fs.c */
 uint8_t *hos_zs_read(const char *path, size_t *n, size_t limit);   /* zs.c */
 const char *hos_game_language(void);                               /* nn_applet.c */
 
@@ -40,6 +50,16 @@ const char *hos_game_language(void);                               /* nn_applet.
 #define MODREAD_FILE ((size_t)64 << 20)     /* one file, decompressed, at most */
 #define MODREAD_QUEUE 1024                  /* requests waiting, every mod's together */
 #define MODREAD_NAMES 64                    /* tables and archives listed */
+#define MODREAD_PATH 32768                  /* a host path a layer serves, at most (Windows' longest) */
+#ifndef MODREAD_PART
+#define MODREAD_PART ((size_t)64 << 10)     /* a map's placements: delivered in parts of about this many bytes of JSON */
+#endif
+#ifndef MODREAD_PENDING
+#define MODREAD_PENDING ((size_t)1 << 20)   /* the answers settled and not taken yet (every call's): the reader waits past it */
+#endif
+#ifndef MODREAD_PLACED_MAX
+#define MODREAD_PLACED_MAX ((size_t)MOD_READ_PLACEMENTS_JSON)   /* a map's placements together, as JSON, at most */
+#endif
 #define LABEL_MAX 255
 
 enum { JOB_ROW, JOB_TEXT, JOB_NAME, JOB_COMPONENT, JOB_PLACEMENTS };
@@ -60,8 +80,8 @@ static int qhead, qcount, thread_made, running;   /* (running: a request taken a
 
 /* ---- the names (main thread, listed once) ---- */
 
-static char tables[MODREAD_NAMES][160], archives[MODREAD_NAMES][160], bancs[MODREAD_NAMES][160];
-static int ntables, narchives, nbancs, listed;
+static char tables[MODREAD_NAMES][160], archives[MODREAD_NAMES][160];
+static int ntables, narchives, listed;
 
 static int ends(const char *s, const char *tail) {
     const size_t a = strlen(s), b = strlen(tail);
@@ -73,36 +93,134 @@ static void add_name(const char *dir, const char *name, const char *tail, char (
         snprintf(out[(*n)++], 160, "%s/%.150s", dir, name);
 }
 
-/* the files of the game's RomFS folder dir ending in tail, by their names (UTF-8: the W calls on Windows) */
-static void list_dir(const char *dir, const char *tail, char (*out)[160], int *n) {
-    char pat[1100];
-    if (snprintf(pat, sizeof pat, "%s/%s", hos_romfs_dir, dir) >= (int)sizeof pat - 2) return;
+/* ---- paths: UTF-8, of any length ---- */
+
+/* a, "/" and b, malloc'd; NULL out of memory */
+static char *joined(const char *a, const char *b) {
+    const size_t la = strlen(a), lb = strlen(b);
+    char *p = (char *)malloc(la + lb + 2);
+    if (p) memcpy(p, a, la), p[la] = '/', memcpy(p + la + 1, b, lb + 1);
+    return p;
+}
+
 #ifdef _WIN32
-    strcat(pat, "\\*");
-    for (char *p = pat; *p; p++)
-        if (*p == '/') *p = '\\';
-    const int wn = MultiByteToWideChar(CP_UTF8, MB_ERR_INVALID_CHARS, pat, -1, NULL, 0);
-    wchar_t *w = wn > 0 ? (wchar_t *)malloc(sizeof *w * (size_t)wn) : NULL;
-    if (!w || !MultiByteToWideChar(CP_UTF8, MB_ERR_INVALID_CHARS, pat, -1, w, wn)) {
+/* a UTF-8 path for the W calls (malloc'd): \'s for /'s, and past 240 characters a drive path under \\?\ (as host/nn_fs.c
+   opens them); NULL when it is not UTF-8 or out of memory */
+static wchar_t *wide(const char *s) {
+    const int n = MultiByteToWideChar(CP_UTF8, MB_ERR_INVALID_CHARS, s, -1, NULL, 0);
+    const int ext = n >= 240 && s[0] && s[1] == ':' && (s[2] == '\\' || s[2] == '/');
+    wchar_t *w = n > 0 ? (wchar_t *)malloc(sizeof *w * ((size_t)n + 4)) : NULL;
+    if (!w) return NULL;
+    if (ext) wcscpy(w, L"\\\\?\\");
+    if (!MultiByteToWideChar(CP_UTF8, MB_ERR_INVALID_CHARS, s, -1, w + (ext ? 4 : 0), n)) {
         free(w);
-        return;
+        return NULL;
     }
+    wchar_t *d = w + (ext ? 4 : 0);   /* (under \\?\ a / is no separator and a doubled \ no name: one \ for each run) */
+    for (const wchar_t *q = d; *q; q++) {
+        const wchar_t c = *q == L'/' ? L'\\' : *q;
+        if (!(ext && c == L'\\' && d > w + 4 && d[-1] == L'\\')) *d++ = c;
+    }
+    *d = 0;
+    return w;
+}
+#endif
+
+/* what is at a host path: 1 a file, 2 a folder, 0 nothing */
+static int kind_of(const char *path) {
+#ifdef _WIN32
+    wchar_t *w = wide(path);
+    const DWORD a = w ? GetFileAttributesW(w) : INVALID_FILE_ATTRIBUTES;
+    free(w);
+    return a == INVALID_FILE_ATTRIBUTES ? 0 : (a & FILE_ATTRIBUTE_DIRECTORY) ? 2 : 1;
+#else
+    struct stat st;
+    return stat(path, &st) ? 0 : S_ISDIR(st.st_mode) ? 2 : 1;
+#endif
+}
+
+/* The entries of a host folder, fn(arg, name, is_dir) each: 1; 0 when it cannot be listed (whole), -1 when there is none */
+static int each_entry(const char *dir, void (*fn)(void *, const char *, int), void *arg) {
+#ifdef _WIN32
+    char *pat = joined(dir, "*");
+    wchar_t *w = pat ? wide(pat) : NULL;
+    free(pat);
+    if (!w) return 0;
     WIN32_FIND_DATAW fd;
     HANDLE h = FindFirstFileW(w, &fd);
     free(w);
-    if (h == INVALID_HANDLE_VALUE) return;
+    if (h == INVALID_HANDLE_VALUE) {
+        const DWORD e = GetLastError();
+        return e == ERROR_FILE_NOT_FOUND || e == ERROR_PATH_NOT_FOUND ? -1 : 0;
+    }
     do {
         char name[300];
         if (WideCharToMultiByte(CP_UTF8, WC_ERR_INVALID_CHARS, fd.cFileName, -1, name, sizeof name, NULL, NULL))
-            add_name(dir, name, tail, out, n);
+            fn(arg, name, !!(fd.dwFileAttributes & FILE_ATTRIBUTE_DIRECTORY));
     } while (FindNextFileW(h, &fd));
+    const int whole = GetLastError() == ERROR_NO_MORE_FILES;
     FindClose(h);
+    return whole;
 #else
-    DIR *d = opendir(pat);
-    if (!d) return;
-    for (struct dirent *e; (e = readdir(d));) add_name(dir, e->d_name, tail, out, n);
-    closedir(d);
+    DIR *d = opendir(dir);
+    if (!d) return errno == ENOENT || errno == ENOTDIR ? -1 : 0;
+    errno = 0;
+    for (struct dirent *e; (e = readdir(d)); errno = 0) {
+        int is_dir = -1;   /* (asked of the file system when the listing does not say) */
+#ifdef DT_DIR
+        if (e->d_type == DT_DIR) is_dir = 1;
+        else if (e->d_type != DT_UNKNOWN && e->d_type != DT_LNK) is_dir = 0;
 #endif
+        if (is_dir < 0) {
+            char *p = joined(dir, e->d_name);
+            is_dir = p && kind_of(p) == 2;
+            free(p);
+        }
+        fn(arg, e->d_name, is_dir);
+    }
+    const int whole = !errno;
+    closedir(d);
+    return whole;
+#endif
+}
+
+/* The host file the RomFS serves for rel: a layer's (a mod's file, a file made of several), else the game's own (malloc'd;
+   *layered 1 for a layer's). NULL with *why: out of memory, a layer's path longer than MODREAD_PATH, no game folder */
+static char *served(const char *rel, int *layered, const char **why) {
+    char *out = (char *)malloc(MODREAD_PATH);
+    if (!out) return *why = "out of memory", NULL;
+    *layered = hos_romfs_resolve(rel, out, MODREAD_PATH);
+    if (*layered && strlen(out) >= MODREAD_PATH - 1) {   /* (cut at the buffer: never the path read) */
+        free(out);
+        return *why = "the file a mod serves for it has a path too long", NULL;
+    }
+    if (*layered) return out;
+    free(out);
+    if (!hos_romfs_dir) return *why = "the game's RomFS folder is not known", NULL;
+    char *p = joined(hos_romfs_dir, rel);
+    if (!p) *why = "out of memory";
+    return p;
+}
+
+/* ---- the names (main thread, listed once) ---- */
+
+typedef struct {
+    const char *dir, *tail;
+    char (*out)[160];
+    int *n;
+} Listing;
+
+static void list_one(void *arg, const char *name, int is_dir) {
+    const Listing *l = (const Listing *)arg;
+    if (!is_dir) add_name(l->dir, name, l->tail, l->out, l->n);
+}
+
+/* the files of the game's RomFS folder dir ending in tail, by their names */
+static void list_dir(const char *dir, const char *tail, char (*out)[160], int *n) {
+    char *path = joined(hos_romfs_dir, dir);
+    Listing l = {dir, tail, out, n};
+    if (path) each_entry(path, list_one, &l);
+    free(path);
 }
 
 static void list_names(void) {
@@ -111,7 +229,6 @@ static void list_names(void) {
     if (!hos_romfs_dir) return;
     list_dir("RSDB", ".rstbl.byml.zs", tables, &ntables);
     list_dir("Mals", ".sarc.zs", archives, &narchives);
-    list_dir("Banc", "", bancs, &nbancs);   /* (the maps' folders: Banc/KokiriForest, Banc/DreamWorld...; "." and ".." too) */
 }
 
 /* the file of a name (a table's, "ActorInfo", or an archive's code, "USen"): "<dir>/<name>.Product.<n>...", the last by
@@ -175,12 +292,13 @@ static Cached *cached(const char *rel, int texts) {
     }
     c->used = ++tick;
     if (c->failed || c->table || c->texts || c->pack) return c->failed ? NULL : c;
-    char path[1100];
-    if (!hos_romfs_resolve(rel, path, sizeof path)) snprintf(path, sizeof path, "%s/%s", hos_romfs_dir ? hos_romfs_dir : ".", rel);
+    int layered;
+    const char *why = "it cannot be read or decompressed";
+    char *path = served(rel, &layered, &why);
     const int64_t t0 = hos_now_ns();
     size_t n = 0;
-    uint8_t *data = hos_zs_read(path, &n, MODREAD_FILE);
-    const char *why = "it cannot be read or decompressed";
+    uint8_t *data = path ? hos_zs_read(path, &n, MODREAD_FILE) : NULL;
+    free(path);
     if (data) {
         if (texts == 2) c->pack = data, c->pack_n = n;
         else if (texts) c->texts = mod_read_texts(data, n, &why);
@@ -215,6 +333,134 @@ static void settle_text(lsapi_promise p, char *text, size_t len) {
     settle_json(p, json, jl);
 }
 
+/* ---- a map's placements (the reader's) ---- */
+
+typedef struct {
+    char (*v)[64];
+    int n, cap, failed;
+} Folders;
+
+static void folder_add(void *arg, const char *name, int is_dir) {
+    Folders *f = (Folders *)arg;
+    const size_t len = strlen(name);
+    if (!is_dir || f->failed || !len || len > 63 || !strcmp(name, ".") || !strcmp(name, "..")) return;
+    for (int i = 0; i < f->n; i++)
+        if (!strcmp(f->v[i], name)) return;   /* (a mod's folder of the game's name) */
+    if (f->n == f->cap) {
+        const int cap = f->cap ? 2 * f->cap : 64;
+        char (*g)[64] = (char (*)[64])realloc(f->v, sizeof *g * (size_t)cap);
+        if (!g) {
+            f->failed = 1;
+            return;
+        }
+        f->v = g, f->cap = cap;
+    }
+    memcpy(f->v[f->n++], name, len + 1);
+}
+static void folder_extra(void *arg, const char *name, int is_dir, uint64_t size) { (void)size, folder_add(arg, name, is_dir); }
+
+/* Banc/'s folders as the RomFS has them: the game's own and those only a mod's layer has. 1, or 0 with *why when the game's
+   Banc/ cannot be listed whole (a game without one has none of its own) */
+static int banc_folders(Folders *f, const char **why) {
+    if (!hos_romfs_dir) return *why = "the game's RomFS folder is not known", 0;
+    char *dir = joined(hos_romfs_dir, "Banc");
+    if (!dir) return *why = "out of memory", 0;
+    const int listed_ok = each_entry(dir, folder_add, f);
+    if (listed_ok) hos_romfs_dir_extras("Banc", dir, folder_extra, f);
+    free(dir);
+    if (!listed_ok) return *why = "the game's Banc/ folder cannot be listed", 0;
+    if (f->failed) return *why = "out of memory", 0;
+    return 1;
+}
+
+/* a part of the answer delivered: json (a JSON array's text, taken over) once the answers not yet taken are below
+   MODREAD_PENDING (the frames take them: each part parsed at an acquire phase of its own). 0 out of memory */
+static int deliver(lsapi_promise p, char *json, size_t len, int last) {
+    while (modrt_settled_bytes() > MODREAD_PENDING) Sleep(1);
+    return modrt_settle_part(p, json, len, last);
+}
+
+/* json's array closed (a "]" after its members): 0 out of memory, json freed */
+static int closed(char **json, size_t *len) {
+    char *g = (char *)realloc(*json, *len + 2);
+    if (!g) {
+        free(*json), *json = NULL;
+        return 0;
+    }
+    g[(*len)++] = ']', g[*len] = 0, *json = g;
+    return 1;
+}
+
+static void placements(Job *j) {
+    static const char *const layers[] = {"Dynamic", "Static"}, *const names[] = {"dynamic", "static"};
+    const char *why = NULL;
+    lsapi_status st = LSAPI_OK;
+    char msg[640] = "";
+    Folders f = {0};
+    char rel[2][200] = {"", ""}, *path[2] = {NULL, NULL};
+    if (!banc_folders(&f, &why)) st = LSAPI_E_HOST, snprintf(msg, sizeof msg, "map %s: %s", j->key, why);
+    for (int l = 0; l < 2 && st == LSAPI_OK; l++)   /* (each file is in one folder: the first that has it) */
+        for (int b = 0; b < f.n && !path[l] && st == LSAPI_OK; b++) {
+            char r[200];
+            snprintf(r, sizeof r, "Banc/%s/%s_%s.bcett.byml.zs", f.v[b], j->key, layers[l]);
+            int layered = 0;
+            char *p = served(r, &layered, &why);
+            if (!p) st = LSAPI_E_HOST, snprintf(msg, sizeof msg, "%s: %s", r, why);
+            else if (layered || kind_of(p) == 1) path[l] = p, memcpy(rel[l], r, sizeof r), p = NULL;
+            free(p);
+        }
+    free(f.v);
+    if (st == LSAPI_OK && !path[0] && !path[1]) {   /* (no such map) */
+        settle_json(j->promise, NULL, 0);
+        return;
+    }
+    const int64_t t0 = hos_now_ns();
+    char *json = NULL;
+    size_t len = 0, total = 0;
+    int count = 0, in_part = 0, parts = 0;
+    for (int l = 0; l < 2 && st == LSAPI_OK; l++) {
+        if (!path[l]) continue;
+        size_t n = 0;
+        uint8_t *data = hos_zs_read(path[l], &n, MODREAD_FILE);
+        if (!data) st = LSAPI_E_HOST, snprintf(msg, sizeof msg, "%s: it cannot be read or decompressed", rel[l]);
+        uint32_t next = 0;
+        for (int r = 2; data && r == 2 && st == LSAPI_OK;) {
+            if (!json && (json = (char *)malloc(2))) json[0] = '[', json[1] = 0, len = 1, in_part = 0;
+            if (!json) {
+                st = LSAPI_E_HOST, snprintf(msg, sizeof msg, "out of memory");
+                break;
+            }
+            r = mod_read_placements_part(data, n, names[l], rel[l], j->file[0] ? j->file : NULL, j->actor[0] ? j->actor : NULL,
+                                         &next, MODREAD_PART, &json, &len, &in_part, &why);
+            if (r < 0) st = LSAPI_E_HOST, snprintf(msg, sizeof msg, "%s: %s", rel[l], why);
+            else if (total + len + 1 > MODREAD_PLACED_MAX)
+                st = LSAPI_E_LIMIT, snprintf(msg, sizeof msg, "map %s: its placements are over %zu KiB as JSON (read fewer: "
+                                                               "options.param or options.actor)", j->key, (size_t)MODREAD_PLACED_MAX >> 10);
+            else if (len >= MODREAD_PART) {   /* (a part full: delivered, the next begun) */
+                total += len + 1, count += in_part, parts++;
+                if (!closed(&json, &len) || !deliver(j->promise, json, len, 0)) st = LSAPI_E_HOST, snprintf(msg, sizeof msg, "out of memory");
+                json = NULL;
+            }
+        }
+        free(data);
+    }
+    if (st == LSAPI_OK) {   /* (the last part: what is left, or an empty one) */
+        if (!json && (json = (char *)malloc(2))) json[0] = '[', json[1] = 0, len = 1, in_part = 0;
+        count += in_part, parts++;
+        if (!json || !closed(&json, &len) || !deliver(j->promise, json, len, 1)) st = LSAPI_E_HOST, snprintf(msg, sizeof msg, "out of memory");
+        json = NULL;
+    }
+    free(json);
+    free(path[0]), free(path[1]);
+    if (st != LSAPI_OK) {   /* (refused whole: the parts delivered are dropped with the Promise's refusal) */
+        hos_log_at(MODRT_LOG_WARN, "mods: content.read: %s", msg);
+        lsapi_host_settle(j->promise, st, NULL, msg);
+        return;
+    }
+    hos_log_at(MODRT_LOG_INFO, "mods: content.read: map %s: %d placements (%d parts, %.1f ms)", j->key, count, parts,
+               (double)(hos_now_ns() - t0) / 1e6);
+}
+
 static void run(Job *j) {
     const char *why = NULL;
     if (j->kind == JOB_COMPONENT) {   /* (an actor's pack: the component found and made a document, then JSON) */
@@ -233,46 +479,8 @@ static void run(Job *j) {
         settle_json(j->promise, json, len);
         return;
     }
-    if (j->kind == JOB_PLACEMENTS) {   /* (a map's two files, read now and let go: each call reads them again) */
-        char *json = NULL;
-        size_t len = 0;
-        int count = 0, files = 0;
-        static const char *const layers[] = {"Dynamic", "Static"}, *const names[] = {"dynamic", "static"};
-        for (int l = 0; l < 2; l++)
-            for (int b = 0; b < nbancs; b++) {
-                const char *base = strrchr(bancs[b], '/') + 1;
-                if (!strcmp(base, ".") || !strcmp(base, "..")) continue;
-                char rel[300], path[1100];
-                snprintf(rel, sizeof rel, "%.150s/%.63s_%s.bcett.byml.zs", bancs[b], j->key, layers[l]);
-                if (!hos_romfs_resolve(rel, path, sizeof path)) {
-                    snprintf(path, sizeof path, "%s/%s", hos_romfs_dir ? hos_romfs_dir : ".", rel);
-                    FILE *f = fopen(path, "rb");
-                    if (!f) continue;
-                    fclose(f);
-                }
-                size_t n = 0;
-                uint8_t *data = hos_zs_read(path, &n, MODREAD_FILE);
-                files++;
-                if (!data || mod_read_placements_json(data, n, names[l], rel, j->file[0] ? j->file : NULL, j->actor[0] ? j->actor : NULL, &json, &len, &count, &why) < 0)
-                    hos_log_at(MODRT_LOG_WARN, "mods: content.read: %s: %s", rel, data ? why : "it cannot be read or decompressed");
-                free(data);
-                break;   /* (a map's file is in one folder) */
-            }
-        if (!files) {
-            free(json);
-            settle_json(j->promise, NULL, 0);
-            return;
-        }
-        size_t total = len + 3;
-        char *out = (char *)malloc(total);
-        if (out) {
-            out[0] = '[';
-            if (len) memcpy(out + 1, json, len);
-            out[len + 1] = ']', out[len + 2] = 0;
-        }
-        free(json);
-        hos_log_at(MODRT_LOG_INFO, "mods: content.read: map %s: %d placements", j->key, count);
-        settle_json(j->promise, out, out ? len + 2 : 0);
+    if (j->kind == JOB_PLACEMENTS) {
+        placements(j);
         return;
     }
     if (j->kind == JOB_ROW) {
@@ -499,7 +707,6 @@ lsapi_status lsapi_impl_content_read_placements(lsapi_ctx *ctx, lsapi_str map, c
         }
         snprintf(j.actor, sizeof j.actor, "%.*s", (int)options->actor.len, options->actor.ptr);
     }
-    list_names();
-    snprintf(j.rel, sizeof j.rel, "Banc");
+    snprintf(j.rel, sizeof j.rel, "Banc");   /* (its files found on the reader thread, each call: placements) */
     return enqueue(ctx, &j, map.ptr, map.len);
 }

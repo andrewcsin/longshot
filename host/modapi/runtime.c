@@ -682,7 +682,9 @@ void modrt_free_values(ModRt *m) {
     for (int i = 0; i < LSAPI_FN_COUNT; i++) JS_FreeValue(m->cx, m->cache[i].value), m->cache[i].value = JS_UNDEFINED;
     for (int i = 0; i < MODRT_KEYED; i++) JS_FreeValue(m->cx, m->keyed[i].value), m->keyed[i].value = JS_UNDEFINED;
     /* (a Promise never settled stays pending: nothing of the mod's runs after its stop) */
-    for (int i = 0; i < m->npromises; i++) JS_FreeValue(m->cx, m->promises[i].resolve), JS_FreeValue(m->cx, m->promises[i].reject);
+    for (int i = 0; i < m->npromises; i++)
+        JS_FreeValue(m->cx, m->promises[i].resolve), JS_FreeValue(m->cx, m->promises[i].reject),
+            JS_FreeValue(m->cx, m->promises[i].parts);
     m->npromises = 0;
     JS_FreeValue(m->cx, m->call_promise);
     m->call_promise = JS_UNDEFINED;

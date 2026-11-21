@@ -129,6 +129,7 @@ typedef struct {
 typedef struct {
     uint64_t id;
     JSValue resolve, reject;
+    JSValue parts;        /* the members of its answer's parts so far (modrt_settle_part), JS_UNDEFINED before the first */
 } ModRtPromise;
 
 /* A timer (host/modapi/timers.c): its callback's slot, when it is due, and its period */
@@ -434,6 +435,15 @@ void modrt_callback_release(ModRt *m, uint32_t cb);
 /* The Promises settled since the last time (lsapi_host_settle, any thread), handed to their mods' scripts: at the acquire
    phase, before the frame event, each under the callback budget */
 void modrt_promises_settle(void);
+/* A part of an asynchronous call's answer, from any thread (host/modapi/content_read.c's placements): json (malloc'd, a NUL at
+   json[len], taken over) is a JSON array whose members follow the parts before it; the Promise settles with an array of
+   every part's members at the last part, each part parsed at an acquire phase of its own as the frame's budget allows, so
+   no one answer is parsed whole on the game's thread. A refusal (lsapi_host_settle with an error) after parts drops them.
+   1, or 0 out of memory (json freed, the Promise still pending: the caller refuses it) */
+int modrt_settle_part(lsapi_promise promise, char *json, size_t len, int last);
+/* The bytes of the answers settled (every call's) and not yet handed to the mods: a thread that settles many waits past
+   a bound of its own (content_read.c MODREAD_PENDING) */
+size_t modrt_settled_bytes(void);
 /* A running mod by its id, NULL when none runs */
 ModRt *modrt_running_find(const char *id);
 /* What a service's error says, for the exception's message (set by an lsapi_impl_* before it returns its status) */

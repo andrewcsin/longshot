@@ -1589,7 +1589,7 @@ lsapi_promise lsapi_host_promise(lsapi_ctx *ctx) {
         return 0;
     }
     const uint64_t id = ++promise_serial;
-    m->promises[m->npromises++] = (ModRtPromise){id, funcs[0], funcs[1]};
+    m->promises[m->npromises++] = (ModRtPromise){id, funcs[0], funcs[1], JS_UNDEFINED};
     m->call_promise = p, m->call_promise_id = id;
     return id;
 }
@@ -1606,11 +1606,15 @@ static int promise_take(ModRt *m, uint64_t id, ModRtPromise *out) {
     return 0;
 }
 
+static void promise_free(ModRt *m, ModRtPromise *p) {
+    JS_FreeValue(m->cx, p->resolve);
+    JS_FreeValue(m->cx, p->reject);
+    JS_FreeValue(m->cx, p->parts);
+}
+
 static void promise_drop(ModRt *m, uint64_t id) {
     ModRtPromise p;
-    if (!promise_take(m, id, &p)) return;
-    JS_FreeValue(m->cx, p.resolve);
-    JS_FreeValue(m->cx, p.reject);
+    if (promise_take(m, id, &p)) promise_free(m, &p);
 }
 
 /* The settlements waiting for the next acquire phase: from any thread, under a short spin lock */
@@ -1621,12 +1625,35 @@ typedef struct Settled {
     bool b;
     int64_t i;
     double n;
-    char *text;           /* a string's or a JSON value's text, or an error's message (malloc'd) */
+    char *text;           /* a string's or a JSON value's text, or an error's message (malloc'd, a NUL at text[len]) */
     size_t len;
+    int part;             /* 0 a whole answer; 1 a part of one (a JSON array), 2 its last part (modrt_settle_part) */
     struct Settled *next;
 } Settled;
 static Settled *settled_first, **settled_last = &settled_first;
 static char settled_lock;
+static size_t settled_bytes;   /* (the texts queued and not yet handed over: modrt_settled_bytes) */
+
+static void settled_put(Settled *s) {
+    __atomic_add_fetch(&settled_bytes, s->len, __ATOMIC_RELAXED);
+    while (__atomic_test_and_set(&settled_lock, __ATOMIC_ACQUIRE)) {}
+    *settled_last = s;
+    settled_last = &s->next;
+    __atomic_clear(&settled_lock, __ATOMIC_RELEASE);
+}
+
+size_t modrt_settled_bytes(void) { return __atomic_load_n(&settled_bytes, __ATOMIC_RELAXED); }
+
+int modrt_settle_part(lsapi_promise promise, char *json, size_t len, int last) {
+    Settled *s = promise && json ? (Settled *)calloc(1, sizeof *s) : NULL;
+    if (!s) {
+        free(json);
+        return 0;
+    }
+    s->id = promise, s->status = LSAPI_OK, s->kind = LSAPI_V_JSON, s->text = json, s->len = len, s->part = last ? 2 : 1;
+    settled_put(s);
+    return 1;
+}
 
 void lsapi_host_settle(lsapi_promise promise, int status, const lsapi_value *value, const char *message) {
     if (!promise) return;
@@ -1644,10 +1671,33 @@ void lsapi_host_settle(lsapi_promise promise, int status, const lsapi_value *val
         return;
     }
     if (text) memcpy(s->text, text, len), s->text[len] = 0, s->len = len;
-    while (__atomic_test_and_set(&settled_lock, __ATOMIC_ACQUIRE)) {}
-    *settled_last = s;
-    settled_last = &s->next;
-    __atomic_clear(&settled_lock, __ATOMIC_RELEASE);
+    settled_put(s);
+}
+
+/* A part of an answer handed over: its members appended to the Promise's (p->parts), the Promise resolved with them all at
+   the last part. 0 when its value could not be made (the mod faulted, the Promise dropped) */
+static int settle_part(ModRt *m, ModRtPromise *p, const Settled *s) {
+    JSValue got = JS_ParseJSON(m->cx, s->text, s->len, "<value>");   /* (parsed where it is: its text ends with a NUL) */
+    int ok = !JS_IsException(got) && JS_IsArray(got);
+    if (ok && JS_IsUndefined(p->parts)) {
+        p->parts = got;
+        got = JS_UNDEFINED;
+    } else if (ok) {
+        int64_t have = 0, more = 0;
+        ok = JS_GetLength(m->cx, p->parts, &have) >= 0 && JS_GetLength(m->cx, got, &more) >= 0;
+        for (int64_t i = 0; ok && i < more; i++)
+            ok = JS_SetPropertyInt64(m->cx, p->parts, have + i, JS_GetPropertyInt64(m->cx, got, i)) >= 0;
+    }
+    if (JS_IsException(got) || !ok) JS_FreeValue(m->cx, JS_GetException(m->cx));
+    JS_FreeValue(m->cx, got);
+    if (!ok) return 0;
+    if (s->part == 2) {
+        ModRtPromise whole;
+        promise_take(m, s->id, &whole);
+        modrt_call(m, whole.resolve, 1, &whole.parts, "a Promise's continuation", MODRT_CALLBACK_NS);
+        promise_free(m, &whole);
+    }
+    return 1;
 }
 
 /* (spec 7.5: what the settlements of one frame may cost, all mods together; the rest wait for the next frame, in order) */
@@ -1675,7 +1725,23 @@ void modrt_promises_settle(void) {
         list = s->next;
         ModRtPromise p;
         ModRt *m = NULL;
-        for (int k = 0; k < modrt_nrunning && !m; k++)
+        if (s->part) {   /* (a part: the Promise kept until its last; a refusal after parts comes whole, and drops them) */
+            for (int k = 0; k < modrt_nrunning && !m; k++) {
+                ModRt *r = modrt_running[k];
+                for (int i = 0; !r->stopped && !m && i < r->npromises; i++)
+                    if (r->promises[i].id == s->id) m = r;
+            }
+            ModRtPromise *pp = NULL;
+            for (int i = 0; m && !pp && i < m->npromises; i++)
+                if (m->promises[i].id == s->id) pp = &m->promises[i];
+            if (m) JS_UpdateStackTop(m->rt);
+            if (pp && !settle_part(m, pp, s)) {
+                promise_drop(m, s->id);
+                modrt_fault(m, "a Promise's settlement", "its value could not be made: out of memory");
+            }
+            m = NULL;
+        }
+        for (int k = 0; k < modrt_nrunning && !m && !s->part; k++)
             if (!modrt_running[k]->stopped && promise_take(modrt_running[k], s->id, &p)) m = modrt_running[k];
         if (m) {
             JSValue arg;
@@ -1683,7 +1749,9 @@ void modrt_promises_settle(void) {
             if (s->status != LSAPI_OK) {   /* (an instance of the mod's own error class, as a refused call throws) */
                 throw_error(m, (lsapi_status)s->status, 0, NULL, "%s", s->text ? s->text : "");
                 arg = JS_GetException(m->cx);
-            } else if (s->kind == LSAPI_V_JSON || s->kind == LSAPI_V_STRING) {
+            } else if (s->kind == LSAPI_V_JSON) {   /* (parsed where it is, as from_value would a copy: its text ends with a NUL) */
+                arg = JS_ParseJSON(m->cx, s->text, s->len, "<value>");
+            } else if (s->kind == LSAPI_V_STRING) {
                 const lsapi_value v = {s->kind, {.s = {s->text, s->len}}};
                 arg = from_value(m, &v, 0);
             } else {
@@ -1701,9 +1769,9 @@ void modrt_promises_settle(void) {
                            MODRT_CALLBACK_NS);
             }
             JS_FreeValue(m->cx, arg);
-            JS_FreeValue(m->cx, p.resolve);
-            JS_FreeValue(m->cx, p.reject);
+            promise_free(m, &p);
         }
+        __atomic_sub_fetch(&settled_bytes, s->len, __ATOMIC_RELAXED);
         free(s->text);
         free(s);
     }

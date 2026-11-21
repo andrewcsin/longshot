@@ -365,7 +365,9 @@ const fr = await read.text("ActorMsg/PouchContent.msbt", "Obj_Rupee_Blue_Name", 
   whose parameters have that key, `actor` those of that actor (`Obj_GossipStone_A_01`). `null` when there is no such
   map. This is how a randomizer or a tracker learns the
   game's checks from the player's own game at run time, with no table of ids in the mod. Each call reads the files
-  again: read a map once.
+  again: read a map once. A map's placements are at most 8 MiB as JSON: past it the read is `LimitError` (read fewer,
+  with `param` or `actor`), and a map file that cannot be read is `HostError`; either way none of that map is given. A
+  placement whose `Translate` is not three numbers, or whose id is 0, is left out.
 - **`actorName(actor, { language })`**: what the game calls an actor: its `_Name` label in `ActorMsg/PouchContent.msbt`,
   `ActorMsg/Enemy.msbt` or `ActorMsg/Npc.msbt`, or `null` (most objects have none).
 - **The language**: the game's own (`language.txt`, the Insert menu's Game language) unless you give one: an archive's

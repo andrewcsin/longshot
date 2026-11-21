@@ -450,6 +450,13 @@ int mod_read_placements_json(const uint8_t *data, size_t n, const char *layer, c
         puts_(&o, ",\"layer\":");
         put_str(&o, layer, strlen(layer));
         if (file) puts_(&o, ",\"file\":"), put_str(&o, file, strlen(file));
+        {   /* its Name, when it has one: a Gossip Stone's is its message's label */
+            uint8_t nt;
+            uint32_t nv;
+            size_t nl;
+            const char *nm = dict_get(&x, a, "Name", &nt, &nv) && nt == 0xA0 ? table_str(&x, x.strs, x.nstrs, nv, &nl) : NULL;
+            if (nm) puts_(&o, ",\"name\":"), put_str(&o, nm, nl);
+        }
         puts_(&o, ",\"position\":");
         if (dict_get(&x, a, "Translate", &tt, &tv) && tt == 0xC0) node(&x, &o, tt, tv, 1);
         else puts_(&o, "[0,0,0]");

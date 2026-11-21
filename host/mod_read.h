@@ -46,7 +46,8 @@ int mod_read_doc_json(const uint8_t *data, size_t n, char **json, size_t *len, c
    so far: each after the first comma-separated), each {"id": 16 lower-case hex digits, "actor", "layer": layer,
    "position": [x, y, z], "params": the Dynamic by the rules above, {} without one}. An actor without a Gyaml or a Hash is
    left out; param non-NULL keeps only those whose Dynamic has that key. With file non-NULL each has "file": file too
-   (the map's file in the RomFS, which content.change names). The whole is at most MOD_READ_PLACEMENTS_JSON bytes. 1, or
+   (the map's file in the RomFS, which content.change names); one with a Name string has "name" (a Gossip Stone's is its
+   message's label). The whole is at most MOD_READ_PLACEMENTS_JSON bytes. 1, or
    -1 with *why (no BYML, no Actors, broken, too large) */
 int mod_read_placements_json(const uint8_t *data, size_t n, const char *layer, const char *file, const char *param,
                              char **json, size_t *len, int *count, const char **why);

@@ -823,7 +823,8 @@ export class FakeContentData {
         // (its file, as the host's reader names it: Banc/<folder>/<map>_<Dynamic|Static>; the folder the map's name
         //  without its age when the test gives none)
         const file = p.file ?? `Banc/${map.replace(/_(Child|Adult)$/, "")}/${map}_${layer === "static" ? "Static" : "Dynamic"}.bcett.byml.zs`;
-        return { id: p.id, actor: p.actor, layer, file, position: p.position ?? [0, 0, 0], params: p.params ?? {} };
+        return { id: p.id, actor: p.actor, layer, file, ...(typeof p.name === "string" ? { name: p.name } : {}),
+          position: p.position ?? [0, 0, 0], params: p.params ?? {} };
       })]));
     }
     if (components !== undefined) {

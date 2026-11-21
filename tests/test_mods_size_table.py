@@ -253,8 +253,10 @@ def documented_example_checks(exe, tmp):
     run("a single mod is not the collection root", mods / "_01-example", expected)
 
 
-def routing_checks(cc, tmp, zstandard, host):
-    """mods.c and prompts.c as they are, over folders: what the game is served"""
+def build_fixture(cc, tmp, host):
+    """mods.c, prompts.c, texts.c, zs.c and restbl.c as they are (from host), over host/posix's file calls, into one program
+    (tmp/fixture) that opens each RomFS path it is given as the game would: `open <path>: <file served>`, or (the game's).
+    tests/test_prompts_size_table.py builds it too"""
     posix = (ROOT / "host/posix/win32_posix.c").read_text(encoding="utf-8")
     src = tmp / "src"
     src.mkdir(parents=True)
@@ -331,6 +333,12 @@ int main(int argc, char **argv) {
                     str(src / "mods.c"),
                     str(src / "mods_list.c"), str(src / "prompts.c"), str(src / "texts.c"), str(src / "zs.c"), str(ROOT / "host/restbl.c"), str(tmp / "posix.c"), str(tmp / "main.c"),
                     *(str(ZSTD / f) for f in ZSTD_SOURCES), "-o", str(exe)], check=True)
+    return exe
+
+
+def routing_checks(cc, tmp, zstandard, host):
+    """mods.c and prompts.c as they are, over folders: what the game is served"""
+    exe = build_fixture(cc, tmp, host)
 
     documented_example_checks(exe, tmp / "documented-example")
 

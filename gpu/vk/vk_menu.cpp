@@ -1640,6 +1640,22 @@ const std::vector<int>& bindable_keys() {
 int page = 0;          // 0 the options, 1 the controls, 3 the teleport list, 4 the inventory, 5 the restart question (2: was the
                        // debug tools' own page, now on the Debug tab)
 int csel = 0, ccol = menu_hit::kCtlPrimary;   // the page's row (options, then bindings and reset) and binding column
+int blocked_reset_row = -1;
+
+enum class ControlAction { None, Rebind, ResetRow, ResetAll };
+struct ControlConfirmation {
+    ControlAction action = ControlAction::None;
+    int row = -1, set = 0, slot = 0, code = 0, choice = 0;
+    uint64_t conflicts = 0;
+};
+ControlConfirmation control_confirmation;
+
+bool control_column_enabled(int row, int col) {
+    using enum menu_hit::CtlColumn;
+    if (col == kCtlReset) return host && host->version >= 43 && host->reset_binding;
+    if (col == kCtlToggle) return has_toggle(controls[row].button);
+    return col == kCtlKeyboard || !keys_only(row);
+}
 // (Layout preset and Button prompts: a preset shows in the grid at once. Counted the first time it is asked, not while the
 // DLL starts: the rows are built then, after every module registered)
 int top_rows() {
@@ -2770,6 +2786,8 @@ void draw_controls(ui::Ctx& c) {
                                {ui::kBack, "Back"}};
     const ui::Prompt option[] = {{ui::kUpDown, "Choose"}, {ui::kLeftRight, "Change"}, {ui::kBack, "Back"}};
     const ui::Prompt wait[] = {{ui::kBack, "Cancel"}};
+    const ui::Prompt reset[] = {{ui::kUpDown, "Choose"}, {ui::kLeftRight, "Column"}, {ui::kConfirm, "Reset"},
+                                {ui::kBack, "Back"}};
     const float bar_top = ui::prompt_bar_top(c);   // (the strip itself drawn last, over all: below)
     const Row* page_row = sel_i < 0 ? &rows[tab_row_to_global(TAB_PAGE, csel)] : nullptr;
     const bool l3_sprints = opts.sprint && sel_i >= 0 && sel_i < kControls && controls[sel_i].button == HOS_SW_LS &&
@@ -2780,6 +2798,10 @@ void draw_controls(ui::Ctx& c) {
     const char* title = page_row ? page_row->name : sel_i < kControls ? controls[sel_i].name : "Reset to defaults";
     const char* help = listening ? (listening == 1 ? "Press the gamepad button to use. Esc cancels." : "Press the key to use. Esc cancels.")
                        : page_row ? page_row->help
+                       : sel_i < kControls && ccol == kCtlReset
+                           ? (blocked_reset_row == sel_i
+                                  ? "Another control uses one of these defaults. Clear that binding first."
+                                  : "Restore this control's default gamepad and keyboard bindings and turn off its Toggle.")
                        : sel_i < kControls && controls[sel_i].button == HOS_KEY_SPRINT && ccol == kCtlToggle
                            ? "Toggle for Sprint: On, a press of its key or button starts Sprint and the next ends it; Off, Link "
                              "sprints only while you hold it. Opening Insert, pressing Plus or Minus or focus loss ends it. Off by "
@@ -2811,14 +2833,16 @@ void draw_controls(ui::Ctx& c) {
                  hh + 18 * s, bar_top - 12 * s);
     }
     const float rx0 = cx0 + 44 * s, rx1 = cx1 - 44 * s, width = rx1 - rx0;
-    const float pad_x = rx0 + width * 0.28f, key_x = rx0 + width * 0.64f, toggle_x = rx0 + width * 0.87f;
-    const float col_x[] = {pad_x, (pad_x + key_x) * 0.5f, key_x, toggle_x, rx1};
+    const float pad_x = rx0 + width * 0.27f, key_x = rx0 + width * 0.59f;
+    const float col_x[] = {pad_x, (pad_x + key_x) * 0.5f, key_x, rx0 + width * 0.79f, rx0 + width * 0.895f, rx1};
     float top = hh + 22 * s;
     ui::text_mid_centre(c, c.f.body, 15 * s, col_x[kCtlAlternate], top + 8 * s, ui::kDim, "Gamepad");
     ui::text_mid(c, c.f.body, 15 * s, rx0 + 20 * s, top + 27 * s, ui::kDim, "Button");
-    const char* titles[kCtlColumns] = {"Input 1", "Input 2", "Keyboard", "Toggle"};
-    for (int col = kCtlPrimary; col < kCtlColumns; col++)
-        ui::text_mid_centre(c, c.f.body, 15 * s, (col_x[col] + col_x[col + 1]) * 0.5f, top + 27 * s, ui::kDim, titles[col]);
+    const char* titles[kCtlColumns] = {"Input 1", "Input 2", "Keyboard", "Toggle", "Reset"};
+    for (int col = kCtlPrimary; col < kCtlColumns; col++) {
+        const auto title = fit(c, c.f.body, 15 * s, col_x[col + 1] - col_x[col] - 6 * s, i18n::tr(titles[col]), false);
+        ui::text_mid_centre(c, c.f.body, 15 * s, (col_x[col] + col_x[col + 1]) * 0.5f, top + 27 * s, ui::kDim, title.c_str());
+    }
     top += 43 * s;
     const float rh = 36 * s, pitch = 42 * s;
     int shown = 0;
@@ -2841,21 +2865,21 @@ void draw_controls(ui::Ctx& c) {
             continue;
         }
         if (i == kControls) {
-            ui::button(c, ImVec2(rx0, y), ImVec2(pad_x - 8 * s, y + rh), "Reset to defaults", sel);
-            hits.add(rx0, y0, pad_x - 8 * s, y1, menu_hit::kCtlRow, i);
+            const float end = col_x[kCtlKeyboard] - 3 * s;
+            choice_cell(c, ImVec2(rx0, y), ImVec2(end, y + rh), i18n::tr("Reset to defaults"), sel, false, false);
+            hits.add(rx0, y0, end, y1, menu_hit::kCtlRow, i);
             continue;
         }
         const Control& ctl = controls[i];
         name_cell(c, ImVec2(rx0, y), ImVec2(pad_x, y + rh), ctl.name, sel, false, 17, false);   // (its cells stand apart)
         hits.add(rx0, y0, pad_x, y1, menu_hit::kCtlRow, i);
-        const bool keys = keys_only(i);
         for (int col = kCtlPrimary; col < kCtlColumns; col++) {
             const bool keyboard = col == kCtlKeyboard, toggle = col == kCtlToggle;
-            const bool disabled = (keys && !keyboard) || (toggle && !has_toggle(ctl.button));
-            const float a = col_x[col] + (col == kCtlPrimary ? 0 : 3 * s), b = col_x[col + 1] - (toggle ? 0 : 3 * s);
-            const std::string v = disabled ? "-" : keyboard ? keys_text(ctl.button) : toggle
+            const bool disabled = !control_column_enabled(i, col);
+            const float a = col_x[col] + (col == kCtlPrimary ? 0 : 3 * s), b = col_x[col + 1] - (col == kCtlReset ? 0 : 3 * s);
+            const std::string v = disabled ? "-" : col == kCtlReset ? i18n::tr("Reset") : keyboard ? keys_text(ctl.button) : toggle
                 ? tx_onoff(toggle_on(ctl.button)) : pad_name(host->binding(HOS_BIND_PAD, ctl.button, col));
-            const bool here = sel && col == (keys ? kCtlKeyboard : ccol);
+            const bool here = sel && col == (control_column_enabled(i, ccol) ? ccol : kCtlKeyboard);
             const ImVec2 va(a, y), vb(b, y + rh);
             if (here && listening) {   // (waiting for the new input: amber, the outline as a selected value's)
                 const float in = 4 * s;
@@ -2872,7 +2896,8 @@ void draw_controls(ui::Ctx& c) {
         }
     }
     c.d->PopClipRect();
-    (void)(listening ? ui::prompt_bar(c, wait, 1) : sel_i < 0 ? ui::prompt_bar(c, option, 3) : ui::prompt_bar(c, idle, 5));   // (the prompts, on top of the help and the rows)
+    (void)(listening ? ui::prompt_bar(c, wait, 1) : sel_i < 0 ? ui::prompt_bar(c, option, 3) :
+           sel_i == kControls || ccol == kCtlReset ? ui::prompt_bar(c, reset, 4) : ui::prompt_bar(c, idle, 5));
 }
 
 /// A small square page arrow at a (its size side): dir 0 back, 1 on; dim when it cannot go that way
@@ -3159,24 +3184,70 @@ void draw_quick_debug(ui::Ctx& c) {
     ui::prompt_bar(c, prompts, 4);
 }
 
-void draw_debug_warning(ui::Ctx& c) {
-    const float s = c.s, width = std::min(600 * s, c.w - 2 * c.safe), height = 234 * s;
+void draw_confirmation(ui::Ctx& c, const char* title, const char* message, const char* accept, int choice) {
+    const float s = c.s, width = std::min(600 * s, c.w - 2 * c.safe);
+    const float body = ui::para(c, c.f.body, 18 * s, {}, ui::kInk, message, width - 48 * s, false);
+    const float height = std::max(234 * s, body + 142 * s);
     const ImVec2 a((c.w - width) * .5f, (c.h - height) * .5f), b = a + ImVec2(width, height);
     c.d->AddRectFilled(a, b, ui::kCellDark);
     c.d->AddRect(a, b, ui::kEdge, 0, 2 * s);
     c.d->AddRectFilled(a, ImVec2(b.x, a.y + 48 * s), ui::kBanner);
-    ui::text_mid_centre(c, c.f.heading, 23 * s, (a.x + b.x) * .5f, a.y + 24 * s, ui::kBannerInk, "Enable Debug Tools?");
-    ui::para(c, c.f.body, 18 * s, a + ImVec2(24 * s, 62 * s), ui::kInk,
-             "Debug tools can change your progress. Use a backup save. Enabling Debug tools turns off autosave. "
-             "You can turn it back on in the Debug tab.", width - 48 * s);
-    const char* labels[] = {"Cancel", "Enable Debug Tools"};
+    ui::text_mid_centre(c, c.f.heading, 23 * s, (a.x + b.x) * .5f, a.y + 24 * s, ui::kBannerInk, title);
+    ui::para(c, c.f.body, 18 * s, a + ImVec2(24 * s, 62 * s), ui::kInk, message, width - 48 * s);
+    const char* labels[] = {"Cancel", accept};
     const float button_w = (width - 60 * s) / 2;
     for (int i = 0; i < 2; ++i) {
         const ImVec2 p(a.x + 24 * s + i * (button_w + 12 * s), b.y - 66 * s);
         const ImVec2 q = p + ImVec2(button_w, 42 * s);
-        ui::button(c, p, q, labels[i], i == debug_warning_choice);
+        ui::button(c, p, q, labels[i], i == choice);
         hits.add(p.x, p.y, q.x, q.y, menu_hit::kButton, i);
     }
+}
+
+void draw_debug_warning(ui::Ctx& c) {
+    draw_confirmation(c, "Enable Debug Tools?",
+                      "Debug tools can change your progress. Use a backup save. Enabling Debug tools turns off autosave. "
+                      "You can turn it back on in the Debug tab.", "Enable Debug Tools", debug_warning_choice);
+}
+
+void draw_control_confirmation(ui::Ctx& c) {
+    const auto& ask = control_confirmation;
+    const char* title = "Reset bindings?", *accept = "Reset";
+    std::string message;
+    if (ask.action == ControlAction::ResetAll) {
+        message = i18n::tr("Restore the default bindings and toggles for all controls?");
+    } else {
+        const char* target = i18n::tr(controls[ask.row].name);
+        char text[2048];
+        if (ask.action == ControlAction::ResetRow) {
+            snprintf(text, sizeof text, i18n::tr("Restore the default bindings and toggle for %s?"), target);
+        } else {
+            title = "Binding already in use";
+            accept = "Rebind";
+            const char* input = i18n::tr(ask.set == HOS_BIND_PAD ? pad_name(ask.code) : key_name(ask.code));
+            std::string names;
+            for (const auto& control : controls) {
+                if (!(ask.conflicts >> control.button & 1)) continue;
+                if (!names.empty()) names += ", ";
+                names += i18n::tr(control.name);
+            }
+            snprintf(text, sizeof text, i18n::tr("%s is already bound to %s. Remove that assignment and bind it to %s?"),
+                     input, names.c_str(), target);
+        }
+        message = text;
+    }
+    c.d->AddRectFilled(ImVec2(0, 0), ImVec2(c.w, c.h), ui::rgba(0, 0, 0, 150));
+    hits.clear(0, 0, c.w, c.h);
+    draw_confirmation(c, title, message.c_str(), accept, ask.choice);
+}
+
+void rebind_control(int row, int set, int slot, int code, uint64_t approved = 0) {
+    if (host->version < 43 || !host->rebind_control) return;
+    uint64_t conflicts = 0;
+    if (host->rebind_control(set, controls[row].button, slot, code, approved, &conflicts)) {
+        if (set == HOS_BIND_PAD) opts.pad_layout = detect_pad_layout();
+        save();
+    } else if (conflicts) control_confirmation = {ControlAction::Rebind, row, set, slot, code, 0, conflicts};
 }
 
 void draw_ask(ui::Ctx& c) {
@@ -3277,7 +3348,10 @@ void draw_menu(ui::Ctx& c) {
     hits.clear(0, 0, k.w, k.h);
     if (debug_warning) draw_debug_warning(k);
     else if (page == 5) draw_ask(k);
-    else if (page == 1) draw_controls(k);
+    else if (page == 1) {
+        draw_controls(k);
+        if (control_confirmation.action != ControlAction::None) draw_control_confirmation(k);
+    }
     else if (page == 3) draw_teleport(k);
     else if (page == 4) draw_inventory(k);
     else if (quick_debug && cur_tab == TAB_DEBUG) draw_quick_debug(k);
@@ -5058,6 +5132,10 @@ void menu_tick() {
         if (open_now.load()) refresh_monitors();
         if (open_now.load()) refresh_nfc();    // (and the NFC tags of the player's folder)
     }
+    if (control_confirmation.action != ControlAction::None && (!open_now.load() || page != 1 || !mine)) {
+        control_confirmation = {};
+        changed = true;
+    }
     if (comparing) {
         const auto click = mouse && (ptr.pressed & HOS_MOUSE_LEFT) ? hits.at((float)mx, (float)my) : menu_hit::Hit{};
         const int horizontal = int(press[4]) - int(press[3]);
@@ -5132,10 +5210,48 @@ void menu_tick() {
         }
     } else if (open_now.load() && page == 1) {   // (longshot) the Controls page
         using enum menu_hit::CtlColumn;
+        const int previous_row = csel, previous_column = ccol;
         if (!can_bind()) {
             static int warned;
             if (!warned) warned = 1, logf("menu: the Controls page asked for the host's bindings and got none");
             page = 0;
+        }
+        else if (control_confirmation.action != ControlAction::None) {
+            if (press[1] || press[2] || press[3] || press[4])
+                control_confirmation.choice ^= 1, changed = true;
+            if (mouse) {
+                const auto hit = hits.at((float)mx, (float)my);
+                if (hit.part == menu_hit::kButton) {
+                    if (moved || ptr.pressed) control_confirmation.choice = hit.index, changed = true;
+                    if (ptr.pressed & HOS_MOUSE_LEFT) press[7] = true;
+                }
+                if (ptr.pressed & HOS_MOUSE_RIGHT) press[5] = true;
+            }
+            if (press[5] || press[7]) {
+                const auto ask = control_confirmation;
+                control_confirmation = {};
+                changed = true;
+                if (!press[5] && ask.choice == 1) {
+                    if (ask.action == ControlAction::Rebind)
+                        rebind_control(ask.row, ask.set, ask.slot, ask.code, ask.conflicts);
+                    else if (ask.action == ControlAction::ResetAll) {
+                        host->bind(HOS_BIND_PAD, -1, 0, 0);
+                        opts.pad_layout = 0;
+                        opts.hold_toggle = 0;
+                        toggle_set(HOS_KEY_SPRINT, false);
+                        if (opts.sprint) apply_sprint_layout(true);
+                        save();
+                    } else {
+                        const int button = controls[ask.row].button;
+                        if (host->reset_binding(button)) {
+                            blocked_reset_row = -1;
+                            if (has_toggle(button)) toggle_set(button, false);
+                            opts.pad_layout = detect_pad_layout();
+                            save();
+                        } else blocked_reset_row = ask.row;
+                    }
+                }
+            }
         }
         else if (listening) {
             if (press[5] || prof_now() > listen_end) listening = 0, changed = true;   // (Esc, or nothing for a while)
@@ -5144,10 +5260,8 @@ void menu_tick() {
                 else if (const uint32_t p = pad_press & ~(1u << HOS_PAD_GUIDE) & ~(1u << HOS_PAD_TOUCHPAD)) {
                     int bit = 0;
                     while (!(p >> bit & 1)) bit++;
-                    host->bind(HOS_BIND_PAD, controls[csel - top_rows()].button, ccol, bit);
+                    rebind_control(csel - top_rows(), HOS_BIND_PAD, ccol, bit);
                     listening = 0, changed = true;
-                    opts.pad_layout = detect_pad_layout();
-                    save();
                 }
             } else {
                 int down = 0;
@@ -5158,10 +5272,8 @@ void menu_tick() {
                     }
                 if (!listen_armed) listen_armed = !down;
                 else if (down) {
-                    host->bind(HOS_BIND_KEY, controls[csel - top_rows()].button, 0, down);
-                    host->bind(HOS_BIND_KEY, controls[csel - top_rows()].button, 1, 0);
+                    rebind_control(csel - top_rows(), HOS_BIND_KEY, 0, down);
                     listening = 0, changed = true;
-                    save();
                 }
             }
         } else {
@@ -5173,7 +5285,7 @@ void menu_tick() {
                 const int at = option ? hit.index : top_rows() + hit.index;   // (the page's row: its own rows first)
                 if (on && (moved || ptr.pressed)) {
                     if (at != csel) csel = at, changed = true;
-                    if (hit.part == menu_hit::kCtlCell && !keys_only(hit.index) && ccol != hit.side) ccol = hit.side, changed = true;
+                    if (hit.part == menu_hit::kCtlCell && ccol != hit.side) ccol = hit.side, changed = true;
                 }
                 if (ptr.pressed & HOS_MOUSE_LEFT) {
                     if (option) press[hit.side < 0 ? 3 : 4] = true;   // (a value's halves: Left and Right; the name: Right)
@@ -5193,30 +5305,25 @@ void menu_tick() {
                 set_row(r, *r.value + (press[3] ? -r.step : r.step), press[3] ? -1 : 1);
                 changed = true;
             } else if (i >= 0) {
-                const int columns = i < kControls && has_toggle(controls[i].button) ? kCtlColumns : kCtlToggle;
-                if (ccol >= columns) ccol = kCtlKeyboard;   // (no toggle on pause, map, stick directions or ocarina notes)
-                if ((press[3] || press[4]) && i < kControls && !keys_only(i)) {
-                    ccol = (ccol + columns + (press[3] ? -1 : 1)) % columns;
+                if (i < kControls && !control_column_enabled(i, ccol)) ccol = kCtlKeyboard;
+                if ((press[3] || press[4]) && i < kControls) {
+                    do ccol = (ccol + kCtlColumns + (press[3] ? -1 : 1)) % kCtlColumns;
+                    while (!control_column_enabled(i, ccol));
                     changed = true;
                 }
-                const int col = keys_only(i) ? kCtlKeyboard : ccol;
+                if (csel != previous_row || ccol != previous_column) blocked_reset_row = -1;
+                const int col = ccol;
                 if (press[7]) {
-                    if (i == kControls) {
-                        host->bind(HOS_BIND_PAD, -1, 0, 0);
-                        opts.pad_layout = 0;
-                        opts.hold_toggle = 0;
-                        toggle_set(HOS_KEY_SPRINT, false);
-                        if (opts.sprint) apply_sprint_layout(true);   // (the defaults give Sprint nothing)
-                        save();
-                    }
+                    if (i == kControls) control_confirmation = {ControlAction::ResetAll};
                     else if (col == kCtlToggle) {
                         toggle_set(controls[i].button, !toggle_on(controls[i].button));
                         save();
                     }
+                    else if (col == kCtlReset) control_confirmation = {ControlAction::ResetRow, i};
                     else listening = col == kCtlKeyboard ? 2 : 1, listen_armed = false, listen_end = prof_now() + 6000000000LL;
                     changed = true;
                 }
-                if ((press[8] || press[9]) && i < kControls) {
+                if (!press[7] && (press[8] || press[9]) && i < kControls && col != kCtlReset) {
                     if (col == kCtlToggle) toggle_set(controls[i].button, false);
                     else if (col != kCtlKeyboard) {
                         host->bind(HOS_BIND_PAD, controls[i].button, col, -1);

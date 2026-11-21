@@ -379,8 +379,8 @@ def main():
     tick = menu[menu.index("void menu_tick() {"):]
     key_poll = tick[tick.index("    enum { K_N ="):tick.index("    // (longshot) the gamepads")]
     esc_at = tick.index("    const bool esc_opens")
-    # (the Esc block ends where the keys' branches begin: the text field's first, as the Insert menu's text fields have it)
-    esc_block = tick[esc_at:tick.index("    if (comparing) {", esc_at)]
+    # The shortcut fixture stops before the Controls confirmation's cleanup.
+    esc_block = tick[esc_at:tick.index("    if (control_confirmation.action", esc_at)]
     tx_at = menu.index("const char* tx_menu_shortcut(int v) {")
     tx = menu[tx_at:menu.index("\n}\n", tx_at) + 3]
     header = (ROOT / "gpu/vk/vk_menu.h").read_text(encoding="utf-8")
@@ -427,10 +427,19 @@ def main():
 
     need(menu, r'\{TAB_CONTROLS, "Menu shortcut", &opts\.menu_shortcut, 0, 2, 1, tx_menu_shortcut,[^}]*nullptr, false, true\}',
          "the shortcut choice must be saved in Controls and exempt from presets")
-    need(menu, r"const bool disabled = .*toggle && !has_toggle\(ctl.button\)",
+    need(block(menu, "bool control_column_enabled("),
+         r"if \(col == kCtlToggle\) return has_toggle\(controls\[row\]\.button\);",
          "Plus and Minus must have disabled Toggle cells")
-    need(tick, r"const int columns = .*?has_toggle\(controls\[i\].button\)",
+    need(menu, r"const bool disabled = !control_column_enabled\(i, col\);",
+         "Controls cells must use the same enabled columns as keyboard navigation")
+    need(tick, r"while \(!control_column_enabled\(i, ccol\)\);",
          "keyboard navigation must skip Plus and Minus Toggle cells")
+    need(tick, r"if \(!press\[5\] && ask.choice == 1\) \{\s*if \(ask.action == ControlAction::Rebind\)",
+         "Cancel must leave the pending control action unapplied")
+    need(tick, r"if \(i == kControls\) control_confirmation = \{ControlAction::ResetAll\};",
+         "Reset to defaults must ask first")
+    need(tick, r"else if \(col == kCtlReset\) control_confirmation = \{ControlAction::ResetRow, i\};",
+         "Reset for a single row must ask first")
     # (Insert, F1 or Esc: Esc on a closed menu opens it, and that press does not also go back a page)
     need(tick, r"const bool esc_opens = opts\.menu_shortcut == 2 && press\[5\] && !open_now\.load\(\);\s*"
                r"if \(esc_opens\) press\[5\] = false;", "Esc does not open a closed menu with the Esc shortcut")

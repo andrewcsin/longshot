@@ -4,7 +4,7 @@
 import type { Tests } from "@longshot/mod-tools";
 
 export default {
-  "a Keese within 2 m of Link is told it is dead; the others keep the game's answer": async (game, assert) => {
+  "a Keese within 2 m of Link is answered dead; the others keep the game's answer": async (game, assert) => {
     game.enterMap("KokiriForest_Child").setPlayer({ position: { x: 0, y: 0, z: 0 } })
       .setActor("close", { type: "Enemy_Keese", life: 2, maxLife: 2, position: { x: 1, y: 1, z: 0 } })
       .setActor("away", { type: "Enemy_Keese", life: 2, maxLife: 2, position: { x: 6, y: 0, z: 0 } })
@@ -16,11 +16,11 @@ export default {
     assert.deepEqual(Object.keys(game.answers("isDead")).sort(), ["away", "close"]);
   },
 
-  "one that goes is told": async (game, assert) => {
+  "one that goes is told, whatever took it": async (game, assert) => {
     game.enterMap("KokiriForest_Child").setPlayer({ position: { x: 0, y: 0, z: 0 } })
       .setActor("close", { type: "Enemy_Keese", life: 2, maxLife: 2, position: { x: 1, y: 0, z: 0 } });
     await game.frames(2);
-    game.removeActor("close");   // (its tree played its death: the game removes it)
+    game.removeActor("close");   // (gone, for whatever reason: the answer alone does not remove it)
     await game.frames(1);
     assert.deepEqual(game.logs.map((l) => l.text), ["Enemy_Keese gone"]);
   },

@@ -447,11 +447,23 @@ Read and not answered: `QueryActorLife` (`f_829cfbc0`) sets three outputs throug
 path, so one site cannot answer both ways; `QueryIsPlayerChild` (`f_82a58470`) reads a game flag, not its actor. A
 shared setter (`f_80854960`, every bool query's) is not a site: it would hit every query at once.
 
-**Unconfirmed**: that the answer stored is what the tree acts on in the same update (the store is the query's output;
-the notifier before it saw the game's value, as the lights' site's does); what each tree does with an answer it did not
-expect (an enemy told it is dead: its death, as the notes expect; a pot told it is thrown); and that the trees ask
-these queries of the actors a mod names (the notes' survey lists which trees use each: 70 `QueryDeathIsDead`, 6
-`QueryLiftableIsThrownState`, 5 `QueryLiftableIsPutState`).
+**What an answer changes**, and all it changes: the query's output, in the trees that ask it of that actor. What a tree
+does next is its own. The first game run (2026-11-20, `tests/game-features/attach`) answered `isDead` true for a spawned
+Octorok: the site was reached 9592 times with a table up and took the mod's answer in place of the game's 1199 times,
+and the Octorok fought on. Its tree asks `QueryDeathIsDead` but does not die of a true by itself (what ends its life was not
+read; the notes' expectation that a tree told it is dead plays its death was wrong for it). Answering
+`isDead` is therefore no way to defeat an actor, and the docs promise none. While a hook answers, the hooking mod's own
+log is told, with the site's counts (every `SITE_LOG_FRAMES` frames, when they changed), how often a tree asked the
+query of an answered actor and took an answer not the game's: that line is what a test checks.
+
+A tree that may act on it, as an example (UNCONFIRMED): the bomb's, `Item_Bomb.root.ainb`, asks `QueryDeathIsDead`
+beside its own `OneShotDeathRequestDeath` and `ExecuteBarrelBombAI` (the notes' survey); whether a bomb answered dead
+goes, or explodes, was not run. The notes' survey counts the trees that ask each query (70 `QueryDeathIsDead`, 6
+`QueryLiftableIsThrownState`, 5 `QueryLiftableIsPutState`), not what they do with it.
+
+**Unconfirmed**: that the answer stored is what the tree reads in the same update (the store is the query's output;
+the notifier before it saw the game's value, as the lights' site's does); and what any other tree does with an answer
+it did not expect (a pot answered thrown, a bomb answered put away).
 
 ## The sites
 
@@ -605,8 +617,8 @@ In the C harness with 500 actors (`tests/test_modrt.py check_actors_list`), a `l
     only after it; a defeated spawned enemy ends its slot as gone and is never deleted again; 16 Octoroks at once keep
     the frame rate; and with no mod spawning, parity gate 5 (the hook's one load in Link's update).
 20. **Attaching** (UNCONFIRMED: the first game run, on 2026-11-20, refused a spawned pot for every bone because the
-    ModelBind's class was misread, `0x84c81388` for `0x84c81350`; no run has made a bind yet): the pot-hat example in Kokiri Forest, and
-    `tests/game-features/attach`. A pot near Link goes on his head 2 s after the map is entered and follows him as he
+    ModelBind's class was misread, `0x84c81388` for `0x84c81350`; no run has made a bind yet): the pot-hat example in
+    Kokiri Forest, and `tests/game-features/attach`. A pot near Link goes on his head 2 s after the map is entered and follows him as he
     runs, jumps and turns (`Weapon_R`, `Head`, `Spine_2` and `Root` are real bones of Link's child model; which one
     a bind follows as expected is still to confirm in the game: a pot that stays where it was means the bind did not
     take, say which bone); `mode` `trans` keeps the pot's own turn and
@@ -615,9 +627,10 @@ In the C harness with 500 actors (`tests/test_modrt.py check_actors_list`), a `l
     Link carries is refused; an Octorok attached to Link: what its own behaviour does while bound; a map change, a
     defeated parent and a mod turned off each end it with no crash and nothing left bound; and with nothing attached,
     parity gate 5 (the site's one load at each actor's update).
-21. **Answers** (UNCONFIRMED: no game run of a mod's answer yet): the keese-ko example near Keese, and
-    `tests/game-features/attach`'s Octorok. An enemy told `isDead` plays its death and is removed (its drop: say
-    whether it drops); the other enemies fight on; with the hook off, none is told. `isThrown` true for a pot on the
+21. **Answers** (the site CONFIRMED for an Octorok's `isDead` on 2026-11-20: reached, and the mod's answer taken in
+    place of the game's; the Octorok did not die of it, as answering promises nothing more): the keese-ko example near
+    Keese, and `tests/game-features/attach`'s Octorok. The mod's log says its trees took an answer not the game's (a
+    count above 0); what a Keese does with it (say it); with the hook off, the count stops rising. `isThrown` true for a pot on the
     ground, and `isPutAway` true for a bomb on the ground: what each one's tree does (say it). A hook that throws or
     loops: no answer, a fault, no stall of the frame beyond its 1 ms. With no hook, parity gate 5 (each query's one
     load).

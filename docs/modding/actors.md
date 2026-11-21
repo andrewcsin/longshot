@@ -302,7 +302,9 @@ game yet: what a run must show is in [docs/dev/reference/actors.md](../dev/refer
 
 An actor's behaviour (its behaviour trees) asks the game questions: is it dead, is it thrown. `answer(query, filter, fn)`
 (the permission `actors.write`) answers one of those questions **in place of the game**, for the actors the filter names.
-What the actor does with the answer is its own tree's: told it is dead, an enemy plays its death.
+An answer changes one thing only: the query's output, in the trees of that actor that ask it. What a tree does next is
+its own, and may be nothing you can see: an Octorok answered `isDead` true fights on (a game run, 2026-11-20), as its
+tree asks the question but does not die of the answer. **Answering `isDead` does not kill an actor.**
 
 ```ts
 import { answer } from "longshot/actors";
@@ -331,11 +333,16 @@ const hook = answer("isDead", { type: "Enemy_Keese" }, (keese) => {
 - **Arbitration**: where two mods answer for the same actor, the first in load order wins; within a mod, its first hook.
 - **Limits**: a mod has at most **8** hooks at once, all mods together **64** (LimitError past either).
 - **Cost**: with no hook, nothing is read or called, and the game's question costs one load more than it did.
-- **The risk**: an answer changes what an actor does, as a write does (an enemy told it is dead is gone), so it is
+- **Seeing it work**: while a hook answers, the mod's own log says, at most every 120 frames, how often the game's trees
+  asked the query of an answered actor and took an answer that was not the game's (`answers: isDead: the game's trees
+  asked it 1199 times of an answered actor and took an answer not the game's 1199 times ...`). Asked 0 times: no tree
+  of those actors asks that query; taken 0 times: every answer was the game's own already. The fake game does not run trees: its `game.answers(query)` is what
+  the game is given.
+- **The risk**: an answer can change what an actor's tree decides, as a write changes what the actor is, so it is
   `actors.write`'s, as the writes are.
 
-The [keese-ko](../../modapi/examples/keese-ko) example tells the Keese near Link that they are dead. None of it has been
-run in the game yet ([docs/dev/reference/actors.md](../dev/reference/actors.md#what-a-game-run-has-to-confirm)).
+The [keese-ko](../../modapi/examples/keese-ko) example answers `isDead` true for the Keese near Link; what a Keese's
+tree does with it has not been seen in a game run yet ([docs/dev/reference/actors.md](../dev/reference/actors.md#what-a-game-run-has-to-confirm)).
 
 ## Behaviour of your own: scripted components
 

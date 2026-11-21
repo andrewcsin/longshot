@@ -713,15 +713,18 @@ def vulkan_headers(work=None):
 
 
 def cache_put(obj, key):
-    """Hard-link a built object into the cache under its key (a copy across volumes)"""
+    """Hard-link a built object into the cache under its key (a copy across volumes), with its RX_PGO_RT notes when it has
+    them (RT_FIT, ".rtfit": first, so an object in the cache is never there without them)"""
+    import shutil
     os.makedirs(OBJ_CACHE, exist_ok=True)
     dst = os.path.join(OBJ_CACHE, key + ".o")
+    if os.path.exists(obj + ".rtfit") and not os.path.exists(dst[:-2] + ".rtfit"):
+        shutil.copyfile(obj + ".rtfit", dst[:-2] + ".rtfit")
     if os.path.exists(dst):
         return
     try:
         os.link(obj, dst)
     except OSError:
-        import shutil
         shutil.copyfile(obj, dst)
 
 
@@ -1303,7 +1306,21 @@ RT_GEN = ["-fprofile-instr-generate", "-fprofile-update=atomic", "-mllvm", "-dis
 # (RX_PGO_RT=<file>: clang's notes on the profile, which the host files' -Wno-everything would hide: a file it has no counts
 # for, functions whose counts no longer fit their code, functions with none. rt_profile_report reads them after the compile)
 RT_USE_NOTES = ["-Wprofile-instr-unprofiled", "-Wprofile-instr-out-of-date", "-Wprofile-instr-missing"]
-RT_NOTES = {}   # (a runtime file compiled with the profile -> clang's notes on it: compile_one, rt_profile_report)
+RT_NOTES = {}   # (a runtime file built with the profile -> clang's notes on it: compile_one, rt_profile_report)
+# (the notes kept beside the object they came with, <object>.rtfit, and in the object cache beside <key>.o: an object reused
+# from an earlier build, one that stopped before its report, say, brings its notes, so every build reports every file. An
+# object with none is compiled again)
+RT_FIT = ".rtfit"
+
+
+def rt_fit_load(src, fit):
+    """RT_NOTES[src] from a notes file; False when there is none"""
+    try:
+        with open(fit, encoding="utf-8") as f:
+            RT_NOTES[src] = json.load(f)
+    except (OSError, ValueError):
+        return False
+    return True
 
 
 def rt_profile_flags(out):
@@ -1342,32 +1359,39 @@ def rt_profile_flags(out):
     return ["-fprofile-instr-use=" + snap, "-DLONGSHOT_RT_PROFILE_SHA1=" + sha] + RT_USE_NOTES
 
 
-def rt_profile_report(prof, jobs):
-    """RX_PGO_RT=<file>, after the compile: of the runtime's files compiled now (RT_NOTES), how many found their counts in the
-    profile, and the ones clang noted (no counts for the file; functions out of date or without counts, which compile without
-    them). None found: the profile is not this runtime's (another build's, the renderer's, or one from before most of it
-    changed), so the build stops, and those objects are dropped, so the next build compiles them again. All from the object
-    cache: they were built with this profile's contents before, and that build said how they matched"""
-    if not RT_NOTES:
-        print("build: RX_PGO_RT: the runtime's files are from the object cache, built with this profile before", flush=True)
-        return
-    none = sorted(s for s, notes in RT_NOTES.items() if any("[-Wprofile-instr-unprofiled]" in n for n in notes))
-    found = len(RT_NOTES) - len(none)
-    print("build: RX_PGO_RT: %d of the %d runtime files compiled now found their counts in the profile" % (found, len(RT_NOTES)),
-          flush=True)
-    for s in sorted(set(RT_NOTES) - set(none)):
-        if RT_NOTES[s]:
-            print("    %s: %s" % (os.path.basename(s), "; ".join(n.split("warning: ", 1)[-1] for n in RT_NOTES[s])), flush=True)
+def rt_fit(notes):
+    """(functions, functions whose counts apply) of one runtime file, from clang's notes: none for the file, or of N functions
+    M with mismatched data and K with none. No notes: every function's apply (None, None)"""
+    if any("[-Wprofile-instr-unprofiled]" in n for n in notes):
+        return 0, 0
+    total, off = None, 0
+    for n in notes:
+        m = re.search(r"of (\d+) functions?, (\d+) (?:has|have) (?:mismatched data|no data)", n)
+        if m:
+            total, off = int(m.group(1)), off + int(m.group(2))
+    return (None, None) if total is None else (total, max(total - off, 0))
+
+
+def rt_profile_report(prof):
+    """RX_PGO_RT=<file>, after the compile: of the runtime's files (RT_NOTES: those compiled now, and those reused with the
+    notes of the compile that made them), how many have counts that apply to at least one function, and for the ones clang
+    noted how many of their functions (a function out of date or without counts compiles without them). None: the profile is
+    not this runtime's (another build's, the renderer's, or one from before most of it changed), and the build stops; its
+    objects keep their notes, so a build that reuses them stops too"""
+    fits = {s: rt_fit(notes) for s, notes in RT_NOTES.items()}
+    none = sorted(s for s, (total, applied) in fits.items() if applied == 0)
+    print("build: RX_PGO_RT: %d of the %d runtime files have counts in the profile that apply to at least one function" % (
+        len(fits) - len(none), len(fits)), flush=True)
+    for s in sorted(fits):
+        total, applied = fits[s]
+        if applied:
+            print("    %s: counts apply to %d of %d functions (the rest out of date or without counts)" % (
+                os.path.basename(s), applied, total), flush=True)
     if none:
-        print("    no counts for: %s" % " ".join(os.path.basename(s) for s in none), flush=True)
-    if not found:
-        for _, src, obj, fl, deps in jobs:
-            if src in RT_NOTES:
-                for f in (obj + ".sha1", os.path.join(OBJ_CACHE, PLANNED.get((src, obj), "-") + ".o")):
-                    if os.path.exists(f):
-                        os.remove(f)
-        raise SystemExit("RX_PGO_RT=%s: none of the runtime's files found its counts in this profile: it is not a profile of "
-                         "this runtime (merge the counters of an RX_PGO_RT=gen run of it)" % prof)
+        print("    no counts apply: %s" % " ".join(os.path.basename(s) for s in none), flush=True)
+    if fits and len(none) == len(fits):
+        raise SystemExit("RX_PGO_RT=%s: the counts apply to no function of the runtime's files: it is not a profile of this "
+                         "runtime (merge the counters of an RX_PGO_RT=gen run of it)" % prof)
 
 
 # (host/pgo_rt.c writes LLVM's raw profile format 10, which clang 19 to 22 read, or 11 after; an older clang's llvm-profdata
@@ -1756,17 +1780,22 @@ def compile_one(job):
     key = PLANNED.get((src, obj)) or object_key(src, fl, deps)
     PLANNED[(src, obj)] = key   # (for write_kept)
     stamp = obj + ".sha1"
-    if os.path.exists(obj) and os.path.exists(stamp) and open(stamp).read() == key:
+    # (RX_PGO_RT=<file>, its first note flag (RT_USE_NOTES): an object is reused only with the notes of its compile, RT_FIT)
+    rt = "-Wprofile-instr-unprofiled" in fl
+    if os.path.exists(obj) and os.path.exists(stamp) and open(stamp).read() == key and (not rt or rt_fit_load(src, obj + RT_FIT)):
         return src, 0.0, None
     cached = os.path.join(OBJ_CACHE, key + ".o")
-    if os.path.exists(cached):   # (the same source and flags built for the other target)
+    # (the same source and flags built for the other target)
+    if os.path.exists(cached) and (not rt or rt_fit_load(src, cached[:-2] + RT_FIT)):
+        import shutil
         if os.path.exists(obj):
             os.remove(obj)
         try:
             os.link(cached, obj)
         except OSError:
-            import shutil
             shutil.copyfile(cached, obj)
+        if rt:
+            shutil.copyfile(cached[:-2] + RT_FIT, obj + RT_FIT)
         open(stamp, "w").write(key)
         return src, 0.0, None
     c_src = src
@@ -1790,8 +1819,10 @@ def compile_one(job):
     if r.returncode:
         failure = r.stderr or r.stdout or "Compiler exited with status %d without diagnostics." % r.returncode
         return src, time.time() - t, failure[-4000:]
-    if RT_USE_NOTES[0] in fl:   # (RX_PGO_RT=<file>: what clang said of the profile, for rt_profile_report)
+    if rt:   # (what clang said of the profile, for rt_profile_report, kept with the object before it is stamped or cached)
         RT_NOTES[src] = [line for line in (r.stderr or "").splitlines() if "[-Wprofile-instr-" in line]
+        with open(obj + RT_FIT, "w", encoding="utf-8") as f:
+            json.dump(RT_NOTES[src], f)
     if deps.startswith(DEPFILE_DEPS):
         # (keyed by the last compile's depfile: this source may read headers that one did not, so the key does not vouch for the
         # object. rekey_depfiles stamps and caches it by the key its own new depfile gives; a build that stops before that leaves
@@ -2352,7 +2383,7 @@ def main():
     if still:
         return 1
     if RT_USE_NOTES[0] in rt_fl:
-        rt_profile_report(os.environ["RX_PGO_RT"], jobs)
+        rt_profile_report(os.environ["RX_PGO_RT"])
     if a.third_party_objects:   # (the release's set: these objects and their keys, nothing linked)
         made = third_party_objects.write(a.third_party_objects, [(PLANNED[(j[1], j[2])], j[2], j[1]) for j in jobs], tp_stamp)
         print("the third-party objects: %d in %s (%d MB), stamp %s" % (

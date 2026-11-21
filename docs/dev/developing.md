@@ -513,8 +513,9 @@ is shipped, and no gain is measured yet). The commands are bash's; in PowerShell
    whole; a write that fails is said on the game's console and tried again while the `.dump` file stays.
 4. Merge with the same compiler's `llvm-profdata merge -o work/rt-profile/rt.profdata work/rt-profile/rt.profraw`.
 5. Build with it: `RX_PGO_RT="$PWD/work/rt-profile/rt.profdata"` and `packs pack <base> rt-prof` as in step 1, and
-   measure that pack against `main`. The build says how many runtime files found their counts in the profile and names
-   the ones clang noted (a function changed since the recording compiles without its counts); it stops if none did.
+   measure that pack against `main`. The build says how many runtime files have counts that apply, and for each file
+   clang noted how many of its functions (a function changed since the recording compiles without its counts); it stops
+   when no counts apply anywhere, a build that reuses those objects too.
 
 Recorded with `RX_PGO_RT=gen` alone, it holds function names, shape hashes and branch counts of Longshot's own code,
 nothing of the game.

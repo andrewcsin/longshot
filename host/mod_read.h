@@ -27,7 +27,7 @@
 extern "C" {
 #endif
 
-enum { MOD_READ_DEPTH = 64, MOD_READ_JSON = 256 * 1024, MOD_READ_ROWS = 1 << 20 };
+enum { MOD_READ_DEPTH = 64, MOD_READ_JSON = 256 * 1024, MOD_READ_ROWS = 1 << 20, MOD_READ_PLACEMENTS_JSON = 8 << 20 };
 
 typedef struct ModReadTable ModReadTable;
 /* A table over data[0..n) (kept by the table, freed with it: it takes it over even when it fails), or NULL with *why */
@@ -40,6 +40,15 @@ void mod_read_table_free(ModReadTable *t);
 /* A whole BYML document whose root is a dictionary or an array (a component file), as JSON by the rules above: 1, or -1 with
    *why */
 int mod_read_doc_json(const uint8_t *data, size_t n, char **json, size_t *len, const char **why);
+/* A map's placements file (Banc/.../<map>_Dynamic.bcett.byml, decompressed: a dictionary whose "Actors" is an array of
+   dictionaries, each with "Gyaml" its actor, "Hash" its 64-bit placement id, "Translate" its position and "Dynamic" its
+   parameters) as the members of a JSON array, appended to *json (malloc'd and grown, *len its length, *count the members
+   so far: each after the first comma-separated), each {"id": 16 lower-case hex digits, "actor", "layer": layer,
+   "position": [x, y, z], "params": the Dynamic by the rules above, {} without one}. An actor without a Gyaml or a Hash is
+   left out; param non-NULL keeps only those whose Dynamic has that key. The whole is at most MOD_READ_PLACEMENTS_JSON
+   bytes. 1, or -1 with *why (no BYML, no Actors, broken, too large) */
+int mod_read_placements_json(const uint8_t *data, size_t n, const char *layer, const char *param, char **json, size_t *len,
+                             int *count, const char **why);
 
 typedef struct ModReadTexts ModReadTexts;
 /* A text archive over sarc[0..n) (taken over, as mod_read_table's), or NULL with *why (not a SARC archive) */

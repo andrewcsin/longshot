@@ -1501,6 +1501,15 @@ params = [{ name = "position", type = "Vec3", doc = "The point, in metres." }]
 returns = { type = "bool", doc = "True when it plays; false once it has ended." }
 
 [[record]]
+name = "PlacementsOptions"
+since = "0.1"
+options = true
+doc = """The options of `read.placements`. Never null: leave a field out instead."""
+fields = [
+  { name = "param", type = "string", doc = """Only the placements whose parameters (`Dynamic`) have this key: `Drop__DropActor` for the ones that drop something. 1 to 64 letters, digits and `_`.""" },
+]
+
+[[record]]
 name = "ReadTextOptions"
 since = "0.1"
 options = true

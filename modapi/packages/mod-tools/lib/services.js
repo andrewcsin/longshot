@@ -335,6 +335,10 @@ export const services = {
     promise.resolve(game._contentRead().component("longshot/content read.component()", game._contentName(a[0]), a[1],
       game._contentOutputs()));
   },
+  "content.read.placements": (game, ...a) => {
+    const promise = a.pop();
+    promise.resolve(game._contentRead().placements("longshot/content read.placements()", a[0], a[1], game._contentOutputs()));
+  },
   "content.read.actorName": (game, ...a) => {
     const promise = a.pop();
     promise.resolve(game._contentRead().actorName("longshot/content read.actorName()", game._contentName(a[0]), a[1],

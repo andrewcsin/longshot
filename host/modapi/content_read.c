@@ -42,7 +42,7 @@ const char *hos_game_language(void);                               /* nn_applet.
 #define MODREAD_NAMES 64                    /* tables and archives listed */
 #define LABEL_MAX 255
 
-enum { JOB_ROW, JOB_TEXT, JOB_NAME, JOB_COMPONENT };
+enum { JOB_ROW, JOB_TEXT, JOB_NAME, JOB_COMPONENT, JOB_PLACEMENTS };
 
 typedef struct {
     int kind;
@@ -59,8 +59,8 @@ static int qhead, qcount, thread_made, running;   /* (running: a request taken a
 
 /* ---- the names (main thread, listed once) ---- */
 
-static char tables[MODREAD_NAMES][160], archives[MODREAD_NAMES][160];
-static int ntables, narchives, listed;
+static char tables[MODREAD_NAMES][160], archives[MODREAD_NAMES][160], bancs[MODREAD_NAMES][160];
+static int ntables, narchives, nbancs, listed;
 
 static int ends(const char *s, const char *tail) {
     const size_t a = strlen(s), b = strlen(tail);
@@ -110,6 +110,7 @@ static void list_names(void) {
     if (!hos_romfs_dir) return;
     list_dir("RSDB", ".rstbl.byml.zs", tables, &ntables);
     list_dir("Mals", ".sarc.zs", archives, &narchives);
+    list_dir("Banc", "", bancs, &nbancs);   /* (the maps' folders: Banc/KokiriForest, Banc/DreamWorld...; "." and ".." too) */
 }
 
 /* the file of a name (a table's, "ActorInfo", or an archive's code, "USen"): "<dir>/<name>.Product.<n>...", the last by
@@ -229,6 +230,48 @@ static void run(Job *j) {
             free(bytes);
         }
         settle_json(j->promise, json, len);
+        return;
+    }
+    if (j->kind == JOB_PLACEMENTS) {   /* (a map's two files, read now and let go: each call reads them again) */
+        char *json = NULL;
+        size_t len = 0;
+        int count = 0, files = 0;
+        static const char *const layers[] = {"Dynamic", "Static"}, *const names[] = {"dynamic", "static"};
+        for (int l = 0; l < 2; l++)
+            for (int b = 0; b < nbancs; b++) {
+                const char *base = strrchr(bancs[b], '/') + 1;
+                if (!strcmp(base, ".") || !strcmp(base, "..")) continue;
+                char rel[300], path[1100];
+                snprintf(rel, sizeof rel, "%.150s/%.63s_%s.bcett.byml.zs", bancs[b], j->key, layers[l]);
+                if (!hos_romfs_resolve(rel, path, sizeof path)) {
+                    snprintf(path, sizeof path, "%s/%s", hos_romfs_dir ? hos_romfs_dir : ".", rel);
+                    FILE *f = fopen(path, "rb");
+                    if (!f) continue;
+                    fclose(f);
+                }
+                size_t n = 0;
+                uint8_t *data = hos_zs_read(path, &n, MODREAD_FILE);
+                files++;
+                if (!data || mod_read_placements_json(data, n, names[l], j->file[0] ? j->file : NULL, &json, &len, &count, &why) < 0)
+                    hos_log_at(MODRT_LOG_WARN, "mods: content.read: %s: %s", rel, data ? why : "it cannot be read or decompressed");
+                free(data);
+                break;   /* (a map's file is in one folder) */
+            }
+        if (!files) {
+            free(json);
+            settle_json(j->promise, NULL, 0);
+            return;
+        }
+        size_t total = len + 3;
+        char *out = (char *)malloc(total);
+        if (out) {
+            out[0] = '[';
+            if (len) memcpy(out + 1, json, len);
+            out[len + 1] = ']', out[len + 2] = 0;
+        }
+        free(json);
+        hos_log_at(MODRT_LOG_INFO, "mods: content.read: map %s: %d placements", j->key, count);
+        settle_json(j->promise, out, out ? len + 2 : 0);
         return;
     }
     if (j->kind == JOB_ROW) {
@@ -415,4 +458,35 @@ lsapi_status lsapi_impl_content_read_actor_name(lsapi_ctx *ctx, lsapi_str actor,
     j.kind = JOB_NAME, j.promise = promise;
     snprintf(j.rel, sizeof j.rel, "%s", rel);
     return enqueue(ctx, &j, actor.ptr, actor.len);
+}
+
+lsapi_status lsapi_impl_content_read_placements(lsapi_ctx *ctx, lsapi_str map, const lsapi_placements_options *options,
+                                                lsapi_promise promise) {
+    int ok = map.len >= 1 && map.len <= 63;
+    for (size_t i = 0; ok && i < map.len; i++) {
+        const char ch = map.ptr[i];
+        ok = (ch >= 'A' && ch <= 'Z') || (ch >= 'a' && ch <= 'z') || (ch >= '0' && ch <= '9') || ch == '_';
+    }
+    if (!ok) {
+        modrt_message(ctx, "a map's name is 1 to 63 letters, digits and _, as state().map names it: KokiriForest_Child");
+        return LSAPI_E_ARGUMENT;
+    }
+    Job j;
+    memset(&j, 0, sizeof j);
+    j.kind = JOB_PLACEMENTS, j.promise = promise;
+    if (options && options->has_param) {
+        ok = options->param.len >= 1 && options->param.len <= 64;
+        for (size_t i = 0; ok && i < options->param.len; i++) {
+            const char ch = options->param.ptr[i];
+            ok = (ch >= 'A' && ch <= 'Z') || (ch >= 'a' && ch <= 'z') || (ch >= '0' && ch <= '9') || ch == '_';
+        }
+        if (!ok) {
+            modrt_message(ctx, "a parameter's key is 1 to 64 letters, digits and _, as Drop__DropActor");
+            return LSAPI_E_ARGUMENT;
+        }
+        snprintf(j.file, sizeof j.file, "%.*s", (int)options->param.len, options->param.ptr);
+    }
+    list_names();
+    snprintf(j.rel, sizeof j.rel, "Banc");
+    return enqueue(ctx, &j, map.ptr, map.len);
 }

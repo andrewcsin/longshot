@@ -1,6 +1,6 @@
 {
  "generated": "modapi/generate.py from modapi/schema/*.toml; do not edit",
- "schemaSha256": "1506cc14aede12e778595c8ba3359f581590f4b0f0d7b1af683ef350db034000",
+ "schemaSha256": "60ab399683b7433881419f51f6183573135416cc458e34dc3e776521d994d2b9",
  "version": "0.1",
  "modules": [
   {
@@ -746,6 +746,10 @@
   },
   {
    "name": "content.read.component",
+   "kind": "function"
+  },
+  {
+   "name": "content.read.placements",
    "kind": "function"
   },
   {
@@ -4952,6 +4956,19 @@
       "of": {
        "kind": "number"
       }
+     },
+     "feature": null
+    }
+   ]
+  },
+  {
+   "name": "PlacementsOptions",
+   "options": true,
+   "fields": [
+    {
+     "name": "param",
+     "type": {
+      "kind": "string"
      },
      "feature": null
     }
@@ -10230,6 +10247,56 @@
        "structured": false,
        "record": null,
        "optional": false
+      }
+     ],
+     "returns": {
+      "kind": "value"
+     },
+     "async": true,
+     "callback": null,
+     "subscribes": false,
+     "cache": null,
+     "unknownName": null,
+     "throws": [
+      "ArgumentError",
+      "ContextError",
+      "PermissionError",
+      "NotAvailableError"
+     ],
+     "interface": null,
+     "handle": null,
+     "method": null,
+     "dispose": false
+    },
+    {
+     "name": "placements",
+     "path": "content.read.placements",
+     "permission": "content.read",
+     "contexts": [
+      "mod"
+     ],
+     "feature": "content.read.placements",
+     "params": [
+      {
+       "name": "map",
+       "type": {
+        "kind": "string"
+       },
+       "variadic": false,
+       "structured": false,
+       "record": null,
+       "optional": false
+      },
+      {
+       "name": "options",
+       "type": {
+        "kind": "record",
+        "name": "PlacementsOptions"
+       },
+       "variadic": false,
+       "structured": false,
+       "record": "PlacementsOptions",
+       "optional": true
       }
      ],
      "returns": {

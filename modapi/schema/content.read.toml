@@ -84,3 +84,22 @@ params = [
 returns = { type = "value", async = true, doc = "The component's values, or null." }
 ts = "component(actor: string, name: string): Promise<Value | null>"
 
+
+[[function]]
+name = "placements"
+since = "0.1"
+permission = "content.read"
+contexts = ["mod"]
+doc = """The actors placed in one of the game's maps (its `Banc/.../<map>_Dynamic` and `_Static` files, as the layers \
+serve them after the mods' changes, a mod's own `content.place` among them), each with its placement id (the id \
+`items.checked` names a check by, and `rules.rewards` takes), its actor, its position and its placement's parameters \
+(its `Dynamic`: a chest's `Drop__DropActor`). For a randomizer or a tracker that names the game's checks from the \
+player's own game at run time, never from a table of ids. `options.param` keeps only the placements whose parameters \
+have that key. Null when the game has no map of that name. Each call reads the map's files again (on the host's \
+reader thread): read a map once and keep what you need."""
+params = [
+  { name = "map", type = "string", doc = "The map's name, as `state().map` names it: `KokiriForest_Child`, `InsideTheDekuTree`, `GohmaStage`." },
+  { name = "options", type = "PlacementsOptions", optional = true, doc = "A filter; left out, every placement." },
+]
+returns = { type = "value", async = true, doc = """The placements, or null: each `{ id, actor, layer, position, params }`, `id` 16 lower-case hex digits, `actor` its `Gyaml`, `layer` `dynamic` or `static`, `position` `[x, y, z]` in the map's units (those of `content.place`), `params` its `Dynamic` as `row` gives values (`{}` when it has none).""" }
+ts = "placements(map: string, options?: PlacementsOptions): Promise<{ id: string; actor: string; layer: \"dynamic\" | \"static\"; position: [number, number, number]; params: Value }[] | null>"

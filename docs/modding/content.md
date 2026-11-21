@@ -325,6 +325,13 @@ const fr = await read.text("ActorMsg/PouchContent.msbt", "Obj_Rupee_Blue_Name", 
   its file with what it inherits filled in, and each file it names in that value's place, so a path read
   (`LifeParameters.MaxLife`) is the path `components` changes. `null` when the actor has no such component. For a value
   relative to the game's, `{ $mul: 2 }` in `components` is simpler: it is computed on the player's PC.
+- **`placements(map, { param })`**: the actors placed in one of the game's maps (`state().map`'s name:
+  `KokiriForest_Child`, `InsideTheDekuTree`), from its `Banc/.../<map>_Dynamic` and `_Static` files as the layers serve
+  them: each `{ id, actor, layer, position, params }`, `id` the placement id that `items.checked` names a check by and
+  `rules.rewards` takes, `params` its placement's parameters (a chest's `Drop__DropActor`). `param` keeps the ones
+  whose parameters have that key. `null` when there is no such map. This is how a randomizer or a tracker learns the
+  game's checks from the player's own game at run time, with no table of ids in the mod. Each call reads the files
+  again: read a map once.
 - **`actorName(actor, { language })`**: what the game calls an actor: its `_Name` label in `ActorMsg/PouchContent.msbt`,
   `ActorMsg/Enemy.msbt` or `ActorMsg/Npc.msbt`, or `null` (most objects have none).
 - **The language**: the game's own (`language.txt`, the Insert menu's Game language) unless you give one: an archive's
@@ -336,7 +343,8 @@ const fr = await read.text("ActorMsg/PouchContent.msbt", "Obj_Rupee_Blue_Name", 
 
 In the fake game, `game.contentData({ tables: { ActorInfo: [{ __RowId: "Enemy_Octorok", ... }] }, texts: { USen: {
 "ActorMsg/Enemy.msbt": { Enemy_Octorok_Name: "Octorok" } } }, language: "en-US", components: { Enemy_Octorok: {
-LifeRef: { LifeParameters: { MaxLife: 4 } } } } })` gives the game's data; your content module's rows, texts and
+LifeRef: { LifeParameters: { MaxLife: 4 } } } }, placements: { KokiriForest_Child: [{ id: "00a1b2c3d4e5f607", actor:
+"Obj_TreasureBox", params: { Drop__DropActor: "Item_Bomb" } }] } })` gives the game's data; your content module's rows, texts and
 component changes are applied over it, as the game's layers do (a new actor's `read.component` is its copied actor's,
 changed).
 

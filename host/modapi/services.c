@@ -69,6 +69,7 @@ bool modrt_service_has(lsapi_feature f) {
     case LSAPI_FEATURE_CONTENT_READ_TEXT:
     case LSAPI_FEATURE_CONTENT_READ_ACTOR_NAME:
     case LSAPI_FEATURE_CONTENT_READ_COMPONENT:   /* (an actor's component from its pack, content_read.c) */
+    case LSAPI_FEATURE_CONTENT_READ_PLACEMENTS:  /* (a map's placements from its Banc files, content_read.c) */
     case LSAPI_FEATURE_AUDIO:     /* (the host's own too: host/modapi/audio.c over audio_mix.c, mixed by host/nn_audio.c) */
     case LSAPI_FEATURE_AUDIO_LOAD:
     case LSAPI_FEATURE_AUDIO_PLAY:

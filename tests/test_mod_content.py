@@ -247,6 +247,18 @@ int main(int argc, char **argv) {
         mod_read_texts_free(t);
         return 0;
     }
+    if (!strcmp(argv[1], "placements") && argc >= 4) {   /* placements <map file> <layer> [param]: content.read's placements */
+        size_t n = 0, len = 0;
+        const char *why = NULL;
+        char *json = NULL;
+        int count = 0;
+        uint8_t *d = (uint8_t *)load(argv[2], &n);
+        const int r = mod_read_placements_json(d, n, argv[3], argc > 4 ? argv[4] : NULL, &json, &len, &count, &why);
+        if (r < 0) printf("refused %s\n", why);
+        else printf("count %d\nplacements [%s]\n", count, json ? json : "");
+        free(json), free(d);
+        return 0;
+    }
     if (!strcmp(argv[1], "code") && argc == 3) {   /* code <language>: its archive's code */
         const char *c = mod_read_archive_code(argv[2], strlen(argv[2]));
         printf("code %s\n", c ? c : "none");
@@ -742,6 +754,32 @@ def read_checks(h):
     (d / "deep.byml").write_bytes(mp.byml([deep]))
     check("failed" in h.run("row", d / "deep.byml", "Deep"), "read: a row nested past 64 is not refused")
 
+    # a map's placements file: the actors with their ids, positions and parameters; a filter by a parameter's key
+    actors = {"Actors": [
+        {"Gyaml": "Obj_TreasureBox", "Hash": mp.U64(0x00a1b2c3d4e5f607), "Translate": [mp.F(1.5), mp.F(-2.0), mp.F(3.25)],
+         "Dynamic": {"Drop__DropActor": "Item_Bomb", "Count": mp.I(2)}},
+        {"Gyaml": "Enemy_Octorok", "Hash": mp.U64(2 ** 63 + 5), "Translate": [mp.F(0.0), mp.F(0.0), mp.F(0.0)]},
+        {"Gyaml": "Obj_NoId", "Translate": [mp.F(0.0), mp.F(0.0), mp.F(0.0)]},
+        {"Hash": mp.U64(7)},
+    ]}
+    for be in (False, True):
+        (d / "map.byml").write_bytes(mp.byml(actors, be=be))
+        out = h.run("placements", d / "map.byml", "dynamic")
+        check("count 2" in out, "read: the placements with a Gyaml and a Hash are not two (%s)" % out)
+        got = json.loads(out.split("placements ", 1)[1])
+        check(got == [
+            {"id": "00a1b2c3d4e5f607", "actor": "Obj_TreasureBox", "layer": "dynamic", "position": [1.5, -2.0, 3.25],
+             "params": {"Drop__DropActor": "Item_Bomb", "Count": 2}},
+            {"id": "8000000000000005", "actor": "Enemy_Octorok", "layer": "dynamic", "position": [0, 0, 0], "params": {}},
+        ], "read: the placements as JSON (big-endian %s): %s" % (be, got))
+        out = h.run("placements", d / "map.byml", "static", "Drop__DropActor")
+        got = json.loads(out.split("placements ", 1)[1])
+        check([p["actor"] for p in got] == ["Obj_TreasureBox"] and got[0]["layer"] == "static",
+              "read: the filter by Drop__DropActor keeps the chest alone: %s" % got)
+    (d / "noactors.byml").write_bytes(mp.byml({"Other": mp.I(1)}))
+    check("refused" in h.run("placements", d / "noactors.byml", "dynamic"), "read: a file without Actors is not refused")
+    check("refused" in h.run("placements", d / "bad.byml", "dynamic"), "read: a file that is no BYML is not refused")
+
     tag = b"\x0e\xc9\x00\x0d\x00\x02\x00\xaa\xbb"   # (a tag: group 0xc9, type 0x0d, two bytes of parameters)
     m = msbt([("Enemy_X_Name", tag + b"Red " + b"\x0f\x01\x00\x02\x00" + b"Octorok"), ("Bad", b"a\xffb"),
               ("Plain", "Line one\nline two")])
@@ -759,7 +797,7 @@ def read_checks(h):
                            (1, "../Enemy.msbt", 0), (1, "/ActorMsg/x", 0), (1, "a//b", 0), (1, "a/./b", 0),
                            (1, "a/b/", 0), (1, "a b", 0)):
         check(h.run("nameok", kind, name).split()[1] == str(ok), "read: the name %r (kind %d) is not %s" % (name, kind, ok))
-    print("ok: content.read's reader: rows by key as JSON, texts without their tags, languages, names")
+    print("ok: content.read's reader: rows by key as JSON, a map's placements, texts without their tags, languages, names")
 
 
 def source_checks():

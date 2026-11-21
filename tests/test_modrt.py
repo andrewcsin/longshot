@@ -3475,6 +3475,9 @@ t("badfile", () => read.text("../Enemy.msbt", "x"));
 t("name", () => read.actorName("Npc_Mido"));
 t("noname", () => read.actorName("Obj_Pot"));
 t("lang", () => read.actorName("Npc_Mido", { language: "xx" }));
+t("placed", () => read.placements("KokiriForest_Child", { param: "Drop__DropActor" }));
+t("nomap", () => read.placements("Nowhere_Child"));
+t("badmap", () => read.placements("../x"));
 t("declare", () => item({ id: "A", from: "Obj_B" }));
 """
 
@@ -3506,6 +3509,11 @@ def check_content_read(exe, tmp, c):
     fr = {"ActorMsg/Enemy.msbt": mc.msbt([("Enemy_Octorok_Name", "Octorok rouge")])}
     (rom / "Mals" / "USen.Product.1.sarc.zs").write_bytes(mc.arch.sarc(en))
     (rom / "Mals" / "EUfr.Product.1.sarc.zs").write_bytes(mc.arch.sarc(fr))
+    (rom / "Banc" / "KokiriForest").mkdir(parents=True)
+    (rom / "Banc" / "KokiriForest" / "KokiriForest_Child_Dynamic.bcett.byml.zs").write_bytes(mc.mp.byml({"Actors": [
+        {"Gyaml": "Obj_TreasureBox", "Hash": mc.mp.U64(0x00a1b2c3d4e5f607), "Translate": [mc.mp.F(1.0), mc.mp.F(2.0), mc.mp.F(3.0)],
+         "Dynamic": {"Drop__DropActor": "Item_Bomb"}},
+        {"Gyaml": "Obj_Pot", "Hash": mc.mp.U64(9), "Translate": [mc.mp.F(0.0), mc.mp.F(0.0), mc.mp.F(0.0)]}]}))
     after = ["frames 1", "readwait", "frames 2"]
     lines = run_direct(exe, tmp, "cread", CONTENT_READ, before=["romfs %s" % rom], grant=("content.read",), imports=False,
                        after=after)
@@ -3513,7 +3521,9 @@ def check_content_read(exe, tmp, c):
     c.eq("content.read: rows, texts and names read, the refusals at the call", said, sorted([
         'row = {"Life":4,"__RowId":"Enemy_Octorok"}', "norow = null", "notable ! UnknownNameError",
         "badtable ! ArgumentError", 'text = "Spits rocks"', 'fr = "Octorok rouge"', "nofile = null",
-        "badfile ! ArgumentError", 'name = "Mido"', "noname = null", "lang ! ArgumentError", "declare ! ContextError"]))
+        "badfile ! ArgumentError", 'name = "Mido"', "noname = null", "lang ! ArgumentError", "declare ! ContextError",
+        'placed = [{"id":"00a1b2c3d4e5f607","actor":"Obj_TreasureBox","layer":"dynamic","position":[1,2,3],'
+        '"params":{"Drop__DropActor":"Item_Bomb"}}]', "nomap = null", "badmap ! ArgumentError"]))
     c.true("content.read: each file read once and said", sum("content.read: RSDB/ActorInfo" in l for l in lines) == 1
            and sum("content.read: Mals/USen" in l for l in lines) == 1, "\n".join(lines))
     lines = run_direct(exe, tmp, "cnoread", CONTENT_READ, before=["romfs %s" % rom], grant=("state.read",), imports=False,

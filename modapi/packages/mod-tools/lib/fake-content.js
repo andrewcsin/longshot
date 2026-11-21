@@ -761,10 +761,21 @@ export class FakeContentData {
     this.tables = {};
     this.texts = {};
     this.components = {};
+    this.placed = {};
     this.language = "en-US";
   }
 
-  set({ tables, texts, language, components } = {}) {
+  set({ tables, texts, language, components, placements } = {}) {
+    if (placements !== undefined) {
+      for (const [map, list] of Object.entries(placements))
+        if (!GAME_NAME.test(map) || !Array.isArray(list))
+          throw new Error(`contentData(): placements are { map: [{ id, actor, position?, params?, layer? }] } (${map})`);
+      this.placed = Object.fromEntries(Object.entries(placements).map(([map, list]) => [map, list.map((p) => {
+        if (!p || typeof p.id !== "string" || !/^[0-9a-f]{16}$/.test(p.id) || typeof p.actor !== "string")
+          throw new Error(`contentData(): a placement of ${map} has an id (16 lower-case hex digits) and an actor`);
+        return { id: p.id, actor: p.actor, layer: p.layer ?? "dynamic", position: p.position ?? [0, 0, 0], params: p.params ?? {} };
+      })]));
+    }
     if (components !== undefined) {
       for (const [actor, comps] of Object.entries(components))
         if (!GAME_NAME.test(actor) || !isObject(comps))
@@ -898,6 +909,21 @@ export class FakeContentData {
       return null;
     };
     return find(actor, 0);
+  }
+
+  // A map's placements: the test's (contentData's placements), with the mods' own content.place placements of that map
+  // (their place declarations in outputs' plan), filtered by a parameter's key as the host's reader does
+  placements(what, map, options, outputs = []) {
+    if (typeof map !== "string" || !GAME_NAME.test(map))
+      throw new ApiError("ArgumentError", `${what}: a map's name is 1 to 63 letters, digits and _, as state().map names it: KokiriForest_Child`);
+    const param = options?.param;
+    if (param !== undefined && (typeof param !== "string" || !/^[A-Za-z0-9_]{1,64}$/.test(param)))
+      throw new ApiError("ArgumentError", `${what}: a parameter's key is 1 to 64 letters, digits and _, as Drop__DropActor`);
+    const list = this.placed[map];
+    if (!list)
+      return null;
+    void outputs;
+    return structuredClone(list.filter((p) => param === undefined || Object.hasOwn(p.params ?? {}, param)));
   }
 
   actorName(what, actor, options, outputs = []) {

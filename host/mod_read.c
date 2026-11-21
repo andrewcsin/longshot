@@ -68,11 +68,12 @@ typedef struct {
     char *b;
     size_t n, cap;
     int failed;            /* 1 out of memory, 2 too large, 3 too deep or broken */
+    size_t limit;          /* (0: MOD_READ_JSON) */
 } Out;
 
 static void put(Out *o, const char *s, size_t len) {
     if (o->failed) return;
-    if (o->n + len > MOD_READ_JSON) {
+    if (o->n + len > (o->limit ? o->limit : MOD_READ_JSON)) {
         o->failed = 2;
         return;
     }
@@ -393,6 +394,73 @@ int mod_read_doc_json(const uint8_t *data, size_t n, char **json, size_t *len, c
         return -1;
     }
     *json = o.b, *len = o.n;
+    return 1;
+}
+
+/* ---- a map's placements ---- */
+
+/* the value of key in the dictionary at off: 1 with its type and value word, 0 when it has none */
+static int dict_get(const Doc *x, uint32_t off, const char *key, uint8_t *type, uint32_t *v) {
+    if (!fits(x, off, 4) || x->d[off] != 0xC1) return 0;
+    const uint32_t n = rd(x, off + 1, 3);
+    if (!fits(x, off + 4, (size_t)n * 8)) return 0;
+    const size_t kl = strlen(key);
+    for (uint32_t i = 0; i < n; i++) {
+        const size_t e = off + 4 + 8 * (size_t)i;
+        size_t len;
+        const char *k = table_str(x, x->keys, x->nkeys, rd(x, e, 3), &len);
+        if (k && len == kl && !memcmp(k, key, kl)) {
+            *type = x->d[e + 3], *v = rd(x, e + 4, 4);
+            return 1;
+        }
+    }
+    return 0;
+}
+
+int mod_read_placements_json(const uint8_t *data, size_t n, const char *layer, const char *param, char **json, size_t *len,
+                             int *count, const char **why) {
+    Doc x;
+    uint32_t root = 0, actors = 0;
+    uint8_t t;
+    if (!doc_open(&x, data, n, &root, why)) return -1;
+    if (!dict_get(&x, root, "Actors", &t, &actors) || t != 0xC0 || !fits(&x, actors, 4) || x.d[actors] != 0xC0)
+        return *why = "it has no Actors array", -1;
+    const uint32_t na = rd(&x, actors + 1, 3);
+    const size_t vals = actors + 4 + (((size_t)na + 3) & ~(size_t)3);
+    if (!fits(&x, actors + 4, na) || !fits(&x, vals, (size_t)na * 4)) return *why = "its Actors array is broken", -1;
+    Out o = {*json, *len, *json ? *len + 1 : 0, 0, MOD_READ_PLACEMENTS_JSON};
+    for (uint32_t i = 0; i < na && !o.failed; i++) {
+        if (x.d[actors + 4 + i] != 0xC1) continue;
+        const uint32_t a = rd(&x, vals + 4 * (size_t)i, 4);
+        uint8_t gt, ht, tt, dt;
+        uint32_t gv, hv, tv, dv;
+        size_t gl;
+        const char *g = dict_get(&x, a, "Gyaml", &gt, &gv) && gt == 0xA0 ? table_str(&x, x.strs, x.nstrs, gv, &gl) : NULL;
+        if (!g || !dict_get(&x, a, "Hash", &ht, &hv)) continue;
+        uint64_t id;
+        if ((ht == 0xD4 || ht == 0xD5) && fits(&x, hv, 8)) id = rd64(&x, hv);
+        else if (ht == 0xD1 || ht == 0xD3) id = hv;
+        else continue;
+        const int has_dynamic = dict_get(&x, a, "Dynamic", &dt, &dv) && dt == 0xC1;
+        if (param && !(has_dynamic && dict_get(&x, dv, param, &t, &tv))) continue;
+        char head[64];
+        snprintf(head, sizeof head, "%s{\"id\":\"%016llx\",\"actor\":", *count ? "," : "", (unsigned long long)id);
+        puts_(&o, head);
+        put_str(&o, g, gl);
+        puts_(&o, ",\"layer\":");
+        put_str(&o, layer, strlen(layer));
+        puts_(&o, ",\"position\":");
+        if (dict_get(&x, a, "Translate", &tt, &tv) && tt == 0xC0) node(&x, &o, tt, tv, 1);
+        else puts_(&o, "[0,0,0]");
+        puts_(&o, ",\"params\":");
+        if (has_dynamic) node(&x, &o, dt, dv, 1);
+        else puts_(&o, "{}");
+        puts_(&o, "}");
+        ++*count;
+    }
+    *json = o.b, *len = o.n;
+    if (o.failed) return *why = o.failed == 1 ? "out of memory" : o.failed == 2 ? "its placements are over 8 MiB as JSON"
+                                                                              : "a placement is broken or nested too deep", -1;
     return 1;
 }
 

@@ -738,6 +738,10 @@ export declare class FakeGame {
     tables?: { readonly [table: string]: readonly { readonly __RowId: string; readonly [field: string]: unknown }[] };
     texts?: { readonly [code: string]: { readonly [file: string]: { readonly [label: string]: string } } };
     language?: string;
+    components?: { readonly [actor: string]: { readonly [reference: string]: unknown } };
+    /** what read.placements(map) answers: the maps' placements (a map not given answers null) */
+    placements?: { readonly [map: string]: readonly { readonly id: string; readonly actor: string; readonly layer?: "dynamic" | "static";
+      readonly position?: readonly [number, number, number]; readonly params?: { readonly [key: string]: unknown } }[] };
   }): this;
   /** What the game cannot do yet, done as a later game would: game.textShown's filters (showText). */
   allowTextShown(): this;

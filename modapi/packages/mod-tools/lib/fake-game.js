@@ -940,8 +940,9 @@ export class FakeGame {
   /**
    * The game's data longshot/content's read answers from (content.read), as the game has it after every mod's changes:
    * { tables: { ActorInfo: [{ __RowId: "Enemy_Octorok", ... }] }, texts: { USen: { "ActorMsg/Enemy.msbt": { label: text } } },
-   * language: the game's own ("en-US" until set) }. Each given part replaces what was given before; one for every mod of
-   * this game.
+   * language: the game's own ("en-US" until set), components: { actor: { reference: values } }, placements: { map: [{ id,
+   * actor, layer, position, params }] } (read.placements: the test's own, the mods' content.place placements not added) }.
+   * Each given part replaces what was given before; one for every mod of this game.
    */
   contentData(data) {
     this._contentRead().set(data);

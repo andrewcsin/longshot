@@ -833,7 +833,7 @@ Insert menu's Mods tab under its id. Then:
    missing. `optionalPermissions` are granted the same way, or not at all. A permission named in `granted` but not in
    the manifest is not given.
 4. **A package is unpacked** once into the game folder's `modcache/packages/<sha256>`, with every check of
-   [packages](packages.md); a folder mod is read where it is. A folder wins over a package of the same id.
+   [packages](packages.md); a folder mod is read where it is. The folder at `<owner>/<name>/` of its id wins over every other copy of it; copies in two places with none there load neither ([packages](packages.md)).
 5. **From the first frame**, one mod a frame in load order, the game makes the mod's interpreter on its main thread and
    runs the entry module; the log
    says `script runtime: started <id> <version>`, or why it did not start (the module threw, an import failed, it ran

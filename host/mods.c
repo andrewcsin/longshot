@@ -2364,7 +2364,7 @@ static void native_start(void) {
     int any = 0;
     for (int i = 0; i < nmods; i++) {
         const Mod *m = &mods[i];
-        if (!m->native || !m->id || !m->enabled || m->asks || !modrt_loads(m->id)) continue;
+        if (!m->native || !m->id || !m->enabled || m->asks || !modrt_loads_copy(m->id, m->path)) continue;
         char root[1100];
         if (m->package && !modrt_content_root(m->id, "native", root, sizeof root)) {
             hos_log("mods: %s: its native code is not started: its package is not unpacked (see the lines above)", m->id);
@@ -2525,10 +2525,10 @@ static void index_layers(int again) {
         if (m->held) continue;   /* (hold_back said why) */
         /* (longshot) its content module (host/modapi/content.c): run, or its plan kept, and its outputs served as its files */
         char content[MAX_PATH];
-        const int has_content = m->id && modrt_loads(m->id) && (again ? modrt_content_again : modrt_content)(m->id, hos_romfs_dir, cache_dir, content, sizeof content);
+        const int has_content = m->id && modrt_loads_copy(m->id, m->path) && (again ? modrt_content_again : modrt_content)(m->id, hos_romfs_dir, cache_dir, content, sizeof content);
         if (has_content) index_content(content, i);
         if (!again && !m->package && has_content && modrt_watch_on()) m->hot_watch = 1, m->hot_module = 1;
-        if (m->id && (!modrt_loads(m->id) || !m->romfs)) continue;   /* (the loader logged what it does with it) */
+        if (m->id && (!modrt_loads_copy(m->id, m->path) || !m->romfs)) continue;   /* (the loader logged what it does with it) */
         if (m->romfs) {
             char dir[MAX_PATH];
             snprintf(dir, sizeof dir, "%s\\romfs", m->path);

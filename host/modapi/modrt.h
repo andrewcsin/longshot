@@ -108,6 +108,9 @@ void modrt_refuse(const char *id, const char *why);
 
 /* 1 when the resolver loads this mod (with a script or without one: its files are served as an emulator mod's are) */
 int modrt_loads(const char *id);
+/* (longshot) 1 when it loads this copy of it, the one at path (host/mods.c's, '\\' or '/'): of two copies of one id, only the
+   one whose script runs serves files or native code */
+int modrt_loads_copy(const char *id, const char *path);
 
 /* (longshot) The folder a loading mod's files are read from (UTF-8; a package unpacked now if it was not), when its manifest
    lists `permission` and, for a mod with a script, it was granted what it needs: 1, else 0. host/texture_packs.c asks it for

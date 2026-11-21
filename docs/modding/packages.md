@@ -21,7 +21,7 @@ What goes in `mod.json` is in [manifest.md](manifest.md).
 | What | How Longshot recognises it | Its id |
 |---|---|---|
 | A **package** `something.lsmod` | a zip with `mod.json` at its root | the manifest's |
-| A **folder mod** | a folder with `mod.json`: directly in `mods/`, or at `<owner>/<name>/` of its id as the launcher installs it ([Ids](manifest.md#ids)) | the manifest's. A folder wins over a package of the same id, which is what you want while developing |
+| A **folder mod** | a folder with `mod.json`: directly in `mods/`, or at `<owner>/<name>/` of its id as the launcher installs it ([Ids](manifest.md#ids)) | the manifest's. The folder at `<owner>/<name>/` of its id wins over every other copy of that id (a folder directly in `mods/`, a package), which is what you want while developing (`longshot-mod dev` copies there). With none there, copies of one id in two places (two folders, or a folder and a package) load neither: the Mods tab names both, remove one. A mod's grants and storage are its id's, so no other copy can take them |
 | An **emulator mod** | a folder with `romfs/`, `exefs/` or `cheats/` in it, one to four levels down, and no `mod.json` | `local/<folder name>` |
 
 A `.zip` with no `mod.json` at its root is not read by the game: unpack an emulator mod's `.zip` into a folder of

@@ -52,7 +52,7 @@ my-mod/
   `c17` or `c++20`).
 - A package (`.lsmod`) holds the same files at its root. The build extracts `native/`, `sites.toml` and `mod.json` from it
   into its work folder and compiles them there; names starting with `.` (an editor's files) are left out of the code, as in
-  a folder. A folder of the same id wins over a package; two packages of one id with native code are both left out.
+  a folder. The folder at `<owner>/<name>/` of the same id wins over a package; with no folder there, a folder and a package of one id load neither; two packages of one id with native code are both left out.
 - The only include path is [`longshot_native.h`](../../modapi/native/longshot_native.h) and your own `native/` folder.
   Nothing else of Longshot is linked: everything you call is in the table the game hands your entry. The library exports
   `lsn_mod_main` alone (`-fvisibility=hidden`); an undefined symbol fails the link.

@@ -380,6 +380,45 @@ static int folder_matches(const char *rel, const char *id) {
     return rl >= il && !memcmp(rel + rl - il, id, il) && (rl == il || rel[rl - il - 1] == '/');
 }
 
+/* (longshot) One id, two copies. A mod's grants and its storage are its id's, so a copy that takes an id another copy has
+   would take them too, with no prompt. The copy that counts: the folder at its id's place (mods/<owner>/<name>/, where
+   the launcher and longshot-mod dev put it: at_home) over every other; with none there, the id's copies must all be in one
+   place (one folder, or packages, which are versions for the resolver to pick from), else none of them loads and the row
+   says why (copies_clash) */
+static int at_home(const Found *f) { return f->ok && !f->package && !f->system && strchr(f->rel, '/') && folder_matches(f->rel, f->id); }
+/* 1 when no copy of id counts (why: which, and what to do); 0 when one does, or there is one place */
+static int copies_clash(const char *id, char *why, size_t cap) {
+    const Found *a = NULL, *b = NULL;
+    int homes = 0;
+    for (int i = 0; i < nfound; i++) {
+        const Found *f = &found[i];
+        if (!f->ok || f->system || strcmp(f->id, id)) continue;
+        if (at_home(f)) homes++;
+        if (!a) a = f;
+        else if (!b && (!f->package || !a->package)) b = f;   /* (two packages are one place: versions) */
+    }
+    if (homes == 1 || !b) return 0;
+    if (why && cap)
+        snprintf(why, cap, "two copies of %.130s claim its id, mods/%.120s and mods/%.120s, and %s: neither loads (remove one)",
+                 id, a->rel, b->rel, homes ? "both are at its place" : "neither is at its place, mods/<owner>/<name>/");
+    return 1;
+}
+/* whether copy f of its id is left out for another (a copy at its id's place wins over every other; of two packages of one
+   version, the first) */
+static int copy_left_out(int i) {
+    const Found *f = &found[i];
+    if (copies_clash(f->id, NULL, 0)) return 1;
+    int home = 0;
+    for (int j = 0; j < nfound && !home; j++) home = j != i && !strcmp(found[j].id, f->id) && at_home(&found[j]);
+    if (home) return !at_home(f);
+    for (int j = 0; j < i; j++) {
+        const Found *g = &found[j];
+        if (g->ok && !strcmp(g->id, f->id) && f->package && g->package && !mod_version_cmp(f->man.version, g->man.version))
+            return 1;
+    }
+    return 0;
+}
+
 const char *modrt_found(const char *path, const char *rel, int package) {
     Found f;
     memset(&f, 0, sizeof f);
@@ -823,17 +862,13 @@ static int resolve_with(const ModListEntry *list, int nlist, ModResolveResult *o
     for (int i = 0; i < nfound; i++) {
         const Found *f = &found[i];
         if (!f->ok) continue;
-        int shadowed = 0;
-        for (int j = 0; j < nfound && !shadowed; j++) {
-            const Found *g = &found[j];
-            if (j == i || !g->ok || strcmp(g->id, f->id)) continue;
-            /* (two folders of one id: the first, whatever their versions, so the folder host/mods.c serves files from is
-               the one whose script runs; two packages of one id and version: the first) */
-            shadowed = (f->package && !g->package) || (!f->package && !g->package && j < i) ||
-                       (f->package && g->package && j < i && !mod_version_cmp(f->man.version, g->man.version));
-        }
-        if (shadowed && say) hos_log_at(MODRT_LOG_INFO, "mods: %s: %s is left out (%s)", f->id, f->rel,
-                                        f->package ? "a folder of the same id wins over a package" : "found twice; the first counts");
+        /* (copies of one id: copy_left_out; so the folder host/mods.c serves files from is the one whose script runs,
+           modrt_loads_copy) */
+        const int shadowed = copy_left_out(i);
+        if (shadowed && say && !copies_clash(f->id, NULL, 0))
+            hos_log_at(MODRT_LOG_INFO, "mods: %s: %s is left out (%s)", f->id, f->rel,
+                       f->package ? "a package of the same id and version was found first"
+                                  : "the copy at its id's place, mods/<owner>/<name>/, counts");
         if (!shadowed) installed[ninstalled++] = &f->man;
     }
     for (int f = 1; f < LSAPI_FEATURE_COUNT; f++)
@@ -898,6 +933,12 @@ void modrt_resolve(const char *cache_dir) {
         const Found *any = NULL;
         for (int k = 0; k < nfound && !any; k++)
             if (!strcmp(found[k].id, r->id)) any = &found[k];
+        char clash[420];
+        if (any && any->ok && copies_clash(r->id, clash, sizeof clash)) {   /* (an id two copies claim: neither, and why) */
+            set_state(r, ROW_BROKEN, "%s", clash);
+            hos_log_at(MODRT_LOG_WARN, "mods: %s: not loaded: %s", r->id, clash);
+            continue;
+        }
         if (any && !any->ok) {   /* (its mod.json could not be read: never resolved, whatever the switch) */
             set_state(r, ROW_BROKEN, "%s", any->why);
             continue;
@@ -969,6 +1010,14 @@ int modrt_loads(const char *id) {
     if (!r || !r->chosen) return 0;
     const int s = __atomic_load_n(&r->state, __ATOMIC_ACQUIRE);
     return s != ROW_OFF && s != ROW_BROKEN && s != ROW_NOT_LOADED && s != ROW_HELD;
+}
+
+int modrt_loads_copy(const char *id, const char *path) {
+    if (!modrt_loads(id) || !path) return 0;
+    const char *a = row_of(id)->chosen->path, *b = path;
+    for (; *a && *b; a++, b++)   /* (host/mods.c joins with '\\'; the loader keeps '/' on POSIX) */
+        if (*a != *b && !((*a == '/' || *a == '\\') && (*b == '/' || *b == '\\'))) return 0;
+    return !*a && !*b;
 }
 
 /* (longshot) The folder a loading mod's own files are read from, for what the host itself takes from a mod (a texture pack's

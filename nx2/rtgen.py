@@ -66,7 +66,7 @@ MARK_NATIVE_64 = r"""extern uint8_t a64_dirty[A64_DIRTY_PAGES];
    sets when a GPU mapping is made, and for the page before it too, so that a store crossing into a mapping from the page
    before is caught by its first byte; read-only on the store path */
 extern uint8_t a64_gpu_pages[A64_DIRTY_PAGES / 8];
-#define A64_GPU_PAGE(a) ((__atomic_load_n(&a64_gpu_pages[A64_DIRTY_AT(a) >> 3], __ATOMIC_ACQUIRE) >> (A64_DIRTY_AT(a) & 7)) & 1)
+#define A64_GPU_PAGE(a) ((__atomic_load_n(&a64_gpu_pages[A64_DIRTY_AT(a) >> 3], __ATOMIC_RELAXED) >> (A64_DIRTY_AT(a) & 7)) & 1)
 #define A64_MARK(a, n) (A64_GPU_PAGE(a) ? \
                         (void)(__atomic_store_n(&a64_dirty[A64_DIRTY_AT(a)], 1, __ATOMIC_RELEASE), \
                                __atomic_store_n(&a64_dirty[A64_DIRTY_AT((a) + (n) - 1)], 1, __ATOMIC_RELEASE)) : (void)0)

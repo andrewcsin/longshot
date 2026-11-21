@@ -16,23 +16,26 @@ layouts of gpu/render/rx_nvn.h. Checks:
 
 No game or GPU is involved.
 
-python -I -B tests/test_nvn_host_tables.py [--cc gcc]
+python -I -B tests/test_nvn_host_tables.py [--cc <C compiler>]   (default: tests/cccmd.py: $CC, else on Windows
+LONGSHOT_MINGW's clang, else clang, gcc or cc)
 """
 import argparse
 import importlib.util
 from pathlib import Path
-import shutil
 import subprocess
+import sys
 import tempfile
 
-RUN_ALL_ARGS = ["--cc", "gcc"]
+sys.path.insert(0, str(Path(__file__).resolve().parent))   # (tests/cccmd.py: python -I leaves this folder off the path)
+from cccmd import c_compiler   # noqa: E402
 
 ROOT = Path(__file__).resolve().parents[1]
 
 
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
-    parser.add_argument("--cc", default="clang")
+    parser.add_argument("--cc", help="C compiler command (default: $CC, else LONGSHOT_MINGW's clang on Windows, else clang, "
+                                     "gcc or cc)")
     args = parser.parse_args()
     spec = importlib.util.spec_from_file_location("null_pool_fixture", ROOT / "tests/test_nvn_null_pool.py")
     helpers = importlib.util.module_from_spec(spec)
@@ -189,15 +192,13 @@ int main(void) {
     return 0;
 }
 '''
-    cc = shutil.which(args.cc)
-    if not cc:
-        raise SystemExit("test_nvn_host_tables: no C compiler %r (pass --cc)" % args.cc)
+    cc = c_compiler(args.cc, "test_nvn_host_tables")
     with tempfile.TemporaryDirectory(prefix="nvn-host-tables-") as temporary:
         path = Path(temporary)
         authored = path / "fixture.c"
         executable = path / "fixture.exe"
         authored.write_text(fixture, encoding="utf-8")
-        subprocess.run([cc, "-std=gnu11", "-O1", "-fno-strict-aliasing", "-I", str(ROOT / "gpu/render"), str(authored),
+        subprocess.run(cc + ["-std=gnu11", "-O1", "-fno-strict-aliasing", "-I", str(ROOT / "gpu/render"), str(authored),
                         "-o", str(executable)], check=True)
         result = subprocess.run([str(executable)], capture_output=True, text=True, timeout=30)
         print(result.stdout, end="")

@@ -15,29 +15,34 @@ off. Checks:
   latest at that command buffer's next EndRecording, AddControlMemory or Finalize; a copy it keeps is kept (copies other
   command buffers record in that memory after it was added included);
 - copy_lock is taken once a recording with the switch on, and by AddControlMemory or Finalize only when a release was
-  still waiting; with it off, once a recording and once at each AddControlMemory, as before.
+  still waiting; with it off, once a recording and once at each AddControlMemory, as before;
+- a copy let go goes back to the pool (the stand-in logs it) only once the replay passed every submit pushed or held
+  when it was let go, in both runs: submits are held (HOS_NVN_HOLD) and pushed, the replay moves one submit at a time,
+  and a flush of the held submits often comes right after a read of the pushed count, between the two reads of a ticket;
+  at the end, with everything replayed, every copy let go is back in the pool, once.
 
-The switch is the real one (gpu/vk/compat/longshot_env.h's env_on_or), set in each run's own process: unset, 0, off,
-No, 1, yes, 2 (not one of the off words: on) and 0 again, the runs of one answer the same; each run checks the answer
-at its first read, then sets the variable the other way and checks copy_lock_once still answers the same (read once).
+The switch is the real one (gpu/vk/compat/longshot_env.h's env_on_or), set in each run's own process: 1, unset (off),
+0, off, No, yes, 2 (not one of the off words: on) and 0 again, the runs of one answer the same; each run checks the
+answer at its first read, then sets the variable the other way and checks copy_lock_once still answers the same (read
+once). HOS_NVN_REC_SHIFT is removed from each run's environment: the buckets' default layout.
 
-python -I -B tests/test_nvn_copy_lock_once.py [--cc <C compiler>]   (default: $CC, else on Windows LONGSHOT_MINGW's
-clang, else clang, gcc or cc)
+python -I -B tests/test_nvn_copy_lock_once.py [--cc <C compiler>]   (default: tests/cccmd.py: $CC, else on Windows
+LONGSHOT_MINGW's clang, else clang, gcc or cc)
 """
 import argparse
 import os
 from pathlib import Path
-import shutil
 import subprocess
 import sys
 import tempfile
 
 sys.path.insert(0, str(Path(__file__).resolve().parent))   # (tests/srccut.py: python -I leaves this folder off the path)
+from cccmd import c_compiler   # noqa: E402
 from srccut import block, between   # noqa: E402
 
 SWITCH = "HOS_NVN_COPY_LOCK_ONCE"
-# (the switch in each run's environment, None: unset; and the answer it gives)
-CASES = ((None, 1), ("0", 0), ("off", 0), ("No", 0), ("1", 1), ("yes", 1), ("2", 1), ("0", 0))
+# (the switch in each run's environment, None: unset; and the answer it gives: off unless set)
+CASES = (("1", 1), (None, 0), ("0", 0), ("off", 0), ("No", 0), ("yes", 1), ("2", 1), ("0", 0))
 
 ROOT = Path(__file__).resolve().parents[1]
 
@@ -97,37 +102,54 @@ static uint8_t *A64_MEM;
 static uint64_t h2g(const void *p) { return (uint64_t)((const uint8_t *)p - A64_MEM); }
 static void *gw(uint64_t a, uint64_t n) { if (a >= WINDOW || n > WINDOW - a) die("gw"); return A64_MEM + a; }
 static void *hos_guest_range(uint64_t a, uint64_t n) { return a < WINDOW && n <= WINDOW - a ? A64_MEM + a : NULL; }
-/* (the replay: what was pushed and replayed; held submits) */
-static uint64_t pushed, replayed;
-uint64_t rx_nvn_pushed(void) { return pushed; }
+/* (the replay: what was pushed and replayed; held submits (HOS_NVN_HOLD); flush_armed: the held submits pushed right
+   after the next read of the pushed count, as a flush on another thread between a ticket's two reads) */
+static uint64_t pushed, replayed, held;
+static int flush_armed;
+uint64_t rx_nvn_pushed(void) {
+    const uint64_t v = pushed;
+    if (flush_armed) flush_armed = 0, pushed += held, held = 0;
+    return v;
+}
 uint64_t rx_nvn_replayed(void) { return replayed; }
-static uint64_t held_count(void) { return 0; }
-/* (the pool: the copies in an arena, numbered in the order they are made; segments from the heap) */
+static uint64_t held_count(void) { return held; }
+/* (the pool: the copies in an arena, numbered in the order they are made; segments from the heap. The arena is
+   allocated storage (no declared type, aligned for any object), a row a copy: its prefix and its recording) */
 #define POOL_MAX 26
 #define NCOPY 20000
-static uint8_t arena[NCOPY][64];
+#define ROW_BYTES 72
+#define PREFIX_BYTES (3 * sizeof(uint64_t))   /* (copy_prefix, cut from the source below) */
+static uint8_t *arena;
 static int next_copy;
 static int pool_off(void) { return 1; }
 static unsigned pool_class(size_t n) { (void)n; return POOL_MAX + 1; }
 static void *pool_get(size_t n, unsigned *cls, const char *what) {
     *cls = POOL_MAX + 1;
     if (!strcmp(what, "native NVN: recording copy")) {
-        if (n > sizeof arena[0] || next_copy == NCOPY) die("arena");
-        return arena[next_copy++];
+        if (!arena) arena = (uint8_t *)malloc((size_t)NCOPY * ROW_BYTES);
+        if (!arena || n > ROW_BYTES || next_copy == NCOPY) die("arena");
+        return arena + (size_t)next_copy++ * ROW_BYTES;
     }
     void *p = malloc(n);
     if (!p) die(what);
     return p;
 }
+/* (a copy is told from a segment by its address as an integer: the arena's range) */
+static int in_arena(const void *b) {
+    return arena && (uintptr_t)b >= (uintptr_t)arena && (uintptr_t)b < (uintptr_t)arena + (size_t)NCOPY * ROW_BYTES;
+}
+static int copy_id(uintptr_t at) { return (int)((at - (uintptr_t)arena) / ROW_BYTES); }
+static int op_now;
 static void pool_put(void *b, unsigned cls) {
     (void)cls;
-    if ((uint8_t *)b >= &arena[0][0] && (uint8_t *)b < &arena[NCOPY][0]) return;
-    free(b);
+    if (in_arena(b)) printf("P %d %d %llu\n", copy_id((uintptr_t)b), op_now, (unsigned long long)replayed);
+    else free(b);
 }
-static int copy_id(uint64_t h) { return (int)(((const uint8_t *)(uintptr_t)h - 24 - &arena[0][0]) / 64); }
-static int op_now;
 static void live_handle_add(uint64_t h) { (void)h; }
-static void live_handle_remove(uint64_t h) { printf("R %d %d\n", copy_id(h), op_now); }
+/* (the submits that can name the copy as it goes: pushed and held, which a flush only moves from one to the other) */
+static void live_handle_remove(uint64_t h) {
+    printf("R %d %d %llu\n", copy_id((uintptr_t)h - PREFIX_BYTES), op_now, (unsigned long long)(pushed + held));
+}
 static size_t npins;
 static void *watch_draw_cmd;
 static uint64_t watch_handles[16];
@@ -170,10 +192,21 @@ int main(int argc, char **argv) {
             cmd_release(o);
             memset(o, 0, sizeof *o);
         }
-        if (rnd() % 8 == 0) pushed += 1 + rnd() % 3;
-        if (rnd() % 8 == 0) replayed = pushed;
+        if (rnd() % 8 == 0) {   /* (submits, held or pushed) */
+            const uint64_t n = 1 + rnd() % 3;
+            if (rnd() % 2) held += n;
+            else pushed += n;
+        }
+        if (rnd() % 3 == 0) flush_armed = 1;
+        if (rnd() % 2 == 0 && replayed < pushed) replayed++;
         printf("= %d %c %d %lld\n", op_now, kind, x, copy_sections - before);
     }
+    /* (everything replayed, and more submits after it, as the game goes on submitting: a ticket that counted a flush's
+       submits twice waits that many more. Every copy let go goes back) */
+    pushed += held + 1000, held = 0, replayed = pushed, op_now = -1;
+    AcquireSRWLockExclusive(&copy_lock);
+    free_dead_copies();
+    ReleaseSRWLockExclusive(&copy_lock);
     return 0;
 }
 """
@@ -229,14 +262,14 @@ def fixture():
 
 
 def run(exe, value, once):
-    env = {k: v for k, v in os.environ.items() if k != SWITCH}
+    env = {k: v for k, v in os.environ.items() if k not in (SWITCH, "HOS_NVN_REC_SHIFT")}
     if value is not None:
         env[SWITCH] = value
     r = subprocess.run([str(exe), str(once)], env=env, capture_output=True, text=True, timeout=300)
     if r.returncode:
         sys.stdout.write(r.stderr)
         raise SystemExit("FAIL: %s=%r: exit %d" % (SWITCH, value, r.returncode))
-    ops, released = [], {}
+    ops, released, ticket, pooled = [], {}, {}, set()
     for text in r.stdout.splitlines():
         f = text.split()
         if f[0] == "=":
@@ -244,34 +277,32 @@ def run(exe, value, once):
         elif f[0] == "R":
             if int(f[1]) in released:
                 raise SystemExit("FAIL: copy %s let go twice (%s=%r)" % (f[1], SWITCH, value))
-            released[int(f[1])] = int(f[2])
+            released[int(f[1])], ticket[int(f[1])] = int(f[2]), int(f[3])
+        elif f[0] == "P":
+            copy, done = int(f[1]), int(f[3])
+            if copy not in ticket or copy in pooled:
+                raise SystemExit("FAIL: copy %d back in the pool %s (%s=%r)" % (
+                    copy, "twice" if copy in pooled else "while still a handle", SWITCH, value))
+            if done < ticket[copy]:
+                raise SystemExit("FAIL: copy %d back in the pool with %d submits replayed, %d pushed or held when it was let "
+                                 "go (%s=%r)" % (copy, done, ticket[copy], SWITCH, value))
+            pooled.add(copy)
+    if pooled != set(released):
+        raise SystemExit("FAIL: %d copies let go never went back to the pool (%s=%r)" % (len(set(released) - pooled), SWITCH,
+                                                                                     value))
     return ops, released
-
-
-def compiler(given):
-    """--cc, else $CC, else the configured llvm-mingw's clang (LONGSHOT_MINGW, Windows: run_all.py sets it to the
-    clone's folder), else clang, gcc or cc on PATH"""
-    for c in (given, os.environ.get("CC")):
-        if c:
-            return shutil.which(c) or c
-    mingw = os.environ.get("LONGSHOT_MINGW", "") if os.name == "nt" else ""
-    if mingw and os.path.isfile(os.path.join(mingw, "bin", "clang.exe")):
-        return os.path.join(mingw, "bin", "clang.exe")
-    for n in ("clang", "gcc", "cc"):
-        if shutil.which(n):
-            return shutil.which(n)
-    raise SystemExit("test_nvn_copy_lock_once: no C compiler (pass --cc or set CC)")
 
 
 def main():
     parser = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
-    parser.add_argument("--cc", help="C compiler (default: $CC, else LONGSHOT_MINGW's clang on Windows, else clang, gcc or cc)")
+    parser.add_argument("--cc", help="C compiler command (default: $CC, else LONGSHOT_MINGW's clang on Windows, else clang, "
+                                     "gcc or cc)")
     args = parser.parse_args()
-    cc = compiler(args.cc)
+    cc = c_compiler(args.cc, "test_nvn_copy_lock_once")
     with tempfile.TemporaryDirectory(prefix="nvn-once-") as tmp:
         src, exe = Path(tmp) / "once.c", Path(tmp) / "once.exe"
         src.write_text(fixture(), encoding="utf-8")
-        subprocess.run([cc, "-std=gnu11", "-O2", "-Wall", "-Wextra", "-Werror", "-Wno-unused-function",
+        subprocess.run(cc + ["-std=gnu11", "-O2", "-Wall", "-Wextra", "-Werror", "-Wno-unused-function",
                         "-Wno-unused-parameter", "-Wno-unused-variable", "-I" + str(ROOT / "gpu" / "render"),
                         "-I" + str(ROOT / "gpu" / "vk" / "compat"), str(src), "-o", str(exe)], check=True, timeout=180)
         runs = {}
@@ -280,7 +311,7 @@ def main():
             if once in runs and runs[once] != got:
                 raise SystemExit("FAIL: %s=%r: not the run the other %s cases made" % (SWITCH, value, "on" if once else "off"))
             runs[once] = got
-        print("%s unset, 0, off, No, 1, yes, 2 and 0 again: the answers expected, read once" % SWITCH)
+        print("%s 1, unset, 0, off, No, yes, 2 and 0 again: the answers expected, read once" % SWITCH)
         (ops_off, rel_off), (ops_on, rel_on) = runs[0], runs[1]
     if [o[:2] for o in ops_off] != [o[:2] for o in ops_on]:
         raise SystemExit("FAIL: the two runs made different operations")

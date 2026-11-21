@@ -9,10 +9,10 @@ request again, once, to the same destination, also when a call in between was re
 bridge's reply), and leaves alone one the game took (answered other than 0) or one with an event playing or a map loading
 at the check.
 
-    python -I -B tests/test_teleport_check.py [--cc gcc]
+    python -I -B tests/test_teleport_check.py [--cc gcc]   (default: $CC, else gcc)
 """
-RUN_ALL_ARGS = ["--cc", "gcc"]
 import argparse
+import os
 import subprocess
 import sys
 import tempfile
@@ -75,14 +75,13 @@ typedef struct { const char *adult_banc; } OotDestination;
 static const OotDestination oot_destinations[] = {{"Kokiri_Adult"}, {"Kakariko_Adult"}, {"Lake_Adult"}, {"Market_Adult"}};
 @STATE@
 @PRELUDE@
-    const char *banc = oot_destinations[index].adult_banc;
-    const int ok = 1;
+    const char *banc = oot_destinations[index].adult_banc, *start = "Start", *boot = "Boot", *event = "Event";
+    const int ok = 1, child = 0, with_starter = 1;
+    const uint64_t result = answer;   /* (the event manager's answer: 0, as every dropped request was answered) */
     sends++, sent_index = index;
-    (void)c, (void)actor, (void)ok;
+    (void)c, (void)actor;
 @SENT@
-    teleport.result = answer;   /* (0, as every dropped request was answered) */
-    teleport.banc = banc;
-    return 1;
+    return ok;
 }
 @FOLLOWUP@
 static int fails;
@@ -155,15 +154,14 @@ int main(void) {
 
 def main():
     p = argparse.ArgumentParser()
-    p.add_argument("--cc", default="gcc")
+    p.add_argument("--cc", default=os.environ.get("CC", "gcc"))
     a = p.parse_args()
     src = (ROOT / "host" / "hos_main.c").read_text(encoding="utf-8")
     where = "host/hos_main.c"
     state = srccut.between(src, "static struct {\n    int64_t requested_at, check_at;", "\nstatic int oot_teleport(", where=where)
     prelude = srccut.between(src, "static int oot_teleport(Ctx *c, uint64_t actor, unsigned index) {",
                              "    const uint64_t events = oot_singleton(c, OOT_EVENTMGR_SLOT);\n    A64Fn make_arg", where=where)
-    sent = srccut.between(src, "    teleport.requested_at = now;\n    teleport.check_at", '    hos_log("cheats: teleport %s to %s at',
-                          where=where)
+    sent = srccut.between(src, "    teleport.requested_at = now;\n    teleport.check_at", "    return ok;   /* (sent;", where=where)
     followup = srccut.block(src, "static void oot_teleport_followup(", where=where)
     sequence = (SEQUENCE.replace("@STATE@", state).replace("@PRELUDE@", prelude).replace("@SENT@", sent)
                 .replace("@FOLLOWUP@", followup))

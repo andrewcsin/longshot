@@ -7,6 +7,8 @@
 #include <iterator>
 #include <map>
 #include <tuple>
+#include <utility>
+#include <vector>
 
 namespace mkwvk {
 class GpuWriteHistory {
@@ -34,6 +36,8 @@ class GpuWriteHistory {
     struct Image {
         uint64_t end = 0, first_write = 0;
         Position draw{}, write{};
+        // What the writes after its draw cover of it: merged, max_parts at most.
+        std::vector<std::pair<uint64_t, uint64_t>> wr;
     };
     using ImageKey = std::pair<uint64_t, uint32_t>;  // storage start, live texture id
     struct ImageIndex {
@@ -51,6 +55,27 @@ class GpuWriteHistory {
         if (size <= (256ull << 20)) return 2;
         return 3;
     }
+    static constexpr std::size_t max_parts = 8;
+    bool parts_on = false;
+    static void add_part(std::vector<std::pair<uint64_t, uint64_t>>& v, uint64_t a, uint64_t b) {
+        if (a >= b) return;
+        auto it = v.begin();
+        while (it != v.end() && it->second < a) ++it;
+        if (it == v.end() || it->first > b) {
+            it = v.insert(it, {a, b});
+        } else {
+            it->first = std::min(it->first, a), it->second = std::max(it->second, b);
+            auto next = std::next(it);
+            while (next != v.end() && next->first <= it->second) it->second = std::max(it->second, next->second), next = v.erase(next);
+        }
+        while (v.size() > max_parts) {
+            std::size_t best = 0;
+            for (std::size_t i = 1; i + 1 < v.size(); i++)
+                if (v[i + 1].first - v[i].second < v[best + 1].first - v[best].second) best = i;
+            v[best].second = v[best + 1].second;
+            v.erase(v.begin() + (std::ptrdiff_t)best + 1);
+        }
+    }
     void note_images(uint64_t lo, uint64_t hi, const Position& write) {
         for (auto& index : images) {
             if (index.ranges.empty() || hi <= index.ranges.begin()->first.first) continue;
@@ -64,6 +89,7 @@ class GpuWriteHistory {
                 const auto value = std::get<0>(write);
                 if (image.draw < write && (!image.first_write || value < image.first_write))
                     image.first_write = value;
+                if (parts_on && image.draw < write) add_part(image.wr, std::max(lo, it->first.first), std::min(hi, image.end));
             }
         }
     }
@@ -103,10 +129,13 @@ class GpuWriteHistory {
     }
 
 public:
+    /// Whether the parts a drawn image's writes cover are noted (parts_since): only its reader asks for them.
+    void keep_parts(bool on) { parts_on = on; }
     void watch(uint32_t id, uint64_t lo, uint64_t hi) {
         if (!id || lo >= hi) return;
         auto& index = images[size_class(hi - lo)];
-        index.ranges.try_emplace({lo, id}, Image{hi});
+        const auto [it, fresh] = index.ranges.try_emplace({lo, id});
+        if (fresh) it->second.end = hi;
         index.longest = std::max(index.longest, hi - lo);
     }
     void drew(uint32_t id, uint64_t lo, uint64_t hi, uint64_t value, uint64_t segment = 0) {
@@ -119,6 +148,7 @@ public:
         if (draw < image.draw) return;  // an earlier segment recorded on a later worker
         image.draw = draw;
         image.first_write = image.write > draw ? std::get<0>(image.write) : 0;
+        if (!image.first_write) image.wr.clear();
     }
     void forget(uint32_t id, uint64_t lo, uint64_t hi) {
         if (id && lo < hi) images[size_class(hi - lo)].ranges.erase({lo, id});
@@ -169,6 +199,40 @@ public:
             pending_ranges -= batch->second.size();
             batch = pending.erase(batch);
         }
+    }
+
+    /// The parts of [lo, hi) the writes newest() answers for cover. False: not known (take it all).
+    template <class Out> bool parts_since(uint64_t lo, uint64_t hi, uint64_t seen, uint32_t drawn_id, Out& out) const {
+        out.clear();
+        if (lo >= hi) return false;
+        if (drawn_id) {
+            const auto& ranges = images[size_class(hi - lo)].ranges;
+            auto it = ranges.find({lo, drawn_id});
+            if (it == ranges.end() || it->second.wr.empty()) return false;
+            for (const auto& r : it->second.wr)
+                if (r.first < hi && r.second > lo) out.push_back({std::max(lo, r.first), std::min(hi, r.second)});
+            return !out.empty();
+        }
+        if (finished_floor > seen) return false;
+        auto it = finished.upper_bound(lo);
+        if (it != finished.begin()) --it;
+        for (; it != finished.end() && it->first < hi; ++it) {
+            if (lo >= it->second.end || it->second.value <= seen) continue;
+            const uint64_t a = std::max(lo, it->first), b = std::min(hi, it->second.end);
+            if (!out.empty() && out.back().second >= a) out.back().second = std::max(out.back().second, b);
+            else out.push_back({a, b});
+        }
+        return !out.empty();
+    }
+    /// A drawn image stays the GPU's after its write `found`: only a later write is found again.
+    void taken(uint32_t id, uint64_t lo, uint64_t hi, uint64_t found) {
+        if (!id || lo >= hi) return;
+        auto& ranges = images[size_class(hi - lo)].ranges;
+        auto it = ranges.find({lo, id});
+        if (it == ranges.end()) return;
+        auto& image = it->second;
+        if (std::get<0>(image.write) > found) image.first_write = std::get<0>(image.write);
+        else image.first_write = 0, image.wr.clear();
     }
 
     uint64_t newest(uint64_t lo, uint64_t hi, uint32_t drawn_id = 0) const {

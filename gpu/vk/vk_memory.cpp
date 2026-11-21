@@ -902,6 +902,19 @@ inline uint64_t page_gen(uint64_t p) {
 }
 uint64_t gen_now = 1;
 uint64_t pages_collected = 0;
+// (longshot, RX_VK_UPLOAD_ARRIVED) The stamp numbers that were a GPU write's own: slot (g mod size) holds g. No lock; a
+// stamp older than 2^20 numbers reads as the CPU's, which uploads as before
+constexpr uint64_t kGpuGens = 1ull << 20;
+std::unique_ptr<std::atomic<uint64_t>[]> gpu_gens;
+thread_local uint64_t tl_last_stamp = 0;   // (the number memory_stamp gave its pages, on this thread)
+bool gpu_gens_on() {
+    static const bool v = [] {
+        const bool on = upload_arrived_on();
+        if (on) gpu_gens.reset(new std::atomic<uint64_t>[kGpuGens]());
+        return on;
+    }();
+    return v;
+}
 // (longshot) memory_collect_written takes every page's write mark, then marks the pages in the captured ranges again
 // for the next capture. A submit's capture made on the game's thread in between (capture_scan) found those pages
 // unmarked and left them out, and the work it was taken for read an older capture's copy of them: Kokiri Forest's
@@ -1154,7 +1167,9 @@ bool memory_gpu_writes_any() { return !gpu_writes.empty(); }
 void memory_stamp_gpu(uint64_t guest, uint64_t size) {
     if (!size) return;
     memory_gpu_writes_note(guest, size);
+    tl_last_stamp = 0;
     memory_stamp(guest, size);
+    if (gpu_gens_on() && tl_last_stamp) gpu_gens[tl_last_stamp % kGpuGens].store(tl_last_stamp, std::memory_order_relaxed);
     if (mem_check_on()) mem_check_gpu_wrote(guest, size);   // (RX_VK_MEM_CHECK: the page's newest GPU write)
     if (!gpu_pages_on()) return;
     std::lock_guard lk(gpu_pages_mu);
@@ -1162,6 +1177,12 @@ void memory_stamp_gpu(uint64_t guest, uint64_t size) {
     if (p1 - p0 > 4096) return;   // (big copies: not tracked)
     for (uint64_t p = p0; p <= p1; p++) gpu_pages[(uint32_t)p] = gen_now;
     if (gpu_pages.size() > 2000000) gpu_pages.clear();
+}
+/// (longshot, RX_VK_UPLOAD_ARRIVED) Nothing has stamped the page since a GPU write did. False with the switch off
+bool memory_page_gpu_last(uint64_t guest) {
+    if (!gpu_gens_on()) return false;
+    const uint64_t g = page_gen(guest >> kPageShift);
+    return g && gpu_gens[g % kGpuGens].load(std::memory_order_relaxed) == g;
 }
 bool gpu_page(uint64_t page) {
     if (!gpu_pages_on()) return false;
@@ -1211,6 +1232,7 @@ void memory_stamp(uint64_t guest, uint64_t size) {
     }
     memory_drop_shadow(guest, size);   // (a write the capture did not take: guest memory is newer than its copy)
     const uint64_t g = ++gen_now;
+    tl_last_stamp = g;   // (memory_stamp_gpu notes it as a GPU write's)
     const uint64_t p0 = guest >> kPageShift, p1 = std::min((guest + size - 1) >> kPageShift, kPages - 1);
     for (uint64_t p = p0; p <= p1;) {
         if (p % kRegionPages == 0 && p + kRegionPages - 1 <= p1) {   // (a whole region)
@@ -5341,7 +5363,24 @@ void note_direct_write(Pool& p, uint64_t off, uint64_t size) {   // (pools_mu he
 }
 
 BufferRef gpu_buffer_bind(uint64_t gpu, uint64_t size, bool written) {
-    if (written) texture_gpu_wrote(gpu, size);
+    // (longshot, RX_VK_UPLOAD_ARRIVED) The textures are told of what reaches guest memory, when the function returns (the
+    // write-back decided, pools_mu let go): the whole binding, or the kept ranges where the rest is left out. Told here of
+    // all of it, a texture over a left-out binding was uploaded again from memory the write never reached
+    struct Notice {
+        uint64_t gpu, size;
+        bool whole;
+        std::vector<std::pair<uint64_t, uint64_t>>* parts;   // (GPU address, size)
+        ~Notice() {
+            if (whole) texture_gpu_wrote(gpu, size);
+            else if (parts) {
+                for (const auto& [at, n] : *parts) texture_gpu_wrote(at, n);
+                parts->clear();
+            }
+        }
+    };
+    const bool arrived = written && upload_arrived_on();
+    if (written && !arrived) texture_gpu_wrote(gpu, size);
+    Notice notice{gpu, size, arrived, nullptr};   // (declared before pools_mu's guard: it tells after the unlock)
     // (below 1 TB a GPU address is the guest address itself, and a pool holds the whole range or nothing: the host's
     // two translations are for the virtual pools above)
     uint64_t guest = gpu;
@@ -5473,6 +5512,18 @@ BufferRef gpu_buffer_bind(uint64_t gpu, uint64_t size, bool written) {
         else {
             for (const auto& [klo, khi] : keep) writebacks.push_back({p, klo - p->lo, khi - p->lo});
             if (wb_skips_log()) wb_skip_note(wlo, whi);
+            if (notice.whole) {   // (RX_VK_UPLOAD_ARRIVED: only what is written back is told)
+                static thread_local std::vector<std::pair<uint64_t, uint64_t>> notice_parts;
+                notice.whole = false;
+                notice_parts.clear();
+                for (const auto& [klo, khi] : keep) {
+                    // (the binding's edge page, kept for what shares it: not a texture's data)
+                    if (khi - klo <= (1ull << kPageShift) && (klo == wlo || khi == whi)) continue;
+                    notice_parts.push_back({gpu + (klo - wlo), khi - klo});
+                }
+                notice.parts = &notice_parts;
+                upload_arrived_left_out(whi - wlo);
+            }
         }
     }
     return remember({p->mirror, off, size, 0});

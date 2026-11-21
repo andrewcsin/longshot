@@ -4,7 +4,11 @@ use it. Standard library only.
 
     fake_bridge_game.py [args...]   as the game exe `longshot mod run` starts: HOS_CONTROL names the socket; the
                                     arguments and the dev run's switches are written to <game>/logs/fake-run.json, the
-                                    discovery file logs/control.json as the game writes it, and it serves until quit
+                                    discovery file logs/control.json as the game writes it, and it serves until quit;
+                                    each request as it comes is a line of logs/fake-asked.jsonl
+    fake_bridge_game.py --mod-tests <folder>
+                                    as `longshot mod test --game` starts it: one passed test in logs/mod-tests/results.json,
+                                    as the game's test mode writes it; its arguments and HOS_HEADLESS in logs/fake-tests.json
 """
 import json
 import os
@@ -69,6 +73,8 @@ def serve(path, record):
             else:
                 out = {"id": rid, "ok": False, "frame": 100, "error": "unknown_command", "message": cmd}
             record.setdefault("asked", []).append(req)
+            with open(GAME / "logs" / "fake-asked.jsonl", "a") as asked:
+                asked.write(json.dumps(req) + "\n")
             f.write((json.dumps(out) + "\n").encode())
             f.flush()
             if req.get("cmd") == "mod_logs" and record.get("subscribed"):   # (log --follow: the game goes after its lines)
@@ -89,6 +95,16 @@ def serve(path, record):
 
 
 def main():
+    if "--mod-tests" in sys.argv:
+        folder = sys.argv[sys.argv.index("--mod-tests") + 1]
+        (GAME / "logs" / "mod-tests").mkdir(parents=True, exist_ok=True)
+        (GAME / "logs" / "fake-tests.json").write_text(json.dumps({"args": sys.argv[1:], "folder": folder,
+                                                                   "headless": os.environ.get("HOS_HEADLESS")}))
+        (GAME / "logs" / "mod-tests" / "results.json").write_text(json.dumps({
+            "passed": 1, "failed": 0, "skipped": 0, "exit": 0,
+            "mods": [{"mod": "tester/heart-test", "tests": [{"file": "test/main.test.ts", "name": "in the fake's game",
+                                                             "status": "passed"}]}]}))
+        return 0
     path = os.environ.get("HOS_CONTROL")
     record = {"args": sys.argv[1:], "env": {k: os.environ.get(k) for k in ("HOS_CONTROL", "HOS_SANDBOX", "HOS_MODS_LIST",
                                                                           "HOS_T_LAUNCH", "HOS_CONTROL_MEM")},

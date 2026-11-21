@@ -4,7 +4,9 @@ builds it without the game), and their results must be the same. The fixtures: p
 dirname, basename, extname, join, relative, resolve, parse), Buffer (UTF-8 text, broken UTF-8, hex, base64, base64url,
 the integer reads and writes, concat, compare, indexOf), fs (read, write, append, stat, readdir, mkdir, rename, copy, rm
 and their errors' codes), zlib (Python's raw deflate, zlib and gzip data inflated, a round trip each, crc32) and
-crypto's sha256. The game's own deflate output must inflate in Python's zlib to the same text.
+crypto's sha256; zstd (the zstd command's frames, with and without a dictionary, when it is there), the 64-bit, float and
+readUIntLE/BE reads, a file opened and read in parts, and node:module's createRequire. The game's own deflate output must
+inflate in Python's zlib to the same text.
 
 Needs Node (skipped without it).
 
@@ -47,6 +49,14 @@ def fixtures(folder):
     (folder / "raw.bin").write_bytes(c.compress(data) + c.flush())
     (folder / "zlib.bin").write_bytes(zlib.compress(data, 9))
     (folder / "gzip.bin").write_bytes(gzip.compress(data))
+    zstd = shutil.which("zstd")
+    if zstd:   # (zstd frames: one, two after each other, one with a raw dictionary)
+        (folder / "dict.bin").write_bytes(b"the quick brown fox jumps over the lazy dog. " * 8)
+        run = lambda *a: subprocess.run([zstd, "-q", "-c", *a], input=data, capture_output=True, check=True).stdout   # noqa: E731
+        one = run()
+        (folder / "zstd.bin").write_bytes(one)
+        (folder / "zstd2.bin").write_bytes(one + run("-19"))
+        (folder / "zstd-dict.bin").write_bytes(run("-D", str(folder / "dict.bin")))
 
 
 def main():
@@ -94,7 +104,10 @@ def main():
             print("FAIL:", failures[-1])
         if failures:
             return 1
-    print("PASS: the game's node:* subset (path posix and win32, Buffer, fs, zlib, crypto) answers as Node does on the fixtures")
+    if "zstd" not in got:
+        print("note: no zstd command: zlib.zstdDecompressSync was not compared")
+    print("PASS: the game's node:* subset (path posix and win32, Buffer, fs, zlib, zstd, crypto, module) answers as Node "
+          "does on the fixtures")
     return 0
 
 

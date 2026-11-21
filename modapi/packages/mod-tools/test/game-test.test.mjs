@@ -166,9 +166,11 @@ test("longshot-mod test --game: its arguments", () => {
   r = run("--game", "/nowhere", "--save", "Bad Name");
   assert.equal(r.status, 2);
   assert.match(r.stderr + r.stdout, /a repository save's name/);
-  r = run("--game");
+  // (--game alone: this game, the one found for the mod; on a PC with none, said)
+  r = spawnSync(process.execPath, [BIN, "test", "--game"], { encoding: "utf8", cwd: tmp(),
+    env: { ...process.env, LONGSHOT_GAME: "", LONGSHOT_LAUNCHER_HOME: tmp(), HOME: tmp(), XDG_DATA_HOME: tmp() } });
   assert.equal(r.status, 2);
-  assert.match(r.stderr + r.stdout, /--game takes a value/);
+  assert.match(r.stderr + r.stdout, /test --game: no game found here/);
 });
 
 test("longshot-mod test --game: the game in its test mode, or dev.py game-tests inside a checkout", () => {

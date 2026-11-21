@@ -6,7 +6,10 @@ the SDK installed by nx2/sdk.py, and a stand-in for the running game's control b
 - `new` writes mods/<owner>/<name>/ from the template with the SDK's types, and `longshot-mod lint` passes on it (Node);
 - `run` starts the game in the Dev profile: --user dev/user and --mod-dev, HOS_SANDBOX=1, HOS_MODS_LIST=dev/mods.json,
   HOS_CONTROL on the private socket, launch.json's switches, the player's newest save copied into dev/user, the
-  player's own list and saves untouched; then `status`, `reload`, `log`, `log --follow` and `stop` through the bridge.
+  player's own list and saves untouched; then `status`, `reload`, `log`, `log --follow` and `stop` through the bridge;
+- `dev` on the mod in the game's mods/: its log lines from the bridge's mod_log, each change checked and reloaded with
+  mod_reload (one that does not link is not); `test --game` starts this game in its test mode and prints its results;
+  `test` without --game and `shaders` say they need Node.
 
 Linux (a Unix socket); Windows skips the bridge's part.
 
@@ -20,6 +23,7 @@ import shutil
 import subprocess
 import sys
 import tempfile
+import threading
 import time
 
 sys.path.insert(0, str(Path(__file__).resolve().parent))
@@ -199,12 +203,68 @@ def main():
             check("stop with no game: said, exit 1", r.returncode == 1 and "no running game" in r.stderr, r.stderr)
             r = mod("run", "--wait", "30", "--no-seed")
             check("run again: the game answers", r.returncode == 0, r.stdout + r.stderr)
+            asked = game / "logs" / "fake-asked.jsonl"
+            asked.unlink(missing_ok=True)   # (dev's own requests from here: reload's above were before)
+            reloads = lambda: [json.loads(x) for x in asked.read_text().splitlines()   # noqa: E731
+                               if json.loads(x).get("cmd") == "mod_reload"] if asked.is_file() else []
+            r = mod("dev", "--once", "--no-types", cwd=mdir)
+            check("dev --once: the mod in the game's mods/ is checked, nothing copied, no reload",
+                  r.returncode == 0 and "in the game's mods folder" in r.stdout and "checked" in r.stdout and not reloads(),
+                  r.stdout + r.stderr)
+            dev = subprocess.Popen([str(tool), "mod", "dev", "--no-types"], cwd=mdir, env=env, stdout=subprocess.PIPE,
+                                   stderr=subprocess.STDOUT, text=True)
+            seen = []
+            done = threading.Event()
+
+            def read():
+                for line in dev.stdout:
+                    seen.append(line.rstrip("\n"))
+                done.set()
+            threading.Thread(target=read, daemon=True).start()
+
+            def wait_for(text, s=30):
+                for _ in range(s * 10):
+                    if any(text in x for x in seen):
+                        return True
+                    time.sleep(0.1)
+                return False
+            check("dev: attached, the mod's log lines from the bridge (subscribe mod_log)",
+                  wait_for("watching") and wait_for("game:     200 warn  new 0"), "\n".join(seen))
+            main_ts = mdir / "src" / "main.ts"
+            good = main_ts.read_text()
+            main_ts.write_text(good + "\n// a change\n")
+            check("dev: a change checked, and the game asked to reload it (mod_reload, no file touched)",
+                  wait_for("the game reloads it at its next frame") and [x.get("mod") for x in reloads()] ==
+                  ["tester/heart-test"], "\n".join(seen))
+            main_ts.write_text('import { nothing } from "./gone.js";\nnothing();\n')
+            check("dev: a change that does not link: said, and no reload asked for",
+                  wait_for("not reloaded: the game would not load it") and len(reloads()) == 1, "\n".join(seen))
+            main_ts.write_text(good)
+            for _ in range(300):
+                if len(reloads()) >= 2:
+                    break
+                time.sleep(0.1)
+            check("dev: fixed again, reloaded", len(reloads()) == 2, "\n".join(seen))
+            dev.terminate()
+            dev.wait(timeout=30)
+            r = mod("test", "--game", cwd=mdir)
+            ran_tests = json.loads((game / "logs" / "fake-tests.json").read_text()) \
+                if (game / "logs" / "fake-tests.json").is_file() else {}
+            check("test --game: this game started in its test mode on the mod, with no window, its results printed",
+                  r.returncode == 0 and ran_tests.get("args") == ["--mod-tests", str(mdir)] and
+                  ran_tests.get("headless") == "1" and "ok - test/main.test.ts: in the fake's game" in r.stdout and
+                  "1 passed, 0 failed (in the game)" in r.stdout, r.stdout + r.stderr + json.dumps(ran_tests))
+            r = mod("test", cwd=mdir)
+            check("test without --game: the fake game's needs Node, said (exit 2)",
+                  r.returncode == 2 and "needs Node" in r.stderr and "test --game" in r.stderr, r.stderr)
+            r = mod("shaders", cwd=mdir)
+            check("shaders: Node's, said (exit 2)", r.returncode == 2 and "needs Node" in r.stderr, r.stderr)
             r = mod("stop")
             check("stop: the game quits", r.returncode == 0 and "the game closes" in r.stdout, r.stdout + r.stderr)
     if failures:
         print("FAIL: %d of the checks" % len(failures))
         return 1
-    print("PASS: longshot mod where, new, run, status, attach, reload, log and stop")
+    print("PASS: longshot mod where, new, run, status, attach, reload, log, dev, test --game and stop")
     return 0
 
 

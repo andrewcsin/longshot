@@ -7,6 +7,7 @@ import zlib from "node:zlib";
 import crypto from "node:crypto";
 import { Buffer } from "node:buffer";
 import os from "node:os";
+import { createRequire } from "node:module";
 
 const PATHS = ["", ".", "..", "/", "//", "a", "a/b", "a/b/", "/a/b/c", "/a/b/../c", "a/./b//c/", "../a/../../b", "/..",
   "a/b/c.txt", "a/.hidden", "a/b.tar.gz", "a/b.", ".bashrc", "..b", "a/b/c/", "/a//b"];
@@ -91,6 +92,25 @@ export async function main(argv) {
     bad: errCode(() => zlib.inflateRawSync(Buffer.from([0xff, 0xff, 0xff, 0xff]))) !== "none",
   };
   fs.writeFileSync(path.join(dir, "made.raw"), zlib.deflateRawSync(Buffer.from(text)));
+  // (zstd: the zstd command's frames, one, two after each other, and one with a raw dictionary; when it was there)
+  const zf = (name) => path.join(dir, name);
+  if (fs.existsSync(zf("zstd.bin")))
+    out.zstd = {
+      plain: zlib.zstdDecompressSync(fs.readFileSync(zf("zstd.bin"))).toString() === text,
+      frames: zlib.zstdDecompressSync(fs.readFileSync(zf("zstd2.bin"))).toString() === text + text,
+      dict: zlib.zstdDecompressSync(fs.readFileSync(zf("zstd-dict.bin")), { dictionary: fs.readFileSync(zf("dict.bin")) })
+        .toString() === text,
+      bad: errCode(() => zlib.zstdDecompressSync(Buffer.from([0x28, 0xb5, 0x2f, 0xfd, 1, 2, 3]))) !== "none",
+    };
+  const r = Buffer.from([1, 2, 3, 4, 5, 6, 7, 0x88, 9, 10, 11, 12, 13, 14, 15, 16]);
+  out.reads = [r.readUIntLE(1, 3), r.readUIntBE(1, 3), String(r.readBigInt64LE(0)), String(r.readBigInt64BE(0)),
+    String(r.readBigUInt64BE(0)), r.readDoubleBE(0), r.readFloatBE(4), r.readInt16LE(6)];
+  const fd = fs.openSync(zf("text.txt"), "r"), into = Buffer.alloc(10);
+  out.fd = [fs.readSync(fd, into, 0, 10, 0), fs.readSync(fd, into, 2, 4, 5), into.toString("latin1"),
+    fs.fstatSync(fd).size, fs.readSync(fd, into, 0, 3, null), into.subarray(0, 3).toString("latin1")];
+  fs.closeSync(fd);
+  out.module = [errCode(() => createRequire(import.meta.url).resolve("no-such-package-of-longshot")),
+    import.meta.url.startsWith("file:///")];
   out.crypto = [crypto.createHash("sha256").update("abc").digest("hex"),
     crypto.createHash("sha256").update("a").update(Buffer.from("bc")).digest("base64"), crypto.randomBytes(16).length,
     /^[0-9a-f-]{36}$/.test(crypto.randomUUID())];

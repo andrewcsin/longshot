@@ -1,20 +1,25 @@
 """The collection outside ranges leaves out the given ranges' whole pages and nothing else (host/rx_backend.c
-host_collect_outside, the renderer's one scan a submit: RX_VK_COLLECT_ONCE, gpu/vk/vk_memory.cpp).
+host_collect_outside, MkwVkHost collect_written_outside, version 42: the renderer's one scan a submit, RX_VK_COLLECT_ONCE=1,
+gpu/vk/vk_memory.cpp).
 
-host_collect_in and host_collect_outside are cut out of the source and compiled in C with stand-ins for the GPU-visible
-ranges (hos_gpu_guest_ranges) and for the marks' walk (collect_in: a plain walk over a small mark array, which
-tests/test_collect_wide.py checks against the real one). For random marks, GPU-visible ranges and ranges to leave out
-(whole pages or not, over a range's edge, inside one, outside all) every marked page of those ranges that is not wholly
-inside a range given is found, in order, and no other mark is cleared; a list that is out of order leaves less out, never
-more; the count that asks whether the host knows the form is answered with no pages; a count of 0 or more is the ranges
-themselves, as before. The renderer's two numbers for that form are the host's, and it asks before it uses it.
+collect_ranges_now, host_collect, host_collect_outside and host_collect_in are cut out of the source and compiled in C with
+stand-ins for the GPU-visible ranges (hos_gpu_guest_ranges, which fails the check when handed no list) and for the marks'
+walk (collect_in: a plain walk over a small mark array, which tests/test_collect_wide.py checks against the real one). In
+the cut code malloc and realloc always fail: the lists come from the host's checked allocation (hos_xmalloc, hos_xrealloc,
+which never return NULL) or the check fails. For random marks, GPU-visible ranges and ranges to leave out (whole pages or
+not, over a range's edge, inside one, outside all) every marked page of those ranges that is not wholly inside a range
+given is found, in order, and no other mark is cleared; a list that is out of order leaves less out, never more; a range
+whose far endpoint would wrap when rounded leaves nothing out it does not cover; a count below 0, above
+MKWVK_COLLECT_SKIP_MAX or with no list is refused, -1 with no page and no mark read; host_collect_in is the ranges
+themselves. RX_VK_COLLECT_ONCE is read as the source reads it (on unless 0, off or empty; on only with a host of version 42
+with the callback), in fresh processes.
 
-python -I -B tests/test_collect_outside.py [--cc gcc]
+python -I -B tests/test_collect_outside.py [--cc <C compiler>] [--cxx <C++ compiler>]
+  (defaults: CC, else clang, gcc or cc; CXX, else clang++, g++ or c++)
 """
 import argparse
 import re
 import os
-import shutil
 import subprocess
 import sys
 import tempfile
@@ -22,8 +27,9 @@ from pathlib import Path
 sys.path.insert(0, str(Path(__file__).resolve().parent))   # (tests/srccut.py: python -I leaves this folder off the path)
 from srccut import block   # noqa: E402
 import srccut   # noqa: E402
+from compiler_command import compiler_command   # noqa: E402
 
-RUN_ALL_ARGS = ["--cc", "{cxx}"]
+RUN_ALL_ARGS = ["--cc", "{cc}", "--cxx", "{cxx}"]
 
 ROOT = Path(__file__).resolve().parents[1]
 
@@ -34,6 +40,7 @@ FIXTURE = r"""
 #include <string.h>
 
 #define kPages (1u << 16)
+#define MKWVK_COLLECT_SKIP_MAX @SKIP_MAX@
 static uint8_t marks_now[kPages];
 /* (the marks' walk, a plain one: every page of every range, in order, its mark taken) */
 static int64_t collect_in(const uint64_t (*ranges)[2], int nranges, uint32_t **pages) {
@@ -49,15 +56,26 @@ static int64_t collect_in(const uint64_t (*ranges)[2], int nranges, uint32_t **p
 static uint64_t gpu_list[16][2];
 static int gpu_n;
 static int hos_gpu_guest_ranges(uint64_t (*out)[2], int max) {
+    if (!out) {
+        printf("FAIL: the GPU-visible ranges handed no list (an allocation not checked)\n");
+        exit(1);
+    }
     const int n = gpu_n < max ? gpu_n : max;
     memcpy(out, gpu_list, (size_t)n * sizeof *gpu_list);
     return n;
 }
-static int64_t host_collect(uint32_t **pages) {   /* (rx_backend.c's whole collection: the fallback when no list) */
-    *pages = NULL;
-    return 0;
-}
+/* (the host's checked allocation: never NULL) */
+static int checked;
+static void *hos_xmalloc(size_t size, const char *what) { (void)what; checked++; return malloc(size); }
+static void *hos_xrealloc(void *old, size_t size, const char *what) { (void)what; checked++; return realloc(old, size); }
+/* (in the code cut below, the plain allocation always fails: the commit limit reached) */
+static void *no_malloc(size_t n) { (void)n; return NULL; }
+static void *no_realloc(void *p, size_t n) { (void)p, (void)n; return NULL; }
+#define malloc(n) no_malloc(n)
+#define realloc(p, n) no_realloc(p, n)
 @OUTSIDE@
+#undef malloc
+#undef realloc
 
 static uint64_t rng = 0x9E3779B97F4A7C15ull;
 static uint64_t rnd(void) {
@@ -85,6 +103,7 @@ static void random_marks(uint8_t *marks, int round) {
 }
 
 int main(void) {
+    (void)no_malloc, (void)no_realloc;   /* (used only where the cut code calls malloc or realloc) */
     static uint8_t marks[kPages], left[kPages];
     static uint32_t expect[kPages];
     static uint64_t skip[32][2];
@@ -116,7 +135,7 @@ int main(void) {
             }
         memcpy(marks_now, marks, sizeof marks);
         uint32_t *found = 0;
-        const int64_t got = host_collect_in((const uint64_t (*)[2])skip, -nskip - 1, &found);
+        const int64_t got = host_collect_outside((const uint64_t (*)[2])skip, nskip, &found);
         if (!shuffled) {
             if ((size_t)got != k || (k && memcmp(found, expect, k * sizeof *found)) || memcmp(marks_now, left, sizeof left)) {
                 printf("outside, round %d: %lld pages found, %zu expected, or other pages, or other marks left\n", round, (long long)got, k);
@@ -131,12 +150,54 @@ int main(void) {
         }
         free(found);
     }
-    /* (the question a renderer asks once: answered with no pages; a count of 0 or more is the ranges themselves, as before) */
+    /* (a count it refuses: -1, no page and no mark read) */
+    gpu_n = 1, gpu_list[0][0] = 0, gpu_list[0][1] = 1000ull << 12;
+    memset(marks_now, 0, sizeof marks_now);
+    marks_now[5] = 1;
+    skip[0][0] = 100ull << 12, skip[0][1] = 101ull << 12;
+    const int refused[3] = {-1, MKWVK_COLLECT_SKIP_MAX + 1, -2147483647 - 1};
     uint32_t *pages = (uint32_t *)marks;
-    if (host_collect_in(NULL, COLLECT_OUTSIDE_ASK, &pages) != COLLECT_OUTSIDE_YES || pages) {
-        printf("the host does not answer the question for the collection outside ranges\n");
+    for (int i = 0; i < 4; i++) {
+        pages = (uint32_t *)marks;
+        const int64_t got = i < 3 ? host_collect_outside((const uint64_t (*)[2])skip, refused[i], &pages)
+                                  : host_collect_outside(NULL, 1, &pages);
+        if (got != -1 || pages || !marks_now[5]) {
+            printf("a count the host must refuse (case %d) was not refused, or a mark was read\n", i);
+            return 1;
+        }
+    }
+    /* (a range whose start rounded up to a page would wrap past 2^64: nothing it does not cover is left out) */
+    skip[0][0] = ~0ull - 10, skip[0][1] = ~0ull;
+    if (host_collect_outside((const uint64_t (*)[2])skip, 1, &pages) != 1 || pages[0] != 5 || marks_now[5]) {
+        printf("a range near the end of the address space left out pages it does not cover\n");
         return 1;
     }
+    free(pages);
+    marks_now[5] = marks_now[999] = 1;   /* (one far end clamped to the GPU-visible range: its whole pages left out) */
+    skip[0][0] = 990ull << 12, skip[0][1] = ~0ull;
+    if (host_collect_outside((const uint64_t (*)[2])skip, 1, &pages) != 1 || pages[0] != 5 || !marks_now[999]) {
+        printf("a range reaching past the GPU-visible range did not leave out its whole pages inside it\n");
+        return 1;
+    }
+    free(pages);
+    /* (no range given: every range, as host_collect) */
+    marks_now[999] = 0, marks_now[7] = 1;
+    if (host_collect_outside(NULL, 0, &pages) != 1 || pages[0] != 7) {
+        printf("no range left out is not the whole collection\n");
+        return 1;
+    }
+    free(pages);
+    marks_now[8] = 1;
+    if (host_collect(&pages) != 1 || pages[0] != 8) {
+        printf("host_collect does not collect every GPU-visible range\n");
+        return 1;
+    }
+    free(pages);
+    if (!checked) {
+        printf("the lists did not come from the host's checked allocation\n");
+        return 1;
+    }
+    /* (host_collect_in: the ranges themselves, as before) */
     memset(marks_now, 0, sizeof marks_now);
     marks_now[100] = marks_now[300] = 1;
     skip[0][0] = 100ull << 12, skip[0][1] = 101ull << 12;
@@ -145,21 +206,10 @@ int main(void) {
         return 1;
     }
     free(pages);
-    printf("ok: outside ranges, their whole pages left out and no others; the question answered\n");
+    printf("ok: outside ranges, their whole pages left out and no others; refused counts; the host's checked lists\n");
     return 0;
 }
 """
-
-
-def default_cxx():
-    """The C++ compiler with no --cxx: CXX, then the configured llvm-mingw (LONGSHOT_MINGW), then clang++, g++ or c++"""
-    if os.environ.get("CXX"):
-        return os.environ["CXX"]
-    mingw = os.environ.get("LONGSHOT_MINGW")
-    for name in ("clang++.exe", "clang++"):
-        if mingw and os.path.isfile(os.path.join(mingw, "bin", name)):
-            return os.path.join(mingw, "bin", name)
-    return next(filter(None, map(shutil.which, ("clang++", "g++", "c++"))), "c++")
 
 
 SWITCH_MAIN = r"""
@@ -184,7 +234,6 @@ int main(int, char** argv) {
 }
 """
 KILL_ON = ((None, 1), ("0", 0), ("1", 1), ("2", 1), ("off", 0))      # (unset: on; 0 or off: off; any other value: on)
-ATTEMPT_OFF = ((None, 0), ("0", 0), ("1", 1), ("2", 1), ("off", 0))   # (unset: off)
 
 
 def check_switch_read(cxx, source, marker, call, name, cases, stubs=""):
@@ -195,7 +244,7 @@ def check_switch_read(cxx, source, marker, call, name, cases, stubs=""):
     with tempfile.TemporaryDirectory(prefix="switch-") as tmp:
         cpp, exe = Path(tmp) / "switch.cpp", Path(tmp) / "switch.exe"
         cpp.write_text(SWITCH_MAIN.replace("@STUBS@", stubs).replace("@FN@", fn).replace("@CALL@", call), encoding="utf-8")
-        subprocess.run([cxx, "-std=c++20", "-I", str(root), str(cpp), "-o", str(exe)], check=True)
+        subprocess.run(cxx + ["-std=c++20", "-I", str(root), str(cpp), "-o", str(exe)], check=True)
         for value, want in cases:
             env = {k: v for k, v in os.environ.items() if k.upper() != name}
             if value is not None:
@@ -209,53 +258,47 @@ def check_switch_read(cxx, source, marker, call, name, cases, stubs=""):
 
 
 HOST_STUB = r"""
-constexpr int kCollectOutsideAsk = -2147483647 - 1;
-constexpr int64_t kCollectOutsideYes = -1;
-static int64_t outside(const uint64_t (*)[2], int n, uint32_t** p) { *p = nullptr; return n == kCollectOutsideAsk ? kCollectOutsideYes : 0; }
-struct Host { int64_t (*collect_written_in)(const uint64_t (*)[2], int, uint32_t**) = outside; void free_pages(uint32_t*) {} } host_obj, *host = &host_obj;
+static int64_t outside(const uint64_t (*)[2], int, uint32_t** p) { *p = nullptr; return 0; }
+struct Host { uint32_t version = @VERSION@; int64_t (*collect_written_outside)(const uint64_t (*)[2], int, uint32_t**) = @FN@; } host_obj, *host = &host_obj;
 """
+NEVER = ((None, 0), ("0", 0), ("1", 0), ("off", 0))   # (a host that cannot: off whatever the switch says)
 
 
 def main():
     p = argparse.ArgumentParser(description=__doc__)
     p.add_argument("--cc", default=None)
+    p.add_argument("--cxx", default=None)
     a = p.parse_args()
-    a.cc = a.cc or default_cxx()
-    check_switch_read(a.cc, "gpu/vk/vk_memory.cpp", "bool collect_once_on() {", "collect_once_on()", "RX_VK_COLLECT_ONCE", KILL_ON, HOST_STUB)
+    cc = [a.cc] if a.cc else compiler_command("CC", "clang", "gcc", "cc")
+    cxx = [a.cxx] if a.cxx else compiler_command("CXX", "clang++", "g++", "c++")
+    memory_name, once_marker = "gpu/vk/vk_memory.cpp", "bool collect_once_on() {"
+    for version, fn, cases in (("42", "outside", KILL_ON), ("42", "nullptr", NEVER), ("41", "outside", NEVER)):
+        stub = HOST_STUB.replace("@VERSION@", version).replace("@FN@", fn)
+        check_switch_read(cxx, memory_name, once_marker, "collect_once_on()", "RX_VK_COLLECT_ONCE", cases, stub)
     where = "host/rx_backend.c"
     src = (ROOT / where).read_text(encoding="utf-8")
-    memory = (ROOT / "gpu" / "vk" / "vk_memory.cpp").read_text(encoding="utf-8")
+    api = (ROOT / "gpu" / "vk" / "vk_api.h").read_text(encoding="utf-8")
     # (the soft write watch's definitions, not the stubs of the builds without it, which come after them)
-    real_in = "static int64_t host_collect_in(const uint64_t (*ranges)[2], int n, uint32_t **pages) {\n"
+    real_in = "static int64_t host_collect_in(const uint64_t (*ranges)[2], int n, uint32_t **pages) { return collect_in("
     stub_in = "static int64_t host_collect_in(const uint64_t (*ranges)[2], int n, uint32_t **pages) { (void)ranges"
-    if not src.index("static int64_t host_collect_outside(") < src.index(real_in) < src.index(stub_in):
+    real_out = "static int64_t host_collect_outside(const uint64_t (*skip)[2], int nskip, uint32_t **pages) {\n"
+    if not src.index(real_out) < src.index(real_in) < src.index(stub_in):
         raise SystemExit("rx_backend.c: the collection outside ranges is no longer among the soft write watch's functions")
-    ask = re.search(r"#define COLLECT_OUTSIDE_ASK \(([^)]*)\)", src)
-    yes = re.search(r"#define COLLECT_OUTSIDE_YES \(([^)]*)\)", src)
-    if not ask or not yes:
-        raise SystemExit("rx_backend.c: no COLLECT_OUTSIDE_ASK / COLLECT_OUTSIDE_YES")
-    outside = "\n".join([ask.group(0), yes.group(0), block(src, "static int64_t host_collect_outside(", where),
-                         block(src, real_in, where)])
-    # (the renderer's side of the outside form: the same two numbers, asked once, and the full scan where it is not known)
-    if ("constexpr int kCollectOutsideAsk = %s;" % ask.group(1)) not in memory or \
-            ("constexpr int64_t kCollectOutsideYes = %s;" % yes.group(1)) not in memory:
-        raise SystemExit("vk_memory.cpp: the count that asks for the collection outside ranges, or its answer, is not the host's")
-    once = block(memory, "bool collect_once_on() {", "gpu/vk/vk_memory.cpp")
-    for needle in ("host->collect_written_in(nullptr, kCollectOutsideAsk, &none) == kCollectOutsideYes",
-                   'env_on_or("RX_VK_COLLECT_ONCE", 1)', "return want && can;"):
-        if needle not in once:
-            raise SystemExit("vk_memory.cpp collect_once_on no longer has: " + needle)
-    collect = block(memory, "void memory_collect_written() {", "gpu/vk/vk_memory.cpp")
-    for needle in ("once = collect_once_on();", "once = !ranges.empty();", "-(int)skip.size() - 1, &pages);",
-                   "if (!once) n = host->collect_written(&pages);"):
-        if needle not in collect:
-            raise SystemExit("vk_memory.cpp memory_collect_written no longer has: " + needle)
-    fixture = FIXTURE.replace("@OUTSIDE@", outside)
+    skip_max = re.search(r"enum \{ MKWVK_COLLECT_SKIP_MAX = ([^ ]+ << [0-9]+) \};", api)
+    if not skip_max:
+        raise SystemExit("vk_api.h: no MKWVK_COLLECT_SKIP_MAX")
+    decl = "static uint64_t (*collect_ranges)[2];"
+    if src.count(decl) != 1:
+        raise SystemExit("rx_backend.c: no one list of the GPU-visible ranges (collect_ranges)")
+    outside = "\n".join([decl, block(src, "static int collect_ranges_now(void) {", where),
+                         block(src, "static int64_t host_collect(uint32_t **pages) {", where, unique=False),
+                         block(src, real_out, where), block(src, real_in, where)])
+    fixture = FIXTURE.replace("@OUTSIDE@", outside).replace("@SKIP_MAX@", "(%s)" % skip_max.group(1))
     with tempfile.TemporaryDirectory(prefix="collect-outside-") as tmp:
         c = Path(tmp) / "fixture.c"
         exe = Path(tmp) / "fixture.exe"
         c.write_text(fixture, encoding="utf-8")
-        subprocess.run([a.cc, "-x", "c", "-std=c11", "-O1", "-Wall", "-Wextra", "-Werror", str(c), "-o", str(exe)], check=True)
+        subprocess.run(cc + ["-x", "c", "-std=c11", "-O1", "-Wall", "-Wextra", "-Werror", str(c), "-o", str(exe)], check=True)
         subprocess.run([str(exe)], check=True)
 
 

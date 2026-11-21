@@ -6,12 +6,15 @@ under pressure comes back on the next room check, only for the pools that had on
 make lines (90% really allocated, 97% of the count), a few per check, a pool whose mirror is gone (mirror_free) or whose
 shadow cannot fit now never uses up a try, and a retired pool is never remade.
 
-python -I -B tests/test_wb_shadow_remake.py [--cxx g++]
+python -I -B tests/test_wb_shadow_remake.py [--cxx <C++ compiler>]   (default: CXX, else clang++, g++ or c++)
 """
 import argparse
 from pathlib import Path
 import subprocess
+import sys
 import tempfile
+sys.path.insert(0, str(Path(__file__).resolve().parent))   # (tests/compiler_command.py: python -I leaves this folder off the path)
+from compiler_command import compiler_command   # noqa: E402
 
 RUN_ALL_ARGS = ["--cxx", "{cxx}"]
 
@@ -45,7 +48,7 @@ def check_source(text):
 
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
-    parser.add_argument('--cxx', default='g++')
+    parser.add_argument('--cxx', default=None)
     parser.add_argument('--source', type=Path, default=ROOT / 'gpu/vk/vk_memory.cpp')
     args = parser.parse_args()
     text = args.source.read_text(encoding='utf-8')
@@ -57,6 +60,7 @@ def main():
         'void shadows_check_room() {'))
     fixture = r'''
 #include <algorithm>
+#include <atomic>
 #include <cstdint>
 #include <cstdio>
 #include <cstdlib>
@@ -99,7 +103,7 @@ struct DeadShadow {
 };
 std::deque<DeadShadow> dead_shadows;
 uint64_t shadow_bytes = 0, mem_rec_value = 0, mem_completed = 0;
-uint64_t shadow_ver = 1;   // (the collection's skip list's count of the shadows made and freed: RX_VK_COLLECT_ONCE)
+std::atomic<uint64_t> shadow_ver{1};   // (the collection's skip list's count of the shadows made and freed: RX_VK_COLLECT_ONCE)
 std::map<uint64_t, Pool> imported;
 struct Retired {
     Pool p;
@@ -250,7 +254,8 @@ int main() {
         exe = Path(tmp) / 'remake.exe'
         src.write_text(fixture, encoding='utf-8')
         # (-D_CRT_SECURE_NO_WARNINGS: with MSVC's headers getenv is deprecated, an error under -Werror; as the other fixtures)
-        subprocess.run([args.cxx, '-std=c++20', '-O1', '-Wall', '-Wextra', '-Werror', '-D_CRT_SECURE_NO_WARNINGS',
+        cxx = [args.cxx] if args.cxx else compiler_command("CXX", "clang++", "g++", "c++")
+        subprocess.run(cxx + ['-std=c++20', '-O1', '-Wall', '-Wextra', '-Werror', '-D_CRT_SECURE_NO_WARNINGS',
                         '-I', str(ROOT), str(src), '-o', str(exe)], check=True)
         subprocess.run([str(exe)], check=True)
 

@@ -7,8 +7,8 @@ tail call, the HLE counter's test (host/hos.h HLE) and the host thread-local `cu
 alone in tests/test_guest_os.py's micro-benchmark, i7-9700). Their definitions are hooked in the standalone lift (below).
 Here each direct call of the hooked definition (a BL, a devirtualised BLR's likely arm, a B as a tail call) becomes the read
 itself, through the context's thread pointer: Ctx.thread is the HosThread running that context (hos_thread.c setup_guest; a
-fiber's context takes the thread's at each switch), whose record begins with HosThreadHead's fields (the generated a64.h,
-nx2/rtgen.py; asserted in hos_thread.c), read as that type: tls_slots as its array. The same field the HLE function reads,
+fiber's context takes the thread's at each switch), whose first member is its head, HosThreadHead (the generated a64.h,
+nx2/rtgen.py; hos_thread.c), read so: tls_slots as its array. The same field the HLE function reads,
 in the same thread, with no other register written, and no virtual-core checkpoint skipped (those three never had one). A TLS
 slot and the priority are read and written atomically (relaxed), as the host does: the virtual-core scheduler writes a
 running thread's core cell slot (vc_sync_tls), and another thread can set its priority.

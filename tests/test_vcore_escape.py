@@ -55,6 +55,7 @@ typedef struct { void *p; } CONDITION_VARIABLE, *PCONDITION_VARIABLE;
 #define SRWLOCK_INIT {0}
 #define HOS_TLS_SLOTS 64
 typedef struct { uint64_t x[32]; volatile int poll; } Ctx;
+typedef struct HosThreadHead { uint64_t guest_tt; uint64_t tls_slots[HOS_TLS_SLOTS]; int32_t priority; } HosThreadHead;
 static int64_t now_ns = 1000000000;
 static int64_t hos_now_ns(void) { return now_ns; }
 static volatile int hos_fps_timing;   /* (host/hos_thread.c: the FPS counter's Breakdown off, so no frame-trace times) */
@@ -94,7 +95,7 @@ static void check(int ok, const char *what) { if (!ok) { printf("FAIL: %s\n", wh
 static void thread(HosThread *t, const char *name, int prio, uint64_t mask) {
     memset(t, 0, sizeof *t);
     snprintf(t->name, sizeof t->name, "%s", name);
-    t->priority = prio, t->core_mask = mask, t->ideal_core = -2;
+    t->head.priority = prio, t->core_mask = mask, t->ideal_core = -2;
 }
 /* the holders of both cores never give them up while t waits: t escapes; then one holder blocks */
 static void escape(HosThread *t, HosThread *h0, HosThread *h1) {

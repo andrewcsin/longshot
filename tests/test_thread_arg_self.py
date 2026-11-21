@@ -31,13 +31,14 @@ FIXTURE = r'''#include <stdint.h>
 #include <stdlib.h>
 #define CHECK(x) do { if (!(x)) { fprintf(stderr, "FAIL:%d %s\n", __LINE__, #x); exit(1); } } while (0)
 typedef struct { uint64_t x[8]; } Ctx;
-typedef struct HosThread { uint64_t guest_tt; } HosThread;
-static HosThread a = {0x100}, b = {0x200};
+typedef struct { uint64_t guest_tt; } HosThreadHead;   /* (the fields the code here uses) */
+typedef struct HosThread { HosThreadHead head; } HosThread;
+static HosThread a = {{0x100}}, b = {{0x200}};
 static HosThread *cur;
 static int scans, fatals;
 static HosThread *hos_thread_of(uint64_t tt) {
     scans++;
-    return tt == a.guest_tt ? &a : tt == b.guest_tt ? &b : NULL;
+    return tt == a.head.guest_tt ? &a : tt == b.head.guest_tt ? &b : NULL;
 }
 static void hos_fatal(Ctx *c, const char *fmt, ...) { (void)c, (void)fmt; fatals++; }
 
@@ -47,7 +48,7 @@ int main(void) {
     cur = &a;
     CHECK(thread_arg(NULL, 0x100) == &a && scans == 0);   /* (its own: no scan) */
     CHECK(thread_arg(NULL, 0x200) == &b && scans == 1);   /* (another thread's: the scan) */
-    a.guest_tt = 0x300;                                   /* (adopted the SDK's ThreadType: the current one counts) */
+    a.head.guest_tt = 0x300;                              /* (adopted the SDK's ThreadType: the current one counts) */
     CHECK(thread_arg(NULL, 0x300) == &a && scans == 1);
     CHECK(thread_arg(NULL, 0x100) == NULL && scans == 2 && fatals == 1);   /* (the old one is unknown now) */
     cur = NULL;                                           /* (a host thread: the scan) */
@@ -74,7 +75,7 @@ def main():
         subprocess.run([a.cc, "-std=c11", "-Wall", "-Wextra", "-Werror", "-Wno-unused-but-set-variable", "-Wno-unknown-warning-option", "-Wno-unused-but-set-global", str(c), "-o", str(exe)], check=True)
         return subprocess.run([str(exe)], capture_output=True, text=True)
 
-    fast = "if (cur && cur->guest_tt == tt) return cur;"
+    fast = "if (cur && cur->head.guest_tt == tt) return cur;"
     with tempfile.TemporaryDirectory(prefix="thread-arg-") as tmp:
         r = run(tmp, "fixture", part)
         check(r.returncode == 0, "thread_arg: not as expected\n" + r.stderr)

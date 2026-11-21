@@ -31,14 +31,13 @@
 #endif
 
 struct HosThread {
-    /* (longshot) first: HosThreadHead's fields at its offsets (the generated a64.h, nx2/rtgen.py; asserted below), which
-       lifted code reads and writes through its context's thread pointer (Ctx.thread) for GetCurrentThread, GetTlsValue,
-       SetTlsValue and its own GetThreadPriority at their call sites (nx2/guest_os.py, A64_OS_INLINE). tls_slots and
-       priority are written by other threads too (the scheduler's core cell, vc_sync_tls; ChangeThreadPriority and
-       svcSetThreadPriority): every access to them is atomic, relaxed */
-    uint64_t guest_tt;
-    uint64_t tls_slots[HOS_TLS_SLOTS];
-    int priority;
+    /* (longshot) first: its head, HosThreadHead (the generated a64.h, nx2/rtgen.py), which lifted code reads and writes
+       through its context's thread pointer (Ctx.thread) for GetCurrentThread, GetTlsValue, SetTlsValue and its own
+       GetThreadPriority at their call sites (nx2/guest_os.py, A64_OS_INLINE): the first member, so the record's address
+       is the head's and both reach the same HosThreadHead object. tls_slots and priority are written by other threads
+       too (the scheduler's core cell, vc_sync_tls; ChangeThreadPriority and svcSetThreadPriority): every access to them
+       is atomic, relaxed */
+    HosThreadHead head;
     Ctx ctx;
     uint64_t entry, arg, stack, stack_size, id;
     uint64_t tls_block, tlr;
@@ -74,13 +73,8 @@ struct HosThread {
     Ctx *volatile run_ctx;
     void *host_fiber;
 };
-_Static_assert(offsetof(HosThread, guest_tt) == offsetof(HosThreadHead, guest_tt) &&
-               offsetof(HosThread, tls_slots) == offsetof(HosThreadHead, tls_slots) &&
-               sizeof(((HosThread *)0)->tls_slots) == sizeof(((HosThreadHead *)0)->tls_slots) &&
-               offsetof(HosThread, priority) == offsetof(HosThreadHead, priority) &&
-               sizeof(((HosThread *)0)->priority) == sizeof(((HosThreadHead *)0)->priority),
-               "HosThreadHead (nx2/rtgen.py): the lifted code's GetCurrentThread, GetTlsValue, SetTlsValue and GetThreadPriority "
-               "read these through it");
+_Static_assert(sizeof(((HosThreadHead *)0)->tls_slots) == HOS_TLS_SLOTS * sizeof(uint64_t),
+               "HosThreadHead (nx2/rtgen.py) holds hos.h's HOS_TLS_SLOTS TLS slots");
 
 /* The SDK's own mutexes (InternalCriticalSection) tag a lock word with the owner's handle, read from
    ThreadType+0x1B0 through TLR+0x1F8 (sdk+0x13186c). Every thread gets a unique handle there. */
@@ -92,12 +86,12 @@ uint32_t hos_thread_handle(HosThread *t) { return t->kernel_handle; }
    SDK agree on which object is the current thread. */
 void hos_thread_adopt_guest(HosThread *t) {
     uint64_t tt = G64(t->tlr + 0x1F8);
-    if (tt && tt != t->guest_tt) {
-        t->guest_tt = tt;
+    if (tt && tt != t->head.guest_tt) {
+        t->head.guest_tt = tt;
         G32(tt + TT_HANDLE) = t->kernel_handle;
     }
 }
-int hos_thread_prio(HosThread *t) { return __atomic_load_n(&t->priority, __ATOMIC_RELAXED); }
+int hos_thread_prio(HosThread *t) { return __atomic_load_n(&t->head.priority, __ATOMIC_RELAXED); }
 
 int hos_trace;
 extern const uint64_t hos_thread_start_hook, hos_thread_exit_hook;   /* gen/hos_image.c */
@@ -109,7 +103,7 @@ static volatile LONG64 next_id = 0x50;
 
 HosThread *hos_self(void) { return cur; }
 Ctx *hos_ctx(void) { return cur ? (cur->run_ctx ? cur->run_ctx : &cur->ctx) : NULL; }
-uint64_t hos_thread_guest(HosThread *t) { return t->guest_tt; }
+uint64_t hos_thread_guest(HosThread *t) { return t->head.guest_tt; }
 uint64_t hos_thread_id(HosThread *t) { return t->id; }
 const char *hos_thread_name(HosThread *t) { return t->name; }
 /* The core a thread runs on. Most of TOTK's threads have no ideal core (-2, "use default") and a one-core affinity
@@ -149,7 +143,7 @@ uint64_t hos_thread_mask(HosThread *t) { return t->core_mask; }
 static int hos_thread_wrapper_mask(HosThread *t, uint32_t *out) {
     if (!t || t->entry != 0x834a2e50ULL || !t->arg) return 0;
     uint64_t *tt = (uint64_t *)hos_guest_range(t->arg + 0xb8, 8);
-    if (!tt || *tt != t->guest_tt) return 0;
+    if (!tt || *tt != t->head.guest_tt) return 0;
     uint32_t *m = (uint32_t *)hos_guest_range(t->arg + 0xb0, 4);
     if (!m) return 0;
     *out = *m;
@@ -186,7 +180,8 @@ int hos_thread_core(HosThread *t) {
 void hos_thread_stack(HosThread *t, uint64_t *addr, uint64_t *size) { *addr = t->stack; *size = t->stack_size; }
 
 int hos_thread_priority(HosThread *t, int set, int value) {
-    return set ? __atomic_exchange_n(&t->priority, value, __ATOMIC_RELAXED) : __atomic_load_n(&t->priority, __ATOMIC_RELAXED);
+    return set ? __atomic_exchange_n(&t->head.priority, value, __ATOMIC_RELAXED)
+               : __atomic_load_n(&t->head.priority, __ATOMIC_RELAXED);
 }
 
 #if defined(_WIN32) && !defined(__EMSCRIPTEN__)
@@ -426,9 +421,9 @@ void a64_on_trap(Ctx *c, uint64_t pc, uint32_t insn, const char *why) {
 static void setup_guest(HosThread *t) {
     t->tls_block = hos_sys_alloc(0x1000, 0x1000);
     t->tlr = hos_sys_alloc(0x200, 0x200);
-    G64(t->tlr + 0x1F8) = t->guest_tt;
+    G64(t->tlr + 0x1F8) = t->head.guest_tt;
     t->kernel_handle = (uint32_t)InterlockedIncrement(&next_handle);
-    G32(t->guest_tt + TT_HANDLE) = t->kernel_handle;
+    G32(t->head.guest_tt + TT_HANDLE) = t->kernel_handle;
     /* (longshot) SDK 22's InternalCriticalSection::IsLockedByCurrentThread reads the owner handle from TLR+0x110
        directly (SDK 21: ThreadType+0x1B0 through TLR+0x1F8). Left 0, every free mutex looked held by the caller
        and the first heap lock aborted in pthread_mutex_lock. */
@@ -545,18 +540,18 @@ HosThread *hos_thread_of(uint64_t guest_tt) {
     HosThread *r = NULL;
     AcquireSRWLockShared(&threads_lock);
     for (int i = 0; i < nthreads; i++)
-        if (threads[i]->guest_tt == guest_tt) { r = threads[i]; break; }
+        if (threads[i]->head.guest_tt == guest_tt) { r = threads[i]; break; }
     ReleaseSRWLockShared(&threads_lock);
     return r;
 }
 
 Ctx *hos_boot_main_thread(uint64_t stack_size) {
     HosThread *t = (HosThread *)calloc(1, sizeof *t);
-    t->guest_tt = hos_sys_alloc(0x400, 0x10);      /* a ThreadType for the main thread; the SDK never made one */
+    t->head.guest_tt = hos_sys_alloc(0x400, 0x10); /* a ThreadType for the main thread; the SDK never made one */
     t->stack_size = stack_size;
     t->stack = hos_sys_alloc(stack_size, 0x1000);
     t->id = InterlockedIncrement64(&next_id);
-    t->priority = 44;                              /* main thread priority in TOTK's NPDM range */
+    t->head.priority = 44;                         /* main thread priority in TOTK's NPDM range */
     t->ideal_core = 0;
     t->started = 1;
     snprintf(t->name, sizeof t->name, "MainThread");
@@ -595,7 +590,7 @@ static DWORD WINAPI thread_main(void *p) {
        thread pointer at TLR+0x1F0. Without it every thread would share one DTV, and so every thread_local. */
     uint64_t hook = hos_thread_start_hook ? G64(hos_thread_start_hook) : 0;
     if (hook) {
-        c->x[0] = t->guest_tt;
+        c->x[0] = t->head.guest_tt;
         a64_icall(c, hook);
         if (G64(t->tlr + 0x1F0)) c->tpidr_el0 = G64(t->tlr + 0x1F0);
         if (hos_trace || env_on("HOS_TLS_TRACE"))
@@ -609,7 +604,7 @@ static DWORD WINAPI thread_main(void *p) {
     f(c);
     hook = hos_thread_exit_hook ? G64(hos_thread_exit_hook) : 0;
     if (hook) {
-        c->x[0] = t->guest_tt;
+        c->x[0] = t->head.guest_tt;
         a64_icall(c, hook);
     }
     if (hos_trace) hos_log("thread exit");
@@ -620,12 +615,12 @@ static DWORD WINAPI thread_main(void *p) {
 HosThread *hos_thread_create(uint64_t guest_tt, uint64_t entry, uint64_t arg, uint64_t stack, uint64_t stack_size,
                              int priority, int core) {
     HosThread *t = (HosThread *)calloc(1, sizeof *t);
-    t->guest_tt = guest_tt;
+    t->head.guest_tt = guest_tt;
     t->entry = entry;
     t->arg = arg;
     t->stack = stack;
     t->stack_size = stack_size;
-    t->priority = priority;
+    t->head.priority = priority;
     t->ideal_core = core;
     t->id = InterlockedIncrement64(&next_id);
     snprintf(t->name, sizeof t->name, "Thread_%llx", (unsigned long long)entry);
@@ -1354,7 +1349,7 @@ static HosThread *thread_arg(Ctx *c, uint64_t tt) {
     /* (the calling thread's own ThreadType, the usual case: GetThreadPriority(GetCurrentThread()) ~2,400 times a frame in
        Hyrule from the navigation workers: its record, without the scan of every thread under threads_lock; the SDK reads
        the priority from the ThreadType itself) */
-    if (cur && cur->guest_tt == tt) return cur;
+    if (cur && cur->head.guest_tt == tt) return cur;
     HosThread *t = hos_thread_of(tt);
     if (!t) hos_fatal(c, "unknown nn::os::ThreadType %#llx", (unsigned long long)tt);
     return t;
@@ -1399,7 +1394,7 @@ HLE(_ZN2nn2os13SetThreadNameEPNS0_10ThreadTypeEPKc) {
     if (hos_trace) hos_log("SetThreadName %s", t->name);
 }
 
-HLE(_ZN2nn2os16GetCurrentThreadEv) { RET(cur->guest_tt); }
+HLE(_ZN2nn2os16GetCurrentThreadEv) { RET(cur->head.guest_tt); }
 HLE(_ZN2nn2os11GetThreadIdEPKNS0_10ThreadTypeE) { RET(thread_arg(c, ARG(0))->id); }
 HLE(_ZN2nn2os17GetThreadPriorityEPKNS0_10ThreadTypeE) { RET((uint32_t)hos_thread_priority(thread_arg(c, ARG(0)), 0, 0)); }
 HLE(_ZN2nn2os20ChangeThreadPriorityEPNS0_10ThreadTypeEi) {
@@ -1601,10 +1596,10 @@ HLE(_ZN2nn2os11FreeTlsSlotENS0_7TlsSlotE) {
 /* (a slot is atomic, relaxed: vc_sync_tls writes the core cell's from the SetThreadCoreMask thread while this one runs,
    and lifted code reads and writes them so too, HosThreadHead) */
 HLE(_ZN2nn2os11GetTlsValueENS0_7TlsSlotE) {
-    RET((uint32_t)ARG(0) < HOS_TLS_SLOTS ? __atomic_load_n(&cur->tls_slots[(uint32_t)ARG(0)], __ATOMIC_RELAXED) : 0);
+    RET((uint32_t)ARG(0) < HOS_TLS_SLOTS ? __atomic_load_n(&cur->head.tls_slots[(uint32_t)ARG(0)], __ATOMIC_RELAXED) : 0);
 }
 HLE(_ZN2nn2os11SetTlsValueENS0_7TlsSlotEm) {
-    if ((uint32_t)ARG(0) < HOS_TLS_SLOTS) __atomic_store_n(&cur->tls_slots[(uint32_t)ARG(0)], ARG(1), __ATOMIC_RELAXED);
+    if ((uint32_t)ARG(0) < HOS_TLS_SLOTS) __atomic_store_n(&cur->head.tls_slots[(uint32_t)ARG(0)], ARG(1), __ATOMIC_RELAXED);
 }
 
 /* ---- ticks ------------------------------------------------------------------------------------------------- */
@@ -1858,7 +1853,7 @@ static int vc_pref_core(HosThread *t) {
     uint32_t wm = 0;
     const int seam = hos_thread_wrapper_mask(t, &wm);
     if (seam && slot >= 0 && slot < HOS_TLS_SLOTS && !core_tls_alias_now()) {
-        const uint64_t cached = __atomic_load_n(&t->tls_slots[slot], __ATOMIC_RELAXED);
+        const uint64_t cached = __atomic_load_n(&t->head.tls_slots[slot], __ATOMIC_RELAXED);
         if (cached > 0 && cached <= (uint64_t)vc_cores()) c = (int)cached - 1;
     }
     if (c < 0 && t->vc_last > 0) c = t->vc_last - 1;
@@ -1911,7 +1906,7 @@ static void vc_sync_tls(HosThread *t, int c) {
     AcquireSRWLockExclusive(&tls_slot_lock);
     const int slot = core_tls_slot;   /* (validated, then held: a free clears it under this lock) */
     if (slot >= 0 && slot < HOS_TLS_SLOTS && !core_tls_alias_now())
-        __atomic_store_n(&t->tls_slots[slot], mask == 0 || (mask & (mask - 1)) == 0 ? (uint64_t)c + 1 : 0, __ATOMIC_RELAXED);
+        __atomic_store_n(&t->head.tls_slots[slot], mask == 0 || (mask & (mask - 1)) == 0 ? (uint64_t)c + 1 : 0, __ATOMIC_RELAXED);
     ReleaseSRWLockExclusive(&tls_slot_lock);
 }
 

@@ -53,6 +53,7 @@ typedef struct { void *p; } CONDITION_VARIABLE, *PCONDITION_VARIABLE;
 #define SRWLOCK_INIT {0}
 #define HOS_TLS_SLOTS 16
 typedef struct { uint64_t x[32]; volatile int poll; } Ctx;
+typedef struct HosThreadHead { uint64_t guest_tt; uint64_t tls_slots[HOS_TLS_SLOTS]; int32_t priority; } HosThreadHead;
 static int64_t now_ns = 1000000000;
 static int64_t hos_now_ns(void) { return now_ns; }
 enum { HOS_CHAIN_WAIT = 1, HOS_CHAIN_WOKE, HOS_CHAIN_SIGNAL, HOS_CHAIN_SLEEP, HOS_CHAIN_AWAKE, HOS_CHAIN_PRESENT };
@@ -125,7 +126,7 @@ static void check(int ok, const char *what) { if (!ok) { printf("FAIL: %s\n", wh
 static void thread(HosThread *t, const char *name, int prio, uint64_t mask) {
     memset(t, 0, sizeof *t);
     snprintf(t->name, sizeof t->name, "%s", name);
-    t->priority = prio, t->core_mask = mask, t->ideal_core = -2;
+    t->head.priority = prio, t->core_mask = mask, t->ideal_core = -2;
 }
 int main(void) {
     HosThread t, other;
@@ -138,7 +139,7 @@ int main(void) {
 
     thread(&t, "mask0", 16, 0);
     wrapper_valid = 1, wrapper_mask = 0, alias_now = 0;
-    t.tls_slots[0] = 2;   /* core 1 + 1, the cell the trampoline wrote */
+    t.head.tls_slots[0] = 2;   /* core 1 + 1, the cell the trampoline wrote */
     check(vc_pref_core(&t) == 1, "mask 0 prefers the core the guest cached");
     alias_now = 1;
     check(vc_pref_core(&t) == 0, "a stale/aliased cell is not trusted");
@@ -176,38 +177,38 @@ int main(void) {
     /* the TLS cell follows the core on every take and on a same-core mask change */
     wrapper_valid = 1, wrapper_mask = 2, alias_now = 0;
     thread(&t, "cell", 16, 2);
-    t.tls_slots[0] = 9;
+    t.head.tls_slots[0] = 9;
     vc_take(&t, 1);
-    check(t.tls_slots[0] == 2, "a take writes core + 1");
-    t.core_mask = 3, t.tls_slots[0] = 9;
+    check(t.head.tls_slots[0] == 2, "a take writes core + 1");
+    t.core_mask = 3, t.head.tls_slots[0] = 9;
     vc_take(&t, 0);
-    check(t.tls_slots[0] == 0, "a multi-bit mask clears the cell");
+    check(t.head.tls_slots[0] == 0, "a multi-bit mask clears the cell");
     t.core_mask = 2;
-    t.vc_held = 2, t.tls_slots[0] = 9;
+    t.vc_held = 2, t.head.tls_slots[0] = 9;
     vc_note_mask_change(&t);
-    check(t.vc_kick == 0 && t.tls_slots[0] == 2, "a same-core mask change syncs the cell");
+    check(t.vc_kick == 0 && t.head.tls_slots[0] == 2, "a same-core mask change syncs the cell");
 
     /* a free between the alias check and the store cannot turn the slot into -1 */
     wrapper_valid = 1, wrapper_mask = 2, alias_now = 0;
     thread(&t, "freed", 16, 2);
     core_tls_slot = 3;
-    t.tls_slots[3] = 0;
+    t.head.tls_slots[3] = 0;
     alias_frees = 1;
     vc_sync_tls(&t, 0);
     alias_frees = 0;
     check(t.core_mask == 2, "a freed slot never becomes a negative index");
-    check(t.tls_slots[3] == 1, "the slot validated before the free is the one written");
+    check(t.head.tls_slots[3] == 1, "the slot validated before the free is the one written");
 
     /* a free and reallocation on another thread cannot land between the check and the store */
     wrapper_valid = 1, wrapper_mask = 2, alias_now = 0;
     thread(&t, "raced", 16, 2);
-    core_tls_slot = 3, t.tls_slots[3] = 0;
+    core_tls_slot = 3, t.head.tls_slots[3] = 0;
     alias_helper_start.store(0), alias_helper_done.store(0), alias_helper_blocked.store(0);
     std::thread helper(alias_helper);
     alias_thread_arm = 1;
     vc_sync_tls(&t, 0);
     helper.join();
-    check(t.tls_slots[3] == 1, "the slot lock makes the free wait for the store");
+    check(t.head.tls_slots[3] == 1, "the slot lock makes the free wait for the store");
     check(core_tls_slot == 5, "the free and reallocation finish after the store");
     alias_thread_arm = 0;
     core_tls_slot = 0;
@@ -216,7 +217,7 @@ int main(void) {
     thread(&t, "outside", 16, 0x40);
     wrapper_valid = 1, wrapper_mask = 0x40, alias_now = 0;
     t.vc_held = 1, t.vc_last = 1, t.ideal_core = 0, t.vc_kick = 0;
-    t.tls_slots[0] = 2;   /* the guest cached core 1 */
+    t.head.tls_slots[0] = 2;   /* the guest cached core 1 */
     vc_nq = 0;
     memset(vc_owner, 0, sizeof vc_owner);
     vc_owner[0] = &t;
@@ -227,7 +228,7 @@ int main(void) {
     vc_note_mask_change(&t);
     check(t.vc_kick == 0, "an out-of-range mask change does not queue a move");
     vc_take(&t, 0);
-    check(t.tls_slots[0] == 1, "the pinned thread's cell is its core + 1");
+    check(t.head.tls_slots[0] == 1, "the pinned thread's cell is its core + 1");
 
     if (!bad) puts("ok");
     return bad;

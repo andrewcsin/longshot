@@ -39,6 +39,8 @@ RUN_ALL_MODULES = ["lz4"]
 
 ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 sys.path.insert(0, os.path.join(ROOT, "nx2"))
+sys.path.insert(0, os.path.join(ROOT, "tests"))
+import mods_build  # noqa: E402  (write_lists: mods.json and its trust file, where acceptance is read)
 import kit  # noqa: E402,F401  (a64-kit on the path)
 import exefs_modules as em  # noqa: E402
 import exefs_patches as ep  # noqa: E402
@@ -277,8 +279,7 @@ def main():
         listed.append({"id": "local/k-changed", "enabled": True, "accepted": "fnv1a64:0123456789abcdef"})
 
         def put_list():
-            with open(os.path.join(game, "mods.json"), "w") as f:
-                json.dump({"mods": listed}, f)
+            mods_build.write_lists(os.path.join(game, "mods.json"), listed)
         put_list()
         logged = []
         files = em.collect(exefs, game, work, log=logged.append)
@@ -308,11 +309,9 @@ def main():
             return real(*args, **kw)
         user_dir = os.path.join(tmp, "user")
         os.makedirs(user_dir)
-        with open(os.path.join(user_dir, "mods.json"), "w") as f:
-            json.dump({"mods": [accepted("c-hooker", False), accepted("a-bridge")]}, f)
+        mods_build.write_lists(os.path.join(user_dir, "mods.json"), [accepted("c-hooker", False), accepted("a-bridge")])
         given = os.path.join(tmp, "given.json")   # (make_game.py --mods)
-        with open(given, "w") as f:
-            json.dump({"mods": [{"id": "local/a-bridge", "enabled": True}, accepted("b-bridge")]}, f)
+        mods_build.write_lists(given, [{"id": "local/a-bridge", "enabled": True}, accepted("b-bridge")])
         ep.ordered = spy
         try:
             for user, given_list in ((None, None), (user_dir, None), (user_dir, given)):

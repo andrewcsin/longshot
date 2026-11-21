@@ -142,6 +142,8 @@ void modrt_control_hook(int (*set)(const char *id, int on)) { (void)set; }
 int modrt_system_scan_always(const char *game_dir, ModRtSystemAdd *add) {
     return stub_system(game_dir, add);
 }
+/* (host/broker.h's, which mods.c asks to keep the player's yes in mods-trust.json: no broker here, so mods.c writes it) */
+int hos_broker_trust_set(const char *id, const char *key, const char *value) { (void)id; (void)key; (void)value; return -1; }
 /* (host/texture_packs.h's, which mods.c calls with the manifest mods that load: none here, so it is never called) */
 void hos_texture_packs_start(const char *game_dir, const char *cache_dir, const char *const *ids, int n) {
     (void)game_dir; (void)cache_dir; (void)ids; (void)n;

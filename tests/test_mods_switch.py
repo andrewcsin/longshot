@@ -224,7 +224,7 @@ def write_state(game, text):
         code = ep.code_hash(str(game / "mods" / entry["id"][len("local/"):]))
         if code:
             entry["accepted"] = code
-    (game / "mods.json").write_text(json.dumps({"mods": mods}), encoding="utf-8")
+    mods_build.write_lists(game / "mods.json", mods)
 
 
 def main():

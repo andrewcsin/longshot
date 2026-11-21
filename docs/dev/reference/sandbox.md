@@ -50,7 +50,7 @@ a folder, a file or a device the rules do not give. Report it with both logs.
 | the Vulkan drivers and layers the system, `~/.local/share/vulkan`, `~/.config/vulkan` and the `VK_*` variables name, and the folders their libraries are in (the Steam overlay's, MangoHud's); MangoHud's and vkBasalt's settings | the shader caches: Mesa's (`~/.cache/mesa_shader_cache*`, or `MESA_SHADER_CACHE_DIR`), AMDVLK's (`~/.cache/AMD/VkCache`), NVIDIA's (`~/.cache/nvidia`, or `__GL_SHADER_DISK_CACHE_PATH`); Steam's `STEAM_FOSSILIZE_DUMP_PATH` |
 | `LD_LIBRARY_PATH`, `LD_PRELOAD` and its folders; Steam's `linux64`, `ubuntu12_*` and runtime, when Steam started the game | a private `/tmp/longshot-<uid>`, which the game gets as `TMPDIR`; `/dev/shm` (the Steam overlay) |
 | X11's cookie, PulseAudio's cookie, PipeWire's and ALSA's settings, `~/.drirc` | `LONGSHOT_NFC_DIR`, `HOS_CONTROL`'s folder; `~/.local/share/longshot/nfc` |
-| `--romfs`, the image, `HOS_ENV_FILE`, `HOS_MODS`; `RX_VK_DLSS_DIR` when it holds DLSS's runtime; `~/.local/share/longshot/ngx` | the folders of diagnostic switches set in the real environment (`RX_VK_SHOTS`, `HOS_PROFILE_DIR`, `RX_VK_FRAME_LOG`'s, the dumps'), never the home, the root or a system folder |
+| `--romfs`, the image, `HOS_ENV_FILE`, `HOS_MODS`; `RX_VK_DLSS_DIR` when it holds DLSS's runtime; `~/.local/share/longshot/ngx`; `mods-trust.json` beside `mods.json` (made first when missing: the code the player accepted and the unsafe tier's grants, which only the broker writes, [mods.md](mods.md#the-trust-file)) | the folders of diagnostic switches set in the real environment (`RX_VK_SHOTS`, `HOS_PROFILE_DIR`, `RX_VK_FRAME_LOG`'s, the dumps'), never the home, the root or a system folder |
 
 **Devices**, by class, with their ioctls: the GPU (`/dev/dri`, NVIDIA's nodes, `/dev/dma_heap`, `/dev/udmabuf`),
 controllers (`/dev/input`; the `/dev/hidraw*` there at the start), sound (`/dev/snd`) and USB (`/dev/bus/usb`).
@@ -109,6 +109,11 @@ not, and nothing more:
   report file to the address in the game folder's `longshot_version.txt`, which it read itself before the game was
   confined, over https, with no redirect followed; at most three a run, 8 MiB each, one at a time.
 - **The session bus's filter**: a few calls of the screensaver's and gamemode's, nothing else ([below](#the-session-bus)).
+- **Keeping the player's yes** (`BROKER_TRUST`): a mod's code accepted and the unsafe tier's grants, in `mods-trust.json`,
+  which the confined game can read and never write, so it cannot accept its own code for a later start that is not
+  confined. The game names the file before it confines itself; the broker checks the value's form, writes the file in
+  place, shows nothing (the player's yes was the game's prompt) and says each on its standard error, at most 256 a run
+  ([mods.md](mods.md#the-trust-file)).
 - **Opening a link or a folder** (the crash window's Report manually and Open the log folder): https links under the
   crash window's issue address and Longshot's own pages; folders and `.txt`, `.json` and `.log` files under the game
   folder's `logs/` and `bug-reports/` (links followed first, so one pointing out of them is refused); one a second.
@@ -198,7 +203,7 @@ again (`SetNamedSecurityInfoW`; the confined game cannot grant itself anything).
 | Read (and run) | Written |
 |---|---|
 | the game folder, and what is in it (`bin\`, `romfs\`, `mods\`, `image.bin`); never written | the game folder's `cache\`, `logs\`, `bug-reports\`, `modcache\`, `perf_pending\`, `perf_sent\`, `user\` |
-| a `--romfs`, an image or `HOS_MODS` elsewhere; `HOS_ENV_FILE`, `SDL_GAMECONTROLLERCONFIG_FILE` | the user folder's (`--user`, the launcher's `%APPDATA%\Longshot`) `save\`, `temp\`, `cache\`, `nfc\`, `logs\`, `modcache\`, `modstore\`; the user folder itself is only listed (the launcher keeps its own `launcher\` there) |
+| a `--romfs`, an image or `HOS_MODS` elsewhere; `HOS_ENV_FILE`, `SDL_GAMECONTROLLERCONFIG_FILE`; `mods-trust.json` beside `mods.json`, read alone (the broker writes it) | the user folder's (`--user`, the launcher's `%APPDATA%\Longshot`) `save\`, `temp\`, `cache\`, `nfc\`, `logs\`, `modcache\`, `modstore\`; the user folder itself is only listed (the launcher keeps its own `launcher\` there) |
 | what every AppContainer may read: Windows, Program Files, the drivers (`ALL APPLICATION PACKAGES`) | the settings file, `mods.json` (`HOS_MODS_LIST`'s when the launcher names one), the mods' items journal beside the settings and the game folder's `language.txt`, written in place (made first when missing) |
 | | the drivers' shader caches under `%LOCALAPPDATA%`: `NVIDIA\DXCache`, `NVIDIA\GLCache`, `AMD\VkCache`, `AMD\DxCache`, `AMD\DxcCache`, `Intel\ShaderCache`, `D3DSCache`; the NFC tags' folder (`%LOCALAPPDATA%\Longshot\nfc`, or `LONGSHOT_NFC_DIR`) |
 
@@ -213,7 +218,7 @@ set its grant (a few seconds on a slow disk); later starts find it there.
 
 **The broker** (`host/broker_windows.c`) speaks the same messages as Linux's, over a named pipe whose permissions name
 the container alone and that only a process in the game's job and container may use: sending a crash report (opened as the game would open it, so the broker reads nothing the game
-could not), opening links and the log folders, mods' network and local IPC (the engine of `host/broker_net.c`, on a channel of
+could not), opening links and the log folders, keeping the player's yes in `mods-trust.json`, mods' network and local IPC (the engine of `host/broker_net.c`, on a channel of
 its own: a local endpoint's pipe, which a container cannot open, is opened there), performance summaries and the Downloads folder:
 
 - **A performance summary** is named by its path, which the broker opens as the game (impersonating it), then posts as

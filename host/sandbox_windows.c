@@ -48,6 +48,7 @@
 #include "broker_net.h"
 #include "hos_atomic_file.h"
 #include "mods_list.h"
+#include "mods_trust.h"   /* (mods-trust.json: read by the game, kept by the broker) */
 #include "mod_archive.h"   /* (a package's mod.json: script_mod_in) */
 #include "options_path.h"
 #include "sandbox_win_plan.h"
@@ -615,10 +616,14 @@ static int relaunch(int argc, char **argv, const char *game, const char **why) {
     prepare_file(options, env("HOS_OPTIONS_FILE") ? NULL : keep("%s\\longshot_options.ini", game), has_settings, "");
     const char *mods_list = mods_list_path(game);
     char items[SBXW_PATH_MAX];   /* (the mods' items journal, beside the settings: sbxw_plan grants it, once it is there) */
+    static char trust[SBXW_PATH_MAX + 16];   /* (mods-trust.json: read by the game alone; the broker keeps it) */
+    if (!mods_trust_path(mods_list, game, trust, sizeof trust)) trust[0] = 0;
+    hos_broker_trust_file(trust);
     if (is_dir(mods_root(game))) {
         /* (nothing is carried into HOS_MODS_LIST's list, as host/mods.c carry_state has it) */
         const int own = env("HOS_OPTIONS_FILE") || env("HOS_MODS_LIST");
         prepare_file(mods_list, own ? NULL : keep("%s\\mods.json", game), is_mods_list, "{\n  \"mods\": []\n}\n");
+        if (trust[0]) prepare_file(trust, NULL, is_mods_list, "{\n  \"mods\": []\n}\n");
         if (sbxw_items_file(options, items, sizeof items)) prepare_file(items, NULL, NULL, "");
     }
     hos_language_txt_ensure();
@@ -626,7 +631,7 @@ static int relaunch(int argc, char **argv, const char *game, const char **why) {
     SbxwInput in;
     memset(&in, 0, sizeof in);
     in.game_dir = game, in.user_dir = f.user;
-    in.options_file = if_there(options), in.mods_list = if_there(mods_list);
+    in.options_file = if_there(options), in.mods_list = if_there(mods_list), in.mods_trust = trust[0] ? if_there(trust) : NULL;
     in.mods_dir = is_dir(mods_root(game)) ? mods_root(game) : NULL;
     in.romfs = is_dir(f.romfs) ? f.romfs : NULL;
     in.image = f.image && exists(f.image) ? f.image : NULL;

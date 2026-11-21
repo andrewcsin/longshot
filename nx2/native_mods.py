@@ -4,7 +4,7 @@ compiler that builds the game, for the same target, into a shared library of its
 the game: changing a native mod compiles that mod again (seconds), and nothing of the game.
 
 Such a mod runs as the player, so it is taken only as the player accepted it: its code hash (host/mods.c manifest_code_hash,
-nx2/mod_sites.py code_hash: its native/ files and its sites.toml) is the one mods.json's "accepted" keeps for it, and it holds
+nx2/mod_sites.py code_hash: its native/ files and its sites.toml) is the one mods-trust.json's "accepted" keeps for it, and it holds
 the permission native.
 
 At the build (nx2/make_game.py, once the game folder holds the new game): collect() finds the folders with mod.json and
@@ -293,8 +293,8 @@ def sources(path):
 def collect(game, user=None, mods=None, log=print, work=None):
     """The mods with native/, folders and packages, in mods.json's order (those it does not name after, by their ids): [{id,
     path, hash, take, why, native, package}]. take: it holds native, its "native" field is right, and it is accepted as it is
-    now (its hash is the entry's "accepted"). On or off, as for code mods: the build takes every accepted mod (a library
-    nobody turns on is not loaded). A package's path is its extracted code's folder under work (<work>/native/packages; a
+    now (its hash is its "accepted" in the trust file, exefs_patches.read_trust: never mods.json's). On or off, as for code
+    mods: the build takes every accepted mod (a library nobody turns on is not loaded). A package's path is its extracted code's folder under work (<work>/native/packages; a
     temporary folder's when work is None), package the package's own path"""
     import exefs_patches
     root = exefs_patches.mods_root(game)
@@ -324,11 +324,12 @@ def collect(game, user=None, mods=None, log=print, work=None):
         log("native mods: %s cannot be read (%s): no native mod is built" % (listed, e))
         entries = None
     order = {}
-    for i, (ident, on, acc) in enumerate(entries or []):
-        order.setdefault(ident, (i, on, acc))
+    for i, (ident, on, _) in enumerate(entries or []):   # (mods.json's "accepted" is no acceptance: the trust file's is)
+        order.setdefault(ident, (i, on))
+    trusted, bad = exefs_patches.read_trust(listed, log, game) if entries is not None else ({}, False)
     out = []
     for rel, path, ident, perms, pack in sorted(found, key=lambda f: (order.get(f[2], (len(order),))[0], f[2])):
-        _, _, acc = order.get(ident, (None, True, None))
+        acc = trusted.get(ident)
         broken = pack[1] if pack else ""
         h = mod_sites.code_hash(path) if not pack or pack[2] else None
         m = {"id": ident, "path": path, "hash": h or "", "take": False, "why": broken, "native": None,
@@ -342,6 +343,8 @@ def collect(game, user=None, mods=None, log=print, work=None):
             pass
         elif entries is None:
             m["why"] = "mods.json cannot be read"
+        elif bad:
+            m["why"] = "mods-trust.json is not a list"
         elif PERMISSION not in perms:
             m["why"] = "its mod.json does not ask for the permission native, which native code needs"
         elif h == "unnamed":   # (host/mods.c: never accepted, so never built)

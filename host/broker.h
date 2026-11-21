@@ -56,6 +56,15 @@ int hos_broker_perf_send(const char *path);
    file; Windows writes them to a file of the confined game's own temp folder first, which the broker reads as the game */
 int hos_broker_save_download(const char *name, const void *data, size_t size, int show, char *dir, size_t cap, int *where);
 
+/* (host/sandbox_linux.c and sandbox_windows.c, before the broker starts) the trust file (host/mods_trust.h: the game's list's,
+   mods-trust.json) the broker keeps the player's yes in: named before the game is confined, so the confined game cannot
+   name another */
+void hos_broker_trust_file(const char *path);
+/* (host/mods.c) the player's yes (a mod's code accepted: key "accepted", value its hash; the unsafe tier's grants: "granted",
+   a JSON array) kept by the broker in the trust file, which the confined game cannot write; the broker shows nothing:
+   1 kept, 0 refused or failed, -1 no broker (an unconfined game writes the file itself) */
+int hos_broker_trust_set(const char *id, const char *key, const char *value);
+
 #ifdef _WIN32
 /* (Windows, host/sandbox_windows.c) the outer process's broker over the pipe it made, until every process of the job (the
    confined game, its restarts, its crash window) has ended: the confined game's exit code. pipe: the first instance, made by

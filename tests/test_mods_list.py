@@ -716,7 +716,7 @@ def fnv32(raw):
 
 
 def code_hash(folder):
-    """A mod's code as mods.json's "accepted" keeps it, worked out here on its own (host/mods.c code_hash, nx2/exefs_patches.py
+    """A mod's code as mods-trust.json's "accepted" keeps it, worked out here on its own (host/mods.c code_hash, nx2/exefs_patches.py
     code_hash): SHA-256 over each .ips, .pchtxt and subsdk* file of the exefs folder by its name's bytes, each as its name, a
     0 byte, its size (8 bytes, little-endian) and its bytes: "sha256:<64 hex>" (a hash an update cannot be made to collide
     with, as it could with FNV-1a)"""

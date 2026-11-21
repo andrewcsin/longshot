@@ -287,6 +287,42 @@ def read_entries(path):
         return parse_entries(f.read(LIST_MAX))   # (no more is read: a file of that size is refused)
 
 
+TRUST_SUFFIX = "-trust.json"   # (host/mods_trust.h MODS_TRUST_SUFFIX)
+
+
+def trust_file(list_path, game=None):
+    """The trust file of a list (host/mods_trust.c mods_trust_path): its name without ".json" (when it has it), then
+    "-trust.json", beside it (mods.json's is mods-trust.json); in the game folder when the list is in the game folder's user/
+    folder, which the sandbox lets the game write. It keeps the code the player accepted ("accepted") and the unsafe tier's
+    grants, where the confined game cannot write; the build reads acceptance there alone"""
+    folder, name = os.path.split(list_path)
+    head = name[:-5] if name.endswith(".json") and len(name) > 5 else name
+    if game and os.path.basename(folder) == "user" and \
+            os.path.normcase(os.path.abspath(os.path.dirname(folder))) == os.path.normcase(os.path.abspath(game)):
+        folder = game
+    return os.path.join(folder, head + TRUST_SUFFIX)
+
+
+def read_trust(list_path, log=None, game=None):
+    """({id: accepted}, bad) of the trust file beside the list at list_path (parse_entries: the first "accepted" of an
+    entry counts, "" one that is not a string, None none): an "accepted" in mods.json itself is no acceptance. bad when the
+    file is there and not a list (as host/mods.c trust_bad: nothing of it counts, and no hash is taken once); ({}, False)
+    with no file"""
+    path = trust_file(list_path, game) if list_path else None
+    if not path or not os.path.exists(path):
+        return {}, False
+    try:
+        entries = read_entries(path)
+    except (OSError, ValueError) as e:
+        if log:
+            log("exefs: %s is not a list (%s): no mod's code is accepted from it, as in the game" % (path, e))
+        return {}, True
+    out = {}
+    for ident, _, acc in entries:
+        out.setdefault(ident, acc)   # (an id twice: its first entry counts)
+    return out, False
+
+
 def ordered(mods, state_path, old_path=None, log=None, beside=None, accepted=None):
     """[(name, path, on)] in the list's order: those mods.json (state_path) names, in its order and with its switches, then
     the rest by name, on (host/mods.c read_state). A mod's id there is "local/" and its name, byte for byte. A file that is
@@ -391,7 +427,7 @@ def code_bytes(path):
 
 
 def code_hash(mod_path):
-    """The hash of a mod's code, as mods.json's "accepted" keeps it: SHA-256 over each code file (code_files) as its
+    """The hash of a mod's code, as mods-trust.json's "accepted" keeps it: SHA-256 over each code file (code_files) as its
     name's bytes, a 0 byte, its size (8 bytes, little-endian) and its bytes: "sha256:<64 hex>"; None for a mod without code,
     "unreadable" when a code file cannot be read or is larger than CODE_FILE_MAX (never accepted; such a file is not read),
     "unnamed" when a code file's name is not listable (never accepted; no file is read).
@@ -420,7 +456,7 @@ def code_hash(mod_path):
 def taken_before(game, name, mod_path):
     """The migration from the builds before mods asked first (host/mods.c built_before): every patch file of the mod, as it is
     now, is one the last build applied (the game folder's exefs_patches.txt: code, data, or nothing to apply in this version),
-    and it has no code module. Only for a mod whose entry has no "accepted" key, and only from a list a build before wrote:
+    and it has no code module. Only for a mod the trust file has no "accepted" for, and only from a list a build before wrote:
     one whose first line does not start with LIST_HEADER (a list of these builds is never a way to take a mod's code unasked,
     whatever names it holds). The list is read as the game reads it (host/mods.c built_before, read_text): under 16 MB, up to
     a NUL, lines ending at line feeds alone (a carriage return before one dropped), the first line for a file counting, a
@@ -894,7 +930,8 @@ def mods_in_order(game, user=None, mods=None, said=None):
     """The mods as the build takes them, one rule for the patch files and the code modules (nx2/exefs_modules.py):
     ([(name, path, on)] in the list's order, {name: why its code is left out}). The list is list_file's (user, mods: as
     collect has them), read by ordered; a mod whose code (code_hash: its patch files and code modules) is not the one its
-    entry's "accepted" keeps is in the dict whatever its switch, but for the migration (taken_before), as in the game.
+    entry in the trust file (read_trust: never mods.json's "accepted") keeps is in the dict whatever its switch, but for
+    the migration (taken_before), as in the game.
     Which list was read, and why, is appended to said: the callers say it when a mod has the files they take"""
     said = [] if said is None else said
     root = mods_root(game)
@@ -906,9 +943,10 @@ def mods_in_order(game, user=None, mods=None, said=None):
         old = beside = None
     elif os.path.normcase(os.path.abspath(beside)) == os.path.normcase(os.path.abspath(listed)):
         beside = None   # (the list is the game folder's)
-    accepted = {}
-    mods = ordered(find_mods(root), listed, old, said.append, beside, accepted)
-    bad = accepted.pop("", False)
+    listing = {}   # (ordered's: "" when mods.json is not a list; its "accepted" are no acceptance)
+    mods = ordered(find_mods(root), listed, old, said.append, beside, listing)
+    accepted, trust_bad = read_trust(listed, said.append, game)   # (the trust file's alone, which the confined game cannot write)
+    bad = listing.pop("", False) or trust_bad
     # (a mod's code is taken only as the player accepted it, on or off: else its files are left out, "unaccepted")
     asks = {}
     for name, path, on in mods:
@@ -926,7 +964,8 @@ def mods_in_order(game, user=None, mods=None, said=None):
         if acc is None:   # (never accepted: its files are read only for the migration, from a list of a build before)
             if not bad and taken_before(game, name, path) and code_hash(path).startswith("sha256:"):
                 said.append("exefs: %s: its code is in the game already (the last build applied these patch files, before "
-                            "mods asked first): taken as accepted; the game keeps it in mods.json at its next start" % name)
+                            "mods asked first): taken as accepted; the game keeps it in %s at its next start"
+                            % (name, trust_file(listed, game)))
             else:
                 asks[name] = "not accepted yet: the Mods tab asks first"
             continue

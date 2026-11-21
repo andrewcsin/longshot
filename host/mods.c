@@ -63,6 +63,8 @@
 #include "mod_watch.h"
 #include "mod_archive.h"
 #include "mods_list.h"
+#include "broker.h"   /* (hos_broker_trust_set: a confined game's yes kept by the broker) */
+#include "mods_trust.h"   /* (code acceptance and the unsafe tier's grants: mods-trust.json, which the confined game cannot write) */
 #include "options_path.h"
 #include "modcache.h"
 #include "restbl.h"
@@ -143,12 +145,13 @@ typedef struct {
     int cheat_count;                        /* cheats.c: the cheats of its file */
     char detail[320], note[1024];           /* the Mods tab's lines (mod_text): a note can say many things at once */
     /* its code (code_hash): ExeFS patch files and code modules. A mod with code is off until the player accepts its warning
-       (the Mods tab), and again when its code changes: accepted, the hash is kept in its entry in mods.json ("accepted") */
+       (the Mods tab), and again when its code changes: accepted, the hash is kept in its entry in mods-trust.json ("accepted",
+       host/mods_trust.h: never mods.json, which the confined game writes) */
     char code[80];                          /* "sha256:<64 hex>", "" for a mod without code */
     int code_patches, code_modules;         /* what its code is: patch files, code modules (exefs/subsdk*) */
     int asks;                               /* its code is not accepted (as it is now): off, and the tab shows the warning */
     int code_changed;                       /* (asks) it was accepted, and its code has changed since */
-    int accept_save;                        /* the hash goes into its entry at the next write (accepted in the tab, or taken once) */
+    int accepted_now;                       /* its code accepted in this run (the tab, or taken once): a build is still to come */
     /* (Modding API spec 8.4) on, with code the build did not take (new, edited, or accepted since the build): held back whole
        until it is built in, its RomFS files and cheats too (a mod with its files and without its code is a broken mod).
        hold_back sets it after exefs_status, before the files are indexed */
@@ -561,6 +564,10 @@ static int mod_cmp(const void *a, const void *b) { return _stricmp(((const Mod *
 
 /* ---- mods.json: the order and the switches (and the cheats', cheats.c). mods_list.h reads and writes its text */
 static ModsList list;   /* the file as last read or written: every entry, those of mods that are not there too, and what else it holds */
+/* (longshot) mods-trust.json beside it (host/mods_trust.h), as last read: the code the player accepted and the unsafe tier's
+   grants. trust_bad: there and not a list (nothing of it counts, and no hash is taken once) */
+static ModsList trust;
+static int trust_bad;
 typedef struct { char *key; int on; } CheatSwitch;
 static CheatSwitch *cheat_switches;   /* the cheats switched in this run (the others' switches are the list's) */
 static int ncheat_switches;
@@ -633,6 +640,57 @@ static int write_file(const char *path, const char *text, size_t len) {
     return 0;
 }
 
+/* (longshot) the trust file, read again (at the start, and after a yes is kept): nothing of a file that is not a list */
+static char trust_path[MAX_PATH + 16], trust_game_dir[MAX_PATH];   /* (the game folder: state_file's) */
+static void read_trust(void) {
+    mods_list_free(&trust);
+    memset(&trust, 0, sizeof trust);
+    trust_bad = 0;
+    if (!mods_trust_path(state_path, trust_game_dir, trust_path, sizeof trust_path)) trust_path[0] = 0;
+    if (!trust_path[0] || !path_exists(trust_path)) return;
+    size_t len = 0;
+    const char *why = "";
+    char *text = read_bytes(trust_path, MODS_LIST_MAX, &len, &why);
+    if (!text || !mods_list_parse(&trust, text, len, &why)) {
+        memset(&trust, 0, sizeof trust);
+        trust_bad = 1;
+        hos_log("mods: %s is not a list (%s): no mod's code is accepted and no unsafe permission granted from it", trust_path, why);
+    }
+    free(text);
+}
+/* id's entry in the trust file, NULL none (an id twice: the first) */
+static const ModsListMod *trusted(const char *id) {
+    for (int e = 0; id && e < trust.nmods; e++)
+        if (!strcmp(trust.mods[e].id, id)) return &trust.mods[e];
+    return NULL;
+}
+/* the trust entry's key as mods.json's "granted" holds it (JSON text), NULL none */
+static const char *trusted_raw(const char *id, const char *key) {
+    const ModsListMod *m = trusted(id);
+    for (int x = 0; m && x < m->nextra; x++)
+        if (!strcmp(m->extra[x].key, key)) return m->extra[x].value;
+    return NULL;
+}
+/* The player's yes kept in the trust file: id's key set to value (host/mods_trust.h). A confined game cannot write the file:
+   it asks the broker to (hos_broker_trust_set, which shows nothing itself); an unconfined one, with no broker, writes it in
+   place. 1 kept (and read again) */
+static int trust_keep(const char *id, const char *key, const char *value) {
+    if (list_read_only || !trust_path[0]) return 0;
+    int kept = hos_broker_trust_set(id, key, value);
+    if (kept < 0) {   /* (no broker: the game is not confined, and writes it itself) */
+        size_t len = 0, out_len = 0;
+        const char *why = "";
+        char *text = path_exists(trust_path) ? read_bytes(trust_path, MODS_LIST_MAX, &len, &why) : NULL;
+        char *out = mods_trust_edit(text, len, id, key, value, &out_len, &why);
+        kept = out && mods_trust_write_file(trust_path, out, out_len);
+        if (!out) hos_log("mods: %s: %s not kept in %s (%s)", id, key, trust_path, why);
+        free(text), free(out);
+    }
+    if (!kept) hos_log("mods: %s: %s could not be kept in %s: it is asked again at the next start", id, key, trust_path);
+    read_trust();
+    return kept > 0;
+}
+
 /* Where mods.json is: HOS_MODS_LIST=<path> when it is set (the launcher keeps one list per instance and names it at every
    start: that file is read and written, nothing is carried into it and no note is left for the build, which the launcher
    tells with make_game.py --mods); else beside the player's settings file (host/options_path.c chose it: HOS_OPTIONS_FILE's
@@ -649,6 +707,7 @@ static void state_file(const char *game_dir) {
                 : sep ? snprintf(state_path, sizeof state_path, "%.*smods.json", (int)(sep + 1 - options), options) : -1;
     if (n < 0 || n >= (int)sizeof state_path) snprintf(state_path, sizeof state_path, "%smods.json", game_dir);
     snprintf(old_state_path, sizeof old_state_path, "%slongshot_mods.txt", game_dir);
+    snprintf(trust_game_dir, sizeof trust_game_dir, "%s", game_dir);
     snprintf(state_note, sizeof state_note, "%smodcache/mods_json.txt", game_dir);
     snprintf(built_path, sizeof built_path, "%sexefs_patches.txt", game_dir);
 }
@@ -958,7 +1017,7 @@ static void package_code_hash(Mod *m) {
     else snprintf(m->code, sizeof m->code, "unreadable");
 }
 
-/* The hash of a mod's code, as mods.json's "accepted" keeps it and nx2/exefs_patches.py code_hash makes it: SHA-256 over
+/* The hash of a mod's code, as mods-trust.json's "accepted" keeps it and nx2/exefs_patches.py code_hash makes it: SHA-256 over
    each code file of its exefs folder (a patch file, .ips or .pchtxt; a code module, subsdk*: any case), in the order of
    their names' bytes, each as its name's bytes, a 0 byte, its size (8 bytes, little-endian) and its bytes. "sha256:" and 64
    lower-case hex digits into m->code; "" with no code file; "unreadable" when one cannot be read or is over CODE_FILE_MAX;
@@ -1043,7 +1102,7 @@ static const char *built_line(const char *built, const char *want) {
 }
 /* The migration from the builds before the warning: a mod whose every patch file (as it is now) the last build put into the
    game (exefs_patches.txt: code, data, or nothing to apply in this version), so the player had it on and runs its code
-   already. Only for an entry without "accepted", and only from a list a build before wrote: one that does not start with
+   already. Only for a mod the trust file has no "accepted" for, and only from a list a build before wrote: one that does not start with
    LIST_HEADER (a list of these builds is never a way to take a mod's code unasked, whatever names it holds);
    nx2/exefs_patches.py taken_before is the same rule for the build. A line's kind is exactly code, data or empty (what a
    build before wrote; never this branch's "code+switch<n>", which no list the migration reads has), then a tab or the line's
@@ -1089,9 +1148,9 @@ static int built_before(const Mod *m, const char *built) {
     return all && seen == m->code_patches;
 }
 
-/* Each mod's code against what the list says the player accepted (read_state, after the list's switches): a mod with code
-   whose entry's "accepted" is not its hash is off and asks (the Mods tab's warning), whatever its switch says; the switch
-   in the file is left as it is. 1 when a hash was taken once (built_before) and is to be written */
+/* Each mod's code against what the trust file says the player accepted (read_state, after the list's switches): a mod with
+   code whose trust entry's "accepted" is not its hash is off and asks (the Mods tab's warning), whatever its switch says;
+   the switch in the file is left as it is. The number of hashes taken once (built_before), kept in the trust file */
 static int check_code(char (*ids)[MAX_PATH + 8]) {
     char *built = read_text(built_path);
     int taken = 0;
@@ -1102,17 +1161,17 @@ static int check_code(char (*ids)[MAX_PATH + 8]) {
         /* (a name mods.json cannot hold (not UTF-8: mod_id) or exefs_patches.txt cannot (listable): its acceptance could not be
            kept, nor its files' lines told from another mod's. Never accepted, as a code file that cannot be read) */
         if (!listable(m->name) || !ids || !ids[i][0]) snprintf(m->code, sizeof m->code, "unnamed");
-        int entry = -1;
-        for (int e = 0; ids && ids[i][0] && e < list.nmods && entry < 0; e++)
-            if (!strcmp(list.mods[e].id, ids[i])) entry = e;
+        /* (the trust file's "accepted" alone: one in mods.json, which the confined game writes, counts for nothing) */
+        const ModsListMod *entry = ids && ids[i][0] ? trusted(ids[i]) : NULL;
         char accepted[96] = "";
-        const int has = entry >= 0 ? mods_list_mod_string(&list.mods[entry], "accepted", accepted, sizeof accepted) : -1;
+        const int has = entry ? mods_list_mod_string(entry, "accepted", accepted, sizeof accepted) : -1;
         const int hashed = code_hashed(m);   /* (else a code file could not be read, or a name not kept: never accepted) */
         if (hashed && has == 1 && !strcmp(accepted, m->code)) continue;
-        if (hashed && has < 0 && !list_bad && built_before(m, built)) {
-            m->accept_save = 1, taken++;
+        if (hashed && has < 0 && !list_bad && !trust_bad && built_before(m, built)) {
+            taken++;
             hos_log("mods: %s: its code is in the game already (the last build applied these patch files, before mods asked "
-                    "first): taken as accepted, and kept in mods.json", m->name);
+                    "first): taken as accepted, and kept in %s", m->name, trust_path);
+            m->accepted_now = trust_keep(ids[i], "accepted", m->code);
             continue;
         }
         m->asks = 1, m->code_changed = has >= 0;
@@ -1173,10 +1232,10 @@ static void read_state(void) {
             mods[placed++] = m;
             break;
         }
-    const int taken = check_code(ids);   /* (before sync_tab: a mod that asks is off without that being this run's change) */
+    read_trust();
+    check_code(ids);   /* (before sync_tab: a mod that asks is off without that being this run's change) */
     free(ids);
     sync_tab();
-    if (taken && !old) write_state();   /* (the hashes taken once, kept: the old file's import below writes them too) */
     if (old && write_state()) {   /* (read once: the old file is put aside, so nothing brings its list back) */
         char aside[MAX_PATH + 16];
         snprintf(aside, sizeof aside, "%s.imported", old_state_path);
@@ -1192,8 +1251,6 @@ static void read_state(void) {
 static ModsListMod written_entry(int i, int entry, const char *id) {
     ModsListMod m = entry >= 0 ? list.mods[entry] : (ModsListMod){_strdup(id), 1, NULL, 0};
     if (entry < 0 || tab_switched(&mods[i])) m.enabled = mods[i].enabled;
-    if (mods[i].accept_save && !mods_list_mod_set_string(&m, "accepted", mods[i].code))   /* (the code the player accepted) */
-        hos_log("mods: %s: out of memory: its acceptance is kept and written at the next change", mods[i].name);
     return m;
 }
 
@@ -1316,7 +1373,6 @@ static int write_state(void) {
     if (ok) {
         /* (a list this write made, in the user folder: the build is told where it is now, not at the next start) */
         if (at == INVALID_FILE_ATTRIBUTES && note_game_dir[0]) note_state_file(note_game_dir);
-        for (int i = 0; i < nmods; i++) mods[i].accept_save = 0;
         sync_tab();
         list_bad = unsaved = 0;
         return 1;
@@ -2496,7 +2552,10 @@ static void resolve_manifests(void) {
         }
         /* (the game's test mode: every mod tested is on, in a list of the run's own; host/modapi/testing.c) */
         const int tested = modrt_tests_on() && strncmp(mods[i].id, "system/", 7);
-        modrt_listed(mods[i].id, tested || mods[i].enabled, version, granted);
+        /* (the unsafe tier's grants are the trust file's alone: one in mods.json, which the confined game writes, is none) */
+        char *merged = mods_trust_granted(granted, trusted_raw(mods[i].id, "granted"));
+        modrt_listed(mods[i].id, tested || mods[i].enabled, version, merged);
+        free(merged);
         char patches[MAX_PATH];   /* (files the start serves: its switch waits for the next start, as an emulator mod's) */
         snprintf(patches, sizeof patches, "%s\\patches", mods[i].path);
         if (!mods[i].package && (mods[i].romfs || dir_exists(patches))) modrt_files(mods[i].id);
@@ -2641,7 +2700,8 @@ void hos_mods_init(const char *image_path) {
         hot_begin_empty();   /* (hot reload: the mods folder and mods.json watched, nothing else made until a mod comes) */
         return;
     }
-    modrt_grants_hook(grants_save, grants_enable);   /* (longshot: the permission prompt's answers go to mods.json) */
+    modrt_grants_hook(grants_save, grants_enable);   /* (longshot: the permission prompt's answers go to mods.json, and the
+                                                        unsafe tier's to mods-trust.json) */
     modrt_control_hook(control_set);
     read_state();
     /* (the game's test mode, host/modapi/testing.c: every mod tested is on, its files and content stage too, in a list of
@@ -2855,22 +2915,32 @@ int hos_mod_info(int i, const char **name, const char **detail, const char **not
 }
 
 /* (longshot) a grant of the player's (the permission prompt's yes, a switch on the mod's page): its "granted" list kept for
-   every write from now on, and written now */
-static void grants_save(const char *id, const char *json) {
+   every write from now on, and written now: the unsafe tier's in the trust file (trust_keep), the rest in mods.json */
+static void grants_save(const char *id, const char *all) {
+    /* (the unsafe tier's grants into the trust file, when they changed; the rest into mods.json) */
+    char *unsafe = mods_trust_granted(NULL, all), *had = mods_trust_granted(NULL, trusted_raw(id, "granted"));
+    if (unsafe && strcmp(unsafe, had ? had : "[]")) trust_keep(id, "granted", unsafe);
+    free(unsafe), free(had);
+    char *json = mods_trust_granted(all, NULL);
+    if (!json) return;
     int g = 0;
     while (g < ngranted_now && strcmp(granted_now[g].id, id)) g++;
     if (g == ngranted_now) {
         Granted *grown = (Granted *)realloc(granted_now, sizeof *grown * (size_t)(ngranted_now + 1));
-        if (!grown) return;
+        if (!grown) {
+            free(json);
+            return;
+        }
         granted_now = grown;
         granted_now[g].id = _strdup(id), granted_now[g].json = NULL;
-        if (!granted_now[g].id) return;
+        if (!granted_now[g].id) {
+            free(json);
+            return;
+        }
         ngranted_now++;
     }
-    char *v = _strdup(json);
-    if (!v) return;
     free(granted_now[g].json);
-    granted_now[g].json = v;
+    granted_now[g].json = json;
     write_state();
 }
 
@@ -2889,7 +2959,7 @@ static void grants_enable(const char *id) {
 
 /* the menu's change of mod i: op 0 off, 1 on, 2 up a place, 3 down a place, 4 accept its code's warning and on; kept in
    mods.json at once, applied at the next start. A mod that asks (its code not accepted) is not turned on by 1: only by 4,
-   which keeps its code's hash in its entry ("accepted"). (longshot) A script mod turned on that lacks a grant waits for the
+   which keeps its code's hash in its trust entry ("accepted", mods-trust.json). (longshot) A script mod turned on that lacks a grant waits for the
    player's answer to the permission prompt (its "granted" list); a script mod brings no code, so never asks. A script mod
    whose switch takes effect at once (modrt_live: nothing of it is made at the start) is started or stopped at the next
    frame too (modrt_switch) */
@@ -2933,9 +3003,11 @@ static void edit_one(int i, int op) {
     }
     if (op == 4) {
         if (!mods[i].asks || strncmp(mods[i].code, "sha256:", 7)) return;   /* (a code file that cannot be read: nothing to keep) */
-        mods[i].asks = 0, mods[i].accept_save = 1, mods[i].enabled = 1;
-        hos_log("mods: %s: its code's warning accepted (%s): on at the next start, and in the game after its next build", mods[i].name,
-                mods[i].code);
+        char id[MAX_PATH + 8];
+        if (!row_id(&mods[i], id, sizeof id) || !trust_keep(id, "accepted", mods[i].code)) return;   /* (asked again) */
+        mods[i].asks = 0, mods[i].enabled = 1, mods[i].accepted_now = 1;
+        hos_log("mods: %s: its code's warning accepted (%s, kept in %s): on at the next start, and in the game after its next "
+                "build", mods[i].name, mods[i].code, trust_path);
     } else if (op == 0 || op == 1) {
         if (mods[i].enabled == op) return;
         mods[i].enabled = op;
@@ -3033,7 +3105,7 @@ int hos_mod_build(int i) {
     if (i < 0 || i >= nmods) return 0;
     const Mod *m = &mods[i];
     if (m->enabled && (m->sites || m->native))   /* (longshot: its own sites or native code, accepted since) */
-        return m->sites_waiting || m->native_waiting || m->accept_save;
+        return m->sites_waiting || m->native_waiting || m->accepted_now;
     if (m->enabled) return m->exefs_waiting > 0 || m->module_files > m->module_built + m->module_left || m->order_waits;
     return m->exefs_built > m->exefs_switched || m->module_built > 0 || m->exefs_old > 0 || m->module_old > 0;
 }
@@ -3423,7 +3495,9 @@ static void hot_rescan(int *layers) {
                 if (!strcmp(e->extra[x].key, "version")) version = e->extra[x].value;
                 if (!strcmp(e->extra[x].key, "granted")) granted = e->extra[x].value;
             }
-            modrt_listed(m->id, m->enabled, version, granted);
+            char *merged = mods_trust_granted(granted, trusted_raw(m->id, "granted"));   /* (as resolve_manifests) */
+            modrt_listed(m->id, m->enabled, version, merged);
+            free(merged);
             char patches[MAX_PATH + 16];
             snprintf(patches, sizeof patches, "%s\\patches", m->path);
             if (!m->package && (m->romfs || dir_exists(patches))) modrt_files(m->id);

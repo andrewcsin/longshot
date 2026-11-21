@@ -53,7 +53,10 @@ enum {
     BROKER_SAVE_DOWNLOAD = 10, /* u8 show, the file's name; the file (fd; Windows: broker_win_download_put) -> u8 where (0
                                   Downloads, 1 the home folder), u8 0, the folder it was saved in: copied there, the folder
                                   opened when show (broker_download_reply_put) */
-    BROKER_TYPE_LAST = 10,
+    BROKER_TRUST = 11,         /* (the game's channel only) "<id>\0<key>\0<value>\0" -> the player's yes (a mod's code
+                                  accepted, an unsafe permission's grant) kept in mods-trust.json, which the confined game
+                                  can read and not write (host/mods_trust.h mods_trust_record); the broker shows nothing */
+    BROKER_TYPE_LAST = 11,
 };
 enum {
     BROKER_OK = 0,

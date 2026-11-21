@@ -42,6 +42,7 @@ from pathlib import Path
 ROOT = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(Path(__file__).resolve().parent))   # (python -I leaves the check's own folder off the path)
 sys.path.insert(0, str(ROOT / "nx2"))
+import mods_build  # noqa: E402  (write_lists: mods.json and its trust file, where acceptance is read)
 from srccut import between  # noqa: E402
 import mod_sites  # noqa: E402
 import native_mods  # noqa: E402
@@ -168,7 +169,7 @@ class Build(unittest.TestCase):
         listed = [{"id": "local/native-hello", "enabled": True, "accepted": want},
                   {"id": "local/twice", "enabled": True, "accepted": mod_sites.code_hash(str(self.tmp / "twice-a"))},
                   {"id": "local/shadow", "enabled": True, "accepted": mod_sites.code_hash(str(mods / "local" / "shadow"))}]
-        (game / "mods.json").write_text(json.dumps({"mods": listed}), encoding="utf-8")
+        mods_build.write_lists(game / "mods.json", listed)
         work = self.tmp / "pwork"
         logs = []
         rows = native_mods.build(str(game), str(game / "bin"), str(work), mods=str(game / "mods.json"), log=logs.append,
@@ -213,7 +214,7 @@ class Build(unittest.TestCase):
                   {"id": "local/native-hello", "enabled": True, "accepted": mod_sites.code_hash(str(mods / "native-hello"))},
                   {"id": "local/asks", "enabled": True},
                   {"id": "local/noperm", "enabled": True, "accepted": mod_sites.code_hash(str(noperm))}]
-        (game / "mods.json").write_text(json.dumps({"mods": listed}), encoding="utf-8")
+        mods_build.write_lists(game / "mods.json", listed)
         work = self.tmp / "work"
         rows = native_mods.build(str(game), str(game / "bin"), str(work), mods=str(game / "mods.json"),
                                  log=self.logs.append, cc=self.cc)
@@ -240,7 +241,7 @@ class Build(unittest.TestCase):
     def test_code_hash_is_the_games(self):
         """host/mods.c manifest_code_hash, cut from the source and compiled over host/posix, against mod_sites.code_hash"""
         mods_c = (ROOT / "host" / "mods.c").read_text(encoding="utf-8")
-        cut = between(mods_c, "#define NATIVE_DEPTH 8", "/* The hash of a mod's code, as mods.json")
+        cut = between(mods_c, "#define NATIVE_DEPTH 8", "/* The hash of a mod's code, as mods-trust.json")
         src = self.tmp / "hash.c"
         src.write_text('''#include <stdint.h>
 #include <stdio.h>

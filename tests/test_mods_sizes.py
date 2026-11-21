@@ -200,6 +200,8 @@ def main():
 #include "zstd.h"
 #include "restbl.h"
 #include "mods_list.h"
+#include "mods_trust.h"
+#include "broker.h"
 static DWORD last_error;
 static char game_root[1024];
 const char *hos_options_file(void) { return ""; }   /* (host/options_path.c: no settings file, so mods.json is the game folder's) */
@@ -262,8 +264,7 @@ int hos_texts_romfs(const char *key, const char *mod, char *out, size_t cap) { (
             raw = (m / "01-first/exefs" / name).read_bytes()
             accepted.update(name.encode() + b"\0" + len(raw).to_bytes(8, "little") + raw)
         accepted = "sha256:" + accepted.hexdigest()
-        (game / "mods.json").write_text(json.dumps({"mods": [{"id": "local/01-first", "enabled": True, "accepted": accepted}]}),
-                                        encoding="utf-8")
+        mods_build.write_lists(game / "mods.json", [{"id": "local/01-first", "enabled": True, "accepted": accepted}])
 
         def run(mode, root):
             r = subprocess.run([str(exe), str(root), mode], capture_output=True, text=True, timeout=60)
@@ -274,7 +275,7 @@ int hos_texts_romfs(const char *key, const char *mod, char *out, size_t cap) { (
 
         run("first", game)
         state = json.loads((game / "mods.json").read_text(encoding="utf-8"))
-        if state != {"mods": [{"id": "local/01-first", "enabled": False, "accepted": accepted}, {"id": "local/03-added", "enabled": True},
+        if state != {"mods": [{"id": "local/01-first", "enabled": False}, {"id": "local/03-added", "enabled": True},
                               {"id": "local/02-second", "enabled": True}], "cheats": {"cheat_0badf00d": True}}:
             raise SystemExit("test_mods_sizes: mods.json is %r" % state)
         run("next", game)

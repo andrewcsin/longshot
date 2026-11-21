@@ -62,6 +62,8 @@ RUN_ALL_ARGS = ["--cc", "gcc"]
 
 ROOT = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(ROOT / "nx2"))
+sys.path.insert(0, str(ROOT / "tests"))
+import mods_build  # noqa: E402  (write_lists: mods.json and its trust file, where acceptance is read)
 import kit  # noqa: E402,F401  (a64-kit on the path)
 import a64_lift  # noqa: E402
 import lift_fixes  # noqa: E402
@@ -188,9 +190,9 @@ def game_folder(tmp, name, mods, state="", module=()):
             with open(os.path.join(d, "subsdk0"), "wb") as f:
                 f.write(b"NSO0 made up")
     lines = [line.split(" ", 1) for line in (state or "".join("on %s\n" % m for m in sorted(mods))).splitlines()]
-    with open(os.path.join(game, "mods.json"), "w", encoding="utf-8") as f:
-        json.dump({"mods": [{"id": "local/" + name, "enabled": how == "on",
-                             "accepted": ep.code_hash(os.path.join(game, "mods", name))} for how, name in lines]}, f)
+    mods_build.write_lists(os.path.join(game, "mods.json"), [
+        {"id": "local/" + name, "enabled": how == "on", "accepted": ep.code_hash(os.path.join(game, "mods", name))}
+        for how, name in lines])
     return game
 
 
@@ -742,11 +744,11 @@ def main():
              and any("01-a: its switch takes a build (it has a code module (exefs/subsdk0)" in x for x in said),
              "a mod with a code module: %r %r" % (both, said))
         game = game_folder(tmp, "unaccepted", {"01-a": a_ips, "02-b": b_ips}, "on 01-a\noff 02-b\n")
-        with open(os.path.join(game, "mods.json"), encoding="utf-8") as f:
-            listed = json.load(f)
-        del listed["mods"][1]["accepted"]
-        with open(os.path.join(game, "mods.json"), "w", encoding="utf-8") as f:
-            json.dump(listed, f)
+        with open(ep.trust_file(os.path.join(game, "mods.json")), encoding="utf-8") as f:
+            trusted = json.load(f)
+        trusted["mods"] = [e for e in trusted["mods"] if e["id"] != "local/02-b"]   # (02-b's acceptance taken away)
+        with open(ep.trust_file(os.path.join(game, "mods.json")), "w", encoding="utf-8") as f:
+            json.dump(trusted, f)
         both, _ = collect(game)
         need([(f["mod"], f["switch"], f["kind"]) for f in both] == [("01-a", 0, "code"), ("02-b", None, "unaccepted")]
              and not both[1]["writes"], "phase B's rule: a mod not accepted is switched or built in: %r" % both)

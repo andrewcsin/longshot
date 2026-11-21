@@ -626,7 +626,9 @@ what the player was doing in the game as it appeared cannot answer it. It asks:
 - when a new version asks for more than the player granted the old one: it waits for those;
 - when the mod asks for an optional permission while it runs (below).
 
-The grants are kept in `mods.json` (`"granted"`, per mod), and the Mods tab lists them in the mod's page under
+The grants are kept in `mods.json` (`"granted"`, per mod), but the unsafe tier's (`native`, `memory.read`,
+`memory.write`, `hooks.unsafe`), which are kept in `mods-trust.json` beside it, where the game cannot write while a script
+mod runs ([the trust file](../dev/reference/mods.md#the-trust-file)); the Mods tab lists them in the mod's page under
 "Permissions:". An optional one can be switched there (granting asks for Enter a second time), which the mod hears; a
 required one goes with the mod's switch. A UI surface's permission taken back hides that surface's mounts from the next
 frame. A mod turned on again after Not now is asked again, and starts as soon as it is allowed.

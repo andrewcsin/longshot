@@ -125,6 +125,7 @@ static SbxwInput layout(void) {
     in.user_dir = "C:\\Users\\p\\AppData\\Roaming\\Longshot";
     in.options_file = "C:\\Users\\p\\AppData\\Roaming\\Longshot\\longshot_options.ini";
     in.mods_list = "C:\\Users\\p\\AppData\\Roaming\\Longshot\\mods.json";
+    in.mods_trust = "C:\\Users\\p\\AppData\\Roaming\\Longshot\\mods-trust.json";
     in.mods_dir = "C:\\Games\\Longshot\\mods";
     in.romfs = "C:\\Games\\Longshot\\romfs";
     in.local_appdata = "C:\\Users\\p\\AppData\\Local";
@@ -159,6 +160,7 @@ static void plan(void) {
     CHECK("plan: no launcher folder", !find(&p, "C:\\Users\\p\\AppData\\Roaming\\Longshot\\launcher"));
     CHECK("plan: the settings written in place", has(&p, in.options_file, SBXW_FILE_RW));
     CHECK("plan: mods.json written in place", has(&p, in.mods_list, SBXW_FILE_RW));
+    CHECK("plan: mods-trust.json read alone (the broker writes it)", has(&p, in.mods_trust, SBXW_FILE_READ));
     CHECK("plan: the items' journal beside the settings written in place",
           has(&p, "C:\\Users\\p\\AppData\\Roaming\\Longshot\\longshot_mod_items.txt", SBXW_FILE_RW));
     CHECK("plan: language.txt written in place", has(&p, "C:\\Games\\Longshot\\language.txt", SBXW_FILE_RW));
@@ -365,7 +367,7 @@ static void frames(void) {
     CHECK("win read: a reply with a handle", broker_win_read_result(1, 0, r, sizeof buf, buf, 1, &f) == BROKER_PARSE_OK &&
                                              f.length == 12 && broker_handle_take(f.payload + 4, f.length - 4, &h) && h == 0x1234);
     const size_t next = broker_frame_put(buf, sizeof buf, BROKER_TYPE_LAST + 1, NULL, 0);
-    CHECK("the type past the last unknown", BROKER_TYPE_LAST == BROKER_SAVE_DOWNLOAD &&
+    CHECK("the type past the last unknown", BROKER_TYPE_LAST == BROKER_TRUST &&
                                             broker_win_read_result(1, 0, next, sizeof buf, buf, 0, &f) == BROKER_PARSE_TYPE);
 
     const char *roots[] = {"C:\\Games\\Longshot\\logs", "C:\\Games\\Longshot\\bug-reports"};

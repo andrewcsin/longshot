@@ -49,6 +49,7 @@ ROOT = Path(__file__).resolve().parents[1]
 DRIVER = r"""
 #include "broker_frame.h"
 #include "broker_net_frame.h"
+#include "mods_trust.h"
 #include <fcntl.h>
 #include <poll.h>
 #include <time.h>
@@ -75,6 +76,8 @@ int save_download(const uint8_t *payload, size_t n, int fd, char *dir, size_t ca
 void hos_broker_test_setup(int game, const char *game_dir);
 void hos_broker_test_open_again(void);
 void hos_broker_test_game_channel(int c);
+int hos_broker_test_trust(int c, const void *payload, size_t n);
+void hos_broker_trust_file(const char *path);
 static char last_run[8192];
 static int runs;
 pid_t hos_broker_test_run(const char *path, char *const *argv, int in, int out) {
@@ -351,6 +354,37 @@ static void broker_c(const char *game_dir) {
     CHECK("broker no scope for pid 1", own_scope(1) == BROKER_E_POLICY);
     /* mods' network: a channel for the game's own channel, one at a time, served on a thread of the broker's */
     CHECK("broker no net channel for another channel", net_channel(7) == -BROKER_E_POLICY);
+    /* mods-trust.json: the player's yes kept for the game's own channel alone, in the file named at the start, the value
+       one the file takes; shown to nobody (host/mods_trust.h) */
+    char trust[4200], treq[1024];
+    snprintf(trust, sizeof trust, "%s/mods-trust.json", game_dir);
+    hos_broker_trust_file(trust);
+    const char *hash = "sha256:0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef";
+    size_t rn = mods_trust_request(treq, sizeof treq, "mooki/native", "accepted", hash);
+    CHECK("broker trust: not for another channel", hos_broker_test_trust(9, treq, rn) == BROKER_E_POLICY);
+    hos_broker_test_game_channel(9);
+    CHECK("broker trust: the game's yes kept", hos_broker_test_trust(9, treq, rn) == BROKER_OK);
+    FILE *tf = fopen(trust, "rb");
+    char kept[512] = "";
+    if (tf) kept[fread(kept, 1, sizeof kept - 1, tf)] = 0, fclose(tf);
+    CHECK("broker trust: in the trust file", strstr(kept, "\"mooki/native\"") && strstr(kept, hash) && !strstr(kept, "enabled"));
+    rn = mods_trust_request(treq, sizeof treq, "mooki/native", "granted", "[\"native\",\"memory.write\"]");
+    CHECK("broker trust: an unsafe grant kept", hos_broker_test_trust(9, treq, rn) == BROKER_OK);
+    rn = mods_trust_request(treq, sizeof treq, "mooki/native", "granted", "[\"storage\"]");
+    CHECK("broker trust: a grant not of the unsafe tier refused", hos_broker_test_trust(9, treq, rn) == BROKER_E_POLICY);
+    rn = mods_trust_request(treq, sizeof treq, "mooki/native", "accepted", "fnv1a64:0000000000000000");
+    CHECK("broker trust: a hash that is not SHA-256's refused", hos_broker_test_trust(9, treq, rn) == BROKER_E_POLICY);
+    rn = mods_trust_request(treq, sizeof treq, "mooki/native", "enabled", "true");
+    CHECK("broker trust: another key refused", hos_broker_test_trust(9, treq, rn) == BROKER_E_POLICY);
+    CHECK("broker trust: not three strings", hos_broker_test_trust(9, "a\0b", 3) == BROKER_E_POLICY);
+    tf = fopen(trust, "rb");
+    if (tf) kept[fread(kept, 1, sizeof kept - 1, tf)] = 0, fclose(tf);
+    CHECK("broker trust: both kept, nothing refused written", strstr(kept, hash) && strstr(kept, "\"memory.write\"") &&
+                                                               !strstr(kept, "storage"));
+    hos_broker_trust_file("");
+    rn = mods_trust_request(treq, sizeof treq, "mooki/native", "accepted", hash);
+    CHECK("broker trust: no file named at the start, nothing kept", hos_broker_test_trust(9, treq, rn) == BROKER_E_FAILED);
+    hos_broker_test_game_channel(-1);
     hos_broker_test_game_channel(7);
     const int nc = net_channel(7);
     CHECK("broker a net channel for the game", nc >= 0);
@@ -515,13 +549,14 @@ def main():
         src, exe = tmp / "driver.c", tmp / "driver"
         src.write_text(DRIVER, encoding="utf-8")
         # (the broker's network grants are held to the mods' own mod.json: host/broker_grants.c, over the manifest and
-        # package readers, mods_build.archive's copy of the latter and miniz)
+        # package readers, mods_build.archive's copy of the latter and miniz; the player's yes kept in mods-trust.json:
+        # host/mods_trust.c over host/mods_list.c)
         (tmp / "lib").mkdir()
         archive = mods_build.archive(ROOT / "host", tmp / "lib")
         subprocess.run([args.cc, "-std=gnu11", "-D_GNU_SOURCE", "-DHOS_BROKER_TEST", "-O1", "-Wall", "-Wextra", "-I", str(tmp / "lib"),
                         "-I", str(ROOT / "host"), str(src), str(ROOT / "host/broker.c"), str(ROOT / "host/broker_net.c"),
                         str(ROOT / "host/broker_dbus.c"), str(ROOT / "host/broker_grants.c"), str(ROOT / "host/mod_manifest.c"),
-                        str(ROOT / "host/mod_json.c")] + archive + ["-o", str(exe), "-pthread", "-ldl"],
+                        str(ROOT / "host/mod_json.c"), str(ROOT / "host/mods_trust.c"), str(ROOT / "host/mods_list.c")] + archive + ["-o", str(exe), "-pthread", "-ldl"],
                        check=True, timeout=120)
         game = tmp / "game"
         (game / "logs").mkdir(parents=True)

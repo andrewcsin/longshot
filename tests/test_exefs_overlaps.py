@@ -26,6 +26,7 @@ from pathlib import Path
 ROOT = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(ROOT / "nx2"))
 sys.path.insert(0, str(ROOT / "tests"))
+import mods_build  # noqa: E402  (write_lists: mods.json and its trust file, where acceptance is read)
 import exefs_patches as ep  # noqa: E402
 from test_exefs_patches import BID, FakeNso  # noqa: E402
 
@@ -163,9 +164,9 @@ class Collect(unittest.TestCase):
                 text = "@nsobid-%s\n@enabled\n" % BID + "".join("%08X %02X\n" % (o + ep.NSO_HEADER, byte) for o in rng)
                 with open(os.path.join(tmp, "mods", mod, "exefs", "p.pchtxt"), "w") as o:
                     o.write(text)
-            with open(os.path.join(tmp, "mods.json"), "w") as o:    # (the character mod lower: it wins; both accepted)
-                json.dump({"mods": [{"id": "local/" + m, "enabled": True, "accepted": ep.code_hash(os.path.join(tmp, "mods", m))}
-                                    for m in ("HUD", "Characters")]}, o)
+            mods_build.write_lists(os.path.join(tmp, "mods.json"), [   # (the character mod lower: it wins; both accepted)
+                {"id": "local/" + m, "enabled": True, "accepted": ep.code_hash(os.path.join(tmp, "mods", m))}
+                for m in ("HUD", "Characters")])
             real, nso.Nso = nso.Nso, lambda _path: FakeNso()
             try:
                 lines = []

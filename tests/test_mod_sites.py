@@ -33,6 +33,8 @@ from unittest import mock
 
 ROOT = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(ROOT / "nx2"))
+sys.path.insert(0, str(ROOT / "tests"))
+import mods_build  # noqa: E402  (write_lists: mods.json and its trust file, where acceptance is read)
 import kit  # noqa: E402,F401  (a64-kit on the path)
 import hooks  # noqa: E402
 import mod_sites  # noqa: E402
@@ -249,7 +251,7 @@ class Collect(unittest.TestCase):
         h = mod_sites.code_hash(a)
         listed = [{"id": "a/two", "enabled": True, "accepted": "fnv1a64:0000000000000000"}, {"id": "a/one", "enabled": False,
                                                                                          "accepted": h}]
-        (self.game / "mods.json").write_text(json.dumps({"mods": listed}), encoding="utf-8")
+        mods_build.write_lists(self.game / "mods.json", listed)
         with mock.patch.dict(os.environ, {}, clear=False):
             for k in ("HOS_OPTIONS_FILE", "HOS_MODS", "HOS_MODS_LIST"):
                 os.environ.pop(k, None)

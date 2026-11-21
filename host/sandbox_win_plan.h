@@ -124,6 +124,7 @@ typedef struct {
     const char *user_dir;        /* the user folder: --user, else the game folder's user\ */
     const char *options_file;    /* the settings file (host/options_path.c), written in place */
     const char *mods_list;       /* mods.json: HOS_MODS_LIST's, else beside the settings file or in the game folder */
+    const char *mods_trust;      /* mods-trust.json beside it (host/mods_trust.h): read, never written (the broker keeps it) */
     const char *mods_dir;        /* HOS_MODS, else the game folder's mods\ */
     const char *romfs;           /* --romfs, else the game folder's romfs\ */
     const char *image;           /* the image's file, when it is not the game folder's image.bin */
@@ -213,7 +214,7 @@ static const char *const sbxw_driver_caches[] = {"NVIDIA\\DXCache", "NVIDIA\\GLC
                                                   "AMD\\DxcCache", "Intel\\ShaderCache", "D3DSCache"};
 
 /* The plan: the game folder read; its own folders, the user folder's and the drivers' caches written; the four files written in
-   place (the settings, mods.json, the mods' items journal, language.txt); what the game reads from elsewhere (an image, a RomFS, mods given by HOS_MODS). The user folder itself is not written:
+   place (the settings, mods.json, the mods' items journal, language.txt); mods-trust.json read alone; what the game reads from elsewhere (an image, a RomFS, mods given by HOS_MODS). The user folder itself is not written:
    the launcher keeps its own launcher\ there (and this plan's record), which the game neither reads nor writes. 1 when it has
    the game folder's grant (without it there is nothing to confine the game to) */
 static inline int sbxw_plan(const SbxwInput *in, SbxwPlan *p) {
@@ -239,6 +240,7 @@ static inline int sbxw_plan(const SbxwInput *in, SbxwPlan *p) {
     }
     sbxw_add(p, in, in->options_file, SBXW_FILE_RW, 0, "the settings file, written in place");
     sbxw_add(p, in, in->mods_list, SBXW_FILE_RW, 0, "mods.json, written in place");
+    sbxw_add(p, in, in->mods_trust, SBXW_FILE_READ, 0, "mods-trust.json, read (the broker writes it)");
     char items[SBXW_PATH_MAX];
     if (sbxw_items_file(in->options_file, items, sizeof items))
         sbxw_add(p, in, items, SBXW_FILE_RW, 0, "the mods' items journal, written in place");

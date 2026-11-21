@@ -12,6 +12,7 @@ Script mods (a folder with `mod.json`, or a `.lsmod` package) are loaded beside 
 |---|---|
 | [`host/mods.c`](../../../host/mods.c) | Finds mods (`find_mods`), reads their order and switches from `mods.json` (`read_state`), indexes their files once at start (`index_romfs`), merges the size tables (`fit_sizes`), and gives the Mods tab its list (`hos_mod_info`, `hos_mod_edit`) |
 | [`host/mods_list.c`](../../../host/mods_list.c) | Reads and writes `mods.json` (its shape: [`host/mods_list.h`](../../../host/mods_list.h)) |
+| [`host/mods_trust.c`](../../../host/mods_trust.c) | `mods-trust.json`: the code the player accepted and the unsafe tier's grants, which the confined game reads and the broker keeps ([below](#the-trust-file)) |
 | [`host/romfs_layers.c`](../../../host/romfs_layers.c) | The RomFS as layers: the game's own is layer 0, each enabled mod a layer above it; answers lookups (`hos_romfs_resolve`) |
 | [`host/nn_fs.c`](../../../host/nn_fs.c) | Asks `hos_romfs_resolve` for every RomFS open, and lists mod-only entries in a folder (`hos_romfs_dir_extras`) |
 | [`host/prompts.c`](../../../host/prompts.c) | Merges the button prompts' entries into the last mod's own size table when no merged table is served |
@@ -97,11 +98,12 @@ from a mod.
   and a folder in an owner's folder that is not at its id's path is refused, [Ids](../../modding/manifest.md#ids)), else
   `local/` and the mod's path under the mods folder, with `/` between folders (`local/contents/demo-title/00-nested`).
   A refused manifest folder is named the second way, and nothing of it is served.
-- **`accepted`** (in a mod's entry): the code the player accepted, for a mod that changes the game's code (its
+- **`accepted`** (in the mod's entry of the trust file, `mods-trust.json`, [below](#the-trust-file), never `mods.json`):
+  the code the player accepted, for a mod that changes the game's code (its
   `exefs` folder has patch files, `.ips` or `.pchtxt`, or code modules, `subsdk*`; any case; a patch set,
   `atmosphere/exefs_patches/<name>/`, has its patch files in the folder itself, and those are its code). A mod with
-  code is off and asks first (the Mods tab's warning) unless this is the hash of its code as it is now; the game writes it when
-  the player accepts, and the build takes a mod's code only when it matches (else the mod's files are `unaccepted` in
+  code is off and asks first (the Mods tab's warning) unless this is the hash of its code as it is now; the game keeps it
+  there when the player accepts (a confined game through the broker), and the build takes a mod's code only when it matches (else the mod's files are `unaccepted` in
   `exefs_patches.txt`). The hash, `"sha256:"` and 64 lower-case hex digits: SHA-256 over the mod's code files in the
   order of their names' bytes, each as its name's UTF-8 bytes, a 0 byte, its size as 8 bytes little-endian, and its
   bytes (`host/mods.c` `code_hash`, `nx2/exefs_patches.py` `code_hash`; a manifest mod's `native/` and `sites.toml`
@@ -110,12 +112,12 @@ from a mod.
   says a file cannot be read); then no file of its code is read again, by the game or the build. The build does not
   read the code files of a mod it does not take either (`unaccepted`, listed without their hash), and reads an
   accepted mod's once, the bytes its hash is made of being the bytes it builds in (`code_bytes`). Nor is a mod whose folder's name, or a code file's name, is not UTF-8 text or holds a
-  tab, a carriage return or a line feed (possible on Linux): `mods.json` could not keep its acceptance, or
+  tab, a carriage return or a line feed (possible on Linux): the trust file could not keep its acceptance, or
   `exefs_patches.txt` its lines (the warning says so; `listable` on both sides). An entry with `accepted` twice: the
   first counts, in the game and in the build; one that is not a string (`null` too) matches no hash and is no
-  migration. It tells a change, not an attack:
-  whoever can change a mod's files can change this file too. A launcher that shows the same warning writes the same
-  field; a launcher that does not leaves it alone, and the game asks. **Migration:** an entry with no `accepted` whose
+  migration. An `accepted` in `mods.json`, where builds before kept it, is no acceptance (the confined game writes that
+  file): such a mod asks once more. A launcher that shows the same warning writes the same field in the trust file; a
+  launcher that does not leaves it alone, and the game asks. **Migration:** a mod with no `accepted` in the trust file whose
   every patch file, as it is now, the game folder's last build applied (`exefs_patches.txt`: its first line for the
   file has the kind `code`, `data` or `empty` exactly, as a build before wrote them, and the same FNV-1a 32 of its
   bytes; a line starting with `#` is a comment), and which has no code module, is taken as accepted once: the game writes
@@ -126,8 +128,9 @@ from a mod.
 - **Script mods beside code mods.** A folder with `mod.json`, or a `.lsmod` package, is a script mod (the loader of
   `host/modapi/`, [modding/manifest.md](../../modding/manifest.md)): one row of the Mods tab under its manifest's id, off
   until its entry turns it on. Its entry's `granted` lists the permissions the player gave it (the permission prompt
-  writes it), as `accepted` keeps a code mod's acceptance; both are keys of the same entry, and the game and the launcher
-  keep every key they do not write. The two never meet in one mod: a script mod brings no code by the emulator path (its
+  writes it), but the unsafe tier's (`native`, `memory.read`, `memory.write`, `hooks.unsafe`), which the trust file's
+  entry keeps ([below](#the-trust-file)), as it keeps a code mod's `accepted`; the game and the launcher keep every key
+  they do not write. The two never meet in one mod: a script mod brings no code by the emulator path (its
   `exefs` patches and `cheats` are not applied, in the game, `find_mods`, or the build, `nx2/exefs_patches.py`
   `find_mods`), so it never asks for `accepted`, and an emulator mod has no manifest, so it is never asked for permissions.
   The Mods tab turns a code mod on only with its warning accepted (`hos_mod_edit` op 4) and a script mod only with its
@@ -223,6 +226,39 @@ mod supplies falls back to the game's file; a folder cannot replace a file. `HOS
 is looked at after mods and wins over them. Last, a texture an incomplete dump damages (zeros where its zstd frame
 starts) is read as the stand-in the builder would have put there (`host/oot_damaged_files.c`), whether a mod, the
 overlay or the game's romfs supplied it.
+
+## The trust file
+
+`mods-trust.json` keeps what lets a mod's code run as the player: the code the player accepted (`accepted`) and the
+unsafe tier's grants (`granted`: `native`, `memory.read`, `memory.write`, `hooks.unsafe`). The sandbox lets a confined
+game write `mods.json` in place, and a game taken over could otherwise accept its own code, or grant itself `native`,
+for a later start that is not confined. So these live in a file the confined game can read and never write
+([sandbox.md](sandbox.md)), and a key of theirs in `mods.json` counts for nothing. The code is
+[`host/mods_trust.c`](../../../host/mods_trust.c) (its shape: [`host/mods_trust.h`](../../../host/mods_trust.h)).
+
+```json
+{ "mods": [ { "id": "local/ultrawide", "accepted": "sha256:<64 hex>" },
+            { "id": "mooki/native-tools", "accepted": "sha256:<64 hex>", "granted": ["native"] } ] }
+```
+
+- **Where.** Beside the list, named after it: `mods.json`'s is `mods-trust.json`, `HOS_MODS_LIST`'s `x.json`
+  `x-trust.json`; for a list in the game folder's `user/` folder, which the sandbox lets the game write, the game
+  folder's own `mods-trust.json`. The build finds it the same way (`nx2/exefs_patches.py` `trust_file`). A list the
+  launcher names must be in a folder the game does not write.
+- **Its shape** is `mods.json`'s, read by the same rules (`mods_list_parse`), without the switches: an entry's `enabled`
+  and the file's `cheats` mean nothing here and are not written. `accepted` is a SHA-256 hash as above; `granted` an
+  array of the unsafe tier's names, each once. An id twice: its first entry counts. Keys it does not know are kept.
+- **Who writes it.** An unconfined game writes it itself, in place. A confined game asks the broker (`BROKER_TRUST`,
+  `host/broker_frame.h`: the id, the key and the value), which writes it in the file the game named before it was
+  confined, after checking the value's form, and shows nothing itself: the player's yes was the game's prompt. At most
+  256 a run; the broker's standard error says each. The launcher may write it too, outside the game.
+- **What it does not stop.** A game taken over can still ask the broker to keep a yes the player never gave, as it
+  could ask for any grant before. What it gains is narrower: one request of a fixed form, logged by a process it does
+  not control, and no write of its own to a file the next start trusts. Confirming a newly accepted code hash outside
+  the game, before *Rebuild for mods* builds it, is the launcher's to add.
+- **Read** by `host/mods.c` at the start (`read_trust`; a file that is not a list accepts nothing and grants nothing of
+  the unsafe tier) and by the build (`read_trust`), which takes a mod's code only as this file accepts it. A grant of the
+  unsafe tier reaches the loader from here alone (`mods_trust_granted`); the others from `mods.json`.
 
 ## A game with no mods
 

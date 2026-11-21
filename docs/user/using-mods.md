@@ -152,7 +152,10 @@ red for unsafe); the help box shows the permission's name and its risk (Low, Med
 Back returns to the mod's page.
 
 Which mods are on, their order and what you granted are kept in `mods.json`, beside your settings file
-(`longshot_options.ini`), so an update of the game keeps them. The launcher's Mods page edits the same list.
+(`longshot_options.ini`), so an update of the game keeps them. The launcher's Mods page edits the same list. The code
+you accepted and the unsafe permissions you granted (native code, the game's memory, hooks of a mod's own) are kept
+apart, in `mods-trust.json` beside it, which a game running script mods can read but not change: a mod that broke out
+of its script cannot accept its own code for you.
 
 ## Permissions
 

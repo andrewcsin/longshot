@@ -43,6 +43,7 @@
 #include "broker.h"
 #include "broker_frame.h"
 #include "broker_grants.h"   /* (where the mods' own mod.json are: each network grant is held to its mod's) */
+#include "mods_trust.h"      /* (mods-trust.json: the player's yes the confined game asks the broker to keep) */
 #include "broker_net.h"
 #include "hos_crash_dialog.h"   /* (hos_crash_stamp_address: the stamp read as the crash window reads it) */
 #include "sandbox_win_plan.h"
@@ -250,6 +251,29 @@ static char *temp_copy(const void *data, size_t size) {
     if (!path) DeleteFileW(file);
     return path;
 }
+/* (the outer process, before the game starts in the container) the trust file the broker keeps the player's yes in */
+static char trust_file[SBXW_PATH_MAX];
+void hos_broker_trust_file(const char *path) { snprintf(trust_file, sizeof trust_file, "%s", path ? path : ""); }
+static volatile LONG trust_records;
+/* BROKER_TRUST, as host/broker.c's: kept in trust_file, MODS_TRUST_RECORDS_MAX a run, said on stderr and shown to nobody */
+static int trust_record(const void *payload, size_t n) {
+    char why[300];
+    if (InterlockedIncrement(&trust_records) > MODS_TRUST_RECORDS_MAX) return BROKER_E_BUSY;
+    static SRWLOCK one = SRWLOCK_INIT;   /* (clients are served on threads of their own: one record at a time) */
+    AcquireSRWLockExclusive(&one);
+    const int r = mods_trust_record(trust_file, payload, n, why, sizeof why);
+    ReleaseSRWLockExclusive(&one);
+    fprintf(stderr, "broker: mods-trust: %s\n", why);
+    if (r) InterlockedDecrement(&trust_records);
+    return r == 0 ? BROKER_OK : r == 1 ? BROKER_E_POLICY : BROKER_E_FAILED;
+}
+int hos_broker_trust_set(const char *id, const char *key, const char *value) {
+    if (!hos_broker_running()) return -1;
+    char payload[BROKER_PAYLOAD_MAX];
+    const size_t n = id && key && value ? mods_trust_request(payload, sizeof payload, id, key, value) : 0;
+    return n && request(BROKER_TRUST, payload, n, NULL, 0, NULL, 5000) == BROKER_OK;
+}
+
 int hos_broker_save_download(const char *name, const void *data, size_t size, int show, char *dir, size_t cap, int *where) {
     if (dir && cap) dir[0] = 0;
     if (where) *where = 0;
@@ -699,7 +723,8 @@ static DWORD WINAPI client_thread(void *arg) {
             uint8_t back[8];
             broker_put32(back, BROKER_VERSION);
             broker_put32(back + 4, (1u << BROKER_HELLO) | (1u << BROKER_OPEN) | (1u << BROKER_CRASH_SEND) |
-                                       (1u << BROKER_NET_CHANNEL) | (1u << BROKER_PERF_SEND) | (1u << BROKER_SAVE_DOWNLOAD));
+                                       (1u << BROKER_NET_CHANNEL) | (1u << BROKER_PERF_SEND) | (1u << BROKER_SAVE_DOWNLOAD) |
+                                       (1u << BROKER_TRUST));
             reply(cl->pipe, f.type, f.length == 4 && broker_le32(f.payload) == BROKER_VERSION ? BROKER_OK : BROKER_E_FRAME, back, 8);
             break;
         }
@@ -726,6 +751,7 @@ static DWORD WINAPI client_thread(void *arg) {
             reply(cl->pipe, f.type, r == BROKER_OK && !n ? BROKER_E_FAILED : r, out, n);
             break;
         }
+        case BROKER_TRUST: reply(cl->pipe, f.type, trust_record(f.payload, f.length), NULL, 0); break;
         default:   /* (BROKER_CHANNEL: a child connects by name; BROKER_OWN_SCOPE: systemd's; BROKER_DBUS_PROXY: Linux's bus) */
             reply(cl->pipe, f.type, f.length ? BROKER_E_FRAME : BROKER_E_POLICY, NULL, 0);
             break;

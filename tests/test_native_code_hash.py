@@ -1,4 +1,4 @@
-"""Game-free: the hash of a manifest mod's own code (its native/ folder and its sites.toml, mods.json's "accepted") is the same
+"""Game-free: the hash of a manifest mod's own code (its native/ folder and its sites.toml, mods-trust.json's "accepted") is the same
 from the game's two makers of it, host/mods.c manifest_code_hash (what the game accepts) and nx2/mod_sites.py code_hash
 (what the build compares, and nx2/native_mods.py builds by), over the shared vector tests/mod_vectors/native_code_hash.json
 (the launcher's copy is tests/fixtures/mod_vectors/native_code_hash.json, which its Core/ModsCode.cs ManifestHash passes:
@@ -73,7 +73,7 @@ class NativeCodeHash(unittest.TestCase):
         assert "m->native = dir_exists(probe);" in mods_c and "if (m->sites || m->native) {" in mods_c, \
             "host/mods.c no longer finds a manifest mod's code as this check's main does"
         listable = between(mods_c, "static int listable(const char *name)", "static int code_hashed(")
-        cut = between(mods_c, "#define NATIVE_DEPTH 8", "/* The hash of a mod's code, as mods.json")
+        cut = between(mods_c, "#define NATIVE_DEPTH 8", "/* The hash of a mod's code, as mods-trust.json")
         src = cls.tmp / "hash.c"
         src.write_text(HARNESS % (listable, cut), encoding="utf-8")
         cc = native_mods.compiler()["cc"]

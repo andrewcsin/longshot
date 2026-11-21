@@ -24,6 +24,7 @@ from pathlib import Path
 ROOT = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(ROOT / "nx2"))
 sys.path.insert(0, str(ROOT / "tests"))
+import mods_build  # noqa: E402  (write_lists: mods.json and its trust file, where acceptance is read)
 import exefs_patches as ep  # noqa: E402
 from test_exefs_patches import BID, FakeNso  # noqa: E402
 
@@ -78,14 +79,14 @@ class Atmosphere(unittest.TestCase):
         import nso2  # noqa: F401  (it wraps nso.Nso when collect imports it: first)
         import nso
         # (the build takes a mod's code only as the player accepted it: a patch set's code is its patch files, in the folder
-        # itself. Without the list's "accepted" it is left out, "unaccepted", as any mod with code)
+        # itself. Without its "accepted" in mods-trust.json it is left out, "unaccepted", as any mod with code)
         real, nso.Nso = nso.Nso, lambda _path: FakeNso()
         try:
             unasked = ep.collect(str(self.game / "exefs"), str(self.game), log=lambda *_: None)
             self.assertEqual({f["kind"] for f in unasked if f["mod"] == SET}, {"unaccepted"})
             self.assertTrue(ep.code_hash(str(self.mods / SET)).startswith("sha256:"))
             listed = [{"id": "local/" + n, "enabled": True, "accepted": ep.code_hash(p)} for n, p in ep.find_mods(str(self.mods))]
-            (self.game / "mods.json").write_text(json.dumps({"mods": listed}), encoding="utf-8")
+            mods_build.write_lists(self.game / "mods.json", listed)
             files = ep.collect(str(self.game / "exefs"), str(self.game), log=lambda *_: None)
         finally:
             nso.Nso = real

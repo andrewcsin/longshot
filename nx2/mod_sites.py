@@ -1,7 +1,7 @@
 """(longshot) The mods' own hook sites, the unsafe tier (Modding API spec 8.3, plan M11; docs/modding/unsafe.md): a manifest
 mod's sites.toml, rows in the format of the game's own table (nx2/hooks.py, docs/dev/reference/hooks.md), resolved by their
 signatures when the game is built and hooked by the same compiler. Such a mod changes the game's code, so it is taken only as
-the player accepted it: its code hash (host/mods.c code_hash, over its sites.toml) is the one mods.json's "accepted" keeps
+the player accepted it: its code hash (host/mods.c code_hash, over its sites.toml) is the one mods-trust.json's "accepted" keeps
 for it, as for an ExeFS patch (M0). It also holds the permission hooks.unsafe.
 
 At the build (nx2/make_game.py): collect() finds the folders with mod.json and sites.toml under the mods folder, in the list's
@@ -212,7 +212,7 @@ def code_files(mod_path):
 
 
 def code_hash(mod_path):
-    """mods.json's "accepted" of a manifest mod with code of its own (sites.toml, native/), as host/mods.c manifest_code_hash
+    """mods-trust.json's "accepted" of a manifest mod with code of its own (sites.toml, native/), as host/mods.c manifest_code_hash
     makes it: SHA-256 over each code file (code_files) as its name's bytes, a 0 byte, its size (8 bytes,
     little-endian) and its bytes, as nx2/exefs_patches.py code_hash over an ExeFS folder (a mod with only a sites.toml: that
     one file). None without code (no native/ folder and no sites.toml); "unnamed" when a name under native/ is not listable
@@ -291,8 +291,8 @@ def find(root, has=None):
 
 def collect(game, user=None, mods=None, log=print):
     """The mods with sites.toml, in mods.json's order (those it does not name after, by their ids): [{id, path, hash, on, take,
-    why, text}]. take: accepted as it is now (its hash is the entry's "accepted") and holds hooks.unsafe; its table's text
-    then. On or off, as for code mods (the build takes every accepted mod: a site nobody listens to is one byte load)"""
+    why, text}]. take: accepted as it is now (its hash is its "accepted" in the trust file, exefs_patches.read_trust: never
+    mods.json's) and holds hooks.unsafe; its table's text then. On or off, as for code mods (the build takes every accepted mod: a site nobody listens to is one byte load)"""
     import exefs_patches
     found = find(exefs_patches.mods_root(game))
     if not found:
@@ -305,15 +305,19 @@ def collect(game, user=None, mods=None, log=print):
         log("mod sites: %s cannot be read (%s): no mod's sites are taken" % (listed, e))
         entries = None
     order = {}
-    for i, (ident, on, acc) in enumerate(entries or []):
-        order.setdefault(ident, (i, on, acc))
+    for i, (ident, on, _) in enumerate(entries or []):   # (mods.json's "accepted" is no acceptance: the trust file's is)
+        order.setdefault(ident, (i, on))
+    trusted, bad = exefs_patches.read_trust(listed, log, game) if entries is not None else ({}, False)
     out = []
     for rel, path, ident, perms in sorted(found, key=lambda f: (order.get(f[2], (len(order),))[0], f[2])):
-        at, on, acc = order.get(ident, (None, True, None))
+        at, on = order.get(ident, (None, True))
+        acc = trusted.get(ident)
         h = code_hash(path)
         m = {"id": ident, "path": path, "hash": h or "", "on": bool(on), "take": False, "why": "", "text": None}
         if entries is None:
             m["why"] = "mods.json cannot be read"
+        elif bad:
+            m["why"] = "mods-trust.json is not a list"
         elif PERMISSION not in perms:
             m["why"] = "its mod.json does not ask for hooks.unsafe, which a mod's own sites need"
         elif h == "unnamed":   # (host/mods.c: never accepted)

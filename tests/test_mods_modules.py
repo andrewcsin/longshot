@@ -35,7 +35,7 @@ import tempfile
 from pathlib import Path
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "nx2"))
-import exefs_patches  # noqa: E402  (code_hash: mods.json's "accepted", as host/mods.c makes it)
+import exefs_patches  # noqa: E402  (code_hash: mods-trust.json's "accepted", as host/mods.c makes it)
 
 RUN_ALL_ARGS = ["--cc", "gcc"]
 
@@ -212,7 +212,7 @@ def main():
                   entry("06-switched-off", False), entry("07-off-built", False), entry("08-off-waiting", False),
                   entry("09-not-accepted", accept=False), entry("10-accepted-since"), entry("11-many"), entry("12-edited-on"),
                   entry("13-edited-off", False), entry("14-patch-edited-off", False)]
-        (game / "mods.json").write_text(json.dumps({"mods": listed}), encoding="utf-8")
+        mods_build.write_lists(game / "mods.json", listed)
         env = dict(os.environ, HOS_MODS=str(m), TEST_ROMFS=str(game / "romfs"), TEST_GAME_EXE=str(exe))
         r = subprocess.run([str(exe)], env=env, cwd=game, capture_output=True, text=True, timeout=60)
         check(r.returncode == 0, "the fixture failed (exit %d)\n%s%s" % (r.returncode, r.stdout, r.stderr))

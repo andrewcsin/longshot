@@ -26,6 +26,7 @@
 #include "dbus_proxy.h"   /* (dbp_address_of: the filter's socket as DBUS_SESSION_BUS_ADDRESS) */
 #include "mods_list.h"
 #include "mod_archive.h"   /* (a package's mod.json: script_mod_in) */
+#include "mods_trust.h"   /* (mods-trust.json: read by the game, kept by the broker) */
 #include "options_path.h"
 #ifndef HOS_SANDBOX_TEST
 #include "hos_atomic_file.h"
@@ -658,6 +659,10 @@ int hos_sandbox_start(int argc, char **argv) {
     /* the broker before the sandbox: it must be outside what it serves. A restart's (the broker handed down) means this
        process is confined already: the domain and the filter came through execve, and applying them again would only stack
        another layer (Landlock allows 16) */
+    /* (the trust file, beside the list: the broker keeps the player's yes there, and the game only reads it) */
+    static char trust[PATH_MAX + 16];
+    if (!mods_trust_path(mods_list_path(game), game, trust, sizeof trust)) trust[0] = 0;
+    hos_broker_trust_file(trust);
     const int broker = hos_broker_launch(game);
     if (broker && hos_broker_adopted()) {
         confined = network_closed = 1;
@@ -708,6 +713,10 @@ int hos_sandbox_start(int argc, char **argv) {
     }
     writable_file(&in, mods_list);
     writable_file(&in, items);
+    /* (mods-trust.json, read and never written: the code the player accepted and the unsafe tier's grants, which the broker
+       keeps, so a game taken over cannot accept its own code for the next start) */
+    if (trust[0] && is_dir(env("HOS_MODS") ? env("HOS_MODS") : keep("%s/mods", game))) prepare_file(trust, NULL, is_mods_list, "{\n  \"mods\": []\n}\n");
+    if (trust[0] && exists(trust)) add_to(in.read_only, SBX_LIST_MAX, keep("%s", trust));
     hos_language_txt_ensure();
     writable_file(&in, keep("%s/language.txt", game));
     for (int i = 0; i < 4 && in.user_dirs[i]; i++) writable_file(&in, keep("%s/mouse_sens.txt", in.user_dirs[i]));

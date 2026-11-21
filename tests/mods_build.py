@@ -15,7 +15,8 @@ own (tests/test_mods_sizes.py), with the headers HEADERS before them.
     import mods_build
 """
 HOST = ("romfs_layers.c", "modcache.c", "romfs_merge.c")
-PURE = ("byml.c", "mod_patch.c", "mod_text.c", "mod_content_pack.c", "mod_watch.c", "mod_ainb.c", "mod_ainb_model.c", "mod_ainb_add.c", "mod_json.c")
+PURE = ("byml.c", "mod_patch.c", "mod_text.c", "mod_content_pack.c", "mod_watch.c", "mod_ainb.c", "mod_ainb_model.c", "mod_ainb_add.c", "mod_json.c",
+        "mods_trust.c")
 CUT = {"romfs_layers.c": "/* ---- the layers", "modcache.c": "/* ---- the cache's folder",
        "romfs_merge.c": "/* ---- the parts the mods ship"}
 HEADERS = ("romfs_layers.h", "modcache.h", "romfs_merge.h", "restbl.h", "byml.h", "mod_patch.h", "mod_text.h", "mod_content.h",
@@ -62,3 +63,18 @@ def pasted(host):
         whole = (host / f).read_text(encoding="utf-8")
         text += whole[whole.index(CUT[f]):] + "\n"
     return text
+
+
+def write_lists(list_path, entries):
+    """mods.json at list_path with entries (dicts), each one's "accepted" moved into the trust file beside it
+    (host/mods_trust.h: mods.json's is mods-trust.json, x.json's x-trust.json), where the game and the build read a mod's
+    acceptance: one in mods.json is none"""
+    import json
+    import os
+    list_path = str(list_path)
+    head = list_path[:-5] if list_path.endswith(".json") else list_path
+    with open(list_path, "w", encoding="utf-8") as f:
+        json.dump({"mods": [{k: v for k, v in e.items() if k != "accepted"} for e in entries]}, f)
+    with open(head + "-trust.json", "w", encoding="utf-8") as f:
+        json.dump({"mods": [{"id": e["id"], "accepted": e["accepted"]} for e in entries if "accepted" in e]}, f)
+    return os.path.abspath(head + "-trust.json")

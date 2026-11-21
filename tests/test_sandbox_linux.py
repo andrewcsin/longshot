@@ -167,6 +167,7 @@ void hos_language_txt_ensure(void) {
     if (access(path, F_OK)) write_text(path, "en-US\n", 6);
 }
 int hos_broker_launch(const char *game) { printf("broker %s\n", game); return 1; }
+void hos_broker_trust_file(const char *path) { printf("trust %s\n", path); }
 int hos_broker_adopted(void) { return getenv("T_ADOPTED") != NULL; }
 int hos_broker_dbus_proxy(char *out, size_t cap) {   /* (T_DBUS: the filter's socket the stand-in broker names; made here) */
     const char *p = getenv("T_DBUS");
@@ -458,7 +459,7 @@ def apply(exe, tmp, abi=9, sandbox=None, extra=None, no_user=False, **kw):
         env["HOS_SANDBOX"] = sandbox
     env.update(extra or {})
     out = run(exe, *(() if no_user else ("--user", str(user))), env=env)
-    rules, said, info = [], [], {"restrict": [], "seccomp": [], "broker": [], "dbus": []}
+    rules, said, info = [], [], {"restrict": [], "seccomp": [], "broker": [], "dbus": [], "trust": []}
     for line in out:
         word, _, rest = line.partition(" ")
         if word == "rule":
@@ -487,6 +488,7 @@ def test_apply(cc, tmp_root):
     subprocess.run([cc, "-std=gnu11", "-D_GNU_SOURCE", "-DHOS_SANDBOX_TEST", "-O1", "-Wall", "-I", str(ROOT / "host/posix"),
                     "-I", str(ROOT / "host"), "-I", str(ROOT / "third_party/miniz"), *MINIZ, str(src),
                     str(ROOT / "host/sandbox_linux.c"), str(ROOT / "host/mods_list.c"), str(ROOT / "host/mod_archive.c"),
+                    str(ROOT / "host/mods_trust.c"), str(ROOT / "host/mod_json.c"),
                     str(ROOT / "third_party/miniz/miniz.c"), "-o", str(exe)], check=True, timeout=120)
     n = [0]
 
@@ -540,6 +542,12 @@ def test_apply(cc, tmp_root):
     check((user / "longshot_mod_items.txt").exists(), "the items' journal made before its rule")
     check((user / "modstore").is_dir(), "the user folder's modstore/ made before its rule")
     check(not (game / "mods.json").exists(), "with --user, no mods.json made in the game folder")
+    # (mods-trust.json: the code the player accepted and the unsafe tier's grants, read and never written, made before its
+    # rule; the broker is told it before the game is confined, and keeps the player's yes there)
+    trust = U + "/mods-trust.json"
+    check(allowed(rules, trust) & FS_READ_FILE and not allowed(rules, trust) & (W | FS_MAKE_REG | FS_TRUNCATE) and
+          json.loads((user / "mods-trust.json").read_text(encoding="utf-8")) == {"mods": []} and info["trust"] == [trust],
+          "mods-trust.json is not read alone, made before its rule and named to the broker: %r" % info["trust"])
     for path in (U + "/launcher/settings.json", U + "/launcher/work/x", U + "/new.txt", G + "/longshot_env.txt",
                  G + "/bin/longshot", G + "/longshot_version.txt", G + "/image.bin", G + "/new.txt", str(home / ".ssh/id_ed25519")):
         check(not allowed(rules, path) & (W | FS_MAKE_REG), "the game does not write %s" % path)
@@ -589,6 +597,8 @@ def test_apply(cc, tmp_root):
     rules, said, info, (home, user, game, run_dir) = apply(exe, case, extra={"HOS_MODS_LIST": str(named)})
     check(allowed(rules, str(named)) & W and not allowed(rules, str(named.parent / "x")) & (W | FS_MAKE_REG) and
           json.loads(named.read_text(encoding="utf-8")) == {"mods": []}, "HOS_MODS_LIST: that file made and written in place")
+    check(allowed(rules, str(named.parent / "mods-trust.json")) & FS_READ_FILE and
+          not allowed(rules, str(named.parent / "mods-trust.json")) & W, "HOS_MODS_LIST: its mods-trust.json read alone")
     check(not (user / "mods.json").exists() and not allowed(rules, str(user / "mods.json")) & W,
           "HOS_MODS_LIST: the user folder's mods.json neither made nor written")
     # (and it says whether the script mod is on: switched off there, the game is not confined)

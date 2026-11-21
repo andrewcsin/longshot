@@ -77,7 +77,6 @@ static const HudTransform identity = {1.0f, 0.0f, 0.0f};
 enum { MAP_UNSCOPED, MAP_MINIMAP, MAP_PAGE };
 static _Thread_local uint8_t map_scope;
 static _Thread_local HudTransform minimap_transform;
-static uint32_t minimap_placing;
 static HudTransform group_plan[HUD_GROUPS];
 static atomic_flag group_plan_lock = ATOMIC_FLAG_INIT;
 
@@ -672,8 +671,8 @@ static void plan(int custom) {
             int top = i;
             for (int d = 0; parent_of[top] >= 0 && d < 64; d++) top = parent_of[top];
             const Node *root = &nodes[top];
-            as_menu_new[top] = (uint8_t)(root->map_mode == MAP_PAGE ||
-                (root->map_mode == MAP_UNSCOPED && root->hud && in_tab(root->layout)));
+            as_menu_new[top] = (uint8_t)(root->map_layout && (root->map_mode == MAP_PAGE ||
+                (root->map_mode == MAP_UNSCOPED && in_tab(root->layout))));
             nodes[i].in_hud = (nodes[top].hud && !as_menu_new[top]) || (nodes[top].fade && fade_icon_planned);
             /* (a menu's pane, Extended: its root is not the HUD's, held, placed from the world or kept whole. The loading fade's layout is: its
                screen is squeezed with the menus, its icon goes to the screen's corner and its cover spans the screen) */
@@ -940,15 +939,18 @@ void hos_wide_ui_placed(Ctx *c, uint64_t pane) {
     const uint32_t ox = ((flags >> 11) & 0x7f) % 3;   /* (0 left, 1 centre, 2 right: f_8154a820) */
     const uint32_t oy = ((flags >> 11) & 0x7f) / 3 % 3;   /* (0 top, 1 centre, 2 bottom) */
     const uint64_t layout = recomp_load64(c, pane + PANE_LAYOUT);
-    if (n->layout != layout || n->reclassify) classify(n, pane, layout);
-    const uint8_t mode = n->map_layout && map_scope ? map_scope : pn ? pn->map_mode : n->map_mode;
+    const int layout_changed = n->layout != layout;
+    if (layout_changed || n->reclassify) classify(n, pane, layout);
+    const uint8_t mode = n->map_layout && map_scope ? map_scope
+                       : pn ? pn->map_mode
+                       : n->map_layout && !layout_changed ? n->map_mode : MAP_UNSCOPED;
     if (mode != n->map_mode) {
         /* The same pane can be drawn by the other map before the next present. */
         restore_width(c, n, pane);
         n->map_mode = mode;
         n->plan = n->space = n->plany = 0.0f;
         n->wide = n->tall = 1.0f;
-        n->in_menu = 0;
+        n->in_menu = n->in_hud = n->as_menu = 0;
     }
     /* (a held layout's panes too, for its groups moved by name; the plan walks none of them) */
     /* (Extended: a menu's root too, and so every pane made from it) */
@@ -995,7 +997,8 @@ void hos_wide_ui_placed(Ctx *c, uint64_t pane) {
                                       placed.x * adjust.scale + adjust.x, placed.y * adjust.scale + adjust.y};
         }
     }
-    if (!parent && (!n->hud || n->map_mode == MAP_PAGE || (n->map_mode == MAP_UNSCOPED && n->as_menu)) && !whole_layout(n) && n->lkind != LK_HELD && ui_fit != 1.0f) {
+    const int map_page = n->map_layout && (n->map_mode == MAP_PAGE || (n->map_mode == MAP_UNSCOPED && n->as_menu));
+    if (!parent && (!n->hud || map_page) && !whole_layout(n) && n->lkind != LK_HELD && ui_fit != 1.0f) {
         /* (a menu's root on a narrower screen: smaller to fit its width, about the canvas's middle; what is in it is made
            from it) */
         for (int k = 0; k < 9; k++) store_f(c, pane + PANE_XX + 4 * (uint64_t)k, load_f(c, pane + PANE_XX + 4 * (uint64_t)k) * ui_fit);
@@ -1056,6 +1059,23 @@ static int gameplay_hud_screen(uint64_t vtable) {
     }
 }
 
+/* One thread may update distinct minimap and pause-map screens in the same frame. Force their
+   cached pane transforms on a mode change without making both screens dirty on every draw. */
+static void refresh_map_mode(uint64_t screen, uint8_t mode) {
+    static _Thread_local struct { uint64_t screen; uint8_t mode; } previous[4];
+    static _Thread_local unsigned next;
+    for (unsigned i = 0; i < sizeof previous / sizeof *previous; i++) {
+        if (previous[i].screen != screen) continue;
+        if (previous[i].mode != mode) hos_wide_ui_force = 3;
+        previous[i].mode = mode;
+        return;
+    }
+    previous[next].screen = screen;
+    previous[next].mode = mode;
+    next = (next + 1) % (sizeof previous / sizeof *previous);
+    hos_wide_ui_force = 3;
+}
+
 /* UIMapMenuScreen runs both maps. IsMiniMap scopes the live minimap's clip, contents and small-key counter to their
    shared transform. The full map's Boss Key and small-key badges stay in its equipment strip. */
 void hos_gameplay_hud_screen(Ctx *c, A64Fn update) {
@@ -1074,11 +1094,10 @@ void hos_gameplay_hud_screen(Ctx *c, A64Fn update) {
     }
     const int mini = recomp_load8(c, screen + 0x2350) == 1;
     const int place = mini && packed != HOS_HUD_DEFAULT_PLACEMENT;
-    if (__atomic_exchange_n(&minimap_placing, (uint32_t)place, __ATOMIC_RELAXED) != (uint32_t)place)
-        hos_wide_ui_force = 3;   /* the same layout may still hold the other map's transform */
     const uint8_t previous_scope = map_scope;
     const HudTransform previous = minimap_transform;
     map_scope = mini ? MAP_MINIMAP : MAP_PAGE;
+    refresh_map_mode(screen, map_scope);
     if (place) {
         /* (the map's frame is centred at (1536, -690) at 16:9, with its labels and direction marker just outside it) */
         const float ex = ui_ex, ey = ui_ey;

@@ -1,0 +1,21 @@
+{
+  // The settings docs/modding/getting-started.md uses: those of the author's guide, and TSX for the HUD. tsc only checks
+  // (noEmit, longshot-mod check): the game compiles src/ itself as it loads it, one file at a time, as ES modules at
+  // ES2023 (with oxc, which compiles enums and namespaces too: no erasableSyntaxOnly).
+  "compilerOptions": {
+    "target": "ES2023",                 // the language QuickJS-ng runs in the game
+    "lib": ["ES2023"],                  // the language alone: no DOM, no Node, as in the game
+    "module": "NodeNext",               // ES modules, imports naming a file with .js (the game finds the .ts)
+    "moduleDetection": "force",         // every file is a module, as the game loads it
+    "moduleResolution": "NodeNext",
+    "jsx": "react-jsx",                 // TSX compiles to calls of longshot/ui's JSX runtime
+    "jsxImportSource": "longshot/ui",
+    "types": ["@longshot/api"],         // the API's modules: "longshot", "longshot/game"...
+    "strict": true,
+    "isolatedModules": true,            // each file compiles alone, as the game compiles it
+    "verbatimModuleSyntax": true,       // a type-only import says so (import type)
+    "noEmit": true                      // tsc checks; the game compiles
+  },
+  // longshot-env.d.ts: written by longshot-mod check (and dev, and types) from mod.json's "requires" and "settings"
+  "include": ["src", "test", "longshot-env.d.ts"]
+}

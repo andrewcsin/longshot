@@ -14,7 +14,7 @@
 extern "C" {
 #endif
 
-#define MKWVK_API_VERSION 41   /* (40: HOS_BIND_SPRINT_TOGGLE; 41: live output preview) */
+#define MKWVK_API_VERSION 42   /* (40: HOS_BIND_SPRINT_TOGGLE; 41: live output preview; 42: collect_written_outside) */
 
 enum { OUTPUT_TRIAL_EXPIRED, OUTPUT_TRIAL_PREPARING, OUTPUT_TRIAL_READY, OUTPUT_TRIAL_ACTIVE, OUTPUT_TRIAL_SHOWN };
 enum { HOS_MONITOR_CURRENT = 1, HOS_MONITOR_PRIMARY = 2 };
@@ -363,7 +363,15 @@ typedef struct MkwVkHost {
     int (*ab_value)(const char *name, int normal);
     /* Version 41: request a live output preview. */
     int (*output_preview_request)(uint32_t width, uint32_t height);
+    /* (version 42, longshot) The soft write watch's marks of every GPU-visible range, as collect_written reads them, but
+       the whole pages inside the nskip ranges of skip: read and cleared (free with free_pages); the marks of those pages
+       stay as they are. skip is sorted by start and its ranges are apart; a list out of order leaves fewer pages out,
+       never more. nskip below 0 or above MKWVK_COLLECT_SKIP_MAX (or skip NULL with nskip above 0): -1, *pages NULL and no
+       mark read (the caller collects with collect_written). For the renderer's collection that leaves the captures'
+       ranges to the captures (gpu/vk/vk_memory.cpp, RX_VK_COLLECT_ONCE) */
+    int64_t (*collect_written_outside)(const uint64_t (*skip)[2], int nskip, uint32_t **pages);
 } MkwVkHost;
+enum { MKWVK_COLLECT_SKIP_MAX = 1 << 20 };   /* (version 42: collect_written_outside's largest nskip) */
 /* (version 35) a cheat's kind: a heading (no opcodes), a data cheat (switched), a master cheat (always on), not supported (note) */
 enum { MKWVK_CHEAT_HEADING, MKWVK_CHEAT_DATA, MKWVK_CHEAT_MASTER, MKWVK_CHEAT_UNSUPPORTED };
 

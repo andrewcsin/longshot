@@ -167,8 +167,8 @@ std::vector<GuestPool> guest_pools;   // by lo, from the host
 std::atomic<uint64_t> guest_pools_gen{1};   // (bumped when that table is replaced: a span cached without the lock goes stale)
 std::map<uint64_t, Pool> imported;    // by lo, made on first use
 // (longshot) bumped when a pool's write-back shadow is made or freed (pools_mu): the collection's list of the ranges it
-// leaves to the captures is built again (memory_collect_written, RX_VK_COLLECT_ONCE)
-uint64_t shadow_ver = 1;
+// leaves to the captures is built again (memory_collect_written, RX_VK_COLLECT_ONCE; read there without the lock)
+std::atomic<uint64_t> shadow_ver{1};
 Pool* last_pool = nullptr;            // (the last pool_of hit: draws in a row bind buffers of the same pools)
 extern Pool* pool_cache[4096];
 void retire_pool(std::map<uint64_t, Pool>::iterator it);
@@ -853,142 +853,195 @@ void cap_view_bump();   // (defined with cap_view_gen below)
 const std::vector<std::pair<uint64_t, uint64_t>>& capture_ranges_merged(uint64_t* version = nullptr);
 void shadow_written(const uint32_t* pages, int64_t n);   // (the write-back's diff, below: pages the captures took)
 void shadow_written_collected(const uint32_t* pages, int64_t n);   // (the write-back's diff, below: pages the collection found)
-// ---- (longshot) one scan of a page a submit (RX_VK_COLLECT_ONCE, on by default; =0: the two scans, as before) ----
+// ---- (longshot) one scan of a page a submit (RX_VK_COLLECT_ONCE, a kill switch, on; =0: the two scans, as before) ----
 // A submit's capture reads and clears the write marks of its ranges (capture_make: the mirrored pools, the texture storage,
 // the pools up to 64 MB; 2.9 GB in ~1,465 ranges in Kokiri Forest), and the collection that follows it read every
 // GPU-visible range again, those included: collect_in was 5.1 % of a core on the two threads the frame ran on (i7-9700,
 // on the branch). A page of the capture's ranges that second scan found (written in between) had its mark put back and no
-// stamp, for the next capture: for the mirrors and the textures the scan of those ranges did nothing. Now the collection
-// asks the host for the marks outside them, and their marks stay as they are for the next capture, which is what putting
-// them back came to. (A range that left the captures' list since is outside it: scanned and stamped here, as before; one
-// that joined it since waits for the next capture, as before.) The ranges are the ones the full scan's put-back reads,
-// capture_ranges_merged, under the same collect_mu: which thread captures and which collects changes nothing of that.
+// stamp, for the next capture: for the mirrors and the textures the scan of those ranges did nothing. With the switch the
+// collection asks the host for the marks outside them, and their marks stay as they are for the next capture, which is
+// what putting them back came to. The ranges are the ones the full scan's put-back reads, capture_ranges_merged, under the
+// same collect_mu: which thread captures and which collects changes nothing of that. A range that joined the captures'
+// list since waits for the next capture, as before. One the captures owned when the scan was asked for and no longer own
+// after it (a pool that left their list while the host scanned) is scanned again at once (collect_lost_ranges) and its
+// pages stamped by this collection, as the full scan's put-back, which reads the list after the scan, would have.
 // What the scan did do there: it told the write-back diff's shadows of the pages written since the capture
 // (shadow_written_collected below), before this recording's write-backs. Only a pool with a shadow hears of a page
 // (shadows_forget_written; a shadow made later starts with every page unknown), so the ranges of the pools that have one
 // are not left out: they are scanned as before, their pages reported and their marks put back. What the shadows are told
 // is then what it was, page for page, and no report comes later than it did.
-// The full scan stays where no capture owns anything (RX_VK_CAPTURE=0, or none made yet) and where the host is one from
-// before the outside form.
-// The host's side is collect_written_in with a count below 0 (host/rx_backend.c host_collect_in): -k - 1, every GPU-visible
-// range but the k given (sorted, apart, whole pages); the smallest int asks whether it knows that form, answered -1 with no
-// pages. (No callback of its own in gpu/vk/vk_api.h: that file is in the shaders' stamp, and a change of it translates every
-// program again. A host from before answers the question with 0 pages, and the scan stays the full one.)
+// The full scan stays where no capture owns anything (RX_VK_CAPTURE=0, or none made yet), with RX_VK_LOG_EARLY_CHECK (its
+// intervals close on the collections it counts as full: early_check_collect_begin), with a host before MkwVkHost's
+// collect_written_outside (version 42) and where the host refuses the list (-1: its count past MKWVK_COLLECT_SKIP_MAX).
 namespace {
-constexpr int kCollectOutsideAsk = -2147483647 - 1;   // (host/rx_backend.c COLLECT_OUTSIDE_ASK)
-constexpr int64_t kCollectOutsideYes = -1;            // (host/rx_backend.c COLLECT_OUTSIDE_YES)
+using Ranges = std::vector<std::pair<uint64_t, uint64_t>>;
 bool collect_once_on() {
     static const bool on = [] {
         const bool want = env_on_or("RX_VK_COLLECT_ONCE", 1);
-        bool can = false;
-        if (want && host->collect_written_in) {
-            uint32_t* none = nullptr;
-            can = host->collect_written_in(nullptr, kCollectOutsideAsk, &none) == kCollectOutsideYes;
-            if (none) host->free_pages(none);   // (a host from before: no pages, in a list of its own)
-        }
+        const bool can = host->version >= 42 && host->collect_written_outside;
         logf("vk: the written pages of a capture's ranges %s (RX_VK_COLLECT_ONCE)",
              !want ? "are scanned again by the collection, as before: off"
              : can ? "are left to the captures by the collection: one scan a submit, but for the pools with a write-back shadow"
-             : "are scanned again by the collection: the host has no collection outside ranges");
+                   : "are scanned again by the collection: the host has no collection outside ranges (MkwVkHost version 42)");
         return want && can;
     }();
     return on;
 }
+/// out = the parts of a not in b (both sorted by start, their ranges apart)
+void ranges_less(const Ranges& a, const Ranges& b, Ranges& out) {
+    out.clear();
+    size_t s = 0;
+    for (const auto& r : a) {
+        uint64_t at = r.first;
+        while (s < b.size() && b[s].second <= at) s++;
+        for (size_t t = s; t < b.size() && b[t].first < r.second; t++) {
+            if (b[t].first > at) out.push_back({at, b[t].first});
+            at = std::max(at, b[t].second);
+        }
+        if (at < r.second) out.push_back({at, r.second});
+    }
+}
+/// Ranges in the host's own type (MkwVkHost collect_written_in's and collect_written_outside's uint64_t[2] each)
+struct HostRanges {
+    std::unique_ptr<uint64_t[][2]> r;
+    size_t n = 0, cap = 0;
+    void assign(const Ranges& from) {
+        if (cap < from.size()) r.reset(new uint64_t[from.size()][2]), cap = from.size();
+        n = from.size();
+        for (size_t i = 0; i < n; i++) r[i][0] = from[i].first, r[i][1] = from[i].second;
+    }
+};
+/// The ranges the collection leaves to the captures (collect_skip_ranges), in the host's type too, and their bytes
+struct SkipList {
+    Ranges ranges;
+    HostRanges host;
+    uint64_t bytes = 0;
+};
 /// The ranges the collection leaves to the captures: the captures' own (owned, of version owned_ver) less the pools with a
 /// write-back shadow, whose pages written since the capture the shadows are told of. Built again when either changed; the
 /// reference is the calling thread's until its next call
-const std::vector<std::pair<uint64_t, uint64_t>>& collect_skip_ranges(const std::vector<std::pair<uint64_t, uint64_t>>& owned,
-                                                                      uint64_t owned_ver) {
-    static thread_local std::vector<std::pair<uint64_t, uint64_t>> skip, shadowed;
+const SkipList& collect_skip_ranges(const Ranges& owned, uint64_t owned_ver) {
+    static thread_local SkipList skip;
+    static thread_local Ranges shadowed;
     static thread_local uint64_t built_ranges = 0, built_shadows = 0;
+    // (neither changed: no lock. shadow_ver moves under pools_mu, on the replay's thread; a shadow made or freed just after
+    // this read is one made or freed after the scan, as it was just after the lock was let go when the lock was taken here)
+    if (built_ranges == owned_ver && built_shadows == shadow_ver.load(std::memory_order_relaxed)) return skip;
     std::lock_guard lk(pools_mu);
-    if (built_ranges == owned_ver && built_shadows == shadow_ver) return skip;
-    built_ranges = owned_ver, built_shadows = shadow_ver;
+    built_ranges = owned_ver, built_shadows = shadow_ver.load(std::memory_order_relaxed);
     shadowed.clear();
     for (const auto& [lo, p] : imported)   // (by lo, apart: the imported pools are disjoint)
         if (p.shadow) shadowed.push_back({p.lo, p.hi});
-    skip.clear();
-    size_t s = 0;
-    for (const auto& r : owned) {
-        uint64_t at = r.first;
-        while (s < shadowed.size() && shadowed[s].second <= at) s++;
-        for (size_t t = s; t < shadowed.size() && shadowed[t].first < r.second; t++) {
-            if (shadowed[t].first > at) skip.push_back({at, shadowed[t].first});
-            at = std::max(at, shadowed[t].second);
-        }
-        if (at < r.second) skip.push_back({at, r.second});
-    }
+    ranges_less(owned, shadowed, skip.ranges);
+    skip.host.assign(skip.ranges);
+    skip.bytes = 0;
+    for (const auto& r : skip.ranges) skip.bytes += r.second - r.first;
     return skip;
 }
+/// (collect_mu held) the parts of skip the captures no longer own (owned_now: their list after the scan) scanned now, into
+/// *pages (the host's list, freed with free_pages): its count; -1, nothing scanned, when none was lost
+int64_t collect_lost_ranges(const SkipList& skip, const Ranges& owned_now, uint32_t** pages) {
+    static thread_local Ranges lost;
+    static thread_local HostRanges lost_host;
+    ranges_less(skip.ranges, owned_now, lost);
+    if (lost.empty()) return -1;
+    lost_host.assign(lost);
+    return host->collect_written_in(lost_host.r.get(), (int)std::min(lost_host.n, (size_t)INT32_MAX), pages);
+}
+/// The collections' counts for the log line every 600 (RX_VK_COLLECT_ONCE=1): the scans by kind, and what was left out
+struct CollectCounts {
+    int64_t calls = 0, found = 0, put_back = 0, outside = 0, full = 0, refused = 0, lost = 0;
+    uint64_t left_bytes = 0;
+};
+CollectCounts collect_counts;   // (memory_collect_written's callers hold replay_mu)
 } // namespace
 void memory_collect_written() {
     uint32_t* pages = nullptr;
-    int64_t n = 0;
+    uint32_t* lost_pages = nullptr;   // (RX_VK_COLLECT_ONCE: a range left out that the captures lost during the scan)
+    int64_t n = 0, n_lost = 0;
     uint32_t ec_gen = 0;
-    bool once = false;
-    size_t left_ranges = 0;
-    uint64_t left_bytes = 0;
-    int64_t put_back = 0;
+    const bool once_on = collect_once_on();
+    CollectCounts& cc = collect_counts;
     {   // (from taking the marks to marking the captured pages again: no capture scans in between, collect_mu)
         std::lock_guard lk(collect_mu);
         ec_gen = early_check_collect_begin();   // (RX_VK_LOG_EARLY_CHECK: the CPU's writes, from here on)
-        once = collect_once_on();
-        if (once) {   // (only what the captures do not own: see above)
-            uint64_t owned_ver = 0;
-            const auto& ranges = capture_ranges_merged(&owned_ver);
-            once = !ranges.empty();   // (empty while no capture was made, and with RX_VK_CAPTURE=0: all of it, below)
-            if (once) {
-                const auto& skip = collect_skip_ranges(ranges, owned_ver);
-                once = !skip.empty() && skip.size() < (size_t)0x40000000;   // (every one of them shadowed: the full scan; the count fits an int)
-                if (once) {
-                    left_ranges = skip.size();
-                    for (const auto& r : skip) left_bytes += r.second - r.first;
-                    n = host->collect_written_in(reinterpret_cast<const uint64_t(*)[2]>(skip.data()), -(int)skip.size() - 1, &pages);
-                }
+        const SkipList* skip = nullptr;   // (RX_VK_COLLECT_ONCE: what the scan leaves to the captures; null: every range)
+        uint64_t owned_ver = 0;
+        if (once_on && !ec_gen) {   // (only what the captures do not own: see above. RX_VK_LOG_EARLY_CHECK: the full scan)
+            const Ranges& owned = capture_ranges_merged(&owned_ver);
+            if (!owned.empty()) {   // (empty while no capture was made, and with RX_VK_CAPTURE=0: all of it, below)
+                const SkipList& s = collect_skip_ranges(owned, owned_ver);
+                if (!s.ranges.empty()) skip = &s;   // (every one of them shadowed: the full scan)
             }
         }
-        if (!once) n = host->collect_written(&pages);
-        if (n > 0) {
-            const uint64_t g = ++gen_now;
-            // (the captured ranges once a call: a lock, a pool-list refresh and three searches for every dirty page
-            // cost the replay thousands of lock cycles a submit, the cost that retired gpu_pages' lock below)
-            RangeWalk in_capture{capture_ranges_merged()};
-            for (int64_t i = 0; i < n; i++) {
-                const uint64_t guest = (uint64_t)pages[i] << kPageShift;
-                // (written after its submit's capture: the next capture takes it, as it is then)
-                if (in_capture.in(guest)) {
-                    uint64_t avail = 0;
-                    if (const uint8_t* q = host->gpu_ptr(guest, &avail)) host->mark_written(q, 4096);
-                    put_back++;
-                    continue;
-                }
-                stamp_page(pages[i], g);
+        if (skip) {
+            n = host->collect_written_outside(skip->host.r.get(), (int)std::min(skip->host.n, (size_t)INT32_MAX), &pages);
+            if (n < 0) skip = nullptr, cc.refused++;   // (refused, no mark read: the full scan)
+            else cc.outside++, cc.left_bytes += skip->bytes;
+        }
+        if (!skip) {
+            n = host->collect_written(&pages);
+            if (once_on) cc.full++;
+        }
+        if (n > 0 || skip) {
+            uint64_t now_ver = 0;
+            const Ranges& owned_now = capture_ranges_merged(&now_ver);   // (as of now: owned_ver's list may have changed)
+            if (skip && now_ver != owned_ver) {
+                n_lost = collect_lost_ranges(*skip, owned_now, &lost_pages);
+                if (n_lost >= 0) cc.lost++;
+            }
+            if (n > 0 || n_lost > 0) {
+                const uint64_t g = ++gen_now;
+                // (the captured ranges once a call: a lock, a pool-list refresh and three searches for every dirty page
+                // cost the replay thousands of lock cycles a submit, the cost that retired gpu_pages' lock below)
+                RangeWalk in_capture{owned_now};
+                const auto take = [&](const uint32_t* p, int64_t k) {
+                    for (int64_t i = 0; i < k; i++) {
+                        const uint64_t guest = (uint64_t)p[i] << kPageShift;
+                        // (written after its submit's capture: the next capture takes it, as it is then)
+                        if (in_capture.in(guest)) {
+                            uint64_t avail = 0;
+                            if (const uint8_t* q = host->gpu_ptr(guest, &avail)) host->mark_written(q, 4096);
+                            cc.put_back++;
+                            continue;
+                        }
+                        stamp_page(p[i], g);
+                    }
+                };
+                take(pages, n);
+                take(lost_pages, n_lost);
             }
         }
     }
-    if (ec_gen) early_check_cpu_pages(pages, n, true, ec_gen);   // (outside collect_mu: it takes ec_mu)
-    if (n > 0) {
-        pages_collected += (uint64_t)n;
+    if (ec_gen) early_check_cpu_pages(pages, n, true, ec_gen);   // (outside collect_mu: it takes ec_mu. A full scan: no lost pages)
+    for (int k = 0; k < 2; k++) {
+        uint32_t* const p = k ? lost_pages : pages;
+        const int64_t m = k ? n_lost : n;
+        if (m <= 0) continue;
+        pages_collected += (uint64_t)m;
         cap_view_bump();
         // (longshot) every page the CPU wrote, captured later or not: unknown to the write-back diff's shadows before this
         // recording's write-back. With RX_VK_CAPTURE=0 this is the only report of the game's writes (capture_make returns
         // first); with captures, it is the pages written after this submission's capture: all of them with the full scan,
         // and with RX_VK_COLLECT_ONCE those of the pools that have a shadow (the others' reports no shadow reads: see
-        // above) and the ones outside the captures' ranges
-        shadow_written_collected(pages, n);
+        // above), the ones outside the captures' ranges and those of the ranges the captures lost during the scan
+        shadow_written_collected(p, m);
     }
-    {   // (every 600 collections: what they found, and what was left to the captures unscanned)
-        static int64_t calls, found, back;
-        calls++, found += n > 0 ? n : 0, back += put_back;
-        if (calls % 600 == 0) {
+    if (once_on) {   // (every 600 collections: the scans by kind, what they found, and what was left to the captures)
+        cc.calls++, cc.found += (n > 0 ? n : 0) + (n_lost > 0 ? n_lost : 0);
+        if (cc.calls % 600 == 0) {
             logf("vk: writes collected (600 submits): %.1f pages a submit, %.1f of them in the captures' ranges (marks put back for "
-                 "the next capture), %s", found / 600.0, back / 600.0, once ? "the captures' ranges not scanned again:" : "every range scanned");
-            if (once) logf("vk:   %zu ranges, %llu MB left to the captures (RX_VK_COLLECT_ONCE=0: scanned again)", left_ranges,
-                           (unsigned long long)(left_bytes >> 20));
-            found = back = 0;
+                 "the next capture); scans: %lld outside the captures' ranges (%.0f MB a scan left to the captures), %lld of every "
+                 "range (%lld of them refused by the host), %lld ranges lost by the captures during a scan scanned again "
+                 "(RX_VK_COLLECT_ONCE=1)",
+                 cc.found / 600.0, cc.put_back / 600.0, (long long)cc.outside,
+                 cc.outside ? (double)cc.left_bytes / cc.outside / 1048576.0 : 0.0, (long long)cc.full, (long long)cc.refused,
+                 (long long)cc.lost);
+            cc = CollectCounts{};
         }
     }
     if (pages) host->free_pages(pages);
+    if (lost_pages) host->free_pages(lost_pages);
 }
 uint64_t memory_generation() {
     return gen_now;

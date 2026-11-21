@@ -299,62 +299,56 @@ static int64_t collect_in(const uint64_t (*ranges)[2], int nranges, uint32_t **p
     *pages = out;
     return (int64_t)n;
 }
-static int64_t host_collect(uint32_t **pages) {
-    static uint64_t (*ranges)[2];
-    if (!ranges) ranges = malloc(sizeof *ranges * 4096);
-    return collect_in(ranges, hos_gpu_guest_ranges(ranges, 4096), pages);
+/* (the GPU-visible ranges as hos_gpu_guest_ranges merges them: one list for host_collect and host_collect_outside, whose
+   collections come one at a time (the renderer's collect_mu); the host's checked allocation, which never returns NULL) */
+static uint64_t (*collect_ranges)[2];
+static int collect_ranges_now(void) {
+    if (!collect_ranges) collect_ranges = hos_xmalloc(sizeof *collect_ranges * 4096, "the GPU-visible ranges' list");
+    return hos_gpu_guest_ranges(collect_ranges, 4096);
 }
-/* (longshot) The collection outside ranges, for the renderer's one scan a submit (gpu/vk/vk_memory.cpp, RX_VK_COLLECT_ONCE):
-   the marks of every GPU-visible range but the nskip given, read and cleared. The capture of the submit has just read
-   and cleared the marks of its ranges (host_collect_in below), and the collection after it scanned them again with the
-   rest; the renderer names the ones it leaves to its captures, whose marks stay as they are. skip is sorted and its
-   ranges are apart, as the renderer's list is; only the whole pages inside one are left out, and a list that is not in
-   order leaves less out, never more: a page is left out only where it lies in one of the ranges given.
-   It is reached through collect_written_in's count, with no callback of its own (MkwVkHost is in gpu/vk/vk_api.h, which
-   the shaders' stamp hashes: a change of it translates every program again): a count below 0 is -nskip - 1, and the
-   smallest int asks whether this host knows that form, answered COLLECT_OUTSIDE_YES with no pages (a host from before
-   answers 0 with an empty list, and the renderer keeps the full scan) */
-#define COLLECT_OUTSIDE_ASK (-2147483647 - 1)   /* (vk_memory.cpp kCollectOutsideAsk) */
-#define COLLECT_OUTSIDE_YES (-1)                /* (vk_memory.cpp kCollectOutsideYes) */
+static int64_t host_collect(uint32_t **pages) {
+    const int n = collect_ranges_now();
+    return collect_in(collect_ranges, n, pages);
+}
+/* (longshot, MkwVkHost.collect_written_outside, version 42) The collection outside ranges, for the renderer's one scan a
+   submit (gpu/vk/vk_memory.cpp, RX_VK_COLLECT_ONCE): the marks of every GPU-visible range but the whole pages inside the
+   nskip ranges of skip, read and cleared. The capture of the submit has just read and cleared the marks of its ranges
+   (host_collect_in below), and the collection after it scanned them again with the rest; the renderer names the ones it
+   leaves to its captures, whose marks stay as they are. skip is sorted and its ranges are apart, as the renderer's list
+   is; a list that is not in order leaves less out, never more: a part is left out only where it lies in one of the ranges
+   given, each clamped to the GPU-visible range first (no rounding of a far endpoint wraps). A count outside
+   0..MKWVK_COLLECT_SKIP_MAX is refused, -1 with no mark read: the renderer collects with collect_written then */
 static int64_t host_collect_outside(const uint64_t (*skip)[2], int nskip, uint32_t **pages) {
-    /* (the GPU-visible ranges as host_collect reads them, and the parts of them scanned: one list each, the collections
-       come one at a time) */
-    static uint64_t (*ranges)[2], (*parts)[2];
-    static int parts_cap;
-    if (!ranges) ranges = malloc(sizeof *ranges * 4096);
-    if (!ranges) return host_collect(pages);   /* (no memory for the list: the whole collection, as before) */
-    const int n = hos_gpu_guest_ranges(ranges, 4096);
-    if (parts_cap < n + nskip) {   /* (a range's rest, and at most one part before each range left out) */
-        void *more = realloc(parts, sizeof *parts * ((size_t)n + (size_t)nskip + 64));
-        if (!more) return collect_in(ranges, n, pages);   /* (no memory for the list: every range, as before) */
-        parts = more, parts_cap = n + nskip + 64;
+    static uint64_t (*parts)[2];   /* (the parts of the GPU-visible ranges scanned) */
+    static size_t parts_cap;
+    *pages = NULL;
+    if (nskip < 0 || nskip > MKWVK_COLLECT_SKIP_MAX || (nskip > 0 && !skip)) return -1;
+    const int n = collect_ranges_now();
+    const size_t need = (size_t)n + (size_t)nskip;   /* (a range's rest, and at most one part before each range left out) */
+    if (parts_cap < need) {
+        parts = hos_xrealloc(parts, sizeof *parts * (need + 64), "the scanned parts of the GPU-visible ranges");
+        parts_cap = need + 64;
     }
-    int k = 0, s = 0;
+    size_t k = 0;
+    int s = 0;
     for (int r = 0; r < n; r++) {
-        uint64_t at = ranges[r][0];
-        const uint64_t end = ranges[r][1];
-        while (s < nskip && (skip[s][1] & ~0xFFFULL) <= at) s++;   /* (those below this range are below the next ones too) */
-        for (int t = s; t < nskip && at < end; t++) {
-            const uint64_t a = (skip[t][0] + 0xFFF) & ~0xFFFULL, b = skip[t][1] & ~0xFFFULL;   /* (its whole pages) */
-            if (a >= end) break;
-            if (b <= a || b <= at) continue;
+        uint64_t at = collect_ranges[r][0];
+        const uint64_t end = collect_ranges[r][1];
+        while (s < nskip && skip[s][1] <= at) s++;   /* (those below this range are below the next ones too) */
+        for (int t = s; t < nskip && at < end && skip[t][0] < end; t++) {
+            const uint64_t lo = skip[t][0] > at ? skip[t][0] : at, hi = skip[t][1] < end ? skip[t][1] : end;
+            const uint64_t a = (lo + 0xFFF) & ~0xFFFULL, b = hi & ~0xFFFULL;   /* (its whole pages in [at, end)) */
+            if (b <= a) continue;
             if (a > at) parts[k][0] = at, parts[k][1] = a, k++;
             at = b;
         }
         if (at < end) parts[k][0] = at, parts[k][1] = end, k++;
     }
-    return collect_in(parts, k, pages);
+    return collect_in(parts, (int)k, pages);
 }
 /* (only within the given guest ranges: the submit-time capture of the mirrored pools, a small part of the 20 ms the
-   whole collection takes) (longshot: and, with a count below 0, outside them: host_collect_outside above) */
-static int64_t host_collect_in(const uint64_t (*ranges)[2], int n, uint32_t **pages) {
-    if (n == COLLECT_OUTSIDE_ASK) {
-        *pages = NULL;
-        return COLLECT_OUTSIDE_YES;
-    }
-    if (n < 0) return host_collect_outside(ranges, -(n + 1), pages);
-    return collect_in(ranges, n, pages);
-}
+   whole collection takes) */
+static int64_t host_collect_in(const uint64_t (*ranges)[2], int n, uint32_t **pages) { return collect_in(ranges, n, pages); }
 #else
 static int64_t host_collect(uint32_t **pages) {
     int64_t n = -1;
@@ -362,6 +356,11 @@ static int64_t host_collect(uint32_t **pages) {
     return n;
 }
 static int64_t host_collect_in(const uint64_t (*ranges)[2], int n, uint32_t **pages) { (void)ranges, (void)n; *pages = 0; return 0; }
+static int64_t host_collect_outside(const uint64_t (*skip)[2], int nskip, uint32_t **pages) {   /* (refused: collect_written) */
+    (void)skip, (void)nskip;
+    *pages = 0;
+    return -1;
+}
 #endif
 static void host_free_pages(uint32_t *pages) { free(pages); }
 static void host_mark_written(const void *p, uint64_t n) {
@@ -524,6 +523,7 @@ static const MkwVkHost vk_host = {
     hos_mod_info, hos_mod_edit, hos_mods_changed, hos_cheat_info, hos_cheat_set,
     host_ab_value,  /* (version 36, longshot: a renderer switch's A/B value, host/hos_ab.c) */
     nvn_output_preview_request,
+    host_collect_outside,   /* (version 42, longshot: the collection outside ranges, RX_VK_COLLECT_ONCE) */
 };
 
 static const MkwVkRenderer *vk;   /* the Vulkan back end, when it was chosen and started */

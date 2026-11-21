@@ -374,7 +374,7 @@ def wiring_checks():
     names = [v.strip() for v in table.split(",") if re.fullmatch(r"\w+", v.strip())]
     if "hos_ab_frame" not in names or names[names.index("hos_ab_frame") + 1:] != [
             "hos_mod_info", "hos_mod_edit", "hos_mods_changed", "hos_cheat_info", "hos_cheat_set",
-            "host_ab_value", "nvn_output_preview_request"]:
+            "host_ab_value", "nvn_output_preview_request", "host_collect_outside"]:
         fail("host/rx_backend.c: vk_host does not have hos_ab_frame (MkwVkHost.ab_frame, version 34) right before the "
              "Mods tab's functions, and host_ab_value (ab_value, version 36) after them")
     if "static int host_ab_value(const char *name, int normal) { return hos_ab_value(name, normal); }" not in backend:
@@ -383,11 +383,14 @@ def wiring_checks():
     if int(re.search(r"#define MKWVK_API_VERSION (\d+)", api).group(1)) < 36 or \
             not re.search(r"int \(\*ab_frame\)\(int64_t from_ns, int64_t to_ns\);\n    /\* \(version 35: .*?\*/\n"
                           r"    int \(\*mod_info\)\(", api, re.S) or \
-            ("int (*ab_value)(const char *name, int normal);\n"
-             "    /* Version 41: request a live output preview. */\n"
-             "    int (*output_preview_request)(uint32_t width, uint32_t height);\n} MkwVkHost;") not in api:
+            not re.search(r"int \(\*ab_value\)\(const char \*name, int normal\);\n"
+                          r"    /\* Version 41: request a live output preview\. \*/\n"
+                          r"    int \(\*output_preview_request\)\(uint32_t width, uint32_t height\);\n"
+                          r"    /\* \(version 42, longshot\) .*?\*/\n"
+                          r"    int64_t \(\*collect_written_outside\)\(const uint64_t \(\*skip\)\[2\], int nskip, uint32_t \*\*pages\);\n"
+                          r"\} MkwVkHost;", api, re.S):
         fail("gpu/vk/vk_api.h: MkwVkHost does not have ab_frame at version 34 right before the Mods tab's functions, and "
-             "ab_value (version 36) before the output preview callback")
+             "ab_value (version 36) before the output preview callback (version 41) and collect_written_outside (version 42)")
     replay = (ROOT / "gpu/vk/vk_replay.cpp").read_text(encoding="utf-8")
     if "host->version >= 34 && host->ab_frame ? host->ab_frame(l_at, at) : -1" not in replay:
         fail("gpu/vk/vk_replay.cpp: the frame trace does not ask the host for ab_side (only from a version 34 host)")

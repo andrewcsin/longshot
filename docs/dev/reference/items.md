@@ -136,6 +136,29 @@ count), set as the placement's actor is created; a chest already there keeps its
 A placement the save does not keep by id (bit 3 clear) cannot be named, and is never matched. Whether `+0x3d8` is set
 by the time the drop is read (the actor being created) is the first thing a run checks (below).
 
+### Dungeon items: the DungeonInfo flags
+
+The game keeps a dungeon's map, compass, boss key and small keys in GameData's Struct `DungeonInfo.<dungeon>`, whose
+members are ordinary saved flags named `DungeonInfo.<dungeon>.<member>`: Bools `IsGetMap`, `IsGetCompass`,
+`IsGetBossKey`, Ints `SmallKeyNum` (held now) and `SmallKeyTotalNum` (got ever). The queries read them for the current
+scene's dungeon (QueryDungeonIsGetMap `f_82a0bfd0`, IsGetCompass `f_82a0bea0`, IsGetBossKey `f_82a0bd70`,
+GetSmallKeyNum `f_82a0bb10`, through the struct getters `f_80199f70` and `f_8019b3b0`); the event actions
+OneShotDungeonGetSmallKey/UseSmallKey (`f_832a3160(dungeon, ±1)`), GetBossKey, GetCompass set them. The fourteen
+dungeons: BottomOfTheWell, DodongoCavern, FinalBattleField, FireTemple, ForestTemple, GerudoFortress (the hideout's
+keys), GerudoTrainingGround, IceCavern, InsideGanonCastle (Ganon's boss key), InsideJabuJabuBelly, InsideTheDekuTree,
+ShadowTemple, SpiritTemple, WaterTemple. A small-key door (`DoorChainLock.root.ainb`) asks QueryDungeonGetSmallKeyNum
+and uses one with OneShotDungeonUseSmallKey; a boss door asks QueryDungeonIsGetBossKey (not used up).
+
+So `items.grant`, `held` and `remove` take `Item_Dungeon_<Map|Compass|BossKey|SmallKey>_<dungeon>`: a Bool through the
+game's queued setter, a key count written in place (the count ever got grows with a give, as the game's action does;
+the held count never goes below 0 nor above 99). A give is reported to the next poll with its grant's tag, so `granted`
+fires. Keysy (doors needing no key) is a mod's: keep each dungeon's `SmallKeyNum` up and its `IsGetBossKey` set
+(`game.flags` or these grants); the doors then open as they would with keys. Not done, and what a run must show: the
+HUD's key counter and the pause map follow these writes; the game's own unnamed members of the struct (one set at the
+first key, likely the counter's "shown") stay as they are; a count written in place reaches the save (the game itself
+queues its key adds); `f_8112d0b0`, which the game's own setters call with `Item_Dungeon_*` after each change, is not
+called here (a collection record, not traced).
+
 ## The sites
 
 | Site | Function, form | What the service does there |
@@ -225,7 +248,7 @@ in Kokiri Forest and the Deku Tree, with the log open:
 
 ## Not covered, and next
 
-- Dungeon items, small keys, rupees as items, and anything else kept outside the pouch and the songs' flags.
+- Rupees as items, and anything else kept outside the pouch, the songs' flags and the dungeons' flags.
 - Names of places: the placement's actor name and a readable name (`Kokiri/Chest_MidoHouse_0` in the spec's example)
   need the map files read (as the heart containers do) and a name list.
 - A reward's count, and rewards for what is not a placement's drop (an NPC's gift through `OneShotAddOrRemovePouchContent`,

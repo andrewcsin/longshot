@@ -19,7 +19,7 @@ the key. A grant given since the game last saved is given again when a save is l
 it). With a key, a grant is made once: a second grant with the same key does nothing and says `known`, in this session \
 and later ones, as a multiworld client needs."""
 params = [
-  { name = "item", type = "string", doc = "The item by the game's own actor name, such as `Item_Bomb` or `Item_Melody_SariaSong`." },
+  { name = "item", type = "string", doc = "The item by the game's own actor name, such as `Item_Bomb` or `Item_Melody_SariaSong`; a dungeon's item as `Item_Dungeon_<Map|Compass|BossKey|SmallKey>_<dungeon>` (`Item_Dungeon_SmallKey_ForestTemple`: the game's DungeonInfo flags)." },
   { name = "options", type = "GrantOptions", optional = true, doc = "How many, and the grant's key; left out, one with no key." },
 ]
 # (spec 9.1 has grant return a Promise; it answers at once instead: queued, or known. The grant's arrival is
@@ -41,7 +41,8 @@ name = "held"
 since = "0.1"
 permission = "items.read"
 contexts = ["mod"]
-doc = """How many of an item Link holds: for a song, 1 when he knows it. Read from the game at the call, so call it \
+doc = """How many of an item Link holds: for a song, 1 when he knows it; for a dungeon's map, compass or boss key \
+(`Item_Dungeon_Map_ForestTemple`) 1 when he has it, for its small keys (`Item_Dungeon_SmallKey_ForestTemple`) how many. Read from the game at the call, so call it \
 in `update` or an item event rather than every frame for a long list."""
 params = [{ name = "item", type = "string", doc = "The item by the game's own actor name, such as `Item_Bomb`." }]
 returns = { type = "int?", doc = "How many; nothing when the game cannot say now (no save loaded)." }

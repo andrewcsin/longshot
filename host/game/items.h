@@ -92,6 +92,10 @@ int game_items_ready(void);
 #define GAME_ITEMS_FULL 2
 int game_items_give(const char *name, int count, uint32_t tag);
 
+/* 1 when the name is a dungeon item, Item_Dungeon_<Map|Compass|BossKey|SmallKey>_<dungeon> (ForestTemple, ...): the game
+   keeps those in its DungeonInfo.<dungeon> flags, and give, held and take read and write them (no pouch content) */
+int game_items_dungeon_item(const char *name);
+
 /* Takes count of the item from Link (the acquire phase, the main thread, game_items_ready): a pouch content through the same
    action with a negative count, a song by clearing its IsGet flag (marked, so the poll does not read it as a load). 1 done
    (or nothing to take), 0 not now, -1 refused (no such item, or this build cannot) */

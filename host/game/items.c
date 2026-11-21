@@ -63,6 +63,46 @@ static int song_of(const char *name) {
     return -1;
 }
 
+/* The dungeon items: the game keeps them in GameData's Struct DungeonInfo.<dungeon>, whose members are ordinary saved flags
+   named DungeonInfo.<dungeon>.<member> (the queries QueryDungeonIsGetMap f_82a0bfd0, ...IsGetCompass f_82a0bea0,
+   ...IsGetBossKey f_82a0bd70 and QueryDungeonGetSmallKeyNum f_82a0bb10 read them for the current scene's dungeon; the
+   event actions OneShotDungeonGet* set them: docs/dev/reference/items.md). A mod names one Item_Dungeon_<kind>_<dungeon>:
+   a Bool for a map, a compass and a boss key, the counts SmallKeyNum (held now) and SmallKeyTotalNum (got ever) for a
+   small key. No pouch content */
+static const char *const dungeons[] = {
+    "BottomOfTheWell", "DodongoCavern", "FinalBattleField", "FireTemple", "ForestTemple", "GerudoFortress",
+    "GerudoTrainingGround", "IceCavern", "InsideGanonCastle", "InsideJabuJabuBelly", "InsideTheDekuTree", "ShadowTemple",
+    "SpiritTemple", "WaterTemple"};
+enum { DUN_MAP, DUN_COMPASS, DUN_BOSS_KEY, DUN_SMALL_KEY };
+static const char *const dungeon_kinds[] = {"Map", "Compass", "BossKey", "SmallKey"};
+static const char *const dungeon_members[] = {"IsGetMap", "IsGetCompass", "IsGetBossKey", "SmallKeyNum"};
+
+/* Item_Dungeon_<kind>_<dungeon>: 1 with its kind and the hash of its member's flag (total: SmallKeyTotalNum's), else 0 */
+static int dungeon_item(const char *name, int *kind, uint32_t *flag, uint32_t *total) {
+    if (strncmp(name, "Item_Dungeon_", 13)) return 0;
+    for (int k = 0; k < 4; k++) {
+        const size_t kl = strlen(dungeon_kinds[k]);
+        if (strncmp(name + 13, dungeon_kinds[k], kl) || name[13 + kl] != '_') continue;
+        const char *d = name + 14 + kl;
+        for (size_t i = 0; i < sizeof dungeons / sizeof *dungeons; i++) {
+            if (strcmp(d, dungeons[i])) continue;
+            char f[96];
+            int n = snprintf(f, sizeof f, "DungeonInfo.%s.%s", d, dungeon_members[k]);
+            *kind = k, *flag = game_flag_hash(f, (size_t)n);
+            n = snprintf(f, sizeof f, "DungeonInfo.%s.SmallKeyTotalNum", d);
+            *total = game_flag_hash(f, (size_t)n);
+            return 1;
+        }
+    }
+    return 0;
+}
+
+int game_items_dungeon_item(const char *name) {
+    int k;
+    uint32_t f, t;
+    return name && dungeon_item(name, &k, &f, &t);
+}
+
 unsigned game_items_features(void) {
     if (hos_game_is_mkw()) return 0;
     return GAME_ITEMS_CHECKED | (game_has(GAME_ITEMS_POUCH_ADD) ? GAME_ITEMS_GRANTED : 0) |
@@ -382,6 +422,14 @@ static Ctx *own_ctx(void) { return hos_self() ? hos_ctx() : NULL; }
 
 int game_items_held(const char *name) {
     if (!name || !game_item_name_ok(name, strlen(name))) return -1;
+    int kind;
+    uint32_t flag, total;
+    if (dungeon_item(name, &kind, &flag, &total)) {
+        int64_t n;
+        int v;
+        if (kind == DUN_SMALL_KEY) return game_flag_number(game_flags_mgr(), GAME_FLAG_INT, flag, &n) ? (int)n : -1;
+        return game_flag_bool(game_flags_mgr(), flag, &v) ? v : -1;
+    }
     const int song = song_of(name);
     if (song >= 0) {
         int v;
@@ -390,8 +438,39 @@ int game_items_held(const char *name) {
     return game_items_pouch_count(own_ctx(), name);
 }
 
+static void record(const GameItemGrant *g);
+
+/* a dungeon item given (by the game's flag setters) or taken: 1, 0 not now */
+static int dungeon_change(const char *name, int delta, uint32_t tag) {
+    int kind;
+    uint32_t flag, total;
+    dungeon_item(name, &kind, &flag, &total);
+    const uint64_t mgr = game_flags_mgr();
+    int ok;
+    if (kind != DUN_SMALL_KEY) {
+        int v;
+        if (!game_flag_bool(mgr, flag, &v)) return 0;
+        ok = game_flag_set_bool_queued(mgr, flag, delta > 0);
+    } else {   /* (the count held, never below 0; a give adds to the count ever got too, as OneShotDungeonGetSmallKey) */
+        int64_t n, t = 0;
+        if (!game_flag_number(mgr, GAME_FLAG_INT, flag, &n)) return 0;
+        const int64_t now = n + delta < 0 ? 0 : n + delta > 99 ? 99 : n + delta;
+        ok = game_flag_set_int(mgr, flag, (int32_t)now);
+        if (ok && delta > 0 && game_flag_number(mgr, GAME_FLAG_INT, total, &t)) game_flag_set_int(mgr, total, (int32_t)(t + delta));
+    }
+    if (ok && delta > 0) {   /* (reported to the next poll as the pouch's adds are: the grant's tag) */
+        GameItemGrant g;
+        memset(&g, 0, sizeof g);
+        snprintf(g.item, sizeof g.item, "%s", name);
+        g.count = kind == DUN_SMALL_KEY ? delta : 1, g.reason = GAME_ITEM_SCRIPT, g.tag = tag;
+        record(&g);
+    }
+    return ok ? 1 : 0;
+}
+
 int game_items_give(const char *name, int count, uint32_t tag) {
     if (!name || !game_item_name_ok(name, strlen(name)) || count < 1 || count > 999) return -1;
+    if (game_items_dungeon_item(name)) return dungeon_change(name, count, tag);
     const int song = song_of(name);
     if (song >= 0) {
         const uint64_t mgr = game_flags_mgr();
@@ -422,6 +501,7 @@ int game_items_give(const char *name, int count, uint32_t tag) {
 
 int game_items_take(const char *name, int count) {
     if (!name || !game_item_name_ok(name, strlen(name)) || count < 1 || count > 999) return -1;
+    if (game_items_dungeon_item(name)) return dungeon_change(name, -count, 0);
     const int song = song_of(name);
     if (song >= 0) {
         const uint64_t mgr = game_flags_mgr();

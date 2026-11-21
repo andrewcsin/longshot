@@ -361,6 +361,10 @@ static void vkCmdCopyBufferToImage(VkCommandBuffer cmd, VkBuffer, VkImage dst, i
     for (uint32_t i = 0; i < count; ++i) {
         if (c[i].imageSubresource.layerCount != pending_scratch_layers) fail("BC copy layer count != encoded layers");
         offsets.push_back(c[i].bufferOffset);
+        // (a group's copy: the buffer's rows and height given, in whole blocks covering the level, as bc_encode_into's, #2015)
+        if (count > 1 && (c[i].bufferRowLength % 4 || c[i].bufferImageHeight % 4 || c[i].bufferRowLength < c[i].imageExtent.width ||
+                          c[i].bufferImageHeight < c[i].imageExtent.height))
+            fail("a grouped BC copy leaves the buffer's pitch to the driver");
         for (uint32_t z = 0; z < c[i].imageSubresource.layerCount; ++z)
             written_slices.emplace_back(dst, c[i].imageSubresource.mipLevel, c[i].imageSubresource.baseArrayLayer + z);
     }
@@ -603,7 +607,7 @@ def build_fixture(cxx, temp):
     if "uint32_t bc_small_layers() {" in tex:   # (#1843's small scratch: not made here, every level through the first)
         prod.append("static VkImage bc_small = VK_NULL_HANDLE;\nstatic VkImageView bc_small_view = VK_NULL_HANDLE;\n"
                     "static VkImageView bc_small_layer[8] = {};\nstatic bool bc_levels_on() { return std::getenv(\"RX_VK_BC_LEVELS\") != nullptr; }\n"
-                    "constexpr uint32_t kBcSmallDim = 1024;\nstatic uint32_t bc_small_layers() { return 8; }")
+                    "constexpr uint32_t kBcSmallDim = 1024;\nstatic uint32_t bc_small_px = kBcSmallDim;\nstatic uint32_t bc_small_layers() { return 8; }")
     if "bool upload_never_put_off(const Texture& tex) {" in tex:
         prod.append(block(tex, "bool upload_never_put_off(const Texture& tex) {"))
     if "GprofSpan" in tex:   # (RX_VK_PASS_TIMING's spans: off here)

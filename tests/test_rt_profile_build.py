@@ -9,8 +9,11 @@ third-party objects) never opens it, a missing one included. Then what the build
 how many of each file's functions clang's notes leave with counts; a file whose every function is out of date has none,
 and none anywhere stops the build), and the same through build.main with a fake compiler: a profile of nothing in this
 runtime, a first build stopped by another file's failure after the runtime's objects were stamped and cached, then the
-build again, reusing them from the folder or from the cache, still refuses it. Then the clang a counting build needs,
-that the lift key leaves it out, and that a dev.py pack with it builds the game.
+build again, reusing them from the folder or from the cache, still refuses it; and a build with another profile, stopped
+after it put its own object and notes in place of one runtime file's but before it stamped them, leaves the first
+profile's old stamp nothing to vouch for: built with that profile again, every runtime object and its notes are that
+profile's. Then the clang a counting build needs, that the lift key leaves it out, and that a dev.py pack with it builds
+the game.
 
 Then, with clang on Windows, the loop it is for, as the build compiles and links it: a program counting its branches with
 RT_GEN beside host/pgo_rt.c, linked with the game's manifest and run with HOS_PGO=<file> under a folder with a UTF-8 name.
@@ -275,10 +278,11 @@ class AfterTheCompile(unittest.TestCase):
 
 class FakeClang:
     """The compiler as build.main starts it (subprocess.Popen): it writes the object, says of a profile what clang says of
-    one that holds nothing of the file (the file's name in no record), and fails the files named in fail"""
+    one that holds nothing of the file (the file's name in no record), unless fits (nothing to say: every function's counts
+    apply), and fails the files named in fail"""
 
-    def __init__(self, fail=()):
-        self.fail, self.compiled = set(fail), []
+    def __init__(self, fail=(), fits=False):
+        self.fail, self.fits, self.compiled = set(fail), fits, []
 
     def __call__(self, cmd, **kw):
         return FakeCompile(self, cmd)
@@ -294,9 +298,13 @@ class FakeCompile:
         if name in clang.fail:
             self.err, self.returncode = "%s: error: an authored failure, not of the runtime's files\n" % src, 1
             return
-        with open(obj, "wb") as f:
-            f.write(b"authored object")
-        if any(f.startswith("-fprofile-instr-use=") for f in cmd):
+        use = "".join(f for f in cmd if f.startswith("-fprofile-instr-use="))
+        # (as clang writes it: a file of its own, put in the object's place once whole, so the object hard-linked into the
+        # object cache stays the cache's; its bytes name the profile it was built with)
+        with open(obj + ".tmp", "wb") as f:
+            f.write(b"authored object" + use.encode())
+        os.replace(obj + ".tmp", obj)
+        if use and not clang.fits:
             self.err = '%s: warning: no profile data available for file "%s" [-Wprofile-instr-unprofiled]\n' % (src, name)
 
     def __enter__(self):
@@ -313,16 +321,34 @@ class Linked(Exception):
     pass
 
 
+class Interrupted(Exception):
+    pass
+
+
 class WarmRetry(unittest.TestCase):
     """A profile of nothing in this runtime, a build that stops on a late compile failure of another file after the runtime's
-    objects were stamped and cached, then the build again: it must still refuse the profile, from the objects it reuses"""
+    objects were stamped and cached, then the build again: it must still refuse the profile, from the objects it reuses.
+    And a build with another profile, stopped after it replaced a runtime object and its notes but before it stamped it:
+    a build with the first profile again must not take that object and those notes for its own by the old stamp"""
 
     setUp = Plan.setUp   # (the same authored lift)
 
-    def build(self, profile, clang):
+    def build(self, profile, clang, stop_at_stamp=None):
+        """build.main to its compile's end (its report on the profile; write_kept, after it, stands for the link). With
+        stop_at_stamp, a list: the build stops where it stamps a runtime object (as a build closed or killed there), and
+        the list gets the stamp's path"""
         out = io.StringIO()
         env = clean_env(LONGSHOT_MEM_GATE="0", RX_GAME_ONLY="1", RX_PGO_RT=profile)
+
+        def stamping(path, mode="r", *args, **kw):
+            if "w" in mode and os.path.basename(path).startswith("host_") and path.endswith(".o.sha1"):
+                stop_at_stamp.append(path)
+                raise Interrupted(path)
+            return open(path, mode, *args, **kw)
+
         with contextlib.ExitStack() as stack:
+            if stop_at_stamp is not None:
+                stack.enter_context(mock.patch.object(build, "open", stamping, create=True))
             stack.enter_context(mock.patch.dict(os.environ, env, clear=True))
             stack.enter_context(mock.patch.object(build.kit, "WORK", str(self.work)))
             stack.enter_context(mock.patch.object(build.kit, "wait_for_quiet"))
@@ -347,6 +373,7 @@ class WarmRetry(unittest.TestCase):
             stack.enter_context(mock.patch.object(build.subprocess, "Popen", side_effect=clang))
             stack.enter_context(mock.patch.object(build.subprocess, "run", side_effect=Linked("a child after the compile")))
             stack.enter_context(mock.patch.object(build, "run_link", side_effect=Linked("linked")))
+            stack.enter_context(mock.patch.object(build, "write_kept", side_effect=Linked("after the report")))
             stack.enter_context(mock.patch.object(sys, "argv", ["build.py", "--standalone"]))
             stack.enter_context(contextlib.redirect_stdout(out))
             try:
@@ -355,6 +382,8 @@ class WarmRetry(unittest.TestCase):
                 result = "went on to link (%s)" % e
             except SystemExit as e:
                 result = "stopped: %s" % e
+            except Interrupted as e:
+                result = "interrupted at %s" % e
         return result, out.getvalue()
 
     def test_a_profile_of_nothing_here_is_refused_after_a_failed_build(self):
@@ -378,6 +407,38 @@ class WarmRetry(unittest.TestCase):
                 self.assertIn("the counts apply to no function of the runtime's files", result)
                 shutil.rmtree(self.work / "sa" / "build", ignore_errors=True)
                 shutil.rmtree(self.work / "objcache", ignore_errors=True)
+
+    def test_a_build_with_another_profile_stopped_before_its_stamp(self):
+        """Profile A (its counts apply), then profile B (nothing of this runtime) stopped where it stamps the first runtime
+        object it compiled: that object and its notes are B's, its stamp still A's key. A again must not reuse them by it"""
+        a, b = self.work / "a.profdata", self.work / "b.profdata"
+        a.write_bytes(b"authored profile A")
+        b.write_bytes(b"authored profile B")
+        obj_dir = self.work / "sa" / "build" / "obj"
+        runtime = lambda: {p.name: p.read_bytes() for p in obj_dir.glob("host_*") if p.suffix in (".o", ".rtfit")}
+        all_apply = re.compile(r"RX_PGO_RT: (\d+) of the (\d+) runtime files have counts")
+
+        result, said = self.build(str(a), FakeClang(fits=True))
+        self.assertEqual(result, "went on to link (after the report)", said[-3000:])
+        counted = all_apply.search(said)
+        self.assertTrue(counted and counted.group(1) == counted.group(2), said[-3000:])
+        with_a = runtime()
+
+        stopped = []
+        result, said = self.build(str(b), FakeClang(), stop_at_stamp=stopped)
+        self.assertTrue(stopped, said[-3000:])
+        self.assertTrue(str(result).startswith("interrupted at "), said[-3000:])
+        replaced = [os.path.basename(s)[:-len(".sha1")] for s in stopped]
+        for name in replaced:   # (B's object and notes in place)
+            self.assertNotEqual((obj_dir / name).read_bytes(), with_a[name])
+            self.assertNotEqual((obj_dir / (name + ".rtfit")).read_bytes(), with_a[name + ".rtfit"])
+
+        result, said = self.build(str(a), FakeClang(fits=True))
+        self.assertEqual(result, "went on to link (after the report)", said[-3000:])
+        self.assertNotIn("no counts apply", said)
+        counted = all_apply.search(said)
+        self.assertTrue(counted and counted.group(1) == counted.group(2), said[-3000:])
+        self.assertEqual(runtime(), with_a, "every runtime object and its notes are A's again")
 
 
 class CountingClang(unittest.TestCase):

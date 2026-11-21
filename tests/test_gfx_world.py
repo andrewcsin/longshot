@@ -334,7 +334,17 @@ def check_wiring(c):
     c.true("renderer: temporal_world_scene is one load without a layer, and refuses a destroyed depth",
            scene[scene.index("{") + 1:].lstrip().startswith("if (!world_layer_any()) return false;") and
            "c.depth_gen != texture_destroy_generation()" in scene, scene)
-    vert = (vk / "shaders/world.vert").read_text(encoding="utf-8")
+    # (the world layer draws on the picture after the upscale wrote it (upscale_written), so after an upscaler took the
+    # frame's camera: DLSS, FSR, XeSS and Off's stretch each set s.cam.valid = false as they draw. A World root of occlude
+    # "depth" was then never drawn while one of them drew the upscale, "no 3D scene this frame" in the log; only the game's
+    # own network left the camera to it. So the camera it reads is one no upscaler takes, kept with the frame's)
+    read = re.search(r"const Camera& c = s\.(\w+);", scene)
+    taken = set(re.findall(r"\bs\.(\w+)\.valid = false", temporal))
+    c.true("renderer: temporal_world_scene reads a camera no upscaler takes before the world layer draws (%s; taken: %s)"
+           % (read.group(1) if read else "?", ", ".join(sorted(taken))), read is not None and read.group(1) not in taken, scene)
+    c.true("renderer: that camera is the frame's scene camera, kept as temporal_note_scene_draw takes it",
+           read is not None and re.search(r"\bs\.%s = k;" % read.group(1), note) is not None, note)
+    vert =(vk / "shaders/world.vert").read_text(encoding="utf-8")
     frag = (vk / "shaders/world.frag").read_text(encoding="utf-8")
     c.true("shaders: the near plane, the bias and the fade's third as world_layer.h's",
            "const float kNear = 0.05;" in vert and "return 0.05 + 0.004 * dist;" in frag and "1.0 / 3.0" in frag)

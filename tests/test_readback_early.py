@@ -591,8 +591,13 @@ def main():
     if "ec_kind = 2;\n    early_in_place_write(guest, guest + size, mem_rec_value);\n    ec_kind = 0;" not in gpu_write:
         raise SystemExit("FAIL: memory_note_gpu_write's bare or wide ranges are not told apart for the early-read check")
     collect = block(memory, "void memory_collect_written() {")
-    if collect.index("early_check_collect_begin()") > collect.index("host->collect_written(&pages)") or \
-            "if (ec_gen) early_check_cpu_pages(pages, n, true, ec_gen);" not in collect:
+    scan = block(memory, "CollectScan collect_scan(bool ahead) {")   # (memory_collect_written's scan, or RX_VK_COLLECT_AHEAD's)
+    if scan.index("early_check_collect_begin()") > scan.index("host->collect_written(&pages)") or \
+            "if (!ahead) s.ec_gen = early_check_collect_begin();" not in scan or \
+            "if (collect_once_on() && !s.ec_gen) {" not in scan or \
+            "s = collect_scan(false);" not in collect or \
+            "if (s.ec_gen) early_check_cpu_pages(s.nlists ? s.lists[0].pages : nullptr, s.nlists ? s.lists[0].n : 0, true, s.ec_gen);" \
+            not in collect:
         raise SystemExit("FAIL: memory_collect_written's generation is not taken before it collects, or its pages not reported")
     if "if (n > 0) early_check_cpu_pages(pages, n, false, 0);" not in block(memory, "std::unique_ptr<Capture> capture_make() {"):
         raise SystemExit("FAIL: capture_make's collected pages are not reported to the early-read check")

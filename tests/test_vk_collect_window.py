@@ -181,6 +181,7 @@ const Ranges& capture_ranges_merged(uint64_t* version = nullptr) {
 }
 void logf(const char*, ...) {}
 @ONCE@
+bool collect_ahead_on() { return false; }   // (RX_VK_COLLECT_AHEAD off: tests/test_collect_ahead.py)
 @LESS@
 @HOSTRANGES@;
 @SKIPLIST@;
@@ -191,8 +192,13 @@ const SkipList& collect_skip_ranges(const Ranges& o, uint64_t) {   // (no pool w
     return s;
 }
 @LOST@
-@COUNTS@;
-CollectCounts collect_counts;
+@WALK@
+constexpr uint64_t kPages = 1ull << 27;   // (vk_memory.cpp's page count: kPutBack's room)
+@CSCAN@;
+constexpr uint32_t kPutBack = 1u << 31;
+static_assert(kPages <= kPutBack, "a page number has no room for kPutBack");   // (as vk_memory.cpp)
+@RESCAN@
+@PUTBACK@
 void cap_view_bump() {}
 int64_t shadow_told = 0;   // (pages shadow_written_collected was told of)
 void shadow_written_collected(const uint32_t*, int64_t n) { shadow_told += n; }
@@ -200,7 +206,12 @@ bool ec_on = false;   // (RX_VK_LOG_EARLY_CHECK)
 int ec_full = 0;
 uint32_t early_check_collect_begin() { return ec_on ? 7 : 0; }
 void early_check_cpu_pages(const uint32_t*, int64_t, bool full, uint32_t gen) { CHECK(full && gen == 7); ec_full++; }
-@WALK@
+@COLLECT_SCAN@
+bool collect_ahead_take(CollectScan&) { return false; }   // (RX_VK_COLLECT_AHEAD off)
+void collect_found_note(const CollectScan&) {}             // (the log line's counts)
+void collect_outside_report(int64_t) {}
+@COUNTS@;
+CollectCounts collect_counts;
 @COLLECT@
 @SCAN@
 void reset(Enter e) {
@@ -334,6 +345,11 @@ def main():
         "@SKIPLIST@": block(source, "struct SkipList {", where),
         "@LOST@": block(source, "int64_t collect_lost_ranges(", where),
         "@COUNTS@": block(source, "struct CollectCounts {", where),
+        # (the collection's scan and its result: collect_scan, which memory_collect_written runs under collect_mu)
+        "@CSCAN@": block(source, "struct CollectScan {", where),
+        "@RESCAN@": block(source, "void collect_rescan(", where),
+        "@PUTBACK@": block(source, "void collect_put_back(", where),
+        "@COLLECT_SCAN@": block(source, "CollectScan collect_scan(bool ahead) {", where),
     }
     with tempfile.TemporaryDirectory(prefix="vk-collect-window-") as tmp:
         cpp = Path(tmp) / "fixture.cpp"

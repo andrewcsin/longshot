@@ -41,7 +41,7 @@ def main():
         'void shadow_written_collected(const uint32_t* pages, int64_t n) {',
         'int guest_cpu_write(uint64_t gpu, const void* src, uint64_t n) {',
         'void guest_cpu_wrote(uint64_t gpu, uint64_t n) {',
-        'void ranges_less(')) + chr(10) + chr(10).join(block(text, marker) + ';' for marker in (
+        'void ranges_less(', 'void ranges_union(')) + chr(10) + chr(10).join(block(text, marker) + ';' for marker in (
         'struct HostRanges {',
         'struct SkipList {')) + chr(10) + block(text, 'const SkipList& collect_skip_ranges(')
     # (the forget runs at every part's end: its lists are walked as they were built. A sort of them there, only to make the
@@ -108,6 +108,7 @@ void guest_cpu_wrote(uint64_t gpu, uint64_t n);
 std::mutex pools_mu;       // (vk_memory.cpp's, for collect_skip_ranges)
 std::atomic<uint64_t> shadow_ver{1};   // (and its count of the shadows made and freed)
 using Ranges = std::vector<std::pair<uint64_t, uint64_t>>;
+bool collect_ahead_on() { return true; }   // (RX_VK_COLLECT_AHEAD: the lists a scan run ahead uses, built too)
 ''' + helper + r'''
 // A write-back of a run of the pool (offset and bytes, whole words), as memory_end_submission records it: the pages the
 // shadow does not know from guest memory first, then the pass. diff false: the whole copy
@@ -265,8 +266,9 @@ int main() {
     // with a shadow, whose pages written since the capture it still scans and tells the shadows of (collect_skip_ranges)
     {
         reset();
-        // (the list, checked against the same ranges in the host's type and their bytes)
-        const auto skip_of = [](const Ranges& o, uint64_t v) -> const Ranges& {
+        // (the list, checked against the same ranges in the host's type and their bytes; fresh false: a list kept from an
+        // earlier build, whose shadows are those of then)
+        const auto skip_of = [](const Ranges& o, uint64_t v, bool fresh = true) -> const Ranges& {
             const SkipList& s = collect_skip_ranges(o, v);
             uint64_t bytes = 0;
             CHECK(s.host.n == s.ranges.size());
@@ -275,6 +277,26 @@ int main() {
                 bytes += s.ranges[i].second - s.ranges[i].first;
             }
             CHECK(s.bytes == bytes);
+            // (RX_VK_COLLECT_AHEAD: every pool with a shadow; what a scan run ahead leaves out, the captures' ranges and those,
+            // merged: sorted, apart, each of either list inside one of its ranges, and in the host's type)
+            Ranges shadowed;
+            for (const auto& [lo, p] : imported)
+                if (p.shadow) shadowed.push_back({p.lo, p.hi});
+            if (fresh) CHECK(s.shadowed == shadowed);
+            CHECK(s.shadowed_host.n == s.shadowed.size() && s.ahead_host.n == s.ahead.size());
+            uint64_t ahead_bytes = 0;
+            for (size_t i = 0; i < s.ahead.size(); i++) {
+                CHECK(s.ahead[i].first < s.ahead[i].second && (i == 0 || s.ahead[i - 1].second < s.ahead[i].first));
+                CHECK(s.ahead_host.r[i][0] == s.ahead[i].first && s.ahead_host.r[i][1] == s.ahead[i].second);
+                ahead_bytes += s.ahead[i].second - s.ahead[i].first;
+            }
+            CHECK(s.ahead_bytes == ahead_bytes);
+            for (const Ranges* list : {&o, &s.shadowed})
+                for (const auto& r : *list) {
+                    bool inside = false;
+                    for (const auto& a : s.ahead) inside |= a.first <= r.first && r.second <= a.second;
+                    CHECK(inside);
+                }
             return s.ranges;
         };
         const uint64_t kOther = kLo + 0x100000;   // (a second pool, with no shadow)
@@ -304,7 +326,7 @@ int main() {
         // (a shadow made for that pool: scanned from then on. The list is built again when a shadow comes or goes, which
         // shadow_make and shadow_free say, and when the captures' ranges change)
         imported.find(kOther)->second.shadow = true;
-        CHECK(skip_of(owned, 1) == want);   // (the shadows' count unchanged: the list as it was built)
+        CHECK(skip_of(owned, 1, false) == want);   // (the shadows' count unchanged: the list as it was built)
         shadow_ver++;
         CHECK(skip_of(owned, 1) == (Ranges{{kLo - 0x2000, kLo}, {kLo + kPages * 4096, kLo + 0x10000}}));
         CHECK(scanned((uint32_t)(kOther >> 12) + 2));

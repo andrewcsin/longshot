@@ -1709,6 +1709,11 @@ def compile_one(job):
     stamp = obj + ".sha1"
     if os.path.exists(obj) and os.path.exists(stamp) and open(stamp).read() == key:
         return src, 0.0, None
+    if os.path.exists(stamp):
+        # (it no longer vouches for the object, which is replaced below: linked from the cache, or compiled, and a compile
+        # can stop part way through the object (clang's assembler writes it in place; the build's process tree ended). A
+        # stamp left would match again once an edit is reverted, and the check above would take that object)
+        os.remove(stamp)
     cached = os.path.join(OBJ_CACHE, key + ".o")
     if os.path.exists(cached):   # (the same source and flags built for the other target)
         if os.path.exists(obj):

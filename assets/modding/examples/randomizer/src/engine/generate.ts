@@ -34,6 +34,8 @@ export interface Placement {
   area: string;
   /** a shop slot's price */
   price?: number;
+  /** the location's own item in the game (what an event gives there: a song's) */
+  vanilla?: string;
 }
 
 export interface Seed {
@@ -50,6 +52,9 @@ export interface Seed {
   startingAge: string;
   /** the starting items, as the logic counts them (with keys a setting removed) */
   startingItems: Record<string, number>;
+  /** what the game is given at a new playthrough: the starting items but the keys the logic alone counts (OoTR's Fire
+   *  Temple door, the game's own key layouts), and with keys removed ("remove") each dungeon's keys and boss key */
+  grants: Record<string, number>;
   activeTrials: string[];
   tricks: string[];
   placements: Placement[];
@@ -226,12 +231,22 @@ export function* generateSteps(input: SeedInput): Generator<string, Seed, void> 
   const hints = makeHints(world, rng, required, barren, String(s.hint_dist), String(s.clearer_hints) === "true" || s.clearer_hints === true);
 
   const placements: Placement[] = world.locations.filter((l) => l.item !== null && l.kind !== "event")
-    .map((l) => ({ location: l.name, item: l.item!, kind: l.kind, type: l.type, area: l.region.area, ...(l.price !== null ? { price: l.price } : {}) }));
+    .map((l) => ({ location: l.name, item: l.item!, kind: l.kind, type: l.type, area: l.region.area, ...(l.price !== null ? { price: l.price } : {}),
+      ...(l.vanilla ? { vanilla: l.vanilla } : {}) }));
   const startItems: Record<string, number> = {};
   for (const [k, v] of startFinal) startItems[k] = v;
+  const grants: Record<string, number> = {};
+  for (const [k, v] of Object.entries(startItems)) if (!/^Small Key \(/.test(k)) grants[k] = v;
+  if (String(s.shuffle_smallkeys) === "remove" || String(s.shuffle_bosskeys) === "remove")
+    for (const l of world.locations) {
+      if (!l.vanilla) continue;
+      if (String(s.shuffle_smallkeys) === "remove" && /^Small Key \(/.test(l.vanilla)) grants[l.vanilla] = (grants[l.vanilla] ?? 0) + 1;
+      if (String(s.shuffle_bosskeys) === "remove" && /^Boss Key \((?!Ganons)/.test(l.vanilla)) grants[l.vanilla] = 1;
+    }
+  if (String(s.shuffle_ganon_bosskey) === "remove") grants["Boss Key (Ganons Castle)"] = 1;
   return {
     generator: GENERATOR_VERSION, text: input.text, digest, icons, race, mode: input.mode ?? "game", preset: presetName,
-    settings: s, adjusted, warnings, startingAge: age, startingItems: startItems, activeTrials, tricks: [...tricks].sort(),
+    settings: s, adjusted, warnings, startingAge: age, startingItems: startItems, grants, activeTrials, tricks: [...tricks].sort(),
     placements, spheres,
     required: [...required].map((l) => l.name), barren, hints,
     allReachable: world.locations.every((l) => l.kind !== "shuffled" || final.got.has(l)), attempts,

@@ -8,6 +8,7 @@
 //   4. each bound location's reward is set (rules.rewards: the game gives it from the chest itself), the starting
 //      items granted once to a new playthrough (items.grant), the spoiler log kept (storage, none in a race), the
 //      hash shown (HUD and the Mods tab's page), and every check logged by its OoTR name for trackers.
+// The starting age is set once a new playthrough is in play (player.setAge), and the chosen cutscenes skipped (rules.skips).
 // What the API cannot do yet (songs, NPCs' gifts, shops, the world's state, the game's own texts) stays the game's own,
 // and the seed's logic knows it: README.md's "What the game cannot do yet".
 
@@ -15,8 +16,9 @@ import { has } from "longshot";
 import type { Rule, Value } from "longshot";
 import settings from "longshot/settings";
 import { read } from "longshot/content";
-import { rewards } from "longshot/rules";
+import { rewards, skips } from "longshot/rules";
 import { checked, granted, grant, held } from "longshot/items";
+import world from "longshot/world";
 import { start } from "longshot/worker";
 import { global, save } from "longshot/storage";
 import { state, update } from "longshot/game";
@@ -29,6 +31,7 @@ import { inputOf } from "./game/input.js";
 import { ALL_MAPS, type Binding, type DropLocation, type Placed } from "./game/bind.js";
 import { ITEM_ACTORS, progressive, tierActor } from "./game/names.js";
 import { plain } from "./engine/hints.js";
+import { dungeonActor, worldStates } from "./game/world.js";
 
 type Phase = "off" | "reading" | "binding" | "making" | "ready" | "failed";
 
@@ -132,6 +135,15 @@ function rewardFor(location: string, item: string): void {
   rules.set(location, rewards.add({ where: { location: id }, give: { item: actor } }));
 }
 
+/** an event's give (a song taught) changed to the seed's item; an item with no pouch name stays the game's (logged) */
+function giftFor(location: string, vanilla: string, item: string): void {
+  const gives = ITEM_ACTORS[vanilla]?.[0];
+  const actor = tierActor(item, progressive(item) ? tiersHeld(item) : 0);
+  if (!gives || !actor) { log.debug(`${location}: ${item} cannot be given there; the game's ${vanilla} stays`); return; }
+  rules.get(location)?.remove();
+  rules.set(location, rewards.add({ where: { gives }, give: { item: actor } }));
+}
+
 // A callback has 5 ms: the seed's rewards and its spoiler log's parts are handed to the game a few each frame
 const work: (() => void)[] = [];
 const byItem = new Map<string, string[]>();   // a progressive item -> the locations holding it
@@ -147,6 +159,10 @@ function ready(s: Seed, spoilerText: string | null): void {
     const batch = shuffled.slice(i, i + 32);
     work.push(() => { for (const p of batch) rewardFor(p.location, p.item); view.rewards = rules.size; });
   }
+  // what events give: a song location's song (rules.rewards' where.gives: the teacher's give becomes the seed's item)
+  const gifts = s.placements.filter((p) => p.kind === "shuffled" && p.type === "Song" && p.vanilla);
+  if (gifts.length && has("rules.rewards.add"))
+    work.push(() => { for (const p of gifts) giftFor(p.location, p.vanilla!, p.item); view.rewards = rules.size; });
   for (const p of shuffled) if (progressive(p.item)) {
     if (!byItem.has(p.item)) byItem.set(p.item, []);
     byItem.get(p.item)!.push(p.location);
@@ -158,6 +174,7 @@ function ready(s: Seed, spoilerText: string | null): void {
       + `${view.rewards} rewards; beatable (${s.spheres.length} spheres)`);
     startPlaythrough();
   });
+  work.push(() => void stoneTexts(s));
   if (spoilerText !== null) keepSpoiler(s, spoilerText);
 }
 
@@ -186,8 +203,19 @@ function startPlaythrough(): void {
     return;
   }
   if (!mine) save.set("seed", seed.digest);
+  // (the starting age: a new playthrough of an adult seed made the adult once, through the game's own age switch)
+  if (seed.startingAge === "adult" && !save.get("age") && has("player.setAge")) {
+    save.set("age", "adult");
+    void player.setAge("adult").then((r) => log.info(`starting age: adult (${r.done ? `reloaded in ${r.map ?? "the same map"}` : r.why})`));
+  }
   let n = 0;
-  for (const [item, count] of Object.entries(seed.startingItems)) {
+  for (const [item, count] of Object.entries(seed.grants ?? seed.startingItems)) {
+    const dungeon = dungeonActor(item);   // (a key, a boss key, a map, a compass: the game's DungeonInfo flags)
+    if (dungeon) {
+      grant(dungeon, { count, key: `start:${seed.digest.slice(0, 16)}:${slot}:${item}` });
+      n++;
+      continue;
+    }
     for (let i = 0; i < count; i++) {
       const actor = tierActor(item, i);
       if (!actor) continue;
@@ -196,9 +224,22 @@ function startPlaythrough(): void {
     }
   }
   if (n) log.info(`starting items: ${n} granted to slot ${slot}`);
+  // the world's states the seed's settings open (world.setState: the game's own switches), once a playthrough
+  if (!save.get("world") && has("world.setState")) {
+    const on = worldStates(seed);
+    const done = on.filter((name) => world.setState(name, true));
+    if (done.length === on.length) save.set("world", on.length);
+    if (on.length) log.info(`the world's state: ${done.join(", ") || "none yet"}${done.length < on.length ? " (the rest at the next frame in play)" : ""}`);
+  }
 }
 
 save.loaded.on(() => startPlaythrough());
+
+// the cutscenes the player chose to skip (rules.skips: each event's own skip branch, from the next frame)
+if (has("rules.skips.add"))
+  for (const name of String(settings.get("skip_events")).split(",").map((n) => n.trim()).filter(Boolean)) {
+    try { skips.add({ event: name }); } catch (e) { log.warn(`skip "${name}": ${(e as Error).message}`); }
+  }
 let started = false;
 update.on(() => {
   for (let i = 0; i < 2 && work.length; i++) work.shift()!();
@@ -247,6 +288,35 @@ function hints(): void {
   if (i < 0 || !told.length) return;
   const h = told[(hashMap(state().map ?? "") + i) % told.length];
   view.hint = plain(h.text).replace(/#/g, "");
+}
+
+/** the seed's hints for the game's own Gossip Stones: each stone's label (its placement's Name), read from the player's
+ *  maps, given a hint in the HUD's order, kept in two settings marked restart; the content module (src/content.ts)
+ *  makes the stones say them from the next start */
+async function stoneTexts(s: Seed): Promise<void> {
+  if (!has("content.read.placements")) return;
+  const told = s.hints.filter((h) => h.stones.length);
+  if (!told.length) return;
+  const texts: Record<string, string> = {};
+  for (const map of ALL_MAPS) {
+    const stones = (await read.placements(map, { actor: "Obj_GossipStone_A_01" }).catch(() => null)) ?? [];
+    const named = stones.filter((p) => p.name).sort((a, b) => a.position[0] - b.position[0] || a.position[2] - b.position[2]);
+    named.forEach((p, i) => {
+      if (!(p.name! in texts)) texts[p.name!] = plain(told[(hashMap(map) + i) % told.length].text).replace(/#/g, "").slice(0, 160);
+    });
+  }
+  const parts = ["", ""];
+  for (const [label, said] of Object.entries(texts)) {
+    const entry = JSON.stringify({ [label]: said });
+    const k = parts[0].length + entry.length < 4000 ? 0 : 1;
+    if (parts[k].length + entry.length >= 4000) break;   // (more than two parts hold: the rest stay the game's)
+    parts[k] = parts[k] ? parts[k].slice(0, -1) + "," + entry.slice(1) : entry;
+  }
+  if (settings.get("stone_texts") === parts[0] && settings.get("stone_texts2") === parts[1]) return;
+  settings.set("stone_texts", parts[0]);
+  settings.set("stone_texts2", parts[1]);
+  log.info(`gossip stones: ${Object.keys(texts).length} stones get the seed's hints at the next start of the game`);
+  view.warnings.push("the gossip stones say this seed's hints from the next start of the game");
 }
 
 function hashMap(s: string): number {

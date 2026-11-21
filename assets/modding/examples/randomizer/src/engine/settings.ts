@@ -26,6 +26,9 @@ export interface Capabilities {
   bosses: boolean;
   /** the game's own state: open forest / Door of Time / fountain / fortress / Kakariko, the bridge, Ganon's boss key */
   worldFlags: boolean;
+  /** the parts of the world's state the API names (world.setState): the forest's exit, the Door of Time, Kakariko's
+   *  gate, the trials, Ganon's boss key removed */
+  worldStates: boolean;
   startingAge: boolean;
   /** starting items that items.grant can give (pouch items and songs); keys, maps and compasses are not */
   startingItems: boolean;
@@ -33,13 +36,14 @@ export interface Capabilities {
 
 export const FULL: Capabilities = {
   drops: true, tokens: true, songs: true, npcs: true, shops: true, scrubs: true, cows: true, bosses: true,
-  worldFlags: true, startingAge: true, startingItems: true,
+  worldFlags: true, worldStates: true, startingAge: true, startingItems: true,
 };
 
-/** Longshot API 0.1 (docs/modding/rules.md#rewards, items.md): drops and grants only */
+/** Longshot API 0.1 (docs/modding/rules.md#rewards, items.md, writes.md): drops, songs (an event's give), grants with the
+ *  dungeons' items, the starting age and the world's named states */
 export const GAME: Capabilities = {
-  drops: true, tokens: false, songs: false, npcs: false, shops: false, scrubs: false, cows: false, bosses: false,
-  worldFlags: false, startingAge: false, startingItems: true,
+  drops: true, tokens: false, songs: true, npcs: false, shops: false, scrubs: false, cows: false, bosses: false,
+  worldFlags: false, worldStates: true, startingAge: true, startingItems: true,
 };
 
 /** The presets offered: OoTR's glitchless ones, and OoTR's defaults */
@@ -124,15 +128,15 @@ export interface Adjusted {
 
 /** What the game does on its own, for each setting the API cannot carry out: [setting, the game's value, why, needs] */
 const GAME_VALUES: [string, unknown, string, keyof Capabilities][] = [
-  ["open_forest", "closed", "the forest's exits are the game's own (no API for its state)", "worldFlags"],
-  ["open_door_of_time", "sot", "the Door of Time is the game's own (no API for its state)", "worldFlags"],
+  ["open_forest", "closed", "the forest's exits are the game's own (no API for its state)", "worldStates"],
+  ["open_door_of_time", "sot", "the Door of Time is the game's own (no API for its state)", "worldStates"],
   ["zora_fountain", "closed", "King Zora is the game's own (no API for his state)", "worldFlags"],
   ["gerudo_fortress", "normal", "the carpenters are the game's own (no API for the fortress's state)", "worldFlags"],
-  ["open_kakariko", "closed", "Kakariko's gate is the game's own (no API for its state)", "worldFlags"],
+  ["open_kakariko", "closed", "Kakariko's gate is the game's own (no API for its state)", "worldStates"],
   ["bridge", "vanilla", "the rainbow bridge appears as the game makes it (no API for its condition)", "worldFlags"],
-  ["shuffle_ganon_bosskey", "vanilla", "Ganon's boss key stays the game's (no API for a key's condition, keys cannot be granted)", "worldFlags"],
+  ["shuffle_ganon_bosskey", "vanilla", "Ganon's boss key stays the game's (no API for a key's condition, keys cannot be granted)", "worldStates"],
   ["lacs_condition", "vanilla", "the Light Arrows cutscene is the game's own", "worldFlags"],
-  ["trials", 6, "the trials are the game's own (no API for their state)", "worldFlags"],
+  ["trials", 6, "the trials are the game's own (no API for their state)", "worldStates"],
   ["skip_reward_from_rauru", "not_free", "Rauru's reward is the game's own cutscene", "worldFlags"],
   ["starting_age", "child", "a game starts as child (no API for the starting age)", "startingAge"],
   ["shuffle_song_items", "vanilla", "songs are taught by the game's own scripts (rules.rewards covers drops only)", "songs"],
@@ -203,6 +207,17 @@ export function constrain(s: Settings, caps: Capabilities): Adjusted[] {
     set(k, v, why);
   }
   for (const [k, v, why, need] of GAME_VALUES) if (!caps[need]) set(k, v, why);
+  // (a song location gives what its teacher's event gives: an item of the pouch, never a dungeon's key or map)
+  if (!caps.npcs && caps.songs && s.shuffle_song_items === "any") set("shuffle_song_items", "song", "a song's teacher gives songs only in the game");
+  // (the world's states the API names, and what of each setting they carry out; the rest is the game's own)
+  if (caps.worldStates && !caps.worldFlags) {
+    if (s.open_forest === "open") set("open_forest", "closed_deku", "the forest's exit opens; Mido before the Deku Tree stays the game's");
+    if (!["open", "sot"].includes(String(s.open_door_of_time)))
+      set("open_door_of_time", "sot", "the Door of Time opens outright or by the game's own Song of Time");
+    if (!["open", "closed"].includes(String(s.open_kakariko))) set("open_kakariko", "closed", "Kakariko's gate is open or the game's own");
+    if (!["remove", "vanilla"].includes(String(s.shuffle_ganon_bosskey)) && !caps.worldFlags)
+      set("shuffle_ganon_bosskey", "vanilla", "Ganon's boss key is removed or stays the game's");
+  }
   if (caps.bosses && s.shuffle_dungeon_rewards !== "vanilla") set("shuffle_dungeon_rewards", "reward", "dungeon rewards shuffle among the bosses only");
   for (const k of ["shuffle_smallkeys", "shuffle_bosskeys", "shuffle_map", "shuffle_compass"]) {
     if (!SUPPORTED_SMALLKEYS.includes(String(s[k])) && !(k.startsWith("shuffle_map") || k === "shuffle_compass" ? s[k] === "startwith" : false))
@@ -214,5 +229,8 @@ export function constrain(s: Settings, caps: Capabilities): Adjusted[] {
     set("shuffle_ganon_bosskey", "dungeon", `"${ganon}" is not built`);
   if (s.trials_random) set("trials_random", false, "random trials count: the count given is used");
   if (s.starting_age === "random" && !caps.startingAge) set("starting_age", "child", "a game starts as child");
+  // (a random age in the game's mode: the few checks the game can change leave an adult start's dungeons unfillable
+  //  too often; an adult start chosen outright is kept)
+  if (s.starting_age === "random" && !caps.worldFlags) set("starting_age", "child", "a random age needs the world's state set too: child");
   return out;
 }

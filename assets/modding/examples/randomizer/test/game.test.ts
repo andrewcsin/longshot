@@ -13,8 +13,12 @@ const chest = (id: string, drop: string) => ({ id, actor: "Obj_TreasureBox", par
 const KF = [chest(SWORD, "Weapon_Sword_Kokiri"), chest(BLUE1, "Obj_Rupee_Blue"), chest(BLUE2, "Obj_Rupee_Blue"),
   chest(GREEN, "Obj_Rupee_Green"), chest(HEART, "Obj_Heart")];
 
+// (two made-up Gossip Stones in Kokiri Forest, their labels invented for the test)
+const STONES = [{ id: "0000000000000b01", actor: "Obj_GossipStone_A_01", name: "TEST_STONE_A", position: [10, 0, 0] },
+  { id: "0000000000000b02", actor: "Obj_GossipStone_A_01", name: "TEST_STONE_B", position: [-10, 0, 0] }];
+
 async function seeded(game: FakeGame, settings: Record<string, string | number | boolean> = {}): Promise<void> {
-  game.contentData({ placements: { KokiriForest_Child: KF, KokiriForest_Adult: KF.slice(1) } });
+  game.contentData({ placements: { KokiriForest_Child: [...KF, ...STONES], KokiriForest_Adult: KF.slice(1) } });
   game.setSetting("seed", "fake game seed");
   for (const [k, v] of Object.entries(settings)) game.setSetting(k, v);
   await game.start();
@@ -68,6 +72,27 @@ export default {
     game.loadSlot(0);
     await game.frames(10);
     assert.equal(game.grants.length, n, "not granted again");
+  } },
+
+  "songs are an event's give, the world's state is set, the stones get the seed's hints": { fake: true, run: async (game, assert) => {
+    // (S9 Tournament with songs among the song locations, the Door of Time open and the forest's exit open)
+    for (const [f, v] of [["Market_Child_TimeTempleDoor_Opened", 0], ["KokiriForest_Npc_Kokiri_007_Child_Blocker_00", 1],
+      ["KokiriForest_Npc_Kokiri_007_Child_Blocker", 1]] as const)
+      game.setFlag(f, v, { kind: "bool" });
+    await seeded(game, { songs: 2, door: 1, forest: 2 });
+    await game.waitFor(() => game.logs.some((l) => l.text.startsWith("gossip stones: ")), 600);
+    // a song's teacher gives the seed's item for that song location: some song gives something else, or the same song
+    const songs = Object.values(ITEM_ACTORS).flat().filter((a) => a.startsWith("Item_Melody_"));
+    assert.ok(songs.some((a) => game.giftFor(a) !== a), "a song's give is changed");
+    game.loadSlot(0);
+    game.enterMap("KokiriForest_Child");
+    await game.frames(10);
+    assert.equal(game.flag("Market_Child_TimeTempleDoor_Opened"), 1, "the Door of Time is open");
+    assert.equal(game.flag("KokiriForest_Npc_Kokiri_007_Child_Blocker_00"), 0, "the forest's exit is open");
+    // the stones' texts kept for the content module, by their labels
+    const kept = JSON.parse(String(game.setting("stone_texts"))) as Record<string, string>;
+    assert.deepEqual(Object.keys(kept).sort(), ["TEST_STONE_A", "TEST_STONE_B"]);
+    assert.ok(Object.values(kept).every((t) => t.length > 0));
   } },
 
   "a check is logged by its OoTR name and the item placed there": { fake: true, run: async (game, assert) => {

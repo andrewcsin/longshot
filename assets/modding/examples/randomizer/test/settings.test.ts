@@ -55,10 +55,14 @@ export default {
   "what the game cannot do is set back, and the seed says why": async (_game, assert) => {
     const seed = generate({ text: "x", preset: "S9 Tournament", mode: "game" });
     const said = new Map(seed.adjusted.map((a) => [a.setting, a]));
-    assert.equal(seed.settings.open_door_of_time, "sot");
-    assert.ok(said.get("open_door_of_time")?.why.includes("no API"));
-    assert.equal(seed.settings.shuffle_song_items, "vanilla");
+    // (what the API carries out stays: the Door of Time open by world.setState, songs on songs by an event's give)
+    assert.equal(seed.settings.open_door_of_time, "open");
+    assert.notEqual(seed.settings.shuffle_song_items, "any");
+    // (what it does not is set back, and said: the bridge's condition, shops)
+    assert.equal(seed.settings.bridge, "vanilla");
+    assert.ok(seed.adjusted.length > 0 && seed.adjusted.every((a) => a.why.length > 0) && said.size > 0);
+    assert.equal(seed.settings.shopsanity, "off");
     assert.equal(seed.startingAge, "child");
-    assert.ok(seed.placements.filter((p) => p.kind === "shuffled").every((p) => ["Chest", "Collectable", "BossHeart", "Freestanding"].includes(p.type)));
+    assert.ok(seed.placements.filter((p) => p.kind === "shuffled").every((p) => ["Chest", "Collectable", "BossHeart", "Freestanding", "Song"].includes(p.type)));
   },
 } satisfies Tests;

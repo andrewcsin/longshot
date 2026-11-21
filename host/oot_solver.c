@@ -1,5 +1,5 @@
 /* (longshot) HOS_NATIVE_SOLVER: pieces of the game's rigid-body physics (Havok Physics) on host code, bit for bit.
-   Off by default.
+   On by default (HOS_NATIVE_SOLVER=0: every call lifted).
 
    The pieces (nx2/oot_patches.py, patch_solver_native, makes the splices; this file answers them):
      walk  f_81a012e0  the mesh triangle walk: for each triangle key of a compressed collision mesh the routine decodes
@@ -158,7 +158,8 @@ static inline void solver_count(int k, int s) {
     if (++solver_local_calls >= SOLVER_FLUSH_CALLS) solver_flush();
 }
 
-/* (the totals so far, the calling thread's included: tests, and the last line of a run) */
+/* (the totals so far, the calling thread's included, and their line: the tests call it; the game logs only the
+   lines every 10 s) */
 void hos_solver_end(void) {
     if (__atomic_load_n(&solver_mode_now, __ATOMIC_RELAXED) <= 0) return;
     solver_flush();

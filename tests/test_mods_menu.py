@@ -359,7 +359,7 @@ def main():
     need(ver >= 37 and "int (*mod_build)(int i);" in api and re.search(r"hos_mod_code,[^\n]*\s*hos_mod_build,", backend) and
          "host->version >= 37 && host->mod_build && host->mod_build(i)" in menu,
          "MkwVkHost has no mod_build (API version 37), or the host or the menu does not use it")
-    need("mod_needs_build(i), mod_live(i)})" in block(menu, "std::vector<mr::Mod> mods_now() {") and
+    need("mod_needs_build(i), mod_live(i)," in block(menu, "std::vector<mr::Mod> mods_now() {") and
          'i18n::tr("its code needs a build")' in block(menu, "RestartTexts restart_texts() {"),
          "the restart texts do not say which switched mods' code waits for a build (menu_restart.h mod_changes' build)")
     need("if (m.build)" in block(menu, "std::string counted_mods(const mr::ModChanges& m) {"),
@@ -378,7 +378,7 @@ def main():
          "gpu/vk/modpage.h: a mod's page has no live state (version 37)")
     # (a live mod is never a restart's: neither its line's mark nor the restart texts name it)
     need("return !m.live && m.on != on;" in block(menu, "bool mod_switched(const char* name, bool on) {") and
-         "mod_live(i)})" in block(menu, "std::vector<mr::Mod> mods_now() {"),
+         "mod_live(i)," in block(menu, "std::vector<mr::Mod> mods_now() {"),
          "a script mod switched while the game runs is marked or named as waiting for a restart")
     need("Takes effect when you restart" in menu and "Needs a rebuild" in menu,
          "the Mods tab does not say when a switch that is not live takes effect")

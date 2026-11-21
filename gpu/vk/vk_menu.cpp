@@ -827,12 +827,47 @@ bool mod_needs_build(int i) { return host && host->version >= 37 && host->mod_bu
 /// (a version 37 host) Whether mod i's switch takes effect at once: a script mod with nothing a start makes, started or
 /// stopped while the game runs. An older host, and every other mod: at the next start
 bool mod_live(int i) { return host && host->version >= 37 && host->mod_live && host->mod_live(i); }
-/// The mods as the Mods tab has them now, in the list's order
-std::vector<mr::Mod> mods_now() {
-    std::vector<mr::Mod> out;
+/// (longshot) The mods as the player reads them, in the list's order. ids: what the host calls each (mod_info's name: a manifest
+/// mod's id, an emulator mod's folder name), what the menu matches a mod by. names: a manifest mod's name (its page's, a version
+/// 37 host's MkwVkModPage.name: the id when its mod.json names none or cannot be read), an emulator mod's folder name. shown: the
+/// name, followed by the id ("Twins (local/a)") where another mod on the list has the same name, so the two can be told
+/// apart: the list, the help, the restart texts, the dev overlay. A mod's page title is its name, its id beside it
+struct ModNames {
+    std::vector<std::string> ids, names, shown;
+};
+ModNames mod_names() {
+    ModNames out;
     const char *n, *d, *o;
     int e;
-    for (int i = 0; can_mods() && host->mod_info(i, &n, &d, &o, &e); i++) out.push_back({n, e != 0, mod_needs_build(i), mod_live(i)});
+    for (int i = 0; can_mods() && host->mod_info(i, &n, &d, &o, &e); i++) {
+        out.ids.push_back(n);
+        MkwVkModPage pg{};
+        const bool page = host->version >= 37 && host->mod_page && host->mod_page(i, &pg) && pg.name && *pg.name;
+        out.names.push_back(page ? pg.name : out.ids.back());
+    }
+    out.shown = out.names;
+    for (size_t i = 0; i < out.names.size(); i++)
+        for (size_t j = 0; j < out.names.size() && out.names[i] != out.ids[i]; j++)
+            if (j != i && out.names[j] == out.names[i]) {
+                out.shown[i] = out.names[i] + " (" + out.ids[i] + ")";
+                break;
+            }
+    return out;
+}
+/// The mod the host calls id as the player reads it (ModNames.shown); id itself for one not on the list
+std::string mod_shown(const ModNames& m, const char* id) {
+    for (size_t i = 0; id && i < m.ids.size(); i++)
+        if (m.ids[i] == id) return m.shown[i];
+    return id ? id : "";
+}
+/// The mods as the Mods tab has them now, in the list's order (their texts' labels: ModNames.shown)
+std::vector<mr::Mod> mods_now() {
+    std::vector<mr::Mod> out;
+    const ModNames names = mod_names();
+    const char *n, *d, *o;
+    int e;
+    for (int i = 0; i < (int)names.ids.size() && host->mod_info(i, &n, &d, &o, &e); i++)
+        out.push_back({n, e != 0, mod_needs_build(i), mod_live(i), names.ids[i] == n ? names.shown[i] : std::string(n)});
     return out;
 }
 /// Keeps the mods as the game started with them: the restart line and question name what differs from them. Once, from
@@ -3188,6 +3223,7 @@ void draw_dev_overlay(ui::Ctx& c) {
     MkwVkModDev d{};
     int n = 0;
     while (n < 32 && host->mod_dev(n, &d) > 0) n++;
+    const ModNames names = mod_names();   // (each row by the mod's name, mod_dev's id: mod_shown)
     const float h = 44 * s + std::max(1, n) * rowh;
     const ImVec2 a(x0, 16 * s + c.safe), b = a + ImVec2(w, h);
     c.d->AddRectFilled(a, b, ui::rgba(20, 15, 9, 220));
@@ -3205,7 +3241,8 @@ void draw_dev_overlay(ui::Ctx& c) {
             snprintf(native, sizeof native, "native %.2f ms (avg %.2f, max %.2f), sites %.2f ms", d.native_ms, d.native_avg_ms,
                      d.native_max_ms, d.native_sites_ms);
         const ImU32 ink = (d.script ? d.frame_ms : d.native_ms) > 2.0 ? kModDanger : ui::kInk;
-        ui::text_mid(c, c.f.strong, 15 * s, a.x + 12 * s, y + 9 * s, ui::kInkBright, d.id);
+        ui::text_mid(c, c.f.strong, 15 * s, a.x + 12 * s, y + 9 * s, ui::kInkBright,
+                     fit(c, c.f.strong, 15 * s, 180 * s, mod_shown(names, d.id), false).c_str());
         ui::text_mid(c, c.f.body, 14 * s, a.x + 200 * s, y + 9 * s, ink, d.script ? line : native);
         if (*d.last_error)   // (a fault first; else a script's native time under it)
             ui::text_mid(c, c.f.body, 12.5f * s, a.x + 24 * s, y + 27 * s, kModDanger,
@@ -3243,6 +3280,10 @@ std::string mod_status(int i, bool* danger) {
 void draw_mods(ui::Ctx& c, float cx0, float cx1, float hx0, float hx1, bool narrow, float hh) {
     const float s = c.s;
     const std::vector<ModLine> lines = mod_lines();
+    const ModNames names = mod_names();   // (the mods as the player reads them: once a frame)
+    auto said = [&](int i, const char* id) {   // (mod i, mod_info's id: its name as the player reads it)
+        return i >= 0 && i < (int)names.ids.size() && names.ids[i] == id ? names.shown[i] : std::string(id);
+    };
     const int count = (int)lines.size();
     mods_sel = count ? std::clamp(mods_sel_of(lines), 0, count - 1) : 0;
     ModsSelKeep keep_sel{lines};
@@ -3255,15 +3296,16 @@ void draw_mods(ui::Ctx& c, float cx0, float cx1, float hx0, float hx1, bool narr
     const char* warning = "";
     const ModLine sel = count ? lines[mods_sel] : ModLine{0, 0};
     const char sel_kind = sel.kind;
-    std::string mod_name;   // (the page's mod)
-    if (mods_view != MODS_LIST && host->mod_info(mods_view_mod, &name, &detail, &note, &on)) mod_name = name;
+    std::string mod_name, mod_said;   // (the page's mod: its id, and its name as the player reads it)
+    if (mods_view != MODS_LIST && host->mod_info(mods_view_mod, &name, &detail, &note, &on))
+        mod_name = name, mod_said = said(mods_view_mod, name);
     if (mods_warn >= 0 && host->mod_info(mods_warn, &name, &detail, &note, &on) && mod_asks(mods_warn, &warning)) {
-        title = name;
+        title = said(mods_warn, name);
         help = warning;   // (the code's warning, in the game's own help box: Accept or not)
         hint = "Enter accepts it and turns the mod on. Esc or Left leaves it off.";
     } else if ((sel_kind == 'm' || sel_kind == 'e') && host->mod_info(sel.index, &name, &detail, &note, &on)) {
         const int at = sel.index;
-        title = sel_kind == 'm' ? name : "Enabled";
+        title = sel_kind == 'm' ? said(at, name) : "Enabled";
         help = detail;
         MkwVkModPage pg{};   // (a script mod's page header: who made it, and what its script costs a frame)
         if (can_mod_pages() && host->mod_page(at, &pg)) {
@@ -3309,7 +3351,7 @@ void draw_mods(ui::Ctx& c, float cx0, float cx1, float hx0, float hx1, bool narr
             optional += host->mod_permission(sel.index, k, &pm) && pm.optional;
         }
         title = "Permissions";
-        help = "What " + mod_name + " may do: what it needs, granted when it was turned on, and what it may ask for while it runs (" +
+        help = "What " + mod_said + " may do: what it needs, granted when it was turned on, and what it may ask for while it runs (" +
                std::to_string(optional) + " optional).";
         hint = "Enter shows them, with their risks; the optional ones are switched there.";
     } else if (sel_kind == 'i') {
@@ -3330,7 +3372,7 @@ void draw_mods(ui::Ctx& c, float cx0, float cx1, float hx0, float hx1, bool narr
         mod_page_help(sel, title, help, hint);
     } else if (sel_kind == 'c' && host->cheat_info(sel.index, &name, &mod, &note, &kind, &on)) {
         title = name;
-        help = std::string("A cheat of ") + mod + ".";
+        help = "A cheat of " + mod_shown(names, mod) + ".";
         hint = kind == MKWVK_CHEAT_DATA ? "On and Off apply at once."
              : kind == MKWVK_CHEAT_MASTER ? "Its file's master code: always on while its mod is."
                                           : std::string("Not supported: ") + note + ".";
@@ -3403,16 +3445,24 @@ void draw_mods(ui::Ctx& c, float cx0, float cx1, float hx0, float hx1, bool narr
         if (l.kind == 't' || l.kind == 'g' || l.kind == 'h' || l.kind == 's' || l.kind == 'a' || l.kind == 'b' || l.kind == 'u') {
             // (a heading: the page's title, its settings', cheats' and what it has, the Built in and Your mods groups, in gold;
             // a cheat file's own quieter)
-            const std::string head = l.kind == 't' ? (mods_view == MODS_PERMS ? std::string(n) + ": Permissions" : std::string(n))
+            // (a mod's page and its Permissions: titled by its name, its id beside it in small type where the two differ)
+            const std::string named = l.kind == 't' && l.index < (int)names.names.size() && names.ids[l.index] == n
+                                          ? names.names[l.index] : std::string(n);
+            const std::string head = l.kind == 't' ? (mods_view == MODS_PERMS ? named + ": Permissions" : named)
                                    : l.kind == 'g' ? std::string("Settings") : l.kind == 'h' ? std::string("Cheats")
                                    : l.kind == 'a' ? std::string("About") : l.kind == 'b' ? std::string("Built in")
                                    : l.kind == 'u' ? std::string("Your mods") : std::string(n);
             const bool gold = l.kind != 's';
             const float ty = y + rh * 0.62f, px = (l.kind == 't' ? 22 : gold ? 19 : 17) * s;
-            const std::string t = fit(c, c.f.heading, px, rx1 - rx0 - 40 * s, head, false);
+            const bool with_id = l.kind == 't' && named != n;
+            const float id_px = 14 * s;
+            const std::string id = with_id ? fit(c, c.f.body, id_px, (rx1 - rx0) * 0.4f, n, false) : std::string();
+            const float id_w = with_id ? ui::size_of(c.f.body, id_px, id.c_str()).x + 16 * s : 0;
+            const std::string t = fit(c, c.f.heading, px, rx1 - rx0 - 40 * s - id_w, head, false);
             const float tw = ui::size_of(c.f.heading, px, t.c_str()).x;
             ui::text_mid(c, c.f.heading, px, rx0 + 2 * s, ty, l.kind == 't' ? ui::kInkBright : gold ? ui::kGoldHi : ui::kSoft, t.c_str());
-            if (gold) c.d->AddLine(ImVec2(rx0 + tw + 16 * s, ty), ImVec2(rx1, ty), ui::alpha(ui::kEdge, 0.9f), std::max(1.0f, s));
+            if (with_id) ui::text_mid(c, c.f.body, id_px, rx1 - id_w + 16 * s, ty, ui::kSoft, id.c_str());
+            if (gold) c.d->AddLine(ImVec2(rx0 + tw + 16 * s, ty), ImVec2(rx1 - id_w, ty), ui::alpha(ui::kEdge, 0.9f), std::max(1.0f, s));
             continue;
         }
         float t0 = 0, t1 = 0;
@@ -3420,7 +3470,7 @@ void draw_mods(ui::Ctx& c, float cx0, float cx1, float hx0, float hx1, bool narr
         case 'm': {   // (the list: its name, and what it is doing; the line opens its page)
             bool danger = false;
             const std::string status = mod_status(l.index, &danger);
-            name_cell(c, na, nb, n, selected, mod_switched(n, e != 0));
+            name_cell(c, na, nb, said(l.index, n).c_str(), selected, mod_switched(n, e != 0));
             if (danger) ui::diamond(c, ImVec2(split - 16 * s, y + rh * 0.5f), 5 * s, kModDanger);
             if (mods_grab == l.index) choice_cell(c, va, vb, "Moving", selected, l.index > 0, true);
             else choice_cell(c, va, vb, status, selected, false, true);

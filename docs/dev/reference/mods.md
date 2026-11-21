@@ -224,8 +224,9 @@ is looked at after mods and wins over them.
 ## A game with no mods
 
 [Gate 5](parity-gates.md#gate-5-nothing-started) runs with `HOS_SYSTEM_MODS_OFF=*` and starts nothing of the mod
-system. A player with no mods of their own, and the Discord status not switched off, pays for the one `"always"`
-system mod, `system/discord` ([what it costs](../../modding/system-mods.md#what-it-costs)), and for nothing else:
+system but hot reload's watch, which every game starts and the gate allows, once and idle. A player with no mods of their
+own, and the Discord status not switched off, pays for that watch and for the one `"always"` system mod,
+`system/discord` ([what it costs](../../modding/system-mods.md#what-it-costs)), and for nothing else:
 
 - **At the start**: `modrt_system_scan` (`host/modapi/system.c`) reads the build's table of system mods, only the
   `"always"` ones' folders (a `"with-mods"` one is not looked at), `system_mods/discord`'s `mod.json`, and hashes its
@@ -239,9 +240,16 @@ system mod, `system/discord` ([what it costs](../../modding/system-mods.md#what-
   attempt after another, made by the in-process network engine (`host/broker_net.c`): one thread with a 512 KiB stack,
   started at the first sweep, at the mod's start. Its local connections need no libcurl.
 - **With Discord running**: a look at the game every 2 s and at each map loaded, and a send at most every 15 s.
+- **Hot reload's watch**, in every game, Discord or not (`hot_begin_empty`), so that a mod the launcher adds while the
+  game runs is found: one thread, `lsmod-watch`, with a 256 KiB stack, asleep in the kernel (`poll()` with no timeout on
+  an inotify descriptor and an eventfd, `host/mod_watch.c`; `WaitForMultipleObjects` with `INFINITE` on Windows) and
+  woken only by a change in the mods folder or a file written in `mods.json`'s folder; two watches, about 68 KB, 6 µs of
+  CPU in 10 s, and one load a frame at the acquire phase (`files_frame`) ([what it costs](#what-it-costs)). Where the
+  system gives no notices it walks every 2 s instead, and says so in the log; gate 5 fails such a watch.
+  `HOS_MODS_WATCH=0` starts none.
 - **Not paid**: no broker and no sandbox (a system mod's script does not make the game confined, `host/sandbox_*.c`
   `script_mod_on`; nor can a player's script mod then start live in it: [hot reload](#hot-reload)) and no `modcache`
-  folder. Hot reload's watch (`lsmod-watch`) runs in every game, Discord or not ([what it costs](#what-it-costs)).
+  folder.
 
 Switched off in the Mods tab (`mods.json`), it does not run: the scan reads its switch and starts no runtime.
 `HOS_SYSTEM_MODS_OFF=discord` (or `*`) does not even look at it. Safe start (`HOS_NO_MODS=1`) runs it as a game with no

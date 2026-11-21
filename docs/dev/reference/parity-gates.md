@@ -212,9 +212,14 @@ nothing of the mod system. That is the gate's game, not a player's: a player wit
 (`system/discord`, `"always"`), so their game starts the script runtime with that one mod, the network engine's thread,
 and a sweep of Discord's endpoints every 15 s ([a game with no mods](mods.md#a-game-with-no-mods) has the whole of it).
 Gate 5 holds everything else to nothing, but for hot reload's watch, which every game starts, with no mods too
-(`hot_begin_empty`: one thread, `lsmod-watch`, [hot reload](mods.md#hot-reload)); the threads' rule below does not
-allow for it yet, which is still to settle. It reads one run's log, its folders and, at its end, the game's threads and
-child processes (`/proc`). It is a contract for the pieces still to come: each of them says when
+(`hot_begin_empty`, so that a mod the launcher adds while the game runs is found: [hot reload](mods.md#hot-reload)). The
+gate allows exactly that one thread, `lsmod-watch`, and only idle (the threads' rule below). What it costs a game with no
+mods: the thread and its 256 KiB stack, asleep in the kernel (`poll()` on an inotify descriptor and an eventfd with no
+timeout, `host/mod_watch.c`; `WaitForMultipleObjects` with `INFINITE` on Windows) and woken only by a change: in the
+mods folder, or a file written in `mods.json`'s folder (whose other files' notices it reads and drops); two inotify
+watches and about 68 KB (its 64 KiB read buffer); 6 µs of CPU in 10 s idle; and one load a frame at the acquire phase
+(`files_frame`, order 30, which returns at once with nothing due) ([what it costs](mods.md#what-it-costs)). It reads one
+run's log, its folders and, at its end, the game's threads and child processes (`/proc`). It is a contract for the pieces still to come: each of them says when
 it starts, in these words, and the gate holds them to it.
 
 | What | Rule |
@@ -227,12 +232,12 @@ it starts, in these words, and the gate holds them to it.
 | the world layer (M10) | the host's lines begin `mods: gfx world:` (`host/modapi/gfx_world.c`), the renderer's `vk: mods' world layer:` (`gpu/vk/vk_world_layer.cpp`); with no mods the host's frame end is one load and `world_take` one relaxed load that answers NULL, `world_layer_poll` returns on it, and the dispatch path's `world_layer_any()` is false. No such line |
 | the broker (M8) | logs `broker: started ...`, and is a process named `longshot-broker`; no such line or child process |
 | system mods | the mods that ship with Longshot ([system mods](../../modding/system-mods.md)): with no mod of the player's, none is read or started (`host/modapi/system.c` `modrt_system_scan`), unless one is `"always"` (the Discord status, `system/discord`), which the gates' runs keep off with `HOS_SYSTEM_MODS_OFF=*` (`scripts/parity_gates.py`): then none is even looked at. No `system_mods/` line in the log, and the script runtime's lines stay absent |
-| the mod system's threads | are named `lsmod-<what>` (15 characters at most, Linux's limit for a thread's name); none among the game's threads. The script runtime (M4) makes none: scripts run on the game's main thread at the acquire phase. Texture packs' decode thread is `lsmod-texdec`, made only when a pack is on (`gpu/vk/vk_texture.cpp` `pack_on`); the mods' sounds' decoding thread is `lsmod-audio`, made at a mod's first `audio.load()` (`host/modapi/audio_mix.c`, [mods' audio](mods-audio.md)) |
+| the mod system's threads | are named `lsmod-<what>` (15 characters at most, Linux's limit for a thread's name); none among the game's threads but one: hot reload's watch, `lsmod-watch` (`host/modapi/watch.c`, `IDLE_THREAD`), allowed once and only idle: the log's `mods: watching ... (the system's notices)` (not "walked every 2 s", which the watch does where it can have no notices), and at the run's end, from `/proc/<pid>/task/<tid>`, asleep (state `S`), at most 0.1 s of CPU and at most 64 switches in (each a wake-up; `IDLE_MAX_CPU_S`, `IDLE_MAX_SWITCHES`). Two of it, its state unread, or any of these not held, fails. The script runtime (M4) makes none: scripts run on the game's main thread at the acquire phase. Texture packs' decode thread is `lsmod-texdec`, made only when a pack is on (`gpu/vk/vk_texture.cpp` `pack_on`); the mods' sounds' decoding thread is `lsmod-audio`, made at a mod's first `audio.load()` (`host/modapi/audio_mix.c`, [mods' audio](mods-audio.md)) |
 
 `mod runtime:` and `merged files:` are reserved too (`texture packs:` is in use). A child process of another name is listed and does not fail
 the gate. Threads and children that could not be read (a kernel without `/proc/<pid>/task/<tid>/children`, say) fail
 it: the gate does not pass on what it did not see. When a piece lands, its pull request uses these names (or changes them here and in the script's
-`RESERVED_LOG`, `CACHE_NAMES`, `RESERVED_THREADS` and `RESERVED_PROCESSES` together), and adds a positive line to
+`RESERVED_LOG`, `CACHE_NAMES`, `RESERVED_THREADS`, `IDLE_THREAD` and `RESERVED_PROCESSES` together), and adds a positive line to
 `REQUIRED_LOG` if it has one to give with no mods ("script runtime: none to start"), so the gate sees the check was
 made rather than only that nothing was said.
 

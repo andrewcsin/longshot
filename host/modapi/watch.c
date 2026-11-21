@@ -3,10 +3,10 @@
    gpu/vk/switches.def), =poll walks instead of asking the system. Dev mode (HOS_MODS_DEV=1, host/modapi/dev.c) adds only
    its extras: the overlay, Shift+F8 and dev.enabled().
 
-   One thread, "lsmod-watch", started at the end of host/mods.c's start when it found a mod (gate 5: a game with no mods
-   starts none, and nothing here runs), waits on the system's change notices (host/mod_watch.h: inotify, or
-   ReadDirectoryChangesW) for the mods folder and mods.json's folder, and sleeps while nothing changes: no wake-ups, no
-   walks. A notice is placed by its path:
+   One thread, "lsmod-watch", started at the end of host/mods.c's start, with no mods too (hot_begin_empty: a mod the
+   launcher adds later is found; gate 5 allows this one thread, idle: scripts/parity_gates.py IDLE_THREAD), waits on the
+   system's change notices (host/mod_watch.h: inotify, or ReadDirectoryChangesW) for the mods folder and mods.json's
+   folder, and sleeps while nothing changes: no wake-ups, no walks. A notice is placed by its path:
      - in a folder whose script runs (modrt_watch_script): that mod's reload, once the folder has been quiet QUIET_NS and a
        walk of its files (not node_modules, test or '.' names at its top, nor src unless it holds the entry) finds them
        changed: an editor's or a build's several writes make one reload;

@@ -35,6 +35,7 @@
 #include "shader_recompiler/backend/spirv/mma_layout.h"
 #include "shader_recompiler/ir_opt/passes.h"
 #include "shader_recompiler/ir_opt/fragment_output_guard.h"
+#include "shader_recompiler/ir_opt/grass_pool_pass.h"
 #include "shader_recompiler/ir_opt/scene_tonemap_pass.h"
 #include "shader_recompiler/backend/bindings.h"
 #include "shader_recompiler/backend/spirv/emit_spirv.h"
@@ -846,8 +847,8 @@ namespace {
 uint64_t stage_storage_base(const NvnState& s, const Stage& st, uint32_t binding) {
     if (binding >= st.info.storage_buffers_descriptors.size()) return 0;
     const auto& d = st.info.storage_buffers_descriptors[binding];
-    return stage_cbuf_word(s, st, d.cbuf_index, d.cbuf_offset) |
-           (uint64_t)stage_cbuf_word(s, st, d.cbuf_index, d.cbuf_offset + 4) << 32;
+    const uint32_t off = Shader::PrivateStorageOrig(d);   // (a private one: the address it stands for, grass_pool_pass.h)
+    return stage_cbuf_word(s, st, d.cbuf_index, off) | (uint64_t)stage_cbuf_word(s, st, d.cbuf_index, off + 4) << 32;
 }
 uint32_t stage_storage_word(uint64_t base, uint32_t offset) {
     uint32_t v = 0;
@@ -1332,6 +1333,24 @@ void mesh_nocull(Shader::IR::Program& program, uint64_t code_key) {
              made ? "off, every meshlet drawn" : "pattern not found, left as it is");
 }
 
+// (longshot) The grass's lists made larger, for Grass distance past 2x (ir_opt/grass_pool_pass.h; the buffers: vk_draw.cpp
+// grass_private_binding). RX_VK_GRASS_POOLS=0: the game's own lists, as before (the grass flickers past 2x)
+bool grass_pools_on() {
+    static const bool on = [] {
+        const char* e = getenv("RX_VK_GRASS_POOLS");
+        return !(e && e[0] == '0');
+    }();
+    return on;
+}
+void grass_pools(Shader::IR::Program& program, uint64_t code_key) {
+    if (!grass_pools_on()) return;
+    const std::string what = Shader::Optimization::GrassPools(program, code_key);
+    if (what.empty()) return;
+    if (what.find("made larger") != std::string::npos) Shader::Optimization::DeadCodeEliminationPass(program);
+    static std::atomic<int> told{0};
+    if (told++ < 32) logf("vk: grass: program %016llx: %s", (unsigned long long)code_key, what.c_str());
+}
+
 // (longshot) What the program cache's records are good for, as far as the translation goes: this translator (LONGSHOT_SHADER_STAMP,
 // nx2/build.py) and what it is told of the GPU and the environment. The cache's own format and I/O are vk_progcache.cpp's, outside
 // the stamp, with a version of their own (kProgramCacheFormat): a change to how the cache is read or scheduled no longer throws
@@ -1383,6 +1402,11 @@ uint64_t translator_stamp() {
 #endif
     };
     add(abi, sizeof abi);
+    // (longshot: and the grass's lists left as the game has them, RX_VK_GRASS_POOLS=0: only then, so the default keeps one cache)
+    if (!grass_pools_on()) {
+        const uint32_t no_grass = 0x6e677270u;   // ("ngrp")
+        add(&no_grass, sizeof no_grass);
+    }
     // (and handle tables off, host_info: only then, so the GPUs that have them keep one cache)
     if (!handle_tables_on()) {
         const uint32_t no_tables = 0x6e687462u;   // ("nhtb")
@@ -1519,6 +1543,7 @@ void translate_into(Program& p, const NvnState& s, const Code* vsc, const Code* 
             } reset_table;
             auto t = translate(env, false);
             questions += env.texture_questions;
+            grass_pools(t->program, p.key);
             Shader::RuntimeInfo rt{};
             dump_ir(p, "compute", t->program);   // (before the SPIR-V: the programs it fails on are the ones to read)
             if (getenv("RX_VK_IR"))
@@ -1761,6 +1786,7 @@ void translate_mesh_into(Program& p, const NvnState& s, const Code* task, const 
         Env menv{s, mesh, Shader::Stage::Mesh};
         menv.set_mesh(mesh_regs, prim ? prim->sph : nullptr);
         auto mesh_t = translate(menv, true, true);
+        grass_pools(mesh_t->program, mesh.key);
         dump_ir(p, "mesh", mesh_t->program, mesh.key);
         {
             static std::atomic<int> told{0};

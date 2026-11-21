@@ -393,7 +393,9 @@ void Layout::place(int node, Rect r, Rect clip) {
             i = (size_t)ends[l];
         }
         o.content_h = content;
+        o.view = in;
         offset = std::clamp(in_.scroll ? in_.scroll[node] : 0.0f, 0.0f, std::max(0.0f, content - in.h));
+        o.offset = offset;
         inner_clip = intersect(clip, in);
     }
     const float main_room = horiz ? in.w : in.h, cross_room = horiz ? in.h : in.w;
@@ -576,6 +578,27 @@ int nav(const std::vector<Rect>& rects, int cur, int dir) {
         if (score < best_score) best_score = score, best = i;
     }
     return best;
+}
+
+int nav_focus(const std::vector<NavItem>& items, int cur, int dir) {
+    if (items.empty()) return -1;
+    if (cur >= 0 && cur < (int)items.size() && items[(size_t)cur].list && dir <= 1) {   // (a List's row: its neighbour)
+        const NavItem& c = items[(size_t)cur];
+        const int want = c.item + (dir == 1 ? 1 : -1);
+        for (int i = 0; i < (int)items.size(); i++)
+            if (items[(size_t)i].list == c.list && items[(size_t)i].item == want) return i;
+    }
+    std::vector<Rect> rects;   // (the controls that show, and cur: by their places)
+    std::vector<int> index;
+    int at = -1;
+    for (int i = 0; i < (int)items.size(); i++)
+        if (items[(size_t)i].shown || i == cur) {
+            if (i == cur) at = (int)rects.size();
+            rects.push_back(items[(size_t)i].r), index.push_back(i);
+        }
+    if (rects.empty()) return -1;
+    const int to = nav(rects, at, dir);
+    return to < 0 ? -1 : index[(size_t)to];
 }
 
 }  // namespace mkwvk::modui

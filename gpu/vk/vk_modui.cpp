@@ -872,13 +872,15 @@ void draw_node(Draw& d, int node, ImU32 ink, bool bare) {
             const Rect cr = px_rect(d, C.box), inner = px_rect(d, C.clip);
             const Rect view = modui::intersect(Rect{r.x, inner.y, r.w, inner.h}, clip);
             const Rect visible = modui::intersect(cr, view);
+            // (every row is a control the focus can reach, shown or not: Up and Down walk the List past its view, and the
+            // row reached is scrolled into it (modui::nav_focus); the mouse finds a row only where it shows)
+            focusable(d, key, i, n, cr, 0, 0, &visible);
             if (visible.w <= 0 || visible.h <= 0) continue;
             const ImVec2 ca(cr.x, cr.y), cb(cr.x + cr.w, cr.y + cr.h);
             const bool sel = is_focused(d, key, i), chosen = (n.flags & MKWVK_UI_FLAG_HAS_SELECTED) && n.selected == i;
             dl->PushClipRect(ImVec2(view.x, view.y), ImVec2(view.x + view.w, view.y + view.h), true);
             dl->AddRectFilled(ca, cb, sel ? ui::kCellNameSel : chosen ? ui::kBronze : ui::alpha(ui::kCellName, 0.6f));
             if (sel) dl->AddRectFilled(ca, ImVec2(ca.x + 4 * s, cb.y), ui::kGoldHi);
-            focusable(d, key, i, n, cr, 0, 0, &visible);
             draw_node(d, c, sel ? ui::kInkBright : ink, false);
             if (sel) ui::glow(d.k, ca, cb);
             dl->PopClipRect();
@@ -890,7 +892,7 @@ void draw_node(Draw& d, int node, ImU32 ink, bool bare) {
             if (n.flags & MKWVK_UI_FLAG_OUTLINE) ui::box(d.k, a, b);
             draw_children(d, node, ink, bare && !(n.flags & MKWVK_UI_FLAG_OUTLINE));
         }
-        if (L.content_h > L.box.h + 0.5f) {   // (the scroll bar, as the menu's)
+        if (L.content_h > L.view.h + 0.5f) {   // (the scroll bar, as the menu's: what of its content shows in its view)
             // (in the middle of its right padding when it has room for it, inside its top and bottom padding: clear of
             // its outline and of what scrolls; at its right edge when it has none)
             float pad[4];
@@ -899,12 +901,12 @@ void draw_node(Draw& d, int node, ImU32 ink, bool bare) {
             const bool roomy = pad[1] * k >= 4 * s + 4 * k;
             const float x1 = roomy ? b.x - (pad[1] * k - 4 * s) * 0.5f : b.x, x0 = x1 - 4 * s;
             const float top = roomy ? a.y + pad[0] * k : a.y, bottom = roomy ? b.y - pad[2] * k : b.y, span = std::max(0.0f, bottom - top);
-            const float first = scroll_px.count(key) ? scroll_px[key] : 0;
-            const float y0 = top + span * first / L.content_h, y1 = top + span * std::min(1.0f, (first + L.box.h) / L.content_h);
+            const float first = L.offset;
+            const float y0 = top + span * first / L.content_h, y1 = top + span * std::min(1.0f, (first + L.view.h) / L.content_h);
             dl->AddRectFilled(ImVec2(x0, top), ImVec2(x1, bottom), ui::rgba(0, 0, 0, 140), 2 * s);
             dl->AddRectFilled(ImVec2(x0, y0), ImVec2(x1, y1), ui::kAccent, 2 * s);
         }
-        if (d.collect) scrollables.push_back(Scrollable{key, r, std::max(0.0f, L.content_h - L.box.h)});
+        if (d.collect) scrollables.push_back(Scrollable{key, r, modui::scroll_most(L)});   // (to the end: inside its padding)
         break;
     case MKWVK_UI_WORLD:   // (a container: its children are the label drawn over its point, never nothing)
     default:               // (Row, Column, Stack, Grid, Tab, and the surfaces' roots)
@@ -1062,6 +1064,10 @@ void edit_tick(bool confirm, bool back, bool paste) {
         end_edit(true);
     }
 }
+
+/// Whether a control shows: all do but a List's row scrolled out of its view (its hit empty), which the focus reaches only
+/// from the row beside it
+bool shows(const Focusable& f) { return f.type != MKWVK_UI_LIST || (f.hit.w > 0 && f.hit.h > 0); }
 
 int focused_index() {
     for (size_t i = 0; i < focusables.size(); i++)
@@ -1531,10 +1537,11 @@ void modui_tick() {
         const int n = (int)focusables.size();
         focus_to(focusables[(size_t)(((cur < 0 ? (shift ? 0 : -1) : cur) + (shift ? n - 1 : 1)) % n)]);
     }
-    if (up || down || left || right) {
-        std::vector<Rect> rects;
-        for (const Focusable& f : focusables) rects.push_back(f.r);
-        const int to = modui::nav(rects, cur, up ? 0 : down ? 1 : left ? 2 : 3);
+    if (up || down || left || right) {   // (a List's rows one by one, past its view too: modui::nav_focus)
+        std::vector<modui::NavItem> items;
+        for (const Focusable& f : focusables)
+            items.push_back(modui::NavItem{f.r, shows(f), f.type == MKWVK_UI_LIST ? f.key : 0, f.item});
+        const int to = modui::nav_focus(items, cur, up ? 0 : down ? 1 : left ? 2 : 3);
         if (to >= 0) focus_to(focusables[(size_t)to]);
     }
 }
@@ -1825,13 +1832,14 @@ void modui_draw(ui::Ctx& c, bool menu_open) {
                 if (focusables[i].fkey == focus_fkey) pick = (int)i;
             for (size_t i = 0; i < focusables.size() && pick < 0; i++)
                 if (focusables[i].auto_focus) pick = (int)i;
-            if (pick < 0) {
-                pick = 0;
-                for (size_t i = 1; i < focusables.size(); i++) {
-                    const Rect& p = focusables[(size_t)pick].r;
+            if (pick < 0) {   // (the first in reading order among what shows: not a List's row scrolled out of its view)
+                for (size_t i = 0; i < focusables.size(); i++) {
+                    if (!shows(focusables[i])) continue;
                     const Rect& q = focusables[i].r;
-                    if (q.y < p.y - 1 || (std::fabs(q.y - p.y) <= 1 && q.x < p.x)) pick = (int)i;
+                    const Rect* p = pick < 0 ? nullptr : &focusables[(size_t)pick].r;
+                    if (!p || q.y < p->y - 1 || (std::fabs(q.y - p->y) <= 1 && q.x < p->x)) pick = (int)i;
                 }
+                if (pick < 0) pick = 0;
             }
             set_focus(focusables[(size_t)pick].key, focusables[(size_t)pick].item, focusables[(size_t)pick].fkey);
         }
@@ -1843,13 +1851,13 @@ void modui_draw(ui::Ctx& c, bool menu_open) {
             int sp = node >= 0 ? snap->nodes[node].parent : -1;
             if (node >= 0 && snap->nodes[node].type == MKWVK_UI_LIST) sp = node;
             while (sp >= 0 && snap->nodes[sp].type != MKWVK_UI_SCROLL && snap->nodes[sp].type != MKWVK_UI_LIST) sp = snap->nodes[sp].parent;
-            const Rect view = sp >= 0 ? px_rect(d, lay.out[(size_t)sp].box) : bp;
+            // (its view: what scrolls in it shows inside its padding; the most it scrolls, to its end there)
+            const Rect view = sp >= 0 ? px_rect(d, lay.out[(size_t)sp].view) : bp;
             const uint64_t sk = sp >= 0 ? key_of(sp) : rkey;
             float delta = 0;
             if (fr.y < view.y) delta = fr.y - view.y;
             else if (fr.y + fr.h > view.y + view.h) delta = std::min(fr.y - view.y, fr.y + fr.h - view.y - view.h);
-            const float most = sp >= 0 ? std::max(0.0f, lay.out[(size_t)sp].content_h - lay.out[(size_t)sp].box.h)
-                                       : std::max(0.0f, ch - body_h);
+            const float most = sp >= 0 ? modui::scroll_most(lay.out[(size_t)sp]) : std::max(0.0f, ch - body_h);
             if (delta != 0)
                 scroll_px[sk] = std::clamp((scroll_px.count(sk) ? scroll_px[sk] : 0) + delta / scr.scale, 0.0f, most);
             // its help: a fullscreen window's in its status bar, beside the prompts (drawn with them, below); another's in
@@ -1965,10 +1973,10 @@ bool modui_settings_input(bool up, bool down, bool left, bool right, bool ok) {
             return true;
         }
     }
-    if (up || down || left || right) {
-        std::vector<Rect> rects;
-        for (const Focusable& f : focusables) rects.push_back(f.r);
-        const int to = modui::nav(rects, cur, up ? 0 : down ? 1 : left ? 2 : 3);
+    if (up || down || left || right) {   // (among what shows: the page's Lists do not scroll in it, its rows past them never)
+        std::vector<modui::NavItem> items;
+        for (const Focusable& f : focusables) items.push_back(modui::NavItem{f.r, shows(f), 0, f.item});
+        const int to = modui::nav_focus(items, cur, up ? 0 : down ? 1 : left ? 2 : 3);
         if (to >= 0) focus_to(focusables[(size_t)to]);
         return true;
     }

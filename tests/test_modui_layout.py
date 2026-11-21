@@ -3,10 +3,12 @@
 The layout is built as it is with a stand-in for the fonts (every byte 0.5 em wide, wrapped at a whole number of bytes, lines
 1.3 em apart) and checked on trees made here: a Column's padding, gap and stretch; a Row's grow (a Spacer), its justify
 (between, center) and its shrink when too wide (inputs given half each); align center; wrap into lines; a Text wrapped to
-its room; a Scroll's content height, its offset held to its ends, and its clip; a Grid's cells; Tabs laying out only the tab
+its room; a Scroll's content height, its offset held to its ends, and its clip; a List's view (its box less its
+padding) and the most it scrolls, to its end inside that padding; a Grid's cells; Tabs laying out only the tab
 shown; fixed width and height; the HUD's 3x3 cells and its roots stacked in a region without overlap (from the top and from
 the bottom, at their anchors); the virtual screen at 16:9, ultrawide (the HUD to the screen's edges, or the middle 16:9),
-21:9 at 1440 lines and 4:3; the navigation between controls by direction; and the windows' frames and the mouse's hits on
+21:9 at 1440 lines and 4:3; the navigation between controls by direction, and the D-pad in a List (row by row past
+its view, never to a row scrolled out of it from another control); and the windows' frames and the mouse's hits on
 them (gpu/vk/vk_modui.cpp modui_tick): a window centred, its cascade place offsetting it, its close box the title bar's
 height square at its right end (the box drawn inside it), a click found on the front window first, on its close box, its
 title bar or its body, none outside every window or in the gap between two, the frames scaled to pixels as drawn, and a
@@ -329,6 +331,37 @@ int main() {
         CHECK(nav(r, 0, 1) == 2 && nav(r, 0, 3) == 1 && nav(r, 0, 0) == -1 && nav(r, 0, 2) == -1);
         CHECK(nav(r, 3, 2) == 2 && nav(r, 3, 0) == 1);
         CHECK(nav(r, -1, 1) == 0 && nav({}, 0, 1) == -1);
+    }
+    {   /* the D-pad in a List: Up and Down go row by row, past its view too (scrolled into it after); its ends and the
+           controls around it by their places among what shows, never to a row scrolled out of the view (rows above the
+           view lie over the choice above the List) */
+        std::vector<NavItem> it;
+        it.push_back(NavItem{Rect{0, 0, 300, 40}, true, 0, -1});                    /* 0: a choice above the List */
+        for (int i = 0; i < 8; i++)   /* 1..8: rows 30 high, scrolled by 60: rows 0 and 1 above its view (y 50 to 170) */
+            it.push_back(NavItem{Rect{0, 50 - 60 + 30.0f * (float)i, 300, 30}, i >= 2 && i <= 5, 77, i});
+        it.push_back(NavItem{Rect{0, 240, 300, 40}, true, 0, -1});                  /* 9: a button below it */
+        CHECK(nav_focus(it, 6, 1) == 7);    /* (row 5, the last shown: down to row 6, past the view) */
+        CHECK(nav_focus(it, 7, 1) == 8 && nav_focus(it, 8, 1) == 9);   /* (on to the last row, then the button) */
+        CHECK(nav_focus(it, 3, 0) == 2 && nav_focus(it, 2, 0) == 1);   /* (up from the first row shown: rows 1, then 0) */
+        CHECK(nav_focus(it, 0, 1) == 3);    /* (from the choice down: the first row shown, not row 0 or 1 over it) */
+        CHECK(nav_focus(it, 9, 0) == 6);    /* (from the button up: the last row shown) */
+        CHECK(nav_focus(it, -1, 1) == 0 && nav_focus({}, 0, 1) == -1);
+    }
+    {   /* a List's view: its box less its padding; the most it scrolls, what passes that view (not its box) */
+        Tree t;
+        const int li = t.add(MKWVK_UI_LIST, -1);
+        t.gap(li, 0), t.height(li, 100);
+        for (float& p : t.n[(size_t)li].padding) p = 10;
+        t.n[(size_t)li].flags |= MKWVK_UI_FLAG_HAS_PADDING;
+        for (int i = 0; i < 10; i++) t.text("ab", li);   /* (200 of rows in a view of 80) */
+        std::vector<float> scroll(t.n.size(), 0.0f);
+        scroll[(size_t)li] = 1e9f;
+        Layout l(t.snap(), tm, Inputs{scroll.data(), nullptr});
+        l.place(li, Rect{0, 0, 200, 100}, all);
+        const Laid& L = l.out[(size_t)li];
+        CHECK(near(L.view.x, 10) && near(L.view.y, 10) && near(L.view.w, 180) && near(L.view.h, 80));
+        CHECK(near(L.content_h, 200) && near(scroll_most(L), 120) && near(L.offset, 120));
+        CHECK(near(l.out[(size_t)t.n[(size_t)li].first].box.y, 10 - 120));
     }
     {   /* cost: 24 nested Rows, each too wide for its room (a long text beside the next Row), are measured once a (node,
            room), nodes times depth at most: without the memo each level measured its children again narrower, some 2^24 calls; and a second layout

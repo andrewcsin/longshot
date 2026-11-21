@@ -58,9 +58,14 @@ struct Laid {
     Rect box;               // the node's place: virtual px, scrolled
     Rect clip;              // what of it may show (its scrolling ancestors and its surface): w or h 0 none
     float content_h = 0;    // Scroll, List: the height of what scrolls
+    Rect view;              // Scroll, List: its content rect, what scrolls shows in (its box less its padding; not clipped)
+    float offset = 0;       // Scroll, List: how far it is scrolled, as laid out (Inputs.scroll held to its ends)
     int tab = 0;            // Tabs: the tab shown
     bool hidden = true;     // not laid out: a Tab not shown, or inside one, or not reached
 };
+
+/// The furthest a Scroll or a List scrolls (virtual px): what it holds past its view (its content rect, inside its padding)
+inline float scroll_most(const Laid& l) { return l.content_h > l.view.h ? l.content_h - l.view.h : 0; }
 
 /// The text size of a Text (or an Icon's), in virtual px
 float text_px(const MkwVkUiSnapshot& s, int node);
@@ -191,5 +196,19 @@ WindowFrame scaled(const WindowFrame& f, float scale, float ox, float oy);
 /// The focusable nearest from cur in a direction (0 up, 1 down, 2 left, 3 right) among rects, by the edge distance along
 /// it and the overlap across it: its index, or -1 when there is none that way
 int nav(const std::vector<Rect>& rects, int cur, int dir);
+
+/// A control the focus can move to, for nav_focus: where it is drawn, whether any of it shows (a List's row scrolled out of
+/// its view does not), and for a List's row its List (a key, 0 for any other control) and its index there
+struct NavItem {
+    Rect r;
+    bool shown = true;
+    uint64_t list = 0;
+    int item = -1;
+};
+/// Where Up, Down, Left or Right (dir, as nav's) moves the focus from cur among items: its index, or -1. Up and Down from a
+/// List's row go to the row before or after it in that List, shown or not (the List then scrolls it into view), so the
+/// D-pad walks a List past its view; from its first or last row, and from any other control, nav() among the controls
+/// that show (and cur), never to a row scrolled out of its List's view, which may lie over other controls
+int nav_focus(const std::vector<NavItem>& items, int cur, int dir);
 
 }  // namespace mkwvk::modui

@@ -498,10 +498,13 @@ void cell_text(const Draw& d, Rect v, const char* t, bool sel, bool disabled, bo
     d.k.d->PopClipRect();
 }
 
-void focusable(Draw& d, uint64_t key, int item, const MkwVkUiNode& n, Rect r, float t0 = 0, float t1 = 0) {
+/// A control the input can reach, drawn at r (pixels); the mouse finds it in what of r shows: its clip, or shown (a List's
+/// row: what of it shows in the List's view, empty while it is scrolled out of it)
+void focusable(Draw& d, uint64_t key, int item, const MkwVkUiNode& n, Rect r, float t0 = 0, float t1 = 0,
+               const Rect* shown = nullptr) {
     if (!d.collect || (n.flags & MKWVK_UI_FLAG_DISABLED)) return;
     const int index = (int)(&n - snap->nodes);   // (n is the snapshot's: its clip is the layout's)
-    const Rect hit = modui::intersect(r, px_rect(d, d.lay->out[(size_t)index].clip));
+    const Rect hit = shown ? *shown : modui::intersect(r, px_rect(d, d.lay->out[(size_t)index].clip));
     focusables.push_back(Focusable{key, item, n.type, r, t0, t1, (n.flags & MKWVK_UI_FLAG_AUTOFOCUS) != 0,
                                    n.focus_key ? n.focus_key : "", hit});
 }
@@ -859,19 +862,26 @@ void draw_node(Draw& d, int node, ImU32 ink, bool bare) {
         break;
     }
     case MKWVK_UI_LIST: {
+        // (each row's fill, its mark and its glow cut to the List's view: down, its content rect inside its top and bottom
+        // padding (the rows' own clip, the layout's); across, its box. A row scrolled half out of the view is never drawn
+        // over the padding or the outline, nor a row past its ends over what is above or below the List)
         int i = 0;
         for (int c = n.first; c >= 0; c = snap->nodes[c].next, i++) {
             const modui::Laid& C = d.lay->out[(size_t)c];
             if (C.hidden) continue;
-            const Rect cr = px_rect(d, C.box);
+            const Rect cr = px_rect(d, C.box), inner = px_rect(d, C.clip);
+            const Rect view = modui::intersect(Rect{r.x, inner.y, r.w, inner.h}, clip);
+            const Rect visible = modui::intersect(cr, view);
+            if (visible.w <= 0 || visible.h <= 0) continue;
             const ImVec2 ca(cr.x, cr.y), cb(cr.x + cr.w, cr.y + cr.h);
             const bool sel = is_focused(d, key, i), chosen = (n.flags & MKWVK_UI_FLAG_HAS_SELECTED) && n.selected == i;
+            dl->PushClipRect(ImVec2(view.x, view.y), ImVec2(view.x + view.w, view.y + view.h), true);
             dl->AddRectFilled(ca, cb, sel ? ui::kCellNameSel : chosen ? ui::kBronze : ui::alpha(ui::kCellName, 0.6f));
             if (sel) dl->AddRectFilled(ca, ImVec2(ca.x + 4 * s, cb.y), ui::kGoldHi);
-            const Rect visible = modui::intersect(cr, clip);
-            if (visible.h > 0) focusable(d, key, i, n, cr);
+            focusable(d, key, i, n, cr, 0, 0, &visible);
             draw_node(d, c, sel ? ui::kInkBright : ink, false);
             if (sel) ui::glow(d.k, ca, cb);
+            dl->PopClipRect();
         }
         [[fallthrough]];
     }

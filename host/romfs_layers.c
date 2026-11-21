@@ -332,10 +332,10 @@ static int resolve_in(const RomfsTable *t, const char *rel, char *out, size_t ca
     const int merged = hos_prompts_romfs(key, host, out, cap);   /* (the size table: the prompts' entries merged in) */
     if (!merged) snprintf(out, cap, "%s", host);
     static volatile LONG logged;
-    if (!p->logged && InterlockedIncrement(&logged) <= 200)
+    /* (claimed before it is written: the game's threads and content.read's reader open the same paths at once) */
+    if (!__atomic_exchange_n(&p->logged, 1, __ATOMIC_RELAXED) && InterlockedIncrement(&logged) <= 200)
         hos_log("mods: %s <- %s%s", rel, host, merged ? " (with the button prompts' sizes merged in)"
                 : p->made ? " (made of the mods' copies)" : "");
-    p->logged = 1;
     return 1;
 }
 

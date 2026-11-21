@@ -35,7 +35,7 @@ typedef struct {
     RomfsCopy *copies;  /* each layer's copy, in the layers' order: the last is served. None for a game file made over */
     int ncopies, cap;
     char *made;         /* a file made in modcache/ served in the copies' place, or NULL */
-    int logged;         /* (its first open is logged) */
+    int logged;         /* (its first open is logged: claimed atomically, by the thread that writes the line) */
 } RomfsPath;
 
 /* the copy served (the last layer's), NULL for a path no layer has */

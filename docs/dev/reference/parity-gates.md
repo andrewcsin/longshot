@@ -207,9 +207,14 @@ script does not do it.
 
 ## Gate 5: nothing started
 
-With no mods, and the built-in ones kept off as the gates' runs keep them (`HOS_SYSTEM_MODS_OFF=*`: the Discord status
-is `"always"` and starts the script runtime in every other game), the game starts nothing of the mod system. Gate 5 reads one run's log, its folders and, at its end, the
-game's threads and child processes (`/proc`). It is a contract for the pieces still to come: each of them says when
+With no mods, and the built-in ones kept off as the gates' runs keep them (`HOS_SYSTEM_MODS_OFF=*`), the game starts
+nothing of the mod system. That is the gate's game, not a player's: a player with no mods still runs the Discord status
+(`system/discord`, `"always"`), so their game starts the script runtime with that one mod, the network engine's thread,
+and a sweep of Discord's endpoints every 15 s ([a game with no mods](mods.md#a-game-with-no-mods) has the whole of it).
+Gate 5 holds everything else to nothing, but for hot reload's watch, which every game starts, with no mods too
+(`hot_begin_empty`: one thread, `lsmod-watch`, [hot reload](mods.md#hot-reload)); the threads' rule below does not
+allow for it yet, which is still to settle. It reads one run's log, its folders and, at its end, the game's threads and
+child processes (`/proc`). It is a contract for the pieces still to come: each of them says when
 it starts, in these words, and the gate holds them to it.
 
 | What | Rule |

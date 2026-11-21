@@ -1956,9 +1956,9 @@ static void vc_note_mask_change(HosThread *t) {
     ReleaseSRWLockExclusive(&vc_lock);
 }
 /* holding vc_lock; vc_held last, with a release: a serial thread's spin for a core reads it without the lock
-   (HOS_VCORE_SERIAL_SPIN) */
+   (HOS_VCORE_SERIAL_SPIN), and the core's slot too (vc_holders_moved: an atomic store, the same plain store on x86-64) */
 static void vc_take(HosThread *t, int c) {
-    vc_owner[c] = t;
+    __atomic_store_n(&vc_owner[c], t, __ATOMIC_RELAXED);
     t->vc_last = c + 1;
     __atomic_store_n(&t->vc_kick, 0, __ATOMIC_RELAXED);
     t->vc_starved = 0;
@@ -2091,6 +2091,17 @@ static HosThread *vc_worse_holder(HosThread *t, unsigned m) {
    when (an early or a starved request asks a holder as good or better): HOS_VCORE_ESCAPE_US when a holder of a core it
    may use is worse than it (worse: vc_worse_holder's), else HOS_VCORE_ESCAPE_EQ_US */
 static int64_t vc_escape_ns(const HosThread *worse) { return worse ? vc_esc_better : vc_esc_eq; }
+/* (HOS_VCORE_SERIAL_SPIN) whether a core t may use (m) has another holder than held[] had at the look before t's spin,
+   read without vc_lock: the escape budget and whom t asks follow the holders (#1974's third review). Not one: the core
+   given to t itself (its spin ends at its vc_held, which vc_take sets after the slot), or a slot seen empty (t is queued
+   for the core, so a release of it hands it on to a waiter in the same hold of vc_lock: vc_grant) */
+static int vc_holders_moved(const HosThread *t, HosThread *const *held, unsigned m) {
+    for (int k = 0; k < vc_cores(); k++) {
+        const HosThread *h = __atomic_load_n(&vc_owner[k], __ATOMIC_RELAXED);
+        if ((m >> k & 1) && h && h != held[k] && h != t) return 1;
+    }
+    return 0;
+}
 /* t takes a core, waiting for one if it must. owed: t is back from host-only work (hos_vcore_back), not from one of the
    guest's own waits (hos_vcore_back_guest) or a yield: HOS_VCORE_SERIAL_SPIN, above */
 static void vc_acquire(HosThread *t, int owed) {
@@ -2161,18 +2172,22 @@ static void vc_acquire(HosThread *t, int owed) {
                it the core under the lock (vc_grant: vc_held set last; the wake-up finds nobody asleep and is not needed).
                It ends at the next of the scheduler's deadlines for t still ahead (the slice, the starved time, the
                escape: the first time a look decides each, as they compare, 1 ns past it), as the sleep's 1 ms would, and
-               the looks after it are the sleep's, under the lock: the grant, a free core, those deadlines; then the loop
-               asks again before it sleeps */
+               at a change of holder of a core t may use: a release that gave the core to another waiter can change t's
+               escape budget (a worse holder: the shorter HOS_VCORE_ESCAPE_US) and whom t asks (#1974's third review).
+               The looks after it are the sleep's, under the lock: the grant, a free core, those deadlines; then the
+               loop asks again before it sleeps */
             int64_t end = now + spin_ns;
             const int64_t at[3] = {t0 + vc_slice + 1, vc_starve > 0 && !t->vc_starved ? t0 + vc_starve + 1 : end,
                                    t0 + escape + 1};
             for (int i = 0; i < 3; i++)
                 if (at[i] > now && at[i] < end) end = at[i];
+            HosThread *held[8];
+            for (int k = 0; k < vc_cores(); k++) held[k] = vc_owner[k];
             spin_ns = 0;
             ReleaseSRWLockExclusive(&vc_lock);
             for (int i = 0; !(spun = __atomic_load_n(&t->vc_held, __ATOMIC_ACQUIRE) != 0); i++) {
                 _mm_pause();
-                if ((i & 15) == 15 && hos_now_ns() >= end) break;
+                if ((i & 15) == 15 && (hos_now_ns() >= end || vc_holders_moved(t, held, m))) break;
             }
             AcquireSRWLockExclusive(&vc_lock);
         } else if (spin_ns <= 0) {
@@ -2230,7 +2245,7 @@ static void vc_acquire(HosThread *t, int owed) {
 }
 static void vc_release_locked(HosThread *t) {
     const int c = t->vc_held - 1;
-    vc_owner[c] = NULL;
+    __atomic_store_n(&vc_owner[c], (HosThread *)NULL, __ATOMIC_RELAXED);   /* (as vc_take: a spin reads it) */
     __atomic_store_n(&t->vc_held, 0, __ATOMIC_RELEASE);   /* (as vc_take: hos_thread_core reads it without vc_lock) */
     __atomic_store_n(&t->vc_kick, 0, __ATOMIC_RELAXED);
     vc_grant(c, t);

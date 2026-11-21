@@ -22,13 +22,14 @@ python -I -B tests/test_vfx_kernels.py [--cc clang]
 """
 import argparse
 import os
-import shutil
 import subprocess
 import sys
 import tempfile
 from pathlib import Path
 
 ROOT = Path(__file__).resolve().parents[1]
+sys.path.insert(0, str(ROOT / "tests"))
+from vfx_test_support import compiler, supports_v3
 
 FIXTURE = r'''
 #include <math.h>
@@ -313,20 +314,33 @@ int main(int argc, char **argv) {
 
 def main():
     p = argparse.ArgumentParser(description=__doc__)
-    p.add_argument("--cc", default="clang")
+    p.add_argument("--cc")
     a = p.parse_args()
     for f, want in (("vfx_kernels.c", ("#pragma clang fp contract(off)", '#pragma GCC optimize("fp-contract=off")')),
                     ("vfx_powf.c", ("#pragma clang fp contract(on)",))):
         src = (ROOT / "host" / f).read_text(encoding="utf-8")
         for w in want:
             assert w in src, "host/%s no longer holds %s" % (f, w)
-    cc = shutil.which(a.cc) or shutil.which("clang") or shutil.which("gcc")
+    cc = compiler(a.cc)
     if not cc:
         print("SKIP: no C compiler")
         return
     with tempfile.TemporaryDirectory(prefix="vfx-kernels-") as tmp:
         tmp = Path(tmp)
         (tmp / "fixture.c").write_text(FIXTURE, encoding="utf-8")
+        exe = tmp / ("fixture_nofma" + (".exe" if os.name == "nt" else ""))
+        r = subprocess.run([cc, "-std=gnu11", "-O2", "-march=x86-64-v2", "-I", str(ROOT / "host"),
+                            str(tmp / "fixture.c"), str(ROOT / "host" / "vfx_kernels.c"), str(ROOT / "host" / "vfx_powf.c"),
+                            "-o", str(exe), "-lm"], capture_output=True, text=True)
+        if r.returncode:
+            raise SystemExit("FAIL: the build without FMA:\n%s" % r.stderr)
+        r = subprocess.run([str(exe), str(tmp / "out_nofma.bin")], capture_output=True, text=True)
+        if r.returncode or "gravity: 0 calls taken" not in r.stdout:
+            raise SystemExit("FAIL: without FMA the kernels must decline every call:\n%s%s" % (r.stdout, r.stderr))
+        print("PASS: without FMA every call declined")
+        if not supports_v3(cc, tmp):
+            print("SKIP: v3 fixtures (CPU or OS does not support them)")
+            return
         outs = []
         fast = "-ffp-contract=fast-honor-pragmas" if "clang" in os.path.basename(cc) else "-ffp-contract=fast"
         for tag, extra in (("as built", ["-ffp-contract=off"]), (fast[1:], [fast])):
@@ -346,16 +360,6 @@ def main():
         if outs[0] != outs[1]:
             raise SystemExit("FAIL: the kernels give other bytes with %s: a product got fused" % fast)
         print("PASS: the same bytes with %s" % fast)
-        exe = tmp / ("fixture_nofma" + (".exe" if os.name == "nt" else ""))
-        r = subprocess.run([cc, "-std=gnu11", "-O2", "-march=x86-64-v2", "-I", str(ROOT / "host"),
-                            str(tmp / "fixture.c"), str(ROOT / "host" / "vfx_kernels.c"), str(ROOT / "host" / "vfx_powf.c"),
-                            "-o", str(exe), "-lm"], capture_output=True, text=True)
-        if r.returncode:
-            raise SystemExit("FAIL: the build without FMA:\n%s" % r.stderr)
-        r = subprocess.run([str(exe), str(tmp / "out_nofma.bin")], capture_output=True, text=True)
-        if r.returncode or "gravity: 0 calls taken" not in r.stdout:
-            raise SystemExit("FAIL: without FMA the kernels must decline every call:\n%s%s" % (r.stdout, r.stderr))
-        print("PASS: without FMA every call declined")
 
 
 if __name__ == "__main__":

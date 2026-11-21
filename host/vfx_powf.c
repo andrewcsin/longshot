@@ -8,6 +8,27 @@
    under MIT). Built as the check that matched it: HAVE_FAST_ROUND (round / lround), the compiler's a*b + c fused where
    the source writes it so (-ffp-contract=on: the pragma below), FMA in hardware. The names are prefixed (vfx_or_*) so
    that nothing else links against them. */
+/* MIT License
+
+   Copyright (c) 2017-2022, Arm Limited.
+
+   Permission is hereby granted, free of charge, to any person obtaining a copy
+   of this software and associated documentation files (the "Software"), to deal
+   in the Software without restriction, including without limitation the rights
+   to use, copy, modify, merge, publish, distribute, sublicense, and/or sell
+   copies of the Software, and to permit persons to whom the Software is
+   furnished to do so, subject to the following conditions:
+
+   The above copyright notice and this permission notice shall be included in all
+   copies or substantial portions of the Software.
+
+   THE SOFTWARE IS PROVIDED "AS IS", WITHOUT WARRANTY OF ANY KIND, EXPRESS OR
+   IMPLIED, INCLUDING BUT NOT LIMITED TO THE WARRANTIES OF MERCHANTABILITY,
+   FITNESS FOR A PARTICULAR PURPOSE AND NONINFRINGEMENT. IN NO EVENT SHALL THE
+   AUTHORS OR COPYRIGHT HOLDERS BE LIABLE FOR ANY CLAIM, DAMAGES OR OTHER
+   LIABILITY, WHETHER IN AN ACTION OF CONTRACT, TORT OR OTHERWISE, ARISING FROM,
+   OUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN THE
+   SOFTWARE. */
 #define HAVE_FAST_ROUND 1
 #define HAVE_FAST_LROUND 1
 #define WANT_ERRNO 0
@@ -941,8 +962,7 @@ hidden_alias (powf, __ieee754_powf)
 /* ==== (longshot) the game's powf: the above with its entry's shortcut ====
    The game's f_85751000 (read in the image): |y| == 1.0 returns x as it is (y = +1: no operation, no flag) or 1 / x
    (y = -1: a tail call of f_8571f880, "fdiv s0, s0, s1" with s0 = 1.0), before the code above. optimized-routines goes
-   through log2 / exp2 for those, one ulp off on some inputs (powf(0x3f71cd64, -1): the game 0x3f878402, this source
-   alone 0x3f878403). */
+   through log2 / exp2 for those. For example, the reciprocal of 2.0 is exactly 0.5. */
 float vfx_game_powf(float x, float y);
 float vfx_game_powf(float x, float y) {
     uint32_t iy;

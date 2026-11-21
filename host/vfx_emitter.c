@@ -119,6 +119,8 @@ static void ve_rows(Ctx *c, uint64_t x20, VfxRowsFn lifted, VfxEmitterStats *st)
             return;
         }
     } else if (RECOMP_FPX_OPEN(c) && vfx_emitter_rows_8125f840(x20, x20 + 0xac0, ve_range, &why)) {
+        VFX_MARK(A64_PTR(x20 + 0xa80), 0x40);
+        VFX_MARK(A64_PTR(x20 + 0xb00), 0x40);
         st->rows_native++;
         return;
     }

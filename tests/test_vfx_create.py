@@ -28,13 +28,14 @@ python -I -B tests/test_vfx_create.py [--cc clang]
 """
 import argparse
 import os
-import shutil
 import subprocess
 import sys
 import tempfile
 from pathlib import Path
 
 ROOT = Path(__file__).resolve().parents[1]
+sys.path.insert(0, str(ROOT / "tests"))
+from vfx_test_support import compiler
 
 HEADER = r'''
 /* the test's stand-ins for the lift's runtime: a flat memory at 0x20000000 */
@@ -363,9 +364,9 @@ int main(void) {
 
 def main():
     p = argparse.ArgumentParser(description=__doc__)
-    p.add_argument("--cc", default="clang")
+    p.add_argument("--cc")
     a = p.parse_args()
-    cc = shutil.which(a.cc) or shutil.which("clang") or shutil.which("gcc")
+    cc = compiler(a.cc)
     if not cc:
         print("SKIP: no C compiler")
         return

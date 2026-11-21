@@ -13,13 +13,15 @@ python -I -B tests/test_vfx_emission.py [--cc clang]
 import argparse
 import os
 import random
-import shutil
 import struct
 import subprocess
+import sys
 import tempfile
 from pathlib import Path
 
 ROOT = Path(__file__).resolve().parents[1]
+sys.path.insert(0, str(ROOT / "tests"))
+from vfx_test_support import compiler, supports_v3
 
 HEADER = r'''
 #include <stdint.h>
@@ -100,9 +102,9 @@ def f2b(x):
 
 def main():
     p = argparse.ArgumentParser(description=__doc__)
-    p.add_argument("--cc", default="clang")
+    p.add_argument("--cc")
     a = p.parse_args()
-    cc = shutil.which(a.cc) or shutil.which("clang") or shutil.which("gcc")
+    cc = compiler(a.cc)
     if not cc:
         print("SKIP: no C compiler")
         return
@@ -112,13 +114,27 @@ def main():
         (tmp / "vfx_emission_test.h").write_text(HEADER, encoding="utf-8")
         (tmp / "fixture.c").write_text(FIXTURE, encoding="utf-8")
         exe = tmp / ("fixture.exe" if os.name == "nt" else "fixture")
-        r = subprocess.run([cc, "-std=gnu11", "-O2", "-march=x86-64-v3", "-ffp-contract=off", "-Wall", "-Wextra",
+        base = tmp / ("fixture_base.exe" if os.name == "nt" else "fixture_base")
+        r = subprocess.run([cc, "-std=gnu11", "-O2", "-march=x86-64-v2", "-ffp-contract=off", "-DVFX_EMISSION_TEST",
+                            "-I", str(tmp), "-I", str(ROOT / "host"), str(tmp / "fixture.c"),
+                            str(ROOT / "host" / "vfx_emission.c"), str(ROOT / "host" / "vfx_kernels.c"),
+                            str(ROOT / "host" / "vfx_powf.c"), "-o", str(base)] + (["-lm"] if os.name != "nt" else []),
+                           capture_output=True, text=True)
+        if r.returncode:
+            raise SystemExit("FAIL: baseline build:\n" + r.stderr)
+        r = subprocess.run([str(base)], input="decline\n", capture_output=True, text=True)
+        if r.returncode or r.stdout.strip() != "1":
+            raise SystemExit("FAIL: baseline decline: " + r.stdout + r.stderr)
+        v3 = supports_v3(cc, tmp)
+        r = subprocess.run([cc, "-std=gnu11", "-O2", "-march=x86-64-v3" if v3 else "-march=x86-64-v2", "-ffp-contract=off", "-Wall", "-Wextra",
                             "-DVFX_EMISSION_TEST", "-I", str(tmp), "-I", str(ROOT / "host"), str(tmp / "fixture.c"),
                             str(ROOT / "host" / "vfx_emission.c"), str(ROOT / "host" / "vfx_kernels.c"),
-                            str(ROOT / "host" / "vfx_powf.c"), "-o", str(exe)],
+                            str(ROOT / "host" / "vfx_powf.c"), "-o", str(exe)] + (["-lm"] if os.name != "nt" else []),
                            capture_output=True, text=True)
         if r.returncode:
             raise SystemExit("FAIL: the build:\n" + r.stderr)
+        if not v3:
+            print("SKIP: v3 fixture (CPU or OS does not support it); checking baseline")
         pairs = []
         for _ in range(60000):   # (any finite x, any finite nonzero y: every exponent pair)
             x = rng.randrange(1 << 31) & 0x7f7fffff | (rng.randrange(2) << 31)

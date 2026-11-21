@@ -598,10 +598,10 @@ def split_big(gen_dir, files, budget=None, jobs=None):
 def _edit_patches(job):
     """(edit_c, one file, in a process of its own) the game's patches (oot_patches)"""
     import oot_patches
-    path, supported = job
+    path, supported, vfx_allowed = job
     with open(path, encoding="utf-8", newline="") as f:
         s = f.read()
-    out, counts, lines = oot_patches.patch_file(s, os.path.basename(path), supported)
+    out, counts, lines = oot_patches.patch_file(s, os.path.basename(path), supported, vfx_allowed)
     if out != s:
         whole_write.write_whole(path, out, newline="")
     return counts, lines
@@ -718,7 +718,7 @@ def end_side(side, fn):
     return fn()
 
 
-def edit_c(gen, stats, supported, whole=True, took=None, jobs=None):
+def edit_c(gen, stats, supported, whole=True, took=None, jobs=None, vfx_allowed=True):
     """(nx2/lift.py, after the lift writes its C; here, beside the writing, so it imports without the lift's tools) The edits of the
     written C, in this order: the game's patches (nx2/oot_patches.py, which find the lift's exact text; the supported build's whole
     standalone lift fails when an output-size edit finds no place), then, last, the page marks of each group of stores shared
@@ -731,11 +731,11 @@ def edit_c(gen, stats, supported, whole=True, took=None, jobs=None):
     took = took or (lambda what: None)
     jobs = file_jobs() if jobs is None else jobs
     paths = sorted(glob.glob(os.path.join(glob.escape(gen), "code_*.c")))
-    done = _each(_edit_patches, [(p, supported) for p in paths], jobs)
+    done = _each(_edit_patches, [(p, supported, vfx_allowed) for p in paths], jobs)
     for _, lines in done:
         if lines:
             print("\n".join(lines))
-    oot_patches.report(paths, [counts for counts, _ in done], supported)
+    oot_patches.report(paths, [counts for counts, _ in done], supported, vfx_allowed)
     took("patches (%d processes)" % jobs)
     found = [0] * len(oot_patches.OUT_EDITS)
     for here, lines, st in _each(_edit_marks, paths, jobs):

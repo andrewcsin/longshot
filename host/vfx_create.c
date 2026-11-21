@@ -48,37 +48,10 @@ static inline int vc_ov(uint64_t a, uint64_t an, uint64_t b, uint64_t bn) { retu
 /* The kept entries: key, item and the index of the key's first item (the dedupe keeps that first item, and the game's
    second search finds that same index: the first item with the key), in first-occurrence order, then sorted. */
 typedef struct { uint64_t key, item; uint32_t first; } VcEnt;
-static _Thread_local VcEnt *vc_ent, *vc_tmp;
-static _Thread_local uint32_t vc_ent_cap;
-/* (a set of the kept keys for long lists: open addressing, cleared each call for its own size) */
-static _Thread_local uint64_t *vc_set;
-static _Thread_local uint32_t vc_set_cap;
 #define VC_LINEAR 24   /* (up to this many items the kept keys are searched in a line: cheaper than a table) */
 
-static int vc_room(uint32_t n, uint32_t *mask) {
-    if (n > vc_ent_cap) {
-        VcEnt *e = (VcEnt *)realloc(vc_ent, (size_t)n * sizeof *e), *t;
-        if (!e) return 0;
-        vc_ent = e;
-        if (!(t = (VcEnt *)realloc(vc_tmp, (size_t)n * sizeof *t))) return 0;
-        vc_tmp = t, vc_ent_cap = n;
-    }
-    *mask = 0;
-    if (n > VC_LINEAR) {
-        uint32_t cap = 64;
-        while (cap < 2 * n) cap <<= 1;
-        if (cap > vc_set_cap) {
-            uint64_t *t = (uint64_t *)realloc(vc_set, (size_t)cap * 8);
-            if (!t) return 0;
-            vc_set = t, vc_set_cap = cap;
-        }
-        memset(vc_set, 0, (size_t)cap * 8);
-        *mask = cap - 1;
-    }
-    return 1;
-}
 /* 1 when key k (nonzero) was in the set, else adds it */
-static inline int vc_seen(uint64_t k, uint32_t mask) {
+static inline int vc_seen(uint64_t *vc_set, uint64_t k, uint32_t mask) {
     uint32_t i = (uint32_t)((k * 0x9e3779b97f4a7c15ull) >> 32) & mask;
     while (vc_set[i]) {
         if (vc_set[i] == k) return 1;
@@ -87,7 +60,7 @@ static inline int vc_seen(uint64_t k, uint32_t mask) {
     vc_set[i] = k;
     return 0;
 }
-static void vc_sort(VcEnt *e, uint32_t u) {   /* largest key first (the game's comparator: key > key); keys unique */
+static void vc_sort(VcEnt *e, VcEnt *vc_tmp, uint32_t u) {   /* largest key first (the game's comparator: key > key); keys unique */
     if (u <= 32) {
         for (uint32_t i = 1; i < u; i++) {
             const VcEnt cur = e[i];
@@ -112,19 +85,39 @@ static void vc_sort(VcEnt *e, uint32_t u) {   /* largest key first (the game's c
 }
 /* the list's kept entries, sorted, into vc_ent: their count, or -1 when an item cannot be read or one of the two
    ranges given (the arrays the game writes as it goes) reaches an item's key */
-static int vc_collect(const uint8_t *pl, uint32_t n, uint64_t w1, uint64_t w1n, uint64_t w2, uint64_t w2n) {
-    uint32_t mask;
-    if (!vc_room(n, &mask)) return -1;
+static int vc_collect(const uint8_t *pl, uint32_t n, uint64_t w1, uint64_t w1n, uint64_t w2, uint64_t w2n, VcEnt **result) {
+    uint32_t mask = 0, cap = 0;
+    *result = NULL;
+    /* Bound scratch even when almost all input keys are duplicates. */
+    if (n > 65536) return -1;
+    if (n > VC_LINEAR) {
+        cap = 64;
+        while ((uint64_t)cap < (uint64_t)n * 2) {
+            if (cap > UINT32_MAX / 2) return -1;
+            cap <<= 1;
+        }
+        mask = cap - 1;
+    }
+    VcEnt *vc_ent = (VcEnt *)malloc((size_t)n * sizeof *vc_ent);
+    VcEnt *vc_tmp = (VcEnt *)malloc((size_t)n * sizeof *vc_tmp);
+    uint64_t *vc_set = cap ? (uint64_t *)calloc(cap, sizeof *vc_set) : NULL;
+    if (!vc_ent || !vc_tmp || (cap && !vc_set)) {
+        free(vc_ent), free(vc_tmp), free(vc_set);
+        return -1;
+    }
     uint32_t u = 0;
     for (uint32_t j = 0; j < n; j++) {
         uint64_t item, key;
         memcpy(&item, pl + (size_t)j * 8, 8);
         const uint8_t *ip = (const uint8_t *)VFX_RANGE_FN(item, 8);
-        if (!ip || vc_ov(w1, w1n, item, 8) || vc_ov(w2, w2n, item, 8)) return -1;
+        if (!ip || vc_ov(w1, w1n, item, 8) || vc_ov(w2, w2n, item, 8)) {
+            free(vc_ent), free(vc_tmp), free(vc_set);
+            return -1;
+        }
         memcpy(&key, ip, 8);
         if (!key) continue;
         if (mask) {
-            if (vc_seen(key, mask)) continue;
+            if (vc_seen(vc_set, key, mask)) continue;
         } else {
             uint32_t i = 0;
             while (i < u && vc_ent[i].key != key) i++;
@@ -133,7 +126,9 @@ static int vc_collect(const uint8_t *pl, uint32_t n, uint64_t w1, uint64_t w1n, 
         vc_ent[u].key = key, vc_ent[u].item = item, vc_ent[u].first = j;
         u++;
     }
-    vc_sort(vc_ent, u);
+    vc_sort(vc_ent, vc_tmp, u);
+    free(vc_tmp), free(vc_set);
+    *result = vc_ent;
     return (int)u;
 }
 
@@ -201,7 +196,8 @@ static int vc_fast(Ctx *c, uint64_t x2, uint64_t x20, uint64_t T, uint32_t n) {
     if (!pl || vc_ov(T, tn, base, (uint64_t)n * 8) || vc_ov(out, on, base, (uint64_t)n * 8) || vc_ov(T, tn, x2, 16) ||
         vc_ov(out, on, x2, 16) || vc_ov(out, on, T, tn) || vc_ov(out, on, x20, 8))
         return 0;
-    const int u = vc_collect(pl, n, T, tn, out, on);   /* (nothing written yet: it may still say no) */
+    VcEnt *vc_ent;
+    const int u = vc_collect(pl, n, T, tn, out, on, &vc_ent);   /* (nothing written yet: it may still say no) */
     if (u < 0) return 0;
     uint8_t *t = (uint8_t *)A64_PTR(T), *o = (uint8_t *)A64_PTR(out);
     for (int i = 0; i < u; i++) {   /* {key, 0, 0, 0, 0, item}, sorted (the rest zero from the memset); the first indices */
@@ -212,6 +208,7 @@ static int vc_fast(Ctx *c, uint64_t x2, uint64_t x20, uint64_t T, uint32_t n) {
         memcpy(o + (size_t)i * 2, &j, 2);
     }
     if (u) VFX_MARK(t, (size_t)u * 0x30), VFX_MARK(o, (size_t)u * 2);
+    free(vc_ent);
     return 1;
 }
 
@@ -283,8 +280,10 @@ int vfx_create_expect(uint64_t x2, uint16_t *out, uint32_t cap) {
     memcpy(&base, hd, 8), memcpy(&cnt, hd + 8, 4), memcpy(&stride, hd + 12, 4);
     if (stride != 8 || cnt <= 0 || (uint32_t)cnt > cap) return -1;
     const uint8_t *pl = (const uint8_t *)VFX_RANGE_FN(base, (uint64_t)cnt * 8);
-    const int u = pl ? vc_collect(pl, (uint32_t)cnt, 0, 0, 0, 0) : -1;
+    VcEnt *vc_ent = NULL;
+    const int u = pl ? vc_collect(pl, (uint32_t)cnt, 0, 0, 0, 0, &vc_ent) : -1;
     for (int i = 0; i < u; i++) out[i] = (uint16_t)vc_ent[i].first;
+    free(vc_ent);
     return u;
 }
 
@@ -341,7 +340,8 @@ int vfx_create_812ef8c0(Ctx *c) {
             const uint8_t *pl = (const uint8_t *)VFX_RANGE_FN(base, ln);
             if (pl && !vc_ov(T, tn, base, ln) && !vc_ov(T, tn, x2, 16) && !vc_ov(T, tn, x0 + 0x58, 0x1e) &&
                 !vc_ov(x0 + 0x58, 0x1e, base, ln)) {
-                const int u = vc_collect(pl, n, T, tn, x0 + 0x58, 0x1e);
+                VcEnt *vc_ent;
+                const int u = vc_collect(pl, n, T, tn, x0 + 0x58, 0x1e, &vc_ent);
                 if (u >= 0) {
                     fast = 1;
                     uint8_t *t = (uint8_t *)A64_PTR(T);
@@ -352,6 +352,7 @@ int vfx_create_812ef8c0(Ctx *c) {
                     if (u) VFX_MARK(t, (size_t)u * 0x30);
                     st32(x0 + 0x70, (uint32_t)u);
                 }
+                free(vc_ent);
             }
         }
         if (!fast) {   /* the game's loop as it is (0x812ef9e0..0x812efafc), then its own sort */
@@ -405,11 +406,13 @@ int vfx_create_ef8c0_expect(uint64_t x2, uint8_t *out, uint32_t cap) {
     uint64_t base;
     int32_t cnt, stride;
     memcpy(&base, hd, 8), memcpy(&cnt, hd + 8, 4), memcpy(&stride, hd + 12, 4);
-    if (stride != 8 || cnt <= 0) return -1;
+    if (stride != 8 || cnt <= 0 || (uint32_t)cnt > cap) return -1;
     const uint8_t *pl = (const uint8_t *)VFX_RANGE_FN(base, (uint64_t)cnt * 8);
-    const int u = pl ? vc_collect(pl, (uint32_t)cnt, 0, 0, 0, 0) : -1;
-    if (u < 0 || (uint32_t)u > cap) return -1;
+    VcEnt *vc_ent = NULL;
+    const int u = pl ? vc_collect(pl, (uint32_t)cnt, 0, 0, 0, 0, &vc_ent) : -1;
+    if (u < 0 || (uint32_t)u > cap) { free(vc_ent); return -1; }
     memset(out, 0, (size_t)u * 0x30);
     for (int i = 0; i < u; i++) memcpy(out + (size_t)i * 0x30, &vc_ent[i].key, 8), memcpy(out + (size_t)i * 0x30 + 0x28, &vc_ent[i].item, 8);
+    free(vc_ent);
     return u;
 }

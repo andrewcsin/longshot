@@ -16,14 +16,16 @@ python -I -B tests/test_vfx_velocity.py [--cc clang]
 import argparse
 import os
 import random
-import shutil
 import struct
 import subprocess
+import sys
 import tempfile
 from fractions import Fraction
 from pathlib import Path
 
 ROOT = Path(__file__).resolve().parents[1]
+sys.path.insert(0, str(ROOT / "tests"))
+from vfx_test_support import compiler, supports_v3
 
 HEADER = r'''
 #include <stdint.h>
@@ -65,7 +67,11 @@ int main(int argc, char **argv) {
             const Ctx k0 = k;
             int why = -1, ok = 1;
             t_gate = 0;
+#if defined(__FMA__) && defined(__SSE4_1__)
             ok &= vfx_velocity_8127a980(&k, &why, NULL) == 0 && why == VV_FPX;
+#else
+            ok &= vfx_velocity_8127a980(&k, &why, NULL) == 0 && why == VV_NO_FMA;
+#endif
             t_gate = 1;
             k.x[0] = 0x900000;
             ok &= vfx_velocity_8127a980(&k, &why, NULL) == 0 && (why == VV_RANGE || why == VV_NO_FMA);
@@ -137,9 +143,9 @@ def tinymt32(st):
 
 def main():
     p = argparse.ArgumentParser(description=__doc__)
-    p.add_argument("--cc", default="clang")
+    p.add_argument("--cc")
     a = p.parse_args()
-    cc = shutil.which(a.cc) or shutil.which("clang") or shutil.which("gcc")
+    cc = compiler(a.cc)
     if not cc:
         print("SKIP: no C compiler")
         return
@@ -149,6 +155,18 @@ def main():
         (tmp / "vfx_velocity_test.h").write_text(HEADER, encoding="utf-8")
         (tmp / "fixture.c").write_text(FIXTURE, encoding="utf-8")
         exe = tmp / ("fixture.exe" if os.name == "nt" else "fixture")
+        base = tmp / ("fixture_base.exe" if os.name == "nt" else "fixture_base")
+        r = subprocess.run([cc, "-std=gnu11", "-O2", "-march=x86-64-v2", "-ffp-contract=off", "-DVFX_VELOCITY_TEST",
+                            "-I", str(tmp), "-I", str(ROOT / "host"), str(tmp / "fixture.c"),
+                            str(ROOT / "host" / "vfx_velocity.c"), "-o", str(base)], capture_output=True, text=True)
+        if r.returncode:
+            raise SystemExit("FAIL: baseline build:\n" + r.stderr)
+        r = subprocess.run([str(base)], input="decline\n", capture_output=True, text=True)
+        if r.returncode or r.stdout.strip() != "1":
+            raise SystemExit("FAIL: baseline decline: " + r.stdout + r.stderr)
+        if not supports_v3(cc, tmp):
+            print("SKIP: v3 fixture (CPU or OS does not support it); baseline decline passed")
+            return
         r = subprocess.run([cc, "-std=gnu11", "-O2", "-march=x86-64-v3", "-ffp-contract=off", "-Wall", "-Wextra",
                             "-DVFX_VELOCITY_TEST", "-I", str(tmp), "-I", str(ROOT / "host"), str(tmp / "fixture.c"),
                             str(ROOT / "host" / "vfx_velocity.c"), "-o", str(exe)], capture_output=True, text=True)

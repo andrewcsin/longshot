@@ -465,7 +465,24 @@ def vfx_cut_reads(lines):
     the lift's form): a register mentioned in a statement more often than it is written there is read there; a partial
     write (a memcpy into it) without a whole write in the same statement counts as a read"""
     written, read = set(), set()
+    region_start, fast_written, target = None, None, None
     for st in lines.splitlines():
+        if "if (A64_FF_ON(c))" in st:
+            if region_start is not None:
+                return {"invalid fast-float region"}
+            region_start = written.copy()
+        jump = _FF_GOTO.search(st)
+        label = _FF_LABEL.search(st)
+        if jump:
+            if region_start is None or target is not None:
+                return {"invalid fast-float region"}
+            fast_written, target = written.copy(), jump.group(1)
+            written = region_start.copy()  # undo and the exact arm start from the region's entry
+        if label:
+            if target != label.group(1):
+                return {"invalid fast-float region"}
+            written &= fast_written
+            region_start, fast_written, target = None, None, None
         st = _FF_UNDO.sub("", _FF_SAVE.sub("", st))
         wx = _WRITE_X.findall(st)
         whole = [m for p in _WHOLE_V for m in p.findall(st)]
@@ -478,7 +495,7 @@ def vfx_cut_reads(lines):
             if "v" + v not in written and (_MENTION_V.findall(st).count(v) > nw or (v in part and v not in whole)):
                 read.add("v" + v)
         written |= {"x" + x for x in wx} | {"v" + v for v in whole}
-    return read
+    return read if region_start is None else {"invalid fast-float region"}
 VFX_DECLS = {a: "void f_%s(Ctx *__restrict A64_NOESC c);\nextern int hos_vfx_%s(Ctx *A64_NOESC c, A64Fn lifted);\n" % (a, a)
              for a in VFX_FUNCS}   # (the function itself declared too: main's build may cut a giant one into pieces before it;
 # the hooks take the context as A64_NOESC, as the lifted functions do: without it the compiler takes it for escaped at the
@@ -1756,7 +1773,7 @@ def patch_sprint_press(s):
     return out, found
 
 
-def patch_file(s, name, protect_hearts=False):
+def patch_file(s, name, protect_hearts=False, vfx_allowed=True):
     """One lifted file's patches (apply(), and nx2/chunks.py edit_c, a process per file): (its text, the places counted in it, the
     lines to print). The counts add up over the files; report() decides from the sums"""
     counts = collections.Counter()
@@ -1809,7 +1826,7 @@ def patch_file(s, name, protect_hearts=False):
             lines.append("oot_patches: the zstd whole-buffer decode's host hook in " + name)
         out = zf
         counts["zstd frames hook"] += 1
-    vfx = patch_vfx(out) if protect_hearts else None
+    vfx = patch_vfx(out) if protect_hearts and vfx_allowed else None
     if vfx is not None:
         if vfx[0] != out:
             lines.append("oot_patches: the particle routines' host hooks in " + name)
@@ -2004,7 +2021,7 @@ def patch_file(s, name, protect_hearts=False):
     return out, counts, lines
 
 
-def report(paths, counts, protect_hearts=False):
+def report(paths, counts, protect_hearts=False, vfx_allowed=True):
     """The warnings from the files' counts (each file's patch_file counts, in the order of paths), and the step divides' rule:
     both or neither, so a file of paths that has the hook is put back"""
     done = {"dynamic resolution branch": 0, "text speed block": 0, "fixed path's scale": 0, "movie's frame count": 0,
@@ -2076,7 +2093,7 @@ def report(paths, counts, protect_hearts=False):
     if protect_hearts and total["sprint press"] != len(SPRINT_HEADS):   # (without it Sprint's A rolls and acts as a press)
         print("oot_patches: WARNING: the controllers' press was found in %d of %d functions (Sprint's A is a press there)"
               % (total["sprint press"], len(SPRINT_HEADS)))
-    if protect_hearts and total["particle hooks"] != len(VFX_FUNCS) + len(VFX_CUTS):   # (HOS_NATIVE_VFX: the others then run as lifted)
+    if protect_hearts and vfx_allowed and total["particle hooks"] != len(VFX_FUNCS) + len(VFX_CUTS):   # (HOS_NATIVE_VFX: the others then run as lifted)
         print("oot_patches: WARNING: the particle routines' places were found %d times, not %d" % (total["particle hooks"],
                                                                                                     len(VFX_FUNCS) + len(VFX_CUTS)))
     if protect_hearts and total["opening skip"] != 3:

@@ -19,13 +19,14 @@ python -I -B tests/test_vfx_emitter.py [--cc clang]
 """
 import argparse
 import os
-import shutil
 import subprocess
 import sys
 import tempfile
 from pathlib import Path
 
 ROOT = Path(__file__).resolve().parents[1]
+sys.path.insert(0, str(ROOT / "tests"))
+from vfx_test_support import compiler
 
 HEADER = r'''
 /* the test's stand-ins for the lift's runtime: a flat memory at 0x20000000, plain float steps */
@@ -55,7 +56,8 @@ void a64_icall(Ctx *c, uint64_t target);
 #define A64_ICALL(c, t) a64_icall(c, t)
 void *test_range(uint64_t a, uint64_t n);
 #define VFX_RANGE_FN test_range
-#define VFX_MARK(p, n) ((void)0)
+void test_mark(void *p, size_t n);
+#define VFX_MARK(p, n) test_mark(p, n)
 '''
 
 FIXTURE = r'''
@@ -65,6 +67,11 @@ FIXTURE = r'''
 #include "vfx_emitter.h"
 
 uint8_t mem[MEM_N];
+static int marked_rows[2];
+void test_mark(void *p, size_t n) {
+    if (n == 0x40 && p == A64_PTR(MEM_BASE + 0x10520 + 0xa80)) marked_rows[0]++;
+    if (n == 0x40 && p == A64_PTR(MEM_BASE + 0x10520 + 0xb00)) marked_rows[1]++;
+}
 int t_fpx_open = 1;
 static uint64_t no_range_at;   /* (a range made to fail: the emitter's or the frame's) */
 void *test_range(uint64_t a, uint64_t n) {
@@ -90,7 +97,7 @@ static void pf(uint64_t a, float v) { memcpy(A64_PTR(a), &v, 4); }
 #define IDX (MEM_BASE + 0x6200)
 #define TA (MEM_BASE + 0x7000)
 #define LL (MEM_BASE + 0xa000)
-#define EM (MEM_BASE + 0x10000)
+#define EM (MEM_BASE + 0x10520)   /* the two output spans lie on different pages */
 #define SP (MEM_BASE + MEM_N - 0x1000)
 #define S (SP - 0xe0)
 #define SLOT(s) (0x30000000ull + (s))
@@ -198,6 +205,7 @@ int main(void) {
     /* the block's way, no modules, kind 2: the calls in order, the times, the copy, the registers left */
     scene = "block";
     world(0, 0, 0, 0, 2, 0);
+    marked_rows[0] = marked_rows[1] = 0;
     run(&c, 1);
     {
         static const uint64_t want[] = {0x8125f118, 0x8125f124, 0x8125f258, 0x8125f264, 0x8125f5ac, 0x8125f604, 0x8125f840,
@@ -211,6 +219,7 @@ int main(void) {
         CHECK(gf(EM + 0xe4) == 1.5f && gf(EM + 0xdc) == 2.5f && gf(EM + 0xe8) == 50.0f);
         CHECK(!memcmp(A64_PTR(EM + 0xac0), A64_PTR(MSRC + 0x70), 0x40));
         CHECK(g64(X19 + 0x38) == 77 * 3 && rows_by_kernel == 1 && rows_by_lift == 0 && st.done == 1);
+        CHECK(marked_rows[0] && marked_rows[1]);
         CHECK(g64(EM + 0x28) == 0);
         /* the frame and the registers left */
         CHECK(g64(S + 0x70) == 0xabc9 && g64(S + 0x78) == 0xabc8 && g64(S + 0x80) == 0x1d007 && g64(S + 0x88) == 0x1e007);
@@ -307,9 +316,9 @@ int main(void) {
 
 def main():
     p = argparse.ArgumentParser(description=__doc__)
-    p.add_argument("--cc", default="clang")
+    p.add_argument("--cc")
     a = p.parse_args()
-    cc = shutil.which(a.cc) or shutil.which("clang") or shutil.which("gcc")
+    cc = compiler(a.cc)
     if not cc:
         print("SKIP: no C compiler")
         return

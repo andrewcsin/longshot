@@ -97,14 +97,18 @@ static inline float k_fma1(K *k, float d, float a, float b) {
 
 static inline int overlaps(uint64_t a, uint64_t an, uint64_t b, uint64_t bn) { return a < b + bn && b < a + an; }
 
-/* the routine's constants as the image has them; compared once (read-only data) */
+/* Lane selectors and IEEE-754 constants required by the operations implemented below.
+   Compare them with the player's read-only image before using the kernels. */
 static int g_consts_state;   /* 0 not looked at, 1 equal, -1 different or unreachable */
+#define LANE(n) (4 * (n)), (4 * (n) + 1), (4 * (n) + 2), (4 * (n) + 3)
+#define FLOAT_WORD(w) ((w) & 255), (((w) >> 8) & 255), (((w) >> 16) & 255), (((w) >> 24) & 255)
 static const uint8_t EXPECT[] = {
-    /* 83ca3040 */ 0x04, 0x05, 0x06, 0x07, 0x08, 0x09, 0x0a, 0x0b, /* 83ca3180 */ 0x00, 0x01, 0x02, 0x03, 0x0c, 0x0d, 0x0e, 0x0f,
-    /* 83ca30f8 */ 0x08, 0x09, 0x0a, 0x0b, 0x00, 0x01, 0x02, 0x03, /* 83ca35d8 */ 0x04, 0x05, 0x06, 0x07, 0x0c, 0x0d, 0x0e, 0x0f,
-    /* 83ca33e0 */ 0x00, 0x00, 0x80, 0xbf, 0x00, 0x00, 0x00, 0x00, /* 83ca3138 */ 0x00, 0x00, 0x80, 0x3f, 0x00, 0x00, 0x00, 0x00,
-    /* 83e3ff70 */ 0x00, 0x00, 0x80, 0xbf, 0x00, 0x00, 0x80, 0x3f, 0, 0, 0, 0, 0, 0, 0, 0,
-    /* 83e412b0 */ 0x00, 0x00, 0x80, 0x3f, 0x00, 0x00, 0x80, 0xbf, 0, 0, 0, 0, 0, 0, 0, 0};
+    LANE(1), LANE(2), LANE(0), LANE(3), LANE(2), LANE(0), LANE(1), LANE(3),
+    FLOAT_WORD(0xbf800000u), FLOAT_WORD(0), FLOAT_WORD(0x3f800000u), FLOAT_WORD(0),
+    FLOAT_WORD(0xbf800000u), FLOAT_WORD(0x3f800000u), FLOAT_WORD(0), FLOAT_WORD(0),
+    FLOAT_WORD(0x3f800000u), FLOAT_WORD(0xbf800000u), FLOAT_WORD(0), FLOAT_WORD(0)};
+#undef FLOAT_WORD
+#undef LANE
 static const uint64_t CONST_AT[][2] = {{0x83ca3040ull, 8}, {0x83ca3180ull, 8}, {0x83ca30f8ull, 8}, {0x83ca35d8ull, 8},
                                        {0x83ca33e0ull, 8}, {0x83ca3138ull, 8}, {0x83e3ff70ull, 16}, {0x83e412b0ull, 16}};
 

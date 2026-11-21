@@ -162,24 +162,26 @@ uint32_t vfx_velocity_frinta32(uint32_t xb) {
 uint32_t vfx_velocity_frinta32(uint32_t xb) { return xb; }   /* (no SSE4.1: every call is declined anyway) */
 #endif
 
-/* the constants of the image the routine reads (tbl lane indices, vectors); compared once (read-only data) */
+/* Lane selectors and IEEE-754 vectors required by the operations below; validate them against the player's image. */
 static int g_vv_consts;   /* 0 not looked at, 1 equal, -1 different or unreachable */
 void vfx_velocity_reset_consts(void) { __atomic_store_n(&g_vv_consts, 0, __ATOMIC_RELAXED); }
+#define VV_LANE(n) ((uint32_t)(4 * (n)) * 0x01010101u + 0x03020100u)
 static const struct { uint32_t at, w0, w1, w2, w3; uint32_t n; } VV_CONSTS[] = {
     /* tbl indices: lane pairs (4 index bytes a lane) */
-    {0x83ca3040u, 0x07060504u, 0x0b0a0908u, 0, 0, 8}, {0x83ca3180u, 0x03020100u, 0x0f0e0d0cu, 0, 0, 8},
-    {0x83ca30f8u, 0x0b0a0908u, 0x03020100u, 0, 0, 8}, {0x83ca35d8u, 0x07060504u, 0x0f0e0d0cu, 0, 0, 8},
-    {0x83ca3210u, 0x0b0a0908u, 0x0b0a0908u, 0, 0, 8}, {0x83ca3618u, 0x03020100u, 0x1b1a1918u, 0, 0, 8},
-    {0x83ca3448u, 0x13121110u, 0x07060504u, 0, 0, 8}, {0x83ca3620u, 0x0b0a0908u, 0x17161514u, 0, 0, 8},
-    {0x83ca30b8u, 0x1f1e1d1cu, 0x1f1e1d1cu, 0, 0, 8}, {0x83ca3320u, 0x03020100u, 0x13121110u, 0, 0, 8},
-    {0x83ca3700u, 0x17161514u, 0x0f0e0d0cu, 0, 0, 8}, {0x83ca3100u, 0x1b1a1918u, 0x07060504u, 0, 0, 8},
-    {0x83ca3048u, 0x1f1e1d1cu, 0x0f0e0d0cu, 0, 0, 8}, {0x83ca37c8u, 0x13121110u, 0x17161514u, 0, 0, 8},
-    {0x83ca2fe0u, 0x0b0a0908u, 0x0f0e0d0cu, 0, 0, 8},
+    {0x83ca3040u, VV_LANE(1), VV_LANE(2), 0, 0, 8}, {0x83ca3180u, VV_LANE(0), VV_LANE(3), 0, 0, 8},
+    {0x83ca30f8u, VV_LANE(2), VV_LANE(0), 0, 0, 8}, {0x83ca35d8u, VV_LANE(1), VV_LANE(3), 0, 0, 8},
+    {0x83ca3210u, VV_LANE(2), VV_LANE(2), 0, 0, 8}, {0x83ca3618u, VV_LANE(0), VV_LANE(6), 0, 0, 8},
+    {0x83ca3448u, VV_LANE(4), VV_LANE(1), 0, 0, 8}, {0x83ca3620u, VV_LANE(2), VV_LANE(5), 0, 0, 8},
+    {0x83ca30b8u, VV_LANE(7), VV_LANE(7), 0, 0, 8}, {0x83ca3320u, VV_LANE(0), VV_LANE(4), 0, 0, 8},
+    {0x83ca3700u, VV_LANE(5), VV_LANE(3), 0, 0, 8}, {0x83ca3100u, VV_LANE(6), VV_LANE(1), 0, 0, 8},
+    {0x83ca3048u, VV_LANE(7), VV_LANE(3), 0, 0, 8}, {0x83ca37c8u, VV_LANE(4), VV_LANE(5), 0, 0, 8},
+    {0x83ca2fe0u, VV_LANE(2), VV_LANE(3), 0, 0, 8},
     /* vectors: {-1, 0}, {1, 0}, {-1, 1, 0, 0}, {1, -1, 0, 0}, up {0, 1, 0, 0}, {1, 0, 0, 0}, {1, 1, 1, 0} */
     {0x83ca33e0u, 0xbf800000u, 0, 0, 0, 8}, {0x83ca3138u, 0x3f800000u, 0, 0, 0, 8},
     {0x83e3ff70u, 0xbf800000u, 0x3f800000u, 0, 0, 16}, {0x83e412b0u, 0x3f800000u, 0xbf800000u, 0, 0, 16},
     {0x83e414a0u, 0, 0x3f800000u, 0, 0, 16}, {0x83e40760u, 0x3f800000u, 0, 0, 0, 16},
     {0x83e416e0u, 0x3f800000u, 0x3f800000u, 0x3f800000u, 0, 16}};
+#undef VV_LANE
 VV_UNUSED static int vv_consts_ok(void) {
     int st = __atomic_load_n(&g_vv_consts, __ATOMIC_RELAXED);
     if (st == 0) {

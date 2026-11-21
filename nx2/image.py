@@ -46,7 +46,7 @@ class EdenImage(nx_image.NxImage):
                 m.image.extend(bytes(size - len(m.image)))
             base += size
         self.end = base
-        exefs_patches.apply(self.modules)   # (hookshot) the mods' ExeFS patches, as rtld would find main: before its relocation
+        self.exefs_patch_bytes = exefs_patches.apply(self.modules)   # before relocation
         self.mem = bytearray(self.end - nx_image.MAIN_BASE)
         for m in self.modules:
             self.mem[m.base - nx_image.MAIN_BASE:m.base - nx_image.MAIN_BASE + len(m.image)] = m.image

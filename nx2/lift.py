@@ -245,7 +245,8 @@ def main():
             return lines
         # (made in a process of their own while the C is edited: 4-8 s that waited for the edits. Where there is no fork, after them)
         side = chunks.start_side(tables)
-        chunks.edit_c(gen, L.stats, a.standalone and main_build == oot_patches.LIFE_BUILD_ID, whole=not a.max_func, took=took)
+        chunks.edit_c(gen, L.stats, a.standalone and main_build == oot_patches.LIFE_BUILD_ID, whole=not a.max_func, took=took,
+                      vfx_allowed=getattr(img, "exefs_patch_bytes", None) == 0)
         if a64_lift.local_regs() or a64_lift.local_flags():   # (nx2/guest_locals.py: the patched functions kept the context)
             print("locals: %d functions kept in the context for the patches; %d patched functions checked in the written C" % (
                 L.stats["locals_kept_for_patches"], local_regs.check_patched(gen)))

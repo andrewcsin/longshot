@@ -17,15 +17,22 @@ the lift's shape (nothing from the game):
 
 python -I -B tests/test_oot_vfx_patch.py
 """
+import ast
+import json
 import sys
+import tempfile
 import unittest
 from pathlib import Path
+from types import SimpleNamespace
+from unittest import mock
 
 RUN_ALL_ARGS = []
 
 ROOT = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(ROOT / "nx2"))
 import oot_patches as P
+import exefs_patches
+import image
 
 HEADER = '#include "a64.h"\n'
 
@@ -128,6 +135,9 @@ class PatchVfxTests(unittest.TestCase):
         ff = EMITTER.replace(BLOCK, FFBLOCK)
         self.assertEqual(P.vfx_cut_rows(ff), FFBLOCK)
         self.assertEqual(P.vfx_cut_reads(FFBLOCK), {"x20", "x24"})
+        fast_only = FFBLOCK.replace("if (RECOMP_LIKELY", "    c->x[9] = 1;\nif (RECOMP_LIKELY")
+        fast_only = fast_only.replace("L_ff_8125f88c:; }", "    c->x[8] = c->x[9];\nL_ff_8125f88c:; }")
+        self.assertIsNone(P.vfx_cut_rows(EMITTER.replace(BLOCK, fast_only)))
         self.assertIsNone(P.vfx_cut_rows(ff.replace("goto L_ff_8125f88c;", "goto L_ff_8125f000;")))   # (a label not in it)
         self.assertIsNone(P.vfx_cut_rows(ff.replace("L_ff_8125f88c:; }", "L_ff_8125f88c:;")))         # (braces)
         self.assertIsNone(P.vfx_cut_rows(ff.replace("a64_ff_vsub32(c,c->vreg[0],c->vreg[0],c->vreg[0],4);",
@@ -170,6 +180,46 @@ class PatchVfxTests(unittest.TestCase):
         self.assertIn(P.VFX_EMITTER_CALL, out)
         self.assertEqual(counts["particle hooks"], len(P.VFX_FUNCS) + len(P.VFX_CUTS))
         self.assertTrue(any("particle routines" in l for l in lines))
+
+    def test_exefs_patched_input_has_no_vfx_hooks(self):
+        src = HEADER + GRAVITY + DRAW + CREATE + ENTRIES + VELOCITY + EMISSION + EMITTER
+        def module():
+            return SimpleNamespace(name="main", image=bytearray(16),
+                                   segments=[(0, 8, "text"), (8, 8, "rodata"), (16, 0, "data")],
+                                   bss_size=0, symbols=[], code_range=lambda: (0, 8))
+        with tempfile.TemporaryDirectory() as tmp:
+            path = Path(tmp) / "patches.json"
+            path.write_text(json.dumps([{"kind": "code", "mod": "synthetic", "file": "test", "writes": [[0, 1]]}]), encoding="utf-8")
+            mod = module()
+            with (mock.patch.object(image.nso, "load_exefs", return_value=[mod]),
+                  mock.patch.dict("os.environ", {exefs_patches.ENV: str(path)}),
+                  mock.patch.object(image.EdenImage, "_relocate"),
+                  mock.patch.object(image.EdenImage, "_entries"),
+                  mock.patch.object(image.EdenImage, "symbol_names", return_value={})):
+                img = image.EdenImage("synthetic")
+            self.assertEqual(mod.image[0], 1)
+            self.assertEqual(img.exefs_patch_bytes, 1)
+            with (mock.patch.object(image.nso, "load_exefs", return_value=[module()]),
+                  mock.patch.dict("os.environ", {exefs_patches.ENV: ""}),
+                  mock.patch.object(image.EdenImage, "_relocate"),
+                  mock.patch.object(image.EdenImage, "_entries"),
+                  mock.patch.object(image.EdenImage, "symbol_names", return_value={})):
+                clean_img = image.EdenImage("synthetic")
+            self.assertEqual(clean_img.exefs_patch_bytes, 0)
+        tree = ast.parse((ROOT / "nx2" / "lift.py").read_text(encoding="utf-8"))
+        edit = next(n for n in ast.walk(tree) if isinstance(n, ast.Call) and isinstance(n.func, ast.Attribute)
+                    and isinstance(n.func.value, ast.Name) and n.func.value.id == "chunks" and n.func.attr == "edit_c")
+        gate = next(k.value for k in edit.keywords if k.arg == "vfx_allowed")
+        gate = compile(ast.Expression(gate), "lift gate", "eval")
+        def allowed():
+            return eval(gate, {"img": img, "oot_patches": P})
+        out, counts, _ = P.patch_file(src, "code_x.c", True, vfx_allowed=allowed())
+        self.assertNotIn("hos_vfx_", out)
+        self.assertEqual(counts["particle hooks"], 0)
+        img = clean_img
+        out, counts, _ = P.patch_file(src, "code_x.c", True, vfx_allowed=allowed())
+        self.assertIn("hos_vfx_", out)
+        self.assertEqual(counts["particle hooks"], len(P.VFX_FUNCS) + len(P.VFX_CUTS))
 
 
 if __name__ == "__main__":

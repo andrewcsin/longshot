@@ -316,15 +316,13 @@ static inline __attribute__((always_inline)) void vfx_module_loop(Ctx *c, uint64
     } while (--n);
 }
 
-static _Thread_local VfxDrawPlan *vfx_plan;   /* (a thread's own, made at its first call: 0x2b0 bytes) */
-
 int hos_vfx_81260600(Ctx *c, A64Fn lifted) {
     VfxStats *const s = &st_draw;
     const int mode = vfx_mode();
     if (!mode || vfx_inside) return 0;
     if (!RECOMP_FPX_OPEN(c)) return vfx_count(s, VFX_FPX), 0;
-    if (!vfx_plan && !(vfx_plan = (VfxDrawPlan *)malloc(sizeof *vfx_plan))) return 0;
-    VfxDrawPlan *const p = vfx_plan;
+    VfxDrawPlan plan;
+    VfxDrawPlan *const p = &plan;
     const int why = vfx_draw_plan(c, p);
     if (why != VFX_OK) return vfx_count(s, why), 0;
     if (mode == VFX_MODE_CHECK) {   /* the lifted routine does it all; its block and triples against the plan's */

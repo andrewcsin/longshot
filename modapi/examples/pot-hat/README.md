@@ -10,6 +10,8 @@ What it shows:
   `actors.write`; Link can be the parent, never the child;
 - **`attached()`** telling whether the attachment still stands (the game may take the pot: Link lifts it, or it
   breaks), and **`detach()`** ending it;
+- **`list({ file, near, nearest })`** finding the nearest pot of one actor file, `Obj_Pot_A_01`: an actor's `type` is
+  its life parameters' name, which every pot shares (`Pot`), and its `file` names the kind;
 - `"requires"` for the features it cannot do without.
 
 The bone's name, `Head`, is the game's data: no game run has confirmed it yet, and a pot that stays where it was means

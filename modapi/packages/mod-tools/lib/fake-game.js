@@ -767,20 +767,24 @@ export class FakeGame {
    * has `body: true`, a physics object's rigid body). The other fields are what `info()` reads (null: not read, as the
    * game's): rotation {yaw, pitch, roll}, scale and velocity {x, y, z}, onGround and visible (null: no model:
    * setVisible answers false), lift (a LiftState, or null when it cannot be lifted; a change fires lifted, thrown or
-   * dropped at the next poll, as the game's state does) and thrownVelocity (what `thrown` carries).
+   * dropped at the next poll, as the game's state does) and thrownVelocity (what `thrown` carries). `type` is its life
+   * parameters' name ("Pot", "NpcCommon") and `file` its actor file's ("Obj_Pot_A_01"): an actor with no type has its
+   * file's name as its type, as the game's without a life component.
    * @param {string} key
-   * @param {{type?: string, life?: number|null, maxLife?: number|null, position?: {x, y, z}|null, movable?: boolean,
+   * @param {{type?: string, file?: string, life?: number|null, maxLife?: number|null, position?: {x, y, z}|null, movable?: boolean,
    *   body?: boolean, rotation?: {yaw, pitch, roll}|null, scale?: {x, y, z}|null, velocity?: {x, y, z}|null,
    *   onGround?: boolean|null, visible?: boolean|null, lift?: string|null, thrownVelocity?: {x, y, z}|null}} actor
    */
   setActor(key, actor = {}) {
     const was = this._actorsPlaced.get(key)
-      ?? { type: "", life: null, maxLife: null, position: { x: 0, y: 0, z: 0 }, movable: true, body: false,
+      ?? { type: "", file: "", life: null, maxLife: null, position: { x: 0, y: 0, z: 0 }, movable: true, body: false,
         rotation: { yaw: 0, pitch: 0, roll: 0 }, scale: { x: 1, y: 1, z: 1 }, velocity: null, onGround: null,
         visible: true, lift: null, thrownVelocity: null };
     const next = { ...was, ...actor };
     if (typeof next.type !== "string")
       throw new Error("setActor: type is the actor's type name, a string");
+    if (typeof next.file !== "string")
+      throw new Error("setActor: file is the actor's file name, a string");
     for (const k of ["life", "maxLife"])
       if (next[k] !== null && !(Number.isSafeInteger(next[k]) && next[k] >= 0))
         throw new Error(`setActor: ${k} is a whole number of quarter hearts from 0, or null`);
@@ -2550,7 +2554,14 @@ export class FakeGame {
     if (!watch)
       return;
     const ev = (a) => ({ actor: { $handle: "Actor", id: a.id, generation: a.generation }, key: `${a.id}.${a.generation}`,
-      type: a.type, frame: this.frame });
+      type: a.type, file: a.file, frame: this.frame });
+    // (as host/game/actors.c reads it: an actor with no life parameters' name has its file's as its type)
+    const typed = (a) => {
+      a.file = a.file ?? "";
+      if (!a.type)
+        a.type = a.file;
+      return a;
+    };
     for (const a of [...this._actorList])
       if (!this._actorsPlaced.has(a.key)) {
         this._actorList.splice(this._actorList.indexOf(a), 1);
@@ -2563,7 +2574,7 @@ export class FakeGame {
       while (this._actorList.some((a) => a.id === slot + 1))
         slot++;
       this._actorUses[slot] = (this._actorUses[slot] ?? 0) + 1;
-      const a = { key, id: slot + 1, generation: this._actorUses[slot], ...structuredClone(placed) };
+      const a = typed({ key, id: slot + 1, generation: this._actorUses[slot], ...structuredClone(placed) });
       a.dead = a.life === 0;
       this._actorList.push(a);
       this._actorEvents.spawned.push(ev(a));
@@ -2571,7 +2582,7 @@ export class FakeGame {
     const life = this.hasFeature("actors.died");
     for (const a of this._actorList) {
       const from = a.lift;
-      Object.assign(a, structuredClone(this._actorsPlaced.get(a.key)));
+      typed(Object.assign(a, structuredClone(this._actorsPlaced.get(a.key))));
       // (the liftable's change since the last poll, as host/game/actors.c's note_lift: lifted, thrown, dropped)
       if (from !== null && from !== undefined && a.lift !== null) {
         const bound = (x) => ["lifting", "carried", "puttingDown", "puttingAway"].includes(x);
@@ -2660,7 +2671,7 @@ export class FakeGame {
         this._spawnEnd(s, "refused");
       else if (s.state === "asked") {
         s.state = "made";
-        this._actorsPlaced.set(s.testKey, { type: s.type, life: null, maxLife: null, position: { ...s.position },
+        this._actorsPlaced.set(s.testKey, { type: s.type, file: s.type, life: null, maxLife: null, position: { ...s.position },
           movable: true, body: false, rotation: { ...s.rotation }, scale: { x: 1, y: 1, z: 1 }, velocity: null,
           onGround: null, visible: true, lift: null, thrownVelocity: null });
       }
@@ -2804,6 +2815,7 @@ export class FakeGame {
             break;
           if ((h.filter.type !== undefined && a.type !== h.filter.type)
             || (h.filter.typePrefix !== undefined && !a.type.startsWith(h.filter.typePrefix))
+            || (h.filter.file !== undefined && a.file !== h.filter.file)
             || (h.filter.key !== undefined && `${a.id}.${a.generation}` !== h.filter.key) || table.has(a.key))
             continue;
           asked++;
@@ -2846,9 +2858,9 @@ export class FakeGame {
 
   _answer(query, filter, cb) {
     const what = "longshot/actors answer()";
-    if (filter.type === undefined && filter.typePrefix === undefined && filter.key === undefined)
-      throw new ApiError("ArgumentError", `${what}: the filter names a type, a typePrefix or a key: a hook is called only for `
-        + "the actors it is about");
+    if (filter.type === undefined && filter.typePrefix === undefined && filter.file === undefined && filter.key === undefined)
+      throw new ApiError("ArgumentError", `${what}: the filter names a type, a typePrefix, a file or a key: a hook is called `
+        + "only for the actors it is about");
     const f = { ...filter };
     if (f.type !== undefined) {
       const named = f.type.includes(":") ? this._contentName(f.type) : f.type;
@@ -2856,6 +2868,13 @@ export class FakeGame {
         throw new ApiError("ArgumentError", `${what}: filter.type is an actor's type of 1 to 63 bytes, or :id for one of the `
           + "mod's own");
       f.type = named;
+    }
+    if (f.file !== undefined) {
+      const named = f.file.includes(":") ? this._contentName(f.file) : f.file;
+      if (typeof named !== "string" || named.length < 1 || named.length > 63)
+        throw new ApiError("ArgumentError", `${what}: filter.file is an actor file's name of 1 to 63 bytes, or :id for one `
+          + "of the mod's own");
+      f.file = named;
     }
     if (f.typePrefix !== undefined && (f.typePrefix.length < 1 || f.typePrefix.length > 63))
       throw new ApiError("ArgumentError", `${what}: filter.typePrefix is 1 to 63 bytes`);
@@ -2913,7 +2932,7 @@ export class FakeGame {
   _actorSnapshot(a) {
     const life = this.hasFeature("actors.died");   // (no life component in the build: no life, as the game's)
     return { actor: { $handle: "Actor", id: a.id, generation: a.generation }, key: `${a.id}.${a.generation}`, type: a.type,
-      position: a.position ? { ...a.position } : null, life: life ? a.life : null, maxLife: life ? a.maxLife : null,
+      file: a.file ?? "", position: a.position ? { ...a.position } : null, life: life ? a.life : null, maxLife: life ? a.maxLife : null,
       rotation: a.rotation ? { ...a.rotation } : null, scale: a.scale ? { ...a.scale } : null,
       velocity: a.velocity ? { ...a.velocity } : null,
       speed: a.velocity ? Math.hypot(a.velocity.x, a.velocity.y, a.velocity.z) : null,
@@ -2939,6 +2958,7 @@ export class FakeGame {
       + (a.position.z - near.position.z) ** 2;
     let found = this._actorList.map((a) => this._actorSnapshot(a)).filter((a) => (q.type === undefined || a.type === q.type)
       && (q.typePrefix === undefined || a.type.startsWith(q.typePrefix))
+      && (q.file === undefined || a.file === q.file)
       && (q.key === undefined || a.key === q.key)
       && (near === undefined || (a.position !== null && d2(a) <= near.within * near.within)));
     if (q.nearest === true)

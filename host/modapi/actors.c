@@ -34,13 +34,14 @@ static lsapi_str key_of(const GameActor *a, char *buf) {
     return (lsapi_str){buf, n > 0 ? (size_t)n : 0};
 }
 
-/* a snapshot of one of the service's actors, its type pointing into the service's list (valid for the frame) and its key
+/* a snapshot of one of the service's actors, its type and file pointing into the service's list (valid for the frame) and its key
    into key (KEY_CAP bytes) */
 static void snapshot(const GameActor *a, lsapi_actor_info *out, char *key) {
     memset(out, 0, sizeof *out);
     out->actor = (lsapi_handle){a->id, a->generation, LSAPI_HANDLE_ACTOR};
     out->key = key_of(a, key);
     out->type = (lsapi_str){a->type, strlen(a->type)};
+    out->file = (lsapi_str){a->file, strlen(a->file)};
     if (a->have & GAME_ACTOR_POS) {
         out->has_position = true;
         out->position = (lsapi_vec3){a->pos[0], a->pos[1], a->pos[2]};
@@ -66,7 +67,7 @@ static void snapshot(const GameActor *a, lsapi_actor_info *out, char *key) {
 
    The snapshots of every actor are made at the first list() of a frame (or after a poll: modrt_actors_frame), into one
    array every mod's call reads. A query (lsapi_actor_query) is answered in C over it, before any script object is made:
-   its type, prefix and key compared, its distance to `near` measured, the nearest sorted first and the rest cut at
+   its type, prefix, file and key compared, its distance to `near` measured, the nearest sorted first and the rest cut at
    `limit`. The answer is kept for the frame by its query, so another call (of this mod or another) with the same fields
    is a lookup; its number (ctx->result_key) lets the adapter keep the frozen array it made of it for the frame, in each
    mod's runtime (bindings.c api_call_core): the same array again, nothing made. Runtimes do not share objects, so each
@@ -108,6 +109,7 @@ static int same_str(int has_a, lsapi_str a, int has_b, lsapi_str b) {
 static int same_query(const lsapi_actor_query *a, const lsapi_actor_query *b) {
     if (!same_str(a->has_type, a->type, b->has_type, b->type) ||
         !same_str(a->has_type_prefix, a->type_prefix, b->has_type_prefix, b->type_prefix) ||
+        !same_str(a->has_file, a->file, b->has_file, b->file) ||
         !same_str(a->has_key, a->key, b->has_key, b->key) || a->has_near_ != b->has_near_ ||
         (a->has_nearest && a->nearest) != (b->has_nearest && b->nearest) || a->has_limit != b->has_limit ||
         (a->has_limit && a->limit != b->limit))
@@ -127,6 +129,7 @@ static int matches(const lsapi_actor_info *a, const lsapi_actor_query *q) {
     if (q->has_type_prefix &&
         !(a->type.len >= q->type_prefix.len && !memcmp(a->type.ptr, q->type_prefix.ptr, q->type_prefix.len)))
         return 0;
+    if (q->has_file && !(a->file.len == q->file.len && !memcmp(a->file.ptr, q->file.ptr, q->file.len))) return 0;
     if (q->has_key && !(a->key.len == q->key.len && !memcmp(a->key.ptr, q->key.ptr, q->key.len))) return 0;
     if (q->has_near_) {
         if (!a->has_position) return 0;
@@ -218,9 +221,9 @@ static int answer(Answer *a, const lsapi_actor_query *q) {
 static int keep_query(Answer *a, const lsapi_actor_query *q) {
     size_t used = 0;
     a->q = *q;
-    lsapi_str *strs[3] = {&a->q.type, &a->q.type_prefix, &a->q.key};
-    const int has[3] = {q->has_type, q->has_type_prefix, q->has_key};
-    for (int k = 0; k < 3; k++) {
+    lsapi_str *strs[4] = {&a->q.type, &a->q.type_prefix, &a->q.file, &a->q.key};
+    const int has[4] = {q->has_type, q->has_type_prefix, q->has_file, q->has_key};
+    for (int k = 0; k < 4; k++) {
         if (!has[k]) continue;
         if (strs[k]->len > sizeof a->text - used) return 0;
         if (strs[k]->len) memcpy(a->text + used, strs[k]->ptr, strs[k]->len);
@@ -231,15 +234,17 @@ static int keep_query(Answer *a, const lsapi_actor_query *q) {
 }
 
 lsapi_status lsapi_impl_actors_list(lsapi_ctx *ctx, const lsapi_actor_query *q, lsapi_actor_info_list *out) {
-    /* (longshot) a mod's actor by its id ("owner/name:id", ":id" its own): its game name (host/modapi/content.c) */
-    static char named[64];
-    lsapi_actor_query by_name;
+    /* (longshot) a mod's actor by its id ("owner/name:id", ":id" its own), as its type or its file: its game name
+       (host/modapi/content.c) */
+    static char named[64], named_file[64];
+    lsapi_actor_query by_name = *q;
     if (q->has_type && memchr(q->type.ptr, ':', q->type.len) &&
-        modrt_content_resolve(ctx->mod->id, q->type.ptr, q->type.len, named, sizeof named)) {
-        by_name = *q;
+        modrt_content_resolve(ctx->mod->id, q->type.ptr, q->type.len, named, sizeof named))
         by_name.type = (lsapi_str){named, strlen(named)};
-        q = &by_name;
-    }
+    if (q->has_file && memchr(q->file.ptr, ':', q->file.len) &&
+        modrt_content_resolve(ctx->mod->id, q->file.ptr, q->file.len, named_file, sizeof named_file))
+        by_name.file = (lsapi_str){named_file, strlen(named_file)};
+    q = &by_name;
     const lsapi_status st = checked(ctx, q);
     if (st != LSAPI_OK) return st;
     snapshots();
@@ -292,6 +297,7 @@ static lsapi_actor_event event_of(const GameActor *a) {
     e.actor = (lsapi_handle){a->id, a->generation, LSAPI_HANDLE_ACTOR};
     e.key = key_of(a, key);
     e.type = (lsapi_str){a->type, strlen(a->type)};
+    e.file = (lsapi_str){a->file, strlen(a->file)};
     e.frame = modrt_frame_no;
     return e;
 }
@@ -336,6 +342,7 @@ static lsapi_actor_lift_event lift_event_of(const GameActor *a) {
     e.actor = (lsapi_handle){a->id, a->generation, LSAPI_HANDLE_ACTOR};
     e.key = key_of(a, key);
     e.type = (lsapi_str){a->type, strlen(a->type)};
+    e.file = (lsapi_str){a->file, strlen(a->file)};
     e.lift = lift_state(a->lift);
     if (a->have & GAME_ACTOR_POS) e.has_position = true, e.position = (lsapi_vec3){a->pos[0], a->pos[1], a->pos[2]};
     e.frame = modrt_frame_no;
@@ -385,6 +392,7 @@ static void fire_damage(void) {
             e.actor = (lsapi_handle){a->id, a->generation, LSAPI_HANDLE_ACTOR};
             e.key = key_of(a, key);
             e.type = (lsapi_str){a->type, strlen(a->type)};
+    e.file = (lsapi_str){a->file, strlen(a->file)};
             e.amount = d[i].hit, e.life = d[i].life;
             if (d[i].from == GAME_RULE_FROM_PLAYER || d[i].from == GAME_RULE_FROM_OTHER)
                 e.has_source_kind = true,

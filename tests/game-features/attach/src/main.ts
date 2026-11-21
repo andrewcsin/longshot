@@ -9,8 +9,9 @@
 // and the mod logs each Octorok and pot removed (only those: a line for every actor of a map is more than the log's 100
 // a second).
 //
-// A pot's type is its life parameters' name, "Pot" (an actor's type is its life component's resource: "Enemy_Octorok",
-// "Player"; Obj_Pot_A_01 is the actor file's name, what a spawn asks for).
+// A pot's type is its life parameters' name, "Pot", which every pot's is, whatever its file (an actor's type is its life
+// component's resource: "Enemy_Octorok", "Player"); its file, Obj_Pot_A_01, is what a spawn asks for, and what the list
+// and the removed pots are told by here (`file`), so the pot found is one of the kind it would spawn.
 
 import type { Actor } from "longshot";
 import { answer, attach, attached, detach, list, removed, spawn } from "longshot/actors";
@@ -21,7 +22,7 @@ import { state } from "longshot/player";
 // (bones of Link's child model by their names in it; which one a bind follows is what a game run confirms: the game
 // test tries each in turn)
 const BONES = ["", "Weapon_R", "Head", "Spine_2", "Root"];
-const POT = "Pot", POT_FILE = "Obj_Pot_A_01";
+const POT_FILE = "Obj_Pot_A_01";
 // (content.flag's names: the mod's word, "M" and the FNV-1a 32 of "features/attach", then the flag's id)
 const ASK = "Mc2887b0a.Ask", BONE = "Mc2887b0a.Bone", DETACH = "Mc2887b0a.Detach", ANSWER = "Mc2887b0a.Answer",
   FOUND = "Mc2887b0a.Found";
@@ -33,8 +34,10 @@ const near = (a: { x: number; z: number } | null, b: { x: number; z: number }, b
   a !== null && Math.hypot(a.x - b.x, a.z - b.z) <= by;
 
 removed.on((e) => {
-  if (e.type === "Enemy_Octorok" || e.type === POT)
+  if (e.type === "Enemy_Octorok")
     log.info(`removed ${e.type}`);
+  else if (e.file === POT_FILE)
+    log.info(`removed ${e.file}`);
 });
 let told = false;
 
@@ -54,7 +57,7 @@ update.on(() => {
   const me = state()?.position ?? null;
   if (flags.has(ASK) && flags.get(ASK) !== asked && me) {
     asked = flags.get(ASK);
-    const [one] = pot !== null ? [] : list({ type: POT, near: { position: me, within: 10 }, nearest: true, limit: 1 });
+    const [one] = pot !== null ? [] : list({ file: POT_FILE, near: { position: me, within: 10 }, nearest: true, limit: 1 });
     if (pot !== null)
       attachTo(pot, potKey);
     else if (one)

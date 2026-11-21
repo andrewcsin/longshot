@@ -408,7 +408,10 @@ export interface ContentPatch {
 
 /** An actor as a test places it in the fake game (setActor): what the game's tree would hold. */
 export interface FakeActorSpec {
+  /** Its life parameters' name ("Pot", "NpcCommon"); left empty, its file's, as the game's without a life component. */
   type?: string;
+  /** Its actor file's name ("Obj_Pot_A_01"): what `ActorInfo.file` gives. */
+  file?: string;
   life?: number | null;
   maxLife?: number | null;
   position?: Vec3 | null;

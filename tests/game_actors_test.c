@@ -224,8 +224,10 @@ int main(void) {
     poll();
     CHECK(strstr(said, "removed -") && strstr(said, "spawned Enemy_Peahat") && of(8)->generation != g8);
 
-    /* an actor with no life component: its type is its actor file's name ([actor + 0x260], GAME_ACTOR_FILE_AT); one
-       with a life component keeps its life's name whatever its file is called; a file name that is not a word is none */
+    /* every actor's file is its actor file's name ([actor + 0x260], GAME_ACTOR_FILE_AT); an actor with no life component
+       has it as its type too; one with a life component keeps its life's name whatever its file is called; a file name
+       that is not a word is none. The text is read once (again only when the pointer changes); another file is another
+       actor */
     {
         const char *file = "Obj_Pot_A_01", *other = "Npc_Mido_Child", *bad = "Obj Pot!";
         memcpy(hos_guest_range(HEAP + 0xf0000, 16), file, strlen(file) + 1);
@@ -242,12 +244,26 @@ int main(void) {
         updated(6), updated(7), updated(8), updated(20), updated(21), updated(22), updated(23);
         poll();
         CHECK(strstr(said, "spawned Obj_Pot_A_01") && of(20) && !strcmp(of(20)->type, "Obj_Pot_A_01"));
-        CHECK(of(21) && !strcmp(of(21)->type, "NpcCommon"));
-        CHECK(of(22) && !of(22)->type[0] && of(23) && !of(23)->type[0]);
-        const uint32_t g20 = of(20)->generation;
+        CHECK(!strcmp(of(20)->file, "Obj_Pot_A_01"));
+        CHECK(of(21) && !strcmp(of(21)->type, "NpcCommon") && !strcmp(of(21)->file, "Npc_Mido_Child"));
+        CHECK(of(22) && !of(22)->type[0] && !of(22)->file[0] && of(23) && !of(23)->type[0] && !of(23)->file[0]);
+        CHECK(!of(6)->file[0]);   /* (no pointer there: no file) */
+        const uint32_t g20 = of(20)->generation, g21 = of(21)->generation;
         updated(6), updated(7), updated(8), updated(20), updated(21), updated(22), updated(23);
         poll();
         CHECK(!said[0] && of(20)->generation == g20);   /* (the same pot the next frame: no event) */
+        /* (the text at the same pointer is not read again: an actor's file does not change) */
+        memcpy(hos_guest_range(HEAP + 0xf0000, 16), "Obj_Pot_Z_99", 13);
+        updated(6), updated(7), updated(8), updated(20), updated(21), updated(22), updated(23);
+        poll();
+        CHECK(!said[0] && !strcmp(of(20)->file, "Obj_Pot_A_01") && of(20)->generation == g20);
+        memcpy(hos_guest_range(HEAP + 0xf0000, 16), file, strlen(file) + 1);
+        /* another pointer, another file: the character is another actor, with the same type */
+        put64(ACTOR(21) + 0x260, HEAP + 0xf0000);
+        updated(6), updated(7), updated(8), updated(20), updated(21), updated(22), updated(23);
+        poll();
+        CHECK(strstr(said, "removed NpcCommon") && strstr(said, "spawned NpcCommon") && of(21)->generation != g21 &&
+              !strcmp(of(21)->file, "Obj_Pot_A_01") && !strcmp(of(21)->type, "NpcCommon"));
     }
 
     /* off: the site unset, the list emptied; on again, every actor there spawns again */

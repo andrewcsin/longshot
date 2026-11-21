@@ -290,8 +290,9 @@ export const services = {
   // native source mods (lib/fake-native.js, as host/modapi/native.c): the functions a test registered
   "native.call": (game, name, args) => game.native._call(name, args),
 
-  "actors.list": (game, filter = {}) => game._actorInfos(filter.type === undefined ? filter
-    : { ...filter, type: game._contentName(filter.type) }),
+  "actors.list": (game, filter = {}) => game._actorInfos({ ...filter,
+    ...(filter.type === undefined ? {} : { type: game._contentName(filter.type) }),
+    ...(filter.file === undefined ? {} : { file: game._contentName(filter.file) }) }),
   "actors.info": (game, actor) => game._actorInfo(actor),
   "actors.alive": (game, actor) => game._actorInfo(actor) !== null,
   // (writes: checked as the host checks them, made after the frame's writes, at the actor's next update)

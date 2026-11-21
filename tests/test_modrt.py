@@ -1277,7 +1277,9 @@ spawned.on((e) => log.info("octorok " + e.key), { type: "Enemy_Octorok" });
 spawned.on((e) => log.info("pair " + e.key), { type: "Enemy_Octorok", key: "1.1" });   // (two fields: both must hold)
 spawned.on((e) => log.info("pair wrong " + e.key), { type: "Enemy_Octorok", key: "2.1" });
 spawned.on((e) => log.info("pair wrong " + e.key), { type: "Npc_Mido", key: "1.1" });
-removed.on((e) => log.info("removed " + e.type + " " + e.actor.alive() + " " + (info(e.actor) === null)));
+spawned.on((e) => log.info("file " + e.type + "/" + e.file + " " + info(e.actor).file), { file: "Npc_Mido_Child" });
+spawned.on((e) => log.info("file wrong " + e.key), { type: "Enemy_Octorok", file: "Npc_Mido_Child" });
+removed.on((e) => log.info("removed " + e.type + "/" + e.file + " " + e.actor.alive() + " " + (info(e.actor) === null)));
 died.on((e) => log.info("died " + e.type));
 try { spawned.on(() => {}, { kind: "x" }); log.info("filter took"); } catch (e) { log.info("filter:" + e.name); }
 try { spawned.on(() => {}, { type: 5 }); log.info("filter took"); } catch (e) { log.info("filter type:" + e.name); }
@@ -1303,7 +1305,7 @@ def fnv1a(name):
 def check_rules_actors(exe, tmp, c):
     mid = "local/rules"
     lines = run_direct(exe, tmp, "rules", RULES_ACTORS, grant=("state.read", "state.write", "actors.read"),
-                       before=["actor 0x100 Enemy_Octorok 8 8", "actor 0x200 Npc_Mido - -"],
+                       before=["actor 0x100 Enemy_Octorok 8 8", "actor 0x200 Npc_Mido - -", "actorfile 0x200 Npc_Mido_Child"],
                        after=["published", "frames 1", "rules", "published", "actor 0x100 Enemy_Octorok 0 8", "frames 1",
                               "actorgone 0x200", "frames 1", "published"])
     said = mod_lines(lines, mid)
@@ -1319,14 +1321,15 @@ def check_rules_actors(exe, tmp, c):
     rules = [l for l in lines if l.startswith("rule ") or l.startswith("rules ")]
     c.eq("rules: the table holds the rules still there, in order, with their where",
          rules, ["rules 1", "rule dealt 2 - - - %d player 1 8" % fnv1a("Enemy_Octorok")])
-    c.eq("actors: spawned (filtered by type), the list a frame's snapshots (frozen), died, removed (stale after)",
+    c.eq("actors: spawned (filtered by type, by file), the list a frame's snapshots (frozen), died, removed (stale after)",
          [l for l in said[1:] if not l.startswith("filter")],
          ["list 1 0 true -  0",   # (an empty list joins to "", between its two spaces)
           "spawned Enemy_Octorok 1.1 true", "octorok 1.1", "pair 1.1", "spawned Npc_Mido 2.1 true",
+          "file Npc_Mido/Npc_Mido_Child Npc_Mido_Child",
           "list 2 2 true true Enemy_Octorok:8/8:8:1.1,Npc_Mido:null/null:null:2.1 1",
           "died Enemy_Octorok",
           "list 3 2 true true Enemy_Octorok:0/8:0:1.1,Npc_Mido:null/null:null:2.1 1",
-          "removed Npc_Mido false true"])
+          "removed Npc_Mido/Npc_Mido_Child false true"])
     c.true("actors: the service is watched while the mod holds actors.read", "actors watch 1" in lines, "\n".join(lines))
 
     # no actors.read: on() refused, and the service never watched
@@ -1826,12 +1829,13 @@ ANSWER = r"""
 import { answer, list } from "longshot/actors";
 const bad = [];
 for (const f of [() => answer("isDead", {}, () => true), () => answer("isAlive", { type: "Enemy_Keese" }, () => true),
-                 () => answer("isDead", { type: "x".repeat(70) }, () => true), () => answer("isDead", { type: "Enemy_Keese" })])
+                 () => answer("isDead", { type: "x".repeat(70) }, () => true), () => answer("isDead", { type: "Enemy_Keese" }),
+                 () => answer("isDead", { file: "x".repeat(70) }, () => true)])
   try { f(); bad.push("took"); } catch (e) { bad.push(e.name); }
 log.info("bad " + bad.join(","));
 let calls = 0;
 const sub = answer("isDead", { type: "Enemy_Keese" }, (a) => { calls++; return a.life < 5 ? true : null; });
-answer("isThrown", { typePrefix: "Obj_" }, (a) => false);
+answer("isThrown", { typePrefix: "Obj_", file: "Obj_Pot_A_01" }, (a) => false);   // (the one pot of that file)
 answer("isDead", { typePrefix: "Enemy_" }, () => false);   // (after the Keese's: its answer for them is not asked)
 let n = 0;
 game.update.on(() => {
@@ -1925,14 +1929,16 @@ def check_answer(exe, tmp, c):
     throws or answers something else gives no answer and is a fault"""
     grant = ("state.read", "actors.read", "actors.write")
     scene = ["state play test-field child 12", "actor 0x100 Enemy_Octorok 8 8", "actor 0x500 Enemy_Keese 2 8",
-             "actor 0x600 Enemy_Keese 6 8", "actor 0x300 Obj_Pot - -"]
+             "actor 0x600 Enemy_Keese 6 8", "actor 0x300 Obj_Pot - -", "actorfile 0x300 Obj_Pot_A_01",
+             "actor 0x700 Obj_Pot - -", "actorfile 0x700 Obj_Pot_B_01"]
     lines = run_direct(exe, tmp, "answer", ANSWER, grant=grant, before=scene, after=["frames 6"])
     said = mod_lines(lines, "local/answer")
-    c.eq("answer: an empty filter, a query not offered, a type too long and no function refused with ArgumentError",
-         said[:1], ["bad " + ",".join(["ArgumentError"] * 4)])
+    c.eq("answer: an empty filter, a query not offered, a type too long, no function and a file too long refused with "
+         "ArgumentError", said[:1], ["bad " + ",".join(["ArgumentError"] * 5)])
     tables = [l for l in lines if l.startswith("answers ")]
     c.eq("answer: the weak Keese answered dead, the other Keese and the Octorok not dead (the first hook's null left the "
-         "second's false); the pot not thrown; the Keese's hook off after 3 frames", tables,
+         "second's false); the pot of the file asked not thrown (the other pot's not answered); the Keese's hook off after 3 frames",
+         tables,
          ["answers 0 3 2.1=1 1.1=0 3.1=0", "answers 1 1 4.1=0", "answers 2 0", "answers 0 3 1.1=0 2.1=0 3.1=0"])
     c.eq("answer: the hook called once a frame for each Keese, never for the others", said[1:2], ["calls 4"])
     c.eq("answer: at most 8 hooks a mod (2 live: 6 more, then LimitError)", said[2:3],
@@ -2050,6 +2056,11 @@ game.update.on((f) => {
   log.info("all " + list().length + " frozen " + Object.isFrozen(list()));
   log.info("type " + list({ type: "Enemy_Keese" }).length + " prefix " + list({ typePrefix: "Enemy_" }).length
     + " npc " + list({ typePrefix: "Npc_" }).length + " key " + list({ key: list()[3].key }).length);
+  log.info("file " + list({ file: "Obj_Pot_A_01" }).length + " " + list({ file: "Obj_Pot_B_01" }).length
+    + " with type " + list({ type: "Obj_Pot", file: "Obj_Pot_B_01" }).length
+    + " none " + list({ type: "Npc_Mido", file: "Obj_Pot_A_01" }).length
+    + " kept " + (list({ file: "Obj_Pot_A_01" }) === list({ file: "Obj_Pot_A_01" }))
+    + " snapshot " + list()[2].type + "/" + list()[2].file + " " + list()[1].type + "/" + list()[1].file);
   const position = { x: 0, y: 0, z: 0 };
   log.info("near " + keys(list({ typePrefix: "Enemy_", near: { position, within: 9 } })));
   log.info("nearest " + keys(list({ typePrefix: "Enemy_", near: { position: { x: 40, y: 0, z: 0 }, within: 100 },
@@ -2075,6 +2086,10 @@ def check_actors_list(exe, tmp, c):
     c.true("actors.list: every actor, frozen", "all 50 frozen true" in said, "\n".join(said))
     # (the grid: every fifth an enemy, alternately Octorok and Keese; of 50, 10 enemies, 5 Keese, 20 Npc_Mido)
     c.true("actors.list: type exact, typePrefix, key", "type 5 prefix 10 npc 20 key 1" in said, "\n".join(said))
+    # (of the 20 pots, 12 of the file Obj_Pot_A_01 and 8 of Obj_Pot_B_01: modrt_test.c's grid)
+    c.true("actors.list: file exact, with type too; a snapshot has its file beside its type",
+           "file 12 8 with type 8 none 0 kept true snapshot Obj_Pot/Obj_Pot_A_01 Npc_Mido/Npc_Mido" in said,
+           "\n".join(said))
     c.true("actors.list: near keeps those within the distance (the point's own included)",
            "near Enemy_Octorok@0,0 Enemy_Keese@0,4" in said, "\n".join(said))
     c.true("actors.list: nearest first (two as near: in the list's order), cut at limit",

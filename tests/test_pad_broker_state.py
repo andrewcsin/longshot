@@ -1,0 +1,161 @@
+"""Game-free controller broker lifecycle, commands and failed-input checks.
+
+Compiles the real client and server with fake SDL devices, including SDL2 ID 0,
+two controllers, hotplug, ownership, malformed requests, sensors, motor limits,
+and a lost connection while a button and stick are held.
+Run: python -I tests/test_pad_broker_state.py [--cc clang]
+"""
+import argparse
+import os
+from pathlib import Path
+import shutil
+import subprocess
+import sys
+import tempfile
+
+sys.path.insert(0, str(Path(__file__).resolve().parent))
+from srccut import between
+
+ROOT = Path(__file__).resolve().parents[1]
+PRELUDE = r'''
+#include <stdio.h>
+#include <stdlib.h>
+#include <string.h>
+#include "pad_broker.h"
+#include "broker_frame.h"
+#include "hos_sdl.h"
+#include "steam_pads.h"
+typedef unsigned long long ULONGLONG;
+typedef long LONG;
+static ULONGLONG now = 1;
+static ULONGLONG GetTickCount64(void) { return now; }
+static LONG InterlockedExchange(LONG *p, LONG value) { LONG old = *p; *p = value; return old; }
+static LONG InterlockedCompareExchange(LONG *p, LONG value, LONG cmp) {
+    LONG old = *p; if (old == cmp) *p = value; return old;
+}
+#define CHECK(x) do { if (!(x)) { fprintf(stderr, "FAIL %d: %s\n", __LINE__, #x); exit(1); } } while (0)
+typedef struct { int id, present, opened, button, axis, sensors; } Device;
+static Device devices[2] = {{0,1,0,1,24000,0}, {1,1,0,0,-16000,0}};
+static int opens, closes, reads, motor_calls, sensor_calls, enable_ok = 1, exchange_ok = 1;
+static void *session;
+int hos_sdl_load(void) { return 3; }
+void hos_sdl_hint(const char *name, const char *value) { (void)name; (void)value; }
+int hos_sdl_hint_override(const char *name, const char *value) { (void)name; (void)value; return 1; }
+int hos_sdl_knows_steam_pads(void) { return 1; }
+int hos_sdl_init(uint32_t flags) { CHECK(flags == HOS_SDL_GAMEPAD); now += 350; return 1; }
+void hos_sdl_pads_update(void) { reads++; }
+int hos_sdl_pads_list(int32_t *ids, int *args, int max) {
+    int n = 0; for (int i = 0; i < 2 && n < max; i++) if (devices[i].present) { ids[n] = devices[i].id; args[n++] = i; } return n;
+}
+void *hos_sdl_pad_open(int index) { CHECK(index >= 0 && index < 2); opens++; devices[index].opened++; now += 300; return &devices[index]; }
+void hos_sdl_pad_close(void *p) { closes++; ((Device *)p)->opened--; }
+int hos_sdl_pad_connected(void *p) { return ((Device *)p)->present; }
+int32_t hos_sdl_pad_id(void *p) { return ((Device *)p)->id; }
+int hos_sdl_pad_button(void *p, int b) { return b == 0 && ((Device *)p)->button; }
+int16_t hos_sdl_pad_axis(void *p, int a) { return a == 0 ? (int16_t)((Device *)p)->axis : 0; }
+int hos_sdl_pad_type(void *p) { (void)p; return 11; }
+uint16_t hos_sdl_pad_vendor(void *p) { (void)p; return 0x57e; }
+uint16_t hos_sdl_pad_product(void *p) { (void)p; return 0x2009; }
+int hos_sdl_pad_wireless(void *p) { (void)p; return 1; }
+uint64_t hos_sdl_pad_steam_handle(void *p) { (void)p; return 0; }
+const char *hos_sdl_pad_name(void *p) { return ((Device *)p)->id ? "second pad" : "zero pad"; }
+void hos_sdl_pad_rumble(void *p, uint16_t lo, uint16_t hi, uint32_t ms) {
+    CHECK(p == &devices[0]); CHECK(lo == 123 && hi == 456 && ms <= 1000); motor_calls++;
+}
+int hos_sdl_pad_rumble_triggers(void *p, uint16_t lo, uint16_t hi, uint32_t ms) {
+    CHECK(p == &devices[0]); CHECK(lo == 12 && hi == 34 && ms <= 1000); motor_calls++; return 1;
+}
+int hos_sdl_pad_has_sensor(void *p, int t) { (void)p; return t == 1 || t == 2; }
+int hos_sdl_pad_sensor_enable(void *p, int t, int on) {
+    sensor_calls++; if (!enable_ok) return 0;
+    if (on) ((Device *)p)->sensors |= 1 << (t - 1); else ((Device *)p)->sensors &= ~(1 << (t - 1)); return 1;
+}
+int hos_sdl_pad_sensor(void *p, int t, float *data, int n) {
+    CHECK(n == 3); if (!(((Device *)p)->sensors & (1 << (t - 1)))) return 0;
+    data[0] = 1.0f; data[1] = 2.0f; data[2] = 3.0f; return 1;
+}
+'''
+MAIN = r'''
+int hos_broker_pad_exchange(const BrokerPadRequest *request, BrokerPadSnapshot *out) {
+    return exchange_ok && hos_pad_broker_serve(&session, request, sizeof *request, out) == BROKER_OK;
+}
+int main(void) {
+    BrokerPadRequest req = {0}; BrokerPadSnapshot out; void *other = NULL;
+    req.version = 1;
+    CHECK(hos_pad_broker_serve(&session, &req, sizeof req - 1, &out) == BROKER_E_FRAME);
+    CHECK(!session && !opens);
+    req.pads[0].flags = 16;
+    CHECK(hos_pad_broker_serve(&session, &req, sizeof req, &out) == BROKER_E_FRAME);
+    req.pads[0].flags = 0;
+    hos_pad_broker_update();
+    CHECK(opens == 2 && latest.count == 2);
+    CHECK(hos_pad_broker_serve(&other, &req, sizeof req, &out) == BROKER_E_BUSY && !other);
+    int32_t ids[8]; int args[8];
+    CHECK(hos_pad_broker_list(ids, args, 8) == 2 && ids[0] != 0 && ids[0] != ids[1]);
+    void *a = hos_pad_broker_open(args[0]), *b = hos_pad_broker_open(args[1]);
+    CHECK(a && b && a != b && !strcmp(((BrokerPadState *)a)->name, "zero pad"));
+    CHECK(hos_pad_broker_axis(a, 0) == 24000 && hos_pad_broker_axis(b, 0) == -16000);
+    CHECK(hos_pad_broker_button(a, 0) && !hos_pad_broker_button(b, 0));
+    CHECK(!hos_pad_broker_button(a, 32) && !hos_pad_broker_axis(a, -1));
+    hos_pad_broker_rumble(a, 123, 456, 9000, 0);
+    hos_pad_broker_rumble(a, 12, 34, 500, 1);
+    hos_pad_broker_update(); CHECK(motor_calls == 2);
+    hos_pad_broker_update(); CHECK(motor_calls == 2); /* commands consumed once */
+    enable_ok = 0;
+    CHECK(!hos_pad_broker_sensor_enable(a, 1, 1));
+    CHECK(sensor_calls == 1 && !devices[0].sensors);
+    /* motion_poll rolls both sensors back when enabling either fails. */
+    CHECK(hos_pad_broker_sensor_enable(a, 1, 0));
+    CHECK(hos_pad_broker_sensor_enable(a, 2, 0));
+    enable_ok = 1;
+    CHECK(hos_pad_broker_sensor_enable(a, 1, 1) && hos_pad_broker_sensor_enable(a, 2, 1));
+    hos_pad_broker_update(); CHECK(devices[0].sensors == 3);
+    CHECK(hos_pad_broker_sensor_enable(a, 1, 1));
+    float data[3]; CHECK(hos_pad_broker_sensor(a, 1, data, 3) && data[2] == 3.0f);
+    CHECK(hos_pad_broker_sensor_enable(a, 1, 0));
+    hos_pad_broker_update(); CHECK(devices[0].sensors == 2 && !hos_pad_broker_sensor(a, 1, data, 3));
+    req.pads[0].id = ids[0]; req.pads[0].flags = 1; req.pads[0].ms = 1001;
+    int old_reads = reads;
+    CHECK(hos_pad_broker_serve(&session, &req, sizeof req, &out) == BROKER_E_FRAME && reads == old_reads);
+    req.pads[0].ms = 0; req.pads[0].low = 65536;
+    CHECK(!broker_pad_request_valid(&req));
+    req.pads[0].low = 0; req.pads[0].enabled = 4;
+    CHECK(!broker_pad_request_valid(&req));
+    exchange_ok = 0; hos_pad_broker_update();
+    CHECK(!hos_pad_broker_connected(a) && !hos_pad_broker_button(a, 0) && !hos_pad_broker_axis(a, 0));
+    CHECK(!hos_pad_broker_axis(b, 0));
+    exchange_ok = 1; hos_pad_broker_update(); CHECK(hos_pad_broker_axis(a, 0) == 24000);
+    devices[0].present = 0; hos_pad_broker_update();
+    CHECK(closes == 1 && !hos_pad_broker_connected(a) && !hos_pad_broker_button(a, 0));
+    hos_pad_broker_close(a);
+    devices[0].id = 7; devices[0].present = 1; now += 1001; hos_pad_broker_update();
+    CHECK(opens == 3 && latest.count == 2);
+    a = hos_pad_broker_open(8); CHECK(a && hos_pad_broker_connected(a));
+    hos_pad_broker_close(a); hos_pad_broker_close(b);
+    hos_pad_broker_release(session); session = NULL;
+    CHECK(closes == 3 && !occupied && !devices[0].opened && !devices[1].opened);
+    memset(&req, 0, sizeof req); req.version = 1;
+    CHECK(hos_pad_broker_serve(&other, &req, sizeof req, &out) == BROKER_OK);
+    BrokerPadState zero = {0}; CHECK(!memcmp(&out.pads[2], &zero, sizeof zero));
+    hos_pad_broker_release(other);
+    puts("ok: broker ownership, bounds, input, ID zero, disconnect, hotplug, motors and sensor recovery");
+    return 0;
+}
+'''
+
+def main():
+    parser = argparse.ArgumentParser(description=__doc__)
+    parser.add_argument('--cc', default=os.environ.get('CC') or shutil.which('clang') or 'cc')
+    args = parser.parse_args()
+    source = (ROOT / 'host/pad_broker_windows.c').read_text(encoding='utf-8')
+    body = between(source, 'static BrokerPadSnapshot latest;', '\n#endif')
+    # Prototypes are Windows-only in the public header, also provide them for this portable fixture.
+    prototypes = 'int hos_broker_pad_exchange(const BrokerPadRequest *, BrokerPadSnapshot *);\n'
+    with tempfile.TemporaryDirectory(prefix='pad-broker-state-') as tmp:
+        c, exe = Path(tmp) / 'check.c', Path(tmp) / 'check.exe'
+        c.write_text(PRELUDE + prototypes + body + MAIN, encoding='utf-8')
+        subprocess.run([args.cc, '-std=c11', '-Wall', '-Wextra', '-Werror', '-I' + str(ROOT / 'host'), str(c), '-o', str(exe)], check=True)
+        subprocess.run([str(exe)], check=True)
+
+if __name__ == '__main__':
+    main()

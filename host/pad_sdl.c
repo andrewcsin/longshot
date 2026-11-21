@@ -26,6 +26,9 @@
 #include "pad_speaker.h"
 #include "hos_motion.h"
 #include "steam_pads.h"
+#ifdef _WIN32
+#include "sandbox.h"
+#endif
 #include "../gpu/vk/vk_api.h"   /* (HOS_PAD_*) */
 #ifndef LONGSHOT_ENV_H   /* (env_on: the switches' one rule) */
 #include "../gpu/vk/compat/longshot_env.h"
@@ -121,6 +124,15 @@ void hos_filter_stick(int16_t x, int16_t y, int zone, int32_t out[2]);   /* nn_h
 
 /* SDL's controller support started; 0 when it could not be */
 static int pads_start(void) {
+#ifdef _WIN32
+    /* Device access belongs to the broker. WGI can enumerate a Switch Pro in an
+       AppContainer without delivering its input; do not start competing local
+       controller backends here. hos_sdl.c routes the poller's calls to the broker. */
+    if (hos_sandbox_confined()) {
+        hos_log("hid: controller support through Windows sandbox broker");
+        return 1;
+    }
+#endif
     /* poll in the background, whatever window is in front (nn_hid.c decides when input counts) */
     hos_sdl_hint("SDL_JOYSTICK_ALLOW_BACKGROUND_EVENTS", "1");
     /* (SDL2: PlayStation pads' rumble asked for; SDL3 turns it on when a rumble is first sent) */
@@ -362,6 +374,10 @@ static void motion_only_used(int i, int64_t now) {
 static int vib_force = -1;   /* HOS_RUMBLE_BACKEND, read once */
 /* RenHDrum for a pad of this kind: loaded (once) only for a pad it would play */
 static int vib_rh_for(int kind) {
+#ifdef _WIN32
+    /* Broker commands carry ordinary motors, not raw effects or device paths. */
+    if (hos_sandbox_confined()) return 0;
+#endif
     if (vib_force == VIB_FORCE_HD || vib_force == VIB_FORCE_MOTORS || kind == VIB_PAD_OTHER) return 0;
     return rh_load();
 }

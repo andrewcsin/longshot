@@ -427,7 +427,7 @@ static void frames(void) {
     CHECK("win read: a reply with a handle", broker_win_read_result(1, 0, r, sizeof buf, buf, 1, &f) == BROKER_PARSE_OK &&
                                              f.length == 12 && broker_handle_take(f.payload + 4, f.length - 4, &h) && h == 0x1234);
     const size_t next = broker_frame_put(buf, sizeof buf, BROKER_TYPE_LAST + 1, NULL, 0);
-    CHECK("the type past the last unknown", BROKER_TYPE_LAST == BROKER_TRUST &&
+    CHECK("the type past the last unknown", BROKER_TYPE_LAST == BROKER_PADS &&
                                             broker_win_read_result(1, 0, next, sizeof buf, buf, 0, &f) == BROKER_PARSE_TYPE);
 
     const char *roots[] = {"C:\\Games\\Longshot\\logs", "C:\\Games\\Longshot\\bug-reports"};

@@ -19,7 +19,9 @@
    - a download (the Insert menu's Save my pipeline list): a file the client wrote in its own temp folder, opened as the
      client, at most 64 MiB, copied under a name of Longshot's (longshot-<...>.zip) into the player's Downloads folder
      (the shell's, else the profile folder) as <name>.new made fresh, never through a link, then renamed; the folder then
-     opened when asked; one every 2 s and 16 a run.
+     opened when asked; one every 2 s and 16 a run;
+   - controllers: one session of up to eight SDL gamepads, bounded snapshots and sensor/motor commands
+     (pad_broker.h); no paths, device handles, raw reports, keyboard or mouse access.
    The session bus's filter is Linux's (BROKER_DBUS_PROXY is not served: hos_broker_dbus_proxy says
    HOS_BROKER_NOT_ON_WINDOWS).
    Only a client in this broker's AppContainer and its job is served: the pipe's DACL names the container's SID alone, and
@@ -57,6 +59,7 @@
 #ifndef BROKER_HAS_NET
 #define BROKER_HAS_NET 0
 #endif
+#include "pad_broker.h"
 #include "sandbox_win_plan.h"
 
 #define CHANNELS_MAX 8
@@ -204,6 +207,24 @@ static int side_request(uint16_t type, const void *payload, size_t n, void *out,
     if (InterlockedCompareExchangePointer((PVOID *)&side, NULL, NULL) == INVALID_HANDLE_VALUE) connect_pipe(&side, &side_lock);
     ReleaseSRWLockExclusive(&side_make);
     return request_in(&side, &side_lock, type, payload, n, out, out_cap, out_n, timeout_ms);
+}
+
+/* The controller poller alone owns this connection. Never wait behind a web
+   request; a lost channel gives neutral input and a bounded reconnect rate. */
+int hos_broker_pad_exchange(const BrokerPadRequest *payload, BrokerPadSnapshot *out) {
+    static HANDLE pads = INVALID_HANDLE_VALUE;
+    static SRWLOCK lock = SRWLOCK_INIT;
+    static ULONGLONG retry;
+    size_t n = 0;
+    if (pads == INVALID_HANDLE_VALUE) {
+        if (GetTickCount64() < retry) return 0;
+        retry = GetTickCount64() + 1000;
+        if (!connect_pipe(&pads, &lock)) return 0;
+    }
+    /* Opening Bluetooth devices can involve several 100 ms exchanges. The
+       poller's device scan can take that long locally too; don't continually
+       tear down a newly opened device before its first snapshot is ready. */
+    return request_in(&pads, &lock, BROKER_PADS, payload, sizeof *payload, out, sizeof *out, &n, 5000) == BROKER_OK && n == sizeof *out;
 }
 
 /* path made whole (GetFullPathNameW) as UTF-8: malloc'd, NULL when it cannot be or is longer than BROKER_URL_MAX */
@@ -673,6 +694,7 @@ static int run_curl(const wchar_t *curl, const char *line, HANDLE f, char *buf, 
 /* ---- one client ---- */
 static DWORD WINAPI client_thread(void *arg) {
     Client *cl = (Client *)arg;
+    void *pads = NULL;
     uint8_t *buf = (uint8_t *)malloc(BUF_CAP), *out = (uint8_t *)malloc(BROKER_PAYLOAD_MAX);
     while (buf && out) {
         BrokerFrame f;
@@ -686,7 +708,7 @@ static DWORD WINAPI client_thread(void *arg) {
             broker_put32(back, BROKER_VERSION);
             broker_put32(back + 4, (1u << BROKER_HELLO) | (1u << BROKER_OPEN) |
                                        (BROKER_HAS_NET ? 1u << BROKER_NET_CHANNEL : 0u) | (1u << BROKER_PERF_SEND) | (1u << BROKER_SAVE_DOWNLOAD) |
-                                       (1u << BROKER_TRUST));
+                                       (1u << BROKER_TRUST) | (1u << BROKER_PADS));
             reply(cl->pipe, f.type, f.length == 4 && broker_le32(f.payload) == BROKER_VERSION ? BROKER_OK : BROKER_E_FRAME, back, 8);
             break;
         }
@@ -694,6 +716,10 @@ static DWORD WINAPI client_thread(void *arg) {
             r = f.length ? BROKER_E_FRAME : net_channel(cl, &given);
             if (r == BROKER_OK) reply_handle(cl->pipe, f.type, given);
             else reply(cl->pipe, f.type, r, NULL, 0);
+            break;
+        case BROKER_PADS:
+            r = hos_pad_broker_serve(&pads, f.payload, f.length, (BrokerPadSnapshot *)out);
+            reply(cl->pipe, f.type, r, out, r == BROKER_OK ? sizeof(BrokerPadSnapshot) : 0);
             break;
         case BROKER_OPEN: reply(cl->pipe, f.type, open_thing(f.payload, f.length), NULL, 0); break;
         case BROKER_PERF_SEND:
@@ -715,6 +741,7 @@ static DWORD WINAPI client_thread(void *arg) {
             break;
         }
     }
+    hos_pad_broker_release(pads);
     free(buf), free(out);
     DisconnectNamedPipe(cl->pipe);   /* (no FlushFileBuffers: a client that stopped reading would hold this thread) */
     CloseHandle(cl->pipe), CloseHandle(cl->process);

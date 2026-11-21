@@ -12,6 +12,7 @@
 #ifndef LONGSHOT_ENV_H   /* (env_on: the switches' one rule) */
 #include "../gpu/vk/compat/longshot_env.h"
 #endif
+#include "pad_broker.h"
 #define WIN32_LEAN_AND_MEAN
 #include <windows.h>
 #ifdef _WIN32
@@ -1065,6 +1066,7 @@ void hos_sdl_mic_close(void *mic) {
 
 /* ---- controllers ---- */
 int hos_sdl_pads_list(int32_t *ids, int *opens, int max) {   /* (SDL3 opens by id; SDL2 by device index) */
+    PAD_REMOTE(hos_pad_broker_list(ids, opens, max));
     int n = 0;
     if (version == 3) {
         int count = 0;
@@ -1079,29 +1081,36 @@ int hos_sdl_pads_list(int32_t *ids, int *opens, int max) {   /* (SDL3 opens by i
     return n;
 }
 void *hos_sdl_pad_open(int what) {
+    PAD_REMOTE(hos_pad_broker_open(what));
     return version == 3 ? CALL(void *(*)(uint32_t), PadOpen)((uint32_t)what) : CALL(void *(*)(int), PadOpen)(what);
 }
 static void pad_headphones_forget(void *pad);
 void hos_sdl_pad_close(void *pad) {
+    PAD_REMOTE_VOID(hos_pad_broker_close(pad));
     pad_headphones_forget(pad);   /* (longshot: its jack's reader goes with it, as SDL may hand the address to the next pad) */
     CALL(void (*)(void *), PadClose)(pad);
 }
 int hos_sdl_pad_connected(void *pad) {
+    PAD_REMOTE(hos_pad_broker_connected(pad));
     return version == 3 ? CALL(_Bool (*)(void *), PadConnected)(pad) : CALL(int (*)(void *), PadConnected)(pad) != 0;
 }
-void hos_sdl_pads_update(void) { CALL(void (*)(void), PadsUpdate)(); }
+void hos_sdl_pads_update(void) { PAD_REMOTE_VOID(hos_pad_broker_update()); CALL(void (*)(void), PadsUpdate)(); }
 int hos_sdl_pad_button(void *pad, int button) {
+    PAD_REMOTE(hos_pad_broker_button(pad, button));
     return version == 3 ? CALL(_Bool (*)(void *, int), PadButton)(pad, button)
                         : CALL(uint8_t (*)(void *, int), PadButton)(pad, button) != 0;
 }
-int16_t hos_sdl_pad_axis(void *pad, int axis) { return CALL(int16_t (*)(void *, int), PadAxis)(pad, axis); }
+int16_t hos_sdl_pad_axis(void *pad, int axis) { PAD_REMOTE(hos_pad_broker_axis(pad, axis)); return CALL(int16_t (*)(void *, int), PadAxis)(pad, axis); }
 const char *hos_sdl_pad_name(void *pad) {
+    PAD_REMOTE(((BrokerPadState *)pad)->name);
     const char *n = CALL(const char *(*)(void *), PadName)(pad);
     return n ? n : "?";
 }
 /* SDL_GUID / SDL_JoystickGUID: the same 16-byte hardware identifier in both ABIs, not the device's serial number. */
 typedef struct { uint8_t data[16]; } HosSdlGuid;
 void hos_sdl_pad_log_connection(void *pad, int motion, int steam) {
+    PAD_REMOTE_VOID(hos_log("hid: controller \"%.128s\" connected (SDL via broker)%s%s", hos_sdl_pad_name(pad),
+                           motion ? ", with a gyroscope" : "", steam ? ", Steam Input's" : ""));
     char guid[33] = "unavailable";
     if (f.GetJoystick && f.JoystickGUID) {
         void *joystick = CALL(void *(*)(void *), GetJoystick)(pad);
@@ -1143,37 +1152,44 @@ void hos_sdl_pad_log_connection(void *pad, int motion, int steam) {
     if (mapping) CALL(void (*)(void *), Free)(mapping);
 }
 int32_t hos_sdl_pad_id(void *pad) {
+    PAD_REMOTE((int32_t)((BrokerPadState *)pad)->id);
     return version == 3 ? (int32_t)CALL(uint32_t (*)(void *), GetGamepadID)(pad)
                         : CALL(int32_t (*)(void *), JoystickInstanceID)(CALL(void *(*)(void *), GetJoystick)(pad));
 }
 void hos_sdl_pad_rumble(void *pad, uint16_t low, uint16_t high, uint32_t ms) {
+    PAD_REMOTE_VOID(hos_pad_broker_rumble(pad, low, high, ms, 0));
     if (version == 3) CALL(_Bool (*)(void *, uint16_t, uint16_t, uint32_t), PadRumble)(pad, low, high, ms);
     else CALL(int (*)(void *, uint16_t, uint16_t, uint32_t), PadRumble)(pad, low, high, ms);
 }
-int hos_sdl_pad_type(void *pad) { return f.PadType ? CALL(int (*)(void *), PadType)(pad) : 0; }
+int hos_sdl_pad_type(void *pad) { PAD_REMOTE((int)((BrokerPadState *)pad)->type); return f.PadType ? CALL(int (*)(void *), PadType)(pad) : 0; }
+int hos_sdl_pad_has_effect(void) { PAD_REMOTE(0); return f.PadEffect != NULL; }
 int hos_sdl_pad_virtual(int32_t id, int open_index) {
+    PAD_REMOTE(0);
     if (!f.JoystickVirtual) return 0;
     if (version == 3) return CALL(_Bool (*)(uint32_t), JoystickVirtual)((uint32_t)id);
     return CALL(int (*)(int), JoystickVirtual)(open_index) != 0;
 }
-int hos_sdl_pad_has_effect(void) { return f.PadEffect != NULL; }
 int hos_sdl_pad_effect(void *pad, const void *data, int size) {
+    PAD_REMOTE(0);
     if (!f.PadEffect) return 0;
     if (version == 3) return CALL(_Bool (*)(void *, const void *, int), PadEffect)(pad, data, size);
     return CALL(int (*)(void *, const void *, int), PadEffect)(pad, data, size) == 0;
 }
 /* (motion) type: HOS_SDL_SENSOR_ACCEL or _GYRO, the same numbers in both */
 int hos_sdl_pad_has_sensor(void *pad, int type) {
+    PAD_REMOTE(hos_pad_broker_has_sensor(pad, type));
     if (!f.PadHasSensor || !f.PadSensorEnable || !f.PadSensorData) return 0;
     return version == 3 ? CALL(_Bool (*)(void *, int), PadHasSensor)(pad, type)
                         : CALL(int (*)(void *, int), PadHasSensor)(pad, type) != 0;
 }
 int hos_sdl_pad_sensor_enable(void *pad, int type, int on) {
+    PAD_REMOTE(hos_pad_broker_sensor_enable(pad, type, on));
     if (!f.PadSensorEnable) return 0;
     return version == 3 ? CALL(_Bool (*)(void *, int, _Bool), PadSensorEnable)(pad, type, on != 0)
                         : CALL(int (*)(void *, int, int), PadSensorEnable)(pad, type, on != 0) == 0;
 }
 int hos_sdl_pad_sensor(void *pad, int type, float *data, int n) {
+    PAD_REMOTE(hos_pad_broker_sensor(pad, type, data, n));
     if (!f.PadSensorData) return 0;
     return version == 3 ? CALL(_Bool (*)(void *, int, float *, int), PadSensorData)(pad, type, data, n)
                         : CALL(int (*)(void *, int, float *, int), PadSensorData)(pad, type, data, n) == 0;
@@ -1181,14 +1197,16 @@ int hos_sdl_pad_sensor(void *pad, int type, float *data, int n) {
 /* (Steam's stand-in pads, host/steam_pads.h) whether the SDL tells them apart; a pad's USB vendor and product (0
    unknown); its Steam Input handle, not 0 for a Steam stand-in pad */
 int hos_sdl_knows_steam_pads(void) { return f.PadVendor && f.PadSteamHandle && f.SetHintPriority; }
-uint16_t hos_sdl_pad_vendor(void *pad) { return f.PadVendor ? CALL(uint16_t (*)(void *), PadVendor)(pad) : 0; }
-uint16_t hos_sdl_pad_product(void *pad) { return f.PadProduct ? CALL(uint16_t (*)(void *), PadProduct)(pad) : 0; }
+uint16_t hos_sdl_pad_vendor(void *pad) { PAD_REMOTE((uint16_t)((BrokerPadState *)pad)->vendor); return f.PadVendor ? CALL(uint16_t (*)(void *), PadVendor)(pad) : 0; }
+uint16_t hos_sdl_pad_product(void *pad) { PAD_REMOTE((uint16_t)((BrokerPadState *)pad)->product); return f.PadProduct ? CALL(uint16_t (*)(void *), PadProduct)(pad) : 0; }
 uint64_t hos_sdl_pad_steam_handle(void *pad) {
+    PAD_REMOTE((uint64_t)((BrokerPadState *)pad)->steam[0] | (uint64_t)((BrokerPadState *)pad)->steam[1] << 32);
     return f.PadSteamHandle ? CALL(uint64_t (*)(void *), PadSteamHandle)(pad) : 0;
 }
 /* (longshot, vibration: host/pad_sdl.c, host/rumble_renhdrum.c) a pad's transport: 1 wireless, 0 a cable, -1 when the
    SDL cannot say */
 int hos_sdl_pad_wireless(void *pad) {
+    PAD_REMOTE(((BrokerPadState *)pad)->wireless);
     if (!f.PadWireless || !f.GetJoystick || !pad) return -1;
     void *joystick = CALL(void *(*)(void *), GetJoystick)(pad);
     if (!joystick) return -1;
@@ -1199,6 +1217,7 @@ int hos_sdl_pad_wireless(void *pad) {
 }
 /* an Xbox One or Series pad's trigger motors; 1 when sent */
 int hos_sdl_pad_rumble_triggers(void *pad, uint16_t left, uint16_t right, uint32_t ms) {
+    PAD_REMOTE((hos_pad_broker_rumble(pad, left, right, ms, 1), 1));
     if (!f.PadTriggers) return 0;
     if (version == 3) return CALL(_Bool (*)(void *, uint16_t, uint16_t, uint32_t), PadTriggers)(pad, left, right, ms);
     return CALL(int (*)(void *, uint16_t, uint16_t, uint32_t), PadTriggers)(pad, left, right, ms) == 0;
@@ -1206,6 +1225,7 @@ int hos_sdl_pad_rumble_triggers(void *pad, uint16_t left, uint16_t right, uint32
 /* a pad's device path ("" when the SDL cannot say), and a second handle on it, written beside SDL's own (a DualSense's
    Bluetooth haptics, report 0x32). hos_sdl_hid_write: the bytes written, -1 on failure */
 const char *hos_sdl_pad_path(void *pad) {
+    PAD_REMOTE("");
     /* (looked up here, on first use, not with the rest at load: the connection diagnostics read no path or serial
        number, tests/test_sdl_pad_diagnostics.py. The path only opens the device; it is never logged) */
     static void *path_of;

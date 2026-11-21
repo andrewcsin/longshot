@@ -56,7 +56,8 @@ enum {
                                   kept (a grant taken back), which the confined game can read and not write; code accepted
                                   and an unsafe grant added are refused (game/game.h game_trust_record, the game side's
                                   api::loader::trust::record, audit N7) */
-    BROKER_TYPE_LAST = 11,
+    BROKER_PADS = 12,          /* Windows controller snapshots and motor commands */
+    BROKER_TYPE_LAST = 12,
 };
 enum {
     BROKER_OK = 0,

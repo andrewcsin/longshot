@@ -47,7 +47,7 @@ WASD = tuple((prompt_keys.MOVE[w], 0) for w in WAYS)
 # font has no icon for; up on no key)
 # (the d-pad's pad inputs, left up right down (-1: unbound, its default): unbound; left on the top face button; up on the left
 # shoulder; left on the top face button again)
-DPADS = [(-1, -1, -1, -1), (3, -1, -1, -1), (-1, 9, -1, -1), (3, -1, -1, -1)]
+DPADS = [(-1, -1, -1, -1), (3, -1, -1, -1), (17, -1, -1, -1), (-1, 9, -1, -1), (3, -1, -1, -1)]
 MOVES = {"W A S D": WASD, "up on I": ((0x49, 0),) + WASD[1:], "up on I, second slot": ((0, 0x49),) + WASD[1:],
          "up on a key without an icon": ((0x07, 0),) + WASD[1:], "up unbound": ((0, 0),) + WASD[1:]}
 
@@ -87,9 +87,9 @@ def dpad_pieces(k, f, dpad):
         elif f == KEYBOARD:
             piece.append(1000 + first_key(b))
         else:
-            pad = dpad[w] if 0 <= dpad[w] < len(prompt_assets.PADS) else pads_of[prompt_assets.DEFAULT[b]]
+            pad = dpad[w]
             own &= pad == pads_of[prompt_assets.DEFAULT[b]]
-            piece.append(100 * f + pad)
+            piece.append(100 * f + pad if 0 <= pad < len(prompt_assets.PADS) else 2000 + f)
     return None if own else piece
 
 
@@ -98,7 +98,7 @@ def dpad_harness(src):
     return [
         *(re.search(r"#define %s .*" % n, src).group(0) for n in ("DPAD_BASE", "DPAD_GLYPHS")),
         re.search(r"static const unsigned char static_ways\[3\] = \{[^}]*\};", src).group(0),
-        re.search(r"static struct \{\n    int faces;.*?\} dpad;", src, re.S).group(0),
+        re.search(r"static struct dpad_table \{\n    int faces;.*?\} dpad;", src, re.S).group(0),
         block(src, "static int dpad_pieces("),
         "static void dpad_fill(void) {",
         "    if (!getenv(\"DPAD\")) return;",
@@ -196,7 +196,7 @@ def main():
         "#define STATIC_AT %d" % prompt_assets.STATIC_AT, *defines(src),
         "_Static_assert(HOS_PAD_ART_N == %d, \"vk_api.h HOS_PAD_ART_N is not nx2/prompt_assets.py PADS\");" % len(prompt_assets.PADS),
         "#include <stdint.h>",
-        "static int move_key[4][2], dpad_pad[4] = {-1, -1, -1, -1};",
+        "static int move_key[4][2], dpad_pad[4] = {-1, -1, -1, -1}, dpad_second = -1;",
         "static int hos_binding(int set, int button, int slot) {",
         "    if (set == HOS_BIND_KEY) {",
         "        if (button >= HOS_KEY_MOVE_UP && button <= HOS_KEY_MOVE_RIGHT) return move_key[button - HOS_KEY_MOVE_UP][slot];",
@@ -204,7 +204,7 @@ def main():
         "        return 0;",
         "    }",
         *("    if (button == %d) return %d;" % kv for kv in BIND.items()),
-        "    if (button >= HOS_SW_LEFT && button <= HOS_SW_DOWN) return dpad_pad[button - HOS_SW_LEFT];",
+        "    if (button >= HOS_SW_LEFT && button <= HOS_SW_DOWN) return slot ? (button == HOS_SW_LEFT ? dpad_second : -1) : dpad_pad[button - HOS_SW_LEFT];",
         "    return -1;",
         "}",
         re.search(r"static const uint16_t switch_code\[HOS_SW_N\] = \{[^}]*\};", src).group(0),
@@ -219,7 +219,7 @@ def main():
         re.search(r"static uint32_t rd32\(.*", src).group(0),
         re.search(r"static void wr16\(.*", src).group(0),
         *dpad_harness(src),
-        block(src, "static void dpad_write("),
+        block(src, "static int dpad_write("),
         block(src, "static void dpad_bind("),
         block(src, "static unsigned cmap4_glyph("),
         block(src, "static int cmap4_point("),
@@ -231,6 +231,7 @@ def main():
         "                     &move_key[2][0], &move_key[2][1], &move_key[3][0], &move_key[3][1]) != 8) return 2;",
         "    const char *d = getenv(\"DPAD\");",
         "    if (d && sscanf(d, \"%d %d %d %d\", &dpad_pad[0], &dpad_pad[1], &dpad_pad[2], &dpad_pad[3]) != 4) return 2;",
+        "    if (getenv(\"DPAD_SECOND\")) dpad_second = atoi(getenv(\"DPAD_SECOND\"));",
         "    dpad_fill();",
         "    if (!strcmp(argv[1], \"binds\")) {",
         "        int bind[BINDS + 4] = {0};   /* (room for a snapshot without the movement keys) */",
@@ -242,15 +243,15 @@ def main():
         "    static unsigned char st[65536];",
         "    const size_t n = fread(st, 1, sizeof st, f);",
         "    fclose(f);",
-        "    if (argc > 2 && !strcmp(argv[2], \"font\")) { printf(\"%d\\n\", bind_font(st, n, 0)); return 0; }",
+        "    if (argc > 2 && !strcmp(argv[2], \"font\")) { printf(\"%d\\n\", bind_font(&dpad, st, n, 0)); return 0; }",
         "    unsigned show[3];   /* (the start's d-pad glyphs: each one's calls in a made-up charstring, 28 then the number) */",
-        "    static uint8_t calls[3 * 4 * 3];",
+        "    static uint8_t calls[3 * 4 * 4];",
         "    for (int k = 0; k < 3; k++)",
-        "        for (int w = 0; w < 4; w++) calls[3 * (4 * k + w)] = 28, dpad.at[k][0][w] = (uint32_t)(3 * (4 * k + w));",
-        "    dpad_bind(calls, sizeof calls, atoi(argv[2]), show);",
+        "        for (int w = 0; w < 4; w++) calls[4 * (4 * k + w)] = 28, calls[4 * (4 * k + w) + 3] = 29, dpad.at[k][0][w] = (uint32_t)(4 * (4 * k + w));",
+        "    dpad_bind(&dpad, calls, sizeof calls, atoi(argv[2]), show);",
         "    printf(\"%d\\n\", cmap4_bind(st, n, atoi(argv[2]), show));",
         "    for (int i = 3; i < argc; i++) printf(\"%u\\n\", cmap4_glyph(st, n, (unsigned)strtoul(argv[i], NULL, 0)));",
-        "    for (int i = 0; i < 12; i++) printf(\"%d\\n\", (int16_t)(calls[3 * i + 1] << 8 | calls[3 * i + 2]));",
+        "    for (int i = 0; i < 12; i++) printf(\"%d\\n\", (int16_t)(calls[4 * i + 1] << 8 | calls[4 * i + 2]));",
         "    return 0;",
         "}", ""])
     with tempfile.TemporaryDirectory() as tmp:
@@ -268,6 +269,9 @@ def main():
         moved = {name: [run(f, move) for f in (0, KEYBOARD)] for name, move in MOVES.items()}
         binds = {name: subprocess.run([str(exe), "binds"], check=True, capture_output=True, text=True,
                                       env=move_env(move)).stdout.split() for name, move in MOVES.items()}
+        second = subprocess.run([str(exe), "binds"], check=True, capture_output=True, text=True,
+                                env=dict(move_env(WASD), DPAD_SECOND="3")).stdout.split()
+        check(int(second[12]) == 3 and second != binds["W A S D"], "second pad binding is missing from live detection")
         # (a font whose cmap names a subtable at 0xFFFFFFF4: offset + 14 wrapped, and the check read 4 GB past the font)
         font = Path(tmp) / "wrap.otf"
         cmap_table = (0).to_bytes(2, "big") + (1).to_bytes(2, "big") + bytes(4) + (0xFFFFFFF4).to_bytes(4, "big")
@@ -346,10 +350,11 @@ def main():
     check(all(end <= lo or prompt_assets.DPAD_BASE >= hi for lo, hi in (
               (prompt_keys.SLOT_BASE, prompt_keys.SLOT_BASE + prompt_keys.SLOTS),
               (prompt_assets.BIND_BASE, prompt_assets.BIND_BASE + nfaces * 16 * len(prompt_assets.PADS)),
-              (prompt_assets.PAD_BASE, prompt_keys.STICK_GAME + 16))) and 0xE000 <= prompt_assets.DPAD_BASE and end <= 0xFFFF,
+              (prompt_assets.PAD_BASE, prompt_keys.STICK_GAME + 16))) and 0xE000 <= prompt_assets.DPAD_BASE and end <= 0xF900,
           "the d-pad's glyphs' code points overlap the others' or are not 3 bytes in UTF-8 from U+E000 (text_rewrite)")
     texts = check_text_code(a.cc, src, nfaces)
     check_dpad_live(a.cc, src)
+    check_dpad_roundtrip(a.cc, src)
     print("ok: on each of %d faces, %d of %d Switch buttons pointed at the face's pad icons (a paddle at its default's), the "
           "rest at their defaults', the d-pad at its own or its pieces; the faces' icons kept; the keyboard's left stick icons "
           "on %d sets of movement keys; %d text codes rewritten; the d-pad's glyphs given out and served again" % (nfaces, len(BIND), len(prompt_assets.SWITCH), len(MOVES), texts))
@@ -380,6 +385,9 @@ def check_text_code(cc, src, nfaces):
         "#define PAD_BASE 0x%X" % prompt_assets.PAD_BASE, "#define FACE_CODES %d" % prompt_assets.FACE_CODES,
         "#define STATIC_AT %d" % prompt_assets.STATIC_AT, base.group(0), *defines(src),
         "#include <stdint.h>",
+        "static int slot_lock;",
+        "static void AcquireSRWLockExclusive(int *l) { (void)l; }",
+        "static void ReleaseSRWLockExclusive(int *l) { (void)l; }",
         "static int keyboard_built = 1;",
         # (key_slot as host/prompts.c's, without the font: each button and key a code of its own, in the order they come; a key
         # the font has no icon for gets none)
@@ -448,7 +456,7 @@ def check_text_code(cc, src, nfaces):
             codes.append(code), of.append(("s", i))
     for c in (0x41, 0xE048, 0xE04A, 0xE090, prompt_assets.BIND_BASE - 1, prompt_assets.BIND_BASE + nfaces * nsw * npad,
               prompt_keys.SLOT_BASE + prompt_keys.SLOTS - 1, prompt_keys.STICK_GAME + len(stick_codes),
-              prompt_assets.DPAD_BASE + prompt_assets.DPAD_GLYPHS * len(prompt_assets.STATIC)):
+              prompt_assets.DPAD_BASE + prompt_assets.DPAD_GLYPHS * len(prompt_assets.STATIC), 0xFA30):
         codes.append(c), of.append(None)   # (a slot not given out is no button's)
     with tempfile.TemporaryDirectory() as tmp:
         c, exe = Path(tmp) / "text.c", Path(tmp) / "text"
@@ -518,6 +526,7 @@ def check_text_code(cc, src, nfaces):
         # (a code given out names its button: on another face it becomes that face's code for the button)
         out = run("face", 0, prompt_keys.SLOT_BASE)
         check(out == [-1], "a slot not given out in this run named a button: %r" % out)
+        check(run("face", KEYBOARD, 0xFA30, dpad=True) == [-1], "U+FA30 CJK text changed with the d-pad table present")
     return len(codes)
 
 
@@ -525,7 +534,7 @@ def check_dpad_live(cc, src):
     """host/prompts.c dpad_slot and slots_point themselves, on a made-up font where the game keeps it: a glyph given out per
     set of pieces (the same set its glyph again), its calls written there; none past the last, the font untouched then; and
     the font served again (live_font: from the file, slots_point) has each glyph given out with its calls as before"""
-    n = 3 * 3 * prompt_assets.DPAD_GLYPHS * 4   # (each glyph's four calls: 28, then the number)
+    n = 4 * 3 * prompt_assets.DPAD_GLYPHS * 4
     harness = "\n".join([
         "#include <stdio.h>", "#include <stdlib.h>", "#include <string.h>", "#include <stdint.h>", '#include "gpu/vk/vk_api.h"',
         "#define PAD_BASE 0x%X" % prompt_assets.PAD_BASE, "#define FACE_CODES %d" % prompt_assets.FACE_CODES,
@@ -542,8 +551,8 @@ def check_dpad_live(cc, src):
         re.search(r"static uint32_t rd32\(.*", src).group(0),
         re.search(r"static void wr16\(.*", src).group(0),
         *dpad_harness(src)[:2],   # (DPAD_BASE, DPAD_GLYPHS)
-        re.search(r"static struct \{\n    int faces;.*?\} dpad;", src, re.S).group(0),
-        block(src, "static void dpad_write("),
+        re.search(r"static struct dpad_table \{\n    int faces;.*?\} dpad;", src, re.S).group(0),
+        block(src, "static int dpad_write("),
         block(src, "static unsigned cmap4_glyph("),
         block(src, "static int cmap4_point("),
         block(src, "static int font_point("),
@@ -567,17 +576,19 @@ def check_dpad_live(cc, src):
         "    dpad.faces = 1;",
         "    for (int k = 0; k < 3; k++)",
         "        for (int g = 0; g < DPAD_GLYPHS; g++)",
-        "            for (int w = 0; w < 4; w++) dpad.at[k][g][w] = (uint32_t)(3 * ((k * DPAD_GLYPHS + g) * 4 + w));",
-        "    for (size_t i = 0; i < sizeof game; i += 3) game[i] = 28;",
+        "            for (int w = 0; w < 4; w++) dpad.at[k][g][w] = (uint32_t)(4 * ((k * DPAD_GLYPHS + g) * 4 + w));",
+        "    for (size_t i = 0; i < sizeof game; i += 4) game[i] = 28, game[i + 3] = 29;",
         "    for (int i = 1; i + 5 <= argc; i += 5) {   /* (k, then the four pieces: the code given) */",
         "        int16_t piece[4];",
         "        for (int w = 0; w < 4; w++) piece[w] = (int16_t)atoi(argv[i + 1 + w]);",
+        "        AcquireSRWLockExclusive(&slot_lock);",
         "        printf(\"%d\\n\", dpad_slot(atoi(argv[i]), piece));",
+        "        ReleaseSRWLockExclusive(&slot_lock);",
         "    }",
         "    printf(\"game\\n\");",
         "    calls(game);",
         "    static uint8_t again[sizeof game];   /* (the font served again: as the file has it, then slots_point) */",
-        "    for (size_t i = 0; i < sizeof again; i += 3) again[i] = 28;",
+        "    for (size_t i = 0; i < sizeof again; i += 4) again[i] = 28, again[i + 3] = 29;",
         "    slots_point(again, sizeof again);",
         "    printf(\"again\\n\");",
         "    calls(again);",
@@ -586,7 +597,7 @@ def check_dpad_live(cc, src):
     G = prompt_assets.DPAD_GLYPHS
     # (icon 0: G sets, the last past its glyphs, then its first again; icon 2: one set twice; icon 1: none)
     sets = [(0, (i, -i, 2 * i, 7)) for i in range(G)] + [(0, (0, 0, 0, 7)), (2, (5, 6, 7, 8)), (2, (5, 6, 7, 8))]
-    want = [prompt_assets.DPAD_BASE + i + 1 for i in range(G - 1)] + [-1, prompt_assets.DPAD_BASE + 1] + \
+    want = [prompt_assets.DPAD_BASE + i + 1 for i in range(G - 2)] + [prompt_assets.DPAD_BASE + G - 1] * 2 + [prompt_assets.DPAD_BASE + 1] + \
            [prompt_assets.DPAD_BASE + 2 * G + 1] * 2
     with tempfile.TemporaryDirectory() as tmp:
         c, exe = Path(tmp) / "live.c", Path(tmp) / "live"
@@ -599,11 +610,137 @@ def check_dpad_live(cc, src):
     check(got == want, "dpad_slot: codes %s, not %s" % (got, want))
     game, again = out[at + 1:out.index("again")], out[out.index("again") + 1:]
     calls = {(int(r.split()[0]), int(r.split()[1])): [int(x) for x in r.split()[2:]] for r in game}
-    for g in range(1, G):
+    for g in range(1, G - 1):
         check(calls[(0, g)] == list(sets[g - 1][1]), "dpad_slot: icon 0's glyph %d calls %s" % (g, calls[(0, g)]))
     check(calls[(2, 1)] == [5, 6, 7, 8] and all(calls[(2, g)] == [0] * 4 for g in range(2, G)) and
           all(calls[(1, g)] == [0] * 4 for g in range(1, G)), "dpad_slot wrote a glyph not given out")
     check(again == game, "the font served again (slots_point) does not have the glyphs given out as they were")
+
+
+def check_dpad_roundtrip(cc, src):
+    """Generate a small CFF, serialize its actual offsets, and load and patch it with the host code."""
+    import io
+    import struct
+    from fontTools.fontBuilder import FontBuilder
+    from fontTools.pens.t2CharStringPen import T2CharStringPen
+    from fontTools.ttLib import TTFont
+
+    def shape(boxes):
+        pen = T2CharStringPen(600, None)
+        for x, y in boxes:
+            pen.moveTo((x, y))
+            pen.lineTo((x + 80, y))
+            pen.lineTo((x + 80, y + 80))
+            pen.lineTo((x, y + 80))
+            pen.closePath()
+        return pen.getCharString()
+
+    order = [".notdef", "whole", "pad"]
+    builder = FontBuilder(1000, isTTF=False)
+    builder.setupGlyphOrder(order)
+    builder.setupCharacterMap({c: "whole" for c in prompt_assets.STATIC})
+    builder.setupHorizontalMetrics({name: (600, 0) for name in order})
+    builder.setupHorizontalHeader(ascent=800, descent=-200)
+    builder.setupNameTable({"familyName": "Synthetic", "styleName": "Regular"})
+    builder.setupOS2()
+    builder.setupPost()
+    builder.setupCFF("Synthetic", {}, {".notdef": shape([]), "whole": shape([(-200, 0), (0, 200), (200, 0), (0, -200)]),
+                                        "pad": shape([(0, 0)])}, {})
+    builder.setupMaxp()
+    raw = io.BytesIO()
+    builder.save(raw)
+    game = TTFont(io.BytesIO(raw.getvalue()))
+    top = game["CFF "].cff.topDictIndex[0]
+    chars = top.CharStrings
+    hmtx = game["hmtx"]
+    order = list(game.getGlyphOrder())
+    placed = {prompt_assets.PAD_BASE + i: "pad" for i in range(len(prompt_assets.PADS))}
+
+    def add(name, charstring, width):
+        chars.charStringsIndex.append(charstring)
+        chars.charStrings[name] = len(chars.charStringsIndex) - 1
+        top.charset.append(name)
+        order.append(name)
+        hmtx[name] = (width, 0)
+        return name
+
+    cmap = {c: "whole" for c in prompt_assets.STATIC}
+    data = prompt_assets.dpad_glyphs(game, ["switch"], cmap, chars, hmtx, placed, add)
+    game.setGlyphOrder(order)
+    raw = io.BytesIO()
+    game.save(raw)
+    otf = raw.getvalue()
+    sidecar = prompt_assets.dpad_table(otf, {name: i for i, name in enumerate(order)}, *data)
+    harness = "\n".join([
+        "#include <stdio.h>", "#include <stdlib.h>", "#include <string.h>", "#include <stdint.h>",
+        '#include "gpu/vk/vk_api.h"', "#define MAX_PATH 4096", "#define hos_log(...) ((void)0)",
+        *dpad_harness(src)[:2],
+        re.search(r"static struct dpad_table \{\n    int faces;.*?\} dpad;", src, re.S).group(0),
+        re.search(r"static uint32_t rd32le\(.*", src).group(0),
+        re.search(r"static void wr16\(.*", src).group(0),
+        re.search(r"static int16_t rd16sle\(.*", src).group(0),
+        block(src, "static uint8_t *read_all(const char *path, const char *magic, long *n) {"),
+        "#define BUTTON_BINDS (2 * HOS_SW_N)", "#define BINDS (BUTTON_BINDS + 4)",
+        re.search(r"static const unsigned char switch_pad\[HOS_SW_N\] = \{[^}]*\};", src).group(0),
+        re.search(r"static const unsigned char static_ways\[3\] = \{[^}]*\};", src).group(0),
+        "static void current_binds(int *bind) { for (int i = 0; i < BINDS; i++) bind[i] = 0; bind[HOS_SW_LEFT] = 3; }",
+        block(src, "static void dpad_read("), block(src, "static int dpad_pieces("),
+        block(src, "static int dpad_write("), block(src, "static void dpad_bind("),
+        "int main(int argc, char **argv) {",
+        "    (void)argc; long n = 0; uint8_t *font = read_all(argv[2], NULL, &n);",
+        "    if (!font) return 2; dpad_read(argv[1], font, (size_t)n, &dpad);",
+        "    int16_t pieces[4] = {dpad.pad[0][0], dpad.hollow[0], dpad.key[0], dpad.pad[0][0]}; unsigned show[3];",
+        "    dpad_bind(&dpad, font, (size_t)n, 0, show); printf(\"%d %u\\n\", dpad.faces, show[0]);",
+        "    if (dpad.faces && dpad_write(&dpad, font, (size_t)n, 0, 0, pieces))",
+        "        for (int w = 0; w < 4; w++) printf(\"%d \", (int16_t)(font[dpad.at[0][0][w] + 1] << 8 | font[dpad.at[0][0][w] + 2]));",
+        "    FILE *out = fopen(argv[3], \"wb\"); if (!out) return 3; fwrite(font, 1, (size_t)n, out); fclose(out);",
+        "    free(font); return 0;", "}", ""])
+    with tempfile.TemporaryDirectory() as tmp:
+        root = Path(tmp)
+        (root / "prompts").mkdir()
+        font = root / "font.otf"
+        font.write_bytes(otf + bytes(-len(otf) % 4))
+        table = root / "prompts" / "dpad.bin"
+        table.write_bytes(sidecar)
+        c, exe = root / "roundtrip.c", root / "roundtrip"
+        c.write_text(harness, encoding="utf-8")
+        subprocess.run([cc, "-std=c11", "-Wall", "-Wextra", "-I", str(ROOT), str(c), "-o", str(exe)], check=True)
+        patched = root / "patched.otf"
+        def load():
+            return subprocess.run([str(exe), str(root) + os.sep, str(font), str(patched)], check=True, capture_output=True, text=True).stdout.split()
+        pieces = [data[0][0][0], data[2][0], data[1][0], data[0][0][0]]
+        check(load() == ["1", str(prompt_assets.DPAD_BASE)] + list(map(str, pieces)), "generated CFF calls were not loaded and patched")
+        result = TTFont(patched)
+        cs = result["CFF "].cff.topDictIndex[0].CharStrings[data[3][0][0]]
+        cs.decompile()
+        calls = [cs.program[i - 1] for i, op in enumerate(cs.program) if op == "callgsubr"]
+        check(calls == pieces, "the generated glyph did not receive the requested calls: %r" % calls)
+        fallback_calls = []
+        for k in range(3):
+            cs = result["CFF "].cff.topDictIndex[0].CharStrings[data[3][(k + 1) * prompt_assets.DPAD_GLYPHS - 1][0]]
+            cs.decompile()
+            fallback_calls.append([cs.program[i - 1] for i, op in enumerate(cs.program) if op == "callgsubr"])
+        ring = fallback_calls[0][0]
+        empty = fallback_calls[1][0]
+        check(ring != empty and fallback_calls == [[ring] * 4, [empty, ring, empty, ring], [ring, empty, ring, empty]],
+              "neutral fallback glyphs do not preserve active directions: %r" % fallback_calls)
+        other = bytearray(sidecar)
+        struct.pack_into("<I", other, 8, struct.unpack_from("<I", other, 8)[0] ^ 1)
+        table.write_bytes(other)
+        check(load() == ["0", "0"], "a mismatched sidecar did not fall back to the face glyph")
+        other = bytearray(sidecar)
+        struct.pack_into("<I", other, len(other) - 4, len(otf) + 100)
+        digest = 2166136261
+        for byte in font.read_bytes() + other[:8] + other[12:]:
+            digest = ((digest ^ byte) * 16777619) & 0xFFFFFFFF
+        struct.pack_into("<I", other, 8, digest)
+        table.write_bytes(other)
+        check(load() == ["0", "0"], "an invalid call offset did not fall back to the face glyph")
+        other = bytearray(sidecar)
+        struct.pack_into("<I", other, len(other) - 4, struct.unpack_from("<I", other, len(other) - 8)[0])
+        table.write_bytes(other)
+        check(load() == ["0", "0"] and patched.read_bytes() == font.read_bytes(),
+              "a sidecar redirected to another valid call did not fall back unchanged")
 
 
 def defines(src):

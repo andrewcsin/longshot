@@ -160,13 +160,12 @@ def cmap4(mapping, single):
 # d-pad icon has DPAD_GLYPHS glyphs, at DPAD_BASE + DPAD_GLYPHS x icon + n: four moves and four calls, the calls' subr numbers
 # written by host/prompts.c (in 3 bytes each: 28, then the number big-endian), the first for the start (the icon's own code point
 # pointed at it), the others for texts rewritten while the game runs (a code each, never drawn before with other pieces).
-# prompts/dpad.bin: "HPDP", u16 faces, u16 PADS, then, as written in a call (biased), each face's subr for each pad input and 256
+# prompts/dpad.bin: "HPDP", u16 faces, u16 PADS, u32 FNV-1a of the decrypted font and the rest of the sidecar, then, as written in a call (biased), each face's subr for each pad input and 256
 # for the keys by code (one without an icon: the keyboard's hollow piece), i16 each, each face's hollow piece, i16; then for each
 # d-pad icon (STATIC's order) and each of its glyphs, the offset in the font of each of its calls' numbers (left, up, right,
 # down), u32
-# (U+FA2E..U+FAFF: in none of the game's fonts, as the private use area's last free codes, U+F8E0.., are too few for a run's
-# changes; CJK compatibility ideographs, neither combining nor right to left, which the game draws as any other code)
-DPAD_BASE, DPAD_GLYPHS = 0xFA2E, 70
+# The last glyph of each icon shows neutral rings only for its active directions when the live slots are exhausted.
+DPAD_BASE, DPAD_GLYPHS = 0xF8E0, 10
 DPAD_WAYS = {0xE049: "lurd", 0xE064: "ud", 0xE065: "lr"}   # (the ways each d-pad icon shows: host/prompts.c static_ways)
 
 
@@ -315,6 +314,7 @@ def dpad_glyphs(game, faces, cmap, chars, hmtx, placed, add):
         return made[name]
 
     ring, key = subr(dpad_piece(None, None, side, "ring")), subr(dpad_piece(None, None, side, "key"))
+    empty = subr(["return"])
     pads = [[piece(placed[PAD_BASE + FACE_CODES * n + i]) for i in range(len(PADS))] for n in range(len(faces))]
     keys = [piece(placed[prompt_keys.KEY_BASE + k]) if prompt_keys.KEY_BASE + k in placed else key for k in range(256)]
     hollow = [key if face == "keyboard" else ring for face in faces]
@@ -329,10 +329,11 @@ def dpad_glyphs(game, faces, cmap, chars, hmtx, placed, add):
         width = hmtx[cmap[code]][0]
         for g in range(DPAD_GLYPHS):
             cs, at, calls = num(width - private.nominalWidthX) if width != private.defaultWidthX else b"", (0, 0), []
-            for p in places:   # (left, up, right, down: a move to its place, then its piece)
+            for w, p in enumerate(places):   # (left, up, right, down: a move to its place, then its piece)
                 cs += num(p[0] - at[0]) + num(p[1] - at[1]) + b"\x15"
                 calls.append(len(cs))
-                cs += num(ring - bias) + b"\x1d"
+                initial = empty if g == DPAD_GLYPHS - 1 and "lurd"[w] not in DPAD_WAYS[code] else ring
+                cs += num(initial - bias) + b"\x1d"
                 at = p
             fixed = Fixed(bytecode=cs + b"\x0e", private=private, globalSubrs=gsubrs)
             fixed.fixed = fixed.bytecode
@@ -345,14 +346,17 @@ def dpad_glyphs(game, faces, cmap, chars, hmtx, placed, add):
 def dpad_table(otf, gid, pads, keys, hollow, glyphs):
     """prompts/dpad.bin (the d-pad's icons as bound, above), from the font as saved"""
     starts = cff_charstrings(otf)
-    out = b"HPDP" + struct.pack("<HH", len(pads), len(pads[0]))
+    out = b"HPDP" + struct.pack("<HHI", len(pads), len(pads[0]), 0)
     out += b"".join(struct.pack("<h", n) for row in pads for n in row) + b"".join(struct.pack("<h", n) for n in keys + hollow)
     for name, calls in glyphs:
         for c in calls:
             at = starts[gid[name]] + c
             assert otf[at] == 28, name   # (its bytes as made: Fixed)
             out += struct.pack("<I", at)
-    return out
+    digest = 2166136261
+    for byte in otf + b"\0" * (-len(otf) % 4) + out[:8] + out[12:]:
+        digest = ((digest ^ byte) * 16777619) & 0xFFFFFFFF
+    return out[:8] + struct.pack("<I", digest) + out[12:]
 
 
 def faces_font(otf, faces, label_otf=None):

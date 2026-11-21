@@ -205,8 +205,9 @@ static int spend(Reader *r, size_t len) {
 }
 
 /* a dictionary's or hash map's children sorted by key (the game looks keys up by halves): the order kept by its file when
-   sorted already; a key twice is refused. Insertion sort while the input is sorted, qsort else */
-static const BymlNode *sorting;
+   sorted already; a key twice is refused. Insertion sort while the input is sorted, qsort else. The node being sorted is
+   the comparator's through a thread's own variable: content.read's reader thread and the main thread both read BYML */
+static _Thread_local const BymlNode *sorting;
 static int by_key(const void *a, const void *b) {
     const int x = *(const int *)a, y = *(const int *)b;
     if (sorting->type == BYML_DICT) return strcmp(sorting->keys[x], sorting->keys[y]);

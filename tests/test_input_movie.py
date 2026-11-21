@@ -274,6 +274,16 @@ int main(void) {
         CHECK(movie_time_step(&t, 0, 9000) == 6250 && movie_time_step(&t, 0, 9100) == 6350);   /* (wall again: +100) */
         CHECK(movie_time_step(&t, 0, 1000) == 6350);   /* (never back) */
     }
+    {   /* (a replay's anchor: the recording's when within MOVIE_ANCHOR_SHIFT ahead, or a few frames past it (its frame taken
+           from the clock before the hold applied); further back is a load the recording does not have) */
+        const MovieAnchor a[1] = {{500, 0, 20}};
+        uint32_t to = 0;
+        CHECK(movie_anchor_rebase(a, 1, 0, 400, &to) && to == 500);   /* (a faster load: forward) */
+        CHECK(movie_anchor_rebase(a, 1, 0, 500 + MOVIE_ANCHOR_GAP, &to) && to == 500);   /* (just past it: back to it) */
+        CHECK(!movie_anchor_rebase(a, 1, 0, 500 + MOVIE_ANCHOR_GAP + 1, &to));
+        CHECK(!movie_anchor_rebase(a, 1, 0, 500 - MOVIE_ANCHOR_SHIFT - 1, &to));
+        CHECK(!movie_anchor_rebase(a, 1, 1, 500, &to));   /* (past the recording's last anchor) */
+    }
     if (!fails) printf("PASS\n");
     return fails != 0;
 }
@@ -333,7 +343,7 @@ const char *hos_version(void) { return "test-1"; }
 /* (the map Link is in: FAKEMAP at the start, unknown without it; the Debug tab's teleports: destination 0 Field (the
    adult's Field_A), 1 Market; one asked is taken at the frame after, and its load keeps Link from his updates 15 frames) */
 static char cur_map[64];
-static int tp_pending = -1, tp_until = -1, child_now = 1;
+static int tp_pending = -1, tp_until = -1, child_now = 1, tp_cancels;
 int hos_oot_current_map(char *out, size_t cap) {
     if (!cur_map[0]) return 0;
     snprintf(out, cap, "%s", cur_map);
@@ -352,6 +362,7 @@ int hos_oot_destination(int index, const char **child, const char **adult) {
 }
 int hos_oot_teleport_ask(int index) { tp_pending = index; return 1; }
 int hos_oot_age_ask(int adult) { child_now = !adult; return 1; }
+void hos_oot_teleport_cancel(int ticket) { (void)ticket; tp_cancels++; }
 int64_t hos_now_ns(void) { return (int64_t)game_fr * 16666667; }
 const char *hos_user_dir = ".";
 #ifndef _WIN32
@@ -706,7 +717,8 @@ def glue(cc, tmp):
                  "int hos_oot_current_map(char *out, size_t cap);", "extern const char *hos_user_dir;",
                  "int hos_oot_state(int *event, int *loading, int *child);",
                  "int hos_oot_destination(int index, const char **child, const char **adult);",
-                 "int hos_oot_teleport_ask(int index);", "int hos_oot_age_ask(int adult);"):
+                 "int hos_oot_teleport_ask(int index);", "int hos_oot_age_ask(int adult);",
+                 "void hos_oot_teleport_cancel(int ticket);"):
         body = body.replace(decl, "")
     (tmp / "glue.c").write_text(GLUE_HEAD + body + GLUE_MAIN, encoding="utf-8")
     exe = tmp / ("glue.exe" if os.name == "nt" else "glue")

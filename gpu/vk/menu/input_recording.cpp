@@ -1,14 +1,15 @@
-// The Insert menu's input recordings (issue 1113, host/input_movie.c), on the Debug tab's Developer rows after Save my
-// pipeline list (the tab draws its rows itself: vk_menu.cpp debug_rows, the tools' group and then the Developer's): Record
+// The Insert menu's input recordings (issue 1113, host/input_movie.c), the Debug tab's Input recording section after the
+// Developer one (the tab draws its rows itself: vk_menu.cpp debug_rows, the tools' group, the Developer's, then this): Record
 // input starts a recording of everything the player's input does to the game (the controller, the gyroscope, the mouse
 // camera, the Debug tools' actions and rows) from Link's next update, and stops it; Play recording opens the Play recording
-// page: Stop while one plays, the last recording, then the recordings folder's, newest first (an empty state when there is
-// none). A recording plays from where it started: Link is taken to its age and map first (the Debug tab's age switch and
+// page: Stop while one plays, the last recording, then the recordings folder's, newest first (an empty state, which records,
+// when there is none). A recording plays from where it started: Link is taken to its age and map first (the Debug tab's age switch and
 // teleport) and put at its start, with Drift correction's choice (HOS_INPUT_SYNC's, the switch's for a playback from the
 // switches). Recordings go to the player's folder, recordings/. The rows work with the Debug tools on or off. Fenced from a
 // layout-only build (MENU_LAYOUT_ONLY, MENU_HOOK).
 #include "menu_module.h"
 
+#include <functional>
 #include <string>
 
 namespace mkwvk {
@@ -52,6 +53,7 @@ std::string recording_text(const char* path) {
     if (t.size() > 6 && t.compare(t.size() - 6, 6, ".jsonl") == 0) t.resize(t.size() - 6);
     return t;
 }
+const char* last_path();
 /// Record input's value cell: what A or Enter does, or the recording's length so far
 std::string record_cell() {
     const MenuInputStatus s = menu_input_status();
@@ -75,9 +77,9 @@ std::string play_cell() {
     if (s.mode == 2) return s.started ? "Playing " + clock_text(s.frame) : "Starting...";
     if (s.mode == 1) return "Recording";
     int n = 0;
-    while (n < kListed && menu_input_recording(n)) n++;
-    if (!n) return "None yet";
-    return std::to_string(n) + (n == kListed ? "+" : "") + (n == 1 ? " recording" : " recordings");
+    while (n <= kListed && menu_input_recording(n)) n++;   // (one past the page's: "16+" only when there are more)
+    if (!n) return last_path()[0] ? "1 recording" : "None yet";
+    return (n > kListed ? std::to_string(kListed) + "+" : std::to_string(n)) + (n == 1 ? " recording" : " recordings");
 }
 /// The page's Stop row (shown while one plays): where it is and how it goes
 std::string stop_cell() {
@@ -98,27 +100,40 @@ const char* hn_stop(int, int variant) {
     text = b;
     return text.c_str();
 }
-/// A recording row's line: why the last press did not play it, if it did not
-const char* hn_refused(int, int variant) {
-    if (variant == 0) return "That recording could not be played (made from the game's start, or not a recording).";
-    return variant < 0 ? menu_input_status().refused : nullptr;
+int pressed = -2;   // (the recording row pressed last: -1 Last recording, else its index; -2 none)
+/// A recording row's line: why the last press of it did not play it (or why the host gave it up), if so
+std::function<const char*(int, int)> hn_refused(int row) {
+    return [row](int, int variant) -> const char* {
+        if (variant == 0) return "That recording could not be played (made from the game's start, or not a recording).";
+        return variant < 0 && pressed == row ? menu_input_status().refused : nullptr;
+    };
 }
 bool playing() { return menu_input_status().mode == 2; }
+/// The last recording: made this run, or the folder's newest ("" none), as the host plays it
+const char* last_path() {
+    static MenuInputStatus s;
+    s = menu_input_status();
+    return s.mode == 0 ? s.path : "";
+}
 bool listed(int i) { return menu_input_recording(i) != nullptr; }
 /// A recording row pressed: played, or while one plays, that one stopped (whichever row the selection is on)
 void play_or_stop(int index) {
-    if (playing()) menu_input_play(0);
-    else if (index < 0) menu_input_play(1);
+    if (playing()) {
+        menu_input_play(0);
+        return;
+    }
+    pressed = index;
+    if (index < 0) menu_input_play(1);
     else menu_input_play_file(index);
 }
 void record_press() { menu_input_record(menu_input_status().mode != 1); }
 #endif
 
 // (the page's rows for the folder's recordings: a key each, the same label, the file in the value cell)
-const char* const kRecordingKeys[kListed] = {"@recording_1",  "@recording_2",  "@recording_3",  "@recording_4",
-                                             "@recording_5",  "@recording_6",  "@recording_7",  "@recording_8",
-                                             "@recording_9",  "@recording_10", "@recording_11", "@recording_12",
-                                             "@recording_13", "@recording_14", "@recording_15", "@recording_16"};
+const char* const kRecordingKeys[kListed] = {"recording_1",  "recording_2",  "recording_3",  "recording_4",
+                                             "recording_5",  "recording_6",  "recording_7",  "recording_8",
+                                             "recording_9",  "recording_10", "recording_11", "recording_12",
+                                             "recording_13", "recording_14", "recording_15", "recording_16"};
 } // namespace
 
 MENU_MODULE(input_recording) {
@@ -134,7 +149,7 @@ MENU_MODULE(input_recording) {
               .hint = MENU_HOOK(hn_record),
               .on_activate = MENU_HOOK(record_press),
               .verb = "Record"})
-        .row({.key = "@Play recording",
+        .row({.key = "play_recording",
               .label = "Play recording",
               .help = "The last recording and the ones in your folder, to play back from where they started: Link is taken "
                       "to that map and age and put there first. Your controller does nothing until it ends or you stop it.",
@@ -151,7 +166,7 @@ MENU_MODULE(input_recording) {
               .text = [](int v) { return std::string(tx_input_sync(v)); },
               .hint = hn_input_sync});
     auto page = menu::page("recordings");
-    page.row({.key = "@Stop playback",
+    page.row({.key = "stop_playback",
               .label = "Stop playback",
               .help = "Stops the recording playing now: the game is yours again from the next frame.",
               .kind = menu::Kind::Action,
@@ -160,21 +175,25 @@ MENU_MODULE(input_recording) {
               .hint = MENU_HOOK(hn_stop),
               .on_activate = MENU_HOOK([] { menu_input_play(0); }),
               .verb = "Stop"}, menu::order(5))
-        .row({.key = "@Last recording",
+        .row({.key = "last_recording",
               .label = "Last recording",
               .help = "The recording made last (this run's, or after a restart your folder's newest), from where it started.",
               .kind = menu::Kind::Action,
-              .shown = MENU_HOOK([] { return listed(0); }),
-              .text = MENU_HOOK([](int) { return recording_text(menu_input_recording(0)); }),
-              .hint = MENU_HOOK(hn_refused),
+              .shown = MENU_HOOK([] { return playing() || last_path()[0]; }),
+              .text = MENU_HOOK([](int) { return recording_text(playing() ? menu_input_status().path : last_path()); }),
+              .hint = MENU_HOOK(hn_refused(-1)),
               .on_activate = MENU_HOOK([] { play_or_stop(-1); }),
               .verb = "Play"}, menu::order(10))
-        .row({.key = "@No recordings yet",
+        .row({.key = "no_recordings",
               .label = "No recordings yet",
-              .help = "Record input, on the Debug tab, records what you do from Link's next update until you press it again; "
-                      "the recordings are listed here, newest first, and kept in your folder, recordings.",
+              .help = "Record input, on the Debug tab, records what you do from Link's next update until you press it again "
+                      "(here too: A or Enter starts one). The recordings are listed here, newest first, and kept in your "
+                      "folder, recordings.",
               .kind = menu::Kind::Action,
-              .shown = MENU_HOOK([] { return !playing() && !menu_input_recording(0); })}, menu::order(11));
+              .shown = MENU_HOOK([] { return !playing() && !last_path()[0] && !menu_input_recording(0); }),
+              .text = MENU_HOOK([](int) { return std::string(menu_input_status().mode == 1 ? "Recording" : "Record one"); }),
+              .on_activate = MENU_HOOK([] { menu_input_record(menu_input_status().mode != 1); }),
+              .verb = "Record"}, menu::order(11));
     for (int i = 0; i < kListed; i++)
         page.row({.key = kRecordingKeys[i],
                   .label = "Recording",
@@ -183,7 +202,7 @@ MENU_MODULE(input_recording) {
                   .kind = menu::Kind::Action,
                   .shown = MENU_HOOK([i] { return listed(i); }),
                   .text = MENU_HOOK([i](int) { return recording_text(menu_input_recording(i)); }),
-                  .hint = MENU_HOOK(hn_refused),
+                  .hint = MENU_HOOK(hn_refused(i)),
                   .on_activate = MENU_HOOK([i] { play_or_stop(i); }),
                   .verb = "Play"}, menu::order(20 + i));
 }

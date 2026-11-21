@@ -355,10 +355,14 @@ that went another way is seen, not taken for a result.
    action=stop` (its `path`). From the start: `HOS_INPUT_RECORD=<file>`. A recording to commit is a
    [route](reference/input.md#routes): `dev.py route record --save <name> --name <route>`. Record at the 60 cap with the
    Per frame step and `HOS_FIXED_TIME`, as a replay runs.
-2. **Play it on the change.** From the start, the exact way: `HOS_INPUT_PLAY=<file> HOS_REALTIME_STEP=0
-   HOS_FIXED_TIME=1767225600 HOS_FPS_MAX=60`, from the same save, through the queue (`--mode shared`). In a running
-   game: the bridge's `play path=<file>` (Link is taken to the recording's age and map and put at its start first), or
-   the Debug tab's Play recording page. Wait on `status`'s `recorder` until `mode` is `off` again.
+2. **Play it on the change**, through the queue (`--mode shared`), with `HOS_REALTIME_STEP=0
+   HOS_FIXED_TIME=1767225600 HOS_FPS_MAX=60` as it was recorded:
+   - **a recording made in the game** (the menu or the bridge's `record`): in a running game, the bridge's `play
+     path=<file>` or the Debug tab's Play recording page. Link is taken to the recording's age and map and put at its
+     start first, so it plays from wherever the game is. Wait on `status`'s `recorder` until `mode` is `off` again;
+   - **one made from the start** (`HOS_INPUT_RECORD`, a route): `HOS_INPUT_PLAY=<file>` from the same save. It starts at
+     Link's first update after the save's load, as the recording did, with nothing moved: the exact way. A recording
+     made in the game, played from the switches, starts where the save puts Link, not where it began, and diverges.
 3. **Read how it went.** The log's `input: playback over at frame N of N` line and the `HOS_INPUT_SYNC` line after it:
    how many updates were apart, the corrections, the largest. `input: the replay diverged at frame N` means the run went
    another way (a hit, a door missed) and nothing after it is the recording's: the result is not a test of the change.

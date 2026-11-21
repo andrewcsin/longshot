@@ -3898,22 +3898,31 @@ void menu_rumble_test() {
 // (longshot, issue 1113) the input recordings' rows (menu/input_recording.cpp): the host's input_record, input_play and
 // input_status (host/input_movie.c)
 static const char* input_refused;
+static bool input_status_stale = true;   // (a start or a stop: asked again at once)
 MenuInputStatus menu_input_status() {
+    // (asked by many rows' cells and shown hooks each frame: the host's answer kept for 50 ms, its lock taken once)
+    static MenuInputStatus kept;
+    static std::chrono::steady_clock::time_point at;
+    const auto now = std::chrono::steady_clock::now();
+    if (!input_status_stale && now - at < std::chrono::milliseconds(50)) return kept;
+    input_status_stale = false, at = now;
     MenuInputStatus s;
+    static char why[128];
     if (host && host->version >= 42 && host->input_status) {
         MkwVkInputStatus h{};
         host->input_status(&h);
         s.mode = h.mode, s.started = h.started, s.held = h.held, s.diverged = h.diverged;
         s.frame = h.frame, s.end = h.end, s.syncs = h.syncs, s.largest = h.largest;
         snprintf(s.path, sizeof s.path, "%s", h.path);
-        s.has_last = h.mode == 0 && h.path[0];
+        snprintf(why, sizeof why, "%s", h.why);
     }
-    s.refused = input_refused;
+    s.refused = input_refused ? input_refused : why[0] ? why : nullptr;   // (or why the host gave the last one up)
+    kept = s;
     return s;
 }
 void menu_input_record(int start) {
     if (!host || host->version < 42 || !host->input_record) return;
-    input_refused = nullptr;
+    input_refused = nullptr, input_status_stale = true;
     if (!host->input_record(start) && start) input_refused = "A recording or a playback is running: stop it first.";
 }
 /// The recordings folder's files, newest first, asked of the host at most once a second (the page draws every frame)
@@ -3937,6 +3946,7 @@ static void input_play(int start, int index) {
     const char* path = index >= 0 ? menu_input_recording(index) : nullptr;
     if (start && index >= 0 && !path) return;
     const int r = host->input_play(start, syncs[std::clamp(opts.input_replay_sync, 0, 3)], path);
+    input_status_stale = true;
     if (start && r == 1 && open_now.load()) {   // (the game in view while it plays: the compact bar, on Stop playback)
         tune_mode = true;
         if (cur_tab == TAB_RECORDINGS) tab_selected[TAB_RECORDINGS] = 0;

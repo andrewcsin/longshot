@@ -25,6 +25,7 @@ typedef struct MkwVkInputStatus {
     uint32_t frame, end, link_apart, syncs;
     float largest;   /* metres: Link's largest correction */
     char path[512];  /* the file recorded or played; with nothing, the last recording made ("" none) */
+    char why[128];   /* why the last playback was given up before its start ("" none) */
 } MkwVkInputStatus;
 typedef struct MkwVkMonitor {
     char id[512];             /* opaque persistent preference; never a runtime handle or list index */

@@ -484,6 +484,7 @@ static void host_input_status(MkwVkInputStatus *out) {
     out->mode = s.mode, out->started = s.started, out->held = s.held, out->diverged = s.diverged;
     out->frame = s.frame, out->end = s.end, out->link_apart = s.link_apart, out->syncs = s.syncs, out->largest = s.largest;
     snprintf(out->path, sizeof out->path, "%s", s.path);
+    snprintf(out->why, sizeof out->why, "%s", s.why);
 }
 static const MkwVkHost vk_host = {
     MKWVK_API_VERSION, host_log, hos_guest_base, hos_guest_size, hos_gpu_ptr, nvn_gpu_guest, nvn_gpu_read,

@@ -24,7 +24,7 @@ const char* tx_vsync(int v);   // (menu/display.cpp: V-Sync's choice, also Threa
 
 /// (an input recording now, the host's input_status: menu/input_recording.cpp's rows; refused: why the last start was not)
 struct MenuInputStatus {
-    int mode = 0, started = 0, held = 0, diverged = 0, has_last = 0;   // (mode 0 nothing, 1 recording, 2 playing)
+    int mode = 0, started = 0, held = 0, diverged = 0;   // (mode 0 nothing, 1 recording, 2 playing)
     unsigned frame = 0, end = 0, syncs = 0;
     float largest = 0;
     char path[512] = {};

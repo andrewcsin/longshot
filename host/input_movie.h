@@ -400,6 +400,7 @@ typedef struct {
     uint32_t frame, end, link_apart, link_checked, syncs, anchors, anchors_wanted;
     float largest;   /* (metres: Link's largest correction) */
     char path[512];  /* (the file recorded or played; nothing: the last recording made) */
+    char why[128];   /* (why the last playback started at run time ended before its start: "" none) */
 } HosInputMovieStatus;
 
 /* (a clock for the host's own decisions by time (host/oot_ocb_hold.c's hold, host/oot_tex_compact.c's gap): the wall clock,
@@ -465,7 +466,9 @@ static inline int movie_option_slot(int id) {
 static inline int movie_anchor_rebase(const MovieAnchor *a, size_t na, uint32_t n, uint32_t here, uint32_t *to) {
     if (n >= na) return 0;
     const int64_t shift = (int64_t)a[n].f - (int64_t)here;
-    if (shift > MOVIE_ANCHOR_SHIFT || shift < 0) return 0;   /* (never back: a replay at or past the anchor's frame waits there) */
+    /* (back by at most MOVIE_ANCHOR_GAP: a replay whose frame was taken from the clock before its hold applied (Link's update
+       before the frame's first read, or no read during the load) is a few frames past the anchor's; further back is not it) */
+    if (shift > MOVIE_ANCHOR_SHIFT || shift < -MOVIE_ANCHOR_GAP) return 0;
     *to = a[n].f;
     return 1;
 }

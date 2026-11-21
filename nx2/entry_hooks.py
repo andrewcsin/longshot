@@ -61,8 +61,10 @@ def hooks(host=HOST):
 
 
 def hooked_symbols(host=HOST):
-    """The symbols host/*.c defines ENTRY_HOOK_SYM hooks for, sorted, each with its size gate (memset>=8)"""
-    return sorted(s if not n else "%s>=%d" % (s, n) for s, n in hooks(host).items())
+    """The symbols host/*.c defines ENTRY_HOOK_SYM hooks for, sorted, each with its size gate (memset>=8) or, for an
+    ENTRY_HOOK_SYM_FN hook, its form (powf:fn): the lift's key reads these, and the two forms splice different lines"""
+    got = hooks(host)
+    return sorted(("%s>=%d" % (s, n) if n else s) + (":fn" if s in fn_form else "") for s, n in got.items())
 
 
 def line(sym, least=0, fn_addr=None):

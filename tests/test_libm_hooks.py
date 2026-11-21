@@ -14,6 +14,7 @@ from pathlib import Path
 
 ROOT = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(ROOT / "nx2"))
+sys.path.insert(0, str(ROOT / "tests"))   # (python -I leaves the check's own folder off the path: compiler_command)
 import kit  # noqa: E402,F401
 import a64_lift  # noqa: E402
 import entry_hooks  # noqa: E402
@@ -394,6 +395,7 @@ def parse(text):
 def run_case(exe, name, env):
     e = os.environ.copy()
     e.pop("HOS_NATIVE_LIBM", None)
+    e.pop("HOS_NATIVE_LIBM_LOG", None)   # (an inherited log switch would put counters in the quiet cases)
     e.update(env)
     r = subprocess.run([str(exe), name], env=e, capture_output=True, text=True)
     if r.returncode != 0:
@@ -548,7 +550,11 @@ def wrapper(exe):
 def main():
     splice()
     import tempfile
-    cc = os.environ.get("CC") or r"C:\Repos\OoT-Modding\build-hookshot\builder\llvm-mingw\bin\x86_64-w64-mingw32-clang.exe"
+    from compiler_command import compiler_command
+    cc = compiler_command("CC", "clang", "gcc")
+    if not cc[0]:
+        print("SKIP: wrapper (no C compiler: set CC)")
+        return
     with tempfile.TemporaryDirectory() as td:
         td = Path(td)
         (td / "hos.h").write_text(HOS, encoding="utf-8")
@@ -557,7 +563,7 @@ def main():
         (td / "fixture.c").write_text(FIXTURE, encoding="utf-8")
         exe = td / "libm_hooks.exe"
         env_h = str(ROOT / "gpu" / "vk" / "compat" / "longshot_env.h")
-        cmd = [cc, "-std=c11", "-O2", "-Wall", "-Werror", "-include", env_h, "-I", str(td),
+        cmd = cc + ["-std=c11", "-O2", "-Wall", "-Werror", "-include", env_h, "-I", str(td),
                str(td / "fixture.c"), "-o", str(exe)]
         r = subprocess.run(cmd, capture_output=True, text=True)
         if r.returncode != 0:

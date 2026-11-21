@@ -1427,8 +1427,9 @@ static int os_yield(void) {
 /* (longshot) HOS_YIELD_PAUSE=1 (experiment, off): a yield that kept its virtual core all along (hos_vcore_yield's answer:
    not one that gave it to a waiter and took the same core or another again) and does not give up the processor runs
    one CPU pause hint (YieldProcessor), so a thread that yields in a loop waiting for another one's work spins gently on
-   its processor instead of at full speed. Read once; the first yields of two threads can come at once, so the value is
-   published atomically (both read the same environment) */
+   its processor instead of at full speed. The 5 s "vcores:" line has the total of the yields that ran the hint
+   (hos_vcore_paused), so a run shows whether the hint ran at all. Read once; the first yields of two threads can come
+   at once, so the value is published atomically (both read the same environment) */
 static int yield_pause(void) {
     static int v = -1;
     int on = __atomic_load_n(&v, __ATOMIC_RELAXED);
@@ -1446,8 +1447,10 @@ HLE(_ZN2nn2os11YieldThreadEv) {
     const int kept = hos_vcore_yield();   /* (the virtual core's decision first, then the processor's) */
     if (os_yield())
         SwitchToThread();
-    else if (kept && yield_pause())
+    else if (kept && yield_pause()) {
         YieldProcessor();
+        hos_vcore_paused();
+    }
 }
 /* HOS_SLEEP_LOG=1 (diagnostic): guest sleeps by caller (LR) every 5 s: count, asked, slept */
 void hos_sleep_logged(int64_t ns, uint64_t lr) {
@@ -1836,6 +1839,7 @@ static HosThread *vc_owner[8];
 static HosThread *vc_queue[1024];
 static int vc_nq;
 static struct { int64_t takes, waits, wait_ns, max_ns, escapes, kicks, yields, boosts, long_waits, since; } vc_st;
+static int64_t vc_paused;   /* (hos_vcore_paused, outside vc_lock: atomic) */
 
 int hos_vcores_on(void) {
     static int on = -1;
@@ -1985,10 +1989,11 @@ static void vc_stats_locked(int64_t now) {
     if (!vc_st.since) vc_st.since = now;
     if (now - vc_st.since < 5000000000LL) return;
     hos_log("vcores: %lld takes, %lld waits (mean %.0f us, longest %.1f ms, %lld over HOS_VCORE_LOG_MS), %lld kicks, %lld yields, "
-            "%lld starved grants, %lld escapes in %.0f s",
+            "%lld starved grants, %lld escapes, %lld yields paused (HOS_YIELD_PAUSE, in steps of 64 a thread) in %.0f s",
             (long long)vc_st.takes, (long long)vc_st.waits, vc_st.waits ? vc_st.wait_ns / 1e3 / vc_st.waits : 0.0,
             vc_st.max_ns / 1e6, (long long)vc_st.long_waits, (long long)vc_st.kicks, (long long)vc_st.yields,
-            (long long)vc_st.boosts, (long long)vc_st.escapes, (now - vc_st.since) / 1e9);
+            (long long)vc_st.boosts, (long long)vc_st.escapes, (long long)__atomic_exchange_n(&vc_paused, 0, __ATOMIC_RELAXED),
+            (now - vc_st.since) / 1e9);
     memset(&vc_st, 0, sizeof vc_st);
     vc_st.since = now;
 }
@@ -2232,6 +2237,12 @@ int hos_vcore_yield(void) {
     HosThread *t = cur;
     return hos_vcores_on() && t ? vc_yield(t, 0) : 0;
 }
+/* HOS_YIELD_PAUSE: a yield ran the pause hint. Each thread adds its count to the 5 s line's total in steps of 64, so the
+   game's frequent yields do not all write one shared counter; a thread's last few (under 64) are not counted */
+void hos_vcore_paused(void) {
+    static _Thread_local int n;
+    if (++n == 64) n = 0, __atomic_fetch_add(&vc_paused, 64, __ATOMIC_RELAXED);
+}
 /* SleepConditionVariableSRW for guest threads: the core given up for the wait; after it the lock is let go while a
    core is taken again (waiting for a core while holding it could stall the thread that will wake the next waiter),
    so callers see a spurious wake-up and look at their condition again, as they do anyway */
@@ -2257,6 +2268,7 @@ int hos_vcore_away(void) { return 0; }
 void hos_vcore_back(void) {}
 void hos_vcore_checkpoint(void) {}
 int hos_vcore_yield(void) { return 0; }
+void hos_vcore_paused(void) {}
 int hos_cv_sleep(void *cv, void *lk, unsigned ms) {
     return SleepConditionVariableSRW((PCONDITION_VARIABLE)cv, (PSRWLOCK)lk, ms, 0);
 }

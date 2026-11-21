@@ -220,6 +220,7 @@ extern volatile int hos_chain_on;
 void hos_chain_note(int kind, uint64_t key, uint64_t lr);
 #define HOS_CHAIN(kind, key) do { if (__builtin_expect(hos_chain_on, 0)) hos_chain_note((kind), (key), 0); } while (0)
 int hos_vcore_yield(void);   /* (offers the core to a waiter as good; 1: the thread held it all along, 0: it gave it up) */
+void hos_vcore_paused(void);   /* HOS_YIELD_PAUSE: a yield ran the pause hint (the 5 s "vcores:" line's total) */
 int hos_cv_sleep(void *cv, void *srw_lock, unsigned ms);   /* SleepConditionVariableSRW (exclusive) for guest threads */
 void hos_thread_boost(int level);
 void hos_thread_stack(HosThread *t, uint64_t *addr, uint64_t *size);

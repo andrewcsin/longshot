@@ -21,6 +21,7 @@ VK = ROOT / "gpu" / "vk"
 
 STUBS = r'''
 #include <cstdarg>
+#include <array>
 #include <cstdint>
 #include <cstdio>
 #include <cstdlib>
@@ -247,7 +248,17 @@ def harness():
     tls = re.search(r"TLS_OBJECT\(handle_hits, (.+)\)\s*$", hits, re.M)
     if not tls:
         raise SystemExit("handle_hits is no longer a TLS_OBJECT: update this check")
-    hits = hits[:tls.start()] + "inline %s& handle_hits() { static %s m; return m; }\n" % (tls.group(1), tls.group(1))
+    def tls_inline(text, name):
+        m = re.search(r"TLS_OBJECT\(%s, (.+)\)\s*$" % name, text, re.M)
+        if not m:
+            return text, False
+        return text[:m.start()] + "inline %s& %s() { static %s m; return m; }\n" % (m.group(1), name, m.group(1)) + text[m.end():], True
+    hits, ok = tls_inline(hits, "handle_hits")
+    if not ok:
+        raise SystemExit("handle_hits is no longer a TLS_OBJECT: update this check")
+    hits, ok = tls_inline(hits, "view_fast")
+    if not ok:
+        raise SystemExit("view_fast is no longer a TLS_OBJECT: update this check")
     view_of = cut(draw, "VkImageView texture_view_of(", "/// A uniform buffer's descriptor range")
     for name, text in (("vk_draw.cpp", draw), ("vk_shader.cpp", shader)):
         if '#include "flat_map.h"' not in text:

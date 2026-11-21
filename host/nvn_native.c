@@ -2289,10 +2289,40 @@ static void pins_grow(void) {
     free(pins);
     pins = t, pin_slots = n;
 }
+/* (longshot) The object's bytes before its serial are what a copy is told apart by (pin_same: the whole object with the
+   serial as 0, and the serial is its last member) */
+_Static_assert(offsetof(nvn_tex, serial) + sizeof(uint64_t) == sizeof(nvn_tex), "nvn_tex: the serial is the last member");
+/* (longshot) HOS_NVN_TEX_COPY_CACHE=0: every texture a recording refers to goes through the table, as before; read once */
+static int tex_copy_cache_on(void) {
+    /* (read once, at the first texture a recording refers to. Threads recording at once can come first together: each
+       reads the switch, and the first answer stored is the one every thread keeps; -1 until then) */
+    static int v = -1;
+    int on = __atomic_load_n(&v, __ATOMIC_RELAXED);
+    if (on < 0) {
+        int unread = -1;
+        on = env_on_or("HOS_NVN_TEX_COPY_CACHE", 1);
+        if (!__atomic_compare_exchange_n(&v, &unread, on, 0, __ATOMIC_RELAXED, __ATOMIC_RELAXED)) on = unread;
+    }
+    return on;
+}
 static void tex_copy(const nvn_tex **dst, uint64_t t) {
     if (!t) { *dst = NULL; return; }
     const nvn_tex *o = (const nvn_tex *)gw(t, sizeof(nvn_tex));
     if (!o->serial) die("recording refers to an uninitialized texture object %#llx", (unsigned long long)t);
+    /* (longshot, HOS_NVN_TEX_COPY_CACHE) The copy this thread last got for the object at this address, when the object
+       still holds what that copy holds: the same copy the table below would find (it keeps one per content), without its
+       hash or its lock. Every SetRenderTargets and texture copy came through the table: FNV-1a a byte at a time over the
+       object and pin_lock taken exclusively, by every recording thread, for a texture bound the same way pass after
+       pass. A copy is never freed or moved (the table's slots are, the copies they point at are not), so the pointer
+       kept here stays good; a texture initialized again at the address (TOTK's transient targets: a new serial, the
+       same content) still compares equal, anything else goes to the table. Not measured yet */
+    static _Thread_local struct { uint64_t at; const nvn_tex *pin; } last[64];
+    const int cache = tex_copy_cache_on();
+    const unsigned k = (unsigned)((t >> 4) ^ (t >> 10)) & 63;
+    if (cache && last[k].at == t && !memcmp(last[k].pin, o, offsetof(nvn_tex, serial))) {
+        *dst = last[k].pin;
+        return;
+    }
     const uint64_t h = pin_hash(o);
     AcquireSRWLockExclusive(&pin_lock);
     if (__atomic_load_n(&npins, __ATOMIC_RELAXED) * 2 >= pin_slots) pins_grow();
@@ -2303,8 +2333,10 @@ static void tex_copy(const nvn_tex **dst, uint64_t t) {
         *pins[s] = *o;
         __atomic_fetch_add(&npins, 1, __ATOMIC_RELAXED);
     }
-    *dst = pins[s];
+    const nvn_tex *pin = pins[s];
+    *dst = pin;
     ReleaseSRWLockExclusive(&pin_lock);
+    if (cache) last[k].at = t, last[k].pin = pin;
 }
 NV(nvnCommandBufferCopyBufferToTexture) {
     nvn_p_copy_bt *r = REC(CB(P(0)), NOP_COPY_B2T, nvn_p_copy_bt);

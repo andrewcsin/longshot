@@ -128,6 +128,7 @@ SW(HOS_NVN_REC_SHIFT, tune, int, "16", "The page shift (12-24) the command recor
 SW(HOS_NVN_STRICT, diag, bool, "off: an unimplemented NVN call is logged once and answered 0", "Stops the game at the first NVN call that is not implemented.")
 SW(HOS_NVN_SYNC_BLOCK, attempt, bool, "off: nvnSyncWait honours the game's timeout", "An nvnSyncWait poll waits for the GPU without a timeout.")
 SW(HOS_NVN_SYNC_LOG, diag, int, "off", "Logs fences, sync waits and event reads with the caller: first 30000, or 400 from the n-th present.")
+SW(HOS_NVN_TEX_COPY_CACHE, kill, bool, "on: a recording thread keeps the texture copy it last got for each of 64 object addresses and reuses it while the object holds the same", "=0 (or false, off, no, empty; any other value is on) looks every texture up in the copies' table under its lock, as before. Read once, at the first texture a recording refers to.")
 SW(HOS_NVN_WATCH_DRAW, diag, string, "off", "Logs who records indexed draws of that index count (value is count[,after s]), first 60.")
 SW(HOS_NVN_WATCH_DRAW_THREAD, diag, string, "every thread", "Narrows HOS_NVN_WATCH_DRAW to draws recorded on threads whose name contains the value.")
 SW(HOS_NVN_WATCH_RT, diag, string, "off", "Logs who sets the render target at that guest address (hex), as guest call chains.")

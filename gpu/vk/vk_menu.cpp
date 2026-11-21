@@ -3866,6 +3866,36 @@ const char* motion_gyro_text(int v) { return tx_gyro(v); }
 void menu_rumble_test() {
     if (host && host->version >= 32 && host->rumble_test) host->rumble_test();
 }
+// (longshot, issue 1113) the input recordings' rows (menu/input_recording.cpp): the host's input_record, input_play and
+// input_status (host/input_movie.c)
+static const char* input_refused;
+MenuInputStatus menu_input_status() {
+    MenuInputStatus s;
+    if (host && host->version >= 42 && host->input_status) {
+        MkwVkInputStatus h{};
+        host->input_status(&h);
+        s.mode = h.mode, s.started = h.started, s.held = h.held, s.diverged = h.diverged;
+        s.frame = h.frame, s.end = h.end, s.syncs = h.syncs, s.largest = h.largest;
+        snprintf(s.path, sizeof s.path, "%s", h.path);
+        s.has_last = h.mode == 0 && h.path[0];
+    }
+    s.refused = input_refused;
+    return s;
+}
+void menu_input_record(int start) {
+    if (!host || host->version < 42 || !host->input_record) return;
+    input_refused = nullptr;
+    if (!host->input_record(start) && start) input_refused = "A recording or a playback is running: stop it first.";
+}
+void menu_input_play(int start) {
+    if (!host || host->version < 42 || !host->input_play) return;
+    static const int syncs[] = {0, 1, 60, 300};   // (Drift correction: Off, every update, every second, every 5 s)
+    const int r = host->input_play(start, syncs[std::clamp(opts.input_replay_sync, 0, 3)]);
+    input_refused = !start || r == 1 ? nullptr
+                    : r == -1      ? "No recording to play: record one first (Record input)."
+                    : r == -2      ? "The last recording starts on another map: go there first."
+                                   : "A recording or a playback is running: stop it first.";
+}
 
 void startup_fade_to(float f) { startup_fade.store(f, std::memory_order_relaxed); }
 

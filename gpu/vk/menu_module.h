@@ -44,6 +44,17 @@ void menu_save_options();
 void menu_redraw();   // (the menu drawn again at its next frame: a list it shows changed)
 bool menu_on_tab(const char* tab);   // (the menu is open on this tab (its id), not on a page of it)
 void menu_rumble_test();   // (Test vibration: a short buzz on the controller used last, the host's rumble_test)
+/// (an input recording now, the host's input_status: menu/input_recording.cpp's rows; refused: why the last start was not)
+struct MenuInputStatus {
+    int mode = 0, started = 0, held = 0, diverged = 0, has_last = 0;   // (mode 0 nothing, 1 recording, 2 playing)
+    unsigned frame = 0, end = 0, syncs = 0;
+    float largest = 0;
+    char path[512] = {};
+    const char* refused = nullptr;
+};
+MenuInputStatus menu_input_status();
+void menu_input_record(int start);   // (Record input: start 1, stop 0; the host's input_record)
+void menu_input_play(int start);     // (Play last recording: start 1 with Drift correction's choice, stop 0; input_play)
 namespace i18n {   // (vk_menu_i18n.h: the languages the language rows choose between)
 int lang_count();
 const char* lang_name(int index);

@@ -3,9 +3,9 @@
    memory, a controller read, then a present, every 2 ms; draws a frame as a case sets them), and the test is the client.
    tests/test_control.py builds and runs it.
 
-   control_test <folder> [quit | relaunch | level | mem | peersid]: the cases, quit (a child serving while the parent
-   asks it to quit), relaunch (the same, asked to start again), the HOS_CONTROL_MEM levels, or the memory cases at the
-   level in the environment. (Windows: peersid, HOS_CONTROL_PEER_SID's check; quitserve <pipe>, relaunchserve <pipe>
+   control_test <folder> [quit | relaunch | level | mem | mods | peersid]: the cases, quit (a child serving while the parent
+   asks it to quit), relaunch (the same, asked to start again), the HOS_CONTROL_MEM levels, the memory cases at the
+   level in the environment, or the mods' commands. (Windows: peersid, HOS_CONTROL_PEER_SID's check; quitserve <pipe>, relaunchserve <pipe>
    and servefail <pipe> are the children those start.) */
 #ifndef _GNU_SOURCE
 #define _GNU_SOURCE
@@ -259,6 +259,28 @@ static HosControlGame game = {
     .age = fake_age, .oot_state = fake_state, .oot_sample_ask = fake_sample_ask,
     .oot_sample_cancel = fake_sample_cancel, .oot_sample = fake_sample, .picture = fake_picture};
 
+/* ---- the fake game's mods (the "mods" capability: host/modapi/control_mods.c in the game) ---- */
+static int fake_dev(void) { return 1; }
+static char *fake_mods(void) {
+    static const char list[] = "{\"dev\":true,\"mods\":[{\"id\":\"local/x\",\"name\":\"X\",\"version\":\"1.0.0\","
+                               "\"state\":\"running\",\"why\":\"\",\"system\":false,\"canReload\":true,\"canRestart\":false,"
+                               "\"faults\":0,\"lastFault\":\"\"}],\"prompt\":{\"mod\":\"local/x\",\"kind\":\"request\"}}";
+    char *c = (char *)malloc(sizeof list);
+    if (c) memcpy(c, list, sizeof list);
+    return c;
+}
+static int reloads_asked;
+static int fake_mod_reload(const char *id, char *why, size_t cap) {
+    if (strcmp(id, "local/x")) return snprintf(why, cap, "no mod %s in this game", id), 0;
+    reloads_asked++;
+    return 1;
+}
+static char *fake_mod_logs(const char *id, int max) {
+    char *c = (char *)malloc(200);
+    if (c) snprintf(c, 200, "[{\"frame\":1,\"level\":\"info\",\"text\":\"%s %d\"}]", id, max);
+    return c;
+}
+
 static void *game_thread(void *unused) {
     (void)unused;
     for (;;) {
@@ -483,6 +505,77 @@ static DWORD wait_exit(HANDLE p, DWORD ms) {
     return code;
 }
 #endif
+
+/* the mods' commands: status's pid, dev and capabilities, the discovery file, mods, mod_reload, mod_logs, subscribe
+   mod_log (one mod's lines, or every mod's), and the control bridge's presses never answering the permission prompt the
+   list shows waiting (nothing the bridge does reaches it) */
+static void mods_case(const char *folder) {
+    static char discovery[1200];
+    snprintf(discovery, sizeof discovery, "%s/control.json", folder);
+    game.dev = fake_dev, game.mods = fake_mods, game.mod_reload = fake_mod_reload, game.mod_logs = fake_mod_logs;
+    game.discovery = discovery;
+    transport_name(folder, "mods");
+    CHECK(hos_control_serve(sock_path, &game));
+    start_thread(game_thread, NULL);
+    Client *c = dial();
+    static char line[70000];
+    ask(c, "{\"id\":1,\"cmd\":\"status\"}\n", "1", line, sizeof line, 2000);
+#ifdef _WIN32
+    const long pid = (long)GetCurrentProcessId();
+#else
+    const long pid = (long)getpid();
+#endif
+    CHECK(num_after(line, "\"pid\":") == pid && strstr(line, "\"dev\":true") && strstr(line, "\"capabilities\":[\"mods\"]"));
+    puts("PASS: status says the pid, dev mode and the mods capability");
+    FILE *f = fopen(discovery, "rb");
+    CHECK(f);
+    char text[2000] = "";
+    CHECK(fread(text, 1, sizeof text - 1, f) > 0);
+    fclose(f);
+    CHECK(num_after(text, "\"pid\":") == pid && strstr(text, "\"protocol\":1") && strstr(text, "\"socket\":") &&
+          strstr(text, "\"capabilities\":[\"mods\"]") && strstr(text, "\"version\":\"test\""));
+    puts("PASS: the discovery file names the socket, the pid and the capabilities");
+    ask(c, "{\"id\":2,\"cmd\":\"mods\"}\n", "2", line, sizeof line, 2000);
+    CHECK(strstr(line, "\"ok\":true") && strstr(line, "\"mods\":[{\"id\":\"local/x\"") && strstr(line, "\"prompt\":{\"mod\":\"local/x\"") &&
+          strstr(line, "\"frame\":"));
+    puts("PASS: mods lists the mods and the prompt that waits");
+    ask(c, "{\"id\":3,\"cmd\":\"mod_reload\",\"mod\":\"local/x\"}\n", "3", line, sizeof line, 2000);
+    CHECK(strstr(line, "\"ok\":true") && strstr(line, "\"queued\":true") && reloads_asked == 1);
+    ask(c, "{\"id\":4,\"cmd\":\"mod_reload\",\"mod\":\"local/nope\"}\n", "4", line, sizeof line, 2000);
+    CHECK(strstr(line, "\"error\":\"refused\"") && strstr(line, "no mod local/nope"));
+    ask(c, "{\"id\":5,\"cmd\":\"mod_reload\"}\n", "5", line, sizeof line, 2000);
+    CHECK(strstr(line, "\"error\":\"bad_request\""));
+    puts("PASS: mod_reload asks for a folder mod's reload, and refuses another with the game's reason");
+    ask(c, "{\"id\":6,\"cmd\":\"mod_logs\",\"mod\":\"local/x\",\"lines\":7}\n", "6", line, sizeof line, 2000);
+    CHECK(strstr(line, "\"ok\":true") && strstr(line, "\"lines\":[{\"frame\":1,\"level\":\"info\",\"text\":\"local/x 7\"}]"));
+    ask(c, "{\"id\":7,\"cmd\":\"mod_logs\",\"lines\":-1,\"mod\":\"local/x\"}\n", "7", line, sizeof line, 2000);
+    CHECK(strstr(line, "\"error\":\"bad_request\""));
+    puts("PASS: mod_logs gives a mod's last lines");
+    ask(c, "{\"id\":8,\"cmd\":\"subscribe\",\"events\":[\"mod_log\"],\"mod\":\"local/x\"}\n", "8", line, sizeof line, 2000);
+    CHECK(strstr(line, "\"events\":[\"mod_log\"]"));
+    hos_control_mod_log("local/other", "info", "not this one");
+    hos_control_mod_log("local/x", "debug", "a \"quoted\" line");
+    int got = 0;
+    for (int i = 0; i < 50 && !got; i++) {
+        if (!hear(c, line, sizeof line, 200)) continue;
+        CHECK(!strstr(line, "not this one"));
+        got = strstr(line, "\"event\":\"mod_log\"") && strstr(line, "\"mod\":\"local/x\"") &&
+              strstr(line, "\"level\":\"debug\"") && strstr(line, "\"text\":\"a \\\"quoted\\\" line\"");
+    }
+    CHECK(got);
+    ask(c, "{\"id\":9,\"cmd\":\"subscribe\",\"events\":[\"present\"],\"mod\":\"local/x\"}\n", "9", line, sizeof line, 2000);
+    CHECK(strstr(line, "\"error\":\"bad_request\""));
+    puts("PASS: subscribe mod_log streams one mod's lines");
+    /* the bridge's presses while a prompt waits: they go to the controller's read alone, and the prompt still waits */
+    ask(c, "{\"id\":10,\"cmd\":\"press\",\"buttons\":\"A\",\"frames\":3}\n", "10", line, sizeof line, 4000);
+    ask(c, "{\"id\":11,\"cmd\":\"sequence\",\"steps\":[{\"buttons\":\"A\",\"frames\":2},{\"buttons\":\"B\",\"frames\":2}]}\n",
+        "11", line, sizeof line, 4000);
+    ask(c, "{\"id\":13,\"cmd\":\"stick\",\"x\":1,\"y\":0,\"frames\":2}\n", "13", line, sizeof line, 4000);
+    ask(c, "{\"id\":12,\"cmd\":\"mods\"}\n", "12", line, sizeof line, 2000);
+    CHECK(strstr(line, "\"prompt\":{\"mod\":\"local/x\""));
+    puts("PASS: the bridge's presses do not answer the prompt");
+    paused = 1;
+}
 
 static void quit_case(const char *folder) {
     transport_name(folder, "quit");
@@ -724,6 +817,7 @@ int main(int argc, char **argv) {
     if (argc > 2 && !strcmp(argv[2], "relaunch")) return relaunch_case(argv[1]), 0;
     if (argc > 2 && !strcmp(argv[2], "level")) return level_unit(), 0;
     if (argc > 2 && !strcmp(argv[2], "mem")) return mem_case(argv[1]), 0;
+    if (argc > 2 && !strcmp(argv[2], "mods")) return mods_case(argv[1]), 0;
     static char line[70000];
 
 #ifndef _WIN32

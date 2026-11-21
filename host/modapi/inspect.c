@@ -68,8 +68,12 @@ static Ring *ring_of(const char *id, int make) {
     return r;
 }
 
+void (*modinspect_line_hook)(const char *id, int level, const char *line);
+
 void modinspect_log(const char *id, int level, const char *line) {
     if (!id || !line) return;
+    void (*const hook)(const char *, int, const char *) = __atomic_load_n(&modinspect_line_hook, __ATOMIC_ACQUIRE);
+    if (hook) hook(id, level, line);   /* (the control bridge's subscribe mod_log: host/modapi/control_mods.c) */
     take();
     Ring *r = ring_of(id, 1);
     if (r) {
@@ -352,6 +356,29 @@ static JSValue n_logs(JSContext *cx, JSValueConst this_val, int argc, JSValueCon
     put(&b, "]");
     JS_FreeCString(cx, id);
     return parsed(m, &b);
+}
+
+/* (the control bridge's mod_logs, host/modapi/control_mods.c: any thread) mod id's last max lines (at most what its ring
+   keeps), oldest first, as JSON (malloc'd; "[]" for a mod with none); NULL out of memory */
+char *modinspect_lines_json(const char *id, int max) {
+    Buf b = {0};
+    put(&b, "[");
+    take();
+    const Ring *r = id ? ring_of(id, 0) : NULL;
+    const int n = r ? (max > 0 && max < r->n ? max : r->n) : 0;
+    for (int i = 0; i < n; i++) {
+        const Line *l = &r->lines[(r->at - n + i + 2 * ring_lines()) % ring_lines()];
+        put(&b, "%s{\"frame\":%lld,\"level\":\"%s\",\"text\":", i ? "," : "", (long long)l->frame, level_name(l->level));
+        put_str(&b, l->text);
+        put(&b, "}");
+    }
+    give();
+    put(&b, "]");
+    if (b.bad) {
+        free(b.p);
+        return NULL;
+    }
+    return b.p;
 }
 
 /* The row of the id argument: 1 with its id (to JS_FreeCString), or 0 with ArgumentError pending */

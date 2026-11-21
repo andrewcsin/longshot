@@ -623,6 +623,15 @@ int modinspect_define(ModRt *m, JSValueConst native);
 /* (inspect.c) A line of a mod's own log, a fault or a stop: kept in its last lines (MODINSPECT_LOG_LINES) for logs(). Any
    thread (a worker's lines are its mod's) */
 void modinspect_log(const char *id, int level, const char *line);
+/* (inspect.c) given every line modinspect_log keeps, as it keeps it, when set (host/modapi/control_mods.c: the control
+   bridge's subscribe mod_log). Any thread */
+extern void (*modinspect_line_hook)(const char *id, int level, const char *line);
+/* (inspect.c) mod id's last max lines (max <= 0: all it keeps), oldest first, as JSON [{frame, level, text}] (malloc'd).
+   Any thread */
+char *modinspect_lines_json(const char *id, int max);
+/* (perms.c) the permission prompt that waits, if any: 1 with its mod's id and its kind (MKWVK_PROMPT_*). Any thread; the
+   answer is the menu's alone (modrt_prompt_answer) */
+int modrt_prompt_waiting(char *id, size_t cap, int *kind);
 #define MODINSPECT_LOG_LINES 50
 #define MODINSPECT_TEST_LINES 4000   /* (the game's test mode: a tested mod's whole log, as a test reads it) */
 

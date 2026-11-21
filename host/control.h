@@ -125,7 +125,22 @@ typedef struct HosControlGame {
     int (*play_start)(const char *path, int sync, float sync_max);
     void (*play_stop)(void);
     void (*recorder)(HosControlRecorder *out);
+    /* (the "mods" capability, host/modapi/control_mods.c; NULL: none) dev: 1 in dev mode (`longshot mod run`'s --mod-dev, a
+       test run). mods: the mods' last list as a JSON object {"dev", "mods": [...], "prompt"} (malloc'd; NULL before the
+       first). mod_reload: a folder mod's reload asked for, 1, or 0 with why. mod_logs: a mod's last max lines (0: all kept)
+       as a JSON array (malloc'd). Any thread; none answers a prompt or accepts anything */
+    int (*dev)(void);
+    char *(*mods)(void);
+    int (*mod_reload)(const char *id, char *why, size_t why_cap);
+    char *(*mod_logs)(const char *id, int max);
+    /* where the discovery file is written once the bridge listens (NULL: none): {"protocol", "pid", "socket", "version",
+       "dev", "capabilities"}, for a tool that looks for the running game (`longshot mod status`); the game's is
+       <game>/logs/control.json */
+    const char *discovery;
 } HosControlGame;
+
+/* (host/modapi/control_mods.c, any thread) a mod's own log line, for the clients that subscribed to mod_log */
+void hos_control_mod_log(const char *id, const char *level, const char *text);
 
 /* Listens on path and serves on a thread of its own. 0 when it could not (logged) */
 int hos_control_serve(const char *path, const HosControlGame *game);

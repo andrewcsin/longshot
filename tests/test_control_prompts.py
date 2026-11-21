@@ -23,7 +23,8 @@ from srccut import block   # noqa: E402
 
 ROOT = Path(__file__).resolve().parents[1]
 # (what the bridge's game glue may call of the mod runtime: listing, reload and the log; host/modapi/control_mods.c)
-MODRT_ALLOWED = {"modrt_control_mods", "modrt_control_reload", "modrt_control_logs", "modrt_dev_mode"}
+MODRT_ALLOWED = {"modrt_control_start", "modrt_control_frame", "modrt_control_mods", "modrt_control_reload",
+                 "modrt_control_logs", "modrt_dev_mode"}
 
 
 def code_only(text):

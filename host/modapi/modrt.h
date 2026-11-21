@@ -158,6 +158,8 @@ int modrt_content_again(const char *id, const char *romfs_dir, const char *cache
 
 /* (longshot) Dev mode (HOS_MODS_DEV=1, host/modapi/dev.c): 1 when it is on */
 int modrt_dev_mode(void);
+/* (longshot) host/hos_main.c, at the start: --mod-dev on the command line (`longshot mod run` passes it) turns dev mode on */
+void modrt_dev_args(int argc, char **argv);
 
 /* ---- (longshot) hot reload, every player's (host/modapi/watch.c; spec 7.6): the mods folder and mods.json watched while
    the game runs ---- */
@@ -300,6 +302,16 @@ void modrt_control_hook(int (*set)(const char *id, int on));
 int modrt_dev(int k, MkwVkModDev *out);
 /* A reload of running mod k asked for (the overlay's key): done at the next frame */
 void modrt_reload(int k);
+
+/* (longshot) The control bridge's mod commands (host/modapi/control_mods.c, host/control.c): sink given each mod's log line
+   from now on (any thread; NULL stops); the main thread's part (a GAME_PHASE_ACQUIRE callback); the last list of the mods as
+   JSON (malloc'd, NULL before the first); a reload of a folder mod asked for (1, or 0 with why); a mod's last lines as JSON
+   (malloc'd). None answers a prompt, grants or accepts anything */
+void modrt_control_start(void (*sink)(const char *id, const char *level, const char *text));
+void modrt_control_frame(void *user, uint64_t frame);
+char *modrt_control_mods(void);
+int modrt_control_reload(const char *id, char *why, size_t why_cap);
+char *modrt_control_logs(const char *id, int max);
 
 #ifdef __cplusplus
 }

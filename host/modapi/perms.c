@@ -422,6 +422,16 @@ int modrt_prompt_on(const char *id) {
     return asked;
 }
 
+int modrt_prompt_waiting(char *id, size_t cap, int *kind) {
+    take();
+    const Prompt *p = NULL;
+    for (int i = 0; i < nprompts && !p; i++)
+        if (!prompts[i].answered) p = &prompts[i];
+    if (p) snprintf(id, cap, "%s", p->id), *kind = p->kind;
+    give();
+    return p != NULL;
+}
+
 int modrt_prompt(MkwVkModPrompt *out) {
     static const char *names[32], *told[32];
     static char origin_names[32][ORIGIN_NAME];

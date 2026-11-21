@@ -1170,12 +1170,15 @@ void EmitContext::DefineGlobalMemoryFunctions(const Info& info) {
     // and must end that block (a return). Falls through after it)
     // (RX_VK_FOLLOW_STORES=1: writes and atomics through the table too; off by default, see the storage buffer pass)
     static const bool follow_stores{env_on("RX_VK_FOLLOW_STORES")};
-    // (longshot, mma_layout.h graphics_table_loads) a vertex or fragment stage that has the table: its loads through it alone (1), or
-    // the search kept and checked against it (2). Not where the render area's push block leaves no table (follow_pointers)
-    const bool graphics_table{graphics_table_loads != 0 && graphics_stage && wants_guest_pages &&
+    // (longshot, mma_layout.h graphics_table_loads) a vertex, fragment or compute stage that has the table, and the mesh fallback's
+    // task and mesh stages: its loads through it alone (1), or the search kept and checked against it (2, not the task and mesh
+    // stages: the miss log's buffer is not theirs). Not where the render area's push block leaves no table (follow_pointers)
+    const bool table_stage{graphics_stage || stage == Stage::Compute ||
+                           (mesh_fallback && (stage == Stage::Task || stage == Stage::Mesh))};
+    const bool graphics_table{graphics_table_loads != 0 && table_stage && wants_guest_pages &&
                               rescaling_push_constants.value != 0 && profile.supported_spirv >= 0x00010400};
     const bool table_alone{graphics_table && graphics_table_loads == 1};
-    const bool table_check{graphics_table && graphics_table_loads == 2};
+    const bool table_check{graphics_table && graphics_table_loads == 2 && stage != Stage::Task && stage != Stage::Mesh};
     // (longshot) size: the access's bytes. An access that runs past its 4 KB page is left to the miss path: the table maps pages one
     // by one, the next page may be another allocation's or none, and a 16-byte read at a page's end faulted the device (the culling
     // passes 53caac5f, b6122162 at a save's load)

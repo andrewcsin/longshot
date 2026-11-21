@@ -76,7 +76,8 @@ inline bool global_table_loop = false;
 // 12.3 ms a frame, 5.7 ms with its loads through the table, its 243 million loads the same words both ways. A storage buffer in a
 // virtual pool (from 1 TB) is not in the table and reads 0. On for Intel's Mesa driver (vk_coopmat.cpp); RX_VK_MESH_PAGES=0 or 1
 inline bool mesh_fallback_pages = false;
-// (longshot) Vertex and fragment stages' global loads through the guest page table alone, as mesh_fallback_pages does. The search
+// (longshot) Vertex, fragment and compute stages' global loads (and the mesh fallback's task and mesh stages') through the guest page
+// table alone, as mesh_fallback_pages does. The search
 // over every bound storage buffer, inlined at each load, made a vertex stage with 61 loads 585 ms of RADV's compile (44 ms through
 // the table). 1: the table alone; 2: the search kept, a load where the two disagree recorded in the miss log's buffer
 // (vk_draw.cpp gp_table_check_log). RX_VK_GP_TABLE

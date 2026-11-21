@@ -9,7 +9,7 @@ once is then wrong), a draw that stores to memory not dropping the batch, the sc
 came round onto used. The op kinds: the scan's kind_of, from the Ops the replay makes (its initializer cut from
 vk_replay.cpp too), answers as a walk of the list does for every opcode up to 4096 and a few huge ones, and keeps answering
 so once the list it was made from is overwritten: a table, not a walk of the list at each op (main before the table fails
-there). Their broken variants: the table shifted by one opcode, an op past rx_nvn.h's last answered Pass. The source checks:
+there). Their broken variants: the table shifted by one opcode, an op past the table answered Pass. The source checks:
 vk_draw.cpp drops the batch at a dispatch and at a draw whose program writes memory, reads the switch at each recording's
 start (through the host's A/B, version 36), and fills the ring once with 1s; the replay scans right after the game's barrier
 and names each mesh draw's op; and a GPU without mesh shaders in use (the compute fallback, which dispatches each indirect
@@ -40,8 +40,8 @@ def fail(msg):
 
 
 def live_code(text):
-    """text as the compiler sees it: comments blanked (string and character literals kept whole, so a `/*` or `//` in one
-    is not a comment) and `#if 0` ... `#endif` blocks blanked, up to an `#else`/`#elif` of their own"""
+    """Blank comments, and reject preprocessor directives rather than guessing which declarations are active."""
+    text = re.sub(r"\\\r?\n", "", text)
     out, i, n = [], 0, len(text)
     while i < n:
         if text.startswith("//", i):
@@ -63,19 +63,25 @@ def live_code(text):
             continue
         out.append(re.sub(r"[^\n]", " ", text[i:j]))
         i = j
-    kept, depth = [], 0
-    for line in "".join(out).split("\n"):
-        d = line.strip()
-        if depth:
-            if re.match(r"#\s*if", d):
-                depth += 1
-            elif re.match(r"#\s*endif", d) or (depth == 1 and re.match(r"#\s*(?:else|elif)\b", d)):
-                depth -= 1
-            line = ""
-        elif re.match(r"#\s*if\s+0\b", d):
-            depth, line = 1, ""
-        kept.append(line)
-    return "\n".join(kept)
+    result = "".join(out)
+    if re.search(r"^\s*#", result, re.MULTILINE):
+        raise ValueError("preprocessor directive in mesh_conv_at_barrier; cannot select the live declarations")
+    return result
+
+
+def check_conditional_rejected():
+    # The compiler selects the wrong count, while the inactive copy has the right one.
+    source = """#if 0 || 1
+static constexpr mesh_conv::Ops ops = make_ops(pass_ops, count - 1);
+#else
+static constexpr mesh_conv::Ops ops = make_ops(pass_ops, count);
+#endif
+"""
+    try:
+        live_code(source)
+    except ValueError:
+        return
+    fail("conditional Ops declarations were accepted")
 
 
 def source_checks(src):
@@ -114,9 +120,12 @@ def source_checks(src):
     if "da.op = p;" not in between(replay, "        case NOP_DRAW_MESH: {", "        case NOP_DISPATCH: {"):
         fail("vk_replay.cpp: a mesh draw does not carry its op")
     # (the list and the Ops made from it, as the replay makes them: `static const` before the table, `static constexpr` with
-    # it; cut from the code the compiler sees, and exactly one of each: a commented-out or disabled copy beside the live one
-    # would otherwise be cut instead of it, and the model would test that copy while the replay uses another)
-    at = live_code(block(replay, "void mesh_conv_at_barrier(VkCommandBuffer cmd, const uint8_t* next, const uint8_t* end"))
+    # it; reject directives in the function and require exactly one of each, so the model cannot silently select a different
+    # conditional declaration from the replay)
+    try:
+        at = live_code(block(replay, "void mesh_conv_at_barrier(VkCommandBuffer cmd, const uint8_t* next, const uint8_t* end"))
+    except ValueError as exc:
+        fail(str(exc))
     heads = list(re.finditer(r"\bstatic\s+(?:const|constexpr)\s+uint32_t\s+pass_ops\s*\[\s*\]\s*=\s*\{", at))
     mades = list(re.finditer(r"\bstatic\s+(?:const|constexpr)\s+mesh_conv::Ops\s+ops\s*(?:=\s*([^;]*?)|(\{[^;]*?\}));", at))
     if len(heads) != 1 or len(mades) != 1:
@@ -129,6 +138,7 @@ def source_checks(src):
 
 
 def main():
+    check_conditional_rejected()
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--cxx", default=os.environ.get("CXX", "clang++"))
     parser.add_argument("--source", type=Path, default=ROOT, help="a checkout to check (the negative control: main)")

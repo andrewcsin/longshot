@@ -13,7 +13,7 @@
 // Variants that must fail (argv[1]): align16 (slots at 16 bytes, as before: a later draw's x words land on y or z), no_drop
 // (a draw that stores to memory does not drop the batch), clearbuf_passes (the scan steps over buffer clears, which drop
 // nothing), no_hold (a slot the ring came round onto is used), rescan_before (the draws after the op a scan ended at converted
-// before the op is recorded), table_shift (each op answered as the op after it), past_pass (an op past rx_nvn.h's last
+// before the op is recorded), table_shift (each op answered as the op after it), past_pass (an op past the table
 // answered Pass).
 //
 // The op kinds first: kind_of, on the Ops made as the replay makes them, answers as a walk of the list (kind_of before the
@@ -281,7 +281,7 @@ mesh_conv::OpKind walk(const uint32_t* pass, size_t npass, uint32_t op) {
 // (kind_of, or a broken one: table_shift, past_pass)
 mesh_conv::OpKind kind_tested(const mesh_conv::Ops& ops, uint32_t op) {
     if (variant == "table_shift") return mesh_conv::kind_of(ops, op + 1);
-    if (variant == "past_pass" && op >= NOP_COUNT_) return mesh_conv::OpKind::Pass;
+    if (variant == "past_pass" && op >= mesh_conv::kOpTable) return mesh_conv::OpKind::Pass;
     return mesh_conv::kind_of(ops, op);
 }
 /// kind_of on ops answers as the walk of pass for every opcode up to 4096, each of rx_nvn.h's with one high bit set (an
@@ -303,10 +303,21 @@ bool kinds_match(const mesh_conv::Ops& ops, const uint32_t* pass, size_t npass, 
 // (made in a constant expression, as the replay's `static constexpr` Ops is: the model fails to build if it cannot be)
 constexpr uint32_t const_ops_list[] = {PASS_OPS};
 constexpr mesh_conv::Ops const_ops = REPLAY_OPS(const_ops_list);
+constexpr uint32_t boundary_pass[] = {mesh_conv::kOpTable, NOP_BEGIN};
+constexpr mesh_conv::Ops boundary_pass_ops = mesh_conv::make_ops(NOP_END, NOP_BARRIER, NOP_DRAW_MESH, boundary_pass, 2);
+constexpr mesh_conv::Ops boundary_draw_ops = mesh_conv::make_ops(NOP_END, NOP_BARRIER, mesh_conv::kOpTable, boundary_pass + 1, 1);
+static_assert(boundary_pass_ops.kind[NOP_BEGIN] == mesh_conv::OpKind::Pass);
+static_assert(boundary_pass_ops.kind[NOP_DRAW_MESH] == mesh_conv::OpKind::Draw);
+static_assert(boundary_draw_ops.kind[NOP_BEGIN] == mesh_conv::OpKind::Pass);
 } // namespace
 
 int main(int argc, char** argv) {
     variant = argc > 1 ? argv[1] : "";
+    if (mesh_conv::kind_of(boundary_pass_ops, mesh_conv::kOpTable) != mesh_conv::OpKind::Stop ||
+        mesh_conv::kind_of(boundary_draw_ops, mesh_conv::kOpTable) != mesh_conv::OpKind::Stop) {
+        printf("FAIL: out-of-range pass or draw opcode was not Stop\n");
+        return 1;
+    }
     // (the replay's list, from vk_replay.cpp, and its Ops made as the replay makes them; clearbuf_passes adds buffer clears)
     static const uint32_t plain_ops[] = {PASS_OPS}, clear_ops[] = {PASS_OPS, NOP_CLEAR_BUF};
     const mesh_conv::Ops plain = REPLAY_OPS(plain_ops), clear = REPLAY_OPS(clear_ops);

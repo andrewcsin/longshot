@@ -259,9 +259,9 @@ static Obj *obj_nockpt(uint64_t key, int kind) {   /* (the lookup) */
 }
 static int obj_cache_due;
 static void obj_cache_flush(void) {}
-/* (HOS_MUTEX_GUEST_ID at its default, 2: obj_at takes obj_by_word, here the fixture's lookup; the guest word is
-   test_obj_guest_id.py's) */
-static int mutex_guest_id(void) { return 2; }
+/* (HOS_MUTEX_GUEST_ID at its default, off: obj_at takes obj_nockpt, the fixture's lookup; set on, obj_by_word, here the
+   same lookup; the guest word is test_obj_guest_id.py's) */
+static int mutex_guest_id(void) { return 0; }
 static Obj *obj_by_word(uint64_t key, int kind, int mode) { (void)mode; return obj_nockpt(key, kind); }
 @OBJ@
 static void spin_until_free(Obj *o) { (void)o; }

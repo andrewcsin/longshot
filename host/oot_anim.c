@@ -1,4 +1,4 @@
-/* (longshot) HOS_NATIVE_ANIM: the game's skeletal animation maths on host code (host/anim_kernels.c). Off by default.
+/* (longshot) HOS_NATIVE_ANIM: the game's skeletal animation maths on host code (host/anim_kernels.c). On by default.
 
    nx2/oot_patches.py (patch_anim) puts "if (hos_anim_<address>(c, f_<address>)) return;" first in the lifted routines:
    - f_814f6c60 (main+0x14d6c60; NintendoWare g3d's additive blend of one bone, its rotation as three angles; called by
@@ -21,10 +21,11 @@
      records; below it run f_814ee4a0, f_814efd20, the frame wrap f_814efe40 and the key searches and cubic segments
      g3d's tables point at (anim_kernels.h says which the host takes).
 
-     HOS_NATIVE_ANIM=1      each on the host when it can be bit for bit the game's; anything else runs as lifted (a decline
-                            writes nothing first)
-     HOS_NATIVE_ANIM=check  both: the host kernel into a copy, then the lifted routine, then the two compared (the lifted
-                            result is the one kept); a difference is logged. For a look in the game, slow
+     HOS_NATIVE_ANIM unset / 1  each on the host when it can be bit for bit the game's; anything else runs as lifted (a
+                                decline writes nothing first)
+     HOS_NATIVE_ANIM=0          every call runs as lifted, as on main (the hook asks the switch and returns at once)
+     HOS_NATIVE_ANIM=check      both: the host kernel into a copy, then the lifted routine, then the two compared (the
+                                lifted result is the one kept); a difference is logged. For a look in the game, slow
 
    What the host may take is anim_kernels.h's subset, under the lift's own gate for native float (a64_suyu.h FPX1,
    RECOMP_FPX_OPEN: FPCR at its default but FZ, FPSR.IXC already set): then the Arm routine raises no flag the guest has not
@@ -48,11 +49,11 @@ static int anim_mode(void) {
     if (m < 0) {
         const char *v = getenv("HOS_NATIVE_ANIM");
         int unset = -1;
-        m = !env_on("HOS_NATIVE_ANIM") ? ANIM_OFF : (v && (v[0] | 0x20) == 'c') ? ANIM_CHECK : ANIM_ON;
+        m = !env_on_or("HOS_NATIVE_ANIM", 1) ? ANIM_OFF : (v && (v[0] | 0x20) == 'c') ? ANIM_CHECK : ANIM_ON;
         if (__atomic_compare_exchange_n(&mode, &unset, m, 0, __ATOMIC_RELAXED, __ATOMIC_RELAXED) && m)
             hos_log("anim: the skeletal animation maths (f_814f6c60, f_814f7080, f_814f0620, f_814f5430, f_81500200) on the host%s "
                     "(HOS_NATIVE_ANIM)",
-                    m == ANIM_CHECK ? ", each call checked against the lifted routine" : "");
+                    m == ANIM_CHECK ? ", each call checked against the lifted routine" : ", on by default; =0 runs them lifted");
     }
     return m;
 }

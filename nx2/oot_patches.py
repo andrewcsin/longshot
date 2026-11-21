@@ -46,7 +46,7 @@ Each is a runtime switch where it can be, so the game's own path stays reachable
   HOS_OOT_BARRIER_WAIT=0, the sleeps as lifted.
 - The skeletal animation maths on host code with HOS_NATIVE_ANIM (host/oot_anim.c, host/anim_kernels.c): the additive
   blends of one bone (f_814f6c60, f_814f7080), the animation curves of one bone (f_814f0620) and a bone's rotation rows
-  (f_814f5430), and the skinning palette's loops in f_81500200, only where they give the game's bits; off by default, and anything the host does not take runs as lifted. The supported build only; a function
+  (f_814f5430), and the skinning palette's loops in f_81500200, only where they give the game's bits; on by default (HOS_NATIVE_ANIM=0 runs all of it lifted), and anything the host does not take runs as lifted. The supported build only; a function
   not found once is left as it is, with a warning.
 """
 import collections
@@ -1628,7 +1628,7 @@ def patch_anim_places(source):
 
 def patch_anim(source):
     """The skeletal animation routines of ANIM_FUNCS each return at once when their hos_anim_<address> did the call: with
-    HOS_NATIVE_ANIM on, where the host gives the game's bits (host/oot_anim.c); off, or for anything it does not take, the
+    HOS_NATIVE_ANIM on (the default), where the host gives the game's bits (host/oot_anim.c); off (=0), or for anything it does not take, the
     function runs as lifted. (the text, the functions of ANIM_FUNCS found in it, hooked now or before)"""
     found = []
     for a in ANIM_FUNCS:

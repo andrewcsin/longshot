@@ -4,8 +4,8 @@
   second run changes nothing.
 - host/oot_anim.c, built as it is with host/anim_kernels.c over a small guest window of its own (and the page of main's
   pointer to the sine table), with a stand-in for the lifted routine that counts its calls:
-  - off (unset or 0): the hook never answers; the lifted routine runs;
-  - on: a blend is answered with the kernel's bytes in the record x1 + 0x50 * w3 (w3 negative too), the record's page
+  - off (0 or off): the hook never answers; the lifted routine runs;
+  - on (unset or 1): a blend is answered with the kernel's bytes in the record x1 + 0x50 * w3 (w3 negative too), the record's page
     marked for the GPU mirror, FPSR left as it was; the hook leaves to the lifted routine (writing nothing) the blender's
     multiplicative mode, an FPCR other than the default (FZ apart), FPSR.IXC clear, a record or result past the window, a
     record over the result or the blender's flag byte, and inputs the kernel declines;
@@ -508,7 +508,7 @@ def main():
                        [str(tmp / "fixture.c"), str(tmp / "oot_anim.c"), str(tmp / "anim_kernels.c"), "-lm", "-o", str(exe)],
                        check=True)
         env = {k: v for k, v in os.environ.items() if k != "HOS_NATIVE_ANIM"}
-        for mode, value in (("off", None), ("off", "0"), ("on", "1"), ("check", "check")):
+        for mode, value in (("on", None), ("off", "0"), ("off", "off"), ("on", "1"), ("check", "check")):
             run_env = dict(env) if value is None else dict(env, HOS_NATIVE_ANIM=value)
             r = subprocess.run([str(exe), mode], env=run_env, capture_output=True, text=True)
             print("\n".join(line for line in r.stdout.splitlines() if line.startswith("PASS")))

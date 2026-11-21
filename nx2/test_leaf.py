@@ -46,6 +46,8 @@ import kit
 import nso2  # noqa: F401
 import insn
 import fastvec
+import fpxkeep
+import fpx_helpers
 import guest_locals
 import lift_fixes
 import suyu_rt_fixes
@@ -76,6 +78,8 @@ guest_locals.install()
 guest_locals.install_plain()
 lift_fixes.install()
 suyu_rt_fixes.install()
+fpxkeep.install()   # (as nx2/lift.py: its rescues in the kit's wrappers, then, with A64_FPX_LEAF=1, those wrappers as leaves)
+fpx_helpers.install()
 poll.install()
 
 SCRATCH_SIZE = 0x100000

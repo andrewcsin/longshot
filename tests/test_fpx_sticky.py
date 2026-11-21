@@ -4,11 +4,13 @@ game-free: bit-exact with the exact body.
 a64_lift.py's a64_fpx_mul32_fma32 and a64_fpx_fma32_fma32 (the cold wrappers lifted code calls when the inline fast path
 cannot prove its result) try a64_fpx_sticky32 before the exact body recomp_fpe_fma32: when every FPSR flag the Arm op
 could raise is already set, one hardware FMA (or multiply) is the Arm result. This builds what the real build builds,
-a64_fpx.h from a64_lift.fpx_header() and a64_suyu.h / a64_suyu.c from a64_rtgen.py with nx2/suyu_rt_fixes.py (through
-suyu's translator, a64emit.cpp, built here at -O0 into a temporary folder), and compiles tests/fpx_sticky_test.c against
-the real rt/a64.h at the build's FP flags (-ffp-contract=off -O2) twice: at -march=x86-64-v3 (RECOMP_FPX_FMA64: both
-ops rescued) and at -march=x86-64-v2 (what host_march() gives a CPU without AVX2: FMUL's rescue is a plain multiply and
-FMLA's must decline every case). The v2 build runs on any x86-64-v2 CPU, whether or not it has AVX2. In each build:
+a64_fpx.h from a64_lift.fpx_header() with nx2/fpxkeep.py and nx2/fpx_helpers.py (A64_FPXKEEP's rescues) in both forms
+the lift writes: main's (A64_FPX_LEAF unset) and the leaves (A64_FPX_LEAF=1, the rescues in the rests), and a64_suyu.h /
+a64_suyu.c from a64_rtgen.py with nx2/suyu_rt_fixes.py (through suyu's translator, a64emit.cpp, built here at -O0 into
+a temporary folder), and compiles tests/fpx_sticky_test.c against the real rt/a64.h at the build's FP flags
+(-ffp-contract=off -O2), for each form twice: at -march=x86-64-v3 (RECOMP_FPX_FMA64: both ops rescued) and at
+-march=x86-64-v2 (what host_march() gives a CPU without AVX2: FMUL's rescue is a plain multiply and FMLA's must decline
+every case). The v2 build runs on any x86-64-v2 CPU, whether or not it has AVX2. In each build:
   - the lifted route: guest FMUL, FNMUL, FMADD and FMLA (by element) S words, hand-encoded, through a64emit.translate and
     a64_lift.op_text (the lifter's per-instruction pipeline, so the C calls the outlined wrapper as lifted code does) and
     hot_text (the hot functions' form), against the same words translated with FPX off (the exact body inline): the
@@ -28,7 +30,7 @@ and each wrapper's value and FPSR must equal recomp_fpe_fma32's for:
 The rescues are counted inside the generated wrappers (an A64_FPX_STICKY_PROBE() the driver defines; empty in the real
 build): both builds must see FMUL rescues, v3 FMLA rescues and v2 none, and a rescue under a closed gate (an FPCR
 control bit but FZ set, or IXC clear) fails. That last check is what guards FIZ/AH/NEP: the exact body models none of
-them, so comparing values could not tell. About 35-50 s here.
+them, so comparing values could not tell. About 35-65 s a form here.
 
 It has teeth (each by hand, then restored):
   - suyu_rt_fixes not installed: v3's fast run fails (exit 4, the midpoints fall back);
@@ -68,6 +70,7 @@ import toolchain  # noqa: E402
 RANDOM_TRIPLES, SEED, SWEEP_STRIDE, FAST_CASES = 8000000, 20261109, 97, 8000000
 FLAGS = ["-ffp-contract=off", "-fno-strict-aliasing", "-O2"]   # (nx2/build.py's lifted-code FP flags, with -march=)
 BUILDS = (("x86-64-v3", 1), ("x86-64-v2", 0))   # (-march, EXPECT_FMA: whether RECOMP_FPX_FMA64 holds there)
+FORMS = (("main", False), ("leaf", True))   # (a64_fpx.h as main's lift writes it, and with A64_FPX_LEAF=1)
 
 
 def skip(why):
@@ -154,8 +157,29 @@ def lifted_cases(a64emit, a64_lift, used):
     return "\n".join(out) + "\n"
 
 
-def generate(cxx, tmp, flags):
-    """a64_fpx.h, a64_suyu.h, a64_suyu.c and fpx_lifted.h, by the generators the lift runs (a64emit built into tmp)"""
+def fpx_header(shapes, leaf):
+    """a64_lift.fpx_header (as generate() installed it) in main's form, or with leaf the leaves: A64_FPX_LEAF set to
+    that for this call only"""
+    import a64_lift
+    saved = os.environ.pop("A64_FPX_LEAF", None)
+    if leaf:
+        os.environ["A64_FPX_LEAF"] = "1"
+    try:
+        return a64_lift.fpx_header(shapes)
+    finally:
+        os.environ.pop("A64_FPX_LEAF", None)
+        if saved is not None:
+            os.environ["A64_FPX_LEAF"] = saved
+
+
+def write_fpx_h(tmp, shapes, leaf):
+    with open(os.path.join(tmp, "a64_fpx.h"), "w", newline="\n") as f:
+        f.write(fpx_header(shapes, leaf))
+
+
+def generate(cxx, tmp, flags, leaf=False):
+    """a64_fpx.h (main's form, or with leaf the leaves), a64_suyu.h, a64_suyu.c and fpx_lifted.h, by the generators the
+    lift runs (a64emit built into tmp); returns a64_fpx.h's shapes"""
     dll = os.path.join(tmp, "a64emit.dll" if os.name == "nt" else "liba64emit.so")
     build([cxx, "-std=c++20", "-O0", "-shared", "-Wno-everything", "-o", dll, os.path.join(KIT, "lift", "a64emit.cpp")]
           + flags + ([] if os.name == "nt" else ["-fPIC"]), "a64emit")
@@ -166,6 +190,10 @@ def generate(cxx, tmp, flags):
     import a64emit
     import suyu_rt_fixes
     suyu_rt_fixes.install()   # (as nx2/lift.py does)
+    import fpxkeep
+    import fpx_helpers
+    fpxkeep.install()   # (as nx2/lift.py does: A64_FPXKEEP's rescues in the kit's wrappers,
+    fpx_helpers.install()   # then, with A64_FPX_LEAF=1, the wrappers as leaves, those rescues in their rests)
     used = set()
     try:
         a64_rtgen.write(tmp)
@@ -177,8 +205,9 @@ def generate(cxx, tmp, flags):
             a64emit._lib = None
     with open(os.path.join(tmp, "fpx_lifted.h"), "w", newline="\n") as f:
         f.write(lifted)
-    with open(os.path.join(tmp, "a64_fpx.h"), "w", newline="\n") as f:   # (the guest words' shapes, and the two the
-        f.write(a64_lift.fpx_header(used | {("mul32", "fma32", 2, 3), ("fma32", "fma32", 3, 3)}))   # runs call by name)
+    shapes = used | {("mul32", "fma32", 2, 3), ("fma32", "fma32", 3, 3)}   # (the guest words', and the two the runs call
+    write_fpx_h(tmp, shapes, leaf)                                          # by name)
+    return shapes
 
 
 def main():
@@ -195,23 +224,26 @@ def main():
     t0 = time.time()
     failed, ran = [], []
     with tempfile.TemporaryDirectory(prefix="longshot-fpx-sticky-") as tmp:
-        generate(cxx, tmp, target_flags(cxx, tmp))
-        for march, fma in BUILDS:
-            exe = os.path.join(tmp, "fpx_sticky_test_%s.exe" % march)
-            build([cc] + target_flags(cc, tmp) + ["-march=" + march] + FLAGS +
-                  ["-DEXPECT_FMA=%d" % fma, "-D_CRT_SECURE_NO_WARNINGS", "-I" + os.path.join(KIT, "rt"), "-I" + tmp,
-                   os.path.join(ROOT, "tests", "fpx_sticky_test.c"), os.path.join(tmp, "a64_suyu.c"), "-o", exe],
-                  "the driver at " + march)
-            for args in (["lifted"], ["fast", str(FAST_CASES), str(SEED)], ["random", str(RANDOM_TRIPLES), str(SEED)],
-                         ["sweep", str(SWEEP_STRIDE)]):
-                r = run([exe] + args)
-                print(r.stdout.rstrip())
-                if r.returncode == 3:
-                    print("fpx sticky: %s skipped (this CPU is not %s)" % (march, march))
-                    break
-                ran.append(march)
-                if r.returncode:
-                    failed.append("%s %s" % (march, args[0]))
+        shapes = generate(cxx, tmp, target_flags(cxx, tmp))
+        for form, leaf in FORMS:
+            write_fpx_h(tmp, shapes, leaf)
+            print("fpx sticky: a64_fpx.h in %s form (A64_FPX_LEAF=%s)" % (form, "1" if leaf else "unset"))
+            for march, fma in BUILDS:
+                exe = os.path.join(tmp, "fpx_sticky_test_%s_%s.exe" % (form, march))
+                build([cc] + target_flags(cc, tmp) + ["-march=" + march] + FLAGS +
+                      ["-DEXPECT_FMA=%d" % fma, "-D_CRT_SECURE_NO_WARNINGS", "-I" + os.path.join(KIT, "rt"), "-I" + tmp,
+                       os.path.join(ROOT, "tests", "fpx_sticky_test.c"), os.path.join(tmp, "a64_suyu.c"), "-o", exe],
+                      "the driver at %s (%s form)" % (march, form))
+                for args in (["lifted"], ["fast", str(FAST_CASES), str(SEED)], ["random", str(RANDOM_TRIPLES), str(SEED)],
+                             ["sweep", str(SWEEP_STRIDE)]):
+                    r = run([exe] + args)
+                    print(r.stdout.rstrip())
+                    if r.returncode == 3:
+                        print("fpx sticky: %s skipped (this CPU is not %s)" % (march, march))
+                        break
+                    ran.append(march)
+                    if r.returncode:
+                        failed.append("%s %s %s" % (form, march, args[0]))
     if not ran:
         skip("this CPU is not x86-64-v2")
     if failed:

@@ -31,6 +31,7 @@ import kit
 import nso2  # noqa: F401  (DT_RELR)
 import insn
 import fastvec   # (longshot) TBL/EXT, vector loads, DUP and FMUL by element as single vector instructions
+import fpx_helpers   # (longshot) FPX1's wrappers as leaves, and their fast paths in host/asm/fpx.S (A64_FPX_LEAF, off by default; the build's switch)
 import oot_patches   # (longshot) the game's patches: asked which functions they change (nx2/guest_locals.py)
 import guest_locals as local_regs   # (longshot) registers and flags as C locals (A64_LOCAL_REGS, A64_LOCAL_FLAGS): nx2/guest_locals.py
 import vecfp   # (longshot) SSE fast paths for the lane-by-lane float forms (A64_VECFP): wraps insn's translate
@@ -66,6 +67,7 @@ lift_fixes.install()
 entry_hooks.install()   # (host/*.c's ENTRY_HOOK_SYM hooks at the entry of their SDK functions: add() below)
 suyu_rt_fixes.install()
 fpxkeep.install()   # (after fastvec's: it edits the kit's lane routes and wraps fpx_header around fastvec's)
+fpx_helpers.install()   # (around fpxkeep's fpx_header: with A64_FPX_LEAF=1 a64_fpx.h's wrappers as leaves, fpxkeep's rescues in their rests)
 
 
 def module_of(img, pc):

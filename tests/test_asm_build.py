@@ -244,14 +244,27 @@ class ModulePlan(unittest.TestCase):
         self.assertEqual(vk, ["vk_vk_draw.o"] + self.VK_KERNELS)
         self.assertEqual(jobs, vk, "RX_VK_ONLY compiles the renderer's jobs alone")
 
+    def test_a_kernel_left_out(self):
+        """leave_out (host/asm/fpx.S with RX_FPX_ASM off): that kernel neither compiled nor linked, the others as before"""
+        with mock.patch.object(build, "HOST", str(self.host)), mock.patch.object(build, "GPU", str(self.gpu)), \
+                mock.patch.dict(build._HEADER_DIGESTS, clear=True), mock.patch.dict(build.DEPFILE_JOBS, clear=True):
+            jobs, game, vk = build.plan_modules("cc", str(self.objs), list(self.game), list(self.renderer), True,
+                                                str(self.vk), False, ("crc.S",))
+        names = lambda paths: [os.path.basename(p) for p in paths]
+        self.assertEqual(names(game), ["code_0.o", "host_hos.o", "host_asm_hash.o", "host_lsasm_hash.o"])
+        self.assertEqual(names(vk), ["vk_vk_draw.o"] + self.VK_KERNELS)
+        self.assertEqual(names(j[2] for j in jobs), names(game) + names(vk))
+
     def test_main_plans_and_links_through_it(self):
-        """main() plans with it (the runtime when it compiles host/, the renderer's folder when it builds the renderer) and
-        writes the two link lists it gives"""
+        """main() plans with it (the runtime when it compiles host/, the renderer's folder when it builds the renderer, fpx.S
+        left out unless fpx_asm_on) and writes the two link lists it gives"""
         src = (ROOT / "nx2" / "build.py").read_text(encoding="utf-8")
         main = src[src.index("\ndef main("):]
         self.assertEqual(main.count("plan_modules("), 1)
         self.assertIn("    jobs, objs, vk_objs = plan_modules(cc, obj_dir, jobs, vk_jobs, bool(host_srcs), "
-                      "vk if build_vk else None, vk_only)", main)
+                      "vk if build_vk else None, vk_only,\n"
+                      "                                       () if fpx_asm else (\"fpx.S\",))", main)
+        self.assertIn("    fpx_asm = fpx_asm_on(gen, a.standalone)", main)
         self.assertEqual(main.count("asm_jobs("), 0, "a kernel planned outside plan_modules")
         self.assertIn("for o in objs))", main[main.index('rsp = os.path.join(out, "objs.rsp")'):])
         self.assertIn("for o in vk_objs))", main[main.index('vrsp = os.path.join(out, "vk_objs.rsp")'):])

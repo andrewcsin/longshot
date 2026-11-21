@@ -678,16 +678,18 @@ def asm_jobs(cc, folder, obj_dir, prefix):
     return jobs
 
 
-def plan_modules(cc, obj_dir, jobs, vk_jobs, runtime, vk, vk_only):
+def plan_modules(cc, obj_dir, jobs, vk_jobs, runtime, vk, vk_only, leave_out=()):
     """The build's compile jobs and what each module links, the hand-written x86-64 kernels joined: (the jobs, the game's
     objects, the renderer's). jobs: the game's (the lift's, the runtime's, the libraries'); vk_jobs: the renderer's, none
     when it is not built (RX_GAME_ONLY, or no Vulkan headers). runtime: the build compiles the runtime (host/, a standalone
     build), which links host/asm's kernels and gpu/asm's; vk: the renderer's folder when it is built, which links
     gpu/vk/asm's and gpu/asm's (gpu/asm's are compiled for each module, an object each). vk_only (RX_VK_ONLY): the
-    renderer's jobs alone, the game neither compiled nor linked. tests/test_asm_build.py runs it"""
+    renderer's jobs alone, the game neither compiled nor linked. leave_out: host/asm kernels (file names) neither
+    compiled nor linked (fpx.S without fpx_asm_on). tests/test_asm_build.py runs it"""
     common = os.path.join(GPU, "asm")
     if runtime:
-        jobs = jobs + asm_jobs(cc, os.path.join(HOST, "asm"), obj_dir, "host_asm_") + \
+        jobs = jobs + [j for j in asm_jobs(cc, os.path.join(HOST, "asm"), obj_dir, "host_asm_")
+                       if os.path.basename(j[1]) not in leave_out] + \
             asm_jobs(cc, common, obj_dir, "host_lsasm_")
     if vk:
         vk_jobs = vk_jobs + asm_jobs(cc, os.path.join(vk, "asm"), obj_dir, "vk_asm_") + \
@@ -696,6 +698,23 @@ def plan_modules(cc, obj_dir, jobs, vk_jobs, runtime, vk, vk_only):
     jobs = list(vk_jobs) if vk_only else jobs + vk_jobs
     theirs = set(vk_objs)
     return jobs, [j[2] for j in jobs if j[2] not in theirs], vk_objs
+
+
+def fpx_asm_on(gen, standalone):
+    """(longshot) RX_FPX_ASM: the FPX wrappers of nx2/fpx_helpers.py ASM_SHAPES (single-precision FMLA family, FADD,
+    FSUB, FSQRT; double FADD, FSUB) from host/asm/fpx.S, in the standalone build (where the runtime's kernels are
+    linked) of a lift whose gen/a64_fpx.h has the six as leaves (lifted with A64_FPX_LEAF=1, off by default). Read
+    by each build: unset or any other value on; 0, false, off, no (any case) or empty off, which compiles the C leaves
+    and leaves fpx.S out (its jumps name the C rests, defined only with it). A flag of every lifted object
+    (-DA64_FPX_ASM): changing it compiles them again and keeps the lift (make_game.py COMPILE_ONLY_ENV).
+    tests/test_fpx_asm_switch.py"""
+    if not standalone or os.environ.get("RX_FPX_ASM", "1").strip().lower() in ("", "0", "false", "off", "no"):
+        return False
+    fpx_h = os.path.join(gen, "a64_fpx.h")
+    if not os.path.isfile(fpx_h):
+        return False
+    with open(fpx_h, encoding="utf-8") as f:
+        return "#define A64_FPX_ASM_ON 1" in f.read()
 
 
 def cpm_dirs(work=None):
@@ -1805,6 +1824,9 @@ def main():
     tp_stamp = third_party_objects.stamp(cc, toolchain.find("clang++"), target(), THIRD_PARTY_CPU, vulkan_headers())
     tp_deps = b"third-party " + tp_stamp.encode()
     fl = flags(gen, rt64, OPT, True) + (["-DA64_POLL_CTX"] if a.dll else [])   # (the shim's poll takes the context: rtgen.py)
+    fpx_asm = fpx_asm_on(gen, a.standalone)   # (host/asm/fpx.S's six FPX wrappers, or the C leaves)
+    if fpx_asm:
+        fl += ["-DA64_FPX_ASM"]
     # (which Longshot this is, for the log's first line and the Insert menu: given to host/version.c and gpu/vk/vk_version.cpp
     # only, two one-line files, so a new version (every source change moves its fingerprint) compiles them and nothing else)
     stamp_def = version.define()
@@ -2192,7 +2214,8 @@ def main():
                             ["-O2", "-g0", "-Wno-everything", '-DPGO_ENV="RX_VK_PGO_FILE"'],
                             tree_headers(POSIX) if LINUX else b""))
     vk_only = kit.env_on("RX_VK_ONLY")   # (the renderer alone, the game's objects as they are)
-    jobs, objs, vk_objs = plan_modules(cc, obj_dir, jobs, vk_jobs, bool(host_srcs), vk if build_vk else None, vk_only)
+    jobs, objs, vk_objs = plan_modules(cc, obj_dir, jobs, vk_jobs, bool(host_srcs), vk if build_vk else None, vk_only,
+                                       () if fpx_asm else ("fpx.S",))
     # (the third-party code's objects the release compiled: into the object cache by their keys, so compile_one links them.
     # Only an object of the same key is taken, which a set made with other sources, flags, compiler or headers does not have:
     # nx2/third_party_objects.py)

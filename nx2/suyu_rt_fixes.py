@@ -13,6 +13,9 @@
    180 ns a call). The early exit gives the same value and the same FPSR in the common case (tests/test_fma_soft.py) and
    leaves every other case to the exact body. Off with HOS_FMA_FAST=0; compiled out where RECOMP_FPX_FMA64 holds.
 
+3. a64_suyu.c defines A64_FPX_IMPL: there, and only there, a64_fpx.h defines the C rests of the wrappers whose fast path is
+   host/asm/fpx.S (nx2/fpx_helpers.py ASM_SHAPES); a64_rt.c, the other A64_RT_IMPL file, does not.
+
 Each change is a text substitution required to match exactly once, so a refreshed a64-kit that moved these lines fails
 here loudly.
 """
@@ -42,6 +45,8 @@ _FMA_HEAD = "RECOMP_FPE_COLD uint64_t recomp_fpe_fma%d(GuestContext* c,uint64_t 
 _FMA_EARLY = ("#if RECOMP_FMA_SOFT\n{ int _ix; if (recomp_fma_soft_on() && !(c->fpcr & RECOMP_FPX_FPCR_MASK) && "
               "recomp_fma_soft%d(_a, _b, _z, &_v, &_ix)) { RECOMP_FMA_SOFT_PROBE(%d); if (_ix) c->fpsr |= 16; return _v; } }\n"
               "#endif\n")
+_RT_IMPL = "#define A64_RT_IMPL   /* (the out-of-line definitions: rt/a64.h inlines them elsewhere) */\n"
+_FPX_IMPL = "#define A64_FPX_IMPL  /* (longshot) a64_fpx.h's rests of host/asm/fpx.S, defined here once */\n"
 
 
 def fma_soft_text():
@@ -50,8 +55,8 @@ def fma_soft_text():
 
 
 def patch_c(c):
-    """the generated runtime C with nx2/fma_soft.h and its early exits in the two FMA exact bodies"""
-    subst = [(_INCLUDE, _INCLUDE + fma_soft_text())]
+    """the generated runtime C with nx2/fma_soft.h and its early exits in the two FMA exact bodies, and A64_FPX_IMPL"""
+    subst = [(_INCLUDE, _INCLUDE + fma_soft_text()), (_RT_IMPL, _RT_IMPL + _FPX_IMPL)]
     for w, probe in ((32, 0), (64, 1)):
         subst.append((_FMA_HEAD % w, _FMA_HEAD % w + _FMA_EARLY % (w, probe)))
     for old, new in subst:

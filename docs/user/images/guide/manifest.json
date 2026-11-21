@@ -954,7 +954,7 @@
       },
       "reviewed_source": {
         "repository": "https://git.magicbean.dev/MagicBeanDev/Longshot",
-        "revision": "eee321b64a0ad410ef8b17d564e2c75414586724",
+        "revision": "94be25010fcdeedc66b9ae825ead92f074a2beb5",
         "files": {
           "assets/longshot.png": "9186c5ea9c3c5d4b22725d3dbffd4eb81a8965f66cebbcfa1c492423b9defb2b",
           "gpu/render/nvn_api.h": "f40e44b4b63aa20892399547167d367a652c1ed0793ca4a0f9299a8988289b82",
@@ -1041,7 +1041,7 @@
           "gpu/vk/vk_fsr3fi.h": "9fbcdd19069b4a0c3318ba832e256662fff51f9a516d71eab209fd43e337e0b1",
           "gpu/vk/vk_fsr4.h": "f577f70073044c9c9bc5a85c9ced40d569a312ca25d7e4ad349d776ccb96507e",
           "gpu/vk/vk_imgui.h": "89246a2eb2ceab0320634a8cab24b4a7608389666192bcad740477d9b0b6c106",
-          "gpu/vk/vk_internal.h": "ca53d9b0dfb9cead2629a26ae3a18e46453ae8b3be099190bac2c9175936ffc4",
+          "gpu/vk/vk_internal.h": "3064e0cc28ed3e278d3adbcb07d0c6f5747f2151ba3d91dcca68ed076a44cb92",
           "gpu/vk/vk_loader.h": "00639b30657abed6ca089d9c15dd45321f2ab7fd33974e1b009f86957ccdd7f6",
           "gpu/vk/vk_menu.cpp": "49e893299e69de44f53851742a8b0ced911107898f8555fd837dec7880f0182a",
           "gpu/vk/vk_menu.h": "54ff4a16a8bc9732d33b15c0378ba55ad6581bdf75804f392459efedfbd0fdf9",
@@ -1104,7 +1104,7 @@
         "contains_save_data": false,
         "contains_private_paths": false,
         "font_source": "Bundled Libertinus Sans Regular/Bold and Serif Semibold; third_party/fonts/libertinus/OFL.txt.",
-        "notes": "Recaptured from main f1f2dc5b using the updated game-free fixture. The banner, six tabs, visible Graphics rows, Quality preset help and keyboard prompts were compared with the previous proposed rc.8 capture. The version, scrollbar and layout pixels changed. No game, live monitor probe, save, private path or game-derived asset is used. The first Graphics view remains a Quality preset illustration with illustrative Custom values. For Sprint Toggle, the 1280×720 RGB render at 2a74b3f2 matched the retained Graphics image and the same render on main 40bfceb0 outside the version text at the upper right. The only intervening change to the capture inputs at 27a16d06 is in the Controls binding grid help for the left stick. Graphics does not draw that grid. The captured image is retained. At eee321b6 (#1801) the only change to the capture inputs is gpu/vk/device_policy.h's equal_depth_bias default on Intel's Windows driver for Battlemage (0xE2xx), a draw-time depth margin: the menu fixture has no GPU and draws no policy value, so the Graphics image is retained (not re-rendered)."
+        "notes": "Recaptured from main f1f2dc5b using the updated game-free fixture. The banner, six tabs, visible Graphics rows, Quality preset help and keyboard prompts were compared with the previous proposed rc.8 capture. The version, scrollbar and layout pixels changed. No game, live monitor probe, save, private path or game-derived asset is used. The first Graphics view remains a Quality preset illustration with illustrative Custom values. For Sprint Toggle, the 1280×720 RGB render at 2a74b3f2 matched the retained Graphics image and the same render on main 40bfceb0 outside the version text at the upper right. The only intervening change to the capture inputs at 27a16d06 is in the Controls binding grid help for the left stick. Graphics does not draw that grid. The captured image is retained. At 9e76f6b6 (#343) the only change to the capture inputs is a field added to gpu/vk/vk_internal.h's device struct (subgroup_ops, the GPU's subgroup operations), read only by the shader profile: the menu fixture has no GPU and draws nothing from it, so the Graphics image is retained (not re-rendered). At eee321b6 (#1801) the only change to the capture inputs is gpu/vk/device_policy.h's equal_depth_bias default on Intel's Windows driver for Battlemage (0xE2xx), a draw-time depth margin: the menu fixture has no GPU and draws no policy value, so the Graphics image is retained (not re-rendered)."
       }
     },
     {

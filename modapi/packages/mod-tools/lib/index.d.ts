@@ -227,14 +227,16 @@ export interface FakeUi {
   submit(target: UiQuery | UiNode, text?: string): this;
   focus(target: UiQuery | UiNode): this;
   blur(target: UiQuery | UiNode): this;
-  layout(target: UiQuery | UiNode, size: { width: number; height: number }): this;
+  /** The game lays a node out at `size`: its onLayout hears it next frame. A fullscreen Window's, left out, is the screen's
+   *  (its body under the title bar: 1920 x 1026). */
+  layout(target: UiQuery | UiNode, size?: { width: number; height: number }): this;
   /** The player closes a window: hidden at once, the game has the input back; the mod hears `close` next frame. */
   close(windowId: string): this;
   /** The player drags a window by its title bar and drops it at `at` (its frame's top-left, kept on the 1920x1080 screen):
-   *  it has the input, and its onMove hears where next frame. */
+   *  it has the input, and its onMove hears where next frame. A fullscreen one cannot be dragged (it throws). */
   move(windowId: string, at: { x: number; y: number }): this;
   /** The player resizes a resizable window by its corner (its width and its body's height, kept between 320 x 120 and the
-   *  screen): its onResize hears it next frame. */
+   *  screen): its onResize hears it next frame. A fullscreen one cannot be resized (it throws). */
   resize(windowId: string, size: { width: number; height: number }): this;
   /** The pointer over a Canvas of the window with the input, in its own virtual px: its onPointer hears it next frame
    *  (kind "move" when left out). */

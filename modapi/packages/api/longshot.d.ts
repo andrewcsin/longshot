@@ -7242,6 +7242,10 @@ declare module "longshot/ui" {
     /** The player may resize it by its bottom-right corner; its width and height are then the player's until the mod's
      *  change. */
     resizable?: boolean;
+    /** It fills the whole screen (an ultrawide's too), under the title bar the game draws with the mod's name and its close
+     *  box; the player can neither drag nor resize it, and x, y, width, height and resizable are not used while it is set.
+     *  For a window the player opened on purpose (a key of the mod's), usually mounted with focus: true. */
+    fullscreen?: boolean;
     /** The player dropped it there (its title bar dragged): its frame's top-left, kept on the screen. Keep it (storage) and
      *  give it back as x and y to open it there again. */
     onMove?: (at: { x: number; y: number }) => void;

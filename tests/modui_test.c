@@ -350,7 +350,7 @@ static int images_and_canvases(void) {
     return 0;
 }
 
-/* (6) a window's place and resizing, and the move, resize and pointer events */
+/* (6) a window's place, resizing and fullscreen, and the move, resize and pointer events */
 static int windows_and_pointers(void) {
     ModRt *w = mod("w");
     ModRt *run[1] = {w};
@@ -360,7 +360,7 @@ static int windows_and_pointers(void) {
     CHECK(commit(w, "[[\"create\",1,\"Window\",{\"id\":\"insp\",\"x\":300,\"y\":40,\"resizable\":true,\"onMove\":true,"
                     "\"onResize\":true,\"width\":900,\"height\":600}],[\"create\",2,\"Canvas\",{\"width\":400,\"height\":200,"
                     "\"onPointer\":true}],[\"insert\",1,2,0],[\"mount\",1,\"window\",{\"id\":\"insp\"}],"
-                    "[\"create\",3,\"Window\",{\"id\":\"plain\"}],[\"mount\",3,\"window\",{\"id\":\"plain\"}]]"));
+                    "[\"create\",3,\"Window\",{\"id\":\"plain\",\"fullscreen\":true,\"width\":500}],[\"mount\",3,\"window\",{\"id\":\"plain\"}]]"));
     const MkwVkUiSnapshot *s = frame();
     CHECK(s && s->version == 6 && surfaces(s, MKWVK_UI_SURFACE_WINDOW) == 2);
     const MkwVkUiSurface *a = NULL, *b = NULL;
@@ -371,6 +371,8 @@ static int windows_and_pointers(void) {
         }
     CHECK(a && b && a->placed == (MKWVK_UI_PLACED_X | MKWVK_UI_PLACED_Y) && a->x == 300 && a->y == 40 && a->resizable);
     CHECK(!b->placed && !b->resizable && b->x == 0 && b->y == 0);   /* (the renderer's cascade place) */
+    CHECK(b->fullscreen && !a->fullscreen);   /* (the whole screen: the renderer's, its width prop not sent) */
+    CHECK(!(s->nodes[b->root].flags & MKWVK_UI_FLAG_HAS_WIDTH) && (s->nodes[a->root].flags & MKWVK_UI_FLAG_HAS_WIDTH));
     const MkwVkUiNode *root = &s->nodes[a->root], *cv = by_id(s, "w", 2);
     CHECK((root->events & MKWVK_UI_WANT_MOVE) && (root->events & MKWVK_UI_WANT_RESIZE) && (cv->events & MKWVK_UI_WANT_POINTER));
     CHECK(commit(w, "[[\"set\",1,{\"x\":null}]]"));   /* (one taken off: the other kept) */
@@ -380,6 +382,8 @@ static int windows_and_pointers(void) {
     CHECK(refused(w, "[[\"set\",1,{\"x\":-5}]]"));
     CHECK(refused(w, "[[\"set\",1,{\"x\":9000}]]"));
     CHECK(refused(w, "[[\"set\",1,{\"resizable\":1}]]"));
+    CHECK(refused(w, "[[\"set\",1,{\"fullscreen\":\"yes\"}]]"));
+    CHECK(refused(w, "[[\"create\",9,\"Column\",{\"fullscreen\":true}]]"));
     CHECK(refused(w, "[[\"create\",9,\"Hud\",{\"x\":1}]]"));
     CHECK(refused(w, "[[\"create\",9,\"Text\",{\"onPointer\":true}]]"));
     CHECK(refused(w, "[[\"create\",9,\"Canvas\",{\"onMove\":true}]]"));

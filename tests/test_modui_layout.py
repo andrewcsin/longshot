@@ -9,7 +9,8 @@ the bottom, at their anchors); the virtual screen at 16:9, ultrawide (the HUD to
 21:9 at 1440 lines and 4:3; the navigation between controls by direction; and the windows' frames and the mouse's hits on
 them (gpu/vk/vk_modui.cpp modui_tick): a window centred, its cascade place offsetting it, its close box the title bar's
 height square at its right end (the box drawn inside it), a click found on the front window first, on its close box, its
-title bar or its body, none outside every window or in the gap between two, and the frames scaled to pixels as drawn.
+title bar or its body, none outside every window or in the gap between two, the frames scaled to pixels as drawn, and a
+fullscreen window's frame (the whole screen, an ultrawide's too, its title bar at the top, no grip).
 And an Image's size: its picture's own, one side given and the other in proportion, no wider than its room, 64 while it
 loads; and every built-in icon (gpu/vk/modui_icons.cpp) drawn inside its 24 x 24 box, strokes included, with something
 to show.
@@ -388,6 +389,13 @@ int main() {
         const WindowFrame big = window_frame_at(v, 300, 300, 2400, 1200, false);   /* (larger than it: at its top-left) */
         CHECK(near(big.frame.x, 0) && near(big.frame.y, 0));
         CHECK(near(scaled(g, scr.scale, scr.ox, scr.oy).grip.w, kGrip * 2 / 3) && scaled(a, 1, 0, 0).grip.w == 0);
+        /* a fullscreen one: the whole screen (an ultrawide's too), its title bar at the top, no grip */
+        const Rect wide = screen_for(3440, 1440, false).v;
+        const WindowFrame fs = window_frame_full(wide);
+        CHECK(near(fs.frame.x, 0) && near(fs.frame.y, 0) && near(fs.frame.w, wide.w) && near(fs.frame.h, 1080) && wide.w > 2500);
+        CHECK(near(fs.body.y, kTitleBar) && near(fs.body.h, 1080 - kTitleBar) && near(fs.close.x, wide.w - kTitleBar));
+        CHECK(fs.grip.w == 0 && window_at({fs}, fs.frame.w - 3, fs.frame.h - 3, &part) == 0 && part == kBody);
+        CHECK(window_at({fs}, 5, 5, &part) == 0 && part == kTitle);
         float rw = 100, rh = 50;   /* (a resize: kept between the smallest and the screen's room) */
         window_size_clamp(v, &rw, &rh);
         CHECK(near(rw, kWindowMinW) && near(rh, kWindowMinBody));

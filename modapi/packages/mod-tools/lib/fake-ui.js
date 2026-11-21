@@ -110,6 +110,7 @@ const P = {
   x: ["num", 0, 8192, set("Window")],
   y: ["num", 0, 8192, set("Window")],
   resizable: ["bool", 0, 0, set("Window")],
+  fullscreen: ["bool", 0, 0, set("Window")],
   onMove: ["event", 0, 0, set("Window")],
   onResize: ["event", 0, 0, set("Window")],
   onPointer: ["event", 0, 0, set("Canvas")],
@@ -1066,7 +1067,16 @@ export class FakeUi {
     return this;
   }
 
+  /** The game lays a node out at size (the size its onLayout hears); a fullscreen Window's, left out, is the screen's: its
+   *  body under the title bar, 1920 x 1026 */
   layout(target, size) {
+    if (!size) {
+      const n = typeof target === "object" && target !== null && !(target instanceof RegExp) && "id" in target
+        && this._nodes.get(target.id)?.type === target.type ? this._raw(target) : this._raw(this.find(target));
+      if (n.type !== "Window" || !n.props.fullscreen)
+        throw new Error(`layout(): the ${n.type} (node ${n.id}) needs a size: only a fullscreen Window's is the screen's`);
+      size = { width: 1920, height: 1080 - 54 };
+    }
     this._post(target, "layout", { width: size.width, height: size.height });
     return this;
   }
@@ -1091,6 +1101,8 @@ export class FakeUi {
   move(windowId, at) {
     const m = this._openWindow(windowId);
     const n = this._nodes.get(m.node);
+    if (n.props.fullscreen)
+      throw new Error(`the window "${windowId}" is fullscreen: the player cannot drag it`);
     const w = n.props.width ?? 720, h = n.props.height ?? 400;
     const x = Math.max(0, Math.min(at.x, 1920 - w)), y = Math.max(0, Math.min(at.y, 1080 - (54 + h)));
     this._focused = m.node;   // (a drag starts with a click: it has the input)
@@ -1104,8 +1116,9 @@ export class FakeUi {
   resize(windowId, size) {
     const m = this._openWindow(windowId);
     const n = this._nodes.get(m.node);
-    if (!n.props.resizable)
-      throw new Error(`the window "${windowId}" is not resizable: the player cannot resize it`);
+    if (!n.props.resizable || n.props.fullscreen)
+      throw new Error(`the window "${windowId}" is ${n.props.fullscreen ? "fullscreen" : "not resizable"}: the player cannot `
+        + "resize it");
     const width = Math.max(320, Math.min(size.width, 1840)), height = Math.max(120, Math.min(size.height, 1000 - 54));
     this._focused = m.node;
     if (n.props.onResize)

@@ -52,7 +52,7 @@ enum {
     P_DISABLED, P_FOCUS_KEY, P_AUTO_FOCUS, P_SRC, P_NAME, P_ACTION, P_KEY, P_REGION, P_ANCHOR, P_MARGIN, P_ID,
     P_AT, P_OFFSET, P_MAX_DISTANCE, P_FADE, P_OCCLUDE, P_BILLBOARD, P_METRES, P_FIT, P_TINT,
     P_ON_PRESS, P_ON_CHANGE, P_ON_SUBMIT, P_ON_FOCUS, P_ON_BLUR, P_ON_CLOSE, P_ON_LAYOUT,
-    P_X, P_Y, P_RESIZABLE, P_ON_MOVE, P_ON_RESIZE, P_ON_POINTER,
+    P_X, P_Y, P_RESIZABLE, P_FULLSCREEN, P_ON_MOVE, P_ON_RESIZE, P_ON_POINTER,
     P_COUNT
 };
 
@@ -140,6 +140,8 @@ static const Prop props_table[P_COUNT] = {
     [P_X] = {"x", K_NUM, -1, 0, 8192, NULL, E(WINDOW)},
     [P_Y] = {"y", K_NUM, -1, 0, 8192, NULL, E(WINDOW)},
     [P_RESIZABLE] = {"resizable", K_BOOL, -1, 0, 0, NULL, E(WINDOW)},
+    /* (the whole virtual screen, under the game's title bar: x, y, width, height and resizable unused while it is set) */
+    [P_FULLSCREEN] = {"fullscreen", K_BOOL, -1, 0, 0, NULL, E(WINDOW)},
     [P_ON_MOVE] = {"onMove", K_EVENT, -1, MKWVK_UI_WANT_MOVE, 0, NULL, E(WINDOW)},
     [P_ON_RESIZE] = {"onResize", K_EVENT, -1, MKWVK_UI_WANT_RESIZE, 0, NULL, E(WINDOW)},
     [P_ON_POINTER] = {"onPointer", K_EVENT, -1, MKWVK_UI_WANT_POINTER, 0, NULL, E(CANVAS)},
@@ -180,6 +182,7 @@ typedef struct UiProps {
     float metres;             /* World (P_METRES): its height in the world, metres; 0 its own size on the screen */
     float x, y;               /* Window (P_X, P_Y): its frame's top-left, virtual px */
     uint8_t resizable;        /* Window (P_RESIZABLE) */
+    uint8_t fullscreen;       /* Window (P_FULLSCREEN) */
     ModUiImage *image;        /* Image (P_SRC): one of the tree's references to its image (ui_images.h) */
 } UiProps;
 
@@ -494,6 +497,7 @@ static void clear_prop(UiProps *p, int k) {
     case P_X: p->x = 0; break;
     case P_Y: p->y = 0; break;
     case P_RESIZABLE: p->resizable = 0; break;
+    case P_FULLSCREEN: p->fullscreen = 0; break;
     case P_FIT: n->fit = MKWVK_UI_FIT_CONTAIN; break;
     case P_TINT: n->color = MKWVK_UI_COLOR_DEFAULT, n->rgb = 0; break;
     default:
@@ -603,6 +607,7 @@ static int apply_prop(Batch *b, UiProps *p, int t, const char *name, const ModJs
         case P_AUTO_FOCUS: bit = MKWVK_UI_FLAG_AUTOFOCUS; break;
         case P_BILLBOARD: p->billboard = (uint8_t)on; break;
         case P_RESIZABLE: p->resizable = (uint8_t)on; break;
+        case P_FULLSCREEN: p->fullscreen = (uint8_t)on; break;
         }
         if (d->kind == K_EVENT) n->events = on ? n->events | (uint32_t)d->lo : n->events & ~(uint32_t)d->lo;
         else n->flags = on ? n->flags | bit : n->flags & ~bit;
@@ -2088,6 +2093,9 @@ static void surfaces_of(Build *bd, int kind) {
                                               ((p->has >> P_Y & 1) ? MKWVK_UI_PLACED_Y : 0) : 0);
                 s.x = win_el ? p->x : 0, s.y = win_el ? p->y : 0;
                 s.resizable = (uint8_t)(win_el && p->resizable);
+                s.fullscreen = (uint8_t)(win_el && p->fullscreen);
+                /* (a fullscreen window's width and height props unused: the renderer lays it out at the screen's) */
+                if (s.fullscreen) bd->nodes[root].flags &= ~(uint32_t)(MKWVK_UI_FLAG_HAS_WIDTH | MKWVK_UI_FLAG_HAS_HEIGHT);
             }
             bd->surfaces[bd->nsurfaces++] = s;
         }

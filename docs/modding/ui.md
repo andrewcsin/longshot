@@ -215,7 +215,7 @@ What it shows is sent at the end of the frame's `update`, so it is on the screen
 |---|---|---|
 | HUD | `<Hud region anchor margin>` | over the game, under the Insert menu, in a cell of the screen's 3x3 grid (`region`: `"top-left"` ... `"bottom-right"`); hidden while the game hides its own HUD, unless mounted with `{ hideWithGame: false }` ([below](#the-hud-with-the-games)); never takes input; 8 roots a mod |
 | World | `<World at offset maxDistance fade occlude billboard metres>` | over the game's picture, above a point of the world or an actor the game follows ([below](#world-labels-over-the-world)); never takes input; 64 roots a mod |
-| Window | `<Window id title width height onClose>` | floating, with a title bar the game draws (with the mod's name) and a close box; input only while it has the focus ([Windows and the game's input](#windows-and-the-games-input)); 4 a mod, each `id` unique |
+| Window | `<Window id title width height onClose>` | floating (or the whole screen, `fullscreen`), with a title bar the game draws (with the mod's name) and a close box; input only while it has the focus ([Windows and the game's input](#windows-and-the-games-input)); 4 a mod, each `id` unique |
 | Settings page | `<SettingsPage>` | inside the mod's page of the Mods tab, under the frame the game draws; one a mod |
 | Slot | any element but a surface | `mount(el, { surface: "slot", mod: "owner/mod", name: "its-slot" })` (below) |
 
@@ -279,6 +279,15 @@ const save = (v) => { setView(v); storage.global.set("window", v); };
 <Window id="main" title="Notes" x={view.x} y={view.y} width={view.width} height={view.height} resizable
   onMove={(at) => save({ ...view, ...at })} onResize={(size) => save({ ...view, ...size })}>
 ```
+
+**Fullscreen.** A window with `fullscreen` fills the whole screen (an ultrawide's too, past 1920 wide) under the title bar
+the game draws, with the mod's name and its close box. The player can neither drag nor resize it, and `x`, `y`, `width`,
+`height` and `resizable` are not used while it is set (they are again when it is taken off). It covers the game, so keep
+it for a window the player opened on purpose to work in, such as a tool or a debugger behind a key of the mod's own, and
+mount it with `focus: true`, so the game takes no input while it is open and Esc closes it. Its body's size is the
+screen's less the title bar: an `onLayout` on the Window (or on its content) says it, so the content can use the room
+instead of a size of its own. The focus follows the same rules as any window's. The
+[mod inspector](system-mods.md#the-mod-inspector) is one.
 
 **The player closing a window always closes it.** Its close box, Esc while it has the focus, or the controller's back
 on it hides it at once, as the game draws it (nothing waits for the mod); the game keeps it hidden and hands it no input;
@@ -517,9 +526,9 @@ export default {
 | `find(query)`, `findAll(query)`, `query(query)` | nodes shown: a string matches a `Text`'s text or a `Button`'s or `Badge`'s label, a RegExp tests it, `{ type, text, label, title, id, placeholder, props }` matches fields; `find` wants exactly one and prints the screen when not |
 | `hud()`, `window(id)`, `windows()`, `settingsPage()`, `fills()`, `mounts()` | the surfaces (`hud()` the roots shown: while `game.setGameHudShown(false)` says the game hides its own HUD, only those mounted with `hideWithGame: false`) |
 | `worlds()` | the World roots, each placed as the game places it this frame: `{ root, at, offset, maxDistance, fade, occlude, visible, billboard, metres, metresPx, x, y, fx, fy, depth, distance, alpha }` (`metresPx`: its `metres` as the height on the screen at its point, which the game scales it to; 0 without), through the fake camera (`game.camera.set({ position, target, fov, aspect })`: from (0, 1.6, 3) toward (0, 1, 0), 50 degrees, 16:9 until set) and the actors a test placed (`game.setActor(key, { position })`) |
-| `press(target, index?)`, `change(target, value)`, `submit(target, text?)`, `focus`, `blur`, `layout(target, size)` | the player's actions; each throws when the game could not send it (no handler for it, disabled, on the HUD, in a closed window) |
+| `press(target, index?)`, `change(target, value)`, `submit(target, text?)`, `focus`, `blur`, `layout(target, size?)` | the player's actions (`layout`: the size the game laid a node out at, which its `onLayout` hears; left out for a `fullscreen` Window, the screen's, 1920 x 1026); each throws when the game could not send it (no handler for it, disabled, on the HUD, in a closed window) |
 | `close(windowId)` | the player closes a window (its close box, Esc): hidden at once, the game has the input back, and the mod hears `close` at its next frame |
-| `move(windowId, { x, y })`, `resize(windowId, { width, height })` | the player drags a window and drops it (kept on the 1920x1080 screen), or resizes a `resizable` one (320 x 120 at least): its `onMove` or `onResize` hears it at its next frame |
+| `move(windowId, { x, y })`, `resize(windowId, { width, height })` | the player drags a window and drops it (kept on the 1920x1080 screen), or resizes a `resizable` one (320 x 120 at least): its `onMove` or `onResize` hears it at its next frame; a `fullscreen` window throws, as the player cannot |
 | `pointer(target, { x, y, kind })` | the pointer over a Canvas (the one shown when target is undefined) of the window with the input, in its own virtual px; `kind` `"move"` (the default), `"down"`, `"up"` or `"leave"` |
 | `click(windowId)`, `clickOutside()`, `focused()` | the player clicks a window (it has the focus from then on: the game reads no input and no key reaches an action, as in the game) or outside every window (the game has it back); the id of the window with the focus, or null |
 | `canvas(target?)` | a Canvas's draw list as the game draws it, its commands as objects in order (`{ op: "circle", x, y, r, fill, stroke, lineWidth }`...); the one Canvas shown when no target |

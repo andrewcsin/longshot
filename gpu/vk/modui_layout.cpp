@@ -510,6 +510,10 @@ WindowFrame window_frame_at(const Rect& v, float x, float y, float w, float body
     return f;
 }
 
+WindowFrame window_frame_full(const Rect& v) {
+    return window_frame_at(v, v.x, v.y, v.w, std::max(0.0f, v.h - kTitleBar), false);
+}
+
 void window_size_clamp(const Rect& v, float* w, float* body_h) {
     *w = std::max(kWindowMinW, std::min(*w, v.w - 80));
     *body_h = std::max(kWindowMinBody, std::min(*body_h, v.h - 80 - kTitleBar));

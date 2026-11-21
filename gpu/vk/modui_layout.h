@@ -164,6 +164,8 @@ WindowFrame window_frame(const Rect& v, float w, float body_h, int slot);
 /// dropped it), kept on the screen v: moved in so its title bar is all inside (a frame larger than the screen at its
 /// top-left). resizable: with its grip
 WindowFrame window_frame_at(const Rect& v, float x, float y, float w, float body_h, bool resizable);
+/// A fullscreen window's frame: the whole screen v, its title bar at the top and its body the rest (no grip)
+WindowFrame window_frame_full(const Rect& v);
 constexpr float kGrip = 28;              // (a resizable window's corner, square)
 constexpr float kWindowMinW = 320, kWindowMinBody = 120;   // (the smallest a player resizes a window to)
 /// A window resized by the player to (w, body_h): kept between the smallest and the screen's room (v less 80 px each way)

@@ -1221,8 +1221,11 @@ void modui_tick() {
                 close_window(wk);
                 click_taken = true;
             } else {
-                if ((part == modui::kTitle || part == modui::kResize) && (ptr.pressed & HOS_MOUSE_LEFT)) {
-                    // (its title bar drags it, its grip resizes it: the pointer's offset from what it holds)
+                const MkwVkUiSurface* hit = window_surface(wk);
+                if ((part == modui::kTitle || part == modui::kResize) && (ptr.pressed & HOS_MOUSE_LEFT) &&
+                    !(hit && hit->fullscreen)) {
+                    // (its title bar drags it, its grip resizes it: the pointer's offset from what it holds; a fullscreen
+                    // one stays, and has no grip)
                     const modui::WindowFrame& f = drawn[(size_t)at].vf;
                     const float vx = ((float)mx - drawn_ox) / drawn_scale, vy = ((float)my - drawn_oy) / drawn_scale;
                     drag = Drag{wk, part, part == modui::kTitle ? vx - f.frame.x : vx - (f.frame.x + f.frame.w),
@@ -1525,19 +1528,23 @@ void modui_draw(ui::Ctx& c, bool menu_open) {
         if (mw != wp.mod_w || mh != wp.mod_h) wp.mod_w = mw, wp.mod_h = mh, wp.sized = false;
         if (sf->placed != wp.mod_placed || sf->x != wp.mod_x || sf->y != wp.mod_y)
             wp.mod_placed = sf->placed, wp.mod_x = sf->x, wp.mod_y = sf->y, wp.moved = false;
-        float w = wp.sized ? wp.w : std::min(most_w, mw >= 0 ? mw : modui::kWindowW);
+        // (a fullscreen one: the whole screen, whatever its props or the player's drag said)
+        const bool full = sf->fullscreen != 0;
+        float w = full ? scr.v.w : wp.sized ? wp.w : std::min(most_w, mw >= 0 ? mw : modui::kWindowW);
         float sized_h = wp.body_h;
-        if (wp.sized) modui::window_size_clamp(scr.v, &w, &sized_h);
+        if (wp.sized && !full) modui::window_size_clamp(scr.v, &w, &sized_h);
         float cw = 0, ch = 0;
         lay.measure(sf->root, w, -1, &cw, &ch);
-        const float body_h = wp.sized ? sized_h : std::min(most_h - modui::kTitleBar, mh >= 0 ? mh : ch);
+        const float body_h = full ? std::max(0.0f, scr.v.h - modui::kTitleBar)
+                           : wp.sized ? sized_h : std::min(most_h - modui::kTitleBar, mh >= 0 ? mh : ch);
         // (its place: its x and y props, or where the player dropped it, kept on the screen; else its cascade place, from
         // when it opened, never its place in the order, so a click does not move it)
         const auto slot = cascade_slot.find(wk);
         const modui::WindowFrame cascade = modui::window_frame(scr.v, w, body_h, slot == cascade_slot.end() ? 0 : slot->second);
         const float x = wp.moved ? wp.x : (sf->placed & MKWVK_UI_PLACED_X) ? sf->x : cascade.frame.x;
         const float y = wp.moved ? wp.y : (sf->placed & MKWVK_UI_PLACED_Y) ? sf->y : cascade.frame.y;
-        const modui::WindowFrame vf = modui::window_frame_at(scr.v, x, y, w, body_h, sf->resizable != 0);
+        const modui::WindowFrame vf = full ? modui::window_frame_full(scr.v)
+                                           : modui::window_frame_at(scr.v, x, y, w, body_h, sf->resizable != 0);
         const Rect frame = vf.frame, body = vf.body;
         drawn.push_back(DrawnWindow{wk, modui::scaled(vf, scr.scale, scr.ox, scr.oy), vf});   // (the mouse's: modui_tick)
         float& sc = scroll_px[rkey];

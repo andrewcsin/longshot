@@ -166,7 +166,7 @@ along its parent's axis) and `onLayout`.
 | `Keybind` | `label`, `value` (a key's name), and the input props | none | a key cap; "Press a key" while it waits |
 | `List` | `selected` (index), `gap`, `padding`, `align`, `onPress`, `onChange`, the input props | its items | a column that scrolls, each item focusable |
 | `Hud` | `region`, `anchor`, `margin`, `gap`, `padding`, `align`, `justify`, `outline` | any | (mounted on the HUD) |
-| `Window` | `id`, `title`, `width`, `height` (its body's), `x`, `y` (its frame's top-left, 0 to 8192: kept on the screen; left out, the cascade's place), `resizable` (bool: a grip in its bottom-right corner), `gap`, `padding`, `align`, `justify`, `onClose`, `onMove`, `onResize` | any | (mounted as a window) |
+| `Window` | `id`, `title`, `width`, `height` (its body's), `x`, `y` (its frame's top-left, 0 to 8192: kept on the screen; left out, the cascade's place), `resizable` (bool: a grip in its bottom-right corner), `fullscreen` (bool: the whole screen under its title bar; `x`, `y`, `width`, `height` and `resizable` unused, never dragged or resized), `gap`, `padding`, `align`, `justify`, `onClose`, `onMove`, `onResize` | any | (mounted as a window) |
 | `SettingsPage` | `gap`, `padding`, `align`, `justify` | any | (mounted as the settings page) |
 | `World` | `at` (`{x, y, z}`, metres, each within 1e6 of the origin; or `{actor: {id, generation}}`, an Actor handle's), `offset` (`{x, y, z}`, metres, each -100 to 100), `maxDistance` (0.5 to 1000 m, default 30), `fade` (0 to 1000 m, default a fifth of maxDistance), `occlude` (`"hide"`, the default, `"fade"` or `"none"`; `true` is `"hide"`, `false` `"none"`), `billboard` (bool), `metres` (0.05 to 100 m: its height in the world), `gap`, `padding`, `align` (default center), `justify`, `outline` | any | (mounted on the World surface) |
 
@@ -339,7 +339,7 @@ At the end of each acquire phase (`host/modapi/loader.c` on_update, after the re
 builds one snapshot (`gpu/vk/modui_snapshot.h`) into one block: every mounted tree, the slots filled, the mods in load
 order, every string, the images its nodes name (their pixels held for it) and the canvases' draw lists (held for it, not
 copied: a list never changes once made). It never changes after that (`MKWVK_UI_SNAPSHOT_VERSION` 6 since a window's place
-and resizing, `MkwVkUiSurface.placed`, `x`, `y` and `resizable`, appended; the structs only grow at their ends). It is published with an atomic exchange; the renderer takes it with
+and resizing, `MkwVkUiSurface.placed`, `x`, `y`, `resizable` and `fullscreen`, appended; the structs only grow at their ends). It is published with an atomic exchange; the renderer takes it with
 `MkwVkHost.ui_snapshot` (version 37) once a present and reads it until its next call; the older one goes back on a
 lock-free stack and is freed at the next build, letting go of the pixels and lists it held. With no mod UI there is no snapshot and the call is one relaxed load
 that returns NULL.

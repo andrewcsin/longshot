@@ -20,8 +20,9 @@ extern "C" {
                                          3: MkwVkUiSurface.occlude and MKWVK_UI_EVENT_OCCLUDED;
                                          4: images, icons and canvases' draw lists;
                                          5: MkwVkUiSurface.billboard and metres_px;
-                                         6: a window's place and resizing (MkwVkUiSurface.placed, x, y, resizable), and the
-                                            move, resize and pointer events) */
+                                         6: a window's place and resizing (MkwVkUiSurface.placed, x, y, resizable), a
+                                            fullscreen one (MkwVkUiSurface.fullscreen), and the move, resize and pointer
+                                            events) */
 
 /* The closed list of elements (spec 11.4): layout, content, input, surfaces. Their names in ui.c's table, in this order */
 enum {
@@ -180,6 +181,9 @@ typedef struct MkwVkUiSurface {
        until the mod gives others) */
     uint8_t placed, resizable;
     float x, y;
+    /* (6) Window: its fullscreen prop: it fills the virtual space, its title bar at the top and its body under it; its
+       place, size and resizable are not used, and the player can neither drag nor resize it */
+    uint8_t fullscreen;
 } MkwVkUiSurface;
 enum { MKWVK_UI_PLACED_X = 1, MKWVK_UI_PLACED_Y = 2 };
 enum { MKWVK_UI_OCCLUDE_HIDE, MKWVK_UI_OCCLUDE_FADE, MKWVK_UI_OCCLUDE_NONE };

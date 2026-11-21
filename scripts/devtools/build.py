@@ -392,6 +392,11 @@ def cmd_base(a):
         touch(d)
         return 0
     py, env = environment()
+    # (a shared base is keyed by its commit alone, and is the off side of every A/B on it: built as main builds it, without
+    # the game's compile-only experiments; a pack with one on builds its own game, packs.py pack_route)
+    left = [k for k in packs.GAME_COMPILE_SWITCHES if env.pop(k, None) is not None]
+    if left:
+        say("the base is built without %s, as main builds it (a pack with it on builds its own game)" % ", ".join(left))
     romfs, exefs = game_files(config())
     with base_lock(d):
         if os.path.isfile(os.path.join(d, "base.json")):   # (built by whoever held the lock before)

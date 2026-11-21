@@ -32,6 +32,8 @@ nothing outside it names it. The lifted code and the host's files both include t
 - Unset, empty, `0`, `off`, `false` or `no`: `a64.h` is main's, byte for byte, so the lifted objects' keys do not change.
 - The build's log says `build: RX_MARK_DIRECT=1: ...` when it is on, so an A/B run can tell which executable it took,
   and a development pack (`dev.py pack`) with it on builds the game even when no file changed.
+- `dev.py base` builds the shared base without it: a base is keyed by its commit alone and is every A/B's off
+  side, whichever order the builds come in.
 - Turning it off is unsetting it and building again (or going back to an executable built without it): an executable
   keeps what it was built with.
 - The switch is compile-only: a build that changes it compiles the lifted code and the host's files again, and
@@ -48,8 +50,8 @@ window's edge.
 
 ### Not kept: the unmasked index
 
-The switch was first `RX_MARK_MASK=0`, which also dropped the mask from the index (`a >> 12`, one instruction less a
-mark), on the grounds that an address past the window had already faulted at its data store. Review asked for the
+The earlier form of this switch also dropped the mask from the index (`a >> 12`, one instruction less a mark), on
+the grounds that an address past the window had already faulted at its data store. Review asked for the
 bounds to stay, and they did: a bad guest address can land in writable host memory past the reservation, so a completed
 data store does not prove the index is inside either table.
 

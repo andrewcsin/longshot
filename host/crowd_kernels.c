@@ -1,1302 +1,675 @@
-/* Native Havok AI collision avoidance routines, bit-exact against the game's (host/oot_crowd.c answers the lifted
-   routines with them).
-
-   What they compute: an agent's time to impact against capsule obstacles (f_820e2520), its time to collision with each
-   neighbour (f_820e1d60), and the loop that scores the candidate velocities and keeps the best (f_820e3140's loop).
-
-   How exactness is kept. Identical bits need the float operations done in the order the game does them, so that order is
-   kept, every lane the game computes included (the lanes it throws away too, since they raise flags), on SSE2
-   vectors with IEEE binary32, round to nearest, no flush to zero. On values that are not subnormal, IEEE gives the Arm
-   result of every operation used here (FADD, FSUB, FMUL, FDIV, FSQRT, FABD, the compares, UCVTF of a byte), infinities
-   and NaN included, and raises the same exceptions: invalid (IOC / IE), division by zero (DZC / ZE), overflow (OFC / OE),
-   inexact (IXC / PE). The differences left, and how each is kept out:
-     - a subnormal operand (Arm's FZ flushes it and sets IDC; x86 sets DE) or a tiny result (UFC / UE): the call is
-       declined when MXCSR shows DE or UE at the end; an exact subnormal result raises neither, so the stored bytes are
-       checked too (no stored lane may be subnormal), and every other subnormal result is an operand later (DE);
-     - the NaN a NaN-producing operation makes (Arm 0x7fc00000, x86 0xffc00000): it can only reach memory through a
-       store, so no stored lane may be a NaN; elsewhere it is only compared (the same answer on both) or masked away;
-     - FMAX (Arm's signed-zero rule, NaN handling, x86 MAXPS raising IE on a quiet NaN): written out; a NaN operand
-       declines the call;
-     - FCMP (quiet on Arm): done on the bits; a NaN or subnormal operand declines the call.
-     - tininess (Arm detects it before rounding, x86 after) and FZ (Arm flushes subnormal operands and sets IDC; x86's
-       DE can be hidden by a NaN in the same lane): a call is declined when a product or quotient is nonzero and below
-       2^-100, or under FZ a float it reads is; then no operand anywhere is subnormal (see tiny()).
-   The float environment is set for the call (MXCSR 0x1f80) and put back, and the file is compiled with FENV_ACCESS on,
-   so the compiler keeps every float operation and its order. The hook's gate (RECOMP_FPX_OPEN: FPCR 0 or FZ alone, FPSR.IXC
-   already set) is the caller's. The game's stores are made into the CrowdOut buffers; nothing is written to guest
-   memory here. Without SSE2 every call is declined. */
+/* Host kernels for three Havok AI collision avoidance routines, written from docs/dev/reference/native-crowd/SPEC.md and INTERFACE.md. */
+#pragma STDC FENV_ACCESS ON
+#include <stdint.h>
+#include <string.h>
+#include <emmintrin.h>
 #include "crowd_kernels.h"
 
-#include <string.h>
-
-#if defined(__SSE2__) || defined(_M_X64) || defined(__x86_64__)
-#define CROWD_VECTOR 1
-#include <emmintrin.h>
-#include <xmmintrin.h>
-#pragma STDC FENV_ACCESS ON
-#endif
-
-#ifdef CROWD_VECTOR
 typedef __m128 V;
+typedef __m128i I;
 
-static inline uint64_t rd64(const uint8_t *p) { uint64_t v; memcpy(&v, p, 8); return v; }
-static inline uint32_t rd32(const uint8_t *p) { uint32_t v; memcpy(&v, p, 4); return v; }
-static inline V ld16(const uint8_t *p) { return _mm_castsi128_ps(_mm_loadu_si128((const __m128i *)p)); }
-static inline V ld8(const uint8_t *p) { return _mm_castsi128_ps(_mm_loadl_epi64((const __m128i *)p)); }   /* 8 bytes */
-static inline V ld1r2d(const uint8_t *p) { __m128i a = _mm_loadl_epi64((const __m128i *)p); return _mm_castsi128_ps(_mm_unpacklo_epi64(a, a)); }
-static inline void st16(uint8_t *p, V v) { _mm_storeu_si128((__m128i *)p, _mm_castps_si128(v)); }
-static inline V Z(void) { return _mm_setzero_ps(); }
-static inline V dupi(uint32_t b) { return _mm_castsi128_ps(_mm_set1_epi32((int)b)); }
-static inline V lo(V a) { return _mm_castsi128_ps(_mm_and_si128(_mm_castps_si128(a), _mm_set_epi32(0, 0, -1, -1))); }
-static inline uint32_t lane0(V v) { return (uint32_t)_mm_cvtsi128_si32(_mm_castps_si128(v)); }
+#define CI(v) _mm_castps_si128(v)
+#define CF(v) _mm_castsi128_ps(v)
+#define ZV _mm_setzero_ps()
+#define K32(c) _mm_set1_epi32((int)(c))
+#define SH(v, a, b, c, d) _mm_shuffle_ps((v), (v), _MM_SHUFFLE(d, c, b, a))
+#define KEEP(v) __asm__ volatile("" : : "x"(v))
 
-/* 4S */
-/* FMUL and FDIV note a nonzero result below 2^-100 in magnitude. With every product and quotient zero or at least 2^-100
-   (and, under FZ, every float read too), every sum and difference is zero or at least 2^-123 and every square root
-   larger still: no operand anywhere is subnormal and no result is tiny, so neither FZ, nor tininess (Arm detects it
-   before rounding, x86 after), nor IDC can make a difference. A call that breaks this is declined. */
-static inline __m128i tiny(V r) {
-    const __m128i a = _mm_and_si128(_mm_castps_si128(r), _mm_set1_epi32(0x7fffffff));
-    return _mm_and_si128(_mm_cmpgt_epi32(_mm_set1_epi32(0x0d800000), a), _mm_cmpgt_epi32(a, _mm_setzero_si128()));
-}
-static inline V mulc(V a, V b, __m128i *mn) { const V r = _mm_mul_ps(a, b); *mn = _mm_or_si128(*mn, tiny(r)); return r; }
-static inline V divc(V a, V b, __m128i *mn) { const V r = _mm_div_ps(a, b); *mn = _mm_or_si128(*mn, tiny(r)); return r; }
-#define MUL(a, b) mulc((a), (b), &mn)
-#define ADD(a, b) _mm_add_ps((a), (b))
-#define SUB(a, b) _mm_sub_ps((a), (b))
-#define DIV(a, b) divc((a), (b), &mn)
-#define SQRT(a) _mm_sqrt_ps(a)
-#define AND(a, b) _mm_and_ps((a), (b))
-/* The ordered compares signal on a quiet NaN (Arm FCMGT / FCMLT / FCMLE raise IOC; x86 LT_OS / LE_OS raise IE). The
-   compiler's own _mm_cmplt_ps may become a quiet LT_OQ (it does with AVX), so these are written out. */
-static inline V cmp_os(V a, V b, int le) {   /* a < b (LT_OS) or a <= b (LE_OS) */
-    V r;
+static inline unsigned get_csr(void) { unsigned m; __asm__ volatile("stmxcsr %0" : "=m"(m) : : "memory"); return m; }
+static inline void set_csr(unsigned m) { __asm__ volatile("ldmxcsr %0" : : "m"(m) : "memory"); }
+
+/* signalling ordered compares (LT_OS / LE_OS) and the quiet equality, in asm so the predicate stays */
 #ifdef __AVX__
-    if (le) __asm__ volatile("vcmpps $2, %2, %1, %0" : "=x"(r) : "x"(a), "x"(b));
-    else __asm__ volatile("vcmpps $1, %2, %1, %0" : "=x"(r) : "x"(a), "x"(b));
+static inline V CLT(V a, V b) { V r; __asm__("vcmpltps %2, %1, %0" : "=x"(r) : "x"(a), "x"(b)); return r; }
+static inline V CLE(V a, V b) { V r; __asm__("vcmpleps %2, %1, %0" : "=x"(r) : "x"(a), "x"(b)); return r; }
+static inline V CEQ(V a, V b) { V r; __asm__("vcmpeqps %2, %1, %0" : "=x"(r) : "x"(a), "x"(b)); return r; }
 #else
-    r = a;
-    if (le) __asm__ volatile("cmpps $2, %1, %0" : "+x"(r) : "x"(b));
-    else __asm__ volatile("cmpps $1, %1, %0" : "+x"(r) : "x"(b));
+static inline V CLT(V a, V b) { __asm__("cmpltps %1, %0" : "+x"(a) : "x"(b)); return a; }
+static inline V CLE(V a, V b) { __asm__("cmpleps %1, %0" : "+x"(a) : "x"(b)); return a; }
+static inline V CEQ(V a, V b) { __asm__("cmpeqps %1, %0" : "+x"(a) : "x"(b)); return a; }
 #endif
-    return r;
+
+#ifdef __SSE4_1__
+#include <smmintrin.h>
+static inline V SEL(V m, V a, V b) { return _mm_blendv_ps(b, a, m); }  /* masks are all ones or all zeros */
+#else
+static inline V SEL(V m, V a, V b) { return _mm_or_ps(_mm_and_ps(m, a), _mm_andnot_ps(m, b)); }
+#endif
+static inline V LO(V v) { return CF(_mm_move_epi64(CI(v))); }
+static inline V P4(V p) { return _mm_movelh_ps(p, p); }
+static inline V NEG(V v) { return _mm_xor_ps(v, CF(K32(0x80000000u))); }
+static inline V ABS(V v) { return _mm_and_ps(v, CF(K32(0x7fffffff))); }
+static inline V EXP0(V v) { return CF(_mm_cmpeq_epi32(_mm_and_si128(CI(v), K32(0x7f800000)), _mm_setzero_si128())); }
+static inline int ZS(V v) { return (_mm_cvtsi128_si32(CI(v)) & 0x7f800000) == 0; }
+static inline int L0(V m) { return _mm_cvtsi128_si32(CI(m)) != 0; }
+static inline uint32_t B0(V v) { return (uint32_t)_mm_cvtsi128_si32(CI(v)); }
+static inline V LDP(const void *p) { return CF(_mm_loadl_epi64((const I *)p)); }  /* pair [a, b, 0, 0] */
+static inline V LD(const void *p) { return _mm_loadu_ps((const float *)p); }
+
+/* the per-call checks: tiny products / quotients (capsule, neighbour) or +-2^-126 ones (choose), armmax NaN */
+typedef struct { I a0; V st; int bad; } Ck;  /* tiny-product minimum, stored-NaN mask, armmax NaN seen */
+
+#define TINY_K 0x7fffffff
+/* min over the high 16 bits of (|r| + 0x7fffffff): zero stays at the top, a nonzero |r| maps to -32768 + hi(|r| - 1) */
+static inline void tiny(Ck *c, V r) {
+    c->a0 = _mm_min_epi16(c->a0, _mm_add_epi32(_mm_and_si128(CI(r), K32(0x7fffffff)), K32(TINY_K)));
 }
-#define CMGT(a, b) cmp_os((b), (a), 0)                 /* FCMGT a, b: b < a */
-#define CMGT0(a) cmp_os(_mm_setzero_ps(), (a), 0)
-#define CMLT0(a) cmp_os((a), _mm_setzero_ps(), 0)      /* FCMLT #0 */
-#define CMLE0(a) cmp_os((a), _mm_setzero_ps(), 1)      /* FCMLE #0 */
-#define FCMEQ0(a) _mm_cmpeq_ps((a), _mm_setzero_ps())  /* FCMEQ #0: quiet (EQ_OQ) */
-static inline V cmeq_i0(V a) { return _mm_castsi128_ps(_mm_cmpeq_epi32(_mm_castps_si128(a), _mm_setzero_si128())); }
-static inline V bic(V a, V m) { return _mm_andnot_ps(m, a); }                                   /* a & ~m */
-static inline V bsl(V m, V t, V f) { return _mm_or_ps(_mm_and_ps(m, t), _mm_andnot_ps(m, f)); }   /* BSL m, t, f */
-static inline V bit(V d, V n, V m) { return _mm_or_ps(_mm_andnot_ps(m, d), _mm_and_ps(m, n)); }  /* BIT d, n, m */
-static inline V bif(V d, V n, V m) { return _mm_or_ps(_mm_and_ps(m, d), _mm_andnot_ps(m, n)); }  /* BIF d, n, m */
-static inline V fneg(V a) { return _mm_xor_ps(a, dupi(0x80000000u)); }
-static inline V movlh(V d, V n) { return _mm_movelh_ps(d, n); }                                 /* mov d.d[1], n.d[0] */
-/* 2S: lanes 0 and 1, the upper half written zero (the upper lanes computed here are 0 op 0: no flag) */
-#define MUL2(a, b) mulc(lo(a), lo(b), &mn)
-static inline V add2(V a, V b) { return _mm_add_ps(lo(a), lo(b)); }
-static inline V sub2(V a, V b) { return _mm_sub_ps(lo(a), lo(b)); }
-#define DIV2(a, b) lo(divc(lo(a), _mm_or_ps(lo(b), _mm_setr_ps(0.0f, 0.0f, 1.0f, 1.0f)), &mn))
-static inline V sqrt2(V a) { return _mm_sqrt_ps(lo(a)); }
-static inline V cmgt2(V a, V b) { return lo(CMGT(lo(a), lo(b))); }
-static inline V cmlt02(V a) { return lo(CMLT0(lo(a))); }
-static inline V abs2(V a) { return _mm_and_ps(a, dupi(0x7fffffffu)); }
-static inline V mvn8b(V a) { return lo(_mm_xor_ps(a, dupi(0xffffffffu))); }
-static inline V fneg2(V a) { return lo(fneg(a)); }
-/* lane k into both lanes */
-#define DUP2(v, k) lo(_mm_shuffle_ps((v), (v), _MM_SHUFFLE(k, k, k, k)))
-/* pairwise add: n0 + n1 in both lanes */
-static inline V faddp2(V v) { V l = lo(v); return _mm_add_ps(l, _mm_shuffle_ps(l, l, _MM_SHUFFLE(3, 2, 0, 1))); }
-/* ext v.16b, v.16b, v.16b, #8 */
-static inline V swaph(V v) { return _mm_shuffle_ps(v, v, _MM_SHUFFLE(1, 0, 3, 2)); }
-/* mov v.s[3], w.s[0] */
-static inline V ins3(V v, V w) { V t = _mm_shuffle_ps(v, w, _MM_SHUFFLE(0, 0, 2, 2)); return _mm_shuffle_ps(v, t, _MM_SHUFFLE(2, 0, 1, 0)); }
-/* ext v.16b, v.16b, v.16b, #4: {v1, v2, v3, v0} */
-static inline V rot1(V v) { return _mm_shuffle_ps(v, v, _MM_SHUFFLE(0, 3, 2, 1)); }
-/* lane k into all four lanes */
-#define DUP4(v, k) _mm_shuffle_ps((v), (v), _MM_SHUFFLE(k, k, k, k))
-/* mov v.s[1], wzr */
-static inline V zero1(V v) { return _mm_castsi128_ps(_mm_and_si128(_mm_castps_si128(v), _mm_set_epi32(-1, -1, 0, -1))); }
-#define CMGE0(a) cmp_os(_mm_setzero_ps(), (a), 1)      /* FCMGE #0: 0 <= a (LE_OS) */
-/* 8 unsigned bytes widened and converted to two float vectors (bytes 0-3, bytes 4-7) */
-static inline void dec8(const uint8_t *p, V *b03, V *b47) {
-    const __m128i z = _mm_setzero_si128();
-    const __m128i h = _mm_unpacklo_epi8(_mm_loadl_epi64((const __m128i *)p), z);
-    *b03 = _mm_cvtepi32_ps(_mm_unpacklo_epi16(h, z));
-    *b47 = _mm_cvtepi32_ps(_mm_unpackhi_epi16(h, z));
+static inline int tiny_hit(const Ck *c) {
+    I m = _mm_cmplt_epi16(c->a0, _mm_set1_epi16((short)(-32768 + 0x0d80)));
+    return (_mm_movemask_epi8(m) & 0xcccc) != 0;
 }
 
-/* FMAX 4S with Arm's rules; a NaN operand marks the call for decline */
-static inline V fmax4(V a, V b, int *bad) {
-    const __m128i ea = _mm_and_si128(_mm_castps_si128(a), _mm_set1_epi32(0x7fffffff));
-    const __m128i eb = _mm_and_si128(_mm_castps_si128(b), _mm_set1_epi32(0x7fffffff));
-    const __m128i inf = _mm_set1_epi32(0x7f800000);
-    if (_mm_movemask_epi8(_mm_or_si128(_mm_cmpgt_epi32(ea, inf), _mm_cmpgt_epi32(eb, inf)))) *bad = 1;
-    const __m128i zz = _mm_and_si128(_mm_cmpeq_epi32(ea, _mm_setzero_si128()), _mm_cmpeq_epi32(eb, _mm_setzero_si128()));
-    const V r = _mm_max_ps(a, b);
-    return bsl(_mm_castsi128_ps(zz), _mm_and_ps(a, b), r);   /* (two zeros: +0 unless both are -0) */
+static inline V MUL(Ck *c, V a, V b) { V r = _mm_mul_ps(a, b); tiny(c, r); return r; }
+static inline V DIV(Ck *c, V a, V b) { V r = _mm_div_ps(a, b); tiny(c, r); return r; }
+#define ADD _mm_add_ps
+#define SUB _mm_sub_ps
+#define SQRT _mm_sqrt_ps
+
+static inline V dot3(Ck *c, V a, V b) {
+    V p = MUL(c, a, b);
+    V x1 = _mm_shuffle_ps(p, ZV, _MM_SHUFFLE(0, 0, 1, 0));
+    V x2 = _mm_shuffle_ps(p, ZV, _MM_SHUFFLE(0, 0, 0, 1));
+    V x3 = _mm_shuffle_ps(p, ZV, _MM_SHUFFLE(0, 0, 2, 2));
+    return ADD(ADD(x1, x2), x3);
 }
-
-/* Arm's float compare, done on the bits: NZCV, or -1 when an operand is a NaN or subnormal */
-static int fcmp(uint32_t a, uint32_t b) {
-    const uint32_t ma = a & 0x7fffffffu, mb = b & 0x7fffffffu;
-    if (ma > 0x7f800000u || mb > 0x7f800000u) return -1;
-    if ((ma && ma < 0x00800000u) || (mb && mb < 0x00800000u)) return -1;
-    if (!ma && !mb) return 0x6;
-    const int64_t ka = (a >> 31) ? -(int64_t)ma : (int64_t)ma, kb = (b >> 31) ? -(int64_t)mb : (int64_t)mb;
-    return ka == kb ? 0x6 : ka < kb ? 0x8 : 0x2;
+static inline V inplane(Ck *c, V v, V n) { return SUB(v, MUL(c, n, P4(dot3(c, n, v)))); }
+static inline V cross(Ck *c, V a, V b) {
+    V r = SUB(MUL(c, a, SH(b, 1, 2, 0, 1)), MUL(c, SH(a, 1, 2, 0, 1), b));
+    return _mm_shuffle_ps(r, _mm_shuffle_ps(r, ZV, _MM_SHUFFLE(0, 0, 0, 0)), _MM_SHUFFLE(2, 0, 2, 1));
 }
-
-static inline unsigned int csr_get(void) { unsigned int v; __asm__ volatile("stmxcsr %0" : "=m"(v) : : "memory"); return v; }
-static inline void csr_set(unsigned int v) { __asm__ volatile("ldmxcsr %0" : : "m"(v) : "memory"); }
-
-static inline int overlaps(uint64_t a, uint64_t an, uint64_t b, uint64_t bn) { return a < b + bn && b < a + an; }
-
-/* A guest range the routine reads, asked for on the path where the routine reads it and not before, so that the host
-   path never touches memory the routine would leave alone (a pointer cell behind an early return, say). Its host
-   pointer, or NULL with *why when it is not wholly in mapped guest memory (CROWD_RANGE) or overlaps the stack bytes the
-   routine writes before it reads there, [f, f + fn) (CROWD_ALIAS: the host path does not write them). Asking reads
-   nothing. */
-static const uint8_t *need(CrowdRange range, uint64_t a, uint64_t n, uint64_t f, uint64_t fn, int *why) {
-    const uint8_t *p = (const uint8_t *)range(a, n);
-    if (!p) return *why = CROWD_RANGE, (const uint8_t *)0;
-    if (overlaps(f, fn, a, n)) return *why = CROWD_ALIAS, (const uint8_t *)0;
-    return p;
+/* lo(a) / [b0, b1, 1, 1], lanes 2, 3 -> 0 */
+static inline V div2(Ck *c, V a, V b) {
+    V d = _mm_shuffle_ps(b, _mm_set1_ps(1.0f), _MM_SHUFFLE(1, 0, 1, 0));
+    return LO(DIV(c, LO(a), d));
 }
-
-/* a nonzero float below 2^-100 in magnitude (a subnormal among them) among n (integer compares only) */
-static int has_tiny(const uint8_t *p, size_t n) {
-    __m128i t = _mm_setzero_si128();
-    size_t i = 0;
-    for (; i + 4 <= n; i += 4) {
-        const __m128i a = _mm_and_si128(_mm_loadu_si128((const __m128i *)(p + 4 * i)), _mm_set1_epi32(0x7fffffff));
-        t = _mm_or_si128(t, _mm_and_si128(_mm_cmpgt_epi32(_mm_set1_epi32(0x0d800000), a), _mm_cmpgt_epi32(a, _mm_setzero_si128())));
+/* Arm's maximum on bits; NaN anywhere marks the call bad */
+static inline V armmax(Ck *c, V a, V b) {
+    I ai = CI(a), bi = CI(b), am = K32(0x7fffffff);
+    I n = _mm_or_si128(_mm_cmpgt_epi32(_mm_and_si128(ai, am), K32(0x7f800000)),
+                       _mm_cmpgt_epi32(_mm_and_si128(bi, am), K32(0x7f800000)));
+    if (_mm_movemask_epi8(n)) c->bad = 1;
+    I ka = _mm_xor_si128(ai, _mm_and_si128(_mm_srai_epi32(ai, 31), am));
+    I kb = _mm_xor_si128(bi, _mm_and_si128(_mm_srai_epi32(bi, 31), am));
+    return SEL(CF(_mm_cmpgt_epi32(kb, ka)), b, a);
+}
+/* a store: a NaN lane shows in the mask, a subnormal one raises Denormal (both decline) */
+static inline void STORE(Ck *c, void *p, V v) { c->st = _mm_or_ps(c->st, _mm_cmpunord_ps(v, v)); _mm_storeu_ps((float *)p, v); }
+/* float read under FZ: nonzero and below 2^-100 */
+static int tiny_read(const void *p, int n) {
+    const uint8_t *b = (const uint8_t *)p;
+    int i = 0;
+    if (n >= 4) {
+        I m = _mm_setzero_si128();
+        for (; i + 4 <= n; i += 4) {
+            I a = _mm_and_si128(_mm_loadu_si128((const I *)(b + 4 * i)), K32(0x7fffffff));
+            m = _mm_or_si128(m, _mm_cmpgt_epi32(_mm_add_epi32(a, K32(0x72800000)), K32(0x72800000)));
+        }
+        if (_mm_movemask_epi8(m)) return 1;
     }
     for (; i < n; i++) {
-        uint32_t w;
-        memcpy(&w, p + 4 * i, 4);
-        const uint32_t m = w & 0x7fffffffu;
-        if (m && m < 0x0d800000u) return 1;
+        uint32_t a; memcpy(&a, b + 4 * i, 4); a &= 0x7fffffff;
+        if (a && a < 0x0d800000u) return 1;
     }
-    return _mm_movemask_epi8(t) != 0;
+    return 0;
+}
+/* scalar compare: -1 less, 0 equal, 1 greater, 2 decline (NaN or subnormal) */
+static inline int order(uint32_t s, uint32_t t) {
+    uint32_t as = s & 0x7fffffff, at = t & 0x7fffffff;
+    if (as > 0x7f800000u || at > 0x7f800000u) return 2;
+    if ((as && as < 0x00800000u) || (at && at < 0x00800000u)) return 2;
+    int32_t ks = (s >> 31) ? -(int32_t)as : (int32_t)as, kt = (t >> 31) ? -(int32_t)at : (int32_t)at;
+    return ks < kt ? -1 : ks > kt;
+}
+static inline void decode(const uint8_t *p, V *fu, V *fw) {
+    I r = _mm_unpacklo_epi8(_mm_loadl_epi64((const I *)p), _mm_setzero_si128());
+    *fu = _mm_cvtepi32_ps(_mm_unpacklo_epi16(r, _mm_setzero_si128()));
+    *fw = _mm_cvtepi32_ps(_mm_unpackhi_epi16(r, _mm_setzero_si128()));
+}
+static inline uint64_t rd64(const void *p) { uint64_t v; memcpy(&v, p, 8); return v; }
+
+/* a read range: mapped, and not over the stack bytes the routine writes first */
+typedef struct { CrowdRange range; uint64_t slo, shi; int fz; int why; } Rd;
+static inline const uint8_t *get(Rd *r, uint64_t a, uint64_t n) {
+    const uint8_t *p = (const uint8_t *)r->range(a, n);
+    if (!p) { r->why = CROWD_RANGE; return NULL; }
+    if (a < r->shi && r->slo < a + n) { r->why = CROWD_ALIAS; return NULL; }
+    return p;
+}
+static inline const uint8_t *getf(Rd *r, uint64_t a, uint64_t n, int nf) {
+    const uint8_t *p = get(r, a, n);
+    if (p && r->fz && tiny_read(p, nf)) { r->why = CROWD_FLAGS; return NULL; }
+    return p;
+}
+static inline int overlap(uint64_t a, uint64_t n, uint64_t b, uint64_t m) { return a < b + m && b < a + n; }
+
+#define GET(p, a, n) do { if (!((p) = get(rd, (a), (n)))) return 0; } while (0)
+#define GETF(p, a, n, nf) do { if (!((p) = getf(rd, (a), (n), (nf)))) return 0; } while (0)
+#define GETS(p, a) do { GET(p, a, 8); if (tiny_read(p, 2)) FAIL(CROWD_FLAGS); } while (0)
+#define FAIL(r) do { rd->why = (r); return 0; } while (0)
+
+/* finish: store check over the table, then the flags */
+static int finish(int ok, Ck *ck, Rd *rd, CrowdOut *o, unsigned csr, int *why) {
+    if (!ok) { *why = rd->why; o->acc_w = o->table_w = o->pen_w = 0; return 0; }
+    unsigned f = csr & 0x3f;
+    int r = 0;
+    if (ck->bad || tiny_hit(ck) || (f & 0x12)) r = CROWD_FLAGS;
+    else {
+        if (_mm_movemask_ps(ck->st)) r = CROWD_OUT;
+    }
+    if (r) { *why = r; o->acc_w = o->table_w = o->pen_w = 0; return 0; }
+    o->fpsr_or = (f & 1) | ((f >> 1) & 2) | ((f >> 1) & 4) | ((f >> 1) & 16);
+    *why = CROWD_OK;
+    return 1;
 }
 
-/* no stored lane NaN or subnormal (integer compares only) */
-static int out_ok(const uint8_t *p, size_t n) {
-    __m128i t = _mm_setzero_si128();
-    for (size_t i = 0; i < n; i += 16) {
-        const __m128i a = _mm_and_si128(_mm_loadu_si128((const __m128i *)(p + i)), _mm_set1_epi32(0x7fffffff));
-        t = _mm_or_si128(t, _mm_cmpgt_epi32(a, _mm_set1_epi32(0x7f800000)));
-        t = _mm_or_si128(t, _mm_and_si128(_mm_cmpgt_epi32(_mm_set1_epi32(0x00800000), a), _mm_cmpgt_epi32(a, _mm_setzero_si128())));
+/* ---------------------------------------------------------------- capsule */
+
+__attribute__((noinline)) static int capsule_core(const uint64_t *x, uint64_t sp, Rd *rd, CrowdOut *o, Ck *ck) {
+    const uint8_t *blk, *e1p, *e2p, *rp, *spw, *posp, *cell, *onesp, *tcell, *tab, *bytes, *offp, *stepp, *kp, *accp;
+    GET(blk, x[5], 0x60);
+    int t0 = order(rd64(blk + 0x50) & 0xffffffffu, 0);
+    if (t0 == 2) FAIL(CROWD_FCMP);
+    if (t0 == 0) { o->w0 = 0; o->nzcv = 6; o->path = 1; return 1; }
+    if (rd->fz && tiny_read(blk + 0x10, 18)) FAIL(CROWD_FLAGS);
+    GETF(e1p, x[1], 16, 4); GETF(e2p, x[2], 16, 4); GETF(rp, x[3], 8, 2); GET(spw, sp, 8);
+    uint64_t acc_at = rd64(spw); o->acc_at = acc_at;
+    GETF(posp, x[0], 16, 4); GET(cell, CROWD_CONSTANTS_CELL, 8);
+    uint64_t C = rd64(cell);
+    GETF(onesp, C + 0x60, 16, 4); GET(tcell, x[6], 8);
+    uint64_t tab_at = rd64(tcell), bb = rd64(blk); o->table_at = tab_at;
+
+    V U = LD(blk + 0x10), W = LD(blk + 0x20), cu = LD(blk + 0x30), cw = LD(blk + 0x40), T = LDP(blk + 0x50);
+    V E1 = LD(e1p), E2 = LD(e2p), R = LDP(rp), pos = LD(posp), ONES = LD(onesp);
+
+    V seg = SUB(E2, E1);
+    V su = dot3(ck, U, seg), sw = dot3(ck, W, seg);
+    V len2 = ADD(MUL(ck, su, su), MUL(ck, sw, sw));
+    int ol = order(B0(len2), 0);
+    if (ol == 2) FAIL(CROWD_FCMP);
+    if (ol == 0) FAIL(CROWD_POINT);
+    V rel = SUB(pos, E1);
+    V ru = dot3(ck, U, rel), rw = dot3(ck, rel, W);
+    V inv_len = ZS(len2) ? ZV : div2(ck, ONES, SQRT(LO(len2)));
+    V du = MUL(ck, su, inv_len), dw = MUL(ck, sw, inv_len), R2 = MUL(ck, R, R);
+    V side = SUB(MUL(ck, rw, du), MUL(ck, ru, dw));
+    int outside = !L0(CLT(ABS(side), R));
+
+#define LOOP_READS()                                                                       \
+    GETF(tab, tab_at, 512, 128); GET(bytes, bb + 8, 256);                                  \
+    if (overlap(tab_at, 512, bb + 8, 256)) FAIL(CROWD_ALIAS);                              \
+    GETF(offp, C + 0x40, 16, 4); GETS(stepp, C + 0x1e0);
+#define INSIDE_READS()                                                                     \
+    GETF(kp, x[4], 8, 2); GETF(accp, acc_at, 16, 4);                                       \
+    if (overlap(acc_at, 16, tab_at, 512) || overlap(acc_at, 16, bb + 8, 256)) FAIL(CROWD_ALIAS);
+
+    V zero = ZV;
+    if (outside) {
+        int os = order(B0(side), 0);
+        if (os == 2) FAIL(CROWD_FCMP);
+        if (os < 0) { o->w0 = 0; o->nzcv = 8; o->path = 0; return 1; }
+        V inv_t = div2(ck, ONES, T);
+        V su4 = P4(su), sw4 = P4(sw);
+        int orr = order(B0(R), 0x38d1b717u);
+        if (orr == 2) FAIL(CROWD_FCMP);
+        LOOP_READS();
+        V OFF = LD(offp), STEP4 = P4(LDP(stepp));
+        V ru4 = P4(ru), rw4 = P4(rw);
+        if (orr >= 0) {
+            V eu = P4(ADD(ru, MUL(ck, R, dw))), ew = P4(SUB(rw, MUL(ck, R, du)));
+            V R2_4 = P4(R2), it4 = P4(inv_t);
+            for (int g = 0; g < 32; g++) {
+                V old = LD(tab + 16 * g);
+                V c1 = SUB(MUL(ck, su4, cw), MUL(ck, sw4, cu));
+                V c2 = SUB(MUL(ck, eu, cw), MUL(ck, ew, cu));
+                V al = ADD(MUL(ck, sw4, cw), MUL(ck, su4, cu));
+                V at = MUL(ck, c2, _mm_andnot_ps(EXP0(c1), DIV(ck, ONES, c1)));
+                V pb = _mm_and_ps(ONES, _mm_and_ps(CEQ(c1, zero), CLT(al, zero)));
+                V cl = SEL(CLT(at, ONES), at, ONES);
+                V s = armmax(ck, pb, cl);
+                V qu = SUB(ru4, MUL(ck, su4, s)), qw = SUB(rw4, MUL(ck, sw4, s));
+                V spd2 = ADD(MUL(ck, cw, cw), MUL(ck, cu, cu));
+                V b = ADD(MUL(ck, cu, qu), MUL(ck, cw, qw));
+                V c = ADD(MUL(ck, qw, qw), SUB(MUL(ck, qu, qu), R2_4));
+                V disc = SUB(MUL(ck, b, b), MUL(ck, spd2, c));
+                V iv = _mm_andnot_ps(EXP0(spd2), DIV(ck, ONES, spd2));
+                V real = CLT(zero, disc);
+                V root = SUB(NEG(b), SQRT(_mm_and_ps(real, disc)));
+                V t = MUL(ck, it4, MUL(ck, iv, root));
+                V sooner = _mm_and_ps(_mm_and_ps(CLT(b, zero), real), CLT(t, old));
+                V fu, fw; decode(bytes + 8 * g, &fu, &fw);
+                cu = ADD(OFF, _mm_mul_ps(STEP4, fu)); cw = ADD(OFF, _mm_mul_ps(STEP4, fw));
+                STORE(ck, o->table + 16 * g, SEL(sooner, t, old));
+            }
+            o->path = 3;
+        } else {
+            V reach = P4(MUL(ck, SUB(MUL(ck, ru, sw), MUL(ck, rw, su)), inv_t));
+            for (int g = 0; g < 32; g++) {
+                V old = LD(tab + 16 * g);
+                V c1 = SUB(MUL(ck, su4, cw), MUL(ck, sw4, cu));
+                V c2 = SUB(MUL(ck, ru4, cw), MUL(ck, rw4, cu));
+                V ic = _mm_andnot_ps(EXP0(c1), DIV(ck, ONES, c1));
+                V s = MUL(ck, c2, ic), t = MUL(ck, reach, ic);
+                V sooner = _mm_and_ps(_mm_and_ps(CLT(s, ONES), CLT(zero, s)), _mm_and_ps(CLT(zero, t), CLT(t, old)));
+                V fu, fw; decode(bytes + 8 * g, &fu, &fw);
+                cu = ADD(OFF, _mm_mul_ps(STEP4, fu)); cw = ADD(OFF, _mm_mul_ps(STEP4, fw));
+                STORE(ck, o->table + 16 * g, SEL(sooner, t, old));
+            }
+            o->path = 2;
+        }
+        KEEP(cu); KEEP(cw);
+        o->table_w = 1; o->w0 = 0; o->nzcv = 6;
+        return 1;
     }
-    return _mm_movemask_epi8(t) == 0;
+
+    V len = div2(ck, ONES, inv_len);
+    V al = ADD(MUL(ck, ru, du), MUL(ck, rw, dw));
+    V bs = LO(CLT(al, zero)), pe = LO(CLT(len, al));
+    V be = SUB(len, al);
+    V bey = LO(SEL(pe, be, _mm_and_ps(bs, al)));
+    V dsq = ADD(MUL(ck, side, side), MUL(ck, bey, bey));
+    int inside_ends = L0(CLT(dsq, R2));
+    if (inside_ends) {
+        LOOP_READS();
+        INSIDE_READS();
+        V OFF = LD(offp), STEP4 = P4(LDP(stepp)), K = LDP(kp), acc = LD(accp);
+        V du4 = P4(du), dw4 = P4(dw);
+        V push = P4(MUL(ck, SUB(R, side), K));
+        V n = SUB(MUL(ck, W, du4), MUL(ck, U, dw4));
+        STORE(ck, o->acc, ADD(acc, MUL(ck, n, push)));
+        for (int g = 0; g < 32; g++) {
+            V old = LD(tab + 16 * g);
+            V cl = SUB(MUL(ck, du4, cw), MUL(ck, dw4, cu));
+            V fu, fw; decode(bytes + 8 * g, &fu, &fw);
+            cu = ADD(OFF, _mm_mul_ps(STEP4, fu)); cw = ADD(OFF, _mm_mul_ps(STEP4, fw));
+            STORE(ck, o->table + 16 * g, SEL(CLE(cl, zero), STEP4, old));
+        }
+        KEEP(cu); KEEP(cw);
+        o->acc_w = o->table_w = 1; o->w0 = 1; o->nzcv = 6; o->path = 4;
+        return 1;
+    }
+    {
+        int os = order(B0(side), 0);
+        if (os == 2) FAIL(CROWD_FCMP);
+        if (os < 0) { o->w0 = 0; o->nzcv = 8; o->path = 0; return 1; }
+    }
+    V T4 = P4(T);
+    V E = SEL(P4(bs), E1, E2);
+    E = _mm_shuffle_ps(E, _mm_shuffle_ps(E, R, _MM_SHUFFLE(0, 0, 2, 2)), _MM_SHUFFLE(2, 0, 1, 0));
+    V te = SUB(pos, E);
+    V pr = LO(SH(E, 2, 3, 2, 3));
+    V pp = MUL(ck, pr, pr);
+    V re2 = LO(SH(pp, 1, 1, 1, 1));
+    V eu = dot3(ck, U, te), ew = dot3(ck, W, te), dist2 = dot3(ck, te, te);
+    V zu = P4(dot3(ck, U, zero)), zw = P4(dot3(ck, W, zero));
+    V c = SUB(dist2, re2);
+    int oc = order(B0(c), 0);
+    if (oc == 2) FAIL(CROWD_FCMP);
+    LOOP_READS();
+    V vu = SUB(MUL(ck, cu, T4), zu), vw = SUB(MUL(ck, cw, T4), zw);
+    V eu4 = P4(eu), ew4 = P4(ew);
+    if (oc >= 0) {
+        V OFF = LD(offp), STEP4 = P4(LDP(stepp));
+        V c4 = P4(c);
+        for (int g = 0; g < 32; g++) {
+            V old = LD(tab + 16 * g);
+            V a = ADD(MUL(ck, vu, vu), MUL(ck, vw, vw));
+            V b = ADD(MUL(ck, eu4, vu), MUL(ck, ew4, vw));
+            V disc = SUB(MUL(ck, b, b), MUL(ck, c4, a));
+            V real = CLT(zero, disc);
+            V t = DIV(ck, SUB(NEG(b), SQRT(_mm_and_ps(real, disc))), a);
+            V fu, fw; decode(bytes + 8 * g, &fu, &fw);
+            cu = ADD(OFF, _mm_mul_ps(STEP4, fu)); cw = ADD(OFF, _mm_mul_ps(STEP4, fw));
+            vu = SUB(MUL(ck, T4, cu), zu); vw = SUB(MUL(ck, T4, cw), zw);
+            V sooner = _mm_and_ps(_mm_and_ps(CLT(b, zero), real), CLT(t, old));
+            STORE(ck, o->table + 16 * g, SEL(sooner, t, old));
+        }
+        KEEP(vu); KEEP(vw);
+        o->table_w = 1; o->w0 = 0; o->nzcv = 6; o->path = 5;
+        return 1;
+    }
+    INSIDE_READS();
+    V OFF = LD(offp), STEP4 = P4(LDP(stepp)), K = LDP(kp), acc = LD(accp);
+    V away = ZS(dist2) ? MUL(ck, te, zero) : DIV(ck, te, P4(SQRT(dist2)));
+    V push = P4(MUL(ck, SQRT(LO(NEG(c))), K));
+    STORE(ck, o->acc, ADD(acc, MUL(ck, away, push)));
+    for (int g = 0; g < 32; g++) {
+        V old = LD(tab + 16 * g);
+        V cl = ADD(MUL(ck, eu4, vu), MUL(ck, ew4, vw));
+        V fu, fw; decode(bytes + 8 * g, &fu, &fw);
+        cu = ADD(OFF, _mm_mul_ps(STEP4, fu)); cw = ADD(OFF, _mm_mul_ps(STEP4, fw));
+        vu = SUB(MUL(ck, T4, cu), zu); vw = SUB(MUL(ck, T4, cw), zw);
+        STORE(ck, o->table + 16 * g, SEL(CLE(cl, zero), STEP4, old));
+    }
+    KEEP(vu); KEEP(vw);
+    o->acc_w = o->table_w = 1; o->w0 = 1; o->nzcv = 6; o->path = 6;
+    return 1;
 }
-#endif
+
+static void out_init(CrowdOut *o) {
+    o->table_at = o->acc_at = o->pen_at = 0;
+    o->table_w = o->acc_w = o->pen_w = 0;
+    o->w0 = 0; o->nzcv = 6; o->fpsr_or = 0; o->path = -1; o->clear_v89 = 0;
+}
 
 int crowd_capsule_820e2520(const uint64_t x[7], uint64_t sp, int fz, CrowdRange range, CrowdOut *o, int *why) {
-#ifndef CROWD_VECTOR
-    (void)x, (void)sp, (void)fz, (void)range, (void)o;
-    *why = CROWD_NO_SSE;
-    return 0;
-#else
-    /* Guest memory is asked for (need) and read on the path where the routine reads it, in the routine's own order of
-       first use: the 0x60-byte block at x5 on every call; the capsule and the stack argument once s0 is not zero; the
-       character, the constants and the score table's address once the capsule is not a point; the score table, the
-       candidates' bytes and two constant rows in the scoring loops; the pair at x4 and the accumulator where the
-       character is inside. The frame the routine writes at entry, [sp - 0x90, sp), may not be any of them.
-       (Under FZ no float read may be tiny either, see tiny(): each range is checked when it is first read.) */
-    const uint64_t frame = sp - 0x90;
-    int w = 0;
-    const uint8_t *s5 = need(range, x[5], 0x60, frame, 0x90, &w);
-    if (!s5) return *why = w, 0;
-    o->table_at = 0, o->acc_at = 0, o->table_w = 0, o->acc_w = 0, o->fpsr_or = 0, o->pen_w = 0, o->clear_v89 = 0;
+    out_init(o);
+    Rd rd = {range, sp - 0x90, sp, fz, 0};
+    I top = _mm_set1_epi32(0x7fffffff);
+    Ck ck = {top, _mm_setzero_ps(), 0};
+    unsigned old = get_csr();
+    set_csr(0x1f80);
+    int ok = capsule_core(x, sp, &rd, o, &ck);
+    unsigned f = get_csr();
+    set_csr(old);
+    return finish(ok, &ck, &rd, o, f, why);
+}
 
-    /* the fifth argument's 0x60 bytes: the candidates' bytes' address, the plane's two axes, the first two
-       candidates, then a pair of floats */
-    const uint64_t b0 = rd64(s5) + 8;
-    const V X = ld16(s5 + 0x10), Y = ld16(s5 + 0x20), S40 = ld16(s5 + 0x30), S50 = ld16(s5 + 0x40);
-    V v0 = ld8(s5 + 0x50);
-    int nz = fcmp(lane0(v0), 0);
-    if (nz < 0) return *why = CROWD_FCMP, 0;
-    if (nz & 4) {                                                /* zero: returns 0, nothing more read or written */
-        o->w0 = 0, o->nzcv = (uint32_t)nz, o->path = 1;
-        return *why = CROWD_OK, 1;
-    }
-    /* the capsule's two ends and its radius pair, and the stack argument (the accumulator's address) */
-    const uint8_t *p1 = need(range, x[1], 16, frame, 0x90, &w), *p2 = need(range, x[2], 16, frame, 0x90, &w),
-                  *p3 = need(range, x[3], 8, frame, 0x90, &w), *psp = need(range, sp, 8, frame, 0x90, &w);
-    if (!p1 || !p2 || !p3 || !psp) return *why = w, 0;
-    if (fz && (has_tiny(p1, 4) || has_tiny(p2, 4) || has_tiny(p3, 2) || has_tiny(s5 + 0x10, 18))) return *why = CROWD_FLAGS, 0;
-    const uint64_t ac = rd64(psp);
-    o->acc_at = ac;
-    const unsigned int csr = csr_get();
-    csr_set(0x1f80);
-    int bad = 0;
-    __m128i mn = _mm_setzero_si128();
-    const uint8_t *tbl = 0, *bytes = 0, *t40 = 0, *t1e0 = 0;
-    uint64_t tb = 0, T = 0;
-    /* the scoring loops' inputs: the score table (32 x 16 bytes) and the candidates' bytes (32 x 8), which the loops
-       read while they store, so they may not overlap, and the constants' rows at +0x40 (16 bytes) and +0x1e0 (8) */
-#define LOOP_INPUTS()                                                                                                    \
-    do {                                                                                                                 \
-        tbl = need(range, tb, 512, frame, 0x90, &w), bytes = need(range, b0, 256, frame, 0x90, &w);                      \
-        t40 = need(range, T + 0x40, 16, frame, 0x90, &w), t1e0 = need(range, T + 0x1e0, 8, frame, 0x90, &w);             \
-        if (!tbl || !bytes || !t40 || !t1e0) { csr_set(csr); return *why = w, 0; }                                     \
-        if (overlaps(tb, 512, b0, 256)) { csr_set(csr); return *why = CROWD_ALIAS, 0; }                                \
-        if (fz && (has_tiny(t40, 4) || has_tiny(t1e0, 2) || has_tiny(tbl, 128))) {                                    \
-            csr_set(csr);                                                                                                \
-            return *why = CROWD_FLAGS, 0;                                                                                \
-        }                                                                                                                \
-    } while (0)
-    /* the push-out's inputs, where the character is inside: the pair at x4 and the 16-byte accumulator, which may not
-       overlap the score table or the bytes */
-#define INSIDE_INPUTS(p4, pa)                                                                                            \
-    const uint8_t *p4 = need(range, x[4], 8, frame, 0x90, &w), *pa = need(range, ac, 16, frame, 0x90, &w);             \
-    if (!p4 || !pa) { csr_set(csr); return *why = w, 0; }                                                              \
-    if (overlaps(ac, 16, tb, 512) || overlaps(ac, 16, b0, 256)) { csr_set(csr); return *why = CROWD_ALIAS, 0; }        \
-    if (fz && (has_tiny(p4, 2) || has_tiny(pa, 4))) { csr_set(csr); return *why = CROWD_FLAGS, 0; }
-    V v1, v2, v3, v4, v5, v6, v7, v16, v17, v18, v19, v20, v21, v22, v23, v24, v25, v26, v27, v28;
-    uint8_t *out = o->table;
-    v20 = ld16(p1);
-    v21 = ld16(p2);
-    v1 = SUB(v21, v20);
-    v17 = ld8(p3);
-    v7 = X, v6 = Y;
-    v2 = MUL(v7, v1);
-    v1 = MUL(v6, v1);
-    v3 = DUP2(v2, 2);
-    v2 = faddp2(v2);
-    v22 = add2(v2, v3);
-    v2 = DUP2(v1, 2);
-    v1 = faddp2(v1);
-    v24 = add2(v1, v2);
-    v1 = MUL2(v22, v22);
-    v2 = MUL2(v24, v24);
-    v1 = add2(v1, v2);
-    nz = fcmp(lane0(v1), 0);
-    if (nz < 0) { csr_set(csr); return *why = CROWD_FCMP, 0; }
-    if (nz & 4) { csr_set(csr); return *why = CROWD_POINT, 0; }   /* a point: left to the lifted f_820e1ae0 */
-    /* not a point: the character's position, the constants (their address is a pointer in the image), their row at
-       +0x60, and the score table's address (the cell at x6) */
-    const uint8_t *p0 = need(range, x[0], 16, frame, 0x90, &w), *pT = need(range, 0x84ca4680ull, 8, frame, 0x90, &w);
-    if (!p0 || !pT) { csr_set(csr); return *why = w, 0; }
-    T = rd64(pT);
-    const uint8_t *t60 = need(range, T + 0x60, 16, frame, 0x90, &w), *p6 = need(range, x[6], 8, frame, 0x90, &w);
-    if (!t60 || !p6) { csr_set(csr); return *why = w, 0; }
-    if (fz && (has_tiny(p0, 4) || has_tiny(t60, 4))) { csr_set(csr); return *why = CROWD_FLAGS, 0; }
-    tb = rd64(p6);
-    o->table_at = tb;
-    v23 = ld16(p0);
-    const uint32_t w11 = lane0(v1);
-    v2 = SUB(v23, v20);
-    v5 = ld16(t60);
-    v3 = MUL(v7, v2);
-    v4 = DUP2(v3, 2);
-    v3 = faddp2(v3);
-    v2 = MUL(v2, v6);
-    v3 = add2(v3, v4);
-    v4 = DUP2(v2, 2);
-    v2 = faddp2(v2);
-    v4 = add2(v2, v4);
-    if (!(w11 & 0x7f800000u)) {
-        v26 = Z();
+/* ---------------------------------------------------------------- neighbour */
+
+__attribute__((noinline)) static int agent_core(const uint64_t *x, uint64_t sp, Rd *rd, CrowdOut *o, Ck *ck) {
+    const uint8_t *wp, *A, *B, *np, *cell = 0, *onesp = 0, *blk, *tcell, *gp, *tab, *bytes, *offp, *stepp;
+    GET(wp, x[1] + 0xd8, 4);
+    uint32_t wb; memcpy(&wb, wp, 4);
+    int ow = order(wb, 0);
+    if (ow == 2) FAIL(CROWD_FCMP);
+    if (ow == 0) { o->w0 = 0; o->nzcv = 6; o->path = 1; return 1; }
+    if (rd->fz && tiny_read(wp, 1)) FAIL(CROWD_FLAGS);
+    GET(A, x[0] + 0x30, 0xb0); GET(B, x[1] + 0x30, 0xb0); GETF(np, x[2], 16, 4);
+    if (rd->fz && (tiny_read(A, 12) || tiny_read(B, 12) || tiny_read(A + 0x70, 1) || tiny_read(B + 0x70, 1)))
+        FAIL(CROWD_FLAGS);
+    int32_t pa, pb; memcpy(&pa, A + 0xac, 4); memcpy(&pb, B + 0xac, 4);
+    uint64_t C = 0;
+    if (pa < pb) { GET(cell, CROWD_CONSTANTS_CELL, 8); C = rd64(cell); GETF(onesp, C + 0x60, 16, 4); }
+
+    V N = LD(np);
+    V va = inplane(ck, LD(A + 0x10), N);
+    V drift = SUB(LD(A + 0x20), LD(B + 0x20));
+    V vb = inplane(ck, SUB(LD(B + 0x10), drift), N);
+    V wt = _mm_load_ss((const float *)wp);
+    V wt2 = _mm_unpacklo_ps(wt, wt);  /* [w, w, 0, 0] */
+    V share, ishare, ONES;
+    if (pa < pb) {
+        ONES = LD(onesp);
+        ishare = ZV; share = LO(ONES);
     } else {
-        v1 = sqrt2(v1);
-        v26 = DIV2(v5, v1);
+        V sa = dot3(ck, va, va), sb = dot3(ck, vb, vb);
+        int faster = L0(CLT(sb, sa));
+        V P11 = _mm_setr_ps(1.0f, 1.0f, 0.0f, 0.0f);
+        V ma = SQRT(LO(sa));
+        share = MUL(ck, faster ? ma : P11, wt2);
+        int os = order(B0(share), 0);
+        if (os == 2) FAIL(CROWD_FCMP);
+        if (os == 0) { o->w0 = 0; o->nzcv = 6; o->path = 1; return 1; }
+        GET(cell, CROWD_CONSTANTS_CELL, 8); C = rd64(cell); GETF(onesp, C + 0x60, 16, 4);
+        ONES = LD(onesp);
+        V mb = SQRT(LO(sb));
+        V other = MUL(ck, SUB(LO(ONES), wt2), faster ? mb : P11);
+        share = div2(ck, ADD(other, share), share);
+        ishare = div2(ck, ONES, share);
     }
-    v18 = MUL2(v22, v26);
-    v19 = MUL2(v24, v26);
-    v16 = MUL2(v17, v17);
-    v1 = S40, v2 = S50;
-    v27 = MUL2(v4, v18);
-    v28 = MUL2(v3, v19);
-    v25 = sub2(v27, v28);
-    v27 = abs2(sub2(v27, v28));                                  /* absolute difference */
-    v27 = cmgt2(v17, v27);
-    v27 = mvn8b(v27);
-    int ret = 0, path;
-    if (lane0(v27) & 1) {
-        /* ---- outside the capsule's slab ---- */
-        nz = fcmp(lane0(v25), 0);
-        if (nz < 0) { csr_set(csr); return *why = CROWD_FCMP, 0; }
-        if (nz & 8) { path = 0; goto done; }                     /* b.mi: returns 0 */
-        v0 = DIV2(v5, v0);
-        v6 = v22, v7 = v24;
-        v20 = _mm_castsi128_ps(_mm_cvtsi32_si128(0x38d1b717));
-        v6 = movlh(v6, v22), v7 = movlh(v7, v24);
-        nz = fcmp(lane0(v17), lane0(v20));
-        if (nz < 0) { csr_set(csr); return *why = CROWD_FCMP, 0; }
-        if (!(nz & 8)) {
-            /* ---- a capsule of radius >= 1e-4 ---- */
-            path = 3;
-            LOOP_INPUTS();
-            v19 = MUL2(v17, v19);
-            v17 = MUL2(v17, v18);
-            v18 = ld16(t40);
-            v22 = Z();
-            v20 = ld1r2d(t1e0);
-            v19 = add2(v3, v19);
-            v17 = sub2(v4, v17);
-            v3 = movlh(v3, v3), v4 = movlh(v4, v4), v16 = movlh(v16, v16), v0 = movlh(v0, v0);
-            v21 = dupi(0x7f800000u);
-            v19 = movlh(v19, v19), v17 = movlh(v17, v17);
-            for (int i = 0; i < 32; i++) {
-                v23 = MUL(v6, v2);
-                v24 = MUL(v7, v1);
-                v25 = MUL(v19, v2);
-                v26 = MUL(v17, v1);
-                v27 = MUL(v6, v1);
-                v23 = SUB(v23, v24);
-                const V v29 = AND(v23, v21);
-                v24 = DIV(v5, v23);
-                v28 = MUL(v7, v2);
-                v25 = SUB(v25, v26);
-                v26 = cmeq_i0(v29);
-                v27 = ADD(v28, v27);
-                v24 = bic(v24, v26);
-                v23 = FCMEQ0(v23);
-                v24 = MUL(v25, v24);
-                v25 = CMLT0(v27);
-                v23 = AND(v23, v25);
-                v26 = CMGT(v5, v24);
-                v23 = AND(v5, v23);
-                v27 = MUL(v2, v2);
-                v24 = bif(v24, v5, v26);
-                v26 = MUL(v1, v1);
-                v23 = fmax4(v23, v24, &bad);
-                v24 = MUL(v6, v23);
-                v23 = MUL(v7, v23);
-                v24 = SUB(v3, v24);
-                v23 = SUB(v4, v23);
-                v25 = MUL(v24, v24);
-                v1 = MUL(v1, v24);
-                v2 = MUL(v2, v23);
-                v23 = MUL(v23, v23);
-                v24 = SUB(v25, v16);
-                v25 = ADD(v27, v26);
-                v26 = AND(v25, v21);
-                v1 = ADD(v1, v2);
-                v27 = fneg(v1);
-                v2 = ADD(v23, v24);
-                v26 = cmeq_i0(v26);
-                v23 = MUL(v1, v1);
-                v2 = MUL(v25, v2);
-                v25 = DIV(v5, v25);
-                v25 = bic(v25, v26);
-                v2 = SUB(v23, v2);
-                V lo4, hi4;
-                v24 = CMGT0(v2);
-                v2 = AND(v2, v24);
-                v2 = SQRT(v2);
-                v26 = ld16(tbl + 16 * i);
-                v2 = SUB(v27, v2);
-                v2 = MUL(v25, v2);
-                dec8(bytes + 8 * i, &lo4, &hi4);
-                v27 = MUL(v0, v2);
-                v2 = CMLT0(v1);
-                v24 = AND(v2, v24);
-                v28 = CMGT(v26, v27);
-                v23 = MUL(v20, hi4);
-                v1 = MUL(v20, lo4);
-                v2 = ADD(v18, v23);
-                v23 = AND(v24, v28);
-                v1 = ADD(v18, v1);
-                v23 = bsl(v23, v27, v26);
-                st16(out + 16 * i, v23);
-            }
-            o->table_w = 1;
-            goto done;
+    GETF(blk, x[3], 0x58, 0);
+    if (rd->fz && tiny_read(blk + 0x10, 18)) FAIL(CROWD_FLAGS);
+    GET(tcell, x[6], 8);
+    uint64_t tab_at = rd64(tcell), bb = rd64(blk); o->table_at = tab_at;
+    V T = LDP(blk + 0x50);
+    V off = inplane(ck, SUB(LD(A), LD(B)), N);
+    V dist2 = dot3(ck, off, off);
+    V Rs = _mm_add_ss(_mm_load_ss((const float *)(A + 0x70)), _mm_load_ss((const float *)(B + 0x70)));
+    V rv = SUB(va, vb);
+    V sq = MUL(ck, Rs, Rs);
+    V gap = SUB(dist2, _mm_unpacklo_ps(sq, sq));
+    V it = ZS(T) ? ZV : div2(ck, ONES, T);
+    V rs2 = dot3(ck, rv, rv);
+    V share4 = P4(share);
+    V odr = dot3(ck, off, rv);
+    V scaled = MUL(ck, va, share4);
+    V closing = ZV;
+    if (!ZS(odr)) { GETF(gp, x[4], 8, 2); closing = div2(ck, MUL(ck, rs2, LDP(gp)), odr); }
+    V rest = SUB(va, scaled);
+    V rdir = ZS(rs2) ? MUL(ck, rv, ZV) : DIV(ck, rv, P4(SQRT(LO(rs2))));
+    V T4 = P4(T);
+    V avoid = SUB(rest, vb);
+    V U = LD(blk + 0x10), W = LD(blk + 0x20), cu = LD(blk + 0x30), cw = LD(blk + 0x40);
+    int og = order(B0(gap), 0);
+    if (og == 2) FAIL(CROWD_FCMP);
+    V zero = ZV;
+    GETF(tab, tab_at, 512, 128); GET(bytes, bb + 8, 256);
+    if (overlap(tab_at, 512, bb + 8, 256)) FAIL(CROWD_ALIAS);
+
+    if (og > 0) {
+        const uint8_t *neverp, *penp, *pcell, *pen;
+        GETF(offp, C + 0x40, 16, 4); GETS(stepp, C + 0x1e0);
+        GETF(neverp, C + 0x250, 16, 4); GETF(penp, C + 0x2a0, 8, 2);
+        GET(pcell, x[7], 8);
+        uint64_t pen_at = rd64(pcell); o->pen_at = pen_at;
+        GETF(pen, pen_at, 512, 128);
+        if (overlap(pen_at, 512, tab_at, 512) || overlap(pen_at, 512, bb + 8, 256)) FAIL(CROWD_ALIAS);
+        V OFF = LD(offp), STEP4 = P4(LDP(stepp)), NEVER = LD(neverp), PEN = LDP(penp);
+        V Rs2 = _mm_unpacklo_ps(Rs, Rs);  /* [Rs, Rs, 0, 0] */
+        V k = MUL(ck, ishare, it);
+        V aw = dot3(ck, W, avoid), ou = dot3(ck, off, U), au = dot3(ck, U, avoid), owv = dot3(ck, off, W);
+        V nis = LO(NEG(ishare));
+        V gap4 = P4(gap);
+        V reach = MUL(ck, share, T);
+        V bu = P4(MUL(ck, k, au)), bw = P4(MUL(ck, k, aw));
+        V rc = cross(ck, N, rdir);
+        V reach2 = P4(MUL(ck, reach, reach));
+        V lu = P4(MUL(ck, reach, ou)), lw = P4(MUL(ck, reach, owv));
+        V extent = ABS(dot3(ck, off, rc));
+        V ratio = div2(ck, closing, LO(armmax(ck, LO(extent), Rs2)));
+        V sd = cross(ck, off, N);
+        V pv = MUL(ck, ratio, Rs2);
+        V hd = dot3(ck, sd, rv);
+        V nonneg = LO(CLE(zero, LO(pv)));
+        V pv4 = P4(pv);
+        sd = _mm_xor_ps(sd, _mm_and_ps(P4(LO(CLT(hd, zero))), CF(K32(0x80000000u))));
+        V as = dot3(ck, avoid, sd);
+        V st = MUL(ck, T4, sd);
+        V asn = MUL(ck, as, nis);
+        V limit = P4(LO(SEL(nonneg, PEN, asn)));
+        V swv = P4(dot3(ck, W, st)), suv = P4(dot3(ck, U, st));
+        V negz = CF(K32(0x80000000u));
+        for (int g = 0; g < 32; g++) {
+            V old = LD(tab + 16 * g), oldp = LD(pen + 16 * g);
+            V qu = ADD(bu, cu), qw = ADD(bw, cw);
+            V tw = ADD(MUL(ck, suv, cu), MUL(ck, swv, cw));
+            V a = MUL(ck, reach2, ADD(MUL(ck, qu, qu), MUL(ck, qw, qw)));
+            V b = ADD(MUL(ck, lu, qu), MUL(ck, lw, qw));
+            STORE(ck, o->pen + 16 * g, ADD(SEL(CLT(tw, limit), pv4, negz), oldp));
+            V disc = SUB(MUL(ck, b, b), MUL(ck, gap4, a));
+            V real = CLE(zero, disc);
+            V ia = DIV(ck, ONES, a);
+            V root = SUB(NEG(b), SQRT(_mm_and_ps(real, disc)));
+            V t = MUL(ck, root, SEL(EXP0(a), NEVER, ia));
+            V sooner = _mm_and_ps(_mm_and_ps(CLT(zero, root), real), CLT(t, old));
+            V fu, fw; decode(bytes + 8 * g, &fu, &fw);
+            cu = ADD(OFF, _mm_mul_ps(STEP4, fu)); cw = ADD(OFF, _mm_mul_ps(STEP4, fw));
+            STORE(ck, o->table + 16 * g, SEL(sooner, t, old));
         }
-        /* ---- a thin capsule (radius < 1e-4), a segment ---- */
-        path = 2;
-        LOOP_INPUTS();
-        v16 = MUL2(v3, v24);
-        v17 = MUL2(v4, v22);
-        v3 = movlh(v3, v3);
-        v16 = sub2(v16, v17);
-        v4 = movlh(v4, v4);
-        v0 = MUL2(v16, v0);
-        v16 = ld16(t40);
-        v17 = ld1r2d(t1e0);
-        v18 = dupi(0x7f800000u);
-        v0 = movlh(v0, v0);
-        for (int i = 0; i < 32; i++) {
-            V lo4, hi4;
-            v21 = MUL(v6, v2);
-            v22 = MUL(v7, v1);
-            v2 = MUL(v3, v2);
-            v1 = MUL(v4, v1);
-            v20 = ld16(tbl + 16 * i);
-            v21 = SUB(v21, v22);
-            v1 = SUB(v2, v1);
-            v22 = DIV(v5, v21);
-            v21 = AND(v21, v18);
-            v21 = cmeq_i0(v21);
-            v2 = bic(v22, v21);
-            v1 = MUL(v1, v2);
-            v2 = MUL(v0, v2);
-            v21 = CMGT0(v1);
-            v1 = CMGT(v5, v1);
-            v1 = AND(v1, v21);
-            v21 = CMGT0(v2);
-            v22 = CMGT(v20, v2);
-            v21 = AND(v21, v22);
-            v1 = AND(v1, v21);
-            v1 = bsl(v1, v2, v20);
-            st16(out + 16 * i, v1);
-            dec8(bytes + 8 * i, &lo4, &hi4);
-            v1 = MUL(v17, lo4);
-            v2 = MUL(v17, hi4);
-            v1 = ADD(v16, v1);
-            v2 = ADD(v16, v2);
-        }
-        o->table_w = 1;
-        goto done;
+        KEEP(cu); KEEP(cw);
+        o->pen_w = o->table_w = 1; o->w0 = 0; o->nzcv = 6; o->path = 7; o->clear_v89 = 1;
+        return 1;
     }
-    /* ---- inside the slab ---- */
-    v5 = DIV2(v5, v26);
-    v3 = MUL2(v3, v18);
-    v4 = MUL2(v4, v19);
-    v4 = add2(v3, v4);
-    v3 = cmlt02(v4);
-    v22 = cmgt2(v4, v5);
-    v5 = sub2(v5, v4);
-    v4 = lo(AND(v3, v4));
-    v4 = lo(bit(v4, v5, v22));
-    v5 = MUL2(v25, v25);
-    v4 = MUL2(v4, v4);
-    v4 = add2(v5, v4);
-    v4 = cmgt2(v16, v4);
-    v4 = mvn8b(v4);
-    if (!(lane0(v4) & 1)) {
-        /* ---- inside the capsule beside the segment: pushed out, and every candidate scored ---- */
-        path = 4;
-        LOOP_INPUTS();
-        INSIDE_INPUTS(p4, pa)
-        V v18d = movlh(v18, v18);
-        v3 = sub2(v17, v25);
-        V v19d = movlh(v19, v19);
-        v5 = ld8(p4);
-        v3 = MUL2(v3, v5);
-        v5 = ld16(pa);
-        v0 = ld1r2d(t1e0);
-        v4 = MUL(v6, v18d);
-        v6 = MUL(v7, v19d);
-        v3 = movlh(v3, v3);
-        v4 = SUB(v4, v6);
-        v3 = MUL(v4, v3);
-        v4 = ADD(v5, v3);
-        v3 = ld16(t40);
-        st16(o->acc, v4);
-        o->acc_w = 1;
-        for (int i = 0; i < 32; i++) {
-            V lo4, hi4;
-            v2 = MUL(v18d, v2);
-            v1 = MUL(v19d, v1);
-            v16 = ld16(tbl + 16 * i);
-            v7 = SUB(v2, v1);
-            dec8(bytes + 8 * i, &lo4, &hi4);
-            v1 = MUL(v0, lo4);
-            v2 = MUL(v0, hi4);
-            v5 = CMLE0(v7);
-            v1 = ADD(v3, v1);
-            v2 = ADD(v3, v2);
-            v5 = bsl(v5, v0, v16);
-            st16(out + 16 * i, v5);
-        }
-        o->table_w = 1;
-        ret = 1;
-        goto done;
+
+    const uint8_t *kp, *spw, *accp;
+    GETF(kp, x[5], 8, 2); GET(spw, sp, 8);
+    uint64_t acc_at = rd64(spw); o->acc_at = acc_at;
+    GETF(offp, CROWD_CONST_OFFSET_ROW, 16, 4); GETS(stepp, CROWD_CONST_STEP_ROW);
+    GETF(accp, acc_at, 16, 4);
+    if (overlap(acc_at, 16, tab_at, 512) || overlap(acc_at, 16, bb + 8, 256)) FAIL(CROWD_ALIAS);
+    V OFF = LD(offp), STEP4 = P4(LDP(stepp)), K = LDP(kp), acc = LD(accp);
+    V U0 = SH(U, 0, 0, 0, 0), U1 = SH(U, 1, 1, 1, 1), U2 = SH(U, 2, 2, 2, 2);
+    V W0 = SH(W, 0, 0, 0, 0), W1 = SH(W, 1, 1, 1, 1), W2 = SH(W, 2, 2, 2, 2);
+    V tu = MUL(ck, cu, T4), tw = MUL(ck, cw, T4);
+    V wx = ADD(MUL(ck, tu, U0), MUL(ck, tw, W0));
+    V wy = ADD(MUL(ck, tu, U1), MUL(ck, tw, W1));
+    V wz = ADD(MUL(ck, tu, U2), MUL(ck, tw, W2));
+    V away = ZS(dist2) ? MUL(ck, off, zero) : DIV(ck, off, P4(SQRT(LO(dist2))));
+    V depth = SQRT(LO(NEG(gap)));
+    V push = P4(MUL(ck, div2(ck, depth, share), K));
+    STORE(ck, o->acc, ADD(acc, MUL(ck, away, push)));
+    V A0 = SH(avoid, 0, 0, 0, 0), A1 = SH(avoid, 1, 1, 1, 1), A2 = SH(avoid, 2, 2, 2, 2);
+    V Y0 = SH(away, 0, 0, 0, 0), Y1 = SH(away, 1, 1, 1, 1), Y2 = SH(away, 2, 2, 2, 2);
+    for (int g = 0; g < 32; g++) {
+        V old = LD(tab + 16 * g);
+        V al = ADD(ADD(MUL(ck, ADD(A0, MUL(ck, share4, wx)), Y0), MUL(ck, ADD(A1, MUL(ck, share4, wy)), Y1)),
+                   MUL(ck, ADD(A2, MUL(ck, share4, wz)), Y2));
+        V fu, fw; decode(bytes + 8 * g, &fu, &fw);
+        tu = MUL(ck, T4, ADD(OFF, _mm_mul_ps(STEP4, fu)));
+        tw = MUL(ck, T4, ADD(OFF, _mm_mul_ps(STEP4, fw)));
+        wx = ADD(MUL(ck, tu, U0), MUL(ck, tw, W0));
+        wy = ADD(MUL(ck, tu, U1), MUL(ck, tw, W1));
+        wz = ADD(MUL(ck, tu, U2), MUL(ck, tw, W2));
+        STORE(ck, o->table + 16 * g, SEL(CLE(al, zero), STEP4, old));
     }
-    nz = fcmp(lane0(v25), 0);
-    if (nz < 0) { csr_set(csr); return *why = CROWD_FCMP, 0; }
-    if (nz & 8) { path = 0; goto done; }
-    v3 = movlh(v3, v3);                                          /* towards the nearer end */
-    v0 = movlh(v0, v0);
-    v3 = bsl(v3, v20, v21);
-    v20 = MUL(v1, v0);
-    v3 = ins3(v3, v17);
-    v5 = swaph(v3);
-    v17 = SUB(v23, v3);
-    v5 = MUL2(v5, v5);
-    v3 = MUL(v7, v17);
-    v5 = DUP2(v5, 1);
-    v18 = MUL(v17, v17);
-    v4 = DUP2(v3, 2);
-    v3 = faddp2(v3);
-    v3 = add2(v3, v4);
-    v4 = MUL(v6, v17);
-    v16 = DUP2(v4, 2);
-    v4 = faddp2(v4);
-    v4 = add2(v4, v16);
-    v16 = DUP2(v18, 2);
-    v18 = faddp2(v18);
-    v18 = add2(v18, v16);
-    v16 = Z();
-    v7 = MUL(v7, v16);
-    v5 = sub2(v18, v5);
-    v6 = MUL(v6, v16);
-    v19 = DUP2(v7, 2);
-    v7 = faddp2(v7);
-    nz = fcmp(lane0(v5), 0);
-    if (nz < 0) { csr_set(csr); return *why = CROWD_FCMP, 0; }
-    v1 = add2(v19, v7);
-    v19 = faddp2(v6);
-    v7 = MUL(v2, v0);
-    v2 = DUP2(v6, 2);
-    v2 = add2(v2, v19);
-    v1 = movlh(v1, v1);
-    v2 = movlh(v2, v2);
-    v6 = SUB(v20, v1);
-    v7 = SUB(v7, v2);
-    if (!(nz & 8)) {
-        /* ---- outside the end's sphere ---- */
-        path = 5;
-        LOOP_INPUTS();
-        v3 = movlh(v3, v3), v4 = movlh(v4, v4), v5 = movlh(v5, v5);
-        v17 = ld16(t40);
-        v18 = ld1r2d(t1e0);
-        for (int i = 0; i < 32; i++) {
-            V lo4, hi4;
-            v19 = MUL(v6, v6);
-            v20 = MUL(v7, v7);
-            v6 = MUL(v3, v6);
-            v7 = MUL(v4, v7);
-            v22 = ld16(tbl + 16 * i);
-            v19 = ADD(v19, v20);
-            v6 = ADD(v6, v7);
-            v21 = fneg(v6);
-            v7 = MUL(v6, v6);
-            v20 = MUL(v5, v19);
-            v23 = CMLT0(v6);
-            v7 = SUB(v7, v20);
-            v20 = CMGT0(v7);
-            v7 = AND(v7, v20);
-            v20 = AND(v23, v20);
-            v7 = SQRT(v7);
-            v7 = SUB(v21, v7);
-            v19 = DIV(v7, v19);
-            dec8(bytes + 8 * i, &lo4, &hi4);
-            v21 = MUL(v18, lo4);
-            v7 = MUL(v18, hi4);
-            v6 = ADD(v17, v21);
-            v7 = ADD(v17, v7);
-            v6 = MUL(v0, v6);
-            v7 = MUL(v0, v7);
-            v21 = CMGT(v22, v19);
-            v20 = AND(v20, v21);
-            v6 = SUB(v6, v1);
-            v7 = SUB(v7, v2);
-            v19 = bif(v19, v22, v20);
-            st16(out + 16 * i, v19);
-        }
-        o->table_w = 1;
-        goto done;
-    }
-    /* ---- inside the end's sphere: pushed out, and every candidate scored ---- */
-    path = 6;
-    {
-        LOOP_INPUTS();
-        INSIDE_INPUTS(p4, pa)
-        if (!(lane0(v18) & 0x7f800000u)) {
-            v17 = MUL(v17, v16);                                 /* (v16 is zero) */
-        } else {
-            v16 = sqrt2(v18);
-            v16 = movlh(v16, v16);
-            v17 = DIV(v17, v16);
-        }
-        v5 = fneg2(v5);
-        v18 = ld8(p4);
-        v16 = ld1r2d(t1e0);
-        v3 = movlh(v3, v3);
-        v5 = sqrt2(v5);
-        v4 = movlh(v4, v4);
-        v5 = MUL2(v5, v18);
-        v5 = movlh(v5, v5);
-        v5 = MUL(v17, v5);
-        v17 = ld16(pa);
-        v17 = ADD(v17, v5);
-        v5 = ld16(t40);
-        st16(o->acc, v17);
-        o->acc_w = 1;
-        for (int i = 0; i < 32; i++) {
-            V lo4, hi4;
-            v6 = MUL(v3, v6);
-            v7 = MUL(v4, v7);
-            v21 = ld16(tbl + 16 * i);
-            v20 = ADD(v6, v7);
-            dec8(bytes + 8 * i, &lo4, &hi4);
-            v19 = MUL(v16, lo4);
-            v18 = MUL(v16, hi4);
-            v19 = ADD(v5, v19);
-            v18 = ADD(v5, v18);
-            v6 = MUL(v0, v19);
-            v7 = MUL(v0, v18);
-            v18 = CMLE0(v20);
-            v6 = SUB(v6, v1);
-            v7 = SUB(v7, v2);
-            v18 = bsl(v18, v16, v21);
-            st16(out + 16 * i, v18);
-        }
-        o->table_w = 1;
-        ret = 1;
-    }
-done:;
-    const unsigned int fl = csr_get() & 0x3fu;
-    csr_set(csr);
-    if (bad || (fl & 0x12u) || _mm_movemask_epi8(mn))   /* DE or UE, a NaN into FMAX, a tiny product or quotient */
-        return *why = CROWD_FLAGS, 0;
-    if ((o->table_w && !out_ok(o->table, 512)) || (o->acc_w && !out_ok(o->acc, 16))) return *why = CROWD_OUT, 0;
-    o->fpsr_or = (fl & 1u) | (fl >> 1 & 2u) | (fl >> 1 & 4u) | (fl >> 1 & 16u);   /* IE IOC, ZE DZC, OE OFC, PE IXC */
-    o->w0 = (uint32_t)ret;
-    o->nzcv = path == 0 ? 0x8u : 0x6u;   /* (the flags left behind: N on the early way out, Z and C after a loop) */
-    o->path = path;
-    return *why = CROWD_OK, 1;
-#undef LOOP_INPUTS
-#undef INSIDE_INPUTS
-#endif
+    KEEP(wx); KEEP(wy); KEEP(wz);
+    o->acc_w = o->table_w = 1; o->w0 = 1; o->nzcv = 6; o->path = 8; o->clear_v89 = 1;
+    return 1;
 }
 
 int crowd_agent_820e1d60(const uint64_t x[8], uint64_t sp, int fz, CrowdRange range, CrowdOut *o, int *why) {
-#ifndef CROWD_VECTOR
-    (void)x, (void)sp, (void)fz, (void)range, (void)o;
-    *why = CROWD_NO_SSE;
-    return 0;
-#else
-    /* Guest memory is asked for (need) and read on the path where the routine reads it: the neighbour's weight on
-       every call; the two characters' blocks and the plane's normal once the weight is not zero; the constants' row
-       at +0x60 once the scale is not zero; the candidate block and the score table's address after that; the penalty
-       table and three more constant rows when the two are apart; the stack argument (the accumulator), the pair at x5
-       and two constants by address when they overlap. The 16 bytes the routine writes below SP, [sp - 0x10, sp), may
-       not be any of them. (Under FZ no float read may be tiny either, see tiny(): each range is checked when it is
-       first read.) */
-    const uint64_t frame = sp - 0x10;
-    int e = 0;
-    const uint8_t *pw = need(range, x[1] + 0xd8, 4, frame, 0x10, &e);
-    if (!pw) return *why = e, 0;
-    o->table_at = 0, o->acc_at = 0, o->pen_at = 0, o->table_w = 0, o->acc_w = 0, o->pen_w = 0, o->fpsr_or = 0, o->clear_v89 = 0;
-    uint32_t w;
-    memcpy(&w, pw, 4);
-    V v0 = _mm_castsi128_ps(_mm_cvtsi32_si128((int)w));
-    int nz = fcmp(w, 0);
-    if (nz < 0) return *why = CROWD_FCMP, 0;
-    if (nz & 4) {                                                /* the neighbour's weight is 0: returns 0 */
-        o->w0 = 0, o->nzcv = (uint32_t)nz, o->path = 1;
-        return *why = CROWD_OK, 1;
-    }
-    /* the two characters' blocks (positions, velocities, radius, weight, priority) and the plane's normal */
-    const uint8_t *a0 = need(range, x[0] + 0x30, 0xb0, frame, 0x10, &e), *a1 = need(range, x[1] + 0x30, 0xb0, frame, 0x10, &e),
-                  *pup = need(range, x[2], 16, frame, 0x10, &e);
-    if (!a0 || !a1 || !pup) return *why = e, 0;
-    if (fz && (has_tiny(a0, 12) || has_tiny(a0 + 0x70, 1) || has_tiny(a1, 12) || has_tiny(a1 + 0x70, 1) ||
-               has_tiny(a1 + 0xa8, 1) || has_tiny(pup, 4)))
-        return *why = CROWD_FLAGS, 0;
-    uint64_t T = 0, tb = 0, b0 = 0;
-    const uint8_t *t60 = 0, *s3 = 0;
-    /* the constants (their address is a pointer in the image) and their row at +0x60 */
-#define ROW60()                                                                                                      \
-    do {                                                                                                             \
-        const uint8_t *pT = need(range, 0x84ca4680ull, 8, frame, 0x10, &e);                                          \
-        if (!pT) { csr_set(csr); return *why = e, 0; }                                                               \
-        T = rd64(pT);                                                                                                \
-        t60 = need(range, T + 0x60, 16, frame, 0x10, &e);                                                            \
-        if (!t60) { csr_set(csr); return *why = e, 0; }                                                              \
-        if (fz && has_tiny(t60, 4)) { csr_set(csr); return *why = CROWD_FLAGS, 0; }                                  \
-    } while (0)
-    /* the score table (32 x 16 bytes) and the candidates' bytes (32 x 8), which the loops read while they store */
-#define TABLE_BYTES(tbl, bytes)                                                                                      \
-    const uint8_t *tbl = need(range, tb, 512, frame, 0x10, &e), *bytes = need(range, b0, 256, frame, 0x10, &e);      \
-    if (!tbl || !bytes) { csr_set(csr); return *why = e, 0; }                                                        \
-    if (overlaps(tb, 512, b0, 256)) { csr_set(csr); return *why = CROWD_ALIAS, 0; }                                  \
-    if (fz && has_tiny(tbl, 128)) { csr_set(csr); return *why = CROWD_FLAGS, 0; }
-    const unsigned int csr = csr_get();
-    csr_set(0x1f80);
-    int bad = 0, ret = 0, path;
-    __m128i mn = _mm_setzero_si128();
-    V v1, v2, v3, v4, v5, v6, v7, v8, v9, v16, v17, v18, v19, v20, v21, v22, v23, v24, v25, v26, v27, v28, v29, v30, v31;
-    uint8_t *out = o->table;
-    int32_t w8, w9;
-    v1 = ld16(pup);
-    v16 = _mm_castsi128_ps(_mm_cvtsi32_si128((int)rd32(a1 + 0x70)));
-    memcpy(&w8, a0 + 0xac, 4), memcpy(&w9, a1 + 0xac, 4);
-    v6 = ld16(a0), v2 = ld16(a0 + 0x10);
-    v3 = MUL(v1, v2);
-    v4 = DUP2(v3, 2);
-    v3 = faddp2(v3);
-    v3 = add2(v3, v4);
-    v3 = movlh(v3, v3);
-    v3 = MUL(v1, v3);
-    v7 = SUB(v2, v3);
-    v2 = ld16(a0 + 0x20);
-    v3 = ld16(a1 + 0x20);
-    v2 = SUB(v2, v3);
-    v17 = ld16(a1), v3 = ld16(a1 + 0x10);
-    v3 = SUB(v3, v2);
-    v2 = MUL(v1, v3);
-    v4 = DUP2(v2, 2);
-    v2 = faddp2(v2);
-    v4 = add2(v2, v4);
-    v4 = movlh(v4, v4);
-    v2 = _mm_castsi128_ps(_mm_cvtsi32_si128((int)rd32(a0 + 0x70)));
-    v4 = MUL(v1, v4);
-    v5 = SUB(v3, v4);
-    if (w8 < w9) {
-        v3 = Z();
-        ROW60();
-        v0 = ld16(t60);
-        v4 = lo(v0);                                             /* fmov d4, d0 */
-    } else {
-        v3 = MUL(v7, v7);
-        v4 = DUP2(v3, 2);
-        v3 = faddp2(v3);
-        v4 = add2(v4, v3);
-        v3 = MUL(v5, v5);
-        v18 = DUP2(v3, 2);
-        v3 = faddp2(v3);
-        v3 = add2(v18, v3);
-        v18 = cmgt2(v4, v3);
-        v4 = sqrt2(v4);
-        v18 = mvn8b(v18);
-        const uint32_t m8 = lane0(v18);
-        v18 = _mm_setr_ps(1.0f, 1.0f, 0.0f, 0.0f);
-        v19 = (m8 & 1) ? _mm_castsi128_ps(_mm_set_epi32(0, 0, -1, -1)) : Z();
-        v4 = lo(bit(v4, v18, v19));
-        v4 = MUL2(v4, DUP2(v0, 0));
-        nz = fcmp(lane0(v4), 0);
-        if (nz < 0) { csr_set(csr); return *why = CROWD_FCMP, 0; }
-        if (nz & 4) { path = 1; goto done; }                     /* returns 0 */
-        v3 = sqrt2(v3);
-        v19 = DUP2(v0, 0);
-        v20 = (m8 & 1) ? _mm_castsi128_ps(_mm_set_epi32(0, 0, -1, -1)) : Z();
-        ROW60();
-        v0 = ld16(t60);
-        v19 = sub2(v0, v19);
-        v3 = lo(bit(v3, v18, v20));
-        v3 = MUL2(v19, v3);
-        v3 = add2(v3, v4);
-        v4 = DIV2(v3, v4);
-        v3 = DIV2(v0, v4);
-    }
-    /* the candidate block (as f_820e2520's fifth argument: the bytes' address, the plane's axes, the first candidates,
-       a pair of floats) and the score table's address (the cell at x6) */
-    s3 = need(range, x[3], 0x58, frame, 0x10, &e);
-    const uint8_t *p6 = need(range, x[6], 8, frame, 0x10, &e);
-    if (!s3 || !p6) { csr_set(csr); return *why = e, 0; }
-    if (fz && has_tiny(s3 + 0x10, 18)) { csr_set(csr); return *why = CROWD_FLAGS, 0; }
-    b0 = rd64(s3) + 8, tb = rd64(p6);
-    o->table_at = tb;
-    v6 = SUB(v6, v17);
-    V v22d = ld8(s3 + 0x50);
-    v22 = v22d;
-    v26 = v4;
-    v19 = Z();
-    const uint32_t t0b = lane0(v22);
-    v17 = MUL(v1, v6);
-    v23 = Z();
-    v26 = movlh(v26, v4);
-    v18 = DUP2(v17, 2);
-    v17 = faddp2(v17);
-    v17 = add2(v17, v18);
-    v17 = movlh(v17, v17);
-    v17 = MUL(v1, v17);
-    v6 = SUB(v6, v17);
-    v17 = MUL(v6, v6);
-    v18 = DUP2(v17, 2);
-    v17 = faddp2(v17);
-    v27 = add2(v17, v18);
-    v17 = _mm_add_ss(_mm_move_ss(Z(), v2), _mm_move_ss(Z(), v16));
-    v18 = SUB(v7, v5);
-    v2 = mulc(_mm_move_ss(Z(), v17), _mm_move_ss(Z(), v17), &mn);
-    v2 = DUP2(v2, 0);
-    v2 = sub2(v27, v2);
-    if (t0b & 0x7f800000u) v23 = DIV2(v0, v22);
-    v16 = MUL(v18, v18);
-    v21 = DUP2(v16, 2);
-    v16 = faddp2(v16);
-    v24 = MUL(v6, v18);
-    v20 = MUL(v7, v26);
-    v16 = add2(v21, v16);
-    v21 = DUP2(v24, 2);
-    v24 = faddp2(v24);
-    v21 = add2(v21, v24);
-    if (lane0(v21) & 0x7f800000u) {
-        const uint8_t *p4 = need(range, x[4], 8, frame, 0x10, &e);
-        if (!p4) { csr_set(csr); return *why = e, 0; }
-        if (fz && has_tiny(p4, 2)) { csr_set(csr); return *why = CROWD_FLAGS, 0; }
-        v19 = ld8(p4);
-        v19 = MUL2(v16, v19);
-        v19 = DIV2(v19, v21);
-    }
-    v7 = SUB(v7, v20);
-    if (!(lane0(v16) & 0x7f800000u)) {
-        v16 = Z();
-        v25 = MUL(v18, v16);
-    } else {
-        v16 = sqrt2(v16);
-        v16 = movlh(v16, v16);
-        v25 = DIV(v18, v16);
-    }
-    o->clear_v89 = 1;   /* two callee-saved float registers saved and restored */
-    v16 = movlh(v22, v22);
-    v24 = SUB(v7, v5);
-    v5 = ld16(s3 + 0x10), v7 = ld16(s3 + 0x20);
-    v21 = ld16(s3 + 0x30), v20 = ld16(s3 + 0x40);
-    nz = fcmp(lane0(v2), 0);
-    if (nz < 0) { csr_set(csr); return *why = CROWD_FCMP, 0; }
-    if (!(nz & 4) && (nz & 2)) {
-        /* ---- apart: time to collision and a penalty per candidate ---- */
-        path = 7;
-        TABLE_BYTES(tbl, bytes)
-        /* the constants' rows at +0x40, +0x1e0, +0x250 and +0x2a0, and the penalty table (the cell at x7), which may
-           not overlap the score table or the bytes */
-        const uint8_t *t40 = need(range, T + 0x40, 16, frame, 0x10, &e), *t1e0 = need(range, T + 0x1e0, 8, frame, 0x10, &e),
-                      *t250 = need(range, T + 0x250, 16, frame, 0x10, &e), *t2a0 = need(range, T + 0x2a0, 8, frame, 0x10, &e),
-                      *p7 = need(range, x[7], 8, frame, 0x10, &e);
-        if (!t40 || !t1e0 || !t250 || !t2a0 || !p7) { csr_set(csr); return *why = e, 0; }
-        const uint64_t pt = rd64(p7);
-        const uint8_t *pen = need(range, pt, 512, frame, 0x10, &e);
-        if (!pen) { csr_set(csr); return *why = e, 0; }
-        if (overlaps(pt, 512, tb, 512) || overlaps(pt, 512, b0, 256)) { csr_set(csr); return *why = CROWD_ALIAS, 0; }
-        if (fz && (has_tiny(t40, 4) || has_tiny(t1e0, 2) || has_tiny(t250, 4) || has_tiny(t2a0, 2) || has_tiny(pen, 128))) {
-            csr_set(csr);
-            return *why = CROWD_FLAGS, 0;
-        }
-        o->pen_at = pt;
-        v28 = MUL(v7, v24);
-        v29 = MUL(v6, v5);
-        v27 = MUL(v5, v24);
-        v23 = MUL2(v3, v23);
-        v30 = MUL(v6, v7);
-        v3 = fneg2(v3);
-        v8 = DUP2(v28, 2);
-        v28 = faddp2(v28);
-        v9 = DUP2(v29, 2);
-        v29 = faddp2(v29);
-        v31 = DUP2(v27, 2);
-        v27 = faddp2(v27);
-        v26 = ld1r2d(t1e0);
-        v2 = movlh(v2, v2);
-        v28 = add2(v8, v28);
-        v8 = MUL2(v4, v22);
-        v29 = add2(v9, v29);
-        v22 = rot1(v25);
-        v9 = rot1(v1);
-        v27 = add2(v31, v27);
-        v31 = DUP2(v30, 2);
-        v30 = faddp2(v30);
-        v22 = movlh(v22, v25);
-        v9 = movlh(v9, v1);
-        v4 = MUL2(v23, v27);
-        v30 = add2(v31, v30);
-        v31 = DUP2(v17, 0);
-        v4 = movlh(v4, v4);
-        v27 = MUL(v1, v22);
-        v22 = MUL2(v23, v28);
-        v25 = MUL(v9, v25);
-        v23 = MUL2(v8, v8);
-        v27 = SUB(v27, v25);
-        v25 = MUL2(v8, v29);
-        v22 = movlh(v22, v22);
-        v28 = rot1(v27);
-        v27 = zero1(v27);
-        v23 = movlh(v23, v23);
-        v25 = movlh(v25, v25);
-        v28 = movlh(v28, v27);
-        v27 = MUL2(v8, v30);
-        v30 = rot1(v6);
-        v30 = movlh(v30, v6);
-        v27 = movlh(v27, v27);
-        v28 = MUL(v6, v28);
-        v29 = faddp2(v28);
-        v28 = DUP2(v28, 2);
-        v1 = MUL(v1, v30);
-        v28 = add2(v29, v28);
-        v29 = MUL(v9, v6);
-        v28 = abs2(v28);
-        v6 = lo(fmax4(lo(v28), lo(v31), &bad));
-        v6 = DIV2(v19, v6);
-        v19 = SUB(v29, v1);
-        v28 = rot1(v19);
-        v19 = zero1(v19);
-        v1 = MUL2(v6, DUP2(v17, 0));
-        v28 = movlh(v28, v19);
-        v19 = ld8(t2a0);
-        v6 = MUL(v28, v18);
-        v17 = lo(CMGE0(lo(v1)));
-        v1 = movlh(v1, v1);
-        v18 = DUP2(v6, 2);
-        v6 = faddp2(v6);
-        v6 = add2(v18, v6);
-        v18 = cmlt02(v6);
-        v6 = dupi(0x80000000u);
-        v18 = movlh(v18, v18);
-        v18 = AND(v18, v6);
-        v18 = _mm_xor_ps(v18, v28);
-        v24 = MUL(v24, v18);
-        v28 = faddp2(v24);
-        v16 = MUL(v16, v18);
-        v18 = DUP2(v24, 2);
-        v7 = MUL(v7, v16);
-        v18 = add2(v28, v18);
-        v5 = MUL(v5, v16);
-        v16 = MUL2(v18, v3);
-        v18 = faddp2(v7);
-        v3 = faddp2(v5);
-        v7 = DUP2(v7, 2);
-        v5 = DUP2(v5, 2);
-        v3 = add2(v3, v5);
-        v5 = add2(v18, v7);
-        v7 = lo(v17);
-        v17 = ld16(t250);
-        v7 = lo(bsl(v7, v19, v16));
-        v16 = ld16(t40);
-        v3 = movlh(v3, v3), v5 = movlh(v5, v5), v7 = movlh(v7, v7);
-        const V v31c = dupi(0x7f800000u);
-        for (int i = 0; i < 32; i++) {
-            V lo4, hi4;
-            v19 = ADD(v4, v21);
-            v24 = ADD(v22, v20);
-            v21 = MUL(v3, v21);
-            v20 = MUL(v5, v20);
-            v30 = ld16(pen + 16 * i);
-            v28 = MUL(v19, v19);
-            v29 = MUL(v24, v24);
-            v19 = MUL(v25, v19);
-            v24 = MUL(v27, v24);
-            v20 = ADD(v21, v20);
-            v28 = ADD(v28, v29);
-            v19 = ADD(v19, v24);
-            v20 = CMGT(v7, v20);
-            v24 = MUL(v23, v28);
-            v28 = MUL(v19, v19);
-            v19 = fneg(v19);
-            v20 = bsl(v20, v1, v6);
-            v20 = ADD(v20, v30);
-            v30 = ld16(tbl + 16 * i);
-            v29 = MUL(v2, v24);
-            st16(o->pen + 16 * i, v20);
-            v28 = SUB(v28, v29);
-            v29 = CMGE0(v28);
-            v21 = AND(v28, v29);
-            v28 = DIV(v0, v24);
-            v24 = AND(v24, v31c);
-            dec8(bytes + 8 * i, &lo4, &hi4);
-            v21 = SQRT(v21);
-            v20 = MUL(v26, hi4);
-            v20 = ADD(v16, v20);
-            v19 = SUB(v19, v21);
-            v21 = cmeq_i0(v24);
-            v21 = bsl(v21, v17, v28);
-            v24 = MUL(v19, v21);
-            v19 = CMGT0(v19);
-            v19 = AND(v19, v29);
-            v28 = CMGT(v30, v24);
-            v19 = AND(v19, v28);
-            v21 = MUL(v26, lo4);
-            v21 = ADD(v16, v21);
-            v19 = bsl(v19, v24, v30);
-            st16(out + 16 * i, v19);
-        }
-        o->table_w = 1, o->pen_w = 1;
-        goto done;
-    }
-    /* ---- overlapping: pushed apart, and the score table from a constant where a candidate closes in ---- */
-    path = 8;
-    {
-        TABLE_BYTES(tbl, bytes)
-        /* the stack argument (the accumulator's address), the pair at x5, two constants by address, and the
-           accumulator, which may not overlap the score table or the bytes */
-        const uint8_t *p5 = need(range, x[5], 8, frame, 0x10, &e), *psp = need(range, sp, 8, frame, 0x10, &e),
-                      *k40 = need(range, 0x83eb0a10ull, 16, frame, 0x10, &e), *k1e0 = need(range, 0x83eb0bb0ull, 8, frame, 0x10, &e);
-        if (!p5 || !psp || !k40 || !k1e0) { csr_set(csr); return *why = e, 0; }
-        const uint64_t ac = rd64(psp);
-        const uint8_t *pa = need(range, ac, 16, frame, 0x10, &e);
-        if (!pa) { csr_set(csr); return *why = e, 0; }
-        if (overlaps(ac, 16, tb, 512) || overlaps(ac, 16, b0, 256)) { csr_set(csr); return *why = CROWD_ALIAS, 0; }
-        if (fz && (has_tiny(p5, 2) || has_tiny(pa, 4) || has_tiny(k40, 4) || has_tiny(k1e0, 2))) {
-            csr_set(csr);
-            return *why = CROWD_FLAGS, 0;
-        }
-        o->acc_at = ac;
-        v0 = MUL(v21, v16);
-        const uint32_t w27 = lane0(v27);
-        v1 = MUL(v20, v16);
-        v3 = MUL(v0, DUP4(v5, 0));
-        v17 = MUL(v0, DUP4(v5, 1));
-        v20 = MUL(v0, DUP4(v5, 2));
-        v18 = MUL(v1, DUP4(v7, 0));
-        v19 = MUL(v1, DUP4(v7, 1));
-        v21 = MUL(v1, DUP4(v7, 2));
-        if (!(w27 & 0x7f800000u)) {
-            v0 = Z();
-            v0 = MUL(v6, v0);
-        } else {
-            v0 = sqrt2(v27);
-            v0 = movlh(v0, v0);
-            v0 = DIV(v6, v0);
-        }
-        v1 = fneg2(v2);
-        v2 = ld8(p5);
-        v18 = ADD(v3, v18);
-        v19 = ADD(v17, v19);
-        v3 = DUP4(v24, 1);
-        v1 = sqrt2(v1);
-        v20 = ADD(v20, v21);
-        v17 = Z();
-        v6 = ld16(k40);
-        v1 = DIV2(v1, v4);
-        v4 = DUP4(v24, 2);
-        v1 = MUL2(v1, v2);
-        v2 = ld16(pa);
-        v1 = movlh(v1, v1);
-        v1 = MUL(v0, v1);
-        v2 = ADD(v2, v1);
-        v1 = ld1r2d(k1e0);
-        st16(o->acc, v2);
-        o->acc_w = 1;
-        v2 = DUP4(v24, 0);
-        for (int i = 0; i < 32; i++) {
-            V lo4, hi4;
-            v18 = MUL(v26, v18);
-            v19 = MUL(v26, v19);
-            v20 = MUL(v26, v20);
-            v25 = ld16(tbl + 16 * i);
-            v18 = ADD(v2, v18);
-            v19 = ADD(v3, v19);
-            v20 = ADD(v4, v20);
-            v18 = MUL(v18, DUP4(v0, 0));
-            v19 = MUL(v19, DUP4(v0, 1));
-            v23 = MUL(v20, DUP4(v0, 2));
-            dec8(bytes + 8 * i, &lo4, &hi4);
-            v24 = ADD(v18, v19);
-            v22 = MUL(v1, lo4);
-            v21 = MUL(v1, hi4);
-            v22 = ADD(v6, v22);
-            v21 = ADD(v6, v21);
-            v18 = MUL(v16, v22);
-            v19 = MUL(v16, v21);
-            v21 = MUL(v18, DUP4(v5, 1));
-            v27 = MUL(v19, DUP4(v7, 1));
-            v20 = MUL(v18, DUP4(v5, 0));
-            v22 = MUL(v18, DUP4(v5, 2));
-            v18 = MUL(v19, DUP4(v7, 0));
-            v28 = MUL(v19, DUP4(v7, 2));
-            v19 = ADD(v21, v27);
-            v21 = ADD(v24, v23);
-            v18 = ADD(v20, v18);
-            v20 = ADD(v22, v28);
-            v21 = CMLE0(v21);
-            v21 = bsl(v21, v1, v25);
-            st16(out + 16 * i, v21);
-        }
-        (void)v17;
-        o->table_w = 1;
-        ret = 1;
-    }
-done:;
-    const unsigned int fl = csr_get() & 0x3fu;
-    csr_set(csr);
-    if (bad || (fl & 0x12u) || _mm_movemask_epi8(mn)) return *why = CROWD_FLAGS, 0;
-    if ((o->table_w && !out_ok(o->table, 512)) || (o->acc_w && !out_ok(o->acc, 16)) || (o->pen_w && !out_ok(o->pen, 512)))
-        return *why = CROWD_OUT, 0;
-    o->fpsr_or = (fl & 1u) | (fl >> 1 & 2u) | (fl >> 1 & 4u) | (fl >> 1 & 16u);
-    o->w0 = (uint32_t)ret;
-    o->nzcv = 0x6u;   /* (the flags left behind: Z and C on either way out) */
-    o->path = path;
-    if (path == 1) o->clear_v89 = 0;
-    return *why = CROWD_OK, 1;
-#undef ROW60
-#undef TABLE_BYTES
-#endif
+    out_init(o);
+    Rd rd = {range, sp - 0x10, sp, fz, 0};
+    I top = _mm_set1_epi32(0x7fffffff);
+    Ck ck = {top, _mm_setzero_ps(), 0};
+    unsigned old = get_csr();
+    set_csr(0x1f80);
+    int ok = agent_core(x, sp, &rd, o, &ck);
+    unsigned f = get_csr();
+    set_csr(old);
+    return finish(ok, &ck, &rd, o, f, why);
 }
 
-#ifdef CROWD_VECTOR
-/* f_820e3140's rule (its loop divides by "no obstacle" times near 3.4e38, so its quotients are subnormal in ordinary
-   calls: the "no tiny value" rule of the other two would decline most of them). Measured on this CPU and the reason:
-   - FPCR.FZ = 0: MXCSR 0x1f80. Arm and IEEE give the same subnormal results and the same values from them; both raise
-     underflow (UFC / UE) for a tiny inexact result, except that Arm detects tininess before rounding and x86 after, so a
-     result that rounds up to +-2^-126 is tiny on Arm only. DE does not matter (no IDC without FZ).
-   - FPCR.FZ = 1: MXCSR 0x9f80 (FTZ and DAZ). A tiny result, exact or not, is flushed to zero with UFC on Arm and with UE
-     on x86 (checked: 2^-70 * 2^-70 flushes with UE and PE); again a result that rounds up to +-2^-126 is flushed on Arm
-     (before rounding) and kept on x86 (after rounding: checked, (1 - 2^-23) * 2^-126 (1 + 2^-23) gives 0x00800000
-     under FTZ). A subnormal operand is flushed on both, but Arm sets IDC and DAZ says nothing: no float the loop reads
-     may be subnormal, and none it makes is (flushed).
-   Only a product or a quotient can round up to +-2^-126 (sums and differences that small are exact), so mulb / divb
-   collect such results and one declines the call; UE is UFC in both modes. */
-static inline __m128i edge126(V r) {
-    return _mm_cmpeq_epi32(_mm_and_si128(_mm_castps_si128(r), _mm_set1_epi32(0x7fffffff)), _mm_set1_epi32(0x00800000));
-}
-static inline V mulb(V a, V b, __m128i *mb) { const V r = _mm_mul_ps(a, b); *mb = _mm_or_si128(*mb, edge126(r)); return r; }
-static inline V divb(V a, V b, __m128i *mb) { const V r = _mm_div_ps(a, b); *mb = _mm_or_si128(*mb, edge126(r)); return r; }
-/* The NaN an invalid operation makes: Arm's default NaN is 0x7fc00000, x86's 0xffc00000; a NaN operand is passed on
-   by both alike (the first operand's when both are NaN). The loop's computed registers reach its exit (check mode
-   compares them there), so no float the loop reads may be a NaN: Arm passes a signalling NaN on before a quiet one
-   and x86 the first operand's, and the compiler may swap a commutative operation's operands (found: two different
-   quiet NaNs met in an FADD, Unicorn kept one, the AVX build the other). Then every NaN in the loop is one it made,
-   all 0xffc00000 on x86, and each such lane of a computed register at the exit is Arm's 0x7fc00000 (the loop's bitwise
-   steps only select or clear whole lanes; it has no FNEG or FABS on its results). */
-static inline V arm_dnan(V a) {
-    const __m128i x = _mm_castps_si128(a), m = _mm_cmpeq_epi32(x, _mm_set1_epi32((int)0xffc00000u));
-    return _mm_castsi128_ps(_mm_or_si128(_mm_andnot_si128(m, x), _mm_and_si128(m, _mm_set1_epi32(0x7fc00000))));
-}
-static int has_nan(const uint8_t *p, size_t n) {
-    for (size_t i = 0; i < n; i++) {
-        uint32_t w;
-        memcpy(&w, p + 4 * i, 4);
-        if ((w & 0x7fffffffu) > 0x7f800000u) return 1;
-    }
-    return 0;
-}
-/* a subnormal among n floats (integer compares only) */
-static int has_subn(const uint8_t *p, size_t n) {
-    for (size_t i = 0; i < n; i++) {
-        uint32_t w;
-        memcpy(&w, p + 4 * i, 4);
-        const uint32_t m = w & 0x7fffffffu;
-        if (m && m < 0x00800000u) return 1;
-    }
-    return 0;
-}
-static inline V ldv(const uint64_t v[32][2], int r) { return _mm_castsi128_ps(_mm_loadu_si128((const __m128i *)v[r])); }
-static inline void stv(uint64_t v[32][2], int r, V a) { _mm_storeu_si128((__m128i *)v[r], _mm_castps_si128(a)); }
-#endif
+/* ---------------------------------------------------------------- choose loop */
 
-int crowd_choose_820e3140(const uint64_t x[32], const uint64_t v[32][2], int fz, CrowdRange range, CrowdLoop *o, int *why) {
-#ifndef CROWD_VECTOR
-    (void)x, (void)v, (void)fz, (void)range, (void)o;
-    *why = CROWD_NO_SSE;
-    return 0;
-#else
-    if (x[26] != 0) return *why = CROWD_STATE, 0;   /* (the hook is for the loop's first entry) */
-    /* What is read before the answer is what the loop's first iteration reads (four stack slots, the candidates'
-       bytes' address, the monitor cell at x27, the monitor's stream and its flag byte); the score and penalty tables
-       and the bytes are read whole only once the monitor stream is known to be off, and then the loop's 32 iterations
-       read all of them. Asking for a range (mapped guest memory) reads nothing. */
-    const uint64_t x29 = x[29];
-    const uint8_t *sb0 = (const uint8_t *)range(x29 - 0xb0, 8), *s38 = (const uint8_t *)range(x29 - 0x38, 8),
-                  *sb8 = (const uint8_t *)range(x29 - 0xb8, 8), *s60 = (const uint8_t *)range(x29 - 0x60, 8),
-                  *ptl = (const uint8_t *)range(x[27], 8);
-    if (!sb0 || !s38 || !sb8 || !s60 || !ptl) return *why = CROWD_RANGE, 0;
-    const uint64_t B = rd64(sb0), m = rd64(ptl);
-    const uint8_t *bytes = (const uint8_t *)range(B + 8, 256), *tbl = (const uint8_t *)range(x[24], 512),
-                  *pen = (const uint8_t *)range(x[25], 512);
-    if (!bytes || !tbl || !pen) return *why = CROWD_RANGE, 0;
-    /* the Havok monitor stream: the loop's lifted code makes the thread's monitor (f_816e1700) when [x27] is null and
-       writes a record a candidate block when its stream is on; then the lifted loop runs */
-    if (!m) return *why = CROWD_MONITOR, 0;
-    const uint8_t *pm = (const uint8_t *)range(m + 0x3e8, 8);
-    if (!pm) return *why = CROWD_RANGE, 0;
-    const uint64_t x22 = rd64(pm);
-    uint64_t x8 = B + 31 * 8;
-    if (x22) {
-        const uint8_t *p30 = (const uint8_t *)range(x22 + 0x30, 8);
-        if (!p30) return *why = CROWD_RANGE, 0;
-        const uint8_t *pf = (const uint8_t *)range(rd64(p30) + 8, 1);
-        if (!pf) return *why = CROWD_RANGE, 0;
-        if (*pf) return *why = CROWD_MONITOR, 0;
-        x8 = 0;   /* (the flag byte, 0) */
+typedef struct { I e0, e1, e2, e3; } Ck2;
+static inline void m126(Ck2 *c, V r) {
+    I t = _mm_or_si128(c->e3, _mm_cmpeq_epi32(_mm_and_si128(CI(r), K32(0x7fffffff)), K32(0x00800000)));
+    c->e3 = c->e2; c->e2 = c->e1; c->e1 = c->e0; c->e0 = t;
+}
+static inline V M2(Ck2 *c, V a, V b) { V r = _mm_mul_ps(a, b); m126(c, r); return r; }
+static inline V D2(Ck2 *c, V a, V b) { V r = _mm_div_ps(a, b); m126(c, r); return r; }
+static inline V dnan(V v) {  /* 0xffc00000 -> 0x7fc00000 */
+    I e = _mm_cmpeq_epi32(CI(v), K32(0xffc00000u));
+    return _mm_xor_ps(v, _mm_and_ps(CF(e), CF(K32(0x80000000u))));
+}
+#define VS(k) CF(_mm_loadu_si128((const I *)v[k]))
+
+__attribute__((noinline)) static void choose_core(const uint64_t v[32][2], const uint8_t *bytes, const uint8_t *times,
+                                                  const uint8_t *penp, V DU, V DW, V SC, CrowdLoop *o, Ck2 *ck) {
+    V THR = VS(4), AXU = VS(5), AXW = VS(6), WFAR = VS(7), REACH = VS(16), BIAS = VS(17), SHAPE = VS(18), KW = VS(19);
+    V STEP = VS(20), SIDU = VS(22), WNEAR = VS(23), GAIN = VS(24), SIDW = VS(25), KU = VS(26), LMASK = VS(27);
+    V OFF = VS(29);
+    I index = _mm_loadu_si128((const I *)v[8]), istep = _mm_loadu_si128((const I *)v[30]);
+    I bidx = _mm_loadu_si128((const I *)v[28]);
+    V best = VS(21), cw = VS(10), cu = VS(11);
+    V better = ZV, scaled_u = ZV, score = ZV, urg = ZV, pen = ZV;
+    I raw = _mm_setzero_si128();
+    for (int g = 0; g < 32; g++) {
+        pen = LD(penp + 16 * g);
+        raw = _mm_loadl_epi64((const I *)(bytes + 8 * g));
+        V tm = LD(times + 16 * g);
+        /* armmax(TIMES, STEP); no NaN here (checked) */
+        I ka = CI(tm), kb = CI(STEP), am = K32(0x7fffffff);
+        ka = _mm_xor_si128(ka, _mm_and_si128(_mm_srai_epi32(ka, 31), am));
+        kb = _mm_xor_si128(kb, _mm_and_si128(_mm_srai_epi32(kb, 31), am));
+        V time = SEL(CF(_mm_cmpgt_epi32(kb, ka)), STEP, tm);
+        V ak = M2(ck, ADD(M2(ck, KW, cw), M2(ck, KU, cu)), GAIN);
+        V ad = SUB(M2(ck, GAIN, ADD(M2(ck, cu, DU), M2(ck, cw, DW))), BIAS);
+        V second = CLT(ak, ad);
+        V approach = _mm_and_ps(dnan(SEL(second, ad, ak)), LMASK);
+        V spread = M2(ck, SC, M2(ck, SHAPE, ADD(M2(ck, cu, cu), M2(ck, M2(ck, cw, cw), SEL(second, WFAR, WNEAR)))));
+        V lateral = M2(ck, SC, ADD(M2(ck, AXW, cw), ADD(M2(ck, AXU, cu), SUB(approach, spread))));
+        V side = ADD(M2(ck, SIDW, cw), M2(ck, SIDU, cu));
+        V facing = M2(ck, time, M2(ck, side, SC));
+        urg = _mm_andnot_ps(CLT(facing, THR), D2(ck, REACH, time));
+        score = SUB(ADD(pen, lateral), urg);
+        I r16 = _mm_unpacklo_epi8(raw, _mm_setzero_si128());
+        V fu = _mm_cvtepi32_ps(_mm_unpacklo_epi16(r16, _mm_setzero_si128()));
+        V fw = _mm_cvtepi32_ps(_mm_unpackhi_epi16(r16, _mm_setzero_si128()));
+        cw = ADD(OFF, _mm_mul_ps(STEP, fw));
+        scaled_u = _mm_mul_ps(STEP, fu);
+        cu = ADD(OFF, scaled_u);
+        better = CLT(best, score);
+        I bm = CI(better);
+        bidx = _mm_or_si128(_mm_and_si128(bm, index), _mm_andnot_si128(bm, bidx));
+        best = SEL(better, score, best);
+        index = _mm_add_epi32(index, istep);
     }
-    if (v[31][0] || v[31][1]) return *why = CROWD_STATE, 0;   /* (the bytes are widened with v31, zero from 0x820e32dc) */
-    static const int fregs[] = {4, 5, 6, 7, 10, 11, 16, 17, 18, 19, 20, 21, 22, 23, 24, 25, 26, 29};   /* (v27 is a mask) */
-    for (unsigned i = 0; i < sizeof fregs / sizeof fregs[0]; i++)
-        if (has_nan((const uint8_t *)v[fregs[i]], 4)) return *why = CROWD_FLAGS, 0;
-    if (has_nan(s38, 2) || has_nan(sb8, 2) || has_nan(s60, 2) || has_nan(tbl, 128) || has_nan(pen, 128))
-        return *why = CROWD_FLAGS, 0;
-    if (fz) {   /* (no subnormal read: Arm would set IDC, DAZ says nothing) */
-        for (unsigned i = 0; i < sizeof fregs / sizeof fregs[0]; i++)
-            if (has_subn((const uint8_t *)v[fregs[i]], 4)) return *why = CROWD_FLAGS, 0;
-        if (has_subn(s38, 2) || has_subn(sb8, 2) || has_subn(s60, 2) || has_subn(tbl, 128) || has_subn(pen, 128))
-            return *why = CROWD_FLAGS, 0;
-    }
-    const unsigned int csr = csr_get();
-    csr_set(fz ? 0x9f80u : 0x1f80u);
-    int bad = 0;
-    __m128i mb = _mm_setzero_si128();
-#undef MUL
-#undef DIV
-#define MUL(a, b) mulb((a), (b), &mb)
-#define DIV(a, b) divb((a), (b), &mb)
-    const V v4 = ldv(v, 4), v5 = ldv(v, 5), v6 = ldv(v, 6), v7 = ldv(v, 7), v16 = ldv(v, 16), v17 = ldv(v, 17),
-            v18 = ldv(v, 18), v19 = ldv(v, 19), v20 = ldv(v, 20), v22 = ldv(v, 22), v23 = ldv(v, 23), v24 = ldv(v, 24),
-            v25 = ldv(v, 25), v26 = ldv(v, 26), v27 = ldv(v, 27), v29 = ldv(v, 29);
-    const __m128i v30 = _mm_loadu_si128((const __m128i *)v[30]);
-    __m128i v8 = _mm_loadu_si128((const __m128i *)v[8]);
-    V v10 = ldv(v, 10), v11 = ldv(v, 11), v21 = ldv(v, 21), v28 = ldv(v, 28);
-    V v0 = Z(), v1 = Z(), v2 = Z(), v3 = Z(), v9 = Z(), v12 = Z(), v13 = Z(), v14 = Z();
-    for (int i = 0; i < 32; i++) {
-        V lo4, hi4;
-        v0 = ld16(tbl + 16 * i);
-        v14 = ld8(s38);
-        v3 = ld8(sb8);
-        v13 = ld8(s60);
-        v12 = ld16(pen + 16 * i);
-        v9 = ld8(bytes + 8 * i);
-        v14 = movlh(v14, v14);
-        v1 = MUL(v26, v11);
-        v3 = movlh(v3, v3);
-        v2 = MUL(v19, v10);
-        v13 = movlh(v13, v13);
-        v1 = ADD(v2, v1);
-        v0 = fmax4(v0, v20, &bad);
-        v2 = MUL(v11, v14);
-        v3 = MUL(v10, v3);
-        v1 = MUL(v1, v24);
-        v2 = ADD(v2, v3);
-        v2 = MUL(v24, v2);
-        v2 = SUB(v2, v17);
-        v3 = CMGT(v2, v1);
-        v1 = bit(v1, v2, v3);
-        v2 = v3;
-        v3 = MUL(v10, v10);
-        v1 = AND(v1, v27);
-        v2 = bsl(v2, v7, v23);
-        v2 = MUL(v3, v2);
-        v3 = MUL(v11, v11);
-        v2 = ADD(v3, v2);
-        v3 = MUL(v25, v10);
-        v2 = MUL(v18, v2);
-        v2 = MUL(v13, v2);
-        v1 = SUB(v1, v2);
-        v2 = MUL(v5, v11);
-        v1 = ADD(v2, v1);
-        v2 = MUL(v6, v10);
-        v1 = ADD(v2, v1);
-        v2 = MUL(v22, v11);
-        v2 = ADD(v3, v2);
-        v1 = MUL(v13, v1);
-        v2 = MUL(v2, v13);
-        v2 = MUL(v0, v2);
-        v0 = DIV(v16, v0);
-        v2 = CMGT(v4, v2);
-        v3 = bic(v0, v2);
-        v0 = ADD(v12, v1);
-        v2 = SUB(v0, v3);
-        dec8(bytes + 8 * i, &lo4, &hi4);
-        v0 = MUL(v20, hi4);
-        v1 = MUL(v20, lo4);
-        v10 = ADD(v29, v0);
-        v0 = CMGT(v2, v21);
-        v11 = ADD(v29, v1);
-        v28 = bit(v28, _mm_castsi128_ps(v8), v0);
-        v8 = _mm_add_epi32(v30, v8);
-        v21 = bit(v21, v2, v0);
-    }
-    const unsigned int fl = csr_get() & 0x3fu;
-    csr_set(csr);
-#undef MUL
-#undef DIV
-#define MUL(a, b) mulc((a), (b), &mn)
-#define DIV(a, b) divc((a), (b), &mn)
-    if (bad || _mm_movemask_epi8(mb)) return *why = CROWD_FLAGS, 0;   /* (a NaN into FMAX, a result of +-2^-126) */
     memcpy(o->v, v, sizeof o->v);
-    stv(o->v, 0, v0), stv(o->v, 1, arm_dnan(v1)), stv(o->v, 2, arm_dnan(v2)), stv(o->v, 3, arm_dnan(v3));
-    stv(o->v, 8, _mm_castsi128_ps(v8));
-    stv(o->v, 9, v9), stv(o->v, 10, arm_dnan(v10)), stv(o->v, 11, arm_dnan(v11)), stv(o->v, 12, v12), stv(o->v, 13, v13);
-    stv(o->v, 14, v14);
-    stv(o->v, 21, v21), stv(o->v, 28, v28);
-    o->x0 = m, o->x8 = x8, o->x22 = x22, o->x24 = x[24] + 512, o->x25 = x[25] + 512, o->x26 = 32;
-    o->fpsr_or = (fl & 1u) | (fl >> 1 & 2u) | (fl >> 1 & 4u) | (fl >> 1 & 8u) | (fl >> 1 & 16u);   /* (UE as UFC) */
-    return *why = CROWD_OK, 1;
-#endif
+#define PUT(k, val) _mm_storeu_si128((I *)o->v[k], CI(val))
+    PUT(0, better); PUT(1, dnan(scaled_u)); PUT(2, dnan(score)); PUT(3, dnan(urg));
+    _mm_storeu_si128((I *)o->v[8], index);
+    _mm_storeu_si128((I *)o->v[9], raw);
+    PUT(10, dnan(cw)); PUT(11, dnan(cu)); PUT(12, pen); PUT(13, SC); PUT(14, DU); PUT(21, best);
+    _mm_storeu_si128((I *)o->v[28], bidx);
+}
+
+/* any NaN (under FZ also any nonzero subnormal) among n floats, n a multiple of 2 */
+static int has_nan(const void *p, int n, int fz) {
+    const uint8_t *b = (const uint8_t *)p;
+    I m = _mm_setzero_si128(), nanl = K32(0x7f800000), sub = K32(fz ? 0x7f800000u : 0x80000000u);
+    int i = 0;
+    for (; i + 4 <= n; i += 4) {
+        I a = _mm_and_si128(_mm_loadu_si128((const I *)(b + 4 * i)), K32(0x7fffffff));
+        m = _mm_or_si128(m, _mm_cmpgt_epi32(a, nanl));
+        m = _mm_or_si128(m, _mm_cmpgt_epi32(_mm_add_epi32(a, sub), K32(0x7f800000)));
+    }
+    if (i < n) {
+        I a = _mm_and_si128(_mm_loadl_epi64((const I *)(b + 4 * i)), K32(0x7fffffff));
+        m = _mm_or_si128(m, _mm_cmpgt_epi32(a, nanl));
+        m = _mm_or_si128(m, _mm_cmpgt_epi32(_mm_add_epi32(a, sub), K32(0x7f800000)));
+    }
+    return _mm_movemask_epi8(m) != 0;
+}
+
+int crowd_choose_820e3140(const uint64_t x[32], const uint64_t v[32][2], int fz, CrowdRange range, CrowdLoop *o,
+                          int *why) {
+    if (x[26] != 0) { *why = CROWD_STATE; return 0; }
+    uint64_t F = x[29];
+    const uint8_t *pb = range(F - 0xb0, 8), *pdu = range(F - 0x38, 8), *pdw = range(F - 0xb8, 8),
+                  *psc = range(F - 0x60, 8), *pmon = range(x[27], 8);
+    if (!pb || !pdu || !pdw || !psc || !pmon) { *why = CROWD_RANGE; return 0; }
+    uint64_t bb = rd64(pb);
+    const uint8_t *bytes = range(bb + 8, 256), *times = range(x[24], 512), *pen = range(x[25], 512);
+    if (!bytes || !times || !pen) { *why = CROWD_RANGE; return 0; }
+    uint64_t mon = rd64(pmon);
+    if (!mon) { *why = CROWD_MONITOR; return 0; }
+    const uint8_t *ps = range(mon + 0x3e8, 8);
+    if (!ps) { *why = CROWD_RANGE; return 0; }
+    uint64_t stream = rd64(ps);
+    if (stream) {
+        const uint8_t *pq = range(stream + 0x30, 8);
+        if (!pq) { *why = CROWD_RANGE; return 0; }
+        const uint8_t *pq8 = range(rd64(pq) + 8, 1);
+        if (!pq8) { *why = CROWD_RANGE; return 0; }
+        if (*pq8) { *why = CROWD_MONITOR; return 0; }
+    }
+    if (v[31][0] | v[31][1]) { *why = CROWD_STATE; return 0; }
+    static const unsigned char slots[] = {4, 5, 6, 7, 10, 11, 16, 17, 18, 19, 20, 21, 22, 23, 24, 25, 26, 29};
+    for (unsigned i = 0; i < sizeof slots; i++)
+        if (has_nan(v[slots[i]], 4, fz)) { *why = CROWD_FLAGS; return 0; }
+    if (has_nan(pdu, 2, fz) || has_nan(pdw, 2, fz) || has_nan(psc, 2, fz) || has_nan(times, 128, fz) ||
+        has_nan(pen, 128, fz)) { *why = CROWD_FLAGS; return 0; }
+
+    {   /* STEP * byte (1..255) is never +-2^-126 when every nonzero |STEP| is at least 2^-125 */
+        I a = _mm_and_si128(_mm_loadu_si128((const I *)v[20]), K32(0x7fffffff));
+        if (_mm_movemask_epi8(_mm_cmpgt_epi32(_mm_add_epi32(a, K32(0x7f000000)), K32(0x7f000000)))) {
+            *why = CROWD_FLAGS; return 0;
+        }
+    }
+    V DU = P4(LDP(pdu)), DW = P4(LDP(pdw)), SC = P4(LDP(psc));
+    Ck2 ck = {_mm_setzero_si128(), _mm_setzero_si128(), _mm_setzero_si128(), _mm_setzero_si128()};
+    unsigned old = get_csr();
+    set_csr(fz ? 0x9f80 : 0x1f80);
+    choose_core(v, bytes, times, pen, DU, DW, SC, o, &ck);
+    unsigned f = get_csr();
+    set_csr(old);
+    if (_mm_movemask_epi8(_mm_or_si128(_mm_or_si128(ck.e0, ck.e1), _mm_or_si128(ck.e2, ck.e3)))) { *why = CROWD_FLAGS; return 0; }
+    f &= 0x3f;
+    o->fpsr_or = (f & 1) | ((f >> 1) & 2) | ((f >> 1) & 4) | ((f >> 1) & 8) | ((f >> 1) & 16);
+    o->x0 = mon; o->x8 = stream ? 0 : bb + 248; o->x22 = stream;
+    o->x24 = x[24] + 512; o->x25 = x[25] + 512; o->x26 = 32;
+    *why = CROWD_OK;
+    return 1;
 }

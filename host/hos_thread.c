@@ -1856,12 +1856,12 @@ int hos_vcores_on(void) {
      before (threads queued: it goes the locked way) and again after: a waiter that came in between, to which a release
      under the lock would have given the core, gets it from that thread (vc_take_fast).
    - The core the mask allows (#327's rules): a take without the lock chooses from one read of the mask and, under mask
-     0, of the core the guest cached (vc_aff), as vc_free_for does. After the take it reads both again, and writes the
-     guest's TLS core cell in the same tls_slot_lock section (vc_fast_check); changed, it gives the core up and chooses
-     again. A mask change stores the mask and then, under vc_lock, reads whether the thread holds a core
-     (vc_note_mask_change); the take stores vc_held and then reads the mask, a fence between in each. Whichever comes
-     second sees the other: the change finds the core held and asks the holder to move (or writes the cell), or the
-     take finds the mask changed.
+     0, of the core the guest cached (vc_aff), as vc_free_for does. After the take, and after it has kept the core (the
+     look at vc_nq above), it reads both again and writes the guest's TLS core cell in the same tls_slot_lock section
+     (vc_fast_check); changed, it gives the core up and chooses again. A mask change stores the mask and then, under
+     vc_lock, reads whether the thread holds a core (vc_note_mask_change); the take stores vc_held and then reads the
+     mask, a fence between in each. Whichever comes second sees the other: the change finds the core held and asks the
+     holder to move (or writes the cell), or the take finds the mask changed.
    A kick is still set under the lock, on a holder read there. The holder may give its core up at that moment: the kick
    then stands on a thread that no longer holds that core, and costs one look at the queue at that thread's next
    checkpoint (vc_yield). None is lost: a thread clears its kick, and its time, before its slot names it, not after. A
@@ -2190,11 +2190,13 @@ static void vc_free_slot(HosThread *t, int c, HosThread *by) {
     ReleaseSRWLockExclusive(&vc_lock);
 }
 /* (HOS_VCORE_FAST) after t's take of core c without vc_lock, vc_held stored and then a fence (vc_note_mask_change's other
-   half): 1 when the mask, and under mask 0 the core the guest cached, are those c was chosen from (a), the guest's TLS
-   core cell then written for c in the same tls_slot_lock section as they are read; 0, nothing written, when either
-   changed since the choice: a remask that saw no core held. The take then gives c up and chooses again. (Before, it kept
-   c, asked itself to move and wrote c into the cell: a remask to one core and back to mask 0 during the take left a
-   mask-0 thread on that core, its cached core overwritten, so the move found nothing to do: #1972's review) */
+   half), and after the take has kept c (no waiter to give it to: vc_take_fast): 1 when the mask, and under mask 0 the
+   core the guest cached, are those c was chosen from (a), the guest's TLS core cell then written for c in the same
+   tls_slot_lock section as they are read; 0, nothing written, when either changed since the choice: a remask that saw
+   no core held. The take then gives c up and chooses again. (Before, it kept c, asked itself to move and wrote c into the
+   cell: a remask to one core and back to mask 0 during the take left a mask-0 thread on that core, its cached core
+   overwritten, so the move found nothing to do: #1972's review. And the cell was written before the look at the queue:
+   a take that then gave c to a waiter had cached c, never run on, over the core a mask-0 thread prefers: its second) */
 static int vc_fast_check(HosThread *t, int c, const VcAff *a) {
     uint32_t wm = 0;
     const int seam = hos_thread_wrapper_mask(t, &wm);
@@ -2212,13 +2214,14 @@ static int vc_fast_check(HosThread *t, int c, const VcAff *a) {
    again, a few times, then t goes the locked way.
    - The kick and its time are cleared, and the time the core is held from stored, before the slot names t: a kick set
      after that, by a waiter that saw t in the slot, stays, and a waiter under the lock reads a time of this take.
-   - The mask (and the cached core) are read again after vc_held is stored (vc_note_mask_change, its other half), and the
-     guest's TLS core cell written with them (vc_fast_check), before t runs guest code.
    - vc_nq is read again after the take. A waiter that queued between the two reads may be one a release under the lock
      would have given this core (it queued while the core was held; the holder freed the slot, t took it, and the
      holder's grant found it taken). Under the lock, t gives the core to the best waiter allowed on it and goes the
-     locked way itself, as a thread that came after that waiter. A waiter that queued after the take, and is given the
-     core all the same, is no worse off than by a yield of t's: t has run no guest code on the core. */
+     locked way itself, as a thread that came after that waiter, the guest's cached core as it was. A waiter that queued
+     after the take, and is given the core all the same, is no worse off than by a yield of t's: t has run no guest code
+     on the core.
+   - Kept, the mask (and the cached core) are read again after vc_held is stored (vc_note_mask_change, its other half),
+     and the guest's TLS core cell written with them (vc_fast_check), before t runs guest code. */
 static int vc_take_fast(HosThread *t) {
     if (__atomic_load_n(&vc_nq, __ATOMIC_SEQ_CST)) return 0;
     if (__atomic_load_n(&t->vc_kick, __ATOMIC_RELAXED)) __atomic_store_n(&t->vc_kick, 0, __ATOMIC_SEQ_CST);
@@ -2231,11 +2234,7 @@ static int vc_take_fast(HosThread *t) {
         HosThread *none = NULL;
         if (!__atomic_compare_exchange_n(&vc_owner[c].t, &none, t, 0, __ATOMIC_SEQ_CST, __ATOMIC_SEQ_CST)) continue;
         __atomic_store_n(&t->vc_held, c + 1, __ATOMIC_SEQ_CST);
-        __atomic_thread_fence(__ATOMIC_SEQ_CST);   /* (vc_held stored, then the mask and vc_nq read) */
-        if (!vc_fast_check(t, c, &a)) {
-            vc_free_slot(t, c, NULL);
-            continue;
-        }
+        __atomic_thread_fence(__ATOMIC_SEQ_CST);   /* (vc_held stored, then vc_nq and the mask read) */
         if (__atomic_load_n(&vc_nq, __ATOMIC_SEQ_CST)) {
             AcquireSRWLockExclusive(&vc_lock);
             int wanted = 0;
@@ -2247,6 +2246,10 @@ static int vc_take_fast(HosThread *t) {
             }
             ReleaseSRWLockExclusive(&vc_lock);
             if (wanted) return 0;
+        }
+        if (!vc_fast_check(t, c, &a)) {
+            vc_free_slot(t, c, NULL);
+            continue;
         }
         __atomic_store_n(&t->vc_last, c + 1, __ATOMIC_RELAXED);
         t->vc_starved = 0;

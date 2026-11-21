@@ -11,6 +11,7 @@ static int toggle_flags, toggle_reset;
 static int controls_case, mouse_mode, native_free = 1, mouse_pointing;
 static int mouse_let_go, game_menu_mouse, side_binds;   /* (the game's menus and the mouse's side buttons: menu_side_case) */
 static int held_keys[256], walk_mode, walk_speed;
+static int player_stamps;   /* (host/nn_hid.c player_used: the input the game menus' cursor hides by; held_input_case) */
 static uint64_t physical_buttons;
 static int physical_deck_builtin;   /* (the Deck's built-in controls give gameplay input: its mouse must not) */
 static int32_t physical_rstick;     /* (the right stick they give, which Steam's Desktop layout also drives the mouse with) */
@@ -46,7 +47,8 @@ static void AcquireSRWLockShared(SRWLOCK *p) { (void)p; }
 static void ReleaseSRWLockShared(SRWLOCK *p) { (void)p; }
 static void AcquireSRWLockExclusive(SRWLOCK *p) { (void)p; }   /* (hos_hid_tap's) */
 static void ReleaseSRWLockExclusive(SRWLOCK *p) { (void)p; }
-static int pad_bind[HOS_KEY_N][2];   /* (the ocarina note layer reads it; hos_oc_wait stays 0, so nothing is consumed) */
+static int pad_bind[HOS_KEY_N][2] = { [HOS_KEY_TOGGLE_HUD] = {-1, -1}, [HOS_KEY_SPRINT] = {-1, -1} };
+static LONG hud_bind_generation;
 static SRWLOCK pad_bind_lock = SRWLOCK_INIT;
 static uint64_t pad_after_menu, pad_raw_game;   /* (pad_raw_now stays 0 here: no pad input waits after the menu) */
 static uint64_t bound_pad_buttons(uint64_t raw) { (void)raw; CHECK(!"a pad input waited after the menu"); return 0; }
@@ -115,6 +117,7 @@ void pads_read(uint64_t *buttons, int32_t stick[4], int *deck_builtin_input) {
 }
 void binds_load(void) {
     key_bind[B_X][0] = 'P';
+    pad_bind[HOS_KEY_SPRINT][0] = pad_bind[HOS_KEY_SPRINT][1] = -1;
     /* (the left stick's and the camera's keys are bindings too: the defaults, WASD and the arrows) */
     key_bind[HOS_KEY_MOVE_UP][0] = 'W', key_bind[HOS_KEY_MOVE_DOWN][0] = 'S', key_bind[HOS_KEY_MOVE_LEFT][0] = 'A';
     key_bind[HOS_KEY_MOVE_RIGHT][0] = 'D', key_bind[HOS_KEY_CAM_UP][0] = VK_UP, key_bind[HOS_KEY_CAM_DOWN][0] = VK_DOWN;
@@ -360,6 +363,28 @@ static void deck_motion_case(void) {
     mouse_motion[0] = mouse_motion[1] = 0; physical_rstick = 0;
 }
 
+/* The player's input hides the game menus' cursor until the mouse moves (host/display.c gm_cursor_shown), so an input
+   counts when it goes down, not at every read while it stays down: the ocarina's song sheet is open while ZL is held,
+   and a ZL held on a pad or the Z key counted at every read, so the cursor the mouse had just shown was hidden again
+   before the menu used it and its hover failed (Longshot #1253). Through the real read_input. */
+static void held_input_case(void) {
+    const uint64_t zl = 1ULL << B_ZL, l = 1ULL << B_L;
+    front = controls_case = 1;
+    packet(0, 0, 0, 0); CHECK(player_stamps == 0);
+    held_keys['Z'] = 1; packet(zl, 0, 0, 0); CHECK(player_stamps == 1);   /* a key goes down: the player's input */
+    for (int i = 0; i < 5; i++) packet(zl, 0, 0, 0);
+    CHECK(player_stamps == 1);                                            /* held: not at every read */
+    held_keys['Z'] = 0; packet(0, 0, 0, 0); CHECK(player_stamps == 1);    /* let go: not an input */
+    held_keys['Z'] = 1; packet(zl, 0, 0, 0); CHECK(player_stamps == 2);   /* down again: one more */
+    held_keys['Z'] = 0; packet(0, 0, 0, 0);
+    physical_buttons = zl; packet(zl, 0, 0, 0); CHECK(player_stamps == 3);   /* a pad's button the same */
+    for (int i = 0; i < 5; i++) packet(zl, 0, 0, 0);
+    CHECK(player_stamps == 3);
+    physical_buttons = zl | l; packet(zl | l, 0, 0, 0); CHECK(player_stamps == 4);   /* a second one, the first held */
+    physical_buttons = l; packet(l, 0, 0, 0); CHECK(player_stamps == 4);
+    physical_buttons = 0; packet(0, 0, 0, 0); CHECK(player_stamps == 4);
+}
+
 /* Walk reads its raw key before the Npad button latch. Neither toggle drives the other. */
 static void walk_toggle_case(void) {
     const uint64_t zl = 1ULL << B_ZL;
@@ -511,6 +536,11 @@ int main(int argc, char **argv) {
     if (!strcmp(name, "deck-motion")) {
         deck_motion_case();
         puts("PASS: the Deck's built-in controls' right stick is the camera once, not the mouse's motion as well; the pointer is still taken in");
+        free(memory); return 0;
+    }
+    if (!strcmp(name, "held-input")) {
+        held_input_case();
+        puts("PASS: an input held down is the player's input when it goes down, not at every read");
         free(memory); return 0;
     }
     if (!strcmp(name, "hold-taps")) {

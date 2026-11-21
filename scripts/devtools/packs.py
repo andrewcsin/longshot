@@ -388,8 +388,10 @@ def store_env():
 
 
 def run(cmd, cwd, env=None):
+    """cmd in cwd with the caller's environment and env over it; a variable env gives None is left out"""
     print("+ " + " ".join(cmd), flush=True)
-    subprocess.run(cmd, cwd=cwd, check=True, env=dict(store_env(), **dict(os.environ, **(env or {}))))
+    merged = dict(store_env(), **dict(os.environ, **(env or {})))
+    subprocess.run(cmd, cwd=cwd, check=True, env={k: v for k, v in merged.items() if v is not None})
 
 
 def queue_slots(environ):
@@ -617,7 +619,15 @@ def cmd_base(a):
     t = time.time()
     # (make_game.py builds without preparing; the outputs are recorded then, before the preparation, so nothing it writes beside
     # the game (caches, markers, files the renderer adds later) is ever taken for a build's output)
-    make_game(tree, b, work, game, dict({"LONGSHOT_NO_PREPARE": "1"}, **({ROMFS_IN_PLACE_ENV: "1"} if a.romfs_in_place else {})))
+    # (a base is the off side of every A/B on it, whether dev.py base made it (keyed by its commit alone) or it was named
+    # here: built as main builds it, without the game's compile-only experiments, whatever the caller set; a pack with one
+    # on builds its own game, pack_route)
+    left = [k for k in GAME_COMPILE_SWITCHES if k in os.environ]
+    if left:
+        print("the base is built without %s, as main builds it (a pack with it on builds its own game)" % ", ".join(left),
+              flush=True)
+    make_game(tree, b, work, game, dict({"LONGSHOT_NO_PREPARE": "1"}, **({ROMFS_IN_PLACE_ENV: "1"} if a.romfs_in_place else {}),
+                                        **dict.fromkeys(GAME_COMPILE_SWITCHES)))
     if a.romfs_in_place and not os.path.isdir(os.path.join(game, "romfs")):   # (a tree without --romfs-in-place links it)
         b["romfs_in_place"] = True
     b["outputs"] = build_outputs(game)

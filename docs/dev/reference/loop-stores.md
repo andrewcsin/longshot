@@ -61,8 +61,8 @@ and returns when the thread runs again.
 - The emulator-hosted DLL is left alone: its loops poll through `a64_poll(c)` (`A64_POLL_CTX`), which takes the context.
 - The build's log says `build: RX_LOOP_SINK=1: ...` when it is on, so an A/B run can tell which executable it took, and a
   development pack (`dev.py pack`) with it on builds the game even when no file changed.
-- `dev.py base` builds the shared base without it: a base is keyed by its commit alone and is every A/B's off
-  side, whichever order the builds come in.
+- A base is built without it, from `dev.py packs base` (a base you name) as from `dev.py base` (the shared one, which runs
+  it): a base is every A/B's off side, and the shared one is keyed by its commit alone, whichever order the builds come in.
 
 Unset, empty, `0`, `off`, `false` or `no`: the flags main has; `a64.h` is the same either way. The switch is compile-only
 (not in the lift key): a build that changes it compiles the lifted code again, and translates the game again only where

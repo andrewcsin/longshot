@@ -221,7 +221,7 @@ void hos_vcore_checkpoint(void);
 static inline HosThread *hos_ctx_thread(const Ctx *c) { return (HosThread *)c->thread; }
 static inline void hos_vcore_checkpoint_at(const Ctx *c) {
     const char *t = (const char *)c->thread;
-    if (__builtin_expect(t && __atomic_load_n((const int *)(t + HOS_THREAD_VC_KICK), __ATOMIC_RELAXED), 0))
+    if (__builtin_expect(t && __atomic_load_n((const volatile int *)(t + HOS_THREAD_VC_KICK), __ATOMIC_RELAXED), 0))
         hos_vcore_checkpoint();
 }
 /* HOS_CHAIN=<path> (hos_chain.c, diagnostic): blocks, wake-ups, sleeps and presents of the guest threads for

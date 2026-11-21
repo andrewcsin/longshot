@@ -107,7 +107,7 @@ typedef struct Save Save;
 struct SaveNote { SaveNote *next; char path[HOS_FS_PATH]; char kind; int failed, writers; };
 struct Save {
     Save *next; char committed[HOS_FS_PATH], work[HOS_FS_PATH], journal[HOS_FS_PATH];
-    SaveNote *notes, *deleted; int lost, handles, writers, cleanup, owned;
+    SaveNote *notes, *deleted; int lost, handles, writers, cleanup, owned, direct;
     intptr_t owner;   /* (kept open until process exit, including after Unmount or a failed work copy) */
 };
 /* (save_lock comes before mount_lock or handle_lock; neither is held while taking save_lock.
@@ -243,6 +243,8 @@ typedef struct {
 } Handle;
 static Handle *handles[4096];
 static SRWLOCK handle_lock = SRWLOCK_INIT;
+/* Protect file handle lifetime across lookup and the complete host operation. */
+static SRWLOCK file_call_lock = SRWLOCK_INIT;
 
 static uint64_t new_handle(Handle *h) {
     AcquireSRWLockExclusive(&handle_lock);
@@ -379,6 +381,8 @@ static int save_copy(const char *from, const char *to, int replace, int flush) {
     if (ok && flush && !FlushFileBuffers(out)) ok = 0;
     if (out != INVALID_HANDLE_VALUE && !CloseHandle(out)) ok = 0;
     if (!CloseHandle(in)) ok = 0;
+    if (!ok && out != INVALID_HANDLE_VALUE && !replace && !DeleteFileA(to))
+        hos_log("fs: save: could not remove incomplete copy: %s", to);
     return ok;
 }
 typedef int (*SaveVisit)(void *, const char *, DWORD);
@@ -423,23 +427,16 @@ static int save_copy_tree(const char *from, const char *to);
 static int save_copy_child(void *arg, const char *name, DWORD at) {
     SaveCopy *d = arg;
     char a[HOS_FS_PATH], b[HOS_FS_PATH];
-    /* (links are not part of the work copy, including links to files outside the save) */
-    if (at & FILE_ATTRIBUTE_REPARSE_POINT) return 1;
-    if (!save_relative(name) || !save_join(a, d->from, name) || !save_join(b, d->to, name)) return 0;
+    /* A linked entry needs the in-place mount to retain its existing semantics. */
+    if (at & FILE_ATTRIBUTE_REPARSE_POINT) return 0;
+    /* Names the guest cannot address need not be present in its working copy. */
+    if (!save_relative(name)) return 1;
+    if (!save_join(a, d->from, name) || !save_join(b, d->to, name)) return 0;
     return (at & FILE_ATTRIBUTE_DIRECTORY) ? save_copy_tree(a, b) : save_copy(a, b, 0, 0);
 }
 static int save_copy_tree(const char *from, const char *to) {
     SaveCopy d = {from, to};
     return save_mkdir(to) && save_walk(from, save_copy_child, &d);
-}
-static int save_clean_child(void *arg, const char *name, DWORD at) {
-    char p[HOS_FS_PATH];
-    if (!save_join(p, arg, name)) return 0;
-    const size_t n = strlen(name);
-    const int staged = n >= 13 && !_stricmp(name + n - 13, ".longshot-new");
-    if (at & FILE_ATTRIBUTE_REPARSE_POINT) return !staged || save_remove(p);
-    if (at & FILE_ATTRIBUTE_DIRECTORY) return save_walk(p, save_clean_child, p);
-    return !staged || DeleteFileA(p);
 }
 static void save_free_notes(SaveNote **notes) {
     while (*notes) { SaveNote *n = *notes; *notes = n->next; free(n); }
@@ -531,7 +528,7 @@ static int save_restore(Save *s, SaveNote *n) {
     if (ok) n->failed = 0;
     return ok;
 }
-typedef struct SaveOp { struct SaveOp *next; char kind; char path[HOS_FS_PATH]; unsigned index; } SaveOp;
+typedef struct SaveOp { struct SaveOp *next; char kind; char path[HOS_FS_PATH]; unsigned index; int staged; } SaveOp;
 typedef struct { Save *save; SaveOp *first, *last; unsigned count, files; } SavePlan;
 static void save_plan_free(SavePlan *p) {
     while (p->first) { SaveOp *o = p->first; p->first = o->next; free(o); }
@@ -636,6 +633,7 @@ static int save_plan_path(SavePlan *p, const char *rel, int tree) {
     SaveOp *o = save_op(p, 'R', rel);
     char stage[HOS_FS_PATH];
     if (!o || !save_stage_path(stage, s, o->index) || !save_copy(w, stage, 0, 1)) return 0;
+    o->staged = 1;
     p->files++;
     return 1;
 }
@@ -792,15 +790,12 @@ static int save_publish(Save *s) {
     if (s->writers || s->lost) return save_commit_refused(s, start, s->writers ? "files open for writing" : "notes unavailable");
     int replay = save_replay(s);
     if (replay < 0) return save_commit_refused(s, start, "journal replay pending");
-    if (s->cleanup) {
-        if (!save_walk(s->committed, save_clean_child, s->committed)) return save_commit_refused(s, start, "staging cleanup failed");
-        s->cleanup = 0;
-    }
     if (!s->notes && !s->deleted) {
         if (fs_trace()) hos_log("fs: Commit: 0 files, 0 ops, 0 open writers, result 0 in %.3f ms", (hos_now_ns() - start) / 1e6);
         return 1;
     }
-    for (SaveNote *n = s->notes; n; n = n->next) if (n->failed) save_restore(s, n);
+    for (SaveNote *n = s->notes; n; n = n->next)
+        if (n->failed && !save_restore(s, n)) return save_commit_refused(s, start, "failed file restore pending");
     SavePlan p = {0}; p.save = s;
     int ok = 1, failed = 0;
     for (SaveNote *n = s->deleted; ok && n; n = n->next) ok = save_plan_deleted(&p, n->path);
@@ -817,8 +812,13 @@ static int save_publish(Save *s) {
     /* (once J exists, only replay may consume staging; before that C still has its old entries) */
     DWORD ja;
     if (!ok && save_attr(s->journal, &ja) && ja == INVALID_FILE_ATTRIBUTES) {
-        s->cleanup = !save_walk(s->committed, save_clean_child, s->committed);
-        if (s->cleanup) hos_log("fs: save: could not remove staged files");
+        /* Only files created by this attempt are known to be ours.  An orphan
+           after a crash is left alone; CREATE_NEW will refuse a collision. */
+        for (SaveOp *o = p.first; o; o = o->next) if (o->staged) {
+            char stage[HOS_FS_PATH];
+            if (!save_stage_path(stage, s, o->index) || !save_remove(stage))
+                hos_log("fs: save: could not remove staged file %u", o->index);
+        }
     }
     const double ms = (hos_now_ns() - start) / 1e6;
     if (fs_trace()) hos_log("fs: Commit: %u files, %u ops, %d failed paths, %d open writers, result %#x in %.3f ms",
@@ -845,24 +845,37 @@ HLE(_ZN2nn2fs8MountRomEPKc) {
 /* (longshot) the committed folder for the control bridge's saves (host/control.c) */
 static char save_root[HOS_FS_PATH];
 int hos_fs_save_root(char *out, size_t cap) {
+    AcquireSRWLockShared(&save_lock);
     AcquireSRWLockShared(&mount_lock);
-    const int have = save_root[0] != 0;
+    Save *s;
+    for (s = saves; s && strcmp(s->committed, save_root); s = s->next) {}
+    DWORD at;
+    int direct = 0;
+    for (int i = 0; i < nmounts; i++)
+        if (mounts[i].writable && !mounts[i].save && !strcmp(mounts[i].root, save_root)) direct = 1;
+    const int have = s && !s->direct && !direct && save_attr(s->journal, &at) &&
+                     at == INVALID_FILE_ATTRIBUTES && strlen(save_root) < cap;
     if (have) snprintf(out, cap, "%s", save_root);
     ReleaseSRWLockShared(&mount_lock);
+    if (!have) ReleaseSRWLockShared(&save_lock);
     return have;
 }
+void hos_fs_save_end(void) { ReleaseSRWLockShared(&save_lock); }
 
 static int user_mount(const char *name, const char *sub) {
     char root[HOS_FS_PATH];
+    const int is_save = !strncmp(sub, "save\\", 5);
+    if (is_save) AcquireSRWLockExclusive(&save_lock);
     snprintf(root, sizeof root, "%s\\%s", hos_user_dir, sub);
     make_dirs(root);
     CreateDirectoryA(root, NULL);
     const int ok = mount(name, root, 1);
-    if (ok && !strncmp(sub, "save\\", 5)) {
+    if (ok && is_save) {
         AcquireSRWLockExclusive(&mount_lock);
         snprintf(save_root, sizeof save_root, "%s", root);
         ReleaseSRWLockExclusive(&mount_lock);
     }
+    if (is_save) ReleaseSRWLockExclusive(&save_lock);
     return ok;
 }
 
@@ -893,10 +906,18 @@ static int save_mount(const char *name, const char *uid) {
     AcquireSRWLockExclusive(&save_lock);
     Save *s;
     for (s = saves; s && strcmp(s->work, work); s = s->next) {}
-    int live = 0;
+    int live = 0, direct = s && s->direct;
     AcquireSRWLockShared(&mount_lock);
-    for (int i = 0; i < nmounts; i++) if (!strcmp(mounts[i].root, work)) live = 1;
+    for (int i = 0; i < nmounts; i++) {
+        if (!strcmp(mounts[i].root, work)) live = 1;
+        if (!strcmp(mounts[i].root, committed) && mounts[i].writable && !mounts[i].save) direct = 1;
+    }
     ReleaseSRWLockShared(&mount_lock);
+    if (direct) {
+        int mounted = mount_entry(name, committed, 1, NULL);
+        ReleaseSRWLockExclusive(&save_lock);
+        return mounted;
+    }
     if (s && s->handles) live = 1;
     int ok = strlen(work) + sizeof ".journal.tmp" <= HOS_FS_PATH, pending = 0;
     if (ok && !s) {
@@ -929,24 +950,32 @@ static int save_mount(const char *name, const char *uid) {
         if (ok && at == INVALID_FILE_ATTRIBUTES) ok = CreateDirectoryA(committed, NULL);
         else if (ok) ok = (at & FILE_ATTRIBUTE_DIRECTORY) != 0;
         if (ok) ok = save_mkdir(parent);
-        {
+        if (ok) {
             int r = save_replay(s);
             if (r < 0) {
-                char failed[HOS_FS_PATH];
-                hos_log("fs: save: an unfinished save could not be completed: %s; continuing with the files as they are", s->journal);
-                int moved = snprintf(failed, sizeof failed, "%s.failed", s->journal) < (int)sizeof failed &&
-                    MoveFileExA(s->journal, failed, MOVEFILE_REPLACE_EXISTING | MOVEFILE_WRITE_THROUGH);
-                pending = !moved && !DeleteFileA(s->journal);
-                if (!pending && !save_sync_parent(s->journal)) ok = 0;
+                hos_log("fs: save: an unfinished save could not be completed: %s", s->journal);
+                pending = 1;
             }
             if (pending) ok = 0;
         }
-        if (ok) ok = save_walk(committed, save_clean_child, committed);
         if (ok) {
             char tmp[HOS_FS_PATH];
             ok = snprintf(tmp, sizeof tmp, "%s.tmp", s->journal) < (int)sizeof tmp && save_remove(tmp);
         }
-        if (ok) ok = save_remove(work) && save_copy_tree(committed, work);
+        if (ok) {
+            ok = save_remove(work);
+            if (!ok) {
+                hos_log("fs: save: could not remove old work copy; refusing mount");
+                pending = 1;
+            }
+            if (ok && !save_copy_tree(committed, work)) {
+                ok = 0;
+                if (!save_remove(work)) {
+                    hos_log("fs: save: could not remove incomplete work copy; refusing mount");
+                    pending = 1;
+                }
+            }
+        }
         if (ok) save_clear(s);
     }
     if (ok && live) {
@@ -958,10 +987,12 @@ static int save_mount(const char *name, const char *uid) {
         DWORD journal_at;
         if (!save_attr(s->journal, &journal_at) || journal_at != INVALID_FILE_ATTRIBUTES) pending = 1;
     }
-    if (busy) hos_log("fs: save: another running copy of the game has this save; this one writes the save folder directly");
+    if (!owned) pending = 1;
+    if (busy) hos_log("fs: save: another running copy of the game has this save; refusing mount");
     else if (!ok) hos_log("fs: save: work copy unavailable%s", pending ? "; journal recovery must finish before mounting" : "; using the committed folder");
     int mounted = !pending && mount_entry(name, ok ? work : committed, 1, ok ? s : NULL);
     if (mounted) {
+        if (!ok && s) s->direct = 1;
         AcquireSRWLockExclusive(&mount_lock);
         snprintf(save_root, sizeof save_root, "%s", committed);
         ReleaseSRWLockExclusive(&mount_lock);
@@ -1171,13 +1202,17 @@ HLE(_ZN2nn2fs8OpenFileEPNS0_10FileHandleEPKci) {
 
 /* (only staged handles wait for publication or failed-write restoration; other mounts keep their own path) */
 typedef void (*SaveHandleFn)(Ctx *c, Handle *fh);
-static void save_handle_call(Ctx *c, SaveHandleFn fn) {
+static void save_handle_call(Ctx *c, SaveHandleFn fn, int closing) {
+    const int away = hos_vcore_away();
+    if (closing) AcquireSRWLockExclusive(&file_call_lock);
+    else AcquireSRWLockShared(&file_call_lock);
     Handle *fh = get_handle(c, ARG(0));
     const int saving = fh->save != NULL;
-    const int away = saving ? hos_vcore_away() : 0;
     if (saving) AcquireSRWLockExclusive(&save_lock);
     fn(c, fh);
     if (saving) ReleaseSRWLockExclusive(&save_lock);
+    if (closing) ReleaseSRWLockExclusive(&file_call_lock);
+    else ReleaseSRWLockShared(&file_call_lock);
     if (away) hos_vcore_back();
 }
 
@@ -1199,9 +1234,11 @@ static void save_path_call(Ctx *c, SavePathFn fn) {
 
 /* (oom: set to 1 when the buffer could not be committed, and nothing is read) */
 static uint64_t read_at(Ctx *c, uint64_t id, int64_t off, uint64_t buf, uint64_t size, int *oom) {
-    Handle *fh = get_handle(c, id);
     uint64_t done = 0;
     if (!hos_guest_range(buf, size)) return 0;   /* (longshot: the file's bytes go into guest memory only) */
+    const int away = hos_vcore_away();
+    AcquireSRWLockShared(&file_call_lock);
+    Handle *fh = get_handle(c, id);
     static int64_t delay_ns = -1, delay_after_ns;   /* HOS_FS_DELAY_MS=<ms>[,<after s>] (experiment): slower reads */
     if (delay_ns < 0) {
         const char *e = getenv("HOS_FS_DELAY_MS");
@@ -1213,11 +1250,11 @@ static uint64_t read_at(Ctx *c, uint64_t id, int64_t off, uint64_t buf, uint64_t
         if (fs_trace()) hos_log("fs: read %s at %lld, %llu bytes", fh->path, (long long)off, (unsigned long long)size);
         hos_sleep_ns(delay_ns);
     }
-    const int away = hos_vcore_away();   /* (as OpenFile: no core held through the read) */
     /* (the kernel's ReadFile does not fault pages in: a heap page nothing touched yet (hos_mem.c, committed on touch) is
        committed for it first, or the read fails with ERROR_NOACCESS. Refused (the commit limit, logged with the out-of-memory
        notice): nothing is read, and the caller reports an error rather than a short read) */
     if (size && !hos_commit(buf, size)) {
+        ReleaseSRWLockShared(&file_call_lock);
         if (away) hos_vcore_back();
         *oom = 1;
         return 0;
@@ -1233,7 +1270,6 @@ static uint64_t read_at(Ctx *c, uint64_t id, int64_t off, uint64_t buf, uint64_t
         done += got;
     }
     if (fh->save) ReleaseSRWLockShared(&save_lock);
-    if (away) hos_vcore_back();
     HOS_WRITTEN(GP(buf), (size_t)done);   /* (into guest memory: the GPU may read it) */
     {   /* HOS_FS_WATCH=<lo hex>:<hi hex> (debugging): reads into that guest range, with the file */
         static int on = -1;
@@ -1243,6 +1279,8 @@ static uint64_t read_at(Ctx *c, uint64_t id, int64_t off, uint64_t buf, uint64_t
             hos_log("fs: read into watched memory: %s at %lld, %llu bytes to %#llx", fh->path, (long long)off,
                     (unsigned long long)done, (unsigned long long)buf);
     }
+    ReleaseSRWLockShared(&file_call_lock);
+    if (away) hos_vcore_back();
     return done;
 }
 
@@ -1266,7 +1304,11 @@ HLE(_ZN2nn2fs8ReadFileEPmNS0_10FileHandleElPvmRKNS0_10ReadOptionE) {
 /* GetFileSize(long*, FileHandle) */
 HLE(_ZN2nn2fs11GetFileSizeEPlNS0_10FileHandleE) {
     LARGE_INTEGER sz = {0};   /* (longshot: a folder's handle has no size: 0, not the host stack's bytes) */
+    const int away = hos_vcore_away();
+    AcquireSRWLockShared(&file_call_lock);
     GetFileSizeEx(get_handle(c, ARG(1))->h, &sz);
+    ReleaseSRWLockShared(&file_call_lock);
+    if (away) hos_vcore_back();
     G64(ARG(0)) = (uint64_t)sz.QuadPart;
     RET(0);
 }
@@ -1297,20 +1339,20 @@ static void fs_write_file(Ctx *c, Handle *fh) {
         (unsigned long long)ARG(1), (unsigned long long)ARG(3), (unsigned long)put, success ? 0 : 0x2EE202);
     RET(success ? 0 : 0x2EE202);
 }
-HLE(_ZN2nn2fs9WriteFileENS0_10FileHandleElPKvmRKNS0_11WriteOptionE) { save_handle_call(c, fs_write_file); }
+HLE(_ZN2nn2fs9WriteFileENS0_10FileHandleElPKvmRKNS0_11WriteOptionE) { save_handle_call(c, fs_write_file, 0); }
 static void fs_set_file_size(Ctx *c, Handle *fh) {
     LARGE_INTEGER sz;
     sz.QuadPart = (LONGLONG)ARG(1);
     wrote_now();
-    SetFilePointerEx(fh->h, sz, NULL, FILE_BEGIN);
-    SetEndOfFile(fh->h);
+    const int ok = SetFilePointerEx(fh->h, sz, NULL, FILE_BEGIN) && SetEndOfFile(fh->h);
     fh->written = 1;
+    if (fh->save && !ok) { SaveNote *n = save_note(fh->save, fh->relative, 'F'); if (n) n->failed = 1; }
     if (fh->writable && fs_trace()) hos_log("fs: resize %s to %llu", fh->path, (unsigned long long)ARG(1));
-    RET(0);
+    RET(ok ? 0 : 0x2EE202);
 }
-HLE(_ZN2nn2fs11SetFileSizeENS0_10FileHandleEl) { save_handle_call(c, fs_set_file_size); }
+HLE(_ZN2nn2fs11SetFileSizeENS0_10FileHandleEl) { save_handle_call(c, fs_set_file_size, 0); }
 static void fs_flush_file(Ctx *c, Handle *fh) { FlushFileBuffers(fh->h); RET(0); }
-HLE(_ZN2nn2fs9FlushFileENS0_10FileHandleE) { save_handle_call(c, fs_flush_file); }
+HLE(_ZN2nn2fs9FlushFileENS0_10FileHandleE) { save_handle_call(c, fs_flush_file, 0); }
 static void fs_close_file(Ctx *c, Handle *fh) {
     const int closed = CloseHandle(fh->h);
     if (fh->writable) __atomic_sub_fetch(&writes_open, 1, __ATOMIC_RELAXED);
@@ -1332,7 +1374,7 @@ static void fs_close_file(Ctx *c, Handle *fh) {
     free_handle(ARG(0));
     free(fh);
 }
-HLE(_ZN2nn2fs9CloseFileENS0_10FileHandleE) { save_handle_call(c, fs_close_file); }
+HLE(_ZN2nn2fs9CloseFileENS0_10FileHandleE) { save_handle_call(c, fs_close_file, 1); }
 
 /* (renaming or removing an open writer would detach its failed-write record on the POSIX host) */
 static int save_busy(Save *s, const char *rel) {

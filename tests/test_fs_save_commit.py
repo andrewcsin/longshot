@@ -22,8 +22,7 @@ import tempfile
 if sys.platform == "linux":
     import resource
 
-RUN_ALL_ARGS = ["--cc", "gcc"]
-RUN_ALL_SKIP = {"windows": "Linux file layer and RLIMIT_FSIZE"}
+RUN_ALL_ARGS = ["--cc", "{cc}"]
 ROOT = Path(__file__).resolve().parents[1]
 
 # (every nn::fs call the save change touches, as the game imports them)
@@ -73,14 +72,17 @@ STUBS = r'''
 #include <stdlib.h>
 #include <string.h>
 #include <time.h>
-#include <pthread.h>
 #include <stdatomic.h>
+#ifndef _WIN32
+#include <pthread.h>
+#endif
 unsigned char test_guest[2 * 1024 * 1024];
 char test_logs[1024 * 1024];
 int hos_trace, test_fail_renames, test_crash_apply, test_apply_count;
 int hos_hle_stats;   /* (HOS_HLE_STATS: off here, every HLE runs its body directly) */
 void hos_hle_counted(HleCount *h, void (*fn)(Ctx *c), Ctx *c) { (void)h; fn(c); }
 int test_fail_journal_move, test_fail_journal_delete, test_committed_deletes;
+#ifndef _WIN32
 static pthread_rwlock_t *test_save_lock;
 _Atomic int test_save_locks;
 int __real_pthread_rwlock_wrlock(pthread_rwlock_t *lock);
@@ -96,6 +98,7 @@ int __wrap_pthread_rwlock_rdlock(pthread_rwlock_t *lock) {
 }
 void test_hold_save_lock(void) { __real_pthread_rwlock_wrlock(test_save_lock); }
 void test_release_save_lock(void) { pthread_rwlock_unlock(test_save_lock); }
+#endif
 void hos_log(const char *fmt, ...) {
     size_t at = strlen(test_logs);
     va_list ap; va_start(ap, fmt);
@@ -109,8 +112,12 @@ int hos_vcore_away(void) { return 0; }
 void hos_vcore_back(void) {}
 int hos_commit(uint64_t a, uint64_t n) { return a < sizeof test_guest && n <= sizeof test_guest - a; }
 int64_t hos_now_ns(void) {
+#ifdef _WIN32
+    return (int64_t)GetTickCount64() * 1000000;
+#else
     struct timespec t; clock_gettime(CLOCK_MONOTONIC, &t);
     return (int64_t)t.tv_sec * 1000000000 + t.tv_nsec;
+#endif
 }
 void hos_sleep_ns(int64_t n) { (void)n; }
 int hos_mods_romfs(const char *r, char *o, size_t n) { (void)r; (void)o; (void)n; return 0; }
@@ -119,6 +126,7 @@ int hos_mods_dir_extras(const char *r, const char *b, void (*f)(void *, const ch
 }
 int hos_blank_cached_icon(const char *g, const char *h) { (void)g; (void)h; return 0; }
 int hos_ultrawide_redirect(const char *g, char *o, size_t n) { (void)g; (void)o; (void)n; return 0; }
+#ifndef _WIN32
 BOOL __real_MoveFileExA(LPCSTR a, LPCSTR b, DWORD flags);
 /* (failure injection at the boundary; successful calls always use the real POSIX implementation) */
 BOOL __wrap_MoveFileExA(LPCSTR a, LPCSTR b, DWORD flags) {
@@ -141,6 +149,7 @@ BOOL __wrap_DeleteFileA(LPCSTR path) {
     }
     return __real_DeleteFileA(path);
 }
+#endif
 '''
 
 
@@ -307,9 +316,11 @@ def run_cases(lib, tmp, only):
         (f.c / "stray.longshot-new").write_bytes(b"stray")
         f.mount()
         assert (f.c / "option.sav").read_bytes() == b"old"
-        f.clean()
+        assert not f.j.exists()
+        assert (f.c / "0.longshot-new").read_bytes() == b"new"
+        assert (f.c / "stray.longshot-new").read_bytes() == b"stray"
         f.unmount()
-    print("PASS (e): incomplete and hostile journals are rejected before any operation; staging removed", flush=True)
+    print("PASS (e): incomplete and hostile journals are rejected without deleting unrelated files", flush=True)
 
     f = new("f")
     (f.c / "slot_00").mkdir()
@@ -395,17 +406,11 @@ def run_cases(lib, tmp, only):
     f.j.write_bytes(b"R option.sav\nE\n")
     (f.c / "0.longshot-new").write_bytes(b"pending")
     before = {p: (p.read_bytes(), p.stat().st_mtime_ns) for p in f.root.rglob("*") if p.is_file()}
-    f.mount()
-    assert "work copy unavailable; using the committed folder" in f.text()
+    assert f.call("mount", 64, 128) != 0
+    assert "journal recovery must finish before mounting" in f.text()
     assert "another running copy" not in f.text()
     assert before == {p: (p.read_bytes(), p.stat().st_mtime_ns) for p in f.root.rglob("*") if p.is_file()}
-    h = f.open("option.sav")
-    assert f.write(h, b"direct") == 0
-    f.close(h)
-    assert (f.c / "option.sav").read_bytes() == b"directted"
-    assert f.commit() == 0 and f.j.exists()
-    f.unmount()
-    print("PASS: unavailable ownership file mounts in place without replay, retirement or work cleanup", flush=True)
+    print("PASS: unavailable ownership refuses the mount without touching recovery files", flush=True)
 
     f = new("extra")
     (f.c / "folder").mkdir()
@@ -474,12 +479,35 @@ def run_cases(lib, tmp, only):
     # (restoration also fails with no room; Commit must keep this path out until restoration works)
     limited(2, lambda: f.close(h))
     assert (f.c / "option.sav").read_bytes() == b"work"
-    limited(2, f.commit)
+    assert limited(2, f.commit) == ERROR
     assert (f.c / "option.sav").read_bytes() == b"work"
     assert f.commit() == 0
     assert (f.w / "option.sav").read_bytes() == b"work"
     f.unmount()
     print("PASS: shared mounts and failed-write restoration retry", flush=True)
+
+    f = new("bad-resize")
+    (f.c / "option.sav").write_bytes(b"old tail")
+    f.mount()
+    h = f.open("option.sav")
+    assert f.call("resize", h, 0xffffffffffffffff) == ERROR
+    assert f.write(h, b"new") == 0
+    f.close(h)
+    assert f.commit() == 0
+    assert (f.c / "option.sav").read_bytes() == b"old tail"
+    f.unmount()
+
+    f = new("unaddressable")
+    (f.c / "what?").write_bytes(b"keep")
+    (f.c / "a:b").write_bytes(b"keep too")
+    (f.c / "backup.longshot-new").write_bytes(b"backup")
+    f.mount()
+    f.replace("option.sav", b"new")
+    assert f.commit() == 0
+    assert (f.c / "what?").read_bytes() == b"keep"
+    assert (f.c / "a:b").read_bytes() == b"keep too"
+    assert (f.c / "backup.longshot-new").read_bytes() == b"backup"
+    f.unmount()
 
     for retire in ("move", "delete", "refuse"):
         f = new("failed-replay-" + retire)
@@ -496,33 +524,16 @@ def run_cases(lib, tmp, only):
         ctypes.c_int.in_dll(lib, "test_fail_journal_move").value = retire != "move"
         ctypes.c_int.in_dll(lib, "test_fail_journal_delete").value = retire == "refuse"
         result = f.call("mount", 64, 128)
-        if retire == "refuse":
-            assert result != 0 and f.j.exists()
-            assert list(f.c.glob("*.longshot-new")), "refusal must keep the journal's staged files"
-            ctypes.c_int.in_dll(lib, "test_fail_journal_move").value = 0
-            ctypes.c_int.in_dll(lib, "test_fail_journal_delete").value = 0
-            ctypes.c_int.in_dll(lib, "test_fail_renames").value = 0
-            f.mount()
-            assert (f.c / "option.sav").read_bytes() == b"unfinished"
-        else:
-            assert result == 0
-            assert (f.c / "option.sav").read_bytes() == (f.w / "option.sav").read_bytes() == b"old"
-            assert failed.exists() == (retire == "move")
-            if retire == "move":
-                assert failed.read_bytes() == b"R option.sav\nE\n"
-            assert f.text().count("an unfinished save could not be completed:") == 1
-            assert "; continuing with the files as they are" in f.text()
-            f.clean()
-            ctypes.c_int.in_dll(lib, "test_fail_journal_move").value = 0
-            ctypes.c_int.in_dll(lib, "test_fail_renames").value = 0
-            f.replace("option.sav", b"newer")
-            assert f.commit() == 0
-            f.unmount()
-            f.mount()
-            assert (f.w / "option.sav").read_bytes() == b"newer", "a retired journal must never replay over newer saves"
+        assert result != 0 and f.j.exists()
+        assert list(f.c.glob("*.longshot-new")), "refusal must keep the journal's staged files"
+        ctypes.c_int.in_dll(lib, "test_fail_journal_move").value = 0
+        ctypes.c_int.in_dll(lib, "test_fail_journal_delete").value = 0
+        ctypes.c_int.in_dll(lib, "test_fail_renames").value = 0
+        f.mount()
+        assert (f.c / "option.sav").read_bytes() == b"unfinished"
         f.clean()
         f.unmount()
-    print("PASS: failed mount replay retires or deletes J; only failure of both refuses; Commit retains J", flush=True)
+    print("PASS: failed replay refuses the mount and retains the journal until recovery", flush=True)
 
     f = new("missing-notes")
     (f.c / "file").write_bytes(b"committed file")
@@ -594,7 +605,15 @@ def run_cases(lib, tmp, only):
     (f.c / "link").symlink_to(outside, target_is_directory=True)
     (f.c / "file-link").symlink_to(outside / "keep")
     f.mount()
-    assert not (f.w / "link").exists() and not (f.w / "file-link").exists()
+    assert not f.w.exists() and "using the committed folder" in f.text()
+    h = f.open("file-link", 1)
+    assert f.call("read", h, 0, 8192, 7) == 0
+    assert bytes(f.guest[8192:8199]) == b"outside"
+    f.close(h)
+    f.unmount()
+
+    f = new("work-links")
+    f.mount()
     (f.w / "bad").symlink_to(outside, target_is_directory=True)
     assert f.call("create", f.path("bad/escaped"), 1) != 0
     (f.w / "dangling").symlink_to(outside / "missing")
@@ -653,6 +672,39 @@ def run_cases(lib, tmp, only):
     f.close(h)
     f.unmount()
     print("PASS: staged reads wait while the restore/publish lock is held", flush=True)
+
+    f = new("bridge-lock")
+    (f.c / "option.sav").write_bytes(b"old")
+    f.mount()
+    f.replace("option.sav", b"new")
+    lib.hos_fs_save_root.argtypes = [ctypes.c_char_p, ctypes.c_size_t]
+    lib.hos_fs_save_root.restype = ctypes.c_int
+    root = ctypes.create_string_buffer(2048)
+    assert lib.hos_fs_save_root(root, len(root)) == 1
+    done = threading.Event()
+    results = []
+    touches.value = 0
+    def publish():
+        results.append(f.commit())
+        done.set()
+    worker = threading.Thread(target=publish)
+    worker.start()
+    try:
+        deadline = time.monotonic() + 2
+        while not touches.value and time.monotonic() < deadline:
+            time.sleep(0.001)
+        assert touches.value and not done.wait(0.05)
+        assert (f.c / "option.sav").read_bytes() == b"old"
+    finally:
+        lib.hos_fs_save_end()
+        worker.join(2)
+    assert done.is_set() and results == [0]
+    assert (f.c / "option.sav").read_bytes() == b"new"
+    f.j.write_bytes(b"pending")
+    assert lib.hos_fs_save_root(root, len(root)) == 0
+    f.j.unlink()
+    f.unmount()
+    print("PASS: bridge listing excludes publication and refuses a pending journal", flush=True)
 
     for kind in ("readonly", "cache", "temp"):
         f = new("in-place-" + kind)
@@ -755,7 +807,7 @@ def process_cases(libpath, tmp):
         return {str(p.relative_to(root)): (p.read_bytes(), p.stat().st_mtime_ns)
                 for base in (w.parent, c) for p in base.rglob("*")
                 if p.is_file() and (base == w.parent or p.name.endswith(".longshot-new"))}
-    busy = "fs: save: another running copy of the game has this save; this one writes the save folder directly"
+    busy = "fs: save: another running copy of the game has this save; refusing mount"
     try:
         a, b = start(), start()
         a("mount")
@@ -763,24 +815,14 @@ def process_cases(libpath, tmp):
         assert a("call", "rmtree", a("path", "slot")) == 0
         a("replace", "slot/progress.sav", "owner")
         before = recovery_files()
-        b("mount")
+        assert b("call", "mount", 64, 128) != 0
         assert b("text").count(busy) == 1 and "work copy unavailable" not in b("text")
         assert recovery_files() == before, "second mount touched the owner's work"
-        h = b("open", "slot/progress.sav")
-        assert b("call", "resize", h, 6) == 0
-        assert b("write", h, "direct") == 0
-        b("create", "slot/other.sav")
-        other = b("open", "slot/other.sav")
-        assert b("write", other, "kept") == 0
-        b("close", other)
         a("committed_deletes", 0)
         assert a("commit") == 0
-        assert (c / "slot/progress.sav").read_bytes() == b"owner", "the Round 2 slot was lost"
-        assert (c / "slot/other.sav").read_bytes() == b"kept"
+        assert (c / "slot/progress.sav").read_bytes() == b"owner"
         assert a("committed_deletes") == 0, "publication deleted a committed file before replacing it"
-        assert b("read_bytes", h, 6) == "direct", "the open committed inode was damaged"
-        b("close", h)
-        print("PASS: two processes: second mounts in place; delete/recreate and publish keep the slot and unrelated files", flush=True)
+        print("PASS: two processes: second writable mount is refused", flush=True)
 
         a("replace", "slot/progress.sav", "retry")
         a("fail_renames", 1000)
@@ -788,26 +830,19 @@ def process_cases(libpath, tmp):
         failed = j.with_suffix(".journal.failed")
         failed.write_bytes(b"retired marker")
         before = recovery_files()
-        b("unmount")
-        b("mount")
+        assert b("call", "mount", 64, 128) != 0
         assert recovery_files() == before, "the non-owner replayed, retired or cleaned a pending save"
-        h = b("open", "slot/progress.sav")
-        assert b("write", h, "other") == 0
         assert a("commit") == ERROR and j.exists()
         assert recovery_files() == before
-        assert (c / "slot/progress.sav").read_bytes() == b"other"
         assert a("committed_deletes") == 0
         a("fail_renames", 0)
         assert a("commit") == 0 and not j.exists()
         assert (c / "slot/progress.sav").read_bytes() == b"retry"
-        assert b("read_bytes", h, 5) == "other"
-        b("close", h)
         print("PASS: non-owner leaves pending recovery alone; refused rename keeps J and C; next Commit replays", flush=True)
 
         a("unmount")
         before = recovery_files()
-        b("unmount")
-        b("mount")
+        assert b("call", "mount", 64, 128) != 0
         assert b("text").count(busy) == 3
         assert recovery_files() == before, "Unmount released ownership before process exit"
         a("mount")
@@ -823,15 +858,11 @@ def process_cases(libpath, tmp):
         assert p.wait(timeout=5) == 86 and j.exists()
         assert (c / "slot/progress.sav").read_bytes() == b"retry"
         before = recovery_files()
-        b("create", "after-exit.sav")
-        assert b("commit") == 0 and recovery_files() == before, "an existing in-place mount replayed J"
-        d = start()
-        d("mount")
+        b("mount")
         assert (c / "slot/progress.sav").read_bytes() == b"pending"
         assert (w / "slot/progress.sav").read_bytes() == b"pending"
-        assert (c / "after-exit.sav").exists() and not j.exists()
+        assert not j.exists()
         assert failed.read_bytes() == b"retired marker" and lock.stat().st_ino == inode
-        assert "another running copy" not in d("text")
         print("PASS: ownership survives Unmount and aliases; after owner exit a fresh process owns and replays J", flush=True)
 
         fallback = tmp / "fallback-owner"
@@ -843,7 +874,7 @@ def process_cases(libpath, tmp):
         owner.request("limited_mount")
         assert "using the committed folder" in owner.request("text")
         owner.request("unmount")
-        second.request("mount")
+        assert second.request("call", "mount", 64, 128) != 0
         assert busy in second.request("text"), "a failed staging setup released ownership"
         print("PASS: failed staging setup keeps ownership after an in-place mount and Unmount", flush=True)
     finally:
@@ -854,27 +885,62 @@ def process_cases(libpath, tmp):
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--worker", nargs=2, metavar=("LIB", "ROOT"))
-    parser.add_argument("--cc", default="gcc")
+    parser.add_argument("--windows-worker", nargs=2, metavar=("LIB", "ROOT"))
+    parser.add_argument("--cc", default=os.environ.get("CC", "gcc"))
     parser.add_argument("--source", type=Path, default=ROOT / "host/nn_fs.c")
     parser.add_argument("--case", choices=["a", "all"], default="all")
     args = parser.parse_args()
     if args.worker:
         process_worker(*args.worker)
         return
-    if sys.platform != "linux":
-        print("SKIP: requires the Linux file layer and RLIMIT_FSIZE")
+    if args.windows_worker:
+        libpath, root = args.windows_worker
+        f = Fs(ctypes.CDLL(libpath), Path(root))
+        (f.c / "option.sav").write_bytes(b"old")
+        f.mount()
+        f.replace("option.sav", b"new")
+        f.create("extra.sav")
+        assert (f.c / "option.sav").read_bytes() == b"old"
+        assert f.commit() == 0
+        assert (f.c / "option.sav").read_bytes() == b"new"
+        assert (f.c / "extra.sav").exists()
+        f.replace("option.sav", b"discarded")
+        f.unmount()
+        f.mount()
+        assert (f.w / "option.sav").read_bytes() == b"new"
+        assert f.call("delete", f.path("extra.sav")) == 0
+        assert f.commit() == 0
+        assert not (f.c / "extra.sav").exists()
+        f.clean()
+        f.unmount()
+        print("PASS: Windows save publish, discard, and delete")
+        return
+    if sys.platform not in ("linux", "win32"):
+        print("SKIP: requires Windows or the Linux file layer")
         return
     # (the build hooks the functions it finds as HLE(name) at the start of a line, nx2/standalone.py: one declared
     #  through another macro is left to the game's own SDK code, which takes our handle for a pointer)
     hooked = set(re.findall(r"^HLE\((\w+)\)", args.source.read_text(encoding="utf-8"), re.M))
     for name in HOOKS:
         assert name in hooked, "not declared as HLE(%s) at the start of a line: the build would not hook it" % name
-    signal.signal(signal.SIGXFSZ, signal.SIG_IGN)
+    if sys.platform == "linux":
+        signal.signal(signal.SIGXFSZ, signal.SIG_IGN)
     os.environ["HOS_FS_TRACE"] = "1"
     with tempfile.TemporaryDirectory(prefix="fs-save-test-") as temporary:
         tmp = Path(temporary)
         (tmp / "a64.h").write_text(A64)
         (tmp / "stubs.c").write_text(STUBS)
+        if sys.platform == "win32":
+            libpath = tmp / "fs.dll"
+            subprocess.run([args.cc, "-std=gnu11", "-shared", "-O1", "-Wall", "-Wextra", "-Wno-unused-parameter",
+                            "-I", str(tmp), "-I", str(ROOT / "host"),
+                            "-include", str(ROOT / "gpu/vk/compat/longshot_env.h"),
+                            str(args.source.resolve()), str(tmp / "stubs.c"),
+                            "-Wl,--export-all-symbols", "-o", str(libpath)], check=True)
+            # The owner handle is held to process exit, as in the game.
+            subprocess.run([sys.executable, "-I", "-B", str(Path(__file__).resolve()),
+                            "--windows-worker", str(libpath), str(tmp / "portable")], check=True)
+            return
         libpath = tmp / "fs.so"
         flags = [args.cc, "-std=gnu11", "-D_GNU_SOURCE", "-fPIC", "-shared", "-O1", "-Wall", "-Wextra", "-Wno-unused-parameter",
                  "-I", str(tmp), "-I", str(ROOT / "host/posix"), "-I", str(ROOT / "host"),

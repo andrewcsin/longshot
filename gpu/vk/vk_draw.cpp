@@ -3848,6 +3848,7 @@ VkImageView texture_view_of(uint32_t handle, VkImageViewType want, ViewUse use, 
     VkImageView view = VK_NULL_HANDLE;
     Texture* tex = nullptr;
     uint32_t level = 0;
+    const uint64_t frame = texture_frame_no();   // (before the resolution: see `again` below)
     const bool known = texture_of((int)(handle & 0xFFFFF), &t, &v, &has_view);
     if (known) {
         tex = texture_get(&t, use == ViewUse::Sample || use == ViewUse::Storage);
@@ -3868,8 +3869,9 @@ VkImageView texture_view_of(uint32_t handle, VkImageViewType want, ViewUse use, 
         }
     }
     // (a view not made for want of memory this frame (cached_image_view: the texture's view_failed_frame) is made again from
-    // the next frame on: not kept, either way, or the dummy would stand for it until its slot or the destroy generation moved)
-    const bool again = tex && !view && tex->view_failed_frame == texture_frame_no();
+    // the next frame on: not kept, either way, or the dummy would stand for it until its slot or the destroy generation moved.
+    // The frame is the one read before the resolution: another thread's present may have moved it on since the refusal)
+    const bool again = tex && !view && tex->view_failed_frame >= frame;
     if (flat && !again) {   // (null: not kept, the table full until the next submission or no memory for more places)
         if (HitSlot* const h = flat_hits().put(key, place, seen))
             h->view = view, h->tex = tex, h->version = version, h->epoch = texture_epoch(), h->era = era, h->level = level;

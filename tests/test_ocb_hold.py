@@ -13,7 +13,10 @@ time), and so do another manager and a pause in the updates longer than OCB_GAP_
 
 Which map is held, read from a manager laid out as the game's constructor (f_80d32c00) lays it out: the next one asked for,
 else the current one while it loads or is loaded (states 1-4), found among the units in use by its path; none with a direct
-request in. A manager laid out otherwise (another vtable: another build or class; a path that points away from its own
+request in. A map that two units name (Hyrule Field lists Gerudo Valley twice; ballotstomper's report on #1870): the
+update's choice when it is one of them, else the one that asked for it (+1), else the first; with the rest of the update
+modelled (it asks for the unit it goes on with and lets go of the other units asked for, by path), standing in the second
+unit's radius, or on the edge of another neighbour's, never cancels that map's load (it did at every other update). A manager laid out otherwise (another vtable: another build or class; a path that points away from its own
 buffer, as a stale or foreign pointer would; a buffer size, state or in-use flag the game does not have), or a choice that is
 not an in-use unit: the game's own choice at that update, counted, and nothing outside the manager read.
 
@@ -87,6 +90,30 @@ static void manager_of(uint64_t m, int state, const char *cur, const char *pend,
     str(m + OCB_PENDING_BUF, pend);
 }
 static void manager(int state, const char *cur, const char *pend, int direct) { manager_of(MGR, state, cur, pend, direct); }
+
+/* (the rest of f_832b9880 after the choice, simplified: it asks for the unit it goes on with (f_832ba540: another map
+   than the one loading or loaded starts loading, cancelling that one; on a new request the unit's +1 is set), then lets
+   go of every other unit in use whose +1 is set (f_832ba400, by the unit's path: the map loading or loaded is cancelled
+   when it is that path; +1 cleared). loads: maps asked for from the start; cancels: loads cancelled) */
+static int loads, cancels;
+static const char *path_at(uint64_t a) { return (const char *)mem + (a - BASE); }
+static int live(void) { const uint64_t st = ld(0, MGR + OCB_STATE, 4); return st >= 1 && st <= 4; }
+static void game_update(int u) {
+    if (u >= 0 && u < OCB_UNITS) {
+        const char *p = path_at(slot(u) + OCB_SLOT_BUF);
+        if (!live() || strcmp(path_at(MGR + OCB_CURRENT_BUF), p)) {
+            cancels += live();
+            manager(2, p, "", 0), loads++;
+            put(slot(u) + OCB_SLOT_ASKED, 1, 1);
+        }
+    }
+    for (int k = 0; k < OCB_UNITS; k++) {
+        if (k == u || ld(0, slot(k), 1) != 1 || ld(0, slot(k) + OCB_SLOT_ASKED, 1) != 1) continue;
+        put(slot(k) + OCB_SLOT_ASKED, 0, 1);
+        if (live() && !strcmp(path_at(MGR + OCB_CURRENT_BUF), path_at(slot(k) + OCB_SLOT_BUF)))
+            cancels++, manager(0, "", "", 0);
+    }
+}
 
 int main(void) {
     const char *A = "Work/Banc/Scene/MarketEntrance_Child/MarketEntrance_Child.bcett.json";
@@ -163,24 +190,97 @@ int main(void) {
     build(MGR);
     unit(0, A), unit(1, B), unit(5, C);
     manager(4, B, "", 0);
-    CHECK(oot_ocb_layout(ld, 0, MGR) && oot_ocb_held(ld, 0, MGR) == 1);   /* (loaded) */
+    CHECK(oot_ocb_layout(ld, 0, MGR) && oot_ocb_held(ld, 0, MGR, -1) == 1);   /* (loaded) */
     manager(2, C, "", 0);
-    CHECK(oot_ocb_held(ld, 0, MGR) == 5);   /* (loading) */
+    CHECK(oot_ocb_held(ld, 0, MGR, -1) == 5);   /* (loading) */
     manager(5, B, A, 0);
-    CHECK(oot_ocb_held(ld, 0, MGR) == 0);   /* (cancelling B for A: A, the next one) */
+    CHECK(oot_ocb_held(ld, 0, MGR, -1) == 0);   /* (cancelling B for A: A, the next one) */
     manager(5, B, "", 0);
-    CHECK(oot_ocb_held(ld, 0, MGR) == -1);  /* (cancelling, nothing next) */
+    CHECK(oot_ocb_held(ld, 0, MGR, -1) == -1);  /* (cancelling, nothing next) */
     manager(0, "", "", 0);
-    CHECK(oot_ocb_held(ld, 0, MGR) == -1);  /* (idle) */
+    CHECK(oot_ocb_held(ld, 0, MGR, -1) == -1);  /* (idle) */
     manager(4, B, "", 1);
-    CHECK(oot_ocb_held(ld, 0, MGR) == -1);  /* (a direct request in) */
+    CHECK(oot_ocb_held(ld, 0, MGR, -1) == -1);  /* (a direct request in) */
     manager(4, "Work/Banc/Scene/Other/Other.bcett.json", "", 0);
-    CHECK(oot_ocb_held(ld, 0, MGR) == -1);  /* (a path no unit has) */
+    CHECK(oot_ocb_held(ld, 0, MGR, -1) == -1);  /* (a path no unit has) */
     manager(4, "Work/Banc/Scene/TempleOfTime_Child/TempleOfTime_Child.bcett.jso", "", 0);
-    CHECK(oot_ocb_held(ld, 0, MGR) == -1);  /* (a prefix is not the path) */
+    CHECK(oot_ocb_held(ld, 0, MGR, -1) == -1);  /* (a prefix is not the path) */
     put(slot(1), 0, 1), manager(4, B, "", 0);
-    CHECK(oot_ocb_held(ld, 0, MGR) == -1);  /* (the unit no longer in use: the map changed) */
+    CHECK(oot_ocb_held(ld, 0, MGR, -1) == -1);  /* (the unit no longer in use: the map changed) */
     CHECK(outside == 0);
+
+    {   /* (TWO UNITS NAMING ONE MAP, as Hyrule Field lists Gerudo Valley: unit 1, the Lake Hylia side, and unit 4, the
+           valley's gate; ballotstomper's report on #1870. Inside unit 4's radius the update chooses 4 and asks for G, so G
+           is held; were the held unit 1, the first naming G, choice 4 would be held back for unit 1 and the update's
+           release of unit 4, by path, would cancel G's load at every other update) */
+        const char *G = "Work/Banc/Scene/GerudoValley_Child/GerudoValley_Child.bcett.json";
+        build(MGR);
+        unit(0, A), unit(1, G), unit(4, G);
+        manager(2, G, "", 0);   /* (G loading) */
+        CHECK(oot_ocb_held(ld, 0, MGR, 4) == 4);
+        CHECK(oot_ocb_held(ld, 0, MGR, -1) == 1);   /* (no choice: the first naming it) */
+        {
+            OotOcbHold s = OOT_OCB_HOLD_INIT;
+            CHECK(oot_ocb_step(&s, ld, 0, MGR, 4, 2000 * MS, 0) == 4);
+            CHECK(oot_ocb_step(&s, ld, 0, MGR, 4, 2000 * MS, 16 * MS) == 4);
+            CHECK(s.held_back == 0);
+        }
+        CHECK(oot_ocb_held(ld, 0, MGR, 1) == 1);
+        CHECK(oot_ocb_held(ld, 0, MGR, 16) == 1);   /* (no such unit) */
+        CHECK(oot_ocb_held(ld, 0, MGR, (int)0x80000004u) == 1);   /* (none chosen: bit 31 set) */
+        manager(4, G, "", 0);
+        CHECK(oot_ocb_held(ld, 0, MGR, 4) == 4);    /* (loaded) */
+        manager(5, B, G, 0);
+        CHECK(oot_ocb_held(ld, 0, MGR, 4) == 4);    /* (G the next one asked for) */
+        manager(2, G, "", 0);
+        /* (unit 4 asked for G (+1), as the update leaves it: a choice that is not a unit naming G, or none, goes on with
+           unit 4, so the update's release of the others does not reach G; a choice naming G is still that choice) */
+        put(slot(4) + OCB_SLOT_ASKED, 1, 1);
+        CHECK(oot_ocb_held(ld, 0, MGR, -1) == 4);
+        CHECK(oot_ocb_held(ld, 0, MGR, 0) == 4);
+        CHECK(oot_ocb_held(ld, 0, MGR, 1) == 1);
+        CHECK(oot_ocb_held(ld, 0, MGR, 4) == 4);
+        put(slot(0) + OCB_SLOT_ASKED, 1, 1), put(slot(4) + OCB_SLOT_ASKED, 0, 1);
+        CHECK(oot_ocb_held(ld, 0, MGR, -1) == 1);   /* (the unit asked for names another map: the first naming G) */
+        put(slot(4), 0, 1), put(slot(4) + OCB_SLOT_ASKED, 1, 1);
+        CHECK(oot_ocb_held(ld, 0, MGR, 4) == 1);    /* (unit 4 no longer in use, its buffer still naming G) */
+        CHECK(outside == 0);
+    }
+    {   /* (the walk, the rest of the update as the game runs it (game_update): Link stays inside unit 4's radius for
+           10 s, the update choosing 4 every 16 ms; then he walks the edge of unit 0's radius, the choice flickering
+           between 4 and 0 every 400 ms for 10 s, and 0 never lasts the hold. G asked for once, never cancelled) */
+        const char *G = "Work/Banc/Scene/GerudoValley_Child/GerudoValley_Child.bcett.json";
+        build(MGR);
+        unit(0, A), unit(1, G), unit(4, G);
+        manager(0, "", "", 0);
+        OotOcbHold s = OOT_OCB_HOLD_INIT;
+        cancels = loads = 0;
+        long long t = 0;
+        for (; t < 10000 * MS; t += 16 * MS) game_update(oot_ocb_step(&s, ld, 0, MGR, 4, 2000 * MS, t));
+        CHECK(loads == 1 && cancels == 0 && s.held_back == 0);
+        if (cancels) printf("  (inside unit 4's radius: G's load cancelled %d times, asked for %d times)\n", cancels, loads);
+        for (; t < 20000 * MS; t += 16 * MS)
+            game_update(oot_ocb_step(&s, ld, 0, MGR, (t / (400 * MS)) % 2 ? 0 : 4, 2000 * MS, t));
+        CHECK(loads == 1 && cancels == 0);
+        if (cancels) printf("  (on the edge of unit 0's radius: G's load cancelled %d times)\n", cancels);
+        CHECK(!strcmp((const char *)mem + (MGR + OCB_CURRENT_BUF - BASE), G));
+        CHECK(s.refused == 0 && outside == 0);
+        /* (and choice 0 lasting the hold: A taken, G let go once) */
+        for (long long t0 = t; t < t0 + 2100 * MS; t += 16 * MS) game_update(oot_ocb_step(&s, ld, 0, MGR, 0, 2000 * MS, t));
+        CHECK(loads == 2 && cancels == 1);
+        CHECK(!strcmp((const char *)mem + (MGR + OCB_CURRENT_BUF - BASE), A));
+    }
+    {   /* (from unit 1's radius into unit 4's: G held through unit 1, the choice 4 is the same map, not held back) */
+        const char *G = "Work/Banc/Scene/GerudoValley_Child/GerudoValley_Child.bcett.json";
+        build(MGR);
+        unit(0, A), unit(1, G), unit(4, G);
+        manager(4, G, "", 0);
+        put(slot(1) + OCB_SLOT_ASKED, 1, 1);
+        OotOcbHold s = OOT_OCB_HOLD_INIT;
+        CHECK(oot_ocb_step(&s, ld, 0, MGR, 1, 2000 * MS, 0) == 1);
+        CHECK(oot_ocb_step(&s, ld, 0, MGR, 4, 2000 * MS, 16 * MS) == 4);
+        CHECK(s.held_back == 0);
+    }
 
     {   /* (THE REVIEW'S CASE: unit 1 held back for 1.5 s with B in it; then the map changes and its slot is filled again
            with D, which the update chooses at once. D has been the choice from 1.6 s, not from 0: held until 3.6 s) */

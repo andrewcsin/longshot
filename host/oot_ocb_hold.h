@@ -13,10 +13,12 @@
    reloads them over and over with Link standing or circling on one spot: the loaders' ~0.8 of a core in the 4-core fountain
    basin.
 
-   With a hold, a choice other than the map held (the one asked for: the next one, else the one loading or loaded) is taken
-   only once it has stayed the choice that long; until then the update sees the held map chosen (asked for again: nothing
-   happens; the others let go as before). A first choice (nothing held), a direct request (+0x28) and the game's other mode
-   (+0x1d42, two units in turn) are the game's own.
+   With a hold, a choice that names another map than the one held (the one asked for: the next one, else the one loading
+   or loaded) is taken only once it has stayed the choice that long; until then the update sees the held map chosen
+   (asked for again: nothing happens; the others let go as before). Another unit naming the held map is the same preload
+   and taken at once, and a choice held back goes on with the unit that asked for the held map (oot_ocb_held). A first
+   choice (nothing held), a direct request (+0x28) and the game's other mode (+0x1d42, two units in turn) are the game's
+   own.
 
    What "stayed the choice" means: the same manager, the same unit AND the same map in it (its layout's path), seen by
    every update without a gap longer than OCB_GAP_NS. A unit whose slot now holds another map (the map changed and the
@@ -38,8 +40,8 @@
 enum {
     OCB_DIRECT = 0x28, OCB_STATE = 0x2c, OCB_CURRENT = 0x70, OCB_CURRENT_LEN = 0x78, OCB_CURRENT_CAP = 0x7c,
     OCB_CURRENT_BUF = 0x80, OCB_PENDING = 0x1e8, OCB_PENDING_CAP = 0x1f0, OCB_PENDING_BUF = 0x1f4, OCB_SLOTS = 0x408,
-    OCB_SLOT_SIZE = 0x128, OCB_SLOT_PATH = 0x10, OCB_SLOT_CAP = 0x18, OCB_SLOT_BUF = 0x1c, OCB_UNITS = 16,
-    OCB_PATH_MAX = 0x100, OCB_STATE_MAX = 7
+    OCB_SLOT_SIZE = 0x128, OCB_SLOT_ASKED = 0x1, OCB_SLOT_PATH = 0x10, OCB_SLOT_CAP = 0x18, OCB_SLOT_BUF = 0x1c,
+    OCB_UNITS = 16, OCB_PATH_MAX = 0x100, OCB_STATE_MAX = 7
 };
 #define OCB_VTABLE 0x84bc1a28ULL
 #define OCB_GAP_NS 500000000LL   /* (updates further apart than this: a break in the choice) */
@@ -120,20 +122,30 @@ static inline int oot_ocb_same(OotOcbLoad ld, void *ctx, uint64_t a, uint64_t b)
 
 /* The unit (0-15) whose map the manager mgr goes on with: the one asked for next (+0x1e8), else, while it loads or is
    loaded (state 1-4), the current one (+0x70); -1 when none, or a direct request (+0x28) is in. Read from the manager's
-   own buffers: oot_ocb_layout first */
-static inline int oot_ocb_held(OotOcbLoad ld, void *ctx, uint64_t mgr) {
+   own buffers: oot_ocb_layout first.
+   A map can be listed by more than one unit (Hyrule Field lists Gerudo Valley twice: the Lake Hylia side and the valley's
+   gate), and the update lets go of every unit it did not choose whose +1 is set (f_832ba400, by the unit's path): letting
+   go of any unit naming the held map cancels its load. So of the units in use naming it: chosen (the update's unit, any
+   negative value none) when it is one, the same preload; else the one asked for (+1), whose request the load is; else
+   the first. Taking the first one where the choice names the map held that choice back for another unit of the same map,
+   and the update then cancelled the very load it had asked for, at every other update (Gerudo Valley's ~250 files read
+   again every ~76 ms at Lon Lon Ranch) */
+static inline int oot_ocb_held(OotOcbLoad ld, void *ctx, uint64_t mgr, int chosen) {
     if (ld(ctx, mgr + OCB_DIRECT, 1) & 1) return -1;
     const uint32_t state = (uint32_t)ld(ctx, mgr + OCB_STATE, 4);
     uint64_t want = 0;
     if (ld(ctx, mgr + OCB_PENDING_BUF, 1)) want = mgr + OCB_PENDING_BUF;
     else if (state >= 1 && state <= 4 && ld(ctx, mgr + OCB_CURRENT_BUF, 1)) want = mgr + OCB_CURRENT_BUF;
     if (!want) return -1;
+    int first = -1, asked = -1;
     for (int k = 0; k < OCB_UNITS; k++) {
         const uint64_t slot = mgr + OCB_SLOTS + (uint64_t)OCB_SLOT_SIZE * k;
-        if (ld(ctx, slot, 1) != 1) continue;
-        if (oot_ocb_same(ld, ctx, slot + OCB_SLOT_BUF, want)) return k;
+        if (ld(ctx, slot, 1) != 1 || !oot_ocb_same(ld, ctx, slot + OCB_SLOT_BUF, want)) continue;
+        if (k == chosen) return k;
+        if (first < 0) first = k;
+        if (asked < 0 && ld(ctx, slot + OCB_SLOT_ASKED, 1) == 1) asked = k;
     }
-    return -1;
+    return asked >= 0 ? asked : first;
 }
 
 /* The identity of the update's choice (0-15, or negative: none): the manager, the unit and the map in it (FNV-1a of
@@ -166,6 +178,7 @@ static inline int oot_ocb_step(OotOcbHold *s, OotOcbLoad ld, void *ctx, uint64_t
         s->cand = -2, s->refused++;
         return chosen;
     }
-    return oot_ocb_pick(s, chosen, oot_ocb_key(ld, ctx, mgr, chosen), oot_ocb_held(ld, ctx, mgr), hold_ns, now_ns);
+    return oot_ocb_pick(s, chosen, oot_ocb_key(ld, ctx, mgr, chosen), oot_ocb_held(ld, ctx, mgr, chosen), hold_ns,
+                        now_ns);
 }
 #endif

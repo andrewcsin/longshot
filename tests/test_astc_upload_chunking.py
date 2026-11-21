@@ -58,6 +58,7 @@ struct VkPipelineLayout_T { int id; };
 struct VmaAllocation_T { int id; };
 
 using VkCommandBuffer = VkCommandBuffer_T*;
+using VkDeviceSize = uint64_t;
 using VkImage = VkImage_T*;
 using VkImageView = VkImageView_T*;
 using VkBuffer = VkBuffer_T*;

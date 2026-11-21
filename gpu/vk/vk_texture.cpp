@@ -1443,8 +1443,8 @@ bool upload_astc_gpu(Texture& tex, uint64_t total, const Ranges* dirty) {
     }
     // (TEST, local, RX_VK_BC_LEVELS=1) a single-layer BC3 texture's levels the small scratch holds: decoded one into each of
     // the scratch's layers with nothing between them, then encoded each to its own place in the output buffer, then copied
-    // with one command: three full barriers a group of up to bc_small_layers() levels, where each level had three
-    // (and its one level over the small scratch's size goes into the big scratch, in the same group)
+    // with one command: three full barriers per group of up to bc_small_layers() small levels and one big level,
+    // also limited by the output buffer's capacity, where each level had three barriers
     struct GroupLevel { uint32_t level; VkImageView view; uint32_t w, h, off; };   // (off: its blocks' place in bc_out, in 8-byte units)
     std::vector<GroupLevel> group;
     uint32_t group_off = 0, group_small = 0;
@@ -1488,11 +1488,6 @@ bool upload_astc_gpu(Texture& tex, uint64_t total, const Ranges* dirty) {
     } group_failure_barrier{cmd, group};
     for (uint32_t level = 0; level < tex.levels; ++level) {
         const LevelGeo g = level_geo(tex, level);
-        {   // (TEST, local, timing only: RX_VK_TEST_BC_SKIP_BELOW=<px>: a BC-kept texture's levels smaller than that are not
-            // decoded or encoded at all, and hold nothing: what the small levels' runs cost the GPU. Far objects look wrong)
-            static const uint32_t skip_below = getenv("RX_VK_TEST_BC_SKIP_BELOW") ? (uint32_t)atoi(getenv("RX_VK_TEST_BC_SKIP_BELOW")) : 0;
-            if (skip_below && tex.bc && level > 0 && std::max(g.w, g.h) < skip_below) continue;
-        }
         const uint64_t off = g.offset - tail0;
         if (off >= tail || !g.swizzled) {
             astc_fail = "invalid mip range";
@@ -1545,7 +1540,6 @@ bool upload_astc_gpu(Texture& tex, uint64_t total, const Ranges* dirty) {
                 flush_mapped_range(mip.allocation, mip.offset, bytes);
                 bi = {mip.buffer, mip.offset, bytes};
             }
-            const int64_t view_t0 = step_now();
             // (TEST, local, RX_VK_BC_LEVELS: into a scratch layer of its own; a level over the small scratch's size into the
             // big scratch, one a group. Not past what bc_out holds, nor a second big level: the group so far goes first)
             const bool in_group = grouped && (small || (g.w <= kBcDim && g.h <= kBcDim));
@@ -1553,6 +1547,7 @@ bool upload_astc_gpu(Texture& tex, uint64_t total, const Ranges* dirty) {
                 const uint64_t need = (uint64_t)((std::max(1u, tex.width >> level) + 3) / 4) * ((std::max(1u, tex.height >> level) + 3) / 4) * 2;
                 if ((!small && group_big) || (!group.empty() && group_off + need > group_cap)) group_flush();
             }
+            const int64_t view_t0 = step_now();
             VkImageView view = in_group ? (small ? bc_small_layer[group_small] : bc_scratch_view)
                                : tex.bc ? (small ? bc_small_view : bc_scratch_view)
                                : astc_level_view(&tex, level, n == tex.layers ? ~0u : layers[k0]);
@@ -2864,11 +2859,13 @@ Texture* create(const Key& key, const nvn_tex* t, VkFormat vf, bool astc, int bw
                                   ? pool_key_of(ci)
                                   : 0;
     x.pool_key = pool_key;
+    const uint64_t reused_before = st_pool_reused, resized_before = st_pool_resized;
     x.create_flags = ci.flags;
     ImageNeed need{&ci};   // (a render target's requirements, asked once: the take by size and the size class read them)
     // (longshot, RX_VK_COMPACT) an image that is not a render target's: from the textures' own pool, the one compacted
     const bool in_textures = compact_on() && !x.sparse && !(as_target && !is_bc(x.format) && !is_astc(x.format));
     if (!x.sparse) take_output_trial_image(t, ci, x.image, x.allocation);
+    const bool from_output_trial = x.image != VK_NULL_HANDLE;
     if (x.image) {
         // A detached trial image has the same creation parameters and still needs normal layout and cache registration.
     } else if (x.sparse) {
@@ -2925,7 +2922,6 @@ Texture* create(const Key& key, const nvn_tex* t, VkFormat vf, bool astc, int bw
     } else if (in_textures && create_image(ci, x.image, x.allocation, false, false, true)) {
         // (made in the textures' pool; one refused there is made as any other, below)
     } else if (!(pool_key && (pool_take(pool_key, x.image, x.allocation, x.views) || pool_take_memory(need, x.image, x.allocation))) &&
-               (st_pool_made += pool_key != 0, true) &&
                // (longshot, RX_VK_TARGET_REUSE_MEMORY) one of the pooled kind on an allocation of its size class, so the next of
                // a slightly different size takes it: not while the pool is pressed (halved or given back), where its room costs most)
                !(pool_key && reuse_memory_level() >= 2 && pool_pressure == 0 &&
@@ -2943,6 +2939,8 @@ Texture* create(const Key& key, const nvn_tex* t, VkFormat vf, bool astc, int bw
                  x.levels, (int)x.format, d.format);
         return nullptr;
     }
+    if (pool_key && x.image && !x.sparse && !in_textures && !from_output_trial &&
+        st_pool_reused == reused_before && st_pool_resized == resized_before) st_pool_made++;
     // what it costs: whole blocks for native BC/ASTC and re-encoded BC3, texels for other images.
     // Re-encoded BC3 has 4x4, 16-byte blocks, not the source ASTC's block dimensions.
     const bool blocks = is_bc(x.format) || is_astc(x.format);
@@ -3205,6 +3203,26 @@ std::unique_ptr<OutputTrialBacking> output_probe_backing(const nvn_tex* targets,
     return backing;
 }
 
+namespace {
+int burst_minimum() {
+    static const int n = getenv("RX_VK_LOG_MADE_BURST") ? atoi(getenv("RX_VK_LOG_MADE_BURST")) : 0;
+    return n;
+}
+uint64_t burst_count;
+int bursts_logged;
+std::vector<std::string> burst_lines;
+void burst_frame_close() {
+    static const uint64_t from = getenv("RX_VK_LOG_MADE_BURST_FROM") ? (uint64_t)atoll(getenv("RX_VK_LOG_MADE_BURST_FROM")) : 0;
+    if (burst_minimum() > 0 && burst_count >= (uint64_t)burst_minimum() && frame_no >= from && bursts_logged < 40) {
+        bursts_logged++;
+        logf("vk: made burst: %llu images made in present %llu:", (unsigned long long)burst_count, (unsigned long long)frame_no);
+        for (const auto& line : burst_lines) logf("vk: made burst:   %s", line.c_str());
+    }
+    burst_count = 0;
+    burst_lines.clear();
+}
+}
+
 Texture* texture_get(const nvn_tex* t, bool for_sampling) {
     PROF_HOT(PROF_TEXGET);
     if (!t || !t->gpu || t->d.target == NVN_TEXTURE_TARGET_BUFFER) return nullptr;
@@ -3236,28 +3254,17 @@ Texture* texture_get(const nvn_tex* t, bool for_sampling) {
     Texture* tex;
     auto it = textures.find(k);
     if (it == textures.end()) {
-        static const int burst_min = getenv("RX_VK_LOG_MADE_BURST") ? atoi(getenv("RX_VK_LOG_MADE_BURST")) : 0;   // (TEST, local)
-        const uint64_t pool_reused0 = st_pool_reused, pool_made0 = st_pool_made;
-        const auto create_t0 = burst_min > 0 ? std::chrono::steady_clock::now() : std::chrono::steady_clock::time_point{};
+        const bool collect = burst_minimum() > 0 && bursts_logged < 40 && burst_lines.size() < 160;
+        const uint64_t pool_reused0 = st_pool_reused, pool_resized0 = st_pool_resized, pool_made0 = st_pool_made;
+        const auto create_t0 = collect ? std::chrono::steady_clock::now() : std::chrono::steady_clock::time_point{};
         tex = create(k, t, fi.format, fi.astc, bw, bh, bpb, !for_sampling);
         if (!tex) return nullptr;
-        if (burst_min > 0) {
-            static uint64_t burst_frame = 0;
-            static std::vector<std::string> burst_lines;
-            static int bursts_logged = 0;
-            if (burst_frame != frame_no) {
-                static const uint64_t burst_from = getenv("RX_VK_LOG_MADE_BURST_FROM") ? (uint64_t)atoll(getenv("RX_VK_LOG_MADE_BURST_FROM")) : 0;
-                if ((int)burst_lines.size() >= burst_min && burst_frame >= burst_from && bursts_logged < 40) {
-                    bursts_logged++;
-                    logf("vk: made burst: %zu images made in present %llu:", burst_lines.size(), (unsigned long long)burst_frame);
-                    for (size_t i = 0; i < burst_lines.size() && i < 160; i++) logf("vk: made burst:   %s", burst_lines[i].c_str());
-                }
-                burst_lines.clear(), burst_frame = frame_no;
-            }
+        if (burst_minimum() > 0) burst_count++;
+        if (collect) {
             char line[240];
             snprintf(line, sizeof line, "#%u %#llx %ux%ux%u x%u levels %u NVN %#x %s, %s, %.3f ms", tex->id, (unsigned long long)tex->gpu,
                      t->d.width, t->d.height, t->d.depth, tex->layers, t->d.levels, t->d.format, for_sampling ? "sampled" : "rendered",
-                     st_pool_reused != pool_reused0 ? "from the pool" : st_pool_made != pool_made0 ? "NEW (a pool shape)" : "new (not pooled)",
+                     st_pool_reused != pool_reused0 ? "exact pool reuse" : st_pool_resized != pool_resized0 ? "new image on pooled memory" : st_pool_made != pool_made0 ? "new pool allocation" : "new (not pooled)",
                      std::chrono::duration<double, std::milli>(std::chrono::steady_clock::now() - create_t0).count());
             burst_lines.push_back(line);
         }
@@ -3474,9 +3481,9 @@ struct RewriteStat {
     uint64_t last_present = 0, run = 0, longest = 0;
 };
 std::mutex rewrites_mu;
-std::map<std::tuple<uint64_t, uint32_t, uint32_t, int>, RewriteStat> rewrites;
+std::map<uint32_t, RewriteStat> rewrites;
 struct RewriteWindow {
-    uint64_t first_n = 0, first_bytes = 0, again_n = 0, again_bytes = 0, presents = 0;
+    uint64_t first_n = 0, first_bytes = 0, again_n = 0, again_bytes = 0, untracked = 0, presents = 0;
 } rewrites_win;
 
 void rewrites_note(const Texture& tex, bool again, uint64_t bytes, bool whole, bool gpu_buffer) {
@@ -3487,7 +3494,13 @@ void rewrites_note(const Texture& tex, bool again, uint64_t bytes, bool whole, b
         return;
     }
     rewrites_win.again_n++, rewrites_win.again_bytes += bytes;
-    RewriteStat& s = rewrites[{tex.gpu, tex.width, tex.height, tex.nvn_format}];
+    auto it = rewrites.find(tex.id);
+    if (it == rewrites.end()) {
+        // Keep diagnostics bounded even in scenes that continually create textures.
+        if (rewrites.size() >= 4096) { rewrites_win.untracked++; return; }
+        it = rewrites.emplace(tex.id, RewriteStat{}).first;
+    }
+    RewriteStat& s = it->second;
     if (!s.total_n)
         s.gpu = tex.gpu, s.guest_size = tex.guest_size, s.width = tex.width, s.height = tex.height, s.layers = tex.layers,
         s.levels = tex.levels, s.nvn_format = tex.nvn_format, s.astc = tex.astc;
@@ -3509,10 +3522,10 @@ void rewrites_frame() {   // (once a texture frame)
     for (const auto& kv : rewrites)
         if (kv.second.n) top.push_back(&kv.second);
     std::sort(top.begin(), top.end(), [](const RewriteStat* a, const RewriteStat* b) { return a->bytes > b->bytes; });
-    logf("vk: rewrites: presents %llu-%llu: %llu first uploads (%.1f MB), %llu uploads again of %zu textures (%.1f MB)",
+    logf("vk: rewrites: presents %llu-%llu: %llu first uploads (%.1f MB), %llu uploads again of %zu tracked textures (%.1f MB), %llu rewrites without a retained entry",
          (unsigned long long)(frame_no - rewrites_win.presents), (unsigned long long)frame_no,
          (unsigned long long)rewrites_win.first_n, rewrites_win.first_bytes / 1048576.0, (unsigned long long)rewrites_win.again_n,
-         top.size(), rewrites_win.again_bytes / 1048576.0);
+         top.size(), rewrites_win.again_bytes / 1048576.0, (unsigned long long)rewrites_win.untracked);
     for (size_t i = 0; i < top.size() && i < 10; i++) {
         const RewriteStat& s = *top[i];
         logf("vk: rewrites:   #%u %#llx %ux%u x%u levels %u NVN %#x%s%s (%llu KB): %llu times in %llu of 600 presents, %.1f MB, "
@@ -3523,9 +3536,11 @@ void rewrites_frame() {   // (once a texture frame)
              (unsigned long long)s.presents, s.bytes / 1048576.0, (unsigned long long)s.whole,
              (unsigned long long)s.by_gpu_buffer, (unsigned long long)s.longest, (unsigned long long)s.total_n);
     }
-    for (auto& kv : rewrites) {
-        RewriteStat& s = kv.second;
+    for (auto it = rewrites.begin(); it != rewrites.end();) {
+        RewriteStat& s = it->second;
+        if (!s.n) { it = rewrites.erase(it); continue; }
         s.n = s.bytes = s.whole = s.by_gpu_buffer = s.presents = 0, s.longest = s.run;
+        ++it;
     }
     rewrites_win = {};
 }
@@ -3717,7 +3732,14 @@ Texture* texture_touch(Texture* tex, bool for_sampling) {
         }
     }
     if (up_ok) {
-        if (gpu_dirty) tex->gpu_wrote_seen = gpu_dirty;
+        if (gpu_dirty) {
+            tex->gpu_wrote_seen = gpu_dirty;
+            static int logged;
+            if (logged++ < 40)
+                logf("vk: texture #%u %#llx %ux%u NVN %#x: the GPU wrote its storage (submission %llu): uploaded again (%s)",
+                     tex->id, (unsigned long long)tex->gpu, tex->width, tex->height, tex->nvn_format,
+                     (unsigned long long)gpu_dirty, (partial || sparse_written) ? "partial" : "whole");
+        }
         // (its storage joins the submit-time capture: what the game writes into it after a submit is not taken for it)
         // (any size: the capture copies only the pages the CPU wrote, and the big CPU-streamed textures were read as the
         // game had rewritten them a frame or two later. RX_VK_TEX_CAPTURE_MAX_MB=<n>: only up to that, 8 before)
@@ -4717,10 +4739,6 @@ uint64_t gpu_wrote_into(const Texture& tex) {
     std::lock_guard lk(gpu_wrote_mu);
     const uint64_t newest = gpu_wrote.newest(lo, hi, tex.gpu_written ? tex.id : 0);
     if (newest <= tex.gpu_wrote_seen) return 0;
-    static int logged;
-    if (logged++ < 40)
-        logf("vk: texture #%u %#llx %ux%u NVN %#x: the GPU wrote its storage (submission %llu): uploaded again", tex.id,
-             (unsigned long long)tex.gpu, tex.width, tex.height, tex.nvn_format, (unsigned long long)newest);
     return newest;
 }
 void texture_watch_prog(uint64_t prog) {
@@ -5265,9 +5283,10 @@ void texture_step_times(int64_t out[8]) {   // (TEST, local: the frame trace's l
 }
 /// (TEST, local: the frame trace's pool columns) taken from the pool, made new, put back, gone idle, destroyed in all (running
 /// counts); what the pool holds now, what waits for the GPU, whether a compaction pass is open
-void texture_pool_counts(int64_t out[8]) {
+void texture_pool_counts(int64_t out[9]) {
     out[0] = (int64_t)st_pool_reused, out[1] = (int64_t)st_pool_made, out[2] = (int64_t)st_pool_put, out[3] = (int64_t)st_pool_idle_out;
     out[4] = (int64_t)st_pool_destroyed, out[5] = (int64_t)pool_n, out[6] = (int64_t)dead.size(), out[7] = compact.in_pass ? 1 : 0;
+    out[8] = (int64_t)st_pool_resized;
 }
 uint64_t linux_pressure_shortfall(uint64_t* seq) {
     if (seq) *seq = linux_shortfall_seq.load(std::memory_order_acquire);
@@ -5541,6 +5560,7 @@ uint64_t account_ask(const mem_account::Ask& a, uint64_t used, uint64_t allowed)
 }  // namespace
 void texture_frame(uint64_t completed) {
     const TraceTimer timed{st_texture_frame_ns};   // (longshot: the frame trace's tex_frame_ms)
+    burst_frame_close();
     upload_frame_report();
     frame_upload_ns.store(0, std::memory_order_relaxed);
     if (const int64_t d = st_deferred_frame.exchange(0, std::memory_order_relaxed)) {
@@ -5691,25 +5711,25 @@ void texture_frame(uint64_t completed) {
     {   // (TEST, local, RX_VK_LOG_POOL=<n>: above)
         static const int log_pool = getenv("RX_VK_LOG_POOL") ? atoi(getenv("RX_VK_LOG_POOL")) : 0;
         if (log_pool > 0) {
-            struct PoolRow { uint64_t present, reused, made, put, idle, bound, held_n, held_mb, dead_n; bool in_pass, evict; };
+            struct PoolRow { uint64_t present, reused, resized, made, put, idle, bound, held_n, held_mb, dead_n; bool in_pass, evict; };
             static PoolRow ring[16];
-            static uint64_t l_reused, l_made, l_put, l_destroyed, l_idle, rows;
+            static uint64_t l_reused, l_resized, l_made, l_put, l_destroyed, l_idle, rows;
             static int logged;
             const uint64_t destroyed = st_pool_destroyed - l_destroyed, idle = st_pool_idle_out - l_idle;
-            const PoolRow row{frame_no, st_pool_reused - l_reused, st_pool_made - l_made, st_pool_put - l_put, idle,
+            const PoolRow row{frame_no, st_pool_reused - l_reused, st_pool_resized - l_resized, st_pool_made - l_made, st_pool_put - l_put, idle,
                               destroyed - std::min(destroyed, idle), pool_n, pool_bytes >> 20, dead.size(), compact.in_pass,
                               dead_targets::pass_due(frame_no)};
-            l_reused = st_pool_reused, l_made = st_pool_made, l_put = st_pool_put, l_destroyed = st_pool_destroyed, l_idle = st_pool_idle_out;
+            l_reused = st_pool_reused, l_resized = st_pool_resized, l_made = st_pool_made, l_put = st_pool_put, l_destroyed = st_pool_destroyed, l_idle = st_pool_idle_out;
             ring[rows++ % 16] = row;
-            if ((int)row.made >= log_pool && logged < 80) {
+            if (row.made + row.resized >= (uint64_t)log_pool && logged < 80) {
                 logged++;
-                logf("vk: pool: %llu pool-shaped images made new before present %llu; the presents up to it:", (unsigned long long)row.made,
+                logf("vk: pool: %llu pool-shaped images made new before present %llu; the presents up to it:", (unsigned long long)(row.made + row.resized),
                      (unsigned long long)row.present);
                 for (uint64_t i = rows > 16 ? rows - 16 : 0; i < rows; i++) {
                     const PoolRow& r = ring[i % 16];
-                    logf("vk: pool:   present %llu: from the pool %llu, new %llu, put back %llu, gone idle %llu, gone for the bound %llu; "
+                    logf("vk: pool:   present %llu: exact pool reuse %llu, new on pooled memory %llu, new pool allocation %llu, put back %llu, gone idle %llu, gone for the bound %llu; "
                          "the pool holds %llu (%llu MB), %llu wait for the GPU%s%s", (unsigned long long)r.present,
-                         (unsigned long long)r.reused, (unsigned long long)r.made, (unsigned long long)r.put, (unsigned long long)r.idle,
+                         (unsigned long long)r.reused, (unsigned long long)r.resized, (unsigned long long)r.made, (unsigned long long)r.put, (unsigned long long)r.idle,
                          (unsigned long long)r.bound, (unsigned long long)r.held_n, (unsigned long long)r.held_mb,
                          (unsigned long long)r.dead_n, r.in_pass ? "; a compaction pass open" : "", r.evict ? "; the eviction's pass" : "");
                 }

@@ -8,10 +8,23 @@ MODRT_STUBS is C: put it in a file of its own and link it, or put it ahead of a 
 MODRT_STUBS = r'''#include <stddef.h>
 /* (host/modapi/modrt.h's functions host/mods.c calls, for a build without the script runtime: tests/modrt_stub.py. Nothing
    is a manifest mod: modrt_found finds none, so the loader is never asked anything else) */
-const char *modrt_found(const char *path, const char *rel, int package) { (void)path; (void)rel; (void)package; return NULL; }
+char *getenv(const char *name);
+int printf(const char *format, ...);
+int snprintf(char *s, size_t n, const char *format, ...);
+/* (with T_MANIFEST set, a folder with mod.json is the manifest mod "t/<its path>", and what the loader is told of it is
+   printed: "listed <id> <granted>", tests/test_mods_list.py trust_file) */
+const char *modrt_found(const char *path, const char *rel, int package) {
+    (void)path;
+    static char ids[16][256];
+    static int n;
+    if (!getenv("T_MANIFEST") || package || n == 16) return NULL;
+    snprintf(ids[n], sizeof ids[n], "t/%s", rel);
+    return ids[n++];
+}
 int modrt_broken(const char *id) { (void)id; return 0; }
 void modrt_listed(const char *id, int enabled, const char *version_json, const char *granted_json) {
-    (void)id; (void)enabled; (void)version_json; (void)granted_json;
+    (void)enabled; (void)version_json;
+    if (getenv("T_MANIFEST")) printf("listed %s %s\n", id, granted_json ? granted_json : "-");
 }
 void modrt_resolve(const char *cache_dir) { (void)cache_dir; }
 void modrt_hold(const char *id, const char *why) { (void)id; (void)why; }
@@ -55,7 +68,6 @@ int modrt_content_again(const char *id, const char *romfs_dir, const char *cache
 /* (hot reload, host/modapi/watch.c: HOS_MODS_WATCH read as it does. No thread here: the folders host/mods.c would watch
    are kept for the check to name (modrt_stub_folders), and the function it gives modrt_watch_start is kept for the check
    to call, as the watch's acquire phase would: tests/test_mods_hot.py) */
-char *getenv(const char *name);
 int strcmp(const char *a, const char *b);
 int modrt_dev_mode(void) { const char *v = getenv("HOS_MODS_DEV"); return v && !strcmp(v, "1"); }
 int modrt_watch_mode(void) {

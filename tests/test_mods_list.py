@@ -389,7 +389,11 @@ def build_entry(built, tmp):
             got = [(f["mod"], f["on"]) for f in ep.collect(str(g.top / "exefs"), str(g.dir), said.append, user=str(user),
                                                            mods=str(mods_file))]
             need(got == want, "the build's patch files, given --mods %s: %r" % (mods_file.name, got))
-        # (the code the player accepted, and only that: the user folder's list holds the hashes the game kept at Accept)
+        # (the code the player accepted, and only that: the user folder's mods-trust.json holds the hashes the game kept at
+        # Accept, and its mods.json none)
+        need(not any("accepted" in e for e in read(user / "mods.json")["mods"]) and
+             sorted(trusted(user / "mods.json")) == ["local/a", "local/b", "local/c"],
+             "Accept keeps its hashes in mods.json, not mods-trust.json: %r" % trusted(user / "mods.json"))
         for name in "abc":
             need(ep.code_hash(str(g.dir / "mods" / name)) == code_hash(g.dir / "mods" / name / "exefs"),
                  "nx2/exefs_patches.py code_hash is not the game's for %s" % name)
@@ -465,6 +469,28 @@ def read(path):
 
 def entry(name, on, **more):
     return dict({"id": "local/" + name, "enabled": on}, **more)
+
+
+def trust_of(list_path):
+    """The trust file beside a list (host/mods_trust.c mods_trust_path, nx2/exefs_patches.py trust_file): mods.json's is
+    mods-trust.json, an instance's x.json x-trust.json"""
+    p = Path(list_path)
+    return p.with_name((p.name[:-5] if p.name.endswith(".json") else p.name) + "-trust.json")
+
+
+def trusted(list_path):
+    """{id: what the trust file keeps ("accepted", "granted")} of the trust file beside a list, {} with none"""
+    t = trust_of(list_path)
+    return {e["id"]: {k: v for k, v in e.items() if k != "id"} for e in read(t)["mods"]} if t.exists() else {}
+
+
+def put_list(list_path, entries):
+    """mods.json at list_path with entries, each one's "accepted" put in the trust file beside it instead, where the game and
+    the build read acceptance (the confined game cannot write it)"""
+    trust = [{"id": e["id"], "accepted": e["accepted"]} for e in entries if "accepted" in e]
+    Path(list_path).write_text(json.dumps({"mods": [{k: v for k, v in e.items() if k != "accepted"} for e in entries]}),
+                               encoding="utf-8")
+    trust_of(list_path).write_text(json.dumps({"mods": trust}), encoding="utf-8")
 
 
 def no_mods(built, tmp):
@@ -723,8 +749,9 @@ def code_mods(built, tmp):
     want = code_hash(exefs)
     start, end, log = g.run(ops=["edit", 1, 4, "code", 1])
     need(end == [("files", True), ("patch", True)] and "code 1 0" in log and "changed 1" in log, "Accept:\n" + log)
-    need(read(g.dir / "mods.json") == {"mods": [entry("files", True), entry("patch", True, accepted=want)]},
-         "Accept does not keep the code's hash: %s" % (g.dir / "mods.json").read_text(encoding="utf-8"))
+    need(read(g.dir / "mods.json") == {"mods": [entry("files", True), entry("patch", True)]} and
+         read(trust_of(g.dir / "mods.json")) == {"mods": [{"id": "local/patch", "accepted": want}]},
+         "Accept does not keep the code's hash in mods-trust.json alone: %s" % trusted(g.dir / "mods.json"))
     start, end, log = g.run(ops=["code", 1])
     need(start == [("files", True), ("patch", True)] and "code 1 0" in log, "accepted, the next start: %r\n%s" % (start, log))
     (exefs / "readme.txt").write_text("changed, still not code")
@@ -732,13 +759,14 @@ def code_mods(built, tmp):
     need(start == [("files", True), ("patch", True)], "a file that is not code asked again: %r" % start)
     # (its code changes: off, asked again; the file is left as it is until Accept)
     (exefs / "a.pchtxt").write_text("@nsobid-00\n@flag offset_shift 0x100\n")
-    was = (g.dir / "mods.json").read_bytes()
+    was = (g.dir / "mods.json").read_bytes(), trust_of(g.dir / "mods.json").read_bytes()
     start, end, log = g.run(ops=["code", 1, "note", 1])
     need(start == [("files", True), ("patch", False)] and "code 1 1 Its code has changed since you accepted it." in log and
-         "has changed since it was accepted" in log and (g.dir / "mods.json").read_bytes() == was,
+         "has changed since it was accepted" in log and
+         ((g.dir / "mods.json").read_bytes(), trust_of(g.dir / "mods.json").read_bytes()) == was,
          "a changed patch file does not ask again:\n" + log)
     g.run(ops=["edit", 1, 4])
-    need(read(g.dir / "mods.json")["mods"][1] == entry("patch", True, accepted=code_hash(exefs)), "accepted again")
+    need(trusted(g.dir / "mods.json")["local/patch"] == {"accepted": code_hash(exefs)}, "accepted again")
     print("ok: a mod with code is off when found, asks first, keeps its accepted hash, and asks again when its code changes")
 
 
@@ -753,14 +781,15 @@ def code_migration(built, tmp):
         (g.dir / "exefs_patches.txt").write_text("# list\nold\tx.pchtxt\t%08x\tcode\t\n" % fnv32(raw), encoding="utf-8")
         if case != "no-list":
             more = {"accepted": "fnv1a64:0000000000000000"} if case == "accepted-other" else {}
-            (g.dir / "mods.json").write_text(json.dumps({"mods": [entry("old", True, **more)]}), encoding="utf-8")
+            put_list(g.dir / "mods.json", [entry("old", True, **more)])
         if case == "changed":   # (changed since the build: not what the game runs, asked)
             (exefs / "x.pchtxt").write_bytes(raw + b"@flag offset_shift 0x100\n")
         before = (g.dir / "mods.json").read_bytes() if (g.dir / "mods.json").exists() else None
         start, end, log = g.run()
         if case in ("listed", "no-list"):
             need(start == [("old", True)] and "taken as accepted" in log and
-                 read(g.dir / "mods.json") == {"mods": [entry("old", True, accepted=code_hash(exefs))]},
+                 ((g.dir / "mods.json").read_bytes() if (g.dir / "mods.json").exists() else None) == before and
+                 trusted(g.dir / "mods.json") == {"local/old": {"accepted": code_hash(exefs)}},
                  "migration (%s): %r\n%s" % (case, start, log))
             start, end, log = g.run()
             need(start == [("old", True)] and "taken as accepted" not in log, "migration (%s) is not once:\n%s" % (case, log))
@@ -769,6 +798,46 @@ def code_migration(built, tmp):
                  (g.dir / "mods.json").read_bytes() == before, "no migration (%s): %r\n%s" % (case, start, log))
     print("ok: the migration: a mod the last build applied is taken once, its hash kept; a changed one or one accepted "
           "otherwise asks")
+
+
+def trust_file(built, tmp):
+    """Code acceptance and the unsafe tier's grants are read from mods-trust.json only, which the confined game cannot write
+    (docs/dev/reference/mods.md, the trust file): an "accepted" in mods.json is no acceptance, in the game and in the build,
+    and the mod asks once more; a "granted" in mods.json gives none of native, memory.read, memory.write or hooks.unsafe,
+    which the trust file's "granted" gives (what the loader is told: the stub's T_MANIFEST mods, tests/modrt_stub.py)"""
+    g = Game(built, tmp / "trust", ["files"])
+    exefs = g.dir / "mods" / "patch" / "exefs"
+    exefs.mkdir(parents=True)
+    (exefs / "a.pchtxt").write_text("@nsobid-00\n")
+    want = code_hash(exefs)
+    (g.dir / "mods.json").write_text(json.dumps({"mods": [entry("files", True), entry("patch", True, accepted=want)]}),
+                                     encoding="utf-8")
+    start, end, log = g.run(ops=["code", 1])
+    need(start == [("files", True), ("patch", False)] and "code 1 1" in log and "it has not been accepted" in log,
+         "an acceptance in mods.json is taken: %r\n%s" % (start, log))
+    with clean_env():
+        need("patch" in ep.mods_in_order(str(g.dir))[1], "the build takes an acceptance in mods.json")
+    trust_of(g.dir / "mods.json").write_text(json.dumps({"mods": [{"id": "local/patch", "accepted": want}]}), encoding="utf-8")
+    start, end, log = g.run(ops=["code", 1])
+    need(start == [("files", True), ("patch", True)] and "code 1 0" in log, "an acceptance in mods-trust.json is not taken:\n" + log)
+    with clean_env():
+        need("patch" not in ep.mods_in_order(str(g.dir))[1], "the build does not take an acceptance in mods-trust.json")
+    # (a manifest mod, as the stub's loader names it: its native/ code is accepted in the trust file alone, and its unsafe
+    # grants are the trust file's, its others mods.json's)
+    nat = g.dir / "mods" / "nat"
+    (nat / "native").mkdir(parents=True)
+    (nat / "mod.json").write_text("{}")
+    (nat / "native" / "a.c").write_text("int a;")
+    (g.dir / "mods.json").write_text(json.dumps({"mods": [entry("files", True), {"id": "t/nat", "enabled": True,
+                                     "accepted": "x", "granted": ["storage", "native", "memory.write"]}]}), encoding="utf-8")
+    trust_of(g.dir / "mods.json").write_text(json.dumps({"mods": [{"id": "t/nat", "granted": ["hooks.unsafe", "storage"]}]}),
+                                             encoding="utf-8")
+    start, end, log = g.run(T_MANIFEST="1")
+    listed = [l for l in log.splitlines() if l.startswith("listed t/nat ")]
+    need(listed and json.loads(listed[0].split(" ", 2)[2]) == ["storage", "hooks.unsafe"],
+         "the loader is told grants of mods.json's unsafe tier, or not the trust file's: %r" % listed)
+    need("t/nat: off: it changes the game's code" in log, "a native mod accepted in mods.json is taken:\n" + log)
+    print("ok: code acceptance and the unsafe grants are mods-trust.json's: in mods.json they count for nothing")
 
 
 class clean_env:
@@ -809,8 +878,8 @@ def forged_lines(built, tmp):
     with clean_env():
         for head, taken in (("# list\n", True), (ep.LIST_HEADER + "2: a list of this branch's builds\n", False)):
             (g.dir / "exefs_patches.txt").write_text(head + line, encoding="utf-8")
-            if (g.dir / "mods.json").exists():
-                (g.dir / "mods.json").unlink()
+            for kept in (g.dir / "mods.json", trust_of(g.dir / "mods.json")):   # (no acceptance of the run before)
+                kept.unlink(missing_ok=True)
             need(ep.taken_before(str(g.dir), "b_victim", str(victim)) == taken and
                  ("b_victim" in ep.mods_in_order(str(g.dir))[1]) != taken,
                  "the build migrates (%s) from %r" % (not taken, head))
@@ -821,6 +890,7 @@ def forged_lines(built, tmp):
             print("ok: exefs_patches.txt leaves out names with tabs or line breaks; a list with the header is never migrated from")
             return
         (g.dir / "mods.json").unlink(missing_ok=True)   # (the start before wrote none: a mod that asks writes no list)
+        trust_of(g.dir / "mods.json").unlink(missing_ok=True)
         (g.dir / "exefs_patches.txt").write_text("# list\n" + line, encoding="utf-8")   # (a build's from before: b_victim taken)
         odd = b"\xffodd".decode("utf-8", "surrogateescape")
         for name, code in ((forged, "z.pchtxt"), ("tabbed", "a\tb.pchtxt"), (odd, "a.pchtxt")):
@@ -838,7 +908,8 @@ def forged_lines(built, tmp):
                  "the warning of mod %d does not say why it cannot be accepted:\n%s" % (i, log))
         taken_lines = [line for line in log.splitlines() if "taken as accepted" in line]
         need(len(taken_lines) == 1 and taken_lines[0].startswith("log: mods: b_victim:") and
-             "accepted" not in json.dumps(read(g.dir / "mods.json")["mods"][1:]),
+             (not (g.dir / "mods.json").exists() or "accepted" not in json.dumps(read(g.dir / "mods.json")["mods"])) and
+             sorted(trusted(g.dir / "mods.json")) == ["local/b_victim"],
              "a mod whose name the lists cannot hold was taken or accepted:\n" + log)
     print("ok: exefs_patches.txt leaves out names with tabs or line breaks; a list with the header is never migrated from; a "
           "mod whose names the lists cannot hold is never accepted, in the game and in the build")
@@ -899,10 +970,12 @@ def accepted_twice(built, tmp):
                 (g.dir / "exefs_patches.txt").write_text("# list\ntwice\tx.pchtxt\t%08x\tcode\t\n" % fnv32(raw), encoding="utf-8")
             keys = "".join(', "accepted": %s' % json.dumps(v.format(right=right, wrong=wrong) if isinstance(v, str) else v)
                            for v in values)
-            (g.dir / "mods.json").write_text('{"mods": [{"id": "local/twice", "enabled": true%s}]}' % keys, encoding="utf-8")
+            (g.dir / "mods.json").write_text('{"mods": [{"id": "local/twice", "enabled": true}]}', encoding="utf-8")
+            trust_of(g.dir / "mods.json").write_text('{"mods": [{"id": "local/twice"%s}]}' % keys, encoding="utf-8")
             first = values[0].format(right=right, wrong=wrong) if isinstance(values[0], str) else ""
-            need(ep.read_entries(str(g.dir / "mods.json")) == [("local/twice", True, first)],
-                 "the build's reader takes another \"accepted\" than the first: %r" % ep.read_entries(str(g.dir / "mods.json")))
+            need(ep.read_entries(str(trust_of(g.dir / "mods.json"))) == [("local/twice", True, first)],
+                 "the build's reader takes another \"accepted\" than the first: %r" %
+                 ep.read_entries(str(trust_of(g.dir / "mods.json"))))
             build = "twice" not in ep.mods_in_order(str(g.dir))[1]
             start, end, log = g.run()
             need(build == taken and start == [("twice", taken)] and "taken as accepted" not in log,
@@ -933,7 +1006,7 @@ def patch_sets(built, tmp):
         start, end, log = g.run(ops=["code", 0, "edit", 1, 4, "edit", 2, 4])
         need(start == [(names[0], True), (names[1], False), (names[2], False)] and "code 0 0" in log and
              end == [(n, True) for n in names], "the game's patch sets: %r %r\n%s" % (start, end, log))
-        kept = {e["id"]: e.get("accepted") for e in read(g.dir / "mods.json")["mods"]}
+        kept = {i: e.get("accepted") for i, e in trusted(g.dir / "mods.json").items()}
         need(kept.get("local/" + names[1]) == hashes[1] and kept.get("local/" + names[2]) == hashes[2],
              "the game's hash is not the build's: game %r, build %r" % (kept, hashes))
         asks = ep.mods_in_order(str(g.dir))[1]
@@ -988,8 +1061,8 @@ def patch_set_modules(built, tmp):
         need(ep.code_hash(str(folder)) == code_hash_of(folder, ["w.ips"]) and exefs_modules.module_files(str(folder)) == ([], []),
              "the build takes a patch set's subsdk or main as code")
         start, end, log = g.run(ops=["edit", 0, 4, "note", 0])
-        need(end == [("pack/atmosphere/exefs_patches/set", True)] and read(g.dir / "mods.json")["mods"][0]["accepted"] ==
-             ep.code_hash(str(folder)), "the game's hash of a patch set with a subsdk file is not the build's:\n" + log)
+        need(end == [("pack/atmosphere/exefs_patches/set", True)] and
+             trusted(g.dir / "mods.json")["local/pack/atmosphere/exefs_patches/set"]["accepted"] == ep.code_hash(str(folder)), "the game's hash of a patch set with a subsdk file is not the build's:\n" + log)
         need("a code module" not in log and "replaces the game's own module" not in log and "cannot be loaded" not in log,
              "the game reads a patch set's subsdk or main as a module:\n" + log)
     print("ok: a subsdk, main or sdk file in a patch set is no module, in the game and the build")
@@ -1016,9 +1089,8 @@ def unread_files(built, tmp):
             (mods / name / "exefs" / f).write_bytes(b"@nsobid-00\n")
     with open(mods / "big" / "exefs" / "b.ips", "r+b") as f:   # (over 64 MB, sparse where the disk can)
         f.truncate((64 << 20) + 1)
-    (g.dir / "mods.json").write_text(json.dumps({"mods": [entry("big", True, accepted="fnv1a64:0000000000000000"),
-                                                          entry("good", True, accepted=code_hash(mods / "good" / "exefs"))]}),
-                                     encoding="utf-8")
+    put_list(g.dir / "mods.json", [entry("big", True, accepted="fnv1a64:0000000000000000"),
+                                   entry("good", True, accepted=code_hash(mods / "good" / "exefs"))])
     import exefs_modules
     with clean_env(), fake_build() as b:
         files = ep.collect(str(g.top / "exefs"), str(g.dir), lambda *_: None)
@@ -1049,8 +1121,7 @@ def held_whole(built, tmp):
     (mod / "cheats").mkdir()
     (mod / "exefs").mkdir()
     (mod / "exefs" / "x.pchtxt").write_bytes(b"@nsobid-00\n")
-    accept = lambda on: (g.dir / "mods.json").write_text(json.dumps({"mods": [entry("held", on, accepted=code_hash(mod / "exefs"))]}),
-                                                          encoding="utf-8")   # noqa: E731
+    accept = lambda on: put_list(g.dir / "mods.json", [entry("held", on, accepted=code_hash(mod / "exefs"))])   # noqa: E731
     built_list = lambda: (g.dir / "exefs_patches.txt").write_text(   # noqa: E731
         ep.LIST_HEADER + "2: made up\nheld\tx.pchtxt\t%08x\tcode\t\n" % fnv32((mod / "exefs" / "x.pchtxt").read_bytes()),
         encoding="utf-8")
@@ -1089,8 +1160,7 @@ def hooked_whole(built, tmp):
     (mod / "exefs").mkdir()
     (mod / "exefs" / "x.pchtxt").write_bytes(b"@nsobid-00\n")
     (mod / "exefs" / "subsdk0").write_bytes(b"NSO0" + bytes(60))
-    (g.dir / "mods.json").write_text(json.dumps({"mods": [entry("hooked", True, accepted=code_hash(mod / "exefs"))]}),
-                                     encoding="utf-8")
+    put_list(g.dir / "mods.json", [entry("hooked", True, accepted=code_hash(mod / "exefs"))])
     note = "its x.pchtxt changes main+1234, where Longshot hooks the game's code for widescreen: the whole mod is left out"
     import exefs_modules
     with clean_env(), fake_build():
@@ -1584,6 +1654,7 @@ def main():
         system_switch(built, tmp)
         code_mods(built, tmp)
         code_migration(built, tmp)
+        trust_file(built, tmp)
         forged_lines(built, tmp)
         migration_kinds(built, tmp)
         accepted_twice(built, tmp)

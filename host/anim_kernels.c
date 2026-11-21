@@ -354,12 +354,14 @@ static inline const uint8_t *rd(AnimMem mem, Reads *r, uint64_t a, uint64_t n) {
     else p = NULL;
     return p;
 }
-/* a function pointer of g3d's member-function tables: [slot] is the table, +off the entry (pointer, adjustment) */
+/* a function pointer of g3d's member-function tables: [slot] is the table, +off the entry (pointer, adjustment), both
+   read by the game's call. An entry with a nonzero adjustment (a moved this, or a virtual entry) is not one the kernel
+   knows: 0, declined */
 static inline uint64_t table_fn(AnimMem mem, Reads *r, uint64_t slot, uint64_t off) {
     const uint8_t *s = rd(mem, r, slot, 8);
     if (!s) return 0;
-    const uint8_t *e = rd(mem, r, u64at(s) + off, 8);
-    return e ? u64at(e) : 0;
+    const uint8_t *e = rd(mem, r, u64at(s) + off, 16);
+    return e && !u64at(e + 8) ? u64at(e) : 0;
 }
 /* (the entries a call has looked up: the game reads them again for every curve; nothing it writes may land on them, so
    they stay what was read) */

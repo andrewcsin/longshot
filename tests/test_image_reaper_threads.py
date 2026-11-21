@@ -18,7 +18,7 @@ create_image's count still holds (destroy_image takes them off), and any free ma
 
 python -I -B tests/test_image_reaper_threads.py [--cxx g++] [--vma <a vk_vma.cpp>]
 
---vma reads another vk_vma.cpp (the negative control: one whose reaper frees inside a pass, or keeps no count, fails).
+--vma reads an edited copy of the current vk_vma.cpp for a negative control, such as freeing inside a pass or losing a count.
 """
 import argparse
 import subprocess

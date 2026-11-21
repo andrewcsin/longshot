@@ -69,6 +69,7 @@ int64_t hos_now_ns(void);
 void hos_log(const char *fmt, ...);
 int hos_vcore_away(void);
 void hos_vcore_back(void);
+void hos_vcore_back_guest(void);
 enum { HOS_CHAIN_WAIT = 1, HOS_CHAIN_WOKE, HOS_CHAIN_SIGNAL, HOS_CHAIN_SLEEP, HOS_CHAIN_AWAKE, HOS_CHAIN_PRESENT };
 #define HOS_CHAIN(kind, key) ((void)(kind), (void)(key))
 static inline int hos_ab_value(const char *name, int normal) { (void)name; return normal; }   /* (host/hos_ab.c: no A/B) */
@@ -102,7 +103,7 @@ FIXTURE = r"""#define _CRT_SECURE_NO_WARNINGS
 uint8_t test_arena[1 << 16];
 volatile int hos_fps_timing;
 _Thread_local int64_t hos_slept_ns[2];
-static volatile long aways, backs;
+static volatile long aways, backs, host_backs;   /* (backs: hos_vcore_back_guest; host_backs: hos_vcore_back) */
 
 int64_t hos_now_ns(void) {
 #ifdef _WIN32
@@ -125,7 +126,10 @@ void hos_log(const char *fmt, ...) {
     printf("\n");
 }
 int hos_vcore_away(void) { __atomic_add_fetch(&aways, 1, __ATOMIC_SEQ_CST); return 1; }
-void hos_vcore_back(void) { __atomic_add_fetch(&backs, 1, __ATOMIC_SEQ_CST); }
+/* the barrier stands for the guest's SleepThread: its way back is a guest wait's, with the regular time slice for a
+   holder as good (HOS_VCORE_SERIAL_SPIN), never host-only work's */
+void hos_vcore_back(void) { __atomic_add_fetch(&host_backs, 1, __ATOMIC_SEQ_CST); }
+void hos_vcore_back_guest(void) { __atomic_add_fetch(&backs, 1, __ATOMIC_SEQ_CST); }
 
 typedef struct Tramp { void (*fn)(void *); void *arg; } Tramp;
 #ifdef _WIN32
@@ -221,6 +225,7 @@ static void timeouts(void) {
     hos_fps_timing = 0;
     CHECK(took >= OOT_BARRIER_TIMEOUT_NS - 20000 && took < 500000000);
     CHECK(aways == a0 + 1 && backs == b0 + 1 && barrier_how[OOT_BARRIER_TIMED_OUT] == t_out + 1);
+    CHECK(host_backs == 0);   /* (back as from a guest wait: hos_vcore_back_guest) */
     CHECK(hos_slept_ns[1] >= OOT_BARRIER_TIMEOUT_NS - 20000);   /* (the FPS counter's Breakdown counts it as a sleep) */
     CHECK(barrier.waiters == 0);
     volatile uint32_t *const w[2] = {word(P1, OFF), word(P1, OFF)};
@@ -370,7 +375,7 @@ int main(int argc, char **argv) {
     race(1);
     race(2);
     stress();
-    CHECK(aways == backs);
+    CHECK(aways == backs && host_backs == 0);
     finished = 1;
     printf("barrier on: all passed (under stress %d waits; %lld wakes found a waiter)\n", STRESS_WAITERS * STRESS_ROUNDS,
            barrier_wakes);

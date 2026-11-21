@@ -33,6 +33,7 @@ HOST = "void hos_sleep_ns(int64_t ns) { sleep_away(ns, 0); }\n"
 SLEEP = "static void sleep_ns(int64_t ns, int guest) {"
 GUEST = "void hos_sleep_logged(int64_t ns, uint64_t lr) {"
 POLLERS = "static volatile LONG short_pollers;"
+WAIT = "void hos_sleep_wait_ns(int64_t ns) {"   # (a guest wait made of the host's sleep: WaitTimerEvent, a poll's timeout)
 
 
 def block(source, marker):
@@ -70,7 +71,8 @@ typedef int SRWLOCK;
 #define CREATE_WAITABLE_TIMER_HIGH_RESOLUTION 2
 #define TIMER_ALL_ACCESS 0x1F0003
 static int64_t now_ns = 1000;
-static int yields, timer_waits, sleeps, logged, threads, groups = 1, affinity_calls, core_yields, aways, backs;
+static int yields, timer_waits, sleeps, logged, threads, groups = 1, affinity_calls, core_yields, aways, host_backs, guest_backs;
+static int held = 1;   /* (the thread's virtual core: given up for a block, taken again after it, as hos_thread.c's) */
 static int64_t timer_due;
 static int64_t hos_now_ns(void) { return now_ns; }
 enum { HOS_CHAIN_WAIT = 1, HOS_CHAIN_WOKE, HOS_CHAIN_SIGNAL, HOS_CHAIN_SLEEP, HOS_CHAIN_AWAKE, HOS_CHAIN_PRESENT };
@@ -114,9 +116,14 @@ static DWORD WaitForSingleObject(HANDLE h, DWORD ms) {
 }
 static void hos_log(const char *fmt, ...) { (void)fmt; logged++; }
 static void hos_vcore_yield(void) { core_yields++; }
-static int hos_vcore_away(void) { aways++; return 1; }
-static void hos_vcore_back(void) { backs++; }
-static void hos_vcore_back_guest(void) { backs++; }   /* (a guest sleep's way back) */
+static int hos_vcore_away(void) {
+    if (!held) return 0;   /* (a block inside a block: the outer one took the core) */
+    held = 0, aways++;
+    return 1;
+}
+/* the two ways back, counted apart: after host-only work, and after a wait of the guest's own (HOS_VCORE_SERIAL_SPIN) */
+static void hos_vcore_back(void) { CHECK(!held); held = 1, host_backs++; }
+static void hos_vcore_back_guest(void) { CHECK(!held); held = 1, guest_backs++; }
 static void sleep_ns(int64_t ns, int guest);
 
 @PROCS@
@@ -124,6 +131,7 @@ static void sleep_ns(int64_t ns, int guest);
 @POLLERS@
 @AWAY@
 @HOST@
+@WAIT@
 @SLEEP@
 @GUEST@
 
@@ -197,7 +205,19 @@ int main(int argc, char **argv) {
     const int a = aways;
     hos_sleep_logged(0, 0x8009a478);
     CHECK(core_yields == 1 && yields == y + 1 && timer_waits == waits && aways == a);
-    CHECK(aways == 9 && backs == aways);   /* (every sleep gave its virtual core up and took one back) */
+    /* every sleep gave its virtual core up and took one back: the host's 4 as from host-only work, the game's 5 as from a
+       wait of its own */
+    CHECK(aways == 9 && host_backs == 4 && guest_backs == 5 && held);
+    /* a guest wait made of the host's sleep (hos_sleep_wait_ns): the host's sleep (a short one yields unless all short
+       sleeps wait on the timer), back as from a wait of the guest's own; 0, a yield, gives no core up */
+    waits = timer_waits, y = yields;
+    const int64_t t1 = now_ns;
+    hos_sleep_wait_ns(20000);
+    CHECK(now_ns - t1 >= 20000 && (timer_waits == waits + 1) == (how == 2) && (how == 2 || yields > y));
+    hos_sleep_wait_ns(2000000);
+    CHECK(timer_waits == waits + 1 + (how == 2));
+    hos_sleep_wait_ns(0);
+    CHECK(aways == 11 && host_backs == 4 && guest_backs == 7 && held && core_yields == 2);
     CHECK(affinity_calls == (groups == 1));   /* (chosen once; with several groups the mask is not asked for) */
     CHECK(logged == (how || cap ? 1 : 0));   /* (the log says so once where the timer or a limit is chosen) */
     if (how == 0) pollers(cap);
@@ -221,7 +241,7 @@ def main():
 
     src = (ROOT / "host" / "hos_thread.c").read_text(encoding="utf-8")
     parts = {"@PROCS@": block(src, PROCS), "@CHOICE@": block(src, CHOICE), "@POLLERS@": block(src, POLLERS), "@AWAY@": block(src, AWAY), "@SLEEP@": block(src, SLEEP),
-             "@GUEST@": block(src, GUEST)}
+             "@GUEST@": block(src, GUEST), "@WAIT@": block(src, WAIT)}
     check(HOST in src, "host/hos_thread.c has no '%s'" % HOST.strip())
     parts["@HOST@"] = HOST
     # (the game's sleeps reach hos_sleep_logged: nn::os::SleepThread and the kernel's)

@@ -221,6 +221,32 @@ copy of a path is served. [Files in a mod](../../modding/files.md) is the mod au
 mod supplies falls back to the game's file; a folder cannot replace a file. `HOS_FS_OVERLAY` (a test switch)
 is looked at after mods and wins over them.
 
+## A game with no mods
+
+[Gate 5](parity-gates.md#gate-5-nothing-started) runs with `HOS_SYSTEM_MODS_OFF=*` and starts nothing of the mod
+system. A player with no mods of their own, and the Discord status not switched off, pays for the one `"always"`
+system mod, `system/discord` ([what it costs](../../modding/system-mods.md#what-it-costs)), and for nothing else:
+
+- **At the start**: `modrt_system_scan` (`host/modapi/system.c`) reads the build's table of system mods, only the
+  `"always"` ones' folders (a `"with-mods"` one is not looked at), `system_mods/discord`'s `mod.json`, and hashes its
+  files against the build's; the script runtime starts with that one mod (`script runtime: started system/discord`): one
+  QuickJS runtime, its `src/*.ts` compiled by the game's TypeScript compiler at every start (a system mod never uses
+  `modcache/js/`), its heap about 625 KB idle.
+- **Each frame**: the acquire phase runs the runtime's frame step for that mod: about 0.4 µs in the game-free harness
+  against 2 ns with no mod (`tests/test_modrt.py` `check_discord_idle`), and 0 ns of its script with nothing due. No
+  game service is read while no Discord client answers.
+- **Every 15 s**, while no Discord client answers: a sweep of Discord's endpoints (30 on Linux, 10 on Windows), an
+  attempt after another, made by the in-process network engine (`host/broker_net.c`): one thread with a 512 KiB stack,
+  started at the first sweep, at the mod's start. Its local connections need no libcurl.
+- **With Discord running**: a look at the game every 2 s and at each map loaded, and a send at most every 15 s.
+- **Not paid**: no broker and no sandbox (a system mod's script does not make the game confined, `host/sandbox_*.c`
+  `script_mod_on`; nor can a player's script mod then start live in it: [hot reload](#hot-reload)) and no `modcache`
+  folder. Hot reload's watch (`lsmod-watch`) runs in every game, Discord or not ([what it costs](#what-it-costs)).
+
+Switched off in the Mods tab (`mods.json`), it does not run: the scan reads its switch and starts no runtime.
+`HOS_SYSTEM_MODS_OFF=discord` (or `*`) does not even look at it. Safe start (`HOS_NO_MODS=1`) runs it as a game with no
+mods does.
+
 ## Hot reload
 
 On for every player (spec 7.6; `HOS_MODS_WATCH=0` turns it off for an A/B, `=poll` walks instead of asking the system;

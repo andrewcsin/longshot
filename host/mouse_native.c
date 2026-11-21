@@ -43,7 +43,8 @@
 
 int hos_mouse_take(int32_t *dx, int32_t *dy);                                   /* display.c */
 int hos_script_mouse_take(int32_t *dx, int32_t *dy);                            /* nn_hid.c: the script's MX=, MY= */
-int hos_input_movie_cam_begin(MovieCam *c, uint32_t *block, uint32_t *inputs);   /* input_movie.c */
+int hos_input_movie_active(void);                                                /* input_movie.c */
+int hos_input_movie_cam_begin(MovieCam *c, uint32_t *block, uint32_t *inputs);
 void hos_input_movie_cam_end(const MovieCam *c);
 void hos_mouse_give_back(int32_t dx, int32_t dy);                               /* display.c */
 int rx_option(int id, int otherwise);
@@ -126,15 +127,23 @@ void hos_mouse_native_stick(int held) { InterlockedExchange(&stick_held, held ? 
    replay gives them back at the same update (HOS_INPUT_PLAY) in place of the mouse, the menu's row and the window's
    clock: the camera then turns as it did, whatever the mouse and the settings do now */
 void hos_mouse_camera(uint64_t cam) {
-    if (!cam || !looks_like_camera(cam)) return;
+    if (!cam) return;
+    /* (no recording written or played: as before, the mouse camera's row first, and nothing of the guest's read while it is
+       off. With one, every update goes through it, the native camera on or not) */
+    const int recorded = hos_input_movie_active();
+    int native = recorded ? -1 : native_on();
+    if (!native || !looks_like_camera(cam)) return;
     MovieCam mc;
-    /* (-1 none, 0 recording, 1 playing; the state block as the update begins, +0x178 on (LIMITS_AT .. YAW_AT and past it):
-       the camera's fingerprint, put back there by HOS_INPUT_SNAP) */
-    const uint64_t source = G64(MOVIE_VIEW_INPUTS);   /* (the object the camera's update reads what it eases to from) */
-    uint32_t *inputs = source >= 0x80000000ULL && source + MOVIE_VIEW_IN_AT + 4 * MOVIE_VIEW_IN_WORDS < HOS_GUEST_SPACE ?
-                       (uint32_t *)GP(source + MOVIE_VIEW_IN_AT) : NULL;
-    const int movie = hos_input_movie_cam_begin(&mc, (uint32_t *)GP(cam + MOVIE_VIEW_AT), inputs);
-    const int native = movie == 1 ? mc.native : native_on();
+    int movie = -1;   /* (-1 none, 0 recording, 1 playing) */
+    if (recorded) {
+        /* (the state block as the update begins, +0x178 on (LIMITS_AT .. YAW_AT and past it): the camera's fingerprint, put
+           back there by HOS_INPUT_SNAP; and the object the camera's update reads what it eases to from) */
+        const uint64_t source = G64(MOVIE_VIEW_INPUTS);
+        uint32_t *inputs = source >= 0x80000000ULL && source + MOVIE_VIEW_IN_AT + 4 * MOVIE_VIEW_IN_WORDS < HOS_GUEST_SPACE ?
+                           (uint32_t *)GP(source + MOVIE_VIEW_IN_AT) : NULL;
+        movie = hos_input_movie_cam_begin(&mc, (uint32_t *)GP(cam + MOVIE_VIEW_AT), inputs);
+    }
+    if (native < 0) native = movie == 1 ? mc.native : native_on();
     if (movie == 0) mc.native = (uint8_t)native;
     if (!native) {
         if (movie >= 0) hos_input_movie_cam_end(&mc);   /* (recorded: also a replay's, when it is recorded too) */
@@ -200,8 +209,7 @@ void hos_mouse_camera(uint64_t cam) {
         target_yaw -= dyaw;
         target_pitch += dpitch;
         const float lo = getf(cam + LIMITS_AT), hi = getf(cam + LIMITS_AT + 4);
-        while (target_yaw > 180.0f) target_yaw -= 360.0f;
-        while (target_yaw < -180.0f) target_yaw += 360.0f;
+        target_yaw = remainderf(target_yaw, 360.0f);   /* (-180 .. 180 in one step: 360s taken off one at a time made no progress on a huge angle) */
         if (target_pitch < lo) target_pitch = lo;
         if (target_pitch > hi) target_pitch = hi;
         if ((++applied & 4095) == 1)
@@ -210,7 +218,12 @@ void hos_mouse_camera(uint64_t cam) {
     if (movie == 0) mc.moved = (uint8_t)moved, mc.dyaw = dyaw, mc.dpitch = dpitch;
     if (movie >= 0) hos_input_movie_cam_end(&mc);
     /* (put back every frame: the camera eases and follows by itself inside one, but none of that adds up to a view that
-       drifts back toward Link while the mouse is the camera) */
+       drifts back toward Link while the mouse is the camera. Never a NaN or an infinity: the angles start again from the
+       game's at the next update) */
+    if (!isfinite(target_yaw) || !isfinite(target_pitch)) {
+        target_ok = 0;
+        return;
+    }
     putf(cam + YAW_AT, target_yaw), putf(cam + PITCH_AT, target_pitch);
 }
 

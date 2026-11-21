@@ -234,16 +234,16 @@ static void mouse_setup(void) {   /* (once: the sensitivity kept in <user>/mouse
     }
 }
 
-/* (mouse_native.c) The sensitivity the native mouse camera turns by: the menu's (or HOS_MOUSE_SENS), also before any read
-   went the mouse's way, where read_input sets it up: a test script's MX= and MY= under HOS_INPUT_EXCLUSIVE, which returns
-   before the mouse, turned the camera by 0 degrees */
+/* (mouse_native.c) The sensitivity the native mouse camera turns by: hos_mouse_sens once a read went the mouse's way
+   (mouse_setup and mouse_sens_keys set it up there), and before that HOS_MOUSE_SENS or the menu's, 0.1 to 5 as its keys
+   keep it: a test script's MX= and MY= under HOS_INPUT_EXCLUSIVE, which returns before the mouse, turned the camera by 0
+   degrees. Nothing is set up here: mouse_sens_keys still moves an old mouse_sens.txt into the menu at the first read */
 double hos_mouse_sensitivity(void) {
-    if (hos_mouse_sens <= 0) {
-        mouse_setup();
-        const char *e = getenv("HOS_MOUSE_SENS");
-        if (!(e && atof(e) > 0)) hos_mouse_sens = rx_option(7, 100) / 100.0;
-    }
-    return hos_mouse_sens;
+    double s = hos_mouse_sens;
+    if (s > 0) return s;
+    const char *e = getenv("HOS_MOUSE_SENS");
+    s = e && atof(e) > 0 ? atof(e) : rx_option(7, 100) / 100.0;
+    return s < 0.1 ? 0.1 : s > 5 ? 5 : s;
 }
 
 static int mouse_stick(int32_t *rx, int32_t *ry, int pointing) {
@@ -1621,11 +1621,12 @@ HLE(_ZN2nn3hid22GetSixAxisSensorStatesEPNS0_18SixAxisSensorStateEiRKNS0_19SixAxi
     static const char *background_env;
     static int background_looked;
     if (!background_looked) background_looked = 1, background_env = getenv("HOS_INPUT_BACKGROUND");
+    int hos_input_movie_active(void);
     int hos_input_movie_playing(void);
     int hos_input_movie_gyro(MovieMotion *h, int max, int live);
     const int counts = motion_counts(game_in_front(), background_env, rx_option(4, 0)) && !hos_input_movie_playing();
     int live = count && counts ? hos_sdl_motion_history(h, count) : 0;
-    {   /* (HOS_INPUT_RECORD / HOS_INPUT_PLAY: the readings handed out, recorded, or the recording's) */
+    if (hos_input_movie_active()) {   /* (HOS_INPUT_RECORD / HOS_INPUT_PLAY: the readings handed out, recorded, or the recording's) */
         MovieMotion mm[HOS_MOTION_HISTORY];
         for (int i = 0; i < live; i++) {
             mm[i].n = h[i].n, mm[i].dt = h[i].dt_ns;

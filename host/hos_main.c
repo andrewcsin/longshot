@@ -1878,8 +1878,10 @@ void hos_oot_lift_player(Ctx *c, uint64_t actor) {
     oot_update_player_cheats(c, actor, components);
     void hos_oot_state_tap(uint64_t actor);   /* the control bridge's copied snapshot and per-connection samples */
     hos_oot_state_tap(actor);
-    {   /* (longshot, issue 1113) an input recording's marks, and a replay held to them: Link's position (+0x31c, as the
-           state tap reads it) after each update (host/input_movie.c) */
+    /* (longshot, issue 1113) an input recording's marks, and a replay held to them: Link's position (+0x31c, as the state
+       tap reads it) after each update (host/input_movie.c); nothing read with neither switch set */
+    int hos_input_movie_active(void);
+    if (hos_input_movie_active()) {
         int hos_input_movie_link(const float pos[3], float to[3]);
         float pos[3], to[3];
         for (int i = 0; i < 3; i++) {

@@ -12,14 +12,18 @@
   the file), one plays the file back while the "player" gives something else entirely: the game gets the recording's
   pad, cheats' inputs, camera turns, motion readings and menu choices from the same point on, then the player's input
   once it ends; Link's positions held to the marks: none apart when they match, the first one apart logged with its update
-  and read when one differs. The file reads as mooki's inputlog.py reads it (a header with format and fps, then lines
-  with f and cmd).
+  and frame when one differs. The file reads as mooki's inputlog.py reads it (a header with format and fps, then lines
+  with f and cmd). With neither switch set every hook returns after the one decision: no lock taken again, no guest
+  read. A replay recorded to the file it plays (the same name, another spelling of it, a hard link to it) is refused and
+  the recording's bytes kept, the playback going on; menu choices the game did not take are counted as not met. A NaN,
+  an infinity or a number past a float's range refuses its line.
 - The wiring: npad_states asks before the merge and skips it for a played read, gives the game what the recording took or
   gave (the cheats' inputs too); the motion read and the native mouse camera's update go through the recording, the
   camera's on/off, free and held from it while it plays, and the script's mouse motion reaches the camera; the menu
   mouse records its focus and item choices, and while a recording plays gives the recorded ones instead of the mouse's;
   Link's update gives its position under the cheats' lock; the game's close work ends the recording (ExitProcess runs no
-  atexit handler); the switches have rows.
+  atexit handler); the switches have rows. With neither switch set (a player's game) each hook's first line returns, and
+  the callers read the guest and copy the motion readings only while a recording is active.
 
     python -I -B tests/test_input_movie.py [--cc gcc]
 """
@@ -201,7 +205,16 @@ int main(void) {
     CHECK(movie_parse_line(&t, "{\"f\":1,\"cmd\":\"cam\",\"n\":3,\"native\":2,\"free\":1,\"held\":0}") == -1);
     CHECK(movie_parse_line(&t, "{\"f\":1,\"cmd\":\"gyro\",\"c\":0,\"live\":1,\"top\":1,\"upto\":1}") == -1);   /* (no reading yet) */
     CHECK(movie_parse_line(&t, "{\"f\":1,\"cmd\":\"motion\",\"n\":1,\"dt\":1,\"v\":[1,2]}") == -1);
-    CHECK(movie_parse_line(&t, "{\"f\":0,\"cmd\":\"frames\",\"n\":0,\"count\":0,\"reads\":2}") == -1);   /* (no frames) */
+    CHECK(movie_parse_line(&t, "{\"f\":0,\"cmd\":\"frames\",\"count\":0,\"reads\":2,\"read\":0}") == -1);   /* (no frames) */
+    CHECK(movie_parse_line(&t, "{\"f\":0,\"cmd\":\"frames\",\"count\":2,\"reads\":2}") == -1);   /* (no first read) */
+    /* (a NaN or an infinity, or a number past a float's range, refuses its line: a mark of NaN put back by HOS_INPUT_SNAP
+       would put Link there) */
+    CHECK(movie_parse_line(&t, "{\"f\":1,\"cmd\":\"mark\",\"n\":1,\"pos\":[nan,0,0]}") == -1);
+    CHECK(movie_parse_line(&t, "{\"f\":1,\"cmd\":\"mark\",\"n\":1,\"pos\":[0,-inf,0]}") == -1);
+    CHECK(movie_parse_line(&t, "{\"f\":1,\"cmd\":\"mark\",\"n\":1,\"pos\":[0,0,1e39]}") == -1);
+    CHECK(movie_parse_line(&t, "{\"f\":1,\"cmd\":\"cam\",\"n\":4,\"native\":1,\"free\":1,\"held\":0,\"dyaw\":NaN,\"dpitch\":0}") == -1);
+    CHECK(movie_parse_line(&t, "{\"f\":1,\"cmd\":\"motion\",\"n\":1,\"dt\":1,\"v\":[1,2,3,4,5,6,7,8,9,10,11,12,13,14,15,16,17,inf]}") == -1);
+    CHECK(movie_parse_line(&t, "{\"f\":1,\"cmd\":\"mark\",\"n\":1,\"pos\":[0,0,1e38]}") == 1);   /* (a float's own) */
     movie_tape_free(&t);
     memset(&t, 0, sizeof t);
     CHECK(movie_parse_line(&t, "{\"format\":\"ls-input-recording/2\"}") == -1);
@@ -227,6 +240,15 @@ int main(void) {
         CHECK(movie_parse_line(&t2, "{\"f\":4,\"cmd\":\"view\",\"n\":8,\"yaw\":1.5,\"pitch\":2}") == 1 && !t2.view[1].has_w &&
               !t2.view[1].has_in);
         CHECK(movie_parse_line(&t2, "{\"f\":5,\"cmd\":\"view\",\"n\":9,\"yaw\":1,\"pitch\":2,\"w\":\"12\"}") == -1);
+        CHECK(movie_parse_line(&t2, "{\"f\":5,\"cmd\":\"view\",\"n\":9,\"yaw\":nan,\"pitch\":2}") == -1);
+        /* (the block's floats HOS_INPUT_SNAP writes back: a NaN yaw word refuses it, the same block finite reads) */
+        for (int bad = 1; bad >= 0; bad--) {
+            char hex[MOVIE_VIEW_WORDS * 8 + 1];
+            for (int i = 0; i < MOVIE_VIEW_WORDS; i++)
+                snprintf(hex + 8 * i, 9, "%08x", bad && i == MOVIE_VIEW_YAW ? 0x7fc00000u : 0x40a00000u);
+            snprintf(vl, sizeof vl, "{\"f\":6,\"cmd\":\"view\",\"n\":12,\"yaw\":5,\"pitch\":5,\"w\":\"%s\"}", hex);
+            CHECK(movie_parse_line(&t2, vl) == (bad ? -1 : 1));
+        }
         movie_tape_free(&t2);
     }
     char names[128];
@@ -244,15 +266,18 @@ GLUE_HEAD = r"""
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
+/* (what the glue costs: every lock it takes, and every guest read (GP), counted) */
+static int lock_takes, guest_reads;
 #ifdef _WIN32
 #define WIN32_LEAN_AND_MEAN
 #include <windows.h>
+#define AcquireSRWLockExclusive(p) (lock_takes++, AcquireSRWLockExclusive(p))
 #else
 #include <pthread.h>
 typedef long long LONG64;
 typedef pthread_mutex_t SRWLOCK;
 #define SRWLOCK_INIT PTHREAD_MUTEX_INITIALIZER
-#define AcquireSRWLockExclusive(p) ((void)pthread_mutex_lock(p))
+#define AcquireSRWLockExclusive(p) (lock_takes++, (void)pthread_mutex_lock(p))
 #define ReleaseSRWLockExclusive(p) ((void)pthread_mutex_unlock(p))
 #endif
 static void hos_log(const char *fmt, ...) {
@@ -266,7 +291,7 @@ static void hos_log(const char *fmt, ...) {
 volatile LONG64 hos_present_count = 100;
 volatile uint32_t hos_frame_seconds_bits;
 /* (the game's step object: its +0xd58 the game clock, one a frame; guest addresses are host addresses here) */
-#define GP(a) ((void *)(uintptr_t)(a))
+#define GP(a) (guest_reads++, (void *)(uintptr_t)(a))
 static unsigned char fake_step[0xd60];
 volatile uint64_t hos_step_probe;
 static void game_clock(double v) { memcpy(fake_step + 0xd58, &v, sizeof v); }
@@ -380,7 +405,12 @@ int main(int argc, char **argv) {
             MovieMenu m;
             while (hos_input_movie_menu_take(menu_screen, &m)) {
                 printf("MENU %d %d %llx %s\n", fr, m.kind, (unsigned long long)m.button, m.key);
+                if (getenv("MENUREFUSE")) {   /* (as hos_oot_menu_tick: no such button on the screen, or the setter refused) */
+                    hos_input_movie_menu_done(0);
+                    continue;
+                }
                 hos_input_movie_menu(m.kind, menu_screen, m.button, m.key);   /* (as set_focus and set_item_key do) */
+                hos_input_movie_menu_done(1);
             }
         }
         hos_present_count++;
@@ -395,6 +425,7 @@ int main(int argc, char **argv) {
             }
         }
     }
+    printf("COUNTS 0 %d %d\n", lock_takes, guest_reads);
     return 0;
 }
 """
@@ -430,14 +461,34 @@ def wiring():
     six = block(hid, "HLE(_ZN2nn3hid22GetSixAxisSensorStatesEPNS0_18SixAxisSensorStateEiRKNS0_19SixAxisSensorHandleE) {")
     check("&& !hos_input_movie_playing();" in six and "live = hos_input_movie_gyro(mm, count, live);" in six,
           "motion does not go through the recording")
+    check(0 <= six.find("if (hos_input_movie_active()) {") < six.find("MovieMotion mm[HOS_MOTION_HISTORY];"),
+          "the motion readings are copied for a recording with none")
+    # (with neither switch set, a player's game: each of the glue's hooks returns at its first line, before a lock or a guest
+    # read; the camera's end and the menu's recording take no lock without a recording)
+    movie_c = (ROOT / "host" / "input_movie.c").read_text(encoding="utf-8")
+    for head, first in (("int hos_input_movie_begin(MoviePad *given) {", "if (movie_mode_now() == MOVIE_OFF) return 0;"),
+                        ("void hos_input_movie_end(const MoviePad *p) {",
+                         "if (__atomic_load_n(&movie_mode, __ATOMIC_ACQUIRE) != MOVIE_RECORD) return;"),
+                        ("int hos_input_movie_gyro(MovieMotion *h, int max, int live) {", "if (movie_mode_now() == MOVIE_OFF) return live;"),
+                        ("int hos_input_movie_cam_begin(MovieCam *c, uint32_t *block, uint32_t *inputs) {",
+                         "if (movie_mode_now() == MOVIE_OFF) return -1;"),
+                        ("void hos_input_movie_cam_end(const MovieCam *c) {", "if (!__atomic_load_n(&movie_rec, __ATOMIC_RELAXED)) return;"),
+                        ("void hos_input_movie_menu(int kind, uint64_t screen, uint64_t button, const char *key) {",
+                         "if (!__atomic_load_n(&movie_rec, __ATOMIC_RELAXED)) return;"),
+                        ("int hos_input_movie_link(const float pos[3], float to[3]) {", "if (movie_mode_now() == MOVIE_OFF) return 0;")):
+        body = block(movie_c, head).split("\n")
+        check(len(body) > 1 and body[1].strip().startswith(first), "%s does not return at once with neither switch set" % head)
     check(six.index("live = hos_input_movie_gyro(") < six.index("const int n = live ? live : count;"),
           "the motion read hands out readings the recording did not see")
     script = block(hid, "static void scripted_input(uint64_t *buttons, uint64_t *taps, int32_t stick[4]) {")
     check("script_mouse[0]" in script and "p.mouse[s[1] == 'Y']" in hid, "the script's MX= and MY= do not move the mouse")
     hook = block(mouse, "void hos_mouse_camera(uint64_t cam) {")
-    check(hook.index("hos_input_movie_cam_begin(&mc, (uint32_t *)GP(cam + MOVIE_VIEW_AT), inputs)") < hook.index("native_on()"),
-          "the camera asks the menu row before the recording, or its block is not given")
-    check("movie == 1 ? mc.native : native_on()" in hook and "movie == 1 ? mc.free : free_look()" in hook and
+    gate, guest = hook.find("const int recorded = hos_input_movie_active();"), hook.find("G64(MOVIE_VIEW_INPUTS)")
+    ask = hook.find("movie = hos_input_movie_cam_begin(&mc, (uint32_t *)GP(cam + MOVIE_VIEW_AT), inputs);")
+    check(0 <= gate < hook.find("looks_like_camera(cam)") < guest < ask and "int native = recorded ? -1 : native_on();" in hook and
+          "if (recorded) {" in hook[gate:guest],
+          "the camera reads the guest with no recording (or its native row unasked first), or its block is not given")
+    check("if (native < 0) native = movie == 1 ? mc.native : native_on();" in hook and "movie == 1 ? mc.free : free_look()" in hook and
           "movie == 1 ? mc.held : stick_held != 0" in hook, "a replay's camera decides by the mouse and the window, not the recording")
     check(hook.count("hos_input_movie_cam_end(&mc);") == 4, "a way out of the camera's update is not recorded")
     check("hos_script_mouse_take(&sx, &sy)" in hook and "moved = mc.moved, dyaw = mc.dyaw, dpitch = mc.dpitch;" in hook,
@@ -449,6 +500,8 @@ def wiring():
           "hos_input_movie_menu(2, screen, 0, key);" in block(menu, "static int set_item_key(Ctx *c, uint64_t screen, const char *key) {"),
           "the menu mouse's choices are not recorded")
     lift = block(main_c, "void hos_oot_lift_player(Ctx *c, uint64_t actor) {")
+    check(0 <= lift.find("if (hos_input_movie_active()) {") < lift.find("recomp_load32(c, actor + 0x31c"),
+          "Link's position is read for a recording with none")
     check("if (hos_input_movie_link(pos, to) && !oot_put_link(c, components, to))" in lift and
           "A64Fn change_position = a64_lookup(0x806d2530ULL);" in block(main_c, "static int oot_put_link("),
           "HOS_INPUT_SNAP does not put Link back through his controller")
@@ -474,12 +527,12 @@ def compile_c(cc, src, exe, extra):
 def run(exe, env_extra, frames=150):
     env = dict(os.environ)
     for k in ("HOS_INPUT_RECORD", "HOS_INPUT_PLAY", "HOS_INPUT_FROM", "DRIFT", "SCRAMBLE", "FAKE_REALTIME", "MENUSCREEN", "TWOREADS",
-              "LINKMID", "EXTRA", "VIEWDRIFT", "HOS_INPUT_SNAP", "INDRIFT"):
+              "LINKMID", "EXTRA", "VIEWDRIFT", "HOS_INPUT_SNAP", "INDRIFT", "MENUREFUSE"):
         env.pop(k, None)
     env.update(env_extra)
     r = subprocess.run([str(exe), str(frames)], text=True, capture_output=True, env=env, timeout=60)
     check(r.returncode == 0, "fixture failed:\n" + r.stdout + r.stderr)
-    out = {"READ": {}, "GYRO": {}, "CAM": {}, "MENU": [], "READ2": {}, "VIEW": {}, "SNAP": {}}
+    out = {"READ": {}, "GYRO": {}, "CAM": {}, "MENU": [], "READ2": {}, "VIEW": {}, "SNAP": {}, "COUNTS": {}}
     logs = []
     for ln in r.stdout.splitlines():
         kind, _, rest = ln.partition(" ")
@@ -509,6 +562,13 @@ def glue(cc, tmp):
     exe = tmp / ("glue.exe" if os.name == "nt" else "glue")
     compile_c(cc, tmp / "glue.c", exe, ["-I", str(ROOT / "host")])
     rec = tmp / "run.jsonl"
+
+    # neither switch set (a player's game): the one decision takes the lock once, then no hook takes it or reads the guest
+    got, logs = run(exe, {})
+    check(got["COUNTS"][0] == ["1", "0"] and not logs, "the hooks' cost with neither switch set: %s locks and %s guest reads "
+          "(1 and 0 wanted), %s" % (got["COUNTS"][0][0], got["COUNTS"][0][1], logs))
+    check(all(v[0] == "0" for v in got["READ"].values()), "a read played with neither switch set")
+    print("PASS: neither switch set: one decision, then no lock and no guest read in 150 frames of hooks")
 
     # record from Link's first update (frame 20 is his first; the read after it, 21, is read 0)
     got, logs = run(exe, {"HOS_INPUT_RECORD": str(rec)})
@@ -546,7 +606,7 @@ def glue(cc, tmp):
           views[0]["w"].startswith("c2aa000042b20000") and len(views[0]["in"]) == 104 and views[-1]["pitch"] == 5,
           "views: %d %s" % (len(views), views[:1]))
     frames = [e for e in events if e["cmd"] == "frames"]
-    check(frames == [{"f": 0, "cmd": "frames", "n": 0, "count": 129, "reads": 1}], "frames: %s" % frames)
+    check(frames == [{"f": 0, "cmd": "frames", "count": 129, "reads": 1, "read": 0}], "frames: %s" % frames)
     print("PASS: recording (%d runs, %d camera lines, %d motion reads, %d marks)" % (len(pads), len(cams), len(gyros), len(marks)))
 
     # mooki's reader takes it (ls-workbench play/pilot/inputlog.py read_recording: a header with its format, then lines)
@@ -588,6 +648,26 @@ def glue(cc, tmp):
     check(mine[0]["from"] == "play" and mine[1:] == events, "the replay's own recording differs: %s" %
           [(a, b) for a, b in zip(mine[1:], events) if a != b][:3])
     print("PASS: a replay recorded too writes the recording's %d lines again" % len(events))
+
+    # a replay recorded to the file it plays: by its name, another spelling of it and a hard link to it. Refused, the
+    # recording's bytes kept, the playback going on as without HOS_INPUT_RECORD. (Stopped at frame 100: a whole replay
+    # recorded writes the same bytes again, so only a cut one would show the file wiped)
+    source = rec.read_bytes()
+    hard = tmp / "hard.jsonl"
+    os.link(rec, hard)
+    for name in (str(rec), str(rec.parent) + os.sep + "." + os.sep + rec.name, str(hard)):
+        got, logs = run(exe, {"HOS_INPUT_PLAY": str(rec), "HOS_INPUT_RECORD": name, "SCRAMBLE": "1"}, 100)
+        check(rec.read_bytes() == source, "recording a replay to %s changed the recording" % name)
+        check(any("names the recording HOS_INPUT_PLAY plays" in ln for ln in logs) and
+              not any("the replay is recorded too" in ln for ln in logs), "%s: no refusal: %s" % (name, logs))
+        check(all(got["READ"][fr][0] == "1" for fr in range(21, 100)) and
+              any("playback stopped at frame 78 of 129" in ln for ln in logs), "%s: the playback did not go on: %s" % (name, logs[-2:]))
+    print("PASS: a replay recorded to the file it plays (its name, another spelling, a hard link): refused, the recording kept")
+
+    # menu choices the game did not take (no such button on the screen, the setter refused): not met
+    got, logs = run(exe, {"HOS_INPUT_PLAY": str(rec), "SCRAMBLE": "1", "MENUREFUSE": "1"}, 170)
+    check(any("0 menu choices given, 2 not met" in ln for ln in logs), "refused menu choices: %s" % logs[-3:])
+    print("PASS: menu choices the game did not take counted as not met")
 
     # a drift: the first one logged with its update and read, the count at the end; menu choices on no screen: not met
     got, logs = run(exe, {"HOS_INPUT_PLAY": str(rec), "DRIFT": "90", "MENUSCREEN": "111", "VIEWDRIFT": "100", "INDRIFT": "110"}, 150)
@@ -632,7 +712,7 @@ def glue(cc, tmp):
     got, logs = run(exe, {"TWOREADS": "1", "HOS_INPUT_RECORD": str(rec3)}, 60)
     recorded = {k: v for k, v in got["READ2"].items() if k[0] >= 21}
     lines = [json.loads(ln) for ln in rec3.read_text(encoding="utf-8").splitlines() if ln.strip()]
-    check([e for e in lines if e.get("cmd") == "frames"] == [{"f": 0, "cmd": "frames", "n": 0, "count": 39, "reads": 2}],
+    check([e for e in lines if e.get("cmd") == "frames"] == [{"f": 0, "cmd": "frames", "count": 39, "reads": 2, "read": 0}],
           "two reads' frames: %s" % [e for e in lines if e.get("cmd") == "frames"])
     for env, what in (({"LINKMID": "1"}, "Link's first update between the reads"), ({"EXTRA": "30"}, "a frame of three reads")):
         got, logs = run(exe, dict(env, TWOREADS="1", SCRAMBLE="1", HOS_INPUT_PLAY=str(rec3)), 60)

@@ -11,16 +11,18 @@
      the game, where it points.
    Whichever device made it, a replay gives the game the same state at the same point.
 
-   Points are counted from the recording's start, the first read of a game frame: `f` is controller reads since then (the
-   game reads controller No.1 twice a frame); the frames themselves are the game clock's (its changes: one a frame), and
-   each frame's reads are written down, so a replay starts each frame at the read it started at in the recording, whatever
-   a frame of its own does; the camera's updates (`n` of a cam line) and the motion reads (`c`) are counted as they come.
+   Points are counted from the recording's start, the first read of a game frame: `f` is the game frame since then, in
+   every line, by the game clock (+1 a frame at the Per frame step). The game reads controller No.1 twice in most frames,
+   from its jobs, so a frame has one pad: a replay gives every read of frame f the recording's pad of frame f, whatever
+   count of reads a frame of its own has (each frame's reads are written down, `frames` lines, and a different count is
+   counted). The camera's updates (`n` of a cam or view line), the motion reads (`c`) and Link's updates (`n` of a mark)
+   are counted as they come.
 
    The file is ls-input-recording/1, the format of mooki's ls-workbench (play/pilot/inputlog.py): JSON lines, the first a
    header ({"format":"ls-input-recording/1","fps":60,...}), then one object a line with its `f` and `cmd`. The game writes
    these commands, which that tool's converters pass over:
      {"f":F,"cmd":"pad","frames":N,"bits":"0x...","buttons":"A+ZL","lx":0,"ly":32767,"rx":0,"ry":0}
-         the word (NpadButton bits, as the game reads them) and the sticks (-32767..32767) for N reads from read F;
+         the word (NpadButton bits, as the game reads them) and the sticks (-32767..32767) for N frames from frame F;
          `buttons` is only for people (playback reads `bits`). With the flight or free camera cheat on, also "fl" and "fc"
          (the cheats' packed axes, hex) and "fh" (the free camera's height)
      {"f":F,"cmd":"cam","n":M,"native":1,"free":1,"held":0,"dyaw":Y,"dpitch":P}
@@ -34,9 +36,9 @@
          one motion reading (as host/hos_motion.h's HosMotionSample: acceleration, rates, rotation, direction), once
      {"f":F,"cmd":"focus","screen":"0x...","button":"0x..."}, {"f":F,"cmd":"itemkey","screen":"0x...","key":"..."}
          the menu mouse's focus change, or Items page choice, on that screen, given again on the screen's first update
-         at read F
-     {"f":F,"cmd":"frames","n":N,"count":C,"reads":R}
-         C game frames from frame N, each of R reads, the first of them starting at read F (frame 0 at read 0)
+         in frame F (a focus only to one of that screen's buttons then, an item only one of Key Items')
+     {"f":F,"cmd":"frames","count":C,"reads":R,"read":N}
+         C game frames from frame F, each of R controller reads, the first of them read N since the start
      {"f":F,"cmd":"view","n":M,"yaw":Y,"pitch":P,"w":"<hex>"}
          the player camera as its M-th update began (written when it changed): its state block, the 14 words from +0x178
          (the pitch limits, the pitch it eases to at +0x188, the pitch at +0x18c, the yaw at +0x1a4; host/mouse_native.c
@@ -47,20 +49,22 @@
          +0x478..+0x48c of an object like it each frame, rendering.md): told apart from the camera's own state, and put
          back before the camera reads them
      {"f":F,"cmd":"mark","n":K,"pos":[x,y,z]}
-         Link's position after his K-th update since the start (written when it moved), F the reads by then: the run's
+         Link's position after his K-th update since the start (written when it moved), in frame F: the run's
          fingerprint; a replay compares its own K-th update with the last mark at or before K, exactly
      {"f":F,"cmd":"note","text":"..."}
          something the recording does not hold
-   Floats are written with %.9g: read back, the value is the same float. A recording's reads are contiguous `pad` runs; a
-   read no run covers is a neutral pad (no button, sticks centred). */
+   Floats are written with %.9g: read back, the value is the same float; a NaN or an infinity (or a number past a float's
+   range) refuses the line, as a pitch of NaN put back by HOS_INPUT_SNAP would be. A recording's frames are contiguous
+   `pad` runs; a frame no run covers is a neutral pad (no button, sticks centred). */
 #pragma once
+#include <math.h>
 #include <stdint.h>
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
 
 #define MOVIE_FORMAT "ls-input-recording/1"
-#define MOVIE_RUN_MAX 600u   /* (a run is written at least every 600 reads: a crash loses 10 s at most) */
+#define MOVIE_RUN_MAX 600u   /* (a run is written at least every 600 frames: a crash loses 10 s at most) */
 #define MOVIE_MOTION_FLOATS 18
 
 typedef struct {
@@ -134,7 +138,7 @@ typedef struct {
     int open;
 } MovieRun;
 
-/* the read `f`'s pad; returns 1 and fills *done when the run before it ended */
+/* frame `f`'s pad; returns 1 and fills *done when the run before it ended */
 static inline int movie_rec_step(MovieRun *r, uint32_t f, const MoviePad *p, MovieRun *done) {
     if (r->open && movie_pad_same(&r->pad, p) && r->frames < MOVIE_RUN_MAX && f == r->f + r->frames) {
         r->frames++;
@@ -149,7 +153,7 @@ static inline int movie_rec_step(MovieRun *r, uint32_t f, const MoviePad *p, Mov
 /* ---- the game's frames: their reads, run-length ---- */
 
 typedef struct {
-    uint32_t f, n, count, reads;
+    uint32_t f, n, count, reads;   /* (f: the read frame n began at, the line's "read"; the line's "f" is n) */
 } MovieFrames;
 
 typedef struct {
@@ -157,7 +161,7 @@ typedef struct {
     int open;
 } MovieFramesRec;
 
-/* frame n ended with `reads` reads from read f; 1 and *done when the run before it ended */
+/* frame n ended with `reads` reads from read f (since the start); 1 and *done when the run before it ended */
 static inline int movie_frames_step(MovieFramesRec *r, uint32_t n, uint32_t f, uint32_t reads, MovieFrames *done) {
     MovieFrames *o = &r->run;
     if (r->open && reads == o->reads && n == o->n + o->count && f == o->f + o->count * o->reads) {
@@ -171,8 +175,8 @@ static inline int movie_frames_step(MovieFramesRec *r, uint32_t n, uint32_t f, u
 }
 
 static inline int movie_frames_line(char *out, size_t cap, const MovieFrames *m) {
-    const int n = snprintf(out, cap, "{\"f\":%u,\"cmd\":\"frames\",\"n\":%u,\"count\":%u,\"reads\":%u}\n", m->f, m->n, m->count,
-                           m->reads);
+    const int n = snprintf(out, cap, "{\"f\":%u,\"cmd\":\"frames\",\"count\":%u,\"reads\":%u,\"read\":%u}\n", m->n, m->count,
+                           m->reads, m->f);
     return n > 0 && (size_t)n < cap ? n : 0;
 }
 
@@ -369,10 +373,10 @@ typedef struct {
     size_t nframes, cap_frames;
     MovieView *view;
     size_t nview, cap_view;
-    size_t cursor;       /* (the entry the last lookup ended at: reads come in order) */
-    uint32_t end;        /* (one past the last read any run covers) */
+    size_t cursor;       /* (the entry the last lookup ended at: frames come in order) */
+    uint32_t end;        /* (one past the last frame any run covers) */
     int header;          /* (the first line was the format's header) */
-    char from[16];       /* (the header's "from": where read 0 is, "boot" or "play") */
+    char from[16];       /* (the header's "from": where frame 0 is, "boot" or "play") */
     uint32_t skipped;    /* (lines of other commands: press, stick, sequence, live, note) */
 } MovieTape;
 
@@ -403,7 +407,7 @@ static inline int movie_json_float(const char *line, const char *key, float *v) 
     if (!p) return 0;
     char *end;
     *v = strtof(p, &end);
-    return end != p;
+    return end != p && isfinite(*v);   /* (strtof's overflow is an infinity: refused too) */
 }
 
 static inline int movie_json_text(const char *line, const char *key, char *out, size_t cap) {
@@ -432,7 +436,7 @@ static inline int movie_json_floats(const char *line, const char *key, float *v,
     for (int i = 0; i < n; i++) {
         char *end;
         v[i] = strtof(p, &end);
-        if (end == p) return 0;
+        if (end == p || !isfinite(v[i])) return 0;
         p = end;
         while (*p == ' ' || *p == ',') p++;
     }
@@ -542,16 +546,21 @@ static inline int movie_parse_line(MovieTape *t, const char *line) {
         const int w = movie_json_words(line, "w", v.w, MOVIE_VIEW_WORDS), in = movie_json_words(line, "in", v.in, MOVIE_VIEW_IN_WORDS);
         if (w < 0 || in < 0) return -1;   /* (the block 14 words, the inputs 13: or the line is not this format's) */
         v.has_w = w, v.has_in = in;
+        /* (the block's floats HOS_INPUT_SNAP writes back, the pitch limits, the pitch it eases to, the pitch and the yaw:
+           finite, as the angles are) */
+        static const int floats[] = {0, 1, (0x188 - MOVIE_VIEW_AT) / 4, MOVIE_VIEW_PITCH, MOVIE_VIEW_YAW};
+        for (unsigned i = 0; w && i < sizeof floats / sizeof *floats; i++)
+            if (!isfinite(movie_word_float(v.w[floats[i]]))) return -1;
         if (t->nview && v.n <= t->view[t->nview - 1].n) return -1;
         return movie_push((void **)&t->view, &t->nview, &t->cap_view, sizeof v, &v) ? 1 : -1;
     }
     if (!strcmp(text, "frames")) {
-        long long n, count, reads;
+        long long read, count, reads;
         MovieFrames m;
-        if (!movie_long_in(line, "n", 0, 0x7fffffff, &n) || !movie_long_in(line, "count", 1, 0x7fffffff, &count) ||
+        if (!movie_long_in(line, "read", 0, 0x7fffffff, &read) || !movie_long_in(line, "count", 1, 0x7fffffff, &count) ||
             !movie_long_in(line, "reads", 0, 1000, &reads))
             return -1;
-        m.f = (uint32_t)f, m.n = (uint32_t)n, m.count = (uint32_t)count, m.reads = (uint32_t)reads;
+        m.f = (uint32_t)read, m.n = (uint32_t)f, m.count = (uint32_t)count, m.reads = (uint32_t)reads;
         if (t->nframes && m.n < t->frames[t->nframes - 1].n + t->frames[t->nframes - 1].count) return -1;
         return movie_push((void **)&t->frames, &t->nframes, &t->cap_frames, sizeof m, &m) ? 1 : -1;
     }
@@ -570,7 +579,7 @@ static inline int movie_parse_line(MovieTape *t, const char *line) {
     return 1;
 }
 
-/* the pad for read f (reads come in order); 0 once f is past the recording's end */
+/* frame f's pad (frames come in order: a cursor); 0 once f is past the recording's end */
 static inline int movie_tape_pad(MovieTape *t, uint32_t f, MoviePad *out) {
     if (f >= t->end) return 0;
     if (t->cursor >= t->ne || t->e[t->cursor].f > f) t->cursor = 0;
@@ -669,7 +678,7 @@ static inline int movie_tape_frame_reads(const MovieTape *t, uint32_t n, uint32_
     return 1;
 }
 
-/* the next menu event for this screen at frame f, once each; events of earlier reads left untaken are counted in *missed */
+/* the next menu event for this screen at frame f, once each; events of earlier frames left untaken are counted in *missed */
 static inline const MovieMenu *movie_tape_menu(MovieTape *t, uint32_t f, uint64_t screen, uint32_t *missed) {
     while (t->menu_cursor < t->nmenu && t->menu[t->menu_cursor].f < f) {
         if (!t->menu[t->menu_cursor].used) (*missed)++, t->menu[t->menu_cursor].used = 1;

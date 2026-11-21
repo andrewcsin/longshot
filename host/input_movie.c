@@ -16,9 +16,13 @@
    down (frames lines) for a look, not used.
    HOS_INPUT_PLAY=<file>: gives the game the recording from the same point (the header's "from"), and nothing of the player's
    devices, the script or the bridge until it ends; then the game's input is the player's again. Each of Link's updates is
-   held to the recording's marks: the first that differs is logged with the read and how far apart, and the end says how
+   held to the recording's marks: the first that differs is logged with the frame and how far apart, and the end says how
    many did. Both set: the replay is recorded too (to HOS_INPUT_RECORD): its own marks, views and frames beside the
-   recording's, for analysis/ or a test to set side by side (the same pads, written again).
+   recording's, for analysis/ or a test to set side by side (the same pads, written again). Not to the file it plays (the
+   same name, a link or another spelling of it): its start would open that for writing and wipe it, so it is refused and
+   the playback goes on unrecorded.
+   Neither set (a player's game): every hook returns after one atomic load (movie_mode_now), and its callers read and copy
+   nothing for it (hos_input_movie_active).
    HOS_INPUT_SNAP=1 (with HOS_INPUT_PLAY): where the replay leaves a fingerprint it is put back: the camera's state block
    (the view line's 14 words) at the start of its update, and Link at the mark's position through the game's own move of
    his character controller (host/hos_main.c). The input stays the recording's; everything else the game has (velocities,
@@ -34,6 +38,9 @@
 #include <stdlib.h>
 #include <string.h>
 #include <windows.h>   /* (SRWLOCK, LONG64; on Linux host/posix's) */
+#ifndef _WIN32
+#include <sys/stat.h>   /* (movie_same_file) */
+#endif
 
 extern volatile LONG64 hos_present_count;          /* (host/nvn_native.c: the game's presents) */
 extern volatile uint32_t hos_frame_seconds_bits;   /* (host/nn_vi.c: 0 while the step is the game's own) */
@@ -44,10 +51,12 @@ const char *hos_version(void);                     /* (host/hos_main.c) */
 enum { MOVIE_OFF, MOVIE_RECORD, MOVIE_PLAY };
 
 static SRWLOCK movie_lock = SRWLOCK_INIT;
-static int movie_mode = -1;   /* (-1 until the first read decides) */
+/* (-1 until the first hook decides, then for good: written once under movie_lock (movie_decide), read without it, so a
+   player's game, with neither switch set, returns from every hook before any lock, guest read or copy: movie_mode_now) */
+static int movie_mode = -1;
 static int movie_from_play = 1;
 static int movie_started, movie_over;
-static uint32_t movie_reads;    /* (reads since the start: the next read's f) */
+static uint32_t movie_reads;    /* (controller reads since the start) */
 static uint32_t movie_updates;  /* (Link's updates seen, all of them; movie_k0 the count at the start) */
 static uint32_t movie_k0;
 static uint32_t movie_cams, movie_gyros;   /* (the camera's updates and the motion reads since the start) */
@@ -176,27 +185,80 @@ static int movie_load(const char *path) {
     return 1;
 }
 
+/* Whether two paths name one file: the same name, or (a link, another spelling, a hard link) the same file on the same
+   volume. A path that does not name a file yet is no other file. (Paths here are UTF-8 strings: the exe's manifest makes
+   the process's code page UTF-8, so getenv, fopen and the A functions take them as they are: nx2/win_manifest.py) */
+#ifdef _WIN32
+static int movie_file_id(const char *path, BY_HANDLE_FILE_INFORMATION *id) {
+    HANDLE h = CreateFileA(path, FILE_READ_ATTRIBUTES, FILE_SHARE_READ | FILE_SHARE_WRITE | FILE_SHARE_DELETE, NULL,
+                           OPEN_EXISTING, FILE_FLAG_BACKUP_SEMANTICS, NULL);
+    if (h == INVALID_HANDLE_VALUE) return 0;
+    const int ok = GetFileInformationByHandle(h, id) != 0;
+    CloseHandle(h);
+    return ok;
+}
+static int movie_same_file(const char *a, const char *b) {
+    if (!_stricmp(a, b)) return 1;
+    BY_HANDLE_FILE_INFORMATION x, y;
+    return movie_file_id(a, &x) && movie_file_id(b, &y) && x.dwVolumeSerialNumber == y.dwVolumeSerialNumber &&
+           x.nFileIndexHigh == y.nFileIndexHigh && x.nFileIndexLow == y.nFileIndexLow;
+}
+#else
+static int movie_same_file(const char *a, const char *b) {
+    if (!strcmp(a, b)) return 1;
+    struct stat x, y;
+    return !stat(a, &x) && !stat(b, &y) && x.st_dev == y.st_dev && x.st_ino == y.st_ino;
+}
+#endif
+
+/* (once, at the first hook: what this run does, from the switches; under movie_lock) */
 static void movie_decide(void) {
     const char *rec = getenv("HOS_INPUT_RECORD"), *play = getenv("HOS_INPUT_PLAY");
-    movie_mode = MOVIE_OFF;
+    int mode = MOVIE_OFF;
     if (rec && *rec) movie_rec = 1, snprintf(movie_rec_path, sizeof movie_rec_path, "%s", rec);
     if (play && *play) {
         snprintf(movie_path, sizeof movie_path, "%s", play);
-        if (movie_load(play)) movie_mode = MOVIE_PLAY;
-        if (movie_rec && movie_mode == MOVIE_PLAY) hos_log("input: the replay is recorded too, to %s", rec);
+        if (movie_load(play)) mode = MOVIE_PLAY;
+        /* (the replay recorded to the file it plays: its start would open that with "wb" and wipe the recording. Refused,
+           the playback kept: "record a replay too" names another file) */
+        if (movie_rec && mode == MOVIE_PLAY && movie_same_file(rec, play)) {
+            hos_log("input: HOS_INPUT_RECORD names the recording HOS_INPUT_PLAY plays (%s): the replay is not recorded, so the "
+                    "recording is kept; name another file to record the replay", rec);
+            movie_rec = 0;
+        }
+        if (movie_rec && mode == MOVIE_PLAY) hos_log("input: the replay is recorded too, to %s", rec);
         const char *snap = getenv("HOS_INPUT_SNAP");
-        movie_snap = movie_mode == MOVIE_PLAY && snap && *snap && strcmp(snap, "0");
+        movie_snap = mode == MOVIE_PLAY && snap && *snap && strcmp(snap, "0");
         if (movie_snap) hos_log("input: HOS_INPUT_SNAP: the camera and Link are put back where the replay leaves the recording");
-        if (movie_mode != MOVIE_PLAY) movie_rec = 0;   /* (a playback that cannot play records nothing: it is no replay) */
+        if (mode != MOVIE_PLAY) movie_rec = 0;   /* (a playback that cannot play records nothing: it is no replay) */
     } else if (rec && *rec) {
         const char *from = getenv("HOS_INPUT_FROM");
         movie_from_play = !(from && !strcmp(from, "boot"));
         if (from && *from && strcmp(from, "boot") && strcmp(from, "play"))
             hos_log("input: HOS_INPUT_FROM=%s is neither boot nor play: from play", from);
-        movie_mode = MOVIE_RECORD;
+        mode = MOVIE_RECORD;
         hos_log("input: recording to %s from %s", rec, movie_from_play ? "Link's first update" : "the game's first read");
     }
-    if (movie_mode != MOVIE_OFF) atexit(movie_at_exit);
+    if (mode != MOVIE_OFF) atexit(movie_at_exit);
+    __atomic_store_n(&movie_mode, mode, __ATOMIC_RELEASE);   /* (last: a hook that sees it sees the rest decided) */
+}
+
+/* The run's mode, decided at the first call: after that one atomic load, so every hook of a player's game (no switch set)
+   returns at once */
+static int movie_mode_now(void) {
+    int mode = __atomic_load_n(&movie_mode, __ATOMIC_ACQUIRE);
+    if (mode >= 0) return mode;
+    AcquireSRWLockExclusive(&movie_lock);
+    if (movie_mode < 0) movie_decide();
+    mode = movie_mode;
+    ReleaseSRWLockExclusive(&movie_lock);
+    return mode;
+}
+
+/* (the hooks' callers: whether to read and copy what a recording takes at all; 0 with neither switch set, or a playback
+   that could not load) */
+int hos_input_movie_active(void) {
+    return movie_mode_now() > MOVIE_OFF;
 }
 
 /* (the start: the header, and what makes a replay differ from the run said once) */
@@ -235,8 +297,8 @@ static void movie_start(double clock) {
    takes its pad as the frame's); 1 when *given is the read's pad: a replay's (the recording's for this frame), or
    recording, the frame's pad taken at its first read. */
 int hos_input_movie_begin(MoviePad *given) {
+    if (movie_mode_now() == MOVIE_OFF) return 0;   /* (a player's game: no lock, no guest read) */
     AcquireSRWLockExclusive(&movie_lock);
-    if (movie_mode < 0) movie_decide();
     const double clock = movie_clock();
     const int clocked = clock >= 0, new_frame = !clocked || clock != movie_last_clock;   /* (no clock: each read a frame) */
     movie_last_clock = clock;
@@ -292,6 +354,7 @@ int hos_input_movie_begin(MoviePad *given) {
 
 /* recording: the pad a frame's first read made (after the merge), the frame's pad: recorded, and given to its later reads */
 void hos_input_movie_end(const MoviePad *p) {
+    if (__atomic_load_n(&movie_mode, __ATOMIC_ACQUIRE) != MOVIE_RECORD) return;   /* (decided by the read's begin) */
     AcquireSRWLockExclusive(&movie_lock);
     if (movie_on() && movie_mode == MOVIE_RECORD && movie_pad_frame != movie_frame) {
         movie_frame_pad = *p, movie_pad_frame = movie_frame;
@@ -314,7 +377,7 @@ int hos_input_movie_playing(void) {
 /* each motion read: recording, h holds the live readings (newest first) and their count is returned; playing, h is
    filled with the recording's and their count returned */
 int hos_input_movie_gyro(MovieMotion *h, int max, int live) {
-    if (__atomic_load_n(&movie_mode, __ATOMIC_RELAXED) <= MOVIE_OFF) return live;
+    if (movie_mode_now() == MOVIE_OFF) return live;
     AcquireSRWLockExclusive(&movie_lock);
     if (!movie_on()) {
         ReleaseSRWLockExclusive(&movie_lock);
@@ -345,7 +408,7 @@ int hos_input_movie_gyro(MovieMotion *h, int max, int live) {
    recording (c->n set: fill the rest and give it to hos_input_movie_cam_end); 1 playing (c is the recording's: on or not,
    free, held and the turn) */
 int hos_input_movie_cam_begin(MovieCam *c, uint32_t *block, uint32_t *inputs) {
-    if (__atomic_load_n(&movie_mode, __ATOMIC_RELAXED) <= MOVIE_OFF) return -1;
+    if (movie_mode_now() == MOVIE_OFF) return -1;
     AcquireSRWLockExclusive(&movie_lock);
     if (!movie_on()) {
         if (!movie_started) movie_cams_before++;
@@ -397,6 +460,7 @@ int hos_input_movie_cam_begin(MovieCam *c, uint32_t *block, uint32_t *inputs) {
 }
 
 void hos_input_movie_cam_end(const MovieCam *c) {
+    if (!__atomic_load_n(&movie_rec, __ATOMIC_RELAXED)) return;   /* (only a recording takes it) */
     AcquireSRWLockExclusive(&movie_lock);
     if (movie_rec && movie_on()) {
         char line[200];
@@ -423,14 +487,24 @@ void hos_input_movie_menu(int kind, uint64_t screen, uint64_t button, const char
     ReleaseSRWLockExclusive(&movie_lock);
 }
 
-/* playing: the next of the recording's menu choices for this screen at this read (1, *out filled), else 0 */
+/* playing: the next of the recording's menu choices for this screen at this frame (1, *out filled), else 0. The caller
+   says with hos_input_movie_menu_done whether the game took it: the file's button is checked against the screen first */
 int hos_input_movie_menu_take(uint64_t screen, MovieMenu *out) {
     if (!hos_input_movie_playing()) return 0;
     AcquireSRWLockExclusive(&movie_lock);
     const MovieMenu *m = movie_on() ? movie_tape_menu(&movie_tape, movie_frame, screen, &movie_menu_missed) : NULL;
-    if (m) *out = *m, movie_menu_given++;
+    if (m) *out = *m;
     ReleaseSRWLockExclusive(&movie_lock);
     return m != NULL;
+}
+
+/* (a menu choice taken: given (met), or not met: its button not one of the screen's, its item not the page's, or the
+   game's setter refused it) */
+void hos_input_movie_menu_done(int met) {
+    AcquireSRWLockExclusive(&movie_lock);
+    if (met) movie_menu_given++;
+    else movie_menu_missed++;
+    ReleaseSRWLockExclusive(&movie_lock);
 }
 
 /* ---- Link's update (hos_main.c): the marks ---- */
@@ -438,7 +512,7 @@ int hos_input_movie_menu_take(uint64_t screen, MovieMenu *out) {
 /* Link's update, his position after it: recorded as a mark, or held to the recording's; 1 (and *to) when HOS_INPUT_SNAP asks
    for him to be put back there */
 int hos_input_movie_link(const float pos[3], float to[3]) {
-    if (__atomic_load_n(&movie_mode, __ATOMIC_RELAXED) == MOVIE_OFF) return 0;
+    if (movie_mode_now() == MOVIE_OFF) return 0;
     int put = 0;
     AcquireSRWLockExclusive(&movie_lock);
     if (!movie_updates) movie_link_clock = movie_clock();   /* (the frame he was first updated in: the start is the next) */

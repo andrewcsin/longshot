@@ -12,8 +12,8 @@
   left to the lifted code, and check mode with an exact and a wrong stand-in.
 - host/oot_solver.c, built as it is over a guest window of its own (and the page of the triangle set-up's constant),
   against references written here in plain scalar C from the routines' instructions:
-  - off (unset or 0): every hook answers 0, writes nothing and clears hos_solver_live, the splices' gate;
-  - on: each piece's bytes and registers are the reference's over a few thousand random inputs each (the walk: 16-bit and
+  - off (0 or off): every hook answers 0, writes nothing and clears hos_solver_live, the splices' gate;
+  - on (unset or 1): each piece's bytes and registers are the reference's over a few thousand random inputs each (the walk: 16-bit and
     float vertices, quads and triangles, both triangles of a quad, a mirroring scale, the section's bit array, the
     material by search and by the two-entry shortcut); the pages written are marked and the stack's are not; another
     float mode, FPSR.IXC clear, a NaN, a value outside the proven range, memory past the window and a write that a later
@@ -60,7 +60,7 @@ WALK_UNWIRED_DECLS = {
 # its function does not save enough goes here and out of the patch file. corner (f_81a043b0, a box's support vertex):
 # main's lifter already writes it with fast float paths, 14 to 17 ns a call, and the host's hook takes 18. capbox
 # (f_8174bb00, a capsule's bounding box): the hook halves main's 49 to 61 ns, but its line alone costs that text 17 to
-# 21 % with the switch unset.
+# 21 % with the switch off.
 LEAVES_UNWIRED = {
     "80168130": ("    if (__builtin_expect(hos_solver_live, 0) && hos_solver_80168130(c, f_80168130)) return;", ()),
     "81a043b0": ("    if (__builtin_expect(hos_solver_live, 0) && hos_solver_81a043b0(c, f_81a043b0)) return;", ()),
@@ -987,7 +987,7 @@ def main():
         subprocess.run([cc, "-std=gnu11", "-O2", "-Wall", "-Wextra", "-Werror", "-Wno-unused-function", "-ffp-contract=off", "-include", str(ROOT / "gpu" / "vk" / "compat" / "longshot_env.h"), "-I", str(tmp),
                         str(tmp / "fixture.c"), "-o", str(exe), "-lm"], check=True)
         env = {k: v for k, v in os.environ.items() if k != "HOS_NATIVE_SOLVER"}
-        for mode, value in (("off", None), ("off", "0"), ("on", "1"), ("check", "check")):
+        for mode, value in (("on", None), ("off", "0"), ("off", "off"), ("on", "1"), ("check", "check")):
             run_env = dict(env) if value is None else dict(env, HOS_NATIVE_SOLVER=value)
             r = subprocess.run([str(exe), mode], env=run_env, capture_output=True, text=True)
             print("\n".join(line for line in r.stdout.splitlines() if line.startswith("PASS")))

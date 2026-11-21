@@ -46,7 +46,7 @@ Each is a runtime switch where it can be, so the game's own path stays reachable
   HOS_OOT_BARRIER_WAIT=0, the sleeps as lifted.
 - Pieces of the rigid-body physics on host code with HOS_NATIVE_SOLVER (host/oot_solver.c): the triangle set-up
   f_80171a90 and the tolerance test of three vectors f_803be11c get a hook first. Each answers only where the host
-  gives the game's bits; off by default, and anything the host does not take runs as lifted. The supported build only;
+  gives the game's bits; on by default (HOS_NATIVE_SOLVER=0 runs all of it lifted), and anything the host does not take runs as lifted. The supported build only;
   a function whose places are not all found once is left as it is, with a warning. (The host file has more pieces that
   are not spliced in, because against the code this lift writes they save less than their hook costs with the switch
   off: the mesh triangle walk's body, the quaternion's rotation matrix, a box's support vertex, a capsule's box. This

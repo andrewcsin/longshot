@@ -26,12 +26,13 @@
      capbox f_8174bb00 the bounding box of a two-vertex shape with a radius (a capsule) under a transform, a leaf.
                        NOT SPLICED IN either. Against the lifter's text of today (49 / 61 ns a call, FPCR 0 / FZ) the
                        host's hook takes 25: about half saved. But the hook's line alone, first in that text with the
-                       switch unset, cost it 17 to 21 % (8 to 10 ns): with FPCR 0 the saving is 2.5 times that cost,
+                       switch off, cost it 17 to 21 % (8 to 10 ns): with FPCR 0 the saving is 2.5 times that cost,
                        and the lift's text for a function the patch file names (every register in the context) was
                        not measured and can only cost more. Kept with its tests.
 
-     HOS_NATIVE_SOLVER unset / 0  every call runs as lifted (the splices read hos_solver_live, 0 after the first call)
-     HOS_NATIVE_SOLVER=1          a call the host can prove runs on the host; any other runs lifted, untouched
+     HOS_NATIVE_SOLVER unset / 1  a call the host can prove runs on the host; any other runs lifted, untouched
+     HOS_NATIVE_SOLVER=0          every call runs as lifted, as on main (the splices read hos_solver_live, 0 after the
+                                  first call)
      HOS_NATIVE_SOLVER=check      the host's answer is computed and kept aside, the lifted code runs for real, then both
                                   are compared: every register the piece leaves changed, the flags the lift keeps, and
                                   every byte it writes. The lifted result is the one kept. Slow: for a look in the game
@@ -79,7 +80,7 @@
 
 enum { SOLVER_OFF, SOLVER_ON, SOLVER_CHECK };
 /* (the splices' gate, read by the lifted code before it calls in here: 1 until the first call has read the switch, since
-   a constructor would run before longshot_env.txt is read; then 1 only while the switch is set) */
+   a constructor would run before longshot_env.txt is read; then 1 only while the switch is on) */
 volatile int hos_solver_live = 1;
 static int solver_mode_now = -1;
 
@@ -88,10 +89,10 @@ static int solver_mode(void) {
     if (m < 0) {
         const char *v = getenv("HOS_NATIVE_SOLVER");
         int unset = -1;
-        m = !SOLVER_HOST || !env_on("HOS_NATIVE_SOLVER") ? SOLVER_OFF : (v[0] | 0x20) == 'c' ? SOLVER_CHECK : SOLVER_ON;
+        m = !SOLVER_HOST || !env_on_or("HOS_NATIVE_SOLVER", 1) ? SOLVER_OFF : (v && (v[0] | 0x20) == 'c') ? SOLVER_CHECK : SOLVER_ON;
         if (__atomic_compare_exchange_n(&solver_mode_now, &unset, m, 0, __ATOMIC_RELAXED, __ATOMIC_RELAXED) && m)
             hos_log("oot: solver: pieces of the rigid-body physics on the host (HOS_NATIVE_SOLVER%s)",
-                    m == SOLVER_CHECK ? "=check: each call compared with the lifted code, which is kept" : "=1");
+                    m == SOLVER_CHECK ? "=check: each call compared with the lifted code, which is kept" : ", on by default; =0 runs them lifted");
         m = __atomic_load_n(&solver_mode_now, __ATOMIC_RELAXED);
         if (!m) hos_solver_live = 0;
     }

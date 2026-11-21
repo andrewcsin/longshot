@@ -90,7 +90,7 @@ DONE = "if (state == PARK_DONE) break;"
 GIVE_UP = "if (hos_now_ns() >= give_up) {"
 SETTLE = "int hos_park_settle(void) { return !park_owed || park_take(); }"
 MUTE = "if (!__atomic_load_n(&park_mute, __ATOMIC_ACQUIRE)) {"
-GRANT = "if (slept && e->grants > 0) {"
+GRANT = "while (g < e->grants && (int)(e->grant[g].seq - me) < 0) g++;"
 
 FIXTURE = r'''#define _CRT_SECURE_NO_WARNINGS
 #define WIN32_LEAN_AND_MEAN
@@ -956,10 +956,10 @@ def main():
                      "the wait failing for good", dict(HOS_CV_PARK="1", T_MODE="lasting")),
                     (MUTE, "if (1) {", "a park that goes on sending alerts passes the wait failing for good",
                      dict(HOS_CV_PARK="1", T_MODE="lasting")),
-                    (GRANT, "if (0 && slept && e->grants > 0) {",
+                    (GRANT, "g = e->grants; (void)me;",
                      "HOS_EVENT_HANDOFF=1 with waiters that never take a grant passes (park unset)",
                      dict(HOS_EVENT_HANDOFF="1")),
-                    (GRANT, "if (0 && slept && e->grants > 0) {",
+                    (GRANT, "g = e->grants; (void)me;",
                      "HOS_EVENT_HANDOFF=1 with waiters that never take a grant passes (HOS_CV_PARK=1)",
                      dict(HOS_EVENT_HANDOFF="1", HOS_CV_PARK="1")))
         for i, (old, new, what, changed) in enumerate(controls):

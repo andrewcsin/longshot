@@ -38,7 +38,12 @@ typedef struct Obj {
     int mwait;   /* mutex or event: threads asleep on it (or about to be): unlock wakes only then */
     /* event / timer */
     int signaled, autoclear;
-    int grants;   /* (event: the signals handed to its sleepers and not yet taken: HOS_EVENT_HANDOFF) */
+    /* (HOS_EVENT_HANDOFF, an event's, under lk) the signals handed to its sleepers and not yet taken, oldest first: each
+       with the number of the last sleeper it was handed to (wseq then: sleepers are numbered as they come in) and its
+       time (HOS_WAKE_LAT); at most 8 at once */
+    int grants;
+    unsigned wseq;
+    struct { unsigned seq; int64_t ns; } grant[8];
     int64_t due_ns, period_ns;
     /* semaphore */
     int sem, sem_max;
@@ -873,7 +878,7 @@ HLE(_ZN2nn2os21WaitConditionVariableEPNS0_21ConditionVariableTypeEPNS0_9MutexTyp
 /* ---- events (EventType, LightEventType, SystemEventType share this) ------------------------------------------ */
 static void event_init(uint64_t key, int signaled, int clear_mode) {
     Obj *e = fresh(key, K_EVENT);
-    e->autoclear = clear_mode == 1;
+    __atomic_store_n(&e->autoclear, clear_mode == 1, __ATOMIC_RELAXED);   /* (read without e->lk: event_peek, event_signal) */
     __atomic_store_n(&e->signaled, !!signaled, __ATOMIC_RELEASE);
 }
 
@@ -881,23 +886,31 @@ static void event_init(uint64_t key, int signaled, int clear_mode) {
    operation. Manual events stay ready until an explicit clear. */
 static int event_peek(Obj *e) {
     if (!__atomic_load_n(&e->signaled, __ATOMIC_SEQ_CST)) return 0;
-    if (!e->autoclear) return 1;
+    if (!__atomic_load_n(&e->autoclear, __ATOMIC_RELAXED)) return 1;
     int ready = 1;
     return __atomic_compare_exchange_n(&e->signaled, &ready, 0, 0, __ATOMIC_SEQ_CST, __ATOMIC_RELAXED);
 }
 
-/* (HOS_EVENT_HANDOFF=1, experiment, off) A signal of an auto-clear event that finds more sleepers than grants hands the
-   event to a sleeper (e->grants) and leaves it clear, as Horizon's kernel releases one waiter and clears the event: a
-   woken sleeper takes its grant, so it no longer finds the event taken by a spinner or a newcomer and sleeps again (a
-   wake system call and a sleep for nothing), and each signal that finds sleepers lets one go, where two signals before
-   the woken one looked let one go for both. A spinner, a TryWait or WaitAny cannot take a granted event: it is clear,
-   as on Horizon. No grant is lost: grants are given only while there are more waiters (e->mwait, read under e->lk: a
-   waiter counted there is asleep, or woken and on its way back to e->lk) than grants, the signal wakes one of them, and
-   every waiter that has slept looks for a grant, before anything else, each time it is back under e->lk (event_wait).
-   Off: grants are never given, and event_wait is as without it */
+/* (HOS_EVENT_HANDOFF=1, experiment, off) A signal of an auto-clear event that finds more sleepers than signals already
+   handed to them hands the event to them (e->grant) and leaves it clear, as Horizon's kernel releases one waiter and
+   clears the event: a woken sleeper takes it, so it no longer finds the event taken by a spinner or a newcomer and
+   sleeps again, and each signal that finds sleepers lets one go, where two signals before the woken one looked let one
+   go for both. A spinner, a TryWait or WaitAny cannot take a handed event: it is clear, as on Horizon (and WaitAny is
+   not poked: nothing it can take changed). Only a sleeper that was in before the signal takes it: sleepers are
+   numbered as they come in under e->lk, a hand-off records the last number, and a sleeper takes the oldest hand-off
+   whose number is its own or later, so a wait that began after the signal (a timed one that timed out, say) cannot
+   take it from the sleeper it was handed to. Each sleeper looks for one, before anything else, every time it is back
+   under e->lk, and before its deadline is resolved there: a hand-off made before that is its outcome. No hand-off is
+   lost: one is made only while there are more sleepers in (e->mwait, under e->lk) than hand-offs, each sleeper in then
+   may take it, and every sleeper looks before it leaves. The wake is the one event_signal makes otherwise: one sleeper,
+   or all of them when several sleep, so one on a free virtual core is not left asleep behind one whose core is busy
+   (the first back takes it, the others sleep again). With 8 hand-offs waiting, a signal sets the event as before.
+   Off: nothing is handed, the event's mode is not read here, and event_wait only numbers its sleepers (under e->lk).
+   Read once, atomically (several threads' first signals read it at once) */
 static int event_handoff(void) {
-    static int on = -1;
-    if (on < 0) on = env_on("HOS_EVENT_HANDOFF");
+    static int v = -1;
+    int on = __atomic_load_n(&v, __ATOMIC_RELAXED);
+    if (on < 0) __atomic_store_n(&v, on = env_on("HOS_EVENT_HANDOFF"), __ATOMIC_RELAXED);
     return on;
 }
 static void event_signal(Obj *e) {
@@ -906,19 +919,20 @@ static void event_signal(Obj *e) {
     HT_GUEST_TEXT(tz, e->key);
 #endif
     HOS_CHAIN(HOS_CHAIN_SIGNAL, e->key);
-    if (wake_lat_on()) __atomic_store_n(&e->sig_ns, hos_now_ns(), __ATOMIC_RELAXED);
-    if (e->autoclear && __atomic_load_n(&e->mwait, __ATOMIC_SEQ_CST) && event_handoff()) {
+    const int64_t now = wake_lat_on() ? hos_now_ns() : 0;
+    if (now) __atomic_store_n(&e->sig_ns, now, __ATOMIC_RELAXED);
+    if (event_handoff() && __atomic_load_n(&e->autoclear, __ATOMIC_RELAXED) &&
+        __atomic_load_n(&e->mwait, __ATOMIC_SEQ_CST)) {
         AcquireSRWLockExclusive(&e->lk);
-        const int hand = e->mwait > e->grants;
+        const int hand = e->mwait > e->grants && e->grants < (int)(sizeof e->grant / sizeof e->grant[0]);
         if (hand) {
+            e->grant[e->grants].seq = e->wseq;
+            e->grant[e->grants].ns = now;
             e->grants++;
-            hos_park_wake(&e->cv, 0);
+            hos_park_wake(&e->cv, e->mwait != 1);
         }
         ReleaseSRWLockExclusive(&e->lk);
-        if (hand) {
-            poke_multiwait(e);
-            return;
-        }
+        if (hand) return;
     }
     if (__atomic_exchange_n(&e->signaled, 1, __ATOMIC_SEQ_CST)) return;
     if (__atomic_load_n(&e->mwait, __ATOMIC_SEQ_CST)) {
@@ -990,15 +1004,20 @@ static int event_wait(Obj *e, int64_t timeout_ns, int try_only) {
 #endif
     if (chain) hos_chain_note(HOS_CHAIN_WAIT, e->key, 0);
     const int missed = spin_until_set(e, &e->signaled);
-    int got = event_peek(e), slept = 0;
+    int got = event_peek(e), slept = 0, handed = 0;
     int64_t signaled_at = 0;
     if (!got) {
         AcquireSRWLockExclusive(&e->lk);
         __atomic_add_fetch(&e->mwait, 1, __ATOMIC_SEQ_CST);
+        const unsigned me = ++e->wseq;   /* (HOS_EVENT_HANDOFF: a signal from now on may hand it the event) */
         for (;;) {
-            if (slept && e->grants > 0) {   /* (HOS_EVENT_HANDOFF: a signal gave it to a sleeper) */
+            int g = 0;   /* (HOS_EVENT_HANDOFF: the oldest hand-off made while this sleeper was in) */
+            while (g < e->grants && (int)(e->grant[g].seq - me) < 0) g++;
+            if (g < e->grants) {
+                signaled_at = e->grant[g].ns;
                 e->grants--;
-                got = 1;
+                memmove(&e->grant[g], &e->grant[g + 1], (size_t)(e->grants - g) * sizeof e->grant[0]);
+                got = handed = 1;
                 break;
             }
             if ((got = event_peek(e))) break;
@@ -1009,7 +1028,8 @@ static int event_wait(Obj *e, int64_t timeout_ns, int try_only) {
             }
             slept = 1;
         }
-        if (got && slept && wake_lat_on()) signaled_at = __atomic_load_n(&e->sig_ns, __ATOMIC_RELAXED);
+        /* (a hand-off's own time; otherwise the event's last signal) */
+        if (got && slept && !handed && wake_lat_on()) signaled_at = __atomic_load_n(&e->sig_ns, __ATOMIC_RELAXED);
         __atomic_sub_fetch(&e->mwait, 1, __ATOMIC_SEQ_CST);
         ReleaseSRWLockExclusive(&e->lk);
     }
@@ -1180,7 +1200,7 @@ HLE(_ZN2nn2os18TryWaitSystemEventEPNS0_15SystemEventTypeE) { RET(event_wait(obj(
 /* ---- timer events ------------------------------------------------------------------------------------------ */
 HLE(_ZN2nn2os20InitializeTimerEventEPNS0_14TimerEventTypeENS0_14EventClearModeE) {
     Obj *t = fresh(ARG(0), K_TIMER);
-    t->autoclear = (int)ARG(1) == 1;
+    __atomic_store_n(&t->autoclear, (int)ARG(1) == 1, __ATOMIC_RELAXED);   /* (as event_init: read without t->lk) */
 }
 HLE(_ZN2nn2os18FinalizeTimerEventEPNS0_14TimerEventTypeE) { drop(ARG(0)); }
 /* StartPeriodicTimerEvent(TimerEventType*, TimeSpan first, TimeSpan interval) */

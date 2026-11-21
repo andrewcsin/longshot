@@ -1464,7 +1464,7 @@ static void audio_mono(int16_t *pcm, int frames, int channels, int enabled) {
 }
 
 /* ---- the renderer thread --------------------------------------------------------------------------------------- */
-static uint64_t renderer_event;
+static uint64_t renderer_event;   /* (atomic: set once its event is initialised, read by the renderer thread) */
 static volatile int renderer_running;
 static volatile int64_t elapsed_frames;
 static HANDLE renderer_thread;
@@ -1492,7 +1492,8 @@ static DWORD WINAPI renderer_main(void *p) {
         audio_mono(pcm, FRAME, out_channels, rx_option(HOS_OPT_AUDIO_OUTPUT, 0) == 3);
         output_frame(pcm);
         elapsed_frames++;
-        if (renderer_event) hos_system_event_signal(renderer_event);
+        const uint64_t ev = __atomic_load_n(&renderer_event, __ATOMIC_ACQUIRE);
+        if (ev) hos_system_event_signal(ev);
     }
 }
 
@@ -1501,8 +1502,10 @@ static DWORD WINAPI renderer_main(void *p) {
 HLE(_ZN2nn5audio17OpenAudioRendererEPNS0_19AudioRendererHandleEPNS_2os11SystemEventERKNS0_22AudioRendererParameterEPvm) {
     G64(ARG(0)) = 1;
     /* nn::os::SystemEvent (the C++ class) starts with its SystemEventType: key the event on that address */
-    renderer_event = ARG(1);
-    hos_system_event_init(renderer_event, 1);
+    /* (the renderer thread signals it once published: taken away while it is made again, given back after) */
+    __atomic_store_n(&renderer_event, 0, __ATOMIC_RELEASE);
+    hos_system_event_init(ARG(1), 1);
+    __atomic_store_n(&renderer_event, ARG(1), __ATOMIC_RELEASE);
     au_lock();
     au_unlock();
     if (!renderer_thread) renderer_thread = CreateThread(NULL, 0, renderer_main, NULL, 0, NULL);
@@ -1511,7 +1514,11 @@ HLE(_ZN2nn5audio17OpenAudioRendererEPNS0_19AudioRendererHandleEPNS_2os11SystemEv
 }
 HLE(_ZN2nn5audio18StartAudioRendererENS0_19AudioRendererHandleE) { renderer_running = 1; RET(0); }
 HLE(_ZN2nn5audio17StopAudioRendererENS0_19AudioRendererHandleE) { renderer_running = 0; }
-HLE(_ZN2nn5audio18CloseAudioRendererENS0_19AudioRendererHandleE) { renderer_running = 0; renderer_event = 0; dump_finish(); }
+HLE(_ZN2nn5audio18CloseAudioRendererENS0_19AudioRendererHandleE) {
+    renderer_running = 0;
+    __atomic_store_n(&renderer_event, 0, __ATOMIC_RELEASE);
+    dump_finish();
+}
 HLE(_ZN2nn5audio26RequestUpdateAudioRendererENS0_19AudioRendererHandleEPKNS0_19AudioRendererConfigE) {
     au_lock();
     commit();

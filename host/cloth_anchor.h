@@ -42,7 +42,7 @@ typedef struct ClothAnchor {
     uint32_t size;             /* 16 or 20 */
     int scaled;                /* the loops that scale the radius by sel */
     uint32_t m[16];            /* [x3+0x90 .. +0xd0): the columns c0, c1, c2, c3 */
-    uint32_t eps[4];           /* [[0x84ca4680] + 0x270] (the game's: 2^-23 four times) */
+    uint32_t eps[4];           /* [[0x84ca4680] + 0x270] (read at the call) */
     uint32_t v2[2];            /* [[0x84ca4680] + 0x50] (the game's: 0, 0) */
     uint32_t s0;               /* [x0+0x6c] * [x4] as the routine computed it (bits) */
     uint32_t sel;              /* scaled: [x5+0x18] < 0 ? +0 : [x5+0x18] */

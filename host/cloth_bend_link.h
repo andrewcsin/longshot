@@ -38,7 +38,7 @@ typedef struct ClothBendLink {
     const uint8_t *pdata;   /* x24: 16 bytes a particle; the float at +4 is read (an inverse mass) */
     const uint8_t *rec;     /* x10 = [x20 + 0x28]: n links of 20 bytes */
     uint32_t n;             /* >= 1 */
-    uint32_t c[2];          /* v16 = [[0x84ca4680] + 0x50] (read once at the loop's entry; the game's is (0, 0)) */
+    uint32_t c[2];          /* v16 = [[0x84ca4680] + 0x50] (read once at the loop's entry) */
     uint32_t s0;            /* the routine's s0 argument (> 0 or NaN here: the routine returned early otherwise) */
     int fz;                 /* FPCR.FZ */
     uint32_t fpsr_in;       /* the guest FPSR at the call (lane 3's flags: cloth_wlane.hpp) */

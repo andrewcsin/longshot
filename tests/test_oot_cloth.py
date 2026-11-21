@@ -49,7 +49,7 @@ sys.path.insert(0, str(ROOT / "nx2"))
 import oot_patches  # noqa: E402
 
 KERNELS = ("cloth_bend", "cloth_link", "cloth_bend_link", "cloth_anchor", "cloth_tether", "cloth_aabb", "cloth_cull",
-           "cloth_matrices", "cloth_verlet", "cloth_capsule", "cloth_lastrec")
+           "cloth_matrices", "cloth_verlet", "cloth_capsule", "cloth_lastrec", "cloth_skin", "cloth_bones")
 
 
 def lifted_text(skip_label=None):
@@ -69,7 +69,9 @@ def lifted_text(skip_label=None):
             fn("81cdff40", ["L_81ce190c"]) +
             fn("81c66a60", ["L_81c66ec8", "L_81c66f00", "L_81c670b0"]) +
             fn("81b8c000", ["L_81b8c39c", "L_81b918b4", "L_81b918bc", "L_81b918e8", "L_81b9d068"]) +
-            fn("81c1a240", ["L_81c1a59c", "L_81c1f84c", "L_81c1f854", "L_81c2acac"]))
+            fn("81c1a240", ["L_81c1a59c", "L_81c1f84c", "L_81c1f854", "L_81c2acac"]) +
+            fn("81db9a40", ["L_81dc0620", "L_81dc0638", "L_81dc0680", "L_81dc1270"]) +
+            fn("81ce6500", ["L_81ce6624", "L_81ce666c", "L_81ce685c"]))
 
 
 def check_patches():
@@ -158,6 +160,18 @@ def check_counts_patch():
         assert out.count(oot_patches.CLOTH_COUNTS_DECL) == 1
         again, _, _ = oot_patches.patch_file(out, "code_hot.c", True)
         assert again == out, "a second run changed the counting lines"
+        # (step 12) Object Space Deform hooked and counted together: the block loop's hook and its counting lines both in
+        t2 = counts_text()
+        at = t2.index(oot_patches.CLOTH_NATIVE_HEAD % "81db9a40")
+        end = t2.index("\n}\n", at)
+        t2 = t2[:end] + "\nL_81dc0638:;\n    c->x[9] = 1;\nL_81dc1270:;\n    c->x[9] = 1;" + t2[end:]
+        out2, counts2, _ = oot_patches.patch_file(t2, "code_hot.c", True)
+        assert counts2["cloth native 81db9a40"] == 1 and counts2["cloth native counts:81db9a40"] == 1, counts2
+        body = out2[out2.index(oot_patches.CLOTH_NATIVE_HEAD % "81db9a40"):]
+        body = body[:body.index("\n}\n")]
+        assert "L_81dc0638:;\n    if (hos_cloth_81db9a40(c)) goto L_81dc1270;" in body
+        assert re.search(r"^L_81dc0620:;\n    hos_cloth_cnt\(2u, 44u, 0x81dc0620u\);", body, re.M)
+        assert oot_patches.patch_file(out2, "code_hot.c", True)[0] == out2, "a second run changed the hooked, counted text"
         short, counts2, _ = oot_patches.patch_file(counts_text(drop="81dc0f00"), "code_hot.c", True)
         assert counts2["cloth native missed counts:81db9a40"] == 1 and counts2["cloth native counts:81b8c000"] == 1
         assert "hos_cloth_cnt(2u" not in short
@@ -244,7 +258,7 @@ static void setup(void) {
     const uint64_t cst = CONST;
     memcpy(table_page + 0x680, &cst, 8);
     putf(CONST + 0x60, 1.0f), putf(CONST + 0x64, 1.0f);
-    for (int q = 0; q < 4; q++) put32(CONST + 0x270 + 4 * q, 0x34000000u);   /* 2^-23 */
+    for (int q = 0; q < 4; q++) put32(CONST + 0x270 + 4 * q, 0x34800000u);   /* (a small value: the hook reads it) */
     for (int i = 0; i < NP; i++) {   /* a gently folded 8 x 8 sheet, 0.5 apart; the first row pinned */
         const float x = (float)(i % SIDE) * 0.5f, y = (float)(i / SIDE) * 0.5f;
         const float p[4] = {x + 0.01f * (float)(i % 3), y * 0.9f, 0.2f * y + 0.003f * (float)(i % 5), 1.0f};

@@ -38,7 +38,7 @@ RUN_ALL_ARGS = ["--cxx", "{cxx}"]
 
 ROOT = Path(__file__).resolve().parents[1]
 KERNELS = ("cloth_bend", "cloth_link", "cloth_bend_link", "cloth_anchor", "cloth_tether", "cloth_aabb", "cloth_cull",
-           "cloth_matrices", "cloth_verlet", "cloth_capsule", "cloth_lastrec")
+           "cloth_matrices", "cloth_verlet", "cloth_capsule", "cloth_lastrec", "cloth_skin", "cloth_bones")
 
 # the guest memory both fixtures use: data (WBASE, 4 MB) and the image's corner with the mask and the jump tables
 MEM = r'''
@@ -50,9 +50,10 @@ static void *gmem(uint64_t a, uint64_t n) {
     if (a >= IMG && a - IMG < IMG_N && n <= IMG_N - (a - IMG)) return image + (a - IMG);
     return 0;
 }
-/* the image's mask constant {1, 2, 4, 8} and both routines' jump tables, from the tables' own targets */
+/* the image's mask constant (read from the image when the test runs) and both routines' jump tables, from the tables'
+   own targets */
 static void image_fill(void) {
-    const uint32_t m[4] = {1, 2, 4, 8};
+    const uint32_t m[4] = @MASK@;
     memcpy(image + 0xbc0, m, 16);
     const ClothLrProg *ps[2] = {&cloth_lr_81b8c000, &cloth_lr_81c1a240};
     for (int k = 0; k < 2; k++)
@@ -99,7 +100,7 @@ static void put(uint8_t *p, uint32_t v) { memcpy(p, &v, 4); }
 static void setup(const ClothLrProg *p, int capsule) {
     memset(window, 0, WINDOW);
     for (uint32_t o = 0; o < p->frame; o += 4) put(frame[0] + o, val(-1.0f, 1.0f));
-    for (int l = 0; l < 4; l++) put(frame[0] + p->lane_off[0] + 4 * l, rnd() % 4 ? 0x34000000u : val(0, 1e-6f));
+    for (int l = 0; l < 4; l++) put(frame[0] + p->lane_off[0] + 4 * l, rnd() % 4 ? 0x33800000u : val(0, 1e-6f));
     if (p->lane_off[1]) for (int l = 0; l < 4; l++) put(frame[0] + p->lane_off[1] + 4 * l, fb(1.0f));
     float A[3], B[3], len2 = 0;
     for (int l = 0; l < 3; l++) A[l] = unit() * 2 - 1, B[l] = A[l] + unit() - 0.5f, len2 += (B[l] - A[l]) * (B[l] - A[l]);
@@ -570,6 +571,13 @@ def main():
         if not made:   # (the last record's evaluator runs on tables made from the game's image, and no test carries them)
             print("SKIP: %s" % why)
             return
+        mask = cloth_tables.image_words(0x83e40bc0, 4)   # (the dispatch's mask constant, CAP_MASK_CONST in host/oot_cloth.c)
+        if not mask:
+            print("SKIP: the image has no mask constant at 0x83e40bc0")
+            return
+        global KFIX, HFIX
+        KFIX = KFIX.replace("@MASK@", "{%s}" % ", ".join("%#xu" % v for v in mask))
+        HFIX = HFIX.replace("@MASK@", "{%s}" % ", ".join("%#xu" % v for v in mask))
         evaluator(cxx, Path(tmp), a.trials)
         hooks(cc, cxx, Path(tmp))
 

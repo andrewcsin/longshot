@@ -36,7 +36,7 @@ typedef struct ClothBend {
     const uint8_t *k;        /* x5: one float, read again for every record */
     uint32_t n;              /* >= 1 */
     uint32_t v0[2];          /* [x4] (8 bytes, read once at entry): the threshold pair */
-    uint32_t v1[2], v2[2];   /* [[0x84ca4680] + 0x60], [.. + 0x50] (read once at entry; the game's are (1, 1), (0, 0)) */
+    uint32_t v1[2], v2[2];   /* [[0x84ca4680] + 0x60], [.. + 0x50] (read once at entry) */
     int fz;                  /* FPCR.FZ */
     uint32_t fpsr_in;        /* the guest FPSR at the call (lane 3's flags: cloth_wlane.hpp) */
     /* out */

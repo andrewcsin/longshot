@@ -5,7 +5,7 @@
    positions P2 = [x23 + 16*p2], P1 = [x23 + 16*p1] and computes
      d = P2 - P1 (4 lanes), q = d*d (4 lanes), L = (q.x + q.y) + q.z
      r = L > tiny ? rsqrt(L) : 0, len = L*r                  (tiny = 0x007fffff; rsqrt = FRSQRTE, x*x, FRSQRTS, x*step)
-     a = max(c, lo - len), b = max(c, len - hi)              (FMAX, 2 lanes; c = v16, the game's (0, 0))
+     a = max(c, lo - len), b = max(c, len - hi)              (FMAX, 2 lanes; c = v16)
      corr = ((b*k_hi) - (a*k_lo)) * s0                       (2 lanes; lanes 2/3 of the 4-lane uses repeat 0/1)
      dn = (d*r) * corr, then m1 = [x24 + 16*p1 + 4], m2 = [x24 + 16*p2 + 4]
      P1 += dn*m1 -> stored; P2 = reload(P2) - dn*m2 -> stored  (the reload sees P1's store when p1 == p2)

@@ -38,7 +38,7 @@ RUN_ALL_ARGS = ["--cxx", "{cxx}"]
 
 ROOT = Path(__file__).resolve().parents[1]
 KERNELS = ("cloth_bend", "cloth_link", "cloth_bend_link", "cloth_anchor", "cloth_tether", "cloth_aabb", "cloth_cull",
-           "cloth_matrices", "cloth_verlet", "cloth_capsule", "cloth_lastrec")
+           "cloth_matrices", "cloth_verlet", "cloth_capsule", "cloth_lastrec", "cloth_skin", "cloth_bones")
 
 KFIX = r'''
 #include <stdint.h>
@@ -156,7 +156,7 @@ int main(int argc, char **argv) {
     for (trial = 0; trial < trials; trial++) {
         const int n = 1 + (int)(rnd() % (rnd() % 4 ? 64 : NMAX)), wm = (int)(rnd() % 3), plain = rnd() % 4 == 0, fz = (int)(rnd() & 1);
         particles(n, plain ? 0 : wm, plain);
-        uint32_t init[4] = {0x7f7fffeeu, 0x7f7fffeeu, 0x7f7fffeeu, 0x7f7fffeeu};
+        uint32_t init[4] = {0x7f7f0000u, 0x7f7f0000u, 0x7f7f0000u, 0x7f7f0000u};   /* (a start value: the hook reads it) */
         if (!plain && rnd() % 10 == 0) init[rnd() % 4] = odd();
         const uint32_t fin = fpsr_in();
         ClothAabb a, b;
@@ -204,7 +204,7 @@ int main(int argc, char **argv) {
     /* by hand */
     {
         trial = -1;
-        const uint32_t init[4] = {0x7f7fffeeu, 0x7f7fffeeu, 0x7f7fffeeu, 0x7f7fffeeu};
+        const uint32_t init[4] = {0x7f7f0000u, 0x7f7f0000u, 0x7f7f0000u, 0x7f7f0000u};   /* (a start value: the hook reads it) */
         const float c0[4] = {0.0f, -0.0f, 1.0f, 2.0f}, c1[4] = {-0.0f, 0.0f, 1.0f, 2.0f};
         memcpy(cur, c0, 16), memcpy(cur + 16, c1, 16), memcpy(prev, c0, 16), memcpy(prev + 16, c1, 16);
         uint32_t w = 0x7fc00000u, z = 0, sub = 0x00000005u;
@@ -325,7 +325,7 @@ static void setup(void) {
     memset(window, 0, WINDOW), memset(table_page, 0, sizeof table_page), memset(marks, 0, sizeof marks);
     const uint64_t cst = CONST;
     memcpy(table_page + 0x680, &cst, 8);
-    for (int q = 0; q < 4; q++) put32(CONST + 0x250 + 4 * q, 0x7f7fffeeu);
+    for (int q = 0; q < 4; q++) put32(CONST + 0x250 + 4 * q, 0x7f7f0000u);   /* (the start value: any) */
     /* updateAabbs: the instance and its particle data; positions on a line, lane 3 the default NaN for half of them */
     put64(AINST + 0x18, APD), put64(AINST + 0x20, ACUR), put32(AINST + 0x28, N), put64(AINST + 0x30, APREV);
     put64(APD + 0x40, AIM), put64(APD + 0xe8, AMASK);
@@ -385,7 +385,7 @@ static void run_on(void) {
     ClothAabb a;
     memset(&a, 0, sizeof a);
     a.cur = window + ACUR, a.prev = window + APREV, a.mask = window + AMASK, a.imass = window + AIM + 4, a.n = N, a.fz = 1, a.fpsr_in = 0x9f;
-    for (int q = 0; q < 4; q++) a.init[q] = 0x7f7fffeeu;
+    for (int q = 0; q < 4; q++) a.init[q] = 0x7f7f0000u;
     memcpy(a.v17, k.vreg[17], 16), memcpy(a.v18, k.vreg[18], 16), memcpy(a.v19, k.vreg[19], 16);
     cloth_aabb_81b38800_scalar(&a);
     CHECK(hos_cloth_81b38800(&c) == 1 && !memcmp(before, window, WINDOW));
@@ -403,7 +403,7 @@ static void run_on(void) {
     /* the empty counts: the setup's registers, cmp w10, #1's NZCV */
     put32(AINST + 0x28, 0), c = ctx(), k = c;
     CHECK(hos_cloth_81b38800(&c) == 1 && c.x[9] == APD && c.x[10] == 0 && nzcv(&c, 1, 0, 0, 0) && same_but(&c, &k, 0x600ull, 0x3full));
-    CHECK(c.vreg[2][0] == lo64(0x7f7fffeeu, 0x7f7fffeeu) && c.vreg[5][1] == lo64(0xff7fffeeu, 0xff7fffeeu));
+    CHECK(c.vreg[2][0] == lo64(0x7f7f0000u, 0x7f7f0000u) && c.vreg[5][1] == lo64(0xff7f0000u, 0xff7f0000u));
     put32(AINST + 0x28, 0xfffffffdu), c = ctx();
     CHECK(hos_cloth_81b38800(&c) == 1 && c.x[10] == 0xfffffffdu && nzcv(&c, 1, 0, 1, 0));
     puts("PASS: on: updateAabbs with no particles (0, negative): the setup's registers and cmp's NZCV");

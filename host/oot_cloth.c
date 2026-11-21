@@ -1,4 +1,4 @@
-/* (longshot) HOS_NATIVE_CLOTH: ten pieces of the game's Havok cloth on host code, bit for bit. Off by default.
+/* (longshot) HOS_NATIVE_CLOTH: fourteen pieces of the game's Havok cloth on host code, bit for bit. Off by default.
 
    The passes (each a loop over records that move the cloth's particles; the kernels are host/cloth_*.cpp):
      bend       f_81c7f880  the bending pass (four particles a record), a leaf: a hook first in the function
@@ -19,6 +19,10 @@
                             up to 15, one at a time (two label passes)
      sphere     f_81c1a240  the sphere collidable's batch kernel, mode 0: its records, every one by the tables (its tail
                             runs lifted)
+   and (step 12) the skinning after the solve
+     skin       f_81db9a40  hclObjectSpaceSkinPOperator's Object Space Deform: its block loop, 16 vertices a block by 4, 3,
+                            2 or 1 bones (a label pass at the block's head: blocks of the other kinds run lifted)
+     bones      f_81ce6500  Mesh Bone Deform: its bone loop, a bone's frame from a triangle of particles (a label pass)
    (both take every particle whatever its values: what IEEE cannot be shown to give the Arm's bits they do lane by lane
    with the Arm's own operations; their hooks sit at the loop's entry label and the loop's exit label, as the label
    passes' do, and decline only whole calls: the float-mode gate, memory, the cull's list over what it reads)
@@ -64,12 +68,14 @@
 #include "cloth_anchor.h"
 #include "cloth_bend.h"
 #include "cloth_bend_link.h"
+#include "cloth_bones.h"
 #include "cloth_capsule.h"
 #include "cloth_lastrec.h"
 #include "cloth/cloth_gen.h"   /* (what the build made from the game's image: nx2/cloth_gen.py) */
 #include "cloth_cull.h"
 #include "cloth_link.h"
 #include "cloth_matrices.h"
+#include "cloth_skin.h"
 #include "cloth_tether.h"
 #include "cloth_verlet.h"
 #include <inttypes.h>
@@ -94,7 +100,7 @@ static int cloth_mode(void) {
         int unset = -1;
         m = !env_on("HOS_NATIVE_CLOTH") ? CLOTH_OFF : (v && (v[0] | 0x20) == 'c') ? CLOTH_CHECK : CLOTH_ON;
         if (__atomic_compare_exchange_n(&cloth_mode_now, &unset, m, 0, __ATOMIC_RELAXED, __ATOMIC_RELAXED) && m)
-            hos_log("oot: cloth: ten pieces of the cloth on the host (HOS_NATIVE_CLOTH%s)%s%s",
+            hos_log("oot: cloth: fourteen pieces of the cloth on the host (HOS_NATIVE_CLOTH%s)%s%s",
                     m == CLOTH_CHECK ? "=check: each call compared with the lifted code, which is kept" : "=1",
                     CLOTH_GEN_LASTREC && CLOTH_GEN_PM ? "" : "; the build made no tables for these, which run lifted: ",
                     CLOTH_GEN_LASTREC && CLOTH_GEN_PM ? "" : CLOTH_GEN_WHY);
@@ -105,12 +111,12 @@ static int cloth_mode(void) {
 
 /* ---- counts and the log ------------------------------------------------------------------------------------------- */
 enum { K_BEND, K_LINK, K_BEND_LINK, K_ANCHOR, K_TETHER, K_AABB, K_CULL, K_PM, K_VERLET, K_CAPREC, K_CAPTAIL, K_SPHREC,
-       K_COUNT };
+       K_SKIN, K_BONES, K_COUNT };
 static const char *const cloth_name[K_COUNT] = {"bend f_81c7f880", "link f_81c86720", "bend link f_81c7d2e0",
                                                 "anchor f_81c7bd00", "tether f_81c88940", "aabb f_81b38800",
                                                 "cull f_81b5a3c0", "pm f_81cdff40", "verlet f_81c66a60",
                                                 "capsule f_81b8c000", "capsule tail f_81b8c000",
-                                                "sphere f_81c1a240"};
+                                                "sphere f_81c1a240", "skin f_81db9a40", "bones f_81ce6500"};
 enum { S_CALLS, S_ALL, S_PART, S_DECLINED, S_GATE, S_REC_NATIVE, S_REC_LIFTED, S_CHECKED, S_UNCHECKED, S_FLAGS, S_MISMATCH,
        S_SLOW, S_COUNT };   /* (S_SLOW: records the step 8 kernels did lane by lane with the Arm's operations, native too) */
 static long cloth_total[K_COUNT][S_COUNT];
@@ -215,7 +221,7 @@ static struct {
 } cloth_dx_tab[K_COUNT];
 static const char *const cloth_addr[K_COUNT] = {"81c7f880", "81c86720", "81c7d2e0", "81c7bd00", "81c88940", "81b38800",
                                                 "81b5a3c0", "81cdff40", "81c66a60", "81b8c000", "81b8c000t",
-                                                "81c1a240"};
+                                                "81c1a240", "81db9a40", "81ce6500"};
 static char cloth_cap_dir[480];    /* HOS_CLOTH_CAPTURE ("": no capture) */
 static long cloth_cap_max = 2000;  /* HOS_CLOTH_CAPTURE_N */
 static char cloth_dx_busy;         /* (the tables' and the capture files' lock; taken only with the switches on, once a call) */
@@ -618,7 +624,7 @@ static void cloth_exit(Ctx *c, int k) {
 static inline int overlaps(uint64_t a, uint64_t an, uint64_t b, uint64_t bn) { return a < b + bn && b < a + an; }
 static inline uint64_t lo64(uint32_t a, uint32_t b) { return (uint64_t)a | (uint64_t)b << 32; }
 static inline void setq(Ctx *c, int r, uint32_t a, uint32_t b, uint32_t d, uint32_t e) { c->vreg[r][0] = lo64(a, b), c->vreg[r][1] = lo64(d, e); }
-#define CLOTH_TABLE_PTR 0x84ca4680ull   /* the solver's constants (adrp + ldr): [+0x50] (0, 0), [+0x60] (1, 1), [+0x270] eps */
+#define CLOTH_TABLE_PTR 0x84ca4680ull   /* the solver's constants (adrp + ldr; [+0x50], [+0x60], [+0x270] ... read at run time) */
 
 /* The answers return -1 when check mode cannot compare the call (cp given: the copy refused), 0 declined, otherwise the
    splice's code. With cp the kernel writes the copy and nothing is marked. */
@@ -1612,7 +1618,7 @@ int hos_cloth_81cdff40(Ctx *c, A64Fn lifted) {
    flag can change, cloth_capsule.h), memory, and slots that would reach what the routine reads (the records' indices,
    radii and frictions, the frame's capsule and pointers, the collidable, the instance's pointers and particle data, the
    jump tables and the mask constant in the image). */
-#define CAP_MASK_CONST 0x83e40bc0ull   /* (the image: q {1, 2, 4, 8}, read by the contact dispatch) */
+#define CAP_MASK_CONST 0x83e40bc0ull   /* (the image: the contact dispatch's 16-byte lane mask, read at run time) */
 #define CAP_TABLES 0x83eb8814ull       /* (the image: mode 0's four 15-entry u16 jump tables, 0x78 bytes) */
 void hos_cloth_cnt(uint32_t fn, uint32_t site, uint32_t addr);
 
@@ -1917,7 +1923,7 @@ void hos_cloth_81b8c000_exit(Ctx *c) { if (cloth_checking()) cloth_exit(c, K_CAP
        the loop's way out); on, a call with no tail particles leaves for the way out with the ands' state (x9 = 0, NZCV 0100).
    Declines whole calls for the gate, memory, and slots or a frame that would reach what the routine reads. */
 #define SPH_FRAME 0x1e0             /* (the frame a record reads and writes: sp .. sp+0x1e0) */
-#define SPH_MASK_CONST 0x83e40bc0ull   /* (the image: q {1, 2, 4, 8}, read by the contact dispatch) */
+#define SPH_MASK_CONST 0x83e40bc0ull   /* (the image: the contact dispatch's 16-byte lane mask, read at run time) */
 #define SPH_TABLES 0x83eb9624ull       /* (the image: mode 0's four 15-entry u16 jump tables, 0x78 bytes) */
 static int sphrec_answer(Ctx *c, ClothCopy *cp, uint64_t *count, uint64_t *native, Ctx *want) {
     const uint64_t n = c->x[12] >> 6, x8 = c->x[8], sp = c->x[31];
@@ -2053,6 +2059,315 @@ int hos_cloth_81c1a240_tail(Ctx *c) {
     return 1;
 }
 
+
+/* ---- f_81db9a40's block loop: Object Space Deform (step 12) ------------------------------------------------------------ */
+/* At L_81dc0638 (the loop's body: a block's type byte at x1, w10 the block, w9 the blocks; host/cloth_skin.h has the
+   rest): blocks in order while each is one the host proves, to the state the Arm has after them: x1, x10, x27 advanced,
+   the paths' stream pointers (x11..x14) advanced, x3 the last block's tail value (or a skipped block's type), each path's
+   integer and vector registers as its last block leaves them (cloth_skin.cpp), NZCV of the last cmp w10, w9, FPSR with the
+   blocks' flags; the vertices stored. 1: every block done (on to L_81dc1270, the loop's way out); 0: from the first block
+   not done the lifted loop goes on (x1 / w10 / x27 at it), and the splice asks again at its next block. A block is done
+   natively when its type is above 7 (skipped) or its table entry names one of the four paths (types 0..3 in the game);
+   declined: the gate (the whole call), memory, a table entry naming another path (types 4..7), stores that meet anything
+   the block reads or what the hook read once. In check mode a call is compared only when every block of it is native,
+   into a copy of its stores (the lifted loop runs and is kept; the copy, the registers and FPSR are compared at the way out). */
+#define SKIN_PATHS 4
+static const uint32_t skin_target[SKIN_PATHS] = {0x81dc0664u, 0x81dc0aecu, 0x81dc07b8u, 0x81dc0c24u};   /* (4, 3, 2, 1 bones) */
+static const int skin_nb[SKIN_PATHS] = {4, 3, 2, 1};
+static const int skin_sreg[SKIN_PATHS] = {14, 13, 12, 11};          /* each path's stream pointer */
+static const uint32_t skin_tail[SKIN_PATHS] = {0x1a0, 0x170, 0x140, 0x100};   /* x3 = the stream pointer + this, at its tail */
+static const uint32_t skin_head[SKIN_PATHS] = {0x81dc0680u, 0x81dc0b04u, 0x81dc07ccu, 0x81dc0c40u};   /* (HOS_CLOTH_COUNTS) */
+static const uint32_t skin_site[SKIN_PATHS] = {45, 48, 46, 49};      /* (their places in CLOTH_COUNT_SITES["81db9a40"]) */
+#define SKIN_SITE_NEXT 44u                                             /* (L_81dc0620, a block's end) */
+static _Thread_local int skin_quiet;   /* (check mode: a call not compared; the lifted loop's next blocks are not asked) */
+
+typedef struct SkinRun {
+    uint64_t x[32];                 /* the integer registers as the blocks leave them */
+    ClothSkinKeep keep[SKIN_PATHS]; /* each path's last block's vector registers */
+    long last[SKIN_PATHS];          /* the number of that block (-1: none) */
+    uint32_t nzcv, fl;
+    long blocks, native, skipped;   /* blocks walked (done), of them native, skipped */
+    ClothSkinCall k;
+    /* check mode: the bounds of what the call stores and reads */
+    uint64_t olo, ohi;              /* stores: [olo, ohi) */
+    uint64_t rlo[9], rhi[9];        /* reads: 0..3 each path's stream, 4 positions, 5 bones, 6 type bytes, 7 table, 8 fields */
+} SkinRun;
+
+static inline uint32_t skin_ld16(const uint8_t *p) { uint16_t v; memcpy(&v, p, 2); return v; }
+static inline void skin_read(SkinRun *r, int i, uint64_t a, uint64_t n) {
+    if (a < r->rlo[i]) r->rlo[i] = a;
+    if (a + n > r->rhi[i]) r->rhi[i] = a + n;
+}
+
+/* the blocks from the context's state on. mode 0: on (kernels, stores marked); 1: check's first walk (no kernel: what
+   the call would do, its bounds); 2: check's second walk (kernels into the copy at cb, which is the guest's cbase). Stops
+   at the first block not done (*why its reason) or at the loop's end (returns 1) */
+static int skin_walk(const Ctx *c, SkinRun *r, int mode, uint8_t *cb, uint64_t cbase, const char **why) {
+    uint64_t *x = r->x;
+    const uint32_t w9 = (uint32_t)c->x[9];
+    const int counting = mode == 0 && cnt_on();
+    for (;;) {
+        const uint8_t *tp = (const uint8_t *)hos_guest_range(x[1], 1);
+        if (!tp) return *why = "memory: the block's type", 0;
+        const uint32_t t = *tp;
+        if (mode == 1) skin_read(r, 6, x[1], 1);   /* (every block's type byte: a skipped block's too) */
+        if (t > 7) {   /* ldrb w3, [x1]; cmp w3, #7; b.hi: skipped */
+            x[3] = t;
+        } else {
+            const uint8_t *jp = (const uint8_t *)hos_guest_range(x[0] + 2ull * t, 2);
+            if (!jp) return *why = "memory: the type table", 0;
+            const uint64_t target = 0x81dc0664ull + 4ull * skin_ld16(jp);
+            int path = 0;
+            while (path < SKIN_PATHS && target != skin_target[path]) path++;
+            if (path == SKIN_PATHS) return *why = "a block of another path (types 4..7)", 0;
+            const int nb = skin_nb[path], sr = skin_sreg[path];
+            const uint64_t sg = x[sr], x20 = c->x[20], x21 = c->x[21], x25 = c->x[25];
+            const uint8_t *st = (const uint8_t *)hos_guest_range(sg, CLOTH_SKIN_READ(nb));
+            const uint8_t *pos = (const uint8_t *)hos_guest_range(x[27], 0x80);
+            const uint8_t *f20 = (const uint8_t *)hos_guest_range(x20 + 0x18, 0x10);
+            const uint8_t *f21 = (const uint8_t *)hos_guest_range(x21 + 0x100, 4);
+            if (!st || !pos || !f20 || !f21)
+                return *why = !st ? "memory: the stream block" : !pos ? "memory: the positions" : "memory: the operator's fields", 0;
+            ClothSkinBlock b;
+            b.nb = nb, b.st = st, b.pos = pos;
+            b.base = ld32(f21), b.stride = f20[0xc];
+            const uint64_t obase = ld64(f20);
+            uint32_t blo, bhi, olo, ohi;
+            cloth_skin_scan(&b, &blo, &bhi, &olo, &ohi);
+            const uint64_t bg = x25 + 64ull * blo, bn = 64ull * (bhi - blo + 1), og = obase + olo, on = (uint64_t)(ohi - olo) + 16;
+            b.bones = (const uint8_t *)hos_guest_range(bg, bn);
+            uint8_t *out = (uint8_t *)hos_guest_range(og, on);
+            if (!b.bones || !out) return *why = !b.bones ? "memory: the bones" : "memory: the output", 0;
+            /* (what the block reads, and what the hook read once: no store of the block may reach it) */
+            if (overlaps(og, on, sg, CLOTH_SKIN_READ(nb)) || overlaps(og, on, x[27], 0x80) || overlaps(og, on, bg, bn) ||
+                overlaps(og, on, x20 + 0x18, 0x10) || overlaps(og, on, x21 + 0x100, 4) || overlaps(og, on, x[1], 1) ||
+                overlaps(og, on, x[0] + 2ull * t, 2))
+                return *why = "overlap: the block's stores reach what it reads", 0;
+            b.blo = blo, b.olo = olo;
+            if (mode == 1) {
+                if (og < r->olo) r->olo = og;
+                if (og + on > r->ohi) r->ohi = og + on;
+                skin_read(r, path, sg, CLOTH_SKIN_READ(nb)), skin_read(r, 4, x[27], 0x80), skin_read(r, 5, bg, bn);
+                skin_read(r, 7, x[0] + 2ull * t, 2);
+                skin_read(r, 8, x20 + 0x18, 0x10), skin_read(r, 8, x21 + 0x100, 4);
+            } else {
+                b.out = mode == 2 ? cb + (og - cbase) : out;
+                r->fl |= cloth_skin_81db9a40(&r->k, &b, &r->keep[path]);
+                if (mode == 0) HOS_WRITTEN(out, (size_t)on);
+                r->last[path] = r->blocks;
+            }
+            if (counting) {
+                hos_cloth_cnt(2u, SKIN_SITE_NEXT, 0x81dc0620u);
+                for (int i = 0; i < 16; i++) hos_cloth_cnt(2u, skin_site[path], skin_head[path]);
+            }
+            /* the path's integer registers after its last vertex (cloth_skin.cpp), then its tail */
+            const uint32_t off = (uint32_t)(b.base + skin_ld16(st + 30)) * b.stride;
+            switch (nb) {
+            case 4: x[4] = 16, x[5] = b.base, x[6] = off, x[7] = obase, x[19] = b.stride;
+                    x[23] = x25 + 64ull * skin_ld16(st + 0x20 + 2 * (4 * 15 + 2)); break;
+            case 3: x[4] = 16, x[5] = b.base, x[6] = off, x[7] = obase, x[19] = b.stride; break;
+            case 2: x[4] = b.base, x[5] = x[27] + 0x80, x[6] = off, x[7] = obase, x[19] = b.stride; break;
+            default: x[4] = b.base, x[5] = off, x[6] = obase, x[7] = b.stride; break;
+            }
+            x[3] = sg + skin_tail[path], x[sr] = sg + CLOTH_SKIN_STEP(nb);
+            x[27] += 0x80;   /* (0x81dc0620) */
+            r->native++;
+        }
+        x[1] += 1, x[10] = (uint32_t)(x[10] + 1);
+        r->nzcv = cmp32_nzcv((uint32_t)x[10], w9);
+        if (t > 7) r->skipped++;
+        r->blocks++;
+        if ((uint32_t)x[10] == w9) return 1;
+    }
+}
+
+/* the walk's state into the context (the registers; FPSR) */
+static void skin_regs(Ctx *c, const SkinRun *r) {
+    for (int i = 0; i < 31; i++) c->x[i] = r->x[i];
+    int ord[SKIN_PATHS], n = 0;
+    for (int p = 0; p < SKIN_PATHS; p++)
+        if (r->last[p] >= 0) ord[n++] = p;
+    for (int i = 1; i < n; i++)   /* (the paths in the order of their last blocks: a later one's registers win) */
+        for (int j = i; j > 0 && r->last[ord[j - 1]] > r->last[ord[j]]; j--) {
+            const int t = ord[j - 1];
+            ord[j - 1] = ord[j], ord[j] = t;
+        }
+    for (int i = 0; i < n; i++) {
+        const int p = ord[i];
+        for (int k = 0; k < CLOTH_SKIN_NV(skin_nb[p]); k++) setq4(c, cloth_skin_reg(k), r->keep[p].v[k]);
+    }
+    set_nzcv(c, r->nzcv);
+    c->fpsr |= r->fl;
+}
+
+static void skin_start(const Ctx *c, SkinRun *r) {
+    memcpy(r->x, c->x, sizeof r->x);
+    for (int p = 0; p < SKIN_PATHS; p++) r->last[p] = -1;
+    r->nzcv = 0, r->fl = 0, r->blocks = r->native = r->skipped = 0;
+    for (int q = 0; q < 4; q++) r->k.v0h[q] = (uint16_t)(c->vreg[0][0] >> (16 * q));
+    r->k.v1[0] = (uint32_t)c->vreg[1][0], r->k.v1[1] = (uint32_t)(c->vreg[1][0] >> 32);
+    r->k.v1[2] = (uint32_t)c->vreg[1][1], r->k.v1[3] = (uint32_t)(c->vreg[1][1] >> 32);
+    r->k.v2w = (uint32_t)(c->vreg[2][1] >> 32);
+    r->k.fz = (int)((c->fpcr >> 24) & 1);
+    r->k.fpsr_in = (uint32_t)c->fpsr;
+    r->k.slow = r->k.wway = 0;
+    r->olo = ~0ull, r->ohi = 0;
+    for (int i = 0; i < 9; i++) r->rlo[i] = ~0ull, r->rhi[i] = 0;
+}
+
+static _Thread_local SkinRun skin_run;
+
+/* "L_81dc0638:;" then "if (hos_cloth_81db9a40(c)) goto L_81dc1270;"; "L_81dc1270:;" then "hos_cloth_81db9a40_exit(c);" */
+int hos_cloth_81db9a40(Ctx *c) {
+    const int mode = cloth_mode();
+    if (!mode) return 0;
+    SkinRun *r = &skin_run;
+    const char *why = "";
+    if (mode == CLOTH_CHECK) {
+        if (cloth_pending.k == K_SKIN || skin_quiet) return 0;   /* (the lifted loop's next blocks of a call being compared) */
+        cloth_count(K_SKIN, S_CALLS, 1);
+        if (!RECOMP_FPX_OPEN(c)) return cloth_count(K_SKIN, S_GATE, 1), cloth_count(K_SKIN, S_DECLINED, 1), cloth_call_done(), 0;
+        skin_start(c, r);
+        const int whole = skin_walk(c, r, 1, NULL, 0, &why);
+        int ok = whole;
+        if (!whole) cloth_count(K_SKIN, r->blocks ? S_PART : S_DECLINED, 1);
+        uint8_t *buf = NULL;
+        memset(&cloth_pending.cp, 0, sizeof cloth_pending.cp);
+        if (ok && r->native) {   /* (the copy of what the call stores: none of it read by the call) */
+            for (int i = 0; i < 9; i++)
+                if (r->rlo[i] < r->rhi[i] && overlaps(r->olo, r->ohi - r->olo, r->rlo[i], r->rhi[i] - r->rlo[i])) ok = 0;
+            uint8_t *real = ok && r->ohi - r->olo <= CLOTH_SPAN ? (uint8_t *)hos_guest_range(r->olo, r->ohi - r->olo) : NULL;
+            if (!real || (!cloth_scratch && !(cloth_scratch = (uint8_t *)malloc((size_t)CLOTH_SPAN)))) ok = 0;
+            else {
+                buf = cloth_scratch;
+                memcpy(buf, real, (size_t)(r->ohi - r->olo));
+                cloth_pending.cp.real = real, cloth_pending.cp.n = (size_t)(r->ohi - r->olo), cloth_pending.cp.buf = buf;
+                cloth_pending.cp.what = "the vertices";
+            }
+        }
+        if (!ok) {   /* (declined at its first block: the lifted code alone; else a call not compared) */
+            if (r->blocks) cloth_count(K_SKIN, S_UNCHECKED, 1);
+            skin_quiet = 1;
+            cloth_call_done();
+            return 0;
+        }
+        const uint64_t lo = r->olo;
+        skin_start(c, r);
+        skin_walk(c, r, 2, buf, lo, &why);
+        cloth_pending.want = *c;
+        skin_regs(&cloth_pending.want, r);
+        cloth_count(K_SKIN, S_ALL, 1), cloth_count(K_SKIN, S_REC_NATIVE, r->native);
+        if (r->k.slow) cloth_count(K_SKIN, S_SLOW, r->k.slow);
+        cloth_pending.k = K_SKIN, cloth_pending.records = (uint64_t)r->blocks, cloth_pending.flags_dead = 1, cloth_pending.regs = 1;
+        return 0;
+    }
+    cloth_count(K_SKIN, S_CALLS, 1);
+    if (!RECOMP_FPX_OPEN(c)) return cloth_count(K_SKIN, S_GATE, 1), cloth_count(K_SKIN, S_DECLINED, 1), cloth_call_done(), 0;
+    skin_start(c, r);
+    const int whole = skin_walk(c, r, 0, NULL, 0, &why);
+    if (r->blocks) skin_regs(c, r);
+    cloth_count(K_SKIN, whole ? S_ALL : r->blocks ? S_PART : S_DECLINED, 1);
+    cloth_count(K_SKIN, S_REC_NATIVE, r->native);
+    if (!whole) cloth_count(K_SKIN, S_REC_LIFTED, 1);
+    if (r->k.slow) cloth_count(K_SKIN, S_SLOW, r->k.slow);
+    cloth_dn.has = 0;   /* (HOS_CLOTH_DECLINES does not take this pass) */
+    cloth_call_done();
+    return whole;
+}
+void hos_cloth_81db9a40_exit(Ctx *c) {
+    skin_quiet = 0;
+    if (cloth_pending.k == K_SKIN) cloth_exit(c, K_SKIN);
+}
+
+/* ---- f_81ce6500's bone loop: Mesh Bone Deform (step 12) ------------------------------------------------------------- */
+/* At L_81ce6624 (after the timer scope's begin; x19, x20, x21 the operator's objects; host/cloth_bones.h has the loop): the
+   loop's setup and every bone, to the state at L_81ce685c (the loop's way out, before the timer scope's end). w8 =
+   [x19+0x38] zero is the routine's own way out (0x81ce698c, not the loop's): declined. No bones ([x21+0x58] < 1): x8 the
+   count, NZCV of cmp w8, #1. Else: x8 = 0, x9 the positions, x10 past the last record, x11 the output base, x12 the
+   triangles, x13 = 0x7fffff, x14 = x15 past the last pair (+ 2), x16 / x17 the last triangle's third / second particle
+   index, v0 / v2 the constants (tab + 0x160, tab + 0x60), v1 = 0, v3-v7 and v16-v23 as the last bone leaves them
+   (cloth_bones.cpp), NZCV 0110 (the last subs w8 from 1), FPSR with the loop's flags; every bone's 64 bytes stored, in
+   order. Declined: the gate, memory, stores that meet anything the loop reads (the pairs, the triangles they name, the
+   positions those name, the records) or what the hook read once (the operator's fields, the table pointer and its two
+   constants). */
+static int bones_answer(Ctx *c, ClothCopy *cp, uint64_t *count) {
+    *count = 0;
+    const uint64_t x19 = c->x[19], x20 = c->x[20], x21 = c->x[21];
+    const uint8_t *f38 = (const uint8_t *)hos_guest_range(x19 + 0x38, 4), *f58 = (const uint8_t *)hos_guest_range(x21 + 0x58, 4);
+    if (!f38 || !f58) return decline("memory: [x19+0x38] / [x21+0x58]");
+    if (!ld32(f38)) return decline("[x19+0x38] = 0: the routine's own way out");
+    const uint32_t w8 = ld32(f58);
+    if ((int32_t)w8 < 1) {   /* (ldr w8, [x21, #0x58]; cmp w8, #1; b.lt: no bones) */
+        c->x[8] = w8;
+        set_nzcv(c, cmp32_nzcv(w8, 1u));
+        return 1;
+    }
+    const uint64_t n = w8;
+    *count = n;
+    if (!RECOMP_FPX_OPEN(c)) return cloth_count(K_BONES, S_GATE, 1), decline("gate: FPCR/FPSR");
+    const uint8_t *f19 = (const uint8_t *)hos_guest_range(x19 + 0x18, 0x20), *f21 = (const uint8_t *)hos_guest_range(x21 + 0x50, 0x18);
+    const uint8_t *f20 = (const uint8_t *)hos_guest_range(x20 + 0x18, 8), *tp = (const uint8_t *)hos_guest_range(CLOTH_TABLE_PTR, 8);
+    if (!f19 || !f21 || !f20 || !tp) return decline(!tp ? "memory: the constants" : "memory: the operator's fields");
+    const uint64_t tab = ld64(tp);
+    const uint8_t *q0 = (const uint8_t *)hos_guest_range(tab + 0x160, 16), *q2 = (const uint8_t *)hos_guest_range(tab + 0x60, 16);
+    if (!q0 || !q2) return decline("memory: the constants");
+    const uint64_t x9 = ld64(f19), x12 = ld64(f19 + 0x18), x13 = ld64(f21), x10 = ld64(f21 + 0x10), x11 = ld64(f20);
+    const uint8_t *pairs = (const uint8_t *)hos_guest_range(x13, 4 * n), *rec = (const uint8_t *)hos_guest_range(x10, 64 * n);
+    if (!pairs || !rec) return decline(!pairs ? "memory: the pairs" : "memory: the records");
+    uint32_t olo = 0xffff, ohi = 0, tlo = 0xffff, thi = 0, plo = 0xffff, phi = 0;
+    for (uint64_t i = 0; i < n; i++) {
+        const uint32_t o = skin_ld16(pairs + 4 * i), t = skin_ld16(pairs + 4 * i + 2);
+        olo = o < olo ? o : olo, ohi = o > ohi ? o : ohi, tlo = t < tlo ? t : tlo, thi = t > thi ? t : thi;
+    }
+    const uint64_t tg = x12 + tlo, tn = (uint64_t)(thi - tlo) + 6;
+    const uint8_t *tri = (const uint8_t *)hos_guest_range(tg, tn);
+    if (!tri) return decline("memory: the triangles");
+    for (uint64_t i = 0; i < n; i++) {
+        const uint8_t *t = tri + (skin_ld16(pairs + 4 * i + 2) - tlo);
+        for (int j = 0; j < 3; j++) {
+            const uint32_t p = skin_ld16(t + 2 * j);
+            plo = p < plo ? p : plo, phi = p > phi ? p : phi;
+        }
+    }
+    const uint64_t pg = x9 + 16ull * plo, pn = 16ull * (phi - plo + 1), og = x11 + olo, on = (uint64_t)(ohi - olo) + 64;
+    const uint8_t *pos = (const uint8_t *)hos_guest_range(pg, pn);
+    uint8_t *out = (uint8_t *)hos_guest_range(og, on);
+    if (!pos || !out) return decline(!pos ? "memory: the positions" : "memory: the output");
+    /* (every load sees what the Arm's would, and the stores land as the Arm's in their order: no store meets a read) */
+    if (overlaps(og, on, x13, 4 * n) || overlaps(og, on, tg, tn) || overlaps(og, on, pg, pn) || overlaps(og, on, x10, 64 * n) ||
+        overlaps(og, on, x19 + 0x18, 0x24) || overlaps(og, on, x21 + 0x50, 0x18) || overlaps(og, on, x20 + 0x18, 8) ||
+        overlaps(og, on, CLOTH_TABLE_PTR, 8) || overlaps(og, on, tab + 0x160, 16) || overlaps(og, on, tab + 0x60, 16))
+        return decline("overlap: the bones' stores reach what the loop reads");
+    if (cp) {   /* (check mode: the kernel writes a copy of the output) */
+        if (!cloth_scratch && !(cloth_scratch = (uint8_t *)malloc((size_t)CLOTH_SPAN))) return -1;
+        memcpy(cloth_scratch, out, (size_t)on);
+        cp->real = out, cp->n = (size_t)on, cp->buf = cloth_scratch, cp->what = "the bones' matrices";
+        out = cp->buf;
+    }
+    ClothBones k;
+    k.pos = pos, k.plo = plo, k.tri = tri, k.tlo = tlo, k.pairs = pairs, k.rec = rec, k.out = out, k.olo = olo;
+    k.n = (uint32_t)n;
+    memcpy(k.c, q0, 16);
+    k.t = ld32(q2);
+    k.fz = (int)((c->fpcr >> 24) & 1);
+    k.fpsr_in = (uint32_t)c->fpsr;
+    k.fpsr = 0, k.slow = 0, k.wway = 0;
+    cloth_bones_81ce6500(&k);
+    WRITTEN(cp, out, (size_t)on);
+    if (k.slow) cloth_count(K_BONES, S_SLOW, k.slow);
+    c->x[8] = 0, c->x[9] = x9, c->x[10] = x10 + 64 * n, c->x[11] = x11, c->x[12] = x12, c->x[13] = 0x7fffff;
+    c->x[14] = c->x[15] = x13 + 2 + 4 * n, c->x[16] = k.x16, c->x[17] = k.x17;
+    memcpy(c->vreg[0], q0, 16), memcpy(c->vreg[2], q2, 16);
+    c->vreg[1][0] = c->vreg[1][1] = 0;
+    for (int r = 0; r < 13; r++) setq4(c, cloth_bones_reg(r), k.v[r]);
+    set_nzcv(c, 6u);   /* (subs w8, w8, #1 from 1) */
+    c->fpsr |= k.fpsr;
+    return 1;
+}
+
+/* "L_81ce6624:;" then "if (hos_cloth_81ce6500(c)) goto L_81ce685c;"; "L_81ce685c:;" then "hos_cloth_81ce6500_exit(c);" */
+int hos_cloth_81ce6500(Ctx *c) { return count_hook(c, K_BONES, bones_answer); }
+void hos_cloth_81ce6500_exit(Ctx *c) { if (cloth_checking()) cloth_exit(c, K_BONES); }
 
 /* ---- HOS_CLOTH_COUNTS: what the next pieces do (step 8, diagnostics) ---------------------------------------------------
    Only a build made with A64_CLOTH_COUNTS=1 has the counting lines (nx2/oot_patches.py, CLOTH_COUNT_SITES): each is a call

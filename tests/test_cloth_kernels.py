@@ -365,7 +365,7 @@ static void t_anchor(void) {
     memset(&a, 0, sizeof a), memset(&b, 0, sizeof b);
     a.pos = posA, a.rec = rec, a.anchor = verts, a.stride = stride, a.n = n, a.size = s20 ? 20 : 16, a.scaled = scaled;
     for (int q = 0; q < 16; q++) a.m[q] = fb(m[q]);
-    for (int q = 0; q < 4; q++) a.eps[q] = 0x34000000u;   /* 2^-23 */
+    for (int q = 0; q < 4; q++) a.eps[q] = 0x34800000u;   /* (a small value: the hook reads it) */
     a.v2[0] = a.v2[1] = 0, a.s0 = fb(0.25f + unit()), a.sel = scaled ? fb(0.5f + unit()) : 0, a.fz = (int)(rnd() & 1);
     a.fpsr_in = fpsr_in();
     if (wgarb && rnd() % 2) {   /* (lane 3 of the skin's matrix and of eps: no longer held to the class either) */

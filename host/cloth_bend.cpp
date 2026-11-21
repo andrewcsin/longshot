@@ -14,7 +14,7 @@
    storing A, then D, B, C, each of the last three after reloading its slot (an earlier store of the record may have hit
    it). "rsqrt" is FRSQRTE, x*x, FRSQRTS, x*step: the Arm estimate and one Newton step. "tiny" is 0x007fffff: with FZ
    clear L > tiny means L >= FLT_MIN, with FZ set the constant is flushed (IDC) and it means L > 0. Lanes 0/1 of the
-   2-lane values differ only through v0, v1, v2 (the game's v1 is (1, 1), v2 (0, 0)); lanes 2/3 repeat 0/1.
+   2-lane values differ only through v0, v1, v2; lanes 2/3 repeat 0/1.
 
    Exactness. The hook only calls this under RECOMP_FPX_OPEN (RMode nearest, no DN/AHP/FZ16/AFP/traps, FPSR.IXC set).
    A record is done only when every operand of every float operation it executes (every lane, the unused lanes too) is

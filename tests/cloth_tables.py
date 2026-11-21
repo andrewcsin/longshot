@@ -7,6 +7,7 @@ one (or without capstone) the files say "not made" (CLOTH_GEN_LASTREC / CLOTH_GE
 the tests that need the tables print SKIP and the reason.
 """
 import os
+import struct
 import sys
 from pathlib import Path
 
@@ -19,6 +20,18 @@ def image_path():
         return p
     work = os.environ.get("OOT_WORK") or str(ROOT / "work")
     return os.path.join(work, "sa", "image", "image.bin")
+
+
+def image_words(addr, n):
+    """n little-endian u32 of the game's image at the guest address addr (the image is loaded at 0x80000000), or None: a
+    test that needs one of the image's constants reads it here when it runs, as the hooks read it from guest memory"""
+    p = image_path()
+    if not os.path.exists(p):
+        return None
+    with open(p, "rb") as f:
+        f.seek(addr - 0x80000000)
+        b = f.read(4 * n)
+    return list(struct.unpack("<%dI" % n, b)) if len(b) == 4 * n else None
 
 
 def make(folder):

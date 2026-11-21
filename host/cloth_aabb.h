@@ -8,7 +8,7 @@
        v18 = prev[i] ([x20+0x30] + 16 i), d = cur - prev, q = prev + d * 0.5, r = prev + d * 1.5
        box 2 (v4 min, v5 max) takes q then r; box 3 (v2 min, v3 max) too when mask bit 31 is set
      box 1 (v1 min, v0 max) takes cur, every particle
-   starting from v1 = the constants' +0x250 (four lanes, 0x7f7fffee in the image), v0 = its negation, v2 = v4 = v1,
+   starting from v1 = the constants' +0x250 (four lanes, read when the loop starts), v0 = its negation, v2 = v4 = v1,
    v3 = v5 = v0. FSUB, FMUL, FADD, FMIN, FMAX on all four lanes, FCMP of the inverse mass. No store.
 
    Every particle is done, whatever its values: lanes 0-2 of a particle whose positions are zero or of magnitude in

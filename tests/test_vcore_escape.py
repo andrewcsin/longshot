@@ -21,9 +21,12 @@ HOS_NVN_NO_IDLE_AWAY (unset, 0, off: off; 1, yes: on), each in a process of its 
 - a fence reached between the poll's two probes is CONDITION_SATISFIED; a missed poll gives the core up around its second
   probe (the renderer's probe can flush and take locks) and takes it again;
 - holding a core, an acquire with nothing to sleep for keeps it with the switch (no scheduler lock), gives it up and takes
-  it again without;
+  it again without; the 5 s "vcores:" line counts it as an unpaced acquire that kept its core with the switch (1), not
+  without (0), and counts no escaped thread's acquire and no paced one;
 - a paced acquire whose core another thread takes meanwhile counts its pacing sleep alone (hos_acquire_slept_ns: 5 ms),
   not its wait for a core after it, and sleeps to the pacing's deadline;
+- main's path (nn_vi.c hos_vi_native_acquire: the switch unset, or a thread with no core) reads the clock once for a
+  paced acquire, as before the switch (the kept-core branch alone checks the deadline before its handoff);
 - the switch is read once: set the other way after the first call, nothing changes.
 
 python -I -B tests/test_vcore_escape.py [--cxx COMPILER]   (--cxx, else $CXX, else LONGSHOT_MINGW's clang++, else clang++,
@@ -86,12 +89,22 @@ typedef struct { void *p; } CONDITION_VARIABLE, *PCONDITION_VARIABLE;
 #define HOS_TLS_SLOTS 64
 typedef struct { uint64_t x[32]; volatile int poll; } Ctx;
 static int64_t now_ns = 1000000000;
-static int64_t hos_now_ns(void) { return now_ns; }
+static int clock_reads;   /* (the clock's reads: main's pacing takes one sample before its sleep) */
+static int64_t hos_now_ns(void) { ++clock_reads; return now_ns; }
 static volatile int hos_fps_timing;   /* (host/hos_thread.c: the FPS counter's Breakdown off, so no frame-trace times) */
 enum { HOS_CHAIN_WAIT = 1, HOS_CHAIN_WOKE, HOS_CHAIN_SIGNAL, HOS_CHAIN_SLEEP, HOS_CHAIN_AWAKE, HOS_CHAIN_PRESENT };
 #define HOS_CHAIN(kind, key) ((void)(kind), (void)(key))   /* (HOS_CHAIN off: host/hos.h) */
 static int escapes_logged;
-static void hos_log(const char *fmt, ...) { if (strstr(fmt, "ran without a core")) escapes_logged++; }
+static char vcores_line[512];   /* (the last 5 s "vcores:" line) */
+static void hos_log(const char *fmt, ...) {
+    if (strstr(fmt, "ran without a core")) escapes_logged++;
+    if (!strncmp(fmt, "vcores: %lld takes", 18)) {
+        va_list a;
+        va_start(a, fmt);
+        vsnprintf(vcores_line, sizeof vcores_line, fmt, a);
+        va_end(a);
+    }
+}
 /* (host/profiling.c: the profiling mode off, so a long wait is no event) */
 static const char *hos_profiling_dir(void) { return 0; }
 static void hos_profiling_event(const char *fmt, ...) { (void)fmt; }
@@ -244,11 +257,24 @@ static void three(void) {
     thread(&nt, "waiter", 16, 3), thread(&nh0, "holder0", 16, 1), thread(&nh1, "holder1", 16, 2);
 }
 static void release_rival(void) { if (++rival_looks == 3) vc_release(&nw); }
+/* the 5 s "vcores:" line logged now: its count of unpaced acquires that kept their core since the line before (-1: the
+   line has no such count) */
+static long long kept_logged(void) {
+    vcores_line[0] = 0;
+    vc_st.since = now_ns - 5000000000LL;
+    vc_stats_locked(now_ns);
+    const char *p = strstr(vcores_line, " escapes, ");
+    long long n = -1;
+    if (!p || !strstr(p, " unpaced acquires kept their core") || sscanf(p, " escapes, %lld", &n) != 1) return -1;
+    return n;
+}
 static void nvn_cases(int on) {
     win.active = 1, win.ntex = 3, next_frame_at = 0;
     three(), escape(&nt, &nh0, &nh1);   /* escaped: an acquire with nothing to sleep for */
+    kept_logged();
     acquire();
     check(nt.vc_held == 2, "an escaped thread's acquire with nothing to sleep for takes the free core after it");
+    check(kept_logged() == 0, "the vcores: line counts no escaped thread's acquire as one that kept its core");
     three(), escape(&nt, &nh0, &nh1);   /* escaped: a zero-timeout poll of a fence not reached */
     check(poll(0) == NVN_SYNC_WAIT_RESULT_TIMEOUT_EXPIRED && probes == 2, "a missed poll probes twice and times out");
     check(nt.vc_held == 2, "an escaped thread's missed zero-timeout poll takes the free core after it");
@@ -271,10 +297,13 @@ static void nvn_cases(int on) {
     check(poll(0) == NVN_SYNC_WAIT_RESULT_TIMEOUT_EXPIRED && locks > before && nt.vc_held,
           "a missed poll gives the core up around its second probe and takes it again");
     before = locks;
+    kept_logged();
     acquire();
     check(nt.vc_held != 0 && (on ? locks == before : locks > before),
           on ? "with HOS_NVN_NO_IDLE_AWAY an acquire with nothing to sleep for keeps the core (no scheduler lock)"
              : "without HOS_NVN_NO_IDLE_AWAY an acquire gives the core up and takes it again");
+    check(kept_logged() == on, on ? "the vcores: line counts the unpaced acquire that kept its core"
+                                   : "without HOS_NVN_NO_IDLE_AWAY the vcores: line counts no kept acquire");
 
     three();   /* a paced acquire: another thread takes the core during the sleep and keeps it 3 looks after */
     cur = &nh0, hos_vcore_back();
@@ -284,11 +313,23 @@ static void nvn_cases(int on) {
     nw.vc_since = now_ns, nw.vc_queued = 1, vc_queue[vc_nq++] = &nw;
     hos_fps_timing = 1, hos_acquire_slept_ns = 0, rival_looks = 0, on_sleep = release_rival;
     const int64_t deadline = next_frame_at = now_ns + 5000000;
+    kept_logged();
     acquire();
     check(nw.vc_held == 0 && nt.vc_held == 2, "the paced thread takes its core again after the rival lets it go");
     check(hos_acquire_slept_ns == 5000000, "a paced acquire counts its pacing sleep alone, not its wait for a core after it");
     check(now_ns >= deadline + 3000000, "the wait for a core came after the sleep to the deadline");
+    check(kept_logged() == 0, "the vcores: line counts no paced acquire as one that kept its core");
     hos_fps_timing = 0, on_sleep = NULL, next_frame_at = 0;
+
+    three();   /* main's path (a thread with no core, either value): a paced acquire samples the clock once, then sleeps */
+    static HosThread nu;
+    thread(&nu, "no core", 16, 3), cur = &nu;
+    const int64_t t0 = now_ns;
+    next_frame_at = t0 + 5000000, clock_reads = 0;
+    acquire();
+    check(now_ns == t0 + 5000000 && !nu.vc_held, "a paced acquire with no core sleeps to the deadline and takes none");
+    check(clock_reads == 1, "a paced acquire on main's path reads the clock once, as main");
+    next_frame_at = 0;
 }
 int main(int argc, char **argv) {
     if (argc > 2 && !strcmp(argv[1], "nvn")) {   /* the NVN call sites: argv[2] 1 when HOS_NVN_NO_IDLE_AWAY is on */

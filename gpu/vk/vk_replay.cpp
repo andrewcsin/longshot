@@ -7011,6 +7011,9 @@ void register_texture_locked(int id, const nvn_tex* t, const nvn_view* v) { regi
 void do_program_released(const nvn_prog* p) {
     std::lock_guard lk(replay_mu);   // (the replay may be translating it)
     program_released(p);
+    // (longshot, RX_VK_LOAD_RETIRE) and the load its create call queued, if no draw ever asked for it (vk_programs.cpp): what it
+    // read goes to the programs' lists here, in the stream's order as this call is, under the lock a pick would publish it under
+    programs_retire_freed();
 }
 
 // ---- the render thread (RX_VK_ASYNC=1; unset or 0, the default: none, the replay on the submitting thread) ----

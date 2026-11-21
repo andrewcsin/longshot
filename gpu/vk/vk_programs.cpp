@@ -113,6 +113,9 @@ std::mutex jobs_mu;
 std::condition_variable jobs_cv;
 std::deque<std::shared_ptr<LoadJob>> job_queue;
 std::unordered_map<uint64_t, std::shared_ptr<LoadJob>> job_by_key;   // (until published)
+// (longshot) and by its unit, for the job of a unit whose every program the game freed with no pick ever asking for one of its
+// keys (programs_retire_freed): the list above is by key, and a free call knows the unit
+std::unordered_map<uint64_t, std::shared_ptr<LoadJob>> job_by_unit;   // (until published)
 std::atomic<int> jobs_in_flight{0};
 bool workers_started = false;
 program_life::Table table;   // (life_mu)
@@ -294,9 +297,10 @@ void load_done(LoadJob& job) {
     job.cv.notify_all();
 }
 /// (shader_mu held, by the pick that asks for one of the job's keys) what the job read goes to the programs' lists, once.
-/// Only ever here, on the thread that picks: a worker never takes shader_mu, so a pick never waits for that lock behind a
-/// worker the system has set aside for busier threads (the workers run below normal priority, and a load is when every
-/// processor is busy)
+/// Only ever here, on the thread that picks (and, for a job no pick asked for, at the replay's part of its programs' free
+/// call, under the same lock: programs_retire_freed takes it): a worker never takes shader_mu, so a pick never waits for that lock
+/// behind a worker the system has set aside for busier threads (the workers run below normal priority, and a load is when
+/// every processor is busy)
 void load_publish(const std::shared_ptr<LoadJob>& job) {
     {
         std::lock_guard lk(job->mu);
@@ -308,6 +312,7 @@ void load_publish(const std::shared_ptr<LoadJob>& job) {
     std::lock_guard lk(jobs_mu);
     for (const uint64_t key : job->keys)
         if (const auto it = job_by_key.find(key); it != job_by_key.end() && it->second == job) job_by_key.erase(it);
+    if (const auto it = job_by_unit.find(job->unit); it != job_by_unit.end() && it->second == job) job_by_unit.erase(it);
     jobs_in_flight.fetch_sub(1, std::memory_order_release);
 }
 /// How many jobs may run at once. In play the workers must not take time from the game's threads (an emulator measured 49
@@ -540,6 +545,7 @@ void load_at_create(const nvn_prog& prog, const CreatedProgram& made) {
     census.units_queued++;
     std::lock_guard lk(jobs_mu);
     for (const uint64_t key : job->keys) job_by_key[key] = job;
+    job_by_unit[unit] = job;
     jobs_in_flight.fetch_add(1, std::memory_order_release);
     job_queue.push_back(std::move(job));
     jobs_cv.notify_one();
@@ -617,13 +623,51 @@ void programs_created(const nvn_prog* p) {
     created_pending = 1;
 }
 
+namespace {
+// ---- (longshot) A load job nobody asks for, retired at its programs' free (RX_VK_LOAD_RETIRE; the saving is not measured yet) ----
+// A job leaves job_by_key, and the count programs_load_wait's first test reads goes down, only when a pick asks for one of its
+// keys (load_publish). The game makes programs it never draws: their jobs stayed for the session, what they read held by the
+// job, and with one such job the count never came back to 0, so every slow pick (program_cache_load) took jobs_mu and looked
+// its key up for nothing. Now the free call of the last program of a unit notes the unit, and the replay's part of that call
+// (do_program_released, vk_replay.cpp, in the stream's order: every draw recorded before the free has been replayed)
+// publishes the unit's job if it is done, under shader_mu as a pick of one of its keys would have: its programs go to the
+// lists, where a program of the same stages made later finds them. A job still queued or running is looked at again at the
+// next free call (the first kRetireLater of them); one a pick publishes first is simply gone from job_by_unit. =0: nothing is
+// noted, as before
+bool load_retire_on() {
+    static const bool on = [] {
+        const bool v = env_on_or("RX_VK_LOAD_RETIRE", 1);
+        logf(v ? "vk: program loads at create: a load no draw asked for is published when the game frees its programs "
+                 "(RX_VK_LOAD_RETIRE=0: it stays queued for a pick, as before)"
+               : "vk: program loads at create: a load no draw asked for stays until a pick asks, as before (RX_VK_LOAD_RETIRE=0)");
+        return v;
+    }();
+    return on;
+}
+std::mutex retire_mu;
+std::vector<uint64_t> retire_units;   // (retire_mu) units left with no program by a free call, their jobs not looked at yet
+std::atomic<int> retire_pending{0};
+constexpr size_t kRetireLater = 64;
+} // namespace
+
 void programs_freed(const nvn_prog* p) {
     const bool life = programs_life_on(), load = programs_load_at_create();
     if (!p || !p->serial || (!life && !load)) return;
     const auto now = Clock::now();
     program_created_forget(p->serial);
     std::lock_guard lk(life_mu);
-    if (load) table.free(p->serial);
+    if (load) {
+        const uint64_t unit = table.unit_of(p->serial);
+        table.free(p->serial);
+        // (longshot) the last program of those stages: its unit's job, should no pick have asked for it, is retired at the replay's
+        // part of this call (programs_retire_freed)
+        if (unit && load_retire_on())
+            if (const program_life::Unit* u = table.find(unit); u && !u->live) {
+                std::lock_guard rk(retire_mu);
+                retire_units.push_back(unit);
+                retire_pending.store(1, std::memory_order_release);
+            }
+    }
     if (!life) return;
     while (!freed_serials.empty() && std::chrono::duration<double>(now - freed_serials.front().first).count() > kFreedKeepS) {
         lives.erase(freed_serials.front().second);
@@ -637,6 +681,42 @@ void programs_freed(const nvn_prog* p) {
     census.freed++, census.freed_undrawn += !l.used;
     logf("vk: program life: free serial %llx t %.3f frame %lld age_ms %.1f used %d", (unsigned long long)p->serial, secs(now),
          (long long)game_presents.load(std::memory_order_relaxed), ms_between(l.created, now), (int)l.used);
+}
+
+void programs_retire_freed() {
+    if (!retire_pending.load(std::memory_order_acquire)) return;
+    // (the lock a pick publishes under, load_publish's: taken here, only when a free call left a unit to look at, so the free
+    // calls with nothing to retire take no lock of the picks')
+    std::lock_guard sk(shader_mu);
+    std::vector<uint64_t> units;
+    {
+        std::lock_guard lk(retire_mu);
+        units.swap(retire_units);
+        retire_pending.store(0, std::memory_order_release);
+    }
+    std::vector<uint64_t> later;
+    for (const uint64_t unit : units) {
+        std::shared_ptr<LoadJob> job;
+        {
+            std::lock_guard lk(jobs_mu);
+            if (const auto it = job_by_unit.find(unit); it != job_by_unit.end()) job = it->second;
+        }
+        if (!job) continue;   // (a pick published it, or nothing was queued for those stages)
+        if (job->state.load(std::memory_order_acquire) != 2) {   // (queued or running: nothing to publish yet)
+            if (later.size() < kRetireLater) later.push_back(unit);
+            continue;
+        }
+        // (a program of the same stages made since the free is no reason to wait: publishing is what its first pick would do)
+        load_publish(job);
+        census.units_retired++;
+        if (programs_life_flag)
+            logf("vk: program life: load unit %016llx published at its programs' free call: no draw asked for it",
+                 (unsigned long long)unit);
+    }
+    if (later.empty()) return;
+    std::lock_guard lk(retire_mu);
+    retire_units.insert(retire_units.end(), later.begin(), later.end());
+    retire_pending.store(1, std::memory_order_release);
 }
 
 void ProgramUse::begin(const nvn_prog& prog, bool is_compute) {
@@ -756,6 +836,9 @@ void programs_census_log(const char* when) {
         logf("vk: program loads at create (%s): %lld shader modules let go once their programs' noted pipelines were built, %lld "
              "programs' modules made again for a new pipeline state (RX_VK_DROP_LOADED_MODULES=0 keeps them)",
              when, n(c.load_modules_dropped), (long long)program_cache_remade());
+    if (n(c.units_retired))
+        logf("vk: program loads at create (%s): %lld loads published at their programs' free calls, no draw having asked for them "
+             "(RX_VK_LOAD_RETIRE)", when, n(c.units_retired));
     if (ids_on.load(std::memory_order_acquire))
         logf("vk: module identifiers (%s): %zu known, %lld learned in this run; %lld compute pipelines made by them at a create "
              "call, %lld asked that way were in no cache (their code read, as before)",

@@ -1,7 +1,8 @@
 // The load a create call queues and the first draw that needs it (gpu/vk/vk_programs.cpp: LoadJob, load_done, load_publish,
-// programs_load_wait, cut from the source by tests/test_program_load_wait.py), on stand-ins for the programs' lists and the job's
-// work. A first use before any worker began the job runs it itself; one that comes while a worker runs it waits for it; either
-// way what the job read is in the programs' lists once when the wait returns, and a worker that takes the job later does nothing.
+// programs_load_wait and programs_retire_freed, cut from the source by tests/test_program_load_wait.py), on stand-ins for the
+// programs' lists and the job's work. A first use before any worker began the job runs it itself; one that comes while a
+// worker runs it waits for it; either way what the job read is in the programs' lists once when the wait returns, and a worker
+// that takes the job later does nothing. A job no draw asked for is published when its programs are freed, if it is done.
 #include <atomic>
 #include <chrono>
 #include <condition_variable>
@@ -26,7 +27,7 @@ std::mutex shader_mu, life_mu;
 std::unordered_map<uint64_t, std::vector<std::unique_ptr<Program>>> programs;
 struct {
     std::atomic<int64_t> load_pipes{0}, load_pipes_cold{0}, load_pipes_deferred{0};
-    std::atomic<int64_t> units_loaded{0}, units_run_by_draw{0}, units_waited{0}, unit_wait_ns{0};
+    std::atomic<int64_t> units_loaded{0}, units_run_by_draw{0}, units_waited{0}, unit_wait_ns{0}, units_retired{0};
 } census;
 bool programs_life_flag = false;
 void logf(const char*, ...) {}
@@ -87,6 +88,7 @@ std::shared_ptr<LoadJob> queue_job(uint64_t unit, std::vector<uint64_t> keys) {
     job->unit = unit, job->keys = std::move(keys);
     std::lock_guard lk(jobs_mu);
     for (const uint64_t key : job->keys) job_by_key[key] = job;
+    job_by_unit[unit] = job;   // (as load_at_create: what a free call finds the job by)
     jobs_in_flight.fetch_add(1);
     job_queue.push_back(job);
     return job;
@@ -180,6 +182,52 @@ int main() {
     finish_read.join();
     CHECK(reads == before + 1 && probes == 3 && census.load_pipes_deferred == 9);
     CHECK(deferred_keys == std::vector<uint64_t>({1, 2, 1, 2, 2, 1, 2, 1, 2}));
+    CHECK(works == 5 && programs[51].size() == 1);
+    // a job no draw ever asked for, retired when the game frees the last program of its unit (programs_retire_freed, which the
+    // replay's part of the free call runs; it takes shader_mu itself). Done: published as a pick would publish it. d, which read
+    // nothing, only leaves the lists, and the count a pick's first test reads comes back to 0
+    const auto freed = [](uint64_t unit) {   // (programs_freed's part: the unit left with no program is noted)
+        std::lock_guard rk(retire_mu);
+        retire_units.push_back(unit);
+        retire_pending.store(1);
+    };
+    CHECK(jobs_in_flight == 1 && job_by_unit.count(4) == 1);
+    freed(4);
+    programs_retire_freed();
+    CHECK(jobs_in_flight == 0 && job_by_unit.empty() && job_by_key.empty() && census.units_retired == 1 && retire_pending == 0);
+    auto g = queue_job(7, {71, 72});
+    worker_takes(g);
+    CHECK(works == 6 && programs.count(71) == 0 && jobs_in_flight == 1);
+    freed(7);
+    programs_retire_freed();
+    {
+        std::lock_guard lk(shader_mu);
+        CHECK(programs[71].size() == 1 && programs[72].size() == 1);
+    }
+    CHECK(jobs_in_flight == 0 && job_by_key.empty() && job_by_unit.empty() && census.units_retired == 2 && retire_pending == 0);
+    {
+        std::lock_guard lk(shader_mu);
+        programs_load_wait(71);   // (a draw recorded before the free and replayed after it: nothing to wait for, nothing twice)
+    }
+    CHECK(works == 6 && programs[71].size() == 1);
+    // one no worker has begun stays as it was, noted for the next free call; a pick that asks first runs and publishes it, and
+    // the note then finds no job
+    queue_job(8, {81});
+    freed(8);
+    programs_retire_freed();
+    CHECK(works == 6 && programs.count(81) == 0 && jobs_in_flight == 1 && retire_pending == 1 && census.units_retired == 2);
+    {
+        std::lock_guard lk(shader_mu);
+        programs_load_wait(81);
+        CHECK(programs[81].size() == 1);
+    }
+    programs_retire_freed();
+    CHECK(works == 7 && jobs_in_flight == 0 && retire_pending == 0 && census.units_retired == 2 && job_by_unit.empty());
+    {
+        // (nothing noted: the free call's part returns before it takes the picks' lock, here held, as a pick would hold it)
+        std::lock_guard lk(shader_mu);
+        programs_retire_freed();
+    }
     std::printf("program_load_wait: ok\n");
     return 0;
 }

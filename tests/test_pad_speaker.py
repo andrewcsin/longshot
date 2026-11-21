@@ -16,14 +16,14 @@ from pathlib import Path
 import subprocess
 import tempfile
 
-RUN_ALL_ARGS = ["--cc", "gcc"]
+RUN_ALL_ARGS = []
 ROOT = Path(__file__).resolve().parents[1]
 SWITCHES = [name for name in os.environ if name.startswith("HOS_PAD_SPEAKER")]
 
 
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
-    parser.add_argument("--cc", default="cc")
+    parser.add_argument("--cc", default=os.environ.get("CC", "cc"))
     args = parser.parse_args()
     with tempfile.TemporaryDirectory(prefix="pad-speaker-") as tmp:
         exe = Path(tmp) / "fixture.exe"

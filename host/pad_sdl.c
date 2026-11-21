@@ -457,6 +457,7 @@ static void pads_poll(void) {
             for (int i = 0; i < MAX_PADS; i++)
                 if (pads[i].gc && !hos_sdl_pad_connected(pads[i].gc)) {
                     hos_log("hid: controller \"%s\" disconnected (SDL)", hos_sdl_pad_name(pads[i].gc));
+                    hos_pad_speaker_forget(pads[i].gc);
                     vib_leave(i, now);   /* (longshot) what played its vibration lets go of it first */
                     hos_sdl_pad_close(pads[i].gc);
                     pads[i].gc = NULL;
@@ -527,16 +528,13 @@ static void pads_poll(void) {
         int mode = rx_option(HOS_OPT_VIBRATION, VIB_MODE_AUTO);
         if (mode < VIB_MODE_AUTO || mode > VIB_MODE_OFF) mode = VIB_MODE_AUTO;
         if (strength <= 0) mode = VIB_MODE_OFF, strength = 100;
-        /* (longshot) eased while the ocarina plays on a DualSense's speaker, which the vibration otherwise shakes into
-           crackling (host/pad_speaker.c): every backend's strength, the voice coils' too */
-        strength = strength * hos_pad_speaker_rumble_percent() / 100;
         uint16_t motors[2];
         /* (Test vibration, or a strength just changed: three quarters of the motors, as the game's is scaled) */
         const int testing = now < __atomic_load_n(&rumble_test_until, __ATOMIC_RELAXED);
         /* (RenHDrum's backends: the test, a side gone quiet, the strength, and the Controls page's DualSense HD Haptics) */
-        rh_tick(now, testing, strength, rx_option(HOS_OPT_DS_HD_HAPTICS, 1) != 0);
+        rh_tick(now, testing, strength, strength * hos_pad_speaker_pad_rumble_percent(rh_usb_owner()) / 100,
+                rx_option(HOS_OPT_DS_HD_HAPTICS, 1) != 0);
         rumble_strength(testing ? 0xC000 : (uint16_t)rumble_low, testing ? 0xC000 : (uint16_t)rumble_high, strength, motors);
-        const uint16_t lo = motors[0], hi = motors[1];
         uint8_t side[3][4];   /* (the HD rumble pads': each side's bytes, then both merged for a single Joy-Con) */
         {
             float hv[2][4], felt[3][4];
@@ -654,6 +652,12 @@ static void pads_poll(void) {
                 if (rh_switch_poll(gc, now, packet)) hos_sdl_pad_effect(gc, packet, sizeof packet);
                 continue;
             }
+            uint16_t pad_motors[2] = {motors[0], motors[1]};
+            const int pad_percent = hos_pad_speaker_pad_rumble_percent(gc);
+            if (pad_percent != 100)
+                rumble_strength(testing ? 0xC000 : (uint16_t)rumble_low, testing ? 0xC000 : (uint16_t)rumble_high,
+                                strength * pad_percent / 100, pad_motors);
+            const uint16_t lo = pad_motors[0], hi = pad_motors[1];
             if (rumble_due(lo, hi, pads[i].rumble_lo, pads[i].rumble_hi, now, pads[i].rumble_ns)) {
                 hos_sdl_pad_rumble(gc, lo, hi, lo || hi ? 1000 : 0);
                 pads[i].rumble_lo = lo;

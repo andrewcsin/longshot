@@ -15,7 +15,7 @@ import subprocess
 import tempfile
 from pathlib import Path
 
-RUN_ALL_ARGS = ["--cc", "gcc"]
+RUN_ALL_ARGS = []
 ROOT = Path(__file__).resolve().parents[1]
 ZSTD = ROOT / "third_party/zstd/lib"
 ZSTD_SOURCES = ["common/entropy_common.c", "common/error_private.c", "common/fse_decompress.c", "common/xxhash.c", "common/zstd_common.c",
@@ -173,7 +173,7 @@ def zstd_frame(content):
 
 def main():
     parser = argparse.ArgumentParser()
-    parser.add_argument("--cc", default="gcc")
+    parser.add_argument("--cc", default=os.environ.get("CC", "cc"))
     args = parser.parse_args()
     navi = bars([("SE_Navi_LockOn", 0xb2db631e, 1), ("SE_Navi_FlyApproach", 0x7da57872, 2), ("SE_Dm_Kokiri_0060_Navi_02", 0xa4a6a6ef, 1),
                  ("SE_Navi_Emote00", 0x62e5b743, 0)], wave_at=[0x200, 0x2000, 0x6000, None])
@@ -215,8 +215,9 @@ def main():
             command += ["-I", str(ROOT / "host/posix"), "-D_GNU_SOURCE"]
             sources.append(str(ROOT / "host/posix/win32_posix.c"))
         subprocess.run(command + sources + ["-o", str(exe)] + ([] if os.name == "nt" else ["-lpthread", "-lm", "-ldl"]), check=True)
-        subprocess.run([str(exe), str(tmp), str(tmp / "navi.bars"), "full"], check=True)
-        subprocess.run([str(exe), str(empty), str(tmp / "navi.bars"), "none"], check=True)
+        env = {k: v for k, v in os.environ.items() if not k.startswith("HOS_AUDIO_SOURCE")}
+        subprocess.run([str(exe), str(tmp), str(tmp / "navi.bars"), "full"], check=True, env=env)
+        subprocess.run([str(exe), str(empty), str(tmp / "navi.bars"), "none"], check=True, env=env)
 
 
 if __name__ == "__main__":

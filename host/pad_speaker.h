@@ -16,6 +16,7 @@ enum { HOS_PAD_SPEAKER_OFF = 0, HOS_PAD_SPEAKER_ONLY = 1, HOS_PAD_SPEAKER_BOTH =
 /* host/pad_sdl.c, once a second: the DualSense that is open now (NULL: none), and whether it is on a cable (1 wired,
    0 wireless, -1 when SDL cannot say: tried as wired). Opens, checks and closes the pad's endpoint as needed. */
 void hos_pad_speaker_pad(void *pad, int wired);
+void hos_pad_speaker_forget(void *pad);
 int hos_pad_speaker_active(void);                          /* 1 while the classed sounds written here are heard from the pad */
 int hos_pad_speaker_mode(int cls);                         /* HOS_PAD_SPEAKER_* for a class of audio_source.h (0 none: off) */
 void hos_pad_speaker_write(const float *mono, int frames); /* the mixer thread: 48 kHz samples, -1 to 1 */
@@ -43,3 +44,5 @@ int hos_pad_speaker_rumble_percent(void);
    speaker's two written into it (frames x 4 floats), while it carries them */
 void hos_pad_speaker_fill(float *out, int frames);
 int hos_pad_speaker_frames(void); /* requested SDL buffer size, or 0 for the default */
+int hos_pad_speaker_share_frames(void *pad, int token);
+int hos_pad_speaker_pad_rumble_percent(void *pad);

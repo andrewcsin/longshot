@@ -42,7 +42,8 @@
 #include "../gpu/vk/compat/longshot_env.h"
 #endif
 
-void hos_audio_source_load(void);                         /* (audio_source.c) the player's sound archives, read once */
+void hos_audio_source_load_async(void);                   /* (audio_source.c) read the player's archives on a worker */
+int hos_audio_source_ready(void);
 int hos_audio_source_of(uint64_t data, uint32_t *crc);    /* a wave buffer's asset: its class, -1 when it starts none */
 int hos_audio_source_trace(void);
 const char *hos_audio_source_name(int cls);
@@ -619,6 +620,7 @@ static void render_voice(Voice *v) {
     float out[MAX_CH][FRAME];
     int pad[FRAME];
     int any = 0;
+    int last_source = -1, pad_mode = HOS_PAD_SPEAKER_OFF, ocarina = 0;
     /* volumes ramp from the last frame's to the new ones over the frame, as the console's DSP does (a jump clicks) */
     const float vol0 = v->ramp_volume, dvol = (v->volume - v->ramp_volume) / FRAME;
     for (int i = 0; i < FRAME; i++) {
@@ -629,11 +631,16 @@ static void render_voice(Voice *v) {
             if (!next_source_frame(v)) memset(v->cur, 0, sizeof v->cur);
             else any = 1;
         }
-        pad[i] = speaker_on && v->source > AUDIO_SOURCE_NONE ? hos_pad_speaker_mode(v->source) : HOS_PAD_SPEAKER_OFF;
-        if (pad[i] != HOS_PAD_SPEAKER_OFF && v->source == AUDIO_SOURCE_OCARINA) hos_pad_speaker_ocarina_seen();
+        if (speaker_on && v->source != last_source) {
+            last_source = v->source;
+            pad_mode = last_source > AUDIO_SOURCE_NONE ? hos_pad_speaker_mode(last_source) : HOS_PAD_SPEAKER_OFF;
+            if (pad_mode != HOS_PAD_SPEAKER_OFF && last_source == AUDIO_SOURCE_OCARINA) ocarina = 1;
+        }
+        pad[i] = pad_mode;
         const float t = (float)v->frac, gain = vol0 + dvol * (float)(i + 1);
         for (int ch = 0; ch < v->channels; ch++) out[ch][i] = (v->prev[ch] + (v->cur[ch] - v->prev[ch]) * t) * gain;
     }
+    if (ocarina) hos_pad_speaker_ocarina_seen();
     v->ramp_volume = v->volume;
     (void)any;
     /* the biquad filters (transposed direct form II, as the DSP's) */
@@ -642,7 +649,7 @@ static void render_voice(Voice *v) {
         for (int ch = 0; ch < v->channels && ch < MAX_CH; ch++)
             biquad_frame(out[ch], v->bq_b[f], v->bq_a[f], v->bq_z[f][ch]);
     }
-    speaker_voice(v, out, pad);
+    if (speaker_on) speaker_voice(v, out, pad);
     if (v->dest_kind == DEST_MIX && mixes[v->dest].used) {
         Mix *m = &mixes[v->dest];
         float (*delayed)[FRAME] = tv_delay > 0 ? tv_stage(v->dest) : NULL;
@@ -651,7 +658,9 @@ static void render_voice(Voice *v) {
                 const float g0 = v->ramp_vol[ch][b], g1 = v->vol[ch][b];
                 if (g0 == 0.0f && g1 == 0.0f) continue;
                 const float dg = (g1 - g0) / FRAME;
-                for (int i = 0; i < FRAME; i++) if (pad[i] != HOS_PAD_SPEAKER_ONLY)
+                if (!speaker_on) {
+                    for (int i = 0; i < FRAME; i++) m->buf[b][i] += out[ch][i] * (g0 + dg * (float)(i + 1));
+                } else for (int i = 0; i < FRAME; i++) if (pad[i] != HOS_PAD_SPEAKER_ONLY)
                     (delayed && pad[i] == HOS_PAD_SPEAKER_BOTH ? delayed : m->buf)[b][i] += out[ch][i] * (g0 + dg * (float)(i + 1));
             }
     } else if (v->dest_kind == DEST_SPLITTER && splitters[v->dest].used) {
@@ -679,7 +688,9 @@ static void render_voice(Voice *v) {
                     const float g0 = s->ramp[d][ch][b], g1 = s->vol[d][ch][b];
                     if (g0 == 0.0f && g1 == 0.0f) continue;
                     const float dg = (g1 - g0) / FRAME;
-                    for (int i = 0; i < FRAME; i++) if (pad[i] != HOS_PAD_SPEAKER_ONLY)
+                    if (!speaker_on) {
+                        for (int i = 0; i < FRAME; i++) m->buf[b][i] += samples[i] * (g0 + dg * (float)(i + 1));
+                    } else for (int i = 0; i < FRAME; i++) if (pad[i] != HOS_PAD_SPEAKER_ONLY)
                         (delayed && pad[i] == HOS_PAD_SPEAKER_BOTH ? delayed : m->buf)[b][i] += samples[i] * (g0 + dg * (float)(i + 1));
                 }
             }
@@ -2050,6 +2061,7 @@ HLE(_ZN2nn5audio17SetVoicePlayStateEPNS0_9VoiceTypeENS1_9PlayStateE) {
     au_unlock();
 }
 HLE(_ZN2nn5audio16AppendWaveBufferEPNS0_9VoiceTypeEPKNS0_10WaveBufferE) {
+    if (hos_pad_speaker_active()) hos_audio_source_load_async();
     au_lock();
     Voice *v = voice_of(ARG(0));
     int ok = 0;
@@ -2075,8 +2087,8 @@ HLE(_ZN2nn5audio16AppendWaveBufferEPNS0_9VoiceTypeEPKNS0_10WaveBufferE) {
         }
         Cmd k = {.op = OP_VOICE_APPEND, .idx = (int)(v - voices), .wbp = ARG(1), .wb = checked};   /* (as checked) */
         uint32_t crc = 0;
-        if (hos_pad_speaker_active()) hos_audio_source_load();
-        k.i0 = hos_pad_speaker_active() ? hos_audio_source_of(k.wb.buffer, &crc) : -1;   /* (the sound's class, by the archive its samples lie in) */
+        k.i0 = !hos_pad_speaker_active() ? -1 : !hos_audio_source_ready() ? AUDIO_SOURCE_NONE
+                 : hos_audio_source_of(k.wb.buffer, &crc);   /* (the sound's class, by the archive its samples lie in) */
         if (k.i0 > AUDIO_SOURCE_NONE && hos_audio_source_trace())
             hos_log("audio: voice %d plays %08x: %s", k.idx, crc, hos_audio_source_name(k.i0));
         v->pending_wb++;

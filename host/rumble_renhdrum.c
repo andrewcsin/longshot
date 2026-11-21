@@ -139,6 +139,7 @@ static int64_t at[2];                 /* when each side last sent (0 never) */
 static int quiet[2] = {1, 1};
 static int testing;
 static volatile LONG gain_percent = 100;
+static volatile LONG usb_gain_percent = 100;
 static RenHdcDualSenseDsp *usb_dsp, *bt_dsp, *sv_dsp;   /* (sv: a Steam Controller (2026)'s grips) */
 static void *usb_pad, *bt_pad, *sv_pad;
 /* (a DualSense's HD Haptics, the Controls page's row, on by default: its speaker taps and its L2/R2 kick back from the
@@ -191,9 +192,10 @@ void rh_push(int side, const float v[4]) {
 
 static void recreate_bt_dsp(int percent);
 static void usb_hd_set(int on);
-void rh_tick(int64_t now, int test, int percent, int hd) {
+void rh_tick(int64_t now, int test, int percent, int usb_percent, int hd) {
     if (!rh_ok) return;
     const int was_percent = (int)InterlockedExchange(&gain_percent, percent);
+    InterlockedExchange(&usb_gain_percent, usb_percent);
     const int was_hd = (int)InterlockedExchange(&hd_on, hd != 0);
     AcquireSRWLockExclusive(&lk);
     if (test) {   /* (the Test vibration row, or a strength just changed: both bands, half the game's top) */
@@ -329,7 +331,7 @@ static void usb_pull(void *user, uint8_t *out, int len) {   /* (the sound card's
     }
     /* the Vibration strength, once, on the samples the DSP made: its law stays the core's (a gain before it would go
        through its curve, and past 100 % its normalising held the output still) */
-    const float g = vibration_gain((int)gain_percent);
+    const float g = vibration_gain((int)InterlockedCompareExchange(&usb_gain_percent, 0, 0));
     for (int i = 0; i < frames; i++)
         for (int ch = 1; ch < 4; ch++) {   /* (1: HD Haptics' speaker; 2 and 3: the voice coils) */
             const float v = f[i * 4 + ch] * g;
@@ -372,7 +374,7 @@ int rh_usb_open(void *pad, int token) {
             AcquireSRWLockExclusive(&lk);
             usb_dsp = dsp;
             ReleaseSRWLockExclusive(&lk);
-            usb_stream = hos_sdl_audio_open((unsigned)token, 48000, 4, 0, hos_pad_speaker_frames(), usb_pull, NULL);
+            usb_stream = hos_sdl_audio_open((unsigned)token, 48000, 4, 0, hos_pad_speaker_share_frames(pad, token), usb_pull, NULL);
             if (usb_stream) {
                 usb_pad = pad, usb_token = token, ok = 1;
                 hos_log("vibration: the DualSense's voice coils on its cable (48 kHz, four channels)");
@@ -401,7 +403,7 @@ int rh_usb_restart_audio(void) {
     int ok = 0;
     if (usb_stream && usb_pad && hos_sdl_pad_audio_endpoint(usb_pad) == usb_token) {
         hos_sdl_audio_close(usb_stream);
-        usb_stream = hos_sdl_audio_open((unsigned)usb_token, 48000, 4, 0, hos_pad_speaker_frames(), usb_pull, NULL);
+        usb_stream = hos_sdl_audio_open((unsigned)usb_token, 48000, 4, 0, hos_pad_speaker_share_frames(usb_pad, usb_token), usb_pull, NULL);
         ok = usb_stream != NULL;
     } else if (usb_stream) {
         hos_log("vibration: the DualSense's sound card no longer matches the pad: let go");

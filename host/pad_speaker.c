@@ -63,6 +63,7 @@ static volatile LONG underruns, trims;
 static void *stream;                   /* (the poll thread's: our own stream, when the vibration has none on the pad) */
 static volatile LONG riding;           /* 1 while the vibration's stream (host/rumble_renhdrum.c) carries the speaker's channels */
 static void *stream_pad;
+static void *candidate_pad;            /* the pad selected by the poll, before vibration opens */
 static int64_t retry_at;
 static double test_phase;
 static volatile LONG gate;             /* 1 while the poll or the shutdown holds the endpoint */
@@ -88,10 +89,12 @@ static const signed char class_default[AUDIO_SOURCE_CLASSES] = {0, HOS_PAD_SPEAK
     HOS_PAD_SPEAKER_ONLY, HOS_PAD_SPEAKER_ONLY, HOS_PAD_SPEAKER_ONLY};
 
 /* The player's choices: the menu's Controller speaker page (rx_option; the rows' defaults until the renderer is up), a
-   switch over each for the run. Read at the pads' poll, once a second, and by whoever asks first. */
+   switch over each for the run. Read at the pads' poll, once a second. */
 _Static_assert(AUDIO_SOURCE_CLASSES - 1 == HOS_PAD_SPEAKER_CLASS_OPTIONS, "a menu row for each class");
-static signed char mode[AUDIO_SOURCE_CLASSES];
-static volatile LONG volume = 100, any_class, settings_read;
+static volatile LONG modes;             /* two bits per class, published together */
+static volatile LONG route_state;       /* 0 off, 1 classed sounds, 2 all sound */
+static LONG atomic_read(volatile LONG *p) { return InterlockedCompareExchange(p, 0, 0); }
+static volatile LONG volume = 100, any_class;
 static volatile LONG target = HOS_PAD_SPEAKER_RATE * 20 / 1000;   /* (the ring's, in samples: see "the ring") */
 static volatile LONG tv_delay;                                     /* (the Controller sync below 0, in samples) */
 static volatile LONG hp_mode = HOS_PAD_HEADPHONES_ALL, hp_volume = 80;   /* (the menu's Headphones rows) */
@@ -112,10 +115,12 @@ int hos_pad_speaker_frames(void) { return low_latency() ? 256 : 0; }
 static void settings(void) {
     int rx_option(int id, int otherwise);   /* host/rx_backend.c */
     int any = 0;
+    LONG packed = 0;
     for (int i = 1; i < AUDIO_SOURCE_CLASSES; i++) {
         const int menu = rx_option(HOS_OPT_PAD_SPEAKER_OF(i - 1), class_default[i]);
-        mode[i] = (signed char)env_int(class_env[i], menu < 0 ? 0 : menu > 2 ? 2 : menu, 0, 2);
-        any |= mode[i] != HOS_PAD_SPEAKER_OFF;
+        const int value = env_int(class_env[i], menu < 0 ? 0 : menu > 2 ? 2 : menu, 0, 2);
+        packed |= (LONG)value << (2 * (i - 1));
+        any |= value != HOS_PAD_SPEAKER_OFF;
     }
     const int v = rx_option(HOS_OPT_PAD_SPEAKER_VOLUME, 100);
     InterlockedExchange(&volume, env_int("HOS_PAD_SPEAKER_VOLUME", v < 0 ? 0 : v > 200 ? 200 : v, 0, 200));
@@ -129,24 +134,28 @@ static void settings(void) {
     const int hv = rx_option(HOS_OPT_PAD_SPEAKER_HEADPHONE_VOLUME, 80);
     InterlockedExchange(&hp_volume, hv < 0 ? 0 : hv > 100 ? 100 : hv);
     InterlockedExchange(&any_class, any);
-    InterlockedExchange(&settings_read, 1);
+    InterlockedExchange(&modes, packed);
 }
 
 int hos_pad_speaker_mode(int cls) {
     if (cls <= AUDIO_SOURCE_NONE || cls >= AUDIO_SOURCE_CLASSES) return HOS_PAD_SPEAKER_OFF;
-    if (!settings_read) settings();
-    return mode[cls];
+    return (atomic_read(&modes) >> (2 * (cls - 1))) & 3;
 }
 
 /* what the pad's first two channels play now: the speaker, the headphones with the classed sounds, or the headphones
    with all the game's sound */
-static int hp_route(void) { return hp_plugged && hp_mode != HOS_PAD_HEADPHONES_OFF; }
-static int all_route(void) { return hp_plugged && hp_mode == HOS_PAD_HEADPHONES_ALL; }
+static int hp_route(void) { return atomic_read(&hp_plugged) && atomic_read(&hp_mode) != HOS_PAD_HEADPHONES_OFF; }
+static int all_route(void) { return atomic_read(&hp_plugged) && atomic_read(&hp_mode) == HOS_PAD_HEADPHONES_ALL; }
 
 static int wanted(void) {   /* 0 never; unset: while a class plays there (or headphones take it all); 1: with every class Off too (testing) */
     static int on = -2;
     if (on == -2) on = env_int("HOS_PAD_SPEAKER", -1, 0, 1);
-    return on < 0 ? (int)any_class || all_route() : on;
+    return on < 0 ? (int)atomic_read(&any_class) || all_route() : on;
+}
+
+int hos_pad_speaker_share_frames(void *pad, int token) {
+    return !atomic_read(&closing) && wanted() && pad && pad == candidate_pad && token >= 0 &&
+                   hos_sdl_pad_audio_endpoint(pad) == token ? hos_pad_speaker_frames() : 0;
 }
 
 /* ---- how loud, and clean ----
@@ -161,7 +170,7 @@ static int wanted(void) {   /* 0 never; unset: while a class plays there (or hea
 #define HPF_HZ 250.0
 #define LIMIT 0.89f
 enum { LOOK = 64 };   /* (samples of look-ahead: 1.3 ms) */
-static float speaker_scale(void) { return (float)volume / 100.0f * SPEAKER_BOOST; }
+static float speaker_scale(void) { return (float)atomic_read(&volume) / 100.0f * SPEAKER_BOOST; }
 
 typedef struct {   /* the mixer thread's: hos_pad_speaker_write */
     int hpf, limiter;   /* (HOS_PAD_SPEAKER_HPF=0, HOS_PAD_SPEAKER_LIMITER=0: each back to how it was before, for a run) */
@@ -185,7 +194,7 @@ static void shape_reset(void) {
 static float shape_sample(float x) {
     Shape *s = &shape;
     float y = x;
-    if (s->hpf && !route_hp) {   /* (headphones play the bass: only the small speaker loses it) */
+    if (s->hpf && !atomic_read(&route_hp)) {   /* (headphones play the bass: only the small speaker loses it) */
         y = s->b0 * x + s->b1 * s->x1 + s->b2 * s->x2 - s->a1 * s->y1 - s->a2 * s->y2;
         s->x2 = s->x1, s->x1 = x, s->y2 = s->y1, s->y1 = y;
     }
@@ -218,10 +227,10 @@ static uint32_t ring_fill(void) { return (uint32_t)ring_w - (uint32_t)ring_r; }
 
 void hos_pad_speaker_write(const float *mono, int frames) {
     AcquireSRWLockExclusive(&ring_lock);
-    if (!stream_on || route_all) { ReleaseSRWLockExclusive(&ring_lock); return; }
+    if (!atomic_read(&stream_on) || atomic_read(&route_all)) { ReleaseSRWLockExclusive(&ring_lock); return; }
     uint32_t w = (uint32_t)ring_w;
     if (w - (uint32_t)ring_r + (uint32_t)frames > RING) { ReleaseSRWLockExclusive(&ring_lock); return; }
-    const float scale = route_hp ? 1.0f : speaker_scale();   /* (headphones: the mixer's level, the pad's own volume sets it) */
+    const float scale = atomic_read(&route_hp) ? 1.0f : speaker_scale();   /* (headphones: the mixer's level, the pad's own volume sets it) */
     for (int i = 0; i < frames; i++) {
         float *f = ring[(w + (uint32_t)i) & (RING - 1)];
         f[0] = f[1] = shape_sample(mono[i] * scale);
@@ -234,7 +243,7 @@ void hos_pad_speaker_write(const float *mono, int frames) {
    folded down as nn_audio.c folds it for stereo speakers. */
 void hos_pad_speaker_write_stereo(const int16_t *pcm, int frames, int channels) {
     AcquireSRWLockExclusive(&ring_lock);
-    if (!stream_on || !route_all) { ReleaseSRWLockExclusive(&ring_lock); return; }
+    if (!atomic_read(&stream_on) || !atomic_read(&route_all)) { ReleaseSRWLockExclusive(&ring_lock); return; }
     uint32_t w = (uint32_t)ring_w;
     if (w - (uint32_t)ring_r + (uint32_t)frames > RING) { ReleaseSRWLockExclusive(&ring_lock); return; }
     for (int i = 0; i < frames; i++) {
@@ -259,7 +268,7 @@ static float add_clamped(float a, float b) {
     return v > 1.0f ? 1.0f : v < -1.0f ? -1.0f : v;
 }
 static void speaker_fill(float *out, int frames) {
-    const uint32_t goal = (uint32_t)target, w = (uint32_t)ring_w;
+    const uint32_t goal = (uint32_t)atomic_read(&target), w = (uint32_t)ring_w;
     uint32_t r = (uint32_t)ring_r, fill = w - r;
     if (!primed) {
         if (fill >= goal) InterlockedExchange(&primed, 1), read_frac = 0, fill_avg = fill;
@@ -290,13 +299,13 @@ static void speaker_fill(float *out, int frames) {
             if (i > 0 || fill > 0) InterlockedIncrement(&underruns);
         }
     }
-    LONG left = test_left;
+    LONG left = atomic_read(&test_left);
     if (left > 0) {   /* the test: 880 Hz with a short fade at both ends, over whatever plays */
         const int n = left < frames ? (int)left : frames;
         for (int i = 0; i < n; i++) {
             const LONG at = TEST_FRAMES - left + i;
             const float fade = at < 480 ? at / 480.0f : left - i < 480 ? (left - i) / 480.0f : 1.0f;
-            const float t = 0.2f * (route_hp ? 1.0f : speaker_scale()) * fade * (float)sin(test_phase);
+            const float t = 0.2f * (atomic_read(&route_hp) ? 1.0f : speaker_scale()) * fade * (float)sin(test_phase);
             test_phase += 2.0 * 3.14159265358979323846 * 880.0 / HOS_PAD_SPEAKER_RATE;
             for (int c = 0; c < 2; c++) out[i * 4 + c] = add_clamped(out[i * 4 + c], t);
         }
@@ -310,13 +319,13 @@ static void speaker_pull(void *user, uint8_t *bytes, int len) {
     const int frames = len / (int)(4 * sizeof(float));
     memset(out, 0, (size_t)frames * 4 * sizeof(float));
     AcquireSRWLockExclusive(&ring_lock);
-    if (stream_on) speaker_fill(out, frames);
+    if (atomic_read(&stream_on)) speaker_fill(out, frames);
     ReleaseSRWLockExclusive(&ring_lock);
 }
 /* the vibration's stream (host/rumble_renhdrum.c usb_pull), after it wrote its four channels */
 void hos_pad_speaker_fill(float *out, int frames) {
     AcquireSRWLockExclusive(&ring_lock);
-    if (stream_on && riding) speaker_fill(out, frames);
+    if (atomic_read(&stream_on) && atomic_read(&riding)) speaker_fill(out, frames);
     ReleaseSRWLockExclusive(&ring_lock);
 }
 
@@ -334,7 +343,7 @@ static int stream_to;   /* (TO_SPEAKER or TO_HEADPHONES: what the pad was told w
    they play there); only the headphones are told here. On our own stream, this report does it all. */
 static int pad_route_own(void *pad, int to);
 static int pad_route(void *pad, int to) {
-    if (!riding) {
+    if (!atomic_read(&riding)) {
         return pad_route_own(pad, to);
     }
     if (to == TO_JACK && stream_to == TO_HEADPHONES) pad_route_own(pad, TO_JACK);   /* (the headphones' route undone) */
@@ -359,13 +368,13 @@ static int pad_route_own(void *pad, int to) {
         e[DS_AUDIO_FLAGS2] = (uint8_t)env_int("HOS_PAD_SPEAKER_GAIN", 4, 0, 7);
     } else if (to == TO_HEADPHONES) {   /* (path 0: both sides to the jack; their volume, the menu's) */
         e[DS_ENABLE1] |= DS_E1_HEADPHONE_VOLUME;
-        e[DS_HEADPHONE_VOLUME] = (uint8_t)(DS_HEADPHONE_FULL * hp_volume / 100);
+        e[DS_HEADPHONE_VOLUME] = (uint8_t)(DS_HEADPHONE_FULL * atomic_read(&hp_volume) / 100);
     }
     const int sent = hos_sdl_pad_effect(pad, e, sizeof e);
     if (sent) InterlockedExchange(&route_hp, to == TO_HEADPHONES);
     if (to == TO_HEADPHONES)
         hos_log("pad speaker: the %s to its headphones (path 0, headphone volume %d)%s",
-                route_all ? "game's sound" : "pad's sound", e[DS_HEADPHONE_VOLUME], sent ? "" : ": the pad did not take the report");
+                atomic_read(&route_all) ? "game's sound" : "pad's sound", e[DS_HEADPHONE_VOLUME], sent ? "" : ": the pad did not take the report");
     else
         hos_log("pad speaker: the pad's sound %s (path %d, volume %d, gain %d)%s", to == TO_SPEAKER ? "to its speaker" : "back to its jack",
                 e[DS_AUDIO_FLAGS] >> 4, e[DS_SPEAKER_VOLUME], e[DS_AUDIO_FLAGS2], sent ? "" : ": the pad did not take the report");
@@ -382,29 +391,41 @@ static int pad_route_own(void *pad, int to) {
    endpoint (Linux for now) the speaker never shares it, and the vibration plays as before) */
 static int vibration_stream(void *pad) {
     if (!pad || rh_usb_owner() != pad || !rh_usb_alive()) return 0;
-    if (riding) return 1;
+    if (atomic_read(&riding)) return 1;
     const int token = rh_usb_token();
     return token >= 0 && hos_sdl_pad_audio_endpoint(pad) == token;
 }
 
 static void close_endpoint(const char *why) {
-    if (!stream && !riding) return;
+    if (!stream && !atomic_read(&riding)) return;
     InterlockedExchange(&stream_on, 0);
+    InterlockedExchange(&route_state, 0);
     InterlockedExchange(&route_all, 0), InterlockedExchange(&route_hp, 0);
     if (stream) hos_sdl_audio_close(stream);   /* (waits for the pull) */
     stream = NULL;
     InterlockedExchange(&riding, 0);
+    AcquireSRWLockExclusive(&ring_lock);
     hos_log("pad speaker: closed (%s); %ld under-runs, %ld trims, %.1f ms buffered on average (target %.1f ms)", why,
-            (long)underruns, (long)trims, fill_n ? fill_sum / fill_n * 1000.0 / HOS_PAD_SPEAKER_RATE : 0.0,
-            target * 1000.0 / HOS_PAD_SPEAKER_RATE);
+            (long)atomic_read(&underruns), (long)atomic_read(&trims), fill_n ? fill_sum / fill_n * 1000.0 / HOS_PAD_SPEAKER_RATE : 0.0,
+            atomic_read(&target) * 1000.0 / HOS_PAD_SPEAKER_RATE);
     fill_sum = 0, fill_n = 0;
+    ReleaseSRWLockExclusive(&ring_lock);
 }
 
 static void speaker_pad(void *pad, int wired);
 
 void hos_pad_speaker_pad(void *pad, int wired) {
-    if (closing || InterlockedCompareExchange(&gate, 1, 0)) return;   /* (the shutdown has it: next second) */
-    if (!closing) speaker_pad(pad, wired);
+    if (atomic_read(&closing) || InterlockedCompareExchange(&gate, 1, 0)) return;   /* (the shutdown has it: next second) */
+    if (!atomic_read(&closing)) speaker_pad(pad, wired);
+    InterlockedExchange(&gate, 0);
+}
+
+void hos_pad_speaker_forget(void *pad) {
+    while (InterlockedCompareExchange(&gate, 1, 0)) Sleep(1);
+    if (pad && pad == stream_pad) {
+        close_endpoint("the pad disconnected");
+        stream_pad = NULL;
+    }
     InterlockedExchange(&gate, 0);
 }
 
@@ -413,7 +434,7 @@ static void headphones(void *pad) {
     int plugged = env_int("HOS_PAD_SPEAKER_HEADPHONES", -1, 0, 1);
     if (plugged < 0) plugged = pad ? hos_sdl_pad_headphones(pad) : 0;
     if (plugged < 0) plugged = 0;
-    if (plugged != hp_plugged) hos_log("pad speaker: headphones %s the pad's jack", plugged ? "in" : "out of");
+    if (plugged != atomic_read(&hp_plugged)) hos_log("pad speaker: headphones %s the pad's jack", plugged ? "in" : "out of");
     InterlockedExchange(&hp_plugged, plugged);
 }
 
@@ -429,27 +450,30 @@ static void start(void *pad, int to, void *own, const char *how) {
     if (!pad_route(pad, to)) { close_endpoint("output report rejected"); return; }
     stream_to = to;
     InterlockedExchange(&stream_on, 1);
+    InterlockedExchange(&route_state, all_route() ? 2 : 1);
     hos_log("pad speaker: playing on the DualSense's endpoint (%s)", how);
     if (env_int("HOS_PAD_SPEAKER_TEST", 0, 0, 1)) hos_pad_speaker_test();
 }
 
 static void speaker_pad(void *pad, int wired) {
-    const LONG volume_was = volume, hp_volume_was = hp_volume;
+    candidate_pad = wired != 0 ? pad : NULL;
+    const LONG volume_was = atomic_read(&volume), hp_volume_was = atomic_read(&hp_volume);
     settings();
     headphones(wired == 0 ? NULL : pad);
     const int to = hp_route() ? TO_HEADPHONES : TO_SPEAKER;
-    const int playing = stream || riding;
+    const int playing = stream || atomic_read(&riding);
     if (playing && pad && pad == stream_pad && wanted() &&
-        (to != stream_to || all_route() != route_all || (to == TO_HEADPHONES && hp_volume != hp_volume_was))) {
+        (to != stream_to || all_route() != atomic_read(&route_all) || (to == TO_HEADPHONES && atomic_read(&hp_volume) != hp_volume_was))) {
         AcquireSRWLockExclusive(&ring_lock);
         InterlockedExchange(&stream_on, 0);
+        InterlockedExchange(&route_state, 0);
         InterlockedExchange((volatile LONG *)&ring_r, ring_w);
         InterlockedExchange(&primed, 0);
         shape_reset();
         InterlockedExchange(&route_all, all_route());   /* (plugged, pulled, or the menu's rows moved: the pad told again) */
         ReleaseSRWLockExclusive(&ring_lock);
         /* Closing the SDL stream also discards samples already pulled from the ring. */
-        if (riding) {
+        if (atomic_read(&riding)) {
             if (!rh_usb_restart_audio()) {
                 pad_route(pad, to);
                 close_endpoint("the vibration stream would not reopen");
@@ -466,7 +490,8 @@ static void speaker_pad(void *pad, int wired) {
         if (!pad_route(pad, to)) { close_endpoint("output report rejected"); return; }
         stream_to = to;
         InterlockedExchange(&stream_on, 1);
-    } else if (playing && volume != volume_was && to == TO_SPEAKER) {
+        InterlockedExchange(&route_state, all_route() ? 2 : 1);
+    } else if (playing && atomic_read(&volume) != volume_was && to == TO_SPEAKER) {
         hos_pad_speaker_test();   /* the menu's volume moved: a tone at the new one */
     }
     if (!wanted() || !pad || wired == 0) {
@@ -480,20 +505,22 @@ static void speaker_pad(void *pad, int wired) {
     if (playing && pad != stream_pad) close_endpoint("another DualSense");
     if (stream && !hos_sdl_audio_alive(stream)) close_endpoint("the endpoint went away");
     const int ride = vibration_stream(pad);
-    if (riding && !ride) {   /* the vibration let its stream go: ours from here */
+    if (atomic_read(&riding) && !ride) {   /* the vibration let its stream go: ours from here */
         InterlockedExchange(&stream_on, 0);
+        InterlockedExchange(&route_state, 0);
         InterlockedExchange(&riding, 0);
         hos_log("pad speaker: the vibration's stream is gone: our own");
     }
     if (stream && ride) {   /* the vibration opened its stream: ours goes, its carries the sound */
         InterlockedExchange(&stream_on, 0);
+        InterlockedExchange(&route_state, 0);
         void *own = stream;
         stream = NULL;
         hos_sdl_audio_close(own);
         start(pad, to, NULL, "with the vibration's stream");
         return;
     }
-    if (stream || riding) return;
+    if (stream || atomic_read(&riding)) return;
     if (ride) {
         start(pad, to, NULL, "with the vibration's stream");
         return;
@@ -517,9 +544,9 @@ static void speaker_pad(void *pad, int wired) {
     start(pad, to, s, "its own stream");
 }
 
-int hos_pad_speaker_active(void) { return stream_on && !route_all; }
-int hos_pad_speaker_headphones_all(void) { return stream_on && route_all; }
-int hos_pad_speaker_tv_delay(void) { return stream_on && !route_all ? (int)tv_delay : 0; }
+int hos_pad_speaker_active(void) { return atomic_read(&route_state) == 1; }
+int hos_pad_speaker_headphones_all(void) { return atomic_read(&route_state) == 2; }
+int hos_pad_speaker_tv_delay(void) { return atomic_read(&route_state) == 1 ? (int)atomic_read(&tv_delay) : 0; }
 
 void hos_pad_speaker_ocarina_seen(void) {
     InterlockedExchange(&ocarina_ms, (LONG)(hos_now_ns() / 1000000));
@@ -528,20 +555,27 @@ void hos_pad_speaker_ocarina_seen(void) {
 int hos_pad_speaker_rumble_percent(void) {   /* (the pads' poll: while an ocarina sound played on the pad in the last 200 ms) */
     static int percent = -1;
     if (percent < 0) percent = env_int("HOS_PAD_SPEAKER_OCARINA_RUMBLE", 50, 0, 100);
-    const LONG since = (LONG)(hos_now_ns() / 1000000) - ocarina_ms;   /* (ms; the 32 bits wrap only past 24 days) */
-    return stream_on && !route_hp && ocarina_seen && since >= 0 && since < 200 ? percent : 100;
+    const uint32_t since = (uint32_t)(hos_now_ns() / 1000000) - (uint32_t)atomic_read(&ocarina_ms);
+    return atomic_read(&route_state) == 1 && !atomic_read(&route_hp) && atomic_read(&ocarina_seen) && since < 200 ? percent : 100;
+}
+int hos_pad_speaker_pad_rumble_percent(void *pad) {
+    if (InterlockedCompareExchange(&gate, 1, 0)) return 100;
+    const int percent = pad && pad == stream_pad ? hos_pad_speaker_rumble_percent() : 100;
+    InterlockedExchange(&gate, 0);
+    return percent;
 }
 
 int hos_pad_speaker_test(void) {
-    if (!stream_on) return 0;
+    if (!atomic_read(&stream_on)) return 0;
     InterlockedExchange(&test_left, TEST_FRAMES);
     return 1;
 }
 
 void hos_pad_speaker_shutdown(void) {
     InterlockedExchange(&closing, 1);
-    for (int i = 0; i < 500 && InterlockedCompareExchange(&gate, 1, 0); i++) Sleep(1);   /* (the poll's turn ends) */
-    if ((stream || riding) && stream_pad) pad_route(stream_pad, TO_JACK);
+    while (InterlockedCompareExchange(&gate, 1, 0)) Sleep(1);   /* the pad must stay open until the poll finishes */
+    if ((stream || atomic_read(&riding)) && stream_pad) pad_route(stream_pad, TO_JACK);
     close_endpoint("the game is closing");
     stream_pad = NULL;
+    InterlockedExchange(&gate, 0);
 }

@@ -118,6 +118,7 @@ int main(int argc, char **argv) {
         return 0;
     }
     if (!strcmp(argv[1], "modes")) {   /* HOS_PAD_SPEAKER_UI=0, HOS_PAD_SPEAKER_OCARINA=1, HOS_PAD_SPEAKER_AGONY=7 */
+        hos_pad_speaker_pad(NULL, 0);
         CHECK(hos_pad_speaker_mode(AUDIO_SOURCE_NONE) == HOS_PAD_SPEAKER_OFF && hos_pad_speaker_mode(AUDIO_SOURCE_CLASSES) == HOS_PAD_SPEAKER_OFF);
         CHECK(hos_pad_speaker_mode(-3) == HOS_PAD_SPEAKER_OFF);
         CHECK(hos_pad_speaker_mode(AUDIO_SOURCE_NAVI_VOICE) == HOS_PAD_SPEAKER_ONLY && hos_pad_speaker_mode(AUDIO_SOURCE_NAVI_SOUND) == HOS_PAD_SPEAKER_BOTH);

@@ -11,7 +11,7 @@ from pathlib import Path
 import subprocess
 import tempfile
 
-RUN_ALL_ARGS = ["--cc", "gcc"]
+RUN_ALL_ARGS = []
 ROOT = Path(__file__).resolve().parents[1]
 
 FIXTURE = r"""
@@ -186,7 +186,7 @@ int main(void) {
 
 def main():
     parser = argparse.ArgumentParser()
-    parser.add_argument("--cc", default="gcc")
+    parser.add_argument("--cc", default=os.environ.get("CC", "cc"))
     args = parser.parse_args()
     with tempfile.TemporaryDirectory() as tmp:
         source = Path(tmp) / "audio_source_test.c"

@@ -13,7 +13,7 @@ import subprocess
 import tempfile
 from pathlib import Path
 
-RUN_ALL_ARGS = ["--cc", "gcc"]
+RUN_ALL_ARGS = []
 ROOT = Path(__file__).resolve().parents[1]
 
 PRELUDE = r'''
@@ -87,7 +87,7 @@ def block(source, marker):
 
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
-    parser.add_argument("--cc", default=os.environ.get("CC", "gcc"))
+    parser.add_argument("--cc", default=os.environ.get("CC", "cc"))
     args = parser.parse_args()
     sdl = (ROOT / "host" / "hos_sdl.c").read_text(encoding="utf-8")
     reader = sdl[sdl.index("static void *hp_dev, *hp_pad;"):sdl.index("#undef CALL", sdl.index("static void *hp_dev"))]

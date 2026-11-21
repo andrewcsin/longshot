@@ -22,7 +22,8 @@ static void hos_log(const char *format, ...) { (void)format; }
    the samples' address it expects; -1 for a buffer that starts no asset. */
 enum { AUDIO_SOURCE_NONE };
 static int hos_pad_speaker_active(void) { return 1; }
-static void hos_audio_source_load(void) {}
+static void hos_audio_source_load_async(void) {}
+static int hos_audio_source_ready(void) { return 1; }
 static int source_answer = -1, source_asked;
 static uint64_t source_data;
 static int hos_audio_source_of(uint64_t data, uint32_t *crc) { source_asked++, source_data = data, *crc = 0x1234; return source_answer; }

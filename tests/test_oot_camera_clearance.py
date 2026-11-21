@@ -11,17 +11,27 @@ import contextlib
 import io
 import os
 from pathlib import Path
+import shutil
 import subprocess
 import sys
 import tempfile
 from types import SimpleNamespace
 
-RUN_ALL_ARGS = ["--cc", "gcc"]
 ROOT = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(ROOT / "nx2"))
+sys.path.insert(0, str(ROOT / "tests"))
 import oot_wide  # noqa: E402
+import kit  # noqa: E402,F401
+import toolchain  # noqa: E402
+from run_all import bundled_mingw  # noqa: E402
 
-SITES = ((0x71a844, 0xbd451e6a, 10), (0x71b624, 0xbd451e6e, 14))
+# Authored from Arm ARM LDR SIMD/FP unsigned-immediate fields: size=10,
+# V=1, opc=01, imm12=0x51c/4, Rn=19, Rt=10 or 14.
+def ldr_s(rt):
+    return (2 << 30) | (0b111 << 27) | (1 << 26) | (1 << 24) | (1 << 22) | ((0x51c // 4) << 10) | (19 << 5) | rt
+
+
+SITES = ((0x71a844, ldr_s(10), 10), (0x71b624, ldr_s(14), 14))
 
 
 class Image:
@@ -44,10 +54,18 @@ FIXTURE = r'''
 #include <math.h>
 #include <stdint.h>
 #include <stdio.h>
+#include <stdarg.h>
 #include <stdlib.h>
 #include <string.h>
 typedef struct { uint64_t x[32], vreg[32][2]; } Ctx;
 volatile float hos_wide_ratio;
+void hos_log(const char *fmt, ...) {
+    va_list args;
+    va_start(args, fmt);
+    vfprintf(stderr, fmt, args);
+    fputc('\n', stderr);
+    va_end(args);
+}
 #define CHECK(x) do { if (!(x)) { fprintf(stderr, "FAIL:%d %s\n", __LINE__, #x); exit(1); } } while (0)
 static void a64_vset64(uint64_t v[2], uint64_t bits) { v[0] = bits; v[1] = 0; }
 static void apply(Ctx *c, unsigned site) {
@@ -87,8 +105,8 @@ int main(void) {
         for (unsigned i = 0; i < sizeof shapes / sizeof shapes[0]; i++) {
             float r = shapes[i];
             check(site, r, r, 1);
-            check(site, r, r + .009f, 1);
-            check(site, r, r - .009f, 1);
+            check(site, r, r + .009f, 0);
+            check(site, r, r - .009f, 0);
             check(site, r, r + .011f, 0);
             check(site, r, r - .011f, 0);
             check(site, r, 16.0f/9.0f, 0);
@@ -96,6 +114,7 @@ int main(void) {
             check(site, r, NAN, 0);
             check(site, r, INFINITY, 0);
         }
+        check(site, 2312.0f/1440.0f, 16.0f/10.0f, 0);
         check(site, 0, 32.0f/9.0f, 0); /* normal host value at 16:9 */
         check(site, 0, 0, 0);
         check(site, -1, -1, 0);
@@ -113,8 +132,16 @@ int main(void) {
 
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
-    parser.add_argument("--cc", default="gcc")
+    parser.add_argument("--cc")
     args = parser.parse_args()
+    bundled_mingw()
+    cc = args.cc or os.environ.get("CC")
+    if not cc:
+        cc = toolchain.find("clang", host=True)
+        if not os.path.isfile(cc):
+            cc = shutil.which("gcc") or shutil.which("cc") or cc
+    flags = (toolchain.native_target(host=True) + toolchain.native_link(host=True)
+             if os.name == "nt" and "clang" in os.path.basename(cc).lower() and toolchain.mingw(host=True) else [])
     words = {oot_wide.MAIN + off: word for off, word, _ in oot_wide.SITES}
     words.update({oot_wide.MAIN + off: word for off, word, _ in SITES})
     after, _ = installed(words)
@@ -123,14 +150,14 @@ def main():
     fixture = FIXTURE
     for i, (off, _, _) in enumerate(SITES):
         fixture = fixture.replace("SITE_%d" % i, after.get(oot_wide.MAIN + off, ""))
-    flags = subprocess.CREATE_NO_WINDOW | subprocess.BELOW_NORMAL_PRIORITY_CLASS if os.name == "nt" else 0
+    creationflags = subprocess.CREATE_NO_WINDOW | subprocess.BELOW_NORMAL_PRIORITY_CLASS if os.name == "nt" else 0
     with tempfile.TemporaryDirectory(prefix="camera-clearance-") as temporary:
         folder = Path(temporary)
         source, executable = folder / "fixture.c", folder / "fixture.exe"
         source.write_text(fixture, encoding="utf-8")
-        for command in ([args.cc, "-std=c11", "-O2", "-Wall", "-Wextra", "-Werror", str(source), "-o", str(executable)],
+        for command in ([cc, *flags, "-std=c11", "-O2", "-Wall", "-Wextra", "-Werror", str(source), "-o", str(executable)],
                         [str(executable)]):
-            run = subprocess.run(command, creationflags=flags, capture_output=True, text=True,
+            run = subprocess.run(command, creationflags=creationflags, capture_output=True, text=True,
                                  encoding="utf-8", errors="replace", timeout=30)
             print(run.stdout, end="")
             print(run.stderr, end="", file=sys.stderr)

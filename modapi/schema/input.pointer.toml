@@ -10,7 +10,7 @@ name = "capture"
 since = "0.1"
 permission = "input.read"
 contexts = ["mod"]
-doc = """Takes the mouse's movement from the game's mouse look while the mod's own window has the focus or the mod holds \
+doc = """Takes the mouse's movement from the game's mouse look while one of the mod's own windows is open or the mod holds \
 the camera (`camera.override`); at other times the game keeps it and `moved` does not fire. One capture a mod at once: \
 a second while the first is live is a ContextError."""
 returns = { type = "PointerCapture", doc = "The capture, live until it is released or the mod stops." }

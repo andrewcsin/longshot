@@ -12,7 +12,7 @@
 > Mods that replace the game's files work today: see [Using mods](../user/using-mods.md).
 
 <!-- generated:version -->
-This guide describes API **0.1** (schema sha256 `c5118655ce6c761e`).
+This guide describes API **0.1** (schema sha256 `874bf1a39e324083`).
 <!-- /generated:version -->
 The tables marked *from the schema* below are written by the API's generator, as are the [reference](reference.md)
 and the [permission table](permissions.md), so they always say what the API really has.
@@ -416,13 +416,11 @@ The API is a few modules, each imported by name. *From the schema:*
 | `longshot/native` | Native source mods (spec 8.6): functions the mod's own C or C++ exports, built on the player's PC from its `native/` folder, called by name with plain values. | `call` | `none` | [longshot/native](reference.md#longshotnative) |
 | `longshot/content` | The content stage (spec 6.2): what a mod adds to the game (items, actors, models, placements, texts, flags, behaviour trees), declared once by its `content` module while the game starts; and, from a mod's entry, facts read from the game's data after the mods' changes (`read`). | `item`, `actor`, `model`, `place`, `change`, `text`, `flag`, `tree`, `read` | `content.add`, `content.read` | [longshot/content](reference.md#longshotcontent) |
 | `longshot/audio` | The mod's own sounds: WAV and Ogg Vorbis files of its folder, played over the game's sound, as they are or placed in the world (at a point, or on an actor) and heard from the camera. | `load`, `play`, `playAt`, `playOn` | `audio` | [longshot/audio](reference.md#longshotaudio) |
-| `longshot/mods` | Other mods (spec 9.8): their exports (`import . | [mods-together.md](mods-together.md) | `mods.inspect`, `mods.control` | [longshot/mods](reference.md#longshotmods) |
+| `longshot/mods` | Other mods (spec 9.8): their exports (`import ... from "mod:owner/name"`, or `load()` for an optional one), their events, registries several mods add to, and claims. | [mods-together.md](mods-together.md) | `mods.inspect`, `mods.control` | [longshot/mods](reference.md#longshotmods) |
 | `longshot/net` | The network (spec 9.4): WebSockets and HTTPS to the origins the manifest's `net` declares and the player granted, made by Longshot's network engine (the sandbox's broker when the game is confined); what arrives is heard at a serial phase. | [net.md](net.md) | `net:<origin>`, `net:*`, `net.lan` | [longshot/net](reference.md#longshotnet) |
 | `longshot/ipc` | Local IPC (spec 9.4.1): a Unix socket or a Windows named pipe of another program on this PC, one the manifest's `ipc` declares, opened by Longshot's network engine (the sandbox's broker when the game is confined); its bytes are heard at a serial phase. | [ipc.md](ipc.md) | `ipc` | [longshot/ipc](reference.md#longshotipc) |
 | `longshot/worker` | Workers (spec 7.4): a mod starts an interpreter of its own on a host thread for heavy work, and the two talk by messages. | [workers.md](workers.md) | (none) | [longshot/worker](reference.md#longshotworker) |
 | `longshot/behaviour` | Scripted components (the actor kit): a mod's own behaviour, attached to actor types (its new actors' `scripts`, or `attach()` for the game's), run from the actors' events and the frame's snapshot at the rate the component asks, each actor with a state of its own. | [behaviour.md](behaviour.md) | `actors.read` | [longshot/behaviour](reference.md#longshotbehaviour) |
-
-Reserved for later versions (importing one is refused, naming why): .
 <!-- /generated:modules -->
 
 Every function is listed with its arguments, result, permission and errors in the [reference](reference.md).

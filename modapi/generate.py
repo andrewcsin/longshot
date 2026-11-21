@@ -3394,7 +3394,7 @@ def guide_blocks(s):
             continue
         nss = [n for n in s["namespaces"] if n["module"] == m["name"]]
         perms = sorted({x["permission"] for n in nss for x in n["functions"] + n["events"] + n["filters"]})
-        first = " ".join(m["doc"].split()).split(". ")[0].rstrip(".") + "."
+        first = re.split(r"(?<!\.)\. ", " ".join(m["doc"].split()))[0].rstrip(".") + "."
         if m["js"]:
             mods.append("| `%s` | %s | [%s](%s) | %s | [%s](reference.md#%s) |" % (
                 m["name"], first, m["guide"], m["guide"],
@@ -3404,8 +3404,9 @@ def guide_blocks(s):
             m["name"], first, ", ".join("`%s`" % x for x, _, _ in module_exports(s, m)),
             ", ".join("`%s`" % p for p in perms), m["name"], md_anchor(m["name"])))
     reserved = ", ".join("`%s`" % m["name"] for m in s["modules"] if m["reserved"])
-    mods.append("")
-    mods.append("Reserved for later versions (importing one is refused, naming why): %s." % reserved)
+    if reserved:
+        mods.append("")
+        mods.append("Reserved for later versions (importing one is refused, naming why): %s." % reserved)
     ev = ["| Event | Module | Fires | Thread | Order | Permission | Carries |", "|---|---|---|---|---|---|---|"]
     phases = [p["name"] for p in s["phases"]]
     evs = sorted([(n, e) for n in s["namespaces"] for e in n["events"]],

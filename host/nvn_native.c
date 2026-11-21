@@ -1176,15 +1176,17 @@ static void wait_note(int kind, int64_t t0) {
    of no time, the core can go to a waiter and this thread then waits for one (vc_acquire: up to a time slice when the
    holder is as good). A thread with no core (one that escaped a long wait for one, or inside an outer block) goes the
    usual way, so an escaped thread still takes a free core after the call. nvnSyncWait is not changed: its second probe
-   can flush queued work and take the renderer's locks even at timeout 0, so the core is given up around it. Read once,
-   through an atomic (two first callers may both read it: both have the same value), said once in the log */
+   can flush queued work and take the renderer's locks even at timeout 0, so the core is given up around it. The 5 s
+   "vcores:" line counts the acquires that kept their core (hos_vcore_kept). Read once, through an atomic (two first
+   callers may both read it: both have the same value), said once in the log with virtual cores on (without them
+   there is no core to keep) */
 static int no_idle_away(void) {
     static int v = -1;
     int on = __atomic_load_n(&v, __ATOMIC_RELAXED);
     if (on >= 0) return on;
     on = env_on("HOS_NVN_NO_IDLE_AWAY");
     int unread = -1;
-    if (__atomic_compare_exchange_n(&v, &unread, on, 0, __ATOMIC_RELAXED, __ATOMIC_RELAXED) && on)
+    if (__atomic_compare_exchange_n(&v, &unread, on, 0, __ATOMIC_RELAXED, __ATOMIC_RELAXED) && on && hos_vcores_on())
         hos_log("nvn: the virtual core is kept across an nvnWindowAcquireTexture with no pacing to sleep for (HOS_NVN_NO_IDLE_AWAY)");
     return on;
 }
@@ -2666,10 +2668,12 @@ NV(nvnWindowAcquireTexture) {
         const int active = o->active ? o->active : o->ntex;
         if (no_idle_away() && hos_vcore_held()) {   /* (HOS_NVN_NO_IDLE_AWAY: the core kept when there is no sleep) */
             const int64_t until = hos_vi_native_until(active);
-            if (until) {   /* (as below; the pacing's deadline kept, its sleep counted apart from the wait for a core) */
+            if (until > hos_now_ns()) {   /* (as below; the deadline kept, its sleep counted apart from the wait for a core) */
                 const int away = hos_vcore_away();
                 hos_vi_native_sleep_until(until);
                 if (away) hos_vcore_back();
+            } else {
+                hos_vcore_kept();   /* (the 5 s "vcores:" line's count: the path ran) */
             }
         } else {
             const int away = hos_vcore_away();

@@ -212,6 +212,7 @@ int hos_vcores_on(void);
 int hos_vcore_away(void);
 void hos_vcore_back(void);
 int hos_vcore_held(void);   /* 1 while the calling guest thread holds a core */
+void hos_vcore_kept(void);  /* HOS_NVN_NO_IDLE_AWAY: an unpaced window acquire kept its core (the 5 s "vcores:" line) */
 void hos_vcore_checkpoint(void);
 /* HOS_CHAIN=<path> (hos_chain.c, diagnostic): blocks, wake-ups, sleeps and presents of the guest threads for
    scripts/perf.py chain's critical path. kind: a wait that blocks begins / ends, a signal that can end one, a sleep begins /

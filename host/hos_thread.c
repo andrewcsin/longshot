@@ -1819,6 +1819,7 @@ static HosThread *vc_owner[8];
 static HosThread *vc_queue[1024];
 static int vc_nq;
 static struct { int64_t takes, waits, wait_ns, max_ns, escapes, kicks, yields, boosts, long_waits, since; } vc_st;
+static int64_t vc_kept;   /* (hos_vcore_kept, outside vc_lock: atomic) */
 
 int hos_vcores_on(void) {
     static int on = -1;
@@ -1968,10 +1969,11 @@ static void vc_stats_locked(int64_t now) {
     if (!vc_st.since) vc_st.since = now;
     if (now - vc_st.since < 5000000000LL) return;
     hos_log("vcores: %lld takes, %lld waits (mean %.0f us, longest %.1f ms, %lld over HOS_VCORE_LOG_MS), %lld kicks, %lld yields, "
-            "%lld starved grants, %lld escapes in %.0f s",
+            "%lld starved grants, %lld escapes, %lld unpaced acquires kept their core (HOS_NVN_NO_IDLE_AWAY) in %.0f s",
             (long long)vc_st.takes, (long long)vc_st.waits, vc_st.waits ? vc_st.wait_ns / 1e3 / vc_st.waits : 0.0,
             vc_st.max_ns / 1e6, (long long)vc_st.long_waits, (long long)vc_st.kicks, (long long)vc_st.yields,
-            (long long)vc_st.boosts, (long long)vc_st.escapes, (now - vc_st.since) / 1e9);
+            (long long)vc_st.boosts, (long long)vc_st.escapes, (long long)__atomic_exchange_n(&vc_kept, 0, __ATOMIC_RELAXED),
+            (now - vc_st.since) / 1e9);
     memset(&vc_st, 0, sizeof vc_st);
     vc_st.since = now;
 }
@@ -2194,6 +2196,9 @@ int hos_vcore_held(void) {
     HosThread *t = cur;
     return hos_vcores_on() && t && t->vc_held;
 }
+/* HOS_NVN_NO_IDLE_AWAY (nvn_native.c): an nvnWindowAcquireTexture with no pacing to sleep for kept its core; the 5 s
+   line counts them, so a run shows whether the switch's path ran at all */
+void hos_vcore_kept(void) { __atomic_fetch_add(&vc_kept, 1, __ATOMIC_RELAXED); }
 void hos_vcore_back(void) {
     HosThread *t = cur;
     if (!hos_vcores_on() || !t) return;
@@ -2240,6 +2245,7 @@ int hos_cv_sleep(void *cv, void *lk, unsigned ms) {
 int hos_vcores_on(void) { return 0; }
 int hos_vcore_away(void) { return 0; }
 int hos_vcore_held(void) { return 0; }
+void hos_vcore_kept(void) {}
 void hos_vcore_back(void) {}
 void hos_vcore_checkpoint(void) {}
 void hos_vcore_yield(void) {}

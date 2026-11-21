@@ -229,7 +229,8 @@ int hos_vi_native_interval(Ctx *c, int requested) {
    that behaviour */
 static int64_t shown_at[16];
 static volatile LONG64 shown_count;
-/* The pacing's deadline for this acquire (ns, hos_now_ns's clock), or 0 when there is nothing to sleep for */
+/* The pacing's deadline for this acquire (ns, hos_now_ns's clock; it may have passed already), or 0 when there is none.
+   It reads no clock: hos_vi_native_sleep_until takes the one sample main's acquire took */
 int64_t hos_vi_native_until(int active) {
     static int no_pacing = -1, double_buffered = -1;
     if (no_pacing < 0) no_pacing = env_on("HOS_NO_PACING");
@@ -240,7 +241,7 @@ int64_t hos_vi_native_until(int active) {
         const int64_t n = shown_count, frame = n - active + 1;   /* (the frame whose showing frees this texture) */
         until = frame >= 0 && frame < n ? shown_at[frame & 15] : 0;
     }
-    return until > hos_now_ns() ? until : 0;
+    return until;
 }
 /* Sleeps until the deadline, the time left taken now, and counts the sleep as the pacing's. A caller that gives its
    virtual core up around it (nvn_native.c) does so outside: the wait to take one again is not the pacing's */

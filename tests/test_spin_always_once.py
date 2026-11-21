@@ -115,7 +115,8 @@ static int64_t hos_spin_ns(void) { return 20000; }
 static int spins(void) {
     Obj o = {4, 0};
     int n = 0, misses;
-    for (int i = 0; i < 64; i++) n += spin_begin(&o, &misses);
+    int64_t ns;
+    for (int i = 0; i < 64; i++) n += spin_begin(&o, &misses, &ns);
     return n;
 }
 static int set_switch(const char *v) {

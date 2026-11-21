@@ -465,11 +465,11 @@ static void poke_multiwait(Obj *o) {
 #include <emmintrin.h>
 /* HOS_SPIN_ALWAYS (gpu/vk/switches.def), read at the first spin: spin_adaptive is -1 until then. Threads spinning for
    the first time at once: one reads it under spin_adaptive_lock, the others wait there for its value; after that, one
-   atomic load per spin */
+   atomic load per spin. *ns: the calling thread's spin (hos_spin_ns, read once here for the caller) */
 static int spin_adaptive = -1;
 static SRWLOCK spin_adaptive_lock = SRWLOCK_INIT;
-static int spin_begin(Obj *o, int *misses) {
-    if (hos_spin_ns() <= 0) return 0;
+static int spin_begin(Obj *o, int *misses, int64_t *ns) {
+    if ((*ns = hos_spin_ns()) <= 0) return 0;
     int adaptive = __atomic_load_n(&spin_adaptive, __ATOMIC_RELAXED);
     if (adaptive < 0) {
 #ifdef HOS_TEST_SPIN_LOCK_TIME
@@ -502,9 +502,10 @@ static void spin_end(Obj *o, int misses, int ok) {
    (hos_spin_ns() 0): the sleep's own spin is then the only one, as before */
 static int spin_until_set(Obj *o, volatile int *flag) {
     int misses;
+    int64_t ns;
     if (__atomic_load_n(flag, __ATOMIC_RELAXED) > 0) return 0;
-    if (!spin_begin(o, &misses)) return hos_spin_ns() > 0;
-    const int64_t end = hos_now_ns() + hos_spin_ns();
+    if (!spin_begin(o, &misses, &ns)) return ns > 0;
+    const int64_t end = hos_now_ns() + ns;
     for (;;) {
         for (int i = 0; i < 16; i++) {
             if (__atomic_load_n(flag, __ATOMIC_RELAXED) > 0) {
@@ -521,8 +522,9 @@ static int spin_until_set(Obj *o, volatile int *flag) {
 }
 static void spin_until_free(Obj *o) {
     int misses;
-    if (!__atomic_load_n(&o->owner, __ATOMIC_RELAXED) || !spin_begin(o, &misses)) return;
-    const int64_t end = hos_now_ns() + hos_spin_ns();
+    int64_t ns;
+    if (!__atomic_load_n(&o->owner, __ATOMIC_RELAXED) || !spin_begin(o, &misses, &ns)) return;
+    const int64_t end = hos_now_ns() + ns;
     for (;;) {
         for (int i = 0; i < 16; i++) {
             if (!__atomic_load_n(&o->owner, __ATOMIC_RELAXED)) {

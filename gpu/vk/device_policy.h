@@ -473,6 +473,13 @@ struct DevicePolicy {
     // main outdoor area (#238). On an RTX 3090 (Linux) the waits are 0.04-0.2 ms and the rule changed nothing measurable.
     // RX_VK_READBACK_LATE (its rules, read at the site; set, it replaces this). Read (vk_replay.cpp readback_late_wanted)
     bool readback_late_newest = false;
+    // A discrete card on RADV: the 0x40 and 0x2000 ranges are read without their wait too, beside the culling camera block
+    // (readback_late.h default_sizes). On an RX 9070 XT (RADV, 1440p) RX_VK_LOG_READBACK_RANGES found them and the camera
+    // block most of the readback wait, and reading the three late shortened the median frame 3.6 to 10.7% on five of six
+    // legs of a heavy route, Market, Castle Town and Hyrule Field (#1668). The exposure meter (0xc0, 0x1040) and Hyrule
+    // Field's culling tables still wait. Not off RADV: an RTX 3090's waits are 0.04-0.2 ms (above).
+    // RX_VK_READBACK_LATE (set, it replaces this). Read (vk_replay.cpp readback_late_wanted)
+    bool readback_late_more = false;
     // Every driver: the window's next image asked for right after each present, on the presenter thread (vk_replay.cpp
     // acquire_ahead_wanted), so the wait for it overlaps the next frame's work. AMD's driver on Windows hands the image back
     // from vkAcquireNextImageKHR at once and the wait is in the acquire's fence, which a window's composition signals a few
@@ -654,6 +661,7 @@ inline DevicePolicy device_policy(const DeviceFacts& f) {
                             std::strstr(f.driver_info, "proprietary shader compiler");
     p.gpu_clock_peak = f.amd() && f.deck_apu();
     p.readback_late_newest = f.handheld();
+    p.readback_late_more = f.radv() && f.discrete();
     p.acquire_ahead = true;   // (every driver; not under frame generation or FIFO: vk_replay.cpp acquire_ahead_wanted)
     p.pcache_small_pc = !f.windows && f.driver_id == VK_DRIVER_ID_NVIDIA_PROPRIETARY && (f.ram >> 20) && (f.ram >> 20) <= 20480;
     p.bc_small_runs = f.radv() || f.driver_id == VK_DRIVER_ID_NVIDIA_PROPRIETARY || f.amd_win();
@@ -883,6 +891,7 @@ template <class Line> void device_policy_log(const DevicePolicy& p, const Device
         l.flag("fsr4_compact_builds", p.fsr4_compact_builds);
         l.flag("gpu_clock_peak", p.gpu_clock_peak);
         l.flag("readback_late_newest", p.readback_late_newest);
+        l.flag("readback_late_more", p.readback_late_more);
         l.flag("acquire_ahead", p.acquire_ahead, p.set(Sw::acquire_ahead));
         l.flag("pcache_small_pc", p.pcache_small_pc);
         l.flag("bc_small_runs", p.bc_small_runs);

@@ -3667,14 +3667,18 @@ bool readback_late_wanted(uint64_t size, bool newest) {
     static const readback_late::Rules rules = [] {
         const char* e = getenv("RX_VK_READBACK_LATE");
         readback_late::Rules r = readback_late::parse(e);
-        if (!e || !*e) {   // (unset: the culling camera block on every PC, and on a handheld the newest submission's too)
-            r.sizes = readback_late::default_sizes();
-            r.newest = dev.policy.readback_late_newest;   // (device_policy.h)
+        // (unset: the culling camera block on every PC, on a handheld the newest submission's too, and on a discrete RADV card
+        // the 0x40 and 0x2000 ranges too)
+        if (!e || !*e) {
+            r.sizes = readback_late::default_sizes(dev.policy.readback_late_more);   // (device_policy.h)
+            r.newest = dev.policy.readback_late_newest;
         }
         if (r.any())
-            logf("vk: readbacks read without their wait: %s%s (newest %d, %d sizes)", e && *e ? "RX_VK_READBACK_LATE=" : "",
-                 e && *e ? e : r.newest ? "the culling camera block (0x3980) and the newest submission's (a handheld) by default"
-                                        : "the culling camera block (0x3980) by default", (int)r.newest, (int)r.sizes.size());
+            logf("vk: readbacks read without their wait: %s%s%s%s (newest %d, %d sizes)", e && *e ? "RX_VK_READBACK_LATE=" : "",
+                 e && *e ? e : "the culling camera block (0x3980)",
+                 e && *e ? "" : dev.policy.readback_late_more ? ", 0x40 and 0x2000 (a discrete RADV card)" : "",
+                 e && *e ? "" : r.newest ? " and the newest submission's (a handheld) by default" : " by default",
+                 (int)r.newest, (int)r.sizes.size());
         return r;
     }();
     return readback_late::wanted(rules, size, newest);

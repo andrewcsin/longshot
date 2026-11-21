@@ -3,7 +3,9 @@
 // before's. Unset: default_sizes(), the culling camera block's 0x3980 bytes on every PC, and on the Steam Deck and
 // handhelds `newest` too (device_policy.h readback_late_newest: +20% on a Steam Deck OLED) (below: the game reads it right
 // after submitting the work that fills it, so on the console it cannot count on that work being done either; the reads of it
-// were 40 to 45% of the readback wait on a Steam Deck). Every other read waits: the exposure meter, whose late read is the
+// were 40 to 45% of the readback wait on a Steam Deck). On a discrete RADV card the 0x40 and 0x2000 ranges too
+// (device_policy.h readback_late_more: with the camera block most of the readback wait on an RX 9070 XT, #1668). Every
+// other read waits: the exposure meter (0xc0 and 0x1040), whose late read is the
 // white flashes, and Hyrule Field's culling tables, not shown safe to read late. =0: no rule, every read waits. Two rules,
 // either is enough:
 //   newest       the range's writer is the newest submission handed out: the game reads it right after submitting the work
@@ -28,8 +30,12 @@ struct Rules {
     bool any() const { return newest || !sizes.empty(); }
 };
 
-/// The rule unset: the culling camera block's size
-inline std::vector<uint64_t> default_sizes() { return {0x3980}; }
+/// The rule unset: the culling camera block's size, and on a discrete RADV card (device_policy.h readback_late_more) the
+/// 0x40 and 0x2000 ranges too. Not the exposure meter's 0xc0 and 0x1040, nor Hyrule Field's culling tables: they wait
+inline std::vector<uint64_t> default_sizes(bool more = false) {
+    if (more) return {0x3980, 0x40, 0x2000};
+    return {0x3980};
+}
 
 inline Rules parse(const char* text) {
     Rules r;

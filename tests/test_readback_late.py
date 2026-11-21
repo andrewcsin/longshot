@@ -1,7 +1,9 @@
 """RX_VK_READBACK_LATE's rules (gpu/vk/readback_late.h; no game or GPU needed), and that vk_replay.cpp's invalidate asks them.
 
-Unset: default_sizes(), the culling camera block's 0x3980 bytes, read without its wait on every PC, and on a handheld
-(device_policy.h readback_late_newest) the newest submission's ranges too, every other readback waiting for its write-back;
+Unset: default_sizes(), the culling camera block's 0x3980 bytes, read without its wait on every PC; on a handheld
+(device_policy.h readback_late_newest) the newest submission's ranges too, and on a discrete RADV card (readback_late_more)
+the 0x40 and 0x2000 ranges too, the exposure meter's 0xc0 and 0x1040 still waiting; every other readback waits for its
+write-back;
 =0 (or words that are no rule): no rule, every readback waits. `newest` names the ranges whose writer is the newest
 submission handed out, a hex size the ranges of exactly that many bytes; either rule is enough. The rules as vk_replay.cpp's
 readback_late_wanted reads the switch are run from its source, in a process each (unset, =0, =newest, =c0), on a handheld
@@ -53,6 +55,14 @@ int main() {
           "the default: the culling camera block's size alone");
     check(wanted(unset, 0x3980, false) && !wanted(unset, 0x3981, true) && !wanted(unset, 0x8b040, true) && !wanted(unset, 64, true),
           "the default: that size read late, whoever wrote it; no other range, not even the newest submission's");
+    Rules more;
+    more.sizes = default_sizes(true);
+    check(more.any() && !more.newest && more.sizes.size() == 3, "a discrete RADV card's default: three sizes");
+    check(wanted(more, 0x3980, false) && wanted(more, 0x40, false) && wanted(more, 0x2000, false),
+          "a discrete RADV card's default: the camera block, 0x40 and 0x2000 read late, whoever wrote them");
+    check(!wanted(more, 0xc0, true) && !wanted(more, 0x1040, true) && !wanted(more, 0x8b040, true) && !wanted(more, 0x9b040, true),
+          "a discrete RADV card's default: the exposure meter (0xc0, 0x1040) and Hyrule Field's culling tables still wait");
+    check(default_sizes(false) == default_sizes(), "default_sizes(false) is every other PC's default");
     if (failures) return 1;
     std::printf("PASS: RX_VK_READBACK_LATE's rules\n");
     return 0;
@@ -67,9 +77,10 @@ WANTED = r"""
 #include <cstdlib>
 #include "readback_late.h"
 static void logf(const char*, ...) {}
-// (dev.policy's one field readback_late_wanted reads: device_policy.h sets it on a handheld, tests/test_device_policy.py
-// checks that; here TEST_HANDHELD says it)
-static struct { struct { bool readback_late_newest; } policy; } dev = {{std::getenv("TEST_HANDHELD") != nullptr}};
+// (dev.policy's two fields readback_late_wanted reads: device_policy.h sets the first on a handheld and the second on a
+// discrete RADV card, tests/test_device_policy.py checks that; here TEST_HANDHELD and TEST_RADV_DGPU say them)
+static struct { struct { bool readback_late_newest, readback_late_more; } policy; } dev = {
+    {std::getenv("TEST_HANDHELD") != nullptr, std::getenv("TEST_RADV_DGPU") != nullptr}};
 @@WANTED@@
 int main(int argc, char** argv) {
     if (argc != 3) return 2;
@@ -77,16 +88,24 @@ int main(int argc, char** argv) {
     return 0;
 }
 """
-# (RX_VK_READBACK_LATE, or None unset; a handheld; the size in hex, newest; read late)
+# (RX_VK_READBACK_LATE, or None unset; the PC: 0 any other, 1 a handheld, 2 a discrete RADV card; the size in hex, newest;
+# read late)
 WANTED_CASES = [
     (None, 0, "3980", 0, 1), (None, 0, "3980", 1, 1), (None, 0, "8b040", 1, 0), (None, 0, "40", 1, 0),
+    (None, 0, "2000", 0, 0),
     ("", 0, "3980", 0, 1), ("", 0, "40", 1, 0),   # (set to nothing: as unset)
     # (a handheld, unset: the newest submission's ranges too, of any size; an older one's only the culling camera block)
     (None, 1, "3980", 0, 1), (None, 1, "8b040", 1, 1), (None, 1, "40", 1, 1), (None, 1, "40", 0, 0), ("", 1, "40", 1, 1),
-    ("0", 0, "3980", 0, 0), ("0", 0, "3980", 1, 0), ("0", 1, "40", 1, 0),   # (no rule: every readback waits)
+    (None, 1, "2000", 0, 0),
+    # (a discrete RADV card, unset: 0x40 and 0x2000 too, whoever wrote them; the exposure meter and the culling tables wait)
+    (None, 2, "3980", 0, 1), (None, 2, "40", 0, 1), (None, 2, "40", 1, 1), (None, 2, "2000", 0, 1), ("", 2, "2000", 1, 1),
+    (None, 2, "c0", 1, 0), (None, 2, "1040", 1, 0), (None, 2, "8b040", 1, 0), (None, 2, "9b040", 0, 0),
+    ("0", 0, "3980", 0, 0), ("0", 0, "3980", 1, 0), ("0", 1, "40", 1, 0), ("0", 2, "40", 0, 0),   # (no rule: every readback waits)
     ("newest", 0, "3980", 0, 0), ("newest", 0, "40", 1, 1),
     ("c0", 0, "c0", 0, 1), ("c0", 0, "3980", 1, 0), ("c0", 1, "40", 1, 0),   # (a rule set: no default added on a handheld)
+    ("c0", 2, "40", 0, 0), ("c0", 2, "2000", 1, 0),   # (nor on a discrete RADV card)
 ]
+PCS = {0: "", 1: " on a handheld", 2: " on a discrete RADV card"}
 
 
 def main():
@@ -101,7 +120,7 @@ def main():
     start = replay.index(marker)
     wanted = replay[start:replay.index("\n}\n", start) + 3]
     for needle in ('readback_late::parse(e)', 'getenv("RX_VK_READBACK_LATE")', "return readback_late::wanted(rules, size, newest);",
-                   "if (!e || !*e) {", "r.sizes = readback_late::default_sizes();", "r.newest = dev.policy.readback_late_newest;"):
+                   "if (!e || !*e) {", "r.newest = dev.policy.readback_late_newest;"):
         if needle not in wanted:
             raise SystemExit("vk_replay.cpp readback_late_wanted no longer has: " + needle)
     # (a range is read late only when its write-back is still pending and the rule names it; the wait is the other branch)
@@ -129,18 +148,20 @@ def main():
         src.write_text(WANTED.replace("@@WANTED@@", wanted), encoding="utf-8")
         subprocess.run([a.cxx, "-std=c++20", "-O1", "-Wall", "-Wextra", "-Werror", "-I", str(ROOT / "gpu/vk"), str(src), "-o", str(exe)],
                        check=True)
-        base = {k: v for k, v in os.environ.items() if k not in ("RX_VK_READBACK_LATE", "TEST_HANDHELD")}
-        for value, handheld, size, newest, want in WANTED_CASES:
+        base = {k: v for k, v in os.environ.items() if k not in ("RX_VK_READBACK_LATE", "TEST_HANDHELD", "TEST_RADV_DGPU")}
+        for value, pc, size, newest, want in WANTED_CASES:
             env = dict(base) if value is None else dict(base, RX_VK_READBACK_LATE=value)
-            if handheld:
+            if pc == 1:
                 env["TEST_HANDHELD"] = "1"
+            if pc == 2:
+                env["TEST_RADV_DGPU"] = "1"
             r = subprocess.run([str(exe), size, str(newest)], env=env, text=True, capture_output=True, timeout=20)
             if r.returncode or r.stdout.strip() != str(want):
                 raise SystemExit("FAIL: readback_late_wanted(0x%s, newest %d) with RX_VK_READBACK_LATE %s%s: %s, expected %d"
-                                 % (size, newest, "unset" if value is None else "=" + value, " on a handheld" if handheld else "",
+                                 % (size, newest, "unset" if value is None else "=" + value, PCS[pc],
                                     (r.stdout + r.stderr).strip(), want))
         print("PASS: readback_late_wanted: the culling camera block read late by default, on a handheld the newest submission's "
-              "too, =0 none, the rules over it when set")
+              "too, on a discrete RADV card 0x40 and 0x2000 too, =0 none, the rules over it when set")
 
 
 if __name__ == "__main__":

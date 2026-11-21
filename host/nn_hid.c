@@ -658,8 +658,14 @@ static void binds_load(void) {
 }
 /* Validate saved provenance against the actual slots, including changes made by binding swaps. */
 static int sprint_auto_valid(int flags) {
-    if (key_bind[HOS_KEY_SPRINT][0] != VK_SHIFT) flags &= ~(HOS_SPRINT_AUTO_KEY | HOS_SPRINT_AUTO_B);
-    if (key_bind[HOS_SW_B][0] != 'V' || !(flags & HOS_SPRINT_AUTO_KEY)) flags &= ~HOS_SPRINT_AUTO_B;
+    if (key_bind[HOS_KEY_SPRINT][0] != VK_SHIFT) flags &= ~HOS_SPRINT_AUTO_KEY;
+    /* (B's move stands on its own: B goes back to Shift while B is still on V and no control the player chose has Shift,
+       Sprint's own automatic Shift aside; Sprint rebound to another key leaves B's move the layout's) */
+    if (key_bind[HOS_SW_B][0] != 'V') flags &= ~HOS_SPRINT_AUTO_B;
+    for (int i = 0; i < HOS_KEY_N && (flags & HOS_SPRINT_AUTO_B); i++)
+        for (int k = 0; k < 2; k++)
+            if (key_bind[i][k] == VK_SHIFT && !(i == HOS_KEY_SPRINT && k == 0 && (flags & HOS_SPRINT_AUTO_KEY)))
+                flags &= ~HOS_SPRINT_AUTO_B;
     AcquireSRWLockShared(&pad_bind_lock);
     const int alternate = (flags >> HOS_SPRINT_AUTO_LS_SHIFT) - 1;
     if (alternate >= HOS_PAD_N || alternate == HOS_PAD_LSTICK || pad_bind[HOS_KEY_SPRINT][0] != HOS_PAD_LSTICK ||
@@ -734,7 +740,7 @@ void hos_bind(int set, int button, int slot, int code) {
     if (set == HOS_BIND_PAD && (button == HOS_KEY_SPRINT || button == HOS_SW_LS))
         flags &= HOS_SPRINT_AUTO_KEY | HOS_SPRINT_AUTO_B;
     if (set == HOS_BIND_KEY && slot == 0) {
-        if (button == HOS_KEY_SPRINT) flags &= ~(HOS_SPRINT_AUTO_KEY | HOS_SPRINT_AUTO_B);
+        if (button == HOS_KEY_SPRINT) flags &= ~HOS_SPRINT_AUTO_KEY;
         if (button == HOS_SW_B) flags &= ~HOS_SPRINT_AUTO_B;
     }
     InterlockedExchange(&sprint_auto, flags);

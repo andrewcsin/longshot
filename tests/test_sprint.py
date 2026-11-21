@@ -118,6 +118,21 @@ int main(int argc, char **argv) {
         sprint_layout(0);
         CHECK(KEY(S) == 0 && KEY(HOS_SW_B) == 'V');
         CHECK(PAD(S) == HOS_PAD_LSTICK && PAD(HOS_SW_LS) == HOS_PAD_RPADDLE1);
+    } else if (!strcmp(which, "rebound-sprint")) {
+        /* Sprint's key rebound by the player after the row moved Shift: theirs stays, and B, which they left alone, goes
+           back to Shift, now free */
+        sprint_layout(1);
+        hos_bind(HOS_BIND_KEY, S, 0, 'G');
+        sprint_layout(0);
+        CHECK(KEY(S) == 'G' && KEY(HOS_SW_B) == VK_SHIFT);
+        CHECK(PAD(S) == -1 && PAD(HOS_SW_LS) == HOS_PAD_LSTICK);
+    } else if (!strcmp(which, "shift-taken")) {
+        /* Sprint rebound to G, then Shift given to X by the player: B stays on V rather than take Shift from X */
+        sprint_layout(1);
+        hos_bind(HOS_BIND_KEY, S, 0, 'G');
+        hos_bind(HOS_BIND_KEY, HOS_SW_X, 1, VK_SHIFT);
+        sprint_layout(0);
+        CHECK(KEY(S) == 'G' && KEY(HOS_SW_B) == 'V' && KEY2(HOS_SW_X) == VK_SHIFT);
     } else if (!strcmp(which, "own-defaults")) {
         sprint_layout(1);
         sprint_layout(0);
@@ -150,6 +165,8 @@ CASES = {
     "rebound": "key_b=66,0\nkey_x=16,0\npad_ls=8\npad_rs=7\n",
     "v-taken": "key_b=16,0\nkey_y=1,86\n",
     "own": "key_sprint=71,0\npad_sprint=18\n",
+    "rebound-sprint": None,
+    "shift-taken": None,
 }
 
 class SprintTests(unittest.TestCase):

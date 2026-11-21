@@ -36,9 +36,22 @@ static constexpr uint64_t virtual_base = 1ull << 40;
 static void require(bool condition, const char* message) {
     if (!condition) throw std::runtime_error(message);
 }
-static void texture_gpu_wrote(uint64_t, uint64_t) { ++texture_writes; }
-// (gpu/vk/wb_learn.h's table: every write-back queued here; tests/test_wb_learn.py runs its rules)
-static bool wb_leave_out(uint64_t, uint64_t, std::vector<std::pair<uint64_t, uint64_t>>&) { return false; }
+// (what the textures are told the GPU wrote: GPU address, size)
+static std::vector<std::pair<uint64_t, uint64_t>> texture_told;
+static void texture_gpu_wrote(uint64_t gpu, uint64_t size) { ++texture_writes, texture_told.push_back({gpu, size}); }
+// (RX_VK_UPLOAD_ARRIVED, argv[2] "arrived": the textures are told of what is written back; vk_texture.cpp has the switch)
+static bool arrived_on = false;
+[[maybe_unused]] static bool upload_arrived_on() { return arrived_on; }
+static uint64_t left_out_bytes;
+[[maybe_unused]] static void upload_arrived_left_out(uint64_t bytes) { left_out_bytes += bytes; }
+// (gpu/vk/wb_learn.h's table: every write-back queued here, but in the case left_out, which keeps the ranges it is given;
+// tests/test_wb_learn.py runs its rules)
+static std::vector<std::pair<uint64_t, uint64_t>> wb_kept;
+static bool wb_left_out = false;
+static bool wb_leave_out(uint64_t, uint64_t, std::vector<std::pair<uint64_t, uint64_t>>& keep) {
+    if (wb_left_out) keep = wb_kept;
+    return wb_left_out;
+}
 static bool wb_skips_log() { return false; }
 static void wb_skip_note(uint64_t, uint64_t) {}
 static bool mirror_on() { return mirrors; }
@@ -92,7 +105,8 @@ static void page_state(uint64_t guest, uint64_t size, bool expected) {
 }
 
 int main(int argc, char** argv) {
-    const std::string mode = argc == 2 ? argv[1] : "";
+    const std::string mode = argc >= 2 ? argv[1] : "";
+    arrived_on = argc == 3 && std::string(argv[2]) == "arrived";
     try {
         pool.lo = 0x200000, pool.hi = pool.lo + (4u << 20), pool.buffer = 11, pool.mirror = 22;
         pool.shadow = 33;
@@ -106,6 +120,11 @@ int main(int argc, char** argv) {
         else if (mode == "refused") pool.mstate = Pool::MIRROR_REFUSED, size = 1u << 20;
         else if (mode == "mirror_pending") pool.mstate = Pool::MIRROR_WANTED;
         else if (mode == "mirror_on") pool.mstate = Pool::MIRROR_ON;
+        else if (mode == "left_out") {
+            // a 2 MB binding the CPU does not read, but for 64 KB in its middle and the page at its start that it shares
+            pool.mstate = Pool::MIRROR_ON, guest = gpu = pool.lo + 4096, size = 2u << 20;
+            wb_left_out = true, wb_kept = {{guest, guest + 4096}, {guest + (1u << 20), guest + (1u << 20) + 65536}};
+        }
         else if (mode == "invalid_pool") have_pool = false;
         else if (mode == "invalid_mapping") mapping_valid = false, gpu = virtual_base + 4092;
         else throw std::runtime_error("unknown fixture case");
@@ -119,11 +138,25 @@ int main(int argc, char** argv) {
                     "invalid binding changed pool bookkeeping");
             page_state(guest, size, false);
         } else {
-            require(ref.buffer == (mode == "mirror_on" ? pool.mirror : pool.buffer) &&
+            require(ref.buffer == (mode == "mirror_on" || mode == "left_out" ? pool.mirror : pool.buffer) &&
                     ref.offset == guest - pool.lo && ref.size == size && !ref.address,
                     "changed binding buffer, offset, size or address");
             require(pool.last_value == mem_rec_value, "changed binding lifetime value");
-            if (mode == "mirror_on") {
+            if (mode == "left_out") {
+                require(writebacks.size() == 2 && writebacks[1].lo == ref.offset + (1u << 20) &&
+                        writebacks[1].hi == ref.offset + (1u << 20) + 65536, "the kept ranges are not written back");
+                if (arrived_on) {
+                    // the bug: told of the whole binding, a texture over it was uploaded again from memory the write never reached
+                    require(texture_told.size() == 1 && texture_told[0].first == gpu + (1u << 20) && texture_told[0].second == 65536,
+                            "a binding whose write-back is left out: the textures must be told of what is written back alone "
+                            "(not the whole binding, not its edge page)");
+                    require(left_out_bytes == size, "the binding left out is not counted");
+                } else {
+                    require(texture_told.size() == 1 && texture_told[0].first == gpu && texture_told[0].second == size,
+                            "with the switch off the textures are told of the whole binding, as before");
+                }
+                texture_writes = 1;   // (one binding told, in whatever pieces: the count below)
+            } else if (mode == "mirror_on") {
                 require(writebacks.size() == 1 && writebacks[0].pool == &pool &&
                         writebacks[0].lo == ref.offset && writebacks[0].hi == ref.offset + size &&
                         !pool.direct_write_epoch && synced == 1, "changed mirrored writeback behavior");
@@ -144,6 +177,9 @@ int main(int argc, char** argv) {
             }
         }
         require(texture_writes == (written ? 1u : 0u), "changed existing texture write notification");
+        if (mode != "left_out")   // (written back whole, written in place, or no pool there: told of all of it, either way)
+            require(written ? texture_told.size() == 1 && texture_told[0].first == gpu && texture_told[0].second == size
+                            : texture_told.empty(), "a written binding is told to the textures whole, once");
         require(!st_async_copies, "unexpected asynchronous streaming copy");
         require(!made, "unexpected mirror allocation attempt");
         const bool forgot = written && have_pool && mapping_valid && (!mirrors || !mirror_upload || mode == "refused");
@@ -153,10 +189,10 @@ int main(int argc, char** argv) {
             require(bool(pool.shadow_known[pg >> 6] & (1ull << (pg & 63))) == !covered,
                     "direct binding changed the wrong shadow pages");
         }
-        std::printf("PASS %s\n", mode.c_str());
+        std::printf("PASS %s%s\n", mode.c_str(), arrived_on ? " (RX_VK_UPLOAD_ARRIVED)" : "");
         return 0;
     } catch (const std::exception& e) {
-        std::fprintf(stderr, "FAIL %s: %s\n", mode.c_str(), e.what());
+        std::fprintf(stderr, "FAIL %s%s: %s\n", mode.c_str(), arrived_on ? " (RX_VK_UPLOAD_ARRIVED)" : "", e.what());
         return 1;
     }
 }

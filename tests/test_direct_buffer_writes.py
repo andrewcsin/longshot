@@ -1,4 +1,8 @@
-"""Actual direct-buffer binding/write-page bookkeeping with authored pools; no Vulkan/game required."""
+"""Actual direct-buffer binding/write-page bookkeeping with authored pools; no Vulkan/game required.
+
+Each case runs twice, with RX_VK_UPLOAD_ARRIVED off and on (the fixture's "arrived"): the textures are told of a written
+binding whole either way, but for one whose write-back is left out (left_out), where with the switch they are told of the
+ranges written back alone."""
 import argparse
 import os
 from pathlib import Path
@@ -13,7 +17,7 @@ ENV_ON_H = str(Path(__file__).resolve().parents[1] / "gpu" / "vk" / "compat" / "
 ROOT = Path(__file__).resolve().parents[1]
 RUN_ALL_ARGS = ["--cxx", "{cxx}"]
 CASES = ("mirror_off", "upload_off", "refused", "virtual_write", "large_write", "no_recording",
-         "readonly", "mirror_pending", "mirror_on", "invalid_pool", "invalid_mapping")
+         "readonly", "mirror_pending", "mirror_on", "invalid_pool", "invalid_mapping", "left_out")
 
 
 def block(source, signature, semicolon=False):
@@ -83,12 +87,13 @@ def main():
             print(result.stdout + result.stderr)
             return result.returncode
         failed = 0
-        for case in CASES:
-            result = subprocess.run([str(exe), case], cwd=tmp, env=env, capture_output=True, text=True,
+        runs = [[case] + arrived for case in CASES for arrived in ([], ["arrived"])]
+        for run in runs:
+            result = subprocess.run([str(exe)] + run, cwd=tmp, env=env, capture_output=True, text=True,
                                     timeout=10, creationflags=flags)
             print((result.stdout + result.stderr).strip())
             failed += result.returncode != 0
-        print("direct buffer writes: %d cases, %d failed" % (len(CASES), failed))
+        print("direct buffer writes: %d cases, %d failed" % (len(runs), failed))
         return int(failed != 0)
 
 

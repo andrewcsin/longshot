@@ -20,8 +20,10 @@ An update:
      cherry-picked onto it in their order; one that needs a pull request left out stops it, named): your checkouts and
      branches are not touched; --with then merges each open pull request's head (refs/pull/N/head, which Forgejo, Gitea
      and GitHub keep) onto that, in number order; one that conflicts stops it, named with the files;
-  2. backs up the folder's build files (the game, the renderer, image.bin, longshot_env.txt, longshot_options.ini, the
-     texts...) into update/backups/, the last three kept; saves and mods are not touched by a build;
+  2. backs up everything a build can write in the folder (BUILT: the game and its libraries, in bin/ too where a
+     launcher-built folder keeps them, image.bin, the installed-file note, the shader list, the texts...) into
+     update/backups/<folder>/, the last three of each folder kept, noting what was not there; saves and mods are not
+     touched by a build;
   3. builds that tree into the folder with its own dev.py when it has this command (so its own tools.lock and builder),
      through the job queue, in the player's build environment, sharing the development folder's stores: when the
      translation did not change, only what changed compiles. A folder that keeps its game files (romfs/,
@@ -33,7 +35,8 @@ An update:
      --with leaves out the open pull requests the folder had.
 The open pull requests are read from the remote's forge (its URL: a Forgejo or Gitea server's /api/v1, or GitHub's API),
 without signing in.
-It refuses while the game in that folder is running.
+It refuses while the game in that folder is running (its own program or its bin/'s), and while another update runs
+(update/update.lock, held from the recovery to the end); a --check beside a running update lists and recovers nothing.
 
 --logs zips logs/ (the log, its older copies, the frame log), bug-reports/ but bug-reports/local-only/ (minidumps: game and
 private data, never shared), longshot_env.txt, longshot_options.ini, the driver cache notes, the last update's build log
@@ -41,6 +44,7 @@ and history, and a summary of the PC and the build, into update/logs/. Logs can 
 """
 import argparse
 import datetime
+import hashlib
 import json
 import os
 import platform
@@ -61,10 +65,17 @@ PICKS = ".longshot_dev_update_picks"   # (and, after --pick, the commits picked 
 OPEN = ".longshot_dev_update_open"   # (and, after --with, the open pull requests merged on top: [{pr, sha, title}])
 KEEP = 3
 GAME_EXE = "longshot.exe" if common.WINDOWS else "longshot"
-BACKED_UP = (GAME_EXE, "longshot_vk.dll" if common.WINDOWS else "longshot_vk.so", "image.bin", "longshot_env.txt",
-             "longshot_options.ini", "language.txt", "exefs_patches.txt", "longshot_pipeline_states_shipped.bin", MARK,
-             PICKS, OPEN)
-BACKED_UP_DIRS = ("texts",)
+# (everything nx2/make_game.py's finish can write, replace or remove in a game folder, relative to it: the game and the
+# libraries beside it (in bin/ too, where a launcher-built folder keeps them, the launcher in their place), image.bin, its
+# installed-file note, the shader list, the texts and prompts, the DLSS runtime, the settings it writes and this tool's
+# marks. A backup keeps them and which were there; putting it back removes the rest. tracked() adds the FFmpeg libraries)
+_BESIDE = ("longshot", "longshot_vk.so", "libSDL2-2.0.so.0", "renhdrum.so") if not common.WINDOWS else \
+    ("longshot.exe", "longshot_vk.dll", "SDL2.dll", "SDL3.dll", "renhdrum.dll")
+BUILT = _BESIDE + tuple(os.path.join("bin", n) for n in _BESIDE) + (
+    "image.bin", ".longshot_installed.json", "exefs_patches.txt", "longshot_shaders.bin",
+    "longshot_pipeline_states_shipped.bin", "language.txt", "longshot_options.ini", "longshot_env.txt", "longshot.png",
+    ".longshot_fsr", "longshot.map", "longshot-game.exe", "wgpu_native.dll", MARK, PICKS, OPEN)
+BUILT_DIRS = ("texts", "prompts", "ngx")
 PR_NUMBER = re.compile(r"\(#(\d+)\)\s*$")
 PICKER = ["-c", "user.name=dev.py update", "-c", "user.email=dev-update@localhost"]   # (the picks' committer: local only)
 # (what --logs takes from the game folder: (path, a folder's files at most this many newest, a file at most this many MB))
@@ -284,57 +295,123 @@ def label(r):
 
 
 # ---- the game folder ----
+def exe_path(pid):
+    """The full path of the program a process runs, or "" when it can't be read (/proc/<pid>/exe; Windows:
+    QueryFullProcessImageNameW, which needs only PROCESS_QUERY_LIMITED_INFORMATION)"""
+    if not common.WINDOWS:
+        try:
+            return os.readlink("/proc/%d/exe" % pid).replace(" (deleted)", "")
+        except OSError:
+            return ""
+    import ctypes
+    from ctypes import wintypes as w
+    k = ctypes.WinDLL("kernel32", use_last_error=True)
+    k.OpenProcess.restype, k.OpenProcess.argtypes = w.HANDLE, [w.DWORD, w.BOOL, w.DWORD]
+    k.QueryFullProcessImageNameW.restype = w.BOOL
+    k.QueryFullProcessImageNameW.argtypes = [w.HANDLE, w.DWORD, w.LPWSTR, ctypes.POINTER(w.DWORD)]
+    k.CloseHandle.argtypes = [w.HANDLE]
+    h = k.OpenProcess(0x1000, False, pid)   # (PROCESS_QUERY_LIMITED_INFORMATION)
+    if not h:
+        return ""
+    try:
+        buf, size = ctypes.create_unicode_buffer(32768), w.DWORD(32768)
+        return buf.value if k.QueryFullProcessImageNameW(h, 0, buf, ctypes.byref(size)) else ""
+    finally:
+        k.CloseHandle(h)
+
+
 def running_in(game):
-    """A game started from the folder is running (any longshot whose path can't be read counts too)"""
-    want = os.path.normcase(os.path.abspath(game))
+    """A game started from the folder is running: a longshot whose program is the folder's own or its bin/'s (where a
+    launcher-built folder keeps the game). One whose path can't be read counts too"""
+    homes = {os.path.normcase(os.path.realpath(d)) for d in (game, os.path.join(game, "bin"))}
     for pid, exe in procs.exes().items():
         if exe.lower() != GAME_EXE:
             continue
-        argv = procs.argv_of(pid)
-        if not argv or os.path.normcase(os.path.dirname(os.path.abspath(argv[0]))) == want:
+        path = exe_path(pid)
+        if not path or os.path.normcase(os.path.dirname(os.path.realpath(path))) in homes:
             return True
     return False
 
 
-def backups():
-    d = part("backups")
+def tracked(game):
+    """What a build can write in the folder and a backup keeps (relative paths): BUILT and BUILT_DIRS, and the FFmpeg
+    libraries (av*.dll, sw*.dll) in the folder and its bin/"""
+    found = list(BUILT)
+    for d in ("", "bin"):
+        try:
+            names = os.listdir(os.path.join(game, d) if d else game)
+        except OSError:
+            continue
+        found += [os.path.join(d, n) if d else n for n in sorted(names) if n.startswith(("av", "sw")) and n.endswith(".dll")]
+    return found
+
+
+def backup_root(game):
+    """update/backups/<the folder's name>-<a hash of its path>: each game folder's backups apart"""
+    path = os.path.normcase(os.path.abspath(game))
+    name = re.sub(r"[^A-Za-z0-9._-]+", "-", os.path.basename(path.rstrip("\\/"))) or "game"
+    return os.path.join(part("backups"), "%s-%s" % (name, hashlib.sha1(path.encode("utf-8")).hexdigest()[:8]))
+
+
+def backups(game):
+    d = backup_root(game)
     return sorted((os.path.join(d, n) for n in os.listdir(d) if os.path.isdir(os.path.join(d, n))), reverse=True) \
         if os.path.isdir(d) else []
 
 
 def back_up(game, tag):
+    """A copy of everything a build can change in the folder (tracked, BUILT_DIRS), and which of it was there: put_back
+    removes what was not"""
+    root = backup_root(game)
     stamp = time.strftime("%Y%m%d-%H%M%S")
-    d, n = os.path.join(part("backups"), stamp + "-" + tag), 1
+    d, n = os.path.join(root, stamp + "-" + tag), 1
     while os.path.exists(d):   # (two in one second)
         n += 1
-        d = os.path.join(part("backups"), "%s-%s-%d" % (stamp, tag, n))
+        d = os.path.join(root, "%s-%s-%d" % (stamp, tag, n))
     os.makedirs(d)
-    for f in BACKED_UP:
-        if os.path.isfile(os.path.join(game, f)):
-            shutil.copy2(os.path.join(game, f), d)
-    for sub in BACKED_UP_DIRS:
-        if os.path.isdir(os.path.join(game, sub)):
-            shutil.copytree(os.path.join(game, sub), os.path.join(d, sub))
-    with open(os.path.join(d, "game.txt"), "w", encoding="utf-8") as f:
-        f.write(game)
-    for old in backups()[KEEP:]:
+    present = []
+    for rel in tracked(game) + list(BUILT_DIRS):
+        src = os.path.join(game, rel)
+        if os.path.isdir(src) and rel in BUILT_DIRS:
+            shutil.copytree(src, os.path.join(d, "files", rel), symlinks=True)
+        elif os.path.isfile(src):
+            os.makedirs(os.path.dirname(os.path.join(d, "files", rel)), exist_ok=True)
+            shutil.copy2(src, os.path.join(d, "files", rel))
+        else:
+            continue
+        present.append(rel.replace(os.sep, "/"))
+    with open(os.path.join(d, "backup.json"), "w", encoding="utf-8") as f:
+        json.dump({"game": game, "present": present}, f, indent=1)
+    for old in backups(game)[KEEP:]:
         shutil.rmtree(old, ignore_errors=True)
     return d
 
 
 def put_back(d):
-    with open(os.path.join(d, "game.txt"), encoding="utf-8") as f:
-        game = f.read().strip()
-    for f in BACKED_UP:
-        src, dst = os.path.join(d, f), os.path.join(game, f)
-        if os.path.isfile(src):
+    """The folder as the backup found it: what it had copied back, what it didn't have removed (a build's new files, a
+    half-done finish's too). Returns the folder"""
+    with open(os.path.join(d, "backup.json"), encoding="utf-8") as f:
+        b = json.load(f)
+    game, present = b["game"], set(b["present"])
+    for rel in sorted(set(tracked(game) + list(BUILT_DIRS)) | {p.replace("/", os.sep) for p in present}):
+        src, dst = os.path.join(d, "files", rel), os.path.join(game, rel)
+        if rel.replace(os.sep, "/") not in present:
+            if os.path.isdir(dst) and not os.path.islink(dst):
+                shutil.rmtree(dst, ignore_errors=True)
+            elif os.path.lexists(dst):
+                os.remove(dst)
+            for leftover in (dst + ".new",):   # (a finish stopped between its copy and its swap)
+                if os.path.isfile(leftover):
+                    os.remove(leftover)
+            continue
+        if os.path.isdir(src):
+            shutil.rmtree(dst, ignore_errors=True)
+            shutil.copytree(src, dst, symlinks=True)
+        else:
+            os.makedirs(os.path.dirname(dst), exist_ok=True)
             shutil.copy2(src, dst)
-        elif f in (MARK, PICKS, OPEN) and os.path.isfile(dst):   # (the folder had none then: it has none again)
-            os.remove(dst)
-    for sub in BACKED_UP_DIRS:
-        if os.path.isdir(os.path.join(d, sub)):
-            shutil.rmtree(os.path.join(game, sub), ignore_errors=True)
-            shutil.copytree(os.path.join(d, sub), os.path.join(game, sub))
+            if os.path.isfile(dst + ".new"):
+                os.remove(dst + ".new")
     return game
 
 
@@ -342,8 +419,16 @@ def pending_file():
     return part("pending.json")
 
 
+def build_jobs():
+    """The job queue's live update builds (names update-...): a build an updater left running when it was killed"""
+    s = jobqueue.settings()
+    return [t for t in jobqueue.read_tickets(jobqueue.queue_dir(s), clean=False)
+            if str(t.get("name", "")).startswith("update-") and jobqueue.alive(t) is not False]
+
+
 def recover():
-    """An update that never finished (stopped, or its PC went down): its backup put back, once its process is gone"""
+    """An update that never finished (stopped, or its PC went down): its backup put back, once its process and its build
+    job are gone. Called with the update lock held"""
     try:
         with open(pending_file(), encoding="utf-8") as f:
             p = json.load(f)
@@ -352,10 +437,22 @@ def recover():
     start = procs.proc_start(p.get("pid", 0))
     if start is not None and start == p.get("start"):
         die("an update is running (process %s): wait for it, or stop it first" % p.get("pid"))
+    jobs = build_jobs()
+    if jobs:
+        die("the stopped update's build is still running (job %s, process %s): wait for it to end, or `dev.py queue cancel "
+            "%s`, then run dev.py update again to put the folder back" % (jobs[0].get("name"), jobs[0].get("pid"),
+                                                                           jobs[0].get("name")))
     if os.path.isdir(p.get("backup", "")):
         say("the update to %s did not finish: the game folder is put back as it was" % p.get("commit", "?")[:8])
         put_back(p["backup"])
     os.remove(pending_file())
+
+
+def update_lock(wait=False):
+    """The lock every command that changes a folder or the worktree holds from its recovery to its end: two updates at
+    once would share the worktree and the pending record. common.Lock: released when the process ends"""
+    common.ensure_dir(part(""))
+    return common.Lock(part("update.lock"), wait=wait)
 
 
 def history(game, old, new, rows, minutes, picked=False, opened=()):
@@ -430,17 +527,38 @@ def open_folder(path):
 
 
 # ---- the build ----
+def tree_environment(tree):
+    """(python, env) of the tree's own devtools (build.environment: its tools.lock, its Python), with its prebuilt files in
+    place (Windows): a tree other than this checkout is asked in a process of its own, as its code may differ"""
+    if os.path.normcase(os.path.realpath(tree)) == os.path.normcase(os.path.realpath(ROOT)):
+        if common.WINDOWS:
+            build.windows_prebuilt(tree)
+        return build.environment()
+    if not os.path.isfile(os.path.join(tree, "scripts", "devtools", "build.py")):
+        die("%s has no scripts/devtools/build.py: a commit that old can't be built by dev.py update" % tree)
+    code = ("import json, os, sys; sys.path.insert(0, os.path.join(sys.argv[1], 'scripts')); from devtools import build, common;\n"
+            "py, env = build.environment()\n"
+            "if common.WINDOWS and hasattr(build, 'windows_prebuilt'): build.windows_prebuilt(sys.argv[1])\n"
+            "print('@@env ' + json.dumps([py, env]))")
+    r = subprocess.run([sys.executable, "-I", "-c", code, tree], cwd=tree, capture_output=True, text=True, encoding="utf-8",
+                       errors="replace")
+    line = next((l for l in reversed(r.stdout.splitlines()) if l.startswith("@@env ")), None)
+    if r.returncode or not line:
+        die("the build environment of %s could not be read: %s" % (tree, (r.stderr or r.stdout).strip()[-400:]))
+    sys.stderr.write("".join(l + "\n" for l in r.stderr.splitlines() if l.strip()))   # (what it said: a missing DLSS, the tools)
+    py, env = json.loads(line[len("@@env "):])
+    return py, env
+
+
 def build_cmd(tree, game, log):
     """(python, env, make_game.py's command) for the folder"""
-    py, env = build.environment()
+    py, env = tree_environment(tree)
     env["LONGSHOT_KEEP_BUILD_FILES"] = "1"
     if os.path.isdir(os.path.join(game, "romfs")) and os.path.isdir(os.path.join(game, ".longshot_exefs")):
         args = ["--update", game]
     else:
         romfs, exefs = build.game_files(build.config())
         args = ["--romfs", romfs, "--exefs", exefs, "--out", game, "--language", "en-US"]
-    if common.WINDOWS:
-        build.windows_prebuilt(tree)
     cmd = [py, "-I", "nx2/make_game.py"] + args + ["--work", part("work"), "--log", log]
     if build.config().get("fsr"):
         cmd.append("--fsr")
@@ -468,7 +586,6 @@ def cmd_update(a):
         return gui()
     if a.build_here:   # (run_build's step, in the tree being built)
         return build_here(ROOT, os.path.abspath(a.game), a.commit)
-    recover()
     s = settings(a)
     if not s["game"]:
         die("which game folder? Name it once with --game DIR")
@@ -479,14 +596,32 @@ def cmd_update(a):
         if a.open:
             open_folder(os.path.dirname(z))
         return 0
+    lock = update_lock()
+    try:
+        lock.__enter__()
+    except BlockingIOError:
+        if not (a.check or a.list_json):
+            die("another dev.py update is running on this PC: wait for it, or stop it first")
+        lock = None   # (a check while an update runs: it lists, and leaves the recovery to the update)
+    try:
+        return update_locked(a, s, game, lock is not None)
+    finally:
+        if lock:
+            lock.__exit__(None, None, None)
+
+
+def update_locked(a, s, game, locked):
+    """cmd_update's work; locked: this process holds the update lock (a check without it recovers nothing)"""
+    if locked:
+        recover()
     if a.rollback:
-        b = backups()
+        b = backups(game)
         if not b:
-            die("there is no backup to put back")
+            die("there is no backup of %s to put back" % game)
         if running_in(game):
             die("the game in %s is running: close it first" % game)
         put_back(b[0])
-        say("the game folder is back as it was in %s" % os.path.basename(b[0]))
+        say("%s is back as it was in %s" % (game, os.path.basename(b[0])))
         return 0
     new = fetch(s)
     old, picks = installed(game)

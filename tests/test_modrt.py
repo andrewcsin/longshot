@@ -2741,6 +2741,28 @@ open.pressed.on((e) => log.info("pressed " + e.frame));
 """
 
 
+def check_test_grants(exe, tmp, c):
+    """The game's test mode (HOS_MOD_TESTS, --mod-tests) grants a tested mod what its manifest lists without a prompt, but
+    never the unsafe tier (native, memory.read, memory.write, hooks.unsafe) unless the trust file grants it to that id: the
+    grants mods.c merged from mods-trust.json are what listed is given (audit L8: running someone else's tests gave their
+    mod everything)"""
+    cache = tmp / "game" / "modcache"
+    cache.parent.mkdir(parents=True)
+    folder = write_mod(tmp / "mods" / "local" / "tg", 'import log from "longshot/log";\nlog.info("start");\n',
+                       {"id": "local/tg", "permissions": ["state.read", "memory.read"],
+                        "optionalPermissions": ["native", "storage", "memory.write"]}, imports=False)
+    perms = ["perm local/tg %d" % k for k in range(5)]
+
+    def granted(trusted):
+        lines = drive(exe, ["found %s local/tg 0" % folder, "listed local/tg 1 - %s" % trusted, "resolve %s" % cache]
+                      + perms, env={"HOS_MOD_TESTS": str(folder)})
+        return [l for l in lines if l.startswith("perm ")]
+    c.eq("test mode: the manifest's safe permissions granted, the unsafe tier not", granted("-"),
+         ["perm state.read 0 1", "perm memory.read 0 0", "perm native 1 0", "perm storage 1 1", "perm memory.write 1 0"])
+    c.eq("test mode: an unsafe permission the trust file grants that id is granted", granted('["memory.read","native"]'),
+         ["perm state.read 0 1", "perm memory.read 0 1", "perm native 1 1", "perm storage 1 1", "perm memory.write 1 0"])
+
+
 def check_dev_shift_f8(exe, tmp, c):
     """An action on F8 (the built-in mod inspector's key) is held by plain F8; in dev mode not while Shift is, since
     Shift+F8 is the dev overlay's reload of every folder mod (the inspector once took all of F8 from the overlay)"""
@@ -4077,7 +4099,7 @@ def main():
                       check_actor_life, check_actor_more, check_player_life, check_behaviour, check_spawn, check_attach, check_answer,
                       check_input, check_pause, check_world, check_enemy_names, check_first_flush, check_example,
                       check_timers, check_perms, check_switches, check_system, check_reserve, check_system_always, check_ipc, check_discord_idle, check_unsafe, check_audio,
-                      check_log_lines_whole, check_content_read, check_dev_shift_f8, check_void_null, check_source_maps,
+                      check_log_lines_whole, check_content_read, check_test_grants, check_dev_shift_f8, check_void_null, check_source_maps,
                       check_typescript, check_watch):
             if a.only and a.only not in check.__name__:
                 continue

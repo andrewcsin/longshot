@@ -366,22 +366,29 @@ static void obj_cache_flush(void) {
    Counted in the same log line */
 #define OBJ_SET_BITS 11
 typedef struct { uint32_t tag[8], id[8]; } ObjSet;
-/* A thread's sets are freed as it ends (allocation base kept): an FLS slot's callback on Windows (ExitThread too), a
-   pthread key's destructor elsewhere (the POSIX layer's ExitThread is pthread_exit); the slot or key made once */
-static void obj_sets_end(void *raw) { free(raw); }
+/* A thread's sets are the thread's: the pointer a thread-local, and the allocation freed (from its base) as that thread
+   ends, whatever fiber it runs then. Windows: the image's TLS callback (DLL_THREAD_DETACH), which the loader runs on the
+   ending thread with its thread-locals still there, ExitThread too. Not a fiber's slot (FLS): a guest fiber is a Win32
+   fiber that may run on several threads in turn and that the game may delete while the thread that ran it runs on
+   (hos_thread.c, fibers), and its slot's callback would free the cache under that thread
+   (tests/test_obj_cache_size.py, fiber). Elsewhere a pthread key's destructor (the POSIX layer's ExitThread is
+   pthread_exit), the key made once. A lookup after it on that thread (another exit callback) goes without */
+static _Thread_local ObjSet *obj_sets;   /* (64-byte aligned, in obj_sets_raw) */
+static _Thread_local void *obj_sets_raw;
+static _Thread_local unsigned obj_sets_victim;
+static _Thread_local int obj_sets_failed;   /* (no cache for this thread: not asked again on every lookup) */
+static void obj_sets_end(void *raw) {
+    free(raw);
+    obj_sets = NULL, obj_sets_raw = NULL, obj_sets_failed = 1;
+}
 #ifdef _WIN32
-static DWORD obj_sets_slot = FLS_OUT_OF_INDEXES;
-static INIT_ONCE obj_sets_once = INIT_ONCE_STATIC_INIT;
-static void WINAPI obj_sets_fls_end(void *raw) { obj_sets_end(raw); }
-static BOOL CALLBACK obj_sets_slot_make(INIT_ONCE *once, void *arg, void **ctx) {
-    (void)once, (void)arg, (void)ctx;
-    obj_sets_slot = FlsAlloc(obj_sets_fls_end);
-    return TRUE;
+static void NTAPI obj_sets_thread_end(void *image, DWORD why, void *unused) {
+    (void)image, (void)unused;
+    if (why == DLL_THREAD_DETACH && obj_sets_raw) obj_sets_end(obj_sets_raw);
 }
-static int obj_sets_own(void *raw) {   /* 1: raw is freed as this thread ends */
-    return InitOnceExecuteOnce(&obj_sets_once, obj_sets_slot_make, NULL, NULL) && obj_sets_slot != FLS_OUT_OF_INDEXES &&
-           FlsSetValue(obj_sets_slot, raw);
-}
+/* (the C runtime's TLS directory runs the callbacks from .CRT$XLA to .CRT$XLZ; used: the linker keeps it) */
+__attribute__((section(".CRT$XLF"), used)) static PIMAGE_TLS_CALLBACK obj_sets_tls_end = obj_sets_thread_end;
+static int obj_sets_own(void *raw) { (void)raw; return 1; }   /* 1: raw is freed as this thread ends */
 #else
 static pthread_key_t obj_sets_key;
 static int obj_sets_key_made;
@@ -407,18 +414,17 @@ static Obj *obj_set_find(const ObjSet *s, uint32_t tag, uint64_t key, int kind, 
     return NULL;
 }
 static Obj *obj_lookup_sets(uint64_t key, int kind) {
-    static _Thread_local ObjSet *sets;
-    static _Thread_local unsigned victim;
-    static _Thread_local int failed;   /* (no cache for this thread: not asked again on every lookup) */
+    ObjSet *sets = obj_sets;
     if (!sets) {
-        if (failed) return obj_lookup(key, kind);
+        if (obj_sets_failed) return obj_lookup(key, kind);
         void *raw = calloc(((size_t)1 << OBJ_SET_BITS) * sizeof(ObjSet) + 63, 1);   /* (freed as the thread ends) */
         if (!raw || !obj_sets_own(raw)) {
             free(raw);
-            failed = 1;
+            obj_sets_failed = 1;
             return obj_lookup(key, kind);
         }
-        sets = (ObjSet *)(((uintptr_t)raw + 63) & ~(uintptr_t)63);
+        obj_sets_raw = raw;
+        obj_sets = sets = (ObjSet *)(((uintptr_t)raw + 63) & ~(uintptr_t)63);
         obj_cache_tl_made = 1;
         __atomic_store_n(&obj_cache_size_logged, 8 << OBJ_SET_BITS, __ATOMIC_RELAXED);
     }
@@ -438,7 +444,7 @@ static Obj *obj_lookup_sets(uint64_t key, int kind) {
         if (way == 8) {
             const unsigned e1 = obj_set_ways(s1, 0), e2 = e1 ? 0 : obj_set_ways(s2, 0);
             if (e1 | e2) s = e1 ? s1 : s2, way = (unsigned)__builtin_ctz(e1 ? e1 : e2);
-            else s = victim & 8 ? s2 : s1, way = victim++ & 7;
+            else s = obj_sets_victim & 8 ? s2 : s1, way = obj_sets_victim++ & 7;
         }
         s->tag[way] = tag, s->id[way] = o->id;
     }

@@ -125,7 +125,8 @@ npm install
 
 `npm install` puts the mod's own `tsc` in `node_modules` (TypeScript 7 is a native compiler: npm installs the one for
 your OS), and `oxc-transform`, the npm build of the game's compiler, which `@longshot/mod-tools` brings for its fake
-game. Keep `mise.toml` with the mod's sources; leave `node_modules/`, `longshot-env.d.ts` and `*.lsmod` out of version
+game. The tools take both from the mod's own `node_modules`, never from a folder above it, and say which they took
+(`using oxc-transform 0.157.0 from ...`). Keep `mise.toml` with the mod's sources; leave `node_modules/`, `longshot-env.d.ts` and `*.lsmod` out of version
 control: they are all made from the rest.
 
 ## 3. The manifest: `mod.json`
@@ -290,6 +291,9 @@ ok - test/first-mod.test.ts: does not start without state.read
 2 passed, 0 failed
 ```
 
+- `npm test` runs your mod's code and its tests on your PC, in Node, with your rights, as any project's `npm test`
+  does: the fake game is not a sandbox. `longshot-mod test`, `check` and `dev` are safe for your own mod; on a mod
+  someone else wrote, run them only once you trust it ([what the tools run](tools.md#what-the-tools-run-on-your-pc)).
 - Nothing is built first: the fake game compiles `src/` with `oxc-transform`, the npm build of the game's compiler at
   the same version and with the same options, so a test runs the JavaScript the game would. The test files are
   compiled by it too. A test checks no types (`npm run check` does).

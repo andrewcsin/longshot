@@ -262,8 +262,9 @@ error is a mistake the game finds when the line runs, or never. Checking is opti
 `longshot-mod check [folder]` reads `mod.json` and its entry, compiles your modules as the game does and links them
 without running them (so an import of a file that is not there, of a name a module does not export, or of an API module
 this version does not have fails here), writes `longshot-env.d.ts`, then runs `tsc --noEmit` with your `tsconfig.json`.
-The `tsc` is the mod's own, `node_modules/typescript` (its `devDependencies`, after `npm install`), found from the mod's
-folder up; else `LONGSHOT_TSC`, the path of a `tsc`; else a `tsc` on the PATH. The examples pin TypeScript 7.0.2. Without
+The `tsc` is the mod's own, `node_modules/typescript` in the mod's folder (its `devDependencies`, after `npm install`;
+never one in a folder above it); else `LONGSHOT_TSC`, the path of a `tsc`; else a `tsc` on the PATH. The check prints
+which one it ran (`using typescript 7.0.2 from the mod's node_modules (...)`). The examples pin TypeScript 7.0.2. Without
 a `tsc` the check stops with exit code 77 and says what to install. `longshot-mod dev` checks types at each change too.
 
 There is no `longshot-mod build`: the game compiles your sources, so there is nothing to build, and no `dist/` to keep
@@ -298,7 +299,9 @@ longshot-mod types             # writes longshot-env.d.ts from mod.json's requir
 
 Without an install, from a Longshot checkout: `node modapi/packages/mod-tools/bin/longshot-mod.js test modapi/examples/heart-log`.
 It needs Node 22 or later (a mod that uses `using` itself needs Node 24, whose JavaScript has it), and `oxc-transform`,
-which `@longshot/mod-tools` depends on (`npm install` in the mod's folder). Nothing is built first: the fake game
+which `@longshot/mod-tools` depends on (`npm install` in the mod's folder; else the mod's own `node_modules`, never one
+in a folder above it, else `LONGSHOT_OXC_TRANSFORM`). Like `npm test`, it runs the mod's code and its tests on your PC,
+with your rights ([what the tools run](tools.md#what-the-tools-run-on-your-pc)). Nothing is built first: the fake game
 compiles your `src/` with `oxc-transform`, the npm build of the game's own compiler at the same version and with the
 same options, so a test runs the very JavaScript the game would; the TypeScript tests, and the `src/` files they import
 themselves, are compiled by it too. Nothing checks types here (`longshot-mod check` does). Without `oxc-transform` the

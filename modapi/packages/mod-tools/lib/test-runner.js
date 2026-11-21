@@ -20,7 +20,7 @@ import fs from "node:fs";
 import path from "node:path";
 import { register } from "node:module";
 import { pathToFileURL } from "node:url";
-import { isTypeScript, isTypeScriptMod, loadCompiler, NoCompilerError } from "./compile.js";
+import { isTypeScript, isTypeScriptMod, loadCompiler, NoCompilerError, toolLine } from "./compile.js";
 import { FakeGame, readManifest, schema } from "./fake-game.js";
 import { fakeEntry } from "./game-test.js";   // (the setup API on the fake game, and a test entry's options: both places')
 
@@ -79,6 +79,7 @@ export async function runTests({ modDir = ".", filter, echo = false, print = (l)
       print(`skipped: ${err.message}`);
       return err.exitCode;
     }
+    print(toolLine(compiler));
     for (const w of compiler.warnings)
       print(`warning: ${w}`);
     tsHooks();   // (a TypeScript test, or a JavaScript one that imports the mod's TypeScript sources)

@@ -11,7 +11,8 @@ import fs from "node:fs";
 import path from "node:path";
 import { readManifest } from "./fake-game.js";
 import { writeEnvTypes } from "./env-types.js";
-import { findTsc, isTypeScript, isTypeScriptMod, loadCompiler, runTsc, tsconfigOf, tsconfigWarnings } from "./compile.js";
+import { findTsc, isTypeScript, isTypeScriptMod, loadCompiler, runTsc, toolLine, tsconfigOf, tsconfigWarnings }
+  from "./compile.js";
 import { linkCheck } from "./link.js";
 import { modDeclarations, sameDeclarations } from "./declarations.js";
 
@@ -61,6 +62,7 @@ export async function check({ modDir = ".", print = (l) => console.log(l) } = {}
     let compiler = null;
     try {
       compiler = await loadCompiler(modDir);
+      print(toolLine(compiler));
       for (const w of compiler.warnings)
         print(`warning: ${w}`);
     } catch (err) {
@@ -89,6 +91,7 @@ export async function check({ modDir = ".", print = (l) => console.log(l) } = {}
     print("ok - (no tsc for the mod: a plain JavaScript mod, types not checked)");
     return failed ? 1 : 0;
   }
+  print(toolLine(tsc));
   if (!fs.existsSync(path.join(modDir, "tsconfig.json"))) {
     print("not ok - no tsconfig.json: tsc does not know what to check (docs/modding/scripting.md has one to copy)");
     return 1;

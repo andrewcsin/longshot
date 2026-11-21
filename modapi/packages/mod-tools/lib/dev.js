@@ -21,7 +21,7 @@
 import fs from "node:fs";
 import path from "node:path";
 import { readManifest } from "./fake-game.js";
-import { findTsc, isTypeScript, isTypeScriptMod, loadCompiler, runTsc } from "./compile.js";
+import { findTsc, isTypeScript, isTypeScriptMod, loadCompiler, runTsc, toolLine } from "./compile.js";
 import { writeEnvTypes } from "./env-types.js";
 import { linkCheck } from "./link.js";
 import { packFiles } from "./pack.js";
@@ -139,10 +139,20 @@ export function restartFields(before, after) {
   return RESTART_FIELDS.filter((k) => JSON.stringify(before?.[k]) !== JSON.stringify(after?.[k]));
 }
 
-function typeCheck(modDir, print) {
+// (each tool's line printed when it is not the one the round before took: once, as a rule)
+function sayTool(tool, key, print, last) {
+  const line = toolLine(tool);
+  if (last?.[key] !== line)
+    print(line);
+  if (last)
+    last[key] = line;
+}
+
+function typeCheck(modDir, print, last) {
   const tsc = findTsc(modDir);
   if (!tsc || !fs.existsSync(path.join(modDir, "tsconfig.json")))
     return true;   // (no tsc: nothing to check types with; the game runs the mod all the same)
+  sayTool(tsc, "tsc", print, last);
   const r = runTsc(tsc, ["--noEmit", "-p", modDir], { cwd: modDir });
   if (r.status !== 0) {
     print(`${(r.stdout + r.stderr).trim()}`);
@@ -172,6 +182,8 @@ export async function devRound({ modDir, dest, types = true, reload = false, pri
         throw err;
       print(`warning: not compiled here (the game compiles it): ${err.message}`);
     }
+    if (compiler)
+      sayTool(compiler, "oxc", print, last);
     for (const rel of compiler ? [manifest.entry, manifest.content].filter((x) => typeof x === "string") : []) {
       try {
         await linkCheck(modDir, compiler, rel);
@@ -182,7 +194,7 @@ export async function devRound({ modDir, dest, types = true, reload = false, pri
       }
     }
     writeEnvTypes(modDir);   // (longshot-env.d.ts, for the types)
-    if (types && !typeCheck(modDir, print))
+    if (types && !typeCheck(modDir, print, last))
       return { ok: false, written: [], removed: [] };
   }
   const r = syncMod(modDir, dest, manifest.id);

@@ -13,7 +13,21 @@ works too, from anywhere. TypeScript 7 comes per mod through npm (`"typescript":
 not through mise. It is the type checker only: `check` and `dev` find the mod's `tsc` in its `node_modules`, else at
 `LONGSHOT_TSC`, else on the PATH ([checking types](scripting.md#checking-types)). Nothing is built: the game compiles a
 mod's TypeScript itself, and `test` and `dev` need no `tsc`. The fake game compiles with `oxc-transform`, the npm build
-of the game's compiler at the game's version, which `@longshot/mod-tools` depends on.
+of the game's compiler at the game's version, which `@longshot/mod-tools` depends on; else the mod's own
+`node_modules/oxc-transform`, else `LONGSHOT_OXC_TRANSFORM` (a folder that holds `node_modules/oxc-transform`, or the
+package's folder itself). Neither is ever taken from a `node_modules` in a folder above the mod's, and `test`, `check`
+and `dev` print which they took and where it is: `using oxc-transform 0.157.0 from @longshot/mod-tools' own dependency
+(...)`, `using typescript 7.0.2 from the mod's node_modules (...)`.
+
+## What the tools run on your PC
+
+**`longshot-mod test`, `check` and `dev` run the mod's code on your PC, as `npm test` does.** `test` runs the mod and
+its test files in Node, with your rights: the fake game is not a sandbox, and a test file can do anything a program of
+yours can (read your files, use the network, start programs). `check` and `dev` compile the mod's modules and run the
+`tsc` in its `node_modules`, and `dev` copies the mod into your game. So run them only on mods you trust, as you would
+`npm install` and `npm test` on a project you cloned: read a mod's tests and its `package.json` before you run them on
+a mod someone else wrote. `lint` and `pack` read the mod's files and run nothing of it; `types` runs a `tsc` as
+`check` does, the mod's own first. In the game, a mod runs only with the permissions you granted it; these commands are not the game.
 
 Each takes the mod's folder (with `mod.json`; default: here). The tools' own settings for a mod can go in
 `.longshot-mod.json` beside `mod.json`, a dot file that is never packed and that the game does not watch:

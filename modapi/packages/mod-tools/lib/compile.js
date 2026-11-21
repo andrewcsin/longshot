@@ -6,16 +6,20 @@
 //
 // oxc-transform is found in this order:
 //   1. this package's own (its dependency: npm install of @longshot/mod-tools brings it);
-//   2. the mod's own: node_modules/oxc-transform from the mod's folder up;
+//   2. the mod's own: node_modules/oxc-transform in the mod's folder (never a folder above it);
 //   3. LONGSHOT_OXC_TRANSFORM: a folder holding node_modules/oxc-transform, or the package's folder itself.
 // With none, a TypeScript mod is NoCompilerError (exit 77 in the commands), saying what to install.
+//
+// Nothing is looked for above the mod's folder: a node_modules there is not the mod's (a folder of downloads, a clone of
+// someone else's), and what is loaded from it runs with your rights. The commands say which they took (toolLine).
 //
 // A .js or .mjs module is not compiled: it runs as written, in the game too. Relative imports name a file of the mod:
 // `./format.js` is ./format.js when there is one, else ./format.ts, else ./format.tsx (`.mjs`: `.mts`); `./format.ts`
 // written out works too. Nothing is bundled, nothing downloaded.
 //
-// tsc (TypeScript 7, the mod's own) is for `longshot-mod check` (tsc --noEmit) and a library's declarations
-// (`longshot-mod types`): type checking is recommended, and nothing needs it to run.
+// tsc (TypeScript 7) is for `longshot-mod check` (tsc --noEmit) and a library's declarations (`longshot-mod types`): type
+// checking is recommended, and nothing needs it to run. It is found in this order: the mod's own
+// (node_modules/typescript in the mod's folder, never a folder above it), LONGSHOT_TSC, a tsc on the PATH.
 
 import fs from "node:fs";
 import os from "node:os";
@@ -91,21 +95,12 @@ const loaded = new Map();   // resolved package folder -> its compiler (or the p
 let current = null;         // the last compiler loaded: what compileFile uses
 
 function packageDirs(modDir) {
-  const out = [];
+  const out = [["the mod's", "the mod's node_modules", path.join(path.resolve(modDir), "node_modules", "oxc-transform")]];
   const env = process.env.LONGSHOT_OXC_TRANSFORM;
-  const dirs = [];
-  for (let dir = path.resolve(modDir); ;) {
-    dirs.push(["the mod's", path.join(dir, "node_modules", "oxc-transform")]);
-    const up = path.dirname(dir);
-    if (up === dir)
-      break;
-    dir = up;
-  }
-  out.push(...dirs);
   if (env)
     for (const d of [path.join(env, "node_modules", "oxc-transform"), env])
-      out.push(["LONGSHOT_OXC_TRANSFORM's", path.resolve(d)]);
-  return out.filter(([, d]) => fs.existsSync(path.join(d, "package.json")));
+      out.push(["LONGSHOT_OXC_TRANSFORM's", "LONGSHOT_OXC_TRANSFORM", path.resolve(d)]);
+  return out.filter(([, , d]) => fs.existsSync(path.join(d, "package.json")));
 }
 
 async function load(spec, from) {
@@ -117,8 +112,8 @@ async function load(spec, from) {
 }
 
 /**
- * The fake game's compiler for a mod: {name: "oxc-transform 0.157.0", version, from, warnings, transform}. Loaded once
- * per process (an ES module, so this is async); NoCompilerError when there is none.
+ * The fake game's compiler for a mod: {name: "oxc-transform 0.157.0", version, from, where, dir, warnings, transform}.
+ * Loaded once per process (an ES module, so this is async); NoCompilerError when there is none.
  */
 export async function loadCompiler(modDir = ".") {
   const tries = [];
@@ -126,19 +121,20 @@ export async function loadCompiler(modDir = ".") {
   try {
     const req = createRequire(import.meta.url);
     const pkg = path.dirname(req.resolve("oxc-transform/package.json"));
-    tries.push(["@longshot/mod-tools'", pkg]);
+    tries.push(["@longshot/mod-tools'", "@longshot/mod-tools' own dependency", pkg]);
   } catch {
     // (not installed beside this package)
   }
   tries.push(...packageDirs(modDir));
-  for (const [from, dir] of tries) {
+  for (const [from, where, dir] of tries) {
     if (!loaded.has(dir))
       loaded.set(dir, (async () => {
         const pkg = JSON.parse(fs.readFileSync(path.join(dir, "package.json"), "utf8"));
         const transform = await load(pathToFileURL(path.join(dir, pkg.main ?? "index.js")).href, dir);
         const warnings = pkg.version === OXC_VERSION ? [] : [`${from} oxc-transform is ${pkg.version}, not the `
           + `${OXC_VERSION} the game compiles with: what the fake game runs may differ from the game's (${INSTALL})`];
-        return { name: `oxc-transform ${pkg.version}`, version: pkg.version, from, dir, warnings, transform };
+        return { name: `oxc-transform ${pkg.version}`, version: pkg.version, from, where, dir, warnings,
+          transform };
       })().catch((err) => err));
     const c = await loaded.get(dir);
     if (!(c instanceof Error)) {
@@ -318,15 +314,9 @@ function tscVersion(cmd) {
 export function findTsc(modDir) {
   modDir = path.resolve(modDir);
   const candidates = [];
-  for (let dir = modDir; ;) {
-    const pkg = path.join(dir, "node_modules", "typescript", "package.json");
-    if (isFile(pkg))
-      candidates.push(() => ({ ...fromPackage(pkg), from: `the mod's ${path.relative(modDir, path.dirname(pkg)) || "."}` }));
-    const up = path.dirname(dir);
-    if (up === dir)
-      break;
-    dir = up;
-  }
+  const pkg = path.join(modDir, "node_modules", "typescript", "package.json");   // (the mod's own, never a folder above)
+  if (isFile(pkg))
+    candidates.push(() => ({ ...fromPackage(pkg), from: "the mod's node_modules" }));
   if (process.env.LONGSHOT_TSC)
     candidates.push(() => ({ ...fromFile(path.resolve(process.env.LONGSHOT_TSC)), from: "LONGSHOT_TSC" }));
   candidates.push(() => {
@@ -342,6 +332,14 @@ export function findTsc(modDir) {
       return { ...t, version, name: `typescript ${version}` };
   }
   return null;
+}
+
+/**
+ * The line the commands print of the compiler or the tsc they took, and where from: "using oxc-transform 0.157.0 from
+ * LONGSHOT_OXC_TRANSFORM (/path/to/it)", "using typescript 7.0.2 from the mod's node_modules (.../bin/tsc.js)".
+ */
+export function toolLine(tool) {
+  return `using ${tool.name} from ${tool.where ?? tool.from} (${tool.dir ?? tool.path})`;
 }
 
 /** Runs tsc with these arguments, in `cwd`: spawnSync's result (stdout and stderr as text). */

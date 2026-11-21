@@ -10,6 +10,10 @@ A mod's tests are one file format, run in two places:
 | `game` is | a `FakeGame`: you set up any state (actors, hits, texts) | the game, through the API: you reach a state by playing |
 | Good for | every change, in seconds | confirming the mod does what it should in the game |
 
+**The fake game runs the mod's code and its tests on your PC, as `npm test` does**: in Node, with your rights, and it
+is not a sandbox. Run `longshot-mod test` (and `check` and `dev`) only on mods you trust
+([what the tools run](tools.md#what-the-tools-run-on-your-pc)).
+
 Write each test once. Most tests can run in both places; the setup API below is how a test gets to the state it
 needs in either. A test that needs something only the fake game can make (a made-up actor, a hit of exactly 4) says so,
 and runs only there.

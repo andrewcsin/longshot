@@ -5,7 +5,9 @@ guest memory, and checks what the submit leaves behind: when the config defers (
 on, helpers and 128+ pages) the copied/slots lists are empty right after the submit and the take's wait builds them;
 otherwise the copy is done on the submitting thread, as before. Every run checks the copied pages' bytes against the
 guest's. On main (the synchronous capture_make) the default run fails: the submit ran the copy to completion. The broken
-variant (the defer forced off in the generated fixture) must fail on the fix too.
+variant (the defer forced off in the generated fixture) must fail on the fix too. From the source: the take waits for
+the copy before the late pass runs (it notes the pages it finds late only at the take in the copy's sidx, which the
+in-flight copy is reading).
 
 python -I -B tests/test_capture_async_copy.py [--cxx g++]
 
@@ -58,6 +60,13 @@ def main():
     cscan = block(source, "int64_t capture_scan(const std::vector<std::pair<uint64_t, uint64_t>>& ranges, uint32_t** pages) {") + "\n"
     cmake = (block(source, "std::unique_ptr<Capture> capture_make(bool defer) {") if fixed
              else block(source, "std::unique_ptr<Capture> capture_make() {")) + "\n"
+    if fixed:   # (the late pass notes the pages it finds late only at the take in the copy's sidx, which the in-flight
+                # copy is reading: the take waits for the copy before the late pass runs)
+        take = block(source, "bool memory_take_capture(uint64_t value, uint64_t completed) {")
+        if "capture_copy_wait(*c)" not in take or "capture_late_at_replay(*c)" not in take or \
+                take.index("capture_copy_wait(*c)") > take.index("capture_late_at_replay(*c)"):
+            raise SystemExit("memory_take_capture: the late pass must run after the take's wait for the async copy "
+                             "(it notes the pages it finds in the copy's sidx, which the in-flight copy is reading)")
     fixture = r'''
 #include <algorithm>
 #include <atomic>

@@ -1256,7 +1256,8 @@ struct Capture {
     bool buf_cached = false;   // (its capture buffer's memory is HOST_CACHED: for the staging log line)
     uint64_t check_seq = 0;    // (RX_VK_MEM_CHECK: its number, for the take to match with the submit that made it; 0: off)
     // (indices into pages, a part of late: the pages found late only at the take, capture_late_at_replay. Their copy keeps
-    // the CPU's words as they were at the submit and takes the GPU's from the write-backs since: late_fix_build)
+    // the CPU's words as they were at the submit (the async copy reads just after it) and takes the GPU's from the
+    // write-backs since: late_fix_build)
     std::vector<uint32_t> late_new;
     // (the copy's ok flags, owned here so the copy helpers (not the submitting thread) can fill them: the async copy)
     std::vector<uint8_t> ok;
@@ -2444,7 +2445,9 @@ bool copy_split_async(CopyPart whole, int64_t n) {
     copy_helpers.cv.notify_all();
     return true;
 }
-void copy_pages(const uint32_t* pages, int64_t n, uint8_t* out, uint8_t* ok, uint8_t* stage = nullptr, const int32_t* sidx = nullptr) {   // (one capture at a time: submit_order_mu)
+void copy_pages(const uint32_t* pages, int64_t n, uint8_t* out, uint8_t* ok, uint8_t* stage = nullptr, const int32_t* sidx = nullptr) {   // (the capture's synchronous
+    // copy, one at a time: submit_order_mu. The submit's own path builds its CopyPart itself (the async copy's left
+    // counter), so this is the entry the checks drive)
     CopyPart w{pages, 0, n, out, ok};
     w.stage = stage, w.sidx = sidx;
     copy_split(w, n);
@@ -3251,10 +3254,12 @@ bool late_fix_build(Capture& c) {
     for (uint32_t s : c.slots) copied[s] = 1;
     // (longshot) A page found late only at the replay (c.late_new, capture_late_at_replay) is not copied again from guest
     // memory: the game is submissions ahead by now, and guest memory has the CPU's words of a later frame. Its copy
-    // keeps the CPU's words as they were at the submit, and the fix gives it every word a diff write-back wrote since
-    // the capture's view of the GPU (late_done, not the GPU's progress now: the ones done since are not in the copy
-    // either), from the shadow, by the stamps. Only where the stamps have counted since then and nothing else wrote
-    // the page since (a whole copy, a write in place: no record of which words); else as the other late pages
+    // keeps the CPU's words as they were at the submit - the async copy reads just after it, so a word the game wrote in
+    // that gap is the copy's (the console has no order there either, as the late pages' second copy) - and the fix gives
+    // it every word a diff write-back wrote since the capture's view of the GPU (late_done, not the GPU's progress now:
+    // the ones done since are not in the copy either), from the shadow, by the stamps. Only where the stamps have
+    // counted since then and nothing else wrote the page since (a whole copy, a write in place: no record of which
+    // words); else as the other late pages
     static thread_local std::vector<uint8_t> merged;
     merged.assign(c.pages.size(), 0);
     size_t nk = 0;   // (the next of c.late_new: an ordered part of c.late)
@@ -3931,10 +3936,10 @@ bool memory_take_capture(uint64_t value, uint64_t completed) {
             captures.pop_front();
         }
     }
-    if (c) capture_late_at_replay(*c);   // (before the check hears of the take: its late pages, complete; the pre-copy fields
-                                         // only, so it runs while the async copy is still on the helpers)
-    if (c) capture_copy_wait(*c);        // (the async copy, queued by the submit to the helpers: done before the check and the
-                                         // take use the capture's copied pages)
+    if (c) capture_copy_wait(*c);        // (the async copy, queued by the submit to the helpers: done before the late pass,
+                                         // the check and the take use the capture's copied pages)
+    if (c) capture_late_at_replay(*c);   // (before the check hears of the take: its late pages, complete. After the wait: it
+                                         // notes a page found late only at the take in sidx, which the in-flight copy reads)
     if (mem_check_on()) mem_check_take(c.get(), value);
     if (!c) return false;
     return take_capture(std::move(c), value, completed);

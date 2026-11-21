@@ -17,7 +17,6 @@ python -I -B tests/test_sprint.py   (needs a C and a C++ compiler)
 """
 import os
 import re
-import shlex
 import shutil
 import subprocess
 import sys
@@ -31,16 +30,18 @@ import test_bound_keys  # noqa: E402  (its PRELUDE and the helpers that cut code
 
 
 def compiler_command(variable, *fallbacks):
+    """CC or CXX as one program (a name or a path, spaces and all), as the other checks take them
+    (tests/test_audio_volume.py, tests/test_discord_activity.py): never split, so a Windows path stays whole; else the
+    first of fallbacks on PATH"""
     configured = os.environ.get(variable)
     if configured:
-        if os.path.isfile(configured) or shutil.which(configured):
-            return [configured]
-        return [part.strip('"') for part in shlex.split(configured, posix=sys.platform != "win32")]
+        return [configured]
     return [next((path for name in fallbacks if (path := shutil.which(name))), None)]
 
 
 MAIN = r"""
 void sprint_layout(int on);   /* (the Sprint module's apply_sprint_layout, layout.cpp) */
+int sprint_moved_while_on(void);   /* (layout.cpp: bindings it moved while the input could see Sprint on) */
 static int fails;
 #define CHECK(c) do { if (!(c)) { printf("FAIL %s line %d: %s\n", which, __LINE__, #c); fails++; } } while (0)
 #define KEY(b) hos_binding(HOS_BIND_KEY, b, 0)
@@ -56,13 +57,16 @@ int main(int argc, char **argv) {
         /* the defaults are those from before Sprint: it has nothing */
         CHECK(KEY(S) == 0 && KEY2(S) == 0 && PAD(S) == -1 && PAD2(S) == -1);
         CHECK(KEY(HOS_SW_B) == VK_SHIFT && PAD(HOS_SW_LS) == HOS_PAD_LSTICK);
+        CHECK(hos_binding(HOS_BIND_SPRINT_ON, 0, 0) == 0);   /* (no sprint= line: off) */
         sprint_layout(1);
         CHECK(KEY(S) == VK_SHIFT && PAD(S) == HOS_PAD_LSTICK);
         CHECK(KEY(HOS_SW_B) == 'V' && PAD(HOS_SW_B) == HOS_PAD_SOUTH);
         CHECK(PAD(HOS_SW_LS) == -1 && PAD2(HOS_SW_LS) == -1 && KEY(HOS_SW_LS) == VK_CONTROL);
+        CHECK(hos_binding(HOS_BIND_SPRINT_ON, 0, 0) == 1);   /* (on, the layout whole) */
         sprint_layout(1);   /* (on again: nothing moves) */
         CHECK(KEY(S) == VK_SHIFT && KEY(HOS_SW_B) == 'V' && PAD(S) == HOS_PAD_LSTICK && PAD(HOS_SW_LS) == -1);
         sprint_layout(0);
+        CHECK(hos_binding(HOS_BIND_SPRINT_ON, 0, 0) == 0);
         CHECK(KEY(S) == 0 && KEY2(S) == 0 && PAD(S) == -1 && PAD2(S) == -1);
         CHECK(KEY(HOS_SW_B) == VK_SHIFT && PAD(HOS_SW_LS) == HOS_PAD_LSTICK);
         CHECK(!KEY2(HOS_SW_B));   /* (V gone with it) */
@@ -149,6 +153,7 @@ int main(int argc, char **argv) {
     } else {
         CHECK(!"no such case");
     }
+    CHECK(sprint_moved_while_on() == 0);   /* (the layout never moved a binding while Sprint was on for the input) */
     if (!fails) printf("PASS %s\n", which);
     return fails != 0;
 }
@@ -159,7 +164,14 @@ LAYOUT = r"""
 #include "vk_api.h"
 extern "C" int hos_binding(int set, int button, int slot);
 extern "C" void hos_bind(int set, int button, int slot, int code);
-struct Host { int (*binding)(int, int, int); void (*bind)(int, int, int, int); } host_value{hos_binding, hos_bind},
+/* (every binding the layout moves goes through here: none while the input could see Sprint on, HOS_BIND_SPRINT_ON) */
+static int moved_while_on;
+static void bind_checked(int set, int button, int slot, int code) {
+    if ((set == HOS_BIND_KEY || set == HOS_BIND_PAD) && hos_binding(HOS_BIND_SPRINT_ON, 0, 0)) moved_while_on++;
+    hos_bind(set, button, slot, code);
+}
+extern "C" int sprint_moved_while_on(void) { return moved_while_on; }
+struct Host { int (*binding)(int, int, int); void (*bind)(int, int, int, int); } host_value{hos_binding, bind_checked},
     *host = &host_value;
 static bool can_bind() { return true; }
 %s
@@ -186,7 +198,11 @@ class SprintTests(unittest.TestCase):
         self.assertEqual(read.count("sprint_now = pad_sprint_down();"), 2,
                          "read_input does not read Sprint's gamepad input, in front and behind another window")
         npad = test_bound_keys.block(hid, "static void npad_states(")
-        self.assertIn("const int sprint_held = rx_option(HOS_OPT_SPRINT, 0) ? sprint_now : 0;", npad,
+        enabled = "const int sprint_enabled = rx_option(HOS_OPT_SPRINT, 0) && __atomic_load_n(&sprint_on, __ATOMIC_ACQUIRE);"
+        self.assertIn(enabled, npad, "Sprint runs without the row on, or without the layout the row published")
+        self.assertLess(npad.index(enabled), npad.index("read_input(&buttons, &taps, stick);"),
+                        "Sprint on must be read before the bindings, so on means the layout is whole")
+        self.assertIn("const int sprint_held = sprint_enabled ? sprint_now : 0;", npad,
                       "Sprint runs without the Controls tab's Sprint row on")
         self.assertIn("sprint_step(&buttons, sprint_held, steered, menu_open || hos_oc_wait == 1, hos_now_ns());", npad,
                       "npad_states does not give Sprint the buttons as the game will get them")

@@ -558,6 +558,10 @@ void hos_input_clear_toggles(void) { InterlockedExchange(&toggle_reset, 1); }
 static SRWLOCK pad_bind_lock = SRWLOCK_INIT;
 static int pad_bind[HOS_KEY_N][2];   /* (-1 for the keys-only controls, !has_pad) */
 static volatile LONG sprint_auto;
+/* (Sprint on, as the input reads it: the options file's sprint= at the first use, then HOS_BIND_SPRINT_ON from the Sprint
+   row's layout, published after the bindings it moves when on and before them when off, so a read that sees it on sees
+   the layout whole: gpu/vk/menu/sprint.cpp apply_sprint_layout, npad_states) */
+static volatile LONG sprint_on;
 static volatile LONG key_bind[HOS_KEY_N][2];   /* (the menu changes them as the game reads them) */
 
 /* ---- (longshot) the ocarina's five note controls, driven by the wait flag nx2/oot_patches.py's patch sets ---- */
@@ -606,6 +610,7 @@ static void binds_load(void) {
             if (!eq) continue;
             *eq = 0;
             if (!strcmp(line, "options_version")) version = atoi(eq + 1);
+            if (!strcmp(line, "sprint")) InterlockedExchange(&sprint_on, atoi(eq + 1) == 1);
             if (!strcmp(line, "sprint_auto_bind")) {
                 const long flags = strtol(eq + 1, NULL, 10);
                 if (flags >= 0 && flags < ((HOS_PAD_N + 1) << HOS_SPRINT_AUTO_LS_SHIFT))
@@ -677,6 +682,7 @@ static int sprint_auto_valid(int flags) {
 int hos_binding(int set, int button, int slot) {
     binds_load();
     if (set == HOS_BIND_SPRINT_AUTO) return sprint_auto_valid((int)sprint_auto);
+    if (set == HOS_BIND_SPRINT_ON) return (int)__atomic_load_n(&sprint_on, __ATOMIC_ACQUIRE);
     if (button < 0 || button >= HOS_KEY_N || slot < 0 || slot > 1)
         return set == HOS_BIND_PAD ? -1 : 0;
     if (set != HOS_BIND_PAD) return (int)key_bind[button][slot];
@@ -693,6 +699,10 @@ void hos_bind(int set, int button, int slot, int code) {
     binds_load();
     if (set == HOS_BIND_SPRINT_AUTO) {
         InterlockedExchange(&sprint_auto, sprint_auto_valid(code));
+        return;
+    }
+    if (set == HOS_BIND_SPRINT_ON) {   /* (a full barrier: the bindings written before it are seen with it) */
+        InterlockedExchange(&sprint_on, code != 0);
         return;
     }
     if (button < 0) {
@@ -1373,6 +1383,9 @@ static void npad_states(Ctx *c) {
         }
     }
     if (connected) {
+        /* (Sprint on: the row's value and the host's own, published with the layout, read before the bindings are, so on
+           means the layout is whole; off at once when either is) */
+        const int sprint_enabled = rx_option(HOS_OPT_SPRINT, 0) && __atomic_load_n(&sprint_on, __ATOMIC_ACQUIRE);
         read_input(&buttons, &taps, stick);
         if (buttons >> B_SPRINT & 1) sprint_now |= SPRINT_KEY;   /* (a script's or the bridge's SPRINT: Sprint's key, held) */
         buttons &= ~(1ULL << B_SPRINT);
@@ -1409,7 +1422,7 @@ static void npad_states(Ctx *c) {
         /* Sprint (the Controls page's line; the Controls tab's Sprint row on gives it Shift and the left stick's press): A
            held, only while Sprint's key or button is held and the left stick is pushed (standing still, A would talk, open,
            pick up), started without the roll (sprint_step). The row off (the default): its key and button do nothing */
-        const int sprint_held = rx_option(HOS_OPT_SPRINT, 0) ? sprint_now : 0;
+        const int sprint_held = sprint_enabled ? sprint_now : 0;
         /* (the ocarina's note wait, as oc_notes left it this read: Sprint lets go) */
         sprint_step(&buttons, sprint_held, steered, menu_open || hos_oc_wait == 1, hos_now_ns());
         __atomic_store_n(&free_camera_axes, axes, __ATOMIC_RELAXED);

@@ -20,8 +20,11 @@ namespace mkwvk {
 /// The Sprint row turned on: Sprint gets Shift and the left stick's press where they are still the defaults' (Shift on B,
 /// which moves to V when no control has V; the press on LS, which keeps its other input), and only when Sprint has none of
 /// its own. Off: those go back to B and LS. A control the player rebound is left as it is
+/// Sprint is off for the input (HOS_BIND_SPRINT_ON) while any of its bindings move, and on again only once the layout is
+/// whole: the input never runs Sprint on a layout half moved
 void apply_sprint_layout(bool on) {
     if (!can_bind()) return;
+    host->bind(HOS_BIND_SPRINT_ON, 0, 0, 0);   // (before any move)
     int moved = host->binding(HOS_BIND_SPRINT_AUTO, 0, 0);
     constexpr int kShift = 0x10, kV = 'V';   // (Windows key codes)
     auto key = [](int b, int s) { return host->binding(HOS_BIND_KEY, b, s); };
@@ -53,6 +56,7 @@ void apply_sprint_layout(bool on) {
                 moved |= HOS_SPRINT_AUTO_PAD | ((other + 1) << HOS_SPRINT_AUTO_LS_SHIFT);
         }
         host->bind(HOS_BIND_SPRINT_AUTO, 0, 0, moved);
+        host->bind(HOS_BIND_SPRINT_ON, 0, 0, 1);   // (after the moves: the input sees Sprint on with its layout whole)
         return;
     }
     if (moved & HOS_SPRINT_AUTO_B)
@@ -77,8 +81,8 @@ MENU_MODULE(sprint) {
     menu::tab("controls")
         .row({.key = "sprint",
               .label = "Sprint",
-              .help = "Link runs while you move and hold Shift, or the left stick pressed in, without rolling, talking or "
-                      "picking things up; let go and he moves as before. Turning it on changes your controls: Shift moves from B to Sprint (B goes "
+              .help = "Hold Shift, or click and hold the left stick, while moving: Link runs without rolling, talking or "
+                      "picking things up, and moves as before once you let go. Turning it on changes your controls: Shift moves from B to Sprint (B goes "
                       "to V) and the left stick's press from LS to Sprint. Turning it off puts them back. Controls you rebound "
                       "yourself are left alone; the Controls page's Sprint line rebinds it.",
               .kind = menu::Kind::Toggle,

@@ -83,7 +83,16 @@ static void AcquireSRWLockExclusive(PSRWLOCK l) { (void)l; ++locks; }
 static void ReleaseSRWLockExclusive(PSRWLOCK l) { (void)l; }
 @STRUCT@
 static HosThread *cur;
-static const char *hos_thread_name(HosThread *t) { return t->name; }
+struct KeptName { char s[48]; };   /* (the host's kept names, name_kept: here the harness's own, one a name) */
+static const KeptName *keep(const char *name) {
+    static KeptName kept[16];
+    static int n;
+    for (int i = 0; i < n; i++)
+        if (!strcmp(kept[i].s, name)) return &kept[i];
+    snprintf(kept[n].s, sizeof kept[n].s, "%s", name);
+    return &kept[n++];
+}
+static const char *hos_thread_name(HosThread *t) { return t->name->s; }
 @CORE@
 static volatile int core_tls_slot = -1;
 static SRWLOCK tls_slot_lock = SRWLOCK_INIT;
@@ -95,8 +104,30 @@ static int bad;
 static void check(int ok, const char *what) { if (!ok) { printf("FAIL: %s\n", what); bad = 1; } }
 static void thread(HosThread *t, const char *name, int prio, uint64_t mask) {
     memset(t, 0, sizeof *t);
-    t->name = name;   /* (a kept name in the host: one that lasts) */
+    t->name = keep(name);
     t->priority = prio, t->core_mask = mask, t->ideal_core = -2;
+}
+/* a wait that ends in a grant after 100 ms (over HOS_VCORE_LOG_MS) is logged with the thread that let the core go, as
+   it was named when it let go: it is renamed at once after (SetThreadName may name any thread), before the waiter
+   writes the line */
+static HosThread giver, taker;
+static void let_go_then_renamed(void) {
+    if (sleeps != 100) return;
+    vc_release(&giver);
+    giver.name = keep("renamed after");
+}
+static void given_by(void) {
+    memset(vc_owner, 0, sizeof vc_owner), vc_nq = 0, sleeps = 0, long_wait_line[0] = 0;
+    thread(&giver, "giver", 16, 2), thread(&taker, "taker", 16, 2);
+    cur = &giver; hos_vcore_back();
+    cur = &taker; on_sleep = let_go_then_renamed;
+    hos_vcore_back();
+    on_sleep = NULL;
+    check(taker.vc_held == 2 && strstr(long_wait_line, "taker (priority 16) waited ") &&
+          strstr(long_wait_line, "for a core: given by giver (priority 16)"),
+          "a grant's long wait names the thread that let the core go, as it was named then");
+    if (bad) printf("  the line: %s\n", long_wait_line);
+    cur = &taker; hos_vcore_away();
 }
 /* the holders of both cores never give them up while t waits: t escapes; then one holder blocks */
 static void escape(HosThread *t, HosThread *h0, HosThread *h1) {

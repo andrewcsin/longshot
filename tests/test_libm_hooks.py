@@ -402,7 +402,10 @@ def run_case(exe, name, env):
 
 
 def wrapper(exe):
-    off = run_case(exe, "off", {})
+    unset = run_case(exe, "on", {})
+    if unset["ret"] != "1" or unset["calls"] != "1" or "host maths on" not in unset["log"]:
+        fail("unset is not on: " + str(unset))
+    off = run_case(exe, "off", {"HOS_NATIVE_LIBM": "off"})
     if off["ret"] != "0" or off["calls"] != "0" or off["s0"] != "40000000":
         fail("off: " + str(off))
     off0 = run_case(exe, "off", {"HOS_NATIVE_LIBM": "0"})
@@ -466,7 +469,7 @@ def wrapper(exe):
             " trivial 1 " not in ct["log"]:
         fail("a trivial input with the counters on: " + str(ct))
     # the switch off and the log on: every call counted as declined "off"
-    offlog = run_case(exe, "counters", {"HOS_NATIVE_LIBM_LOG": "1"})
+    offlog = run_case(exe, "counters", {"HOS_NATIVE_LIBM": "0", "HOS_NATIVE_LIBM_LOG": "1"})
     if offlog["ret"] != "0" or "oot: libm: sinf: calls 4 answered 0 (with IXC only 0) declined off 4 " not in offlog["log"]:
         fail("counters with the switch off: " + str(offlog))
     quiet = run_case(exe, "counters", {"HOS_NATIVE_LIBM": "1"})

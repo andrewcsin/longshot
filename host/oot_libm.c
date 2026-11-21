@@ -1,7 +1,8 @@
 /* The game's maths, on the host, for the functions proven bit for bit against the game's own
    (longshot-dev/libm-rewrite.md). Spliced at the SDK export (nx2/entry_hooks.py), the same way memcpy is.
-   Off unless the switch is set. 1: the host answer. A value starting with c: run the host answer and the
-   lifted function, log the first result difference per function, and keep the lifted result.
+   On by default (HOS_NATIVE_LIBM unset or 1): the host answer; =0 runs the game's own, as on main. A value
+   starting with c: run the host answer and the lifted function, log the first result difference per function,
+   and keep the lifted result.
    HOS_NATIVE_LIBM_LOG=1: one line per function every 10 s and at exit (calls, answered, declined by reason,
    compared and mismatches in check mode).
 
@@ -19,7 +20,7 @@
    - the input is not one the game's routine returns at once for, faster than the hook would answer
      (libm_trivial1, libm_trivial2: powf with |y| 1, the logs of 1, acosf and acos of +-1, atan2f with y 0).
    fmodf is compiled and proven but not hooked: it cannot beat the lifted routine by more than the hook costs.
-   With both switches unset each hook returns at its first line (LIBM_FRONT: a load and a branch).
+   With HOS_NATIVE_LIBM=0 and HOS_NATIVE_LIBM_LOG unset each hook returns at its first line (LIBM_FRONT: a load and a branch).
    Anything else, including a check-mode call that would have been declined, returns 0 before the lifted body
    is entered here, so the splice runs that body once.
 
@@ -156,11 +157,12 @@ LIBM_BASE static int libm_mode(void) {
     if (m < 0) {
         const char *v = getenv("HOS_NATIVE_LIBM");
         int unset = -1;
-        m = !env_on("HOS_NATIVE_LIBM") ? LIBM_OFF : (v && (v[0] | 0x20) == 'c') ? LIBM_CHECK : LIBM_ON;
+        m = !env_on_or("HOS_NATIVE_LIBM", 1) ? LIBM_OFF : (v && (v[0] | 0x20) == 'c') ? LIBM_CHECK : LIBM_ON;
         const int log = env_on("HOS_NATIVE_LIBM_LOG");
         if (log) __atomic_store_n(&libm_log_on, 1, __ATOMIC_RELAXED);
         if (__atomic_compare_exchange_n(&libm_mode_now, &unset, m, 0, __ATOMIC_RELAXED, __ATOMIC_RELAXED)) {
-            if (m) hos_log("oot: libm: host maths %s", m == LIBM_CHECK ? "check (lifted result kept)" : "on");
+            if (m) hos_log("oot: libm: host maths %s", m == LIBM_CHECK ? "check (lifted result kept)" :
+                           "on (on by default; HOS_NATIVE_LIBM=0 runs the game's own)");
             if (log) atexit(libm_report_at_exit);
             if (!m && !log) __atomic_store_n(&libm_go, 0, __ATOMIC_RELAXED);
             if (!log) __atomic_store_n(&libm_quiet, 1, __ATOMIC_RELAXED);
@@ -281,7 +283,7 @@ LIBM_BASE static void libm_yes(int id, int gate) {
     }
 }
 /* The checks every hook makes first. 0: declined (counted), else the gate (1 or 2). The switch is looked at
-   first, so with it unset a call costs that load and branch (and the counters' load). The re-entry guard is
+   first, so with it off a call costs that load and branch (and the counters' load). The re-entry guard is
    a thread-local, read only in check mode, the one mode that runs the lifted body from here. */
 LIBM_BASE static int libm_open(const Ctx *c, int id, int *m) {
     *m = libm_mode();

@@ -40,9 +40,10 @@ import tempfile
 from pathlib import Path
 
 sys.path.insert(0, str(Path(__file__).resolve().parent))
+from compiler_command import parse_compiler  # noqa: E402
 import cloth_tables  # noqa: E402  (the tables nx2/cloth_gen.py makes from the game's image, into the test's folder)
 
-RUN_ALL_ARGS = ["--cxx", "{cxx}"]
+RUN_ALL_ARGS = ["--cc", "{cc}", "--cxx", "{cxx}"]
 
 ROOT = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(ROOT / "nx2"))
@@ -662,13 +663,13 @@ def gate():
 
 def main():
     p = argparse.ArgumentParser(description=__doc__)
-    p.add_argument("--cc", default="gcc")
-    p.add_argument("--cxx", default="c++")
+    p.add_argument("--cc", default=os.environ.get("CC", "gcc"))
+    p.add_argument("--cxx", default=os.environ.get("CXX", "c++"))
     a = p.parse_args()
     check_patches()
-    cc = shutil.which(a.cc) or shutil.which("gcc") or shutil.which("clang")
-    cxx = shutil.which(a.cxx) or shutil.which("clang++") or shutil.which("g++")
-    if not cc or not cxx:
+    cc = parse_compiler(a.cc)
+    cxx = parse_compiler(a.cxx)
+    if not cc or not shutil.which(cc[0]) or not cxx or not shutil.which(cxx[0]):
         print("SKIP: no C or C++ compiler")
         return
     with tempfile.TemporaryDirectory(prefix="oot-cloth-") as tmp:
@@ -682,21 +683,21 @@ def main():
         # (beside the stand-in hos.h: an include in quotes looks in the including file's folder first)
         for f in ["oot_cloth.c", "cloth_common.hpp", "cloth_wlane.hpp", "cloth_why.h"] + [k + ext for k in KERNELS for ext in (".h", ".cpp")]:
             (tmp / f).write_text((ROOT / "host" / f).read_text(encoding="utf-8"), encoding="utf-8")
-        native = ["-march=native"] if subprocess.run([cc, "-march=native", "-x", "c", "-c", "-o", os.devnull, "-"], input="int x;\n",
+        native = ["-march=native"] if subprocess.run(cc + ["-march=native", "-x", "c", "-c", "-o", os.devnull, "-"], input="int x;\n",
                                                      capture_output=True, text=True).returncode == 0 else []
         objs = []
         for k in KERNELS:
             o = tmp / (k + ".o")
-            subprocess.run([cxx, "-std=c++17", "-fno-exceptions", "-fno-rtti", "-O2", "-ffp-contract=off", "-Wall", "-Wextra",
+            subprocess.run(cxx + ["-std=c++17", "-fno-exceptions", "-fno-rtti", "-O2", "-ffp-contract=off", "-Wall", "-Wextra",
                             "-Werror"] + native + ["-c", str(tmp / (k + ".cpp")), "-o", str(o)], check=True)
             objs.append(str(o))
         fo = tmp / "fixture.o"
         # (oot_cloth.c is built inside the fixture: -include longshot_env.h as the build's host files get env_on)
-        subprocess.run([cc, "-std=gnu11", "-O1", "-Wall", "-Wextra", "-Werror", "-Wno-unused-function", "-ffp-contract=off",
+        subprocess.run(cc + ["-std=gnu11", "-O1", "-Wall", "-Wextra", "-Werror", "-Wno-unused-function", "-ffp-contract=off",
                         "-include", str(ROOT / "gpu" / "vk" / "compat" / "longshot_env.h"), "-I", str(tmp)] + native +
                        ["-c", str(tmp / "fixture.c"), "-o", str(fo)], check=True)
         exe = tmp / ("fixture.exe" if os.name == "nt" else "fixture")
-        subprocess.run([cxx, str(fo)] + objs + ["-o", str(exe)], check=True)
+        subprocess.run(cxx + [str(fo)] + objs + ([] if os.name == "nt" else ["-pthread"]) + ["-o", str(exe)], check=True)
         env = {k: v for k, v in os.environ.items() if k != "HOS_NATIVE_CLOTH" and not k.startswith("HOS_CLOTH_")}
         cap = tmp / "capture"
         for mode, value in (("off", None), ("off", "0"), ("on", "1"), ("check", "check"), ("declines", "1")):

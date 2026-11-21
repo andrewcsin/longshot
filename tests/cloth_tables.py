@@ -8,10 +8,28 @@ the tests that need the tables print SKIP and the reason.
 """
 import os
 import struct
+import subprocess
 import sys
 from pathlib import Path
 
 ROOT = Path(__file__).resolve().parents[1]
+
+
+def supports_x86_64_v2(cxx, tmp):
+    """Probe CPUID in a baseline executable; a compiler accepting -march does not imply CPU support."""
+    source = Path(tmp) / "cloth_cpu.cpp"
+    exe = Path(tmp) / ("cloth_cpu.exe" if os.name == "nt" else "cloth_cpu")
+    source.write_text('''#include <cpuid.h>
+int main() {
+    unsigned a, b, c, d;
+    const unsigned need = (1u<<0)|(1u<<9)|(1u<<13)|(1u<<19)|(1u<<20)|(1u<<23);
+    if (!__get_cpuid(1, &a, &b, &c, &d) || (c & need) != need) return 1;
+    if (!__get_cpuid(0x80000001u, &a, &b, &c, &d) || !(c & 1)) return 1;
+    return 0;
+}
+''', encoding="utf-8")
+    built = subprocess.run(cxx + ["-march=x86-64", str(source), "-o", str(exe)], capture_output=True)
+    return built.returncode == 0 and subprocess.run([str(exe)], capture_output=True).returncode == 0
 
 
 def image_path():

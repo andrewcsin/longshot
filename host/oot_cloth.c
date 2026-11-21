@@ -84,10 +84,23 @@
 #include <string.h>
 #ifdef _WIN32
 #include <direct.h>
-#define cloth_mkdir(p) _mkdir(p)
+#include <windows.h>
+static int cloth_wpath(const char *p, wchar_t *w, int n) {
+    return MultiByteToWideChar(CP_UTF8, MB_ERR_INVALID_CHARS, p, -1, w, n) != 0;
+}
+static void cloth_mkdir(const char *p) {
+    wchar_t w[560];
+    if (cloth_wpath(p, w, 560)) _wmkdir(w);
+}
+static FILE *cloth_fopen(const char *p) {
+    wchar_t w[560];
+    return cloth_wpath(p, w, 560) ? _wfopen(w, L"wb") : NULL;
+}
 #else
+#include <pthread.h>
 #include <sys/stat.h>
 #define cloth_mkdir(p) mkdir((p), 0777)
+static FILE *cloth_fopen(const char *p) { return fopen(p, "wb"); }
 #endif
 
 enum { CLOTH_OFF, CLOTH_ON, CLOTH_CHECK };
@@ -372,7 +385,7 @@ static void cloth_cap_write(int k, ClothDxKey *e, const Ctx *c, uint64_t n, uint
         if (!cloth_dx_tab[k].cap) {
             char path[560];
             snprintf(path, sizeof path, "%s/cloth_%s.bin", cloth_cap_dir, cloth_addr[k]);
-            cloth_dx_tab[k].cap = fopen(path, "wb");
+            cloth_dx_tab[k].cap = cloth_fopen(path);
             if (cloth_dx_tab[k].cap) {
                 char head[40];
                 const uint32_t ver = 1, pass = (uint32_t)k;
@@ -468,10 +481,11 @@ static void cloth_dx_log(void) {
     if (!cloth_cap_dir[0]) return;
     char line[800];
     int at = snprintf(line, sizeof line, "oot: cloth capture: %s:", cloth_cap_dir);
+    cloth_dx_lock();
     for (int k = 0; k < K_COUNT && at < (int)sizeof line; k++)
         at += snprintf(line + at, sizeof line - (size_t)at, "%s %s %ld (skipped %ld)", k ? "," : "", cloth_name[k],
-                       __atomic_load_n(&cloth_dx_tab[k].captured, __ATOMIC_RELAXED),
-                       __atomic_load_n(&cloth_dx_tab[k].cap_skipped, __ATOMIC_RELAXED));
+                       cloth_dx_tab[k].captured, cloth_dx_tab[k].cap_skipped);
+    cloth_dx_unlock();
     hos_log("%s calls written", line);
 }
 
@@ -494,6 +508,70 @@ void hos_cloth_end(void) {
 /* ---- check mode: the copy, the registers wanted, the compare ------------------------------------------------------- */
 #define CLOTH_SPAN (0x10000ull * 16)   /* any u16 slot of a particle base */
 static _Thread_local uint8_t *cloth_scratch;   /* (CLOTH_SPAN bytes: the thread's copy of the particles a call writes) */
+#ifdef _WIN32
+static DWORD cloth_scratch_key = FLS_OUT_OF_INDEXES;
+static INIT_ONCE cloth_scratch_once = INIT_ONCE_STATIC_INIT;
+static VOID CALLBACK cloth_scratch_free(void *p) { free(p); }
+static BOOL CALLBACK cloth_scratch_init(PINIT_ONCE once, PVOID arg, PVOID *context) {
+    (void)once, (void)arg, (void)context;
+    cloth_scratch_key = FlsAlloc(cloth_scratch_free);
+    return TRUE;
+}
+static int cloth_scratch_set(void *p) {
+    if (!InitOnceExecuteOnce(&cloth_scratch_once, cloth_scratch_init, NULL, NULL) || cloth_scratch_key == FLS_OUT_OF_INDEXES) return 0;
+    return FlsSetValue(cloth_scratch_key, p) != 0;
+}
+#else
+static pthread_key_t cloth_scratch_key;
+static pthread_once_t cloth_scratch_once = PTHREAD_ONCE_INIT;
+static int cloth_scratch_key_ok;
+static void cloth_scratch_init(void) { cloth_scratch_key_ok = pthread_key_create(&cloth_scratch_key, free) == 0; }
+static int cloth_scratch_set(void *p) {
+    return pthread_once(&cloth_scratch_once, cloth_scratch_init) == 0 && cloth_scratch_key_ok && pthread_setspecific(cloth_scratch_key, p) == 0;
+}
+#endif
+static int cloth_scratch_get(void) {
+#ifdef _WIN32
+    if (!InitOnceExecuteOnce(&cloth_scratch_once, cloth_scratch_init, NULL, NULL) || cloth_scratch_key == FLS_OUT_OF_INDEXES) return 0;
+    cloth_scratch = (uint8_t *)FlsGetValue(cloth_scratch_key);
+#endif
+    if (cloth_scratch) return 1;
+    uint8_t *p = (uint8_t *)malloc((size_t)CLOTH_SPAN);
+    if (!p) return 0;
+    if (!cloth_scratch_set(p)) { free(p); return 0; }
+    cloth_scratch = p;
+    return 1;
+}
+
+/* A guest range is only reserved, not necessarily readable throughout. Check the spans copied for comparisons. */
+static int cloth_readable(const void *p, size_t n) {
+    uintptr_t cur = (uintptr_t)p, end = cur + n;
+    if (end < cur) return 0;
+#ifdef _WIN32
+    while (cur < end) {
+        MEMORY_BASIC_INFORMATION m;
+        if (!VirtualQuery((const void *)cur, &m, sizeof m) || m.State != MEM_COMMIT ||
+            (m.Protect & (PAGE_NOACCESS | PAGE_GUARD)) || !(m.Protect & (PAGE_READONLY | PAGE_READWRITE | PAGE_WRITECOPY |
+            PAGE_EXECUTE_READ | PAGE_EXECUTE_READWRITE | PAGE_EXECUTE_WRITECOPY))) return 0;
+        uintptr_t next = (uintptr_t)m.BaseAddress + m.RegionSize;
+        if (next <= cur) return 0;
+        cur = next;
+    }
+    return 1;
+#else
+    FILE *f = fopen("/proc/self/maps", "r");
+    if (!f) return 0;
+    char line[512], perm[5];
+    uintptr_t lo, hi;
+    while (cur < end && fgets(line, sizeof line, f)) {
+        if (sscanf(line, "%" SCNxPTR "-%" SCNxPTR " %4s", &lo, &hi, perm) != 3 || hi <= cur) continue;
+        if (lo > cur || perm[0] != 'r') break;
+        cur = hi;
+    }
+    fclose(f);
+    return cur >= end;
+#endif
+}
 
 typedef struct ClothCopy {   /* in: the particles' base and how many slots the call reaches; out: the copy */
     uint8_t *real;            /* host pointer of the slots (guest memory) */
@@ -506,17 +584,30 @@ typedef struct ClothCopy {   /* in: the particles' base and how many slots the c
     uint8_t *real3, *buf3;    /* (step 10) a third: the capsule's frame */
     size_t n3;
     const char *what3;
+    uint8_t slots[0x10000 / 8]; /* particle slots named by the records, for sparse copies */
+    int sparse;
 } ClothCopy;
 
-/* the copy of slots 0..top, or 0 (not compared) when a region the call reads again every record lies in it: there the
+/* the named slots through top, or 0 (not compared) when a region the call reads again every record lies in the span: there the
    kernel would read what the game had, not what the call wrote. regions: pairs of (host pointer, bytes) */
-static int cloth_copy(ClothCopy *cp, uint8_t *real, uint32_t top, const uint8_t *const *reg, const size_t *reg_n, int nreg) {
-    if (!cloth_scratch && !(cloth_scratch = (uint8_t *)malloc((size_t)CLOTH_SPAN))) return 0;
+static int cloth_copy(ClothCopy *cp, uint8_t *real, uint32_t top, const uint8_t *const *reg, const size_t *reg_n, int nreg,
+                      const uint8_t *rec, uint64_t count, size_t size, const int *at, int nat) {
+    if (!cloth_scratch_get()) return 0;
     const size_t n = 16 * ((size_t)top + 1);
     for (int i = 0; i < nreg; i++)
         if (reg[i] < real + n && real < reg[i] + reg_n[i]) return 0;
-    memcpy(cloth_scratch, real, n);
+    memset(cloth_scratch, 0, n); /* unnamed slots may appear in a diagnostic capture */
+    for (uint64_t i = 0; i < count; i++)
+        for (int j = 0; j < nat; j++) {
+            uint16_t slot;
+            memcpy(&slot, rec + i * size + at[j], 2);
+            if (!(cp->slots[slot / 8] & (1u << (slot % 8)))) {
+                cp->slots[slot / 8] |= (uint8_t)(1u << (slot % 8));
+                memcpy(cloth_scratch + 16 * (size_t)slot, real + 16 * (size_t)slot, 16);
+            }
+        }
     cp->real = real, cp->n = n, cp->buf = cloth_scratch;
+    cp->sparse = 1;
     return 1;
 }
 
@@ -562,7 +653,18 @@ static int cloth_reported;   /* (the first mismatch's detail is logged; the coun
 static void cloth_compare(int k, const Ctx *want, const Ctx *got, const ClothCopy *cp, int flags_dead, uint64_t records) {
     char what[160] = "";
     int d = cloth_ctx_diff(want, got, what, sizeof what);
-    if (d < 2 && cp && cp->n && memcmp(cp->buf, cp->real, cp->n)) {
+    if (d < 2 && cp && cp->sparse) {
+        for (size_t slot = 0; slot < cp->n / 16; slot++) {
+            if (!(cp->slots[slot / 8] & (1u << (slot % 8)))) continue;
+            size_t i = 16 * slot;
+            if (!memcmp(cp->buf + i, cp->real + i, 16)) continue;
+            while (cp->buf[i] == cp->real[i]) i++;
+            snprintf(what, sizeof what, "particle %zu byte %zu: host %02x lifted %02x", i / 16, i % 16, cp->buf[i], cp->real[i]);
+            d = 2;
+            break;
+        }
+    }
+    if (d < 2 && cp && !cp->sparse && cp->n && memcmp(cp->buf, cp->real, cp->n)) {
         size_t i = 0;
         while (cp->buf[i] == cp->real[i]) i++;
         if (cp->what) snprintf(what, sizeof what, "%s byte %zu: host %02x lifted %02x", cp->what, i, cp->buf[i], cp->real[i]);
@@ -685,7 +787,7 @@ static int bend_answer(Ctx *c, ClothCopy *cp, uint32_t *done) {
         const uint32_t top = top_u16(rec, n, 32, at, 4);
         const uint8_t *reg[3] = {rec, pd, kp};
         const size_t reg_n[3] = {(size_t)(32 * n), 16 * ((size_t)top + 1), 4};
-        if (!cloth_copy(cp, pos, top, reg, reg_n, 3)) return -1;
+        if (!cloth_copy(cp, pos, top, reg, reg_n, 3, rec, n, 32, at, 4)) return -1;
         pos = cp->buf;
     }
     ClothBend b;
@@ -820,7 +922,7 @@ static int link_answer(Ctx *c, ClothCopy *cp, uint32_t *done) {
         const uint32_t top = top_u16(rec, n, 12, at, 2);
         const uint8_t *reg[2] = {rec, pd};
         const size_t reg_n[2] = {(size_t)(12 * n), 16 * ((size_t)top + 1)};
-        if (!cloth_copy(cp, pos, top, reg, reg_n, 2)) return -1;
+        if (!cloth_copy(cp, pos, top, reg, reg_n, 2, rec, n, 12, at, 2)) return -1;
         pos = cp->buf;
     }
     ClothLink b;
@@ -881,7 +983,7 @@ static int bend_link_answer(Ctx *c, ClothCopy *cp, uint32_t *done) {
         const uint32_t top = top_u16(rec, n, 20, at, 2);
         const uint8_t *reg[2] = {rec, pd};
         const size_t reg_n[2] = {(size_t)(20 * n), 16 * ((size_t)top + 1)};
-        if (!cloth_copy(cp, pos, top, reg, reg_n, 2)) return -1;
+        if (!cloth_copy(cp, pos, top, reg, reg_n, 2, rec, n, 20, at, 2)) return -1;
         pos = cp->buf;
     }
     ClothBendLink b;
@@ -937,7 +1039,7 @@ static int tether_answer(Ctx *c, ClothCopy *cp, uint32_t *done) {
         const uint32_t top = top_u16(rec, n, 12, at, 2);
         const uint8_t *reg[1] = {rec};
         const size_t reg_n[1] = {(size_t)(12 * n)};
-        if (!cloth_copy(cp, pos, top, reg, reg_n, 1)) return -1;
+        if (!cloth_copy(cp, pos, top, reg, reg_n, 1, rec, n, 12, at, 2)) return -1;
         pos = cp->buf;
     }
     ClothTether t;
@@ -1149,7 +1251,7 @@ static int anchor_answer(Ctx *c, ClothCopy *cp, uint32_t *done, uint64_t *count)
         const uint32_t top = top_u16(rec, n, (size_t)size, at_p, 1), atop = top_u16(rec, n, (size_t)size, at_a, 1);
         const uint8_t *reg[2] = {rec, anchor};
         const size_t reg_n[2] = {(size_t)(size * n), (size_t)(stride * atop + 16)};
-        if (!cloth_copy(cp, pos, top, reg, reg_n, 2)) return -1;
+        if (!cloth_copy(cp, pos, top, reg, reg_n, 2, rec, n, (size_t)size, at_p, 1)) return -1;
         pos = cp->buf;
     }
     ClothAnchor a;
@@ -1381,7 +1483,7 @@ static int cull_answer(Ctx *c, ClothCopy *cp, uint64_t *count) {
     if (overlaps(x0, 2 * n, pos, 16 * n) || overlaps(x0, 2 * n, arr, arr_n) || (test && overlaps(x0, 2 * n, sp + 0x90, 32)))
         return decline("overlap: the list reaches what the loop reads");
     if (cp) {   /* (check mode: the kernel writes a copy of the list) */
-        if (!cloth_scratch && !(cloth_scratch = (uint8_t *)malloc((size_t)CLOTH_SPAN))) return -1;
+        if (!cloth_scratch_get()) return -1;
         memcpy(cloth_scratch, out, (size_t)(2 * n));
         cp->real = out, cp->n = (size_t)(2 * n), cp->buf = cloth_scratch, cp->what = "the list";
         out = cloth_scratch;
@@ -1443,7 +1545,7 @@ static int verlet_answer(Ctx *c, ClothCopy *cp, uint64_t *count) {
             return decline("overlap: the positions meet each other or what the loop reads");
         if (cp) {   /* (check mode: the kernel writes copies of both arrays) */
             if (32 * n > CLOTH_SPAN) return -1;
-            if (!cloth_scratch && !(cloth_scratch = (uint8_t *)malloc((size_t)CLOTH_SPAN))) return -1;
+            if (!cloth_scratch_get()) return -1;
             memcpy(cloth_scratch, hc, (size_t)(16 * n)), memcpy(cloth_scratch + 16 * n, hp, (size_t)(16 * n));
             cp->real = hc, cp->n = (size_t)(16 * n), cp->buf = cloth_scratch, cp->what = "the positions";
             cp->real2 = hp, cp->n2 = (size_t)(16 * n), cp->buf2 = cloth_scratch + 16 * n, cp->what2 = "the previous positions";
@@ -1518,7 +1620,7 @@ static int pm_answer(Ctx *c, ClothCopy *cp, uint64_t *count) {
             return decline("overlap: the output or the frame meets what the routine reads");
         if (cp) {   /* (check mode: copies of the output and of the frame) */
             if (64 * n + frame_n > CLOTH_SPAN) return -1;
-            if (!cloth_scratch && !(cloth_scratch = (uint8_t *)malloc((size_t)CLOTH_SPAN))) return -1;
+            if (!cloth_scratch_get()) return -1;
             memcpy(cloth_scratch, out, (size_t)(64 * n)), memcpy(cloth_scratch + 64 * n, stk, (size_t)frame_n);
             cp->real = out, cp->n = (size_t)(64 * n), cp->buf = cloth_scratch, cp->what = "the output";
             cp->real2 = stk, cp->n2 = (size_t)frame_n, cp->buf2 = cloth_scratch + 64 * n, cp->what2 = "the frame below sp";
@@ -1532,7 +1634,7 @@ static int pm_answer(Ctx *c, ClothCopy *cp, uint64_t *count) {
         if (a.slow) cloth_count(K_PM, S_SLOW, a.slow);
         if (blocks) memcpy(stk, a.frame, CLOTH_PM_FRAME);
     } else if (cp) {
-        if (!cloth_scratch && !(cloth_scratch = (uint8_t *)malloc((size_t)CLOTH_SPAN))) return -1;
+        if (!cloth_scratch_get()) return -1;
         memcpy(cloth_scratch, stk, (size_t)frame_n);
         cp->real2 = stk, cp->n2 = (size_t)frame_n, cp->buf2 = cloth_scratch, cp->what2 = "the frame below sp";
         stk = cp->buf2;
@@ -1686,8 +1788,8 @@ static int caprec_answer(Ctx *c, ClothCopy *cp, uint64_t *count, uint64_t *nativ
         overlaps(sp, CAP_FRAME, rcell, 8))
         return decline("overlap: the slots or the frame reach what the routine reads");
     if (cp) {   /* (check mode: the kernels write copies of both bases' slots and of the frame) */
-        if (2 * span + CAP_FRAME > CLOTH_SPAN) return -1;
-        if (!cloth_scratch && !(cloth_scratch = (uint8_t *)malloc((size_t)CLOTH_SPAN))) return -1;
+        if (2 * span + CAP_FRAME > CLOTH_SPAN || !cloth_readable(hp, (size_t)span) || !cloth_readable(hq, (size_t)span)) return -1;
+        if (!cloth_scratch_get()) return -1;
         memcpy(cloth_scratch, hp, (size_t)span), memcpy(cloth_scratch + span, hq, (size_t)span);
         memcpy(cloth_scratch + 2 * span, fh, CAP_FRAME);
         cp->real = hp, cp->n = (size_t)span, cp->buf = cloth_scratch, cp->what = "the positions";
@@ -1844,8 +1946,8 @@ static int captail_answer(Ctx *c, ClothCopy *cp, uint64_t *count, uint64_t *nati
         overlaps(pos, span, c->x[20] + 0x50, 0x40) || overlaps(prev, span, c->x[20] + 0x50, 0x40))
         return decline("overlap: the slots reach what the routine reads");
     if (cp) {
-        if (2 * span > CLOTH_SPAN) return -1;
-        if (!cloth_scratch && !(cloth_scratch = (uint8_t *)malloc((size_t)CLOTH_SPAN))) return -1;
+        if (2 * span > CLOTH_SPAN || !cloth_readable(hp, (size_t)span) || !cloth_readable(hq, (size_t)span)) return -1;
+        if (!cloth_scratch_get()) return -1;
         memcpy(cloth_scratch, hp, (size_t)span), memcpy(cloth_scratch + span, hq, (size_t)span);
         cp->real = hp, cp->n = (size_t)span, cp->buf = cloth_scratch, cp->what = "the positions";
         cp->real2 = hq, cp->n2 = (size_t)span, cp->buf2 = cloth_scratch + span, cp->what2 = "the previous positions";
@@ -1957,8 +2059,8 @@ static int sphrec_answer(Ctx *c, ClothCopy *cp, uint64_t *count, uint64_t *nativ
         overlaps(sp, SPH_FRAME, rcell, 8))
         return decline("overlap: the slots or the frame reach what the routine reads");
     if (cp) {   /* (check mode: copies of both bases' slots and of the frame) */
-        if (2 * span + SPH_FRAME > CLOTH_SPAN) return -1;
-        if (!cloth_scratch && !(cloth_scratch = (uint8_t *)malloc((size_t)CLOTH_SPAN))) return -1;
+        if (2 * span + SPH_FRAME > CLOTH_SPAN || !cloth_readable(hp, (size_t)span) || !cloth_readable(hq, (size_t)span)) return -1;
+        if (!cloth_scratch_get()) return -1;
         memcpy(cloth_scratch, hp, (size_t)span), memcpy(cloth_scratch + span, hq, (size_t)span);
         memcpy(cloth_scratch + 2 * span, fh, SPH_FRAME);
         cp->real = hp, cp->n = (size_t)span, cp->buf = cloth_scratch, cp->what = "the positions";
@@ -2237,7 +2339,7 @@ int hos_cloth_81db9a40(Ctx *c) {
             for (int i = 0; i < 9; i++)
                 if (r->rlo[i] < r->rhi[i] && overlaps(r->olo, r->ohi - r->olo, r->rlo[i], r->rhi[i] - r->rlo[i])) ok = 0;
             uint8_t *real = ok && r->ohi - r->olo <= CLOTH_SPAN ? (uint8_t *)hos_guest_range(r->olo, r->ohi - r->olo) : NULL;
-            if (!real || (!cloth_scratch && !(cloth_scratch = (uint8_t *)malloc((size_t)CLOTH_SPAN)))) ok = 0;
+            if (!real || !cloth_readable(real, (size_t)(r->ohi - r->olo)) || !cloth_scratch_get()) ok = 0;
             else {
                 buf = cloth_scratch;
                 memcpy(buf, real, (size_t)(r->ohi - r->olo));
@@ -2339,7 +2441,7 @@ static int bones_answer(Ctx *c, ClothCopy *cp, uint64_t *count) {
         overlaps(og, on, CLOTH_TABLE_PTR, 8) || overlaps(og, on, tab + 0x160, 16) || overlaps(og, on, tab + 0x60, 16))
         return decline("overlap: the bones' stores reach what the loop reads");
     if (cp) {   /* (check mode: the kernel writes a copy of the output) */
-        if (!cloth_scratch && !(cloth_scratch = (uint8_t *)malloc((size_t)CLOTH_SPAN))) return -1;
+        if (!cloth_scratch_get()) return -1;
         memcpy(cloth_scratch, out, (size_t)on);
         cp->real = out, cp->n = (size_t)on, cp->buf = cloth_scratch, cp->what = "the bones' matrices";
         out = cp->buf;
@@ -2462,7 +2564,7 @@ static void cloth_cnt_log(void) {
                       c[1000], all);
     for (int i = 0; i < no; i++) {
         char item[80];
-        const int m = snprintf(item, sizeof item, "%s %08x %ld (%.1f %%)", i ? "," : ":", cloth_cnt_addr[2][order[i]], c[order[i]],
+        const int m = snprintf(item, sizeof item, "%s %08x %ld (%.1f %%)", i ? "," : ":", __atomic_load_n(&cloth_cnt_addr[2][order[i]], __ATOMIC_RELAXED), c[order[i]],
                                100.0 * (double)c[order[i]] / (double)(all ? all : 1));
         if (at + m >= (int)sizeof line - 2) {
             hos_log("%s", line);

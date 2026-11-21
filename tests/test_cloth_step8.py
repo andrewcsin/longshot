@@ -42,9 +42,10 @@ import tempfile
 from pathlib import Path
 
 sys.path.insert(0, str(Path(__file__).resolve().parent))
+from compiler_command import parse_compiler  # noqa: E402
 import cloth_tables  # noqa: E402  (the tables nx2/cloth_gen.py makes from the game's image, into the test's folder)
 
-RUN_ALL_ARGS = ["--cxx", "{cxx}"]
+RUN_ALL_ARGS = ["--cc", "{cc}", "--cxx", "{cxx}"]
 
 ROOT = Path(__file__).resolve().parents[1]
 KERNELS = ("cloth_bend", "cloth_link", "cloth_bend_link", "cloth_anchor", "cloth_tether", "cloth_aabb", "cloth_cull",
@@ -656,13 +657,16 @@ def kernels(cxx, tmp, trials):
               ("contract on", ["-march=native", "-ffp-contract=on"])]
     digests = {}
     for name, flags in builds:
-        if subprocess.run([cxx] + flags + ["-x", "c++", "-c", "-o", os.devnull, "-"], input="int x;\n", capture_output=True,
+        if name == "x86-64-v2" and not cloth_tables.supports_x86_64_v2(cxx, tmp):
+            print("SKIP: x86-64-v2 (CPU support not established)")
+            continue
+        if subprocess.run(cxx + flags + ["-x", "c++", "-c", "-o", os.devnull, "-"], input="int x;\n", capture_output=True,
                           text=True).returncode:
             print("SKIP: %s (the compiler does not take %s)" % (name, " ".join(flags)))
             continue
         exe = tmp / ("k_%d%s" % (len(digests), ".exe" if os.name == "nt" else ""))
         srcs = [str(ROOT / "host" / "cloth_matrices.cpp"), str(ROOT / "host" / "cloth_verlet.cpp"), str(tmp / "kfix.cpp")]
-        subprocess.run([cxx, "-std=c++17", "-fno-exceptions", "-fno-rtti", "-O2", "-Wall", "-Wextra", "-Werror",
+        subprocess.run(cxx + ["-std=c++17", "-fno-exceptions", "-fno-rtti", "-O2", "-Wall", "-Wextra", "-Werror",
                         "-I", str(ROOT / "host"), "-I", str(tmp)] + flags + srcs + ["-o", str(exe)], check=True)
         r = subprocess.run([str(exe), str(trials)], capture_output=True, text=True)
         if r.returncode:
@@ -683,23 +687,23 @@ def hooks(cc, cxx, tmp):
     for f in ["oot_cloth.c", "cloth_common.hpp", "cloth_wlane.hpp", "cloth_why.h"] + [k + ext for k in KERNELS for ext in (".h", ".cpp")]:
         (tmp / f).write_text((ROOT / "host" / f).read_text(encoding="utf-8"), encoding="utf-8")
     (tmp / "hfix.c").write_text(HFIX, encoding="utf-8")
-    native = ["-march=native"] if subprocess.run([cc, "-march=native", "-x", "c", "-c", "-o", os.devnull, "-"], input="int x;\n",
+    native = ["-march=native"] if subprocess.run(cc + ["-march=native", "-x", "c", "-c", "-o", os.devnull, "-"], input="int x;\n",
                                                  capture_output=True, text=True).returncode == 0 else []
     objs = []
     for k in KERNELS:
         o = tmp / (k + ".o")
-        subprocess.run([cxx, "-std=c++17", "-fno-exceptions", "-fno-rtti", "-O2", "-ffp-contract=off", "-Wall", "-Wextra",
+        subprocess.run(cxx + ["-std=c++17", "-fno-exceptions", "-fno-rtti", "-O2", "-ffp-contract=off", "-Wall", "-Wextra",
                         "-Werror"] + native + ["-c", str(tmp / (k + ".cpp")), "-o", str(o)], check=True)
         objs.append(str(o))
     # (the game's heap from 64 GB, its thread stacks near the top of the 39-bit window: rewrite-sessions.md)
     for base in (0x1000000000, (1 << 39) - 0x400000 - 0x1000):
         (tmp / "hos.h").write_text(HOS_H.replace("@GATE@", gate()).replace("@WBASE@", "0x%xull" % base), encoding="utf-8")
         fo = tmp / "hfix.o"
-        subprocess.run([cc, "-std=gnu11", "-O1", "-Wall", "-Wextra", "-Werror", "-Wno-unused-function", "-ffp-contract=off",
+        subprocess.run(cc + ["-std=gnu11", "-O1", "-Wall", "-Wextra", "-Werror", "-Wno-unused-function", "-ffp-contract=off",
                         "-include", str(ROOT / "gpu" / "vk" / "compat" / "longshot_env.h"), "-I", str(tmp)] + native +
                        ["-c", str(tmp / "hfix.c"), "-o", str(fo)], check=True)
         exe = tmp / ("hfix.exe" if os.name == "nt" else "hfix")
-        subprocess.run([cxx, str(fo)] + objs + ["-o", str(exe)], check=True)
+        subprocess.run(cxx + [str(fo)] + objs + ([] if os.name == "nt" else ["-pthread"]) + ["-o", str(exe)], check=True)
         env = {k: v for k, v in os.environ.items() if k != "HOS_NATIVE_CLOTH" and not k.startswith("HOS_CLOTH_")}
         for mode, extra in (("off", {}), ("off", {"HOS_NATIVE_CLOTH": "0"}), ("on", {"HOS_NATIVE_CLOTH": "1"}),
                             ("check", {"HOS_NATIVE_CLOTH": "check"}), ("counts", {"HOS_NATIVE_CLOTH": "1", "HOS_CLOTH_COUNTS": "1"})):
@@ -712,13 +716,13 @@ def hooks(cc, cxx, tmp):
 
 def main():
     p = argparse.ArgumentParser(description=__doc__)
-    p.add_argument("--cc", default="gcc")
-    p.add_argument("--cxx", default="c++")
+    p.add_argument("--cc", default=os.environ.get("CC", "gcc"))
+    p.add_argument("--cxx", default=os.environ.get("CXX", "c++"))
     p.add_argument("--trials", type=int, default=2000)
     a = p.parse_args()
-    cc = shutil.which(a.cc) or shutil.which("gcc") or shutil.which("clang")
-    cxx = shutil.which(a.cxx) or shutil.which("clang++") or shutil.which("g++")
-    if not cc or not cxx:
+    cc = parse_compiler(a.cc)
+    cxx = parse_compiler(a.cxx)
+    if not cc or not shutil.which(cc[0]) or not cxx or not shutil.which(cxx[0]):
         print("SKIP: no C or C++ compiler")
         return
     with tempfile.TemporaryDirectory(prefix="cloth-step8-") as tmp:

@@ -34,8 +34,13 @@ import argparse
 import os
 import shutil
 import subprocess
+import sys
 import tempfile
 from pathlib import Path
+
+sys.path.insert(0, str(Path(__file__).resolve().parent))
+from compiler_command import parse_compiler  # noqa: E402
+import cloth_tables  # noqa: E402
 
 RUN_ALL_ARGS = ["--cxx", "{cxx}"]
 
@@ -443,11 +448,11 @@ def frsqrte_single(u):
 
 def main():
     p = argparse.ArgumentParser(description=__doc__)
-    p.add_argument("--cxx", default="c++")
+    p.add_argument("--cxx", default=os.environ.get("CXX", "c++"))
     p.add_argument("--trials", type=int, default=300)
     a = p.parse_args()
-    cxx = shutil.which(a.cxx) or shutil.which("clang++") or shutil.which("g++")
-    if not cxx:
+    cxx = parse_compiler(a.cxx)
+    if not cxx or not shutil.which(cxx[0]):
         print("SKIP: no C++ compiler")
         return
     for k in KERNELS:   # (the kernels' guard against fusing, by text: a fused multiply-add rounds once where the game rounds twice)
@@ -460,13 +465,16 @@ def main():
                   ("contract on", ["-march=native", "-ffp-contract=on"])]
         digests = {}
         for name, flags in builds:
-            if subprocess.run([cxx] + flags + ["-x", "c++", "-c", "-o", os.devnull, "-"], input="int x;\n", capture_output=True,
+            if name == "x86-64-v2" and not cloth_tables.supports_x86_64_v2(cxx, tmp):
+                print("SKIP: x86-64-v2 (CPU support not established)")
+                continue
+            if subprocess.run(cxx + flags + ["-x", "c++", "-c", "-o", os.devnull, "-"], input="int x;\n", capture_output=True,
                               text=True).returncode:
                 print("SKIP: %s (the compiler does not take %s)" % (name, " ".join(flags)))
                 continue
             exe = tmp / ("k_%d%s" % (len(digests), ".exe" if os.name == "nt" else ""))
             srcs = [str(ROOT / "host" / (k + ".cpp")) for k in KERNELS] + [str(tmp / "fixture.cpp")]
-            subprocess.run([cxx, "-std=c++17", "-fno-exceptions", "-fno-rtti", "-O2", "-Wall", "-Wextra", "-Werror",
+            subprocess.run(cxx + ["-std=c++17", "-fno-exceptions", "-fno-rtti", "-O2", "-Wall", "-Wextra", "-Werror",
                             "-I", str(ROOT / "host")] + flags + srcs + ["-o", str(exe)], check=True)
             if not digests:
                 out = subprocess.run([str(exe), "rsqrte"], capture_output=True, text=True, check=True).stdout.split("\n")

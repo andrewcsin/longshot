@@ -237,6 +237,23 @@ export const services = {
   "camera.state": (game) => game.camera._state(),
   "camera.override": (game, rig = {}) => game.camera._overrideStart(rig),
   "world.ray": (game, from, to) => game._castRay(from, to),
+  // (the world's state by name: the game's flags, host/modapi/worldstate.c's table, WORLD_STATES; a flag exists in the fake
+  //  game once a test sets it, game.setFlag(name, v, { kind: "bool" }))
+  "world.states": () => WORLD_STATES.map((s) => s.name),
+  "world.state": (game, name) => {
+    const s = worldState(name);
+    if (s.flags.some(([f]) => !game._flagExists(f)))
+      return null;
+    return s.flags.every(([f, on]) => game._flagValue(f) === on);
+  },
+  "world.setState": (game, name, value) => {
+    const s = worldState(name);
+    if (game._state.mode !== "play" || s.flags.some(([f]) => !game._flagExists(f)))
+      return false;
+    for (const [f, on] of s.flags)
+      game.setFlag(f, value ? on : 1 - on, { kind: "bool" });
+    return true;
+  },
   "world.destinations": (game) => structuredClone(game._destinations),
   "world.travel": (game, map, promise) => game._travel(map, promise),
   "player.setAge": (game, age, promise) => game._setAge(age, promise),
@@ -390,6 +407,32 @@ export function checkRule(what, rule) {
 /** The rewards' limits and the check of one, as host/modapi/rules.c makes them (the same messages): the place's id. */
 export const REWARDS_PER_MOD = 4096;
 export const REWARD_HANDLES = 0x100000;   // (a reward's handle id is above it: rules.remove tells the two apart)
+// The world's state by name: host/modapi/worldstate.c's table (tests/test_mod_world_state.py checks they agree):
+// [name, [[flag, its value when on], ...]]
+// (the table: begin)
+export const WORLD_STATES = [
+  ["openForest", [["KokiriForest_Npc_Kokiri_007_Child_Blocker_00", 0], ["KokiriForest_Npc_Kokiri_007_Child_Blocker", 0]]],
+  ["openDoorOfTime", [["Market_Child_TimeTempleDoor_Opened", 1]]],
+  ["kakarikoGate", [["Npc_Hylia_Soldier_003_GateOpen", 1]]],
+  ["gerudoCard", [["IsGet.Item_Token_Gerudo", 1]]],
+  ["ganonCastleGate", [["GanonCastle_IsOpenMainGate", 1]]],
+  ["trialForest", [["InsideGanonCastle_Dungeon_BarrierRemove_Forest", 1]]],
+  ["trialFire", [["InsideGanonCastle_Dungeon_BarrierRemove_Fire", 1]]],
+  ["trialWater", [["InsideGanonCastle_Dungeon_BarrierRemove_Water", 1]]],
+  ["trialShadow", [["InsideGanonCastle_Dungeon_BarrierRemove_Shadow", 1]]],
+  ["trialSpirit", [["InsideGanonCastle_Dungeon_BarrierRemove_Spirit", 1]]],
+  ["trialLight", [["InsideGanonCastle_Dungeon_BarrierRemove_Light", 1]]],
+  ["trialsCleared", [["InsideGanonCastle_IsAllBarrierClear", 1]]],
+  ["ganonBossKey", [["DungeonInfo.InsideGanonCastle.IsGetBossKey", 1]]],
+].map(([name, flags]) => ({ name, flags }));
+// (the table: end)
+function worldState(name) {
+  const s = WORLD_STATES.find((x) => x.name === name);
+  if (!s)
+    throw new ApiError("UnknownNameError", `"${String(name).slice(0, 60)}" is no part of the world's state the host knows `
+      + "(world.states() lists them)", { list: "states", value: String(name) });
+  return s;
+}
 export const SKIP_HANDLES = 0x200000;     // (a skip's handle id is above it: host/modapi/rules.c SKIP_HANDLES_FIRST)
 export const SKIPS_PER_MOD = 64;
 export const ACTOR_WRITES_PER_MOD = 64;

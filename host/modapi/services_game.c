@@ -174,6 +174,10 @@ bool modrt_game_has(lsapi_feature f) {
     case LSAPI_FEATURE_WORLD_DESTINATIONS:
     case LSAPI_FEATURE_WORLD_TRAVEL:
     case LSAPI_FEATURE_PLAYER_SET_AGE: return !hos_game_is_mkw();
+    /* the world's state by name: the game's own flags (host/modapi/worldstate.c) */
+    case LSAPI_FEATURE_WORLD_STATES:
+    case LSAPI_FEATURE_WORLD_STATE:
+    case LSAPI_FEATURE_WORLD_SET_STATE: return !hos_game_is_mkw();
     default: return modrt_input_game_has(f);   /* (input, camera and pause: services_input.c) */
     }
 }

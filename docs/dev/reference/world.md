@@ -67,3 +67,30 @@ start at `+0x08`, end at `+0x14`; the filter at `+0x128`, its hit mask at `+0x13
 
 Until all three hold, `services_game.c` answers false for `world` and `world.ray`. `world.c`'s own answer, which only a
 test's stand-in game reaches, is `null`.
+
+## The world's state
+
+`world.states`, `state` and `setState` (host/modapi/worldstate.c; the fake game's table, lib/services.js WORLD_STATES,
+is checked equal by tests/test_mod_world_state.py) name parts of the story state by the game's own saved switches. How
+they were found (a developer's PC, the game's data and code read for understanding; names only here): placements gate
+on a `Presence` flag, story progress is `Step_<quest>` enums with BoolExp helpers, and the switches below are what the
+level logic and the event flows set.
+
+- `openForest`: the forest exit's air wall (`FldObj_AirWall_Player_GenerateNavMesh` in KokiriForest_Child) is present
+  while `KokiriForest_Npc_Kokiri_007_Child_Blocker_00` is on (its default); the level logic clears it (and `_Blocker`)
+  when the Kokiri Emerald's quest completes. Medium: the logic may set them back.
+- `openDoorOfTime`: the Market's logic opens the Temple of Time's door when `Market_Child_TimeTempleDoor_Opened` is on
+  (or the DoorOfTime quest is past its sixth step). The Master Sword and the age change are separate.
+- `kakarikoGate`: `Npc_Hylia_Soldier_003_GateOpen`, set by the guard's flow when shown Zelda's letter; what physically
+  blocks the gate was not traced.
+- `gerudoCard`: `IsGet.Item_Token_Gerudo`; the fortress's sneak logic sends Link to prison while it is off. The pouch
+  content itself is not given by this.
+- `trial*`, `trialsCleared`, `ganonCastleGate`: `InsideGanonCastle_Dungeon_BarrierRemove_<trial>` (with
+  `HavePlayedEvent.` twins the sages' effects follow, not written), `InsideGanonCastle_IsAllBarrierClear` (the barrier
+  actor is deleted on it), `GanonCastle_IsOpenMainGate`.
+- `ganonBossKey`: the tower door asks QueryDungeonIsGetBossKey (f_82a0bd70) in InsideGanonCastle, which reads
+  `DungeonInfo.InsideGanonCastle.IsGetBossKey`.
+
+What a game run has to confirm, for each: set at a new game's first frame in play, the state shows (the wall gone, the
+door open, the guard moved, the barrier down), holds across a map change and a save and load, and the level logic does
+not write it back.

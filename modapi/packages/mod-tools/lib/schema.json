@@ -1,6 +1,6 @@
 {
  "generated": "modapi/generate.py from modapi/schema/*.toml; do not edit",
- "schemaSha256": "e70b9a59aeb614cd3c36ce8020204e272fb76eb73471d14833e6edce26c0fa0d",
+ "schemaSha256": "f97b5178e267a30e0a79c174db9f80c0bd8adb54152027be94bf778df80f15b4",
  "version": "0.1",
  "modules": [
   {
@@ -1354,6 +1354,18 @@
   },
   {
    "name": "world.ray",
+   "kind": "function"
+  },
+  {
+   "name": "world.setState",
+   "kind": "function"
+  },
+  {
+   "name": "world.state",
+   "kind": "function"
+  },
+  {
+   "name": "world.states",
    "kind": "function"
   },
   {
@@ -9242,6 +9254,136 @@
      "cache": null,
      "unknownName": {
       "list": "maps",
+      "param": 0
+     },
+     "throws": [
+      "ArgumentError",
+      "ContextError",
+      "PermissionError",
+      "NotAvailableError",
+      "UnknownNameError"
+     ],
+     "interface": null,
+     "handle": null,
+     "method": null,
+     "dispose": false
+    },
+    {
+     "name": "states",
+     "path": "world.states",
+     "permission": "state.read",
+     "contexts": [
+      "mod"
+     ],
+     "feature": "world.states",
+     "params": [],
+     "returns": {
+      "kind": "list",
+      "of": {
+       "kind": "string"
+      }
+     },
+     "async": false,
+     "callback": null,
+     "subscribes": false,
+     "cache": null,
+     "unknownName": null,
+     "throws": [
+      "ArgumentError",
+      "ContextError",
+      "PermissionError",
+      "NotAvailableError"
+     ],
+     "interface": null,
+     "handle": null,
+     "method": null,
+     "dispose": false
+    },
+    {
+     "name": "state",
+     "path": "world.state",
+     "permission": "state.read",
+     "contexts": [
+      "mod"
+     ],
+     "feature": "world.state",
+     "params": [
+      {
+       "name": "name",
+       "type": {
+        "kind": "string"
+       },
+       "variadic": false,
+       "structured": false,
+       "record": null,
+       "optional": false
+      }
+     ],
+     "returns": {
+      "kind": "optional",
+      "of": {
+       "kind": "bool"
+      }
+     },
+     "async": false,
+     "callback": null,
+     "subscribes": false,
+     "cache": null,
+     "unknownName": {
+      "list": "states",
+      "param": 0
+     },
+     "throws": [
+      "ArgumentError",
+      "ContextError",
+      "PermissionError",
+      "NotAvailableError",
+      "UnknownNameError"
+     ],
+     "interface": null,
+     "handle": null,
+     "method": null,
+     "dispose": false
+    },
+    {
+     "name": "setState",
+     "path": "world.setState",
+     "permission": "state.write",
+     "contexts": [
+      "mod"
+     ],
+     "feature": "world.setState",
+     "params": [
+      {
+       "name": "name",
+       "type": {
+        "kind": "string"
+       },
+       "variadic": false,
+       "structured": false,
+       "record": null,
+       "optional": false
+      },
+      {
+       "name": "value",
+       "type": {
+        "kind": "bool"
+       },
+       "variadic": false,
+       "structured": false,
+       "record": null,
+       "optional": false
+      }
+     ],
+     "returns": {
+      "kind": "bool"
+     },
+     "async": false,
+     "callback": null,
+     "subscribes": false,
+     "cache": null,
+     "unknownName": {
+      "list": "states",
       "param": 0
      },
      "throws": [

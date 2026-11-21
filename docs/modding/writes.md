@@ -164,6 +164,28 @@ age having no map at that destination, 30 s without play). One travel waits at a
 takes one every 8 s. Link arrives at the map's first entrance; `player.setPosition` after `mapLoaded` puts him where a
 mod wants.
 
+## The world's state
+
+`world.setState(name, value)` (`longshot/world`) turns a part of the game's story state on or off by name, for a
+randomizer's settings: each name is a few of the game's saved switches, written through the game's setter, in play
+only. `world.states()` lists the names, `world.state(name)` reads one (null with no save loaded).
+
+| Name | On means | The game's flags |
+|---|---|---|
+| `openForest` | the Kokiri Forest's exit is not blocked | `KokiriForest_Npc_Kokiri_007_Child_Blocker_00`, `..._Blocker` off |
+| `openDoorOfTime` | the Door of Time is open | `Market_Child_TimeTempleDoor_Opened` |
+| `kakarikoGate` | the guard lets Link up Death Mountain | `Npc_Hylia_Soldier_003_GateOpen` |
+| `gerudoCard` | Link has the Gerudo membership card (the guards are friendly) | `IsGet.Item_Token_Gerudo` |
+| `ganonCastleGate` | Ganon's castle's main gate is open | `GanonCastle_IsOpenMainGate` |
+| `trialForest` ... `trialLight` | one trial's barrier is down | `InsideGanonCastle_Dungeon_BarrierRemove_<trial>` |
+| `trialsCleared` | the tower's barrier is gone | `InsideGanonCastle_IsAllBarrierClear` |
+| `ganonBossKey` | Link has Ganon's boss key | `DungeonInfo.InsideGanonCastle.IsGetBossKey` |
+
+Not there yet: Zora's Fountain (King Zora's moved state was not found), the rainbow bridge (the game shows it at a step
+of the `Step_Defeat_Ganon` story enum, and no mod writes an enum yet) and the carpenters (counters and four switches not
+named with certainty). The game's level logic may write a flag back: set the state at a new playthrough's start. What a
+run must confirm is in [the reference](../dev/reference/world.md#the-worlds-state).
+
 ## Not written, and why
 
 | What | Why not yet |

@@ -3,10 +3,13 @@
 host/nn_os_sync.c reserves a guest mutex for the waiters a Signal or a Broadcast wakes (#156: Horizon moves them onto
 the mutex), and a reservation belongs to the waiters that were in when it was made. The fixture compiles the real code
 cut from the source: the Obj struct, the mutex (mutex_take, mutex_take_owed, mutex_give, mutex_lock, mutex_lock_owed,
-mutex_unlock, mutex_release_all), the condition variable (cv_count_in, cv_enter, cv_leave, cv_reserve, wait_until) and
-the semaphore (sema_release, sema_acquire_for), and calls the HLE entries by name: LockMutex, UnlockMutex,
-SignalConditionVariable, BroadcastConditionVariable, WaitConditionVariable, TimedWaitConditionVariable,
-ReleaseSemaphore, TimedAcquireSemaphore, TimedAcquireLightSemaphore, TryAcquireLightSemaphore. The Win32 lock is a
+mutex_unlock, mutex_release_all), the condition variable (cv_count_in, cv_enter, cv_leave, cv_reserve, wait_until),
+the semaphore (sema_release, sema_acquire_for), the lookup wrappers (obj, obj_at) over a lookup of the fixture's, and
+host/hos.h's hos_ctx_thread and hos_vcore_checkpoint_at (the fixture's thread record has its vc_kick at hos.h's
+HOS_THREAD_VC_KICK; hos_thread.c's hos_vcore_checkpoint, which gives the core up, only counts its calls here), and
+calls the HLE entries by name: LockMutex, UnlockMutex, SignalConditionVariable, BroadcastConditionVariable,
+WaitConditionVariable, TimedWaitConditionVariable, ReleaseSemaphore, TimedAcquireSemaphore, TimedAcquireLightSemaphore,
+TryAcquireLightSemaphore. The Win32 lock is a
 pthread mutex; the Win32 condition variable is a queue of sleepers, each queued before its lock is let go (as
 SleepConditionVariableSRW does), woken newest first by default: Windows does not promise an order, and the Linux layer's
 futex queue need not be the order the waiters came in.
@@ -51,12 +54,18 @@ With HOS_NO_HANDOFF=1 there are no reservations, and B gets the mutex first in a
 - bury_locked (its own fixture, the real struct and code over a fake clock): an object dead 30 s with a condition
   variable waiter still in is not made a spare (its lock and condition variable made again under the waiter); it is
   looked at again, and made a spare once the waiter is out.
+- LockMutex and UnlockMutex through a context whose thread is a record other than the calling host thread's own
+  (hos_self()): the mutex is owned and let go by the context's thread; with no kick asked, and with one asked of
+  hos_self()'s record, neither entry calls the checkpoint; with one asked of the context's thread, each calls it once,
+  before its lookup.
 Broken variants must fail, each at its own check: reservations any waiter takes (anonymous, as before the per-waiter
 rule), a Signal that moves the generation before it reserves, a Signal that wakes after letting cv->lk go, a life not
 counted when the object is made again, a waiter from an earlier life counted out of the new counts, taking a hand-off
 on its own mutex, not passing its wake on while a hand-off is owed, passing on only one, or moving the generation as it
 does, or (Wait, TimedWait) sleeping on at a wake, a TimedWait not passing its life, a Wait passing generation 0, a
-release that does not wake the timed acquire, and bury_locked without its guard.
+release that does not wake the timed acquire, bury_locked without its guard; LockMutex or UnlockMutex through obj (a
+checkpoint call every time) or obj_nockpt (a pending kick skipped), or taking hos_self() for the context's thread,
+hos_vcore_checkpoint_at testing hos_self()'s kick, and obj_at looking up before its checkpoint.
 
 python -I -B tests/test_cv_handoff_threads.py [--cc gcc]
 """
@@ -68,7 +77,7 @@ import tempfile
 from pathlib import Path
 
 sys.path.insert(0, str(Path(__file__).resolve().parent))   # (python -I leaves the check's own folder off the path)
-from srccut import between, block  # noqa: E402
+from srccut import between, block, find  # noqa: E402
 
 RUN_ALL_ARGS = ["--cc", "gcc"]
 
@@ -95,6 +104,11 @@ FUNCS = ["static int handoff_on(void) {", "static int cv_signal_always(void) {",
          "static void mutex_lock_owed(Obj *m, uint64_t guest, int owed) {", "static int mutex_unlock(Obj *m, HosThread *self) {",
          "static int mutex_release_all(Obj *m) {", "static void sema_release(Obj *s, int n) {",
          "static int sema_acquire_for(Obj *s, int64_t ns) {"]
+# (the lookup wrappers, over the fixture's lookup obj_nockpt: obj for every entry, obj_at for LockMutex and UnlockMutex)
+OBJ = ["static Obj *obj(uint64_t key, int kind) {", "static Obj *obj_at(const Ctx *c, uint64_t key, int kind) {"]
+# (host/hos.h: an HLE function's thread and its checkpoint's test from its context; with HOS_THREAD_VC_KICK, the offset
+# of the kick the fixture's thread record has there)
+HOS_H = ["static inline HosThread *hos_ctx_thread(const Ctx *c) {", "static inline void hos_vcore_checkpoint_at(const Ctx *c) {"]
 # (obj_lookup's branch for an address made again, run by the fixture as remake_tomb(o, kind))
 TOMB = "if (!o && (o = find_dead_locked(key))) {"
 LIFE = "__atomic_store_n(&o->life, o->life + 1, __ATOMIC_SEQ_CST);"
@@ -203,8 +217,12 @@ static int cv_sleep(CONDITION_VARIABLE *cv, SRWLOCK *lk, unsigned ms) {   /* 1 w
     return woken;
 }
 static LONG InterlockedIncrement(volatile LONG *v) { return __atomic_add_fetch(v, 1, __ATOMIC_SEQ_CST); }
-struct HosThread { int id; };
+/* (a thread's record: its vc_kick, a better waiter's request for its core, where host/hos.h's hos_vcore_checkpoint_at
+   reads it) */
+@VC_KICK@
+struct HosThread { unsigned char head[HOS_THREAD_VC_KICK]; int vc_kick; int id; };
 typedef struct HosThread HosThread;
+_Static_assert(offsetof(HosThread, vc_kick) == HOS_THREAD_VC_KICK, "the record's kick where host/hos.h reads it");
 static _Thread_local HosThread me;
 static HosThread *hos_self(void) { return &me; }
 static const char *hos_thread_name(HosThread *t) { (void)t; return "thread"; }
@@ -214,8 +232,15 @@ static void hos_chain_note(int kind, uint64_t key, uint64_t lr) { (void)kind, (v
 enum { HOS_CHAIN_WAIT = 1, HOS_CHAIN_WOKE, HOS_CHAIN_SIGNAL };
 #define HOS_CHAIN(kind, key) ((void)(kind), (void)(key))   /* (HOS_CHAIN off: host/hos.h) */
 typedef struct { uint64_t x[31]; void *thread; } Ctx;
-/* (host/hos.h: the HLE function's thread is its context's, the calling thread; the kick's test, none here) */
-static HosThread *hos_ctx_thread(const Ctx *c) { CHECK(c->thread == hos_self()); return (HosThread *)c->thread; }
+/* (host/hos_thread.c's checkpoint, which gives the core to the waiter that asked: here it counts its calls, numbered in
+   one sequence with the lookups, obj_nockpt) */
+static int64_t steps, ckpt_calls, ckpt_seq, lookup_seq;
+static void hos_vcore_checkpoint(void) {
+    __atomic_add_fetch(&ckpt_calls, 1, __ATOMIC_SEQ_CST);
+    __atomic_store_n(&ckpt_seq, __atomic_add_fetch(&steps, 1, __ATOMIC_SEQ_CST), __ATOMIC_SEQ_CST);
+}
+static int64_t ckpts(void) { return __atomic_load_n(&ckpt_calls, __ATOMIC_SEQ_CST); }
+@HOS_H@
 #define ARG(i) (c->x[i])
 #define RET(v) (c->x[0] = (uint64_t)(v))
 #define HLE(name) static void name(Ctx *c)
@@ -224,12 +249,15 @@ enum { K_MUTEX = 1, K_COND, K_EVENT, K_SEMA };
 @STRUCT@
 
 static Obj cvo, mo, mo2, so;
-static Obj *obj(uint64_t key, int kind) {
+static Obj *obj_nockpt(uint64_t key, int kind) {   /* (the lookup) */
     Obj *o = key == 0x1000 ? &cvo : key == 0x2000 ? &mo : key == 0x2100 ? &mo2 : &so;
     CHECK(o->kind == kind);
+    __atomic_store_n(&lookup_seq, __atomic_add_fetch(&steps, 1, __ATOMIC_SEQ_CST), __ATOMIC_SEQ_CST);
     return o;
 }
-static Obj *obj_at(const Ctx *c, uint64_t key, int kind) { (void)c; return obj(key, kind); }   /* (LockMutex, UnlockMutex) */
+static int obj_cache_due;
+static void obj_cache_flush(void) {}
+@OBJ@
 static void spin_until_free(Obj *o) { (void)o; }
 @TOMB@
 static void poke_multiwait(Obj *o) { (void)o; }
@@ -852,12 +880,41 @@ static void read_switches(void) {
     pthread_join(t, NULL);
 }
 
+/* ---- LockMutex and UnlockMutex: the thread and the checkpoint's test from the context ---- */
+static HosThread ctx_rec;   /* (the context's thread: a record other than the host thread-local's, hos_self()) */
+static void lock_c(Ctx *c) { c->x[0] = 0x2000; _ZN2nn2os9LockMutexEPNS0_9MutexTypeE(c); }
+static void unlock_c(Ctx *c) { c->x[0] = 0x2000; _ZN2nn2os11UnlockMutexEPNS0_9MutexTypeE(c); }
+static void ctx_cases(void) {
+    reset();
+    memset(&ctx_rec, 0, sizeof ctx_rec);
+    Ctx c = {{0}, &ctx_rec};
+    const int64_t calls = ckpts();
+    /* no kick: no checkpoint; the mutex owned by the context's thread and let go by it */
+    lock_c(&c);
+    CHECK(ckpts() == calls);
+    CHECK(__atomic_load_n(&mo.owner, __ATOMIC_SEQ_CST) == &ctx_rec && mo.count == 1);
+    __atomic_store_n(&me.vc_kick, 1, __ATOMIC_SEQ_CST);   /* (the host thread-local's record: not the context's thread) */
+    unlock_c(&c);
+    CHECK(ckpts() == calls);
+    CHECK(!__atomic_load_n(&mo.owner, __ATOMIC_SEQ_CST) && mo.count == 0);
+    __atomic_store_n(&me.vc_kick, 0, __ATOMIC_SEQ_CST);
+    /* a kick on the context's thread: each entry runs the checkpoint, before its lookup */
+    __atomic_store_n(&ctx_rec.vc_kick, 1, __ATOMIC_SEQ_CST);
+    lock_c(&c);
+    CHECK(ckpts() - calls == 1 && ckpt_seq < lookup_seq);
+    CHECK(__atomic_load_n(&mo.owner, __ATOMIC_SEQ_CST) == &ctx_rec);
+    unlock_c(&c);
+    CHECK(ckpts() - calls == 2 && ckpt_seq < lookup_seq);
+    CHECK(!__atomic_load_n(&mo.owner, __ATOMIC_SEQ_CST));
+    __atomic_store_n(&ctx_rec.vc_kick, 0, __ATOMIC_SEQ_CST);
+}
 int main(int argc, char **argv) {
     CHECK(argc == 2 || argc == 3);
     const int handoff = atoi(argv[1]);   /* (HOS_NO_HANDOFF set by the caller) */
     const char *only = argc == 3 ? argv[2] : NULL;   /* (one group of cases: a broken variant's) */
 #define GROUP(name) (!only || !strcmp(only, name))
     read_switches();
+    if (GROUP("ctx")) ctx_cases();
     if (GROUP("ordering")) {
         for (int i = 0; i < 5; i++) ordering(LATE_ONE, handoff);
         for (int i = 0; i < 5; i++) ordering(LATE_SIGNAL, handoff);
@@ -934,8 +991,12 @@ def main():
     tomb = between(lookup, TOMB, "    if (!o) {")
     tomb = "static void remake_tomb(Obj *o, int kind) {\n" + tomb[tomb.index("\n") + 1:]
     check(LIFE in tomb, "obj_lookup's branch for an address made again no longer counts its life ('%s')" % LIFE)
-    parts = {"@STRUCT@": struct, "@FUNCS@": funcs, "@TOMB@": tomb}
+    parts = {"@STRUCT@": struct, "@FUNCS@": funcs, "@TOMB@": tomb, "@OBJ@": "\n".join(block(src, m) for m in OBJ)}
     parts.update({key: block(src, marker) for key, marker in HLE.items()})
+    hos_h = (ROOT / "host" / "hos.h").read_text(encoding="utf-8")
+    kick_at = find(hos_h, "#define HOS_THREAD_VC_KICK ")
+    parts["@VC_KICK@"] = hos_h[kick_at:hos_h.index("\n", kick_at)]
+    parts["@HOS_H@"] = "\n".join(block(hos_h, m) for m in HOS_H)
     env = {k: v for k, v in os.environ.items() if not k.startswith("HOS_")}
 
     def build(tmp, name, **changed):
@@ -1038,6 +1099,20 @@ def main():
                "a TimedWait not telling cv_leave the life it came in at passes", "remade")
         broken("release-no-wake", "@FUNCS@", "    WakeAllConditionVariable(&s->cv);\n    poke_multiwait(s);",
                "    poke_multiwait(s);", "acq_done", "a semaphore release that does not wake a timed acquire passes", "sema")
+        for key, entry in (("@LOCK@", "LockMutex"), ("@UNLOCK@", "UnlockMutex")):
+            broken(entry + "-obj", key, "obj_at(c, ARG(0), K_MUTEX)", "obj(ARG(0), K_MUTEX)", "ckpts() == calls",
+                   "%s through obj() (the checkpoint called with no kick asked) passes" % entry, "ctx")
+            broken(entry + "-nockpt", key, "obj_at(c, ARG(0), K_MUTEX)", "obj_nockpt(ARG(0), K_MUTEX)", "ckpts() - calls ==",
+                   "%s skipping a pending kick (its lookup without the checkpoint) passes" % entry, "ctx")
+        broken("LockMutex-self", "@LOCK@", "hos_ctx_thread(c)", "hos_self()", "== &ctx_rec && mo.count == 1",
+               "LockMutex owning the mutex as hos_self(), not the context's thread, passes", "ctx")
+        broken("UnlockMutex-self", "@UNLOCK@", "hos_ctx_thread(c)", "hos_self()", "&& mo.count == 0",
+               "UnlockMutex letting go as hos_self(), not the context's thread, passes", "ctx")
+        broken("kick-of-self", "@HOS_H@", "(const char *)c->thread", "(const char *)((void)c, hos_self())", "ckpts() == calls",
+               "hos_vcore_checkpoint_at testing hos_self()'s kick, not the context's thread's, passes", "ctx")
+        broken("kick-after-lookup", "@OBJ@", "    hos_vcore_checkpoint_at(c);\n    Obj *o = obj_nockpt(key, kind);\n",
+               "    Obj *o = obj_nockpt(key, kind);\n    hos_vcore_checkpoint_at(c);\n", "ckpt_seq < lookup_seq",
+               "obj_at looking the object up before its checkpoint passes", "ctx")
 
 
 if __name__ == "__main__":

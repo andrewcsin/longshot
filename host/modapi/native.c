@@ -45,7 +45,7 @@
 
 typedef struct {
     char id[136];
-    char hash[32];
+    char hash[80];   /* (the code's hash: "sha256:<64 hex>", host/mods.c code_hash) */
     char state[16];              /* "built", "failed", "left" */
     char lib[512];               /* relative to the game folder, '/' between */
     char note[1024];

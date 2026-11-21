@@ -751,12 +751,7 @@ int mod_archive_read(ModArchive *a, int i, size_t max, void **data, size_t *size
 
 /* ---- SHA-256 (FIPS 180-4), for the cache's key ---- */
 
-typedef struct {
-    uint32_t h[8];
-    uint64_t len;
-    unsigned char buf[64];
-    size_t n;
-} Sha256;
+typedef ModSha256 Sha256;
 
 static const uint32_t SHA_K[64] = {
     0x428a2f98, 0x71374491, 0xb5c0fbcf, 0xe9b5dba5, 0x3956c25b, 0x59f111f1, 0x923f82a4, 0xab1c5ed5, 0xd807aa98, 0x12835b01,
@@ -812,6 +807,10 @@ static void sha_hex(Sha256 *s, char hex[65]) {
     sha_add(s, be, 8);
     for (int i = 0; i < 32; i++) snprintf(hex + 2 * i, 3, "%02x", (unsigned)(s->h[i / 4] >> (24 - 8 * (i % 4))) & 0xFF);
 }
+
+void mod_sha256_init(ModSha256 *s) { sha_init(s); }
+void mod_sha256_add(ModSha256 *s, const void *data, size_t n) { sha_add(s, (const unsigned char *)data, n); }
+void mod_sha256_hex(ModSha256 *s, char hex[65]) { sha_hex(s, hex); }
 
 void mod_sha256(const void *data, size_t n, char hex[65]) {
     Sha256 s;

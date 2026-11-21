@@ -144,7 +144,7 @@ typedef struct {
     char detail[320], note[1024];           /* the Mods tab's lines (mod_text): a note can say many things at once */
     /* its code (code_hash): ExeFS patch files and code modules. A mod with code is off until the player accepts its warning
        (the Mods tab), and again when its code changes: accepted, the hash is kept in its entry in mods.json ("accepted") */
-    char code[32];                          /* "fnv1a64:<16 hex>", "" for a mod without code */
+    char code[80];                          /* "sha256:<64 hex>", "" for a mod without code */
     int code_patches, code_modules;         /* what its code is: patch files, code modules (exefs/subsdk*) */
     int asks;                               /* its code is not accepted (as it is now): off, and the tab shows the warning */
     int code_changed;                       /* (asks) it was accepted, and its code has changed since */
@@ -812,7 +812,7 @@ static int name_cmp(const void *a, const void *b) { return strcmp(*(char *const 
    would make fields or a line of their own there, which would be read as another mod's), and UTF-8 text. A mod with code
    whose name, or a code file's, is not is never accepted (its code is "unnamed"), and the build leaves its lines out */
 static int listable(const char *name) { return !strpbrk(name, "\t\r\n") && mods_list_utf8(name); }
-static int code_hashed(const Mod *m) { return !strncmp(m->code, "fnv1a64:", 8); }
+static int code_hashed(const Mod *m) { return !strncmp(m->code, "sha256:", 7); }
 
 /* (longshot, the unsafe tier) A manifest mod's code files: its sites.toml (its own hook sites) and every file of its native/
    folder (native source mods: sources, headers, vendored code), as '/'-separated names under the mod's folder; names with a
@@ -846,6 +846,19 @@ static int native_files(const char *root, const char *rel, int depth, char ***na
     return ok;
 }
 
+/* (a mod's code hash: SHA-256 over its code files, each as its name's bytes, a 0 byte, its size (8 bytes, little-endian) and its
+   bytes; "sha256:" and 64 lower-case hex digits) */
+static void code_hash_size(ModSha256 *h, uint64_t size) {
+    uint8_t le[8];
+    for (int b = 0; b < 8; b++) le[b] = (uint8_t)(size >> (8 * b));
+    mod_sha256_add(h, le, sizeof le);
+}
+static void code_hash_done(ModSha256 *h, char *out, size_t cap) {
+    char hex[65];
+    mod_sha256_hex(h, hex);
+    snprintf(out, cap, "sha256:%s", hex);
+}
+
 static void manifest_code_hash(Mod *m) {
     char **names = NULL;
     int n = 0, named = 1, ok = 1;
@@ -856,7 +869,8 @@ static void manifest_code_hash(Mod *m) {
         else ok = 0, names = grown ? grown : names;
     }
     qsort(names, (size_t)n, sizeof *names, name_cmp);   /* ("native/..." before "sites.toml": the bytes' order) */
-    uint64_t h = 0xcbf29ce484222325ull;
+    ModSha256 h;
+    mod_sha256_init(&h);
     for (int i = 0; i < n && ok && named; i++) {
         char path[MAX_PATH];
         snprintf(path, sizeof path, "%s/%s", m->path, names[i]);
@@ -870,16 +884,13 @@ static void manifest_code_hash(Mod *m) {
             ok = 0;
             break;
         }
-        for (const char *c = names[i];; c++) {   /* (its name and the 0 after it) */
-            h = (h ^ (uint8_t)*c) * 0x100000001b3ull;
-            if (!*c) break;
-        }
-        for (int b = 0; b < 8; b++) h = (h ^ (uint8_t)((unsigned long long)size >> (8 * b))) * 0x100000001b3ull;
+        mod_sha256_add(&h, names[i], strlen(names[i]) + 1);   /* (its name and the 0 after it) */
+        code_hash_size(&h, (uint64_t)size);
         uint8_t buf[1 << 14];
         size_t got;
         long long seen = 0;
         while ((got = fread(buf, 1, sizeof buf, in)) > 0) {
-            for (size_t k = 0; k < got; k++) h = (h ^ buf[k]) * 0x100000001b3ull;
+            mod_sha256_add(&h, buf, got);
             seen += (long long)got;
         }
         fclose(in);
@@ -888,7 +899,7 @@ static void manifest_code_hash(Mod *m) {
     for (int i = 0; i < n; i++) free(names[i]);
     free(names);
     if (!named) snprintf(m->code, sizeof m->code, "unnamed");
-    else if (ok && n) snprintf(m->code, sizeof m->code, "fnv1a64:%016llx", (unsigned long long)h);
+    else if (ok && n) code_hash_done(&h, m->code, sizeof m->code);
     else snprintf(m->code, sizeof m->code, "unreadable");
 }
 
@@ -923,7 +934,8 @@ static void package_code_hash(Mod *m) {
             const int t = at[k];
             at[k] = at[k - 1], at[k - 1] = t;
         }
-    uint64_t h = 0xcbf29ce484222325ull;
+    ModSha256 h;
+    mod_sha256_init(&h);
     for (int i = 0; i < n && ok; i++) {
         const char *name = mod_archive_name(a, at[i]);
         const uint64_t cap = strcmp(name, "sites.toml") ? (uint64_t)CODE_FILE_MAX : (uint64_t)SITES_TABLE_MAX - 1;
@@ -935,26 +947,25 @@ static void package_code_hash(Mod *m) {
             ok = 0;
             break;
         }
-        for (const char *c = name;; c++) {   /* (its name and the 0 after it) */
-            h = (h ^ (uint8_t)*c) * 0x100000001b3ull;
-            if (!*c) break;
-        }
-        for (int b = 0; b < 8; b++) h = (h ^ (uint8_t)(size >> (8 * b))) * 0x100000001b3ull;
-        for (size_t k = 0; k < got; k++) h = (h ^ ((const uint8_t *)data)[k]) * 0x100000001b3ull;
+        mod_sha256_add(&h, name, strlen(name) + 1);   /* (its name and the 0 after it) */
+        code_hash_size(&h, (uint64_t)size);
+        mod_sha256_add(&h, data, got);
         free(data);
     }
     free(at);
     mod_archive_close(a);
-    if (ok && n) snprintf(m->code, sizeof m->code, "fnv1a64:%016llx", (unsigned long long)h);
+    if (ok && n) code_hash_done(&h, m->code, sizeof m->code);
     else snprintf(m->code, sizeof m->code, "unreadable");
 }
 
-/* The hash of a mod's code, as mods.json's "accepted" keeps it and nx2/exefs_patches.py code_hash makes it: FNV-1a (64-bit)
-   over each code file of its exefs folder (a patch file, .ips or .pchtxt; a code module, subsdk*: any case), in the order of
-   their names' bytes, each as its name's bytes, a 0 byte, its size (8 bytes, little-endian) and its bytes. "fnv1a64:" and 16
+/* The hash of a mod's code, as mods.json's "accepted" keeps it and nx2/exefs_patches.py code_hash makes it: SHA-256 over
+   each code file of its exefs folder (a patch file, .ips or .pchtxt; a code module, subsdk*: any case), in the order of
+   their names' bytes, each as its name's bytes, a 0 byte, its size (8 bytes, little-endian) and its bytes. "sha256:" and 64
    lower-case hex digits into m->code; "" with no code file; "unreadable" when one cannot be read or is over CODE_FILE_MAX;
-   "unnamed" when a code file's name is not listable (no file is read). Not a defence against a mod made to collide: one that
-   can change the mod's files can change mods.json too. It says only that the code is the one the player accepted */
+   "unnamed" when a code file's name is not listable (no file is read). It says that the code is the one the player
+   accepted: an author's update cannot be made to have the same hash (FNV-1a 64's, before, could be made to collide in
+   about 2^32 tries), so a changed mod asks again. An "accepted" of FNV-1a's, an older build's or the launcher's, matches
+   no hash now: that mod asks once more */
 static void code_hash(Mod *m) {
     m->code[0] = 0, m->code_patches = m->code_modules = 0;
     if (m->package && m->native) {   /* (longshot) a packed native mod: the same hash, from the archive's entries */
@@ -984,7 +995,8 @@ static void code_hash(Mod *m) {
     } while (FindNextFileA(f, &fd));
     FindClose(f);
     qsort(names, (size_t)n, sizeof *names, name_cmp);
-    uint64_t h = 0xcbf29ce484222325ull;
+    ModSha256 h;
+    mod_sha256_init(&h);
     int ok = n > 0, named = 1;
     for (int i = 0; i < n; i++) {   /* (what its code is, all of it: the warning counts them) */
         is_patch_file(names[i]) ? m->code_patches++ : m->code_modules++;
@@ -1001,16 +1013,13 @@ static void code_hash(Mod *m) {
             ok = 0;
             break;
         }
-        for (const char *c = names[i];; c++) {   /* (its name and the 0 after it) */
-            h = (h ^ (uint8_t)*c) * 0x100000001b3ull;
-            if (!*c) break;
-        }
-        for (int b = 0; b < 8; b++) h = (h ^ (uint8_t)((unsigned long long)size >> (8 * b))) * 0x100000001b3ull;
+        mod_sha256_add(&h, names[i], strlen(names[i]) + 1);   /* (its name and the 0 after it) */
+        code_hash_size(&h, (uint64_t)size);
         uint8_t buf[1 << 16];
         size_t got;
         long long seen = 0;
         while ((got = fread(buf, 1, sizeof buf, in)) > 0) {
-            for (size_t k = 0; k < got; k++) h = (h ^ buf[k]) * 0x100000001b3ull;
+            mod_sha256_add(&h, buf, got);
             seen += (long long)got;
         }
         fclose(in);
@@ -1022,7 +1031,7 @@ static void code_hash(Mod *m) {
     for (int i = 0; i < n; i++) free(names[i]);
     free(names);
     if (n && !named) snprintf(m->code, sizeof m->code, "unnamed");
-    else if (ok) snprintf(m->code, sizeof m->code, "fnv1a64:%016llx", (unsigned long long)h);
+    else if (ok) code_hash_done(&h, m->code, sizeof m->code);
     else if (n) snprintf(m->code, sizeof m->code, "unreadable");
 }
 
@@ -1096,7 +1105,7 @@ static int check_code(char (*ids)[MAX_PATH + 8]) {
         int entry = -1;
         for (int e = 0; ids && ids[i][0] && e < list.nmods && entry < 0; e++)
             if (!strcmp(list.mods[e].id, ids[i])) entry = e;
-        char accepted[64] = "";
+        char accepted[96] = "";
         const int has = entry >= 0 ? mods_list_mod_string(&list.mods[entry], "accepted", accepted, sizeof accepted) : -1;
         const int hashed = code_hashed(m);   /* (else a code file could not be read, or a name not kept: never accepted) */
         if (hashed && has == 1 && !strcmp(accepted, m->code)) continue;
@@ -2923,7 +2932,7 @@ static void edit_one(int i, int op) {
         return;
     }
     if (op == 4) {
-        if (!mods[i].asks || strncmp(mods[i].code, "fnv1a64:", 8)) return;   /* (a code file that cannot be read: nothing to keep) */
+        if (!mods[i].asks || strncmp(mods[i].code, "sha256:", 7)) return;   /* (a code file that cannot be read: nothing to keep) */
         mods[i].asks = 0, mods[i].accept_save = 1, mods[i].enabled = 1;
         hos_log("mods: %s: its code's warning accepted (%s): on at the next start, and in the game after its next build", mods[i].name,
                 mods[i].code);
@@ -2964,7 +2973,7 @@ int hos_mod_code(int i, const char **warning) {
                  "check, limit or stop it. Only a mod whose source you trust is safe: read its native folder, or trust its "
                  "author. Accept turns it on; its code is compiled at the next build (Rebuild for mods). You are asked again "
                  "if its code changes.", m->code_changed ? "Its native code has changed since you accepted it. " : "");
-        if (strncmp(m->code, "fnv1a64:", 8))
+        if (strncmp(m->code, "sha256:", 7))
             snprintf(text, sizeof text, "This mod brings native code (its native folder%s), and a file of it cannot be read now, "
                      "is too large, has a name that is not UTF-8 text, or there are too many, so it cannot be accepted. Check "
                      "the files, then start the game again.", m->sites ? " and its sites.toml" : "");
@@ -2978,7 +2987,7 @@ int hos_mod_code(int i, const char **warning) {
                  "game or damage a save. Turn it on only if you trust where it came from. Accept turns it on; its sites go into "
                  "the game at the next build (Rebuild for mods), which takes a few minutes. You are asked again if its sites "
                  "change.", m->code_changed ? "Its sites have changed since you accepted them. " : "");
-        if (strncmp(m->code, "fnv1a64:", 8))
+        if (strncmp(m->code, "sha256:", 7))
             snprintf(text, sizeof text, "This mod hooks the game's own code (its sites.toml), and that file cannot be read now, "
                      "or is over 1 MB, so it cannot be accepted. Check the file, then start the game again.");
         *warning = text;
@@ -2998,7 +3007,7 @@ int hos_mod_code(int i, const char **warning) {
         *warning = text;
         return 1;
     }
-    if (strncmp(m->code, "fnv1a64:", 8)) {
+    if (strncmp(m->code, "sha256:", 7)) {
         snprintf(text, sizeof text, "This mod changes the game's code (%s in its exefs folder), and one of those files cannot be "
                  "read now, or is over 64 MB, so it cannot be accepted. Check the files, then start the game again.", what);
         *warning = text;

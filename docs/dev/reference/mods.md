@@ -102,12 +102,13 @@ from a mod.
   `atmosphere/exefs_patches/<name>/`, has its patch files in the folder itself, and those are its code). A mod with
   code is off and asks first (the Mods tab's warning) unless this is the hash of its code as it is now; the game writes it when
   the player accepts, and the build takes a mod's code only when it matches (else the mod's files are `unaccepted` in
-  `exefs_patches.txt`). The hash, `"fnv1a64:"` and 16 lower-case hex digits: FNV-1a 64 (offset basis
-  `0xcbf29ce484222325`, prime `0x100000001b3`) over the mod's code files in the order of their names' bytes, each as
-  its name's UTF-8 bytes, a 0 byte, its size as 8 bytes little-endian, and its bytes (`host/mods.c` `code_hash`,
-  `nx2/exefs_patches.py` `code_hash`). A code file over 64 MB is not read, and its mod is never accepted (the warning
+  `exefs_patches.txt`). The hash, `"sha256:"` and 64 lower-case hex digits: SHA-256 over the mod's code files in the
+  order of their names' bytes, each as its name's UTF-8 bytes, a 0 byte, its size as 8 bytes little-endian, and its
+  bytes (`host/mods.c` `code_hash`, `nx2/exefs_patches.py` `code_hash`; a manifest mod's `native/` and `sites.toml`
+  the same way, `manifest_code_hash` and `nx2/mod_sites.py`). It was FNV-1a 64 (`"fnv1a64:"`), which an author could
+  make an update collide with: an `accepted` of that kind matches no hash now, so its mod asks once more. A code file over 64 MB is not read, and its mod is never accepted (the warning
   says a file cannot be read); then no file of its code is read again, by the game or the build. The build does not
-  read the code files of a mod it does not take either (`unaccepted`, listed without their FNV-1a), and reads an
+  read the code files of a mod it does not take either (`unaccepted`, listed without their hash), and reads an
   accepted mod's once, the bytes its hash is made of being the bytes it builds in (`code_bytes`). Nor is a mod whose folder's name, or a code file's name, is not UTF-8 text or holds a
   tab, a carriage return or a line feed (possible on Linux): `mods.json` could not keep its acceptance, or
   `exefs_patches.txt` its lines (the warning says so; `listable` on both sides). An entry with `accepted` twice: the

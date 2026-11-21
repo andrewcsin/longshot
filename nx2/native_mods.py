@@ -346,7 +346,7 @@ def collect(game, user=None, mods=None, log=print, work=None):
             m["why"] = "its mod.json does not ask for the permission native, which native code needs"
         elif h == "unnamed":   # (host/mods.c: never accepted, so never built)
             m["why"] = "a name in its native/ folder is not UTF-8 text or holds a tab or a line break"
-        elif not h or not h.startswith("fnv1a64:"):
+        elif not h or not h.startswith("sha256:"):
             m["why"] = "its native files cannot be read, or are too many or too large, or its native/ folder has none"
         elif acc != h:
             m["why"] = ("not accepted yet: its code changed since it was accepted, and the Mods tab asks again" if acc else

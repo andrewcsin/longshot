@@ -42,7 +42,7 @@ enum { SHAPE_EVENT, SHAPE_FILTER, SHAPE_DATA };
 
 typedef struct {
     char mod[160];
-    char hash[32];
+    char hash[80];   /* (the code's hash: "sha256:<64 hex>", host/mods.c code_hash) */
     char name[HOOKS_NAME];      /* "*": the whole mod left out */
     int slot;                   /* -1: not built */
     int worker;

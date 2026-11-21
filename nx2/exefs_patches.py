@@ -44,6 +44,7 @@ WARRANTIES OF MERCHANTABILITY, FITNESS FOR A PARTICULAR PURPOSE AND NONINFRINGEM
 COPYRIGHT HOLDERS BE LIABLE FOR ANY CLAIM, DAMAGES OR OTHER LIABILITY, WHETHER IN AN ACTION OF CONTRACT, TORT OR OTHERWISE,
 ARISING FROM, OUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN THE SOFTWARE.
 """
+import hashlib
 import argparse
 import json
 import os
@@ -390,11 +391,12 @@ def code_bytes(path):
 
 
 def code_hash(mod_path):
-    """The hash of a mod's code, as mods.json's "accepted" keeps it: FNV-1a (64-bit) over each code file (code_files) as its
-    name's bytes, a 0 byte, its size (8 bytes, little-endian) and its bytes: "fnv1a64:<16 hex>"; None for a mod without code,
+    """The hash of a mod's code, as mods.json's "accepted" keeps it: SHA-256 over each code file (code_files) as its
+    name's bytes, a 0 byte, its size (8 bytes, little-endian) and its bytes: "sha256:<64 hex>"; None for a mod without code,
     "unreadable" when a code file cannot be read or is larger than CODE_FILE_MAX (never accepted; such a file is not read),
     "unnamed" when a code file's name is not listable (never accepted; no file is read).
-    It says only that the code is the one the player accepted: whoever can change a mod's files can change mods.json too"""
+    It says that the code is the one the player accepted: an update cannot be made to have the same hash (FNV-1a's, before,
+    could be made to collide), so a changed mod asks again"""
     names = code_files(mod_path)
     if not names:
         return None
@@ -406,14 +408,13 @@ def code_hash(mod_path):
             return "unreadable"
     except OSError:
         return "unreadable"
-    h = 0xcbf29ce484222325
+    h = hashlib.sha256()
     for n in names:
         raw = code_bytes(os.path.join(patch_dir(mod_path), n))   # (a patch set's files are in it)
         if raw is None:
             return "unreadable"
-        for b in n.encode("utf-8", "surrogateescape") + b"\0" + len(raw).to_bytes(8, "little") + raw:
-            h = ((h ^ b) * 0x100000001b3) & 0xFFFFFFFFFFFFFFFF
-    return "fnv1a64:%016x" % h
+        h.update(n.encode("utf-8", "surrogateescape") + b"\0" + len(raw).to_bytes(8, "little") + raw)
+    return "sha256:" + h.hexdigest()
 
 
 def taken_before(game, name, mod_path):
@@ -923,16 +924,16 @@ def mods_in_order(game, user=None, mods=None, said=None):
             continue
         acc = accepted.get("local/" + name)
         if acc is None:   # (never accepted: its files are read only for the migration, from a list of a build before)
-            if not bad and taken_before(game, name, path) and code_hash(path).startswith("fnv1a64:"):
+            if not bad and taken_before(game, name, path) and code_hash(path).startswith("sha256:"):
                 said.append("exefs: %s: its code is in the game already (the last build applied these patch files, before "
                             "mods asked first): taken as accepted; the game keeps it in mods.json at its next start" % name)
             else:
                 asks[name] = "not accepted yet: the Mods tab asks first"
             continue
         h = code_hash(path)   # (read once, bounded: code_bytes; collect builds in the same bytes)
-        if h.startswith("fnv1a64:") and acc == h:
+        if h.startswith("sha256:") and acc == h:
             continue
-        asks[name] = ("a code file cannot be read, or is over %d MB" % (CODE_FILE_MAX >> 20) if not h.startswith("fnv1a64:") else
+        asks[name] = ("a code file cannot be read, or is over %d MB" % (CODE_FILE_MAX >> 20) if not h.startswith("sha256:") else
                       "not accepted yet: its code changed since it was accepted, and the Mods tab asks again")
     return mods, asks
 

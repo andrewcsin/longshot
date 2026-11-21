@@ -213,7 +213,7 @@ def code_files(mod_path):
 
 def code_hash(mod_path):
     """mods.json's "accepted" of a manifest mod with code of its own (sites.toml, native/), as host/mods.c manifest_code_hash
-    makes it: FNV-1a (64-bit) over each code file (code_files) as its name's bytes, a 0 byte, its size (8 bytes,
+    makes it: SHA-256 over each code file (code_files) as its name's bytes, a 0 byte, its size (8 bytes,
     little-endian) and its bytes, as nx2/exefs_patches.py code_hash over an ExeFS folder (a mod with only a sites.toml: that
     one file). None without code (no native/ folder and no sites.toml); "unnamed" when a name under native/ is not listable
     (no file is read); "unreadable" when a file cannot be read or is too large (sites.toml TABLE_MAX, a native file
@@ -223,7 +223,7 @@ def code_hash(mod_path):
         return why
     if not files:
         return None
-    h = 0xcbf29ce484222325
+    h = hashlib.sha256()
     for name in files:
         path = os.path.join(mod_path, *name.split("/"))
         cap = TABLE_MAX if name == TABLE else CODE_FILE_MAX + 1
@@ -234,9 +234,8 @@ def code_hash(mod_path):
                 raw = f.read(cap)
         except OSError:
             return "unreadable"
-        for b in name.encode("utf-8") + b"\0" + len(raw).to_bytes(8, "little") + raw:
-            h = ((h ^ b) * 0x100000001b3) & 0xFFFFFFFFFFFFFFFF
-    return "fnv1a64:%016x" % h
+        h.update(name.encode("utf-8") + b"\0" + len(raw).to_bytes(8, "little") + raw)
+    return "sha256:" + h.hexdigest()
 
 
 def _manifest(path):
@@ -319,7 +318,7 @@ def collect(game, user=None, mods=None, log=print):
             m["why"] = "its mod.json does not ask for hooks.unsafe, which a mod's own sites need"
         elif h == "unnamed":   # (host/mods.c: never accepted)
             m["why"] = "a name in its native/ folder is not UTF-8 text or holds a tab or a line break"
-        elif not h or not h.startswith("fnv1a64:"):
+        elif not h or not h.startswith("sha256:"):
             m["why"] = "its sites.toml cannot be read, or is over %d KB" % (TABLE_MAX >> 10)
         elif acc != h:
             m["why"] = ("not accepted yet: its sites changed since it was accepted, and the Mods tab asks again" if acc else

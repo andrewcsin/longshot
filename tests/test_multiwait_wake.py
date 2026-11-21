@@ -236,8 +236,6 @@ def main():
     # the fixture stubs obj_nockpt: everything it can reach in this file runs under mw_lock during WaitAny's scan, so no
     # function in that call graph may hold a virtual-core call, yield, sleep or wait. event_wait is run for real in the
     # fixture, whose stubs count spins, timed waits and vcore calls under the lock and fail on a sleep. Controls below)
-    sched = re.compile(r"\b(hos_vcore_\w+|vc_\w+|hos_cv_sleep|hos_sleep\w*|hos_thread_wait|hos_yield\w*|Sleep\w*|"
-                       r"SwitchToThread|WaitFor\w+|WaitOnAddress|sched_yield|usleep|nanosleep|wait_until|spin_\w+)\s*\(")
 
     # (an allowlist, not a list of bad names: every call in wait_any's mw_lock region and in what it reaches must be to a
     # function of this file (followed) or to one of these, which keep the core and never sleep; anything else, a wrapper in

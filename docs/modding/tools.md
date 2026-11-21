@@ -88,6 +88,11 @@ What the game, the launcher and the portal would say of the mod, without running
   a warning (a static import needs it there: `load()` of `longshot/mods` takes an optional one).
 - **The network.** A `wss://` or `https://` address written in the code whose origin is not in `net` is a warning; a
   `ws://` or `http://` one too, since the game reaches only the encrypted ones.
+- **The mod's own data** ([JSON modules and `longshot/files`](data-files.md)). An error for a JSON import without
+  `with { type: "json" }`, or of a file that is missing, is not JSON or is left out of the package; and for a
+  `longshot/files` read or `list` written with a literal path that breaks the path rules, names no file (or folder), is
+  over 4 MB, is not UTF-8 (`text`) or not JSON (`json`), or that `pack` leaves out (a file under `test/`: the read
+  works in the folder and fails in the package). `exists` and `size` are not checked: a missing file is their answer.
 - **The game's own files.** A file in one of the game's formats (by its first bytes: SARC, Yaz0, BNTX, BFRES, BYML,
   MSBT, Zstandard, NSO and more; or by its name) outside `romfs/` is an error: a package carries scripts, typed patches,
   text and assets you made, never the game's files or anything made from them. In `romfs/` it is a warning: the portal

@@ -50,6 +50,8 @@ How to do one thing, each starting with an example:
 - [Assets](assets.md): skins (PNG images on a copied actor's model), models of your own and animations (glTF, through
   `longshot-mod anim`).
 - [Audio](audio.md): the mod's own sounds, played as they are or placed in the world.
+- [A mod's own files](data-files.md): JSON modules (`import t from "./t.json" with { type: "json" }`) and
+  `longshot/files`, its data read as text, bytes or JSON.
 - [World drawing](world.md): lines, boxes, rings and billboards inside the 3D scene.
 - [Screen effects](gfx.md): a GLSL shader over the picture.
 - [Mods working together](mods-together.md): libraries, events between mods, registries and claims.

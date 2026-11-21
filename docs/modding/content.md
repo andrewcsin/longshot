@@ -51,9 +51,10 @@ it does the entry ([How TypeScript runs](scripting.md#how-typescript-runs)). It 
 file, and never again in that session:
 
 - It has **no game**: no frames, no events, no state. It imports only `longshot` (the version, `has()`, the errors),
-  `longshot/log`, `longshot/content`, `longshot/settings` (its `get` only: the mod's own values, read only) and the
-  mod's own files. The entry imports `longshot/content` too, for [`read`](#reading-the-games-data), but declares
-  nothing: a declaration there is `ContextError`.
+  `longshot/log`, `longshot/content`, `longshot/settings` (its `get` only: the mod's own values, read only),
+  `longshot/files` and the mod's own files, its JSON files too ([a mod's own files](data-files.md): a table of items
+  imported `with { type: "json" }`, or read at the call with `files.textSync`). The entry imports `longshot/content`
+  too, for [`read`](#reading-the-games-data), but declares nothing: a declaration there is `ContextError`.
 - What it declares is kept by the mod's files and the values of its settings marked `restart`: change one of those
   (in the Mods tab, the launcher, or the mod's own `settings.set`) and the content module runs again at the next start,
   with the new values. A setting without `restart` is read as it is at the start, and a later change of it is not seen
@@ -66,7 +67,8 @@ file, and never again in that session:
   why. The rest of the mod still loads.
 
 What it declares is **data**: the same declarations make the same files on every PC. Longshot keeps them by the content
-of your script files, so an unchanged mod runs no content script at the next start and makes nothing again. A change of
+of your script files (and by the path, size and time of writing of the mod's other files, the data it may read), so an
+unchanged mod runs no content script at the next start and makes nothing again. A change of
 a script file runs the content module again while the game runs ([hot reload](dev.md#files-content-and-patches)), and
 the files it changes are served from their next load.
 

@@ -108,6 +108,7 @@ the same JSX runtime and target whatever this file says:
     "strict": true,
     "isolatedModules": true,            // each file compiles alone, as the game compiles it
     "verbatimModuleSyntax": true,       // a type-only import says so (import type)
+    "resolveJsonModule": true,          // import t from "./t.json" with { type: "json" }, typed from the file
     "noEmit": true                      // tsc only checks: the game compiles src/
   },
   // longshot-env.d.ts: written by longshot-mod check (and dev, and types) from mod.json's "requires" and "settings"

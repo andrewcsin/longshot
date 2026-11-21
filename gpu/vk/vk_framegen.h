@@ -74,5 +74,6 @@ VkImage framegen_hdr(VkCommandBuffer cmd, VkImageView src, uint32_t sw, uint32_t
 void wide_sides_tick();
 /// Whether ultrawide's menu sides can show at all: Ultrawide with a margin and the Insert menu's setting on
 bool wide_sides_possible();
+bool world_drawn_recently();   // (the frames draw the world: not a pause, the map page, a loading screen or a movie)
 
 } // namespace mkwvk

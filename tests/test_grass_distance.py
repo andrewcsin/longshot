@@ -1,6 +1,5 @@
-"""The Grass distance row (gpu/vk/menu/grass.cpp) and the reach it gives (gpu/vk/vk_draw.cpp grass_reach) agree: as many
-choices on the row as labels in tx_grass_distance and reaches in grass_reach's table, Game's the first at 1x, the default
-(vk_menu.h) one of them; and the programs grass_words changes are the three that pick and draw the short grass blades and the one that
+"""The Grass distance row and reach stay at the game's value while larger lists are disabled, including for saved settings and
+the environment override. The programs grass_words changes are the three that pick and draw the short grass blades and the one that
 thins the main grass by distance.
 Nothing runs; no game or GPU.
 
@@ -22,17 +21,14 @@ class GrassDistance(unittest.TestCase):
         self.assertTrue(row, "no Grass distance row")
         lo, hi = int(row.group(1)), int(row.group(2))
         labels = re.search(r'const char\* tx_grass_distance\(int v\) \{\s*static const char\* t\[\] = \{([^}]*)\}', MENU)
-        reaches = re.search(r'float grass_reach\(\) \{.*?static const float times\[\] = \{([^}]*)\}', DRAW, re.S)
-        self.assertTrue(labels and reaches)
+        self.assertTrue(labels)
         n_labels = len(re.findall(r'"[^"]*"', labels.group(1)))
-        times = [float(x.strip().rstrip("f")) for x in reaches.group(1).split(",")]
         self.assertEqual(lo, 0)
         self.assertEqual(hi + 1, n_labels)
-        self.assertEqual(hi + 1, len(times))
-        self.assertEqual(times[0], 1.0, "Game's is the game's own reach")
-        self.assertEqual(times, sorted(times))
+        self.assertEqual(hi, 0, "larger distances need safe enlarged lists")
+        self.assertRegex(DRAW, r'float grass_reach\(\) \{\s*return 1\.0f;\s*\}')
         default = int(re.search(r'int grass_distance = (\d+);', HEADER).group(1))
-        self.assertTrue(lo <= default <= hi)
+        self.assertEqual(default, 0, "default to the game's reach until measured")
 
     def test_the_programs(self):
         body = re.search(r'int grass_words\(.*?\n\}', DRAW, re.S).group(0)

@@ -111,7 +111,7 @@ after a restart, only on some GPUs or builds, only while HDR is on, or set for y
 | | HDR tone mapper | Vanilla (the game's curve), PsychoV35 (RenoDX's; with HDR set to Native). Compatible DLSS/DLAA, FSR 4/native AA and shared-chain FSR 3.1 upscaling run automatically; `RX_VK_PSYCHOV35_DLSS=0` disables that compatibility route. Off and the spatial/FXAA TAAU replacement support PsychoV35 directly. FSR 3.1 FG remains separately opt-in and 2x only; legacy own-input FSR upscaling remains unsupported | Vanilla |
 | | Colour vision correction | Off, Protan (red-green), Deutan (red-green), Tritan (blue-yellow). Changes apply immediately. | Off |
 | | Anisotropic filtering | Game's, 2x, 4x, 8x, 16x | 16x |
-| | Grass distance | Game's, 2x, 3x, 4x: how far the grass stays full (the short blades at once, Hyrule Field's grass as you move on) | 2x |
+| | Grass distance | Game's; larger distances are unavailable while the larger grass lists are disabled | Game's |
 | | Shadow resolution | Auto (for the card's memory), Game's (1600), High (2200), Highest (3072): the sun's shadow maps, applies at once; Highest also keeps the nearest shadows from shimmering as much | Auto |
 | | GPU device | Auto, or each graphics card by name (after a restart) | Auto |
 | Audio | Volume | 0 to 100%, in steps of 5 | 100% |

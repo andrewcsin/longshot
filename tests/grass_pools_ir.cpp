@@ -4,10 +4,10 @@
 // caps raised to what the new buffers hold, its record accesses moved to a private descriptor (shader_info.h IsPrivateStorage),
 // placed before the tables, the headers left where the game has them; pool 2's records written at the same place in the new
 // buffer as in the game's (the addresses are worked out here, before and after). Programs that differ a little are left exactly
-// as they are. And the switch, through vk_shader.cpp's own grass_pools (cut out by tests/test_grass_pools.py): `on` runs the
-// pass, `off` (RX_VK_GRASS_POOLS=0) leaves every program as it is.
+// as they are. The production gate, through vk_shader.cpp's own grass_pools (cut out by tests/test_grass_pools.py),
+// leaves every program as it is, regardless of the switch.
 //
-// grass_pools_ir on|off; tests/test_grass_pools.py builds and runs it.
+// grass_pools_ir unset|on|off; tests/test_grass_pools.py builds and runs it.
 #include <atomic>
 #include <cstdarg>
 #include <cstdio>
@@ -295,33 +295,34 @@ void ThePass() {
     std::printf("pass: d5a9, 3de6 and the mesh reader made larger; 11 programs that differ left as they are\n");
 }
 
-/// vk_shader.cpp's grass_pools, the way translation calls it: on, the three made larger and logged; off, all left as they are
-void TheSwitch(bool on) {
+/// A matching producer and a mismatched consumer must never be partially patched by production translation.
+void TheSwitch() {
+    {   // The independent pass would patch this producer while rejecting its consumer.
+        BladeProg producer{Blade::Game};
+        PoolProg consumer{Pool::NineWrites};
+        CHECK(GP::GrassPools(producer.program, GP::kGrassBladeKey) == "blade list made larger");
+        CHECK(GP::GrassPools(consumer.program, GP::kGrassPoolKey).starts_with("pool 2 left as it is: "));
+        CHECK(producer.MadeLarger() && consumer.Untouched());
+    }
     BladeProg blade{Blade::Game};
     PoolProg pool{Pool::Game};
+    PoolProg unmatched{Pool::NineWrites};
     ReaderProg reader{Reader::Game};
     grass_pools(blade.program, GP::kGrassBladeKey);
     grass_pools(pool.program, GP::kGrassPoolKey);
+    grass_pools(unmatched.program, GP::kGrassPoolKey);
     grass_pools(reader.program, 0x1234);
-    CHECK(grass_pools_on() == on);
-    if (on) {
-        CHECK(blade.MadeLarger() && pool.MadeLarger() && reader.MadeLarger());
-        CHECK(dce_runs == 3 && logged.size() == 3);
-        CHECK(logged[0] == "vk: grass: program d5a9475f2790532e: blade list made larger");
-        CHECK(logged[1] == "vk: grass: program 3de6d86ec7e6720e: pool 2 made larger");
-        CHECK(logged[2] == "vk: grass: program 0000000000001234: pool reader made larger");
-    } else {
-        CHECK(blade.Untouched() && pool.Untouched() && reader.Untouched());
-        CHECK(dce_runs == 0 && logged.empty());
-    }
-    std::printf("switch %s: %s\n", on ? "on" : "off (RX_VK_GRASS_POOLS=0)", on ? "made larger, logged" : "left as they are");
+    CHECK(!grass_pools_on());
+    CHECK(blade.Untouched() && pool.Untouched() && unmatched.Untouched() && reader.Untouched());
+    CHECK(dce_runs == 0 && logged.empty());
+    std::printf("production gate: all programs left as they are\n");
 }
 
 int main(int argc, char** argv) {
     const std::string mode = argc > 1 ? argv[1] : "";
-    CHECK(mode == "on" || mode == "off");
+    CHECK(mode == "unset" || mode == "on" || mode == "off");
     ThePass();
-    TheSwitch(mode == "on");
+    TheSwitch();
     std::printf("PASS\n");
     return 0;
 }

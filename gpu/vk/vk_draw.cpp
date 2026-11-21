@@ -3905,15 +3905,10 @@ void ub_snap_check(UbSnap* memo, bool hit, uint64_t addr, uint8_t* dst, uint64_t
 // full to sqrt(w96) (8 m), then falling as 1 / d^2 to none at sqrt(w96 / w97) (65 m); both words n^2 times as large keep the
 // full count n times as far, the end where it is (the game's own foliage setting for it moves them so). That compute runs when
 // the game makes a tile, so a change of the row reaches the main grass as Link moves on or the area loads again.
-// RX_VK_GRASS_DISTANCE=<n> (1 to 8) over the row for a run
+// Larger reaches are disabled until the enlarged lists can be used safely on every path.
 thread_local uint64_t ub_prog_key = 0;   // (the program whose descriptors build_descriptors is making: draw and dispatch set it)
 float grass_reach() {
-    static const char* const env = getenv("RX_VK_GRASS_DISTANCE");
-    static const float forced = env && *env ? std::clamp((float)atof(env), 1.0f, 8.0f) : 0.0f;
-    if (forced > 0.0f) return forced;
-    static const float times[] = {1.0f, 2.0f, 3.0f, 4.0f};
-    const int v = opts.grass_distance;
-    return v >= 0 && v < 4 ? times[v] : 1.0f;
+    return 1.0f;
 }
 // The words of a scene buffer (binding c3) the row changes for one program, and the power of the reach each is multiplied
 // by: 0 if it changes none of them

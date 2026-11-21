@@ -1,6 +1,4 @@
-// The Insert menu's Grass distance (#1382): the Graphics tab's Detail section, after Anisotropic filtering: how far the grass
-// stays full, the short blades (Kokiri Forest's tufts, the moss on its stones) and Hyrule Field's grass. vk_draw.cpp changes
-// the copy of the scene buffer the GPU reads (grass_reach, grass_words); RX_VK_GRASS_DISTANCE over the row for a run.
+// The Insert menu's Grass distance (#1382): held at the game's reach until the larger lists are safe.
 #include "menu_module.h"
 
 #include <string>
@@ -8,10 +6,10 @@
 namespace mkwvk {
 
 namespace {
-/// Grass distance: the game's reach for the grass, or 2x to 4x (vk_draw.cpp grass_reach)
+/// Grass distance is held at the game's reach while the larger lists are disabled.
 const char* tx_grass_distance(int v) {
-    static const char* t[] = {"Game's", "2x", "3x", "4x"};
-    return (unsigned)v < 4 ? t[v] : t[0];
+    static const char* t[] = {"Game's"};
+    return (unsigned)v < 1 ? t[v] : t[0];
 }
 } // namespace
 
@@ -20,11 +18,9 @@ MENU_MODULE(grass) {
         .section("detail")
         .row({.key = "grass_distance",
               .label = "Grass distance",
-              .help = "How far away the grass stays full. The short blades, such as Kokiri Forest's tufts and the moss on its stones, the game "
-                      "stops at about 20 m; Hyrule Field's grass it thins out from 8 m. Higher keeps both further out, for some GPU time. The "
-                      "short blades change at once, the field's grass as you move on or the area loads again.",
+              .help = "The game's grass distance is used while larger grass lists are unavailable.",
               .value = &opts.grass_distance,
-              .lo = 0, .hi = 3,
+              .lo = 0, .hi = 0,
               .preset_exempt = true,
               .text = [](int v) { return std::string(tx_grass_distance(v)); }}, menu::after("anisotropic_filtering"));
 }

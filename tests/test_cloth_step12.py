@@ -281,6 +281,7 @@ static uint32_t rs = 7;
 static uint32_t rnd(void) { return rs = rs * 1664525u + 1013904223u; }
 
 /* Object Space Deform: six blocks (4, 3, 2, 1 bones, a skipped type, 4 bones again) */
+#undef OUT   /* (windows.h, which host/oot_cloth.c includes on Windows, defines a macro of this name) */
 enum { TYPES = 0x1000, TABLE = 0x1100, X20 = 0x1200, X21 = 0x1300, POS = 0x10000, BONES = 0x20000, OUT = 0x40000,
        S4 = 0x80000, S3 = 0x90000, S2 = 0xa0000, S1 = 0xb0000, NBLK = 6, NBN = 12 };
 static const uint8_t TYPE[NBLK] = {0, 1, 2, 3, 0x9c, 0};
@@ -567,7 +568,7 @@ def hooks(cc, cxx, tmp):
         exe = tmp / ("hfix.exe" if os.name == "nt" else "hfix")
         subprocess.run(cxx + [str(fo)] + objs + ([] if os.name == "nt" else ["-pthread"]) + ["-o", str(exe)], check=True)
         env = {k: v for k, v in os.environ.items() if k != "HOS_NATIVE_CLOTH" and not k.startswith("HOS_CLOTH_")}
-        for mode, extra in (("off", {}), ("off", {"HOS_NATIVE_CLOTH": "0"}), ("on", {"HOS_NATIVE_CLOTH": "1"}),
+        for mode, extra in (("on", {}), ("off", {"HOS_NATIVE_CLOTH": "0"}), ("off", {"HOS_NATIVE_CLOTH": "off"}), ("on", {"HOS_NATIVE_CLOTH": "1"}),
                             ("check", {"HOS_NATIVE_CLOTH": "check"}), ("counts", {"HOS_NATIVE_CLOTH": "1", "HOS_CLOTH_COUNTS": "1"})):
             r = subprocess.run([str(exe), mode], env=dict(env, **extra), capture_output=True, text=True)
             print("\n".join(line for line in r.stdout.splitlines() if line.startswith("PASS")))

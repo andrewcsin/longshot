@@ -686,7 +686,7 @@ def hooks(cc, cxx, tmp):
         exe = tmp / ("hfix.exe" if os.name == "nt" else "hfix")
         subprocess.run(cxx + [str(fo)] + objs + ([] if os.name == "nt" else ["-pthread"]) + ["-o", str(exe)], check=True)
         env = {k: v for k, v in os.environ.items() if k != "HOS_NATIVE_CLOTH" and not k.startswith("HOS_CLOTH_")}
-        for mode, extra in (("off", {}), ("off", {"HOS_NATIVE_CLOTH": "0"}), ("on", {"HOS_NATIVE_CLOTH": "1"}),
+        for mode, extra in (("on", {}), ("off", {"HOS_NATIVE_CLOTH": "0"}), ("off", {"HOS_NATIVE_CLOTH": "off"}), ("on", {"HOS_NATIVE_CLOTH": "1"}),
                             ("check", {"HOS_NATIVE_CLOTH": "check"}), ("counts", {"HOS_NATIVE_CLOTH": "1", "HOS_CLOTH_COUNTS": "1"})):
             r = subprocess.run([str(exe), mode], env=dict(env, **extra), capture_output=True, text=True)
             print("\n".join(line for line in r.stdout.splitlines() if line.startswith("PASS")))

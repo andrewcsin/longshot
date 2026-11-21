@@ -5,8 +5,8 @@
   nothing; a function whose labels are not all there is left as it is and report() warns about it by name.
 - host/oot_cloth.c, built as it is with the kernels over a guest window of its own (and the solver's constants' page at
   0x84ca4000), the lifted routines stood in for by the hook's own answer (an exact lift) or a wrong one:
-  - off (unset or 0): every hook answers 0 and writes nothing; the lifted routines are not called by the hooks;
-  - on: each pass's call is answered with the kernel's bytes (the scalar kernel run on a copy says what they are), the
+  - off (0 or off): every hook answers 0 and writes nothing; the lifted routines are not called by the hooks;
+  - on (unset or 1): each pass's call is answered with the kernel's bytes (the scalar kernel run on a copy says what they are), the
     registers the loop leaves, FPSR as it was, the written pages marked; a NaN in a record: the records before it are the
     host's and the lifted code resumes at it (the label passes: x9, x10 for the loop's head; the bending pass: the lifted
     routine called for the rest, x0 and x3 given back; the anchor pass: its loop head's code, and NZCV set at its return);
@@ -249,6 +249,7 @@ static void put64(uint64_t a, uint64_t v) { memcpy(window + a, &v, 8); }
 static void putf(uint64_t a, float f) { memcpy(window + a, &f, 4); }
 static void put16(uint64_t a, uint16_t v) { memcpy(window + a, &v, 2); }
 
+#undef CONST   /* (windows.h, which host/oot_cloth.c includes on Windows, defines a macro of this name) */
 enum { OBJ = 0x1000, TH = 0x2000, KP = 0x2010, X4A = 0x2020, CONST = 0x3000, SKIN = 0x5000, AOBJ = 0x6000, REC = 0x10000,
        SLOTS = 0x100000, PDATA = 0x200000, VERTS = 0x300000, SIDE = 8, NP = SIDE * SIDE };
 #define SPAN (0x10000u * 16u)
@@ -700,7 +701,7 @@ def main():
         subprocess.run(cxx + [str(fo)] + objs + ([] if os.name == "nt" else ["-pthread"]) + ["-o", str(exe)], check=True)
         env = {k: v for k, v in os.environ.items() if k != "HOS_NATIVE_CLOTH" and not k.startswith("HOS_CLOTH_")}
         cap = tmp / "capture"
-        for mode, value in (("off", None), ("off", "0"), ("on", "1"), ("check", "check"), ("declines", "1")):
+        for mode, value in (("on", None), ("off", "0"), ("off", "off"), ("on", "1"), ("check", "check"), ("declines", "1")):
             run_env = dict(env) if value is None else dict(env, HOS_NATIVE_CLOTH=value)
             if mode == "declines":
                 run_env.update(HOS_CLOTH_DECLINES="1", HOS_CLOTH_CAPTURE=str(cap), HOS_CLOTH_CAPTURE_N="3")

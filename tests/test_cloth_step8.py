@@ -15,8 +15,8 @@ is looked for); without an image the test says SKIP.
   -ffp-contract=on): one digest.
 - The hooks (host/oot_cloth.c as it is, over a guest window at 64 GB and again just below 2^39: the game's heap and its
   stacks; a call there declined for its address fails the test):
-  - off (unset or 0): both answer 0 and write nothing; the lifted routine is not called;
-  - on: the Verlet loop answered with the kernel's bytes and the registers it leaves (x8-x12, the v registers, NZCV for each
+  - off (0 or off): both answer 0 and write nothing; the lifted routine is not called;
+  - on (unset or 1): the Verlet loop answered with the kernel's bytes and the registers it leaves (x8-x12, the v registers, NZCV for each
     rest, FPSR), its pages marked; an empty count: the registers alone; the arrays over each other or over what the loop
     reads, another float mode, memory past the window: declined, untouched. Prepare Matrices answered whole: the output,
     the saves and the block's frame below sp, q8-q15 with their upper halves zeroed, x2/x3/x5 advanced, x8-x12, NZCV; no
@@ -705,7 +705,7 @@ def hooks(cc, cxx, tmp):
         exe = tmp / ("hfix.exe" if os.name == "nt" else "hfix")
         subprocess.run(cxx + [str(fo)] + objs + ([] if os.name == "nt" else ["-pthread"]) + ["-o", str(exe)], check=True)
         env = {k: v for k, v in os.environ.items() if k != "HOS_NATIVE_CLOTH" and not k.startswith("HOS_CLOTH_")}
-        for mode, extra in (("off", {}), ("off", {"HOS_NATIVE_CLOTH": "0"}), ("on", {"HOS_NATIVE_CLOTH": "1"}),
+        for mode, extra in (("on", {}), ("off", {"HOS_NATIVE_CLOTH": "0"}), ("off", {"HOS_NATIVE_CLOTH": "off"}), ("on", {"HOS_NATIVE_CLOTH": "1"}),
                             ("check", {"HOS_NATIVE_CLOTH": "check"}), ("counts", {"HOS_NATIVE_CLOTH": "1", "HOS_CLOTH_COUNTS": "1"})):
             r = subprocess.run([str(exe), mode], env=dict(env, **extra), capture_output=True, text=True)
             print("\n".join(line for line in r.stdout.splitlines() if line.startswith("PASS")))

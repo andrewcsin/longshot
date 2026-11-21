@@ -10,8 +10,8 @@
   of a NaN false with IOC, a signalling inverse mass raises IOC, FZ flushes a subnormal position before the box test.
   Built four ways (this CPU, x86-64-v2, x86-64 = lane by lane only, -ffp-contract=on): one digest.
 - The hooks (host/oot_cloth.c as it is, over a guest window of its own and the constants' page):
-  - off (unset or 0): both answer 0 and write nothing;
-  - on: updateAabbs' loop answered with the kernel's boxes and the registers the loop leaves (x9-x15, v0-v7, v16-v19,
+  - off (0 or off): both answer 0 and write nothing;
+  - on (unset or 1): updateAabbs' loop answered with the kernel's boxes and the registers the loop leaves (x9-x15, v0-v7, v16-v19,
     NZCV, FPSR), nothing written; the empty count (0, negative): the setup's registers and cmp's NZCV; the cull: the list
     written, x8-x11, x26, x28, v0-v2, NZCV, FPSR (IOC for the NaN lane 3), its page marked; a list over the positions,
     over 0xffff particles, another float mode (and for updateAabbs FPSR.IXC clear), memory past the window: declined, untouched;
@@ -315,6 +315,7 @@ static void putf(uint64_t a, float f) { memcpy(window + a, &f, 4); }
 static uint32_t get32(uint64_t a) { uint32_t v; memcpy(&v, window + a, 4); return v; }
 static uint16_t get16(uint64_t a) { uint16_t v; memcpy(&v, window + a, 2); return v; }
 static uint32_t fbits_(float f) { uint32_t u; memcpy(&u, &f, 4); return u; }
+#undef CONST   /* (windows.h, which host/oot_cloth.c includes on Windows, defines a macro of this name) */
 enum { CONST = 0x3000, AINST = 0x7000, APD = 0x7100, ACUR = 0x100000, APREV = 0x140000, AMASK = 0x180000, AIM = 0x1c0000,
        CINST = 0x7400, CPD = 0x7500, CPOS = 0x200000, CIM = 0x240000, CMASK = 0x280000, CLIST = 0x2c0000, CSP = 0x300000,
        N = 60 };
@@ -582,7 +583,7 @@ def hooks(cc, cxx, tmp):
     exe = tmp / ("hfix.exe" if os.name == "nt" else "hfix")
     subprocess.run(cxx + [str(fo)] + objs + ([] if os.name == "nt" else ["-pthread"]) + ["-o", str(exe)], check=True)
     env = {k: v for k, v in os.environ.items() if k != "HOS_NATIVE_CLOTH" and not k.startswith("HOS_CLOTH_")}
-    for mode, value in (("off", None), ("off", "0"), ("on", "1"), ("check", "check")):
+    for mode, value in (("on", None), ("off", "0"), ("off", "off"), ("on", "1"), ("check", "check")):
         run_env = dict(env) if value is None else dict(env, HOS_NATIVE_CLOTH=value)
         r = subprocess.run([str(exe), mode], env=run_env, capture_output=True, text=True)
         print("\n".join(line for line in r.stdout.splitlines() if line.startswith("PASS")))

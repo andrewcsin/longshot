@@ -1,4 +1,4 @@
-/* (longshot) HOS_NATIVE_CLOTH: fourteen pieces of the game's Havok cloth on host code, bit for bit. Off by default.
+/* (longshot) HOS_NATIVE_CLOTH: fourteen pieces of the game's Havok cloth on host code, bit for bit. On by default; HOS_NATIVE_CLOTH=0 runs all of it lifted.
 
    The passes (each a loop over records that move the cloth's particles; the kernels are host/cloth_*.cpp):
      bend       f_81c7f880  the bending pass (four particles a record), a leaf: a hook first in the function
@@ -30,8 +30,8 @@
    lifted function, so the scope (its calls, its thread-local stream) stays lifted. nx2/oot_patches.py (patch_cloth_native)
    makes the splices; this file answers them.
 
-     HOS_NATIVE_CLOTH unset / 0  every call runs as lifted (each splice asks the switch and returns at once)
-     HOS_NATIVE_CLOTH=1          each record on the host while the kernel can prove the game's bits; the first record it
+     HOS_NATIVE_CLOTH=0          every call runs as lifted, as on main (each splice asks the switch and returns at once)
+     HOS_NATIVE_CLOTH unset / 1  each record on the host while the kernel can prove the game's bits; the first record it
                                  cannot prove, and every one after it, runs lifted (the lifted loop resumes there with the
                                  state the game would have)
      HOS_NATIVE_CLOTH=check      the kernel into a copy of the particles and a copy of the registers, then the lifted code
@@ -111,10 +111,10 @@ static int cloth_mode(void) {
     if (m < 0) {
         const char *v = getenv("HOS_NATIVE_CLOTH");
         int unset = -1;
-        m = !env_on("HOS_NATIVE_CLOTH") ? CLOTH_OFF : (v && (v[0] | 0x20) == 'c') ? CLOTH_CHECK : CLOTH_ON;
+        m = !env_on_or("HOS_NATIVE_CLOTH", 1) ? CLOTH_OFF : (v && (v[0] | 0x20) == 'c') ? CLOTH_CHECK : CLOTH_ON;
         if (__atomic_compare_exchange_n(&cloth_mode_now, &unset, m, 0, __ATOMIC_RELAXED, __ATOMIC_RELAXED) && m)
             hos_log("oot: cloth: fourteen pieces of the cloth on the host (HOS_NATIVE_CLOTH%s)%s%s",
-                    m == CLOTH_CHECK ? "=check: each call compared with the lifted code, which is kept" : "=1",
+                    m == CLOTH_CHECK ? "=check: each call compared with the lifted code, which is kept" : ", on by default; =0 runs them lifted",
                     CLOTH_GEN_LASTREC && CLOTH_GEN_PM ? "" : "; the build made no tables for these, which run lifted: ",
                     CLOTH_GEN_LASTREC && CLOTH_GEN_PM ? "" : CLOTH_GEN_WHY);
         m = __atomic_load_n(&cloth_mode_now, __ATOMIC_RELAXED);

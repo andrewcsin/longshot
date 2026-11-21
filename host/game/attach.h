@@ -5,11 +5,14 @@
 
    The model bind (read from the lifted code of build e0f3ccfa, not run):
 
-     - an actor's ModelBind component is its components' +0x18 (class 0x84c81388). It keeps the bound parent as an actor
-       link at +0x70 (+0x78 the parent's handle object, +0x80 the parent's id, -1 while nothing is bound), the bone's name
-       in a buffer at +0x88 (its capacity at +0x90), the bind type at +0x1a0 and flags at +0x1a4, and the offset from the
-       bone as a 3x4 matrix by rows at +0x40..+0x6f (the rotation, the translation in the fourth lane). The component's
-       per-frame calc (its vtable +0xc0, f_83b3dea0) resolves the bone by name once (into +0x38/+0x3a; 0xffff: not yet)
+     - an actor's ModelBind component is its components' +0x18 (class 0x84c81350: the vtable its constructor f_83b3d8a0
+       stores, [0x84ca7960] + 0x10, with the fields below; the notes' 0x84c81388 is 0x38 into that table, held by no
+       object; a subclass, such as 0x84b6f1d8 with its own set-up and calc, is not taken). It keeps the bound parent as
+       an actor link at +0x70 (+0x78 the parent's handle object, +0x80 the parent's id, -1 while nothing is bound), the
+       bone's name in a buffer at +0x88 (its capacity at +0x90), the bind type at +0x1a0 and flags at +0x1a4, and the
+       offset from the bone as a 3x4 matrix by rows at +0x40..+0x6f (the rotation, the translation in the fourth lane).
+       The component's
+       per-frame calc (its vtable +0xf8, f_83b3dea0) resolves the bone by name once (into +0x38/+0x3a; 0xffff: not yet)
        and gives the child's transform as the bone's world matrix times the offset;
      - the action's execute builds a request on its stack and hands it to f_808b01e0(component, request), which clears
        any old bind first (f_80980340) and then reads: +0x08 an actor link to the parent; +0x10 a second, empty link (its
@@ -42,7 +45,7 @@
 
 #define GAME_ATTACH_BUILD "e0f3ccfaf50065ae4ea01eb5aeb13b1a45da3348"
 #define GAME_MODELBIND_AT 0x18                /* of the components: the ModelBind component */
-#define GAME_MODELBIND_VTABLE 0x84c81388ULL   /* its class */
+#define GAME_MODELBIND_VTABLE 0x84c81350ULL   /* its class (f_83b3d8a0 stores it) */
 #define GAME_MODELBIND_LINK_AT 0x70           /* its link to the parent ... */
 #define GAME_MODELBIND_HANDLE_AT 0x78         /* ... the parent's handle object */
 #define GAME_MODELBIND_ID_AT 0x80             /* ... the parent's id; 0xffffffff while nothing is bound */

@@ -7,7 +7,7 @@ import { check } from "../src/engine/verify.js";
 
 const of = (values: Record<string, unknown>) => inputOf((id) => values[id] ?? null);
 
-export default {
+const tests = {
   "no seed text, no input": async (_game, assert) => {
     assert.equal(of({}).input, null);
     assert.equal(of({ seed: "   " }).input, null);
@@ -66,3 +66,8 @@ export default {
     assert.ok(seed.placements.filter((p) => p.kind === "shuffled").every((p) => ["Chest", "Collectable", "BossHeart", "Freestanding", "Song"].includes(p.type)));
   },
 } satisfies Tests;
+
+// (each makes whole seeds at once, hundreds of milliseconds, which no frame's 5 ms has room for in the game, where a test
+// runs as a frame's listener: the fake game's only. In play the seed is made in the worker, src/worker.ts, off the frame)
+export default Object.fromEntries(Object.entries(tests).map(([name, t]) =>
+  [name, typeof t === "function" ? { fake: true, run: t } : { ...t, fake: true }])) as Tests;

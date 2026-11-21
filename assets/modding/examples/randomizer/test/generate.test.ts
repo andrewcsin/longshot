@@ -1,6 +1,6 @@
 // The generator alone (no game): the same seed text gives the same seed, every preset's seeds are beatable by the
-// solver, settings are respected and hints are true. These run in the fake game's runner (and in the game's test
-// mode too: they use no game).
+// solver, settings are respected and hints are true. These run in the fake game's runner
+// only (they use no game, and a seed takes longer than a frame's budget in the game's test mode).
 
 import type { Tests } from "@longshot/mod-tools";
 import { generate, PRESETS_OFFERED, type Seed, type SeedInput } from "../src/engine/index.js";
@@ -8,7 +8,7 @@ import { check } from "../src/engine/verify.js";
 
 const run = (input: SeedInput): Seed => generate(input);
 
-export default {
+const tests = {
   "the same text and settings give the same seed; another text another": async (_game, assert) => {
     const a = run({ text: "My Race Seed", preset: "S9 Tournament", mode: "full" });
     const b = run({ text: "My Race Seed", preset: "S9 Tournament", mode: "full" });
@@ -49,3 +49,8 @@ export default {
         }
   },
 } satisfies Tests;
+
+// (each makes whole seeds at once, hundreds of milliseconds, which no frame's 5 ms has room for in the game, where a test
+// runs as a frame's listener: the fake game's only. In play the seed is made in the worker, src/worker.ts, off the frame)
+export default Object.fromEntries(Object.entries(tests).map(([name, t]) =>
+  [name, typeof t === "function" ? { fake: true, run: t } : { ...t, fake: true }])) as Tests;

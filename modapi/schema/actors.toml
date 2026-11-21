@@ -222,7 +222,10 @@ since = "0.1"
 permission = "actors.write"
 contexts = ["mod"]
 doc = """Answers a question an actor's own behaviour asks the game, in place of the game's answer, for the actors the \
-filter names: the game's behaviour trees ask these (`BehaviourQuery`), and what they do with the answer is theirs. \
+filter names: the game's behaviour trees ask these (`BehaviourQuery`), and the answer is all that changes: the \
+query's output in the trees that ask it. What a tree then does is its own (an Octorok answered `isDead` true fights on: \
+answering does not kill an actor). While a hook answers, the mod's log says how often the trees took an answer not the \
+game's. \
 `fn(actor)` is called once a frame for each listed actor the filter matches (at most 32 a hook), at the frame's \
 serial point after the update listeners, with its snapshot; it returns true or false, or null or undefined to leave \
 the game's own answer. Its answer stands for the actor's trees from the next frame until the next call. `fn` must \

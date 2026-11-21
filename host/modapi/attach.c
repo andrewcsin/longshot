@@ -390,6 +390,19 @@ static void answers_told(int q, int hooked, int asked, const GameQueryAnswer *go
                "actor unreadable %u, an answered actor %u (the mod's answer not the game's %u)%s", game_query_names[q],
                k.reached, k.no_actor, k.found, k.changed,
                !k.reached ? ": no tree asked this query" : !k.found ? ": no tree asked it of an answered actor" : "");
+    /* (and to each mod that answers this query, in its own log, where its tests and longshot/mods logs() read it: what
+       an answer does is only this, the query's output in the trees that ask it; what a tree does then is its own) */
+    char line[240];
+    snprintf(line, sizeof line, "answers: %s: the game's trees asked it %u times of an answered actor and took an answer "
+             "not the game's %u times (since the start; what a tree does with it is its own)", game_query_names[q],
+             k.found, k.changed);
+    for (int i = 0; i < nhooks; i++) {
+        int first = hooks[i].query == q && hooks[i].mod && !hooks[i].mod->stopped;
+        for (int j = 0; j < i && first; j++) first = !(hooks[j].query == q && hooks[j].mod == hooks[i].mod);
+        if (!first) continue;
+        modinspect_log(hooks[i].mod->id, MODRT_LOG_INFO, line);
+        hos_log_at(MODRT_LOG_INFO, "mod runtime: %s: %s", hooks[i].mod->id, line);
+    }
 }
 
 static void answers_frame(void) {

@@ -1824,7 +1824,10 @@ void hos_thread_log_handles(void) {
 #if !defined(__EMSCRIPTEN__)
 static SRWLOCK vc_lock = SRWLOCK_INIT;
 /* (each core's slot on its own cache line: a take or a release on one core does not take the line from the other cores'
-   holders, whose own takes and releases read and write their slots without vc_lock: HOS_VCORE_FAST) */
+   holders, whose own takes and releases read and write their slots without vc_lock: HOS_VCORE_FAST. With the switch off
+   too, as it is not known at compile time: a locked take of a core another thread held last reads that core's line from
+   the other processor, and a waiter's scan reads a line for each core it may use; before, the eight slots were one
+   array next to vc_lock, up to six of them in its line) */
 static struct { HosThread *t; } __attribute__((aligned(64))) vc_owner[8];
 static HosThread *vc_queue[1024];
 static int vc_nq;
@@ -1868,14 +1871,19 @@ int hos_vcores_on(void) {
    thread's record is read under the lock as a core's holder, and a release no longer waits for the lock: vc_exited keeps
    the record from being freed meanwhile. A waiter that finds a core freed without the lock before the release that freed
    it gets the lock is given it as one found free: its long-wait line and trace name no thread that let it go. */
+/* (the switch's first read is out of line: vc_fast is in each take's and release's helpers, in the vc_lock section with
+   the switch off, and its read there was the environment lookup inlined at each of them; now a load and a branch. The
+   value is the same whichever thread reads it first, stored and loaded atomically) */
+static int vc_fast_on = -1;
+static __attribute__((noinline, cold)) int vc_fast_read(void) {
+    const int v = env_on("HOS_VCORE_FAST");
+    if (v) hos_log("vcores: takes and releases without vc_lock while nobody waits (HOS_VCORE_FAST)");
+    __atomic_store_n(&vc_fast_on, v, __ATOMIC_RELAXED);
+    return v;
+}
 static int vc_fast(void) {
-    static int on = -1;
-    if (on < 0) {
-        const int v = env_on("HOS_VCORE_FAST");
-        if (v) hos_log("vcores: takes and releases without vc_lock while nobody waits (HOS_VCORE_FAST)");
-        on = v;
-    }
-    return on;
+    const int v = __atomic_load_n(&vc_fast_on, __ATOMIC_RELAXED);
+    return v >= 0 ? v : vc_fast_read();
 }
 /* the holder of core c, NULL when it is free (HOS_VCORE_FAST takes and frees the slots without vc_lock) */
 static HosThread *vc_holder(int c) { return __atomic_load_n(&vc_owner[c].t, __ATOMIC_SEQ_CST); }
@@ -1968,8 +1976,9 @@ static VcAff vc_aff(HosThread *t) {
     a.cached = a.mask ? 0 : vc_cached_core(t);
     return a;
 }
-/* a free core t may run on under a (its last one, its ideal one, then the lowest), or -1 */
-static int vc_free_as(HosThread *t, const VcAff *a) {
+/* a free core t may run on under a (its last one, its ideal one, then the lowest), or -1. (Inlined into vc_free_for: with
+   the switch off a locked take makes the one call it made before the switch) */
+static inline __attribute__((always_inline)) int vc_free_as(HosThread *t, const VcAff *a) {
     if (a->mask == 0) {
         const int pref = vc_pref_as(t, a->cached);
         if (!vc_holder(pref)) return pref;
@@ -2042,8 +2051,9 @@ static void vc_note_mask_change(HosThread *t) {
     }
     ReleaseSRWLockExclusive(&vc_lock);
 }
-/* holding vc_lock; the slot is free, or the caller took it already (vc_take_if_free) */
-static void vc_take(HosThread *t, int c) {
+/* holding vc_lock; the slot is free, or the caller took it already (vc_take_if_free). (Inlined: with the switch off a
+   locked take is the stores it was before the switch, in vc_acquire, not a call: the take's vc_lock section as long) */
+static inline __attribute__((always_inline)) void vc_take(HosThread *t, int c) {
     vc_set_owner(c, t);
     vc_set_held(t, c + 1);
     __atomic_store_n(&t->vc_last, c + 1, __ATOMIC_RELAXED);

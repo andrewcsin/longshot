@@ -7570,6 +7570,7 @@ struct RtHome {
     double ns_per_tsc = 0;
     bool primed = false;   // (a sample taken: the next one has deltas)
     int64_t t0 = 0, w0 = 0;
+    int64_t fine_until = 0;   // (until then a sample at every present: Guard::kFineNs)
     uint64_t c0 = 0, tsc0 = 0;
     uint64_t idle0[64] = {};   // (the core's processors' idle counts at the last sample, by processor number)
     uint64_t presents = 0, failed = 0, odd = 0;
@@ -7712,7 +7713,8 @@ uint64_t rt_home_parked(unsigned short group, uint64_t mask) {
     return parked & mask;
 }
 /// (longshot, RX_VK_RT_HOME=1) At each present of the render thread (bh_shown): while wide, whether to go home; while home,
-/// about every kSampleNs, what the clocks say since the sample before, for rt_pin::Guard (rt_pin.h). An affinity call only
+/// about every kSampleNs (at every present for kFineNs after a window that lost the time or after going home), what the
+/// clocks say since the sample before, for rt_pin::Guard (rt_pin.h). An affinity call only
 /// when it widens or goes home; the log says the first 8 holds and, every 600 presents, the time home and wide
 void rt_home_frame() {
     if (!rt_home_on) return;
@@ -7727,8 +7729,8 @@ void rt_home_frame() {
     rt_pin::Guard::Act act = rt_pin::Guard::Act::None;
     if (g.wide) {
         act = g.tick(now);
-        if (act == rt_pin::Guard::Act::Home) h.primed = false;   // (the next sample starts the readings again)
-    } else if (!h.primed || now - h.t0 >= rt_pin::Guard::kSampleNs) {
+        if (act == rt_pin::Guard::Act::Home) h.primed = false, h.fine_until = now + rt_pin::Guard::kFineNs;   // (readings again)
+    } else if (!h.primed || now - h.t0 >= rt_pin::Guard::kSampleNs || now - h.fine_until < 0) {
         ULONG64 c = 0, idle[64];
         ULONG len = sizeof idle;
         const bool ok = QueryThreadCycleTime(GetCurrentThread(), &c) && QueryIdleProcessorCycleTimeEx(h.group, &len, idle) &&
@@ -7764,6 +7766,7 @@ void rt_home_frame() {
             if (cpu > gone + 1000000 && h.odd++ == 0)   // (more time on the CPU than gone by: the clocks disagree)
                 logf("vk: RX_VK_RT_HOME: %.2f ms on the CPU in %.2f ms (the TSC at %.4f ns)", cpu / 1e6, gone / 1e6, h.ns_per_tsc);
             act = g.sample(now, gone, lost, others);
+            if (lost >= g.held_ns) h.fine_until = now + rt_pin::Guard::kFineNs;
         } else
             g.account(now);
         h.primed = true, h.t0 = now, h.c0 = c, h.w0 = w, h.tsc0 = tsc;

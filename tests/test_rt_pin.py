@@ -33,7 +33,8 @@ process's affinity; an efficiency core kept; rt_home_frame setting the affinity 
 time alone (no idle counts); fact 2 as the processors' sum (the recorder's case); fact 2 not taking its waits out; a
 processor parked when read taken as parked the whole window; parked processors not taken out; the waits not taken out; a
 failed affinity call ignored; rt_home_off widening to the mask refused before, keeping the thread home when nothing of
-the wide mask is left, or giving up with the process's affinity unreadable; bh_shown no longer calling the guard; fps_rt_wait_sum doing nothing;
+the wide mask is left, or giving up with the process's affinity unreadable; no sample at every present after a window
+that lost the time; bh_shown no longer calling the guard; fps_rt_wait_sum doing nothing;
 FpsRtWait not summing; FpsRtWait not timed with the Breakdown off.
 
 python -I -B tests/test_rt_pin.py [--cxx clang++]
@@ -533,6 +534,28 @@ static void guard_wired() {
     fx::reset();
     for (int i = 0; i < 10; i++) frame(45, 8, 2, 45, 35);
     CHECK(fx::idle_calls == 0, "after it gave up: nothing read");
+    // (a 15 ms hold right after a normal frame, within 10 s of a window that lost the time: judged alone, so caught; a
+    // window of both frames would add the normal frame's idle sibling to the bound and miss it)
+    arm();
+    frames_for(1.2);
+    frames_for(1);
+    fx::reset();
+    frame(200, 20, 0, 5, 0);       // (a load's blocking: no hold, every present a sample from here)
+    frame(23, 18.5, 2.2, 1.5, 0);
+    const int before = fx::idle_calls;
+    frame(11.5, 9.0, 2.2, 1.5, 0);
+    CHECK(fx::idle_calls == before + 1, "after a window that lost the time: a sample at every present");
+    frame(25, 8, 2, 25, 15);       // (held 15 ms, both processors taken)
+    CHECK(fx::aff_calls == 1 && fx::aff_mask == 0xffff, "a 15 ms hold after a normal frame: caught (%d calls)", fx::aff_calls);
+    frames_for(2.1);
+    CHECK(fx::aff_calls == 2 && fx::aff_mask == 0xc000, "home after 2 s");
+    const int at_home = fx::idle_calls;
+    frames_for(0.5);
+    CHECK(fx::idle_calls - at_home >= 40, "back home: a sample at every present (%d in 0.5 s)", fx::idle_calls - at_home);
+    frames_for(12);
+    const int later = fx::idle_calls;
+    frames_for(1);
+    CHECK(fx::idle_calls - later <= 52, "10 s later: every 20 ms again (%d in 1 s)", fx::idle_calls - later);
     // (the process's affinity narrowed to 0xfffe: the widening refused, then free to move within what is left)
     arm();
     frames_for(1.2);
@@ -589,6 +612,7 @@ ANCHOR_IDLE_PARKED = "parked &= ~(1ull << i);   // (1 ms short: not idle)"
 ANCHOR_OFF_TO = "uint64_t to = rt_home.wide & (uint64_t)proc;"
 ANCHOR_OFF_HOME = "if (!(to & ~rt_home.home)) to = (uint64_t)proc;"
 ANCHOR_OFF_ZERO = "if (!to) to = rt_home.wide;"
+ANCHOR_FINE = " || now - h.fine_until < 0) {"
 ANCHOR_PARKED = "if (parked != h.home) use &= ~parked;"
 ANCHOR_LOST = "lost = gone - cpu - (w - h.w0);"
 ANCHOR_FAILED = "return rt_home_off(why);"
@@ -772,6 +796,7 @@ def main():
             ("rt_home_off widening to the mask refused before", None, (ANCHOR_OFF_TO, "uint64_t to = rt_home.wide;"), None),
             ("rt_home_off keeping the thread home when nothing of the wide mask is left", None, (ANCHOR_OFF_HOME, ""), None),
             ("rt_home_off giving up with the process's affinity unreadable", None, (ANCHOR_OFF_ZERO, ""), None),
+            ("no sample at every present after a window that lost the time", None, (ANCHOR_FINE, ") {"), None),
             ("fact 2 as the processors' sum (the recorder's case)", None, (ANCHOR_SUM, ""), None),
             ("parked processors not taken out", None, (ANCHOR_PARKED, ""), None),
             ("the waits not taken out", None, (ANCHOR_LOST, "lost = gone - cpu;"), None),

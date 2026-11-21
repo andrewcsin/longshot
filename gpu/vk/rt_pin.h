@@ -25,6 +25,9 @@
 // stayed wide for the run; the recorder thread may run on the core's second processor while the render thread waits for
 // it, so the processors' sum alone is not enough). A thread held off cannot present, so a hold falls inside one window;
 // small blocks of each frame are not summed over many windows.
+// For kFineNs after a window that lost the time, and after going home from a hold, every present is a sample: a window of
+// a normal frame and the held one would add the normal frame's idle sibling to the bound and hide the hold (step 3 of
+// 11-21's job: 35 ms stalls let through after going home).
 // A window longer than kWindowNs (no present for that long: a load) is not judged. A hold widens it for a stay (kStayNs,
 // 2 s), then it goes home; a hold within kQuietNs (a minute) at home doubles the next stay, up to kStayMaxNs (30 s); a
 // minute at home with none takes it back to 2 s. Nothing latches: a PC with #838's stalls is wide nearly always, a false
@@ -123,6 +126,8 @@ constexpr Placement place(Mode m, bool windows, uint64_t reserved, uint64_t fast
 struct Guard {
     static constexpr int64_t kMs = 1'000'000;
     static constexpr int64_t kSampleNs = 20 * kMs;       // (between samples at least: the idle counts cost ~15 us a read)
+    static constexpr int64_t kFineNs = 10'000 * kMs;     // (a sample at every present this long after a window that lost the
+                                                         // time and after going home: the held frame judged alone)
     static constexpr int64_t kWindowNs = 250 * kMs;      // (a longer window is not judged)
     static constexpr int64_t kStayNs = 2'000 * kMs;      // (free to move this long after a hold, at first)
     static constexpr int64_t kStayMaxNs = 30'000 * kMs;  // (doubled up to this)

@@ -228,8 +228,9 @@ void fixed_dues(int64_t last, int64_t now, int made, int64_t delay, int64_t* due
 /// presents', r 0.24). So the presents give the intervals and the smoothed lag the phase: the set's frames are made after
 /// its hand-over, and the GPU's delay (pace_delay) then takes up only how much the lag varies, not the lag itself (placed
 /// at the presents, a lag near a game frame, GPU-bound or near 100 fps, held the delay at its most, a game frame, and
-/// the frames went out late, as they came). A present not known (0: the replay in step with the game; not after the last
-/// one known, after now or more than 100 ms before it): now, the lag kept, so the next set is on the presents again (now
+/// the frames went out late, as they came). A present not known (0: a present made without its time, which vk_replay.cpp's
+/// present gives every one it makes, queued or on the game's thread; not after the last one known, after now or more than
+/// 100 ms before it): now, the lag kept, so the next set is on the presents again (now
 /// is about where they put it). A hitch (the hand-over over 100 ms after the one before) takes the lag again. The set
 /// gets its times (timed) after a place, not after a hitch and at most 100 ms after it (two places far apart on either
 /// timeline: nothing to place it between), and only then is the frame time smoothed, as framegen_record's game_ns on the
@@ -881,11 +882,16 @@ void display_main() {
                      stat.by_time, stat.early, stat.waited, stat.slotted, stat.caught,
                      stat.ready ? stat.ready_ns / 1e6 / stat.ready : 0.0,
                      fg.late_ns.load(std::memory_order_relaxed) / 1e6);
-            if (stat.by_time)
+            if (stat.by_time && !stat.clocked)
+                logf("vk: frame interpolation: none of the sets on the game's timeline placed on the game's presents, all "
+                     "at their hand-over (RX_VK_FG_GAME_CLOCK=0, or no present's time known); the GPU's delay at its most, "
+                     "a game frame, %d times",
+                     stat.capped);
+            else if (stat.by_time)
                 logf("vk: frame interpolation: %d of the sets on the game's timeline placed on the game's presents, the "
                      "others at their hand-over (RX_VK_FG_GAME_CLOCK=0: all); handed over %.1f ms after their present (at "
                      "most %.1f); the GPU's delay at its most, a game frame, %d times",
-                     stat.clocked, stat.clocked ? stat.lag_ns / 1e6 / stat.clocked : 0.0, stat.lag_max / 1e6, stat.capped);
+                     stat.clocked, stat.lag_ns / 1e6 / stat.clocked, stat.lag_max / 1e6, stat.capped);
             memset(hist, 0, sizeof hist);
             stat = {0, 0, 0, j.at, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0};
         }

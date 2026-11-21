@@ -2347,7 +2347,7 @@ def check_enemy_names(exe, tmp, c):
     game.mkdir(exist_ok=True)
     mid = "local/enemy-names"
     # (the scripted actors stand at 1.5 2 -3; Link at the origin; the camera level at 3 m, behind him, looking along -z)
-    lines = drive(exe, ["found %s %s 0" % (root, mid), 'listed %s 1 - ["actors.read","state.read","ui.hud"]' % mid,
+    lines = drive(exe, ["found %s %s 0" % (root, mid), 'listed %s 1 - ["actors.read","state.read","ui.hud","ui.settings"]' % mid,
                         "state play test-field child 12", "player 1 12 12 0 0 0 0", "camera 0 3 6 0 3 0 50",
                         "actor 0x100 Enemy_Octorok 8 8", "actor 0x200 Npc_Mido 4 4", "resolve %s" % (game / "modcache"),
                         "start", "frames 4", "worlds", "advance 1", "frames 1", "nocamera", "advance 1", "frames 1",

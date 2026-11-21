@@ -824,14 +824,16 @@ def stand_in_damaged(romfs, progress=None, damaged=None):
     return done
 
 
-def repair_texture_pairs(romfs, progress=None, damaged=None, why=None):
+def repair_texture_pairs(romfs, progress=None, damaged=None, why=None, record=None):
     """stand_in_damaged's other mode (LONGSHOT_STAND_INS=pairs, make_game.py): only the two texture pairs known to be damaged
     in incomplete dumps are repaired, each from its pair's own file (nx2/texture_repair.py: the pair's sizes checked in the
     game's resource size table, its layout and both its name records checked, the names changed to the damaged one's); any
     other damaged file stays unresolved (None), so the build stops rather than load a similar file. Same arguments and
     answer as stand_in_damaged, but all or nothing: every replacement is made and checked in memory first, and when any
     file stays unresolved none is written (a pair that would have been used is still named in the answer). why, a dict
-    when given, gets a short reason for each unresolved path.
+    when given, gets a short reason for each unresolved path. record, when given, is called with every path this check
+    takes as damaged (damaged and those the probe below finds) before the first file is written: the caller keeps them,
+    so a later check in either mode takes the same files even after their names were put right.
 
     Only the builder's extracted romfs may be passed here. damaged is the unpack's own verdict, with any paths an earlier
     check put a similar file in (make_game.py's record): each is replaced whatever its bytes now (a similar file starts as
@@ -884,6 +886,8 @@ def repair_texture_pairs(romfs, progress=None, damaged=None, why=None):
                 candidates.append(given(rel))   # (a whole texture under another's name: an earlier check's similar file)
         except errors:
             pass
+    if record:
+        record(candidates)
     listed = {os.path.normcase(path) for path in candidates}
     done = []
     staged = []   # ((the target, the replacement) of each resolved path)

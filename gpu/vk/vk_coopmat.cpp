@@ -667,6 +667,13 @@ void wmma16_init() {
     logf("vk: native matrix multiplies on (WMMA 16x16x16 through workgroup tiles, %s, %s)",
          mma_wmma16_fused ? "fused" : "unfused", mma_wmma16_fast ? "fast K=16" : "exact K=8");
 }
+/// (longshot, mma_layout.h graphics_table_loads) 1 by default, RX_VK_GP_TABLE's 0, 1 or 2 over it (anything else 0); 0 where the
+/// table cannot hold the pools: the guest's memory not imported, or no device addresses (tests/test_mesh_fallback_pages.py)
+int table_loads_wanted(const char* env, bool host_import, bool device_addresses) {
+    int v = env ? std::atoi(env) : 1;
+    if (v != 1 && v != 2) v = 0;
+    return host_import && device_addresses ? v : 0;
+}
 } // namespace
 
 void coopmat_init() {
@@ -687,13 +694,10 @@ void coopmat_init() {
     {   // (mma_layout.h graphics_table_loads: on where the table can hold the pools, the guest's memory imported with device addresses;
         // elsewhere it stays empty and every load through it would read 0)
         const char* e = std::getenv("RX_VK_GP_TABLE");
-        int v = e ? std::atoi(e) : 1;
-        if (v != 1 && v != 2) v = 0;
-        if (v && !(dev.external_memory_host && dev.facts.buffer_device_address)) {
+        const int v = table_loads_wanted(e, dev.external_memory_host, dev.facts.buffer_device_address);
+        if (!v && table_loads_wanted(e, true, true))
             logf("vk: global loads search the storage buffers: the guest page table needs host memory import and buffer device "
-                 "addresses (RX_VK_GP_TABLE=%d not taken)", v);
-            v = 0;
-        }
+                 "addresses (RX_VK_GP_TABLE not taken)");
         Shader::Backend::SPIRV::graphics_table_loads = v;
     }
     if (Shader::Backend::SPIRV::graphics_table_loads == 1)

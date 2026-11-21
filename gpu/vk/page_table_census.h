@@ -54,6 +54,31 @@ inline std::string page_census_windows() {
     return s;
 }
 
+/// A run of the table's entries not written yet (vk_memory.cpp table_pending): count entries from first, address the first's
+struct PageTableRun {
+    uint64_t first, count, address;
+};
+/// (RX_VK_GP_TABLE's host check, vk_memory.cpp memory_table_maps) Whether the table has an entry for each page of [gpu, gpu + n):
+/// entries as guest_pages_set writes them, the runs not written yet over them (the latest run naming a page decides). At most 64
+/// of the pages looked at, the last always. A page outside the windows has none
+inline bool page_table_maps(const uint64_t* entries, const PageTableRun* pending, size_t npending, uint64_t gpu, uint64_t n) {
+    const auto mapped = [&](uint64_t a) {
+        for (const PageWindow& w : kPageWindows) {
+            if (a < w.base || a - w.base >= w.bytes) continue;
+            const uint64_t i = w.first + ((a - w.base) >> 12);
+            for (size_t k = npending; k-- > 0;)
+                if (i >= pending[k].first && i - pending[k].first < pending[k].count) return pending[k].address != 0;
+            return entries[i] != 0;
+        }
+        return false;
+    };
+    const uint64_t first = gpu & ~0xFFFull, last = (gpu + std::max<uint64_t>(n, 1) - 1) & ~0xFFFull;
+    const uint64_t pages = ((last - first) >> 12) + 1, step = std::max<uint64_t>(1, pages / 64);
+    for (uint64_t i = 0; i < pages; i += step)
+        if (!mapped(first + (i << 12))) return false;
+    return mapped(last);
+}
+
 struct PageTableCensus {
     static constexpr int kNamed = 30;   // (pools named one by one; the rest are counted)
     std::vector<std::pair<uint64_t, uint64_t>> outside;   // (lo, hi) of the pools outside now, sorted

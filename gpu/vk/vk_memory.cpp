@@ -563,7 +563,7 @@ VkBuffer guest_pages_buffer = VK_NULL_HANDLE;
 // counts: the culling's foliage gone for a frame), and a mirror made but not yet filled read as garbage: the foliage
 // culling 53caac5f looped on a count from it until Windows reset the driver (the device lost of ~1 start in 5, always
 // after pool merges, 2 s after the GPU stopped)
-struct TableRun { uint64_t first, count, address; };
+using TableRun = PageTableRun;   // (page_table_census.h: its host check reads them too)
 thread_local std::vector<TableRun> table_pending;
 thread_local bool table_defer = false;
 void guest_pages_set(uint64_t lo, uint64_t hi, uint64_t address) {
@@ -585,25 +585,9 @@ void guest_pages_set(uint64_t lo, uint64_t hi, uint64_t address) {
     }
 }
 /// (longshot, RX_VK_GP_TABLE's host check) whether the page table has an entry for the pages of [gpu, gpu + n), this thread's
-/// entries not yet written counted: at most 64 of its pages looked at, the last always
+/// entries not yet written counted (page_table_census.h page_table_maps)
 bool memory_table_maps(uint64_t gpu, uint64_t n) {
-    if (!guest_pages || gpu >= (1ull << 40)) return false;
-    const auto mapped = [](uint64_t a) {
-        for (const PageWindow& w : kPageWindows) {
-            if (a < w.base || a - w.base >= w.bytes) continue;
-            const uint64_t i = w.first + ((a - w.base) >> 12);
-            if (guest_pages[i]) return true;
-            for (const TableRun& r : table_pending)
-                if (i >= r.first && i - r.first < r.count) return r.address != 0;
-            return false;
-        }
-        return false;
-    };
-    const uint64_t first = gpu & ~0xFFFull, last = (gpu + std::max<uint64_t>(n, 1) - 1) & ~0xFFFull;
-    const uint64_t pages = ((last - first) >> 12) + 1, step = std::max<uint64_t>(1, pages / 64);
-    for (uint64_t i = 0; i < pages; i += step)
-        if (!mapped(first + (i << 12))) return false;
-    return mapped(last);
+    return guest_pages && page_table_maps(guest_pages, table_pending.data(), table_pending.size(), gpu, n);
 }
 void memory_table_begin() {
     if (!table_pending.empty()) {   // (left by a recording that never ended: written now)

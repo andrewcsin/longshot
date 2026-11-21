@@ -1,4 +1,4 @@
-"""The live output confirmation creates a missing options file and preserves read failures."""
+"""Live output previews preserve unrelated settings and route linked options through restart."""
 import argparse
 import os
 import subprocess
@@ -32,7 +32,18 @@ struct Out { unsigned w, h; };
 std::mutex options_save_mu;
 std::string path;
 std::string ini_path() { return path; }
+bool linked_path;
+bool preview_path_is_link(const char* name) { return linked_path || hos_af_is_link(name); }
+#define hos_af_is_link preview_path_is_link
+struct { int handheld; int output_res; } opts{};
+Out output_preview_target{};
+bool env_holds(int*) { return false; }
+Out shown_output() { return {1280, 720}; }
+int requests;
+bool output_preview_request(unsigned, unsigned) { ++requests; return true; }
+@@REQUEST@@
 @@SAVE@@
+#undef hos_af_is_link
 std::string read_file() {
     FILE* f = std::fopen(path.c_str(), "rb");
     CHECK(f);
@@ -46,6 +57,16 @@ std::string read_file() {
 int main(int argc, char** argv) {
     CHECK(argc == 3);
     path = argv[1];
+    linked_path = true;
+    CHECK(!request_native_preview({1024, 576}));
+    CHECK(!save_preview_size({1024, 576}));
+    CHECK(requests == 0 && output_preview_target.w == 0);
+    linked_path = false;
+    path.clear();
+    CHECK(!request_native_preview({1024, 576}));
+    path = argv[1];
+    CHECK(request_native_preview({1024, 576}));
+    CHECK(requests == 1 && output_preview_target.w == 1024 && output_preview_target.h == 576);
     CHECK(save_preview_size({1024, 576}));
     CHECK(read_file() == "output_res=1024x576\n");
     FILE* f = std::fopen(path.c_str(), "wb");
@@ -70,7 +91,9 @@ def main():
     with tempfile.TemporaryDirectory(prefix="preview-save-") as tmp:
         work = Path(tmp)
         source = work / "preview.cpp"
-        source.write_text(FIXTURE.replace("@@SAVE@@", block(menu, "static bool save_preview_size(")), encoding="utf-8")
+        request = block(menu, "static bool request_native_preview(Out target) {")
+        save = block(menu, "static bool save_preview_size(")
+        source.write_text(FIXTURE.replace("@@REQUEST@@", request).replace("@@SAVE@@", save), encoding="utf-8")
         exe = work / "preview"
         flags = ["-std=c++20", "-Wall", "-Wextra", "-Werror", "-I", str(ROOT)]
         if os.name != "nt":

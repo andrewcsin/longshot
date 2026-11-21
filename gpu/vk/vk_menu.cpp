@@ -1272,6 +1272,9 @@ void set_row(Row& r, int v, int dir, bool keep = true) {
 static bool request_native_preview(Out target) {
     if (output_preview_target.w || opts.handheld || env_holds(&opts.output_res) ||
         target.w != 1024 || target.h != 576) return false;
+    // The preview needs an atomic save; linked settings keep the regular restart flow which writes through the link.
+    const std::string path = ini_path();
+    if (path.empty() || hos_af_is_link(path.c_str())) return false;
     const Out original = shown_output();
     if (original.w != 1280 || original.h != 720 || !output_preview_request(target.w, target.h)) return false;
     output_preview_target = target;
@@ -1328,7 +1331,8 @@ extern int page;
 void output_field_show();
 static void answer_native_preview(bool keep) {
     const Out selected = output_preview_target;
-    if (keep && output_preview_answer(true) && save_preview_size(selected)) {
+    const bool accepted = keep && output_preview_answer(true);
+    if (accepted && save_preview_size(selected)) {
         opts.output_res = output_started = output_choice_of(selected.w, selected.h);
         for (Row& r : rows)
             if (r.value == &opts.output_res) {
@@ -1341,6 +1345,7 @@ static void answer_native_preview(bool keep) {
         restart_values(values);
         restart_state.note(values);
     } else {
+        if (accepted) logf("menu: could not save the new output resolution; restoring the previous size");
         output_preview_answer(false);
     }
     output_preview_target = {};

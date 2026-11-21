@@ -7,6 +7,10 @@ compiler links it (a use of freed memory then stops the run, where without it th
   its row and the log say why. A test build with no hook starts it;
 - a registry's changed listener that makes new registries (which moves the table of registries) while the change is
   still being told to the mods after it: each later mod hears it, and nothing reads the table where it was;
+- one id claimed by two copies (host/modapi/loader.c; grants and storage are the id's): the folder at its id's place,
+  mods/<owner>/<name>/, is the one that loads, whatever else claims the id (a folder directly in mods/, a package); with
+  none there, copies in two places (two folders, or a folder and a package) load neither, and the row says why; versions
+  of one mod as packages are still the resolver's to pick from (the newest);
 
     python -I tests/test_mods_hardening.py [--cc gcc] [--only <check name part>]
 """
@@ -18,6 +22,7 @@ import shutil
 import subprocess
 import sys
 import tempfile
+import zipfile
 
 RUN_ALL_ARGS = ["--cc", "gcc"]
 ROOT = Path(__file__).resolve().parents[1]
@@ -103,7 +108,61 @@ registry("markers").add({ from: "after" });
     c.true("registries: no fault", not any("fault" in l for l in lines), text)
 
 
-CHECKS = (check_confined, check_registry_moves)
+def claimant(mid, tag, version="1.0.0"):
+    return ('{"id": "%s", "name": "T", "version": "%s", "api": "0.1", "runtime": "js", "entry": "main.js", '
+            '"permissions": ["state.read"]}' % (mid, version),
+            'import log from "longshot/log";\nlog.info("%s");\n' % tag)
+
+
+def folder_copy(folder, mid, tag, version="1.0.0"):
+    manifest, main = claimant(mid, tag, version)
+    folder.mkdir(parents=True, exist_ok=True)
+    (folder / "mod.json").write_text(manifest, encoding="utf-8")
+    (folder / "main.js").write_text(main, encoding="utf-8")
+    return folder
+
+
+def package_copy(path, mid, tag, version="1.0.0"):
+    manifest, main = claimant(mid, tag, version)
+    path.parent.mkdir(parents=True, exist_ok=True)
+    with zipfile.ZipFile(path, "w") as z:
+        z.writestr("mod.json", manifest)
+        z.writestr("main.js", main)
+    return path
+
+
+def check_one_id_two_copies(exe, tmp, c):
+    mods, cache = tmp / "mods", tmp / "cache"
+    cache.mkdir(parents=True)
+    home = folder_copy(mods / "a" / "victim", "a/victim", "home")
+    loose = folder_copy(mods / "zzz", "a/victim", "loose")
+    pkg = package_copy(mods / "a.victim_9.0.0.lsmod", "a/victim", "package", "9.0.0")
+
+    def run(found):
+        cmds = ["found %s %s %d" % (path, rel, package) for path, rel, package in found]
+        cmds += ['listed a/victim 1 - ["state.read"]', "resolve %s" % cache, "start", "frames 3", "tab a/victim"]
+        lines = drive(exe, cmds)
+        return modrt.mod_lines(lines, "a/victim"), [l for l in lines if l.startswith("tab ")], "\n".join(lines)
+
+    # a folder directly in mods/ claiming an installed mod's id, found first: the installed one loads, with the grants
+    got, tab, text = run([(loose, "zzz", 0), (home, "a/victim", 0)])
+    c.eq("one id: a folder directly in mods/ does not take the id of the mod at mods/a/victim", got, ["home"])
+    got, tab, text = run([(pkg, "a.victim_9.0.0.lsmod", 1), (home, "a/victim", 0)])
+    c.eq("one id: a newer package does not take it either", got, ["home"])
+    # none at its place: copies in two places load neither, and say why
+    got, tab, text = run([(loose, "zzz", 0), (pkg, "a.victim_9.0.0.lsmod", 1)])
+    c.true("one id: a loose folder and a package, none at mods/a/victim: neither loads, the row says why",
+           not got and tab and "two copies" in tab[0], text)
+    other = folder_copy(mods / "yyy", "a/victim", "other")
+    got, tab, text = run([(loose, "zzz", 0), (other, "yyy", 0)])
+    c.true("one id: two loose folders: neither loads, the row says why", not got and tab and "two copies" in tab[0], text)
+    # versions of one mod as packages: the resolver's pick, as before
+    old = package_copy(mods / "a.victim_1.0.0.lsmod", "a/victim", "package 1", "1.0.0")
+    got, tab, text = run([(old, "a.victim_1.0.0.lsmod", 1), (pkg, "a.victim_9.0.0.lsmod", 1)])
+    c.eq("one id: two versions as packages, the newest loads", got, ["package"])
+
+
+CHECKS = (check_confined, check_registry_moves, check_one_id_two_copies)
 
 
 def main():

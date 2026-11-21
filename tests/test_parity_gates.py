@@ -67,6 +67,9 @@ def caption(jpeg, scene=b"KokiriForest", year=2026, second=7):
 
 PROGRESS = bytes(range(256)) * 4
 NONE = "[hos main] mods: none in /x/run/no-mods (a mod: <name>\\romfs)\n[hos main] vk: 10 presents\n"
+# (host/modapi/watch.c's line when the watch starts: on the empty mods folder and on mods.json's folder, by notices)
+WATCH = ("[hos main] mods: watching /x/run/no-mods and /x/run/user/mods.json for changes while the game runs (the "
+         "system's notices)\n")
 GOOD = {"read": True, "threads": ["Game", "sead::MainThread"], "children": []}
 
 
@@ -297,13 +300,15 @@ class NothingStarted(unittest.TestCase):
         os.makedirs(os.path.join(self.game, "cache"))
         os.makedirs(self.user)
 
-    def check(self, log, threads=("Game", "sead::MainThread"), children=(), read=True, evidence=True):
+    def check(self, log, threads=("Game", "sead::MainThread"), children=(), read=True, evidence=True, idle=None):
         run = os.path.join(self.tmp, "run")
         with open(os.path.join(run, "log.txt"), "w", encoding="utf-8") as f:
             f.write(log)
         r = {"name": "b", "log": "log.txt", "game": self.game, "user": self.user}
         if evidence:
             r["evidence"] = {"read": read, "threads": list(threads), "children": list(children), "cwd": self.game}
+            if idle is not None:
+                r["evidence"]["idle"] = list(idle)
         return pg.nothing_started(r, run)
 
     def test_a_vanilla_run_passes(self):
@@ -334,6 +339,41 @@ class NothingStarted(unittest.TestCase):
         verdict, lines = self.check(NONE, children=({"pid": 9, "name": "something"},))
         self.assertEqual(verdict, "pass")
         self.assertIn("not the mod system's", "\n".join(lines))
+
+    def test_hot_reloads_idle_watch_is_the_one_thread_allowed(self):
+        """lsmod-watch (host/modapi/watch.c, started with no mods too): allowed once, on the system's notices, asleep, all
+        but unused; any other lsmod- thread still fails"""
+        said = NONE + WATCH
+        asleep = {"state": "S", "cpu_s": 0.0, "switches": 3}
+        verdict, lines = self.check(said, threads=("Game", "lsmod-watch"), idle=[asleep])
+        self.assertEqual(verdict, "pass", lines)
+        self.assertIn("hot reload's idle watch", lines[0])
+        self.assertIn("the one thread allowed", "\n".join(lines))
+        for why, kwargs in (
+                ("two of it", dict(threads=("lsmod-watch", "lsmod-watch"), idle=[asleep, asleep])),
+                ("another lsmod- thread beside it", dict(threads=("lsmod-watch", "lsmod-rt"), idle=[asleep])),
+                ("its state not read", dict(threads=("lsmod-watch",))),
+                ("a field of its state not read", dict(threads=("lsmod-watch",), idle=[dict(asleep, switches=None)])),
+                ("running at the end", dict(threads=("lsmod-watch",), idle=[dict(asleep, state="R")])),
+                ("CPU spent", dict(threads=("lsmod-watch",), idle=[dict(asleep, cpu_s=0.5)])),
+                ("woken over and over", dict(threads=("lsmod-watch",), idle=[dict(asleep, switches=900)]))):
+            self.assertEqual(self.check(said, **kwargs)[0], "fail", why)
+        # (the log must say it waits on the system's notices: no line, or a watch that walks every 2 s, fails)
+        self.assertEqual(self.check(NONE, threads=("lsmod-watch",), idle=[asleep])[0], "fail")
+        walked = NONE + WATCH.replace("the system's notices", "walked every 2 s: the system gives no notices for it")
+        self.assertEqual(self.check(walked, threads=("lsmod-watch",), idle=[asleep])[0], "fail")
+        listed = NONE + WATCH.replace("notices)", "notices; the list walked every 2 s)")
+        self.assertEqual(self.check(listed, threads=("lsmod-watch",), idle=[asleep])[0], "fail")
+        # (HOS_MODS_WATCH=0: no watch, nothing to allow)
+        self.assertEqual(self.check(NONE)[0], "pass")
+
+    def test_thread_state(self):
+        if not os.path.isdir("/proc/self/task"):
+            self.skipTest("no /proc")
+        s = pg.thread_state("/proc/self/task/%d" % os.getpid())
+        self.assertIn(s["state"], ("R", "S"))
+        self.assertTrue(s["cpu_s"] is not None and s["cpu_s"] >= 0 and s["switches"] is not None and s["switches"] >= 0)
+        self.assertEqual(pg.thread_state("/proc/self/task/0"), {"state": None, "cpu_s": None, "switches": None})
 
     def test_unread_threads_or_children_fail(self):
         self.assertEqual(self.check(NONE, read=False)[0], "fail")

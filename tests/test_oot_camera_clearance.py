@@ -147,7 +147,8 @@ int main(void) {
     CHECK(marker != NULL);
     CHECK(fclose(marker) == 0);
     for (unsigned site = 0; site < 2; site++) {
-        for (unsigned i = 0; i < 257; i++) check(site, shapes[0], shapes[0], 1);
+        for (unsigned i = 0; i < 257; i++)
+            check(site, shapes[0], i == 1 ? shapes[1] : shapes[0], i != 1);
         CHECK(logs == (DIAGNOSTICS ? (site + 1) * 256 : 0));
     }
     CHECK(remove("camera-clearance.trace") == 0);

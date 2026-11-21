@@ -5595,8 +5595,8 @@ void texture_frame(uint64_t completed) {
     completed_value = completed;
     texture_complete_writes(completed);
     frame_no++;
-    rewrites_frame();   // (TEST, local: RX_VK_LOG_REWRITES)
     drawn_writeback_frame();
+    rewrites_frame();   // (RX_VK_LOG_REWRITES)
     reuse_retire_frame();
     if (memory_refused.exchange(false, std::memory_order_relaxed)) {   // (#1879: a submit refused for want of memory since the last)
         linux_entered_pressure = true;   // (every idle arena below)

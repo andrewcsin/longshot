@@ -1686,7 +1686,9 @@ static int settle_part(ModRt *m, ModRtPromise *p, const Settled *s) {
         int64_t have = 0, more = 0;
         ok = JS_GetLength(m->cx, p->parts, &have) >= 0 && JS_GetLength(m->cx, got, &more) >= 0;
         for (int64_t i = 0; ok && i < more; i++)
-            ok = JS_SetPropertyInt64(m->cx, p->parts, have + i, JS_GetPropertyInt64(m->cx, got, i)) >= 0;
+            ok = have + i < 0xFFFFFFFFll && JS_DefinePropertyValueUint32(m->cx, p->parts, (uint32_t)(have + i),
+                                                                       JS_GetPropertyInt64(m->cx, got, i), JS_PROP_C_W_E | JS_PROP_THROW) >= 0;
+            /* (defined, not set: no setter of a mod's on the way runs) */
     }
     if (JS_IsException(got) || !ok) JS_FreeValue(m->cx, JS_GetException(m->cx));
     JS_FreeValue(m->cx, got);

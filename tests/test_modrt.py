@@ -3758,6 +3758,9 @@ def check_content_read(exe, tmp, c):
     want = [("Obj_Many_%02d" % i, 0x2000 + i, (i, -i, 0.5), {"Drop__DropActor": "Item_Arrow"}) for i in range(30)]
     (many / "Banc" / "Many" / "Many_Child_Dynamic.bcett.byml.zs").write_bytes(zs(a_map(mc, want)))
     lines = run_direct(exe, tmp, "cmany", 'import { read } from "longshot/content";\nimport log from "longshot/log";\n'
+                       '// (a setter at an index a later part fills: never run by the answer\'s making)\n'
+                       'try { Object.defineProperty(Array.prototype, 20, { set(v) { log.info("setter ran"); } }); }\n'
+                       'catch (e) { log.info("setter " + e.name); }\n'
                        'read.placements("Many_Child").then((r) => { log.info("many " + r.length);\n'
                        '  for (const p of r) log.info("placed " + JSON.stringify(p)); });\n', before=["romfs %s" % many],
                        grant=("content.read",), imports=False, after=["frames 1", "readwait", "readframes", "frames 2"])
@@ -3765,6 +3768,8 @@ def check_content_read(exe, tmp, c):
     c.eq("content.read: a map's placements delivered in parts, all of them, in order",
          ([l for l in said if l.startswith("many ")], [json.loads(l[7:]) for l in said if l.startswith("placed ")]),
          (["many 30"], [placed(a, h, "dynamic", "Banc/Many/Many_Child_Dynamic.bcett.byml.zs", pos, d) for a, h, pos, d in want]))
+    c.true("content.read: a setter a mod puts on Array.prototype is not run as the parts are joined (the prototype is "
+           "frozen, and each member is defined, not set)", "setter ran" not in said, "\n".join(said))
     c.true("content.read: its reader waits for the frames to take its parts (no frame: not done)", "readidle 0" in lines,
            "\n".join(l for l in lines if "read" in l))
 

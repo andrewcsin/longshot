@@ -12,10 +12,12 @@ function. Any other is on ALLOWED below with why its target is never memory the 
 
 What it finds, by the text: a memset, memcpy or memmove whose destination starts with a guest pointer (GP, A64_PTR,
 A64_MEM +, hos_guest_base() +, hos_guest_range, and nvn_native.c's P, PN, gw and g2h), or with a local the same
-function set from one of those (not a pointer to const). It is marked when HOS_WRITTEN, hos_mark_written or
-rx_backend.c's host_mark_written follows before the function's closing brace. What it cannot see: a write through a
-pointer handed to another function, a store through G64 or G32 or an index, a read by the system into guest memory
-(ReadFile, a decoder), a pointer reached through another macro. Those were read one by one when this list was made.
+function set from one of those (not a pointer to const). It is marked when HOS_WRITTEN, hos_mark_written,
+rx_backend.c's host_mark_written or A64_MARK follows before the function's closing brace (A64_MARK: the lifted
+store's own mark, for a native hook that stands in for lifted stores and marks as they do, host/oot_crowd.c). What
+it cannot see: a write through a pointer handed to another function, a store through G64 or G32 or an index, a read
+by the system into guest memory (ReadFile, a decoder), a pointer reached through another macro. Those were read one
+by one when this list was made.
 
 A failure names the file and the line. A new write the renderer may read: use hos_guest_fill or hos_guest_copy. One it
 never reads: add it to ALLOWED with the reason. An entry that matches nothing any more fails too, so the list stays
@@ -40,7 +42,7 @@ DIRECT = re.compile(r"\s*" + CASTS + r"(?:" + ACCESSOR + r"\s*\(|(?:A64_MEM|hos_
 # (or a plain name, which may be a local the function set from one)
 LOCAL = re.compile(r"\s*" + CASTS + r"([A-Za-z_]\w*)\b(?!\s*\()")
 ASSIGN = re.compile(r"(?<![\w.>])([A-Za-z_]\w*)\s*=\s*(?:[^;?]*\?\s*)?" + CASTS + ACCESSOR + r"\s*\(")
-MARK = re.compile(r"\b(?:HOS_WRITTEN|hos_mark_written|host_mark_written)\s*\(")
+MARK = re.compile(r"\b(?:HOS_WRITTEN|hos_mark_written|host_mark_written|A64_MARK)\s*\(")
 
 # file -> [(texts, reason)]: an unmarked write on a line holding one of the texts is allowed, for that reason.
 STACK = "the calling guest thread's stack, which the GPU never reads (the lifted code does not mark its stack stores either)"

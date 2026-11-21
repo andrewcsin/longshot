@@ -2285,6 +2285,41 @@
    }
   },
   {
+   "name": "raw game data and the Discord status together",
+   "valid": false,
+   "field": "permissions",
+   "manifest": {
+    "id": "mooki/dumper",
+    "name": "Dumper",
+    "version": "1.0.0",
+    "api": "0.1",
+    "runtime": "js",
+    "entry": "main.js",
+    "permissions": [
+     "memory.read"
+    ],
+    "optionalPermissions": [
+     "discord.status"
+    ]
+   }
+  },
+  {
+   "name": "the Discord status alone",
+   "valid": true,
+   "manifest": {
+    "id": "mooki/fishing",
+    "name": "Fishing",
+    "version": "1.0.0",
+    "api": "0.1",
+    "runtime": "js",
+    "entry": "main.js",
+    "permissions": [
+     "state.read",
+     "discord.status"
+    ]
+   }
+  },
+  {
    "name": "more than 64 origins counting the net: permissions",
    "valid": false,
    "field": "net",

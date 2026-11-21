@@ -360,6 +360,49 @@ def check_game_data(exe, tmp, c):
          ["faults local/plain 1 0", "faults local/raw 0 0"])
 
 
+RAW_CALLER = r"""
+import log from "longshot/log";
+import { update } from "longshot/game";
+import { hi } from "mod:%s";
+let n = 0;
+update.on(async () => {
+  if (++n !== 20) return;   // (frames in: the test marks it raw before then)
+  try { log.info("answer " + JSON.stringify(await hi())); }
+  catch (e) { log.info(e.name + ":" + e.reason); }
+});
+"""
+
+
+def check_game_data_out(exe, tmp, c):
+    """Spec 12.5's other ways off the PC: a mod holding ipc (a system mod's local socket, such as Discord's) or
+    discord.status (what it sets is on the player's Discord profile) is a mod holding the network, so a mod with raw
+    game data never calls it"""
+    game, mods, cache = tmp / "game", tmp / "mods", tmp / "cache"
+    sout = write(game / "system_mods" / "sout", {"id": "system/sout", "permissions": ["ipc"],
+                                                 "ipc": ["unix:$XDG_RUNTIME_DIR/discord-ipc-{0-9}"], "exports": ["hi"],
+                                                 "system": {"enabled": "with-mods"}},
+                 {"main.js": "export function hi() { return 1; }\n"})
+    write(mods / "local" / "dlib", {"id": "local/dlib", "permissions": ["discord.status"], "exports": ["hi"]},
+          {"main.js": "export function hi() { return 2; }\n"})
+    write(mods / "local" / "rawipc", {"id": "local/rawipc", "permissions": ["state.read"], "dependencies": ["system/sout"]},
+          {"main.js": RAW_CALLER % "system/sout"})
+    write(mods / "local" / "rawdis", {"id": "local/rawdis", "permissions": ["state.read"], "dependencies": ["local/dlib"]},
+          {"main.js": RAW_CALLER % "local/dlib"})
+    base = ["systrust sout %s 1" % modrt.tree_hash(sout), "sysscan %s/ 2" % game]
+    for mid in ("local/dlib", "local/rawipc", "local/rawdis"):
+        base.append("found %s %s 0" % (mods / mid, mid))
+    base += ["listed system/sout 1 - -", 'listed local/dlib 1 - ["discord.status"]', 'listed local/rawipc 1 - ["state.read"]',
+             'listed local/rawdis 1 - ["state.read"]', "resolve %s" % cache, "start", "frames 6"]   # (all started)
+    lines = modrt.drive(exe, base + ["frames 40"])
+    c.eq("game data: a mod without raw data calls a mod holding ipc", modrt.mod_lines(lines, "local/rawipc"), ["answer 1"])
+    c.eq("game data: a mod without raw data calls a mod holding discord.status", modrt.mod_lines(lines, "local/rawdis"),
+         ["answer 2"])
+    lines = modrt.drive(exe, base + ["raw local/rawipc", "raw local/rawdis", "frames 40"])
+    c.eq("game data: a mod with raw data is refused by a mod holding ipc (spec 12.5)",
+         modrt.mod_lines(lines, "local/rawipc"), ["ModCallError:refused"])
+    c.eq("game data: a mod with raw data is refused by a mod holding discord.status (spec 12.5)",
+         modrt.mod_lines(lines, "local/rawdis"), ["ModCallError:refused"])
+
 REG_OWNER = r"""
 import log from "longshot/log";
 import { registry } from "longshot/mods";
@@ -504,8 +547,8 @@ def main():
         with tempfile.TemporaryDirectory(prefix="longshot-together-") as t:
             tmp = Path(t)
             exe = modrt.build(a.cc, tmp)
-            for check in (check_exports, check_workers, check_net, check_net_grants, check_game_data, check_registries,
-                          check_system_lib):
+            for check in (check_exports, check_workers, check_net, check_net_grants, check_game_data, check_game_data_out,
+                          check_registries, check_system_lib):
                 sub = tmp / check.__name__
                 sub.mkdir()
                 try:

@@ -10,9 +10,12 @@ import { fakeDiscord } from "../../../system/discord/test/fake-discord.js";
 /** s seconds of game frames, one a second */
 const seconds = (game: FakeGame, s: number) => game.frames(s, { dt: 1 });
 const texts = (game: FakeGame): string[] => game.logs.map((l) => l.text);
+/** The player lets mods set the status (system/discord's "Let mods set my Discord status", off until they do) */
+const allowed = (game: FakeGame) => game.systemMod("discord").setSetting("modsMaySet", true);
 
 export default {
   "the split and the area in the Discord status, over Longshot's own, its clock from the split's start": async (game, assert) => {
+    allowed(game);
     const d = fakeDiscord(game);
     await seconds(game, 16);   // (system/discord connects, and sends its own status)
     assert.equal(d.activities.length, 1);
@@ -32,6 +35,7 @@ export default {
   },
 
   "back on the title, it clears its status: Longshot's own again": async (game, assert) => {
+    allowed(game);
     const d = fakeDiscord(game);
     await seconds(game, 1);
     game.enterMap("test-field");
@@ -44,6 +48,7 @@ export default {
   },
 
   "turned off in the Mods tab: system/discord drops its status by itself": async (game, assert) => {
+    allowed(game);
     const d = fakeDiscord(game);
     await seconds(game, 1);
     game.enterMap("test-field");
@@ -55,6 +60,7 @@ export default {
   },
 
   "Discord not running: it says the status is kept for later (discord-not-running)": async (game, assert) => {
+    allowed(game);
     await seconds(game, 1);
     game.enterMap("test-field");
     await seconds(game, 1);
@@ -70,9 +76,8 @@ export default {
     assert.deepEqual(texts(game), ["split 1: the Discord status is not there (not-running)"]);
   },
 
-  "the player's Let mods set my Discord status off: it is told so": async (game, assert) => {
+  "the player's Let mods set my Discord status off (as it is until they turn it on): it is told so": async (game, assert) => {
     fakeDiscord(game);
-    game.systemMod("discord").setSetting("modsMaySet", false);
     await seconds(game, 2);
     game.enterMap("test-field");
     await seconds(game, 1);

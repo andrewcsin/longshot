@@ -8,7 +8,8 @@
 //   - its switch (the Mods tab's, mods.json; discord_status= carried over once), its settings, the texts and a player's
 //     old longshot_options.ini lines carried over once;
 //   - other mods setting the status (setActivity, clearActivity): slots, priority, a stopped mod's slot gone, the limits,
-//     the player's modsMaySet, through caller mods in test/callers (a stand-in, test/driver, tells them what to call).
+//     the player's modsMaySet (off until the player turns it on), the caller's discord.status, a caller with raw game
+//     data refused (spec 12.5), through caller mods in test/callers (a stand-in, test/driver, tells them what to call).
 import fs from "node:fs";
 import path from "node:path";
 import { fileURLToPath } from "node:url";
@@ -45,6 +46,7 @@ const seconds = (game, s) => game.frames(s, { dt: 1 });
  * ("clear") or longshot/ipc itself ("ipc"), heard at the next serial phase
  */
 function callers(game, ...names) {
+  game.setSetting("modsMaySet", true);   // (off until the player turns it on)
   for (const n of names)
     game.addMod(`test/callers/${n}`);
   const driver = game.fakeMod("test/driver", {});
@@ -54,6 +56,7 @@ function callers(game, ...names) {
 /** What a caller mod was answered, in order: "answer {...}" or "error <name> [reason]" */
 const answers = (game, id) => game.mod(id).logs.map((l) => l.text).filter((t) => /^(answer|error) /.test(t));
 const A = "test/caller-a", B = "test/caller-b";
+const NOPERM = "test/caller-noperm", RAW = "test/caller-raw";
 
 export default {
   // ---- the old engine's table ----
@@ -86,16 +89,25 @@ export default {
         options: { text: hostLine(s.text, 512), image: hostLine(s.image, 260), imageText: hostLine(s.imageText, 256),
           gameStarted: 1700000000 },
       };
-      assert.deepEqual(discordActivity(activity(now)), s.activity, JSON.stringify(s).slice(0, 400));
+      // (the engine took an https:// link for the large picture; the mod takes an art asset's key only, so where the
+      //  engine sent a link the mod sends its own picture)
+      const want = structuredClone(s.activity);
+      if (want?.assets && /^https?:/i.test(want.assets.large_image)) want.assets.large_image = "longshot";
+      assert.deepEqual(discordActivity(activity(now)), want, JSON.stringify(s).slice(0, 400));
     }
   },
 
   "Discord's rules: 128 bytes at a whole letter, a line under 2 left out, the picture checked, JSON escaped": async (game, assert) => {
     assert.equal(utf8(line("é".repeat(100))).length, 128);
     assert.equal(line("a" + "é".repeat(64)), "a" + "é".repeat(63));   // (129 bytes: cut back to a whole letter)
-    assert.ok(imageOk("longshot") && imageOk("a_b-9") && imageOk("https://example.org/a.png"));
+    assert.ok(imageOk("longshot") && imageOk("a_b-9"));
+    // (an art asset's key only: Discord fetches a link itself, so a link would be a way off the PC that no net: grant
+    //  covers; mp:, a Discord media path, is a link too)
     assert.ok(!imageOk("") && !imageOk("x".repeat(33)) && !imageOk("https://") && !imageOk("https://a b")
       && !imageOk('https://a"b') && !imageOk("https://a\\b") && !imageOk("https://" + "a".repeat(249)) && !imageOk("a.b"));
+    for (const link of ["https://example.org/a.png", "http://example.org/a.png", "HTTPS://example.org/a.png",
+      "mp:external/abc/https/example.org/a.png", "//example.org/a.png"])
+      assert.ok(!imageOk(link), link);
     const a = { details: "x", state: "a \"quoted\" \\ line\u0001", largeImage: "nope!", largeText: "", startTimestamp: 5 };
     const json = setActivity(a, 7, 99);
     assert.deepEqual(JSON.parse(json), { cmd: "SET_ACTIVITY", nonce: "7", args: { pid: 99, activity: {
@@ -344,7 +356,8 @@ export default {
     assert.equal(s.startTimestamp, null);
     assert.equal(slotOf("a/b", { details: "x", smallText: "only with a picture" }, 2).smallText, "");
     for (const bad of [null, [], "x", { largeImage: "x" }, { details: 3 }, { priority: 101 }, { priority: 1.5 },
-      { smallImage: "not one!" }, { startTimestamp: 5 }, { startTimestamp: 1.5e9 + 0.5 }])
+      { smallImage: "not one!" }, { smallImage: "https://example.org/a.png" }, { smallImage: "http://example.org/a.png" },
+      { startTimestamp: 5 }, { startTimestamp: 1.5e9 + 0.5 }])
       assert.equal(typeof slotOf("a/b", bad, 3), "string", JSON.stringify(bad));
     const at = (mod, priority, seq) => ({ mod, priority, seq });
     assert.equal(winner([at("a", 20, 1), at("b", 80, 2), at("c", 80, 3), at("d", 10, 4)]).mod, "c");
@@ -510,6 +523,38 @@ export default {
     assert.equal(game.mod(A).granted.has("ipc"), false);
   },
 
+  "by default the player has not let mods set the status: a mod is told disabled-by-player, Longshot's own shows": async (game, assert) => {
+    const d = fakeDiscord(game);
+    game.addMod("test/callers/a");
+    const driver = game.fakeMod("test/driver", {});
+    await started(game);
+    driver.emit("do", { to: A, op: "set", activity: { details: "Fishing" } });
+    await seconds(game, 16);
+    assert.deepEqual(answers(game, A), ['answer {"shown":false,"reason":"disabled-by-player"}']);
+    assert.equal(d.last().details, "v3.0.0 RC7");
+  },
+
+  "setting the status needs discord.status, the caller's own: without it, PermissionError and nothing set": async (game, assert) => {
+    const d = fakeDiscord(game);
+    const ask = callers(game, "noperm");
+    await started(game);
+    ask(NOPERM, "set", { details: "Phishing link here" });
+    ask(NOPERM, "clear");
+    await seconds(game, 16);
+    assert.deepEqual(answers(game, NOPERM), ["error PermissionError discord.status", "error PermissionError discord.status"]);
+    assert.equal(d.last().details, "v3.0.0 RC7");
+  },
+
+  "a mod with raw game data never sets the status (spec 12.5: what Discord shows leaves the PC)": async (game, assert) => {
+    const d = fakeDiscord(game);
+    const ask = callers(game, "raw");
+    await started(game);
+    ask(RAW, "set", { details: "data" });
+    await seconds(game, 16);
+    assert.deepEqual(answers(game, RAW), ["error ModCallError refused"]);
+    assert.equal(d.last().details, "v3.0.0 RC7");
+  },
+
   "switched off: a mod that needs it does not load; one that names it optional loads, its calls refused": async (game, assert) => {
     game.switches["system/discord"] = false;
     const ask = callers(game, "a", "opt");
@@ -521,7 +566,7 @@ export default {
     assert.deepEqual(answers(game, "test/caller-opt"), ["error ModCallError not-running"]);
   },
 
-  "the player's old texts and picture are carried over, and used": async (game, assert) => {
+  "the player's old texts and picture are carried over, and used; a picture's link is not (an art asset's key only)": async (game, assert) => {
     game.optionsFile.discord_text = "{map}{break}{rupees} rupees";
     game.optionsFile.discord_image = "https://example.org/a.png";
     game.optionsFile.discord_image_text = "";
@@ -530,7 +575,7 @@ export default {
     game.enterMap("ZoraRiver_Child", { age: "child" }).setPlayer(PLAYER);
     await seconds(game, 16);
     assert.deepEqual(d.last(), { details: "ZoraRiver_Child", state: "120 rupees", timestamps: { start: 1700000000 },
-      assets: { large_image: "https://example.org/a.png" } });
+      assets: { large_image: "longshot" } });
   },
 
   "a text changed in the Mods tab is sent (within 15 s of the last)": async (game, assert) => {

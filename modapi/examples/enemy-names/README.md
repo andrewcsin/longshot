@@ -15,10 +15,12 @@ What it shows:
   with a small table for the few that read better otherwise (no text of the game's);
 - `list({ typePrefix: "Enemy_", near: { position, within: 25 }, nearest: true, limit: 32 })` of `longshot/actors` once a
   frame, with `player.state()` for where Link is: the host chooses the 32 nearest enemies before any object is made;
-- a line in the log once a second, `enemies: listed 3, near 1, labels 1` (the enemies the list had, from a
-  `list({ typePrefix: "Enemy_" })` made only then, those within 25 m of Link, the labels mounted), beside the game's own
-  `mods: world:` line, which says how many labels are drawn and why the others are not. It is `log.info`, so it shows
-  outside dev mode too: a mod of your own would say it with `log.debug` once it works;
+- a line in the log when what it sees changes (looked at once a second), `enemies: listed 3, near 1, labels 1` (the
+  enemies the list had, from a `list({ typePrefix: "Enemy_" })` made only then, those within 25 m of Link, the labels
+  mounted; `(Link is not in play)` after it on the title screen and in loads, where there is no Link to measure from),
+  beside the game's own `mods: world:` line, which says how many labels are drawn and why the others are not. It is
+  `log.info`, so it shows outside dev mode too, and said only when it changes, so it never fills the log: a mod of your
+  own would say it with `log.debug` once it works;
 - a debug page, `<DebugPage>` ([A debug page](../../../docs/modding/ui.md#a-debug-page)): **Mods > Enemy Names > Debug**
   (or its **Open debug page** key on that page, once you set one) shows a table of the enemies the mod sees, nearest
   first, with their distance, health and whether they have a label, and a toggle for those without one (too far from

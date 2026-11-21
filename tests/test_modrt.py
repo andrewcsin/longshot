@@ -2356,7 +2356,7 @@ def check_enemy_names(exe, tmp, c):
     c.true("enemy-names: one label, over the Octorok, shown right of the middle", len(w) == 1 and
            w[0].startswith("world %s 1 " % mid) and 0.55 < float(w[0].split()[3]) < 0.65, "\n".join(lines))
     said = mod_lines(lines, mid)
-    c.true("enemy-names: its line once a second, what it listed, what is near Link, its labels",
+    c.true("enemy-names: its line (said when it changes), what it listed, what is near Link, its labels",
            "enemies: listed 1, near 1, labels 1" in said, "\n".join(said))
     host = [l.split("mods: world: ", 1)[1] for l in lines if l.startswith("LOG ") and "mods: world: " in l]
     c.true("enemy-names: the host's line says the label is shown, from the view's eye and target",

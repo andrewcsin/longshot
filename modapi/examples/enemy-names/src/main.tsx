@@ -35,7 +35,7 @@ function nameOf(type: string): string {
 
 /** The live enemies within RANGE of Link, nearest first (at most MOST): this frame's snapshots. The host chooses them
     (type, distance, order, count) before any object is made, so the hundreds of other actors in a map cost nothing;
-    and whether Link was there to measure from (for the line once a second) */
+    and whether Link was there to measure from (for the log's line) */
 function nearby() {
   const position = player.state()?.position;
   if (!position)
@@ -120,11 +120,12 @@ function Debug() {
 }
 mount(<Debug />);
 
-// What the mod sees, in the log once a second while it runs: the enemies listed, those near Link, the labels mounted (the
-// host's "mods: world:" line says which of those are drawn, and why the others are not). log.info, so it shows outside dev
-// mode too
+// What the mod sees, in the log when it changes (looked at once a second): the enemies listed, those near Link, the labels
+// mounted (the host's "mods: world:" line says which of those are drawn, and why the others are not). log.info, so it
+// shows outside dev mode too; said only when it changes, so the same line every second never fills the log
 const SAY_EVERY = 1;   // seconds
 let since = SAY_EVERY;
+let said = "";
 
 game.update.on((f) => {
   const { near: now, link } = nearby();
@@ -147,6 +148,8 @@ game.update.on((f) => {
   if (since >= SAY_EVERY) {
     since = 0;
     const listed = list({ typePrefix: "Enemy_" }).length;   // (every enemy the list has: once a second, not a frame)
-    log.info(`enemies: listed ${listed}, near ${now.length}, labels ${shown.size}${link ? "" : " (no position for Link)"}`);
+    const line = `enemies: listed ${listed}, near ${now.length}, labels ${shown.size}${link ? "" : " (Link is not in play)"}`;
+    if (line !== said)
+      log.info(line), said = line;
   }
 });

@@ -132,9 +132,13 @@ python -I scripts/dev.py update --gui               # all of it in a window: mer
   build it backs up everything a build can write in the folder (the game and its libraries, `bin/` too in a
   launcher-built folder, `image.bin`, the installed-file note, the shader list, the texts) into
   `update/backups/<folder>/` (the last three per folder), noting what wasn't there; a failed or stopped build is put
-  back whole, files it added removed. `--rollback` puts that folder's last backup back.
+  back whole, files it added removed. `--rollback` puts that folder's last backup back but leaves your
+  `longshot_options.ini` and `longshot_env.txt` as they are now. A backup doesn't cover the game files a first build
+  unpacks (`romfs/`, `.longshot_exefs/`) or the caches (`cache/`): the next build or the game's first start makes those
+  again.
 - **One at a time:** a second `dev.py update` waits for no one: it stops and says another is running (a `--check`
-  still lists). A stopped update is put back by the next command once its build job has ended too.
+  still lists). A stopped update is put back by the next command once its build (its child process and its queue job)
+  has ended and the game in that folder is closed.
 - **Picking:** `--pick` (or unticking pull requests in the window) builds the folder's commit with only the picked
   pull requests merged since, cherry-picked in their order. One that needs a pull request you left out is refused and
   named; pick that too, or update to everything.

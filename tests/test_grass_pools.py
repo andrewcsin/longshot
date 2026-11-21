@@ -1,6 +1,6 @@
 """The grass's lists made larger, for Grass distance past 2x (gpu/vk/eden/shader_recompiler/ir_opt/grass_pool_pass.h), on
 synthetic IR shaped as the game's programs (tests/grass_pools_ir.cpp): the blade list's producer, the pools' producer and a mesh
-reader are made larger (caps raised, records moved to private descriptors before the tables, pool 2's records at the same
+reader are made larger (caps come from the descriptor's runtime length, records move to private descriptors before the tables, pool 2's records at the same
 place), the programs that differ a little are left as they are. And the switch both ways, through vk_shader.cpp's own
 grass_pools and grass_pools_on (cut out of the source): unset, the programs are made larger; RX_VK_GRASS_POOLS=0, none is.
 Then the wiring: both kinds of program go through it, the translator's stamp keeps the two caches apart, the back end binds
@@ -84,6 +84,10 @@ def wiring():
         fails.append("the back end does not bind the private descriptors")
     if "SW(RX_VK_GRASS_POOLS, kill, bool," not in switches:
         fails.append("RX_VK_GRASS_POOLS not in switches.def as a kill switch")
+    opcodes = (VK / "eden" / "shader_recompiler" / "frontend" / "ir" / "opcodes.inc").read_text(encoding="utf-8")
+    emitter = (VK / "eden" / "shader_recompiler" / "backend" / "spirv" / "emit_spirv_memory.cpp").read_text(encoding="utf-8")
+    if "OPCODE(StorageBufferLength," not in opcodes or "EmitStorageBufferLength" not in emitter:
+        fails.append("private-list caps cannot read the descriptor's runtime length")
     if fails:
         raise SystemExit("FAIL: " + "; ".join(fails))
     print("wiring: compute and mesh programs, the cache stamp, the back end's bindings, the switch")

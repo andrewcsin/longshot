@@ -1,7 +1,7 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 // The grass's lists made larger (ir_opt/grass_pool_pass.h) on synthetic programs shaped as the game's: the blade list's producer
 // (d5a9475f2790532e), the pools' producer (3de6d86ec7e6720e) and a mesh program drawing a pool. Each is checked made larger: its
-// caps raised to what the new buffers hold, its record accesses moved to a private descriptor (shader_info.h IsPrivateStorage),
+// caps derived from what the bound buffers hold, its record accesses moved to a private descriptor (shader_info.h IsPrivateStorage),
 // placed before the tables, the headers left where the game has them; pool 2's records written at the same place in the new
 // buffer as in the game's (the addresses are worked out here, before and after). Programs that differ a little are left exactly
 // as they are. And the switch, through vk_shader.cpp's own grass_pools (cut out by tests/test_grass_pools.py): `on` runs the
@@ -47,6 +47,7 @@ constexpr u32 kMask = 0xffffffc0u;
 const std::map<u32, u32> kC0 = {{0x40, 0x10000000u}, {0x44, 0x2u}, {0x50, 0x10400000u}, {0x54, 0x2u},
                                 {0x60, 0x20000000u}, {0x64, 0x3u}, {0x70, 0x30000000u}, {0x74, 0x3u}};
 constexpr u32 kCount = 5;   // what every atomic and every other unknown returns, for the addresses worked out below
+constexpr u32 kBladeRuntimeCap = 200000, kBladeInputRuntimeCap = 300000, kPoolRuntimeCap = 250000;
 
 struct Prog {
     ObjectPool<IR::Inst> insts{512};
@@ -105,6 +106,16 @@ u64 Eval(IR::Value v) {
     case IR::Opcode::IMul32: return (a(0) * a(1)) & 0xffffffffu;
     case IR::Opcode::BitwiseAnd32: return a(0) & a(1);
     case IR::Opcode::UMin32: return std::min(a(0), a(1));
+    case IR::Opcode::UMax32: return std::max(a(0), a(1));
+    case IR::Opcode::UDiv32: return a(1) ? a(0) / a(1) : 0;
+    case IR::Opcode::StorageBufferLength:
+        switch (a(0)) {
+        case 1: return 64 + kPoolRuntimeCap * 48;       // a mesh reader's private pool
+        case 2: return 64 + kBladeRuntimeCap * 8;       // the blade producer's private list
+        case 3: return 64 + kBladeInputRuntimeCap * 8;  // the pool producer's private input
+        case 4: return 64 + kPoolRuntimeCap * 48;       // the pool producer's private output
+        default: return 0;
+        }
     case IR::Opcode::IAdd64: return a(0) + a(1);
     default: return kCount;
     }
@@ -145,8 +156,9 @@ struct BladeProg : Prog {
     bool MadeLarger() const {
         const auto d = Descs();
         return d.size() == 4 && IsPrivate(d[2], 0x40, false, true) && d[3].cbuf_offset == 0x100 && d[3].count == 4 &&
-               cap->Arg(1).U32() == GP::kGrassBladeCapNew && g1->Arg(0).U32() == GP::kGrassBladeCapNew - 1 &&
-               g2->Arg(0).U32() == GP::kGrassBladeCapNew - 1 && w1->Arg(0).U32() == 2 && w2->Arg(0).U32() == 2 &&
+               Eval(cap->Arg(1)) == kBladeRuntimeCap && Eval(g1->Arg(0)) == kBladeRuntimeCap - 1 &&
+               Eval(g2->Arg(0)) == kBladeRuntimeCap - 1 && All(IR::Opcode::StorageBufferLength).size() == 3 &&
+               w1->Arg(0).U32() == 2 && w2->Arg(0).U32() == 2 &&
                umax->Arg(0).U32() == 0 && bump->Arg(0).U32() == 0 && load->Arg(0).U32() == 1;
     }
 };
@@ -212,9 +224,10 @@ struct PoolProg : Prog {
         const auto d = Descs();
         CHECK(d.size() == 5 && IsPrivate(d[3], 0x40, false, false) && IsPrivate(d[4], 0x60, true, true));
         CHECK(blade_a->Arg(0).U32() == 3 && blade_b->Arg(0).U32() == 3 && count_in->Arg(0).U32() == 0);
-        CHECK(cap2->Arg(1).U32() == GP::kGrassPoolCapNew && cap1->Arg(1).U32() == GP::kGrassPoolCap);
-        CHECK(g0->Arg(0).U32() == GP::kGrassPoolCapNew && g1->Arg(0).U32() == GP::kGrassPoolCap);
-        CHECK(in_guard->Arg(0).U32() == GP::kGrassBladeCapNew - 1);
+        CHECK(Eval(cap2->Arg(1)) == kPoolRuntimeCap && cap1->Arg(1).U32() == GP::kGrassPoolCap);
+        CHECK(Eval(g0->Arg(0)) == kPoolRuntimeCap && g1->Arg(0).U32() == GP::kGrassPoolCap);
+        CHECK(Eval(in_guard->Arg(0)) == kBladeInputRuntimeCap - 1);
+        CHECK(All(IR::Opcode::StorageBufferLength).size() == 3);
         CHECK(GlobalWrites(0x60) == 0 && GlobalWrites(0x70) == 10);
         // pool 2's records in the private pool, each at its place in the game's: its address less the pool's base
         std::vector<u64> written;
@@ -250,7 +263,8 @@ struct ReaderProg : Prog {
     }
     bool MadeLarger() const {
         const auto d = Descs();
-        return d.size() == 2 && IsPrivate(d[1], 0x60, true, false) && guard->Arg(0).U32() == GP::kGrassPoolCapNew &&
+        return d.size() == 2 && IsPrivate(d[1], 0x60, true, false) && Eval(guard->Arg(0)) == kPoolRuntimeCap &&
+               All(IR::Opcode::StorageBufferLength).size() == 1 &&
                r1->Arg(0).U32() == 1 && r2->Arg(0).U32() == 1 && count->Arg(0).U32() == 0;
     }
 };
@@ -271,10 +285,20 @@ void ThePass() {
         CHECK(GP::GrassPools(p.program, GP::kGrassBladeKey ^ 1).empty());
         CHECK(p.Untouched());
     }
+    {   // the other cached phase-0 key uses the same pass
+        BladeProg p{Blade::Game};
+        CHECK(GP::GrassPools(p.program, 0xbdcc9ddf7ca7cabdULL) == "blade list made larger");
+        CHECK(p.MadeLarger());
+    }
     {   // 3de6
         PoolProg p{Pool::Game};
         CHECK(p.Untouched());
         CHECK(GP::GrassPools(p.program, GP::kGrassPoolKey) == "pool 2 made larger");
+        CHECK(p.MadeLarger());
+    }
+    for (const u64 key : {0x64978274654e224cULL, 0x9a6fe9d7a7ce2007ULL, 0xb0cc49ac253104ccULL}) {
+        PoolProg p{Pool::Game};
+        CHECK(GP::GrassPools(p.program, key) == "pool 2 made larger");
         CHECK(p.MadeLarger());
     }
     for (const Pool s : {Pool::NineWrites, Pool::GuardAfter, Pool::SharedCap, Pool::BladeHeaderTwice}) {
@@ -292,7 +316,7 @@ void ThePass() {
         CHECK(GP::GrassPools(p.program, 0x1234).empty());
         CHECK(p.Untouched());
     }
-    std::printf("pass: d5a9, 3de6 and the mesh reader made larger; 11 programs that differ left as they are\n");
+    std::printf("pass: both phase-0 keys, all four phase-1 keys and the mesh reader use runtime capacities; 11 programs that differ left as they are\n");
 }
 
 /// vk_shader.cpp's grass_pools, the way translation calls it: on, the three made larger and logged; off, all left as they are

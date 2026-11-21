@@ -74,6 +74,7 @@ NAME = re.compile(r"[A-Z][A-Z0-9_]*")
 WIRED = re.compile(r'hos_ab_value\("([A-Z0-9_]+)"')
 INT = re.compile(r"-?\d+")
 AB_LINE = re.compile(r"\bab: ")   # (host/hos_ab.c's lines)
+SLOW_MS = 50.0   # (a frame this long or longer is a hitch a player sees)
 SWITCHES_LINE = re.compile(r"vk: switches set(?: \(\d+\))?: (.*)$")
 # (the settings a Setup line names, by their options-file keys)
 SETUP_KEYS = ("quality_preset", "upscaler", "resolution", "output_res", "frame_generation", "vsync")
@@ -259,13 +260,14 @@ def window(rows, start_ns, seconds):
 
 
 def frame_stats(ms):
-    """fps (1000 / the mean frame time), mean, median and p99 frame time, the 1 % low (1000 / p99)"""
+    """fps (1000 / the mean frame time), mean, median and p99 frame time, the 1 % low (1000 / p99), and how many frames
+    took SLOW_MS or longer"""
     from profiling import ab as abtrace
     s = sorted(ms)
     mean = sum(s) / len(s)
     p99 = abtrace.percentile(s, 99)
     return {"frames": len(s), "fps": 1000.0 / mean, "mean_ms": mean, "median_ms": abtrace.percentile(s, 50),
-            "p99_ms": p99, "low1_fps": 1000.0 / p99 if p99 else 0.0}
+            "p99_ms": p99, "low1_fps": 1000.0 / p99 if p99 else 0.0, "n50": sum(1 for x in s if x >= SLOW_MS)}
 
 
 def in_run_stats(rows, name):
@@ -377,11 +379,15 @@ def table(plan, results):
             rows.append("| %s | %s | %s | %s |" % (label, fmt % s0.get(k, 0), fmt % s1.get(k, 0), delta))
         return "\n".join(rows)
     by = {s: [r["stats"] for r in results["runs"] if r["side"] == s and r.get("stats")] for s in ("A", "B")}
-    for label, k, fmt, pct in (("fps (each run)", "fps", "%.1f", True), ("1% low fps (1000 / p99)", "low1_fps", "%.1f", True),
-                               ("median frame time", "median_ms", "%.2f ms", False), ("p99 frame time", "p99_ms", "%.2f ms", False)):
+    for label, k, fmt, kind in (("fps (each run)", "fps", "%.1f", "pct"), ("1% low fps (1000 / p99)", "low1_fps", "%.1f", "pct"),
+                                ("median frame time", "median_ms", "%.2f ms", "ms"), ("p99 frame time", "p99_ms", "%.2f ms", "ms"),
+                                ("frames of 50 ms or more (median)", "n50", "%g", "count")):
         va, vb = [s[k] for s in by["A"]], [s[k] for s in by["B"]]
         ma, mb = statistics.median(va), statistics.median(vb)
-        delta = "%+.1f%%" % (100 * (mb / ma - 1)) if pct else "%+.2f ms" % (mb - ma)
+        if kind == "pct":
+            delta = "%+.1f%%" % (100 * (mb / ma - 1))
+        else:
+            delta = ("%+.2f ms" if kind == "ms" else "%+g") % (mb - ma)
         if k == "fps":
             rows.append("| %s | %s (median %.1f) | %s (median %.1f) | %s |" % (label, cells(va, fmt), ma, cells(vb, fmt), mb, delta))
         else:

@@ -262,6 +262,7 @@ class WriteUp(unittest.TestCase):
         self.assertIn("60.0 / 61.0 (median 60.5)", text)
         self.assertIn("A1: 100 frames in 60 s, 60.0 fps", text)
         self.assertIn("vk: switches set (1)", text)
+        self.assertIn("| frames of 50 ms or more (median) | 0 | 0 | +0 |", text)
         self.assertIn("FAILED: boom", ab.run_line({"side": "B", "k": 2, "error": "boom"}))
 
     def write_up(self, p, version="v0.9.1-12-g7afe6ae1"):
@@ -289,6 +290,10 @@ class WriteUp(unittest.TestCase):
         self.assertIn("@ 9f8e7d6c (uncommitted files)", self.write_up(dirty))
         for what, text in (("change", change), ("--dirty", self.write_up(dirty)), ("switch", switch)):
             self.assertEqual(check_pr_description.measurement_problems(text, "perf"), [], what)
+
+    def test_frames_of_50_ms(self):
+        st = ab.frame_stats([16.0] * 97 + [50.0, 70.0, 49.9])
+        self.assertEqual(st["n50"], 2)
 
     def test_in_run_table_without_a_number(self):
         """The in-run table: a side missing a number leaves its Δ empty instead of failing"""

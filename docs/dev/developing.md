@@ -384,7 +384,7 @@ python -I scripts/dev.py ab --env RX_VK_ASYNC=0 --dry-run      # the plan, nothi
 | Warm-up | `--warmup` seconds at least, then until no frame waited for a pipeline or a shader for 5 s (120 s at most) |
 | Measure | `--seconds` (60) from the frame trace, `--runs` (3) pairs interleaved A, B, A, B. A switch whose reader takes `HOS_AB` is flipped within each run instead ([below](#an-ab-within-one-run); `--separate` to not) |
 | Check | Refuses to write up runs that differ in a menu setting, a switch, the renderer or the window, apart from what is compared (`--allow KEY` for a row the change adds) |
-| Write up | Each run's numbers, the medians and spread, a verdict (gain, loss, within the spread) and the Measurements section, in `runs/ab/` of the development folder (`dev.py paths runs`) and printed. Exit status 1 when a run failed, 3 when the sides differed |
+| Write up | Each run's numbers (fps, 1% low, median and p99 frame time, frames of 50 ms or more), the medians and spread, a verdict (gain, loss, within the spread) and the Measurements section, in `runs/ab/` of the development folder (`dev.py paths runs`) and printed. Exit status 1 when a run failed, 3 when the sides differed |
 
 What it can't do, by hand: frame pacing on the screen (PresentMon during the same route), a route that moves (it
 measures Link standing still), a profiled run first ([profile](#profile)), and an older base (build the merge base

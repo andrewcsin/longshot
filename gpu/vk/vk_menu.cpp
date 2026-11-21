@@ -2851,8 +2851,8 @@ void draw_controls(ui::Ctx& c) {
                            ? "L3 is assigned to Sprint. Use the inputs shown on this row to press the Switch left stick. "
                              "Enter binds the selected input and Delete clears it."
                        : "Either gamepad input or an assigned key presses the selected Switch button. Enter binds the "
-                             "selected input and Delete clears it. A button's only gamepad input stays with it: it does not move into "
-                             "another's empty Input 2. The game's button icons follow after a restart.";
+                             "selected input and Delete clears it. Confirming a conflict removes the previous binding. "
+                             "The game's button icons follow after a restart.";
     const char* hint = page_row ? (page_row->hint ? page_row->hint(*page_row->value, -1) : nullptr)
                                 : "Gamepad: the D-pad moves, A binds, B goes back. Ocarina note keys are only notes while "
                                   "the ocarina waits for one; away from it they do their other jobs.";

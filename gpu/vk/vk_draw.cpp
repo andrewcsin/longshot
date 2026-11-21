@@ -45,6 +45,7 @@
 #include "../../host/hos_tracy.h"   // (LONGSHOT_TRACY: the profiler's zones; nothing in any other build)
 #endif
 #include "draw_key.h"     // (the draw path's questions answered from their arguments alone: pipe_same, dyn_same, ...)
+#include "page_table_census.h"
 #include "flat_map.h"
 #include "vk_menu.h"          // (opts.anisotropy: the Anisotropic filtering row; resolution_scale)
 #include "grass_distance.h"
@@ -336,18 +337,42 @@ VkDescriptorBufferInfo miss_binding(uint64_t prog) {
     }
     return {miss_buf, (VkDeviceSize)it->second * kMissSlice, kMissSlice};
 }
+/// (longshot, RX_VK_GP_TABLE) the storage buffers bound to vertex, fragment and compute stages that read global memory, as the search had
+/// them: the table holds the same memory (a pool, or its mirror once made: vk_memory.cpp), but not a virtual pool's (from 1 TB) or
+/// a pool outside its windows (page_table_census.h), where a load through it reads 0. Counted, the first ten named
+std::atomic<uint64_t> gp_reach_bound{0}, gp_reach_outside{0};
+void gp_table_reach(uint64_t prog, const Stage& st, uint64_t addr, uint64_t size) {
+    static const bool on = [] {
+        const char* e = getenv("RX_VK_GP_TABLE");
+        return e && atoi(e) != 0;
+    }();
+    if (!on || !addr || !st.info.uses_global_memory || st.info.uses_render_area) return;
+    if (st.vk_stage != VK_SHADER_STAGE_VERTEX_BIT && st.vk_stage != VK_SHADER_STAGE_FRAGMENT_BIT &&
+        st.vk_stage != VK_SHADER_STAGE_COMPUTE_BIT)
+        return;
+    gp_reach_bound.fetch_add(1, std::memory_order_relaxed);
+    if (addr < (1ull << 40) && !page_table_outside(addr, addr + std::max<uint64_t>(size, 4))) return;
+    if (gp_reach_outside.fetch_add(1, std::memory_order_relaxed) < 10)
+        logf("vk: page table check: program %016llx binds a storage buffer at %#llx (%llu bytes) %s", (unsigned long long)prog,
+             (unsigned long long)addr, (unsigned long long)size,
+             addr >= (1ull << 40) ? "in a virtual pool (from 1 TB), which the table does not map" : "outside the table's windows");
+}
 /// (longshot, RX_VK_GP_TABLE=2) the vertex and fragment loads the guest page table answers otherwise than the bound buffer, by
 /// program, from the miss buffer: a line every 30 s, the first programs with their addresses
 void gp_table_check_log() {
-    static const bool on = [] {
+    static const int mode = [] {
         const char* e = getenv("RX_VK_GP_TABLE");
-        return e && atoi(e) == 2;
+        return e ? atoi(e) : 0;
     }();
-    if (!on) return;
+    if (mode != 1 && mode != 2) return;
     static auto next = std::chrono::steady_clock::now() + std::chrono::seconds(30);
     const auto now = std::chrono::steady_clock::now();
     if (now < next) return;
     next = now + std::chrono::seconds(30);
+    logf("vk: page table check: %llu storage buffer bindings of stages that read global memory, %llu of them "
+         "where the table maps nothing", (unsigned long long)gp_reach_bound.load(std::memory_order_relaxed),
+         (unsigned long long)gp_reach_outside.load(std::memory_order_relaxed));
+    if (mode != 2) return;
     std::vector<std::pair<uint32_t, uint64_t>> rows;   // (disagreements, program)
     std::string first;
     uint64_t total = 0;
@@ -4489,6 +4514,7 @@ void build_descriptors(const NvnState& s, const Program& p) {
                 // end are whatever the constant buffer holds there, bound only when they look like a buffer
                 const bool plausible = d.count == 1 || (size && size <= (256ull << 20) && host->gpu_guest(base));
                 BufferRef b = addr && plausible ? gpu_buffer_bind(base, n, d.is_written && !bare) : BufferRef{};
+                if (b) gp_table_reach(p.key, st, addr, size);
                 // a table entry's region that does not fit its pool this moment is bound smaller, down to 1 MB, rather than to
                 // nothing: bound to nothing, then bound again the next frame, its reads flip between the data and 0 and the picture
                 // between bright and dark (past what is bound the shaders' search goes on to the page table)

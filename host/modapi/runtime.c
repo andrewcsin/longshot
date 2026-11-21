@@ -684,7 +684,7 @@ void modrt_free_values(ModRt *m) {
     /* (a Promise never settled stays pending: nothing of the mod's runs after its stop) */
     for (int i = 0; i < m->npromises; i++)
         JS_FreeValue(m->cx, m->promises[i].resolve), JS_FreeValue(m->cx, m->promises[i].reject),
-            JS_FreeValue(m->cx, m->promises[i].parts);
+            JS_FreeValue(m->cx, m->promises[i].parts), modrt_promise_gone(m->promises[i].id);   /* (a reader lets its go) */
     m->npromises = 0;
     JS_FreeValue(m->cx, m->call_promise);
     m->call_promise = JS_UNDEFINED;

@@ -17,11 +17,13 @@
 
    A map's placements are not kept: each call finds the map's files on the reader thread, among Banc/'s folders as the
    RomFS has them (the game's and the ones only a mod's layer has), reads them and delivers the JSON in parts of about
-   MODREAD_PART bytes (modrt_settle_part: each parsed at an acquire phase of its own, under the frame's budget), waiting
+   MODREAD_PART bytes (modrt_settle_part: parsed as settlements, within each frame's settlement budget), waiting
    while the answers not yet taken pass MODREAD_PENDING; at most MODREAD_PLACED_MAX bytes together (LimitError past it).
    A map neither file of which is there is null; one whose file cannot be read, is broken, or is out of memory is refused
-   whole (HostError): what was delivered of it is dropped, never given as the map. With no call (no mod granted content.read uses it), nothing here runs:
-   no thread, no listing, no read (gate 5). docs/dev/reference/content.md#reading-the-merged-data. */
+   whole (HostError): what was delivered of it is dropped, never given as the map. A mod that stops while its map is read
+   lets it go: bindings.c tells the reader (read_gone), which drops the request or stops it, freeing what it holds.
+
+   With no call (no mod granted content.read uses it), nothing here runs: no thread, no listing, no read (gate 5). docs/dev/reference/content.md#reading-the-merged-data. */
 #include "modrt.h"
 #include "modrt_internal.h"
 #include "mod_read.h"
@@ -78,6 +80,9 @@ static SRWLOCK lock = SRWLOCK_INIT;
 static CONDITION_VARIABLE work = CONDITION_VARIABLE_INIT;
 static Job queue[MODREAD_QUEUE];
 static int qhead, qcount, thread_made, running;   /* (running: a request taken and not settled yet) */
+static CONDITION_VARIABLE taken = CONDITION_VARIABLE_INIT;   /* (answers taken by the frames, or a Promise let go) */
+static lsapi_promise current;   /* (the running request's Promise; current_gone once its mod let it go: it stops) */
+static int current_gone;
 
 /* ---- the names (main thread, listed once) ---- */
 
@@ -352,10 +357,41 @@ static int banc_folders(Folders *f, const char **why) {
 }
 
 /* a part of the answer delivered: json (a JSON array's text, taken over) once the answers not yet taken are below
-   MODREAD_PENDING (the frames take them: each part parsed at an acquire phase of its own). 0 out of memory */
+   MODREAD_PENDING (the frames take them, within each frame's settlement budget), woken when they are taken or its Promise
+   is let go. 1, 0 out of memory, -1 when the Promise was let go (its mod stopped: json freed, nothing settled) */
 static int deliver(lsapi_promise p, char *json, size_t len, int last) {
-    while (modrt_settled_bytes() > MODREAD_PENDING) Sleep(1);
+    AcquireSRWLockExclusive(&lock);
+    while (!current_gone && modrt_settled_bytes() > MODREAD_PENDING) SleepConditionVariableSRW(&taken, &lock, 100, 0);
+    const int gone = current_gone;
+    ReleaseSRWLockExclusive(&lock);
+    if (gone) {
+        free(json);
+        return -1;
+    }
     return modrt_settle_part(p, json, len, last);
+}
+
+/* 1 when the running request's Promise was let go (its mod stopped): its work stops, what it holds freed */
+static int let_go(void) {
+    AcquireSRWLockExclusive(&lock);
+    const int gone = current_gone;
+    ReleaseSRWLockExclusive(&lock);
+    return gone;
+}
+
+/* (bindings.c's hooks, on the main thread) a Promise let go: a request waiting for it dropped, the running one stopped */
+static void read_gone(uint64_t id) {
+    AcquireSRWLockExclusive(&lock);
+    for (int i = 0; i < qcount; i++)
+        if (queue[(qhead + i) % MODREAD_QUEUE].promise == id) queue[(qhead + i) % MODREAD_QUEUE].promise = 0;
+    if (running && current == id) current_gone = 1;
+    WakeAllConditionVariable(&taken);
+    ReleaseSRWLockExclusive(&lock);
+}
+static void read_taken(void) {
+    AcquireSRWLockExclusive(&lock);
+    WakeAllConditionVariable(&taken);
+    ReleaseSRWLockExclusive(&lock);
 }
 
 /* json's array closed (a "]" after its members): 0 out of memory, json freed */
@@ -396,13 +432,14 @@ static void placements(Job *j) {
     char *json = NULL;
     size_t len = 0, total = 0;
     int count = 0, in_part = 0, parts = 0;
-    for (int l = 0; l < 2 && st == LSAPI_OK; l++) {
+    int gone = 0;
+    for (int l = 0; l < 2 && st == LSAPI_OK && !(gone = let_go()); l++) {
         if (!path[l]) continue;
         size_t n = 0;
         uint8_t *data = hos_zs_read(path[l], &n, MODREAD_FILE);
         if (!data) st = LSAPI_E_HOST, snprintf(msg, sizeof msg, "%s: it cannot be read or decompressed", rel[l]);
         uint32_t next = 0;
-        for (int r = 2; data && r == 2 && st == LSAPI_OK;) {
+        for (int r = 2; data && r == 2 && st == LSAPI_OK && !gone;) {
             if (!json && (json = (char *)malloc(2))) json[0] = '[', json[1] = 0, len = 1, in_part = 0;
             if (!json) {
                 st = LSAPI_E_HOST, snprintf(msg, sizeof msg, "out of memory");
@@ -416,20 +453,28 @@ static void placements(Job *j) {
                                                                "options.param or options.actor)", j->key, (size_t)MODREAD_PLACED_MAX >> 10);
             else if (len >= MODREAD_PART) {   /* (a part full: delivered, the next begun) */
                 total += len + 1, count += in_part, parts++;
-                if (!closed(&json, &len) || !deliver(j->promise, json, len, 0)) st = LSAPI_E_HOST, snprintf(msg, sizeof msg, "out of memory");
+                const int d = closed(&json, &len) ? deliver(j->promise, json, len, 0) : 0;
+                if (!d) st = LSAPI_E_HOST, snprintf(msg, sizeof msg, "out of memory");
+                gone = d < 0;
                 json = NULL;
             }
         }
         free(data);
     }
-    if (st == LSAPI_OK) {   /* (the last part: what is left, or an empty one) */
+    if (st == LSAPI_OK && !gone) {   /* (the last part: what is left, or an empty one) */
         if (!json && (json = (char *)malloc(2))) json[0] = '[', json[1] = 0, len = 1, in_part = 0;
         count += in_part, parts++;
-        if (!json || !closed(&json, &len) || !deliver(j->promise, json, len, 1)) st = LSAPI_E_HOST, snprintf(msg, sizeof msg, "out of memory");
+        const int d = json && closed(&json, &len) ? deliver(j->promise, json, len, 1) : 0;
+        if (!d) st = LSAPI_E_HOST, snprintf(msg, sizeof msg, "out of memory");
+        gone = d < 0;
         json = NULL;
     }
     free(json);
     free(path[0]), free(path[1]);
+    if (gone) {   /* (its mod let it go: nothing settled, nothing kept) */
+        hos_log_at(MODRT_LOG_INFO, "mods: content.read: map %s: let go (the mod that asked stopped)", j->key);
+        return;
+    }
     if (st != LSAPI_OK) {   /* (refused whole: the parts delivered are dropped with the Promise's refusal) */
         hos_log_at(MODRT_LOG_WARN, "mods: content.read: %s", msg);
         lsapi_host_settle(j->promise, st, NULL, msg);
@@ -491,9 +536,9 @@ static DWORD WINAPI reader_main(LPVOID arg) {
         while (!qcount) SleepConditionVariableSRW(&work, &lock, INFINITE, 0);
         Job j = queue[qhead];
         qhead = (qhead + 1) % MODREAD_QUEUE, qcount--;
-        running = 1;
+        running = 1, current = j.promise, current_gone = 0;
         ReleaseSRWLockExclusive(&lock);
-        run(&j);
+        if (j.promise) run(&j);   /* (0: its mod let it go while it waited) */
         free(j.key);
         AcquireSRWLockExclusive(&lock);
         running = 0;
@@ -523,7 +568,7 @@ static lsapi_status enqueue(lsapi_ctx *ctx, Job *j, const char *key, size_t klen
         st = LSAPI_E_LIMIT;
     } else if (!thread_made) {
         HANDLE t = CreateThread(NULL, (SIZE_T)1 << 20, reader_main, NULL, 0, NULL);
-        if (t) CloseHandle(t), thread_made = 1;
+        if (t) CloseHandle(t), thread_made = 1, modrt_promise_hooks(read_gone, read_taken);
         else modrt_message(ctx, "the reader thread could not be started"), st = LSAPI_E_HOST;
     }
     if (st == LSAPI_OK) {

@@ -1612,9 +1612,17 @@ static void promise_free(ModRt *m, ModRtPromise *p) {
     JS_FreeValue(m->cx, p->parts);
 }
 
+/* (the host's readers told of a Promise let go unsettled, and of the settled answers taken: modrt_promise_hooks) */
+static void (*promise_gone_fn)(uint64_t id);
+static void (*settled_taken_fn)(void);
+void modrt_promise_hooks(void (*gone)(uint64_t id), void (*taken)(void)) { promise_gone_fn = gone, settled_taken_fn = taken; }
+void modrt_promise_gone(uint64_t id) {
+    if (promise_gone_fn) promise_gone_fn(id);
+}
+
 static void promise_drop(ModRt *m, uint64_t id) {
     ModRtPromise p;
-    if (promise_take(m, id, &p)) promise_free(m, &p);
+    if (promise_take(m, id, &p)) promise_free(m, &p), modrt_promise_gone(id);
 }
 
 /* The settlements waiting for the next acquire phase: from any thread, under a short spin lock */
@@ -1721,6 +1729,7 @@ void modrt_promises_settle(void) {
             if (!settled_first) settled_last = &tail->next;
             settled_first = list;
             __atomic_clear(&settled_lock, __ATOMIC_RELEASE);
+            if (settled_taken_fn) settled_taken_fn();
             return;
         }
         Settled *s = list;
@@ -1737,9 +1746,17 @@ void modrt_promises_settle(void) {
             for (int i = 0; m && !pp && i < m->npromises; i++)
                 if (m->promises[i].id == s->id) pp = &m->promises[i];
             if (m) JS_UpdateStackTop(m->rt);
-            if (pp && !settle_part(m, pp, s)) {
-                promise_drop(m, s->id);
-                modrt_fault(m, "a Promise's settlement", "its value could not be made: out of memory");
+            if (pp && !settle_part(m, pp, s) && promise_take(m, s->id, &p)) {   /* (refused: LimitError, its parts let go) */
+                JS_FreeValue(m->cx, p.parts);
+                p.parts = JS_UNDEFINED;
+                JS_RunGC(m->rt);
+                throw_error(m, LSAPI_E_LIMIT, 0, NULL, "the answer does not fit in the mod's heap (%zu MB): ask for less",
+                            m->heap.limit >> 20);
+                JSValue err = JS_GetException(m->cx);
+                modrt_call(m, p.reject, 1, &err, "a Promise's continuation", MODRT_CALLBACK_NS);
+                JS_FreeValue(m->cx, err);
+                promise_free(m, &p);
+                modrt_promise_gone(s->id);
             }
             m = NULL;
         }
@@ -1777,6 +1794,7 @@ void modrt_promises_settle(void) {
         free(s->text);
         free(s);
     }
+    if (settled_taken_fn) settled_taken_fn();
 }
 
 /* ---- filters (spec 8.2): a draft of a record handed to each filter in turn, and read back ---- */

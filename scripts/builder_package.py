@@ -17,7 +17,7 @@ data is involved. Python's standard library only.
         of compiling them. --renhdrum: renhdrum.dll (scripts/renhdrum.py build), as tools\\third_party\\renhdrum\\renhdrum.dll,
         which a player's build places beside the game (nx2/build.py) for the controllers RenHDrum plays (host/vibration.h).
         --longshot-ts: liblongshot_ts.a for Windows (scripts/longshot_ts.py build --target windows), as
-        tools\host\ts\lib\windows\liblongshot_ts.a, which a player's build links into the game: its TypeScript compiler
+        tools\\host\\ts\\lib\\windows\\liblongshot_ts.a, which a player's build links into the game: its TypeScript compiler
         (host/modapi/ts.c). The vendored crates it is built from (third_party/oxc/vendor) stay out, but for their licences
     python -I scripts/builder_package.py zip <package folder> <version> --setup <setup exe> --out <zip>
         LongshotBuilder-<version>-windows-x64.zip: LongshotBuilder.exe (the setup), LongshotBuilder\\ (the package),

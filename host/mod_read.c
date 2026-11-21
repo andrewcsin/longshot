@@ -417,8 +417,8 @@ static int dict_get(const Doc *x, uint32_t off, const char *key, uint8_t *type, 
     return 0;
 }
 
-int mod_read_placements_json(const uint8_t *data, size_t n, const char *layer, const char *param, char **json, size_t *len,
-                             int *count, const char **why) {
+int mod_read_placements_json(const uint8_t *data, size_t n, const char *layer, const char *file, const char *param,
+                             char **json, size_t *len, int *count, const char **why) {
     Doc x;
     uint32_t root = 0, actors = 0;
     uint8_t t;
@@ -449,6 +449,7 @@ int mod_read_placements_json(const uint8_t *data, size_t n, const char *layer, c
         put_str(&o, g, gl);
         puts_(&o, ",\"layer\":");
         put_str(&o, layer, strlen(layer));
+        if (file) puts_(&o, ",\"file\":"), put_str(&o, file, strlen(file));
         puts_(&o, ",\"position\":");
         if (dict_get(&x, a, "Translate", &tt, &tv) && tt == 0xC0) node(&x, &o, tt, tv, 1);
         else puts_(&o, "[0,0,0]");

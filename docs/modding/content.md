@@ -243,6 +243,29 @@ contents). Its id is made of your mod's id, the map's file and your id, so it is
 names it as `<map>/<its id without 0x>` when the game saves it as a check. **New maps** are not possible: a map is terrain,
 baked collision and lighting nobody can make yet.
 
+## Changing the game's placements
+
+```ts
+import { change } from "longshot/content";
+
+change({
+  file: "Banc/KokiriForest/KokiriForest_Child_Dynamic.bcett.byml.zs",   // the placement's file, as read.placements gives it
+  placement: "00a1b2c3d4e5f607",                                        // its id
+  actor: "Obj_Heart_Piece",                                             // what is placed there from now on (optional)
+  params: { NextStartPosName: "Exit_02" },                              // keys of its Dynamic it has (optional)
+});
+```
+
+Changes one of the game's own placements: its actor (`Gyaml`) and keys of its own parameters (`Dynamic`) that it already
+has, each value a string, a number or a boolean. Its `file` and `placement` are what
+[`read.placements`](#reading-the-games-data) gives (each placement's `file` and `id`): the entry reads a map's
+placements, decides, and keeps what to change in a setting marked `restart`; the content module reads that setting
+([settings in the content module](settings.md#in-the-content-module)) and declares the changes, which take effect at the
+next start. For an entrance randomizer (an exit's `NextBancParamNameChild`, `NextBancParamNameAdult`, `NextStartPosName`
+and `NextEventName`), a randomizer's freestanding items (the actor placed) and business scrubs (their
+`ScrubBusiness_ShopItemActorName0..2`). A placement the file does not have, or a key it lacks, is an error of the stage at
+the start (the patch says which): the mod's content is not added.
+
 ## Texts
 
 ```ts
@@ -330,7 +353,7 @@ const fr = await read.text("ActorMsg/PouchContent.msbt", "Obj_Rupee_Blue_Name", 
   its file with what it inherits filled in, and each file it names in that value's place, so a path read
   (`LifeParameters.MaxLife`) is the path `components` changes. `null` when the actor has no such component. For a value
   relative to the game's, `{ $mul: 2 }` in `components` is simpler: it is computed on the player's PC.
-- **`placements(map, { param })`**: the actors placed in one of the game's maps (`state().map`'s name:
+- **`placements(map, { param })`** (each with its `file`, which `change` names): the actors placed in one of the game's maps (`state().map`'s name:
   `KokiriForest_Child`, `InsideTheDekuTree`), from its `Banc/.../<map>_Dynamic` and `_Static` files as the layers serve
   them: each `{ id, actor, layer, position, params }`, `id` the placement id that `items.checked` names a check by and
   `rules.rewards` takes, `params` its placement's parameters (a chest's `Drop__DropActor`). `param` keeps the ones

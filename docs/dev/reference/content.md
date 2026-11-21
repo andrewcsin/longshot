@@ -219,3 +219,15 @@ Forest, with the log open:
   the game keeps for the session are (`content.flag`). A mod's own flags that only its script reads are
   `storage.save.flags` ([storage.md](../../modding/storage.md#save-flags)), kept beside the save, never in it.
 - **`:id` for flags**: `game.flags` and `flagChanged` take a flag's game name, not `owner/name:id`.
+
+## Changing the game's placements (`content.change`)
+
+A change is a set op of a placements patch (host/mod_patch.c `apply_place`: `set` by the placement's hash, at `Gyaml` or
+`Dynamic/<key>`, a key the placement has), one patch file a map file (`patches/change-<n>.json`), emitted after the
+mod's own placements. Its `file` is the RomFS path the reader found the map in (`content.read.placements` gives each
+placement's `file`), so the folder is never guessed. What a game run has to confirm: a changed exit (an entrance
+actor's `NextBancParamName*` and `NextStartPosName`, the research's `FieldAndDungeonEntranceEventRequestActor`, whose
+query `QueryBancChangeEventRequestArg` f_829df380 reads them) loads the new map at the named start position for both
+ages and the `_Alternative` variant; a start position the destination lacks; the preload anchors
+(`ChangeBancBeforehandAnchor`) left on the old destination; a freestanding heart piece's actor changed to an item actor;
+a business scrub's `ScrubBusiness_ShopItemActorName0` changed.

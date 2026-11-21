@@ -86,8 +86,9 @@ static void put_str(Buf *b, const char *s) {   /* a JSON string */
 }
 
 /* ---- the declarations */
-enum { K_ITEM, K_ACTOR, K_MODEL, K_PLACE, K_TEXT, K_FLAG, K_TREE, K_COUNT };
-static const char *const kinds[K_COUNT] = {"item", "actor", "model", "place", "text", "flag", "tree"};
+enum { K_ITEM, K_ACTOR, K_MODEL, K_PLACE, K_TEXT, K_FLAG, K_TREE, K_CHANGE, K_COUNT };
+static const char *const kinds[K_COUNT] = {"item", "actor", "model", "place", "text", "flag", "tree", "change"};
+#define NO_ID(k) ((k) == K_TEXT || (k) == K_CHANGE)   /* (a text is named by its label, a change by the placement's id) */
 
 typedef struct {
     int kind;
@@ -408,6 +409,66 @@ static int place_ok(ModContent *c, const ModJson *d, char *name, char *why, size
     return 1;
 }
 
+/* a placement's id as items.checked and content.read.placements give it: 16 hex digits, "0x" before them or not; 0 when not */
+static uint64_t placement_id(const char *s) {
+    if (!s) return 0;
+    if (s[0] == '0' && (s[1] == 'x' || s[1] == 'X')) s += 2;
+    if (strlen(s) != 16) return 0;
+    uint64_t v = 0;
+    for (int i = 0; i < 16; i++) {
+        const char ch = s[i];
+        const int d = ch >= '0' && ch <= '9' ? ch - '0' : ch >= 'a' && ch <= 'f' ? ch - 'a' + 10 : ch >= 'A' && ch <= 'F' ? ch - 'A' + 10 : -1;
+        if (d < 0) return 0;
+        v = v << 4 | (uint64_t)d;
+    }
+    return v;
+}
+
+/* a map's file of placements as the host's reader names it: Banc/<folder>/<map>_Dynamic.bcett.byml.zs or _Static */
+static int change_file_ok(const char *f) {
+    if (!f || strncmp(f, "Banc/", 5)) return 0;
+    const char *slash = strchr(f + 5, '/');
+    if (!slash || slash == f + 5 || slash - (f + 5) > 63 || strchr(slash + 1, '/')) return 0;
+    for (const char *p = f + 5; p < slash; p++)
+        if (!((*p >= 'A' && *p <= 'Z') || (*p >= 'a' && *p <= 'z') || (*p >= '0' && *p <= '9') || *p == '_')) return 0;
+    const char *base = slash + 1;
+    const size_t n = strlen(base);
+    static const char *const ends[] = {"_Dynamic.bcett.byml.zs", "_Static.bcett.byml.zs"};
+    for (int e = 0; e < 2; e++) {
+        const size_t el = strlen(ends[e]);
+        if (n <= el || n - el > 63 || strcmp(base + n - el, ends[e])) continue;
+        for (size_t i = 0; i < n - el; i++) {
+            const char ch = base[i];
+            if (!((ch >= 'A' && ch <= 'Z') || (ch >= 'a' && ch <= 'z') || (ch >= '0' && ch <= '9') || ch == '_')) return 0;
+        }
+        return 1;
+    }
+    return 0;
+}
+
+/* a change of one of the game's placements: its actor (Gyaml) and some of its parameters (Dynamic), keys it has */
+static int change_ok(const ModJson *d, char *name, char *why, size_t cap) {
+    static const char *const known[] = {"file", "placement", "actor", "params", NULL};
+    if (!only(d, known, "a change", why, cap)) return 0;
+    const char *actor = str_field(d, "actor");
+    if (!change_file_ok(str_field(d, "file")))
+        return say(why, cap, "a change's \"file\" is the placement's map file, as read.placements gives it "
+                   "(Banc/<folder>/<map>_Dynamic.bcett.byml.zs or _Static)");
+    const uint64_t id = placement_id(str_field(d, "placement"));
+    if (!id) return say(why, cap, "a change's \"placement\" is the placement's id: 16 hex digits (as content.read.placements gives it)");
+    if (mod_json_get(d, "actor") && (!actor || !game_name_ok(actor))) return say(why, cap, "a change's \"actor\" is an actor's game name");
+    const ModJson *params = mod_json_get(d, "params");
+    if (params && params->type != MOD_JSON_OBJECT) return say(why, cap, "a change's \"params\" is an object (keys of its Dynamic)");
+    for (const ModJson *m = params ? params->child : NULL; m; m = m->next) {
+        if (!game_name_ok(m->key)) return say(why, cap, "a change's params are keys of letters, digits and _ (\"%.40s\" is not)", m->key ? m->key : "");
+        if (m->type != MOD_JSON_STRING && m->type != MOD_JSON_NUMBER && m->type != MOD_JSON_TRUE && m->type != MOD_JSON_FALSE)
+            return say(why, cap, "a change's param \"%.40s\" is a string, a number or a boolean", m->key);
+    }
+    if (!actor && !(params && params->count)) return say(why, cap, "a change changes something: \"actor\", \"params\" or both");
+    snprintf(name, MOD_CONTENT_NAME, "0x%016llx", (unsigned long long)id);
+    return 1;
+}
+
 /* a tree's source: "AI/<name>.<kind>.ainb", a behaviour tree of the pack of the actor that uses it (mod_content_tree_rest:
    its "<kind>", as "action.root") */
 static const char *tree_rest(const char *from) {
@@ -510,10 +571,10 @@ int mod_content_declare(ModContent *c, const char *kind, const char *def, size_t
     char name[MOD_CONTENT_NAME] = "";
     const char *id = str_field(d, "id");
     int ok = d->type == MOD_JSON_OBJECT ? 1 : say(why, why_cap, "a declaration is an object");
-    if (ok && k != K_TEXT && (!id || !mod_content_id_ok(id)))
+    if (ok && !NO_ID(k) && (!id || !mod_content_id_ok(id)))
         ok = say(why, why_cap, "\"id\" is the mod's own name for it: a letter, then letters and digits, at most %d", MOD_CONTENT_ID);
-    for (int i = 0; ok && k != K_TEXT && i < c->n; i++)   /* (items and actors share their names; models and places their own) */
-        if (c->v[i].kind != K_TEXT && !strcmp(c->v[i].id, id) &&
+    for (int i = 0; ok && !NO_ID(k) && i < c->n; i++)   /* (items and actors share their names; models and places their own) */
+        if (!NO_ID(c->v[i].kind) && !strcmp(c->v[i].id, id) &&
             ((c->v[i].kind <= K_ACTOR && k <= K_ACTOR) || c->v[i].kind == k))
             ok = say(why, why_cap, "the id \"%s\" is this mod's %s already", id, kinds[c->v[i].kind]);
     if (ok) {
@@ -524,6 +585,7 @@ int mod_content_declare(ModContent *c, const char *kind, const char *def, size_t
         case K_PLACE: ok = place_ok(c, d, name, why, why_cap); break;
         case K_FLAG: ok = flag_ok(c, d, def, name, why, why_cap); break;
         case K_TREE: ok = tree_ok(c, d, name, why, why_cap); break;
+        case K_CHANGE: ok = change_ok(d, name, why, why_cap); break;
         default: ok = text_ok(d, name, why, why_cap); break;
         }
     }
@@ -543,7 +605,7 @@ int mod_content_declare(ModContent *c, const char *kind, const char *def, size_t
     Decl *e = &c->v[c->n++];
     memset(e, 0, sizeof *e);
     e->kind = k, e->def = copy, e->len = len, e->json = d;
-    snprintf(e->id, sizeof e->id, "%s", k == K_TEXT ? "" : id);
+    snprintf(e->id, sizeof e->id, "%s", NO_ID(k) ? "" : id);
     snprintf(e->name, sizeof e->name, "%s", name);
     if (out && cap) snprintf(out, cap, "%s", name);
     return 1;
@@ -769,6 +831,51 @@ static void numbers(const ModJson *v, double *out, double scale, double dflt) {
     for (; i < 3; i++) out[i] = dflt;
 }
 
+/* the changes of the game's placements: a patch of set ops for each map file they change, in their order */
+static int change_patches(const ModContent *c, Out *o) {
+    const char **files = (const char **)malloc(sizeof *files * (size_t)(c->n + 1));
+    int nfiles = 0;
+    if (!files) return 0;
+    for (int i = 0; i < c->n; i++) {
+        if (c->v[i].kind != K_CHANGE) continue;
+        const char *f = str_field(c->v[i].json, "file");
+        int seen = 0;
+        for (int k = 0; k < nfiles && !seen; k++) seen = !strcmp(files[k], f);
+        if (!seen) files[nfiles++] = f;
+    }
+    for (int f = 0; f < nfiles; f++) {
+        Buf b = {0};
+        int any = 0;
+        puts_(&b, "{\"description\": \"the content stage: changed placements\", \"target\": ");
+        put_str(&b, files[f]);
+        puts_(&b, ", \"placements\": [");
+        for (int i = 0; i < c->n; i++) {
+            const Decl *e = &c->v[i];
+            if (e->kind != K_CHANGE || strcmp(files[f], str_field(e->json, "file"))) continue;
+            const ModJson *actor = mod_json_get(e->json, "actor"), *params = mod_json_get(e->json, "params");
+            if (actor) {
+                putf(&b, "%s\n  {\"op\": \"set\", \"hash\": \"%s\", \"path\": \"Gyaml\", \"value\": ", any++ ? "," : "", e->name);
+                put_raw(&b, e, actor);
+                puts_(&b, "}");
+            }
+            for (const ModJson *m = params ? params->child : NULL; m; m = m->next) {
+                putf(&b, "%s\n  {\"op\": \"set\", \"hash\": \"%s\", \"path\": \"Dynamic/%s\", \"value\": ", any++ ? "," : "",
+                     e->name, m->key);
+                put_raw(&b, e, m);
+                puts_(&b, "}");
+            }
+        }
+        puts_(&b, "\n]}\n");
+        char rel[64];
+        snprintf(rel, sizeof rel, "patches/change-%d.json", f);
+        const int ok = !any || emit(o, rel, &b);
+        free(b.p);
+        if (!ok) return free(files), 0;
+    }
+    free(files);
+    return 1;
+}
+
 static int place_patches(const ModContent *c, Out *o) {
     /* each map file the placements go into, once, in their order */
     char (*files)[200] = (char (*)[200])malloc(sizeof *files * (size_t)(2 * c->n + 1));
@@ -985,7 +1092,7 @@ int mod_content_outputs(const ModContent *c, const ModContentGame *g, ModContent
     const char *paths[3] = {g->actor_info, g->game_actor_info, g->pouch_actor_info};
     for (int t = 0; ok && t < 3; t++)
         if (paths[t]) ok = rows_patch(c, paths[t], tables[t], &o);
-    ok = ok && texts_patches(c, g, &o) && place_patches(c, &o) && flags_patch(c, g, &o) && pack_specs(c, &o) && tree_specs(c, &o) &&
+    ok = ok && texts_patches(c, g, &o) && place_patches(c, &o) && change_patches(c, &o) && flags_patch(c, g, &o) && pack_specs(c, &o) && tree_specs(c, &o) &&
               assets(c, &o);
     if (!ok) say(why, why_cap, o.stopped ? "an output could not be written" : "out of memory");
     {   /* plan.json last: its presence says the outputs are whole */

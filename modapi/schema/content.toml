@@ -100,6 +100,16 @@ export type ContentPlace = {
   /** The map's file of dynamic placements (when left out) or of static ones. */
   readonly layer?: "dynamic" | "static";
 };
+export type ContentChange = {
+  /** The placement's map file, as `read.placements` gives it: `Banc/KokiriForest/KokiriForest_Child_Dynamic.bcett.byml.zs`. */
+  readonly file: string;
+  /** The game's placement changed, by its id: 16 hex digits, as `read.placements` and `items.checked` give it. */
+  readonly placement: string;
+  /** Its actor (`Gyaml`) from now on: a game name (the game's, or one this mod's `item` or `actor` gave). */
+  readonly actor?: string;
+  /** Keys of its own parameters (its `Dynamic`) and their new values: keys it has, as `read.placements` shows them. */
+  readonly params?: { readonly [key: string]: string | number | boolean };
+};
 export type ContentFlag = {
   /** The mod's own name for it: a letter, then letters and digits, at most 24. */
   readonly id: string;
@@ -176,6 +186,23 @@ layer? }` (docs/modding/content.md#placements)""" },
 ]
 ts = "place(def: ContentPlace): string"
 returns = { type = "string", doc = "The placement id, `0x` and 16 hex digits (the child's, when it is placed for both ages)." }
+
+[[function]]
+name = "change"
+since = "0.1"
+permission = "content.add"
+contexts = ["content"]
+doc = """Changes one of the game's own placements in a map: its actor (what is placed there) and some of its parameters, \
+keys it already has, by the placement's id (`read.placements` lists a map's, with their parameters). For an entrance \
+randomizer (an exit's destination parameters), a randomizer's freestanding items (the actor placed) and its business \
+scrubs (their stock's parameters). A placement the map's file does not have, or a key it lacks, is the stage's \
+error at the start: the mod's content is not added."""
+params = [
+  { name = "def", type = "value", doc = """The change: `{ file, placement, actor?, params? }` \
+(docs/modding/content.md#changing-the-games-placements)""" },
+]
+ts = "change(def: ContentChange): string"
+returns = { type = "string", doc = "The placement's id, `0x` and 16 hex digits." }
 
 [[function]]
 name = "text"

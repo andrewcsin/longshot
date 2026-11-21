@@ -17,6 +17,8 @@ import { fileURLToPath, pathToFileURL } from "node:url";
 import { ApiError, services } from "./services.js";
 import { compileFile, isTypeScript, isTypeScriptMod, loadCompiler, resolveSourceImport } from "./compile.js";
 
+// (content.change's file: a map's file of placements, as the host's reader names it)
+const CHANGE_FILE = /^Banc\/[A-Za-z0-9_]{1,63}\/[A-Za-z0-9_]{1,63}_(Dynamic|Static)\.bcett\.byml\.zs$/;
 export const CONTENT_MODULES = new Set(["longshot", "longshot/log", "longshot/content", "longshot/settings"]);
 const ID_MAX = 24;
 const NAME_MAX = 64;
@@ -227,7 +229,7 @@ export class ContentPlan {
 
   /** One declaration: its result (a game name, a placement id, a label), or throws an Error saying why. */
   declare(kind, def) {
-    if (!["item", "actor", "model", "place", "text", "flag", "tree"].includes(kind))
+    if (!["item", "actor", "model", "place", "text", "flag", "tree", "change"].includes(kind))
       throw new Error(`"${kind}" is not a kind of content`);
     if (this.decls.length >= DECLS_MAX)
       throw new Error(`a mod declares at most ${DECLS_MAX} things`);
@@ -236,16 +238,17 @@ export class ContentPlan {
     if (!isObject(def))
       throw new Error("a declaration is an object");
     const id = def.id;
-    if (kind !== "text" && (typeof id !== "string" || !ID.test(id) || id.length > ID_MAX))
+    const noId = kind === "text" || kind === "change";   // (a text is named by its label, a change by the placement's id)
+    if (!noId && (typeof id !== "string" || !ID.test(id) || id.length > ID_MAX))
       throw new Error(`"id" is the mod's own name for it: a letter, then letters and digits, at most ${ID_MAX}`);
     for (const d of this.decls)
-      if (kind !== "text" && d.kind !== "text" && d.id === id
+      if (!noId && d.kind !== "text" && d.kind !== "change" && d.id === id
           && ((["item", "actor"].includes(d.kind) && ["item", "actor"].includes(kind)) || d.kind === kind))
         throw new Error(`the id "${id}" is this mod's ${d.kind} already`);
     const name = kind === "item" || kind === "actor" ? this._actor(def, kind === "item")
       : kind === "model" ? this._model(def) : kind === "place" ? this._place(def) : kind === "flag" ? this._flag(def) : kind === "tree" ? this._tree(def)
-      : this._text(def);
-    this.decls.push({ kind, id: kind === "text" ? "" : id, name, def });
+      : kind === "change" ? this._change(def) : this._text(def);
+    this.decls.push({ kind, id: noId ? "" : id, name, def });
     return name;
   }
 
@@ -306,6 +309,29 @@ export class ContentPlan {
     const child = d.age !== "adult", adult = d.age !== "child";
     return [child && `Banc/${d.map}/${d.map}_Child_${layer}.bcett.byml.zs`, adult && `Banc/${d.map}/${d.map}_Adult_${layer}.bcett.byml.zs`]
       .filter(Boolean);
+  }
+
+  _change(d) {
+    only(d, ["file", "placement", "actor", "params"], "a change");
+    if (typeof d.file !== "string" || !CHANGE_FILE.test(d.file))
+      throw new Error("a change's \"file\" is the placement's map file, as read.placements gives it "
+        + "(Banc/<folder>/<map>_Dynamic.bcett.byml.zs or _Static)");
+    const m = typeof d.placement === "string" ? /^(?:0[xX])?([0-9a-fA-F]{16})$/.exec(d.placement) : null;
+    if (!m || /^0+$/.test(m[1]))
+      throw new Error("a change's \"placement\" is the placement's id: 16 hex digits (as content.read.placements gives it)");
+    if (d.actor !== undefined && (typeof d.actor !== "string" || !GAME_NAME.test(d.actor)))
+      throw new Error("a change's \"actor\" is an actor's game name");
+    if (d.params !== undefined && !isObject(d.params))
+      throw new Error("a change's \"params\" is an object (keys of its Dynamic)");
+    for (const [k, v] of Object.entries(d.params ?? {})) {
+      if (!GAME_NAME.test(k))
+        throw new Error(`a change's params are keys of letters, digits and _ ("${k.slice(0, 40)}" is not)`);
+      if (!["string", "number", "boolean"].includes(typeof v))
+        throw new Error(`a change's param "${k.slice(0, 40)}" is a string, a number or a boolean`);
+    }
+    if (d.actor === undefined && !Object.keys(d.params ?? {}).length)
+      throw new Error("a change changes something: \"actor\", \"params\" or both");
+    return "0x" + m[1].toLowerCase();
   }
 
   _place(d) {
@@ -522,6 +548,22 @@ export class ContentPlan {
       }
       out[`patches/place-${fi}.json`] = { description: "the content stage: placements", target: file, placements };
     });
+    const changeFiles = [];
+    for (const d of this.decls)
+      if (d.kind === "change" && !changeFiles.includes(d.def.file))
+        changeFiles.push(d.def.file);
+    changeFiles.forEach((file, fi) => {
+      const placements = [];
+      for (const d of this.decls) {
+        if (d.kind !== "change" || d.def.file !== file)
+          continue;
+        if (d.def.actor !== undefined)
+          placements.push({ op: "set", hash: d.name, path: "Gyaml", value: d.def.actor });
+        for (const [k, v] of Object.entries(d.def.params ?? {}))
+          placements.push({ op: "set", hash: d.name, path: `Dynamic/${k}`, value: v });
+      }
+      out[`patches/change-${fi}.json`] = { description: "the content stage: changed placements", target: file, placements };
+    });
     const flags = this.decls.filter((d) => d.kind === "flag");
     if (flags.length && romfs.flags)
       out["patches/flags.json"] = { description: "the content stage: new flags", target: romfs.flags, flags: flags.map((d) => ({
@@ -588,6 +630,8 @@ export class ContentPlan {
         for (const f of ContentPlan.placeFiles(d.def))
           if (!romfs.maps.includes(f))
             problems.push(`placement ${d.id}: ${f} is not a file of the game's: it is not added`);
+      if (d.kind === "change" && romfs.maps && !romfs.maps.includes(d.def.file))
+        problems.push(`change of ${d.name}: ${d.def.file} is not a file of the game's: it is not made`);
       if (d.kind === "flag" && !romfs.flags)
         problems.push(`flag ${d.id}: the game has no flag list (GameData/GameDataList): it is not added`);
       if (d.kind === "place" && romfs.actors && !romfs.actors.includes(d.def.actor) && !mine.has(d.def.actor))
@@ -775,7 +819,11 @@ export class FakeContentData {
       this.placed = Object.fromEntries(Object.entries(placements).map(([map, list]) => [map, list.map((p) => {
         if (!p || typeof p.id !== "string" || !/^[0-9a-f]{16}$/.test(p.id) || typeof p.actor !== "string")
           throw new Error(`contentData(): a placement of ${map} has an id (16 lower-case hex digits) and an actor`);
-        return { id: p.id, actor: p.actor, layer: p.layer ?? "dynamic", position: p.position ?? [0, 0, 0], params: p.params ?? {} };
+        const layer = p.layer ?? "dynamic";
+        // (its file, as the host's reader names it: Banc/<folder>/<map>_<Dynamic|Static>; the folder the map's name
+        //  without its age when the test gives none)
+        const file = p.file ?? `Banc/${map.replace(/_(Child|Adult)$/, "")}/${map}_${layer === "static" ? "Static" : "Dynamic"}.bcett.byml.zs`;
+        return { id: p.id, actor: p.actor, layer, file, position: p.position ?? [0, 0, 0], params: p.params ?? {} };
       })]));
     }
     if (components !== undefined) {
@@ -924,8 +972,23 @@ export class FakeContentData {
     const list = this.placed[map];
     if (!list)
       return null;
-    void outputs;
-    return structuredClone(list.filter((p) => param === undefined || Object.hasOwn(p.params ?? {}, param)));
+    // (the mods' changes of these placements, as the layers serve the map's files after them: content.change's patches)
+    const now = structuredClone(list);
+    for (const out of outputs)
+      for (const [rel, patch] of Object.entries(out ?? {})) {
+        if (!rel.startsWith("patches/change-") || !Array.isArray(patch?.placements))
+          continue;
+        for (const op of patch.placements) {
+          const p = now.find((x) => x.file === patch.target && "0x" + x.id === op.hash);
+          if (!p)
+            continue;
+          if (op.path === "Gyaml")
+            p.actor = op.value;
+          else if (op.path.startsWith("Dynamic/") && Object.hasOwn(p.params ?? {}, op.path.slice(8)))
+            p.params[op.path.slice(8)] = op.value;
+        }
+      }
+    return now.filter((p) => param === undefined || Object.hasOwn(p.params ?? {}, param));
   }
 
   actorName(what, actor, options, outputs = []) {

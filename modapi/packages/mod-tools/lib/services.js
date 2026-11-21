@@ -337,6 +337,7 @@ export const services = {
   "content.place": (game, def) => game._contentDeclare("place", def),
   "content.flag": (game, def) => game._contentDeclare("flag", def),
   "content.text": (game, def) => game._contentDeclare("text", def),
+  "content.change": (game, def) => game._contentDeclare("change", def),
   "content.tree": (game, def) => game._contentDeclare("tree", def),
   // (longshot/content's read: checked at the call, settled at the next frame, as the reader thread's; lib/fake-content.js)
   "content.read.row": (game, ...a) => {

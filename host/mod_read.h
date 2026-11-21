@@ -45,10 +45,11 @@ int mod_read_doc_json(const uint8_t *data, size_t n, char **json, size_t *len, c
    parameters) as the members of a JSON array, appended to *json (malloc'd and grown, *len its length, *count the members
    so far: each after the first comma-separated), each {"id": 16 lower-case hex digits, "actor", "layer": layer,
    "position": [x, y, z], "params": the Dynamic by the rules above, {} without one}. An actor without a Gyaml or a Hash is
-   left out; param non-NULL keeps only those whose Dynamic has that key. The whole is at most MOD_READ_PLACEMENTS_JSON
-   bytes. 1, or -1 with *why (no BYML, no Actors, broken, too large) */
-int mod_read_placements_json(const uint8_t *data, size_t n, const char *layer, const char *param, char **json, size_t *len,
-                             int *count, const char **why);
+   left out; param non-NULL keeps only those whose Dynamic has that key. With file non-NULL each has "file": file too
+   (the map's file in the RomFS, which content.change names). The whole is at most MOD_READ_PLACEMENTS_JSON bytes. 1, or
+   -1 with *why (no BYML, no Actors, broken, too large) */
+int mod_read_placements_json(const uint8_t *data, size_t n, const char *layer, const char *file, const char *param,
+                             char **json, size_t *len, int *count, const char **why);
 
 typedef struct ModReadTexts ModReadTexts;
 /* A text archive over sarc[0..n) (taken over, as mod_read_table's), or NULL with *why (not a SARC archive) */

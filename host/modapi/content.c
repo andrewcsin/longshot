@@ -58,6 +58,7 @@ lsapi_status lsapi_impl_content_model(lsapi_ctx *ctx, lsapi_json def, lsapi_str 
 lsapi_status lsapi_impl_content_place(lsapi_ctx *ctx, lsapi_json def, lsapi_str *out) { return declare(ctx, "place", def, out); }
 lsapi_status lsapi_impl_content_text(lsapi_ctx *ctx, lsapi_json def, lsapi_str *out) { return declare(ctx, "text", def, out); }
 lsapi_status lsapi_impl_content_flag(lsapi_ctx *ctx, lsapi_json def, lsapi_str *out) { return declare(ctx, "flag", def, out); }
+lsapi_status lsapi_impl_content_change(lsapi_ctx *ctx, lsapi_json def, lsapi_str *out) { return declare(ctx, "change", def, out); }
 lsapi_status lsapi_impl_content_tree(lsapi_ctx *ctx, lsapi_json def, lsapi_str *out) { return declare(ctx, "tree", def, out); }
 
 /* ---- the names the runtime knows: every mod's declarations, for items.grant("owner/name:id") and actors.list ---- */
@@ -379,18 +380,18 @@ static int content_stage(const char *id, const char *romfs_dir, const char *cach
         mod_content_free(c);
         return 0;
     }
-    int counts[6] = {0};
+    int counts[7] = {0};
     for (int i = 0; i < mod_content_count(c); i++) {
         const char *kind;
         mod_content_entry(c, i, &kind, NULL, NULL);
         counts[!strcmp(kind, "item") ? 0 : !strcmp(kind, "actor") ? 1 : !strcmp(kind, "model") ? 2 : !strcmp(kind, "place") ? 3
-               : !strcmp(kind, "flag") ? 5 : 4]++;
+               : !strcmp(kind, "flag") ? 5 : !strcmp(kind, "change") ? 6 : 4]++;
     }
     if (counts[5] && !f.flags[0])
         hos_log_at(MODRT_LOG_WARN, "mods: %s: content: the game has no GameData/GameDataList file: its %d flags are not added", id,
                    counts[5]);
-    hos_log_at(MODRT_LOG_INFO, "mods: %s: content: %d items, %d actors, %d models, %d placements, %d texts, %d flags (%s%s), %.1f ms",
-               id, counts[0], counts[1], counts[2], counts[3], counts[4], counts[5], ran ? "its module run" : "the plan kept",
+    hos_log_at(MODRT_LOG_INFO, "mods: %s: content: %d items, %d actors, %d models, %d placements, %d changed, %d texts, %d flags (%s%s), %.1f ms",
+               id, counts[0], counts[1], counts[2], counts[3], counts[6], counts[4], counts[5], ran ? "its module run" : "the plan kept",
                made ? (files ? ", made now" : ", nothing to make") : ", made before", (double)(hos_now_ns() - t0) / 1e6);
     for (int a = 0; a < nadded; a++)   /* (dev mode's rebuild: the new declarations in the start's place) */
         if (!strcmp(added[a].mod, id)) {

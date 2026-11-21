@@ -252,7 +252,7 @@ static void run(Job *j) {
                 size_t n = 0;
                 uint8_t *data = hos_zs_read(path, &n, MODREAD_FILE);
                 files++;
-                if (!data || mod_read_placements_json(data, n, names[l], j->file[0] ? j->file : NULL, &json, &len, &count, &why) < 0)
+                if (!data || mod_read_placements_json(data, n, names[l], rel, j->file[0] ? j->file : NULL, &json, &len, &count, &why) < 0)
                     hos_log_at(MODRT_LOG_WARN, "mods: content.read: %s: %s", rel, data ? why : "it cannot be read or decompressed");
                 free(data);
                 break;   /* (a map's file is in one folder) */

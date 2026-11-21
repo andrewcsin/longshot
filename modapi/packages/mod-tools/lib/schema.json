@@ -1,6 +1,6 @@
 {
  "generated": "modapi/generate.py from modapi/schema/*.toml; do not edit",
- "schemaSha256": "e6dce735a06485d8451aa09d8b15e0670dcdb186b723272acce31ec4760f2a73",
+ "schemaSha256": "9e9409687a1b6a891aa14c60e136447eb399438fce2a7ed83ee2acb3f526475c",
  "version": "0.1",
  "modules": [
   {
@@ -718,6 +718,10 @@
   },
   {
    "name": "content.actor",
+   "kind": "function"
+  },
+  {
+   "name": "content.change",
    "kind": "function"
   },
   {
@@ -10165,6 +10169,45 @@
       "content"
      ],
      "feature": "content.place",
+     "params": [
+      {
+       "name": "def",
+       "type": {
+        "kind": "value"
+       },
+       "variadic": false,
+       "structured": true,
+       "record": null,
+       "optional": false
+      }
+     ],
+     "returns": {
+      "kind": "string"
+     },
+     "async": false,
+     "callback": null,
+     "subscribes": false,
+     "cache": null,
+     "unknownName": null,
+     "throws": [
+      "ArgumentError",
+      "ContextError",
+      "PermissionError",
+      "NotAvailableError"
+     ],
+     "interface": null,
+     "handle": null,
+     "method": null,
+     "dispose": false
+    },
+    {
+     "name": "change",
+     "path": "content.change",
+     "permission": "content.add",
+     "contexts": [
+      "content"
+     ],
+     "feature": "content.change",
      "params": [
       {
        "name": "def",

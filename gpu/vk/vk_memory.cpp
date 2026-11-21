@@ -1258,6 +1258,13 @@ struct Capture {
     // (indices into pages, a part of late: the pages found late only at the take, capture_late_at_replay. Their copy keeps
     // the CPU's words as they were at the submit and takes the GPU's from the write-backs since: late_fix_build)
     std::vector<uint32_t> late_new;
+    // (the copy's ok flags, owned here so the copy helpers (not the submitting thread) can fill them: the async copy)
+    std::vector<uint8_t> ok;
+    // (the async copy: the parts not done yet (copy_helpers.mu), owned here so the helpers can decrement it; the take waits
+    // for it to reach 0 on copy_helpers.done and then runs capture_copy_finish. copy_pending: the copy is in flight (the
+    // take waits); false: the copy is done (synchronous, or the take has finished it)
+    std::unique_ptr<int> copy_left;
+    bool copy_pending = false;
 };
 // (the staging blocks, kept for the next capture: a fresh 20 MB block is ~5000 page faults on the game's thread)
 std::mutex stage_mu;   // (a leaf lock)
@@ -2242,6 +2249,13 @@ inline void copy_fence() {
 void* (*volatile guarded_memcpy)(void*, const void*, size_t) = std::memcpy;
 inline void copy_fence() {}
 #endif
+/// (longshot) Whether the capture's copy is queued to the copy helpers (the submitting thread does none of it and is not
+/// blocked on it; the take of the capture waits for it). On by default; RX_VK_CAPTURE_ASYNC=0: the synchronous copy, as
+/// before (the submitting thread does part 0 and waits for the helpers).
+bool capture_async_on() {
+    static const int v = getenv("RX_VK_CAPTURE_ASYNC") ? atoi(getenv("RX_VK_CAPTURE_ASYNC")) : 1;
+    return v != 0;
+}
 #ifdef _WIN32
 __declspec(noinline) bool guarded_copy(void* dst, const void* src, size_t n) {
     __try {
@@ -2346,6 +2360,11 @@ void copy_helper_main() {
             w = copy_helpers.parts.front();
             copy_helpers.parts.pop_front();
         }
+        if (cap_shutting_down.load(std::memory_order_acquire)) {   // (at exit: the capture's pages and ok flags go with the
+            std::lock_guard lk(copy_helpers.mu);   // static destruction, so the copy is skipped; the count is let go so a take
+            if (--*w.left == 0) copy_helpers.done.notify_all();   // still waiting (its capture alive until then) can finish it)
+            continue;
+        }
         copy_part(w);
         std::lock_guard lk(copy_helpers.mu);
         if (--*w.left == 0) copy_helpers.done.notify_all();
@@ -2394,10 +2413,60 @@ void copy_split(CopyPart whole, int64_t n) {
     }
     copy_helpers.done.wait(lk, [&] { return left == 0; });
 }
+/// (longshot) whole's n copies in helpers + 1 parts, all queued for the helpers: the calling thread does none of them and
+/// returns at once (the game's thread, at the submit, is not blocked on the copy). *left (copy_helpers.mu) counts the parts
+/// not done yet, set to the parts' number before they are queued; the take of the capture (memory_take_capture, in order)
+/// waits for it to reach 0 on copy_helpers.done and then runs capture_copy_finish. The helpers and the done signal are the
+/// pool's, shared with copy_split's synchronous callers. Returns false when it ran the copy itself (no helpers, or under
+/// 128 copies where waking the helpers costs more than they save): the caller runs capture_copy_finish at once then.
+bool copy_split_async(CopyPart whole, int64_t n) {
+    const int helpers = capture_copy_helpers();
+    if (!helpers || n < 128) {   // (as copy_split's: the caller runs it, and finds copy_pending false)
+        whole.i0 = 0, whole.i1 = n;
+        copy_part(whole);
+        return false;
+    }
+    const int k = helpers + 1;
+    auto part = [&](int i) {
+        CopyPart w = whole;
+        w.i0 = n * i / k, w.i1 = n * (i + 1) / k;
+        return w;
+    };
+    {
+        std::lock_guard lk(copy_helpers.mu);
+        if (whole.left) *whole.left = k;   // (before the parts are queued: the helpers decrement it as they finish)
+        if (!copy_helpers.started) {
+            copy_helpers.started = true;
+            for (int i = 0; i < helpers; i++) std::thread(copy_helper_main).detach();
+        }
+        for (int i = 0; i < k; i++) copy_helpers.parts.push_back(part(i));
+    }
+    copy_helpers.cv.notify_all();
+    return true;
+}
 void copy_pages(const uint32_t* pages, int64_t n, uint8_t* out, uint8_t* ok, uint8_t* stage = nullptr, const int32_t* sidx = nullptr) {   // (one capture at a time: submit_order_mu)
     CopyPart w{pages, 0, n, out, ok};
     w.stage = stage, w.sidx = sidx;
     copy_split(w, n);
+}
+/// (longshot) the async copy's finish, run by the take of the capture once its copy_left has reached 0: the copied/slots
+/// from the ok flags, the nbytes and the flush, and the pending flag down. The synchronous path runs it too, at once.
+void capture_copy_finish(Capture& c) {
+    for (size_t i = 0; i < c.pages.size(); i++)
+        if (c.ok[i]) c.copied.push_back(c.pages[i]), c.slots.push_back((uint32_t)i);
+    c.nbytes = c.pages.size() * 4096;
+    if (c.alloc) flush_mapped(c.alloc, c.nbytes);
+    c.copy_pending = false;
+}
+/// (longshot) the take of a capture whose copy the submit queued to the helpers: wait for the parts to be done (the
+/// helpers write the ok flags before they decrement copy_left, under copy_helpers.mu, and the wait is on the same
+/// mutex's done signal, so the flags are seen), then capture_copy_finish. A capture whose copy ran synchronously
+/// (copy_pending false) is already finished.
+void capture_copy_wait(Capture& c) {
+    if (!c.copy_pending) return;
+    std::unique_lock lk(copy_helpers.mu);
+    copy_helpers.done.wait(lk, [&] { return *c.copy_left == 0; });
+    capture_copy_finish(c);
 }
 /// (longshot) n 4 KB copies on the capture's copy helpers too: the texture shadow's (take_capture), thousands of pages a submit
 /// for OoT's game thread, which copied them one after another
@@ -2407,14 +2476,14 @@ void copy_pairs(const CopyPair* pairs, int64_t n) {
     copy_split(w, n);
 }
 
-std::unique_ptr<Capture> capture_make();
+std::unique_ptr<Capture> capture_make(bool defer);
 void shadow_free(Pool& p);
 void shadow_forget(Pool& p, uint64_t at, uint64_t len);   // (the write-back's diff, below: a range its shadow no longer knows)
 void memory_capture_submit() {
 #ifdef TRACY_ENABLE
     HT_SCOPE("memory_capture_submit");
 #endif
-    std::unique_ptr<Capture> c = capture_make();
+    std::unique_ptr<Capture> c = capture_make(true);   // (defer: the take, on the render thread, may wait for the copy)
     // (RX_VK_MEM_CHECK: numbered as it is queued; the callers queue their captures and their jobs under one lock)
     if (mem_check_on()) mem_check_made_seq = c ? (c->check_seq = mem_checker().capture_made()) : 0;
     if (!c) return;
@@ -2430,9 +2499,11 @@ int64_t capture_scan(const std::vector<std::pair<uint64_t, uint64_t>>& ranges, u
     return host->collect_written_in(reinterpret_cast<const uint64_t(*)[2]>(ranges.data()), (int)ranges.size(), pages);
 }
 }
-/// (the pages the CPU wrote since the last capture, copied now: a submit's capture, or memory_capture_now's)
+/// (the pages the CPU wrote since the last capture, copied: a submit's capture, or memory_capture_now's. defer: the copy
+/// may be queued to the copy helpers instead of run here (the take of the capture waits for it), when the replay's render
+/// thread takes it and RX_VK_CAPTURE_ASYNC is on; otherwise the copy runs on the calling thread, as before)
 uint64_t memory_captures_begun() { return captures_begun.load(std::memory_order_acquire); }
-std::unique_ptr<Capture> capture_make() {
+std::unique_ptr<Capture> capture_make(bool defer) {
 #ifdef TRACY_ENABLE
     HT_SCOPE("capture_make");
 #endif
@@ -2448,6 +2519,7 @@ std::unique_ptr<Capture> capture_make() {
     c->pages.clear(), c->copied.clear(), c->slots.clear(), c->nbytes = 0, c->late.clear(), c->late_pv.clear(), c->late_value = 0,
     c->late_done = 0;
     c->late_new.clear();
+    c->ok.clear(), c->copy_left.reset(), c->copy_pending = false;   // (the async copy's, below)
     if (c->map) cap_buf_free(c->buffer, c->alloc, c->map, c->bsize), c->buffer = VK_NULL_HANDLE, c->map = nullptr;
     stage_put(*c);
     // (only the pools mirrored in VRAM, the ones the mirrors are filled from, and only their part of the write marks:
@@ -2523,8 +2595,7 @@ std::unique_ptr<Capture> capture_make() {
         c->pages.assign(pages, pages + n);
         if ((uint64_t)n * 4096 <= (256ull << 20) &&   // (a load writes more: those are read later, as before)
             cap_buf_get((uint64_t)n * 4096, c->buffer, c->alloc, c->map, c->bsize)) {
-            static thread_local std::vector<uint8_t> ok;
-            ok.assign((size_t)n, 0);
+            c->ok.assign((size_t)n, 0);
             // (shadow staging: the pages in the texture ranges are also copied into c->stage, from guest memory first and the buffer
             // from there. Not the late pages: take_capture copies those again into the buffer after the GPU wait, so the buffer is
             // where their newer bytes are, and they stay unstaged (sidx -1: the shadow reads them from the buffer; a few a take))
@@ -2544,12 +2615,19 @@ std::unique_ptr<Capture> capture_make() {
                 }
                 if (!tn || !stage_get(*c, (size_t)tn * 4096)) c->sidx.clear();
             }
-            copy_pages(pages, n, (uint8_t*)c->map, ok.data(), c->sidx.empty() ? nullptr : c->stage.get(),
-                       c->sidx.empty() ? nullptr : c->sidx.data());
-            for (int64_t i = 0; i < n; i++)
-                if (ok[i]) c->copied.push_back(pages[i]), c->slots.push_back((uint32_t)i);
-            c->nbytes = (size_t)n * 4096;
-            flush_mapped(c->alloc, c->nbytes);
+            // (c->pages, not the raw pages: the async copy runs on the helpers after the raw pages are freed, below)
+            CopyPart w{c->pages.data(), 0, n, (uint8_t*)c->map, c->ok.data()};
+            w.stage = c->sidx.empty() ? nullptr : c->stage.get();
+            w.sidx = c->sidx.empty() ? nullptr : c->sidx.data();
+            if (defer && capture_async_on() && replay_render_thread_on()) {   // (the take, on the render thread, waits for it)
+                c->copy_left = std::make_unique<int>(0);
+                w.left = c->copy_left.get();
+                c->copy_pending = copy_split_async(w, n);
+                if (!c->copy_pending) capture_copy_finish(*c);   // (no helpers, or under 128: it ran here, at once)
+            } else {
+                copy_split(w, n);
+                capture_copy_finish(*c);
+            }
         }
     }
     if (pages) host->free_pages(pages);
@@ -2557,7 +2635,8 @@ std::unique_ptr<Capture> capture_make() {
         static int64_t subs, written, copied;
         static double ms, ms_lock, ms_scan;
         static uint64_t span;
-        subs++, written += n > 0 ? n : 0, copied += (int64_t)c->copied.size();
+        // (async: copied is built by the take, later; count the pages copied instead - all of them, on Linux)
+        subs++, written += n > 0 ? n : 0, copied += c->copy_pending ? (int64_t)n : (int64_t)c->copied.size();
         const auto now = std::chrono::steady_clock::now();
         ms += std::chrono::duration<double, std::milli>(now - t0).count();
         ms_lock += std::chrono::duration<double, std::milli>(t_lock - t0).count();
@@ -3852,7 +3931,10 @@ bool memory_take_capture(uint64_t value, uint64_t completed) {
             captures.pop_front();
         }
     }
-    if (c) capture_late_at_replay(*c);   // (before the check hears of the take: its late pages, complete)
+    if (c) capture_late_at_replay(*c);   // (before the check hears of the take: its late pages, complete; the pre-copy fields
+                                         // only, so it runs while the async copy is still on the helpers)
+    if (c) capture_copy_wait(*c);        // (the async copy, queued by the submit to the helpers: done before the check and the
+                                         // take use the capture's copied pages)
     if (mem_check_on()) mem_check_take(c.get(), value);
     if (!c) return false;
     return take_capture(std::move(c), value, completed);
@@ -3864,7 +3946,7 @@ bool memory_capture_now(uint64_t value, uint64_t completed) {
     HT_SCOPE("memory_capture_now");
 #endif
     if (completed > mem_completed) mem_completed = completed;
-    std::unique_ptr<Capture> c = capture_make();
+    std::unique_ptr<Capture> c = capture_make(false);   // (taken at once, on this thread: the copy runs here, as before)
     if (c && mem_check_on()) {   // (RX_VK_MEM_CHECK: made and taken here, its own pair)
         c->check_seq = mem_checker().capture_made();
         mem_check_expected_seq = c->check_seq, mem_check_expected_known = true;

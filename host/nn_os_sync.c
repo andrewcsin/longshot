@@ -228,7 +228,7 @@ static inline int obj_is(Obj *o, uint64_t key, int kind) {
 
 static Obj *find_unlocked(uint64_t key, int kind) {
     const Table *t = __atomic_load_n(&live, __ATOMIC_ACQUIRE);
-    if (!t) return NULL;
+    if (!t || !obj_ident(key, kind)) return NULL;   /* (an identity no object has: the locked lookup answers. Once, not at each probe) */
     const uint64_t *keys = table_keys_of(t);
     for (uint64_t i = slot_of(key, t->cap), n = 0; n < t->cap; i = (i + 1) & (t->cap - 1), n++) {
         Obj *o = __atomic_load_n(&t->slot[i], __ATOMIC_ACQUIRE);
@@ -288,16 +288,19 @@ static int obj_cache_entries(const char *v) {
     return e;
 }
 /* HOS_NO_OBJ_CACHE and HOS_OBJ_CACHE, read once, as one atomic word: -1 not read yet, OBJ_CACHE_OFF no cache, 0 the fixed
-   cache, OBJ_CACHE_SETS, or a size. Two first lookups at once may both read them; both store the same value */
+   cache, OBJ_CACHE_SETS, or a size. Two first lookups at once may both read them; both store the same value. A lookup
+   reads the word inline, a load and a compare, as main read its two statics; the switches are read out of line, by the
+   first lookup (tests/test_obj_cache_size.py: no lookup calls obj_cache_mode_read) */
 #define OBJ_CACHE_OFF (-2)
 static int obj_cache_mode = -1;
-static int obj_cache_mode_read(void) {
-    int m = __atomic_load_n(&obj_cache_mode, __ATOMIC_RELAXED);
-    if (m == -1) {
-        m = env_on("HOS_NO_OBJ_CACHE") ? OBJ_CACHE_OFF : obj_cache_entries(getenv("HOS_OBJ_CACHE"));
-        __atomic_store_n(&obj_cache_mode, m, __ATOMIC_RELAXED);
-    }
+static __attribute__((noinline, cold)) int obj_cache_mode_first(void) {
+    const int m = env_on("HOS_NO_OBJ_CACHE") ? OBJ_CACHE_OFF : obj_cache_entries(getenv("HOS_OBJ_CACHE"));
+    __atomic_store_n(&obj_cache_mode, m, __ATOMIC_RELAXED);
     return m;
+}
+static inline int obj_cache_mode_read(void) {
+    const int m = __atomic_load_n(&obj_cache_mode, __ATOMIC_RELAXED);
+    return m != -1 ? m : obj_cache_mode_first();
 }
 /* (longshot) HOS_OBJ_CACHE=sets only: objects numbered as the table makes them, kept in chunks of 1024 that are never freed
    (objects never are: spares), so a number always names an object's memory: that cache keeps numbers, not pointers. Past
@@ -474,8 +477,7 @@ static Obj *obj_nockpt(uint64_t key, int kind) {
        thread alone ran; each actor has its own mutexes) */
     static _Thread_local struct { uint64_t key; Obj *o; } cache[1024];
     const int mode = obj_cache_mode_read();
-    if (mode == OBJ_CACHE_SETS) return obj_lookup_sets(key, kind);
-    if (mode > 0) return obj_lookup_cached(key, kind, mode);
+    if (mode > OBJ_CACHE_SETS) return obj_lookup_cached(key, kind, mode);   /* (a size, the default; then the fixed cache, as main) */
     if (!mode) {
         const unsigned i = (unsigned)((key * 0x9E3779B97F4A7C15ULL) >> 54);
         Obj *o = cache[i].o;
@@ -485,6 +487,7 @@ static Obj *obj_nockpt(uint64_t key, int kind) {
         cache[i].key = key, cache[i].o = o;
         return o;
     }
+    if (mode == OBJ_CACHE_SETS) return obj_lookup_sets(key, kind);
     return obj_lookup(key, kind);
 }
 

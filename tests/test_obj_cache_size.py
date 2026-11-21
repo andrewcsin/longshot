@@ -489,7 +489,7 @@ def main():
         raise SystemExit("FAIL: obj() does not add the sized cache's counts up (obj_cache_flush)")
     nock = block(src, "static Obj *obj_nockpt(uint64_t key, int kind) {")
     if ("obj_lookup_cached(key, kind, mode)" not in nock or "obj_cache_mode_read()" not in nock or
-            'getenv("HOS_OBJ_CACHE")' not in block(src, "static int obj_cache_mode_read(void) {")):
+            'getenv("HOS_OBJ_CACHE")' not in block(src, "static __attribute__((noinline, cold)) int obj_cache_mode_first(void) {")):
         raise SystemExit("FAIL: obj_nockpt does not take HOS_OBJ_CACHE's sized cache")
     code = ENV_ON_H.read_text(encoding="utf-8") + HARNESS + "\n".join(source_pieces(src)) + MAIN
     with tempfile.TemporaryDirectory() as tmp:

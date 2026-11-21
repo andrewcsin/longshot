@@ -153,6 +153,18 @@ static inline void csr_set(unsigned int v) { __asm__ volatile("ldmxcsr %0" : : "
 
 static inline int overlaps(uint64_t a, uint64_t an, uint64_t b, uint64_t bn) { return a < b + bn && b < a + an; }
 
+/* A guest range the routine reads, asked for on the path where the routine reads it and not before, so that the host
+   path never touches memory the routine would leave alone (a pointer cell behind an early return, say). Its host
+   pointer, or NULL with *why when it is not wholly in mapped guest memory (CROWD_RANGE) or overlaps the stack bytes the
+   routine writes before it reads there, [f, f + fn) (CROWD_ALIAS: the host path does not write them). Asking reads
+   nothing. */
+static const uint8_t *need(CrowdRange range, uint64_t a, uint64_t n, uint64_t f, uint64_t fn, int *why) {
+    const uint8_t *p = (const uint8_t *)range(a, n);
+    if (!p) return *why = CROWD_RANGE, (const uint8_t *)0;
+    if (overlaps(f, fn, a, n)) return *why = CROWD_ALIAS, (const uint8_t *)0;
+    return p;
+}
+
 /* a nonzero float below 2^-100 in magnitude (a subnormal among them) among n (integer compares only) */
 static int has_tiny(const uint8_t *p, size_t n) {
     __m128i t = _mm_setzero_si128();
@@ -188,44 +200,62 @@ int crowd_capsule_820e2520(const uint64_t x[7], uint64_t sp, int fz, CrowdRange 
     *why = CROWD_NO_SSE;
     return 0;
 #else
-    /* ---- every guest range the routine can read; the frame it writes at entry, [sp - 0x90, sp), must not be one ---- */
+    /* Guest memory is asked for (need) and read on the path where the routine reads it, in the routine's own order of
+       first use: the 0x60-byte block at x5 on every call; the capsule and the stack argument once s0 is not zero; the
+       character, the constants and the score table's address once the capsule is not a point; the score table, the
+       candidates' bytes and two constant rows in the scoring loops; the pair at x4 and the accumulator where the
+       character is inside. The frame the routine writes at entry, [sp - 0x90, sp), may not be any of them.
+       (Under FZ no float read may be tiny either, see tiny(): each range is checked when it is first read.) */
     const uint64_t frame = sp - 0x90;
-    const uint8_t *s5 = (const uint8_t *)range(x[5], 0x60), *p6 = (const uint8_t *)range(x[6], 8),
-                  *psp = (const uint8_t *)range(sp, 8), *pT = (const uint8_t *)range(0x84ca4680ull, 8);
-    if (!s5 || !p6 || !psp || !pT) return *why = CROWD_RANGE, 0;
-    const uint64_t tb = rd64(p6), ac = rd64(psp), T = rd64(pT), b0 = rd64(s5) + 8;
-    const uint8_t *p0 = (const uint8_t *)range(x[0], 16), *p1 = (const uint8_t *)range(x[1], 16),
-                  *p2 = (const uint8_t *)range(x[2], 16), *p3 = (const uint8_t *)range(x[3], 8),
-                  *tbl = (const uint8_t *)range(tb, 512), *bytes = (const uint8_t *)range(b0, 256),
-                  *t40 = (const uint8_t *)range(T + 0x40, 0x30), *t1e0 = (const uint8_t *)range(T + 0x1e0, 8);
-    if (!p0 || !p1 || !p2 || !p3 || !tbl || !bytes || !t40 || !t1e0) return *why = CROWD_RANGE, 0;
-    {
-        const uint64_t r[][2] = {{x[5], 0x60}, {x[6], 8}, {sp, 8}, {0x84ca4680ull, 8}, {x[0], 16}, {x[1], 16},
-                                 {x[2], 16}, {x[3], 8}, {x[4], 8}, {tb, 512}, {b0, 256}, {T + 0x40, 0x30},
-                                 {T + 0x1e0, 8}, {ac, 16}};
-        for (unsigned i = 0; i < sizeof r / sizeof r[0]; i++)
-            if (overlaps(frame, 0x90, r[i][0], r[i][1])) return *why = CROWD_ALIAS, 0;
-        if (overlaps(tb, 512, b0, 256)) return *why = CROWD_ALIAS, 0;   /* (the loops read bytes while they store) */
-    }
-    const uint8_t *t60 = t40 + 0x20;
-    o->table_at = tb, o->acc_at = ac, o->table_w = 0, o->acc_w = 0, o->fpsr_or = 0, o->pen_w = 0, o->clear_v89 = 0;
+    int w = 0;
+    const uint8_t *s5 = need(range, x[5], 0x60, frame, 0x90, &w);
+    if (!s5) return *why = w, 0;
+    o->table_at = 0, o->acc_at = 0, o->table_w = 0, o->acc_w = 0, o->fpsr_or = 0, o->pen_w = 0, o->clear_v89 = 0;
 
-    /* the fifth argument's 0x60 bytes: the plane's two axes, the first two candidates, then a pair of floats */
+    /* the fifth argument's 0x60 bytes: the candidates' bytes' address, the plane's two axes, the first two
+       candidates, then a pair of floats */
+    const uint64_t b0 = rd64(s5) + 8;
     const V X = ld16(s5 + 0x10), Y = ld16(s5 + 0x20), S40 = ld16(s5 + 0x30), S50 = ld16(s5 + 0x40);
     V v0 = ld8(s5 + 0x50);
     int nz = fcmp(lane0(v0), 0);
     if (nz < 0) return *why = CROWD_FCMP, 0;
-    if (nz & 4) {                                                /* zero: returns 0, nothing written */
+    if (nz & 4) {                                                /* zero: returns 0, nothing more read or written */
         o->w0 = 0, o->nzcv = (uint32_t)nz, o->path = 1;
         return *why = CROWD_OK, 1;
     }
+    /* the capsule's two ends and its radius pair, and the stack argument (the accumulator's address) */
+    const uint8_t *p1 = need(range, x[1], 16, frame, 0x90, &w), *p2 = need(range, x[2], 16, frame, 0x90, &w),
+                  *p3 = need(range, x[3], 8, frame, 0x90, &w), *psp = need(range, sp, 8, frame, 0x90, &w);
+    if (!p1 || !p2 || !p3 || !psp) return *why = w, 0;
+    if (fz && (has_tiny(p1, 4) || has_tiny(p2, 4) || has_tiny(p3, 2) || has_tiny(s5 + 0x10, 18))) return *why = CROWD_FLAGS, 0;
+    const uint64_t ac = rd64(psp);
+    o->acc_at = ac;
     const unsigned int csr = csr_get();
     csr_set(0x1f80);
     int bad = 0;
     __m128i mn = _mm_setzero_si128();
-    /* (under FZ no float read may be tiny either: see tiny()) */
-    if (fz && (has_tiny(p0, 4) || has_tiny(p1, 4) || has_tiny(p2, 4) || has_tiny(p3, 2) || has_tiny(s5 + 0x10, 18) ||
-               has_tiny(t40, 12) || has_tiny(t1e0, 2) || has_tiny(tbl, 128))) { csr_set(csr); return *why = CROWD_FLAGS, 0; }
+    const uint8_t *tbl = 0, *bytes = 0, *t40 = 0, *t1e0 = 0;
+    uint64_t tb = 0, T = 0;
+    /* the scoring loops' inputs: the score table (32 x 16 bytes) and the candidates' bytes (32 x 8), which the loops
+       read while they store, so they may not overlap, and the constants' rows at +0x40 (16 bytes) and +0x1e0 (8) */
+#define LOOP_INPUTS()                                                                                                    \
+    do {                                                                                                                 \
+        tbl = need(range, tb, 512, frame, 0x90, &w), bytes = need(range, b0, 256, frame, 0x90, &w);                      \
+        t40 = need(range, T + 0x40, 16, frame, 0x90, &w), t1e0 = need(range, T + 0x1e0, 8, frame, 0x90, &w);             \
+        if (!tbl || !bytes || !t40 || !t1e0) { csr_set(csr); return *why = w, 0; }                                     \
+        if (overlaps(tb, 512, b0, 256)) { csr_set(csr); return *why = CROWD_ALIAS, 0; }                                \
+        if (fz && (has_tiny(t40, 4) || has_tiny(t1e0, 2) || has_tiny(tbl, 128))) {                                    \
+            csr_set(csr);                                                                                                \
+            return *why = CROWD_FLAGS, 0;                                                                                \
+        }                                                                                                                \
+    } while (0)
+    /* the push-out's inputs, where the character is inside: the pair at x4 and the 16-byte accumulator, which may not
+       overlap the score table or the bytes */
+#define INSIDE_INPUTS(p4, pa)                                                                                            \
+    const uint8_t *p4 = need(range, x[4], 8, frame, 0x90, &w), *pa = need(range, ac, 16, frame, 0x90, &w);             \
+    if (!p4 || !pa) { csr_set(csr); return *why = w, 0; }                                                              \
+    if (overlaps(ac, 16, tb, 512) || overlaps(ac, 16, b0, 256)) { csr_set(csr); return *why = CROWD_ALIAS, 0; }        \
+    if (fz && (has_tiny(p4, 2) || has_tiny(pa, 4))) { csr_set(csr); return *why = CROWD_FLAGS, 0; }
     V v1, v2, v3, v4, v5, v6, v7, v16, v17, v18, v19, v20, v21, v22, v23, v24, v25, v26, v27, v28;
     uint8_t *out = o->table;
     v20 = ld16(p1);
@@ -247,6 +277,16 @@ int crowd_capsule_820e2520(const uint64_t x[7], uint64_t sp, int fz, CrowdRange 
     nz = fcmp(lane0(v1), 0);
     if (nz < 0) { csr_set(csr); return *why = CROWD_FCMP, 0; }
     if (nz & 4) { csr_set(csr); return *why = CROWD_POINT, 0; }   /* a point: left to the lifted f_820e1ae0 */
+    /* not a point: the character's position, the constants (their address is a pointer in the image), their row at
+       +0x60, and the score table's address (the cell at x6) */
+    const uint8_t *p0 = need(range, x[0], 16, frame, 0x90, &w), *pT = need(range, 0x84ca4680ull, 8, frame, 0x90, &w);
+    if (!p0 || !pT) { csr_set(csr); return *why = w, 0; }
+    T = rd64(pT);
+    const uint8_t *t60 = need(range, T + 0x60, 16, frame, 0x90, &w), *p6 = need(range, x[6], 8, frame, 0x90, &w);
+    if (!t60 || !p6) { csr_set(csr); return *why = w, 0; }
+    if (fz && (has_tiny(p0, 4) || has_tiny(t60, 4))) { csr_set(csr); return *why = CROWD_FLAGS, 0; }
+    tb = rd64(p6);
+    o->table_at = tb;
     v23 = ld16(p0);
     const uint32_t w11 = lane0(v1);
     v2 = SUB(v23, v20);
@@ -290,6 +330,7 @@ int crowd_capsule_820e2520(const uint64_t x[7], uint64_t sp, int fz, CrowdRange 
         if (!(nz & 8)) {
             /* ---- a capsule of radius >= 1e-4 ---- */
             path = 3;
+            LOOP_INPUTS();
             v19 = MUL2(v17, v19);
             v17 = MUL2(v17, v18);
             v18 = ld16(t40);
@@ -369,6 +410,7 @@ int crowd_capsule_820e2520(const uint64_t x[7], uint64_t sp, int fz, CrowdRange 
         }
         /* ---- a thin capsule (radius < 1e-4), a segment ---- */
         path = 2;
+        LOOP_INPUTS();
         v16 = MUL2(v3, v24);
         v17 = MUL2(v4, v22);
         v3 = movlh(v3, v3);
@@ -430,10 +472,8 @@ int crowd_capsule_820e2520(const uint64_t x[7], uint64_t sp, int fz, CrowdRange 
     if (!(lane0(v4) & 1)) {
         /* ---- inside the capsule beside the segment: pushed out, and every candidate scored ---- */
         path = 4;
-        const uint8_t *p4 = (const uint8_t *)range(x[4], 8), *pa = (const uint8_t *)range(ac, 16);
-        if (!p4 || !pa) { csr_set(csr); return *why = CROWD_RANGE, 0; }
-        if (overlaps(ac, 16, tb, 512) || overlaps(ac, 16, b0, 256)) { csr_set(csr); return *why = CROWD_ALIAS, 0; }
-        if (fz && (has_tiny(p4, 2) || has_tiny(pa, 4))) { csr_set(csr); return *why = CROWD_FLAGS, 0; }
+        LOOP_INPUTS();
+        INSIDE_INPUTS(p4, pa)
         V v18d = movlh(v18, v18);
         v3 = sub2(v17, v25);
         V v19d = movlh(v19, v19);
@@ -513,6 +553,7 @@ int crowd_capsule_820e2520(const uint64_t x[7], uint64_t sp, int fz, CrowdRange 
     if (!(nz & 8)) {
         /* ---- outside the end's sphere ---- */
         path = 5;
+        LOOP_INPUTS();
         v3 = movlh(v3, v3), v4 = movlh(v4, v4), v5 = movlh(v5, v5);
         v17 = ld16(t40);
         v18 = ld1r2d(t1e0);
@@ -556,10 +597,8 @@ int crowd_capsule_820e2520(const uint64_t x[7], uint64_t sp, int fz, CrowdRange 
     /* ---- inside the end's sphere: pushed out, and every candidate scored ---- */
     path = 6;
     {
-        const uint8_t *p4 = (const uint8_t *)range(x[4], 8), *pa = (const uint8_t *)range(ac, 16);
-        if (!p4 || !pa) { csr_set(csr); return *why = CROWD_RANGE, 0; }
-        if (overlaps(ac, 16, tb, 512) || overlaps(ac, 16, b0, 256)) { csr_set(csr); return *why = CROWD_ALIAS, 0; }
-        if (fz && (has_tiny(p4, 2) || has_tiny(pa, 4))) { csr_set(csr); return *why = CROWD_FLAGS, 0; }
+        LOOP_INPUTS();
+        INSIDE_INPUTS(p4, pa)
         if (!(lane0(v18) & 0x7f800000u)) {
             v17 = MUL(v17, v16);                                 /* (v16 is zero) */
         } else {
@@ -614,6 +653,8 @@ done:;
     o->nzcv = path == 0 ? 0x8u : 0x6u;   /* (the flags left behind: N on the early way out, Z and C after a loop) */
     o->path = path;
     return *why = CROWD_OK, 1;
+#undef LOOP_INPUTS
+#undef INSIDE_INPUTS
 #endif
 }
 
@@ -623,29 +664,20 @@ int crowd_agent_820e1d60(const uint64_t x[8], uint64_t sp, int fz, CrowdRange ra
     *why = CROWD_NO_SSE;
     return 0;
 #else
-    /* ---- every guest range the routine can read; the 16 bytes it writes below SP, [sp - 0x10, sp), must not be one ---- */
-    const uint8_t *a0 = (const uint8_t *)range(x[0] + 0x30, 0xb0), *a1 = (const uint8_t *)range(x[1] + 0x30, 0xb0),
-                  *pup = (const uint8_t *)range(x[2], 16), *s3 = (const uint8_t *)range(x[3], 0x58),
-                  *p6 = (const uint8_t *)range(x[6], 8), *pT = (const uint8_t *)range(0x84ca4680ull, 8);
-    if (!a0 || !a1 || !pup || !s3 || !p6 || !pT) return *why = CROWD_RANGE, 0;
-    const uint64_t T = rd64(pT), tb = rd64(p6), b0 = rd64(s3) + 8;
-    const uint8_t *tbl = (const uint8_t *)range(tb, 512), *bytes = (const uint8_t *)range(b0, 256),
-                  *t40 = (const uint8_t *)range(T + 0x40, 0x30), *t1e0 = (const uint8_t *)range(T + 0x1e0, 8),
-                  *t250 = (const uint8_t *)range(T + 0x250, 0x58);
-    if (!tbl || !bytes || !t40 || !t1e0 || !t250) return *why = CROWD_RANGE, 0;
-    const uint8_t *t60 = t40 + 0x20, *t2a0 = t250 + 0x50;
-    {
-        const uint64_t f = sp - 0x10;
-        const uint64_t r[][2] = {{x[0] + 0x30, 0xb0}, {x[1] + 0x30, 0xb0}, {x[2], 16}, {x[3], 0x58}, {x[6], 8},
-                                 {0x84ca4680ull, 8}, {tb, 512}, {b0, 256}, {T + 0x40, 0x30}, {T + 0x1e0, 8},
-                                 {T + 0x250, 0x58}, {x[4], 8}, {x[5], 8}, {x[7], 8}, {sp, 8}};
-        for (unsigned i = 0; i < sizeof r / sizeof r[0]; i++)
-            if (overlaps(f, 0x10, r[i][0], r[i][1])) return *why = CROWD_ALIAS, 0;
-        if (overlaps(tb, 512, b0, 256)) return *why = CROWD_ALIAS, 0;
-    }
-    o->table_at = tb, o->table_w = 0, o->acc_w = 0, o->pen_w = 0, o->fpsr_or = 0, o->clear_v89 = 0;
+    /* Guest memory is asked for (need) and read on the path where the routine reads it: the neighbour's weight on
+       every call; the two characters' blocks and the plane's normal once the weight is not zero; the constants' row
+       at +0x60 once the scale is not zero; the candidate block and the score table's address after that; the penalty
+       table and three more constant rows when the two are apart; the stack argument (the accumulator), the pair at x5
+       and two constants by address when they overlap. The 16 bytes the routine writes below SP, [sp - 0x10, sp), may
+       not be any of them. (Under FZ no float read may be tiny either, see tiny(): each range is checked when it is
+       first read.) */
+    const uint64_t frame = sp - 0x10;
+    int e = 0;
+    const uint8_t *pw = need(range, x[1] + 0xd8, 4, frame, 0x10, &e);
+    if (!pw) return *why = e, 0;
+    o->table_at = 0, o->acc_at = 0, o->pen_at = 0, o->table_w = 0, o->acc_w = 0, o->pen_w = 0, o->fpsr_or = 0, o->clear_v89 = 0;
     uint32_t w;
-    memcpy(&w, a1 + 0xa8, 4);
+    memcpy(&w, pw, 4);
     V v0 = _mm_castsi128_ps(_mm_cvtsi32_si128((int)w));
     int nz = fcmp(w, 0);
     if (nz < 0) return *why = CROWD_FCMP, 0;
@@ -653,10 +685,31 @@ int crowd_agent_820e1d60(const uint64_t x[8], uint64_t sp, int fz, CrowdRange ra
         o->w0 = 0, o->nzcv = (uint32_t)nz, o->path = 1;
         return *why = CROWD_OK, 1;
     }
+    /* the two characters' blocks (positions, velocities, radius, weight, priority) and the plane's normal */
+    const uint8_t *a0 = need(range, x[0] + 0x30, 0xb0, frame, 0x10, &e), *a1 = need(range, x[1] + 0x30, 0xb0, frame, 0x10, &e),
+                  *pup = need(range, x[2], 16, frame, 0x10, &e);
+    if (!a0 || !a1 || !pup) return *why = e, 0;
     if (fz && (has_tiny(a0, 12) || has_tiny(a0 + 0x70, 1) || has_tiny(a1, 12) || has_tiny(a1 + 0x70, 1) ||
-               has_tiny(a1 + 0xa8, 1) || has_tiny(pup, 4) || has_tiny(s3 + 0x10, 18) || has_tiny(t40, 12) ||
-               has_tiny(t1e0, 2) || has_tiny(t250, 4) || has_tiny(t2a0, 2) || has_tiny(tbl, 128)))
+               has_tiny(a1 + 0xa8, 1) || has_tiny(pup, 4)))
         return *why = CROWD_FLAGS, 0;
+    uint64_t T = 0, tb = 0, b0 = 0;
+    const uint8_t *t60 = 0, *s3 = 0;
+    /* the constants (their address is a pointer in the image) and their row at +0x60 */
+#define ROW60()                                                                                                      \
+    do {                                                                                                             \
+        const uint8_t *pT = need(range, 0x84ca4680ull, 8, frame, 0x10, &e);                                          \
+        if (!pT) { csr_set(csr); return *why = e, 0; }                                                               \
+        T = rd64(pT);                                                                                                \
+        t60 = need(range, T + 0x60, 16, frame, 0x10, &e);                                                            \
+        if (!t60) { csr_set(csr); return *why = e, 0; }                                                              \
+        if (fz && has_tiny(t60, 4)) { csr_set(csr); return *why = CROWD_FLAGS, 0; }                                  \
+    } while (0)
+    /* the score table (32 x 16 bytes) and the candidates' bytes (32 x 8), which the loops read while they store */
+#define TABLE_BYTES(tbl, bytes)                                                                                      \
+    const uint8_t *tbl = need(range, tb, 512, frame, 0x10, &e), *bytes = need(range, b0, 256, frame, 0x10, &e);      \
+    if (!tbl || !bytes) { csr_set(csr); return *why = e, 0; }                                                        \
+    if (overlaps(tb, 512, b0, 256)) { csr_set(csr); return *why = CROWD_ALIAS, 0; }                                  \
+    if (fz && has_tiny(tbl, 128)) { csr_set(csr); return *why = CROWD_FLAGS, 0; }
     const unsigned int csr = csr_get();
     csr_set(0x1f80);
     int bad = 0, ret = 0, path;
@@ -690,6 +743,7 @@ int crowd_agent_820e1d60(const uint64_t x[8], uint64_t sp, int fz, CrowdRange ra
     v5 = SUB(v3, v4);
     if (w8 < w9) {
         v3 = Z();
+        ROW60();
         v0 = ld16(t60);
         v4 = lo(v0);                                             /* fmov d4, d0 */
     } else {
@@ -715,6 +769,7 @@ int crowd_agent_820e1d60(const uint64_t x[8], uint64_t sp, int fz, CrowdRange ra
         v3 = sqrt2(v3);
         v19 = DUP2(v0, 0);
         v20 = (m8 & 1) ? _mm_castsi128_ps(_mm_set_epi32(0, 0, -1, -1)) : Z();
+        ROW60();
         v0 = ld16(t60);
         v19 = sub2(v0, v19);
         v3 = lo(bit(v3, v18, v20));
@@ -723,6 +778,14 @@ int crowd_agent_820e1d60(const uint64_t x[8], uint64_t sp, int fz, CrowdRange ra
         v4 = DIV2(v3, v4);
         v3 = DIV2(v0, v4);
     }
+    /* the candidate block (as f_820e2520's fifth argument: the bytes' address, the plane's axes, the first candidates,
+       a pair of floats) and the score table's address (the cell at x6) */
+    s3 = need(range, x[3], 0x58, frame, 0x10, &e);
+    const uint8_t *p6 = need(range, x[6], 8, frame, 0x10, &e);
+    if (!s3 || !p6) { csr_set(csr); return *why = e, 0; }
+    if (fz && has_tiny(s3 + 0x10, 18)) { csr_set(csr); return *why = CROWD_FLAGS, 0; }
+    b0 = rd64(s3) + 8, tb = rd64(p6);
+    o->table_at = tb;
     v6 = SUB(v6, v17);
     V v22d = ld8(s3 + 0x50);
     v22 = v22d;
@@ -758,8 +821,8 @@ int crowd_agent_820e1d60(const uint64_t x[8], uint64_t sp, int fz, CrowdRange ra
     v24 = faddp2(v24);
     v21 = add2(v21, v24);
     if (lane0(v21) & 0x7f800000u) {
-        const uint8_t *p4 = (const uint8_t *)range(x[4], 8);
-        if (!p4) { csr_set(csr); return *why = CROWD_RANGE, 0; }
+        const uint8_t *p4 = need(range, x[4], 8, frame, 0x10, &e);
+        if (!p4) { csr_set(csr); return *why = e, 0; }
         if (fz && has_tiny(p4, 2)) { csr_set(csr); return *why = CROWD_FLAGS, 0; }
         v19 = ld8(p4);
         v19 = MUL2(v16, v19);
@@ -784,16 +847,21 @@ int crowd_agent_820e1d60(const uint64_t x[8], uint64_t sp, int fz, CrowdRange ra
     if (!(nz & 4) && (nz & 2)) {
         /* ---- apart: time to collision and a penalty per candidate ---- */
         path = 7;
-        const uint8_t *p7 = (const uint8_t *)range(x[7], 8);
-        if (!p7) { csr_set(csr); return *why = CROWD_RANGE, 0; }
+        TABLE_BYTES(tbl, bytes)
+        /* the constants' rows at +0x40, +0x1e0, +0x250 and +0x2a0, and the penalty table (the cell at x7), which may
+           not overlap the score table or the bytes */
+        const uint8_t *t40 = need(range, T + 0x40, 16, frame, 0x10, &e), *t1e0 = need(range, T + 0x1e0, 8, frame, 0x10, &e),
+                      *t250 = need(range, T + 0x250, 16, frame, 0x10, &e), *t2a0 = need(range, T + 0x2a0, 8, frame, 0x10, &e),
+                      *p7 = need(range, x[7], 8, frame, 0x10, &e);
+        if (!t40 || !t1e0 || !t250 || !t2a0 || !p7) { csr_set(csr); return *why = e, 0; }
         const uint64_t pt = rd64(p7);
-        const uint8_t *pen = (const uint8_t *)range(pt, 512);
-        if (!pen) { csr_set(csr); return *why = CROWD_RANGE, 0; }
-        if (overlaps(pt, 512, tb, 512) || overlaps(pt, 512, b0, 256) || overlaps(sp - 0x10, 0x10, pt, 512)) {
+        const uint8_t *pen = need(range, pt, 512, frame, 0x10, &e);
+        if (!pen) { csr_set(csr); return *why = e, 0; }
+        if (overlaps(pt, 512, tb, 512) || overlaps(pt, 512, b0, 256)) { csr_set(csr); return *why = CROWD_ALIAS, 0; }
+        if (fz && (has_tiny(t40, 4) || has_tiny(t1e0, 2) || has_tiny(t250, 4) || has_tiny(t2a0, 2) || has_tiny(pen, 128))) {
             csr_set(csr);
-            return *why = CROWD_ALIAS, 0;
+            return *why = CROWD_FLAGS, 0;
         }
-        if (fz && has_tiny(pen, 128)) { csr_set(csr); return *why = CROWD_FLAGS, 0; }
         o->pen_at = pt;
         v28 = MUL(v7, v24);
         v29 = MUL(v6, v5);
@@ -936,16 +1004,16 @@ int crowd_agent_820e1d60(const uint64_t x[8], uint64_t sp, int fz, CrowdRange ra
     /* ---- overlapping: pushed apart, and the score table from a constant where a candidate closes in ---- */
     path = 8;
     {
-        const uint8_t *p5 = (const uint8_t *)range(x[5], 8), *psp = (const uint8_t *)range(sp, 8),
-                      *k40 = (const uint8_t *)range(0x83eb0a10ull, 16), *k1e0 = (const uint8_t *)range(0x83eb0bb0ull, 8);
-        if (!p5 || !psp || !k40 || !k1e0) { csr_set(csr); return *why = CROWD_RANGE, 0; }
+        TABLE_BYTES(tbl, bytes)
+        /* the stack argument (the accumulator's address), the pair at x5, two constants by address, and the
+           accumulator, which may not overlap the score table or the bytes */
+        const uint8_t *p5 = need(range, x[5], 8, frame, 0x10, &e), *psp = need(range, sp, 8, frame, 0x10, &e),
+                      *k40 = need(range, 0x83eb0a10ull, 16, frame, 0x10, &e), *k1e0 = need(range, 0x83eb0bb0ull, 8, frame, 0x10, &e);
+        if (!p5 || !psp || !k40 || !k1e0) { csr_set(csr); return *why = e, 0; }
         const uint64_t ac = rd64(psp);
-        const uint8_t *pa = (const uint8_t *)range(ac, 16);
-        if (!pa) { csr_set(csr); return *why = CROWD_RANGE, 0; }
-        if (overlaps(ac, 16, tb, 512) || overlaps(ac, 16, b0, 256) || overlaps(sp - 0x10, 0x10, ac, 16)) {
-            csr_set(csr);
-            return *why = CROWD_ALIAS, 0;
-        }
+        const uint8_t *pa = need(range, ac, 16, frame, 0x10, &e);
+        if (!pa) { csr_set(csr); return *why = e, 0; }
+        if (overlaps(ac, 16, tb, 512) || overlaps(ac, 16, b0, 256)) { csr_set(csr); return *why = CROWD_ALIAS, 0; }
         if (fz && (has_tiny(p5, 2) || has_tiny(pa, 4) || has_tiny(k40, 4) || has_tiny(k1e0, 2))) {
             csr_set(csr);
             return *why = CROWD_FLAGS, 0;
@@ -1038,6 +1106,8 @@ done:;
     o->path = path;
     if (path == 1) o->clear_v89 = 0;
     return *why = CROWD_OK, 1;
+#undef ROW60
+#undef TABLE_BYTES
 #endif
 }
 
@@ -1099,6 +1169,10 @@ int crowd_choose_820e3140(const uint64_t x[32], const uint64_t v[32][2], int fz,
     return 0;
 #else
     if (x[26] != 0) return *why = CROWD_STATE, 0;   /* (the hook is for the loop's first entry) */
+    /* What is read before the answer is what the loop's first iteration reads (four stack slots, the candidates'
+       bytes' address, the monitor cell at x27, the monitor's stream and its flag byte); the score and penalty tables
+       and the bytes are read whole only once the monitor stream is known to be off, and then the loop's 32 iterations
+       read all of them. Asking for a range (mapped guest memory) reads nothing. */
     const uint64_t x29 = x[29];
     const uint8_t *sb0 = (const uint8_t *)range(x29 - 0xb0, 8), *s38 = (const uint8_t *)range(x29 - 0x38, 8),
                   *sb8 = (const uint8_t *)range(x29 - 0xb8, 8), *s60 = (const uint8_t *)range(x29 - 0x60, 8),

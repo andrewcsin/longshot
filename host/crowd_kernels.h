@@ -7,7 +7,9 @@
 extern "C" {
 #endif
 
-/* A guest range as a host pointer, or NULL when [a, a + n) is not plain guest memory (Longshot: hos_guest_range). */
+/* A guest range as a host pointer, or NULL when [a, a + n) is not wholly in mapped guest memory (Longshot:
+   hos_mem_region). The kernels ask for a range only on the path where the game's routine reads it, and asking reads
+   nothing. */
 typedef void *(*CrowdRange)(uint64_t a, uint64_t n);
 
 /* why a call was declined (nothing written; the lifted routine runs) */

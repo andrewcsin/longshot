@@ -79,8 +79,7 @@ uint64_t hos_region_floor(void) { return region_floor; }
    mapped for the game: the image, the system region in use (our own objects), the heap, or an address region. A read or
    write outside it is refused, never faulted. A region being freed (hos_region_free) counts as mapped until its pages are
    handed back: a bridge read there meanwhile may return zeros, or old and new bytes mixed (harmless: the guest has freed
-   it). The classes it may fall in (0 none): */
-enum { HOS_MEM_IMAGE = 1, HOS_MEM_SYSTEM, HOS_MEM_HEAP, HOS_MEM_REGION };
+   it). The classes it may fall in (0 none) are hos.h's HOS_MEM_*. */
 int hos_mem_region(uint64_t addr, uint64_t size) {
     uint64_t end;
     if (!size || __builtin_add_overflow(addr, size, &end) || !hos_guest_range(addr, size)) return 0;   /* (the window first) */

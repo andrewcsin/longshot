@@ -15,6 +15,10 @@ nx2/oot_patches.py patch_crowd_native).
     capsule or s0 is 0, the score table, the accumulator too when the character is inside); MXCSR is as it was;
     another float mode, FPSR.IXC clear, a zero-length capsule, memory past the window, a score table over the
     candidates' bytes, a tiny value under FZ, a NaN that would be stored: left to the lifted code, nothing written;
+  - guest memory: with s0 == 0 or the neighbour's weight 0 only the one range the routine reads is read (every other
+    pointer, cell and the stack argument on a page without access: a read there faults); a cell, a table or the
+    accumulator on a page nothing mapped, or a table to store into in the image: left to the lifted code (range),
+    nothing read there, nothing written;
   - check: the lifted code runs and stays; an exact lift counts as compared, a byte or x0 that differs is a MISMATCH
     (logged once, counted), an NZCV difference alone is the lift's (counted apart); the "oot: crowd" line every 10 s.
 - The fixture's answers built twice (for this CPU and for plain x86-64: the AVX and SSE2 forms of the compares) are the
@@ -118,6 +122,10 @@ typedef void (*A64Fn)(Ctx *);
 #define WINDOW 0x400000ull   /* (4 MB of guest memory, and the page of the constants' pointer at 0x84ca4000) */
 #define TABLE_PAGE 0x84ca4000ull
 #define CONST_PAGE 0x83eb0000ull   /* (f_820e1d60 reads two of its constants by address) */
+#define GUARD 0x200000ull   /* a page of the window nothing mapped: no access, a read there faults */
+#define IMG 0x300000ull     /* a page of the window the fixture calls the image: mapped, but not for stores */
+enum { HOS_MEM_IMAGE = 1, HOS_MEM_SYSTEM, HOS_MEM_HEAP, HOS_MEM_REGION };
+int hos_mem_region(uint64_t addr, uint64_t size);
 extern uint8_t *window, table_page[0x1000], const_page[0x1000];
 extern uint8_t marks[WINDOW >> 12];
 static inline void *hos_guest_range(uint64_t a, uint64_t n) {
@@ -152,6 +160,34 @@ static int64_t now_ns = 1;
 static int logged_first, logged_lines;
 static char last_line[2048];
 int64_t hos_now_ns(void) { return now_ns; }
+/* the window's map: the two constant pages and IMG are the image, GUARD is not mapped, the rest is the heap */
+static long mem_asks;
+int hos_mem_region(uint64_t a, uint64_t n) {
+    mem_asks++;
+    if (!n || a + n < a || !hos_guest_range(a, n)) return 0;
+    if (a >= CONST_PAGE) return HOS_MEM_IMAGE;   /* (the constants' pages) */
+    if (a < GUARD + 0x1000 && GUARD < a + n) return 0;
+    if (a >= IMG && a + n <= IMG + 0x1000) return HOS_MEM_IMAGE;
+    return HOS_MEM_HEAP;
+}
+#ifdef _WIN32
+__declspec(dllimport) void *__stdcall VirtualAlloc(void *, size_t, unsigned long, unsigned long);
+__declspec(dllimport) int __stdcall VirtualProtect(void *, size_t, unsigned long, unsigned long *);
+#else
+#include <sys/mman.h>
+#endif
+/* the window, its GUARD page without access (a read there ends the test with a fault) */
+static uint8_t *window_alloc(void) {
+#ifdef _WIN32
+    uint8_t *w = (uint8_t *)VirtualAlloc(NULL, WINDOW, 0x3000 /* MEM_COMMIT | MEM_RESERVE */, 0x04 /* PAGE_READWRITE */);
+    unsigned long old;
+    if (!w || !VirtualProtect(w + GUARD, 0x1000, 0x01 /* PAGE_NOACCESS */, &old)) { fprintf(stderr, "FAIL: no window\n"); exit(1); }
+#else
+    uint8_t *w = (uint8_t *)mmap(NULL, WINDOW, PROT_READ | PROT_WRITE, MAP_PRIVATE | MAP_ANONYMOUS, -1, 0);
+    if (w == MAP_FAILED || mprotect(w + GUARD, 0x1000, PROT_NONE)) { fprintf(stderr, "FAIL: no window\n"); exit(1); }
+#endif
+    return w;
+}
 void test_written(const void *p, size_t n) {
     const size_t a = (size_t)((const uint8_t *)p - window);
     if ((const uint8_t *)p < window || a + n > WINDOW) { fprintf(stderr, "FAIL: a mark outside the window\n"); exit(1); }
@@ -442,6 +478,65 @@ static void run_check_loop(void) {
     printf("PASS: check (f_820e3140's loop): the loop's exit compared with the kernel's registers; v21 or FPSR off a MISMATCH\n");
 }
 
+/* ---- memory the routine would not read, and ranges that are not mapped or not for stores ---- */
+static void run_guard(void) {
+    /* f_820e2520 with s0 == 0 reads only the block at x5: every other pointer argument, the score table's cell and the
+       stack argument on the page without access */
+    setup(K_S0);
+    Ctx c = ctx0();
+    c.x[0] = c.x[1] = c.x[2] = c.x[3] = c.x[4] = c.x[6] = GUARD, c.x[31] = GUARD + 0x800;
+    memcpy(snap, window, sizeof snap);
+    lifted_calls = 0;
+    const long asked = mem_asks;
+    CHECK(hos_crowd_820e2520(&c, lifted) == 1 && !lifted_calls && c.x[0] == 0 && c.z == 1 && !changed());
+    CHECK(mem_asks == asked + 1);   /* (the block at x5 alone) */
+    /* f_820e1d60 with the neighbour's weight 0 reads only the weight */
+    setup_agent(AG_W0);
+    c = ctx_agent();
+    c.x[0] = c.x[2] = c.x[3] = c.x[4] = c.x[5] = c.x[6] = c.x[7] = GUARD, c.x[31] = GUARD + 0x800;
+    memcpy(snap, window, sizeof snap);
+    CHECK(hos_crowd_820e1d60(&c, lifted_agent) == 1 && !lifted_calls && c.x[0] == 0 && !changed());
+    CHECK(c.vreg[8][1] == 0x5555 && c.vreg[9][1] == 0x6666);
+    printf("PASS: on: s0 == 0 and a zero weight: answered from the one range the routine reads, the other pointers and "
+           "cells on a page without access never read\n");
+    /* a range the call reads or stores to on a page nothing mapped, or a table to store into in the image: declined
+       (range), nothing read there, nothing written, registers as they were */
+    enum { CAP, AGT };
+    struct { const char *what; int fn, kind; } d[] = {
+        {"the score table's cell", CAP, K_FAR}, {"the score table", CAP, K_FAR}, {"the accumulator (stored to)", CAP, K_MID},
+        {"the score table in the image (stored to)", CAP, K_FAR}, {"the penalty table's cell", AGT, AG_APART},
+        {"the penalty table", AGT, AG_APART}, {"the accumulator (stored to)", AGT, AG_OVERLAP},
+        {"the penalty table in the image (stored to)", AGT, AG_APART}};
+    for (unsigned i = 0; i < sizeof d / sizeof d[0]; i++) {
+        if (d[i].fn == CAP) setup(d[i].kind), c = ctx0();
+        else setup_agent(d[i].kind), c = ctx_agent();
+        switch (i) {
+        case 0: c.x[6] = GUARD; break;
+        case 1: put64(CELL, GUARD); break;
+        case 2: case 6: put64(SP, GUARD); break;
+        case 3: memcpy(window + IMG, window + TB, 512), put64(CELL, IMG); break;
+        case 4: c.x[7] = GUARD; break;
+        case 5: put64(CELL7, GUARD); break;
+        case 7: memcpy(window + IMG + 0x200, window + PEN, 512), put64(CELL7, IMG + 0x200); break;
+        }
+        memcpy(snap, window, sizeof snap);
+        uint8_t img[0x400];
+        memcpy(img, window + IMG, sizeof img);
+        const Ctx c0 = c;
+        const int k = d[i].fn == CAP ? K_CAPSULE : K_AGENT;
+        const long before = crowd_local[k][S_WHY0 + CROWD_RANGE];
+        lifted_calls = 0;
+        const int r = d[i].fn == CAP ? hos_crowd_820e2520(&c, lifted) : hos_crowd_820e1d60(&c, lifted_agent);
+        if (r != 0 || changed() || memcmp(img, window + IMG, sizeof img) || lifted_calls || memcmp(&c, &c0, sizeof c)) {
+            fprintf(stderr, "FAIL: %s (%s) not declined untouched\n", d[i].what, d[i].fn == CAP ? "f_820e2520" : "f_820e1d60");
+            exit(1);
+        }
+        if (crowd_local[k][S_WHY0 + CROWD_RANGE] != before + 1) { fprintf(stderr, "FAIL: %s not counted as range\n", d[i].what); exit(1); }
+    }
+    printf("PASS: on: a cell, a table or the accumulator on a page nothing mapped, a table to store into in the image: "
+           "declined as range, nothing read there, nothing written, registers untouched\n");
+}
+
 static void run_off(void) {
     setup(K_FAR);
     memcpy(snap, window, sizeof snap);
@@ -533,6 +628,7 @@ static void run_on(void) {
     }
     printf("PASS: on: FPSR.IXC clear, another FPCR mode, a zero-length capsule, a table past the window or over the bytes, a "
            "tiny value read under FZ, a NaN that would be stored, a tiny product: declined, nothing written, counted by reason\n");
+    run_guard();
     now_ns += 11000000000LL;
     crowd_flush();
     now_ns += 11000000000LL;
@@ -566,7 +662,7 @@ static void run_check(void) {
 }
 
 int main(int argc, char **argv) {
-    window = (uint8_t *)calloc(1, WINDOW);
+    window = window_alloc();
     _mm_setcsr(0x1f80);
     const char *m = argc > 1 ? argv[1] : "off";
     if (!strcmp(m, "off")) run_off();

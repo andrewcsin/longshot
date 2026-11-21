@@ -1,5 +1,5 @@
 /* (longshot) HOS_NATIVE_CROWD: routines of the game's Havok AI collision avoidance (the townspeople steering round each
-   other and round obstacles) on host code, bit for bit. Off by default.
+   other and round obstacles) on host code, bit for bit. On by default; HOS_NATIVE_CROWD=0 runs them lifted.
 
    The routines (the kernels are host/crowd_kernels.c), both leaves of hkaiCollisionAvoidance::Solver::solve
    (f_820def60) with a hook first in the function (nx2/oot_patches.py patch_crowd_native):
@@ -25,7 +25,10 @@
 
    What a kernel takes: the lift's own gate for native float (RECOMP_FPX_OPEN: FPCR at its default but FZ, FPSR.IXC
    already set), and the rules in crowd_kernels.c (no tiny value anywhere, no NaN or subnormal stored, the float
-   environment's flags read back). Stores use the lifted code's GPU-page marking policy.
+   environment's flags read back). Guest memory: a kernel reads only what the lifted routine reads on the same path
+   (a pointer cell behind an early return is not read when the call returns early) and only once the range is known to
+   be mapped (hos_mem_region); the ranges it stores to must be mapped and outside the image; else the lifted routine
+   runs. Stores use the lifted code's GPU-page marking policy.
 
    The log: an "oot: crowd" line at most every 10 s while calls come (per routine: calls, native, lifted and why; in check
    mode also calls compared, NZCV differences (the lift's) and MISMATCHES), and the first mismatch's detail. */
@@ -107,7 +110,24 @@ static inline void crowd_call_done(void) {
     if (++crowd_local_calls >= CROWD_FLUSH_CALLS) crowd_flush();
 }
 
-static void *crowd_range(uint64_t a, uint64_t n) { return hos_guest_range(a, n); }
+/* A range the kernels read: mapped guest memory only (the image, the system region in use, the heap or an address
+   region), never merely inside the guest window, where a page nothing handed out may be reserved and not committed.
+   hos_mem_region takes the address map's lock for anything outside the image. Measured with its body on its own
+   (one thread, the lock free): about 2 ns an ask in the image (no lock), 5 ns in the heap or the system region, 42 ns
+   in the last of 64 address regions; a call asks 10 to 16 times, most of them in the image or the heap. */
+static void *crowd_range(uint64_t a, uint64_t n) { return hos_mem_region(a, n) ? GP(a) : NULL; }
+
+/* The ranges a call stores to (the score table, the penalty table, the accumulator): mapped guest memory outside the
+   image, which holds the game's code and read-only data. Checked before anything is written; a call that fails runs
+   the lifted routine (counted as "range"). */
+static int crowd_writable(uint64_t a, uint64_t n) {
+    const int cls = hos_mem_region(a, n);
+    return cls && cls != HOS_MEM_IMAGE;
+}
+static int crowd_out_writable(const CrowdOut *o) {
+    return (!o->acc_w || crowd_writable(o->acc_at, 16)) && (!o->pen_w || crowd_writable(o->pen_at, 512)) &&
+           (!o->table_w || crowd_writable(o->table_at, 512));
+}
 
 /* ---- the answers -------------------------------------------------------------------------------------------------- */
 static void crowd_set_regs(Ctx *c, const CrowdOut *o) {
@@ -180,6 +200,7 @@ static int crowd_answer(int k, CrowdKernel kernel, Ctx *c, A64Fn lifted) {
     int why = 0;
     if (!kernel(c->x, c->x[31], (int)((c->fpcr >> 24) & 1), crowd_range, &o, &why))
         return crowd_local[k][S_WHY0 + why]++, crowd_call_done(), 0;
+    if (!crowd_out_writable(&o)) return crowd_local[k][S_WHY0 + CROWD_RANGE]++, crowd_call_done(), 0;
     crowd_local[k][S_NATIVE]++;
     if (mode == CROWD_MODE_CHECK) {
         CrowdRegs want = { .x0 = o.w0, .fpsr = c->fpsr | o.fpsr_or,

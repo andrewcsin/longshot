@@ -1,18 +1,19 @@
-"""A scene draw learns that the frame's camera is taken without the temporal chain's lock (RX_VK_CHAIN_LOCKLESS=1,
-gpu/vk/vk_temporal.cpp; off by default).
+"""A scene draw learns that the frame's camera is taken without the temporal chain's lock (RX_VK_CHAIN_LOCKLESS,
+gpu/vk/vk_temporal.cpp; on by default, 0: under the lock as before).
 
 Every draw into a target of the scene's size asks the Upscaler's mode and takes the chain's lock in temporal_note_scene_draw,
 to learn that this frame's camera, of a target at least as large, was taken already. With the switch on that is read first
 from two atomics (State::cam_frame, cam_area) that cam_tell writes, under the lock, where the camera is taken (the draw) or let
 go (cam_drop, the only place that lets it go).
 
-Cut from vk_temporal.cpp and compiled with a stand-in State: kNoCamera, chain_lockless, cam_tell, cam_drop and the part of
-temporal_note_scene_draw before its lock. Over a sequence of frames, cameras taken, cameras let go (by the real cam_drop) and
-draws of every size, a draw returns before the mode and the lock exactly when the test under the lock would have returned
-(s.cam.valid, this frame, no larger), never otherwise; off (unset or 0) every draw goes on to the mode and the lock as before,
-the frame is not read before it and the atomics are never written. The source: no write to the camera but the draw that takes
-it (which tells the atomics at its end) and cam_drop. tests/test_psychov35_off.py runs Off's real stretch with a camera told to
-the atomics and checks it is let go there too. And the switch's reader, in fresh processes.
+Cut from vk_temporal.cpp and compiled with a stand-in State: kNoCamera, chain_lockless, cam_tell, cam_drop, the part of
+temporal_note_scene_draw before its lock and its test under the lock. Over a sequence of frames, cameras taken, cameras let
+go (by the real cam_drop) and draws of every size, a draw returns before the mode and the lock exactly when the test under
+the lock would have returned (s.cam.valid, this frame, no larger), never otherwise; off (0) every draw goes on to the mode
+and the lock as before, the frame is not read before it and the atomics are never written. The source: no write to the
+camera but the draw that takes it (which tells the atomics at its end) and cam_drop. tests/test_psychov35_off.py runs Off's
+real stretch with a camera told to the atomics and checks it is let go there too. And the switch's reader, in fresh
+processes.
 
 python -I -B tests/test_chain_lockless.py [--cxx clang++]
 """
@@ -59,12 +60,6 @@ bool temporal_fg_inputs() { return false; }
 '''
 
 MAIN = r'''
-/// The test under the lock (vk_temporal.cpp, after it): this frame's camera, of a target at least this large
-bool under_lock(uint32_t w, uint32_t h) {
-    const State& s = state;
-    const uint64_t now = texture_frame_no();
-    return s.cam.valid && s.cam.frame == now && (uint64_t)w * h <= (uint64_t)s.cam.width * s.cam.height;
-}
 /// The part of temporal_note_scene_draw before its lock: true when the draw went on to it
 bool reaches_lock(uint32_t w, uint32_t h) {
     const int before = mode_asks;
@@ -192,8 +187,13 @@ def main():
     early = between(note, "    State& s = st();", "    std::lock_guard lk(s.mu);")
     if "chain_lockless()" not in early or early.index("chain_lockless()") > early.index("temporal_scene_format("):
         raise SystemExit("temporal_note_scene_draw: the atomics are not read before the Upscaler's mode")
-    if "const uint64_t now = texture_frame_no();" not in between(note, "std::lock_guard lk(s.mu);", "if (s.cam.valid && s.cam.frame == now"):
+    # (the test under the lock, cut: from the lock to the return it makes)
+    lock = "    std::lock_guard lk(s.mu);\n"
+    held = between(note, lock, "        return;   // (the largest one of the frame wins)")[len(lock):]
+    if "const uint64_t now = texture_frame_no();" not in held:
         raise SystemExit("temporal_note_scene_draw: the frame is not read under the lock")
+    if not held.rstrip().splitlines()[-1].lstrip().startswith("if ("):
+        raise SystemExit("temporal_note_scene_draw: the test under the lock is no longer one if before its return")
     if not note.rstrip().rstrip("}").rstrip().endswith("cam_tell(s);"):
         raise SystemExit("temporal_note_scene_draw: a camera taken is not told to the atomics")
     # (the camera is written in two places alone: the draw that takes it (through its reference, told at its end) and
@@ -219,6 +219,9 @@ def main():
         # (the part before the lock, as a function of the draw's target: `reached` set where the lock would be taken)
         "bool reached = false;\nvoid note(const Texture* color0, uint32_t width, uint32_t height) {\n" + early +
         "    reached = true;\n}",
+        # (the test under the lock, as the draw has it: true where the draw returns there)
+        "bool under_lock(uint32_t width, uint32_t height) {\n    const State& s = state;\n" + held +
+        "        return true;\n    return false;\n}",
     ])
     with tempfile.TemporaryDirectory(prefix="chain-lockless-") as tmp:
         src = Path(tmp) / "check.cpp"
@@ -228,13 +231,13 @@ def main():
                         "-Wno-unused-parameter", "-I", str(ROOT / "gpu" / "vk" / "compat"), str(src), "-o", str(exe)],
                        check=True, timeout=120)
         clean = {k: v for k, v in os.environ.items() if k.upper() != "RX_VK_CHAIN_LOCKLESS"}
-        for value, way in ((None, "off"), ("0", "off"), ("1", "on")):
+        for value, way in ((None, "on"), ("0", "off"), ("1", "on")):
             env = clean if value is None else dict(clean, RX_VK_CHAIN_LOCKLESS=value)
             run = subprocess.run([str(exe)], capture_output=True, text=True, timeout=30, env=env)
             if run.returncode or not run.stdout.startswith("PASS: %s:" % way):
                 raise SystemExit("RX_VK_CHAIN_LOCKLESS=%s: %s" % (value, run.stderr or run.stdout))
             print("RX_VK_CHAIN_LOCKLESS=%s: %s" % (value, run.stdout.strip()))
-        check_switch(a.cxx, chain, "chain_lockless", "RX_VK_CHAIN_LOCKLESS", 0, True, tmp)
+        check_switch(a.cxx, chain, "chain_lockless", "RX_VK_CHAIN_LOCKLESS", 1, True, tmp)
 
 
 if __name__ == "__main__":

@@ -31,13 +31,14 @@ python -I -B tests/test_anim_kernels.py [--cc gcc]
 """
 import argparse
 import os
-import shutil
 import subprocess
 import sys
 import tempfile
 from pathlib import Path
 
 ROOT = Path(__file__).resolve().parents[1]
+sys.path.insert(0, str(ROOT / "tests"))
+from anim_test_support import compiler, cpu_features  # noqa: E402
 
 FIXTURE = r'''
 #include <math.h>
@@ -563,6 +564,12 @@ int main(int argc, char **argv) {
     { const float k[5] = {8, 24, 4, 16, 10}; memcpy(win + KEYS, k, sizeof k); }
     CHECK(eval(5.0f, &v, 0) && v == 4.0f);
     puts("PASS: curves: a table entry past the key types is followed as the game follows it (linear key type 3: step)");
+    {   /* Signed frame subtraction wraps as a 32-bit guest instruction before the estimate. */
+        const double positive[5] = {1, 2, 4, 8, 12};
+        bone(1, 0, 3, 0, 0, positive, kv, ks, 5, -67108864.0, 12, 0);
+        CHECK(eval(-67108864.0f, &v, 0) && v == 10.0f);
+    }
+    puts("PASS: curves: the s16 search estimate wraps at INT32_MIN");
     win[ANIM + 0x2e] = 0;
     CHECK(anim_bone_curves(mem, BASE + ANIM, BASE + RES, BASE + CACHE, 3.0f, &plan) == 1 && plan.n == 0);
     puts("PASS: curves: a bone with no curves is answered (the game returns at once)");
@@ -573,32 +580,34 @@ int main(int argc, char **argv) {
 
 def main():
     p = argparse.ArgumentParser(description=__doc__)
-    p.add_argument("--cc", default="gcc")
+    p.add_argument("--cc")
     a = p.parse_args()
-    cc = shutil.which(a.cc) or shutil.which("gcc") or shutil.which("clang")
+    cc = compiler(a.cc)
     if not cc:
-        print("SKIP: no C compiler")
         return
-    probe = subprocess.run([cc, "-mfma", "-x", "c", "-c", "-o", os.devnull, "-"], input="int x;\n", capture_output=True,
+    probe = subprocess.run(cc + ["-mfma", "-x", "c", "-c", "-o", os.devnull, "-"], input="int x;\n", capture_output=True,
                            text=True)
     if probe.returncode:
-        print("SKIP: the compiler has no -mfma (an x86 build is what this checks)")
-        return
+        print("SKIP: the compiler has no -mfma; testing the fallback")
     with tempfile.TemporaryDirectory(prefix="anim-kernels-") as tmp:
         tmp = Path(tmp)
         (tmp / "fixture.c").write_text(FIXTURE, encoding="utf-8")
         (tmp / "curves.c").write_text(CURVES_FIXTURE, encoding="utf-8")
         src = ROOT / "host" / "anim_kernels.c"
-        builds = (("as built", ["-mfma"], "fma"), ("-ffp-contract=fast", ["-mfma", "-ffp-contract=fast"], "fma"),
-                  ("without FMA", ["-mno-fma"], "nofma"))
-        base = [cc, "-std=gnu11", "-O2", "-Wall", "-Wextra", "-Werror", "-I", str(ROOT / "host")]
+        builds = []
+        if not probe.returncode and cpu_features(cc, tmp, "fma"):
+            builds += [("as built", ["-mfma"], "fma"), ("-ffp-contract=fast", ["-mfma", "-ffp-contract=fast"], "fma")]
+        else:
+            print("SKIP: FMA variants require compiler and CPU support")
+        builds.append(("without FMA", ["-mno-fma"] if not probe.returncode else [], "nofma"))
+        base = cc + ["-std=gnu11", "-O2", "-Wall", "-Wextra", "-Werror", "-I", str(ROOT / "host")]
         for label, flags, arg in builds:
             exe = tmp / ("fixture.exe" if os.name == "nt" else "fixture")
             # (the model always as written: -ffp-contract=fast disregards a file's pragmas, so it is the kernel's alone)
             subprocess.run(base + [f for f in flags if "contract" not in f] + ["-ffp-contract=off", "-c", str(tmp / "fixture.c"),
                            "-o", str(tmp / "fixture.o")], check=True)
             subprocess.run(base + flags + ["-c", str(src), "-o", str(tmp / "kernels.o")], check=True)
-            subprocess.run([cc, str(tmp / "fixture.o"), str(tmp / "kernels.o"), "-lm", "-o", str(exe)], check=True)
+            subprocess.run(cc + [str(tmp / "fixture.o"), str(tmp / "kernels.o"), "-lm", "-o", str(exe)], check=True)
             cexe = tmp / ("curves.exe" if os.name == "nt" else "curves")
             subprocess.run(base + [f for f in flags if "contract" not in f] + ["-ffp-contract=off", str(tmp / "curves.c"),
                            str(tmp / "kernels.o"), "-lm", "-o", str(cexe)], check=True)

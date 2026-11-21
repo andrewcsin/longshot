@@ -430,7 +430,7 @@ static int search_int(Cx *x, const uint8_t *c, const uint8_t *frames, int s16, u
         }
     }
     r[0x1c] = 0;   /* (a full search: from an estimate, then a scan) */
-    const int32_t est = arm_sdiv((int32_t)((uint32_t)(w9 - w13) * nk), w12 - w13);
+    const int32_t est = arm_sdiv((int32_t)(((uint32_t)w9 - (uint32_t)w13) * nk), w12 - w13);
     if (est >= (int32_t)nk) {
         const float f0 = in_(x, f32at(c + 0x1c));
         memcpy(r + 8, &last, 4);
@@ -760,6 +760,7 @@ int anim_skin_palette(AnimMem mem, uint64_t obj, uint64_t out, uint8_t *scratch,
     /* what the loops write may not land on anything they (or the code after them, up to the label) read: the object's two
        words, the resource's words, the indices, the inverse binds, any world matrix read */
     const uint64_t wn = 48ull * n;
+    if (n && !mem(out, wn)) return 0;
     if (n && (over(out, wn, obj, 8) || over(out, wn, obj + 0x20, 8) || over(out, wn, res + 0x18, 0x26) ||
               over(out, wn, idxa, 2ull * n) || (smooth && over(out, wn, ibma, 48ull * smooth))))
         return 0;

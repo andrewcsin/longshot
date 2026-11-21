@@ -107,7 +107,7 @@ static int anim_all_watched(uint64_t a, uint64_t n) {
         const unsigned bit = (unsigned)(p & 7);
         const unsigned count = last - p + 1 < 8 - bit ? (unsigned)(last - p + 1) : 8 - bit;
         const uint8_t mask = (uint8_t)(((1u << count) - 1) << bit);
-        if ((a64_gpu_pages[(p & (A64_DIRTY_PAGES - 1)) >> 3] & mask) != mask) return 0;
+        if ((__atomic_load_n(&a64_gpu_pages[(p & (A64_DIRTY_PAGES - 1)) >> 3], __ATOMIC_ACQUIRE) & mask) != mask) return 0;
         p += count;
     }
 #else
@@ -277,7 +277,7 @@ int hos_anim_814f5430(Ctx *c, A64Fn lifted) {
 /* f_81500200's loops. A thread's own scratch for the palette (1,024 matrices; more is left to the lifted loops), and in
    check mode what the kernel made, compared at the label after the loops with what they made */
 #define PALETTE_MAX 1024
-static _Thread_local uint8_t *palette_scratch;
+static _Thread_local uint8_t palette_scratch[PALETTE_MAX * 48];
 static _Thread_local struct { int pending, took; uint64_t out; uint32_t bytes; } palette_check;
 
 int hos_anim_81500200(Ctx *c) {
@@ -285,7 +285,6 @@ int hos_anim_81500200(Ctx *c) {
     const int mode = anim_mode();
     if (!mode || anim_inside) return 0;
     if (!RECOMP_FPX_OPEN(c)) return anim_count(s, WHY_FLOAT_MODE), 0;
-    if (!palette_scratch && !(palette_scratch = (uint8_t *)malloc(PALETTE_MAX * 48))) return 0;
     const uint64_t out = c->x[0];
     uint32_t bytes = 0;
     const int took = anim_skin_palette(anim_mem, c->x[19], out, palette_scratch, PALETTE_MAX * 48, &bytes);

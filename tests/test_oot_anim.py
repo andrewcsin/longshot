@@ -19,13 +19,14 @@ python -I -B tests/test_oot_anim.py [--cc gcc]
 import argparse
 import os
 import re
-import shutil
 import subprocess
 import sys
 import tempfile
 from pathlib import Path
 
 ROOT = Path(__file__).resolve().parents[1]
+sys.path.insert(0, str(ROOT / "tests"))
+from anim_test_support import compiler, cpu_features  # noqa: E402
 # (env_on, the switches' rule, before the code: gpu/vk/compat/longshot_env.h)
 ENV_ON_H = str(ROOT / "gpu" / "vk" / "compat" / "longshot_env.h")
 sys.path.insert(0, str(ROOT / "nx2"))
@@ -377,11 +378,42 @@ static void palette_on(void) {
     }
     memset(a64_gpu_pages, 0xff, sizeof a64_gpu_pages);
     puts("PASS: palette first/last pages match lifted groups at every alignment and mixed bitmap");
+    /* Exercise the remaining smooth and rigid tails on both sides of a page boundary. */
+    for (unsigned smooth = 0; smooth <= 3; smooth++) for (unsigned rigid = 0; rigid <= 2; rigid++) {
+        palette_scene();
+        const uint16_t counts[2] = {(uint16_t)smooth, (uint16_t)rigid};
+        memcpy(window + PRES + 0x3a, counts, sizeof counts);
+        for (unsigned off = 4096 - 240; off < 4096; off++) for (unsigned bits = 0; bits < 4; bits++) {
+            memset(marks, 0, sizeof marks), memset(a64_gpu_pages, 0, sizeof a64_gpu_pages);
+            a64_gpu_pages[(PPAL >> 12) >> 3] = (uint8_t)(bits << ((PPAL >> 12) & 7));
+            c = palette_ctx(), c.x[0] += off;
+            CHECK(hos_anim_81500200(&c) == 1);
+            uint8_t want[WINDOW >> 12] = {0};
+            uint64_t a = c.x[0];
+#define EXPECT_MARK(addr, size) do { uint64_t q = (addr), end = q + (size) - 1; \
+    if (A64_GPU_PAGE(q)) want[q >> 12] = want[end >> 12] = 1; } while (0)
+            unsigned s = smooth, r = rigid;
+            for (; s >= 2; s -= 2, a += 96) EXPECT_MARK(a, 96);
+            if (s) { EXPECT_MARK(a, 48); a += 48; }
+            if (r & 1) { EXPECT_MARK(a, 48); a += 48; r--; }
+            for (; r; r -= 2, a += 96) {
+                EXPECT_MARK(a + 16, 16); EXPECT_MARK(a + 32, 16); EXPECT_MARK(a, 16);
+                for (unsigned j = 48; j < 64; j += 4) EXPECT_MARK(a + j, 4);
+                EXPECT_MARK(a + 64, 16); EXPECT_MARK(a + 80, 16);
+            }
+#undef EXPECT_MARK
+            CHECK(!memcmp(marks, want, sizeof marks));
+        }
+    }
+    puts("PASS: palette marking for smooth and rigid tails across watched boundaries");
+    memset(a64_gpu_pages, 0xff, sizeof a64_gpu_pages);
     palette_scene();
     memcpy(before, window, WINDOW);
     c = palette_ctx(), c.fpsr = 0;
     CHECK(hos_anim_81500200(&c) == 0 && !memcmp(before, window, WINDOW));
     c = palette_ctx(), c.x[0] = PWORLD + 16;   /* (the palette over the world matrices) */
+    CHECK(hos_anim_81500200(&c) == 0 && !memcmp(before, window, WINDOW));
+    c = palette_ctx(), c.x[0] = WINDOW - 100;
     CHECK(hos_anim_81500200(&c) == 0 && !memcmp(before, window, WINDOW));
     puts("PASS: on: f_81500200's loops are answered with the kernel's palette, x10 = sxtw(w20), the page marked; the float "
          "mode and an overlap run lifted");
@@ -462,7 +494,7 @@ def gate():
 
 def main():
     p = argparse.ArgumentParser(description=__doc__)
-    p.add_argument("--cc", default="gcc")
+    p.add_argument("--cc")
     a = p.parse_args()
 
     out, counts, _ = oot_patches.patch_file(LIFTED, "code_hot.c", True)
@@ -486,9 +518,8 @@ def main():
     print("PASS: nx2/oot_patches.py: the hooks first in f_814f6c60, f_814f7080, f_814f0620 and f_814f5430, once each, the "
           "supported build only")
 
-    cc = shutil.which(a.cc) or shutil.which("gcc") or shutil.which("clang")
+    cc = compiler(a.cc)
     if not cc:
-        print("SKIP: no C compiler")
         return
     with tempfile.TemporaryDirectory(prefix="oot-anim-") as tmp:
         tmp = Path(tmp)
@@ -499,12 +530,15 @@ def main():
             (tmp / f).write_text((ROOT / "host" / f).read_text(encoding="utf-8"), encoding="utf-8")
         exe = tmp / ("fixture.exe" if os.name == "nt" else "fixture")
         # (x86-64-v3 where the compiler takes it: the kernel needs SSE4.1 and a fused multiply-add, as the game's build has)
-        v3 = ["-march=x86-64-v3"] if subprocess.run([cc, "-march=x86-64-v3", "-x", "c", "-c", "-o", os.devnull, "-"],
+        v3 = ["-march=x86-64-v3"] if subprocess.run(cc + ["-march=x86-64-v3", "-x", "c", "-c", "-o", os.devnull, "-"],
                                                     input="int x;\n", capture_output=True, text=True).returncode == 0 else []
         if not v3:
             print("SKIP: the compiler has no -march=x86-64-v3 (an x86 build is what this checks)")
             return
-        subprocess.run([cc, "-std=gnu11", "-O1", "-Wall", "-Wextra", "-Werror", "-include", ENV_ON_H, "-I", str(tmp)] + v3 +
+        if not cpu_features(cc, tmp, "v3"):
+            print("SKIP: CPU does not support x86-64-v3")
+            return
+        subprocess.run(cc + ["-std=gnu11", "-O1", "-Wall", "-Wextra", "-Werror", "-include", ENV_ON_H, "-I", str(tmp)] + v3 +
                        [str(tmp / "fixture.c"), str(tmp / "oot_anim.c"), str(tmp / "anim_kernels.c"), "-lm", "-o", str(exe)],
                        check=True)
         env = {k: v for k, v in os.environ.items() if k != "HOS_NATIVE_ANIM"}

@@ -1156,7 +1156,7 @@ def ffmpeg_version_key():
 # four: the race's replay waited ~12 ms a frame for it). Always: the guest window is not write-watched
 WRITE_TRACK = ["-DA64_WRITE_TRACK"]
 # (longshot) the lifted game's stores mark their page only where the page is a GPU page (host/mark_bitmap.c, nx2/rtgen.py
-# A64_MARK_BITMAP). Host files using these marks are compiled with it too, so a native hook's A64_MARK tests the bitmap as the lifted
+# A64_MARK_BITMAP). Every host file is compiled with it too, so a native hook's A64_MARK tests the bitmap as the lifted
 # store it stands for does; hos_mark_written / HOS_WRITTEN (the host's own marks) still mark every page. On by default;
 # RX_MARK_BITMAP=0 builds the lifted game and the hooks marking every page they store to, as before
 MARK_BITMAP = [] if os.environ.get("RX_MARK_BITMAP", "").strip().lower() in ("0", "off", "false", "no") else ["-DA64_MARK_BITMAP"]
@@ -1895,8 +1895,7 @@ def main():
                      (["-I" + os.path.join(FFMPEG, "include")] if FFMPEG else []) +
                      (FFMPEG_LX[0] if LINUX and FFMPEG_LX else []) +
                      ([stamp_def] if os.path.basename(s) == "version.c" else []) +
-                     (MARK_BITMAP if os.path.basename(s) in ("oot_fxtriggers.c", "oot_reverb.c", "hos_main.c",
-                         "hos_wide_ui.c", "oot_heap_retry.c", "oot_shadow_fit.c", "oot_text_size.c") else []) +
+                     MARK_BITMAP +
                      (["-I" + ZSTD] if os.path.basename(s) in ZSTD_HOST else []) +
                      (dav1d_fl if os.path.basename(s) in ("nn_video.c", "dav1d_av1.c") else []),
                      renderer_deps(host_blob, host_roots, obj) + extras))

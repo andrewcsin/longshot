@@ -5,6 +5,8 @@ compiler links it (a use of freed memory then stops the run, where without it th
 - confinement (host/sandbox.h): a player's script mod starts only in a confined game, or one whose sandbox was turned off
   on purpose (the host's hook says so); in a game that is not confined its script does not start, at the start too, and
   its row and the log say why. A test build with no hook starts it;
+- a registry's changed listener that makes new registries (which moves the table of registries) while the change is
+  still being told to the mods after it: each later mod hears it, and nothing reads the table where it was;
 
     python -I tests/test_mods_hardening.py [--cc gcc] [--only <check name part>]
 """
@@ -58,7 +60,50 @@ def check_confined(exe, tmp, c):
     c.eq("confine: no hook (a test build), it starts", modrt.mod_lines(lines, "local/s"), ["start"])
 
 
-CHECKS = (check_confined,)
+def together_mods(mods, cache, entries, after):
+    """found/listed for each id, in this order (the load order), resolve, start, then the commands after"""
+    return (["found %s %s 0" % (mods / mid, mid) for mid in entries] + ["listed %s 1 - -" % mid for mid in entries] +
+            ["resolve %s" % cache, "start"] + list(after))
+
+
+def write_together(folder, mid, main):
+    folder.mkdir(parents=True, exist_ok=True)
+    (folder / "mod.json").write_text('{"id": "%s", "name": "T", "version": "1.0.0", "api": "0.1", "runtime": "js", '
+                                     '"entry": "main.js", "permissions": []}' % mid, encoding="utf-8")
+    (folder / "main.js").write_text(main, encoding="utf-8")
+
+
+def check_registry_moves(exe, tmp, c):
+    mods, cache = tmp / "mods", tmp / "cache"
+    cache.mkdir(parents=True)
+    # (the first in the load order makes 16 registries of its own in its listener: the table grows one at a time, so it
+    #  moves; the second, which starts a frame later and adds the entry, hears the same change after it)
+    write_together(mods / "local" / "maker", "local/maker", """import log from "longshot/log";
+import { registry } from "longshot/mods";
+let once = false;
+registry("markers").changed.on(() => {
+  if (once) return;
+  once = true;
+  for (let i = 0; i < 16; i++) registry("made" + i).add({ i });
+  log.info("maker heard");
+});
+""")
+    write_together(mods / "local" / "after", "local/after", """import log from "longshot/log";
+import { registry } from "longshot/mods";
+let n = 0;
+registry("markers").changed.on(() => { if (n++ === 0) log.info("after heard"); });
+registry("markers").add({ from: "after" });
+""")
+    lines = drive(exe, together_mods(mods, cache, ["local/maker", "local/after"], ["frames 4"]))
+    text = "\n".join(lines)
+    c.eq("registries: the mod that made registries in its listener heard the change", modrt.mod_lines(lines, "local/maker"),
+         ["maker heard"])
+    c.true("registries: the mod after it heard the same change", modrt.mod_lines(lines, "local/after") == ["after heard"],
+           text)
+    c.true("registries: no fault", not any("fault" in l for l in lines), text)
+
+
+CHECKS = (check_confined, check_registry_moves)
 
 
 def main():

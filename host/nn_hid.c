@@ -1359,7 +1359,7 @@ static void read_input(uint64_t *buttons, uint64_t *taps, int32_t stick[4]) {
        the native mouse's new start, so the two do not undo each other */
     hos_mouse_native_stick(stick[2] != 0 || stick[3] != 0);
 done:
-    input_snapshot_active = 0;
+    return;   /* (the report still needs this snapshot for oc_pad_word) */
 }
 
 static void vibration_send(uint64_t handle, uint64_t value);
@@ -1471,6 +1471,7 @@ static void npad_states(Ctx *c) {
         memcpy(GP(e + 16), stick, 16);
         G32(e + 32) = connected ? ATTR_CONNECTED : 0;
     }
+    if (connected) input_snapshot_active = 0;
     RET(count);
 }
 HLE(_ZN2nn3hid13GetNpadStatesEPNS0_16NpadFullKeyStateEiRKj) { npad_states(c); }

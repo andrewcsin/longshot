@@ -2694,6 +2694,239 @@
      ]
     }
    }
+  },
+  {
+   "name": "a model of the mod's own with PNG textures made BNTX files, and their refusals",
+   "mod": "local/lamp",
+   "game": {
+    "mals": [
+     "Mals/USen.Product.1.sarc.zs"
+    ],
+    "tables": {
+     "ActorInfo": "RSDB/ActorInfo.Product.1.rstbl.byml.zs"
+    }
+   },
+   "decls": [
+    {
+     "kind": "model",
+     "def": {
+      "id": "Lamp",
+      "file": "models/lamp.bfres.zs",
+      "textures": [
+       "models/M4863c7db_Lamp_Alb.png",
+       {
+        "file": "models/M4863c7db_Lamp_Nrm.png",
+        "srgb": false
+       },
+       {
+        "file": "models/M4863c7db_Lamp_Emm.png",
+        "format": "rgba8"
+       },
+       "models/M4863c7db_Lamp_Old.bntx.zs"
+      ]
+     }
+    },
+    {
+     "kind": "actor",
+     "def": {
+      "id": "Lamp",
+      "from": "Obj_Lamp",
+      "model": "M4863c7db_Lamp"
+     }
+    },
+    {
+     "kind": "model",
+     "def": {
+      "id": "A",
+      "file": "a.bfres.zs",
+      "textures": [
+       {
+        "file": "models/M4863c7db_A.bntx.zs"
+       }
+      ]
+     }
+    },
+    {
+     "kind": "model",
+     "def": {
+      "id": "B",
+      "file": "a.bfres.zs",
+      "textures": [
+       "models/Lamp_Alb.png"
+      ]
+     }
+    },
+    {
+     "kind": "model",
+     "def": {
+      "id": "C",
+      "file": "a.bfres.zs",
+      "textures": [
+       {
+        "file": "M4863c7db_C.png",
+        "format": "astc"
+       }
+      ]
+     }
+    },
+    {
+     "kind": "model",
+     "def": {
+      "id": "D",
+      "file": "a.bfres.zs",
+      "textures": [
+       {
+        "file": "M4863c7db_D.png",
+        "srgb": "yes"
+       }
+      ]
+     }
+    },
+    {
+     "kind": "model",
+     "def": {
+      "id": "E",
+      "file": "a.bfres.zs",
+      "textures": [
+       "x/M4863c7db_E.png",
+       "y/M4863c7db_E.bntx.zs"
+      ]
+     }
+    },
+    {
+     "kind": "model",
+     "def": {
+      "id": "F",
+      "file": "a.bfres.zs",
+      "textures": [
+       {
+        "file": "M4863c7db_F.png",
+        "mips": 0
+       }
+      ]
+     }
+    },
+    {
+     "kind": "model",
+     "def": {
+      "id": "G",
+      "file": "a.bfres.zs",
+      "textures": [
+       "M4863c7db_G.jpg"
+      ]
+     }
+    }
+   ],
+   "results": [
+    {
+     "result": "M4863c7db_Lamp"
+    },
+    {
+     "result": "Obj_M4863c7db_Lamp"
+    },
+    {
+     "error": "a model's textures are .bntx.zs files in the mod's folder, or .png images"
+    },
+    {
+     "error": "a model's texture file is named M4863c7db_<name>.png, so it is no game texture and no other mod's (\"Lamp_Alb.png\")"
+    },
+    {
+     "error": "a model's texture M4863c7db_C.png: \"format\" is \"bc7\" or \"rgba8\""
+    },
+    {
+     "error": "a model's texture M4863c7db_D.png: \"srgb\" is true (colour) or false (data: normals, masks)"
+    },
+    {
+     "error": "a model names the texture M4863c7db_E twice"
+    },
+    {
+     "error": "a model's texture has the field \"mips\", which it does not take"
+    },
+    {
+     "error": "a model's textures are .bntx.zs files in the mod's folder, or .png images"
+    }
+   ],
+   "outputs": {
+    "patches/rows-ActorInfo.json": {
+     "description": "the content stage: new actors' rows",
+     "target": "RSDB/ActorInfo.Product.1.rstbl.byml.zs",
+     "rows": [
+      {
+       "op": "add",
+       "key": "Obj_M4863c7db_Lamp",
+       "from": "Obj_Lamp",
+       "set": {
+        "ModelProjectName": "M4863c7db_Lamp",
+        "FmdbName": "M4863c7db_Lamp"
+       }
+      }
+     ]
+    },
+    "packs/Obj_M4863c7db_Lamp.txt": "longshot content pack 1\nname Obj_M4863c7db_Lamp\nfrom Obj_Lamp\ncomponent ModelInfoRef packs/Obj_M4863c7db_Lamp/ModelInfoRef.json\nmodel M4863c7db_Lamp M4863c7db_Lamp\n",
+    "packs/Obj_M4863c7db_Lamp/ModelInfoRef.json": {
+     "target": "component",
+     "ops": [
+      {
+       "op": "set",
+       "path": "ModelProjectName",
+       "value": "M4863c7db_Lamp"
+      },
+      {
+       "op": "set",
+       "path": "FmdbName",
+       "value": "M4863c7db_Lamp"
+      }
+     ]
+    },
+    "romfs/Model/M4863c7db_Lamp.M4863c7db_Lamp.bfres.zs": {
+     "from": "models/lamp.bfres.zs"
+    },
+    "romfs/Tex/M4863c7db_Lamp_Alb.bntx.zs": {
+     "from": "bntx:bc7-srgb:models/M4863c7db_Lamp_Alb.png"
+    },
+    "romfs/Tex/M4863c7db_Lamp_Nrm.bntx.zs": {
+     "from": "bntx:bc7-unorm:models/M4863c7db_Lamp_Nrm.png"
+    },
+    "romfs/Tex/M4863c7db_Lamp_Emm.bntx.zs": {
+     "from": "bntx:rgba8-srgb:models/M4863c7db_Lamp_Emm.png"
+    },
+    "romfs/Tex/M4863c7db_Lamp_Old.bntx.zs": {
+     "from": "models/M4863c7db_Lamp_Old.bntx.zs"
+    },
+    "plan.json": {
+     "content": 1,
+     "mod": "local/lamp",
+     "decls": [
+      {
+       "kind": "model",
+       "def": {
+        "id": "Lamp",
+        "file": "models/lamp.bfres.zs",
+        "textures": [
+         "models/M4863c7db_Lamp_Alb.png",
+         {
+          "file": "models/M4863c7db_Lamp_Nrm.png",
+          "srgb": false
+         },
+         {
+          "file": "models/M4863c7db_Lamp_Emm.png",
+          "format": "rgba8"
+         },
+         "models/M4863c7db_Lamp_Old.bntx.zs"
+        ]
+       }
+      },
+      {
+       "kind": "actor",
+       "def": {
+        "id": "Lamp",
+        "from": "Obj_Lamp",
+        "model": "M4863c7db_Lamp"
+       }
+      }
+     ]
+    }
+   }
   }
  ]
 }

@@ -18,6 +18,9 @@ host/mod_assets.c; docs/modding/assets.md). On files made here only (no game dat
 - a skin (host/mod_assets.c mod_assets_skin): the copied model and the mod's PNGs made into the model under the skin's
   project and its textures <project>_<n>, each in the game texture's colour space and channels (BC7, or RGBA8 asked), sRGB
   colour for a texture the game has no file of; a PNG that is not one refused;
+- a model a mod brings (host/mod_assets.c mod_assets_model_check): a BFRES 10 of one model named as its file, every texture
+  its materials name the mod's or the game's, and the bones its actor's components name (every string under a key with
+  "Bone" in it in the pack's BYML members, made here) that its skeleton lacks, said; refused otherwise;
 - the content stage's side (host/mod_content.c, the fake game) is tests/test_mod_content.py's vectors.
 
     python -I tests/test_mod_assets.py [--cc gcc] [--cxx clang++]
@@ -37,6 +40,7 @@ RUN_ALL_ARGS = ["--cc", "gcc", "--cxx", "{cxx}"]
 ROOT = Path(__file__).resolve().parents[1]
 SUYU = ROOT / "gpu" / "third_party" / "suyu"
 sys.path.insert(0, str(ROOT / "nx2"))
+sys.path.insert(0, str(Path(__file__).resolve().parent))   # (python -I leaves the check's own folder off the path)
 import texture_index  # noqa: E402  (the repository's BNTX reader: brti_entries)
 
 MINIZ_FLAGS = ["-DMINIZ_NO_ARCHIVE_WRITING_APIS=", "-DMINIZ_NO_DEFLATE_APIS", "-DMINIZ_NO_ZLIB_APIS", "-DMINIZ_NO_STDIO",
@@ -94,6 +98,17 @@ static int pt(const char *rel, const uint8_t *data, size_t n, void *ctx) {
     return 1;
 }
 static int each(const char *s, void *ctx) { printf("%s %s\n", (const char *)ctx, s); return 0; }
+static char *textures;
+static int has_texture(const char *name, void *ctx) {   /* (a line of the list) */
+    (void)ctx;
+    for (const char *l = textures; l && *l;) {
+        const char *e = strchr(l, '\n');
+        const size_t k = e ? (size_t)(e - l) : strlen(l);
+        if (k == strlen(name) && !memcmp(l, name, k)) return 1;
+        l = e ? e + 1 : NULL;
+    }
+    return 0;
+}
 int main(int argc, char **argv) {
     char why[300] = "";
     if (argc < 2) return 2;
@@ -172,6 +187,21 @@ int main(int argc, char **argv) {
             return printf("refused %s\n", why), 0;
         save(argv[3], out, on);
         return printf("ok %zu\n", on), 0;
+    }
+    if (!strcmp(argv[1], "bones") && argc == 3) {   /* bones <pack>: the bones its components name */
+        size_t n;
+        uint8_t *p = load(argv[2], &n);
+        return printf("count %d\n", mod_assets_bones_named(p, n, each, "bone")), 0;
+    }
+    if (!strcmp(argv[1], "model") && argc == 6) {   /* model <bfres> <fmdb> <pack|-> <textures there, one a line> */
+        size_t n, pn = 0, tn;
+        uint8_t *b = load(argv[2], &n), *p = strcmp(argv[4], "-") ? load(argv[4], &pn) : NULL;
+        textures = (char *)load(argv[5], &tn);
+        textures[tn] = 0;
+        char missing[400];
+        if (!mod_assets_model_check(b, n, argv[3], has_texture, NULL, p, pn, missing, sizeof missing, why, sizeof why))
+            return printf("refused %s\n", why), 0;
+        return printf("ok [%s]\n", missing), 0;
     }
     if (!strcmp(argv[1], "skin") && argc >= 7) {   /* skin <model> <project> <fmdb> <in dir> <out dir> [<texture> <format> <file>]... */
         size_t n;
@@ -635,6 +665,46 @@ def skin_checks(run, tmp):
     print("ok: a skin: the copied model under the skin's project and its textures in the game textures' formats")
 
 
+def model_checks(run, tmp):
+    import test_mod_patch as mp      # (its made-up BYML)
+    import test_mods_archives as arch   # (its made-up SARC archives)
+    materials = [("Mt_Lamp", ["M1a2b3c4d_Lamp_Alb", "CmnTex_Glass"])]
+    bones = ["Root", "Lamp_Base", "Head"]
+    pack = arch.sarc({
+        "Actor/Obj_X.engine__actor__ActorParam.bgyml": mp.byml({"Components": {"ModelBindRef": "?Component/ModelBind/X.bgyml"}}),
+        "Component/ModelBind/X.engine__component__ModelBindParam.bgyml": mp.byml({"BindTargets": [{"AttachBone": "Head", "Pos": [mp.F(0.0)]}],
+                                                                                  "FmdbNameForRepresentativeBone": "Obj_X"}),
+        "Component/Phive/X.phive__ControllerSetParam.bgyml": mp.byml({"TrackingBoneName": "Skl_Root", "HelperBones": [
+            {"BoneName": "Wing_L"}, {"BoneName": "Head"}], "BoneList": ["Lamp_Base", "Tail"], "Path": "Work/Phive/x.bgyml"}),
+        "Component/Other/X.game__x.bgyml": mp.byml({"BoneName": "", "Name": "NotABone", "BaseBone": "Phys/Bone.x"}),
+        "Model/readme.txt": b"no BYML",
+    })
+    (tmp / "pack.sarc").write_bytes(pack)
+    named = [x.split(" ", 1)[1] for x in run("bones", tmp / "pack.sarc").splitlines() if x.startswith("bone ")]
+    check(sorted(named) == ["Head", "Lamp_Base", "Skl_Root", "Tail", "Wing_L"], "the bones an actor's components name, each once: %s" % named)
+    (tmp / "tex.txt").write_text("M1a2b3c4d_Lamp_Alb\nCmnTex_Glass\n")
+    f = Fres(materials, bones, 64, file_name="M1a2b3c4d_Lamp.M1a2b3c4d_Lamp", model="M1a2b3c4d_Lamp")
+    (tmp / "lamp.bfres").write_bytes(bytes(f.b))
+    out = run("model", tmp / "lamp.bfres", "M1a2b3c4d_Lamp", tmp / "pack.sarc", tmp / "tex.txt").strip()
+    check(out.startswith("ok [") and sorted(out[4:-1].split(", ")) == ["Skl_Root", "Tail", "Wing_L"],
+          "a model of the mod's: used, the bones it lacks said: %s" % out)
+    check(run("model", tmp / "lamp.bfres", "M1a2b3c4d_Lamp", "-", tmp / "tex.txt").strip() == "ok []", "a model with no pack to check")
+    check(run("model", tmp / "lamp.bfres", "M1a2b3c4d_Other", "-", tmp / "tex.txt").startswith(
+        "refused its model is named M1a2b3c4d_Lamp, not M1a2b3c4d_Other"), "a model whose name is not the file's is refused")
+    (tmp / "tex.txt").write_text("CmnTex_Glass\n")
+    check(run("model", tmp / "lamp.bfres", "M1a2b3c4d_Lamp", "-", tmp / "tex.txt").startswith(
+        "refused its materials name the texture M1a2b3c4d_Lamp_Alb, which neither the mod nor the game has"),
+        "a model naming a texture nobody has is refused")
+    for what, g in (("version 9", Fres(materials, bones, 64, version=0x00090000, model="M1a2b3c4d_Lamp")),
+                    ("two models", Fres(materials, bones, 64, models=2, model="M1a2b3c4d_Lamp")),
+                    ("no bones", Fres(materials, [], 64, model="M1a2b3c4d_Lamp"))):
+        (tmp / "bad.bfres").write_bytes(bytes(g.b))
+        check(run("model", tmp / "bad.bfres", "M1a2b3c4d_Lamp", "-", tmp / "tex.txt").startswith("refused"), "a model of %s is refused" % what)
+    (tmp / "bad.bfres").write_bytes(b"Yaz0 not a model")
+    check(run("model", tmp / "bad.bfres", "M1a2b3c4d_Lamp", "-", tmp / "tex.txt").startswith("refused not a BFRES file"), "not a BFRES")
+    print("ok: a model of the mod's checked: its version, its name, its textures, the bones its actor's components name")
+
+
 def main():
     p = argparse.ArgumentParser(description=__doc__)
     p.add_argument("--cc", default="gcc")
@@ -648,7 +718,7 @@ def main():
         for src in ("host/bntx_write.c", "host/bfres_edit.c", "host/mod_assets.c"):
             objs.append(tmp / (Path(src).stem + ".o"))
             subprocess.run([*cflags, "-Wall", "-Wextra", "-Werror", "-c", str(ROOT / src), "-o", str(objs[-1])], check=True)
-        for src, extra in (("host/png_decode.c", ["-I", str(ROOT / "third_party/miniz"), *MINIZ_FLAGS]),
+        for src, extra in (("host/byml.c", []), ("host/restbl.c", []), ("host/png_decode.c", ["-I", str(ROOT / "third_party/miniz"), *MINIZ_FLAGS]),
                            ("third_party/miniz/miniz.c", MINIZ_FLAGS), ("third_party/bc7enc/bc7enc.c", [])):
             objs.append(tmp / (Path(src).stem + ".o"))
             subprocess.run([*cflags, "-w", *extra, "-c", str(ROOT / src), "-o", str(objs[-1])], check=True)
@@ -671,7 +741,8 @@ def main():
         bntx_checks(run, tmp)
         bfres_checks(run, tmp)
         skin_checks(run, tmp)
-    print("PASS: BNTX files of the mods' images, models renamed, skins made")
+        model_checks(run, tmp)
+    print("PASS: BNTX files of the mods' images, models renamed, skins made, models checked")
 
 
 if __name__ == "__main__":

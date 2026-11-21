@@ -19,11 +19,11 @@ The code: `host/game/rules.c`, `host/game/actors.c`, `host/game/spawn.c`, `host/
 |---|---|---|
 | Is there one place where an actor's life is lowered by a hit? | **Yes, for every GameActor**: the first compare-and-swap of `f_804bd8c0`, the life component's apply of the frame's hits. The Debug tab's Damage taken has scaled Link's hits there for years | High for Link (tested in the game by that feature); medium-high for the other actors (the code is GameActor's, shared; not run) |
 | Is the hit's size there? | **Yes**: at that write `x9` is the hit, `max(raw, 0)` (`bic w9, w9, w9, asr #31` at `+0x3fc`); the game's new life is `min(life - hit, max)`, 0 when below | High (the Debug tab relies on it) |
-| Is the hit actor's type there? | **Yes, by name**: the life component's resource record (`+0x10`) holds the actor's name inline at `+0x58` (`Player` for Link) | High for Link (Longshot's player check reads it); medium for the others' names being their actor names (`Enemy_Octorok`) |
+| Is the hit actor's type there? | **Yes, by name**: the life component's resource record (`+0x10`) holds the name of its life parameters inline at `+0x58` (`Player` for Link, `Enemy_Octorok`, `Pot` for every pot): a kind's name, not the actor file's (`Obj_Pot_A_01`) | High for Link (Longshot's player check reads it); medium for the others' |
 | Is the source (who hit) there? | **Its kind**: bit 0 of the life component's byte `+0x1370`, set from the hits registered this frame (`bfxil` at `+0xa54`, on the path that registers them, before the write). After the write the apply copies it to `+0x18b8` (`ldrb w8, [x21]; strb w8, [x21, #0x548]` at `+0x1188`, `x21` the component plus `0x1370`), the byte `QueryGetLastInternalDamageIsDamagedFromPlayer` reads: at the write `+0x18b8` still holds the last hit's. **Which actor hit was not found** (it is behind the "external damage calculator"'s last-attacker record, an actor link not resolved here) | Medium for `+0x1370` meaning "from Link" (read from the code, not run); none for the attacker's type |
 | Damage type (sword, fire, bomb)? | A bitmask at `+0x1320` (`QueryGetLastDamageTypeFromExternalDamageCalculator` tests bit *n* of it), but the names of the bits are in the game's data, not read | Low; **not offered** |
 | How does the game keep its live actors? | Every actor here is a **GameActor** (the class the game registers by that name, Link's too). Its list was not found; each frame the game calls GameActor's method `f_82c3d740` per actor, on its job threads | High for the class and the method's callers being GameActors; medium for "called once a frame for every live actor" |
-| Type, position, health of an actor? | Type: its life component's resource name (above). Position: the floats at `+0x31c` (Link's are read there by `host/game/player.c`). Life and maximum: the life component's `+0x1c10` and `+0x1c18`, each a pointer to a parameter whose value is at `+8` (the event query `QueryActorLife` reads exactly these) | High for life (`QueryActorLife`); high for Link's position, medium for the others' |
+| Type, position, health of an actor? | Type: the name of its life parameters (above); an actor with no life component, its actor file's name. Position: the floats at `+0x31c` (Link's are read there by `host/game/player.c`). Life and maximum: the life component's `+0x1c10` and `+0x1c18`, each a pointer to a parameter whose value is at `+8` (the event query `QueryActorLife` reads exactly these) | High for life (`QueryActorLife`); high for Link's position, medium for the others' |
 | A creation serial, to tell a new actor at an old one's address? | **Not found** in GameActor's creator (`f_80ad3230`); the service uses the actor's components and life component, its type and its life instead (below) | — |
 | Spawning? | **Yes, as co-op's #68 makes its bodies**: the general create `f_80392a70` asked from Link's update, the request followed and taken (`f_8038fbd0`) once made, cancelled while pending, the actor placed with `f_80c8fd60` and deleted with `f_800c6490` ([below](#spawning)); `actors.spawn` and `actors.remove` over `host/game/spawn.c`, under #68's gate | High for the calls and their order (proven by #68's two-game runs for its bodies); **not run for a mod's types yet** |
 | A safe point to write an actor's life or position? | **Yes: the actor's own update.** The entry of GameActor's per-frame method (`f_82c3d740`, where `actors.update` records) runs on the thread about to update that actor, before the frame's hits; an inline rule there makes the writes the main thread queued ([below](#writes-to-actors)) | High that the place is the actor's own thread; medium for a life written there holding (read from the code, not run) |
@@ -92,8 +92,10 @@ in the repository beyond function names, offsets and the masked words of each si
   per-frame fields first (`str wzr, [x0, #0x1c20]`, its flags cleared with `ldclr`): a once-a-frame method. Whether the
   game skips actors far from Link (frozen out of range) was not read: the service treats an actor not updated for three
   frames that updated others as gone, and says so.
-- **What is read.** The type from the life component's resource (`+0x10`, its name at `+0x58`: a word of letters, digits
-  and `_`, as the game names actors; anything else is "not readable"), the position from `+0x31c` (three floats in
+- **What is read.** The type: the name of the actor's life parameters (the life component's resource record `+0x10`,
+  its name at `+0x58`: `Pot` for every pot, `Enemy_Octorok`, `Player` for Link), or, for an actor with no life
+  component, its actor file's name; a word of letters, digits and `_` (anything else is "not readable"). It is not
+  the name `spawn` takes, which is always the actor file's (`Obj_Pot_A_01`); the position from `+0x31c` (three floats in
   metres, finite and within 1e6), life and maximum from the life component. All through bounded reads
   (`game_peek`), at the acquire phase, while the job threads may be updating or deleting actors: a deleted actor's
   memory may be read, which is never a crash and at worst a value one frame late; an actor whose memory no longer holds
@@ -595,8 +597,9 @@ In the C harness with 500 actors (`tests/test_modrt.py check_actors_list`), a `l
     the frame rate; and with no mod spawning, parity gate 5 (the hook's one load in Link's update).
 20. **Attaching** (UNCONFIRMED: no game run of a mod's attachment yet): the pot-hat example in Kokiri Forest, and
     `tests/game-features/attach`. A pot near Link goes on his head 2 s after the map is entered and follows him as he
-    runs, jumps and turns (`Head` is a guess at his bone's name: a pot that stays where it was means it is not one;
-    try `Weapon_R` and others from the game's data, and say which); `mode` `trans` keeps the pot's own turn and
+    runs, jumps and turns (`Weapon_R`, `Head`, `Spine_2` and `Root` are real bones of Link's child model; which one
+    a bind follows as expected is still to confirm in the game: a pot that stays where it was means the bind did not
+    take, say which bone); `mode` `trans` keeps the pot's own turn and
     `rotTrans` turns it with him; it falls off when he is hurt (detach) and then stays, under its own physics; Link
     lifting the hat pot takes it (the game's bind replaces the mod's: `attached()` false, no crash); attaching a pot
     Link carries is refused; an Octorok attached to Link: what its own behaviour does while bound; a map change, a

@@ -10,7 +10,15 @@ import log from "longshot/log";
 damageTaken.add({ scale: 0.5 });
 const dealt = damageDealt.add({ scale: 2, where: { sourceKind: "player" } });
 actorLife.add({ min: 50 });
-rewards.add({ where: { location: "KokiriForest/00a1b2c3d4e5f607" }, give: { item: "Item_Bomb" } });
+// (one mod at a time sets what places give: in the suite features/placements may hold that claim, which is no fault of this
+//  mod's; its other rules stand, as a mod's would)
+try {
+  rewards.add({ where: { location: "KokiriForest/00a1b2c3d4e5f607" }, give: { item: "Item_Bomb" } });
+} catch (e) {
+  if (!(e instanceof Error) || e.name !== "ClaimError")
+    throw e;
+  log.info(`rules: rewards left to another mod (${e.message})`);
+}
 log.info("rules: added");
 
 let removed = false;

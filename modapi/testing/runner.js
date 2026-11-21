@@ -564,7 +564,18 @@
             if (index < 0 || index >= list.length)
               throw new Error(`teleport("${map}"): no teleport destination has that map (they are: `
                 + `${[...new Set(list.flat().filter(Boolean))].join(", ")})`);
-            await ticket(`teleport("${map}")`, native.teleport(index));
+            // (the game takes one teleport every 8 s: one asked sooner is refused "still in progress", so the test asks again
+            //  once that has passed, as a player would, up to three times)
+            for (let attempt = 0; ; attempt++) {
+              try {
+                await ticket(`teleport("${map}")`, native.teleport(index));
+                break;
+              } catch (e) {
+                if (attempt >= 2 || !/still in progress/.test(String(e && e.message)))
+                  throw e;
+                await framesLater(5 * 60);
+              }
+            }
             const want = typeof map === "number" ? null : map;
             await until(`teleport("${map}"): the map loaded`, () => {
               const s = state();

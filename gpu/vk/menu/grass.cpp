@@ -1,5 +1,6 @@
-// The per-area controls page. The merged Grass distance row stays in detail.cpp; the renderer's private grass lists
-// measure the resulting demand and resize independently (vk_draw.cpp grass_private_binding).
+// The per-area simulated-turf controls page. The merged short-decorative-blade Grass distance row stays in detail.cpp;
+// the renderer's private turf lists measure this page's resulting demand and resize independently
+// (vk_draw.cpp grass_private_binding).
 #include "menu_module.h"
 
 #include "menu/grass.h"

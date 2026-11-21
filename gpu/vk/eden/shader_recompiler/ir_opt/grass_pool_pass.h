@@ -1,5 +1,6 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
-// (longshot) The grass's pools made larger, for Grass distance past 2x (RX_VK_GRASS_DISTANCE, vk_shader.cpp).
+// (longshot) The large-scale simulated turf's lists moved into renderer-owned buffers so high-demand area settings do
+// not overflow the game's fixed record storage. Grass distance is a separate short-decorative-blade control.
 //
 // The game builds Hyrule Field's grass on the GPU each frame: a compute program (d5a9475f2790532e) lists the blades in reach,
 // 143360 at most, 8 bytes each; a second one (3de6d86ec7e6720e) sorts them into two pools of 138240 records of 48 bytes, which

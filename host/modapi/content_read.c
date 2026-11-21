@@ -36,6 +36,7 @@
 #define WIN32_LEAN_AND_MEAN
 #endif
 #include <windows.h>   /* (Windows' own, or host/posix's on Linux: SRWLOCK, CONDITION_VARIABLE, CreateThread) */
+#include "hos_path_w.h"   /* (a path for the W calls: a long one under \\?\, the rule host/nn_fs.c's opens follow) */
 #ifndef _WIN32
 #include <dirent.h>
 #include <errno.h>
@@ -103,33 +104,10 @@ static char *joined(const char *a, const char *b) {
     return p;
 }
 
-#ifdef _WIN32
-/* a UTF-8 path for the W calls (malloc'd): \'s for /'s, and past 240 characters a drive path under \\?\ (as host/nn_fs.c
-   opens them); NULL when it is not UTF-8 or out of memory */
-static wchar_t *wide(const char *s) {
-    const int n = MultiByteToWideChar(CP_UTF8, MB_ERR_INVALID_CHARS, s, -1, NULL, 0);
-    const int ext = n >= 240 && s[0] && s[1] == ':' && (s[2] == '\\' || s[2] == '/');
-    wchar_t *w = n > 0 ? (wchar_t *)malloc(sizeof *w * ((size_t)n + 4)) : NULL;
-    if (!w) return NULL;
-    if (ext) wcscpy(w, L"\\\\?\\");
-    if (!MultiByteToWideChar(CP_UTF8, MB_ERR_INVALID_CHARS, s, -1, w + (ext ? 4 : 0), n)) {
-        free(w);
-        return NULL;
-    }
-    wchar_t *d = w + (ext ? 4 : 0);   /* (under \\?\ a / is no separator and a doubled \ no name: one \ for each run) */
-    for (const wchar_t *q = d; *q; q++) {
-        const wchar_t c = *q == L'/' ? L'\\' : *q;
-        if (!(ext && c == L'\\' && d > w + 4 && d[-1] == L'\\')) *d++ = c;
-    }
-    *d = 0;
-    return w;
-}
-#endif
-
 /* what is at a host path: 1 a file, 2 a folder, 0 nothing */
 static int kind_of(const char *path) {
 #ifdef _WIN32
-    wchar_t *w = wide(path);
+    wchar_t *w = hos_path_w(path);
     const DWORD a = w ? GetFileAttributesW(w) : INVALID_FILE_ATTRIBUTES;
     free(w);
     return a == INVALID_FILE_ATTRIBUTES ? 0 : (a & FILE_ATTRIBUTE_DIRECTORY) ? 2 : 1;
@@ -143,7 +121,7 @@ static int kind_of(const char *path) {
 static int each_entry(const char *dir, void (*fn)(void *, const char *, int), void *arg) {
 #ifdef _WIN32
     char *pat = joined(dir, "*");
-    wchar_t *w = pat ? wide(pat) : NULL;
+    wchar_t *w = pat ? hos_path_w(pat) : NULL;
     free(pat);
     if (!w) return 0;
     WIN32_FIND_DATAW fd;

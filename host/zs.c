@@ -16,6 +16,7 @@
 #include <string.h>
 #define WIN32_LEAN_AND_MEAN
 #include <windows.h>
+#include "hos_path_w.h"
 #define ZSTD_STATIC_LINKING_ONLY
 #include "zstd.h"
 
@@ -27,12 +28,12 @@ static int ndicts;
 static SRWLOCK dicts_lock = SRWLOCK_INIT;   /* (held while the first frame that names one makes them) */
 static int dicts_made;                       /* (set, with release, once they are all made: read with acquire) */
 
-/* (longshot) a file by its UTF-8 path (the game's paths are: on Windows the W call, as host/nn_fs.c opens them) */
+/* (longshot) a file by its UTF-8 path (the game's paths are: on Windows the W call, a long path under \\?\ by
+   host/hos_path_w.h's rule, as host/nn_fs.c opens them) */
 static FILE *open_file(const char *path) {
 #ifdef _WIN32
-    const int wn = MultiByteToWideChar(CP_UTF8, MB_ERR_INVALID_CHARS, path, -1, NULL, 0);
-    wchar_t *w = wn > 0 ? (wchar_t *)malloc(sizeof *w * (size_t)wn) : NULL;
-    FILE *f = w && MultiByteToWideChar(CP_UTF8, MB_ERR_INVALID_CHARS, path, -1, w, wn) ? _wfopen(w, L"rb") : NULL;
+    wchar_t *w = hos_path_w(path);
+    FILE *f = w ? _wfopen(w, L"rb") : NULL;
     free(w);
     return f;
 #else

@@ -141,7 +141,7 @@ def main():
         (tmp / "main.c").write_text(MAIN, encoding="utf-8")
         exe = tmp / "zs_dicts"
         subprocess.run([a.cc, "-std=gnu11", "-O1", "-D_GNU_SOURCE", "-DZSTD_DISABLE_ASM", "-DZSTD_LEGACY_SUPPORT=0",
-                        "-DZSTD_MULTITHREAD=0", "-Wno-comment", "-I", str(ROOT / "host/posix"), "-I", str(ZSTD),
+                        "-DZSTD_MULTITHREAD=0", "-Wno-comment", "-I", str(ROOT / "host/posix"), "-I", str(ROOT / "host"), "-I", str(ZSTD),
                         str(src / "zs.c"), str(tmp / "main.c"), str(ROOT / "host/posix/win32_posix.c"),
                         *[str(ZSTD / f) for f in ZSTD_SOURCES], "-Wl,--wrap=ZSTD_createDDict", "-lpthread", "-ldl", "-o",
                         str(exe)], check=True)

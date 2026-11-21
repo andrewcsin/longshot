@@ -11,6 +11,7 @@
 #include <string.h>
 #define WIN32_LEAN_AND_MEAN
 #include <windows.h>
+#include "hos_path_w.h"   /* (a long path's \\?\: the rule every host open of Longshot's follows) */
 #include "modapi/storage.h"   /* (the script mods' storage.save follows the game's save slots) */
 #ifndef LONGSHOT_ENV_H   /* (env_on: the switches' one rule) */
 #include "../gpu/vk/compat/longshot_env.h"
@@ -24,31 +25,13 @@
 #define HOS_FS_PATH 1024
 #ifdef _WIN32
 static const wchar_t *fs_wide(const char *p, wchar_t *w, size_t cap) {
-    const size_t n = strlen(p);
-    const int already = p[0] == '\\' && p[1] == '\\' && p[2] == '?';
-    const int unc = !already && p[0] == '\\' && p[1] == '\\';
-    const int drive = p[0] && p[1] == ':' && (p[2] == '\\' || p[2] == '/');
-    const int extended = !already && n >= 240 && (drive || unc);
-    size_t at = 0;
-    if (extended) {
-        wcscpy(w, unc ? L"\\\\?\\UNC" : L"\\\\?\\");
-        at = wcslen(w);
-        if (unc) p++;   /* (\\server\share -> \\?\UNC\server\share) */
-    }
-    if (MultiByteToWideChar(CP_UTF8, 0, p, -1, w + at, (int)(cap - at)) <= 0) w[0] = 0;
-    if (extended) {
-        /* (under the prefix Windows takes a path as it is: a / is no separator, and a doubled one is an invalid name
-           (ERROR_INVALID_NAME), where a short path has both tidied. The game doubles one itself, in its streamed
-           voices' "Voice/Resource//Stream/...": in a game folder long enough their files would be "not found" and the
-           cutscenes silent. So here every / is a \, and a run of them one) */
-        wchar_t *d = w + at;
-        for (const wchar_t *q = w + at; *q; q++) {
-            const wchar_t c = *q == L'/' ? L'\\' : *q;
-            if (c == L'\\' && d > w + at && d[-1] == L'\\') continue;
-            *d++ = c;
-        }
-        *d = 0;
-    }
+    /* (the rule, host/hos_path_w.h: under the prefix Windows takes a path as it is, a / no separator and a doubled one an
+       invalid name (ERROR_INVALID_NAME), where a short path has both tidied. The game doubles one itself, in its streamed
+       voices' "Voice/Resource//Stream/...": in a game folder long enough their files would be "not found" and the
+       cutscenes silent. So in a long path every / is a \, and a run of them one) */
+    wchar_t raw[HOS_FS_PATH + 8];
+    if (MultiByteToWideChar(CP_UTF8, 0, p, -1, raw, (int)(sizeof raw / sizeof *raw)) <= 0 || hos_path_w_rule(raw, w, cap) == (size_t)-1)
+        w[0] = 0;
     return w;
 }
 #define FS_W(p) fs_wide((p), (wchar_t[HOS_FS_PATH + 8]){0}, HOS_FS_PATH + 8)

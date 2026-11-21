@@ -41,6 +41,7 @@ def main():
 #include <stdio.h>
 #include <string.h>
 #include <wchar.h>
+#include "hos_path_w.h"
 #define HOS_FS_PATH 1024
 /* ACTUAL_CONVERSIONS */
 #define CHECK(c) do { if (!(c)) { fprintf(stderr, "FAIL: %s at line %d\n", #c, __LINE__); return 1; } } while (0)
@@ -123,7 +124,8 @@ int main(int argc, char **argv) {
         path = Path(temporary)
         test, exe = path / "conversions.c", path / "conversions.exe"
         test.write_text(fixture, encoding="utf-8")
-        subprocess.run([cc, "-std=c11", "-O0", "-Wall", "-Wextra", "-Werror", str(test), "-o", str(exe)], check=True)
+        subprocess.run([cc, "-std=c11", "-O0", "-Wall", "-Wextra", "-Werror", "-I", str(args.source / "host"), str(test), "-o",
+                        str(exe)], check=True)
         subprocess.run([str(exe), str(path)], check=True)
 
 

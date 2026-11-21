@@ -55,7 +55,8 @@
      holds the 6 the routine put there before its loop.
    Then the hook writes the bytes the game's instructions write and leaves every register and flag as they leave them
    (walk: at the label the splice jumps to; tri and quat: at their return). The pages written are marked for the GPU
-   mirror (HOS_WRITTEN) as the lifted stores mark theirs; the guest stack is not (the lift marks no stack store).
+   mirror with the lifted stores' own A64_MARK groups (the watch bitmap tested); the guest stack is not (the lift marks
+   no stack store).
 
    The log: "oot: solver" lines (three pieces a line) at most every 10 s while calls come (per piece: calls answered,
    calls left to the lifted code by reason, and in check mode calls compared and MISMATCHES), and the first mismatch's

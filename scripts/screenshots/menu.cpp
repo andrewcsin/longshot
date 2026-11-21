@@ -1,6 +1,7 @@
 // Game-free documentation capture. Compile the maintained menu in this translation unit;
 // never initialize the game, the Vulkan renderer, menu persistence or game-provided fonts.
 #include "gpu/vk/vk_menu.cpp"
+#include "gpu/vk/reshade/fx_runtime.h"
 #include <SDL.h>
 #include <png.h>
 #include <imgui_internal.h>
@@ -62,6 +63,16 @@ std::string device_report_text() { return {}; }
 std::string state_list_snapshot(bool* present) { if (present) *present = false; return {}; }
 void samplers_changed() {}
 void menu_debug_rows(int, int) {}
+// No ReShade runtime: no user preset files, no status line, and choosing or previewing a preset changes no picture.
+namespace reshade {
+void select(int) {}
+void preview_bypass(bool) {}
+void preview_select(int, std::string) {}
+void select_user(std::string) {}
+std::vector<std::string> user_presets() { return {}; }
+std::string user_selection() { return {}; }
+std::string status() { return {}; }
+}
 }
 
 // The banner's logo, as vk_imgui.cpp makes it for the renderer: assets/longshot.png's straight RGBA pixels in a colour texture

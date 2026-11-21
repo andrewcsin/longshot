@@ -2346,6 +2346,354 @@
      ]
     }
    }
+  },
+  {
+   "name": "skins: a copied actor's and an item's model with the mod's images as textures",
+   "mod": "local/red-cucco",
+   "game": {
+    "mals": [
+     "Mals/USen.Product.1.sarc.zs"
+    ],
+    "tables": {
+     "ActorInfo": "RSDB/ActorInfo.Product.1.rstbl.byml.zs",
+     "GameActorInfo": "RSDB/GameActorInfo.Product.1.rstbl.byml.zs"
+    }
+   },
+   "decls": [
+    {
+     "kind": "actor",
+     "def": {
+      "id": "RedCucco",
+      "from": "Animal_Cucco",
+      "skin": {
+       "Mt_Body_Animal_Cucco_Alb": "skins/red_body.png",
+       "Mt_Hair_Animal_Cucco_Alb": {
+        "file": "skins/red_hair.png",
+        "format": "rgba8"
+       }
+      },
+      "params": {
+       "ModelInfo": {
+        "DebugModelScale": 1.5
+       }
+      },
+      "rows": {
+       "ActorInfo": {
+        "ModelProjectName": "Ignored",
+        "CalcRadius": 2
+       }
+      }
+     }
+    },
+    {
+     "kind": "item",
+     "def": {
+      "id": "GoldRupee",
+      "from": "Obj_Rupee_Blue",
+      "skin": {
+       "Mt_Rupee_Alb.00": {
+        "file": "gold.png"
+       }
+      }
+     }
+    },
+    {
+     "kind": "model",
+     "def": {
+      "id": "RedCucco",
+      "file": "models/x.bfres.zs"
+     }
+    },
+    {
+     "kind": "model",
+     "def": {
+      "id": "Lamp",
+      "file": "models/lamp.bfres.zs"
+     }
+    },
+    {
+     "kind": "actor",
+     "def": {
+      "id": "Both",
+      "from": "Animal_Cucco",
+      "model": "Mf949833e_Lamp",
+      "skin": {
+       "A": "a.png"
+      }
+     }
+    },
+    {
+     "kind": "actor",
+     "def": {
+      "id": "Empty",
+      "from": "Animal_Cucco",
+      "skin": {}
+     }
+    },
+    {
+     "kind": "actor",
+     "def": {
+      "id": "BadName",
+      "from": "Animal_Cucco",
+      "skin": {
+       "Mt Body": "a.png"
+      }
+     }
+    },
+    {
+     "kind": "actor",
+     "def": {
+      "id": "Digits",
+      "from": "Animal_Cucco",
+      "skin": {
+       "123": "a.png"
+      }
+     }
+    },
+    {
+     "kind": "actor",
+     "def": {
+      "id": "NotPng",
+      "from": "Animal_Cucco",
+      "skin": {
+       "Mt_A": "a.jpg"
+      }
+     }
+    },
+    {
+     "kind": "actor",
+     "def": {
+      "id": "Up",
+      "from": "Animal_Cucco",
+      "skin": {
+       "Mt_A": "../a.png"
+      }
+     }
+    },
+    {
+     "kind": "actor",
+     "def": {
+      "id": "Fmt",
+      "from": "Animal_Cucco",
+      "skin": {
+       "Mt_A": {
+        "file": "a.png",
+        "format": "astc"
+       }
+      }
+     }
+    },
+    {
+     "kind": "actor",
+     "def": {
+      "id": "FmtNum",
+      "from": "Animal_Cucco",
+      "skin": {
+       "Mt_A": {
+        "file": "a.png",
+        "format": 7
+       }
+      }
+     }
+    },
+    {
+     "kind": "actor",
+     "def": {
+      "id": "More",
+      "from": "Animal_Cucco",
+      "skin": {
+       "Mt_A": {
+        "file": "a.png",
+        "size": 7
+       }
+      }
+     }
+    },
+    {
+     "kind": "actor",
+     "def": {
+      "id": "Lamp",
+      "from": "Animal_Cucco",
+      "skin": {
+       "Mt_A": "a.png"
+      }
+     }
+    }
+   ],
+   "results": [
+    {
+     "result": "Animal_Mf949833e_RedCucco"
+    },
+    {
+     "result": "Obj_Mf949833e_GoldRupee"
+    },
+    {
+     "error": "a model's name Mf949833e_RedCucco is the skin of this mod's actor RedCucco already: another id"
+    },
+    {
+     "result": "Mf949833e_Lamp"
+    },
+    {
+     "error": "an actor has a \"model\" or a \"skin\", not both"
+    },
+    {
+     "error": "an actor's \"skin\" is an object of 1 to 32 textures: { \"<texture name>\": \"<image>.png\" }"
+    },
+    {
+     "error": "an actor's skin: \"Mt Body\" is no texture's name (letters, digits, _ . and -)"
+    },
+    {
+     "error": "an actor's skin: \"123\" is no texture's name (letters, digits, _ . and -)"
+    },
+    {
+     "error": "an actor's skin of Mt_A is a .png file in the mod's folder, or { file, format }"
+    },
+    {
+     "error": "an actor's skin of Mt_A is a .png file in the mod's folder, or { file, format }"
+    },
+    {
+     "error": "an actor's skin of Mt_A: \"format\" is \"auto\", \"bc7\" or \"rgba8\""
+    },
+    {
+     "error": "an actor's skin of Mt_A: \"format\" is \"auto\", \"bc7\" or \"rgba8\""
+    },
+    {
+     "error": "a skin's texture has the field \"size\", which it does not take"
+    },
+    {
+     "error": "an actor's skin would be the model Mf949833e_Lamp, a model of this mod's: another id"
+    }
+   ],
+   "outputs": {
+    "patches/rows-ActorInfo.json": {
+     "description": "the content stage: new actors' rows",
+     "target": "RSDB/ActorInfo.Product.1.rstbl.byml.zs",
+     "rows": [
+      {
+       "op": "add",
+       "key": "Animal_Mf949833e_RedCucco",
+       "from": "Animal_Cucco",
+       "set": {
+        "ModelProjectName": "Mf949833e_RedCucco",
+        "CalcRadius": 2
+       }
+      },
+      {
+       "op": "add",
+       "key": "Obj_Mf949833e_GoldRupee",
+       "from": "Obj_Rupee_Blue",
+       "set": {
+        "ModelProjectName": "Mf949833e_GoldRupee"
+       }
+      }
+     ]
+    },
+    "patches/rows-GameActorInfo.json": {
+     "description": "the content stage: new actors' rows",
+     "target": "RSDB/GameActorInfo.Product.1.rstbl.byml.zs",
+     "rows": [
+      {
+       "op": "add",
+       "key": "Animal_Mf949833e_RedCucco",
+       "from": "Animal_Cucco"
+      },
+      {
+       "op": "add",
+       "key": "Obj_Mf949833e_GoldRupee",
+       "from": "Obj_Rupee_Blue"
+      }
+     ]
+    },
+    "packs/Animal_Mf949833e_RedCucco.txt": "longshot content pack 1\nname Animal_Mf949833e_RedCucco\nfrom Animal_Cucco\ncomponent ModelInfoRef packs/Animal_Mf949833e_RedCucco/ModelInfoRef.json\nskin-model Mf949833e_RedCucco\nskin Mt_Body_Animal_Cucco_Alb auto skins/Animal_Mf949833e_RedCucco/0.png\nskin Mt_Hair_Animal_Cucco_Alb rgba8 skins/Animal_Mf949833e_RedCucco/1.png\n",
+    "packs/Animal_Mf949833e_RedCucco/ModelInfoRef.json": {
+     "target": "component",
+     "ops": [
+      {
+       "op": "set",
+       "path": "ModelProjectName",
+       "value": "Mf949833e_RedCucco"
+      },
+      {
+       "op": "set",
+       "path": "DebugModelScale",
+       "value": 1.5
+      }
+     ]
+    },
+    "skins/Animal_Mf949833e_RedCucco/0.png": {
+     "from": "skins/red_body.png"
+    },
+    "skins/Animal_Mf949833e_RedCucco/1.png": {
+     "from": "skins/red_hair.png"
+    },
+    "packs/Obj_Mf949833e_GoldRupee.txt": "longshot content pack 1\nname Obj_Mf949833e_GoldRupee\nfrom Obj_Rupee_Blue\ncomponent ModelInfoRef packs/Obj_Mf949833e_GoldRupee/ModelInfoRef.json\nskin-model Mf949833e_GoldRupee\nskin Mt_Rupee_Alb.00 auto skins/Obj_Mf949833e_GoldRupee/0.png\n",
+    "packs/Obj_Mf949833e_GoldRupee/ModelInfoRef.json": {
+     "target": "component",
+     "ops": [
+      {
+       "op": "set",
+       "path": "ModelProjectName",
+       "value": "Mf949833e_GoldRupee"
+      }
+     ]
+    },
+    "skins/Obj_Mf949833e_GoldRupee/0.png": {
+     "from": "gold.png"
+    },
+    "romfs/Model/Mf949833e_Lamp.Mf949833e_Lamp.bfres.zs": {
+     "from": "models/lamp.bfres.zs"
+    },
+    "plan.json": {
+     "content": 1,
+     "mod": "local/red-cucco",
+     "decls": [
+      {
+       "kind": "actor",
+       "def": {
+        "id": "RedCucco",
+        "from": "Animal_Cucco",
+        "skin": {
+         "Mt_Body_Animal_Cucco_Alb": "skins/red_body.png",
+         "Mt_Hair_Animal_Cucco_Alb": {
+          "file": "skins/red_hair.png",
+          "format": "rgba8"
+         }
+        },
+        "params": {
+         "ModelInfo": {
+          "DebugModelScale": 1.5
+         }
+        },
+        "rows": {
+         "ActorInfo": {
+          "ModelProjectName": "Ignored",
+          "CalcRadius": 2
+         }
+        }
+       }
+      },
+      {
+       "kind": "item",
+       "def": {
+        "id": "GoldRupee",
+        "from": "Obj_Rupee_Blue",
+        "skin": {
+         "Mt_Rupee_Alb.00": {
+          "file": "gold.png"
+         }
+        }
+       }
+      },
+      {
+       "kind": "model",
+       "def": {
+        "id": "Lamp",
+        "file": "models/lamp.bfres.zs"
+       }
+      }
+     ]
+    }
+   }
   }
  ]
 }

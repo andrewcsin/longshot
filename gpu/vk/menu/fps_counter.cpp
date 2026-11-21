@@ -59,7 +59,7 @@ MENU_MODULE(fps_counter) {
     menu::page("fps_details")
         .row({.key = "version_and_hardware_at_every_level",
               .label = "Version and hardware at every level",
-              .help = "The version, as this menu's banner shows it, and the CPU, the GPU and its driver at the foot of the FPS counter at every "
+              .help = "The version, as this menu's banner shows it, the CPU, the GPU and its driver, and the render size and upscaler at the foot of the FPS counter at every "
                       "level, not only at Dev: for screenshots and recordings. The CPU, GPU and render rows below still turn those off.",
               .kind = menu::Kind::Toggle,
               .value = &opts.fps_version_always,

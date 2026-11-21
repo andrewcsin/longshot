@@ -3134,6 +3134,7 @@ static_assert(sizeof opts.fps_dev_show / sizeof *opts.fps_dev_show == fps_stats:
 /// size; Off stretches with no anti-aliasing. An engine on the frame chain that has not drawn lately (it failed or refused: the
 /// game's network drew instead) is said as not running. "-" for the size outside play (menus, movies, loading)
 static void fps_render_lines(std::string out[2]) {
+    // Footer text stays in English so screenshots and bug reports use the same terms in every language.
     uint32_t rw = 0, rh = 0, ow = 0, oh = 0;
     char b[96];
     const bool in_play = temporal_render_size(&rw, &rh, &ow, &oh) && ow && oh;
@@ -3156,7 +3157,7 @@ static void fps_render_lines(std::string out[2]) {
     } else if (up == ur::GAME) {
         scale = "the game's network", aa = "the game's network";
     } else if (up == ur::OFF) {
-        scale = "Off (stretched)", aa = "none";
+        scale = in_play && rw == ow && rh == oh ? "none (native)" : "Off (stretched)", aa = "none";
     } else if (ur::full_scale(up) || fsr3_native) {
         scale = "none (native)", aa = fsr3_native ? "FSR 3.1 Native AA" : name[up];
     } else {
@@ -3167,7 +3168,8 @@ static void fps_render_lines(std::string out[2]) {
         if (!mode) snprintf(m, sizeof m, "%d%%", ur::percent(opts.resolution)), mode = m;
         scale = std::string(name[up]) + " " + mode, aa = name[up];
     }
-    out[1] = "Upscaler " + scale + ", AA " + aa;
+    out[1] = "Upscaler " + scale;
+    if (scale != aa) out[1] += ", AA " + aa;
 }
 
 /// The FPS counter's scale (pixels per point): the menu's with Auto; else a fixed one, Small, Medium and Large the counter's
@@ -3314,10 +3316,15 @@ void draw_fps(ui::Ctx& c, bool under_banner) {
             fit[4] = shorten(fit_lines[0], gw), fit[5] = shorten(fit_lines[1], gw);
         }
         if (render_lines) {   // (the render size and the upscaler change in play: made again when their text does)
-            std::string now[2];
-            fps_render_lines(now);
-            if (now[0] != fit_lines[0] || now[1] != fit_lines[1])
-                fit_lines[0] = now[0], fit_lines[1] = now[1], fit[4] = shorten(now[0], gw), fit[5] = shorten(now[1], gw);
+            static int64_t render_at = 0;
+            const int64_t now_at = fps_clock();
+            if (!render_at || now_at < render_at || now_at - render_at >= fs::kSecond / 4) {
+                render_at = now_at;
+                std::string now[2];
+                fps_render_lines(now);
+                if (now[0] != fit_lines[0] || now[1] != fit_lines[1])
+                    fit_lines[0] = now[0], fit_lines[1] = now[1], fit[4] = shorten(now[0], gw), fit[5] = shorten(now[1], gw);
+            }
         }
         float fy = top + h - foot * lh;
         for (int i = 0; i < foot; i++) {

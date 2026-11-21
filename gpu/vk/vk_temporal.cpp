@@ -941,15 +941,20 @@ bool temporal_colour_pair(VkFormat input, VkFormat output) {
            temporal_scene_format(input);
 }
 
+// (size tracking also observes the game's PsychoV35 network, independent of engine support)
+static bool render_size_scene_format(VkFormat format) {
+    return format == VK_FORMAT_B10G11R11_UFLOAT_PACK32 ||
+           (format == VK_FORMAT_R16G16B16A16_SFLOAT && scene_tonemap_on());
+}
+
 void temporal_note_scene_draw(const Texture* color0, uint32_t width, uint32_t height, Texture* depth, uint64_t camera,
                               uint64_t camera_size) {
     // (only a size the gameplay upscale's output can come from: 1 to 3 times smaller. A smaller target with a camera (the
     // pause screen's model views, a reflection) is never the scene; one this size that is not either is left by the checks
     // below: the format, the camera's own size and perspective, the largest in the frame, and the upscale's input)
     if (!color0 || !depth || !camera || camera_size < 0x230 || !temporal_scene_size(width, height)) return;
-    // (with the Upscaler Off too: its stretch takes the fixed shares' networks only with the frame's scene as their input)
-    // (and with no engine, for frame generation's inputs: temporal_fg_inputs)
-    if (!temporal_scene_format(color0->format) || (!temporal_wanted() && !temporal_off() && !temporal_fg_inputs())) return;
+    // (also with the game's network: the FPS footer identifies fixed-share upscales by the scene's size)
+    if (!render_size_scene_format(color0->format)) return;
     State& s = st();
     std::lock_guard lk(s.mu);
     const uint64_t now = texture_frame_no();
@@ -994,6 +999,18 @@ static void note_drawn(const Texture* in, const Texture* out, uint32_t out_level
     s.drawn_sizes.store((uint64_t)(in->width & 0xFFFF) << 48 | (uint64_t)(in->height & 0xFFFF) << 32 | (ow & 0xFFFF) << 16 | (oh & 0xFFFF),
                         std::memory_order_relaxed);
     s.drawn_frame.store(texture_frame_no(), std::memory_order_relaxed);
+}
+
+void temporal_note_render_size(bool known, const Texture* in, const Texture* out, uint32_t out_level) {
+    if (!in || !out || (!known && (in->format != out->format || !render_size_scene_format(in->format)))) return;
+    const uint32_t ow = std::max(1u, out->width >> out_level), oh = std::max(1u, out->height >> out_level);
+    if (ow < in->width || oh < in->height || (!known && ow <= in->width)) return;
+    State& s = st();
+    std::lock_guard lk(s.mu);
+    note_output(out, out_level);
+    const Camera& c = s.cam;
+    if (known || (c.valid && texture_frame_no() - c.frame <= 1 && in->width == c.width && in->height == c.height))
+        note_drawn(in, out, out_level);
 }
 
 bool temporal_render_size(uint32_t* rw, uint32_t* rh, uint32_t* ow, uint32_t* oh) {
@@ -1769,7 +1786,6 @@ bool temporal_fg_inputs() { return temporal_mode() == ur::GAME && fsr3fi::frames
 bool temporal_upscale(VkCommandBuffer cmd, uint64_t key, bool known, Texture* in, VkImageView in_view, Texture* out,
                       VkImageView out_view, uint32_t out_level) {
     const int mode = temporal_mode();
-    if (known) note_drawn(in, out, out_level);   // (one of the gameplay networks: the FPS counter's render line)
     // (longshot) no engine, and AMD FSR 3.1's frame interpolation asked for: the chain's motion for it all the same, the
     // network (or Off's stretch) drawing the picture as before
     if (temporal_fg_inputs()) fg_inputs(cmd, known, in, in_view, out, out_level);
@@ -1787,7 +1803,6 @@ bool temporal_upscale(VkCommandBuffer cmd, uint64_t key, bool known, Texture* in
         // (one in the gameplay networks' formats whose input is not this frame's scene: counted for the status line)
         if (!c.valid || texture_frame_no() - c.frame > 1 || in->width != c.width || in->height != c.height)
             return s.status_passed++, false;
-        note_drawn(in, out, out_level);   // (the scene into the picture: the gameplay upscale)
         static std::atomic<uint64_t> told{0};
         if (told.exchange(key) != key) logf("vk: upscaler: network %016llx is the gameplay upscale (%ux%u -> %ux%u)",
                                             (unsigned long long)key, in->width, in->height, out->width >> out_level,

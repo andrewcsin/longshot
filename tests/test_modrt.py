@@ -44,7 +44,8 @@ TS_LIB = ROOT / "host/ts/lib/linux/liblongshot_ts.a"
 TS_NATIVE = ["-lgcc_s", "-lutil", "-lrt", "-lpthread", "-lm", "-ldl", "-lc"]   # (scripts/longshot_ts.py NATIVE_LIBS)
 
 
-def build(cc, out):
+def build(cc, out, extra=()):
+    """modrt_test, built in out; extra: more flags for the runtime's own sources and the link (a sanitizer)"""
     exe = out / ("modrt_test" + (".exe" if os.name == "nt" else ""))
     objs = []
     for name in ("quickjs.c", "libregexp.c", "libunicode.c", "dtoa.c"):   # (as nx2/build.py compiles them)
@@ -110,7 +111,7 @@ def build(cc, out):
                     "-I", str(ROOT / "host"),
                     "-I", str(QJS), "-I", str(ROOT / "third_party/miniz")] + miniz + [str(ROOT / s) for s in srcs] + objs +
                    ([str(TS_LIB)] + TS_NATIVE if TS_LIB.is_file() else []) +
-                   ["-lm", "-lpthread", "-ldl", "-Wl,--wrap=bnet_link_open", "-o", str(exe)], check=True)
+                   ["-lm", "-lpthread", "-ldl", "-Wl,--wrap=bnet_link_open"] + list(extra) + ["-o", str(exe)], check=True)
     return exe
 
 

@@ -1,0 +1,95 @@
+"""Game-free: what keeps a script mod from reaching past what the player gave it, in the real runtime (host/modapi/), through
+the loader, with tests/modrt_test.c's stub host built as tests/test_modrt.py builds it, with AddressSanitizer where the
+compiler links it (a use of freed memory then stops the run, where without it the run may go on by chance). Checks:
+
+- confinement (host/sandbox.h): a player's script mod starts only in a confined game, or one whose sandbox was turned off
+  on purpose (the host's hook says so); in a game that is not confined its script does not start, at the start too, and
+  its row and the log say why. A test build with no hook starts it;
+
+    python -I tests/test_mods_hardening.py [--cc gcc] [--only <check name part>]
+"""
+import argparse
+import importlib.util
+import os
+from pathlib import Path
+import shutil
+import subprocess
+import sys
+import tempfile
+
+RUN_ALL_ARGS = ["--cc", "gcc"]
+ROOT = Path(__file__).resolve().parents[1]
+
+_spec = importlib.util.spec_from_file_location("test_modrt", ROOT / "tests" / "test_modrt.py")
+modrt = importlib.util.module_from_spec(_spec)
+_spec.loader.exec_module(modrt)
+
+ASAN_ENV = {"ASAN_OPTIONS": "detect_leaks=0:abort_on_error=0:exitcode=86:detect_stack_use_after_return=0"}
+
+STARTS = 'import log from "longshot/log";\nlog.info("start");\n'
+
+
+def drive(exe, commands, timeout=120):
+    return modrt.drive(exe, commands, timeout=timeout, env=ASAN_ENV)
+
+
+def asan_links(cc, tmp):
+    src = tmp / "probe.c"
+    src.write_text("int main(void) { return 0; }\n", encoding="utf-8")
+    return subprocess.run([cc, "-fsanitize=address", str(src), "-o", str(tmp / "probe")], capture_output=True).returncode == 0
+
+
+def check_confined(exe, tmp, c):
+    mods, cache = tmp / "mods", tmp / "cache"
+    cache.mkdir(parents=True)
+    s = modrt.write_mod(mods / "local" / "s", STARTS, {"id": "local/s", "permissions": []}, imports=False)
+    boot = ["found %s local/s 0" % s, "listed local/s 1 - -", "resolve %s" % cache, "start", "frames 3", "tab local/s"]
+    lines = drive(exe, ["confined 0"] + boot)
+    text = "\n".join(lines)
+    tab = [l for l in lines if l.startswith("tab ")]
+    c.true("confine: a script mod on at the start of a game that is not confined does not start",
+           not modrt.mod_lines(lines, "local/s"), text)
+    c.true("confine: its row says why", tab and "not confined" in tab[0], text)
+    c.true("confine: and the log says why", any("local/s" in l and "not confined" in l for l in lines if l.startswith("LOG")),
+           text)
+    lines = drive(exe, ["confined 1"] + boot)
+    c.eq("confine: confined, it starts", modrt.mod_lines(lines, "local/s"), ["start"])
+    lines = drive(exe, boot)
+    c.eq("confine: no hook (a test build), it starts", modrt.mod_lines(lines, "local/s"), ["start"])
+
+
+CHECKS = (check_confined,)
+
+
+def main():
+    p = argparse.ArgumentParser()
+    p.add_argument("--cc", default=os.environ.get("CC") or "gcc")
+    p.add_argument("--only", help="run only the checks whose name holds this")
+    a = p.parse_args()
+    if os.name == "nt" or not shutil.which(a.cc):
+        print("SKIP: no %s (or Windows): tests/modrt_test.c is the posix build's" % a.cc)
+        return 0
+    c = modrt.Checks()
+    with tempfile.TemporaryDirectory(prefix="longshot-hardening-") as t:
+        tmp = Path(t)
+        asan = asan_links(a.cc, tmp)
+        exe = modrt.build(a.cc, tmp, ["-fsanitize=address", "-fno-omit-frame-pointer"] if asan else [])
+        for check in CHECKS:
+            if a.only and a.only not in check.__name__:
+                continue
+            sub = tmp / check.__name__
+            sub.mkdir()
+            try:
+                check(exe, sub, c)
+            except Exception as e:   # (one check's crash is its failure, not the end of the others)
+                c.failures.append("%s: %r" % (check.__name__, e))
+    for f in c.failures:
+        print("FAIL:", f)
+    if c.failures:
+        return 1
+    print("PASS: mods' hardening%s" % (" (AddressSanitizer)" if asan else " (no AddressSanitizer here)"))
+    return 0
+
+
+if __name__ == "__main__":
+    sys.exit(main())

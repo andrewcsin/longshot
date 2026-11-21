@@ -46,7 +46,7 @@ def main():
     header = (ROOT / "gpu" / "vk" / "vk_internal.h").read_text(encoding="utf-8")
 
     need("uint64_t memory_captures_begun();" in header, "vk_internal.h no longer declares memory_captures_begun")
-    make = block(memory, "std::unique_ptr<Capture> capture_make() {")
+    make = block(memory, "std::unique_ptr<Capture> capture_make(bool defer) {")
     need("captures_begun.fetch_add(" in make, "capture_make no longer counts the capture as begun")
     need(make.index("if (!capture_on()) return nullptr;") < make.index("captures_begun.fetch_add(") < make.index("capture_scan("),
          "a capture must be counted as begun before it collects the written pages (and only when captures are on)")

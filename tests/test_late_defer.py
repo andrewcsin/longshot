@@ -220,7 +220,7 @@ def check_text(text):
     if 'for (uint32_t i : deferred) late_index[i] = 1;' not in take or \
             'if ((fixed || !deferred.empty()) && late_index[c->slots[i]]) {' not in take:
         raise SystemExit("take_capture: the texture shadow may read a page left to its reads from the capture's stale copy")
-    make = block(text, 'std::unique_ptr<Capture> capture_make() {')
+    make = block(text, 'std::unique_ptr<Capture> capture_make(bool defer) {')
     if 'c->late.push_back((uint32_t)i), c->late_pv.push_back(pv);' not in make or 'c->late_pv.clear()' not in make:
         raise SystemExit("capture_make: the late pages' write-backs (late_pv) are not kept beside them")
     read = block(text, 'int64_t submitted_read_locked(uint64_t guest, void* dst, uint64_t n) {')

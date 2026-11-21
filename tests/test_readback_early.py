@@ -594,7 +594,7 @@ def main():
     if collect.index("early_check_collect_begin()") > collect.index("host->collect_written(&pages)") or \
             "if (ec_gen) early_check_cpu_pages(pages, n, true, ec_gen);" not in collect:
         raise SystemExit("FAIL: memory_collect_written's generation is not taken before it collects, or its pages not reported")
-    if "if (n > 0) early_check_cpu_pages(pages, n, false, 0);" not in block(memory, "std::unique_ptr<Capture> capture_make() {"):
+    if "if (n > 0) early_check_cpu_pages(pages, n, false, 0);" not in block(memory, "std::unique_ptr<Capture> capture_make(bool defer) {"):
         raise SystemExit("FAIL: capture_make's collected pages are not reported to the early-read check")
     thread = block(replay, "void early_check_thread() {")
     if thread.index("host->gpu_read(e->gpu, snap.data(), e->size)") > thread.index("e->gen_2 = ec_full_begun.load();") or \

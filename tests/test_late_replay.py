@@ -124,7 +124,7 @@ def check_source():
     need("vk_memory.cpp: late_fix_build()", build,
          ["c.late_done + 1 >= sb->second.since", "Dp = c.late_done, merged[i] = 1;", "if (copied[i] && !merged[i])",
           "(uint32_t)((end - a) / 4), (uint32_t)Dp});"])
-    need("vk_memory.cpp: capture_make()", block(memory, "std::unique_ptr<Capture> capture_make() {"), ["c->late_new.clear();"])
+    need("vk_memory.cpp: capture_make()", block(memory, "std::unique_ptr<Capture> capture_make(bool defer) {"), ["c->late_new.clear();"])
     need("vk_memory.cpp: late_at_replay_on()", block(memory, "bool late_at_replay_on() {"), ['getenv("RX_VK_LATE_AT_REPLAY")'])
 
 

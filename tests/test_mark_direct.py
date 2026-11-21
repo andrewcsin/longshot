@@ -60,6 +60,7 @@ with mock.patch.dict(os.environ, FIXED, clear=True), mock.patch("subprocess.run"
 from devtools import packs  # noqa: E402
 
 FAILS = []
+SWITCH = "RX_MARK_DIRECT"
 OFF = (None, "", "0", "off", "false", "no", " OFF ")
 ON = ("1", "on", "yes", "true")
 
@@ -195,6 +196,46 @@ def loop_blocks(ir, name, what):
     return "\n".join(blocks[min(j for _, j in back):max(i for i, _ in back) + 1])
 
 
+def marks_follow_store(loop):
+    """every block of the loop with a mark runs after the guest store: the store is earlier in that block, or in a block
+    every path from the loop's header to the mark's block goes through (the bitmap's conditional mark block)"""
+    blocks = re.split(r"\n(?=[\w.]+:)", loop)
+    names = [b.split(":", 1)[0] for b in blocks]
+    succ = {n: [t for t in re.findall(r"label %([\w.]+)", b) if t in names] for n, b in zip(names, blocks)}
+    kinds = {n: stores(b) for n, b in zip(names, blocks)}
+    stored = [n for n in names if "G" in kinds[n]]
+    for n in names:
+        k = kinds[n].replace("C", "")
+        if "M" not in k and "m" not in k:
+            continue
+        if "G" in k and k.index("G") < k.replace("m", "M").index("M"):
+            continue
+        for g in stored:   # (g dominates n: n is out of reach from the header once g is taken away)
+            seen, todo = set(), [names[0]] if names[0] != g else []
+            while todo:
+                b = todo.pop()
+                if b in seen or b == g:
+                    continue
+                seen.add(b)
+                todo += succ[b]
+            if n not in seen:
+                break
+        else:
+            return False
+    return bool(stored)
+
+
+
+def order_self_check():
+    """marks_follow_store on two hand-written loops: a conditional mark block the guest store's block dominates passes,
+    one reached before the store fails"""
+    after = ("h:\n  store i64 %v, ptr %p, align 1\n  br i1 %c, label %m, label %s\nm:\n  store atomic i8 1, ptr %a release, "
+             "align 1\n  br label %s\ns:\n  br label %h")
+    before = ("h:\n  br i1 %c, label %m, label %s\nm:\n  store atomic i8 1, ptr %a release, align 1\n  br label %s\ns:\n"
+              "  store i64 %v, ptr %p, align 1\n  br label %h")
+    check(marks_follow_store(after) and not marks_follow_store(before), "the order check tells a mark after its store from one before")
+
+
 def stores(loop):
     """the loop's stores in order: G a guest store (align 1, 8 bytes), M a release mark, m any other mark, C a context store"""
     out = ""
@@ -238,7 +279,9 @@ def code_checks(cc, cflags, rts, d):
                 glob = re.search(r"^@a64_dirty = [^\n]*", ir, re.M)
                 check(glob is not None and (" hidden " in glob.group(0)) == (value == "1"),
                       "%s: the table's declaration: %s" % (what, glob.group(0) if glob else None))
-                copy = stores(loop_blocks(ir, "f_80000000", what))
+                copy_loop = loop_blocks(ir, "f_80000000", what)
+                copy = stores(copy_loop)
+                check(marks_follow_store(copy_loop), "%s: the marks run after the guest store" % what)
                 check(re.fullmatch(r"(?:GMM)+", copy.replace("C", "")) is not None,
                       "%s: each guest store, then its two release marks, before the next (%s)" % (what, copy))
             r = subprocess.run([cc] + fl + ["-S", src, "-o", asm], capture_output=True, text=True)
@@ -359,6 +402,42 @@ def program_checks(cc, cflags, rts, d):
                 check(got.get("") is not None and got.get("1") == got.get(""), "%s: the same run either way" % where)
 
 
+def base_checks(d):
+    """dev.py base (scripts/devtools/build.py cmd_base) at one revision, with the switch on first and unset second, then the
+    other way round: the shared base is built once, with the switch left out of its build, so a pack with the switch unset
+    (nothing changed: the base's game) runs main's mode, and a pack with it on builds its own game"""
+    from devtools import build as db
+    for order in (("1", None), (None, "1")):
+        bases, built = os.path.join(d, "bases-" + "-".join(str(v) for v in order)), []
+
+        def queued(name, mode, cmd, environ, cwd=None):
+            built.append(dict(environ))
+            target = cmd[cmd.index("base") + 1]
+            os.makedirs(target, exist_ok=True)
+            open(os.path.join(target, "base.json"), "w").write("{}")
+
+        def fake_run(*args, **kwargs):
+            return subprocess.CompletedProcess(args, 0, "", "")
+
+        with mock.patch.object(db, "resolve", lambda rev: "ab" * 20), \
+                mock.patch.object(db, "base_dir", lambda commit: os.path.join(bases, commit[:8])), \
+                mock.patch.object(db, "not_on_ram", lambda *args: None), \
+                mock.patch.object(db, "environment", lambda quiet=False: ("python", dict(os.environ))), \
+                mock.patch.object(db, "game_files", lambda c: ("romfs", "exefs")), \
+                mock.patch.object(db, "config", lambda: {}), mock.patch.object(db, "out", lambda *a, **k: ""), \
+                mock.patch.object(db, "windows_prebuilt", lambda src: None), mock.patch.object(db, "bases", lambda: []), \
+                mock.patch.object(db, "jj_repo", lambda: False), mock.patch.object(db, "queued", queued), \
+                mock.patch.object(db.subprocess, "run", fake_run):
+            for value in order:
+                with env(value):
+                    db.cmd_base(argparse.Namespace(rev="x", romfs_in_place=False))
+        what = "dev.py base, %s then %s" % tuple("%s=%s" % (SWITCH, v) if v else "unset" for v in order)
+        check(len(built) == 1, "%s: the shared base is built once (%d builds)" % (what, len(built)))
+        check(all(SWITCH not in e for e in built), "%s: its build leaves %s out, as main builds it" % (what, SWITCH))
+    check(packs.pack_route(None, {}) is None and packs.pack_route(None, {SWITCH: "1"}) == "game",
+          "an unchanged tree's pack: the base's game unset, its own game with %s=1" % SWITCH)
+
+
 def main():
     p = argparse.ArgumentParser()
     p.add_argument("--cc", help="Clang (default: $CC, clang on PATH, or LONGSHOT_MINGW's)")
@@ -367,6 +446,8 @@ def main():
     d = tempfile.mkdtemp(prefix="mark-direct-")
     try:
         rts = flag_checks(d)
+        order_self_check()
+        base_checks(d)
         cc = find_cc(a.cc)
         check(cc is not None, "a Clang compiler (--cc, $CC, clang on PATH or LONGSHOT_MINGW)")
         if cc:

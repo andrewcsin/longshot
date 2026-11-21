@@ -18,6 +18,7 @@
 
 import fs from "node:fs";
 import path from "node:path";
+import { readGltf, sampleGltf, writeAnimFile } from "./assets.js";
 import { readManifest, schema } from "./fake-game.js";
 import { isTypeScriptMod, listFiles } from "./compile.js";
 import { packFiles } from "./pack.js";
@@ -43,6 +44,31 @@ const MAGICS = [
   ["BWAV", "a BWAV sound"], ["BARS", "a BARS sound archive"], ["EFTB", "an effect archive"], ["PTCL", "an effect archive"],
 ];
 const GAME_EXT = /\.(zs|sarc|szs|pack|bfres|bntx|byml|bgyml|msbt|aamp|bars|bwav|bfstm|bflyt|bflan|bffnt|bfsha|nso|nro|npdm|bin|rsizetable)$/i;
+
+/** Whether an .anim.bfres is the author's own: longshot-mod anim's output of the glTF beside it (the same name, .gltf or
+ *  .glb), made again here byte for byte (its default 30 frames a second, looping or not, named by its file). Then it holds
+ *  only the author's curves, nothing of the game's. The glTF it was made of, or null */
+export function authoredAnim(name, file) {
+  if (!/\.anim\.bfres$/i.test(name))
+    return null;
+  const stem = file.replace(/\.anim\.bfres$/i, "");
+  for (const ext of [".gltf", ".glb"]) {
+    const src = stem + ext;
+    if (!fs.existsSync(src))
+      continue;
+    try {
+      const have = fs.readFileSync(file);
+      const anims = sampleGltf(readGltf(src), { fps: 30, file: src });
+      const base = path.basename(stem);
+      for (const loop of [false, true])
+        if (writeAnimFile(anims, { name: base, loop }).equals(have))
+          return path.basename(src);
+    } catch {
+      return null;
+    }
+  }
+  return null;
+}
 
 function gameFormat(name, file) {
   let head;
@@ -226,12 +252,19 @@ export function lintMod(modDir) {
     const kind = gameFormat(name, file);
     if (!kind)
       continue;
+    const made = authoredAnim(name, file);
+    if (made) {   // (an animation of the author's: docs/modding/assets.md)
+      oks.push(`${name}: the mod's own animation, longshot-mod anim's of ${made} beside it`);
+      continue;
+    }
     if (name.split("/")[0] === "romfs")
       warnings.push(`${name}: ${kind} in romfs/: the portal holds a release with replacement game files for a person's `
         + `approval, every release; a file copied or edited from the game must never be shared (spec 12.5, 15.4)`);
     else
       errors.push(`${name}: ${kind}, outside romfs/: a package carries scripts, typed patches, text and authored `
-        + `assets, never the game's own files or anything made from them (spec 12.5)`);
+        + `assets, never the game's own files or anything made from them (spec 12.5)`
+        + (/\.anim\.bfres$/i.test(name) ? `; an animation of your own is kept with the glTF longshot-mod anim made it of, `
+          + `beside it under the same name, so lint can make it again and see it is yours` : ""));
   }
   if (scriptBytes > SCRIPT_BYTES)
     errors.push(`the package's scripts are ${(scriptBytes / 1048576).toFixed(1)} MB: a mod's bundled script is at most `

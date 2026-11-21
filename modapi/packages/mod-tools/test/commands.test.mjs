@@ -143,6 +143,26 @@ test("lint: the game's own files: refused outside romfs/, held for approval in i
   assert.ok(r.warnings.some((w) => /^romfs\/Pack\/A\.pack\.zs: .* in romfs\/: the portal holds/.test(w)));
 });
 
+test("lint: an animation of the author's is kept with its glTF: made again byte for byte, it passes; changed, it is refused", () => {
+  const ex = path.join(ROOT, "modapi", "examples", "puffed-cucco", "anims");
+  const gltf = fs.readFileSync(path.join(ex, "puff.gltf"), "utf8");
+  const anim = fs.readFileSync(path.join(ex, "puff.anim.bfres"));
+  const dir = makeMod({ "anims/puff.gltf": gltf });
+  fs.writeFileSync(path.join(dir, "anims/puff.anim.bfres"), anim);
+  const r = lintMod(dir);
+  assert.ok(!r.errors.some((e) => e.startsWith("anims/puff.anim.bfres")), r.errors.join("\n"));
+  assert.ok(r.oks.some((o) => /^anims\/puff\.anim\.bfres: the mod's own animation/.test(o)));
+  // (one byte of its curves changed: not what its glTF makes, so it may be the game's)
+  const changed = Buffer.from(anim);
+  changed[changed.length - 9] ^= 0x40;
+  fs.writeFileSync(path.join(dir, "anims/puff.anim.bfres"), changed);
+  assert.ok(lintMod(dir).errors.some((e) => /^anims\/puff\.anim\.bfres: a BFRES model, outside romfs\//.test(e)));
+  // (and with no glTF beside it, the error says to keep it)
+  fs.rmSync(path.join(dir, "anims/puff.gltf"));
+  fs.writeFileSync(path.join(dir, "anims/puff.anim.bfres"), anim);
+  assert.ok(lintMod(dir).errors.some((e) => /kept with the glTF longshot-mod anim made it of/.test(e)));
+});
+
 test("lint: comments and strings are not code", () => {
   const { bare, code } = blank(`// player.set()\nconst s = "player.set(1)"; /* x */ import a from "longshot/log";\n`);
   assert.ok(!bare.includes("player.set"));

@@ -50,7 +50,7 @@ def main():
         block(posix, "BOOL FindNextFileA(HANDLE h, WIN32_FIND_DATAA *fd) {"),
         block(posix, "BOOL FindClose(HANDLE h) {"),
         block(fs, "static int guest_path_ok(const char *rest) {"),
-        block(fs, "static void delete_tree(const char *dir) {"),
+        block(fs, "static int delete_tree(const char *dir) {"),
         block(mods, "static int index_romfs(const char *host_dir, const char *rel, int depth, int mod) {"),
     ]
     fixture = r'''#define _GNU_SOURCE

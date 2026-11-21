@@ -97,6 +97,7 @@ const char *hos_romfs_dir, *hos_user_dir;
 #define R_PATH_EXISTS 0x402             /* fs::ResultPathAlreadyExists */
 #define R_NOT_MOUNTED 0xCA02            /* fs::ResultInvalidMountName-ish: no such mount */
 #define R_TARGET_NOT_FOUND 0x7D402      /* fs::ResultTargetNotFound (save data) */
+#define R_PERMISSION_DENIED 0x320002    /* fs::ResultPermissionDenied: a file or folder the host would not remove */
 /* (0xCA01: the out-of-memory code hos_mem.c and hos_svc.c return; by Horizon's numbering it is svc::ResultInvalidSize) */
 #define R_OUT_OF_MEMORY 0xCA01          /* svc::ResultOutOfMemory: the guest buffer could not be committed (Windows) */
 
@@ -1449,9 +1450,12 @@ static void fs_create_directory(Ctx *c, const char *path, Save *save, const char
     RET(made ? 0 : GetLastError() == ERROR_ALREADY_EXISTS ? R_PATH_EXISTS : R_PATH_NOT_FOUND);
 }
 HLE(_ZN2nn2fs15CreateDirectoryEPKc) { save_path_call(c, fs_create_directory); }
-static void delete_tree(const char *dir) {
+/* 1: the folder and everything under it is gone; 0 at the first thing that would not go (it and the rest stay as they
+   were: a file another process holds open, a read-only one after a restore) */
+static int delete_tree(const char *dir) {
     char pat[HOS_FS_PATH];
     WIN32_FIND_DATAA fd;
+    int gone = 1;
     snprintf(pat, sizeof pat, "%s\\*", dir);
     HANDLE f = FindFirstFileA(pat, &fd);
     if (f != INVALID_HANDLE_VALUE) {
@@ -1460,13 +1464,14 @@ static void delete_tree(const char *dir) {
             char sub[HOS_FS_PATH];
             snprintf(sub, sizeof sub, "%s\\%s", dir, fd.cFileName);
             /* (longshot) a link (a symbolic link, a junction) goes itself: never what it points to */
-            if (fd.dwFileAttributes & FILE_ATTRIBUTE_REPARSE_POINT) { if (!DeleteFileA(sub)) RemoveDirectoryA(sub); }
-            else if (fd.dwFileAttributes & FILE_ATTRIBUTE_DIRECTORY) delete_tree(sub);
-            else DeleteFileA(sub);
+            if (fd.dwFileAttributes & FILE_ATTRIBUTE_REPARSE_POINT) { if (!DeleteFileA(sub) && !RemoveDirectoryA(sub)) gone = 0; }
+            else if (fd.dwFileAttributes & FILE_ATTRIBUTE_DIRECTORY) gone = delete_tree(sub);
+            else if (!DeleteFileA(sub)) gone = 0;
+            if (!gone) break;
         } while (FindNextFileA(f, &fd));
         FindClose(f);
     }
-    RemoveDirectoryA(dir);
+    return gone && RemoveDirectoryA(dir);
 }
 static void fs_delete_directory_recursively(Ctx *c, const char *path, Save *save, const char *relative) {
     if (save_busy(save, relative)) { RET(R_PATH_NOT_FOUND); return; }
@@ -1481,15 +1486,14 @@ static void fs_delete_directory_recursively(Ctx *c, const char *path, Save *save
         if (ok) save_changed(save, relative, 'T', "delete tree");
         RET(ok ? 0 : R_PATH_NOT_FOUND); return;
     }
-    /* (longshot) the folder named itself a link: the link goes, never what it points to (as for the links inside) */
     const DWORD at = GetFileAttributesA(path);
-    if (at != INVALID_FILE_ATTRIBUTES && (at & FILE_ATTRIBUTE_REPARSE_POINT)) {
-        if (!DeleteFileA(path)) RemoveDirectoryA(path);
-        RET(0);
+    if (at == INVALID_FILE_ATTRIBUTES) { RET(R_PATH_NOT_FOUND); return; }   /* (longshot: as DeleteFile: no such folder) */
+    /* (longshot) the folder named itself a link: the link goes, never what it points to (as for the links inside) */
+    if (at & FILE_ATTRIBUTE_REPARSE_POINT) {
+        RET(DeleteFileA(path) || RemoveDirectoryA(path) ? 0 : R_PERMISSION_DENIED);
         return;
     }
-    delete_tree(path);
-    RET(0);
+    RET(delete_tree(path) ? 0 : R_PERMISSION_DENIED);   /* (longshot: what would not go is still there: not success) */
 }
 HLE(_ZN2nn2fs26DeleteDirectoryRecursivelyEPKc) { save_path_call(c, fs_delete_directory_recursively); }
 static void fs_rename_file(Ctx *c, const char *a, const char *b, Save *sa, Save *sb, const char *ra, const char *rb) {

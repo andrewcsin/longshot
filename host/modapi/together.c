@@ -487,6 +487,8 @@ static JSValue on_export_settled(JSContext *cx, JSValueConst this_val, int argc,
 }
 
 /* A queued call made: the callee's export run, its answer queued (now, or when its promise settles) */
+static void answer_call(ModRt *callee, const Queued *q, int ok, JSValue result, JSValue thrown);
+
 static void run_call(Queued *q) {
     ModRt *callee = modtogether_running(q->callee);
     ModRt *caller = modtogether_running(q->caller);
@@ -543,9 +545,22 @@ static void run_call(Queued *q) {
     caller->frame_ns += took;
     for (int64_t i = 0; i < n; i++) JS_FreeValue(callee->cx, argv[i]);
     JS_FreeValue(callee->cx, fn);
+    /* (the callee's code can run here too, after its call: a getter of its answer, the own then of the promise it answers
+       with, the name or a field of what it threw. Under a deadline of its own, as modrt_describe's: no code of a mod's
+       runs without one) */
+    int64_t deadline[2];
+    modrt_deadline_in(callee, MODTG_EXPORT_NS, deadline);
+    answer_call(callee, q, ok, result, thrown);
+    modrt_deadline_restore(callee, deadline);
+    callee->interrupted = 0;
+}
+
+/* What an export's call came to, answered to its caller (result and thrown are let go here) */
+static void answer_call(ModRt *callee, const Queued *q, int ok, JSValue result, JSValue thrown) {
     if (!JS_IsUndefined(thrown)) {
         answer_thrown(callee, q->caller, q->name, q->promise, thrown);
         JS_FreeValue(callee->cx, thrown);
+        JS_FreeValue(callee->cx, result);
         return;
     }
     if (!ok) {   /* (a fault of the callee's: out of time, out of memory) */
@@ -575,7 +590,11 @@ static void run_call(Queued *q) {
                 JSAtom then = JS_NewAtom(callee->cx, "then");
                 JSValue r = JS_Invoke(callee->cx, result, then, 2, fns);
                 JS_FreeAtom(callee->cx, then);
-                if (JS_IsException(r)) JS_FreeValue(callee->cx, JS_GetException(callee->cx));
+                if (JS_IsException(r)) {   /* (its own then threw, or ran out of time: the caller is told, not left waiting) */
+                    JS_FreeValue(callee->cx, JS_GetException(callee->cx));
+                    answer_error(q->caller, q->callee, q->promise, "threw", "%s's %s answered with a promise whose then did not "
+                                 "finish", q->callee, q->name);
+                }
                 JS_FreeValue(callee->cx, r);
                 JS_FreeValue(callee->cx, fns[0]);
                 JS_FreeValue(callee->cx, fns[1]);

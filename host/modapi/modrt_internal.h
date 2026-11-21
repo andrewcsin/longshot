@@ -55,6 +55,8 @@
 #define MODRT_COST_NAMES 12   /* the API's calls a frame's cost tells apart by name; the rest are counted as one */
 #define MODRT_FAULT_WINDOW_NS 60000000000LL
 #define MODRT_ENTRY_NS 1000000000LL
+#define MODRT_STRAY_POLLS 100   /* polls of the interrupt (each about 10^4 of QuickJS-ng's steps) a mod's code may run with no
+                                   deadline set before it is interrupted: a backstop for a path that runs it without one */
 #define MODRT_LOG_LINES 100
 #define MODRT_STACK ((size_t)1 << 20)
 #define MODRT_SUBSCRIPTIONS 1024   /* a mod's subscriptions (their slots), all events together */
@@ -216,6 +218,7 @@ struct ModRt {
     uint32_t next_sub;
     /* the running callback */
     int64_t deadline;     /* the interrupt's, in the thread's CPU time (modrt_cpu_ns), 0 when nothing runs */
+    int stray_polls;      /* the interrupt's polls with no deadline set since the last one was (on_interrupt) */
     int64_t wall_deadline;   /* the hard cap's, on the wall clock (hos_now_ns), with deadline */
     int64_t budget_ns;    /* the running call's budget, for its message */
     int64_t ts_ns;        /* CPU time its TypeScript modules took to compile (ts.c), which no budget counts */

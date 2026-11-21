@@ -169,6 +169,7 @@ int64_t modrt_major_faults(void) {
 
 void modrt_deadline_in(ModRt *m, int64_t budget_ns, int64_t saved[2]) {
     if (saved) saved[0] = m->deadline, saved[1] = m->wall_deadline;
+    m->stray_polls = 0;
     int64_t wall = budget_ns > INT64_MAX / MODRT_WALL_FACTOR ? INT64_MAX / 2 : budget_ns * MODRT_WALL_FACTOR;
     if (wall < MODRT_WALL_MIN_NS) wall = MODRT_WALL_MIN_NS;
     m->deadline = modrt_cpu_ns() + budget_ns;
@@ -252,6 +253,12 @@ static int on_interrupt(JSContext *cx, void *opaque) {
     (void)cx;
     ModRt *m = (ModRt *)opaque;
     if (__atomic_load_n(&m->cancel, __ATOMIC_RELAXED)) {   /* (a worker stopped by its mod, from the main thread) */
+        m->interrupted = 1;
+        return 1;
+    }
+    if (!m->deadline) {   /* (a mod's code with no deadline set: a path that forgot one. Failed closed, by the work done: a few
+                             polls are a getter's, MODRT_STRAY_POLLS (about 10^6 of its steps) a loop's) */
+        if (++m->stray_polls <= MODRT_STRAY_POLLS) return 0;
         m->interrupted = 1;
         return 1;
     }
@@ -1048,6 +1055,7 @@ void modrt_frame_begin(int64_t frame) {
         ModRt *m = modrt_running[i];
         m->frame_ns = 0;
         m->frame_faulted = 0;
+        m->stray_polls = 0;
         memset(&m->cost, 0, sizeof m->cost);
     }
 }

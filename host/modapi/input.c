@@ -41,6 +41,7 @@ typedef struct {
     char key[24];             /* "" none, or a name the host does not know (never held by key) */
     uint32_t chord;           /* lsapi_pad_button bits; 0 none */
     int consume, held, by_pad;
+    int wait_up;              /* (its key or chord held from while the input was not the game's: no press until let go) */
     int pressed_once;         /* (its first press is logged: the log says whether the player's key reached it) */
     char setting[64];         /* (its keybind setting's id, for the log) */
 } Action;
@@ -388,13 +389,20 @@ void modrt_input_frame(void) {
     if (!nlive && !filters) return;   /* (settle gave the game its own read back) */
     ModRtPad p;
     const int have = pad_read(&p);
-    /* the actions, in the order they were made: held by key or chord; pressed and released fire on the change */
+    /* the actions, in the order they were made: held by key or chord; pressed and released fire on the change. While the
+       input is not the game's (the Insert menu or a mod's window has it) none is held, and a key or chord still held when
+       the game has it back is no press until it is let go: the key that closed a mod's window (its own, as the mod
+       inspector's F8; gpu/vk/vk_modui.cpp) would press the action that opens it again */
+    const int taken = modrt_game_input_taken();
     for (int i = 0; i < ACTIONS; i++) {
         Action *a = &actions[i];
         if (!a->m || a->m->stopped) continue;
-        const int by_key = a->key[0] && modrt_game_key_down(a->key) > 0 && !reload_key(a->key);
-        a->by_pad = a->chord && (p.buttons & a->chord) == a->chord;
-        const int held = by_key || a->by_pad;
+        const int by_key = !taken && a->key[0] && modrt_game_key_down(a->key) > 0 && !reload_key(a->key);
+        const int by_pad = !taken && a->chord && (p.buttons & a->chord) == a->chord;
+        if (taken) a->wait_up = 1;
+        else if (a->wait_up && !by_key && !by_pad) a->wait_up = 0;
+        a->by_pad = by_pad && !a->wait_up;
+        const int held = (by_key && !a->wait_up) || a->by_pad;
         if (held == a->held) continue;
         a->held = held;
         if (held && !a->pressed_once++)

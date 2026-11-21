@@ -8,7 +8,9 @@ padding) and the most it scrolls, to its end inside that padding; a Grid's cells
 shown; fixed width and height; the HUD's 3x3 cells and its roots stacked in a region without overlap (from the top and from
 the bottom, at their anchors); the virtual screen at 16:9, ultrawide (the HUD to the screen's edges, or the middle 16:9),
 21:9 at 1440 lines and 4:3; the navigation between controls by direction, and the D-pad in a List (row by row past
-its view, never to a row scrolled out of it from another control); and the windows' frames and the mouse's hits on
+its view, never to a row scrolled out of it from another control); a window's Back and its mod's own keys (the
+innermost state first: a field typed into, a Keybind waiting, then the window closes; never by its own controls' keys);
+and the windows' frames and the mouse's hits on
 them (gpu/vk/vk_modui.cpp modui_tick): a window centred, its cascade place offsetting it, its close box the title bar's
 height square at its right end (the box drawn inside it), a click found on the front window first, on its close box, its
 title bar or its body, none outside every window or in the gap between two, the frames scaled to pixels as drawn, and a
@@ -346,6 +348,19 @@ int main() {
         CHECK(nav_focus(it, 0, 1) == 3);    /* (from the choice down: the first row shown, not row 0 or 1 over it) */
         CHECK(nav_focus(it, 9, 0) == 6);    /* (from the button up: the last row shown) */
         CHECK(nav_focus(it, -1, 1) == 0 && nav_focus({}, 0, 1) == -1);
+    }
+    {   /* a window with the input closes in one place (vk_modui.cpp modui_tick): Back, or its mod's own key (the one that
+           opened it); a text field typed into ends first, a Keybind waiting gives up first; nothing else closes it */
+        CHECK(window_step(false, false, true, false) == kStepClose);
+        CHECK(window_step(false, false, false, true) == kStepClose);    /* (F8 again: the inspector toggles) */
+        CHECK(window_step(false, false, false, false) == kStepNone);
+        CHECK(window_step(true, false, true, false) == kStepEndEdit);   /* (Back leaves the field, the window stays) */
+        CHECK(window_step(true, false, false, true) == kStepNone);      /* (the mod's key in a field: its text) */
+        CHECK(window_step(false, true, true, false) == kStepStopListening);
+        CHECK(window_step(false, true, false, true) == kStepNone);      /* (the key a Keybind waits for: bound) */
+        CHECK(mod_key_closes(0x77) && mod_key_closes('K'));            /* (F8; a letter) */
+        for (int vk : {0x25, 0x26, 0x27, 0x28, 0x0D, 0x1B, 0x09, 0x21, 0x22, 0x70, 0x2D})
+            CHECK(!mod_key_closes(vk));   /* (the window's own keys, and the menu's) */
     }
     {   /* a List's view: its box less its padding; the most it scrolls, what passes that view (not its box) */
         Tree t;

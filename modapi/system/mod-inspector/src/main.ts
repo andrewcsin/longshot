@@ -1,9 +1,9 @@
 // The mod inspector: Longshot's built-in mod debugger and profiler (a system mod, docs/modding/system-mods.md). Its key (F8
 // until the player binds another in its page of the Mods tab) opens it over the whole screen (a fullscreen window), with
 // the focus: the game gets no input while it is open, the arrows or the D-pad move between its controls, the shoulder
-// buttons (PageUp, PageDown) between its tabs, Esc or B closes it. It is a tool the player opened on purpose to read, so it
-// takes the input as it opens; its own key does not reach it then (a mod's actions only fire while the game has the
-// input), so Esc closes it, as any window with the focus.
+// buttons (PageUp, PageDown) between its tabs, Esc, B or its key again closes it. It is a tool the player opened on purpose
+// to read, so it takes the input as it opens; its action does not fire then (a mod's actions only fire while the game has
+// the input), and the game closes it by its key instead, as any mod's window by a key the mod binds, or by Back.
 //
 // A desktop tool's layout, every part in a box of its own and nothing over another at any screen size:
 //   the header bar   its name and whether it reads (or is paused), Pause, and the summary: the mods' scripts' time this
@@ -846,7 +846,7 @@ function Corner(): UiNode {
 }
 
 // The window: mounted when it opens, with the focus (the player opened it to read it: the game gets no input until it
-// closes, and Esc or B closes it, as its key cannot then), unmounted when it closes, so nothing of it runs while it is closed
+// closes; Esc, B or F8 closes it, the game's), unmounted when it closes, so nothing of it runs while it is closed
 let win: Mounted | null = null;
 export function toggleWindow(): void {
   if (win) {

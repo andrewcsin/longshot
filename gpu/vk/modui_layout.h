@@ -222,4 +222,15 @@ struct NavItem {
 /// that show (and cur), never to a row scrolled out of its List's view, which may lie over other controls
 int nav_focus(const std::vector<NavItem>& items, int cur, int dir);
 
+/// A window with the input closes in one place (vk_modui.cpp modui_tick): Back (Esc, the controller's B, a right click) or
+/// one of its mod's own keys (the keys it binds: the one that opened it closes it again). The innermost state goes first:
+/// a text field being typed into ends (Back; the mod's keys are its text then), a Keybind waiting for a key gives up (Back;
+/// a mod's key is the key it binds then), and only then does the window close. No mod can keep it open: its onClose is a
+/// notice
+enum WindowStep { kStepNone, kStepEndEdit, kStepStopListening, kStepClose };
+WindowStep window_step(bool editing, bool listening, bool back, bool own_key);
+/// Whether a key a mod binds closes its window while that window has the input: not the keys the window uses itself (the
+/// arrows, Enter, Esc, Tab, PageUp and PageDown) nor the menu's (F1, Insert). Windows' virtual-key codes
+bool mod_key_closes(int vk);
+
 }  // namespace mkwvk::modui

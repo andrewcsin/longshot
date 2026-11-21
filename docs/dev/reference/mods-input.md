@@ -79,7 +79,11 @@ virtual keys), and its `pad` is a chord of `PadButton` names. `host/modapi/loade
 the value the player chose on the mod's page in the Mods tab (`host/modapi/settings.c`), else the setting's `default`,
 with the manifest's `pad` beside it when the chosen value has no button. The key is read through
 `hos_hid_key` in `host/nn_hid.c`, which is the game's own `key()`: never while the Insert menu or a mod's window has the
-keyboard, never while the game is in the background. A mod never sees any other key.
+keyboard, never while the game is in the background. A mod never sees any other key. While the input is not the game's
+(`modrt_game_input_taken`: option 1, or the game in the background) no action is held, and a key or chord still held
+when the game has the input back is no press until it is let go (`host/modapi/input.c`, its `wait_up`): the key that
+closed a mod's window (the renderer closes one by any key its mod binds, `gpu/vk/vk_modui.cpp`) would otherwise press
+the action that opened it again.
 
 The log says what holds each action as it is made (`mods: local/link-hud: action rupee_log on key F7 and pad L+R`,
 `on key F7`, `on pad L+R`, or `on no key and no pad`) and its first press (`action rupee_log pressed, its first time (by

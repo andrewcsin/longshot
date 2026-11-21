@@ -2919,6 +2919,32 @@ void mods_open_debug(int i) {
 }
 } // namespace   // (vk_modui.cpp calls it, when a debug page opened from the Mods tab closes: vk_menu.h)
 void menu_mods_debug_closed(const char* mod_id) { mods_debug_return = mod_id ? mod_id : ""; }
+// (longshot) The keys a script mod binds (vk_menu.h; vk_modui.cpp modui_tick reads them as one of its windows takes the input,
+// and again after the menu, where the player sets them): its keybind settings' keys, which its actions are on, and its debug
+// page's key. While one of its windows has the input, each of them closes that window, as the key that opened it
+void menu_mod_keys(const char* mod_id, std::vector<int>* out) {
+    out->clear();
+    const char *n, *d, *o;
+    int e;
+    for (int i = 0; mod_id && can_mod_pages() && host->mod_info(i, &n, &d, &o, &e); i++) {
+        MkwVkModPage pg{};
+        if (!host->mod_page(i, &pg) || !pg.id || strcmp(pg.id, mod_id)) continue;
+        auto add = [&](const char* key) {
+            for (int vk = 0x08; key && *key && vk <= 0xFE; vk++)
+                if (const char* name = modui_key_name(vk); name && !strcmp(name, key)) {
+                    if (std::find(out->begin(), out->end(), vk) == out->end()) out->push_back(vk);
+                    return;
+                }
+        };
+        for (int k = 0; k < pg.settings; k++) {
+            MkwVkModSetting st{};
+            if (host->mod_setting(i, k, &st) && st.type == MKWVK_SETTING_KEYBIND) add(st.key);
+        }
+        MkwVkModSetting st{};
+        if (host->mod_setting(i, MKWVK_MOD_SETTING_DEBUG_KEY, &st)) add(st.key);
+        return;
+    }
+}
 namespace {
 void mods_debug_reopen() {
     const std::string id = mods_debug_return;

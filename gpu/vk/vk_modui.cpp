@@ -135,6 +135,8 @@ bool editing = false, listening = false;
 uint64_t edit_key = 0;
 std::string edit_text, edit_was;
 size_t caret = 0;
+std::vector<int> win_keys;                       // (the keys the focused window's mod binds: each closes it, menu_mod_keys)
+std::string win_keys_for = "?";                  // (the window they were read for; "?" none: read again)
 int64_t edit_keys_until = 0;                     // (the Enter or Esc that ended an edit: its queued press can come a frame
                                                  // later, and would open the field again or close the window. As the menu)
 
@@ -1338,6 +1340,7 @@ void modui_tick() {
     post_rects(menu_open);
     if (menu_open) {   // (the menu has every input, and the mouse: a window keeps its focus for after)
         captures.store(false, std::memory_order_relaxed);
+        win_keys_for = "?";   // (the player may set the mods' keys there: read again after)
         if (!drag.wk.empty()) drag_end();
         canvas_pointer(0, 0, 0, 0, 0);
         if (editing) end_edit(false);
@@ -1408,10 +1411,19 @@ void modui_tick() {
     if (!want) {
         if (editing) end_edit(false);
         listening = false;
+        win_keys_for = "?";
         return;
     }
     // the keys: taken from the window's queue, so the menu never sees them (Esc closes the window, not opens the menu)
     auto key = [](int vk) { return host->take_key_press && host->take_key_press(vk) != 0; };
+    // (the keys its mod binds, read as the window takes the input: the press that opened it, by one of them, dropped)
+    if (focus_win != win_keys_for) {
+        const MkwVkUiSurface* fs = window_surface(focus_win);
+        menu_mod_keys(fs ? snap->mods[fs->mod].id : nullptr, &win_keys);
+        win_keys_for = focus_win;
+        for (int vk : win_keys)
+            if (modui::mod_key_closes(vk)) (void)key(vk);
+    }
     const bool k_up = key(VK_UP), k_down = key(VK_DOWN), k_left = key(VK_LEFT), k_right = key(VK_RIGHT);
     bool k_enter = key(VK_RETURN), k_esc = key(VK_ESCAPE);
     const bool k_tab = key(VK_TAB);
@@ -1448,12 +1460,20 @@ void modui_tick() {
         }
     }
     const bool ok = k_enter || pad(confirm), cancel = k_esc || pad(back);
-    if (editing) {   // (a text field has the keyboard: its keys come as text, the controller's confirm and back end it)
+    // (one of its mod's own keys: it closes the window, as the key that opened it; while a Keybind waits, it is the key
+    // bound, so it is left for that; while a field is typed into, taken and dropped, the field's text has it)
+    bool own = false;
+    if (!listening)
+        for (int vk : win_keys)
+            if (modui::mod_key_closes(vk) && key(vk)) own = true;
+    const modui::WindowStep step = modui::window_step(editing, listening, cancel, own);
+    if (editing) {   // (a text field has the keyboard: its keys come as text, the controller's confirm and back end it,
+                     // kStepEndEdit: Esc or back ends it, the window stays)
         edit_tick(pad(confirm), pad(back), pad(paste_button));
         return;
     }
     if (listening) {   // (a Keybind waits for a key: the first one pressed, Esc or back to give up)
-        if (cancel) {
+        if (step == modui::kStepStopListening) {
             listening = false;
             return;
         }
@@ -1509,7 +1529,7 @@ void modui_tick() {
                     break;
                 }
     }
-    if (cancel) {
+    if (step == modui::kStepClose) {   // (Back, or its mod's own key: the window closes, onClose a notice)
         close_window(focus_win);
         return;
     }
@@ -1911,6 +1931,8 @@ void modui_draw(ui::Ctx& c, bool menu_open) {
         int n = 0;
         if (editing) {
             list[n++] = {ui::kConfirm, "Done"}, list[n++] = {ui::kBack, "Cancel"};
+        } else if (listening) {   // (Back gives up the Keybind first; the window closes at the next)
+            list[n++] = {ui::kBack, "Cancel"};
         } else {
             list[n++] = {ui::kUpDown, "Choose"};
             if (t == MKWVK_UI_CHOICE || t == MKWVK_UI_SLIDER || t == MKWVK_UI_TOGGLE) list[n++] = {ui::kLeftRight, "Change"};

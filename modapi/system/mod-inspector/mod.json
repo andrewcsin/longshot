@@ -12,7 +12,7 @@
   "requires": ["input.action"],
   "settings": [
     { "id": "open", "type": "keybind", "label": "Open the inspector", "default": "F8",
-      "help": "Opens every mod's state, time, memory, faults and log over the whole screen; Esc or B closes it." },
+      "help": "Opens every mod's state, time, memory, faults and log over the whole screen; Esc, B or this key again closes it." },
     { "id": "overlay", "type": "toggle", "label": "Corner line", "default": false,
       "help": "A line in the screen's corner, always shown: the mods' script time and their faults." }
   ],

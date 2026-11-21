@@ -493,7 +493,11 @@ Script mods describe their UI as trees the host keeps (`host/modapi/ui.c`); the 
    [parity-gates.md](parity-gates.md)).
 3. **A focused mod window holds the game's input back as the menu does, and the menu stays on top; only the player (a
    click) or the mod's own `focus: true` gives a window the focus.** Its keys are taken from the window's queue before
-   the menu reads them (`modui_tick` runs first in `menu_tick`), so Esc closes the window instead of opening the menu; the
+   the menu reads them (`modui_tick` runs first in `menu_tick`; `MkwVkHost.take_key_press` on Windows and on Linux,
+   whose SDL window notes a key going down in `keys_update`), so Esc closes the window instead of opening the menu. One
+   place closes a window with the input (`modui::window_step`): Back (Esc, B, a right click) or a key its mod binds
+   (`menu_mod_keys`), after what is open inside it (a field typed into, a Keybind waiting), and the mod hears `close` as
+   a notice it cannot refuse; the
    game sees option 1 set (`MkwVkRenderer.option`) and the mouse is let go (`WM_APP + 8`, told by `menu_tick` alone for
    the menu and the windows). An open window without the focus takes nothing: the game keeps its input, and the window's
    thread hands the renderer only the clicks on the windows' places (`MKWVK_UI_RECT_MSG`). F1, Insert and the controller's

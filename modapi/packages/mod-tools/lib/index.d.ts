@@ -250,6 +250,10 @@ export interface FakeUi {
   layout(target: UiQuery | UiNode, size?: { width: number; height: number }): this;
   /** The player closes a window: hidden at once, the game has the input back; the mod hears `close` next frame. */
   close(windowId: string): this;
+  /** The player's Back (Esc, B, a right click): the window or debug page with the input closes (onClose hears it next
+   *  frame; no mod can keep it open). Returns the window's id, "debug", or null when none of the mod's has the input. A key
+   *  the mod binds (game.input.holdKey) closes it the same way while it has the input. */
+  back(): string | null;
   /** The player drags a window by its title bar and drops it at `at` (its frame's top-left, kept on the 1920x1080 screen):
    *  it has the input, and its onMove hears where next frame. A fullscreen one cannot be dragged (it throws). */
   move(windowId: string, at: { x: number; y: number }): this;
@@ -341,7 +345,9 @@ export interface FakeInput {
   /** What the player holds from now on; a field left out is kept. */
   setPad(pad: { buttons?: Partial<Record<PadButton, boolean>>; left?: Partial<Stick>; right?: Partial<Stick>;
     connected?: boolean }): FakeGame;
-  /** A key down or up, by a Keybind's names ("F6", "A", "Num1", "Space"): only the mod's actions see keys. */
+  /** A key down or up, by a Keybind's names ("F6", "A", "Num1", "Space"): only the mod's actions see keys, while the game
+   *  has the input; while a window of the mod's has it, a key the mod binds closes that window (and, held through the
+   *  close, presses no action until let go). */
   holdKey(name: string): FakeGame;
   releaseKey(name: string): FakeGame;
   /** The mouse moves before the next frame (a pointer capture's `moved`). */

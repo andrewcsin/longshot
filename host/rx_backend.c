@@ -376,7 +376,9 @@ extern const char *hos_romfs_dir;   /* nn_fs.c, set by hos_main.c */
 static const char *host_romfs_dir(void) { return hos_romfs_dir; }
 const char *hos_options_file(void);   /* options_path.c */
 
-#ifdef _WIN32
+/* (longshot) the keys' presses for the renderer (MkwVkHost.take_key_press: the Insert menu, the mods' windows), each taken
+   once: noted as a key goes down by the window's procedure on Windows (host/display.c), by the SDL window's keys read
+   each pump on Linux (host/posix/display_sdl.c keys_update). tests/test_linux_key_presses.py */
 static unsigned char menu_key_press[256];
 void hos_vk_note_key_press(unsigned key) {
     if (key < sizeof menu_key_press) __atomic_store_n(&menu_key_press[key], 1, __ATOMIC_RELAXED);
@@ -386,9 +388,6 @@ int hos_vk_take_key_press(int key) {
            __atomic_exchange_n(&menu_key_press[key], 0, __ATOMIC_RELAXED);
 }
 #define host_take_key_press hos_vk_take_key_press
-#else
-#define host_take_key_press NULL
-#endif
 
 /* (longshot) the FPS counter's Breakdown: this thread's sleeps so far (host/hos_thread.c) */
 extern _Thread_local int64_t hos_slept_ns[2];

@@ -193,6 +193,9 @@ int menu_grass_distance();   // renderer's atomic snapshot of the live row
 /// (longshot) A mod's debug page opened from its page in the Mods tab was closed by the player (vk_modui.cpp close_window):
 /// the menu opens again on that page, its Debug line selected, from the next tick
 void menu_mods_debug_closed(const char* mod_id);
+/// (longshot) The keys the script mod mod_id binds (its keybind settings', its debug page's), as virtual-key codes: while one
+/// of its windows has the input, each closes it (vk_modui.cpp modui_tick). The menu's thread
+void menu_mod_keys(const char* mod_id, std::vector<int>* out);
 /// (longshot) The game's scene tone mapped by PsychoV35: HDR set to Native on an HDR display, and the Tone mapper row so
 bool scene_tonemap_on();
 bool resolution_auto();       // (the game's dynamic resolution: Resolution Auto)

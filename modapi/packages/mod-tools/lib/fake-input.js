@@ -72,12 +72,34 @@ export class FakeInput {
     return this._game;
   }
 
-  /** A key down (by the names a Keybind gives: "F6", "A", "Num1", "Space"): only the mod's actions see it. */
+  /** A key down (by the names a Keybind gives: "F6", "A", "Num1", "Space"): only the mod's actions see it, while the
+   *  game has the input. While one of the mod's windows has it, a key the mod binds (a keybind setting's, its debug
+   *  page's) closes that window instead, as the key that opened it (gpu/vk/vk_modui.cpp modui_tick) */
   holdKey(name) {
-    if (!this._keys.has(name))
-      this._game.ui?._keyDown?.(name);   // (a mod's debug page key: lib/fake-ui.js, as gpu/vk/vk_menu.cpp mods_debug_keys)
+    if (!this._keys.has(name)) {
+      const ui = this._game.ui;
+      if (ui?.hasFocusedWindow?.() && this._modKeys().includes(name))
+        ui._closeFocused();
+      else
+        ui?._keyDown?.(name);   // (a mod's debug page key: lib/fake-ui.js, as gpu/vk/vk_menu.cpp mods_debug_keys)
+    }
     this._keys.add(name);
     return this._game;
+  }
+
+  /** The keys the mod binds, as the player has them: its keybind settings' and its debug page's (vk_menu.cpp
+   *  menu_mod_keys) */
+  _modKeys() {
+    const g = this._game, keys = [];
+    for (const decl of g._settingDecl?.values?.() ?? [])
+      if (decl.type === "keybind") {
+        const v = g._settingValue(decl);
+        if (v && typeof v.key === "string" && v.key)
+          keys.push(v.key);
+      }
+    if (g.ui?._debugKey)
+      keys.push(g.ui._debugKey);
+    return keys;
   }
 
   releaseKey(name) {
@@ -197,11 +219,19 @@ export class FakeInput {
     const window = !!g.ui.hasFocusedWindow?.();
     const pad = window ? { connected: this._connected, ...zeroPad() } : this._padState();
     // the actions: held by key or by chord; pressed and released fire on the change
+    // (none held while the window has the input; a key or chord held through its close is no press until let go:
+    // host/modapi/input.c wait_up)
     for (const [id, a] of this._actions) {
       if (!a.live || g.stopped)
         continue;
-      a.byPad = a.chord.length > 0 && a.chord.every((b) => pad.buttons[b]);
-      const held = (!window && a.key !== "" && this._keys.has(a.key)) || a.byPad;
+      const byKey = !window && a.key !== "" && this._keys.has(a.key);
+      const byPad = !window && a.chord.length > 0 && a.chord.every((b) => pad.buttons[b]);
+      if (window)
+        a.waitUp = true;
+      else if (a.waitUp && !byKey && !byPad)
+        a.waitUp = false;
+      a.byPad = byPad && !a.waitUp;
+      const held = (byKey && !a.waitUp) || a.byPad;
       if (held === a.held)
         continue;
       a.held = held;

@@ -1264,6 +1264,29 @@ export class FakeUi {
       this.closeDebugPage();
   }
 
+  /** The player's Back (Esc, the controller's B, a right click) on what has the input: the window with the focus closes,
+   *  or the open debug page, as gpu/vk/vk_modui.cpp closes it (the mod cannot keep it open: onClose is a notice). Returns
+   *  what closed: the window's id, "debug", or null when no window of the mod's has the input (Back is the game's then,
+   *  or the menu's) */
+  back() {
+    return this._closeFocused();
+  }
+
+  /** (back, and FakeInput.holdKey of a key the mod binds) The window or debug page with the input closed */
+  _closeFocused() {
+    const id = this.focused();
+    if (id !== null) {
+      this.close(id);
+      return id;
+    }
+    const d = this._mounts.find((m) => m.surface === "debug" && !m.closed && this._focused === m.node);
+    if (d) {
+      this.closeDebugPage();
+      return "debug";
+    }
+    return null;
+  }
+
   /** The player clicks a window (its body or title bar): it has the focus, the game's input, from now on */
   click(windowId) {
     const m = this._mounts.find((x) => x.surface === "window" && x.opts.id === windowId);

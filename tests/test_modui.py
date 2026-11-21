@@ -198,6 +198,12 @@ def source_checks():
     closer = block(modui, "void close_window(const std::string& wk) {")
     check("if (wk == debug_back)" in closer and "menu_mods_debug_closed(" in closer,
           "gpu/vk/vk_modui.cpp: a debug page opened from the Mods tab does not give the menu back on its close")
+    # one place closes a window with the input (modui::window_step, tests/test_modui_layout.py): Back and its mod's own keys
+    # (menu_mod_keys, read as the window takes the input, the press that opened it dropped), taken before the menu sees them
+    keys = tick[tick.index("auto key = [](int vk)"):]
+    check("menu_mod_keys(" in keys and "modui::window_step(editing, listening, cancel, own)" in keys
+          and "if (step == modui::kStepClose) {" in keys and keys.index("menu_mod_keys(") < keys.index("bool own = false;"),
+          "gpu/vk/vk_modui.cpp: a window's mod's own key does not close it, or not through modui::window_step")
     fake_types = re.search(r"const TYPES = \[(.*?)\];", read("modapi/packages/mod-tools/lib/fake-ui.js"), re.S).group(1)
     host_types = re.search(r"type_names\[MKWVK_UI_TYPE_COUNT\] = \{(.*?)\};", read("host/modapi/ui.c"), re.S).group(1)
     check(re.findall(r'"(\w+)"', fake_types) == re.findall(r'"(\w+)"', host_types)[0:] and '"DebugPage"' in fake_types,

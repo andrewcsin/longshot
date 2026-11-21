@@ -57,7 +57,7 @@ The renderer posts events as the player acts; the host hands each mod its own at
 | `change` | Toggle (bool), Choice (the option's index), Slider (number), TextInput (its text, as typed), Keybind (the key's name: `"F6"`, `"A"`, `"Num1"`), List (the item's index, as the selection moves), Tabs (the tab's index) | the value |
 | `submit` | TextInput (`onSubmit`): Enter or the controller's confirm | the text |
 | `focus`, `blur` | inputs with `onFocus` / `onBlur` | null |
-| `close` | a window or a debug page closed by the player (its close box, Esc, the controller's back, a debug page's key): a notice, after the fact | null |
+| `close` | a window or a debug page closed by the player (its close box, Esc, the controller's back, a right click, a key its mod binds): a notice, after the fact | null |
 | `open` | a debug page opened by the player (its Debug line in the Mods tab, or its key): the renderer posts `MKWVK_UI_EVENT_OPEN` on its node (`MkwVkUiSurface.node`), the host opens it (one notice; on anything else, no event) | null |
 | `layout` | any node with `onLayout`: its laid-out size, when it changes | `{width, height}` (virtual px) |
 | `move` | a Window with `onMove`, dropped where the player dragged it by its title bar (once, as the drag ends) | `{x, y}`: its frame's top-left as drawn, kept on the screen (virtual px) |
@@ -321,7 +321,10 @@ on), the mouse is let go (`vk_menu.cpp` tells the window's
 thread, WM_APP + 8, for the menu and the mod windows together: one place, so the two never disagree), and its keys are
 taken before the menu sees them: Up, Down, Left, Right (and the D-pad) move between its controls by their places, Tab and
 Shift+Tab in reading order, Left and Right change a Choice, a Slider or a Toggle, Enter (the button A is bound to) presses,
-Esc (B's, a right click on it, the close box) closes it, and the shoulder buttons move the focus between the mod windows
+Back closes it (Esc, B's button, a right click on it; the close box too), as does any key its mod binds (`menu_mod_keys`:
+its keybind settings' keys and its debug page's, read as it takes the input, the press that opened it dropped; never the
+window's own keys nor F1 and Insert), after what is open inside it (a text field typed into ends, a Keybind waiting gives
+up: `modui::window_step`, the one place that decides), and the shoulder buttons move the focus between the mod windows
 open; in a fullscreen window, or one alone, they (and PageUp and PageDown) switch the Tabs that holds the focus, else its
 first shown (`shoulder_tabs`), and the prompts say so. A click outside every window gives the input back to the game (the windows stay open, dimmed). F1, Insert and the
 controller's menu button still open the Insert menu, which is always on top and then has every input.

@@ -259,7 +259,8 @@ player opens and closes it:
   set by the player (no key and no button until then). The key opens the page; Back, or the key again, closes it back to
   the game. It is kept with the mod's settings (the host's row `$debugKey`, as the Sound volume is), not by the mod.
 
-It is drawn as a fullscreen window: the game's title bar (its `title`, the mod's name), its body under it, the help of the
+Back and its key close it as they close any window with the input ([Windows and the game's
+input](#windows-and-the-games-input)). It is drawn as a fullscreen window: the game's title bar (its `title`, the mod's name), its body under it, the help of the
 control with the focus and the prompts in the status bar at the bottom; it has the input while open (the game gets none).
 `onOpen` and `onClose` hear the player, and the handle's `isOpen` follows them (`open()` and `close()` do nothing for it).
 **Render its contents only while it is open**, so that a closed page costs no frame: closed, nothing of its tree is sent
@@ -332,17 +333,34 @@ focused control's `help` on one line and the prompts (Choose, Select, Tab, Close
 body. The player can neither drag nor resize it, and `x`, `y`, `width`,
 `height` and `resizable` are not used while it is set (they are again when it is taken off). It covers the game, so keep
 it for a window the player opened on purpose to work in, such as a tool or a debugger behind a key of the mod's own, and
-mount it with `focus: true`, so the game takes no input while it is open and Esc closes it. Its body's size is the
+mount it with `focus: true`, so the game takes no input while it is open and Back (or its key again) closes it. Its body's size is the
 screen's less the title bar and the status bar (1920 x 940 on a 16:9 screen at the default menu size; a larger menu size
 makes the status bar taller): an `onLayout` on the Window (or on its content) says it, so the content can use the room
 instead of a size of its own, and keeps its height inside it (what is taller scrolls). Its shoulder buttons (PageUp and
 PageDown) switch the `Tabs` that holds the focus, or its first. The focus follows the same rules as any window's. The
 [mod inspector](system-mods.md#the-mod-inspector) is one.
 
-**The player closing a window always closes it.** Its close box, Esc while it has the focus, or the controller's back
-on it hides it at once, as the game draws it (nothing waits for the mod); the game keeps it hidden and hands it no input;
-then `isOpen` is false and the Window's `onClose` is called, as a notice: a mod cannot keep it open, and `open()` (from
-`onClose` too) shows it again.
+**The player closing a window always closes it.** Its close box, or **Back** while it has the input (Esc, the
+controller's B, a right click), hides it at once, as the game draws it (nothing waits for the mod); the game keeps it
+hidden and hands it no input; then `isOpen` is false and the Window's `onClose` is called once, as a notice: a mod cannot
+keep it open, and `open()` (from `onClose` too) shows it again. The same holds for every window that has the input, a
+fullscreen one and a [debug page](#a-debug-page) too, and the status bar (or the prompt strip under a floating window)
+shows Close on Back for each.
+
+- **A key the mod binds closes it too.** While one of its windows has the input, each key the mod binds (a keybind
+  setting's, which its actions are on, and its debug page's key) closes that window, as Back does: the key that opened
+  it closes it again, with no code of the mod's. Its action does not fire on that press, nor when the game has the input
+  back while the key is still held: an action's key or chord held through the close presses nothing until it is let go.
+  The window's own keys (the arrows, Enter, Esc, Tab, PageUp, PageDown) and the menu's (F1, Insert) never close it this
+  way. A controller chord does not: B does.
+- **What is open inside goes first.** Back in a text field being typed into ends the field (its text as it was before),
+  and in a `Keybind` waiting for a key it gives up; the next Back closes the window. A key the mod binds is the field's
+  text, or the key the `Keybind` binds, then.
+- **Where the input goes.** Back to the game, or for a debug page opened from the Mods tab, back to the mod's page there.
+  The press that closed it reaches neither the game nor the Insert menu: Esc closes the window and never opens the menu
+  too, and a button held through the close reaches the game only once it is let go.
+- **No confirming.** A mod cannot refuse or delay a close. A window with something not yet saved keeps it in the mod's
+  state (or saves it in `onClose`) and shows it again the next time it opens.
 
 [`link-hud`](../../modapi/examples/link-hud) opens its window by a key the player binds (a keybind setting and
 `longshot/input`'s `action`, [Input](input.md#actions-keys-and-buttons-the-player-binds)), closed at the start and
@@ -353,8 +371,9 @@ export const rupeeLog = mount(<RupeeLog />);
 action("rupee_log").pressed.on(() => (rupeeLog.isOpen ? rupeeLog.close() : rupeeLog.open()));
 ```
 
-A mod's keys reach its actions only while the game has the input, so while the window has the focus its key does not
-close it: Esc does.
+A mod's keys reach its actions only while the game has the input; while the window has the focus its key closes it
+anyway (as Back does: above), so the same key opens and closes it, and the action is not pressed again by the key that
+closed it.
 
 ## World: labels over the world
 
@@ -632,6 +651,7 @@ export default {
 | `press(target, index?)`, `change(target, value)`, `submit(target, text?)`, `focus`, `blur`, `layout(target, size?)` | the player's actions (`layout`: the size the game laid a node out at, which its `onLayout` hears; left out for a `fullscreen` Window, the screen's: 1920 x 940, between the title bar and the status bar); each throws when the game could not send it (no handler for it, disabled, on the HUD, in a closed window) |
 | `batch(windowId)` | a window's tree as it is now, as one batch of ops (JSON text: create, text, insert, mount) the game's host takes: `tests/test_modui_layout.py` lays the mod inspector's out with the game's own host and layout |
 | `close(windowId)` | the player closes a window (its close box, Esc): hidden at once, the game has the input back, and the mod hears `close` at its next frame |
+| `back()` | the player's Back (Esc, B, a right click): the window or the debug page with the input closes, as `close` and `closeDebugPage` do; says what closed (its id, `"debug"`, or null when none has the input). `game.input.holdKey` of a key the mod binds closes it the same way while it has the input, and its action is not pressed by it |
 | `move(windowId, { x, y })`, `resize(windowId, { width, height })` | the player drags a window and drops it (kept on the 1920x1080 screen), or resizes a `resizable` one (320 x 120 at least): its `onMove` or `onResize` hears it at its next frame; a `fullscreen` window throws, as the player cannot |
 | `pointer(target, { x, y, kind })` | the pointer over a Canvas (the one shown when target is undefined) of the window with the input, in its own virtual px; `kind` `"move"` (the default), `"down"`, `"up"` or `"leave"` |
 | `click(windowId)`, `clickOutside()`, `focused()` | the player clicks a window (it has the focus from then on: the game reads no input and no key reaches an action, as in the game) or outside every window (the game has it back); the id of the window with the focus, or null |

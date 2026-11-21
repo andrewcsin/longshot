@@ -25,6 +25,7 @@
 #include "game/state.h"
 
 int hos_hid_key(int vk);                          /* host/nn_hid.c */
+int hos_hid_input_taken(void);                    /* host/nn_hid.c */
 void hos_sdl_rumble_mod(double strength, int ms);  /* host/pad_sdl.c */
 int hos_mouse_take(int32_t *dx, int32_t *dy);     /* host/display.c */
 extern double hos_mouse_sens;                     /* host/nn_hid.c */
@@ -110,6 +111,8 @@ int modrt_game_key_down(const char *name) {
     const int vk = game_pad_key_vk(name);
     return vk ? hos_hid_key(vk) : -1;
 }
+
+int modrt_game_input_taken(void) { return hos_hid_input_taken(); }
 
 void modrt_game_rumble(double strength, int ms) { hos_sdl_rumble_mod(strength, ms); }
 

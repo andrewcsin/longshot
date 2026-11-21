@@ -127,7 +127,12 @@ static void keys_update(void) {
         const uint32_t b = hos_sdl_mouse_buttons();
         v[VK_LBUTTON] = (b & 1) != 0, v[VK_MBUTTON] = (b & 2) != 0, v[VK_RBUTTON] = (b & 4) != 0;
     }
-    for (int i = 0; i < 256; i++) hos_posix_keys[i] = v[i];
+    /* (a key going down is a press for the renderer, as Windows' WM_KEYDOWN notes it: host/rx_backend.c) */
+    void hos_vk_note_key_press(unsigned key);
+    for (int i = 0; i < 256; i++) {
+        if (v[i] && !hos_posix_keys[i]) hos_vk_note_key_press((unsigned)i);
+        hos_posix_keys[i] = v[i];
+    }
 }
 
 /* ---- (longshot) typed text, for the Insert menu's text field that has the keyboard (MkwVkHost.take_text): SDL's text input on

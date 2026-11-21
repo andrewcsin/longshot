@@ -601,4 +601,22 @@ int nav_focus(const std::vector<NavItem>& items, int cur, int dir) {
     return to < 0 ? -1 : index[(size_t)to];
 }
 
+WindowStep window_step(bool editing, bool listening, bool back, bool own_key) {
+    if (editing) return back ? kStepEndEdit : kStepNone;
+    if (listening) return back ? kStepStopListening : kStepNone;
+    return back || own_key ? kStepClose : kStepNone;
+}
+
+bool mod_key_closes(int vk) {
+    switch (vk) {
+    case 0x25: case 0x26: case 0x27: case 0x28:   // (the arrows)
+    case 0x0D: case 0x1B: case 0x09:              // (Enter, Esc, Tab)
+    case 0x21: case 0x22:                         // (PageUp, PageDown: the tabs)
+    case 0x70: case 0x2D:                         // (F1, Insert: the menu's)
+        return false;
+    default:
+        return vk > 0 && vk < 256;
+    }
+}
+
 }  // namespace mkwvk::modui

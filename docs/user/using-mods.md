@@ -99,7 +99,8 @@ game reads a `.zip` only when it has a `mod.json` in it, as a package does.
 Open Longshot's menu in the game (<kbd>F1</kbd>) and go to the **Mods** tab. It is there when you have mods.
 
 **Back** is <kbd>Esc</kbd> on the keyboard, B (or the back button) on a controller, or a right click, everywhere in the
-tab.
+tab. In play too: a mod's window that has the keyboard and the controller (the mod inspector, a mod's debug page) closes
+with Back, or with the key that opened it, and the game has them back.
 
 ### The list
 
@@ -310,7 +311,7 @@ The mod inspector shows what your mods are doing. It is on whenever you have a m
 (you can bind another key, or turn it off, on its page of the Mods tab; <kbd>Shift</kbd>+<kbd>F8</kbd> is not its: it
 reloads the mods you have as folders, for their authors). It opens over the whole screen and takes the
 keyboard and the controller while it is open, so the game waits: the arrows or the D-pad move, Enter or A presses, and
-<kbd>Esc</kbd> or B closes it. Along its top, cards show the mods' time this frame and over a second, how many are
+<kbd>Esc</kbd>, B, a right click or <kbd>F8</kbd> again closes it. Along its top, cards show the mods' time this frame and over a second, how many are
 running, their faults and their memory, in green, amber or red against their budgets; **Pause** holds the numbers still
 so you can read a spike. It has three tabs:
 

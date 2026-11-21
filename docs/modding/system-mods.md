@@ -167,7 +167,8 @@ its page of the Mods tab. Shift+F8 is the game's, not the inspector's: it reload
 ([hot reload](dev.md)), and holds no action on F8. It is a [fullscreen window](ui.md#windows-and-the-games-input) that takes the
 input as it opens: the player opened it on purpose to read it, so the game gets no input while it is open, the arrows or
 the D-pad move between its controls, the shoulder buttons (PageUp and PageDown) between its tabs, Enter or A presses, and
-Esc or B closes it (its key does not reach it then: a mod's keys only reach its actions while the game has the input). It
+Esc, B or its key again closes it (the game closes a window by a key its mod binds while that window has the input, so
+the action does not fire: [the player closing a window](ui.md#windows-and-the-games-input)). It
 fills the screen, an ultrawide's too, and sizes its table, graphs and lists from the room the game lays it out in: its
 body ends above the game's status bar, where the focused control's help and the prompts are, so nothing is drawn over it.
 

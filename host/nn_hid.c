@@ -327,6 +327,9 @@ static int game_in_front(void) {
 /* A key as the game's own bindings see it (never while the Insert menu or a mod's window has the keyboard, never while the
    game is in the background): a script mod's action's key (host/modapi/services_input.c) */
 int hos_hid_key(int vk) { return vk > 0 && vk < 256 && game_in_front() && key(vk); }
+/* The player's input is not the game's: the Insert menu or a mod's window has it (option 1), or another program is in
+   front. A script mod's action's key held from then is no press when the game has it back (host/modapi/input.c) */
+int hos_hid_input_taken(void) { return rx_option(1, 0) || !game_in_front(); }
 
 /* HOS_INPUT_SCRIPT, and HOS_INPUT_LIVE=<file>: lines appended to that file while the game runs are presses in the
    script's syntax, their times counted from when the line is read ("0:LUP/2000,2:A"): a test can steer the game

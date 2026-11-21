@@ -811,6 +811,9 @@ void modrt_game_pointer_hold(int on);
 /* Whether a key, by the name a Keybind gives ("F6", "A", "Num1", "Space"), is down for the game's window now (never while
    the Insert menu has the keyboard): 1 down, 0 up, -1 a name the host does not know */
 int modrt_game_key_down(const char *name);
+/* Whether the player's input is not the game's now: the Insert menu or a mod's window has it, or the game's window is not
+   in front (modrt_game_key_down reads every key up then) */
+int modrt_game_input_taken(void);
 /* A rumble on the player's controller: strength 0..1 (before their Vibration setting), for ms; ms 0 ends one */
 void modrt_game_rumble(double strength, int ms);
 /* The mouse's movement since the last call (taken from the game's mouse look): 1 when the mouse is captured */

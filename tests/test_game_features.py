@@ -26,7 +26,7 @@ SUITE = ROOT / "tests" / "game-features"
 TOOL = ROOT / "modapi" / "packages" / "mod-tools" / "bin" / "longshot-mod.js"
 RUNNER = ROOT / "modapi" / "testing" / "runner.js"
 AREAS = ("items", "actors", "rules", "ui", "text", "world", "audio", "content", "flags", "input", "camera", "storage",
-         "events", "gfx", "spawn", "attach", "placements")
+         "events", "gfx", "spawn", "attach", "placements", "trees")
 
 
 def fake_only_names():

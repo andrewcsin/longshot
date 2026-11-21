@@ -35,7 +35,6 @@ ROOT = Path(__file__).resolve().parents[1]
 FIXTURE = r'''#include "gpu/vk/vk_menu_keys.h"
 #include "gpu/vk/vk_menu_hit.h"
 #include "gpu/vk/monitor_choice.h"
-// API_ENUMS
 #include <algorithm>
 #include <atomic>
 #include <cstdint>
@@ -52,6 +51,7 @@ FIXTURE = r'''#include "gpu/vk/vk_menu_keys.h"
 #include <sys/stat.h>
 #include <unistd.h>
 #endif
+// API_ENUMS
 #define CHECK(x) do { if (!(x)) { std::fprintf(stderr, "FAIL:%d %s\n", __LINE__, #x); std::exit(1); } } while (0)
 using namespace mkwvk::menu_keys;
 namespace monitor_choice = mkwvk::monitor_choice;
@@ -103,7 +103,12 @@ int main(int argc, char** argv) {
             int c, k;
             confirm_back(a, b, &c, &k);
             CHECK(c >= kSouth && c <= kNorth && k >= kSouth && k <= kNorth && c != k);
+            const int clear = paste(c, k);
+            CHECK(clear >= kSouth && clear <= kNorth && clear != c && clear != k);
         }
+    CHECK(paste(kEast, kSouth) == kNorth);
+    CHECK(paste(kNorth, kEast) == kWest);
+    CHECK(paste(kNorth, kWest) == kEast);
     CHECK(dot(kSouth) == 3 && dot(kEast) == 1 && dot(kWest) == 2 && dot(kNorth) == 0);
     std::printf("PASS: confirm and back follow A and B\n");
 }
@@ -200,6 +205,7 @@ static int cur_tab, tab_selected[2];
 [[maybe_unused]] static int warp_warning_action;
 static bool changed, tune_mode;   // (tune_mode: the compact bar, open; it opens when its key is held as the menu opens)
 static bool compact_key_held;     // (menu_tick's tune_down: Right Shift, or Right Ctrl, held)
+static std::mutex options_save_mu;
 struct { unsigned w; } output_preview_target{};
 int output_preview_countdown;
 void answer_native_preview(bool) { CHECK(false); }   // This fixture opens and closes the normal menu.
@@ -229,6 +235,7 @@ static bool tick_key(const Options& o, int key, bool queued, bool open_before, b
     open_now = open_before;
     page = 0, listening = 0, changed = false, tune_mode = false;
     const bool tune_down = compact_key_held;
+    MkwVkPointer ptr{};
     auto later = [] {};
     // ESC_BLOCK
     CHECK(changed == (open_now.load() != open_before) && page == 0 && listening == 0);
@@ -396,7 +403,9 @@ def main():
     api = (ROOT / "gpu/vk/vk_api.h").read_text(encoding="utf-8")
     # The public header pulls in C-only NVN assertions; use its real enums as test_pad_layout does.
     enums = [re.search(r"enum \{ " + first + r"\b.*?\};", api, re.S).group(0)
-             for first in ("HOS_SW_A", "HOS_KEY_MOVE_UP", "HOS_OPT_HOLD_TOGGLE", "HOS_OPT_SPRINT_TOGGLE", "HOS_BIND_PAD")]
+             for first in ("HOS_SW_A", "HOS_KEY_MOVE_UP", "HOS_OPT_HOLD_TOGGLE", "HOS_OPT_SPRINT_TOGGLE", "HOS_BIND_PAD",
+                           "HOS_MOUSE_LEFT")]
+    enums.append(re.search(r"typedef struct MkwVkPointer \{.*?\} MkwVkPointer;", api, re.S).group(0))
     tick = menu[menu.index("void menu_tick() {"):]
     key_poll = tick[tick.index("    enum { K_N ="):tick.index("    // (longshot) the gamepads")]
     esc_at = tick.index("    const bool esc_opens")
@@ -485,6 +494,12 @@ def main():
         raise SystemExit("FAIL: vk_menu.cpp: a fixed face button still confirms or goes back")
     need(tick, r'"PADS", "PADE", "PADW", "PADN".*?press\[5\] \|= p == pad_back, press\[7\] \|= p == pad_confirm',
          "RX_VK_MENU_SCRIPT's pad presses do not go through the same mapping")
+    need(tick, r"const bool can_clear_control = page == 1 && listening == 0 && control_confirmation\.action == ControlAction::None;",
+         "controller Clear must be limited to the idle Controls grid")
+    need(tick, r"press\[8\] \|= can_clear_control && pad\(pad_paste\);", "controller Clear must use the spare face button")
+    need(tick, r"press\[8\] \|= can_clear_control && p == pad_paste;", "scripted controller Clear must use the same mapping")
+    need(menu, r'\{ui::kClear, "Clear"\}', "the Controls footer must show the controller Clear prompt")
+    need(menu, r"c\.paste_dot = menu_keys::dot\(pad_paste\)", "the Clear glyph must use the mapped face button")
     # (the page links on the tabs: confirm opens them)
     need(tick, r"else if \(r\.cheat >= 0\) cheat_press\(r\.cheat, press, changed\)", "the debug tools' rows do not act on the Debug tab")
     need(tick, r"press\[7\] && is_motion_row\(r\)\) cur_tab = TAB_MOTION", "Motion does not open on confirm")

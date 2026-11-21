@@ -2815,7 +2815,7 @@ void draw_controls(ui::Ctx& c) {
     column(c, cx0, cx1, hh);
     const int n = top_rows() + kControls + 1, sel_i = csel - top_rows();   // (sel_i: the control's, kControls Reset; negative: a page row)
     const int selected_col = sel_i >= 0 && sel_i < kControls && !control_column_enabled(sel_i, ccol) ? kCtlKeyboard : ccol;
-    const ui::Prompt idle[] = {{ui::kUpDown, "Choose"}, {ui::kLeftRight, "Column"}, {ui::kConfirm, "Bind"}, {ui::kKey, "Clear", "Del"},
+    const ui::Prompt idle[] = {{ui::kUpDown, "Choose"}, {ui::kLeftRight, "Column"}, {ui::kConfirm, "Bind"}, {ui::kClear, "Clear"},
                                {ui::kBack, "Back"}};
     const ui::Prompt option[] = {{ui::kUpDown, "Choose"}, {ui::kLeftRight, "Change"}, {ui::kBack, "Back"}};
     const ui::Prompt wait[] = {{ui::kBack, "Cancel"}};
@@ -2866,28 +2866,39 @@ void draw_controls(ui::Ctx& c) {
                  hh + 18 * s, bar_top - 12 * s);
     }
     const float rx0 = cx0 + 44 * s, rx1 = cx1 - 44 * s, width = rx1 - rx0;
-    const float pad_x = rx0 + width * 0.27f, key_x = rx0 + width * 0.59f;
-    const float col_x[] = {pad_x, (pad_x + key_x) * 0.5f, key_x, rx0 + width * 0.79f, rx0 + width * 0.895f, rx1};
-    float top = hh + 22 * s;
-    ui::text_mid_centre(c, c.f.body, 15 * s, col_x[kCtlAlternate], top + 8 * s, ui::kDim, "Gamepad");
-    ui::text_mid(c, c.f.body, 15 * s, rx0 + 20 * s, top + 27 * s, ui::kDim, "Button");
-    const char* titles[kCtlColumns] = {"Input 1", "Input 2", "Keyboard", "Toggle", "Reset"};
-    for (int col = kCtlPrimary; col < kCtlColumns; col++) {
-        const auto title = fit(c, c.f.body, 15 * s, col_x[col + 1] - col_x[col] - 6 * s, i18n::tr(titles[col]), false);
-        ui::text_mid_centre(c, c.f.body, 15 * s, (col_x[col] + col_x[col + 1]) * 0.5f, top + 27 * s, ui::kDim, title.c_str());
-    }
-    top += 43 * s;
-    const float rh = 36 * s, pitch = 42 * s;
+    const float rh = 36 * s, pitch = 42 * s, gutter = 3 * s;
+    const float action_gap = std::min(8 * s, width * 0.015f);
+    const float reset_side = std::min(rh, width * 0.105f);
+    const float reset_x = rx1 - reset_side;
+    const float bindings_width = reset_x - gutter - action_gap - rx0;
+    const float pad_x = rx0 + bindings_width * (0.27f / 0.895f);
+    const float key_x = rx0 + bindings_width * (0.59f / 0.895f);
+    const float toggle_x = rx0 + bindings_width * (0.79f / 0.895f) + action_gap;
+    const float col_x[] = {pad_x, (pad_x + key_x) * 0.5f, key_x, toggle_x, reset_x - gutter, rx1};
+    const float top = hh + 22 * s, header_height = 43 * s;
     int shown = 0;
-    const float first = scroll_rows(kControlsSlot, n, csel, top, bottom, pitch, &shown);
-    scroll_bar(c, cx0 + 20 * s, top, top + shown * pitch - (pitch - rh), n, shown, first);
+    const float first = scroll_rows(kControlsSlot, n, csel, top + header_height, bottom, pitch, &shown);
+    const float header_top = top + std::max(0.0f, top_rows() - first) * pitch;
+    const float bindings_clip_top = header_top + header_height - 8 * s;
+    scroll_bar(c, cx0 + 20 * s, top, top + header_height + shown * pitch - (pitch - rh), n, shown, first);
     c.d->PushClipRect(ImVec2(cx0, top - 8 * s), ImVec2(cx1, bottom + 8 * s));
+    ui::text_mid_centre(c, c.f.body, 15 * s, col_x[kCtlAlternate], header_top + 8 * s, ui::kDim, "Gamepad");
+    ui::text_mid(c, c.f.body, 15 * s, rx0 + 20 * s, header_top + 27 * s, ui::kDim, "Button");
+    const char* titles[kCtlReset] = {"Input 1", "Input 2", "Keyboard", "Toggle"};
+    for (int col = kCtlPrimary; col < kCtlReset; col++) {
+        const float left = col_x[col];
+        const float right = col_x[col + 1] - (col == kCtlKeyboard ? action_gap : 0.0f);
+        const auto title = fit(c, c.f.body, 15 * s, right - left - 2 * gutter, i18n::tr(titles[col]), false);
+        ui::text_mid_centre(c, c.f.body, 15 * s, (left + right) * 0.5f, header_top + 27 * s, ui::kDim, title.c_str());
+    }
     for (int j = 0; j < n; j++) {
-        const float y = top + (j - first) * pitch;
-        if (y + rh < top - 8 * s || y > bottom + 8 * s) continue;
-        const bool sel = j == csel;
         const int i = j - top_rows();
-        const float y0 = std::max(y, top - 8 * s), y1 = std::min(y + rh, bottom + 8 * s);
+        if (i == 0) c.d->PushClipRect(ImVec2(cx0, bindings_clip_top), ImVec2(cx1, bottom + 8 * s), true);
+        const float clip_top = i < 0 ? top - 8 * s : bindings_clip_top;
+        const float y = top + (j - first) * pitch + (i < 0 ? 0.0f : header_height);
+        if (y + rh <= clip_top || y >= bottom + 8 * s) continue;
+        const bool sel = j == csel;
+        const float y0 = std::max(y, clip_top), y1 = std::min(y + rh, bottom + 8 * s);
         if (i < 0) {   // (one of the page's own rows: a name and a choice, as on the tabs)
             const Row& r = rows[tab_row_to_global(TAB_PAGE, j)];
             // (their names wider than a control's, as wide as the tabs' rows': "Button prompts" whole at any size)
@@ -2909,8 +2920,20 @@ void draw_controls(ui::Ctx& c) {
         for (int col = kCtlPrimary; col < kCtlColumns; col++) {
             const bool keyboard = col == kCtlKeyboard, toggle = col == kCtlToggle;
             const bool disabled = !control_column_enabled(i, col);
-            const float a = col_x[col] + (col == kCtlPrimary ? 0 : 3 * s), b = col_x[col + 1] - (col == kCtlReset ? 0 : 3 * s);
-            const std::string v = col == kCtlReset ? "" : disabled ? "-" : keyboard ? keys_text(ctl.button) : toggle
+            if (col == kCtlReset) {
+                const float reset_y = y + (rh - reset_side) * 0.5f;
+                const ImVec2 va(reset_x, reset_y), vb(rx1, reset_y + reset_side);
+                const bool here = sel && !disabled && selected_col == kCtlReset;
+                choice_cell(c, va, vb, "", here, false, false, disabled);
+                draw_reset_arrow(c, (va + vb) * 0.5f, here ? ui::kGoldInk : disabled ? ui::kDim : ui::kInk);
+                const float hit_top = std::max(y0, va.y), hit_bottom = std::min(y1, vb.y);
+                if (!disabled && hit_top < hit_bottom)
+                    hits.add(va.x, hit_top, vb.x, hit_bottom, menu_hit::kCtlCell, i, 0, 0, 0, 0, col);
+                continue;
+            }
+            const float a = col_x[col] + (col == kCtlPrimary ? 0 : gutter);
+            const float b = col_x[col + 1] - gutter - (keyboard ? action_gap : 0.0f);
+            const std::string v = disabled ? "-" : keyboard ? keys_text(ctl.button) : toggle
                 ? tx_onoff(toggle_on(ctl.button)) : pad_name(host->binding(HOS_BIND_PAD, ctl.button, col));
             const bool here = sel && !disabled && col == selected_col;
             const ImVec2 va(a, y), vb(b, y + rh);
@@ -2924,12 +2947,11 @@ void draw_controls(ui::Ctx& c) {
                 ui::glow(c, va, vb);
             } else {
                 choice_cell(c, va, vb, v, here, false, false, disabled);
-                if (col == kCtlReset)
-                    draw_reset_arrow(c, (va + vb) * 0.5f, here ? ui::kGoldInk : disabled ? ui::kDim : ui::kInk);
             }
             if (!disabled) hits.add(a, y0, b, y1, menu_hit::kCtlCell, i, 0, 0, 0, 0, col);
         }
     }
+    c.d->PopClipRect();
     c.d->PopClipRect();
     (void)(listening ? ui::prompt_bar(c, wait, 1) : sel_i < 0 ? ui::prompt_bar(c, option, 3) :
            sel_i == kControls || selected_col == kCtlReset ? ui::prompt_bar(c, reset, 4) : ui::prompt_bar(c, idle, 5));
@@ -5026,9 +5048,11 @@ void menu_tick() {
             }
         }
     }
+    const bool can_clear_control = page == 1 && listening == 0 && control_confirmation.action == ControlAction::None;
     if (open_now.load() && listening != 1) {
         press[1] |= pad(HOS_PAD_UP), press[2] |= pad(HOS_PAD_DOWN), press[3] |= pad(HOS_PAD_LEFT);
         press[4] |= pad(HOS_PAD_RIGHT), press[5] |= pad(pad_back), press[7] |= pad(pad_confirm);
+        press[8] |= can_clear_control && pad(pad_paste);
     }
     std::vector<uint32_t> scripted;   // (longshot: RX_VK_MENU_SCRIPT's typing, for the text field that has the keyboard)
     {   // RX_VK_MENU_SCRIPT (test runs, which never have the focus): timed menu keys, "<seconds>:<INS|UP|DOWN|LEFT|RIGHT|ESC|ENTER|TABL|TABR>,...";
@@ -5062,6 +5086,7 @@ void menu_tick() {
             for (int p = 0; p < 4; p++)
                 if (!strcmp(key, pads[p]) && open_now.load() && listening != 1) {
                     press[5] |= p == pad_back, press[7] |= p == pad_confirm;
+                    press[8] |= can_clear_control && p == pad_paste;
                     if (editing && (p == pad_back || p == pad_confirm))
                         scripted.push_back(HOS_TEXT_KEY | (uint32_t)(p == pad_confirm ? VK_RETURN : VK_ESCAPE));
                     pad_last = true;

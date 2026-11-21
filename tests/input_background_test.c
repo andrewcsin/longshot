@@ -54,6 +54,7 @@ static LONG hud_bind_generation;
 static SRWLOCK pad_bind_lock = SRWLOCK_INIT;
 static SRWLOCK input_bind_lock = SRWLOCK_INIT;
 static _Thread_local int sprint_frame, sprint_toggle_frame, sprint_excluded, input_in_front, input_snapshot_active;
+static _Thread_local uint64_t injected_buttons;
 static _Thread_local int input_keys[HOS_KEY_N][2], input_pads[HOS_KEY_N][2];
 static int sampled_key(int i, int k) { return input_snapshot_active ? input_keys[i][k] : key_bind[i][k]; }
 static int sampled_pad(int i, int k) { return input_snapshot_active ? input_pads[i][k] : pad_bind[i][k]; }
@@ -236,6 +237,8 @@ static void sprint_toggle_case(void) {
     held_keys['G'] = 0; packet(a, 0, 32767, 0);
     bridge_active = 1; bridge_up = 1; bridge_buttons = a; packet(0, 0, 32767, 0);
     uint64_t previous = G64(72);
+    bridge_active = 0; bridge_buttons = 0; packet(0, 0, 32767, 0);
+    bridge_active = 1; packet(0, 0, 32767, 0); /* a second takeover preserves the bridge tap */
     now_ns += 60000000; packet(a, 0, 32767, 0);
     CHECK((G64(72) & ~previous & a) && !(hos_sprint_press_mask & a));
     bridge_buttons = 0; now_ns += 60000000; packet(0, 0, 32767, 0);
@@ -244,6 +247,12 @@ static void sprint_toggle_case(void) {
     held_keys['G'] = 0; packet(0, 0, 32767, 0);
     held_keys['G'] = 1; packet(a, 0, 32767, 0);
     held_keys['G'] = 0; packet(a, 0, 32767, 0);
+    bridge_buttons = a; packet(0, 0, 32767, 0); /* nonexclusive injected tap during Sprint */
+    bridge_buttons = 0; bridge_active = 1; bridge_up = 1; packet(0, 0, 32767, 0);
+    now_ns += 60000000; packet(a, 0, 32767, 0);
+    CHECK(!(hos_sprint_press_mask & a));
+    now_ns += 60000000; packet(0, 0, 32767, 0);
+    bridge_active = 0; packet(a, 0, 32767, 0);
     physical_buttons = a; packet(0, 0, 32767, 0); /* handoff pending */
     physical_buttons = 0;
     bridge_active = 1; bridge_buttons = 0; packet(0, 0, 32767, 0);
@@ -251,7 +260,8 @@ static void sprint_toggle_case(void) {
     bridge_up = 1;
     bridge_buttons = 1ULL << B_SPRINT; packet(a, 0, 32767, 0);
     bridge_buttons = 0; packet(0, 0, 32767, 0);
-    bridge_active = 0; held_keys['G'] = 1; packet(0, 0, 32767, 0); /* turn the latch off */
+    bridge_active = 0; packet(a, 0, 32767, 0); /* released G rearms the retained latch */
+    held_keys['G'] = 1; packet(0, 0, 32767, 0); /* turn the latch off */
     held_keys['G'] = 0; packet(0, 0, 32767, 0);
     held_keys['G'] = 1; packet(a, 0, 32767, 0);
     held_keys['G'] = 0; packet(a, 0, 32767, 0);

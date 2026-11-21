@@ -559,6 +559,7 @@ static SRWLOCK pad_bind_lock = SRWLOCK_INIT;
 static SRWLOCK input_bind_lock = SRWLOCK_INIT;
 static _Thread_local int sprint_layout_update;
 static _Thread_local int sprint_frame, sprint_toggle_frame, sprint_excluded, input_in_front;
+static _Thread_local uint64_t injected_buttons;
 static int pad_bind[HOS_KEY_N][2];   /* (-1 for the keys-only controls, !has_pad) */
 static volatile LONG sprint_auto;
 /* Sprint and its bindings are read together under input_bind_lock. */
@@ -1024,8 +1025,8 @@ static int sprint_toggle_step(int held, int toggle, int reset, int suppressed) {
 
 volatile uint32_t hos_sprint_press_mask;
 #define SPRINT_ROLL_GAP_MS 50   /* (A let go as the player's own A goes down mid-sprint: a frame at 20 fps) */
-static void sprint_step(uint64_t *buttons, int held, int steered, int paused, int64_t now) {
-    static int running, own_was, pending;
+static void sprint_step(uint64_t *buttons, int held, int steered, int paused, int64_t now, int injected) {
+    static int running, own_was, pending, pending_injected;
     static int64_t gap_until, owed_until;
     const int want = steered && !paused && (held & (SPRINT_KEY | SPRINT_PAD));   /* (only while held) */
     const int own = (int)(*buttons >> B_A & 1);   /* (the player's own A: the pads', the keys', a script's) */
@@ -1033,13 +1034,14 @@ static void sprint_step(uint64_t *buttons, int held, int steered, int paused, in
     own_was = own;
     if (paused) {
         if (paused != 2) running = 0;   /* (exclusive handoff keeps the last emitted A for a new tap) */
-        pending = 0, gap_until = owed_until = 0;
+        if (paused != 2 || !pending_injected) pending = 0, gap_until = 0;
+        owed_until = 0;
         __atomic_store_n(&hos_sprint_press_mask, 0, __ATOMIC_RELAXED);
         return;
     }
     if (running && own_down) {   /* (theirs going down while Sprint held A, even if Sprint is released now) */
         gap_until = now + (int64_t)SPRINT_ROLL_GAP_MS * 1000000;
-        pending = 1;
+        pending = 1, pending_injected = injected;
     }
     running = 0;
     if (pending && now < gap_until) {
@@ -1239,6 +1241,7 @@ static void read_input(uint64_t *buttons, uint64_t *taps, int32_t stick[4]) {
     sprint_excluded = 0;
     input_in_front = 0;
     scripted_input(buttons, taps, stick);
+    injected_buttons = *buttons | *taps;
     binds_load();
     AcquireSRWLockShared(&input_bind_lock);
     sprint_frame = (int)__atomic_load_n(&sprint_on, __ATOMIC_ACQUIRE);
@@ -1252,7 +1255,9 @@ static void read_input(uint64_t *buttons, uint64_t *taps, int32_t stick[4]) {
     hos_oot_autoload_input();
     /* (longshot) HOS_CONTROL: the control bridge's presses (host/control.c); one that asked to be exclusive keeps the
        player's devices out while it lasts */
-    if (hos_control_input(buttons, stick)) {
+    const int control_exclusive = hos_control_input(buttons, stick);
+    injected_buttons |= *buttons;
+    if (control_exclusive) {
         sprint_excluded = 1;
         hud_shortcut(0, 0);
         goto done;
@@ -1497,11 +1502,12 @@ static void npad_states(Ctx *c) {
         static int was_excluded;
         if (sprint_excluded && !was_excluded) {
             uint64_t none = 0;
-            sprint_step(&none, 0, 0, 2, hos_now_ns());
+            sprint_step(&none, 0, 0, 2, hos_now_ns(), 1);
         }
         was_excluded = sprint_excluded;
         /* (the ocarina's note wait, as oc_notes left it this read: Sprint lets go) */
-        sprint_step(&buttons, sprint_held, steered, menu_open || hos_oc_wait == 1, hos_now_ns());
+        sprint_step(&buttons, sprint_held, steered, menu_open || hos_oc_wait == 1, hos_now_ns(),
+                    !!(injected_buttons & (1ULL << B_A)));
         __atomic_store_n(&free_camera_axes, axes, __ATOMIC_RELAXED);
         __atomic_store_n(&free_camera_height, height, __ATOMIC_RELAXED);
     }

@@ -220,7 +220,7 @@ class SprintTests(unittest.TestCase):
         self.assertLess(npad.index("read_input(&buttons, &taps, stick);"), npad.index("const int sprint_enabled = sprint_frame;"))
         self.assertIn("const int physical_sprint = sprint_enabled ? sprint_now : 0;",
                       npad, "Sprint runs without the Controls tab's Sprint row on")
-        self.assertIn("sprint_step(&buttons, sprint_held, steered, menu_open || hos_oc_wait == 1, hos_now_ns());", npad,
+        self.assertIn("sprint_step(&buttons, sprint_held, steered, menu_open || hos_oc_wait == 1, hos_now_ns(),", npad,
                       "npad_states does not give Sprint the buttons as the game will get them")
         self.assertLess(npad.index("const int steered ="), npad.index("sprint_step("),
                         "Sprint must see the stick before it lets it go")
@@ -321,7 +321,7 @@ static int fails;
 static uint64_t b;
 static void step_a(int held, int steered, int menu, int64_t ms, int own_a) {
     b = own_a ? 1 : 0;
-    sprint_step(&b, held, steered, menu, ms * 1000000);
+    sprint_step(&b, held, steered, menu, ms * 1000000, 0);
 }
 static void step(int held, int steered, int menu, int64_t ms) { step_a(held, steered, menu, ms, 0); }
 #define RUNS (b & 1)

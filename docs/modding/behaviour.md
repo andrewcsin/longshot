@@ -20,7 +20,7 @@ import { attach, component } from "longshot/behaviour";
 import player from "longshot/player";
 
 export default component("mymod.Flee", {
-  rate: "frame",                                   // onUpdate every frame (or n times a second; 10 when left out)
+  rate: "frame",                                   // onUpdate every frame (or n times a second, up to 60; 10 when left out)
   state: () => ({ max: 0, left: 0 }),              // each actor's own, kept by its key
   onSpawn(a, s) { s.max = a.maxLife ?? 0; },
   onDamaged(a, s, hit) { if (hit.life * 2 < s.max) s.left = 3; },
@@ -125,8 +125,8 @@ no tree to apply them to: the game applies them on the player's PC.
 
 ### New nodes
 
-`add` puts nodes in the copy, after the tree's own (no node of it moves, so every index you read stays right). A node
-runs only when something leads to it: a `link` or `root` change, or another new node's child.
+`add` puts nodes in the copy (at most 256 a tree), after the tree's own (no node of it moves, so every index you read
+stays right). A node runs only when something leads to it: a `link` or `root` change, or another new node's child.
 
 ```ts
 const brave = tree({

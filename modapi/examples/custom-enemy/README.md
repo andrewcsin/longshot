@@ -25,7 +25,9 @@ game, and the `components` above are then checked by TypeScript and the fake gam
 game as the game checks them: they are made of your game files, so they stay out of git and out of the package.
 
 `longshot-mod test` runs [test/custom-enemy.test.ts](test/custom-enemy.test.ts) in the fake game: the content stage's
-files, then the component's dispatch. What a game run must confirm is in
-[docs/dev/reference/actor-components.md](../../../docs/dev/reference/actor-components.md#what-a-game-run-has-to-confirm).
+files, then the component's dispatch. None of it has been run in the game yet: what a game run must confirm is in
+[docs/dev/reference/actor-components.md](../../../docs/dev/reference/actor-components.md#what-a-game-run-has-to-confirm),
+and for the tree's new nodes in
+[docs/dev/reference/behaviour-trees.md](../../../docs/dev/reference/behaviour-trees.md#what-a-game-run-has-to-confirm).
 
 There is nothing to build: the game compiles `src/` as it loads it, as the fake game does in the tests.

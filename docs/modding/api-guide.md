@@ -30,12 +30,12 @@ import, it cannot reach.
 |---|---|---|
 | `longshot` | The API itself: `version`, `has()`, the error classes and the shared types | [Features](#features-has-and-notavailableerror), [Errors](#errors) |
 | `longshot/game` | The game: `state()`, its flags, the frame's events (`frame`, `update`), its moments (`mapLoaded`, `saveWriting`, `flagChanged`, `paused`), `pause()` and game-time `after()` | [Scripting](scripting.md#the-api), [The game's moments](game-events.md), [Writes](writes.md) |
-| `longshot/player` | Link: `state()` (position, velocity, life, rupees), `set()`, `setPosition()` | [Scripting](scripting.md#reading-the-games-state), [Writes](writes.md) |
+| `longshot/player` | Link: `state()` (position, velocity, life, rupees), `set()`, `setPosition()`, `setAge()` | [Scripting](scripting.md#reading-the-games-state), [Writes](writes.md) |
 | `longshot/log` | The mod's log: `debug`, `info`, `warn`, `error` | [Scripting](scripting.md#logging) |
 | `longshot/storage` | The mod's own data, in three scopes: `global`, `profile`, `save` | [Storage](storage.md) |
 | `longshot/items` | The places Link checks, the items that reach him, and items a mod gives | [Items](items.md) |
 | `longshot/actors` | The game's live actors: a frozen list each frame, handles, their events, writes, actors a mod spawns or attaches to another's bone, and answers to their behaviour's questions | [Actors](actors.md) |
-| `longshot/rules` | Data rules: damage taken and dealt, an actor's life at spawn, what a chest gives | [Rules](rules.md) |
+| `longshot/rules` | Data rules: damage taken and dealt, an actor's life at spawn, what a chest gives, cutscenes skipped | [Rules](rules.md) |
 | `longshot/input` | The controller: the mod's actions, the pad as the game reads it, a filter on it, presses, rumble, the mouse | [Input](input.md) |
 | `longshot/camera` | The camera: its view each frame, and an override | [Camera](camera.md) |
 | `longshot/ui` | The mod's UI in TSX: the HUD, windows, a settings page, labels over the world, slots | [Mods' UI](ui.md) |
@@ -51,7 +51,7 @@ import, it cannot reach.
 | `longshot/content` | What a mod adds to the game (items, actors, models, placements, texts, flags, behaviour trees), declared once at the start, and the game's data read back (`read`) | [Content](content.md) |
 | `longshot/behaviour` | Scripted components: a behaviour of your own for each actor of a type, with its own state | [Behaviour](behaviour.md) |
 | `longshot/audio` | The mod's own sounds, played as they are or placed in the world | [Audio](audio.md) |
-| `longshot/world` | A ray against the game's own collision (not in any game build yet: `has("world.ray")` is false) | [Reference](reference.md#longshotworld) |
+| `longshot/world` | The maps Link can be taken to (`destinations()`, `travel()`), the world's state by name (`states()`, `state()`, `setState()`), and a ray against the game's own collision (not in any game build yet: `has("world.ray")` is false) | [Writes](writes.md#the-worlds-state), [Reference](reference.md#longshotworld) |
 | `longshot/memory`, `longshot/romfs`, `longshot/hooks` | The unsafe tier: the game's memory by address, its files, and a mod's own hook sites | [Unsafe mods](unsafe.md) |
 | `longshot/native` | Calling a native mod's own C or C++ | [Native source mods](native.md) |
 | `longshot/ipc` | Another program's local socket or named pipe, ones `mod.json` declares (system mods only for now: the Discord status) | [Local IPC](ipc.md) |

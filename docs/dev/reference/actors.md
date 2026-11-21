@@ -5,7 +5,7 @@ what the actor service and the damage rules built on that do. For contributors; 
 [Actors](../../modding/actors.md) and [Rules](../../modding/rules.md). This is the research behind the Modding API plan's M7 pieces
 for data rules and actors (the spec's 8.2, 9.3 and 18, the enemy editor), done as [items.md](items.md) was for items:
 read from the game's code and lifted C on a PC that has the dump, and from Longshot's own code that already touches
-actors (the Debug tab's Damage taken and heart protection, Link's update). **In the game, only the feature tests' first runs have run it** ([game tests](../game-tests.md)); spawning, attaching and answers not yet;
+actors (the Debug tab's Damage taken and heart protection, Link's update). **In the game, only the feature tests' first runs have run it** ([game tests](../game-tests.md)); of attaching and answers, one bind made and one answer taken (2026-11-20, [attaching](#attaching), [answers](#answers)), nothing more;
 what a run has to confirm is listed [at the end](#what-a-game-run-has-to-confirm).
 
 The code: `host/game/rules.c`, `host/game/actors.c`, `host/game/spawn.c`, `host/game/attach.c` and
@@ -358,7 +358,7 @@ written near guest address 0; it is checked now. Names stay a word of letters, d
 
 ### Attaching
 
-**The model bind** (read from the lifted code of this build, not run). An actor's ModelBind component is its
+**The model bind** (read from the lifted code of this build; one game run has made a bind: "The first bind made", below). An actor's ModelBind component is its
 components' `+0x18` (class `0x84c81350`: the vtable its constructor `f_83b3d8a0` stores, the image's one pointer to
 it `[0x84ca7960] + 0x10`; the constructor sets the fields below: `+0x38` `0xffffffff`, the link at `+0x70` with id -1,
 the name's buffer at `+0x94` with its capacity `0x100`, `+0x1a0`..`+0x1a8` 0. The notes' `0x84c81388` is `0x38` into that

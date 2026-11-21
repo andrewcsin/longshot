@@ -1,8 +1,8 @@
-# The tools: dev, lint, add, publish and sites port
+# The tools: dev, lint, add, types, anim, publish and sites port
 
 `longshot-mod` (in `@longshot/mod-tools`) has the commands of the [author's guide](scripting.md#the-dev-loop) (`test`,
-`check`, `pack`, `shaders`; `types` is [below](#types)) and these five, which take a mod from your editor into the game
-and out to players. `longshot-mod --help` lists every command and its options.
+`check`, `pack`, `shaders`) and those below: `dev`, `lint`, `add`, `publish` and `sites port`, which take a mod from
+your editor into the game and out to players, and [`types`](#types), [`anim` and `skeleton`](#anim-and-skeleton). `longshot-mod --help` lists every command and its options.
 None of them sends anything anywhere: the mod portal does not exist yet (it is milestone M12 of the
 [plan](https://git.magicbean.dev/MagicBeanDev/Longshot/wiki/Modding-API-Plan)), and where a command will need it, it
 says so and stops.
@@ -164,11 +164,17 @@ needs the mod's `tsc` for that (without one it says so and writes only `longshot
 `types` again when an export changes (`check` says when the committed one is out of date): `pack` puts it in the
 package, `publish` names it in the release record, and the portal publishes it with the release.
 
+`longshot-mod types --game DIR` (a dump's folder, its RomFS, or a runtime's) also reads your own game: its actor
+components into `longshot-components.d.ts` and `.json` (`content.actor`'s `components` typed, and checked by the fake
+game: [Content](content.md#components)), and its behaviour trees' node classes into `longshot-ainb-schema.txt` (what the
+fake game checks a tree's [new nodes](behaviour.md#new-nodes) against). They are made of your game's files: never
+commit or ship them (`.gitignore` them; `pack` leaves them out).
+
 ## anim and skeleton
 
-`longshot-mod anim <file.gltf|.glb> [--out FILE] [--fps 30] [--loop]` writes a glTF's named animations as an animation
+`longshot-mod anim <file.gltf|.glb> [--out FILE] [--fps 30] [--loop] [--name NAME]` writes a glTF's named animations as an animation
 file the game reads (the curves only: it ships with the mod), and `longshot-mod skeleton --game DIR --model
-<ModelProjectName>.<FmdbName>` writes a model of your own game's skeleton as a glTF to animate against (never shipped).
+<ModelProjectName>.<FmdbName> [--out FILE]` writes a model of your own game's skeleton as a glTF to animate against (never shipped).
 `check` reads the mod's PNGs and glTF files as the game takes them. [Assets](assets.md#animations) has the workflow.
 
 ## publish

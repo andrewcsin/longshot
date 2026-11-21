@@ -458,8 +458,8 @@ Mods are written in TypeScript, but a mod can also be plain JavaScript: `mod.jso
 
 - [Using the Longshot API](api-guide.md): the modules, and the ideas they share (events, handles, features, filters,
   data rules, claims, the frame's order, budgets, permissions, multiplayer).
-- [The example mods](examples.md): thirty-eight small mods with their tests, from a speedrun timer to a photo mode, a
-  randomizer and a WebSocket client.
+- [The example mods](examples.md): forty small mods with their tests, from a speedrun timer to a photo mode, a
+  chest randomizer and a WebSocket client.
 - The guides: [Mods' UI](ui.md), [Settings](settings.md), [Storage](storage.md) (a mod's own data, per save),
   [Input](input.md), [Camera](camera.md), [Actors](actors.md), [Rules](rules.md), [Content](content.md),
   [Audio](audio.md), [World drawing](world.md), [the network](net.md) and [the tools](tools.md).

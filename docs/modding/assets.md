@@ -97,8 +97,9 @@ actor({
 ```
 
 An actor's clips are in **animation files** its Animation component names, in its `AnimationResources`; its animation
-state machine plays a clip **by name** (`Wait`, `Move_Walk`, `Jump`...). `animations` puts files of the mod's in that list
-for the new actor (at most 8): before the game's (`order: "first"`, when left out) or after them (`"last"`). A clip of
+state machine plays a clip **by name** (`Wait`, `Move_Walk`, `Jump`...). `animations` puts files of the mod's
+(`.anim.bfres`, or `.anim.bfres.zs` already compressed) in that list for the new actor (at most 8; not with a change of
+its `Animation` component in `components`, which the list goes into): before the game's (`order: "first"`, when left out) or after them (`"last"`). A clip of
 yours named as one the actor plays already can be played in its place, and the actor's other clips stay the game's. Which
 of two clips of one name the game plays (the first file's or the last's) is one of the things a game run has to say: try
 `"first"`, and `"last"` if yours is not the one played. New names are only played by a state machine that names them,
@@ -130,7 +131,8 @@ others).
    ```
 
    It holds your curves only (the bones' names and your keys), so it ships with the mod. `--fps` samples at another rate,
-   `--loop` marks the clips looping, `--out` names the file. A clip is at most 1023 frames.
+   `--loop` marks the clips looping, `--out` names the file, `--name` the name written inside it (the file's name
+   without `.anim.bfres` when left out). A clip is at most 1023 frames.
 
 `longshot-mod check` reads the mod's PNGs and glTF files as the game and `anim` take them, and says which would be refused.
 

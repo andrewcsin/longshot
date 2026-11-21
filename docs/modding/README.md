@@ -26,10 +26,10 @@ Most mods are script mods, often with some files of their own.
    compiles a mod's TypeScript itself.
 2. **[Using the Longshot API](api-guide.md)**: the modules, and the ideas they share: events, handles, features,
    filters, data rules, claims, the frame's order, budgets, permissions, multiplayer.
-3. **[The example mods](examples.md)**: thirty-eight small mods with their tests, from
+3. **[The example mods](examples.md)**: forty small mods with their tests, from
    [`first-mod`](../../modapi/examples/first-mod) (the tutorial's) and [`heart-log`](../../modapi/examples/heart-log) to a
-   library and a mod that calls it, a WebSocket client, a worker, a randomizer, a photo mode, and test mods that break
-   every rule.
+   library and a mod that calls it, a WebSocket client, a worker, a chest randomizer, a photo mode, a new enemy, a skin,
+   and test mods that break every rule.
 
 ## Guides
 
@@ -65,8 +65,8 @@ How to do one thing, each starting with an example:
 - [Hot reload and dev mode](dev.md): reloads while the game runs, `dev.keep`, `HOS_MODS_DEV=1`'s overlay, source maps, timers.
 - [Testing your mod](testing.md): one test file for the fake game and the real game, the setup API (saves, teleports,
   presses, replays, waits), and the game's test mode (`longshot --mod-tests`).
-- [The tools](tools.md): every `longshot-mod` command (`test`, `check`, `pack`, `types`, `shaders`, `dev`, `lint`,
-  `add`, `publish`, `sites port`).
+- [The tools](tools.md): every `longshot-mod` command (`test`, `check`, `pack`, `types`, `shaders`, `anim`, `skeleton`,
+  `dev`, `lint`, `add`, `publish`, `sites port`).
 - [The manifest](manifest.md): every field of `mod.json`, versions, dependencies, and why a mod is off.
 - [Packages](packages.md): `.lsmod` files, and every rule the archive reader checks.
 - [System mods](system-mods.md): the mods that ship with Longshot, the mod inspector (F8), the Discord status (wholly a

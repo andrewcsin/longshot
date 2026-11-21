@@ -73,7 +73,9 @@ void hos_log(const char *fmt, ...);
 void test_written(const void *p, size_t n);
 #define HOS_WRITTEN(p, n) test_written((p), (n))
 #define A64_MEM window
-#define A64_MARK(a, n) test_written(window + (uint64_t)(a), (size_t)(n))
+extern int unwatched_page;
+#define A64_GPU_PAGE(a) (((uint64_t)(a) >> 12) != (uint64_t)unwatched_page)
+#define A64_MARK(a, n) do { if ((uint64_t)(a) >> 12 != (uint64_t)unwatched_page) test_written(window + (uint64_t)(a), (size_t)(n)); } while (0)
 @GATE@
 '''
 
@@ -88,6 +90,7 @@ FIXTURE = r'''
 int hos_vis_80029240(Ctx *c, A64Fn lifted);
 extern volatile int hos_vis_on_80029240;
 uint8_t *window;
+int unwatched_page = -1;
 int alias_4g;
 uint8_t image_k[0x1000], image_l[0x1000];
 void test_written(const void *p, size_t n) { (void)p, (void)n; }
@@ -402,6 +405,7 @@ OCC_FIXTURE = r'''
 int hos_vis_808226e0(Ctx *c, A64Fn lifted);
 extern volatile int hos_vis_on_808226e0;
 uint8_t *window;
+int unwatched_page = -1;
 int alias_4g;
 uint8_t image_k[0x1000], image_l[0x1000];
 static uint8_t marks[0x40];
@@ -485,6 +489,33 @@ static void empty_scene_on(void) {
     for (int i = 0; i < 32; i++) CHECK(c.x[i] == keep.x[i]);
     CHECK(marks[G >> 12] && marks[O >> 12] && marks[T >> 12]);
     CHECK(!marks[C1 >> 12] && !marks[B >> 12]);   /* no stores to the zero-count plane array or bounds capacity */
+    /* Sparse level offsets, a tile straddling a page, and a non-page-aligned allocation.
+       Only records 0..5 and 341..342 are written, irrespective of the capacity. */
+    for (unsigned offset = 0; offset < 3; offset++) for (int unwatched = -1; unwatched <= 1; unwatched++) {
+        scene(0x1), c = ctx();
+        unwatched_page = unwatched < 0 ? -1 : 0x18 + unwatched;
+        const uint64_t ta = 0x18000 + (offset == 0 ? 0 : offset == 1 ? 0x100 : 0xffc);
+        put64(O + 0x6b8, ta), put32(O + 0x6b0, 700);
+        const uint16_t top_at = 341;
+        memcpy(window + L + 10, &top_at, 2);
+        memset(window + ta, 0xa5, 700 * 12);
+        if (unwatched >= 0) {
+            memcpy(before, window, WINDOW);
+            CHECK(hos_vis_808226e0(&c, lifted) == 0 && !memcmp(before, window, WINDOW));
+            for (unsigned q = 0; q < sizeof marks; q++) CHECK(!marks[q]);
+            continue;
+        }
+        CHECK(hos_vis_808226e0(&c, lifted) == 1);
+        uint8_t want[0x40] = {0};
+        for (int tile = 0; tile <= 342; tile++) if (tile < 6 || tile >= 341) {
+            const uint64_t first = ta + 12 * tile;
+            if ((first >> 12) != (uint64_t)unwatched_page)
+                for (uint64_t q = first >> 12; q <= (first + 8) >> 12; q++) want[q] = 1;
+        }
+        for (unsigned q = 0x18; q < 0x1c; q++) CHECK(marks[q] == want[q]);
+    }
+    unwatched_page = -1;
+    puts("PASS: sparse tiles mark both sides of a store across a page, without marking unused capacity");
     puts("PASS: on: an empty scene gives the game's result worked out by hand (cells, counts, bounds, tiles, top level), "
          "v8..v15's upper halves cleared, the pages marked");
     scene(0x21), c = ctx();

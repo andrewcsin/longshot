@@ -148,15 +148,26 @@ int hos_vis_80029240(Ctx *c, A64Fn lifted) {
 }
 
 /* ---- f_808226e0 ---- */
-static void *occ_range(uint64_t a, uint64_t n) { return hos_guest_range(a, n); }
+static void *occ_range(uint64_t a, uint64_t n) {
+    void *p = hos_guest_range(a, n);
+    if (!p) return 0;
+#ifdef A64_GPU_PAGE
+    /* Bulk callbacks coalesce many lifted groups. Leave mixed-bitmap allocations to
+       the lift rather than change which side of a crossing group gets marked.
+       This conservatively checks read-only ranges too, before the kernel writes. */
+    const int watched = A64_GPU_PAGE(a);
+    for (uint64_t q = (a & ~0xfffull) + 0x1000; q < a + n; q += 0x1000)
+        if (A64_GPU_PAGE(q) != watched) return 0;
+#endif
+    return p;
+}
 static void occ_mark(void *p, uint64_t n, void *ctx) {
-    uint64_t a = (uint64_t)((uint8_t *)p - A64_MEM);
     (void)ctx;
-    while (n) {
-        const uint64_t k = 0x1000 - (a & 0xfff) < n ? 0x1000 - (a & 0xfff) : n;
-        A64_MARK(a, k);
-        a += k, n -= k;
-    }
+    if (!n) return;
+#ifdef A64_GPU_PAGE
+    if (!A64_GPU_PAGE((uint64_t)((uint8_t *)p - A64_MEM))) return;
+#endif
+    HOS_WRITTEN(p, n);   /* occ_range proved a uniform bitmap before the stores */
 }
 
 /* (check mode: the regions the host wrote, kept to compare with the lifted routine's) */

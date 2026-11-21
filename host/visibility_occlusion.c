@@ -53,6 +53,13 @@ static inline uint32_t fbits(float f) { uint32_t u; memcpy(&u, &f, 4); return u;
 static inline uint64_t dbits(double d) { uint64_t u; memcpy(&u, &d, 8); return u; }
 static inline float bitsf(uint32_t u) { float f; memcpy(&f, &u, 4); return f; }
 
+/* Furthest end of a nine-byte store STARTING on each guest page. Keeping the start
+   matters: the lifted bitmap test also admits the tail on the next page. */
+static inline void tile_written(uint16_t *ends, uint64_t at) {
+    const uint16_t end = (uint16_t)((at & 0xfff) + 9);
+    if (ends[at >> 12] < end) ends[at >> 12] = end;
+}
+
 /* ---- the class, single precision ---- */
 static inline unsigned in_ok(float a) {   /* zero, or normal and finite */
     const uint32_t u = fbits(a) & 0x7fffffffu;
@@ -624,8 +631,10 @@ int vis_occlusion_808226e0(uint64_t o, uint64_t s, VisGuestRange range, VisWritt
     uint8_t *snap = (uint8_t *)malloc((size_t)snap_n);
     if (!snap) return VIS_OCC_RANGE;
     const uint64_t tbytes = i_t >= 0 ? reg[i_t].n : 0;
-    const size_t ntpages = (size_t)((tbytes + 0xfff) >> 12);
-    uint8_t *tpages = ntpages ? (uint8_t *)calloc(ntpages, 1) : 0;
+    /* Track guest pages, not chunks relative to T: T need not be page aligned. */
+    const uint64_t tbias = ld64(O + 0x6b8) & 0xfff;
+    const size_t ntpages = tbytes ? (size_t)((tbias + tbytes + 0xfff) >> 12) : 0;
+    uint16_t *tpages = ntpages ? (uint16_t *)calloc(ntpages, sizeof *tpages) : 0;
     if (ntpages && !tpages) { free(snap); return VIS_OCC_RANGE; }
     for (uint64_t a = 0, at = 0; a < (uint64_t)k; a++)
         if (reg[a].w) memcpy(snap + at, reg[a].p, (size_t)reg[a].n), at += reg[a].n;
@@ -648,7 +657,7 @@ int vis_occlusion_808226e0(uint64_t o, uint64_t s, VisGuestRange range, VisWritt
         const uint32_t cnt = (uint32_t)ld16(L) * (uint32_t)ld16(L + 2);
         for (uint64_t i = 0; i < cnt; i++) {
             uint8_t *t = T + 12 * (i < tcap ? i : 0);
-            tpages[(size_t)(t - T) >> 12] = 1;
+            tile_written(tpages, tbias + (size_t)(t - T));
             t[8] = 0;
             st64(t, 0xbf800000bf800000ull);
         }
@@ -867,7 +876,7 @@ int vis_occlusion_808226e0(uint64_t o, uint64_t s, VisGuestRange range, VisWritt
                         uint32_t ti = ((uint32_t)r >> 1) * ld16(L) + ((uint32_t)c >> 1);
                         ti = ti < tc ? ti : 0;
                         uint8_t *t = T + 12 * (uint64_t)ti;
-                        tpages[(size_t)(t - T) >> 12] = 1;
+                        tile_written(tpages, tbias + (size_t)(t - T));
                         const float t0 = ldf(t), t1 = ldf(t + 4);
                         f_cmp(&bad, t0, 0.0f), f_cmp(&bad, t1, 0.0f), f_cmp(&bad, t0, d), f_cmp(&bad, t1, d);
                         if (bad) goto decline;
@@ -906,8 +915,10 @@ int vis_occlusion_808226e0(uint64_t o, uint64_t s, VisGuestRange range, VisWritt
                             uint32_t di = dbase + ((uint32_t)x >> 1);
                             di = di < tc ? di : 0;
                             uint8_t *dt = T + 12 * (uint64_t)di;
-                            tpages[(size_t)(dt - T) >> 12] = 1;
-                            if (!((y | (uint32_t)x) & 1)) dt[8] = 0, st64(dt, 0xbf800000bf800000ull);
+                            if (!((y | (uint32_t)x) & 1)) {
+                                dt[8] = 0, st64(dt, 0xbf800000bf800000ull);
+                                tile_written(tpages, tbias + (size_t)(dt - T));
+                            }
                             const uint8_t *st = T + 12 * (si < tc ? si : 0);
                             const float s0 = ldf(st);
                             f_cmp(&bad, s0, 0.0f);
@@ -924,6 +935,7 @@ int vis_occlusion_808226e0(uint64_t o, uint64_t s, VisGuestRange range, VisWritt
                             const float n0 = (tv && t0 < s0) ? t0 : s0, n1 = (tv && t1 > s1) ? t1 : s1;
                             stf(dt, n0), stf(dt + 4, n1);
                             dt[8] |= st[8];
+                            tile_written(tpages, tbias + (size_t)(dt - T));
                         }
                     }
                 }
@@ -952,7 +964,16 @@ int vis_occlusion_808226e0(uint64_t o, uint64_t s, VisGuestRange range, VisWritt
             }
         if (ncells >= 1) written(G, 8 * (uint64_t)(uint32_t)ncells, wctx);
         for (size_t a = 0; a < ntpages; a++)
-            if (tpages[a]) written(T + (a << 12), tbytes - (a << 12) < 0x1000 ? tbytes - (a << 12) : 0x1000, wctx);
+            if (tpages[a]) {
+                const uint64_t first = a ? (a << 12) - tbias : 0;
+                const uint64_t end = ((a + 1) << 12) - tbias;
+                written(T + first, (end < tbytes ? end : tbytes) - first, wctx);
+                if (tpages[a] > 0x1000) {
+                    /* The exact crossing group, not a separate mark starting on its tail page.
+                       Check mode also needs all nine bytes in its comparison snapshot. */
+                    written(T + (a << 12) + tpages[a] - 9 - tbias, 9, wctx);
+                }
+            }
         if ((bounds_fill || bounds_store) && nocc >= 1) {
             const uint64_t used = bcap ? ((uint64_t)(uint32_t)nocc < bcap ? (uint64_t)(uint32_t)nocc : bcap) : 1;
             written(B, 32 * used, wctx);

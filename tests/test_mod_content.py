@@ -253,7 +253,7 @@ int main(int argc, char **argv) {
         char *json = NULL;
         int count = 0;
         uint8_t *d = (uint8_t *)load(argv[2], &n);
-        const int r = mod_read_placements_json(d, n, argv[3], argc > 4 ? argv[4] : NULL, &json, &len, &count, &why);
+        const int r = mod_read_placements_json(d, n, argv[3], NULL, argc > 4 ? argv[4] : NULL, &json, &len, &count, &why);
         if (r < 0) printf("refused %s\n", why);
         else printf("count %d\nplacements [%s]\n", count, json ? json : "");
         free(json), free(d);

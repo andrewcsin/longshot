@@ -1665,6 +1665,220 @@
      ]
     }
    }
+  },
+  {
+   "name": "changes of the game's placements: an actor and params, two files, and refusals",
+   "mod": "local/exits",
+   "defaultLanguage": "USen",
+   "game": {
+    "mals": [
+     "Mals/USen.Product.1.sarc.zs"
+    ],
+    "tables": {}
+   },
+   "decls": [
+    {
+     "kind": "change",
+     "def": {
+      "file": "Banc/Field/Field_Child_Dynamic.bcett.byml.zs",
+      "placement": "00A1B2C3D4E5F607",
+      "actor": "Obj_Heart_Piece",
+      "params": {
+       "NextStartPosName": "Exit_02",
+       "IsAir": true,
+       "Count": 3
+      }
+     }
+    },
+    {
+     "kind": "change",
+     "def": {
+      "file": "Banc/Dungeon/Dungeon_Static.bcett.byml.zs",
+      "placement": "0x0000000000000009",
+      "params": {
+       "ScrubBusiness_ShopItemActorName0": "Item_Bomb"
+      }
+     }
+    },
+    {
+     "kind": "change",
+     "def": {
+      "file": "Banc/Field/Field_Child_Dynamic.bcett.byml.zs",
+      "placement": "0000000000000011",
+      "actor": "Item_Arrow"
+     }
+    },
+    {
+     "kind": "change",
+     "def": {
+      "file": "Banc/Field/Field.bcett.byml.zs",
+      "placement": "0000000000000001",
+      "actor": "Item_Bomb"
+     }
+    },
+    {
+     "kind": "change",
+     "def": {
+      "file": "Banc/Field/Field_Child_Dynamic.bcett.byml.zs",
+      "placement": "123",
+      "actor": "Item_Bomb"
+     }
+    },
+    {
+     "kind": "change",
+     "def": {
+      "file": "Banc/Field/Field_Child_Dynamic.bcett.byml.zs",
+      "placement": "0000000000000001"
+     }
+    },
+    {
+     "kind": "change",
+     "def": {
+      "file": "Banc/Field/Field_Child_Dynamic.bcett.byml.zs",
+      "placement": "0000000000000001",
+      "params": {
+       "a/b": 1
+      }
+     }
+    },
+    {
+     "kind": "change",
+     "def": {
+      "file": "Banc/Field/Field_Child_Dynamic.bcett.byml.zs",
+      "placement": "0000000000000001",
+      "params": {
+       "Nested": {
+        "x": 1
+       }
+      }
+     }
+    },
+    {
+     "kind": "change",
+     "def": {
+      "file": "Banc/Field/Field_Child_Dynamic.bcett.byml.zs",
+      "placement": "0000000000000001",
+      "actor": "Item_Bomb",
+      "map": "Field"
+     }
+    }
+   ],
+   "results": [
+    {
+     "result": "0x00a1b2c3d4e5f607"
+    },
+    {
+     "result": "0x0000000000000009"
+    },
+    {
+     "result": "0x0000000000000011"
+    },
+    {
+     "error": "a change's \"file\" is the placement's map file"
+    },
+    {
+     "error": "a change's \"placement\" is the placement's id"
+    },
+    {
+     "error": "a change changes something"
+    },
+    {
+     "error": "a change's params are keys of letters, digits and _"
+    },
+    {
+     "error": "is a string, a number or a boolean"
+    },
+    {
+     "error": "map"
+    }
+   ],
+   "outputs": {
+    "patches/change-0.json": {
+     "description": "the content stage: changed placements",
+     "target": "Banc/Field/Field_Child_Dynamic.bcett.byml.zs",
+     "placements": [
+      {
+       "op": "set",
+       "hash": "0x00a1b2c3d4e5f607",
+       "path": "Gyaml",
+       "value": "Obj_Heart_Piece"
+      },
+      {
+       "op": "set",
+       "hash": "0x00a1b2c3d4e5f607",
+       "path": "Dynamic/NextStartPosName",
+       "value": "Exit_02"
+      },
+      {
+       "op": "set",
+       "hash": "0x00a1b2c3d4e5f607",
+       "path": "Dynamic/IsAir",
+       "value": true
+      },
+      {
+       "op": "set",
+       "hash": "0x00a1b2c3d4e5f607",
+       "path": "Dynamic/Count",
+       "value": 3
+      },
+      {
+       "op": "set",
+       "hash": "0x0000000000000011",
+       "path": "Gyaml",
+       "value": "Item_Arrow"
+      }
+     ]
+    },
+    "patches/change-1.json": {
+     "description": "the content stage: changed placements",
+     "target": "Banc/Dungeon/Dungeon_Static.bcett.byml.zs",
+     "placements": [
+      {
+       "op": "set",
+       "hash": "0x0000000000000009",
+       "path": "Dynamic/ScrubBusiness_ShopItemActorName0",
+       "value": "Item_Bomb"
+      }
+     ]
+    },
+    "plan.json": {
+     "content": 1,
+     "mod": "local/exits",
+     "decls": [
+      {
+       "kind": "change",
+       "def": {
+        "file": "Banc/Field/Field_Child_Dynamic.bcett.byml.zs",
+        "placement": "00A1B2C3D4E5F607",
+        "actor": "Obj_Heart_Piece",
+        "params": {
+         "NextStartPosName": "Exit_02",
+         "IsAir": true,
+         "Count": 3
+        }
+       }
+      },
+      {
+       "kind": "change",
+       "def": {
+        "file": "Banc/Dungeon/Dungeon_Static.bcett.byml.zs",
+        "placement": "0x0000000000000009",
+        "params": {
+         "ScrubBusiness_ShopItemActorName0": "Item_Bomb"
+        }
+       }
+      },
+      {
+       "kind": "change",
+       "def": {
+        "file": "Banc/Field/Field_Child_Dynamic.bcett.byml.zs",
+        "placement": "0000000000000011",
+        "actor": "Item_Arrow"
+       }
+      }
+     ]
+    }
+   }
   }
  ]
 }

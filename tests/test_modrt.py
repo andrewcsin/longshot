@@ -3553,7 +3553,8 @@ def check_content_read(exe, tmp, c):
         'row = {"Life":4,"__RowId":"Enemy_Octorok"}', "norow = null", "notable ! UnknownNameError",
         "badtable ! ArgumentError", 'text = "Spits rocks"', 'fr = "Octorok rouge"', "nofile = null",
         "badfile ! ArgumentError", 'name = "Mido"', "noname = null", "lang ! ArgumentError", "declare ! ContextError",
-        'placed = [{"id":"00a1b2c3d4e5f607","actor":"Obj_TreasureBox","layer":"dynamic","position":[1,2,3],'
+        'placed = [{"id":"00a1b2c3d4e5f607","actor":"Obj_TreasureBox","layer":"dynamic",'
+        '"file":"Banc/KokiriForest/KokiriForest_Child_Dynamic.bcett.byml.zs","position":[1,2,3],'
         '"params":{"Drop__DropActor":"Item_Bomb"}}]', "nomap = null", "badmap ! ArgumentError"]))
     c.true("content.read: each file read once and said", sum("content.read: RSDB/ActorInfo" in l for l in lines) == 1
            and sum("content.read: Mals/USen" in l for l in lines) == 1, "\n".join(lines))

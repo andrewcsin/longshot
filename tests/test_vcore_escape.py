@@ -253,7 +253,7 @@ def main():
     start = src.index("static SRWLOCK vc_lock = SRWLOCK_INIT;")
     end = src.index("\n#else", src.index("int hos_cv_sleep(void *cv, void *lk, unsigned ms) {", start))
     fixture = (HARNESS.replace("@STRUCT@", block(src, "struct HosThread {") + "\ntypedef struct HosThread HosThread;")
-               .replace("@CORE@", block(src, "int hos_thread_core(HosThread *t) {"))
+               .replace("@CORE@", block(src, "int hos_thread_core(HosThread *t) {") + "\n" + block(src, "int hos_thread_prio(HosThread *t) {"))
                .replace("@VCORES@", src[start:end]))
     compiler = shutil.which(args.cxx)
     if not compiler:

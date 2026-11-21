@@ -223,13 +223,12 @@ void hos_vcore_yield(void);
 int hos_cv_sleep(void *cv, void *srw_lock, unsigned ms);   /* SleepConditionVariableSRW (exclusive) for guest threads */
 void hos_thread_boost(int level);
 void hos_thread_stack(HosThread *t, uint64_t *addr, uint64_t *size);
-uint64_t *hos_tls_slots(HosThread *t);                     /* nn::os TLS slot values */
-#define HOS_TLS_SLOTS 32
+#define HOS_TLS_SLOTS 32   /* (nn::os TLS slots: HosThreadHead's tls_slots, the generated a64.h) */
 Ctx *hos_boot_main_thread(uint64_t stack_size);           /* the calling host thread becomes the guest main thread */
 /* the kernel side: Horizon handles and blocking for hos_svc.c's arbitration */
 uint32_t hos_thread_handle(HosThread *t);
 HosThread *hos_thread_by_handle(uint32_t h);
-int hos_thread_prio(HosThread *t);
+int hos_thread_prio(HosThread *t);   /* (atomic: another thread may set it) */
 void hos_thread_wait(HosThread *t, int64_t timeout_ns, int *timed_out);   /* < 0: forever */
 void hos_thread_wake(HosThread *t);
 

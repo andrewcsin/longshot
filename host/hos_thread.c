@@ -31,9 +31,11 @@
 #endif
 
 struct HosThread {
-    /* (longshot) first, at fixed offsets: lifted code reads them through its context's thread pointer (Ctx.thread) for
-       GetCurrentThread, GetTlsValue, SetTlsValue and its own GetThreadPriority at their call sites (nx2/guest_os.py,
-       A64_OS_INLINE; the asserts below) */
+    /* (longshot) first: HosThreadHead's fields at its offsets (the generated a64.h, nx2/rtgen.py; asserted below), which
+       lifted code reads and writes through its context's thread pointer (Ctx.thread) for GetCurrentThread, GetTlsValue,
+       SetTlsValue and its own GetThreadPriority at their call sites (nx2/guest_os.py, A64_OS_INLINE). tls_slots and
+       priority are written by other threads too (the scheduler's core cell, vc_sync_tls; ChangeThreadPriority and
+       svcSetThreadPriority): every access to them is atomic, relaxed */
     uint64_t guest_tt;
     uint64_t tls_slots[HOS_TLS_SLOTS];
     int priority;
@@ -72,9 +74,13 @@ struct HosThread {
     Ctx *volatile run_ctx;
     void *host_fiber;
 };
-_Static_assert(offsetof(HosThread, guest_tt) == 0 && offsetof(HosThread, tls_slots) == 8 && HOS_TLS_SLOTS == 32 &&
-               offsetof(HosThread, priority) == 264,
-               "nx2/guest_os.py: the lifted code's GetCurrentThread, GetTlsValue, SetTlsValue and GetThreadPriority read these here");
+_Static_assert(offsetof(HosThread, guest_tt) == offsetof(HosThreadHead, guest_tt) &&
+               offsetof(HosThread, tls_slots) == offsetof(HosThreadHead, tls_slots) &&
+               sizeof(((HosThread *)0)->tls_slots) == sizeof(((HosThreadHead *)0)->tls_slots) &&
+               offsetof(HosThread, priority) == offsetof(HosThreadHead, priority) &&
+               sizeof(((HosThread *)0)->priority) == sizeof(((HosThreadHead *)0)->priority),
+               "HosThreadHead (nx2/rtgen.py): the lifted code's GetCurrentThread, GetTlsValue, SetTlsValue and GetThreadPriority "
+               "read these through it");
 
 /* The SDK's own mutexes (InternalCriticalSection) tag a lock word with the owner's handle, read from
    ThreadType+0x1B0 through TLR+0x1F8 (sdk+0x13186c). Every thread gets a unique handle there. */
@@ -91,7 +97,7 @@ void hos_thread_adopt_guest(HosThread *t) {
         G32(tt + TT_HANDLE) = t->kernel_handle;
     }
 }
-int hos_thread_prio(HosThread *t) { return t->priority; }
+int hos_thread_prio(HosThread *t) { return __atomic_load_n(&t->priority, __ATOMIC_RELAXED); }
 
 int hos_trace;
 extern const uint64_t hos_thread_start_hook, hos_thread_exit_hook;   /* gen/hos_image.c */
@@ -106,7 +112,6 @@ Ctx *hos_ctx(void) { return cur ? (cur->run_ctx ? cur->run_ctx : &cur->ctx) : NU
 uint64_t hos_thread_guest(HosThread *t) { return t->guest_tt; }
 uint64_t hos_thread_id(HosThread *t) { return t->id; }
 const char *hos_thread_name(HosThread *t) { return t->name; }
-uint64_t *hos_tls_slots(HosThread *t) { return t->tls_slots; }
 /* The core a thread runs on. Most of TOTK's threads have no ideal core (-2, "use default") and a one-core affinity
    mask, so the mask decides; the engine keys per-core resources (its command memory arenas, for one) on
    GetCurrentCoreNumber, so threads pinned to different cores must report different ones. */
@@ -181,9 +186,7 @@ int hos_thread_core(HosThread *t) {
 void hos_thread_stack(HosThread *t, uint64_t *addr, uint64_t *size) { *addr = t->stack; *size = t->stack_size; }
 
 int hos_thread_priority(HosThread *t, int set, int value) {
-    int old = t->priority;
-    if (set) t->priority = value;
-    return old;
+    return set ? __atomic_exchange_n(&t->priority, value, __ATOMIC_RELAXED) : __atomic_load_n(&t->priority, __ATOMIC_RELAXED);
 }
 
 #if defined(_WIN32) && !defined(__EMSCRIPTEN__)
@@ -598,7 +601,7 @@ static DWORD WINAPI thread_main(void *p) {
         if (hos_trace || env_on("HOS_TLS_TRACE"))
             hos_log("thread %s: TLS hook gave TP %#llx, DTV %#llx; ideal core %d mask %#llx priority %d", t->name,
                     (unsigned long long)c->tpidr_el0, (unsigned long long)G64(c->tpidr_el0 + 8), t->ideal_core,
-                    (unsigned long long)t->core_mask, t->priority);
+                    (unsigned long long)t->core_mask, hos_thread_prio(t));
         c->x[31] = (t->stack + t->stack_size) & ~15ULL;
     }
     c->x[0] = t->arg;
@@ -1595,8 +1598,14 @@ HLE(_ZN2nn2os11FreeTlsSlotENS0_7TlsSlotE) {
         ReleaseSRWLockExclusive(&tls_slot_lock);
     }
 }
-HLE(_ZN2nn2os11GetTlsValueENS0_7TlsSlotE) { RET((uint32_t)ARG(0) < HOS_TLS_SLOTS ? cur->tls_slots[(uint32_t)ARG(0)] : 0); }
-HLE(_ZN2nn2os11SetTlsValueENS0_7TlsSlotEm) { if ((uint32_t)ARG(0) < HOS_TLS_SLOTS) cur->tls_slots[(uint32_t)ARG(0)] = ARG(1); }
+/* (a slot is atomic, relaxed: vc_sync_tls writes the core cell's from the SetThreadCoreMask thread while this one runs,
+   and lifted code reads and writes them so too, HosThreadHead) */
+HLE(_ZN2nn2os11GetTlsValueENS0_7TlsSlotE) {
+    RET((uint32_t)ARG(0) < HOS_TLS_SLOTS ? __atomic_load_n(&cur->tls_slots[(uint32_t)ARG(0)], __ATOMIC_RELAXED) : 0);
+}
+HLE(_ZN2nn2os11SetTlsValueENS0_7TlsSlotEm) {
+    if ((uint32_t)ARG(0) < HOS_TLS_SLOTS) __atomic_store_n(&cur->tls_slots[(uint32_t)ARG(0)], ARG(1), __ATOMIC_RELAXED);
+}
 
 /* ---- ticks ------------------------------------------------------------------------------------------------- */
 volatile uint64_t hos_gfx_module;
@@ -1849,7 +1858,7 @@ static int vc_pref_core(HosThread *t) {
     uint32_t wm = 0;
     const int seam = hos_thread_wrapper_mask(t, &wm);
     if (seam && slot >= 0 && slot < HOS_TLS_SLOTS && !core_tls_alias_now()) {
-        const uint64_t cached = t->tls_slots[slot];
+        const uint64_t cached = __atomic_load_n(&t->tls_slots[slot], __ATOMIC_RELAXED);
         if (cached > 0 && cached <= (uint64_t)vc_cores()) c = (int)cached - 1;
     }
     if (c < 0 && t->vc_last > 0) c = t->vc_last - 1;
@@ -1870,7 +1879,8 @@ static unsigned vc_allowed(HosThread *t) {
 /* a runs before b: a starved waiter first (the one waiting longest first among them), then by priority */
 static int vc_better(HosThread *a, HosThread *b) {
     if (a->vc_starved != b->vc_starved) return a->vc_starved;
-    if (!a->vc_starved && a->priority != b->priority) return a->priority < b->priority;
+    const int pa = hos_thread_prio(a), pb = hos_thread_prio(b);
+    if (!a->vc_starved && pa != pb) return pa < pb;
     return a->vc_since < b->vc_since;
 }
 /* a free core t may run on (its last one, its ideal one, then the lowest), or -1; holding vc_lock */
@@ -1901,7 +1911,7 @@ static void vc_sync_tls(HosThread *t, int c) {
     AcquireSRWLockExclusive(&tls_slot_lock);
     const int slot = core_tls_slot;   /* (validated, then held: a free clears it under this lock) */
     if (slot >= 0 && slot < HOS_TLS_SLOTS && !core_tls_alias_now())
-        t->tls_slots[slot] = mask == 0 || (mask & (mask - 1)) == 0 ? (uint64_t)c + 1 : 0;
+        __atomic_store_n(&t->tls_slots[slot], mask == 0 || (mask & (mask - 1)) == 0 ? (uint64_t)c + 1 : 0, __ATOMIC_RELAXED);
     ReleaseSRWLockExclusive(&tls_slot_lock);
 }
 
@@ -1964,7 +1974,7 @@ static void vc_grant(int c, HosThread *by) {
     if (by) {   /* (the long-wait line's cause: vc_long_wait) */
         const int64_t now = hos_now_ns();
         memcpy(best->vc_by, by->name, sizeof best->vc_by);
-        best->vc_by_prio = by->priority;
+        best->vc_by_prio = hos_thread_prio(by);
         best->vc_by_held = by->vc_held_at ? now - by->vc_held_at : -1;
         best->vc_by_asked = by->vc_kick_at ? now - by->vc_kick_at : -1;
     }
@@ -2020,16 +2030,16 @@ static void vc_long_wait(HosThread *t, int64_t waited, int how, unsigned m) {
     for (int k = 0; k < vc_cores() && len < (int)sizeof who - 90; k++)
         if (m >> k & 1) {
             HosThread *h = vc_owner[k];
-            len += h && h != t ? snprintf(who + len, sizeof who - len, " core %d: %.40s (%d), %.1f ms%s;", k, h->name, h->priority,
+            len += h && h != t ? snprintf(who + len, sizeof who - len, " core %d: %.40s (%d), %.1f ms%s;", k, h->name, hos_thread_prio(h),
                                           h->vc_held_at ? (now - h->vc_held_at) / 1e6 : 0.0, h->vc_kick ? ", asked" : "")
                  : snprintf(who + len, sizeof who - len, " core %d: %s;", k, h ? "it" : "-");
         }
     if (log)
-        hos_log("vcores: %s (priority %d) waited %.1f ms for a core: %s; the cores it may use now:%s", t->name, t->priority,
+        hos_log("vcores: %s (priority %d) waited %.1f ms for a core: %s; the cores it may use now:%s", t->name, hos_thread_prio(t),
                 waited / 1e6, by, who);
     /* (HOS_PROFILE=1: at its time, and when the wait began, for scripts/perf.py report to put it in its frame) */
     hos_profiling_event("vcore_wait %.1f ms from %lld: %s (priority %d) waited for a core: %s; the cores it may use now:%s",
-                        waited / 1e6, (long long)(now - waited), t->name, t->priority, by, who);
+                        waited / 1e6, (long long)(now - waited), t->name, hos_thread_prio(t), by, who);
 }
 static void vc_acquire(HosThread *t) {
     static int64_t esc_better = -1, esc_eq, slice, starve;
@@ -2071,19 +2081,19 @@ static void vc_acquire(HosThread *t) {
         HosThread *worst = NULL;
         for (int k = 0; k < vc_cores(); k++) {
             HosThread *h = vc_owner[k];
-            if ((m >> k & 1) && h && h->priority > t->priority && (!worst || h->priority > worst->priority)) worst = h;
+            if ((m >> k & 1) && h && hos_thread_prio(h) > hos_thread_prio(t) && (!worst || hos_thread_prio(h) > hos_thread_prio(worst))) worst = h;
         }
         if (!worst && hos_now_ns() - t0 > slice)
             for (int k = 0; k < vc_cores() && !worst; k++)
-                if ((m >> k & 1) && vc_owner[k] && vc_owner[k]->priority == t->priority) worst = vc_owner[k];
+                if ((m >> k & 1) && vc_owner[k] && hos_thread_prio(vc_owner[k]) == hos_thread_prio(t)) worst = vc_owner[k];
         if (!worst && t->vc_starved)
             for (int k = 0; k < vc_cores(); k++) {
                 HosThread *h = vc_owner[k];
-                if ((m >> k & 1) && h && (!worst || h->priority > worst->priority)) worst = h;
+                if ((m >> k & 1) && h && (!worst || hos_thread_prio(h) > hos_thread_prio(worst))) worst = h;
             }
         if (worst) {
             if (!worst->vc_kick) {
-                __atomic_store_n(&worst->vc_kick, worst->priority > t->priority ? 1 : 2, __ATOMIC_RELAXED);
+                __atomic_store_n(&worst->vc_kick, hos_thread_prio(worst) > hos_thread_prio(t) ? 1 : 2, __ATOMIC_RELAXED);
                 worst->vc_kick_at = hos_now_ns();
                 vc_st.kicks++;
             }
@@ -2115,9 +2125,9 @@ static void vc_acquire(HosThread *t) {
                 for (int k = 0; k < vc_cores() && len < 200; k++)
                     if (m >> k & 1)
                         len += snprintf(who + len, sizeof who - len, " core %d: %s (%d)%s;", k,
-                                        vc_owner[k] ? vc_owner[k]->name : "-", vc_owner[k] ? vc_owner[k]->priority : 0,
+                                        vc_owner[k] ? vc_owner[k]->name : "-", vc_owner[k] ? hos_thread_prio(vc_owner[k]) : 0,
                                         vc_owner[k] && vc_owner[k]->vc_kick ? " asked" : "");
-                hos_log("vcores: %s (priority %d) ran without a core after %.1f ms:%s", t->name, t->priority, waited / 1e6, who);
+                hos_log("vcores: %s (priority %d) ran without a core after %.1f ms:%s", t->name, hos_thread_prio(t), waited / 1e6, who);
             }
             break;
         }
@@ -2125,7 +2135,7 @@ static void vc_acquire(HosThread *t) {
     const int64_t waited = hos_now_ns() - t0;
 #ifdef TRACY_ENABLE
     HT_ZONE_TEXTF(tz, "%s%.47s, priority %d", how == 0 ? "given by " : how == 1 ? "found free" : "ran without one",
-                  how == 0 ? t->vc_by : "", t->priority);
+                  how == 0 ? t->vc_by : "", hos_thread_prio(t));
     HT_ZONE_END(tz);
 #endif
     HOS_CHAIN(HOS_CHAIN_WOKE, vc_chain_key(t));
@@ -2166,7 +2176,7 @@ static void vc_yield(HosThread *t, int strict) {
     else any = !((mask >> c) & 1);
     for (int i = 0; i < vc_nq && !any; i++) {
         HosThread *w = vc_queue[i];
-        any = (vc_allowed(w) >> c & 1) && (w->vc_starved || (strict ? w->priority < t->priority : w->priority <= t->priority));
+        any = (vc_allowed(w) >> c & 1) && (w->vc_starved || (strict ? hos_thread_prio(w) < hos_thread_prio(t) : hos_thread_prio(w) <= hos_thread_prio(t)));
     }
     __atomic_store_n(&t->vc_kick, 0, __ATOMIC_RELAXED);
     if (any) {

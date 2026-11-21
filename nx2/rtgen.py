@@ -74,9 +74,24 @@ extern uint8_t a64_gpu_pages[A64_DIRTY_PAGES / 8];
 #define A64_MARK(a, n) (__atomic_store_n(&a64_dirty[A64_DIRTY_AT(a)], 1, __ATOMIC_RELEASE), \
                         __atomic_store_n(&a64_dirty[A64_DIRTY_AT((a) + (n) - 1)], 1, __ATOMIC_RELEASE))
 #endif"""
+# (host/hos_thread.c's HosThread begins with these fields, at these offsets: asserted there against this type, which the
+# host reads from here too (hos.h includes a64.h))
+THREAD_HEAD = r"""
+/* (nx2/rtgen.py) The head of the OS layer's thread record (host/hos_thread.c HosThread, whose fields at these offsets are
+   asserted against it there), as the lifted code reads and writes it through its context's thread pointer for
+   nn::os::GetCurrentThread, GetTlsValue, SetTlsValue and a thread's own GetThreadPriority at their call sites
+   (nx2/guest_os.py, A64_OS_INLINE). guest_tt is written before the thread runs or by the thread itself; a TLS slot (the
+   virtual-core scheduler's core cell) and the priority (ChangeThreadPriority, svcSetThreadPriority) are written by other
+   threads too, so every access to them, here and in the host, is atomic (relaxed). */
+typedef struct HosThreadHead {
+    uint64_t guest_tt;          /* the guest's ThreadType */
+    uint64_t tls_slots[32];     /* nn::os TLS slots (host/hos.h HOS_TLS_SLOTS) */
+    int32_t priority;
+} HosThreadHead;"""
 
 SUBST = {
     "a64.h": [
+        ("typedef GuestContext Ctx;", "typedef GuestContext Ctx;" + THREAD_HEAD),
         (THREAD, THREAD.replace("\n} GuestContext;", "\n    uint32_t poll;              "
                                 "/* (nx2/rtgen.py) interrupt request: A64_POLL clears it and calls a64_poll_cur when set */\n} GuestContext;")),
         (RET_MISMATCH, RET_MISMATCH + POLL_DECL),

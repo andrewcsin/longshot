@@ -110,7 +110,10 @@ int a64_call_miss(Ctx *c, uint64_t target) {
 /* HOS_HLE_STATS=1 (off by default): about every 5 s, how often each HLE function (hos.h's HLE) and each host call ran in
    the measured clock span, most called first: "hle: <total> calls of <n> functions in <elapsed> s", then "<count> <name>;"
    (HLE functions by their full mangled name). scripts/perf.py cpu --calls reads them. HLE functions called from host
-   code (one HLE function calling another) count too; the sdk's NVN exports count as their host call (nvn2_dispatch). */
+   code (one HLE function calling another) count too; the sdk's NVN exports count as their host call (nvn2_dispatch).
+   nn::os GetCurrentThread, GetTlsValue, SetTlsValue and GetThreadPriority count only their calls through a pointer and
+   from host code in a game lifted with A64_OS_INLINE on (the default: nx2/guest_os.py answers the direct ones at their
+   call sites): scripts/perf.py cpu --calls says so, and a lift with A64_OS_INLINE=0 counts them all. */
 int hos_hle_stats;
 static HleCount *volatile hos_hle_list;
 static int64_t hos_hle_before_ns;

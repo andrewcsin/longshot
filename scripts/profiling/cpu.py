@@ -786,7 +786,10 @@ class Page:
             cfps, call_costs = calls["frames"] / calls["seconds"], calls["costs"]
             w("Call counts come from `%s` (`HOS_HLE_STATS=1`), %.3f s inside its play window: **calls a frame** uses native "
               "frame returns over that same counter span. **Estimated occupancy us/call** uses that run's timestamped "
-              "owner-stack samples over the same span; measured process CPU remains separate.\n" %
+              "owner-stack samples over the same span; measured process CPU remains separate. With a game lifted with "
+              "`A64_OS_INLINE` on (the default), the counts of nn::os `GetCurrentThread`, `GetTlsValue`, `SetTlsValue` and "
+              "`GetThreadPriority` are partial: their direct calls from lifted code are answered at the call site and not "
+              "counted (lift with `A64_OS_INLINE=0` for full counts).\n" %
               (os.path.basename(os.path.normpath(a.calls)), calls["seconds"]))
             if not call_costs:
                 w("Per-call estimates unavailable: no timestamped counter-run stacks cover this span.\n")

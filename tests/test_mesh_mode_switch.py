@@ -67,12 +67,6 @@ int main() {
             const char* note = device_note(bits & 1, (bits & 1) && (bits & 2), mode, bits & 4);
             CHECK(note && *note && !strchr(note, ';') && strcmp(note, "yes") && strcmp(note, "no"));
         }
-    // (Windows compute_mesh_default: Krackan Point 0x1002:0x1114 only)
-    CHECK(mesh_rule::compute_mesh_default(0x1002, 0x1114));
-    CHECK(!mesh_rule::compute_mesh_default(0x1002, 0x7550));
-    CHECK(!mesh_rule::compute_mesh_default(0x1002, 0x73BF));
-    CHECK(!mesh_rule::compute_mesh_default(0x10DE, 0x1114));
-    CHECK(!mesh_rule::compute_mesh_default(0x8086, 0x1114));
     puts("mesh mode: RX_VK_MESH_SHADERS chooses, RX_VK_FORCE_MESH_FALLBACK over it, the old ini line chooses nothing");
     return 0;
 }
@@ -119,9 +113,8 @@ def check_source():
     line = line[:line.index(";\n")]
     if 'dev.mesh_shader ? "yes" : "no"' in line or "mesh_note" not in line:
         raise SystemExit("FAIL: the device line says only this run's mesh path, not what the driver offers")
-    win_rule = "if (mesh_mode_used == 0 && mesh_rule::compute_mesh_default(dev.props.vendorID, dev.props.deviceID))"
-    if win_rule not in device or "#ifdef _WIN32" not in device[device.index(rule):device.index("if (mesh_mode_used == 2) dev.mesh_shader = false;")]:
-        raise SystemExit("FAIL: Automatic's Windows compute_mesh_default is missing or outside #ifdef _WIN32")
+    if "mesh_mode_used = 2" in device[device.index(rule) + len(rule):device.index("if (mesh_mode_used == 2) dev.mesh_shader = false;")]:
+        raise SystemExit("FAIL: Automatic picks Compute for an unmeasured configuration")
 
     menu = (vk / "vk_menu.cpp").read_text(encoding="utf-8")
     table = menu[menu.index("Row rows[] = {"):]

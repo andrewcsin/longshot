@@ -109,9 +109,9 @@ constexpr uint64_t kMB = 1ull << 20, kGB = 1ull << 30;
 /// 101.9154, Panther Lake (0xB0xx) from 101.9150 and Lunar Lake (0x64xx: 0x6420, 0x64A0, 0x64B0) from 101.8991 (with the loop
 /// Arc 140Vs lost the device, at 499dbfd0 among other programs: Longshot issues 844, 878, 1027 and 1225). Intel's Windows driverVersion is
 /// 101 << 14 | build on every family; Mesa's Intel driver numbers its versions otherwise and is never listed
-inline bool native_fadd_listed(VkDriverId driver, uint32_t device, uint32_t version) {
+inline bool native_fadd_listed(VkDriverId driver, uint32_t device, uint32_t version, bool windows) {
     if (driver == VK_DRIVER_ID_NVIDIA_PROPRIETARY) return true;
-    if (driver == VK_DRIVER_ID_AMD_PROPRIETARY) return device == 0x1114u && version >= 0x8001a0u;
+    if (driver == VK_DRIVER_ID_AMD_PROPRIETARY) return windows && device == 0x1114u && version >= 0x8001a0u;
     if (driver != VK_DRIVER_ID_INTEL_PROPRIETARY_WINDOWS) return false;
     return ((device & 0xFF00u) == 0x7D00u && version >= (101u << 14 | 9175u)) ||
            ((device & 0xFF00u) == 0xE200u && version >= (101u << 14 | 9154u)) ||
@@ -310,8 +310,7 @@ struct DevicePolicy {
     // card has mesh shaders and buffer device addresses. RX_VK_TASK_MESH_FALLBACK. Site (vk_main.cpp create_device), step 5
     bool task_mesh_fallback = false;
     // 0 Automatic is native where the card has mesh shaders, 2 Compute: RADV, whose native task and mesh path deadlocks
-    // its gfx and compute rings (Navi 2x and the RDNA3 APUs; no Mesa version is known to end it), and on Windows the
-    // GPUs in mesh_rule::compute_mesh_default (Radeon 860M/840M 0x1002:0x1114: -O2 compute fallback). By the driver, not
+    // its gfx and compute rings (Navi 2x and the RDNA3 APUs; no Mesa version is known to end it). By the driver, not
     // AMD off Windows: AMDVLK does not show it. RX_VK_MESH_SHADERS, read at the site. Read (create_device, which asks the driver itself: the facts come later)
     int mesh_mode = 0;
     // RADV on GCN 1-4: fallback compute stages over this many phis are not built, as RADV's compiler grew past 25 GB on
@@ -540,8 +539,8 @@ inline DevicePolicy device_policy(const DeviceFacts& f) {
     p.equal_depth_bias = f.driver_id == VK_DRIVER_ID_INTEL_PROPRIETARY_WINDOWS ? 64.0f : 0.0f;
     p.mesh_no_optimizer = f.amd() && !f.radv();
     // (corrected: the driver the deadlock is in, RADV, and not "AMD off Windows", which also took AMDVLK. To go back:
-    // !f.windows && f.amd(), here and in create_device; plus Windows GPUs in mesh_rule::compute_mesh_default)
-    p.mesh_mode = (f.radv() || (f.windows && mesh_rule::compute_mesh_default(f.vendor_id, f.device_id))) ? 2 : 0;
+    // !f.windows && f.amd(), here and in create_device)
+    p.mesh_mode = f.radv() ? 2 : 0;
     p.task_mesh_fallback = f.windows && mesh_rule::task_mesh_fallback_default(f.vendor_id, f.device_id) && f.mesh_shader &&
                            f.buffer_device_address;
     p.amd_retry_no_optimizer = f.amd() && p.task_mesh_fallback;
@@ -573,7 +572,7 @@ inline DevicePolicy device_policy(const DeviceFacts& f) {
     p.import_chunk_mb = p.mirrors ? 4 : 16;
     p.ub_snapshot = f.intel();
     p.split_ub_flush = !f.intel() || p.mirrors;
-    p.native_float_add = native_fadd_listed(f.driver_id, f.device_id, f.driver_version) && f.float32_atomic_add;
+    p.native_float_add = native_fadd_listed(f.driver_id, f.device_id, f.driver_version, f.windows) && f.float32_atomic_add;
     p.warp64 = f.subgroup_max > 32;
 
     // measured on one card

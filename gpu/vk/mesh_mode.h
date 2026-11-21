@@ -90,13 +90,6 @@ inline bool task_mesh_fallback_default(uint32_t vendor, uint32_t device) {
     }
 }
 
-/// GPUs on Windows that default to Automatic's Compute mode (-O2 compute fallback, mesh_mode_used = 2) rather than
-/// task_mesh_fallback_default (-O0). Krackan Point gfx1152 (Radeon 860M / 840M, 0x1002:0x1114): measured +5-10% FPS
-/// across Game, Switch 2 AI TAAU, and FSR 3.1 on Adrenalin 26.10.1 LLPC; RX_VK_MESH_SHADERS=native keeps native.
-inline bool compute_mesh_default(uint32_t vendor, uint32_t device) {
-    return vendor == 0x1002 && device == 0x1114;
-}
-
 /// RX_VK_MESH_FB_LAYOUT: how the compute fallback's mesh stage lays out its records (Shader::Backend::SPIRV::MeshFallbackLayout):
 /// aos 0, record after record (as it was before soa); unset, empty or soa 1, line after line: the default, faster on every GPU
 /// measured that takes the fallback (a Steam Deck, an RX 580) and no slower where it was forced (an RTX 3090). Anything else:

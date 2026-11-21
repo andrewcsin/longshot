@@ -1907,6 +1907,9 @@ static void *grow(void *p, int *cap, int need, size_t each, int *failed) {
 }
 
 /* A string into the pool: its offset + 1 as a pointer (NULL stays NULL) */
+/* A mod as the player reads it: its manifest's name, its id when it names none (or in tests, with no manifest) */
+static const char *ui_mod_name(const ModRt *m) { return m->man && m->man->name && *m->man->name ? m->man->name : m->id; }
+
 static const char *pool(Build *bd, const char *s, size_t n) {
     if (!s) return NULL;
     if (bd->nstrs + n + 1 > bd->capstrs) {
@@ -2244,7 +2247,8 @@ static SnapBlock *finish(Build *bd) {
         s[i] = bd->surfaces[i];
         s[i].key = REAL(s[i].key), s[i].title = REAL(s[i].title);
     }
-    for (int i = 0; i < bd->nmods; i++) md[i].serial = bd->mods[i].serial, md[i].id = REAL(bd->mods[i].id);
+    for (int i = 0; i < bd->nmods; i++)
+        md[i].serial = bd->mods[i].serial, md[i].id = REAL(bd->mods[i].id), md[i].name = REAL(bd->mods[i].name);
 #undef REAL
     blk->next = NULL;
     blk->s.version = MKWVK_UI_SNAPSHOT_VERSION;
@@ -2295,6 +2299,18 @@ void modui_frame_end(void) {
         m->ui->snap_mod = bd.nmods;
         bd.mods[bd.nmods].serial = m->ui->serial;
         bd.mods[bd.nmods].id = pool(&bd, m->id, strlen(m->id));
+        /* (its name for its windows' title bars: its manifest's, or its id; with the id after it, "Name (owner/name)", when
+           another mod with a UI has the same name, so the two can be told apart) */
+        const char *name = ui_mod_name(m);
+        char both[320];
+        for (int o = 0; name != m->id && o < modrt_nrunning; o++) {
+            const ModRt *other = modrt_running[o];
+            if (other == m || !other->ui || other->stopped || strcmp(ui_mod_name(other), name)) continue;
+            snprintf(both, sizeof both, "%s (%s)", name, m->id);
+            name = both;
+            break;
+        }
+        bd.mods[bd.nmods].name = pool(&bd, name, strlen(name));
         bd.nmods++;
     }
     if (!bd.failed) surfaces_of(&bd, SURF_WORLD);

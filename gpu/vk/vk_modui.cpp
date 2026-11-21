@@ -1670,7 +1670,8 @@ void modui_draw(ui::Ctx& c, bool menu_open) {
         const float tb = modui::kTitleBar * scr.scale, s = wd.k.s;
         c.d->AddRectFilledMultiColor(fa, ImVec2(fb.x, fa.y + tb), ui::kBannerTop, ui::kBannerTop, ui::kBanner, ui::kBanner);
         c.d->AddRectFilled(ImVec2(fa.x, fa.y + tb - 3 * s), ImVec2(fb.x, fa.y + tb), ui::kBannerEdge);
-        const char* mod_id = snap->mods[sf->mod].id ? snap->mods[sf->mod].id : "";
+        const MkwVkUiMod& owner = snap->mods[sf->mod];   // (after the title, the mod's name: its id when it has none)
+        const char* mod_name = owner.name && *owner.name ? owner.name : owner.id ? owner.id : "";
         const float cb = tb * 0.62f;   // (the close box)
         const ImVec2 ca(fb.x - tb * 0.5f - cb * 0.5f, fa.y + (tb - cb) * 0.5f - 1.5f * s), cbx(ca.x + cb, ca.y + cb);
         c.d->PushClipRect(fa, ImVec2(ca.x - 8 * s, fa.y + tb), true);
@@ -1679,7 +1680,7 @@ void modui_draw(ui::Ctx& c, bool menu_open) {
                                   ? wd.k.f.heading->CalcTextSizeA(21 * s, FLT_MAX, 0, sf->title).x : 0;
         if (title_w > 0) c.d->AddText(wd.k.f.heading, 21 * s, ImVec2(fa.x + 18 * s, ui::mid_top(wd.k.f.heading, 21 * s, mid)), ui::kBannerInk, sf->title);
         c.d->AddText(wd.k.f.body, 15 * s, ImVec2(fa.x + 18 * s + title_w + (title_w > 0 ? 14 * s : 0), ui::mid_top(wd.k.f.body, 15 * s, mid)),
-                     ui::alpha(ui::kBannerInk, 0.75f), mod_id);
+                     ui::alpha(ui::kBannerInk, 0.75f), mod_name);
         c.d->PopClipRect();
         c.d->AddRect(ca, cbx, ui::kBannerInk, 2 * s, 0, std::max(1.0f, 1.5f * s));
         const float xo = cb * 0.28f;

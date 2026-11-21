@@ -16,15 +16,16 @@
 extern "C" {
 #endif
 
-#define MKWVK_UI_SNAPSHOT_VERSION 7   /* (2: World roots, MkwVkUiSurface's world fields and MkwVkUiSnapshot.layout;
+#define MKWVK_UI_SNAPSHOT_VERSION 8   /* (2: World roots, MkwVkUiSurface's world fields and MkwVkUiSnapshot.layout;
                                          3: MkwVkUiSurface.occlude and MKWVK_UI_EVENT_OCCLUDED;
                                          4: images, icons and canvases' draw lists;
                                          5: MkwVkUiSurface.billboard and metres_px;
                                          6: a window's place and resizing (MkwVkUiSurface.placed, x, y, resizable), a
                                             fullscreen one (MkwVkUiSurface.fullscreen), and the move, resize and pointer
                                             events;
-                                         7: MKWVK_UI_OCCLUDE_DEPTH, MkwVkUiSurface.point and metres. All of it new in the Modding
-                                            API's pull request, as MKWVK_API_VERSION 42 is: no released host has another) */
+                                         7: MKWVK_UI_OCCLUDE_DEPTH, MkwVkUiSurface.point and metres;
+                                         8: MkwVkUiMod.name. All of it new in the Modding API's pull request, as
+                                            MKWVK_API_VERSION 42 is: no released host has another) */
 
 /* The closed list of elements (spec 11.4): layout, content, input, surfaces. Their names in ui.c's table, in this order */
 enum {
@@ -198,7 +199,9 @@ enum { MKWVK_UI_OCCLUDE_HIDE, MKWVK_UI_OCCLUDE_FADE, MKWVK_UI_OCCLUDE_NONE, MKWV
 
 typedef struct MkwVkUiMod {
     uint32_t serial;          /* the mod's UI, for events (never reused in a run) */
-    const char *id;           /* the manifest's id: windows' title bars, the Mods tab's settings page */
+    const char *id;           /* the manifest's id: the Mods tab's settings page */
+    const char *name;         /* its manifest's name, its id when it names none; "Name (id)" when another mod with a UI in
+                                 this snapshot has the same name: windows' title bars */
 } MkwVkUiMod;
 
 typedef struct MkwVkUiSnapshot {

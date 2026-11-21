@@ -311,12 +311,13 @@ std::deque<Dead> dead;
 // presents, which would have taken those images, were made new. Measured on the branch, whatever part of it this is:
 // BindImageMemory 3.2 % of a core and destroy_image 2.6 % on the presenting thread (i7-9700, Kokiri Forest, the camera
 // turning). An image put in the pool in the last RX_VK_TARGET_POOL_GRACE presents (4: the dead targets are found at every
-// present, RX_VK_DEAD_EVERY and RX_VK_DEAD_MIN_UNUSED 1, one present's, the one a dead target waits, and two to spare; it must
-// stay under RX_VK_POOL_IDLE (8, 64 on an integrated GPU): an image still in its grace is never counted out by the bound, so a
-// grace as long as the idle limit leaves the bound nothing to give back) is now not counted out by the bound: until then its
-// dead texture held it, so the VRAM the game holds at that moment is no more than it was a present before, and the targets of
-// the next presents take it. Past that, and while VRAM is short (pool_pressure), the bound and the idle limit are as before.
-// What this saves is not measured yet
+// present, RX_VK_DEAD_EVERY and RX_VK_DEAD_MIN_UNUSED 1, one present's, the one a dead target waits, and two to spare; kept
+// under RX_VK_POOL_IDLE (8, 64 on an integrated GPU) at its idle limit less one, target_pool::effective_grace: an image still
+// in its grace is not counted out by the bound, so a grace as long as the idle limit would leave the bound nothing to give
+// back) is now not counted out by the bound while the pool holds no more than twice it (target_pool::grace_ceiling): until
+// then its dead texture held it, so the VRAM the game holds at that moment is no more than it was a present before, and the
+// targets of the next presents take it. Past that, and while VRAM is short (pool_pressure), the bound and the idle limit are
+// as before. What this saves is not measured yet
 bool image_reuse_on() {
     static const bool v = env_on_or("RX_VK_IMAGE_REUSE", 1);
     return v;
@@ -355,6 +356,7 @@ uint64_t pool_bytes, pool_n, st_pool_reused, st_pool_made, st_pool_destroyed, st
 std::unordered_map<uint64_t, uint64_t> taken_by_size;
 // (why the misses pool_take_memory did not answer were not: target_pool::Miss; and the smaller ones' shortfall in percent, summed)
 uint64_t st_miss[(int)target_pool::Miss::count], st_small_gap_pct, st_pool_trim_cap, st_pool_trim_idle;
+uint64_t st_pool_over_peak;   // (the most the pool held over its bound after a trim since the last 600-present line: the grace's)
 std::atomic<uint64_t> dead_pooled_n{0};   // (render targets' images in the dead queue on their way to the pool)
 uint64_t st_pool_put, st_pool_idle_out;   // (TEST, local, the trace's pool columns: put back; of the destroyed, those gone for idleness)
 uint8_t pool_pressure = 0;   // 0: normal, 1: pressed (>90%, halve pool), 2: critical (>97%, flush pool)
@@ -597,13 +599,15 @@ size_t pool_trim() {
     const uint64_t full_cap = pool_cap();
     const uint64_t cap = (pool_pressure >= 2) ? 0 : (pool_pressure == 1) ? (full_cap / 2) : full_cap;
     const size_t most = (pool_pressure > 0) ? 64 : 16;
-    // (longshot, RX_VK_IMAGE_REUSE: what came in the last presents is not counted out by the bound, above. Not while VRAM is short)
-    const uint64_t grace = image_reuse_on() && !pool_pressure ? pool_grace() : 0;
+    // (longshot, RX_VK_IMAGE_REUSE: what came in the last presents is not counted out by the bound while the pool holds no more
+    // than twice it, above; the grace under the idle limit. Not while VRAM is short: there RX_VK_TARGET_POOL_GRACE is not read)
+    const uint64_t grace = image_reuse_on() && !pool_pressure ? target_pool::effective_grace(pool_grace(), idle) : 0;
+    const uint64_t ceiling = target_pool::grace_ceiling(cap);
     size_t n = 0;
     while (!pool_by_age.empty() && n < most) {   // (the oldest first, whatever their shape: a newer one is kept if this one is)
         Pooled& oldest = pool_by_age.front();
         if (!target_pool::idle_out(frame_no, oldest.since, idle) &&
-            (pool_bytes <= cap || (grace && frame_no - oldest.since <= grace))) break;
+            (pool_bytes <= cap || (grace && pool_bytes <= ceiling && frame_no - oldest.since <= grace))) break;
         if (pool_bytes <= cap) st_pool_idle_out++;   // (TEST, local)
         ++(pool_bytes > cap ? st_pool_trim_cap : st_pool_trim_idle);
         pool_unindex(pool_by_age.begin());
@@ -616,6 +620,7 @@ size_t pool_trim() {
         pool_by_age.pop_front();
         ++n;
     }
+    if (pool_bytes > cap) st_pool_over_peak = std::max(st_pool_over_peak, pool_bytes - cap);   // (the 600-present line's)
     for (auto t = taken_by_size.begin(); t != taken_by_size.end();)
         t = target_pool::idle_out(frame_no, t->second, idle) ? taken_by_size.erase(t) : std::next(t);
     return n;
@@ -6066,11 +6071,13 @@ void texture_frame(uint64_t completed) {
             std::lock_guard lk(pool_mu);
             logf("vk: render target images: %llu reused from the pool, %llu made new, %llu destroyed from it, %llu reused by size "
                  "(on a pooled one's memory, RX_VK_TARGET_REUSE_MEMORY=%d), %llu missed after their image was taken by size; it "
-                 "holds %llu (%llu MB)%s",
+                 "holds %llu (%llu MB)%s; at most %llu MB over its bound after a trim since the last line (RX_VK_IMAGE_REUSE's grace)",
                  (unsigned long long)st_pool_reused, (unsigned long long)st_pool_made, (unsigned long long)st_pool_destroyed,
                  (unsigned long long)st_pool_resized, reuse_memory_level(),
                  (unsigned long long)st_pool_stolen, (unsigned long long)pool_n, (unsigned long long)(pool_bytes >> 20),
-                 pool_cap() ? (pool_pressure >= 2 ? ", VRAM critical: given back" : pool_pressure == 1 ? ", VRAM short: halved" : "") : " (RX_VK_TARGET_POOL_MB=0)");
+                 pool_cap() ? (pool_pressure >= 2 ? ", VRAM critical: given back" : pool_pressure == 1 ? ", VRAM short: halved" : "") : " (RX_VK_TARGET_POOL_MB=0)",
+                 (unsigned long long)((st_pool_over_peak + (1 << 20) - 1) >> 20));
+            st_pool_over_peak = 0;
             if (reuse_memory_on()) {
                 using target_pool::Miss;
                 const auto n = [](Miss m) { return (unsigned long long)st_miss[(int)m]; };

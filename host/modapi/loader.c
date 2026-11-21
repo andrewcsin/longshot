@@ -1201,6 +1201,7 @@ static void on_update(void *user, uint64_t frame) {
                                items'; host/modapi/actors.c) */
     modrt_spawn_frame();    /* (actors.spawn's Promises, from what the game made since: after the poll, whose list has the
                                keys; host/modapi/spawn.c) */
+    modrt_travel_frame();   /* (world.travel's and player.setAge's Promises: host/modapi/travel.c) */
     modrt_hooks_frame();    /* (what the mods' worker sites recorded since the last frame: host/modapi/hooks.c) */
     modrt_settings_fire();  /* (settings.changed, order 12: host/modapi/settings.c) */
     modrt_perms_fire();     /* (permissions.changed, order 13: host/modapi/perms.c) */

@@ -1,6 +1,6 @@
 {
  "generated": "modapi/generate.py from modapi/schema/*.toml; do not edit",
- "schemaSha256": "6047a6e40eb0145a1e5fb7c86fb1348f3a1d1cfe0a9dca87079e88f8f6d9a306",
+ "schemaSha256": "51b725dac592f216533967f397308b45b6ca7ef743a921b8915744e7396ecd65",
  "version": "0.1",
  "modules": [
   {
@@ -1061,6 +1061,10 @@
    "kind": "function"
   },
   {
+   "name": "player.setAge",
+   "kind": "function"
+  },
+  {
    "name": "player.setPosition",
    "kind": "function"
   },
@@ -1333,7 +1337,15 @@
    "kind": "namespace"
   },
   {
+   "name": "world.destinations",
+   "kind": "function"
+  },
+  {
    "name": "world.ray",
+   "kind": "function"
+  },
+  {
+   "name": "world.travel",
    "kind": "function"
   }
  ],
@@ -5723,6 +5735,45 @@
      "handle": null,
      "method": null,
      "dispose": false
+    },
+    {
+     "name": "setAge",
+     "path": "player.setAge",
+     "permission": "state.write",
+     "contexts": [
+      "mod"
+     ],
+     "feature": "player.setAge",
+     "params": [
+      {
+       "name": "age",
+       "type": {
+        "kind": "string"
+       },
+       "variadic": false,
+       "structured": false,
+       "record": null,
+       "optional": false
+      }
+     ],
+     "returns": {
+      "kind": "value"
+     },
+     "async": true,
+     "callback": null,
+     "subscribes": false,
+     "cache": null,
+     "unknownName": null,
+     "throws": [
+      "ArgumentError",
+      "ContextError",
+      "PermissionError",
+      "NotAvailableError"
+     ],
+     "interface": null,
+     "handle": null,
+     "method": null,
+     "dispose": false
     }
    ],
    "filters": [],
@@ -9049,6 +9100,77 @@
       "ContextError",
       "PermissionError",
       "NotAvailableError"
+     ],
+     "interface": null,
+     "handle": null,
+     "method": null,
+     "dispose": false
+    },
+    {
+     "name": "destinations",
+     "path": "world.destinations",
+     "permission": "state.read",
+     "contexts": [
+      "mod"
+     ],
+     "feature": "world.destinations",
+     "params": [],
+     "returns": {
+      "kind": "value"
+     },
+     "async": false,
+     "callback": null,
+     "subscribes": false,
+     "cache": null,
+     "unknownName": null,
+     "throws": [
+      "ArgumentError",
+      "ContextError",
+      "PermissionError",
+      "NotAvailableError"
+     ],
+     "interface": null,
+     "handle": null,
+     "method": null,
+     "dispose": false
+    },
+    {
+     "name": "travel",
+     "path": "world.travel",
+     "permission": "state.write",
+     "contexts": [
+      "mod"
+     ],
+     "feature": "world.travel",
+     "params": [
+      {
+       "name": "map",
+       "type": {
+        "kind": "string"
+       },
+       "variadic": false,
+       "structured": false,
+       "record": null,
+       "optional": false
+      }
+     ],
+     "returns": {
+      "kind": "value"
+     },
+     "async": true,
+     "callback": null,
+     "subscribes": false,
+     "cache": null,
+     "unknownName": {
+      "list": "maps",
+      "param": 0
+     },
+     "throws": [
+      "ArgumentError",
+      "ContextError",
+      "PermissionError",
+      "NotAvailableError",
+      "UnknownNameError"
      ],
      "interface": null,
      "handle": null,

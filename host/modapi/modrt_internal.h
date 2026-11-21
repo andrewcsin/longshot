@@ -880,6 +880,9 @@ void modrt_answers_mod_gone(ModRt *m);
    the actor service lists it, or null), what went away, and the removals of the mods that are gone. With nothing
    spawned, one load */
 void modrt_spawn_frame(void);
+/* (host/modapi/travel.c) world.travel's and player.setAge's Promises, from the host's queue of map changes: after update,
+   at the acquire phase; one load while none waits */
+void modrt_travel_frame(void);
 /* Whether the actor service must be watched for the spawns (a made actor's key is the list's): modrt_actors_frame */
 int modrt_spawn_listing(void);
 /* A runtime goes (runtime.c modrt_destroy): everything it spawned or asked for is removed from the game */

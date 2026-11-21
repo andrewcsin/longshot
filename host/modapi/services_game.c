@@ -164,9 +164,13 @@ bool modrt_game_has(lsapi_feature f) {
     /* (spawning: the spawner's build and routines, host/game/spawn.h; the made actor's key is the list's) */
     case LSAPI_FEATURE_ACTORS_SPAWN:
     case LSAPI_FEATURE_ACTORS_REMOVE: return game_spawn_features() && (game_actors_features() & GAME_ACTORS_LIST);
-    /* the world (host/modapi/world.c): no build casts a ray yet (docs/dev/reference/world.md) */
-    case LSAPI_FEATURE_WORLD:
+    /* the world (host/modapi/world.c): no build casts a ray yet (docs/dev/reference/world.md); travel and the age switch
+       are the host's own map change (host/modapi/travel.c over host/hos_main.c), in every Ocarina of Time build */
     case LSAPI_FEATURE_WORLD_RAY: return false;
+    case LSAPI_FEATURE_WORLD:
+    case LSAPI_FEATURE_WORLD_DESTINATIONS:
+    case LSAPI_FEATURE_WORLD_TRAVEL:
+    case LSAPI_FEATURE_PLAYER_SET_AGE: return !hos_game_is_mkw();
     default: return modrt_input_game_has(f);   /* (input, camera and pause: services_input.c) */
     }
 }

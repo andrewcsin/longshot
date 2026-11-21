@@ -395,6 +395,11 @@ export class FakeGame {
     this._playerMove = null;
     // items (docs/dev/reference/items.md): what Link holds, the events waiting for the next frame, and the mod's grants
     this._held = new Map();
+    // travel (host/modapi/travel.c over the host's map change): the destinations a test gives (setDestinations), the asks
+    // waiting for Link's next update in play, and what was taken (travels)
+    this._destinations = [];
+    this._travels = [];
+    this.travels = [];
     this._itemsQueued = { checked: [], granted: [] };
     this._itemsNow = { checked: [], granted: [] };
     // the game's moments (host/game/watch.c's polls): this frame's map loads, as the state the test set changed, the
@@ -917,6 +922,65 @@ export class FakeGame {
   /** The writes to actors made so far (setLife, setPosition at the actor's next update): {key, life?, position?}. */
   get actorWrites() {
     return structuredClone(this._actorWritesMade);
+  }
+
+  /**
+   * The destinations world.destinations() gives and world.travel takes: [{ child, adult }, ...], each a map's name or
+   * null (the game's are the host's table: the Debug tab's Teleport). None until a test gives them.
+   */
+  setDestinations(list) {
+    this._destinations = list.map((d) => ({ child: d.child ?? null, adult: d.adult ?? null }));
+    return this;
+  }
+
+  // (world.travel and player.setAge: one ask at a time, a later one replacing one not taken; taken at the next frame in
+  //  play, as Link's update takes the host's; 1800 frames not taken: done false, as host/modapi/travel.c)
+  _travelAsk(t, promise) {
+    for (const old of this._travels)
+      old.promise.resolve({ done: false, map: null, why: "replaced by a later travel (a mod's, the Debug tab's or the control bridge's)" });
+    this._travels = [{ ...t, promise, frames: 0 }];
+  }
+
+  _travel(map, promise) {
+    const d = this._destinations.find((x) => x.child === map || x.adult === map);
+    if (!d)
+      throw new ApiError("UnknownNameError", `longshot/world travel(): "${map}" is no destination's map (world.destinations() `
+        + "lists them)", { list: "maps", value: String(map) });
+    this._travelAsk({ kind: "map", d }, promise);
+  }
+
+  _setAge(age, promise) {
+    if (age !== "child" && age !== "adult")
+      throw new ApiError("ArgumentError", `longshot/player setAge(): an age is "child" or "adult", not ${JSON.stringify(age)}`);
+    this._travelAsk({ kind: "age", age }, promise);
+  }
+
+  _travelOne() {
+    const t = this._travels[0];
+    if (!t)
+      return;
+    if (this._state.mode !== "play") {
+      if (++t.frames >= 1800) {
+        this._travels = [];
+        t.promise.resolve({ done: false, map: null, why: "not taken: Link was not in play (a menu, an event, a load) for 30 s" });
+      }
+      return;
+    }
+    this._travels = [];
+    const age = this._state.age ?? "child";
+    if (t.kind === "age") {
+      if (t.age === age)
+        return t.promise.resolve({ done: true, map: null, why: null });
+      this.setState({ age: t.age });
+      this.travels.push({ age: t.age, map: this._state.map });
+      return t.promise.resolve({ done: true, map: this._state.map, why: null });
+    }
+    const to = t.d[age];
+    if (!to)
+      return t.promise.resolve({ done: false, map: null, why: `this destination has no map for the ${age}` });
+    this.enterMap(to, { age, timeOfDay: this._state.timeOfDay ?? 12 });
+    this.travels.push({ age, map: to });
+    t.promise.resolve({ done: true, map: to, why: null });
   }
 
   /** Puts Link in a map: mode "play", the map, his age, and Link there. */
@@ -1531,6 +1595,8 @@ export class FakeGame {
       this._showTexts(mods);
       for (const m of mods)
         m._giveOne();
+      for (const m of mods)
+        m._travelOne();
       await tick();
       await this._t.step();   // (calls, events, registries, the network and workers: after input, as in the game)
       // (the reconciler's batch: once, at the end of the update round, when it asked for one)

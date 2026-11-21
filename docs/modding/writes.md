@@ -20,7 +20,9 @@ and range, and a short deny list covers flags a mod must not write blind") and 1
 | `player.set({ life?, rupees? })` (`longshot/player`) | Link's health (`PlayerStatus.Life`, quarter hearts) and the rupees he carries (`PlayerStatus.CurrentRupee`): the fields given, all of them or none | life 0 to his heart containers (`player.state().maxLife`); rupees 0 to 999 |
 | `player.setPosition(position)` (`longshot/player`) | where Link stands in his map: his character controller is asked to go there at his next update, as the Debug tab's Mark and Return move him | metres, finite, within 1,000 km of the origin |
 
-All three return a boolean: **`true`** when the write is taken, **`false`** when the game is not in play now and nothing was
+| `world.travel(map)` (`longshot/world`), `player.setAge(age)` (`longshot/player`) | the map Link is in, or his age (the game's own `Sequence_IsChildhood`, then the map loaded again for that age): through the game's own map change, the event request an entrance sends, as the Debug tab's Teleport and Switch age do. [`world.destinations()`](reference.md) lists the maps | a destination's map; `"child"` or `"adult"` |
+
+The first three return a boolean: **`true`** when the write is taken, **`false`** when the game is not in play now and nothing was
 written (see [When](#when-a-write-lands)). A rule a write breaks whenever it is asked (the deny list, a kind no mod
 writes, a value out of range) throws instead.
 
@@ -156,6 +158,12 @@ second up to 999, then it turns its switch off. It waits outside play, clamps be
 each of those and when a write lands. [misbehaving](../../modapi/examples/misbehaving) breaks each rule on purpose, and its tests show the
 error each one gets.
 
+`world.travel` and `player.setAge` are asked, not written: each returns a Promise that settles `{ done, map, why }` once
+the game took the ask at Link's next update in play (or did not: an event playing, another travel asked after it, his
+age having no map at that destination, 30 s without play). One travel waits at a time for the whole game, and the game
+takes one every 8 s. Link arrives at the map's first entrance; `player.setPosition` after `mapLoaded` puts him where a
+mod wants.
+
 ## Not written, and why
 
 | What | Why not yet |
@@ -183,7 +191,11 @@ These need a run in the game before the writes leave preview:
   the flag read his old life for one frame after the write; for a few frames after one the host now sets the flag to
   his component's value at the start of the frame, before any mod reads, and logs what each frame found
   (`Link's life written ...`). That it holds is the next run's to confirm;
-- a rupee count above the wallet the player has: whether the game clamps it.
+- a rupee count above the wallet the player has: whether the game clamps it;
+- `world.travel` and `player.setAge` from a mod (the Debug tab's and the tests' runner's are the same path): the map
+  loads, the Promise settles `done` with it, a second travel asked before the first is taken settles the first
+  `done: false`, and `setAge("adult")` on a new file's first frame in play (after the opening) reloads the Kokiri Forest
+  as the Market's Temple of Time for the adult (the age switch's fallback destination), with the save keeping his age.
 
 ## For people working on Longshot
 

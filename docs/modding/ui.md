@@ -94,13 +94,16 @@ error, and in the game the host refuses it (below, Errors). The ones to know:
 - **Containers** (`Row`, `Column`, `Stack`, `Grid`, `Scroll`, `Section`, `Tab`, `List`, the surfaces): `gap`,
   `padding`, `align`, and most `justify`; `Row` and `Column` `wrap`; `Grid` `columns`; `Section` and `Tab` `title`.
 - **Text** holds text only: strings and numbers (`<Text>{n} rupees</Text>`), at most 4 KiB. Put other elements beside
-  it, in a `Row`. A string anywhere else (`<Button>OK</Button>`, `<Badge>3</Badge>`) is a `Text` of its own; strings and numbers side
+  it, in a `Row`. It wraps to its box, but with `wrap={false}` each of its lines stays one line, cut with an ellipsis
+  where it passes its box (a name in a table's column); a `Button`'s or a `Badge`'s label is one line that way unless it
+  says `wrap`. `textAlign` (`"start"`, the default, `"center"` or `"end"`) places its lines across its box: a number in a
+  column of a fixed `width` with `textAlign="end"` ends at the column's right edge, as a table's numbers do. A string anywhere else (`<Button>OK</Button>`, `<Badge>3</Badge>`) is a `Text` of its own; strings and numbers side
   by side are one (`<Badge>{n} rupees</Badge>` is one `Text`, "5 rupees").
 - **Inputs are controlled**: the value shown is the mod's (`value`), and `onChange` says what the player wants; the mod
   sets it, and the game shows it from the next frame. `Toggle` (`value: boolean`), `Choice` (`options`, `value`: the
   index), `Slider` (`value`, `min`, `max`, `step`, `unit`), `TextInput` (`value`, `placeholder`, `maxLength`,
   `onSubmit`; the text being typed shows at once), `Keybind` (`value`: a key's name such as `"F6"`). Each takes
-  `label`, `disabled`, `help` (shown in the menu's help box), `focusKey`, `autoFocus`, `onFocus`, `onBlur`.
+  `label`, `disabled`, `help` (shown in the menu's help box; in a fullscreen window's status bar), `focusKey`, `autoFocus`, `onFocus`, `onBlur`.
 - **Button**: `onPress`, its label as children.
 - **List**: `items`, `keyOf(item, index)`, `render(item, index)`, `selected`, `onPress(item, index)` (an item
   chosen), `onChange(index, item)` (the selection moved). The game scrolls it and draws only the items that show; each
@@ -262,7 +265,8 @@ player's input) only when
 
 While it has the focus the game gets none of the player's input and the mouse is free: the arrows (and the controller's
 D-pad) move between its controls, Enter (and the button A is bound to) presses, the shoulder buttons move to the mod
-windows open beside it, and Esc (and B's button, a right click) closes it. A click outside every window gives the input
+windows open beside it (in a fullscreen window, or a window alone, they switch its `Tabs` instead, as PageUp and PageDown
+do), and Esc (and B's button, a right click) closes it. A click outside every window gives the input
 back to the game; the window stays open, dimmed, until the player clicks it again. The Insert menu (F1, Insert, the
 controller's menu button) is over everything and has every input while it is open.
 
@@ -280,13 +284,17 @@ const save = (v) => { setView(v); storage.global.set("window", v); };
   onMove={(at) => save({ ...view, ...at })} onResize={(size) => save({ ...view, ...size })}>
 ```
 
-**Fullscreen.** A window with `fullscreen` fills the whole screen (an ultrawide's too, past 1920 wide) under the title bar
-the game draws, with the mod's name and its close box. The player can neither drag nor resize it, and `x`, `y`, `width`,
+**Fullscreen.** A window with `fullscreen` fills the whole screen (an ultrawide's too, past 1920 wide) between the title
+bar the game draws, with the mod's name and its close box, and a **status bar** at the bottom where the game shows the
+focused control's `help` on one line and the prompts (Choose, Select, Tab, Close): nothing the game draws for it is over its
+body. The player can neither drag nor resize it, and `x`, `y`, `width`,
 `height` and `resizable` are not used while it is set (they are again when it is taken off). It covers the game, so keep
 it for a window the player opened on purpose to work in, such as a tool or a debugger behind a key of the mod's own, and
 mount it with `focus: true`, so the game takes no input while it is open and Esc closes it. Its body's size is the
-screen's less the title bar: an `onLayout` on the Window (or on its content) says it, so the content can use the room
-instead of a size of its own. The focus follows the same rules as any window's. The
+screen's less the title bar and the status bar (1920 x 940 on a 16:9 screen at the default menu size; a larger menu size
+makes the status bar taller): an `onLayout` on the Window (or on its content) says it, so the content can use the room
+instead of a size of its own, and keeps its height inside it (what is taller scrolls). Its shoulder buttons (PageUp and
+PageDown) switch the `Tabs` that holds the focus, or its first. The focus follows the same rules as any window's. The
 [mod inspector](system-mods.md#the-mod-inspector) is one.
 
 **The player closing a window always closes it.** Its close box, Esc while it has the focus, or the controller's back
@@ -578,7 +586,8 @@ export default {
 | `find(query)`, `findAll(query)`, `query(query)` | nodes shown: a string matches a `Text`'s text or a `Button`'s or `Badge`'s label, a RegExp tests it, `{ type, text, label, title, id, placeholder, props }` matches fields; `find` wants exactly one and prints the screen when not |
 | `hud()`, `window(id)`, `windows()`, `settingsPage()`, `fills()`, `mounts()` | the surfaces (`hud()` the roots shown: while `game.setGameHudShown(false)` says the game hides its own HUD, only those mounted with `hideWithGame: false`) |
 | `worlds()` | the World roots, each placed as the game places it this frame: `{ root, at, offset, maxDistance, fade, occlude, visible, billboard, metres, metresPx, point, x, y, fx, fy, depth, distance, alpha }` (`metresPx`: its `metres` as the height on the screen at its point, which the game scales it to; 0 without; `point`: its `at` plus its `offset`, where an `occlude="depth"` root stands in the scene, null while hidden), through the fake camera (`game.camera.set({ position, target, fov, aspect })`: from (0, 1.6, 3) toward (0, 1, 0), 50 degrees, 16:9 until set) and the actors a test placed (`game.setActor(key, { position })`) |
-| `press(target, index?)`, `change(target, value)`, `submit(target, text?)`, `focus`, `blur`, `layout(target, size?)` | the player's actions (`layout`: the size the game laid a node out at, which its `onLayout` hears; left out for a `fullscreen` Window, the screen's, 1920 x 1026); each throws when the game could not send it (no handler for it, disabled, on the HUD, in a closed window) |
+| `press(target, index?)`, `change(target, value)`, `submit(target, text?)`, `focus`, `blur`, `layout(target, size?)` | the player's actions (`layout`: the size the game laid a node out at, which its `onLayout` hears; left out for a `fullscreen` Window, the screen's: 1920 x 940, between the title bar and the status bar); each throws when the game could not send it (no handler for it, disabled, on the HUD, in a closed window) |
+| `batch(windowId)` | a window's tree as it is now, as one batch of ops (JSON text: create, text, insert, mount) the game's host takes: `tests/test_modui_layout.py` lays the mod inspector's out with the game's own host and layout |
 | `close(windowId)` | the player closes a window (its close box, Esc): hidden at once, the game has the input back, and the mod hears `close` at its next frame |
 | `move(windowId, { x, y })`, `resize(windowId, { width, height })` | the player drags a window and drops it (kept on the 1920x1080 screen), or resizes a `resizable` one (320 x 120 at least): its `onMove` or `onResize` hears it at its next frame; a `fullscreen` window throws, as the player cannot |
 | `pointer(target, { x, y, kind })` | the pointer over a Canvas (the one shown when target is undefined) of the window with the input, in its own virtual px; `kind` `"move"` (the default), `"down"`, `"up"` or `"leave"` |

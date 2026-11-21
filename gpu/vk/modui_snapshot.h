@@ -16,7 +16,7 @@
 extern "C" {
 #endif
 
-#define MKWVK_UI_SNAPSHOT_VERSION 8   /* (2: World roots, MkwVkUiSurface's world fields and MkwVkUiSnapshot.layout;
+#define MKWVK_UI_SNAPSHOT_VERSION 9   /* (2: World roots, MkwVkUiSurface's world fields and MkwVkUiSnapshot.layout;
                                          3: MkwVkUiSurface.occlude and MKWVK_UI_EVENT_OCCLUDED;
                                          4: images, icons and canvases' draw lists;
                                          5: MkwVkUiSurface.billboard and metres_px;
@@ -24,7 +24,8 @@ extern "C" {
                                             fullscreen one (MkwVkUiSurface.fullscreen), and the move, resize and pointer
                                             events;
                                          7: MKWVK_UI_OCCLUDE_DEPTH, MkwVkUiSurface.point and metres;
-                                         8: MkwVkUiMod.name. All of it new in the Modding API's pull request, as
+                                         8: MkwVkUiMod.name;
+                                         9: MkwVkUiNode.text_align. All of it new in the Modding API's pull request, as
                                             MKWVK_API_VERSION 42 is: no released host has another) */
 
 /* The closed list of elements (spec 11.4): layout, content, input, surfaces. Their names in ui.c's table, in this order */
@@ -148,7 +149,8 @@ typedef struct MkwVkUiNode {
     int32_t noptions;
     uint8_t fit;              /* Image: MKWVK_UI_FIT_* (its tint: color and rgb) */
     uint8_t icon;             /* Icon: MKWVK_UI_ICON_* */
-    uint16_t pad_;
+    uint8_t text_align;       /* (9) Text: its lines across its box, MKWVK_UI_ALIGN_START..END (DEFAULT: the start) */
+    uint8_t pad_;
     int32_t image;            /* Image: an index into MkwVkUiSnapshot.images; -1 none */
     const MkwVkUiDrawList *draw;   /* Canvas: its draw list, NULL none (nothing drawn) */
 } MkwVkUiNode;

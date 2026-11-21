@@ -69,7 +69,7 @@ declare module "longshot/ui" {
   /** What every input takes: focus is the game's (controller, keyboard, mouse), a mod only hints. */
   export interface InputProps {
     disabled?: boolean;
-    /** Shown in the menu's help box while it has the focus (1 KiB). */
+    /** Shown while it has the focus (1 KiB): in the menu's help box by a window, in a fullscreen window's status bar. */
     help?: string;
     focusKey?: string;
     autoFocus?: boolean;
@@ -139,8 +139,11 @@ declare module "longshot/ui" {
     size?: TextSize;
     weight?: Weight;
     outline?: boolean;
-    /** Default true. */
+    /** Default true, but for a Button's or a Badge's label: one line. With false, each line of it on one line, cut with an
+     *  ellipsis where it passes its box. */
     wrap?: boolean;
+    /** Its lines across its box (default "start"): "end" for a number in a column, its right edge on the column's. */
+    textAlign?: "start" | "center" | "end";
     /** Plain text: strings and numbers (4 KiB). */
     children?: TextNode;
   }
@@ -325,9 +328,12 @@ declare module "longshot/ui" {
     /** The player may resize it by its bottom-right corner; its width and height are then the player's until the mod's
      *  change. */
     resizable?: boolean;
-    /** It fills the whole screen (an ultrawide's too), under the title bar the game draws with the mod's name and its close
-     *  box; the player can neither drag nor resize it, and x, y, width, height and resizable are not used while it is set.
-     *  For a window the player opened on purpose (a key of the mod's), usually mounted with focus: true. */
+    /** It fills the whole screen (an ultrawide's too), between the title bar the game draws with the mod's name and its
+     *  close box and a status bar at the bottom where the game shows the focused control's help and the prompts (1920 x
+     *  940 of body on a 16:9 screen at the default menu size: its onLayout says the size); the player can neither drag nor
+     *  resize it, and x, y, width, height and resizable are not used while it is set. For a window the player opened on
+     *  purpose (a key of the mod's), usually mounted with focus: true. The controller's shoulder buttons (PageUp and
+     *  PageDown) switch its Tabs. */
     fullscreen?: boolean;
     /** The player dropped it there (its title bar dragged): its frame's top-left, kept on the screen. Keep it (storage) and
      *  give it back as x and y to open it there again. */

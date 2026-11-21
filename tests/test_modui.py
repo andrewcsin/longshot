@@ -232,6 +232,33 @@ def source_checks():
     check(re.search(r"if \(modui_images_frame\(\)\) dirty = 1;.*?\n\s*if \(!dirty(?: && !moved)?\) return;", end, re.S),
           "host/modapi/ui.c: modui_frame_end does not take the decoded images before it decides on a snapshot")
 
+    # (a fullscreen window: its body ends above its status bar, the prompt strip's height at the menu's size, and its focused
+    # control's help is drawn there, never in a box over its body; the shoulders switch its tabs before they move between
+    # windows; a Text that does not wrap is cut with an ellipsis, its lines placed by its textAlign)
+    whole = block(modui, "void modui_draw(ui::Ctx& c, bool menu_open) {")
+    check("ui::prompt_bar_top(c)" in whole and "modui::window_frame_full(scr.v, status_h)" in whole
+          and "scr.v.h - modui::kTitleBar - status_h" in whole,
+          "gpu/vk/vk_modui.cpp: a fullscreen window's body does not end above the status bar (the prompt strip)")
+    check(whole.index("if (full) {") < whole.index("status_help = node") < whole.index("} else if (node >= 0 && snap->nodes[node].help")
+          and "ellipsized(c.f.body, px, status_help" in whole,
+          "gpu/vk/vk_modui.cpp: a fullscreen window's help is drawn over its body, not in its status bar")
+    tick = block(modui, "void modui_tick() {")
+    check(tick.index("tabs_by_shoulders() && shoulder_tabs(") < tick.index("focus_window(can["),
+          "gpu/vk/vk_modui.cpp: the shoulders do not switch a fullscreen window's tabs")
+    node_draw = block(modui, "void draw_node(Draw& d, int node, ImU32 ink, bool bare) {")
+    text = node_draw[node_draw.index("case MKWVK_UI_TEXT: {"):node_draw.index("case MKWVK_UI_SECTION:")]
+    check("modui::text_wraps(*snap, node)" in text and "n.text_align" in text,
+          "gpu/vk/vk_modui.cpp: a Text's wrap is not modui::text_wraps's (a Button's label one line) or its textAlign is not read")
+    check("ellipsized(f, p, b0, e0, w)" in block(modui, "void text_lines("),
+          "gpu/vk/vk_modui.cpp: a Text that does not wrap is not cut with an ellipsis")
+    layout = read("gpu/vk/modui_layout.cpp")
+    check("text_wraps(s_, node)" in block(layout, "void Layout::text_size("),
+          "gpu/vk/modui_layout.cpp: a Text is measured with another wrap than it is drawn with")
+    fake = read("modapi/packages/mod-tools/lib/fake-ui.js")
+    status = re.search(r"constexpr float kStatusBar = (\d+);", read("gpu/vk/modui_layout.h"))
+    check(status and "FULLSCREEN_BODY = Object.freeze({ width: 1920, height: 1080 - 54 - %s })" % status.group(1) in fake,
+          "fake-ui.js FULLSCREEN_BODY is not the renderer's fullscreen body (1080 less kTitleBar and kStatusBar)")
+
     build = read("nx2/build.py")
     check(re.search(r'imgui_users = \([^)]*"vk_modui.cpp"', build), "nx2/build.py: vk_modui.cpp is not built with Dear ImGui")
 

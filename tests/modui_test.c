@@ -472,11 +472,23 @@ int main(int argc, char **argv) {
     CHECK(s2 && s2 != s1 && s2->serial > s1->serial && !strcmp(by_id(s2, "a", 3)->text, "changed"));
     CHECK(frame() == s2);   /* (nothing changed: no new snapshot) */
 
+    /* ---- (9) a Text's textAlign: its lines across its box; set, then taken off (the start again) ---- */
+    CHECK(commit(a, "[[\"set\",3,{\"textAlign\":\"end\",\"wrap\":false}]]"));
+    const MkwVkUiNode *aligned = by_id(frame(), "a", 3);
+    CHECK(aligned->text_align == MKWVK_UI_ALIGN_END && (aligned->flags & MKWVK_UI_FLAG_HAS_WRAP) &&
+          !(aligned->flags & MKWVK_UI_FLAG_WRAP));
+    CHECK(commit(a, "[[\"set\",3,{\"textAlign\":\"center\"}]]"));
+    CHECK(by_id(frame(), "a", 3)->text_align == MKWVK_UI_ALIGN_CENTER);
+    CHECK(commit(a, "[[\"set\",3,{\"textAlign\":null,\"wrap\":null}]]"));
+    CHECK(by_id(frame(), "a", 3)->text_align == MKWVK_UI_ALIGN_DEFAULT);
+
     /* ---- refusals: a fault each, nothing changed ---- */
     CHECK(refused(a, "[[\"create\",10,\"Marquee\",{}]]"));
     CHECK(refused(a, "[[\"create\",10,\"Text\",{\"onPress\":true}]]"));
     CHECK(refused(a, "[[\"create\",10,\"Text\",{\"color\":\"red\"}]]"));
     CHECK(refused(a, "[[\"create\",10,\"Text\",{\"fontFamily\":\"serif\"}]]"));
+    CHECK(refused(a, "[[\"create\",10,\"Text\",{\"textAlign\":\"stretch\"}]]"));   /* (start, center or end) */
+    CHECK(refused(a, "[[\"create\",10,\"Row\",{\"textAlign\":\"end\"}]]"));      /* (a Text's only) */
     CHECK(refused(a, "[[\"create\",10,\"Button\",{\"onPress\":\"yes\"}]]"));
     CHECK(refused(a, "[[\"create\",10,\"Row\",{\"gap\":-1}]]"));
     CHECK(refused(a, "[[\"create\",10,\"World\",{\"at\":\"here\"}]]"));

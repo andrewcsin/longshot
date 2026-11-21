@@ -408,13 +408,38 @@ Rect px_rect(const Draw& d, const Rect& r) {
     return Rect{a.x, a.y, r.w * d.scr.scale, r.h * d.scr.scale};
 }
 
+/// A line of text cut to w pixels at px: itself when it fits, else its longest start (whole UTF-8 letters, no space at its
+/// end) and an ellipsis ("..." when the font has no U+2026)
+std::string ellipsized(ImFont* f, float px, const char* b, const char* e, float w) {
+    if (f->CalcTextSizeA(px, FLT_MAX, 0, b, e).x <= w + 0.5f) return std::string(b, e);
+    const char* dots = f->IsGlyphInFont((ImWchar)0x2026) ? "\xe2\x80\xa6" : "...";
+    const float dw = f->CalcTextSizeA(px, FLT_MAX, 0, dots).x;
+    const char* cut = b;
+    float used = 0;
+    for (const char* p = b; p < e;) {   // (the last letter's end that still fits with the dots: each letter's width added)
+        const char* q = p + 1;
+        while (q < e && ((unsigned char)*q & 0xC0) == 0x80) q++;
+        used += f->CalcTextSizeA(px, FLT_MAX, 0, p, q).x;
+        if (used + dw > w + 0.5f) break;
+        cut = p = q;
+    }
+    while (cut > b && cut[-1] == ' ') cut--;
+    return std::string(b, cut) + dots;
+}
+
+/// A Text's lines in r: wrapped to its width, or each on one line cut with an ellipsis (wrap false); align its lines across
+/// (MKWVK_UI_ALIGN_START..END; DEFAULT the start)
 void text_lines(const Draw& d, ImFont* f, float vpx, Rect r, ImU32 col, const char* t, size_t n, bool wrap, bool outline,
-                bool centre = false) {
+                int align = MKWVK_UI_ALIGN_START) {
     const float p = vpx * d.scr.scale;
     float y = d.scr.oy + r.y * d.scr.scale;
     const float x0 = d.scr.ox + r.x * d.scr.scale, w = r.w * d.scr.scale;
-    each_line(Lines{f, p, wrap ? w + 0.5f : 0}, t, t + n, [&](const char* b, const char* e) {
-        const float x = centre ? x0 + (w - f->CalcTextSizeA(p, FLT_MAX, 0, b, e).x) * 0.5f : x0;
+    each_line(Lines{f, p, wrap ? w + 0.5f : 0}, t, t + n, [&](const char* b0, const char* e0) {
+        std::string cut;
+        const char *b = b0, *e = e0;
+        if (!wrap) cut = ellipsized(f, p, b0, e0, w), b = cut.data(), e = cut.data() + cut.size();
+        const float lw = align == MKWVK_UI_ALIGN_CENTER || align == MKWVK_UI_ALIGN_END ? f->CalcTextSizeA(p, FLT_MAX, 0, b, e).x : 0;
+        const float x = align == MKWVK_UI_ALIGN_CENTER ? x0 + (w - lw) * 0.5f : align == MKWVK_UI_ALIGN_END ? x0 + w - lw : x0;
         if (outline) {
             const float o = std::max(1.0f, d.scr.scale * 1.5f);
             for (int dy = -1; dy <= 1; dy++)
@@ -632,10 +657,10 @@ void draw_node(Draw& d, int node, ImU32 ink, bool bare) {
     dl->PushClipRect(ImVec2(clip.x, clip.y), ImVec2(clip.x + clip.w, clip.y + clip.h), true);
     switch (n.type) {
     case MKWVK_UI_TEXT: {
-        const bool wrap = !(n.flags & MKWVK_UI_FLAG_HAS_WRAP) || (n.flags & MKWVK_UI_FLAG_WRAP);
+        const bool wrap = modui::text_wraps(*snap, node);
         ImFont* f = (n.flags & MKWVK_UI_FLAG_BOLD) ? d.k.f.strong : d.k.f.body;
         text_lines(d, f, modui::text_px(*snap, node), L.box, color_of(n, ink), n.text ? n.text : "", n.text_len, wrap,
-                   bare || (n.flags & MKWVK_UI_FLAG_OUTLINE));
+                   bare || (n.flags & MKWVK_UI_FLAG_OUTLINE), n.text_align ? n.text_align : (int)MKWVK_UI_ALIGN_START);
         break;
     }
     case MKWVK_UI_SECTION:
@@ -845,10 +870,18 @@ void draw_node(Draw& d, int node, ImU32 ink, bool bare) {
             draw_children(d, node, ink, bare && !(n.flags & MKWVK_UI_FLAG_OUTLINE));
         }
         if (L.content_h > L.box.h + 0.5f) {   // (the scroll bar, as the menu's)
-            const float span = r.h, first = scroll_px.count(key) ? scroll_px[key] : 0;
-            const float y0 = r.y + span * first / L.content_h, y1 = r.y + span * std::min(1.0f, (first + L.box.h) / L.content_h);
-            dl->AddRectFilled(ImVec2(b.x - 4 * s, a.y), ImVec2(b.x, b.y), ui::rgba(0, 0, 0, 140), 2 * s);
-            dl->AddRectFilled(ImVec2(b.x - 4 * s, y0), ImVec2(b.x, y1), ui::kAccent, 2 * s);
+            // (in the middle of its right padding when it has room for it, inside its top and bottom padding: clear of
+            // its outline and of what scrolls; at its right edge when it has none)
+            float pad[4];
+            modui::padding_of(n, pad);
+            const float k = d.scr.scale;
+            const bool roomy = pad[1] * k >= 4 * s + 4 * k;
+            const float x1 = roomy ? b.x - (pad[1] * k - 4 * s) * 0.5f : b.x, x0 = x1 - 4 * s;
+            const float top = roomy ? a.y + pad[0] * k : a.y, bottom = roomy ? b.y - pad[2] * k : b.y, span = std::max(0.0f, bottom - top);
+            const float first = scroll_px.count(key) ? scroll_px[key] : 0;
+            const float y0 = top + span * first / L.content_h, y1 = top + span * std::min(1.0f, (first + L.box.h) / L.content_h);
+            dl->AddRectFilled(ImVec2(x0, top), ImVec2(x1, bottom), ui::rgba(0, 0, 0, 140), 2 * s);
+            dl->AddRectFilled(ImVec2(x0, y0), ImVec2(x1, y1), ui::kAccent, 2 * s);
         }
         if (d.collect) scrollables.push_back(Scrollable{key, r, std::max(0.0f, L.content_h - L.box.h)});
         break;
@@ -1204,6 +1237,42 @@ bool modui_shown() {
 }
 
 // doc: docs/dev/reference/architecture.md#mod-ui-in-the-renderer (rules 1 and 2: the snapshot until the next call; nothing without one)
+/// Whether the shoulder buttons switch the focused window's Tabs rather than move to the next window open: in a fullscreen
+/// window (it covers the others), or when no other window is open
+bool tabs_by_shoulders() {
+    const MkwVkUiSurface* sf = window_surface(focus_win);
+    if (sf && sf->fullscreen) return true;
+    int open = 0;
+    for (const std::string& wk : window_order) open += window_surface(wk) && !closing.count(wk) ? 1 : 0;
+    return open <= 1;
+}
+
+/// The shoulders in a window with Tabs (tabs_by_shoulders): the Tabs that holds the focused control, else the first one
+/// shown, to its tab before (dir -1) or after (1), round at the ends, as a click on that tab's title. False: none shown
+bool shoulder_tabs(int dir) {
+    uint64_t tabs = 0;
+    const int node = node_of(focus_node);
+    for (int p = node >= 0 ? snap->nodes[node].parent : -1; p >= 0 && !tabs; p = snap->nodes[p].parent)
+        if (snap->nodes[p].type == MKWVK_UI_TABS) tabs = key_of(p);
+    if (node >= 0 && snap->nodes[node].type == MKWVK_UI_TABS) tabs = focus_node;
+    for (const Focusable& f : focusables)
+        if (!tabs && f.type == MKWVK_UI_TABS) tabs = f.key;
+    const int t = tabs ? node_of(tabs) : -1;
+    if (t < 0) return false;
+    const MkwVkUiNode& n = snap->nodes[t];
+    int count = 0, shown = 0;
+    for (int ch = n.first; ch >= 0; ch = snap->nodes[ch].next) count++;
+    if (count < 2) return true;
+    if (n.flags & MKWVK_UI_FLAG_HAS_SELECTED) shown = n.selected;
+    else if (const auto it = tab_sel.find(tabs); it != tab_sel.end()) shown = it->second;
+    const int to = ((std::clamp(shown, 0, count - 1) + dir) % count + count) % count;
+    for (const Focusable& f : focusables)   // (the focus to its title, when the focus was on the strip: it follows)
+        if (f.key == tabs && f.item == to && focus_node == tabs) set_focus(f.key, f.item, f.fkey);
+    if (!(n.flags & MKWVK_UI_FLAG_HAS_SELECTED)) tab_sel[tabs] = to;
+    change_number(tabs, to);
+    return true;
+}
+
 void modui_tick() {
     if (!host || host->version < 37 || !host->ui_snapshot) return;   // (gate 5: with no mod UI, this call returns NULL)
     const MkwVkUiSnapshot* s = host->ui_snapshot();
@@ -1407,7 +1476,16 @@ void modui_tick() {
         close_window(focus_win);
         return;
     }
-    if (pad(HOS_PAD_LSHOULDER) || pad(HOS_PAD_RSHOULDER)) {   // (the next window open: the player is in the mods' windows)
+    // (the shoulders: a fullscreen window's tabs, or a lone window's; else the next window open, the player is in the mods'
+    // windows. PageUp and PageDown switch the tabs from the keyboard)
+    const bool pg_up = key(VK_PRIOR), pg_down = key(VK_NEXT);
+    if ((pg_up || pg_down) && !pad(HOS_PAD_LSHOULDER) && !pad(HOS_PAD_RSHOULDER)) {
+        shoulder_tabs(pg_down ? 1 : -1);
+        return;
+    }
+    if ((pad(HOS_PAD_LSHOULDER) || pad(HOS_PAD_RSHOULDER)) && tabs_by_shoulders() && shoulder_tabs(pad(HOS_PAD_RSHOULDER) ? 1 : -1))
+        return;
+    if (pad(HOS_PAD_LSHOULDER) || pad(HOS_PAD_RSHOULDER)) {
         std::vector<std::string> can;
         for (const std::string& wk : window_order)
             if (window_surface(wk) && !closing.count(wk)) can.push_back(wk);
@@ -1626,6 +1704,9 @@ void modui_draw(ui::Ctx& c, bool menu_open) {
     drawn.clear();
     drawn_w = c.w, drawn_h = c.h;
     drawn_ox = scr.ox, drawn_oy = scr.oy;
+    const char* status_help = nullptr;   // (a focused fullscreen window's: its status bar (pixels) and its control's help)
+    Rect status_bar{};
+    bool window_tabs = false;            // (the focused window shows a Tabs: the shoulders switch it)
     for (const std::string& wk : window_order) {
         const MkwVkUiSurface* sf = window_surface(wk);
         if (!sf || closing.count(wk)) continue;
@@ -1646,7 +1727,10 @@ void modui_draw(ui::Ctx& c, bool menu_open) {
         if (wp.sized && !full) modui::window_size_clamp(scr.v, &w, &sized_h);
         float cw = 0, ch = 0;
         lay.measure(sf->root, w, -1, &cw, &ch);
-        const float body_h = full ? std::max(0.0f, scr.v.h - modui::kTitleBar)
+        // (a fullscreen one's body ends above its status bar, where the prompt strip is: the strip's height at the menu's
+        // size, so the game's help and prompts are never over its content)
+        const float status_h = full ? std::ceil(scr.v.y + scr.v.h - (ui::prompt_bar_top(c) - scr.oy) / scr.scale - 0.01f) : 0;
+        const float body_h = full ? std::max(0.0f, scr.v.h - modui::kTitleBar - status_h)
                            : wp.sized ? sized_h : std::min(most_h - modui::kTitleBar, mh >= 0 ? mh : ch);
         // (its place: its x and y props, or where the player dropped it, kept on the screen; else its cascade place, from
         // when it opened, never its place in the order, so a click does not move it)
@@ -1654,7 +1738,7 @@ void modui_draw(ui::Ctx& c, bool menu_open) {
         const modui::WindowFrame cascade = modui::window_frame(scr.v, w, body_h, slot == cascade_slot.end() ? 0 : slot->second);
         const float x = wp.moved ? wp.x : (sf->placed & MKWVK_UI_PLACED_X) ? sf->x : cascade.frame.x;
         const float y = wp.moved ? wp.y : (sf->placed & MKWVK_UI_PLACED_Y) ? sf->y : cascade.frame.y;
-        const modui::WindowFrame vf = full ? modui::window_frame_full(scr.v)
+        const modui::WindowFrame vf = full ? modui::window_frame_full(scr.v, status_h)
                                            : modui::window_frame_at(scr.v, x, y, w, body_h, sf->resizable != 0);
         const Rect frame = vf.frame, body = vf.body;
         drawn.push_back(DrawnWindow{wk, modui::scaled(vf, scr.scale, scr.ox, scr.oy), vf});   // (the mouse's: modui_tick)
@@ -1742,8 +1826,12 @@ void modui_draw(ui::Ctx& c, bool menu_open) {
                                        : std::max(0.0f, ch - body_h);
             if (delta != 0)
                 scroll_px[sk] = std::clamp((scroll_px.count(sk) ? scroll_px[sk] : 0) + delta / scr.scale, 0.0f, most);
-            // its help, in the menu's help box under the window (over it when there is no room)
-            if (node >= 0 && snap->nodes[node].help && *snap->nodes[node].help) {
+            // its help: a fullscreen window's in its status bar, beside the prompts (drawn with them, below); another's in
+            // the menu's help box under the window (over it when there is no room)
+            if (full) {
+                status_help = node >= 0 && snap->nodes[node].help ? snap->nodes[node].help : "";
+                status_bar = px_rect(d, vf.status);
+            } else if (node >= 0 && snap->nodes[node].help && *snap->nodes[node].help) {
                 const char* help = snap->nodes[node].help;
                 const float hw = fp.w, pad = 24 * s, p = 18 * s;
                 int lines = 0;
@@ -1775,7 +1863,8 @@ void modui_draw(ui::Ctx& c, bool menu_open) {
     if (!focus_win.empty() && !menu_open) {
         const int fi = focused_index();
         const int t = fi >= 0 ? focusables[(size_t)fi].type : 0;
-        ui::Prompt list[4];
+        for (const Focusable& f : focusables) window_tabs |= f.type == MKWVK_UI_TABS;
+        ui::Prompt list[5];
         int n = 0;
         if (editing) {
             list[n++] = {ui::kConfirm, "Done"}, list[n++] = {ui::kBack, "Cancel"};
@@ -1783,7 +1872,21 @@ void modui_draw(ui::Ctx& c, bool menu_open) {
             list[n++] = {ui::kUpDown, "Choose"};
             if (t == MKWVK_UI_CHOICE || t == MKWVK_UI_SLIDER || t == MKWVK_UI_TOGGLE) list[n++] = {ui::kLeftRight, "Change"};
             if (t && t != MKWVK_UI_SLIDER) list[n++] = {ui::kConfirm, t == MKWVK_UI_TEXT_INPUT ? "Type" : "Select"};
+            if (window_tabs && tabs_by_shoulders()) list[n++] = {ui::kTabs, "Tab"};
             list[n++] = {ui::kBack, "Close"};
+        }
+        if (status_help) {   // (a fullscreen window's status bar: across the screen, its help at the left on one line)
+            const float s = c.s, px = 17 * s, ph = px + 10 * s, py = c.h - c.safe - ph;
+            c.d->AddRectFilled(ImVec2(status_bar.x, status_bar.y), ImVec2(status_bar.x + status_bar.w, c.h), ui::kBar);
+            c.d->AddLine(ImVec2(status_bar.x, status_bar.y), ImVec2(status_bar.x + status_bar.w, status_bar.y),
+                         ui::alpha(ui::kEdge, 0.8f), std::max(1.0f, s));
+            const float pw = std::min(ui::prompts(c, ImVec2(0, 0), list, n, false), c.w - 2 * c.safe - 20 * s);
+            const float x0 = std::max(status_bar.x, c.safe), x1 = c.w - c.safe - pw - 34 * s - 80 * s;
+            if (*status_help && x1 > x0 + 40 * s) {
+                const char* e = strchr(status_help, '\n');
+                const std::string line = ellipsized(c.f.body, px, status_help, e ? e : status_help + strlen(status_help), x1 - x0);
+                c.d->AddText(c.f.body, px, ImVec2(x0, ui::mid_top(c.f.body, px, py + ph * 0.5f)), ui::kInk, line.c_str());
+            }
         }
         ui::prompt_bar(c, list, n);
     }

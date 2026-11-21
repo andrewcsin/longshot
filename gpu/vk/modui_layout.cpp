@@ -51,6 +51,12 @@ float text_px(const MkwVkUiSnapshot& s, int node) {
     return kTextBody;
 }
 
+bool text_wraps(const MkwVkUiSnapshot& s, int node) {
+    const MkwVkUiNode& n = s.nodes[node];
+    if (n.flags & MKWVK_UI_FLAG_HAS_WRAP) return (n.flags & MKWVK_UI_FLAG_WRAP) != 0;
+    return !(n.parent >= 0 && (s.nodes[n.parent].type == MKWVK_UI_BUTTON || s.nodes[n.parent].type == MKWVK_UI_BADGE));
+}
+
 bool horizontal(int t) { return t == MKWVK_UI_ROW || t == MKWVK_UI_BUTTON || t == MKWVK_UI_BADGE; }
 
 void padding_of(const MkwVkUiNode& n, float out[4]) {
@@ -89,7 +95,7 @@ static void measure_text(const TextMeasure& m, const char* t, size_t n, float px
 
 void Layout::text_size(int node, float max_w, float* w, float* h) {
     const MkwVkUiNode& n = s_.nodes[node];
-    const bool wrap = !(n.flags & MKWVK_UI_FLAG_HAS_WRAP) || (n.flags & MKWVK_UI_FLAG_WRAP);
+    const bool wrap = text_wraps(s_, node);
     measure_text(m_, n.text ? n.text : "", n.text_len, text_px(s_, node), (n.flags & MKWVK_UI_FLAG_BOLD) != 0,
                  wrap && !unlimited(max_w) ? max_w : 0, w, h);
 }
@@ -510,8 +516,12 @@ WindowFrame window_frame_at(const Rect& v, float x, float y, float w, float body
     return f;
 }
 
-WindowFrame window_frame_full(const Rect& v) {
-    return window_frame_at(v, v.x, v.y, v.w, std::max(0.0f, v.h - kTitleBar), false);
+WindowFrame window_frame_full(const Rect& v, float status_h) {
+    status_h = std::clamp(status_h, 0.0f, std::max(0.0f, v.h - kTitleBar));
+    WindowFrame f = window_frame_at(v, v.x, v.y, v.w, std::max(0.0f, v.h - kTitleBar - status_h), false);
+    f.frame.h = v.h;   // (the frame is the whole screen; the status bar its bottom, under the body)
+    f.status = Rect{v.x, f.body.y + f.body.h, v.w, status_h};
+    return f;
 }
 
 void window_size_clamp(const Rect& v, float* w, float* body_h) {
@@ -535,7 +545,8 @@ int window_at(const std::vector<WindowFrame>& frames, float x, float y, int* par
 
 WindowFrame scaled(const WindowFrame& f, float scale, float ox, float oy) {
     const auto s = [&](const Rect& r) { return Rect{ox + r.x * scale, oy + r.y * scale, r.w * scale, r.h * scale}; };
-    return WindowFrame{s(f.frame), s(f.title), s(f.close), s(f.body), f.grip.w > 0 ? s(f.grip) : Rect{}};
+    return WindowFrame{s(f.frame), s(f.title), s(f.close), s(f.body), f.grip.w > 0 ? s(f.grip) : Rect{},
+                       f.status.h > 0 ? s(f.status) : Rect{}};
 }
 
 int nav(const std::vector<Rect>& rects, int cur, int dir) {

@@ -64,6 +64,10 @@ struct Laid {
 
 /// The text size of a Text (or an Icon's), in virtual px
 float text_px(const MkwVkUiSnapshot& s, int node);
+/// Whether a Text wraps to its box: its wrap prop, else true, but for a Button's or a Badge's label, one line (a label cut
+/// with an ellipsis when its box is narrower, never broken across lines). One that does not wrap is drawn on one line a
+/// line of its text, cut with an ellipsis where it passes its box
+bool text_wraps(const MkwVkUiSnapshot& s, int node);
 /// Whether an element's children run along x (Row, Button, Badge) or y (the rest that hold children)
 bool horizontal(int type);
 /// An element's padding (top, right, bottom, left) and its gap, its own or its default
@@ -154,8 +158,13 @@ std::vector<Rect> hud_stack(int region, Rect cell, const std::vector<Rect>& size
 /// area (the title bar's height square at its right end: larger than the box drawn in it) and its body
 struct WindowFrame {
     Rect frame, title, close, body;
-    Rect grip;   // (a resizable window's corner, inside its body's bottom right: empty when it is not resizable)
+    Rect grip;     // (a resizable window's corner, inside its body's bottom right: empty when it is not resizable)
+    Rect status;   // (a fullscreen window's status bar under its body: the focused control's help and the prompts; else empty)
 };
+/// A fullscreen window's status bar at the default menu size (the prompt strip's height, vk_ui.h prompt_bar_top: at 1080
+/// lines 27 px of margin, 27 points of prompts and 12 of room, 1.5 virtual px a point), whole virtual px. A larger menu size
+/// makes it taller (the renderer measures it): the body's size, as onLayout says it, is the one to use
+constexpr float kStatusBar = 86;
 constexpr int kCascadeSlots = 6;         // (windows open together are offset 40 px each, from the middle, in 6 places)
 /// A window of width w and body height body_h in the screen's virtual space v, at its cascade slot (0 to 5: kept from
 /// when it opened, never from the windows' order, so a window brought to the front by a click does not move)
@@ -164,8 +173,9 @@ WindowFrame window_frame(const Rect& v, float w, float body_h, int slot);
 /// dropped it), kept on the screen v: moved in so its title bar is all inside (a frame larger than the screen at its
 /// top-left). resizable: with its grip
 WindowFrame window_frame_at(const Rect& v, float x, float y, float w, float body_h, bool resizable);
-/// A fullscreen window's frame: the whole screen v, its title bar at the top and its body the rest (no grip)
-WindowFrame window_frame_full(const Rect& v);
+/// A fullscreen window's frame: the whole screen v, its title bar at the top, its status bar (status_h high) at the bottom
+/// and its body between them (no grip): nothing the game draws for it (the help, the prompts) is over its body
+WindowFrame window_frame_full(const Rect& v, float status_h = kStatusBar);
 constexpr float kGrip = 28;              // (a resizable window's corner, square)
 constexpr float kWindowMinW = 320, kWindowMinBody = 120;   // (the smallest a player resizes a window to)
 /// A window resized by the player to (w, body_h): kept between the smallest and the screen's room (v less 80 px each way)

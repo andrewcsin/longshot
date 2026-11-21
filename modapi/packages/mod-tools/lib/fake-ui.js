@@ -35,6 +35,9 @@ export const CAPS = Object.freeze({ nodes: 2000, ops: 4 * 2000 + 192, textBytes:
 // point may be: host/modapi/ui.c's WORLD_DISTANCE, WORLD_FADE_SHARE, WORLD_FAR_ORIGIN, MODUI_WORLD_FAR)
 const WORLD_DISTANCE = 30, WORLD_FADE_SHARE = 0.2, WORLD_FAR_ORIGIN = 1e6, WORLD_FAR = 1000;
 const OPTIONS_MAX = 64, OPTION_BYTES = 128;
+/** A fullscreen window's body on a 16:9 screen at the default menu size: 1080 less the title bar (54) and the status bar
+ *  under it (86: the prompts and the help; gpu/vk/modui_layout.h kTitleBar, kStatusBar) */
+export const FULLSCREEN_BODY = Object.freeze({ width: 1920, height: 1080 - 54 - 86 });
 
 const ALIGN = ["start", "center", "end", "stretch"];
 const JUSTIFY = ["start", "center", "end", "between", "around"];
@@ -114,6 +117,7 @@ const P = {
   onMove: ["event", 0, 0, set("Window")],
   onResize: ["event", 0, 0, set("Window")],
   onPointer: ["event", 0, 0, set("Canvas")],
+  textAlign: ["enum", 0, ANCHOR, set("Text")],
 };
 
 const bytes = (s) => Buffer.byteLength(s, "utf8");
@@ -838,6 +842,28 @@ export class FakeUi {
     return this.mounts().find((m) => m.surface === "window" && m.id === id) ?? null;
   }
 
+  /** A window's tree as it is now, as one batch of the channel's ops (create, text, insert, mount: no draw lists), the
+   *  text of JSON the game's host takes: what tests/test_modui_layout.py lays out with the game's own host and layout */
+  batch(id) {
+    const m = this._mounts.find((x) => x.surface === "window" && x.opts.id === id);
+    if (!m)
+      throw new Error(`no window "${id}" is mounted`);
+    const ops = [];
+    const walk = (nid) => {
+      const n = this._nodes.get(nid);
+      ops.push(["create", n.id, n.type, n.props]);
+      if (n.type === "Text")
+        ops.push(["text", n.id, n.text]);
+      for (const c of n.children) {
+        walk(c);
+        ops.push(["insert", n.id, c, 0]);
+      }
+    };
+    walk(m.node);
+    ops.push(["mount", m.node, "window", m.opts]);
+    return JSON.stringify(ops);
+  }
+
   /** The windows shown (mounted and not closed by the player) */
   windows() {
     return this.mounts().filter((m) => m.surface === "window" && m.open);
@@ -1071,14 +1097,14 @@ export class FakeUi {
   }
 
   /** The game lays a node out at size (the size its onLayout hears); a fullscreen Window's, left out, is the screen's: its
-   *  body under the title bar, 1920 x 1026 */
+   *  body between the title bar and the status bar, 1920 x 940 (FULLSCREEN_BODY) */
   layout(target, size) {
     if (!size) {
       const n = typeof target === "object" && target !== null && !(target instanceof RegExp) && "id" in target
         && this._nodes.get(target.id)?.type === target.type ? this._raw(target) : this._raw(this.find(target));
       if (n.type !== "Window" || !n.props.fullscreen)
         throw new Error(`layout(): the ${n.type} (node ${n.id}) needs a size: only a fullscreen Window's is the screen's`);
-      size = { width: 1920, height: 1080 - 54 };
+      size = { ...FULLSCREEN_BODY };
     }
     this._post(target, "layout", { width: size.width, height: size.height });
     return this;

@@ -206,6 +206,9 @@ export interface FakeUi {
   mounts(): UiMount[];
   hud(): UiNode[];
   window(id: string): UiMount | null;
+  /** A window's tree as it is now, as one batch of ops (JSON text) the game's host takes: create, text, insert and mount,
+   *  no draw lists. The game's layout tests lay it out with the game's own code (tests/test_modui_layout.py). */
+  batch(id: string): string;
   /** The windows shown (not closed by the player). */
   windows(): UiMount[];
   settingsPage(): UiNode | null;
@@ -230,7 +233,7 @@ export interface FakeUi {
   focus(target: UiQuery | UiNode): this;
   blur(target: UiQuery | UiNode): this;
   /** The game lays a node out at `size`: its onLayout hears it next frame. A fullscreen Window's, left out, is the screen's
-   *  (its body under the title bar: 1920 x 1026). */
+   *  (its body between the title bar and the status bar: 1920 x 940). */
   layout(target: UiQuery | UiNode, size?: { width: number; height: number }): this;
   /** The player closes a window: hidden at once, the game has the input back; the mod hears `close` next frame. */
   close(windowId: string): this;

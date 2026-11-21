@@ -52,7 +52,7 @@ enum {
     P_DISABLED, P_FOCUS_KEY, P_AUTO_FOCUS, P_SRC, P_NAME, P_ACTION, P_KEY, P_REGION, P_ANCHOR, P_MARGIN, P_ID,
     P_AT, P_OFFSET, P_MAX_DISTANCE, P_FADE, P_OCCLUDE, P_BILLBOARD, P_METRES, P_FIT, P_TINT,
     P_ON_PRESS, P_ON_CHANGE, P_ON_SUBMIT, P_ON_FOCUS, P_ON_BLUR, P_ON_CLOSE, P_ON_LAYOUT,
-    P_X, P_Y, P_RESIZABLE, P_FULLSCREEN, P_ON_MOVE, P_ON_RESIZE, P_ON_POINTER,
+    P_X, P_Y, P_RESIZABLE, P_FULLSCREEN, P_ON_MOVE, P_ON_RESIZE, P_ON_POINTER, P_TEXT_ALIGN,
     P_COUNT
 };
 
@@ -146,6 +146,8 @@ static const Prop props_table[P_COUNT] = {
     [P_ON_MOVE] = {"onMove", K_EVENT, -1, MKWVK_UI_WANT_MOVE, 0, NULL, E(WINDOW)},
     [P_ON_RESIZE] = {"onResize", K_EVENT, -1, MKWVK_UI_WANT_RESIZE, 0, NULL, E(WINDOW)},
     [P_ON_POINTER] = {"onPointer", K_EVENT, -1, MKWVK_UI_WANT_POINTER, 0, NULL, E(CANVAS)},
+    /* (a Text's lines across its box: a number in a column ends at its right edge) */
+    [P_TEXT_ALIGN] = {"textAlign", K_ENUM, -1, 0, 0, anchor_names, E(TEXT)},
 };
 _Static_assert(P_COUNT <= 64, "UiProps.has holds a bit a prop");
 
@@ -500,6 +502,7 @@ static void clear_prop(UiProps *p, int k) {
     case P_Y: p->y = 0; break;
     case P_RESIZABLE: p->resizable = 0; break;
     case P_FULLSCREEN: p->fullscreen = 0; break;
+    case P_TEXT_ALIGN: n->text_align = MKWVK_UI_ALIGN_DEFAULT; break;
     case P_FIT: n->fit = MKWVK_UI_FIT_CONTAIN; break;
     case P_TINT: n->color = MKWVK_UI_COLOR_DEFAULT, n->rgb = 0; break;
     default:
@@ -658,6 +661,7 @@ static int apply_prop(Batch *b, UiProps *p, int t, const char *name, const ModJs
         case P_ACTION: n->prompt = (uint8_t)e; break;
         case P_REGION: p->region = (uint8_t)e; break;
         case P_ANCHOR: p->anchor = (uint8_t)(e + 1); break;
+        case P_TEXT_ALIGN: n->text_align = (uint8_t)(e + 1); break;
         case P_OCCLUDE: p->occlude = (uint8_t)e; break;
         case P_FIT: n->fit = (uint8_t)e; break;
         }

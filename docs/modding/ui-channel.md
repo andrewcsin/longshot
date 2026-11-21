@@ -151,7 +151,7 @@ along its parent's axis) and `onLayout`.
 | `Tabs` | `selected` (index), `gap`, `padding`, `align`, `onChange` | `Tab` only | a strip of the tabs' titles, the one shown in gold |
 | `Tab` | `title`, `gap`, `padding`, `align`, `justify` | any (inside `Tabs`) | a column |
 | `Section` | `title`, `color`, `gap`, `padding`, `align`, `justify`, `outline` | any | a titled column (the title in the accent colour, a line under it) |
-| `Text` | `color`, `size`, `weight`, `outline`, `wrap` (default true); its text by the `text` op | none | the menu's font |
+| `Text` | `color`, `size`, `weight`, `outline`, `wrap` (default true, but false for a `Button`'s or `Badge`'s label: one line, cut with an ellipsis past its box), `textAlign` (`"start"`, `"center"`, `"end"`: its lines across its box, `MkwVkUiNode.text_align`); its text by the `text` op | none | the menu's font |
 | `Image` | `src` (a PNG of the mod's folder), `fit` (`"contain"`, `"cover"`, `"fill"`, `"none"`), `tint` (a colour) | none | its picture ([Images](#images)); its place, a dark cell, while it loads or when it failed |
 | `Icon` | `name` (a built-in icon), `color`, `size` | none | the icon's shapes (`gpu/vk/modui_icons.cpp`) in a square |
 | `Badge` | `color`, `padding`, `outline` | its label | a pill, its text small |
@@ -166,11 +166,11 @@ along its parent's axis) and `onLayout`.
 | `Keybind` | `label`, `value` (a key's name), and the input props | none | a key cap; "Press a key" while it waits |
 | `List` | `selected` (index), `gap`, `padding`, `align`, `onPress`, `onChange`, the input props | its items | a column that scrolls, each item focusable |
 | `Hud` | `region`, `anchor`, `margin`, `gap`, `padding`, `align`, `justify`, `outline` | any | (mounted on the HUD) |
-| `Window` | `id`, `title`, `width`, `height` (its body's), `x`, `y` (its frame's top-left, 0 to 8192: kept on the screen; left out, the cascade's place), `resizable` (bool: a grip in its bottom-right corner), `fullscreen` (bool: the whole screen under its title bar; `x`, `y`, `width`, `height` and `resizable` unused, never dragged or resized), `gap`, `padding`, `align`, `justify`, `onClose`, `onMove`, `onResize` | any | (mounted as a window) |
+| `Window` | `id`, `title`, `width`, `height` (its body's), `x`, `y` (its frame's top-left, 0 to 8192: kept on the screen; left out, the cascade's place), `resizable` (bool: a grip in its bottom-right corner), `fullscreen` (bool: the whole screen, its body between its title bar and a status bar the renderer draws at the bottom, the prompt strip's height at the menu's size (`modui::kStatusBar`, 86 at the default: a 1920 x 940 body on 16:9), with the focused control's help and the prompts; `x`, `y`, `width`, `height` and `resizable` unused, never dragged or resized), `gap`, `padding`, `align`, `justify`, `onClose`, `onMove`, `onResize` | any | (mounted as a window) |
 | `SettingsPage` | `gap`, `padding`, `align`, `justify` | any | (mounted as the settings page) |
 | `World` | `at` (`{x, y, z}`, metres, each within 1e6 of the origin; or `{actor: {id, generation}}`, an Actor handle's), `offset` (`{x, y, z}`, metres, each -100 to 100), `maxDistance` (0.5 to 1000 m, default 30), `fade` (0 to 1000 m, default a fifth of maxDistance), `occlude` (`"hide"`, the default, `"fade"`, `"none"` or `"depth"`; `true` is `"hide"`, `false` `"none"`), `billboard` (bool), `metres` (0.05 to 100 m: its height in the world), `gap`, `padding`, `align` (default center), `justify`, `outline` | any | (mounted on the World surface) |
 
-"The input props": `disabled`, `help` (shown in the help box while it has the focus, 1 KiB), `focusKey`, `autoFocus`,
+"The input props": `disabled`, `help` (shown while it has the focus, 1 KiB: in the help box by a window, in a fullscreen window's status bar), `focusKey`, `autoFocus`,
 `onFocus`, `onBlur` (and `onChange` where it has a value).
 
 Values: `align` is `"start"`, `"center"`, `"end"` or `"stretch"` (the children across the container's axis);
@@ -316,7 +316,8 @@ thread, WM_APP + 8, for the menu and the mod windows together: one place, so the
 taken before the menu sees them: Up, Down, Left, Right (and the D-pad) move between its controls by their places, Tab and
 Shift+Tab in reading order, Left and Right change a Choice, a Slider or a Toggle, Enter (the button A is bound to) presses,
 Esc (B's, a right click on it, the close box) closes it, and the shoulder buttons move the focus between the mod windows
-open. A click outside every window gives the input back to the game (the windows stay open, dimmed). F1, Insert and the
+open; in a fullscreen window, or one alone, they (and PageUp and PageDown) switch the Tabs that holds the focus, else its
+first shown (`shoulder_tabs`), and the prompts say so. A click outside every window gives the input back to the game (the windows stay open, dimmed). F1, Insert and the
 controller's menu button still open the Insert menu, which is always on top and then has every input.
 
 The mouse (`modui_tick`, before anything else): the windows are drawn where `modui::window_frame` places them (a cascade

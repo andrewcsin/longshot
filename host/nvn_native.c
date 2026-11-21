@@ -2305,7 +2305,10 @@ static int tex_copy_cache_on(void) {
     }
     return on;
 }
-static void tex_counted(int kept) {   /* (this thread's counts, added to tex_looked and tex_kept every 1024 lookups) */
+/* (this thread's counts, added to tex_looked and tex_kept every 1024 lookups. The fewer than 1024 a thread made since
+   its last addition, when it ends or when the line is written, are not in the log line's counts: a short run's low
+   "kept" count is not misses) */
+static void tex_counted(int kept) {
     static _Thread_local uint32_t n, nkept;
     nkept += (uint32_t)kept;
     if (++n < 1024) return;

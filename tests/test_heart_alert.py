@@ -66,14 +66,14 @@ def main():
     check("if (id == HOS_OPT_DISABLE_LOW_HEALTH_AUDIO) return opts.disable_low_health_audio;" in replay, "the host cannot see the row")
     header = (ROOT / "gpu/vk/vk_menu.h").read_text(encoding="utf-8")
     check("int disable_low_health_audio = 0;" in header, "out of the box the game's beep and flash are not kept")
-    menu = (ROOT / "gpu/vk/vk_menu.cpp").read_text(encoding="utf-8")
-    check(re.search(r'\{TAB_AUDIO, "Disable low health audio", &opts\.disable_low_health_audio, 0, 1, 1, tx_onoff,', menu) is not None,
-          "no Disable low health audio row on the Audio tab")
+    menu = (ROOT / "gpu/vk/menu/volume.cpp").read_text(encoding="utf-8")
+    check('.key = "disable_low_health_audio"' in menu and ".value = &opts.disable_low_health_audio," in menu and
+          'menu::tab("audio")' in menu, "no Disable low health audio row on the Audio tab")
     host = (ROOT / "host/oot_heart_alert.c").read_text(encoding="utf-8")
     check("int hos_low_health_audio_disabled(void) {" in host, "the host function the patch calls is missing")
     check("rx_option(HOS_OPT_DISABLE_LOW_HEALTH_AUDIO, 0) != 0" in host, "without a menu the game's beep and flash are not kept")
-    readme = (ROOT / "README.md").read_text(encoding="utf-8")
-    check("| | Disable low health audio | Off, On | Off |" in readme, "the README's option table has no Disable low health audio row")
+    guide = (ROOT / "docs/user/graphics-and-controls.md").read_text(encoding="utf-8")
+    check("| | Disable low health audio | Off, On | Off |" in guide, "the guide's option table has no Disable low health audio row")
     if failures:
         print("%d check(s) failed" % len(failures))
         sys.exit(1)

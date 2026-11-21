@@ -46,6 +46,9 @@
 #endif
 
 enum { B_A = 0, B_B, B_X, B_Y, B_LS, B_RS, B_L, B_R, B_ZL, B_ZR, B_PLUS, B_MINUS, B_LEFT, B_UP, B_RIGHT, B_DOWN };
+/* (a script's or the control bridge's SPRINT, host/control.c: Sprint's key held, for test runs; npad_states takes it out
+   before the game sees the buttons, past any HidNpadButton bit) */
+enum { B_SPRINT = 48 };
 #define STATE_SIZE 0x28
 #define NPAD_NO1 0
 #define STYLE_FULLKEY 1u
@@ -327,16 +330,15 @@ static int parse_presses(const char *s, int64_t base_ms, int live);   /* (live: 
 
 static void parse_script(void) {
     {   /* start SDL's controller thread now: pads are open by the time the game window comes to the front */
-        int hos_sdl_pads(uint64_t *buttons, int32_t stick[4]);
+        int hos_sdl_pads(uint64_t *buttons, int32_t stick[4], int *deck_builtin_input);
         uint64_t b = 0;
         int32_t st[4] = {0};
-        hos_sdl_pads(&b, st);
+        hos_sdl_pads(&b, st, NULL);
     }
     npresses = 0;
     script_t0 = hos_now_ns();
     {
-        const char *e = getenv("HOS_INPUT_FRAME_CLOCK");
-        script_frame_clock = e && atoi(e) != 0;
+        script_frame_clock = env_on("HOS_INPUT_FRAME_CLOCK");
         if (script_frame_clock) {
             script_frame0 = InterlockedCompareExchange64(&hos_present_count, 0, 0);
             hos_log("hid: input frame clock origin=%lld native presents; rate=60", (long long)script_frame0);
@@ -401,7 +403,8 @@ static int parse_presses(const char *s, int64_t base_ms, int live) {
         {"A", B_A}, {"B", B_B}, {"X", B_X}, {"Y", B_Y}, {"LS", B_LS}, {"RS", B_RS}, {"L", B_L}, {"R", B_R},
         {"ZL", B_ZL}, {"ZR", B_ZR}, {"PLUS", B_PLUS}, {"MINUS", B_MINUS}, {"LEFT", B_LEFT}, {"UP", B_UP},
         {"RIGHT", B_RIGHT}, {"DOWN", B_DOWN}, {"LUP", -1, 1, 1}, {"LDOWN", -1, 1, -1}, {"LLEFT", -1, 0, -1},
-        {"LRIGHT", -1, 0, 1}, {"RUP", -1, 3, 1}, {"RDOWN", -1, 3, -1}, {"RLEFT", -1, 2, -1}, {"RRIGHT", -1, 2, 1}};
+        {"LRIGHT", -1, 0, 1}, {"RUP", -1, 3, 1}, {"RDOWN", -1, 3, -1}, {"RLEFT", -1, 2, -1}, {"RRIGHT", -1, 2, 1},
+        {"SPRINT", B_SPRINT}};
     int got = 0;
     const int64_t now_ms = script_elapsed_ms(hos_now_ns());
     while (s && *s) {
@@ -516,19 +519,24 @@ static void stick_max(int32_t stick[4], const int32_t v[4]) {
    longshot_options.ini in the user folder (host/options_path.c) when it has them: pad_<button>=<position>[,<position>] (HOS_PAD_*, -1 none) and
    key_<button>=<key code>,<key code> (Windows key codes, 0 none), <button> one of bind_names. Read once, at the
    first use; what the file leaves out keeps its default. Keys only, after the Switch's buttons (HOS_KEY_*): the left
-   stick's and the camera's directions, and Walk; the ocarina's five note controls take a gamepad input too.
+   stick's and the camera's directions, and Walk; the ocarina's five note controls take a gamepad input too, and so does
+   Sprint (held while Link is steered, it holds A, the game's run: sprint_step; none by default, the Controls tab's Sprint
+   row gives it Shift and the left stick's press, gpu/vk/menu/sprint.cpp apply_sprint_layout).
    A key can be a mouse button (1 2 4 5 6: left, right, middle, 4, 5), which counts
    only while the mouse is captured; 4 and 5 also while one of the game's menus has it (mouse_buttons_arm) ---- */
 static const char *const bind_names[HOS_KEY_N] = {"a", "b", "x", "y", "ls", "rs", "l", "r", "zl", "zr", "plus",
                                                   "minus", "left", "up", "right", "down", "move_up", "move_down",
                                                   "move_left", "move_right", "cam_up", "cam_down", "cam_left",
-                                                  "cam_right", "note_l", "note_r", "note_a", "note_y", "note_x", "walk"};
+                                                  "cam_right", "note_l", "note_r", "note_a", "note_y", "note_x", "walk", "toggle_hud",
+                                                  "sprint"};
 static const signed char pad_default[HOS_SW_N] = {
     HOS_PAD_EAST, HOS_PAD_SOUTH, HOS_PAD_NORTH, HOS_PAD_WEST, HOS_PAD_LSTICK, HOS_PAD_RSTICK, HOS_PAD_LSHOULDER,
     HOS_PAD_RSHOULDER, HOS_PAD_LTRIGGER, HOS_PAD_RTRIGGER, HOS_PAD_START, HOS_PAD_BACK, HOS_PAD_LEFT, HOS_PAD_UP,
     HOS_PAD_RIGHT, HOS_PAD_DOWN};
 static int is_note_row(int i) { return i >= HOS_KEY_OC_NOTE_L && i <= HOS_KEY_OC_NOTE_X; }
-static int has_pad(int i) { return i < HOS_SW_N || is_note_row(i); }
+static int has_pad(int i) { return i < HOS_SW_N || is_note_row(i) || i == HOS_KEY_TOGGLE_HUD || i == HOS_KEY_SPRINT; }
+/* (the Switch's buttons and Sprint trade gamepad inputs by hos_bind's slot rules; the note rows and the HUD's keep theirs) */
+static int pad_swaps(int i) { return i < HOS_SW_N || i == HOS_KEY_SPRINT; }
 #ifndef VK_XBUTTON1
 #define VK_XBUTTON1 0x05
 #define VK_XBUTTON2 0x06
@@ -542,13 +550,25 @@ static int is_mouse_vk(int vk) { return vk == VK_LBUTTON || vk == VK_RBUTTON || 
 static const unsigned char key_default[HOS_KEY_N][2] = {
     {'E'}, {VK_SHIFT}, {VK_SPACE}, {VK_LBUTTON}, {VK_CONTROL}, {'C'}, {'Q'}, {'R'}, {'Z', VK_RBUTTON}, {'X', 'F'},
     {VK_TAB, VK_RETURN}, {'M'}, {'1'}, {'2'}, {'3'}, {'4'}, {'W'}, {'S'}, {'A'}, {'D'}, {VK_UP, 'I'}, {VK_DOWN, 'K'},
-    {VK_LEFT, 'J'}, {VK_RIGHT, 'L'}, {0}, {0}, {0}, {0}, {0}, {VK_CAPITAL}};   /* (the five note rows start unset: oc_pad_word) */
-static volatile LONG toggle_reset;
+    {VK_LEFT, 'J'}, {VK_RIGHT, 'L'}, {0}, {0}, {0}, {0}, {0}, {VK_CAPITAL}};   /* (the five note rows start unset: oc_pad_word; the HUD's
+                                                                                  and Sprint too) */
+static volatile LONG toggle_reset, sprint_reset_pending, hud_bind_generation;
 static HoldToggle toggles;
 void hos_input_clear_toggles(void) { InterlockedExchange(&toggle_reset, 1); }
 static SRWLOCK pad_bind_lock = SRWLOCK_INIT;
-static int pad_bind[HOS_KEY_N][2];
+static SRWLOCK input_bind_lock = SRWLOCK_INIT;
+static _Thread_local int sprint_layout_update;
+static _Thread_local int sprint_frame, sprint_toggle_frame, sprint_excluded, input_in_front;
+static _Thread_local uint64_t injected_buttons;
+static int pad_bind[HOS_KEY_N][2];   /* (-1 for the keys-only controls, !has_pad) */
+static volatile LONG sprint_auto;
+/* Sprint and its bindings are read together under input_bind_lock. */
+static volatile LONG sprint_on, sprint_toggle_mode;
 static volatile LONG key_bind[HOS_KEY_N][2];   /* (the menu changes them as the game reads them) */
+static _Thread_local int input_snapshot_active;
+static _Thread_local int input_keys[HOS_KEY_N][2], input_pads[HOS_KEY_N][2];
+static int sampled_key(int i, int k) { return input_snapshot_active ? input_keys[i][k] : (int)key_bind[i][k]; }
+static int sampled_pad(int i, int k) { return input_snapshot_active ? input_pads[i][k] : pad_bind[i][k]; }
 
 /* ---- (longshot) the ocarina's five note controls, driven by the wait flag nx2/oot_patches.py's patch sets ---- */
 volatile uint64_t hos_oc_note_bits;
@@ -559,15 +579,17 @@ static LONG oc_consumed_keys[256];
 static uint64_t oc_consumed_pads;
 
 static void binds_default(void) {
+    InterlockedExchange(&sprint_auto, 0);
     hos_input_clear_toggles();
     AcquireSRWLockExclusive(&pad_bind_lock);
     for (int i = 0; i < HOS_KEY_N; i++) {
-        pad_bind[i][0] = i < HOS_SW_N ? pad_default[i] : -1;   /* (the note rows: -1, unset) */
+        pad_bind[i][0] = i < HOS_SW_N ? pad_default[i] : -1;   /* (the note rows and Sprint: -1, unset) */
         pad_bind[i][1] = -1;
     }
     ReleaseSRWLockExclusive(&pad_bind_lock);
     for (int i = 0; i < HOS_KEY_N; i++)
         for (int k = 0; k < 2; k++) InterlockedExchange(&key_bind[i][k], key_default[i][k]);
+    __atomic_add_fetch(&hud_bind_generation, 1, __ATOMIC_RELEASE);
 }
 
 static int pad_code(const char *text) {
@@ -594,6 +616,12 @@ static void binds_load(void) {
             if (!eq) continue;
             *eq = 0;
             if (!strcmp(line, "options_version")) version = atoi(eq + 1);
+            if (!strcmp(line, "sprint")) InterlockedExchange(&sprint_on, atoi(eq + 1) > 0);
+            if (!strcmp(line, "sprint_auto_bind")) {
+                const long flags = strtol(eq + 1, NULL, 10);
+                if (flags >= 0 && flags < ((HOS_PAD_N + 1) << HOS_SPRINT_AUTO_LS_SHIFT))
+                    InterlockedExchange(&sprint_auto, (LONG)flags);
+            }
             const int pad = !strncmp(line, "pad_", 4), keys = !strncmp(line, "key_", 4);
             had_keys |= keys;
             for (int i = 0; (pad || keys) && i < HOS_KEY_N; i++) {
@@ -639,8 +667,29 @@ static void binds_load(void) {
     if (changed) hos_log("hid: %d controls from longshot_options.ini", changed);
     InterlockedExchange(&state, 2);
 }
+/* Validate saved provenance against the actual slots, including changes made by binding swaps. */
+static int sprint_auto_valid(int flags) {
+    if (key_bind[HOS_KEY_SPRINT][0] != VK_SHIFT) flags &= ~HOS_SPRINT_AUTO_KEY;
+    /* (B's move stands on its own: B goes back to Shift while B is still on V and no control the player chose has Shift,
+       Sprint's own automatic Shift aside; Sprint rebound to another key leaves B's move the layout's) */
+    if (key_bind[HOS_SW_B][0] != 'V') flags &= ~HOS_SPRINT_AUTO_B;
+    for (int i = 0; i < HOS_KEY_N && (flags & HOS_SPRINT_AUTO_B); i++)
+        for (int k = 0; k < 2; k++)
+            if (key_bind[i][k] == VK_SHIFT && !(i == HOS_KEY_SPRINT && k == 0 && (flags & HOS_SPRINT_AUTO_KEY)))
+                flags &= ~HOS_SPRINT_AUTO_B;
+    AcquireSRWLockShared(&pad_bind_lock);
+    const int alternate = (flags >> HOS_SPRINT_AUTO_LS_SHIFT) - 1;
+    if (alternate >= HOS_PAD_N || alternate == HOS_PAD_LSTICK || pad_bind[HOS_KEY_SPRINT][0] != HOS_PAD_LSTICK ||
+        pad_bind[HOS_SW_LS][0] != alternate || pad_bind[HOS_SW_LS][1] != -1)
+        flags &= HOS_SPRINT_AUTO_KEY | HOS_SPRINT_AUTO_B;
+    ReleaseSRWLockShared(&pad_bind_lock);
+    return (flags & HOS_SPRINT_AUTO_PAD) ? flags : flags & (HOS_SPRINT_AUTO_KEY | HOS_SPRINT_AUTO_B);
+}
 int hos_binding(int set, int button, int slot) {
     binds_load();
+    if (set == HOS_BIND_SPRINT_AUTO) return sprint_auto_valid((int)sprint_auto);
+    if (set == HOS_BIND_SPRINT_ON) return (int)__atomic_load_n(&sprint_on, __ATOMIC_ACQUIRE);
+    if (set == HOS_BIND_SPRINT_TOGGLE) return (int)__atomic_load_n(&sprint_toggle_mode, __ATOMIC_ACQUIRE);
     if (button < 0 || button >= HOS_KEY_N || slot < 0 || slot > 1)
         return set == HOS_BIND_PAD ? -1 : 0;
     if (set != HOS_BIND_PAD) return (int)key_bind[button][slot];
@@ -653,8 +702,21 @@ int hos_binding(int set, int button, int slot) {
    taken only from a button that keeps another gamepad input (no button left without one). A key moved to a slot
    is taken from the others. The ocarina's note rows are outside both rules: they take nothing and are not taken
    from, so one input can be a note and its other control at once (the note wait consumes it as a note, oc_notes) */
-void hos_bind(int set, int button, int slot, int code) {
+static void bind_one(int set, int button, int slot, int code) {
     binds_load();
+    if (set == HOS_BIND_SPRINT_AUTO) {
+        InterlockedExchange(&sprint_auto, sprint_auto_valid(code));
+        return;
+    }
+    if (set == HOS_BIND_SPRINT_ON) {
+        InterlockedExchange(&sprint_on, code != 0);
+        if (!code) InterlockedExchange(&sprint_reset_pending, 1);
+        return;
+    }
+    if (set == HOS_BIND_SPRINT_TOGGLE) {
+        InterlockedExchange(&sprint_toggle_mode, code != 0);
+        return;
+    }
     if (button < 0) {
         binds_default();
         return;
@@ -663,20 +725,20 @@ void hos_bind(int set, int button, int slot, int code) {
     if (set == HOS_BIND_PAD) {
         if (!has_pad(button) || code < -1 || code >= HOS_PAD_N) return;
         AcquireSRWLockExclusive(&pad_bind_lock);
-        if (button < HOS_SW_N) {   /* (among the Switch's buttons: the slot rules; the note rows keep theirs) */
+        if (pad_swaps(button)) {   /* (among the Switch's buttons and Sprint: the slot rules; the note rows keep theirs) */
             const int old = pad_bind[button][slot];
             if (code >= 0 && code != old) {
                 /* (the input taken from where it is: it gets the replaced input; with none (an empty Input 2), its own
                    other input moves into its Input 1; a button it is the only gamepad input of keeps it, and nothing changes) */
-                for (int i = 0; i < HOS_SW_N; i++)
+                for (int i = 0; i < HOS_KEY_N; i++)
                     for (int k = 0; k < 2; k++)
-                        if (pad_bind[i][k] == code && old < 0 && pad_bind[i][1 - k] < 0) {
+                        if (pad_swaps(i) && pad_bind[i][k] == code && old < 0 && pad_bind[i][1 - k] < 0) {
                             ReleaseSRWLockExclusive(&pad_bind_lock);
                             return;
                         }
-                for (int i = 0; i < HOS_SW_N; i++)
+                for (int i = 0; i < HOS_KEY_N; i++)
                     for (int k = 0; k < 2; k++)
-                        if (pad_bind[i][k] == code) {
+                        if (pad_swaps(i) && pad_bind[i][k] == code) {
                             if (old >= 0) pad_bind[i][k] = old;
                             else if (k == 0) pad_bind[i][0] = pad_bind[i][1], pad_bind[i][1] = -1;
                             else pad_bind[i][1] = -1;
@@ -688,22 +750,57 @@ void hos_bind(int set, int button, int slot, int code) {
     } else {
         if (code < 0 || code > 255) return;
         if (is_note_row(button) && is_mouse_vk(code)) return;   /* (a note is a key or a pad button, never a mouse click) */
-        if (!is_note_row(button))
+        if (!is_note_row(button) && button != HOS_KEY_TOGGLE_HUD)
             for (int i = 0; i < HOS_KEY_N; i++)
-                if (!is_note_row(i))
+                if (!is_note_row(i) && i != HOS_KEY_TOGGLE_HUD)
                     for (int k = 0; k < 2; k++)
                         if (code && key_bind[i][k] == code) InterlockedExchange(&key_bind[i][k], 0);
         InterlockedExchange(&key_bind[button][slot], code);
     }
+    int flags = sprint_auto_valid((int)sprint_auto);
+    /* An explicit edit owns the slot even if its value did not change. */
+    if (set == HOS_BIND_PAD && (button == HOS_KEY_SPRINT || button == HOS_SW_LS))
+        flags &= HOS_SPRINT_AUTO_KEY | HOS_SPRINT_AUTO_B;
+    if (set == HOS_BIND_KEY && slot == 0) {
+        if (button == HOS_KEY_SPRINT) flags &= ~HOS_SPRINT_AUTO_KEY;
+        if (button == HOS_SW_B) flags &= ~HOS_SPRINT_AUTO_B;
+    }
+    InterlockedExchange(&sprint_auto, flags);
+    if (button == HOS_KEY_TOGGLE_HUD) __atomic_add_fetch(&hud_bind_generation, 1, __ATOMIC_RELEASE);
     hos_input_clear_toggles();
+}
+
+void hos_bind(int set, int button, int slot, int code) {
+    binds_load();
+    if (set == HOS_BIND_SPRINT_BEGIN) {
+        AcquireSRWLockExclusive(&input_bind_lock);
+        sprint_layout_update = 1;
+        return;
+    }
+    if (!sprint_layout_update) AcquireSRWLockExclusive(&input_bind_lock);
+    bind_one(set, button, slot, code);
+    if (sprint_layout_update) {
+        if (set == HOS_BIND_SPRINT_ON) {
+            sprint_layout_update = 0;
+            ReleaseSRWLockExclusive(&input_bind_lock);
+        }
+    } else ReleaseSRWLockExclusive(&input_bind_lock);
+}
+
+/* The shortcut owns its physical inputs. Keep the other assignments so clearing the shortcut restores them.
+   Call with pad_bind_lock held. */
+static uint64_t hud_pad_mask(void) {
+    const int a = sampled_pad(HOS_KEY_TOGGLE_HUD, 0), b = sampled_pad(HOS_KEY_TOGGLE_HUD, 1);
+    return (a >= 0 ? 1ULL << a : 0) | (b >= 0 ? 1ULL << b : 0);
 }
 
 static uint64_t bound_pad_buttons(uint64_t raw) {
     binds_load();
     uint64_t buttons = 0;
     AcquireSRWLockShared(&pad_bind_lock);
+    raw &= ~hud_pad_mask();
     for (int i = 0; i < HOS_SW_N; i++) {
-        const int a = pad_bind[i][0], alt = pad_bind[i][1];
+        const int a = sampled_pad(i, 0), alt = sampled_pad(i, 1);
         if ((a >= 0 && (raw >> a & 1) && !(oc_consumed_pads >> a & 1)) ||
             (alt >= 0 && (raw >> alt & 1) && !(oc_consumed_pads >> alt & 1))) buttons |= 1ULL << i;
     }
@@ -730,25 +827,30 @@ void hos_filter_stick(int16_t x, int16_t y, int zone, int32_t out[2]) {
 static volatile int xinput_pads_now;   /* (pads_read: the controllers XInput has, while it is polled) */
 int hos_xinput_pads(void) { return xinput_pads_now; }   /* (host/prompts.c: Auto's face) */
 
-static void pads_read(uint64_t *buttons, int32_t stick[4]) {
+static void pads_read(uint64_t *buttons, int32_t stick[4], int *deck_builtin_input) {
     static int64_t next_read, retry[XUSER_MAX_COUNT];
     static int was_connected[XUSER_MAX_COUNT];
     static uint64_t cached_buttons;
+    static LONG cached_hud_generation;
     static int32_t cached_stick[4];
+    static int cached_deck_builtin;
     const int64_t now = hos_now_ns();
-    if (now < next_read) {
-        *buttons |= cached_buttons;
+    const LONG generation = __atomic_load_n(&hud_bind_generation, __ATOMIC_ACQUIRE);
+    if (now < next_read && generation == cached_hud_generation) {
+        *buttons |= bound_pad_buttons(pad_raw_game);
         stick_max(stick, cached_stick);
+        if (deck_builtin_input) *deck_builtin_input = cached_deck_builtin;   /* (the same poll as the buttons) */
         return;
     }
     next_read = now + 2000000;
     uint64_t raw = 0;   /* (by position: 1 << HOS_PAD_*) */
     int32_t s[4] = {0};
     int sdl_pads = 0;
+    int deck_builtin = 0;   /* (the Deck's built-in controls give gameplay input: its mouse must not) */
     {   /* every controller SDL knows (DualSense, DualShock 4, Switch Pro, ...: hos/pad_sdl.c) */
-        int hos_sdl_pads(uint64_t *buttons, int32_t stick[4]);
+        int hos_sdl_pads(uint64_t *buttons, int32_t stick[4], int *deck_builtin_input);
         static int was;
-        const int n = hos_sdl_pads(&raw, s);
+        const int n = hos_sdl_pads(&raw, s, &deck_builtin);
         if (n != was) hos_log("hid: %d controller%s through SDL", n, n == 1 ? "" : "s");
         was = n;
         sdl_pads = n;
@@ -757,7 +859,7 @@ static void pads_read(uint64_t *buttons, int32_t stick[4]) {
     xinput_get = XInputGetState;
 #endif
     /* Polling XInput alongside SDL causes double-reads and conflicting button mappings when Steam Input
-       or controller wrappers emulate an XInput controller for a pad SDL is already reading (#1480, #1583).
+       or controller wrappers emulate an XInput controller for a pad SDL is already reading.
        Only poll XInput when SDL has no open controllers, unless HOS_XINPUT=1 is explicitly requested. */
     static int poll_xinput_env = -1;
     if (poll_xinput_env < 0) poll_xinput_env = env_on("HOS_XINPUT");
@@ -821,17 +923,19 @@ static void pads_read(uint64_t *buttons, int32_t stick[4]) {
     const uint64_t chord = 1ULL << HOS_PAD_BACK | 1ULL << HOS_PAD_START;
     if ((raw & chord) == chord) raw &= ~chord;
     pad_raw_game = raw;
-    const uint64_t b = bound_pad_buttons(raw);
-    cached_buttons = b;
     memcpy(cached_stick, s, sizeof s);
-    *buttons |= b;
+    cached_hud_generation = generation;
+    cached_buttons = bound_pad_buttons(raw);
+    cached_deck_builtin = deck_builtin;
+    if (deck_builtin_input) *deck_builtin_input = deck_builtin;
+    *buttons |= cached_buttons;
     stick_max(stick, s);
 }
 
 /* Whether the controllers count while another window is in front: HOS_INPUT_BACKGROUND=1 or 0 decides when it is set,
    otherwise the Insert menu's "Controller in background" row */
 static int pads_in_background(const char *env, int menu) {
-    return env ? atoi(env) != 0 : menu != 0;
+    return env ? !env_value_off(env) : menu != 0;
 }
 
 /* (longshot) Whether a pad's motion counts: when its buttons do, with the game's window in front, or behind another
@@ -848,8 +952,7 @@ static int motion_counts(int front, const char *env, int menu) {
 /* A mouse button counts only while the mouse is captured, and one held when the capture began only after it was let go
    (the click that captures never reaches the game). menu: one of the game's menus has the mouse (host/display.c
    hos_mouse_in_game_menu; Windows). Its left, right and middle buttons are that menu's clicks there; the side buttons
-   are no menu's, so they stay their controls' as a key does: Mouse 4 on A confirmed nothing in the text box's choices
-   (Longshot #1306) */
+   are no menu's, so they stay their controls' as a key does (Mouse 4 on A must confirm in the text box's choices) */
 static int mouse_vk_slot(int vk) {
     return vk == VK_LBUTTON ? 0 : vk == VK_RBUTTON ? 1 : vk == VK_MBUTTON ? 2 : vk == VK_XBUTTON1 ? 3 : vk == VK_XBUTTON2 ? 4 : -1;
 }
@@ -862,11 +965,13 @@ static void mouse_buttons_arm(int captured, int menu) {   /* (once a read) */
    mouse captured or a game menu's, and the button armed) */
 static int bound_down(int i, int mouse) {
     for (int k = 0; k < 2; k++) {
-        const int vk = (int)key_bind[i][k];
+        const int vk = sampled_key(i, k);
         if (vk <= 0) continue;
-        if (oc_consumed_keys[vk]) continue;   /* (drives an ocarina note this frame, not this control: oc_notes) */
+        if (i != HOS_KEY_TOGGLE_HUD &&
+            (oc_consumed_keys[vk] || vk == sampled_key(HOS_KEY_TOGGLE_HUD, 0) || vk == sampled_key(HOS_KEY_TOGGLE_HUD, 1)))
+            continue;
         const int m = mouse_vk_slot(vk);
-        if (m >= 0 ? mouse && mouse_armed[m] && key(vk) : kmap_down(key_bind[i][k], key)) return 1;
+        if (m >= 0 ? mouse && mouse_armed[m] && key(vk) : kmap_down(vk, key)) return 1;
     }
     return 0;
 }
@@ -875,6 +980,88 @@ static uint64_t flight_input;
 static uint64_t free_camera_axes;
 static int free_camera_height;
 static int move_stick_held;   /* (the left stick pushed as the game got it: hos_move_stick_held) */
+static int sprint_now;   /* (Sprint as read_input last read it, SPRINT_KEY | SPRINT_PAD: sprint_step's) */
+enum { SPRINT_KEY = 1, SPRINT_PAD = 2 };
+
+/* Sprint's gamepad input held at the last read of the pads (pad_raw_now): SPRINT_PAD. (Not an input the HUD shortcut
+   has: the shortcut owns its inputs, as in bound_pad_buttons) */
+static int pad_sprint_down(void) {
+    int down = 0;
+    AcquireSRWLockShared(&pad_bind_lock);
+    const uint64_t raw = (uint64_t)(uint32_t)pad_raw_now & ~(pad_after_menu | hud_pad_mask());
+    for (int k = 0; k < 2; k++) {
+        const int p = sampled_pad(HOS_KEY_SPRINT, k);
+        down |= p >= 0 && p < HOS_PAD_N && (raw >> p & 1);
+    }
+    ReleaseSRWLockShared(&pad_bind_lock);
+    return down ? SPRINT_PAD : 0;
+}
+
+/* Sprint: the game's run is A held while Link moves, but A pressed while he moves is a roll, and A pressed in front of
+   someone or something talks, opens or picks up. So Sprint holds A, and while it is Sprint that holds it
+   hos_sprint_press_mask is A's bit: nx2/oot_patches.py patch_sprint_press leaves that bit out of what the game's
+   controllers count as pressed this frame. The game sees A held, its run, and never pressed: no roll, no action. Its key
+   (Shift) and its gamepad input (the left stick's press) run only while they are held: let go, and Link moves as he does
+   without Sprint. The player's own A while it runs is theirs:
+   A is held already then, so as it goes down Sprint lets go of A for SPRINT_ROLL_GAP_MS (at least one game frame) and
+   holds it again with the mask 0: the game sees A pressed, the player's roll (or talk, open, pick up). The mask stays 0
+   while their A is down and for SPRINT_ROLL_GAP_MS after the gap, so a tap shorter than the gap still counts.
+   held: SPRINT_KEY | SPRINT_PAD as read now; steered: the left stick pushed; paused: the menu open, or the ocarina waiting
+   for a note (A is a note there and the stick bends its pitch), where Sprint holds nothing; now: hos_now_ns. */
+/* Sprint's Toggle (the Controls page's Toggle column for Sprint, HOS_OPT_SPRINT_TOGGLE): toggle on, a press of its key or
+   button (held going from 0 to not 0) starts Sprint and the next ends it; reset ends it, and a press still held across the
+   reset does not start it again. Toggle off: held as it is. The result is sprint_step's held */
+static int sprint_toggle_step(int held, int toggle, int reset, int suppressed) {
+    static int latched, was, blocked;
+    const int down = held != 0;
+    if (!toggle) latched = 0;
+    if (reset) latched = 0, blocked = 1;
+    if (suppressed) blocked = 1;
+    else if (!down) blocked = 0;
+    if (toggle && !reset && !suppressed && !blocked && down && !was) latched = !latched;
+    was = down;
+    return suppressed ? 0 : toggle ? (latched ? SPRINT_KEY : 0) : held;
+}
+
+volatile uint32_t hos_sprint_press_mask;
+#define SPRINT_ROLL_GAP_MS 50   /* (A let go as the player's own A goes down mid-sprint: a frame at 20 fps) */
+static void sprint_step(uint64_t *buttons, int held, int steered, int paused, int64_t now, int injected) {
+    static int running, own_was, pending, pending_injected;
+    static int64_t gap_until, owed_until;
+    const int want = steered && !paused && (held & (SPRINT_KEY | SPRINT_PAD));   /* (only while held) */
+    const int own = (int)(*buttons >> B_A & 1);   /* (the player's own A: the pads', the keys', a script's) */
+    const int own_down = own && !own_was;
+    own_was = own;
+    if (paused) {
+        if (paused != 2) running = 0;   /* (exclusive handoff keeps the last emitted A for a new tap) */
+        if (paused != 2 || !pending_injected) pending = 0, gap_until = 0;
+        owed_until = 0;
+        __atomic_store_n(&hos_sprint_press_mask, 0, __ATOMIC_RELAXED);
+        return;
+    }
+    if (running && own_down) {   /* (theirs going down while Sprint held A, even if Sprint is released now) */
+        gap_until = now + (int64_t)SPRINT_ROLL_GAP_MS * 1000000;
+        pending = 1, pending_injected = injected;
+    }
+    if (pending && injected) pending_injected = 1;   /* (an injected A can join a physical tap's gap) */
+    running = 0;
+    if (pending && now < gap_until) {
+        *buttons &= ~(1ULL << B_A);
+        __atomic_store_n(&hos_sprint_press_mask, 0, __ATOMIC_RELAXED);
+        return;
+    }
+    if (pending) {
+        pending = 0;
+        owed_until = now + (int64_t)SPRINT_ROLL_GAP_MS * 1000000;
+    }
+    if (!want && now >= owed_until) {
+        __atomic_store_n(&hos_sprint_press_mask, 0, __ATOMIC_RELAXED);
+        return;
+    }
+    __atomic_store_n(&hos_sprint_press_mask, own || now < owed_until ? 0u : 1u, __ATOMIC_RELAXED);
+    *buttons |= 1ULL << B_A;
+    running = !own;   /* A was supplied here, even while a previous tap is owed */
+}
 
 uint64_t hos_flight_input(void) {
     return __atomic_load_n(&flight_input, __ATOMIC_RELAXED);
@@ -920,6 +1107,30 @@ static int flight_jump_shortcut(uint64_t *buttons, int mode, int menu_open, int 
     return mode > 0;
 }
 
+/* Menu, capture, focus and rebinding can all hand back an already-held shortcut. Wait for release before toggling. */
+static void hud_shortcut(int readable, int mouse) {
+    static LONG last_generation;
+    static int armed;
+    if (!readable) {
+        armed = 0;
+        return;
+    }
+    const LONG generation = __atomic_load_n(&hud_bind_generation, __ATOMIC_ACQUIRE);
+    int pad_down = 0;
+    if (pad_raw_game) {
+        AcquireSRWLockShared(&pad_bind_lock);
+        pad_down = (pad_raw_game & hud_pad_mask()) != 0;
+        ReleaseSRWLockShared(&pad_bind_lock);
+    }
+    const int down = pad_down || bound_down(HOS_KEY_TOGGLE_HUD, mouse);
+    if (down && armed && generation == last_generation) {
+        void hos_gameplay_hud_toggle(void);
+        hos_gameplay_hud_toggle();
+    }
+    armed = !down;
+    last_generation = generation;
+}
+
 /* (the ocarina's note layer, rebuilt every read_input(): the note rows' held state, then their inputs marked consumed) */
 static void oc_notes(void) {
     binds_load();
@@ -947,18 +1158,19 @@ static void oc_notes(void) {
         return;
     }
     AcquireSRWLockShared(&pad_bind_lock);
+    const uint64_t raw = pad_raw_now & ~(pad_after_menu | hud_pad_mask());
     for (int i = 0; i < 5; i++) {
         const int row = HOS_KEY_OC_NOTE_L + i;
         int held = bound_down(row, 0);
         for (int k = 0; k < 2 && !held; k++)
-            if (pad_bind[row][k] >= 0 && ((uint64_t)pad_raw_now & ~pad_after_menu) >> pad_bind[row][k] & 1) held = 1;
+            if (sampled_pad(row, k) >= 0 && (raw >> sampled_pad(row, k) & 1)) held = 1;
         if (held) bits |= 1ULL << i;
     }
     for (int i = 0; i < 5; i++) {
         const int row = HOS_KEY_OC_NOTE_L + i;
         for (int k = 0; k < 2; k++) {
-            if (pad_bind[row][k] >= 0) oc_consumed_pads |= 1ULL << pad_bind[row][k];
-            const int vk = (int)key_bind[row][k];
+            if (sampled_pad(row, k) >= 0) oc_consumed_pads |= 1ULL << sampled_pad(row, k);
+            const int vk = sampled_key(row, k);
             if (vk > 0 && mouse_vk_slot(vk) < 0) oc_consumed_keys[vk] = 1;
         }
     }
@@ -978,7 +1190,7 @@ static uint64_t oc_pad_word(uint64_t buttons) {
     AcquireSRWLockShared(&pad_bind_lock);
     for (int i = 0; i < 5; i++) {
         const int row = HOS_KEY_OC_NOTE_L + i;
-        if (pad_bind[row][0] < 0 && pad_bind[row][1] < 0 && !key_bind[row][0] && !key_bind[row][1])
+        if (sampled_pad(row, 0) < 0 && sampled_pad(row, 1) < 0 && !sampled_key(row, 0) && !sampled_key(row, 1))
             continue;   /* (unset: that button plays on) */
         /* (kind 2, the song lesson, teaches the game's own note buttons: the remap adds to them, never replaces) */
         if (hos_oc_last_kind != 2) w &= ~note_to[i];
@@ -1026,25 +1238,46 @@ static void move_keys_stick(int x, int y, int percent, int32_t out[2]) {
 static void read_input(uint64_t *buttons, uint64_t *taps, int32_t stick[4]) {
     *buttons = *taps = 0;
     memset(stick, 0, 4 * sizeof *stick);
-    void hos_mouse_native_stick(int held);
+    sprint_now = 0;
+    sprint_excluded = 0;
+    input_in_front = 0;
     scripted_input(buttons, taps, stick);
+    injected_buttons = *buttons | *taps;
+    binds_load();
+    AcquireSRWLockShared(&input_bind_lock);
+    sprint_frame = (int)__atomic_load_n(&sprint_on, __ATOMIC_ACQUIRE);
+    sprint_toggle_frame = (int)__atomic_load_n(&sprint_toggle_mode, __ATOMIC_ACQUIRE);
+    for (int i = 0; i < HOS_KEY_N; i++)
+        for (int k = 0; k < 2; k++) input_keys[i][k] = (int)key_bind[i][k], input_pads[i][k] = pad_bind[i][k];
+    input_snapshot_active = 1;
+    ReleaseSRWLockShared(&input_bind_lock);
+    void hos_mouse_native_stick(int held);
     void hos_oot_autoload_input(void);   /* (host/oot_autoload.c: the Skip title screen row's presses) */
     hos_oot_autoload_input();
     /* (longshot) HOS_CONTROL: the control bridge's presses (host/control.c); one that asked to be exclusive keeps the
        player's devices out while it lasts */
-    if (hos_control_input(buttons, stick)) return;
+    const int control_exclusive = hos_control_input(buttons, stick);
+    injected_buttons |= *buttons;
+    if (control_exclusive) {
+        sprint_excluded = 1;
+        hud_shortcut(0, 0);
+        goto done;
+    }
     oc_notes();   /* (marks the note rows' inputs consumed before the pads and keys below are read) */
     /* A scripted run (a test) takes no input from the player's devices until 5 s after its last press (a variable
        left set in a shell no longer leaves the game without controls), and otherwise the pads count only
        while the game's window is in front, like the keyboard: XInput is global, so a test run in the background
        used to follow the player's pad (and pressed things in its own menus). */
-    /* (longshot) The player's devices count during a script too (the user plays along in test runs, 2026-11-05):
-       the presses add to theirs. HOS_INPUT_EXCLUSIVE=1: the script alone until 5 s after its last press, as before */
+    /* (longshot) The player's devices count during a script too (the user plays along in test runs):
+       the presses add to theirs. HOS_INPUT_EXCLUSIVE=1: the script alone until 5 s after its last press */
     static int exclusive = -1;
     if (exclusive < 0) exclusive = env_on("HOS_INPUT_EXCLUSIVE");
-    if (exclusive && npresses > 0 && script_elapsed_ms(hos_now_ns()) < script_end_ms + 5000)
-        return;
-    /* (longshot, issue 389) A scripted press (HOS_INPUT_SCRIPT, HOS_INPUT_LIVE) and the control bridge's are the test's
+    if (exclusive && npresses > 0 && script_elapsed_ms(hos_now_ns()) < script_end_ms + 5000) {
+        sprint_excluded = 1;
+        hud_shortcut(0, 0);
+        goto done;
+    }
+    /* (longshot) A scripted press (HOS_INPUT_SCRIPT, HOS_INPUT_LIVE) and the control bridge's are the test's
        own: scripted_input() and hos_control_input() put them in above, so they count with the game's window behind
        another one, and a test run can drive the game on one monitor while the player works in the front window.
        HOS_INPUT_SCRIPT_BACKGROUND=1 used to skip the gate below, which let only the player's devices through: the
@@ -1057,21 +1290,26 @@ static void read_input(uint64_t *buttons, uint64_t *taps, int32_t stick[4]) {
             hos_log("hid: HOS_INPUT_SCRIPT_BACKGROUND is no longer needed: scripted and control-bridge presses count with "
                     "the game's window behind another one, and the player's keyboard and mouse stay out");
     }
-    if (!game_in_front()) {   /* (the pads alone, when the player asked for them behind other windows) */
+    input_in_front = game_in_front();
+    if (!input_in_front) {   /* (the pads alone, when the player asked for them behind other windows) */
         static const char *env;
         static int looked;
         if (!looked) looked = 1, env = getenv("HOS_INPUT_BACKGROUND");
-        if (pads_in_background(env, rx_option(4, 0))) pads_read(buttons, stick);
+        if (pads_in_background(env, rx_option(4, 0))) pads_read(buttons, stick, NULL), sprint_now = pad_sprint_down();
+        hud_shortcut(0, 0);
         walk_held(0, 0, rx_option(HOS_OPT_WALK_MODE, 0) == 1);   /* (behind: a toggled walk is kept) */
-        return;
+        goto done;
     }
+    int deck_builtin_input = 0;   /* (longshot) the Deck's built-in controls give gameplay input: its mouse must not */
+    uint64_t down = 0;   /* (the pads' buttons and the bound keys down at this read) */
     {   /* (longshot) while the Insert menu is open the pads are its own, as the keyboard is (key()), and after it
            closed each input it had waits until it is let go (the press that closed it never reaches the game); the
            others and the sticks count again at once, so one input that stays down (a worn trigger, a second pad)
            no longer keeps the rest from the game */
         uint64_t pb = 0;
         int32_t ps[4] = {0};
-        pads_read(&pb, ps);
+        pads_read(&pb, ps, &deck_builtin_input);
+        down = pb;
         static int menu_was;
         const int menu = rx_option(1, 0);
         if (menu || menu_was) pad_after_menu |= (uint32_t)pad_raw_now;   /* (the first read after the close too) */
@@ -1080,14 +1318,21 @@ static void read_input(uint64_t *buttons, uint64_t *taps, int32_t stick[4]) {
         if (!menu) {
             *buttons |= pad_after_menu ? bound_pad_buttons(pad_raw_game & ~pad_after_menu) : pb;
             stick_max(stick, ps);
+            sprint_now = pad_sprint_down();
         }
-        if (pb || ps[0] > 12000 || ps[0] < -12000 || ps[1] > 12000 || ps[1] < -12000 || ps[2] > 12000 || ps[2] < -12000 ||
+        if (ps[0] > 12000 || ps[0] < -12000 || ps[1] > 12000 || ps[1] < -12000 || ps[2] > 12000 || ps[2] < -12000 ||
             ps[3] > 12000 || ps[3] < -12000)
             player_used();
     }
     binds_load();   /* (the keys: key_default's, or longshot_options.ini's; the mouse's buttons once its capture is known) */
     for (int i = 0; i < HOS_SW_N; i++)
-        if (bound_down(i, 0)) *buttons |= 1ULL << i, player_used();
+        if (bound_down(i, 0)) *buttons |= 1ULL << i, down |= 1ULL << i;
+    /* (a button or a key counts as the player's input when it goes down, not at every read while it stays down: held, as
+       ZL is for the ocarina's song sheet, it kept the game menus' cursor hidden, which the mouse shows by moving: Longshot
+       #1253) */
+    static uint64_t down_was;
+    if (down & ~down_was) player_used();
+    down_was = down;
     int32_t mouse[4] = {0};
     /* the mouse's motion: the camera itself (mouse_native.c) with the menu's Mouse camera on Native, else the right
        stick; also the stick while the game does not give the camera free control (a menu, a lock-on, the pause menu,
@@ -1096,12 +1341,16 @@ static void read_input(uint64_t *buttons, uint64_t *taps, int32_t stick[4]) {
     static const char *native_env;
     static int native_looked;
     if (!native_looked) native_looked = 1, native_env = getenv("HOS_MOUSE_NATIVE");
-    const int mode = native_env ? atoi(native_env) != 0 : rx_option(6, 0);   /* (2: Off, the mouse never captured) */
-    const int native = mode == 1;
+    const int mode = native_env ? !env_value_off(native_env) : rx_option(6, 0);   /* (2: Off, the mouse never captured) */
+    /* (longshot) The Deck's built-in controls expose a mouse as well as a pad, and Steam's Desktop layout drives it
+       with their right stick too, so while those controls give gameplay input the mouse's motion must steer nothing:
+       Native's camera hook is not asked for, and the stick path's motion is dropped below. The mouse is still taken
+       in (mouse_stick) so its pointer stays held at the center and never flies across the window. */
+    const int native = mode == 1 && !deck_builtin_input;
     int hos_mouse_native(void);
     void hos_mouse_native_free(int free);
     const uint64_t game_stick = (1ULL << B_ZR) | (1ULL << B_L) | (1ULL << B_R);
-    int captured = 0, as_stick = mode == 0;
+    int captured = 0, as_stick = mode == 0 || deck_builtin_input;
     if (native) {
         mouse_setup();
         mouse_sens_keys();
@@ -1111,16 +1360,23 @@ static void read_input(uint64_t *buttons, uint64_t *taps, int32_t stick[4]) {
     }
     if (as_stick) {
         captured = mouse_stick(&mouse[2], &mouse[3], (int)((*buttons | *taps | toggles.latched) >> B_L & 1));
+        if (deck_builtin_input) mouse[2] = mouse[3] = 0;   /* (taken for the pointer's sake, never the camera's) */
         if (captured) stick_max(stick, mouse);
     }
     /* (the side buttons in the game's menus; not with Mouse camera Off, where no button of the mouse is a control) */
     int hos_mouse_in_game_menu(void);   /* display.c */
     const int menu_mouse = mode != 2 && hos_mouse_in_game_menu();
-    mouse_buttons_arm(captured, menu_mouse);
+    /* (the Deck's built-in controls put gameplay actions on the mouse's buttons as well: in its desktop layout R2 is
+       a left click and L2 a right one, and the pad's own buttons already carry those actions, so the mouse interface
+       must not fire them too. Menus keep their pointer and clicks. Arm every read, so a button held while this
+       applies is let go before counting again.) */
+    mouse_buttons_arm(captured && !deck_builtin_input, menu_mouse);
+    hud_shortcut(!rx_option(1, 0), captured || menu_mouse);
     captured |= menu_mouse;   /* (from here on: whether a mouse button can be a control; the armed ones are) */
     if (captured)
         for (int i = 0; i < HOS_SW_N; i++)
             if (bound_down(i, 1)) *buttons |= 1ULL << i;
+    if (bound_down(HOS_KEY_SPRINT, captured)) sprint_now |= SPRINT_KEY, player_used();
     /* (the left stick's and the camera's keys: WASD and the arrows or IJKL by default; the movement keys tilt the stick
        less while Link walks: walk_held) */
     const int walk = walk_held(bound_down(HOS_KEY_WALK, captured), !rx_option(1, 0), rx_option(HOS_OPT_WALK_MODE, 0) == 1);
@@ -1136,15 +1392,24 @@ static void read_input(uint64_t *buttons, uint64_t *taps, int32_t stick[4]) {
     /* (longshot, mouse_native.c) the keys and the pads are the right stick too: while they turn the camera, its angles are
        the native mouse's new start, so the two do not undo each other */
     hos_mouse_native_stick(stick[2] != 0 || stick[3] != 0);
+done:
+    return;   /* (the report still needs this snapshot for oc_pad_word) */
 }
 
 static void vibration_send(uint64_t handle, uint64_t value);
 volatile int64_t hos_hid_last_read;
+volatile uint64_t hos_hid_buttons;   /* (the buttons the game was last given: HidNpadButton bits) */
 
 /* GetNpadStates(State* out, int count, unsigned int const& npadId): the latest state first */
 static void npad_states(Ctx *c) {
     uint64_t out = ARG(0);
-    int count = (int)ARG(1);
+    /* (longshot) at most the 16 states a console keeps, all in guest memory: a count from the game's arguments wrote
+       0x28 bytes a state past any buffer, and past the guest window */
+    int count = (int)ARG(1) < 0 ? 0 : (int)ARG(1) > 16 ? 16 : (int)ARG(1);
+    if (!hos_guest_range(out, (uint64_t)count * STATE_SIZE) || !hos_guest_range(ARG(2), 4)) {
+        RET(0);
+        return;
+    }
     uint32_t id = G32(ARG(2));
     uint64_t buttons = 0, taps = 0;
     int32_t stick[4] = {0};
@@ -1170,13 +1435,17 @@ static void npad_states(Ctx *c) {
     }
     if (connected) {
         read_input(&buttons, &taps, stick);
+        const int sprint_enabled = sprint_frame;
+        const int synthetic_sprint = buttons >> B_SPRINT & 1;
+        buttons &= ~(1ULL << B_SPRINT);
+        hos_hid_buttons = buttons;   /* (cheats.c: the cheats' button conditions) */
         uint64_t axes = 0;
         uint64_t flight = 0;
         int height = 0;
         const int menu_open = rx_option(1, 0);
         const uint64_t enabled = (uint32_t)rx_option(HOS_OPT_HOLD_TOGGLE, 0) &
                                  ~((1ULL << B_PLUS) | (1ULL << B_MINUS));
-        const int reset = InterlockedExchange(&toggle_reset, 0) || menu_open || (enabled && !game_in_front() &&
+        const int reset = InterlockedExchange(&toggle_reset, 0) || menu_open || (enabled && !(sprint_excluded ? game_in_front() : input_in_front) &&
                           !pads_in_background(getenv("HOS_INPUT_BACKGROUND"), rx_option(4, 0)));
         /* Pause/map must release shield/aim before the game's menu reads input. */
         const uint64_t pause = buttons & ~toggles.previous & ((1ULL << B_PLUS) | (1ULL << B_MINUS));
@@ -1197,7 +1466,35 @@ static void npad_states(Ctx *c) {
             buttons &= ~(climb | (1ULL << B_L));
         }
         __atomic_store_n(&flight_input, flight, __ATOMIC_RELAXED);
-        __atomic_store_n(&move_stick_held, abs(stick[0]) > 4096 || abs(stick[1]) > 4096, __ATOMIC_RELAXED);
+        const int steered = abs(stick[0]) > 4096 || abs(stick[1]) > 4096;
+        __atomic_store_n(&move_stick_held, steered, __ATOMIC_RELAXED);
+        /* Sprint (the Controls page's line; the Controls tab's Sprint row on gives it Shift and the left stick's press): A
+           held, only while Sprint's key or button is held and the left stick is pushed (standing still, A would talk, open,
+           pick up), started without the roll (sprint_step). The row off (the default): its key and button do nothing */
+        /* Sprint's Toggle (the Controls page): a press starts it and the next ends it, ended as the buttons' toggles are
+           (opening Insert, Plus or Minus, the focus lost) */
+        const int sprint_toggle = sprint_enabled && sprint_toggle_frame;
+        const int sprint_front = sprint_toggle && sprint_excluded ? game_in_front() : input_in_front;
+        const int sprint_reset = (sprint_toggle && InterlockedExchange(&sprint_reset_pending, 0)) || reset || pause != 0 ||
+                                 (sprint_toggle && !sprint_front);
+        static int was_sprint_toggle;
+        const int physical_sprint = sprint_enabled ? sprint_now : 0;
+        const int suppressed = menu_open || hos_oc_wait == 1 || sprint_excluded || (sprint_toggle && !sprint_front);
+        int sprint_held = physical_sprint;
+        if (sprint_toggle || was_sprint_toggle)
+            sprint_held = sprint_toggle_step(physical_sprint, sprint_toggle, sprint_reset, suppressed);
+        else if (suppressed) sprint_held = 0;
+        was_sprint_toggle = sprint_toggle;
+        sprint_held |= sprint_enabled && synthetic_sprint ? SPRINT_KEY : 0;
+        static int was_excluded;
+        if (sprint_excluded && !was_excluded) {
+            uint64_t none = 0;
+            sprint_step(&none, 0, 0, 2, hos_now_ns(), 1);
+        }
+        was_excluded = sprint_excluded;
+        /* (the ocarina's note wait, as oc_notes left it this read: Sprint lets go) */
+        sprint_step(&buttons, sprint_held, steered, menu_open || hos_oc_wait == 1, hos_now_ns(),
+                    !!(injected_buttons & (1ULL << B_A)));
         __atomic_store_n(&free_camera_axes, axes, __ATOMIC_RELAXED);
         __atomic_store_n(&free_camera_height, height, __ATOMIC_RELAXED);
     }
@@ -1205,6 +1502,9 @@ static void npad_states(Ctx *c) {
     if (connected) buttons = hos_title_input(buttons);
     uint64_t hos_frame_step_buttons(uint64_t buttons);   /* nn_vi.c: the frame step of the wheel and quick menus */
     if (connected) buttons = hos_frame_step_buttons(buttons);
+    /* (no stick direction bits 16-23 in the state: the game's own controllers take bits 16-19 as the D-pad, so the left
+       stick pushed forward, bit 17, held one and A pressed while running forward did not roll. They work out the
+       sticks' directions from the axes themselves) */
     int64_t s = ++sampling;
     for (int i = 0; i < count; i++) {
         uint64_t e = out + (uint64_t)i * STATE_SIZE;
@@ -1214,6 +1514,7 @@ static void npad_states(Ctx *c) {
         memcpy(GP(e + 16), stick, 16);
         G32(e + 32) = connected ? ATTR_CONNECTED : 0;
     }
+    if (connected) input_snapshot_active = 0;
     RET(count);
 }
 HLE(_ZN2nn3hid13GetNpadStatesEPNS0_16NpadFullKeyStateEiRKj) { npad_states(c); }
@@ -1246,7 +1547,7 @@ HLE(_ZN2nn3hid21ShowControllerSupportEPNS0_27ControllerSupportResultInfoERKNS0_2
 HLE(_ZN2nn3hid23GetSixAxisSensorHandlesEPNS0_19SixAxisSensorHandleEiRKjNS_4util10BitFlagSetILi32ENS0_12NpadStyleTagEEE) {
     /* (longshot) OoT asks for two (a Joy-Con pair) but runs its motion path only when three come back: at two its
        third source (the console's own, through JCMS) stays dead, and that branch is what marks motion active for the
-       aim (spluton, issue 112). The count says three; only the handles asked for are written, so a caller's array
+       aim. The count says three; only the handles asked for are written, so a caller's array
        sized for two is never written past (the handles are opaque: GetSixAxisSensorStates does not read them). */
     const int asked = (int)ARG(1) < 0 ? 0 : (int)ARG(1) > 16 ? 16 : (int)ARG(1);
     static int logged;
@@ -1264,7 +1565,8 @@ HLE(_ZN2nn3hid22GetSixAxisSensorStatesEPNS0_18SixAxisSensorStateEiRKNS0_19SixAxi
     static int64_t six_sampling, six_base;
     static int was_live;
     const uint64_t out = ARG(0);
-    const int count = (int)ARG(1) < 1 ? 0 : (int)ARG(1) > HOS_MOTION_HISTORY ? HOS_MOTION_HISTORY : (int)ARG(1);
+    int count = (int)ARG(1) < 1 ? 0 : (int)ARG(1) > HOS_MOTION_HISTORY ? HOS_MOTION_HISTORY : (int)ARG(1);
+    if (!hos_guest_range(out, (uint64_t)count * 0x60)) count = 0;   /* (longshot: the states in guest memory, or none) */
     static const float at_rest[18] = {0, 0, -1, 0, 0, 0, 0, 0, 0, 1, 0, 0, 0, 1, 0, 0, 0, 1};
     int hos_sdl_motion_history(HosMotionSample *out, int max);   /* pad_sdl.c */
     HosMotionSample h[HOS_MOTION_HISTORY];
@@ -1314,7 +1616,7 @@ HLE(_ZN2nn3hid18SendVibrationValueERKNS0_21VibrationDeviceHandleERKNS0_14Vibrati
    hardware each is an IPC to hid. A device is an LRA on its side of the controller, always mounted and permitted. */
 /* A vibration value for one of the two motors of the pad (handle +2 = device index): the pads that rumble (SDL) get
    the stronger of the two sides' heavy and light motor strengths. (OoT sends both sides the same values.) */
-/* (issue 263) An HD rumble amplitude is not a motor's: OoT asks for 0.02-0.06 for most effects, a few percent of a DualSense's or an
+/* An HD rumble amplitude is not a motor's: OoT asks for 0.02-0.06 for most effects, a few percent of a DualSense's or an
    Xbox pad's motor, nothing you feel. Eden's SDL driver's mapping (Eglantine src/input_common/drivers/sdl_driver.cpp, GPL-3.0):
    (a + a^0.35) / 2, then less for higher frequencies, to give some feel of them */
 static float rumble_motor(float amp, float freq, float start, float width) {
@@ -1358,7 +1660,7 @@ static void vibration_send(uint64_t handle, uint64_t value) {
     memcpy(v, GP(value), sizeof v);
     const int dev = (G32(handle) >> 16) & 1;
     rumble_map(v, amp[dev]);
-    {   /* (longshot, issue 263) what the game asks for: the first values, then a count now and then */
+    {   /* (longshot) what the game asks for: the first values, then a count now and then */
         static long long n, strong;
         static float peak;
         if (v[0] > peak) peak = v[0];
@@ -1369,6 +1671,10 @@ static void vibration_send(uint64_t handle, uint64_t value) {
     }
     void hos_sdl_rumble_hd(int side, const float value[4]);   /* pad_sdl.c: the value as it is, for HD rumble */
     hos_sdl_rumble_hd(dev, v);
+    /* (longshot) the same four values, as they are, to RenHDrum's backends (host/rumble_renhdrum.c): they keep the
+       bands apart, which rumble_map above has just flattened for the motors */
+    void rh_push(int side, const float value[4]);
+    rh_push(dev, v);
     void hos_sdl_rumble(float low, float high);   /* pad_sdl.c */
     hos_sdl_rumble(amp[0][0] > amp[1][0] ? amp[0][0] : amp[1][0], amp[0][1] > amp[1][1] ? amp[0][1] : amp[1][1]);
 }

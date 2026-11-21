@@ -186,6 +186,13 @@ static WB read_wb(uint64_t p) {
     return w;
 }
 
+/* (longshot) a wave buffer whose data (and ADPCM context) lie in guest memory: the mixer reads them for as long as the
+   voice plays, and a size from the game's data walked its reads past the guest window, into the host's memory (into the
+   sound) or a fault in the mixer */
+static int wb_in_guest(const WB *w) {
+    return hos_guest_range(w->buffer, w->size) && (!w->context || hos_guest_range(w->context, 6));
+}
+
 /* one source frame (all channels) of the voice's current wave buffer at sample frame s; 0 when out of range */
 static void adpcm_seek(Voice *v, const WB *w);
 static int16_t adpcm_sample(Voice *v, const WB *w, int64_t s) {
@@ -766,8 +773,8 @@ static void au_opened(HWAVEOUT w) {
 /* (longshot) The channels of a mix format that are 5.1 speakers: its channel count when its mask names a centre and a
    pair behind or beside the player (5.1 back or side, 7.1), else 2. A device with more channels than speakers (an
    audio interface's outputs, a Scarlett's 8 with mask 0; quad without a centre; no mask at all) was counted by its
-   channels: the game mixed 5.1, and what it puts in the centre (voices, the ocarina, Link's own sounds) and behind went
-   to outputs nothing listens to, silent (issue 2182). As stereo, the game's own mix down keeps every sound. */
+   channels would have the game mix 5.1, and what it puts in the centre (voices, the ocarina, Link's own sounds) and behind
+   go to outputs nothing listens to, silent. As stereo, the game's own mix down keeps every sound. */
 static int au_layout_channels(int channels, int extensible, unsigned long mask) {
     if (channels <= 2 || !extensible) return 2;
     const unsigned long front = 0x7, back = 0x30, side = 0x600;   /* FL FR FC; BL BR; SL SR (ksmedia.h SPEAKER_) */
@@ -823,7 +830,7 @@ static int au_device_channels(void) {
 #else
 static int au_device_channels(void) { return hos_sdl_audio_channels(); }
 #endif
-/* (longshot) The Insert menu's Audio output (gpu/vk/vk_menu.cpp): audio_output= in longshot_options.ini (host/options_path.c),
+/* (longshot) The Insert menu's Audio output (gpu/vk/menu/audio.cpp): audio_output= in longshot_options.ini (host/options_path.c),
    0 Auto, 1 Stereo, 2 5.1, 3 Mono (stereo with a live final average). A number past them is the nearest, as the menu reads
    it. Read from the file, as host/nn_applet.c reads the Handheld profile: the game asks for its speakers only once,
    at its start */
@@ -1000,7 +1007,7 @@ static void output_open(void) {
         out_channels = channels;
         dump_done = 1;
     }
-    if (getenv("HOS_AUDIO") && atoi(getenv("HOS_AUDIO")) == 0) {
+    if (!env_on_or("HOS_AUDIO", 1)) {
         hos_audio_output_report(HOS_OUTPUT_UNAVAILABLE | (forced ? HOS_OUTPUT_OVERRIDE : 0));
         return;
     }
@@ -1102,7 +1109,7 @@ static void output_retry_named(void) {
 }
 /* Audio thread only, before mixing: output_open can change the sink's channel count. */
 static void output_route_update(void) {
-    if (getenv("HOS_AUDIO") && atoi(getenv("HOS_AUDIO")) == 0) return;
+    if (!env_on_or("HOS_AUDIO", 1)) return;
     unsigned before = out_generation;
     hos_audio_output_preference(out_wanted, sizeof out_wanted, &out_generation);
     if (before != out_generation) {
@@ -1396,7 +1403,7 @@ static int64_t audio_mix_deadline(int64_t now, int64_t next, int64_t period) {
     return next;
 }
 
-/* ---- the player's volume (the Insert menu's Audio tab, gpu/vk/vk_menu.cpp) ------------------------------------- */
+/* ---- the player's volume (the Insert menu's Audio tab, gpu/vk/menu/volume.cpp) --------------------------------- */
 /* The frame's samples (frames x channels, interleaved) scaled from `from`, the gain the last frame ended at, to `want`,
    step by step over the frame, so a change does not click. The gains are 0 to 1: nothing clips. Returns the gain the
    frame ended at. tests/test_audio_volume.py */
@@ -1794,7 +1801,7 @@ HLE(_ZN2nn5audio16AcquireVoiceSlotEPNS0_19AudioRendererConfigEPNS0_9VoiceTypeEii
     v->channels = (int)ARG(3) < 1 ? 1 : (int)ARG(3) > MAX_CH ? MAX_CH : (int)ARG(3);
     v->format = (int)ARG(4);
     v->param = ARG(6);
-    if (v->param && ARG(7) >= 32) memcpy(v->coefs, GP(v->param), 32);
+    if (v->param && ARG(7) >= 32 && hos_guest_range(v->param, 32)) memcpy(v->coefs, GP(v->param), 32);   /* (longshot) */
     v->volume = 1.0f;
     v->pitch = 1.0f;
     v->state = PLAY_STOPPED;
@@ -1917,7 +1924,9 @@ HLE(_ZN2nn5audio16AppendWaveBufferEPNS0_9VoiceTypeEPKNS0_10WaveBufferE) {
     au_lock();
     Voice *v = voice_of(ARG(0));
     int ok = 0;
-    if (v && v->nwb + v->pending_wb < MAX_WB) {
+    WB checked = {0};
+    if (hos_guest_range(ARG(1), 0x30)) checked = read_wb(ARG(1));
+    if (v && v->nwb + v->pending_wb < MAX_WB && hos_guest_range(ARG(1), 0x30) && wb_in_guest(&checked)) {
         {   /* HOS_AUDIO_WB_DUMP=<dir>: the first 40 wave buffers' data and the voice's coefficients (debugging) */
             static const char *dir;
             static int init, nd;
@@ -1935,7 +1944,7 @@ HLE(_ZN2nn5audio16AppendWaveBufferEPNS0_9VoiceTypeEPKNS0_10WaveBufferE) {
                 }
             }
         }
-        const Cmd k = {.op = OP_VOICE_APPEND, .idx = (int)(v - voices), .wbp = ARG(1), .wb = read_wb(ARG(1))};
+        const Cmd k = {.op = OP_VOICE_APPEND, .idx = (int)(v - voices), .wbp = ARG(1), .wb = checked};   /* (as checked) */
         v->pending_wb++;
         submit(&k);
         ok = 1;

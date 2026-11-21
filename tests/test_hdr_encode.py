@@ -78,8 +78,10 @@ def glsl_functions(text, names, consts):
 
 def check_grading():
     # (the row: 50 to 200%, 100% (none) out of the box, kept in the options file as hdr_contrast, its name's key)
-    menu = (VK / "vk_menu.cpp").read_text(encoding="utf-8")
-    if not re.search(r'\{TAB_GRAPHICS, "HDR contrast", &opts\.hdr_contrast, 50, 200, 5, tx_percent,', menu) or \
+    menu = (VK / "menu" / "hdr.cpp").read_text(encoding="utf-8")   # (the HDR rows' module, #1633)
+    if not re.search(r'\.key = "hdr_contrast", .label = "HDR contrast",.*?\.value = &opts\.hdr_contrast, \.lo = 50, \.hi = 200, '
+                     r'\.step = 5,.*?\.text = menu_text::percent\}', menu, re.S) or \
+            '"%d%%"' not in (VK / "menu_module.h").read_text(encoding="utf-8") or \
             "int hdr_contrast = 100;" not in (VK / "vk_menu.h").read_text(encoding="utf-8"):
         sys.exit("FAIL: the HDR contrast row is not 50 to 200% in steps of 5, 100% by default")
     text = (SHADERS / "hdr_encode.comp").read_text(encoding="utf-8")
@@ -88,12 +90,12 @@ def check_grading():
     shader = [n.strip() for decl in block.split(";") if decl.strip() for n in decl.split(None, 1)[1].split(",")]
     hdr = function((VK / "vk_framegen.cpp").read_text(encoding="utf-8"), "VkImage framegen_hdr(")
     pushed = re.search(r"const struct \{ float uv\[4\]; float ([^;]*); \} pc", hdr)
-    if shader != ["uv", "white", "peak", "knee", "mode", "contrast", "exposure", "pad0", "pad1"] or not pushed or \
+    if shader != ["uv", "white", "peak", "knee", "mode", "contrast", "exposure", "colour_vision", "pad1"] or not pushed or \
             [n.strip() for n in pushed.group(1).split(",")] != shader[1:] or "{S, I}, 48)" not in hdr:
         sys.exit("FAIL: hdr_encode.comp's push constants %s are not the 48 bytes framegen_hdr pushes" % shader)
     main = text[text.index("void main()"):]
     # (Native at 100% contrast and exposure 1: the game's PQ codes written as they are, before any decode or encode)
-    through = main.index("if (pc.mode >= 0.5 && pc.contrast == 1.0 && pc.exposure == 1.0) {")
+    through = main.index("if (pc.mode >= 0.5 && pc.contrast == 1.0 && pc.exposure == 1.0 && !cv_enabled(int(pc.colour_vision))) {")
     if "imageStore(dst, at, vec4(c, 1.0));\n        return;" not in main[through:through + 200] or \
             through > main.index("pq_decode(c)"):
         sys.exit("FAIL: hdr_encode.comp does not pass Native's PQ codes through as they are at 100% contrast")
@@ -212,18 +214,18 @@ def check_dlss():
                  "prep_hdr_entries[2] = {{0, 0, sizeof(float)}, {1, sizeof(float), sizeof(VkBool32)}};",
                  "out_hdr_square = VK_FALSE;", "out_hdr_entry{0, 0, sizeof(VkBool32)};",
                  "s.prep_hdr, &prep_hdr_spec))", "s.out_hdr, &out_hdr_spec))",
-                 "if (s.prep && s.prep_hdr && s.out && s.out_hdr && s.point && s.linear) return true;"):
+                 "if (s.prep && s.prep_hdr && s.prep_lin && s.out && s.out_hdr && s.point && s.linear) return true;"):
         if want not in pipes:
             sys.exit("FAIL: vk_temporal.cpp's HDR pipelines (linear light in, linear out) are not as this check expects: " + want)
-    upscale = function(chain, "bool temporal_upscale(")
-    for want in ("const bool hdr = engine.e->hdr && engine.e->hdr();", "prep_pipe = hdr ? s.prep_hdr : s.prep",
+    upscale = function(chain, "bool draw_engine(")
+    for want in ("const bool hdr = engine.e->hdr && engine.e->hdr();", "prep_pipe = pre ? s.prep_lin : hdr ? s.prep_hdr : s.prep",
                  "out_pipe = rgba ? s.out_rgba : hdr ? s.out_hdr : s.out", "vkCmdBindPipeline(cmd, VK_PIPELINE_BIND_POINT_COMPUTE, prep_pipe);",
                  "vkCmdBindPipeline(cmd, VK_PIPELINE_BIND_POINT_COMPUTE, out_pipe);"):
         if want not in upscale:
-            sys.exit("FAIL: temporal_upscale does not give an engine made for HDR colour the HDR pair: " + want)
+            sys.exit("FAIL: draw_engine does not give an engine made for HDR colour the HDR pair: " + want)
     dlss = (VK / "vk_dlss.cpp").read_text(encoding="utf-8")
     prepare = function(dlss, "int prepare(")
-    if "const bool hdr = present_native_pq.load(std::memory_order_relaxed);" not in prepare or \
+    if "const bool hdr = present_native_pq.load(std::memory_order_relaxed) || temporal_hdr_input();" not in prepare or \
             "opts.hdr" in prepare or \
             "s.feature_hdr == hdr" not in prepare or \
             "NVSDK_NGX_DLSS_Feature_Flags_IsHDR | NVSDK_NGX_DLSS_Feature_Flags_AutoExposure" not in prepare:
@@ -250,7 +252,7 @@ if args.glslang:
         out = Path(d, "h.h")
         subprocess.run([args.glslang, "-V", "--target-env", "vulkan1.2", "--vn", "HDR_ENCODE_COMP_SPV", "-o", str(out),
                         str(SHADERS / "hdr_encode.comp")], check=True, capture_output=True)
-        if out.read_text() != "\n".join(header.splitlines(True)[1:]) and out.read_text() != "".join(header.splitlines(True)[1:]):
+        if out.read_text() != "".join(header.splitlines(True)[2:]):
             sys.exit("FAIL: hdr_encode_comp_spv.h differs from the shader compiled now")
 print("PASS: the HDR10 pass's header is its shader, PQ, the highlight expansion and the contrast grading as intended, "
       "and the HDR paths around it")

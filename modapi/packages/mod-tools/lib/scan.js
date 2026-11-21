@@ -211,9 +211,10 @@ export function sourceFiles(modDir, listFiles, isTypeScriptMod) {
 }
 
 /**
- * What one file uses: {imports: [{spec, line, typeOnly}], uses: [{path, permission, line}], handleUses (permissions a
- * handle's method may need), frameUses, unfilteredLists,
- * endless, urls}. permission "net" stands for any of net:*, net:<origin>, net.lan or a "net" entry.
+ * What one file uses: {imports: [{spec, line, typeOnly, json}], uses: [{path, permission, line}], handleUses (permissions a
+ * handle's method may need), frameUses, unfilteredLists, endless, urls, fileUses: [{fn, path, line}]}. permission "net"
+ * stands for any of net:*, net:<origin>, net.lan or a "net" entry. An import's json: it says `with { type: "json" }`;
+ * fileUses: each call of longshot/files with a string literal for its path ("files.text", "data/t.json").
  */
 export function scanFile(file, text = fs.readFileSync(file, "utf8")) {
   const { code, bare, strings } = blank(text);
@@ -229,7 +230,8 @@ export function scanFile(file, text = fs.readFileSync(file, "utf8")) {
       const isImport = re === IMPORT;
       const spec = isImport ? (m[4] ?? m[6]) : m[4];
       const typeOnly = !!m[1];
-      imports.push({ spec, line: lineOf(code, m.index), typeOnly });
+      const json = /^\s*with\s*\{\s*type\s*:\s*(["'])json\1\s*,?\s*\}/.test(code.slice(m.index + m[0].length));
+      imports.push({ spec, line: lineOf(code, m.index), typeOnly, json });
       stripped = blankRange(stripped, m.index, m.index + m[0].length);
       if (typeOnly || !isImport || m[2] === undefined)
         continue;
@@ -251,6 +253,7 @@ export function scanFile(file, text = fs.readFileSync(file, "utf8")) {
   };
   let frameUses = 0;
   const unfilteredLists = [];
+  const fileUses = [];
   const handleUses = new Set();
   if (bindings.some((b) => b.module.startsWith("longshot")))
     for (const [name, permission] of HANDLE_METHODS)
@@ -272,6 +275,9 @@ export function scanFile(file, text = fs.readFileSync(file, "utf8")) {
             frameUses++;
           if (hit.path === "actors.list" && /^\s*\(\s*\)/.test(stripped.slice(end)))
             unfilteredLists.push(line);
+          const lit = hit.path.startsWith("files.") && /^\s*\(\s*(["'])([^"'\n\\]*)\1\s*[,)]/.exec(code.slice(end));
+          if (lit)
+            fileUses.push({ fn: hit.path, path: lit[2], line });
         }
       } else if (js) {
         const name = b.imported === "default" || b.imported === "*" ? members[0] : b.imported;
@@ -293,5 +299,5 @@ export function scanFile(file, text = fs.readFileSync(file, "utf8")) {
     endless.push(lineOf(stripped, m.index));
   const urls = strings.filter((s) => /^(wss|https|ws|http):\/\//i.test(s.value))
     .map((s) => ({ url: s.value, line: lineOf(code, s.start) }));
-  return { imports, uses, handleUses, frameUses, unfilteredLists, endless, urls };
+  return { imports, uses, handleUses, frameUses, unfilteredLists, endless, urls, fileUses };
 }

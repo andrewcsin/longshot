@@ -9,6 +9,9 @@
 //    mod.json declares: one used and not declared is an error (the call throws PermissionError in the game), one
 //    declared and never seen used is a warning (the player is asked for it for nothing);
 //  - mod:<id> imports against "dependencies", and net origins written in the source against "net";
+//  - the mod's own data: a JSON import (its `with { type: "json" }`, the file there, JSON, in the package) and each
+//    longshot/files call with a literal path (the path's rules, the file or folder there, in the package, UTF-8 or JSON
+//    for text and json), as the game would refuse them (lib/fake-files.js);
 //  - files of the game's own formats outside romfs/, which a package must not carry (spec 12.5, 15.4), and in romfs/,
 //    which the portal holds for a person's approval;
 //  - budget hints (spec 7.5): a script past the 2 MB a package's bundled script may be, every-frame callbacks, an
@@ -24,6 +27,7 @@ import { isTypeScriptMod, listFiles } from "./compile.js";
 import { packFiles } from "./pack.js";
 import { originDecl, originOf, parseDependency } from "./together.js";
 import { scanFile, sourceFiles } from "./scan.js";
+import { FILE_MAX, look, parseJson, pathProblem, textOf } from "./fake-files.js";
 
 export const SCRIPT_BYTES = 2 * 1024 * 1024;   // a package's bundled script, at most (spec 13, decided 2026-11-16)
 const ID = /^[a-z0-9]([a-z0-9]|[._-](?=[a-z0-9])){0,63}\/[a-z0-9]([a-z0-9]|[._-](?=[a-z0-9])){0,63}$/;
@@ -70,6 +74,31 @@ export function authoredAnim(name, file) {
   return null;
 }
 
+/** Why a read of the mod's file rel (kind "text", "bytes", "json", or "folder" for list) fails in the game or in its
+ *  package, or null. packed: the names longshot-mod pack puts in the package */
+function dataProblem(modDir, rel, kind, packed) {
+  if (rel === ".." || rel.startsWith("../"))
+    return "outside the mod's folder";
+  const problem = pathProblem(rel, kind === "folder");
+  if (problem)
+    return problem;
+  if (kind === "folder")
+    return !rel || look(modDir, rel).kind === "folder" ? null : `${rel}: no such folder in the mod's folder`;
+  const l = look(modDir, rel);
+  if (l.kind !== "file")
+    return l.kind === "folder" ? `${rel} is a folder, not a file` : l.why;
+  if (l.size > FILE_MAX)
+    return `${rel} is ${l.size} bytes, more than the ${FILE_MAX} a read of a mod's file takes`;
+  if (!packed.has(rel))
+    return `${rel}: longshot-mod pack leaves it out (tests, node_modules, the npm and TypeScript files), so the read `
+      + "fails in the package: move it to a folder of its own, data/";
+  if (kind === "bytes")
+    return null;
+  const text = textOf(fs.readFileSync(path.join(modDir, ...rel.split("/"))));
+  if (text === null)
+    return `${rel} is not UTF-8 text`;
+  return kind === "json" ? parseJson(text).why ? `${rel}: ${parseJson(text).why}` : null : null;
+}
 function gameFormat(name, file) {
   let head;
   try {
@@ -157,6 +186,7 @@ export function lintMod(modDir) {
         ? " (a TypeScript mod's entry is its source: src/main.ts)" : ""));
   }
   const files = manifest.runtime === "js" ? sourceFiles(modDir, listFiles, isTypeScriptMod) : [];
+  const packed = new Set(packFiles(modDir).map((f) => f.name));   // (what a package holds: a read of anything else fails there)
   const used = new Map();   // permission -> [where]
   const handleUsed = new Set();   // (a handle's method called: scan.js handleUses)
   const deps = new Map((Array.isArray(manifest.dependencies) ? manifest.dependencies : [])
@@ -179,6 +209,15 @@ export function lintMod(modDir) {
       used.get(u.permission).push(`${rel}:${u.line} ${u.path}`);
     }
     for (const imp of scan.imports) {
+      if (!imp.typeOnly && (imp.json || imp.spec.endsWith(".json")) && /^\.\.?\//.test(imp.spec)) {
+        const target = path.posix.normalize(path.posix.join(path.posix.dirname(rel), imp.spec));
+        const problem = imp.json ? dataProblem(modDir, target, "json", packed) : null;
+        if (!imp.json)
+          errors.push(`${rel}:${imp.line}: imports "${imp.spec}" without with { type: "json" }, which the game refuses: `
+            + `import t from "${imp.spec}" with { type: "json" }`);
+        else if (problem)
+          errors.push(`${rel}:${imp.line}: imports "${imp.spec}": ${problem}`);
+      }
       if (imp.spec.startsWith("longshot") && !imp.typeOnly && !schema.modules.some((m) => m.name === imp.spec))
         errors.push(`${rel}:${imp.line}: imports "${imp.spec}", which API ${schema.version} does not have`);
       if (imp.spec.startsWith("mod:") && !imp.typeOnly) {
@@ -193,6 +232,15 @@ export function lintMod(modDir) {
           warnings.push(`${rel}:${imp.line}: a static import of "${imp.spec}", an optional dependency: the mod does not `
             + `start without it. load("${id}") of longshot/mods takes an optional one`);
       }
+    }
+    for (const u of scan.fileUses ?? []) {
+      const fn = u.fn.slice("files.".length);
+      if (fn === "exists" || fn === "size")
+        continue;   // (asking is the point: a file that is not there is an answer)
+      const problem = dataProblem(modDir, u.path, fn === "list" ? "folder" : fn.startsWith("json") ? "json"
+        : fn.startsWith("text") ? "text" : "bytes", packed);
+      if (problem)
+        errors.push(`${rel}:${u.line}: files.${fn}(${JSON.stringify(u.path)}): ${problem}`);
     }
     for (const p of scan.handleUses ?? [])
       handleUsed.add(p);

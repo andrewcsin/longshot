@@ -2,10 +2,10 @@
 // against the rules of the game's archive reader (host/mod_archive.c, docs/modding/packages.md) before it is written.
 //
 // What goes in: mod.json at the root, the mod's sources in src/ (TypeScript as written: the game compiles it as it loads
-// it), a library's declarations (mod.d.ts), and the mod's other files (assets, README, LICENSE). What stays out: tests
-// (test/, tests/, and *.test.ts files under src/), declaration files under src/, node_modules, dot files, the npm and
-// TypeScript project files, and packages already made. A plain zip, deflate or stored, names in UTF-8, no time
-// stamps (every entry says 1980-01-01, so the same files make the same package).
+// it), a library's declarations (mod.d.ts), and the mod's other files (its data, assets, README, LICENSE). What stays
+// out: tests (test/, tests/, and *.test.ts files under src/), declaration files under src/, node_modules, dot files,
+// the npm and TypeScript project files, and packages already made. A plain zip, deflate or stored, names in UTF-8, no
+// time stamps (every entry says 1980-01-01, so the same files make the same package).
 
 import fs from "node:fs";
 import path from "node:path";

@@ -6,7 +6,10 @@ counters' writer host/pgo_rt.c, which is in the executable then, as in a combine
 and every runtime file compiles from a copy of its bytes named by their hash, so a profile merged again at the same path
 during the build cannot reach them; and a build that compiles no runtime file (the renderer alone, the release's
 third-party objects) never opens it, a missing one included. Then what the build does after the compile (rt_profile_report:
-the files that found their counts; none found stops it and drops those objects), the clang it needs for a counting build,
+how many of each file's functions clang's notes leave with counts; a file whose every function is out of date has none,
+and none anywhere stops the build), and the same through build.main with a fake compiler: a profile of nothing in this
+runtime, a first build stopped by another file's failure after the runtime's objects were stamped and cached, then the
+build again, reusing them from the folder or from the cache, still refuses it. Then the clang a counting build needs,
 that the lift key leaves it out, and that a dev.py pack with it builds the game.
 
 Then, with clang on Windows, the loop it is for, as the build compiles and links it: a program counting its branches with
@@ -233,52 +236,148 @@ class Plan(unittest.TestCase):
 
 class AfterTheCompile(unittest.TestCase):
     def report(self, notes):
-        with tempfile.TemporaryDirectory(prefix="longshot-rt-report-") as d:
-            objs = {s: os.path.join(d, os.path.basename(s) + ".o") for s in notes}
-            cache = os.path.join(d, "cache")
-            os.makedirs(cache)
-            planned = {}
-            for s, obj in objs.items():
-                planned[(s, obj)] = "key-" + os.path.basename(s)
-                for f in (obj, obj + ".sha1", os.path.join(cache, planned[(s, obj)] + ".o")):
-                    open(f, "w").close()
-            jobs = [("cc", s, obj, [], b"") for s, obj in objs.items()]
-            out = io.StringIO()
-            with mock.patch.object(build, "RT_NOTES", dict(notes)), mock.patch.object(build, "OBJ_CACHE", cache), \
-                    mock.patch.object(build, "PLANNED", planned), contextlib.redirect_stdout(out):
-                try:
-                    build.rt_profile_report("rt.profdata", jobs)
-                    stopped = None
-                except SystemExit as e:
-                    stopped = str(e)
-            left = {s: os.path.exists(obj + ".sha1") or os.path.exists(os.path.join(cache, planned[(s, obj)] + ".o"))
-                    for s, obj in objs.items()}
-        return out.getvalue(), stopped, left
+        out = io.StringIO()
+        with mock.patch.object(build, "RT_NOTES", dict(notes)), contextlib.redirect_stdout(out):
+            try:
+                build.rt_profile_report("rt.profdata")
+                stopped = None
+            except SystemExit as e:
+                stopped = str(e)
+        return out.getvalue(), stopped
 
-    def test_files_that_found_their_counts_and_those_clang_noted(self):
-        said, stopped, left = self.report({
+    STALE = ("warning: profile data may be out of date: of %d functions, %d have mismatched data that will be ignored "
+             "[-Wprofile-instr-out-of-date]")
+    MISSING = "warning: profile data may be incomplete: of %d functions, %d have no data [-Wprofile-instr-missing]"
+    UNPROFILED = 'warning: no profile data available for file "%s" [-Wprofile-instr-unprofiled]'
+
+    def test_how_many_functions_each_file_has_counts_for(self):
+        said, stopped = self.report({
             "host/hos_thread.c": [],
-            "host/hos_sync.c": ['host/hos_sync.c: warning: profile data may be out of date: of 12 functions, 2 have mismatched '
-                                'data that will be ignored [-Wprofile-instr-out-of-date]'],
-            "host/new_file.c": ['warning: no profile data available for file "new_file.c" [-Wprofile-instr-unprofiled]'],
+            "host/hos_sync.c": ["host/hos_sync.c: " + self.STALE % (12, 2), "host/hos_sync.c: " + self.MISSING % (12, 3)],
+            "host/new_file.c": [self.UNPROFILED % "new_file.c"],
+            # (a mismatch warning is no sign that any count applies: every function out of date is none)
+            "host/all_changed.c": [self.STALE % (5, 5)],
         })
         self.assertIsNone(stopped)
-        self.assertIn("2 of the 3 runtime files compiled now found their counts", said)
-        self.assertIn("hos_sync.c: profile data may be out of date: of 12 functions, 2 have mismatched", said)
-        self.assertIn("no counts for: new_file.c", said)
-        self.assertTrue(all(left.values()))
+        self.assertIn("2 of the 4 runtime files have counts in the profile that apply to at least one function", said)
+        self.assertIn("hos_sync.c: counts apply to 7 of 12 functions", said)
+        self.assertIn("no counts apply: all_changed.c new_file.c", said)
+        self.assertNotIn("hos_thread.c:", said)
 
-    def test_none_found_stops_the_build_and_drops_those_objects(self):
-        unprofiled = '[-Wprofile-instr-unprofiled]'
-        said, stopped, left = self.report({"host/a.c": ["warning: no profile data available " + unprofiled],
-                                           "host/b.c": ["warning: no profile data available " + unprofiled]})
-        self.assertIn("RX_PGO_RT=rt.profdata: none of the runtime's files found its counts", stopped)
-        self.assertFalse(any(left.values()), "the next build compiles them again")
+    def test_none_apply_stops_the_build(self):
+        for notes in ({"host/a.c": [self.UNPROFILED % "a.c"], "host/b.c": [self.UNPROFILED % "b.c"]},
+                      {"host/a.c": [self.UNPROFILED % "a.c"], "host/b.c": [self.STALE % (9, 9)]},
+                      {"host/b.c": [self.STALE % (9, 4), self.MISSING % (9, 5)]}):
+            with self.subTest(notes=notes):
+                said, stopped = self.report(notes)
+                self.assertIn("RX_PGO_RT=rt.profdata: the counts apply to no function of the runtime's files", stopped or "")
 
-    def test_from_the_cache(self):
-        said, stopped, _ = self.report({})
-        self.assertIsNone(stopped)
-        self.assertIn("from the object cache", said)
+
+class FakeClang:
+    """The compiler as build.main starts it (subprocess.Popen): it writes the object, says of a profile what clang says of
+    one that holds nothing of the file (the file's name in no record), and fails the files named in fail"""
+
+    def __init__(self, fail=()):
+        self.fail, self.compiled = set(fail), []
+
+    def __call__(self, cmd, **kw):
+        return FakeCompile(self, cmd)
+
+
+class FakeCompile:
+    def __init__(self, clang, cmd):
+        self.args = cmd
+        src, obj = cmd[cmd.index("-c") + 1], cmd[cmd.index("-o") + 1]
+        name = os.path.basename(src)
+        clang.compiled.append(name)
+        self.out, self.err, self.returncode = "", "", 0
+        if name in clang.fail:
+            self.err, self.returncode = "%s: error: an authored failure, not of the runtime's files\n" % src, 1
+            return
+        with open(obj, "wb") as f:
+            f.write(b"authored object")
+        if any(f.startswith("-fprofile-instr-use=") for f in cmd):
+            self.err = '%s: warning: no profile data available for file "%s" [-Wprofile-instr-unprofiled]\n' % (src, name)
+
+    def __enter__(self):
+        return self
+
+    def __exit__(self, *exc):
+        return False
+
+    def communicate(self):
+        return self.out, self.err
+
+
+class Linked(Exception):
+    pass
+
+
+class WarmRetry(unittest.TestCase):
+    """A profile of nothing in this runtime, a build that stops on a late compile failure of another file after the runtime's
+    objects were stamped and cached, then the build again: it must still refuse the profile, from the objects it reuses"""
+
+    setUp = Plan.setUp   # (the same authored lift)
+
+    def build(self, profile, clang):
+        out = io.StringIO()
+        env = clean_env(LONGSHOT_MEM_GATE="0", RX_GAME_ONLY="1", RX_PGO_RT=profile)
+        with contextlib.ExitStack() as stack:
+            stack.enter_context(mock.patch.dict(os.environ, env, clear=True))
+            stack.enter_context(mock.patch.object(build.kit, "WORK", str(self.work)))
+            stack.enter_context(mock.patch.object(build.kit, "wait_for_quiet"))
+            stack.enter_context(mock.patch.object(build, "OBJ_CACHE", str(self.work / "objcache")))
+            stack.enter_context(mock.patch.object(build, "OBJ_STORE", None))
+            for name in ("KEPT", "PLANNED", "DEPFILE_JOBS"):   # (a new process each build)
+                stack.enter_context(mock.patch.object(build, name, {}))
+            stack.enter_context(mock.patch.object(build, "RT_NOTES", {}, create=True))
+            stack.enter_context(mock.patch.object(build, "PGO", ""))
+            stack.enter_context(mock.patch.object(build, "target", return_value=["--target=x86_64-fixture"]))
+            stack.enter_context(mock.patch.object(build.toolchain, "find", return_value="authored-clang"))
+            stack.enter_context(mock.patch.object(build.toolchain, "need", side_effect=lambda path: path))
+            stack.enter_context(mock.patch.object(build.third_party_objects, "stamp", return_value="authored-tool-stamp"))
+            stack.enter_context(mock.patch.object(build.third_party_objects, "folder", return_value=None))
+            stack.enter_context(mock.patch.object(build, "ffmpeg_version_key", return_value=b""))
+            stack.enter_context(mock.patch.object(build, "dav1d_windows", return_value=None))
+            stack.enter_context(mock.patch.object(build, "light_flags_work", return_value=True))
+            stack.enter_context(mock.patch.object(build, "vulkan_headers", return_value=[None, None, None]))
+            stack.enter_context(mock.patch.object(build.version, "define", return_value="-DLONGSHOT_VERSION=fixture"))
+            stack.enter_context(mock.patch.object(build.version, "describe", return_value="authored-fixture"))
+            stack.enter_context(mock.patch.object(build, "no_throttle"))
+            stack.enter_context(mock.patch.object(build.subprocess, "Popen", side_effect=clang))
+            stack.enter_context(mock.patch.object(build.subprocess, "run", side_effect=Linked("a child after the compile")))
+            stack.enter_context(mock.patch.object(build, "run_link", side_effect=Linked("linked")))
+            stack.enter_context(mock.patch.object(sys, "argv", ["build.py", "--standalone"]))
+            stack.enter_context(contextlib.redirect_stdout(out))
+            try:
+                result = build.main()
+            except Linked as e:
+                result = "went on to link (%s)" % e
+            except SystemExit as e:
+                result = "stopped: %s" % e
+        return result, out.getvalue()
+
+    def test_a_profile_of_nothing_here_is_refused_after_a_failed_build(self):
+        profile = self.work / "other.profdata"
+        profile.write_bytes(b"authored profile of another program")
+        host = sorted(f for f in os.listdir(ROOT / "host") if f.endswith(".c") and f != "pgo_rt.c")
+        for reuse in ("stamped", "cached"):
+            with self.subTest(reuse=reuse):
+                first = FakeClang(fail={"code_000.c"})
+                result, said = self.build(str(profile), first)
+                self.assertEqual(result, 1, said[-3000:])   # (the late failure: the build stops before its report)
+                self.assertIn(host[0], first.compiled)
+                obj_dir = self.work / "sa" / "build" / "obj"
+                if reuse == "cached":   # (the objects gone from this folder: the cache's, as another work folder finds them)
+                    for f in obj_dir.glob("host_*"):
+                        f.unlink()
+                again = FakeClang()
+                result, said = self.build(str(profile), again)
+                self.assertNotIn(host[0], again.compiled, "the runtime's objects are reused, not compiled again")
+                self.assertEqual(result[:8], "stopped:", said[-3000:])
+                self.assertIn("the counts apply to no function of the runtime's files", result)
+                shutil.rmtree(self.work / "sa" / "build", ignore_errors=True)
+                shutil.rmtree(self.work / "objcache", ignore_errors=True)
 
 
 class CountingClang(unittest.TestCase):

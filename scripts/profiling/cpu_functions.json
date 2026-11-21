@@ -1151,7 +1151,11 @@
   "source": "read"
  },
  "mutex_lock": {
-  "does": "Locks a guest mutex: one compare-and-swap when free, a short spin, then a sleep on the object's condition variable.",
+  "does": "Locks a guest mutex: a recursive lock or one compare-and-swap when free; when that immediate acquire fails, mutex_lock_wait.",
+  "source": "read"
+ },
+ "mutex_lock_wait": {
+  "does": "A guest mutex lock whose immediate acquire failed (held by another thread, or owed to a woken condition variable waiter): a short spin, then a sleep on the object's condition variable.",
   "source": "read"
  },
  "mutex_unlock": {

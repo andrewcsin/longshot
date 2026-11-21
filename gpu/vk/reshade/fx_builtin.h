@@ -6,12 +6,15 @@
 
 namespace mkwvk::reshade {
 
+// The numbers are reshade_preset's in longshot_options.ini, so a number once given never changes. The Clarity looks are
+// the last block: a look appended to clarity_presets takes the next number and moves none
 inline constexpr int user_preset = 3;
-inline constexpr int first_clarity_preset = user_preset + 1;
-inline constexpr int hdr_preset = first_clarity_preset + static_cast<int>(clarity_presets.size());
-inline constexpr int depth_view_preset = hdr_preset + 1;
-inline constexpr int depth_haze_preset = depth_view_preset + 1;
-inline constexpr int last_builtin_preset = depth_haze_preset;
+inline constexpr int hdr_preset = 4;
+inline constexpr int depth_view_preset = 5;
+inline constexpr int depth_haze_preset = 6;
+inline constexpr int first_clarity_preset = 7;
+inline constexpr int last_builtin_preset = first_clarity_preset + static_cast<int>(clarity_presets.size()) - 1;
+static_assert(depth_haze_preset + 1 == first_clarity_preset, "the Clarity looks are the last block");
 
 // Work in the same sRGB range as the SDR versions. Normalize by the pixel's peak
 // before grading, then restore the peak in linear light so highlights can exceed 1.
@@ -141,7 +144,7 @@ inline BuiltinPreset builtin_preset(int choice) {
     if (choice == hdr_preset) return {hdr_fx, "LongshotColorSpace=LinearHDR\nTechniques=LongshotHDRVibrance@LongshotHDR.fx\n"};
     if (choice == depth_view_preset) return {depth_fx, "Techniques=LongshotDepthView@LongshotDepth.fx\n"};
     if (choice == depth_haze_preset) return {depth_fx, "Techniques=LongshotDepthHaze@LongshotDepth.fx\n"};
-    if (choice < first_clarity_preset || choice >= hdr_preset) return {nullptr, {}};
+    if (choice < first_clarity_preset || choice > last_builtin_preset) return {nullptr, {}};
     const auto& preset = clarity_presets[choice - first_clarity_preset];
     return {clarity_fx, std::string("Techniques=LongshotClarity@LongshotClarity.fx\n[LongshotClarity.fx]\n") + preset.settings};
 }

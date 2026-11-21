@@ -15,9 +15,9 @@ int user_pick = 0;
 
 const std::vector<const char*>& preset_choices() {
     static const auto choices = [] {
-        std::vector<const char*> values{"Off", "Warm", "Cool", "User"};
+        // (in the order of their numbers, fx_builtin.h: the Clarity looks last)
+        std::vector<const char*> values{"Off", "Warm", "Cool", "User", "HDR Vibrance", "Depth View", "Depth Haze"};
         for (const auto& preset : reshade::clarity_presets) values.push_back(preset.name);
-        values.insert(values.end(), {"HDR Vibrance", "Depth View", "Depth Haze"});
         return values;
     }();
     return choices;

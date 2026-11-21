@@ -2292,8 +2292,7 @@ static void pins_grow(void) {
     free(pins);
     pins = t, pin_slots = n;
 }
-/* (longshot) Off unless HOS_NVN_TEX_COPY_CACHE is set on: every texture a recording refers to goes through the table, as
-   before. Not measured in the game */
+/* (longshot) HOS_NVN_TEX_COPY_CACHE=0: every texture a recording refers to goes through the table, as before; read once */
 static int tex_copy_cache_on(void) {
     /* (read once, at the first texture a recording refers to. Threads recording at once can come first together: each
        reads the switch, and the first answer stored is the one every thread keeps; -1 until then) */
@@ -2301,7 +2300,7 @@ static int tex_copy_cache_on(void) {
     int on = __atomic_load_n(&v, __ATOMIC_RELAXED);
     if (on < 0) {
         int unread = -1;
-        on = env_on("HOS_NVN_TEX_COPY_CACHE");
+        on = env_on_or("HOS_NVN_TEX_COPY_CACHE", 1);
         if (!__atomic_compare_exchange_n(&v, &unread, on, 0, __ATOMIC_RELAXED, __ATOMIC_RELAXED)) on = unread;
     }
     return on;

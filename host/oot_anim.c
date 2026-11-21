@@ -97,13 +97,44 @@ static void anim_compare(AnimStats *s, int took, const uint8_t *mine, const uint
 
 static int overlaps(uint64_t a, uint64_t an, uint64_t b, uint64_t bn) { return a < b + bn && b < a + an; }
 
-/* Match the lifted store path: test the GPU-page bitmap and mark after the bytes are written. Split bulk host writes at
-   page boundaries because A64_MARK itself only marks the first and last page of one lifted-store group. */
-static void anim_written(uint64_t a, uint64_t n) {
-    while (n) {
-        const uint64_t k = 0x1000 - (a & 0xfff) < n ? 0x1000 - (a & 0xfff) : n;
-        A64_MARK(a, k);
-        a += k, n -= k;
+/* A palette normally comes from a mapped GPU pool. With every page watched, the cheap host
+   walk has exactly the same page set as the lifted groups; splitting it saves no copies. */
+static int anim_all_watched(uint64_t a, uint64_t n) {
+#ifdef A64_MARK_BITMAP
+    uint64_t p = a >> 12, last = (a + n - 1) >> 12;
+    while (p <= last) {
+        const unsigned bit = (unsigned)(p & 7);
+        const unsigned count = last - p + 1 < 8 - bit ? (unsigned)(last - p + 1) : 8 - bit;
+        const uint8_t mask = (uint8_t)(((1u << count) - 1) << bit);
+        if ((a64_gpu_pages[(p & (A64_DIRTY_PAGES - 1)) >> 3] & mask) != mask) return 0;
+        p += count;
+    }
+#else
+    (void)a, (void)n;
+#endif
+    return 1;
+}
+
+static void anim_palette_written(uint64_t a, uint64_t n, uint64_t obj) {
+    if (!n) return;
+    if (anim_all_watched(a, n)) {
+        HOS_WRITTEN(hos_guest_range(a, n), n);
+        return;
+    }
+    /* Mixed bitmap: preserve the lifted groups' start-page tests, including groups crossing
+       into an unwatched page. The kernel has already validated these resource words. */
+    uint64_t res;
+    uint16_t counts[2];
+    memcpy(&res, hos_guest_range(obj, 8), 8);
+    memcpy(counts, hos_guest_range(res + 0x3a, 4), 4);
+    unsigned smooth = counts[0], rigid = counts[1];
+    for (; smooth >= 2; smooth -= 2, a += 96) A64_MARK(a, 96);
+    if (smooth) { A64_MARK(a, 48); a += 48; }
+    if (rigid & 1) { A64_MARK(a, 48); a += 48; rigid--; }
+    for (; rigid; rigid -= 2, a += 96) {
+        A64_MARK(a + 16, 16); A64_MARK(a + 32, 16); A64_MARK(a, 16);
+        A64_MARK(a + 48, 4); A64_MARK(a + 52, 4); A64_MARK(a + 56, 4); A64_MARK(a + 60, 4);
+        A64_MARK(a + 64, 16); A64_MARK(a + 80, 16);
     }
 }
 
@@ -147,7 +178,11 @@ static int blend_hook(Ctx *c, A64Fn lifted, AnimStats *s, BlendKernel kernel) {
         return 1;   /* (the lifted routine ran: its result stays) */
     }
     if (!kernel(r, d, t, w)) return anim_count(s, WHY_INPUT), 0;
-    anim_written(rec, 0x48);
+    if ((rec >> 12) == ((rec + 0x47) >> 12)) A64_MARK(rec, 0x48);
+    else {
+        /* The three lifted groups may start on different bitmap pages. */
+        A64_MARK(rec + 32, 32); A64_MARK(rec, 32); A64_MARK(rec + 64, 8);
+    }
     anim_count(s, WHY_TAKEN);
     return 1;
 }
@@ -194,10 +229,10 @@ int hos_anim_814f0620(Ctx *c, A64Fn lifted) {
         if (plan.changed[i]) {
             uint8_t *const g = (uint8_t *)hos_guest_range(cache + 32ull * i, 32);
             memcpy(g, plan.rec[i], 32);
-            anim_written(cache + 32ull * i, 32);
+            A64_MARK(cache + 32ull * i, 32);
         }
         memcpy(hos_guest_range(result + plan.off[i], 4), &plan.val[i], 4);
-        anim_written(result + plan.off[i], 4);
+        A64_MARK(result + plan.off[i], 4);
     }
     anim_count(s, WHY_TAKEN);
     return 1;
@@ -232,7 +267,7 @@ int hos_anim_814f5430(Ctx *c, A64Fn lifted) {
         return 1;
     }
     if (!anim_rot_rows(r, d, sc, cc)) return anim_count(s, WHY_INPUT), 0;
-    anim_written(out, 48);
+    A64_MARK(out, 48);
     c->x[0] = 1;   /* (the game's return value) */
     anim_count(s, WHY_TAKEN);
     return 1;
@@ -261,7 +296,7 @@ int hos_anim_81500200(Ctx *c) {
     if (bytes) {
         uint8_t *const d = (uint8_t *)hos_guest_range(out, bytes);
         memcpy(d, palette_scratch, bytes);
-        anim_written(out, bytes);
+        anim_palette_written(out, bytes, c->x[19]);
     }
     c->x[10] = (uint64_t)(int64_t)(int32_t)c->x[20];
     anim_count(s, WHY_TAKEN);

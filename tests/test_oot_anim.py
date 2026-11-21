@@ -68,7 +68,10 @@ typedef void (*A64Fn)(Ctx *);
 #define COEF 0x84ca2000ull  /* (and the page of main's pointers to the sine and cosine coefficients) */
 extern uint8_t *window, *high, *tabs, *coef;
 extern uint8_t marks[WINDOW >> 12];
-extern uint8_t watched[WINDOW >> 12];
+#define A64_MARK_BITMAP 1
+#define A64_DIRTY_PAGES (WINDOW >> 12)
+extern uint8_t a64_gpu_pages[A64_DIRTY_PAGES / 8];
+#define A64_GPU_PAGE(a) ((a64_gpu_pages[((uint64_t)(a) >> 12) >> 3] >> (((uint64_t)(a) >> 12) & 7)) & 1)
 static inline void *hos_guest_range(uint64_t a, uint64_t n) {
     if (a < WINDOW && n <= WINDOW - a) return window + a;
     if (a >= HIGH && a - HIGH < 0x1000 && n <= 0x1000 - (a - HIGH)) return high + (a - HIGH);
@@ -78,7 +81,7 @@ static inline void *hos_guest_range(uint64_t a, uint64_t n) {
 }
 void test_written(const void *p, size_t n);
 #define HOS_WRITTEN(p, n) test_written((p), (n))
-#define A64_MARK(a, n) do { if (watched[(uint64_t)(a) >> 12]) test_written(window + (uint64_t)(a), (size_t)(n)); } while (0)
+#define A64_MARK(a, n) do { if (A64_GPU_PAGE(a)) test_written(window + (uint64_t)(a), (size_t)(n)); } while (0)
 void hos_log(const char *fmt, ...);
 @GATE@
 '''
@@ -99,7 +102,7 @@ int hos_anim_81500200(Ctx *c);
 void hos_anim_81500200_exit(Ctx *c);
 uint8_t *window, *high, *tabs, *coef;
 uint8_t marks[WINDOW >> 12];
-uint8_t watched[WINDOW >> 12];
+uint8_t a64_gpu_pages[A64_DIRTY_PAGES / 8];
 static int lifted_calls, logged_diff, lifted_bad;
 void test_written(const void *p, size_t n) {
     const size_t a = (size_t)((const uint8_t *)p - window);
@@ -139,7 +142,7 @@ static void scene(void) {
     memcpy(window + RES, &flags, 4), memcpy(window + RES + 4, v, 44);
     for (int b = 0; b < 4; b++)
         for (int k = 0; k < 16; k++) { const float x = 0.25f * k - 1.0f + b; memcpy(window + RECS + 0x50 * b + 4 * k, &x, 4); }
-    memset(marks, 0, sizeof marks), memset(watched, 1, sizeof watched);
+    memset(marks, 0, sizeof marks), memset(a64_gpu_pages, 0xff, sizeof a64_gpu_pages);
 }
 static Ctx ctx(uint64_t recs, uint64_t res, int32_t bone) {
     Ctx c;
@@ -161,10 +164,27 @@ static void on(void) {
     CHECK(!memcmp(window + RECS + 0x50 * 2, want, 0x50));
     CHECK(marks[RECS >> 12] && !marks[(RECS >> 12) - 1] && !marks[(RECS >> 12) + 1]);
     puts("PASS: on: a blend is answered with the kernel's bytes, its page marked, FPSR as it was");
-    scene(), watched[(RECS + 0x50) >> 12] = 0;
+    scene(), a64_gpu_pages[((RECS + 0x50) >> 12) >> 3] &= ~(1u << (((RECS + 0x50) >> 12) & 7));
     c = ctx(RECS, RES, 1);
     CHECK(hos_anim_814f6c60(&c, lifted_blend) == 1 && !marks[(RECS + 0x50) >> 12]);
     puts("PASS: marks use the lifted store's GPU-page filter");
+    for (unsigned off = 0x1000 - 72; off < 0x1000; off++) for (unsigned bits = 0; bits < 4; bits++) {
+        scene();
+        const uint64_t dst = RECS + off;
+        memcpy(window + dst, window + RECS, 0x50);
+        memset(a64_gpu_pages, 0, sizeof a64_gpu_pages);
+        a64_gpu_pages[(RECS >> 12) >> 3] = (uint8_t)(bits << ((RECS >> 12) & 7));
+        c = ctx(dst, RES, 0);
+        CHECK(hos_anim_814f6c60(&c, lifted_blend) == 1);
+        uint8_t expected[WINDOW >> 12] = {0};
+        const unsigned offsets[3] = {32, 0, 64}, sizes[3] = {32, 32, 8};
+        for (int g = 0; g < 3; g++) if (A64_GPU_PAGE(dst + offsets[g])) {
+            expected[(dst + offsets[g]) >> 12] = 1;
+            expected[(dst + offsets[g] + sizes[g] - 1) >> 12] = 1;
+        }
+        CHECK(!memcmp(marks, expected, sizeof marks));
+    }
+    puts("PASS: a blend crossing a bitmap boundary keeps its three lifted mark groups");
     scene(), memcpy(want, window + RECS, 0x50);
     CHECK(anim_blend_euler(window + RES, want, window + TABLE, 0.5f) == 1);
     c = ctx(RECS + 0x50, RES, -1), c.fpcr = 1u << 24;   /* (a negative bone: SMADDL; FZ is no reason to decline) */
@@ -338,6 +358,25 @@ static void palette_on(void) {
     CHECK(anim_skin_palette(test_mem, POBJ, PPAL, scratch, sizeof scratch, &bytes) == 1 && bytes == 5 * 48);
     Ctx c = palette_ctx();
     CHECK(hos_anim_81500200(&c) == 1 && c.x[10] == ~0ull && !memcmp(window + PPAL, scratch, bytes) && marks[PPAL >> 12]);
+    /* Three smooth / two rigid matrices: the lift batches the first two smooth matrices,
+       then one smooth, then its differently grouped rigid pair. Vary every page offset
+       and both bitmap bits, so a group starting on a watched page must mark its tail too. */
+    static const unsigned groups[][2] = {{0,96}, {96,48}, {160,16}, {176,16}, {144,16},
+                                         {192,4}, {196,4}, {200,4}, {204,4}, {208,16}, {224,16}};
+    for (unsigned off = 0; off < 4096; off++) for (unsigned bits = 0; bits < 4; bits++) {
+        memset(marks, 0, sizeof marks), memset(a64_gpu_pages, 0, sizeof a64_gpu_pages);
+        a64_gpu_pages[(PPAL >> 12) >> 3] = (uint8_t)(bits << ((PPAL >> 12) & 7));
+        c = palette_ctx(), c.x[0] += off;
+        CHECK(hos_anim_81500200(&c) == 1 && !memcmp(window + c.x[0], scratch, bytes));
+        uint8_t want[WINDOW >> 12] = {0};
+        for (unsigned i = 0; i < sizeof groups / sizeof groups[0]; i++) {
+            const uint64_t a = c.x[0] + groups[i][0], last = a + groups[i][1] - 1;
+            if (A64_GPU_PAGE(a)) want[a >> 12] = want[last >> 12] = 1;
+        }
+        CHECK(!memcmp(marks, want, sizeof marks));
+    }
+    memset(a64_gpu_pages, 0xff, sizeof a64_gpu_pages);
+    puts("PASS: palette first/last pages match lifted groups at every alignment and mixed bitmap");
     palette_scene();
     memcpy(before, window, WINDOW);
     c = palette_ctx(), c.fpsr = 0;

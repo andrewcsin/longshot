@@ -9,17 +9,24 @@ hand it to a waiter: the address the thread already holds is the old event's.
 The fixture runs the real renderer_main, OpenAudioRenderer, StartAudioRenderer and CloseAudioRenderer from
 host/nn_audio.c on threads (portable C++: Windows and Linux); mixing, output and the OS event are stubs. The event at an
 address is counted as made again (hos_system_event_init), and each signal is checked against the event the signalled
-frame was rendered for. Two gated interleavings, each with the renderer open at one address:
+frame was rendered for. Two gated interleavings, each with the renderer open at one address, and a virtual-core case:
 - lookup: the thread is held after it has the event's address, before the signal looks it up; meanwhile another thread
   closes the renderer and opens it again at the same address. When the thread goes on, its signal must not reach the
   new event.
 - frame: the thread is held while it renders a frame; meanwhile the renderer is closed and opened again at the same
   address. The frame's signal must not reach the new event.
 In both, once the new renderer is started its frames signal the new event.
+- checkpoint (virtual cores: one core, modelled): a guest thread holding the core opens the renderer while another waits
+  for the core to close it. The event's init in host/nn_os_sync.c reaches obj()'s checkpoint (hos_vcore_checkpoint),
+  which gives the core to the waiting thread: Open must not hold renderer_event_lk then (that thread would wait for the
+  lock with the core, and Open for the core with the lock): both must end within 2 s. The fixture's
+  hos_system_event_init performs the checkpoint and its hos_system_event_init_nockpt does not, as the real ones do:
+  checked on host/nn_os_sync.c (the first reaches hos_vcore_checkpoint through the functions it calls, the second not).
 
 python -I -B tests/test_audio_renderer_event.py [--cxx <C++ compiler>]
 """
 import argparse
+import re
 from pathlib import Path
 import subprocess
 import sys
@@ -42,6 +49,8 @@ HARNESS = r"""
 #include <cstdio>
 #include <cstdlib>
 #include <cstring>
+#include <condition_variable>
+#include <mutex>
 #include <shared_mutex>
 #include <thread>
 typedef unsigned long DWORD;
@@ -83,10 +92,47 @@ static void audio_mono(int16_t *, int, int, int) {}
 static void output_frame(const int16_t *) {}
 static void dump_finish() {}
 static void hos_log(const char *, ...) {}
-/* (the OS event at the renderer's address: each init makes it again; made: how many times) */
+/* (virtual cores: one core, held by the guest thread that runs. hos_vcore_checkpoint, as obj()'s in host/nn_os_sync.c,
+   with another guest thread waiting for the core gives it to that one and waits to have it back; checkpoints counts
+   those. guest: this thread's guest id, 0 on a host thread (the renderer thread's)) */
+static std::mutex core_mx;
+static std::condition_variable core_cv;
+static int core_owner, core_queued;
+static thread_local int guest;
+static std::atomic<int> checkpoints{0};
+static void core_take() {
+    std::unique_lock<std::mutex> l(core_mx);
+    if (!core_owner) {
+        core_owner = guest;
+        return;
+    }
+    core_queued = guest;
+    core_cv.wait(l, [] { return core_owner == guest; });
+}
+static void core_give() {
+    std::lock_guard<std::mutex> l(core_mx);
+    core_owner = core_queued;
+    core_queued = 0;
+    core_cv.notify_all();
+}
+static bool core_owner_is(int id) { std::lock_guard<std::mutex> l(core_mx); return core_owner == id; }
+static bool core_queued_is(int id) { std::lock_guard<std::mutex> l(core_mx); return core_queued == id; }
+void hos_vcore_checkpoint() {
+    if (!guest) return;
+    std::unique_lock<std::mutex> l(core_mx);
+    if (!core_queued) return;
+    ++checkpoints;
+    core_owner = core_queued;
+    core_queued = guest;
+    core_cv.notify_all();
+    core_cv.wait(l, [] { return core_owner == guest; });
+}
+/* (the OS event at the renderer's address: each init makes it again; made: how many times. hos_system_event_init
+   reaches obj()'s checkpoint (event_init, fresh, obj), the _nockpt one does not: checked on host/nn_os_sync.c below) */
 static std::atomic<uint64_t> event_key{0};
 static std::atomic<int> made{0};
-void hos_system_event_init(uint64_t key, int) { event_key = key; ++made; }
+void hos_system_event_init(uint64_t key, int) { hos_vcore_checkpoint(); event_key = key; ++made; }
+void hos_system_event_init_nockpt(uint64_t key, int) { event_key = key; ++made; }
 /* (gates: the renderer thread held in its frame (1) or at its signal's lookup (2), once) */
 static std::atomic<int> gate_at{0};
 static std::atomic<bool> held{false}, go{false};
@@ -116,8 +162,52 @@ static void wait_until_true(const std::atomic<bool> &v, const char *what) {
     for (int i = 0; i < 5000 && !v.load(); i++) std::this_thread::sleep_for(std::chrono::milliseconds(1));
     if (!v.load()) FAIL("%s in 5 s", what);
 }
+/* checkpoint: guest 1 holds the core and opens the renderer while guest 2 waits for the core, to close it. Open's
+   checkpoint gives guest 2 the core; Open must not hold renderer_event_lk then, or guest 2 waits for the lock with the
+   core and guest 1 for the core with the lock (and the renderer thread's next signal waits for the lock too) */
+static void checkpoint_case() {
+    std::atomic<bool> opened{false}, closed{false}, go1{false};
+    std::thread g1([&] {
+        guest = 1;
+        core_take();
+        while (!go1.load()) std::this_thread::sleep_for(std::chrono::milliseconds(1));
+        Ctx c{};
+        c.x[1] = 0x81000040;
+        _ZN2nn5audio17OpenAudioRendererEPNS0_19AudioRendererHandleEPNS_2os11SystemEventERKNS0_22AudioRendererParameterEPvm(&c);
+        opened = true;
+        core_give();
+    });
+    std::thread g2([&] {
+        while (!core_owner_is(1)) std::this_thread::sleep_for(std::chrono::milliseconds(1));
+        guest = 2;
+        core_take();   /* (behind guest 1) */
+        Ctx c{};
+        c.x[1] = 0x81000040;
+        _ZN2nn5audio18CloseAudioRendererENS0_19AudioRendererHandleE(&c);
+        closed = true;
+        core_give();
+    });
+    for (int i = 0; i < 5000 && !core_queued_is(2); i++) std::this_thread::sleep_for(std::chrono::milliseconds(1));
+    if (!core_queued_is(2)) FAIL("the second guest thread did not wait for the core in 5 s");
+    go1 = true;
+    for (int i = 0; i < 2000 && !(opened.load() && closed.load()); i++) std::this_thread::sleep_for(std::chrono::milliseconds(1));
+    if (!opened.load() || !closed.load())
+        FAIL("Open gave its virtual core up at a checkpoint while it held renderer_event_lk: in 2 s the guest thread on the "
+             "core did not get the lock (Close %s) and Open did not get the core back (%s)", closed.load() ? "done" : "waiting",
+             opened.load() ? "done" : "waiting");
+    g1.join();
+    g2.join();
+    if (checkpoints.load() != 1) FAIL("Open's checkpoint gave the core to the waiting guest thread %d times, not once", checkpoints.load());
+    if (made.load() != 1) FAIL("the event was made %d times, not once", made.load());
+    std::printf("checkpoint: Open gave its core up at its checkpoint to a guest thread that closed the renderer, and both "
+                "ended\nok\n");
+    std::fflush(stdout);
+    std::_Exit(0);
+}
 int main(int argc, char **argv) {
-    if (argc != 2 || (std::strcmp(argv[1], "frame") && std::strcmp(argv[1], "lookup"))) FAIL("usage: frame|lookup");
+    if (argc != 2 || (std::strcmp(argv[1], "frame") && std::strcmp(argv[1], "lookup") && std::strcmp(argv[1], "checkpoint")))
+        FAIL("usage: frame|lookup|checkpoint");
+    if (!std::strcmp(argv[1], "checkpoint")) checkpoint_case();
     const int where = !std::strcmp(argv[1], "frame") ? 1 : 2;
     Ctx c{};
     c.x[1] = 0x81000040;   /* (the game's SystemEvent: the same address each time) */
@@ -156,6 +246,31 @@ int main(int argc, char **argv) {
 """
 
 
+def reaches(text, name, callee):
+    """Whether function name of a C source calls callee itself or through the source's functions it calls (None: no
+    name there)"""
+    code = re.sub(r"/\*.*?\*/|//[^\n]*", " ", text, flags=re.S)   # (words in comments are not calls)
+    defs = {}
+    for m in re.finditer(r"\b(\w+)\s*\(((?:[^;{}()]|\([^()]*\))*)\)\s*\{", code):
+        if m.group(1) not in ("if", "for", "while", "switch", "return", "sizeof"):
+            body = block(code[m.start():], m.group(0), unique=False)
+            defs.setdefault(m.group(1), []).append(body[body.index("{"):])
+    if name not in defs:
+        return None
+    seen, todo = set(), [name]
+    while todo:
+        n = todo.pop()
+        if n in seen or n not in defs:
+            continue
+        seen.add(n)
+        for body in defs[n]:
+            for c in re.findall(r"\b(\w+)\s*\(", body):
+                if c == callee:
+                    return True
+                todo.append(c)
+    return False
+
+
 def main():
     p = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
     p.add_argument("--cxx", default="c++")
@@ -166,12 +281,20 @@ def main():
     thread = source[source.index(THREAD_START):source.index(THREAD_END)]
     text = HARNESS + thread + "\n".join(block(source, h) for h in HLES) + CASES
     failed = []
+    # (the fixture's two event inits are host/nn_os_sync.c's: the one reaches obj()'s checkpoint, the other does not)
+    sync = (ROOT / "host" / "nn_os_sync.c").read_text(encoding="utf-8")
+    for name, want in (("hos_system_event_init", True), ("hos_system_event_init_nockpt", False)):
+        got = reaches(sync, name, "hos_vcore_checkpoint")
+        if got is None:
+            failed.append("host/nn_os_sync.c has no %s" % name)
+        elif got != want:
+            failed.append("host/nn_os_sync.c's %s %s hos_vcore_checkpoint" % (name, "does not reach" if want else "reaches"))
     with tempfile.TemporaryDirectory(prefix="audio-renderer-event-") as tmp:
         cpp = Path(tmp) / "fixture.cpp"
         exe = Path(tmp) / "fixture.exe"
         cpp.write_text(text, encoding="utf-8")
         subprocess.run([a.cxx, "-std=c++17", "-O2", "-pthread", str(cpp), "-o", str(exe)], check=True)
-        for case in ("lookup", "frame"):
+        for case in ("lookup", "frame", "checkpoint"):
             try:
                 r = subprocess.run([str(exe), case], capture_output=True, text=True, timeout=60)
                 out = (r.stdout + r.stderr).strip().replace("\n", " | ")
@@ -184,7 +307,8 @@ def main():
     if failed:
         raise SystemExit("FAIL:\n" + "\n".join(failed))
     print("PASS: a frame of a closed renderer signals no event opened again at its address, held at its lookup or in "
-          "its frame; the renderer opened again signals its new event")
+          "its frame; the renderer opened again signals its new event; Open gives its core up at its checkpoint without "
+          "renderer_event_lk held, and its event's init under the lock reaches no checkpoint")
 
 
 if __name__ == "__main__":

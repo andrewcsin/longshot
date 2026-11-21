@@ -23,7 +23,7 @@ typedef struct ModRtSystemMod {
 
 static const ModRtSystemMod modrt_system_mods[MODRT_SYSTEM_MODS ? MODRT_SYSTEM_MODS : 1] = {
     {"discord", "87a43c0ed8ec1f7427826319d1265888695e25280279b3fd426295139d9f0fce", 3u, "discord_status"},   /* "enabled": "always" */
-    {"mod-inspector", "af6c9c341e09c73015f38fe7aaaee928ffa9eef024339ca1cd957151f0fb84a2", 1u, 0},   /* "enabled": "with-mods" */
+    {"mod-inspector", "b09dbaf24a4f9eda473a048c48a4674fac3dc4a791a82bee8999e3e62852557b", 1u, 0},   /* "enabled": "with-mods" */
 };
 
 /* The local endpoints (longshot/ipc, docs/modding/ipc.md) the system mods declare in their "ipc": the only ones

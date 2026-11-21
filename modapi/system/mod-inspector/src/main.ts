@@ -1,26 +1,33 @@
-// The mod inspector: Longshot's built-in mod debugger and profiler (a system mod, docs/modding/system-mods.md). Its window
-// (its key: F8 until the player binds another in its page of the Mods tab) has four tabs:
-//   Overview  every mod in a table that sorts by any column: its state, its script's time (this frame, over a second, the
-//             most), the budget it used, its faults and warnings, its heap; the mods together in a totals row. Choosing
-//             a row opens its Mod tab.
-//   Mod       one mod: its state and Restart, Turn off or on, Reload (dev mode); its last 120 frames as a graph with the
-//             2, 5 and 8 ms budget lines, the frame under the mouse read out, and a frame to mark (a slider: the
-//             controller's and keyboard's way to point); its numbers; where the time of its last slow frame went, as bars
-//             (inspect()'s lastSlow); its native code's time; its log, with a level filter.
-//   Log       every mod's last lines together, by mod and level.
-//   Frame     every running mod's last frames stacked, with the frame to read and each mod's share of it.
-// The window can be dragged and resized; it remembers its place, size, tab, sort and filters (storage.global). Pause holds
-// the numbers still. Its setting "overlay" shows a line in the screen's corner instead, always: "mods: 1.2 ms, 0 faults".
+// The mod inspector: Longshot's built-in mod debugger and profiler (a system mod, docs/modding/system-mods.md). Its key (F8
+// until the player binds another in its page of the Mods tab) opens it over the whole screen (a fullscreen window), with
+// the focus: the game gets no input while it is open, the arrows or the D-pad move between its controls, Esc or B closes
+// it. It is a tool the player opened on purpose to read, so it takes the input as it opens; its own key does not reach it
+// then (a mod's actions only fire while the game has the input), so Esc closes it, as any window with the focus.
+//
+// Its top is a strip of cards: the mods' scripts' time this frame and over a second, the mods running, their faults and
+// their heap (and their native code's time, with a native mod), coloured past their budgets, and Pause, which holds the
+// numbers still. Under it, three tabs:
+//   Mods   every mod in a table that sorts by any column (its state, its time this frame, over a second and the most, the
+//          budget it used, its faults and warnings, its heap) with a totals row, and beside it the mod chosen in the
+//          table: Restart, Turn off or on, Reload (dev mode); its last 120 frames as a graph with the 2, 5 and 8 ms budget
+//          lines, the frame under the mouse read out, and a frame to mark (a slider: the controller's and keyboard's way
+//          to point); its numbers; its native code's time; where the time of its last slow frame went, as bars
+//          (inspect()'s lastSlow); its log, with a level filter.
+//   Log    every mod's last lines together, by mod and level.
+//   Frame  every running mod's last frames stacked, with the frame to read and each mod's share of it.
+// Everything is sized from the window's body as the game lays it out (onLayout: an ultrawide screen is wider than 1920).
+// It remembers its tab, sort, the mod chosen and the filters (storage.global). Its setting "overlay" shows a line in the
+// screen's corner instead, always: "mods: 1.2 ms, 0 faults".
 //
 // Cheap when closed: nothing runs but its key's action. The numbers are the C counters the game keeps anyway, read through
 // longshot/mods inspect() (one frozen snapshot a frame) four times a second while the window is open, twice a second for
-// the corner line; logs() only for the tab that shows them. TypeScript, compiled by the game as it loads it (the game
-// build installs src/ as it is, with no Node).
+// the corner line; logs() only for what shows them. Nothing runs a frame but at those reads (and the mouse over a graph).
+// TypeScript, compiled by the game as it loads it (the game build installs src/ as it is, with no Node).
 import {
-  Badge, Button, Canvas, Choice, Column, Divider, Grid, Hud, List, Progress, Row, Scroll, Section, Slider, Tab, Tabs, Text,
+  Badge, Button, Canvas, Choice, Column, Divider, Grid, Hud, List, Progress, Row, Scroll, Slider, Tab, Tabs, Text,
   Window, h, mount, useEffect, useMemo, useRef, useState,
 } from "longshot/ui";
-import type { Color, Draw, Mounted, PointerEvent, UiNode } from "longshot/ui";
+import type { Color, Draw, Mounted, PointerEvent, Size, UiNode } from "longshot/ui";
 import { inspect, logs, reload, restart, self, setEnabled } from "longshot/mods";
 import type { InspectedMod, ModLogLine, ModsSnapshot, SlowFrame } from "longshot/mods";
 import { action } from "longshot/input";
@@ -39,19 +46,46 @@ const STACKED = 6;           // the Frame tab's mods by name; the rest together 
 const LOG_LINES = 200;       // the Log tab's lines at most (the newest)
 const CHOICES = 63;          // a Choice's options at most (64), less the Log tab's "All mods"
 const OPTION = 40;           // characters of a mod's name in a Choice (an option is 128 bytes at most)
+const PAGES = ["Mods", "Log", "Frame"];
 
-/** The window's sizes to choose from (virtual px of the 1920x1080 screen, scaled to the picture: the same share of a 4K
- *  screen); the player can also resize it by its corner */
-export const SIZES = [
-  { name: "Compact", width: 920, height: 720 },
-  { name: "Normal", width: 1120, height: 880 },
-  { name: "Large", width: 1400, height: 1000 },
-];
-const MIN_W = 760, MIN_H = 560;   // (the smallest it lays out well: a resize below is shown at this)
-const PAD = 16;              // the window's padding: its content is the width less twice this
-const TABS = ["Overview", "Mod", "Log", "Frame"];
+// ---- the layout: virtual px, from the body's size (Window onLayout) ----
+
+/** The body of a fullscreen window on a 16:9 screen (1920 x 1080 less the 54 px title bar): its size until the game says */
+export const BODY: Size = { width: 1920, height: 1080 - 54 };
+const PAD = 20;              // the window's padding
+const GAP = 14;              // between the cards and the tabs
+const CARD_H = 124;          // the cards' strip
+const STRIP = 52 + 10;       // a Tabs' strip of titles and its gap (gpu/vk/modui_layout.h kTabStrip)
+const SLACK = 12;            // (room left at the bottom: the content always shorter than the body, so the size the game
+                             // says is the body's, never one the content pushed out)
+const LEGEND_W = 460;        // the Frame tab's legend
+
+export interface Metrics {
+  w: number;                 // the content's width (the body less the padding)
+  h: number;                 // its height
+  tabs: number;              // the Tabs' height
+  page: number;              // a tab's content's height
+  table: number;             // the Mods tab's table pane's width
+  detail: number;            // the width of what the mod pane shows (inside its frame and its scroll bar)
+  graph: number;             // the frame graph's height
+  log: number;               // the mod pane's log's height
+}
+
+/** Every size the window lays out, from its body's: the table takes about half the width (1000 at least), the mod beside it
+ *  the rest; the graph and the log share the height */
+export function metrics(body: Size): Metrics {
+  const w = Math.max(1200, Math.round(body.width) - 2 * PAD), h = Math.max(700, Math.round(body.height) - 2 * PAD) - SLACK;
+  const tabs = h - CARD_H - GAP, page = tabs - STRIP;
+  const table = Math.max(1000, Math.round(w * 0.52));
+  const detail = w - table - 16 - 24 - 20;   // (the gap, the pane's padding, its scroll bar)
+  const clamp = (x: number, lo: number, hi: number): number => Math.round(Math.max(lo, Math.min(hi, x)));
+  return { w, h, tabs, page, table, detail, graph: clamp(page * 0.36, 220, 420), log: clamp(page * 0.45, 240, 520) };
+}
+
+// ---- the words and colours ----
 
 const WARN = "#e0a040";      // between the warning and the callback budget
+const GOOD = "#5fd08a";
 const PALETTE = ["#4fa3ff", "#ff7a59", "#5fd08a", "#c792ea", "#f2c94c", "#56d4dd", "#8a8f98"];   // the stacked mods, others last
 const LEVELS = ["Everything", "Info and up", "Warnings and errors", "Errors"];
 const LEVEL_RANK: Record<Level, number> = { debug: 0, info: 1, warn: 2, error: 3 };
@@ -69,6 +103,7 @@ const stateColor = (m: InspectedMod): Color => (m.state === "running" ? (m.fault
 const timeColor = (x: number, budget: Budget): Color => (x > budget.callbackMs ? "danger" : x > budget.frameWarnMs ? WARN : "ink");
 /** A mod's own time this frame: its script's, and a native mod's main-thread callbacks' and sites' */
 const modMs = (m: InspectedMod): number => m.frameMs + (m.native ? m.native.frameMs + m.native.sitesMs : 0);
+const broken = (m: InspectedMod): boolean => m.state === "stopped" || m.state === "failed" || m.state === "cannot";
 
 /** The corner line's words for a snapshot: "mods: 1.2 ms, 0 faults" ("mods: 1.2 ms, native 0.3 ms, 0 faults" with native code) */
 export function summary(snap: ModsSnapshot): string {
@@ -93,13 +128,13 @@ interface ColumnDef {
 }
 const COLUMNS: ColumnDef[] = [
   { key: "name", title: "Mod", width: 0, value: (m) => m.name.toLowerCase(), desc: false },
-  { key: "state", title: "State", width: 170, value: (m) => m.state, desc: false },
-  { key: "frameMs", title: "Now", width: 90, value: modMs, desc: true },
-  { key: "averageMs", title: "1 s", width: 90, value: (m) => m.averageMs, desc: true },
-  { key: "maxMs", title: "Most", width: 90, value: (m) => m.maxMs, desc: true },
-  { key: "budgetUsed", title: "Budget", width: 110, value: (m) => m.budgetUsed, desc: true },
-  { key: "faults", title: "Faults", width: 110, value: (m) => m.faults * 1e6 + m.warnings, desc: true },
-  { key: "heapBytes", title: "Heap", width: 100, value: (m) => m.heapBytes, desc: true },
+  { key: "state", title: "State", width: 160, value: (m) => m.state, desc: false },
+  { key: "frameMs", title: "Now", width: 84, value: modMs, desc: true },
+  { key: "averageMs", title: "1 s", width: 84, value: (m) => m.averageMs, desc: true },
+  { key: "maxMs", title: "Most", width: 84, value: (m) => m.maxMs, desc: true },
+  { key: "budgetUsed", title: "Budget", width: 100, value: (m) => m.budgetUsed, desc: true },
+  { key: "faults", title: "Faults", width: 96, value: (m) => m.faults * 1e6 + m.warnings, desc: true },
+  { key: "heapBytes", title: "Heap", width: 96, value: (m) => m.heapBytes, desc: true },
 ];
 const COLUMN: Record<string, ColumnDef> = Object.fromEntries(COLUMNS.map((c) => [c.key, c]));
 const col = (key: string): ColumnDef => COLUMN[key] as ColumnDef;
@@ -149,8 +184,9 @@ export function graphTop(most: number, budget: Budget): number {
   return top <= 2 ? Math.ceil(top * 2) / 2 : Math.ceil(top);
 }
 
-const LEFT = 52;             // px at the graphs' left, for the scale's labels
-const TOP = 6;
+const LEFT = 64;             // px at the graphs' left, for the scale's labels
+const TOP = 8;
+const UNDER = 26;            // px under the plot, for the marked frame's value
 const width = (d: Draw): number => d.width ?? 0;
 const height = (d: Draw): number => d.height ?? 0;
 
@@ -169,33 +205,37 @@ function budgetLines(d: Draw, plotH: number, top: number, lines: [number, string
     if (v > top)
       continue;
     const y = TOP + plotH - (v / top) * plotH;
-    d.line({ x1: LEFT, y1: y, x2: w, y2: y, color: `#${color.slice(1)}a0`, lineWidth: 1 });
-    d.text(`${label} ${v} ms`, { x: w - 4, y: y - 18, color: `#${color.slice(1)}`, size: "small", align: "end" });
+    d.line({ x1: LEFT, y1: y, x2: w, y2: y, color: `#${color.slice(1)}c0`, lineWidth: 1.5 });
+    d.text(`${label} ${v} ms`, { x: w - 6, y: y - 22, color: `#${color.slice(1)}`, size: "small", align: "end" });
   }
 }
 
+/** The plot's ground, its scale (the top and 0) and a faint line at its middle */
 function plot(d: Draw, plotH: number, top: number): void {
-  d.rect({ x: LEFT, y: TOP, w: width(d) - LEFT, h: plotH, fill: "#00000059", radius: 4 });
-  d.text(`${top} ms`, { x: LEFT - 6, y: TOP, color: "muted", size: "small", align: "end" });
-  d.text("0", { x: LEFT - 6, y: TOP + plotH - 18, color: "muted", size: "small", align: "end" });
+  const w = width(d);
+  d.rect({ x: LEFT, y: TOP, w: w - LEFT, h: plotH, fill: "#0000006b", radius: 6 });
+  d.line({ x1: LEFT, y1: TOP + plotH / 2, x2: w, y2: TOP + plotH / 2, color: "#ffffff1a", lineWidth: 1 });
+  d.text(`${top} ms`, { x: LEFT - 8, y: TOP, color: "muted", size: "small", align: "end" });
+  d.text(`${top / 2}`, { x: LEFT - 8, y: TOP + plotH / 2 - 11, color: "muted", size: "small", align: "end" });
+  d.text("0", { x: LEFT - 8, y: TOP + plotH - 22, color: "muted", size: "small", align: "end" });
 }
 
 /** A vertical mark at the frame `ago` frames back, with a value under it */
 function mark(d: Draw, plotH: number, ago: number, label: string | null, color: `#${string}`): void {
   const w = width(d), slot = (w - LEFT) / FRAMES;
   const x = LEFT + (FRAMES - 1 - ago) * slot + Math.max(1, slot - 1) / 2;
-  d.line({ x1: x, y1: TOP, x2: x, y2: TOP + plotH, color, lineWidth: 1 });
+  d.line({ x1: x, y1: TOP, x2: x, y2: TOP + plotH, color, lineWidth: 1.5 });
   if (label !== null)
-    d.text(label, { x: Math.min(Math.max(x, LEFT + 40), w - 40), y: TOP + plotH + 2, color, size: "small", align: "center" });
+    d.text(label, { x: Math.min(Math.max(x, LEFT + 80), w - 80), y: TOP + plotH + 2, color, size: "small", align: "center" });
 }
 
 /**
  * One mod's last frames as bars, the newest at the right, coloured past the warning and past a callback's budget, with the
  * budget lines (the warning, a callback's, the frame's fault), the frame `cursor` frames ago marked and the one under the
- * mouse (`hover`, -1 none) read out. history: inspect()'s, oldest first. At most FRAMES + 14 commands.
+ * mouse (`hover`, -1 none) read out. history: inspect()'s, oldest first. At most FRAMES + 18 commands.
  */
 export function drawFrames(d: Draw, history: readonly number[], budget: Budget, cursor: number, hover = -1): void {
-  const w = width(d), plotH = height(d) - TOP - 22;
+  const w = width(d), plotH = height(d) - TOP - UNDER;
   let most = 0;
   for (const v of history)
     most = Math.max(most, v);
@@ -219,7 +259,7 @@ export function drawFrames(d: Draw, history: readonly number[], budget: Budget, 
   if (n && hover >= 0 && hover < n)
     mark(d, plotH, hover, `${hover ? plural(hover, "frame") + " ago" : "newest"}: ${ms(valueAgo(hover))}`, "#f2c94c");
   if (!n)
-    d.text("No frames yet", { x: LEFT + (w - LEFT) / 2, y: TOP + plotH / 2 - 10, color: "muted", size: "small", align: "center" });
+    d.text("No frames yet", { x: LEFT + (w - LEFT) / 2, y: TOP + plotH / 2 - 12, color: "muted", align: "center" });
 }
 
 export interface Series {
@@ -252,9 +292,9 @@ export function stackSeries(mods: readonly InspectedMod[]): Series[] {
 const valueAt = (s: Series, ago: number): number => (ago < s.history.length ? s.history[s.history.length - 1 - ago] ?? 0 : 0);
 
 /** Every series stacked a frame, with the all-mods warning (budget.allWarnMs), a mod's fault, the cursor and the frame under
- *  the mouse. At most FRAMES commands a series and a dozen more */
+ *  the mouse. At most FRAMES commands a series and 16 more */
 export function drawStacked(d: Draw, series: readonly Series[], budget: Budget, cursor: number, hover = -1): void {
-  const w = width(d), plotH = height(d) - TOP - 22;
+  const w = width(d), plotH = height(d) - TOP - UNDER;
   let most = 0;
   for (let ago = 0; ago < FRAMES; ago++) {
     let sum = 0;
@@ -287,7 +327,7 @@ export function drawStacked(d: Draw, series: readonly Series[], budget: Budget, 
     mark(d, plotH, hover, `${hover ? plural(hover, "frame") + " ago" : "newest"}: ${ms(sum)}`, "#f2c94c");
   }
   if (!series.length)
-    d.text("No frames yet", { x: LEFT + (w - LEFT) / 2, y: TOP + plotH / 2 - 10, color: "muted", size: "small", align: "center" });
+    d.text("No frames yet", { x: LEFT + (w - LEFT) / 2, y: TOP + plotH / 2 - 12, color: "muted", align: "center" });
 }
 
 /** The frame under the mouse on a graph `w` wide: [it (-1 none), onPointer]; a press marks it (onPick) */
@@ -354,14 +394,10 @@ function LogLines({ lines, withMod, height: hgt }: { lines: readonly LogRow[]; w
   return h(List<LogRow>, { items, height: hgt, keyOf: keyOfLine, render: withMod ? renderLine : renderOwnLine });
 }
 
-// ---- what the window keeps: its place, size, tab, sort and filters (storage.global "view") ----
+// ---- what the window keeps: its tab, sort, the mod chosen and the filters (storage.global "view") ----
 
 export interface View {
-  tab: number;
-  width: number;
-  height: number;
-  x: number | null;          // (its place: null until the player moves it, the game's cascade)
-  y: number | null;
+  page: number;              // (0 Mods, 1 Log, 2 Frame)
   sort: string;
   desc: boolean;
   mod: string;
@@ -369,26 +405,17 @@ export interface View {
   logMod: string;
   logLevel: number;
 }
-const VIEW: View = { tab: 0, width: 1120, height: 880, x: null, y: null, sort: "order", desc: false, mod: "", level: 0,
-  logMod: "", logLevel: 0 };
+const VIEW: View = { page: 0, sort: "order", desc: false, mod: "", level: 0, logMod: "", logLevel: 0 };
 
-/** The kept view, each field checked: what an earlier or later version kept falls back to the default */
+/** The kept view, each field checked: what an earlier or later version kept falls back to the default (0.3.0's tab of four,
+ *  size, place and size choice are not read: it is fullscreen now, with three tabs) */
 export function loadView(v: Value | null): View {
   const out: View = { ...VIEW };
   if (!v || typeof v !== "object" || Array.isArray(v))
     return out;
   const o = v as { readonly [key: string]: Value };
   const int = (x: Value | undefined, n: number): x is number => typeof x === "number" && Number.isInteger(x) && x >= 0 && x < n;
-  const num = (x: Value | undefined, lo: number, hi: number): x is number => typeof x === "number" && x >= lo && x <= hi;
-  if (int(o.tab, TABS.length)) out.tab = o.tab;
-  if (int(o.size, SIZES.length)) {   // (0.2.0 kept a size's index)
-    const s = SIZES[o.size];
-    if (s) out.width = s.width, out.height = s.height;
-  }
-  if (num(o.width, MIN_W, 8192)) out.width = o.width;
-  if (num(o.height, MIN_H, 8192)) out.height = o.height;
-  if (num(o.x, 0, 8192)) out.x = o.x;
-  if (num(o.y, 0, 8192)) out.y = o.y;
+  if (int(o.page, PAGES.length)) out.page = o.page;
   if (typeof o.sort === "string" && (o.sort === "order" || COLUMN[o.sort])) out.sort = o.sort;
   if (typeof o.desc === "boolean") out.desc = o.desc;
   if (typeof o.mod === "string") out.mod = o.mod;
@@ -427,7 +454,44 @@ function useTick(seconds: number, paused: boolean): number {
   return tick;
 }
 
-// ---- Overview ----
+// ---- the cards at the top ----
+
+function Card({ label, value, color, sub }: { label: string; value: string; color?: Color; sub: string }): UiNode {
+  return h(Column, { grow: true, height: CARD_H, outline: true, padding: [10, 16], gap: 2 },
+    h(Text, { size: "small", color: "muted", wrap: false }, label),
+    h(Text, { size: "large", weight: "bold", color: color ?? "ink", wrap: false }, value),
+    h(Text, { size: "small", color: "muted", wrap: false }, sub));
+}
+
+function Cards({ snap, paused, setPaused }: { snap: ModsSnapshot; paused: boolean; setPaused: (p: boolean) => void }): UiNode {
+  const budget = snap.budget, all = snap.totalMs + (snap.nativeMs ?? 0);
+  let faults = 0, warnings = 0, heap = 0, most = 0, stopped = 0;
+  for (const m of snap.mods) {
+    faults += m.faults, warnings += m.warnings, heap += m.heapBytes, most = Math.max(most, m.maxMs);
+    if (broken(m))
+      stopped++;
+  }
+  const native = snap.mods.some((m) => m.native);
+  return h(Row, { gap: 12, height: CARD_H },
+    h(Card, { label: "Scripts this frame", value: ms(all),
+      color: all > budget.allWarnMs ? "danger" : all > budget.allWarnMs / 2 ? WARN : GOOD,
+      sub: `of ${budget.allWarnMs} ms for all mods` }),
+    h(Card, { label: "Over a second", value: ms(snap.averageMs), color: timeColor(snap.averageMs, budget),
+      sub: `a mod's most ${ms(most)}` }),
+    native ? h(Card, { label: "Native this frame", value: ms(snap.nativeMs ?? 0), color: timeColor(snap.nativeMs ?? 0, budget),
+      sub: "not stopped for time" }) : null,
+    h(Card, { label: "Mods running", value: `${snap.running} of ${snap.mods.length}`, color: stopped ? "danger" : "ink",
+      sub: stopped ? `${stopped} stopped or failed` : "none stopped" }),
+    h(Card, { label: "Faults", value: String(faults), color: faults ? "danger" : GOOD,
+      sub: `${plural(warnings, "frame")} over ${budget.frameWarnMs} ms` }),
+    h(Card, { label: "Heap", value: kb(heap), sub: "scripts together" }),
+    h(Column, { width: 240, height: CARD_H, gap: 6, justify: "center" },
+      h(Button, { help: "Holds the numbers still, or reads them again four times a second", onPress: () => setPaused(!paused) },
+        paused ? "Resume" : "Pause"),
+      h(Text, { size: "small", color: paused ? WARN : "muted", wrap: false }, paused ? "(paused)" : "Esc or B closes")));
+}
+
+// ---- Mods: the table ----
 
 function HeaderCell({ c, view, set }: { c: ColumnDef; view: View; set: SetView }): UiNode {
   const on = view.sort === c.key;
@@ -459,23 +523,26 @@ function ModRow({ mod, budget, selected }: { mod: InspectedMod; budget: Budget; 
     h(Text, { width: col("heapBytes").width, size: "small", color: "muted" }, mod.heapBytes ? kb(mod.heapBytes) : "-"));
 }
 
-function Overview({ snap, view, set, height: hgt }: { snap: ModsSnapshot; view: View; set: SetView; height: number }): UiNode {
+function Table({ snap, view, set, chosen, size }:
+  { snap: ModsSnapshot; view: View; set: SetView; chosen: string; size: Metrics }): UiNode {
   const rows = useMemo(() => sortMods(snap.mods, view.sort, view.desc), [snap, view.sort, view.desc]);
-  const at = Math.max(0, rows.findIndex((m) => m.id === view.mod));
+  const at = Math.max(0, rows.findIndex((m) => m.id === chosen));
   let faults = 0, warnings = 0, heap = 0, most = 0;
   for (const m of snap.mods)
     faults += m.faults, warnings += m.warnings, heap += m.heapBytes, most = Math.max(most, m.maxMs);
   const budget = snap.budget, all = snap.totalMs + (snap.nativeMs ?? 0);
-  return h(Column, { gap: 6, grow: true },
-    h(Row, { gap: 8, align: "center" }, COLUMNS.map((c) => h(HeaderCell, { key: c.key, c, view, set }))),
-    rows.length ? h(List<InspectedMod>, { items: rows, keyOf: (m) => m.id, selected: at, height: hgt,
-      help: "Choose a mod to see it in the Mod tab",
-      onChange: (_i, m) => set({ mod: m.id }), onPress: (m) => set({ mod: m.id, tab: 1 }),
-      render: (m) => h(ModRow, { mod: m, budget, selected: m.id === view.mod }) })
-      : h(Text, { color: "muted" }, "No mods."),
+  // (the pane's height: its padding, the header row, the divider, the totals and the note around the list)
+  const list = size.page - 24 - 44 - 14 - 40 - 28 - 4 * 6 - 4;
+  return h(Column, { width: size.table, height: size.page, outline: true, padding: 12, gap: 6 },
+    h(Row, { gap: 8, align: "center", height: 44 }, COLUMNS.map((c) => h(HeaderCell, { key: c.key, c, view, set }))),
+    rows.length ? h(List<InspectedMod>, { items: rows, keyOf: (m) => m.id, selected: at, height: list, focusKey: "mods",
+      help: "The mod shown beside the table",
+      onChange: (_i, m) => set({ mod: m.id }), onPress: (m) => set({ mod: m.id }),
+      render: (m) => h(ModRow, { mod: m, budget, selected: m.id === chosen }) })
+      : h(Text, { color: "muted", height: list }, "No mods."),
     h(Divider, {}),
-    h(Row, { gap: 8, align: "center" },
-      h(Text, { grow: true, size: "small", weight: "bold" }, `All ${plural(snap.mods.length, "mod")}, ${snap.running} running`),
+    h(Row, { gap: 8, align: "center", height: 40 },
+      h(Text, { grow: true, size: "small", weight: "bold", wrap: false }, `All ${plural(snap.mods.length, "mod")}`),
       h(Text, { width: col("state").width, size: "small", color: "muted" }, snap.nativeMs ? `native ${ms(snap.nativeMs)}` : ""),
       h(Text, { width: col("frameMs").width, size: "small", weight: "bold", color: all > budget.allWarnMs ? "danger" : "ink" },
         ms(all)),
@@ -485,11 +552,11 @@ function Overview({ snap, view, set, height: hgt }: { snap: ModsSnapshot; view: 
         color: snap.totalMs > budget.allWarnMs ? "danger" : "accent" }),
       h(Text, { width: col("faults").width, size: "small", color: faults ? "danger" : "muted" }, `${faults} / ${warnings}`),
       h(Text, { width: col("heapBytes").width, size: "small", color: "muted" }, kb(heap))),
-    h(Text, { size: "small", color: "muted" }, `Each mod's script's CPU time (a native mod's with its native code's); faults / `
-      + `frames over ${budget.frameWarnMs} ms. The totals' bar: the mods' time of the ${budget.allWarnMs} ms all of them may take.`));
+    h(Text, { size: "small", color: "muted", wrap: false, height: 28 },
+      `Faults / frames over ${budget.frameWarnMs} ms. The totals' bar: of the ${budget.allWarnMs} ms all mods may take.`));
 }
 
-// ---- Mod ----
+// ---- Mods: the mod chosen ----
 
 /** The buttons a mod's state allows: Restart, Turn off or on (never the inspector's own, nor a required mod off), Reload */
 function actionsOf(mod: InspectedMod): UiNode[] {
@@ -505,32 +572,33 @@ function actionsOf(mod: InspectedMod): UiNode[] {
   return out;
 }
 
-function Stat({ label, value, color }: { label: string; value: string; color?: Color }): UiNode {
-  return h(Column, { gap: 0 }, h(Text, { size: "small", color: "muted" }, label),
-    h(Text, { size: "small", color: color ?? "ink" }, value));
+/** A heading in the mod pane: the accent, not a Section's large title */
+const Heading = ({ text }: { text: string }): UiNode => h(Text, { weight: "bold", color: "accent", wrap: false }, text);
+
+/** A number in a cell of its own: its label, its value, and a bar or a line under it */
+function Tile({ label, value, color, bar, sub }:
+  { label: string; value: string; color?: Color; bar?: [number, Color]; sub?: string }): UiNode {
+  return h(Column, { outline: true, padding: [8, 12], gap: 4 },
+    h(Text, { size: "small", color: "muted", wrap: false }, label),
+    h(Text, { weight: "bold", color: color ?? "ink" }, value),
+    bar ? h(Progress, { value: Math.min(1, Math.max(0, bar[0])), color: bar[1] }) : null,
+    sub ? h(Text, { size: "small", color: "muted", wrap: false }, sub) : null);
 }
 
 function Breakdown({ slow, width: w }: { slow: SlowFrame; width: number }): UiNode {
-  const total = Math.max(slow.wallMs, 0.001), barW = Math.max(120, w - 360 - 100 - 16);
-  return h(Column, { gap: 4 },
+  const total = Math.max(slow.wallMs, 0.001), labelW = Math.min(420, Math.round(w * 0.42)), barW = Math.max(120, w - labelW - 100 - 16);
+  return h(Column, { gap: 6 },
     h(Text, { size: "small" }, `${ms(slow.cpuMs)} of CPU, ${ms(slow.wallMs)} on the wall clock; `
       + (slow.pageFaults === null ? "major page faults not counted here" : plural(slow.pageFaults, "major page fault"))),
     slowBars(slow).map((bar, i) => h(Row, { key: i, gap: 8, align: "center" },
-      h(Text, { width: 360, size: "small", wrap: false }, bar.label),
+      h(Text, { width: labelW, size: "small", wrap: false }, bar.label),
       h(Progress, { width: barW, value: Math.min(1, bar.ms / total), color: bar.color }),
       h(Text, { width: 100, size: "small", color: "muted" }, ms(bar.ms)))));
 }
 
-function ModPicker({ snap, mod, set }: { snap: ModsSnapshot; mod: InspectedMod; set: SetView }): UiNode {
-  const mods = snap.mods.slice(0, CHOICES + 1);
-  const i = mods.findIndex((m) => m.id === mod.id);
-  return h(Choice, { label: "Mod", width: 460, options: mods.map((m) => m.name.slice(0, OPTION)), value: Math.max(0, i),
-    help: "The mod this tab shows", onChange: (k) => { const m = mods[k]; if (m) set({ mod: m.id }); } });
-}
-
 /** The graph of a mod's last frames, its marked frame and the one under the mouse: a component of its own, so a hover
  *  renders it alone */
-function FrameGraph({ mod, budget, width: w }: { mod: InspectedMod; budget: Budget; width: number }): UiNode {
+function FrameGraph({ mod, budget, width: w, height: gh }: { mod: InspectedMod; budget: Budget; width: number; height: number }): UiNode {
   const [cursor, setCursor] = useState(0);
   const [hover, onPointer] = useHover(w, setCursor);
   const n = mod.history.length;
@@ -540,8 +608,9 @@ function FrameGraph({ mod, budget, width: w }: { mod: InspectedMod; budget: Budg
     if ((mod.history[n - 1 - k] ?? 0) > (mod.history[n - 1 - slowest] ?? 0))
       slowest = k;
   const at = (k: number): number => mod.history[n - 1 - k] ?? 0;
-  return h(Section, { title: "Its last frames", gap: 6 },
-    h(Canvas, { width: w, height: 200, onPointer, onDraw: (d) => drawFrames(d, mod.history, budget, ago, hover) }),
+  return h(Column, { gap: 8 },
+    h(Heading, { text: "Its last frames" }),
+    h(Canvas, { width: w, height: gh, onPointer, onDraw: (d) => drawFrames(d, mod.history, budget, ago, hover) }),
     n ? h(Row, { gap: 8, align: "center" },
       h(Slider, { label: "Frames ago", grow: true, min: 0, max: Math.max(1, n - 1), step: 1, value: ago,
         help: "The frame the graph marks: 0 is the newest (a click on the graph marks one too)",
@@ -552,134 +621,145 @@ function FrameGraph({ mod, budget, width: w }: { mod: InspectedMod; budget: Budg
       + `of the last ${n}: ${ms(at(slowest))}` + (slowest ? `, ${plural(slowest, "frame")} ago` : ", the newest")) : null);
 }
 
-function Detail({ snap, mod, view, set, tick, width: w }:
-  { snap: ModsSnapshot; mod: InspectedMod; view: View; set: SetView; tick: number; width: number }): UiNode {
-  const budget = snap.budget;
+function Detail({ mod, budget, view, set, tick, size }:
+  { mod: InspectedMod; budget: Budget; view: View; set: SetView; tick: number; size: Metrics }): UiNode {
   const lines = useMemo(() => logs(mod.id).filter((l) => LEVEL_RANK[l.level] >= view.level)
     .map((l): LogRow => ({ mod: mod.id, name: mod.name, frame: l.frame, level: l.level, text: l.text })),
   [tick, mod.id, view.level]);
   const actions = actionsOf(mod);
   const slow = mod.lastSlow;
-  return h(Column, { gap: 10 },
-    h(Row, { gap: 10, align: "center" },
-      h(Column, { gap: 0, grow: true },
-        h(Text, { weight: "bold", size: "large" }, `${mod.name} ${mod.version}`),
-        h(Text, { size: "small", color: "muted" }, mod.id + (mod.system ? " (built in)" : ""))),
+  const w = size.detail;
+  return h(Column, { gap: 16, width: w },
+    h(Row, { gap: 12, align: "center" },
+      h(Column, { gap: 2, grow: true },
+        h(Text, { weight: "bold", size: "large", wrap: false }, `${mod.name} ${mod.version}`),
+        h(Text, { size: "small", color: "muted", wrap: false }, mod.id + (mod.system ? " (built in)" : ""))),
       h(Badge, { color: stateColor(mod) }, STATE_WORDS[mod.state] ?? mod.state),
-      h(ModPicker, { snap, mod, set })),
+      actions),
     mod.why ? h(Text, { size: "small", color: mod.state === "running" ? "muted" : "danger" }, mod.why) : null,
-    actions.length ? h(Row, { gap: 8 }, actions) : null,
-    h(FrameGraph, { mod, budget, width: w }),
-    h(Grid, { columns: 4, gap: 8 },
-      h(Stat, { label: "This frame", value: ms(mod.frameMs), color: timeColor(mod.frameMs, budget) }),
-      h(Stat, { label: "Over a second", value: ms(mod.averageMs), color: timeColor(mod.averageMs, budget) }),
-      h(Stat, { label: "The most", value: ms(mod.maxMs), color: mod.maxMs > budget.frameFaultMs ? "danger" : "ink" }),
-      h(Stat, { label: "Budget used", value: `${Math.round(mod.budgetUsed * 100)}% of ${budget.frameFaultMs} ms` }),
-      h(Stat, { label: "Heap", value: `${kb(mod.heapBytes)} of ${kb(mod.heapLimit)}` }),
-      h(Stat, { label: "Collector", value: `${ms(mod.gcMs)}, ${plural(mod.gcRuns, "run")}` }),
-      h(Stat, { label: "Subscriptions", value: String(mod.subscriptions) }),
-      h(Stat, { label: "UI", value: `${mod.ui.nodes} nodes, ${mod.ui.ops} ops` }),
-      h(Stat, { label: "Faults", value: String(mod.faults), color: mod.faults ? "danger" : "ink" }),
-      h(Stat, { label: `Frames over ${budget.frameWarnMs} ms`, value: String(mod.warnings), color: mod.warnings ? WARN : "ink" }),
-      h(Stat, { label: "Claims", value: mod.claims.length ? mod.claims.join(", ") : "none" }),
-      h(Stat, { label: "Its switch", value: mod.live ? "takes effect at once" : "at the next start" })),
-    mod.native ? h(Section, { title: "Native code", gap: 4 },
+    mod.lastFault ? h(Text, { size: "small", color: "danger" }, "Last fault: " + mod.lastFault) : null,
+    h(Grid, { columns: 4, gap: 10 },
+      h(Tile, { label: "This frame", value: ms(mod.frameMs), color: timeColor(mod.frameMs, budget) }),
+      h(Tile, { label: "Over a second", value: ms(mod.averageMs), color: timeColor(mod.averageMs, budget) }),
+      h(Tile, { label: "The most", value: ms(mod.maxMs), color: mod.maxMs > budget.frameFaultMs ? "danger" : "ink" }),
+      h(Tile, { label: "Budget used", value: `${Math.round(mod.budgetUsed * 100)}% of ${budget.frameFaultMs} ms`,
+        bar: [mod.budgetUsed, mod.budgetUsed * budget.frameFaultMs > budget.frameWarnMs ? "danger" : "accent"] }),
+      h(Tile, { label: "Heap", value: kb(mod.heapBytes), sub: `of ${kb(mod.heapLimit)}`,
+        bar: [mod.heapLimit ? mod.heapBytes / mod.heapLimit : 0, mod.heapBytes > mod.heapLimit * 0.8 ? "danger" : "accent"] }),
+      h(Tile, { label: "Collector", value: ms(mod.gcMs), sub: plural(mod.gcRuns, "run") }),
+      h(Tile, { label: "Faults", value: String(mod.faults), color: mod.faults ? "danger" : "ink" }),
+      h(Tile, { label: `Frames over ${budget.frameWarnMs} ms`, value: String(mod.warnings), color: mod.warnings ? WARN : "ink" })),
+    h(FrameGraph, { mod, budget, width: w, height: size.graph }),
+    h(Grid, { columns: 4, gap: 10 },
+      h(Tile, { label: "Subscriptions", value: String(mod.subscriptions) }),
+      h(Tile, { label: "UI", value: plural(mod.ui.nodes, "node"), sub: plural(mod.ui.ops, "op") }),
+      h(Tile, { label: "Claims", value: mod.claims.length ? mod.claims.join(", ") : "none" }),
+      h(Tile, { label: "Its switch", value: mod.live ? "takes effect at once" : "at the next start" })),
+    mod.native ? h(Column, { gap: 6 },
+      h(Heading, { text: "Native code" }),
       h(Text, { size: "small", color: mod.native.frameMs > budget.frameWarnMs ? "danger" : "ink" }, nativeLine(mod.native)),
       h(Text, { size: "small", color: "muted" }, `${ms(mod.native.totalMs)} since it started. Native code is never stopped `
         + "for its time: this is what it took.")) : null,
-    mod.lastFault ? h(Text, { size: "small", color: "danger" }, "Last fault: " + mod.lastFault) : null,
-    slow ? h(Section, { title: `Its last slow frame (frame ${slow.frame}, ${slow.faulted ? "a fault for time" : "over the warning"})`,
-      gap: 4 }, h(Breakdown, { slow, width: w })) : null,
-    h(Section, { title: "Its log", gap: 6 },
-      h(Choice, { label: "Show", width: 520, options: LEVELS, value: view.level, onChange: (i) => set({ level: i }) }),
-      h(LogLines, { lines, withMod: false, height: 300 })));
+    slow ? h(Column, { gap: 6 },
+      h(Heading, { text: `Its last slow frame (frame ${slow.frame}, ${slow.faulted ? "a fault for time" : "over the warning"})` }),
+      h(Breakdown, { slow, width: w })) : null,
+    h(Column, { gap: 8 },
+      h(Row, { gap: 12, align: "center" },
+        h(Heading, { text: "Its log" }),
+        h(Choice, { label: "Show", grow: true, options: LEVELS, value: view.level, onChange: (i) => set({ level: i }) })),
+      h(LogLines, { lines, withMod: false, height: size.log })));
+}
+
+function ModsPage({ snap, view, set, tick, size }:
+  { snap: ModsSnapshot; view: View; set: SetView; tick: number; size: Metrics }): UiNode {
+  // (the mod kept, else the first that is not the inspector itself)
+  const mod = snap.mods.find((m) => m.id === view.mod) ?? snap.mods.find((m) => m.id !== self) ?? snap.mods[0];
+  return h(Row, { gap: 16, height: size.page },
+    h(Table, { snap, view, set, chosen: mod?.id ?? "", size }),
+    h(Scroll, { grow: true, height: size.page, outline: true, padding: 12 },
+      mod ? h(Detail, { key: mod.id, mod, budget: snap.budget, view, set, tick, size })
+        : h(Text, { color: "muted" }, "No mods.")));
 }
 
 // ---- Log ----
 
-function AllLogs({ snap, view, set, tick, height: hgt }:
-  { snap: ModsSnapshot; view: View; set: SetView; tick: number; height: number }): UiNode {
+function LogPage({ snap, view, set, tick, size }:
+  { snap: ModsSnapshot; view: View; set: SetView; tick: number; size: Metrics }): UiNode {
   const mods = snap.mods.slice(0, CHOICES);
   const k = mods.findIndex((m) => m.id === view.logMod);
   const modId = k < 0 ? "" : view.logMod;
   const lines = useMemo(() => mergeLogs(snap, modId, view.logLevel), [tick, modId, view.logLevel]);
-  return h(Column, { gap: 8, grow: true },
+  return h(Column, { gap: 8, height: size.page },
     h(Row, { gap: 12 },
       h(Choice, { label: "Mod", grow: true, options: ["All mods", ...mods.map((m) => m.name.slice(0, OPTION))], value: k + 1,
         onChange: (i) => set({ logMod: i ? mods[i - 1]?.id ?? "" : "" }) }),
       h(Choice, { label: "Show", grow: true, options: LEVELS, value: view.logLevel, onChange: (i) => set({ logLevel: i }) })),
-    h(Text, { size: "small", color: "muted" }, `${plural(lines.length, "line")}, the newest last (each mod keeps its last 50)`),
-    h(LogLines, { lines, withMod: !modId, height: hgt }));
+    h(Text, { size: "small", color: "muted", wrap: false }, `${plural(lines.length, "line")}, the newest last (each mod keeps `
+      + "its last 50)"),
+    h(Column, { outline: true, padding: 12 },
+      h(LogLines, { lines, withMod: !modId, height: size.page - 60 - 28 - 2 * 8 - 24 - 6 })));
 }
 
 // ---- Frame ----
 
-function Stacked({ snap, width: w, height: hgt }: { snap: ModsSnapshot; width: number; height: number }): UiNode {
+function FramePage({ snap, size }: { snap: ModsSnapshot; size: Metrics }): UiNode {
   const series = useMemo(() => stackSeries(snap.mods), [snap]);
   const [cursor, setCursor] = useState(0);
-  const [hover, onPointer] = useHover(w, setCursor);
+  const graphW = size.w - LEGEND_W - 16;
+  const [hover, onPointer] = useHover(graphW, setCursor);
   let sum = 0;
   for (const s of series)
     sum += valueAt(s, cursor);
-  return h(Column, { gap: 8 },
-    h(Canvas, { width: w, height: hgt, onPointer, onDraw: (d) => drawStacked(d, series, snap.budget, cursor, hover) }),
-    h(Row, { gap: 8, align: "center" },
-      h(Slider, { label: "Frames ago", grow: true, min: 0, max: FRAMES - 1, step: 1, value: cursor,
-        help: "The frame whose mods are listed: 0 is the newest (a click on the graph marks one too)",
-        onChange: (v) => setCursor(Math.round(v)) }),
-      h(Button, { onPress: () => setCursor(0), help: "The newest frame" }, "Newest")),
-    h(Text, { size: "small", weight: "bold" }, `${cursor ? plural(cursor, "frame") + " ago" : "The newest frame"}: `
-      + `the mods' scripts ${ms(sum)} together`),
-    series.length ? h(Grid, { columns: 2, gap: 6 }, series.map((s) => h(Row, { key: s.id || "others", gap: 8, align: "center" },
-      h(Divider, { width: 14, height: 14, color: s.color }),
-      h(Text, { size: "small", grow: true, wrap: false }, s.name),
-      h(Text, { size: "small", color: "muted" }, ms(valueAt(s, cursor)))))) : null);
+  const budget = snap.budget;
+  return h(Row, { gap: 16, height: size.page },
+    h(Column, { gap: 8, width: graphW },
+      h(Canvas, { width: graphW, height: size.page - 60 - 8 - 4, onPointer,
+        onDraw: (d) => drawStacked(d, series, budget, cursor, hover) }),
+      h(Row, { gap: 8, align: "center" },
+        h(Slider, { label: "Frames ago", grow: true, min: 0, max: FRAMES - 1, step: 1, value: cursor,
+          help: "The frame whose mods are listed: 0 is the newest (a click on the graph marks one too)",
+          onChange: (v) => setCursor(Math.round(v)) }),
+        h(Button, { onPress: () => setCursor(0), help: "The newest frame" }, "Newest"))),
+    h(Column, { width: LEGEND_W, height: size.page, outline: true, padding: 16, gap: 10 },
+      h(Text, { color: "muted" }, cursor ? `${plural(cursor, "frame")} ago` : "The newest frame"),
+      h(Text, { size: "title", weight: "bold", color: sum > budget.allWarnMs ? "danger" : sum > budget.frameWarnMs ? WARN : "ink" },
+        ms(sum)),
+      h(Text, { size: "small", color: "muted" }, "the mods' scripts together"),
+      h(Divider, {}),
+      series.length ? series.map((s) => h(Row, { key: s.id || "others", gap: 10, align: "center", height: 32 },
+        h(Divider, { width: 16, height: 16, color: s.color }),
+        h(Text, { size: "small", grow: true, wrap: false }, s.name),
+        h(Text, { size: "small", color: "muted" }, ms(valueAt(s, cursor)))))
+        : h(Text, { size: "small", color: "muted" }, "No mod has run a frame yet."),
+      h(Divider, {}),
+      h(Text, { size: "small", color: "muted" }, `The ${STACKED} mods of the most time over a second by name, the rest `
+        + `together; the lines: the ${budget.allWarnMs} ms all mods may take, and a mod's ${budget.frameFaultMs} ms fault.`)));
 }
 
 // ---- the window ----
 
-/** The size choice's index for a width and height: one of SIZES, or SIZES.length ("Custom": resized by the player) */
-export function sizeIndex(w: number, hgt: number): number {
-  const i = SIZES.findIndex((s) => s.width === w && s.height === hgt);
-  return i < 0 ? SIZES.length : i;
-}
-
 function Inspector({ onClose }: { onClose: () => void }): UiNode {
   const [view, set] = useView();
   const [paused, setPaused] = useState(false);
+  const [body, setBody] = useState<Size>(BODY);
   const tick = useTick(WINDOW_EVERY, paused);
   const snap = useMemo(() => inspect(), [tick]);
-  const winW = Math.max(MIN_W, view.width), winH = Math.max(MIN_H, view.height);
-  const inner = winW - 2 * PAD;
-  const body = winH - 230;   // (the room under the header and the tab strip, for a list or a graph)
-  const mod = snap.mods.find((m) => m.id === view.mod) ?? snap.mods[0];
+  const size = useMemo(() => metrics(body), [body.width, body.height]);
   let content: UiNode;
-  if (view.tab === 0)
-    content = h(Overview, { snap, view, set, height: body - 150 });
-  else if (view.tab === 1)
-    content = mod ? h(Scroll, { grow: true }, h(Detail, { key: mod.id, snap, mod, view, set, tick, width: inner - 24 }))
-      : h(Text, { color: "muted" }, "No mods.");
-  else if (view.tab === 2)
-    content = h(AllLogs, { snap, view, set, tick, height: body - 120 });
+  if (view.page === 0)
+    content = h(ModsPage, { snap, view, set, tick, size });
+  else if (view.page === 1)
+    content = h(LogPage, { snap, view, set, tick, size });
   else
-    content = h(Scroll, { grow: true }, h(Stacked, { snap, width: inner - 24, height: Math.min(360, body - 200) }));
-  const size = sizeIndex(view.width, view.height);
-  return h(Window, { id: "inspector", title: "Mods", width: winW, height: winH, padding: PAD, onClose, resizable: true,
-    x: view.x ?? undefined, y: view.y ?? undefined,
-    onMove: (at) => set({ x: Math.round(at.x), y: Math.round(at.y) }),
-    onResize: (s) => set({ width: Math.round(s.width), height: Math.round(s.height) }) },
-  h(Column, { gap: 10, grow: true },
-    h(Row, { gap: 10, align: "center" },
-      h(Text, { grow: true, color: snap.faults ? "danger" : "muted" }, `${summary(snap)}, ${snap.running} running; over a `
-        + `second ${ms(snap.averageMs)}${paused ? " (paused)" : ""}`),
-      h(Button, { help: "Holds the numbers still, or reads them again four times a second", onPress: () => setPaused(!paused) },
-        paused ? "Resume" : "Pause"),
-      h(Choice, { label: "Size", width: 300, options: [...SIZES.map((s) => s.name), ...(size === SIZES.length ? ["Custom"] : [])],
-        value: size, help: "Its size; its corner resizes it too",
-        onChange: (i) => { const s = SIZES[i]; if (s) set({ width: s.width, height: s.height }); } })),
+    content = h(FramePage, { snap, size });
+  return h(Window, { id: "inspector", title: "Mod inspector", fullscreen: true, padding: PAD, onClose,
+    // (the body's size, as the game laid it out: the screen's less the title bar)
+    onLayout: (s) => { if (s.width !== body.width || s.height !== body.height) setBody({ width: s.width, height: s.height }); } },
+  h(Column, { gap: GAP, height: size.h },
+    h(Cards, { snap, paused, setPaused }),
     // (only the tab shown has its content: the others cost nothing)
-    h(Tabs, { grow: true, selected: view.tab, onChange: (i) => set({ tab: i }) },
-      TABS.map((title, i) => h(Tab, { key: title, title, grow: true, gap: 8 }, i === view.tab ? content : null)))));
+    h(Tabs, { height: size.tabs, gap: 10, selected: view.page, onChange: (i) => set({ page: i }) },
+      PAGES.map((title, i) => h(Tab, { key: title, title, gap: 8 }, i === view.page ? content : null)))));
 }
 
 function Corner(): UiNode {
@@ -689,8 +769,8 @@ function Corner(): UiNode {
     h(Text, { size: "small", outline: true, color: snap.faults ? "danger" : "muted" }, summary(snap)));
 }
 
-// The window: mounted when it opens (without the focus, as link-hud's: the player clicks it to use it), unmounted when it
-// closes, so nothing of it runs while it is closed
+// The window: mounted when it opens, with the focus (the player opened it to read it: the game gets no input until it
+// closes, and Esc or B closes it, as its key cannot then), unmounted when it closes, so nothing of it runs while it is closed
 let win: Mounted | null = null;
 export function toggleWindow(): void {
   if (win) {
@@ -698,8 +778,7 @@ export function toggleWindow(): void {
     win = null;
     return;
   }
-  // (no focus: the game keeps the input, so its key closes it too; a click gives it the input)
-  win = mount(h(Inspector, { onClose: () => { if (win) win.unmount(); win = null; } }), { open: true });
+  win = mount(h(Inspector, { onClose: () => { if (win) win.unmount(); win = null; } }), { open: true, focus: true });
 }
 action("open").pressed.on(toggleWindow);
 

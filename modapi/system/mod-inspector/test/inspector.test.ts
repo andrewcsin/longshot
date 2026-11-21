@@ -5,7 +5,8 @@
 
 import type { DrawCommand, FakeGame, Tests } from "@longshot/mod-tools";
 
-/** The player presses the inspector's key (F8) once: the window opens, or closes, at that frame's end */
+/** The player presses the inspector's key (F8) once: the window opens at that frame's end (or, while the game has the
+ *  input, closes) */
 async function pressKey(game: FakeGame): Promise<void> {
   await game.frames(1);
   game.input.holdKey("F8");
@@ -14,26 +15,30 @@ async function pressKey(game: FakeGame): Promise<void> {
   await game.frames(1);
 }
 
-/** Opens the window and gives it the input, as the player clicking it */
-async function open(game: FakeGame): Promise<void> {
-  await pressKey(game);
-  game.ui.click("inspector");
+/** Opens the window: it takes the input as it opens */
+const open = pressKey;
+
+/** The player closes it (Esc, B, its close box): the mod unmounts it at its next frame */
+async function close(game: FakeGame): Promise<void> {
+  game.ui.close("inspector");
+  await game.frames(2);
 }
 
+const TABLE = { type: "List", props: { focusKey: "mods" } };
 const windowText = (game: FakeGame): string => game.ui.text(game.ui.window("inspector")?.root);
-const listText = (game: FakeGame): string => game.ui.text(game.ui.find({ type: "List" }));
+const listText = (game: FakeGame): string => game.ui.text(game.ui.find(TABLE));
 const windowProps = (game: FakeGame): Readonly<Record<string, unknown>> => game.ui.window("inspector")?.root.props ?? {};
 const stored = (game: FakeGame): Record<string, unknown> =>
   ((game.storedData("global") ?? {}) as Record<string, Record<string, unknown>>).view ?? {};
 const texts = (draw: DrawCommand[]): string[] => draw.flatMap((c) => (c.op === "text" ? [c.text] : []));
-/** Shows a tab: 0 Overview, 1 Mod, 2 Log, 3 Frame */
+/** Shows a tab: 0 Mods, 1 Log, 2 Frame */
 async function tab(game: FakeGame, i: number): Promise<void> {
   game.ui.change(game.ui.find({ type: "Tabs" }), i);
   await game.frames(1);
 }
-/** Chooses the Overview's row i (0: the inspector itself, the system mods first): its Mod tab */
+/** Chooses the table's row i (0: the inspector itself, the system mods first): the mod shown beside it */
 async function choose(game: FakeGame, i: number): Promise<void> {
-  game.ui.press(game.ui.find({ type: "List" }), i);
+  game.ui.press(TABLE, i);
   await game.frames(2);
 }
 
@@ -41,6 +46,9 @@ const ramp = (n: number, f: (i: number) => number): number[] => Array.from({ len
 const SLOW = { frame: 40, faulted: true, cpuMs: 9.1, wallMs: 14.8, apiMs: 9.8, apiCalls: 12,
   calls: [{ name: "actors.list", ms: 7.5, count: 3 }, { name: "game.flags.get", ms: 1.5, count: 8 }], gcMs: 1, gcRuns: 2,
   ownMs: 4, pageFaults: 3 };
+// (the frame graph's width on a 16:9 screen: the body's 1920 less the padding, the table's 1000 and the gaps; and on a
+// 2560-wide one, the table 52% of the width)
+const GRAPH_W = 1920 - 40 - 1000 - 60, WIDE_GRAPH_W = 2560 - 40 - Math.round(2520 * 0.52) - 60;
 
 export default {
   "is a system mod, and holds mods.inspect, mods.control and its storage": async (game, assert) => {
@@ -54,27 +62,56 @@ export default {
     assert.equal(game.ui.windows().length, 0);
     assert.equal(game.ui.hud().length, 0);
     assert.equal(game.ui.commits, 0);
-    assert.equal(stored(game).tab, undefined);
+    assert.equal(stored(game).page, undefined);
   },
 
-  "its key opens the Overview, a row a mod with its state and times and a totals row; again closes it": async (game, assert) => {
+  "its key opens it fullscreen with the input: the cards, a row a mod and the totals, the mod beside; Esc closes it":
+  async (game, assert) => {
     game.fakeMod("mooki/heart-hud", {});
     game.modStats("mooki/heart-hud", { frameMs: 1.5, averageMs: 1.25, maxMs: 9, history: [0.5, 1, 1.5], heapBytes: 300 << 10,
       faults: 1, warnings: 4 });
-    await pressKey(game);
+    await open(game);
     assert.deepEqual(game.ui.windows().map((w) => w.id), ["inspector"]);
+    assert.equal(windowProps(game).fullscreen, true);
+    assert.equal(windowProps(game).width, undefined, "no size of its own: the screen's");
+    assert.equal(game.ui.focused(), "inspector", "the game gets no input while it is open");
     const text = windowText(game);
-    assert.ok(text.includes("mods: 1.50 ms, 1 fault"), text);
-    for (const t of ["Overview", "Mod", "Log", "Frame"])
+    for (const s of ["Scripts this frame", "1.50 ms", "Over a second", "1.25 ms", "a mod's most 9.00 ms", "Mods running", "2 of 2",
+      "Faults", "4 frames over 2 ms", "Heap", "300 KB"])
+      assert.ok(text.includes(s), `${s} in: ${text}`);
+    for (const t of ["Mods", "Log", "Frame"])
       assert.equal(game.ui.findAll({ type: "Tab", title: t }).length, 1, `the ${t} tab`);
     const rows = listText(game);
     assert.ok(rows.includes("mooki/heart-hud") && rows.includes("running"), rows);
     assert.ok(rows.includes("1.50 ms") && rows.includes("1.25 ms") && rows.includes("9.00 ms"), rows);
     assert.ok(rows.includes("1 / 4") && rows.includes("300 KB"), rows);
-    assert.ok(text.includes("All 2 mods, 2 running"), text);
-    assert.equal(game.ui.findAll({ type: "Canvas" }).length, 0, "only the tab shown has its content");
+    assert.ok(text.includes("All 2 mods"), text);
+    assert.ok(text.includes("Its last frames") && text.includes("mooki/heart-hud"), "the first mod not itself, beside: " + text);
+    assert.equal(game.ui.findAll({ type: "Canvas" }).length, 1, "only the tab shown has its content: the mod's graph");
     await pressKey(game);
+    assert.equal(game.ui.windows().length, 1, "its key does not reach it while it has the input");
+    await close(game);
     assert.equal(game.ui.windows().length, 0);
+    assert.equal(game.ui.focused(), null);
+    await pressKey(game);
+    assert.equal(game.ui.focused(), "inspector", "opened again, with the input again");
+  },
+
+  "a fullscreen window: never dragged nor resized; its graphs take the room of a wider screen": async (game, assert) => {
+    game.fakeMod("mooki/heart-hud", {});
+    game.modStats("mooki/heart-hud", { history: ramp(120, () => 1) });
+    await open(game);
+    assert.throws(() => game.ui.move("inspector", { x: 300, y: 200 }), /fullscreen/);
+    assert.throws(() => game.ui.resize("inspector", { width: 1000, height: 600 }), /fullscreen/);
+    assert.equal(game.ui.find({ type: "Canvas" }).props.width, GRAPH_W);
+    game.ui.layout({ type: "Window" });   // (the screen's: 1920 x 1026)
+    await game.frames(1);
+    assert.equal(game.ui.find({ type: "Canvas" }).props.width, GRAPH_W);
+    game.ui.layout({ type: "Window" }, { width: 2560, height: 1026 });   // (an ultrawide's body)
+    await game.frames(1);
+    assert.equal(game.ui.find({ type: "Canvas" }).props.width, WIDE_GRAPH_W);
+    await tab(game, 2);
+    assert.equal(game.ui.find({ type: "Canvas" }).props.width, 2560 - 40 - 460 - 16, "the stacked graph beside its legend");
   },
 
   "a column's header sorts the table, again turns it round, again is the load order": async (game, assert) => {
@@ -106,17 +143,29 @@ export default {
     assert.ok(game.ui.query("Mod (most)"));
   },
 
-  "choosing a row shows its Mod tab: its numbers, its claims, its UI": async (game, assert) => {
+  "choosing a row shows it beside the table: its numbers, its claims, its UI": async (game, assert) => {
     game.fakeMod("mooki/heart-hud", {});
     game.modStats("mooki/heart-hud", { frameMs: 3, averageMs: 2.5, maxMs: 6, history: [1, 3, 9], warnings: 4,
       claims: ["camera"], ui: { nodes: 12, ops: 40 }, heapBytes: 2 << 20, gcMs: 0.5, gcRuns: 7, subscriptions: 5 });
     await open(game);
+    await choose(game, 0);
+    assert.ok(windowText(game).includes("system/mod-inspector (built in)"), windowText(game));
     await choose(game, 1);
-    assert.equal(game.ui.find({ type: "Tabs" }).props.selected, 1);
+    assert.equal(game.ui.find(TABLE).props.selected, 1);
     const text = windowText(game);
-    for (const s of ["mooki/heart-hud", "3.00 ms", "2.50 ms", "6.00 ms", "38% of 8 ms", "2.0 MB of 64.0 MB", "0.50 ms, 7 runs",
-      "12 nodes, 40 ops", "camera", "Frames over 2 ms", "the slowest of the last 3: 9.00 ms, the newest"])
+    for (const s of ["mooki/heart-hud", "3.00 ms", "2.50 ms", "6.00 ms", "38% of 8 ms", "2.0 MB", "of 64.0 MB", "0.50 ms", "7 runs",
+      "12 nodes", "40 ops", "camera", "Frames over 2 ms", "the slowest of the last 3: 9.00 ms, the newest"])
       assert.ok(text.includes(s), `${s} in: ${text}`);
+  },
+
+  "moving the table's selection (the arrows, the D-pad) shows that mod, and it is kept": async (game, assert) => {
+    game.fakeMod("mooki/aaa", {});
+    game.fakeMod("mooki/bbb", {});
+    await open(game);
+    game.ui.change(TABLE, 2);
+    await game.frames(2);
+    assert.ok(game.ui.query({ type: "Text", text: /^mooki\/bbb / }), windowText(game));
+    assert.equal(stored(game).mod, "mooki/bbb");
   },
 
   "the graph: a bar a frame, the budget lines, the frame marked; within its commands' cap": async (game, assert) => {
@@ -127,11 +176,11 @@ export default {
     let draw = game.ui.canvas();
     const rects = draw.filter((c) => c.op === "rect"), lines = draw.filter((c) => c.op === "line");
     assert.equal(rects.length, 121, "the plot and 120 bars");
-    assert.ok(draw.length <= 132, `${draw.length} commands`);
+    assert.ok(draw.length <= 120 + 18, `${draw.length} commands`);
     assert.equal(rects.filter((r) => r.fill === "danger").length, 1, "the 12 ms frame, past a callback's budget");
     for (const label of ["warning 2 ms", "callback 5 ms", "fault 8 ms"])
       assert.ok(draw.some((c) => c.op === "text" && c.text === label), label);
-    assert.equal(lines.length, 4, "three budget lines and the cursor");
+    assert.equal(lines.length, 5, "the middle, three budget lines and the cursor");
     game.ui.press("Slowest");
     await game.frames(1);
     assert.ok(windowText(game).includes("19 frames ago: 12.0 ms"), windowText(game));
@@ -149,19 +198,17 @@ export default {
     await choose(game, 1);
     const canvas = game.ui.find({ type: "Canvas" });
     const w = Number(canvas.props.width);
-    const xOf = (ago: number): number => 52 + (119 - ago + 0.5) * ((w - 52) / 120);   // (the middle of that frame's bar)
+    const xOf = (ago: number): number => 64 + (119 - ago + 0.5) * ((w - 64) / 120);   // (the middle of that frame's bar)
     game.ui.pointer(canvas, { x: xOf(19), y: 100 });
     await game.frames(1);
     assert.ok(texts(game.ui.canvas()).includes("19 frames ago: 12.0 ms"), texts(game.ui.canvas()).join(" | "));
-    assert.equal(game.ui.canvas().filter((c) => c.op === "line").length, 5, "the budget lines, the mark and the hover");
+    assert.equal(game.ui.canvas().filter((c) => c.op === "line").length, 6, "the middle, the budget lines, the mark, the hover");
     game.ui.pointer(canvas, { x: xOf(5), y: 100, kind: "down" });
     await game.frames(1);
     assert.ok(windowText(game).includes("5 frames ago: 1.00 ms"), "a click marks the frame: " + windowText(game));
     game.ui.pointer(canvas, { x: 0, y: 0, kind: "leave" });
     await game.frames(1);
     assert.ok(!texts(game.ui.canvas()).some((t) => t.includes("frames ago")), texts(game.ui.canvas()).join(" | "));
-    game.ui.clickOutside();
-    assert.throws(() => game.ui.pointer(canvas, { x: 60, y: 60 }), /not in the window with the input/);
   },
 
   "where the time of its last slow frame went, as bars: inspect()'s lastSlow": async (game, assert) => {
@@ -170,12 +217,13 @@ export default {
     await open(game);
     await choose(game, 1);
     const text = windowText(game);
-    assert.ok(game.ui.query({ type: "Section", title: "Its last slow frame (frame 40, a fault for time)" }), String(game.ui));
+    assert.ok(game.ui.query("Its last slow frame (frame 40, a fault for time)"), String(game.ui));
     for (const s of ["9.10 ms of CPU, 14.8 ms on the wall clock; 3 major page faults", "actors.list (3 calls)", "7.50 ms",
       "game.flags.get (8 calls)", "1.50 ms", "the API's other calls (1)", "0.80 ms", "the garbage collector (2 runs)", "1.00 ms",
       "its own JavaScript", "4.00 ms", "Last fault: the frame: its script ran 9.1 ms in one frame"])
       assert.ok(text.includes(s), `${s} in: ${text}`);
-    assert.equal(game.ui.findAll({ type: "Progress" }).length, 5, "a bar a part");
+    assert.equal(game.ui.findAll({ type: "Progress" }).length, 5 + 2 + 3,
+      "a bar a part; the budget's and heap's tiles; the table's two rows and its totals");
   },
 
   "a slow frame only warned about, without page faults counted, and none before one": async (game, assert) => {
@@ -185,14 +233,11 @@ export default {
     await open(game);
     await choose(game, 1);
     const text = windowText(game);
-    assert.ok(game.ui.findAll({ type: "Section" }).some((n) => String(n.props.title).endsWith("over the warning)")),
-      String(game.ui));
+    assert.ok(game.ui.query(/^Its last slow frame .*over the warning\)$/), String(game.ui));
     assert.ok(text.includes("major page faults not counted here")
       && text.includes("the garbage collector (0 runs)") && text.includes("its own JavaScript"), text);
-    await tab(game, 0);
     await choose(game, 2);
-    assert.ok(!game.ui.findAll({ type: "Section" }).some((n) => String(n.props.title).startsWith("Its last slow frame")),
-      String(game.ui));
+    assert.equal(game.ui.query(/^Its last slow frame/), null, String(game.ui));
   },
 
   "its log, with level colours and a filter": async (game, assert) => {
@@ -216,7 +261,6 @@ export default {
     await open(game);
     await choose(game, 0);
     assert.equal(game.ui.query("Turn off"), null, "the inspector cannot turn itself off");
-    await tab(game, 0);
     await choose(game, 1);
     game.ui.press("Turn off");
     await game.frames(1);
@@ -224,27 +268,17 @@ export default {
     assert.equal(game.ui.query("Reload"), null, "Reload only in dev mode");
   },
 
-  "Restart for a mod stopped by its faults": async (game, assert) => {
+  "Restart for a mod stopped by its faults, and the card counts it": async (game, assert) => {
     const mod = game.fakeMod("mooki/heart-hud", {});
     await game.frames(1);
     mod.stop();
     await open(game);
     await choose(game, 1);
-    assert.ok(windowText(game).includes("stopped by faults"), windowText(game));
+    assert.ok(windowText(game).includes("stopped by faults") && windowText(game).includes("1 stopped or failed"),
+      windowText(game));
     game.ui.press("Restart");
     await game.frames(1);
     assert.deepEqual(game.controls, [{ op: "restart", id: "mooki/heart-hud" }]);
-  },
-
-  "the Mod tab's picker moves to another mod": async (game, assert) => {
-    game.fakeMod("mooki/aaa", {});
-    game.fakeMod("mooki/bbb", {});
-    await open(game);
-    await choose(game, 1);
-    game.ui.change({ type: "Choice", label: "Mod" }, 2);
-    await game.frames(2);
-    assert.ok(windowText(game).includes("mooki/bbb"), windowText(game));
-    assert.equal(stored(game).mod, "mooki/bbb");
   },
 
   "the Log tab: every mod's lines by frame, filtered by mod and level": async (game, assert) => {
@@ -253,17 +287,18 @@ export default {
     game.modStats("mooki/aaa", { logs: [{ frame: 5, level: "info", text: "a1" }, { frame: 9, level: "warn", text: "a2" }] });
     game.modStats("mooki/bbb", { logs: [{ frame: 7, level: "error", text: "b1" }] });
     await open(game);
-    await tab(game, 2);
-    const t = listText(game);
+    await tab(game, 1);
+    const logText = (): string => game.ui.text(game.ui.find({ type: "List" }));
+    const t = logText();
     assert.ok(t.indexOf("a1") < t.indexOf("b1") && t.indexOf("b1") < t.indexOf("a2"), t);
     assert.ok(game.ui.query("7  [mooki/bbb]  error: b1"), t);
     game.ui.change({ type: "Choice", label: "Mod" }, 3);   // (All mods, the inspector, aaa, bbb)
     await game.frames(1);
-    assert.ok(game.ui.query("7  error: b1") && !listText(game).includes("a1"), listText(game));
+    assert.ok(game.ui.query("7  error: b1") && !logText().includes("a1"), logText());
     game.ui.change({ type: "Choice", label: "Mod" }, 0);
     game.ui.change({ type: "Choice", label: "Show" }, 2);
     await game.frames(1);
-    assert.ok(!listText(game).includes("a1") && listText(game).includes("a2"), listText(game));
+    assert.ok(!logText().includes("a1") && logText().includes("a2"), logText());
   },
 
   "the Frame tab stacks the mods' frames, with each one's share of the marked frame": async (game, assert) => {
@@ -272,55 +307,36 @@ export default {
       game.modStats(`mooki/m${i}`, { frameMs: 0.1 * (i + 1), averageMs: 0.1 * (i + 1), history: ramp(120, () => 0.1 * (i + 1)) });
     }
     await open(game);
-    await tab(game, 3);
+    await tab(game, 2);
     const draw = game.ui.canvas();
     assert.equal(draw.filter((c) => c.op === "rect").length - 1, 7 * 120,
       "six mods by name and the others together, a bar each a frame");
     assert.ok(draw.length <= 7 * 120 + 16, `${draw.length} commands`);
     const text = windowText(game);
     assert.ok(text.includes("mooki/m8") && text.includes("3 other mods"), text);
-    assert.ok(text.includes("The newest frame: the mods' scripts 4.50 ms together"), text);
+    assert.ok(text.includes("The newest frame 4.50 ms the mods' scripts together"), text);
     assert.ok(draw.some((c) => c.op === "text" && c.text === "all mods' warning 4 ms"), "the all-mods warning");
+    game.ui.change({ type: "Slider", label: "Frames ago" }, 7);
+    await game.frames(1);
+    assert.ok(windowText(game).includes("7 frames ago 4.50 ms"), windowText(game));
   },
 
-  "it keeps its tab, size and sort, and opens with them again (0.2.0's size index too)": async (game, assert) => {
-    game.seedStorage("global", { view: { tab: 2, size: 2, sort: "heapBytes", desc: true, future: 1 } });
+  "it keeps its tab, sort and mod, and opens with them again; 0.3.0's size and place are not read": async (game, assert) => {
+    game.fakeMod("mooki/heart-hud", {});
+    game.seedStorage("global", { view: { page: 2, tab: 3, width: 1400, height: 1000, x: 300, y: 40, size: 2, sort: "heapBytes",
+      desc: true, future: 1 } });
     await open(game);
-    assert.equal(windowProps(game).width, 1400);
     assert.equal(game.ui.find({ type: "Tabs" }).props.selected, 2);
+    assert.deepEqual([windowProps(game).x, windowProps(game).width, windowProps(game).fullscreen], [undefined, undefined, true]);
     await tab(game, 0);
     assert.ok(game.ui.query("Heap (most)"), "the sort kept");
-    game.ui.change({ type: "Choice", label: "Size" }, 0);
-    await game.frames(2);
-    assert.equal(windowProps(game).width, 920);
+    await choose(game, 0);
     const kept = stored(game);
-    assert.equal(kept.tab, 0);
-    assert.equal(kept.width, 920);
-    assert.equal(kept.height, 720);
-    assert.equal(kept.sort, "heapBytes");
-  },
-
-  "the player drags and resizes it: it keeps the place and the size, and opens there again": async (game, assert) => {
+    assert.deepEqual([kept.page, kept.sort, kept.desc, kept.mod], [0, "heapBytes", true, "system/mod-inspector"]);
+    assert.ok(!("width" in kept) && !("x" in kept) && !("tab" in kept), JSON.stringify(kept));
+    await close(game);
     await open(game);
-    const props = windowProps(game);
-    assert.equal(props.resizable, true);
-    assert.equal(props.onMove, true);
-    assert.equal(props.x, undefined, "the game's place until the player moves it");
-    game.ui.move("inspector", { x: 300, y: 2000 });   // (kept on the screen: the game's)
-    game.ui.resize("inspector", { width: 1000, height: 600 });
-    await game.frames(2);
-    assert.equal(windowProps(game).x, 300);
-    assert.equal(windowProps(game).y, 1080 - 54 - 880, "its bottom on the screen: 880 high when it was dropped");
-    assert.equal(windowProps(game).width, 1000);
-    assert.equal(windowProps(game).height, 600);
-    assert.ok(game.ui.query({ type: "Choice", label: "Size" })?.props.options instanceof Array
-      && (game.ui.find({ type: "Choice", label: "Size" }).props.options as string[]).includes("Custom"), "a size of its own");
-    const kept = stored(game);
-    assert.deepEqual([kept.x, kept.y, kept.width, kept.height], [300, 146, 1000, 600]);
-    await pressKey(game);
-    await pressKey(game);
-    assert.deepEqual([windowProps(game).x, windowProps(game).y, windowProps(game).width], [300, 146, 1000],
-      "opened again where it was");
+    assert.ok(windowText(game).includes("system/mod-inspector (built in)"), "the mod kept: " + windowText(game));
   },
 
   "it reads the numbers four times a second, and Pause holds them": async (game, assert) => {
@@ -341,17 +357,19 @@ export default {
     assert.ok(listText(game).includes("3.00 ms"), listText(game));
   },
 
-  "a native mod's time: its section in the Mod tab, and native in the corner's words": async (game, assert) => {
+  "a native mod's time: its card and its section beside the table, and native in the corner's words": async (game, assert) => {
     game.fakeMod("mooki/native-hud", {});
     game.modStats("mooki/native-hud", { frameMs: 0.5, native: { frameMs: 0.4, averageMs: 0.375, maxMs: 1.2, sitesMs: 0.1,
       siteCalls: 312, totalMs: 40 } });
+    game.setSetting("overlay", true);
     await open(game);
     await choose(game, 1);
     const text = windowText(game);
     assert.ok(text.includes("native code: this frame 0.40 ms, over a second 0.38 ms, at most 1.20 ms; sites 0.10 ms (312 calls)"),
       text);
     assert.ok(text.includes("40.0 ms since it started"), text);
-    assert.ok(text.includes("mods: 0.50 ms, native 0.50 ms, 0 faults"), text);
+    assert.ok(text.includes("Native this frame 0.50 ms"), text);
+    assert.equal(game.ui.text(game.ui.hud()[0]), "mods: 0.50 ms, native 0.50 ms, 0 faults");
   },
 
   "the corner line, with its setting on": async (game, assert) => {

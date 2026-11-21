@@ -66,11 +66,13 @@ static uint64_t answer;
 #define EVENTS 0x1000u
 static uint64_t oot_singleton(Ctx *c, int slot) { (void)c; return slot == OOT_EVENTMGR_SLOT ? EVENTS : 0; }
 static uint64_t recomp_load64(Ctx *c, uint64_t at) { (void)c; return at == EVENTS + 104 ? (uint64_t)event_playing : 0; }
-static void oot_gamedata_string(Ctx *c, uint32_t hash, char *out, size_t size) {
-    (void)c;
+static uint64_t game_flags_mgr(void) { return 1; }
+static int game_flag_text(uint64_t mgr, uint32_t hash, char *out, size_t size) {
+    (void)mgr;
     snprintf(out, size, "%s", hash == 0xee27bf71u ? reserved : current);
+    return 1;
 }
-static int oot_gamedata_bool(Ctx *c, uint32_t hash, int *out) { (void)c; *out = hash == 0xef2b60c2u ? loading_now : 0; return 1; }
+static int game_flag_bool(uint64_t mgr, uint32_t hash, int *out) { (void)mgr; *out = hash == 0xef2b60c2u ? loading_now : 0; return 1; }
 typedef struct { const char *adult_banc; } OotDestination;
 static const OotDestination oot_destinations[] = {{"Kokiri_Adult"}, {"Kakariko_Adult"}, {"Lake_Adult"}, {"Market_Adult"}};
 @STATE@

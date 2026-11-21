@@ -2,12 +2,13 @@
 
 cs_layout gives the five numbers of a compute program's control section (its uniform, storage, texture and image slots and
 its push constants) for every word of c0 read from the bank. It took a mutex and a map lookup at every word; with
-RX_VK_CS_LAYOUT_FAST=1 each thread keeps the last layout it was given, good while the map it came from has not been emptied
-(cs_layout_epoch). CsLayout, cs_layout_of, cs_layout_fast, cs_layout_epoch and cs_layout are cut from vk_bank.cpp, cs_layout's
-std::mutex swapped for one that counts its locks, and run over a fake guest memory with the switch =1, =0 and unset:
+RX_VK_CS_LAYOUT_FAST on (the default; =0: the lock at every word) each thread keeps the last layout it was given, good while
+the map it came from has not been emptied (cs_layout_epoch). CsLayout, cs_layout_of, cs_layout_fast, cs_layout_epoch and
+cs_layout are cut from vk_bank.cpp, cs_layout's std::mutex swapped for one that counts its locks, and run over a fake
+guest memory with the switch =1, =0 and unset:
 
 - programs taken in turn get their own layouts, each call taking the lock (a thread keeps one);
-- the same program again and again takes the lock no more when the switch is on, once a call when it is off or unset;
+- the same program again and again takes the lock no more when the switch is on or unset, once a call when it is =0;
 - a layout is read from guest memory once;
 - another thread's first call takes the lock (it has kept nothing), its next ones none when on;
 - after another thread emptied the map and the program's control section changed, the next call takes the lock once and
@@ -251,14 +252,14 @@ def main():
         subprocess.run([cxx, "-std=c++20", "-O1", *([] if os.name == "nt" else ["-pthread"]), "-Wall", "-Wextra", "-Werror",
                         "-Wno-unused-function", "-Wno-unused-parameter", *flags, "-I", str(ROOT / "gpu" / "vk" / "compat"),
                         str(src), "-o", str(exe)], check=True, timeout=120)
-        for value, fast in (("1", "1"), ("0", "0"), (None, "0")):   # (unset: off, the switch's default)
+        for value, fast in (("1", "1"), ("0", "0"), (None, "1")):   # (unset: on, the switch's default)
             env = clean if value is None else dict(clean, RX_VK_CS_LAYOUT_FAST=value)
             run = subprocess.run([str(exe), fast], capture_output=True, text=True, timeout=30, env=env)
             said = "unset" if value is None else "=" + value
             if run.returncode:
                 raise SystemExit("FAIL: RX_VK_CS_LAYOUT_FAST %s: %s" % (said, run.stderr or run.stdout))
             print("RX_VK_CS_LAYOUT_FAST %s: %s" % (said, run.stdout.strip()))
-        check_switch(cxx, flags, bank, "cs_layout_fast", "RX_VK_CS_LAYOUT_FAST", 0, True, tmp)
+        check_switch(cxx, flags, bank, "cs_layout_fast", "RX_VK_CS_LAYOUT_FAST", 1, True, tmp)
 
 
 if __name__ == "__main__":

@@ -7,11 +7,11 @@
   those hooks, stays as it was. (The addresses here are made up.) nx2/chunks.py sends the table to the emit's new
   processes. The rewrite in the real emit, in one process and in spawned ones, with the PLT stubs it leaves alone and the
   functions it does not scan, and the C it writes compiled: tests/test_spawn_emit.py.
-- The C: host/hos_thread.c's HosThread, its layout assert and its four HLE functions as they are (cut out of the source with
-  tests/srccut.py, with thread_arg and hos_thread_priority) against the inlined C, at a call and at a tail call, reached
-  through Ctx.thread as nx2/rtgen.py's HosThreadHead (the generated a64.h's declaration), over two threads' records, every
-  slot to 40 and slot numbers with high bits set, GetThreadPriority about the calling thread and about the other one: the
-  same x0, the same other registers, the same records afterwards.
+- The C: host/hos_thread.c's HosThread, whose first member is its head (HosThreadHead), and its four HLE functions as they
+  are (cut out of the source with tests/srccut.py, with thread_arg and hos_thread_priority) against the inlined C, at a call
+  and at a tail call, reached through Ctx.thread as nx2/rtgen.py's HosThreadHead (the generated a64.h's declaration), over
+  two threads' records, every slot to 40 and slot numbers with high bits set, GetThreadPriority about the calling thread
+  and about the other one: the same x0, the same other registers, the same records afterwards.
 
 `--bench` prints a micro-benchmark (not a frame rate): ns a call of GetTlsValue and of a thread's own GetThreadPriority, called
 as lifted code calls them (a call of the hooked definition, which calls the HLE function behind HOS_HLE_STATS's test, the
@@ -166,7 +166,7 @@ typedef struct { uint64_t x[32]; uint64_t pc; void *thread; } Ctx;   /* (the fie
 #define HOS_TLS_SLOTS @SLOTS@
 @STRUCT@;
 typedef struct HosThread HosThread;
-@ASSERT@
+_Static_assert(offsetof(HosThread, head) == 0, "the record's address is its head's");
 static HosThread *cur;
 #define ARG(n) (c->x[n])
 #define RET(v) (c->x[0] = (uint64_t)(v))
@@ -174,7 +174,7 @@ static HosThread *cur;
 static HosThread th[2];
 static int fatals;
 static void hos_fatal(Ctx *c, const char *f, ...) { (void)c; (void)f; fatals++; }
-static HosThread *hos_thread_of(uint64_t tt) { return tt == th[0].guest_tt ? &th[0] : tt == th[1].guest_tt ? &th[1] : NULL; }
+static HosThread *hos_thread_of(uint64_t tt) { return tt == th[0].head.guest_tt ? &th[0] : tt == th[1].head.guest_tt ? &th[1] : NULL; }
 @CUT@
 @HLE@
 /* (the lift's inlined C, as nx2/guest_os.py writes it at a call site and at a tail call; f_prio: the hooked definition) */
@@ -191,9 +191,9 @@ static uint64_t rnd(void) { rng ^= rng << 13; rng ^= rng >> 7; rng ^= rng << 17;
 /* the HLE function on thread t (cur) and the inlined C on the same thread (Ctx.thread) from the same registers and records */
 static void same(void (*hle)(Ctx *), void (*inl)(Ctx *), int t, uint64_t x0, uint64_t x1) {
     for (int i = 0; i < 2; i++) {
-        th[i].guest_tt = 0x10000 * (uint64_t)(i + 1);
-        for (int s = 0; s < HOS_TLS_SLOTS; s++) th[i].tls_slots[s] = rnd();
-        th[i].priority = (int)(rnd() % 64) - (int)(rnd() % 3);
+        th[i].head.guest_tt = 0x10000 * (uint64_t)(i + 1);
+        for (int s = 0; s < HOS_TLS_SLOTS; s++) th[i].head.tls_slots[s] = rnd();
+        th[i].head.priority = (int)(rnd() % 64) - (int)(rnd() % 3);
     }
     HosThread saved[2];
     memcpy(saved, th, sizeof th);
@@ -248,8 +248,8 @@ static double best_ns(int inl, int prio) {
 
 int main(int argc, char **argv) {
     if (argc > 1 && !strcmp(argv[1], "bench")) {
-        th[0].guest_tt = 0x10000, th[0].priority = 16, own_tt = 0x10000;
-        for (int s = 0; s < HOS_TLS_SLOTS; s++) th[0].tls_slots[s] = (uint64_t)s * 3;
+        th[0].head.guest_tt = 0x10000, th[0].head.priority = 16, own_tt = 0x10000;
+        for (int s = 0; s < HOS_TLS_SLOTS; s++) th[0].head.tls_slots[s] = (uint64_t)s * 3;
         printf("bench: GetTlsValue: %.2f ns a call, %.2f ns inlined; own GetThreadPriority: %.2f ns a call, %.2f ns inlined "
                "(a loop of 20,000,000, best of 5)\n", best_ns(0, 0), best_ns(1, 0), best_ns(0, 1), best_ns(1, 1));
         return 0;
@@ -279,13 +279,14 @@ def c_check(cc, bench=False):
     hos_h = (ROOT / "host" / "hos.h").read_text(encoding="utf-8")
     slots = re.search(r"#define HOS_TLS_SLOTS (\d+)", hos_h).group(1)
     check(int(slots) == guest_os.SLOTS, "hos.h's HOS_TLS_SLOTS (%s) is nx2/guest_os.py's SLOTS" % slots)
-    assert_line = re.search(r"_Static_assert\(offsetof\(HosThread, guest_tt\).*?\);", src, re.S)
-    check(assert_line is not None, "hos_thread.c asserts the record's layout against HosThreadHead")
-    check("HosThreadHead" in assert_line.group(0), "hos_thread.c's layout assert names HosThreadHead")
+    struct = block(src, "struct HosThread {")
+    members = re.sub(r"/\*.*?\*/", "", struct[struct.index("{") + 1:], flags=re.S).split(";")
+    check(members[0].split() == ["HosThreadHead", "head"],
+          "HosThread's first member is HosThreadHead (the lifted code reaches the record as that type, through Ctx.thread)")
     hle = "\n".join(block(src, "HLE(%s) {" % name) for name in NAMES.values())
     prio = guest_os.READS[NAMES["prio"]]
     fixture = (FIXTURE.replace("@HEAD@", rtgen.THREAD_HEAD).replace("@SLOTS@", slots)
-               .replace("@STRUCT@", block(src, "struct HosThread {")).replace("@ASSERT@", assert_line.group(0))
+               .replace("@STRUCT@", struct)
                .replace("@HLE@", hle).replace("@CT@", guest_os.READS[NAMES["ct"]])
                .replace("@GET@", guest_os.READS[NAMES["get"]]).replace("@SET@", guest_os.READS[NAMES["set"]])
                .replace("@PRIO_TAIL@", guest_os.sites(prio, "f_prio")[1]).replace("@PRIO@", guest_os.sites(prio, "f_prio")[0])

@@ -4670,6 +4670,7 @@ void log_frame_stats() {
     made_ring[presents % 32] = texture_made();
     made_ring_present = presents;
     if (presents % 600 == 0) programs_census_log("play");
+    programs_retire_ready();   // (RX_VK_LOAD_RETIRE on: loads done since their programs' free calls, published without another)
     if (++fps_n == 120) {
         const auto now = std::chrono::steady_clock::now();
         const double secs = std::chrono::duration<double>(now - fps_t).count();
@@ -7011,9 +7012,10 @@ void register_texture_locked(int id, const nvn_tex* t, const nvn_view* v) { regi
 void do_program_released(const nvn_prog* p) {
     std::lock_guard lk(replay_mu);   // (the replay may be translating it)
     program_released(p);
-    // (longshot, RX_VK_LOAD_RETIRE) and the load its create call queued, if no draw ever asked for it (vk_programs.cpp): what it
-    // read goes to the programs' lists here, in the stream's order as this call is, under the lock a pick would publish it under
-    programs_retire_freed();
+    // (longshot, RX_VK_LOAD_RETIRE on) and the load its create call queued, if this call freed the last program of its stages and
+    // no draw asked for it (vk_programs.cpp): what it read goes to the programs' lists here, in the stream's order as this call
+    // is, under the lock a pick would publish it under
+    programs_retire_freed(p->serial);
 }
 
 // ---- the render thread (RX_VK_ASYNC=1; unset or 0, the default: none, the replay on the submitting thread) ----

@@ -34,11 +34,15 @@ void programs_index(std::vector<NoteRef> notes, const std::unordered_set<uint64_
 /// (program_cache_load, shader_mu held) a load queued for that program key is run here if no worker has begun it, or waited for,
 /// and what it read is published before this returns
 void programs_load_wait(uint64_t key);
-/// (longshot) (do_program_released, vk_replay.cpp: the replay's part of a free call, in the stream's order; it takes shader_mu
-/// when a free call left a unit to look at) the load jobs of the units whose every program the game has freed, done and never
-/// asked for by a pick: what they read is published as a pick would publish it, and they leave the list programs_load_wait
-/// looks in. RX_VK_LOAD_RETIRE=0: they stay, as before
-void programs_retire_freed();
+/// (longshot, RX_VK_LOAD_RETIRE on) (do_program_released, vk_replay.cpp: the replay's part of the free call of the program with
+/// that serial, in the stream's order; it takes shader_mu only when that call left a note) the load job of the unit whose last
+/// program that call freed, if no pick has published it: done, what it read is published as a pick would publish it and it
+/// leaves the list programs_load_wait looks in; not done, it is published once it is (programs_retire_ready). Then
+/// programs_retire_ready. =0: nothing is noted, and the jobs stay, as before
+void programs_retire_freed(uint64_t serial);
+/// (longshot, RX_VK_LOAD_RETIRE on) (the replay, at each present and release; shader_mu taken only when one is due) the jobs a
+/// free call's part found not done and that are done now are published, at most 64 a call (the rest at the next)
+void programs_retire_ready();
 
 /// (the life log) a texture upload of over 15 ms on the replay thread: when it began, on the load units' clock, and how many
 /// load jobs were running at its end
@@ -109,6 +113,9 @@ struct ProgramCensus {
     std::atomic<int64_t> pipes_taken{0};        // (pipelines made at create that a draw then took)
     std::atomic<int64_t> load_modules_dropped{0};   // (modules let go once a loaded program's noted pipelines were built)
     std::atomic<int64_t> units_retired{0};      // (jobs published at their programs' free call: no pick ever asked for them)
+    // (with RX_VK_LOG_PROGRAM_LIFE=1: the slow picks that took jobs_mu to look their key up, and those that found no job; the
+    // passes that published jobs found not done at their free call, and their time)
+    std::atomic<int64_t> load_wait_lookups{0}, load_wait_misses{0}, retire_passes{0}, retire_ns{0};
 };
 extern ProgramCensus census;
 /// One line of the census (every 600 presents with RX_VK_LOG_PROGRAM_LIFE=1, and when the window closes)
@@ -133,7 +140,7 @@ struct UseCounters {
 extern thread_local UseCounters use_counters;
 /// Around a draw or dispatch: reports the first use of the bound program's serial (once a serial, whichever thread). Costs one
 /// compare a draw when the log is off
-extern bool programs_life_flag;   // (programs_life_on, read once the back end starts)
+extern std::atomic<bool> programs_life_flag;   // (programs_life_on: stored once, at its first call with the host bound)
 struct ProgramUse {
     bool on = false, compute = false;
     uint64_t serial = 0;

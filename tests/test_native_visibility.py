@@ -11,7 +11,7 @@ stand-in guest memory (no game data):
   versions agree on every input; both decline, leaving the registers, on a NaN, an infinity or a subnormal a plane
   multiplies, a NaN or subnormal compared, a value past 2^62 or below 2^-62, a sum that cancels below 2^-126, a plane
   past the bytes they were given;
-- the hook: unset or 0, it answers nothing and its gate reads 0 after the first call; on, it answers with the kernel's
+- the hook: 0 or off, it answers nothing and its gate reads 0 after the first call; on (unset or 1), it answers with the kernel's
   registers (x0, x8, x9, x10, v0..v3, NZCV), FPSR as it was, nothing else touched; it leaves to the lifted routine,
   writing nothing, an FPCR with a bit but FZ (the host's inhibit bit too), FPSR.IXC clear, a volume or box past the
   window, planes past the window, a volume across a 4 GB line, a NaN plane; check: the lifted routine runs and its
@@ -657,15 +657,16 @@ def main():
                             str(tmp / "visibility_kernels.c"), str(tmp / "visibility_occlusion.c"), "-lm", "-o", str(out_exe)],
                            check=True)
         env = {k: v for k, v in os.environ.items() if k != "HOS_NATIVE_VISIBILITY"}
-        for mode, value in (("kernels", None), ("off", None), ("off", "0"), ("on", "1"), ("check", "check"), ("other", "1")):
+        for mode, value in (("kernels", None), ("on", None), ("off", "0"), ("off", "off"), ("on", "1"), ("check", "check"),
+                            ("other", "1")):
             run_env = dict(env) if value is None else dict(env, HOS_NATIVE_VISIBILITY=value)
             r = subprocess.run([str(exe), mode], env=run_env, capture_output=True, text=True)
             print("\n".join(line for line in r.stdout.splitlines() if line.startswith(("PASS", "  "))))
             if r.returncode:
                 raise SystemExit("FAIL (%s, %s):\n%s%s" % (mode, value, r.stdout, r.stderr))
-        modes = [("off", None), ("off", "0")]
+        modes = [("off", "0"), ("off", "off")]
         if fma:
-            modes += [("on", "1"), ("check", "check")]
+            modes += [("on", None), ("on", "1"), ("check", "check")]
         else:
             print("SKIP: the grid's build: FMA unavailable on the CPU or compiler (the kernel declines the build path)")
         for mode, value in modes:

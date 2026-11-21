@@ -1,5 +1,5 @@
 /* (longshot) HOS_NATIVE_VISIBILITY: the game's visibility routines on host code (host/visibility_kernels.c), bit for bit.
-   Off by default.
+   On by default (unset reads as 1); HOS_NATIVE_VISIBILITY=0 (or false, off, no) runs every call as lifted, as on main.
 
    nx2/oot_patches.py (patch_visibility, the supported build only) puts a gate first in each lifted routine:
      if (__builtin_expect(__atomic_load_n(&hos_vis_on_<address>, __ATOMIC_ACQUIRE), 0) && hos_vis_<address>(c, f_<address>)) return;
@@ -14,9 +14,11 @@
      bounds and the plane records; registers: the callee-saved ones as on entry (v8..v15's upper halves cleared, as its
      LDP d8.. restore leaves them); its one caller reads nothing else after the call (read: f_80822260 returns).
 
-     HOS_NATIVE_VISIBILITY=1      on the host when the call is in visibility_kernels.h's class (the lift's own gate for
-                                  native float, RECOMP_FPX_OPEN: FPCR at its default but FZ, FPSR.IXC already set; every
-                                  value ordinary); anything else runs as lifted (a decline writes nothing)
+     HOS_NATIVE_VISIBILITY=0      every call runs as lifted, as on main (the gates read 0 after the first call)
+     HOS_NATIVE_VISIBILITY=1      (and unset) on the host when the call is in visibility_kernels.h's class (the lift's
+                                  own gate for native float, RECOMP_FPX_OPEN: FPCR at its default but FZ, FPSR.IXC
+                                  already set; every value ordinary); anything else runs as lifted (a decline writes
+                                  nothing)
      HOS_NATIVE_VISIBILITY=check  both: the host kernel's result into a copy (registers; for the grid, every region it
                                   wrote, which is then put back), then the lifted routine, then the two compared (the
                                   lifted result is the one kept); a difference is logged. Slow, for a look in the game
@@ -52,7 +54,7 @@ static void vis_start(void) {
         if (s == 0 && __atomic_compare_exchange_n(&started, &zero, 2, 0, __ATOMIC_ACQUIRE, __ATOMIC_RELAXED)) break;
     }
     const char *v = getenv("HOS_NATIVE_VISIBILITY");
-    int m = !env_on("HOS_NATIVE_VISIBILITY") ? VIS_OFF : (v && (v[0] | 0x20) == 'c') ? VIS_CHECK : VIS_ON;
+    int m = !env_on_or("HOS_NATIVE_VISIBILITY", 1) ? VIS_OFF : (v && (v[0] | 0x20) == 'c') ? VIS_CHECK : VIS_ON;
     const int supported = !strcmp(hos_main_build_id, VIS_BUILD);
     if (m && !supported) {
         hos_log("visibility: HOS_NATIVE_VISIBILITY is for build %s, not %s: off", VIS_BUILD, hos_main_build_id);
@@ -61,8 +63,9 @@ static void vis_start(void) {
     vis_log = m == VIS_CHECK || (m && env_on("HOS_NATIVE_VISIBILITY_LOG"));
     if (m)
         hos_log("visibility: the box-against-view test (f_80029240) and the occlusion grid (f_808226e0) on the host%s "
-                "(HOS_NATIVE_VISIBILITY)",
-                m == VIS_CHECK ? ", each call checked against the lifted routine" : "");
+                "(HOS_NATIVE_VISIBILITY%s)",
+                m == VIS_CHECK ? ", each call checked against the lifted routine" : "",
+                m == VIS_CHECK ? "=check" : ", on by default; =0 runs them lifted");
     vis_mode = m;
     __atomic_store_n(&started, 1, __ATOMIC_RELEASE);
     __atomic_store_n(&hos_vis_on_80029240, m != VIS_OFF, __ATOMIC_RELEASE);

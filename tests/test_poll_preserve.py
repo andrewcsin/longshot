@@ -28,6 +28,7 @@ the switch on: that program must go wrong (the check shows it catches a definiti
     python -I -B tests/test_poll_preserve.py [--cc CLANG] [--cflags FLAGS]   (a --target in FLAGS: IR checks only)
 """
 import argparse
+import contextlib
 import os
 import re
 import shlex
@@ -347,37 +348,85 @@ def program_checks(cc, cflags, rts, d):
 
 
 def base_checks(d):
-    """dev.py base (scripts/devtools/build.py cmd_base) at one revision, with the switch on first and unset second, then the
-    other way round: the shared base is built once, with the switch left out of its build, so a pack with the switch unset
-    (nothing changed: the base's game) runs main's mode, and a pack with it on builds its own game"""
+    """A base is the off side of every A/B on it. dev.py packs base (packs.cmd_base: the documented named base, and the
+    Test Farm's) and dev.py base (scripts/devtools/build.py cmd_base: the shared base, keyed by its commit alone, which queues
+    dev.py packs base), each at one revision with the switch on first and unset second, then the other way round, followed by
+    dev.py packs rt with no pack (unset) and dev.py packs pack and rt (with the switch on). The build (make_game.py), the
+    shader preparation and the checkout's commit and changes are stand-ins: the build records the environment it gets (the
+    caller's, merged by packs.run) and writes executables saying the mode they were built in. The base's build never has the
+    switch, so the runtime with no pack runs main's mode, and the pack with the switch on builds its own game in that mode"""
+    import dev
     from devtools import build as db
-    for order in (("1", None), (None, "1")):
-        bases, built = os.path.join(d, "bases-" + "-".join(str(v) for v in order)), []
+    tree, commit, made = os.path.join(d, "tree"), "ab" * 20, []
+    os.makedirs(tree, exist_ok=True)
 
-        def queued(name, mode, cmd, environ, cwd=None):
-            built.append(dict(environ))
-            target = cmd[cmd.index("base") + 1]
-            os.makedirs(target, exist_ok=True)
-            open(os.path.join(target, "base.json"), "w").write("{}")
+    def mode(environ):
+        return "off" if (environ.get(SWITCH) or "").strip().lower() in ("", "0", "off", "false", "no") else "on"
 
-        def fake_run(*args, **kwargs):
-            return subprocess.CompletedProcess(args, 0, "", "")
+    def fake_run(cmd, *args, **kwargs):
+        if "nx2/make_game.py" in cmd:   # (a build: its work folder's modules and maps, and the game folder's modules)
+            environ = kwargs.get("env") or {}
+            made.append(dict(environ))
+            out, game = os.path.join(cmd[cmd.index("--work") + 1], "sa", "build"), cmd[cmd.index("--out") + 1]
+            for folder in (out, game):
+                os.makedirs(folder, exist_ok=True)
+                for mod, mp, _, _ in packs.MODULES:
+                    open(os.path.join(folder, mod), "w").write(mode(environ))
+                    if mp and folder == out:
+                        open(os.path.join(folder, mp), "w").write("map")
+        return subprocess.CompletedProcess(cmd, 0, "", "")
 
-        with mock.patch.object(db, "resolve", lambda rev: "ab" * 20), \
-                mock.patch.object(db, "base_dir", lambda commit: os.path.join(bases, commit[:8])), \
-                mock.patch.object(db, "not_on_ram", lambda *args: None), \
-                mock.patch.object(db, "environment", lambda quiet=False: ("python", dict(os.environ))), \
-                mock.patch.object(db, "game_files", lambda c: ("romfs", "exefs")), \
-                mock.patch.object(db, "config", lambda: {}), mock.patch.object(db, "out", lambda *a, **k: ""), \
-                mock.patch.object(db, "windows_prebuilt", lambda src: None), mock.patch.object(db, "bases", lambda: []), \
-                mock.patch.object(db, "jj_repo", lambda: False), mock.patch.object(db, "queued", queued), \
-                mock.patch.object(db.subprocess, "run", fake_run):
-            for value in order:
-                with env(value):
-                    db.cmd_base(argparse.Namespace(rev="x", romfs_in_place=False))
-        what = "dev.py base, %s then %s" % tuple("%s=%s" % (SWITCH, v) if v else "unset" for v in order)
-        check(len(built) == 1, "%s: the shared base is built once (%d builds)" % (what, len(built)))
-        check(all(SWITCH not in e for e in built), "%s: its build leaves %s out, as main builds it" % (what, SWITCH))
+    def dev_py(value, *argv):
+        with env(value):
+            dev.main(list(argv))
+
+    def queued(name, how, cmd, environ, cwd=None):   # (the queue runs the job in the environment it was given)
+        with mock.patch.dict(os.environ, environ, clear=True):
+            dev.main(cmd[cmd.index("packs"):])
+
+    def runtimes(what, base, top, order, builds):
+        check(len(builds) == 1, "%s: the base is built once (%d builds)" % (what, len(builds)))
+        check(all(SWITCH not in e for e in builds), "%s: the base's build (make_game.py's environment) has no %s, as main "
+              "builds it" % (what, SWITCH))
+        for value in order:
+            rt = os.path.join(top, "rt-" + mode({SWITCH: value}))
+            if value:
+                dev_py(value, "packs", "pack", base, "on", "--tree", tree)
+                dev_py(value, "packs", "rt", base, rt, "on")
+            else:
+                dev_py(value, "packs", "rt", base, rt)
+            got = open(os.path.join(rt, packs.GAME)).read()
+            check(got == mode({SWITCH: value}), "%s: dev.py packs rt with %s runs a game built %s (got %s)" % (
+                what, "%s=%s and its pack" % (SWITCH, value) if value else "the switch unset and no pack",
+                mode({SWITCH: value}), got))
+
+    stand_ins = ((packs.subprocess, "run", fake_run), (packs, "head", lambda t: commit),
+                 (packs, "changed_files", lambda t, c: []), (packs, "prepare", lambda *a, **k: None),
+                 (packs.vcs, "is_ancestor", lambda t, c: True),
+                 (packs, "load_make_game", lambda root=None: argparse.Namespace(lift_sources=lambda: [])),
+                 (packs, "build_scripts", lambda root: set()), (packs, "translator_changed", lambda t, c: False),
+                 (packs, "cache_format_changed", lambda t, b, c: False), (db, "resolve", lambda rev: commit),
+                 (db, "not_on_ram", lambda *args: None),
+                 (db, "environment", lambda quiet=False: (sys.executable, dict(os.environ))),
+                 (db, "game_files", lambda c: ("romfs", "exefs")), (db, "config", lambda: {}),
+                 (db, "out", lambda *a, **k: ""), (db, "windows_prebuilt", lambda src: None), (db, "bases", lambda: []),
+                 (db, "jj_repo", lambda: False), (db, "queued", queued))
+    with contextlib.ExitStack() as stack:   # (one block: a with of them all nests past Python's limit)
+        for target, name, value in stand_ins:
+            stack.enter_context(mock.patch.object(target, name, value))
+        for order in (("1", None), (None, "1")):
+            tag = "-".join(mode({SWITCH: v}) for v in order)
+            first = "%s=%s first, unset second" % (SWITCH, order[0]) if order[0] else "unset first, %s=1 second" % SWITCH
+            top = os.path.join(d, "named-" + tag)
+            base, start = os.path.join(top, "base"), len(made)
+            dev_py(order[0], "packs", "base", base, "--romfs", "romfs", "--exefs", "exefs", "--tree", tree)
+            runtimes("dev.py packs base, " + first, base, top, order, made[start:])
+            top, start = os.path.join(d, "shared-" + tag), len(made)
+            with mock.patch.object(db, "base_dir", lambda c: os.path.join(top, c[:8])):
+                for value in order:
+                    with env(value):
+                        db.cmd_base(argparse.Namespace(rev="x", romfs_in_place=False))
+            runtimes("dev.py base, " + first, os.path.join(top, commit[:8]), top, order, made[start:])
     check(packs.pack_route(None, {}) is None and packs.pack_route(None, {SWITCH: "1"}) == "game",
           "an unchanged tree's pack: the base's game unset, its own game with %s=1" % SWITCH)
 

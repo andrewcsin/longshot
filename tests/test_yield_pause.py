@@ -9,11 +9,12 @@ mask change) and took one again, the same core or another, or ran without one. C
   and took the same core again, or moved to another, or took none, none for a thread with no guest thread or with the
   virtual cores off;
 - HOS_OS_YIELD on (1): the OS yield, never the hint; off (unset or 0) with the pause on: the hint;
+- every hint is counted (hos_vcore_paused, the total in the 5 s "vcores:" line) right after it, and nothing else is;
 - the switch is read once: set the other way after the first yield, nothing changes.
 
 Each case is a process of its own with its environment set explicitly ("0" is set to 0, unset is unset). Whether the real
-scheduler answers 1 only when the core was held throughout (the same core taken again included) is
-tests/test_vcore_escape.py's.
+scheduler answers 1 only when the core was held throughout (the same core taken again included), and how the count gets
+into the "vcores:" line, is tests/test_vcore_escape.py's.
 
 python -I -B tests/test_yield_pause.py [--cc clang]   (default: $CC, else clang, gcc or cc, whichever is found first)
 """
@@ -42,7 +43,8 @@ static int vcores_on = 1;
 /* the scheduler's answer to this yield: 0 the core kept throughout (nobody to give it to), 1 given up and the same core
    taken again, 2 given up and another core taken, 3 given up and none taken (it ran without one) */
 static int outcome;
-static char calls[16];   /* (in order: v the virtual-core yield begins, V it has decided, S the OS yield, P the hint) */
+static char calls[16];   /* (in order: v the virtual-core yield begins, V it has decided, S the OS yield, P the hint, C the
+                            hint counted) */
 static void call(char what) {
     const size_t n = strlen(calls);
     if (n + 1 < sizeof calls) calls[n] = what, calls[n + 1] = 0;
@@ -62,6 +64,7 @@ static int hos_vcore_yield(void) {
 static int hos_ab_value(const char *name, int v) { (void)name; return v; }
 static void SwitchToThread(void) { call('S'); }
 static void YieldProcessor(void) { call('P'); }
+static void hos_vcore_paused(void) { call('C'); }
 @CUT@
 static int bad;
 static void yield(HosThread *t, int how, int want_hint, int os, const char *what) {
@@ -70,10 +73,10 @@ static void yield(HosThread *t, int how, int want_hint, int os, const char *what
     cur = t, outcome = how, calls[0] = 0;
     _ZN2nn2os11YieldThreadEv(&c);
     char want[8];
-    snprintf(want, sizeof want, "vV%s%s", os ? "S" : "", want_hint ? "P" : "");
+    snprintf(want, sizeof want, "vV%s%s", os ? "S" : "", want_hint ? "PC" : "");
     if (strcmp(calls, want)) {
         printf("FAIL: %s: the calls were %s, not %s (v/V: the virtual-core yield begins/decides, S: the OS yield, P: the "
-               "hint)\n", what, calls, want);
+               "hint, C: the hint counted)\n", what, calls, want);
         bad = 1;
     }
 }

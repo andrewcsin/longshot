@@ -13,6 +13,9 @@ it goes before every other waiter at the next release of its core and asks the h
 holder's priority, so its wait ends in a grant. The same fixture with HOS_VCORE_STARVE_US=0 (the old rule) escapes after
 2 s in both cases. Before the starved time nothing changes: the better waiter still gets the core first.
 
+HOS_YIELD_PAUSE's count (hos_vcore_paused): the 5 s "vcores:" line has the total of the yields that ran the pause hint,
+each thread's added in steps of 64 (130 counted on one thread: 128 in the line, 0 in the next).
+
 python -I -B tests/test_vcore_escape.py [--cxx clang++]
 """
 import argparse
@@ -61,7 +64,17 @@ static volatile int hos_fps_timing;   /* (host/hos_thread.c: the FPS counter's B
 enum { HOS_CHAIN_WAIT = 1, HOS_CHAIN_WOKE, HOS_CHAIN_SIGNAL, HOS_CHAIN_SLEEP, HOS_CHAIN_AWAKE, HOS_CHAIN_PRESENT };
 #define HOS_CHAIN(kind, key) ((void)(kind), (void)(key))   /* (HOS_CHAIN off: host/hos.h) */
 static int escapes_logged;
-static void hos_log(const char *fmt, ...) { if (strstr(fmt, "ran without a core")) escapes_logged++; }
+static char vcores_line[512];   /* (the last 5 s "vcores:" line) */
+static void hos_log(const char *fmt, ...) {
+    if (strstr(fmt, "ran without a core")) escapes_logged++;
+    if (!strncmp(fmt, "vcores: %lld takes", 18)) {
+        va_list a;
+        va_start(a, fmt);
+        vsnprintf(vcores_line, sizeof vcores_line, fmt, a);
+        va_end(a);
+    }
+}
+#define _Thread_local thread_local   /* (the C source's, in this C++ harness) */
 /* (host/profiling.c: the profiling mode off, so a long wait is no event) */
 static const char *hos_profiling_dir(void) { return 0; }
 static void hos_profiling_event(const char *fmt, ...) { (void)fmt; }
@@ -192,6 +205,23 @@ static void yield_outcomes(void) {
           "a yield that gave its core up and took the same core again says it gave its core up");
     on_sleep = NULL;
 }
+/* the 5 s "vcores:" line logged now: its total of yields that ran the pause hint (-1: the line has no such total) */
+static long long pauses_logged(void) {
+    vcores_line[0] = 0;
+    vc_st.since = now_ns - 5000000000LL;
+    vc_stats_locked(now_ns);
+    const char *p = strstr(vcores_line, " escapes, ");
+    long long n = -1;
+    if (!p || !strstr(p, " yields paused") || sscanf(p, " escapes, %lld", &n) != 1) return -1;
+    return n;
+}
+/* HOS_YIELD_PAUSE's count: each thread adds its own to the line's total in steps of 64 */
+static void pause_counts(void) {
+    check(pauses_logged() == 0, "the vcores: line has a total of the yields that ran the pause hint, 0 before any");
+    for (int i = 0; i < 130; i++) hos_vcore_paused();
+    check(pauses_logged() == 128, "130 hints counted on one thread: 128 in the vcores: line (steps of 64)");
+    check(pauses_logged() == 0, "and the line after it starts again from 0");
+}
 int main(int argc, char **argv) {
     if (argc > 1) {   /* the old rule: HOS_VCORE_STARVE_US=0 */
         starvation(1);
@@ -264,6 +294,7 @@ int main(int argc, char **argv) {
     check(hos_vcore_away() == 0, "a thread that never escaped and holds no core takes none after a block");
     starvation(0);
     yield_outcomes();
+    pause_counts();
     if (!bad) puts("ok");
     return bad;
 }

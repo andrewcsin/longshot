@@ -1,19 +1,19 @@
-"""A64_LOCAL_FUNCS=hot (nx2/hot_local_regs.py): guest registers as C locals only in the hot list's plain functions.
+"""A64_LOCAL_FUNCS=hot (nx2/guest_locals.py keep_not_hot), this branch's default: main's choice of the functions whose
+guest registers become C locals, with the lift's hot list (A64_HOT_FUNCS) in place of nx2/ran_funcs.txt.
 
-Hand-made lifter bodies, no game input: the C the lifter writes for them is compiled and run, and each fixture checks the
-context at every place code outside the function can read it: a call, an SVC, a tail call, a loop's joins (the loop
-checked to have its locals), an injected helper, a function a (made-up) patch would change and its post-emission edit,
-a body below its entry, a second entry, an indirect call and jump, a missing unwind table, and a host longjmp into a
-setjmp continuation. Each guard on an input of its own: spliced C, an unknown helper, the whole context handed to a
-plain helper, a memory helper that keeps the locals; every way out of a body (a call, a branch, a CBZ, a conditional
-branch's untaken arm, the fall after a call at its end) into a plain function, a PLT stub to one, a hooked function, a
-function with an entry hook, a stub to a hook, a setjmp owner and code no function starts; a jump function by name, an
-owner, a continuation and a call of an owner, one at a time. The count of the functions written with locals. The lift's
-modules are installed as nx2/lift.py installs them (guest_locals with a made-up patch's touches, lift_fixes, then this one).
-The switch: nx2/lift.py imported in a new process for each value (unset, 0, hot, HOT with spaces, all, 1, hot again),
-the environment given explicitly: only hot installs this module's emit and turns the flags' default off, and with it
-three made-up functions are chosen and written through every emit wrapper nx2/lift.py installs (the serial emit); an
-A64_LOCAL_FLAGS=1 with it, A64_PACKED_FLAGS or not, stops the lift at its start.
+Hand-made lifter bodies, no game input. The choice, made as nx2/lift.py makes it (keep_spliced, keep_entered_below, then
+keep_not_hot), and written through guest_locals', lift_fixes' and entry_hooks' emit as the lift installs them: a listed
+function has its locals whatever it calls or jumps to (an indirect call, a jump table, a function with an entry hook, a
+hooked function, a setjmp owner, a function with a second entry inside it), an unlisted one has none, and main's own
+rules still keep spliced C (but a vector-only splice), a body below its entry and a function a (made-up) patch would
+change in the context. The C written for those shapes is compiled and run, checking the context at every place code
+outside the function can read it (main's context marks): a call, an SVC, a tail call, a loop's joins, an indirect call,
+a jump table and its default, an entry hook reading x0-x2, a host longjmp into a setjmp continuation, a patch's edit.
+An empty hot list gives no function locals, and the lift's line says why. The switch: unset (or empty), hot and HOT
+with spaces choose the hot list, registers only unless A64_LOCAL_FLAGS=1 (then the flags too, written back at the same
+marks); ran, all and 0 are main's choice and main's flags; and in a new process, nx2/lift.py imported with each value,
+the environment given explicitly, and four made-up functions chosen and written through every emit wrapper nx2/lift.py
+installs (the serial emit).
 
 python -I -B tests/test_hot_local_regs.py [--cc <C compiler>] [--regs 4|6]
 (the compiler: --cc, else CC, else the configured llvm-mingw's clang, else clang, gcc or cc on PATH; one asked for that is
@@ -35,16 +35,17 @@ ROOT = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(ROOT / "nx2"))
 import kit  # noqa: E402,F401  (the kit's lift/ and tools/ on sys.path)
 import a64_lift  # noqa: E402
+import entry_hooks  # noqa: E402
 import guest_locals  # noqa: E402
 import lift_fixes  # noqa: E402
-import hot_local_regs  # noqa: E402
+import oot_wide  # noqa: E402
 import toolchain  # noqa: E402
 
 ANCHOR = "/* patch anchor */"   # (a made-up patch: it changes a function whose context-kept text holds this)
 guest_locals.install(lambda text: ANCHOR in text)
 guest_locals.install_plain()
 lift_fixes.install()
-hot_local_regs.install()
+entry_hooks.install()
 
 
 def compiler(given):
@@ -77,7 +78,12 @@ HEADER = r'''
 #define CHECK(x) do { if (!(x)) { fprintf(stderr, "line %d: %s\n", __LINE__, #x); exit(1); } } while (0)
 typedef struct { uint64_t x[32]; uint8_t n, z, c, v; } Ctx;
 '''
-UNSET = ("A64_LOCAL_FLAGS", "A64_PACKED_FLAGS", "A64_PIN_REGS")
+UNSET = ("A64_LOCAL_FUNCS", "A64_LOCAL_FLAGS", "A64_PACKED_FLAGS", "A64_PIN_REGS")
+
+
+def local(text):
+    """the function's C declares register locals (guest_locals' LOCAL_DECL)"""
+    return guest_locals.LOCAL_DECL.search(text) is not None
 
 
 class HotLocalRegs(unittest.TestCase):
@@ -90,17 +96,17 @@ class HotLocalRegs(unittest.TestCase):
         self.folder = Path(self.tmp.name)
         self.hot = self.folder / "hot.txt"
         self.hot.write_text("", encoding="utf-8")
-        env = mock.patch.dict(os.environ, {"A64_LOCAL_FUNCS": "hot", "A64_LOCAL_REGS": str(self.regs), "A64_DEVIRT": "",
+        env = mock.patch.dict(os.environ, {"A64_LOCAL_REGS": str(self.regs), "A64_DEVIRT": "",
                                           "A64_HOT_FUNCS": str(self.hot), "A64_KEEP_FLAGS": "", "A64_MARK_FRAME": ""})
         env.start()
         self.addCleanup(env.stop)
-        for name in UNSET:
+        for name in UNSET:   # (A64_LOCAL_FUNCS unset: the branch's default, hot)
             os.environ.pop(name, None)
         self.texts = {}
 
-    def function(self, *instructions):
+    def function(self, *instructions, labels=()):
         body = {}
-        labels = set()
+        labels = set(labels)
         for pc, kind, text in instructions:
             word = len(self.texts) + 1 if kind[0] == "op" else 0
             body[pc] = kind, word
@@ -111,15 +117,22 @@ class HotLocalRegs(unittest.TestCase):
         return body, labels
 
     def lifter(self, funcs, *, names=None):
-        image = SimpleNamespace(entries=set(funcs), hooks={}, names=names or {}, eh_starts=set(funcs))
+        image = SimpleNamespace(entries=set(funcs), hooks={}, names=names or {})
         lifter = a64_lift.Lifter(image)
         lifter.funcs = funcs
         lifter.setjmp_owner = {}
         return lifter
 
-    def emit(self, lifter, *hot, native=True):
+    def choose(self, lifter, *hot):
+        """the hot list written, the functions with locals chosen as nx2/lift.py chooses them; the line it prints"""
         self.hot.write_text("".join("f_%08x\n" % e for e in hot), encoding="utf-8")
-        hot_local_regs.configure(lifter, native=native)
+        guest_locals.keep_spliced(lifter)
+        guest_locals.keep_entered_below(lifter)
+        guest_locals.keep_mentioned(lifter, ())
+        return guest_locals.keep_not_hot(lifter)
+
+    def emit(self, lifter, *hot):
+        self.choose(lifter, *hot)
         return {e: lifter.emit_function(e, self.texts)[0] for e in hot}
 
     def run_c(self, emitted, helpers, main):
@@ -136,30 +149,98 @@ class HotLocalRegs(unittest.TestCase):
                        check=True)
         subprocess.run([str(exe)], check=True)
 
-    def test_flags_and_both_asked(self):
-        """with the switch the flags' default is off; asking for flag locals too stops the lift"""
-        self.assertFalse(guest_locals.local_flags())
-        os.environ["A64_LOCAL_FLAGS"] = "0"
-        self.assertFalse(guest_locals.local_flags())
-        os.environ["A64_LOCAL_FLAGS"] = "1"
-        with self.assertRaises(SystemExit):
-            hot_local_regs.configure(self.lifter({0x1000: self.function((0x1000, ("ret",), ""))}), native=True)
+    def test_switch_and_flags(self):
+        """unset, empty, hot and HOT with spaces choose the hot list, the flags in the context unless A64_LOCAL_FLAGS=1;
+        ran, all and 0 are main's choice with main's flags (on unless A64_LOCAL_FLAGS=0); A64_PACKED_FLAGS still wins"""
+        for value, hot in ((None, True), ("", True), ("hot", True), (" HOT ", True), ("ran", False), ("all", False),
+                           ("0", False), (None, True)):
+            for flags, on in ((None, not hot), ("0", False), ("1", True)):
+                with self.subTest(value=value, flags=flags):
+                    for name, v in (("A64_LOCAL_FUNCS", value), ("A64_LOCAL_FLAGS", flags)):
+                        os.environ.pop(name, None)
+                        if v is not None:
+                            os.environ[name] = v
+                    self.assertEqual(guest_locals.hot_only(), hot)
+                    self.assertEqual(guest_locals.local_flags(), on)
+                    with mock.patch.dict(os.environ, {"A64_PACKED_FLAGS": "1"}):
+                        self.assertFalse(guest_locals.local_flags())
 
-    def test_default_hot_unlisted_and_nonnative_execution(self):
-        funcs = {e: self.function((e, ("op",), "    c->x[0] += 1;"), (e + 4, ("ret",), ""))
-                 for e in (0x1000, 0x2000)}
-        cases = (("", True, (0x1000,)), (str(self.regs), True, (0x1000,)),
-                 (str(self.regs), True, ()), (str(self.regs), False, (0x1000, 0x2000)), ("0", True, (0x1000,)))
-        for regs, native, hot in cases:
-            with self.subTest(regs=regs, native=native, hot=hot), mock.patch.dict(os.environ, {"A64_LOCAL_REGS": regs}):
+    def test_choice_is_mains_with_the_hot_list(self):
+        """every listed function has its locals but those main's own rules keep in the context (spliced C that is not
+        vector-only, a body below its entry, a function a patch would change, an entry-hooked function); an unlisted one
+        has none. The shapes main gives locals to stay as main writes them: an indirect call, a jump table, a call of a
+        function with an entry hook, of a hooked one or of a setjmp owner, and a second entry inside a body"""
+        plain, blr, table, calls_hooked_entry, calls_hook, calls_owner, owner = (
+            0x1000, 0x2000, 0x3000, 0x4000, 0x5000, 0x6000, 0x6800)
+        two_entries, second, below, spliced, vector, patched, unlisted, hooked_entry, hook = (
+            0x7000, 0x7004, 0x8010, 0x9000, 0x9800, 0xa000, 0xb000, 0xc000, 0xd000)
+
+        def ops(e, *more, labels=()):
+            return self.function((e, ("op",), "    c->x[19] = 1; c->x[0] += c->x[19];"), *more, labels=labels)
+        funcs = {
+            plain: ops(plain, (plain + 4, ("ret",), "")),
+            blr: ops(blr, (blr + 4, ("blr", 0), ""), (blr + 8, ("ret",), "")),
+            table: ops(table, (table + 4, ("br", 1), ""), (table + 8, ("ret",), ""), labels=(table + 8,)),
+            calls_hooked_entry: ops(calls_hooked_entry, (calls_hooked_entry + 4, ("bl", hooked_entry), ""),
+                                    (calls_hooked_entry + 8, ("ret",), "")),
+            calls_hook: ops(calls_hook, (calls_hook + 4, ("bl", hook), ""), (calls_hook + 8, ("ret",), "")),
+            calls_owner: ops(calls_owner, (calls_owner + 4, ("bl", owner), ""), (calls_owner + 8, ("ret",), "")),
+            owner: ops(owner, (owner + 4, ("ret",), "")),
+            two_entries: ops(two_entries, (second, ("op",), "    c->x[0] += 2;"), (second + 4, ("ret",), "")),
+            second: self.function((second, ("op",), "    c->x[0] += 2;"), (second + 4, ("ret",), "")),
+            below: self.function((below - 0x10, ("op",), "    c->x[19] += 1;"), (below - 0xc, ("ret",), ""),
+                                 (below, ("op",), "    c->x[19] = 2;"), (below + 4, ("b", below - 0x10), "")),
+            spliced: ops(spliced, (spliced + 4, ("ret",), "")),
+            vector: ops(vector, (vector + 4, ("ret",), "")),
+            patched: ops(patched, (patched + 4, ("op",), "    c->x[0] += 1; " + ANCHOR), (patched + 8, ("ret",), "")),
+            unlisted: ops(unlisted, (unlisted + 4, ("ret",), "")),
+            hooked_entry: ops(hooked_entry, (hooked_entry + 4, ("ret",), "")),
+        }
+        lifter = self.lifter(funcs)
+        lifter.jt[table + 4] = [table + 8]
+        lifter.hooks[hook] = "host_hook"
+        lifter.entries.add(hook)
+        lifter.setjmp_owner = {owner: [owner + 4]}
+        lifter.after[spliced] = "    host_reads(c);"
+        lifter.after[vector] = oot_wide.VectorOnly("    host_vectors(c);")
+        lifter.entry_hooks = {hooked_entry: entry_hooks.line("memcpy")}   # (as entry_hooks.add records it)
+        lifter.no_local.add(hooked_entry)
+        listed = sorted(set(funcs) - {unlisted})
+        line = self.choose(lifter, *listed)
+        written = {e: lifter.emit_function(e, self.texts)[0] for e in funcs}
+        self.assertEqual({e for e, text in written.items() if local(text)},
+                         {plain, blr, table, calls_hooked_entry, calls_hook, calls_owner, owner, two_entries, second,
+                          vector})
+        self.assertEqual(lifter.no_local, {below, spliced, unlisted, hooked_entry})
+        self.assertIn("entry_sym_memcpy(c)", written[hooked_entry])
+        self.assertIn(ANCHOR, written[patched])
+        self.assertIn("1 functions off the hot list kept in the context", line)
+        self.assertIn("%d of the hot list's %d functions may have them" % (len(listed) - 3, len(listed)), line)
+
+    def test_empty_hot_list(self):
+        """no hot list (A64_HOT_FUNCS unset or empty, LONGSHOT_HOT_LIST=0): no function has locals; the line says why"""
+        for setting in ("empty", "unset"):
+            with self.subTest(setting=setting):
+                if setting == "unset":
+                    os.environ.pop("A64_HOT_FUNCS")
+                funcs = {e: self.function((e, ("op",), "    c->x[19] = 1;"), (e + 4, ("ret",), ""))
+                         for e in (0x1000, 0x2000)}
                 lifter = self.lifter(funcs)
-                emitted = self.emit(lifter, *hot, native=native)
-                for e in funcs:
-                    if e not in emitted:
-                        emitted[e] = lifter.emit_function(e, self.texts)[0]
-                local = {e for e, text in emitted.items() if guest_locals.LOCAL_DECL.search(text)}
-                self.assertEqual(local, set(hot) if native and regs != "0" else set())
-                self.run_c(emitted, "", "int main(void) { Ctx c = {0}; f_00001000(&c); f_00002000(&c); CHECK(c.x[0] == 2); }")
+                line = self.choose(lifter)
+                self.assertEqual(lifter.no_local, set(funcs))
+                self.assertFalse(any(local(lifter.emit_function(e, self.texts)[0]) for e in funcs))
+                self.assertIn("the hot list is empty", line)
+
+    def test_unlisted_and_registers(self):
+        funcs = {e: self.function((e, ("op",), "    c->x[0] += 1;"), (e + 4, ("ret",), "")) for e in (0x1000, 0x2000)}
+        for regs, hot in (("", (0x1000,)), (str(self.regs), (0x1000,)), (str(self.regs), ()), ("0", (0x1000,))):
+            with self.subTest(regs=regs, hot=hot), mock.patch.dict(os.environ, {"A64_LOCAL_REGS": regs}):
+                lifter = self.lifter(funcs)
+                self.choose(lifter, *hot)
+                emitted = {e: lifter.emit_function(e, self.texts)[0] for e in funcs}
+                self.assertEqual({e for e, text in emitted.items() if local(text)}, set(hot) if regs != "0" else set())
+                self.run_c(emitted, "",
+                           "int main(void) { Ctx c = {0}; f_00001000(&c); f_00002000(&c); CHECK(c.x[0] == 2); }")
 
     def test_loop_branch_joins_export_context(self):
         loop = self.function(
@@ -176,7 +257,7 @@ class HotLocalRegs(unittest.TestCase):
             (0x1028, ("ret",), ""))
         lifter = self.lifter({0x1000: loop, 0x2000: self.function((0x2000, ("ret",), ""))})
         emitted = self.emit(lifter, 0x1000)
-        self.assertIsNotNone(guest_locals.LOCAL_DECL.search(emitted[0x1000]), "the loop has its locals: the joins are theirs")
+        self.assertTrue(local(emitted[0x1000]), "the loop has its locals: the joins are theirs")
         self.assertIn("x19_", emitted[0x1000])
         self.run_c(emitted, r'''
 static unsigned calls;
@@ -212,7 +293,7 @@ int main(void) {
         lifter = self.lifter({0x1000: caller, 0x2000: self.function((0x2000, ("ret",), "")), 0x3000: svc,
                               0x4000: tail, 0x5000: self.function((0x5000, ("ret",), ""))})
         emitted = self.emit(lifter, 0x1000, 0x3000, 0x4000)
-        self.assertTrue(all(guest_locals.LOCAL_DECL.search(text) for text in emitted.values()), "all three have locals")
+        self.assertTrue(all(local(text) for text in emitted.values()), "all three have locals")
         helpers = r'''
 void f_00002000(Ctx *c) {
     CHECK(c->x[0] == 5 && c->x[1] == 4 && c->x[19] == 30 && c->x[31] == 984 && c->x[30] == 0x1008);
@@ -233,109 +314,86 @@ int main(void) {
 }
 ''')
 
-    def test_injections_and_unknown_helpers_keep_context(self):
-        """each guard on its own input: spliced C, an unknown helper with no whole-context argument, a plain helper given
-        the whole context; a memory helper given the context as its first argument keeps the locals"""
-        funcs = {0x1000: self.function((0x1000, ("op",), "    c->x[0] = 10; c->x[19] = 20;"),
-                                       (0x1004, ("op",), "    c->x[0] += c->x[19];"), (0x1008, ("ret",), "")),
-                 0x2000: self.function((0x2000, ("op",), "    c->x[19] = 7; c->x[0] = mystery(c->x[19]);"),
-                                       (0x2004, ("op",), "    c->x[0] += c->x[19];"), (0x2008, ("ret",), "")),
-                 0x3000: self.function((0x3000, ("op",), "    c->x[0] = 5; c->x[19] = 6;"),
-                                       (0x3004, ("op",), "    memcpy(&c->x[1], (const void *)c, 8);"),
-                                       (0x3008, ("op",), "    c->x[0] += c->x[1] + c->x[19];"), (0x300c, ("ret",), "")),
-                 0x4000: self.function((0x4000, ("op",), "    c->x[19] = 40; c->x[0] = recomp_load64(c, c->x[19]);"),
-                                       (0x4004, ("op",), "    c->x[0] += c->x[19];"), (0x4008, ("ret",), ""))}
-        lifter = self.lifter(funcs)
-        lifter.after[0x1000] = "    opaque(c);"
-        emitted = self.emit(lifter, *funcs)
-        local = {e for e, text in emitted.items() if guest_locals.LOCAL_DECL.search(text)}
-        self.assertEqual(local, {0x4000})
-        self.assertEqual(lifter.no_local, {0x1000, 0x2000, 0x3000})
+    def test_indirect_call_jump_table_and_indirect_jump(self):
+        """an indirect call, a jump table (a case, and its default) and a BR without a table, each in a listed function
+        with its locals: the context is written back before them and read again after the call"""
+        lifter = self.lifter({
+            0x1000: self.function((0x1000, ("op",), "    c->x[0] = 0x4000; c->x[19] = 10; c->x[31] = 100;"),
+                                  (0x1004, ("blr", 0), ""),
+                                  (0x1008, ("op",), "    c->x[0] += c->x[19] + c->x[31];"),
+                                  (0x100c, ("ret",), "")),
+            0x2000: self.function((0x2000, ("op",), "    c->x[0] = 0x5000; c->x[9] = 15;"),
+                                  (0x2004, ("br", 0), "")),
+            0x3000: self.function((0x3000, ("op",), "    c->x[19] = 5; c->x[9] = 7; c->x[1] = c->x[1] + 0x3010;"),
+                                  (0x3004, ("br", 1), ""),
+                                  (0x3010, ("op",), "    c->x[0] = c->x[19] + c->x[9];"), (0x3014, ("ret",), ""),
+                                  (0x3018, ("op",), "    c->x[0] = 0;"), (0x301c, ("ret",), ""),
+                                  labels=(0x3010, 0x3018))})
+        lifter.jt[0x3004] = [0x3010, 0x3018]
+        emitted = self.emit(lifter, 0x1000, 0x2000, 0x3000)
+        self.assertTrue(all(local(text) for text in emitted.values()), "all three have locals")
+        self.assertIn("switch (", emitted[0x3000])
         self.run_c(emitted, r'''
-void opaque(Ctx *c) { c->x[19] += c->x[0]; }
-static uint64_t mystery(uint64_t v) { return v * 3; }
-uint64_t recomp_load64(Ctx *c, uint64_t address) { (void)c; return address + 2; }
+#define A64_ICALL(c, target) a64_icall(c, target)
+#define A64_IJUMP(c, target) a64_ijump(c, target)
+void a64_icall(Ctx *c, uint64_t target) {
+    CHECK(target == 0x4000 && c->x[19] == 10 && c->x[31] == 100 && c->x[30] == 0x1008);
+    c->x[0] = 5;
+}
+void a64_ijump(Ctx *c, uint64_t target) {
+    if (target == 0x5000) { CHECK(c->x[9] == 15); c->x[0] = 42; return; }
+    CHECK(target == 0x3020 && c->x[19] == 5 && c->x[9] == 7); c->x[0] = 99;
+}
 ''', r'''
-int main(void) { Ctx c = {0}; f_00001000(&c); CHECK(c.x[0] == 40 && c.x[19] == 30);
-    f_00002000(&c); CHECK(c.x[0] == 28 && c.x[19] == 7);
-    f_00003000(&c); CHECK(c.x[0] == 16 && c.x[1] == 5);
-    f_00004000(&c); CHECK(c.x[0] == 82 && c.x[19] == 40); }
+int main(void) { Ctx c = {0}; f_00001000(&c); CHECK(c.x[0] == 115 && c.x[19] == 10 && c.x[31] == 100);
+    f_00002000(&c); CHECK(c.x[0] == 42);
+    c.x[1] = 0; f_00003000(&c); CHECK(c.x[0] == 12);
+    c.x[1] = 0x10; f_00003000(&c); CHECK(c.x[0] == 99); }
 ''')
 
-    def test_transfers_out_of_the_body(self):
-        """every way out of a listed body, taken as the emitter takes it (Lifter.transfer, the BL's callee through the PLT):
-        a branch or a fall into a plain lifted function keeps the locals; into a hooked function, a function with an
-        entry hook, a PLT stub that reaches one, setjmp's or code no function starts, they go"""
-        plain, hooked, entry_hooked, stub, stub_to_plain, owner, outside = 0x9000, 0xa000, 0xb000, 0xc000, 0xc100, 0xd000, 0xe000
-        targets = {
-            "a call": lambda t: ((0x1000, ("bl", t), ""), (0x1004, ("ret",), "")),
-            "a branch": lambda t: ((0x1000, ("b", t), ""),),
-            "a conditional branch's untaken arm": lambda t: ((t - 8, ("op",), "    c->z = 1;"),
-                                                             (t - 4, ("bcond", t - 8, 0), "")),
-            "a call at the end": lambda t: ((t - 8, ("op",), "    c->x[0] = 1;"), (t - 4, ("bl", plain), "")),
-            "a cbz": lambda t: ((0x1000, ("cbz", t, 0, 1, False), ""), (0x1004, ("ret",), "")),
-        }
-        for how, shape in targets.items():
-            for target, keeps in ((plain, True), (stub_to_plain, True), (hooked, False), (entry_hooked, False),
-                                  (stub, False), (owner, False), (outside, False)):
-                with self.subTest(how=how, target=hex(target)):
-                    body = self.function(*shape(target))
-                    e = min(body[0])
-                    funcs = {e: body, plain: self.function((plain, ("ret",), "")),
-                             entry_hooked: self.function((entry_hooked, ("ret",), "")),
-                             stub: self.function((stub, ("op",), "    c->x[16] = 0;"), (stub + 4, ("ret",), "")),
-                             stub_to_plain: self.function((stub_to_plain, ("op",), "    c->x[16] = 0;"),
-                                                          (stub_to_plain + 4, ("ret",), "")),
-                             owner: self.function((owner, ("ret",), ""))}
-                    lifter = self.lifter(funcs)
-                    lifter.hooks[hooked] = "host_hook"
-                    lifter.entries.add(hooked)
-                    lifter.img.eh_starts.add(hooked)
-                    lifter.entry_hooks = {entry_hooked: "if (entry_sym_x(c)) return;"}
-                    lifter.plt = {stub: (hooked, 0x100), stub_to_plain: (plain, 0x108)}
-                    lifter.setjmp_owner = {owner: [owner + 8]}
-                    self.emit(lifter, e)
-                    self.assertEqual(e not in lifter.no_local, keeps, "%s to %#x" % (how, target))
+    def test_call_of_entry_hooked_function(self):
+        """a listed caller with its locals calls a function with an entry hook (the hook reads x0-x2 from the context
+        and may return at once): the arguments are written back before the call, the result read again after it"""
+        caller, copy = 0x1000, 0x2000
+        lifter = self.lifter({
+            caller: self.function(
+                (caller, ("op",), "    c->x[0] = 0x100; c->x[1] = 0x200; c->x[2] = 24; c->x[19] = 3;"),
+                (caller + 4, ("bl", copy), ""),
+                (caller + 8, ("op",), "    c->x[0] += c->x[19];"), (caller + 12, ("ret",), "")),
+            copy: self.function((copy, ("op",), "    c->x[0] = 1;"), (copy + 4, ("ret",), ""))})
+        lifter.entry_hooks = {copy: entry_hooks.line("memcpy")}
+        lifter.no_local.add(copy)
+        emitted = self.emit(lifter, caller, copy)
+        self.assertTrue(local(emitted[caller]))
+        self.assertFalse(local(emitted[copy]))
+        self.run_c(emitted, r'''
+static int hooked;
+int entry_sym_memcpy(Ctx *c) {
+    CHECK(c->x[0] == 0x100 && c->x[1] == 0x200 && c->x[2] == 24 && c->x[30] == 0x1008);
+    if (!hooked) return 0;
+    c->x[0] = 0x777; return 1;
+}
+''', r'''
+int main(void) { Ctx c = {0}; f_00001000(&c); CHECK(c.x[0] == 4 && c.x[19] == 3);
+    hooked = 1; f_00001000(&c); CHECK(c.x[0] == 0x77a); }
+''')
 
-    def test_setjmp_guards_one_at_a_time(self):
-        """an otherwise plain listed function that is a jump function by name, a setjmp owner, an owner's continuation,
-        or calls an owner: each alone keeps the context"""
-        def plain(e):
-            return self.function((e, ("op",), "    c->x[19] = 1;"), (e + 4, ("ret",), ""))
-        for case in ("named longjmp", "named _setjmp", "owner", "continuation", "calls an owner", "none"):
-            with self.subTest(case=case):
-                e, other = 0x1000, 0x2000
-                funcs = {e: plain(e), other: plain(other)}
-                names, owners = {}, {}
-                if case.startswith("named"):
-                    names[e] = case.split()[1]
-                elif case == "owner":
-                    owners[e] = [0x5000]
-                elif case == "continuation":
-                    owners[other] = [e]
-                elif case == "calls an owner":
-                    funcs[e] = self.function((e, ("bl", other), ""), (e + 4, ("ret",), ""))
-                    owners[other] = [0x5000]
-                lifter = self.lifter(funcs, names=names)
-                lifter.setjmp_owner = owners
-                self.emit(lifter, e)
-                self.assertEqual(e in lifter.no_local, case != "none")
-
-    def test_counted_only_when_written_with_locals(self):
-        """the lift's count of functions written with register locals: a listed RET-only function has none to declare"""
-        lifter = self.lifter({0x1000: self.function((0x1000, ("ret",), "")),
-                              0x2000: self.function((0x2000, ("op",), "    c->x[19] = 2;"), (0x2004, ("ret",), ""))})
-        before = lifter.stats["hot_local_functions"]
-        emitted = self.emit(lifter, 0x1000, 0x2000)
-        self.assertIsNone(guest_locals.LOCAL_DECL.search(emitted[0x1000]))
-        self.assertEqual(lifter.stats["hot_local_functions"] - before, 1)
-
-    def test_flag_locals_asked_with_packed_flags(self):
-        """A64_LOCAL_FLAGS=1 stops the lift even when A64_PACKED_FLAGS turns local_flags off"""
-        with mock.patch.dict(os.environ, {"A64_LOCAL_FLAGS": "1", "A64_PACKED_FLAGS": "1"}):
-            self.assertFalse(guest_locals.local_flags())
-            with self.assertRaises(SystemExit):
-                hot_local_regs.configure(self.lifter({0x1000: self.function((0x1000, ("ret",), ""))}), native=True)
+    def test_flag_locals_asked(self):
+        """A64_LOCAL_FLAGS=1 with the hot list: the flags are locals too, written back where control leaves (a tail
+        call)"""
+        os.environ.update(A64_LOCAL_FLAGS="1", A64_KEEP_FLAGS="1")   # (the flag store kept: the tail call reads it)
+        lifter = self.lifter({0x1000: self.function((0x1000, ("op",), "    c->x[0] = 0; c->z = c->x[0] == 0;"),
+                                                    (0x1004, ("b", 0x2000), "")),
+                              0x2000: self.function((0x2000, ("ret",), ""))})
+        emitted = self.emit(lifter, 0x1000)
+        self.assertIn("fz_ = c->z", emitted[0x1000])
+        self.run_c(emitted, "void f_00002000(Ctx *c) { CHECK(c->z == 1); c->x[0] = 7; }",
+                   "int main(void) { Ctx c = {0}; f_00001000(&c); CHECK(c.x[0] == 7); }")
+        os.environ.pop("A64_LOCAL_FLAGS")
+        lifter = self.lifter({0x1000: self.function((0x1000, ("op",), "    c->x[0] = 0; c->z = c->x[0] == 0;"),
+                                                    (0x1004, ("b", 0x2000), "")),
+                              0x2000: self.function((0x2000, ("ret",), ""))})
+        self.assertNotIn("fz_", self.emit(lifter, 0x1000)[0x1000], "unset: the flags stay in the context")
 
     def test_patched_function_keeps_context(self):
         """a function the patches would change keeps the context (guest_locals.install's touches), its neighbour does not;
@@ -347,11 +405,9 @@ int main(void) { Ctx c = {0}; f_00001000(&c); CHECK(c.x[0] == 40 && c.x[19] == 3
                                    (patched + 8, ("op",), "    c->x[0] = c->x[25] + c->x[26];"), (patched + 12, ("ret",), "")),
             plain: self.function((plain, ("op",), "    c->x[25] = 3;"), (plain + 4, ("op",), "    c->x[0] = c->x[25];"),
                                  (plain + 8, ("ret",), ""))})
-        before = lifter.stats["hot_local_functions"]
         emitted = self.emit(lifter, patched, plain)
-        self.assertIsNone(guest_locals.LOCAL_DECL.search(emitted[patched]))
-        self.assertIsNotNone(guest_locals.LOCAL_DECL.search(emitted[plain]))
-        self.assertEqual(lifter.stats["hot_local_functions"] - before, 1, "only the function with locals is counted")
+        self.assertFalse(local(emitted[patched]))
+        self.assertTrue(local(emitted[plain]))
         self.assertEqual(emitted[patched].count(ANCHOR), 1)
         emitted[patched] = emitted[patched].replace(ANCHOR, "if (off()) c->x[25] = 1;")
         self.run_c(emitted, "static int skip; static int off(void) { return skip; }", r'''
@@ -360,6 +416,8 @@ int main(void) { Ctx c = {0}; f_00001000(&c); CHECK(c.x[0] == 12 && c.x[25] == 7
 ''')
 
     def test_below_entry_and_alternate_entry(self):
+        """a body below its entry keeps the context (main's keep_entered_below); a function with a second entry inside
+        it and that entry's own function both have their locals"""
         low, entry, alternate = 0x1000, 0x2000, 0x3004
         lifter = self.lifter({entry: self.function(
             (low, ("op",), "    c->x[9] += 1;"), (low + 4, ("ret",), ""),
@@ -368,19 +426,24 @@ int main(void) { Ctx c = {0}; f_00001000(&c); CHECK(c.x[0] == 12 && c.x[25] == 7
                                   (alternate, ("op",), "    c->x[0] += 2;"), (alternate + 4, ("ret",), "")),
             alternate: self.function((alternate, ("op",), "    c->x[0] += 2;"), (alternate + 4, ("ret",), ""))})
         emitted = self.emit(lifter, entry, 0x3000, alternate)
-        self.assertEqual(lifter.no_local, {entry, 0x3000})
+        self.assertEqual(lifter.no_local, {entry})
+        self.assertTrue(local(emitted[0x3000]) and local(emitted[alternate]))
         self.run_c(emitted, "", r'''
 int main(void) { Ctx c = {0}; f_00002000(&c); CHECK(c.x[9] == 11);
     f_00003000(&c); CHECK(c.x[0] == 11); f_00003004(&c); CHECK(c.x[0] == 13); }
 ''')
 
-    def test_longjmp_restores_wrapper_and_continuation_context(self):
+    def test_longjmp_into_setjmp_continuation(self):
+        """a listed caller of a setjmp owner, the owner and its continuation, all with their locals: a host longjmp
+        brings the restored registers through the context into the continuation, and the caller reads its result"""
         owner, resume, caller, setjmp_fn, longjmp_fn = 0x5000, 0x5008, 0x6000, 0x7000, 0x7100
         continuation = ((resume, ("cbz", 0x5020, 0, 1, False), ""),
-                        (resume + 4, ("op",), "    c->x[0] = c->x[19] + c->x[31];"),
+                        # (the owner's epilogue gives the caller its x19 and SP back, as the ABI has it)
+                        (resume + 4, ("op",), "    c->x[0] = c->x[19] + c->x[31]; c->x[19] = 11; c->x[31] = 22;"),
                         (resume + 8, ("ret",), ""), (0x5020, ("bl", longjmp_fn), ""), (0x5024, ("ret",), ""))
         lifter = self.lifter({
-            owner: self.function((owner, ("op",), "    c->x[0] = 0;"), (owner + 4, ("bl", setjmp_fn), ""), *continuation),
+            owner: self.function((owner, ("op",), "    c->x[0] = 0;"), (owner + 4, ("bl", setjmp_fn), ""),
+                                 *continuation),
             resume: self.function(*continuation),
             caller: self.function((caller, ("op",), "    c->x[19] = 11; c->x[31] = 22;"),
                                   (caller + 4, ("bl", owner), ""),
@@ -390,7 +453,8 @@ int main(void) { Ctx c = {0}; f_00002000(&c); CHECK(c.x[9] == 11);
             longjmp_fn: self.function((longjmp_fn, ("ret",), ""))}, names={setjmp_fn: "_setjmp", longjmp_fn: "longjmp"})
         lifter.setjmp_owner = {owner: [resume]}
         emitted = self.emit(lifter, owner, resume, caller)
-        self.assertEqual(lifter.no_local, {owner, resume, caller, setjmp_fn, longjmp_fn})
+        self.assertEqual(lifter.no_local, {setjmp_fn, longjmp_fn})
+        self.assertTrue(all(local(text) for text in emitted.values()), "the owner, its continuation and the caller")
         helpers = r'''
 static jmp_buf jump;
 #define recomp_sj_setjmp(p) setjmp(jump)
@@ -401,41 +465,20 @@ void recomp_sj_pop(void **p) { (void)p; }
 uint64_t recomp_sj_target(void **p) { (void)p; return 0x5008; }
 void a64_icall(Ctx *c, uint64_t target) { CHECK(target == 0x5008); f_00005008(c); }
 void f_00007000(Ctx *c) { c->x[0] = 0; }
-void f_00007100(Ctx *c) { c->x[0] = 1; c->x[19] = 77; c->x[31] = 888; longjmp(jump, 1); }
-'''
-        self.run_c(emitted, helpers, "int main(void) { Ctx c = {0}; f_00006000(&c); CHECK(c.x[0] == 1930); }")
-
-    def test_indirect_context_and_missing_metadata(self):
-        lifter = self.lifter({
-            0x1000: self.function((0x1000, ("op",), "    c->x[0] = 0x4000; c->x[19] = 10; c->x[31] = 100;"),
-                                  (0x1004, ("blr", 0), ""),
-                                  (0x1008, ("op",), "    c->x[0] = c->x[19] + c->x[31];"),
-                                  (0x100c, ("ret",), "")),
-            0x2000: self.function((0x2000, ("op",), "    c->x[0] = 0x5000; c->x[9] = 15;"),
-                                  (0x2004, ("br", 0), ""))})
-        emitted = self.emit(lifter, 0x1000, 0x2000)
-        self.assertEqual(lifter.no_local, {0x1000, 0x2000})
-        self.run_c(emitted, r'''
-#define A64_ICALL(c, target) a64_icall(c, target)
-#define A64_IJUMP(c, target) a64_ijump(c, target)
-void a64_icall(Ctx *c, uint64_t target) {
-    CHECK(target == 0x4000 && c->x[19] == 10 && c->x[31] == 100);
-    c->x[19] = 20; c->x[31] = 300;
+void f_00007100(Ctx *c) {
+    CHECK(c->x[19] == 11 && c->x[31] == 22);
+    c->x[0] = 1; c->x[19] = 77; c->x[31] = 888; longjmp(jump, 1);
 }
-void a64_ijump(Ctx *c, uint64_t target) { CHECK(target == 0x5000 && c->x[9] == 15); c->x[0] = 42; }
-''', "int main(void) { Ctx c = {0}; f_00001000(&c); CHECK(c.x[0] == 320); f_00002000(&c); CHECK(c.x[0] == 42); }")
-        missing = self.lifter({0x3000: self.function((0x3000, ("op",), "    c->x[9] += 1;"),
-                                                    (0x3004, ("ret",), ""))})
-        missing.img.eh_starts = []
-        emitted = self.emit(missing, 0x3000)
-        self.assertEqual(missing.no_local, {0x3000})
-        self.run_c(emitted, "", "int main(void) { Ctx c = {0}; f_00003000(&c); CHECK(c.x[9] == 1); }")
+'''
+        self.run_c(emitted, helpers, "int main(void) { Ctx c = {0}; f_00006000(&c); "
+                                     "CHECK(c.x[0] == 998 && c.x[19] == 11 && c.x[31] == 22); }")
 
 
 # (a new process: the lift's modules as nx2/lift.py loads them, with capstone, lz4 and numpy stood in where they are not
-# installed, as tests/test_lift_cache.py does; what the switch did, as JSON. With the switch: three made-up functions
-# chosen by hot_local_regs.configure, as nx2/lift.py asks it, and written through the emit_function every module nx2/lift.py
-# installs wraps (one process: the serial emit), each answered with whether it declares register locals)
+# installed, as tests/test_lift_cache.py does; what the switch did, as JSON: hot_only, local_flags, and the four
+# made-up functions chosen as nx2/lift.py chooses them (keep_not_hot with the switch, keep_not_ran without) and written
+# through the emit_function every module nx2/lift.py installs wraps (one process: the serial emit), each answered with
+# whether it declares register locals)
 CHILD = r'''import importlib, json, sys, types
 from types import SimpleNamespace
 class Stub(types.ModuleType):
@@ -450,32 +493,35 @@ for name in ('capstone', 'lz4', 'lz4.block', 'numpy'):
         sys.modules[name] = Stub(name)
 sys.path.insert(0, sys.argv[1])
 sys.argv[1:] = []
-import lift, a64_lift, guest_locals
-local = None
-if guest_locals.hot_only():
-    import hot_local_regs
-    texts = {1: ("    c->x[19] = 1; c->x[0] += c->x[19];", 0)}
-    plain = lambda e: ({e: (("op",), 1), e + 4: (("ret",), 0)}, set())
-    funcs = {0x1000: plain(0x1000), 0x2000: plain(0x2000),
-             0x3000: ({0x3000: (("op",), 1), 0x3004: (("b", 0x4000), 0)}, {0x4000})}
-    image = SimpleNamespace(entries=set(funcs), hooks={0x4000: "host_hook"}, names={}, eh_starts=set(funcs) | {0x4000})
-    L = a64_lift.Lifter(image)
-    L.funcs = funcs
-    L.setjmp_owner = {}
-    hot_local_regs.configure(L, native=True)   # (A64_HOT_FUNCS lists 0x1000 and 0x3000)
-    local = sorted(e for e in funcs if guest_locals.LOCAL_DECL.search(L.emit_function(e, texts)[0]))
-print(json.dumps([a64_lift.Lifter.emit_function.__module__, guest_locals.hot_only(), a64_lift.local_flags(), local]))
+import lift, a64_lift, guest_locals, oot_patches
+texts = {1: ("    c->x[19] = 1; c->x[0] += c->x[19];", 0)}
+plain = lambda e: ({e: (("op",), 1), e + 4: (("ret",), 0)}, set())
+funcs = {0x1000: plain(0x1000), 0x2000: plain(0x2000),
+         0x3000: ({0x3000: (("op",), 1), 0x3004: (("blr", 0), 0), 0x3008: (("ret",), 0)}, set()),
+         0x5000: ({0x5000: (("op",), 1), 0x5004: (("b", 0x4000), 0)}, {0x4000})}
+L = a64_lift.Lifter(SimpleNamespace(entries=set(funcs) | {0x4000}, hooks={0x4000: "host_hook"}, names={}))
+L.funcs = funcs
+L.setjmp_owner = {}
+guest_locals.keep_spliced(L)
+guest_locals.keep_entered_below(L)
+guest_locals.keep_mentioned(L, oot_patches.mentioned_addresses())
+if guest_locals.hot_only():   # (A64_HOT_FUNCS lists 0x1000, 0x3000 and 0x5000)
+    guest_locals.keep_not_hot(L)
+else:
+    guest_locals.keep_not_ran(L)
+local = sorted(e for e in funcs if guest_locals.LOCAL_DECL.search(L.emit_function(e, texts)[0]))
+print(json.dumps([guest_locals.hot_only(), a64_lift.local_flags(), local]))
 '''
 
 
 class Switch(unittest.TestCase):
-    """nx2/lift.py with A64_LOCAL_FUNCS unset, 0, hot (twice, and as HOT with spaces), all and 1: a new process each, the
-    other A64_ variables removed from its environment but the hot list's"""
+    """nx2/lift.py with A64_LOCAL_FUNCS unset, empty, hot, HOT with spaces, ran, all, 0 and unset again, and hot with
+    A64_LOCAL_FLAGS=1: a new process each, the other A64_ variables removed from its environment but the hot list's"""
 
     def lift(self, value, **more):
         with tempfile.TemporaryDirectory(prefix="hot-local-regs-") as d:
             hot = Path(d, "hot.txt")
-            hot.write_text("f_00001000\nf_00003000\n", encoding="utf-8")
+            hot.write_text("f_00001000\nf_00003000\nf_00005000\n", encoding="utf-8")
             env = {k: v for k, v in os.environ.items() if not k.startswith("A64_")}
             env.update(more, A64_HOT_FUNCS=str(hot))
             if value is not None:
@@ -484,25 +530,20 @@ class Switch(unittest.TestCase):
                                   capture_output=True, text=True)
 
     def test_values(self):
-        for value, on in ((None, False), ("0", False), ("hot", True), (" HOT ", True), ("all", False), ("1", False),
-                          ("hot", True)):
-            with self.subTest(value=value):
-                run = self.lift(value)
+        # (ran: nx2/ran_funcs.txt names none of the made-up functions; all: every one)
+        for value, more, expected in ((None, {}, [True, False, [0x1000, 0x3000, 0x5000]]),
+                                      ("", {}, [True, False, [0x1000, 0x3000, 0x5000]]),
+                                      ("hot", {}, [True, False, [0x1000, 0x3000, 0x5000]]),
+                                      (" HOT ", {}, [True, False, [0x1000, 0x3000, 0x5000]]),
+                                      ("hot", {"A64_LOCAL_FLAGS": "1"}, [True, True, [0x1000, 0x3000, 0x5000]]),
+                                      ("ran", {}, [False, True, []]),
+                                      ("all", {}, [False, True, [0x1000, 0x2000, 0x3000, 0x5000]]),
+                                      ("0", {}, [False, True, []]),
+                                      (None, {}, [True, False, [0x1000, 0x3000, 0x5000]])):
+            with self.subTest(value=value, **more):
+                run = self.lift(value, **more)
                 self.assertEqual(run.returncode, 0, run.stderr[-2000:])
-                module, hot, flags, local = json.loads(run.stdout.strip().splitlines()[-1])
-                self.assertEqual(module == "hot_local_regs", on, "the lift's emit_function is %s's" % module)
-                self.assertEqual(hot, on)
-                self.assertEqual(flags, not on, "the flags as locals: main's default unless hot")
-                if on:   # (the listed plain function has its locals; the unlisted one and the listed tail call of a hook not)
-                    self.assertEqual(local, [0x1000])
-
-    def test_flag_locals_stop_the_lift_before_the_image(self):
-        for more in ({"A64_LOCAL_FLAGS": "1"}, {"A64_LOCAL_FLAGS": "1", "A64_PACKED_FLAGS": "1"}):
-            with self.subTest(**more):
-                run = self.lift("hot", **more)
-                self.assertNotEqual(run.returncode, 0)
-                self.assertIn("A64_LOCAL_FUNCS=hot needs the flags in the context", run.stderr)
-                self.assertEqual(self.lift(None, **more).returncode, 0, "without the switch the lift goes on")
+                self.assertEqual(json.loads(run.stdout.strip().splitlines()[-1]), expected)
 
 
 if __name__ == "__main__":

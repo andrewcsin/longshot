@@ -678,6 +678,26 @@ def asm_jobs(cc, folder, obj_dir, prefix):
     return jobs
 
 
+def plan_modules(cc, obj_dir, jobs, vk_jobs, runtime, vk, vk_only):
+    """The build's compile jobs and what each module links, the hand-written x86-64 kernels joined: (the jobs, the game's
+    objects, the renderer's). jobs: the game's (the lift's, the runtime's, the libraries'); vk_jobs: the renderer's, none
+    when it is not built (RX_GAME_ONLY, or no Vulkan headers). runtime: the build compiles the runtime (host/, a standalone
+    build), which links host/asm's kernels and gpu/asm's; vk: the renderer's folder when it is built, which links
+    gpu/vk/asm's and gpu/asm's (gpu/asm's are compiled for each module, an object each). vk_only (RX_VK_ONLY): the
+    renderer's jobs alone, the game neither compiled nor linked. tests/test_asm_build.py runs it"""
+    common = os.path.join(GPU, "asm")
+    if runtime:
+        jobs = jobs + asm_jobs(cc, os.path.join(HOST, "asm"), obj_dir, "host_asm_") + \
+            asm_jobs(cc, common, obj_dir, "host_lsasm_")
+    if vk:
+        vk_jobs = vk_jobs + asm_jobs(cc, os.path.join(vk, "asm"), obj_dir, "vk_asm_") + \
+            asm_jobs(cc, common, obj_dir, "vk_lsasm_")
+    vk_objs = [j[2] for j in vk_jobs]
+    jobs = list(vk_jobs) if vk_only else jobs + vk_jobs
+    theirs = set(vk_objs)
+    return jobs, [j[2] for j in jobs if j[2] not in theirs], vk_objs
+
+
 def cpm_dirs(work=None):
     """CPM packages: RX_CPM, packaged tools/cpm, then legacy project caches.
     The packages provide Vulkan and SPIR-V headers, VMA and FFmpeg."""
@@ -1927,9 +1947,6 @@ def main():
                      (["-I" + ZSTD] if os.path.basename(s) in ZSTD_HOST else []) +
                      (dav1d_fl if os.path.basename(s) in ("nn_video.c", "dav1d_av1.c") else []),
                      renderer_deps(host_blob, host_roots, obj) + extras))
-    if host_srcs:   # (the runtime's hand-written x86-64 kernels: host/asm, and gpu/asm's, which both modules call)
-        jobs += asm_jobs(cc, os.path.join(HOST, "asm"), obj_dir, "host_asm_") + \
-            asm_jobs(cc, os.path.join(GPU, "asm"), obj_dir, "host_lsasm_")
     # (LONGSHOT_TRACY) the lifted game code's own zones: nx2/tracy_funcs.py. The listed functions' wrappers are a file of
     # the build's own; a chunk whose listed function's indirect calls are zones too (`calls`) is compiled again with a
     # header that says where; the chunks' objects are given their wrappers' names after the compile (tracy_patch, below).
@@ -2147,8 +2164,6 @@ def main():
         vk_jobs.append((cc, zstd_src, os.path.join(obj_dir, "vk_zstd.o"),
                         target() + THIRD_PARTY_CPU + (["-fPIC"] if LINUX else []) +
                         ["-O2", "-g0", "-DNDEBUG", "-Wno-everything", "-fvisibility=hidden", "-I" + zbic], zstd_deps + tp_deps))
-        vk_jobs += asm_jobs(cc, os.path.join(vk, "asm"), obj_dir, "vk_asm_") + \
-            asm_jobs(cc, os.path.join(GPU, "asm"), obj_dir, "vk_lsasm_")   # (the renderer's hand-written x86-64 kernels)
         if NGX_SDK and not LINUX and toolchain.mingw():
             # (llvm-mingw: NVIDIA's static library was built with Microsoft's compiler for its static runtime (/MT). What it asks
             # of that runtime: the C parts as for the static FFmpeg (host/mingw_msvc_shims.c), the C++ ones in vk_ngx_msvc_rt.cpp)
@@ -2165,10 +2180,8 @@ def main():
                             target() + (CPU + ["-fPIC", "-D_GNU_SOURCE", "-I" + POSIX] if LINUX else []) +
                             ["-O2", "-g0", "-Wno-everything", '-DPGO_ENV="RX_VK_PGO_FILE"'],
                             tree_headers(POSIX) if LINUX else b""))
-        jobs += vk_jobs
     vk_only = kit.env_on("RX_VK_ONLY")   # (the renderer alone, the game's objects as they are)
-    if vk_only:
-        jobs = list(vk_jobs)
+    jobs, objs, vk_objs = plan_modules(cc, obj_dir, jobs, vk_jobs, bool(host_srcs), vk if build_vk else None, vk_only)
     # (the third-party code's objects the release compiled: into the object cache by their keys, so compile_one links them.
     # Only an object of the same key is taken, which a set made with other sources, flags, compiler or headers does not have:
     # nx2/third_party_objects.py)
@@ -2287,8 +2300,6 @@ def main():
         print("object store: %d new objects to it" % object_store.share(OBJ_CACHE, OBJ_STORE), flush=True)
     if a.standalone and not vk_only and not cut:   # (a cut chunk's objects are not the whole chunk's: no kept list)
         write_kept(gen, jobs)
-    vk_objs = {j[2] for j in vk_jobs}
-    objs = [j[2] for j in jobs if j[2] not in vk_objs]
     if tracy_patch and not vk_only:   # (LONGSHOT_TRACY: the listed functions' chunks, as copies whose symbols name the wrappers)
         renamed = {}
         for obj, names in sorted(tracy_patch.items()):
@@ -2379,7 +2390,7 @@ def main():
     if vk_jobs:   # (longshot_vk.dll beside the exe: loaded by host/rx_backend.c)
         vdll = os.path.join(out, VK_LIB)
         vrsp = os.path.join(out, "vk_objs.rsp")
-        open(vrsp, "w", encoding="utf-8").write("\n".join('"%s"' % j[2].replace("\\", "/") for j in vk_jobs))
+        open(vrsp, "w", encoding="utf-8").write("\n".join('"%s"' % o.replace("\\", "/") for o in vk_objs))
         t = time.time()
         if LINUX:   # (its C++ runtime inside: the game folder runs where the AppImage's sysroot is older than the system)
             link = [toolchain.need(toolchain.find("clang++"))] + target() + ["-fuse-ld=lld", "-shared", "-o", vdll] + \

@@ -207,7 +207,7 @@ class LinkSkipTests(unittest.TestCase):
 
     def test_the_build_links_through_it(self):
         src = (ROOT / "nx2" / "build.py").read_text(encoding="utf-8")
-        tail = src[src.index("    vk_objs = {j[2] for j in vk_jobs}"):]
+        tail = src[src.index("    jobs, objs, vk_objs = plan_modules("):]
         self.assertEqual(tail.count("run_link("), 3)   # (the exe on Linux and on Windows, the back end's library)
 
 

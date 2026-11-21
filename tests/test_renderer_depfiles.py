@@ -190,8 +190,9 @@ class RendererDepsTests(unittest.TestCase):
         self.assertIn("vk_lib_deps + tp_deps if lib else renderer_deps(vdeps, vdeps_roots, obj) + extras", loop)
         self.assertIn("DEPFILE_JOBS[obj] = (vdeps, vdeps_roots, extras)", loop)
         main = src[src.index("\ndef main("):]
-        # (jobs: the back end's own objects are in it with the host's, tests/test_host_depfiles.py)
-        self.assertIn("        jobs += vk_jobs\n", main)
+        # (jobs: the back end's own objects are in it with the host's, tests/test_host_depfiles.py; plan_modules joins them,
+        # tests/test_asm_build.py)
+        self.assertIn("    jobs, objs, vk_objs = plan_modules(cc, obj_dir, jobs, vk_jobs,", main)
         self.assertLess(main.index("    if still:\n        return 1"), main.index("rekey_depfiles(jobs)"))
         # (the objects rekey_depfiles caches by their depfile's key go to the object store with the rest)
         self.assertLess(main.index("rekey_depfiles(jobs)"), main.index('"object store: %d new objects to it" % object_store.share('))

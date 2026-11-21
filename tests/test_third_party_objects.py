@@ -268,7 +268,7 @@ class BuildScript(unittest.TestCase):
         main = self.src[self.src.index("\ndef main("):]
         self.assertIn("tp_jobs = [j for j in jobs if j[4].endswith(tp_deps) and third_party_objects.is_third_party(j[1])]", main)
         fetch = main.index("third_party_objects.fetch(tp_folder, OBJ_CACHE")
-        self.assertLess(main.index("if vk_only:"), fetch)   # (the jobs as they will be compiled)
+        self.assertLess(main.index("jobs, objs, vk_objs = plan_modules("), fetch)   # (the jobs as they will be compiled)
         self.assertLess(fetch, main.index("work_jobs, keys = plan_jobs(jobs)"))   # (the countdown does not count them)
         self.assertLess(fetch, main.index("ex.submit(compile_one, job)"))
         self.assertIn("tp_stamp = third_party_objects.stamp(cc, toolchain.find(\"clang++\"), target(), THIRD_PARTY_CPU, "

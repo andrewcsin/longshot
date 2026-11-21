@@ -2,10 +2,11 @@
 job, preprocessed as assembly with the build's CPU flags (which pick a kernel's AVX2 or SSE2 body), and keyed by the headers
 its last compile read (its depfile: their names and contents, .inc too), or by every header of its folder and of gpu/asm
 (lsasm.h) before it has one, so a header edit, rename or removal assembles its kernels again. A folder that is not there
-gives no job. The game takes host/asm's and gpu/asm's, the renderer gpu/vk/asm's and gpu/asm's; a gpu/asm kernel's two
-jobs publish one cache entry without writing into each other's object, and a renderer file that includes a gpu/asm
-declaration is keyed by it. The sources' fingerprint (nx2/version.py) counts a .S, so a build whose kernels changed is
-another build.
+gives no job. main()'s planner (plan_modules), run on synthetic kernels, gives the game host/asm's and gpu/asm's and the
+renderer gpu/vk/asm's and gpu/asm's, an object each, in what each module links: in a full build, a game-only one and a
+renderer-only one. A gpu/asm kernel's two jobs publish one cache entry without writing into each other's object, and a
+renderer file that includes a gpu/asm declaration is keyed by it. The sources' fingerprint (nx2/version.py) counts a .S,
+so a build whose kernels changed is another build.
 
 Nothing here runs a compiler or needs the game.
 
@@ -121,16 +122,75 @@ class AsmJobs(unittest.TestCase):
     def test_no_folder_no_job(self):
         self.assertEqual(self.jobs(self.kernels.parent / "missing"), [])
 
-    def test_the_modules_take_their_folders(self):
-        """main() gives the game host/asm's and gpu/asm's kernels, the renderer gpu/vk/asm's and gpu/asm's"""
+
+class ModulePlan(unittest.TestCase):
+    """main()'s planner (plan_modules) run on synthetic kernels: what the build compiles and what each module links, in a
+    full build, a game-only one (RX_GAME_ONLY: main() passes no renderer folder) and a renderer-only one (RX_VK_ONLY)"""
+    GAME_KERNELS = ["host_asm_crc.o", "host_asm_hash.o", "host_lsasm_hash.o"]
+    VK_KERNELS = ["vk_asm_hash.o", "vk_lsasm_hash.o"]
+
+    def setUp(self):
+        temporary = tempfile.TemporaryDirectory(prefix="asm-plan-")
+        self.addCleanup(temporary.cleanup)
+        self.root = Path(temporary.name)
+        self.host, self.gpu = self.root / "host", self.root / "gpu"
+        self.vk = self.gpu / "vk"
+        for folder, names in ((self.host / "asm", ("crc.S", "hash.S")), (self.gpu / "asm", ("hash.S", "lsasm.h")),
+                              (self.vk / "asm", ("hash.S", "hash.h"))):
+            folder.mkdir(parents=True)
+            for name in names:
+                (folder / name).write_bytes(b"/* %s */\n" % name.encode())
+        self.objs = self.root / "objs"
+        # (the other jobs: a lifted chunk and a runtime file for the game, a back-end file for the renderer)
+        self.game = [("cc", str(self.root / "gen" / "code_0.c"), str(self.objs / "code_0.o"), [], b""),
+                     ("cc", str(self.host / "hos.c"), str(self.objs / "host_hos.o"), [], b"")]
+        self.renderer = [("c++", str(self.vk / "vk_draw.cpp"), str(self.objs / "vk_vk_draw.o"), [], b"")]
+
+    def plan(self, renderer, vk_only):
+        """(the jobs' objects, the game's link inputs, the renderer's, each object's source relative to the root). renderer:
+        the renderer is built, as main() has it: its other jobs and its folder, or neither (RX_GAME_ONLY)"""
+        with mock.patch.object(build, "HOST", str(self.host)), mock.patch.object(build, "GPU", str(self.gpu)), \
+                mock.patch.dict(build._HEADER_DIGESTS, clear=True), mock.patch.dict(build.DEPFILE_JOBS, clear=True):
+            jobs, game, vk = build.plan_modules("cc", str(self.objs), list(self.game),
+                                                list(self.renderer) if renderer else [], True,
+                                                str(self.vk) if renderer else None, vk_only)
+        names = lambda paths: [os.path.basename(p) for p in paths]
+        return names(j[2] for j in jobs), names(game), names(vk), \
+            {os.path.basename(j[2]): Path(j[1]).relative_to(self.root).as_posix() for j in jobs}
+
+    def test_a_full_build(self):
+        jobs, game, vk, sources = self.plan(renderer=True, vk_only=False)
+        self.assertEqual(game, ["code_0.o", "host_hos.o"] + self.GAME_KERNELS)
+        self.assertEqual(vk, ["vk_vk_draw.o"] + self.VK_KERNELS)
+        self.assertEqual(jobs, game + vk, "a link input the build does not compile, or a job no module links")
+        self.assertEqual({o: sources[o] for o in self.GAME_KERNELS + self.VK_KERNELS},
+                         {"host_asm_crc.o": "host/asm/crc.S", "host_asm_hash.o": "host/asm/hash.S",
+                          "host_lsasm_hash.o": "gpu/asm/hash.S", "vk_asm_hash.o": "gpu/vk/asm/hash.S",
+                          "vk_lsasm_hash.o": "gpu/asm/hash.S"})
+
+    def test_a_game_only_build(self):
+        jobs, game, vk, _ = self.plan(renderer=False, vk_only=False)
+        self.assertEqual(game, ["code_0.o", "host_hos.o"] + self.GAME_KERNELS)
+        self.assertEqual(vk, [])
+        self.assertEqual(jobs, game)
+
+    def test_a_renderer_only_build(self):
+        jobs, game, vk, _ = self.plan(renderer=True, vk_only=True)
+        self.assertEqual(game, [])
+        self.assertEqual(vk, ["vk_vk_draw.o"] + self.VK_KERNELS)
+        self.assertEqual(jobs, vk, "RX_VK_ONLY compiles the renderer's jobs alone")
+
+    def test_main_plans_and_links_through_it(self):
+        """main() plans with it (the runtime when it compiles host/, the renderer's folder when it builds the renderer) and
+        writes the two link lists it gives"""
         src = (ROOT / "nx2" / "build.py").read_text(encoding="utf-8")
         main = src[src.index("\ndef main("):]
-        host = main[main.index("    for s in host_srcs:"):main.index("    # (LONGSHOT_TRACY) the lifted game code's own zones")]
-        self.assertIn('asm_jobs(cc, os.path.join(HOST, "asm"), obj_dir, "host_asm_")', host)
-        self.assertIn('asm_jobs(cc, os.path.join(GPU, "asm"), obj_dir, "host_lsasm_")', host)
-        vk = main[main.index("        for src in vk_sources():"):main.index("        jobs += vk_jobs\n")]
-        self.assertIn('vk_jobs += asm_jobs(cc, os.path.join(vk, "asm"), obj_dir, "vk_asm_")', vk)
-        self.assertIn('asm_jobs(cc, os.path.join(GPU, "asm"), obj_dir, "vk_lsasm_")', vk)
+        self.assertEqual(main.count("plan_modules("), 1)
+        self.assertIn("    jobs, objs, vk_objs = plan_modules(cc, obj_dir, jobs, vk_jobs, bool(host_srcs), "
+                      "vk if build_vk else None, vk_only)", main)
+        self.assertEqual(main.count("asm_jobs("), 0, "a kernel planned outside plan_modules")
+        self.assertIn("for o in objs))", main[main.index('rsp = os.path.join(out, "objs.rsp")'):])
+        self.assertIn("for o in vk_objs))", main[main.index('vrsp = os.path.join(out, "vk_objs.rsp")'):])
 
 
 class ObjectCache(unittest.TestCase):

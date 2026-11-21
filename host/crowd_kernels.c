@@ -1,8 +1,11 @@
 /* Native Havok AI collision avoidance routines, bit-exact against the game's (host/oot_crowd.c answers the lifted
    routines with them).
 
-   How exactness is kept. The code is the game's instruction sequence, statement for statement (addresses in the
-   comments), every lane the game computes included (the lanes it throws away too, since they raise flags), on SSE2
+   What they compute: an agent's time to impact against capsule obstacles (f_820e2520), its time to collision with each
+   neighbour (f_820e1d60), and the loop that scores the candidate velocities and keeps the best (f_820e3140's loop).
+
+   How exactness is kept. Identical bits need the float operations done in the order the game does them, so that order is
+   kept, every lane the game computes included (the lanes it throws away too, since they raise flags), on SSE2
    vectors with IEEE binary32, round to nearest, no flush to zero. On values that are not subnormal, IEEE gives the Arm
    result of every operation used here (FADD, FSUB, FMUL, FDIV, FSQRT, FABD, the compares, UCVTF of a byte), infinities
    and NaN included, and raises the same exceptions: invalid (IOC / IE), division by zero (DZC / ZE), overflow (OFC / OE),
@@ -39,7 +42,7 @@ typedef __m128 V;
 static inline uint64_t rd64(const uint8_t *p) { uint64_t v; memcpy(&v, p, 8); return v; }
 static inline uint32_t rd32(const uint8_t *p) { uint32_t v; memcpy(&v, p, 4); return v; }
 static inline V ld16(const uint8_t *p) { return _mm_castsi128_ps(_mm_loadu_si128((const __m128i *)p)); }
-static inline V ld8(const uint8_t *p) { return _mm_castsi128_ps(_mm_loadl_epi64((const __m128i *)p)); }   /* ldr d */
+static inline V ld8(const uint8_t *p) { return _mm_castsi128_ps(_mm_loadl_epi64((const __m128i *)p)); }   /* 8 bytes */
 static inline V ld1r2d(const uint8_t *p) { __m128i a = _mm_loadl_epi64((const __m128i *)p); return _mm_castsi128_ps(_mm_unpacklo_epi64(a, a)); }
 static inline void st16(uint8_t *p, V v) { _mm_storeu_si128((__m128i *)p, _mm_castps_si128(v)); }
 static inline V Z(void) { return _mm_setzero_ps(); }
@@ -101,9 +104,9 @@ static inline V cmlt02(V a) { return lo(CMLT0(lo(a))); }
 static inline V abs2(V a) { return _mm_and_ps(a, dupi(0x7fffffffu)); }
 static inline V mvn8b(V a) { return lo(_mm_xor_ps(a, dupi(0xffffffffu))); }
 static inline V fneg2(V a) { return lo(fneg(a)); }
-/* dup vD.2s, vN.s[k] */
+/* lane k into both lanes */
 #define DUP2(v, k) lo(_mm_shuffle_ps((v), (v), _MM_SHUFFLE(k, k, k, k)))
-/* faddp vD.2s, vN.2s, vN.2s: n0 + n1 in both lanes */
+/* pairwise add: n0 + n1 in both lanes */
 static inline V faddp2(V v) { V l = lo(v); return _mm_add_ps(l, _mm_shuffle_ps(l, l, _MM_SHUFFLE(3, 2, 0, 1))); }
 /* ext v.16b, v.16b, v.16b, #8 */
 static inline V swaph(V v) { return _mm_shuffle_ps(v, v, _MM_SHUFFLE(1, 0, 3, 2)); }
@@ -111,12 +114,12 @@ static inline V swaph(V v) { return _mm_shuffle_ps(v, v, _MM_SHUFFLE(1, 0, 3, 2)
 static inline V ins3(V v, V w) { V t = _mm_shuffle_ps(v, w, _MM_SHUFFLE(0, 0, 2, 2)); return _mm_shuffle_ps(v, t, _MM_SHUFFLE(2, 0, 1, 0)); }
 /* ext v.16b, v.16b, v.16b, #4: {v1, v2, v3, v0} */
 static inline V rot1(V v) { return _mm_shuffle_ps(v, v, _MM_SHUFFLE(0, 3, 2, 1)); }
-/* dup vD.4s, vN.s[k] */
+/* lane k into all four lanes */
 #define DUP4(v, k) _mm_shuffle_ps((v), (v), _MM_SHUFFLE(k, k, k, k))
 /* mov v.s[1], wzr */
 static inline V zero1(V v) { return _mm_castsi128_ps(_mm_and_si128(_mm_castps_si128(v), _mm_set_epi32(-1, -1, 0, -1))); }
 #define CMGE0(a) cmp_os(_mm_setzero_ps(), (a), 1)      /* FCMGE #0: 0 <= a (LE_OS) */
-/* zip1 16b / zip1 8h / zip2 8h / ucvtf: the 8 bytes as two float vectors (bytes 0-3, bytes 4-7) */
+/* 8 unsigned bytes widened and converted to two float vectors (bytes 0-3, bytes 4-7) */
 static inline void dec8(const uint8_t *p, V *b03, V *b47) {
     const __m128i z = _mm_setzero_si128();
     const __m128i h = _mm_unpacklo_epi8(_mm_loadl_epi64((const __m128i *)p), z);
@@ -135,7 +138,7 @@ static inline V fmax4(V a, V b, int *bad) {
     return bsl(_mm_castsi128_ps(zz), _mm_and_ps(a, b), r);   /* (two zeros: +0 unless both are -0) */
 }
 
-/* FCMP sA, sB on the bits: NZCV, or -1 when an operand is a NaN or subnormal */
+/* Arm's float compare, done on the bits: NZCV, or -1 when an operand is a NaN or subnormal */
 static int fcmp(uint32_t a, uint32_t b) {
     const uint32_t ma = a & 0x7fffffffu, mb = b & 0x7fffffffu;
     if (ma > 0x7f800000u || mb > 0x7f800000u) return -1;
@@ -207,13 +210,12 @@ int crowd_capsule_820e2520(const uint64_t x[7], uint64_t sp, int fz, CrowdRange 
     const uint8_t *t60 = t40 + 0x20;
     o->table_at = tb, o->acc_at = ac, o->table_w = 0, o->acc_w = 0, o->fpsr_or = 0, o->pen_w = 0, o->clear_v89 = 0;
 
-    /* 820e2530: the 0x60 bytes at x5 to the frame: [sp+0x20] q7 / [sp+0x30] q6 (the plane's axes), [sp+0x40] / [sp+0x50]
-       the first candidates, [sp+0x60] d0 */
+    /* the fifth argument's 0x60 bytes: the plane's two axes, the first two candidates, then a pair of floats */
     const V X = ld16(s5 + 0x10), Y = ld16(s5 + 0x20), S40 = ld16(s5 + 0x30), S50 = ld16(s5 + 0x40);
     V v0 = ld8(s5 + 0x50);
-    int nz = fcmp(lane0(v0), 0);                               /* 820e2548 fcmp s0, #0.0 */
+    int nz = fcmp(lane0(v0), 0);
     if (nz < 0) return *why = CROWD_FCMP, 0;
-    if (nz & 4) {                                                /* b.eq 820e2be8: returns 0, nothing written */
+    if (nz & 4) {                                                /* zero: returns 0, nothing written */
         o->w0 = 0, o->nzcv = (uint32_t)nz, o->path = 1;
         return *why = CROWD_OK, 1;
     }
@@ -226,7 +228,7 @@ int crowd_capsule_820e2520(const uint64_t x[7], uint64_t sp, int fz, CrowdRange 
                has_tiny(t40, 12) || has_tiny(t1e0, 2) || has_tiny(tbl, 128))) { csr_set(csr); return *why = CROWD_FLAGS, 0; }
     V v1, v2, v3, v4, v5, v6, v7, v16, v17, v18, v19, v20, v21, v22, v23, v24, v25, v26, v27, v28;
     uint8_t *out = o->table;
-    v20 = ld16(p1);                                              /* 820e256c */
+    v20 = ld16(p1);
     v21 = ld16(p2);
     v1 = SUB(v21, v20);
     v17 = ld8(p3);
@@ -242,10 +244,10 @@ int crowd_capsule_820e2520(const uint64_t x[7], uint64_t sp, int fz, CrowdRange 
     v1 = MUL2(v22, v22);
     v2 = MUL2(v24, v24);
     v1 = add2(v1, v2);
-    nz = fcmp(lane0(v1), 0);                                     /* 820e25b4 */
+    nz = fcmp(lane0(v1), 0);
     if (nz < 0) { csr_set(csr); return *why = CROWD_FCMP, 0; }
-    if (nz & 4) { csr_set(csr); return *why = CROWD_POINT, 0; }   /* 820e2bf8: f_820e1ae0 (a point): lifted */
-    v23 = ld16(p0);                                              /* 820e25bc */
+    if (nz & 4) { csr_set(csr); return *why = CROWD_POINT, 0; }   /* a point: left to the lifted f_820e1ae0 */
+    v23 = ld16(p0);
     const uint32_t w11 = lane0(v1);
     v2 = SUB(v23, v20);
     v5 = ld16(t60);
@@ -258,35 +260,35 @@ int crowd_capsule_820e2520(const uint64_t x[7], uint64_t sp, int fz, CrowdRange 
     v2 = faddp2(v2);
     v4 = add2(v2, v4);
     if (!(w11 & 0x7f800000u)) {
-        v26 = Z();                                               /* 820e2c2c */
+        v26 = Z();
     } else {
-        v1 = sqrt2(v1);                                          /* 820e2600 */
+        v1 = sqrt2(v1);
         v26 = DIV2(v5, v1);
     }
-    v18 = MUL2(v22, v26);                                        /* 820e2608 */
+    v18 = MUL2(v22, v26);
     v19 = MUL2(v24, v26);
     v16 = MUL2(v17, v17);
     v1 = S40, v2 = S50;
     v27 = MUL2(v4, v18);
     v28 = MUL2(v3, v19);
     v25 = sub2(v27, v28);
-    v27 = abs2(sub2(v27, v28));                                  /* fabd */
+    v27 = abs2(sub2(v27, v28));                                  /* absolute difference */
     v27 = cmgt2(v17, v27);
     v27 = mvn8b(v27);
     int ret = 0, path;
     if (lane0(v27) & 1) {
         /* ---- outside the capsule's slab ---- */
-        nz = fcmp(lane0(v25), 0);                                /* 820e2638 */
+        nz = fcmp(lane0(v25), 0);
         if (nz < 0) { csr_set(csr); return *why = CROWD_FCMP, 0; }
         if (nz & 8) { path = 0; goto done; }                     /* b.mi: returns 0 */
-        v0 = DIV2(v5, v0);                                       /* 820e2640 */
+        v0 = DIV2(v5, v0);
         v6 = v22, v7 = v24;
         v20 = _mm_castsi128_ps(_mm_cvtsi32_si128(0x38d1b717));
         v6 = movlh(v6, v22), v7 = movlh(v7, v24);
-        nz = fcmp(lane0(v17), lane0(v20));                       /* 820e2664 */
+        nz = fcmp(lane0(v17), lane0(v20));
         if (nz < 0) { csr_set(csr); return *why = CROWD_FCMP, 0; }
         if (!(nz & 8)) {
-            /* ---- 820e29b8: a capsule of radius >= 1e-4 ---- */
+            /* ---- a capsule of radius >= 1e-4 ---- */
             path = 3;
             v19 = MUL2(v17, v19);
             v17 = MUL2(v17, v18);
@@ -365,7 +367,7 @@ int crowd_capsule_820e2520(const uint64_t x[7], uint64_t sp, int fz, CrowdRange 
             o->table_w = 1;
             goto done;
         }
-        /* ---- 820e266c: a thin capsule (radius < 1e-4), a segment ---- */
+        /* ---- a thin capsule (radius < 1e-4), a segment ---- */
         path = 2;
         v16 = MUL2(v3, v24);
         v17 = MUL2(v4, v22);
@@ -410,7 +412,7 @@ int crowd_capsule_820e2520(const uint64_t x[7], uint64_t sp, int fz, CrowdRange 
         o->table_w = 1;
         goto done;
     }
-    /* ---- 820e2740: inside the slab ---- */
+    /* ---- inside the slab ---- */
     v5 = DIV2(v5, v26);
     v3 = MUL2(v3, v18);
     v4 = MUL2(v4, v19);
@@ -426,7 +428,7 @@ int crowd_capsule_820e2520(const uint64_t x[7], uint64_t sp, int fz, CrowdRange 
     v4 = cmgt2(v16, v4);
     v4 = mvn8b(v4);
     if (!(lane0(v4) & 1)) {
-        /* ---- 820e28fc: inside the capsule beside the segment: pushed out, and every candidate scored ---- */
+        /* ---- inside the capsule beside the segment: pushed out, and every candidate scored ---- */
         path = 4;
         const uint8_t *p4 = (const uint8_t *)range(x[4], 8), *pa = (const uint8_t *)range(ac, 16);
         if (!p4 || !pa) { csr_set(csr); return *why = CROWD_RANGE, 0; }
@@ -467,10 +469,10 @@ int crowd_capsule_820e2520(const uint64_t x[7], uint64_t sp, int fz, CrowdRange 
         ret = 1;
         goto done;
     }
-    nz = fcmp(lane0(v25), 0);                                    /* 820e2780 */
+    nz = fcmp(lane0(v25), 0);
     if (nz < 0) { csr_set(csr); return *why = CROWD_FCMP, 0; }
     if (nz & 8) { path = 0; goto done; }
-    v3 = movlh(v3, v3);                                          /* 820e2788: towards the nearer end */
+    v3 = movlh(v3, v3);                                          /* towards the nearer end */
     v0 = movlh(v0, v0);
     v3 = bsl(v3, v20, v21);
     v20 = MUL(v1, v0);
@@ -497,7 +499,7 @@ int crowd_capsule_820e2520(const uint64_t x[7], uint64_t sp, int fz, CrowdRange 
     v6 = MUL(v6, v16);
     v19 = DUP2(v7, 2);
     v7 = faddp2(v7);
-    nz = fcmp(lane0(v5), 0);                                     /* 820e27f4 */
+    nz = fcmp(lane0(v5), 0);
     if (nz < 0) { csr_set(csr); return *why = CROWD_FCMP, 0; }
     v1 = add2(v19, v7);
     v19 = faddp2(v6);
@@ -509,7 +511,7 @@ int crowd_capsule_820e2520(const uint64_t x[7], uint64_t sp, int fz, CrowdRange 
     v6 = SUB(v20, v1);
     v7 = SUB(v7, v2);
     if (!(nz & 8)) {
-        /* ---- 820e2b20: outside the end's sphere ---- */
+        /* ---- outside the end's sphere ---- */
         path = 5;
         v3 = movlh(v3, v3), v4 = movlh(v4, v4), v5 = movlh(v5, v5);
         v17 = ld16(t40);
@@ -551,7 +553,7 @@ int crowd_capsule_820e2520(const uint64_t x[7], uint64_t sp, int fz, CrowdRange 
         o->table_w = 1;
         goto done;
     }
-    /* ---- 820e2820: inside the end's sphere: pushed out, and every candidate scored ---- */
+    /* ---- inside the end's sphere: pushed out, and every candidate scored ---- */
     path = 6;
     {
         const uint8_t *p4 = (const uint8_t *)range(x[4], 8), *pa = (const uint8_t *)range(ac, 16);
@@ -559,13 +561,13 @@ int crowd_capsule_820e2520(const uint64_t x[7], uint64_t sp, int fz, CrowdRange 
         if (overlaps(ac, 16, tb, 512) || overlaps(ac, 16, b0, 256)) { csr_set(csr); return *why = CROWD_ALIAS, 0; }
         if (fz && (has_tiny(p4, 2) || has_tiny(pa, 4))) { csr_set(csr); return *why = CROWD_FLAGS, 0; }
         if (!(lane0(v18) & 0x7f800000u)) {
-            v17 = MUL(v17, v16);                                 /* 820e2c34 (v16 is zero) */
+            v17 = MUL(v17, v16);                                 /* (v16 is zero) */
         } else {
             v16 = sqrt2(v18);
             v16 = movlh(v16, v16);
             v17 = DIV(v17, v16);
         }
-        v5 = fneg2(v5);                                          /* 820e2838 */
+        v5 = fneg2(v5);
         v18 = ld8(p4);
         v16 = ld1r2d(t1e0);
         v3 = movlh(v3, v3);
@@ -609,7 +611,7 @@ done:;
     if ((o->table_w && !out_ok(o->table, 512)) || (o->acc_w && !out_ok(o->acc, 16))) return *why = CROWD_OUT, 0;
     o->fpsr_or = (fl & 1u) | (fl >> 1 & 2u) | (fl >> 1 & 4u) | (fl >> 1 & 16u);   /* IE IOC, ZE DZC, OE OFC, PE IXC */
     o->w0 = (uint32_t)ret;
-    o->nzcv = path == 0 ? 0x8u : 0x6u;   /* (b.mi out of an FCMP: N; every loop ends on cmp x11, #0x20: Z C) */
+    o->nzcv = path == 0 ? 0x8u : 0x6u;   /* (the flags left behind: N on the early way out, Z and C after a loop) */
     o->path = path;
     return *why = CROWD_OK, 1;
 #endif
@@ -643,7 +645,7 @@ int crowd_agent_820e1d60(const uint64_t x[8], uint64_t sp, int fz, CrowdRange ra
     }
     o->table_at = tb, o->table_w = 0, o->acc_w = 0, o->pen_w = 0, o->fpsr_or = 0, o->clear_v89 = 0;
     uint32_t w;
-    memcpy(&w, a1 + 0xa8, 4);                                    /* 820e1d60 s0 = [x1+0xd8] */
+    memcpy(&w, a1 + 0xa8, 4);
     V v0 = _mm_castsi128_ps(_mm_cvtsi32_si128((int)w));
     int nz = fcmp(w, 0);
     if (nz < 0) return *why = CROWD_FCMP, 0;
@@ -662,8 +664,8 @@ int crowd_agent_820e1d60(const uint64_t x[8], uint64_t sp, int fz, CrowdRange ra
     V v1, v2, v3, v4, v5, v6, v7, v8, v9, v16, v17, v18, v19, v20, v21, v22, v23, v24, v25, v26, v27, v28, v29, v30, v31;
     uint8_t *out = o->table;
     int32_t w8, w9;
-    v1 = ld16(pup);                                              /* 820e1d74 */
-    v16 = _mm_castsi128_ps(_mm_cvtsi32_si128((int)rd32(a1 + 0x70)));   /* ldr s16, [x1+0xa0] */
+    v1 = ld16(pup);
+    v16 = _mm_castsi128_ps(_mm_cvtsi32_si128((int)rd32(a1 + 0x70)));
     memcpy(&w8, a0 + 0xac, 4), memcpy(&w9, a1 + 0xac, 4);
     v6 = ld16(a0), v2 = ld16(a0 + 0x10);
     v3 = MUL(v1, v2);
@@ -683,14 +685,14 @@ int crowd_agent_820e1d60(const uint64_t x[8], uint64_t sp, int fz, CrowdRange ra
     v2 = faddp2(v2);
     v4 = add2(v2, v4);
     v4 = movlh(v4, v4);
-    v2 = _mm_castsi128_ps(_mm_cvtsi32_si128((int)rd32(a0 + 0x70)));   /* ldr s2, [x0+0xa0] */
+    v2 = _mm_castsi128_ps(_mm_cvtsi32_si128((int)rd32(a0 + 0x70)));
     v4 = MUL(v1, v4);
     v5 = SUB(v3, v4);
-    if (w8 < w9) {                                               /* 820e1de0 */
+    if (w8 < w9) {
         v3 = Z();
         v0 = ld16(t60);
         v4 = lo(v0);                                             /* fmov d4, d0 */
-    } else {                                                     /* 820e1df8 */
+    } else {
         v3 = MUL(v7, v7);
         v4 = DUP2(v3, 2);
         v3 = faddp2(v3);
@@ -706,10 +708,10 @@ int crowd_agent_820e1d60(const uint64_t x[8], uint64_t sp, int fz, CrowdRange ra
         v18 = _mm_setr_ps(1.0f, 1.0f, 0.0f, 0.0f);
         v19 = (m8 & 1) ? _mm_castsi128_ps(_mm_set_epi32(0, 0, -1, -1)) : Z();
         v4 = lo(bit(v4, v18, v19));
-        v4 = MUL2(v4, DUP2(v0, 0));                              /* fmul v4.2s, v4.2s, v0.s[0] */
+        v4 = MUL2(v4, DUP2(v0, 0));
         nz = fcmp(lane0(v4), 0);
         if (nz < 0) { csr_set(csr); return *why = CROWD_FCMP, 0; }
-        if (nz & 4) { path = 1; goto done; }                     /* b.eq 820e1d6c: returns 0 */
+        if (nz & 4) { path = 1; goto done; }                     /* returns 0 */
         v3 = sqrt2(v3);
         v19 = DUP2(v0, 0);
         v20 = (m8 & 1) ? _mm_castsi128_ps(_mm_set_epi32(0, 0, -1, -1)) : Z();
@@ -721,7 +723,7 @@ int crowd_agent_820e1d60(const uint64_t x[8], uint64_t sp, int fz, CrowdRange ra
         v4 = DIV2(v3, v4);
         v3 = DIV2(v0, v4);
     }
-    v6 = SUB(v6, v17);                                           /* 820e1e80 */
+    v6 = SUB(v6, v17);
     V v22d = ld8(s3 + 0x50);
     v22 = v22d;
     v26 = v4;
@@ -740,13 +742,13 @@ int crowd_agent_820e1d60(const uint64_t x[8], uint64_t sp, int fz, CrowdRange ra
     v18 = DUP2(v17, 2);
     v17 = faddp2(v17);
     v27 = add2(v17, v18);
-    v17 = _mm_add_ss(_mm_move_ss(Z(), v2), _mm_move_ss(Z(), v16));   /* fadd s17, s2, s16 */
+    v17 = _mm_add_ss(_mm_move_ss(Z(), v2), _mm_move_ss(Z(), v16));
     v18 = SUB(v7, v5);
-    v2 = mulc(_mm_move_ss(Z(), v17), _mm_move_ss(Z(), v17), &mn);    /* fmul s2, s17, s17 */
+    v2 = mulc(_mm_move_ss(Z(), v17), _mm_move_ss(Z(), v17), &mn);
     v2 = DUP2(v2, 0);
     v2 = sub2(v27, v2);
-    if (t0b & 0x7f800000u) v23 = DIV2(v0, v22);                  /* 820e1ee4 */
-    v16 = MUL(v18, v18);                                         /* 820e1ee8 */
+    if (t0b & 0x7f800000u) v23 = DIV2(v0, v22);
+    v16 = MUL(v18, v18);
     v21 = DUP2(v16, 2);
     v16 = faddp2(v16);
     v24 = MUL(v6, v18);
@@ -763,7 +765,7 @@ int crowd_agent_820e1d60(const uint64_t x[8], uint64_t sp, int fz, CrowdRange ra
         v19 = MUL2(v16, v19);
         v19 = DIV2(v19, v21);
     }
-    v7 = SUB(v7, v20);                                           /* 820e1f24 */
+    v7 = SUB(v7, v20);
     if (!(lane0(v16) & 0x7f800000u)) {
         v16 = Z();
         v25 = MUL(v18, v16);
@@ -772,7 +774,7 @@ int crowd_agent_820e1d60(const uint64_t x[8], uint64_t sp, int fz, CrowdRange ra
         v16 = movlh(v16, v16);
         v25 = DIV(v18, v16);
     }
-    o->clear_v89 = 1;                                            /* 820e1f40: stp d9, d8 (and their ldp at the return) */
+    o->clear_v89 = 1;   /* two callee-saved float registers saved and restored */
     v16 = movlh(v22, v22);
     v24 = SUB(v7, v5);
     v5 = ld16(s3 + 0x10), v7 = ld16(s3 + 0x20);
@@ -780,7 +782,7 @@ int crowd_agent_820e1d60(const uint64_t x[8], uint64_t sp, int fz, CrowdRange ra
     nz = fcmp(lane0(v2), 0);
     if (nz < 0) { csr_set(csr); return *why = CROWD_FCMP, 0; }
     if (!(nz & 4) && (nz & 2)) {
-        /* ---- 820e1f68: apart: time to collision and a penalty per candidate ---- */
+        /* ---- apart: time to collision and a penalty per candidate ---- */
         path = 7;
         const uint8_t *p7 = (const uint8_t *)range(x[7], 8);
         if (!p7) { csr_set(csr); return *why = CROWD_RANGE, 0; }
@@ -849,7 +851,7 @@ int crowd_agent_820e1d60(const uint64_t x[8], uint64_t sp, int fz, CrowdRange ra
         v19 = SUB(v29, v1);
         v28 = rot1(v19);
         v19 = zero1(v19);
-        v1 = MUL2(v6, DUP2(v17, 0));                             /* fmul v1.2s, v6.2s, v17.s[0] */
+        v1 = MUL2(v6, DUP2(v17, 0));
         v28 = movlh(v28, v19);
         v19 = ld8(t2a0);
         v6 = MUL(v28, v18);
@@ -931,7 +933,7 @@ int crowd_agent_820e1d60(const uint64_t x[8], uint64_t sp, int fz, CrowdRange ra
         o->table_w = 1, o->pen_w = 1;
         goto done;
     }
-    /* ---- 820e21e0: overlapping: pushed apart, and the score table from a constant where a candidate closes in ---- */
+    /* ---- overlapping: pushed apart, and the score table from a constant where a candidate closes in ---- */
     path = 8;
     {
         const uint8_t *p5 = (const uint8_t *)range(x[5], 8), *psp = (const uint8_t *)range(sp, 8),
@@ -960,13 +962,13 @@ int crowd_agent_820e1d60(const uint64_t x[8], uint64_t sp, int fz, CrowdRange ra
         v21 = MUL(v1, DUP4(v7, 2));
         if (!(w27 & 0x7f800000u)) {
             v0 = Z();
-            v0 = MUL(v6, v0);                                    /* 820e233c */
+            v0 = MUL(v6, v0);
         } else {
             v0 = sqrt2(v27);
             v0 = movlh(v0, v0);
             v0 = DIV(v6, v0);
         }
-        v1 = fneg2(v2);                                          /* 820e221c */
+        v1 = fneg2(v2);
         v2 = ld8(p5);
         v18 = ADD(v3, v18);
         v19 = ADD(v17, v19);
@@ -1032,7 +1034,7 @@ done:;
         return *why = CROWD_OUT, 0;
     o->fpsr_or = (fl & 1u) | (fl >> 1 & 2u) | (fl >> 1 & 4u) | (fl >> 1 & 16u);
     o->w0 = (uint32_t)ret;
-    o->nzcv = 0x6u;   /* (FCMP equal for the early way out; every loop ends on cmp, #0x20: Z C) */
+    o->nzcv = 0x6u;   /* (the flags left behind: Z and C on either way out) */
     o->path = path;
     if (path == 1) o->clear_v89 = 0;
     return *why = CROWD_OK, 1;
@@ -1119,7 +1121,7 @@ int crowd_choose_820e3140(const uint64_t x[32], const uint64_t v[32][2], int fz,
         const uint8_t *pf = (const uint8_t *)range(rd64(p30) + 8, 1);
         if (!pf) return *why = CROWD_RANGE, 0;
         if (*pf) return *why = CROWD_MONITOR, 0;
-        x8 = 0;   /* (ldrb w8: the flag byte, 0) */
+        x8 = 0;   /* (the flag byte, 0) */
     }
     if (v[31][0] || v[31][1]) return *why = CROWD_STATE, 0;   /* (the bytes are widened with v31, zero from 0x820e32dc) */
     static const int fregs[] = {4, 5, 6, 7, 10, 11, 16, 17, 18, 19, 20, 21, 22, 23, 24, 25, 26, 29};   /* (v27 is a mask) */
@@ -1150,13 +1152,13 @@ int crowd_choose_820e3140(const uint64_t x[32], const uint64_t v[32][2], int fz,
     V v0 = Z(), v1 = Z(), v2 = Z(), v3 = Z(), v9 = Z(), v12 = Z(), v13 = Z(), v14 = Z();
     for (int i = 0; i < 32; i++) {
         V lo4, hi4;
-        v0 = ld16(tbl + 16 * i);                                /* 820e33dc */
+        v0 = ld16(tbl + 16 * i);
         v14 = ld8(s38);
         v3 = ld8(sb8);
         v13 = ld8(s60);
         v12 = ld16(pen + 16 * i);
         v9 = ld8(bytes + 8 * i);
-        v14 = movlh(v14, v14);                                   /* 820e33fc */
+        v14 = movlh(v14, v14);
         v1 = MUL(v26, v11);
         v3 = movlh(v3, v3);
         v2 = MUL(v19, v10);
@@ -1196,7 +1198,7 @@ int crowd_choose_820e3140(const uint64_t x[32], const uint64_t v[32][2], int fz,
         v3 = bic(v0, v2);
         v0 = ADD(v12, v1);
         v2 = SUB(v0, v3);
-        dec8(bytes + 8 * i, &lo4, &hi4);                         /* 820e338c */
+        dec8(bytes + 8 * i, &lo4, &hi4);
         v0 = MUL(v20, hi4);
         v1 = MUL(v20, lo4);
         v10 = ADD(v29, v0);

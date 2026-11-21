@@ -146,11 +146,9 @@ inline void note_slots(ClothBend *b, uint32_t ia, uint32_t id, uint32_t ib, uint
     if (lo < b->slot_lo) b->slot_lo = lo;
     if (hi > b->slot_hi) b->slot_hi = hi;
 }
-/* lane 3 of a record, the Arm's operations (0x81c7f8c4 / 0x81c7f8d0 / 0x81c7f92c fsub, the cross products' 0x81c7f8e0 /
-   0x81c7f8e4 / 0x81c7f8e8 and 0x81c7f934 / 0x81c7f93c / 0x81c7f940 (their lane 3 used by nothing, its flags count),
-   0x81c7f9d8 E2*E2, 0x81c7f9fc D*w1, 0x81c7fa08 A*w0, 0x81c7fa18 fadd, 0x81c7fa64 B*w2, 0x81c7fa6c fadd, 0x81c7fa74 C*w3,
-   0x81c7fa84 fadd, 0x81c7fa98 G + cv, then dA = ka*cv', A + dA, dD = cv'*kd, Dr + dD, dB = cv'*kb, Br + dB, dC = cv'*kc,
-   dC + Cr with the reloads): A', D', B', C' (stored), dC (v5), the reloaded B and D (v7, v16) and A*w0 (v25), lane 3 */
+/* lane 3 of a record (the w lane: the game computes it and its flags count, so it is computed too; the cross
+   products' lane 3 is used by nothing but raises flags), the same operations as the other lanes, in the game's order:
+   A', D', B', C' (stored), dC (v5), the reloaded B and D (v7, v16) and A*w0 (v25), lane 3 */
 struct BendW { uint32_t a2, d2, b2, c2, dc, br, dr, aw; };
 struct BendWIn {
     uint32_t A, B, C, D;               /* the slots' lane 3 as loaded */
@@ -197,7 +195,7 @@ inline uint32_t zero_div_flags(const ClothBend *b) {
 extern "C" uint32_t cloth_frsqrte32(uint32_t bits) { return frsqrte_bits(bits); }
 extern "C" int cloth_bend_has_simd(void) { return CLOTH_SIMD; }
 
-/* ---- the scalar kernel: the instructions in order, lane by lane ----------------------------------------------------- */
+/* ---- the scalar kernel: lane by lane, in the game's float order ----------------------------------------------------- */
 extern "C" void cloth_bend_81c7f880_scalar(ClothBend *b) {
     begin(b);
 #if defined(FLT_EVAL_METHOD) && FLT_EVAL_METHOD != 0
@@ -267,7 +265,7 @@ extern "C" void cloth_bend_81c7f880_scalar(ClothBend *b) {
             Aw[q] = A[q] * W[0], nm[q] = m[q] * rm, AD[q] = Aw[q] + Dw;
             CKQ(Dw, q), CKQ(Aw[q], q), CK(nm[q]), CKQ(AD[q], q);
         }
-        /* FDIV v1 / Le2 (2 lanes), then FCSEL on Le2's exponent bits: 0 when Le2 is zero (or subnormal: declined above) */
+        /* v1 / Le2 (2 lanes), then 0 chosen on Le2's exponent bits: 0 when Le2 is zero (or subnormal: declined above) */
         const bool le2_nz = (fb(Le2) & 0x7f800000u) != 0;
         float sel[2];
         for (int j = 0; j < 2; j++) {

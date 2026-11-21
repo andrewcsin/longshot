@@ -24,8 +24,8 @@ inline void begin(ClothTether *t) {
     t->slot_lo = 0xffffffffu;
     t->slot_hi = 0;
 }
-/* lane 3 of a record, the Arm's operations in the loop's order (0x81c88af8 fsub, 0x81c88afc fmul, 0x81c88b48 fmul,
-   0x81c88b58 fmul, 0x81c88b5c fadd): the stored Pj.w (v1) and DELTA.w (v2) */
+/* lane 3 of a record (the w lane: the game computes it and its flags count, so it is computed too), the same
+   operations as the other lanes, in the game's order: the stored Pj.w (v1) and DELTA.w (v2) */
 struct TetherW { uint32_t p2, delta; };
 inline TetherW w_lane(uint32_t pj, uint32_t pi, uint32_t r, uint32_t g, uint32_t fz, uint32_t &fl) {
     using namespace cw;

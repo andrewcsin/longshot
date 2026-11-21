@@ -127,8 +127,8 @@ inline void begin(ClothLink *b) {
     b->slot_hi = 0;
 }
 
-/* lane 3 of a link, the Arm's operations in the loop's order (0x81c868d0 fsub, 0x81c868d4 fmul, 0x81c86934 fmul,
-   0x81c86948 fmul, 0x81c8694c / 0x81c86950 fmul, 0x81c86954 fadd, the reload, 0x81c86960 fsub): the stored A'.w and B'.w
+/* lane 3 of a link (the w lane: the game computes it and its flags count, so it is computed too), the same
+   operations as the other lanes, in the game's order: the stored A'.w and B'.w
    (B'.w also v1's), the reloaded B.w (v2's) */
 struct LinkW { uint32_t a2, b2, br; };
 inline LinkW w_lane(uint32_t a, uint32_t b, bool alias, uint32_t r, uint32_t cc, uint32_t ima, uint32_t imb, uint32_t fz,
@@ -148,7 +148,7 @@ inline LinkW w_lane(uint32_t a, uint32_t b, bool alias, uint32_t r, uint32_t cc,
 extern "C" uint32_t cloth_link_81c86720_frsqrte(uint32_t bits) { return frsqrte_bits(bits); }
 extern "C" int cloth_link_81c86720_has_simd(void) { return LINK_SIMD; }
 
-/* ---- the scalar kernel: the instructions in order, lane by lane ----------------------------------------------------- */
+/* ---- the scalar kernel: lane by lane, in the game's float order ----------------------------------------------------- */
 extern "C" void cloth_link_81c86720_scalar(ClothLink *b) {
     begin(b);
 #if defined(FLT_EVAL_METHOD) && FLT_EVAL_METHOD != 0

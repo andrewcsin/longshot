@@ -61,7 +61,7 @@ extern "C" void cloth_aabb_81b38800_scalar(ClothAabb *a) {
         bool skip = false;
         if (m == 0) {
             const uint32_t im = ld32u(a->imass + 16 * (size_t)i);
-            a->v17[0] = im, a->v17[1] = a->v17[2] = a->v17[3] = 0;   /* ldr s17: the register's other bits zeroed */
+            a->v17[0] = im, a->v17[1] = a->v17[2] = a->v17[3] = 0;   /* a single float loaded: the register's other bits zeroed */
             skip = arm_fcmp_zero_z(im, fz, fl);
         }
         if (!skip) {

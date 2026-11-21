@@ -726,7 +726,7 @@ static void cloth_exit(Ctx *c, int k) {
 static inline int overlaps(uint64_t a, uint64_t an, uint64_t b, uint64_t bn) { return a < b + bn && b < a + an; }
 static inline uint64_t lo64(uint32_t a, uint32_t b) { return (uint64_t)a | (uint64_t)b << 32; }
 static inline void setq(Ctx *c, int r, uint32_t a, uint32_t b, uint32_t d, uint32_t e) { c->vreg[r][0] = lo64(a, b), c->vreg[r][1] = lo64(d, e); }
-#define CLOTH_TABLE_PTR 0x84ca4680ull   /* the solver's constants (adrp + ldr; [+0x50], [+0x60], [+0x270] ... read at run time) */
+#define CLOTH_TABLE_PTR 0x84ca4680ull   /* the solver's constants (a pointer the game keeps; [+0x50], [+0x60], [+0x270] ... read at run time) */
 
 /* The answers return -1 when check mode cannot compare the call (cp given: the copy refused), 0 declined, otherwise the
    splice's code. With cp the kernel writes the copy and nothing is marked. */
@@ -760,7 +760,7 @@ static void bend_declined(const Ctx *c, const ClothBend *b, uint64_t p, const ui
 
 static int bend_answer(Ctx *c, ClothCopy *cp, uint32_t *done) {
     const uint32_t w0 = (uint32_t)c->x[0];
-    if ((int32_t)w0 < 1) {   /* cmp w0, #1; b.lt -> ret */
+    if ((int32_t)w0 < 1) {   /* a count below 1: the routine returns at once */
         const uint32_t r = w0 - 1u;
         c->n = (uint8_t)(r >> 31), c->z = (uint8_t)(r == 0), c->c = (uint8_t)(w0 >= 1u);
         c->v = (uint8_t)(((w0 ^ 1u) & (w0 ^ r)) >> 31);
@@ -1180,7 +1180,7 @@ static int anchor_answer(Ctx *c, ClothCopy *cp, uint32_t *done, uint64_t *count)
     const uint64_t x0 = c->x[0], x1 = c->x[1], x3 = c->x[3], x4 = c->x[4], x5 = c->x[5];
     const uint8_t *o = (const uint8_t *)hos_guest_range(x0 + 0x28, 0x48), *x4p = (const uint8_t *)hos_guest_range(x4, 8);
     if (!o || !x4p) return decline(!o ? "memory: the object" : "memory: [x4]");
-    /* fmul s0, s0, s1: [x0+0x6c] * [x4] (both in the class: the product is exact IEEE, no flag but IXC) */
+    /* the product [x0+0x6c] * [x4] (both in the class: the product is exact IEEE, no flag but IXC) */
     const uint32_t fa = ld32(o + 0x44), fbx = ld32(x4p);
     if (!in_r(fa) || !in_r(fbx))
         return !in_r(fa) ? decline_value("s0 factor [x0+0x6c]", -1, fa, CR_R) : decline_value("s0 factor [x4]", -1, fbx, CR_R);
@@ -1259,7 +1259,7 @@ static int anchor_answer(Ctx *c, ClothCopy *cp, uint32_t *done, uint64_t *count)
     a.scaled = scaled;
     memcpy(a.m, skin + 0x90 - 0x18, 64), memcpy(a.eps, eps, 16), memcpy(a.v2, pair, 8);
     a.s0 = s0;
-    a.sel = scaled ? (fbits(sc[0]) < 0.0f ? 0u : sc[0]) : 0u;   /* fcmp s16, #0.0; fcsel s16, s3 (= +0), s16, mi */
+    a.sel = scaled ? (fbits(sc[0]) < 0.0f ? 0u : sc[0]) : 0u;   /* a negative scale becomes +0 */
     a.fz = (int)((c->fpcr >> 24) & 1);
     a.fpsr_in = (uint32_t)c->fpsr;
     cloth_anchor_81c7bd00(&a);
@@ -1292,7 +1292,7 @@ static int anchor_answer(Ctx *c, ClothCopy *cp, uint32_t *done, uint64_t *count)
         setq4(c, 3, z->P2), setq4(c, 4, z->delta), setq4(c, 5, z->cc), setq4(c, 6, r4), setq(c, 7, z->rad, z->rad, 0, 0);
         if (s20) setq(c, 16, z->k, 0, 0, 0);
     }
-    set_nzcv(c, 6u);   /* cmp x8, x9 equal / subs x9 reaching 0 */
+    set_nzcv(c, 6u);   /* the flags the loop's end leaves: equal (Z C) */
     return 1;
 }
 
@@ -1375,7 +1375,7 @@ static int count_hook(Ctx *c, int k, int (*answer)(Ctx *, ClothCopy *, uint64_t 
     return h == 1;
 }
 
-static inline uint32_t cmp32_nzcv(uint32_t a, uint32_t b) {   /* cmp wA, wB (subs wzr) as N<<3 | Z<<2 | C<<1 | V */
+static inline uint32_t cmp32_nzcv(uint32_t a, uint32_t b) {   /* the flags of comparing two 32-bit integers, as N<<3 | Z<<2 | C<<1 | V */
     const uint32_t r = a - b;
     return (r >> 31) << 3 | (uint32_t)(r == 0) << 2 | (uint32_t)(a >= b) << 1 | (((a ^ b) & (a ^ r)) >> 31);
 }
@@ -1399,7 +1399,7 @@ static int aabb_answer(Ctx *c, ClothCopy *cp, uint64_t *count) {
     const uint32_t w10 = ld32(o + 0x10);
     uint32_t v1[4];
     memcpy(v1, init, 16);
-    if ((int32_t)w10 < 1) {   /* cmp w10, #1; b.lt 0x81b38a04: v2 = v4 = v1, v3 = v5 = v0 = -v1 (FNEG raises nothing) */
+    if ((int32_t)w10 < 1) {   /* no items: v2 = v4 = v1, v3 = v5 = v0 = -v1 (a negation raises no flag) */
         setq4(c, 1, v1), setq4(c, 2, v1), setq4(c, 4, v1);
         setq(c, 0, v1[0] ^ 0x80000000u, v1[1] ^ 0x80000000u, v1[2] ^ 0x80000000u, v1[3] ^ 0x80000000u);
         c->vreg[3][0] = c->vreg[5][0] = c->vreg[0][0], c->vreg[3][1] = c->vreg[5][1] = c->vreg[0][1];
@@ -1455,7 +1455,7 @@ static int cull_answer(Ctx *c, ClothCopy *cp, uint64_t *count) {
     const uint8_t *fp = (const uint8_t *)hos_guest_range(c->x[29] - 8, 8);
     if (!fp) return decline("memory: [x29-8]");
     const uint64_t x26 = ld64(fp);   /* (read before the loop, as the Arm does: a list store may reach it) */
-    if ((int32_t)w22 < 1) {   /* cmp w22, #1; b.lt 0x81b5a754: x26 = [x29-8], w28 = 0 */
+    if ((int32_t)w22 < 1) {   /* no items: x26 = [x29-8], w28 = 0 */
         c->x[26] = x26, c->x[28] = 0;
         set_nzcv(c, cmp32_nzcv(w22, 1));
         return 1;
@@ -1500,7 +1500,7 @@ static int cull_answer(Ctx *c, ClothCopy *cp, uint64_t *count) {
     if (k.w11_set) c->x[11] = k.w11;
     c->x[26] = x26, c->x[28] = k.count;
     c->fpsr |= k.fpsr;
-    set_nzcv(c, 6u);   /* cmp w22, w8, uxth: equal at the last particle */
+    set_nzcv(c, 6u);   /* the flags at the last particle: equal */
     return 1;
 }
 
@@ -1566,7 +1566,7 @@ static int verlet_answer(Ctx *c, ClothCopy *cp, uint64_t *count) {
         if (a.set >> k & 1) setq4(c, vr[k], a.v[k]);
     c->x[8] = cur + 64ull * n4, c->x[9] = prev + 64ull * n4, c->x[10] = sab + 64ull * n4, c->x[11] = acc + 64ull * n4;
     c->x[12] = rest;
-    set_nzcv(c, rest == 0 ? 4u : rest == 3 ? 2u : 6u);   /* ands w12 (zero); cmp w12, #1 or #2 equal; 3 - 2 */
+    set_nzcv(c, rest == 0 ? 4u : rest == 3 ? 2u : 6u);   /* the flags the remainder's tests leave: zero; equal to 1 or 2; 3 against 2 */
     c->fpsr |= a.fpsr;
     return 1;
 }
@@ -1848,8 +1848,8 @@ static int caprec_answer(Ctx *c, ClothCopy *cp, uint64_t *count, uint64_t *nativ
         for (int q = 0; q < 32; q++)
             if (L.vset >> q & 1) setq4(o, q, L.vo[q]);
         o->x[8] = x8 + 32ull * n, o->x[9] = 64ull * n;
-        set_nzcv(o, 6u);   /* (cmp x12, x9: equal) */
-        if (cp) {   /* (and the block there, ldp x9, x15, [sp, #0x38]; ldr w9, [x9, #8]: the compare is at the tail's head) */
+        set_nzcv(o, 6u);   /* (the loop's end: equal) */
+        if (cp) {   /* (and the tail's head reloads its count and compares it) */
             const uint8_t *lst = (const uint8_t *)hos_guest_range(ld64(fh + 0x38) + 8, 4);
             if (!lst) return -1;
             o->x[15] = ld64(fh + 0x40), o->x[9] = ld32(lst);
@@ -1918,7 +1918,7 @@ static int captail_answer(Ctx *c, ClothCopy *cp, uint64_t *count, uint64_t *nati
     const uint32_t cnt = (uint32_t)c->x[9] & 15u;
     const uint64_t x8 = c->x[8], x15 = c->x[15], sp = c->x[31];
     *count = cnt, *native = 0;
-    if (!cnt) {   /* ands w9, w9, #0xf; b.eq: the way out */
+    if (!cnt) {   /* none left over (count & 15 = 0): the way out */
         c->x[9] = 0;
         set_nzcv(c, 4u);
         return 1;
@@ -1962,7 +1962,7 @@ static int captail_answer(Ctx *c, ClothCopy *cp, uint64_t *count, uint64_t *nati
     if (cnt_on() && !cp)
         for (uint32_t i = 0; i < t.done; i++) hos_cloth_cnt(0, 2, 0);
     captail_regs(c, &t, x8, pos, prev, pd);
-    if (t.done == cnt) {   /* subs w9, w9, #1 reaching 0; b.eq: the way out */
+    if (t.done == cnt) {   /* the count down to 0: the way out */
         c->x[9] = 0;
         set_nzcv(c, 6u);
         return 1;
@@ -2098,8 +2098,8 @@ static int sphrec_answer(Ctx *c, ClothCopy *cp, uint64_t *count, uint64_t *nativ
         for (int q = 0; q < 32; q++)
             if (L.vset >> q & 1) setq4(o, q, L.vo[q]);
         o->x[8] = x8 + 32ull * n, o->x[9] = 64ull * n;
-        set_nzcv(o, 6u);   /* (cmp x12, x9: equal) */
-        if (cp) {   /* (and the block there, ldp x9, x15, [sp, #0x40]; ldr w9, [x9, #8]: the compare is at the tail's head) */
+        set_nzcv(o, 6u);   /* (the loop's end: equal) */
+        if (cp) {   /* (and the tail's head reloads its count and compares it) */
             const uint8_t *lst = (const uint8_t *)hos_guest_range(ld64(fh + 0x40) + 8, 4);
             if (!lst) return -1;
             o->x[15] = ld64(fh + 0x48), o->x[9] = ld32(lst);
@@ -2145,9 +2145,9 @@ int hos_cloth_81c1a240(Ctx *c) {
     cloth_call_done();
     return h == 1;
 }
-/* "if (hos_cloth_81c1a240_tail(c)) goto L_81c2acac;" after L_81c1f854 (the tail's head: ands w9, w9, #0xf; b.eq the way
-   out). Check mode: the records' compare. On: a call with no tail (w9 & 15 = 0) leaves here with x9 = 0 and the ands' NZCV
-   (0100: the lifted ands keeps only the Z its branch reads); a tail runs lifted */
+/* "if (hos_cloth_81c1a240_tail(c)) goto L_81c2acac;" after L_81c1f854 (the tail's head: count & 15, the way out at 0).
+   Check mode: the records' compare. On: a call with no tail (w9 & 15 = 0) leaves here with x9 = 0 and the test's NZCV
+   (0100: the lifted code keeps only the Z its branch reads); a tail runs lifted */
 int hos_cloth_81c1a240_tail(Ctx *c) {
     if (cloth_pending.k == K_SPHREC) {
         cloth_pending.k = -1;
@@ -2213,7 +2213,7 @@ static int skin_walk(const Ctx *c, SkinRun *r, int mode, uint8_t *cb, uint64_t c
         if (!tp) return *why = "memory: the block's type", 0;
         const uint32_t t = *tp;
         if (mode == 1) skin_read(r, 6, x[1], 1);   /* (every block's type byte: a skipped block's too) */
-        if (t > 7) {   /* ldrb w3, [x1]; cmp w3, #7; b.hi: skipped */
+        if (t > 7) {   /* a type byte above 7: skipped */
             x[3] = t;
         } else {
             const uint8_t *jp = (const uint8_t *)hos_guest_range(x[0] + 2ull * t, 2);
@@ -2272,7 +2272,7 @@ static int skin_walk(const Ctx *c, SkinRun *r, int mode, uint8_t *cb, uint64_t c
             default: x[4] = b.base, x[5] = off, x[6] = obase, x[7] = b.stride; break;
             }
             x[3] = sg + skin_tail[path], x[sr] = sg + CLOTH_SKIN_STEP(nb);
-            x[27] += 0x80;   /* (0x81dc0620) */
+            x[27] += 0x80;
             r->native++;
         }
         x[1] += 1, x[10] = (uint32_t)(x[10] + 1);
@@ -2399,7 +2399,7 @@ static int bones_answer(Ctx *c, ClothCopy *cp, uint64_t *count) {
     if (!f38 || !f58) return decline("memory: [x19+0x38] / [x21+0x58]");
     if (!ld32(f38)) return decline("[x19+0x38] = 0: the routine's own way out");
     const uint32_t w8 = ld32(f58);
-    if ((int32_t)w8 < 1) {   /* (ldr w8, [x21, #0x58]; cmp w8, #1; b.lt: no bones) */
+    if ((int32_t)w8 < 1) {   /* (the bone count at +0x58 below 1: no bones) */
         c->x[8] = w8;
         set_nzcv(c, cmp32_nzcv(w8, 1u));
         return 1;

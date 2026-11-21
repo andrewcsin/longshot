@@ -157,7 +157,7 @@ struct OpsS {
         check(r);
         return r;
     }
-    /* [a.y, a.z, a.x, a.y] (the routine's EXT / MOV lane moves for the cross product) */
+    /* [a.y, a.z, a.x, a.y] (the lane order the cross product uses) */
     static V yzxy(const V &a) { return V{{a.f[1], a.f[2], a.f[0], a.f[1]}}; }
     /* [z, x, y, w] -> [x, y, z, +0] */
     static V cross_out(const V &a) { return V{{a.f[1], a.f[2], a.f[0], 0.0f}}; }
@@ -489,7 +489,7 @@ template <class O> void tail(ClothCapTail *tt) {
         const V m = o.mul(K.ab, e, 7);
         const V dot = o.add(o.add(O::bcast(m, 0), O::bcast(m, 1), 1), O::bcast(m, 2), 1);   /* (x + y) + z */
         const float t0 = O::lanef(o.mul(dot, K.k, 1), 0);
-        /* FCMP t, 1.0; FCSEL gt; FCMP t, #0.0; FCSEL mi (+0): -0 stays, a NaN stays */
+        /* t clamped: above 1 gives 1, below 0 gives +0; -0 stays, a NaN stays */
         const float t = t0 < 0.0f ? 0.0f : t0 > 1.0f ? 1.0f : t0;
         const V C = o.add(K.a, o.mul(K.ab, O::setf(t)));
         const V d = o.sub(P, C);
@@ -510,7 +510,7 @@ template <class O> void tail(ClothCapTail *tt) {
         const V v7 = o.sub(o.sub(O::make(fb(L * rt), fb(L * rt), 0, 0), O::make(fb(rad), fb(kk), 0, 0), 3),
                            O::make(fb(Rs), fb(Rs), 0, 0), 3);
         o.check(O::setf(L * rt), 1);
-        const int hit = O::lanef(v7, 0) < 0.0f;   /* FCMP s7, #0.0; b.pl: no contact unless N */
+        const int hit = O::lanef(v7, 0) < 0.0f;   /* no contact unless negative */
         V regs[5];
         V Pn = P, TF = P, Q = P;
         if (hit) {

@@ -55,10 +55,8 @@ struct WConst {
             in_class &= in_r_bits(c[j]), canon &= cw::canon_in(c[j]), fz_safe &= cw::fz_safe(c[j]);
     }
 };
-/* lane 3 of a record, the Arm's operations in the loop's order (V1: 0x81c7bd7c / 0x81c7bd84 / 0x81c7bd88 fmul by V's
-   lanes, 0x81c7bd8c .. 0x81c7bd94 fadd from c3, 0x81c7bd9c fsub P - W, 0x81c7bda0 fadd eps + ., 0x81c7bda4 fmul,
-   0x81c7bdf0 fmul by r, 0x81c7be08 fmul by cc, 0x81c7be0c fadd P + .; the other three loops the same): the stored P.w and
-   DELTA.w (v4 / v3 and v5 / v4) */
+/* lane 3 of a record (the w lane: the game computes it and its flags count, so it is computed too), the same
+   operations as the other lanes, in the game's order: the stored P.w and DELTA.w (v4 / v3 and v5 / v4) */
 struct AnchorW { uint32_t p2, delta; };
 inline AnchorW w_lane(const WConst &k, uint32_t vx, uint32_t vy, uint32_t vz, uint32_t p, uint32_t r, uint32_t cc1, uint32_t fz,
                       uint32_t &fl) {
@@ -71,7 +69,7 @@ inline AnchorW w_lane(const WConst &k, uint32_t vx, uint32_t vy, uint32_t vz, ui
     return {arm_add(p, delta, fz, fl), delta};
 }
 
-/* ---- scalar: the instructions in order --------------------------------------------------------------------------- */
+/* ---- scalar: one lane at a time, in the game's float order ------------------------------------------------------- */
 template <bool S20, bool SCALED>
 void run_scalar(ClothAnchor *a) {
     float M[16], EPS[4];

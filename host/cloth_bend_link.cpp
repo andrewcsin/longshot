@@ -125,9 +125,8 @@ inline void note_slots(ClothBendLink *b, uint32_t p1, uint32_t p2) {
    link). The class is held on lanes 0-2 and the scalars; where a lane 3 value leaves it the link is still done, lane 3 as
    the Arm computes it (cloth_wlane.hpp: the vector's own lane with its NaNs made the default NaN where that is proven,
    else w_lane), its flags reported in `fpsr` unless the guest FPSR has them already.
-   w_lane: the Arm's operations in the loop's order (0x81c7d498 fsub, 0x81c7d49c fmul, 0x81c7d4f0 fmul, 0x81c7d520 fmul by
-   corr's lane 1 (lanes 2/3 repeat corr's 0/1), 0x81c7d52c fmul, 0x81c7d530 fadd, 0x81c7d53c fmul, the reload, 0x81c7d544
-   fsub): P1'.w, P2'.w (stored; P2'.w also v1's) and dv2.w (v2's) */
+   w_lane: lane 3 with the same operations as the other lanes, in the game's order (corr's lane 1 for lane 3, as lanes 2/3
+   repeat corr's 0/1): P1'.w, P2'.w (stored; P2'.w also v1's) and dv2.w (v2's) */
 struct BendLinkW { uint32_t p1n, p2n, dv2; };
 inline BendLinkW w_lane(uint32_t p1, uint32_t p2, bool alias, uint32_t r, uint32_t corr1, uint32_t m1, uint32_t m2, uint32_t fz,
                         uint32_t &fl) {
@@ -146,7 +145,7 @@ inline BendLinkW w_lane(uint32_t p1, uint32_t p2, bool alias, uint32_t r, uint32
 extern "C" uint32_t cloth_link_frsqrte32(uint32_t bits) { return frsqrte_bits(bits); }
 extern "C" int cloth_link_81c7d2e0_has_simd(void) { return CLOTH_SIMD; }
 
-/* ---- the scalar kernel: the instructions in order, lane by lane ----------------------------------------------------- */
+/* ---- the scalar kernel: lane by lane, in the game's float order ----------------------------------------------------- */
 extern "C" void cloth_link_81c7d2e0_scalar(ClothBendLink *b) {
     begin(b);
 #if defined(FLT_EVAL_METHOD) && FLT_EVAL_METHOD != 0

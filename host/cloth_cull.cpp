@@ -45,7 +45,7 @@ extern "C" void cloth_cull_81b5a3c0_scalar(ClothCull *k) {
             const uint32_t s12 = v0[1] & v0[2];
             for (int q = 0; q < 4; q++) k->v1[q] = s12, k->v2[q] = v0[2], k->v0[q] = s12 & v0[q];
             w11 = k->v0[0], w11_set = 1;
-            if (!k->form_a) w11 = w11 != 0;   /* cmp w11,#0; cset w11,ne */
+            if (!k->form_a) w11 = w11 != 0;   /* 1 when nonzero */
             if (!w11) continue;
         } else if (!k->form_a) {
             w11 = 1, w11_set = 1;

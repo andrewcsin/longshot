@@ -92,11 +92,15 @@ class PatchVfxTests(unittest.TestCase):
         self.assertIn(P.VFX_EMISSION + P.VFX_EMISSION_CALL, out)
         self.assertIn("\n}\n\n" + P.VFX_EMISSION_HEAD + EBLOCK + "}", out)
         self.assertLess(out.index(P.VFX_EMISSION), out.index(P.VFX_EMISSION_HEAD))
-        for decl in ("extern int hos_vfx_81281850(Ctx *c, A64Fn lifted);", "extern int hos_vfx_81260600(Ctx *c, A64Fn lifted);",
-                     "extern int hos_vfx_812eed00(Ctx *c, A64Fn lifted);", "extern int hos_vfx_812ef8c0(Ctx *c, A64Fn lifted);", "extern int hos_vfx_8127a980(Ctx *c, A64Fn lifted);",
-                     "extern int hos_vfx_8125f0e0(Ctx *c, A64Fn lifted, A64Fn rows);",
-                     "extern int hos_vfx_8128b800(Ctx *c, A64Fn lifted, A64Fn block);"):
+        for decl in ("extern int hos_vfx_81281850(Ctx *A64_NOESC c, A64Fn lifted);",
+                     "extern int hos_vfx_81260600(Ctx *A64_NOESC c, A64Fn lifted);",
+                     "extern int hos_vfx_812eed00(Ctx *A64_NOESC c, A64Fn lifted);",
+                     "extern int hos_vfx_812ef8c0(Ctx *A64_NOESC c, A64Fn lifted);",
+                     "extern int hos_vfx_8127a980(Ctx *A64_NOESC c, A64Fn lifted);",
+                     "extern int hos_vfx_8125f0e0(Ctx *A64_NOESC c, A64Fn lifted, A64Fn rows);",
+                     "extern int hos_vfx_8128b800(Ctx *A64_NOESC c, A64Fn lifted, A64Fn block);"):
             self.assertEqual(out.count(decl), 1, decl)
+        self.assertNotIn("(Ctx *c, A64Fn", out)   # (every hook declared noescape)
         for a in P.VFX_FUNCS + ("8125f0e0", "8128b800"):   # (each hooked function declared before the hooks that pass it)
             decl = "void f_%s(Ctx *__restrict A64_NOESC c);" % a
             self.assertEqual(out.count(decl), 1, decl)

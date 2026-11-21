@@ -479,11 +479,15 @@ def vfx_cut_reads(lines):
                 read.add("v" + v)
         written |= {"x" + x for x in wx} | {"v" + v for v in whole}
     return read
-VFX_DECLS = {a: "void f_%s(Ctx *__restrict A64_NOESC c);\nextern int hos_vfx_%s(Ctx *c, A64Fn lifted);\n" % (a, a)
-             for a in VFX_FUNCS}   # (the function itself declared too: main's build may cut a giant one into pieces before it)
-VFX_DECLS["8125f0e0"] = ("void f_8125f0e0(Ctx *__restrict A64_NOESC c);\nextern int hos_vfx_8125f0e0(Ctx *c, A64Fn lifted, A64Fn rows);\n"
+VFX_DECLS = {a: "void f_%s(Ctx *__restrict A64_NOESC c);\nextern int hos_vfx_%s(Ctx *A64_NOESC c, A64Fn lifted);\n" % (a, a)
+             for a in VFX_FUNCS}   # (the function itself declared too: main's build may cut a giant one into pieces before it;
+# the hooks take the context as A64_NOESC, as the lifted functions do: without it the compiler takes it for escaped at the
+# call, which costs the hooked function with the switch off)
+VFX_DECLS["8125f0e0"] = ("void f_8125f0e0(Ctx *__restrict A64_NOESC c);\n"
+                         "extern int hos_vfx_8125f0e0(Ctx *A64_NOESC c, A64Fn lifted, A64Fn rows);\n"
                          "static void vfx_lifted_rows_8125f840(Ctx *__restrict A64_NOESC c);\n")
-VFX_DECLS["8128b800"] = ("void f_8128b800(Ctx *__restrict A64_NOESC c);\nextern int hos_vfx_8128b800(Ctx *c, A64Fn lifted, A64Fn block);\n"
+VFX_DECLS["8128b800"] = ("void f_8128b800(Ctx *__restrict A64_NOESC c);\n"
+                         "extern int hos_vfx_8128b800(Ctx *A64_NOESC c, A64Fn lifted, A64Fn block);\n"
                          "static void vfx_lifted_block_8128ba20(Ctx *__restrict A64_NOESC c);\n")
 
 

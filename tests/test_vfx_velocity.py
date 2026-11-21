@@ -19,7 +19,6 @@ import random
 import shutil
 import struct
 import subprocess
-import sys
 import tempfile
 from fractions import Fraction
 from pathlib import Path

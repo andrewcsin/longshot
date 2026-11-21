@@ -118,6 +118,7 @@ after a restart, only on some GPUs or builds, only while HDR is on, or set for y
 | | Rescan ReShade presets | Refreshes the user preset list and reloads the selected file. | |
 | | Anisotropic filtering | Game's, 2x, 4x, 8x, 16x | 16x |
 | | Grass distance | Game's, 2x, 3x, 4x: how far the short grass blades reach | Game's |
+| | Grass settings | Opens the area's six-row grass page: Use global multipliers; Fade start; Turf density; Minimum blades; Far power; Reset current area. With global multipliers on, the four value rows become multipliers of each area's installed profile. Fade start and Minimum blades can both be 0 for no grass. Changes apply at once and save per area in `grass_settings.ini`. | Each area's installed profile |
 | | Shadow resolution | Auto (for the card's memory), Game's (1600), High (2200), Highest (3072): the sun's shadow maps, applies at once; Highest also keeps the nearest shadows from shimmering as much | Auto |
 | | GPU device | Auto, or each graphics card by name (after a restart) | Auto |
 | Audio | Volume | 0 to 100%, in steps of 5 | 100% |
@@ -207,6 +208,11 @@ helper asks you to.
   Shadow resolution for a card with that much memory. It leaves the Upscaler and Frame generation as you chose them:
   with DLSS, FSR 3.1 or FSR 4, the preset's resolution becomes their nearest mode. Changing most other rows yourself
   sets it to Custom.
+- **Grass settings** keeps a separate profile for each visited area. Leave **Use global multipliers** off to edit that
+  area's Fade start, Turf density, Minimum blades and Far power directly; turn it on to scale every area's installed
+  values instead. **Reset current area** removes only the current area's edits. Setting Fade start and Minimum blades
+  to 0 disables its grass, including on lower-end systems. The renderer measures the resulting grass-list demand and
+  holds only the needed record capacity plus headroom; sustained lower demand can release that capacity down to zero.
 - **Auto (this PC)** chooses for the PC it runs on: the memory tier from the card's video memory (Minimum on an
   integrated GPU, a Steam Deck or a card without mesh shaders), DLSS on an NVIDIA RTX card or FSR 4 on an AMD RDNA 4 card (RX 9000)
   where the build has them. In the first minute of play it lowers the Render resolution a step while frames are missed

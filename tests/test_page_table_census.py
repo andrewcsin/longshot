@@ -1,17 +1,22 @@
 """The guest pools the page table cannot reach are logged: one line for each pool that comes outside its windows (the first 30),
-and at close how many came, their bytes outside and where they lie.
+and at close how many came, their bytes outside and where they lie. And RX_VK_GP_TABLE's cover of the storage buffers bound to
+stages that read global memory through the table alone.
 
-Guest memory's page table, for the pointers shaders follow, covers two windows of the guest's 512 GB: 8 GB from 64 GB and 4 GB
-from 508 GB (vk_memory.cpp guest_pages_set, read by spirv_emit_context.cpp). A pointer into a pool outside them that no bound
-buffer holds reads 0, and whether the game has such pools was never counted. Checked here:
-- gpu/vk/page_table_census.h's windows are the shaders' own (kGuestPagesBase, kGuestPagesBytes, kGuestPagesBase2,
-  kGuestPagesBytes2), and guest_pages_set and memory_guest_pages take theirs from it: the census counts what the table leaves out;
-- its census, run against pool tables like memory_sync's: pools at 128 GB and 504 GB and two across a window's end are named
+Guest memory's page table, for the pointers shaders follow, covers three windows: 8 GB from 64 GB, 16 GB from 496 GB and NVN's
+virtual pools' 4 GB from 1 TB (vk_memory.cpp guest_pages_set, read by spirv_emit_context.cpp). A pointer into a pool outside them
+that no bound buffer holds reads 0, and whether the game has such pools was never counted. Checked here:
+- gpu/vk/page_table_census.h's windows are the shaders' own (kGuestPagesBase .. kGuestPagesBytes3), and guest_pages_set (through
+  page_table_runs) and memory_guest_pages take theirs from it: the census counts what the table leaves out;
+- its census, run against pool tables like memory_sync's: pools at 128 GB and 488 GB and two across a window's end are named
   (the two by their bytes outside), the ones inside are not; a table refreshed with the same pools names nothing again; past 30
   the pools are counted and not named; one that leaves and comes back counts again; the summary line gives what came, the most at
   once, what is outside now and where they lie; with none outside it says so, with the pools in the table;
-- page_table_maps, RX_VK_GP_TABLE's host check: a range has an entry on each page, the table's runs not written yet over the
-  entries (the latest decides), none outside the windows or past an entry's end;
+- page_table_cover, the entry every page of a binding needs (its memory, 4 KB a page), every page looked at: held, wrong, a
+  conflict with a run not written yet, or impossible (outside the windows, past the address space's end, no device address);
+- the invariant that makes the table route read what the storage buffer search read, in a model of the renderer's memory: pools
+  read in place or through mirrors made and given back, virtual pages mapped and moved, storage buffers bound a submission at a
+  time and covered as memory_table_cover covers them: every byte of every binding is found through the table at the binding's
+  own memory;
 - memory_sync refreshes the census with the pool table it is about to take, and mkwvk_close_asked logs the summary.
 
 No Vulkan, GPU or game. python -I -B tests/test_page_table_census.py [--cxx clang++] [--source <tree>]
@@ -61,10 +66,10 @@ int main() {
     CHECK(page_table_outside(0x11ffff0000ull, 0x1200010000ull) == 64 * KB);
     CHECK(page_table_outside(0x0fffff0000ull, 0x1000010000ull) == 64 * KB);
     CHECK(page_table_outside(0x7fffff0000ull, 0x8000010000ull) == 64 * KB);
-    CHECK(page_table_outside(0, 512 * GB) == 500 * GB);
+    CHECK(page_table_outside(0, 512 * GB) == 488 * GB);
     CHECK(page_table_outside(0x2000000000ull, 0x2000000000ull) == 0 && page_table_outside(5, 4) == 0);
     const GuestPool in_a{0x1000000000ull, 0x1004000000ull}, across_a{0x11ffff0000ull, 0x1200010000ull},
-                    at_128{0x2000000000ull, 0x2004000000ull}, at_504{0x7e00000000ull, 0x7e00100000ull},
+                    at_128{0x2000000000ull, 0x2004000000ull}, at_504{0x7a00000000ull, 0x7a00100000ull},
                     in_b{0x7f00000000ull, 0x7f40000000ull}, across_b{0x7fffff0000ull, 0x8000010000ull};
     {
         PageTableCensus none;
@@ -90,23 +95,122 @@ int main() {
     out(c.refresh(third));
     CHECK(c.came == 45 && c.outside.size() == 44 && c.most == 44 && c.pools == 46);
     std::printf("SUMMARY %s\n", c.summary("close").c_str());
-    {   // (RX_VK_GP_TABLE's host check: an entry for every page of a range, the runs not written yet over the entries)
+    {   // (RX_VK_GP_TABLE's cover: the entry each page of a binding needs, exactly, the runs not written yet over the entries)
         std::vector<uint64_t> e(kPageTableEntries, 0);
-        const uint64_t a = 0x1000000000ull, b = 0x7f00000000ull;
-        for (uint64_t i = 0; i < 16; i++) e[i] = 0xabc000ull + (i << 12);   // (64 KB from the first window's start)
-        CHECK(page_table_maps(e.data(), nullptr, 0, a, 64 * KB));
-        CHECK(page_table_maps(e.data(), nullptr, 0, a + 4 * KB + 8, 16));
-        CHECK(!page_table_maps(e.data(), nullptr, 0, a + 60 * KB, 8 * KB));   // (its last page has none)
-        CHECK(!page_table_maps(e.data(), nullptr, 0, a + 64 * KB, 4));
-        CHECK(!page_table_maps(e.data(), nullptr, 0, 0x2000000000ull, 4));   // (outside the windows)
-        CHECK(!page_table_maps(e.data(), nullptr, 0, 0x10000000000ull, 4));   // (a virtual pool's, from 1 TB)
-        e[kPageWindows[1].first + 2] = 0xdef000ull;   // (the second window's third page)
-        CHECK(page_table_maps(e.data(), nullptr, 0, b + 8 * KB, 4 * KB));
-        CHECK(!page_table_maps(e.data(), nullptr, 0, b + 4 * KB, 8 * KB));
-        const PageTableRun add[] = {{16, 4, 0x123000ull}}, drop[] = {{16, 4, 0x123000ull}, {0, 1, 0}};
-        CHECK(page_table_maps(e.data(), add, 1, a + 64 * KB, 16 * KB));   // (pending, not written yet)
-        CHECK(!page_table_maps(e.data(), drop, 2, a, 4));   // (the latest run takes the page out)
-        CHECK(!page_table_maps(e.data(), nullptr, 0, 0x11fffff000ull, 8 * KB));   // (across the first window's end)
+        const uint64_t a = 0x1000000000ull;
+        auto set = [&](uint64_t lo, uint64_t hi, uint64_t address) {
+            page_table_runs(lo, hi, address, [&](uint64_t first, uint64_t count, uint64_t at) {
+                for (uint64_t i = 0; i < count; i++) e[first + i] = at ? at + (i << 12) : 0;
+            });
+        };
+        set(a, a + 64 * KB, 0xabc000ull);   // (a pool's 64 KB, its memory at 0xabc000)
+        PageCover c = page_table_cover(e.data(), nullptr, 0, a + 4 * KB + 8, 16, 0xabc000ull + 4 * KB + 8);
+        CHECK(!c.outside && c.pages == 1 && !c.wrong);
+        c = page_table_cover(e.data(), nullptr, 0, a, 64 * KB, 0xabc000ull);
+        CHECK(c.pages == 16 && !c.wrong);
+        c = page_table_cover(e.data(), nullptr, 0, a + 60 * KB, 8 * KB, 0xabc000ull + 60 * KB);   // (its last page has none)
+        CHECK(c.pages == 2 && c.wrong == 1 && !c.conflicts);
+        c = page_table_cover(e.data(), nullptr, 0, a, 4 * KB, 0x123000ull);   // (the entry is other memory: a mirror)
+        CHECK(c.wrong == 1);
+        set(a + 1 * MB, a + 1 * MB + 128 * 4 * KB, 0x800000ull);   // (128 pages right, then one odd page in the middle wrong:
+        e[(1 * MB >> 12) + 67] = 0x123000ull;                     // every page is looked at, none sampled past)
+        c = page_table_cover(e.data(), nullptr, 0, a + 1 * MB, 128 * 4 * KB, 0x800000ull);
+        CHECK(c.pages == 128 && c.wrong == 1);
+        CHECK(page_table_cover(e.data(), nullptr, 0, 0x2000000000ull, 4, 0x1000ull).outside);   // (outside the windows)
+        CHECK(page_table_cover(e.data(), nullptr, 0, 0x11fffff000ull, 8 * KB, 0x1000ull).outside);   // (across a window's end)
+        CHECK(page_table_cover(e.data(), nullptr, 0, ~0ull - 100, 200, 0x1000ull).outside);   // (past the address space's end)
+        CHECK(page_table_cover(e.data(), nullptr, 0, a, 4, 0).outside);   // (no device address: a copy)
+        CHECK(!page_table_cover(e.data(), nullptr, 0, 0x10000000000ull, 4, 0x5000ull).outside);   // (a virtual pool's window)
+        const PageTableRun add[] = {{16, 4, 0x123000ull}}, other[] = {{0, 1, 0x999000ull}};
+        c = page_table_cover(e.data(), add, 1, a + 64 * KB, 16 * KB, 0x123000ull);   // (pending, not written yet: held)
+        CHECK(!c.wrong);
+        c = page_table_cover(e.data(), other, 1, a, 4 * KB, 0xabc000ull);   // (another binding's run this submission)
+        CHECK(c.wrong == 1 && c.conflicts == 1);
+    }
+    {   // (the invariant, in a model of the renderer's memory: guest pools in the windows, each read in place or through a mirror made
+        // and given back, virtual pages mapped onto them and moved, and storage buffers bound over all of it, a submission at a time.
+        // Each binding is covered as memory_table_cover covers it (runs not written yet, then written at the next submission). After
+        // every binding, and for every binding of the submission when it is done, every byte the binding holds is found through the
+        // table at the very memory the binding reads: what the storage buffer search read)
+        uint64_t rng = 0x9e3779b97f4a7c15ull;
+        auto next = [&]() { rng += 0x9e3779b97f4a7c15ull; uint64_t z = rng; z = (z ^ (z >> 30)) * 0xbf58476d1ce4e5b9ull;
+                            z = (z ^ (z >> 27)) * 0x94d049bb133111ebull; return z ^ (z >> 31); };
+        struct Pool { uint64_t lo, hi, address, mirror; };   // (mirror: its address, 0 none)
+        std::vector<Pool> pools;
+        uint64_t device = 0x100000000ull;   // (device addresses handed out, 4 KB aligned)
+        auto take = [&](uint64_t bytes) { const uint64_t at = device; device += (bytes + 0xFFFFull) & ~0xFFFull; return at; };
+        const uint64_t lows[] = {0x1000000000ull, 0x1080000000ull, 0x11f0000000ull, 0x7c00000000ull, 0x7e95460000ull, 0x7fff000000ull};
+        std::vector<uint64_t> e(kPageTableEntries, 0);
+        std::vector<PageTableRun> pending;
+        auto set = [&](uint64_t lo, uint64_t hi, uint64_t address) {
+            page_table_runs(lo, hi, address, [&](uint64_t first, uint64_t count, uint64_t at) { pending.push_back({first, count, at}); });
+        };
+        auto submit = [&]() {   // (the submission's table writes land before its draws, in order)
+            for (const PageTableRun& r : pending)
+                for (uint64_t i = 0; i < r.count; i++) e[r.first + i] = r.address ? r.address + (i << 12) : 0;
+            pending.clear();
+        };
+        for (uint64_t lo : lows) {   // (imported: the table gives guest memory)
+            const uint64_t bytes = (1 + next() % 64) * 64 * KB;
+            pools.push_back({lo, lo + bytes, take(bytes), 0});
+            set(lo, lo + bytes, pools.back().address);
+        }
+        submit();
+        std::vector<uint64_t> vmap(256, 0);   // (virtual page i, from 1 TB: the guest page behind it, 0 unmapped)
+        auto reads_at = [&](uint64_t guest) -> uint64_t {   // (the memory a binding of guest reads: the mirror, else the pool)
+            for (const Pool& p : pools)
+                if (guest >= p.lo && guest < p.hi) return (p.mirror ? p.mirror : p.address) + (guest - p.lo);
+            return 0;
+        };
+        struct Bound { uint64_t gpu, n, address; };
+        int bindings = 0, written = 0;
+        for (int round = 0; round < 400; round++) {
+            for (int k = 0; k < 3; k++) {   // (the memory changes between submissions)
+                Pool& p = pools[next() % pools.size()];
+                switch (next() % 3) {
+                case 0:   // (a mirror made, or given back: the table follows, as mirror_make and mirrors_give_back set it)
+                    p.mirror = p.mirror ? 0 : take(p.hi - p.lo);
+                    set(p.lo, p.hi, p.mirror ? p.mirror : p.address);
+                    break;
+                case 1: {   // (a virtual page mapped onto a guest page, or unmapped)
+                    const Pool& q = pools[next() % pools.size()];
+                    vmap[next() % vmap.size()] = next() % 4 ? (q.lo + ((next() % ((q.hi - q.lo) >> 12)) << 12)) : 0;
+                    break;
+                }
+                default: break;
+                }
+            }
+            std::vector<Bound> bound;
+            for (int k = 0; k < 6; k++) {   // (storage buffers bound this submission, each covered at its binding)
+                Bound b{};
+                if (next() % 3) {   // (in a pool, as gpu_buffer_bind binds a guest range)
+                    const Pool& p = pools[next() % pools.size()];
+                    const uint64_t off = (next() % (p.hi - p.lo)) & ~15ull, room = p.hi - p.lo - off;
+                    b.gpu = p.lo + off, b.n = std::max<uint64_t>(16, std::min<uint64_t>(room, 16 + next() % (96 * KB)) & ~15ull);
+                    b.address = reads_at(b.gpu);
+                } else {   // (in a virtual pool: one virtual page, as host->gpu_ptr maps it, onto its guest page's memory)
+                    const uint64_t i = next() % vmap.size();
+                    if (!vmap[i]) continue;
+                    const uint64_t off = (next() % 4096) & ~15ull;
+                    b.gpu = 0x10000000000ull + (i << 12) + off, b.n = std::max<uint64_t>(16, (4096 - off) & ~15ull);
+                    b.address = reads_at(vmap[i] + off);
+                }
+                const PageCover c = page_table_cover(e.data(), pending.data(), pending.size(), b.gpu, b.n, b.address);
+                CHECK(!c.outside && !c.conflicts);
+                if (c.wrong) set(b.gpu, b.gpu + b.n, b.address), written++;
+                CHECK(!page_table_cover(e.data(), pending.data(), pending.size(), b.gpu, b.n, b.address).wrong);
+                bound.push_back(b);
+                bindings++;
+            }
+            submit();
+            for (const Bound& b : bound)   // (each byte through the table, as page_load reads it, against the binding's own memory)
+                for (uint64_t at = b.gpu; at < b.gpu + b.n; at += 512) {
+                    const int64_t i = page_table_index(at);
+                    CHECK(i >= 0 && e[(size_t)i] && e[(size_t)i] + (at & 0xFFF) == b.address + (at - b.gpu));
+                }
+        }
+        CHECK(bindings > 1000 && written > 50);   // (the model reached both: bindings already held, and ones that needed writing)
+        std::printf("MODEL %d bindings, %d written\n", bindings, written);
     }
     return 0;
 }
@@ -117,15 +221,15 @@ WANT_FIRST = [
     "bytes that no bound buffer holds reads 0",
     "vk: page table: pool 0x2000000000..0x2004000000 (64.0 MB) is outside its windows: a pointer into it that no bound buffer "
     "holds reads 0",
-    "vk: page table: pool 0x7e00000000..0x7e00100000 (1.0 MB) is outside its windows: a pointer into it that no bound buffer "
+    "vk: page table: pool 0x7a00000000..0x7a00100000 (1.0 MB) is outside its windows: a pointer into it that no bound buffer "
     "holds reads 0",
     "vk: page table: pool 0x7fffff0000..0x8000010000 (128 KB) is partly outside its windows (64 KB of it): a pointer into those "
     "bytes that no bound buffer holds reads 0",
 ]
 WANT_THIRD = ["vk: page table: pool %#x..%#x (1.0 MB) is outside its windows: a pointer into it that no bound buffer holds reads 0"
               % (0x3000000000 + i * 2**20, 0x3000000000 + (i + 1) * 2**20) for i in range(26)]
-WANT_NONE = "vk: page table census (close): no pool outside its windows, 64-72 GB and 508-512 GB (2 pools in the table now)"
-WANT_SUMMARY = ("vk: page table census (close): 45 pools outside its windows, 64-72 GB and 508-512 GB, came into the pool table "
+WANT_NONE = "vk: page table census (close): no pool outside its windows, 64-72 GB and 496-512 GB and 1024-1028 GB (2 pools in the table now)"
+WANT_SUMMARY = ("vk: page table census (close): 45 pools outside its windows, 64-72 GB and 496-512 GB and 1024-1028 GB, came into the pool table "
                 "(the first 30 named above), 169.1 MB of them outside; at most 44 at once (105.1 MB), 44 now of 46 pools; between "
                 "0x11ffff0000 and 0x8000010000")
 
@@ -141,7 +245,7 @@ def number(text):
 def source_checks(vk, fails):
     emit = (vk / "eden/shader_recompiler/backend/spirv/spirv_emit_context.cpp").read_text(encoding="utf-8")
     shaders = {}
-    for name in ("kGuestPagesBase", "kGuestPagesBytes", "kGuestPagesBase2", "kGuestPagesBytes2"):
+    for name in ("kGuestPagesBase", "kGuestPagesBytes", "kGuestPagesBase2", "kGuestPagesBytes2", "kGuestPagesBase3", "kGuestPagesBytes3"):
         m = re.search(r"constexpr unsigned long long %s = ([^;]+);" % name, emit)
         if not m:
             fails.append("spirv_emit_context.cpp: no %s" % name)
@@ -149,7 +253,7 @@ def source_checks(vk, fails):
         shaders[name] = number(m.group(1))
     memory = (vk / "vk_memory.cpp").read_text(encoding="utf-8")
     setter = block(memory, "void guest_pages_set(")
-    if "for (const PageWindow& w : kPageWindows)" not in setter or re.search(r"0x[0-9a-fA-F]{6,}", setter):
+    if "page_table_runs(lo, hi, address," not in setter or re.search(r"0x[0-9a-fA-F]{6,}", setter):
         fails.append("vk_memory.cpp guest_pages_set: its windows are not page_table_census.h's kPageWindows")
     if "const uint64_t bytes = kPageTableEntries * 8;" not in block(memory, "uint64_t memory_guest_pages("):
         fails.append("vk_memory.cpp memory_guest_pages: the table is not sized by page_table_census.h's kPageTableEntries")
@@ -192,11 +296,16 @@ def main():
                 else:
                     out = got.stdout.splitlines()
                     windows = [tuple(int(x) for x in line.split()[1:]) for line in out if line.startswith("WINDOW ")]
+                    one, two = shaders["kGuestPagesBytes"] >> 12 if shaders else 0, shaders["kGuestPagesBytes2"] >> 12 if shaders else 0
                     if shaders and windows != [(shaders["kGuestPagesBase"], shaders["kGuestPagesBytes"], 0),
-                                               (shaders["kGuestPagesBase2"], shaders["kGuestPagesBytes2"], shaders["kGuestPagesBytes"] >> 12)]:
+                                               (shaders["kGuestPagesBase2"], shaders["kGuestPagesBytes2"], one),
+                                               (shaders["kGuestPagesBase3"], shaders["kGuestPagesBytes3"], one + two)]:
                         fails.append("page_table_census.h's windows %r are not the shaders' %r" % (windows, shaders))
-                    if shaders and out.count("ENTRIES %d" % ((shaders["kGuestPagesBytes"] + shaders["kGuestPagesBytes2"]) >> 12)) != 1:
-                        fails.append("kPageTableEntries is not the two windows' 4 KB pages")
+                    if shaders and out.count("ENTRIES %d" % ((shaders["kGuestPagesBytes"] + shaders["kGuestPagesBytes2"] +
+                                                               shaders["kGuestPagesBytes3"]) >> 12)) != 1:
+                        fails.append("kPageTableEntries is not the three windows' 4 KB pages")
+                    if not any(line.startswith("MODEL ") for line in out):
+                        fails.append("the cover's model did not run")
                     parts, at = {}, None
                     for line in out:
                         if line.startswith("REFRESH "):

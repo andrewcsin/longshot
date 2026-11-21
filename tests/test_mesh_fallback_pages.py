@@ -79,6 +79,15 @@ def shifted_overlap(flags, bit):
     return any(bit >> int(s) & 3 for s in re.findall(r"<< (\d+)", flags))
 
 
+def field_overlaps(flags, lo, width=2):
+    """whether bits lo .. lo + width - 1 of the stamp's flags are another switch's: a `? Nu : 0u` bit there, or a field shifted
+    in (`<< s`, two bits) that reaches them; the field at lo itself is left out"""
+    mine = ((1 << width) - 1) << lo
+    if any(int(b) & mine for b in re.findall(r"\? (\d+)u : 0u", flags)):
+        return True
+    return any(int(s) != lo and (3 << int(s)) & mine for s in re.findall(r"<< (\d+)", flags))
+
+
 def stamp():
     shader = (ROOT / "gpu/vk/vk_shader.cpp").read_text(encoding="utf-8")
     body = block(shader, "uint64_t translator_stamp(")   # (the program cache's stamp: vk_progcache.cpp's disk_stamp takes it)
@@ -107,14 +116,20 @@ def emission():
             raise SystemExit(f"fallback_pages is not limited to {why} ({needed} not found)")
     page = block(fn, "const auto page_load = [&](Id type, Id addr)")
     guest = block(fn, "const auto guest_lookup = [&](Id addr, u32 size, auto&& hit)")
-    # (the table's own lookup: the same address, windows and page numbering as the compute stages' guest_lookup)
-    for needed in ("Const(guest_pages_member_index)",
-                   "OpISub(U64, addr, Constant(U64, u64{kGuestPagesBase}))",
+    window = block(fn, "const auto table_window = [&](Id addr)")
+    # (the table's windows and page numbering, once for both lookups: each window's entries after the windows before it)
+    for needed in ("OpISub(U64, addr, Constant(U64, u64{kGuestPagesBase}))",
                    "OpISub(U64, addr, Constant(U64, u64{kGuestPagesBase2}))",
+                   "OpISub(U64, addr, Constant(U64, u64{kGuestPagesBase3}))",
                    "OpULessThan(U1, offset_a, Constant(U64, u64{kGuestPagesBytes}))",
                    "OpULessThan(U1, offset_b, Constant(U64, u64{kGuestPagesBytes2}))",
+                   "OpULessThan(U1, offset_c, Constant(U64, u64{kGuestPagesBytes3}))",
                    "OpIAdd(U64, OpShiftRightLogical(U64, offset_b, Const(12U)), Constant(U64, u64{kGuestPagesBytes >> 12}))",
-                   "OpShiftLeftLogical(U64, page_index, Const(3U))",
+                   "Constant(U64, u64{(kGuestPagesBytes + kGuestPagesBytes2) >> 12})",
+                   "OpLogicalOr(U1, in_a, OpLogicalOr(U1, in_b, in_c))"):
+        if needed not in window:
+            raise SystemExit(f"table_window does not number the pages as the page table is written: {needed}")
+    for needed in ("Const(guest_pages_member_index)", "table_window(addr)", "OpShiftLeftLogical(U64, page_index, Const(3U))",
                    "OpBitwiseAnd(U64, addr, Constant(U64, u64{0xfff}))"):
         if needed not in page:
             raise SystemExit(f"page_load does not look the address up as the page table is written: {needed}")
@@ -136,15 +151,18 @@ def emission():
     consts = dict(re.findall(r"constexpr unsigned long long (kGuestPages\w+) = ([^;]+);", emit))
     value = {k: eval(v.replace("ull", "")) for k, v in consts.items()}
     memory = (ROOT / "gpu/vk/vk_memory.cpp").read_text(encoding="utf-8")
-    if "for (const PageWindow& w : kPageWindows)" not in block(memory, "void guest_pages_set("):
-        raise SystemExit("vk_memory.cpp guest_pages_set no longer writes kPageWindows: check the shader's windows against it")
     census = (ROOT / "gpu/vk/page_table_census.h").read_text(encoding="utf-8")
-    want = re.search(r"kPageWindows\[\] = \{\{(0x[0-9a-f]+)ull, (\d+)ull << (\d+), 0\}, \{(0x[0-9a-f]+)ull, (\d+)ull << (\d+),", census)
-    if not want:
+    if "page_table_runs(lo, hi, address," not in block(memory, "void guest_pages_set("):
+        raise SystemExit("vk_memory.cpp guest_pages_set no longer writes kPageWindows (page_table_runs): check the shader's windows against it")
+    if "for (const PageWindow& w : kPageWindows)" not in block(census, "inline void page_table_runs("):
+        raise SystemExit("page_table_census.h page_table_runs no longer writes kPageWindows: check the shader's windows against it")
+    census = (ROOT / "gpu/vk/page_table_census.h").read_text(encoding="utf-8")
+    table = census[census.index("kPageWindows[] = "):census.index("};", census.index("kPageWindows[] = "))]
+    windows = [(int(base, 16), int(n) << int(sh)) for base, n, sh in re.findall(r"\{(0x[0-9a-f]+)ull, (\d+)ull << (\d+),", table)]
+    if not windows:
         raise SystemExit("page_table_census.h kPageWindows not found")
-    a, a_n, a_s, b, b_n, b_s = want.groups()
-    if (value["kGuestPagesBase"], value["kGuestPagesBytes"], value["kGuestPagesBase2"], value["kGuestPagesBytes2"]) != (
-            int(a, 16), int(a_n) << int(a_s), int(b, 16), int(b_n) << int(b_s)):
+    if windows != [(value["kGuestPagesBase"], value["kGuestPagesBytes"]), (value["kGuestPagesBase2"], value["kGuestPagesBytes2"]),
+                   (value["kGuestPagesBase3"], value["kGuestPagesBytes3"])]:
         raise SystemExit("the shader's page table windows are not the ones vk_memory.cpp writes")
 
 
@@ -180,9 +198,11 @@ def table_loads(cxx):
     if not shift:
         raise SystemExit("translator_stamp does not take graphics_table_loads: a program cached in one form is used in another")
     lo = int(shift.group(1))
-    others = [int(b) for b in re.findall(r"\? (\d+)u : 0u", flags)]
-    if any(b >> lo & 3 for b in others) or shifted_overlap(flags, lo):
+    if field_overlaps(flags, lo):
         raise SystemExit(f"graphics_table_loads' stamp bits {lo} and {lo + 1} are another switch's")
+    # (and the rule catches a clash: a switch's bit on the field's second bit, a field shifted onto it)
+    if not field_overlaps(flags + f" (x ? {1 << (lo + 1)}u : 0u)", lo) or not field_overlaps(flags + f" y << {lo + 1}", lo):
+        raise SystemExit("field_overlaps does not see a clash with the stamp's other bits")
     emit = (ROOT / "gpu/vk/eden/shader_recompiler/backend/spirv/spirv_emit_context.cpp").read_text(encoding="utf-8")
     fn = block(emit, "void EmitContext::DefineGlobalMemoryFunctions(")
     stages = re.search(r"const bool table_stage\{([^;]+)\};", fn)

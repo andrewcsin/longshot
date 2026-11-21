@@ -24,6 +24,7 @@ those lines (`game.logs`) in both places.
 | `spawn` | `actors.spawn` (the game's create, from Link's update) settling with the key, `remove`, a type the game lacks, a map change taking what was spawned |
 | `placements` | `content.read.placements` (Kokiri Forest's placements with a drop, a map the game lacks) and a reward on a chest found so, by its id: what the randomizer example is built on |
 | `trees` | `content.tree`'s new nodes (`add`): the tree's files, and in the game an Octorok copy whose tree runs a new sequence and a OneShot first, spawned, watched (it rose, it stayed) and kept over a map change |
+| `assets` | a skin (`content.actor`'s PNG on the copied cucco's body) and an animation file first in its AnimationResources (UNCONFIRMED in the game) |
 | `attach` | `actors.attach` (a pot on Link's bone, the game's model bind), `detach`, `attached()`, a pot the game holds refused, one that goes; `actors.answer` (an Octorok's tree takes the mod's isDead answer, as the mod's log says; not that it dies) |
 
 ## Skips that need a route of their own

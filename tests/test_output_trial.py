@@ -246,6 +246,9 @@ int main() {
     assert(output_trial_publish(101, apply, &published));
     take_output_trial_image(&candidate, {}, image, allocation);
     assert(acknowledge_output_trial_frame(make_output_trial_frame({keeping, 101, 1101, true, keeping}, 0, fifo)));
+    output_preview_swapchain = 1;
+    assert(!output_preview_answer(true));  // A receipt from the replaced swapchain cannot keep the trial.
+    output_preview_swapchain = 0;
     assert(output_preview_answer(true));
     assert(output_trial_phase(102, 1) == OUTPUT_TRIAL_EXPIRED && !output_preview_rebuilt.load());
     assert(output_trial_phase(101, 1) == OUTPUT_TRIAL_EXPIRED);
@@ -331,6 +334,41 @@ def check_native_queue(repo, cxx, directory):
     print('PASS: the native wait marker rejects another queue and a new incarnation of the same queue')
 
 
+def check_probe_metadata(repo, cxx, directory):
+    texture = (repo / 'gpu/vk/vk_texture.cpp').read_text(encoding='utf-8')
+    start = texture.index('static std::unique_ptr<Texture> probe_texture_metadata() {')
+    end = texture.index('\n}', start) + 2
+    fixture = r'''
+#include <cassert>
+#include <memory>
+#include <new>
+#include "gpu/vk/vk_new.h"
+using namespace mkwvk;
+static bool refuse;
+struct Texture {
+    static void* operator new(size_t n, const std::nothrow_t&) noexcept {
+        assert(t_new_nothrow);
+        return refuse ? nullptr : ::operator new(n, std::nothrow);
+    }
+    static void operator delete(void* p) noexcept { ::operator delete(p); }
+};
+''' + texture[start:end] + r'''
+int main() {
+    refuse = true;
+    assert(!probe_texture_metadata());
+    assert(!t_new_nothrow);
+    refuse = false;
+    assert(probe_texture_metadata());
+    assert(!t_new_nothrow);
+}
+'''
+    source = Path(directory) / 'metadata.cpp'
+    program = Path(directory) / 'metadata.exe'
+    source.write_text(fixture, encoding='utf-8')
+    subprocess.run([cxx, '-std=c++20', '-Wall', '-Wextra', '-Werror', '-I', str(repo), source, '-o', program], check=True)
+    subprocess.run([program], check=True, timeout=8)
+
+
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument('--cxx', default='c++')
@@ -348,6 +386,7 @@ def main():
     assert 'dev.swapchain && !dev.hdr' in replay and 'dev.swapchain_generation && !dev.hdr' not in replay
     with tempfile.TemporaryDirectory(prefix='output-trial-') as directory:
         check_native_queue(args.repo, args.cxx, directory)
+        check_probe_metadata(args.repo, args.cxx, directory)
         source = Path(directory) / 'trial.cpp'
         program = Path(directory) / 'trial.exe'
         source.write_text(STUBS + actual + CASES, encoding='utf-8')

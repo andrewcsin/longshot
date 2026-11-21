@@ -212,6 +212,7 @@ constexpr const char* kMicLevelHelp =
     "At 100% gain they match. Increasing gain also raises noise and can clip the signal.";
 namespace dm = display_modes;
 Out output_preview_target{};
+bool output_preview_from_field = false;
 /// A row with nothing else to choose here: shown without its arrows, Left and Right leave it (and the saved value) alone
 bool module_locked(const int* value);   // (#1633: a module's row with this value, locked by its own locked(): below)
 bool row_fixed(const int* value) {
@@ -1208,7 +1209,7 @@ namespace {   // (#1633: the anonymous namespace again, after what the modules a
 bool debug_warning = false;
 int debug_warning_choice = 0;
 
-static bool request_native_preview(Out target);
+static bool request_native_preview(Out target, bool from_field = false);
 void set_row(Row& r, int v, int dir, bool keep = true) {
     if (r.value == &opts.debug_tools && !opts.debug_tools && v > 0) {
         debug_warning = true;
@@ -1269,7 +1270,7 @@ void set_row(Row& r, int v, int dir, bool keep = true) {
     if (keep) save();
 }
 
-static bool request_native_preview(Out target) {
+static bool request_native_preview(Out target, bool from_field) {
     if (output_preview_target.w || opts.handheld || env_holds(&opts.output_res) ||
         target.w != 1024 || target.h != 576) return false;
     // The preview needs an atomic save; linked settings keep the regular restart flow which writes through the link.
@@ -1278,6 +1279,7 @@ static bool request_native_preview(Out target) {
     const Out original = shown_output();
     if (original.w != 1280 || original.h != 720 || !output_preview_request(target.w, target.h)) return false;
     output_preview_target = target;
+    output_preview_from_field = from_field;
     return true;
 }
 
@@ -1355,18 +1357,23 @@ static void answer_native_preview(bool keep) {
 }
 
 // A preview refused before activation falls back to the normal restart setting.
+static void apply_custom_output(unsigned w, unsigned h, bool has_size);
 static void unavailable_native_preview() {
     const Out selected = output_preview_target;
+    const bool from_field = output_preview_from_field;
     answer_native_preview(false);
-    opts.output_res = output_choice_of(selected.w, selected.h);
-    for (Row& r : rows)
-        if (r.value == &opts.output_res) r.hi = last_choice();
-    output_field_show();
-    env_release(&opts.output_res);
-    int values[mr::kMax];
-    restart_values(values);
-    restart_state.note(values);
-    save();
+    if (from_field) apply_custom_output(selected.w, selected.h, true);
+    else {
+        opts.output_res = output_choice_of(selected.w, selected.h);
+        for (Row& r : rows)
+            if (r.value == &opts.output_res) r.hi = last_choice();
+        output_field_show();
+        env_release(&opts.output_res);
+        int values[mr::kMax];
+        restart_values(values);
+        restart_state.note(values);
+        save();
+    }
     if (restart_ask()) {
         page = 5;
         ask_sel = 0;
@@ -1405,24 +1412,7 @@ bool size_text(const char* t, unsigned* w, unsigned* h) {
     }
     return true;
 }
-/// Enter on Custom output size: the Output resolution row on the size typed (one it offers, or the player's own), or, emptied,
-/// none of the player's own; saved. nullptr when taken, else why not
-const char* output_field_apply() {
-    if (output_preview_target.w) {
-        output_field_show();
-        return nullptr;
-    }
-    unsigned w = 0, h = 0;
-    if (output_field.len) {
-        if (!size_text(output_field.text, &w, &h)) return "Type the width, an x, then the height: 3440x1440.";
-        w &= ~7u, h &= ~7u;
-        if (!hos_output_size_valid(w, h))
-            return "Not a size the game can draw: at least 640x360, at most 5120x2880's pixels, from 5:4 to 48:9 in shape.";
-    }
-    if (request_native_preview({w, h})) {
-        output_field_show();
-        return nullptr;
-    }
+static void apply_custom_output(unsigned w, unsigned h, bool has_size) {
     // (changing the custom size can reorder the shape list: keep the startup and Later choices by shape, not index)
     int aspect_slot = -1;
     for (const Row& r : rows)
@@ -1435,9 +1425,9 @@ const char* output_field_apply() {
     const std::string declined_shape = later ? aspect_shape(declined) : std::string();
     const bool start_custom = output_started == custom_index() && custom_output.w;
     const Out started = output_at(output_started);
-    if (output_field.len) opts.output_res = output_choice_of(w, h);
+    if (has_size) opts.output_res = output_choice_of(w, h);
     // (an offered size, including one found on a new screen, or an empty field: no separate custom choice)
-    if (opts.output_res != custom_index() || !output_field.len)
+    if (opts.output_res != custom_index() || !has_size)
         custom_output = {0, 0}, opts.output_res = output_choice(opts.output_res);
     // (the run's original custom size must still be reachable when returning to its starting shape)
     if (start_custom && (custom_output.w != started.w || custom_output.h != started.h)) {
@@ -1460,6 +1450,27 @@ const char* output_field_apply() {
     restart_values(now);
     restart_state.note(now);
     save();
+}
+
+/// Enter on Custom output size: the Output resolution row on the size typed (one it offers, or the player's own), or, emptied,
+/// none of the player's own; saved. nullptr when taken, else why not
+const char* output_field_apply() {
+    if (output_preview_target.w) {
+        output_field_show();
+        return nullptr;
+    }
+    unsigned w = 0, h = 0;
+    if (output_field.len) {
+        if (!size_text(output_field.text, &w, &h)) return "Type the width, an x, then the height: 3440x1440.";
+        w &= ~7u, h &= ~7u;
+        if (!hos_output_size_valid(w, h))
+            return "Not a size the game can draw: at least 640x360, at most 5120x2880's pixels, from 5:4 to 48:9 in shape.";
+    }
+    if (request_native_preview({w, h}, true)) {
+        output_field_show();
+        return nullptr;
+    }
+    apply_custom_output(w, h, output_field.len != 0);
     return nullptr;
 }
 struct FieldRow {

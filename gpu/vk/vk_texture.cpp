@@ -2480,13 +2480,19 @@ bool low_vram_texture_mips() {
     return !disabled && (small || shared) && (opts.preset == 1 || menu_memory_tier() == 1);
 }
 
+static std::unique_ptr<Texture> probe_texture_metadata() {
+    const NewNothrow nothrow;
+    return std::unique_ptr<Texture>(new (std::nothrow) Texture);
+}
+
 Texture* create(const Key& key, const nvn_tex* t, VkFormat vf, bool astc, int bw, int bh, int bpb, bool as_target,
                 OutputTrialBacking::Image* output_probe = nullptr) {
 #ifdef TRACY_ENABLE
     HT_SCOPE("texture create");
 #endif
     PROF_EXACT();   // (texture_get's slow path: PROF_TEXGET samples the rest)
-    auto tex = std::make_unique<Texture>();
+    auto tex = output_probe ? probe_texture_metadata() : std::make_unique<Texture>();
+    if (!tex) return nullptr;
     Texture& x = *tex;
     x.gpu = t->gpu, x.d = t->d, x.L = t->L, x.nvn_format = t->d.format;
     x.guest = host->gpu_guest(t->gpu);

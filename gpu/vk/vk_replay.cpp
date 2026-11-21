@@ -68,6 +68,7 @@
 #include "vk_work.h"   // (after the others: counts the commands that do GPU work, for full_barrier)
 
 namespace mkwvk {
+extern std::recursive_mutex menu_mu;
 extern std::atomic<bool> movie_networks_slow;   // (vk_draw.cpp: the movie networks left out)
 int64_t presents_now;   // (the presents so far, for SlowWatch)
 /// (longshot) The last present confirmed *shown* by VK_KHR_present_wait, in microseconds from vkQueuePresentKHR to the
@@ -5135,6 +5136,7 @@ static std::mutex output_trial_mu;
 static std::atomic<uint64_t> output_trial_generation;
 static std::atomic<uint64_t> output_kept_generation;
 static std::atomic<bool> output_preview_path;
+static uint64_t output_preview_swapchain;
 static std::atomic<bool> output_preview_rebuilt;
 static std::atomic<uint64_t> output_preview_rebuilt_size;
 static uint64_t output_trial_sequence;
@@ -5770,6 +5772,8 @@ void do_present(const nvn_tex* t, const int crop[4], uint64_t native_generation 
 } // namespace
 
 bool output_preview_request(uint32_t width, uint32_t height) {
+    std::lock_guard settings(menu_mu);
+    if (opts.hdr || opts.reflex || opts.dlss || framegen_on()) return false;
     if (host->version < 40 || !host->output_preview_request || !output_preview_path.load(std::memory_order_acquire)) return false;
     std::lock_guard lk(output_trial_mu);
     if (output_trial.request.generation || TrialClock::now() < output_preview_queued_until) return false;
@@ -5801,7 +5805,8 @@ bool output_preview_answer(bool keep) {
         if (trial.request.generation && trial.request.from_menu) released = clear_output_trial();
         return true;
     }
-    if (!trial.shown || !trial.request.from_menu || TrialClock::now() >= trial.request.deadline) return false;
+    if (!trial.shown || !trial.request.from_menu || trial.swapchain_generation != output_preview_swapchain ||
+        TrialClock::now() >= trial.request.deadline) return false;
     trial.kept = true;
     output_kept_generation.store(trial.request.generation, std::memory_order_release);
     trial.request.deadline = TrialClock::time_point::max();
@@ -6033,7 +6038,7 @@ std::atomic<uint32_t> present_kind{0};   // (vk_framegen.cpp: 1 while a made fra
 // for the submit and the present. Held over vkAcquireNextImageKHR and the fence, it stopped the replay's submits for as long as
 // the swapchain had no image free, twice a frame with frame interpolation.
 std::mutex present_image_mu;
-static bool present_out(uint32_t index, std::unique_lock<decltype(dev.present_mu)>& qk, OutputTrialSource trial = {});   // (present_image's end, below)
+static bool present_out(uint32_t index, std::unique_lock<decltype(dev.present_mu)>& qk, OutputTrialSource trial = {}, bool preview_path = false);   // (present_image's end, below)
 thread_local PendingPresent* present_defer_into = nullptr;
 static VkFence present_copy_done = VK_NULL_HANDLE;   // (present_image's copy, while it presents: the presenter thread may take it)
 static bool present_acquire_ahead = false;   // (present_image's present, while it presents: the presenter asks for the next image after it)
@@ -6235,10 +6240,23 @@ void present_image_with_trial(VkImage src, uint32_t sw, uint32_t sh, const int c
     }
     // Ordered render jobs retire the preview after the copy has been submitted. On the game thread
     // retirement and the window copy could be handled by different threads.
-    const bool preview_path = async_on() && dev.swapchain && dev.present_wait && dev.swap_mode == VK_PRESENT_MODE_FIFO_KHR &&
-                              !dev.hdr && !opts.hdr && !opts.reflex && !opts.dlss && !framegen_on() && !present_defer_into;
-    output_preview_path.store(preview_path, std::memory_order_release);
-    menu_tick();
+    bool preview_path;
+    {
+        std::lock_guard lk(menu_mu);
+        preview_path = async_on() && dev.swapchain && dev.present_wait && dev.swap_mode == VK_PRESENT_MODE_FIFO_KHR &&
+                       !dev.hdr && !opts.hdr && !opts.reflex && !opts.dlss && !framegen_on() && !present_defer_into;
+        output_preview_path.store(preview_path, std::memory_order_release);
+        {
+            std::unique_ptr<OutputTrialBacking> released;
+            std::lock_guard gate(output_trial_mu);
+            output_preview_swapchain = dev.swapchain_generation;
+            if (output_trial.request.generation && !output_trial.kept &&
+                (!preview_path || ((output_trial.preparing || output_trial.backing) &&
+                                   dev.swapchain_generation != output_trial.swapchain_generation)))
+                released = clear_output_trial();
+        }
+        menu_tick();
+    }
     if (trial.native_generation) {
         std::unique_ptr<OutputTrialBacking> released;
         std::lock_guard gate(output_trial_mu);
@@ -6507,7 +6525,7 @@ void present_image_with_trial(VkImage src, uint32_t sw, uint32_t sh, const int c
     // (acquire ahead: the presenter thread asks for the next present's image right after it makes this one, a game frame's)
     present_acquire_ahead = src && acquire_ahead_wanted();
     present_copy_done = f.done;
-    present_out(index, qk, trial);
+    present_out(index, qk, trial, preview_path);
     present_copy_done = VK_NULL_HANDLE;
     present_acquire_ahead = false;
 }
@@ -6591,7 +6609,7 @@ bool present_commit(const PendingPresent& p) {
 }
 
 // The present of a swapchain image whose copy is submitted, as present_image ended before; qk holds dev.present_mu
-static bool present_out(uint32_t index, std::unique_lock<decltype(dev.present_mu)>& qk, OutputTrialSource trial) {
+static bool present_out(uint32_t index, std::unique_lock<decltype(dev.present_mu)>& qk, OutputTrialSource trial, bool preview_path) {
 #ifdef TRACY_ENABLE
     HT_SCOPE("present_out");
 #endif
@@ -6601,8 +6619,8 @@ static bool present_out(uint32_t index, std::unique_lock<decltype(dev.present_mu
     const bool hand_off = present_copy_done && present_thread_on();
     OutputTrialFrame frame;
     if (trial.generation) {
-        const bool fifo_shown = hand_off && !pi.pNext && dev.present_wait && dev.swap_mode == VK_PRESENT_MODE_FIFO_KHR &&
-                                dev.swapchain && !dev.hdr && !opts.hdr && !framegen_on();
+        const bool fifo_shown = preview_path && hand_off && !pi.pNext && dev.present_wait &&
+                                dev.swap_mode == VK_PRESENT_MODE_FIFO_KHR && dev.swapchain && !dev.hdr;
         frame = make_output_trial_frame(trial, dev.swapchain_generation, fifo_shown ? OutputPath::FifoShown : OutputPath::Unavailable);
     }
     if (hand_off) {

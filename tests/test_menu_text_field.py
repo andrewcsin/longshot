@@ -103,9 +103,10 @@ void save() { saves++; }
 static const int* released = nullptr;   // (main's env_release: the row the player set is theirs, over HOS_OUTPUT_RES)
 void env_release(const int* value) { released = value; }
 struct PreviewSize { unsigned width, height; };
-static bool request_native_preview(PreviewSize) { return false; }
+static bool request_native_preview(PreviewSize, bool = false) { return false; }
 @@CUT@@
 Out output_preview_target{};
+bool output_preview_from_field = false;
 int output_preview_countdown = 0, page = 0;
 int ask_sel = 0, preview_seconds = -1, listening = 0;
 std::atomic<bool> open_now{true};
@@ -443,6 +444,24 @@ void test_unavailable_preview_restart() {
     preview_tick();
     restart_values(now);
     CHECK(!restart_state.pending(now) && !saves && !output_preview_target.w);
+    // Both sizes are absent from the offered list; fallback must preserve the running custom choice.
+    startup("2400x1600", 1);
+    CHECK(output_started == custom_index());
+    output_preview_target = {1024, 576};
+    output_preview_from_field = true;
+    unavailable_native_preview();
+    CHECK(output_at(opts.output_res).w == 1024 && custom_output.h == 576);
+    CHECK(output_at(output_started).w == 2400 && output_at(output_started).h == 1600);
+    const int back = output_for_aspect(aspect_started);
+    CHECK(output_at(back).w == 2400 && output_at(back).h == 1600);
+    startup("1280x720");
+    CHECK(!apply("1536x864"));
+    opts.output_res = output_choice_of(1280, 720);
+    output_preview_target = {1024, 576};
+    output_preview_from_field = false;
+    unavailable_native_preview();
+    CHECK(output_at(opts.output_res).w == 1024);
+    CHECK(custom_output.w == 1536 && custom_output.h == 864);
 }
 int main() {
     test_native_preview_restart_state();

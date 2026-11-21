@@ -4,9 +4,10 @@ its last compile read (its depfile: their names and contents, .inc too), or by e
 (lsasm.h) before it has one, so a header edit, rename or removal assembles its kernels again. A folder that is not there
 gives no job. main()'s planner (plan_modules), run on synthetic kernels, gives the game host/asm's and gpu/asm's and the
 renderer gpu/vk/asm's and gpu/asm's, an object each, in what each module links: in a full build, a game-only one and a
-renderer-only one. A gpu/asm kernel's two jobs publish one cache entry without writing into each other's object, and a
-renderer file that includes a gpu/asm declaration is keyed by it. The sources' fingerprint (nx2/version.py) counts a .S,
-so a build whose kernels changed is another build.
+renderer-only one; main()'s compile-time breakdown counts the renderer's kernels as renderer time. A gpu/asm kernel's two
+jobs publish one cache entry without writing into each other's object, and a renderer file that includes a gpu/asm
+declaration is keyed by it. The sources' fingerprint (nx2/version.py) counts a .S, so a build whose kernels changed is
+another build.
 
 Nothing here runs a compiler or needs the game. nx2/build.py is imported as a build of fixed settings: the build's own
 variables (RX_*, LONGSHOT_*, OOT_*) cleared and RX_MARCH=x86-64-v3, so it asks neither the CPU nor clang what to build
@@ -217,6 +218,22 @@ class ModulePlan(unittest.TestCase):
         self.assertEqual(main.count("asm_jobs("), 0, "a kernel planned outside plan_modules")
         self.assertIn("for o in objs))", main[main.index('rsp = os.path.join(out, "objs.rsp")'):])
         self.assertIn("for o in vk_objs))", main[main.index('vrsp = os.path.join(out, "vk_objs.rsp")'):])
+
+    def test_the_compile_time_breakdown_counts_the_renderer_kernels(self):
+        """main()'s compile-time breakdown ("renderer" against "host and game"), its own statement run on the plan: every
+        object the renderer links is renderer time, the kernels plan_modules joined to its jobs too"""
+        main = next(n for n in ast.parse((ROOT / "nx2" / "build.py").read_text(encoding="utf-8")).body
+                    if isinstance(n, ast.FunctionDef) and n.name == "main")
+        found = [n for n in ast.walk(main) if isinstance(n, ast.Assign) and len(n.targets) == 1
+                 and isinstance(n.targets[0], ast.Name) and n.targets[0].id == "vk_job_objects"]
+        self.assertEqual(len(found), 1, "main() sets the renderer's objects of the breakdown once")
+        with mock.patch.object(build, "HOST", str(self.host)), mock.patch.object(build, "GPU", str(self.gpu)), \
+                mock.patch.dict(build._HEADER_DIGESTS, clear=True), mock.patch.dict(build.DEPFILE_JOBS, clear=True):
+            _, _, vk_objs = build.plan_modules("cc", str(self.objs), list(self.game), list(self.renderer), True,
+                                               str(self.vk), False)
+        scope = {"vk_jobs": list(self.renderer), "vk_objs": vk_objs}   # (main()'s: its renderer jobs before the plan)
+        exec(compile(ast.Module(body=found, type_ignores=[]), "nx2/build.py", "exec"), scope)
+        self.assertEqual({os.path.basename(o) for o in scope["vk_job_objects"]}, {"vk_vk_draw.o"} | set(self.VK_KERNELS))
 
 
 class ObjectCache(unittest.TestCase):

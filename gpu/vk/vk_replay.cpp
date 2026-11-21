@@ -7659,9 +7659,9 @@ void rt_place(uint64_t m) {
         fps_rt_wait_sum();   // (its own waits, FpsRtWait: not counted as lost)
         rt_home_on = true;
 #endif
-        logf("vk: RX_VK_RT_HOME=%s: the render thread is kept to logical processors %#llx (ideal processor %d); when it lost over "
-             "%d ms (RX_VK_RT_HOME_MS) off the CPU outside its waits and other threads used its core as long, it may move to %#llx "
-             "for %d s, doubled for a hold within %d s at home, %d s at most", v, (unsigned long long)pl.mask, pl.ideal, held,
+        logf("vk: RX_VK_RT_HOME=%s: the render thread is kept to logical processors %#llx (ideal processor %d); when it lost %d ms "
+             "(RX_VK_RT_HOME_MS) off the CPU outside its waits with every processor of its core taken by others that long, it may "
+             "move to %#llx for %d s, doubled for a hold within %d s at home, %d s at most", v, (unsigned long long)pl.mask, pl.ideal, held,
              (unsigned long long)pl.wide, (int)(rt_pin::Guard::kStayNs / 1000000000), (int)(rt_pin::Guard::kQuietNs / 1000000000),
              (int)(rt_pin::Guard::kStayMaxNs / 1000000000));
     }
@@ -7676,7 +7676,9 @@ void rt_home_off(const char* why) {
     rt_home_on = false;
     DWORD_PTR proc = 0, sys = 0;   // (the wide mask within the process's affinity now, which a launcher may have narrowed)
     if (!GetProcessAffinityMask(GetCurrentProcess(), &proc, &sys)) proc = 0;
-    const uint64_t to = rt_home.wide & (uint64_t)proc ? rt_home.wide & (uint64_t)proc : (uint64_t)proc;
+    uint64_t to = rt_home.wide & (uint64_t)proc;
+    if (!(to & ~rt_home.home)) to = (uint64_t)proc;   // (none of the wide mask left beside the core: where the process may run)
+    if (!to) to = rt_home.wide;   // (the process's affinity unreadable, threads in several groups: the wide mask as it was)
     if (to && SetThreadAffinityMask(GetCurrentThread(), (DWORD_PTR)to))
         logf("vk: RX_VK_RT_HOME: %s: the render thread is free to move to %#llx for the rest of the run, as unset", why,
              (unsigned long long)to);

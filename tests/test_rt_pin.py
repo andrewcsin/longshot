@@ -32,7 +32,8 @@ no 30 s cap; no reset after a quiet minute; a window over 250 ms judged; unset m
 process's affinity; an efficiency core kept; rt_home_frame setting the affinity at every present; others taken from the
 time alone (no idle counts); fact 2 as the processors' sum (the recorder's case); fact 2 not taking its waits out; a
 processor parked when read taken as parked the whole window; parked processors not taken out; the waits not taken out; a
-failed affinity call ignored; rt_home_off widening to the mask refused before; bh_shown no longer calling the guard; fps_rt_wait_sum doing nothing;
+failed affinity call ignored; rt_home_off widening to the mask refused before, keeping the thread home when nothing of
+the wide mask is left, or giving up with the process's affinity unreadable; bh_shown no longer calling the guard; fps_rt_wait_sum doing nothing;
 FpsRtWait not summing; FpsRtWait not timed with the Breakdown off.
 
 python -I -B tests/test_rt_pin.py [--cxx clang++]
@@ -516,10 +517,11 @@ static void guard_wired() {
     // (idle counts that cannot be read)
     arm();
     frames_for(1.2);
-    fx::reset(), fx::idle_ok = false;
+    fx::reset(), fx::idle_ok = false, fx::g_proc = 0;   // (and the process's affinity unreadable: threads in several groups)
     frames_for(0.1);
+    fx::g_proc = 0xffff;
     CHECK(!mkwvk::rt_home_on && fx::aff_mask == 0xffff && fx::log.find("could not be read") != std::string::npos,
-          "the idle counts not read: free to move, as unset");
+          "the idle counts not read, the process's affinity unreadable: free to move to the wide mask, as unset");
     // (an affinity call refused, the process's affinity narrowed since the start: the guard gives up, said)
     arm();
     frames_for(1.2);
@@ -539,6 +541,21 @@ static void guard_wired() {
     frame(45, 8, 2, 45, 35);
     CHECK(!mkwvk::rt_home_on && fx::aff_mask == 0xfffe && fx::log.find("free to move to 0xfffe") != std::string::npos,
           "the process's affinity narrowed: free to move within it (%#llx):\n%s", (unsigned long long)fx::aff_mask, fx::log.c_str());
+    // (wide 0xc003, then the process's affinity 0xf000: none of the wide mask beside the core is left, so where it may run)
+    set_env("RX_VK_RT_HOME", "1");
+    fx::g_proc = 0xc003, fx::g_fastest = 0xffff;
+    fx::reset();
+    mkwvk::rt_home = mkwvk::RtHome{};
+    mkwvk::rt_home_on = false;
+    mkwvk::rt_place(0xc000);
+    set_env("RX_VK_RT_HOME", nullptr);
+    CHECK(mkwvk::rt_home_on && mkwvk::rt_home.wide == 0xc003, "armed with wide 0xc003");
+    frames_for(1.2);
+    frames_for(1);
+    fx::reset(), fx::aff_allow = 0xf000, fx::g_proc = 0xf000;
+    frame(45, 8, 2, 45, 35);
+    CHECK(!mkwvk::rt_home_on && fx::aff_mask == 0xf000, "the wide mask's other core gone: free to move to the process's 0xf000, "
+          "not kept home (%#llx):\n%s", (unsigned long long)fx::aff_mask, fx::log.c_str());
     fx::g_proc = 0xffff;
     std::printf("guard wired: ok\n");
 }
@@ -569,7 +586,9 @@ ANCHOR_OTHERS = "(int64_t)((busy - dc - (double)(__builtin_popcountll(use) - 1) 
 ANCHOR_SUM = " - (double)(__builtin_popcountll(use) - 1) * dt"
 ANCHOR_OTHERS_WAIT = " * h.ns_per_tsc) - (w - h.w0);"
 ANCHOR_IDLE_PARKED = "parked &= ~(1ull << i);   // (1 ms short: not idle)"
-ANCHOR_OFF_TO = "const uint64_t to = rt_home.wide & (uint64_t)proc ? rt_home.wide & (uint64_t)proc : (uint64_t)proc;"
+ANCHOR_OFF_TO = "uint64_t to = rt_home.wide & (uint64_t)proc;"
+ANCHOR_OFF_HOME = "if (!(to & ~rt_home.home)) to = (uint64_t)proc;"
+ANCHOR_OFF_ZERO = "if (!to) to = rt_home.wide;"
 ANCHOR_PARKED = "if (parked != h.home) use &= ~parked;"
 ANCHOR_LOST = "lost = gone - cpu - (w - h.w0);"
 ANCHOR_FAILED = "return rt_home_off(why);"
@@ -750,7 +769,9 @@ def main():
             ("others from the time alone (no idle counts)", None, (ANCHOR_OTHERS, "gone;"), None),
             ("fact 2 not taking its waits out", None, (ANCHOR_OTHERS_WAIT, " * h.ns_per_tsc);"), None),
             ("a processor parked when read taken as parked the whole window", None, (ANCHOR_IDLE_PARKED, ";"), None),
-            ("rt_home_off widening to the mask refused before", None, (ANCHOR_OFF_TO, "const uint64_t to = rt_home.wide;"), None),
+            ("rt_home_off widening to the mask refused before", None, (ANCHOR_OFF_TO, "uint64_t to = rt_home.wide;"), None),
+            ("rt_home_off keeping the thread home when nothing of the wide mask is left", None, (ANCHOR_OFF_HOME, ""), None),
+            ("rt_home_off giving up with the process's affinity unreadable", None, (ANCHOR_OFF_ZERO, ""), None),
             ("fact 2 as the processors' sum (the recorder's case)", None, (ANCHOR_SUM, ""), None),
             ("parked processors not taken out", None, (ANCHOR_PARKED, ""), None),
             ("the waits not taken out", None, (ANCHOR_LOST, "lost = gone - cpu;"), None),

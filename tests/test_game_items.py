@@ -6,15 +6,16 @@ sites.h of this check's: the reason names and item names; the scan of the placem
 reset place apart, a load told by a lasting flag back to 0, another container, another count, another id, or too many at
 once); nothing watched or told before game_items_watch(1) and after game_items_watch(0) (parity gate 5); checks with
 their map; the pouch's adds as the two sites see them (one not added, one inside another, a count of 0, more than the
-frame keeps); songs learned and given by their flags, once; the pouch's add through OneShotAddOrRemovePouchContent with
-its reason, its tag reported back, a refusal, a pouch not ready, a thread that is not the game's; and when an item can be
-given.
+frame keeps); songs learned and given by their flags, once, and taken (their flag back to 0 is no load); the pouch's add through OneShotAddOrRemovePouchContent with
+its reason, its tag reported back, a refusal, a pouch not ready, a thread that is not the game's; a pouch content taken with a negative
+count, down to none and reported to no one; and when an item can be given.
 
 tests/modapi_items_test.c runs host/modapi/items.c with a scripted item service: the grants' file read back (an escaped
 key, a grant given and not saved, a line that is no grant, another mod's key), grants queued, known and refused, one given
 a frame to a running mod that holds items.grant and only when the game can take one, a load putting what was given back in
 the queue, a save keeping the keyed grants and dropping the others, a grant the game refuses, the events' payloads (the
-mod and key of a mod's grant, none for the game's own, an unknown reason, `map/id`), and held.
+mod and key of a mod's grant, none for the game's own, an unknown reason, `map/id`), held, and remove (at the call,
+only when the game can take one, its count's range, a refusal, nothing queued).
 
 Then, in the source: the sites are in the table with a host line each, the item service's addresses are in host/game/
 only (the Debug tab's pouch calls go through it), and the save requests reach it.

@@ -5,7 +5,7 @@
 // frame; dev.keep across hotReload with dev.reloading first; lifecycle.stopping as the player turns a mod off while the
 // game runs, and the mod on again afresh with its storage; a surface's mount refused without its permission; world.ray
 // absent as in the game, and against a test's floor (allowRay); a World's occlude as the host takes it; and a function
-// with no result giving null, as the game's does.
+// with no result giving null, as the game's does; the content module reading a setting (and refused a set); items.remove.
 //
 //   node tests/mod_settings_fake.mjs <repo root> <temporary folder>
 // Prints "ok <name>" per case, "FAIL <name>: why" for a failure, and exits 1 when any failed.
@@ -225,6 +225,51 @@ await run("World occlude", mod(`
   await game.frames(2);
   const modes = game.ui.worlds().map((w) => w.occlude + (w.occluded ? "!" : ""));
   check(eq(modes, ["hide", "fade", "none", "none"]), "ui: World occlude as the host takes it", JSON.stringify(modes));
+});
+
+// ---- the content module reads the mod's settings (read only): get, and set refused, as host/modapi/content.c ----
+{
+  const dir = mod(`
+  import log from "longshot/log";
+  log.info("entry " + JSON.stringify(globalThis.x ?? null));
+`, { settings: [{ id: "hints", type: "toggle", label: "Hints", restart: true }], permissions: ["content.add"], multiplayer: "all",
+    content: "content.js" });
+  fs.writeFileSync(path.join(dir, "content.js"), `
+  import settings from "longshot/settings";
+  import log from "longshot/log";
+  log.info("content " + JSON.stringify(settings.get("hints")));
+  try { settings.set("hints", false); } catch (e) { log.info("set " + e.name); }
+`);
+  await run("settings in the content module", dir, {}, async (game) => {
+    game.setSetting("hints", true);   // (before the start: the content module runs at the first frame)
+    await game.frames(1);
+    const t = texts(game);
+    check(t.includes("content true") && t.includes("set ContextError") && t.includes("entry null"),
+      "settings: the content module reads a setting, and cannot set one", JSON.stringify(t));
+  });
+}
+
+// ---- items.remove: at the call, in play only, never below none; nothing queued ----
+await run("items.remove", mod(`
+  import items from "longshot/items";
+  import log from "longshot/log";
+  import { update } from "longshot/game";
+  let n = 0;
+  update.on(() => {
+    if (n++) return;
+    log.info("took " + items.remove("Item_Bomb", { count: 3 }) + " " + items.held("Item_Bomb"));
+    log.info("took " + items.remove("Item_Bomb", { count: 9 }) + " " + items.held("Item_Bomb"));
+    try { items.remove("Item_Bomb", { count: 0 }); } catch (e) { log.info(e.name); }
+    try { items.remove("not an item"); } catch (e) { log.info(e.name); }
+    log.info("pending " + items.pending());
+  });
+`, { permissions: ["state.read", "items.read", "items.grant"], multiplayer: "all" }), {}, async (game) => {
+  game.enterMap("Field");
+  game.setHeld("Item_Bomb", 5);
+  await game.frames(2);
+  const want = ["took true 2", "took true 0", "ArgumentError", "UnknownNameError", "pending 0"];
+  check(eq(texts(game), want) && eq(game.removals, [{ item: "Item_Bomb", count: 3 }, { item: "Item_Bomb", count: 9 }]),
+    "items: remove takes at the call, down to none", JSON.stringify([texts(game), game.removals]));
 });
 
 // ---- a function with no result gives null, as the game's adapter does (host/modapi/bindings.c; tests/test_modrt.py) ----

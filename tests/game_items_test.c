@@ -76,7 +76,12 @@ int game_call(Ctx *c, uint64_t fn, uint64_t sp, int nargs, const uint64_t *args,
         memcpy(&reason, hos_guest_range(ev + 0x68, 8), 8);
         CHECK(reason == 0x83f0a6d8ULL);   /* (the reason's text: the game's "Script") */
         if (!strcmp(name, "Item_Nope")) return put32(ev + 0x18, 0xc0000000u), 1;
-        game_adds(name, (int)get32(ev + 0x70), GAME_ITEM_SCRIPT, 1);
+        const int delta = (int)get32(ev + 0x70);
+        if (delta < 0) {   /* (a remove: the action takes what Link has, down to none; no add is seen) */
+            pouch_held = pouch_held + delta < 0 ? 0 : pouch_held + delta;
+            return put32(ev + 0x18, 0x80000000u), 1;
+        }
+        game_adds(name, delta, GAME_ITEM_SCRIPT, 1);
         put32(ev + 0x18, 0x80000000u);
         return 1;
     }
@@ -290,6 +295,15 @@ int main(void) {
     poll();
     CHECK(!ngrants);
     CHECK(game_items_held("Item_Melody_SunSong") == 1 && game_items_held("Item_Melody_StormSong") == -1);
+    /* a song taken by a mod (game_items_take): through the setter, and its flag going back to 0 is no load */
+    CHECK(game_items_take("Item_Melody_SunSong", 1) == 1 && nsetter == 1);
+    game_update();
+    CHECK(*(uint8_t *)hos_guest_range(sun, 1) == 0);
+    CHECK(save_copy_of(game_flag_hash("IsGet.Item_Melody_SunSong", strlen("IsGet.Item_Melody_SunSong"))) == 0);
+    poll();
+    CHECK(reloads == 0 && !ngrants);
+    CHECK(game_items_take("Item_Melody_SunSong", 1) == 1 && nsetter == 0);   /* (not known: nothing to take) */
+    CHECK(game_items_take("Item_Melody_StormSong", 1) == 0);   /* (no such flag here: not now) */
     put8(saria, 0);   /* a song forgotten: only a load does that */
     poll();
     CHECK(reloads == 1 && !ngrants);
@@ -304,8 +318,16 @@ int main(void) {
     CHECK(game_items_give("Item_Nope", 1, 8) == -1);   /* the action refused it */
     CHECK(game_items_give("Item Bomb", 1, 8) == -1 && game_items_give("Item_Bomb", 0, 8) == -1 && game_items_give("Item_Bomb", 1000, 8) == -1);
     CHECK(game_items_held("Item_Bomb") == 4);
+    /* a pouch content taken: the same action with a negative count, down to none; nothing reported */
+    CHECK(game_items_take("Item_Bomb", 3) == 1 && game_items_held("Item_Bomb") == 1);
+    CHECK(game_items_take("Item_Bomb", 9) == 1 && game_items_held("Item_Bomb") == 0);
+    poll();
+    CHECK(!ngrants);
+    CHECK(game_items_take("Item_Nope", 1) == -1 && game_items_take("Item_Bomb", 0) == -1 && game_items_take("Item Bomb", 1) == -1);
+    pouch_held = 4;
     put64(0x84c9e0d0ULL, 0);   /* no pouch yet */
     CHECK(game_items_give("Item_Bomb", 1, 8) == 0);
+    CHECK(game_items_take("Item_Bomb", 1) == 0);
     put64(0x84c9e0d0ULL, HEAP + 0x30000);
 
     /* ready: in play, no event */

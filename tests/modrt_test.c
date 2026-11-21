@@ -401,6 +401,11 @@ lsapi_status lsapi_impl_items_held(lsapi_ctx *ctx, lsapi_str item, bool *present
     *present = false, *out = 0;
     return LSAPI_OK;
 }
+lsapi_status lsapi_impl_items_remove(lsapi_ctx *ctx, lsapi_str item, const lsapi_remove_options *options, bool *out) {
+    (void)ctx, (void)item, (void)options;
+    *out = false;   /* (nothing held, nothing taken) */
+    return LSAPI_OK;
+}
 void modrt_items_frame(void) {}
 
 /* (input and camera: services_input.c's place. The pad, keys, mouse and camera are scripted by commands; what the API

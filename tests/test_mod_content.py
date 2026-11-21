@@ -804,8 +804,21 @@ def source_checks():
     runtime = (ROOT / "host/modapi/runtime.c").read_text(encoding="utf-8")
     cut = runtime[runtime.index("static int content_module("):]
     cut = cut[:cut.index("}") + 1]
-    check('"longshot"' in cut and '"longshot/log"' in cut and '"longshot/content"' in cut and cut.count("strcmp") == 3,
-          "runtime.c: the content module imports more than longshot, longshot/log and longshot/content")
+    check('"longshot"' in cut and '"longshot/log"' in cut and '"longshot/content"' in cut and '"longshot/settings"' in cut
+          and cut.count("strcmp") == 4,
+          "runtime.c: the content module imports more than longshot, longshot/log, longshot/content and longshot/settings")
+    # (its settings, read only: settings.get alone has the content context, and the plan is kept by the values of the
+    #  settings marked restart, so a change of one runs the module again at the next start)
+    schema = (ROOT / "modapi/schema/settings.toml").read_text(encoding="utf-8")
+    fns = schema.split("[[function]]")[1:]
+    ctx = {f.split('name = "')[1].split('"')[0]: f.split("contexts = ")[1].split("\n")[0] for f in fns}
+    check(ctx.get("get") == '["mod", "content"]' and all(v == '["mod"]' for k, v in ctx.items() if k != "get"),
+          "settings.toml: the content module may read settings (get) and nothing else of settings: %r" % ctx)
+    content = (ROOT / "host/modapi/content.c").read_text(encoding="utf-8")
+    key = content[content.index("static uint64_t plan_key("):]
+    key = key[:key.index("\n}\n")]
+    check(".restart" in key and "modrt_setting_value(" in key,
+          "content.c: the content plan's key does not hold the values of the settings marked restart")
     mods = (ROOT / "host/mods.c").read_text(encoding="utf-8")
     loop = mods[mods.index("static void index_layers(int again) {"):]
     loop = loop[loop.index("if (m->held) continue;"):]
@@ -814,7 +827,8 @@ def source_checks():
           "mods.c: the content stage runs after the mod's files are indexed")
     api = (ROOT / "modapi/schema/api.toml").read_text(encoding="utf-8")
     check('name = "content"' in api and 'name = "content.add"' in api, "api.toml: no content context or content.add")
-    print("ok: the sources: the content module's imports, the stage before the index, the schema's context")
+    print("ok: the sources: the content module's imports (its settings read only), the plan kept by the restart settings, "
+          "the stage before the index, the schema's context")
 
 
 def main():

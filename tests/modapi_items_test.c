@@ -66,6 +66,13 @@ void game_items_watch(int on) { watching = on; }
 int game_items_watching(void) { return watching; }
 int game_items_ready(void) { return ready; }
 int game_items_held(const char *name) { (void)name; return held_answer; }
+static int take_answer = 1, takes, took_count;
+static char took[64];
+int game_items_take(const char *name, int count) {
+    takes++, took_count = count;
+    snprintf(took, sizeof took, "%s", name);
+    return take_answer;
+}
 int game_items_give(const char *name, int count, uint32_t tag) {
     (void)count;
     gives++;
@@ -295,6 +302,28 @@ int main(int argc, char **argv) {
     held_answer = 7;
     CHECK(lsapi_impl_items_held(&ctx_a, S("Item_Bomb"), &present, &n) == LSAPI_OK && present && n == 7);
     CHECK(lsapi_impl_items_held(&ctx_a, S("../x"), &present, &n) == LSAPI_E_UNKNOWN_NAME);
+    /* remove: at the call, only when the game can take one; a count of 1 to 999; a refusal is an unknown name */
+    {
+        bool took_it = false;
+        lsapi_remove_options o = {0};
+        CHECK(lsapi_impl_items_remove(&ctx_a, S("Item_Bomb"), NULL, &took_it) == LSAPI_OK && took_it && takes == 1 && took_count == 1
+              && !strcmp(took, "Item_Bomb"));
+        o.has_count = true, o.count = 5;
+        CHECK(lsapi_impl_items_remove(&ctx_a, S("Item_Arrow"), &o, &took_it) == LSAPI_OK && took_it && took_count == 5);
+        o.count = 0;
+        CHECK(lsapi_impl_items_remove(&ctx_a, S("Item_Arrow"), &o, &took_it) == LSAPI_E_ARGUMENT && takes == 2);
+        o.count = 1000;
+        CHECK(lsapi_impl_items_remove(&ctx_a, S("Item_Arrow"), &o, &took_it) == LSAPI_E_ARGUMENT && takes == 2);
+        CHECK(lsapi_impl_items_remove(&ctx_a, S("../x"), NULL, &took_it) == LSAPI_E_UNKNOWN_NAME && takes == 2);
+        ready = 0;
+        CHECK(lsapi_impl_items_remove(&ctx_a, S("Item_Bomb"), NULL, &took_it) == LSAPI_OK && !took_it && takes == 2);
+        ready = 1, take_answer = 0;
+        CHECK(lsapi_impl_items_remove(&ctx_a, S("Item_Bomb"), NULL, &took_it) == LSAPI_OK && !took_it && takes == 3);
+        take_answer = -1;
+        CHECK(lsapi_impl_items_remove(&ctx_a, S("Item_Bomb"), NULL, &took_it) == LSAPI_E_UNKNOWN_NAME && !took_it);
+        take_answer = 1;
+        CHECK(lsapi_impl_items_pending(&ctx_a, &n) == LSAPI_OK);   /* (nothing queued by a remove) */
+    }
     /* a mod's content by its id: its game name (":id" the caller's own); one no mod declared is no item's name */
     CHECK(lsapi_impl_items_held(&ctx_a, S(":Rupee7"), &present, &n) == LSAPI_OK && present && n == 7 && !strcmp(resolved_by, "a/one"));
     CHECK(lsapi_impl_items_held(&ctx_a, S("a/one:Rupee8"), &present, &n) == LSAPI_E_UNKNOWN_NAME);

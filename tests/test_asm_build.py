@@ -8,7 +8,9 @@ renderer-only one. A gpu/asm kernel's two jobs publish one cache entry without w
 renderer file that includes a gpu/asm declaration is keyed by it. The sources' fingerprint (nx2/version.py) counts a .S,
 so a build whose kernels changed is another build.
 
-Nothing here runs a compiler or needs the game.
+Nothing here runs a compiler or needs the game. nx2/build.py is imported as a build of fixed settings: the build's own
+variables (RX_*, LONGSHOT_*, OOT_*) cleared and RX_MARCH=x86-64-v3, so it asks neither the CPU nor clang what to build
+for, and no process may start while it loads (pkg-config, a compiler's probe): one that does fails the import.
 
 python -I -B tests/test_asm_build.py
 """
@@ -23,10 +25,34 @@ from unittest import mock
 
 ROOT = Path(__file__).resolve().parents[1]
 sys.path[:0] = [str(ROOT / "nx2"), str(ROOT / "third_party" / "a64-kit" / "tools")]
-spec = importlib.util.spec_from_file_location("build_asm_jobs", ROOT / "nx2" / "build.py")
-build = importlib.util.module_from_spec(spec)
-spec.loader.exec_module(build)
+FIXED_MARCH = "x86-64-v3"
+
+
+def import_build():
+    """nx2/build.py imported with the build's own variables cleared, RX_MARCH fixed and no process allowed to start"""
+    env = {k: v for k, v in os.environ.items() if not k.upper().startswith(("RX_", "LONGSHOT_", "OOT_"))}
+    env["RX_MARCH"] = FIXED_MARCH
+
+    def no_process(*args, **kwargs):
+        raise AssertionError("importing nx2/build.py started a process: %r" % (args[:1],))
+
+    spec = importlib.util.spec_from_file_location("build_asm_jobs", ROOT / "nx2" / "build.py")
+    module = importlib.util.module_from_spec(spec)
+    with mock.patch.dict(os.environ, env, clear=True), mock.patch("subprocess.Popen", no_process), \
+            mock.patch("os.system", no_process):
+        spec.loader.exec_module(module)
+    return module
+
+
+build = import_build()
 import version  # noqa: E402  (nx2/version.py, on the path above)
+
+
+class Import(unittest.TestCase):
+    def test_the_build_settings_are_the_tests_own(self):
+        """RX_MARCH as the test set it, whatever the machine's environment says: no -march=native resolved by clang"""
+        self.assertEqual(build.MARCH, FIXED_MARCH)
+        self.assertEqual(build.CPU, ["-march=" + FIXED_MARCH, "-ffp-contract=off"])
 
 
 class AsmJobs(unittest.TestCase):

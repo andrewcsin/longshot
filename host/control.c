@@ -1557,7 +1557,7 @@ static void cmd_play(int ci, const JDoc *d, int req, const char *id) {
     const int r = G.game->play_start(path && *path ? path : NULL, (int)sync, (float)sync_max);
     if (r == 0) return reply_error(c, id, "busy", "a recording or a playback is running: stop it first");
     if (r == -1) return reply_error(c, id, "not_found", "no such recording (or none made yet), or not ls-input-recording/1");
-    if (r == -2) return reply_error(c, id, "wrong_map", "the recording starts on another map than Link is on");
+    if (r == -2) return reply_error(c, id, "wrong_map", "the recording starts on a map no teleport goes to");
     Buf b = {0};
     reply_start(&b, id, 1);
     reply_end(c, &b);

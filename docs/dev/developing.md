@@ -344,6 +344,37 @@ presses count while the window is in the background; the game still has to be in
 Switches that name a file or press buttons are taken only from the environment or `HOS_ENV_FILE`, never from
 `longshot_env.txt` ([switches](reference/switches.md#longshot_envtxt)).
 
+### Replay a recording
+
+The same input on every run, for a bug to show again, a fix to be checked against it, or a moving route to measure on:
+an [input recording](reference/input.md#input-recordings). Every replay says how close it stayed in its log, so a run
+that went another way is seen, not taken for a result.
+
+1. **Record it once.** In the game: the Insert menu's Debug tab, Input recording, Record input; press it again to stop.
+   The file is `recordings/<date>-<time>-<map>.jsonl` in the run's user folder. Over the bridge: `record` and `record
+   action=stop` (its `path`). From the start: `HOS_INPUT_RECORD=<file>`. A recording to commit is a
+   [route](reference/input.md#routes): `dev.py route record --save <name> --name <route>`. Record at the 60 cap with the
+   Per frame step and `HOS_FIXED_TIME`, as a replay runs.
+2. **Play it on the change.** From the start, the exact way: `HOS_INPUT_PLAY=<file> HOS_REALTIME_STEP=0
+   HOS_FIXED_TIME=1767225600 HOS_FPS_MAX=60`, from the same save, through the queue (`--mode shared`). In a running
+   game: the bridge's `play path=<file>` (Link is taken to the recording's age and map and put at its start first), or
+   the Debug tab's Play recording page. Wait on `status`'s `recorder` until `mode` is `off` again.
+3. **Read how it went.** The log's `input: playback over at frame N of N` line and the `HOS_INPUT_SYNC` line after it:
+   how many updates were apart, the corrections, the largest. `input: the replay diverged at frame N` means the run went
+   another way (a hit, a door missed) and nothing after it is the recording's: the result is not a test of the change.
+   For a number a script reads, record the replay too (`HOS_INPUT_RECORD=<other file>` beside `HOS_INPUT_PLAY`): its
+   last line is `{"cmd":"result",...}`.
+
+| Run | Drift correction | Use |
+|---|---|---|
+| A test of a fix or a picture along a route | on (`HOS_INPUT_SYNC=1`, the default) | Link and the camera follow the route; small float drift is put back, a divergence still fails |
+| Whether the game runs the same twice | off (`HOS_INPUT_SYNC=0`) | the first update apart is the first place the game went its own way |
+| A measurement over a route | `dev.py ab --route <route>` ([measure](#measure-a-change)) | A and B on the same route; a run that diverged or missed a load is refused |
+
+A recording other than a route holds the game's memory words: it stays on the PC, like a save (not in a commit, a pull
+request, a comment or a test request). Write in the pull request what the recording does (where, how long, its loads)
+and what the replays logged, not the file.
+
 ### Memory tour
 
 `scripts/memtour.py <game folder> --save <save folder>` (Linux) starts the game headless through the control bridge,
@@ -393,8 +424,11 @@ python -I scripts/dev.py ab --env RX_VK_ASYNC=0 --dry-run      # the plan, nothi
 | Check | Refuses to write up runs that differ in a menu setting, a switch, the renderer or the window, apart from what is compared (`--allow KEY` for a row the change adds) |
 | Write up | The Measurements section is printed and saved in `runs/ab/` of the development folder (`dev.py paths runs`). Separate runs report each run's fps, 1% low, frame times and hitch count, the medians and observed fps ranges; their verdict cannot distinguish noise with one run a side. In-run comparisons report pooled frame times and hitches per minute of retained steady frames on each side, with a verdict based on an interval across periods; even one launch can provide enough periods. `--threads` is temporarily unavailable because CPU samples cannot yet be matched safely to the measured frames. The timing line reports preparation, the run batch and median run phases, including copy and analysis after stopping; phases (including cleanup on failure) are also in `results.json`. Exit status 1 when a run failed, 3 when the sides differed |
 
-What it can't do, by hand: frame pacing on the screen (PresentMon during the same route), a route that moves (it
-measures Link standing still), a profiled run first ([profile](#profile)), and an older base (build the merge base
+A route that moves: `dev.py ab --route <route>` plays a route of `assets/routes/` in each run and measures while it plays
+(`--sync N`, 1 by default), from the route's save; a run whose replay diverged or missed a load is refused
+([replay a recording](#replay-a-recording)).
+
+What it can't do, by hand: frame pacing on the screen (PresentMon during the same route), a profiled run first ([profile](#profile)), and an older base (build the merge base
 as a pack and compare the two packs). Run each side as `dev.py queue run NAME --mode timing -- <your run>`, with
 `HOS_OPTIONS_FILE` pinned and each log's `vk: switches set` line read back.
 

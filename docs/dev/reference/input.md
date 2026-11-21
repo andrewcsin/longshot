@@ -102,10 +102,13 @@ in the replay (`rx_option` answers those rows with the recording's), nor the rep
   `recordings/<date>-<time>-<map>.jsonl`). **Play recording** opens a page: Stop playback while one plays (where it is,
   the corrections), Last recording (after a restart, the folder's newest), then the folder's recordings newest first, or
   No recordings yet. A recording plays from where it started: Link is taken to its age and map first (the Debug tab's age
-  switch and teleport) and put at its start; only a map no teleport goes to is refused. While it plays the menu is the
-  compact bar, and pressing any of the page's rows stops it. **Drift correction** is its `HOS_INPUT_SYNC` (Off, every
+  switch and teleport, each asked again after 12 s, up to three times) and put at its start; only a map no teleport goes
+  to is refused. Link and the camera are held to the recording for its first 30 updates (`MOVIE_SETTLE`: the game's move
+  of Link lands an update late), not counted as corrections. While it plays the menu is the compact bar, the pads still
+  reach the menu (not the game), and pressing any of the page's rows stops it. **Drift correction** is its `HOS_INPUT_SYNC` (Off, every
   update, every second, every 5 s). The rows work with the Debug tools on or off.
-- **Over the control bridge:** `record` and `play` ([the bridge](control-bridge.md)), and `status`'s `recorder`.
+- **Over the control bridge:** `record` and `play` ([the bridge](control-bridge.md)), and `status`'s `recorder`: an
+  agent's or a test's way ([replay a recording](../developing.md#replay-a-recording)).
 - **From the start, with the switches:**
 
 ```

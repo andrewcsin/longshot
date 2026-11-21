@@ -1625,10 +1625,14 @@ static void copy_track(uint64_t ctl, uint8_t *copy, int marked) {
     e->ctl = ctl, e->copy = copy, e->marked = marked;
     ncopies++;
 }
-/* (a bucket's walk, newest first, moves the copies it keeps to its top end in their order: back to its start) */
+/* (a bucket's walk lets its copies go newest first, as the head-inserted lists did, clears their entries' copy and
+   gives the oldest one's index, `from`: the copies kept above it move back once, in their order, those below stay) */
 static void rec_keep(rec_list *l, uint32_t from) {
-    if (from && l->n > from) memmove(l->e, l->e + from, (l->n - from) * sizeof *l->e), rec_moved += l->n - from;
-    l->n -= from;
+    uint32_t k = from;
+    for (uint32_t i = from; i < l->n; i++)
+        if (l->e[i].copy) l->e[k++] = l->e[i];
+    rec_moved += k - from;
+    l->n = k;
 }
 /* The buckets' table, at the first recording: allocated before copy_lock is taken (the host's allocation waits at the
    commit limit, hos_xcalloc), published under it with HOS_NVN_REC_SHIFT read once (a thread that lost the race frees its
@@ -1668,13 +1672,12 @@ static void release_copies(uint64_t lo, uint64_t hi) {
     for (uint64_t k = 0; k < steps; k++) {
         const unsigned b = pages > REC_BUCKETS ? (unsigned)k : rec_bucket(((lo >> rec_shift) + k) << rec_shift);
         rec_list *l = &rec_buckets[b];
-        uint32_t keep = l->n;
+        uint32_t first = l->n;   /* (the oldest copy let go) */
         for (uint32_t i = l->n; i-- > 0;) {
-            const rec_ent *e = &l->e[i];
-            if (e->ctl >= lo && e->ctl < hi) copy_retire(e->copy, after);
-            else if (--keep != i) l->e[keep] = *e;   /* (in place until the first copy let go) */
+            rec_ent *e = &l->e[i];
+            if (e->ctl >= lo && e->ctl < hi) copy_retire(e->copy, after), e->copy = NULL, first = i;
         }
-        rec_keep(l, keep);
+        rec_keep(l, first);
     }
     ReleaseSRWLockExclusive(&copy_lock);
 }
@@ -1704,20 +1707,18 @@ static size_t sweep_overwritten_copies(void) {   /* (copy_lock held) */
     for (unsigned s = 0; s < SWEEP_SLICE; s++) {
         const unsigned b = (from + s) % REC_BUCKETS;
         rec_list *l = &rec_buckets[b];
-        uint32_t keep = l->n;
+        uint32_t first = l->n;   /* (the oldest copy let go) */
         for (uint32_t i = l->n; i-- > 0;) {
-            const rec_ent *e = &l->e[i];
+            rec_ent *e = &l->e[i];
             uint64_t mark[2];
             void *at = e->marked ? hos_guest_range(e->ctl, sizeof mark) : NULL;
             if (at) memcpy(mark, at, sizeof mark);
-            if (!at || (mark[0] == COPY_MARK && mark[1] == (uint64_t)(uintptr_t)e->copy)) {
-                if (--keep != i) l->e[keep] = *e;   /* (in place until the first copy let go) */
-                continue;
-            }
+            if (!at || (mark[0] == COPY_MARK && mark[1] == (uint64_t)(uintptr_t)e->copy)) continue;
             copy_retire(e->copy, after);
+            e->copy = NULL, first = i;
             swept++;
         }
-        rec_keep(l, keep);
+        rec_keep(l, first);
     }
     static int logged;
     if (!swept || logged == 12) return 0;

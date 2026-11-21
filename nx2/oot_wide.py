@@ -178,18 +178,21 @@ def install(lifter, img):
             print("widescreen: main+%#x holds %s, not %08x: left out" % (off, "?" if have is None else "%08x" % have, word))
             continue
         if isinstance(text, VectorOnly) and os.environ.get("A64_CAMERA_DIAGNOSTICS") == "1":
-            # Every hit gives a before/after snapshot for short actions; diagnostic lifts can produce a large log.
+            # A marker enables a bounded trace around an action; counters continue while it is absent.
             text = text.replace("if (_r == _w) {",
                                 "if (_r == _w) { __atomic_fetch_add(&_changed, 1, __ATOMIC_RELAXED); ")
             text = text.replace("const float _w = hos_wide_ratio;", "const float _w = _ratio;")
             reg = word & 31
-            text = VectorOnly("{ extern volatile float hos_wide_ratio; static unsigned long long _hits, _changed; uint32_t _input, _host; "
+            text = VectorOnly("{ extern volatile float hos_wide_ratio; static unsigned long long _hits, _changed, _traced; uint32_t _input, _host; "
                               "float _ratio = hos_wide_ratio; memcpy(&_input, c->vreg[%d], 4); "
                               "memcpy(&_host, &_ratio, 4); " % reg +
                               "unsigned long long _n = __atomic_add_fetch(&_hits, 1, __ATOMIC_RELAXED); " + text +
-                              " { extern void hos_log(const char *, ...); "
+                              " { extern int hos_camera_trace_enabled(void); "
+                              "if (!hos_camera_trace_enabled()) __atomic_store_n(&_traced, 0, __ATOMIC_RELAXED); "
+                              "else { if (__atomic_fetch_add(&_traced, 1, __ATOMIC_RELAXED) < 256) { "
+                              "extern void hos_log(const char *, ...); "
                               "hos_log(\"camera clearance main+%#x: hits=%%llu changed=%%llu input=%%08x host=%%08x\", "
-                              "_n, __atomic_load_n(&_changed, __ATOMIC_RELAXED), _input, _host); } }" % off)
+                              "_n, __atomic_load_n(&_changed, __ATOMIC_RELAXED), _input, _host); } } } }" % off)
         lifter.after[pc] = text
         n += 1
     print("widescreen: %d of %d sites" % (n, len(SITES)))

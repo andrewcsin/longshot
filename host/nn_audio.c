@@ -41,6 +41,7 @@
 #endif
 
 void hos_system_event_init(uint64_t key, int autoclear);
+void hos_system_event_init_nockpt(uint64_t key, int autoclear);   /* (without obj()'s checkpoint: under a host lock) */
 void hos_system_event_signal(uint64_t key);
 
 #define FRAME 240            /* samples per audio frame (5 ms at 48 kHz) */
@@ -1470,7 +1471,9 @@ static void audio_mono(int16_t *pcm, int frames, int channels, int enabled) {
    start a new renderer life under it, so a signal is made before a Close or an Open goes on or not at all; and a frame
    rendered before them, whose life (read at the frame's start) is no longer the renderer's, signals nothing. A frame
    of a closed renderer thus never signals (with HOS_EVENT_HANDOFF=1, never hands over) an event opened again at the
-   same address. One uncontended shared lock a frame (5 ms) */
+   same address. One uncontended shared lock a frame (5 ms). Open's event is made under the lock without a virtual core
+   checkpoint, which runs before it: a checkpoint under the lock could give the core to a guest thread that then waits
+   for the lock (another Open or Close) while Open waits for the core */
 static SRWLOCK renderer_event_lk = SRWLOCK_INIT;
 static uint64_t renderer_event;   /* (under renderer_event_lk) */
 static unsigned renderer_life;    /* (written under renderer_event_lk, read atomically) */
@@ -1480,9 +1483,10 @@ static void renderer_signal(unsigned life) {
     ReleaseSRWLockShared(&renderer_event_lk);
 }
 static void renderer_event_set(uint64_t key) {   /* Open: its event (initialized here), Close: 0 */
+    if (key) hos_vcore_checkpoint();   /* (the event's init's, before the lock) */
     AcquireSRWLockExclusive(&renderer_event_lk);
     __atomic_store_n(&renderer_life, renderer_life + 1, __ATOMIC_RELEASE);
-    if (key) hos_system_event_init(key, 1);
+    if (key) hos_system_event_init_nockpt(key, 1);
     renderer_event = key;
     ReleaseSRWLockExclusive(&renderer_event_lk);
 }

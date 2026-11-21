@@ -382,6 +382,11 @@ static void drop(uint64_t key) {
     if (o) __atomic_store_n(&o->kind, 0, __ATOMIC_RELEASE);   /* tombstone (see bury_locked) */
     ReleaseSRWLockExclusive(&table_lock);
 }
+/* fresh without obj()'s checkpoint (obj_nockpt), for an init under a host lock: hos_system_event_init_nockpt */
+static Obj *fresh_nockpt(uint64_t key, int kind) {
+    drop(key);   /* (re-initialized: forget the old one, as fresh) */
+    return obj_nockpt(key, kind);
+}
 
 /* Wait on o->cv until `deadline` (ns, 0 = forever). Returns 0 on timeout. park: < 0 a Windows condition variable (a
    guest condition variable's); else o's cv is a park (events, semaphores, message queues: hos_park_sleep), 1 when the
@@ -871,11 +876,11 @@ HLE(_ZN2nn2os21WaitConditionVariableEPNS0_21ConditionVariableTypeEPNS0_9MutexTyp
 }
 
 /* ---- events (EventType, LightEventType, SystemEventType share this) ------------------------------------------ */
-static void event_init(uint64_t key, int signaled, int clear_mode) {
-    Obj *e = fresh(key, K_EVENT);
+static void event_init_obj(Obj *e, int signaled, int clear_mode) {
     __atomic_store_n(&e->autoclear, clear_mode == 1, __ATOMIC_RELAXED);   /* (read without e->lk: event_peek, event_signal) */
     __atomic_store_n(&e->signaled, !!signaled, __ATOMIC_RELEASE);
 }
+static void event_init(uint64_t key, int signaled, int clear_mode) { event_init_obj(fresh(key, K_EVENT), signaled, clear_mode); }
 
 /* Claiming a ready auto-clear event and polling from WaitAny use the same
    operation. Manual events stay ready until an explicit clear. */
@@ -1221,6 +1226,10 @@ HLE(_ZN2nn2os19TimedWaitLightEventEPNS0_14LightEventTypeENS_8TimeSpanE) {
 
 /* System events are created by other HLE APIs (vsync, audio device changes ...) with hos_system_event_init. */
 void hos_system_event_init(uint64_t key, int autoclear) { event_init(key, 0, autoclear); }
+/* hos_system_event_init without obj()'s virtual core checkpoint, for a caller that holds a host lock a guest thread with
+   a core can wait for (nn_audio.c's renderer_event_lk): a checkpoint there can give the core up and wait for one with
+   the lock held. The caller runs hos_vcore_checkpoint before it takes the lock */
+void hos_system_event_init_nockpt(uint64_t key, int autoclear) { event_init_obj(fresh_nockpt(key, K_EVENT), 0, autoclear); }
 void hos_system_event_signal(uint64_t key) { event_signal(obj(key, K_EVENT)); }
 void hos_system_event_clear(uint64_t key) { event_clear(obj(key, K_EVENT)); }   /* (nn_video.c: a decoder that is full) */
 HLE(_ZN2nn2os18DestroySystemEventEPNS0_15SystemEventTypeE) { drop(ARG(0)); }

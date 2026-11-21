@@ -138,7 +138,6 @@ def find_tools():
         "dotnet": which("dotnet"),
         "cc": os.environ.get("CC") or which("gcc", "clang"),
         "cxx": which(os.environ.get("CXX", ""), "clang++", "g++", "c++"),
-        "cc": which(os.environ.get("CC", ""), "clang", "gcc", "cc"),
     }
 
 

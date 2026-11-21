@@ -378,8 +378,8 @@ const fr = await read.text("ActorMsg/PouchContent.msbt", "Obj_Rupee_Blue_Name", 
 In the fake game, `game.contentData({ tables: { ActorInfo: [{ __RowId: "Enemy_Octorok", ... }] }, texts: { USen: {
 "ActorMsg/Enemy.msbt": { Enemy_Octorok_Name: "Octorok" } } }, language: "en-US", components: { Enemy_Octorok: {
 LifeRef: { LifeParameters: { MaxLife: 4 } } } }, placements: { KokiriForest_Child: [{ id: "00a1b2c3d4e5f607", actor:
-"Obj_TreasureBox", params: { Drop__DropActor: "Item_Bomb" } }] } })` gives the game's data; your content module's rows, texts and
-component changes are applied over it, as the game's layers do (a new actor's `read.component` is its copied actor's,
+"Obj_TreasureBox", params: { Drop__DropActor: "Item_Bomb" } }] } })` gives the game's data; your content module's rows, texts,
+component changes, placements (`place`) and changed placements (`change`) are applied over it, as the game's layers do (a new actor's `read.component` is its copied actor's,
 changed).
 
 ## Conflicts

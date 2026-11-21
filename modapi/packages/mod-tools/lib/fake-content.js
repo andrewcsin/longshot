@@ -107,6 +107,11 @@ function srtHash(values) {   // (FNV-1a 32 over the floats' bytes: the game's ow
 const g9 = (x) => Number(x.toPrecision(9));   // (printf's %.9g, as the C side writes them)
 
 const isObject = (v) => v !== null && typeof v === "object" && !Array.isArray(v);
+// (a value by a name from a mod: the object's own key, never one every object has, such as constructor or __proto__)
+const own = (o, k) => (o !== null && typeof o === "object" && Object.hasOwn(o, k) ? o[k] : undefined);
+const put = (o, k, v) => Object.defineProperty(o, k, { value: v, writable: true, enumerable: true, configurable: true });
+// (a map's file of placements, as the host's reader names it: Banc/<folder>/<map>_<Dynamic|Static>)
+const MAP_FILE = /^Banc\/[A-Za-z0-9_]{1,63}\/([A-Za-z0-9_]{1,63})_(Dynamic|Static)\.bcett\.byml\.zs$/;
 const idOk = (id) => typeof id === "string" && ID.test(id) && id.length <= ID_MAX;
 const bytes = (s) => enc.encode(s).length;
 
@@ -1031,7 +1036,7 @@ export class FakeContentData {
   _archive(what, options, texts = this.texts) {
     const lang = options && options.language !== undefined ? options.language : this.language;
     const code = typeof lang === "string" ? archiveCode(lang) : null;
-    if (!code || !(code in texts))
+    if (!code || !Object.hasOwn(texts, code))
       throw new ApiError("ArgumentError", `${what}: no text archive of the language ${JSON.stringify(lang)} in this game `
         + "(an archive's code such as USen, or a language such as en-GB)");
     return texts[code];
@@ -1045,7 +1050,7 @@ export class FakeContentData {
         if (!rel.startsWith("patches/") || !patch || typeof patch !== "object")
           continue;
         const t = /^RSDB\/([A-Za-z0-9]+)\.Product\./.exec(patch.target ?? "");
-        if (t && Array.isArray(patch.rows) && tables[t[1]]) {
+        if (t && Array.isArray(patch.rows) && Array.isArray(own(tables, t[1]))) {
           const rows = tables[t[1]];
           for (const op of patch.rows) {
             const at = rows.findIndex((r) => r && r.__RowId === op.key);
@@ -1068,12 +1073,15 @@ export class FakeContentData {
         }
         const m = /^Mals\/([A-Za-z]{4})\.Product\./.exec(patch.target ?? "");
         if (m && Array.isArray(patch.texts) && typeof patch.file === "string") {
-          const file = ((texts[m[1]] ??= {})[patch.file] ??= {});
+          const archive = Object.hasOwn(texts, m[1]) ? texts[m[1]] : (texts[m[1]] = {});
+          if (!Object.hasOwn(archive, patch.file))
+            put(archive, patch.file, {});
+          const file = archive[patch.file];
           for (const op of patch.texts)
             if (op.op === "remove")
               delete file[op.label];
             else if (typeof op.text === "string")
-              file[op.label] = op.text;
+              put(file, op.label, op.text);
         }
       }
     return { tables, texts };
@@ -1084,8 +1092,8 @@ export class FakeContentData {
       throw new ApiError("ArgumentError", `${what}: a table's name is 1 to 64 letters and digits, as ActorInfo`);
     if (typeof key !== "string" || key.length < 1 || Buffer.byteLength(key) > LABEL_MAX || key.includes("\0"))
       throw new ApiError("ArgumentError", `${what}: a row's key is 1 to ${LABEL_MAX} bytes of text`);
-    const rows = this._merged(outputs).tables[table];
-    if (!rows)
+    const rows = own(this._merged(outputs).tables, table);
+    if (!Array.isArray(rows))
       throw new ApiError("UnknownNameError", `${what}: no table ${JSON.stringify(table)} in this game (RSDB/)`,
         { list: "tables", value: table });
     const row = rows.find((r) => r && r.__RowId === key);
@@ -1099,7 +1107,7 @@ export class FakeContentData {
     if (typeof label !== "string" || label.length < 1 || Buffer.byteLength(label) > LABEL_MAX || label.includes("\0"))
       throw new ApiError("ArgumentError", `${what}: a label is 1 to ${LABEL_MAX} bytes of text`);
     const archive = this._archive(what, options, this._merged(outputs).texts);
-    return archive[file]?.[label] ?? null;
+    return own(own(archive, file), label) ?? null;
   }
 
   // An actor's component: the test's values (contentData's components, by the reference with or without "Ref"); a mod's
@@ -1110,14 +1118,14 @@ export class FakeContentData {
     if (typeof name !== "string" || !/^[A-Za-z0-9]{1,71}$/.test(name))
       throw new ApiError("ArgumentError", `${what}: a component is named by its reference, letters and digits: Life, DropRef`);
     const find = (a, depth) => {
-      const own = this.components[a];
-      const hit = own && (own[name] ?? (name.endsWith("Ref") ? undefined : own[name + "Ref"]));
+      const mine = own(this.components, a);
+      const hit = mine && (own(mine, name) ?? (name.endsWith("Ref") ? undefined : own(mine, name + "Ref")));
       if (hit !== undefined)
         return structuredClone(hit);
       if (depth > 8)
         return null;
       for (const out of outputs) {
-        const spec = out?.[`packs/${a}.txt`];
+        const spec = own(out, `packs/${a}.txt`);
         if (typeof spec !== "string")
           continue;
         const from = /^from (.+)$/m.exec(spec)?.[1];
@@ -1125,7 +1133,7 @@ export class FakeContentData {
         if (base === null)
           return null;
         for (const ref of [name, name + "Ref"]) {
-          const patch = out[`packs/${a}/${ref}.json`];
+          const patch = own(out, `packs/${a}/${ref}.json`);
           for (const op of patch?.ops ?? [])
             setPath(base, op.path, op.value);
         }
@@ -1137,7 +1145,9 @@ export class FakeContentData {
   }
 
   // A map's placements: the test's (contentData's placements), with the mods' own content.place placements of that map
-  // (their place declarations in outputs' plan), filtered by a parameter's key as the host's reader does
+  // (their place patches in outputs, added to the map's file as host/mod_patch.c apply_place adds them) and content.change's
+  // changes, in load order; the Dynamic file's first, then the Static's, as the host's reader reads them; filtered by a
+  // parameter's key and an actor as it does
   placements(what, map, options, outputs = []) {
     if (typeof map !== "string" || !GAME_NAME.test(map))
       throw new ApiError("ArgumentError", `${what}: a map's name is 1 to 63 letters, digits and _, as state().map names it: KokiriForest_Child`);
@@ -1147,14 +1157,30 @@ export class FakeContentData {
     const actor = options?.actor;
     if (actor !== undefined && (typeof actor !== "string" || !/^[A-Za-z0-9_]{1,63}$/.test(actor)))
       throw new ApiError("ArgumentError", `${what}: an actor's name is 1 to 63 letters, digits and _, as Obj_TreasureBox`);
-    const list = this.placed[map];
-    if (!list)
+    const list = own(this.placed, map);
+    if (!Array.isArray(list))
       return null;
-    // (the mods' changes of these placements, as the layers serve the map's files after them: content.change's patches)
+    // (the mods' placements and changes of them, as the layers serve the map's files after them: the place and change
+    //  patches; an add of a hash the file has already is not applied, as the host's is not)
     const now = structuredClone(list);
     for (const out of outputs)
       for (const [rel, patch] of Object.entries(out ?? {})) {
-        if (!rel.startsWith("patches/change-") || !Array.isArray(patch?.placements))
+        if (!Array.isArray(patch?.placements))
+          continue;
+        const file = MAP_FILE.exec(patch.target ?? "");
+        if (rel.startsWith("patches/place-") && file && file[1] === map) {
+          for (const op of patch.placements) {
+            const v = op?.value;
+            if (op?.op !== "add" || typeof op.hash !== "string" || !isObject(v) || typeof v.Gyaml !== "string"
+                || now.some((x) => x.file === patch.target && "0x" + x.id === op.hash))
+              continue;
+            now.push({ id: op.hash.slice(2).padStart(16, "0"), actor: v.Gyaml, layer: file[2].toLowerCase(), file: patch.target,
+              ...(typeof v.Name === "string" ? { name: v.Name } : {}), position: structuredClone(v.Translate ?? [0, 0, 0]),
+              params: structuredClone(isObject(v.Dynamic) ? v.Dynamic : {}) });
+          }
+          continue;
+        }
+        if (!rel.startsWith("patches/change-"))
           continue;
         for (const op of patch.placements) {
           const p = now.find((x) => x.file === patch.target && "0x" + x.id === op.hash);
@@ -1166,7 +1192,8 @@ export class FakeContentData {
             p.params[op.path.slice(8)] = op.value;
         }
       }
-    return now.filter((p) => (param === undefined || Object.hasOwn(p.params ?? {}, param)) && (actor === undefined || p.actor === actor));
+    const layered = [...now.filter((p) => p.layer !== "static"), ...now.filter((p) => p.layer === "static")];
+    return layered.filter((p) => (param === undefined || Object.hasOwn(p.params ?? {}, param)) && (actor === undefined || p.actor === actor));
   }
 
   actorName(what, actor, options, outputs = []) {
@@ -1174,7 +1201,7 @@ export class FakeContentData {
       throw new ApiError("ArgumentError", `${what}: an actor's name is 1 to 63 bytes, as Enemy_Octorok`);
     const archive = this._archive(what, options, this._merged(outputs).texts);
     for (const f of NAME_FILES) {
-      const t = archive[f]?.[actor + "_Name"];
+      const t = own(own(archive, f), actor + "_Name");
       if (t !== undefined)
         return t;
     }

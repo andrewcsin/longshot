@@ -242,9 +242,9 @@ def main():
     # (an allowlist, not a list of bad names: every call in wait_any's mw_lock region and in what it reaches must be to a
     # function of this file (followed) or to one of these, which keep the core and never sleep; anything else, a wrapper in
     # another file included, fails. __builtin_ctz is the compiler's: one instruction (tzcnt/bsf), no call. HOS_OBJ_CACHE=sets
-    # hands a thread's new cache to the thread's end (InitOnceExecuteOnce or pthread_once, which wait only for another
-    # thread's FlsAlloc or pthread_key_create, then FlsSetValue or pthread_setspecific); hos_fatal ends the process)
-    safe_external = {"InitOnceExecuteOnce", "FlsSetValue", "pthread_once", "pthread_setspecific", "hos_fatal",
+    # hands a thread's new cache to the thread's end (on Linux pthread_once, which waits only for another thread's
+    # pthread_key_create, then pthread_setspecific; on Windows nothing to call); hos_fatal ends the process)
+    safe_external = {"pthread_once", "pthread_setspecific", "hos_fatal",
                      "AcquireSRWLockExclusive", "AcquireSRWLockShared", "ReleaseSRWLockExclusive", "ReleaseSRWLockShared",
                      "InitializeSRWLock", "InitializeConditionVariable", "InterlockedIncrement", "InterlockedDecrement",
                      "InterlockedCompareExchange", "InterlockedExchange", "__atomic_load_n", "__atomic_store_n", "__atomic_compare_exchange_n",

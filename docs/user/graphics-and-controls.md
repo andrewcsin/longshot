@@ -303,7 +303,8 @@ over any gameplay action on the same key or button.
 **Change a binding** on the Controls tab's **Controls** page: choose a row and a column (Gamepad or Keyboard), press
 <kbd>Enter</kbd> (or the bottom face button), then the new button or key. <kbd>Esc</kbd> cancels, <kbd>Delete</kbd>
 clears it, and **Reset to defaults** puts them all back. A gamepad button taken from another Switch button swaps with
-it. The **Toggle** column makes a Switch button stay held from one press to the next. The five note rows (the
+it. The **Toggle** column makes a Switch button stay held from one press to the next, and Sprint run from one press to
+the next instead of while held. The five note rows (the
 instrument's notes) are unset until you bind them to inputs of your own.
 
 **Mouse in the game's menus (Windows):** the title screen, the pause menu, the map and the save dialogs free the mouse.
@@ -347,7 +348,7 @@ keys only, the left stick's and the camera's directions and walking: `move_up` `
 `cam_up` `cam_down` `cam_left` `cam_right` `walk`; and the five notes, which also take a `pad_` line:
 `note_l` `note_r` `note_a` `note_y` `note_x`; and `sprint`, which takes both lines (none by default; the Sprint row
 gives it Shift and the left stick's press). A button the file leaves out keeps its default. `toggle_<button>=1` turns
-that button's Toggle on (not for `plus`, `minus`, the stick directions, `walk`, the notes or `sprint`).
+that button's Toggle on (not for `plus`, `minus`, the stick directions, `walk` or the notes; `toggle_sprint=1` for Sprint).
 
 </details>
 

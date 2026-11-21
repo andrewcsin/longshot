@@ -263,8 +263,8 @@ class SprintTests(unittest.TestCase):
         self.assertLess(read.index("ReleaseSRWLockShared(&input_bind_lock);"), read.index("hos_oot_autoload_input();"))
         self.assertLess(read.index("input_pads[i][k] = pad_bind[i][k]"), read.index("ReleaseSRWLockShared(&input_bind_lock);"))
         self.assertLess(npad.index("read_input(&buttons, &taps, stick);"), npad.index("const int sprint_enabled = sprint_frame;"))
-        self.assertIn("const int sprint_held = sprint_enabled ? sprint_now : 0;", npad,
-                      "Sprint runs without the Controls tab's Sprint row on")
+        self.assertIn("const int sprint_held = sprint_toggle_step(sprint_enabled ? sprint_now : 0, sprint_toggle, sprint_reset);",
+                      npad, "Sprint runs without the Controls tab's Sprint row on")
         self.assertIn("sprint_step(&buttons, sprint_held, steered, menu_open || hos_oc_wait == 1, hos_now_ns());", npad,
                       "npad_states does not give Sprint the buttons as the game will get them")
         self.assertLess(npad.index("const int steered ="), npad.index("sprint_step("),
@@ -438,6 +438,71 @@ int main(void) {
     return fails != 0;
 }
 """
+
+
+TOGGLE_MAIN = r"""
+#include <stdio.h>
+static int fails;
+#define CHECK(c) do { if (!(c)) { printf("FAIL line %d: %s\n", __LINE__, #c); fails++; } } while (0)
+int main(void) {
+    /* Toggle off: held as it is */
+    CHECK(sprint_toggle_step(SPRINT_PAD, 0, 0) == SPRINT_PAD);
+    CHECK(sprint_toggle_step(0, 0, 0) == 0);
+    /* Toggle on: a press starts it, it stays on let go, the next press ends it */
+    CHECK(sprint_toggle_step(SPRINT_PAD, 1, 0) == SPRINT_KEY);
+    CHECK(sprint_toggle_step(SPRINT_PAD, 1, 0) == SPRINT_KEY);   /* (still the same press) */
+    CHECK(sprint_toggle_step(0, 1, 0) == SPRINT_KEY);            /* let go: still on */
+    CHECK(sprint_toggle_step(SPRINT_KEY, 1, 0) == 0);            /* the next press: off */
+    CHECK(sprint_toggle_step(0, 1, 0) == 0);
+    /* a reset ends it, and the press held across it does not start it again */
+    CHECK(sprint_toggle_step(SPRINT_PAD, 1, 0) == SPRINT_KEY);
+    CHECK(sprint_toggle_step(SPRINT_PAD, 1, 1) == 0);
+    CHECK(sprint_toggle_step(SPRINT_PAD, 1, 0) == 0);
+    CHECK(sprint_toggle_step(0, 1, 0) == 0);
+    CHECK(sprint_toggle_step(SPRINT_PAD, 1, 0) == SPRINT_KEY);   /* a new press: on */
+    /* the Toggle turned off: held again at once, nothing latched */
+    CHECK(sprint_toggle_step(0, 0, 0) == 0);
+    CHECK(sprint_toggle_step(0, 1, 0) == 0);
+    if (!fails) printf("PASS\n");
+    return fails != 0;
+}
+"""
+
+
+class SprintToggleTests(unittest.TestCase):
+    """host/nn_hid.c sprint_toggle_step alone: the Controls page's Toggle for Sprint"""
+
+    def test_toggle(self):
+        compiler = compiler_command("CC", "gcc", "clang")
+        if not compiler[0]:
+            self.skipTest("no C compiler")
+        hid = (ROOT / "host" / "nn_hid.c").read_text(encoding="utf-8")
+        code = (test_bound_keys.block(hid, "enum { SPRINT_KEY") + ";\n" +
+                test_bound_keys.block(hid, "static int sprint_toggle_step("))
+        with tempfile.TemporaryDirectory(prefix="longshot-sprint-toggle-") as tmp:
+            tmp = Path(tmp)
+            (tmp / "t.c").write_text(code + TOGGLE_MAIN, encoding="utf-8")
+            binary = tmp / ("t.exe" if sys.platform == "win32" else "t")
+            build = subprocess.run(compiler + ["-std=gnu11", "-Wall", "-Werror", str(tmp / "t.c"), "-o", str(binary)],
+                                   text=True, capture_output=True)
+            self.assertEqual(build.returncode, 0, build.stderr)
+            run = subprocess.run([str(binary)], text=True, capture_output=True, timeout=30)
+            self.assertEqual(run.returncode, 0, run.stdout + run.stderr)
+
+    def test_wiring(self):
+        hid = (ROOT / "host" / "nn_hid.c").read_text(encoding="utf-8")
+        npad = test_bound_keys.block(hid, "static void npad_states(")
+        self.assertIn("const int sprint_toggle = sprint_enabled && rx_option(HOS_OPT_SPRINT_TOGGLE, 0) == 1;", npad)
+        self.assertIn("sprint_toggle_step(sprint_enabled ? sprint_now : 0, sprint_toggle, sprint_reset)", npad,
+                      "npad_states does not give Sprint's held through its Toggle")
+        menu = (ROOT / "gpu" / "vk" / "vk_menu.cpp").read_text(encoding="utf-8")
+        self.assertIn("|| button == HOS_KEY_SPRINT;", test_bound_keys.block(menu, "bool has_toggle(int button) {"),
+                      "the Controls page has no Toggle for Sprint")
+        self.assertIn('if (i < HOS_SW_N || i == HOS_KEY_SPRINT) fprintf(f, "toggle_%s=%d\\n"', menu,
+                      "the menu does not save toggle_sprint")
+        replay = (ROOT / "gpu" / "vk" / "vk_replay.cpp").read_text(encoding="utf-8")
+        self.assertIn("if (id == HOS_OPT_SPRINT_TOGGLE) return opts.sprint_toggle;", replay,
+                      "the host cannot see Sprint's Toggle")
 
 
 class SprintStepTests(unittest.TestCase):

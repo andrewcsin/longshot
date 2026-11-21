@@ -974,6 +974,7 @@ const char* const bind_names[HOS_KEY_N] = {"a", "b", "x", "y", "ls", "rs", "l", 
                                            "move_right", "cam_up", "cam_down", "cam_left", "cam_right",
                                            "note_l", "note_r", "note_a", "note_y", "note_x", "walk", "toggle_hud",
                                            "sprint"};
+bool toggle_on(int button);   // (the Controls page's Toggle column: below, with the page)
 void save() {
     // (one writer at a time: the present's thread, the game's (menu_option_set) and the control bridge's, menu_setting_set)
     static std::mutex save_mu;
@@ -1070,7 +1071,7 @@ void save() {
                 if (alternate >= 0) fprintf(f, ",%d", alternate);
                 fputc('\n', f);
             }
-            if (i < HOS_SW_N) fprintf(f, "toggle_%s=%d\n", bind_names[i], (opts.hold_toggle >> i) & 1);
+            if (i < HOS_SW_N || i == HOS_KEY_SPRINT) fprintf(f, "toggle_%s=%d\n", bind_names[i], toggle_on(i) ? 1 : 0);
             fprintf(f, "key_%s=%d,%d\n", bind_names[i], host->binding(HOS_BIND_KEY, i, 0), host->binding(HOS_BIND_KEY, i, 1));
         }
     };
@@ -1390,6 +1391,16 @@ constexpr int kControls = sizeof controls / sizeof controls[0];   // (then "Rese
 bool keys_only(int i) {
     return i < kControls && ((controls[i].button >= HOS_KEY_MOVE_UP && controls[i].button <= HOS_KEY_CAM_RIGHT) ||
                              controls[i].button == HOS_KEY_WALK);
+}
+// (the controls with a Toggle column: the Switch's buttons but Plus and Minus (opts.hold_toggle, a bit each), and Sprint
+// (opts.sprint_toggle: its index is past an int's bits))
+bool has_toggle(int button) {
+    return (button < HOS_SW_N && button != HOS_SW_PLUS && button != HOS_SW_MINUS) || button == HOS_KEY_SPRINT;
+}
+bool toggle_on(int button) { return button == HOS_KEY_SPRINT ? opts.sprint_toggle != 0 : ((opts.hold_toggle >> button) & 1) != 0; }
+void toggle_set(int button, bool on) {
+    if (button == HOS_KEY_SPRINT) opts.sprint_toggle = on;
+    else opts.hold_toggle = on ? opts.hold_toggle | (1 << button) : opts.hold_toggle & ~(1 << button);
 }
 // a pad input's name on the controller of the button prompts (the Button prompts row's choice; Auto: the face in use),
 // else by its place
@@ -2544,6 +2555,10 @@ void draw_controls(ui::Ctx& c) {
     const char* title = page_row ? page_row->name : sel_i < kControls ? controls[sel_i].name : "Reset to defaults";
     const char* help = listening ? (listening == 1 ? "Press the gamepad button to use. Esc cancels." : "Press the key to use. Esc cancels.")
                        : page_row ? page_row->help
+                       : sel_i < kControls && controls[sel_i].button == HOS_KEY_SPRINT && ccol == kCtlToggle
+                           ? "Toggle for Sprint: On, a press of its key or button starts Sprint and the next ends it; Off, Link "
+                             "sprints only while you hold it. Opening Insert, pressing Plus or Minus or focus loss ends it. Off by "
+                             "default."
                        : sel_i < kControls && controls[sel_i].button == HOS_KEY_SPRINT
                            ? "Link runs while you move and hold the key or the gamepad button, without rolling, talking or "
                              "picking things up. Only with the Controls tab's Sprint row on, "
@@ -2609,10 +2624,10 @@ void draw_controls(ui::Ctx& c) {
         const bool keys = keys_only(i);
         for (int col = kCtlPrimary; col < kCtlColumns; col++) {
             const bool keyboard = col == kCtlKeyboard, toggle = col == kCtlToggle;
-            const bool disabled = (keys && !keyboard) || (toggle && (ctl.button >= HOS_SW_N || ctl.button == HOS_SW_PLUS || ctl.button == HOS_SW_MINUS));
+            const bool disabled = (keys && !keyboard) || (toggle && !has_toggle(ctl.button));
             const float a = col_x[col] + (col == kCtlPrimary ? 0 : 3 * s), b = col_x[col + 1] - (toggle ? 0 : 3 * s);
             const std::string v = disabled ? "-" : keyboard ? keys_text(ctl.button) : toggle
-                ? tx_onoff((opts.hold_toggle >> ctl.button) & 1) : pad_name(host->binding(HOS_BIND_PAD, ctl.button, col));
+                ? tx_onoff(toggle_on(ctl.button)) : pad_name(host->binding(HOS_BIND_PAD, ctl.button, col));
             const bool here = sel && col == (keys ? kCtlKeyboard : ccol);
             const ImVec2 va(a, y), vb(b, y + rh);
             if (here && listening) {   // (waiting for the new input: amber, the outline as a selected value's)
@@ -3690,11 +3705,8 @@ void menu_init() {
                 *r.value = r.value == &opts.output_res ? parse_output(eq + 1) : std::min(std::max(v, r.lo), r.hi);
             }
             if (!strncmp(line, "toggle_", 7))
-                for (int i = 0; i < HOS_SW_N; i++)
-                    if (i != HOS_SW_PLUS && i != HOS_SW_MINUS && !strcmp(line + 7, bind_names[i])) {
-                        const int bit = 1 << i;
-                        opts.hold_toggle = atoi(eq + 1) == 1 ? opts.hold_toggle | bit : opts.hold_toggle & ~bit;
-                    }
+                for (int i = 0; i < HOS_KEY_N; i++)
+                    if (has_toggle(i) && !strcmp(line + 7, bind_names[i])) toggle_set(i, atoi(eq + 1) == 1);
             has_resolution |= !strcmp(line, "resolution");
             has_vibration |= !strcmp(line, "vibration");   // (longshot)
             has_output |= !strcmp(line, "output_res");
@@ -4762,8 +4774,7 @@ void menu_tick() {
                 set_row(r, *r.value + (press[3] ? -r.step : r.step), press[3] ? -1 : 1);
                 changed = true;
             } else if (i >= 0) {
-                const int columns = i < kControls && controls[i].button < HOS_SW_N &&
-                                    controls[i].button != HOS_SW_PLUS && controls[i].button != HOS_SW_MINUS ? kCtlColumns : kCtlToggle;
+                const int columns = i < kControls && has_toggle(controls[i].button) ? kCtlColumns : kCtlToggle;
                 if (ccol >= columns) ccol = kCtlKeyboard;   // (no toggle on pause, map, stick directions or ocarina notes)
                 if ((press[3] || press[4]) && i < kControls && !keys_only(i)) {
                     ccol = (ccol + columns + (press[3] ? -1 : 1)) % columns;
@@ -4775,18 +4786,19 @@ void menu_tick() {
                         host->bind(HOS_BIND_PAD, -1, 0, 0);
                         opts.pad_layout = 0;
                         opts.hold_toggle = 0;
+                        opts.sprint_toggle = 0;
                         if (opts.sprint) apply_sprint_layout(true);   // (the defaults give Sprint nothing)
                         save();
                     }
                     else if (col == kCtlToggle) {
-                        opts.hold_toggle ^= 1 << controls[i].button;
+                        toggle_set(controls[i].button, !toggle_on(controls[i].button));
                         save();
                     }
                     else listening = col == kCtlKeyboard ? 2 : 1, listen_armed = false, listen_end = prof_now() + 6000000000LL;
                     changed = true;
                 }
                 if ((press[8] || press[9]) && i < kControls) {
-                    if (col == kCtlToggle) opts.hold_toggle &= ~(1 << controls[i].button);
+                    if (col == kCtlToggle) toggle_set(controls[i].button, false);
                     else if (col != kCtlKeyboard) {
                         host->bind(HOS_BIND_PAD, controls[i].button, col, -1);
                         opts.pad_layout = detect_pad_layout();

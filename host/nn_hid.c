@@ -1001,6 +1001,18 @@ static int pad_sprint_down(void) {
    while their A is down and for SPRINT_ROLL_GAP_MS after the gap, so a tap shorter than the gap still counts.
    held: SPRINT_KEY | SPRINT_PAD as read now; steered: the left stick pushed; paused: the menu open, or the ocarina waiting
    for a note (A is a note there and the stick bends its pitch), where Sprint holds nothing; now: hos_now_ns. */
+/* Sprint's Toggle (the Controls page's Toggle column for Sprint, HOS_OPT_SPRINT_TOGGLE): toggle on, a press of its key or
+   button (held going from 0 to not 0) starts Sprint and the next ends it; reset ends it, and a press still held across the
+   reset does not start it again. Toggle off: held as it is. The result is sprint_step's held */
+static int sprint_toggle_step(int held, int toggle, int reset) {
+    static int latched, was;
+    const int down = held != 0;
+    if (!toggle || reset) latched = 0;
+    else if (down && !was) latched = !latched;
+    was = down;
+    return toggle ? (latched ? SPRINT_KEY : 0) : held;
+}
+
 volatile uint32_t hos_sprint_press_mask;
 #define SPRINT_ROLL_GAP_MS 50   /* (A let go as the player's own A goes down mid-sprint: a frame at 20 fps) */
 static void sprint_step(uint64_t *buttons, int held, int steered, int paused, int64_t now) {
@@ -1451,7 +1463,13 @@ static void npad_states(Ctx *c) {
         /* Sprint (the Controls page's line; the Controls tab's Sprint row on gives it Shift and the left stick's press): A
            held, only while Sprint's key or button is held and the left stick is pushed (standing still, A would talk, open,
            pick up), started without the roll (sprint_step). The row off (the default): its key and button do nothing */
-        const int sprint_held = sprint_enabled ? sprint_now : 0;
+        /* Sprint's Toggle (the Controls page): a press starts it and the next ends it, ended as the buttons' toggles are
+           (opening Insert, Plus or Minus, the focus lost) */
+        const int sprint_toggle = sprint_enabled && rx_option(HOS_OPT_SPRINT_TOGGLE, 0) == 1;
+        const int sprint_reset = reset || pause != 0 ||
+                                 (sprint_toggle && !game_in_front() &&
+                                  !pads_in_background(getenv("HOS_INPUT_BACKGROUND"), rx_option(4, 0)));
+        const int sprint_held = sprint_toggle_step(sprint_enabled ? sprint_now : 0, sprint_toggle, sprint_reset);
         /* (the ocarina's note wait, as oc_notes left it this read: Sprint lets go) */
         sprint_step(&buttons, sprint_held, steered, menu_open || hos_oc_wait == 1, hos_now_ns());
         __atomic_store_n(&free_camera_axes, axes, __ATOMIC_RELAXED);

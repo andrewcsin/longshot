@@ -72,7 +72,8 @@ def main():
     constants += block(api, "enum { HOS_KEY_MOVE_UP") + ";\n"   # (the keys-only controls, and Sprint)
     constants += block(api, "enum { HOS_OPT_CHEAT_HEARTS") + ";\n"
     constants += block(api, "enum { HOS_OPT_HOLD_TOGGLE") + ";\n"
-    constants += block(api, "enum { HOS_OPT_SPRINT") + ";\n"   # (the Gameplay tab's Sprint row: the fixture's rx_option says on)
+    constants += block(api, "enum { HOS_OPT_SPRINT = ") + ";\n"   # (the Controls tab's Sprint row: the fixture's rx_option says on)
+    constants += block(api, "enum { HOS_OPT_SPRINT_TOGGLE") + ";\n"   # (Sprint's Toggle: the fixture's rx_option says off)
     constants += block(api, "enum { HOS_BIND_PAD") + ";\n"   # (the live input's !bind)
     constants += block(api, "enum { HOS_OPT_WALK_MODE") + ";\n"   # (the Walk key's rows: read_input asks for them)
     for name in ("STATE_SIZE", "NPAD_NO1", "ATTR_CONNECTED"):
@@ -90,6 +91,7 @@ def main():
     cheat_state += "\nstatic volatile LONG sprint_on = 1;\n"
     cheat_state += "\nvolatile uint32_t hos_sprint_press_mask;\n"
     cheat_state += re.search(r"^#define SPRINT_ROLL_GAP_MS [^\n]*", hid, re.M).group(0) + "\n"
+    cheat_state += block(hid, "static int sprint_toggle_step(") + "\n"   # (npad_states': Sprint's Toggle)
     cheat_state += block(hid, "static void sprint_step(")   # (npad_states': A held, without the roll)
     cheat_spies = """
 volatile int hos_oot_live_action;

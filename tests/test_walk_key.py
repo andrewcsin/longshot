@@ -140,6 +140,7 @@ static int sprint_now;
 enum { SPRINT_KEY = 1, SPRINT_PAD = 2 };
 static int pad_sprint_down(void) { return 0; }
 static int sprint_read(void) { return sprint_now; }
+static int sprint_frame_read(void) { return sprint_frame; }   /* (read_input sets it; npad_states, not cut here, reads it) */
 /* a controller's sticks and the captured mouse as the right stick, as a case sets them */
 static int32_t pad_stick[4], mouse_right[2];
 static int mouse_captured;

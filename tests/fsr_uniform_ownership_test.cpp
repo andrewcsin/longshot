@@ -105,7 +105,6 @@ void texture_complete_writes(uint64_t){}   // (vk_texture.cpp: the finished writ
 namespace fps_stats { enum RenderPart { kRtWork, kRtGpu, kRtIdle }; }
 struct FpsRtWait { explicit FpsRtWait(int) {} ~FpsRtWait() {} };   // (vk_fps.h: the FPS counter's render lane, a scope)
 uint64_t completed(){return 0;}
-uint64_t completed_for_recording(){return completed();}   // (RX_VK_SUBMIT_BATCH: a later part's cached reading; the same here)
 // (RX_VK_SUBMIT_BATCH: a slot free again by its recording's number on the recordings' timeline, gpu/vk/vk_replay.cpp's
 // slot_free_by_seq, the real one below. rec_gpu: how far the GPU is on that timeline; need_flushed: the batch a held submit
 // with such a number is in, which must be sent before its wait)

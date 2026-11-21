@@ -83,6 +83,8 @@ int hos_ini_option(const char *key, int otherwise) {   /* (frame_rate_cap=: the 
 volatile uint64_t hos_gfx_module = MOD;
 volatile int hos_fixed_resolution, hos_dynres_runs, hos_scene_rgba16f;
 volatile uint32_t hos_fixed_scale_bits;
+static int res_scale_env;   /* (HOS_RES_SCALE as read at the start, host/nn_vi.c hos_vi_env: not set) */
+static float res_scale;
 volatile float hos_text_scale, hos_camera_scale;
 @OPTS@
 static int live_cap = -2;   /* (the Game frame rate cap row changed in play: HOS_OPT_FPS_CAP's answer, -1 the renderer not up) */

@@ -55,6 +55,8 @@ volatile uint64_t hos_gfx_module = MODULE, hos_res_module, hos_step_probe = 0x20
 volatile int hos_fixed_resolution, hos_dynres_runs, hos_scene_rgba16f;
 volatile float hos_text_scale, hos_camera_scale;
 volatile uint32_t hos_frame_seconds_bits, hos_fixed_scale_bits;
+static int res_scale_env;  // (HOS_RES_SCALE as read at the start, host/nn_vi.c hos_vi_env: not set)
+static float res_scale;
 volatile int64_t hos_acquire_slept_ns;
 volatile int hos_fps_timing;
 void InterlockedAdd64(volatile int64_t*, int64_t) {}

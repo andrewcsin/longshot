@@ -299,6 +299,15 @@ volatile int hos_fixed_resolution = 0;   /* (the lifted code reads these: nx2/oo
 volatile uint32_t hos_fixed_scale_bits = 0x3f800000;   /* (HOS_RES_SCALE: the fixed path's scale) */
 volatile int hos_dynres_runs = 0;   /* (the dynamic path's frames: it fills fields the 3D reads, +8 +16 +168) */
 volatile float hos_text_scale = 1.0f;   /* (the letters' clock of a text pane, f_80b1e140: nx2/oot_patches.py) */
+/* HOS_RES_SCALE=<scale>: the fixed path's scale, over the Insert menu's Resolution. Read and parsed once, by game_main
+   before the game's threads (hos_vi_env): realtime_step, at every present, applies the value kept */
+static int res_scale_env;
+static float res_scale;
+void hos_vi_env(void) {
+    const char *e = getenv("HOS_RES_SCALE");
+    res_scale_env = e != NULL;
+    res_scale = e ? (float)atof(e) : 0.0f;
+}
 /* The Insert menu's Text speed (0 Normal, 1 2x, 2 4x, 3 Instant), HOS_TEXT_SPEED=<0..3> over it: what the time of a letter
    animation's step is multiplied by. Instant: the page at once, as the game's own skip on A */
 static float text_scale(const char *env, int menu) {
@@ -471,21 +480,12 @@ static void realtime_step(int64_t now) {
     }
     hos_camera_scale = camera_scale(rx_option(HOS_OPT_CAMERA_SPEED, 100));
     hos_scene_rgba16f = rx_option(HOS_OPT_HDR_TONEMAP, 0) != 0;
-    {   /* (the Insert menu's Resolution: the fixed path's scale in 1/10000, live; HOS_RES_SCALE
-           below stays over it. Whether it is set is read once: it was a getenv at every present while the row is set) */
-        static int res_env = -1;
-        if (res_env < 0) res_env = getenv("HOS_RES_SCALE") != NULL;
+    {   /* (the Insert menu's Resolution: the fixed path's scale in 1/10000, live; HOS_RES_SCALE, read at the start, stays
+           over it: hos_vi_env) */
         const int scale = rx_option(3, 0);
-        if (scale > 0 && !res_env) {
-            const float v = scale / 10000.0f;
+        if (res_scale_env || scale > 0) {
+            const float v = res_scale_env ? res_scale : scale / 10000.0f;
             memcpy((void *)&hos_fixed_scale_bits, &v, 4);
-        }
-    }
-    {
-        static int read_scale;
-        if (!read_scale) {
-            read_scale = 1;
-            if (getenv("HOS_RES_SCALE")) { float v = (float)atof(getenv("HOS_RES_SCALE")); memcpy((void *)&hos_fixed_scale_bits, &v, 4); }
         }
     }
     {   /* HOS_RES_LOG=1: the 3D's scale every 300 presents. +0xe20: flags (bit 3: 0.75, bit 4: 0.5 in place of the scale),

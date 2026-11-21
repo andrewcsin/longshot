@@ -418,14 +418,16 @@ static void dec_finalize(Ctx *c) {
     free(d);
     set_host(ARG(0), DEC_MAGIC, NULL);
 }
+/* HOS_VIDEO_RGBA=1: every decoded picture converted to RGBA at once. Read once, by game_main before the game's threads
+   (hos_video_env): the decoders read it without a shared lock, and getenv walked the environment for every picture */
+static int force_rgba;
+void hos_video_env(void) { force_rgba = env_on("HOS_VIDEO_RGBA"); }
 /* a decoded frame into the queue as NV12, deferring RGBA to pool_rgba() unless eager conversion is forced */
 static void queue_frame(Dec *d, const AVFrame *f) {
     const int w = f->width, h = f->height;
     if (w <= 0 || h <= 0) return;
     const int nv12_src = f->format == AV_PIX_FMT_NV12;
     const int yuv420 = f->format == AV_PIX_FMT_YUV420P || f->format == AV_PIX_FMT_YUVA420P;
-    static int force_rgba = -1;   /* (read once: it was a getenv for every decoded picture) */
-    if (force_rgba < 0) { const char *rgba_env = getenv("HOS_VIDEO_RGBA"); force_rgba = rgba_env && !env_value_off(rgba_env); }
     const int lazy_rgba = !force_rgba && (nv12_src || yuv420);
     if (!lazy_rgba && (!d->sws || d->sws_w != w || d->sws_h != h || d->sws_fmt != f->format)) {
         if (d->sws) sws_freeContext(d->sws);

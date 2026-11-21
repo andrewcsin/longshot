@@ -3351,10 +3351,11 @@ Texture* texture_touch(Texture* tex, bool for_sampling) {
         }
         return tex;
     }
-    static const bool log_partial = env_on("RX_VK_LOG_PARTIAL");   // (read once: it was a getenv at every partial upload)
-    if (partial && log_partial) {
+    if (partial) {
+        // (read once, by the first partial upload: it was a getenv at every one; a whole upload never gets here)
+        static const bool log_partial = env_on("RX_VK_LOG_PARTIAL");
         static int logged;
-        if (logged++ < 200) {
+        if (log_partial && logged++ < 200) {
             char line[512];
             int n = snprintf(line, sizeof line, "vk: partial upload %#llx %ux%ux%u x%u levels %u NVN %#x size %llu flags %#x:",
                              (unsigned long long)tex->gpu, tex->width, tex->height, tex->depth, tex->layers, tex->levels,

@@ -62,6 +62,8 @@ int hos_ini_option(const char *key, int otherwise) { (void)key; return otherwise
 volatile uint64_t hos_gfx_module = MOD;
 volatile int hos_fixed_resolution, hos_dynres_runs, hos_scene_rgba16f;
 volatile uint32_t hos_fixed_scale_bits;
+static int res_scale_env;   /* (HOS_RES_SCALE as read at the start, host/nn_vi.c hos_vi_env: not set) */
+static float res_scale;
 volatile float hos_text_scale, hos_camera_scale;
 @OPTS@
 int rx_option(int id, int otherwise) { return id == 0 && getenv("T_PER_FRAME") ? 0 : otherwise; }

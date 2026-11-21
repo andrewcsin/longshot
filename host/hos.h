@@ -158,6 +158,11 @@ int hos_ab_frame(int64_t from_ns, int64_t to_ns);
 void hos_ab_start(void);     /* (hos_main.c, before the game's threads) */
 void hos_ab_present(void);   /* (rx_nvn_present: the host's per-side sums) */
 void hos_ab_end(void);       /* (hos_close_finish: their line in the log) */
+/* (hos_main.c's game_main, once the environment is set and before the game's threads) switches the game's threads read without
+   a lock, at every call: HOS_NO_MOVIES (nn_fs.c), HOS_VIDEO_RGBA (nn_video.c), HOS_RES_SCALE (nn_vi.c) */
+void hos_fs_env(void);
+void hos_video_env(void);
+void hos_vi_env(void);
 /* (longshot) the profiling mode (host/profiling.c, HOS_PROFILE=1): its folder (NULL: off), its switches set (after
    longshot_env.txt), its threads started (hos_prof_start), a timed event into its events.txt, and a sampler's line written
    (packed with HOS_SAMPLE_PACKED) */

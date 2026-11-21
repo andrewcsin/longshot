@@ -2225,6 +2225,9 @@ static int game_main(int argc, char **argv) {
         return 2;
     }
     if (env_on("HOS_TRACE")) hos_trace = 1;
+    hos_fs_env();      /* (HOS_NO_MOVIES, host/nn_fs.c) */
+    hos_video_env();   /* (HOS_VIDEO_RGBA, host/nn_video.c) */
+    hos_vi_env();      /* (HOS_RES_SCALE, host/nn_vi.c) */
     if (env_on("HOS_HLE_STATS")) {
         void hos_hle_stats_start(void);
         hos_hle_stats_start();

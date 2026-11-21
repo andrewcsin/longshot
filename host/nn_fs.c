@@ -368,6 +368,11 @@ static int fs_trace(void) {
     if (on < 0) on = env_on("HOS_FS_TRACE");
     return on;
 }
+/* (mkw-recomp) HOS_NO_MOVIES=1: MKW's WebM movies (cup openings, billboards, emblems) are not found, and the game goes on
+   without them (decoded by nn_video.c otherwise). Read once, by game_main before the game's threads (hos_fs_env): OpenFile
+   reads it without a lock, and the C runtime's getenv walks the whole environment at every call */
+static int no_movies;
+void hos_fs_env(void) { no_movies = env_on("HOS_NO_MOVIES"); }
 /* OpenFile(FileHandle*, char const* path, int mode): mode bit 0 read, bit 1 write, bit 2 append */
 HLE(_ZN2nn2fs8OpenFileEPNS0_10FileHandleEPKci) {
     char path[HOS_FS_PATH];
@@ -387,11 +392,7 @@ HLE(_ZN2nn2fs8OpenFileEPNS0_10FileHandleEPKci) {
     }
     int want_write = (ARG(2) & 6) != 0;
     if (want_write && !writable) { if (away) hos_vcore_back(); RET(R_PATH_NOT_FOUND); return; }
-    /* (mkw-recomp) HOS_NO_MOVIES=1: MKW's WebM movies (cup openings, billboards, emblems) are not found, and the
-       game goes on without them (decoded by nn_video.c otherwise). Read once, at the first OpenFile that gets here: it
-       holds for the run, and the C runtime's getenv walks the whole environment at every call */
-    static int no_movies = -1;
-    if (no_movies < 0) no_movies = env_on("HOS_NO_MOVIES");
+    /* (HOS_NO_MOVIES=1, read at the start: no_movies) */
     if (!want_write && no_movies) {
         const size_t n = strlen(g);
         if (n > 5 && !_stricmp(g + n - 5, ".webm")) {

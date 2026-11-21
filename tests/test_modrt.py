@@ -101,6 +101,7 @@ def build(cc, out, extra=()):
             "host/modapi/recipes.c", "host/modapi/together.c", "host/modapi/net.c", "host/modapi/inspect.c",
             "host/modapi/system.c", "host/modapi/memory.c", "host/modapi/hooks.c", "host/modapi/audio.c",
             "host/modapi/sourcemap.c", "host/modapi/testing.c", "host/modapi/watch.c", "host/mod_watch.c",
+            "host/modapi/control_mods.c",
             "host/mod_content.c", "host/mod_content_pack.c", "host/mod_ainb.c", "host/mod_ainb_model.c", "host/mod_ainb_add.c", "host/mod_archive.c", "host/broker_grants.c", "host/mod_json.c", "host/mod_manifest.c", "host/mod_resolve.c",
             "host/png_decode.c", "host/mod_read.c", "host/mod_text.c", "host/mod_patch.c", "host/byml.c", "host/restbl.c",
             # (content.c's skins, models and animations: docs/modding/assets.md)

@@ -6,7 +6,8 @@ the integer reads and writes, concat, compare, indexOf), fs (read, write, append
 and their errors' codes), zlib (Python's raw deflate, zlib and gzip data inflated, a round trip each, crc32) and
 crypto's sha256; zstd (the zstd command's frames, with and without a dictionary, when it is there), the 64-bit, float and
 readUIntLE/BE reads, a file opened and read in parts, and node:module's createRequire. The game's own deflate output must
-inflate in Python's zlib to the same text.
+inflate in Python's zlib to the same text. host.js's readLine (natives.c's, under the game) and isTTY, which `longshot
+mod allow` asks with, give the same lines from a pipe in both.
 
 Needs Node (skipped without it).
 
@@ -30,6 +31,15 @@ ROOT = Path(__file__).resolve().parents[1]
 FIXTURE = ROOT / "tests" / "modtool_shim_fixture.js"
 RUN_ALL_ARGS = ["--cc", "gcc"]
 TEXT = ("Longshot's mod tools: " + "the quick brown fox jumps over the lazy dog. " * 40 + "日本語 😀\n")
+
+
+READ_LINES = """import host from "./host.js";
+export async function main() {
+  const got = [host.readLine(), host.readLine(), host.readLine(), host.isTTY(0)];
+  process.stdout.write(JSON.stringify(got) + "\\n");
+  return 0;
+}
+"""
 
 
 def node_exe():
@@ -102,12 +112,33 @@ def main():
         if zlib.decompress(made, -15).decode("utf-8") != TEXT:
             failures.append("the game's deflateRawSync output does not inflate to the text in Python's zlib")
             print("FAIL:", failures[-1])
+        # (host.js's readLine and isTTY, `longshot mod allow`'s question: the game's natives.c readLine and Node's, the
+        #  same lines from a pipe, its end said as null, no terminal)
+        lib2 = tmp / "sdk2" / "tools" / "lib"
+        lib2.mkdir(parents=True)
+        for name in ("host.js", "host-game.js", "host-node.js"):
+            shutil.copy(ROOT / "modapi" / "packages" / "mod-tools" / "lib" / name, lib2 / name)
+        (lib2 / "game-cli.js").write_text(READ_LINES, encoding="utf-8")
+        (tmp / "sdk2" / "sdk.json").write_text("{}")
+        typed = "first line\r\nsecond 日本\n"
+        g = subprocess.run([str(exe), "mod"], input=typed, capture_output=True, text=True, encoding="utf-8", timeout=60,
+                           env={**os.environ, "LONGSHOT_SDK": str(tmp / "sdk2")})
+        n = subprocess.run([node, "--input-type=module", "-e",
+                            "const m = await import(process.argv[1]); process.exitCode = await m.main([]);",
+                            (lib2 / "game-cli.js").as_uri()], input=typed, capture_output=True, text=True, encoding="utf-8",
+                           timeout=60)
+        want_lines = ["first line", "second 日本", None, False]
+        for who, r in (("game", g), ("node", n)):
+            got_lines = json.loads(r.stdout) if r.returncode == 0 and r.stdout.strip() else None
+            if got_lines != want_lines:
+                failures.append("host.readLine (%s): %r, want %r (%s)" % (who, got_lines, want_lines, r.stderr[-1000:]))
+                print("FAIL:", failures[-1])
         if failures:
             return 1
     if "zstd" not in got:
         print("note: no zstd command: zlib.zstdDecompressSync was not compared")
     print("PASS: the game's node:* subset (path posix and win32, Buffer, fs, zlib, zstd, crypto, module) answers as Node "
-          "does on the fixtures")
+          "does on the fixtures, and host.js's readLine and isTTY the same in both")
     return 0
 
 

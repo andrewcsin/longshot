@@ -1182,6 +1182,9 @@ int modcache_path(const char *name, char *path, size_t cap, int make) {
     return 1;
 }
 
+/* (the control bridge's subscribe mod_log: control_mods.c hands each mod's line to it) */
+static void ctl_sink(const char *id, const char *level, const char *text) { (void)id, (void)level, (void)text; }
+
 int main(void) {
     char line[4096];
     setvbuf(stdout, NULL, _IOLBF, 0);
@@ -1522,6 +1525,41 @@ int main(void) {
             printf("reload %d\n", modrt_dev_request(argv[1]));
         } else if (!strcmp(c, "devmode") && argc == 2) {
             modrt_dev_set(atoi(argv[1]));
+        } else if (!strcmp(c, "setenv") && argc == 3) {   /* setenv <name> <value>: the game's environment */
+            setenv(argv[1], argv[2], 1);
+        } else if (!strcmp(c, "unsetenv") && argc == 2) {
+            unsetenv(argv[1]);
+        } else if (!strcmp(c, "ctlon")) {   /* (the control bridge on: its mod commands' frame, host/modapi/control_mods.c) */
+            modrt_control_start(ctl_sink);
+            printf("ctlon %d\n", game_phase_add(GAME_PHASE_ACQUIRE, 40, modrt_control_frame, NULL) != 0);
+        } else if (!strcmp(c, "ctlevalon")) {
+            printf("evalon %d\n", modrt_control_eval_on());
+        } else if (!strcmp(c, "ctlask") && argc == 4) {   /* ctlask <cmd> <mod> <file|->: the bridge's mod_restart/test/eval */
+            char *arg = NULL;
+            size_t n = 0;
+            if (strcmp(argv[3], "-")) {
+                FILE *f = fopen(argv[3], "rb");
+                if (f) {
+                    arg = (char *)calloc(1, 70000);
+                    n = arg ? fread(arg, 1, 69999, f) : 0;
+                    fclose(f);
+                }
+            }
+            char code[24] = "", why[400] = "";
+            const int t = modrt_control_ask(argv[1], argv[2], arg, n, code, sizeof code, why, sizeof why);
+            printf("ask %d %s %s\n", t, t ? "-" : code, t ? "-" : why);
+            free(arg);
+        } else if (!strcmp(c, "ctlwait") && argc == 3) {   /* ctlwait <ticket> <frames>: its reply, frames stepped meanwhile */
+            char *json = NULL, code[24] = "", why[400] = "";
+            int r = 0;
+            for (int k = 0; k <= atoi(argv[2]) && !(r = modrt_control_job(atoi(argv[1]), &json, code, sizeof code, why, sizeof why)); k++)
+                step();
+            if (r > 0) printf("job 1 {%s}\n", json ? json : "");
+            else if (r < 0) printf("job -1 %s %s\n", code, why);
+            else printf("job 0\n");
+            free(json);
+        } else if (!strcmp(c, "ctldrop") && argc == 2) {
+            modrt_control_drop(atoi(argv[1]));
         } else if (!strcmp(c, "watchstart") && argc == 3) {
             printf("watchstart %d\n", modrt_watch_start(argv[1], argv[2], watch_changed, NULL));
         } else if (!strcmp(c, "watchcontent") && argc == 3) {

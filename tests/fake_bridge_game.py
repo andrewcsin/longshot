@@ -1,6 +1,8 @@
 """A stand-in for the game behind `longshot mod`'s commands (tests/test_modtool_cli.py): the control bridge's protocol
-(host/control.c; docs/dev/reference/control-bridge.md) on a Unix socket, with the mods capability, as far as the commands
-use it. Standard library only.
+(host/control.c; docs/dev/reference/control-bridge.md) on a Unix socket, with the mods capability (mods, mod_reload,
+mod_logs, mod_restart, mod_test, mod_eval: eval answers only with HOS_CONTROL_EVAL=1, as the game's gate) and the
+commands the client forwards (shot, press, stick, sequence, teleport, wait), as far as the commands use them. Standard
+library only.
 
     fake_bridge_game.py [args...]   as the game exe `longshot mod run` starts: HOS_CONTROL names the socket; the
                                     arguments and the dev run's switches are written to <game>/logs/fake-run.json, the
@@ -43,7 +45,40 @@ def serve(path, record):
             out = {"id": rid, "ok": True, "frame": 100}
             if cmd == "status":
                 out.update({"protocol": 1, "fps": 60.0, "state": "play", "version": "0.0-fake", "pid": os.getpid(),
-                            "dev": True, "capabilities": ["mods"]})
+                            "dev": True, "capabilities": ["mods"], "modCommands": ["mods", "mod_reload", "mod_logs",
+                                                                                   "mod_restart", "mod_test", "mod_eval"],
+                            "eval": os.environ.get("HOS_CONTROL_EVAL") == "1"})
+            elif cmd in ("mod_restart", "mod_test", "mod_eval") and req.get("mod") != "tester/heart-test":
+                out = {"id": rid, "ok": False, "frame": 100, "error": "refused", "message": "no mod %s in this game" % req.get("mod")}
+            elif cmd == "mod_restart":
+                out.update({"mod": req["mod"], **({"relaunching": True} if req.get("manifest") else {"state": "running"})})
+            elif cmd == "mod_test":
+                out.update({"mod": req["mod"], "results": {"where": "game", "live": True, "passed": 1, "failed": 0, "skipped": 0,
+                            "exit": 0, "mods": [{"mod": req["mod"], "tests": [{"file": "test/main.test.ts",
+                                                                                "name": "live: %s" % req.get("filter"),
+                                                                                "status": "passed"}]}]}})
+            elif cmd == "mod_eval":
+                if os.environ.get("HOS_CONTROL_EVAL") != "1":
+                    out = {"id": rid, "ok": False, "frame": 100, "error": "refused",
+                           "message": 'eval refused by the gate "HOS_CONTROL_EVAL": not set'}
+                elif "throw" in req.get("code", ""):
+                    out.update({"mod": req["mod"], "value": None, "error": {"message": "Error: boom", "stack": "Error: boom\n"
+                                "    at <eval> (/longshot-eval-1.ts:1:7)"}, "lines": [], "linesCut": 0})
+                else:
+                    out.update({"mod": req["mod"], "value": {"code": req.get("code")}, "error": None,
+                                "lines": [{"level": "info", "text": "said in eval"}], "linesCut": 0})
+            elif cmd == "shot":
+                out.update({"path": req.get("path") or str(GAME / "shots" / "shot-1.png"), "present": 101, "width": 640,
+                            "height": 360})
+            elif cmd in ("press", "stick", "sequence"):
+                out.update({"start": 101, "end": 101 + int(req.get("frames") or 8)})
+            elif cmd == "teleport":
+                if "to" not in req:
+                    out["destinations"] = [{"index": 0, "child": "FieldA_Child", "adult": None}]
+                else:
+                    out.update({"sent": True, "map": "FieldA_Child", "accepted": True})
+            elif cmd == "wait":
+                out["frame"] = 150
             elif cmd == "mods":
                 out.update({"dev": True, "mods": MODS, "prompt": {"mod": "tester/heart-test", "kind": "start"}})
             elif cmd == "mod_reload":
@@ -107,7 +142,8 @@ def main():
         return 0
     path = os.environ.get("HOS_CONTROL")
     record = {"args": sys.argv[1:], "env": {k: os.environ.get(k) for k in ("HOS_CONTROL", "HOS_SANDBOX", "HOS_MODS_LIST",
-                                                                          "HOS_T_LAUNCH", "HOS_CONTROL_MEM")},
+                                                                          "HOS_T_LAUNCH", "HOS_CONTROL_MEM",
+                                                                          "HOS_CONTROL_EVAL")},
               "cwd": os.getcwd()}
     (GAME / "logs").mkdir(exist_ok=True)
     (GAME / "logs" / "fake-run.json").write_text(json.dumps(record))

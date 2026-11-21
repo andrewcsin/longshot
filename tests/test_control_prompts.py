@@ -11,7 +11,8 @@ What holds it, read from the sources:
 - The permission prompt's answer (mod_prompt_answer) is fed by the menu's unscripted presses, its pad() (hos_pad_raw) and
   the mouse; nothing else calls modrt_prompt_answer but the host's table for the menu.
 - The bridge names no prompt, grant or trust function, and its game (HosControlGame) has no member that answers, grants or
-  accepts; the game glue of its mod commands calls only the listing, reload and log functions named here.
+  accepts; the game glue of its mod commands calls only the listing, reload, log and job functions named here, and the
+  jobs (host/modapi/control_mods.c: mod_restart, mod_test, mod_eval) call no prompt answer, grant or trust function.
 
 python -I -B tests/test_control_prompts.py
 """
@@ -22,9 +23,14 @@ sys.path.insert(0, str(Path(__file__).resolve().parent))   # (tests/srccut.py: p
 from srccut import block   # noqa: E402
 
 ROOT = Path(__file__).resolve().parents[1]
-# (what the bridge's game glue may call of the mod runtime: listing, reload and the log; host/modapi/control_mods.c)
+# (what the bridge's game glue may call of the mod runtime: listing, reload, the log and the jobs (mod_restart, mod_test,
+#  mod_eval); host/modapi/control_mods.c)
 MODRT_ALLOWED = {"modrt_control_start", "modrt_control_frame", "modrt_control_mods", "modrt_control_reload",
-                 "modrt_control_logs", "modrt_dev_mode"}
+                 "modrt_control_logs", "modrt_dev_mode", "modrt_control_ask", "modrt_control_job", "modrt_control_drop",
+                 "modrt_control_eval_on"}
+# (what the jobs may never call: the prompt's answer, a grant, the trust file, the code's acceptance)
+JOBS_FORBIDDEN = re.compile(r"\b(modrt_prompt_answer|modrt_permission_set|modrt_rows_granted|modrt_grants_hook|mods_trust_\w+|"
+                            r"trust_keep|hos_broker_trust_set)\s*\(")
 
 
 def code_only(text):
@@ -93,6 +99,10 @@ def main():
     called = set(re.findall(r"\b(modrt_\w+|mods_\w+|trust_\w+)\s*\(", control))
     check("the bridge's game glue calls only the mod runtime's listing, reload and log", called <= MODRT_ALLOWED,
           " ".join(sorted(called - MODRT_ALLOWED)))
+
+    jobs = code_only(read("host/modapi/control_mods.c"))
+    check("the bridge's mod jobs (restart, live tests, eval) answer no prompt and grant or accept nothing",
+          not JOBS_FORBIDDEN.search(jobs), " ".join(sorted(set(m.group(1) for m in JOBS_FORBIDDEN.finditer(jobs)))))
 
     for f in failures:
         print("FAIL:", f)

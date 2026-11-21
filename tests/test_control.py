@@ -3,7 +3,9 @@ host/control.c (HOS_CONTROL_NO_GAME: no game behind it) and drives it as a clien
 commands, oversized lines, clients that disconnect mid-command or never read, too many clients, the socket's mode, a file
 in the way (Linux) or the pipe's name and DACL (Windows), quit, relaunch (refused by a game that cannot, and the
 socket let go of before the game's relaunch runs), guest memory at each HOS_CONTROL_MEM level, and the mods' commands
-(status's pid, dev and capabilities, the discovery file, mods, mod_reload, mod_logs, subscribe mod_log). Linux
+(status's pid, dev, capabilities, mod commands and eval, the discovery file, mods, mod_reload, mod_logs, subscribe mod_log,
+and the game's jobs mod_eval, mod_test and mod_restart: asked, refused with the game's gate, answered once done, let go
+past their timeout). Linux
 drives the Unix socket, Windows the named pipe.
 
 python -I -B tests/test_control.py [--cc gcc] [--source-root OTHER_CHECKOUT]

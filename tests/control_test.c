@@ -281,6 +281,33 @@ static char *fake_mod_logs(const char *id, int max) {
     return c;
 }
 
+/* (mod_restart, mod_test, mod_eval: the game's jobs) the fake refuses an eval whose code says "refuse" with a gate's
+   words, never finishes one that says "forever", and finishes the others after a few polls */
+static int jobs_asked, jobs_dropped, job_polls[64], job_forever[64];
+static char job_args[64][200];
+static int fake_mod_ask(const char *cmd, const char *id, const char *arg, size_t arg_len, char *code, size_t code_cap,
+                        char *why, size_t why_cap) {
+    (void)arg_len;
+    if (strcmp(id, "local/x")) return snprintf(code, code_cap, "refused"), snprintf(why, why_cap, "no mod %s in this game", id), 0;
+    if (!strcmp(cmd, "mod_eval") && arg && strstr(arg, "refuse"))
+        return snprintf(code, code_cap, "refused"), snprintf(why, why_cap, "eval refused by the gate \"dev mode\": test"), 0;
+    if (jobs_asked >= 63) return snprintf(code, code_cap, "busy"), snprintf(why, why_cap, "full"), 0;
+    const int t = ++jobs_asked;
+    snprintf(job_args[t], sizeof job_args[t], "%s %s", cmd, arg ? arg : "-");
+    job_forever[t] = arg && strstr(arg, "forever") != NULL;
+    return t;
+}
+static int fake_mod_job(int ticket, char **json, char *code, size_t code_cap, char *why, size_t why_cap) {
+    (void)code, (void)code_cap, (void)why, (void)why_cap;
+    if (ticket < 1 || ticket > jobs_asked) return snprintf(code, code_cap, "failed"), snprintf(why, why_cap, "gone"), -1;
+    if (job_forever[ticket] || ++job_polls[ticket] < 3) return 0;
+    *json = (char *)malloc(200);
+    if (*json) snprintf(*json, 200, "\"mod\":\"local/x\",\"job\":\"%s\",\"value\":2", job_args[ticket]);
+    return 1;
+}
+static void fake_mod_drop(int ticket) { (void)ticket, jobs_dropped++; }
+static int fake_eval_on(void) { return 1; }
+
 static void *game_thread(void *unused) {
     (void)unused;
     for (;;) {
@@ -513,6 +540,7 @@ static void mods_case(const char *folder) {
     static char discovery[1200];
     snprintf(discovery, sizeof discovery, "%s/control.json", folder);
     game.dev = fake_dev, game.mods = fake_mods, game.mod_reload = fake_mod_reload, game.mod_logs = fake_mod_logs;
+    game.mod_ask = fake_mod_ask, game.mod_job = fake_mod_job, game.mod_drop = fake_mod_drop, game.mod_eval_on = fake_eval_on;
     game.discovery = discovery;
     transport_name(folder, "mods");
     CHECK(hos_control_serve(sock_path, &game));
@@ -526,14 +554,17 @@ static void mods_case(const char *folder) {
     const long pid = (long)getpid();
 #endif
     CHECK(num_after(line, "\"pid\":") == pid && strstr(line, "\"dev\":true") && strstr(line, "\"capabilities\":[\"mods\"]"));
-    puts("PASS: status says the pid, dev mode and the mods capability");
+    CHECK(strstr(line, "\"modCommands\":[\"mods\",\"mod_reload\",\"mod_logs\",\"mod_restart\",\"mod_test\",\"mod_eval\"]") &&
+          strstr(line, "\"eval\":true"));
+    puts("PASS: status says the pid, dev mode and the mods capability, its mod commands and that eval is on");
     FILE *f = fopen(discovery, "rb");
     CHECK(f);
     char text[2000] = "";
     CHECK(fread(text, 1, sizeof text - 1, f) > 0);
     fclose(f);
     CHECK(num_after(text, "\"pid\":") == pid && strstr(text, "\"protocol\":1") && strstr(text, "\"socket\":") &&
-          strstr(text, "\"capabilities\":[\"mods\"]") && strstr(text, "\"version\":\"test\""));
+          strstr(text, "\"capabilities\":[\"mods\"]") && strstr(text, "\"version\":\"test\"") &&
+          strstr(text, "\"modCommands\":[") && strstr(text, "\"mod_eval\"") && strstr(text, "\"eval\":true"));
     puts("PASS: the discovery file names the socket, the pid and the capabilities");
     ask(c, "{\"id\":2,\"cmd\":\"mods\"}\n", "2", line, sizeof line, 2000);
     CHECK(strstr(line, "\"ok\":true") && strstr(line, "\"mods\":[{\"id\":\"local/x\"") && strstr(line, "\"prompt\":{\"mod\":\"local/x\"") &&
@@ -566,6 +597,27 @@ static void mods_case(const char *folder) {
     ask(c, "{\"id\":9,\"cmd\":\"subscribe\",\"events\":[\"present\"],\"mod\":\"local/x\"}\n", "9", line, sizeof line, 2000);
     CHECK(strstr(line, "\"error\":\"bad_request\""));
     puts("PASS: subscribe mod_log streams one mod's lines");
+    /* the jobs: asked of the game, answered once done; a refusal said with the game's code and words */
+    ask(c, "{\"id\":20,\"cmd\":\"mod_eval\",\"mod\":\"local/x\"}\n", "20", line, sizeof line, 2000);
+    CHECK(strstr(line, "\"error\":\"bad_request\"") && jobs_asked == 0);
+    ask(c, "{\"id\":21,\"cmd\":\"mod_eval\",\"mod\":\"local/x\",\"code\":\"refuse\"}\n", "21", line, sizeof line, 2000);
+    CHECK(strstr(line, "\"error\":\"refused\"") && strstr(line, "the gate \\\"dev mode\\\""));
+    ask(c, "{\"id\":22,\"cmd\":\"mod_eval\",\"mod\":\"local/x\",\"code\":\"export default 1 + 1\"}\n", "22", line, sizeof line, 4000);
+    CHECK(strstr(line, "\"ok\":true") && strstr(line, "\"job\":\"mod_eval export default 1 + 1\"") && strstr(line, "\"value\":2"));
+    puts("PASS: mod_eval asks the game, refuses with the game's gate, answers once the game's job is done");
+    ask(c, "{\"id\":23,\"cmd\":\"mod_test\",\"mod\":\"local/x\",\"filter\":\"hearts\"}\n", "23", line, sizeof line, 4000);
+    CHECK(strstr(line, "\"ok\":true") && strstr(line, "\"job\":\"mod_test hearts\""));
+    ask(c, "{\"id\":24,\"cmd\":\"mod_restart\",\"mod\":\"local/x\"}\n", "24", line, sizeof line, 4000);
+    CHECK(strstr(line, "\"ok\":true") && strstr(line, "\"job\":\"mod_restart -\""));
+    ask(c, "{\"id\":25,\"cmd\":\"mod_restart\",\"mod\":\"local/x\",\"manifest\":true}\n", "25", line, sizeof line, 2000);
+    CHECK(strstr(line, "\"error\":\"unavailable\""));   /* (this fake cannot start again: relaunch's case has that) */
+    ask(c, "{\"id\":26,\"cmd\":\"mod_test\",\"mod\":\"local/nope\"}\n", "26", line, sizeof line, 2000);
+    CHECK(strstr(line, "\"error\":\"refused\"") && strstr(line, "no mod local/nope"));
+    const int dropped = jobs_dropped;
+    ask(c, "{\"id\":27,\"cmd\":\"mod_eval\",\"mod\":\"local/x\",\"code\":\"forever\",\"timeout\":0.2}\n", "27", line,
+        sizeof line, 4000);
+    CHECK(strstr(line, "\"error\":\"timeout\"") && jobs_dropped == dropped + 1);
+    puts("PASS: mod_test and mod_restart answer once done, a job past its timeout is let go of in the game");
     /* the bridge's presses while a prompt waits: they go to the controller's read alone, and the prompt still waits */
     ask(c, "{\"id\":10,\"cmd\":\"press\",\"buttons\":\"A\",\"frames\":3}\n", "10", line, sizeof line, 4000);
     ask(c, "{\"id\":11,\"cmd\":\"sequence\",\"steps\":[{\"buttons\":\"A\",\"frames\":2},{\"buttons\":\"B\",\"frames\":2}]}\n",

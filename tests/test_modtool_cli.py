@@ -8,8 +8,15 @@ the SDK installed by nx2/sdk.py, and a stand-in for the running game's control b
   HOS_CONTROL on the private socket, launch.json's switches, the player's newest save copied into dev/user, the
   player's own list and saves untouched; then `status`, `reload`, `log`, `log --follow` and `stop` through the bridge;
 - `dev` on the mod in the game's mods/: its log lines from the bridge's mod_log, each change checked and reloaded with
-  mod_reload (one that does not link is not); `test --game` starts this game in its test mode and prints its results;
-  `test` without --game and `shaders` say they need Node.
+  mod_reload (one that does not link is not), a mod.json change a reload does not take sent as mod_restart (manifest);
+  `test --game` starts this game in its test mode and prints its results; `test` without --game and `shaders` say
+  they need Node;
+- `run --eval` sets HOS_CONTROL_EVAL=1; `eval` (code, -f FILE, an error), `restart` (and --manifest), `test --live`,
+  `shot`, `press`, `stick`, `sequence`, `teleport`, `wait` and `raw` send the bridge's requests and print its replies,
+  and the game's refusal is said;
+- `allow` refuses with no terminal and never writes the Dev profile's list or a trust file then; at a terminal (a pty)
+  with the game closed it writes the Dev list's entry, on, with the mod's safe-tier permissions only (no unsafe one, no
+  system mod's) once the id is typed back, and nothing when another text is; with the game running it refuses.
 
 Linux (a Unix socket); Windows skips the bridge's part.
 
@@ -44,6 +51,36 @@ def node_exe():
     for d in sorted(mise.glob("*/bin/node"), reverse=True) if mise.is_dir() else []:
         return str(d)
     return None
+
+
+def on_tty(argv, typed, env, cwd, timeout=60):
+    """argv run on a pty (its input, output and errors a terminal): typed sent once it asks; (exit code, all it printed)"""
+    import pty
+    import select
+    master, slave = pty.openpty()
+    proc = subprocess.Popen(argv, stdin=slave, stdout=slave, stderr=slave, env=env, cwd=cwd, close_fds=True)
+    os.close(slave)
+    out, sent, until = b"", False, time.time() + timeout
+    while time.time() < until:
+        ready, _, _ = select.select([master], [], [], 0.2)
+        if ready:
+            try:
+                data = os.read(master, 4096)
+            except OSError:
+                break
+            if not data:
+                break
+            out += data
+            if not sent and b"Type its id" in out:
+                os.write(master, typed.encode() + b"\n")
+                sent = True
+        elif proc.poll() is not None:
+            break
+    try:
+        proc.wait(timeout=10)
+    finally:
+        os.close(master)
+    return proc.returncode, out.decode(errors="replace")
 
 
 def main():
@@ -261,10 +298,131 @@ def main():
             check("shaders: Node's, said (exit 2)", r.returncode == 2 and "needs Node" in r.stderr, r.stderr)
             r = mod("stop")
             check("stop: the game quits", r.returncode == 0 and "the game closes" in r.stdout, r.stdout + r.stderr)
+            for _ in range(50):
+                if not (game / "logs" / "control.json").exists():
+                    break
+                time.sleep(0.1)
+
+            # ---- allow: a person at a terminal, the game closed; never the trust file ----
+            r = mod("new", "allow-test", "--owner", "tester")
+            adir = game / "mods" / "tester" / "allow-test"
+            am = json.loads((adir / "mod.json").read_text())
+            am["permissions"] = ["state.read", "memory.read"]
+            am["optionalPermissions"] = ["ui.hud", "mods.inspect", "net:https://example.org"]
+            (adir / "mod.json").write_text(json.dumps(am))
+            dev_list = game / "dev" / "mods.json"
+            before = dev_list.read_text()
+            r = subprocess.run([str(tool), "mod", "allow", "tester/allow-test"], input="tester/allow-test\n",
+                               capture_output=True, text=True, env=env, cwd=tmp, timeout=60)
+            check("allow with no terminal: refused, said why, the Dev list and every trust file untouched",
+                  r.returncode == 1 and "no terminal" in r.stderr and dev_list.read_text() == before and
+                  not (game / "dev" / "mods-trust.json").exists() and not (player / "mods-trust.json").exists(),
+                  r.stdout + r.stderr)
+            code, out = on_tty([str(tool), "mod", "allow", "tester/allow-test"], "tester/other", env, tmp)
+            check("allow at a terminal, another id typed: nothing written",
+                  code == 1 and "not the mod's id" in out and dev_list.read_text() == before, out)
+            code, out = on_tty([str(tool), "mod", "allow", "tester/allow-test"], "tester/allow-test", env, tmp)
+            got = json.loads(dev_list.read_text())
+            entry = next((e for e in got.get("mods", []) if e.get("id") == "tester/allow-test"), {})
+            check("allow at a terminal, the id typed back: on in the Dev list, granted the safe tier alone",
+                  code == 0 and entry.get("enabled") is True and
+                  sorted(entry.get("granted", [])) == ["net:https://example.org", "state.read", "ui.hud"] and
+                  "memory.read" in out and not (game / "dev" / "mods-trust.json").exists(), out + json.dumps(got))
+
+            # ---- run --eval, and the bridge's commands ----
+            r = mod("run", "--wait", "30", "--no-seed", "--eval", "--json")
+            ran = json.loads(r.stdout) if r.returncode == 0 else {}
+            rec = json.loads((game / "logs" / "fake-run.json").read_text()) if (game / "logs" / "fake-run.json").is_file() else {}
+            check("run --eval: HOS_CONTROL_EVAL=1 in the game's environment, status says eval",
+                  rec.get("env", {}).get("HOS_CONTROL_EVAL") == "1" and ran.get("eval") is True, r.stdout + r.stderr)
+            code, out = on_tty([str(tool), "mod", "allow", "tester/allow-test"], "tester/allow-test", env, tmp)
+            check("allow while the game runs: refused", code == 1 and "the game runs" in out, out)
+            asked.unlink(missing_ok=True)
+            last = lambda cmd: ([json.loads(x) for x in asked.read_text().splitlines()   # noqa: E731
+                                 if json.loads(x).get("cmd") == cmd] or [{}])[-1] if asked.is_file() else {}
+            r = mod("eval", "export default 1 + 1", cwd=mdir)
+            check("eval: the code sent for the folder's mod, its value printed, its log lines on stderr",
+                  r.returncode == 0 and json.loads(r.stdout) == {"code": "export default 1 + 1"} and
+                  "said in eval" in r.stderr and last("mod_eval").get("mod") == "tester/heart-test", r.stdout + r.stderr)
+            ef = tmp / "probe.ts"
+            ef.write_text('import * as main from "./src/main.ts";\nexport default Object.keys(main);\n')
+            r = mod("eval", "-f", str(ef), "--id", "tester/heart-test", "--json")
+            check("eval -f FILE --id: the file's code sent, --json the whole reply",
+                  r.returncode == 0 and json.loads(r.stdout).get("value", {}).get("code") == ef.read_text(), r.stdout + r.stderr)
+            r = mod("eval", "throw 1", cwd=mdir)
+            check("eval: its error and stack said, exit 1", r.returncode == 1 and "error: Error: boom" in r.stderr and
+                  "/longshot-eval-1.ts" in r.stderr, r.stdout + r.stderr)
+            r = mod("eval", "export default 1", "--id", "local/nope")
+            check("eval: the game's refusal said, exit 1", r.returncode == 1 and "no mod local/nope" in r.stderr, r.stderr)
+            r = mod("restart", cwd=mdir)
+            check("restart: mod_restart, said", r.returncode == 0 and "started again from its entry" in r.stdout and
+                  last("mod_restart").get("mod") == "tester/heart-test" and "manifest" not in last("mod_restart"),
+                  r.stdout + r.stderr)
+            r = mod("restart", "tester/heart-test", "--manifest")
+            check("restart --manifest: the game asked to start again", r.returncode == 0 and "starts again" in r.stdout and
+                  last("mod_restart").get("manifest") is True, r.stdout + r.stderr)
+            r = mod("test", "--live", "--filter", "hearts", cwd=mdir)
+            check("test --live: mod_test with the filter, its results printed",
+                  r.returncode == 0 and last("mod_test").get("filter") == "hearts" and "ok - test/main.test.ts: live: hearts" in
+                  r.stdout and "1 passed, 0 failed (in the game)" in r.stdout, r.stdout + r.stderr)
+            r = mod("shot", str(tmp / "s.png"))
+            check("shot: the path sent, where it went printed", r.returncode == 0 and last("shot").get("path") == str(tmp / "s.png")
+                  and "640x360" in r.stdout, r.stdout + r.stderr)
+            r = mod("press", "A+B", "--frames", "4")
+            check("press: buttons and frames", r.returncode == 0 and last("press").get("buttons") == "A+B" and
+                  last("press").get("frames") == 4, r.stdout + r.stderr)
+            r = mod("stick", "L", "0", "1", "--frames", "20")
+            st = last("stick")
+            check("stick: which, x, y and frames", r.returncode == 0 and st.get("stick") == "L" and st.get("x") == 0 and
+                  st.get("y") == 1 and st.get("frames") == 20, r.stdout + r.stderr)
+            sj, ss = tmp / "seq.json", tmp / "seq.txt"
+            sj.write_text(json.dumps([{"buttons": "A", "at": 0, "frames": 4}, {"buttons": "B", "at": 10}]))
+            ss.write_text("0:A,30:B/12\n")
+            r1, r2 = mod("sequence", str(sj)), mod("sequence", str(ss), "--units", "frames")
+            seqs = [json.loads(x) for x in asked.read_text().splitlines() if json.loads(x).get("cmd") == "sequence"]
+            check("sequence: JSON steps, or HOS_INPUT_SCRIPT's text",
+                  r1.returncode == 0 and r2.returncode == 0 and len(seqs) == 2 and seqs[0].get("steps", [{}])[0].get("buttons") == "A"
+                  and seqs[1].get("script") == "0:A,30:B/12" and seqs[1].get("units") == "frames", r1.stderr + r2.stderr)
+            r1, r2 = mod("teleport"), mod("teleport", "0")
+            check("teleport: the list, then a destination by its index",
+                  r1.returncode == 0 and "FieldA_Child" in r1.stdout and r2.returncode == 0 and last("teleport").get("to") == 0
+                  and "sent to FieldA_Child" in r2.stdout, r1.stdout + r2.stdout + r1.stderr + r2.stderr)
+            r = mod("wait", "play", "--timeout", "5")
+            check("wait: a state", r.returncode == 0 and last("wait").get("event") == "state" and last("wait").get("state") == "play",
+                  r.stdout + r.stderr)
+            r = mod("wait", "nonsense")
+            check("wait: what is no state or event, usage (exit 2)", r.returncode == 2, r.stderr)
+            r = mod("raw", '{"cmd": "status"}')
+            check("raw: the request sent, the reply printed whole",
+                  r.returncode == 0 and json.loads(r.stdout).get("modCommands", [])[-1:] == ["mod_eval"], r.stdout + r.stderr)
+            r = mod("raw", '{"cmd": "nope"}')
+            check("raw: a refusal printed as JSON, exit 1", r.returncode == 1 and json.loads(r.stdout).get("ok") is False, r.stdout)
+
+            # ---- dev: a mod.json change a reload does not take is mod_restart's ----
+            dev = subprocess.Popen([str(tool), "mod", "dev", "--no-types"], cwd=mdir, env=env, stdout=subprocess.PIPE,
+                                   stderr=subprocess.STDOUT, text=True)
+            seen.clear()
+
+            def read2():
+                for line in dev.stdout:
+                    seen.append(line.rstrip("\n"))
+            threading.Thread(target=read2, daemon=True).start()
+            check("dev (again): watching", wait_for("watching"), "\n".join(seen))
+            mj = json.loads((mdir / "mod.json").read_text())
+            mj["permissions"] = mj["permissions"] + ["ui.hud"]
+            (mdir / "mod.json").write_text(json.dumps(mj, indent=2))
+            check("dev: mod.json's permissions changed: mod_restart with manifest asked, said",
+                  wait_for("the game starts again to read its mod.json") and last("mod_restart").get("manifest") is True,
+                  "\n".join(seen))
+            dev.terminate()
+            dev.wait(timeout=30)
+            r = mod("stop")
+            check("stop (again): the game quits", r.returncode == 0, r.stdout + r.stderr)
     if failures:
         print("FAIL: %d of the checks" % len(failures))
         return 1
-    print("PASS: longshot mod where, new, run, status, attach, reload, log, dev, test --game and stop")
+    print("PASS: longshot mod where, new, run, status, attach, reload, log, dev, test --game, eval, restart, test --live, "
+          "shot, press, stick, sequence, teleport, wait, raw, allow and stop")
     return 0
 
 

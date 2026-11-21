@@ -1,7 +1,8 @@
 # Switches
 
 A switch is an environment variable the game reads: `RX_` names in the renderer, `HOS_` names in the host runtime, and a
-few `LONGSHOT_` names. Every one has a row in [`gpu/vk/switches.def`](../../../gpu/vk/switches.def), which says what the game
+few `LONGSHOT_` names. Code that came from elsewhere kept its names: the shader translator's `EDEN_` switches (Eden), the
+lifter runtime's `A64_SITE_PROFILE` and `NVN_NO_POOL`. Every one has a row in [`gpu/vk/switches.def`](../../../gpu/vk/switches.def), which says what the game
 does with it unset and what setting it does. That file is the full reference; this page explains how switches are read and
 lists the ones developers use.
 
@@ -69,11 +70,14 @@ The comment where a switch is read says how it works in detail.
 
 The rules (when, which default, when to remove) are in [standards](../standards.md#switches). The mechanics:
 
-1. **Add a row** to `switches.def` for every new `RX_`, `HOS_` or `LONGSHOT_` name the game reads, sorted by name, with
-   its kind. A default that depends on the PC is read in [device policy](architecture.md#device-policy).
+1. **Add a row** to `switches.def` for every new name the game reads, sorted by name, with its kind: `RX_`, `HOS_` or
+   `LONGSHOT_` for a new switch. A default that depends on the PC is read in [device policy](architecture.md#device-policy).
 2. **To remove one**, delete its reads and turn its row into `GONE(...)`.
 
-`tests/test_switch_table.py` fails on a name read without a row, a row nothing reads, and a removed name still read.
+`tests/test_switch_table.py` fails on a name read without a row, a row nothing reads, and a removed name still read. It
+reads the game's code under `gpu/`, `host/` and `nx2/`, the third-party code built into the game (suyu's texture decoders,
+the lifter's runtime) and the C a build script writes into it (`nx2/*.py`). A name of no family that the game reads fails
+too, unless the test lists it as another program's (SDL's, the desktop's, the driver's) or as never in the game.
 
 **Switches the shader translator reads** are part of the program cache's stamp (`translator_stamp` in
 `gpu/vk/vk_shader.cpp`; `tests/test_program_stamp_knobs.py`), so changing one translates every program again. The stamp

@@ -21,7 +21,8 @@ A switch is an environment variable the game reads ([how switches work](referenc
 - **Add one only for an A/B, or as a kill switch for a risky change.** Not for a setting we can decide ourselves: no
   player-facing knob for something the team can measure and settle.
 - **Every switch has its row** in [`gpu/vk/switches.def`](../../gpu/vk/switches.def): `RX_` names in the renderer,
-  `HOS_` in the host runtime, `LONGSHOT_` for the few others (`tests/test_switch_table.py`).
+  `HOS_` in the host runtime, `LONGSHOT_` for the few others; code that came from elsewhere kept its names (the shader
+  translator's `EDEN_`, the lifter runtime's `A64_`) (`tests/test_switch_table.py`).
 - **Its default is right for everyone**, and is chosen per platform (GPU vendor, driver, OS) from measurements. A
   default that depends on the PC is a `hw` rule in [device policy](reference/architecture.md#device-policy). Where a
   platform is unmeasured or unclear, ask the Test Farm (`@Beanstalk` on the pull request) to run it rather than guess.

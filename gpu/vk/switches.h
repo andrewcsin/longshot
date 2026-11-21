@@ -78,13 +78,18 @@ inline const Gone* find_gone(const char* name) {
         if (!std::strcmp(g->name, name)) return g;
     return nullptr;
 }
-/// Whether an environment name is the game's to answer for when it is no switch: RX_ or HOS_ and what follows. A LONGSHOT_
-/// name is said when it is a switch and passed over when it is none: the launcher and the Builder have their own
+/// Whether an environment name is the game's to answer for when it is no switch: RX_, HOS_, or the names that came with
+/// the shader translator (EDEN_) and the NVN layer (NVN_), and what follows. A LONGSHOT_ or A64_ name is said when it is a
+/// switch and passed over when it is none: the launcher and the Builder have their own LONGSHOT_ names, and the lift's
+/// A64_ build switches are often still set where the game is started
 inline bool ours(const char* name, size_t len) {
-    return (len > 3 && !std::strncmp(name, "RX_", 3)) || (len > 4 && !std::strncmp(name, "HOS_", 4));
+    return (len > 3 && !std::strncmp(name, "RX_", 3)) || (len > 4 && !std::strncmp(name, "HOS_", 4)) ||
+           (len > 5 && !std::strncmp(name, "EDEN_", 5)) || (len > 4 && !std::strncmp(name, "NVN_", 4));
 }
-/// Whether a name could be a row at all: one of the three families
-inline bool listed_family(const char* name, size_t len) { return ours(name, len) || (len > 9 && !std::strncmp(name, "LONGSHOT_", 9)); }
+/// Whether a name could be a row at all: one of the families
+inline bool listed_family(const char* name, size_t len) {
+    return ours(name, len) || (len > 9 && !std::strncmp(name, "LONGSHOT_", 9)) || (len > 4 && !std::strncmp(name, "A64_", 4));
+}
 
 /// What the run has set, said through log(const char* line): one line naming every switch set with its value and kind
 /// ("vk: switches set (2): RX_VK_ASYNC=0 (hw), RX_VK_DRAW_STATS=1 (diag)", or "vk: switches set: none"), then one line for

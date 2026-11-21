@@ -1,11 +1,19 @@
 """The switch table (gpu/vk/switches.def, switches.h) against the source, and its report of what a run set.
 
-Every RX_, HOS_ and LONGSHOT_ name the source reads from the environment has a row, every row is read somewhere, and a removed name (GONE)
-is read nowhere: a switch added without a row, a row left behind by a deleted read and a removal that left a read all
-fail here. A read is a whole string literal "RX_...", "HOS_..." or "LONGSHOT_..." in code under gpu/, host/ or nx2/ (not in a comment, not part of a
-longer string): the reads go through getenv, env_on and helpers that are handed the name, so the literal is what they
-share. A name nx2/build.py hands a C file as a macro (-DNAME="RX_...") is a read too. PREFIXES are the literals that are no switch themselves: the start of a family, matched against the names the
-environment holds.
+Every name of the game's families the source reads from the environment has a row, every row is read somewhere, and a removed
+name (GONE) is read nowhere: a switch added without a row, a row left behind by a deleted read and a removal that left a read
+all fail here. The families are FAMILIES: RX_, HOS_ and LONGSHOT_, and the names that came with their code: the shader
+translator's EDEN_ (Eden), the lifter runtime's A64_ and NVN_NO_POOL. A read is a whole string literal of a family in code
+under gpu/, host/ or nx2/ (not in a comment, not part of a longer string), and in the third-party code the game is built with
+(THIRD_PARTY_IN_GAME: suyu's texture decoders, the lifter's runtime): the reads go through getenv, env_on and helpers that are
+handed the name, so the literal is what they share. A name nx2/build.py hands a C file as a macro (-DNAME="RX_...") is a read
+too, and so is a getenv("...") in the C a build script writes into the game (nx2/*.py: nx2/fastfp.py's runtime test).
+PREFIXES are the literals that are no switch themselves: the start of a family, matched against the names the environment
+holds.
+
+A name of no family that the game reads (a literal on a line that calls getenv or a helper with env in its name) fails too,
+unless it is another program's (OUTSIDE: SDL's, the desktop's, the driver's) or never in the game (NOT_IN_GAME): without
+that, the EDEN_ switches went unlisted.
 
 Then switches.h itself, compiled alone: find() on the sorted table, and report() on made-up environments (a switch set,
 a removed one, a name that is none, nothing set).
@@ -31,11 +39,29 @@ PREFIXES = {
     "RX_VK_FOLLOW", "RX_VK_GP_", "RX_VK_MARKERS", "RX_VK_MESH", "RX_VK_MMA", "RX_VK_NAN", "RX_VK_NATIVE", "RX_VK_NETWORK",
 }
 SKIP_DIRS = {"third_party", "tests", "build-linux", "build-windows"}
+# (the third-party code the game is built with that reads switches: suyu's texture decoders (nx2/build.py vk_sources: astc.cpp
+#  and decoders.cpp, whose workers.h reads RX_ASTC_THREADS) and the lifter's runtime, linked into the game. Not suyu's
+#  shader_recompiler: Eden's copy is the one compiled, its include folder first)
+THIRD_PARTY_IN_GAME = ("gpu/third_party/suyu/video_core/textures", "third_party/a64-kit/rt")
+FAMILY_NAMES = ("RX_", "HOS_", "LONGSHOT_", "EDEN_", "A64_", "NVN_")
+FAMILIES = "(?:" + "|".join(f[:-1] for f in FAMILY_NAMES) + ")_"
+# (names of no family the game reads that are another program's: SDL's, the desktop's and the driver's, read or set for them)
+OUTSIDE_PREFIXES = ("SDL_", "XDG_", "RADV_", "MESA_")
+OUTSIDE = {"WAYLAND_DISPLAY", "GAMESCOPE_WAYLAND_DISPLAY"}
+# (names read in source the game is never built from)
+NOT_IN_GAME = {
+    "CRASH_TEST_CURL": "host/hos_crash_dialog.c reads it only under HOS_CRASH_DIALOG_TEST, tests/test_crash_dialog.py's build",
+}
 
-ROW = re.compile(r'^SW\(((?:RX|HOS|LONGSHOT)_[A-Z0-9_]+), (\w+), (\w+), "((?:[^"\\]|\\.)*)", "((?:[^"\\]|\\.)*)"\)$')
-GONE = re.compile(r'^GONE\(((?:RX|HOS|LONGSHOT)_[A-Z0-9_]+), "(\d{4}-\d{2}-\d{2})", "((?:[^"\\]|\\.)*)"\)$')
-LITERAL = re.compile(r'"((?:RX|HOS|LONGSHOT)_[A-Z0-9_]+)"')
-BUILD_DEFINE = re.compile(r'-D[A-Z0-9_]+="((?:RX|HOS|LONGSHOT)_[A-Z0-9_]+)"')
+ROW = re.compile(r'^SW\((' + FAMILIES + r'[A-Z0-9_]+), (\w+), (\w+), "((?:[^"\\]|\\.)*)", "((?:[^"\\]|\\.)*)"\)$')
+GONE = re.compile(r'^GONE\((' + FAMILIES + r'[A-Z0-9_]+), "(\d{4}-\d{2}-\d{2})", "((?:[^"\\]|\\.)*)"\)$')
+LITERAL = re.compile(r'"(' + FAMILIES + r'[A-Z0-9_]+)"')
+BUILD_DEFINE = re.compile(r'-D[A-Z0-9_]+="(' + FAMILIES + r'[A-Z0-9_]+)"')
+# (a getenv in C text a build script writes, not Python's own os.getenv)
+EMITTED_GETENV = re.compile(r'(?<![\w.])getenv\("(' + FAMILIES + r'[A-Z0-9_]+)"\)')
+# (a line that reads the environment: getenv, GetEnvironmentVariable, env_on and the helpers handed a name, key_listed)
+ENV_CALL = re.compile(r'\b\w*(?:env|Env|ENV)\w*\s*\(|\bkey_listed\s*\(')
+ANY_NAME = re.compile(r'L?"([A-Z][A-Z0-9]*_[A-Z0-9_]+)"')
 
 
 def code_of(line):
@@ -69,26 +95,47 @@ def table():
     return rows, gone, bad
 
 
-def literals():
-    """{name: ["file:line", ...]} of the whole "RX_...", "HOS_..." and "LONGSHOT_..." literals in code"""
-    found = {}
+def code_files():
+    """The C and C++ files the game is built from: gpu/, host/ and nx2/ but their third_party, tests and build folders, and
+    THIRD_PARTY_IN_GAME"""
     for base in ("gpu", "host", "nx2"):
         for path in sorted((ROOT / base).rglob("*")):
-            if path.suffix not in (".c", ".cpp", ".h", ".inc") or SKIP_DIRS & set(path.relative_to(ROOT).parts):
+            if path.suffix in (".c", ".cpp", ".h", ".inc") and not SKIP_DIRS & set(path.relative_to(ROOT).parts):
+                yield path
+    for base in THIRD_PARTY_IN_GAME:
+        for path in sorted((ROOT / base).rglob("*")):
+            if path.suffix in (".c", ".cpp", ".h", ".inc"):
+                yield path
+
+
+def literals():
+    """({name: ["file:line", ...]} of the whole literals of the families in code, {name: [...]} of the names of no family
+    read on a line that reads the environment)"""
+    found, strangers = {}, {}
+    for path in code_files():
+        rel = path.relative_to(ROOT).as_posix()
+        for n, line in enumerate(path.read_text(encoding="utf-8", errors="replace").splitlines(), 1):
+            if '"' not in line or line.lstrip().startswith(("//", "*", "/*")):
                 continue
-            for n, line in enumerate(path.read_text(encoding="utf-8", errors="replace").splitlines(), 1):
-                if '"RX_' not in line and '"HOS_' not in line and '"LONGSHOT_' not in line:
-                    continue
-                if line.lstrip().startswith(("//", "*", "/*")):
-                    continue
-                for m in LITERAL.finditer(code_of(line)):
-                    found.setdefault(m.group(1), []).append("%s:%d" % (path.relative_to(ROOT).as_posix(), n))
+            code = code_of(line)
+            for m in LITERAL.finditer(code):
+                found.setdefault(m.group(1), []).append("%s:%d" % (rel, n))
+            if ENV_CALL.search(code):
+                for m in ANY_NAME.finditer(code):
+                    name = m.group(1)
+                    if not re.match(FAMILIES, name) and name not in OUTSIDE and not name.startswith(OUTSIDE_PREFIXES):
+                        strangers.setdefault(name, []).append("%s:%d" % (rel, n))
     # (a name the build hands a C file as a macro is read there: -DPGO_ENV="RX_VK_PGO_FILE" for the renderer's copy of
     #  host/pgo_rt.c, whose getenv(PGO_ENV) holds no literal of its own)
     for n, line in enumerate((ROOT / "nx2" / "build.py").read_text(encoding="utf-8").splitlines(), 1):
         for m in BUILD_DEFINE.finditer(line.split("#")[0]):
             found.setdefault(m.group(1), []).append("nx2/build.py:%d" % n)
-    return found
+    # (and the C a build script writes into the game reads the environment by getenv: nx2/fastfp.py's HOS_NO_FASTFP)
+    for path in sorted((ROOT / "nx2").glob("*.py")):
+        for n, line in enumerate(path.read_text(encoding="utf-8").splitlines(), 1):
+            for m in EMITTED_GETENV.finditer(line):
+                found.setdefault(m.group(1), []).append("%s:%d" % (path.relative_to(ROOT).as_posix(), n))
+    return found, strangers
 
 
 FIXTURE = r"""
@@ -109,10 +156,22 @@ int main() {
     for (size_t i = 0; i < row_count; i++) need(find(rows[i].name) == &rows[i], rows[i].name);
     need(!find("RX_VK_NO_SUCH_SWITCH") && !find("") && !find("RX_"), "a name the table lacks is found");
     need(ours("RX_VK_X", 7) && !ours("RX_", 3) && ours("HOS_X", 5) && !ours("HOS_", 4) && !ours("LONGSHOT_X", 10) && !ours("PATH", 4), "ours()");
+    need(ours("EDEN_X", 6) && !ours("EDEN_", 5) && ours("NVN_X", 5) && !ours("NVN_", 4) && !ours("A64_FASTFP", 10), "ours(): EDEN_, NVN_, A64_");
     need(listed_family("LONGSHOT_X", 10) && listed_family("HOS_X", 5) && !listed_family("PATH", 4), "listed_family()");
+    need(listed_family("A64_X", 5) && !listed_family("A64_", 4) && listed_family("EDEN_X", 6), "listed_family(): A64_, EDEN_");
     int strangers = -1;
     auto lines = run({"PATH=/usr/bin", "LONGSHOT_NOT_THE_GAMES=1", "RXVK=1", "HOSTNAME=pc"}, &strangers);
     need(lines.size() == 1 && lines[0] == "vk: switches set: none" && strangers == 0, "nothing set");
+    if (const Row* a64 = find("A64_SITE_PROFILE")) {   // (an A64_ switch is said; an A64_ name that is none is passed over)
+        const std::string set = std::string(a64->name) + "=x";
+        lines = run({set.c_str(), "A64_FASTFP=1"}, &strangers);
+        need(strangers == 0 && lines.size() == 1 && lines[0] == "vk: switches set (1): A64_SITE_PROFILE=x (diag)", "an A64_ switch, and an A64_ name that is none");
+    } else {
+        need(false, "A64_SITE_PROFILE has a row");
+    }
+    lines = run({"EDEN_NO_SUCH=1"}, &strangers);
+    need(strangers == 1 && lines.size() == 2 && lines[0] == "vk: EDEN_NO_SUCH is set, and is not a switch of this build: a misspelt name, or one "
+                                                         "from another build", "an EDEN_ name that is no switch");
     const std::string first = rows[0].name, kind = kind_name(rows[0].kind);
     const std::string a = first + "=1", b = "RX_VK_NO_SUCH_SWITCH=1", c = first + "=" + std::string(60, 'x');
     lines = run({"PATH=/usr/bin", a.c_str(), b.c_str()}, &strangers);
@@ -163,7 +222,16 @@ def main():
     for name in gone_names:
         if name in names:
             bad.append("%s is both a switch and a removed one" % name)
-    read = literals()
+    read, strangers = literals()
+    for name in sorted(strangers):
+        if name in NOT_IN_GAME:
+            continue
+        bad.append("%s is read (%s) and is of no family of the table (%s): name it as one and give it a row, or put it in the "
+                   "test's OUTSIDE (another program's) or NOT_IN_GAME (never in the game)" % (
+                       name, ", ".join(strangers[name][:4]), ", ".join(FAMILY_NAMES)))
+    for name in sorted(NOT_IN_GAME):
+        if name not in strangers:
+            bad.append("the test's NOT_IN_GAME names %s, which the source no longer reads" % name)
     for name in sorted(read):
         if name in PREFIXES:
             continue

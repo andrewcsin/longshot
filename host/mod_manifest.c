@@ -149,6 +149,7 @@ static const char *const PERMISSIONS[] = {
     "state.write", "actors.write", "actors.spawn", "items.grant", "input.write", "camera.write", "gfx.shader",
     "romfs.read", "save.flags", "net:*", "net.lan", "romfs.provide",
     "memory.read", "memory.write", "hooks.unsafe", "exefs", "native",
+    "discord.status",
     /* (longshot) system-only: a manifest may name them, and the loader refuses every mod but Longshot's own system mods that
        does (docs/modding/system-mods.md) */
     "mods.inspect", "mods.control", "ipc"};
@@ -950,7 +951,11 @@ static int read_manifest(ModManifest *m, const ModJson *root, unsigned flags, Er
             for (int i = 0; i < n; i++) {
                 for (int k = 0; k < 2; k++)
                     if (!strcmp(l[i], raw[k])) held_raw = l[i];
-                if (!strncmp(l[i], "net:", 4) || !strcmp(l[i], "net.lan") || !strcmp(l[i], "session")) held_out = l[i];
+                /* (ipc: another program on this PC, such as Discord, can send what it is given on; discord.status: what it
+                   sets shows on the player's Discord profile) */
+                if (!strncmp(l[i], "net:", 4) || !strcmp(l[i], "net.lan") || !strcmp(l[i], "session") ||
+                    !strcmp(l[i], "ipc") || !strcmp(l[i], "discord.status"))
+                    held_out = l[i];
             }
         }
         if (held_raw && held_out)

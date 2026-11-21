@@ -75,16 +75,12 @@ export function line(s: string): string {
   return text(b.slice(0, n));
 }
 
-/** A picture Discord takes: an art asset's key (1 to 32 letters, digits, _ and -) or an https:// link (no space, quote
- *  or backslash, at most 256 bytes) */
+/** A picture Discord takes from Longshot: an art asset's key of the application (1 to 32 letters, digits, _ and -).
+ *  Never a link: Discord's media proxy fetches a link itself, so a link would be a way off the PC that no net: grant
+ *  covers, and a mod's data could ride in it (the large picture's setting, the player's own, holds to the same rule) */
 export function imageOk(s: string): boolean {
   const n = utf8(s).length;
-  if (!n || n > 256) return false;
-  if (s.startsWith("https://")) {
-    for (const c of utf8(s)) if (c <= 32 || c === 34 || c === 92) return false;
-    return n > 8;
-  }
-  return n <= 32 && /^[A-Za-z0-9_-]+$/.test(s);
+  return n >= 1 && n <= 32 && /^[A-Za-z0-9_-]+$/.test(s);
 }
 
 /** What Discord shows: the activity with Discord's rules applied (each line cut to 128 bytes and left out under 2, a

@@ -37,6 +37,9 @@ const WORKER_QUEUE_BYTES = 8 << 20;      // messages waiting for one worker, eac
 // (raw game data: romfs.read, memory.read and memory.read.*, in permissions or optionalPermissions; spec 12.5)
 const isRaw = (p) => p === "romfs.read" || p === "memory.read" || (typeof p === "string" && p.startsWith("memory.read."));
 const isNetPermission = (p) => typeof p === "string" && (p.startsWith("net:") || p === "net.lan");
+// (a way off the PC, spec 12.5: the network, and ipc (another program here, such as Discord, sends it on) and
+//  discord.status (what it sets shows on the player's Discord profile); host/modapi/together.c modtogether_has_net)
+const isOutPermission = (p) => isNetPermission(p) || p === "ipc" || p === "discord.status";
 
 // ---- the manifest's parts these need ----
 
@@ -131,7 +134,7 @@ export function manifestProblems(manifest) {
   const all = [...(Array.isArray(manifest.permissions) ? manifest.permissions : []),
     ...(Array.isArray(manifest.optionalPermissions) ? manifest.optionalPermissions : [])];
   const raw = all.find(isRaw);
-  const out = all.find((p) => isNetPermission(p) || p === "session")
+  const out = all.find((p) => isOutPermission(p) || p === "session")
     ?? (Array.isArray(manifest.net) && manifest.net.length ? `"net": ${JSON.stringify(manifest.net[0])}` : undefined);
   if (raw && out)
     problems.push(`"permissions": ${raw} cannot be held together with ${out} (game data stays on the PC, spec 12.5)`);
@@ -151,7 +154,7 @@ export function manifestProblems(manifest) {
 
 // (net: the permissions granted now, as the host keeps them at run time; a stand-in holds what its spec lists. raw: the
 //  manifest's, in either list)
-const hasNet = (m) => (m.isStandIn ? m.manifest.permissions : [...m.granted]).some(isNetPermission);
+const hasNet = (m) => (m.isStandIn ? m.manifest.permissions : [...m.granted]).some(isOutPermission);
 const hasRaw = (m) => (m.manifest.permissions ?? []).concat(m.manifest.optionalPermissions ?? []).some(isRaw);
 /** The game-data rule (spec 12.5): no value from a mod holding raw game data reaches a mod holding the network. */
 const flowOk = (from, to) => !(hasRaw(from) && hasNet(to));

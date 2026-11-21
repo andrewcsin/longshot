@@ -56,7 +56,7 @@ const kept = (s: string): string => {
 
 /**
  * A request as a slot, or the problem with it (ArgumentError's text): a plain object of FIELDS only; texts are strings
- * (cut to Discord's 128 bytes, a line under 2 bytes left out); smallImage an art asset's key or an https:// link;
+ * (cut to Discord's 128 bytes, a line under 2 bytes left out); smallImage an art asset's key, never a link;
  * startTimestamp whole Unix seconds (2001 to 2286); priority a whole number 0 to 100.
  */
 export function slotOf(mod: string, req: unknown, seq: number): Slot | string {
@@ -72,7 +72,7 @@ export function slotOf(mod: string, req: unknown, seq: number): Slot | string {
   const smallImage = (r.smallImage as string | undefined) ?? "";
   if (smallImage !== "" && !imageOk(smallImage))
     return "setActivity: smallImage is an art asset's key of the Discord application (1 to 32 of letters, digits, _ and "
-      + "-) or an https:// link to a picture (no space, quote or backslash, at most 256 bytes)";
+      + "-), never a link";
   const start = r.startTimestamp;
   if (start !== undefined && !(typeof start === "number" && Number.isInteger(start) && start >= 1e9 && start < 1e10))
     return "setActivity: startTimestamp is whole Unix seconds (from 1000000000 to 9999999999)";

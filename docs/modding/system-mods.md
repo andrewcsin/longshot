@@ -211,7 +211,7 @@ or `gpu/` names it but the generated `system_mods.h`). The mod talks to the Disc
 | | Where | What |
 |---|---|---|
 | What the status says | `src/status.ts` | the place from `game.state().map` (in English: its table of the game's 80 maps), the age, `player.state()`'s `life`, `maxLife`, `rupees`, `skulltulas` and `heartPieces`, `longshot.version.longshot`, the player's templates (its settings); Link "in a map" while he was seen in the last 90 s (the pause menu, a cutscene and a load keep him out a while) |
-| Discord's protocol | `src/discord.ts`, `src/main.ts` | frames of `<op u32 LE><length u32 LE><JSON>`; the handshake `{"v":1,"client_id":<appId>}` answered by a frame (Ready) within 2 s; `SET_ACTIVITY` with a nonce and the game's process id (`ipc.pid`); a Ping answered by a Pong of its payload; a Close ends it. Discord's rules: a line cut to 128 bytes at a whole letter and left out under 2, a picture that is an art asset's key or an `https://` link (else `longshot`), the JSON made by `JSON.stringify` |
+| Discord's protocol | `src/discord.ts`, `src/main.ts` | frames of `<op u32 LE><length u32 LE><JSON>`; the handshake `{"v":1,"client_id":<appId>}` answered by a frame (Ready) within 2 s; `SET_ACTIVITY` with a nonce and the game's process id (`ipc.pid`); a Ping answered by a Pong of its payload; a Close ends it. Discord's rules: a line cut to 128 bytes at a whole letter and left out under 2, a picture that is an art asset's key, never a link (else `longshot`), the JSON made by `JSON.stringify` |
 | Where Discord is | `src/main.ts`, mod.json's `"ipc"` | `discord-ipc-0` to `9` (and Flatpak's `app/com.discordapp.Discord/`, Snap's `snap.discord/`) in the first of `$XDG_RUNTIME_DIR`, `$TMPDIR` and `/tmp` that is set, as the engine's C chose; `pipe:discord-ipc-0` to `9` on Windows. The broker opens them when the game is confined |
 | The rate | `src/main.ts` | a change sent at once, but never sooner than 15 s after the last send (then when those 15 s are up); the last again every 60 s (the keep-alive). A send that fails, or Discord closing, ends the connection |
 | Reconnecting | `src/main.ts` | a sweep of the endpoints every 15 s while none answers; while disconnected it does nothing else |
@@ -228,10 +228,10 @@ thing. The setting is gone.)
 | Setting | Default | Was |
 |---|---|---|
 | `text`, Status text | the place and age over the hearts; the version on the title | `discord_text=` |
-| `image`, Picture | `longshot` (the application's art) | `discord_image=` |
+| `image`, Picture | `longshot` (the application's art): an art asset's key; a link is not taken (`longshot` is sent instead) | `discord_image=` |
 | `imageText`, Picture's text | `Longshot {version} {build}` | `discord_image_text=` |
 | `appId`, Discord application id | Longshot's application, `1570559772111933578` | `discord_app_id=`, `HOS_DISCORD_APP_ID` |
-| `modsMaySet`, Let mods set my Discord status | on | (new: [other mods](#other-mods-and-the-discord-status)) |
+| `modsMaySet`, Let mods set my Discord status | off | (new: [other mods](#other-mods-and-the-discord-status)) |
 
 Each that was a line names it as its [`legacyOption`](#settings-that-were-the-engines), so a player's texts are carried
 over once. The Insert menu's row is gone: its key `discord_status` is retired, never reused
@@ -272,13 +272,18 @@ await clearActivity();   // { shown: false }: Longshot's own status (or the next
 - **Which shows.** The slot with the highest `priority` (a whole number 0 to 100, 50 when not given), the latest set on a
   tie. With none, the status is its own: the place and the hearts (the player's Status text).
 - **What a mod sets**: `details` and `state` (the two lines, which replace the player's lines while its slot shows),
-  `smallImage` (an art asset's key of the Discord application, or an `https://` link) and `smallText`, and
+  `smallImage` (an art asset's key of the Discord application, never a link) and `smallText`, and
   `startTimestamp` (whole Unix seconds, years 2001 to 2286: the time Discord counts from, a split's start; else the
   game's start). The large picture, its text and the application stay the player's: they say which game and which
   build this is, so a mod never passes for another game or hides the version a bug report needs, and the application
   is the player's choice. Any other field, or a field of the wrong type, is `ArgumentError`.
 - **Discord's rules**: a line cut to 128 bytes at a whole letter and left out under 2 bytes, as the status's own; a
-  small picture that is not a key or a link is `ArgumentError`.
+  small picture that is not an art asset's key is `ArgumentError`, a link (`https://`, `http://`, any `:` or `/`)
+  included.
+- **No links.** Discord's media proxy fetches a picture's link itself, so a link would carry what a mod read off the PC
+  with no `net:` grant, and tell a server when the player plays. So every picture is an art asset's key of the
+  application, the player's own too: a Picture setting that is a link (one a player set while links were taken) sends
+  `longshot` instead.
 - **The rate.** One send queue for everything, as before: a change at once, never sooner than 15 s after the last send.
   And each mod calls `setActivity` and `clearActivity` at most 10 times in 10 s together (`LimitError` past that, its own
   count: another mod's calls are not counted against it).
@@ -290,12 +295,19 @@ await clearActivity();   // { shown: false }: Longshot's own status (or the next
   each slot's mod whenever it is made again (every 2 s while connected, and at each call). There is no stop notice to
   other mods, and a mod's own `lifecycle.stopping` cannot clear it (a call made as it stops is never made: its caller is
   gone), so nothing is asked of the mod.
-- **The player's control**: the setting Let mods set my Discord status (on by default). Off, no mod's slot shows (the
-  slots are kept). Which mod sets the status now is said in the game's log, at each change (`Discord: the status is
+- **The player's control**: the setting Let mods set my Discord status, off until the player turns it on. Off, no
+  mod's slot shows (the slots are kept), and each call answers `disabled-by-player`. Which mod sets the status now is said in the game's log, at each change (`Discord: the status is
   mooki/fishing's now (priority 60)`, `Discord: the status is its own again`); a setting cannot be read-only text yet, so
   the Mods tab's page does not show it.
-- **Permissions.** The call runs in `system/discord`, with its `ipc` and `state.read`: the calling mod needs no
-  permission, and gets none.
+- **Permissions.** The calling mod needs `discord.status` ("Can change your Discord status, which your Discord friends
+  see", medium), asked for at its prompt like any permission: what it sets is on the player's Discord profile, under
+  their name. Without it, `setActivity` and `clearActivity` throw `PermissionError` (`permission` is
+  `"discord.status"`; a `guard` of [longshot/mods](mods-together.md#who-is-calling-and-guarded-exports)). The call runs
+  in `system/discord`, with its `ipc` and `state.read`: the calling mod gets neither.
+- **Game data stays on the PC** (spec 12.5). What Discord shows leaves the PC, so `discord.status` and `ipc` count as a
+  way off it: a manifest that holds `discord.status` with raw game data (`romfs.read`, `memory.read`) is refused, and a
+  mod with raw game data that calls `setActivity` is refused before the call runs (`ModCallError`, `refused`), since
+  `system/discord` holds `ipc` ([mods together](mods-together.md#game-data-stays-on-the-pc)).
 - **Off.** The Discord status switched off by the player: a mod that needs it (`"system/discord"`) does not load; one
   that names it optional runs, and its calls are refused (`ModCallError`, `not-running`).
 

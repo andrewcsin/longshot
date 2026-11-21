@@ -8,8 +8,10 @@
 // while it is off, each call is refused with ModCallError (reason "not-running"). The types of "mod:system/discord"
 // are in @longshot/api.
 //
-// The call runs in system/discord, with its permissions: this mod holds only state.read, and never talks to Discord
-// itself. A mod that stops needs no clean-up: system/discord drops a stopped mod's status by itself.
+// The call needs discord.status, which the player grants this mod at its prompt ("Can change your Discord status"), and
+// shows only once the player lets mods set the status (system/discord's "Let mods set my Discord status", off till
+// then). It runs in system/discord, with its permissions: this mod never holds ipc, and never talks to Discord itself.
+// A mod that stops needs no clean-up: system/discord drops a stopped mod's status by itself.
 
 import game, { update } from "longshot/game";
 import log from "longshot/log";

@@ -386,6 +386,10 @@ def load():
             fail("permission " + p["name"], "system is true or false")
         p["system"] = bool(p.get("system", False))
         check_since("permission " + p["name"], p["since"], version)
+    # (a mod's grants are a 32-bit mask, ModRt's granted, whose bit 0 is "none": 31 permissions at most)
+    if len(s["permissions"]) > 31:
+        fail("api.toml", "%d permissions: a mod's grants are 32 bits, bit 0 none, so 31 at most"
+             % len(s["permissions"]))
     if not s["contexts"] or not s["phases"]:
         fail("api.toml", "needs at least one context and one phase")
     # the limits of a structured value (a `value` parameter or result that is not log's parts)

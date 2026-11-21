@@ -22,7 +22,7 @@ typedef struct ModRtSystemMod {
 #define MODRT_SYSTEM_MODS 2
 
 static const ModRtSystemMod modrt_system_mods[MODRT_SYSTEM_MODS ? MODRT_SYSTEM_MODS : 1] = {
-    {"discord", "87a43c0ed8ec1f7427826319d1265888695e25280279b3fd426295139d9f0fce", 3u, "discord_status"},   /* "enabled": "always" */
+    {"discord", "72f65d5fe0b4758146111482eb1ac5a547bc77d5e629184b2841cd269d1e21b8", 3u, "discord_status"},   /* "enabled": "always" */
     {"mod-inspector", "b09dbaf24a4f9eda473a048c48a4674fac3dc4a791a82bee8999e3e62852557b", 1u, 0},   /* "enabled": "with-mods" */
 };
 

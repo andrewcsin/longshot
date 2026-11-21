@@ -30,7 +30,8 @@ What that means, plainly:
   so a mistake is refused rather than a crash, but a mod that writes the wrong value in the right place can break your
   game. Keep a copy of your saves.
 - **Your game data stays on your PC.** A mod that reads the game's memory or files (`memory.read`, `romfs.read`) cannot
-  also hold the network or a co-op room (`net:...`, `net.lan`, `session`): the game refuses such a mod before it loads.
+  also hold the network, a co-op room or your Discord status (`net:...`, `net.lan`, `session`, `discord.status`): the
+  game refuses such a mod before it loads.
 - **The process sandbox is what bounds it**, where the game runs confined (while a script mod is on: Landlock and
   seccomp on Linux, an AppContainer on Windows; [the sandbox](../dev/reference/sandbox.md)): its own folders, and no
   network of its own. Without it, an unsafe mod can do what the game can.
@@ -95,8 +96,9 @@ takes at most 4 MiB (`LimitError`); read a larger file in parts. A path with no 
 ### Raw game data stays on the PC
 
 `memory.read` and `romfs.read` give raw game data. A manifest that holds either of them (in `permissions` or
-`optionalPermissions`) together with any `net:` permission, `net.lan` or `session` is refused by the game, the launcher
-and the fake game alike. And nothing of a mod holding raw data reaches a mod granted the network: its exports' answers,
+`optionalPermissions`) together with any `net:` permission, `net.lan`, `session`, `ipc` or `discord.status` is refused
+by the game, the launcher and the fake game alike. And nothing of a mod holding raw data reaches a mod granted any of
+those (the Discord status holds `ipc`, so a raw-data mod never sets it): its exports' answers,
 its events and its registry entries are refused there ([mods together](mods-together.md)). The portal flags a raw-data
 mod that exports or emits for its reviewer.
 

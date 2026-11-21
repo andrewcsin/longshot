@@ -63,10 +63,13 @@ static int order_of(const char *id) {
     return 1 << 30;
 }
 
+/* A way off the PC (spec 12.5): the network, and also ipc (another program on this PC, such as Discord, sends what it is
+   given on) and discord.status (system/discord shows what a mod sets on the player's Discord profile) */
 int modtogether_has_net(const ModRt *m) {
     if (m->parent) m = m->parent;
     return m->norigins > 0 || (m->granted >> LSAPI_PERM_NET_ORIGIN & 1u) || (m->granted >> LSAPI_PERM_NET_ANY & 1u) ||
-           (m->granted >> LSAPI_PERM_NET_LAN & 1u);
+           (m->granted >> LSAPI_PERM_NET_LAN & 1u) || (m->granted >> LSAPI_PERM_IPC & 1u) ||
+           (m->granted >> LSAPI_PERM_DISCORD_STATUS & 1u);
 }
 
 int modtogether_flow_ok(const ModRt *from, const ModRt *to) {

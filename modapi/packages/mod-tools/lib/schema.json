@@ -1,6 +1,6 @@
 {
  "generated": "modapi/generate.py from modapi/schema/*.toml; do not edit",
- "schemaSha256": "4f0bc86da06c7cf8f89a3febb69f83b2f5212e8188f37dde11be33670e623a30",
+ "schemaSha256": "575e98d1028b0af7dbfee36608e351a9294b78f531790c7fc980ffdae7060882",
  "version": "0.1",
  "modules": [
   {
@@ -593,6 +593,14 @@
    "since": "0.1",
    "host": null,
    "system": true
+  },
+  {
+   "name": "discord.status",
+   "risk": "medium",
+   "told": "Can change your Discord status, which your Discord friends see",
+   "since": "0.1",
+   "host": "system/discord's setActivity and clearActivity, each a guard() of longshot/mods (modapi/system/discord/src/main.ts)",
+   "system": false
   }
  ],
  "features": [

@@ -15,14 +15,19 @@ What it shows:
   `ModCallError` (`not-running`);
 - a priority (60, above an ordinary mod's 50) and the answer `{ shown, reason }`: `discord-not-running`,
   `lower-priority`, `disabled-by-player` (the player's **Let mods set my Discord status**), `off`;
-- the call runs in `system/discord` with its permissions: this mod holds `state.read` only, never `ipc`, and needs no
-  clean-up when it stops (the Discord status drops a stopped mod's status by itself).
+- the permission `discord.status` ("Can change your Discord status, which your Discord friends see"), which the player
+  grants when they turn the mod on; without it each call is `PermissionError`. And the player's own **Let mods set my
+  Discord status**, off until they turn it on: till then the answer is `disabled-by-player`;
+- the call runs in `system/discord` with its permissions: this mod holds `state.read` and `discord.status`, never `ipc`,
+  and needs no clean-up when it stops (the Discord status drops a stopped mod's status by itself).
 
 Its tests ([test/splits.test.ts](test/splits.test.ts)) run this checkout's `system/discord` beside it, as the game
 runs the one it ships, with a fake Discord client answering at Discord's endpoint
 (`modapi/system/discord/test/fake-discord.js`): the split shown over Longshot's status, the next split, cleared on the
 title, dropped when the mod is turned off, Discord not running, the Discord status switched off by the player
-(`game.systemMod("discord", { off: true })`), and mods not allowed to set the status.
+(`game.systemMod("discord", { off: true })`), and mods not allowed to set the status (as it is until the player turns
+**Let mods set my Discord status** on; the tests turn it on with `game.systemMod("discord").setSetting("modsMaySet",
+true)`).
 
 It is written in TypeScript: [src/main.ts](src/main.ts), tests in `test/*.test.ts`, the
 [recommended tsconfig.json](../../../docs/modding/scripting.md#typescript-settings), and `typescript` in

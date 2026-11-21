@@ -8,7 +8,7 @@
 // setting's legacyOption carries over once):
 //   text       the two lines, a template (DEFAULT_TEXT): in a map "Kakariko Village - Adult" over
 //              "❤️ 2.75/3 · 🕷️ 12 · 💗 2"; with no location (the title screen) the version, "v3.0.0 RC7"
-//   image      the large picture: an art asset's key of the Discord application, or an https:// link
+//   image      the large picture: an art asset's key of the Discord application (a link is not taken: "longshot")
 //   imageText  the picture's hover text, a template (DEFAULT_IMAGE_TEXT)
 // A template's parts:
 //   {location}  the place Link is (Kakariko Village), empty when he is not in a map (the title)

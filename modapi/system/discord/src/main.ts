@@ -13,15 +13,18 @@
 // discord_status= line is that switch's "system"."legacySwitch", which the engine carries over once.
 //
 // Other mods set the status through its exports, setActivity and clearActivity (mods.ts: a slot each, the highest
-// priority shows), while the player's setting modsMaySet lets them. A call runs here, with this mod's permissions: the
-// caller never holds ipc for it.
+// priority shows), while the player's setting modsMaySet lets them (off until the player turns it on), and only a caller
+// that holds discord.status, the player's yes at its prompt (guard: the host checks the caller's grant). A call runs
+// here, with this mod's permissions: the caller never holds ipc for it. What a caller sets shows on the player's Discord
+// profile, so its pictures are an art asset's key, never a link Discord would fetch (discord.ts imageOk), and a mod with
+// raw game data is refused before its call runs (spec 12.5: this mod holds ipc, a way off the PC).
 import { ArgumentError, ContextError, LimitError, version } from "longshot";
 import type { Age } from "longshot";
 import game from "longshot/game";
 import ipc from "longshot/ipc";
 import type { Connection } from "longshot/ipc";
 import log from "longshot/log";
-import { caller, running } from "longshot/mods";
+import { caller, guard, running } from "longshot/mods";
 import player from "longshot/player";
 import settings from "longshot/settings";
 import { after, every, gameStarted } from "longshot/time";
@@ -141,13 +144,19 @@ function changed(): void {
  * Sets the calling mod's Discord status: its two lines (details over state), a small picture with its text, and the
  * time it counts from. One status a mod: a call replaces the last. Of the mods that set one, the highest priority
  * (0 to 100, 50 when not given) shows, the latest set on a tie; with none, Longshot's own status (the place and the
- * hearts). A line is cut to Discord's 128 bytes and left out under 2. The large picture and its text and the
- * application stay the player's. At most 10 calls in 10 s a mod (LimitError past that); Discord shows a change every
- * 15 s at most. The answer says whether this status is the one shown, and why not.
+ * hearts). A line is cut to Discord's 128 bytes and left out under 2. The small picture is an art asset's key of the
+ * application, never a link. The large picture and its text and the application stay the player's. Needs the caller's
+ * discord.status (PermissionError without it), and shows only while the player lets mods set the status. At most 10
+ * calls in 10 s a mod (LimitError past that); Discord shows a change every 15 s at most. The answer says whether this
+ * status is the one shown, and why not.
  */
 export function setActivity(activity: { details?: string; state?: string; smallImage?: string; smallText?: string;
   startTimestamp?: number; priority?: number }): { shown: boolean;
   reason?: "discord-not-running" | "off" | "lower-priority" | "disabled-by-player" } {
+  return guardedSet(activity);
+}
+/** (the caller's discord.status checked by the host: PermissionError to a caller without it) */
+const guardedSet = guard("discord.status", (activity: unknown): { shown: boolean; reason?: Reason } => {
   const mod = callerOf("setActivity");
   const slot = slotOf(mod, activity, ++seq);
   if (typeof slot === "string") throw new ArgumentError(slot);
@@ -156,16 +165,19 @@ export function setActivity(activity: { details?: string; state?: string; smallI
   changed();
   const why = reasonFor(mod);
   return why ? { shown: false, reason: why } : { shown: true };
-}
+});
 
 /** Clears the calling mod's Discord status: the next slot, or Longshot's own status, shows. Counted as setActivity is */
 export function clearActivity(): { shown: boolean;
   reason?: "discord-not-running" | "off" | "lower-priority" | "disabled-by-player" } {
+  return guardedClear();
+}
+const guardedClear = guard("discord.status", (): { shown: boolean } => {
   const mod = callerOf("clearActivity");
   count(mod);
   if (slots.delete(mod)) changed();
   return { shown: false };
-}
+});
 
 function look(): void {
   const s = game.state();

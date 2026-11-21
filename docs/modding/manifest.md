@@ -209,6 +209,7 @@ Permission names are the API's, listed with what the player is told in the permi
 | `state.read`, `actors.read`, `items.read`, `input.read`, `content.read` | read what happens in the game |
 | `ui.<name>` (`ui.hud`, `ui.settings`, ...), `gfx.world`, `gfx.textures`, `audio`, `storage`, `content.patch` | draw, play sounds, keep its own data, change game data in checked ways |
 | `session` | messages with players in your room |
+| `discord.status` | put its own lines in your Discord status, which your friends see (through Longshot's Discord status, [system mods](system-mods.md#other-mods-and-the-discord-status)) |
 | `state.write`, `actors.write`, `actors.spawn`, `items.grant`, `input.write`, `camera.write`, `gfx.shader`, `content.add` | change the game |
 | `net:<scheme>://<host>[:<port>]` | talk to one server. Written for each origin of `net` (or listed here directly, which declares it too). Scheme `wss` or `https` only: `ws:` and `http:` are refused. A lower-case host; no path |
 | `romfs.read`, `save.flags` | read the game's files / change the save's format |
@@ -220,7 +221,7 @@ Permission names are the API's, listed with what the player is told in the permi
 An unknown permission refuses the manifest: a mod never silently runs without something it asked for.
 
 Game data stays on the PC (spec 12.5): `romfs.read` or `memory.read` cannot be held, in either list, together with a way
-off the PC (`net`'s origins, `net:...`, `net.lan`, `session`); such a manifest is refused (field `permissions`). All the
+off the PC (`net`'s origins, `net:...`, `net.lan`, `session`, `ipc`, `discord.status`); such a manifest is refused (field `permissions`). All the
 origins together (`net` and the `net:` permissions of both lists) are at most 64.
 
 `gfx.textures` with a `textures/` folder makes the mod a texture pack: [textures.md](textures.md) says how its images are

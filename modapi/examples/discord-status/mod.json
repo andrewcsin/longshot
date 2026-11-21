@@ -7,7 +7,7 @@
   "runtime": "js",
   "entry": "src/main.ts",
   "game": { "builds": ["*"] },
-  "permissions": ["state.read"],
+  "permissions": ["state.read", "discord.status"],
   "requires": ["game.state", "game.update"],
   "dependencies": ["? system/discord >= 0.3.0"]
 }

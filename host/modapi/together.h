@@ -57,7 +57,7 @@ void modtogether_reject_now(ModRt *m, uint32_t id, JSValue err);
 void modtogether_deliver(ModRt *m, const char *kind, int argc, JSValue *argv);
 /* Whether a value of `from` may reach `to` (spec 12.5: none from a mod with raw game data to one with the network) */
 int modtogether_flow_ok(const ModRt *from, const ModRt *to);
-/* Whether m holds any net permission (an origin, net:* or net.lan) */
+/* Whether m holds a way off the PC (spec 12.5): a net permission (an origin, net:* or net.lan), ipc or discord.status */
 int modtogether_has_net(const ModRt *m);
 
 /* ---- worker.c ---- */

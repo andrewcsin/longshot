@@ -142,7 +142,7 @@ struct Body {
 
 /// layout: -1 leaves RuntimeInfo's unset. no_export is #1477 BC-0 (RX_VK_MESH_FB_NO_EXPORT): the epilogue keeps each
 /// record's validity word and the draw's counts and leaves the payload lines unwritten, so the stub fork's SPIR-V must
-/// compile, validate, and emit strictly fewer stores than its full twin
+/// compile, validate, and emit strictly fewer loads and at most as many stores as its full twin
 std::vector<u32> Emit(const Shape& s, int layout, bool vertex_stage, bool no_export = false) {
     ObjectPool<IR::Inst> inst_pool;
     IR::Block block{inst_pool};

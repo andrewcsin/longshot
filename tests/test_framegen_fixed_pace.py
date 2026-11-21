@@ -26,18 +26,29 @@ the game's own frame rate. The real fixed_dues, pace_lead, pace_delay and fixed_
   and each game frame is shown within two refreshes of its time; 4x at 60 fps on a 239.5 Hz display taken as 240 Hz is
   shown evenly at the display's rate; 3x, 4x and 6x at 33 to 60 game frames a second on 165 Hz: past the refresh 160 to
   165 shown a second, each game frame within a refresh of its time, none waiting, under it none left out.
+- the set's place on the game's timeline is when the game's thread presented its frame, the render thread's lag after
+  the presents later, smoothed (fixed_clock), not when the render thread handed it over: under FIFO at 2x on 240 Hz,
+  the frames handed over 2.6 to 6.4 ms after their presents (as measured on an RTX 4090), every frame is shown as long
+  after its picture as the others, where on the hand-over's timeline (RX_VK_FG_GAME_CLOCK=0, as before) the screen
+  moved with the hand-over; at most a millisecond later. So too handed over 12 to 16 ms after, at 90 to 110 fps, once a
+  second 18 ms after, and 17 to 19 ms after with a present not known: the GPU's delay takes up only how much the lag
+  varies, never a whole game frame; a set handed over long after the one before does not feed it back (pace_feeds);
+  after a present not known the next set is on the presents again.
 
 - present_image's frame slots: 3, and a slot per frame of two sets where the swapchain is made for two (RX_VK_FG_TIMELINE
   on, any present mode) while frame generation runs: a set's copies all at once, none waiting in its own first copy's
   slot or in the slot of the shown set's copy; RX_VK_FG_TIMELINE=0 keeps 3.
 
-The text checks: every fixed set with a frame before (blend) and a made frame gets its times, whatever Frame pacing says;
+The text checks: every fixed set with a frame before (blend) and a made frame gets its times, whatever Frame pacing says,
+from its place on the game's timeline (the game's thread's time, taken in vk_replay.cpp's present and carried in the
+present's job to both framegen_record calls, through the present that job makes);
 display_main shows it at them whatever the swapchain's mode, under FIFO no sooner than fifo_slot allows (the display's
 refresh, the mode read at each present), puts only a set presented ahead on the timeline, takes the next one early
 (looked for every 2 ms of a wait) with its copies for the images free, the rest as presents give images back, and feeds
-back only a set whose first copy it waited for, that went as it came and that did not follow a long game frame.
+back only a set whose first copy it waited for, that went as it came and that did not follow a long game frame on
+either timeline.
 vk_main.cpp asks for two sets' images, under FIFO too, one set's with RX_VK_FG_TIMELINE=0.
-python -I -B tests/test_framegen_fixed_pace.py [--cxx g++]
+python -I -B tests/test_framegen_fixed_pace.py [--cxx g++] [--source <checkout>]
 """
 import argparse
 import re
@@ -54,6 +65,7 @@ RUN_ALL_ARGS = ["--cxx", "{cxx}"]
 ROOT = Path(__file__).resolve().parents[1]
 
 PREFIX = r'''#include <algorithm>
+#include <cmath>
 #include <initializer_list>
 #include <cstdint>
 #include <cstdio>
@@ -127,40 +139,57 @@ static void count(const Run& r, int64_t close, int& late, int& together) {
    to be shown at a present; r.extra_max: the GPU's delay at its most over the second half. FIFO's catch-up as take has it
    (fifo_catch_up, the set taken as it comes): a set whose game frame would be shown over a refresh late leaves made
    frames out, spread over it (fifo_pick); r.caught: the frames so left out, r.due: each shown frame's own time,
-   r.is_game: whether it is a set's game frame */
+   r.is_game: whether it is a set's game frame. lag[i]: the render thread hands game frame i over (framegen_record's
+   now) that long after the game's thread presented it (the set's copies then; none: at once); the set is put on the
+   game's timeline at fixed_clock's place (clock_off: RX_VK_FG_GAME_CLOCK=0; set `unknown`'s present not known), its
+   pictures where the game's presents put them, and it feeds the delay back as pace_feeds lets it. Over the second half:
+   r.capped, the sets that left the delay at its most (a game frame); r.on_clock and r.fallback, the sets placed on
+   their presents and at their hand-over; r.untimed, the sets after the first without times (none shown here) */
 struct Fifo {
-    int n, waiting, games, caught;
+    int n, waiting, games, caught, capped, on_clock, fallback, untimed;
     int64_t extra_max;
     int64_t present[8192], flip[8192], content[8192], due[8192], game[2048];
     bool is_game[8192];
 };
 static void run_fifo(const int64_t* gaps, int sets, const int64_t* gpu, int made, int64_t refresh, int64_t screen,
-                     int64_t wake, Fifo& r, bool feed = true) {
-    int64_t last = 0, game_ns = 0, extra = 0, slot = 0, t = 0, done[3] = {0, 0, 0};
-    r.n = 0, r.waiting = 0, r.games = 0, r.caught = 0, r.extra_max = 0;
+                     int64_t wake, Fifo& r, bool feed = true, const int64_t* lag = nullptr, bool clock_off = false,
+                     int unknown = -1) {
+    FixedClock c{};
+    int64_t hand_last = 0, hand_ns = 0, extra = 0, slot = 0, t = 0, done[3] = {0, 0, 0}, presented_before = 0;
+    r.n = 0, r.waiting = 0, r.games = 0, r.caught = 0, r.capped = 0, r.on_clock = 0, r.fallback = 0, r.untimed = 0;
+    r.extra_max = 0;
     const auto waiting_at = [&](int64_t at) {
         int w = 0;
         for (int q = r.n - 1; q >= 0 && r.flip[q] > at; q--) w++;
         return w;
     };
     for (int i = 0; i < sets; i++) {
-        const int64_t now = std::max(last + gaps[i], done[i % 3]);
-        const int64_t span = now - last;
-        if (last && span <= 100000000) game_ns = game_ns ? (game_ns * 7 + span) / 8 : span;
-        if (r.games < 2048) r.game[r.games++] = now;
-        int64_t due[8];
+        const int64_t presented = std::max(presented_before + gaps[i], done[i % 3]);   /* the game's thread (game_at) */
+        const int64_t now = presented + (lag ? lag[i] : 0);                          /* handed over: framegen_record */
+        const bool hitch = hand_last && now - hand_last > 100000000;                 /* framegen_record's gap */
+        const int64_t hand_span = now - hand_last;
+        if (hand_last && !hitch) hand_ns = hand_ns ? (hand_ns * 7 + hand_span) / 8 : hand_span;   /* its game_ns */
+        hand_last = now;
+        const ClockPlace p = fixed_clock(c, i == unknown ? 0 : presented, now, hitch, clock_off);
+        const bool timed = p.timed && c.frame > 0, half = i >= sets / 2;
+        if (half) (p.lag >= 0 ? r.on_clock : r.fallback)++;
+        if (i > 0 && !timed) r.untimed++;
+        if (r.games < 2048) r.game[r.games++] = presented;
+        int64_t due[8] = {};
         const int64_t set_extra = extra;
-        fixed_dues(last, now, made, pace_lead(game_ns, made) + set_extra, due);
-        const int first = i > 0 ? fifo_catch_up(made, due, slot, 0, refresh, now) : 0;
+        if (timed) fixed_dues(p.before, p.at, made, pace_lead(c.frame, made) + set_extra, due);
+        const int first = timed ? fifo_catch_up(made, due, slot, 0, refresh, now) : 0;
         r.caught += first;
         const bool held = t >= now + gpu[i];                               /* its copy done before the thread came */
         t = std::max(t, now + gpu[i]);                                     /* its first copy waited for */
         const int64_t at = held ? now + gpu[i] : t;
-        if (feed && i > 0 && span * 2 <= game_ns * 3)
-            extra = pace_delay(extra, set_extra + (at - due[0]) + 1000000, game_ns);
-        if (i >= sets / 2) r.extra_max = std::max(r.extra_max, extra);
+        if (feed && timed && pace_feeds(p.at - p.before, c.frame, hand_span, hand_ns)) {
+            extra = pace_delay(extra, set_extra + (at - due[0]) + 1000000, c.frame);
+            if (half) r.capped += extra >= c.frame;
+        }
+        if (half) r.extra_max = std::max(r.extra_max, extra);
         const int shown = made + 1 - first;
-        for (int q = 0; q < shown && i > 0; q++) {
+        for (int q = 0; q < shown && timed; q++) {
             const int k = first ? fifo_pick(made + 1, shown, q) : q;      /* the set's frame, as display_main takes it */
             int64_t d = std::max(fifo_slot(due[k], slot, refresh, t), t);
             slot = d;
@@ -171,16 +200,18 @@ static void run_fifo(const int64_t* gaps, int sets, const int64_t* gpu, int made
             const int64_t flip = r.n ? std::max(t, r.flip[r.n - 1] + screen) : t;
             if (r.n < 8192)
                 r.is_game[r.n] = k == made, r.present[r.n] = t, r.flip[r.n] = flip, r.due[r.n] = due[k],
-                r.content[r.n++] = last + span * (k + 1) / (made + 1);
+                r.content[r.n++] = presented_before + (presented - presented_before) * (k + 1) / (made + 1);
         }
         done[i % 3] = t;
-        last = now;
+        presented_before = presented;
     }
 }
 
 /* the second half's numbers of a FIFO run: the game's rate, the frames shown a second, the least time between two flips,
-   the most a present waited to be shown, and the game frames' time on the screen past their own (most and mean) */
-struct Report { double fps, shown_fps; int64_t min_gap, max_wait, lag_max, lag_mean; int caught_per_100; };
+   the most a present waited to be shown, the game frames' time on the screen past their own (most and mean), and each
+   frame's flip after its picture's place on the game's timeline (mean and sd: the same for every frame, the screen
+   moves as the game does) */
+struct Report { double fps, shown_fps, after_mean, after_sd; int64_t min_gap, max_wait, lag_max, lag_mean; int caught_per_100; };
 static Report report(const Fifo& f) {
     Report o{};
     o.fps = (f.games / 2 - 1) * 1e9 / (double)(f.game[f.games - 1] - f.game[f.games / 2]);
@@ -188,19 +219,31 @@ static Report report(const Fifo& f) {
     o.min_gap = INT64_MAX;
     int64_t sum = 0;
     int games = 0;
+    double after = 0, spread = 0;
     for (int i = f.n / 2; i < f.n; i++) {
         o.min_gap = std::min(o.min_gap, f.flip[i] - f.flip[i - 1]);
         o.max_wait = std::max(o.max_wait, f.flip[i] - f.present[i]);
         if (f.is_game[i]) o.lag_max = std::max(o.lag_max, f.flip[i] - f.due[i]), sum += f.flip[i] - f.due[i], games++;
+        after += (double)(f.flip[i] - f.content[i]);
     }
+    o.after_mean = after / (f.n - f.n / 2);
+    for (int i = f.n / 2; i < f.n; i++) spread += std::pow((double)(f.flip[i] - f.content[i]) - o.after_mean, 2);
+    o.after_sd = std::sqrt(spread / (f.n - f.n / 2));
     o.lag_mean = games ? sum / games : 0;
     o.caught_per_100 = f.games ? f.caught * 100 / f.games : 0;
     if (std::getenv("FIFO_REPORT"))
         std::fprintf(stderr, "fifo: game %.1f fps, shown %.1f a second, flips >= %.2f ms apart, a present waited <= %.2f ms, "
-                     "game frames late <= %.2f ms (mean %.2f), %d frames left out per 100 sets, waiting %d, delay <= %.2f ms\n", o.fps,
+                     "game frames late <= %.2f ms (mean %.2f), %d frames left out per 100 sets, waiting %d, delay <= %.2f ms, "
+                     "shown %.2f ms after their pictures (sd %.2f), at the most %d, on the presents %d, at the hand-over "
+                     "%d\n", o.fps,
                      o.shown_fps, o.min_gap / 1e6, o.max_wait / 1e6, o.lag_max / 1e6, o.lag_mean / 1e6, o.caught_per_100,
-                     f.waiting, f.extra_max / 1e6);
+                     f.waiting, f.extra_max / 1e6, o.after_mean / 1e6, o.after_sd / 1e6, f.capped, f.on_clock, f.fallback);
     return o;
+}
+
+/* lo to hi (not included), evenly drawn (a linear congruential generator from seed) */
+static void lag_fill(int64_t* out, int n, int64_t lo, int64_t hi, uint32_t seed) {
+    for (int i = 0; i < n; i++) seed = seed * 1664525u + 1013904223u, out[i] = lo + (int64_t)((seed >> 8) % (uint32_t)(hi - lo));
 }
 
 int main() {
@@ -402,6 +445,114 @@ int main() {
             CHECK(o.lag_max <= hz165 + 500000);
             CHECK((asked < 165.0) == (f.caught == 0));                        /* frames left out only past the refresh */
         }
+
+    /* 2x at ~60 fps on a 240 Hz VRR display, FIFO, each game frame handed over 2.6 to 6.4 ms after the game's thread
+       presented it (sd 1.1 ms; measured on an RTX 4090: 4.5 ms at the median, sd 1.05 to 1.15, the presents themselves
+       0.27 ms apart at most of the time): on the game's own timeline every frame is shown as long after its picture
+       as the others (sd under 0.5 ms; 0.39 here), where on the hand-over's (RX_VK_FG_GAME_CLOCK=0, as before) the
+       screen moved with the hand-over (sd over 0.8 ms; 1.04 here); the GPU's delay takes up how much the
+       hand-over's lag varies, so the frames are shown no more than a millisecond later than before (0.34 ms here),
+       none waiting, the delay never at its most, every set on its present */
+    static int64_t lag[600];
+    lag_fill(lag, 600, 2600000, 6400000, 1);
+    /* (each case at the hand-over, RX_VK_FG_GAME_CLOCK=0: off, then on the game's timeline: on, where the frames are
+       shown as long after their pictures as the others, sd at most sd_most and no more than off, none waiting, the
+       delay never at its most, a game frame, and every set on its present but the one not known) */
+    const auto both = [&](const int64_t* g, const int64_t* gpu, const int64_t* l, int unknown, double sd_most,
+                          Report& on, Report& off) {
+        run_fifo(g, 600, gpu, 1, hz240, hz240, 300000, f, true, l, true, unknown);
+        off = report(f);
+        CHECK(f.waiting == 0 && f.untimed == 0);
+        run_fifo(g, 600, gpu, 1, hz240, hz240, 300000, f, true, l, false, unknown);
+        on = report(f);
+        CHECK(f.waiting == 0 && f.untimed == 0 && on.min_gap >= hz240);
+        CHECK(on.after_sd <= sd_most && on.after_sd <= off.after_sd);
+        CHECK(f.capped == 0);
+        CHECK(f.fallback == (unknown >= 300));
+    };
+    Report on, off;
+    both(g60, gpu5, lag, -1, 500000, on, off);
+    CHECK(off.after_sd >= 800000);
+    CHECK(on.after_mean - off.after_mean <= 1000000);
+    const int64_t base_extra = f.extra_max;
+    /* handed over 12.1 to 15.9 ms after the presents (as spread as above, near a game frame: a GPU-bound replay): placed
+       on the presents themselves, the delay needed the lag, the GPU's 5 ms and 1 to spare, over a game frame, so it
+       stayed at its most (every set) and the frames went out as they came, with the hand-over (sd 1.31 ms, the
+       hand-over's own 1.03); the lag smoothed, it takes up only how much the lag varies (0.38 here) */
+    static int64_t lag_long[600];
+    lag_fill(lag_long, 600, 12100000, 15900000, 2);
+    both(g60, gpu5, lag_long, -1, 500000, on, off);
+    /* 90 to 110 fps, the GPU's frames 3.5 ms, handed over 2.6 to 6.4 ms after: the lag, the GPU's time and 1 to spare
+       passed the game frame there too (placed on the presents themselves, the delay at its most in 52 sets of 300) */
+    static int64_t g100[600], gpu35[600];
+    lag_fill(g100, 600, 9100000, 11100000, 3);
+    for (int i = 0; i < 600; i++) gpu35[i] = 3500000;
+    both(g100, gpu35, lag, -1, 500000, on, off);
+    /* once a second a frame handed over 18 ms after its present: that set comes late on the screen, but it does not feed
+       the delay back (handed over 1.5 game frames after the one before, pace_feeds), so the delay stays where it was
+       (fed back as on the game's timeline alone it went to 13.2 ms, placed on the presents themselves to 16.6) */
+    static int64_t lag_spike[600];
+    for (int i = 0; i < 600; i++) lag_spike[i] = i % 60 == 30 ? 18 * ms : lag[i];
+    both(g60, gpu5, lag_spike, -1, 1e9, on, off);
+    CHECK(f.extra_max <= base_extra + 1000000);
+    /* handed over 17 to 19 ms after the presents (over a game frame), set 350's present not known: put at its hand-over,
+       the lag kept, so the next set is on its present again (taken against the place before, the hand-over later than
+       the next present, the sets after it stayed at the hand-over until a game frame came longer than the lag: 23 of
+       300 here, sd 3.35 ms against 0.24) */
+    static int64_t lag_over[600];
+    lag_fill(lag_over, 600, 17 * ms, 19 * ms, 4);
+    both(g60, gpu5, lag_over, 350, 500000, on, off);
+
+    /* the set's place on the game's timeline (fixed_clock): the game's thread's present, the render thread's lag after
+       the presents later, smoothed over 16 sets (the first takes its own); its times between the place before and its
+       own (timed), the frame time smoothed between them */
+    FixedClock c{};
+    ClockPlace p = fixed_clock(c, 495 * ms, 500 * ms, false, false);
+    CHECK(!p.timed && p.before == 0 && p.at == 500 * ms && p.lag == 5 * ms && c.lag == 5 * ms && c.game == 495 * ms);
+    CHECK(c.frame == 0);
+    p = fixed_clock(c, 512 * ms, 521 * ms, false, false);                     /* 9 ms after: a sixteenth of the way */
+    const int64_t lag1 = (5 * ms * 15 + 9 * ms) / 16;
+    CHECK(p.timed && p.before == 500 * ms && p.at == 512 * ms + lag1 && p.lag == 9 * ms && c.lag == lag1);
+    CHECK(c.frame == p.at - 500 * ms && c.at == p.at);
+    int64_t frame_was = c.frame;
+    const int64_t at1 = p.at;
+    p = fixed_clock(c, 0, 538 * ms, false, false);                            /* not known: at the hand-over, the lag kept */
+    CHECK(p.timed && p.before == at1 && p.at == 538 * ms && p.lag == -1 && c.lag == lag1 && c.game == 512 * ms);
+    CHECK(c.frame == (frame_was * 7 + (538 * ms - at1)) / 8);
+    /* a present it cannot take: not after the last one taken, after now, more than 100 ms before now, or
+       RX_VK_FG_GAME_CLOCK=0: at the hand-over, the lag kept */
+    const int64_t refused[][2] = {{512 * ms, 550 * ms}, {505 * ms, 550 * ms}, {551 * ms, 550 * ms}, {549 * ms, 650 * ms}};
+    for (const auto& q : refused) {
+        FixedClock k = c;
+        p = fixed_clock(k, q[0], q[1], false, false);
+        CHECK(p.at == q[1] && p.lag == -1 && k.lag == lag1 && k.game == 512 * ms);
+    }
+    {
+        FixedClock k = c;
+        p = fixed_clock(k, 545 * ms, 551 * ms, false, true);                  /* RX_VK_FG_GAME_CLOCK=0 */
+        CHECK(p.timed && p.at == 551 * ms && p.lag == -1 && k.lag == lag1 && k.game == 512 * ms);
+    }
+    p = fixed_clock(c, 545 * ms, 551 * ms, false, false);                     /* on the presents again */
+    const int64_t lag2 = (lag1 * 15 + 6 * ms) / 16;
+    CHECK(p.timed && p.before == 538 * ms && p.at == 545 * ms + lag2 && c.lag == lag2 && c.game == 545 * ms);
+    /* a place not after the one before (a hand-over later than the lag, then a present not known): no times, the frame
+       time kept */
+    p = fixed_clock(c, 0, 575 * ms, false, false);
+    frame_was = c.frame;
+    p = fixed_clock(c, 565 * ms, 570 * ms, false, false);
+    CHECK(!p.timed && p.at < p.before && c.frame == frame_was && c.at == p.at);
+    /* a hitch (the hand-over over 100 ms after the one before): the lag taken again, no times */
+    p = fixed_clock(c, 700 * ms, 712 * ms, true, false);
+    CHECK(!p.timed && p.at == 712 * ms && p.lag == 12 * ms && c.lag == 12 * ms && c.frame == frame_was);
+    /* a place over 100 ms after the one before: no times */
+    p = fixed_clock(c, 815 * ms, 820 * ms, false, false);
+    CHECK(!p.timed && p.at - p.before > 100 * ms && c.frame == frame_was);
+    /* which sets feed the GPU's delay back (pace_feeds): not after a game frame over 1.5 smoothed ones, on the game's
+       timeline or in the hand-overs */
+    CHECK(pace_feeds(17 * ms, 17 * ms, 17 * ms, 17 * ms));
+    CHECK(pace_feeds(24 * ms, 16 * ms, 24 * ms, 16 * ms));
+    CHECK(!pace_feeds(25 * ms, 16 * ms, 17 * ms, 17 * ms));
+    CHECK(!pace_feeds(17 * ms, 17 * ms, 25 * ms, 16 * ms));
     std::printf("PASS: a fixed multiplier's frames go out at their own times, under FIFO a refresh apart at least, and wait "
                 "only as the GPU asks\n");
 }
@@ -413,13 +564,23 @@ def check_sources(source, main_cpp):
     display = block(source, "void display_main()", where="gpu/vk/vk_framegen.cpp")
     assert re.search(r"set->shown = -1;\s*set->by_time = false;", record), \
         "framegen_record: a reused set starts without times"
-    m = re.search(r"if \(blend && set->made > 0 && fg\.game_ns > 0\) \{(.*?)\n    \}", record, re.S)
-    assert m, "framegen_record: every fixed set with a frame before and a made frame gets its times"
+    m = re.search(r"if \(blend && place\.timed && set->made > 0 && fg\.clock\.frame > 0\) \{(.*?)\n    \}", record, re.S)
+    assert m, "framegen_record: every fixed set with a frame before, a place after it and a made frame gets its times"
     body = m.group(1)
-    for part in ("fixed_dues(before, now, set->made, pace_lead(fg.game_ns, set->made) + extra, set->due);",
-                 "set->span_ns = now - before;", "set->extra_ns = extra;", "set->by_time = true;",
-                 "set->game[k] = k == set->made;"):
+    for part in ("fixed_dues(place.before, place.at, set->made, pace_lead(fg.clock.frame, set->made) + extra, set->due);",
+                 "set->frame_ns = fg.clock.frame;", "set->span_ns = place.at - place.before;",
+                 "set->hand_span_ns = now - before;", "set->hand_frame_ns = fg.game_ns;", "set->lag_ns = place.lag;",
+                 "set->extra_ns = extra;", "set->by_time = true;", "set->game[k] = k == set->made;"):
         assert part in body, "framegen_record's times: " + part
+    # (on the game's timeline: the game's thread's presents, the smoothed lag later, fixed_clock; RX_VK_FG_GAME_CLOCK=0
+    # the hand-over; a hitch, framegen_record's gap, takes the lag again)
+    for part in ('getenv("RX_VK_FG_GAME_CLOCK")', "clock_off = clock_env && env_value_off(clock_env);",
+                 "const int64_t now = now_ns(), before = fg.last_at;",
+                 "const bool gap = fg.last_at && now - fg.last_at > 100000000;",
+                 "const ClockPlace place = fixed_clock(fg.clock, game_at, now, gap, clock_off);"):
+        assert part in record, "framegen_record: a fixed set's place on the game's timeline: " + part
+    assert record.index("const bool gap = ") < record.index("fixed_clock(fg.clock") < record.index("fixed_dues("), \
+        "framegen_record: the hitch known before the set's place, the place before its times"
     assert "set->shown" not in body, "framegen_record: a fixed set keeps shown < 0; display_main decides on its times"
     assert "opts.pace" not in body, "framegen_record: the times do not depend on Frame pacing"
     assert record.index("if (auto_rate)") < record.index("fixed_dues("), "framegen_record: Auto keeps its own slots"
@@ -478,8 +639,8 @@ def check_sources(source, main_cpp):
         "display_main: only a set whose first copy was waited for and went as it came feeds the GPU's delay back"
     assert "const int64_t at = s.ready_at ? s.ready_at : now_ns();" in feed, \
         "display_main: the copy's end as seen while the set before was shown, else now"
-    assert "j.set->span_ns * 2 <= j.set->frame_ns * 3" in feed, \
-        "display_main: a set after a long game frame does not feed it back"
+    assert "pace_feeds(j.set->span_ns, j.set->frame_ns, j.set->hand_span_ns, j.set->hand_frame_ns)" in feed, \
+        "display_main: a set after a long game frame, on the game's timeline or in the hand-overs, does not feed it back"
     # (against the set's first frame's time also when the catch-up leaves frames out: a copy takes as long whichever frame
     # it is, and the delay is the set's; against the first frame shown, 6x on 165 Hz ran the delay down to 0, the frames
     # came due before their copies and the catch-up left out a frame more a set than the refresh needed)
@@ -523,6 +684,30 @@ def check_sources(source, main_cpp):
         "retire_swapchain (which sets 3)"
 
 
+def check_game_at(replay):
+    """The game's thread's time at each present reaches framegen_record: taken as present is called, carried in the
+    present's job (held or not, and in the presents made on the game's thread), handed to both framegen_record calls."""
+    present = block(replay, "void present_tagged(const nvn_tex* t, const int crop[4], uint64_t generation) {", where="gpu/vk/vk_replay.cpp")
+    assert present.index("fps_presented();") < present.index("const int64_t game_at = bh_now();") < \
+        present.index("gf_note_present();"), \
+        "present: the game's thread's time taken as present is called (just after the FPS counter's stamp, which is first)"
+    assert "j.game_at = game_at;" in present and \
+        present.index("present_game_at = game_at;") < present.index("return do_present(t, crop, generation);"), \
+        "present: the time in the present's job, and for a present made on the game's thread"
+    assert "int64_t game_at = 0;" in block(replay, "struct Job {", where="gpu/vk/vk_replay.cpp"), "Job: game_at"
+    for job in ("held_present", "j"):
+        at = replay.index(f"present_game_at = {job}.game_at;")
+        call = replay.index("do_present(", at)
+        assert replay.startswith(f"do_present({job}.has_tex", call) and "break;" not in replay[at:call], \
+            f"replay_thread_main: the present job's time handed to the do_present that job makes ({job})"
+    do = block(replay, "void do_present(const nvn_tex* t, const int crop[4], uint64_t native_generation = 0) {", where="gpu/vk/vk_replay.cpp")
+    assert do.index("const int64_t game_at = present_game_at;") < do.index("present_game_at = 0;") < \
+        do.index("framegen_record("), "do_present: the job's time, used once, before frame generation's recording"
+    assert do.count("framegen_record(") == 2 and \
+        do.count("present_native_pq.load(std::memory_order_relaxed), game_at);") == 2, \
+        "do_present: both framegen_record calls get the game's thread's time"
+
+
 def check_slots(replay, internal, imgui):
     m = re.search(r"constexpr int kPresentSlotsMax = (\d+);", internal)
     assert m, "vk_internal.h: kPresentSlotsMax"
@@ -542,19 +727,41 @@ def check_slots(replay, internal, imgui):
 def main():
     p = argparse.ArgumentParser(description=__doc__)
     p.add_argument("--cxx", default="g++")
+    p.add_argument("--source", type=Path, default=ROOT, help="the checkout whose gpu/vk sources are checked")
     a = p.parse_args()
-    vk = ROOT / "gpu" / "vk"
+    vk = a.source / "gpu" / "vk"
     source = (vk / "vk_framegen.cpp").read_text(encoding="utf-8")
+    if "struct FixedClock {" not in source:   # (main: the set put at the render thread's hand-over, as before)
+        source += r'''
+struct FixedClock {
+    int64_t game = 0, lag = 0, at = 0, frame = 0;
+};
+struct ClockPlace {
+    int64_t before = 0, at = 0, lag = -1;
+    bool timed = false;
+};
+ClockPlace fixed_clock(FixedClock& c, int64_t, int64_t now, bool hitch, bool) {
+    ClockPlace p{c.at, now, -1, c.at != 0 && !hitch && now - c.at <= 100000000};
+    if (p.timed) c.frame = c.frame ? (c.frame * 7 + (now - c.at)) / 8 : now - c.at;
+    c.at = now;
+    return p;
+}
+bool pace_feeds(int64_t span, int64_t frame, int64_t, int64_t) {
+    return span * 2 <= frame * 3;
+}
+'''
     main_cpp = (vk / "vk_main.cpp").read_text(encoding="utf-8")
     replay = (vk / "vk_replay.cpp").read_text(encoding="utf-8")
     internal = (vk / "vk_internal.h").read_text(encoding="utf-8")
     imgui = (vk / "vk_imgui.cpp").read_text(encoding="utf-8")
     slots_max = check_slots(replay, internal, imgui)
-    check_sources(source, main_cpp)
     fixture = (PREFIX + f"constexpr int kPresentSlotsMax = {slots_max};\n" +
+               "".join(block(source, m, where="gpu/vk/vk_framegen.cpp") + ";\n"
+                       for m in ("struct FixedClock {", "struct ClockPlace {")) +
                "\n".join(block(source, m, where="gpu/vk/vk_framegen.cpp") for m in (
-                   "void fixed_dues(", "int64_t pace_lead(", "int64_t pace_delay(", "bool fixed_on_timeline(",
-                   "int64_t fifo_slot(", "int fifo_pick(", "int fifo_catch_up(")) + "\n" +
+                   "void fixed_dues(", "ClockPlace fixed_clock(", "bool pace_feeds(", "int64_t pace_lead(",
+                   "int64_t pace_delay(", "bool fixed_on_timeline(", "int64_t fifo_slot(", "int fifo_pick(",
+                   "int fifo_catch_up(")) + "\n" +
                block(replay, "int present_slots_for(", where="gpu/vk/vk_replay.cpp") + MAIN)
     with tempfile.TemporaryDirectory(prefix="framegen-fixed-pace-") as tmp:
         cpp = Path(tmp) / "fixture.cpp"
@@ -562,6 +769,8 @@ def main():
         cpp.write_text(fixture, encoding="utf-8")
         subprocess.run([a.cxx, "-std=c++20", "-Wall", "-Wextra", "-Werror", str(cpp), "-o", str(exe)], check=True)
         subprocess.run([str(exe)], check=True)
+    check_sources(source, main_cpp)
+    check_game_at(replay)
 
 
 if __name__ == "__main__":

@@ -30,7 +30,10 @@
                       it needs), "remove <ref>" (the reference set to "", the game's own way to take a parent's component
                       away: refused when the actor's own behaviour trees have a node of its name), "tree <id> <file>
                       <member>" (trees/<name>.json: a behaviour tree of the pack copied and changed, host/mod_ainb.h, put in
-                      as AI/<name>.ainb) and "model <project> <fmdb>"
+                      as AI/<name>.ainb), "model <project> <fmdb>", and a skin's "skin-model <project>" (the ModelInfo's
+                      ModelProjectName: <word>_<id>, FmdbName kept) and "skin <texture> <format> skins/<name>/<n>.png"
+                      lines (the merged-file step makes the copied model with those textures: host/mod_assets.h)
+     skins/<name>/<n>.png a skin's images, the mod's own files copied
      trees/<name>.json each tree's changes: {"tree": 1, "name", "from": "AI/<x>.ainb", "add": [...] (its new nodes, when
                       it has any: host/mod_ainb_add.h), "patch": [...]}
      romfs/...        the mod's own model and texture files, at the paths the game reads them (Model/, Tex/)
@@ -113,6 +116,15 @@ int mod_content_pack(const uint8_t *base, size_t base_n, const char *spec, size_
                      uint8_t **out, size_t *out_n, char *why, size_t why_cap);
 /* the spec's name and from (into the buffers): 1, or 0 when it is not a pack spec */
 int mod_content_pack_names(const char *spec, size_t spec_n, char *name, size_t name_cap, char *from, size_t from_cap);
+/* A pack spec's skin ("skin-model <project>" and "skin <texture> <format> <file>" lines, below): how many textures (into s,
+   at most cap) with the skin's project; 0 none, -1 a line that is not one */
+typedef struct ModContentSkin {
+    char texture[128];   /* the game texture it replaces */
+    char format[8];      /* "auto", "bc7" or "rgba8" */
+    char file[300];      /* the image, by its path in the stage's folder */
+} ModContentSkin;
+enum { MOD_CONTENT_SKINS = 32 };
+int mod_content_pack_skin(const char *spec, size_t spec_n, char *project, size_t project_cap, ModContentSkin *s, int cap);
 /* the actors whose packs the spec copies components from (its add-from lines), each once: how many put in out */
 int mod_content_pack_donors(const char *spec, size_t spec_n, char (*out)[MOD_CONTENT_NAME], int cap);
 /* 1 when a behaviour tree (.ainb) of the pack has a node whose name holds the component's word as a CamelCase word

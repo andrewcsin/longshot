@@ -1,0 +1,39 @@
+/* (longshot) A mod's textures and models made into the game's files on the player's PC (host/mod_assets.c):
+   content.actor's "skin" (PNG images in place of the textures of the copied actor's model). Plain C, no game state, no
+   globals; the game's files it reads are given by the caller (host/romfs_merge.c reads them through the RomFS layers) and
+   what it makes is handed back, so the caller keeps it in modcache/: made from the player's game, it never leaves the PC.
+   Author's guide: docs/modding/assets.md; what is known of the formats: docs/dev/reference/assets.md.
+
+   A skin. The copied actor's model is Model/<ModelProjectName>.<FmdbName>.bfres.zs (its ModelInfo component's names). The
+   skinned actor's model is a copy of it, Model/<project>.<FmdbName>.bfres.zs with project its own (<word>_<id>: its
+   ModelInfo's ModelProjectName and its ActorInfo row's set to it by the content stage, FmdbName kept, so the model inside
+   keeps its name), whose materials name, for each texture the skin gives, <project>_<n> (n the skin's order) in place of
+   the game's texture; Tex/<project>_<n>.bntx.zs is the mod's PNG made a BNTX (host/bntx_write.h). Its format: the
+   texture's own (Tex/<texture>.bntx.zs of the game) colour space and channels, encoded BC7 ("auto", "bc7") or left RGBA8
+   ("rgba8"); a texture the game has no file of is taken as sRGB colour. Every other texture and byte of the model is the
+   game's. */
+#pragma once
+#include <stddef.h>
+#include <stdint.h>
+
+#ifdef __cplusplus
+extern "C" {
+#endif
+
+#include "mod_content.h"   /* (ModContentSkin: a pack spec's skin) */
+
+enum { MOD_ASSETS_SIDE = 4096 };
+
+/* a file by its path: "Tex/<name>.bntx" (the game's texture, decompressed, as the layers serve it), "skins/..." (the mod's
+   image, from the content stage's folder); malloc'd, NULL none */
+typedef uint8_t *ModAssetsRead(const char *rel, size_t *n, void *ctx);
+/* a made file: "Model/<project>.<fmdb>.bfres", "Tex/<name>.bntx" (decompressed: the caller writes it .zs). 0 stops */
+typedef int ModAssetsPut(const char *rel, const uint8_t *data, size_t n, void *ctx);
+
+/* The skin's files (above), from the copied actor's model (decompressed) and its FmdbName: 1, or 0 with why */
+int mod_assets_skin(const uint8_t *model, size_t model_n, const char *project, const char *fmdb, const ModContentSkin *s,
+                    int count, ModAssetsRead *read, void *rctx, ModAssetsPut *put, void *pctx, char *why, size_t why_cap);
+
+#ifdef __cplusplus
+}
+#endif

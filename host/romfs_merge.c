@@ -885,6 +885,123 @@ static char *pack_part(const char *rel, size_t *n, void *ctx) {
     return (char *)read_whole(path, n, MOD_PATCH_MAX);
 }
 
+/* the file a path is served from (a file made before, a layer's, the game's): 1 with its path */
+static int served_host(const char *rel, char *out, size_t cap) {
+    char key[MAX_PATH];
+    romfs_key(rel, key, sizeof key);
+    const RomfsPath *p = romfs_find(key);
+    const RomfsCopy *top = p ? romfs_top(p) : NULL;
+    if (p && p->made) snprintf(out, cap, "%s", p->made);
+    else if (top && !p->is_dir) snprintf(out, cap, "%s", top->host);
+    else if (!pack_game_file || !pack_game_file(rel, out, cap)) return 0;
+    for (char *q = out; *q; q++) if (*q == '\\') *q = '/';
+    return 1;
+}
+
+/* ---- (longshot) a skin's files (host/mod_assets.h): the copied model with the skin's textures, made in modcache/files */
+#define SKIN_RECORD "longshot content skin 1"
+static RomfsAssets assets;
+void romfs_merge_assets(const RomfsAssets *makers) { assets = makers ? *makers : (RomfsAssets){0}; }
+typedef struct { const char *dir; uint64_t key; int failed; char made[MOD_CONTENT_SKINS + 1][MAX_PATH], rel[MOD_CONTENT_SKINS + 1][MAX_PATH]; int n; } SkinCtx;
+/* "Tex/<name>.bntx": the game's texture as served, decompressed; else the stage's own file (the skin's image) */
+static uint8_t *skin_read(const char *rel, size_t *n, void *ctx) {
+    char path[MAX_PATH];
+    if (!strncmp(rel, "Tex/", 4)) {
+        char zs[MAX_PATH];
+        snprintf(zs, sizeof zs, "%s.zs", rel);
+        return served_host(zs, path, sizeof path) ? hos_zs_read(path, n, PART_MAX) : NULL;
+    }
+    if (strstr(rel, "..") || (size_t)snprintf(path, sizeof path, "%s/%s", ((SkinCtx *)ctx)->dir, rel) >= sizeof path) return NULL;
+    return read_whole(path, n, PART_MAX);
+}
+static int skin_put(const char *rel, const uint8_t *data, size_t n, void *ctx) {
+    SkinCtx *k = (SkinCtx *)ctx;
+    char leaf[MAX_PATH];
+    if (k->n > MOD_CONTENT_SKINS) return 0;
+    snprintf(leaf, sizeof leaf, "%s.zs", strrchr(rel, '/') + 1);
+    snprintf(k->rel[k->n], MAX_PATH, "%s.zs", rel);
+    return modcache_put(k->key, leaf, data, n, NULL, k->made[k->n++], MAX_PATH);
+}
+/* a new actor's skin, once its pack is served: the copied actor's model (its ModelInfo's names, in base, the decompressed
+   pack it copies) made again with the skin's textures and served under the skin's project. 1 served (or nothing to do), 0
+   failed (said: the actor then shows the copied model's textures, its ModelInfo naming a model that is not there) */
+static int content_skin(NewPack *np, const char *spec, size_t sn, const char *name, const char *from, const char *base_host,
+                        PutCount *pc) {
+    char project[MOD_CONTENT_NAME], why[300], model_rel[MAX_PATH], model_host[MAX_PATH];
+    ModContentSkin *sk = (ModContentSkin *)malloc(sizeof *sk * MOD_CONTENT_SKINS);
+    const int count = sk ? mod_content_pack_skin(spec, sn, project, sizeof project, sk, MOD_CONTENT_SKINS) : -1;
+    if (count <= 0 || !assets.skin) {
+        if (count < 0) hos_log("mods: %s: content: %s's skin is not a pack spec's", name_of(np->layer), name);
+        else if (count) hos_log("mods: %s: content: %s's skin is not made: this build makes no skins", name_of(np->layer), name);
+        free(sk);
+        return count == 0;
+    }
+    size_t bn = 0;
+    uint8_t *base = hos_zs_read(base_host, &bn, PART_MAX);
+    Byml mi;
+    char file[300], proj[160] = "", fmdb[160] = "";
+    if (base && mod_content_component(base, bn, from, "ModelInfo", &mi, file, sizeof file, why, sizeof why)) {
+        const BymlNode *r = mi.root;
+        const int a = r && r->type == BYML_DICT ? byml_dict_find(r, "ModelProjectName") : -1, b = r && r->type == BYML_DICT ? byml_dict_find(r, "FmdbName") : -1;
+        if (a >= 0 && r->items[a]->type == BYML_STRING) snprintf(proj, sizeof proj, "%s", r->items[a]->str);
+        if (b >= 0 && r->items[b]->type == BYML_STRING) snprintf(fmdb, sizeof fmdb, "%s", r->items[b]->str);
+        byml_free(&mi);
+    } else if (base) {
+        snprintf(why, sizeof why, "%s", "its ModelInfo cannot be read");
+    }
+    free(base);
+    int ok = proj[0] && fmdb[0];
+    if (!ok) hos_log("mods: %s: content: %s's skin: %s has no model to skin (%s)", name_of(np->layer), name, from, why[0] ? why : "no ModelProjectName and FmdbName");
+    snprintf(model_rel, sizeof model_rel, "Model/%s.%s.bfres.zs", proj, fmdb);
+    if (ok && !(ok = served_host(model_rel, model_host, sizeof model_host)))
+        hos_log("mods: %s: content: %s's skin: the model %s is not a file of the game's", name_of(np->layer), name, model_rel);
+    /* the key: the record, the spec, the model's bytes, each image's and each game texture's */
+    SkinCtx k = {np->dir, 0, 0, {{0}}, {{0}}, 0};
+    uint64_t h = 0, sz = 0;
+    k.key = modcache_mix(MODCACHE_HASH0, SKIN_RECORD, sizeof SKIN_RECORD);
+    k.key = modcache_mix(modcache_mix(k.key, spec, sn), fmdb, strlen(fmdb) + 1);
+    if (ok) k.key = modcache_hash_path(model_host, &h, &sz) ? modcache_mix64(k.key, h) : modcache_mix64(k.key, 0);
+    for (int i = 0; ok && i < count; i++) {
+        char path[MAX_PATH], tex[MAX_PATH];
+        snprintf(path, sizeof path, "%s/%s", np->dir, sk[i].file);
+        k.key = modcache_hash_path(path, &h, &sz) ? modcache_mix64(k.key, h) : modcache_mix64(k.key, 0);
+        snprintf(tex, sizeof tex, "Tex/%s.bntx.zs", sk[i].texture);
+        k.key = served_host(tex, path, sizeof path) && modcache_hash_path(path, &h, &sz) ? modcache_mix64(k.key, h) : modcache_mix64(k.key, 1);
+    }
+    /* made before: every file there; else made now */
+    int made = ok;
+    for (int i = 0; made && i <= count; i++) {
+        char leaf[MAX_PATH];
+        if (i < count) snprintf(leaf, sizeof leaf, "%s_%d.bntx.zs", project, i), snprintf(k.rel[i], MAX_PATH, "Tex/%s", leaf);
+        else snprintf(leaf, sizeof leaf, "%s.%s.bfres.zs", project, fmdb), snprintf(k.rel[i], MAX_PATH, "Model/%s", leaf);
+        made = modcache_made(k.key, leaf, k.made[i], MAX_PATH, NULL, 0);
+    }
+    if (made) {
+        k.n = count + 1;
+        pc->cached++;
+    } else if (ok) {
+        size_t mn = 0;
+        uint8_t *model = hos_zs_read(model_host, &mn, PART_MAX);
+        const int64_t t0 = hos_now_ns();
+        ok = model && assets.skin(model, mn, project, fmdb, sk, count, skin_read, &k, skin_put, &k, why, sizeof why);
+        if (!model) snprintf(why, sizeof why, "%s cannot be decompressed", model_rel);
+        if (!ok) hos_log("mods: %s: content: %s's skin is not made: %s", name_of(np->layer), name, why);
+        else hos_log("mods: %s: content: %s's skin made: %d textures and the model %s.%s, %.0f ms", name_of(np->layer), name, count,
+                     project, fmdb, (hos_now_ns() - t0) / 1e6);
+        pc->made += ok;
+        free(model);
+    }
+    for (int i = 0; ok && i < k.n; i++) {
+        char key[MAX_PATH];
+        romfs_key(k.rel[i], key, sizeof key);
+        RomfsPath *served = romfs_path(key, k.rel[i]);
+        if (served) romfs_made(served, k.made[i]);
+        pc->files++;
+    }
+    free(sk);
+    return ok;
+}
+
 #define CONTENT_PACK_RECORD "longshot content pack 1"
 /* one new pack made (or found made) and served: 1, 0 when its copied actor's pack is not served yet (another new pack's,
    made later) or it failed (said) */
@@ -971,12 +1088,13 @@ static int content_pack_one(NewPack *np, int (*game_file)(const char *, char *, 
         pc->made += ok;
         free(base), free(out);
     }
-    free(spec);
     np->done = 1;
-    if (!ok) return 0;
+    if (!ok) return free(spec), 0;
     RomfsPath *served = romfs_path(key, rel);
     if (served) romfs_made(served, path);
     pc->files++;
+    content_skin(np, spec, sn, name, from, base_host, pc);   /* (its skin, when it has one: after the pack, with its model) */
+    free(spec);
     return 1;
 }
 

@@ -10,6 +10,9 @@
      <key>/            the outputs, by the plan, the game's files they name and the mod's asset files (size, last write):
                        a start with the same ones writes nothing
 
+   A new actor's skin (content.actor's "skin") is made in the merged-file step, once its pack is (host/romfs_merge.c, by the
+   makers this stage gives it: host/mod_assets.h), from the copied actor's model as the player's game has it.
+
    With no mod that has a content module, nothing here runs (gate 5). docs/modding/content.md is the author's guide;
    docs/dev/reference/content.md says what the game defines and what a game run has to confirm. */
 #if !defined(_WIN32) && !defined(_GNU_SOURCE)
@@ -17,11 +20,13 @@
 #endif
 #include "modrt.h"
 #include "modrt_internal.h"
+#include "mod_assets.h"
 #include "mod_content.h"
 #include "mod_ainb_add.h"
 #include "mod_manifest.h"
 #include "modcache.h"
 #include "restbl.h"
+#include "romfs_merge.h"
 
 #include <stdarg.h>
 #include <stdio.h>
@@ -427,6 +432,8 @@ static int content_stage(const char *id, const char *romfs_dir, const char *cach
     uint32_t grants = 0;
     if (!modrt_content_ready(id, root, sizeof root, &man, &grants, again) || !cache_dir || !*cache_dir) return 0;
     const int64_t t0 = hos_now_ns();
+    static const RomfsAssets makers = {mod_assets_skin};   /* (the merged-file step's makers of a skin: host/mod_assets.h) */
+    romfs_merge_assets(&makers);
     char base[1100], plan_path[1200], dir[1200], tmp[1300], why[320];
     const size_t cl = strlen(cache_dir);
     snprintf(base, sizeof base, "%.*s/content", (int)(cl && (cache_dir[cl - 1] == '/' || cache_dir[cl - 1] == '\\') ? cl - 1 : cl), cache_dir);

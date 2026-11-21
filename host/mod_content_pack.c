@@ -104,6 +104,31 @@ int mod_content_pack_names(const char *spec, size_t spec_n, char *name, size_t n
     return ok;
 }
 
+int mod_content_pack_skin(const char *spec, size_t n, char *project, size_t project_cap, ModContentSkin *s, int cap) {
+    int count = 0, bad = 0;
+    if (project && project_cap) project[0] = 0;
+    for (size_t at = 0; at < n && !bad;) {
+        size_t e = at;
+        while (e < n && spec[e] != '\n') e++;
+        char line[600];
+        const size_t len = e - at < sizeof line - 1 ? e - at : sizeof line - 1;
+        memcpy(line, spec + at, len), line[len] = 0;
+        at = e + 1;
+        if (!strncmp(line, "skin-model ", 11)) {
+            bad = snprintf(project, project_cap, "%s", line + 11) >= (int)project_cap;
+        } else if (!strncmp(line, "skin ", 5)) {
+            char *t = line + 5, *f = strchr(t, ' '), *file = f ? strchr(f + 1, ' ') : NULL;
+            if (!f || !file || count >= cap) return -1;
+            *f = 0, *file = 0;
+            ModContentSkin *k = &s[count++];
+            bad = snprintf(k->texture, sizeof k->texture, "%s", t) >= (int)sizeof k->texture ||
+                  snprintf(k->format, sizeof k->format, "%s", f + 1) >= (int)sizeof k->format ||
+                  snprintf(k->file, sizeof k->file, "%s", file + 1) >= (int)sizeof k->file;
+        }
+    }
+    return bad || (count && !project[0]) ? -1 : count;
+}
+
 int mod_content_pack_donors(const char *spec, size_t spec_n, char (*out)[MOD_CONTENT_NAME], int cap) {
     Spec *s = (Spec *)malloc(sizeof *s);
     int n = 0;

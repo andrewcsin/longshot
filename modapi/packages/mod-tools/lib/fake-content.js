@@ -28,6 +28,11 @@ const TABLES = ["ActorInfo", "GameActorInfo", "PouchActorInfo"];
 const FLAG_KINDS = ["bool", "int", "float", "uint", "enum", "string"];
 const GAME_NAME = /^[A-Za-z0-9_]{1,63}$/;
 const ID = /^[A-Za-z][A-Za-z0-9]*$/;
+const TEXTURE_NAME = /^(?![0-9]+$)[A-Za-z0-9_.-]{1,127}$/;   // (not digits alone: an object's keys keep their order)
+/** a skin's texture's encoding: its "format", "auto" when it has none */
+const skinFormat = (v) => (isObject(v) && v.format !== undefined ? v.format : "auto");
+/** a skin's texture's image: its value, or its "file" */
+const skinFile = (v) => (typeof v === "string" ? v : v.file);
 
 /** The fake RomFS a test gives: the files the outputs name, and the actors and maps that would take them. */
 export const DEFAULT_ROMFS = {
@@ -322,8 +327,8 @@ export class ContentPlan {
 
   _actor(d, item) {
     const what = item ? "an item" : "an actor";
-    only(d, item ? ["id", "from", "params", "rows", "model", ...KIT_FIELDS, "name", "description", "getMessage", "pouch"]
-      : ["id", "from", "params", "rows", "model", ...KIT_FIELDS], what);
+    only(d, item ? ["id", "from", "params", "rows", "model", "skin", ...KIT_FIELDS, "name", "description", "getMessage", "pouch"]
+      : ["id", "from", "params", "rows", "model", "skin", ...KIT_FIELDS], what);
     if (typeof d.from !== "string" || !GAME_NAME.test(d.from))
       throw new Error(`${what}'s "from" names the actor it copies (letters, digits and _)`);
     if (d.model !== undefined && (typeof d.model !== "string" || !this._find("model", d.model)))
@@ -333,6 +338,7 @@ export class ContentPlan {
     if (bytes(cat) + 1 + 9 + 1 + bytes(d.id) >= NAME_MAX)
       throw new Error(`${what}'s name would be over 63 bytes: a shorter id (the actor it copies starts "${cat}_")`);
     kitOk(d, what);
+    this._skinOk(d, what);
     if (d.rows !== undefined && !isObject(d.rows))
       throw new Error(`${what}'s "rows" is an object of tables`);
     for (const [k, v] of Object.entries(d.rows ?? {})) {
@@ -351,6 +357,31 @@ export class ContentPlan {
     return `${cat}_${this.word}_${d.id}`;
   }
 
+  // an actor's "skin": texture name: its image (host/mod_content.c skin_ok)
+  _skinOk(d, what) {
+    if (d.skin === undefined)
+      return;
+    if (!isObject(d.skin) || !Object.keys(d.skin).length || Object.keys(d.skin).length > 32)
+      throw new Error(`${what}'s "skin" is an object of 1 to 32 textures: { "<texture name>": "<image>.png" }`);
+    if (d.model !== undefined)
+      throw new Error(`${what} has a "model" or a "skin", not both`);
+    for (const [k, v] of Object.entries(d.skin)) {
+      if (!TEXTURE_NAME.test(k))
+        throw new Error(`${what}'s skin: "${k.slice(0, 60)}" is no texture's name (letters, digits, _ . and -)`);
+      if (isObject(v))
+        only(v, ["file", "format"], "a skin's texture");
+      const file = typeof v === "string" ? v : isObject(v) ? v.file : undefined;
+      if (!fileOk(file) || !file.endsWith(".png"))
+        throw new Error(`${what}'s skin of ${k.slice(0, 60)} is a .png file in the mod's folder, or { file, format }`);
+      const f = skinFormat(v);
+      if (!["auto", "bc7", "rgba8"].includes(f))
+        throw new Error(`${what}'s skin of ${k.slice(0, 60)}: "format" is "auto", "bc7" or "rgba8"`);
+    }
+    const project = `${this.word}_${d.id}`;
+    if (this._find("model", project))
+      throw new Error(`${what}'s skin would be the model ${project}, a model of this mod's: another id`);
+  }
+
   _model(d) {
     only(d, ["id", "file", "textures"], "a model");
     if (!fileOk(d.file) || !d.file.endsWith(".bfres.zs"))
@@ -365,7 +396,11 @@ export class ContentPlan {
         throw new Error(`a model's texture file is named ${this.word}_<name>.bntx.zs, so it is no game texture and no other `
           + `mod's ("${leaf.slice(0, 60)}")`);
     }
-    return `${this.word}_${d.id}`;
+    const name = `${this.word}_${d.id}`;
+    const skinned = this.decls.find((e) => ["item", "actor"].includes(e.kind) && e.def.skin !== undefined && e.id === d.id);
+    if (skinned)
+      throw new Error(`a model's name ${name} is the skin of this mod's ${skinned.kind} ${skinned.id} already: another id`);
+    return name;
   }
 
   static placeFiles(d) {
@@ -555,9 +590,10 @@ export class ContentPlan {
           continue;
         const over = table === "PouchActorInfo" && d.def.pouch !== undefined ? d.def.pouch : d.def.rows?.[table];
         const op = { op: "add", key: d.name, from: d.def.from };
-        const model = d.def.model;
-        if (over !== undefined || (model && table === "ActorInfo"))
-          op.set = { ...(over ?? {}), ...(model && table === "ActorInfo" ? { ModelProjectName: model, FmdbName: model } : {}) };
+        const model = d.def.model, skin = d.def.skin !== undefined;
+        if (over !== undefined || ((model || skin) && table === "ActorInfo"))
+          op.set = { ...(over ?? {}), ...(model && table === "ActorInfo" ? { ModelProjectName: model, FmdbName: model } : {}),
+            ...(skin && table === "ActorInfo" ? { ModelProjectName: `${this.word}_${d.id}` } : {}) };
         rows.push(op);
       }
       if (rows.length)
@@ -650,7 +686,7 @@ export class ContentPlan {
       for (const list of ["params", "components"])
         for (const [k, v] of Object.entries(d.def[list] ?? {})) {
           const ref = list === "params" && !k.endsWith("Ref") ? k + "Ref" : k;
-          if (model && refStem(k) === "ModelInfo") {
+          if ((model || d.def.skin !== undefined) && refStem(k) === "ModelInfo") {
             mi = v;
             continue;
           }
@@ -672,6 +708,17 @@ export class ContentPlan {
         spec += `component ModelInfoRef packs/${d.name}/ModelInfoRef.json\nmodel ${model} ${model}\n`;
         out[`packs/${d.name}/ModelInfoRef.json`] = { target: "component", ops: [
           { op: "set", path: "ModelProjectName", value: model }, { op: "set", path: "FmdbName", value: model },
+          ...Object.entries(mi).map(([p, value]) => ({ op: "set", path: p, value: valueOf(value) }))] };
+      }
+      if (d.def.skin !== undefined) {
+        const project = `${this.word}_${d.id}`;
+        spec += `component ModelInfoRef packs/${d.name}/ModelInfoRef.json\nskin-model ${project}\n`;
+        Object.entries(d.def.skin).forEach(([t, v], k) => {
+          spec += `skin ${t} ${skinFormat(v)} skins/${d.name}/${k}.png\n`;
+          out[`skins/${d.name}/${k}.png`] = { from: skinFile(v) };
+        });
+        out[`packs/${d.name}/ModelInfoRef.json`] = { target: "component", ops: [
+          { op: "set", path: "ModelProjectName", value: project },
           ...Object.entries(mi).map(([p, value]) => ({ op: "set", path: p, value: valueOf(value) }))] };
       }
       out[`packs/${d.name}.txt`] = spec;

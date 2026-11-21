@@ -293,9 +293,54 @@ static int kit_ok(const ModJson *d, const char *what, char *why, size_t cap) {
     return 1;
 }
 
+/* a game texture's name: letters, digits, '_', '.' and '-', 1 to 127 bytes ("Mt_Body_Animal_Cucco_Alb"), not digits alone
+   (the fake game's skin is a JavaScript object, whose keys of digits alone come first) */
+static int texture_name_ok(const char *s) {
+    const size_t n = s ? strlen(s) : 0;
+    if (!n || n > 127 || strspn(s, "0123456789") == n) return 0;
+    for (size_t i = 0; i < n; i++)
+        if (!((s[i] >= 'A' && s[i] <= 'Z') || (s[i] >= 'a' && s[i] <= 'z') || (s[i] >= '0' && s[i] <= '9') || s[i] == '_' ||
+              s[i] == '.' || s[i] == '-'))
+            return 0;
+    return 1;
+}
+/* a skin's image: a .png file of the mod's (its value, or its "file"), and how it is encoded ("format") */
+static const char *skin_file(const ModJson *v) { return v->type == MOD_JSON_STRING ? v->str : str_field(v, "file"); }
+static const char *skin_format(const ModJson *v) {
+    const char *f = v->type == MOD_JSON_OBJECT ? str_field(v, "format") : NULL;
+    return f ? f : "auto";
+}
+/* an actor's "skin": an object of texture name: image, at most 32 (docs/modding/assets.md); its model's project is
+   <word>_<id>, which no model of the mod's may be named */
+static int skin_ok(ModContent *c, const ModJson *d, const char *what, const char *id, char *why, size_t cap) {
+    const ModJson *skin = mod_json_get(d, "skin");
+    if (!skin) return 1;
+    if (skin->type != MOD_JSON_OBJECT || !skin->count || skin->count > 32)
+        return say(why, cap, "%s's \"skin\" is an object of 1 to 32 textures: { \"<texture name>\": \"<image>.png\" }", what);
+    if (mod_json_get(d, "model")) return say(why, cap, "%s has a \"model\" or a \"skin\", not both", what);
+    for (const ModJson *m = skin->child; m; m = m->next) {
+        static const char *const known[] = {"file", "format", NULL};
+        if (!texture_name_ok(m->key))
+            return say(why, cap, "%s's skin: \"%.60s\" is no texture's name (letters, digits, _ . and -)", what, m->key);
+        if (m->type == MOD_JSON_OBJECT && !only(m, known, "a skin's texture", why, cap)) return 0;
+        const char *file = m->type == MOD_JSON_STRING || m->type == MOD_JSON_OBJECT ? skin_file(m) : NULL;
+        if (!file || !file_ok(file) || !tail(file, ".png"))
+            return say(why, cap, "%s's skin of %.60s is a .png file in the mod's folder, or { file, format }", what, m->key);
+        const char *f = skin_format(m);
+        if ((m->type == MOD_JSON_OBJECT && mod_json_get(m, "format") && !str_field(m, "format")) || (strcmp(f, "auto") && strcmp(f, "bc7") && strcmp(f, "rgba8")))
+            return say(why, cap, "%s's skin of %.60s: \"format\" is \"auto\", \"bc7\" or \"rgba8\"", what, m->key);
+        for (const ModJson *k = skin->child; k != m; k = k->next)
+            if (!strcmp(k->key, m->key)) return say(why, cap, "%s's skin names %.60s twice", what, m->key);
+    }
+    char project[MOD_CONTENT_NAME];
+    snprintf(project, sizeof project, "%s_%s", c->word, id);
+    if (find_decl(c, K_MODEL, project)) return say(why, cap, "%s's skin would be the model %s, a model of this mod's: another id", what, project);
+    return 1;
+}
+
 static int actor_ok(ModContent *c, const ModJson *d, int item, char *name, char *why, size_t cap) {
-    static const char *const known_actor[] = {"id", "from", "params", "rows", "model", "components", "add", "remove", "scripts", NULL};
-    static const char *const known_item[] = {"id", "from", "params", "rows", "model", "components", "add", "remove", "scripts",
+    static const char *const known_actor[] = {"id", "from", "params", "rows", "model", "skin", "components", "add", "remove", "scripts", NULL};
+    static const char *const known_item[] = {"id", "from", "params", "rows", "model", "skin", "components", "add", "remove", "scripts",
                                              "name", "description", "getMessage", "pouch", NULL};
     const char *what = item ? "an item" : "an actor";
     if (!only(d, item ? known_item : known_actor, what, why, cap)) return 0;
@@ -312,7 +357,7 @@ static int actor_ok(ModContent *c, const ModJson *d, int item, char *name, char 
         return say(why, cap, "%s's name would be over 63 bytes: a shorter id (the actor it copies starts \"%s_\")", what, cat);
     if (snprintf(name, MOD_CONTENT_NAME, "%s_%s_%s", cat, c->word, id) >= MOD_CONTENT_NAME) return say(why, cap, "%s's name is too long", what);
     const ModJson *rows = mod_json_get(d, "rows");
-    if (!kit_ok(d, what, why, cap)) return 0;
+    if (!kit_ok(d, what, why, cap) || !skin_ok(c, d, what, id, why, cap)) return 0;
     if (rows && rows->type != MOD_JSON_OBJECT) return say(why, cap, "%s's \"rows\" is an object of tables", what);
     for (const ModJson *m = rows ? rows->child : NULL; m; m = m->next) {
         int known = 0;
@@ -369,6 +414,9 @@ static int model_ok(ModContent *c, const ModJson *d, char *name, char *why, size
                        "mod's (\"%.60s\")", c->word, leaf(t->str));
     }
     snprintf(name, MOD_CONTENT_NAME, "%s_%s", c->word, str_field(d, "id"));
+    for (int i = 0; i < c->n; i++)
+        if (c->v[i].kind <= K_ACTOR && mod_json_get(c->v[i].json, "skin") && !strcmp(c->v[i].id, str_field(d, "id")))
+            return say(why, cap, "a model's name %s is the skin of this mod's %s %s already: another id", name, kinds[c->v[i].kind], c->v[i].id);
     return 1;
 }
 
@@ -823,17 +871,24 @@ static int rows_patch(const ModContent *c, const char *target, const char *table
         puts_(&b, ", \"from\": ");
         put_str(&b, str_field(e->json, "from"));
         const char *model = str_field(e->json, "model");
-        if (set || (model && !strcmp(table, "ActorInfo"))) {
+        char project[MOD_CONTENT_NAME];   /* (a skin's model: its own project, the copied model's file) */
+        const int skin = mod_json_get(e->json, "skin") != NULL;
+        snprintf(project, sizeof project, "%s_%s", c->word, e->id);
+        if (set || ((model || skin) && !strcmp(table, "ActorInfo"))) {
             puts_(&b, ", \"set\": {");
             int n = 0;
             if (model && !strcmp(table, "ActorInfo")) {   /* (the row says the model too: its project and file) */
                 puts_(&b, "\"ModelProjectName\": "), put_str(&b, model);
                 puts_(&b, ", \"FmdbName\": "), put_str(&b, model);
                 n = 2;
+            } else if (skin && !strcmp(table, "ActorInfo")) {
+                puts_(&b, "\"ModelProjectName\": "), put_str(&b, project);
+                n = 1;
             }
             for (const ModJson *m = set ? set->child : NULL; m; m = m->next) {
                 if (model && !strcmp(table, "ActorInfo") && (!strcmp(m->key, "ModelProjectName") || !strcmp(m->key, "FmdbName")))
                     continue;   /* (the model's names win) */
+                if (skin && !strcmp(table, "ActorInfo") && !strcmp(m->key, "ModelProjectName")) continue;
                 if (n++) puts_(&b, ", ");
                 put_str(&b, m->key), puts_(&b, ": "), put_raw(&b, e, m);
             }
@@ -1050,6 +1105,7 @@ static int pack_specs(const ModContent *c, Out *o) {
         const ModJson *lists[2] = {mod_json_get(e->json, "params"), mod_json_get(e->json, "components")};
         const ModJson *mi = NULL;   /* (the ModelInfo component's changes, written with the model's names) */
         const char *model = str_field(e->json, "model");
+        const ModJson *skin = mod_json_get(e->json, "skin");
         const Decl *trees[64];
         int ntrees = 0;
         for (int l = 0; l < 2; l++)
@@ -1059,7 +1115,7 @@ static int pack_specs(const ModContent *c, Out *o) {
                    builder trying it then with "Ref") */
                 snprintf(ref, sizeof ref, "%s%s", m->key, l == 0 && !tail(m->key, "Ref") ? "Ref" : "");
                 ref_stem(m->key, stem, sizeof stem);
-                if (model && !strcmp(stem, "ModelInfo")) {
+                if ((model || skin) && !strcmp(stem, "ModelInfo")) {
                     mi = m;
                     continue;
                 }
@@ -1108,6 +1164,28 @@ static int pack_specs(const ModContent *c, Out *o) {
             const int ok = emit(o, rel, &p);
             free(p.p);
             if (!ok) return free(b.p), 0;
+        }
+        if (skin) {   /* the ModelInfo component's project, the params' changes of it, and each texture's image */
+            char project[MOD_CONTENT_NAME];
+            snprintf(project, sizeof project, "%s_%s", c->word, e->id);
+            putf(&b, "component ModelInfoRef packs/%s/ModelInfoRef.json\nskin-model %s\n", e->name, project);
+            int k = 0;
+            for (const ModJson *m = skin->child; m; m = m->next, k++)
+                putf(&b, "skin %s %s skins/%s/%d.png\n", m->key, skin_format(m), e->name, k);
+            Buf p = {0};
+            puts_(&p, "{\"target\": \"component\", \"ops\": [\n  {\"op\": \"set\", \"path\": \"ModelProjectName\", \"value\": ");
+            put_str(&p, project);
+            puts_(&p, "}");
+            for (const ModJson *q = mi ? mi->child : NULL; q; q = q->next) {
+                puts_(&p, ",\n  {\"op\": \"set\", \"path\": ");
+                put_str(&p, q->key), puts_(&p, ", \"value\": "), put_value(&p, c, e, q), puts_(&p, "}");
+            }
+            puts_(&p, "\n]}\n");
+            char prel[200];
+            snprintf(prel, sizeof prel, "packs/%s/ModelInfoRef.json", e->name);
+            const int pok = emit(o, prel, &p);
+            free(p.p);
+            if (!pok) return free(b.p), 0;
         }
         char rel[120];
         snprintf(rel, sizeof rel, "packs/%s.txt", e->name);
@@ -1175,6 +1253,13 @@ static int flags_patch(const ModContent *c, const ModContentGame *g, Out *o) {
 static int assets(const ModContent *c, Out *o) {
     for (int i = 0; i < c->n && !o->stopped; i++) {
         const Decl *e = &c->v[i];
+        const ModJson *skin = e->kind <= K_ACTOR ? mod_json_get(e->json, "skin") : NULL;
+        int k = 0;
+        for (const ModJson *m = skin ? skin->child : NULL; m; m = m->next, k++) {   /* (a skin's images, for the pack's step) */
+            char rel[300];
+            snprintf(rel, sizeof rel, "skins/%s/%d.png", e->name, k);
+            if (!o->put(rel, NULL, 0, skin_file(m), o->ctx)) return o->stopped = 1, 0;
+        }
         if (e->kind != K_MODEL) continue;
         char rel[300];
         snprintf(rel, sizeof rel, "romfs/Model/%s.%s.bfres.zs", e->name, e->name);

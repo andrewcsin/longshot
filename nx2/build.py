@@ -77,6 +77,10 @@ MINIZ_FLAGS = ["-DMINIZ_NO_ARCHIVE_WRITING_APIS=", "-DMINIZ_NO_ZLIB_APIS", "-DMI
 STB_VORBIS = os.path.normpath(os.path.join(kit.HERE, "..", "third_party", "stb_vorbis"))
 STB_VORBIS_FLAGS = ["-DSTB_VORBIS_NO_STDIO", "-DSTB_VORBIS_NO_PUSHDATA_API"]
 STB_VORBIS_HOST = ("audio_mix.c",)   # (the host file that includes it: its object is keyed on the decoder's source too)
+# (bc7enc, third_party/bc7enc: the BC7 block encoder of the mods' own images, made BNTX files on the player's PC (host/bntx_write.c,
+# docs/modding/assets.md). host/bntx_write.c includes its header; it is compiled once as a part of its own, as stb_vorbis is)
+BC7ENC = os.path.normpath(os.path.join(kit.HERE, "..", "third_party", "bc7enc"))
+BC7ENC_HOST = ("bntx_write.c",)   # (the host file that includes it: its object is keyed on the encoder's header too)
 # (QuickJS-ng 0.18.0, third_party/quickjs-ng: the script runtime of script mods, host/modapi/. Its four sources, with the
 # definitions upstream's CMakeLists.txt gives them; Windows adds WIN32_LEAN_AND_MEAN and _WIN32_WINNT=0x0601 there too.
 # Always compiled: with no script mod on, nothing of it runs (docs/dev/reference/parity-gates.md, gate 5))
@@ -1968,6 +1972,7 @@ def main():
     miniz_api = open(os.path.join(MINIZ, "miniz.h"), "rb").read()   # (MINIZ_HOST's)
     quickjs_api = open(os.path.join(QUICKJS, "quickjs.h"), "rb").read()   # (host/modapi's)
     stb_vorbis_api = open(os.path.join(STB_VORBIS, "stb_vorbis.c"), "rb").read()   # (STB_VORBIS_HOST's: a .c no depfile names)
+    bc7enc_api = open(os.path.join(BC7ENC, "bc7enc.h"), "rb").read()   # (BC7ENC_HOST's: a header outside the host's roots)
     host_objs = {}   # (object -> source: host/, host/game/, host/modapi/ and host/posix share one folder of objects)
     for s in host_srcs:
         in_modapi = os.path.dirname(s) == MODAPI
@@ -1980,7 +1985,8 @@ def main():
         host_objs[obj] = s
         extras = host_extras + (zstd_api if os.path.basename(s) in ZSTD_HOST else b"") + \
             (miniz_api if os.path.basename(s) in MINIZ_HOST else b"") + (quickjs_api if in_modapi else b"") + \
-            (stb_vorbis_api if in_modapi and os.path.basename(s) in STB_VORBIS_HOST else b"")
+            (stb_vorbis_api if in_modapi and os.path.basename(s) in STB_VORBIS_HOST else b"") + \
+            (bc7enc_api if os.path.basename(s) in BC7ENC_HOST else b"")
         DEPFILE_JOBS[obj] = (host_blob, host_roots, extras)
         jobs.append((cc, s, obj,
                      host_fl + ["-MD", "-I" + os.path.join(OPUS, "include")] +
@@ -2071,6 +2077,11 @@ def main():
         jobs.append((cc, os.path.join(STB_VORBIS, "stb_vorbis.c"), os.path.join(obj_dir, "stb_vorbis_stb_vorbis.o"),
                      target() + THIRD_PARTY_CPU + ["-O2", "-g0", "-DNDEBUG", "-Wno-everything"] + STB_VORBIS_FLAGS,
                      open(os.path.join(STB_VORBIS, "stb_vorbis.c"), "rb").read() + tp_deps))
+    # bc7enc (third_party/bc7enc, plain C): the BC7 encoder of the mods' own images (host/bntx_write.c)
+    if host_srcs:
+        jobs.append((cc, os.path.join(BC7ENC, "bc7enc.c"), os.path.join(obj_dir, "bc7enc_bc7enc.o"),
+                     target() + THIRD_PARTY_CPU + ["-O2", "-g0", "-DNDEBUG", "-Wno-everything"],
+                     open(os.path.join(BC7ENC, "bc7enc.c"), "rb").read() + bc7enc_api + tp_deps))
     # QuickJS-ng (third_party/quickjs-ng, plain C): the script runtime of script mods (host/modapi/runtime.c)
     if host_srcs:
         qflags = target() + THIRD_PARTY_CPU + ["-O2", "-g0", "-DNDEBUG", "-Wno-everything"] + QUICKJS_FLAGS + \

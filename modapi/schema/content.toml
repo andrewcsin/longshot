@@ -51,7 +51,14 @@ export type ContentActor = {
   readonly rows?: ContentRows;
   /** A model of `content.model` (its game name), used in place of the copied actor's. */
   readonly model?: string;
+  /** Images of the mod's in place of textures of the copied actor's own model, by the texture's name
+   *  (`{ Mt_Body_Animal_Cucco_Alb: "skins/red_body.png" }`, at most 32): the model and the textures are made on the
+   *  player's PC from their game (docs/modding/assets.md#skins). Not with `model`. */
+  readonly skin?: { readonly [texture: string]: ContentSkinImage };
 };
+/** A skin's image: a PNG file in the mod's folder, or the file and how it is kept: `"auto"` (when left out: BC7, in the
+ *  game texture's colour space), `"bc7"`, or `"rgba8"` (not compressed: 4 bytes a pixel, exact). At most 4096 a side. */
+export type ContentSkinImage = string | { readonly file: string; readonly format?: "auto" | "bc7" | "rgba8" };
 /** A node of a behaviour tree: its index, its name (one node of that name), a new node's `id` (the tree's `add`), or
  *  `{ command }`: the node one of the tree's commands (its index or name) starts at in the tree copied. */
 export type ContentTreeNode = number | string | { readonly command: number | string };
@@ -166,7 +173,7 @@ description, and the pouch's row for it. Its game name is what `items.grant` and
 `owner/name:local`). An item gets no slot of its own in the pause menu's grid: an item the menu shows is one of the \
 game's (docs/modding/content.md)."""
 params = [
-  { name = "def", type = "value", doc = """The item: `{ id, from, name?, description?, params?, rows?, pouch?, model? }` \
+  { name = "def", type = "value", doc = """The item: `{ id, from, name?, description?, params?, rows?, pouch?, model?, skin? }` \
 (docs/modding/content.md#items)""" },
 ]
 ts = "item(def: ContentItem): string"
@@ -178,9 +185,10 @@ since = "0.1"
 permission = "content.add"
 contexts = ["content"]
 doc = """A new actor (an enemy, a character, an object): a copy of an existing actor's pack (`from`) under a new name, \
-with the component parameters, table rows and model the mod changes. Its behaviour is the actor it copies."""
+with the component parameters, table rows and model the mod changes, or the copied model with the mod's images as its \
+textures (`skin`). Its behaviour is the actor it copies."""
 params = [
-  { name = "def", type = "value", doc = "The actor: `{ id, from, params?, rows?, model? }` (docs/modding/content.md#actors)" },
+  { name = "def", type = "value", doc = "The actor: `{ id, from, params?, rows?, model?, skin? }` (docs/modding/content.md#actors)" },
 ]
 ts = "actor(def: ContentActor): string"
 returns = { type = "string", doc = "The actor's game name, such as `Enemy_M1a2b3c4d_RedOctorok`." }

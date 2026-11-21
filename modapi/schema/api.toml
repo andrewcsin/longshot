@@ -449,6 +449,8 @@ told = "Can add new items, characters and places to your game"
 since = "0.1"
 # (spec 6.2, 12.4.) What it allows: longshot/content in the mod's content module. What it adds is made on this PC from
 # the player's own game files and the mod's own; a new item or placement can change what is saved (docs/modding/content.md).
+# A skin's images (and a model's PNG textures) are decoded and encoded on this PC as untrusted input (host/png_decode.c's
+# checks, at most 4096 a side), into files kept in modcache/ that never leave it (docs/modding/assets.md).
 
 [[permission]]
 name = "content.read"

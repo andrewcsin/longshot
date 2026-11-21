@@ -1652,7 +1652,11 @@ ControlConfirmation control_confirmation;
 
 bool control_column_enabled(int row, int col) {
     using enum menu_hit::CtlColumn;
-    if (col == kCtlReset) return host && host->version >= 43 && host->reset_binding;
+    if (col == kCtlReset) {
+        const int button = controls[row].button;
+        return host && host->version >= 44 && host->reset_binding && host->binding_is_default &&
+               ((has_toggle(button) && toggle_on(button)) || !host->binding_is_default(button));
+    }
     if (col == kCtlToggle) return has_toggle(controls[row].button);
     return col == kCtlKeyboard || !keys_only(row);
 }
@@ -1661,6 +1665,21 @@ bool control_column_enabled(int row, int col) {
 int top_rows() {
     static const int n = tab_row_count(TAB_PAGE);
     return n;
+}
+int next_control_selection(int selection, int col, int direction) {
+    using enum menu_hit::CtlColumn;
+    const int first = top_rows(), row = selection - first;
+    if (row < 0 || row >= kControls || (col != kCtlToggle && col != kCtlReset)) {
+        const int count = first + kControls + 1;
+        return (selection + count + direction) % count;
+    }
+    // Stay in this column on binding rows, wrapping past the ends of the grid.
+    int next = row;
+    for (int step = 1; step < kControls; ++step) {
+        next = (next + kControls + direction) % kControls;
+        if (control_column_enabled(next, col)) return first + next;
+    }
+    return selection;
 }
 int listening = 0;     // waiting for the new input: 1 a gamepad's, 2 a key
 bool listen_armed = false;   // (once what started it was let go)
@@ -2772,6 +2791,19 @@ void draw_tune_bar(ui::Ctx& c) {
     ui::prompts(c, ImVec2(px0, by1 - 32 * s), tune_prompts, 4, true);
 }
 
+void draw_reset_arrow(ui::Ctx& c, ImVec2 centre, ImU32 ink) {
+    const float start = 4.06f, end = -0.92f;   // screen angles, leaving a gap at the top
+    const float radius = 7.5f * c.s;
+    const ImVec2 radial(std::cos(end), std::sin(end));
+    const ImVec2 tangent(radial.y, -radial.x);
+    const ImVec2 head = centre + radial * radius;
+    c.d->PathArcTo(centre, radius, start, end, 20);
+    c.d->PathStroke(ink, ImDrawFlags_None, std::max(1.0f, 1.8f * c.s));
+    const ImVec2 base = head - tangent * (3.0f * c.s);
+    const ImVec2 wing = radial * (3.3f * c.s);
+    c.d->AddTriangleFilled(head + tangent * (3.3f * c.s), base + wing, base - wing, ink);
+}
+
 void draw_controls(ui::Ctx& c) {
     using enum menu_hit::CtlColumn;
     // (the page's own rows first, top_rows() of them (the layout preset, the button prompts), then a row per control and Reset to
@@ -2782,6 +2814,7 @@ void draw_controls(ui::Ctx& c) {
     columns(c, &cx0, &cx1, &hx0, &hx1, &narrow);
     column(c, cx0, cx1, hh);
     const int n = top_rows() + kControls + 1, sel_i = csel - top_rows();   // (sel_i: the control's, kControls Reset; negative: a page row)
+    const int selected_col = sel_i >= 0 && sel_i < kControls && !control_column_enabled(sel_i, ccol) ? kCtlKeyboard : ccol;
     const ui::Prompt idle[] = {{ui::kUpDown, "Choose"}, {ui::kLeftRight, "Column"}, {ui::kConfirm, "Bind"}, {ui::kKey, "Clear", "Del"},
                                {ui::kBack, "Back"}};
     const ui::Prompt option[] = {{ui::kUpDown, "Choose"}, {ui::kLeftRight, "Change"}, {ui::kBack, "Back"}};
@@ -2798,11 +2831,11 @@ void draw_controls(ui::Ctx& c) {
     const char* title = page_row ? page_row->name : sel_i < kControls ? controls[sel_i].name : "Reset to defaults";
     const char* help = listening ? (listening == 1 ? "Press the gamepad button to use. Esc cancels." : "Press the key to use. Esc cancels.")
                        : page_row ? page_row->help
-                       : sel_i < kControls && ccol == kCtlReset
+                       : sel_i < kControls && selected_col == kCtlReset
                            ? (blocked_reset_row == sel_i
                                   ? "Another control uses one of these defaults. Clear that binding first."
                                   : "Restore this control's default gamepad and keyboard bindings and turn off its Toggle.")
-                       : sel_i < kControls && controls[sel_i].button == HOS_KEY_SPRINT && ccol == kCtlToggle
+                       : sel_i < kControls && controls[sel_i].button == HOS_KEY_SPRINT && selected_col == kCtlToggle
                            ? "Toggle for Sprint: On, a press of its key or button starts Sprint and the next ends it; Off, Link "
                              "sprints only while you hold it. Opening Insert, pressing Plus or Minus or focus loss ends it. Off by "
                              "default."
@@ -2877,9 +2910,9 @@ void draw_controls(ui::Ctx& c) {
             const bool keyboard = col == kCtlKeyboard, toggle = col == kCtlToggle;
             const bool disabled = !control_column_enabled(i, col);
             const float a = col_x[col] + (col == kCtlPrimary ? 0 : 3 * s), b = col_x[col + 1] - (col == kCtlReset ? 0 : 3 * s);
-            const std::string v = disabled ? "-" : col == kCtlReset ? i18n::tr("Reset") : keyboard ? keys_text(ctl.button) : toggle
+            const std::string v = col == kCtlReset ? "" : disabled ? "-" : keyboard ? keys_text(ctl.button) : toggle
                 ? tx_onoff(toggle_on(ctl.button)) : pad_name(host->binding(HOS_BIND_PAD, ctl.button, col));
-            const bool here = sel && col == (control_column_enabled(i, ccol) ? ccol : kCtlKeyboard);
+            const bool here = sel && !disabled && col == selected_col;
             const ImVec2 va(a, y), vb(b, y + rh);
             if (here && listening) {   // (waiting for the new input: amber, the outline as a selected value's)
                 const float in = 4 * s;
@@ -2891,13 +2924,15 @@ void draw_controls(ui::Ctx& c) {
                 ui::glow(c, va, vb);
             } else {
                 choice_cell(c, va, vb, v, here, false, false, disabled);
+                if (col == kCtlReset)
+                    draw_reset_arrow(c, (va + vb) * 0.5f, here ? ui::kGoldInk : disabled ? ui::kDim : ui::kInk);
             }
             if (!disabled) hits.add(a, y0, b, y1, menu_hit::kCtlCell, i, 0, 0, 0, 0, col);
         }
     }
     c.d->PopClipRect();
     (void)(listening ? ui::prompt_bar(c, wait, 1) : sel_i < 0 ? ui::prompt_bar(c, option, 3) :
-           sel_i == kControls || ccol == kCtlReset ? ui::prompt_bar(c, reset, 4) : ui::prompt_bar(c, idle, 5));
+           sel_i == kControls || selected_col == kCtlReset ? ui::prompt_bar(c, reset, 4) : ui::prompt_bar(c, idle, 5));
 }
 
 /// A small square page arrow at a (its size side): dir 0 back, 1 on; dim when it cannot go that way
@@ -5241,7 +5276,7 @@ void menu_tick() {
                         toggle_set(HOS_KEY_SPRINT, false);
                         if (opts.sprint) apply_sprint_layout(true);
                         save();
-                    } else {
+                    } else if (control_column_enabled(ask.row, kCtlReset)) {
                         const int button = controls[ask.row].button;
                         if (host->reset_binding(button)) {
                             blocked_reset_row = -1;
@@ -5281,23 +5316,26 @@ void menu_tick() {
                            // Reset resets; the wheel scrolls the page, a right click goes back)
                 const menu_hit::Hit hit = hits.at((float)mx, (float)my);
                 const bool option = hit.part == menu_hit::kCtlOption;
-                const bool on = option || hit.part == menu_hit::kCtlRow || hit.part == menu_hit::kCtlCell;
+                const bool cell = hit.part == menu_hit::kCtlCell && control_column_enabled(hit.index, hit.side);
+                const bool on = option || hit.part == menu_hit::kCtlRow || cell;
                 const int at = option ? hit.index : top_rows() + hit.index;   // (the page's row: its own rows first)
                 if (on && (moved || ptr.pressed)) {
                     if (at != csel) csel = at, changed = true;
-                    if (hit.part == menu_hit::kCtlCell && ccol != hit.side) ccol = hit.side, changed = true;
+                    if (cell && ccol != hit.side) ccol = hit.side, changed = true;
                 }
                 if (ptr.pressed & HOS_MOUSE_LEFT) {
                     if (option) press[hit.side < 0 ? 3 : 4] = true;   // (a value's halves: Left and Right; the name: Right)
-                    else if (hit.part == menu_hit::kCtlCell || (hit.part == menu_hit::kCtlRow && hit.index == kControls))
+                    else if (cell || (hit.part == menu_hit::kCtlRow && hit.index == kControls))
                         press[7] = true;   // (as Enter)
                 }
                 if (ptr.pressed & HOS_MOUSE_RIGHT) press[5] = true;
                 if (ptr.wheel) wheel_rows[kControlsSlot] += ptr.wheel, changed = true;   // (scrolls; the selection stays)
             }
-            const int n = top_rows() + kControls + 1;
-            if (press[1]) csel = (csel + n - 1) % n, changed = true;
-            if (press[2]) csel = (csel + 1) % n, changed = true;
+            if (press[1] != press[2]) {
+                const int next = next_control_selection(csel, ccol, press[1] ? -1 : 1);
+                changed |= next != csel;
+                csel = next;
+            }
             const int i = csel - top_rows();   // (i: the control's, or reset's)
             if (press[5]) page = 0, changed = true;
             else if (i < 0 && (press[3] || press[4] || press[7])) {   // (the page's own rows: Enter as Right)
@@ -5305,7 +5343,7 @@ void menu_tick() {
                 set_row(r, *r.value + (press[3] ? -r.step : r.step), press[3] ? -1 : 1);
                 changed = true;
             } else if (i >= 0) {
-                if (i < kControls && !control_column_enabled(i, ccol)) ccol = kCtlKeyboard;
+                if (i < kControls && !control_column_enabled(i, ccol)) ccol = kCtlKeyboard, changed = true;
                 if ((press[3] || press[4]) && i < kControls) {
                     do ccol = (ccol + kCtlColumns + (press[3] ? -1 : 1)) % kCtlColumns;
                     while (!control_column_enabled(i, ccol));

@@ -33,6 +33,7 @@ RUN_ALL_ARGS = ["--cxx", "{cxx}"]
 ROOT = Path(__file__).resolve().parents[1]
 
 FIXTURE = r'''#include "gpu/vk/vk_menu_keys.h"
+#include "gpu/vk/vk_menu_hit.h"
 #include "gpu/vk/monitor_choice.h"
 // API_ENUMS
 #include <algorithm>
@@ -63,12 +64,32 @@ static void expect(int a, int b, int confirm, int back, int line) {
     }
 }
 // KEYBOARD_FIXTURE
+using enum mkwvk::menu_hit::CtlColumn;
+namespace menu_hit = mkwvk::menu_hit;
+constexpr int kControls = 6;
+static int top_rows() { return 2; }
+static unsigned reset_rows = 0b100001;
+static bool control_column_enabled(int row, int col) {
+    if (col == kCtlReset) return (reset_rows >> row) & 1;
+    if (col == kCtlToggle) return row != 2 && row != 3;
+    return true;
+}
+// CONTROL_NAVIGATION
 int main(int argc, char** argv) {
     CHECK(argc == 2);   // (the options file to write: in the test's own folder)
     ini_file = argv[1];
     test_keyboard();
     test_esc();
     test_saved();
+    CHECK(next_control_selection(3, kCtlToggle, 1) == 6);   // two disabled Toggle cells
+    CHECK(next_control_selection(6, kCtlToggle, -1) == 3);
+    CHECK(next_control_selection(2, kCtlReset, 1) == 7);    // four disabled Reset cells
+    CHECK(next_control_selection(7, kCtlReset, -1) == 2);
+    CHECK(next_control_selection(7, kCtlReset, 1) == 2);    // wrap in the same column
+    reset_rows = 1;
+    CHECK(next_control_selection(2, kCtlReset, 1) == 2);    // no other enabled cell
+    CHECK(next_control_selection(7, kCtlKeyboard, 1) == 8); // Reset to defaults still reachable
+    CHECK(next_control_selection(8, kCtlKeyboard, 1) == 0); // Layout preset still reachable
     expect(kEast, kSouth, kEast, kSouth, __LINE__);    // (Nintendo, the default: A right, B bottom)
     expect(kSouth, kEast, kSouth, kEast, __LINE__);    // (Xbox / PC)
     expect(kWest, kNorth, kWest, kNorth, __LINE__);    // (bound by hand elsewhere on the face)
@@ -416,7 +437,8 @@ def main():
                 .replace("    // RESET_CONTROLS", reset_controls)
                 .replace("// TOGGLE_OPTION", toggle_option).replace("    // LOAD_OPTIONS", load)
                 .replace("SAVED_VERSION", saved_version.group(1)).replace("ESC_FROM", esc_from.group(1)))
-    fixture = FIXTURE.replace("// API_ENUMS", "\n".join(enums)).replace("// KEYBOARD_FIXTURE", keyboard)
+    fixture = (FIXTURE.replace("// API_ENUMS", "\n".join(enums)).replace("// KEYBOARD_FIXTURE", keyboard)
+               .replace("// CONTROL_NAVIGATION", block(menu, "int next_control_selection(")))
     with tempfile.TemporaryDirectory(prefix="menu-keys-") as tmp:
         cpp, exe = Path(tmp) / "fixture.cpp", Path(tmp) / "fixture"
         cpp.write_text(menu_model_prelude() + fixture.replace("// MODEL_MEMBER", menu_model_member()), encoding="utf-8")
@@ -432,6 +454,15 @@ def main():
          "Plus and Minus must have disabled Toggle cells")
     need(menu, r"const bool disabled = !control_column_enabled\(i, col\);",
          "Controls cells must use the same enabled columns as keyboard navigation")
+    need(block(menu, "bool control_column_enabled("),
+         r"\(has_toggle\(button\) && toggle_on\(button\)\) \|\| !host->binding_is_default\(button\)",
+         "a row at its binding defaults must be resettable only if its supported Toggle is on")
+    need(block(menu, "void draw_controls("), r"if \(!disabled\) hits.add\([^;]+kCtlCell",
+         "disabled Toggle and Reset cells must not appear in the hit map")
+    need(tick, r"const bool cell = hit.part == menu_hit::kCtlCell && control_column_enabled\(hit.index, hit.side\);",
+         "mouse hit handling must recheck already-rendered cells")
+    need(tick, r"next_control_selection\(csel, ccol, press\[1\] \? -1 : 1\)",
+         "vertical navigation must use the column-aware row selection")
     need(tick, r"while \(!control_column_enabled\(i, ccol\)\);",
          "keyboard navigation must skip Plus and Minus Toggle cells")
     need(tick, r"if \(!press\[5\] && ask.choice == 1\) \{\s*if \(ask.action == ControlAction::Rebind\)",

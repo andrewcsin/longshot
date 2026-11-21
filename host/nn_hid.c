@@ -865,12 +865,8 @@ int hos_rebind_control(int set, int button, int slot, int code, uint64_t approve
     return 1;
 }
 
-int hos_reset_binding(int button) {
-    if (button < 0 || button >= HOS_KEY_N) return 0;
-    binds_load();
-    AcquireSRWLockExclusive(&input_bind_lock);
-    int flags = sprint_auto_valid((int)sprint_auto);
-    AcquireSRWLockExclusive(&pad_bind_lock);
+/* Call with the input and pad binding locks held. */
+static void binding_defaults(int button, int flags, int *pad, int *key_first, int *key_second) {
     const int sprint = HOS_KEY_SPRINT, enabled = (int)sprint_on;
     int primary = button < HOS_SW_N ? pad_default[button] : -1;
     int first = key_default[button][0], second = key_default[button][1];
@@ -881,6 +877,34 @@ int hos_reset_binding(int button) {
     if (enabled && button == HOS_SW_LS &&
         (pad_bind[sprint][0] == HOS_PAD_LSTICK || pad_bind[sprint][1] == HOS_PAD_LSTICK))
         primary = -1;
+    *pad = primary;
+    *key_first = first;
+    *key_second = second;
+}
+
+int hos_binding_is_default(int button) {
+    if (button < 0 || button >= HOS_KEY_N) return 1;
+    binds_load();
+    AcquireSRWLockShared(&input_bind_lock);
+    const int flags = button == HOS_SW_B && sprint_on ? sprint_auto_valid((int)sprint_auto) : 0;
+    AcquireSRWLockShared(&pad_bind_lock);
+    int primary, first, second;
+    binding_defaults(button, flags, &primary, &first, &second);
+    const int is_default = pad_bind[button][0] == primary && pad_bind[button][1] == -1 &&
+                           key_bind[button][0] == first && key_bind[button][1] == second;
+    ReleaseSRWLockShared(&pad_bind_lock);
+    ReleaseSRWLockShared(&input_bind_lock);
+    return is_default;
+}
+
+int hos_reset_binding(int button) {
+    if (button < 0 || button >= HOS_KEY_N) return 0;
+    binds_load();
+    AcquireSRWLockExclusive(&input_bind_lock);
+    int flags = sprint_auto_valid((int)sprint_auto);
+    AcquireSRWLockExclusive(&pad_bind_lock);
+    int primary, first, second;
+    binding_defaults(button, flags, &primary, &first, &second);
 
     /* A reset owns just this row. Check all defaults before writing any slot. Notes and HUD shortcuts intentionally share inputs. */
     for (int i = 0; i < HOS_KEY_N; i++) {
@@ -901,9 +925,9 @@ int hos_reset_binding(int button) {
     InterlockedExchange(&key_bind[button][1], second);
     if (button == HOS_SW_LS && (flags & HOS_SPRINT_AUTO_PAD))
         flags &= HOS_SPRINT_AUTO_KEY | HOS_SPRINT_AUTO_B | HOS_SPRINT_AUTO_PAD;   /* LS no longer has an alternate to restore */
-    if (button == sprint) {
+    if (button == HOS_KEY_SPRINT) {
         flags &= HOS_SPRINT_AUTO_B;
-        if (enabled) {
+        if (sprint_on) {
             flags |= HOS_SPRINT_AUTO_KEY;
             if (pad_bind[HOS_SW_LS][1] < 0)
                 flags |= HOS_SPRINT_AUTO_PAD | ((pad_bind[HOS_SW_LS][0] + 1) << HOS_SPRINT_AUTO_LS_SHIFT);

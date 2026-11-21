@@ -77,6 +77,7 @@ int hos_nfc_scan(int start);
 const char *hos_nfc_scan_name(void);
 void hos_bind(int set, int button, int slot, int code);
 int hos_reset_binding(int button);
+int hos_binding_is_default(int button);
 int hos_rebind_control(int set, int button, int slot, int code, uint64_t approved, uint64_t *conflicts);
 int hos_prompts_face(void);         /* prompts.c */
 int hos_prompts_live_parts(void);   /* prompts.c */
@@ -510,6 +511,7 @@ static const MkwVkHost vk_host = {
     hos_input_recording_at,
     hos_reset_binding,
     hos_rebind_control,
+    hos_binding_is_default,
 };
 
 static const MkwVkRenderer *vk;   /* the Vulkan back end, when it was chosen and started */

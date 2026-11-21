@@ -1250,14 +1250,14 @@ def patch_cloth_solve(s):
 
 
 # The game's effect and sound trigger routines that host/oot_fxtriggers.c answers natively, bit for bit
-# (HOS_NATIVE_FXTRIGGERS, off by default; host/fxt_kernels.c): the effect link's "set the emitter's matrix" (0x8012ba70)
+# (HOS_NATIVE_FXTRIGGERS, on by default, =0 runs them lifted; host/fxt_kernels.c): the effect link's "set the emitter's matrix" (0x8012ba70)
 # and the per-sound update's "angle against an axis as a fraction between two limits" (0x806fe5f0), both leaves that
 # only compute. Each gets a gate first in its lifted function: hos_fxt_on_<addr> is 1 until the first call
 # has read the switch, then 0 unless it is on (one load and an untaken branch when off); hos_fxt_<addr>(c, f_<addr>)
 # returns 1 when it answered.
 FXT_GATES = ("8012ba70", "806fe5f0")
 # The game's reverb (0x8372a5a0, the audio engine's low-priority worker) that host/oot_reverb.c answers natively, sample
-# for sample (HOS_NATIVE_REVERB, a switch of its own, off by default; host/reverb_kernel.c). A wrapper holds the gate,
+# for sample (HOS_NATIVE_REVERB, a switch of its own, on by default, =0 runs it lifted; host/reverb_kernel.c). A wrapper holds the gate,
 # leaving the lifted body eligible for the same register locals as main.
 REVERB_GATES = ("8372a5a0",)
 REVERB_GATE = ("    if (__builtin_expect(__atomic_load_n(&hos_reverb_on_%s, __ATOMIC_RELAXED), 0) && hos_reverb_%s(c, reverb_lifted_%s, f_8372af30)) return;   "

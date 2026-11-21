@@ -1,5 +1,6 @@
 /* (longshot) HOS_NATIVE_REVERB: the game's reverb on host code (host/reverb_kernel.c), sample for sample and bit for
-   bit. Off by default. A switch of its own, apart from HOS_NATIVE_FXTRIGGERS, so that it can be listened to alone.
+   bit. On by default; HOS_NATIVE_REVERB=0 runs it lifted, as on main. A switch of its own, apart from
+   HOS_NATIVE_FXTRIGGERS, so that it can be listened to alone.
 
    nx2/oot_patches.py (patch_fxtriggers, the supported build only) wraps the lifted f_8372a5a0 with a gate:
      if (__builtin_expect(hos_reverb_on_8372a5a0, 0) && hos_reverb_8372a5a0(c, reverb_lifted_8372a5a0, f_8372af30)) return;
@@ -14,7 +15,8 @@
    infinity loaded, an invalid operation or an overflow, the smallest-normal boundary while FPSR.UFC is clear) puts
    the saved bytes back and the lifted routine runs.
 
-     HOS_NATIVE_REVERB=1      the kernel answers; anything else runs as lifted
+     HOS_NATIVE_REVERB=0      every call runs as lifted, as on main (the gate reads 0 after the first call)
+     HOS_NATIVE_REVERB unset / 1  the kernel answers; anything else runs as lifted
      HOS_NATIVE_REVERB=check  both: the kernel, its bytes and registers copied, the saved bytes put back, the lifted
                               routine, then every byte the routine writes, the registers and FPSR compared (the
                               lifted result is the one kept); a difference is logged. A parameter of the object that
@@ -56,15 +58,16 @@ static void rv_start(void) {
         if (s == 0 && __atomic_compare_exchange_n(&started, &zero, 2, 0, __ATOMIC_ACQUIRE, __ATOMIC_RELAXED)) break;
     }
     const char *v = getenv("HOS_NATIVE_REVERB");
-    int m = !env_on("HOS_NATIVE_REVERB") ? RV_OFF : (v && (v[0] | 0x20) == 'c') ? RV_CHECK : RV_ON;
+    int m = !env_on_or("HOS_NATIVE_REVERB", 1) ? RV_OFF : (v && (v[0] | 0x20) == 'c') ? RV_CHECK : RV_ON;
     if (m && strcmp(hos_main_build_id, REVERB_BUILD)) {
         hos_log("reverb: HOS_NATIVE_REVERB is for build %s, not %s: off", REVERB_BUILD, hos_main_build_id);
         m = RV_OFF;
     }
     rv_log = m == RV_CHECK || (m && env_on("HOS_NATIVE_REVERB_LOG"));
     if (m)
-        hos_log("reverb: the two-, four- and six-channel reverb (f_8372a5a0) on the host%s (HOS_NATIVE_REVERB)",
-                m == RV_CHECK ? ", each call checked against the lifted routine" : "");
+        hos_log("reverb: the two-, four- and six-channel reverb (f_8372a5a0) on the host%s (HOS_NATIVE_REVERB%s)",
+                m == RV_CHECK ? ", each call checked against the lifted routine" : "",
+                m == RV_CHECK ? "=check" : ", on by default; =0 runs it lifted");
     rv_mode = m;
     __atomic_store_n(&hos_reverb_on_8372a5a0, m != RV_OFF, __ATOMIC_RELAXED);
     __atomic_store_n(&started, 1, __ATOMIC_RELEASE);

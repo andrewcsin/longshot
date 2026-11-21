@@ -5,7 +5,7 @@ interpolation table and every parameter are made here):
 
 - nx2/oot_patches.py wraps f_8372a5a0 (once, again on a patched text changes nothing), leaving its body eligible for
   register locals, with its declarations on the supported build only;
-- the kernel through the hook (HOS_NATIVE_REVERB=1) against a second model of the routine written here by what it
+- the kernel through the hook (HOS_NATIVE_REVERB unset or 1) against a second model of the routine written here by what it
   computes (plain C, one float at a time, fmaf for the fused steps), on SEQUENCES of calls that carry the state: an
   effect object with fourteen delay lines, hundreds of consecutive buffers of 1 to 300 samples, both stages on and
   off, the three modes, the mute byte, the delay targets moved between calls (the slew), loud input, impulses,
@@ -18,7 +18,7 @@ interpolation table and every parameter are made here):
   and put back, never the object as a block);
 - check: the lifted routine (the model) runs and its result stays; a difference in a sample, in a delay line or in a
   register is logged; a parameter changed between the two runs is reported as such, not as a difference;
-- unset or 0: the hook answers nothing and its gate reads 0 after the first call; another game build: off; built
+- 0 or off: the hook answers nothing and its gate reads 0 after the first call; another game build: off; built
   without SSE4.1 and fused multiply-add: every call is left to the lifted routine.
 
 Bit-for-bit equality with the game's own routine (Unicorn on the game's image, long sequences) needs the game:
@@ -723,7 +723,7 @@ def main():
                             str(tmp / "reverb_kernel.c"), "-lm", "-o", str(exe)], check=True)
             env = {k: v for k, v in os.environ.items() if not k.startswith("HOS_NATIVE_REVERB")}
             print("built with %s:" % tag)
-            for mode, value in (("off", None), ("off", "0"), ("on", "1"), ("check", "check"), ("other", "1")):
+            for mode, value in (("on", None), ("off", "0"), ("off", "off"), ("on", "1"), ("check", "check"), ("other", "1")):
                 run_env = dict(env) if value is None else dict(env, HOS_NATIVE_REVERB=value)
                 r = subprocess.run([str(exe), mode], env=run_env, capture_output=True, text=True)
                 print("\n".join(line for line in r.stdout.splitlines() if line.startswith(("PASS", "  "))))

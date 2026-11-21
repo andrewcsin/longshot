@@ -11,7 +11,7 @@ nx2/oot_patches.py patch_fxtriggers), compiled as they are over a small stand-in
   the class's edges: equal; it declines, writing nothing, on a NaN, an infinity, a subnormal or a value outside
   [2^-31, 2^31) in an axis, and takes any bits in the fourth row;
 - concurrent first calls to the emitter kernel agree with the instruction model;
-- the hook: unset or 0, it answers nothing and its gate reads 0 after the first call; on, it writes the copy, the 80
+- the hook: 0 or off, it answers nothing and its gate reads 0 after the first call; on (unset or 1), it writes the copy, the 80
   result bytes, x8..x14, v0..v7, v16..v19 and NZCV, marks both blocks written, and touches nothing else (FPSR as it
   was); a matrix inside the object is read as the game reads it (on the copy's place; on its later words), and one
   across the word the routine stores early is left to the lifted routine; it leaves to the lifted routine, writing
@@ -926,7 +926,7 @@ def main():
                             str(tmp / "fxt_kernels.c"), "-lm"] + ([] if os.name == "nt" else ["-pthread"]) + ["-o", str(exe)], check=True)
             env = {k: v for k, v in os.environ.items() if not k.startswith("HOS_NATIVE_FXTRIGGERS")}
             print("the kernels built with %s:" % tag)
-            for mode, value in (("kernels", None), ("off", None), ("off", "0"), ("on", "1"), ("check", "check"), ("other", "1")):
+            for mode, value in (("kernels", None), ("on", None), ("off", "0"), ("off", "off"), ("on", "1"), ("check", "check"), ("other", "1")):
                 run_env = dict(env) if value is None else dict(env, HOS_NATIVE_FXTRIGGERS=value)
                 r = subprocess.run([str(exe), mode], env=run_env, capture_output=True, text=True)
                 print("\n".join(line for line in r.stdout.splitlines() if line.startswith(("PASS", "  "))))

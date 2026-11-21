@@ -1,5 +1,5 @@
 /* (longshot) HOS_NATIVE_FXTRIGGERS: routines of the game's effect and sound trigger code on host code
-   (host/fxt_kernels.c), bit for bit. Off by default.
+   (host/fxt_kernels.c), bit for bit. On by default; HOS_NATIVE_FXTRIGGERS=0 runs them lifted, as on main.
 
    Only routines that compute are taken: one that decides which sound or effect starts, or when (a call into the audio
    library or the particle library, a queue, a lock), stays lifted unless its whole sequence of calls out is reproduced
@@ -16,7 +16,8 @@
      a position, x1 a 3x4 matrix, s0, w2..w5. A leaf too. The hook writes what the game's routine writes: its frame
      of 0x60 bytes below SP (dead once it has returned, written all the same), x8..x11, v0..v7, v16..v24 and NZCV.
 
-     HOS_NATIVE_FXTRIGGERS=1      on the host when the call is in fxt_kernels.h's class (the lift's own gate for native
+     HOS_NATIVE_FXTRIGGERS=0      every call runs as lifted, as on main (the gate reads 0 after the first call)
+     HOS_NATIVE_FXTRIGGERS unset / 1  on the host when the call is in fxt_kernels.h's class (the lift's own gate for native
                                   float, RECOMP_FPX_OPEN: FPCR at its default but FZ, FPSR.IXC already set; every value
                                   ordinary); anything else runs as lifted (a decline writes nothing)
      HOS_NATIVE_FXTRIGGERS=check  both: the host kernel into a copy, then the lifted routine, then the two compared
@@ -55,7 +56,7 @@ static void fxt_start(void) {
         if (s == 0 && __atomic_compare_exchange_n(&started, &zero, 2, 0, __ATOMIC_ACQUIRE, __ATOMIC_RELAXED)) break;
     }
     const char *v = getenv("HOS_NATIVE_FXTRIGGERS");
-    int m = !env_on("HOS_NATIVE_FXTRIGGERS") ? FXT_OFF : (v && (v[0] | 0x20) == 'c') ? FXT_CHECK : FXT_ON;
+    int m = !env_on_or("HOS_NATIVE_FXTRIGGERS", 1) ? FXT_OFF : (v && (v[0] | 0x20) == 'c') ? FXT_CHECK : FXT_ON;
     const int supported = !strcmp(hos_main_build_id, FXT_BUILD);
     if (m && !supported) {
         hos_log("fxtriggers: HOS_NATIVE_FXTRIGGERS is for build %s, not %s: off", FXT_BUILD, hos_main_build_id);
@@ -64,7 +65,8 @@ static void fxt_start(void) {
     fxt_log = m == FXT_CHECK || (m && env_on("HOS_NATIVE_FXTRIGGERS_LOG"));
     if (m)
         hos_log("fxtriggers: the effect link's emitter matrix (f_8012ba70) and the sounds' angle fraction (f_806fe5f0) on "
-                "the host%s (HOS_NATIVE_FXTRIGGERS)", m == FXT_CHECK ? ", each call checked against the lifted routine" : "");
+                "the host%s (HOS_NATIVE_FXTRIGGERS%s)", m == FXT_CHECK ? ", each call checked against the lifted routine" : "",
+                m == FXT_CHECK ? "=check" : ", on by default; =0 runs them lifted");
     fxt_mode = m;
     __atomic_store_n(&hos_fxt_on_8012ba70, m != FXT_OFF, __ATOMIC_RELAXED);
     __atomic_store_n(&hos_fxt_on_806fe5f0, m != FXT_OFF, __ATOMIC_RELAXED);

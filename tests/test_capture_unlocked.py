@@ -63,7 +63,7 @@ std::deque<std::unique_ptr<Capture>> captures;
 std::atomic<uint64_t> captures_begun{0};
 std::atomic<int64_t> st_unl_take_waits{0}, st_unl_take_wait_ns{0};
 bool mem_check_on() { return false; }
-thread_local uint64_t mem_check_made_seq = 0;
+[[maybe_unused]] thread_local uint64_t mem_check_made_seq = 0;   // (set by the cut code, read by nothing here: newer clang's -Wunused-but-set-global)
 struct Checker { uint64_t capture_made() { return 0; } } checker;
 Checker& mem_checker() { return checker; }
 uint64_t mem_completed = 0;

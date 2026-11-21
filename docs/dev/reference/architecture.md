@@ -204,7 +204,10 @@ At level 1 or 2, the pools that keep memory only for reuse are asked in order, u
 1. `capture spares`: trimmed to 32 MB (`cap_free_trim`). This happens only where the spares are device memory, as on an
    integrated GPU.
 2. `staging`: idle VRAM arenas are released at the next present.
-3. `blocks free`: compaction runs at the next present.
+3. `blocks free`: compaction becomes eligible at the next present. A VMA pass call that takes at least 50 ms ends the
+   sweep and delays the next one for five seconds, even if the arbiter raises pressure in the meantime. While pressed
+   (over 90% of the driver's allowance or under the Linux RAM guard), a slow begin can still finish its one bounded
+   pass of copies before starting the cooldown.
 4. `target pool`: `pool_trim`, keeping half its cap at level 1 and nothing at level 2.
 
 Steps 1 to 3 run once each time the level rises, and memory counts as calm again after 60 looks in a row at level 0.

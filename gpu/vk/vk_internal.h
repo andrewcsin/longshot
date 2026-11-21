@@ -526,7 +526,8 @@ bool image_compact_begin(uint64_t max_bytes_a_pass, uint32_t max_moves_a_pass);
 bool image_compact_active();
 enum class ImageCompactResult { more, finished, stalled };
 /// When more, a pass is open with the moves VMA asks for. Otherwise the sweep is over and the totals are written.
-ImageCompactResult image_compact_pass(std::vector<ImageMove>& moves, uint64_t* freed_bytes, uint32_t* freed_blocks);
+ImageCompactResult image_compact_pass(std::vector<ImageMove>& moves, uint64_t* freed_bytes, uint32_t* freed_blocks,
+                                    bool pressed);
 /// The new image of move i bound at its new place; false: not bound (the caller destroys the image and ignores the move)
 bool image_compact_bind(size_t i, VkImage image);
 void image_compact_ignore(size_t i);

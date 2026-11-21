@@ -157,10 +157,11 @@ static VkResult vmaEndDefragmentationPass(VmaAllocator, VmaDefragmentationContex
     vma_in_pass = false;
     return passes_left > 0 ? VK_INCOMPLETE : VK_SUCCESS;
 }
+static void try_competing_reap_lock();
 static void vmaEndDefragmentation(VmaAllocator, VmaDefragmentationContext, VmaDefragmentationStats* s) {
     vma_in_pass = true;
     if (frees_running.load()) overlaps++;
-    if (slow_end_us) spin_us(5'000);
+    if (slow_end_us) try_competing_reap_lock();
     if (frees_running.load()) overlaps++;
     vma_in_pass = false;
     *s = {};
@@ -176,6 +177,18 @@ static VkResult vmaBindImageMemory(VmaAllocator, VmaAllocation, VkImage) { retur
 // after a failed check as after a passed one, and the result is lost with the process killed)
 [[noreturn]] static void finish(int code) { std::fflush(stdout); std::_Exit(code); }
 #define CHECK(c, what) do { if (!(c)) { std::printf("FAIL: %s\n", what); finish(1); } } while (0)
+// A sleeping reaper will not expose a gap at context close by itself. Attempt its lock from a competing thread.
+static void try_competing_reap_lock() {
+    std::thread competitor([] {
+        for (int attempt = 0; attempt < 32; ++attempt) {
+            std::unique_lock lk(reap_mu, std::try_to_lock);
+            if (lk) { ++overlaps; break; }
+            std::this_thread::yield();
+        }
+    });
+    competitor.join();
+}
+
 
 // (images made for a case: an image, its allocation, 2 views, every 3rd a buffer and its allocation, every 5th a memory object)
 struct Made {   // (a case's own: the record of what was destroyed starts again with it, as its objects may take a past case's addresses)
@@ -245,7 +258,7 @@ static bool pass_more(Result result) {
 static bool pass_open() {
     passes_left = 1;
     std::vector<ImageMove> moves;
-    return image_compact_begin(64 * kMB, 12) && pass_more(image_compact_pass(moves, nullptr, nullptr));
+    return image_compact_begin(64 * kMB, 12) && pass_more(image_compact_pass(moves, nullptr, nullptr, false));
 }
 static void pass_end() { image_compact_pass_end(nullptr, nullptr); }
 
@@ -280,7 +293,7 @@ int main(int argc, char** argv) {
             passes_left = 3;
             std::vector<ImageMove> moves;
             if (image_compact_begin(64 * kMB, 12))
-                while (pass_more(image_compact_pass(moves, nullptr, nullptr))) {
+                while (pass_more(image_compact_pass(moves, nullptr, nullptr, false))) {
                     passes++;
                     spin_us(200);
                     image_compact_pass_end(nullptr, nullptr);
@@ -355,7 +368,7 @@ int main(int argc, char** argv) {
         CHECK(drained() && all_once(m), "the open-context case did not drain");
         passes_left = 0;
         std::vector<ImageMove> moves;
-        CHECK(!pass_more(image_compact_pass(moves, nullptr, nullptr)), "the empty context did not close");
+        CHECK(!pass_more(image_compact_pass(moves, nullptr, nullptr, false)), "the empty context did not close");
         CHECK(overlaps == 0, "a free overlapped VMA context open");
     }
     {   // (a queued image waits through context close after a slow pass)

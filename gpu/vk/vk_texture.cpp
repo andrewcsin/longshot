@@ -5165,26 +5165,19 @@ void compact_end_pass() {
     const auto result = image_compact_pass_end(&freed, &blocks);
     if (result != ImageCompactResult::more) compact_finish(result, freed, blocks);
 }
-void compact_step(uint64_t completed) {
-    if (!compact_on()) return;
-    if (compact.in_pass) {
-        if (compact.value > completed) return;   // (the GPU has not run the copies yet)
-        for (VkImageView v : compact.old_views) vkDestroyImageView(dev.device, v, nullptr);
-        for (VkImage i : compact.old_images) vkDestroyImage(dev.device, i, nullptr);   // (their memory is VMA's: the pass's end frees it)
-        compact.old_views.clear(), compact.old_images.clear();
-        compact.in_pass = false;
-        compact_end_pass();
-        return;   // (the images the GPU is done with are freed now, before the next pass opens)
+bool compact_next_pass(std::vector<ImageMove>& moves) {
+    const bool active = image_compact_active();
+    if (!active) {
+        if (frame_no < compact.next_check) return false;
+        if (compact.stall_until != std::chrono::steady_clock::time_point{}) {
+            if (std::chrono::steady_clock::now() < compact.stall_until) return false;
+            compact.stall_until = {};
+        }
     }
     // (RX_VK_REAPER: the dead images handed to the reaper are freed before a pass opens, as they were here before: a pass VMA
     // plans with them still in the blocks moves around them and empties fewer. A present or so later; never a wait here)
-    if (images_to_reap()) return;
-    if (!image_compact_active()) {
-        if (frame_no < compact.next_check) return;
-        if (compact.stall_until != std::chrono::steady_clock::time_point{}) {
-            if (std::chrono::steady_clock::now() < compact.stall_until) return;
-            compact.stall_until = {};
-        }
+    if (images_to_reap()) return false;
+    if (!active) {
         compact.next_check = frame_no + 120;
         static const char* compact_env = getenv("RX_VK_COMPACT_MB");
         uint64_t min_free = 512ull << 20;
@@ -5199,20 +5192,32 @@ void compact_step(uint64_t completed) {
         uint64_t block_bytes = 0, free_bytes = 0, kept = 0;   // (kept: the blocks made at the start, which no run gives back)
         if (!textures_pool_usage(&block_bytes, &free_bytes, &kept) ||
             vram_compact::returnable(block_bytes, free_bytes, kept) < vram_compact::run_from(min_free, compact.pressed))
-            return;
-        if (!image_compact_begin(64ull << 20, 12)) return;
+            return false;
+        if (!image_compact_begin(64ull << 20, 12)) return false;
         compact.runs++, compact.moved = compact.moved_bytes = compact.ignored = compact.passes = 0;
         logf("vk: VRAM compaction %llu begins: the textures' blocks hold %llu MB, %llu MB of it free space",
              (unsigned long long)compact.runs, (unsigned long long)(block_bytes >> 20), (unsigned long long)(free_bytes >> 20));
     }
-    static thread_local std::vector<ImageMove> moves;
     uint64_t freed_now = 0;
     uint32_t blocks_now = 0;
-    const auto result = image_compact_pass(moves, &freed_now, &blocks_now);
-    if (result != ImageCompactResult::more) {
-        compact_finish(result, freed_now, blocks_now);
-        return;
+    const auto result = image_compact_pass(moves, &freed_now, &blocks_now, compact.pressed);
+    if (result == ImageCompactResult::more) return true;
+    compact_finish(result, freed_now, blocks_now);
+    return false;
+}
+void compact_step(uint64_t completed) {
+    if (!compact_on()) return;
+    if (compact.in_pass) {
+        if (compact.value > completed) return;   // (the GPU has not run the copies yet)
+        for (VkImageView v : compact.old_views) vkDestroyImageView(dev.device, v, nullptr);
+        for (VkImage i : compact.old_images) vkDestroyImage(dev.device, i, nullptr);   // (their memory is VMA's: the pass's end frees it)
+        compact.old_views.clear(), compact.old_images.clear();
+        compact.in_pass = false;
+        compact_end_pass();
+        return;   // (the images the GPU is done with are freed now, before the next pass opens)
     }
+    static thread_local std::vector<ImageMove> moves;
+    if (!compact_next_pass(moves)) return;
     std::unordered_map<VmaAllocation, Texture*> by_allocation;
     by_allocation.reserve(textures.size());
     for (auto& kv : textures)

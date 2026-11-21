@@ -66,8 +66,9 @@ class ImageReaperTests(unittest.TestCase):
     def test_a_pass_opens_once_the_reaper_has_freed_what_it_was_given(self):
         # (main's rule, compact_step: the images the GPU is done with are freed before the next pass opens; with the reaper they
         # are freed a moment later, so the next pass waits a present for them, never the render thread for the reaper)
-        step = block(self.tex, "void compact_step(uint64_t completed)")
-        self.assertLess(step.index("if (images_to_reap()) return;"), step.index("image_compact_pass(moves"))
+        step = block(self.tex, "bool compact_next_pass(")
+        self.assertLess(step.index("if (frame_no < compact.next_check) return false;"), step.index("if (images_to_reap())"))
+        self.assertLess(step.index("if (images_to_reap()) return false;"), step.index("image_compact_pass(moves"))
         count = block(self.vma, "size_t images_to_reap()")
         self.assertIn("std::lock_guard lk(reap_mu);", count)
         self.assertIn("reap_queue.size() + (size_t)reaping", count)

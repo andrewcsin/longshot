@@ -207,6 +207,7 @@ namespace {
 VmaDefragmentationContext compact_ctx = VK_NULL_HANDLE;
 VmaDefragmentationPassMoveInfo compact_pass{};
 bool compact_in_pass = false;
+bool compact_stop_after_pass = false;   // (a slow begin under pressure may still complete this pass)
 // (the reaper's, destroy_image_later: its frees and a pass take turns; a pass waits for the frees in flight)
 std::mutex reap_mu;
 std::condition_variable reap_cv;        // (the reaper's: something handed over, or a pass ended)
@@ -241,7 +242,8 @@ bool image_compact_begin(uint64_t max_bytes_a_pass, uint32_t max_moves_a_pass) {
     return opened;
 }
 bool image_compact_active() { return compact_ctx != VK_NULL_HANDLE; }
-ImageCompactResult image_compact_pass(std::vector<ImageMove>& moves, uint64_t* freed_bytes, uint32_t* freed_blocks) {
+ImageCompactResult image_compact_pass(std::vector<ImageMove>& moves, uint64_t* freed_bytes, uint32_t* freed_blocks,
+                                    bool pressed) {
     moves.clear();
     if (!compact_ctx || compact_in_pass) return ImageCompactResult::finished;
     std::unique_lock rk(reap_mu);   // (nothing freed by the reaper from here until the pass ends: image_compact_pass_end)
@@ -250,8 +252,12 @@ ImageCompactResult image_compact_pass(std::vector<ImageMove>& moves, uint64_t* f
     pass_waiting = false;
     const auto start = compact_now();
     const VkResult r = vmaBeginDefragmentationPass(vma, compact_ctx, &compact_pass);
-    const bool stalled = compact_now() - start >= kCompactStall;
-    if (stalled || r != VK_INCOMPLETE) {
+    const auto elapsed = compact_now() - start;
+    const bool stalled = elapsed >= kCompactStall;
+    if (stalled)
+        logf("vk: slow VMA compaction begin (%.2f ms)%s", std::chrono::duration<double, std::milli>(elapsed).count(),
+             pressed && r == VK_INCOMPLETE ? ", completing this pass under pressure" : "");
+    if (r != VK_INCOMPLETE || (stalled && !pressed)) {
         if (r == VK_INCOMPLETE) {
             // No image was bound or copied. Give VMA back the temporary allocations before the reaper resumes.
             for (uint32_t i = 0; i < compact_pass.moveCount; ++i)
@@ -264,6 +270,7 @@ ImageCompactResult image_compact_pass(std::vector<ImageMove>& moves, uint64_t* f
         reap_cv.notify_one();
         return result;
     }
+    compact_stop_after_pass = stalled;
     compact_in_pass = true;
     for (uint32_t i = 0; i < compact_pass.moveCount; i++) moves.push_back({compact_pass.pMoves[i].srcAllocation});
     return ImageCompactResult::more;
@@ -283,10 +290,14 @@ ImageCompactResult image_compact_pass_end(uint64_t* freed_bytes, uint32_t* freed
         std::lock_guard rk(reap_mu);   // (including context close, which restores the pool's sort mode)
         const auto start = compact_now();
         const VkResult r = vmaEndDefragmentationPass(vma, compact_ctx, &compact_pass);
-        const bool stalled = compact_now() - start >= kCompactStall;
-        if (stalled || r != VK_INCOMPLETE)
+        const auto elapsed = compact_now() - start;
+        const bool stalled = elapsed >= kCompactStall;
+        if (stalled)
+            logf("vk: slow VMA compaction end (%.2f ms)", std::chrono::duration<double, std::milli>(elapsed).count());
+        const bool stop = stalled || compact_stop_after_pass;
+        if (stop || r != VK_INCOMPLETE)
             result = compact_over(freed_bytes, freed_blocks,
-                                  stalled ? ImageCompactResult::stalled : ImageCompactResult::finished);
+                                  stop ? ImageCompactResult::stalled : ImageCompactResult::finished);
         compact_in_pass = false;
     }
     reap_cv.notify_one();

@@ -71,7 +71,9 @@ static inline void *hos_guest_range(uint64_t a, uint64_t n) {
 void test_written(const void *p, size_t n);
 #define HOS_WRITTEN(p, n) test_written((p), (n))
 #define A64_MEM window
-#define A64_MARK(a, n) test_written(window + (uint64_t)(a), (size_t)(n))
+extern int watch_mode, unwatched_page;
+#define A64_GPU_PAGE(a) (watch_mode == 0 || (watch_mode == 2 && ((uint64_t)(a) >> 12) != (uint64_t)unwatched_page))
+#define A64_MARK(a, n) do { if (A64_GPU_PAGE(a)) test_written(window + (uint64_t)(a), (size_t)(n)); } while (0)
 extern char hos_main_build_id[];
 void hos_log(const char *fmt, ...);
 '''
@@ -88,6 +90,7 @@ int hos_reverb_8372a5a0(Ctx *A64_NOESC c, A64Fn lifted, A64Fn helper);
 extern volatile int hos_reverb_on_8372a5a0;
 uint8_t *window;
 uint64_t guest_base;
+int watch_mode, unwatched_page;
 uint8_t img_vec[0x2000], img_mono[0x1000], img_tab[0x2000];
 char hos_main_build_id[64] = "e0f3ccfaf50065ae4ea01eb5aeb13b1a45da3348";
 static int logged_diff, logged_params, marks;
@@ -456,6 +459,22 @@ static void sequences(void) {
     printf("  %ld calls, %ld samples in six sequences; FPSR.UFC set by a decaying tail: %s\n", calls, samples, saw_ufc ? "yes" : "no");
     CHECK(saw_ufc);
     puts("PASS: on: six sequences of 400 consecutive buffers (loud, decay to silence, parameters and delay targets changed between calls, impulses, tiny values, every length): every byte of the object, the sample buffers, the delay lines and the frame equal to the model after every call; registers, NZCV, UFC and page marks");
+    const uint64_t saved_rng = rs;
+    object(window), memcpy(shadow, window, WINDOW), input(64, 0);
+    Ctx none = ctx(64);
+    marks = 0, watch_mode = 1;
+    CHECK(hos_reverb_8372a5a0(&none, lifted, helper) == 1 && marks == 0);
+    /* A sample buffer across a bitmap boundary must decline before any guest write. */
+    object(window), memcpy(shadow, window, WINDOW);
+    Ctx mixed = ctx(64), saved = mixed;
+    const uint64_t crossing = guest_base + IO + 0x1000 - 4;
+    memcpy(GP(mixed.x[2]), &crossing, 8);
+    memcpy(shadow, window, WINDOW);
+    watch_mode = 2, unwatched_page = (int)((IO >> 12) + 1), marks = 0;
+    CHECK(hos_reverb_8372a5a0(&mixed, lifted, helper) == 0 && !memcmp(&mixed, &saved, sizeof mixed) && marks == 0);
+    same();
+    watch_mode = 0, rs = saved_rng;
+    puts("PASS: uniform unwatched buffers are unmarked; mixed bitmap buffers decline before writing");
 #else
     object(window), memcpy(shadow, window, WINDOW), input(64, 0);
     Ctx c = ctx(64), keep = c;

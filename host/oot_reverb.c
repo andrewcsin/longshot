@@ -96,13 +96,27 @@ static uint8_t *rv_range(uint64_t a, uint64_t n) {
 static uint32_t u32(const uint8_t *p) { uint32_t v; memcpy(&v, p, 4); return v; }
 static uint64_t u64(const uint8_t *p) { uint64_t v; memcpy(&v, p, 8); return v; }
 
+static int reverb_uniform(const void *p, uint64_t n) {
+#ifdef A64_GPU_PAGE
+    if (!n) return 1;
+    const uint64_t a = (uint64_t)((const uint8_t *)p - A64_MEM);
+    const int watched = A64_GPU_PAGE(a);
+    for (uint64_t q = (a & ~0xfffull) + 0x1000; q < a + n; q += 0x1000)
+        if (A64_GPU_PAGE(q) != watched) return 0;
+#else
+    (void)p, (void)n;
+#endif
+    return 1;
+}
+
 static void reverb_written(const void *p, uint64_t n) {
-    uint64_t a = (uint64_t)((const uint8_t *)p - A64_MEM);
-    while (n) {
-        const uint64_t k = 0x1000 - (a & 0xfff) < n ? 0x1000 - (a & 0xfff) : n;
-        A64_MARK(a, k);
-        a += k, n -= k;
-    }
+    if (!n) return;
+#ifdef A64_GPU_PAGE
+    if (!A64_GPU_PAGE((uint64_t)((const uint8_t *)p - A64_MEM))) return;
+#endif
+    /* The plan was checked before any writes: every page in this span has the same
+       bitmap bit, so no lifted group can lose its crossing tail to a page split. */
+    HOS_WRITTEN(p, n);
 }
 
 /* a block of bytes the routine writes; stage: 0 the sample buffers and the frame, 1 or 2 what only that stage writes */
@@ -193,6 +207,8 @@ int hos_reverb_8372a5a0(Ctx *A64_NOESC c, A64Fn lifted, A64Fn helper) {
     uint8_t *o = 0, *frame = 0;
     uint32_t frame_n = 0;
     if (!rv_plan(c, count, channels, &pl, &o, &frame, &frame_n)) return rv_count(WHY_RANGE), 0;
+    for (int i = 0; i < pl.n - 1; i++)
+        if (!reverb_uniform(pl.s[i].p, pl.s[i].n)) return rv_count(WHY_RANGE), 0;
     if (!o[0x2a0]) return rv_count(WHY_CHANNELS), 0;   /* (the effect is off: the routine returns at once) */
     ReverbMem m;
     static const uint64_t vec_at[6] = {REVERB_VEC0, REVERB_VEC1, REVERB_VEC2, REVERB_VEC3, REVERB_VEC4, REVERB_VEC5};

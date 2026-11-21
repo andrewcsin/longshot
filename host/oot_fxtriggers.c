@@ -231,7 +231,8 @@ int hos_fxt_806fe5f0(Ctx *c, A64Fn lifted) {
         return 1;   /* (the lifted routine ran: its result stays) */
     }
     memcpy(f, r.frame, sizeof r.frame);
-    /* The frame is guest stack memory. The lift uses its unmarked _sp stores for all of it. */
+    /* The scalar stack stores are unmarked, but the lifted STP s5,s4 uses recomp_stp32. */
+    A64_MARK(sp - 0x10, 8);
     memcpy(&c->x[8], r.x, sizeof r.x);
     memcpy(c->vreg[0], r.v, sizeof r.v);
     memcpy(c->vreg[16], r.w, sizeof r.w);

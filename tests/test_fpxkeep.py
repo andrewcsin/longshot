@@ -87,21 +87,25 @@ def generate(cxx, tmp, flags):
     fastvec.install()
     # (A64_FPXKEEP=0: install() changes nothing, so the header is main's to the byte)
     base = a64_lift.fpx_header(SHAPES)
+    shape = ("mul32", "fma32", 2, 3)
+    partial = a64_lift.fpx_header({shape})
+    empty = a64_lift.fpx_header(set())
     saved = os.environ.get("A64_FPXKEEP")
     os.environ["A64_FPXKEEP"] = "0"
     try:
         fpxkeep.install()
         off = a64_lift.fpx_header(SHAPES)
-    finally:
         fpxkeep._installed = False
+        os.environ["A64_FPXKEEP"] = "1"
+        fpxkeep.install()
+        header = a64_lift.fpx_header(SHAPES)
+    finally:
         if saved is None:
             del os.environ["A64_FPXKEEP"]
         else:
             os.environ["A64_FPXKEEP"] = saved
     if off != base:
         raise SystemExit("fpxkeep: A64_FPXKEEP=0 changed a64_fpx.h")
-    fpxkeep.install()
-    header = a64_lift.fpx_header(SHAPES)
     for (fast, exact), call in fpxkeep.WRAPPED.items():
         line = [x for x in header.split("\n") if x.startswith("A64_FPX_FN uint64_t a64_fpx_%s_%s(" % (fast, exact))]
         if len(line) != 1 or ("if (%s) return v; } return recomp_fpe_" % call) not in line[0]:
@@ -110,8 +114,22 @@ def generate(cxx, tmp, flags):
                  "if (a64_fpxk_vspecial(c, n, m, 4, 2, _ka, _kb, &_ks, &_kr, &_kf))"):
         if header.count(hook) != 1:
             raise SystemExit("fpxkeep: the lane route's hook %r is in a64_fpx.h %d times" % (hook, header.count(hook)))
-    if os.environ.get("A64_FPXKEEP", "1") == "0" or header == base:
+    if header == base:
         raise SystemExit("fpxkeep: not on")
+    # A missing or duplicated requested declaration must fail even if its prefix changes; absent shapes are allowed.
+    declaration = "A64_FPX_FN uint64_t a64_fpx_mul32_fma32("
+    if partial.count(declaration) != 1:
+        raise SystemExit("fpxkeep: test wrapper declaration changed")
+    fpxkeep.keep_wrappers(empty, set())
+    fpxkeep.keep_wrappers(partial, {shape})
+    for broken in (partial.replace(declaration, "changed uint64_t a64_fpx_mul32_fma32("),
+                   partial + next(x for x in partial.split("\n") if x.startswith(declaration)) + "\n"):
+        try:
+            fpxkeep.keep_wrappers(broken, {shape})
+        except SystemExit:
+            pass
+        else:
+            raise SystemExit("fpxkeep: missing or duplicated wrapper accepted")
     try:
         a64_rtgen.write(tmp)
     finally:

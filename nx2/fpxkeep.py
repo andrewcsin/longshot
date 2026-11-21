@@ -44,8 +44,8 @@ import a64_lift
 # (each edit below must match exactly once: a refreshed a64-kit or fastvec that moved these lines stops the lift here)
 WRAPPED = {("add32", "add32"): "a64_fpxk_sum32(c, a0, a1, 0, &v)", ("sub32", "sub32"): "a64_fpxk_sum32(c, a0, a1, 1, &v)",
            ("add64", "add64"): "a64_fpxk_sum64(c, a0, a1, 0, &v)", ("sub64", "sub64"): "a64_fpxk_sum64(c, a0, a1, 1, &v)",
-           ("mul32", "fma32"): "a64_fpxk_fma32(c, a0, a1, a2, &v)", ("fma32", "fma32"): "a64_fpxk_fma32(c, a0, a1, a2, &v)",
-           ("mul64", "fma64"): "a64_fpxk_fma64(c, a0, a1, a2, &v)", ("fma64", "fma64"): "a64_fpxk_fma64(c, a0, a1, a2, &v)"}
+           ("mul32", "fma32"): "a64_fpxk_fma32(c, a0, a1, a2, 1, &v)", ("fma32", "fma32"): "a64_fpxk_fma32(c, a0, a1, a2, 0, &v)",
+           ("mul64", "fma64"): "a64_fpxk_fma64(c, a0, a1, a2, 1, &v)", ("fma64", "fma64"): "a64_fpxk_fma64(c, a0, a1, a2, 0, &v)"}
 SUM_LANES = ("static __attribute__((noinline, cold)) void a64_vfpx_##name##_lanes(Ctx *c, uint64_t *d, const uint64_t *n, "
              "const uint64_t *m, int k) { \\\n")
 SUM_LANES_NEW = ("static inline __attribute__((always_inline)) void a64_vfpx_##name(Ctx *c, uint64_t *d, const uint64_t *n, "
@@ -115,7 +115,7 @@ A64_FPXK_SUM(64, uint64_t, UINT64_C(0x8000000000000000), UINT64_C(0x7ff000000000
 /* FMUL / FNMUL (z the product's signed zero) and the FMADD family / FMLA lanes (a*b + z, the signs the op negates
    already flipped by the lifted code): N, I, then Z. zero_: a zero after FZ's flush. */
 #define A64_FPXK_FMA(W, T, SIGN, INF, QN, DNAN, ZERO) \
-A64_FPXK int a64_fpxk_fma##W(Ctx *c, uint64_t a0, uint64_t a1, uint64_t a2, uint64_t *v) { \
+A64_FPXK int a64_fpxk_fma##W(Ctx *c, uint64_t a0, uint64_t a1, uint64_t a2, int mul, uint64_t *v) { \
     const T a = (T)a0, b = (T)a1, z = (T)a2; \
     const int fz = RECOMP_FPX_FZ(c) != 0; \
     const int sa = a64_fpxk_sub##W(a), sb = a64_fpxk_sub##W(b), sz = a64_fpxk_sub##W(z); \
@@ -147,7 +147,7 @@ A64_FPXK int a64_fpxk_fma##W(Ctx *c, uint64_t a0, uint64_t a1, uint64_t a2, uint
         } \
         rule = 1; \
     } else { \
-        if (!(a & ~(SIGN)) || !(b & ~(SIGN)) || (fz && (sa || sb || sz))) return 0; \
+        if (mul || !(a & ~(SIGN)) || !(b & ~(SIGN)) || (fz && (sa || sb || sz))) return 0; \
         if (!(ZERO)) return 0; \
         f = 0; \
         r = 0; \
@@ -181,8 +181,8 @@ A64_FPXK_FMA(64, uint64_t, UINT64_C(0x8000000000000000), UINT64_C(0x7ff000000000
 #else
 #define a64_fpxk_sum32(c, a, b, op, v) 0
 #define a64_fpxk_sum64(c, a, b, op, v) 0
-#define a64_fpxk_fma32(c, a, b, z, v) 0
-#define a64_fpxk_fma64(c, a, b, z, v) 0
+#define a64_fpxk_fma32(c, a, b, z, mul, v) 0
+#define a64_fpxk_fma64(c, a, b, z, mul, v) 0
 #endif
 /* The lane routes (a64_vfpx_add32_lanes / _sub32_lanes / a64_vfpx_mul32_lanes, entered when a lane failed the vector
    check), at their head: the lanes N or I keep (op 0 FADD, 1 FSUB, 2 FMUL) get their Arm result from the bits, every
@@ -266,18 +266,26 @@ def _once(text, old, new, what):
     return text.replace(old, new)
 
 
-def keep_wrappers(text):
+def keep_wrappers(text, used):
     """a64_fpx.h's text with HEADER after the kit's FPX_FZ_HEADER and the rescues in the wrappers of WRAPPED"""
     text = _once(text, a64_lift.FPX_FZ_HEADER, a64_lift.FPX_FZ_HEADER + HEADER, "the kit's FPX_FZ_HEADER")
+    expected = {shape[:2] for shape in used} & WRAPPED.keys()
+    counts = {shape: 0 for shape in expected}
     out = []
     for line in text.split("\n"):
         if line.startswith("A64_FPX_FN uint64_t a64_fpx_"):
             fast, exact = line[len("A64_FPX_FN uint64_t a64_fpx_"):].split("(", 1)[0].split("_")[:2]
             mine = WRAPPED.get((fast, exact))
             if mine:
+                if (fast, exact) not in counts:
+                    raise SystemExit("fpxkeep: unexpected wrapper a64_fpx_%s_%s" % (fast, exact))
                 line = _once(line, "} return recomp_fpe_", "if (%s) return v; } return recomp_fpe_" % mine,
                              "the wrapper a64_fpx_%s_%s's end" % (fast, exact))
+                counts[fast, exact] += 1
         out.append(line)
+    for (fast, exact), count in sorted(counts.items()):
+        if count != 1:
+            raise SystemExit("fpxkeep: wrapper a64_fpx_%s_%s edited %d times (expected once)" % (fast, exact, count))
     return "\n".join(out)
 
 
@@ -297,6 +305,6 @@ def install():
     base_header = a64_lift.fpx_header
 
     def fpx_header(used):
-        return keep_wrappers(base_header(used))
+        return keep_wrappers(base_header(used), used)
 
     a64_lift.fpx_header = fpx_header

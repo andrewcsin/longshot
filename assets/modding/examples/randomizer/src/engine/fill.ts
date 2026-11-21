@@ -142,6 +142,17 @@ export function makePool(w: World, caps: Capabilities, start: Map<string, number
   const startLeft = new Map(start);
   const song = s.shuffle_song_items === "song";
   shopSlots = chooseShopSlots(w, s);
+  // (a dungeon with a drop the game's placements did not name, its key's or another's: its small keys stay the game's.
+  //  Its keys would go only in the places that were bound, often all behind its own locked doors, so the fill finds no
+  //  room (the game run's Spirit Temple: 3 of its 13 recovery hearts bound); and keys bound by count alone may not be the
+  //  chests OoTR means. generate.ts's vanillaKeyDungeons then gives the logic all of the dungeon's keys)
+  const partKeys = new Set<string>();
+  if (available)
+    for (const loc of w.locations)
+      if (DROP_TYPES.has(loc.type) && !available.has(loc.name)) {
+        if (loc.vanilla && /^Small Key \(/.test(loc.vanilla)) partKeys.add(loc.vanilla);
+        if (loc.region.dungeon) partKeys.add(`Small Key (${loc.region.dungeon})`);
+      }
 
   for (const loc of w.locations) {
     loc.item = null; loc.group = null; loc.price = null; loc.rule = loc.baseRule;
@@ -164,6 +175,7 @@ export function makePool(w: World, caps: Capabilities, start: Map<string, number
     const unbound = !!available && DROP_TYPES.has(loc.type) && !available.has(loc.name);
     if (setting && String(s[setting]) === "vanilla") { loc.kind = "fixed"; loc.item = v; continue; }
     if (!caps.worldFlags && v === "Small Key (Fire Temple)") { loc.kind = "fixed"; loc.item = v; continue; }   // (generate.ts says why)
+    if (partKeys.has(v) && !unbound) { loc.kind = "fixed"; loc.item = v; continue; }   // (above: the game's own keys)
     // (a drop the game's placements did not name: the game gives its own item there, and the logic counts it there)
     if (unbound) { loc.kind = "unbound"; loc.item = v; continue; }
     if (setting) {

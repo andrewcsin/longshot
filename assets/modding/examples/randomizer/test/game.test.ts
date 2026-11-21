@@ -30,12 +30,12 @@ async function seeded(game: FakeGame, settings: Record<string, string | number |
 }
 
 export default {
-  "no seed text: nothing is changed, no claim is taken": async (game, assert) => {
+  "no seed text: nothing is changed, no claim is taken": { fake: true, run: async (game, assert) => {
     await game.start();
     await game.frames(5);
-    assert.deepEqual(game.rewards, {});
+    assert.deepEqual(game.rewards, {});   // (the fake game's view of the rules: the game has none to read)
     assert.equal(game.claims["items.rewards"], undefined);
-  },
+  } },
 
   "the game's chests are bound to OoTR's by map and kind, and get the seed's items": { fake: true, run: async (game, assert) => {
     await seeded(game);

@@ -284,10 +284,13 @@ mesh_conv::OpKind kind_tested(const mesh_conv::Ops& ops, uint32_t op) {
     if (variant == "past_pass" && op >= NOP_COUNT_) return mesh_conv::OpKind::Pass;
     return mesh_conv::kind_of(ops, op);
 }
-/// kind_of on ops answers as the walk of pass for every opcode up to 4096 and the huge ones; what: which Ops, for the message
+/// kind_of on ops answers as the walk of pass for every opcode up to 4096, each of rx_nvn.h's with one high bit set (an
+/// opcode cut to fewer bits on the way answers as the op it was cut to) and the huge ones; what: which Ops, for the message
 bool kinds_match(const mesh_conv::Ops& ops, const uint32_t* pass, size_t npass, const char* what) {
     std::vector<uint32_t> codes;
     for (uint32_t o = 0; o <= 4096; o++) codes.push_back(o);
+    for (uint32_t o = 0; o < NOP_COUNT_; o++)
+        for (int bit = 8; bit < 32; bit++) codes.push_back(o | 1u << bit);
     for (uint32_t o : {0xFFFFu, 0x10000u, 0x7FFFFFFFu, 0x80000000u, 0xFFFFFFFEu, 0xFFFFFFFFu}) codes.push_back(o);
     for (uint32_t o : codes)
         if (kind_tested(ops, o) != walk(pass, npass, o)) {
@@ -297,6 +300,9 @@ bool kinds_match(const mesh_conv::Ops& ops, const uint32_t* pass, size_t npass, 
         }
     return true;
 }
+// (made in a constant expression, as the replay's `static constexpr` Ops is: the model fails to build if it cannot be)
+constexpr uint32_t const_ops_list[] = {PASS_OPS};
+constexpr mesh_conv::Ops const_ops = REPLAY_OPS(const_ops_list);
 } // namespace
 
 int main(int argc, char** argv) {
@@ -308,7 +314,8 @@ int main(int argc, char** argv) {
     const mesh_conv::Ops& ops = clearbuf ? clear : plain;
     // (the op kinds: as the list's walk, and still so once the list the Ops was made from is overwritten)
     if (!kinds_match(plain, plain_ops, std::size(plain_ops), "the replay's Ops") ||
-        !kinds_match(clear, clear_ops, std::size(clear_ops), "the Ops with buffer clears added"))
+        !kinds_match(clear, clear_ops, std::size(clear_ops), "the Ops with buffer clears added") ||
+        !kinds_match(const_ops, plain_ops, std::size(plain_ops), "the Ops made in a constant expression"))
         return 1;
     {
         static uint32_t list[] = {PASS_OPS};

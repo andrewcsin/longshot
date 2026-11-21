@@ -19,9 +19,9 @@ either way (the other thread's turn comes while the waiter sleeps: a hook in the
 names the thread that let the core go, through both release paths; vc_lock is never taken twice, a wait for a core
 sleeps with it held, and a core's slot names a thread that holds that core and has a cache line of its own; the 5 s
 line counts every take, a destroyed thread's last ones too. With it on, two interleavings a take without vc_lock has
-(a hook in the clock or the wrapper look, between its steps): a second thread takes the core it chose before its
-compare-and-swap (that one loses and takes the other core), and a waiter queues after its compare-and-swap (it is given
-the core at once); and a destroyed thread's record waits for vc_lock once.
+(a hook in the clock, between its steps): a second thread takes the core it chose before its compare-and-swap (that one
+loses and takes the other core), and a waiter queues between its two looks at the queue (it is given the core at once);
+and a destroyed thread's record waits for vc_lock once.
 
 python -I -B tests/test_vcore_escape.py [--cxx clang++]
 """
@@ -137,14 +137,8 @@ static HosThread *cur;
 static volatile int core_tls_slot = -1;
 static SRWLOCK tls_slot_lock = SRWLOCK_INIT;
 static int core_tls_alias_now(void) { return 1; }
-static void (*wrapper_hook)(void);   /* (once, at the next look at the wrapper: after a take without vc_lock took its core) */
 static int hos_thread_wrapper_mask(HosThread *t, uint32_t *out) {
     (void)t, (void)out;
-    if (wrapper_hook) {
-        void (*h)(void) = wrapper_hook;
-        wrapper_hook = 0;
-        h();
-    }
     return 0;
 }
 @VCORES@
@@ -406,15 +400,17 @@ int main(int argc, char **argv) {
         cur = &h0; hos_vcore_away();
         cur = &h1; hos_vcore_away();
 
-        /* a waiter that queues between a take's two looks at the queue (after its compare-and-swap) is given the core,
-           as a release under the lock would have given it; the taker goes the locked way (without that second look the
-           waiter would sleep on, beside its core held by a thread that came after it) */
+        /* a waiter that queues between a take's two looks at the queue (here as it takes its core: the clock read for its
+           hold time, the last step before its compare-and-swap; the look after it, before the TLS cell is written, is
+           the one that sees it) is given the core, as a release under the lock would have given it; the taker goes the
+           locked way (without that second look the waiter would sleep on, beside its core held by a thread that came
+           after it) */
         thread(&h0, "taker", 16, 3), thread(&t, "waiter", 16, 1);
         memset(vc_owner, 0, sizeof vc_owner);
         T = &t;
-        wrapper_hook = [] { enqueue(T); };   /* (h0 holds core 0 and has not looked at the queue again) */
+        clock_hook = [] { enqueue(T); };   /* (h0 chose core 0 and has not looked at the queue again) */
         cur = &h0; hos_vcore_back();
-        check(!wrapper_hook && t.vc_held == 1 && vc_holder(0) == &t && !t.vc_queued && vc_nq == 0,
+        check(!clock_hook && t.vc_held == 1 && vc_holder(0) == &t && !t.vc_queued && vc_nq == 0,
               "a waiter that queued as a take without vc_lock took its core is given that core at once");
         check(h0.vc_held == 2 && vc_holder(1) == &h0, "and the taker goes on on the other core it may use");
         owners_ok("a waiter between a take's two looks at the queue");

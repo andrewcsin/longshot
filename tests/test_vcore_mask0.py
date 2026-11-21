@@ -15,7 +15,9 @@ are stubs, and the SRW locks are real. The checks are:
   writes the cell, with HOS_VCORE_FAST off and on; with it on, the cached core is read under tls_slot_lock (a free and
   reuse of its slot on another thread waits), and a remask that lands during a take, and so sees no core held, still
   leaves the thread where the mask then current puts it: away from mask 0 (to the one core allowed) and back to mask 0
-  (#1972's review: its cached core, not the one chosen under the one-core mask), the cell naming that core.
+  (#1972's review: its cached core, not the one chosen under the one-core mask), the cell naming that core; and a take
+  that hands its core on to a waiter that queued during it leaves the cached core as it was, so that its locked way, with
+  both cores free, takes the cached one (#1972's second review).
 
 The checks run with HOS_VCORE_FAST off (unset) and on (=1).
 
@@ -84,7 +86,15 @@ static BOOL SleepConditionVariableSRW(PCONDITION_VARIABLE cv, PSRWLOCK lk, DWORD
     (void)cv, (void)lk, (void)ms, (void)f;
     return 1;
 }
-static void WakeConditionVariable(PCONDITION_VARIABLE cv) { (void)cv; }
+static void (*wake_hook)(void);   /* (once, at the next wake-up of a waiter: a grant to another thread) */
+static void WakeConditionVariable(PCONDITION_VARIABLE cv) {
+    (void)cv;
+    if (wake_hook) {
+        void (*h)(void) = wake_hook;
+        wake_hook = 0;
+        h();
+    }
+}
 /* (real locks: one test runs a free on another thread between the alias check and the store) */
 static void AcquireSRWLockExclusive(PSRWLOCK l) {
     if (!l->p) l->p = new std::recursive_timed_mutex();
@@ -351,6 +361,42 @@ int main(void) {
         check(t.vc_held == 1 && vc_holder(0) == &t && !vc_holder(1) && t.tls_slots[0] == 1,
               "a remask back to mask 0 during a take: the thread ends on its cached core 0, free, and the cell keeps it");
         hos_vcore_away();
+    }
+
+    /* HOS_VCORE_FAST, #1972's second review: a take without the lock that hands its core to a waiter that queued between
+       its two looks at the queue has run nothing there and leaves the guest's cached core as it was. A mask-0 thread
+       cached core 0, held by another thread, so it takes core 1; a thread pinned to core 1 queues during the take and is
+       given core 1. Both cores are free again before the taker's locked way chooses: it takes its cached core 0, not the
+       core 1 it never ran on (before, the take wrote core 1 into the cell before it looked at the queue again) */
+    if (fast) {
+        static HosThread h0, w1;
+        static int w1_given;
+        thread(&t, "handed-on", 16, 0), thread(&h0, "holder0", 16, 1), thread(&w1, "waiter1", 16, 2);
+        wrapper_valid = 1, wrapper_mask = 0, alias_now = 0, core_tls_slot = 0;
+        memset(vc_owner, 0, sizeof vc_owner);
+        vc_owner[0].t = &h0, h0.vc_held = 1;
+        vc_nq = 0;
+        t.tls_slots[0] = 1;   /* the guest cached core 0 */
+        w1_given = 0;
+        /* (the waiter queues at the take's choice, after its first look at the queue: the first look at the wrapper) */
+        wrapper_hook = [] {
+            w1.vc_queued = 1, w1.vc_since = now_ns;
+            vc_queue[0] = &w1;
+            vc_set_nq(1);
+            /* (given core 1, it runs and blocks; the holder of core 0 blocks: both before the taker's locked way chooses) */
+            wake_hook = [] {
+                w1_given = w1.vc_held == 2 && vc_holder(1) == &w1;
+                clock_hook = [] { on_other_thread([] { vc_release(&w1); vc_release(&h0); }); };
+            };
+        };
+        cur = &t;
+        hos_vcore_back();
+        check(!wrapper_hook && !wake_hook && !clock_hook && w1_given, "(the waiter queued during the take and was given core 1)");
+        check(!w1.vc_held && !h0.vc_held, "(both cores were let go before the taker's locked way)");
+        check(t.vc_held == 1 && vc_holder(0) == &t && !vc_holder(1) && t.tls_slots[0] == 1,
+              "a take that hands its core on: the thread then takes its cached core 0, free, and the cell keeps it");
+        hos_vcore_away();
+        vc_nq = 0;
     }
 
     if (!bad) puts("ok");

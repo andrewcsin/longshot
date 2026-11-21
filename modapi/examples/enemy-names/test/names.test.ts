@@ -161,14 +161,39 @@ export default {
     assert.equal(game.ui.debugBackTo, "game", "opened by its key, it closes back to the game");
   },
 
-  "once a second the log says the enemies listed, near Link and labelled": async (game, assert) => {
+  "the log says the enemies listed, near Link and labelled when that changes, checked once a second": async (game, assert) => {
     game.enterMap("test-field");
     game.setActor("a", { type: "Enemy_Octorok", life: 8, maxLife: 8, position: { x: 0, y: 0, z: -5 } });
     game.setActor("b", { type: "Enemy_Keese", life: 2, maxLife: 2, position: { x: 0, y: 0, z: -60 } });
     game.setActor("npc", { type: "Npc_Mido", life: 4, maxLife: 4, position: { x: 0, y: 0, z: -3 } });
+    const said = () => game.logs.map((l) => l.text).filter((t) => t.startsWith("enemies: "));
     await game.frames(70);
+    assert.equal(said().length, 2, `the first frame's, then a second later's (${said().join(" | ")})`);
+    assert.equal(said()[1], "enemies: listed 2, near 1, labels 1");
+    await game.frames(300);   // (five seconds of the same: nothing more, never a flood of the same line)
+    assert.equal(said().length, 2, said().join(" | "));
+    game.setActor("b", { position: { x: 0, y: 0, z: -8 } });   // (the Keese comes near)
+    await game.frames(70);
+    assert.deepEqual(said().slice(2), ["enemies: listed 2, near 2, labels 2"]);
+  },
+
+  "with no Link (the title screen) no labels, and the log says so once; Link back in play, his position measures": async (game, assert) => {
+    game.enterMap("test-field");
+    game.setActor("a", { type: "Enemy_Octorok", life: 8, maxLife: 8, position: { x: 0, y: 0, z: -5 } });
+    await game.frames(70);
+    assert.deepEqual(labels(game), ["Octorok"]);
+    game.toTitle();
+    await game.frames(200);
+    assert.deepEqual(labels(game), [], "no Link to measure from: no labels");
     const said = game.logs.map((l) => l.text).filter((t) => t.startsWith("enemies: "));
-    assert.equal(said.length, 2, `the first frame's, then one a second later (${said.join(" | ")})`);
-    assert.equal(said[1], "enemies: listed 2, near 1, labels 1");
+    assert.equal(said.filter((t) => t.endsWith("(Link is not in play)")).length, 1, said.join(" | "));
+    game.enterMap("test-field");
+    game.setPlayer({ position: { x: 0, y: 0, z: -30 } });   // (Link where the fake game puts him, then 25 m on)
+    game.setActor("a", { type: "Enemy_Octorok", life: 8, maxLife: 8, position: { x: 0, y: 0, z: -34 } });
+    await game.frames(3);
+    assert.deepEqual(labels(game), ["Octorok"], "measured from Link's position");
+    game.setPlayer({ position: { x: 0, y: 0, z: 0 } });   // (34 m from it)
+    await game.frames(3);
+    assert.deepEqual(labels(game), [], "too far from Link's position");
   },
 } satisfies Tests;

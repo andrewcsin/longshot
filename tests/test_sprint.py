@@ -321,6 +321,7 @@ typedef struct { uint64_t x[32]; } Ctx;
 #define g_module_base 0ull
 static struct { uint64_t a, v; } cells[64];
 static int ncells;
+static int reads;
 static void put(uint64_t a, uint64_t v) {
     for (int i = 0; i < ncells; i++)
         if (cells[i].a == a) { cells[i].v = v; return; }
@@ -333,6 +334,7 @@ static uint64_t get(uint64_t a) {
 }
 int hos_mem_region(uint64_t a, uint64_t size) {
     (void)size;
+    reads++;
     for (int i = 0; i < ncells; i++)
         if (cells[i].a == a) return 1;
     return 0;
@@ -387,7 +389,9 @@ int main(void) {
 
     /* the row off: nothing happens, and the buttons go through as they are */
     on = 0, state(S_WALK);
+    reads = 0;
     assert(!frame(1, BIT_A, &saw) && saw == BIT_A);
+    assert(reads == 0);   /* neither hook looks up actors or state while disabled */
     frame(0, 0, NULL);
     on = 1;
 
@@ -421,6 +425,13 @@ int main(void) {
     /* the host's reset (Insert opened, Plus or Minus, the focus lost) ends it */
     assert(tap());
     reset = 1, assert(!frame(0, 0, NULL)), reset = 0;
+    assert(!frame(0, 0, NULL));
+    /* Blocking and events end an existing toggle, including before the next Link update. */
+    assert(tap());
+    blocked = 1, assert(!frame(0, 0, NULL)), blocked = 0;
+    assert(!frame(0, 0, NULL));
+    assert(tap());
+    event(1), assert(!frame(0, 0, NULL)), event(0);
     assert(!frame(0, 0, NULL));
     /* standing still: four 60 Hz frames are kept, the fifth ends it */
     assert(tap());
@@ -468,6 +479,24 @@ int main(void) {
     assert(hos_sprint_input(0, on, 1, 1, toggle, 0, 0) == BIT_LS);
     assert(!frame(1, 0, &saw) && saw == BIT_LS);   /* (the same press held on into gameplay stays the game's) */
     frame(0, 0, NULL);
+    /* Missing or invalid manager and controlled actor pointers never accept either Link update. */
+    {
+        Ctx c = {0};
+        c.x[19] = LINK;
+        assert(tap());
+        for (int i = 0; i < 6; i++) {
+            put(0x84c9e0d8ull, i == 0 ? 0 : MGR);
+            put(MGR, i == 1 ? 0 : 0x84bffe68ull);
+            put(MGR + 0x470, i == 2 ? 0 : CTL);
+            put(CTL, i == 3 ? 0 : 0x84b69698ull);
+            put(CTL + 0x18, i == 4 ? 0 : (i == 5 ? OTHER_A : CHAIN_A));
+            c.x[10] = c.x[8] = 0;
+            hos_sprint_link(&c), hos_sprint_stance(&c);
+            assert(!(c.x[10] & 0x10) && !(c.x[8] & 0x10));
+        }
+        put(CTL + 0x18, CHAIN_A);
+        reset = 1, assert(!frame(0, 0, NULL)), reset = 0;
+    }
     /* a Link the player does not control does not sprint */
     put(CTL + 0x18, OTHER_A);
     frame(1, 0, NULL);
@@ -532,40 +561,41 @@ class SprintEngineTests(unittest.TestCase):
         self.assertIn("host->binding(HOS_BIND_SPRINT_TOGGLE, 0, 0)", replay, "the host cannot see Sprint's Toggle")
 
 
-# The two places as the lift writes them, inside their functions
-LINK_FN = ('#include "a64.h"\n' + "void f_804caa80(Ctx *__restrict A64_NOESC c) {\n"
-           "    c->x[9]=recomp_load8(c,c->x[9] + 146);\n"
-           "L_804ce790:;\n    c->x[10]=recomp_load64(c,c->x[19] + 80);\n    c->x[9]=recomp_load32(c,c->x[19] + 44);\n"
-           "    c->x[10]=recomp_load64(c,c->x[10] + 0);\n"
-           "if (((c->x[9] >> 20) & 1)) { goto L_804cfa90; }\n"
-           "if (((c->x[10] >> 4) & 1)) { goto L_804ced50; }\n}\nvoid f_804d3000(Ctx *__restrict A64_NOESC c) {\n}\n")
-STANCE_FN = ("void f_80c225d0(Ctx *__restrict A64_NOESC c) {\n"
-             "{ uint64_t _t = c->x[8]; c->x[30] = 0x80c27f38ULL; A64_ICALL(c, _t); }\n"
-             "    c->x[8]=recomp_load64(c,c->x[19] + 80);\n    c->x[8]=recomp_load8(c,c->x[8] + 0);\n"
-             "if (((c->x[8] >> 4) & 1)) { goto L_80c27f54; }\n"
-             # (the same two loads again further on, not followed by the dash test: not the place)
-             "    c->x[8]=recomp_load64(c,c->x[19] + 80);\n    c->x[8]=recomp_load8(c,c->x[8] + 0);\n"
-             "}\nvoid f_80c28c00(Ctx *__restrict A64_NOESC c) {\n}\n")
+# Independent synthetic functions and anchors for the patch machinery.
+LINK_FN = ('#include "a64.h"\n' + "void f_80001234(Ctx *c) {\n"
+           "    prepare();\n    sample_value();\n    finish();\n}\n")
+STANCE_FN = ("void f_80005678(Ctx *c) {\n"
+             "    begin();\n    sample_byte();\n    check_value();\n}\n")
 
 
 class SprintPatchTests(unittest.TestCase):
-    """nx2/oot_patches.py: the calls right after the two loads of Link's input flags, on text written as the lift writes it"""
+    """nx2/oot_patches.py: matching and insertion on independently authored synthetic text"""
 
     def setUp(self):
         sys.path.insert(0, str(ROOT / "nx2"))
         import oot_patches
         self.p = oot_patches
+        # Exercise both public patch paths and touches with invented sites.
+        for name, value in {
+            "SPRINT_LINK_HEAD": "void f_80001234(Ctx *c) {\n",
+            "SPRINT_LINK_AT": r"prepare\(\);\s*(?P<site>sample_value\(\);\s*)finish\(\);",
+            "SPRINT_STANCE_HEAD": "void f_80005678(Ctx *c) {\n",
+            "SPRINT_STANCE_AT": r"begin\(\);\s*(?P<site>sample_byte\(\);\s*)check_value\(\);",
+        }.items():
+            old = getattr(oot_patches, name)
+            self.addCleanup(setattr, oot_patches, name, old)
+            setattr(oot_patches, name, value)
 
     def test_patch(self):
         p = self.p
         out, n = p.patch_sprint_link(LINK_FN)
         self.assertEqual(n, 1)
-        self.assertIn(p.SPRINT_LINK_AT + p.SPRINT_LINK_CALL + "if (((c->x[9] >> 20)", out)
+        self.assertIn(p.SPRINT_LINK_CALL + "finish();", out)
         self.assertEqual(out.count(p.SPRINT_DECL), 1)
         self.assertEqual(p.patch_sprint_link(out), (out, 1), "a second run changes the code")
         out, n = p.patch_sprint_stance(out + STANCE_FN)
         self.assertEqual(n, 1)
-        self.assertIn(p.SPRINT_STANCE_AT + p.SPRINT_STANCE_CALL + p.SPRINT_STANCE_NEXT, out)
+        self.assertIn(p.SPRINT_STANCE_CALL + "check_value();", out)
         self.assertEqual(out.count(p.SPRINT_STANCE_CALL), 1)
         self.assertEqual(out.count(p.SPRINT_DECL), 1, "declared once for both")
         whole, _, _ = p.patch_file(LINK_FN + STANCE_FN, "t.c", True)
@@ -577,10 +607,12 @@ class SprintPatchTests(unittest.TestCase):
         p = self.p
         plain = "void f_80000000(Ctx *c) {\n}\n"
         self.assertEqual(p.patch_sprint_link(plain), (plain, 0))
-        other = LINK_FN.replace("c->x[19] + 44", "c->x[19] + 48")
+        other = LINK_FN.replace("sample_value()", "other_value()")
         self.assertEqual(p.patch_sprint_link(other), (other, 0))
-        other = STANCE_FN.replace("goto L_80c27f54", "goto L_80c27f58")
+        other = STANCE_FN.replace("check_value()", "other_check()")
         self.assertEqual(p.patch_sprint_stance(other), (other, 0))
+        duplicate = LINK_FN.replace("    finish();", "    finish();\n    prepare(); sample_value(); finish();")
+        self.assertEqual(p.patch_sprint_link(duplicate), (duplicate, 0))
         report = (ROOT / "nx2" / "oot_patches.py").read_text(encoding="utf-8")
         self.assertIn('(total["sprint link"], total["sprint stance"]) != (1, 1)', report,
                       "report() does not warn when a site is missing")

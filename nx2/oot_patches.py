@@ -1607,34 +1607,36 @@ def patch_ocarina_wait(s):
 # and camera update, f_80c225d0, loads their low byte into x8 at 0x80c27f3c. Link is in x19 at both. A call right after
 # each load ORs the bit in while Sprint runs.
 SPRINT_LINK_HEAD = "void f_804caa80(Ctx *__restrict A64_NOESC c) {\n"
-SPRINT_LINK_AT = ("L_804ce790:;\n"
-                  "    c->x[10]=recomp_load64(c,c->x[19] + 80);\n"
-                  "    c->x[9]=recomp_load32(c,c->x[19] + 44);\n"
-                  "    c->x[10]=recomp_load64(c,c->x[10] + 0);\n")
+# Match the loads and their surrounding landmarks as patterns, not excerpts from lifted game code.
+# The named group ends at the instruction whose result the host hook changes.
+_SPRINT_LOAD = r"c->x\[%d\]\s*=\s*recomp_load%d\(c,\s*c->x\[%d\]\s*\+\s*%d\);\s*"
+SPRINT_LINK_AT = (r"L_804ce790:;\s*" + _SPRINT_LOAD % (10, 64, 19, 80) +
+                  _SPRINT_LOAD % (9, 32, 19, 44) +
+                  r"(?P<site>" + _SPRINT_LOAD % (10, 64, 10, 0) + r")")
 SPRINT_LINK_CALL = "    hos_sprint_link(c);   /* (nx2/oot_patches.py: Sprint) */\n"
 SPRINT_STANCE_HEAD = "void f_80c225d0(Ctx *__restrict A64_NOESC c) {\n"
-SPRINT_STANCE_AT = ("    c->x[8]=recomp_load64(c,c->x[19] + 80);\n"
-                    "    c->x[8]=recomp_load8(c,c->x[8] + 0);\n")
-SPRINT_STANCE_NEXT = "if (((c->x[8] >> 4) & 1)) { goto L_80c27f54; }\n"   # (the dash test right after: makes the place unique)
+SPRINT_STANCE_AT = (_SPRINT_LOAD % (8, 64, 19, 80) +
+                    r"(?P<site>" + _SPRINT_LOAD % (8, 8, 8, 0) + r")" +
+                    r"if\s*\(\(\(c->x\[8\]\s*>>\s*4\)\s*&\s*1\)\)\s*\{\s*goto\s+L_80c27f54;\s*\}")
 SPRINT_STANCE_CALL = "    hos_sprint_stance(c);   /* (nx2/oot_patches.py: Sprint) */\n"
 SPRINT_DECL = "extern void hos_sprint_link(Ctx *c);\nextern void hos_sprint_stance(Ctx *c);\n"
 
 
-def _sprint_hook(source, head, at, call, after=""):
-    """call put right after `at` (found once, followed by `after`, in the function that starts with head), and SPRINT_DECL
-    declared: (source, 1); (source, 0) when the file has no such function or its code differs (another build). A file
-    patched before is left as it is and counted."""
+def _sprint_hook(source, head, pattern, call):
+    """Put call after the unique matching site in the function, or leave differing code alone."""
     start = source.find(head)
     if start < 0:
         return source, 0
-    end = source.find("\nvoid f_", start + len(head))   # (the next function: a line of this one can start with })
+    end = source.find("\nvoid f_", start + len(head))
     end = end if end >= 0 else len(source)
     body = source[start:end]
-    if call in body:   # (made before)
+    if call in body:
         return source, 1
-    if body.count(at + after) != 1:
+    matches = list(re.finditer(pattern, body))
+    if len(matches) != 1:
         return source, 0
-    body = body.replace(at + after, at + call + after, 1)
+    at = matches[0].end("site")
+    body = body[:at] + call + body[at:]
     source = source[:start] + body + source[end:]
     if SPRINT_DECL not in source:
         source = source.replace('#include "a64.h"\n', '#include "a64.h"\n' + SPRINT_DECL, 1)
@@ -1648,7 +1650,7 @@ def patch_sprint_link(source):
 
 def patch_sprint_stance(source):
     """f_80c225d0 calls hos_sprint_stance right after it loads the flags' low byte into x8 (0x80c27f3c): (source, found)"""
-    return _sprint_hook(source, SPRINT_STANCE_HEAD, SPRINT_STANCE_AT, SPRINT_STANCE_CALL, SPRINT_STANCE_NEXT)
+    return _sprint_hook(source, SPRINT_STANCE_HEAD, SPRINT_STANCE_AT, SPRINT_STANCE_CALL)
 
 
 def patch_file(s, name, protect_hearts=False):

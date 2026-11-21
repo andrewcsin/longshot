@@ -94,10 +94,11 @@ static int32_t rd32(uint64_t a) { return a && hos_mem_region(a, 4) ? (int32_t)G3
 static int is_link(uint64_t link) {
     if (!link || rd64(link) != g_module_base + LINK_CLASS) return 0;
     const uint64_t mgr = rd64(rd64(g_module_base + ACTOR_MGR));
-    if (!mgr || rd64(mgr) != g_module_base + ACTOR_MGR_CLASS) return 1;
+    if (!mgr || rd64(mgr) != g_module_base + ACTOR_MGR_CLASS) return 0;
     const uint64_t ctl = rd64(mgr + 0x470);
-    if (!ctl || rd64(ctl) != g_module_base + CONTROLLED_CLASS) return 1;
-    return rd64(ctl + 0x18) == rd64(link + 0x18);
+    if (!ctl || rd64(ctl) != g_module_base + CONTROLLED_CLASS) return 0;
+    const uint64_t actor = rd64(ctl + 0x18);
+    return actor && actor == rd64(link + 0x18);
 }
 
 /* An event (a conversation, a cutscene) is running: the event manager has an active event at +0x68, the field the game's
@@ -132,12 +133,14 @@ uint64_t hos_sprint_input(uint64_t buttons, int on, int down, int l3, int toggle
     STORE(enabled, on), STORE(toggled, toggle);
     if (!on) {
         STORE(latched, 0), STORE(held, 0);
+        STORE(polls, GAMEPLAY_POLLS);
         was_down = down, passing = 0;
         return buttons;
     }
     const int n = LOAD(polls);
     if (n <= GAMEPLAY_POLLS) STORE(polls, n + 1);
-    const int gameplay = n < GAMEPLAY_POLLS && !event_running();
+    const int event = event_running();
+    const int gameplay = n < GAMEPLAY_POLLS && !event;
     /* A press is decided at its start, for its whole length: Sprint's when it begins in gameplay; else the game's (the
        left stick's press as LS), and no sprint's. */
     if (down && !was_down) {
@@ -149,7 +152,10 @@ uint64_t hos_sprint_input(uint64_t buttons, int on, int down, int l3, int toggle
         STORE(latched, 0);
         passing = 0;
     }
-    if (blocked) STORE(latched, 0), passing = 0;
+    if (blocked || event) {
+        STORE(latched, 0), STORE(active, 0), STORE(pressed, 0);
+        if (blocked) passing = 0;
+    }
     was_down = down;
     if (reset) STORE(reset_pending, 1), STORE(pressed, 0);
     STORE(held, down);
@@ -185,6 +191,7 @@ int hos_sprint_step(int kind) {
 /* (nx2/oot_patches.py) f_804caa80 at 0x804ce798, after its load of Link's input flags into x10 (Link in x19): the flags
    for the sprint's start and keep tests. */
 void hos_sprint_link(Ctx *c) {
+    if (!LOAD(enabled)) return;
     if (!is_link(c->x[19])) return;
     STORE(polls, 0);
     if (hos_sprint_step(state_kind(c->x[19]))) c->x[10] |= DASH_INPUT;
@@ -193,5 +200,5 @@ void hos_sprint_link(Ctx *c) {
 /* (nx2/oot_patches.py) f_80c225d0 at 0x80c27f3c, after its load of the same flags' low byte into x8 (Link in x19): the
    stance and camera update. */
 void hos_sprint_stance(Ctx *c) {
-    if (LOAD(active) && is_link(c->x[19])) c->x[8] |= DASH_INPUT;
+    if (LOAD(enabled) && LOAD(active) && is_link(c->x[19])) c->x[8] |= DASH_INPUT;
 }

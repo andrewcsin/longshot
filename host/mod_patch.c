@@ -82,13 +82,17 @@ static int utf8_len(const unsigned char *p, size_t left) {
     return len;
 }
 
+/* four hex digits, past them: any other character refuses the escape (one taken as a digit could be the string's closing
+   quote, and the string would then run on past the end its block was sized to) */
 static int hex4(Scan *s, unsigned *v) {
     if (s->at + 4 > s->n) return fail(s, "a \\u escape is cut short");
     *v = 0;
     for (int i = 0; i < 4; i++) {
-        const char c = s->p[s->at++];
-        *v = *v << 4 | (unsigned)(c >= '0' && c <= '9' ? c - '0' : c >= 'a' && c <= 'f' ? c - 'a' + 10 : c >= 'A' && c <= 'F' ? c - 'A' + 10 : 99);
-        if (*v >> 16) return fail(s, "a \\u escape that is not four hex digits");
+        const char c = s->p[s->at];
+        const int d = c >= '0' && c <= '9' ? c - '0' : c >= 'a' && c <= 'f' ? c - 'a' + 10 : c >= 'A' && c <= 'F' ? c - 'A' + 10 : -1;
+        if (d < 0) return fail(s, "a \\u escape that is not four hex digits");
+        *v = *v << 4 | (unsigned)d;
+        s->at++;
     }
     return 1;
 }
@@ -104,7 +108,9 @@ static int put_utf8(char *out, size_t *k, unsigned cp) {
     return 1;
 }
 
-/* at a '"': the string, unescaped (malloc'd, *len its length), past it */
+/* at a '"': the string, unescaped (malloc'd, *len its length), past it. Its block is sized to its text up to the first
+   quote that is not escaped; every write is checked against it all the same (ROOM), so no reading of an escape can write past
+   it */
 static char *string(Scan *s, size_t *len) {
     s->at++;
     size_t raw = 0;   /* (its text up to the closing quote: the string is never longer, so it is sized to that alone) */
@@ -113,6 +119,7 @@ static char *string(Scan *s, size_t *len) {
     char *out = (char *)malloc(raw + 1);
     size_t k = 0;
     if (!out) return fail(s, "out of memory"), NULL;
+#define ROOM(u) do { if (k + (u) > raw) { fail(s, "a string longer than its text"); goto bad; } } while (0)
     while (s->at < s->n) {
         const unsigned char c = (unsigned char)s->p[s->at];
         if (c == '"') {
@@ -126,6 +133,7 @@ static char *string(Scan *s, size_t *len) {
             if (++s->at >= s->n) break;
             const char e = s->p[s->at++];
             unsigned cp;
+            if (e != 'u') ROOM(1);
             switch (e) {
             case '"': out[k++] = '"'; break;
             case '\\': out[k++] = '\\'; break;
@@ -154,6 +162,7 @@ static char *string(Scan *s, size_t *len) {
                     fail(s, cp ? "half a surrogate pair" : "a NUL in a string");
                     goto bad;
                 }
+                ROOM(cp < 0x80 ? 1u : cp < 0x800 ? 2u : cp < 0x10000 ? 3u : 4u);
                 put_utf8(out, &k, cp);
                 break;
             default:
@@ -167,11 +176,13 @@ static char *string(Scan *s, size_t *len) {
             fail(s, "a string that is not UTF-8 text");
             goto bad;
         }
+        ROOM((size_t)u);
         memcpy(out + k, s->p + s->at, (size_t)u);
         k += (size_t)u, s->at += (size_t)u;
     }
     fail(s, "a string without its end");
 bad:
+#undef ROOM
     free(out);
     return NULL;
 }

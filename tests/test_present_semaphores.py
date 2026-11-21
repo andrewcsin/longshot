@@ -24,7 +24,7 @@ start = replay.index('void present_image(')
 present = replay[start:replay.index('\n}', start) + 2]
 # (present ahead, #1702: the present itself is present_image's end, present_out, which present_commit also runs; its wait
 # is read from there, the complete function as above)
-out_start = replay.index('static bool present_out(uint32_t index, std::unique_lock<std::mutex>& qk) {')
+out_start = replay.index('static bool present_out(uint32_t index, std::unique_lock<decltype(dev.present_mu)>& qk) {')
 present_out = replay[out_start:replay.index('\n}', out_start) + 2]
 signal = re.search(r'    signal\.semaphore = [^;]+;', present)[0]
 wait = re.search(r'    pi\.pWaitSemaphores = [^;]+;', present_out)[0]
@@ -120,6 +120,7 @@ Reflex& rx(){return cached;}
 void reflex_swapchain_created(uint64_t sc) {cached.swapchain=sc;cached.latency=cached.frame_marked=true;cached.mode=1;}
 ''' + reset + r'''
 template<class... T> void logf(const char*,T...) {}
+namespace rec { struct Settled {}; }   // (vk_replay.cpp's present_commit names the recorder's type; the fixture stands in)
 bool drain_says=true;   // (the source's present_thread_drain returns whether the presenter settled; the fixture answers)
 bool present_thread_drain() { return drain_says; }   // (RX_VK_PRESENT_THREAD off: nothing handed over)
 bool swapchain_made_ready() { return present_thread_drain(); }   // (vk_replay.cpp: the same rule, factored; the fixture answers through the drain)

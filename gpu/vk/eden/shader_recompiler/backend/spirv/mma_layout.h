@@ -26,6 +26,8 @@ inline bool mma_software_quad = false;
 inline bool mma_wmma16 = false;
 // (with mma_wmma16) one 16x16x16 multiply instead of two K=8 halves rounded to f16 between them as HMMA.F16 does
 inline bool mma_wmma16_fast = false;
+// (with mma_wmma16) fuse N-pairs (two HMMA_nx2 sharing A into one 16x16 [B0|B1] DontInline call)
+inline bool mma_wmma16_fused = true;
 // shared memory the WMMA16 tiles add per subgroup, in u32 words: A (16x16 row major), B's two K halves (each 16x16 column
 // major, the other half's rows zero) and C/D (16x16 row major), 16x16 f16 = 128 words each
 inline constexpr uint32_t mma_wmma16_tile_words = 4 * 128;

@@ -646,6 +646,8 @@ Id EmitQuadBroadcast(EmitContext& ctx, Id value, Id lane);
 Id EmitMatrixMulAddF16(EmitContext& ctx, Id a, Id b, Id c);
 void DefineSoftwareMatrixFunction(EmitContext& ctx);
 bool DefineWmma16MatrixFunction(EmitContext& ctx, const IR::Program& program);
+void DefineWmma16PairFunction(EmitContext& ctx, const IR::Program& program);
+void EmitMatrixMulAddF16Fused(EmitContext& ctx, IR::Inst* inst);
 Id EmitQuadSwap(EmitContext& ctx, Id value, Id direction);
 Id EmitFSwizzleAdd(EmitContext& ctx, Id op_a, Id op_b, Id swizzle);
 Id EmitDPdxFine(EmitContext& ctx, Id op_a);

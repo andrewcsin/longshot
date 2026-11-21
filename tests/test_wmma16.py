@@ -50,7 +50,8 @@ def wiring():
     need("extra_interfaces" in block(coop, "std::vector<uint32_t> build_shader("),
          "the probe's workgroup tiles are not entry point interfaces")
     emit = (SPIRV / "emit_spirv.cpp").read_text(encoding="utf-8")
-    need("!DefineWmma16MatrixFunction(ctx, program))" in emit, "EmitSPIRV does not define the WMMA16 function")
+    need("!DefineWmma16MatrixFunction(ctx, program))" in emit and "DefineWmma16PairFunction(ctx, program);" in emit,
+         "EmitSPIRV does not define the WMMA16 single and paired functions")
     ctx_h = (SPIRV / "spirv_emit_context.h").read_text(encoding="utf-8")
     need("Id wmma16_function{};" in ctx_h, "EmitContext has no wmma16_function")
     warp = (SPIRV / "emit_spirv_warp.cpp").read_text(encoding="utf-8")
@@ -58,7 +59,8 @@ def wiring():
     need("ctx.wmma16_function" in mul and "ctx.software_matrix_function.value != 0" in mul,
          "EmitMatrixMulAddF16 does not call the function that was defined")
     shader = (VK / "vk_shader.cpp").read_text(encoding="utf-8")
-    need("(mma_wmma16 ? 65536u : 0u)" in shader and "(mma_wmma16_fast ? 131072u : 0u)" in shader,
+    need("(mma_wmma16 ? 65536u : 0u)" in shader and "(mma_wmma16_fast ? 131072u : 0u)" in shader and
+         "(mma_wmma16 && mma_wmma16_fused ? 262144u : 0u)" in shader,
          "the program cache's stamp does not tell WMMA16 programs apart")
     gate_line = [l for l in shader.split("\n") if "dev.policy.networks_left_out &&" in l and "network_left_out" not in l]
     need(len(gate_line) == 1, "the network gate was not found (%d)" % len(gate_line))
@@ -139,6 +141,39 @@ def tiles(warp):
             want = c_val(r, n) + sum(a_val(r, k) * b_val(k, n) for k in range(16))
             bad += got != want
     need(bad == 0, "%d of 128 elements of D are not A*B+C at the console's positions" % bad)
+
+    # Also verify DefineWmma16PairFunction's full 16x16 N-paired layout ([B0|B1], [C0|C1] -> [D0|D1], 256 elements)
+    pfn = block(warp, "void DefineWmma16PairFunction(")
+    pstores = re.findall(r"store\(pword\((region_\w+), (\d+), (\d+)\), (part\((p[abc]\d?), (\d)\)|zero)\);", pfn)
+    need(len(pstores) >= 16, "the paired lanes' stores were not found (%d)" % len(pstores))
+    # Take the exact-K=8 branch (last 8 B stores + A + C)
+    pmem = [[None, None] for _ in range(512)]
+    for t in range(32):
+        g, i = t // 4, t % 4
+        fa = [(a_val(g + ((e >> 1) & 1) * 8, 2 * i + (e & 1) + (e >> 2) * 8)) for e in range(8)]
+        fb0 = [(b_val(2 * i + (e & 1) + (e >> 1) * 8, g)) for e in range(4)]
+        fb1 = [(b_val(2 * i + (e & 1) + (e >> 1) * 8, g + 8)) for e in range(4)]
+        fc0 = [(c_val(g + (e >> 1) * 8, 2 * i + (e & 1))) for e in range(4)]
+        fc1 = [(c_val(g + (e >> 1) * 8, 2 * i + (e & 1) + 8)) for e in range(4)]
+        pm = {"pa": [fa[0:2], fa[2:4], fa[4:6], fa[6:8]], "pb0": [fb0[0:2], fb0[2:4]], "pb1": [fb1[0:2], fb1[2:4]],
+              "pc0": [fc0[0:2], fc0[2:4]], "pc1": [fc1[0:2], fc1[2:4]]}
+        for region, rows, words, value, mat, idx in pstores:
+            w = regions[region] * 128 + int(rows) * 8 + int(words) + g * 8 + i
+            pmem[w] = [0, 0] if value == "zero" else list(pm[mat][int(idx)])
+    need(all(x[0] is not None for x in pmem), "paired tiles have words no lane writes")
+    def phalf(base, index): return pmem[base + index // 2][index & 1]
+    def prow(base, r, c): return phalf(base, r * 16 + c)
+    def pcol(base, r, c): return phalf(base, c * 16 + r)
+    pd = [[sum(prow(0, r, k) * (pcol(128, k, n) + pcol(256, k, n)) for k in range(16)) + prow(384, r, n)
+           for n in range(16)] for r in range(16)]
+    pbad = 0
+    for t in range(32):
+        g, i = t // 4, t % 4
+        for half_idx in range(2):
+            for e in range(4):
+                r, n = g + (e >> 1) * 8, 2 * i + (e & 1) + half_idx * 8
+                pbad += pd[r][n] != (c_val(r, n) + sum(a_val(r, k) * b_val(k, n) for k in range(16)))
+    need(pbad == 0, "%d of 256 elements of paired [D0|D1] are not A*[B0|B1]+[C0|C1]" % pbad)
 
 
 def main():

@@ -349,17 +349,19 @@ bool test_multiply() {
     return bad == 0;
 }
 
-// (AMD RDNA 3/4) the multiply as DefineWmma16MatrixFunction (emit_spirv_warp.cpp) emits it, for one subgroup: lane
-// t's fragment words at 8t (A 4, B 2, C 2), D's 2 out at 256 + 2t, through 512 words of workgroup tiles
+// (AMD RDNA 3/3.5/4) full 16x16 N-paired multiply as DefineWmma16PairFunction (emit_spirv_warp.cpp) emits it, for one
+// subgroup: lane t's fragment words at 12t (A 4, B0 2, B1 2, C0 2, C1 2), D0/D1 (4 words) out at 384 + 4t, verifying all 256 elements
 bool test_multiply_wmma16() {
     using namespace Shader::Backend::SPIRV;
-    std::vector<uint32_t> data(320, 0xffffffffu);
+    std::vector<uint32_t> data(512, 0xffffffffu);
     const auto pack = [](float lo, float hi) { return (uint32_t)to_half(lo) | ((uint32_t)to_half(hi) << 16); };
     for (int t = 0; t < 32; t++) {
         int r0, c0, r1, c1;
-        for (int e = 0; e < 8; e += 2) console_a(t, e, r0, c0), console_a(t, e + 1, r1, c1), data[t * 8 + e / 2] = pack(a_val(r0, c0), a_val(r1, c1));
-        for (int e = 0; e < 4; e += 2) console_b(t, e, r0, c0), console_b(t, e + 1, r1, c1), data[t * 8 + 4 + e / 2] = pack(b_val(r0, c0), b_val(r1, c1));
-        for (int e = 0; e < 4; e += 2) console_c(t, e, r0, c0), console_c(t, e + 1, r1, c1), data[t * 8 + 6 + e / 2] = pack(c_val(r0, c0), c_val(r1, c1));
+        for (int e = 0; e < 8; e += 2) console_a(t, e, r0, c0), console_a(t, e + 1, r1, c1), data[t * 12 + e / 2] = pack(a_val(r0, c0), a_val(r1, c1));
+        for (int e = 0; e < 4; e += 2) console_b(t, e, r0, c0), console_b(t, e + 1, r1, c1), data[t * 12 + 4 + e / 2] = pack(b_val(r0, c0), b_val(r1, c1));
+        for (int e = 0; e < 4; e += 2) console_b(t, e, r0, c0), console_b(t, e + 1, r1, c1), data[t * 12 + 6 + e / 2] = pack(b_val(r0, c0 + 8), b_val(r1, c1 + 8));
+        for (int e = 0; e < 4; e += 2) console_c(t, e, r0, c0), console_c(t, e + 1, r1, c1), data[t * 12 + 8 + e / 2] = pack(c_val(r0, c0), c_val(r1, c1));
+        for (int e = 0; e < 4; e += 2) console_c(t, e, r0, c0), console_c(t, e + 1, r1, c1), data[t * 12 + 10 + e / 2] = pack(c_val(r0, c0 + 8), c_val(r1, c1 + 8));
     }
     const auto code = build_shader([](TestShader& s) {
         auto& m = s.m;
@@ -382,7 +384,7 @@ bool test_multiply_wmma16() {
             m.OpControlBarrier(scope, scope, c((uint32_t)(spv::MemorySemanticsMask::AcquireRelease | spv::MemorySemanticsMask::WorkgroupMemory |
                                                           spv::MemorySemanticsMask::MakeAvailable | spv::MemorySemanticsMask::MakeVisible)));
         };
-        const Sirit::Id in = m.OpIMul(s.u32, s.lane, c(8));
+        const Sirit::Id in = m.OpIMul(s.u32, s.lane, c(12));
         const Sirit::Id g = m.OpShiftRightLogical(s.u32, s.lane, c(2)), i = m.OpBitwiseAnd(s.u32, s.lane, c(3));
         const Sirit::Id gi = m.OpIAdd(s.u32, m.OpShiftLeftLogical(s.u32, g, c(3)), i);
         const auto word = [&](uint32_t region, uint32_t rows, uint32_t words) { return s.at(gi, region * 128 + rows * 8 + words); };
@@ -391,13 +393,13 @@ bool test_multiply_wmma16() {
         put(word(0, 0, 0), s.word(s.at(in, 0))), put(word(0, 8, 0), s.word(s.at(in, 1)));
         put(word(0, 0, 4), s.word(s.at(in, 2))), put(word(0, 8, 4), s.word(s.at(in, 3)));
         put(word(1, 0, 0), s.word(s.at(in, 4))), put(word(1, 0, 4), fast ? s.word(s.at(in, 5)) : zero);
-        put(word(1, 8, 0), zero), put(word(1, 8, 4), zero);
+        put(word(1, 8, 0), s.word(s.at(in, 6))), put(word(1, 8, 4), fast ? s.word(s.at(in, 7)) : zero);
         if (!fast) {
             put(word(2, 0, 0), zero), put(word(2, 0, 4), s.word(s.at(in, 5)));
-            put(word(2, 8, 0), zero), put(word(2, 8, 4), zero);
+            put(word(2, 8, 0), zero), put(word(2, 8, 4), s.word(s.at(in, 7)));
         }
-        put(word(3, 0, 0), s.word(s.at(in, 6))), put(word(3, 8, 0), s.word(s.at(in, 7)));
-        put(word(3, 0, 4), zero), put(word(3, 8, 4), zero);
+        put(word(3, 0, 0), s.word(s.at(in, 8))), put(word(3, 8, 0), s.word(s.at(in, 9)));
+        put(word(3, 0, 4), s.word(s.at(in, 10))), put(word(3, 8, 4), s.word(s.at(in, 11)));
         barrier();
         const auto tile = [&](Sirit::Id type, uint32_t region, uint32_t layout) {
             return m.OpCooperativeMatrixLoadKHR(type, at(c(region * 128)), c(layout), c(8), spv::MemoryAccessMask::NonPrivatePointer);
@@ -408,24 +410,30 @@ bool test_multiply_wmma16() {
         barrier();
         m.OpCooperativeMatrixStoreKHR(at(c(3 * 128)), d, c(0), c(8), spv::MemoryAccessMask::NonPrivatePointer);
         barrier();
-        const Sirit::Id out = m.OpIAdd(s.u32, c(256), m.OpIMul(s.u32, s.lane, c(2)));
+        const Sirit::Id out = m.OpIAdd(s.u32, c(384), m.OpIMul(s.u32, s.lane, c(4)));
         s.store(s.at(out, 0), get(word(3, 0, 0)));
         s.store(s.at(out, 1), get(word(3, 8, 0)));
+        s.store(s.at(out, 2), get(word(3, 0, 4)));
+        s.store(s.at(out, 3), get(word(3, 8, 4)));
     });
     if (!run_shader(code, data)) return false;
     int bad = 0;
     for (int t = 0; t < 32; t++)
-        for (int e = 0; e < 4; e++) {
-            int r, n;
-            console_c(t, e, r, n);
-            float want_d = c_val(r, n);
-            for (int k = 0; k < 16; k++) want_d += a_val(r, k) * b_val(k, n);
-            const uint32_t w = data[256 + t * 2 + e / 2];
-            const float got = from_half((uint16_t)(e & 1 ? w >> 16 : w & 0xffff));
-            if (got != want_d && bad++ < 4)
-                logf("vk: WMMA 16x16x16 test: lane %d element %d (D[%d][%d]) %g, the CPU %g", t, e, r, n, got, want_d);
-        }
-    if (bad) logf("vk: WMMA 16x16x16 test: %d of 128 elements differ", bad);
+        for (int half_idx = 0; half_idx < 2; half_idx++)
+            for (int e = 0; e < 4; e++) {
+                int r, n;
+                console_c(t, e, r, n);
+                n += half_idx * 8;
+                float want_d = c_val(r, n);
+                for (int k = 0; k < 16; k++) want_d += a_val(r, k) * b_val(k, n);
+                const uint32_t w = data[384 + t * 4 + half_idx * 2 + e / 2];
+                const float got = from_half((uint16_t)(e & 1 ? w >> 16 : w & 0xffff));
+                // (RDNA 3/3.5 gfx11 v_wmma_f16 can leave a <=2^-22 f16 subnormal residual on exact cancellation to 0;
+                // any layout or tile bug is off by >= 1.0 on these integer inputs, so 1e-4 catches every wrong lane)
+                if (std::fabs(got - want_d) > 1e-4f && bad++ < 4)
+                    logf("vk: WMMA 16x16x16 test: lane %d element %d (D[%d][%d]) %g, the CPU %g", t, e, r, n, got, want_d);
+            }
+    if (bad) logf("vk: WMMA 16x16x16 test: %d of 256 elements differ", bad);
     return bad == 0;
 }
 
@@ -618,6 +626,14 @@ bool mesh_pages_wanted(VkDriverId driver, const char* env) {
 /// DefineWmma16MatrixFunction).
 void wmma16_init() {
     using namespace Shader::Backend::SPIRV;
+    if (const char* e = std::getenv("RX_VK_MMA_WMMA16"); e && env_value_off(e)) {
+        software_multiplies("RX_VK_MMA_WMMA16=0");
+        return;
+    }
+    if (dev.props.vendorID == 0x1002 && (dev.policy.nan_bits || !(dev.facts.rdna3() || dev.facts.rdna4()))) {
+        software_multiplies("pre-RDNA 3 AMD GPU (WMMA 16x16x16 requires RDNA 3+)");
+        return;
+    }
     if (!dev.vk12.shaderFloat16) {
         software_multiplies("no f16 shaders");
         return;
@@ -631,16 +647,20 @@ void wmma16_init() {
         return;
     }
     mma_wmma16_full_subgroups = true;
-    mma_wmma16_fast = false;
+    mma_wmma16_fast = env_on("RX_VK_MMA_WMMA16_FAST");
+    const char* fuse_env = std::getenv("RX_VK_MMA_WMMA16_FUSE");
+    mma_wmma16_fused = !fuse_env || !env_value_off(fuse_env);
     mma_wmma16_shared_limit = dev.props.limits.maxComputeSharedMemorySize;
     if (!test_multiply_wmma16()) {
         mma_wmma16_fast = false;
+        mma_wmma16_fused = false;
         software_multiplies("the 16x16x16 cooperative matrix test failed");
         return;
     }
     mma_wmma16 = true;
     dev.native_mma = true;
-    logf("vk: native matrix multiplies on (WMMA 16x16x16 through workgroup tiles)");
+    logf("vk: native matrix multiplies on (WMMA 16x16x16 through workgroup tiles, %s, %s)",
+         mma_wmma16_fused ? "fused" : "unfused", mma_wmma16_fast ? "fast K=16" : "exact K=8");
 }
 } // namespace
 

@@ -4,6 +4,12 @@
 // SPDX-FileCopyrightText: Copyright 2021 yuzu Emulator Project
 // SPDX-License-Identifier: GPL-2.0-or-later
 
+#include <algorithm>
+#include <array>
+#include <unordered_map>
+#include <unordered_set>
+#include <vector>
+
 #include "shader_recompiler/backend/spirv/emit_spirv.h"
 #include "shader_recompiler/backend/spirv/emit_spirv_instructions.h"
 #include "shader_recompiler/backend/spirv/spirv_emit_context.h"
@@ -786,6 +792,259 @@ bool DefineWmma16MatrixFunction(EmitContext& ctx, const IR::Program& program) {
     ctx.OpReturnValue(ctx.OpCompositeConstruct(ctx.U32[2], d0, d1));
     ctx.OpFunctionEnd();
     return true;
+}
+
+// (longshot, AMD RDNA 3/3.5/4) Fused WMMA16 N-pair DontInline helper + block-local N-pair planner.
+// Pairs two HMMA_nx2 ops sharing canonical A into one 16x16 [B0|B1] / [C0|C1] -> [D0|D1] call, doubling N-utilization
+// and halving barriers, A loads, CoopStores, and WMMA instructions. Kept separate from DefineWmma16MatrixFunction so
+// tests/test_wmma16_spirv_val.py's standalone fixture compiles cleanly without IR::Block/IR::Inst.
+void DefineWmma16PairFunction(EmitContext& ctx, const IR::Program& program) {
+    if (ctx.interfaces.size() < 2) return;
+    const Id scratch{ctx.interfaces[ctx.interfaces.size() - 2]};
+    const Id subgroup_id{ctx.interfaces.back()};
+    const bool explicit_layout = ctx.uses_explicit_workgroup_layout && program.shared_memory_size != 0;
+
+    const Id u32ty{ctx.U32[1]};
+    const Id word_pointer{ctx.TypePointer(spv::StorageClass::Workgroup, u32ty)};
+    const auto imm = [&](u32 v) { return ctx.Const(v); };
+    const auto add = [&](Id a, Id b) { return ctx.OpIAdd(u32ty, a, b); };
+    const auto at = [&](Id index) {
+        return explicit_layout ? ctx.OpAccessChain(word_pointer, scratch, ctx.u32_zero_value, index)
+                               : ctx.OpAccessChain(word_pointer, scratch, index);
+    };
+    const auto store = [&](Id index, Id value) { ctx.OpStore(at(index), value, spv::MemoryAccessMask::NonPrivatePointer); };
+    const auto load = [&](Id index) { return ctx.OpLoad(u32ty, at(index), spv::MemoryAccessMask::NonPrivatePointer); };
+    const Id subgroup_scope{imm(static_cast<u32>(spv::Scope::Subgroup))};
+    const auto barrier = [&] {
+        ctx.OpControlBarrier(subgroup_scope, subgroup_scope,
+                             imm(static_cast<u32>(spv::MemorySemanticsMask::AcquireRelease |
+                                                  spv::MemorySemanticsMask::WorkgroupMemory |
+                                                  spv::MemorySemanticsMask::MakeAvailable |
+                                                  spv::MemorySemanticsMask::MakeVisible)));
+    };
+    const Id f16{ctx.F16[1]};
+    const auto type = [&](spv::CooperativeMatrixUse use) {
+        return ctx.TypeCooperativeMatrixKHR(f16, subgroup_scope, imm(16), imm(16), imm(static_cast<u32>(use)));
+    };
+    const Id a_type{type(spv::CooperativeMatrixUse::MatrixAKHR)};
+    const Id b_type{type(spv::CooperativeMatrixUse::MatrixBKHR)};
+    const Id c_type{type(spv::CooperativeMatrixUse::MatrixAccumulatorKHR)};
+    const Id zero{ctx.u32_zero_value};
+    const Id row_major{imm(0)}, column_major{imm(1)}, stride{imm(8)};
+    const auto part = [&](Id words, u32 index) { return ctx.OpCompositeExtract(u32ty, words, index); };
+    constexpr u32 region_a = 0, region_b_lo = 1, region_b_hi = 2, region_c = 3;
+
+    auto& fs = ctx.wmma16_fused;
+    fs.active = true;
+
+    const Id pair_fn_type{ctx.TypeFunction(ctx.U32[4], ctx.U32[4], ctx.U32[2], ctx.U32[2], ctx.U32[2], ctx.U32[2])};
+    const Id pfn{ctx.OpFunction(ctx.U32[4], spv::FunctionControlMask::DontInline, pair_fn_type)};
+    fs.pair_fn = pfn;
+    const Id pa{ctx.OpFunctionParameter(ctx.U32[4])};
+    const Id pb0{ctx.OpFunctionParameter(ctx.U32[2])};
+    const Id pb1{ctx.OpFunctionParameter(ctx.U32[2])};
+    const Id pc0{ctx.OpFunctionParameter(ctx.U32[2])};
+    const Id pc1{ctx.OpFunctionParameter(ctx.U32[2])};
+    ctx.AddLabel();
+    const Id plane{ctx.OpBitwiseAnd(u32ty, ctx.OpLoad(u32ty, ctx.subgroup_local_invocation_id), imm(31))};
+    const Id pbase{ctx.OpIMul(u32ty, ctx.OpLoad(u32ty, subgroup_id), imm(mma_wmma16_tile_words))};
+    const Id pg{ctx.OpShiftRightLogical(u32ty, plane, imm(2))};
+    const Id pi{ctx.OpBitwiseAnd(u32ty, plane, imm(3))};
+    const Id pgi{add(ctx.OpShiftLeftLogical(u32ty, pg, imm(3)), pi)};
+    const auto pword = [&](u32 region, u32 plus_rows, u32 plus_words) {
+        return add(add(pbase, imm(region * 128 + plus_rows * 8 + plus_words)), pgi);
+    };
+    store(pword(region_a, 0, 0), part(pa, 0));
+    store(pword(region_a, 8, 0), part(pa, 1));
+    store(pword(region_a, 0, 4), part(pa, 2));
+    store(pword(region_a, 8, 4), part(pa, 3));
+    if (mma_wmma16_fast) {
+        store(pword(region_b_lo, 0, 0), part(pb0, 0));
+        store(pword(region_b_lo, 0, 4), part(pb0, 1));
+        store(pword(region_b_lo, 8, 0), part(pb1, 0));
+        store(pword(region_b_lo, 8, 4), part(pb1, 1));
+    } else {
+        store(pword(region_b_lo, 0, 0), part(pb0, 0));
+        store(pword(region_b_lo, 0, 4), zero);
+        store(pword(region_b_lo, 8, 0), part(pb1, 0));
+        store(pword(region_b_lo, 8, 4), zero);
+        store(pword(region_b_hi, 0, 0), zero);
+        store(pword(region_b_hi, 0, 4), part(pb0, 1));
+        store(pword(region_b_hi, 8, 0), zero);
+        store(pword(region_b_hi, 8, 4), part(pb1, 1));
+    }
+    store(pword(region_c, 0, 0), part(pc0, 0));
+    store(pword(region_c, 8, 0), part(pc0, 1));
+    store(pword(region_c, 0, 4), part(pc1, 0));
+    store(pword(region_c, 8, 4), part(pc1, 1));
+    barrier();
+    const auto ptile = [&](Id matrix_type, u32 region, Id layout) {
+        return ctx.OpCooperativeMatrixLoadKHR(matrix_type, at(add(pbase, imm(region * 128))), layout, stride,
+                                              spv::MemoryAccessMask::NonPrivatePointer);
+    };
+    const Id pa_mat{ptile(a_type, region_a, row_major)};
+    Id pd{ctx.OpCooperativeMatrixMulAddKHR(c_type, pa_mat, ptile(b_type, region_b_lo, column_major),
+                                           ptile(c_type, region_c, row_major))};
+    if (!mma_wmma16_fast)
+        pd = ctx.OpCooperativeMatrixMulAddKHR(c_type, pa_mat, ptile(b_type, region_b_hi, column_major), pd);
+    barrier();
+    ctx.OpCooperativeMatrixStoreKHR(at(add(pbase, imm(region_c * 128))), pd, row_major, stride,
+                                    spv::MemoryAccessMask::NonPrivatePointer);
+    barrier();
+    const Id pd0_0{load(pword(region_c, 0, 0))};
+    const Id pd0_1{load(pword(region_c, 8, 0))};
+    const Id pd1_0{load(pword(region_c, 0, 4))};
+    const Id pd1_1{load(pword(region_c, 8, 4))};
+    barrier();
+    ctx.OpReturnValue(ctx.OpCompositeConstruct(ctx.U32[4], pd0_0, pd0_1, pd1_0, pd1_1));
+    ctx.OpFunctionEnd();
+
+    struct CanonKey4 {
+        std::array<uintptr_t, 4> e{};
+        bool operator==(const CanonKey4&) const = default;
+    };
+    struct CanonKey4Hash {
+        size_t operator()(const CanonKey4& k) const noexcept {
+            size_t h = 0;
+            for (uintptr_t v : k.e) h ^= std::hash<uintptr_t>{}(v) + 0x9e3779b97f4a7c15ULL + (h << 6) + (h >> 2);
+            return h;
+        }
+    };
+    const auto encode_val = [](IR::Value v) -> uintptr_t {
+        v = v.Resolve();
+        if (v.IsImmediate()) return (static_cast<uintptr_t>(v.U32()) << 2) | 1u;
+        return reinterpret_cast<uintptr_t>(v.Inst());
+    };
+    const auto canon_a = [&](IR::Value a) -> CanonKey4 {
+        a = a.Resolve();
+        if (!a.IsImmediate() && a.Inst()->GetOpcode() == IR::Opcode::CompositeConstructU32x4) {
+            const IR::Inst* cc = a.Inst();
+            return CanonKey4{{encode_val(cc->Arg(0)), encode_val(cc->Arg(1)), encode_val(cc->Arg(2)), encode_val(cc->Arg(3))}};
+        }
+        return CanonKey4{{encode_val(a), 0, 0, 0}};
+    };
+    const auto is_seg_barrier = [](IR::Opcode op) -> bool {
+        return op == IR::Opcode::Barrier || op == IR::Opcode::WorkgroupMemoryBarrier ||
+               op == IR::Opcode::DeviceMemoryBarrier;
+    };
+
+    u32 next_a_id = 1;
+    for (IR::Block* const block : program.blocks) {
+        std::unordered_map<const IR::Inst*, u32> inst_pos;
+        std::unordered_map<const IR::Inst*, u32> inst_seg;
+        std::unordered_map<const IR::Inst*, std::vector<IR::Inst*>> uses;
+        std::vector<IR::Inst*> mmas;
+        u32 pos = 0, seg = 0;
+        for (IR::Inst& inst : block->Instructions()) {
+            inst_pos[&inst] = pos++;
+            inst_seg[&inst] = seg;
+            if (is_seg_barrier(inst.GetOpcode())) ++seg;
+            const size_t nargs = inst.NumArgs();
+            for (size_t k = 0; k < nargs; ++k) {
+                const IR::Value v = inst.Arg(k);
+                if (!v.IsImmediate() && !v.IsEmpty()) {
+                    uses[v.Inst()].push_back(&inst);
+                }
+            }
+            if (inst.GetOpcode() == IR::Opcode::MatrixMulAddF16) mmas.push_back(&inst);
+        }
+        if (mmas.size() < 2) continue;
+
+        std::unordered_map<CanonKey4, u32, CanonKey4Hash> a_ids;
+        std::unordered_map<u64, std::vector<IR::Inst*>> groups;
+        std::vector<u64> group_order;
+        for (IR::Inst* m : mmas) {
+            const CanonKey4 ck = canon_a(m->Arg(0));
+            auto [it, ins] = a_ids.emplace(ck, next_a_id);
+            if (ins) ++next_a_id;
+            const u64 gk = (static_cast<u64>(inst_seg[m]) << 32) | it->second;
+            auto& vec = groups[gk];
+            if (vec.empty()) group_order.push_back(gk);
+            vec.push_back(m);
+        }
+
+        for (u64 gk : group_order) {
+            const auto& grp = groups[gk];
+            size_t idx = 0;
+            while (idx + 1 < grp.size()) {
+                IR::Inst* m0 = grp[idx];
+                IR::Inst* m1 = grp[idx + 1];
+                const u32 pos1 = inst_pos[m1];
+                bool can_pair = true;
+                std::vector<IR::Inst*> to_defer;
+                std::unordered_set<const IR::Inst*> seen_defer;
+                auto check_uses = [&](auto& self, IR::Inst* node) -> void {
+                    auto it = uses.find(node);
+                    if (it == uses.end()) return;
+                    for (IR::Inst* u : it->second) {
+                        const bool pure = (u->GetOpcode() == IR::Opcode::CompositeExtractU32x2 && node == m0) ||
+                                          (u->GetOpcode() == IR::Opcode::Identity && node != m0);
+                        if (pure) {
+                            if (inst_pos[u] < pos1 && seen_defer.insert(u).second) to_defer.push_back(u);
+                            self(self, u);
+                        } else if (inst_pos[u] <= pos1) {
+                            can_pair = false;
+                        }
+                    }
+                };
+                check_uses(check_uses, m0);
+                if (!can_pair) {
+                    ++idx;
+                    continue;
+                }
+                std::sort(to_defer.begin(), to_defer.end(),
+                          [&](const IR::Inst* a, const IR::Inst* b) { return inst_pos[a] < inst_pos[b]; });
+                for (IR::Inst* d : to_defer) fs.skip_insts.insert(d);
+
+                EmitContext::Wmma16Step sk{};
+                sk.kind = EmitContext::Wmma16Step::Kind::Skip;
+                sk.m0 = m0;
+                sk.m1 = m1;
+                fs.steps[m0] = std::move(sk);
+
+                EmitContext::Wmma16Step st{};
+                st.kind = EmitContext::Wmma16Step::Kind::Pair;
+                st.m0 = m0;
+                st.m1 = m1;
+                st.deferred_extracts = std::move(to_defer);
+                fs.steps[m1] = std::move(st);
+                idx += 2;
+            }
+        }
+    }
+}
+
+void EmitMatrixMulAddF16Fused(EmitContext& ctx, IR::Inst* inst) {
+    auto& fs = ctx.wmma16_fused;
+    const auto it = fs.steps.find(inst);
+    if (it == fs.steps.end() || it->second.kind == EmitContext::Wmma16Step::Kind::Single) {
+        const Id res = EmitMatrixMulAddF16(ctx, ctx.Def(inst->Arg(0)), ctx.Def(inst->Arg(1)), ctx.Def(inst->Arg(2)));
+        inst->SetDefinition(res);
+        return;
+    }
+    const auto& step = it->second;
+    if (step.kind == EmitContext::Wmma16Step::Kind::Skip) return;
+
+    // Paired N-fusion: call DontInline wmma16_pair_fn(a, b0, b1, c0, c1) -> U32x4
+    const Id u32ty{ctx.U32[1]};
+    const Id packed{ctx.OpFunctionCall(ctx.U32[4], fs.pair_fn,
+                                       ctx.Def(step.m0->Arg(0)),
+                                       ctx.Def(step.m0->Arg(1)), ctx.Def(step.m1->Arg(1)),
+                                       ctx.Def(step.m0->Arg(2)), ctx.Def(step.m1->Arg(2)))};
+    const Id d0_0{ctx.OpCompositeExtract(u32ty, packed, 0U)};
+    const Id d0_1{ctx.OpCompositeExtract(u32ty, packed, 1U)};
+    const Id d1_0{ctx.OpCompositeExtract(u32ty, packed, 2U)};
+    const Id d1_1{ctx.OpCompositeExtract(u32ty, packed, 3U)};
+    step.m0->SetDefinition(ctx.OpCompositeConstruct(ctx.U32[2], d0_0, d0_1));
+    step.m1->SetDefinition(ctx.OpCompositeConstruct(ctx.U32[2], d1_0, d1_1));
+
+    for (IR::Inst* ext : step.deferred_extracts) {
+        if (ext->GetOpcode() == IR::Opcode::CompositeExtractU32x2) {
+            ext->SetDefinition(ctx.OpCompositeExtract(u32ty, ctx.Def(ext->Arg(0)), ext->Arg(1).U32()));
+        } else if (ext->GetOpcode() == IR::Opcode::Identity) {
+            ext->SetDefinition(ctx.Def(ext->Arg(0)));
+        }
+    }
 }
 
 

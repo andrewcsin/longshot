@@ -65,7 +65,13 @@ Two things the copy doesn't carry, so don't expect them to:
 
 ## Put the game in Steam and play from Game Mode
 
-The launcher's **Play** starts the game while you sit at Desktop mode. To play the Deck way, from Game Mode with its
+The launcher's **Play** starts the game while you sit at Desktop mode. Playing that way with the Deck's own controls
+needs one setting first: Steam's Desktop layout sends the Deck's stick and buttons to the game as key presses (the left
+stick as the arrow keys, B as Escape), so walking also moves the camera and one button fires two things at once. Open
+the game's own menu with <kbd>F1</kbd> and set **Controls > Keyboard** to **Auto**, which ignores the keyboard while a
+controller is connected. It is remembered from then on, and playing from Game Mode does not need it.
+
+To play the Deck way, from Game Mode with its
 controls, add the game to Steam first, in Desktop mode:
 
 1. In Steam's window, open the **Games** menu (the menu bar at the top) and choose **Add a Non-Steam Game to My

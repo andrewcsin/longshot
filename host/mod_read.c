@@ -418,7 +418,7 @@ static int dict_get(const Doc *x, uint32_t off, const char *key, uint8_t *type, 
 }
 
 int mod_read_placements_json(const uint8_t *data, size_t n, const char *layer, const char *file, const char *param,
-                             char **json, size_t *len, int *count, const char **why) {
+                             const char *actor, char **json, size_t *len, int *count, const char **why) {
     Doc x;
     uint32_t root = 0, actors = 0;
     uint8_t t;
@@ -437,6 +437,7 @@ int mod_read_placements_json(const uint8_t *data, size_t n, const char *layer, c
         size_t gl;
         const char *g = dict_get(&x, a, "Gyaml", &gt, &gv) && gt == 0xA0 ? table_str(&x, x.strs, x.nstrs, gv, &gl) : NULL;
         if (!g || !dict_get(&x, a, "Hash", &ht, &hv)) continue;
+        if (actor && (gl != strlen(actor) || memcmp(g, actor, gl))) continue;
         uint64_t id;
         if ((ht == 0xD4 || ht == 0xD5) && fits(&x, hv, 8)) id = rd64(&x, hv);
         else if (ht == 0xD1 || ht == 0xD3) id = hv;

@@ -970,6 +970,9 @@ export class FakeContentData {
     const param = options?.param;
     if (param !== undefined && (typeof param !== "string" || !/^[A-Za-z0-9_]{1,64}$/.test(param)))
       throw new ApiError("ArgumentError", `${what}: a parameter's key is 1 to 64 letters, digits and _, as Drop__DropActor`);
+    const actor = options?.actor;
+    if (actor !== undefined && (typeof actor !== "string" || !/^[A-Za-z0-9_]{1,63}$/.test(actor)))
+      throw new ApiError("ArgumentError", `${what}: an actor's name is 1 to 63 letters, digits and _, as Obj_TreasureBox`);
     const list = this.placed[map];
     if (!list)
       return null;
@@ -989,7 +992,7 @@ export class FakeContentData {
             p.params[op.path.slice(8)] = op.value;
         }
       }
-    return now.filter((p) => param === undefined || Object.hasOwn(p.params ?? {}, param));
+    return now.filter((p) => (param === undefined || Object.hasOwn(p.params ?? {}, param)) && (actor === undefined || p.actor === actor));
   }
 
   actorName(what, actor, options, outputs = []) {

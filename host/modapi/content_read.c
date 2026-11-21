@@ -47,7 +47,8 @@ enum { JOB_ROW, JOB_TEXT, JOB_NAME, JOB_COMPONENT, JOB_PLACEMENTS };
 typedef struct {
     int kind;
     char rel[160];          /* the file: RSDB/<table>... or Mals/<code>... */
-    char file[204];         /* a text's message file; a component's reference */
+    char file[204];         /* a text's message file; a component's reference; placements' param */
+    char actor[64];         /* placements: only this actor's, "" any */
     char *key;              /* the row's key, the text's label, the actor's name (malloc'd) */
     lsapi_promise promise;
 } Job;
@@ -252,7 +253,7 @@ static void run(Job *j) {
                 size_t n = 0;
                 uint8_t *data = hos_zs_read(path, &n, MODREAD_FILE);
                 files++;
-                if (!data || mod_read_placements_json(data, n, names[l], rel, j->file[0] ? j->file : NULL, &json, &len, &count, &why) < 0)
+                if (!data || mod_read_placements_json(data, n, names[l], rel, j->file[0] ? j->file : NULL, j->actor[0] ? j->actor : NULL, &json, &len, &count, &why) < 0)
                     hos_log_at(MODRT_LOG_WARN, "mods: content.read: %s: %s", rel, data ? why : "it cannot be read or decompressed");
                 free(data);
                 break;   /* (a map's file is in one folder) */
@@ -485,6 +486,18 @@ lsapi_status lsapi_impl_content_read_placements(lsapi_ctx *ctx, lsapi_str map, c
             return LSAPI_E_ARGUMENT;
         }
         snprintf(j.file, sizeof j.file, "%.*s", (int)options->param.len, options->param.ptr);
+    }
+    if (options && options->has_actor) {
+        ok = options->actor.len >= 1 && options->actor.len <= 63;
+        for (size_t i = 0; ok && i < options->actor.len; i++) {
+            const char ch = options->actor.ptr[i];
+            ok = (ch >= 'A' && ch <= 'Z') || (ch >= 'a' && ch <= 'z') || (ch >= '0' && ch <= '9') || ch == '_';
+        }
+        if (!ok) {
+            modrt_message(ctx, "an actor's name is 1 to 63 letters, digits and _, as Obj_TreasureBox");
+            return LSAPI_E_ARGUMENT;
+        }
+        snprintf(j.actor, sizeof j.actor, "%.*s", (int)options->actor.len, options->actor.ptr);
     }
     list_names();
     snprintf(j.rel, sizeof j.rel, "Banc");

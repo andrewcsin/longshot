@@ -1,6 +1,6 @@
 {
  "generated": "modapi/generate.py from modapi/schema/*.toml; do not edit",
- "schemaSha256": "e37d178df26f86073328b78f01141ffd1cde6f8491f5307b9ae7f82a3318b06e",
+ "schemaSha256": "c605a762b72e6b567d40f97ce380d6c8d8ac2689986011c2e8b1ddd01a153623",
  "version": "0.1",
  "modules": [
   {
@@ -5041,6 +5041,13 @@
    "fields": [
     {
      "name": "param",
+     "type": {
+      "kind": "string"
+     },
+     "feature": null
+    },
+    {
+     "name": "actor",
      "type": {
       "kind": "string"
      },

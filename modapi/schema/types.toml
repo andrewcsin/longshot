@@ -1521,6 +1521,7 @@ options = true
 doc = """The options of `read.placements`. Never null: leave a field out instead."""
 fields = [
   { name = "param", type = "string", doc = """Only the placements whose parameters (`Dynamic`) have this key: `Drop__DropActor` for the ones that drop something. 1 to 64 letters, digits and `_`.""" },
+  { name = "actor", type = "string", doc = """Only the placements of this actor (`Gyaml`): `Obj_GossipStone_A_01`. 1 to 63 letters, digits and `_`.""" },
 ]
 
 [[record]]

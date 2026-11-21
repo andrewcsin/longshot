@@ -23,7 +23,7 @@ for 2 ms (`pads_read`). So there is no one "frame's controller" in the game; the
 | Source | Where | Notes |
 |---|---|---|
 | Scripted input | `scripted_input`: `HOS_INPUT_SCRIPT`, `HOS_INPUT_LIVE`, `hos_hid_tap`, `hos_hid_stick`, the menu's drag | wall-clock times |
-| The autoload | `hos_oot_autoload_input` | |
+| The autoload | `hos_oot_autoload_input` | `hos_hid_tap`'s presses; held only while the Insert menu itself is open (`HOS_OPT_INSERT_MENU`), not while a mod window has the input |
 | The control bridge | `hos_control_input` (`host/control.c`) | an exclusive input skips the player's devices |
 | Ocarina notes | `oc_notes` | |
 | The background gate | `game_in_front` | the player's devices only while the game is in front |
@@ -116,6 +116,11 @@ movement, the native look does not take it), and the acquire phase takes it for 
 the game (or a mod's action), and the pads are held back until released after the menu closes. The menu reads the
 keyboard and the pads itself on the renderer's thread (`menu_tick`), never through the game's read, so no mod's filter can
 operate the menu or answer a prompt (spec 9.9, 12.4): a filter changes the game's read only.
+
+Option 1 holds the player's devices back, never the host's own presses (`hos_hid_tap`, which `npad_states` ORs in after
+hold-to-toggle). What asks whether to press at all asks for the menu alone, `HOS_OPT_INSERT_MENU` (`menu_is_open()`): the
+title skip (`host/oot_autoload.c`) waits while the Insert menu is open, and carries on with a mod window that has the
+input (the mod inspector opened on the title, a fullscreen mod window), so the save still loads.
 
 ## What a game run has to confirm
 

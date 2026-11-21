@@ -316,7 +316,8 @@ the camera.
 
 **Windows.** A window takes input only while it has the focus, and it has the focus only when the player clicked it or its
 mod mounted it with `focus: true` (it takes it at each opening): opening never takes the input from the game, its menus or
-the title screen. While one has it the game gets no input (option 1), the mouse is let go (`vk_menu.cpp` tells the window's
+the title screen. While one has it the game gets none of the player's input (option 1; Skip title screen's own presses go
+on), the mouse is let go (`vk_menu.cpp` tells the window's
 thread, WM_APP + 8, for the menu and the mod windows together: one place, so the two never disagree), and its keys are
 taken before the menu sees them: Up, Down, Left, Right (and the D-pad) move between its controls by their places, Tab and
 Shift+Tab in reading order, Left and Right change a Choice, a Slider or a Toggle, Enter (the button A is bound to) presses,

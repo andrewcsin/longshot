@@ -27,14 +27,21 @@ into it (flag_formulas.h):
     regions holding part of a fused run left chunks with unbalanced braces). Each must hold a region; run with
     FPSR.IXC mostly set (the fast copy) from random normal floats, and edges now and then (NaNs, subnormals: the exact copy
     after the fast one). Eight float ops each side of a fused site: two regions of eight, fused; four each side (ff4_):
-    one region of eight the switch off makes, so the run is left unfused. Every ff case keeps as many fast float ops with
-    the switch on as off (each build's regions and ops are printed);
+    one region of eight the switch off makes, so the run is left unfused and counted in fused_runs_kept_for_fastfp. Every
+    ff case keeps as many fast float ops with the switch on as off (each build's regions and ops are printed). The
+    switch-on build is lifted first, so a fresh Lifter's first function is a fused one;
   - an ADDS or CMN whose V is live at a BRK must carry __builtin_add_overflow in the emitted function with the switch on
     (the lift's op_text, not native_text alone); two CCMPs in a row, each with its own immediate NZCV (the second
     deciding on the first's fallback); with lifter comments on, a fused site's comment shows the guest's word;
   - the lift's driver: guest_locals.keep_context keeps a function no play session ran (and spliced, patched ones) in the
     context with only the switch on, and such a function is not fused; plan() reads a long label-free stretch of
-    setters with no reader once, not once per setter.
+    setters with no reader once, not once per setter;
+  - the fast float prepass (flag_fuse.ff_regions_off), lifted only, each on a fresh Lifter: the first function lifted
+    with the switch on is fused; a function that branches back to its own entry, lifted after another one, sees the
+    dead flags the emitter sees (the CMP before that branch has all four dead); eight float ops, a guest store and a
+    load, four float ops, a CMP, eight float ops and a B.cond (regions of eight and twelve with the switch off: the
+    store/load cut) is left unfused, keeps its fast float ops and counts one run kept for a region; four float ops, a
+    CMP, four and a B.cond counts one too. Every failure among these is printed before the check stops.
 Each lifted case with an integer compare must have been fused (its text holds no flag read) with the switch on, over
 suyu's V and over #1871's, or the check fails: the fusion silently not happening is a failure too. FCMP's flags are not
 fused (A64_LOCAL_FLAGS has them). A function in Lifter.no_local (the ones the patches name) is written with the kit's
@@ -132,6 +139,11 @@ def formula_cases(flag_fuse, a64_lift):
     return "\n".join(out)
 
 
+def fl(n):
+    """n scalar float ops: FADD s0, s0, s1 and FMUL s2, s2, s1 in turn"""
+    return [0x1E212800 if i % 2 == 0 else 0x1E210842 for i in range(n)]
+
+
 def enc_cases():
     """(name, words, ends in BRK) for the lifted check; registers: x1, x2 compare, x3, x4 a second compare, x5, x6 picks"""
     ret, brk = 0xD65F03C0, 0xD4200000
@@ -186,8 +198,6 @@ def enc_cases():
                               [0xEB02003F, first, second, 0x54000060 | k, 0xD2800020, brk, 0xD2800040, brk], True))
     # (fast float regions: scalar FADD s0,s0,s1 and FMUL s2,s2,s1 around a compare's run; the driver gives v0-v2 floats.
     # Eight float ops each side: fused, two regions of eight. Four each side (ff4_): one region of eight, left unfused)
-    def fl(n):
-        return [0x1E212800 if i % 2 == 0 else 0x1E210842 for i in range(n)]
     cmp, fcmp = 0xEB02003F, 0x1E212000
     for k in range(14):
         csel, fcsel, b = 0x9A8600A0 | k << 12, 0x1E220C23 | k << 12, 0x54000060 | k
@@ -237,18 +247,20 @@ def lifted_cases(a64emit, a64_lift, flag_fuse):
     if any(fl):
         raise SystemExit("flag fuse: a64emit did not translate %s" % [hex(keys[x][1]) for x, f in zip(order, fl) if f])
     out, table, used = [], [], set()
-    # (the switch off; on; on over #1871's subtraction V; off and on with main's locals: registers and flags as C locals)
-    modes = (("off", {"A64_FLAG_FUSE": ""}, False), ("on", {"A64_FLAG_FUSE": "1"}, False),
+    # (the switch on first, so a fresh Lifter's first function is a fused one; off; on over #1871's subtraction V; on and
+    # off with main's locals: registers and flags as C locals)
+    modes = (("on", {"A64_FLAG_FUSE": "1"}, False), ("off", {"A64_FLAG_FUSE": ""}, False),
              ("subv", {"A64_FLAG_FUSE": "1"}, True),
-             ("local_off", {"A64_FLAG_FUSE": "", "A64_LOCAL_REGS": "6", "A64_LOCAL_FLAGS": "1"}, False),
-             ("local", {"A64_FLAG_FUSE": "1", "A64_LOCAL_REGS": "6", "A64_LOCAL_FLAGS": "1"}, False))
+             ("local", {"A64_FLAG_FUSE": "1", "A64_LOCAL_REGS": "6", "A64_LOCAL_FLAGS": "1"}, False),
+             ("local_off", {"A64_FLAG_FUSE": "", "A64_LOCAL_REGS": "6", "A64_LOCAL_FLAGS": "1"}, False))
     ff = {}   # (mode -> name -> (fast float regions, ops) of that case's function)
     for mode, env, sub_v in modes:
         with mock.patch.dict(os.environ, env):
             texts = dict(zip(order, zip((a64_lift.op_text(subv(t) if sub_v else t, used) for t in tx), fl)))
             for i, (name, _, _) in enumerate(cases):
                 e = 0x10000 + i * 0x100
-                before = (L.stats.get("ff_regions", 0), L.stats.get("ff_ops", 0))
+                before = (L.stats.get("ff_regions", 0), L.stats.get("ff_ops", 0),
+                          L.stats.get("fused_runs_kept_for_fastfp", 0))
                 text, _ = a64_lift.Lifter.emit_function(L, e, texts)
                 ff.setdefault(mode, {})[name] = (L.stats.get("ff_regions", 0) - before[0], L.stats.get("ff_ops", 0) - before[1])
                 fused = mode in ("on", "subv", "local")
@@ -258,6 +270,10 @@ def lifted_cases(a64emit, a64_lift, flag_fuse):
                 if fused and name.startswith("ff4_") and ("_ffa" in text or (mode != "local" and
                                                                 not a64_lift.FLAG_READ.search(text))):
                     raise SystemExit("flag fuse: %s (%s) was fused, cutting a fast float region:\n%s" % (name, mode, text))
+                if mode in ("on", "subv") and name.startswith("ff4_") and \
+                        L.stats.get("fused_runs_kept_for_fastfp", 0) - before[2] != 1:
+                    raise SystemExit("flag fuse: %s (%s): its run left unfused for a region is not counted in "
+                                     "fused_runs_kept_for_fastfp" % (name, mode))
                 if not mode.startswith("local") and name.startswith("ff") and "A64_FF_ON(c)" not in text:
                     raise SystemExit("flag fuse: %s (%s) holds no fast float region:\n%s" % (name, mode, text))
                 if fused and name.startswith(("adds_", "cmn_")) and "_bt" in name and "__builtin_add_overflow" not in text:
@@ -299,6 +315,89 @@ def lifted_cases(a64emit, a64_lift, flag_fuse):
     if not L.stats.get("fused_flag_reads"):
         raise SystemExit("flag fuse: nothing was fused")
     return "\n".join(out) + "\nstatic const Case cases[] = {\n" + "\n".join(table) + "\n};\n", len(cases), used
+
+
+def prepass_checks(a64emit, a64_lift):
+    """flag_fuse's fast float prepass (ff_regions_off: the regions the switch off makes, which fuse() keeps whole) against
+    the emitter, lifted only, each on a fresh Lifter; every failure is printed before the check stops"""
+    ret, brk, cmp, b = 0xD65F03C0, 0xD4200000, 0xEB02003F, 0x54000060
+    tail = [b, 0xD2800020, brk, 0xD2800040, brk]   # (B.EQ past a MOV and a BRK to another MOV and BRK)
+    # (CMP x1, x2; B.EQ to the CMP x3, x4; MOV, RET; CMP x3, x4, whose flags only the entry's CMP overwrites; B to entry)
+    loop = [cmp, b, 0xD2800020, ret, 0xEB04007F, 0x17FFFFFB]
+    # (STR x5, [x6, #8], then LDR x7, [x6, #16]: the emitter starts a new region at a load after a store: fastfp.ff_split)
+    store_load = fl(8) + [0xF90004C5, 0xF94008C7] + fl(4) + [cmp] + fl(8) + tail
+    failed = []
+
+    def lifter(*funcs):
+        L = a64_lift.Lifter(Img([(str(i), w, True) for i, w in enumerate(funcs)]))
+        L.discover()
+        keys = {}
+        for body, _ in L.funcs.values():
+            for pc, (k, w) in body.items():
+                if k[0] == "op":
+                    keys.setdefault((w, pc) if a64_lift.pc_relative(w) else w, (pc, w))
+        order = list(keys)
+        tx, fls = a64emit.translate([keys[x] for x in order])
+        return L, lambda: dict(zip(order, zip((a64_lift.op_text(t, set()) for t in tx), fls)))
+
+    def emit(L, texts, i, on):
+        """function i's text and (fast float regions, their ops, runs kept for a region), the switch on or off"""
+        counts = ("ff_regions", "ff_ops", "fused_runs_kept_for_fastfp")
+        with mock.patch.dict(os.environ, {"A64_FLAG_FUSE": "1" if on else ""}):
+            before = [L.stats.get(k, 0) for k in counts]
+            text, _ = L.emit_function(0x10000 + i * 0x100, texts())
+        return text, tuple(L.stats.get(k, 0) - n for k, n in zip(counts, before))
+    fused = re.compile(r"\b_ffa\b").search   # (a fused run's local; a region's deferred stores name theirs _ffa0...)
+    # (a fresh Lifter's first function, the switch on: the prepass runs before the emitter sets Lifter.cur)
+    L, texts = lifter(loop)
+    try:
+        text, _ = emit(L, texts, 0, True)
+        if not fused(text):
+            failed.append("a fresh Lifter's first function with the switch on was not fused:\n" + text)
+    except AttributeError as x:
+        failed.append("a fresh Lifter's first function with the switch on: AttributeError: %s" % x)
+    # (the same function lifted after another: a branch back to its entry is a goto, so the CMP x3, x4 before it has all
+    # four flags dead, in the prepass's analysis as in the emitter's)
+    L, texts = lifter([0xD2800020, ret], loop)
+    emit(L, texts, 0, False)
+    z, seen, base = 0x10100 + 4 * 4, [], a64_lift.Lifter.dead_flags
+
+    def dead_flags(self, body, pcs, texts):
+        dead = base(self, body, pcs, texts)
+        seen.append(dead.get(z, 0))
+        return dead
+    with mock.patch.object(a64_lift.Lifter, "dead_flags", dead_flags):
+        text, _ = emit(L, texts, 1, True)
+    if not fused(text) or len(seen) < 2 or any(d != 15 for d in seen):
+        failed.append("a function branching back to its entry, lifted after another: dead flags at the CMP before the "
+                      "branch, prepass then emitter, %s (15 each), fused: %s" % (seen, bool(fused(text))))
+    # (eight float ops, a store and a load, four, a CMP, eight and a B.cond: regions of eight and twelve with the switch
+    # off; fusing the CMP would leave the four between the load and the CMP too few for a region)
+    L, texts = lifter(store_load)
+    _, off = emit(L, texts, 0, False)
+    text, on = emit(L, texts, 0, True)
+    if off[:2] != (2, 20):
+        failed.append("eight float ops, a store and a load, four, a CMP, eight: %d regions, %d float ops with the switch "
+                      "off, not 2 and 20 (the store/load cut)" % off[:2])
+    elif fused(text) or on[1] != off[1]:
+        failed.append("eight float ops, a store and a load, four, a CMP, eight: %s, %d float ops fast with the switch "
+                      "on, %d off:\n%s" % ("fused" if fused(text) else "left unfused", on[1], off[1], text))
+    elif on[2] != 1:
+        failed.append("eight float ops, a store and a load, four, a CMP, eight: left unfused, but %d runs counted in "
+                      "fused_runs_kept_for_fastfp, not 1" % on[2])
+    # (four float ops, a CMP, four and a B.cond: left unfused, and counted)
+    L, texts = lifter(fl(4) + [cmp] + fl(4) + tail)
+    emit(L, texts, 0, False)
+    text4, on4 = emit(L, texts, 0, True)
+    if fused(text4) or on4[2] != 1:
+        failed.append("four float ops, a CMP, four: %s, %d runs counted in fused_runs_kept_for_fastfp, not 1"
+                      % ("fused" if fused(text4) else "left unfused", on4[2]))
+    for f in failed:
+        print("flag fuse: prepass: " + f)
+    if failed:
+        raise SystemExit("flag fuse: FAILED: %d prepass checks" % len(failed))
+    print("prepass: store, load: %d regions, %d float ops, switch off and on; runs kept for a region: %d (store, load), "
+          "%d (four and four)" % (on[0], on[1], on[2], on4[2]))
 
 
 def driver_checks(a64emit, a64_lift, flag_fuse, guest_locals):
@@ -390,6 +489,7 @@ def main():
         suyu_rt_fixes.install()
         try:
             a64_rtgen.write(tmp)
+            prepass_checks(a64emit, a64_lift)
             formulas = formula_cases(flag_fuse, a64_lift)
             lifted, n, used = lifted_cases(a64emit, a64_lift, flag_fuse)
             driver_checks(a64emit, a64_lift, flag_fuse, guest_locals)

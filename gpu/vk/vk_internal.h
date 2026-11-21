@@ -412,6 +412,9 @@ void memory_sync_sources(int64_t* capture, int64_t* live);
 void memory_capture_peek(int64_t* pages, int64_t* pools);
 void early_check_cpu_pages(const uint32_t* pages, int64_t n, bool full, uint32_t gen);
 uint32_t early_check_collect_begin();
+/// (longshot, vk_replay.cpp) whether RX_VK_LOG_EARLY_CHECK checks reads (its collections must be full scans begun at the
+/// collection: RX_VK_COLLECT_AHEAD is not armed then)
+bool early_check_collecting();
 void early_in_place_write(uint64_t lo, uint64_t hi, uint64_t value);
 uint64_t memory_in_place_writer_part(uint64_t guest, uint64_t size, uint64_t whole);
 void memory_rb_waited(uint64_t guest, uint64_t size);

@@ -901,6 +901,17 @@ void ranges_less(const Ranges& a, const Ranges& b, Ranges& out) {
         if (at < r.second) out.push_back({at, r.second});
     }
 }
+/// out = a and b merged (both sorted by start, their ranges apart)
+void ranges_union(const Ranges& a, const Ranges& b, Ranges& out) {
+    out.clear();
+    size_t i = 0, j = 0;
+    while (i < a.size() || j < b.size()) {
+        const auto& r = j == b.size() || (i < a.size() && a[i].first <= b[j].first) ? a[i++] : b[j++];
+        if (!out.empty() && r.first <= out.back().second) out.back().second = std::max(out.back().second, r.second);
+        else out.push_back(r);
+    }
+}
+bool collect_ahead_on();
 /// Ranges in the host's own type (MkwVkHost collect_written_in's and collect_written_outside's uint64_t[2] each)
 struct HostRanges {
     std::unique_ptr<uint64_t[][2]> r;
@@ -911,12 +922,16 @@ struct HostRanges {
         for (size_t i = 0; i < n; i++) r[i][0] = from[i].first, r[i][1] = from[i].second;
     }
 };
-/// The ranges the collection leaves to the captures (collect_skip_ranges), in the host's type too, and their bytes
+/// The ranges the collection leaves to the captures (collect_skip_ranges), in the host's type too, and their bytes; with
+/// RX_VK_COLLECT_AHEAD the pools with a write-back shadow, which a scan run ahead leaves to the collection, and what such a
+/// scan leaves out: the captures' ranges and those pools, merged
 struct SkipList {
     Ranges ranges;
     HostRanges host;
     uint64_t bytes = 0;
-    Ranges shadowed;
+    Ranges shadowed, ahead;
+    HostRanges shadowed_host, ahead_host;
+    uint64_t ahead_bytes = 0;
     uint64_t built_ranges = 0, built_shadows = 0;   // (the captures' list's version and shadow_ver it was built of)
 };
 /// The ranges the collection leaves to the captures: the captures' own (owned, of version owned_ver) less the pools with a
@@ -936,6 +951,13 @@ const SkipList& collect_skip_ranges(const Ranges& owned, uint64_t owned_ver) {
     skip.host.assign(skip.ranges);
     skip.bytes = 0;
     for (const auto& r : skip.ranges) skip.bytes += r.second - r.first;
+    if (collect_ahead_on()) {   // (RX_VK_COLLECT_AHEAD: what a scan run ahead leaves out, and what the collection scans then)
+        ranges_union(owned, skip.shadowed, skip.ahead);
+        skip.ahead_host.assign(skip.ahead);
+        skip.shadowed_host.assign(skip.shadowed);
+        skip.ahead_bytes = 0;
+        for (const auto& r : skip.ahead) skip.ahead_bytes += r.second - r.first;
+    }
     return skip;
 }
 /// (collect_mu held) the parts of skipped no longer in kept (as of now: a pool that left the captures' list while the host
@@ -1003,59 +1025,84 @@ void collect_put_back(CollectScan& s, int from, const Ranges& owned_now) {
 }
 /// (collect_mu held) the host's scan for the pages written since the last collection: outside the captures' ranges (see
 /// above) or every GPU-visible range; the ranges it left out that the captures lost meanwhile scanned again; then the pages in
-/// the captures' ranges put back (collect_put_back): from taking the marks to marking them again no capture scans, also when
-/// the scan ran ahead on its own thread (RX_VK_COLLECT_AHEAD)
-CollectScan collect_scan() {
+/// the captures' ranges put back (collect_put_back). ahead: run ahead of the collection on its own thread (RX_VK_COLLECT_AHEAD):
+/// it leaves out the pools with a write-back shadow too, which the collection scans at its own time (memory_collect_written),
+/// and it scans nothing (s.ahead false) where it would scan every range: the collection then scans itself
+CollectScan collect_scan(bool ahead) {
+    const auto t0 = std::chrono::steady_clock::now();
     CollectScan s;
-    s.ec_gen = early_check_collect_begin();   // (RX_VK_LOG_EARLY_CHECK: the CPU's writes, from here on)
+    if (!ahead) s.ec_gen = early_check_collect_begin();   // (RX_VK_LOG_EARLY_CHECK: the CPU's writes, from here on)
     uint32_t* pages = nullptr;
     int64_t n = 0;
     if (collect_once_on() && !s.ec_gen) {   // (only what the captures do not own: see above. RX_VK_LOG_EARLY_CHECK: the full scan)
         const Ranges& owned = capture_ranges_merged(&s.owned_ver);
         if (!owned.empty()) {   // (empty while no capture was made, and with RX_VK_CAPTURE=0: all of it, below)
             const SkipList& l = collect_skip_ranges(owned, s.owned_ver);
-            if (l.host.n) {   // (every one of them shadowed: the full scan)
-                n = host->collect_written_outside(l.host.r.get(), (int)std::min(l.host.n, (size_t)INT32_MAX), &pages);
-                if (n >= 0) s.skip = &l, s.left_bytes = l.bytes;
+            const HostRanges& h = ahead ? l.ahead_host : l.host;
+            if (h.n) {   // (every one of them shadowed: the full scan)
+                n = host->collect_written_outside(h.r.get(), (int)std::min(h.n, (size_t)INT32_MAX), &pages);
+                if (n >= 0) s.skip = &l, s.left_bytes = ahead ? l.ahead_bytes : l.bytes;
                 else s.refused = true;   // (refused, no mark read: the full scan)
             }
         }
     }
-    if (!s.skip) n = host->collect_written(&pages);
+    if (!s.skip) {
+        if (ahead) return s;   // (nothing scanned ahead: the collection scans itself, at its own time)
+        n = host->collect_written(&pages);
+    }
+    s.ahead = ahead;
     s.add(pages, n);
     if (s.nlists || s.skip) {
         uint64_t now_ver = 0;
         const Ranges& owned_now = capture_ranges_merged(&now_ver);   // (as of now: owned_ver's list may have changed)
-        if (s.skip && now_ver != s.owned_ver) collect_rescan(s, s.skip->ranges, owned_now);
+        if (!ahead && s.skip && now_ver != s.owned_ver) collect_rescan(s, s.skip->ranges, owned_now);
         collect_put_back(s, 0, owned_now);
     }
+    s.scan_ns = std::chrono::duration_cast<std::chrono::nanoseconds>(std::chrono::steady_clock::now() - t0).count();
     return s;
 }
-// ---- (longshot, RX_VK_COLLECT_AHEAD=1; off by default, an experiment for an A/B) The collection's scan, outside the
-// captures' ranges, on a thread of its own, started by the submit's capture as soon as the capture's own scan is done, while
-// the submitting thread copies the capture's pages, takes it and maps the pools; memory_collect_written then waits for it
-// and goes on with its pages as before. ~4 GB of marks a scan in Kokiri Forest on the branch (0.05-0.1 ms a submit, six
-// submits a frame) off the serial threads. The same pages for every write the submit is ordered after: the submitting
-// thread writes no guest memory between the capture and the collection, so every write it or a thread synchronized with it
-// made before the submit is marked before the scan starts (the thread is woken through a mutex: that orders it after them).
-// Only a write racing the submit from another thread can fall to the next collection instead of this one, as it could
-// already fall before or after either scan. The capture's ranges are scanned by the capture first, as before: the scan here
-// starts after the capture's has returned, so a page of a pool with a write-back shadow (in both) is still the capture's
-// first. Only on the submitting thread's submit with the replay on that thread (memory_capture_submit_collecting), with
-// RX_VK_COLLECT_ONCE on ----
+// ---- (longshot, RX_VK_COLLECT_AHEAD, a kill switch, on; =0: the collecting thread scans) The collection's scan, outside the
+// captures' ranges and the pools with a write-back shadow, on a thread of its own, started by the submit's capture as soon
+// as the capture's own scan is done, while the submitting thread copies the capture's pages, takes it and maps the pools;
+// memory_collect_written then waits for it, scans the pools with a shadow itself, at its own time as before (their pages are
+// what the write-back diff's shadows are told of before this recording's write-backs: scanned earlier, a CPU write between
+// that scan and the write-back would go untold), scans again what the scan left out that is left out no longer, and goes on
+// with the pages as before. ~4 GB of marks a scan in Kokiri Forest on the branch off the serial threads. The same pages for
+// every write the submit is ordered after: the submitting thread writes no guest memory between the capture and the
+// collection, so every write it or a thread synchronized with it made before the submit is marked before the scan starts
+// (the thread is woken through a mutex: that orders it after them). Only a write racing the submit from another thread can
+// fall to the next collection instead of this one, as it could already fall before or after either scan. Only on the
+// submitting thread's submit with the replay on that thread (memory_capture_submit_collecting), with RX_VK_COLLECT_ONCE on
+// and RX_VK_LOG_EARLY_CHECK off ----
 bool collect_ahead_on() {
     static const bool v = [] {
-        const bool on = env_on("RX_VK_COLLECT_AHEAD");
-        if (on) logf("vk: the collection's scan on a thread of its own, from the capture on (RX_VK_COLLECT_AHEAD=1)");
+        const bool on = env_on_or("RX_VK_COLLECT_AHEAD", 1);
+        logf("vk: the collection's scan %s (RX_VK_COLLECT_AHEAD)",
+             on ? "on a thread of its own, from the capture on, with the replay on the submitting thread"
+                : "on the collecting thread, as before: off");
         return on;
     }();
     return v;
 }
+void collect_ahead_main();
 struct CollectAhead {
     std::mutex mu;
     std::condition_variable cv;
     bool asked = false, busy = false, ready = false;   // (a scan asked for, under way, done and not taken yet)
+    bool running = false, stop = false;                // (its thread started; asked to end)
     CollectScan result;
+    std::thread worker;
+    /// its thread ended and joined; a scan asked and not begun is not run (the collection scans itself): before the mutex and
+    /// the condition variable go, at a normal exit
+    void stop_and_join() {
+        {
+            std::lock_guard lk(mu);
+            stop = true;
+        }
+        cv.notify_all();
+        if (worker.joinable()) worker.join();
+    }
+    ~CollectAhead() { stop_and_join(); }
 };
 CollectAhead ahead;
 thread_local bool ahead_armed = false;   // (memory_capture_submit_collecting: this thread's capture starts the scan)
@@ -1063,13 +1110,18 @@ void collect_ahead_main() {
     SetThreadDescription(GetCurrentThread(), L"mkw_vk collect");
     std::unique_lock lk(ahead.mu);
     for (;;) {
-        ahead.cv.wait(lk, [] { return ahead.asked; });
+        ahead.cv.wait(lk, [] { return ahead.asked || ahead.stop; });
+        if (ahead.stop) {
+            ahead.asked = ahead.busy = false;
+            ahead.cv.notify_all();
+            return;
+        }
         ahead.asked = false;
         lk.unlock();
         CollectScan s;
         {
             std::lock_guard c(collect_mu);
-            s = collect_scan();
+            s = collect_scan(true);
         }
         lk.lock();
         ahead.result = s, ahead.ready = true, ahead.busy = false;
@@ -1080,33 +1132,40 @@ void collect_ahead_main() {
 /// next collection takes that one, as it came)
 void collect_ahead_start() {
     static std::once_flag started;
-    static bool helper = false;   // (its thread running: set once, under the once_flag, read after it)
     std::call_once(started, [] {
+        const auto t0 = std::chrono::steady_clock::now();
         try {
-            std::thread(collect_ahead_main).detach();
-            helper = true;
+            ahead.worker = std::thread(collect_ahead_main);
+            std::lock_guard lk(ahead.mu);
+            ahead.running = true;
         } catch (const std::system_error&) {   // (no thread: the collecting thread scans, as with the switch off)
             logf("vk: RX_VK_COLLECT_AHEAD: the collection's thread could not be started; its scan stays on the collecting thread");
+            return;
         }
+        logf("vk: RX_VK_COLLECT_AHEAD: the collection's thread started (%.3f ms)",
+             std::chrono::duration<double, std::milli>(std::chrono::steady_clock::now() - t0).count());
     });
-    if (!helper) return;
     std::lock_guard lk(ahead.mu);
-    if (ahead.busy || ahead.ready) return;
+    if (!ahead.running || ahead.stop || ahead.busy || ahead.ready) return;
     ahead.asked = ahead.busy = true;
     ahead.cv.notify_all();
 }
-/// (memory_collect_written) the scan started ahead, when there is one: waited for and taken
+/// (memory_collect_written) the scan started ahead, when there is one: waited for and taken. false: none (or its thread was
+/// stopped before it scanned): the collection scans itself
 bool collect_ahead_take(CollectScan& s) {
+    if (!collect_ahead_on()) return false;   // (the switch off: no lock)
     std::unique_lock lk(ahead.mu);
     if (!ahead.busy && !ahead.ready) return false;
-    ahead.cv.wait(lk, [] { return ahead.ready; });
+    ahead.cv.wait(lk, [] { return ahead.ready || !ahead.busy; });
+    if (!ahead.ready) return false;
     s = ahead.result, ahead.result = {}, ahead.ready = false;
     return true;
 }
 /// (longshot, every 600 collections) what the scan outside the captures' ranges reads: the game's pools (guest_pools) less
 /// those ranges, and the pools with a write-back shadow in them, by what the back end does with each, and where the pages it
-/// found lie, every 16th collection's (kinds: 0 a pool with a write-back shadow, 1 an import with a mirror and no shadow, 2
-/// an import read in place (no mirror), 3 never bound by the replay (textures' storage, the CPU's own data))
+/// found lie, every 16th collection's that scanned outside (kinds: 0 a pool with a write-back shadow, 1 an import with a mirror
+/// and no shadow, 2 an import read in place (no mirror), 3 never bound by the replay (textures' storage, the CPU's own data)).
+/// The host also scans the gaps of under 16 MB it merges the GPU's ranges over (host/nvdrv.c): not counted here
 int64_t collect_found_kind[4];
 int collect_kind_of(uint64_t guest) {   // (pools_mu held)
     auto it = imported.upper_bound(guest);
@@ -1125,16 +1184,19 @@ void collect_outside_report(int64_t sampled) {
     {
         std::lock_guard lk(pools_mu);
         size_t o = 0;
-        for (const GuestPool& g : guest_pools) {   // (by lo; each one's parts outside the captures' ranges, in 1 MB steps)
-            all += g.hi - g.lo;
+        for (const GuestPool& g : guest_pools) {   // (by lo; each one's parts outside the captures' ranges, split where an import
+            all += g.hi - g.lo;                     // begins or ends: one kind over each part)
             while (o < owned.size() && owned[o].second <= g.lo) o++;
             for (uint64_t a = g.lo; a < g.hi;) {
-                uint64_t b = std::min(g.hi, (a | ((1ull << 20) - 1)) + 1);
+                uint64_t b = g.hi;
+                auto it = imported.upper_bound(a);
+                if (it != imported.begin() && std::prev(it)->second.hi > a) b = std::min<uint64_t>(b, std::prev(it)->second.hi);
+                else if (it != imported.end()) b = std::min<uint64_t>(b, it->second.lo);
                 bool in_owned = false;
                 for (size_t t = o; t < owned.size() && owned[t].first < b; t++)
                     if (owned[t].second > a) {   // (the first owned range reaching into [a, b): up to it, or the part of it)
                         if (owned[t].first > a) b = owned[t].first;
-                        else in_owned = true, b = std::min(b, owned[t].second);
+                        else in_owned = true, b = std::min<uint64_t>(b, owned[t].second);
                         break;
                     }
                 const int k = collect_kind_of(a);
@@ -1144,33 +1206,56 @@ void collect_outside_report(int64_t sampled) {
         }
     }
     const double mb = 1048576.0;
-    logf("vk: the collection outside the captures' ranges reads (of the game's %.0f MB of pools): %.0f MB of pools with a write-back "
-         "shadow, %.0f MB of imports with a mirror, %.0f MB of imports read in place (%.0f MB of them in pools over 64 MB), %.0f MB "
-         "of pools the replay never bound (%.0f MB over 64 MB); its pages, %lld collections: %lld / %lld / %lld / %lld of those kinds",
+    logf("vk: the collection outside the captures' ranges reads (of the game's %.0f MB of pools; the host's merged gaps not "
+         "counted): %.0f MB of pools with a write-back shadow, %.0f MB of imports with a mirror, %.0f MB of imports read in place "
+         "(%.0f MB of them in pools over 64 MB), %.0f MB of pools the replay never bound (%.0f MB over 64 MB); its pages, %lld "
+         "collections sampled: %lld / %lld / %lld / %lld of those kinds",
          all / mb, bytes[0] / mb, bytes[1] / mb, bytes[2] / mb, big[2] / mb, bytes[3] / mb, big[3] / mb, (long long)sampled,
          (long long)collect_found_kind[0], (long long)collect_found_kind[1], (long long)collect_found_kind[2],
          (long long)collect_found_kind[3]);
     for (auto& k : collect_found_kind) k = 0;
 }
-/// The collections' counts for the log line every 600 (RX_VK_COLLECT_ONCE=1): the scans by kind, and what was left out
+/// The collections' counts for the log lines every 600 (RX_VK_COLLECT_ONCE=1): the scans by kind, and what was left out
 struct CollectCounts {
-    int64_t calls = 0, found = 0, put_back = 0, outside = 0, full = 0, refused = 0, lost = 0;
+    int64_t calls = 0, found = 0, put_back = 0, outside = 0, full = 0, refused = 0, lost = 0, sampled = 0;
     uint64_t left_bytes = 0;
+    int64_t ahead = 0, ahead_scan_ns = 0, ahead_wait_ns = 0;   // (RX_VK_COLLECT_AHEAD: scans run ahead and taken, their time)
 };
 CollectCounts collect_counts;   // (memory_collect_written's callers hold replay_mu)
 } // namespace
 /// (longshot) memory_capture_submit, whose capture starts the collection's scan once its own is done (RX_VK_COLLECT_AHEAD):
 /// the submitting thread's submit with the replay on that thread, which collects next (submit_memory_work)
 void memory_capture_submit_collecting() {
-    ahead_armed = collect_ahead_on() && collect_once_on();
+    ahead_armed = collect_ahead_on() && collect_once_on() && !early_check_collecting();
     memory_capture_submit();
     ahead_armed = false;
 }
 void memory_collect_written() {
     CollectScan s;
-    if (!collect_ahead_take(s)) {   // (RX_VK_COLLECT_AHEAD: the scan the capture started)
-        std::lock_guard c(collect_mu);
-        s = collect_scan();
+    const auto t0 = std::chrono::steady_clock::now();
+    const bool took = collect_ahead_take(s);   // (RX_VK_COLLECT_AHEAD: the scan the capture started)
+    const int64_t waited = took ? std::chrono::duration_cast<std::chrono::nanoseconds>(std::chrono::steady_clock::now() - t0).count() : 0;
+    {   // (from taking the marks to marking the captured pages again: no capture scans in between, collect_mu)
+        std::lock_guard lk(collect_mu);
+        if (!s.ahead) {
+            const bool refused = s.refused;
+            s = collect_scan(false);
+            s.refused |= refused;
+        } else {   // (a scan run ahead: the pools with a write-back shadow scanned now, and what it left out that is left out no
+                   // longer scanned again, as of now)
+            uint64_t ver = 0;
+            const Ranges& owned_now = capture_ranges_merged(&ver);
+            const SkipList& mine = collect_skip_ranges(owned_now, ver);
+            const int from = s.nlists;
+            if (mine.shadowed_host.n) {
+                uint32_t* p = nullptr;
+                const int64_t k = host->collect_written_in(mine.shadowed_host.r.get(), (int)std::min(mine.shadowed_host.n, (size_t)INT32_MAX), &p);
+                s.add(p, k);
+            }
+            if (mine.built_ranges != s.skip->built_ranges || mine.built_shadows != s.skip->built_shadows)
+                collect_rescan(s, s.skip->ahead, mine.ahead);
+            collect_put_back(s, from, owned_now);
+        }
     }
     int64_t n = 0;
     for (int l = 0; l < s.nlists; l++) n += s.lists[l].n;
@@ -1203,7 +1288,8 @@ void memory_collect_written() {
         cc.calls++, cc.found += n, cc.put_back += s.put_back, cc.refused += s.refused, cc.lost += s.lost;
         if (s.skip) cc.outside++, cc.left_bytes += s.left_bytes;
         else cc.full++;
-        if (s.skip && cc.calls % 16 == 0) collect_found_note(s);   // (the kinds of the pages found)
+        if (s.ahead) cc.ahead++, cc.ahead_scan_ns += s.scan_ns, cc.ahead_wait_ns += waited;
+        if (s.skip && cc.calls % 16 == 0) collect_found_note(s), cc.sampled++;   // (the kinds of the pages found)
         if (cc.calls % 600 == 0) {
             logf("vk: writes collected (600 submits): %.1f pages a submit, %.1f of them in the captures' ranges (marks put back for "
                  "the next capture); scans: %lld outside the captures' ranges (%.0f MB a scan left out), %lld of every range (%lld "
@@ -1211,7 +1297,11 @@ void memory_collect_written() {
                  cc.found / 600.0, cc.put_back / 600.0, (long long)cc.outside,
                  cc.outside ? (double)cc.left_bytes / cc.outside / 1048576.0 : 0.0, (long long)cc.full, (long long)cc.refused,
                  (long long)cc.lost);
-            if (cc.outside) collect_outside_report(600 / 16);
+            if (collect_ahead_on())
+                logf("vk:   %lld of them run ahead on the collection's thread (RX_VK_COLLECT_AHEAD=1): %.3f ms a scan there, %.3f ms "
+                     "a collection waiting for it", (long long)cc.ahead, cc.ahead ? cc.ahead_scan_ns / 1e6 / cc.ahead : 0.0,
+                     cc.ahead ? cc.ahead_wait_ns / 1e6 / cc.ahead : 0.0);
+            if (cc.outside) collect_outside_report(cc.sampled);
             cc = CollectCounts{};
         }
     }

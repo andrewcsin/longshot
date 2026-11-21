@@ -7967,6 +7967,7 @@ void early_check_cpu_pages(const uint32_t* pages, int64_t n, bool full, uint32_t
     ec_reap();
 }
 uint32_t early_check_collect_begin() { return early_check_on() ? ++ec_full_begun : 0; }
+bool early_check_collecting() { return early_check_on(); }   // (longshot: RX_VK_COLLECT_AHEAD is not armed with it, vk_memory.cpp)
 
 bool replay_flush_upload(VkCommandBuffer cur) {
     if (!cur) return false;

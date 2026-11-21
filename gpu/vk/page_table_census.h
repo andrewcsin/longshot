@@ -103,14 +103,26 @@ inline PageCover page_table_cover(const uint64_t* entries, const PageTableRun* p
     if (gpu + (n - 1) < gpu || !address) return c.outside = true, c;
     const uint64_t first = gpu & ~0xFFFull, last = (gpu + n - 1) & ~0xFFFull, page0 = address - (gpu & 0xFFFull);
     c.pages = ((last - first) >> 12) + 1;
-    for (uint64_t p = 0; p < c.pages; p++) {
-        const int64_t i = page_table_index(first + (p << 12));
-        if (i < 0) return c.outside = true, c;
-        bool from_pending = false;
-        const uint64_t e = page_table_entry(entries, pending, npending, (uint64_t)i, &from_pending);
-        if (e == page0 + (p << 12)) continue;
-        c.wrong++;
-        if (e && from_pending) c.conflicts++;
+    const int64_t i0 = page_table_index(first), i1 = page_table_index(last);
+    if (i0 < 0 || i1 < 0 || (uint64_t)(i1 - i0) != c.pages - 1) return c.outside = true, c;   // (a window's end in between)
+    // (the entries first, a plain loop; then the pages a run not written yet gives otherwise, the latest run first: each page's
+    // last run decides it, as the submission writes them in order)
+    const uint64_t* at = entries + i0;
+    for (uint64_t p = 0; p < c.pages; p++) c.wrong += at[p] != page0 + (p << 12);
+    std::vector<uint64_t> done;   // (a bit a page of the range, once a later run has decided it)
+    for (size_t k = npending; k-- > 0;) {
+        const PageTableRun& r = pending[k];
+        const uint64_t lo = std::max<uint64_t>(r.first, (uint64_t)i0), hi = std::min<uint64_t>(r.first + r.count, (uint64_t)i1 + 1);
+        if (lo >= hi) continue;
+        if (done.empty()) done.assign((c.pages + 63) / 64, 0);
+        for (uint64_t i = lo; i < hi; i++) {
+            const uint64_t p = i - (uint64_t)i0;
+            if (done[p / 64] >> (p % 64) & 1) continue;
+            done[p / 64] |= 1ull << (p % 64);
+            const uint64_t want = page0 + (p << 12), e = r.address ? r.address + ((i - r.first) << 12) : 0;
+            c.wrong -= at[p] != want;
+            if (e != want) c.wrong++, c.conflicts += e != 0;
+        }
     }
     return c;
 }

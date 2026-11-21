@@ -566,15 +566,25 @@ VkBuffer guest_pages_buffer = VK_NULL_HANDLE;
 using TableRun = PageTableRun;   // (page_table_census.h: its host check reads them too)
 thread_local std::vector<TableRun> table_pending;
 thread_local bool table_defer = false;
-std::atomic<uint64_t> table_generation{1};   // (every change of the table, written or not yet: memory_table_cover's remembered checks)
+// (longshot, RX_VK_GP_TABLE) where the table changed: a generation stamped on each 64 KB of entries a write touches (16 entries), and
+// the highest of those on each 16 MB (4096 entries). memory_table_cover looks again only at what changed since it last found a
+// binding's entries right: an unchanged binding is a few reads, whatever its size
+std::atomic<uint32_t> table_generation{1};
+std::vector<std::atomic<uint32_t>> table_changed_64k((kPageTableEntries + 15) / 16), table_changed_16m((kPageTableEntries + 4095) / 4096);
+void table_mark_changed(uint64_t first, uint64_t count) {
+    if (!count) return;
+    const uint32_t g = table_generation.fetch_add(1, std::memory_order_relaxed) + 1;
+    for (uint64_t r = first / 16; r <= (first + count - 1) / 16; r++) table_changed_64k[r].store(g, std::memory_order_relaxed);
+    for (uint64_t r = first / 4096; r <= (first + count - 1) / 4096; r++) table_changed_16m[r].store(g, std::memory_order_relaxed);
+}
 void guest_pages_set(uint64_t lo, uint64_t hi, uint64_t address) {
     if (!guest_pages) return;
-    table_generation.fetch_add(1, std::memory_order_relaxed);
     // (on by default since 11-08: 14 of 14 starts without the device lost, against ~1 in 7 written at once; one-frame flashes
     // 0-1 bright / 4 dark in two 40 s Kokiri runs, as many as without it, and the same fps. One earlier run with 21 dark ones was
     // the runs' spread, not this)
     // (its windows, as spirv_emit_context.cpp reads them: page_table_census.h)
     page_table_runs(lo, hi, address, [](uint64_t first, uint64_t count, uint64_t at) {
+        table_mark_changed(first, count);
         if (table_defer) {
             table_pending.push_back({first, count, at});
             return;
@@ -589,18 +599,51 @@ VkDeviceAddress buffer_address(VkBuffer buffer);
 /// (longshot, RX_VK_GP_TABLE: page_table_census.h page_table_cover) A storage buffer bound at gpu, n bytes, that reads device address
 /// address: where the table does not give its pages that memory, the entries are written so (in this submission's table writes,
 /// as every change of the table). Then a stage that reads global memory through the table alone reads what the storage buffer
-/// search read. A range remembered with the table's generation is not looked at again until the table changes
+/// search read. A binding found right is remembered with the generation it was found at: next time only the 64 KB pieces of
+/// its range written since are looked at again, page by page
 TableCover memory_table_cover(uint64_t gpu, uint64_t n, uint64_t address) {
     if (!guest_pages) return TableCover::Outside;
-    struct Seen { uint64_t gpu, n, address, generation; };
-    static thread_local Seen seen[1024]{};
-    Seen& m = seen[((gpu >> 12) ^ (n >> 4) ^ (address >> 12)) & 1023];
-    const uint64_t generation = table_generation.load(std::memory_order_relaxed);
-    if (m.gpu == gpu && m.n == n && m.address == address && m.generation == generation) return TableCover::Held;
-    const PageCover c = page_table_cover(guest_pages, table_pending.data(), table_pending.size(), gpu, n, address);
-    if (c.outside) return TableCover::Outside;
+    n = std::max<uint64_t>(n, 1);
+    struct Seen { uint64_t gpu, n, address; uint32_t generation; TableCover how; };
+    static thread_local Seen seen[4096]{};
+    Seen& m = seen[((gpu >> 12) ^ (n >> 4) ^ (address >> 12) * 0x9E37u) & 4095];
+    const bool known = m.gpu == gpu && m.n == n && m.address == address && m.generation;
+    const uint32_t now = table_generation.load(std::memory_order_relaxed);
+    if (known && (m.how == TableCover::Outside || m.how == TableCover::Copy)) return m.how;   // (as before: it cannot be covered)
+    // (the pieces to look at: all of them the first time, else those written since m.generation)
+    PageCover c;
+    bool looked = false;
+    const uint64_t end = gpu + n;
+    if (end < gpu) return TableCover::Outside;
+    const auto look = [&](uint64_t lo, uint64_t hi) {
+        const PageCover k = page_table_cover(guest_pages, table_pending.data(), table_pending.size(), lo, hi - lo, address + (lo - gpu));
+        c.pages += k.pages, c.wrong += k.wrong, c.conflicts += k.conflicts, c.outside |= k.outside;
+        looked = true;
+    };
+    if (!known) {
+        look(gpu, end);
+    } else {
+        for (uint64_t at = gpu & ~0xFFFFull; at < end && !c.outside;) {   // (by 64 KB, skipping each 16 MB unchanged since)
+            const int64_t i = page_table_index(at);
+            if (i < 0) {
+                c.outside = true;
+                break;
+            }
+            if (table_changed_16m[(uint64_t)i / 4096].load(std::memory_order_relaxed) <= m.generation) {
+                at = (at & ~0xFFFFFFull) + (16ull << 20);
+                continue;
+            }
+            if (table_changed_64k[(uint64_t)i / 16].load(std::memory_order_relaxed) > m.generation)
+                look(std::max<uint64_t>(at, gpu), std::min<uint64_t>(at + (64ull << 10), end));
+            at += 64ull << 10;
+        }
+    }
+    if (c.outside) {
+        m = {gpu, n, address, now, TableCover::Outside};
+        return TableCover::Outside;
+    }
     if (!c.wrong) {
-        m = {gpu, n, address, generation};
+        m = {gpu, n, address, now, TableCover::Held};
         return TableCover::Held;
     }
     {
@@ -608,13 +651,16 @@ TableCover memory_table_cover(uint64_t gpu, uint64_t n, uint64_t address) {
         // (only a pool's memory or its mirror's: a binding served from a copy in the recording's stream (RX_VK_ASYNC_IMPORT) is
         // memory reused next submission, never an entry)
         const uint64_t guest = gpu < (1ull << 40) ? gpu : host->gpu_guest(gpu);
-        const Pool* p = guest ? pool_of(guest, std::max<uint64_t>(n, 1)) : nullptr;
+        const Pool* p = guest ? pool_of(guest, n) : nullptr;
         if (!p || (address != p->address + (guest - p->lo) &&
-                   !(p->mirror && address == buffer_address(p->mirror) + (guest - p->lo))))
+                   !(p->mirror && address == buffer_address(p->mirror) + (guest - p->lo)))) {
+            m = {gpu, n, address, now, TableCover::Copy};
             return TableCover::Copy;
-        guest_pages_set(gpu, gpu + std::max<uint64_t>(n, 1), address);
+        }
+        guest_pages_set(gpu, end, address);
     }
-    m = {gpu, n, address, table_generation.load(std::memory_order_relaxed)};
+    (void)looked;
+    m = {gpu, n, address, now, TableCover::Written};   // (from before the look: whatever was written since, its own write too, is looked at again)
     return c.conflicts ? TableCover::Conflict : TableCover::Written;
 }
 void memory_table_begin() {

@@ -50,6 +50,7 @@
 // in it); =alternate: every other frame the game's own upscale (a test's reference beside the engine's). (The names are
 // DLSS's from before FSR came: they apply to every engine of the chain, FSR 3.1 on it too.)
 #include "vk_temporal.h"
+#include "upscale_route.h"   // (the FPS counter footer's record of the gameplay upscale as drawn)
 
 #include <algorithm>
 #include <atomic>
@@ -222,9 +223,6 @@ struct State {
     // (the gameplay upscale's output, as last seen: the scene sizes the upscaler can take follow from it,
     // temporal_scene_size. Read on the game's draws without the lock)
     std::atomic<uint32_t> out_w{0}, out_h{0};
-    // (the gameplay upscale's input and output as last drawn, whatever draws it (the game's network, an engine, Off's stretch),
-    // and its frame: the FPS counter's render line, temporal_render_size. One word each, read without the lock)
-    std::atomic<uint64_t> drawn_sizes{0}, drawn_frame{0};
     std::atomic<uint64_t> last_frame{0};   // (the frame an engine last drew: read on the game's thread too)
     std::atomic<uint64_t> asked_frame{0};  // (longshot: the frame the game last asked for its gameplay upscale, temporal_scene_now)
     float last_jitter[2]{};   // (its camera's jitter: the frame before's, for the next one)
@@ -941,20 +939,15 @@ bool temporal_colour_pair(VkFormat input, VkFormat output) {
            temporal_scene_format(input);
 }
 
-// (size tracking also observes the game's PsychoV35 network, independent of engine support)
-static bool render_size_scene_format(VkFormat format) {
-    return format == VK_FORMAT_B10G11R11_UFLOAT_PACK32 ||
-           (format == VK_FORMAT_R16G16B16A16_SFLOAT && scene_tonemap_on());
-}
-
 void temporal_note_scene_draw(const Texture* color0, uint32_t width, uint32_t height, Texture* depth, uint64_t camera,
                               uint64_t camera_size) {
     // (only a size the gameplay upscale's output can come from: 1 to 3 times smaller. A smaller target with a camera (the
     // pause screen's model views, a reflection) is never the scene; one this size that is not either is left by the checks
     // below: the format, the camera's own size and perspective, the largest in the frame, and the upscale's input)
     if (!color0 || !depth || !camera || camera_size < 0x230 || !temporal_scene_size(width, height)) return;
-    // (also with the game's network: the FPS footer identifies fixed-share upscales by the scene's size)
-    if (!render_size_scene_format(color0->format)) return;
+    // (with the Upscaler Off too: its stretch takes the fixed shares' networks only with the frame's scene as their input)
+    // (and with no engine, for frame generation's inputs: temporal_fg_inputs)
+    if (!temporal_scene_format(color0->format) || (!temporal_wanted() && !temporal_off() && !temporal_fg_inputs())) return;
     State& s = st();
     std::lock_guard lk(s.mu);
     const uint64_t now = texture_frame_no();
@@ -989,42 +982,6 @@ void temporal_note_scene_draw(const Texture* color0, uint32_t width, uint32_t he
     if (s.pre_frame != now) s.pre = {}, s.pre_frame = now;
     s.pre_scene_frame.store(pre ? now : 0, std::memory_order_relaxed);
     s.pre_scene.store(pre ? color0 : nullptr, std::memory_order_relaxed);
-}
-
-/// The gameplay upscale's input (the 3D) and output (the picture) sizes, as it is asked for this frame
-static void note_drawn(const Texture* in, const Texture* out, uint32_t out_level) {
-    if (!in || !out) return;
-    State& s = st();
-    const uint64_t ow = std::max(1u, out->width >> out_level), oh = std::max(1u, out->height >> out_level);
-    s.drawn_sizes.store((uint64_t)(in->width & 0xFFFF) << 48 | (uint64_t)(in->height & 0xFFFF) << 32 | (ow & 0xFFFF) << 16 | (oh & 0xFFFF),
-                        std::memory_order_relaxed);
-    s.drawn_frame.store(texture_frame_no(), std::memory_order_relaxed);
-}
-
-void temporal_note_render_size(bool known, const Texture* in, const Texture* out, uint32_t out_level) {
-    if (!in || !out || (!known && (in->format != out->format || !render_size_scene_format(in->format)))) return;
-    const uint32_t ow = std::max(1u, out->width >> out_level), oh = std::max(1u, out->height >> out_level);
-    if (ow < in->width || oh < in->height || (!known && ow <= in->width)) return;
-    State& s = st();
-    std::lock_guard lk(s.mu);
-    note_output(out, out_level);
-    const Camera& c = s.cam;
-    if (known || (c.valid && texture_frame_no() - c.frame <= 1 && in->width == c.width && in->height == c.height))
-        note_drawn(in, out, out_level);
-}
-
-bool temporal_render_size(uint32_t* rw, uint32_t* rh, uint32_t* ow, uint32_t* oh) {
-    const State& s = st();
-    const uint64_t at = s.drawn_frame.load(std::memory_order_relaxed), v = s.drawn_sizes.load(std::memory_order_relaxed);
-    if (!at || !v || texture_frame_no() - at > 30) return false;   // (no gameplay upscale for half a second: a menu, a movie)
-    *rw = (uint32_t)(v >> 48), *rh = (uint32_t)(v >> 32 & 0xFFFF), *ow = (uint32_t)(v >> 16 & 0xFFFF), *oh = (uint32_t)(v & 0xFFFF);
-    return true;
-}
-
-bool temporal_engine_drew() {
-    const State& s = st();
-    const uint64_t last = s.last_frame.load(std::memory_order_relaxed);
-    return temporal_mode() != ur::GAME && last && texture_frame_no() - last <= 30;
 }
 
 bool temporal_scene_size(uint32_t width, uint32_t height) {
@@ -1352,6 +1309,14 @@ bool stretch_record(VkCommandBuffer cmd, VkImageView in_view, const Texture* out
     return true;
 }
 
+/// (the FPS counter's footer, upscale_route.h) An engine or Off's stretch recorded the picture: rw x rh of the 3D into ow x oh
+static void route_drawn(upscale_route::Route route, int engine, uint32_t rw, uint32_t rh, uint32_t ow, uint32_t oh) {
+    if (!upscale_route::wanted()) return;
+    upscale_route::Sample r;
+    r.route = route, r.engine = engine, r.in_w = rw, r.in_h = rh, r.out_w = ow, r.out_h = oh;
+    upscale_route::publish(r);
+}
+
 /// The Upscaler's Off: the gameplay upscale's input stretched into its output, in place of the network (temporal_upscale's
 /// dispatches, found the same way). known: one of the gameplay networks by its key; else a network of that shape, taken only
 /// when its input is this frame's scene (the camera temporal_note_scene_draw took) and its output the picture. true: written
@@ -1387,6 +1352,7 @@ bool stretch(VkCommandBuffer cmd, uint64_t key, bool known, Texture* in, VkImage
         logf("vk: upscaler: Off: network %016llx left out, its input stretched linearly (%ux%u -> %ux%u), %s output",
              (unsigned long long)key, in->width, in->height, ow, oh, rgba ? "RGBA16F" : "packed");
     }
+    route_drawn(upscale_route::Route::Stretch, ur::OFF, in->width, in->height, ow, oh);
     return true;
 }
 
@@ -1766,6 +1732,7 @@ bool draw_engine(VkCommandBuffer cmd, State& s, int mode, const Camera& cam, uin
         if (route_told(s, engine.e, true))
             logf("vk: NVIDIA DLAA draws before the game's bloom and tone map: %ux%u, at program %016llx", rw, rh,
                  (unsigned long long)key);
+        route_drawn(upscale_route::Route::Engine, mode, rw, rh, rw, rh);
         return true;
     }
     if (s.reason) logf("vk: %s draws the upscale again (frame %llu)", engine.e->name, (unsigned long long)now);
@@ -1777,6 +1744,7 @@ bool draw_engine(VkCommandBuffer cmd, State& s, int mode, const Camera& cam, uin
     if (route_told(s, engine.e, false))
         logf("vk: %s draws OoT's upscale: %ux%u -> %ux%u%s", name_of(mode), rw, rh, ow, oh,
              show_motion ? " (its motion shown)" : "");
+    route_drawn(upscale_route::Route::Engine, mode, rw, rh, ow, oh);
     return true;
 }
 }  // namespace

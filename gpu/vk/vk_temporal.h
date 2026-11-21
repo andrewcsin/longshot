@@ -43,8 +43,6 @@ bool temporal_full_scale();
 /// `camera` (its size): the camera of the frame, when that buffer holds one
 void temporal_note_scene_draw(const Texture* color0, uint32_t width, uint32_t height, Texture* depth, uint64_t camera,
                               uint64_t camera_size);
-/// Record the gameplay upscale's sizes for the FPS footer, before any upscaler takes the dispatch.
-void temporal_note_render_size(bool known, const Texture* in, const Texture* out, uint32_t out_level);
 /// Whether a target of width x height can be the scene the gameplay upscale takes (1 to 3 times smaller than its output, as
 /// last seen; dlss_checks.h scene_size_fits): the camera, the actor motion and RX_VK_DLSS_TRACE take only those
 bool temporal_scene_size(uint32_t width, uint32_t height);
@@ -121,12 +119,6 @@ void temporal_note_present(uint32_t width, uint32_t height);
 /// scene now, whether or not an engine then drew it (failed, refused, not this frame). Not in its own menus, movies and
 /// loading screens. Without the lock (an atomic frame number)
 bool temporal_scene_now();
-/// (longshot) The gameplay upscale's input (the 3D's size) and output (the picture's), as last drawn by whatever draws it: the
-/// FPS counter's render line. False when none was in the last 30 frames (menus, movies, loading screens). Without the lock
-bool temporal_render_size(uint32_t* rw, uint32_t* rh, uint32_t* ow, uint32_t* oh);
-/// (longshot) Whether the chain's engine (temporal_mode: DLSS, FSR 4, XeSS, FSR 3.1 on the chain) drew the picture in the last 30
-/// frames: where it failed or refused, the game's network drew it. Without the lock
-bool temporal_engine_drew();
 void temporal_reset_failure();
 
 /// For the renderer's status line (vk_replay.cpp status_tick): while an engine draws, its details since the last call into b

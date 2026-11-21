@@ -55,6 +55,7 @@
 #include "vk_fsr4.h"
 #include "vk_xess.h"
 #include "vk_temporal.h"
+#include "upscale_route.h"   // (the FPS counter footer's record of the gameplay upscale as drawn)
 #include "vk_reflex.h"
 #include "vk_antilag.h"
 #include "upscaler_rows.h"
@@ -1011,7 +1012,6 @@ void save() {
             mine |= key == "mesh_shaders";
             // (and the VRAM budget row's, removed: one rule by the card, texture_budget.h and mirror_budget.h)
             mine |= key == "vram_budget";
-            mine |= key == "cpu_and_gpu_lines";   // (migrated to the three footer toggles on load)
             mine |= key == "gpu_device_id";   // (the GPU device row's card: written below)
             for (const Row& r : rows)
                 if (!mine && r.value && key == ini_key(r)) mine = true;
@@ -3124,52 +3124,17 @@ static std::string hardware_gpu_name(std::string t) {
     return t;
 }
 
-static_assert(sizeof opts.fps_dev_show / sizeof *opts.fps_dev_show == fps_stats::kDevLines + 3,
+static_assert(sizeof opts.fps_dev_show / sizeof *opts.fps_dev_show == fps_stats::kDevLines + 2,
               "a details page toggle for each Dev line and the footer's CPU, GPU and driver, and render lines");
 
-/// The FPS counter's footer lines under the driver: the size the 3D is drawn at, of the picture's (the gameplay upscale's
-/// input and output, as last drawn: vk_temporal.cpp temporal_render_size), then what scales it up and what anti-aliases it,
-/// both from the Upscaler row as it runs (upscaler()): the game's own network does both; DLSS, FSR and XeSS scale with their
-/// Render resolution mode and anti-alias; DLAA, FSR 4's and XeSS's Native AA (and FSR 3.1 at 100%) only anti-alias, at full
-/// size; Off stretches with no anti-aliasing. An engine on the frame chain that has not drawn lately (it failed or refused: the
-/// game's network drew instead) is said as not running. "-" for the size outside play (menus, movies, loading)
+/// Whether the FPS counter's footer shows its render lines (Dev, or the version and hardware at every level, with the Render
+/// lines row on): vk_temporal.cpp and vk_draw.cpp note the gameplay upscale's sizes only then
+/// The FPS counter's footer lines under the driver: the gameplay upscale as it was last drawn (upscale_route.h, published by
+/// whichever path drew it, within the last half second), with the Upscaler and Render resolution rows for what was asked for
 static void fps_render_lines(std::string out[2]) {
-    // Footer text stays in English so screenshots and bug reports use the same terms in every language.
-    uint32_t rw = 0, rh = 0, ow = 0, oh = 0;
-    char b[96];
-    const bool in_play = temporal_render_size(&rw, &rh, &ow, &oh) && ow && oh;
-    if (in_play) {
-        const int share = (int)std::lround(100.0 * rw / ow);
-        if (rw == ow && rh == oh) snprintf(b, sizeof b, "Render %ux%u (native)", rw, rh);
-        else snprintf(b, sizeof b, "Render %ux%u (%d%%) to %ux%u", rw, rh, share, ow, oh);
-        out[0] = b;
-    } else {
-        out[0] = "Render -";
-    }
-    static const char* const name[ur::kUpscalers] = {"Game's own", "DLSS", "DLAA", "FSR 3.1", "FSR 4", "FSR 4 Native AA", "Off",
-                                                     "XeSS", "XeSS Native AA"};
-    const int up = std::clamp(upscaler(), 0, ur::kUpscalers - 1);
-    const bool fsr3_native = up == ur::FSR3 && ur::percent(opts.resolution) == 100;
-    std::string scale, aa;
-    const bool on_chain = up != ur::GAME && up != ur::OFF && (up != ur::FSR3 || fsr3_on_chain());
-    if (in_play && on_chain && !temporal_engine_drew()) {
-        scale = aa = std::string("the game's network (") + name[up] + " not running)";
-    } else if (up == ur::GAME) {
-        scale = "the game's network", aa = "the game's network";
-    } else if (up == ur::OFF) {
-        scale = in_play && rw == ow && rh == oh ? "none (native)" : "Off (stretched)", aa = "none";
-    } else if (ur::full_scale(up) || fsr3_native) {
-        scale = "none (native)", aa = fsr3_native ? "FSR 3.1 Native AA" : name[up];
-    } else {
-        const char* mode = ur::percent(opts.resolution) == 0 ? "Auto"
-                           : ur::is_xess(up)                  ? ur::xess_mode_name(opts.resolution)
-                                                              : ur::dlss_mode_name(opts.resolution);
-        char m[16];
-        if (!mode) snprintf(m, sizeof m, "%d%%", ur::percent(opts.resolution)), mode = m;
-        scale = std::string(name[up]) + " " + mode, aa = name[up];
-    }
-    out[1] = "Upscaler " + scale;
-    if (scale != aa) out[1] += ", AA " + aa;
+    upscale_route::Sample r;
+    const bool drawn = upscale_route::latest(&r, fps_stats::kSecond / 2);
+    upscale_route::footer_lines(drawn ? &r : nullptr, std::clamp(upscaler(), 0, ur::kUpscalers - 1), opts.resolution, out);
 }
 
 /// The FPS counter's scale (pixels per point): the menu's with Auto; else a fixed one, Small, Medium and Large the counter's
@@ -3242,12 +3207,14 @@ void draw_fps(ui::Ctx& c, bool under_banner) {
     int foot_lines[6], foot = 0;
     if (footer) {
         foot_lines[foot++] = 0;
-        if (opts.fps_dev_show[fs::kDevLines]) foot_lines[foot++] = 1;
-        if (opts.fps_dev_show[fs::kDevLines + 1]) foot_lines[foot++] = 2, foot_lines[foot++] = 3;
-        if (opts.fps_dev_show[fs::kDevLines + 2]) foot_lines[foot++] = 4, foot_lines[foot++] = 5;
+        if (opts.fps_dev_show[fs::kDevLines]) foot_lines[foot++] = 1, foot_lines[foot++] = 2, foot_lines[foot++] = 3;
+        if (opts.fps_dev_show[fs::kDevLines + 1]) foot_lines[foot++] = 4, foot_lines[foot++] = 5;
     }
-    const bool render_lines = footer && opts.fps_dev_show[fs::kDevLines + 2];
     if (foot) h += 6 * s + foot * lh;
+    // (a column taller than the window gives up the footer's last lines first, the render lines, then the hardware's: the
+    // counter's own numbers keep their place at either anchor)
+    while (foot > 1 && h > c.h - 2 * c.safe) foot--, h -= lh;
+    const bool render_lines = std::find(foot_lines, foot_lines + foot, 4) != foot_lines + foot;
     const float edge = left ? c.safe : c.w - c.safe;
     const float top = bottom ? c.h - c.safe - h : under_banner && !tune_mode && page != 5 && !beside ? banner_h(c) + 10 * s : c.safe;
     // (x for a width at the column's edge)
@@ -3316,6 +3283,7 @@ void draw_fps(ui::Ctx& c, bool under_banner) {
             fit[4] = shorten(fit_lines[0], gw), fit[5] = shorten(fit_lines[1], gw);
         }
         if (render_lines) {   // (the render size and the upscaler change in play: made again when their text does)
+            upscale_route::want();   // (the drawing paths publish what they drew while this shows)
             static int64_t render_at = 0;
             const int64_t now_at = fps_clock();
             if (!render_at || now_at < render_at || now_at - render_at >= fs::kSecond / 4) {
@@ -3560,8 +3528,8 @@ void draw_fps(ui::Ctx& c, bool under_banner) {
     c.d->AddLine(ImVec2(x0, std::floor(by + 3 * s) + 0.5f), ImVec2(x1, std::floor(by + 3 * s) + 0.5f), ui::rgba(255, 255, 255, 40), std::max(1.0f, s));
     by += 6 * s;
     const ImU32 red = ui::rgba(240, 100, 85);
-    cell(0, 0, false, "Shaders built", fps_built_text, strcmp(fps_built_text, "0") ? red : dim);
-    cell(1, 0, false, "Draws left out", fps_left_text, strcmp(fps_left_text, "0") ? red : dim);
+    cell(0, 0, false, i18n::tr("Shaders built"), fps_built_text, strcmp(fps_built_text, "0") ? red : dim);
+    cell(1, 0, false, i18n::tr("Draws left out"), fps_left_text, strcmp(fps_left_text, "0") ? red : dim);
     by += lh;
     if (level < fs::kDev || !dev_shown) return;
     // (Dev: the renderer's own numbers, for debugging; those the details page leaves on)
@@ -3740,8 +3708,6 @@ void menu_init() {
         bool v2 = false;
         int version = 0;
         int old_dynres = -1;   // (the row before Resolution: 0, the full scale, is its 100%; 1 is Auto)
-        int old_fps_hardware = -1;
-        bool fps_footer_saved[3] = {};
         bool menu_auto = false;   // (menu_size=0, the Menu size Auto there was before: Medium, not the Small the row's clamp gives)
         while (fgets(line, sizeof line, f)) {
             if (!strchr(line, '\n') && !feof(f)) {
@@ -3772,10 +3738,6 @@ void menu_init() {
             v2 |= !strcmp(line, "options_version");
             if (!strcmp(line, "options_version")) version = atoi(eq + 1);
             if (!strcmp(line, "dynamic_resolution")) old_dynres = atoi(eq + 1);
-            if (!strcmp(line, "cpu_and_gpu_lines")) old_fps_hardware = std::min(std::max(atoi(eq + 1), 0), 1);
-            if (!strcmp(line, "cpu_line")) fps_footer_saved[0] = true;
-            if (!strcmp(line, "gpu_and_driver_lines")) fps_footer_saved[1] = true;
-            if (!strcmp(line, "render_lines")) fps_footer_saved[2] = true;
             if (!strcmp(line, "menu_size") && atoi(eq + 1) == 0) menu_auto = true;
             if (!strcmp(line, "auto_for")) auto_for = strtoull(eq + 1, nullptr, 16);
             if (!strcmp(line, "gpu_device_id")) gpu_saved_card.assign(eq + 1, strcspn(eq + 1, " \t\r\n"));   // (menu_set_gpu_count)
@@ -3795,10 +3757,6 @@ void menu_init() {
             if (!strcmp(line, "fullscreen_monitor_name")) monitor_saved_name = output_name_key(eq + 1);
         }
         fclose(f);
-        // (the former combined row controlled all three; individually saved choices take precedence)
-        if (old_fps_hardware >= 0)
-            for (int i = 0; i < 3; i++)
-                if (!fps_footer_saved[i]) opts.fps_dev_show[fps_stats::kDevLines + i] = old_fps_hardware;
         // (the saved microphone by its name, not its place; the host told the row's choice. Off or the default: no list, no SDL
         // audio at the start)
         refresh_outputs();

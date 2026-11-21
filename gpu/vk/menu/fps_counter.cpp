@@ -142,25 +142,19 @@ MENU_MODULE(fps_counter) {
               .value = &opts.fps_dev_show[10],
               .lo = 0, .hi = 1,
               .preset_exempt = true})
-        .row({.key = "cpu_line",
-              .label = "CPU line",
+        .row({.key = "cpu_and_gpu_lines",
+              .label = "CPU and GPU lines",
               .help = kFpsDevLineHelp,
               .kind = menu::Kind::Toggle,
               .value = &opts.fps_dev_show[11],
               .lo = 0, .hi = 1,
               .preset_exempt = true})
-        .row({.key = "gpu_and_driver_lines",
-              .label = "GPU and driver lines",
-              .help = kFpsDevLineHelp,
-              .kind = menu::Kind::Toggle,
-              .value = &opts.fps_dev_show[12],
-              .lo = 0, .hi = 1,
-              .preset_exempt = true})
         .row({.key = "render_lines",
               .label = "Render lines",
-              .help = kFpsDevLineHelp,
+              .help = "Whether the FPS counter's footer shows the resolution the 3D is drawn at and what upscales it, as the last "
+                      "frame drew them.",
               .kind = menu::Kind::Toggle,
-              .value = &opts.fps_dev_show[13],
+              .value = &opts.fps_dev_show[12],
               .lo = 0, .hi = 1,
               .preset_exempt = true});
 }

@@ -141,6 +141,20 @@ export default {
     assert.equal(game.ui.commits, idle, "closed, it costs no batch");
   },
 
+  "the debug page with no Link (the game paused, a map loading): every enemy, distances unknown, and it says why": async (game, assert) => {
+    game.enterMap("test-field");
+    game.setActor("a", { type: "Enemy_Octorok", life: 8, maxLife: 8, position: { x: 0, y: 0, z: -5 } });
+    game.setActor("far", { type: "Enemy_Keese", life: 2, maxLife: 2, position: { x: 0, y: 0, z: -60 } });
+    await game.frames(3);
+    game.setPlayer(null);
+    await game.frames(2);
+    game.ui.openDebugPage("mods");
+    await game.frames(2);
+    const table = game.ui.text(game.ui.debugPage()!.root);
+    assert.match(table, /Octorok \? 8\/8 no/);
+    assert.match(table, /Keese \? 2\/2 no/, "the unlabelled too: with no Link none can be labelled");
+    assert.match(table, /Link is not in play/);
+  },
   "the debug page's key: none until the player sets one; then it opens the page in play, and closes it to the game": async (game, assert) => {
     game.enterMap("test-field");
     await game.frames(2);

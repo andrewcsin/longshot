@@ -62,7 +62,22 @@ static float getf(uint64_t a) { float v; memcpy(&v, mem + (a - BASE), 4); return
 static int near(float a, float b) { return a > b - 0.01f && a < b + 0.01f; }
 static Ctx c;
 volatile uint32_t hos_wide_keep_mask;
-A64Fn a64_lookup(uint64_t addr) { (void)addr; return NULL; }
+static float packed_width[3], packed_x[3], packed_uv[3][4];
+static uint64_t drawn_constants[2];
+static int pack_count, draw_count;
+static void fixture_pack(Ctx *ctx) {
+    const int i = pack_count++;
+    CHECK(i < 3);
+    packed_width[i] = getf(ctx->x[0] + REC_SIZE);
+    packed_x[i] = getf(ctx->x[0] + REC_MTX + 12);
+    for (int k = 0; k < 4; k++) packed_uv[i][k] = getf(ctx->x[0] + REC_UV[0] + 4 * k);
+    for (int k = 0; k < 3; k++) put64(ctx->x[8] + 8 * k, 100 + 10 * i + k);
+}
+static void fixture_draw(Ctx *ctx) {
+    CHECK(draw_count < 2);
+    drawn_constants[draw_count++] = recomp_load64(ctx, ctx->x[0] + 0x48);
+}
+A64Fn a64_lookup(uint64_t addr) { return addr == SPLIT_PACK ? fixture_pack : addr == SPLIT_DRAW ? fixture_draw : NULL; }
 #define LAYOUT (BASE + 0x100)
 #define WORLD (BASE + 0x300)
 #define STATUS (BASE + 0x500)
@@ -262,7 +277,11 @@ int main(int argc, char **argv) {
         layout_named(PLUS, "PlusMenu_00");
         /* (the pause menu: its pages along a strip, 4280 apart, spaced wider by twice the extra width) */
         const uint64_t proot = pane_in(PLUS, 40, "RootPane", 0, 0, 1, 0), strip = pane_in(PLUS, 41, "N_MenuChange_00", 0, 0, 1, 0),
-                       page0 = pane_in(PLUS, 42, "N_Page_00", 0, 0, 1, 0), page1 = pane_in(PLUS, 43, "N_Page_01", 4280, 0, 1, 0);
+                       page0 = pane_in(PLUS, 42, "N_Page_00", 0, 0, 1, 0), page1 = pane_in(PLUS, 43, "N_Page_01", 4280, 0, 1, 0),
+                       split = pane_in(PLUS, 54, "P_MenuBg_00", 4280, 3840, 1, 1);
+#define LIST (BASE + 0x4e00)
+        layout_named(LIST, "PaShortCutSlideList_00");
+        const uint64_t list = pane_in(LIST, 55, "N_SlideList_00", 0, 3840, 1, 7);
         /* (a list inside a scissor: the scissor moves with the list, which is then moved once, not cut off at the scissor's old edge) */
         const uint64_t sc = pane_in(MENU, 46, "S_List_00", -1060, 1600, 1, 4), grp = pane_in(MENU, 47, "N_List_00", -1060, 0, 1, 0),
                        bg = pane_in(MENU, 48, "P_ListBg_00", -1060, 1600, 1, 1);
@@ -274,8 +293,26 @@ int main(int argc, char **argv) {
                 place(oroot, 0, 0); place(oback, oroot, 1626);
                 place(lroot, 0, 0); place(lcover, lroot, 0); place(licon, lroot, 1778);
                 msc = place(sc, mroot, -1060) + 1060, place(grp, sc, -1060 + msc), mbg = place(bg, grp, -1060 + msc) + 1060;
-                place(proot, 0, 0); place(strip, proot, 0); place(page0, strip, 0); place(page1, strip, 4280); }
+                place(proot, 0, 0); place(strip, proot, 0); place(page0, strip, 0); place(page1, strip, 4280); place(split, strip, 4280); }
             if (!pass) {
+                hos_wide_ui_built(&c, LIST);
+                CHECK(near(getf(list + PANE_W), 3840 / hos_wide_squeeze));
+                hos_wide_ui_built(&c, LIST);   /* construction called twice must not compound the width */
+                CHECK(near(getf(list + PANE_W), 3840 / hos_wide_squeeze));
+                const uint64_t stack = BASE + 0x20000, drawer = BASE + 0x21000, info = BASE + 0x22000, rec = stack + REC_AT;
+                putf(rec + REC_SIZE, 3840), putf(rec + REC_MTX, 1);
+                put32(rec + REC_TEXTURES, 1);
+                putf(rec + REC_UV[0], 0), putf(rec + REC_UV[0] + 4, 0);
+                putf(rec + REC_UV[0] + 8, 1), putf(rec + REC_UV[0] + 12, 0);
+                c.x[19] = drawer, c.x[20] = split, c.x[23] = info, c.x[31] = stack;
+                hos_wide_ui_bg(&c);
+                CHECK(pack_count == 3 && near(packed_width[0], 1920) && near(packed_width[1], 2 * extra) && near(packed_width[2], 1920));
+                CHECK(near(packed_x[0], 960 + extra) && near(packed_x[1], 0) && near(packed_x[2], -960 - extra));
+                CHECK(near(packed_uv[0][0], 0.5f) && near(packed_uv[0][2], 1) && near(packed_uv[1][0], 0.5f) && near(packed_uv[1][2], 0.5f) && near(packed_uv[2][0], 0) && near(packed_uv[2][2], 0.5f));
+                put64(drawer + 0x48, 120), put64(drawer + 0x50, 121), put64(drawer + 0x58, 122);
+                c.x[0] = drawer;
+                hos_wide_ui_bg_draw(&c);
+                CHECK(draw_count == 2 && drawn_constants[0] == 100 && drawn_constants[1] == 110 && recomp_load64(&c, drawer + 0x48) == 120);
                 CHECK(getf(page0 + 0x4c) == 0 && near(getf(page1 + 0x4c), 4280 + 2 * extra));
                 CHECK(near(getf(oback + 0x4c), 1626 + extra) && !(hos_wide_keep_mask & 0x10u));   /* (squeezed with the menus, not kept) */
                 CHECK(near(msc, -extra) && near(mbg, -extra));
@@ -283,6 +320,8 @@ int main(int argc, char **argv) {
                 CHECK(near(getf(mleft + 0x4c), -1920 - extra));
                 CHECK(near(drawn_width(mback), 3840 / hos_wide_squeeze));
             } else {
+                place(list, 0, 0);
+                CHECK(near(getf(list + PANE_W), 3840));
                 CHECK(getf(mleft + 0x4c) == -1920 && drawn_width(mback) == 3840 && getf(page1 + 0x4c) == 4280);
                 CHECK(getf(oback + 0x4c) == 1626);   /* (kept whole: the game's) */
                 CHECK(msc == 0 && mbg == 0);
@@ -370,7 +409,8 @@ def main():
         cc = subprocess.run([a.cc, "-std=c11", "-O1", "-include", ENV_ON_H, "-Wall", "-Wno-unused-function", "-o", str(exe), str(c), "-lm"],
                             capture_output=True, text=True)
         check(cc.returncode == 0, "fixture did not compile:\n" + cc.stdout + cc.stderr)
-        env = {k: v for k, v in os.environ.items() if k not in ("HOS_WIDE_UI", "HOS_WIDE_KEEP")}
+        env = {k: v for k, v in os.environ.items() if k not in ("HOS_WIDE_UI", "HOS_WIDE_KEEP", "HOS_WIDE_UI_LOG",
+                                                                  "HOS_HUD_MAX_RATIO", "HOS_HUD_FULL_RATIO")}
         for case, extra in (((), {}), (("hud-off",), {"HOS_WIDE_UI": "0"}), (("keep",), {"HOS_WIDE_KEEP": "15"})):
             run = subprocess.run([str(exe), *case], capture_output=True, text=True, env={**env, **extra})
             check(run.returncode == 0, "fixture %s failed:\n" % " ".join(case) + run.stdout + run.stderr)

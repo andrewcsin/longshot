@@ -16,10 +16,10 @@ void hos_log(const char *fmt, ...) { (void)fmt; }
 static int menu_volume = -1, menu_sync = -1000, menu_class[12] = {-1, -1, -1, -1, -1, -1, -1, -1, -1, -1, -1, -1};
 static int menu_headphones = -1, menu_headphone_volume = -1;
 int rx_option(int id, int otherwise) {
-    /* (gpu/vk/vk_api.h's numbers: the volume 100, the classes 101 to 112, the sync 113, the headphones 114 and 115) */
-    if (id == 113) return menu_sync == -1000 ? otherwise : menu_sync;   /* (the sync goes below 0: -1000 is "no renderer yet") */
-    const int v = id == 100 ? menu_volume : id >= 101 && id < 113 ? menu_class[id - 101]
-                : id == 114 ? menu_headphones : id == 115 ? menu_headphone_volume : -2;
+    /* (gpu/vk/vk_api.h's numbers: the volume 140, the classes 141 to 152, the sync 153, the headphones 154 and 155) */
+    if (id == 153) return menu_sync == -1000 ? otherwise : menu_sync;   /* (the sync goes below 0: -1000 is "no renderer yet") */
+    const int v = id == 140 ? menu_volume : id >= 141 && id < 153 ? menu_class[id - 141]
+                : id == 154 ? menu_headphones : id == 155 ? menu_headphone_volume : -2;
     CHECK(v != -2);
     return v < 0 ? otherwise : v;
 }

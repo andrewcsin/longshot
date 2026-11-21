@@ -16,6 +16,9 @@ compiler links it (a use of freed memory then stops the run, where without it th
   call rejects, where the game hung for good;
 - a mod's frame budget (8 ms of CPU) holds during the frame, not only after it: of ten callbacks of 4 ms each in one frame,
   those past the budget are cut short or not run, where all ten ran (40 ms) and the frame faulted after;
+- longshot/files (host/modapi/files.c) refuses the names a mod's own file reads refuse (loader.c part_ok): a Windows
+  device (CON, NUL, COM1, with an extension too) and a part that ends with '.' or a space, on every OS, so a path that is
+  refused on Windows is refused on Linux too;
 
     python -I tests/test_mods_hardening.py [--cc gcc] [--only <check name part>]
 """
@@ -237,7 +240,25 @@ def check_frame_budget(exe, tmp, c):
     c.eq("frame budget: one fault for the frame", [l for l in lines if l.startswith("faults")], ["faults local/frame 1 0"])
 
 
-CHECKS = (check_confined, check_registry_moves, check_one_id_two_copies, check_export_deadlines, check_frame_budget)
+FILES_NAMES = r"""
+import log from "longshot/log";
+import files from "longshot/files";
+for (const p of ["data/CON", "nul.json", "data/COM1.txt", "a./b.json", "data/x. ", "data/fine.json"]) {
+  try { log.info(p + " " + files.exists(p)); } catch (e) { log.info(p + " " + e.name); }
+}
+"""
+
+
+def check_files_names(exe, tmp, c):
+    lines = modrt.run_direct(exe, tmp, "names", FILES_NAMES, grant=(), imports=False)
+    c.eq("files: device names and parts ending with '.' or ' ' refused as part_ok refuses them",
+         modrt.mod_lines(lines, "local/names"),
+         ["data/CON ArgumentError", "nul.json ArgumentError", "data/COM1.txt ArgumentError", "a./b.json ArgumentError",
+          "data/x.  ArgumentError", "data/fine.json false"])
+
+
+CHECKS = (check_confined, check_registry_moves, check_one_id_two_copies, check_export_deadlines, check_frame_budget,
+          check_files_names)
 
 
 def main():

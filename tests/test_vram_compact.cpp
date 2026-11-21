@@ -41,8 +41,14 @@ int main() {
         CHECK(held_budget(big, total, 6128 * MB, 0, a, 80) < total);                    // (the hold's line takes some)
         CHECK(held_budget(big, total, 6128 * MB, 0, a, 80) == total - (6128 * MB - a / 100 * 80) / 4);   // (damped, no floor)
         CHECK(held_budget(big, total, 6128 * MB, 0, a, 80, 2600 * MB) < total);         // (the dynamic floor gives way too)
+        CHECK(count_line_floor(6128 * MB, a) == 0);                                     // (and the 97% rule's floor)
+        CHECK(floor_within(2600 * MB, 6128 * MB, a) == 0);
         // within the allowance the floors hold as before: the working set is not ratcheted down
+        CHECK(count_line_floor(5100 * MB, a) == 1800 * MB);
+        CHECK(count_line_floor(a, a) == 1800 * MB);                                     // (at it, not past)
+        CHECK(floor_within(2600 * MB, 5100 * MB, a) == 2600 * MB);
         CHECK(held_budget(big, total, 5100 * MB, 0, a, 80) == 1800 * MB);               // (clamped at the floor, as before)
+        CHECK(floor_within(1800 * MB, 6128 * MB, 0) == 1800 * MB);                      // (no allowance known: as it was)
     }
     CHECK(held_budget(budget, 5600 * MB, 100 * MB, 215 * MB, allowed, 85) == budget);           // (more to give back than is used)
     // the hold's pass keeps a live texture used in the last ten seconds: the eviction's own 60 presents is not enough for it

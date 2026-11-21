@@ -464,13 +464,23 @@ static int spin_begin(Obj *o, int *misses) {
     if (hos_spin_ns() <= 0) return 0;
     int adaptive = __atomic_load_n(&spin_adaptive, __ATOMIC_RELAXED);
     if (adaptive < 0) {
+#ifdef HOS_TEST_SPIN_LOCK_TIME
+        const int64_t lock_start = hos_now_ns();
+#endif
         AcquireSRWLockExclusive(&spin_adaptive_lock);
+#ifdef HOS_TEST_SPIN_LOCK_TIME
+        const int64_t lock_wait = hos_now_ns() - lock_start;
+#endif
         adaptive = __atomic_load_n(&spin_adaptive, __ATOMIC_RELAXED);
         if (adaptive < 0) {
             adaptive = !env_on("HOS_SPIN_ALWAYS");
             __atomic_store_n(&spin_adaptive, adaptive, __ATOMIC_RELAXED);
         }
         ReleaseSRWLockExclusive(&spin_adaptive_lock);
+#ifdef HOS_TEST_SPIN_LOCK_TIME
+        /* Test builds only: one line per cold acquisition, outside the lock and before this thread spins. */
+        hos_log("spin: cold lock wait %lld ns", (long long)lock_wait);
+#endif
     }
     *misses = __atomic_load_n(&o->spin_misses, __ATOMIC_RELAXED);
     return !(adaptive && *misses >= 4 && (__atomic_add_fetch(&o->spin_waits, 1, __ATOMIC_RELAXED) & 31));

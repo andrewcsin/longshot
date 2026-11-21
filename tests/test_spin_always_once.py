@@ -4,7 +4,7 @@ host/nn_os_sync.c's spin_begin (x86-64: before an event, queue or mutex wait sle
 spins keep missing (4 misses: one wait in 32 spins) unless HOS_SPIN_ALWAYS is on. It reads the switch at the first spin.
 The fixture runs the real spin_begin cut from the source (tests/srccut.py), with longshot_env.h's env_on, over a stub
 spin length (hos_spin_ns: 20 us); getenv is the fixture's, which counts the reads of the switch and holds each read until
-every racing thread has come to read it (or 300 ms passed), so threads that would read it at once do. One child process
+every racing thread has reached the cold lock or getenv. A missed rendezvous fails the fixture. One child process
 per case, with HOS_SPIN_ALWAYS set in the child's environment:
 
   - unset, 0, off: adaptive: an object with 4 misses spins at 2 of 64 waits; 1, yes: every one of the 64; the switch read
@@ -15,8 +15,12 @@ per case, with HOS_SPIN_ALWAYS set in the child's environment:
 
 Skipped (exit 0) on a host that is not x86-64 (spin_begin is x86-64 code).
 
-python -I -B tests/test_spin_always_once.py [--cc <C compiler>]   (default: $CC, else on Windows LONGSHOT_MINGW's
-                                                                     clang, else clang, gcc or cc on PATH)
+For a Linux x86-64 validation job with a compiler and ThreadSanitizer runtime installed, pass --tsan to run the race
+under ThreadSanitizer and require that a plain outer load is detected as a data race. A missing or unusable sanitizer
+fails that invocation; the default suite does not require it.
+
+python -I -B tests/test_spin_always_once.py [--cc <C compiler>] [--tsan]   (default compiler: $CC, else on Windows
+    LONGSHOT_MINGW's or the clone's llvm-mingw clang, else clang, gcc or cc on PATH)
 """
 import argparse
 import os
@@ -40,9 +44,10 @@ def compiler(given):
     for c in (given, os.environ.get("CC")):
         if c:
             return shutil.which(c) or c
-    mingw = os.environ.get("LONGSHOT_MINGW", "") if os.name == "nt" else ""
-    if mingw and os.path.isfile(os.path.join(mingw, "bin", "clang.exe")):
-        return os.path.join(mingw, "bin", "clang.exe")
+    if os.name == "nt":
+        for mingw in (os.environ.get("LONGSHOT_MINGW", ""), str(ROOT / "llvm-mingw")):
+            if mingw and os.path.isfile(os.path.join(mingw, "bin", "clang.exe")):
+                return os.path.join(mingw, "bin", "clang.exe")
     for n in ("clang", "gcc", "cc"):
         if shutil.which(n):
             return shutil.which(n)
@@ -67,14 +72,33 @@ static uint64_t now_ms(void) {
     return (uint64_t)t.tv_sec * 1000 + (uint64_t)t.tv_nsec / 1000000;
 #endif
 }
-/* (the switch's reads: counted, and each held until every racing thread has come to read it or 300 ms passed) */
+/* Count each worker once, at the cold lock or (on the old implementation) getenv. Relaxed atomics do not
+   establish a happens-before edge between the outer cache load and publication in the sanitizer run. */
 static volatile long switch_reads;
+static long cold_arrived, rendezvous_failed;
+static _Thread_local int cold_seen;
 static int threads_n = 1;
+static void cold_arrival(void) {
+    if (!cold_seen) {
+        cold_seen = 1;
+        __atomic_add_fetch(&cold_arrived, 1, __ATOMIC_RELAXED);
+    }
+}
+static void fixture_lock(SRWLOCK *lock) {
+    cold_arrival();
+    AcquireSRWLockExclusive(lock);
+}
 static char *fixture_getenv(const char *name) {
     if (!strcmp(name, "HOS_SPIN_ALWAYS")) {
-        const long k = __atomic_add_fetch(&switch_reads, 1, __ATOMIC_SEQ_CST);
+        cold_arrival();
+        __atomic_add_fetch(&switch_reads, 1, __ATOMIC_RELAXED);
         const uint64_t t0 = now_ms();
-        while (k <= threads_n && __atomic_load_n(&switch_reads, __ATOMIC_SEQ_CST) < threads_n && now_ms() - t0 < 300) {}
+        while (__atomic_load_n(&cold_arrived, __ATOMIC_RELAXED) < threads_n) {
+            if (now_ms() - t0 >= 10000) {
+                __atomic_store_n(&rendezvous_failed, 1, __ATOMIC_RELAXED);
+                break;
+            }
+        }
     }
     return getenv(name);
 }
@@ -82,7 +106,9 @@ static char *fixture_getenv(const char *name) {
 #include "longshot_env.h"
 typedef struct Obj { int spin_misses, spin_waits; } Obj;
 static int64_t hos_spin_ns(void) { return 20000; }
+#define AcquireSRWLockExclusive fixture_lock
 @SPIN@
+#undef AcquireSRWLockExclusive
 #undef getenv
 
 /* 64 waits on an object whose spins keep missing: how many spin */
@@ -92,16 +118,17 @@ static int spins(void) {
     for (int i = 0; i < 64; i++) n += spin_begin(&o, &misses);
     return n;
 }
-static void set_switch(const char *v) {
+static int set_switch(const char *v) {
 #ifdef _WIN32
     char b[64];
     snprintf(b, sizeof b, "HOS_SPIN_ALWAYS=%s", v);
-    _putenv(b);
+    return _putenv(b);
 #else
-    setenv("HOS_SPIN_ALWAYS", v, 1);
+    return setenv("HOS_SPIN_ALWAYS", v, 1);
 #endif
 }
 static volatile long arrived;
+static int setup_failed;
 static int results[8];
 #ifdef _WIN32
 static DWORD WINAPI racer(void *arg)
@@ -111,7 +138,9 @@ static void *racer(void *arg)
 {
     const int i = (int)(intptr_t)arg;
     __atomic_fetch_add(&arrived, 1, __ATOMIC_SEQ_CST);
-    while (__atomic_load_n(&arrived, __ATOMIC_SEQ_CST) < threads_n) {}
+    while (__atomic_load_n(&arrived, __ATOMIC_SEQ_CST) < threads_n) {
+        if (__atomic_load_n(&setup_failed, __ATOMIC_SEQ_CST)) return 0;
+    }
     results[i] = spins();
     return 0;
 }
@@ -124,7 +153,10 @@ int main(int argc, char **argv) {
         failed = got != want;
     } else if (!strcmp(mode, "repeat")) {
         got = spins();
-        set_switch(argc > 3 ? argv[3] : "1");
+        if (set_switch(argc > 3 ? argv[3] : "1")) {
+            fprintf(stderr, "FAIL: could not update HOS_SPIN_ALWAYS\n");
+            return 2;
+        }
         const int again = spins();
         failed = got != want || again != want;
         if (again != want) fprintf(stderr, "  after the variable changed: %d of 64 spun\n", again);
@@ -133,13 +165,49 @@ int main(int argc, char **argv) {
         threads_n = N;
 #ifdef _WIN32
         HANDLE t[N];
-        for (int i = 0; i < N; i++) t[i] = CreateThread(NULL, 0, racer, (void *)(intptr_t)i, 0, NULL);
-        WaitForMultipleObjects(N, t, TRUE, INFINITE);
 #else
         pthread_t t[N];
-        for (int i = 0; i < N; i++) pthread_create(&t[i], NULL, racer, (void *)(intptr_t)i);
-        for (int i = 0; i < N; i++) pthread_join(t[i], NULL);
 #endif
+        int created = 0;
+        for (int i = 0; i < N; i++) {
+#ifdef _WIN32
+            t[i] = CreateThread(NULL, 0, racer, (void *)(intptr_t)i, 0, NULL);
+            if (!t[i]) {
+                fprintf(stderr, "FAIL: CreateThread %d failed (error %lu)\n", i, (unsigned long)GetLastError());
+#else
+            int err = pthread_create(&t[i], NULL, racer, (void *)(intptr_t)i);
+            if (err) {
+                fprintf(stderr, "FAIL: pthread_create %d: %s\n", i, strerror(err));
+#endif
+                __atomic_store_n(&setup_failed, 1, __ATOMIC_SEQ_CST);
+                break;
+            }
+            created++;
+        }
+        for (int i = 0; i < created; i++) {
+#ifdef _WIN32
+            if (WaitForSingleObject(t[i], INFINITE) != WAIT_OBJECT_0) {
+                fprintf(stderr, "FAIL: thread wait %d failed (error %lu)\n", i, (unsigned long)GetLastError());
+                return 2;
+            }
+            if (!CloseHandle(t[i])) {
+                fprintf(stderr, "FAIL: CloseHandle %d failed (error %lu)\n", i, (unsigned long)GetLastError());
+                return 2;
+            }
+#else
+            int err = pthread_join(t[i], NULL);
+            if (err) {
+                fprintf(stderr, "FAIL: pthread_join %d: %s\n", i, strerror(err));
+                return 2;
+            }
+#endif
+        }
+        if (created != N) return 2;
+        if (__atomic_load_n(&rendezvous_failed, __ATOMIC_RELAXED)) {
+            fprintf(stderr, "FAIL: cold-path rendezvous missed (%ld of %d workers)\n",
+                    __atomic_load_n(&cold_arrived, __ATOMIC_RELAXED), N);
+            return 2;
+        }
         got = results[0];
         for (int i = 0; i < N; i++) failed |= results[i] != want;
     } else {
@@ -177,8 +245,11 @@ CASES = (
 
 def main():
     p = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
-    p.add_argument("--cc", help="C compiler (default: $CC, else LONGSHOT_MINGW's clang on Windows, else clang, gcc or cc)")
+    p.add_argument("--cc", help="C compiler (default: $CC, else llvm-mingw on Windows, else clang, gcc or cc)")
+    p.add_argument("--tsan", action="store_true", help="require ThreadSanitizer and its plain-load control (Linux x86-64)")
     a = p.parse_args()
+    if a.tsan and (not sys.platform.startswith("linux") or platform.machine().lower() not in ("amd64", "x86_64")):
+        p.error("--tsan requires Linux x86-64")
     if platform.machine().lower() not in ("amd64", "x86_64"):
         print("test_spin_always_once: skipped (spin_begin is x86-64 code; this host is %s)" % platform.machine())
         return
@@ -203,6 +274,24 @@ def main():
             print("%s: %s" % (name, out))
             if r.returncode:
                 failed.append(name)
+        if a.tsan:
+            outer = "int adaptive = __atomic_load_n(&spin_adaptive, __ATOMIC_RELAXED);"
+            if spin.count(outer) != 1:
+                raise SystemExit("test_spin_always_once: cannot make the plain-load sanitizer control")
+            for label, source in (("atomic", spin), ("plain-load control", spin.replace(outer, "int adaptive = spin_adaptive;"))):
+                c.write_text(FIXTURE.replace("@SPIN@", source), encoding="utf-8")
+                tsan_cmd = [cc, "-std=gnu11", "-O1", "-g", "-fsanitize=thread", "-fno-omit-frame-pointer",
+                            "-I", str(ROOT / "gpu" / "vk" / "compat"), "-I", str(ROOT / "host" / "posix"), "-pthread"]
+                subprocess.run(tsan_cmd + [str(c), "-o", str(exe)], check=True)
+                env = {k: v for k, v in os.environ.items() if k != SWITCH}
+                env["TSAN_OPTIONS"] = "halt_on_error=1:exitcode=66"
+                r = subprocess.run([str(exe), "race", ADAPTIVE], env=env, capture_output=True, text=True, timeout=60)
+                out = r.stdout + r.stderr
+                detected = r.returncode == 66 and "ThreadSanitizer: data race" in out and "spin_adaptive" in out
+                ok = r.returncode == 0 if label == "atomic" else detected
+                print("ThreadSanitizer %s: %s\n%s" % (label, "PASS" if ok else "FAIL", out.strip()))
+                if not ok:
+                    failed.append("ThreadSanitizer " + label)
     if failed:
         raise SystemExit("test_spin_always_once: FAILED: %s" % ", ".join(failed))
     print("PASS: every case (%s)" % ", ".join(n for n, _, _ in CASES))

@@ -165,6 +165,10 @@ def main():
         if want not in note:
             raise SystemExit("vk_work.h: not found: " + want)
     note += "thread_local uint64_t work_epoch = 0;\nthread_local bool other_work_since_barrier = true;\n"
+    # (and the dispatches' order, RX_VK_DISPATCH_BARRIER: full_barrier sets them; nothing is owed here, no dispatch is recorded)
+    note += ("thread_local bool besides_dispatches = true;\nthread_local uint64_t dispatches_recorded = 0, full_barriers_recorded = 0, "
+             "dispatches_at_full_barrier = 0;\nthread_local VkCommandBuffer dispatch_order_owed = VK_NULL_HANDLE;\n"
+             "void dispatch_order_pay(VkCommandBuffer) {}\n")
     note += ("bool gprof_glue_on() { return false; }\nGprofGlue::GprofGlue(VkCommandBuffer c, const char* l) : cmd(c), label(l) {}\n"
              "GprofGlue::~GprofGlue() {}\n")
     wrappers = []
@@ -176,7 +180,7 @@ def main():
     source = PREFIX + note + "\n}\n" + "\n".join(wrappers) + "\nnamespace mkwvk {\n" + declarations[0] + "\n" + barrier + write + SUFFIX
     variants = [("current", source, 0),
                 ("missing_barrier", source.replace("full_barrier(cmd);", ""), 1),
-                ("missing_work_count", source.replace('(::mkwvk::note_other_work(), MKWVK_GLUE("vkCmdUpdateBuffer"', '(MKWVK_GLUE("vkCmdUpdateBuffer"'), 1)]
+                ("missing_work_count", source.replace('::mkwvk::note_other_work(), MKWVK_GLUE("vkCmdUpdateBuffer"', 'MKWVK_GLUE("vkCmdUpdateBuffer"'), 1)]
     with tempfile.TemporaryDirectory(prefix="inline-write-") as tmp:
         for name, text, expected in variants:
             if name != "current" and text == source:

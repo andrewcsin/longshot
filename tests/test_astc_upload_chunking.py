@@ -184,6 +184,7 @@ constexpr uint32_t kBcLayers = 8;
 
 [[maybe_unused]] static thread_local VkCommandBuffer last_barrier_cmd = VK_NULL_HANDLE;
 [[maybe_unused]] static thread_local VkCommandBuffer last_pass_end_cmd = VK_NULL_HANDLE;
+[[maybe_unused]] static thread_local VkCommandBuffer dispatch_order_owed = VK_NULL_HANDLE;   // (vk_work.h, RX_VK_DISPATCH_BARRIER)
 static thread_local const char* astc_fail = nullptr;
 
 // ---- spy state ----

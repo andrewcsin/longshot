@@ -41,6 +41,9 @@ thread_local bool other_work_since_barrier=true;
 VkCommandBuffer last_barrier_cmd{};
 uint64_t last_barrier_epoch=UINT64_MAX;
 std::atomic<int64_t> st_barriers_left_out{0}, st_barriers_made{0};
+thread_local bool besides_dispatches=true;   // (vk_work.h's, RX_VK_DISPATCH_BARRIER: full_barrier sets them)
+thread_local uint64_t dispatches_recorded=0, full_barriers_recorded=0, dispatches_at_full_barrier=0;
+thread_local VkCommandBuffer dispatch_order_owed{};
 struct GprofSpan { GprofSpan(VkCommandBuffer,const char*){} };
 void logf(const char* format,...) {
     char b[2048];va_list a;va_start(a,format);vsnprintf(b,sizeof b,format,a);va_end(a);lines.emplace_back(b);

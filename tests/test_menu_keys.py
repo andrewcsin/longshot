@@ -134,7 +134,8 @@ static void test_confirmations() {
     CHECK(binding_a == 'T' && binding_b == 'E' && toggle_on(HOS_SW_A) && toggle_on(HOS_KEY_SPRINT));
     control_confirmation = {ControlAction::ResetAll};
     CHECK(answer_controls(false, false, false, 1));
-    CHECK(binding_a == 'E' && binding_b == 'V' && !opts.hold_toggle && !host_sprint_toggle && !opts.sprint_toggle);
+    // (Sprint's Toggle back on, its default; the buttons' off)
+    CHECK(binding_a == 'E' && binding_b == 'V' && !opts.hold_toggle && host_sprint_toggle == 1 && opts.sprint_toggle == 1);
 
     rebind_control(0, HOS_BIND_KEY, 0, 'V');
     CHECK(control_confirmation.action == ControlAction::Rebind);
@@ -465,11 +466,26 @@ static void test_saved() {
     opts = Options{}; host_sprint_toggle = -1;
     reload();
     CHECK(opts.sprint_toggle == 1 && host_sprint_toggle == 1 && input_option(HOS_OPT_SPRINT_TOGGLE) == 1);
+    toggle_set(HOS_KEY_SPRINT, false);
     reset_controls();
-    CHECK(opts.sprint_toggle == 0 && host_sprint_toggle == 0 && input_option(HOS_OPT_SPRINT_TOGGLE) == 0);
-    opts.sprint_toggle = 1; host_sprint_toggle = -1;
+    CHECK(opts.sprint_toggle == 1 && host_sprint_toggle == 1 && input_option(HOS_OPT_SPRINT_TOGGLE) == 1);
+    opts.sprint_toggle = 0; host_sprint_toggle = -1;
     reload();
-    CHECK(opts.sprint_toggle == 0 && host_sprint_toggle == 0 && input_option(HOS_OPT_SPRINT_TOGGLE) == 0);
+    CHECK(opts.sprint_toggle == 1 && host_sprint_toggle == 1 && input_option(HOS_OPT_SPRINT_TOGGLE) == 1);
+    // (Sprint's Toggle is on by default: no line, on, and the host told so; Hold chosen in a file saved now, kept; a
+    // file from before options_version 7 wrote toggle_sprint=0, the held default then, whether chosen or not: on)
+    CHECK(Options{}.sprint_toggle == 1);
+    host_sprint_toggle = -1;
+    loaded_as(2, SAVED_VERSION);
+    CHECK(opts.sprint_toggle == 1 && host_sprint_toggle == 1);
+    loaded_as(2, SAVED_VERSION, "toggle_sprint=0\n");
+    CHECK(opts.sprint_toggle == 0 && host_sprint_toggle == 0);
+    for (int old = -1; old < 7; old++) {
+        host_sprint_toggle = -1;
+        loaded_as(2, old, "toggle_sprint=0\n");
+        CHECK(opts.sprint_toggle == 1 && host_sprint_toggle == 1);
+    }
+    CHECK(SAVED_VERSION >= 7);
     // (from before the version Esc came with, ESC_FROM (-1, no line: before 2): Insert or F1 was the default, written
     // whether chosen or not, and moves to Insert, F1 or Esc; F1 only was chosen and stays; no line: the default)
     for (int old = -1; old < ESC_FROM; old++) {

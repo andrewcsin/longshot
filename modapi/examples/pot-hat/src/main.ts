@@ -13,6 +13,8 @@ import { state } from "longshot/player";
 const BONE = "Head";
 /** The pot, by its actor file: every pot's type is "Pot", whatever its file, so the file names the one kind. */
 const POT = "Obj_Pot_A_01";
+/** Metres from the head bone: enough to keep the pot clear of Link's body, which breaks a pot bound into it. */
+const OFFSET = 0.5;
 /** Seconds of play after the map is entered. */
 const DELAY = 2;
 
@@ -28,8 +30,10 @@ mapLoaded.on(() => {
     const [pot] = at ? list({ file: POT, near: { position: at, within: 5 }, nearest: true, limit: 1 }) : [];
     if (!link || !pot)
       return;
-    // (a little above the bone, turned to face where he faces; "trans" would keep the pot's own turn)
-    if (attach(pot.actor, link.actor, { bone: BONE, offset: { x: 0, y: 0.15, z: 0 }, mode: "rotTrans" })) {
+    // (half a metre from the bone, turned to face where he faces; "trans" would keep the pot's own turn. Clear of his
+    // body: a pot bound into it breaks there, as one bound to his hand did in a game run. The offset is in the bone's
+    // own axes: that y is up from his head is what a run shows)
+    if (attach(pot.actor, link.actor, { bone: BONE, offset: { x: 0, y: OFFSET, z: 0 }, mode: "rotTrans" })) {
       hat = pot.actor;
       life = me?.life ?? null;
       log.info("a pot hat");
@@ -42,6 +46,7 @@ update.on(() => {
   if (hat === null || !me)
     return;
   if (!attached(hat)) {   // (the game took it: Link lifted it, or it broke)
+    log.info("the hat is gone (lifted, or broken)");
     hat = null;
     return;
   }

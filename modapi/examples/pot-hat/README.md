@@ -14,8 +14,16 @@ What it shows:
   its life parameters' name, which every pot shares (`Pot`), and its `file` names the kind;
 - `"requires"` for the features it cannot do without.
 
-The bone's name, `Head`, is the game's data: no game run has confirmed it yet, and a pot that stays where it was means
-Link's model has no bone of that name. What a run must confirm is in
+The pot goes **half a metre from the head bone**, not on it: a pot is breakable, and one bound inside Link's body
+breaks there. The first game run that made a bind (2026-11-20, `tests/game-features/attach`) bound a pot to his hand
+bone, `Weapon_R`: the game made the bind ("the game's bind made" in the log), and in the same frame the pot died
+(damage not Link's, a green rupee dropped) and the game removed it. `attached()` turns false then, and the host's log
+says "an attachment ended (the child died: ...)". Keep a breakable child clear of its parent's body with `offset`, or
+attach one that does not break.
+
+The bone's name, `Head`, is the game's data, and the offset is in the bone's own axes: that `y` is up from his head,
+and that the pot on it lasts, no game run has confirmed yet. A pot that stays where it was means Link's model has no
+bone of that name. What a run must confirm is in
 [docs/dev/reference/actors.md](../../../docs/dev/reference/actors.md#what-a-game-run-has-to-confirm).
 
 Its tests ([test/hat.test.ts](test/hat.test.ts)) read what is attached from the fake game's `attached`. Run them from

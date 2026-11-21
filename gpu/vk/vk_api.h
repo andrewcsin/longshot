@@ -361,7 +361,7 @@ typedef struct MkwVkHost {
        keeps the names it has seen by their address). gpu/vk/vk_draw.cpp asks for RX_VK_MESH_CONV at each recording's start,
        so HOS_AB=RX_VK_MESH_CONV=<v> measures the indirect mesh draws' conversion one way against the other */
     int (*ab_value)(const char *name, int normal);
-    /* Version 40: request a live output preview. */
+    /* Version 41: request a live output preview. */
     int (*output_preview_request)(uint32_t width, uint32_t height);
 } MkwVkHost;
 /* (version 35) a cheat's kind: a heading (no opcodes), a data cheat (switched), a master cheat (always on), not supported (note) */
@@ -444,7 +444,7 @@ typedef struct MkwVkRenderer {
        game thread's virtual core for it); 0, call nvn_invalidate (with the core given up, as before). Never waits: no lock
        but a short one of its own (RX_VK_WB_MAX_KB's table), any thread */
     int (*nvn_invalidate_quick)(uint64_t gpu, uint64_t size);
-    /* Version 40: live output preview. */
+    /* Version 41: live output preview. */
     int (*output_preview_stage)(const nvn_tex *targets);
     int (*output_preview_retired)(uint64_t last_serial);
     int (*output_trial_phase)(uint64_t serial, int cancel);

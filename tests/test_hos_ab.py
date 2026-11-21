@@ -384,7 +384,7 @@ def wiring_checks():
             not re.search(r"int \(\*ab_frame\)\(int64_t from_ns, int64_t to_ns\);\n    /\* \(version 35: .*?\*/\n"
                           r"    int \(\*mod_info\)\(", api, re.S) or \
             ("int (*ab_value)(const char *name, int normal);\n"
-             "    /* Version 40: request a live output preview. */\n"
+             "    /* Version 41: request a live output preview. */\n"
              "    int (*output_preview_request)(uint32_t width, uint32_t height);\n} MkwVkHost;") not in api:
         fail("gpu/vk/vk_api.h: MkwVkHost does not have ab_frame at version 34 right before the Mods tab's functions, and "
              "ab_value (version 36) before the output preview callback")

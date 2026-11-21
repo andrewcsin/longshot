@@ -5774,7 +5774,7 @@ void do_present(const nvn_tex* t, const int crop[4], uint64_t native_generation 
 bool output_preview_request(uint32_t width, uint32_t height) {
     std::lock_guard settings(menu_mu);
     if (opts.hdr || opts.reflex || opts.dlss || framegen_on()) return false;
-    if (host->version < 40 || !host->output_preview_request || !output_preview_path.load(std::memory_order_acquire)) return false;
+    if (host->version < 41 || !host->output_preview_request || !output_preview_path.load(std::memory_order_acquire)) return false;
     std::lock_guard lk(output_trial_mu);
     if (output_trial.request.generation || TrialClock::now() < output_preview_queued_until) return false;
     if (!host->output_preview_request(width, height)) return false;

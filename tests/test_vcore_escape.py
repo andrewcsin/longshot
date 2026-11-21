@@ -15,9 +15,13 @@ holder's priority, so its wait ends in a grant. The same fixture with HOS_VCORE_
 
 All of it runs with HOS_VCORE_FAST off (unset) and on (=1). Then: a take and a release with nobody queued take no
 vc_lock when on and one each when off; a release, a better thread's kick and a yield hand a core to the right waiter
-either way (the other thread's turn comes while the waiter sleeps: a hook in the sleep); vc_lock is never taken twice,
-a wait for a core sleeps with it held, and a core's slot names a thread that holds that core and has a cache line of its
-own.
+either way (the other thread's turn comes while the waiter sleeps: a hook in the sleep), and the waiter's long-wait cause
+names the thread that let the core go, through both release paths; vc_lock is never taken twice, a wait for a core
+sleeps with it held, and a core's slot names a thread that holds that core and has a cache line of its own; the 5 s
+line counts every take, a destroyed thread's last ones too. With it on, two interleavings a take without vc_lock has
+(a hook in the clock or the wrapper look, between its steps): a second thread takes the core it chose before its
+compare-and-swap (that one loses and takes the other core), and a waiter queues after its compare-and-swap (it is given
+the core at once); and a destroyed thread's record waits for vc_lock once.
 
 python -I -B tests/test_vcore_escape.py [--cxx clang++]
 """
@@ -66,12 +70,27 @@ static void check(int ok, const char *what) { if (!ok) { printf("FAIL: %s\n", wh
 static void *vc_lock_at;   /* (vc_lock, set in main: the lock the checks are about) */
 static int vc_locked;
 static int64_t now_ns = 1000000000;
-static int64_t hos_now_ns(void) { return now_ns; }
+static void (*clock_hook)(void);   /* (once, at the next read of the clock: another thread's turn) */
+static int64_t hos_now_ns(void) {
+    if (clock_hook) {
+        void (*h)(void) = clock_hook;
+        clock_hook = 0;
+        h();
+    }
+    return now_ns;
+}
 static volatile int hos_fps_timing;   /* (host/hos_thread.c: the FPS counter's Breakdown off, so no frame-trace times) */
 enum { HOS_CHAIN_WAIT = 1, HOS_CHAIN_WOKE, HOS_CHAIN_SIGNAL, HOS_CHAIN_SLEEP, HOS_CHAIN_AWAKE, HOS_CHAIN_PRESENT };
 #define HOS_CHAIN(kind, key) ((void)(kind), (void)(key))   /* (HOS_CHAIN off: host/hos.h) */
 static int escapes_logged;
-static void hos_log(const char *fmt, ...) { if (strstr(fmt, "ran without a core")) escapes_logged++; }
+static char last_log[512];   /* (the last line logged: the 5 s "vcores:" line's count) */
+static void hos_log(const char *fmt, ...) {
+    if (strstr(fmt, "ran without a core")) escapes_logged++;
+    va_list ap;
+    va_start(ap, fmt);
+    vsnprintf(last_log, sizeof last_log, fmt, ap);
+    va_end(ap);
+}
 /* (host/profiling.c: the profiling mode off, so a long wait is no event) */
 static const char *hos_profiling_dir(void) { return 0; }
 static void hos_profiling_event(const char *fmt, ...) { (void)fmt; }
@@ -118,7 +137,16 @@ static HosThread *cur;
 static volatile int core_tls_slot = -1;
 static SRWLOCK tls_slot_lock = SRWLOCK_INIT;
 static int core_tls_alias_now(void) { return 1; }
-static int hos_thread_wrapper_mask(HosThread *t, uint32_t *out) { (void)t; (void)out; return 0; }
+static void (*wrapper_hook)(void);   /* (once, at the next look at the wrapper: after a take without vc_lock took its core) */
+static int hos_thread_wrapper_mask(HosThread *t, uint32_t *out) {
+    (void)t, (void)out;
+    if (wrapper_hook) {
+        void (*h)(void) = wrapper_hook;
+        wrapper_hook = 0;
+        h();
+    }
+    return 0;
+}
 @VCORES@
 static HosThread *hook_thread;   /* (the thread whose turn a hook is) */
 static void gives_up(void) {
@@ -316,6 +344,7 @@ int main(int argc, char **argv) {
     int s0 = sleeps, e0 = escapes_logged;
     cur = &t; hos_vcore_back();
     check(t.vc_held == 1 && vc_holder(0) == &t && !h0.vc_held, "a holder's release gives its core to the thread waiting for it");
+    check(!strcmp(t.vc_by, "holder0"), "and the waiter's long-wait cause names the thread that let it go (vc_release)");
     check(sleeps == s0 + 1 && escapes_logged == e0 && vc_nq == 0, "at the waiter's first sleep: no escape, nobody left queued");
     owners_ok("a release to a waiter");
 
@@ -355,12 +384,64 @@ int main(int argc, char **argv) {
     };
     cur = &t; hos_vcore_back();
     check(t.vc_held == 1 && vc_holder(0) == &t, "a yield gives the core to a waiter as good");
+    check(!strcmp(t.vc_by, "holder0"), "and the waiter's long-wait cause names the thread that yielded (vc_release_locked)");
     check(h0.vc_held == 2 && vc_holder(1) == &h0 && vc_nq == 0, "and the thread that yielded goes on on its other core");
     check(yield_locks == 1u + (fast ? 0u : 1u),
           "a yield hands its core on in one vc_lock section; HOS_VCORE_FAST off: one more for the take");
     owners_ok("a yield to a waiter");
     cur = &h0; hos_vcore_away();
     cur = &t; hos_vcore_away();
+
+    if (fast) {
+        /* two takers without vc_lock for one free core: the second compare-and-swap loses, and that thread takes the
+           other core it may use (a store instead would leave both on core 0) */
+        thread(&h0, "first", 16, 3), thread(&h1, "second", 16, 1);
+        memset(vc_owner, 0, sizeof vc_owner);
+        H = &h1;
+        clock_hook = [] { HosThread *me = cur; cur = H; hos_vcore_back(); cur = me; };   /* (h0 chose core 0, not taken yet) */
+        cur = &h0; hos_vcore_back();
+        check(!clock_hook && h1.vc_held == 1 && vc_holder(0) == &h1, "two takers for core 0: the first to take it holds it");
+        check(h0.vc_held == 2 && vc_holder(1) == &h0 && vc_nq == 0, "and the other takes the other core it may use");
+        owners_ok("two takers for one core");
+        cur = &h0; hos_vcore_away();
+        cur = &h1; hos_vcore_away();
+
+        /* a waiter that queues between a take's two looks at the queue (after its compare-and-swap) is given the core,
+           as a release under the lock would have given it; the taker goes the locked way (without that second look the
+           waiter would sleep on, beside its core held by a thread that came after it) */
+        thread(&h0, "taker", 16, 3), thread(&t, "waiter", 16, 1);
+        memset(vc_owner, 0, sizeof vc_owner);
+        T = &t;
+        wrapper_hook = [] { enqueue(T); };   /* (h0 holds core 0 and has not looked at the queue again) */
+        cur = &h0; hos_vcore_back();
+        check(!wrapper_hook && t.vc_held == 1 && vc_holder(0) == &t && !t.vc_queued && vc_nq == 0,
+              "a waiter that queued as a take without vc_lock took its core is given that core at once");
+        check(h0.vc_held == 2 && vc_holder(1) == &h0, "and the taker goes on on the other core it may use");
+        owners_ok("a waiter between a take's two looks at the queue");
+        cur = &h0; hos_vcore_away();
+        cur = &t; hos_vcore_away();
+    }
+
+    /* the 5 s line counts every take, a thread's last ones too (HOS_VCORE_FAST: each thread adds its own 64 at a time, and
+       the rest when it is destroyed, vc_exited); and vc_exited passes vc_lock once with HOS_VCORE_FAST, so a holder read
+       under the lock is not freed meanwhile (off: a release waits for the lock itself, and vc_exited takes none) */
+    thread(&h0, "counted", 16, 1);
+    memset(vc_owner, 0, sizeof vc_owner);
+    memset(&vc_st, 0, sizeof vc_st);
+    vc_fast_takes = 0;
+    vc_st.since = now_ns;
+    cur = &h0;
+    for (int i = 0; i < 70; i++) {
+        hos_vcore_back();
+        hos_vcore_away();
+    }
+    const unsigned l1 = locks;
+    vc_exited(&h0);
+    check(locks - l1 == (fast ? 1u : 0u), "a destroyed thread's record waits for vc_lock once with HOS_VCORE_FAST (off: none)");
+    now_ns += 5000000000LL;
+    vc_stats_locked(now_ns);
+    check(strstr(last_log, "vcores: 70 takes") != NULL, "the 5 s line counts every take, a destroyed thread's last ones too");
+
     starvation(0);
     if (!bad) puts("ok");
     return bad;
@@ -370,7 +451,8 @@ int main(int argc, char **argv) {
 
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
-    parser.add_argument("--cxx", default="clang++")
+    # (the compiler: --cxx, then CXX, then as tests/run_all.py finds one)
+    parser.add_argument("--cxx", default=os.environ.get("CXX") or shutil.which("clang++") or shutil.which("g++") or "c++")
     parser.add_argument("--source", type=Path, default=ROOT / "host/hos_thread.c")
     args = parser.parse_args()
     src = args.source.read_text(encoding="utf-8")

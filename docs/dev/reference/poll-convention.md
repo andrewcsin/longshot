@@ -21,8 +21,8 @@ floating-point registers are still the caller's to save, as under the C conventi
 - Only clang on x86-64 has the attribute; elsewhere the header keeps the C convention whatever the switch says.
 - The build's log says `build: RX_POLL_PRESERVE=1: ...` when it is on, so an A/B run can tell which executable it took,
   and a development pack (`dev.py pack`) with it on builds the game even when no file changed.
-- `dev.py base` builds the shared base without it: a base is keyed by its commit alone and is every A/B's off
-  side, whichever order the builds come in.
+- A base is built without it, from `dev.py packs base` (a base you name) as from `dev.py base` (the shared one, which runs
+  it): a base is every A/B's off side, and the shared one is keyed by its commit alone, whichever order the builds come in.
 - The switch is compile-only: a build that changes it compiles the lifted code and the host's files again, and
   translates the game again only where the translated C is gone. A development checkout's `work` folder keeps it, and
   so does `LONGSHOT_KEEP_BUILD_FILES=1`; a player's build folder lets it go after the build, so changing the switch

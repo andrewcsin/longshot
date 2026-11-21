@@ -4,15 +4,17 @@ obj_by_word), finds the object the shared table has, and changes no guest byte b
 
 The real object table, per-thread caches, lookup and mutex_guest_id are compiled as tests/test_obj_cache_size.py cuts them
 (its harness: the SRW locks and the clock stubbed, obj_lookup counted), with obj_at and obj_by_word cut from the source,
-over a 16 MB guest window of random bytes. HOS_MUTEX_GUEST_ID unset (the default, 2), 0, off, 1, 2 and values that are
-neither (3, 12, on), each in a fresh process with the child's environment set explicitly, run with the sized cache
-(unset), the fixed one (HOS_OBJ_CACHE=0), the sets (HOS_OBJ_CACHE=sets) and none (HOS_NO_OBJ_CACHE=1). Checked:
-- the value read: 2 unset, off for env_on's off values (0, off), 1 for exactly 1, 2 for 2 and everything else; read
+over a 16 MB guest window of random bytes. HOS_MUTEX_GUEST_ID unset (the default, off), 0, off, 1, 2, values that are
+neither (3, 12, on) and unset again, each in a fresh process with the child's environment set explicitly, run with the
+sized cache (unset), the fixed one (HOS_OBJ_CACHE=0), the sets (HOS_OBJ_CACHE=sets) and none (HOS_NO_OBJ_CACHE=1).
+Checked:
+- the value read: off unset and for env_on's off values (0, off), 1 for exactly 1, 2 for 2 and everything else; read
   once: the variable flipped (off to 2, on to 0) after the first lookups changes nothing that follows;
 - every lookup answers the table's object for that address and kind: 64 mutexes over and over, then 100,000 random
   operations on 300 addresses with objects finalized (as FinalizeMutex buries them), made again and re-made as another
   kind in between;
-- off: guest memory is never written (nor marked), and without the sets cache objects are not numbered, as before;
+- off (unset, 0, off): guest memory is never written (nor marked), and without the sets cache objects are not
+  numbered, as before;
 - on: the first lookup of a mutex writes its number at MUTEX_GUEST_WORD (and marks it), with every cache (objects are
   numbered); later ones go to the table never again; with 2 they do not reach the per-thread cache either (its lookups
   are not counted); with 1 and no cache, the word alone answers;
@@ -79,7 +81,7 @@ static void finalize(uint64_t key) { drop(key); }   /* (FinalizeMutex's way: dro
 int main(int argc, char **argv) {
     require(argc == 2, "usage: obj_guest_id <the mode HOS_MUTEX_GUEST_ID should be read as>");
     const int g = mutex_guest_id();
-    require(g == atoi(argv[1]), "HOS_MUTEX_GUEST_ID read as expected (unset 2; 0 or off: off; exactly 1: 1; else 2)");
+    require(g == atoi(argv[1]), "HOS_MUTEX_GUEST_ID read as expected (unset, 0 or off: off; exactly 1: 1; else 2)");
     const int no_cache = env_on("HOS_NO_OBJ_CACHE");
     const int sets = obj_cache_mode_read() == OBJ_CACHE_SETS;
     win = (uint8_t *)malloc(WINDOW);
@@ -165,8 +167,9 @@ int main(int argc, char **argv) {
 '''
 
 
-# (HOS_MUTEX_GUEST_ID's value in the child's environment, None: unset; and the mode it must be read as)
-VALUES = ((None, 2), ("0", 0), ("off", 0), ("1", 1), ("2", 2), ("3", 2), ("12", 2), ("on", 2))
+# (HOS_MUTEX_GUEST_ID's value in the child's environment, None: unset; and the mode it must be read as. Unset is off, the
+# default, and comes again last: a later fresh process reads it the same)
+VALUES = ((None, 0), ("0", 0), ("off", 0), ("1", 1), ("2", 2), ("3", 2), ("12", 2), ("on", 2), (None, 0))
 CACHES = (None, "0", "sets", "none")
 
 

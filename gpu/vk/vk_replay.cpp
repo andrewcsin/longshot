@@ -4978,7 +4978,10 @@ void status_tick() {
         texture_step_times(sp);
         static int64_t l_pc[8];   // (TEST, local: the render target pool's counts, vk_texture.cpp)
         int64_t pc[8];
-        texture_pool_counts(pc);
+        {
+            std::lock_guard lk(replay_mu);
+            texture_pool_counts(pc);
+        }
         l_at = at;
         fprintf(trace, "%llu,%.2f,%lld,%.2f,%lld,%.1f,%lld,%.2f,%zu,%.2f,%.2f,%.2f,%.2f,%.2f,%.2f,%.2f,%.2f,%.2f,%.2f,%llu,%.2f,%.2f,%.2f,"
                        "%.2f,%.2f,%.2f,%.2f,%.2f,%.2f,%.2f,%.2f,%.2f,%.2f,%.2f,%lld,%lld,%d,%.3f,%.3f,%.3f,%.3f,%.3f,%.3f,%lld,%lld,%lld,%lld,%lld,%lld,%lld,%lld,%lld,%lld\n",
@@ -5499,31 +5502,7 @@ void do_present(const nvn_tex* t, const int crop[4], uint64_t native_generation 
         interpolated = !preview && framegen_on() && tex && fg_inline &&
                        framegen_record(r.cmd, texture_view(tex, t, nullptr, VK_IMAGE_VIEW_TYPE_2D, ViewUse::Sample), sw,
                                        sh, crop, present_native_pq.load(std::memory_order_relaxed));
-        {   // (TEST, local, exp/tex-clock-60) RX_VK_TEX_CLOCK_HZ=<hz>: the texture system's clock (texture_frame: its frame number every
-            // age and floor counts in, the upload budget's reset, the eviction pass, the render-target pool's idle count) ticks at
-            // most <hz> times a second on average, however many frames are drawn: above <hz> fps several presents share a
-            // texture frame. An accumulator, so 75 fps still gives 60 ticks, not 37. 0 or unset: every present, as before
-            static const int clock_hz = getenv("RX_VK_TEX_CLOCK_HZ") ? atoi(getenv("RX_VK_TEX_CLOCK_HZ")) : 0;
-            static int64_t clock_last = 0, clock_debt = 0;
-            static uint64_t clock_ticks = 0, clock_presents = 0;
-            bool tick = true;
-            if (clock_hz > 0) {
-                const int64_t now = (int64_t)std::chrono::duration_cast<std::chrono::nanoseconds>(
-                                        std::chrono::steady_clock::now().time_since_epoch()).count();
-                const int64_t period = 1000000000LL / clock_hz;
-                clock_debt += clock_last ? now - clock_last : period;
-                clock_last = now;
-                if (clock_debt > 2 * period) clock_debt = 2 * period;   // (after a long frame: one tick, not a burst)
-                tick = clock_debt >= period;
-                if (tick) clock_debt -= period;
-                clock_presents++;
-                if (tick) clock_ticks++;
-                if (clock_presents % 3000 == 0)
-                    logf("vk: (TEST) texture clock %d Hz: %llu ticks in %llu presents", clock_hz, (unsigned long long)clock_ticks,
-                         (unsigned long long)clock_presents);
-            }
-            if (tick) texture_frame(completed());
-        }
+        texture_frame(completed());
         full_barrier(r.cmd);
         presents++;
         presents_now = presents;

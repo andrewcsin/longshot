@@ -229,10 +229,14 @@ where you invoked the command. Other destinations are rejected before the image 
 `gpu/vk/tests` and a byte-compile of every tracked Python file. It keeps going after a failure and ends with a table and
 every failure's output. `mise run test-changed` is `run_all.py --strict --changed`: a quick check while you work, never
 the whole suite's stand-in. Ruff (`ruff.toml`: pyflakes and a few error rules, 120 columns, no formatting) runs from
-`mise run lint` on the Python files a branch changes. Its docstring has every option: `--exact`, `--changed [BASE]` (default: the Longshot remote's
-`main`, else `origin/main`), `--strict`, `--no-skip` (also the checks a test skips on this OS), `--list`. **A skip is not a pass**: read the table. C++ checks
-compile with `-Werror`; when you change C++ that a check compiles, run them with both compilers (`CXX=g++ ...`, then
-`CXX=clang++ ...`). Before a pull request, run the whole suite.
+`mise run lint` on the Python files a branch changes. Its docstring has every option: `--exact`, `--changed [BASE]`
+(default: the Longshot remote's `main`, else `origin/main`), `--strict`, `--no-skip` (also the checks a test skips on
+this OS), `--list`. `--jobs` is how many checks run at once; it defaults to a count worked out from the CPUs and the
+memory free to the runner (a cgroup's limit, the RAM available now and the total: two GiB per check after four GiB kept
+for the OS and the desktop, never more than eight), since a check may compile and link, and `--jobs N` runs N at once
+whatever the memory. **A skip is not a pass**: read the table. C++ checks compile with `-Werror`; when you change C++
+that a check compiles, run them with both compilers (`CXX=g++ ...`, then `CXX=clang++ ...`). Before a pull request, run
+the whole suite.
 
 `tests/run_vulkan_fixtures.py` runs write-back, copy and aspect/crop cases on Mesa's software Vulkan driver (lavapipe)
 with validation. It needs the loader, headers, `vulkaninfo`, lavapipe and the validation layer, and is CPU Vulkan, not

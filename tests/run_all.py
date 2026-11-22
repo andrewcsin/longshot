@@ -9,6 +9,11 @@ Exits 1 when anything failed. On Linux a check that ends or times out takes ever
     python -I -B tests/run_all.py --changed [BASE]   (only the checks that read files changed since BASE: main on the
                                                      remote that points at Longshot, else origin/main)
 
+--jobs is how many checks run at once. Its default is worked out from the CPUs and the memory free to the runner (a
+cgroup's memory limit, the RAM available now and the total: default_jobs, two GiB per check after four GiB kept for the
+OS and the desktop, never more than eight), because a check may compile and link and a PC with many threads and little
+memory was pushed into swap by the old CPU-only default. --jobs N runs N at once, whatever the memory.
+
 A name picks the checks whose path contains it (--exact: only a check whose path is exactly the name; with names given
 and none matching, nothing runs and it exits 2). --strict: a check that needs a tool this PC lacks (a compiler, the
 SPIR-V or Vulkan headers, spirv-val) fails instead of being skipped (CI installs them all). --no-skip runs the checks a
@@ -88,6 +93,129 @@ def which(*names):
         if p:
             return p
     return None
+
+
+# (--jobs' default: a check may compile and link a test binary, which peaks at a few hundred MiB and often over a gigabyte
+# with the compiler's own copies; 2 GiB per check leaves a check's own room. The 4 GiB reserve is for the OS and the desktop,
+# which the check count must not spend: an 8 GiB systemd scope with an earlier estimate ran seven compiling checks into its
+# limit in 8 seconds and was OOM-killed, so counting RAM that is not free is what froze the PC. The memory read is the
+# smallest of the process's cgroup limit, the RAM available now and the total, so a scope and a loaded desktop both count.
+# Eight is the cap because past it the checks contend for the CPU anyway and RAM, not threads, is the limit)
+JOBS_GIB_PER_CHECK = 2.0
+JOBS_RESERVE_GIB = 4.0
+JOBS_CAP = 8
+UNSET = object()   # (default_jobs' "read this PC": a caller can pass memory=None to say the RAM is unknown)
+CGROUP_ROOT = "/sys/fs/cgroup"   # (cgroup v2's unified hierarchy)
+CGROUP_ENTRY = "/proc/self/cgroup"
+
+
+def windows_memory():
+    """(total, available) RAM in bytes from Windows' GlobalMemoryStatusEx, or (None, None) when it cannot give them"""
+    try:
+        import ctypes
+
+        class MemoryStatusEx(ctypes.Structure):
+            _fields_ = [("dwLength", ctypes.c_ulong), ("dwMemoryLoad", ctypes.c_ulong),
+                        ("ullTotalPhys", ctypes.c_ulonglong), ("ullAvailPhys", ctypes.c_ulonglong),
+                        ("ullTotalPageFile", ctypes.c_ulonglong), ("ullAvailPageFile", ctypes.c_ulonglong),
+                        ("ullTotalVirtual", ctypes.c_ulonglong), ("ullAvailVirtual", ctypes.c_ulonglong),
+                        ("ullAvailExtendedVirtual", ctypes.c_ulonglong)]
+        status = MemoryStatusEx()
+        status.dwLength = ctypes.sizeof(MemoryStatusEx)
+        if not ctypes.windll.kernel32.GlobalMemoryStatusEx(ctypes.byref(status)):
+            return None, None
+        return int(status.ullTotalPhys) or None, int(status.ullAvailPhys) or None
+    except (AttributeError, OSError, ValueError):   # (no windll, or the call refused)
+        return None, None
+
+
+def total_memory():
+    """The PC's RAM in bytes: Linux's page size times its pages, Windows' GlobalMemoryStatusEx. None on any other OS, or
+    when it cannot be read (the caller then counts the CPUs, capped, as the runner always did)"""
+    if WINDOWS:
+        return windows_memory()[0]
+    if not sys.platform.startswith("linux"):
+        return None   # (macOS and the rest keep the CPU count: sysconf has no pages there in every Python)
+    try:
+        total = os.sysconf("SC_PAGE_SIZE") * os.sysconf("SC_PHYS_PAGES")
+    except (AttributeError, OSError, ValueError):
+        return None
+    return total if total > 0 else None
+
+
+def available_memory():
+    """The RAM this PC can hand out now without swapping, in bytes: Linux's /proc/meminfo MemAvailable, Windows'
+    GlobalMemoryStatusEx ullAvailPhys. None on another OS, or when it cannot be read"""
+    if WINDOWS:
+        return windows_memory()[1]
+    if not sys.platform.startswith("linux"):
+        return None
+    try:
+        with open("/proc/meminfo", encoding="ascii", errors="replace") as f:
+            for line in f:
+                if line.startswith("MemAvailable:"):
+                    kb = int(line.split()[1])
+                    return kb * 1024 if kb > 0 else None
+    except (OSError, ValueError, IndexError):
+        return None
+    return None
+
+
+def cgroup_limit():
+    """The tightest cgroup v2 memory limit on this process in bytes (a systemd scope's MemoryMax is memory.max in its own
+    cgroup, and a parent may be tighter still). None when every level says "max", on cgroup v1 or another OS, or when the
+    files cannot be read"""
+    try:
+        with open(CGROUP_ENTRY, encoding="ascii", errors="replace") as f:
+            line = next((ln for ln in f if ln.startswith("0::")), None)
+    except OSError:
+        return None
+    if line is None:   # (no cgroup v2 unified entry: v1 keeps its limit elsewhere)
+        return None
+    path = line.strip().split("::", 1)[1]
+    limits = []
+    while True:
+        try:
+            with open(os.path.join(CGROUP_ROOT, path.strip("/"), "memory.max"), encoding="ascii",
+                      errors="replace") as f:
+                text = f.read().strip()
+        except OSError:
+            text = "max"
+        if text.isdigit() and int(text) > 0:
+            limits.append(int(text))
+        if path in ("", "/"):
+            break
+        path = os.path.dirname(path) or "/"
+    return min(limits) if limits else None
+
+
+def memory_budget():
+    """The bytes the checks may share: the smallest of the process's cgroup limit, the RAM available now and the total,
+    so a systemd scope's MemoryMax and a desktop already loaded both count; None when none of them can be read"""
+    have = [m for m in (cgroup_limit(), available_memory(), total_memory()) if m]
+    return min(have) if have else None
+
+
+def default_jobs(cpus=None, memory=UNSET):
+    """The checks to run at once when --jobs is not given: the CPUs, at most one per 2 GiB of memory after 4 GiB kept for
+    the OS and the desktop, and never more than eight, so a many-threaded PC does not run one compiling check per thread
+    into swap. Two checks always run (the floor). memory is the budget the checks may share, as memory_budget gives it (a
+    cgroup limit, the RAM free now, the total); unset reads it, and None says none of it could be read, when the CPU count
+    capped at eight runs"""
+    cpus = (os.cpu_count() or 2) if cpus is None else cpus
+    if memory is UNSET:
+        memory = memory_budget()
+    if not memory:
+        return max(1, min(cpus, JOBS_CAP))
+    gb = memory / (2 ** 30) - JOBS_RESERVE_GIB
+    by_memory = max(2, int(gb / JOBS_GIB_PER_CHECK))
+    return max(1, min(cpus, by_memory, JOBS_CAP))
+
+
+def check_jobs(given, cpus=None, memory=UNSET):
+    """The checks to run at once: --jobs when the caller passed one (0 and below keep their old effect, one at a time),
+    else default_jobs"""
+    return given if given is not None else default_jobs(cpus, memory)
 
 
 def header_dir(env, cpm_name, probe):
@@ -584,13 +712,14 @@ def in_container(args):
     return subprocess.run([os.path.join(ROOT, "scripts", "linux", "checks.sh")] + [a for a in args if a != "--container"]).returncode
 
 
-def main():
-    unicode_output()
-    if "--container" in sys.argv[1:]:
-        return in_container(sys.argv[1:])
+def parser():
+    """run_all's command line (the docstring at the top has it). --jobs has no default here: main asks check_jobs, which
+    reads the PC's CPUs and RAM, so a caller's N is the only count that bypasses that rule"""
     p = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
     p.add_argument("names", nargs="*")
-    p.add_argument("--jobs", type=int, default=os.cpu_count() or 2)
+    p.add_argument("--jobs", type=int, default=None, metavar="N",
+                   help="checks at once (default: from the CPUs and the memory free to it, two GiB per check after a four"
+                        " GiB reserve and at most eight; N runs N, whatever the memory)")
     p.add_argument("--timeout", type=int, default=600, help="seconds per check (default 600)")
     p.add_argument("--strict", action="store_true", help="a missing tool fails the check instead of skipping it")
     p.add_argument("--no-skip", action="store_true", help="also run the checks on the skip list")
@@ -607,12 +736,23 @@ def main():
     p.add_argument("--changed", nargs="?", const="", metavar="BASE",
                    help="only the checks that read a file changed since BASE's merge base (default main on the remote that "
                         "points at Longshot, forge/main as forge.py adds it, else origin/main), or an untracked one")
+    return p
+
+
+def main():
+    unicode_output()
+    if "--container" in sys.argv[1:]:
+        return in_container(sys.argv[1:])
+    p = parser()
     a = p.parse_args()
     if a.write_times and (a.names or a.shard):
         p.error("--write-times needs a full run: no names, no --shard")
     if a.changed is not None and (a.names or a.write_times):
         p.error("--changed picks the checks itself: no names, no --write-times")
     times = load_times()
+    # (the checks at once, memory-aware: see default_jobs. LONGSHOT_JOBS is left as the caller set it: it bounds nx2's build
+    # steps, which already take one worker per 2 GiB of free memory, not a check's own compilers, which never read it)
+    jobs = check_jobs(a.jobs)
     bundled_mingw()
     tools = find_tools()
 
@@ -712,9 +852,9 @@ def main():
     # (slowest first: see the docstring)
     to_run = sorted((c for c in checks if not c.why_skip), key=lambda c: rank[c.name])
     t0 = time.time()
-    print("%d checks, %d skipped, %d at once (%s%s)" % (len(to_run), len(checks) - len(to_run), a.jobs, OS, part),
+    print("%d checks, %d skipped, %d at once (%s%s)" % (len(to_run), len(checks) - len(to_run), jobs, OS, part),
           flush=True)
-    with concurrent.futures.ThreadPoolExecutor(max(1, a.jobs)) as ex:
+    with concurrent.futures.ThreadPoolExecutor(max(1, jobs)) as ex:
         for c in concurrent.futures.as_completed([ex.submit(one, c) for c in to_run]):
             c = c.result()
             print("%-7s %6.1fs  %s" % (c.status, c.secs, c.name), flush=True)
@@ -732,7 +872,7 @@ def main():
     order = sorted(to_run, key=lambda c: -c.secs) + sorted((c for c in checks if c.why_skip), key=lambda c: c.name)
     passed = sum(c.status == "pass" for c in to_run)
     head = "%d passed, %d failed, %d skipped in %.0f s (%s%s, %d at once)" % (
-        passed, len(failed), len(checks) - len(to_run), wall, OS, part, a.jobs)
+        passed, len(failed), len(checks) - len(to_run), wall, OS, part, jobs)
     print("\n%-8s %8s  %s" % ("result", "time", "check"))
     for c in order:
         print("%-8s %8s  %s%s" % (c.status, "" if c.why_skip else "%.1fs" % c.secs, c.name,

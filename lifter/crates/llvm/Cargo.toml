@@ -1,0 +1,13 @@
+[package]
+name = "llvm"
+description = "The lifter's LLVM IR writer: mid IR functions as a textual LLVM module the pinned clang compiles"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+rust-version.workspace = true
+
+[dependencies]
+mir.workspace = true
+
+[lints]
+workspace = true

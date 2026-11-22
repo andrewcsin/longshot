@@ -1,0 +1,716 @@
+//! The LLVM IR writer: mid IR functions as one textual LLVM module (a `.ll` file) the pinned clang compiles.
+//!
+//! **The ABI is the old lifter's**, so objects of the two link together function by function: every guest function is
+//! `void f_<entry>(Ctx *)`, the context's layout is a64-kit's ([`ctx`]), a call of another guest function is a C call
+//! of it, a tail call is `musttail`, a BLR or a BR that is no table goes through the same two-slot site cache as
+//! `A64_ICALL` / `A64_IJUMP` (rt/a64.h), and the runtime's functions are the same ones.
+//!
+//! **Guest state** lives in a local slot per location (an `alloca`, which LLVM turns into SSA values): loaded from the
+//! context at entry, stored back before anything outside the function can look (a call, an SVC, a trap, an exit), and
+//! loaded again after a call. Only the locations the function writes are stored back. The context parameter is
+//! `noalias`: no guest memory access can touch it, so a guest store never forces a register back to memory.
+
+use mir::{BinOp, Dest, Edge, Flag, Function, Loc, Op, Order, Pred, Rmw, Space, Term, Type, UnOp, Value};
+use std::collections::BTreeSet;
+use std::fmt::Write;
+
+/// The context's layout (a64-kit's rt/a64.h with nx2/rtgen.py's `poll`): byte offsets of its fields.
+pub mod ctx {
+    /// `x[0]`; `x[n]` is at `8 * n`, and `x[31]` is SP.
+    pub const X: u64 = 0;
+    /// `x[31]`.
+    pub const SP: u64 = 31 * 8;
+    /// `n`, `z`, `c`, `v`: one byte each, from here.
+    pub const NZCV: u64 = 264;
+    /// `tpidr_el0`.
+    pub const TPIDR: u64 = 784;
+    /// `tpidrro_el0`.
+    pub const TPIDRRO: u64 = 792;
+    /// `fpcr`.
+    pub const FPCR: u64 = 800;
+    /// `fpsr`.
+    pub const FPSR: u64 = 808;
+    /// `poll`, a `uint32_t`.
+    pub const POLL: u64 = 856;
+    /// `sizeof(Ctx)`.
+    pub const SIZE: u64 = 864;
+}
+
+/// What the build asks of the lifted code (the old lifter's compile-time switches, here decided when the IR is written).
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct Options {
+    /// Back edges poll for an interrupt (A64_POLLING).
+    pub polls: bool,
+    /// A store marks its pages only where the GPU bitmap says a GPU mapping is (A64_MARK_BITMAP).
+    pub mark_bitmap: bool,
+    /// The soft write watch's pages (A64_DIRTY_PAGES).
+    pub dirty_pages: u64,
+    /// Where guest address 0 is in the host (A64_HOST_BASE).
+    pub memory_base: u64,
+}
+
+impl Default for Options {
+    /// The native build's: polls, the GPU bitmap, 2^27 pages, the window at 16 TB.
+    fn default() -> Options {
+        Options { polls: true, mark_bitmap: true, dirty_pages: 1 << 27, memory_base: 0x1000_0000_0000 }
+    }
+}
+
+/// A module being written: functions are added one by one, and [`Module::finish`] gives the text.
+pub struct Module {
+    opts: Options,
+    body: String,
+    globals: String,
+    defined: BTreeSet<u64>,
+    called: BTreeSet<u64>,
+    runtime: BTreeSet<&'static str>,
+    intrinsics: BTreeSet<String>,
+}
+
+/// The runtime's functions the IR may call, with their declarations.
+const RUNTIME: &[(&str, &str)] = &[
+    ("a64_svc", "declare void @a64_svc(ptr nocapture, i32)"),
+    ("a64_trap", "declare void @a64_trap(ptr nocapture, i64, i32)"),
+    ("a64_icall_site", "declare void @a64_icall_site(ptr nocapture, i64, ptr)"),
+    ("a64_ijump_site", "declare void @a64_ijump_site(ptr nocapture, i64, ptr)"),
+    ("a64_lookup", "declare ptr @a64_lookup(i64)"),
+    ("a64_poll_cur", "declare void @a64_poll_cur()"),
+    ("recomp_ldxr", "declare i64 @recomp_ldxr(ptr nocapture, i64, i32)"),
+    ("recomp_stxr", "declare i32 @recomp_stxr(ptr nocapture, i64, i32, i64)"),
+    ("recomp_ldxp", "declare void @recomp_ldxp(ptr nocapture, i64, i32, ptr nocapture, ptr nocapture)"),
+    ("recomp_stxp", "declare i32 @recomp_stxp(ptr nocapture, i64, i32, i64, i64)"),
+    ("recomp_clrex", "declare void @recomp_clrex(ptr nocapture)"),
+    ("recomp_cntpct", "declare i64 @recomp_cntpct(ptr nocapture)"),
+];
+
+impl Module {
+    /// An empty module.
+    pub fn new(opts: Options) -> Module {
+        Module {
+            opts,
+            body: String::new(),
+            globals: String::new(),
+            defined: BTreeSet::new(),
+            called: BTreeSet::new(),
+            runtime: BTreeSet::new(),
+            intrinsics: BTreeSet::new(),
+        }
+    }
+
+    /// Writes `f` into the module. `f` must verify (Function::verify).
+    pub fn add(&mut self, f: &Function) {
+        self.defined.insert(f.entry);
+        let text = FnWriter::new(self, f).write();
+        self.body.push_str(&text);
+    }
+
+    /// How many functions it holds.
+    pub fn len(&self) -> usize {
+        self.defined.len()
+    }
+
+    /// Whether it holds none.
+    pub fn is_empty(&self) -> bool {
+        self.defined.is_empty()
+    }
+
+    /// The module's text.
+    pub fn finish(self) -> String {
+        let mut out = String::new();
+        let _ = writeln!(
+            out,
+            "; Written by longshot-lift (lifter/): {} functions of the game's code. Do not edit.",
+            self.len()
+        );
+        let _ = writeln!(out, "@a64_dirty = external global [{} x i8]", self.opts.dirty_pages);
+        if self.opts.mark_bitmap {
+            let _ = writeln!(out, "@a64_gpu_pages = external global [{} x i8]", self.opts.dirty_pages / 8);
+        }
+        out.push_str(&self.globals);
+        for (name, decl) in RUNTIME {
+            if self.runtime.contains(name) {
+                let _ = writeln!(out, "{decl}");
+            }
+        }
+        for i in &self.intrinsics {
+            let _ = writeln!(out, "{i}");
+        }
+        for t in self.called.difference(&self.defined) {
+            let _ = writeln!(out, "declare void @f_{t:08x}(ptr nocapture)");
+        }
+        out.push_str(&self.body);
+        out.push_str("attributes #0 = { nounwind uwtable }\n");
+        out.push_str("!0 = !{!\"branch_weights\", i32 2000, i32 1}\n");
+        out
+    }
+}
+
+fn llvm_type(ty: Type) -> &'static str {
+    match ty {
+        Type::I1 => "i1",
+        Type::I8 => "i8",
+        Type::I16 => "i16",
+        Type::I32 => "i32",
+        Type::I64 => "i64",
+        Type::I128 => "i128",
+    }
+}
+
+fn loc_name(loc: Loc) -> String {
+    format!("%r.{loc}")
+}
+
+fn loc_offset(loc: Loc) -> u64 {
+    match loc {
+        Loc::X(n) => ctx::X + 8 * u64::from(n),
+        Loc::Sp => ctx::SP,
+        Loc::Flag(f) => {
+            ctx::NZCV
+                + match f {
+                    Flag::N => 0,
+                    Flag::Z => 1,
+                    Flag::C => 2,
+                    Flag::V => 3,
+                }
+        }
+        Loc::Tpidr => ctx::TPIDR,
+        Loc::TpidrRo => ctx::TPIDRRO,
+        Loc::Fpcr => ctx::FPCR,
+        Loc::Fpsr => ctx::FPSR,
+    }
+}
+
+fn order_name(o: Order) -> &'static str {
+    match o {
+        Order::Acquire => "acquire",
+        Order::Release => "release",
+        Order::SeqCst => "seq_cst",
+    }
+}
+
+/// One function's text.
+struct FnWriter<'m, 'f> {
+    m: &'m mut Module,
+    f: &'f Function,
+    out: String,
+    tmp: u32,
+    used: BTreeSet<Loc>,
+    written: BTreeSet<Loc>,
+    sites: u32,
+    /// The blocks the edges that need code of their own go through: their label and their edge.
+    trampolines: Vec<(String, Edge)>,
+}
+
+impl<'m, 'f> FnWriter<'m, 'f> {
+    fn new(m: &'m mut Module, f: &'f Function) -> FnWriter<'m, 'f> {
+        let mut used = BTreeSet::new();
+        for (_, b) in f.blocks() {
+            for &v in &b.insts {
+                match f.inst(v).op {
+                    Op::Get(loc) | Op::Set(loc, _) => {
+                        used.insert(loc);
+                    }
+                    _ => {}
+                }
+            }
+        }
+        FnWriter { m, f, out: String::new(), tmp: 0, used, written: f.written(), sites: 0, trampolines: Vec::new() }
+    }
+
+    fn temp(&mut self) -> String {
+        self.tmp += 1;
+        format!("%t{}", self.tmp)
+    }
+
+    fn line(&mut self, text: impl AsRef<str>) {
+        self.out.push_str("  ");
+        self.out.push_str(text.as_ref());
+        self.out.push('\n');
+    }
+
+    fn label(&mut self, name: &str) {
+        let _ = writeln!(self.out, "{name}:");
+    }
+
+    fn ty(&self, v: Value) -> Type {
+        self.f.ty(v).expect("a value")
+    }
+
+    /// `v` as an operand: a constant's literal, else its name.
+    fn val(&self, v: Value) -> String {
+        match self.f.inst(v).op {
+            Op::Const { ty: Type::I1, value } => if value & 1 == 1 { "true" } else { "false" }.to_string(),
+            Op::Const { ty, value } => {
+                // (as a signed number of its width: LLVM reads a literal as that)
+                let bits = ty.bits();
+                let signed =
+                    if bits == 128 { value as i128 } else { ((value << (128 - bits)) as i128) >> (128 - bits) };
+                signed.to_string()
+            }
+            _ => format!("%v{}", v.0),
+        }
+    }
+
+    /// `v` with its type: `i64 %v3`.
+    fn typed(&self, v: Value) -> String {
+        format!("{} {}", llvm_type(self.ty(v)), self.val(v))
+    }
+
+    fn ctx_ptr(&mut self, offset: u64) -> String {
+        let p = self.temp();
+        self.line(format!("{p} = getelementptr inbounds i8, ptr %c, i64 {offset}"));
+        p
+    }
+
+    fn guest_ptr(&mut self, addr: Value) -> String {
+        let p = self.temp();
+        let base = self.m.opts.memory_base;
+        let a = self.val(addr);
+        self.line(format!("{p} = getelementptr i8, ptr inttoptr (i64 {base} to ptr), i64 {a}"));
+        p
+    }
+
+    fn write(mut self) -> String {
+        let name = self.f.name();
+        let _ = writeln!(self.out, "define void @{name}(ptr noalias nocapture %c) #0 {{");
+        self.label("entry");
+        for loc in self.used.clone() {
+            self.line(format!("{} = alloca {}", loc_name(loc), llvm_type(loc.ty())));
+        }
+        self.line("%x.lo = alloca i64");
+        self.line("%x.hi = alloca i64");
+        self.reload();
+        self.line(format!("br label %b{}", self.f.start.0));
+        for (id, block) in self.f.blocks() {
+            self.label(&format!("b{}", id.0));
+            for &v in &block.insts {
+                self.inst(v);
+            }
+            let term = block.term.clone().expect("a verified function");
+            self.term(&term);
+            for (label, edge) in std::mem::take(&mut self.trampolines) {
+                self.label(&label);
+                self.edge_code(edge);
+            }
+        }
+        self.out.push_str("}\n\n");
+        self.out
+    }
+
+    /// The context's values into the slots (at entry and after a call).
+    fn reload(&mut self) {
+        for loc in self.used.clone() {
+            let p = self.ctx_ptr(loc_offset(loc));
+            let t = self.temp();
+            match loc.ty() {
+                Type::I1 => {
+                    let b = self.temp();
+                    self.line(format!("{b} = load i8, ptr {p}, align 1"));
+                    self.line(format!("{t} = icmp ne i8 {b}, 0"));
+                }
+                ty => self.line(format!("{t} = load {0}, ptr {p}, align 8", llvm_type(ty))),
+            }
+            self.line(format!("store {} {t}, ptr {}", llvm_type(loc.ty()), loc_name(loc)));
+        }
+    }
+
+    /// The slots the function writes back into the context (before a call or an exit).
+    fn spill(&mut self) {
+        for loc in self.written.clone() {
+            let t = self.temp();
+            self.line(format!("{t} = load {}, ptr {}", llvm_type(loc.ty()), loc_name(loc)));
+            let p = self.ctx_ptr(loc_offset(loc));
+            match loc.ty() {
+                Type::I1 => {
+                    let b = self.temp();
+                    self.line(format!("{b} = zext i1 {t} to i8"));
+                    self.line(format!("store i8 {b}, ptr {p}, align 1"));
+                }
+                ty => self.line(format!("store {} {t}, ptr {p}, align 8", llvm_type(ty))),
+            }
+        }
+    }
+
+    fn call_guest(&mut self, target: u64) {
+        self.m.called.insert(target);
+        self.line(format!("call void @f_{target:08x}(ptr %c)"));
+    }
+
+    fn intrinsic(&mut self, name: &str, ty: Type, extra: &str) -> String {
+        let t = llvm_type(ty);
+        let full = format!("@llvm.{name}.{t}");
+        self.m.intrinsics.insert(format!("declare {t} {full}({t}{extra})"));
+        full
+    }
+
+    fn inst(&mut self, v: Value) {
+        let inst = self.f.inst(v).clone();
+        let dst = format!("%v{}", v.0);
+        match inst.op {
+            Op::Const { .. } => {} // (written where it is used)
+            Op::Get(loc) => {
+                self.line(format!("{dst} = load {}, ptr {}", llvm_type(loc.ty()), loc_name(loc)));
+            }
+            Op::Set(loc, x) => {
+                let x = self.typed(x);
+                self.line(format!("store {x}, ptr {}", loc_name(loc)));
+            }
+            Op::Bin(op, a, b) => {
+                let name = match op {
+                    BinOp::Add => "add",
+                    BinOp::Sub => "sub",
+                    BinOp::Mul => "mul",
+                    BinOp::UDiv => "udiv",
+                    BinOp::SDiv => "sdiv",
+                    BinOp::And => "and",
+                    BinOp::Or => "or",
+                    BinOp::Xor => "xor",
+                    BinOp::Shl => "shl",
+                    BinOp::LShr => "lshr",
+                    BinOp::AShr => "ashr",
+                };
+                let (a, b) = (self.typed(a), self.val(b));
+                self.line(format!("{dst} = {name} {a}, {b}"));
+            }
+            Op::Un(op, a) => {
+                let ty = self.ty(a);
+                let t = llvm_type(ty);
+                let x = self.val(a);
+                match op {
+                    UnOp::Not => self.line(format!("{dst} = xor {t} {x}, -1")),
+                    UnOp::Neg => self.line(format!("{dst} = sub {t} 0, {x}")),
+                    UnOp::Ctlz => {
+                        let f = self.intrinsic("ctlz", ty, ", i1");
+                        self.line(format!("{dst} = call {t} {f}({t} {x}, i1 false)"));
+                    }
+                    UnOp::BitReverse | UnOp::ByteSwap => {
+                        let f = self.intrinsic(if op == UnOp::BitReverse { "bitreverse" } else { "bswap" }, ty, "");
+                        self.line(format!("{dst} = call {t} {f}({t} {x})"));
+                    }
+                }
+            }
+            Op::Cmp(p, a, b) => {
+                let pred = match p {
+                    Pred::Eq => "eq",
+                    Pred::Ne => "ne",
+                    Pred::Ult => "ult",
+                    Pred::Ule => "ule",
+                    Pred::Ugt => "ugt",
+                    Pred::Uge => "uge",
+                    Pred::Slt => "slt",
+                    Pred::Sle => "sle",
+                    Pred::Sgt => "sgt",
+                    Pred::Sge => "sge",
+                };
+                let (a, b) = (self.typed(a), self.val(b));
+                self.line(format!("{dst} = icmp {pred} {a}, {b}"));
+            }
+            Op::Select(c, a, b) => {
+                let (c, a, b) = (self.val(c), self.typed(a), self.typed(b));
+                self.line(format!("{dst} = select i1 {c}, {a}, {b}"));
+            }
+            Op::Cast(cast, to, a) => {
+                let name = match cast {
+                    mir::Cast::Zext => "zext",
+                    mir::Cast::Sext => "sext",
+                    mir::Cast::Trunc => "trunc",
+                };
+                let a = self.typed(a);
+                self.line(format!("{dst} = {name} {a} to {}", llvm_type(to)));
+            }
+            Op::Load { ty, addr, order } => {
+                let p = self.guest_ptr(addr);
+                let t = llvm_type(ty);
+                match order {
+                    None => self.line(format!("{dst} = load {t}, ptr {p}, align 1")),
+                    Some(o) => {
+                        let align = ty.bits() / 8;
+                        self.line(format!("{dst} = load atomic {t}, ptr {p} {}, align {align}", order_name(o)));
+                    }
+                }
+            }
+            Op::Store { addr, value, order, space: Space::Guest | Space::Stack } => {
+                let p = self.guest_ptr(addr);
+                let x = self.typed(value);
+                match order {
+                    None => self.line(format!("store {x}, ptr {p}, align 1")),
+                    Some(o) => {
+                        let align = self.ty(value).bits() / 8;
+                        self.line(format!("store atomic {x}, ptr {p} {}, align {align}", order_name(o)));
+                    }
+                }
+            }
+            Op::Mark { addr, bytes } => self.mark(addr, bytes),
+            Op::AtomicRmw { op, addr, value, order } => {
+                let name = match op {
+                    Rmw::Xchg => "xchg",
+                    Rmw::Add => "add",
+                    Rmw::And => "and",
+                    Rmw::Or => "or",
+                    Rmw::Xor => "xor",
+                    Rmw::Max => "max",
+                    Rmw::Min => "min",
+                    Rmw::UMax => "umax",
+                    Rmw::UMin => "umin",
+                };
+                let p = self.guest_ptr(addr);
+                let align = self.ty(value).bits() / 8;
+                let x = self.typed(value);
+                self.line(format!("{dst} = atomicrmw {name} ptr {p}, {x} {}, align {align}", order_name(order)));
+            }
+            Op::CmpXchg { addr, expected, new } => {
+                let p = self.guest_ptr(addr);
+                let ty = self.ty(expected);
+                let pair = self.temp();
+                let (e, n) = (self.typed(expected), self.typed(new));
+                let align = ty.bits() / 8;
+                self.line(format!("{pair} = cmpxchg ptr {p}, {e}, {n} seq_cst seq_cst, align {align}"));
+                self.line(format!("{dst} = extractvalue {{ {}, i1 }} {pair}, 0", llvm_type(ty)));
+            }
+            Op::Fence => self.line("fence seq_cst"),
+            Op::Ldxr { addr, bytes } => {
+                self.m.runtime.insert("recomp_ldxr");
+                let a = self.val(addr);
+                self.line(format!("{dst} = call i64 @recomp_ldxr(ptr %c, i64 {a}, i32 {bytes})"));
+            }
+            Op::Stxr { addr, bytes, value } => {
+                self.m.runtime.insert("recomp_stxr");
+                let (a, x) = (self.val(addr), self.val(value));
+                self.line(format!("{dst} = call i32 @recomp_stxr(ptr %c, i64 {a}, i32 {bytes}, i64 {x})"));
+            }
+            Op::Ldxp { addr, bytes } => {
+                self.m.runtime.insert("recomp_ldxp");
+                let a = self.val(addr);
+                self.line(format!("call void @recomp_ldxp(ptr %c, i64 {a}, i32 {bytes}, ptr %x.lo, ptr %x.hi)"));
+                let (lo, hi) = (self.temp(), self.temp());
+                self.line(format!("{lo} = load i64, ptr %x.lo"));
+                self.line(format!("{hi} = load i64, ptr %x.hi"));
+                let (wl, wh, sh) = (self.temp(), self.temp(), self.temp());
+                self.line(format!("{wl} = zext i64 {lo} to i128"));
+                self.line(format!("{wh} = zext i64 {hi} to i128"));
+                self.line(format!("{sh} = shl i128 {wh}, 64"));
+                self.line(format!("{dst} = or i128 {sh}, {wl}"));
+            }
+            Op::Stxp { addr, bytes, lo, hi } => {
+                self.m.runtime.insert("recomp_stxp");
+                let (a, l, h) = (self.val(addr), self.val(lo), self.val(hi));
+                self.line(format!("{dst} = call i32 @recomp_stxp(ptr %c, i64 {a}, i32 {bytes}, i64 {l}, i64 {h})"));
+            }
+            Op::Clrex => {
+                self.m.runtime.insert("recomp_clrex");
+                self.line("call void @recomp_clrex(ptr %c)");
+            }
+            Op::Counter => {
+                self.m.runtime.insert("recomp_cntpct");
+                self.line(format!("{dst} = call i64 @recomp_cntpct(ptr %c)"));
+            }
+            Op::Call { target } => {
+                self.spill();
+                self.call_guest(target);
+                self.reload();
+            }
+            Op::CallIndirect { target, usual } => {
+                self.spill();
+                let t = self.val(target);
+                match usual {
+                    Some(u) => {
+                        let (hit, direct, indirect, join) = (self.temp(), self.temp(), self.temp(), self.temp());
+                        let (direct, indirect, join) = (&direct[1..], &indirect[1..], &join[1..]);
+                        self.line(format!("{hit} = icmp eq i64 {t}, {u}"));
+                        self.line(format!("br i1 {hit}, label %{direct}, label %{indirect}, !prof !0"));
+                        self.label(direct);
+                        self.call_guest(u);
+                        self.line(format!("br label %{join}"));
+                        self.label(indirect);
+                        self.site_call(&t, "a64_icall_site");
+                        self.line(format!("br label %{join}"));
+                        self.label(join);
+                    }
+                    None => self.site_call(&t, "a64_icall_site"),
+                }
+                self.reload();
+            }
+            Op::Svc { imm } => {
+                self.spill();
+                self.m.runtime.insert("a64_svc");
+                self.line(format!("call void @a64_svc(ptr %c, i32 {imm})"));
+                self.reload();
+            }
+        }
+    }
+
+    /// A call through a site's two-slot cache (rt/a64.h's A64_SITE_CALL): the target's function straight from the
+    /// cache when its first slot holds it, else `slow` (a64_icall_site or a64_ijump_site), which fills it.
+    fn site_call(&mut self, target: &str, slow: &'static str) {
+        self.sites += 1;
+        let site = format!("@s.{:08x}.{}", self.f.entry, self.sites);
+        let _ = writeln!(self.m.globals, "{site} = internal global [2 x i64] zeroinitializer, align 8");
+        self.m.runtime.insert(slow);
+        self.m.runtime.insert("a64_lookup");
+        let (e, top, same, set, hit) = (self.temp(), self.temp(), self.temp(), self.temp(), self.temp());
+        let (fast, miss, join) = (self.temp(), self.temp(), self.temp());
+        let (fast, miss, join) = (fast[1..].to_string(), miss[1..].to_string(), join[1..].to_string());
+        self.line(format!("{e} = load atomic i64, ptr {site} monotonic, align 8"));
+        self.line(format!("{top} = lshr i64 {e}, 32"));
+        self.line(format!("{same} = icmp eq i64 {top}, {target}"));
+        self.line(format!("{set} = icmp ne i64 {e}, 0"));
+        self.line(format!("{hit} = and i1 {same}, {set}"));
+        self.line(format!("br i1 {hit}, label %{fast}, label %{miss}, !prof !0"));
+        self.label(&fast);
+        let (lo, off, base, at, fnp) = (self.temp(), self.temp(), self.temp(), self.temp(), self.temp());
+        self.line(format!("{lo} = trunc i64 {e} to i32"));
+        self.line(format!("{off} = sext i32 {lo} to i64"));
+        self.line(format!("{base} = ptrtoint ptr @a64_lookup to i64"));
+        self.line(format!("{at} = add i64 {base}, {off}"));
+        self.line(format!("{fnp} = inttoptr i64 {at} to ptr"));
+        self.line(format!("call void {fnp}(ptr %c)"));
+        self.line(format!("br label %{join}"));
+        self.label(&miss);
+        self.line(format!("call void @{slow}(ptr %c, i64 {target}, ptr {site})"));
+        self.line(format!("br label %{join}"));
+        self.label(&join);
+    }
+
+    /// The soft write watch's marks for `bytes` bytes at `addr`: its first and its last byte's pages (A64_MARK).
+    fn mark(&mut self, addr: Value, bytes: u32) {
+        let a = self.val(addr);
+        let pages = self.m.opts.dirty_pages - 1;
+        let (first, first_page) = (self.temp(), self.temp());
+        self.line(format!("{first} = lshr i64 {a}, 12"));
+        self.line(format!("{first_page} = and i64 {first}, {pages}"));
+        let (end, last, last_page) = (self.temp(), self.temp(), self.temp());
+        self.line(format!("{end} = add i64 {a}, {}", bytes - 1));
+        self.line(format!("{last} = lshr i64 {end}, 12"));
+        self.line(format!("{last_page} = and i64 {last}, {pages}"));
+        let done = if self.m.opts.mark_bitmap {
+            // (only a store that starts on a GPU page marks: host/mark_bitmap.c's bit per page)
+            let (byte_at, byte_p, byte, shift, shift8, bits, bit) =
+                (self.temp(), self.temp(), self.temp(), self.temp(), self.temp(), self.temp(), self.temp());
+            self.line(format!("{byte_at} = lshr i64 {first_page}, 3"));
+            self.line(format!("{byte_p} = getelementptr inbounds i8, ptr @a64_gpu_pages, i64 {byte_at}"));
+            self.line(format!("{byte} = load i8, ptr {byte_p}, align 1"));
+            self.line(format!("{shift} = and i64 {first_page}, 7"));
+            self.line(format!("{shift8} = trunc i64 {shift} to i8"));
+            self.line(format!("{bits} = lshr i8 {byte}, {shift8}"));
+            self.line(format!("{bit} = trunc i8 {bits} to i1"));
+            let (yes, done) = (self.temp(), self.temp());
+            let (yes, done) = (yes[1..].to_string(), done[1..].to_string());
+            self.line(format!("br i1 {bit}, label %{yes}, label %{done}"));
+            self.label(&yes);
+            Some(done)
+        } else {
+            None
+        };
+        for page in [first_page, last_page] {
+            let p = self.temp();
+            self.line(format!("{p} = getelementptr inbounds i8, ptr @a64_dirty, i64 {page}"));
+            self.line(format!("store atomic i8 1, ptr {p} release, align 1"));
+        }
+        if let Some(done) = done {
+            self.line(format!("br label %{done}"));
+            self.label(&done);
+        }
+    }
+
+    /// The label an edge's branch goes to: its block's, or a trampoline's that does the edge's work first.
+    fn edge_label(&mut self, e: Edge) -> String {
+        match e.to {
+            Dest::Block(b) if !(e.poll && self.m.opts.polls) => format!("%b{}", b.0),
+            _ => {
+                let t = self.temp();
+                let label = format!("e{}", &t[2..]);
+                self.trampolines.push((label.clone(), e));
+                format!("%{label}")
+            }
+        }
+    }
+
+    /// An edge's own code, ending in its jump (a poll, a tail call, a trap).
+    fn edge_code(&mut self, e: Edge) {
+        match e.to {
+            Dest::Block(b) => {
+                if e.poll && self.m.opts.polls {
+                    self.poll();
+                }
+                self.line(format!("br label %b{}", b.0));
+            }
+            Dest::Tail(t) => {
+                self.spill();
+                self.m.called.insert(t);
+                self.line(format!("musttail call void @f_{t:08x}(ptr %c)"));
+                self.line("ret void");
+            }
+            Dest::BadTarget(t) => self.trap(t, 0),
+        }
+    }
+
+    /// nx2/poll.py's A64_POLL: when the context's interrupt flag is set, clear it and hand the core on.
+    fn poll(&mut self) {
+        self.m.runtime.insert("a64_poll_cur");
+        let p = self.ctx_ptr(ctx::POLL);
+        let (flag, set) = (self.temp(), self.temp());
+        let (yes, done) = (self.temp(), self.temp());
+        let (yes, done) = (yes[1..].to_string(), done[1..].to_string());
+        self.line(format!("{flag} = load atomic i32, ptr {p} monotonic, align 4"));
+        self.line(format!("{set} = icmp ne i32 {flag}, 0"));
+        self.line(format!("br i1 {set}, label %{yes}, label %{done}"));
+        self.label(&yes);
+        self.line(format!("store atomic i32 0, ptr {p} monotonic, align 4"));
+        self.line("call void @a64_poll_cur()");
+        self.line(format!("br label %{done}"));
+        self.label(&done);
+    }
+
+    fn trap(&mut self, pc: u64, word: u32) {
+        self.spill();
+        self.m.runtime.insert("a64_trap");
+        self.line(format!("call void @a64_trap(ptr %c, i64 {pc}, i32 {word})"));
+        self.line("ret void");
+    }
+
+    fn term(&mut self, term: &Term) {
+        match term {
+            Term::Jump(e) => {
+                let l = self.edge_label(*e);
+                self.line(format!("br label {l}"));
+            }
+            Term::Branch { cond, then, otherwise } => {
+                let c = self.val(*cond);
+                let (t, f) = (self.edge_label(*then), self.edge_label(*otherwise));
+                self.line(format!("br i1 {c}, label {t}, label {f}"));
+            }
+            Term::Switch { value, cases } => {
+                let v = self.val(*value);
+                let default = self.temp();
+                let default = default[1..].to_string();
+                let mut arms = String::new();
+                for (addr, e) in cases {
+                    let l = self.edge_label(*e);
+                    let _ = write!(arms, " i64 {addr}, label {l}");
+                }
+                self.line(format!("switch i64 {v}, label %{default} [{arms} ]"));
+                self.label(&default);
+                self.indirect_jump(&v);
+            }
+            Term::Return => {
+                self.spill();
+                self.line("ret void");
+            }
+            Term::IndirectJump(v) => {
+                let v = self.val(*v);
+                self.indirect_jump(&v);
+            }
+            Term::Trap { pc, word } => self.trap(*pc, *word),
+        }
+    }
+
+    /// A BR that is no table (A64_IJUMP): the target's function called through the site's cache, then return.
+    fn indirect_jump(&mut self, target: &str) {
+        self.spill();
+        self.site_call(target, "a64_ijump_site");
+        self.line("ret void");
+    }
+}
+
+#[cfg(test)]
+mod tests;

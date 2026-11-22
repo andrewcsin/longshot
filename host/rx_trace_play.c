@@ -24,9 +24,10 @@
 
    Every round starts from the snapshot (rx_trace_play has the rule): the images the GPU had written, which the trace
    holds and the renderer puts back (MkwVkRenderer.trace_image_restore); guest memory, where the frame's memory records
-   wrote over it; the pools and page tables when the frame changed them; the events' values. What the playing renderer
-   itself wrote into guest memory outside those records (its write-backs) stays as the round before left it. With
-   --carry only the first round starts so, and each later one from what the round before left. */
+   wrote over it; the pools and page tables when the frame changed them; the events' values; and every other page of guest
+   memory the renderer wrote since (its write-backs, the words the GPU fills in imported pools), compared with a copy of
+   the snapshot's pages (rewind_all). With --carry only the first round starts so, and each later one from what the round
+   before left. */
 #include "hos.h"
 #include <stdio.h>
 #include <stdlib.h>
@@ -282,6 +283,37 @@ static void undo_all(void) {
         memcpy(GP(guest), undo + at, (size_t)n);
         mark_pages(guest, n, 1);
     }
+}
+
+/* The guest memory the snapshot left, kept for the run: a copy of every page held when the snapshot was in place, so a
+   round can start from it whatever the renderer wrote into guest memory meanwhile (its write-backs, the counters and
+   events the GPU fills, a texel write-back). undo_all takes back what the frame's memory records wrote; this takes back
+   everything else: each page held is compared with its copy and put back when it differs (a page first held after the
+   snapshot, by a write of the renderer's, is compared with zeros: it was zero for the trace). Pages put back are marked
+   written, as undo_all marks them, so the renderer's mirrors and captures find the old bytes. */
+static uint8_t *rewind_copy;     /* the pages held at the snapshot, one after the other */
+static uint32_t *rewind_at;      /* page -> its place in rewind_copy; UINT32_MAX: not held then */
+static uint64_t rewind_n;
+static void rewind_take(void) {
+    rewind_at = (uint32_t *)hos_xmalloc((size_t)n_pages * sizeof *rewind_at, "play: the snapshot's pages");
+    rewind_n = 0;
+    for (uint64_t p = 0; p < n_pages; p++) rewind_at[p] = have[p] ? (uint32_t)rewind_n++ : UINT32_MAX;
+    rewind_copy = (uint8_t *)hos_xmalloc((size_t)rewind_n * 0x1000 + 8, "play: a copy of the snapshot's pages");
+    for (uint64_t p = 0; p < n_pages; p++)
+        if (rewind_at[p] != UINT32_MAX) memcpy(rewind_copy + (size_t)rewind_at[p] * 0x1000, GP(p << 12), 0x1000);
+}
+static uint64_t rewind_all(void) {
+    static const uint8_t zero[0x1000];
+    uint64_t put_back = 0;
+    for (uint64_t p = 0; p < n_pages; p++) {
+        if (!have[p]) continue;
+        const uint8_t *was = rewind_at[p] != UINT32_MAX ? rewind_copy + (size_t)rewind_at[p] * 0x1000 : zero;
+        if (!memcmp(GP(p << 12), was, 0x1000)) continue;
+        memcpy(GP(p << 12), was, 0x1000);
+        mark_pages(p << 12, 0x1000, 1);
+        put_back++;
+    }
+    return put_back;
 }
 
 /* where n bytes of a MEM record go: NULL outside the guest window, or when the pages cannot be had (said) */
@@ -624,6 +656,7 @@ int rx_trace_play(const char *path, int frames, int carry) {
         if (!play_record(&r, scratch)) goto out;
     }
     if (!vk && !start_renderer()) goto out;
+    rewind_take();
     say("the snapshot is in place: %llu MB of guest memory, %llu calls made, %zu images the GPU wrote (%llu MB) to put back "
         "before %s", (unsigned long long)(mem_bytes >> 20), (unsigned long long)calls, n_images,
         (unsigned long long)(image_bytes >> 20), carry ? "the first round (--carry)" : "each round");
@@ -667,7 +700,12 @@ int rx_trace_play(const char *path, int frames, int carry) {
            from frame N: what accumulates over frames (a temporal effect of the game's) then does, over a still camera.
            The renderer puts an image back at the round's first submit, before anything of it is drawn */
         undo_keep = !carry && round == 0;
-        if (round && !carry) undo_all();
+        if (round && !carry) {
+            undo_all();
+            const uint64_t back = rewind_all();
+            if (round < 4 || round == frames - 1) say("round %d: %llu pages the renderer wrote into guest memory put back", round + 1,
+                                                      (unsigned long long)back);
+        }
         if (round == 0 || !carry) {
             if (vk->trace_images_report) vk->trace_images_report(&last);   /* (counted from here: this round's alone) */
             for (size_t i = 0; i < n_images && vk->trace_image_restore; i++) {

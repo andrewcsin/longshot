@@ -124,6 +124,8 @@ typedef struct {
     void *mf;                        /* (longshot) an AV1 decoder of our own instead of ctx (av1: which one) */
     const Av1Decoder *av1;
     int64_t decode_ns, decode_worst_ns, decoded, skipped;   /* (longshot) the movie's decoding, logged when it stops */
+    int64_t held;      /* (longshot, issue 1964) acquires that showed the last picture again, the next one early (dec_acquire) */
+    int shown_slot;    /* (longshot) 1 + the buffer the last picture handed out is in, 0 none yet */
     int64_t recent_ns;   /* (longshot) the recent pictures' decode time, for the catch-up (dec_acquire) */
     int64_t first_pts, end_pts;
     AVPacket *pkt;
@@ -571,10 +573,11 @@ static void movie_report(Dec *d) {
         const double each = (double)d->decode_ns / d->decoded / 1e6,
                      every = (double)(d->end_pts - d->first_pts) / (d->decoded - 1) / 1e6;   /* (pts in ns) */
         hos_log("video: a movie of %lld pictures on %s: %.1f ms to decode each (worst %.1f), one shown every %.1f ms%s; "
-                "%lld skipped to keep up with its sound; %lld submissions put off while %d waited", (long long)d->decoded,
+                "%lld skipped to keep up with its sound; %lld submissions put off while %d waited; %lld times the last "
+                "shown again, the next ahead of its clock", (long long)d->decoded,
                 d->ctx ? d->ctx->codec->name : d->mf ? d->av1->name : "no decoder", each, (double)d->decode_worst_ns / 1e6,
                 every, each > every ? " (slower than it plays)" : "", (long long)d->skipped, (long long)d->refused,
-                input_limit());
+                input_limit(), (long long)d->held);
         /* (longshot) the pictures' pace as the game took them: a movie that shows ten pictures a second while the frames
            are on time (the player busy elsewhere) has long waits here and nothing in the frame times */
         hos_log("video: the longest wait between two of its pictures %.0f ms", (double)d->gap_worst_ns / 1e6);
@@ -587,7 +590,8 @@ static void movie_report(Dec *d) {
     }
     d->out_ns = d->gap_worst_ns = 0;
     memset(d->gaps, 0, sizeof d->gaps);
-    d->decode_ns = d->decode_worst_ns = d->decoded = d->skipped = d->refused = d->recent_ns = 0;
+    d->decode_ns = d->decode_worst_ns = d->decoded = d->skipped = d->refused = d->recent_ns = d->held = 0;
+    d->shown_slot = 0;
 }
 static void pending_push(Dec *d, AVPacket *pkt) {
     Pending *n = (Pending *)calloc(1, sizeof *n);
@@ -834,6 +838,42 @@ static void dec_acquire(Ctx *c) {
         __atomic_add_fetch(&movie_totals[1], skipped, __ATOMIC_RELAXED);
         if (skipped && video_log()) hos_log("video: %d pictures skipped to catch up with the movie's clock", skipped);
     }
+    {   /* (longshot, issue 1964) and none ahead of it. The game takes the next picture when its count of the movie's 60ths
+           says so (hos_movie_frames, host/nn_vi.c), and while a movie plays the frames are paced at 240 and the count
+           follows their time, not the clock: on an RTX 3080 at ~226 fps the opening's picture ran ahead, 0.2 s after 6 s
+           and 0.73 s at its end, while its sound kept the clock (heard as the sound coming late). A picture more than
+           `late` ahead waits in the queue, and the buffer handed out shows the last picture again: copied into it from
+           the buffer that has it, both read through ReadDecoderOutputImage* (OoT's). Not a movie's first picture, nor its
+           last (the end is the game's to see). HOS_VIDEO_NO_HOLD=1: every picture handed out when asked */
+        static int no_hold = -1;
+        if (no_hold < 0) no_hold = env_on("HOS_VIDEO_NO_HOLD");
+        const int64_t early = 25000000;   /* (the late side's frame and a half) */
+        const Picture *h = &d->queue[d->qhead];
+        Pool *to = (Pool *)host_of(d->slots[slot], POOL_MAGIC);
+        const int from_slot = d->shown_slot - 1;
+        const Pool *from = from_slot >= 0 && from_slot < MAX_SLOTS && d->slot_pts[from_slot] == d->last_pts
+                               ? (const Pool *)host_of(d->slots[from_slot], POOL_MAGIC) : NULL;
+        if (!no_hold && d->clock_set && d->out_ns && !h->last && h->pts - d->clock_pts > hos_now_ns() - d->clock_ns + early &&
+            to && from && to->read_by_api && from->read_by_api && to->w == from->w && to->h == from->h && to->nv12 && from->nv12) {
+            if (to != from) {
+                memcpy(to->nv12, from->nv12, (size_t)to->w * to->h * 3 / 2);
+                const int rgba = from->rgba && to->rgba && !from->rgba_stale;
+                if (rgba) memcpy(to->rgba, from->rgba, (size_t)to->w * to->h * 4);
+                to->rgba_stale = !rgba;
+            }
+            d->slot_pts[slot] = d->last_pts, d->slot_last[slot] = 0, d->busy[slot] = 1, d->shown_slot = slot + 1;
+            d->held++;
+            if (video_log())
+                hos_log("video: acquire %lld: the next picture is %.0f ms ahead of the movie's clock: buffer %d shows the last again",
+                        (long long)d->acquires, (double)(h->pts - d->clock_pts - (hos_now_ns() - d->clock_ns)) / 1e6, slot);
+            input_room(d);
+            ReleaseSRWLockExclusive(&d->lock);
+            if (away) hos_vcore_back();
+            if (ARG(0)) G32(ARG(0)) = (uint32_t)slot;
+            RET(0);
+            return;
+        }
+    }
     Picture *p = &d->queue[d->qhead];
     Pool *o = (Pool *)host_of(d->slots[slot], POOL_MAGIC);
     /* (the picture at the pool's size: rows and columns past either are left out) */
@@ -864,6 +904,7 @@ static void dec_acquire(Ctx *c) {
     }
     d->slot_pts[slot] = d->last_pts = p->pts;
     d->slot_last[slot] = p->last;
+    d->shown_slot = slot + 1;
     d->busy[slot] = 1;
     {   /* (longshot) the time since the picture before it, for the movie's report */
         const int64_t now = hos_now_ns(), gap = d->out_ns ? now - d->out_ns : 0;

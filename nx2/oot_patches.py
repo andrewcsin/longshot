@@ -215,6 +215,17 @@ def mentioned_addresses():
         return {int(a, 16) for a in _ADDRESS.findall(f.read())}
 
 
+def patched_functions():
+    """(nx2/lift_plan.py) Every function this file names in any form: mentioned_addresses(), and a function named in prose
+    alone (f_8...): an edit that matches the lifted C by its text, with no address in it, is about the function its comment
+    names (OUT_EDITS' third, in f_810a7b70). The new lifter leaves all of these to the old one, whose C the edits match.
+    Not mentioned_addresses() itself: that set also decides which functions keep their guest locals (nx2/guest_locals.py),
+    and so the old lifter's C"""
+    with open(os.path.abspath(__file__[:-1] if __file__.endswith(".pyc") else __file__), encoding="utf-8") as f:
+        text = f.read()
+    return mentioned_addresses() | {int(a, 16) for a in re.findall(r"\bf_(8[0-9a-fA-F]{7})(?![0-9a-fA-F])", text)}
+
+
 def check_output_size(found, required=False):
     """found: each place's count over all the files"""
     if found != [1] * len(OUT_EDITS):

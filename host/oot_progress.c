@@ -1,10 +1,11 @@
 /* (longshot) The Progress page's game side (host/oot_progress.h): the game's saved flags read from the player's own
-   RomFS, their values read and set on the game's thread, and the story slider's milestones.
+   RomFS, their values read and set on the game's thread, and the groups the page toggles (a dungeon, a part of the story,
+   a side quest).
 
    Threads: the page's first open starts a reader thread (the RomFS: GameDataList, the names in Event/EventFlow and
-   Logic, each milestone's maps for its chests), which publishes the catalog once. The menu's thread asks values and
-   queues changes; the game's thread (host/hos_main.c's debug tools, each frame: hos_oot_progress_frame) reads the values
-   while the page is open and makes the changes through the game's own setters, a few dozen a frame:
+   Logic, every map's chests), which publishes the catalog and the groups once. The menu's thread asks values and queues
+   changes; the game's thread (host/hos_main.c's debug tools, each frame: hos_oot_progress_frame) reads the values while
+   the page is open and makes the changes through the game's own setters, a few dozen a frame:
 
        Bool   GameDataMgr_SetBool  f_806a2b20 (mgr, value, hash): queues the live value and the save's copy
        Int    the Int setter       f_80183b70 (mgr, value, hash): the same queue's form, for the Int table (mgr+0xe0)
@@ -21,7 +22,7 @@
 #include "hos.h"
 #include "oot_progress.h"
 #include "oot_heart_containers.h"   /* (heart_sarc_find: Pack/ZsDic.pack.zs's dictionaries) */
-#include "../gpu/vk/oot_cheat_items.h"   /* (the Inventory editor's items: which chests matter to the story)*/
+#include "../gpu/vk/oot_cheat_items.h"   /* (the Inventory editor's items: which chests matter to the story) */
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
@@ -45,39 +46,80 @@ int hos_oot_item_set(Ctx *c, const char *name, int have);
 static const struct { uint32_t at, stride, value; } BOX[PROGRESS_BOOL64] = {{0x008, 0x18, 0x16}, {0x0c8, 0x28, 0x1c},
                                                                            {0x248, 0x38, 0x1c}};
 
-/* ---- the milestones: the story's order and the words that tell each dungeon's flags (names only, written here) ---- */
+/* ---- the groups: the story's parts and the side quests, and the words that tell their flags (names only, written here) ---- */
+
+typedef struct {
+    const char *chapter;   /* one of the game's chapters (an Enum flag, Step_<chapter>) */
+    const char *to;        /* the step this group ends at (NULL: Complete); an earlier group of the same chapter ends before it */
+} StepDef;
 
 typedef struct {
     const char *label;
-    const char *chapters[3];   /* its chapters of the story (Enum flags), in order */
+    int side;                  /* 0 the story's, 1 a side quest */
+    StepDef steps[2];
     const char *areas[3];      /* its maps' folders in romfs Banc, also its flags' first word (ForestTemple_..., DungeonInfo.ForestTemple.) */
     const char *words[3];      /* other first words of a name's parts that are its (a boss's) */
     const char *rewards[6];    /* what Link has after it that no chest of its gives (the inventory editor's names) */
-} Milestone;
+} GroupDef;
 
-static const Milestone MILESTONES[] = {
-    {"Deku Tree", {"Step_Meet_DekuTree", "Step_Get_StoneOfForest"}, {"InsideTheDekuTree"}, {"Gohma"},
+static const GroupDef GROUPS[] = {
+    {"Deku Tree", 0, {{"Step_Meet_DekuTree", NULL}, {"Step_Get_StoneOfForest", NULL}}, {"InsideTheDekuTree"}, {"Gohma"},
      {"Weapon_Sword_Kokiri", "Weapon_Shield_Deku", "Item_Ocarina_Fairy", "Item_Stone_Forest"}},
-    {"Hyrule Castle", {"Step_Goto_HyruleCastle"}, {"HyruleCastle"}, {0}, {"Item_ZeldaLetter", "Item_Melody_ZeldaLullaby"}},
-    {"Dodongo's Cavern", {"Step_Get_StoneOfFire"}, {"DodongoCavern"}, {"KingDodongo"},
+    {"Hyrule Castle", 0, {{"Step_Goto_HyruleCastle", NULL}}, {"HyruleCastle"}, {0}, {"Item_ZeldaLetter", "Item_Melody_ZeldaLullaby"}},
+    {"Dodongo's Cavern", 0, {{"Step_Get_StoneOfFire", NULL}}, {"DodongoCavern"}, {"KingDodongo"},
      {"Item_Melody_SariaSong", "Item_Gauntlet_Goron", "Item_Stone_Fire"}},
-    {"Jabu-Jabu's Belly", {"Step_Get_StoneOfWater"}, {"InsideJabuJabuBelly", "Insidejabujabu"}, {"Barinade"},
+    {"Jabu-Jabu's Belly", 0, {{"Step_Get_StoneOfWater", NULL}}, {"InsideJabuJabuBelly", "Insidejabujabu"}, {"Barinade"},
      {"Item_Stone_Water"}},
-    {"Door of Time", {"Step_DoorOfTime"}, {"DoorOfTime"}, {0}, {"Item_Ocarina_Time", "Item_Melody_TimeSong", "Weapon_Sword_Master"}},
-    {"Forest Temple", {"Step_SageOfForest"}, {"ForestTemple"}, {"PhantomGanon"},
+    {"Door of Time", 0, {{"Step_DoorOfTime", NULL}}, {"DoorOfTime"}, {0}, {"Item_Ocarina_Time", "Item_Melody_TimeSong", "Weapon_Sword_Master"}},
+    {"Forest Temple", 0, {{"Step_SageOfForest", NULL}}, {"ForestTemple"}, {"PhantomGanon"},
      {"Item_Hookshot", "Item_Melody_ForestMinuet", "Item_Medal_Forest", "Item_Melody_LightPrelude"}},
-    {"Fire Temple", {"Step_SageOfFire"}, {"FireTemple"}, {"Volvagia"}, {"Armor_Adult_Goron", "Item_Melody_FireBolero", "Item_Medal_Fire"}},
-    {"Water Temple", {"Step_SageOfWater"}, {"WaterTemple"}, {"Morpha"},
-     {"Armor_Adult_HeavyBoot", "Armor_Adult_Zora", "Item_Melody_WaterSerenade", "Item_Medal_Water"}},
-    {"Shadow Temple", {"Step_SageOfShadow"}, {"ShadowTemple", "BottomOfTheWell"}, {"BongoBongo"},
-     {"Item_GlassTruth", "Item_Melody_ShadowNocturne", "Item_Medal_Shadow"}},
-    {"Spirit Temple", {"Step_SageOfSpirit"}, {"SpiritTemple"}, {"Twinrova", "KotakeKoume"},
-     {"Armor_Adult_Gauntlet_Silver", "Weapon_Shield_Mirror", "Item_Melody_SpiritRequiem", "Item_Medal_Spirit"}},
-    {"Ganon's Castle", {"Step_AllSage"}, {"InsideGanonCastle"}, {0}, {"Item_Medal_Light", "Item_Arrow_Light"}},
-    {"Ganon", {"Step_Defeat_Ganon", "Step_EscapeFromCrumblingGanonCastle"}, {"FinalBattleField", "EscapeFromCrumblingGanonCastle"},
-     {"DungeonBossGanon", "DungeonBossGanondorf", "FinalBattle"}, {0}},
+    {"Fire Temple", 0, {{"Step_SageOfFire", NULL}}, {"FireTemple"}, {"Volvagia"}, {"Armor_Adult_Goron", "Item_Melody_FireBolero", "Item_Medal_Fire"}},
+    {"Ice Cavern", 0, {{"Step_SageOfWater", "Step05"}}, {"IceCavern"}, {0},
+     {"Armor_Adult_HeavyBoot", "Armor_Adult_Zora", "Item_Melody_WaterSerenade"}},
+    {"Water Temple", 0, {{"Step_SageOfWater", NULL}}, {"WaterTemple"}, {"Morpha"}, {"Item_Medal_Water"}},
+    {"Bottom of the Well", 0, {{"Step_SageOfShadow", "GetGlassTruth"}}, {"BottomOfTheWell"}, {0}, {"Item_GlassTruth"}},
+    {"Shadow Temple", 0, {{"Step_SageOfShadow", NULL}}, {"ShadowTemple"}, {"BongoBongo"},
+     {"Item_Melody_ShadowNocturne", "Item_Medal_Shadow"}},
+    {"Gerudo Fortress", 0, {{"Step_SageOfSpirit", "Step03"}}, {"GerudoFortress", "GerudoValley"}, {0}, {"Item_Token_Gerudo"}},
+    {"Spirit Temple (child)", 0, {{"Step_SageOfSpirit", "Step07_00"}}, {0}, {0},
+     {"Item_Melody_SpiritRequiem", "Armor_Adult_Gauntlet_Silver"}},
+    {"Spirit Temple (adult)", 0, {{"Step_SageOfSpirit", NULL}}, {"SpiritTemple"}, {"Twinrova", "KotakeKoume"},
+     {"Weapon_Shield_Mirror", "Item_Medal_Spirit"}},
+    {"Ganon's Castle", 0, {{"Step_AllSage", NULL}}, {"InsideGanonCastle"}, {0}, {"Item_Medal_Light", "Item_Arrow_Light"}},
+    {"Ganon", 0, {{"Step_Defeat_Ganon", NULL}, {"Step_EscapeFromCrumblingGanonCastle", NULL}},
+     {"FinalBattleField", "EscapeFromCrumblingGanonCastle"}, {"DungeonBossGanon", "DungeonBossGanondorf", "FinalBattle"}, {0}},
+    /* the side quests: their own chapters, never moved by the story's groups */
+    {"Epona", 1, {{"Step_Get_Epona", NULL}}, {"LonLonRanch"}, {0}, {"Item_Melody_EponaSong"}},
+    {"Biggoron's Sword", 1, {{"Step_SubEvent_GetSwordBigGoron", NULL}}, {0}, {0}, {"Weapon_Sword_Biggoron"}},
+    {"Masks", 1, {{"Step_SubEvent_MaskSalesman", NULL}}, {0}, {0}, {0}},
+    {"Scarecrow", 1, {{"Step_SubEvent_GetScarecrow", NULL}}, {0}, {0}, {0}},
+    {"Song of Storms", 1, {{"Step_SubEvent_GetStormSong", NULL}}, {0}, {0}, {"Item_Melody_StormSong"}},
+    {"Great Fairies", 1, {{"Step_Meet_GreatFairy", NULL}}, {0}, {0},
+     {"Item_FairyBless_MP", "Item_FairyBless_MPDouble", "Item_FairyBless_DefenseDouble", "Item_DinFire", "Item_FaroreWind",
+      "Item_NayruLove"}},
+    {"Fire Arrows", 1, {{"Step_SubEvent_GetFireArrow", NULL}}, {0}, {0}, {"Item_Arrow_Fire"}},
+    {"Ice Arrows", 1, {{"Step_SubEvent_GetIceArrow", NULL}}, {0}, {0}, {"Item_Arrow_Ice"}},
+    {"Gerudo Training Ground", 1, {{0}}, {"GerudoTrainingGround"}, {0}, {0}},
+    {"Running race", 1, {{"Step_SubEvent_RunningRace", NULL}}, {0}, {0}, {0}},
+    {"Richard (the dog)", 1, {{"Step_SubEvent_FindRichard", NULL}}, {0}, {0}, {0}},
+    {"Poe hunting", 1, {{"Step_SubEvent_GhostShop", NULL}}, {0}, {0}, {0}},
+    {"Diving game", 1, {{"Step_MiniGame_Diving", NULL}}, {0}, {0}, {0}},
+    {"Fishing", 1, {{"Step_MiniGame_Fishing", NULL}}, {0}, {0}, {0}},
+    {"Target shooting", 1, {{"Step_MiniGame_HitTarget", NULL}}, {0}, {0}, {0}},
+    {"Boss rush", 1, {{"Step_SubEvent_AllBossBattle", NULL}}, {0}, {0}, {0}},
 };
-#define NMILESTONES (int)(sizeof MILESTONES / sizeof MILESTONES[0])
+#define NGROUPS (int)(sizeof GROUPS / sizeof GROUPS[0])
+
+/* the names of the flags a finished game leaves off (where Link is, a fight going on, a puzzle's reset): no group sets
+   them. Checked on a finished save: what a dungeon's names with these words hold there is off */
+static int transient(const char *name) {
+    static const char *const words[] = {"InBattle", "PlayerIs", "PlayerPos", "IsPlayerIn", "IsIn", "AreaCheck", "CameraInArea",
+                                        "CorrectArea", "WasReset", "FightBegain", "NearThe", "_Near", "IsNear", "IsGoing",
+                                        "OnLink", "OnPlayer", "_Playing", "IsBottom", "IsRightSide"};
+    for (size_t i = 0; i < sizeof words / sizeof words[0]; i++)
+        if (strstr(name, words[i])) return 1;
+    return 0;
+}
 
 /* ---- what the reader thread publishes (never changed after) ---- */
 
@@ -108,23 +150,21 @@ static const char *chest_key(const char *drop) {
 }
 
 typedef struct {
-    int flag;        /* the chapter's Enum flag (-1: not in this game's data) */
-    int base, steps; /* its positions: base + 1 .. base + steps are its values after NotReady */
-} StoryChapter;
+    int nsteps;
+    int flag[2];        /* each chapter's Enum flag */
+    int to[2], from[2]; /* its value's index done (to), and not done (from: the step an earlier group of it ends at, 0 NotReady) */
+    uint32_t *flags;    /* its kept Bool flags */
+    int nflags;
+    Chest *chests;
+    int nchests;
+    uint32_t *opens;    /* the overworld's chests that give one of its rewards (the Kokiri Sword's): opened with it */
+    int nopens;
+} Group;
 
 typedef struct {
     ProgressCatalog cat;
-    StoryChapter chapters[NMILESTONES * 3];
-    int nchapters, length;
-    ProgressMilestone marks[NMILESTONES];
-    int first_chapter[NMILESTONES], last_chapter[NMILESTONES];   /* (each milestone's chapters, -1 none) */
-    uint32_t *flags_of[NMILESTONES];   /* its kept Bool flags */
-    int nflags_of[NMILESTONES];
-    Chest *chests_of[NMILESTONES + 1];   /* (the last: the chests of no milestone, the overworld's) */
-    int nchests_of[NMILESTONES + 1];
-    uint32_t *opens_of[NMILESTONES];   /* the overworld's chests that give one of its rewards (the Kokiri Sword's): opened with it */
-    int nopens_of[NMILESTONES];
-    int8_t *owner;   /* (each flag's milestone, -1 none) */
+    Group groups[NGROUPS + 1];   /* (the last: the overworld's chests) */
+    int8_t *owner;               /* (each flag's group, -1 none) */
 } Data;
 
 static Data data;
@@ -142,11 +182,11 @@ typedef struct {
 static SRWLOCK lock = SRWLOCK_INIT;
 static int32_t *values;   /* (data.cat.nflags, as last read) */
 static uint8_t *known;
-static int story_now = -1, story_ask = -1;
 static unsigned long long drawn_at;   /* (GetTickCount64 at the page's last draw: open while it is recent) */
 static unsigned version;
 static Change *changes;
 static size_t nchanges, changes_cap, changes_done;
+static int asks[64], nasks;   /* (groups to set: g * 2 + done, for the game's thread) */
 /* the snapshot (host/oot_progress.h hos_progress_pending): each flag's value before its first change, the items changed */
 static uint8_t *touched;
 static int32_t *before;
@@ -235,8 +275,8 @@ static int has_part(const char *name, const char *w) {
     return 0;
 }
 
-/* pieces of heart and Gold Skulltulas are collectibles, not the story's: no milestone takes them (their flags or a chest
-   that gives one) */
+/* pieces of heart and Gold Skulltulas are collectibles, not the story's: no group takes them (their flags or a chest that
+   gives one) */
 static int collectible(const char *name) {
     static const char *const words[] = {"HeartPiece", "Heart_Piece", "PieceOfHeart", "Skulltula_Gold", "GoldSkulltula",
                                         "Token_Gold", "Sta_Gold"};
@@ -245,25 +285,33 @@ static int collectible(const char *name) {
     return 0;
 }
 
-static int milestone_of(const char *name) {
-    if (collectible(name)) return -1;
-    for (int m = 0; m < NMILESTONES; m++) {
-        for (int a = 0; a < 3 && MILESTONES[m].areas[a]; a++) {
-            const char *area = MILESTONES[m].areas[a];
+/* a flag's group by its name: the first whose area or word it begins with; else one whose chapter it names (the last group
+   of that chapter: SageOfWater_EscapeFromWaterTemple is the Water Temple's, not the Ice Cavern's); -1 none */
+static int group_of(const char *name) {
+    if (collectible(name) || transient(name)) return -1;
+    for (int g = 0; g < NGROUPS; g++) {
+        for (int a = 0; a < 3 && GROUPS[g].areas[a]; a++) {
+            const char *area = GROUPS[g].areas[a];
             const size_t n = strlen(area);
-            if (!strncmp(name, area, n) && (name[n] == '_' || name[n] == '.' || !name[n])) return m;
+            if (!strncmp(name, area, n) && (name[n] == '_' || name[n] == '.' || !name[n])) return g;
             char info[96];
             snprintf(info, sizeof info, "DungeonInfo.%s.", area);
-            if (!strncmp(name, info, strlen(info))) return m;
+            if (!strncmp(name, info, strlen(info))) return g;
         }
-        for (int w = 0; w < 3 && MILESTONES[m].words[w]; w++)
-            if (has_part(name, MILESTONES[m].words[w])) return m;
+        for (int w = 0; w < 3 && GROUPS[g].words[w]; w++)
+            if (has_part(name, GROUPS[g].words[w])) return g;
     }
+    for (int g = NGROUPS - 1; g >= 0; g--)
+        for (int k = 0; k < 2 && GROUPS[g].steps[k].chapter; k++) {
+            const char *word = GROUPS[g].steps[k].chapter + 5;   /* (the chapter's name without Step_) */
+            if (strstr(name, word)) return g;
+            if (!strncmp(word, "SubEvent_", 9) && strstr(name, word + 9)) return g;   /* (GetSwordBigGoron_...: a side quest's) */
+        }
     return -1;
 }
 
-/* BYML: a map file's chests (Obj_TBox... with a Drop__DropActor) into milestone m (a small reader of its own: the
-   catalog's is for GameDataList) */
+/* BYML: a map file's chests (Obj_TBox... with a Drop__DropActor) into group g (a small reader of its own: the catalog's is
+   for GameDataList) */
 typedef struct { const uint8_t *d; size_t n; int be; size_t keys, strs; } Map;
 static uint32_t mrd(const Map *b, size_t o, int bytes) {
     if (o > b->n || b->n - o < (size_t)bytes) return 0;
@@ -287,7 +335,7 @@ static int mget(const Map *b, size_t off, const char *key, size_t *word) {
     }
     return 0;
 }
-static void map_chests(int m, const char *where, const uint8_t *d, size_t n) {
+static void map_chests(int g, const char *where, const uint8_t *d, size_t n) {
     if (n < 16 || !((d[0] == 'Y' && d[1] == 'B') || (d[0] == 'B' && d[1] == 'Y'))) return;
     Map b = {d, n, d[0] == 'B', 0, 0};
     b.keys = mrd(&b, 4, 4), b.strs = mrd(&b, 8, 4);
@@ -297,6 +345,7 @@ static void map_chests(int m, const char *where, const uint8_t *d, size_t n) {
     if (list >= n || d[list] != 0xc0) return;
     const uint32_t count = mrd(&b, list + 1, 3);
     const size_t types = list + 4, words = types + ((count + 3u) & ~3u);
+    Group *gr = &data.groups[g];
     for (uint32_t i = 0; i < count; i++) {
         if (types + i >= n || d[types + i] != 0xc1) continue;
         const size_t actor = mrd(&b, words + 4 * (size_t)i, 4);
@@ -318,16 +367,45 @@ static void map_chests(int m, const char *where, const uint8_t *d, size_t n) {
         if (f >= 0) progress_catalog_set_name(&data.cat, (uint32_t)f, name);
         else f = progress_catalog_find(&data.cat, PROGRESS_BOOL64, id);
         if (f < 0 || (data.owner && data.owner[f] >= 0) || (drop && collectible(drop))) continue;   /* (a chest in two maps: once) */
-        Chest *c = realloc(data.chests_of[m], (size_t)(data.nchests_of[m] + 1) * sizeof *c);
+        Chest *c = realloc(gr->chests, (size_t)(gr->nchests + 1) * sizeof *c);
         if (!c) return;
-        data.chests_of[m] = c;
-        c[data.nchests_of[m]].flag = (uint32_t)f;
-        if (data.owner) data.owner[f] = (int8_t)m;
-        snprintf(c[data.nchests_of[m]].item, sizeof c->item, "%s", drop ? drop : "");
-        snprintf(c[data.nchests_of[m]].where, sizeof c->where, "%s", where);
-        c[data.nchests_of[m]].key = drop ? chest_key(drop) : NULL;
-        c[data.nchests_of[m]].matters = c[data.nchests_of[m]].key || (drop && !strncmp(drop, "Item_Dungeon_", 13));
-        data.nchests_of[m]++;
+        gr->chests = c;
+        c += gr->nchests++;
+        c->flag = (uint32_t)f;
+        if (data.owner) data.owner[f] = (int8_t)g;
+        snprintf(c->item, sizeof c->item, "%s", drop ? drop : "");
+        snprintf(c->where, sizeof c->where, "%s", where);
+        c->key = drop ? chest_key(drop) : NULL;
+        c->matters = c->key || (drop && !strncmp(drop, "Item_Dungeon_", 13));
+    }
+}
+
+/* each group's chapters: their flags, the step each ends at, the step an earlier group of the same chapter ends at */
+static void group_steps(void) {
+    for (int g = 0; g < NGROUPS; g++) {
+        Group *gr = &data.groups[g];
+        for (int k = 0; k < 2 && GROUPS[g].steps[k].chapter; k++) {
+            const char *nm = GROUPS[g].steps[k].chapter;
+            const int f = progress_catalog_find(&data.cat, PROGRESS_ENUM, progress_hash(nm, strlen(nm)));
+            if (f < 0 || data.cat.flags[f].chapter < 0) {
+                hos_log("progress: %s's chapter %s is not in this game's data", GROUPS[g].label, nm);
+                continue;
+            }
+            const ProgressEnum *e = &data.cat.chapters[data.cat.flags[f].chapter];
+            int to = (int)e->count - 1;   /* (Complete: the last) */
+            if (GROUPS[g].steps[k].to) {
+                const uint32_t want = progress_hash(GROUPS[g].steps[k].to, strlen(GROUPS[g].steps[k].to));
+                for (uint32_t j = 0; j < e->count; j++)
+                    if (data.cat.values[e->first + j].hash == want) to = (int)j;
+            }
+            int from = 0;   /* (NotReady, or where an earlier group of it ends) */
+            for (int p = 0; p < g; p++)
+                for (int q = 0; q < data.groups[p].nsteps; q++)
+                    if (data.groups[p].flag[q] == f && data.groups[p].to[q] < to && data.groups[p].to[q] > from) from = data.groups[p].to[q];
+            const int s = gr->nsteps++;
+            gr->flag[s] = f, gr->to[s] = to, gr->from[s] = from;
+            if (data.owner) data.owner[f] = (int8_t)g;
+        }
     }
 }
 
@@ -364,53 +442,35 @@ static DWORD WINAPI reader(void *arg) {
     name_folder(path, 0);
     snprintf(path, sizeof path, "%s/Logic", hos_romfs_dir);
     name_folder(path, 0);
-    /* the story: each milestone's chapters, their steps after NotReady */
-    for (int m = 0; m < NMILESTONES; m++) {
-        data.first_chapter[m] = data.last_chapter[m] = -1;
-        for (int k = 0; k < 3 && MILESTONES[m].chapters[k]; k++) {
-            const char *nm = MILESTONES[m].chapters[k];
-            const int f = progress_catalog_find(&data.cat, PROGRESS_ENUM, progress_hash(nm, strlen(nm)));
-            StoryChapter *ch = &data.chapters[data.nchapters];
-            ch->flag = f, ch->base = data.length;
-            ch->steps = f >= 0 && data.cat.flags[f].chapter >= 0 ? (int)data.cat.chapters[data.cat.flags[f].chapter].count - 1 : 0;
-            if (ch->steps <= 0) {
-                hos_log("progress: the story's chapter %s is not in this game's data", nm);
-                continue;
-            }
-            data.length += ch->steps;
-            if (data.first_chapter[m] < 0) data.first_chapter[m] = data.nchapters;
-            data.last_chapter[m] = data.nchapters++;
-        }
-        data.marks[m].label = MILESTONES[m].label;
-        data.marks[m].end = data.length;
-    }
-    /* each milestone's kept Bools, by name; its chests, from its maps */
     data.owner = malloc(data.cat.nflags);
     if (data.owner) memset(data.owner, -1, data.cat.nflags);
+    group_steps();
+    /* each group's kept Bools, by name */
     for (uint32_t f = 0; f < data.cat.nflags; f++) {
         const ProgressFlag *pf = &data.cat.flags[f];
         if (pf->kind != PROGRESS_BOOL || !pf->kept || !pf->name) continue;
-        const int m = milestone_of(progress_flag_name(&data.cat, pf));
-        if (m < 0) continue;
-        uint32_t *l = realloc(data.flags_of[m], (size_t)(data.nflags_of[m] + 1) * sizeof *l);
+        const int g = group_of(progress_flag_name(&data.cat, pf));
+        if (g < 0) continue;
+        Group *gr = &data.groups[g];
+        uint32_t *l = realloc(gr->flags, (size_t)(gr->nflags + 1) * sizeof *l);
         if (!l) continue;
-        data.flags_of[m] = l;
-        l[data.nflags_of[m]++] = f;
-        if (data.owner) data.owner[f] = (int8_t)m;
+        gr->flags = l;
+        l[gr->nflags++] = f;
+        if (data.owner) data.owner[f] = (int8_t)g;
     }
-    int chests = 0;
+    /* every map's chests: a group's when the folder is one of its areas, else the overworld's */
     char pattern[1024];
     snprintf(pattern, sizeof pattern, "%s/Banc/*", hos_romfs_dir);
     HANDLE fh = dict_bcett ? FindFirstFileA(pattern, &fd) : INVALID_HANDLE_VALUE;
     if (fh != INVALID_HANDLE_VALUE) {
-        do {   /* (each folder of Banc: a milestone's when it is one of its areas, else the overworld's) */
+        do {
             if (fd.cFileName[0] == '.' || !(fd.dwFileAttributes & FILE_ATTRIBUTE_DIRECTORY)) continue;
             char folder[260];
             snprintf(folder, sizeof folder, "%s", fd.cFileName);
-            int m = NMILESTONES;
-            for (int k = 0; k < NMILESTONES && m == NMILESTONES; k++)
-                for (int a = 0; a < 3 && MILESTONES[k].areas[a]; a++)
-                    if (!strcmp(MILESTONES[k].areas[a], folder)) m = k;
+            int g = NGROUPS;
+            for (int k = 0; k < NGROUPS && g == NGROUPS; k++)
+                for (int a = 0; a < 3 && GROUPS[k].areas[a]; a++)
+                    if (!strcmp(GROUPS[k].areas[a], folder)) g = k;
             WIN32_FIND_DATAA md;
             snprintf(path, sizeof path, "%s/Banc/%s/*.bcett.byml.zs", hos_romfs_dir, folder);
             HANDLE mh = FindFirstFileA(path, &md);
@@ -418,34 +478,37 @@ static DWORD WINAPI reader(void *arg) {
             do {
                 snprintf(path, sizeof path, "%s/Banc/%s/%s", hos_romfs_dir, folder, md.cFileName);
                 uint8_t *map = romfs_file(path, &n);
-                if (map) map_chests(m, folder, map, n);
+                if (map) map_chests(g, folder, map, n);
                 free(map);
             } while (FindNextFileA(mh, &md));
             FindClose(mh);
         } while (FindNextFileA(fh, &fd));
         FindClose(fh);
     }
-    for (int m = 0; m <= NMILESTONES; m++) chests += data.nchests_of[m];
-    /* an overworld chest that gives a milestone's reward opens with it (the first that names it) */
-    for (int i = 0; i < data.nchests_of[NMILESTONES]; i++) {
-        const Chest *ch = &data.chests_of[NMILESTONES][i];
-        for (int m = 0; ch->key && m < NMILESTONES; m++) {
+    /* an overworld chest that gives a group's reward opens with it (the first that names it) */
+    const Group *world = &data.groups[NGROUPS];
+    for (int i = 0; i < world->nchests; i++) {
+        const Chest *ch = &world->chests[i];
+        for (int g = 0; ch->key && g < NGROUPS; g++) {
             int named = 0;
-            for (int r = 0; r < 6 && MILESTONES[m].rewards[r] && !named; r++) named = !strcmp(MILESTONES[m].rewards[r], ch->key);
+            for (int r = 0; r < 6 && GROUPS[g].rewards[r] && !named; r++) named = !strcmp(GROUPS[g].rewards[r], ch->key);
             if (!named) continue;
-            uint32_t *l = realloc(data.opens_of[m], (size_t)(data.nopens_of[m] + 1) * sizeof *l);
-            if (l) data.opens_of[m] = l, l[data.nopens_of[m]++] = ch->flag;
+            Group *gr = &data.groups[g];
+            uint32_t *l = realloc(gr->opens, (size_t)(gr->nopens + 1) * sizeof *l);
+            if (l) gr->opens = l, l[gr->nopens++] = ch->flag;
             break;
         }
     }
+    int chests = 0;
+    for (int g = 0; g <= NGROUPS; g++) chests += data.groups[g].nchests;
     AcquireSRWLockExclusive(&lock);
     values = calloc(data.cat.nflags, sizeof *values);
     known = calloc(data.cat.nflags, 1);
     touched = calloc(data.cat.nflags, 1);
     before = calloc(data.cat.nflags, sizeof *before);
     ReleaseSRWLockExclusive(&lock);
-    hos_log("progress: %u flags of a slot's save, %u named; the story %d steps in %d chapters; %d chests, %d of them the overworld's",
-            data.cat.nflags, data.cat.named, data.length, data.nchapters, chests, data.nchests_of[NMILESTONES]);
+    hos_log("progress: %u flags of a slot's save, %u named; %d groups; %d chests, %d of them the overworld's",
+            data.cat.nflags, data.cat.named, NGROUPS, chests, world->nchests);
     __atomic_store_n(&state, values && known && touched && before && data.owner ? 2 : -1, __ATOMIC_RELEASE);
     return 0;
 }
@@ -545,54 +608,79 @@ int hos_progress_set(uint32_t flag, int32_t value) {
     return ok;
 }
 
-int hos_progress_story_length(void) { return hos_progress_state() == 2 ? data.length : 0; }
-
-int hos_progress_story_now(void) { return __atomic_load_n(&story_now, __ATOMIC_RELAXED); }
-
-int hos_progress_milestones(const ProgressMilestone **out) {
-    if (hos_progress_state() != 2) return 0;
-    *out = data.marks;
-    return NMILESTONES;
-}
-
-const char *hos_progress_story_label(int position, char *buf, size_t cap) {
-    buf[0] = 0;
-    if (hos_progress_state() != 2) return buf;
-    if (position <= 0) return snprintf(buf, cap, "The start"), buf;
-    for (int i = 0; i < data.nchapters; i++) {
-        const StoryChapter *ch = &data.chapters[i];
-        if (position > ch->base + ch->steps) continue;
-        const ProgressFlag *f = &data.cat.flags[ch->flag];
-        const ProgressEnum *e = &data.cat.chapters[f->chapter];
-        int m = 0;
-        while (m < NMILESTONES - 1 && data.last_chapter[m] < i) m++;
-        snprintf(buf, cap, "%s: %s", MILESTONES[m].label, data.cat.text + data.cat.values[e->first + (position - ch->base)].name);
-        return buf;
-    }
-    return snprintf(buf, cap, "The end"), buf;
-}
-
-int hos_progress_story_go(int position) {
-    if (hos_progress_state() != 2 || position < 0 || position > data.length) return 0;
-    __atomic_store_n(&story_ask, position, __ATOMIC_RELEASE);
-    return 1;
+int hos_progress_item(const char *name, int have) {
+    if (hos_progress_state() != 2 || !name) return 0;
+    AcquireSRWLockExclusive(&lock);
+    const int ok = queue(&(Change){1, 0, have ? 1 : 0, name});
+    ReleaseSRWLockExclusive(&lock);
+    return ok;
 }
 
 const char *hos_progress_status(void) { return status; }
-
 unsigned hos_progress_version(void) { return __atomic_load_n(&version, __ATOMIC_RELAXED); }
-int hos_progress_chapters(void) { return hos_progress_state() == 2 ? data.nchapters : 0; }
-uint32_t hos_progress_chapter_flag(int i) { return (uint32_t)data.chapters[i].flag; }
-int hos_progress_milestone_flags(int m) { return hos_progress_state() == 2 && m >= 0 && m < NMILESTONES ? data.nflags_of[m] : 0; }
-uint32_t hos_progress_milestone_flag(int m, int i) { return data.flags_of[m][i]; }
-int hos_progress_milestone_chests(int m) { return hos_progress_state() == 2 && m >= 0 && m <= NMILESTONES ? data.nchests_of[m] : 0; }
-uint32_t hos_progress_milestone_chest(int m, int i, const char **item, const char **where) {
-    *item = data.chests_of[m][i].item;
-    *where = data.chests_of[m][i].where;
-    return data.chests_of[m][i].flag;
+
+int hos_progress_groups(void) { return hos_progress_state() == 2 ? NGROUPS : 0; }
+const char *hos_progress_group_label(int g) { return g >= 0 && g < NGROUPS ? GROUPS[g].label : "Overworld chests"; }
+int hos_progress_group_side(int g) { return g >= 0 && g < NGROUPS ? GROUPS[g].side : 1; }
+static const Group *grp(int g) { return hos_progress_state() == 2 && g >= 0 && g <= NGROUPS ? &data.groups[g] : NULL; }
+int hos_progress_group_chapters(int g) { return grp(g) ? grp(g)->nsteps : 0; }
+uint32_t hos_progress_group_chapter(int g, int i) { return (uint32_t)data.groups[g].flag[i]; }
+int hos_progress_group_chests(int g) { return grp(g) ? grp(g)->nchests : 0; }
+uint32_t hos_progress_group_chest(int g, int i, const char **item, const char **where, int *matters) {
+    const Chest *c = &data.groups[g].chests[i];
+    *item = c->item, *where = c->where, *matters = c->matters;
+    return c->flag;
 }
-int hos_progress_flag_milestone(uint32_t flag) {
-    return hos_progress_state() == 2 && flag < data.cat.nflags ? data.owner[flag] : -1;
+int hos_progress_group_rewards(int g) {
+    int n = 0;
+    while (g >= 0 && g < NGROUPS && n < 6 && GROUPS[g].rewards[n]) n++;
+    return n;
+}
+const char *hos_progress_group_reward(int g, int i) { return GROUPS[g].rewards[i]; }
+int hos_progress_group_flags(int g) { return grp(g) ? grp(g)->nflags : 0; }
+uint32_t hos_progress_group_flag(int g, int i) { return data.groups[g].flags[i]; }
+int hos_progress_flag_group(uint32_t flag) { return hos_progress_state() == 2 && flag < data.cat.nflags ? data.owner[flag] : -1; }
+
+/* an Enum flag's value as its index among its values (the lock held): -1 not known */
+static int step_of(int f) {
+    if (f < 0 || !known[f]) return -1;
+    const ProgressEnum *e = &data.cat.chapters[data.cat.flags[f].chapter];
+    for (uint32_t j = 0; j < e->count; j++)
+        if ((uint32_t)values[f] == data.cat.values[e->first + j].hash) return (int)j;
+    return -1;
+}
+
+int hos_progress_group_state(int g) {
+    if (hos_progress_state() != 2 || g < 0 || g >= NGROUPS) return -1;
+    const Group *gr = &data.groups[g];
+    int done = 1, none = 1, any = 0;
+    AcquireSRWLockShared(&lock);
+    for (int k = 0; k < gr->nsteps; k++) {
+        const int s = step_of(gr->flag[k]);
+        if (s < 0) continue;
+        any = 1, done &= s >= gr->to[k], none &= s <= gr->from[k];
+    }
+    for (int i = 0; i < gr->nflags; i++) {
+        const uint32_t f = gr->flags[i];
+        if (!known[f]) continue;
+        any = 1, done &= values[f] != 0, none &= values[f] == 0;
+    }
+    for (int i = 0; i < gr->nchests; i++) {
+        const uint32_t f = gr->chests[i].flag;
+        if (!gr->chests[i].matters || !known[f]) continue;
+        any = 1, done &= values[f] != 0, none &= values[f] == 0;
+    }
+    ReleaseSRWLockShared(&lock);
+    return !any ? -1 : done ? PROGRESS_GROUP_DONE : none ? PROGRESS_GROUP_NONE : PROGRESS_GROUP_PART;
+}
+
+int hos_progress_group_set(int g, int done) {
+    if (hos_progress_state() != 2 || g < 0 || g >= NGROUPS) return 0;
+    AcquireSRWLockExclusive(&lock);
+    const int ok = nasks < (int)(sizeof asks / sizeof asks[0]);
+    if (ok) asks[nasks++] = g * 2 + (done ? 1 : 0);
+    ReleaseSRWLockExclusive(&lock);
+    return ok;
 }
 
 /* ---- the game's thread ---- */
@@ -636,21 +724,7 @@ static void read_values(Ctx *c, uint64_t mgr) {
     }
 }
 
-/* the story's position the values say (the lock held) */
-static int position_now(void) {
-    for (int i = 0; i < data.nchapters; i++) {
-        const StoryChapter *ch = &data.chapters[i];
-        const ProgressEnum *e = &data.cat.chapters[data.cat.flags[ch->flag].chapter];
-        if (!known[ch->flag]) return -1;
-        int step = 0;
-        for (uint32_t j = 0; j < e->count; j++)
-            if ((uint32_t)values[ch->flag] == data.cat.values[e->first + j].hash) step = (int)j;
-        if (step < ch->steps) return ch->base + step;
-    }
-    return data.length;
-}
-
-/* a flag's change queued, its value taken as made (a next move plans from it; the next read says what the game took) */
+/* a flag's change queued, its value taken as made (a next change plans from it; the next read says what the game took) */
 static int want(uint32_t f, int32_t v) {
     if (known[f] && values[f] == v) return 0;
     snapshot(f);
@@ -659,38 +733,30 @@ static int want(uint32_t f, int32_t v) {
     return 1;
 }
 
-/* the changes of a move from position from to position to (the lock held): each chapter's step, and each milestone
-   whose end lies between: its flags, chests and their items, and its rewards, set (forward) or undone (back) */
-static void plan_move(int from, int to) {
+/* a group done or not (the lock held): its chapters to the step it ends at (not back from a later one) or back to the step
+   before it (not on from an earlier one); its kept flags, the chests that matter and its rewards' overworld chests set
+   or cleared; the key items its chests give and its rewards given or taken */
+static void plan_group(int g, int done) {
+    const Group *gr = &data.groups[g];
     int flags = 0, items = 0;
-    for (int i = 0; i < data.nchapters; i++) {
-        const StoryChapter *ch = &data.chapters[i];
-        const ProgressEnum *e = &data.cat.chapters[data.cat.flags[ch->flag].chapter];
-        const int step = to <= ch->base ? 0 : to >= ch->base + ch->steps ? ch->steps : to - ch->base;
-        const int32_t v = (int32_t)data.cat.values[e->first + step].hash;
-        flags += want((uint32_t)ch->flag, v);
+    for (int k = 0; k < gr->nsteps; k++) {
+        const int f = gr->flag[k], s = step_of(f);
+        const int target = done ? (s > gr->to[k] ? s : gr->to[k]) : (s >= 0 && s < gr->from[k] ? s : gr->from[k]);
+        const ProgressEnum *e = &data.cat.chapters[data.cat.flags[f].chapter];
+        flags += want((uint32_t)f, (int32_t)data.cat.values[e->first + target].hash);
     }
-    for (int m = 0; m < NMILESTONES; m++) {
-        const int was = from >= data.marks[m].end, now = to >= data.marks[m].end;
-        if (was == now || data.first_chapter[m] < 0) continue;
-        for (int i = 0; i < data.nflags_of[m]; i++) {
-            flags += want(data.flags_of[m][i], now);
-        }
-        for (int i = 0; i < data.nchests_of[m]; i++) {   /* (the chests that matter to the story; rupees and ammo left) */
-            const Chest *ch = &data.chests_of[m][i];
-            if (!ch->matters) continue;
-            flags += want(ch->flag, now);
-            if (ch->key) queue(&(Change){1, 0, now, ch->key}), items++;
-        }
-        for (int i = 0; i < data.nopens_of[m]; i++) flags += want(data.opens_of[m][i], now);   /* (its rewards' chests) */
-        for (int r = 0; r < 6 && MILESTONES[m].rewards[r]; r++) queue(&(Change){1, 0, now, MILESTONES[m].rewards[r]}), items++;
+    for (int i = 0; i < gr->nflags; i++) flags += want(gr->flags[i], done);
+    for (int i = 0; i < gr->nchests; i++) {   /* (the chests that matter to the story; rupees and ammo left) */
+        const Chest *ch = &gr->chests[i];
+        if (!ch->matters) continue;
+        flags += want(ch->flag, done);
+        if (ch->key) queue(&(Change){1, 0, done, ch->key}), items++;
     }
-    char from_s[96], to_s[96];
-    snprintf(status, sizeof status, "%s %s: %d flags and %d items to change%s", to < from ? "Back to" : "On to",
-             hos_progress_story_label(to, to_s, sizeof to_s), flags, items,
-             to < from ? " (the world follows after a map change)" : "");
-    hos_log("progress: the story from %s to %s: %d flags, %d items", hos_progress_story_label(from, from_s, sizeof from_s),
-            to_s, flags, items);
+    for (int i = 0; i < gr->nopens; i++) flags += want(gr->opens[i], done);   /* (its rewards' chests) */
+    for (int r = 0; r < 6 && GROUPS[g].rewards[r]; r++) queue(&(Change){1, 0, done, GROUPS[g].rewards[r]}), items++;
+    snprintf(status, sizeof status, "%s %s: %d flags and %d items to change (the world follows after a map change)",
+             GROUPS[g].label, done ? "done" : "undone", flags, items);
+    hos_log("progress: %s %s: %d flags, %d items", GROUPS[g].label, done ? "done" : "undone", flags, items);
 }
 
 /* one change made on the game's thread */
@@ -705,6 +771,7 @@ static void apply(Ctx *c, uint64_t mgr, const Change *ch) {
             }
             if (nitem_undo < item_undo_cap) item_undo[nitem_undo++] = (ItemUndo){ch->item, !ch->value};
             __atomic_store_n(&pending_count, ntouched + (int)nitem_undo, __ATOMIC_RELAXED);
+            version++;
             ReleaseSRWLockExclusive(&lock);
         }
         return;
@@ -737,15 +804,15 @@ void hos_oot_progress_frame(Ctx *c, int64_t now) {
     static int64_t next;
     const uint64_t holder = u64(c, GAMEDATA_SLOT), mgr = holder ? u64(c, holder) : 0;
     if (!mgr) return;
-    const int ask = __atomic_exchange_n(&story_ask, -1, __ATOMIC_ACQ_REL);
     AcquireSRWLockExclusive(&lock);
     const int open = (unsigned long long)GetTickCount64() - __atomic_load_n(&drawn_at, __ATOMIC_RELAXED) < 500;
-    if ((open && now >= next) || ask >= 0) {
+    if ((open && now >= next) || nasks) {
         read_values(c, mgr);
-        __atomic_store_n(&story_now, position_now(), __ATOMIC_RELAXED);
         next = now + 250000000LL;
     }
-    if (ask >= 0) plan_move(story_now < 0 ? 0 : story_now, ask);
+    for (int i = 0; i < nasks; i++) plan_group(asks[i] / 2, asks[i] & 1);
+    if (nasks) version++;
+    nasks = 0;
     Change batch[48];   /* (a few dozen flags a frame, the game's queues take a frame's worth; 4 items: each is an event) */
     size_t n = 0, items = 0;
     while (changes_done < nchanges && n < sizeof batch / sizeof batch[0] && items < 4) {

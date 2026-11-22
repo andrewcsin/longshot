@@ -1,7 +1,7 @@
 # The progress editor
 
-The Debug tools' **Progress** page (the Debug tab with Debug tools on, then Progress) moves the story to any dungeon with
-a slider, and sets the game's saved flags one by one. Its game side is `host/oot_progress.c` (the catalog:
+The Debug tools' **Progress** page (the Debug tab with Debug tools on, then Progress) does or undoes each dungeon, part of
+the story and side quest at once, and sets the game's saved flags one by one. Its game side is `host/oot_progress.c` (the catalog:
 `host/oot_progress_catalog.c`), its page `gpu/vk/menu/progress.cpp`, vk_menu.cpp's page 6.
 
 ## Where the flags come from
@@ -25,23 +25,33 @@ page's first open starts a reader thread over the player's own RomFS, as the bos
   decimal>` (the Kokiri Sword's chest: `IsTreasureBoxOpen.16757992849254467386`). GameDataList declares one for each of the
   game's 194 chests; on a finished save every dungeon chest's is 1. The one chest model with none (`Obj_TBox_A_04`, 6
   chests) is a Bool64bitKey by its placement id instead. Every map (`Banc/<folder>/*.bcett.byml.zs`) gives its chests
-  (`Obj_TBox...` actors) and what each gives (`Drop__DropActor`): a milestone's when the folder is one of its areas, the
-  overworld's otherwise (their own section of the page; the slider leaves them).
+  (`Obj_TBox...` actors) and what each gives (`Drop__DropActor`): a group's when the folder is one of its areas, the
+  overworld's otherwise (a folded list of their own; no group moves them but the ones that give its items).
 - **The Bool64bitKey flags** are the placements a finished game has collected or broken: in a finished save 100 Gold
   Skulltulas, 80 silver rupees, 13 pieces of heart, the 8 boss heart containers, broken rocks and cracked walls. A save
   lists only those set.
 - **Kept or temporary:** a flag whose reset type has bit 1 or bit 32 is taken as temporary (left at a scene change, or a
-  talk's), and a milestone leaves it alone. This is a guess from what carries those bits (a missed song, the room Link is
+  talk's), and no group sets it. This is a guess from what carries those bits (a missed song, the room Link is
   in), not from the game's code.
 
-## The story slider
+## The groups
+
+The page is a list of groups that fold: the story's parts, then the side quests, then the overworld's chests and every
+other named flag. A group's switch (Confirm on its line, or a click on its value) does all of it, or undoes it when it is
+done; open (Right, or a click on its name), it lists its chapters' steps, its chests, the items it gives and its flags,
+each set by hand, so a group can be left part done. Its line says **Done**, **Part done** or **Not done** from the values
+read (its chapters' steps, its flags and the chests it opens; not its items).
 
 The story is the game's own chapters: Enum flags `Step_<chapter>` with ordered steps (`NotReady`, `Ready`, `Step01`, ...,
-`DefeatBoss`, `GoToWarpPoint`, `Complete`). The world asks whether a chapter is at or past a step (the BoolExp flags
-`<chapter>_IsAfter_<step>_Exp`). The slider's positions are the main chapters' steps after `NotReady`, in the story's
-order, and each milestone's marker is its last chapter's `Complete`:
+`DefeatBoss`, `GoToWarpPoint`, `Complete`); the world asks whether a chapter is at or past a step (the BoolExp flags
+`<chapter>_IsAfter_<step>_Exp`). A group ends at a chapter's step: `Complete`, or one before it when the chapter holds
+more than one group (the Ice Cavern and the Water Temple are `Step_SageOfWater`'s; the Bottom of the Well and the Shadow
+Temple `Step_SageOfShadow`'s; Gerudo Fortress and both halves of the Spirit Temple `Step_SageOfSpirit`'s). Done, its
+chapter goes to that step (not back from a later one); undone, back to where the group before it in the same chapter
+ends (`NotReady` for the first), not on from an earlier one. The groups of different chapters are free of each other, as
+the game lets the temples be done in any order.
 
-| Milestone | Chapters | Its flags' first word | Rewards given |
+| Group | Chapter, to the step | Its flags' first word | Items it gives |
 |---|---|---|---|
 | Deku Tree | Meet_DekuTree, Get_StoneOfForest | InsideTheDekuTree, Gohma | Kokiri Sword, Deku Shield, Fairy Ocarina, Kokiri's Emerald |
 | Hyrule Castle | Goto_HyruleCastle | HyruleCastle | Zelda's Letter, Zelda's Lullaby |
@@ -50,33 +60,51 @@ order, and each milestone's marker is its last chapter's `Complete`:
 | Door of Time | DoorOfTime | DoorOfTime | Ocarina of Time, Song of Time, Master Sword |
 | Forest Temple | SageOfForest | ForestTemple, PhantomGanon | Hookshot, Minuet of Forest, Forest Medallion, Prelude of Light |
 | Fire Temple | SageOfFire | FireTemple, Volvagia | Goron Tunic, Bolero of Fire, Fire Medallion |
-| Water Temple | SageOfWater | WaterTemple, Morpha | Iron Boots, Zora Tunic, Serenade of Water, Water Medallion |
-| Shadow Temple | SageOfShadow | ShadowTemple, BottomOfTheWell, BongoBongo | Lens of Truth, Nocturne of Shadow, Shadow Medallion |
-| Spirit Temple | SageOfSpirit | SpiritTemple, Twinrova | Silver Gauntlets, Mirror Shield, Requiem of Spirit, Spirit Medallion |
+| Ice Cavern | SageOfWater, to Step05 | IceCavern | Iron Boots, Zora Tunic, Serenade of Water |
+| Water Temple | SageOfWater | WaterTemple, Morpha | Water Medallion |
+| Bottom of the Well | SageOfShadow, to GetGlassTruth | BottomOfTheWell | Lens of Truth |
+| Shadow Temple | SageOfShadow | ShadowTemple, BongoBongo | Nocturne of Shadow, Shadow Medallion |
+| Gerudo Fortress | SageOfSpirit, to Step03 | GerudoFortress, GerudoValley | Gerudo's Card |
+| Spirit Temple (child) | SageOfSpirit, to Step07_00 | | Requiem of Spirit, Silver Gauntlets |
+| Spirit Temple (adult) | SageOfSpirit | SpiritTemple, Twinrova | Mirror Shield, Spirit Medallion |
 | Ganon's Castle | AllSage | InsideGanonCastle | Light Medallion, Light Arrow |
 | Ganon | Defeat_Ganon, EscapeFromCrumblingGanonCastle | FinalBattleField, DungeonBossGanon | |
 
-This table (`MILESTONES` in `host/oot_progress.c`) is the only part written by hand: the order and the words. A flag is a
-milestone's when its name begins with one of its first words (then `_` or `.`), or `DungeonInfo.<dungeon>.`, or one of
-its name's parts begins with one of its other words (a boss's); the first milestone that matches takes it. Pieces of
-heart and Gold Skulltulas are collectibles, not the story's: no milestone takes a flag whose name says one
-(`HeartPiece`, `Skulltula_Gold`, `Token_Gold`, ...) or a chest that gives one. A boss's heart container is the story's.
+The side quests are groups of their own chapters, which no story group moves: Epona (`Get_Epona`, Epona's Song),
+Biggoron's Sword, the masks, the scarecrow, Song of Storms, the Great Fairies (their gifts), the Fire and Ice Arrows,
+Gerudo Training Ground (its flags only: it has no chapter), the running race, Richard the dog, Poe hunting, the diving
+and target games, fishing and the boss rush.
 
-Moving the slider from where the story is to another position (Confirm; going back asks a second Confirm):
+Where the steps split a chapter is read from where the game uses them: `SageOfSpirit_IsAfter_Step01_Exp` and `Step03`
+are the Gerudo Fortress map's, its guards' and a carpenter's, Gerudo Valley's and the Wasteland's guide's; the arrival
+event (`Dm_SY_BancChangeArrive`) sets Step04 at the Desert Colossus cutscene and Step06 to Step07_00 at the Spirit
+Temple from the Colossus; Steps 08 to 10 are the temple's rooms 33 and 34. `SageOfShadow`'s steps name the Lens
+(`GotGlassTruth`, `GetGlassTruth`); `SageOfWater`'s Step01 to Step05 are read on the way to and through the Ice Cavern,
+Step07 on in the temple. The exact step a group ends at is one of the things a game run confirms.
 
-1. Every chapter goes to its step at the new position: those before it `Complete`, those after `NotReady`.
-2. Every milestone whose marker lies between the two positions is done (forward) or undone (back): its kept Bool flags
-   set or cleared; its chests that matter to the story opened or closed (one that gives a key item, or a dungeon's small
-   key, map, compass or boss key; rupee, ammunition and seed chests are left as they are), with the key items they give;
-   the overworld's chests that give one of its rewards opened or closed with it (the Kokiri Sword's with the Deku Tree,
-   the Hookshot's in the Graveyard with the Forest Temple, the Iron Boots' in the Ice Cavern with the Water Temple, the
-   Silver Gauntlets' and the Mirror Shield's at the Desert Colossus with the Spirit Temple); and its rewards given or taken. Items go through
-   the Inventory editor's own path (`hos_oot_item_set` in `host/hos_main.c`): only its items, as it unlocks and relocks
-   them; ammunition, rupees, hearts and a dungeon's keys are left (the dungeon's map, compass and boss key are its
-   `DungeonInfo` flags).
-3. The changes are queued and made on the game's thread, 48 a frame with at most 4 items (each an event).
+This table (`GROUPS` in `host/oot_progress.c`) is the only part written by hand: the order and the words. A flag is a
+group's when its name begins with one of its first words (then `_` or `.`), or `DungeonInfo.<dungeon>.`, or one of its
+name's parts begins with one of its other words (a boss's); else the last group of a chapter its name names
+(`SageOfWater_EscapeFromWaterTemple` is the Water Temple's; a side quest's flags drop `SubEvent_`). Pieces of heart and
+Gold Skulltulas are collectibles, not the story's: no group takes a flag whose name says one (`HeartPiece`,
+`Skulltula_Gold`, `Token_Gold`, ...) or a chest that gives one. Nor one whose name says where Link is or a fight going
+on (`InBattle`, `PlayerPos`, `IsIn`, `AreaCheck`, `WasReset`, `FightBegain`, ...): on a finished save those are off.
 
-The world follows at the next map change: a scene already loaded keeps what it read when it loaded.
+Done, a group's:
+
+- chapters go to its step (above);
+- kept Bool flags are set;
+- chests that matter to the story are opened, with the key items they give: one that gives a key item (the Inventory
+  editor's) or a dungeon's small key, map, compass or boss key. Rupee, ammunition and seed chests are left as they are;
+- the overworld's chests that give one of its items are opened (the Kokiri Sword's with the Deku Tree, the Hookshot's in
+  the Graveyard with the Forest Temple, the Iron Boots' with the Ice Cavern, the Silver Gauntlets' and the Mirror
+  Shield's at the Desert Colossus with the halves of the Spirit Temple);
+- items are given. Items go through the Inventory editor's own path (`hos_oot_item_set` in `host/hos_main.c`): only its
+  items, as it unlocks and relocks them; the dungeon's map, compass and boss key are its `DungeonInfo` flags.
+
+Undone, the same are cleared, closed and taken. The changes are queued and made on the game's thread, 48 a frame with at
+most 4 items (each an event). The world follows at the next map change: a scene already loaded keeps what it read when it
+loaded.
 
 ## What a change lasts
 
@@ -117,9 +145,12 @@ whole); the page shows them, and redraws when one changed.
 On a save at the start of the game:
 
 1. The page opens and lists the flags (the log: `progress: N flags of a slot's save, M named; the story ...`).
-2. The slider moved to after the Forest Temple: after a map change, the Forest Temple's Sage is awake, its chests are
+2. The Forest Temple's group done (and the groups before it): after a map change, the Forest Temple's Sage is awake, its chests are
    open, the Fairy Bow, the Hookshot and the medallions before it are in the inventory, and the map change's autosave
    waited (the log). Kept and saved, a reload keeps it all, chests included; put back,
    the next map change shows the game as it was.
 3. An Enum stepped by hand (a chapter on the Story section) and a Bool toggled are what the next read shows.
-4. Moving back to before the Forest Temple undoes it after a map change.
+4. The Forest Temple undone undoes it after a map change; a group left part done (one chest of it opened by hand) says
+   Part done.
+5. Each split chapter's step is where the game has that part done: the Ice Cavern at Step05 (Iron Boots, Serenade), the
+   Bottom of the Well at GetGlassTruth, Gerudo Fortress at Step03 (the card), the child Spirit Temple at Step07_00.

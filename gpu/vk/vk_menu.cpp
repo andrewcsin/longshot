@@ -393,7 +393,7 @@ Row rows[] = {
     {TAB_DEBUG, "Inventory", nullptr, 0, 0, 0, nullptr,
      "Enter opens the inventory editor: unlock or relock equipment, items, upgrades and quest items, and change amounts.", nullptr, false, true, 10},
     {TAB_DEBUG, "Progress", nullptr, 0, 0, 0, nullptr,
-     "Enter opens the progress editor: move the story to any dungeon with its slider, or set the game's saved flags one by one.",
+     "Enter opens the progress editor: each dungeon, part of the story and side quest done or undone at once, or opened to set its steps, chests, items and flags one by one.",
      nullptr, false, true, 12},
     {TAB_DEBUG, "Movement speed", nullptr, 0, 0, 0, nullptr,
      "How fast Link walks, runs and swims, as a multiple of his own speed. Choose with Left or Right.", nullptr, false, true, 11},
@@ -734,6 +734,19 @@ constexpr ItemSections make_item_sections() {
 }
 constexpr ItemSections item_sections = make_item_sections();
 std::atomic<int> item_counts[kItems];   // (-1 until the game side reports: OOT_CHEAT_ITEM_BASE + i)
+#define OOT_MENU_ITEM_POUCH(label, name, kind) name,
+constexpr const char* item_pouches[] = {OOT_CHEAT_ITEMS(OOT_MENU_NO_SECTION, OOT_MENU_ITEM_POUCH)};
+}   // (menu_page.h: the Progress page's rewards)
+int menu_inventory_count(const char* pouch, const char** label) {
+    for (int i = 0; i < kItems; ++i)
+        if (!strcmp(item_pouches[i], pouch)) {
+            if (label) *label = item_names[i];
+            return item_counts[i].load(std::memory_order_relaxed);
+        }
+    if (label) *label = pouch;
+    return -1;
+}
+namespace {
 int item_choice = 0;
 int inventory_columns = 1, inventory_capacity = 1;   // (as last drawn: the cards in a row, on a page)
 int inventory_filter = 0;   // (All, then the item sections)

@@ -15,6 +15,9 @@ void column(ui::Ctx& c, float x0, float x1, float top);
 /// The menu's controls as last drawn: a page adds its own as it draws them, its input asks it (menu_hit::Map::at)
 extern menu_hit::Map hits;
 
+/// One of the Inventory editor's items by its pouch name: how many Link has (-1 not known), *label its name in the editor
+int menu_inventory_count(const char* pouch, const char** label);
+
 // (gpu/vk/menu/progress.cpp: the Debug tools' Progress page, vk_menu.cpp's page 6)
 void progress_page_enter();
 void progress_page_draw(ui::Ctx& c);

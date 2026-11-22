@@ -6,7 +6,7 @@
    placement's 64-bit id). Which flags there are comes from the player's own RomFS (GameData/GameDataList.*.byml.zs, which
    holds their hashes only), their names from the strings of the game's event flows and logic files, hashed and matched:
    nothing of the game is written in this repository but the story's order and the words that tell a dungeon's flags
-   (the milestones in oot_progress.c). */
+   (the groups in oot_progress.c). */
 #pragma once
 #include <stddef.h>
 #include <stdint.h>
@@ -77,12 +77,6 @@ int progress_catalog_set_name(ProgressCatalog *cat, uint32_t flag, const char *n
 
 /* ---- the page's side (any thread; host/oot_progress.c) ---- */
 
-/* The story's milestones as the slider shows them: one per dungeon, in the story's order */
-typedef struct {
-    const char *label;     /* "Forest Temple" */
-    int end;               /* its last story position: the marker (positions 0 .. hos_progress_story_length()) */
-} ProgressMilestone;
-
 /* 0 not read yet (the page's first open asks it: hos_progress_open), 1 reading the RomFS, 2 ready, -1 failed */
 int hos_progress_state(void);
 /* The page is drawn (each frame it is: the first asks the RomFS read): while it was in the last half second the game's
@@ -96,17 +90,36 @@ const ProgressCatalog *hos_progress_catalog(void);
 int hos_progress_value(uint32_t flag, int32_t *value);
 /* A flag set by the game's own setter at its next update (queued): 1, 0 refused (not ready, full) */
 int hos_progress_set(uint32_t flag, int32_t value);
-/* The story: positions 0 (nothing done) to its length (Ganon defeated), the chapters' steps in order */
-int hos_progress_story_length(void);
-/* The position the flags read show (the first chapter not Complete, at its step): -1 not known */
-int hos_progress_story_now(void);
-/* A position's words: "Forest Temple: Step03" */
-const char *hos_progress_story_label(int position, char *buf, size_t cap);
-/* The milestones (*out), how many */
-int hos_progress_milestones(const ProgressMilestone **out);
-/* The story moved to position (the slider let go): the chapters' steps, and for each milestone passed or undone its
-   flags, chests, items and rewards (docs/dev/reference/progress.md), queued for the game's thread. 1 queued */
-int hos_progress_story_go(int position);
+/* One of the Inventory editor's items had (1) or not (0), as the editor would, at the game's next update: 1 queued */
+int hos_progress_item(const char *name, int have);
+
+/* The groups: a dungeon or a part of the story (the game's chapters' steps up to where the group ends), or a side quest.
+   Each has its chapters' steps, its kept flags, its chests and the items it gives; done, all at the finished game's
+   values; not done, back to before it (docs/dev/reference/progress.md). Group hos_progress_groups()'s count is the
+   overworld's chests (chests only, no state) */
+typedef enum { PROGRESS_GROUP_NONE, PROGRESS_GROUP_PART, PROGRESS_GROUP_DONE } ProgressGroupState;
+int hos_progress_groups(void);
+const char *hos_progress_group_label(int g);
+/* 0 the story's, 1 a side quest */
+int hos_progress_group_side(int g);
+/* none, part or done, from the values last read: -1 not known yet */
+int hos_progress_group_state(int g);
+/* the group done (1) or not (0), queued for the game's thread: 1 */
+int hos_progress_group_set(int g, int done);
+/* its rows: its chapters (Enum flags), its chests (*item its drop, *where its map's folder, *matters 1 when the group
+   opens it: a key item's or a dungeon's key, map, compass or boss key), the items it gives (the Inventory editor's
+   names), its kept flags */
+int hos_progress_group_chapters(int g);
+uint32_t hos_progress_group_chapter(int g, int i);
+int hos_progress_group_chests(int g);
+uint32_t hos_progress_group_chest(int g, int i, const char **item, const char **where, int *matters);
+int hos_progress_group_rewards(int g);
+const char *hos_progress_group_reward(int g, int i);
+int hos_progress_group_flags(int g);
+uint32_t hos_progress_group_flag(int g, int i);
+/* A flag's group (the count for an overworld chest), -1 none */
+int hos_progress_flag_group(uint32_t flag);
+
 /* The changes since the page was opened, or since the last keep or put back (the snapshot): each flag's value before its
    first change, each item given or taken. Kept: the snapshot dropped, the changes stay in the game's data (a save keeps them,
    as any of the game's own changes). Put back: every changed flag and item back to the snapshot. While there are changes
@@ -117,16 +130,6 @@ void hos_progress_keep(void);
 int hos_progress_put_back(void);
 /* What the last change did, in words ("" none) */
 const char *hos_progress_status(void);
-/* The lists the page shows: the story's chapters (their Enum flags, in order), and each milestone's kept Bool flags and
-   chests (a chest's drop in *item, its map's folder in *where); milestone hos_progress_milestones()'s count is the chests
-   of no milestone's (the overworld's). A flag's milestone (that count for an overworld chest), -1 none */
-int hos_progress_chapters(void);
-uint32_t hos_progress_chapter_flag(int i);
-int hos_progress_milestone_flags(int m);
-uint32_t hos_progress_milestone_flag(int m, int i);
-int hos_progress_milestone_chests(int m);
-uint32_t hos_progress_milestone_chest(int m, int i, const char **item, const char **where);
-int hos_progress_flag_milestone(uint32_t flag);
 
 #ifdef __cplusplus
 }

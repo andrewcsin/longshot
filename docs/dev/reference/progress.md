@@ -89,6 +89,7 @@ name's parts begins with one of its other words (a boss's); else the last group 
 Gold Skulltulas are collectibles, not the story's: no group takes a flag whose name says one (`HeartPiece`,
 `Skulltula_Gold`, `Token_Gold`, ...) or a chest that gives one. Nor one whose name says where Link is or a fight going
 on (`InBattle`, `PlayerPos`, `IsIn`, `AreaCheck`, `WasReset`, `FightBegain`, ...): on a finished save those are off.
+Nor a talk had (`HaveTalked...`: a conversation's, not progress); talks stay in Other flags.
 
 Done, a group's:
 

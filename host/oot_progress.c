@@ -110,9 +110,11 @@ static const GroupDef GROUPS[] = {
 };
 #define NGROUPS (int)(sizeof GROUPS / sizeof GROUPS[0])
 
-/* the names of the flags a finished game leaves off (where Link is, a fight going on, a puzzle's reset): no group sets
-   them. Checked on a finished save: what a dungeon's names with these words hold there is off */
+/* the names of the flags a finished game leaves off (where Link is, a fight going on, a puzzle's reset) and the talks had
+   (HaveTalked: a conversation's, not progress): no group sets them. Checked on a finished save: what a dungeon's names
+   with these words hold there is off; a talk stays in Other flags */
 static int transient(const char *name) {
+    if (!strncmp(name, "HaveTalked", 10)) return 1;
     static const char *const words[] = {"InBattle", "PlayerIs", "PlayerPos", "IsPlayerIn", "IsIn", "AreaCheck", "CameraInArea",
                                         "CorrectArea", "WasReset", "FightBegain", "NearThe", "_Near", "IsNear", "IsGoing",
                                         "OnLink", "OnPlayer", "_Playing", "IsBottom", "IsRightSide"};

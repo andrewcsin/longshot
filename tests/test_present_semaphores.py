@@ -28,9 +28,8 @@ out_start = replay.index('static bool present_out(uint32_t index, std::unique_lo
 present_out = replay[out_start:replay.index('\n}', out_start) + 2]
 signal = re.search(r'    signal\.semaphore = [^;]+;', present)[0]
 wait = re.search(r'    pi\.pWaitSemaphores = [^;]+;', present_out)[0]
-# (#1376: the acquire signals its fence, waited for on the CPU; the copy's submission waits for nothing of the acquire's on the
-# GPU: tests/test_present_image_free.py)
-assert 'acquire_timeout, VK_NULL_HANDLE, acquire_fence, &index)' in present
+# The acquire still supplies a CPU fence, including when the NVIDIA acquire also needs a semaphore.
+assert 'acquire_timeout, acquire_semaphore, acquire_fence, &index)' in present
 # Include the actual creation attempt: passing oldSwapchain retires it even on failure.
 start = main.index('    ci.clipped = VK_TRUE;')
 end = main.index('    logf("vk: swapchain', start)

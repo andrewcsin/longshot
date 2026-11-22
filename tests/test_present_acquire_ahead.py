@@ -111,7 +111,7 @@ struct Device { int device = 1; VkSwapchainKHR swapchain = 1; uint64_t swapchain
     struct { uint32_t vendorID = 0; } props;
     std::vector<VkSemaphore> swap_rendered{901, 902, 903, 904}; QueueLock present_mu, presenter_queue_mu;
     VkPresentModeKHR swap_mode = VK_PRESENT_MODE_IMMEDIATE_KHR; Policy policy; } dev;
-struct Frame { VkCommandPool pool = 11; VkCommandBuffer cmd = 12; VkFence done = 13; VkSemaphore acquired = 0; };
+struct Frame { VkCommandPool pool = 11; VkCommandBuffer cmd = 12; VkFence done = 13; VkSemaphore acquired = 0, retired_acquire = 0; };
 namespace fps_stats { enum { kGpuWait, kPace }; }
 namespace gpu_wait_stats { struct Exclude { Exclude() {} }; }
 void fps_wait(int, int64_t) {}
@@ -152,14 +152,17 @@ std::vector<FenceState> fences;
 struct Out { VkSwapchainKHR sc; int image; VkFence fence; bool given_back; VkSemaphore semaphore; };
 bool model_nvidia = false;
 std::vector<VkSemaphore> unconsumed_acquires;
-std::vector<Out> out;
+std::vector<VkSemaphore> copy_waits;
+std::vector<Out> out, retired;
 int next_image = 0, acquires = 0, ahead_acquires = 0, presents = 0, submits = 0, copied_into = -1, ahead_out_of_date = 0;
 int fences_made = 0;
+int retired_semaphores_destroyed = 0;
 bool ahead_waited = false, resize_asked = false, presenter_presented = false;
 VkResult next_present_result = VK_SUCCESS;
 FenceState* fence_of(VkFence f) { for (auto& s : fences) if (s.fence == f) return &s; return nullptr; }
 void remake() {   // (the swapchain made again)
     if (remake_kills) for (const Out& o : out) if (FenceState* s = fence_of(o.fence)) s->at = kNever;
+    if (model_nvidia) retired.insert(retired.end(), out.begin(), out.end());
     out.clear();
     dev.swapchain_generation++, dev.swapchain++, next_image = 0, out_of_date = false;
 }
@@ -208,7 +211,11 @@ VkResult vkAcquireNextImageKHR(int, VkSwapchainKHR sc, uint64_t timeout, VkSemap
     return VK_SUCCESS;
 }
 VkResult vkWaitForFences(int, uint32_t, const VkFence* f, int, uint64_t timeout) {
-    if (*f == 13) return VK_SUCCESS;   // (the frame slot's own: done)
+    if (*f == 13) {
+        for (VkSemaphore semaphore : copy_waits) std::erase(unconsumed_acquires, semaphore);
+        copy_waits.clear();
+        return VK_SUCCESS;
+    }
     if (!presenter_lk && presenter_busy() && *f != 13) problem("the image's fence looked at on the render thread while the presenter owns it");
     FenceState* s = fence_of(*f);
     if (!s) {
@@ -216,8 +223,11 @@ VkResult vkWaitForFences(int, uint32_t, const VkFence* f, int, uint64_t timeout)
         else now_ns += (int64_t)timeout;
         return VK_TIMEOUT;
     }
-    if (s->at <= now_ns) return VK_SUCCESS;
-    if (s->at != kNever && (uint64_t)(s->at - now_ns) <= timeout) { now_ns = s->at; return VK_SUCCESS; }
+    if (s->at <= now_ns || (s->at != kNever && (uint64_t)(s->at - now_ns) <= timeout)) {
+        now_ns = std::max(now_ns, s->at);
+        for (Out& o : retired) if (o.fence == *f) o.given_back = true;
+        return VK_SUCCESS;
+    }
     if (timeout == UINT64_MAX) { problem("a wait without end on an image never given back"); return VK_TIMEOUT; }
     now_ns += (int64_t)timeout;
     return VK_TIMEOUT;
@@ -228,6 +238,7 @@ VkResult vkResetFences(int, uint32_t, const VkFence* f) {
         if (fences[i].fence != *f) continue;
         if (fences[i].at > now_ns) problem("a fence reset while the presentation engine may still signal it");
         for (Out& o : out) if (o.fence == *f) o.given_back = true;
+        for (Out& o : retired) if (o.fence == *f) o.given_back = true;
         fences.erase(fences.begin() + (long)i);
         break;
     }
@@ -237,6 +248,16 @@ uint64_t next_fence = 500;
 VkResult vkCreateFence(int, const VkFenceCreateInfo*, void*, VkFence* made) { *made = ++next_fence, ++fences_made; return VK_SUCCESS; }
 uint64_t next_semaphore = 6000;
 VkResult vkCreateSemaphore(int, const VkSemaphoreCreateInfo*, void*, VkSemaphore* made) { *made = ++next_semaphore; return VK_SUCCESS; }
+void vkDestroyFence(int, VkFence fence, void*) {
+    for (Out& o : retired) if (o.fence == fence) o.given_back = true;
+    if (!fence_of(fence) || fence_of(fence)->at > now_ns) problem("a retired acquire fence destroyed before it signaled");
+    std::erase_if(fences, [fence](const FenceState& s) { return s.fence == fence; });
+}
+void vkDestroySemaphore(int, VkSemaphore semaphore, void*) {
+    if (std::find(unconsumed_acquires.begin(), unconsumed_acquires.end(), semaphore) != unconsumed_acquires.end())
+        problem("retired acquire semaphore destroyed before the copy consumed it");
+    retired_semaphores_destroyed += (int)std::erase_if(retired, [semaphore](const Out& o) { return o.semaphore == semaphore; });
+}
 VkResult vkEndCommandBuffer(VkCommandBuffer) { return VK_SUCCESS; }
 VkFence present_copy_done = VK_NULL_HANDLE;
 bool present_acquire_ahead = false;
@@ -310,16 +331,22 @@ void present(Frame& f, bool game = true) {
 @@ACQUIRE@@
 @@SUBMIT@@
     ++submits, copied_into = (int)index;
-    if (si.waitSemaphoreInfoCount != uint32_t(model_nvidia))
+    if ((!model_nvidia && si.waitSemaphoreInfoCount) || (model_nvidia && !si.waitSemaphoreInfoCount))
         problem("incorrect acquire semaphore wait count in the copy submission");
     for (const Out& o : out) {
         if (o.image != (int)index || o.sc != dev.swapchain) continue;
         if (!o.given_back)
             problem("a copy submitted into an image the system has not given back");
-        if (si.waitSemaphoreInfoCount == 1 && si.pWaitSemaphoreInfos->semaphore == o.semaphore)
-            std::erase(unconsumed_acquires, o.semaphore);
+        if (si.waitSemaphoreInfoCount && si.pWaitSemaphoreInfos->semaphore == o.semaphore)
+            copy_waits.push_back(o.semaphore);
         else if (o.semaphore)
             problem("the copy does not consume its image's acquire semaphore");
+    }
+    for (uint32_t i = 1; i < si.waitSemaphoreInfoCount; ++i) {
+        const VkSemaphore semaphore = si.pWaitSemaphoreInfos[i].semaphore;
+        if (std::none_of(retired.begin(), retired.end(), [semaphore](const Out& o) { return o.semaphore == semaphore && o.given_back; }))
+            problem("a wait on a retired acquire before its image fence was ready");
+        copy_waits.push_back(semaphore);
     }
     std::unique_lock qk(dev.present_mu);
 @@TAIL@@
@@ -575,6 +602,8 @@ int main() {
         step(10 * kMs);
         if (submits != s2 + 2) problem("no copies after the out-of-date swapchain was made again");
     }
+    if (model_nvidia && !retired_semaphores_destroyed)
+        problem("no completed retired acquire semaphore reclaimed");
     if (problems) return 1;
     std::printf("PASS (%s, %s): %s%s; late, hidden and given back, swapchain made again, fences let go, presenter late and stuck, "
                 "gates, NVIDIA-like, device lost, out of date\n", PLATFORM, MODE,
@@ -627,8 +656,8 @@ BROKEN = [
      "const int why = framegen_on() ? 1",
      "const int why = false ? 1"),
     ("the ahead acquire with a timeout",
-     "res = vkAcquireNextImageKHR(dev.device, sc, 0, VK_NULL_HANDLE, acquire_fence, &index);",
-     "res = vkAcquireNextImageKHR(dev.device, sc, 1000000000ull, VK_NULL_HANDLE, acquire_fence, &index);"),
+     "res = vkAcquireNextImageKHR(dev.device, sc, 0, acquire_semaphore, acquire_fence, &index);",
+     "res = vkAcquireNextImageKHR(dev.device, sc, 1000000000ull, acquire_semaphore, acquire_fence, &index);"),
     ("an out-of-date answer to the ahead acquire taken as an image",
      "    if (res != VK_SUCCESS && res != VK_SUBOPTIMAL_KHR) {   // (no image: the fence untouched, the next present acquires)",
      "    if (res == VK_NOT_READY || res == VK_TIMEOUT) {   // (no image: the fence untouched, the next present acquires)"),

@@ -46,33 +46,109 @@ impl Checker<'_> {
         let i64 = Type::I64;
         match &self.f.inst(v).op {
             Const { ty, value } => {
+                if ty.is_vector() || ty.is_float() {
+                    return Err(format!("{v}: a constant of {ty} (constants are integers)"));
+                }
                 if value & !ty.mask() != 0 {
                     return Err(format!("{v}: {value:#x} does not fit {ty}"));
                 }
             }
             Get(_) | Fence | Clrex | Counter | Call { .. } | Svc { .. } => {}
             Set(loc, x) => self.of(b, pos, *x, loc.ty(), &format!("the value set to {loc},"))?,
-            Bin(_, x, y) => {
-                self.same(b, pos, *x, *y)?;
+            Bin(_, x, y) | Cmp(_, x, y) => {
+                let t = self.same(b, pos, *x, *y)?;
+                int(t, v)?;
             }
-            Un(_, x) => {
-                self.operand(b, pos, *x)?;
-            }
-            Cmp(_, x, y) => {
-                self.same(b, pos, *x, *y)?;
-            }
+            Un(_, x) => int(self.operand(b, pos, *x)?, v)?,
             Select(c, x, y) => {
-                self.of(b, pos, *c, Type::I1, "the condition")?;
-                self.same(b, pos, *x, *y)?;
+                let t = self.same(b, pos, *x, *y)?;
+                let ct = self.operand(b, pos, *c)?;
+                if ct != Type::I1 && ct != t.with_elem(Type::I1) {
+                    return Err(format!("{v}: the condition {c} is {ct}, for {t}"));
+                }
             }
             Cast(cast, to, x) => {
                 let from = self.operand(b, pos, *x)?;
-                let ok = match cast {
-                    crate::Cast::Zext | crate::Cast::Sext => to.bits() > from.bits(),
-                    crate::Cast::Trunc => to.bits() < from.bits(),
-                };
+                int(from, v)?;
+                int(*to, v)?;
+                let ok = from.lanes() == to.lanes()
+                    && match cast {
+                        crate::Cast::Zext | crate::Cast::Sext => to.elem().bits() > from.elem().bits(),
+                        crate::Cast::Trunc => to.elem().bits() < from.elem().bits(),
+                    };
                 if !ok {
                     return Err(format!("{v}: {cast:?} of {from} to {to}"));
+                }
+            }
+            Bitcast(to, x) => {
+                let from = self.operand(b, pos, *x)?;
+                if from.bits() != to.bits() || from.elem() == Type::I1 || to.elem() == Type::I1 {
+                    return Err(format!("{v}: a bitcast of {from} to {to}"));
+                }
+            }
+            FBin(_, x, y) | FCmp(_, x, y) => float(self.same(b, pos, *x, *y)?, v)?,
+            FUn(_, x) => float(self.operand(b, pos, *x)?, v)?,
+            Fma(x, y, z) => {
+                let t = self.same(b, pos, *x, *y)?;
+                self.of(b, pos, *z, t, "the addend")?;
+                float(t, v)?;
+            }
+            FCast(cast, to, x) => {
+                let from = self.operand(b, pos, *x)?;
+                let (fb, tb) = (from.elem().bits(), to.elem().bits());
+                let ok = from.lanes() == to.lanes()
+                    && match cast {
+                        crate::FCast::Ext => from.is_float() && to.is_float() && tb > fb,
+                        crate::FCast::Trunc => from.is_float() && to.is_float() && tb < fb,
+                        crate::FCast::FromSigned | crate::FCast::FromUnsigned => {
+                            from.is_int() && from.elem() != Type::I1 && to.is_float()
+                        }
+                        crate::FCast::ToSigned | crate::FCast::ToUnsigned => {
+                            from.is_float() && to.is_int() && to.elem() != Type::I1
+                        }
+                    };
+                if !ok {
+                    return Err(format!("{v}: {cast:?} of {from} to {to}"));
+                }
+            }
+            Extract(x, lane) => lane_of(self.operand(b, pos, *x)?, *lane, v)?,
+            ExtractAt(x, i) => {
+                let t = self.operand(b, pos, *x)?;
+                let it = self.operand(b, pos, *i)?;
+                if !t.is_vector() || it.is_vector() || !it.is_int() || it == Type::I1 {
+                    return Err(format!("{v}: element {it} of {t}"));
+                }
+            }
+            Insert(x, lane, e) => {
+                let t = self.operand(b, pos, *x)?;
+                lane_of(t, *lane, v)?;
+                self.of(b, pos, *e, t.elem(), "the element")?;
+            }
+            Shuffle(x, y, mask) => {
+                let t = self.same(b, pos, *x, *y)?;
+                if !t.is_vector() || mask.len() < 2 || mask.len() > 64 {
+                    return Err(format!("{v}: a shuffle of {t} by {} lanes", mask.len()));
+                }
+                if let Some(bad) = mask.iter().find(|&&m| u32::from(m) >= 2 * t.lanes()) {
+                    return Err(format!("{v}: lane {bad} of two {t}"));
+                }
+            }
+            Splat(to, x) => {
+                if !to.is_vector() {
+                    return Err(format!("{v}: a splat to {to}"));
+                }
+                self.of(b, pos, *x, to.elem(), "the element")?;
+            }
+            Reduce(_, x) => {
+                let t = self.operand(b, pos, *x)?;
+                if !t.is_vector() || !t.is_int() {
+                    return Err(format!("{v}: a reduction of {t}"));
+                }
+            }
+            Lookup(_, x) => {
+                let t = self.operand(b, pos, *x)?;
+                if t.is_vector() || !t.is_int() {
+                    return Err(format!("{v}: a table index of {t}"));
                 }
             }
             Load { addr, .. } | Mark { addr, .. } | Ldxr { addr, .. } | Ldxp { addr, .. } => {
@@ -121,6 +197,21 @@ impl Checker<'_> {
         }
         Ok(())
     }
+}
+
+/// `t` must be of integer elements.
+fn int(t: Type, v: Value) -> Result<(), String> {
+    if t.is_int() { Ok(()) } else { Err(format!("{v}: an integer operation of {t}")) }
+}
+
+/// `t` must be of float elements.
+fn float(t: Type, v: Value) -> Result<(), String> {
+    if t.is_float() { Ok(()) } else { Err(format!("{v}: a float operation of {t}")) }
+}
+
+/// `lane` must be an element of the vector type `t`.
+fn lane_of(t: Type, lane: u8, v: Value) -> Result<(), String> {
+    if t.is_vector() && u32::from(lane) < t.lanes() { Ok(()) } else { Err(format!("{v}: lane {lane} of {t}")) }
 }
 
 pub(crate) fn verify(f: &Function) -> Result<(), VerifyError> {
@@ -177,5 +268,31 @@ mod tests {
 
         let f = Function::new(0x1000);
         assert!(f.verify().unwrap_err().what.contains("no end"));
+
+        let mut f = Function::new(0x1000);
+        f.push(f.start, Op::Const { ty: Type::F32, value: 0 });
+        f.terminate(f.start, Term::Return);
+        assert!(f.verify().unwrap_err().what.contains("constants are integers"));
+
+        let mut f = Function::new(0x1000);
+        let v = f.push(f.start, Op::Get(Loc::V(3)));
+        f.push(f.start, Op::Bitcast(Type::Vec(2, Elem::F32), v));
+        f.terminate(f.start, Term::Return);
+        assert!(f.verify().unwrap_err().what.contains("a bitcast"));
+
+        let mut f = Function::new(0x1000);
+        let v = f.push(f.start, Op::Get(Loc::V(3)));
+        let x = f.push(f.start, Op::Bitcast(Type::Vec(4, Elem::F32), v));
+        f.push(f.start, Op::Extract(x, 4));
+        f.terminate(f.start, Term::Return);
+        assert!(f.verify().unwrap_err().what.contains("lane 4"));
+
+        let mut f = Function::new(0x1000);
+        let v = f.push(f.start, Op::Get(Loc::V(3)));
+        f.push(f.start, Op::Bin(BinOp::Add, v, v));
+        let x = f.push(f.start, Op::Bitcast(Type::Vec(2, Elem::F64), v));
+        f.push(f.start, Op::Bin(BinOp::Add, x, x));
+        f.terminate(f.start, Term::Return);
+        assert!(f.verify().unwrap_err().what.contains("an integer operation"));
     }
 }

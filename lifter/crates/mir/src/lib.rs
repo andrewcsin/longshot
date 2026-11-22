@@ -14,10 +14,65 @@
 //! function, a return, an indirect jump, a switch over a recovered jump table, or a trap. An [`Edge`] that goes back
 //! (to an address at or below the branch's) polls for an interrupt first, as the old lifter's back edges do.
 
+use std::collections::HashMap;
 use std::fmt::{self, Display, Formatter};
 
+mod tables;
 mod verify;
+pub use tables::{aes_sbox, recip_estimate, recip_sqrt_estimate};
 pub use verify::VerifyError;
+
+/// A vector's element type.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
+pub enum Elem {
+    /// A lane mask's element (a comparison's).
+    I1,
+    /// A byte.
+    I8,
+    /// A halfword.
+    I16,
+    /// A word.
+    I32,
+    /// A doubleword.
+    I64,
+    /// A half-precision float.
+    F16,
+    /// A single-precision float.
+    F32,
+    /// A double-precision float.
+    F64,
+}
+
+impl Elem {
+    /// The scalar type of one element.
+    pub fn scalar(self) -> Type {
+        match self {
+            Elem::I1 => Type::I1,
+            Elem::I8 => Type::I8,
+            Elem::I16 => Type::I16,
+            Elem::I32 => Type::I32,
+            Elem::I64 => Type::I64,
+            Elem::F16 => Type::F16,
+            Elem::F32 => Type::F32,
+            Elem::F64 => Type::F64,
+        }
+    }
+
+    /// The element of scalar type `ty` (no vector, no `i128`).
+    pub fn of(ty: Type) -> Option<Elem> {
+        Some(match ty {
+            Type::I1 => Elem::I1,
+            Type::I8 => Elem::I8,
+            Type::I16 => Elem::I16,
+            Type::I32 => Elem::I32,
+            Type::I64 => Elem::I64,
+            Type::F16 => Elem::F16,
+            Type::F32 => Elem::F32,
+            Type::F64 => Elem::F64,
+            Type::I128 | Type::Vec(..) => return None,
+        })
+    }
+}
 
 /// A value's type.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
@@ -32,20 +87,32 @@ pub enum Type {
     I32,
     /// A doubleword (an X register's value, an address).
     I64,
-    /// A quadword (a pair, a 64 × 64 product).
+    /// A quadword (a pair, a 64 × 64 product, a Q register's bits).
     I128,
+    /// A half-precision float (IEEE binary16).
+    F16,
+    /// A single-precision float (binary32).
+    F32,
+    /// A double-precision float (binary64).
+    F64,
+    /// A vector of `.0` elements (2 to 16) of type `.1`.
+    Vec(u8, Elem),
 }
 
+/// A SIMD and FP register's type: two doublewords (any other vector of 128 bits is a bitcast away).
+pub const V128: Type = Type::Vec(2, Elem::I64);
+
 impl Type {
-    /// Its width in bits.
+    /// Its width in bits (a vector's: all its elements').
     pub fn bits(self) -> u32 {
         match self {
             Type::I1 => 1,
             Type::I8 => 8,
-            Type::I16 => 16,
-            Type::I32 => 32,
-            Type::I64 => 64,
+            Type::I16 | Type::F16 => 16,
+            Type::I32 | Type::F32 => 32,
+            Type::I64 | Type::F64 => 64,
             Type::I128 => 128,
+            Type::Vec(n, e) => u32::from(n) * e.scalar().bits(),
         }
     }
 
@@ -62,20 +129,80 @@ impl Type {
         })
     }
 
+    /// The float type of `bits` bits (16, 32, 64).
+    pub fn float(bits: u32) -> Option<Type> {
+        Some(match bits {
+            16 => Type::F16,
+            32 => Type::F32,
+            64 => Type::F64,
+            _ => return None,
+        })
+    }
+
     /// The type of a `bytes`-byte memory access.
     pub fn of_bytes(bytes: u32) -> Option<Type> {
         Type::int(bytes * 8)
     }
 
-    /// The mask of its bits.
+    /// The mask of its bits (of an integer type).
     pub fn mask(self) -> u128 {
-        if self == Type::I128 { u128::MAX } else { (1u128 << self.bits()) - 1 }
+        if self.bits() >= 128 { u128::MAX } else { (1u128 << self.bits()) - 1 }
+    }
+
+    /// Its element type: a vector's elements', else itself.
+    pub fn elem(self) -> Type {
+        match self {
+            Type::Vec(_, e) => e.scalar(),
+            t => t,
+        }
+    }
+
+    /// How many elements it has (1 for a scalar).
+    pub fn lanes(self) -> u32 {
+        match self {
+            Type::Vec(n, _) => u32::from(n),
+            _ => 1,
+        }
+    }
+
+    /// The type of as many elements as this one has, each of `elem` (`elem` itself for a scalar).
+    pub fn with_elem(self, elem: Type) -> Type {
+        match self {
+            Type::Vec(n, _) => Type::Vec(n, Elem::of(elem).expect("a scalar element")),
+            _ => elem,
+        }
+    }
+
+    /// Whether its elements are floats.
+    pub fn is_float(self) -> bool {
+        matches!(self.elem(), Type::F16 | Type::F32 | Type::F64)
+    }
+
+    /// Whether its elements are integers (or `i1`s).
+    pub fn is_int(self) -> bool {
+        !self.is_float()
+    }
+
+    /// Whether it is a vector.
+    pub fn is_vector(self) -> bool {
+        matches!(self, Type::Vec(..))
+    }
+
+    /// The integer type of the same shape: `f32` to `i32`, `<4 x float>` to `<4 x i32>`.
+    pub fn as_int(self) -> Type {
+        self.with_elem(Type::int(self.elem().bits()).expect("an element of 1 to 64 bits"))
     }
 }
 
 impl Display for Type {
     fn fmt(&self, f: &mut Formatter<'_>) -> fmt::Result {
-        write!(f, "i{}", self.bits())
+        match self {
+            Type::F16 => f.write_str("f16"),
+            Type::F32 => f.write_str("f32"),
+            Type::F64 => f.write_str("f64"),
+            Type::Vec(n, e) => write!(f, "<{n} x {}>", e.scalar()),
+            t => write!(f, "i{}", t.bits()),
+        }
     }
 }
 
@@ -109,6 +236,8 @@ pub enum Loc {
     Fpcr,
     /// FPSR (an `i64`).
     Fpsr,
+    /// V0 to V31, the SIMD and FP registers (a [`V128`]).
+    V(u8),
 }
 
 impl Loc {
@@ -116,18 +245,19 @@ impl Loc {
     pub fn ty(self) -> Type {
         match self {
             Loc::Flag(_) => Type::I1,
+            Loc::V(_) => V128,
             _ => Type::I64,
         }
     }
 
     /// Every location, in a fixed order (a writer's slots).
     pub fn all() -> impl Iterator<Item = Loc> {
-        (0..31u8).map(Loc::X).chain([Loc::Sp]).chain([Flag::N, Flag::Z, Flag::C, Flag::V].map(Loc::Flag)).chain([
-            Loc::Tpidr,
-            Loc::TpidrRo,
-            Loc::Fpcr,
-            Loc::Fpsr,
-        ])
+        (0..31u8)
+            .map(Loc::X)
+            .chain([Loc::Sp])
+            .chain([Flag::N, Flag::Z, Flag::C, Flag::V].map(Loc::Flag))
+            .chain([Loc::Tpidr, Loc::TpidrRo, Loc::Fpcr, Loc::Fpsr])
+            .chain((0..32u8).map(Loc::V))
     }
 }
 
@@ -141,12 +271,14 @@ impl Display for Loc {
             Loc::TpidrRo => f.write_str("tpidrro_el0"),
             Loc::Fpcr => f.write_str("fpcr"),
             Loc::Fpsr => f.write_str("fpsr"),
+            Loc::V(n) => write!(f, "v{n}"),
         }
     }
 }
 
 /// A two-operand integer operation, as LLVM defines it: a division by zero or a shift by the width or more is not
 /// defined, so the semantics guard them (the guest's division by zero is 0; its shifts take the amount modulo the width).
+/// Of vectors, each is lane by lane.
 #[allow(missing_docs)]
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
 pub enum BinOp {
@@ -161,6 +293,123 @@ pub enum BinOp {
     Shl,
     LShr,
     AShr,
+    /// Saturating signed addition (LLVM's sadd.sat), and the rest.
+    SAddSat,
+    UAddSat,
+    SSubSat,
+    USubSat,
+    /// The smaller of the two as signed numbers (LLVM's smin), and the rest.
+    SMin,
+    SMax,
+    UMin,
+    UMax,
+}
+
+/// A two-operand float operation, IEEE 754's, rounded to nearest (ties to even). A NaN result's bits are not defined:
+/// the semantics choose them (the Arm rules) from the operands.
+#[allow(missing_docs)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
+pub enum FBinOp {
+    Add,
+    Sub,
+    Mul,
+    Div,
+}
+
+/// A one-operand float operation (a NaN result's bits not defined, as [`FBinOp`]'s).
+#[allow(missing_docs)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
+pub enum FUnOp {
+    /// The square root, rounded to nearest.
+    Sqrt,
+    /// To an integral value, ties to even.
+    RoundEven,
+    /// To an integral value, ties away from zero.
+    Round,
+    /// Towards minus infinity.
+    Floor,
+    /// Towards plus infinity.
+    Ceil,
+    /// Towards zero.
+    Trunc,
+}
+
+/// A float comparison's predicate: ordered (false when either is a NaN) or, `Uno`, whether either is.
+#[allow(missing_docs)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
+pub enum FPred {
+    Oeq,
+    Ogt,
+    Oge,
+    Olt,
+    Ole,
+    Uno,
+}
+
+/// A conversion of floats.
+#[allow(missing_docs)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
+pub enum FCast {
+    /// To a wider float (exact).
+    Ext,
+    /// To a narrower float, rounded to nearest.
+    Trunc,
+    /// A signed integer to a float, rounded to nearest.
+    FromSigned,
+    /// An unsigned integer to a float, rounded to nearest.
+    FromUnsigned,
+    /// A float to a signed integer: towards zero, saturating, a NaN to 0 (LLVM's fptosi.sat, Arm's FCVTZS).
+    ToSigned,
+    /// A float to an unsigned integer: towards zero, saturating, a NaN to 0.
+    ToUnsigned,
+}
+
+/// An operation across the lanes of a vector, to a scalar.
+#[allow(missing_docs)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
+pub enum Reduce {
+    Add,
+    SMax,
+    SMin,
+    UMax,
+    UMin,
+}
+
+/// A constant table the IR may index (written once per module).
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, PartialOrd, Ord)]
+pub enum Table {
+    /// The AES S-box (256 bytes).
+    AesSbox,
+    /// The AES inverse S-box (256 bytes).
+    AesInvSbox,
+    /// RecipSqrtEstimate's results less 256, for its operands 128 to 511 (the Arm ARM's FRSQRTE and URSQRTE): 384 bytes.
+    RecipSqrt,
+}
+
+impl Table {
+    /// How many entries it has.
+    pub fn entries(self) -> u32 {
+        match self {
+            Table::AesSbox | Table::AesInvSbox => 256,
+            Table::RecipSqrt => 384,
+        }
+    }
+
+    /// Its bytes.
+    pub fn bytes(self) -> Vec<u8> {
+        match self {
+            Table::AesSbox => tables::aes_sbox().to_vec(),
+            Table::AesInvSbox => {
+                let s = tables::aes_sbox();
+                let mut inv = [0u8; 256];
+                for (i, &v) in s.iter().enumerate() {
+                    inv[usize::from(v)] = i as u8;
+                }
+                inv.to_vec()
+            }
+            Table::RecipSqrt => (128u32..512).map(|a| (tables::recip_sqrt_estimate(a) - 256) as u8).collect(),
+        }
+    }
 }
 
 /// A one-operand integer operation.
@@ -171,6 +420,8 @@ pub enum UnOp {
     Neg,
     /// Leading zeros (the width, for 0).
     Ctlz,
+    /// The bits set.
+    Ctpop,
     BitReverse,
     ByteSwap,
 }
@@ -254,7 +505,7 @@ impl Display for BlockId {
 }
 
 /// An instruction.
-#[derive(Clone, Debug, PartialEq, Eq)]
+#[derive(Clone, Debug, PartialEq, Eq, Hash)]
 pub enum Op {
     /// A constant (its low `ty.bits()` bits).
     Const {
@@ -273,10 +524,36 @@ pub enum Op {
     Un(UnOp, Value),
     /// `a pred b`, an `i1`.
     Cmp(Pred, Value, Value),
-    /// `cond ? a : b`.
+    /// `cond ? a : b`; of vectors, `cond` is an `i1` for all their lanes or a lane mask (a `<n x i1>`).
     Select(Value, Value, Value),
-    /// `a` widened or narrowed to a type.
+    /// `a` widened or narrowed to a type (of vectors, each lane; their lane counts the same).
     Cast(Cast, Type, Value),
+    /// `a`'s bits as a type of their width.
+    Bitcast(Type, Value),
+    /// `a op b`, floats of one type.
+    FBin(FBinOp, Value, Value),
+    /// `op a`, a float.
+    FUn(FUnOp, Value),
+    /// `a × b + c`, rounded once (to nearest).
+    Fma(Value, Value, Value),
+    /// `a pred b`, floats: an `i1` (a lane mask of vectors).
+    FCmp(FPred, Value, Value),
+    /// `a` converted to a type ([`FCast`]; of vectors, each lane).
+    FCast(FCast, Type, Value),
+    /// Element `.1` of the vector `.0`.
+    Extract(Value, u8),
+    /// The element of the vector `.0` that the integer `.1` (below its lane count) says.
+    ExtractAt(Value, Value),
+    /// The vector `.0` with element `.1` replaced by `.2`.
+    Insert(Value, u8, Value),
+    /// Elements of `a` (0 to n − 1) and `b` (n to 2n − 1) picked by the mask: a vector of the mask's length.
+    Shuffle(Value, Value, Vec<u8>),
+    /// A vector of a type with every element `a`.
+    Splat(Type, Value),
+    /// An operation across the lanes of an integer vector: its element type.
+    Reduce(Reduce, Value),
+    /// The byte of a [`Table`] at an index (an integer, below the table's length): an `i8`.
+    Lookup(Table, Value),
     /// A load of `ty` from guest memory; atomic when `order` says.
     Load {
         /// What it reads.
@@ -452,9 +729,24 @@ impl Op {
             Op::Const { .. } | Op::Get(_) | Op::Fence | Op::Clrex | Op::Counter | Op::Call { .. } | Op::Svc { .. } => {
                 Vec::new()
             }
-            Op::Set(_, v) | Op::Un(_, v) | Op::Cast(_, _, v) => vec![v],
-            Op::Bin(_, a, b) | Op::Cmp(_, a, b) => vec![a, b],
-            Op::Select(c, a, b) => vec![c, a, b],
+            Op::Set(_, v)
+            | Op::Un(_, v)
+            | Op::Cast(_, _, v)
+            | Op::Bitcast(_, v)
+            | Op::FUn(_, v)
+            | Op::FCast(_, _, v)
+            | Op::Extract(v, _)
+            | Op::Splat(_, v)
+            | Op::Reduce(_, v)
+            | Op::Lookup(_, v) => vec![v],
+            Op::Bin(_, a, b)
+            | Op::Cmp(_, a, b)
+            | Op::FBin(_, a, b)
+            | Op::FCmp(_, a, b)
+            | Op::ExtractAt(a, b)
+            | Op::Insert(a, _, b)
+            | Op::Shuffle(a, b, _) => vec![a, b],
+            Op::Select(c, a, b) | Op::Fma(c, a, b) => vec![c, a, b],
             Op::Load { addr, .. } | Op::Mark { addr, .. } | Op::Ldxr { addr, .. } | Op::Ldxp { addr, .. } => vec![addr],
             Op::Store { addr, value, .. } | Op::AtomicRmw { addr, value, .. } | Op::Stxr { addr, value, .. } => {
                 vec![addr, value]
@@ -470,20 +762,10 @@ impl Op {
         self.clone().operands_mut().into_iter().map(|v| *v).collect()
     }
 
-    /// Whether it does nothing but make its value (a pass may drop it when nothing reads it). A plain load is one: the
-    /// guest reads memory it may read.
-    pub fn is_pure(&self) -> bool {
-        matches!(
-            self,
-            Op::Const { .. }
-                | Op::Get(_)
-                | Op::Bin(..)
-                | Op::Un(..)
-                | Op::Cmp(..)
-                | Op::Select(..)
-                | Op::Cast(..)
-                | Op::Load { order: None, .. }
-        )
+    /// Whether it does nothing but make its value, so that a pass may drop it when nothing reads it: a pure op
+    /// ([`Op::is_pure`]), a location's read, or a plain load (the guest reads memory it may read).
+    pub fn is_removable(&self) -> bool {
+        self.is_pure() || matches!(self, Op::Get(_) | Op::Load { order: None, .. })
     }
 
     /// Whether the guest state goes to the context and back across it (a call, an SVC): every location is read
@@ -551,12 +833,14 @@ pub struct Function {
     pub start: BlockId,
     insts: Vec<Inst>,
     blocks: Vec<Block>,
+    /// Each pure op already in a block, and its value: [`Function::push`] gives that value for the same op again.
+    pure: HashMap<(BlockId, Op), Value>,
 }
 
 impl Function {
     /// An empty function of this entry, with its first block (at the entry).
     pub fn new(entry: u64) -> Function {
-        let mut f = Function { entry, start: BlockId(0), insts: Vec::new(), blocks: Vec::new() };
+        let mut f = Function { entry, start: BlockId(0), insts: Vec::new(), blocks: Vec::new(), pure: HashMap::new() };
         f.start = f.add_block(entry);
         f
     }
@@ -597,8 +881,22 @@ impl Function {
         self.insts.get(v.0 as usize).and_then(|i| i.ty)
     }
 
-    /// Appends `op` to block `b`: its value. Its type is worked out from the op and its operands.
+    /// Appends `op` to block `b`: its value. Its type is worked out from the op and its operands. A pure op (one whose
+    /// value is a function of its operands: [`Op::is_pure`]) that block `b` already has is not appended again: its
+    /// value is the earlier one's.
     pub fn push(&mut self, b: BlockId, op: Op) -> Value {
+        if op.is_pure() {
+            if let Some(&v) = self.pure.get(&(b, op.clone())) {
+                return v;
+            }
+            let v = self.append(b, op.clone());
+            self.pure.insert((b, op), v);
+            return v;
+        }
+        self.append(b, op)
+    }
+
+    fn append(&mut self, b: BlockId, op: Op) -> Value {
         let ty = self.result_type(&op);
         let v = Value(self.insts.len() as u32);
         self.insts.push(Inst { op, ty });
@@ -655,13 +953,24 @@ impl Function {
     fn result_type(&self, op: &Op) -> Option<Type> {
         let of = |v: &Value| self.ty(*v);
         match op {
-            Op::Const { ty, .. } | Op::Load { ty, .. } | Op::Cast(_, ty, _) => Some(*ty),
+            Op::Const { ty, .. }
+            | Op::Load { ty, .. }
+            | Op::Cast(_, ty, _)
+            | Op::Bitcast(ty, _)
+            | Op::FCast(_, ty, _)
+            | Op::Splat(ty, _) => Some(*ty),
             Op::Get(loc) => Some(loc.ty()),
-            Op::Bin(_, a, _) | Op::Un(_, a) => of(a),
-            Op::Select(_, a, _) => of(a),
+            Op::Bin(_, a, _) | Op::Un(_, a) | Op::FBin(_, a, _) | Op::FUn(_, a) | Op::Fma(a, ..) => of(a),
+            Op::Select(_, a, _) | Op::Insert(a, ..) => of(a),
+            Op::FCmp(_, a, _) => of(a).map(|t| t.with_elem(Type::I1)),
+            Op::Extract(a, _) | Op::ExtractAt(a, _) | Op::Reduce(_, a) => of(a).map(Type::elem),
+            Op::Shuffle(a, _, mask) => {
+                of(a).and_then(|t| Some(Type::Vec(u8::try_from(mask.len()).ok()?, Elem::of(t.elem())?)))
+            }
+            Op::Lookup(..) => Some(Type::I8),
             Op::AtomicRmw { value, .. } => of(value),
             Op::CmpXchg { expected, .. } => of(expected),
-            Op::Cmp(..) => Some(Type::I1),
+            Op::Cmp(_, a, _) => of(a).map(|t| t.with_elem(Type::I1)),
             Op::Ldxr { .. } | Op::Counter => Some(Type::I64),
             Op::Ldxp { .. } => Some(Type::I128),
             Op::Stxr { .. } | Op::Stxp { .. } => Some(Type::I32),
@@ -683,6 +992,51 @@ impl Function {
     }
 }
 
+impl Op {
+    /// Whether its value is a function of its operands alone: it reads no state and has no effect (constants, the
+    /// arithmetic, the casts, the lane operations, the table lookups).
+    pub fn is_pure(&self) -> bool {
+        match self {
+            Op::Const { .. }
+            | Op::Bin(..)
+            | Op::Un(..)
+            | Op::Cmp(..)
+            | Op::Select(..)
+            | Op::Cast(..)
+            | Op::Bitcast(..)
+            | Op::FBin(..)
+            | Op::FUn(..)
+            | Op::Fma(..)
+            | Op::FCmp(..)
+            | Op::FCast(..)
+            | Op::Extract(..)
+            | Op::ExtractAt(..)
+            | Op::Insert(..)
+            | Op::Shuffle(..)
+            | Op::Splat(..)
+            | Op::Reduce(..)
+            | Op::Lookup(..) => true,
+            Op::Get(_)
+            | Op::Set(..)
+            | Op::Load { .. }
+            | Op::Store { .. }
+            | Op::Mark { .. }
+            | Op::AtomicRmw { .. }
+            | Op::CmpXchg { .. }
+            | Op::Fence
+            | Op::Ldxr { .. }
+            | Op::Stxr { .. }
+            | Op::Ldxp { .. }
+            | Op::Stxp { .. }
+            | Op::Clrex
+            | Op::Counter
+            | Op::Call { .. }
+            | Op::CallIndirect { .. }
+            | Op::Svc { .. } => false,
+        }
+    }
+}
+
 impl Display for Op {
     fn fmt(&self, f: &mut Formatter<'_>) -> fmt::Result {
         match self {
@@ -694,6 +1048,19 @@ impl Display for Op {
             Op::Cmp(p, a, b) => write!(f, "cmp {} {a}, {b}", format!("{p:?}").to_lowercase()),
             Op::Select(c, a, b) => write!(f, "select {c}, {a}, {b}"),
             Op::Cast(c, ty, a) => write!(f, "{} {a} to {ty}", format!("{c:?}").to_lowercase()),
+            Op::Bitcast(ty, a) => write!(f, "bitcast {a} to {ty}"),
+            Op::FBin(op, a, b) => write!(f, "f{} {a}, {b}", format!("{op:?}").to_lowercase()),
+            Op::FUn(op, a) => write!(f, "f{} {a}", format!("{op:?}").to_lowercase()),
+            Op::Fma(a, b, c) => write!(f, "fma {a}, {b}, {c}"),
+            Op::FCmp(p, a, b) => write!(f, "fcmp {} {a}, {b}", format!("{p:?}").to_lowercase()),
+            Op::FCast(c, ty, a) => write!(f, "f{} {a} to {ty}", format!("{c:?}").to_lowercase()),
+            Op::Extract(a, i) => write!(f, "extract {a}[{i}]"),
+            Op::ExtractAt(a, i) => write!(f, "extract {a}[{i}]"),
+            Op::Insert(a, i, x) => write!(f, "insert {a}[{i}], {x}"),
+            Op::Shuffle(a, b, m) => write!(f, "shuffle {a}, {b}, {m:?}"),
+            Op::Splat(ty, a) => write!(f, "splat {a} to {ty}"),
+            Op::Reduce(op, a) => write!(f, "reduce {} {a}", format!("{op:?}").to_lowercase()),
+            Op::Lookup(t, a) => write!(f, "lookup {t:?}[{a}]"),
             Op::Load { ty, addr, order } => write!(f, "load {ty} [{addr}]{}", order_text(*order)),
             Op::Store { addr, value, space, order } => {
                 write!(

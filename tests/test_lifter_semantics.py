@@ -1,8 +1,9 @@
 """The new lifter's instruction semantics against Unicorn, instruction by instruction: random words over every integer,
-memory and system encoding group, each lifted as a function of its own (`longshot-lift words`), compiled with clang
-and run from random register, flag and memory states; Unicorn (its "max" CPU: LSE, FlagM, CRC32) runs the same word
-from the same state; every general register, SP, the flags and the memory page must come out the same. Game-free:
-every word is generated.
+memory, system, floating-point and Advanced SIMD encoding group, each lifted as a function of its own (`longshot-lift
+words`), compiled with clang and run from random register, flag, SIMD and FP register, FPCR and memory states (floats
+rich in NaNs, infinities, zeros and subnormals; FPCR with FZ and DN at random); Unicorn (its "max" CPU: LSE, FlagM,
+CRC32, FP16, RDM, the dot product, AES, SHA) runs the same word from the same state; every general register, SP, the
+flags, the 32 V registers, FPSR.QC and the memory page must come out the same. Game-free: every word is generated.
 
     python -I tests/test_lifter_semantics.py --cargo <cargo> --cxx <clang++> [--words N] [--trials N] [--seed N]
 
@@ -10,6 +11,14 @@ Not compared, because there the lifter follows the old lifter's host model rathe
 models what the Switch does not): pointer authentication (the identity here), the exclusive monitor (the host
 runtime's), the system registers other than NZCV and TPIDR_EL0, and literal loads (they read near the code address,
 which only Unicorn maps).
+
+Floating point follows the old lifter's host model (lifter/crates/sem/src/fp.rs), which differs from the architecture
+on purpose, so these are not compared: FPCR.RMode other than round to nearest (FPCR is drawn with RMode 0; FRINTX and
+FRINTI round to nearest), FPSR's cumulative exception flags (IOC, DZC, OFC, UFC, IXC, IDC: not raised; QC is
+compared), FPCR.AHP and FZ16, and the half-precision arithmetic (FEAT_FP16's: not lifted, its functions stay with the
+old lifter). One difference can show and is not drawn on purpose: under FZ, a result tiny before rounding that rounds
+to the smallest normal stays that normal (the architecture flushes it to zero); the check lets that lane differ
+(min_normal_kept), and nothing else.
 
 Unicorn 2.1 compares the byte, halfword and word forms of LDSMAX and LDSMIN unsigned (its QEMU base gives the
 operation no sign: LDSMAXH of 0xffff and 1 stores 0xffff). For those the memory they leave is the Arm ARM's, worked
@@ -36,10 +45,14 @@ PAGE_SIZE = 0x40000
 BASE_AT = PAGE + 0x10000   # (where a base register points: offsets reach -0x1000 .. +0x10000 from it)
 CTX_SIZE = 864
 NZCV_AT = 264
+VREG_AT = 272
 TPIDR_AT = 784
+FPCR_AT = 800
+FPSR_AT = 808
+FPSR_QC = 1 << 27
+FPCR_FZ, FPCR_DN = 1 << 24, 1 << 25
 
-# (mask, value) of the encoding groups the words are drawn from: as tests of the decoder (lifter/crates/a64/tests),
-# without the SIMD and floating-point ones
+# (mask, value) of the encoding groups the words are drawn from: as tests of the decoder (lifter/crates/a64/tests)
 GROUPS = [
     (0x1E000000, 0x10000000),   # data processing, immediate
     (0x0E000000, 0x0A000000),   # data processing, register
@@ -56,11 +69,93 @@ GROUPS = [
     (0x1FE00000, 0x1A800000),   # conditional select
     (0x1F000000, 0x1B000000),   # 3 sources
     (0xFFFFF01F, 0xD503301F),   # barriers, CLREX
+    (0x1E000000, 0x0E000000),   # floating point and Advanced SIMD (x111)
+    (0x5F200000, 0x1E200000),   # scalar FP
+    (0x5F000000, 0x1F000000),   # FP 3 sources
+    (0x5F200000, 0x1E000000),   # FP and fixed-point conversions
+    (0x9F200400, 0x0E200400),   # vector three same
+    (0x9F200C00, 0x0E200000),   # vector three different
+    (0x9F3E0C00, 0x0E200800),   # vector two-register miscellaneous
+    (0x9F3E0C00, 0x0E300800),   # across lanes
+    (0x9F200400, 0x0E000400),   # copy, three same extra
+    (0xBF208000, 0x0E000000),   # table, permute, extract
+    (0x9F800400, 0x0F000400),   # shift by immediate, modified immediate
+    (0x9F000400, 0x0F000000),   # by element
+    (0xDF000000, 0x5E000000),   # scalar Advanced SIMD, crypto
+    (0xDF000400, 0x5F000000),   # scalar shift, by element
+    (0xBF800000, 0x0C000000),   # structure loads and stores, multiple
+    (0xBF800000, 0x0C800000),   # the same, post-index
+    (0xBF800000, 0x0D000000),   # structure loads and stores, single
+    (0xBF800000, 0x0D800000),   # the same, post-index
+    (0x3F000000, 0x3D000000),   # loads and stores of SIMD and FP registers, unsigned offset
+    (0x3F000000, 0x3C000000),   # the same, other addressing
+    (0x3E000000, 0x2C000000),   # pairs of SIMD and FP registers
 ]
 # (forms whose behaviour is the host model's, not the architecture's: see the docstring)
 LEFT_OUT = ("pac", "aut", "xpac", "ldraa", "ldrab", "hint", "ldxr", "ldaxr", "stxr", "stlxr", "ldxp", "ldaxp", "stxp",
             "stlxp", "clrex", "mrs", "msr", "sys")
 SPECIAL = [0, 1, 0xFFFFFFFFFFFFFFFF, 0x8000000000000000, 0x7FFFFFFFFFFFFFFF, 0x80000000, 0x7FFFFFFF, 0xFFFFFFFF]
+
+
+def min_normal_kept(ours, theirs):
+    """Whether two V registers differ only where ours holds the smallest normal and the architecture's a zero of the
+    same sign, in lanes of single or double precision: the docstring's one difference under FZ (a result tiny before
+    rounding that rounds to the smallest normal)"""
+    for bits, min_normal in ((64, 1 << 52), (32, 1 << 23)):
+        mask, sign = (1 << bits) - 1, 1 << (bits - 1)
+        ok = True
+        for i in range(128 // bits):
+            a, b = ours >> (bits * i) & mask, theirs >> (bits * i) & mask
+            if a != b and not (a & ~sign == min_normal and b == a & sign):
+                ok = False
+                break
+        if ok:
+            return True
+    return False
+
+
+def fp_lane(rng, bits):
+    """a float of `bits` bits worth testing: the special values, subnormals, the edges, small numbers, anything"""
+    frac = {16: 10, 32: 23, 64: 52}[bits]
+    exp_bits = bits - 1 - frac
+    sign = rng.getrandbits(1) << (bits - 1)
+    exp_all = ((1 << exp_bits) - 1) << frac
+    bias = (1 << (exp_bits - 1)) - 1
+    r = rng.random()
+    if r < 0.08:
+        return sign                                           # zero
+    if r < 0.14:
+        return sign | exp_all                                 # infinity
+    if r < 0.20:
+        return sign | exp_all | 1 << (frac - 1) | rng.getrandbits(frac - 1)      # quiet NaN
+    if r < 0.25:
+        return sign | exp_all | (rng.getrandbits(frac - 1) or 1)                  # signalling NaN
+    if r < 0.33:
+        return sign | rng.getrandbits(frac)                   # subnormal (or zero)
+    if r < 0.37:
+        return sign | rng.choice([1 << frac, exp_all - (1 << frac) | ((1 << frac) - 1), ((1 << frac) - 1)])
+    if r < 0.55:
+        e = bias + rng.randrange(-4, 34)                      # small numbers, integers among them
+        return sign | e << frac | (rng.getrandbits(frac) & ~((1 << max(0, frac - rng.randrange(0, 12))) - 1))
+    if r < 0.75:
+        return sign | rng.randrange(1, (1 << exp_bits) - 1) << frac | rng.getrandbits(frac)
+    return rng.getrandbits(bits)
+
+
+def vreg_value(rng):
+    """a SIMD and FP register's 128 bits: lanes of one float format, or integers"""
+    r = rng.random()
+    if r < 0.25:
+        return rng.getrandbits(128)
+    if r < 0.35:
+        return sum(reg_value(rng) % (1 << 64) << 64 * k for k in range(2))
+    bits = rng.choice([32, 32, 64, 16])
+    return sum(fp_lane(rng, bits) << (bits * k) for k in range(128 // bits))
+
+
+def fpcr_value(rng):
+    """FPCR: round to nearest (the lifter's model), FZ and DN at random"""
+    return rng.choice([0, 0, FPCR_FZ, FPCR_DN, FPCR_FZ | FPCR_DN])
 
 
 def words(rng, per_group):
@@ -149,9 +244,11 @@ def main():
     for i, w, *_ in rows:
         uc.mem_write(CODE + 4 * i, struct.pack("<I", w))
     xregs = [getattr(A, "UC_ARM64_REG_X%d" % n) for n in range(31)]
+    qregs = [getattr(A, "UC_ARM64_REG_Q%d" % n) for n in range(32)]
 
     failures = collections.defaultdict(list)
     compared = skipped = emulator_faults = 0
+    faulted = collections.Counter()
     for i, w, kind, rn, rm, size, text in rows:
         mnemonic = text.split(" ")[0]
         if kind == "lit" or mnemonic.startswith(LEFT_OUT):
@@ -174,6 +271,8 @@ def main():
                     x[rm] = rng.randrange(0, 0x40)
             nzcv = rng.getrandbits(4)
             tpidr = rng.getrandbits(64)
+            v = [vreg_value(rng) for _ in range(32)]
+            fpcr = fpcr_value(rng)
             page = bytes(rng.getrandbits(8) for _ in range(256)) * (PAGE_SIZE // 256)
 
             ctx = (ctypes.c_uint8 * CTX_SIZE)()
@@ -181,6 +280,9 @@ def main():
             struct.pack_into("<Q", ctx, 31 * 8, sp)
             struct.pack_into("<4B", ctx, NZCV_AT, nzcv >> 3 & 1, nzcv >> 2 & 1, nzcv >> 1 & 1, nzcv & 1)
             struct.pack_into("<Q", ctx, TPIDR_AT, tpidr)
+            for n in range(32):
+                struct.pack_into("<QQ", ctx, VREG_AT + 16 * n, v[n] & (1 << 64) - 1, v[n] >> 64)
+            struct.pack_into("<QQ", ctx, FPCR_AT, fpcr, 0)
             lib.window_write(ctypes.c_uint64(PAGE), page, ctypes.c_uint64(PAGE_SIZE))
             ctypes.c_int.in_dll(lib, "trapped").value = 0
             fn(ctypes.addressof(ctx))
@@ -188,6 +290,8 @@ def main():
             ours_sp = struct.unpack_from("<Q", ctx, 31 * 8)[0]
             f = struct.unpack_from("<4B", ctx, NZCV_AT)
             ours_nzcv = (f[0] & 1) << 3 | (f[1] & 1) << 2 | (f[2] & 1) << 1 | (f[3] & 1)
+            ours_v = [lo | hi << 64 for lo, hi in (struct.unpack_from("<QQ", ctx, VREG_AT + 16 * n) for n in range(32))]
+            ours_qc = struct.unpack_from("<Q", ctx, FPSR_AT)[0] & FPSR_QC
             ours_page = ctypes.create_string_buffer(PAGE_SIZE)
             lib.window_read(ctypes.c_uint64(PAGE), ours_page, ctypes.c_uint64(PAGE_SIZE))
 
@@ -196,31 +300,44 @@ def main():
             uc.reg_write(A.UC_ARM64_REG_SP, sp)
             uc.reg_write(A.UC_ARM64_REG_NZCV, nzcv << 28)
             uc.reg_write(A.UC_ARM64_REG_TPIDR_EL0, tpidr)
+            for n in range(32):
+                uc.reg_write(qregs[n], v[n])
+            uc.reg_write(A.UC_ARM64_REG_FPCR, fpcr)
+            uc.reg_write(A.UC_ARM64_REG_FPSR, 0)
             uc.mem_write(PAGE, page)
             try:
                 uc.emu_start(CODE + 4 * i, CODE + 4 * i + 4, count=1)
             except UcError:
                 emulator_faults += 1
+                faulted[mnemonic] += 1
                 continue
             their_x = [uc.reg_read(r) for r in xregs]
             their_sp = uc.reg_read(A.UC_ARM64_REG_SP)
             their_nzcv = uc.reg_read(A.UC_ARM64_REG_NZCV) >> 28 & 15
             their_page = bytes(uc.mem_read(PAGE, PAGE_SIZE))
+            their_v = [uc.reg_read(r) for r in qregs]
+            their_qc = uc.reg_read(A.UC_ARM64_REG_FPSR) & FPSR_QC
             their_page = signed_minmax(mnemonic, w, size or 0, x, sp, rn, page) or their_page
             compared += 1
             diffs = ["x%d %#x, Unicorn %#x" % (n, ours_x[n], their_x[n]) for n in range(31) if ours_x[n] != their_x[n]]
             if ours_sp != their_sp:
                 diffs.append("sp %#x, Unicorn %#x" % (ours_sp, their_sp))
+            diffs += ["v%d %#034x, Unicorn %#034x" % (n, ours_v[n], their_v[n]) for n in range(32)
+                      if ours_v[n] != their_v[n] and not (fpcr & FPCR_FZ and min_normal_kept(ours_v[n], their_v[n]))]
+            if ours_qc != their_qc:
+                diffs.append("FPSR.QC %d, Unicorn %d" % (ours_qc != 0, their_qc != 0))
             if ours_nzcv != their_nzcv:
                 diffs.append("nzcv %s, Unicorn %s" % (format(ours_nzcv, "04b"), format(their_nzcv, "04b")))
             if ours_page.raw != their_page:
                 at = next(k for k in range(PAGE_SIZE) if ours_page.raw[k] != their_page[k])
                 diffs.append("memory differs from %#x" % (PAGE + at))
             if diffs:
-                failures[mnemonic].append("%08x %s: %s" % (w, text, "; ".join(diffs[:4])))
+                failures[mnemonic].append("%08x %s (fpcr %#x): %s" % (w, text, fpcr, "; ".join(diffs[:4])))
                 break
     print("test_lifter_semantics: %d runs compared over %d words, %d words left out, %d emulator faults" % (
         compared, len(rows) - skipped, skipped, emulator_faults))
+    if faulted:
+        print("test_lifter_semantics: Unicorn faulted on %s" % ", ".join("%s %d" % kv for kv in faulted.most_common(12)))
     if failures:
         total = sum(len(v) for v in failures.values())
         print("test_lifter_semantics: %d words differ from Unicorn, by mnemonic:" % total)

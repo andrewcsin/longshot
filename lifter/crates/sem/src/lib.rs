@@ -12,9 +12,15 @@
 use a64::{Cond, Reg};
 use mir::{BinOp, BlockId, Cast, Flag, Function, Loc, Op, Pred, Type, UnOp, Value};
 
+mod crypto;
+mod fp;
+mod fpscalar;
 mod int;
 mod mem;
+mod simd;
+mod simdmem;
 mod sys;
+mod vreg;
 
 /// Why an instruction has no semantics here.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
@@ -88,7 +94,35 @@ impl<'f> Sem<'f> {
             | Svc { .. }
             | Brk { .. }
             | Udf { .. } => Err(Fault::Unsupported("a branch or a trap: the function builder's")),
-            _ => Err(Fault::Unsupported("SIMD and floating point")),
+            Fp1 { .. }
+            | FpCvt { .. }
+            | Fp2 { .. }
+            | Fp3 { .. }
+            | FpCmp { .. }
+            | FpCondCmp { .. }
+            | FpCsel { .. }
+            | FpImm { .. }
+            | FpToInt { .. }
+            | IntToFp { .. }
+            | FmovGen { .. } => self.scalar_fp(insn),
+            Simd3 { .. }
+            | SimdDiff { .. }
+            | Simd2 { .. }
+            | SimdAcross { .. }
+            | SimdPairwise { .. }
+            | SimdShift { .. }
+            | SimdElem { .. }
+            | SimdPermute { .. }
+            | SimdExt { .. }
+            | SimdTable { .. }
+            | SimdDupElem { .. }
+            | SimdDupGen { .. }
+            | SimdInsElem { .. }
+            | SimdInsGen { .. }
+            | SimdMovToGen { .. }
+            | SimdModImm { .. } => self.simd(insn),
+            Aes { .. } | Sha3 { .. } | Sha2 { .. } => self.crypto(insn),
+            SimdLdSt { .. } => self.structure(insn),
         }
     }
 
@@ -109,10 +143,9 @@ impl<'f> Sem<'f> {
         self.konst(Type::I64, u128::from(value))
     }
 
-    /// A constant of `v`'s type.
+    /// A constant of `v`'s type (each element `value`, of a vector).
     fn like(&mut self, v: Value, value: u128) -> Value {
-        let ty = self.ty(v);
-        self.konst(ty, value)
+        self.k_like(v, value)
     }
 
     fn ty(&self, v: Value) -> Type {

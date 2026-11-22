@@ -17,7 +17,7 @@
 use mir::{BlockId, Dest, Function, Loc, Op, Value};
 use std::collections::HashMap;
 
-/// The locations as bits of a `u64`.
+/// The locations as bits of a `u128`.
 #[derive(Clone)]
 pub(crate) struct LocBits {
     index: HashMap<Loc, u32>,
@@ -27,17 +27,17 @@ pub(crate) struct LocBits {
 impl LocBits {
     pub(crate) fn new() -> LocBits {
         let all: Vec<Loc> = Loc::all().collect();
-        assert!(all.len() <= 64, "the locations fit a u64");
+        assert!(all.len() <= 128, "the locations fit a u128");
         let index = all.iter().enumerate().map(|(i, &l)| (l, i as u32)).collect();
         LocBits { index, all }
     }
 
-    fn bit(&self, l: Loc) -> u64 {
+    fn bit(&self, l: Loc) -> u128 {
         1 << self.index[&l]
     }
 
     /// The locations of a set, in [`Loc::all`]'s order.
-    pub(crate) fn locs(&self, set: u64) -> Vec<Loc> {
+    pub(crate) fn locs(&self, set: u128) -> Vec<Loc> {
         self.all.iter().enumerate().filter(|&(i, _)| set & (1 << i) != 0).map(|(_, &l)| l).collect()
     }
 }
@@ -82,7 +82,7 @@ pub(crate) fn sync(f: &Function) -> Sync {
     let start = f.start.0 as usize;
 
     // dirty, forwards
-    let dirty_through = |b: usize, mut d: u64| -> u64 {
+    let dirty_through = |b: usize, mut d: u128| -> u128 {
         for &v in &block(b).insts {
             match f.inst(v).op {
                 Op::Set(loc, _) => d |= bits.bit(loc),
@@ -92,8 +92,8 @@ pub(crate) fn sync(f: &Function) -> Sync {
         }
         d
     };
-    let mut dirty_in = vec![0u64; nb];
-    let mut dirty_out = vec![0u64; nb];
+    let mut dirty_in = vec![0u128; nb];
+    let mut dirty_out = vec![0u128; nb];
     let mut changed = true;
     while changed {
         changed = false;
@@ -110,7 +110,7 @@ pub(crate) fn sync(f: &Function) -> Sync {
     }
 
     // read, backwards
-    let read_out = |b: usize, read_in: &[u64]| -> u64 {
+    let read_out = |b: usize, read_in: &[u128]| -> u128 {
         let mut r = succs[b].iter().fold(0, |acc, &s| acc | read_in[s]);
         if exits[b] {
             r |= dirty_out[b];
@@ -118,7 +118,7 @@ pub(crate) fn sync(f: &Function) -> Sync {
         r
     };
     // (the dirty set before each instruction of a block, for the calls' spills)
-    let dirty_before = |b: usize| -> Vec<u64> {
+    let dirty_before = |b: usize| -> Vec<u128> {
         let mut d = dirty_in[b];
         let mut out = Vec::with_capacity(block(b).insts.len());
         for &v in &block(b).insts {
@@ -131,8 +131,8 @@ pub(crate) fn sync(f: &Function) -> Sync {
         }
         out
     };
-    let dirty_at: Vec<Vec<u64>> = (0..nb).map(dirty_before).collect();
-    let read_through = |b: usize, mut r: u64, around: Option<&mut Around>| -> u64 {
+    let dirty_at: Vec<Vec<u128>> = (0..nb).map(dirty_before).collect();
+    let read_through = |b: usize, mut r: u128, around: Option<&mut Around>| -> u128 {
         let mut around = around;
         for (i, &v) in block(b).insts.iter().enumerate().rev() {
             match f.inst(v).op {
@@ -150,7 +150,7 @@ pub(crate) fn sync(f: &Function) -> Sync {
         }
         r
     };
-    let mut read_in = vec![0u64; nb];
+    let mut read_in = vec![0u128; nb];
     let mut changed = true;
     while changed {
         changed = false;

@@ -10,7 +10,10 @@
 //! loaded again after a call. Only the locations the function writes are stored back. The context parameter is
 //! `noalias`: no guest memory access can touch it, so a guest store never forces a register back to memory.
 
-use mir::{BinOp, BlockId, Dest, Edge, Flag, Function, Loc, Op, Order, Pred, Rmw, Space, Term, Type, UnOp, Value};
+use mir::{
+    BinOp, BlockId, Dest, Edge, FBinOp, FCast, FPred, FUnOp, Flag, Function, Loc, Op, Order, Pred, Reduce, Rmw, Space,
+    Table, Term, Type, UnOp, Value,
+};
 use std::collections::BTreeSet;
 use std::fmt::Write;
 
@@ -24,6 +27,8 @@ pub mod ctx {
     pub const SP: u64 = 31 * 8;
     /// `n`, `z`, `c`, `v`: one byte each, from here.
     pub const NZCV: u64 = 264;
+    /// `vreg[0]`; `vreg[n]`, V`n`'s 16 bytes (its low byte first), is at `VREG + 16 * n`.
+    pub const VREG: u64 = 272;
     /// `tpidr_el0`.
     pub const TPIDR: u64 = 784;
     /// `tpidrro_el0`.
@@ -67,6 +72,7 @@ pub struct Module {
     called: BTreeSet<u64>,
     runtime: BTreeSet<&'static str>,
     intrinsics: BTreeSet<String>,
+    tables: BTreeSet<Table>,
     /// An instrumented unit's name (`--profile-generate`): its blocks and branches count into `@lsp.counts`.
     unit: Option<String>,
     /// The counters given out so far, and what each counts.
@@ -115,6 +121,7 @@ impl Module {
             called: BTreeSet::new(),
             runtime: BTreeSet::new(),
             intrinsics: BTreeSet::new(),
+            tables: BTreeSet::new(),
             unit: None,
             counted: Vec::new(),
             counters: 0,
@@ -174,6 +181,11 @@ impl Module {
             let _ = writeln!(out, "@a64_gpu_pages = external global [{} x i8]", self.opts.dirty_pages / 8);
         }
         out.push_str(&self.globals);
+        for t in &self.tables {
+            let bytes: String = t.bytes().iter().map(|b| format!("\\{b:02X}")).collect();
+            let _ =
+                writeln!(out, "{} = private unnamed_addr constant [{} x i8] c\"{bytes}\"", table_name(*t), t.entries());
+        }
         for (name, decl) in RUNTIME {
             if self.runtime.contains(name) {
                 let _ = writeln!(out, "{decl}");
@@ -209,14 +221,36 @@ impl Module {
     }
 }
 
-fn llvm_type(ty: Type) -> &'static str {
+fn llvm_type(ty: Type) -> String {
     match ty {
-        Type::I1 => "i1",
-        Type::I8 => "i8",
-        Type::I16 => "i16",
-        Type::I32 => "i32",
-        Type::I64 => "i64",
-        Type::I128 => "i128",
+        Type::I1 => "i1".into(),
+        Type::I8 => "i8".into(),
+        Type::I16 => "i16".into(),
+        Type::I32 => "i32".into(),
+        Type::I64 => "i64".into(),
+        Type::I128 => "i128".into(),
+        Type::F16 => "half".into(),
+        Type::F32 => "float".into(),
+        Type::F64 => "double".into(),
+        Type::Vec(n, e) => format!("<{n} x {}>", llvm_type(e.scalar())),
+    }
+}
+
+/// A type as an intrinsic's name spells it: i32, f64, v4f32.
+fn mangle(ty: Type) -> String {
+    let scalar = |t: Type| if t.is_float() { format!("f{}", t.bits()) } else { format!("i{}", t.bits()) };
+    match ty {
+        Type::Vec(n, e) => format!("v{n}{}", scalar(e.scalar())),
+        t => scalar(t),
+    }
+}
+
+/// The global a table is written as.
+fn table_name(t: Table) -> &'static str {
+    match t {
+        Table::AesSbox => "@lifter.aes_sbox",
+        Table::AesInvSbox => "@lifter.aes_inv_sbox",
+        Table::RecipSqrt => "@lifter.recip_sqrt",
     }
 }
 
@@ -241,6 +275,7 @@ fn loc_offset(loc: Loc) -> u64 {
         Loc::TpidrRo => ctx::TPIDRRO,
         Loc::Fpcr => ctx::FPCR,
         Loc::Fpsr => ctx::FPSR,
+        Loc::V(n) => ctx::VREG + 16 * u64::from(n),
     }
 }
 
@@ -249,6 +284,46 @@ fn order_name(o: Order) -> &'static str {
         Order::Acquire => "acquire",
         Order::Release => "release",
         Order::SeqCst => "seq_cst",
+    }
+}
+
+/// Whether the low `w` bits of `bits` are a NaN of that width's float format.
+fn is_nan_bits(w: u32, bits: u128) -> bool {
+    let frac = match w {
+        16 => 10,
+        32 => 23,
+        _ => 52,
+    };
+    let exp = (1u128 << (w - 1 - frac)) - 1;
+    (bits >> frac) & exp == exp && bits & ((1u128 << frac) - 1) != 0
+}
+
+/// A constant of `ty` with these bits, as an LLVM literal: `-1`, `true`, `0x3FF0000000000000` (a float, written as
+/// the double of its value), `0xH3C00` (a half), `<i32 1, i32 2>`, `zeroinitializer`.
+fn literal(ty: Type, bits: u128) -> String {
+    let mask = |w: u32| if w >= 128 { u128::MAX } else { (1u128 << w) - 1 };
+    match ty {
+        Type::Vec(n, e) => {
+            if bits == 0 {
+                return "zeroinitializer".into();
+            }
+            let et = e.scalar();
+            let w = et.bits();
+            let lanes: Vec<String> = (0..u32::from(n))
+                .map(|i| format!("{} {}", llvm_type(et), literal(et, (bits >> (i * w)) & mask(w))))
+                .collect();
+            format!("<{}>", lanes.join(", "))
+        }
+        Type::I1 => if bits & 1 == 1 { "true" } else { "false" }.into(),
+        Type::F16 => format!("0xH{:04X}", bits as u16),
+        Type::F32 => format!("0x{:016X}", f64::from(f32::from_bits(bits as u32)).to_bits()),
+        Type::F64 => format!("0x{:016X}", bits as u64),
+        _ => {
+            // (as a signed number of its width: LLVM reads a literal as that)
+            let w = ty.bits();
+            let signed = if w == 128 { bits as i128 } else { ((bits << (128 - w)) as i128) >> (128 - w) };
+            signed.to_string()
+        }
     }
 }
 
@@ -321,17 +396,29 @@ impl<'m, 'f> FnWriter<'m, 'f> {
 
     /// `v` as an operand: a constant's literal, else its name.
     fn val(&self, v: Value) -> String {
-        match self.f.inst(v).op {
-            Op::Const { ty: Type::I1, value } => if value & 1 == 1 { "true" } else { "false" }.to_string(),
-            Op::Const { ty, value } => {
-                // (as a signed number of its width: LLVM reads a literal as that)
-                let bits = ty.bits();
-                let signed =
-                    if bits == 128 { value as i128 } else { ((value << (128 - bits)) as i128) >> (128 - bits) };
-                signed.to_string()
-            }
-            _ => format!("%v{}", v.0),
+        match self.constant(v) {
+            Some(bits) => literal(self.ty(v), bits),
+            None => format!("%v{}", v.0),
         }
+    }
+
+    /// The bits of `v` when it is a constant the writer prints as a literal: a constant, or a bitcast or splat of one
+    /// (not a float NaN: LLVM's float literals are written as doubles, which keep no NaN's payload).
+    fn constant(&self, v: Value) -> Option<u128> {
+        let bits = match self.f.inst(v).op {
+            Op::Const { value, .. } => value,
+            Op::Bitcast(_, x) => self.constant(x)?,
+            Op::Splat(ty, x) => {
+                let e = self.constant(x)?;
+                let w = ty.elem().bits();
+                (0..ty.lanes()).fold(0u128, |acc, i| acc | (e << (i * w)))
+            }
+            _ => return None,
+        };
+        let ty = self.ty(v);
+        let w = ty.elem().bits();
+        let has_nan = ty.is_float() && (0..ty.lanes()).any(|i| is_nan_bits(w, bits >> (i * w)));
+        (!has_nan).then_some(bits)
     }
 
     /// `v` with its type: `i64 %v3`.
@@ -478,18 +565,33 @@ impl<'m, 'f> FnWriter<'m, 'f> {
         self.line(format!("call void @f_{target:08x}(ptr %c)"));
     }
 
-    fn intrinsic(&mut self, name: &str, ty: Type, extra: &str) -> String {
-        let t = llvm_type(ty);
-        let full = format!("@llvm.{name}.{t}");
-        self.m.intrinsics.insert(format!("declare {t} {full}({t}{extra})"));
-        full
+    /// A call of the overloaded intrinsic `llvm.<name>.<mangled types>` returning `ret`, declared once; `args` are
+    /// (type, operand) pairs.
+    fn call_intrinsic(&mut self, dst: &str, name: &str, ret: Type, overloads: &[Type], args: &[(String, String)]) {
+        let mut full = format!("@llvm.{name}");
+        for t in overloads {
+            full.push('.');
+            full.push_str(&mangle(*t));
+        }
+        let params: Vec<&str> = args.iter().map(|(t, _)| t.as_str()).collect();
+        let r = llvm_type(ret);
+        self.m.intrinsics.insert(format!("declare {r} {full}({})", params.join(", ")));
+        let operands: Vec<String> = args.iter().map(|(t, v)| format!("{t} {v}")).collect();
+        self.line(format!("{dst} = call {r} {full}({})", operands.join(", ")));
+    }
+
+    /// `v` as an intrinsic's argument: its type and its operand.
+    fn arg(&self, v: Value) -> (String, String) {
+        (llvm_type(self.ty(v)), self.val(v))
     }
 
     fn inst(&mut self, v: Value) {
         let inst = self.f.inst(v).clone();
         let dst = format!("%v{}", v.0);
         match inst.op {
-            Op::Const { .. } => {} // (written where it is used)
+            // (a constant, or a bitcast or splat of one: written where it is used)
+            Op::Const { .. } => {}
+            _ if self.constant(v).is_some() => {}
             Op::Get(loc) => {
                 self.line(format!("{dst} = load {}, ptr {}", llvm_type(loc.ty()), loc_name(loc)));
             }
@@ -498,6 +600,23 @@ impl<'m, 'f> FnWriter<'m, 'f> {
                 self.line(format!("store {x}, ptr {}", loc_name(loc)));
             }
             Op::Bin(op, a, b) => {
+                let intrinsic = match op {
+                    BinOp::SAddSat => Some("sadd.sat"),
+                    BinOp::UAddSat => Some("uadd.sat"),
+                    BinOp::SSubSat => Some("ssub.sat"),
+                    BinOp::USubSat => Some("usub.sat"),
+                    BinOp::SMin => Some("smin"),
+                    BinOp::SMax => Some("smax"),
+                    BinOp::UMin => Some("umin"),
+                    BinOp::UMax => Some("umax"),
+                    _ => None,
+                };
+                if let Some(name) = intrinsic {
+                    let ty = self.ty(a);
+                    let args = [self.arg(a), self.arg(b)];
+                    self.call_intrinsic(&dst, name, ty, &[ty], &args);
+                    return;
+                }
                 let name = match op {
                     BinOp::Add => "add",
                     BinOp::Sub => "sub",
@@ -509,7 +628,7 @@ impl<'m, 'f> FnWriter<'m, 'f> {
                     BinOp::Xor => "xor",
                     BinOp::Shl => "shl",
                     BinOp::LShr => "lshr",
-                    BinOp::AShr => "ashr",
+                    _ => "ashr",
                 };
                 let (a, b) = (self.typed(a), self.val(b));
                 self.line(format!("{dst} = {name} {a}, {b}"));
@@ -518,16 +637,26 @@ impl<'m, 'f> FnWriter<'m, 'f> {
                 let ty = self.ty(a);
                 let t = llvm_type(ty);
                 let x = self.val(a);
+                let (ones, zero) = if ty.is_vector() {
+                    (format!("splat ({} -1)", llvm_type(ty.elem())), "zeroinitializer".to_string())
+                } else {
+                    ("-1".to_string(), "0".to_string())
+                };
                 match op {
-                    UnOp::Not => self.line(format!("{dst} = xor {t} {x}, -1")),
-                    UnOp::Neg => self.line(format!("{dst} = sub {t} 0, {x}")),
+                    UnOp::Not => self.line(format!("{dst} = xor {t} {x}, {ones}")),
+                    UnOp::Neg => self.line(format!("{dst} = sub {t} {zero}, {x}")),
                     UnOp::Ctlz => {
-                        let f = self.intrinsic("ctlz", ty, ", i1");
-                        self.line(format!("{dst} = call {t} {f}({t} {x}, i1 false)"));
+                        let args = [self.arg(a), ("i1".to_string(), "false".to_string())];
+                        self.call_intrinsic(&dst, "ctlz", ty, &[ty], &args);
                     }
-                    UnOp::BitReverse | UnOp::ByteSwap => {
-                        let f = self.intrinsic(if op == UnOp::BitReverse { "bitreverse" } else { "bswap" }, ty, "");
-                        self.line(format!("{dst} = call {t} {f}({t} {x})"));
+                    UnOp::Ctpop | UnOp::BitReverse | UnOp::ByteSwap => {
+                        let name = match op {
+                            UnOp::Ctpop => "ctpop",
+                            UnOp::BitReverse => "bitreverse",
+                            _ => "bswap",
+                        };
+                        let args = [self.arg(a)];
+                        self.call_intrinsic(&dst, name, ty, &[ty], &args);
                     }
                 }
             }
@@ -548,8 +677,8 @@ impl<'m, 'f> FnWriter<'m, 'f> {
                 self.line(format!("{dst} = icmp {pred} {a}, {b}"));
             }
             Op::Select(c, a, b) => {
-                let (c, a, b) = (self.val(c), self.typed(a), self.typed(b));
-                self.line(format!("{dst} = select i1 {c}, {a}, {b}"));
+                let (c, a, b) = (self.typed(c), self.typed(a), self.typed(b));
+                self.line(format!("{dst} = select {c}, {a}, {b}"));
             }
             Op::Cast(cast, to, a) => {
                 let name = match cast {
@@ -559,6 +688,123 @@ impl<'m, 'f> FnWriter<'m, 'f> {
                 };
                 let a = self.typed(a);
                 self.line(format!("{dst} = {name} {a} to {}", llvm_type(to)));
+            }
+            Op::Bitcast(to, a) => {
+                let a = self.typed(a);
+                self.line(format!("{dst} = bitcast {a} to {}", llvm_type(to)));
+            }
+            Op::FBin(op, a, b) => {
+                let name = match op {
+                    FBinOp::Add => "fadd",
+                    FBinOp::Sub => "fsub",
+                    FBinOp::Mul => "fmul",
+                    FBinOp::Div => "fdiv",
+                };
+                let (a, b) = (self.typed(a), self.val(b));
+                self.line(format!("{dst} = {name} {a}, {b}"));
+            }
+            Op::FUn(op, a) => {
+                let name = match op {
+                    FUnOp::Sqrt => "sqrt",
+                    FUnOp::RoundEven => "roundeven",
+                    FUnOp::Round => "round",
+                    FUnOp::Floor => "floor",
+                    FUnOp::Ceil => "ceil",
+                    FUnOp::Trunc => "trunc",
+                };
+                let ty = self.ty(a);
+                let args = [self.arg(a)];
+                self.call_intrinsic(&dst, name, ty, &[ty], &args);
+            }
+            Op::Fma(a, b, c) => {
+                let ty = self.ty(a);
+                let args = [self.arg(a), self.arg(b), self.arg(c)];
+                self.call_intrinsic(&dst, "fma", ty, &[ty], &args);
+            }
+            Op::FCmp(p, a, b) => {
+                let pred = match p {
+                    FPred::Oeq => "oeq",
+                    FPred::Ogt => "ogt",
+                    FPred::Oge => "oge",
+                    FPred::Olt => "olt",
+                    FPred::Ole => "ole",
+                    FPred::Uno => "uno",
+                };
+                let (a, b) = (self.typed(a), self.val(b));
+                self.line(format!("{dst} = fcmp {pred} {a}, {b}"));
+            }
+            Op::FCast(cast, to, a) => {
+                let from = self.ty(a);
+                let name = match cast {
+                    FCast::Ext => "fpext",
+                    FCast::Trunc => "fptrunc",
+                    FCast::FromSigned => "sitofp",
+                    FCast::FromUnsigned => "uitofp",
+                    FCast::ToSigned | FCast::ToUnsigned => {
+                        let name = if cast == FCast::ToSigned { "fptosi.sat" } else { "fptoui.sat" };
+                        let args = [self.arg(a)];
+                        self.call_intrinsic(&dst, name, to, &[to, from], &args);
+                        return;
+                    }
+                };
+                let a = self.typed(a);
+                self.line(format!("{dst} = {name} {a} to {}", llvm_type(to)));
+            }
+            Op::Extract(a, lane) => {
+                let a = self.typed(a);
+                self.line(format!("{dst} = extractelement {a}, i32 {lane}"));
+            }
+            Op::ExtractAt(a, i) => {
+                let (a, i) = (self.typed(a), self.typed(i));
+                self.line(format!("{dst} = extractelement {a}, {i}"));
+            }
+            Op::Insert(a, lane, x) => {
+                let (a, x) = (self.typed(a), self.typed(x));
+                self.line(format!("{dst} = insertelement {a}, {x}, i32 {lane}"));
+            }
+            Op::Shuffle(a, b, mask) => {
+                let (a, b) = (self.typed(a), self.typed(b));
+                let lanes: Vec<String> = mask.iter().map(|m| format!("i32 {m}")).collect();
+                let mask = format!("<{} x i32> <{}>", mask.len(), lanes.join(", "));
+                self.line(format!("{dst} = shufflevector {a}, {b}, {mask}"));
+            }
+            Op::Splat(ty, x) => {
+                let t = llvm_type(ty);
+                let one = self.temp();
+                let x = self.typed(x);
+                self.line(format!("{one} = insertelement {t} poison, {x}, i32 0"));
+                let n = ty.lanes();
+                self.line(format!("{dst} = shufflevector {t} {one}, {t} poison, <{n} x i32> zeroinitializer"));
+            }
+            Op::Reduce(op, a) => {
+                let name = match op {
+                    Reduce::Add => "vector.reduce.add",
+                    Reduce::SMax => "vector.reduce.smax",
+                    Reduce::SMin => "vector.reduce.smin",
+                    Reduce::UMax => "vector.reduce.umax",
+                    Reduce::UMin => "vector.reduce.umin",
+                };
+                let ty = self.ty(a);
+                let args = [self.arg(a)];
+                self.call_intrinsic(&dst, name, ty.elem(), &[ty], &args);
+            }
+            Op::Lookup(table, index) => {
+                self.m.tables.insert(table);
+                let i = if self.ty(index) == Type::I64 {
+                    self.val(index)
+                } else {
+                    let t = self.temp();
+                    let x = self.typed(index);
+                    self.line(format!("{t} = zext {x} to i64"));
+                    t
+                };
+                let p = self.temp();
+                let n = table.entries();
+                self.line(format!(
+                    "{p} = getelementptr inbounds [{n} x i8], ptr {}, i64 0, i64 {i}",
+                    table_name(table)
+                ));
+                self.line(format!("{dst} = load i8, ptr {p}, align 1"));
             }
             Op::Load { ty, addr, order } => {
                 let p = self.guest_ptr(addr);

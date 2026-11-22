@@ -77,6 +77,7 @@ fn clang_accepts_it() {
     };
     let mut m = Module::new(Options::default());
     m.add(&sample());
+    m.add(&vector_sample());
     let dir = std::env::temp_dir().join(format!("longshot-lift-llvm-{}", std::process::id()));
     std::fs::create_dir_all(&dir).unwrap();
     let ll = dir.join("t.ll");
@@ -153,4 +154,59 @@ fn compiles(text: &str) {
         .unwrap();
     let _ = std::fs::remove_dir_all(&dir);
     assert!(out.status.success(), "{}", String::from_utf8_lossy(&out.stderr));
+}
+
+/// A function with every float and vector operation: V registers, casts, shuffles, intrinsics and a table.
+fn vector_sample() -> Function {
+    use mir::{Elem, FBinOp, FCast, FPred, FUnOp, Reduce, Table, V128};
+    let mut f = Function::new(0x8000_4000);
+    let b = f.start;
+    let v0 = f.push(b, Op::Get(Loc::V(0)));
+    let v1 = f.push(b, Op::Get(Loc::V(1)));
+    let f4 = Type::Vec(4, Elem::F32);
+    let a = f.push(b, Op::Bitcast(f4, v0));
+    let c = f.push(b, Op::Bitcast(f4, v1));
+    let sum = f.push(b, Op::FBin(FBinOp::Add, a, c));
+    // (a constant splat as an intrinsic's operand: written as a literal)
+    let two = f.push(b, Op::Const { ty: Type::I32, value: 0x4000_0000 });
+    let two = f.push(b, Op::Bitcast(Type::F32, two));
+    let two = f.push(b, Op::Splat(f4, two));
+    let fma = f.push(b, Op::Fma(sum, a, two));
+    let root = f.push(b, Op::FUn(FUnOp::Sqrt, fma));
+    let rounded = f.push(b, Op::FUn(FUnOp::RoundEven, root));
+    let nan = f.push(b, Op::FCmp(FPred::Uno, rounded, rounded));
+    let picked = f.push(b, Op::Select(nan, a, rounded));
+    let ints = f.push(b, Op::FCast(FCast::ToSigned, Type::Vec(4, Elem::I32), picked));
+    let back = f.push(b, Op::FCast(FCast::FromUnsigned, f4, ints));
+    let wide = f.push(b, Op::Shuffle(back, back, vec![0, 1]));
+    let wide = f.push(b, Op::FCast(FCast::Ext, Type::Vec(2, Elem::F64), wide));
+    let i = f.push(b, Op::Bitcast(Type::Vec(4, Elem::I32), v0));
+    let sat = f.push(b, Op::Bin(BinOp::SAddSat, i, ints));
+    let not = f.push(b, Op::Un(UnOp::Not, sat));
+    let pop = f.push(b, Op::Un(UnOp::Ctpop, not));
+    let lane = f.push(b, Op::Extract(pop, 3));
+    let total = f.push(b, Op::Reduce(Reduce::Add, pop));
+    let mixed = f.push(b, Op::Bin(BinOp::Add, lane, total));
+    let byte = f.push(b, Op::Cast(mir::Cast::Trunc, Type::I8, mixed));
+    let looked = f.push(b, Op::Lookup(Table::AesSbox, byte));
+    let splat = f.push(b, Op::Splat(Type::Vec(16, Elem::I8), looked));
+    let s = f.push(b, Op::Bitcast(V128, splat));
+    let d = f.push(b, Op::Bitcast(V128, wide));
+    let e = f.push(b, Op::Extract(d, 0));
+    let s = f.push(b, Op::Insert(s, 1, e));
+    f.push(b, Op::Set(Loc::V(2), s));
+    f.terminate(b, Term::Return);
+    f.verify().unwrap();
+    f
+}
+
+#[test]
+fn writes_vectors() {
+    let mut m = Module::new(Options::default());
+    m.add(&vector_sample());
+    let text = m.finish();
+    assert!(text.contains("<float 0x4000000000000000, float 0x4000000000000000"), "{text}");
+    assert!(text.contains("@llvm.fptosi.sat.v4i32.v4f32"), "{text}");
+    assert!(text.contains("@lifter.aes_sbox = private unnamed_addr constant [256 x i8] c\"\\63\\7C"), "{text}");
+    assert!(text.contains(&format!("getelementptr inbounds i8, ptr %c, i64 {}\n", ctx::VREG + 32)), "{text}");
 }

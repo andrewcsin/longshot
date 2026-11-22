@@ -4701,7 +4701,14 @@ void menu_tick() {
         const bool enabled = (keys[i] != VK_INSERT || opts.menu_shortcut != 1) &&
                              (emergency || !host || !host->keyboard_counts || host->keyboard_counts(keys[i]));
         keyboard_enabled[i] = enabled;
-        press[i] = keyboard_enabled[i] && (host && host->take_key_press ? mine && queued : down && !held[i]);
+        // A queued press carries the verdict of the moment the window made it: the window's thread records a press
+        // only when the row allowed it then (host/display.c WM_KEYDOWN), so the drain does not ask the row again: a
+        // pad hot-plugged between the press and this frame would otherwise swallow a press the player was allowed.
+        // The menu's own Insert-shortcut row still decides an Insert here. The polled path has no queue, so the check
+        // above is its event and enabled governs it.
+        press[i] = host && host->take_key_press
+                       ? mine && queued && (keys[i] != VK_INSERT || opts.menu_shortcut != 1)
+                       : keyboard_enabled[i] && down && !held[i];
         held[i] = down;
         if (press[i]) pad_last = false;   // (the keys: their names in the prompts)
     }

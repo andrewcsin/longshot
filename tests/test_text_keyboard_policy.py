@@ -65,12 +65,13 @@ int main(void) {
         hos_text_put('x'); hos_text_put(HOS_TEXT_KEY | 27);
         hos_text_put_utf8("1920x800\nnot pasted", 1);
         CHECK(take(HOS_TEXT_ON, out) == 8 && out[0] == '1' && out[7] == '0');
-        /* Even when the output is full, remove suppressed events behind a long paste. */
+        /* Suppressed events never reach the queue at all, even behind a long paste: the intake checks the policy
+           at the event, so a later re-enable cannot replay them and a hot-plug mid-drain cannot lose a paste. */
         for (int i = 0; i < 80; i++) hos_text_put_utf8("1", 1);
         for (int i = 0; i < 80; i++) hos_text_put(HOS_TEXT_KEY | 27);
         CHECK(host_take_text(HOS_TEXT_ON, out, 64) == 64);
         mode = 1;
-        CHECK(take(HOS_TEXT_ON, out) == 16);
+        CHECK(take(HOS_TEXT_ON, out) == 16);   /* (the pasted '1's the max of 64 left over; the Escapes were never queued) */
         CHECK(take(HOS_TEXT_ON, out) == 0);
     }
     mode = 0; pad_count_now = 0;

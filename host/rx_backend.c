@@ -422,9 +422,14 @@ static volatile LONG text_focus;
 /* whether a field has the keyboard (the window's thread: whether to take text and editing keys) */
 int hos_text_focus(void) { return InterlockedCompareExchange(&text_focus, 0, 0); }
 /* a character typed (a Unicode code point) or HOS_TEXT_KEY | an editing key; dropped while no field has the keyboard, or when
-   the menu has not taken the last TEXT_QUEUE (it takes them at every frame) */
+   the menu has not taken the last TEXT_QUEUE (it takes them at every frame), or when the keyboard policy refused it AT THIS
+   EVENT. The refusal belongs at the event, not at the drain: the policy flips when a controller hot-plugs or unplugs, and
+   judging at the drain lost input the player was allowed (text typed before a pad connected, dropped mid-frame) while a
+   later unplug replayed presses that had been dropped (an old Enter or Escape). Pasted characters keep their source and
+   survive the row whatever it says: the controller's Paste asked for them, not the keyboard. */
 void hos_text_put(uint32_t c) {
     if (!hos_text_focus()) return;
+    if (!(c & TEXT_PASTED) && !hos_keyboard_counts(0)) return;
     AcquireSRWLockExclusive(&text_lock);
     if (text_n < TEXT_QUEUE) text_queue[(text_first + text_n++) % TEXT_QUEUE] = c;
     ReleaseSRWLockExclusive(&text_lock);
@@ -452,16 +457,9 @@ static int host_take_text(int focus, uint32_t *out, int max) {
     int n = 0;
     AcquireSRWLockExclusive(&text_lock);
     if (focus == HOS_TEXT_OFF) text_n = 0;
-    if (!hos_keyboard_counts(0)) {
-        /* Drain every suppressed event, even behind a paste larger than max:
-           re-enabling the keyboard must never replay an old Enter or Escape. */
-        unsigned kept = 0;
-        for (unsigned i = 0; i < text_n; ++i) {
-            const uint32_t c = text_queue[(text_first + i) % TEXT_QUEUE];
-            if (c & TEXT_PASTED) text_queue[(text_first + kept++) % TEXT_QUEUE] = c;
-        }
-        text_n = kept;
-    }
+    /* (no policy filter here: what reached the queue was allowed at its own event, and a later flip of the row or a
+       controller hot-plug must neither lose it nor replay one that was refused at its event. Pasted characters carry
+       TEXT_PASTED through to the menu, which tells keyboard typing from the controller's Paste) */
     for (; n < max && text_n; n++, text_n--, text_first = (text_first + 1) % TEXT_QUEUE)
         out[n] = text_queue[text_first] & ~TEXT_PASTED;
     ReleaseSRWLockExclusive(&text_lock);

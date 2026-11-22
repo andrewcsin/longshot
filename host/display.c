@@ -507,10 +507,17 @@ static LRESULT CALLBACK wndproc(HWND w, UINT msg, WPARAM wp, LPARAM lp) {
         extern int hos_keyboard_counts(int key);
         extern void hos_keyboard_note_dropped(void);
         const int first = !(lp & (1 << 30));
-        if (first) hos_vk_note_key_press((unsigned)wp);
         const int counts = hos_keyboard_counts((int)wp);
         /* (F1 and the enabled Insert shortcut stay ways out: a press they carry was not dropped) */
-        if (first && !counts && wp != VK_F1 && wp != VK_INSERT) hos_keyboard_note_dropped();
+        const int way_out = wp == VK_F1 || wp == VK_INSERT;
+        /* (the press is judged here, at the window event, and recorded only if it counts now: the Insert menu takes
+           queued presses whenever it next runs, and the policy can flip in between (a pad hot-plugged or unplugged).
+           Deciding at the drain lost keys the player was allowed (typed text dropped when a pad arrived mid-frame, an
+           Escape that let the mouse capture go but never opened the menu) and replayed keys it had dropped (an Escape
+           recorded while suppressed, delivered after unplugging). One decision, at the event: F1 and Insert recorded
+           either way, the menu still honours its Insert-shortcut row when it takes them) */
+        if (first && (counts || way_out)) hos_vk_note_key_press((unsigned)wp);
+        if (first && !counts && !way_out) hos_keyboard_note_dropped();
         if (wp == VK_ESCAPE && counts) {   /* (it may open the Insert menu too: a capture let go here comes back. Suppressed, it must not let the capture go: nothing would open the menu to give it back) */
             if (!menu_open && !game_menu_open && mouse_captured) esc_had_capture = 1;
             mouse_capture(w, 0);

@@ -1,0 +1,14 @@
+# The lifter: the game's AArch64 code to LLVM IR (lifter/README.md). A workspace of its own, apart from the Python build
+# that calls it (nx2/make_game.py); standard library only, so it builds offline from a checkout.
+[workspace]
+resolver = "3"
+members = ["crates/a64", "crates/longshot-lift"]
+
+[workspace.package]
+version = "0.1.0"
+edition = "2024"
+license = "GPL-3.0-or-later"
+rust-version = "1.99"
+
+[profile.release]
+debug = "line-tables-only"

@@ -7,6 +7,15 @@ name = "a64"
 version = "0.1.0"
 
 [[package]]
+name = "cfg"
+version = "0.1.0"
+dependencies = [
+ "image",
+ "plan",
+ "thiserror",
+]
+
+[[package]]
 name = "image"
 version = "0.1.0"
 dependencies = [
@@ -26,6 +35,7 @@ name = "longshot-lift"
 version = "0.1.0"
 dependencies = [
  "a64",
+ "cfg",
  "image",
  "plan",
 ]

@@ -4,9 +4,12 @@
 
 use std::process::ExitCode;
 
+mod discover;
+
 fn main() -> ExitCode {
     let args: Vec<String> = std::env::args().skip(1).collect();
     match args.first().map(String::as_str) {
+        Some("discover") => discover::run(&args[1..]),
         Some("decode") if args.len() > 1 => {
             let mut ok = true;
             for a in &args[1..] {

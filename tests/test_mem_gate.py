@@ -1,6 +1,6 @@
 """The compile's memory gate (nx2/build.py MemoryGate): a compile waits while the memory free, less what the compilers running may
 still take, would not hold it; the floor's few always run; a compile that ends lets the next start. mem_need counts a giant function for more
-than its bytes, and the free memory reads on this OS.
+than its bytes, and covers the peak one was measured at; and the free memory reads on this OS.
 
 python -I -B tests/test_mem_gate.py
 """
@@ -43,6 +43,13 @@ def main():
         a, b = build.mem_need(small), build.mem_need(giant)
         check("a giant function counts for more than plain code of its size (%d, %d MB)" % (a, b), b > a + 200)
         check("a hot piece's need is not its size (%d MB)" % build.mem_need(hot), build.mem_need(hot) >= 1000)
+        # (the probe's giant: code_024_1.c, 6.30 MB of C with a 6.25 MB function, peaked at 2,946 MB on this PC. The
+        # formula charged 2,276 MB at 250 MB/MB, 1.29x under; the stand-in below is that shape, a 6.29 MB function.)
+        measured = 2946
+        probe = os.path.join(d, "code_024_1.c")
+        Path(probe).write_text(PREAMBLE + function(0x83000000, 6600000), newline=chr(10))
+        check("a giant function's need covers its measured peak (%d MB against %d MB)" % (build.mem_need(probe), measured),
+              build.mem_need(probe) >= measured)
 
     real = build.free_mb
     try:

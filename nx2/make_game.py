@@ -2169,7 +2169,8 @@ LIFT_ENV_NAMES = ("RX_TARGET", "OOT_EXEFS_PATCHES_SHA1",   # (RX_TARGET, toolcha
                   # (LONGSHOT_LIFTER=mix: the new lifter writes part of the game as LLVM IR, which it makes with the marks
                   # RX_MARK_BITMAP asks for, where the C leaves them to the compile: nx2/lift_plan.py)
                   "LONGSHOT_LIFTER", "RX_MARK_BITMAP")
-LIFT_PATH_ENV = ("OOT_WORK", "OOT_EXEFS", "OOT_ROMFS", "OOT_DUMP", "A64_HOT_FUNCS", "OOT_EXEFS_PATCHES")
+# (LONGSHOT_GUEST_PROFILE: "gen" is in the key as it is; a profile's file is a path, its contents in the key: lift_key)
+LIFT_PATH_ENV = ("OOT_WORK", "OOT_EXEFS", "OOT_ROMFS", "OOT_DUMP", "A64_HOT_FUNCS", "OOT_EXEFS_PATCHES", "LONGSHOT_GUEST_PROFILE")
 LIFT_ENV_NOT_OUTPUT = {   # (read by the lift's sources, and no change to what it writes)
     "LONGSHOT_LIFT_JOBS": "how many processes", "LONGSHOT_JOBS": "how many processes (nx2/build_jobs.py)", "LONGSHOT_LIFT_NO_FORK": "how they are started", "RX_JOBS": "how many processes",
     "EMSDK": "where the compiler is", "LONGSHOT_MINGW": "where the compiler is",
@@ -2364,6 +2365,11 @@ def lift_key(exefs, work, env, planning=True, paths=None):
     files += [(ROOT, f) for f in lift_sources()]
     if lift_plan.lifter_mode() != "old":   # (the new lifter writes part of the lift: its sources are part of the key)
         files += [(ROOT, f) for f in lift_plan.lifter_sources()]
+        prof = lift_plan.guest_profile()
+        if prof == "gen":
+            h.update(b" guest profile: gen")
+        elif prof:
+            files.append((os.path.dirname(os.path.abspath(prof)), os.path.abspath(prof)))
     # (hot_pieces.txt: split_hot's pieces of the last lift, which the next split keeps. The pieces' C follows it, so two work folders
     # with other histories may lift the same game into other pieces: their keys differ too)
     if planning:

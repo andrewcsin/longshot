@@ -8,6 +8,7 @@ rust-version.workspace = true
 
 [dependencies]
 mir.workspace = true
+profile.workspace = true
 
 [lints]
 workspace = true

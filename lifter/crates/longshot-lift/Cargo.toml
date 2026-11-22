@@ -13,6 +13,8 @@ image.workspace = true
 lift.workspace = true
 llvm.workspace = true
 passes.workspace = true
+profile.workspace = true
+mir.workspace = true
 plan.workspace = true
 sites.workspace = true
 

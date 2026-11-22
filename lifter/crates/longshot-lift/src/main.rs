@@ -3,6 +3,7 @@
 //! - `discover`: the image's functions, compared with the old lifter's plan (discover.rs);
 //! - `sites`: the build's hook sites, read, resolved and placed (sites_cmd.rs);
 //! - `emit`: the plan's functions as LLVM IR for the build (emit.rs);
+//! - `profile`: a run's counts as a guest profile (profile_cmd.rs);
 //! - `words`: single instructions as functions, for the semantics check (words.rs);
 //! - `decode <hex word> ...`: each instruction word as the decoder sees it.
 
@@ -10,6 +11,7 @@ use std::process::ExitCode;
 
 mod discover;
 mod emit;
+mod profile_cmd;
 mod sites_cmd;
 mod words;
 
@@ -17,6 +19,8 @@ const USAGE: &str = "usage: longshot-lift discover --image <dir> [--plan <file>]
        longshot-lift sites --image <dir> --plan <file> --tables <host/game> [--check]
        longshot-lift emit --image <dir> --plan <file> --out <dir> [--only <file>] [--except <file>] [--per-unit N]
                           [--no-polls] [--no-mark-bitmap] [--mark-each] [--no-simplify]
+                          [--profile-generate | --profile <file> [--hot-share F] [--hot-max N]]
+       longshot-lift profile --map <profile_map.txt> --raw <counts> ... [--into <profile>] --out <profile>
        longshot-lift words --in <file> --pc <hex> --out <file.ll> --list <file>
        longshot-lift decode <hex word> ...
        longshot-lift --version";
@@ -44,6 +48,7 @@ fn main() -> ExitCode {
         Some("sites") => sites_cmd::run(&args[1..]),
         Some("emit") => emit::run(&args[1..]),
         Some("words") => words::run(&args[1..]),
+        Some("profile") => profile_cmd::run(&args[1..]),
         Some("decode") if args.len() > 1 => decode(&args[1..]),
         Some("--version") => {
             println!("longshot-lift {}", env!("CARGO_PKG_VERSION"));

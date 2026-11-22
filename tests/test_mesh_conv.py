@@ -111,9 +111,18 @@ def source_checks(src):
     if "if (mode >= 1 && mesh_ring_filled.load(std::memory_order_acquire)) {" not in conv:
         fail("vk_draw.cpp mesh_indirect_convert: the fill is left out without the ring filled once")
     barrier = between(replay, "        case NOP_BARRIER:", "        // ---- work ----")
-    if not 0 <= barrier.index('full_barrier(cmd, "barrier (the game\'s nvnCommandBufferBarrier)");') < \
-            barrier.index("mesh_conv_at_barrier(cmd, p + h.size, end);"):
+    if not 0 <= barrier.index('if (!fragments) full_barrier(cmd, "barrier (the game\'s nvnCommandBufferBarrier)");') < \
+            barrier.index("mesh_conv_at_barrier(cmd, p + h.size, end, false, fragments);"):
         fail("vk_replay.cpp: the batch is not scanned right after the game's full barrier")
+    # (a fragments-only barrier of the game's, RX_VK_GAME_BARRIER, is recorded by the scan: full where it found draws to
+    # convert, so their copies follow a full barrier; tests/test_game_barrier.py runs it)
+    scan = block(replay, "void mesh_conv_at_barrier(VkCommandBuffer cmd, const uint8_t* next, const uint8_t* end")
+    tail = scan[scan.index("mesh_conv::scan("):]
+    if not 0 <= tail.index("if (items.empty()) game_fragment_barrier(cmd);") < \
+            tail.index('else full_barrier(cmd, "barrier (the game\'s nvnCommandBufferBarrier)");') < \
+            tail.index("mesh_conv_batch(cmd, items.data(), items.size());"):
+        fail("vk_replay.cpp mesh_conv_at_barrier: a fragments-only barrier of the game's with draws to convert is not full "
+             "before their copies")
     loop = block(replay, "void replay(VkCommandBuffer& cmd, NvnState& s, const uint8_t* p, const uint8_t* end")
     rescan = "if (p == mesh_rescan_at) mesh_conv_at_barrier(cmd, p + h.size, end, true);"
     if rescan not in loop or loop.index(rescan) < loop.index("switch (h.op) {") or             loop.index(rescan) < loop.index("early_split(cmd);"):

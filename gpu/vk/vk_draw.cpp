@@ -7951,7 +7951,7 @@ void mesh_conv_batch(VkCommandBuffer cmd, const mesh_conv::Item* items, size_t n
     }
     end_pass(cmd);   // (ended by the game's barrier already)
     GprofSpan gp(cmd, "meshconv batch (the indirect mesh draws' arguments after a barrier of the game's, with its barrier)");
-    full_barrier(cmd, "barrier (before the indirect mesh draws' arguments)");   // (left out: the game's is right before it)
+    full_barrier(cmd, "barrier (before the indirect mesh draws' arguments)");   // (left out: the game's full one is right before it)
     thread_local std::vector<VkBufferCopy> regions;
     for (const Copy& c : copies) {
         regions.resize(c.n);

@@ -248,6 +248,12 @@ extern thread_local bool upload_defer_ok;
 void pass_start_barrier(VkCommandBuffer cmd);
 /// Pass starts with the fragment-stage barrier, since the start
 int64_t pass_barriers_relaxed();
+/// (longshot) The game's barrier whose NVN bits order fragments only (game_barrier.h), its pass ended: the fragment-stage
+/// barrier where only draw passes came since the last full barrier on cmd, else the full one (vk_texture.cpp, the rule above
+/// its definition). Whether it was the fragment-stage barrier
+bool game_fragment_barrier(VkCommandBuffer cmd);
+/// The game's barriers recorded as fragment-stage ones, and the pass starts left out right after one, since the start
+void game_barrier_stats(int64_t* relaxed, int64_t* pass_starts_left_out);
 void texture_stats(int64_t* uploads, int64_t* astc_gpu, int64_t* bytes_uploaded);
 /// (longshot) whether texture_read_texels' walk of r at that row stride (0: the region's own) and its own image stride
 /// stays within avail bytes of the data it is given (overflow-checked: the stride is the game's)

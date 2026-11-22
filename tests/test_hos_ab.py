@@ -350,6 +350,10 @@ WIRED = {
     # (the renderer's, through MkwVkHost.ab_value: read at each recording's start; each recording converts one way whole, the
     # ring's y and z words are 1 for every value (filled once, slots at 48 bytes): tests/test_mesh_conv.py flips it between
     # recordings)
+    # (the renderer's, through MkwVkHost.ab_value: read at each recording's start; each barrier of the game's is chosen from its own
+    # bits, and what one leaves the next (the last barrier's command buffer and work count) means the same under either value:
+    # tests/test_game_barrier.py flips it between recordings)
+    "RX_VK_GAME_BARRIER": "gpu/vk/vk_replay.cpp",
     "RX_VK_MESH_CONV": "gpu/vk/vk_draw.cpp",
 }
 

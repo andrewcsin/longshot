@@ -39,6 +39,7 @@
 #include "vk_antilag.h"
 #include "vk_draw.h"
 #include "mesh_conv.h"   // (RX_VK_MESH_CONV=2: the indirect mesh draws after a barrier of the game's, scanned there)
+#include "game_barrier.h"   // (RX_VK_GAME_BARRIER: which barrier the game's nvnCommandBufferBarrier gets, by its NVN bits)
 #include "vk_dump.h"
 #include "vk_paths.h"   // (log_path: the frame trace in the game folder's logs/)
 #include "vk_gprof.h"
@@ -518,6 +519,7 @@ int64_t st_gpu_ns, st_gpu_max_ns;
 void fo_recording_begin(const Recording& r);
 void fo_recording_end(const Recording& r);
 void fo_collect(const Recording& r, const uint64_t* t);
+void game_barrier_begin_recording();   // (below, with the game's barriers' counts: RX_VK_GAME_BARRIER)
 // (longshot) an A/B within the run (HOS_AB=RX_VK_MESH_CONV=<v>): the GPU time of the recordings made with each value, and the
 // frames presented with each, so that the log can give each side's GPU time a frame (the frame trace has no GPU time column).
 // A recording's value: -1 outside the A/B (its warm-up, none set)
@@ -996,6 +998,7 @@ Recording& begin_recording(uint64_t value) {
     if ((r.part & 31) == 0) texture_complete_writes(done);
     texture_begin_recording(r.upload, value);
     draw_begin_recording(r.slot, r.cmd, value);
+    game_barrier_begin_recording();   // (RX_VK_GAME_BARRIER read for the recording)
     rec::slot_done();
     return r;
 }
@@ -1241,6 +1244,17 @@ T payload(const uint8_t* a, uint32_t bytes) {
     else
         payload_short(&v, a, bytes);
     return v;
+}
+
+// (longshot) RX_VK_GAME_BARRIER (on): the game's barriers whose NVN bits order fragments only (game_barrier.h) wait in the
+// fragment stages (vk_texture.cpp game_fragment_barrier); =0: every barrier of the game's is the full one, as before. Read at
+// each recording's start, so HOS_AB can alternate it: each barrier is chosen from its own bits, and what one leaves for the
+// next (the last barrier's command buffer and work count, vk_texture.cpp) means the same under either value
+thread_local bool game_barrier_flags = true;
+void game_barrier_begin_recording() {
+    static const int env = env_on_or("RX_VK_GAME_BARRIER", 1) ? 1 : 0;
+    const int v = host && host->version >= 36 && host->ab_value ? host->ab_value("RX_VK_GAME_BARRIER", env) : env;
+    game_barrier_flags = v != 0;
 }
 
 int64_t st_barriers, st_ub_updates, st_ub_overlays, st_submits;
@@ -1696,10 +1710,16 @@ thread_local const uint8_t* mesh_rescan_at = nullptr;   // (the op the last scan
 /// before with indirect mesh draws after it (a counter's report, an event's wait, a dispatch, a copy: replay() once the op is
 /// recorded): the indirect mesh draws from next up to the next barrier, the first op that may write buffer memory or the
 /// stream's end, converted here at once (vk_draw.cpp mesh_conv_batch: after a full barrier, which leaves out itself after the
-/// game's)
-void mesh_conv_at_barrier(VkCommandBuffer cmd, const uint8_t* next, const uint8_t* end, bool after_op = false) {
+/// game's). fragments (RX_VK_GAME_BARRIER): the game's barrier right before orders fragments only (game_barrier.h) and is not
+/// recorded yet: here it is the full one where the scan found draws to convert, so that their copies and what binding their
+/// arguments records follow a full barrier as after any other barrier of the game's; else the fragment-stage one
+/// (vk_texture.cpp game_fragment_barrier)
+void mesh_conv_at_barrier(VkCommandBuffer cmd, const uint8_t* next, const uint8_t* end, bool after_op = false, bool fragments = false) {
     mesh_rescan_at = nullptr;
-    if (!mesh_conv_batching()) return mesh_conv_batch(cmd, nullptr, 0);
+    if (!mesh_conv_batching()) {
+        if (fragments) game_fragment_barrier(cmd);
+        return mesh_conv_batch(cmd, nullptr, 0);
+    }
     // (records no GPU write to buffer memory in stream order: state, binds, draws (one whose program writes memory drops the
     // batch as it is drawn: vk_draw.cpp), attachment clears (images), uniform updates (kept in the replay's list, written to
     // memory at the recording's end), counters' resets, render conditions (read on the CPU))
@@ -1726,6 +1746,10 @@ void mesh_conv_at_barrier(VkCommandBuffer cmd, const uint8_t* next, const uint8_
     // (an op that may write memory ended it: scanned again once the op is recorded, from the op after it. Each op of the
     // stretch is walked once, however many such ops it has: the occlusion pass's counter reports, ~200 a frame)
     if (why == mesh_conv::kStopOp) mesh_rescan_at = at, cut_by = stop_op;
+    if (fragments) {
+        if (items.empty()) game_fragment_barrier(cmd);
+        else full_barrier(cmd, "barrier (the game's nvnCommandBufferBarrier)");
+    }
     mesh_conv_batch(cmd, items.data(), items.size());
 }
 
@@ -2146,17 +2170,22 @@ void replay(VkCommandBuffer& cmd, NvnState& s, const uint8_t* p, const uint8_t* 
             }
             break;
         }
-        case NOP_BARRIER:
+        case NOP_BARRIER: {
+            const int32_t bits = payload<int32_t>(a, avail);
             {
-                const int32_t bits = payload<int32_t>(a, avail);
                 std::lock_guard lk(st_barrier_flags_mu);
                 st_barrier_flags[bits]++;
             }
             end_pass(cmd);
-            full_barrier(cmd, "barrier (the game's nvnCommandBufferBarrier)");
+            // (longshot, RX_VK_GAME_BARRIER) Bits that order fragments only (game_barrier.h): their barrier is recorded by the
+            // scan, once it knows whether indirect mesh draws after it are converted here. Any other bits: the full barrier,
+            // before the scan, as always
+            const bool fragments = game_barrier_flags && game_barrier::kind(bits) == game_barrier::Kind::Fragments;
+            if (!fragments) full_barrier(cmd, "barrier (the game's nvnCommandBufferBarrier)");
             st_barriers++;
-            mesh_conv_at_barrier(cmd, p + h.size, end);   // (RX_VK_MESH_CONV=2)
+            mesh_conv_at_barrier(cmd, p + h.size, end, false, fragments);   // (RX_VK_MESH_CONV=2)
             break;
+        }
         // ---- work ----
         case NOP_CLEAR_COLOR:
             if (s.render_enabled) {
@@ -4810,6 +4839,15 @@ void log_frame_stats() {
                  "ordered in their fragment stages only (draw passes after draw passes)", (made - l_made) / 120.0, (left - l_left) / 120.0,
                  (relaxed - l_relaxed) / 120.0);
             l_made = made, l_left = left, l_relaxed = relaxed;
+            {   // (longshot, RX_VK_GAME_BARRIER: the game's fragments-only barriers, vk_texture.cpp game_fragment_barrier)
+                static int64_t l_game, l_after;
+                int64_t game = 0, after = 0;
+                game_barrier_stats(&game, &after);
+                logf("vk: a frame: %.1f of the game's barriers ordered in the fragment stages only (RX_VK_GAME_BARRIER: NVN bits "
+                     "ORDER_FRAGMENTS, _TILED, INVALIDATE_TEXTURE alone, after draw passes alone), %.1f pass starts left out right "
+                     "after one", (game - l_game) / 120.0, (after - l_after) / 120.0);
+                l_game = game, l_after = after;
+            }
             std::string fl;   // (NVN's barrier bits: ORDER_PRIMITIVES 1, ORDER_FRAGMENTS 2, ORDER_FRAGMENTS_TILED 4, ORDER_INDIRECT_DATA 8, INVALIDATE_TEXTURE 0x10, _SHADER 0x20, _TEXTURE_DESCRIPTOR 0x40, _ZCULL 0x80)
             std::lock_guard lk(st_barrier_flags_mu);
             for (const auto& [bits, n] : st_barrier_flags) {

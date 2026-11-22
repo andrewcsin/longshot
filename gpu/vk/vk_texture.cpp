@@ -3095,32 +3095,30 @@ void full_barrier(VkCommandBuffer cmd, const char* why) {
 }
 
 namespace {
-std::atomic<int64_t> st_pass_relaxed{0};
-} // namespace
-int64_t pass_barriers_relaxed() { return st_pass_relaxed.load(std::memory_order_relaxed); }
-// (longshot) The barrier a draw pass starts with. Full (ALL_COMMANDS to ALL_COMMANDS) where anything but draw passes was
-// recorded on cmd since this thread's last full barrier (vk_work.h note_other_work: a dispatch, a copy, a fill, a blit, a
-// whole image's clear, an upscaler library's dispatches), or where the last full barrier was on another command buffer: what
-// they wrote may be read by any stage of the pass, its vertex fetch and vertex shaders included. Otherwise only draw passes
-// came since: every write before it is made visible to this pass's fragment-side stages (the source stays every stage, so
-// nothing written before is missed), and its vertex, task and mesh stages start while the passes before it finish, as on the
-// console's GPU, which orders a pass's fragments, not its geometry, after the pass before. A pass whose geometry stages read
-// what an earlier pass's fragments wrote in the same stretch has a barrier of the game's between (NOP_BARRIER: full). Left out
-// entirely where nothing was recorded since the last full barrier on cmd (full_barrier's dedupe). RX_VK_PASS_BARRIER=full:
-// always the full barrier (a test)
-void pass_start_barrier(VkCommandBuffer cmd) {
+std::atomic<int64_t> st_pass_relaxed{0}, st_pass_after_game{0}, st_game_relaxed{0};
+// (the command buffer this thread's last fragment-stage barrier went into, and the work count right after it: a pass start
+// with nothing recorded since leaves out its own, the same barrier. Never forgotten: a full barrier comes first on any command
+// buffer after a recording's start (last_barrier_cmd forgotten), and moves the count past the one kept here)
+thread_local VkCommandBuffer last_fragment_cmd = VK_NULL_HANDLE;
+thread_local uint64_t last_fragment_epoch = 0;
+bool pass_barrier_always_full() {
     static const bool always_full = [] {
         const char* e = getenv("RX_VK_PASS_BARRIER");
         const bool on = e && !strcmp(e, "full");
         if (on) logf("vk: RX_VK_PASS_BARRIER=full: every draw pass starts with a full barrier");
         return on;
     }();
-    if (always_full || other_work_since_barrier || cmd != last_barrier_cmd || work_epoch == last_barrier_epoch) {
-        full_barrier(cmd, "barrier (pass start)");
-        return;
-    }
-    st_pass_relaxed.fetch_add(1, std::memory_order_relaxed);
-    GprofSpan gp(cmd, "barrier (pass start, fragments)");
+    return always_full;
+}
+/// Whether a barrier here must be the full one (pass_start_barrier's rule): anything but draw passes recorded on cmd since this
+/// thread's last full barrier, that barrier on another command buffer, or nothing recorded since it (full_barrier leaves
+/// itself out then)
+bool full_barrier_needed(VkCommandBuffer cmd) {
+    return pass_barrier_always_full() || other_work_since_barrier || cmd != last_barrier_cmd || work_epoch == last_barrier_epoch;
+}
+/// Every earlier write, of any stage, made visible to the fragment-side stages of what follows (the source stays every
+/// stage, so nothing written before is missed); their vertex, task and mesh stages are not held
+void fragment_barrier(VkCommandBuffer cmd) {
     VkMemoryBarrier2 b{VK_STRUCTURE_TYPE_MEMORY_BARRIER_2};
     b.srcStageMask = VK_PIPELINE_STAGE_2_ALL_COMMANDS_BIT;
     b.srcAccessMask = VK_ACCESS_2_MEMORY_WRITE_BIT;
@@ -3133,6 +3131,58 @@ void pass_start_barrier(VkCommandBuffer cmd) {
     vkCmdPipelineBarrier2(cmd, &d);
     // (cmd stays the last full barrier's: the next pass is relaxed too while only draw passes follow; its epoch moves on, so a
     // full barrier after this one is not taken for a repeat of the last full one)
+    last_fragment_cmd = cmd, last_fragment_epoch = work_epoch;
+}
+} // namespace
+int64_t pass_barriers_relaxed() { return st_pass_relaxed.load(std::memory_order_relaxed); }
+void game_barrier_stats(int64_t* relaxed, int64_t* pass_starts_left_out) {
+    *relaxed = st_game_relaxed.load(std::memory_order_relaxed);
+    *pass_starts_left_out = st_pass_after_game.load(std::memory_order_relaxed);
+}
+// (longshot) The barrier a draw pass starts with. Full (ALL_COMMANDS to ALL_COMMANDS) where anything but draw passes was
+// recorded on cmd since this thread's last full barrier (vk_work.h note_other_work: a dispatch, a copy, a fill, a blit, a
+// whole image's clear, an upscaler library's dispatches), or where the last full barrier was on another command buffer: what
+// they wrote may be read by any stage of the pass, its vertex fetch and vertex shaders included. Otherwise only draw passes
+// came since: every write before it is made visible to this pass's fragment-side stages (the source stays every stage, so
+// nothing written before is missed), and its vertex, task and mesh stages start while the passes before it finish, as on the
+// console's GPU, which orders a pass's fragments, not its geometry, after the pass before. A pass whose geometry stages read
+// what an earlier pass's fragments wrote in the same stretch has a barrier of the game's between that orders them (NOP_BARRIER:
+// full unless its NVN bits order fragments only, game_fragment_barrier). Left out entirely where nothing was recorded since the
+// last full barrier on cmd (full_barrier's dedupe), or since the game's fragments-only barrier right before it (the same one).
+// RX_VK_PASS_BARRIER=full: always the full barrier (a test)
+void pass_start_barrier(VkCommandBuffer cmd) {
+    if (full_barrier_needed(cmd)) {
+        full_barrier(cmd, "barrier (pass start)");
+        return;
+    }
+    if (cmd == last_fragment_cmd && work_epoch == last_fragment_epoch) {
+        st_pass_after_game.fetch_add(1, std::memory_order_relaxed);
+        return;
+    }
+    st_pass_relaxed.fetch_add(1, std::memory_order_relaxed);
+    GprofSpan gp(cmd, "barrier (pass start, fragments)");
+    fragment_barrier(cmd);
+}
+
+// (longshot) The game's own barrier whose NVN bits order fragments only (game_barrier.h: ORDER_FRAGMENTS, ORDER_FRAGMENTS_TILED,
+// INVALIDATE_TEXTURE and nothing else, vk_replay.cpp NOP_BARRIER, RX_VK_GAME_BARRIER): later fragments wait for earlier
+// fragments on the console, and later geometry starts at once. Recorded as the pass start's barrier is (its pass ended by the
+// caller): every earlier write made visible to the fragment-side stages, where only draw passes came since the last full
+// barrier on cmd; the full barrier where pass_start_barrier would record one anyway (a dispatch, a copy, a fill or another
+// command buffer since: what they wrote may be read by any stage), so the next pass start is not a second barrier. A dispatch
+// after it keeps its own full barrier (vk_draw.cpp dispatch: full_barrier is not left out after this one, whose epoch moved
+// on). Left out right after another fragment-stage barrier on cmd with nothing recorded between. Returns whether it was the
+// fragment-stage barrier (or left out as one)
+bool game_fragment_barrier(VkCommandBuffer cmd) {
+    if (full_barrier_needed(cmd)) {
+        full_barrier(cmd, "barrier (the game's nvnCommandBufferBarrier)");
+        return false;
+    }
+    if (cmd == last_fragment_cmd && work_epoch == last_fragment_epoch) return true;
+    st_game_relaxed.fetch_add(1, std::memory_order_relaxed);
+    GprofSpan gp(cmd, "barrier (the game's, fragments)");
+    fragment_barrier(cmd);
+    return true;
 }
 
 void texture_begin_recording(VkCommandBuffer upload, uint64_t value) {

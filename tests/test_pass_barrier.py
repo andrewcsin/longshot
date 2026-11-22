@@ -357,8 +357,8 @@ def fixture_source():
 
 # Broken copies, each of which the compiled check must catch: (what, the text, the text in its place)
 BROKEN = [
-    ("other work ignored", "if (always_full || other_work_since_barrier || cmd != last_barrier_cmd ||",
-     "if (always_full || cmd != last_barrier_cmd ||"),
+    ("other work ignored", "return pass_barrier_always_full() || other_work_since_barrier || cmd != last_barrier_cmd ||",
+     "return pass_barrier_always_full() || cmd != last_barrier_cmd ||"),
     ("another command buffer trusted", "other_work_since_barrier || cmd != last_barrier_cmd || work_epoch",
      "other_work_since_barrier || work_epoch"),
     ("a dispatch counted as a draw pass's work", "#define vkCmdDispatch(...) (::mkwvk::note_other_work(),",

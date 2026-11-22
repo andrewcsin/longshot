@@ -28,12 +28,12 @@ that need them in memory, flags are values, and the calling convention, tail cal
 | `crates/mir` | The mid IR: a function's blocks of typed SSA values over the guest state's locations, a verifier, a text dump |
 | `crates/sem` | Each instruction's semantics, from the Arm ARM, as mid IR: every integer, memory, atomic, system, floating-point and Advanced SIMD form the game uses |
 | `crates/lift` | The function builder: one discovered function as mid IR (blocks, transfers, tail calls, jump tables, traps) |
-| `crates/passes` | Mid IR passes: page marks shared (`marks.rs`), the guest state's dead reads and writes removed (`simplify.rs`) |
+| `crates/passes` | Mid IR passes: page marks shared (`marks.rs`), the guest state's dead reads and writes removed and repeated pure ops shared (`simplify.rs`) |
 | `crates/llvm` | The LLVM IR writer, with the old lifter's ABI, the state synced with the context only where it must be (`sync.rs`) |
 | `crates/profile` | The guest profile (below) |
 | `crates/longshot-lift` | The command: `discover`, `sites`, `emit`, `profile`, `words`, `decode` |
 
-Still to come: a fast path for the float code, the hook
+Still to come: the hook
 sites as edits of the mid IR (the functions a site or a patch touches stay the old lifter's), guest registers passed
 between functions in machine registers, then the new lifter as the default and the old path deleted. That happens
 only when the [parity gates](../docs/dev/reference/parity-gates.md) pass against the current one.
@@ -85,6 +85,12 @@ not), FPSR.QC set by the saturating operations and the other cumulative flags no
 converted and moved, not computed with (the game does no FP16 arithmetic: those forms stay with the old lifter). The
 differences from the architecture this leaves are listed in `tests/test_lifter_semantics.py`, which checks every form
 against Unicorn.
+
+Each arithmetic operation, square root, rounding, min/max, conversion and FRECPS/FRSQRTS has a fast path
+(`crates/sem/src/fpfast.rs`): the host's IEEE operation inline, which under the host's MXCSR (round to nearest, DAZ and
+FTZ clear) is the exact result unless the result is a NaN or, with FPCR.FZ, an operand or the result is subnormal. Then
+(a branch weighted unlikely) the exact semantics run instead, in a helper written once per unit (`internal`, `noinline`,
+`cold`), taking the operands and FPCR. The semantics check counts both paths and fails unless both ran.
 
 ## Building and checking
 

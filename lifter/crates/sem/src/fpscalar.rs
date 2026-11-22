@@ -1,6 +1,7 @@
 //! The scalar floating-point instructions: data processing, compares, selects, immediates, conversions, FMOV.
 
 use crate::fp::Env;
+use crate::fpfast::Fast;
 use crate::vreg::float_type;
 use crate::{Fault, Sem};
 use a64::{FmovPart, Fp1Op, Fp2Op, Fp3Op, FpType, Insn, Round};
@@ -34,39 +35,33 @@ impl Sem<'_> {
                     Fp1Op::Mov => x,
                     Fp1Op::Abs => self.fabs(x),
                     Fp1Op::Neg => self.fneg(x),
-                    Fp1Op::Sqrt => {
-                        let env = self.fp_env();
-                        self.fsqrt(env, x)
-                    }
+                    Fp1Op::Sqrt => self.fp(Fast::Sqrt, &[x]),
                     Fp1Op::Rint(round) => {
-                        let env = self.fp_env();
                         let op = rounding(round).unwrap_or(FUnOp::Trunc);
-                        self.frint(env, op, x)
+                        self.fp(Fast::Rint(op), &[x])
                     }
                 };
                 self.vwrite(rd, r);
             }
             Insn::FpCvt { from, to, rd, rn } => {
-                let env = self.fp_env();
                 let x = self.vread(rn, float_type(from));
-                let r = self.fconvert(env, x, float_type(to));
+                let r = self.fp(Fast::Convert(float_type(to)), &[x]);
                 self.vwrite(rd, r);
             }
             Insn::Fp2 { op, ty, rd, rn, rm } => {
                 let t = self.float_of(ty)?;
-                let env = self.fp_env();
                 let (a, b) = (self.vread(rn, t), self.vread(rm, t));
                 let r = match op {
-                    Fp2Op::Mul => self.farith(env, FBinOp::Mul, a, b),
-                    Fp2Op::Div => self.farith(env, FBinOp::Div, a, b),
-                    Fp2Op::Add => self.farith(env, FBinOp::Add, a, b),
-                    Fp2Op::Sub => self.farith(env, FBinOp::Sub, a, b),
-                    Fp2Op::Max => self.fminmax(env, a, b, true, false),
-                    Fp2Op::Min => self.fminmax(env, a, b, false, false),
-                    Fp2Op::MaxNm => self.fminmax(env, a, b, true, true),
-                    Fp2Op::MinNm => self.fminmax(env, a, b, false, true),
+                    Fp2Op::Mul => self.fp(Fast::Arith(FBinOp::Mul), &[a, b]),
+                    Fp2Op::Div => self.fp(Fast::Arith(FBinOp::Div), &[a, b]),
+                    Fp2Op::Add => self.fp(Fast::Arith(FBinOp::Add), &[a, b]),
+                    Fp2Op::Sub => self.fp(Fast::Arith(FBinOp::Sub), &[a, b]),
+                    Fp2Op::Max => self.fp(Fast::MinMax { max: true, nm: false }, &[a, b]),
+                    Fp2Op::Min => self.fp(Fast::MinMax { max: false, nm: false }, &[a, b]),
+                    Fp2Op::MaxNm => self.fp(Fast::MinMax { max: true, nm: true }, &[a, b]),
+                    Fp2Op::MinNm => self.fp(Fast::MinMax { max: false, nm: true }, &[a, b]),
                     Fp2Op::NMul => {
-                        let p = self.farith(env, FBinOp::Mul, a, b);
+                        let p = self.fp(Fast::Arith(FBinOp::Mul), &[a, b]);
                         self.fneg(p)
                     }
                 };
@@ -74,7 +69,6 @@ impl Sem<'_> {
             }
             Insn::Fp3 { op, ty, rd, rn, rm, ra } => {
                 let t = self.float_of(ty)?;
-                let env = self.fp_env();
                 let (n, m, a) = (self.vread(rn, t), self.vread(rm, t), self.vread(ra, t));
                 let (a, n) = match op {
                     Fp3Op::Madd => (a, n),
@@ -82,7 +76,7 @@ impl Sem<'_> {
                     Fp3Op::Nmadd => (self.fneg(a), self.fneg(n)),
                     Fp3Op::Nmsub => (self.fneg(a), n),
                 };
-                let r = self.fmuladd(env, a, n, m);
+                let r = self.fp(Fast::MulAdd, &[a, n, m]);
                 self.vwrite(rd, r);
             }
             Insn::FpCmp { ty, rn, rm, .. } => {
@@ -123,17 +117,15 @@ impl Sem<'_> {
             }
             Insn::FpToInt { ty, sf, round, unsigned, fbits, rd, rn } => {
                 let t = self.float_of(ty)?;
-                let env = self.fp_env();
                 let x = self.vread(rn, t);
                 let to = if sf { Type::I64 } else { Type::I32 };
-                let r = self.ftoint(env, x, u32::from(fbits), rounding(round), to, unsigned);
+                let r = self.fp(Fast::ToInt { fbits: u32::from(fbits), round: rounding(round), to, unsigned }, &[x]);
                 self.write(rd, r, false);
             }
             Insn::IntToFp { ty, sf, unsigned, fbits, rd, rn } => {
                 let t = self.float_of(ty)?;
-                let env = self.fp_env();
                 let x = self.read(rn, sf, false);
-                let r = self.inttof(env, x, u32::from(fbits), t, unsigned);
+                let r = self.inttof(x, u32::from(fbits), t, unsigned);
                 self.vwrite(rd, r);
             }
             Insn::FmovGen { part, to_general, gpr, fpr } => {

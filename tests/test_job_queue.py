@@ -259,6 +259,16 @@ class WindowsPlayers(unittest.TestCase):
         self.assertEqual(sorted(procs.tree(60)), [53, 60, 61], "61's 62 is older than 61: a pid used again")
 
 
+class NoiseBeside(unittest.TestCase):
+    """A timed run's noise names the queue's other jobs that ran beside it, on every system: Windows has no pressure or
+    load to read, and a light job that prepared shaders spoiled two runs of a series there with the noise all zeros"""
+    def test_record(self):
+        n = q.Noise()
+        self.assertEqual(n.record()["jobs_beside"], [])
+        n.beside.update({"rt-pr1937 (light)", "ctl-audit (shared)"})
+        self.assertEqual(n.record()["jobs_beside"], ["ctl-audit (shared)", "rt-pr1937 (light)"])
+
+
 @unittest.skipUnless(os.name == "nt", "Windows' processes")
 class WindowsPlayersReal(unittest.TestCase):
     """Real processes: a copy of ping.exe named longshot.exe, with and without LONGSHOT_JOB, read through Toolhelp and PEB"""

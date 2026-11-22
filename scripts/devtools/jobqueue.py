@@ -563,12 +563,15 @@ def history_append(s, rec):
 
 class Noise:
     """For a timed run: how busy the rest of the PC was while it measured (PSI cpu "some" avg10, the load, builds outside
-    the queue moved off its CPUs), kept in the history so a noisy measurement shows"""
+    the queue moved off its CPUs, and the queue's own jobs that ran beside it), kept in the history so a noisy measurement
+    shows. The pressure and the load are Linux's alone (0 elsewhere); the jobs beside are seen on every system: a light job
+    starts beside a timed one, and one that prepares shaders took the GPU from two runs of a series on Windows"""
 
     def __init__(self):
         self.cpu_pressure = 0.0
         self.load = 0.0
         self.strays = set()
+        self.beside = set()   # ("name (mode)" of each other queue job active while the timed run ran)
 
     def sample(self):
         p = pressure("cpu", "some")
@@ -580,7 +583,8 @@ class Noise:
             pass
 
     def record(self):
-        return {"cpu_pressure_max": round(self.cpu_pressure, 1), "load_max": round(self.load, 1), "builds_outside": len(self.strays)}
+        return {"cpu_pressure_max": round(self.cpu_pressure, 1), "load_max": round(self.load, 1), "builds_outside": len(self.strays),
+                "jobs_beside": sorted(self.beside)}
 
 
 def say(text):
@@ -707,7 +711,7 @@ def run(name, mode, cmd, environ=None, s=None, cwd=None, desc=None):
                "ended": end, "waited": round(me["waited"], 1), "ran": round(end - me["since"], 1), "status": rc}
         if cpu == "quiet":
             rec["noise"] = noise.record()
-            if noise.strays or noise.cpu_pressure > 20:
+            if noise.strays or noise.beside or noise.cpu_pressure > 20:
                 say("%s: the PC was busy while it measured (%s): check the numbers" % (name, json.dumps(rec["noise"])))
         history_append(s, rec)
         return rc
@@ -742,6 +746,8 @@ def _keep_apart(s, qdir, me, child, cpu, timing_cpus, other_cpus, noise, stop):
             for t in read_tickets(qdir, clean=False):
                 if t.get("child"):
                     own.update(procs.tree(t["child"]))
+                if t.get("state") == "active" and t.get("pid") != me["pid"]:
+                    noise.beside.add("%s (%s)" % (t.get("name"), t.get("mode")))
             for p in heavy_procs(s, own):
                 noise.strays.add(p)
                 procs.pin(p, other_cpus)

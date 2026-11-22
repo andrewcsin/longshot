@@ -968,11 +968,12 @@ static uint64_t pad_raw_game;       /* (pads_read: the last read's inputs withou
 uint32_t hos_pad_raw(void) { return (uint32_t)pad_raw_now; }
 
 /* Apply the Insert menu's Stick dead zone to each stick as a pair, for XInput and SDL.
-   Keep both components outside the circle so the filter does not snap toward an axis. */
+   Keep both components outside the circle so the filter does not snap toward an axis. zone: the row's percent of a full
+   tilt, 0 to 50 (#710); 24, the default, is XInput's own 7849, and the other choices the row had (5, 10, 15, 20, 30) keep
+   their thresholds (the nearest of 32767's hundredths). Out of range: the default. */
 void hos_filter_stick(int16_t x, int16_t y, int zone, int32_t out[2]) {
-    static const int32_t cut[6] = {7849, 1638, 3277, 4915, 6553, 9830};
     const int32_t a = x < -32767 ? -32767 : x, b = y < -32767 ? -32767 : y;
-    const int32_t t = cut[(unsigned)zone < 6 ? zone : 0];
+    const int32_t t = zone < 0 || zone > 50 || zone == 24 ? 7849 : (zone * 32767 + 50) / 100;
     const int active = a * a + b * b > t * t;   /* both components are clamped, so the sum fits in int32_t */
     out[0] = active ? a : 0;
     out[1] = active ? b : 0;
@@ -1038,7 +1039,7 @@ static void xinput_poll(int64_t now, uint64_t *out_raw, int32_t s[4]) {
         const int16_t thumb[4] = {xs.Gamepad.sThumbLX, xs.Gamepad.sThumbLY, xs.Gamepad.sThumbRX, xs.Gamepad.sThumbRY};
         int32_t v[4];
         int rx_option(int id, int otherwise);
-        const int zone = rx_option(11, 0);   /* (the menu's Stick dead zone) */
+        const int zone = rx_option(11, 24);   /* (the menu's Stick dead zone, in percent; no menu: XInput's own) */
         hos_filter_stick(thumb[0], thumb[1], zone, v);
         hos_filter_stick(thumb[2], thumb[3], zone, v + 2);
         if (rx_option(16, 0)) v[2] = -v[2];

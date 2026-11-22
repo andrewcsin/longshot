@@ -1,4 +1,4 @@
-"""The Insert menu's Vibration strength row (Controls): 25% to 200% in steps of 25, stopping at its ends.
+"""The Insert menu's Vibration strength row (Controls): 25% to 200% in steps of 1 (25 while held), stopping at its ends.
 
 gpu/vk/vk_menu.cpp's row, set_row (the arrows, Enter and a click on the value) and the ini's snap to the row's steps are
 compiled from the source with stubs and run: one step below 25% stays 25%, one above 200% stays 200%, however it is
@@ -127,6 +127,10 @@ bool framegen_by_dlss_offered() { return true; }
 int dlss_fg_most() { return 0; }
 int framegen_capped(int framegen, int) { return framegen; }
 %(set_row)s
+/* (how long the arrow is held: a tap and the repeat's slow part move by 1, its fast part by the row's steps; row_next) */
+bool held_long;
+bool arrow_fast(int) { return held_long; }
+%(row_next)s
 /* (menu_tick's arrows: Left, Right, and Enter as Right; a click on the value's left or right half presses them) */
 void arrow(Row& r, bool right) { %(arrow)s }
 int main() {
@@ -140,18 +144,26 @@ int main() {
     CHECK(opts.rumble == 100 && opts.vibration == 0);
     CHECK(!std::strcmp(ini_key(r), "rumble_strength"));
     opts.preset = 3;
-    /* the arrows (and clicks): 25%% stays 25%%, 200%% stays 200%% */
+    /* the arrows (and clicks): 25%% stays 25%%, 200%% stays 200%%; a tap moves 1, a long hold to the next of the steps */
     opts.rumble = 25;
     arrow(r, false);
     CHECK(opts.rumble == 25);
     arrow(r, true);
+    CHECK(opts.rumble == 26);
+    held_long = true;
+    arrow(r, true);
     CHECK(opts.rumble == 50);
     for (int i = 0; i < 10; i++) arrow(r, true);
     CHECK(opts.rumble == 200);
+    held_long = false;
+    arrow(r, false);
+    CHECK(opts.rumble == 199);
+    held_long = true;
     arrow(r, false);
     CHECK(opts.rumble == 175);
     for (int i = 0; i < 10; i++) arrow(r, false);
     CHECK(opts.rumble == 25);
+    held_long = false;
     set_row(r, 225, 1);
     CHECK(opts.rumble == 200);
     set_row(r, 0, -1);
@@ -159,9 +171,9 @@ int main() {
     /* it is a control: the quality preset stays */
     CHECK(opts.preset == 3 && presets == 0 && saves > 0);
     CHECK(temporal_resets == 0);
-    /* an ini's value: on the steps, within the range */
+    /* an ini's value: any within the range, as the arrows' 1s can pick it (row_next) */
     static const int in[] = {-10, 0, 12, 13, 25, 60, 63, 100, 137, 138, 200, 201, 999};
-    static const int out[] = {25, 25, 25, 25, 25, 50, 75, 100, 125, 150, 200, 200, 200};
+    static const int out[] = {25, 25, 25, 25, 25, 60, 63, 100, 137, 138, 200, 200, 200};
     for (int i = 0; i < 13; i++) CHECK(rumble_step(in[i]) == out[i]);
     return 0;
 }
@@ -207,7 +219,7 @@ def menu_fixture():
     if old_off not in load or load.index(old_off) > load.index("opts.rumble = rumble_step(opts.rumble);"):
         raise SystemExit("an options file's rumble_strength=0 (Off) is not read as Vibration Off")
     wheel_free(menu)
-    arrow = re.search(r"\n\s*(set_row\(r, \*r\.value \+ \(press\[4\] \? r\.step : -r\.step\), press\[4\] \? 1 : -1\);)", menu)
+    arrow = re.search(r"\n\s*(set_row\(r, row_next\(r, press\[4\] \? 1 : -1, arrow_fast\(press\[4\] \? 1 : -1\)\), press\[4\] \? 1 : -1\);)", menu)
     if not arrow:
         raise SystemExit("the arrows no longer step a row with set_row")
     return FIXTURE % {
@@ -219,6 +231,7 @@ def menu_fixture():
         "snap": one_line(menu, "int rumble_step"),
         "ini_key": definition(menu, "const char* ini_key"),
         "set_row": definition(menu, "void set_row"),
+        "row_next": definition(menu, "int row_next"),
         "arrow": "bool press[5] = {false, false, false, !right, right}; " + arrow.group(1),
         "exempt": ", nullptr, false, true" if exempt else "",   # (after the help: no hint, no restart)
         "lo": row.group(1), "hi": row.group(2), "step": row.group(3),

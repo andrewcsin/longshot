@@ -144,6 +144,7 @@ std::string mic_key(const char* v) { return v; }
 void mic_tell_host() {}
 void refresh_mics() {}
 int rumble_step(int v) { return v; }
+int stick_dead_zone_from_choice(int v) { return v; }   // (an old Stick dead zone line: not what this checks)
 constexpr int HOS_KEY_N = 1, HOS_SW_N = 1, HOS_SW_PLUS = 10, HOS_SW_MINUS = 11, HOS_BIND_PAD = 0, HOS_BIND_KEY = 1, HOS_BIND_SPRINT_AUTO = 2;
 constexpr int HOS_KEY_OC_NOTE_L = 1, HOS_KEY_OC_NOTE_X = 1, HOS_KEY_TOGGLE_HUD = 1, HOS_KEY_SPRINT = 1;   /* outside the stub's one row */
 const char* bind_names[1] = {"a"};

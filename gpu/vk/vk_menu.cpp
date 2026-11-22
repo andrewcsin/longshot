@@ -911,6 +911,28 @@ std::atomic<bool> open_now{false};
 bool tune_mode = false;
 bool quick_debug = false;
 bool menu_refresh = false;
+/// (longshot, #710) The percent of an options file's stick_dead_zone=, the row's choices before it took any percent:
+/// Default (24%), 5%, 10%, 15%, 20%, 30%
+int stick_dead_zone_from_choice(int choice) {
+    static const int pct[6] = {24, 5, 10, 15, 20, 30};
+    return (unsigned)choice < 6 ? pct[choice] : 24;
+}
+// (longshot) How long each arrow has been held, 1 up .. 4 right (0: not held), for row_next: kept by menu_tick's repeat
+int64_t arrow_held_ns[5];
+/// (longshot) A row's value one press of an arrow away, dir -1 or 1, before set_row's ends: a number row (a scale of more
+/// than two values whose step is above 1) moves by 1 for a tap and for the first 1.5 s held, the repeat's slow part, so any
+/// value can be picked; held longer, by its own step, to the next of its steps from lo, so a long scale is still quick to
+/// cross. Any other row, by its step.
+int row_next(const Row& r, int dir, bool fast) {
+    const int v = *r.value;
+    if (r.step <= 1 || r.hi - r.lo == r.step) return v + dir * r.step;
+    if (!fast) return v + dir;
+    const int off = v - r.lo;
+    if (dir > 0) return r.lo + (off / r.step + 1) * r.step;
+    return r.lo + ((off + r.step - 1) / r.step - 1) * r.step;
+}
+/// Whether the arrow of dir has been held into the repeat's fast part (row_next's whole steps)
+bool arrow_fast(int dir) { return arrow_held_ns[dir > 0 ? 4 : 3] > 1500000000LL; }
 // (a value too long for its row, a GPU's name: the selected row's slides through it, a character a step, resting at
 // each end; the other rows end it with "...". The drawing (fit) says how far it can slide, menu_tick moves it)
 int marquee_pos = 0, marquee_max = 0;
@@ -925,9 +947,9 @@ bool is_slider(const Row& r) { return (r.setting && r.setting->kind == menu::Kin
 /// (a scale: the arrows and a click stop at its ends; Rumble strength would go from Off to its strongest)
 // (a Slider unless it wraps, as Sharpness; a Choice that says so: tests/test_menu_slider_ends.py. One line: checks read it so)
 bool stops_at_ends(const Row& r) { return r.setting && ((r.setting->kind == menu::Kind::Slider && !r.setting->wraps) || r.setting->stops_at_ends); }
-/// (the ini's Vibration strength, rumble_strength=, on the menu's steps: 25 to 200, the nearest 25. 0 was Off before the
-/// Vibration row, which menu_init turns into Vibration Off)
-int rumble_step(int v) { return (std::min(std::max(v, 25), 200) + 12) / 25 * 25; }
+/// (the ini's Vibration strength, rumble_strength=, within the row: 25 to 200, any value, as the arrows can pick it:
+/// row_next. 0 was Off before the Vibration row, which menu_init turns into Vibration Off)
+int rumble_step(int v) { return std::min(std::max(v, 25), 200); }
 // (longshot) A run's environment over a saved row (RX_VK_PACE=1, HOS_OUTPUT_RES=...): for that run only. save() writes the
 // player's own value while the row still holds the environment's; once the player changes the row, theirs is kept. (These
 // were copied into the row and the next save wrote them into longshot_options.ini, so a test run's switch stayed for good)
@@ -1044,6 +1066,7 @@ void save() {
             // (and the VRAM budget row's, removed: one rule by the card, texture_budget.h and mirror_budget.h)
             mine |= key == "vram_budget";
             mine |= key == "gpu_device_id";   // (the GPU device row's card: written below)
+            mine |= key == "stick_dead_zone";   // (the Stick dead zone's choice before #710: stick_dead_zone_percent is written)
             for (const Row& r : rows)
                 if (!mine && r.value && key == ini_key(r)) mine = true;
             if (!mine) others += line, others += others.back() == '\n' ? "" : "\n";
@@ -2185,7 +2208,10 @@ void draw_debug_rows(ui::Ctx& c, float cx0, float cx1, float top, float bottom, 
             return 2 * std::max(ui::size_of(c.f.strong, px, "Kid").x, ui::size_of(c.f.strong, px, "Adult").x) + pad;
         if (r.value && r.hi - r.lo != r.step) {   // (a row of more than two values: its widest, arrows)
             float w = 0;
-            for (int v = r.lo; v <= r.hi; v += r.step) w = std::max(w, ui::size_of(c.f.strong, px, r.text(v)).x);
+            for (int v = r.lo; v <= r.hi; v += r.step) {
+                w = std::max(w, ui::size_of(c.f.strong, px, r.text(v)).x);
+                if (r.step > 1 && v > r.lo) w = std::max(w, ui::size_of(c.f.strong, px, r.text(v - 1)).x);   // (row_next's 1s)
+            }
             return w + (tight ? 56 : 68) * s;
         }
         if (r.cheat == 0 || r.cheat == 1 || r.cheat == 7 || r.value) return halves_w + pad;
@@ -4179,6 +4205,8 @@ void menu_init() {
         bool v2 = false;
         int version = 0;
         int old_dynres = -1;   // (the row before Resolution: 0, the full scale, is its 100%; 1 is Auto)
+        int old_dead_zone = -1;   // (#710: stick_dead_zone=, the Stick dead zone's choice before it took any percent)
+        bool has_dead_zone = false;
         bool menu_auto = false;   // (menu_size=0, the Menu size Auto there was before: Medium, not the Small the row's clamp gives)
         while (fgets(line, sizeof line, f)) {
             if (!strchr(line, '\n') && !feof(f)) {
@@ -4211,6 +4239,8 @@ void menu_init() {
             v2 |= !strcmp(line, "options_version");
             if (!strcmp(line, "options_version")) version = atoi(eq + 1);
             if (!strcmp(line, "dynamic_resolution")) old_dynres = atoi(eq + 1);
+            if (!strcmp(line, "stick_dead_zone")) old_dead_zone = atoi(eq + 1);
+            has_dead_zone |= !strcmp(line, "stick_dead_zone_percent");
             if (!strcmp(line, "menu_size") && atoi(eq + 1) == 0) menu_auto = true;
             if (!strcmp(line, "auto_for")) auto_for = strtoull(eq + 1, nullptr, 16);
             if (!strcmp(line, "gpu_device_id")) gpu_saved_card.assign(eq + 1, strcspn(eq + 1, " \t\r\n"));   // (menu_set_gpu_count)
@@ -4242,11 +4272,12 @@ void menu_init() {
             mic_tell_host();
         }
         if (!has_resolution && old_dynres >= 0) opts.resolution = old_dynres ? 0 : 1;
+        if (!has_dead_zone && old_dead_zone >= 0) opts.stick_dead_zone = stick_dead_zone_from_choice(old_dead_zone);
         if (menu_auto) opts.menu_size = 2;
         // (longshot) Rumble strength's Off, from before the Vibration row: Vibration Off, at the strength it had by default
         if (!has_vibration && opts.rumble <= 0) opts.vibration = 2, opts.rumble = 100;
         opts.vibration = std::min(std::max(opts.vibration, 0), 2);
-        opts.rumble = rumble_step(opts.rumble);   // (a hand-edited 60: 50, on the arrows' steps)
+        opts.rumble = rumble_step(opts.rumble);   // (a hand-edited 999: 200)
         // (Game speed is Real time by default now: Per frame played at half speed at 30 fps, the "slow motion" players
         // reported. An options file from before kept the old default whether chosen or not: Real time for it too)
         if (!v2) opts.realtime = 1;
@@ -5069,8 +5100,9 @@ void menu_tick() {
         const int64_t t = prof_now();
         for (int i = 1; i <= 4; i++) {
             const bool down = held[i] || (open_now.load() && listening != 1 && (raw >> pads[i] & 1));
-            if (!down) { held_since[i] = 0; continue; }
-            if (!held_since[i]) { held_since[i] = t, next_repeat[i] = t + 350000000LL; continue; }
+            if (!down) { held_since[i] = 0, arrow_held_ns[i] = 0; continue; }
+            if (!held_since[i]) { held_since[i] = t, next_repeat[i] = t + 350000000LL, arrow_held_ns[i] = 0; continue; }
+            arrow_held_ns[i] = t - held_since[i];   // (longshot: row_next's 1 or whole steps)
             if (t >= next_repeat[i] && open_now.load() && listening == 0) {
                 press[i] = true;
                 next_repeat[i] = t + (t - held_since[i] > 1500000000LL ? 33000000LL : 83000000LL);
@@ -5394,7 +5426,7 @@ void menu_tick() {
             if (press[5]) page = 0, changed = true;
             else if (i < 0 && (press[3] || press[4] || press[7])) {   // (the page's own rows: Enter as Right)
                 Row& r = rows[tab_row_to_global(TAB_PAGE, csel)];   // (Custom is only what the bindings are: set_row skips it)
-                set_row(r, *r.value + (press[3] ? -r.step : r.step), press[3] ? -1 : 1);
+                set_row(r, row_next(r, press[3] ? -1 : 1, arrow_fast(press[3] ? -1 : 1)), press[3] ? -1 : 1);
                 changed = true;
             } else if (i >= 0) {
                 if (i < kControls && !control_column_enabled(i, ccol)) ccol = kCtlKeyboard, changed = true;
@@ -5619,7 +5651,7 @@ void menu_tick() {
             if (nfc_scan_moved()) changed = true;   // (a scan ends by itself: its line drawn again: gpu/vk/menu/nfc.cpp)
             if ((press[3] || press[4] || press[7]) && r.value) {   // (Enter, or A, as Right)
                 if (press[7]) press[4] = true;
-                set_row(r, *r.value + (press[4] ? r.step : -r.step), press[4] ? 1 : -1);
+                set_row(r, row_next(r, press[4] ? 1 : -1, arrow_fast(press[4] ? 1 : -1)), press[4] ? 1 : -1);
                 changed = true;
             }
         }

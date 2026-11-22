@@ -394,7 +394,7 @@ class WalkKeyTests(unittest.TestCase):
         settings, development = read("docs", "user", "graphics-and-controls.md"), read("docs", "dev", "reference", "switches.md")
         lo, hi = speed.groups()
         for text in ("| | Walk mode | Hold, Toggle | Hold |",
-                     "| | Walk speed | %s%% to %s%%, in steps of 5 | %d%% |" % (lo, hi, default), "`walk`"):
+                     "| | Walk speed | %s%% to %s%%, in steps of 1 (5 while held) | %d%% |" % (lo, hi, default), "`walk`"):
             self.assertIn(text, settings)
         self.assertIn("| `walk_mode` | 0 Hold, 1 Toggle |", development)
 

@@ -435,7 +435,7 @@ def fixture(source):
         "/* CRT_TEXTS */": between(crt, "namespace {\n", "} // namespace\n")[len("namespace {\n"):],
         "/* CRT_FILTER_SETTING */": settings["crt_filter"],
         "/* CRT_LINES_SETTING */": settings["crt_lines"],
-        "/* ROW_FIXED */": definition(menu, "bool row_fixed"),
+        "/* ROW_FIXED */": definition(menu, "int stick_dead_zone_from_choice") + "\n" + definition(menu, "bool row_fixed"),
         "/* STOPS */": definition(menu, "bool stops_at_ends"),
         "/* ENV_HELPERS */": menu[menu.index("struct EnvOverride {"):menu.index("std::string ini_path() {")],
         "/* PRESET_ENGINE */": preset[engine_at + len("#ifndef MENU_LAYOUT_ONLY\n"):preset.index("#endif", engine_at)],

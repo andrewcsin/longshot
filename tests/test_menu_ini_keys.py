@@ -148,7 +148,9 @@ FROZEN = {   # (a key: the value its row saves, as players' files hold them)
     "skip_opening": "&opts.skip_opening",
     "skip_title_screen": "&opts.skip_title",
     "sprint": "&opts.sprint",
-    "stick_dead_zone": "&opts.stick_dead_zone",
+    # (#710: the Stick dead zone in percent, under a key of its own; stick_dead_zone=, the old choice, is read once by
+    # menu_init and turned into its percent: stick_dead_zone_from_choice)
+    "stick_dead_zone_percent": "&opts.stick_dead_zone",
     "text_size": "&opts.text_size",
     "text_speed": "&opts.text_speed",
     "texture_uploads_line": "&opts.fps_dev_show[6]",

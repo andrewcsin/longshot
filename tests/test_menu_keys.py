@@ -407,6 +407,7 @@ static struct { int steps = 0; bool went_down = false; } auto_tuning;   // (and 
 static std::string mic_key(const char* name) { return name; }
 static void mic_tell_host() {}
 static int rumble_step(int v) { return v; }
+static int stick_dead_zone_from_choice(int v) { return v; }   // (an old Stick dead zone line: not what this checks)
 struct Row { int tab; const char* name; int* value; int lo, hi; // MODEL_MEMBER
 };
 // INI_KEY

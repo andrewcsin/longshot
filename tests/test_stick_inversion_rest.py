@@ -54,6 +54,7 @@ static int expected(int raw, int axis) {
 }
 int main(void) {
     const int cuts[6] = {7849, 1638, 3277, 4915, 6553, 9830};
+    const int pct[6] = {24, 5, 10, 15, 20, 30};   /* (the Stick dead zone in percent since #710: these keep the six cuts) */
     unsigned scenarios = 0;
     for (int zone = 0; zone < 6; zone++) for (int axis = AX_RX; axis <= AX_RY; axis++) {
         const int levels[4] = {32767, -32768, cuts[zone] + 1, -cuts[zone] - 1};
@@ -61,7 +62,7 @@ int main(void) {
             int16_t raw[4] = {0}, neutral[4] = {0};
             int32_t output[4];
             memset(pads, 0, sizeof pads); memset(options, 0, sizeof options);
-            options[11] = zone; raw[axis] = (int16_t)levels[level];
+            options[11] = pct[zone]; raw[axis] = (int16_t)levels[level];
             /* Device 0 is stuck from connection; device 1 has actually rested. */
             poll(1, neutral, output);
             for (int n = 0; n < 12; n++) {
@@ -110,7 +111,7 @@ int main(void) {
             const int partner = phantom ^ 1;
             int16_t raw[4] = {0}; int32_t output[4];
             memset(pads, 0, sizeof pads); memset(options, 0, sizeof options);
-            options[11] = zone;
+            options[11] = pct[zone];
             raw[phantom] = 32767; raw[partner] = (int16_t)(cuts[zone] / 2);
             poll(0, raw, output);
             CHECK(output[phantom] == 0 && output[partner] == 0);
@@ -127,7 +128,7 @@ int main(void) {
         for (int n = 0; n < 3; n++) for (int quadrant = 0; quadrant < 4; quadrant++) {
             int16_t raw[4] = {0}; int32_t output[4];
             memset(pads, 0, sizeof pads); memset(options, 0, sizeof options);
-            options[11] = zone;
+            options[11] = pct[zone];
             poll(0, raw, output);
             for (int k = 0; k < 4; k++)
                 raw[k] = (int16_t)(((k & 1) ? quadrant >> 1 : quadrant) & 1 ? -tilts[n] : tilts[n]);

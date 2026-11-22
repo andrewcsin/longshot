@@ -70,6 +70,9 @@ previous resolution. Other mode changes apply after a restart.
 Each row of the menu, in the menu's order, with its choices and its default. Labels on a setting say when it applies:
 after a restart, only on some GPUs or builds, only while HDR is on, or set for you by a quality preset.
 
+A number (a percentage, a sensitivity, nits) moves by 1 with each press of an arrow, so any value can be picked; held
+for more than a second and a half, it moves by the larger step the table gives, to round values.
+
 | Tab | Option | Choices | Default |
 |---|---|---|---|
 | Graphics | Quality preset | Custom, Minimum (4GB), Low (6GB), Balanced (8GB), High (12GB), Ultra (16GB+), Auto (this PC) | Auto (this PC) on a first start; Custom in an options file from before it |
@@ -82,7 +85,7 @@ after a restart, only on some GPUs or builds, only while HDR is on, or set for y
 | | FSR 4 model | Auto (AMD's), Lite (INT8) (shown where FSR 4 runs, only in builds with FSR 4's Lite provider). Forcing Lite requires a supported Windows runtime with a verified provider; currently forcing is disabled. Linux retains a saved Lite value but uses Auto. | Auto (AMD's) |
 | | DLAA before the bloom | Off, On: where NVIDIA DLAA smooths the picture, after the game's bloom and tone map or before them (shown with NVIDIA DLSS; changeable with Render resolution Native (DLAA) only; changes at once; `RX_VK_DLSS_PRE_BLOOM` over it for one run) | Off |
 | | Render resolution | Auto (the game's own dynamic resolution), 100%, 75%, 67%, 50% (each with its size). With DLSS or FSR 4: Auto, Native (DLAA or FSR 4 Native AA: the 3D at full size), 92%, 83%, 75%, Quality (67%), Balanced (58%), Performance (50%), Ultra Performance (33%). With Intel XeSS the same stops, named by the XeSS mode each runs under: Native (XeSS Native AA), Ultra Quality Plus (92%, 83%), 75%, Ultra Quality (67%), Balanced (58%, 50%), Ultra Performance (33%). With FSR 3.1: Auto, 100% (its native AA), then the same as DLSS from 92%. With Off: Auto, 100%, 75%, 67%, 50%, 33% | Auto; a quality preset sets it |
-| | Sharpness | 0 to 100%, in steps of 10 | 0%; a quality preset sets it |
+| | Sharpness | 0 to 100%, in steps of 1 (10 while held) | 0%; a quality preset sets it |
 | | Frame generation | Off, Auto (it shows who makes its frames: FSR 3.1 FG or Built-in FG), 2x to 8x; with DLSS FG up to what NVIDIA's runtime makes on the GPU (6x on an RTX 50, 2x on an RTX 40) | Off |
 | | Frame generation by | Shown while Frame generation is on. DLSS FG (NVIDIA DLSS Frame Generation: RTX 40 and newer, with a temporal Upscaler), FSR 3.1 FG (AMD FSR 3.1's frame interpolation, from the scene's depth and motion: any GPU), Built-in FG. DLSS FG is offered only where it runs; elsewhere the row has FSR 3.1 FG and Built-in FG, and its line at FSR 3.1 FG says why not DLSS FG (the log has NVIDIA's answer). At DLSS FG, FSR 3.1 makes the frames DLSS FG does not (Frame generation's Auto). At DLSS FG, the game's own menus, movies and loading screens show only the game's own frames (they have no Upscaler picture to make frames from): the row's line and the FPS counter say DLSS FG paused. With an Upscaler that is not temporal, the built-in one makes the frames and the line says why. `RX_VK_DLSS_FG=1` fixes the row at DLSS FG for a run. Changes at once | DLSS FG where it runs, else FSR 3.1 FG (an options file's Auto from before is this default) |
 | | Game frame rate cap | 30, 60 (the console's), 90, 120, 144, 165, 240, Uncapped (changes at once) | 60 |
@@ -107,9 +110,9 @@ after a restart, only on some GPUs or builds, only while HDR is on, or set for y
 | | Minimap size | From 75% to 125% (shown with HUD layout set to Custom and no `HOS_WIDE_UI` override) | 100% |
 | | Reset HUD placement | Restores the three groups to their usual positions and sizes (shown with HUD layout set to Custom and no `HOS_WIDE_UI` override) | — |
 | | HDR | Off, Expanded, Native (the game's) | Off |
-| | HDR paper white | 80 to 400 nits, in steps of 10 (while HDR is on) | 200 nits |
-| | HDR peak brightness | 400 to 4000 nits, in steps of 100 (while HDR is on) | 1000 nits |
-| | HDR contrast | 50% to 200% around mid grey, in steps of 5 (while HDR is on) | 100% |
+| | HDR paper white | 80 to 400 nits, in steps of 1 (10 while held; while HDR is on) | 200 nits |
+| | HDR peak brightness | 400 to 4000 nits, in steps of 1 (100 while held; while HDR is on) | 1000 nits |
+| | HDR contrast | 50% to 200% around mid grey, in steps of 1 (5 while held; while HDR is on) | 100% |
 | | HDR tone mapper | Vanilla (the game's curve), PsychoV35 (RenoDX's; with HDR set to Native). Compatible DLSS/DLAA, FSR 4/native AA and shared-chain FSR 3.1 upscaling run automatically; `RX_VK_PSYCHOV35_DLSS=0` disables that compatibility route. Off and the spatial/FXAA TAAU replacement support PsychoV35 directly. FSR 3.1 FG remains separately opt-in and 2x only; legacy own-input FSR upscaling remains unsupported | Vanilla |
 | | Colour vision correction | Off, Protan (red-green), Deutan (red-green), Tritan (blue-yellow). Changes apply immediately. | Off |
 | | ReShade preset | Applies a built-in or imported preset to the gameplay scene before the HUD. Includes twenty Clarity looks for Zelda, depth effects and an HDR preset. See [ReShade FX presets](reshade-presets.md). | Off |
@@ -121,7 +124,7 @@ after a restart, only on some GPUs or builds, only while HDR is on, or set for y
 | | Simulated turf | Opens the area's six-row simulated-turf page: Use global multipliers; Fade start; Turf density; Minimum blades; Far power; Reset current area. With global multipliers on, the four value rows become multipliers of each area's installed profile. Fade start and Minimum blades can both be 0 for no simulated turf. Changes apply at once and save per area in `sim_turf_settings.ini`. | Each area's installed profile |
 | | Shadow resolution | Auto (for the card's memory), Game's (1600), High (2200), Highest (3072): the sun's shadow maps, applies at once; Highest also keeps the nearest shadows from shimmering as much | Auto |
 | | GPU device | Auto, or each graphics card by name (after a restart) | Auto |
-| Audio | Volume | 0 to 100%, in steps of 5 | 100% |
+| Audio | Volume | 0 to 100%, in steps of 1 (5 while held) | 100% |
 | | Mute in background | Off, On | Off |
 | | Output device | Default or a named Windows playback device; applies live | Default |
 | | Speaker layout | Auto, Stereo, 5.1, Mono (layout changes after a restart; Mono/Stereo live on stereo output) | Auto |
@@ -136,7 +139,7 @@ after a restart, only on some GPUs or builds, only while HDR is on, or set for y
 | | Menu size | Small, Medium, Large | Medium |
 | | Menu theme | Modern dark, Classic (the game's own tan and gold); the menu, the FPS counter and the start-up screen | Modern dark |
 | | Game speed | Per frame, Real time | Real time |
-| | Field of view | 50% to 150%, in steps of 5; applies immediately during gameplay | 100% (original) |
+| | Field of view | 50% to 150%, in steps of 1 (5 while held); applies immediately during gameplay | 100% (original) |
 | | Text speed | Normal, 2x, 4x, Instant | Normal |
 | | Text size | Original, 110%, 125%, 150%, 175% (dialogue, Navi and signs) | Original |
 | | Skip title screen | Off, On (after a restart) | Off |
@@ -148,22 +151,22 @@ after a restart, only on some GPUs or builds, only while HDR is on, or set for y
 | Controls | Controller in background | Off, On | Off |
 | | Mouse camera | As the stick, Native, Off | As the stick |
 | | Disable camera centering | Off, On | Off |
-| | Mouse sensitivity | 0.10 to 5.00, in steps of 0.10 | 1.00 |
+| | Mouse sensitivity | 0.10 to 5.00, in steps of 0.01 (0.10 while held) | 1.00 |
 | | Invert mouse vertical | Off, On | Off |
 | | Invert mouse horizontal | Off, On | Off |
 | | Invert camera X | Off, On | Off |
 | | Invert camera Y | Off, On | Off |
-| | Camera speed | 50% to 400%, in steps of 25 | 100% |
-| | Stick dead zone | Default (24%), 5%, 10%, 15%, 20%, 30% | Default (24%) |
+| | Camera speed | 50% to 400%, in steps of 1 (25 while held) | 100% |
+| | Stick dead zone | 0% to 50%, in steps of 1 | Default (24%) |
 | | Vibration | Auto, Basic, Off | Auto |
-| | Vibration strength | 25% to 200%, in steps of 25 | 100% |
+| | Vibration strength | 25% to 200%, in steps of 1 (25 while held) | 100% |
 | | Test vibration | an action: Confirm buzzes the controller used last; the value says what plays it | Motors |
 | | DualSense HD Haptics | On, Off | On |
 | | Layout preset | Nintendo (Def), Xbox / PC, Swap Face, Switch 2 Pro; Custom once you bind a button yourself (on the Controls page) | Nintendo (Def) |
 | | Button prompts | Auto, Switch, Xbox, PlayStation 4, PlayStation 5, Steam Deck, Keyboard (on the Controls page; changes at once where the game allows it, else after a restart) | Auto |
-| | Motion | Opens the Motion page: Motion controls (Off, On; On), Motion sensitivity X (10% to 600%) and Y (10% to 300%, in steps of 10; 100%), Invert motion X and Y (Off, On; Off), Motion deadzone (Low, Standard, High; Standard) | |
+| | Motion | Opens the Motion page: Motion controls (Off, On; On), Motion sensitivity X (10% to 600%) and Y (10% to 300%, in steps of 1, 10 while held; 100%), Invert motion X and Y (Off, On; Off), Motion deadzone (Low, Standard, High; Standard) | |
 | | Walk mode | Hold, Toggle | Hold |
-| | Walk speed | 15% to 90%, in steps of 5 | 45% |
+| | Walk speed | 15% to 90%, in steps of 1 (5 while held) | 45% |
 | | Sprint | Off, On (a press of <kbd>Shift</kbd> or the left stick pressed in makes Link run, without rolling, until he stops or does something else; the Controls page's Toggle cell, on by default, turns off to sprint only while you hold it; turning Sprint on moves Shift and the left stick's press to Sprint) | Off |
 | | Controls | Opens the Controls page | |
 | | Menu shortcut | Insert or F1; F1 only; Insert, F1 or Esc | Insert, F1 or Esc |
@@ -301,8 +304,9 @@ helper asks you to.
   the right stick's place (<kbd>-</kbd> and <kbd>=</kbd> change the sensitivity in game); Off leaves the mouse out.
   **Disable camera centering** stops the game turning the camera toward your movement.
 - **Camera speed** is how fast the right stick and the camera keys turn the camera, in percent of the game's own.
-- **Stick dead zone:** how far a stick moves before it counts. Lower it for a precise stick, raise it for one that
-  drifts.
+- **Stick dead zone:** how far a stick moves before it counts, anywhere from 0% to 50%. Lower it for a precise stick,
+  raise it for one that drifts. The game also applies its own dead zone, so very low values may look the same. A
+  choice saved by an older version is kept.
 - **Vibration:** Auto plays the best each controller can (a DualSense its voice coils, on a cable or over Bluetooth;
   an Xbox One or Series controller all four motors; a Switch Pro Controller its HD rumble; a Steam Controller (2026) its
   grips, still experimental; any other its two motors); Basic plays the two motors on every controller.

@@ -52,10 +52,8 @@ const char* hn_vibration_test(int v, int variant) {
 namespace {
 MODULE_HINTS(hn_background, 0, "Only while the game's window has the focus.",
              "Also behind other windows, for streaming or other apps. The keyboard and mouse still need the game's window.")
-const char* tx_stick_dead_zone(int v) {
-    static const char* t[] = {"Default (24%)", "5%", "10%", "15%", "20%", "30%"};
-    return (unsigned)v < 6 ? t[v] : t[0];
-}
+// (longshot, #710) the Stick dead zone in percent of a full tilt, 0 to 50; 24 is XInput's own (7849, host/nn_hid.c)
+const char* tx_stick_dead_zone(int v) { return v == 24 ? "Default (24%)" : menu_text::percent_c(v); }
 } // namespace
 
 MENU_MODULE(controller) {
@@ -68,13 +66,17 @@ MENU_MODULE(controller) {
               .lo = 0, .hi = 1,
               .preset_exempt = true,
               .hint = hn_background}, menu::before("@Controls").order(100))
-        .row({.key = "stick_dead_zone",
+        // (#710: a percent now, under its own key; stick_dead_zone= held the row's choice before, read once by menu_init:
+        // stick_dead_zone_from_choice)
+        .row({.key = "stick_dead_zone_percent",
               .label = "Stick dead zone",
               .help = "How far a stick moves from center in any direction before the game sees it. "
                       "Lower for a precise stick, higher for one that drifts. "
                       "The game's own dead zone still follows.",
+              .kind = menu::Kind::Slider,
               .value = &opts.stick_dead_zone,
-              .lo = 0, .hi = 5,
+              .lo = 0, .hi = 50,
+              .step = 1,
               .preset_exempt = true,
               .text = [](int v) { return std::string(tx_stick_dead_zone(v)); }}, menu::before("@Controls").order(190))
         .row({.key = "vibration",

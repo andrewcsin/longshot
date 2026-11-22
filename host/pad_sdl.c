@@ -331,7 +331,7 @@ static void motion_poll(int64_t now, int count) {
    the pad used last, which motion_poll reads motion from */
 static void motion_only_used(int i, int64_t now) {
     int rx_option(int id, int otherwise);
-    const int z = rx_option(11, 0);   /* (the menu's Stick dead zone) */
+    const int z = rx_option(11, 24);   /* (the menu's Stick dead zone, in percent) */
     uint64_t sig = 0;
     for (int k = BTN_A; k <= BTN_RIGHT; k++)
         if (hos_sdl_pad_button(pads[i].gc, k)) sig |= 1ULL << k;
@@ -595,7 +595,7 @@ static void pads_poll(void) {
             if (hos_sdl_pad_axis(gc, AX_RT) > 8000) b |= 1ULL << HOS_PAD_RTRIGGER;
             const int inv_x = rx_option(16, 0);
             const int inv_y = rx_option(17, 0);
-            const int z = rx_option(11, 0);   /* (the menu's Stick dead zone) */
+            const int z = rx_option(11, 24);   /* (the menu's Stick dead zone, in percent) */
             int32_t v[4];
             hos_filter_stick(hos_sdl_pad_axis(gc, AX_LX), hos_sdl_pad_axis(gc, AX_LY), z, v);
             hos_filter_stick(hos_sdl_pad_axis(gc, AX_RX), hos_sdl_pad_axis(gc, AX_RY), z, v + 2);

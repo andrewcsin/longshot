@@ -114,6 +114,9 @@ Picture picture_for(int) { return {}; }
 bool request_native_preview(Picture) { return false; }
 int output_for_aspect(int) { return opts.output_res; }
 %(set_row)s
+/* (the arrows as menu_tick steps them: a tap by 1, a long hold by the row's steps; Vibration's step is 1) */
+bool arrow_fast(int) { return false; }
+%(row_next)s
 void arrow(Row& r, bool right) { %(arrow)s }
 %(texts)s
 int main() {
@@ -174,7 +177,7 @@ def rows(menu):
 def fixture(menu, header):
     row = re.search(r'\{TAB_CONTROLS, "Vibration", &opts\.vibration, (-?\d+), (\d+), (\d+), tx_vibration,', menu)
     check(row is not None, "the menu lost its Vibration row")
-    arrow = re.search(r"\n\s*(set_row\(r, \*r\.value \+ \(press\[4\] \? r\.step : -r\.step\), press\[4\] \? 1 : -1\);)", menu)
+    arrow = re.search(r"\n\s*(set_row\(r, row_next\(r, press\[4\] \? 1 : -1, arrow_fast\(press\[4\] \? 1 : -1\)\), press\[4\] \? 1 : -1\);)", menu)
     check(arrow is not None, "the arrows no longer step a row with set_row")
     module = MODULE.read_text(encoding="utf-8")   # (the texts: the module's, #1633)
     texts = module[module.index("const char* tx_vibration(int v) {"):module.index("// (end of the vibration texts")]
@@ -186,6 +189,7 @@ def fixture(menu, header):
         "stops": one_line(menu, "bool stops_at_ends"),
         "ini_key": definition(menu, "const char* ini_key"),
         "set_row": definition(menu, "void set_row"),
+        "row_next": definition(menu, "int row_next"),
         "arrow": "bool press[5] = {false, false, false, !right, right}; " + arrow.group(1),
         "texts": texts,
         "lo": row.group(1), "hi": row.group(2), "step": row.group(3),

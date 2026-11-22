@@ -160,6 +160,7 @@ namespace menu_hit { enum { kRow }; struct Hit { int part = kRow, index = 0; }; 
 struct { menu_hit::Hit at(float, float) { return {}; } } hits;
 bool pad(int button) { return (pad_press >> button & 1) != 0; }
 int held_key = 0;
+int64_t arrow_held_ns[5];   // (vk_menu.cpp's: how long each arrow is held, for row_next; kept by the repeat)
 int GetAsyncKeyState(int vk) { return vk == held_key ? 0x8000 : 0; }
 int rx_option(int id, int otherwise) { return id == 1 ? open_now.load() : otherwise; }
 @@GAME_KEY@@

@@ -17,6 +17,8 @@ pub struct VerifyError {
 
 struct Checker<'f> {
     f: &'f Function,
+    /// A helper's body's parameters (`None`: a guest function).
+    params: Option<&'f [Type]>,
     /// Each value's block and its place in it.
     at: HashMap<Value, (BlockId, usize)>,
 }
@@ -44,7 +46,11 @@ impl Checker<'_> {
     fn inst(&self, b: BlockId, pos: usize, v: Value) -> Result<(), String> {
         use Op::*;
         let i64 = Type::I64;
-        match &self.f.inst(v).op {
+        let op = &self.f.inst(v).op;
+        if self.params.is_some() && !op.is_pure() {
+            return Err(format!("{v}: {op} in a helper (whose ops are pure)"));
+        }
+        match op {
             Const { ty, value } => {
                 if ty.is_vector() || ty.is_float() {
                     return Err(format!("{v}: a constant of {ty} (constants are integers)"));
@@ -176,6 +182,33 @@ impl Checker<'_> {
                 self.of(b, pos, *hi, i64, "the high half")?;
             }
             CallIndirect { target, .. } => self.of(b, pos, *target, i64, "the target")?,
+            Param { index, ty } => match self.params {
+                None => return Err(format!("{v}: a parameter outside a helper")),
+                Some(params) if params.get(usize::from(*index)) != Some(ty) => {
+                    return Err(format!("{v}: parameter {index} of {ty}, of a helper of ({params:?})"));
+                }
+                Some(_) => {}
+            },
+            IsSubnormal(x) => float(self.operand(b, pos, *x)?, v)?,
+            Checked { fast, slow, helper, args } => {
+                if self.params.is_some() {
+                    return Err(format!("{v}: a helper's call in a helper"));
+                }
+                let Some(h) = self.f.helpers.get(helper.0 as usize) else {
+                    return Err(format!("{v}: helper {} does not exist", helper.0));
+                };
+                let t = self.operand(b, pos, *fast)?;
+                if t != h.ret() {
+                    return Err(format!("{v}: the fast value {fast} is {t}, {} returns {}", h.name, h.ret()));
+                }
+                self.of(b, pos, *slow, Type::I1, "the slow path's condition")?;
+                if args.len() != h.params.len() {
+                    return Err(format!("{v}: {} arguments to {}, of {}", args.len(), h.name, h.params.len()));
+                }
+                for (a, &want) in args.iter().zip(&h.params) {
+                    self.of(b, pos, *a, want, &format!("an argument of {},", h.name))?;
+                }
+            }
         }
         Ok(())
     }
@@ -215,13 +248,41 @@ fn lane_of(t: Type, lane: u8, v: Value) -> Result<(), String> {
 }
 
 pub(crate) fn verify(f: &Function) -> Result<(), VerifyError> {
+    check(f, None)?;
+    for (_, h) in f.helpers() {
+        verify_helper(h).map_err(|e| VerifyError { function: format!("{} (helper {})", f.name(), e.function), ..e })?;
+    }
+    Ok(())
+}
+
+/// A helper's rules: one block of pure ops over its parameters, ending in a return, its result a value of that block.
+fn verify_helper(h: &Helper) -> Result<(), VerifyError> {
+    let f = &h.body;
+    let fail = |what: String| VerifyError { function: h.name.clone(), block: f.start, what };
+    if f.block_count() != 1 || f.start != BlockId(0) {
+        return Err(fail(format!("{} blocks (a helper's body is one)", f.block_count())));
+    }
+    if h.params.len() > usize::from(u8::MAX) {
+        return Err(fail(format!("{} parameters", h.params.len())));
+    }
+    check(f, Some(&h.params)).map_err(|e| VerifyError { function: h.name.clone(), ..e })?;
+    if f.block(f.start).term != Some(Term::Return) {
+        return Err(fail("the body does not end in a return".into()));
+    }
+    if !f.block(f.start).insts.contains(&h.result) || f.ty(h.result).is_none() {
+        return Err(fail(format!("the result {} is no value of the body", h.result)));
+    }
+    Ok(())
+}
+
+fn check(f: &Function, params: Option<&[Type]>) -> Result<(), VerifyError> {
     let mut at = HashMap::new();
     for (id, b) in f.blocks() {
         for (pos, &v) in b.insts.iter().enumerate() {
             at.insert(v, (id, pos));
         }
     }
-    let checker = Checker { f, at };
+    let checker = Checker { f, params, at };
     for (id, b) in f.blocks() {
         let fail = |what: String| VerifyError { function: f.name(), block: id, what };
         for (pos, &v) in b.insts.iter().enumerate() {
@@ -294,5 +355,46 @@ mod tests {
         f.push(f.start, Op::Bin(BinOp::Add, x, x));
         f.terminate(f.start, Term::Return);
         assert!(f.verify().unwrap_err().what.contains("an integer operation"));
+    }
+
+    /// A helper returning its first parameter, of `ty`, with `extra` in its body.
+    fn helper(ty: Type, extra: Option<Op>) -> Helper {
+        let mut body = Function::new(0);
+        let p = body.push(body.start, Op::Param { index: 0, ty });
+        if let Some(op) = extra {
+            body.push(body.start, op);
+        }
+        body.terminate(body.start, Term::Return);
+        Helper { name: "h".into(), params: vec![ty], body, result: p }
+    }
+
+    #[test]
+    fn checks_fast_paths_and_helpers() {
+        let with = |h: Helper, arg_ty: Type| {
+            let mut f = Function::new(0x1000);
+            let id = f.add_helper(h);
+            let b = f.start;
+            let v = f.push(b, Op::Get(Loc::V(0)));
+            let x = f.push(b, Op::Bitcast(Type::Vec(4, Elem::F32), v));
+            let arg = if arg_ty == Type::Vec(4, Elem::F32) { x } else { v };
+            let nan = f.push(b, Op::FCmp(FPred::Uno, x, x));
+            let any = f.push(b, Op::Reduce(Reduce::Or, nan));
+            f.push(b, Op::Checked { fast: x, slow: any, helper: id, args: vec![arg] });
+            f.terminate(b, Term::Return);
+            f.verify()
+        };
+        let f4 = Type::Vec(4, Elem::F32);
+        with(helper(f4, None), f4).unwrap();
+        assert!(with(helper(f4, None), V128).unwrap_err().what.contains("an argument of h"));
+        assert!(with(helper(Type::F32, None), Type::F32).unwrap_err().what.contains("the fast value"));
+        let e = with(helper(f4, Some(Op::Get(Loc::X(0)))), f4).unwrap_err();
+        assert!(e.what.contains("in a helper (whose ops are pure)"), "{e}");
+        let e = with(helper(f4, Some(Op::Param { index: 1, ty: f4 })), f4).unwrap_err();
+        assert!(e.what.contains("parameter 1"), "{e}");
+
+        let mut f = Function::new(0x1000);
+        f.push(f.start, Op::Param { index: 0, ty: Type::I64 });
+        f.terminate(f.start, Term::Return);
+        assert!(f.verify().unwrap_err().what.contains("outside a helper"));
     }
 }

@@ -9,6 +9,10 @@
 //! context at entry, stored back before anything outside the function can look (a call, an SVC, a trap, an exit), and
 //! loaded again after a call. Only the locations the function writes are stored back. The context parameter is
 //! `noalias`: no guest memory access can touch it, so a guest store never forces a register back to memory.
+//!
+//! **Fast paths** ([`Op::Checked`]): the fast value is computed inline, and a branch weighted unlikely goes around a
+//! call of the helper, whose value a phi takes. Each helper is written once per module, `internal`, `noinline` and
+//! `cold`, reading no memory: LLVM keeps the slow path out of the hot code and lays it apart.
 
 use mir::{
     BinOp, BlockId, Dest, Edge, FBinOp, FCast, FPred, FUnOp, Flag, Function, Loc, Op, Order, Pred, Reduce, Rmw, Space,
@@ -57,6 +61,9 @@ pub struct Options {
     /// A guest call gives back X19 to X29 and SP as they were (the calling convention, as the old lifter takes it):
     /// they are not reloaded after it (sync.rs).
     pub callee_saved: bool,
+    /// Each fast path ([`Op::Checked`]) counts its runs into the external `i64` `lifter_fast_checks`, and those that
+    /// took the slow path into `lifter_slow_checks` (for tests/test_lifter_semantics.py: both paths run).
+    pub count_checks: bool,
 }
 
 impl Default for Options {
@@ -68,6 +75,7 @@ impl Default for Options {
             dirty_pages: 1 << 27,
             memory_base: 0x1000_0000_0000,
             callee_saved: true,
+            count_checks: false,
         }
     }
 }
@@ -89,6 +97,10 @@ pub struct Module {
     counters: u32,
     /// Metadata nodes after `!0` (branch weights, entry counts), `!1` on.
     meta: Vec<String>,
+    /// The helpers written so far, by name.
+    helpers: BTreeSet<String>,
+    /// The node of an unlikely branch's weights (`!{1, 2000}`), once one is needed.
+    unlikely: Option<String>,
 }
 
 /// What the writer knows of a function's runs: its code's hash (the profile's key), its counts from a profile, and
@@ -135,6 +147,8 @@ impl Module {
             counted: Vec::new(),
             counters: 0,
             meta: Vec::new(),
+            helpers: BTreeSet::new(),
+            unlikely: None,
         }
     }
 
@@ -152,6 +166,12 @@ impl Module {
     /// `f` added, with what a profile says of its runs. `f` must verify (Function::verify).
     pub fn add_with(&mut self, f: &Function, runs: Runs<'_>) {
         self.defined.insert(f.entry);
+        for (_, h) in f.helpers() {
+            if self.helpers.insert(h.name.clone()) {
+                let text = FnWriter::new(self, &h.body, Runs::default()).write_helper(h);
+                self.body.push_str(&text);
+            }
+        }
         let text = FnWriter::new(self, f, runs).write();
         self.body.push_str(&text);
     }
@@ -160,6 +180,16 @@ impl Module {
     fn node(&mut self, text: String) -> String {
         self.meta.push(text);
         format!("!{}", self.meta.len())
+    }
+
+    /// The weights of a branch whose first edge is unlikely, as a node reference.
+    fn unlikely(&mut self) -> String {
+        if let Some(n) = &self.unlikely {
+            return n.clone();
+        }
+        let n = self.node("!{!\"branch_weights\", i32 1, i32 2000}".into());
+        self.unlikely = Some(n.clone());
+        n
     }
 
     /// Writes `f` into the module. `f` must verify (Function::verify).
@@ -188,6 +218,9 @@ impl Module {
         let _ = writeln!(out, "@a64_dirty = external global [{} x i8]", self.opts.dirty_pages);
         if self.opts.mark_bitmap {
             let _ = writeln!(out, "@a64_gpu_pages = external global [{} x i8]", self.opts.dirty_pages / 8);
+        }
+        if self.opts.count_checks {
+            out.push_str("@lifter_fast_checks = external global i64\n@lifter_slow_checks = external global i64\n");
         }
         out.push_str(&self.globals);
         for t in &self.tables {
@@ -222,6 +255,8 @@ impl Module {
         out.push_str(&self.body);
         out.push_str("attributes #0 = { nounwind uwtable }\n");
         out.push_str("attributes #1 = { nounwind uwtable cold minsize }\n");
+        out.push_str("attributes #2 = { nounwind willreturn noinline cold optsize memory(none) }\n");
+        out.push_str("attributes #3 = { nounwind willreturn noinline cold optsize memory(read) }\n");
         out.push_str("!0 = !{!\"branch_weights\", i32 2000, i32 1}\n");
         for (i, m) in self.meta.iter().enumerate() {
             let _ = writeln!(out, "!{} = {m}", i + 1);
@@ -253,6 +288,9 @@ fn mangle(ty: Type) -> String {
         t => scalar(t),
     }
 }
+
+/// The mask of `llvm.is.fpclass`'s classes that are subnormal (negative and positive).
+const FPCLASS_SUBNORMAL: u32 = 0x10 | 0x80;
 
 /// The global a table is written as.
 fn table_name(t: Table) -> &'static str {
@@ -350,6 +388,8 @@ struct FnWriter<'m, 'f> {
     sites: u32,
     /// The blocks the edges that need code of their own go through: their label and their edge.
     trampolines: Vec<(String, Edge)>,
+    /// The label of the LLVM block being written (a phi names its predecessors by it).
+    at: String,
     /// What a profile says of its runs.
     runs: Runs<'f>,
     /// Its counters, when the module is instrumented.
@@ -380,6 +420,7 @@ impl<'m, 'f> FnWriter<'m, 'f> {
             cur: 0,
             sites: 0,
             trampolines: Vec::new(),
+            at: "entry".into(),
             runs,
             counters: Vec::new(),
         }
@@ -398,14 +439,18 @@ impl<'m, 'f> FnWriter<'m, 'f> {
 
     fn label(&mut self, name: &str) {
         let _ = writeln!(self.out, "{name}:");
+        self.at = name.to_string();
     }
 
     fn ty(&self, v: Value) -> Type {
         self.f.ty(v).expect("a value")
     }
 
-    /// `v` as an operand: a constant's literal, else its name.
+    /// `v` as an operand: a constant's literal, a helper's parameter's name, else its own name.
     fn val(&self, v: Value) -> String {
+        if let Op::Param { index, .. } = self.f.inst(v).op {
+            return format!("%p{index}");
+        }
         match self.constant(v) {
             Some(bits) => literal(self.ty(v), bits),
             None => format!("%v{}", v.0),
@@ -488,6 +533,24 @@ impl<'m, 'f> FnWriter<'m, 'f> {
             let counters = std::mem::take(&mut self.counters);
             self.m.counted.push(profile::Counted { entry: self.f.entry, hash: self.runs.hash, counters });
         }
+        self.out
+    }
+
+    /// A helper's definition: its parameters `%p0` on, its body, and the return of its result.
+    fn write_helper(mut self, h: &mir::Helper) -> String {
+        let params: Vec<String> =
+            h.params.iter().enumerate().map(|(i, &t)| format!("{} %p{i}", llvm_type(t))).collect();
+        let reads = h.body.blocks().any(|(_, b)| b.insts.iter().any(|&v| matches!(h.body.inst(v).op, Op::Lookup(..))));
+        let attrs = if reads { "#3" } else { "#2" };
+        let ret = llvm_type(h.ret());
+        let _ = writeln!(self.out, "define internal {ret} @{}({}) {attrs} {{", h.name, params.join(", "));
+        self.label("entry");
+        for &v in &self.f.block(self.f.start).insts {
+            self.inst(v);
+        }
+        let r = self.val(h.result);
+        self.line(format!("ret {ret} {r}"));
+        self.out.push_str("}\n\n");
         self.out
     }
 
@@ -709,6 +772,13 @@ impl<'m, 'f> FnWriter<'m, 'f> {
                     FBinOp::Sub => "fsub",
                     FBinOp::Mul => "fmul",
                     FBinOp::Div => "fdiv",
+                    FBinOp::Maximum | FBinOp::Minimum => {
+                        let name = if op == FBinOp::Maximum { "maximum" } else { "minimum" };
+                        let ty = self.ty(a);
+                        let args = [self.arg(a), self.arg(b)];
+                        self.call_intrinsic(&dst, name, ty, &[ty], &args);
+                        return;
+                    }
                 };
                 let (a, b) = (self.typed(a), self.val(b));
                 self.line(format!("{dst} = {name} {a}, {b}"));
@@ -789,6 +859,7 @@ impl<'m, 'f> FnWriter<'m, 'f> {
             Op::Reduce(op, a) => {
                 let name = match op {
                     Reduce::Add => "vector.reduce.add",
+                    Reduce::Or => "vector.reduce.or",
                     Reduce::SMax => "vector.reduce.smax",
                     Reduce::SMin => "vector.reduce.smin",
                     Reduce::UMax => "vector.reduce.umax",
@@ -930,6 +1001,33 @@ impl<'m, 'f> FnWriter<'m, 'f> {
                 }
                 self.reload(&reload);
             }
+            Op::Param { .. } => {} // (named by the helper's definition)
+            Op::IsSubnormal(a) => {
+                let ty = self.ty(a);
+                let args = [self.arg(a), ("i32".to_string(), FPCLASS_SUBNORMAL.to_string())];
+                self.call_intrinsic(&dst, "is.fpclass", ty.with_elem(Type::I1), &[ty], &args);
+            }
+            Op::Checked { fast, slow, helper, args } => {
+                let f: &Function = self.f;
+                let h = f.helper(helper);
+                let ty = llvm_type(self.ty(v));
+                let cond = self.val(slow);
+                let (call, join) = (self.temp(), self.temp());
+                let (call, join) = (format!("h{}", &call[2..]), format!("j{}", &join[2..]));
+                self.count_check("@lifter_fast_checks");
+                let from = self.at.clone();
+                let unlikely = self.m.unlikely();
+                self.line(format!("br i1 {cond}, label %{call}, label %{join}, !prof {unlikely}"));
+                self.label(&call);
+                self.count_check("@lifter_slow_checks");
+                let r = self.temp();
+                let args: Vec<String> = args.iter().map(|&a| self.typed(a)).collect();
+                self.line(format!("{r} = call {ty} @{}({})", h.name, args.join(", ")));
+                self.line(format!("br label %{join}"));
+                self.label(&join);
+                let fast = self.val(fast);
+                self.line(format!("{dst} = phi {ty} [ {fast}, %{from} ], [ {r}, %{call} ]"));
+            }
             Op::Svc { imm } => {
                 let (spill, reload) = self.around(v);
                 self.spill(&spill);
@@ -937,6 +1035,16 @@ impl<'m, 'f> FnWriter<'m, 'f> {
                 self.line(format!("call void @a64_svc(ptr %c, i32 {imm})"));
                 self.reload(&reload);
             }
+        }
+    }
+
+    /// With [`Options::count_checks`], one more in the counter `global`.
+    fn count_check(&mut self, global: &str) {
+        if self.m.opts.count_checks {
+            let (old, new) = (self.temp(), self.temp());
+            self.line(format!("{old} = load i64, ptr {global}, align 8"));
+            self.line(format!("{new} = add i64 {old}, 1"));
+            self.line(format!("store i64 {new}, ptr {global}, align 8"));
         }
     }
 

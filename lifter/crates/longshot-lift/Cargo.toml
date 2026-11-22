@@ -12,6 +12,7 @@ cfg.workspace = true
 image.workspace = true
 lift.workspace = true
 llvm.workspace = true
+passes.workspace = true
 plan.workspace = true
 sites.workspace = true
 

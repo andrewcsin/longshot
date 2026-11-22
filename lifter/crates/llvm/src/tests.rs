@@ -42,11 +42,28 @@ fn writes_the_abi_and_the_sync() {
     assert!(text.contains("call void @a64_icall_site"));
     assert!(text.contains("call void @a64_poll_cur()"));
     assert!(text.contains("@a64_gpu_pages"));
-    // (x0 is written, x1 only read: x1's field is read at entry and after each of the two calls, never written; x0's
-    // is read as often and written before each call and each exit as well)
+    // (sync.rs: x1 is read in b1 alone, after the call: its field is read once, after the call, and never written.
+    // x0 is read at entry, written before the call (dirty) and read again after the BLR, which the loop back to b0
+    // reads it after; the tail call spills nothing, as nothing is dirty after the BLR. Z is read after the BLR alone)
     let field = |offset: u64| text.matches(&format!("getelementptr inbounds i8, ptr %c, i64 {offset}\n")).count();
-    assert_eq!(field(8), 3, "x1 read three times and never written back:\n{text}");
-    assert!(field(0) > 3, "x0 written back:\n{text}");
+    assert_eq!(field(8), 1, "x1 read once, after the call:\n{text}");
+    assert_eq!(field(0), 3, "x0 read at entry, spilled before the call, read after the BLR:\n{text}");
+    assert_eq!(field(ctx::NZCV + 1), 1, "Z read after the BLR:\n{text}");
+}
+
+#[test]
+fn a_function_without_calls_reads_what_it_reads_and_writes_back_what_it_writes() {
+    let mut f = Function::new(0x8000_1000);
+    let b = f.start;
+    let x0 = f.push(b, Op::Get(Loc::X(0)));
+    f.push(b, Op::Set(Loc::X(2), x0));
+    f.terminate(b, Term::Return);
+    let mut m = Module::new(Options::default());
+    m.add(&f);
+    let text = m.finish();
+    let field = |offset: u64| text.matches(&format!("getelementptr inbounds i8, ptr %c, i64 {offset}\n")).count();
+    assert_eq!((field(0), field(16)), (1, 1), "x0 read once, x2 written once:\n{text}");
+    assert_eq!(text.matches("getelementptr inbounds i8, ptr %c").count(), 2, "nothing else synced:\n{text}");
 }
 
 #[test]

@@ -1,0 +1,171 @@
+//! Which locations the writer moves between their slots and the context, and where.
+//!
+//! The guest state lives in the context (`Ctx`) between functions, and in a slot per location (an `alloca`, which LLVM
+//! makes a register) inside one. The two are synced where the state leaves the function or goes to the host (a call,
+//! an SVC, a return, a tail call, a trap, an indirect jump), and where it comes back (the entry, after a call or SVC).
+//! Syncing every location at each such point is correct but costs a load or a store per location, at every call. Two
+//! dataflow passes find the ones that matter:
+//!
+//! - **dirty** (forwards, may): the slots that may hold a value the context does not, written since the last sync.
+//!   Only those are spilled; a call leaves none dirty (it spilled them, and its own writes are in the context).
+//! - **read** (backwards, may): the slots whose value is read before they are written: by a [`Op::Get`], or by a
+//!   later spill (a dirty slot). Only those are reloaded, at the entry and after a call.
+//!
+//! A spill reads only slots that are dirty, and a dirty slot was written, or reloaded because a later spill reads
+//! it: no spill reads a slot that holds nothing.
+
+use mir::{BlockId, Dest, Function, Loc, Op, Value};
+use std::collections::HashMap;
+
+/// The locations as bits of a `u64`.
+#[derive(Clone)]
+pub(crate) struct LocBits {
+    index: HashMap<Loc, u32>,
+    all: Vec<Loc>,
+}
+
+impl LocBits {
+    pub(crate) fn new() -> LocBits {
+        let all: Vec<Loc> = Loc::all().collect();
+        assert!(all.len() <= 64, "the locations fit a u64");
+        let index = all.iter().enumerate().map(|(i, &l)| (l, i as u32)).collect();
+        LocBits { index, all }
+    }
+
+    fn bit(&self, l: Loc) -> u64 {
+        1 << self.index[&l]
+    }
+
+    /// The locations of a set, in [`Loc::all`]'s order.
+    pub(crate) fn locs(&self, set: u64) -> Vec<Loc> {
+        self.all.iter().enumerate().filter(|&(i, _)| set & (1 << i) != 0).map(|(_, &l)| l).collect()
+    }
+}
+
+/// What is spilled before and reloaded after each call or SVC.
+pub(crate) type Around = HashMap<Value, (Vec<Loc>, Vec<Loc>)>;
+
+/// Where the writer syncs which locations.
+pub(crate) struct Sync {
+    /// Reloaded at the entry.
+    pub entry: Vec<Loc>,
+    /// Spilled before each call or SVC, and reloaded after it.
+    pub around: Around,
+    /// Spilled where each block's state leaves the function (its exits and its edges' tail calls and traps).
+    pub exit: Vec<Vec<Loc>>,
+}
+
+pub(crate) fn sync(f: &Function) -> Sync {
+    let bits = LocBits::new();
+    let nb = f.block_count();
+    let block = |b: usize| f.block(BlockId(b as u32));
+    let term = |b: usize| block(b).term.as_ref().expect("a verified function");
+    let succs: Vec<Vec<usize>> = (0..nb)
+        .map(|b| {
+            term(b)
+                .edges()
+                .iter()
+                .filter_map(|e| match e.to {
+                    Dest::Block(t) => Some(t.0 as usize),
+                    _ => None,
+                })
+                .collect()
+        })
+        .collect();
+    let mut preds = vec![Vec::new(); nb];
+    for (b, ss) in succs.iter().enumerate() {
+        for &s in ss {
+            preds[s].push(b);
+        }
+    }
+    let exits: Vec<bool> = (0..nb).map(|b| term(b).exposes_state()).collect();
+    let start = f.start.0 as usize;
+
+    // dirty, forwards
+    let dirty_through = |b: usize, mut d: u64| -> u64 {
+        for &v in &block(b).insts {
+            match f.inst(v).op {
+                Op::Set(loc, _) => d |= bits.bit(loc),
+                ref op if op.exposes_state() => d = 0,
+                _ => {}
+            }
+        }
+        d
+    };
+    let mut dirty_in = vec![0u64; nb];
+    let mut dirty_out = vec![0u64; nb];
+    let mut changed = true;
+    while changed {
+        changed = false;
+        for b in 0..nb {
+            // (the entry adds nothing dirty: its slots were just reloaded; a loop back to it does)
+            let din = preds[b].iter().fold(0, |acc, &p| acc | dirty_out[p]);
+            let dout = dirty_through(b, din);
+            if din != dirty_in[b] || dout != dirty_out[b] {
+                dirty_in[b] = din;
+                dirty_out[b] = dout;
+                changed = true;
+            }
+        }
+    }
+
+    // read, backwards
+    let read_out = |b: usize, read_in: &[u64]| -> u64 {
+        let mut r = succs[b].iter().fold(0, |acc, &s| acc | read_in[s]);
+        if exits[b] {
+            r |= dirty_out[b];
+        }
+        r
+    };
+    // (the dirty set before each instruction of a block, for the calls' spills)
+    let dirty_before = |b: usize| -> Vec<u64> {
+        let mut d = dirty_in[b];
+        let mut out = Vec::with_capacity(block(b).insts.len());
+        for &v in &block(b).insts {
+            out.push(d);
+            match f.inst(v).op {
+                Op::Set(loc, _) => d |= bits.bit(loc),
+                ref op if op.exposes_state() => d = 0,
+                _ => {}
+            }
+        }
+        out
+    };
+    let dirty_at: Vec<Vec<u64>> = (0..nb).map(dirty_before).collect();
+    let read_through = |b: usize, mut r: u64, around: Option<&mut Around>| -> u64 {
+        let mut around = around;
+        for (i, &v) in block(b).insts.iter().enumerate().rev() {
+            match f.inst(v).op {
+                Op::Get(loc) => r |= bits.bit(loc),
+                Op::Set(loc, _) => r &= !bits.bit(loc),
+                ref op if op.exposes_state() => {
+                    let spill = dirty_at[b][i];
+                    if let Some(a) = around.as_deref_mut() {
+                        a.insert(v, (bits.locs(spill), bits.locs(r)));
+                    }
+                    r = spill;
+                }
+                _ => {}
+            }
+        }
+        r
+    };
+    let mut read_in = vec![0u64; nb];
+    let mut changed = true;
+    while changed {
+        changed = false;
+        for b in (0..nb).rev() {
+            let r = read_through(b, read_out(b, &read_in), None);
+            if r != read_in[b] {
+                read_in[b] = r;
+                changed = true;
+            }
+        }
+    }
+
+    let mut around = HashMap::new();
+    for b in 0..nb {
+        read_through(b, read_out(b, &read_in), Some(&mut around));
+    }
+    Sync { entry: bits.locs(read_in[start]), around, exit: (0..nb).map(|b| bits.locs(dirty_out[b])).collect() }
+}

@@ -14,6 +14,8 @@ use mir::{BinOp, Dest, Edge, Flag, Function, Loc, Op, Order, Pred, Rmw, Space, T
 use std::collections::BTreeSet;
 use std::fmt::Write;
 
+mod sync;
+
 /// The context's layout (a64-kit's rt/a64.h with nx2/rtgen.py's `poll`): byte offsets of its fields.
 pub mod ctx {
     /// `x[0]`; `x[n]` is at `8 * n`, and `x[31]` is SP.
@@ -195,7 +197,10 @@ struct FnWriter<'m, 'f> {
     out: String,
     tmp: u32,
     used: BTreeSet<Loc>,
-    written: BTreeSet<Loc>,
+    /// What it syncs where (sync.rs).
+    sync: sync::Sync,
+    /// The block being written (its exits spill what is dirty at its end).
+    cur: usize,
     sites: u32,
     /// The blocks the edges that need code of their own go through: their label and their edge.
     trampolines: Vec<(String, Edge)>,
@@ -214,7 +219,17 @@ impl<'m, 'f> FnWriter<'m, 'f> {
                 }
             }
         }
-        FnWriter { m, f, out: String::new(), tmp: 0, used, written: f.written(), sites: 0, trampolines: Vec::new() }
+        FnWriter {
+            m,
+            f,
+            out: String::new(),
+            tmp: 0,
+            used,
+            sync: sync::sync(f),
+            cur: 0,
+            sites: 0,
+            trampolines: Vec::new(),
+        }
     }
 
     fn temp(&mut self) -> String {
@@ -264,9 +279,8 @@ impl<'m, 'f> FnWriter<'m, 'f> {
 
     fn guest_ptr(&mut self, addr: Value) -> String {
         let p = self.temp();
-        let base = self.m.opts.memory_base;
         let a = self.val(addr);
-        self.line(format!("{p} = getelementptr i8, ptr inttoptr (i64 {base} to ptr), i64 {a}"));
+        self.line(format!("{p} = getelementptr i8, ptr %mem, i64 {a}"));
         p
     }
 
@@ -279,9 +293,14 @@ impl<'m, 'f> FnWriter<'m, 'f> {
         }
         self.line("%x.lo = alloca i64");
         self.line("%x.hi = alloca i64");
-        self.reload();
+        // (guest memory's window, named once: LLVM folds it back to the constant)
+        let base = self.m.opts.memory_base;
+        self.line(format!("%mem = inttoptr i64 {base} to ptr"));
+        let entry = self.sync.entry.clone();
+        self.reload(&entry);
         self.line(format!("br label %b{}", self.f.start.0));
         for (id, block) in self.f.blocks() {
+            self.cur = id.0 as usize;
             self.label(&format!("b{}", id.0));
             for &v in &block.insts {
                 self.inst(v);
@@ -297,9 +316,9 @@ impl<'m, 'f> FnWriter<'m, 'f> {
         self.out
     }
 
-    /// The context's values into the slots (at entry and after a call).
-    fn reload(&mut self) {
-        for loc in self.used.clone() {
+    /// The context's values of `locs` into their slots (at entry and after a call).
+    fn reload(&mut self, locs: &[Loc]) {
+        for &loc in locs {
             let p = self.ctx_ptr(loc_offset(loc));
             let t = self.temp();
             match loc.ty() {
@@ -314,9 +333,9 @@ impl<'m, 'f> FnWriter<'m, 'f> {
         }
     }
 
-    /// The slots the function writes back into the context (before a call or an exit).
-    fn spill(&mut self) {
-        for loc in self.written.clone() {
+    /// The slots of `locs` back into the context (before a call or an exit).
+    fn spill(&mut self, locs: &[Loc]) {
+        for &loc in locs {
             let t = self.temp();
             self.line(format!("{t} = load {}, ptr {}", llvm_type(loc.ty()), loc_name(loc)));
             let p = self.ctx_ptr(loc_offset(loc));
@@ -329,6 +348,17 @@ impl<'m, 'f> FnWriter<'m, 'f> {
                 ty => self.line(format!("store {} {t}, ptr {p}, align 8", llvm_type(ty))),
             }
         }
+    }
+
+    /// What is spilled before and reloaded after the call or SVC `v`.
+    fn around(&self, v: Value) -> (Vec<Loc>, Vec<Loc>) {
+        self.sync.around.get(&v).cloned().expect("every call and SVC is synced")
+    }
+
+    /// The current block's dirty slots into the context: the state leaves the function here.
+    fn spill_exit(&mut self) {
+        let locs = self.sync.exit[self.cur].clone();
+        self.spill(&locs);
     }
 
     fn call_guest(&mut self, target: u64) {
@@ -505,12 +535,14 @@ impl<'m, 'f> FnWriter<'m, 'f> {
                 self.line(format!("{dst} = call i64 @recomp_cntpct(ptr %c)"));
             }
             Op::Call { target } => {
-                self.spill();
+                let (spill, reload) = self.around(v);
+                self.spill(&spill);
                 self.call_guest(target);
-                self.reload();
+                self.reload(&reload);
             }
             Op::CallIndirect { target, usual } => {
-                self.spill();
+                let (spill, reload) = self.around(v);
+                self.spill(&spill);
                 let t = self.val(target);
                 match usual {
                     Some(u) => {
@@ -528,13 +560,14 @@ impl<'m, 'f> FnWriter<'m, 'f> {
                     }
                     None => self.site_call(&t, "a64_icall_site"),
                 }
-                self.reload();
+                self.reload(&reload);
             }
             Op::Svc { imm } => {
-                self.spill();
+                let (spill, reload) = self.around(v);
+                self.spill(&spill);
                 self.m.runtime.insert("a64_svc");
                 self.line(format!("call void @a64_svc(ptr %c, i32 {imm})"));
-                self.reload();
+                self.reload(&reload);
             }
         }
     }
@@ -635,7 +668,7 @@ impl<'m, 'f> FnWriter<'m, 'f> {
                 self.line(format!("br label %b{}", b.0));
             }
             Dest::Tail(t) => {
-                self.spill();
+                self.spill_exit();
                 self.m.called.insert(t);
                 self.line(format!("musttail call void @f_{t:08x}(ptr %c)"));
                 self.line("ret void");
@@ -662,7 +695,7 @@ impl<'m, 'f> FnWriter<'m, 'f> {
     }
 
     fn trap(&mut self, pc: u64, word: u32) {
-        self.spill();
+        self.spill_exit();
         self.m.runtime.insert("a64_trap");
         self.line(format!("call void @a64_trap(ptr %c, i64 {pc}, i32 {word})"));
         self.line("ret void");
@@ -693,7 +726,7 @@ impl<'m, 'f> FnWriter<'m, 'f> {
                 self.indirect_jump(&v);
             }
             Term::Return => {
-                self.spill();
+                self.spill_exit();
                 self.line("ret void");
             }
             Term::IndirectJump(v) => {
@@ -706,7 +739,7 @@ impl<'m, 'f> FnWriter<'m, 'f> {
 
     /// A BR that is no table (A64_IJUMP): the target's function called through the site's cache, then return.
     fn indirect_jump(&mut self, target: &str) {
-        self.spill();
+        self.spill_exit();
         self.site_call(target, "a64_ijump_site");
         self.line("ret void");
     }

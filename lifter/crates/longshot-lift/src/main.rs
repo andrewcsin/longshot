@@ -16,7 +16,7 @@ mod words;
 const USAGE: &str = "usage: longshot-lift discover --image <dir> [--plan <file>] [--check] [--plan-inputs]
        longshot-lift sites --image <dir> --plan <file> --tables <host/game> [--check]
        longshot-lift emit --image <dir> --plan <file> --out <dir> [--only <file>] [--except <file>] [--per-unit N]
-                          [--no-polls] [--no-mark-bitmap]
+                          [--no-polls] [--no-mark-bitmap] [--mark-each] [--no-simplify]
        longshot-lift words --in <file> --pc <hex> --out <file.ll> --list <file>
        longshot-lift decode <hex word> ...
        longshot-lift --version";

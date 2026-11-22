@@ -667,20 +667,7 @@ class ExtractProgress:
             self.total += size
 
 
-class FirstWrite:
-    """True once, for the first member written (the workers ask it together)"""
-    def __init__(self):
-        self.lock, self.done = threading.Lock(), False
-
-    def __call__(self):
-        with self.lock:
-            if self.done:
-                return False
-            self.done = True
-            return True
-
-
-def extract_one(reader, dst, part, rel, r, checked, expected, progress, first):
+def extract_one(reader, dst, part, rel, r, checked, expected, progress):
     """One member into dst, as extract does it: (None, whether the member already there is damaged) when the member is
     already there (the size, and for a romfs .zs file the header and digest the package holds), else (the bytes written,
     whether what was written is damaged)"""
@@ -708,9 +695,6 @@ def extract_one(reader, dst, part, rel, r, checked, expected, progress, first):
     # A stale file is unlinked, not truncated, so another hard link to it keeps its data.
     if info is not None:
         os.unlink(dst)
-    if first():   # (an interrupted builder that wrote through a temporary left it beside the first member still to write)
-        with suppress(OSError):
-            os.unlink(dst + ".part")
     g = open(os.open(dst, os.O_WRONLY | os.O_CREAT | os.O_EXCL | getattr(os, "O_BINARY", 0)), "wb")
     try:
         with g:
@@ -743,12 +727,15 @@ def extract(nup, t, out, only=None, quiet=False):
         entries = []
         for rel, r in nup.walk(t[part]):
             dst = where.path(part, rel)
+            # (an interrupted builder that wrote through a temporary leaves <member>.part: it is this member's, and it goes
+            # before any worker starts, whichever member the workers write first)
+            with suppress(OSError):
+                os.unlink(dst + ".part")
             expected = digests.get(id(r)) if part == "romfs" and rel.endswith(".zs") else None
             entries.append((rel, r, dst, expected))
         damaged = [False] * len(entries)
         # (a reader that is not a package on disk (a check's stand-in) has no path to open another: it extracts on one thread)
         workers = extract_workers(len(entries)) if getattr(nup, "path", None) else 1
-        first = FirstWrite()
         readers, readers_lock, local = [], threading.Lock(), threading.local()
 
         def work(entry):
@@ -759,12 +746,12 @@ def extract(nup, t, out, only=None, quiet=False):
                     readers.append(reader)
             rel, r, dst, expected = entry
             return extract_one(reader, dst, part, rel, r, part == "romfs" and rel.endswith(".zs"),
-                               expected, progress, first)
+                               expected, progress)
 
         if workers == 1:
             for i, (rel, r, dst, expected) in enumerate(entries):
                 got, bad = extract_one(nup, dst, part, rel, r, part == "romfs" and rel.endswith(".zs"),
-                                       expected, progress, first)
+                                       expected, progress)
                 damaged[i] = bad
                 if got is not None:
                     progress.completed()

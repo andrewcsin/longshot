@@ -173,6 +173,10 @@ uint32_t hos_output_size(int height);
 uint64_t hos_rt_pool_size(uint64_t game);
 
 /* ---- the host's C site callbacks (a site's `Handler::C`): 1 when it made the call or took the branch, 0 not */
+/* Adds the controller's turn to the processed camera stick before its first store. */
+int hos_gyro_aim_camera(Ctx *c);
+/* Clears the camera's idle bit after a custom gyro turn. */
+int hos_gyro_aim_activity(Ctx *c);
 /* host/hos_zstd.c: `zstd.stream`'s decode on the host's libzstd (x0 its result when it did the call). */
 int hos_zstd_stream(Ctx *c);
 /* host/hos_zstd.c: `zstd.frames`' whole-buffer decode. */

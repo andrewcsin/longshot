@@ -193,7 +193,7 @@ elements retain their usual placement, including the width limit on very wide sc
 | | Touchpad opens Map and Pause | On, Off | Off |
 | | Hookshot: squeeze to fire | On, Off | Off |
 | | Hookshot: let go to cancel | On, Off | Off |
-| | Motion | Opens the Motion page: Motion controls (Off, On; On), Motion sensitivity X (10% to 600%) and Y (10% to 300%, in steps of 10; 100%), Invert motion X and Y (Off, On; Off), Motion deadzone (Low, Standard, High; Standard) | |
+| | Motion | Opens the Motion page: Motion controls (Off, On; On), Motion sensitivity X (10% to 600%) and Y (10% to 300%, in steps of 10; 100%), Invert motion X and Y (Off, On; Off), Motion deadzone (Low, Standard, High; Standard), Recalibrate gyro, and Motion style (Original, Custom; Original) | |
 | | DualSense: accent each note | On, Off | On |
 | | Lift weak rumble | 0 % to 100 % | 0 % |
 | | Xbox direct rumble | On, Off | Off |
@@ -237,6 +237,11 @@ elements retain their usual placement, including the width limit on very wide sc
 | | Input recording: Record input | Records your input from Link's next update until you press it again: the controller, motion, the mouse camera, and the cheats' teleports and switches. The file goes in your folder, `recordings/`. For tests and bug reports | |
 | | Input recording: Play recording | Opens a page: Stop playback while one plays, Last recording, then your recordings, newest first. Link is taken to a recording's age and map and put where it started; your controller does nothing for the game until it ends or you stop it, and the menu turns compact so you can watch | |
 | | Input recording: Drift correction | Off, Every update, Every second, Every 5 s: how often a replay puts Link and the camera back on the recording while they are within 1 m of it | Every update |
+
+For mouse-like motion aiming, set Motion style to Custom. Set Gyro active to Always or When the game allows, which activates
+custom gyro while aiming supported items. Gyro space sets how controller rotations map to camera movement. You can adjust
+horizontal and vertical sensitivity, the gyro dead zone and tightening, and pause by touching a supported controller's touchpad.
+Use Recalibrate gyro in either style. Set the controller down until the row says Done.
 
 The **Graphics** tab keeps the quality preset, resolution and upscaling, frame generation and the screen; **HDR**,
 **Post-processing**, **Detail**, **Accessibility** and **GPU and memory** are pages at its end, each link showing what

@@ -21,5 +21,6 @@ std::atomic<int> vibration_status_cache{0};   // (no controller until the host r
 
 // (#2434: its buttons by their keys, apart from the rows: the game's typed press)
 MENU_PRESS(test_vibration, "test_vibration", false) { menu_rumble_test(); }
+MENU_PRESS(recalibrate_gyro, "recalibrate_gyro", false) { menu_gyro_recalibrate(); }
 
 } // namespace mkwvk

@@ -42,6 +42,7 @@ void menu_quit_game();      // (the game's window closed, as the player would; t
 const char* menu_version();   // (this build's version: builder/crates/build-compile gives it to gpu/vk/vk_version.cpp alone)
 void menu_redraw();   // (the menu drawn again at its next frame: a list it shows changed)
 bool menu_on_tab(const char* tab);   // (the menu is open on this tab (its id), not on a page of it)
+void menu_gyro_recalibrate();
 void menu_rumble_test();   // (Test vibration: a short buzz on the controller used last, the host's rumble_test)
 MenuInputStatus menu_input_status();
 void menu_input_record(int start);   // (Record input: start 1, stop 0; the host's input_record)

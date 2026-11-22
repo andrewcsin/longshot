@@ -5,7 +5,7 @@
 //! hands to the renderer and the host.
 
 /// The fields' hash (`LS_SETTINGS_LAYOUT`): a snapshot of another layout is refused.
-pub const LAYOUT: u64 = 0xc56f1a776346e0cb;
+pub const LAYOUT: u64 = 0x6fcd8e810236ae0c;
 /// The bytes of a device's id field, its NUL included.
 pub const ID_BYTES: usize = 512;
 
@@ -63,6 +63,14 @@ pub struct LsSettings {
     pub invert_motion_x: i32,
     pub invert_motion_y: i32,
     pub motion_deadzone: i32,
+    pub motion_style: i32,
+    pub gyro_active: i32,
+    pub gyro_space: i32,
+    pub horizontal_sensitivity: i32,
+    pub vertical_sensitivity: i32,
+    pub gyro_dead_zone: i32,
+    pub gyro_tightening: i32,
+    pub touchpad_pauses_gyro: i32,
     pub bind_a: i32,
     pub bind_b: i32,
     pub bind_x: i32,
@@ -320,7 +328,7 @@ pub struct LsSettings {
 }
 
 /// Each setting the snapshot holds: (its key, its codec, its readers, restart).
-pub const SETTINGS: [(&str, &str, &[&str], bool); 294] = [
+pub const SETTINGS: [(&str, &str, &[&str], bool); 302] = [
     ("output_device", "device", &["host"], false),
     ("audio_output", "int", &["host"], true),
     ("microphone", "mic", &["host"], false),
@@ -364,6 +372,14 @@ pub const SETTINGS: [(&str, &str, &[&str], bool); 294] = [
     ("invert_motion_x", "int", &["host"], false),
     ("invert_motion_y", "int", &["host"], false),
     ("motion_deadzone", "int", &["host"], false),
+    ("motion_style", "int", &["host"], false),
+    ("gyro_active", "int", &["host"], false),
+    ("gyro_space", "int", &["host"], false),
+    ("horizontal_sensitivity", "int", &["host"], false),
+    ("vertical_sensitivity", "int", &["host"], false),
+    ("gyro_dead_zone", "int", &["host"], false),
+    ("gyro_tightening", "int", &["host"], false),
+    ("touchpad_pauses_gyro", "int", &["host"], false),
     ("bind_a", "binding", &["host"], false),
     ("bind_b", "binding", &["host"], false),
     ("bind_x", "binding", &["host"], false),
@@ -671,6 +687,14 @@ impl LsSettings {
             invert_motion_x: 0,
             invert_motion_y: 0,
             motion_deadzone: 0,
+            motion_style: 0,
+            gyro_active: 0,
+            gyro_space: 0,
+            horizontal_sensitivity: 0,
+            vertical_sensitivity: 0,
+            gyro_dead_zone: 0,
+            gyro_tightening: 0,
+            touchpad_pauses_gyro: 0,
             bind_a: 0,
             bind_b: 0,
             bind_x: 0,
@@ -975,6 +999,14 @@ impl LsSettings {
             "invert_motion_x" => self.invert_motion_x = v,
             "invert_motion_y" => self.invert_motion_y = v,
             "motion_deadzone" => self.motion_deadzone = v,
+            "motion_style" => self.motion_style = v,
+            "gyro_active" => self.gyro_active = v,
+            "gyro_space" => self.gyro_space = v,
+            "horizontal_sensitivity" => self.horizontal_sensitivity = v,
+            "vertical_sensitivity" => self.vertical_sensitivity = v,
+            "gyro_dead_zone" => self.gyro_dead_zone = v,
+            "gyro_tightening" => self.gyro_tightening = v,
+            "touchpad_pauses_gyro" => self.touchpad_pauses_gyro = v,
             "bind_a" => self.bind_a = v,
             "bind_b" => self.bind_b = v,
             "bind_x" => self.bind_x = v,
@@ -1277,6 +1309,14 @@ impl LsSettings {
             "invert_motion_x" => self.invert_motion_x,
             "invert_motion_y" => self.invert_motion_y,
             "motion_deadzone" => self.motion_deadzone,
+            "motion_style" => self.motion_style,
+            "gyro_active" => self.gyro_active,
+            "gyro_space" => self.gyro_space,
+            "horizontal_sensitivity" => self.horizontal_sensitivity,
+            "vertical_sensitivity" => self.vertical_sensitivity,
+            "gyro_dead_zone" => self.gyro_dead_zone,
+            "gyro_tightening" => self.gyro_tightening,
+            "touchpad_pauses_gyro" => self.touchpad_pauses_gyro,
             "bind_a" => self.bind_a,
             "bind_b" => self.bind_b,
             "bind_x" => self.bind_x,

@@ -486,7 +486,8 @@ const PLACED: Record<string, readonly string[]> = {
   ],
   motion: [
     "motion_controls", "motion_sensitivity_x", "motion_sensitivity_y", "invert_motion_x", "invert_motion_y",
-    "motion_deadzone",
+    "motion_deadzone", "recalibrate_gyro", "motion_style", "gyro_active", "gyro_space", "horizontal_sensitivity",
+    "vertical_sensitivity", "gyro_dead_zone", "gyro_tightening", "touchpad_pauses_gyro",
   ],
   controller_speaker: [
     "pad_speaker_volume", "pad_speaker_sync", "pad_speaker_headphones", "pad_speaker_headphone_volume",

@@ -47,10 +47,11 @@ class ProgramHooks(unittest.TestCase):
                           "game_language", "builder_bug_report", "cursor", "game_settings", "game_settings_at_start",
                           "game_reshade_presets", "game_reshade_release", "game_reshade_generation",
                           "game_texture_replacements_generation", "popouts_able", "popouts", "popout_show",
-                          "game_fog_palette_next"])
+                          "game_fog_palette_next", "gyro_recalibrate"])
         self.assertEqual(host_sets(host_table(read(ROOT / "host" / "rx_backend.c")),
                                    [("clipboard_put", "host_clipboard_put"), ("game_program_hooks", "game_program_hooks"),
-                                    ("game_programs_seen", "game_programs_seen"), ("scene_rgba16f", "host_scene_rgba16f")]), [])
+                                    ("game_programs_seen", "game_programs_seen"), ("scene_rgba16f", "host_scene_rgba16f"),
+                                    ("gyro_recalibrate", "hos_sdl_gyro_recalibrate")]), [])
         game = read(ROOT / "game" / "game.h")
         for name in ("#define GAME_HOOK_WATCH 1\n", "#define GAME_HOOK_PIPELINE 2\n", "#define GAME_HOOK_CURVE 3\n",
                      "#define GAME_HOOK_CONSTANT 4\n", "#define GAME_HOOK_HISTORY 5\n", "#define GAME_PASS_AFTER_DRAW 4\n",

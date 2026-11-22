@@ -531,6 +531,12 @@ bool menu_on_tab(const char* tab) {
     std::lock_guard lk(page_read_mu);
     return page_read == tab;
 }
+static std::atomic<uint8_t> gyro_calibration{0};
+
+void menu_gyro_recalibrate() {
+    if (host && host->gyro_recalibrate) host->gyro_recalibrate();
+}
+
 void menu_rumble_test() {
     if (host && host->rumble_test) host->rumble_test();
 }
@@ -1176,6 +1182,10 @@ static void menu_output_rebuilt(uint32_t width, uint32_t height) {
 }
 
 void menu_option_set(int id, int value) {
+    if (id == HOS_OPT_GYRO_CALIBRATION) {
+        gyro_calibration.store((uint8_t)value, std::memory_order_relaxed);
+        return;
+    }
     if (id == HOS_OPT_VIBRATION_STATUS) {   // (longshot: what plays the controller used last, host/pad_sdl.c)
         vibration_status_cache.store(value, std::memory_order_relaxed);
         return;
@@ -1938,6 +1948,7 @@ int menu_renderer_status(LsRendererStatus* out) {
     snprintf(out->menu_lang, sizeof out->menu_lang, "%s", i18n::lang_code());
     out->close_asked = close_asked.load(std::memory_order_acquire) ? 1 : 0;
     out->pipeline_list = (uint8_t)menu_pipeline_list_state();
+    out->gyro_calibration = gyro_calibration.load(std::memory_order_relaxed);
     {   // (the rows' lines the game words: Frame generation's and its maker's, HDR's, the NFC scan's)
         unsigned most = 0;
         out->fg_maker = (uint8_t)framegen_maker();

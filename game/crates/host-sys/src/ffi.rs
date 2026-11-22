@@ -105,6 +105,10 @@ unsafe extern "C" {
     pub fn hos_rt_pool_size(game: u64) -> u64;
 
     // ---- the host's C site callbacks (a site's `Handler::C`): 1 when it made the call or took the branch, 0 not ----
+    /// Adds the controller's turn to the processed camera stick before its first store.
+    pub fn hos_gyro_aim_camera(c: *mut Ctx) -> c_int;
+    /// Clears the camera's idle bit after a custom gyro turn.
+    pub fn hos_gyro_aim_activity(c: *mut Ctx) -> c_int;
     /// host/hos_zstd.c: `zstd.stream`'s decode on the host's libzstd (x0 its result when it did the call).
     pub fn hos_zstd_stream(c: *mut Ctx) -> c_int;
     /// host/hos_zstd.c: `zstd.frames`' whole-buffer decode.

@@ -70,6 +70,7 @@ int hos_mic_count(void);            /* nn_audio_in.c: the microphones, for the I
 const char *hos_mic_name(int index);
 void hos_mic_select(int mode, const char *name, int index);
 int hos_mic_test(int enabled, int gain, int *levels);
+void hos_sdl_gyro_recalibrate(void);
 void hos_sdl_rumble_test(void);   /* pad_sdl.c */
 int hos_nfc_count(void);            /* nn_nfp.c: the player's NFC tags, for the Insert menu's NFC tab */
 const char *hos_nfc_name(int index);
@@ -711,6 +712,7 @@ static const MkwVkHost vk_host = {
     .popouts = hos_display_popouts,
     .popout_show = hos_display_popout_show,   /* (version 94, longshot: the pop-out windows, the same files) */
     .game_fog_palette_next = game_fog_palette_next,   /* (version 95: fog palette load notifications, game/game.h) */
+    .gyro_recalibrate = hos_sdl_gyro_recalibrate,
 };
 
 static const MkwVkRenderer *vk;   /* the Vulkan back end, when it was chosen and started */

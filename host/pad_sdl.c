@@ -31,6 +31,7 @@
 #include "../third_party/renhdrum/include/renhdrum.h"   /* (RENHDRUM_ITEM_*) */
 #include "pad_speaker.h"
 #include "hos_motion.h"
+#include "gyro_aim.h"
 #include "steam_pads.h"
 #include "sandbox.h"
 #include "../game/game.h"   /* (game_builder_pads_remote: the pads are the builder's when it serves them, builder_link/pads.rs) */
@@ -273,7 +274,16 @@ static int hd_poll(int i, const uint8_t side[3][4], long long now) {
 
 /* (motion) the sensors on while Motion controls is on (motion_controls, on without the game's settings), off otherwise; the pad with
    them that was used last read into the filter. count: the pads open */
+static volatile LONG gyro_recalibrate_requested;
+
+void hos_sdl_gyro_recalibrate(void) {
+    InterlockedExchange(&gyro_recalibrate_requested, 1);
+}
+
 static void motion_poll(int64_t now, int count) {
+    static int recalibrating;
+    void rx_option_set(int id, int value);
+    const int recalibrate = InterlockedExchange(&gyro_recalibrate_requested, 0);
     static int debug = -1;   /* (HOS_MOTION_DEBUG, read once) */
     if (debug < 0) debug = env_on("HOS_MOTION_DEBUG");
     const int want = HOS_SETTING(motion_controls, 1) != 0;
@@ -347,6 +357,8 @@ static void motion_poll(int64_t now, int count) {
         pads[motion_pad].bias_t = motion.learned_t, pads[motion_pad].has_bias = 1;
     }
     if (!read && !deck_read) {
+        if (recalibrate || recalibrating) rx_option_set(HOS_OPT_GYRO_CALIBRATION, 3);
+        recalibrating = 0;
         motion_pad = -1;
         if (!want || any) deck_poll(0, NULL, NULL);   /* (Motion off, or a pad's own sensors took over: its setting goes back) */
         AcquireSRWLockExclusive(&state_lock);
@@ -371,6 +383,14 @@ static void motion_poll(int64_t now, int count) {
         else
             hos_log("hid: motion controls from the Steam Deck's built-in controls, read from the controller");
     }
+    if (recalibrate || (fresh && recalibrating)) {
+        motion.learned_t = motion.still_t = 0;
+        if (src >= 0) pads[src].has_bias = 0;
+        recalibrating = 1;
+        motion_start_ns = now, motion_warned = 0;
+        rx_option_set(HOS_OPT_GYRO_CALIBRATION, 1);
+        hos_log("hid: motion: recalibrating \"%s\": waiting for it to be set down", src_name);
+    }
     /* the filter runs outside the lock (the game's input calls take it); a repeat of the last reading is no reading */
     const int64_t dt_ns = now - motion_ns;
     motion_ns = now;
@@ -384,6 +404,23 @@ static void motion_poll(int64_t now, int count) {
                            HOS_SETTING(motion_sensitivity_y, 100) / 100.0f, HOS_SETTING(invert_motion_x, 0),
                            HOS_SETTING(invert_motion_y, 0)) && !fresh)
         return;
+    if (hos_gyro_aim_on()) {
+        static int64_t last_feed;
+        float rate[3] = {mg[0] / HOS_MOTION_TAU - motion.bias[0], -mg[2] / HOS_MOTION_TAU - motion.bias[1],
+                         mg[1] / HOS_MOTION_TAU - motion.bias[2]};
+        float direction[9];
+        hos_motion_direction(motion.quat, direction);
+        const float up[3] = {direction[2], direction[5], direction[8]};
+        const int touched = src >= 0 && hos_sdl_pad_touched(pads[src].gc);
+        hos_gyro_aim_feed(rate, up, touched, fresh || !last_feed ? 0 : (now - last_feed) / 1e9);
+        last_feed = now;
+    }
+    if (recalibrating && motion.learned_t >= 2) {
+        recalibrating = 0;
+        rx_option_set(HOS_OPT_GYRO_CALIBRATION, 2);
+        hos_log("hid: motion: \"%s\" recalibrated, bias (%+.4f, %+.4f, %+.4f)", src_name,
+                motion.bias[0], motion.bias[1], motion.bias[2]);
+    }
     if (!motion_warned && motion.learned_t <= 0 && now - motion_start_ns > 30000000000LL) {
         motion_warned = 1;   /* (a pad noisier than the stillness test allows: its drift is never taken off) */
         hos_log("hid: motion: \"%s\" has not been set down yet, so its gyroscope's drift is not learned: set it on a "

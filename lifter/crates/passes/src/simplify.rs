@@ -80,22 +80,22 @@ pub fn forward(f: &mut Function) -> usize {
     n
 }
 
-/// The locations as bits of a `u64` (there are fewer than 64).
+/// The locations as bits of a `u128` (there are fewer than 128).
 struct Locs(HashMap<Loc, u32>);
 
 impl Locs {
     fn new() -> Locs {
         let map: HashMap<Loc, u32> = Loc::all().enumerate().map(|(i, l)| (l, i as u32)).collect();
-        assert!(map.len() <= 64, "the locations fit a u64");
+        assert!(map.len() <= 128, "the locations fit a u128");
         Locs(map)
     }
 
-    fn bit(&self, l: Loc) -> u64 {
+    fn bit(&self, l: Loc) -> u128 {
         1 << self.0[&l]
     }
 }
 
-const ALL: u64 = u64::MAX;
+const ALL: u128 = u128::MAX;
 
 /// The writes of a location that nothing reads before it is written again, removed. How many.
 pub fn dead_writes(f: &mut Function) -> usize {
@@ -118,7 +118,7 @@ pub fn dead_writes(f: &mut Function) -> usize {
 
     // a block's effect, backwards: what it reads before writing (gen) and what it writes first (kill), up to its first
     // call or SVC from the end, before which everything is read
-    let live_before = |f: &Function, b: usize, mut live: u64| -> u64 {
+    let live_before = |f: &Function, b: usize, mut live: u128| -> u128 {
         for &v in f.block(BlockId(b as u32)).insts.iter().rev() {
             match f.inst(v).op {
                 Op::Set(loc, _) => live &= !locs.bit(loc),
@@ -129,7 +129,7 @@ pub fn dead_writes(f: &mut Function) -> usize {
         }
         live
     };
-    let mut live_in = vec![0u64; nb];
+    let mut live_in = vec![0u128; nb];
     let mut changed = true;
     while changed {
         changed = false;
@@ -186,7 +186,7 @@ pub fn dead_values(f: &mut Function) -> usize {
         }
         let mut kept = Vec::with_capacity(insts.len());
         for &v in insts.iter().rev() {
-            if f.inst(v).op.is_pure() && uses.get(&v).copied().unwrap_or(0) == 0 {
+            if f.inst(v).op.is_removable() && uses.get(&v).copied().unwrap_or(0) == 0 {
                 for x in f.inst(v).op.operands() {
                     if let Some(n) = uses.get_mut(&x) {
                         *n -= 1;

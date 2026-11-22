@@ -35,6 +35,37 @@ fn every_decoded_word_lowers_to_valid_ir() {
     assert!(lowered > 50_000, "{lowered} lowered, {unsupported} unsupported, {undefined} undefined");
 }
 
+/// The same over the floating-point and Advanced SIMD groups (words with their group bits set).
+#[test]
+fn every_simd_word_lowers_to_valid_ir() {
+    let mut state = 0x0bad_5eed_1234_5678u64;
+    let groups: [(u32, u32); 6] = [
+        (0x1e00_0000, 0x0e00_0000),
+        (0x5f00_0000, 0x1e00_0000),
+        (0x5f00_0000, 0x1f00_0000),
+        (0xbf00_0000, 0x0c00_0000),
+        (0xbf00_0000, 0x0d00_0000),
+        (0x3a00_0000, 0x2c00_0000),
+    ];
+    let mut lowered = 0;
+    for &(mask, value) in &groups {
+        for _ in 0..100_000 {
+            let w = (xorshift(&mut state) & !mask) | value;
+            let Some(insn) = a64::decode(w) else { continue };
+            let mut f = Function::new(0x8000_0000);
+            let b = f.start;
+            if lower(&mut f, b, 0x8000_0000, &insn).is_ok() {
+                lowered += 1;
+                f.terminate(b, Term::Return);
+                if let Err(e) = f.verify() {
+                    panic!("{w:#010x} ({insn}): {e}\n{f}");
+                }
+            }
+        }
+    }
+    assert!(lowered > 100_000, "{lowered} lowered");
+}
+
 #[test]
 fn add_immediate_reads_and_writes_the_right_registers() {
     // add x0, sp, #16

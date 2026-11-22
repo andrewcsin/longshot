@@ -1,7 +1,7 @@
 //! Loads, stores, exclusives and atomics.
 
 use crate::{Fault, Sem};
-use a64::{Addr, AtomicOp, Extend, Insn, LsKind, PairKind, Reg, Size};
+use a64::{Addr, AtomicOp, Extend, Insn, LsKind, PairKind, Reg, Size, VReg};
 use mir::{BinOp, Op, Order, Rmw, Space, Type, UnOp, Value};
 
 /// An access's address: where it reads or writes, the base register's new value (pre- and post-index), and whether the
@@ -151,7 +151,7 @@ impl Sem<'_> {
         self.shl_k(v, amount)
     }
 
-    fn store(&mut self, at: Value, value: Value, bytes: u32, stack: bool) {
+    pub(crate) fn store(&mut self, at: Value, value: Value, bytes: u32, stack: bool) {
         let space = if stack { Space::Stack } else { Space::Guest };
         self.op(Op::Store { addr: at, value, space, order: None });
         if !stack {
@@ -166,9 +166,6 @@ impl Sem<'_> {
     }
 
     fn single(&mut self, kind: LsKind, size: Size, rt: Reg, addr: Addr) -> Result<(), Fault> {
-        if matches!(kind, LsKind::StoreFp | LsKind::LoadFp) {
-            return Err(Fault::Unsupported("a load or store of a SIMD and FP register"));
-        }
         let ty = access_type(size);
         let a = self.address(addr, size);
         match kind {
@@ -187,16 +184,20 @@ impl Sem<'_> {
                 self.write(rt, v, false);
             }
             LsKind::Prefetch => {} // (a hint)
-            LsKind::StoreFp | LsKind::LoadFp => unreachable!(),
+            LsKind::StoreFp => {
+                let v = self.vread(VReg(rt.0), ty);
+                self.store(a.at, v, size.bytes(), a.stack);
+            }
+            LsKind::LoadFp => {
+                let v = self.op(Op::Load { ty, addr: a.at, order: None });
+                self.vwrite(VReg(rt.0), v);
+            }
         }
         self.finish(&a);
         Ok(())
     }
 
     fn pair(&mut self, kind: PairKind, size: Size, rt: Reg, rt2: Reg, addr: Addr) -> Result<(), Fault> {
-        if matches!(kind, PairKind::StoreFp | PairKind::LoadFp) {
-            return Err(Fault::Unsupported("a pair of SIMD and FP registers"));
-        }
         let ty = access_type(size);
         let bytes = size.bytes();
         let a = self.address(addr, size);
@@ -225,7 +226,22 @@ impl Sem<'_> {
                 self.write(rt, v1, false);
                 self.write(rt2, v2, false);
             }
-            PairKind::StoreFp | PairKind::LoadFp => unreachable!(),
+            PairKind::StoreFp => {
+                let v1 = self.vread(VReg(rt.0), ty);
+                let v2 = self.vread(VReg(rt2.0), ty);
+                let space = if a.stack { Space::Stack } else { Space::Guest };
+                self.op(Op::Store { addr: a.at, value: v1, space, order: None });
+                self.op(Op::Store { addr: second, value: v2, space, order: None });
+                if !a.stack {
+                    self.op(Op::Mark { addr: a.at, bytes: 2 * bytes });
+                }
+            }
+            PairKind::LoadFp => {
+                let v1 = self.op(Op::Load { ty, addr: a.at, order: None });
+                let v2 = self.op(Op::Load { ty, addr: second, order: None });
+                self.vwrite(VReg(rt.0), v1);
+                self.vwrite(VReg(rt2.0), v2);
+            }
         }
         self.finish(&a);
         Ok(())

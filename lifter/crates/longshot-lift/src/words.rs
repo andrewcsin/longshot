@@ -32,6 +32,7 @@ fn memory_operands(insn: &Insn) -> Option<(u8, Option<u8>, u32)> {
         Insn::Atomic { rn, size, .. } => Some((rn.0, None, size.bytes())),
         Insn::LdrPac { rn, .. } => Some((rn.0, None, 8)),
         Insn::Sys { rt, .. } => Some((rt.0, None, 64)),
+        Insn::SimdLdSt { rn, what, .. } => Some((rn.0, None, what.bytes())),
         _ => None,
     }
 }
@@ -44,10 +45,14 @@ fn unpredictable(insn: &Insn) -> bool {
     };
     let clash = |base: Option<Reg>, moved: &[Reg]| base.is_some_and(|b| !b.is_31() && moved.contains(&b));
     match *insn {
-        Insn::LoadStore { addr, rt, .. } => clash(writeback(addr), &[rt]),
+        // (a SIMD and FP register is no base register: only a general one can clash)
+        Insn::LoadStore { addr, rt, kind, .. } => {
+            !matches!(kind, a64::LsKind::LoadFp | a64::LsKind::StoreFp) && clash(writeback(addr), &[rt])
+        }
         Insn::Pair { addr, rt, rt2, kind, .. } => {
+            let fp = matches!(kind, a64::PairKind::LoadFp | a64::PairKind::StoreFp);
             let load = matches!(kind, a64::PairKind::Load | a64::PairKind::LoadSignedWord | a64::PairKind::LoadFp);
-            clash(writeback(addr), &[rt, rt2]) || (load && rt == rt2)
+            (!fp && clash(writeback(addr), &[rt, rt2])) || (load && rt == rt2)
         }
         Insn::LdrPac { writeback: true, rt, rn, .. } => rn == rt && !rn.is_31(),
         Insn::Exclusive { load: false, rs, rt, rt2, rn, .. } => {

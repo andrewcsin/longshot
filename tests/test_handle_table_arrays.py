@@ -105,8 +105,9 @@ uint32_t stage_cbuf_word(const NvnState&, const Stage&, uint32_t index, uint32_t
 }
 bool env_on(const char*) { return false; }
 void logf(const char*, ...) {}
-void ub_read(uint64_t addr, void* out, size_t n) {
+bool ub_read(uint64_t addr, void* out, size_t n) {
  ++memory_reads; uint32_t v = addr >= 0x10000 && addr < 0x10000 + 4096 ? memory[(addr - 0x10000) / 4] : 0; std::memcpy(out, &v, n);
+ return true;
 }
 struct Host { void gpu_read(uint64_t addr, void* out, size_t n) { ub_read(addr, out, n); } } host_object;
 Host* host = &host_object;

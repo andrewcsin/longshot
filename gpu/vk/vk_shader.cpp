@@ -940,8 +940,12 @@ void stage_handles(const NvnState& s, const Stage& st, uint32_t program, uint32_
         if (!base || (base & 15)) return count;   // (the offsets are from the address rounded down to 16)
         const auto& d = st.info.storage_buffers_descriptors[table];
         const uint64_t size = read_cbuf(d.cbuf_index, Shader::SimTurfStorageOrig(d) + 8);
-        capacity = stage_storage_word(base, 8);
-        return handle_table_live(count, off0, off1, size, stage_storage_word(base, 0), capacity);
+        // (words 0 to 2 in one read, and only from a read that succeeded: a failed one gives zeros, which would pass for an
+        // empty table and leave every element unbound)
+        uint32_t header[3]{};
+        if (!ub_read(base, header, sizeof header)) return count;
+        capacity = header[2];
+        return handle_table_live(count, off0, off1, size, header[0], capacity);
     }();
     for (uint32_t k = 0; k < live; k++) out[k] = Shader::EvaluateHandleProgram(code, read_cbuf, read_storage, k).value_or(0U);
     if (live >= count) return;

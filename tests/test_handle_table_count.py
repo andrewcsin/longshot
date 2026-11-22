@@ -56,12 +56,17 @@ struct Info {
 struct NvnState {};
 struct Stage { Shader::Info info; };
 // a constant bank of 64 words (c3); guest memory of 4096 bytes at 0x10000
-u32 bank[64]{}; u32 memory[1024]{}; int reads = 0;   // (reads: the words read from guest memory)
+u32 bank[64]{}; u32 memory[1024]{}; int reads = 0;   // (reads: the reads of guest memory)
+bool word0_fails = false;   // (a read that covers the table's word 0 fails: ub_read's false, its bytes zeros)
 uint32_t stage_cbuf_word(const NvnState&, const Stage&, uint32_t index, uint32_t offset) {
  return index == 3 && offset / 4 < 64 ? bank[offset / 4] : 0;
 }
-void ub_read(uint64_t addr, void* out, size_t n) {
- uint32_t v = addr >= 0x10000 && addr < 0x10000 + 4096 ? memory[(addr - 0x10000) / 4] : 0; std::memcpy(out, &v, n); ++reads;
+bool ub_read(uint64_t addr, void* out, size_t n) {
+ ++reads;
+ std::memset(out, 0, n);
+ if ((word0_fails && addr <= 0x10000 && addr + n > 0x10000) || addr < 0x10000 || addr + n > 0x10000 + 4096) return false;
+ std::memcpy(out, reinterpret_cast<const char*>(memory) + (addr - 0x10000), n);
+ return true;
 }
 void logf(const char*, ...) {}
 '''
@@ -95,7 +100,7 @@ int main(int argc, char** argv) {
  table(3, 8, 16 + 8 * 96 + 48, 8);
  reads = 0;
  handles(0, 8);
- eq(reads, on ? 5 : 8, "only the game's records are read (the header's two words and 3 handles)");
+ eq(reads, on ? 4 : 8, "only the game's records are read (the header in one read and 3 handles)");
  for (u32 k = 0; k < 3; k++) eq(out[k], 0x200 + k, "a record of the frame keeps its handle (element " + std::to_string(k) + ")");
  for (u32 k = 3; k < 8; k++)
   eq(out[k], on ? 0 : 0x200 + k, "a leftover behind the count names " + std::string(on ? "nothing" : "its old slot with the switch off") +
@@ -122,6 +127,12 @@ int main(int argc, char** argv) {
  for (u32 k = 0; k < 8; k++) memory[(96 * k + 4) / 4] = 0x300 + k;   // (handles at 96k + 4: the word at byte 4 is in no record from 16)
  handles(1, 8);
  for (u32 k = 0; k < 8; k++) eq(out[k], 0x300 + k, "a table whose handles are not inside records from byte 16: every element");
+ // the count's word can't be read while the capacity's can: not taken for an empty table, every element as before
+ table(3, 8, 16 + 8 * 96 + 48, 8);
+ word0_fails = true;
+ handles(0, 8);
+ word0_fails = false;
+ for (u32 k = 0; k < 8; k++) eq(out[k], 0x200 + k, "an unread count names every element (element " + std::to_string(k) + ")");
  // a single handle (no array): untouched
  table(0, 8, 16 + 8 * 96, 8);
  handles(0, 1);

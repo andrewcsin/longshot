@@ -13,6 +13,10 @@
        Bool64bitKey               its entry's byte written in place (mgr+0xc58: a sorted array of {id, ..., value at +12});
                                   the game's queue drain (f_80bb9980) has no part for this kind, so the game writes it so too
 
+   An area's title card is shown once: the game keeps IsVisitLocation.<location> (a Bool, a field of the Struct
+   IsVisitLocation) for each of RSDB/Location's rows (Work/Location/<location>.game__location__Location.gyml), 36 of them,
+   every one 1 on a finished save. A dungeon's goes with its group; the others are the page's Areas visited.
+
    A chest's "opened" is a Bool the chest's AI names at run time (AI/TreasureBox.module: QueryGetNonStructGameDataStruct
    with its instance id): IsTreasureBoxOpen.<its placement id in decimal>, declared in GameDataList like any other
    (checked on a finished save: every dungeon chest's is 1). Obj_TBox_A_04 has none: it is a Bool64bitKey by its id.
@@ -70,7 +74,7 @@ static const GroupDef GROUPS[] = {
      {"Item_Melody_SariaSong", "Item_Gauntlet_Goron", "Item_Stone_Fire"}},
     {"Jabu-Jabu's Belly", 0, {{"Step_Get_StoneOfWater", NULL}}, {"InsideJabuJabuBelly", "Insidejabujabu"}, {"Barinade"},
      {"Item_Stone_Water"}},
-    {"Door of Time", 0, {{"Step_DoorOfTime", NULL}}, {"DoorOfTime"}, {0}, {"Item_Ocarina_Time", "Item_Melody_TimeSong", "Weapon_Sword_Master"}},
+    {"Door of Time", 0, {{"Step_DoorOfTime", NULL}}, {"DoorOfTime", "TimeTemple"}, {0}, {"Item_Ocarina_Time", "Item_Melody_TimeSong", "Weapon_Sword_Master"}},
     {"Forest Temple", 0, {{"Step_SageOfForest", NULL}}, {"ForestTemple"}, {"PhantomGanon"},
      {"Item_Hookshot", "Item_Melody_ForestMinuet", "Item_Medal_Forest", "Item_Melody_LightPrelude"}},
     {"Fire Temple", 0, {{"Step_SageOfFire", NULL}}, {"FireTemple"}, {"Volvagia"}, {"Armor_Adult_Goron", "Item_Melody_FireBolero", "Item_Medal_Fire"}},
@@ -81,11 +85,11 @@ static const GroupDef GROUPS[] = {
     {"Shadow Temple", 0, {{"Step_SageOfShadow", NULL}}, {"ShadowTemple"}, {"BongoBongo"},
      {"Item_Melody_ShadowNocturne", "Item_Medal_Shadow"}},
     {"Gerudo Fortress", 0, {{"Step_SageOfSpirit", "Step03"}}, {"GerudoFortress", "GerudoValley"}, {0}, {"Item_Token_Gerudo"}},
-    {"Spirit Temple (child)", 0, {{"Step_SageOfSpirit", "Step07_00"}}, {0}, {0},
+    {"Spirit Temple (child)", 0, {{"Step_SageOfSpirit", "Step07_00"}}, {"DesertColossus"}, {0},
      {"Item_Melody_SpiritRequiem", "Armor_Adult_Gauntlet_Silver"}},
     {"Spirit Temple (adult)", 0, {{"Step_SageOfSpirit", NULL}}, {"SpiritTemple"}, {"Twinrova", "KotakeKoume"},
      {"Weapon_Shield_Mirror", "Item_Medal_Spirit"}},
-    {"Ganon's Castle", 0, {{"Step_AllSage", NULL}}, {"InsideGanonCastle"}, {0}, {"Item_Medal_Light", "Item_Arrow_Light"}},
+    {"Ganon's Castle", 0, {{"Step_AllSage", NULL}}, {"InsideGanonCastle", "GanonCastle"}, {0}, {"Item_Medal_Light", "Item_Arrow_Light"}},
     {"Ganon", 0, {{"Step_Defeat_Ganon", NULL}, {"Step_EscapeFromCrumblingGanonCastle", NULL}},
      {"FinalBattleField", "EscapeFromCrumblingGanonCastle"}, {"DungeonBossGanon", "DungeonBossGanondorf", "FinalBattle"}, {0}},
     /* the side quests: their own chapters, never moved by the story's groups */
@@ -291,6 +295,12 @@ static int collectible(const char *name) {
    of that chapter: SageOfWater_EscapeFromWaterTemple is the Water Temple's, not the Ice Cavern's); -1 none */
 static int group_of(const char *name) {
     if (collectible(name) || transient(name)) return -1;
+    if (!strncmp(name, "IsVisitLocation.", 16)) {   /* (an area's title card seen: its dungeon's group, or none) */
+        for (int g = 0; g < NGROUPS; g++)
+            for (int a = 0; a < 3 && GROUPS[g].areas[a]; a++)
+                if (!strcmp(name + 16, GROUPS[g].areas[a])) return g;
+        return -1;
+    }
     for (int g = 0; g < NGROUPS; g++) {
         for (int a = 0; a < 3 && GROUPS[g].areas[a]; a++) {
             const char *area = GROUPS[g].areas[a];
@@ -444,6 +454,28 @@ static DWORD WINAPI reader(void *arg) {
     name_folder(path, 0);
     snprintf(path, sizeof path, "%s/Logic", hos_romfs_dir);
     name_folder(path, 0);
+    /* the areas' title cards seen: IsVisitLocation.<location> for each row of RSDB/Location (its rows' names in the file:
+       Work/Location/<location>.game__location__Location.gyml) */
+    snprintf(path, sizeof path, "%s/RSDB/Location.*.rstbl.byml.zs", hos_romfs_dir);
+    h = FindFirstFileA(path, &fd);
+    if (h != INVALID_HANDLE_VALUE) {
+        snprintf(path, sizeof path, "%s/RSDB/%s", hos_romfs_dir, fd.cFileName);
+        FindClose(h);
+        uint8_t *rows = romfs_file(path, &n);
+        static const char row[] = "Work/Location/";
+        int visits = 0;
+        for (size_t i = 0; rows && i + sizeof row < n; i++) {
+            if (memcmp(rows + i, row, sizeof row - 1)) continue;
+            const char *at = (const char *)rows + i + sizeof row - 1, *dot = memchr(at, '.', n - (i + sizeof row - 1));
+            if (!dot || dot - at <= 0 || dot - at > 60) continue;
+            char name[96];
+            snprintf(name, sizeof name, "IsVisitLocation.%.*s", (int)(dot - at), at);
+            const int f = progress_catalog_find(&data.cat, PROGRESS_BOOL, progress_hash(name, strlen(name)));
+            if (f >= 0) visits += progress_catalog_set_name(&data.cat, (uint32_t)f, name);
+        }
+        free(rows);
+        hos_log("progress: %d areas' title cards (IsVisitLocation)", visits);
+    }
     data.owner = malloc(data.cat.nflags);
     if (data.owner) memset(data.owner, -1, data.cat.nflags);
     group_steps();

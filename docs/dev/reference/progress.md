@@ -27,6 +27,10 @@ page's first open starts a reader thread over the player's own RomFS, as the bos
   chests) is a Bool64bitKey by its placement id instead. Every map (`Banc/<folder>/*.bcett.byml.zs`) gives its chests
   (`Obj_TBox...` actors) and what each gives (`Drop__DropActor`): a group's when the folder is one of its areas, the
   overworld's otherwise (a folded list of their own; no group moves them but the ones that give its items).
+- **An area's title card** is shown on the first visit: the game keeps `IsVisitLocation.<location>`, a Bool (a field
+  of the Struct `IsVisitLocation`), for each row of `RSDB/Location.*.rstbl` (`Work/Location/<location>.game__location__Location.gyml`):
+  36 areas, every one 1 on a finished save. The names come from the table's rows. A dungeon's goes with its group (done,
+  its card is not shown again); the overworld's are the page's **Areas visited** list.
 - **The Bool64bitKey flags** are the placements a finished game has collected or broken: in a finished save 100 Gold
   Skulltulas, 80 silver rupees, 13 pieces of heart, the 8 boss heart containers, broken rocks and cracked walls. A save
   lists only those set.
@@ -37,7 +41,7 @@ page's first open starts a reader thread over the player's own RomFS, as the bos
 ## The groups
 
 The page is a list of groups that fold: the story's parts, then the side quests, then the overworld's chests and every
-other named flag. A group's switch (Confirm on its line, or a click on its value) does all of it, or undoes it when it is
+other named flag (and, folded the same way, the overworld's chests and the areas visited). A group's switch (Confirm on its line, or a click on its value) does all of it, or undoes it when it is
 done; open (Right, or a click on its name), it lists its chapters' steps, its chests, the items it gives and its flags,
 each set by hand, so a group can be left part done. Its line says **Done**, **Part done** or **Not done** from the values
 read (its chapters' steps, its flags and the chests it opens; not its items).
@@ -57,7 +61,7 @@ the game lets the temples be done in any order.
 | Hyrule Castle | Goto_HyruleCastle | HyruleCastle | Zelda's Letter, Zelda's Lullaby |
 | Dodongo's Cavern | Get_StoneOfFire | DodongoCavern, KingDodongo | Saria's Song, Goron's Bracelet, Goron's Ruby |
 | Jabu-Jabu's Belly | Get_StoneOfWater | InsideJabuJabuBelly, Barinade | Zora's Sapphire |
-| Door of Time | DoorOfTime | DoorOfTime | Ocarina of Time, Song of Time, Master Sword |
+| Door of Time | DoorOfTime | DoorOfTime, TimeTemple | Ocarina of Time, Song of Time, Master Sword |
 | Forest Temple | SageOfForest | ForestTemple, PhantomGanon | Hookshot, Minuet of Forest, Forest Medallion, Prelude of Light |
 | Fire Temple | SageOfFire | FireTemple, Volvagia | Goron Tunic, Bolero of Fire, Fire Medallion |
 | Ice Cavern | SageOfWater, to Step05 | IceCavern | Iron Boots, Zora Tunic, Serenade of Water |
@@ -65,9 +69,9 @@ the game lets the temples be done in any order.
 | Bottom of the Well | SageOfShadow, to GetGlassTruth | BottomOfTheWell | Lens of Truth |
 | Shadow Temple | SageOfShadow | ShadowTemple, BongoBongo | Nocturne of Shadow, Shadow Medallion |
 | Gerudo Fortress | SageOfSpirit, to Step03 | GerudoFortress, GerudoValley | Gerudo's Card |
-| Spirit Temple (child) | SageOfSpirit, to Step07_00 | | Requiem of Spirit, Silver Gauntlets |
+| Spirit Temple (child) | SageOfSpirit, to Step07_00 | DesertColossus | Requiem of Spirit, Silver Gauntlets |
 | Spirit Temple (adult) | SageOfSpirit | SpiritTemple, Twinrova | Mirror Shield, Spirit Medallion |
-| Ganon's Castle | AllSage | InsideGanonCastle | Light Medallion, Light Arrow |
+| Ganon's Castle | AllSage | InsideGanonCastle, GanonCastle | Light Medallion, Light Arrow |
 | Ganon | Defeat_Ganon, EscapeFromCrumblingGanonCastle | FinalBattleField, DungeonBossGanon | |
 
 The side quests are groups of their own chapters, which no story group moves: Epona (`Get_Epona`, Epona's Song),

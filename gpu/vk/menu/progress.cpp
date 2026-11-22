@@ -37,7 +37,7 @@ struct Line {
     const char* text = nullptr;    // (a heading's)
 };
 std::vector<Line> lines;
-std::vector<char> open_groups;   // (a group folded open: the groups, then the overworld's chests, then the rest)
+std::vector<char> open_groups;   // (a group folded open: the groups, then the overworld's chests, the areas, the rest)
 int choice = 0, first_line = 0, rows_shown = 1;
 bool asking = false;             // (leaving with changes: keep them or put them back)
 unsigned seen_version = ~0u;
@@ -50,7 +50,7 @@ void build_lines() {
     const int n = hos_progress_groups();
     const ProgressCatalog* cat = hos_progress_catalog();
     if (!cat || !n) return;
-    if ((int)open_groups.size() != n + 2) open_groups.assign(n + 2, 0);
+    if ((int)open_groups.size() != n + 3) open_groups.assign(n + 3, 0);
     for (int side = 0; side < 2; side++) {
         lines.push_back({kHeading, -1, 0, nullptr, nullptr, false, side ? "Side quests" : "Story"});
         for (int g = 0; g < n; g++) {
@@ -78,10 +78,16 @@ void build_lines() {
             l.flag = hos_progress_group_chest(n, i, &l.item, &l.where, &matters);
             lines.push_back(l);
         }
+    auto visit = [&](uint32_t f) { return !strncmp(progress_flag_name(cat, &cat->flags[f]), "IsVisitLocation.", 16); };
     lines.push_back({kOtherGroup, n + 1});
-    if (is_open(n + 1))   // (every other named flag of a slot's save: Bools, Ints and Enums)
+    if (is_open(n + 1))   // (the areas' title cards seen, the overworld's: a dungeon's is its group's)
         for (uint32_t f = 0; f < cat->nflags; f++)
-            if (cat->flags[f].name && cat->flags[f].kind != PROGRESS_BOOL64 && hos_progress_flag_group(f) < 0) lines.push_back({kFlag, -1, f});
+            if (cat->flags[f].name && visit(f) && hos_progress_flag_group(f) < 0) lines.push_back({kFlag, -1, f});
+    lines.push_back({kOtherGroup, n + 2});
+    if (is_open(n + 2))   // (every other named flag of a slot's save: Bools, Ints and Enums)
+        for (uint32_t f = 0; f < cat->nflags; f++)
+            if (cat->flags[f].name && cat->flags[f].kind != PROGRESS_BOOL64 && hos_progress_flag_group(f) < 0 && !visit(f))
+                lines.push_back({kFlag, -1, f});
     choice = std::clamp(choice, 0, std::max(0, (int)lines.size() - 1));
 }
 
@@ -131,7 +137,7 @@ void line_text(const ProgressCatalog* cat, const Line& l, std::string* name, std
         return;
     }
     case kOtherGroup:
-        *name = l.group == hos_progress_groups() ? "Overworld chests" : "Other flags";
+        *name = l.group == hos_progress_groups() ? "Overworld chests" : l.group == hos_progress_groups() + 1 ? "Areas visited (title cards)" : "Other flags";
         *value = "";
         return;
     case kChapter:

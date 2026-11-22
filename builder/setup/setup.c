@@ -39,6 +39,7 @@ static volatile LONG g_percent = -1;
 static DWORD g_http_status;   /* (the last answer: 0 when the server was not reached) */
 static wchar_t g_cmdline[2048];
 static wchar_t g_app[MAX_PATH];   /* (LongshotBuilder\ beside this setup, the builder its zip carries) */
+static wchar_t g_bundled[MAX_PATH];   /* (tools\ beside this setup: an offline builder's zip has the tools' archives there) */
 static HbHome g_home;
 static int g_home_ok;
 /* (RecompLauncher) --cli <make_game.py's options>: no window, the builder's lines on this process's stdout and stderr, its exit code
@@ -635,6 +636,8 @@ static DWORD WINAPI work(LPVOID unused) {
         char head[256];
         snprintf(head, sizeof head, "tag %s\nrun LongshotBuilder/LongshotBuilder.exe\n", version);
         mem_sink(&man, head, (DWORD)strlen(head));
+        wcscpy(slash + 1, L"tools");
+        wcscpy(g_bundled, list);
         wcscpy(slash + 1, L"LongshotBuilder");
         wcscpy(g_app, list);
     }
@@ -705,7 +708,20 @@ static DWORD WINAPI work(LPVOID unused) {
                 continue;
             }
             char have[65] = "";
-            if (!(GetFileAttributesW(zip) != INVALID_FILE_ATTRIBUTES && file_sha256(zip, have) && !strcmp(have, p->sha))) {
+            int ready = GetFileAttributesW(zip) != INVALID_FILE_ATTRIBUTES && file_sha256(zip, have) && !strcmp(have, p->sha);
+            /* (an offline builder (scripts/builder_package.py zip --offline): the zip carries each tool's archive as
+               tools\<sha256>.zip beside this setup. One whose checksum is the line's is unpacked from there, and nothing is
+               downloaded; one that differs is ignored, and the tool downloaded as from any other zip) */
+            if (!ready && g_bundled[0]) {
+                wchar_t bundled[MAX_PATH];
+                if (swprintf(bundled, MAX_PATH, L"%ls\\%ls.zip", g_bundled, wsha) > 0 &&
+                    GetFileAttributesW(bundled) != INVALID_FILE_ATTRIBUTES && file_sha256(bundled, have) && !strcmp(have, p->sha)) {
+                    status(L"Part %d of %d: carried by this offline Builder", i + 1, nparts);
+                    wcscpy(zip, bundled);
+                    ready = 1;
+                }
+            }
+            if (!ready) {
                 wchar_t part[MAX_PATH];
                 home_path(part, L"%ls.part", zip);
                 int got = 0;

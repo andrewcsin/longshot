@@ -156,3 +156,21 @@ OUT=$B/Longshot-$VERSION-x86_64.AppImage
 rm -f "$OUT"
 ARCH=x86_64 APPIMAGE_EXTRACT_AND_RUN=1 "$DEPS/appimagetool" --runtime-file "$DEPS/runtime-x86_64" --comp zstd "$APPDIR" "$OUT"
 echo "$OUT: $(du -h "$OUT" | cut -f1)"
+
+# ---- the offline AppImage: the same, with each build tool of tools.lock's linux-x64 lines at its dest inside, where
+# builder/linux/linux_tools.py looks first: it downloads nothing, and the Longshot Launcher can import it. OFFLINE=0: not made
+if [ "${OFFLINE:-1}" != 0 ]; then
+    mapfile -t DESTS < <("$PY" -I -c 'import sys; sys.path.insert(0, "scripts"); import tools
+print("\n".join(t.dest for t in tools.of_system(tools.load(), "linux-x64")))')
+    for d in "${DESTS[@]}"; do
+        [ ! -e "$APPDIR/$d" ] || { echo "appimage.sh: $d is in the AppDir already: not the place for a tool"; exit 1; }
+        [ -d "$TOOLS/$d" ] || { echo "appimage.sh: $TOOLS has no $d"; exit 1; }
+        mkdir -p "$(dirname "$APPDIR/$d")"
+        cp -a "$TOOLS/$d" "$APPDIR/$d"
+    done
+    OFF=$B/Longshot-$VERSION-offline-x86_64.AppImage
+    rm -f "$OFF"
+    ARCH=x86_64 APPIMAGE_EXTRACT_AND_RUN=1 "$DEPS/appimagetool" --runtime-file "$DEPS/runtime-x86_64" --comp zstd "$APPDIR" "$OFF"
+    for d in "${DESTS[@]}"; do rm -rf "${APPDIR:?}/$d"; done
+    echo "$OFF: $(du -h "$OFF" | cut -f1)"
+fi

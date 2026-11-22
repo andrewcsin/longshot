@@ -14,7 +14,8 @@
 #    every file; one that is not stops the run). Its run passed every check of the commit, so the build checks that ship
 #    no file are not run again. Its files are not reused: each carries its version (the AppImage's VERSION, the zip's
 #    VERSION and builder), and a release never ships a file that names another version.
-# 2. linux, windows: Longshot-<v>-x86_64.AppImage and LongshotBuilder-<v>-windows-x64.zip (build-linux.yml, build-windows.yml).
+# 2. linux, windows: Longshot-<v>-x86_64.AppImage and LongshotBuilder-<v>-windows-x64.zip (build-linux.yml, build-windows.yml),
+#    and each one's offline builder, with every build tool inside (-offline-x86_64.AppImage, -windows-x64-offline.zip).
 # 3. publish: SHA256SUMS over the files and tools.lock, SHA256SUMS.sig (the release key), the notes (git-cliff, cliff.toml),
 #    then a draft release with every file, published last: until then no launcher sees it. A nightly also prunes the
 #    nightlies past the newest 5. Nothing is committed back to the repository.
@@ -213,6 +214,7 @@ jobs:
           cp tools.lock files/
           ls -l files
           test -f "files/Longshot-$TAG-x86_64.AppImage" && test -f "files/LongshotBuilder-$TAG-windows-x64.zip"
+          test -f "files/Longshot-$TAG-offline-x86_64.AppImage" && test -f "files/LongshotBuilder-$TAG-windows-x64-offline.zip"
       - name: SHA256SUMS, signed
         env:
           SEALED: ${{ secrets.RELEASE_SIGNING_KEY_SEALED }}

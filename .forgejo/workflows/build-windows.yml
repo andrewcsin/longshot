@@ -178,6 +178,10 @@ jobs:
           mkdir -p dist
           python -I scripts/builder_package.py zip "$RUNNER_TEMP/package" "$TAG" --setup "$RUNNER_TEMP/LongshotBuilder-Setup.exe" \
             --out "dist/LongshotBuilder-$TAG-windows-x64.zip"
+          # (the offline builder: the same, with tools.lock's windows-x64 archives in its tools\, which its setup unpacks
+          # from there and the Longshot Launcher imports: nothing downloaded on the player's PC)
+          python -I scripts/builder_package.py zip "$RUNNER_TEMP/package" "$TAG" --setup "$RUNNER_TEMP/LongshotBuilder-Setup.exe" \
+            --offline "$RUNNER_TEMP/tools-cache" --out "dist/LongshotBuilder-$TAG-windows-x64-offline.zip"
           ls -l dist
 
       # (what a Windows build gave and a Linux one could quietly lose: the setup's icon, manifest and version (windres),

@@ -89,6 +89,19 @@ options. `--check` only checks your game's version; `--log <file>` saves the bui
 (translating, the button prompts, preparing the shaders), so the PC stays usable while it builds. To build from a clone of this repository, see the
 [developer setup](../dev/setup.md).
 
+### Building with no internet
+
+The builder downloads its build tools (the compiler and the libraries the game links with) the first time it builds,
+about 200 MB on Linux and 250 MB on Windows. Each release also has an **offline** builder that already holds them, so it
+downloads nothing:
+
+- Linux: `Longshot-<version>-offline-x86_64.AppImage`, used like the AppImage above.
+- Windows: `LongshotBuilder-<version>-windows-x64-offline.zip`. Unpack the whole zip, its `tools` folder too, then run
+  `LongshotBuilder.exe`.
+
+Download it on a PC that's online and copy it over. The Longshot Launcher can import it as well, to install that version
+without downloading.
+
 ## Linux: faster GPU memory (/dev/udmabuf)
 
 Longshot imports GPU memory fastest through the kernel's `udmabuf` device. Without access to it the game warns, on

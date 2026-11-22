@@ -19,7 +19,9 @@ data is involved. Python's standard library only.
     python -I scripts/builder_package.py zip <package folder> <version> --setup <setup exe> --out <zip>
         LongshotBuilder-<version>-windows-x64.zip: LongshotBuilder.exe (the setup), LongshotBuilder\\ (the package),
         tools.lock, VERSION and recomplauncher.json (RecompLauncher reads it at the top, as it is). Deterministic: the
-        same files give the same bytes
+        same files give the same bytes. --offline <cache>: LongshotBuilder-<version>-windows-x64-offline.zip, the same
+        with every tool of tools.lock's windows-x64 lines in tools\\<sha256>.zip, so its setup downloads nothing (and the
+        Longshot Launcher can import it)
 """
 import argparse
 import importlib.util
@@ -124,13 +126,19 @@ def state_list(tools):
     return 0
 
 
-def make_zip(package_dir, version, setup, out):
+def make_zip(package_dir, version, setup, out, offline=None):
+    """The release zip; offline (a tools download cache): the offline builder, with each of tools.lock's windows-x64 archives
+    as tools/<sha256>.zip, checked by its SHA-256 and size, which the setup unpacks from there instead of downloading it
+    (builder/setup/setup.c)"""
     entries = {"LongshotBuilder.exe": setup, "tools.lock": os.path.join(ROOT, "tools.lock"),
                "recomplauncher.json": os.path.join(ROOT, "recomplauncher.json"), "VERSION": (version + "\n").encode(),
                # (the release again where the builder and the game read it: Runner.cs's Version, nx2/version.py's release(),
                # and through them the game folder's longshot_version.txt and the first line of longshot_log.txt)
                "LongshotBuilder/tools/version.txt": (version + "\n").encode()}
     entries.update(("LongshotBuilder/" + rel, full) for rel, full in helpers.walk_files(package_dir))
+    if offline:
+        for t in tools.of_system(tools.load(), "windows-x64"):
+            entries["tools/%s.zip" % t.sha256] = tools.fetch(t, offline)
     helpers.write_zip(out, entries)
     print("%s: %d files, %d MB" % (out, len(entries), os.path.getsize(out) >> 20))
     return 0
@@ -154,9 +162,10 @@ def main():
     s.add_argument("version")
     s.add_argument("--setup", required=True)
     s.add_argument("--out", required=True)
+    s.add_argument("--offline", metavar="CACHE", help="the offline builder: every tool inside (downloaded into CACHE first)")
     a = p.parse_args()
     if a.cmd == "zip":
-        return make_zip(a.package, a.version, a.setup, a.out)
+        return make_zip(a.package, a.version, a.setup, a.out, a.offline)
     return {"llvm-mingw": llvm_mingw, "package": package}[a.cmd](a)
 
 

@@ -21,6 +21,8 @@ One Forgejo release of MagicBeanDev/Longshot: a tag, a page with the notes, and 
 |---|---|
 | `LongshotBuilder-<v>-windows-x64.zip` | the Windows builder: the setup as `LongshotBuilder.exe`, the builder and Longshot's sources in `LongshotBuilder\`, the prebuilt third-party objects, `tools.lock`, `VERSION`, `recomplauncher.json` |
 | `Longshot-<v>-x86_64.AppImage` | the Linux builder: the builder, its Python, Longshot's sources, the prebuilt third-party objects, `tools.lock`, `recomplauncher.json` |
+| `LongshotBuilder-<v>-windows-x64-offline.zip` | the offline Windows builder: the zip above with each of `tools.lock`'s Windows archives as `tools\<sha256>.zip`, which its setup unpacks from there (`builder_package.py zip --offline`) |
+| `Longshot-<v>-offline-x86_64.AppImage` | the offline Linux builder: the AppImage above with each of `tools.lock`'s Linux tools at its dest inside, where `linux_tools.py` looks first (`appimage.sh`; `OFFLINE=0` skips it) |
 | `tools.lock` | the build tools the builders download ([tools.lock](#toolslock)) |
 | `SHA256SUMS`, `SHA256SUMS.sig` | each file's SHA-256 (`sha256sum` format), and its signature by the release key |
 

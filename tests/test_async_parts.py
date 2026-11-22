@@ -3,20 +3,25 @@ thread (RX_VK_ASYNC=1), a readback of GPU results waits for the submits handed o
 that writes its range back; and a texture's texels go to guest memory by a job in its place among the jobs. No game or GPU
 required.
 
-Cuts the real async_catch_up and async_texels_to_guest out of vk_replay.cpp and runs them against a stand-in hand-over queue
-and a stand-in replay thread that finishes the jobs one by one:
+Cuts the real async_catch_up and async_texels_to_guest out of vk_replay.cpp and runs them against a stand-in hand-over queue,
+a stand-in replay thread that finishes the jobs one by one on its own, waiter or not, telling the waiters as
+replay_thread_main does, and the render thread's wait_queue_empty (every job handed over before it done; it takes q_mu):
 
   - nothing handed over and not done: no wait;
-  - the jobs after the last submit are not waited for while nothing is stopped;
+  - the jobs after the last submit are not waited for while nothing is stopped; jobs finished while nobody waited: no wait;
   - with a queue stopped at a wait, every job handed over before the read is (its signal or present may let it on);
   - with a queue stopped at an event stored in guest memory, the whole queue's catch-up (wait_queue_empty), and false;
-  - the texels' job is handed over after what came before the read and waited for, the frame gate opened up to it.
+  - the texels' job is handed over after what came before the read and waited for, the frame gate opened up to it; a
+    wakeup for a job before it does not end its wait; done at its hand-over, before its reader looks, it is not waited for;
+  - reads racing the replay end, each after its own work (a watchdog fails a wait that does not end).
 
-Then reads the source: invalidate catches up with RX_VK_ASYNC_PARTS and waits for the write-back after it, the texture path
-writes the texels back by the job and not under replay_mu itself, the replay thread runs that job and tells the waiters
-at each job done, enqueue numbers the jobs and notes the last submit, and the switch is off by default (an attempt: =1 on)
-and only with RX_VK_ASYNC=1, its row saying so. Off (unset, as the read in fresh processes shows), invalidate takes main's
-path: its catch-ups and texel write-back are main's lines, each in the branch without the switch.
+Then cuts invalidate's texture-storage path and runs it: with RX_VK_ASYNC_PARTS the texels go by the job, the reading thread
+waits for no queue and takes no replay_mu; off, main's: the whole queue, then the texels under replay_mu.
+
+Then reads the source: invalidate catches up with RX_VK_ASYNC_PARTS and waits for the write-back after it, the replay thread
+runs the texels' job and tells the waiters at each job done, enqueue numbers the jobs and notes the last submit, and the
+switch is off by default (an attempt: =1 on) and only with RX_VK_ASYNC=1, its row saying so. Off (unset, as the read in
+fresh processes shows), invalidate's buffer readback takes main's path.
 
 python -I -B tests/test_async_parts.py [--cxx g++]
 """
@@ -49,7 +54,7 @@ FIXTURE = r"""
 #define CHECK(x) do { if (!(x)) { std::fprintf(stderr, "FAIL:%d %s\n", __LINE__, #x); std::exit(1); } } while (0)
 // (the hand-over queue's state, as vk_replay.cpp has it; q_mu guards it)
 std::mutex q_mu;
-std::condition_variable q_cv, q_reached;
+std::condition_variable q_cv, q_reached, q_idle;
 uint64_t q_handed = 0, q_done = 0, q_last_submit = 0, gate_upto = 0;
 int q_reach_waiters = 0;
 struct { int64_t demands = 0; } gate_st;
@@ -57,80 +62,200 @@ bool gate = false;
 bool gate_on() { return gate; }
 std::atomic<int> blocked_n{0};
 std::atomic<bool> ev_wait_in_memory{false};
-thread_local int64_t async_real_waits = 0;
+thread_local int64_t async_real_waits = 0;   // (a counter of vk_replay.cpp's the cut code adds to)
+// (the render thread's wait_queue_empty, as vk_replay.cpp's: every job handed over before the call done, nothing forced; it
+// takes q_mu itself)
 int queue_empties = 0;
-void wait_queue_empty() { queue_empties++; }
-enum JobKind { JOB_SUBMIT, JOB_TEXELS_TO_GUEST };
+void wait_queue_empty() {
+    std::unique_lock lk(q_mu);
+    queue_empties++;
+    const uint64_t upto = q_handed;
+    q_idle.wait(lk, [upto] { return q_done >= upto; });
+}
+enum JobKind { JOB_SUBMIT, JOB_OTHER, JOB_TEXELS_TO_GUEST };
 struct Job {
     JobKind kind;
     uint64_t rb_gpu = 0, rb_size = 0;
 };
 std::vector<Job> handed;
+// (the replay thread: on its own, it finishes the jobs handed over one by one up to `allow`, whether a reader waits or not,
+// and at each tells the waiters as replay_thread_main does: q_done moved, q_idle always, q_reached while one waits.
+// step_us: its time a job, 0 a yield)
+std::atomic<uint64_t> allow{0};
+std::atomic<int> step_us{0};
+std::atomic<bool> stop{false}, done_at_hand_over{false};
+void job_done() {   // (q_mu held)
+    q_done++;
+    q_idle.notify_all();
+    if (q_reach_waiters) q_reached.notify_all();
+}
+void replay_stand_in() {
+    while (!stop) {
+        if (step_us) std::this_thread::sleep_for(std::chrono::microseconds(step_us.load()));
+        else std::this_thread::yield();
+        std::lock_guard lk(q_mu);
+        if (q_done < allow && q_done < q_handed) job_done();
+    }
+}
+uint64_t hand_over(JobKind kind, int n = 1) {   // (the game's threads: submits and other jobs, numbered as enqueue numbers them)
+    std::lock_guard lk(q_mu);
+    for (int i = 0; i < n; i++) {
+        handed.push_back({kind});
+        q_handed++;
+        if (kind == JOB_SUBMIT) q_last_submit = q_handed;
+    }
+    return q_handed;
+}
 uint64_t enqueue(Job&& j) {   // (vk_replay.cpp's: numbered in the order handed over)
     std::lock_guard lk(q_mu);
     handed.push_back(j);
-    return ++q_handed;
+    const uint64_t seq = ++q_handed;
+    // (the replay thread takes the job and is done with it before its reader looks: no waiter is told)
+    if (done_at_hand_over)
+        while (q_done < seq) job_done();
+    return seq;
 }
-// (the replay thread: finishes the jobs one by one, up to `allow`, while a reader waits for it, and tells the waiters at each,
-// as replay_thread_main does. Only while one waits: what each case waited for is then exactly what it found done)
-std::atomic<uint64_t> allow{0};
-std::atomic<bool> stop{false};
-void replay_stand_in() {
-    while (!stop) {
-        std::this_thread::sleep_for(std::chrono::milliseconds(2));
-        std::lock_guard lk(q_mu);
-        if (q_reach_waiters && q_done < allow && q_done < q_handed) {
-            q_done++;
-            if (q_reach_waiters) q_reached.notify_all();
-        }
-    }
+uint64_t done_now() {
+    std::lock_guard lk(q_mu);
+    return q_done;
+}
+void until_done(uint64_t n) {
+    while (done_now() < n) std::this_thread::sleep_for(std::chrono::milliseconds(1));
+}
+std::atomic<bool> finished{false};
+void watchdog() {   // (a wait that does not end: a lost wakeup, a lock taken twice, or a wait for work never done)
+    for (int i = 0; i < 3000 && !finished; i++) std::this_thread::sleep_for(std::chrono::milliseconds(10));
+    if (finished) return;
+    std::fprintf(stderr, "FAIL: a wait did not end in 30 s (a lost wakeup, a lock taken twice, or a wait for work never done)\n");
+    std::fflush(stderr);
+    std::_Exit(1);
 }
 /* CATCH_UP */
 /* TEXELS */
 int main() {
+    std::thread(watchdog).detach();
     std::thread replay(replay_stand_in);
-    // nothing handed over and not done: no wait
-    CHECK(async_catch_up() && async_real_waits == 0);
-    // submits 1 and 2, then a present (3): the read waits for the submits, not for the present after them
-    {
-        std::lock_guard lk(q_mu);
-        q_handed = 3, q_last_submit = 2;
-    }
-    allow = 3;
+    // nothing handed over and not done: no wait (the replay may finish nothing: allow 0)
     CHECK(async_catch_up());
-    {
-        std::lock_guard lk(q_mu);
-        CHECK(q_done >= 2 && q_done <= 3 && async_real_waits == 1 && q_reach_waiters == 0);
-    }
+    // submits 1 and 2, then a present (3): the read waits for the submits, not for the present after them (the replay may
+    // finish the submits only: a wait for 3 would not end)
+    CHECK(hand_over(JOB_SUBMIT, 2) == 2 && hand_over(JOB_OTHER) == 3);
+    allow = 2;
+    CHECK(async_catch_up() && done_now() == 2);
+    // finished while nobody waited (no waiter told): nothing to wait for
+    allow = 3;
+    until_done(3);
+    CHECK(async_catch_up() && done_now() == 3);
     // a queue stopped at a wait: every job handed over before the read (4 and 5 are not submits)
-    {
-        std::lock_guard lk(q_mu);
-        q_handed = 5;
-    }
+    CHECK(hand_over(JOB_OTHER, 2) == 5);
     blocked_n = 1;
     allow = 5;
-    CHECK(async_catch_up());
-    {
-        std::lock_guard lk(q_mu);
-        CHECK(q_done == 5 && async_real_waits == 2);
-    }
+    CHECK(async_catch_up() && done_now() == 5);
     blocked_n = 0;
-    // a queue stopped at an event in guest memory: the whole queue, and false
+    // a queue stopped at an event in guest memory: its submits, then the whole queue (the submit 6 and the job 7), and false
+    CHECK(hand_over(JOB_SUBMIT) == 6 && hand_over(JOB_OTHER) == 7);
     ev_wait_in_memory = true;
-    CHECK(!async_catch_up() && queue_empties == 1 && async_real_waits == 2);
+    allow = 7;
+    CHECK(!async_catch_up() && queue_empties == 1 && done_now() == 7);
     ev_wait_in_memory = false;
     // the texels' job: handed over after what came before, waited for, the frame gate opened up to it
     gate = true;
-    allow = 6;
+    allow = 8;
     async_texels_to_guest(0x1000, 0x200);
     {
         std::lock_guard lk(q_mu);
-        CHECK(handed.size() == 1 && handed[0].kind == JOB_TEXELS_TO_GUEST && handed[0].rb_gpu == 0x1000 && handed[0].rb_size == 0x200);
-        CHECK(q_done == 6 && q_handed == 6 && gate_upto == 6 && gate_st.demands == 1 && async_real_waits == 3);
+        CHECK(handed.back().kind == JOB_TEXELS_TO_GUEST && handed.back().rb_gpu == 0x1000 && handed.back().rb_size == 0x200);
+        CHECK(q_done == 8 && q_handed == 8 && gate_upto == 8 && gate_st.demands == 1 && q_reach_waiters == 0);
+    }
+    gate = false;
+    // two jobs after the last submit (9, 10), then the texels' job (11), the replay 20 ms a job: the catch-up does not wait for
+    // 9 and 10, the texels' wait does, and the wakeups at 9 and 10 do not end it
+    CHECK(hand_over(JOB_OTHER, 2) == 10);
+    step_us = 20000;
+    allow = 11;
+    async_texels_to_guest(0x2000, 0x100);
+    CHECK(done_now() == 11);
+    step_us = 0;
+    // the texels' job done at its hand-over, before its reader looks again: not waited for, no demand on the frame gate
+    gate = true;
+    done_at_hand_over = true;
+    allow = 12;
+    async_texels_to_guest(0x3000, 0x100);
+    {
+        std::lock_guard lk(q_mu);
+        CHECK(q_done == 12 && gate_upto == 8 && gate_st.demands == 1 && q_reach_waiters == 0);
+    }
+    done_at_hand_over = false;
+    gate = false;
+    // reads racing the replay, which runs on its own: each ends, after its own work
+    allow = ~0ull;
+    for (int i = 0; i < 200; i++) {
+        const uint64_t s = hand_over(JOB_SUBMIT);
+        CHECK(async_catch_up() && done_now() >= s);
+        async_texels_to_guest(0x4000, 0x100);
+        CHECK(done_now() >= s + 1);
     }
     stop = true;
     replay.join();
+    finished = true;
     std::printf("PASS: a readback waits for the submits before it, the stopped work's jobs too, and its texels' own job\n");
+    return 0;
+}
+"""
+
+# (invalidate's texture-storage path, cut from the source after its own reads of the switch and of unforced, run against
+# counting stand-ins: what it waits for, on which thread the texels are written back, and whether it takes replay_mu)
+TAIL_FIXTURE = r"""
+#include <atomic>
+#include <chrono>
+#include <cstdint>
+#include <cstdio>
+#include <cstdlib>
+#include <mutex>
+#define CHECK(x) do { if (!(x)) { std::fprintf(stderr, "FAIL:%d %s\n", __LINE__, #x); std::exit(1); } } while (0)
+bool parts = false, unforced = false;   // (invalidate's, read before the cut: RX_VK_ASYNC_PARTS; the render thread is not unforced)
+bool written = false, written_after = false;
+int written_asks = 0, catch_ups = 0, settles = 0, empties = 0, texels_jobs = 0, flushes = 0, flushes_locked = 0, locks = 0;
+bool texture_gpu_written_in(uint64_t, uint64_t) { return written_asks++ ? written_after : written; }
+bool replay_behind() { return true; }
+bool tex_pages_any(uint64_t, uint64_t) { return true; }
+bool tex_live_any(uint64_t, uint64_t) { return true; }
+bool async_on() { return true; }
+void readback_fell_back(int = 0) {}
+void logf(const char*, ...) {}
+bool async_catch_up() { catch_ups++; return true; }
+void sync_settle() { settles++; }
+void wait_queue_empty() { empties++; }
+void async_texels_to_guest(uint64_t, uint64_t) { texels_jobs++; }
+struct ReplayMu {
+    bool held = false;
+    void lock() { held = true, locks++; }
+    void unlock() { held = false; }
+} replay_mu;
+int texture_flush_to_guest(uint64_t, uint64_t) { flushes++, flushes_locked += replay_mu.held; return 0; }
+void texture_tail(uint64_t gpu, uint64_t size) {
+/* TAIL */
+}
+void run(bool p, bool w, bool w_after) {
+    parts = p, written = w, written_after = w_after;
+    written_asks = catch_ups = settles = empties = texels_jobs = flushes = flushes_locked = locks = 0;
+    texture_tail(0x1000, 0x100);
+}
+int main() {
+    // RX_VK_ASYNC_PARTS, textures the GPU wrote there: the texels by the replay thread's job; the reading thread waits for no
+    // queue and takes no replay_mu
+    run(true, true, true);
+    CHECK(texels_jobs == 1 && catch_ups == 0 && empties == 0 && settles == 0 && locks == 0 && flushes == 0);
+    // none written yet, the replay behind: caught up to the read's place first, then the job
+    run(true, false, true);
+    CHECK(catch_ups == 1 && texels_jobs == 1 && empties == 0 && locks == 0 && flushes == 0);
+    // still none after the catch-up: nothing to write back
+    run(true, false, false);
+    CHECK(catch_ups == 1 && texels_jobs == 0 && locks == 0 && flushes == 0);
+    // off, main's: the whole queue twice (the render thread is not unforced), then the texels here, under replay_mu
+    run(false, false, true);
+    CHECK(empties == 2 && catch_ups == 0 && texels_jobs == 0 && settles == 0 && flushes == 1 && flushes_locked == 1);
+    std::printf("PASS: a readback over a texture's storage: the texels by the replay thread's job, or main's way when off\n");
     return 0;
 }
 """
@@ -230,9 +355,10 @@ def main():
          "a readback with RX_VK_ASYNC_PARTS does not catch up to its place first")
     need(inv.index("else if (parts) async_catch_up();") < inv.index("wait_recorded_part(part, UINT64_MAX, &ok)"),
          "the catch-up does not come before the write-back's wait")
-    need("if (parts) async_texels_to_guest(gpu, size);" in inv and "if (parts) return;" in inv and
-         inv.index("if (parts) return;") < inv.rindex("texture_flush_to_guest(gpu, size);"),
-         "a texture's texels with RX_VK_ASYNC_PARTS are written back on the game's thread, not by the replay thread's job")
+    # (its texture-storage path, from its first look at the textures there to its end, run: RX_VK_ASYNC_PARTS's way and main's)
+    tail_at = "\n    if (!texture_gpu_written_in(gpu, size)) {\n"
+    need(inv.count(tail_at) == 1, "invalidate's texture-storage path is not where it was")
+    compiled(a.cxx, "async_parts_texture", TAIL_FIXTURE.replace("/* TAIL */", inv[inv.index(tail_at):inv.rindex("}")]))
     thread = block(replay, "void replay_thread_main() {")
     need("case JOB_TEXELS_TO_GUEST: {" in thread and "texture_flush_to_guest(j.rb_gpu, j.rb_size);" in thread,
          "the replay thread does not write the texels back at their job")
@@ -247,18 +373,10 @@ def main():
     rows = (ROOT / "gpu" / "vk" / "switches.def").read_text(encoding="utf-8")
     need('SW(RX_VK_ASYNC_PARTS, attempt, bool, "off: ' in rows, "RX_VK_ASYNC_PARTS's row is not an attempt, off when unset")
     # (off, the default: main's path. The buffer readback's wait as before, w = !behind || exact (tests/test_readback_part.py
-    # runs that choice with parts false); a texture's two catch-ups main's line, and its texels written back here under
-    # replay_mu, after the one return the switch takes)
+    # runs that choice with parts false); a texture's, run above)
     need("w = !behind || exact || parts;" in inv and "if (exact) wait_queue_empty(), readback_fell_back(3);\n"
          "                    else if (parts) async_catch_up();\n                }" in inv,
          "off, a readback does not wait as main's does")
-    main_catch_up = "else unforced ? sync_settle() : wait_queue_empty();"
-    need(inv.count("if (parts) async_catch_up();\n        " + main_catch_up) == 1 and
-         inv.count("if (parts) async_texels_to_guest(gpu, size);\n        " + main_catch_up) == 1,
-         "off, a texture's catch-ups are not main's")
-    need("if (parts) return;   // (written back on the replay thread: async_texels_to_guest)\n"
-         "    std::lock_guard lk(replay_mu);\n    texture_flush_to_guest(gpu, size);" in inv,
-         "off, a texture's texels are not written back under replay_mu on the reading thread, as main's")
     print("PASS: RX_VK_ASYNC_PARTS")
 
 

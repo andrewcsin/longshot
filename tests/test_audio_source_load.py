@@ -51,7 +51,11 @@ void hos_log(const char *fmt, ...) {
     strcat(logged, "\n");
 }
 static uint64_t mapped_from = GUEST;
-int hos_mem_region(uint64_t addr, uint64_t size) { return addr >= mapped_from && addr + size <= GUEST + sizeof guest; }
+static uint64_t asked_most;   /* (the most memory a search asked about) */
+int hos_mem_region(uint64_t addr, uint64_t size) {
+    if (size > asked_most) asked_most = size;
+    return addr >= mapped_from && addr + size <= GUEST + sizeof guest;
+}
 void hos_audio_source_load(void);
 int hos_audio_source_of(uint64_t data, uint32_t *crc);
 const char *hos_audio_source_name(int cls);
@@ -84,13 +88,16 @@ int main(int argc, char **argv) {
            strstr(logged, "ocarina 2") && strstr(logged, "pick-ups 0") && strstr(logged, "low health 1"));
     assert(strstr(logged, "Item_Broken.bars.zs is not read as a sound archive"));
     assert(!strstr(logged, "Player_Adult"));                          /* an archive nothing is classed from is not opened */
+    asked_most = 0;
+    assert(hos_audio_source_of(GUEST + 0x30000, &crc) == -1);              /* a streamed sound's buffer */
+    assert(asked_most <= 0x280);   /* looked at only where a first channel can start, not 64 KB of memory a buffer */
     /* Npc_Navi in the game's memory: SE_Navi_LockOn at 0x200, SE_Navi_FlyApproach (2 channels) at 0x2000, a cutscene's at 0x6000 */
     assert(hos_audio_source_of(bars + 0x200 + 0x80, &crc) == AUDIO_SOURCE_TARGET && crc == 0xb2db631e);
+    assert(hos_audio_source_of(bars + 0x2000 + 0xc0 + 0x1c40, &crc) == -1);   /* a later channel before its wave's first: too far */
     assert(hos_audio_source_of(bars + 0x2000 + 0xc0, &crc) == AUDIO_SOURCE_NAVI_SOUND && crc == 0x7da57872);
-    assert(hos_audio_source_of(bars + 0x2000 + 0xc0 + 0x1c40, &crc) == AUDIO_SOURCE_NAVI_SOUND);   /* its second channel */
+    assert(hos_audio_source_of(bars + 0x2000 + 0xc0 + 0x1c40, &crc) == AUDIO_SOURCE_NAVI_SOUND);   /* its second channel: from the first's header */
     assert(hos_audio_source_of(bars + 0x6000 + 0x80, &crc) == AUDIO_SOURCE_NONE && crc == 0xa4a6a6ef);   /* found, not classed */
     assert(hos_audio_source_of(bars + 0x200 + 0x80 + 0x40, &crc) == -1);   /* the middle of a sound: no asset's start */
-    assert(hos_audio_source_of(GUEST + 0x30000, &crc) == -1);              /* a streamed sound's buffer */
     assert(hos_audio_source_of(0, &crc) == -1);
     assert(hos_audio_source_of(GUEST + 0x40, &crc) == -1);                 /* too near the start of the mapped memory to have a header */
     mapped_from = bars + 0x200;                                            /* memory mapped from the header on: still found */

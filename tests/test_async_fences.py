@@ -7,14 +7,15 @@ Cuts the real async_fence_q, async_wait_fence and async_fences_done out of vk_re
 queue maps, stopped queues and recordings' wait:
 
   - a queue with no submission handed over yet: every queue's fence (the values handed out);
-  - a value that is no queue's submission: not waited for here (the main timeline, as before);
-  - a queue recorded whole up to the value: its recording waited for, with what is left of the timeout;
+  - a queue recorded whole up to the value: its recording waited for, with what is left of the timeout, and its answer
+    passed on: done, not done in the time given, or not known (the value not finished yet: the main timeline, as before);
   - not recorded whole: a poll answers not done; a wait ends at its timeout, not done; a wait ends when the replay thread
     records the queue up to the value (async_fences_done);
   - a queue stopped at a wait is recorded whole only up to before its oldest stopped submission.
 
-Then reads the source: fence_q and wait take this path with the switch, the replay thread notes each job and each look at the
-stopped queues, enqueue notes each submit's queue, and the switch is on by default (=0 off) and only with RX_VK_ASYNC=1.
+Then reads the source: fence_q and wait take this path with the switch (wait_inner: before the hold of stopped work and the
+main timeline's wait, vkWaitSemaphores), the replay thread notes each job and each look at the stopped queues, enqueue notes
+each submit's queue, and the switch is on by default (=0 off) and only with RX_VK_ASYNC=1.
 
 python -I -B tests/test_async_fences.py [--cxx g++]
 """
@@ -65,9 +66,11 @@ std::unordered_map<uint64_t, QueueRun> qruns;
 bool async_fences() { return true; }
 int recorded_waits = 0;
 uint64_t recorded_f = 0, recorded_timeout = 0;
-bool wait_recorded(uint64_t f, uint64_t timeout_ns, int* ok) {   // (the recordings' timeline: done at once here)
+int recorded_answer = 1;   // (1: done; 0: not done in the time given; -1: not known, the value not finished yet)
+bool wait_recorded(uint64_t f, uint64_t timeout_ns, int* ok) {   // (the recordings' timeline: answers at once here)
     recorded_waits++, recorded_f = f, recorded_timeout = timeout_ns;
-    *ok = 1;
+    if (recorded_answer < 0) return false;
+    *ok = recorded_answer;
     return true;
 }
 /* FENCE_Q */
@@ -98,6 +101,13 @@ int main() {
     replay.join();
     // recorded whole already: straight to its recording, with no end for a wait with none
     CHECK(async_wait_fence(10, ~0ull >> 1, &ok) && ok == 1 && recorded_waits == 2);
+    // its recording not done in the time given: not done, the recording's answer passed on
+    recorded_answer = 0, ok = -1;
+    CHECK(async_wait_fence(10, 1000000, &ok) && ok == 0 && recorded_waits == 3 && recorded_f == 10);
+    // its recording not known (the value not finished yet): not waited for here (the caller's main timeline wait)
+    recorded_answer = -1;
+    CHECK(!async_wait_fence(10, 1000000, &ok) && recorded_waits == 4);
+    recorded_answer = 1;
     // a queue stopped at a wait: recorded whole only up to before its oldest stopped submission
     {
         std::lock_guard lk(q_mu);
@@ -215,8 +225,11 @@ def main():
     need("if (queue && async_fences() && !dump_on()) return async_fence_q(queue);" in fq, "fence_q does not give a queue's own fence")
     inner = block(replay, "int wait_inner(uint64_t f, uint64_t timeout_ns) {")
     hook = "if (async_wait_fence(f, timeout_ns, &ok)) return ok;"
-    need(hook in inner and inner.index(hook) < inner.index("if (timeout_ns && !async_on() && blocked_n.load()) {"),
-         "a fence's wait does not take its queue's path before the main timeline's")
+    timeline_wait = "res = vkWaitSemaphores(dev.device, &wi, timeout_ns);"   # (the main timeline's wait)
+    hold = "if (timeout_ns && !async_on() && blocked_n.load()) {"   # (the hold of stopped work before it)
+    need(inner.count(hook) == 1 and inner.count(timeline_wait) == 1 and inner.count(hold) == 1 and
+         inner.index(hook) < inner.index(hold) < inner.index(timeline_wait),
+         "a fence's wait does not take its queue's path before the hold and the main timeline's wait (vkWaitSemaphores)")
     thread = block(replay, "void replay_thread_main() {")
     need("async_fences_done(0, 0);" in thread and "async_fences_done(j.kind == JOB_SUBMIT ? j.queue : 0, j.value);" in thread,
          "the replay thread does not note each job and each look at the stopped queues")

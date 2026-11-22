@@ -7248,12 +7248,30 @@ std::chrono::milliseconds gate_ms() {
     static const int v = getenv("RX_VK_FRAME_GATE_MS") ? std::max(0, atoi(getenv("RX_VK_FRAME_GATE_MS"))) : 1000;
     return std::chrono::milliseconds(v);
 }
+/// (longshot, RX_VK_RT_HOME=1) The render thread's wake from its job wait (job_wait), all under q_mu: rt_wake_on while it
+/// sits in that wait with the guard on; rt_ready_at, when rt_ready_set, the moment the job it will take could go while it
+/// sat there, stamped once by the thread that made it so (rt_ready_note: enqueue, gate_need_value, wait_queue_empty) or by
+/// the gate's deadline (gate_ready), never earlier than rt_wake_floor, the soonest its timed wait let it wake. The time from
+/// then to the job's start is its wake delay: ready and asleep, which the guard counts as lost, not as waiting. rt_woke and
+/// rt_woke_max: the delays summed and the largest since the guard's line, the render thread's own
+bool rt_wake_on = false, rt_ready_set = false;
+std::chrono::steady_clock::time_point rt_ready_at, rt_wake_floor;
+thread_local int64_t rt_woke = 0, rt_woke_max = 0;
+/// (q_mu) Whether the oldest job may go now, the gate's deadline aside (gate_ready's test without its side effect)
+bool gate_open() { return !q_jobs.empty() && (!gate_on() || q_presents > 0 || q_done < gate_upto); }
+/// (q_mu, a game's thread about to wake the render thread) The moment its job could go, once, while it waits with the guard on
+void rt_ready_note() {
+    if (rt_wake_on && !rt_ready_set && gate_open()) rt_ready_at = std::chrono::steady_clock::now(), rt_ready_set = true;
+}
 /// (q_mu) Whether the oldest job handed over may be replayed now
 bool gate_ready() {
+    if (gate_open()) return true;
     if (q_jobs.empty()) return false;
-    if (!gate_on() || q_presents > 0 || q_done < gate_upto) return true;
-    if (std::chrono::steady_clock::now() - q_jobs.front().queued < gate_ms()) return false;
+    const auto now = std::chrono::steady_clock::now();
+    if (now - q_jobs.front().queued < gate_ms()) return false;
     gate_upto = q_handed, gate_st.timeouts++;   // (what is queued now goes on: none of it waits again)
+    if (rt_wake_on && !rt_ready_set)   // (its deadline let it go, while the render thread waited: from then, or its wait's end)
+        rt_ready_at = std::max(rt_wake_floor, q_jobs.front().queued + gate_ms()), rt_ready_set = true;
     return true;
 }
 /// (a game's thread, about to wait for fence value f) The submit that value was handed out for goes on without its present
@@ -7263,9 +7281,48 @@ void gate_need_value(uint64_t f) {
     for (const auto& [value, number] : gate_values) {
         if (value < f) continue;
         // (the frame before's, the usual one, has its present handed over: nothing to let on)
-        if (number > gate_upto && number > q_done && !q_presents) gate_upto = number, gate_st.fences++, q_cv.notify_all();
+        if (number > gate_upto && number > q_done && !q_presents) {
+            gate_upto = number, gate_st.fences++;
+            rt_ready_note();
+            q_cv.notify_all();
+        }
         break;
     }
+}
+/// (longshot; the render thread, q_mu held through lk) Its wait for a job: the oldest one once it may go (gate_ready), taken
+/// into j (true), or none when a timed wait ends without one. present_held: a present is held for its signal's job (2 ms
+/// at most); a queue stopped at a wait: the next job, or none at hold_ms. guard: RX_VK_RT_HOME=1's guard is on (rt_home_on):
+/// then the job's wake delay, from rt_ready_at to now, is summed in rt_woke. Not stamped (it never slept, or the moment is
+/// not known): nothing counted, which can only miss a hold. The stamp is cleared whether or not a job was taken
+bool job_wait(std::unique_lock<std::mutex>& lk, Job& j, bool present_held, bool guard) {
+    rt_wake_on = guard, rt_ready_set = false;
+    rt_wake_floor = std::chrono::steady_clock::time_point::max();   // (not asleep yet: a deadline met now counts nothing)
+    // (gate_ready: the oldest job, once its frame's present is handed over or a game's thread waits for it)
+    if (present_held) {   // (the signal's job, or on without it)
+        if (guard) rt_wake_floor = std::chrono::steady_clock::now() + std::chrono::milliseconds(2);
+        q_cv.wait_for(lk, std::chrono::milliseconds(2), [] { return gate_ready(); });
+    } else if (blocked_n.load()) {   // (a queue stopped at a wait: the next job, or on without it after a while)
+        if (guard) rt_wake_floor = blocked_since + std::chrono::milliseconds(hold_ms());
+        q_cv.wait_until(lk, blocked_since + std::chrono::milliseconds(hold_ms()), [] { return gate_ready(); });
+    } else
+        while (!gate_ready()) {
+            if (q_jobs.empty()) q_cv.wait(lk);
+            else {
+                if (guard) rt_wake_floor = q_jobs.front().queued + gate_ms();
+                q_cv.wait_until(lk, q_jobs.front().queued + gate_ms());
+            }
+        }
+    const bool have = gate_ready();
+    if (have) j = std::move(q_jobs.front()), q_jobs.pop_front();
+    if (guard) {
+        if (have && rt_ready_set) {
+            const int64_t woke =
+                std::chrono::duration_cast<std::chrono::nanoseconds>(std::chrono::steady_clock::now() - rt_ready_at).count();
+            if (woke > 0) rt_woke += woke, rt_woke_max = std::max(rt_woke_max, woke);
+        }
+        rt_wake_on = false, rt_ready_set = false;
+    }
+    return have;
 }
 // (the render thread's log, every 600 presents: what its jobs took, and what the game's threads waited for it)
 struct {
@@ -7569,7 +7626,9 @@ struct RtHome {
     uint64_t tsc_cal = 0;
     double ns_per_tsc = 0;
     bool primed = false;   // (a sample taken: the next one has deltas)
-    int64_t t0 = 0, w0 = 0;
+    int64_t t0 = 0, w0 = 0, k0 = 0, wi0 = 0, wg0 = 0;   // (its waits, its wake delays (job_wait), its job and slot waits)
+    int64_t t_prev = 0;    // (the present before)
+    unsigned long_n = 0;   // (the lines said of presents more than kLongNs after the one before, kLongLines at most)
     int64_t fine_until = 0;   // (until then a sample at every present: Guard::kFineNs)
     uint64_t c0 = 0, tsc0 = 0;
     uint64_t idle0[64] = {};   // (the core's processors' idle counts at the last sample, by processor number)
@@ -7712,10 +7771,28 @@ uint64_t rt_home_parked(unsigned short group, uint64_t mask) {
     }
     return parked & mask;
 }
+/// (longshot, RX_VK_RT_HOME=1) The clocks a sample reads: the thread's cycle count, the core's group's idle counts, the TSC
+/// right after them (the window's length is the TSC's, as theirs). False: they could not be read
+bool rt_home_read(const RtHome& h, ULONG64& c, ULONG64 (&idle)[64], uint64_t& tsc) {
+    ULONG len = sizeof idle;
+    const bool ok = QueryThreadCycleTime(GetCurrentThread(), &c) && QueryIdleProcessorCycleTimeEx(h.group, &len, idle) &&
+                    len / sizeof(ULONG64) > (ULONG)(63 - __builtin_clzll(h.home));
+    tsc = __rdtsc();
+    return ok;
+}
+/// (the readings a window starts from)
+void rt_home_keep(RtHome& h, int64_t now, ULONG64 c, const ULONG64 (&idle)[64], uint64_t tsc) {
+    h.primed = true, h.t0 = now, h.c0 = c, h.tsc0 = tsc;
+    h.w0 = fps_rt_waited(), h.k0 = rt_woke, h.wi0 = fps_rt_waited(fps_stats::kRtIdle), h.wg0 = fps_rt_waited(fps_stats::kRtGpu);
+    for (uint64_t m = h.home; m; m &= m - 1) h.idle0[__builtin_ctzll(m)] = idle[__builtin_ctzll(m)];
+}
 /// (longshot, RX_VK_RT_HOME=1) At each present of the render thread (bh_shown): while wide, whether to go home; while home,
 /// about every kSampleNs (at every present for kFineNs after a window that lost the time or after going home), what the
-/// clocks say since the sample before, for rt_pin::Guard (rt_pin.h). An affinity call only
-/// when it widens or goes home; the log says the first 8 holds and, every 600 presents, the time home and wide
+/// clocks say since the sample before, for rt_pin::Guard (rt_pin.h). Its own waits count as waiting less their wake delays
+/// (job_wait: a job was ready and it did not run). Going home takes the readings, so the first window there is judged. An
+/// affinity call only when it widens or goes home; the log says the first 8 holds, the first kLongLines presents at home
+/// more than kLongNs after the one before (what the window held and what the guard did) and, every 600 presents, the time
+/// home and wide
 void rt_home_frame() {
     if (!rt_home_on) return;
     RtHome& h = rt_home;
@@ -7723,27 +7800,30 @@ void rt_home_frame() {
     const int64_t now = fps_clock();
     if (!h.ns_per_tsc) {   // (the TSC's rate, once a second has gone: until then nothing is judged)
         const uint64_t tsc = __rdtsc();
+        h.t_prev = now;
         if (now - h.t_cal < 1000000000 || tsc <= h.tsc_cal) return;
         h.ns_per_tsc = (double)(now - h.t_cal) / (double)(tsc - h.tsc_cal);
     }
+    constexpr int64_t kLongNs = 40000000;   // (a present this long after the one before: said, kLongLines at most)
+    constexpr unsigned kLongLines = 16;
+    const int64_t since = now - h.t_prev;
+    h.t_prev = now;
     rt_pin::Guard::Act act = rt_pin::Guard::Act::None;
     if (g.wide) {
         act = g.tick(now);
-        if (act == rt_pin::Guard::Act::Home) h.primed = false, h.fine_until = now + rt_pin::Guard::kFineNs;   // (readings again)
+        if (act == rt_pin::Guard::Act::Home) h.fine_until = now + rt_pin::Guard::kFineNs;   // (and the readings, below)
     } else if (!h.primed || now - h.t0 >= rt_pin::Guard::kSampleNs || now - h.fine_until < 0) {
         ULONG64 c = 0, idle[64];
-        ULONG len = sizeof idle;
-        const bool ok = QueryThreadCycleTime(GetCurrentThread(), &c) && QueryIdleProcessorCycleTimeEx(h.group, &len, idle) &&
-                        len / sizeof(ULONG64) > (ULONG)(63 - __builtin_clzll(h.home));
-        const uint64_t tsc = __rdtsc();   // (right after the idle counts: the window's length is the TSC's, as theirs)
-        if (!ok) return rt_home_off("the processors' idle counts could not be read");
-        const int64_t w = fps_rt_waited();
+        uint64_t tsc = 0;
+        if (!rt_home_read(h, c, idle, tsc)) return rt_home_off("the processors' idle counts could not be read");
         if (h.primed) {
             bool back = c < h.c0 || tsc < h.tsc0;
             for (uint64_t m = h.home; m; m &= m - 1) back |= idle[__builtin_ctzll(m)] < h.idle0[__builtin_ctzll(m)];
             if (back) return rt_home_off("a count went backwards");
             const double dt = (double)(tsc - h.tsc0), dc = (double)(c - h.c0);
-            const int64_t gone = (int64_t)(dt * h.ns_per_tsc), cpu = (int64_t)(dc * h.ns_per_tsc), lost = gone - cpu - (w - h.w0);
+            // (its own waits less the time it was ready in them, job_wait's wake delays: that time is lost, not waiting)
+            const int64_t woke = rt_woke - h.k0, waited = (fps_rt_waited() - h.w0) - woke;
+            const int64_t gone = (int64_t)(dt * h.ns_per_tsc), cpu = (int64_t)(dc * h.ns_per_tsc), lost = gone - cpu - waited;
             // (fact 2: the least time every processor of the core it could run on was taken by others together outside its
             // own waits, busy - cpu - (n - 1) x gone - waits, over the n not parked: a processor counts as parked when it is
             // parked now and was idle the whole window, read only when fact 1 holds)
@@ -7762,15 +7842,22 @@ void rt_home_frame() {
                 busy += dt - (double)(idle[i] - h.idle0[i]);
             }
             const int64_t others =
-                (int64_t)((busy - dc - (double)(__builtin_popcountll(use) - 1) * dt) * h.ns_per_tsc) - (w - h.w0);
+                (int64_t)((busy - dc - (double)(__builtin_popcountll(use) - 1) * dt) * h.ns_per_tsc) - waited;
             if (cpu > gone + 1000000 && h.odd++ == 0)   // (more time on the CPU than gone by: the clocks disagree)
                 logf("vk: RX_VK_RT_HOME: %.2f ms on the CPU in %.2f ms (the TSC at %.4f ns)", cpu / 1e6, gone / 1e6, h.ns_per_tsc);
             act = g.sample(now, gone, lost, others);
             if (lost >= g.held_ns) h.fine_until = now + rt_pin::Guard::kFineNs;
+            if (since > kLongNs && h.long_n < kLongLines)
+                logf("vk: RX_VK_RT_HOME: a present %.1f ms after the one before (%u of %u): in the window of %.1f ms it ran %.1f ms, "
+                     "waited for jobs %.1f ms (woke %.1f ms late in them) and for recording slots %.1f ms (%.1f ms in all); lost "
+                     "%.1f ms, its core taken by others %.1f ms at least: %s", since / 1e6, ++h.long_n, kLongLines, gone / 1e6,
+                     cpu / 1e6, (fps_rt_waited(fps_stats::kRtIdle) - h.wi0) / 1e6, woke / 1e6,
+                     (fps_rt_waited(fps_stats::kRtGpu) - h.wg0) / 1e6, (fps_rt_waited() - h.w0) / 1e6, lost / 1e6, others / 1e6,
+                     act == rt_pin::Guard::Act::Widen ? "held, free to move" : gone > rt_pin::Guard::kWindowNs ? "not judged (over 250 ms)"
+                     : lost < g.held_ns ? "not lost" : others < g.held_ns ? "blocked, not held" : "no hold");
         } else
             g.account(now);
-        h.primed = true, h.t0 = now, h.c0 = c, h.w0 = w, h.tsc0 = tsc;
-        for (uint64_t m = h.home; m; m &= m - 1) h.idle0[__builtin_ctzll(m)] = idle[__builtin_ctzll(m)];
+        rt_home_keep(h, now, c, idle, tsc);
     } else
         g.account(now);
     if (act != rt_pin::Guard::Act::None) {
@@ -7781,6 +7868,12 @@ void rt_home_frame() {
                           (unsigned long)GetLastError());
             return rt_home_off(why);
         }
+        if (act == rt_pin::Guard::Act::Home) {   // (home: the readings the first window there starts from)
+            ULONG64 c = 0, idle[64];
+            uint64_t tsc = 0;
+            if (!rt_home_read(h, c, idle, tsc)) return rt_home_off("the processors' idle counts could not be read");
+            rt_home_keep(h, now, c, idle, tsc);
+        }
         if (act == rt_pin::Guard::Act::Widen && g.holds <= 8)
             logf("vk: RX_VK_RT_HOME: held off its core (hold %llu): in %.1f ms it lost %.1f ms off the CPU outside its waits, and "
                  "every processor of its core was taken by others %.1f ms at least: free to move to %#llx for %.0f s",
@@ -7789,11 +7882,13 @@ void rt_home_frame() {
     }
     if (++h.presents % 600 == 0) {
         logf("vk: RX_VK_RT_HOME (600 presents): home %.1f s, wide %.1f s, holds %llu; the most lost in a window %.1f ms (its "
-             "core taken by others %.1f ms), %llu windows lost %d ms with a processor of its core not taken (blocked, not held); "
-             "in all home %.1f s, wide %.1f s, %llu holds", (g.home_ns - h.home_log) / 1e9, (g.wide_ns - h.wide_log) / 1e9,
-             (unsigned long long)(g.holds - h.holds_log), g.top_lost / 1e6, g.top_others / 1e6, (unsigned long long)g.blocked,
-             (int)(g.held_ns / 1000000), g.home_ns / 1e9, g.wide_ns / 1e9, (unsigned long long)g.holds);
+             "core taken by others %.1f ms), %llu windows lost %d ms with a processor of its core not taken (blocked, not held), "
+             "the longest wake from a job wait %.2f ms; in all home %.1f s, wide %.1f s, %llu holds", (g.home_ns - h.home_log) / 1e9,
+             (g.wide_ns - h.wide_log) / 1e9, (unsigned long long)(g.holds - h.holds_log), g.top_lost / 1e6, g.top_others / 1e6,
+             (unsigned long long)g.blocked, (int)(g.held_ns / 1000000), rt_woke_max / 1e6, g.home_ns / 1e9, g.wide_ns / 1e9,
+             (unsigned long long)g.holds);
         h.home_log = g.home_ns, h.wide_log = g.wide_ns, h.holds_log = g.holds;
+        rt_woke_max = 0;
         g.clear_top();
     }
 }
@@ -7848,17 +7943,7 @@ void replay_thread_main() {
         {
             std::unique_lock lk(q_mu);
             FpsRtWait rt_idle(fps_stats::kRtIdle);   // (the FPS counter's render lane: waiting for a job)
-            // (gate_ready: the oldest job, once its frame's present is handed over or a game's thread waits for it)
-            if (present_held)   // (the signal's job, or on without it)
-                q_cv.wait_for(lk, std::chrono::milliseconds(2), [] { return gate_ready(); });
-            else if (blocked_n.load())   // (a queue stopped at a wait: the next job, or on without it after a while)
-                q_cv.wait_until(lk, blocked_since + std::chrono::milliseconds(hold_ms()), [] { return gate_ready(); });
-            else
-                while (!gate_ready()) {
-                    if (q_jobs.empty()) q_cv.wait(lk);
-                    else q_cv.wait_until(lk, q_jobs.front().queued + gate_ms());
-                }
-            if (gate_ready()) j = std::move(q_jobs.front()), q_jobs.pop_front(), have = true;
+            have = job_wait(lk, j, present_held, rt_home_on);
             q_busy = true;
         }
         // (stopped ones: on now when stopped too long. No thread's wait for the replay forces them: wait_queue_empty)
@@ -8031,6 +8116,7 @@ void enqueue(Job&& j) {
         if (gate_values.size() > 64) gate_values.pop_front();
     }
     q_jobs.push_back(std::move(j));
+    rt_ready_note();
     q_cv.notify_one();
 }
 
@@ -8055,7 +8141,11 @@ void wait_queue_empty() {
     std::unique_lock lk(q_mu);
     const uint64_t upto = q_handed;
     if (q_done >= upto) return;
-    if (gate_on() && upto > gate_upto) gate_upto = upto, gate_st.demands++, q_cv.notify_all();   // (on without their present)
+    if (gate_on() && upto > gate_upto) {   // (on without their present)
+        gate_upto = upto, gate_st.demands++;
+        rt_ready_note();
+        q_cv.notify_all();
+    }
     const int64_t t0 = bh_now();
     q_idle.wait(lk, [upto] { return q_done >= upto; });
     bh_st.catchup_ns += bh_now() - t0, bh_st.catchup_n++;

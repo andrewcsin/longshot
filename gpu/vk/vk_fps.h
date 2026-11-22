@@ -49,9 +49,11 @@ int fps_gpu_wait_kind();
 void fps_render_thread();
 bool fps_render_thread_on();   // (a render thread runs: the counter shows its lane)
 /// (longshot, RX_VK_RT_HOME=1: vk_replay.cpp rt_place) From now on the render thread's waits (FpsRtWait) are also summed
-/// whatever the counter shows; fps_rt_waited: that sum so far, ns, read on the render thread
+/// whatever the counter shows; fps_rt_waited: that sum so far, ns, read on the render thread; with a kind
+/// (fps_stats::RenderPart: kRtIdle, the wait for a job; kRtGpu, a recording slot's), that kind's alone
 void fps_rt_wait_sum();
 int64_t fps_rt_waited();
+int64_t fps_rt_waited(int kind);
 struct FpsRtWait {
     int kind;
     int64_t t0;

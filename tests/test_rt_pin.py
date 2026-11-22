@@ -25,7 +25,16 @@ processors' idle counts and parked processors: widening and going home are one a
 the waiting for the recorder on the core's other processor is no hold, a hold with that processor parked is one; a count
 that cannot be read or goes backwards, or an affinity call that fails, leaves the thread free to move, as unset. And the
 real FpsRtWait, fps_rt_wait_sum and fps_rt_waited cut from vk_fps.cpp: the render thread's waits summed once asked, with
-the counter's Breakdown off, and on no other thread.
+the counter's Breakdown off, by kind, and on no other thread.
+
+v3 (11-22): the wake from the job wait. The real job_wait, gate_open, gate_ready, rt_ready_note, gate_need_value, enqueue and
+wait_queue_empty cut from vk_replay.cpp, on a fake mutex, condition variable and clock: a job handed over to the waiting
+thread that starts 35 ms later: a 35 ms wake delay, and through rt_home_frame a hold when every processor of its core was
+taken meanwhile, none when the core was idle (Windows slow to wake it, nobody held it); a job handed over while it ran (30 ms
+behind a running job), a present 8 ms at the frame gate behind its submit, a wait that ends by its deadline with no job: none
+counted; the gate's deadline: from the deadline, never from before the thread slept; the stamp once, by each of the three
+places that let a job go. And going home takes the readings: after a return home, a 45 ms frame with a 35 ms hold is a hold
+at once (the count 1 -> 2 at the first of them); the lines for presents over 40 ms after the one before.
 
 Broken variants that must fail: fact 2 left out (11-20's rule); the stay latched after three holds; the stay not doubled;
 no 30 s cap; no reset after a quiet minute; a window over 250 ms judged; unset made 1; the placement pinning outside the
@@ -35,7 +44,10 @@ processor parked when read taken as parked the whole window; parked processors n
 failed affinity call ignored; rt_home_off widening to the mask refused before, keeping the thread home when nothing of
 the wide mask is left, or giving up with the process's affinity unreadable; no sample at every present after a window
 that lost the time; bh_shown no longer calling the guard; fps_rt_wait_sum doing nothing;
-FpsRtWait not summing; FpsRtWait not timed with the Breakdown off.
+FpsRtWait not summing; FpsRtWait not timed with the Breakdown off; the waits by kind not summed. v3's: the wake taken from
+every job's hand-over (11-21's proposal: ordinary play holds); the wake delay left in the waits (v2: a hold in the wait
+missed); the readings not taken when it goes home (v2); no stamp at enqueue, at gate_need_value, at wait_queue_empty; a
+stamp while the gate is shut; the gate's deadline without the wait's floor; the stamp not cleared when the wait ends.
 
 python -I -B tests/test_rt_pin.py [--cxx clang++]
 """
@@ -62,7 +74,13 @@ FIXTURE = r'''
 #include <cstdio>
 #include <cstdlib>
 #include <cstring>
+#include <algorithm>
+#include <condition_variable>
+#include <deque>
+#include <functional>
+#include <mutex>
 #include <string>
+#include <thread>
 #include <vector>
 #include "rt_pin.h"
 
@@ -112,8 +130,13 @@ int aff_calls, ideal_calls, proc_calls, fastest_calls, cycle_calls, idle_calls, 
 uint64_t aff_mask, g_proc, g_fastest, parked, aff_allow = ~0ull;
 long ideal = -1;
 bool aff_ok = true, idle_ok = true;
-// (the fake clock, the thread's CPU time, its waits, each logical processor's idle time: ns)
-int64_t now_ns = 7'000'000'000, cpu_ns = 0, waited_ns = 0, idle_ns[16];
+// (the fake clock, the thread's CPU time, its waits (of them in recording slots' waits), each logical processor's idle time: ns)
+int64_t now_ns = 7'000'000'000, cpu_ns = 0, waited_ns = 0, slot_ns = 0, idle_ns[16];
+// (the queue's fake waits: what the other threads do while the render thread sleeps, one step a sleep)
+std::vector<std::function<void()>> steps;
+size_t step = 0;
+int sleeps = 0;
+bool gate = false;
 std::string log;
 int failures;
 void reset() {
@@ -147,6 +170,41 @@ static BOOL QueryIdleProcessorCycleTimeEx(USHORT group, ULONG* len, ULONG64* out
     return 1;
 }
 static unsigned long long fx_rdtsc() { return (unsigned long long)fx::now_ns * 3; }
+// (the queue's clock (std::chrono::steady_clock in the cut), its mutex and condition variables)
+struct fx_steady {
+    using duration = std::chrono::nanoseconds;
+    using rep = duration::rep;
+    using period = duration::period;
+    using time_point = std::chrono::time_point<fx_steady>;
+    static constexpr bool is_steady = true;
+    static time_point now() { return time_point(duration(fx::now_ns)); }
+};
+struct FakeMutex {
+    void lock() {}
+    void unlock() {}
+    bool try_lock() { return true; }
+};
+std::cv_status fx_sleep(fx_steady::time_point until);
+struct FxCv {   // (the render thread's q_cv: a sleep runs the next step, the other threads meanwhile)
+    int notes = 0;
+    void notify_one() { notes++; }
+    void notify_all() { notes++; }
+    template <class L> void wait(L&) { fx_sleep(fx_steady::time_point::max()); }
+    template <class L> std::cv_status wait_until(L&, fx_steady::time_point t) { return fx_sleep(t); }
+    template <class L, class P> bool wait_until(L& l, fx_steady::time_point t, P p) {
+        while (!p())
+            if (wait_until(l, t) == std::cv_status::timeout) return p();
+        return true;
+    }
+    template <class L, class R, class Q, class P> bool wait_for(L& l, std::chrono::duration<R, Q> d, P p) {
+        return wait_until(l, fx_steady::now() + d, p);
+    }
+};
+struct FxCvGame {   // (the game's threads' q_space and q_idle: their waits are not what is tested; they return)
+    void notify_one() {}
+    void notify_all() {}
+    template <class L, class P> void wait(L&, P) {}
+};
 // (the CPU sets: 16 logical processors in group 0, fx::parked's parked)
 static BOOL fake_cpusets(PSYSTEM_CPU_SET_INFORMATION out, ULONG len, PULONG ret, HANDLE, ULONG) {
     fx::cpuset_calls++;
@@ -184,12 +242,70 @@ static uint64_t fastest_kind_cpus() { fx::fastest_calls++; return fx::g_fastest;
 static int64_t fps_clock() { return fx::now_ns; }
 static void fps_rt_wait_sum() { fx::wait_sum_calls++; }
 static int64_t fps_rt_waited() { return fx::waited_ns; }
+namespace fps_stats {
+enum RenderPart { kRtWork, kRtGpu, kRtIdle, kRtParts };
+enum { kWaitRender = 9 };
+}
+static int64_t fps_rt_waited(int k) {
+    return k == fps_stats::kRtGpu ? fx::slot_ns : k == fps_stats::kRtIdle ? fx::waited_ns - fx::slot_ns : 0;
+}
 struct {
-    std::atomic<int64_t> lag_ns{0}, lag_max{0};
+    std::atomic<int64_t> lag_ns{0}, lag_max{0}, depth{0}, room_ns{0}, room_n{0}, catchup_ns{0}, catchup_n{0};
 } bh_st;
+// (what the queue's cut needs: vk_replay.cpp's declarations, faked)
+enum JobKind { JOB_SUBMIT, JOB_PRESENT, JOB_OTHER };
+struct Job {
+    JobKind kind = JOB_OTHER;
+    uint64_t value = 0;
+    fx_steady::time_point queued;
+};
+FakeMutex q_mu;
+FxCv q_cv;
+FxCvGame q_space, q_idle;
+std::deque<Job> q_jobs;
+int q_presents = 0;
+bool q_busy = false;
+uint64_t q_handed = 0, q_done = 0;
+uint64_t gate_upto = 0;
+std::deque<std::pair<uint64_t, uint64_t>> gate_values;
+struct {
+    std::atomic<int64_t> timeouts, demands, fences;
+} gate_st;
+static bool gate_on() { return fx::gate; }
+static std::chrono::milliseconds gate_ms() { return std::chrono::milliseconds(1000); }
+std::atomic<int> blocked_n{0};
+fx_steady::time_point blocked_since;
+static int hold_ms() { return 50; }
+std::atomic<uint64_t> q_values{0};
+static int presents_ahead() { return 2; }
+struct FpsWait {
+    explicit FpsWait(int) {}
+};
+static int64_t bh_now() { return fx::now_ns; }
+static void gf_note_value(uint64_t) {}
+static void replay_thread_main() {}
+static bool async_on() { return true; }
+std::mutex sync_order_mu;
+static void burst_begin(int) {}
+static void schedule() {}
+static void burst_end() {}
+static void update_blocked() {}
+@QCUT@
 @BH@
 @CUT@
 }   // namespace mkwvk
+std::cv_status fx_sleep(fx_steady::time_point until) {
+    fx::sleeps++;
+    const int notes = mkwvk::q_cv.notes;
+    if (fx::step < fx::steps.size()) fx::steps[fx::step++]();   // (the other threads meanwhile; then it runs again)
+    if (mkwvk::q_cv.notes != notes) return std::cv_status::no_timeout;
+    if (until == fx_steady::time_point::max()) {
+        std::fprintf(stderr, "FAIL: the render thread asleep for ever (sleep %d)\n", fx::sleeps);
+        std::exit(1);
+    }
+    if (fx_steady::now() < until) fx::now_ns = until.time_since_epoch().count();
+    return std::cv_status::timeout;
+}
 
 using namespace mkwvk::rt_pin;
 using Act = Guard::Act;
@@ -429,6 +545,106 @@ static void placement() {
     std::printf("placement: %zu CPUs, 3 process masks, %zu values, %d runs\n", cpus.size(), sizeof envs / sizeof envs[0], runs);
 }
 
+// (the queue as it was left by the render thread: nothing queued, every job done)
+static void queue_reset() {
+    using namespace mkwvk;
+    q_jobs.clear(), q_presents = 0, q_busy = false, q_done = q_handed, gate_upto = q_handed, gate_values.clear(), blocked_n = 0;
+    fx::steps.clear(), fx::step = 0, fx::gate = false;
+}
+static void hand(mkwvk::JobKind k) {   // (a game's thread hands a job over: the real enqueue)
+    mkwvk::Job j;
+    j.kind = k;
+    mkwvk::enqueue(std::move(j));
+}
+static const int64_t kMsNs = 1000000;
+// (the render thread's job wait, the real job_wait with the guard on, the steps the other threads' meanwhile: its wake delay)
+static int64_t wake_of(std::vector<std::function<void()>> steps, bool present_held = false, bool* took = nullptr, bool guard = true) {
+    using namespace mkwvk;
+    fx::steps = std::move(steps), fx::step = 0;
+    const int64_t k0 = rt_woke;
+    Job j;
+    bool have;
+    {
+        std::unique_lock lk(q_mu);
+        have = job_wait(lk, j, present_held, guard);
+    }
+    if (have) q_done++;
+    if (took) *took = have;
+    CHECK(!rt_wake_on && !rt_ready_set, "job_wait left its stamp set");
+    CHECK(fx::step == fx::steps.size(), "job_wait slept %zu times of %zu", fx::step, fx::steps.size());
+    return rt_woke - k0;
+}
+static void queue_wake() {
+    using namespace mkwvk;
+    bool took = false;
+    // (a job handed over to the idle thread, which starts 35 ms later: a wake delay of 35 ms)
+    queue_reset();
+    int64_t w = wake_of({[] { fx::now_ns += kMsNs; hand(JOB_SUBMIT); fx::now_ns += 35 * kMsNs; }}, false, &took);
+    CHECK(took && w == 35 * kMsNs, "handed over to the waiting thread, started 35 ms later: %lld ns", (long long)w);
+    CHECK(rt_woke_max >= 35 * kMsNs, "the longest wake: %lld", (long long)rt_woke_max);
+    // (and 0.009 ms later, as in ordinary play)
+    w = wake_of({[] { hand(JOB_SUBMIT); fx::now_ns += 9000; }}, false, &took);
+    CHECK(took && w == 9000, "started 0.009 ms later: %lld ns", (long long)w);
+    // (the stamp once: a second job handed over in the same sleep does not move it)
+    w = wake_of({[] { hand(JOB_SUBMIT); fx::now_ns += 4 * kMsNs; hand(JOB_PRESENT); fx::now_ns += 30 * kMsNs; }}, false, &took);
+    CHECK(took && w == 34 * kMsNs, "two jobs in one sleep: from the first, %lld ns", (long long)w);
+    wake_of({}, false, &took);   // (the present, queued: no sleep)
+    CHECK(took && q_jobs.empty(), "the present taken");
+    q_presents = 0;
+    // (a submit 30 ms behind a running job: handed over while the thread ran, taken at once: nothing)
+    hand(JOB_SUBMIT);
+    fx::now_ns += 30 * kMsNs;
+    const int s0 = fx::sleeps;
+    w = wake_of({}, false, &took);
+    CHECK(took && w == 0 && fx::sleeps == s0, "30 ms behind a running job: no wake delay (%lld ns), no sleep", (long long)w);
+    // (the guard off: nothing stamped)
+    w = wake_of({[] { hand(JOB_SUBMIT); fx::now_ns += 35 * kMsNs; }}, false, &took, false);
+    CHECK(took && w == 0, "the guard off: nothing counted (%lld ns)", (long long)w);
+    // (a wait that ends by its deadline with no job: the 2 ms of a held present, a stopped queue's hold_ms)
+    w = wake_of({[] { fx::now_ns += 1 * kMsNs; }}, true, &took);
+    CHECK(!took && w == 0, "a held present's 2 ms, no job: nothing (%lld ns)", (long long)w);
+    blocked_n = 1, blocked_since = fx_steady::now();
+    w = wake_of({[] { fx::now_ns += 80 * kMsNs; }}, false, &took);
+    CHECK(!took && w == 0, "a stopped queue's wait ended by its deadline, late, with no job: nothing (%lld ns)", (long long)w);
+    blocked_n = 0;
+    // (the frame gate, RX_VK_FRAME_GATE=1: a submit waits for its present, handed over 8 ms later; it starts 0.01 ms after
+    // that: 0.01 ms, not the 8 ms the submit waited at the gate)
+    queue_reset(), fx::gate = true;
+    w = wake_of({[] { hand(JOB_SUBMIT); }, [] { fx::now_ns += 8 * kMsNs; hand(JOB_PRESENT); fx::now_ns += 10000; }}, false, &took);
+    CHECK(took && w == 10000, "a submit 8 ms at the gate, its present then: 0.01 ms (%lld ns)", (long long)w);
+    wake_of({}, false, &took);
+    queue_reset(), fx::gate = true;
+    // (the gate let on by a game's thread that waits for its fence (gate_needs_value) or for the queue (wait_queue_empty),
+    // the thread then held 35 ms)
+    w = wake_of({[] { hand(JOB_SUBMIT); }, [] { fx::now_ns += 5 * kMsNs; gate_need_value(q_values.load()); fx::now_ns += 35 * kMsNs; }},
+                false, &took);
+    CHECK(took && w == 35 * kMsNs, "let on by gate_need_value, then held 35 ms: %lld ns", (long long)w);
+    queue_reset(), fx::gate = true;
+    w = wake_of({[] { hand(JOB_SUBMIT); }, [] { fx::now_ns += 5 * kMsNs; wait_queue_empty(); fx::now_ns += 35 * kMsNs; }}, false, &took);
+    CHECK(took && w == 35 * kMsNs, "let on by wait_queue_empty, then held 35 ms: %lld ns", (long long)w);
+    // (the gate's deadline (1000 ms) while it slept: from the deadline; held 35 ms past it: 35 ms)
+    queue_reset(), fx::gate = true;
+    hand(JOB_SUBMIT);
+    fx::now_ns += 999 * kMsNs;
+    w = wake_of({[] { fx::now_ns += 36 * kMsNs; }}, false, &took);
+    CHECK(took && w == 35 * kMsNs, "the gate's deadline while asleep, woken 35 ms past it: %lld ns", (long long)w);
+    // (the deadline gone by while it ran: taken at once, nothing; not the 500 ms since the deadline)
+    queue_reset(), fx::gate = true;
+    hand(JOB_SUBMIT);
+    fx::now_ns += 1500 * kMsNs;
+    w = wake_of({}, false, &took);
+    CHECK(took && w == 0, "the gate's deadline gone by while it ran: nothing (%lld ns)", (long long)w);
+    // (a held present's 2 ms wait whose end lets the gate's deadline count: from the wait's end, not the deadline before it)
+    queue_reset(), fx::gate = true;
+    hand(JOB_SUBMIT);
+    fx::now_ns += 999 * kMsNs + 500000;
+    w = wake_of({[] { fx::now_ns += 1 * kMsNs; }}, true, &took);   // (woken on time, 2 ms after it slept, 1.5 ms past the deadline)
+    CHECK(took && w == 0, "a held present's wait ended by time past the gate's deadline: nothing (%lld ns)", (long long)w);
+    queue_reset();
+    rt_woke_max = 0;
+    std::printf("the job wait's wake: ok\n");
+}
+
 #if defined(RT_FIXTURE_WIN32) && !defined(RT_FIXTURE_NO_CLOCK)
 // (time goes by gone_ms: the render thread on the CPU cpu_ms (on logical processor 15) and in its own waits wait_ms, other
 // threads on its core's processors o14_ms and o15_ms; then a present, through the real bh_shown)
@@ -444,6 +660,19 @@ static void frame(double gone_ms, double cpu_ms, double wait_ms, double o14_ms, 
 static void frames_for(double seconds) {   // (normal frames: 11.5 ms, 9 on the CPU, 2.2 in its waits, others 1.5 on 14)
     const int64_t until = fx::now_ns + (int64_t)(seconds * 1e9);
     while (fx::now_ns < until) frame(11.5, 9.0, 2.2, 1.5, 0);
+}
+// (as frame, its waits a job wait through the real job_wait: the job handed over wait_ms - woke_ms into it, started woke_ms
+// later; others on processor 15 o15_ms of the time it was ready and not running)
+static void frame_job(double gone_ms, double cpu_ms, double wait_ms, double woke_ms, double o14_ms, double o15_ms) {
+    queue_reset();
+    const int64_t t0 = fx::now_ns;
+    wake_of({[=] {
+        fx::now_ns += (int64_t)((wait_ms - woke_ms) * 1e6);
+        hand(mkwvk::JOB_SUBMIT);
+        fx::now_ns += (int64_t)(woke_ms * 1e6);
+    }}, false, nullptr, mkwvk::rt_home_on);
+    fx::now_ns = t0;   // (frame's clock from the wait's start again: the wait is inside its gone_ms)
+    frame(gone_ms, cpu_ms, wait_ms, o14_ms, o15_ms);
 }
 static void arm() {
     set_env("RX_VK_RT_HOME", "1");
@@ -580,6 +809,36 @@ static void guard_wired() {
     CHECK(!mkwvk::rt_home_on && fx::aff_mask == 0xf000, "the wide mask's other core gone: free to move to the process's 0xf000, "
           "not kept home (%#llx):\n%s", (unsigned long long)fx::aff_mask, fx::log.c_str());
     fx::g_proc = 0xffff;
+    // (v3: a hold that starts while it waits for a job, through the real job_wait. Ordinary frames whose job comes 0.009 ms
+    // after it is handed over, then one whose job starts 35 ms late with its core idle (Windows slow, nobody held it): no
+    // hold; then 35 ms late with both processors of its core taken by others: a hold)
+    arm();
+    frames_for(1.2);
+    frames_for(1);
+    fx::reset();
+    for (int i = 0; i < 900; i++) frame_job(11.5, 9.0, 2.2, 0.009, 1.5, 0);
+    frame_job(45, 8, 37, 35, 0, 0);
+    CHECK(fx::aff_calls == 0 && mkwvk::rt_home.guard.blocked >= 1, "a late wake with its core idle: blocked, not held (%d calls)",
+          fx::aff_calls);
+    CHECK(fx::log.find("woke 35.0 ms late in them") != std::string::npos && fx::log.find("blocked, not held") != std::string::npos,
+          "the long present's line: %s", fx::log.c_str());
+    for (int i = 0; i < 20; i++) frame_job(11.5, 9.0, 2.2, 0.009, 1.5, 0);
+    frame_job(45, 8, 37, 35, 45, 35);
+    CHECK(fx::aff_calls == 1 && fx::aff_mask == 0xffff && mkwvk::rt_home.guard.holds == 1,
+          "held 35 ms in its job wait, its core taken: a hold (%d calls, %llu holds)", fx::aff_calls,
+          (unsigned long long)mkwvk::rt_home.guard.holds);
+    CHECK(fx::log.find("held, free to move") != std::string::npos, "the held present's line");
+    // (v3: going home takes the readings: the first 45 ms frame after the return home with a 35 ms hold in it is a hold at
+    // once, not only the second; the count 1 -> 2 at the first of them)
+    while (fx::aff_mask != 0xc000) frame(11.5, 9.0, 2.2, 1.5, 0);
+    CHECK(mkwvk::rt_home.guard.holds == 1, "home after the stay");
+    frame(45, 8, 2, 45, 35);
+    CHECK(mkwvk::rt_home.guard.holds == 2 && fx::aff_mask == 0xffff, "the first 45 ms frame with a 35 ms hold after going home: "
+          "a hold (%llu holds)", (unsigned long long)mkwvk::rt_home.guard.holds);
+    frame(45, 8, 2, 45, 35);
+    CHECK(mkwvk::rt_home.guard.holds == 2, "the second, wide: not counted");
+    frames_for(8);
+    CHECK(fx::log.find("the longest wake from a job wait 35.00 ms") != std::string::npos, "the 600 presents' line: the longest wake");
     std::printf("guard wired: ok\n");
 }
 #endif
@@ -587,6 +846,7 @@ static void guard_wired() {
 int main() {
     guard_rule();
     placement();
+    queue_wake();
 #if defined(RT_FIXTURE_WIN32) && !defined(RT_FIXTURE_NO_CLOCK)
     guard_wired();
 #endif
@@ -605,16 +865,30 @@ ANCHOR_UNSET = "if (!v) return Mode::Free;"
 ANCHOR_INSIDE = "if (!proc || (reserved & ~proc)) return {wide, wide_ideal, wide, kOutsideProcess};"
 ANCHOR_FASTEST = "if (reserved & ~fastest) return {wide, wide_ideal, wide, kNotFastest};"
 ANCHOR_ACT = "if (act != rt_pin::Guard::Act::None) {"
-ANCHOR_OTHERS = "(int64_t)((busy - dc - (double)(__builtin_popcountll(use) - 1) * dt) * h.ns_per_tsc) - (w - h.w0);"
+ANCHOR_OTHERS = "(int64_t)((busy - dc - (double)(__builtin_popcountll(use) - 1) * dt) * h.ns_per_tsc) - waited;"
 ANCHOR_SUM = " - (double)(__builtin_popcountll(use) - 1) * dt"
-ANCHOR_OTHERS_WAIT = " * h.ns_per_tsc) - (w - h.w0);"
+ANCHOR_OTHERS_WAIT = " * h.ns_per_tsc) - waited;"
 ANCHOR_IDLE_PARKED = "parked &= ~(1ull << i);   // (1 ms short: not idle)"
 ANCHOR_OFF_TO = "uint64_t to = rt_home.wide & (uint64_t)proc;"
 ANCHOR_OFF_HOME = "if (!(to & ~rt_home.home)) to = (uint64_t)proc;"
 ANCHOR_OFF_ZERO = "if (!to) to = rt_home.wide;"
 ANCHOR_FINE = " || now - h.fine_until < 0) {"
 ANCHOR_PARKED = "if (parked != h.home) use &= ~parked;"
-ANCHOR_LOST = "lost = gone - cpu - (w - h.w0);"
+ANCHOR_LOST = "lost = gone - cpu - waited;"
+ANCHOR_WOKE = "waited = (fps_rt_waited() - h.w0) - woke;"
+ANCHOR_HOME_READ = "if (act == rt_pin::Guard::Act::Home) {   // (home: the readings the first window there starts from)"
+# (the queue's cut, after its clock is the fixture's)
+Q_START = "/// (longshot, RX_VK_RT_HOME=1) The render thread's wake from its job wait"
+Q_END = "// (the render thread's log, every 600 presents"
+QA_HANDED = "if (have && rt_ready_set) {"
+QA_SINCE = "fx_steady::now() - rt_ready_at"
+QA_ENQUEUE = "    rt_ready_note();\n    q_cv.notify_one();"
+QA_NEED = "            gate_upto = number, gate_st.fences++;\n            rt_ready_note();"
+QA_EMPTY = "        gate_upto = upto, gate_st.demands++;\n        rt_ready_note();"
+QA_OPEN = "if (rt_wake_on && !rt_ready_set && gate_open()) rt_ready_at"
+QA_FLOOR = "rt_ready_at = std::max(rt_wake_floor, q_jobs.front().queued + gate_ms()), rt_ready_set = true;"
+QA_CLEAR_IN = "rt_wake_on = guard, rt_ready_set = false;"
+QA_CLEAR_OUT = "        rt_wake_on = false, rt_ready_set = false;\n    }\n    return have;"
 ANCHOR_FAILED = "return rt_home_off(why);"
 ANCHOR_BH = "    rt_home_frame();\n}"
 BH_START = "void rt_home_frame();   // (longshot, RX_VK_RT_HOME=1's guard"
@@ -659,6 +933,8 @@ int main() {
     breakdown = true;
     wait_ms(fs::kRtGpu, 3);
     CHECK(fps_rt_waited() == 8000000 && rt_wait[fs::kRtGpu].load() == 3000000, "the Breakdown on: summed and the lane's too");
+    CHECK(fps_rt_waited(fs::kRtIdle) == 5000000 && fps_rt_waited(fs::kRtGpu) == 3000000 && fps_rt_waited(fs::kRtWork) == 0,
+          "by kind: 5 ms for jobs, 3 ms for slots");
     int64_t other = -1;
     std::thread t([&] { fps_rt_wait_sum(); wait_ms(fs::kRtIdle, 7); other = fps_rt_waited(); });
     t.join();
@@ -671,6 +947,7 @@ int main() {
 WAIT_SUM = "void fps_rt_wait_sum() { rt_wait_sum = on_render_thread; }"
 WAIT_ADD = "if (rt_wait_sum) rt_waited += ns;"
 WAIT_T0 = "if (lane || rt_wait_sum) t0 = fps_clock();"
+WAIT_KIND = "if (kind >= 0 && kind < fs::kRtParts) rt_waited_kind[kind] += ns;"
 
 
 def wait_parts():
@@ -680,7 +957,7 @@ def wait_parts():
     decl = block(hdr, "struct FpsRtWait {")
     tls = between(fps, "thread_local bool on_render_thread = false;", "\nstd::mutex ring_mu;")
     funcs = between(fps, "void fps_render_thread() {", "FpsFenceWait::FpsFenceWait(")
-    for anchor in (WAIT_SUM, WAIT_ADD, WAIT_T0):
+    for anchor in (WAIT_SUM, WAIT_ADD, WAIT_T0, WAIT_KIND):
         need(funcs.count(anchor) == 1, "vk_fps.cpp: the anchor %r is not there once" % anchor)
     return decl, tls, funcs
 
@@ -706,14 +983,14 @@ def replaced(text, anchor, new, where):
     return text.replace(anchor, new)
 
 
-def run_fixture(cxx, folder, cut, bh, kind, header=None):
+def run_fixture(cxx, folder, cut, bh, kind, header=None, qcut=""):
     """Compile and run the fixture in folder, kind: win, win-noclock or other (rt_pin.h: the real one, or header written
     beside the fixture). (ok, output)"""
     folder.mkdir(parents=True, exist_ok=True)
     if header is not None:
         (folder / "rt_pin.h").write_text(header, encoding="utf-8")
     src = folder / "fixture.cpp"
-    src.write_text(FIXTURE.replace("@CUT@", cut).replace("@BH@", bh), encoding="utf-8")
+    src.write_text(FIXTURE.replace("@CUT@", cut).replace("@BH@", bh).replace("@QCUT@", qcut), encoding="utf-8")
     exe = folder / ("fixture_%s.exe" % kind)
     cmd = [cxx, "-std=c++17", "-O1", "-I", str(folder), "-I", str(ROOT / "gpu/vk/compat"), "-I", str(ROOT / "gpu/vk"), str(src),
            "-o", str(exe)]
@@ -746,7 +1023,31 @@ def check_source():
     need(len(calls) == 1 and "rt_home_frame();" in bh, "rt_home_frame is called somewhere else than bh_shown")
     need(replay.count("bh_shown(") == 3 and main.count("bh_shown(") == 2,
          "bh_shown (which runs the guard) is called somewhere else than the render thread's two presents")
-    need(replay.count("rt_home_off(") == 4, "rt_home_off is called somewhere else than rt_home_frame")
+    need(replay.count("rt_home_off(") == 5, "rt_home_off is called somewhere else than rt_home_frame")
+    # (v3: the render thread's job wait is job_wait, called once from its wait block; the three places that let a job go
+    # stamp the moment (rt_ready_note) before they wake it; the stamp is written only there, in gate_ready and in job_wait,
+    # all under q_mu)
+    need(replay.count("job_wait(") == 2 and main.count("have = job_wait(lk, j, present_held, rt_home_on);") == 1,
+         "job_wait is not the render thread's one job wait")
+    wait_block = main[main.index("for (;;)"):]
+    wait_block = wait_block[:wait_block.index("if (!have) {")]
+    need("q_cv.wait" not in wait_block and "FpsRtWait rt_idle(fps_stats::kRtIdle);" in wait_block,
+         "the render thread's wait block waits outside job_wait, or no longer inside its job wait's FpsRtWait")
+    need(replay.count("q_cv.wait") == 4 and block(replay, "bool job_wait(").count("q_cv.wait") == 4,
+         "q_cv is waited for outside job_wait")
+    enq, need_v, empty = block(replay, "void enqueue(Job&& j) {"), block(replay, "void gate_need_value(uint64_t f) {"), \
+        block(replay, "void wait_queue_empty() {")
+    need(replay.count("rt_ready_note()") == 4 and enq.count("rt_ready_note();\n    q_cv.notify_one();") == 1
+         and need_v.count("rt_ready_note();\n            q_cv.notify_all();") == 1
+         and empty.count("rt_ready_note();\n        q_cv.notify_all();") == 1,
+         "rt_ready_note is not called right before each of the three places' q_cv notify")
+    need(replay.count("q_cv.notify") == 3, "q_cv is notified somewhere else than the three places")
+    decl = "bool rt_wake_on = false, rt_ready_set = false;"
+    need(replay.count(decl) == 1, "vk_replay.cpp: the wake's state is not declared as it was")
+    for name in ("rt_ready_at =", "rt_ready_set = true", "rt_wake_on ="):
+        where = [fn for fn in ("void rt_ready_note() {", "bool gate_ready() {", "bool job_wait(") if name in block(replay, fn)]
+        need(replay.replace(decl, "").count(name) == sum(block(replay, fn).count(name) for fn in where),
+             "%s is written outside rt_ready_note, gate_ready and job_wait" % name)
     cut = between(replay, "/// (longshot) RX_VK_RT_HOME=1's guard (rt_pin::Guard)", "void replay_thread_main() {")
     place = block(cut, "void rt_place(uint64_t m) {")
     need(place.count("SetThreadAffinityMask(GetCurrentThread()") == 1 and place.count("SetThreadIdealProcessor(") == 1,
@@ -763,22 +1064,25 @@ def check_source():
     bh_cut = replay[replay.index(BH_START):]
     bh_cut = bh_cut[:bh_cut.index(bh) + len(bh)]
     fix = lambda t: t.replace("_WIN32", "RT_FIXTURE_WIN32").replace("__rdtsc()", "fx_rdtsc()")
-    return fix(cut), fix(bh_cut)
+    qcut = between(replay, Q_START, Q_END) + "\n" + block(replay, "void enqueue(Job&& j) {") + "\n" + \
+        block(replay, "void wait_queue_empty() {") + "\n"
+    qcut = qcut.replace("std::chrono::steady_clock", "fx_steady").replace("std::unique_lock<std::mutex>", "std::unique_lock<FakeMutex>")
+    return fix(cut), fix(bh_cut), qcut
 
 
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--cxx", default="clang++")
     args = parser.parse_args()
-    cut, bh = check_source()
+    cut, bh, qcut = check_source()
     header = (ROOT / "gpu/vk/rt_pin.h").read_text(encoding="utf-8")
     with tempfile.TemporaryDirectory() as tmp:
         tmp = Path(tmp)
         for kind in ("win", "win-noclock", "other"):
-            ok, out = run_fixture(args.cxx, tmp / ("real_" + kind), cut, bh, kind, header=header)
+            ok, out = run_fixture(args.cxx, tmp / ("real_" + kind), cut, bh, kind, header=header, qcut=qcut)
             need(ok, "the fixture (%s) fails:\n%s" % (kind, out))
             print(out.strip(), "(%s)" % kind)
-        # (what, the header's anchor and its replacement, the cut's, bh_shown's)
+        # (what, the header's anchor and its replacement, the cut's, bh_shown's; the queue's after them)
         broken = [
             ("fact 2 left out (11-20's rule)", (ANCHOR_FACT2, "if (false) {"), None, None),
             ("the stay latched after three holds", (ANCHOR_HOME, "if (!wide || now - until < 0 || holds >= 3) return Act::None;"), None, None),
@@ -802,6 +1106,18 @@ def main():
             ("the waits not taken out", None, (ANCHOR_LOST, "lost = gone - cpu;"), None),
             ("a failed affinity call ignored", None, (ANCHOR_FAILED, "(void)why;"), None),
             ("bh_shown no longer calling the guard", None, None, (ANCHOR_BH, "}")),
+            ("the wake delay left in the waits (v2: a hold in the job wait missed)", None, (ANCHOR_WOKE, "waited = fps_rt_waited() - h.w0;"), None),
+            ("the readings not taken when it goes home (v2: the first window at home not judged)", None,
+             (ANCHOR_HOME_READ, "if (act == rt_pin::Guard::Act::Home) { h.primed = false; } if (false) {"), None),
+        ]
+        qbroken = [
+            ("the wake taken from every job's hand-over (ordinary play holds)", [(QA_HANDED, "if (have) {"), (QA_SINCE, "fx_steady::now() - j.queued")]),
+            ("no stamp at enqueue", [(QA_ENQUEUE, "    q_cv.notify_one();")]),
+            ("no stamp at gate_need_value", [(QA_NEED, "            gate_upto = number, gate_st.fences++;")]),
+            ("no stamp at wait_queue_empty", [(QA_EMPTY, "        gate_upto = upto, gate_st.demands++;")]),
+            ("a stamp while the gate is shut", [(QA_OPEN, "if (rt_wake_on && !rt_ready_set) rt_ready_at")]),
+            ("the gate's deadline without the wait's floor", [(QA_FLOOR, "rt_ready_at = q_jobs.front().queued + gate_ms(), rt_ready_set = true;")]),
+            ("the stamp not cleared when the wait ends", [(QA_CLEAR_IN, "rt_wake_on = guard;"), (QA_CLEAR_OUT, "    }\n    return have;")]),
         ]
         decl, tls, funcs = wait_parts()
         ok, out = run_wait(args.cxx, tmp / "wait", decl, tls, funcs)
@@ -810,7 +1126,8 @@ def main():
         for n, (what, anchor, new) in enumerate([
                 ("fps_rt_wait_sum doing nothing", WAIT_SUM, "void fps_rt_wait_sum() {}"),
                 ("FpsRtWait not summing", WAIT_ADD, ""),
-                ("FpsRtWait not timed with the Breakdown off", WAIT_T0, "if (lane) t0 = fps_clock();")]):
+                ("FpsRtWait not timed with the Breakdown off", WAIT_T0, "if (lane) t0 = fps_clock();"),
+                ("the waits by kind not summed", WAIT_KIND, "")]):
             ok, out = run_wait(args.cxx, tmp / ("wait_broken%d" % n), decl, tls, funcs.replace(anchor, new))
             need(not ok, "the broken variant (%s) passes: the check would not see it" % what)
             print("broken variant fails as it must: %s (%s)" % (what, out.strip().splitlines()[0] if out.strip() else "no output"))
@@ -818,7 +1135,15 @@ def main():
             h = replaced(header, h_edit[0], h_edit[1], "rt_pin.h") if h_edit else header
             c = replaced(cut, c_edit[0], c_edit[1], "vk_replay.cpp") if c_edit else cut
             b = replaced(bh, b_edit[0], b_edit[1], "vk_replay.cpp bh_shown") if b_edit else bh
-            ok, out = run_fixture(args.cxx, tmp / ("broken%d" % n), c, b, "win", header=h)
+            ok, out = run_fixture(args.cxx, tmp / ("broken%d" % n), c, b, "win", header=h, qcut=qcut)
+            need(not ok, "the broken variant (%s) passes: the check would not see it" % what)
+            fails = [line for line in out.splitlines() if line.startswith("FAIL")]
+            print("broken variant fails as it must: %s (%s)" % (what, fails[0] if fails else out.strip() or "no output"))
+        for n, (what, edits) in enumerate(qbroken):
+            q = qcut
+            for anchor, new in edits:
+                q = replaced(q, anchor, new, "vk_replay.cpp's queue")
+            ok, out = run_fixture(args.cxx, tmp / ("qbroken%d" % n), cut, bh, "win", header=header, qcut=q)
             need(not ok, "the broken variant (%s) passes: the check would not see it" % what)
             fails = [line for line in out.splitlines() if line.startswith("FAIL")]
             print("broken variant fails as it must: %s (%s)" % (what, fails[0] if fails else out.strip() or "no output"))

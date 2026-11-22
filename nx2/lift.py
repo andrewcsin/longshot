@@ -214,7 +214,7 @@ def main():
     print("discovered %d functions (%.0fs)" % (len(L.funcs), time.time() - t0))
     last[0] = time.time()
     if a.plan:
-        print("lift plan: %s" % lift_plan.write(L, img, img_dir, oot_patches.mentioned_addresses()))
+        print("lift plan: %s" % lift_plan.write(L, img, img_dir, oot_patches.patched_functions()))
         took("lift plan")
         if not a.write:
             return
@@ -239,7 +239,7 @@ def main():
         gen = os.path.join(out_dir, "gen")
         if lift_plan.lifter_mode() == "mix":   # (longshot) the new lifter (lifter/) writes every function it can, this one the rest
             plan_path = os.path.join(img_dir, lift_plan.PLAN) if a.plan else \
-                lift_plan.write(L, img, img_dir, oot_patches.mentioned_addresses())
+                lift_plan.write(L, img, img_dir, oot_patches.patched_functions())
             new = lift_plan.emit_new(plan_path, img_dir, gen, polls=not a.no_polls, hot=a64_lift.hot_functions())
             lift_plan.leave_out(new)
             took("the new lifter: %d of %d functions" % (len(new), len(L.funcs)))

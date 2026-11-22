@@ -240,15 +240,21 @@ class Facts(unittest.TestCase):
         self.assertNotIn("upscaler", allowed["options"])
 
     def test_run_only_switches_not_compared(self):
-        """The build's name and the queue's job switches differ from run to run and say nothing of what ran"""
+        """The build's name, the queue's job switches and the control bridge's socket differ from run to run and say nothing
+        of what ran; the bridge's other switches do"""
         status = {"renderer": "r", "window": None}
         facts = ab.log_facts(LOG)
         runs = {}
-        for k, extra in ((1, {"LONGSHOT_BUILD_NAME": "rt-base", "LONGSHOT_JOB_ID": "7", "LONGSHOT_JOB_MODE": "timing"}),
-                         (2, {"LONGSHOT_BUILD_NAME": "rt-x", "LONGSHOT_JOB_ID": "8", "LONGSHOT_JOBS": "4"})):
+        for k, extra in ((1, {"LONGSHOT_BUILD_NAME": "rt-base", "LONGSHOT_JOB_ID": "7", "LONGSHOT_JOB_MODE": "timing",
+                               "HOS_CONTROL": "longshot-control-1b711fd0be644c0c"}),
+                         (2, {"LONGSHOT_BUILD_NAME": "rt-x", "LONGSHOT_JOB_ID": "8", "LONGSHOT_JOBS": "4",
+                               "HOS_CONTROL": "longshot-control-5d72e30ed2e04850"})):
             runs[("A", k)] = dict(ab.what_ran(status, [], dict(facts, switches=dict(facts["switches"], **extra))), version="v")
         self.assertEqual(ab.differences(runs), [])
         self.assertNotIn("LONGSHOT_BUILD_NAME", runs[("A", 1)]["switches"])
+        self.assertNotIn("HOS_CONTROL", runs[("A", 1)]["switches"])
+        mem = {k: dict(r, switches=dict(r["switches"], HOS_CONTROL_MEM="ro" if k[1] == 1 else "rw")) for k, r in runs.items()}
+        self.assertEqual(len(ab.differences(mem)), 1)   # (what the bridge may do is compared)
 
     def test_menu_rows_of_a_switch(self):
         """A compared switch that overrides a menu row (its switches.def row names the options-file key) has that row

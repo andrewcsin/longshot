@@ -49,6 +49,7 @@ Read by the build, not the game, so they are not in `switches.def`.
 | `LONGSHOT_JOBS=<n>` (or `--jobs`) | Compilers at once. Default: one per CPU thread but one, each started when memory holds it ([below](#the-compiler-memory-gate); `LONGSHOT_MEM_GATE=0` turns that off). Given (not 0), it is also the most workers of every other step `make_game.py` runs side by side: the lift's processes and its discovery, the prompts' faces, and the shader preparation, started on that many CPUs (`nx2/build_jobs.py`). Not given: each step keeps its own count |
 | `LONGSHOT_MEM_LIMIT_GB=<n>` | Memory the compilers may reserve together, whatever is free now |
 | `LONGSHOT_LIFT_JOBS=<n>` | Processes that write the lifted C |
+| `LONGSHOT_NUP_WORKERS=<n>` | Workers that copy a `.nup`'s files at once, romfs and exefs (`nx2/nup.py`). Default: one per GiB of free memory, 4 at most, and 1 for fewer than two files. The archive's format and the bytes written do not change |
 | `LONGSHOT_KEEP_BUILD_FILES=1` | Keep the lifted C and objects after a build |
 | `LONGSHOT_OBJ_STORE=<dir>` | One store of compiled objects shared by every work folder (hard links: same drive) |
 | `LONGSHOT_LIFT_STORE=<dir>` | Translations shared by every work folder with the same lift key |

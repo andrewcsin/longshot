@@ -4,6 +4,7 @@
 #include <chrono>
 #include <cstdio>
 #include <cstdlib>
+#include <cstring>
 #include <functional>
 #include "dlss_checks.h"
 #include "upscaler_rows.h"
@@ -90,13 +91,19 @@ NVSDK_NGX_Result NGX_VULKAN_CREATE_DLSS_EXT(int, int, int, NVSDK_NGX_Handle** ha
     *handle = create_result ? nullptr : &feature;
     return create_result;
 }
-const char* test_getenv(const char*) { return nullptr; }
+const char* fail_create_env = nullptr;
+const char* test_getenv(const char* name) {
+    return !std::strcmp(name, "RX_VK_DLSS_FAIL_CREATE") ? fail_create_env : nullptr;
+}
 #define getenv test_getenv
 /* PREPARE */
 #undef getenv
+/* RELEASE */
+/* RETRY */
 
 void reset() {
     state = {}; frame = 0; queries = creations = recreated = 0; create_result = 0; prewarm = true;
+    fail_create_env = nullptr;
     settings[2] = {2293, 960, 1720, 720, 3440, 1440};
     settings[5] = {3440, 1440, 3440, 1440, 3440, 1440};
     settings[1] = {2007, 840, 1720, 720, 3440, 1440};
@@ -176,5 +183,39 @@ int main() {
     assert(call(2294, 960, iw, ih) == 0 && creations == 3);
     preset = 12;
     assert(call(2294, 960, iw, ih) == 0 && creations == 4);
-    std::puts("DLSS recommended feature sizes, dynamic ranges, native AA and failure handling pass");
+    // (a final refusal is cleared by a DLSS setting change: dlss_retry clears it and the next call creates at once)
+    reset(); preset = 11; create_result = NVSDK_NGX_Result_FAIL_OutOfGPUMemory;
+    frame = 0;
+    assert(call(2294, 960, iw, ih) == 0 && creations == 1);
+    frame = 600;
+    assert(call(2294, 960, iw, ih) == 0 && creations == 2);
+    frame = 1200;
+    assert(call(2294, 960, iw, ih) == 0 && creations == 3);
+    assert(state.refusal.ended && state.refusal.tries == 3);
+    dlss_retry();
+    assert(state.refusal.key == 0 && state.refusal.tries == 0 && !state.refusal.ended);
+    create_result = 0; frame = 1201;
+    assert(call(2294, 960, iw, ih) == 2 && creations == 4);
+    // (and by release(), another engine chosen or the chain idle: the feature and the refusal go together)
+    reset(); preset = 11; create_result = NVSDK_NGX_Result_FAIL_OutOfGPUMemory;
+    frame = 0;
+    assert(call(2294, 960, iw, ih) == 0 && creations == 1);
+    frame = 600;
+    assert(call(2294, 960, iw, ih) == 0 && creations == 2);
+    frame = 1200;
+    assert(call(2294, 960, iw, ih) == 0 && creations == 3);
+    static NVSDK_NGX_Handle kept;
+    state.feature = &kept;
+    release();
+    assert(state.refusal.key == 0 && state.refusal.tries == 0 && !state.refusal.ended && state.feature == nullptr);
+    create_result = 0; frame = 1201;
+    assert(call(2294, 960, iw, ih) == 2 && creations == 4);
+    // (the test hook: the next creation returns the chosen result, then the real one)
+    reset(); preset = 11; fail_create_env = "13:1";
+    frame = 0;
+    assert(call(2294, 960, iw, ih) == 0 && creations == 1);
+    frame = 600;
+    assert(call(2294, 960, iw, ih) == 2 && creations == 2);
+    fail_create_env = nullptr;
+    std::puts("DLSS recommended feature sizes, dynamic ranges, native AA, failure handling and the failure hook pass");
 }

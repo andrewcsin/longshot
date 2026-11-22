@@ -52,7 +52,13 @@ def check_sources():
         "NVSDK_NGX_Result_FAIL_OutOfGPUMemory" in prepare, \
         "prepare: an out-of-video-memory creation is recorded for a retry"
     assert "dlss_checks::retry::made(s.refusal)" in prepare, "prepare: a made feature clears the refusal"
-    assert "s.refusal = {}" in dlss, "release() and dlss_retry() clear the refusal"
+    # (the two reset paths separately: a check that accepts either one would pass with the other's reset removed)
+    rel_start = dlss.index("void release() {")
+    release = dlss[rel_start:dlss.index("\nuint64_t memory()", rel_start)]
+    retry_start = dlss.index("void dlss_retry() { st().refusal")
+    retry = dlss[retry_start:dlss.index("}", retry_start) + 1]
+    assert "s.refusal = {}" in release, "release() clears the refusal"
+    assert "st().refusal = {}" in retry, "dlss_retry() clears the refusal"
     # (issue 17: the DLSS model row stepped K, M, L made a feature for M too, and NGX kept both in video memory for
     # seconds. The preset comes through PresetSettle, before anything compares it with the feature's)
     assert re.search(r"const unsigned preset = s\.settle\.pick\(wanted_preset\(\), s\.feature_preset, s\.feature != nullptr,"

@@ -91,8 +91,13 @@ def wiring():
         fails.append("private producers do not mirror a stock-compatible record window for unpatched readers")
     if "sim_turf_adaptive() && !sim_turf_monitor_ready" not in draw:
         fails.append("a failed demand monitor does not fail private bindings closed to the game's stock buffers")
-    if "maximum, 0u" not in draw or "RX_VK_SIM_TURF_SUBSTOCK" in draw or "RX_VK_SIM_TURF_SUBSTOCK" in switches:
-        fails.append("adaptive buffers do not default to their measured minimum floor")
+    # (#2174: the floor is the game's own size, never 0. A list released to 0 in an area without turf came back to
+    #  Hyrule Field empty and grew list by list, each growth's first write into the game's records a write-back a capture
+    #  waited 250 ms for. Lists still grow above stock for dense settings. tests/test_sim_turf_floor.py plays the policy;
+    #  this is the text-level guard that the constructor passes the stock caps.)
+    floor = "maximum,pool?Shader::Optimization::kSimTurfPoolCap:Shader::Optimization::kSimTurfBladeCap)"
+    if floor not in "".join(draw.split()) or "RX_VK_SIM_TURF_SUBSTOCK" in draw or "RX_VK_SIM_TURF_SUBSTOCK" in switches:
+        fails.append("adaptive buffers do not default to the game's stock floor")
     begin = block(draw, "void draw_begin_recording(")
     if "if (sim_turf_adaptive())" not in begin:
         fails.append("RX_VK_SIM_TURF_ADAPTIVE=0 does not skip demand readback and observation")

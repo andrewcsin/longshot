@@ -243,8 +243,10 @@ the order of the work is the [fix-with-test skill](../../.claude/skills/fix-with
 - Name it `tests/test_<topic>.py` (or `nx2/test_*.py`; a feature's own `tests/` folder once it has one), with a
   docstring that says what it checks and how to run it. Both runners pick it up.
 - **Write it as a pytest module** where you can: plain `assert`s, pytest's `tmp_path` and the fixtures of
-  `tests/pytest_longshot.py` (`cxx`, `compile_cxx`, `read_source`, `machine`, `repo`). What it needs from the machine
-  it says with a marker; a test whose need is unmet is skipped with why, never passed:
+  `tests/pytest_longshot.py` (`cxx`, `compile_cxx`, `read_source`, `machine`, `repo`). The file imports pytest, even
+  when its tests don't use it: that import is what makes it a pytest module (without it, a file of tests nothing calls
+  stops the run). What it needs from the machine it says with a marker; a test whose need is unmet is skipped with why,
+  never passed:
 
   ```python
   import pytest

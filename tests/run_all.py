@@ -38,7 +38,9 @@ shown as skipped with the reason, not as passed.
 
 A test file that imports pytest is a pytest module: it is run as `python -m pytest <file>` (pytest must be installed:
 tests/requirements.txt), its tests use fixtures and the requires marker instead of RUN_ALL_ARGS and RUN_ALL_REQUIRES, and
-pytest itself can run every check (tests/pytest_longshot.py). Every other test file is a script check, as before.
+pytest itself can run every check (tests/pytest_longshot.py). Every other test file is a script check, as before; one
+that defines a test function nothing in it calls stops the run (a pytest module without its import: run as a script it
+would test nothing and pass).
 
 tests/known_failures.txt lists the checks that fail on main, per OS, with why: such a check that fails is "known" and does
 not fail the run; one that passes fails it ("FIXED") until its line is removed. A pytest module's entries (its file, or
@@ -198,6 +200,10 @@ def read_declarations(path, rel, tools):
 
     def bad(node, what):
         return DeclarationError("%s:%d: %s" % (rel, node.lineno, what))
+    idle = [] if found["pytest"] else uncalled_tests(tree, source)
+    if idle:
+        raise bad(idle[0], "%s is a test nothing in the file calls, and the file does not import pytest: run as a script it "
+                           "tests nothing and passes: import pytest (a pytest module), or call it from main()" % idle[0].name)
 
     def declared(node):
         return isinstance(node, ast.Name) and node.id.startswith("RUN_ALL_")
@@ -287,6 +293,17 @@ def imports_pytest(tree, source=None):
         if isinstance(node, ast.ImportFrom) and (node.module or "").split(".")[0] == "pytest" and not node.level:
             return True
     return False
+
+
+def uncalled_tests(tree, source=b""):
+    """A script check's module-level test functions (def test...) that nothing in the file names: a pytest module that
+    forgot to import pytest. Run as a script, it defines them, calls none and exits 0, a pass that tested nothing. A file
+    that finds its tests by name (globals(), vars(), getattr) is taken at its word"""
+    if any(w in source for w in (b"globals()", b"vars()", b"getattr(")):
+        return []
+    named = {n.id for n in ast.walk(tree) if isinstance(n, ast.Name) and isinstance(n.ctx, ast.Load)}
+    return [n for n in tree.body if isinstance(n, (ast.FunctionDef, ast.AsyncFunctionDef)) and n.name.startswith("test")
+            and n.name not in named]
 
 
 def stale_tables():

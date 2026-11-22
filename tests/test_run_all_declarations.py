@@ -139,6 +139,17 @@ class Reader(unittest.TestCase):
         self.assertTrue(self.read('from pytest import mark\n')["pytest"])
         self.assertFalse(self.read('"""no pytest here: a script that says pytest in a string"""\nimport os\n')["pytest"])
 
+    def test_tests_nothing_calls(self):
+        """A pytest module that forgot `import pytest` would run as a script, call none of its tests and pass: it stops
+        the run, at the first test nothing calls. A script that calls its tests, or finds them by name, is one"""
+        self.bad('def test_x():\n    assert False\n', "tests/test_x.py:1:", "test_x", "import pytest")
+        self.bad('def main():\n    test_x()\n\n\ndef test_x():\n    pass\n\n\ndef test_y():\n    pass\n', ":9:", "test_y")
+        self.assertFalse(self.read('def test_x():\n    pass\n\n\nif __name__ == "__main__":\n    test_x()\n')["pytest"])
+        self.assertFalse(self.read('def test_x():\n    pass\n\n\nfor t in (test_x,):\n    t()\n')["pytest"])
+        self.assertFalse(self.read('def test_x():\n    pass\n\n\n[f() for n, f in globals().items() if n[:5] == "test_"]\n')
+                         ["pytest"])
+        self.assertTrue(self.read('import pytest\n\n\ndef test_x():\n    pass\n')["pytest"])   # (pytest calls it)
+
 
 class Runner(unittest.TestCase):
     @unittest.skipIf(sys.platform == "win32", "POSIX shell quoting")

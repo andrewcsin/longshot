@@ -7839,13 +7839,19 @@ void rt_home_frame() {
                 }
                 if (parked != h.home) use &= ~parked;
             }
-            double busy = 0;
+            double busy = 0, least = dt;   // (least: the least busy processor of those)
             for (uint64_t m = use; m; m &= m - 1) {
                 const int i = __builtin_ctzll(m);
                 busy += dt - (double)(idle[i] - h.idle0[i]);
+                least = std::min(least, dt - (double)(idle[i] - h.idle0[i]));
             }
-            const int64_t others =
-                (int64_t)((busy - dc - (double)(__builtin_popcountll(use) - 1) * dt) * h.ns_per_tsc) - waited;
+            int64_t others = (int64_t)((busy - dc - (double)(__builtin_popcountll(use) - 1) * dt) * h.ns_per_tsc) - waited;
+            // (a window with a wake delay of RX_VK_RT_HOME_MS or more: the thread was ready and did not run for that long, so
+            // what is left to show is that it was not Windows being slow with its core free: every processor of the core
+            // busy with others that long, each alone (less its CPU time and its other waits, as above). The overlap over the
+            // whole window cannot show a hold in a long window with waits of its own: 11-22's step 3, a 62 ms window with 33 ms
+            // of wake delay, 16.5 ms of waits and the core taken 35 ms gave -7.2 ms)
+            if (woke >= g.held_ns) others = std::max(others, (int64_t)((least - dc) * h.ns_per_tsc) - waited);
             if (cpu > gone + 1000000 && h.odd++ == 0)   // (more time on the CPU than gone by: the clocks disagree)
                 logf("vk: RX_VK_RT_HOME: %.2f ms on the CPU in %.2f ms (the TSC at %.4f ns)", cpu / 1e6, gone / 1e6, h.ns_per_tsc);
             act = g.sample(now, gone, lost, others);

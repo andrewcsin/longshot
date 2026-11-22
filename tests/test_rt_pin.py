@@ -749,6 +749,8 @@ static void guard_wired() {
     frames_for(0.1);
     frame(30, 5, 0, 30, 0);       // (25 ms waiting for the recorder, which ran on processor 14)
     frames_for(0.1);
+    frame(40, 5, 0, 30, 10);      // (the recorder on 14, then another thread on 15, one after the other: each busy, never both)
+    frames_for(0.1);
     frame(40, 5, 25, 35, 25);     // (25 ms in its own wait with both processors taken, 10 blocked with one: not held)
     frames_for(0.1);
     fx::parked = 0x4000;
@@ -852,6 +854,16 @@ static void guard_wired() {
     CHECK(!mkwvk::rt_home_on && fx::aff_mask == 0xf000, "the wide mask's other core gone: free to move to the process's 0xf000, "
           "not kept home (%#llx):\n%s", (unsigned long long)fx::aff_mask, fx::log.c_str());
     fx::g_proc = 0xffff;
+    // (11-22's step 3: a 62.1 ms window, 11.4 ms on the CPU, a job wait of 49.4 ms in which it woke 32.9 ms late, both
+    // processors of its core taken by others 35 ms: the overlap bound over the window is -8.6 ms, but each processor was
+    // busy with others longer than the wake: a hold)
+    arm();
+    frames_for(1.2);
+    frames_for(1);
+    fx::reset();
+    frame_job(62.1, 11.4, 49.4, 32.9, 35, 35);
+    CHECK(fx::aff_calls == 1 && fx::aff_mask == 0xffff, "a 33 ms wake in a long window with waits, its core taken: a hold (%d calls)",
+          fx::aff_calls);
     // (v3: a hold that starts while it waits for a job, through the real job_wait. Ordinary frames whose job comes 0.009 ms
     // after it is handed over, then one whose job starts 35 ms late with its core idle (Windows slow, nobody held it): no
     // hold; then 35 ms late with both processors of its core taken by others: a hold)
@@ -1175,6 +1187,10 @@ def main():
             ("the waits not taken out", None, (ANCHOR_LOST, "lost = gone - cpu;"), None),
             ("a failed affinity call ignored", None, (ANCHOR_FAILED, "(void)why;"), None),
             ("bh_shown no longer calling the guard", None, None, (ANCHOR_BH, "}")),
+            ("fact 2 by the overlap alone with a wake delay (11-22's step 3 miss)", None,
+             ("if (woke >= g.held_ns) others = std::max(others, (int64_t)((least - dc) * h.ns_per_tsc) - waited);", "(void)least;"), None),
+            ("fact 2 by each processor alone without a wake delay (the recorder's case would hold)", None,
+             ("if (woke >= g.held_ns) others = std::max(", "if (true) others = std::max("), None),
             ("the wake delay left in the waits (v2: a hold in the job wait missed)", None, (ANCHOR_WOKE, "waited = fps_rt_waited() - h.w0;"), None),
             ("no fine sampling after going home", None,
              ("if (act == rt_pin::Guard::Act::Home) h.fine_until = now + rt_pin::Guard::kFineNs;", "(void)0;"), None),

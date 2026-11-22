@@ -1669,7 +1669,7 @@ bool control_column_enabled(int row, int col) {
     if (col == kCtlReset) {
         const int button = controls[row].button;
         return host && host->version >= 44 && host->reset_binding && host->binding_is_default &&
-               ((has_toggle(button) && toggle_on(button)) || !host->binding_is_default(button));
+               ((has_toggle(button) && toggle_on(button) != toggle_default(button)) || !host->binding_is_default(button));
     }
     if (col == kCtlToggle) return has_toggle(controls[row].button);
     return col == kCtlKeyboard || !keys_only(row);

@@ -14,7 +14,7 @@
    climbing, a ledge, Epona, a cutscene), when ZL is held, or after WAIT_STOP_FRAMES 60 Hz frames standing still
    (WAIT_START_FRAMES after a press made while standing, before Link has moved), at any frame rate. It is Link's state's to
    end, not the input's: Insert open and the focus lost hold it as it is (SPRINT_AWAY), the game's pause and its panel too
-   (SPRINT_PAUSE: Link's update goes on under them, frozen), and a load, which stops Link's update; back, Link has
+   (their screen updates signal that they are open), and a load, which stops Link's update; back, Link has
    WAIT_START_FRAMES to move again, as after a press. A turn, a U-turn too, keeps it.
 
    A press counts for Sprint only when it begins in gameplay: Link updated within GAMEPLAY_POLLS reads and no event (a
@@ -55,8 +55,7 @@ enum { SPRINT_BLOCKED = 1, SPRINT_AWAY = 2, SPRINT_PAUSE = 4 };   /* (hos_sprint
    Link +0x18 (host/oot_state_tap.c's). */
 #define STILL_SPEED 0.5
 #define STILL_WALK_FRAMES 16.0
-/* Plus or Minus pressed: the game's pause or its panel opens within this many 60 Hz frames, or not at all. Link's update
-   goes on under them with the game stopped: his state and place the same, bit for bit, each update. */
+/* Allow the game's pause or panel time to open after Plus or Minus. */
 #define PAUSE_OPEN_FRAMES 30.0
 #define LINK_POS 0x31c
 
@@ -92,8 +91,8 @@ static volatile int polls = GAMEPLAY_POLLS;   /* reads since Link's last update 
 static volatile int active;         /* the sprint is on: the dash input goes in */
 static volatile int holding;        /* toggled, Insert open or the focus lost: the sprint held as it is */
 static volatile int pause_pressed;  /* toggled, Plus or Minus pressed since Link's last update */
-static int paused;                 /* hos_sprint_step only: 1 Plus or Minus pressed, 2 the game stopped under them */
-static double pause_wait;          /* hos_sprint_step only: 60 Hz frames since Plus or Minus, the game not stopped */
+static int paused;                 /* hos_sprint_step only: the menu was open at the last update */
+static double pause_wait;          /* hos_sprint_step only: 60 Hz frames left for the menu to open */
 static int moved;                   /* hos_sprint_step only: the sprint has moved since it started */
 static double wait_frames;          /* hos_sprint_step only: 60 Hz frames stood still */
 
@@ -132,15 +131,12 @@ static int event_running(void) {
     return m && rd64(m + 0x68);
 }
 
-/* 1 when Link has stood still for STILL_WALK_FRAMES: each update he moved less than STILL_SPEED across the ground in the
-   time it is worth. after: Link was not updated for a while (a load), so there is no last place to compare with. *same:
-   his place is the last update's, bit for bit (the game stopped). */
-static int stood_still(uint64_t link, int after, int *same) {
+/* 1 when Link has stood still for STILL_WALK_FRAMES. after: there is no last place to compare with. */
+static int stood_still(uint64_t link, int after) {
     static float last_x, last_z;
     static int have;
     static double still_for;
     const uint64_t a = rd64(link + 0x18);
-    *same = 0;
     if (!a || !hos_mem_region(a + LINK_POS, 12)) return have = 0, still_for = 0, 0;
     const uint32_t bx = G32(a + LINK_POS), bz = G32(a + LINK_POS + 8);
     float x, z;
@@ -148,7 +144,6 @@ static int stood_still(uint64_t link, int after, int *same) {
     const double step = frame_step_frames(), reach = STILL_SPEED * step / 60.0;
     const double dx = (double)x - last_x, dz = (double)z - last_z;
     still_for = have && !after && dx * dx + dz * dz < reach * reach ? still_for + step : 0;
-    *same = have && x == last_x && z == last_z;
     last_x = x, last_z = z, have = 1;
     return still_for > STILL_WALK_FRAMES;
 }
@@ -160,24 +155,18 @@ static void said(int on, const char *why) {
     hos_log("input: a toggled sprint %s: %s (Link's state %d)", on ? "starts" : "ends", why, (int)LOAD(state_id));
 }
 
-/* What Link's state does to a sprint this update: Walk without moving is standing (WAIT). *frozen: his state and place
-   are the last update's (the game stopped under its pause). */
-static int state_kind(uint64_t link, int after, int *frozen) {
-    static int32_t last_id = -1;
-    int same;
+/* What Link's state does to a sprint this update: Walk without moving is standing (WAIT). */
+static int state_kind(uint64_t link, int after) {
     uint64_t p = rd64(link + 0x18);
     if (p) p = rd64(p + 0x270);
     if (p) p = rd64(p + 0x188);
     if (p) p = rd64(p + 0x1c0);
-    const int still = stood_still(link, after, &same);
+    const int still = stood_still(link, after);
     STORE(state_id, -1);
-    *frozen = 0;
-    if (!p) return last_id = -1, STOP;
+    if (!p) return STOP;
     int32_t id = rd32(p + 0x28);
     if (id == 0x11a) id = rd32(p + 0x4c);
     STORE(state_id, id);
-    *frozen = same && id == last_id;
-    last_id = id;
     for (size_t i = 0; i < sizeof states / sizeof *states; i++)
         if (states[i].id == id) return id == ID_WALK && still ? WAIT : states[i].kind;
     return STOP;
@@ -240,8 +229,8 @@ uint64_t hos_sprint_input(uint64_t buttons, int on, int down, int l3, int toggle
 }
 
 /* The sprint for this update of Link, from his state and Sprint's presses: 1 when it is on. resumed: Link was not updated
-   for a while before this update (a load). frozen: his state and place are the last update's. */
-int hos_sprint_step(int kind, int resumed, int frozen) {
+   for a while before this update (a load). menu: the game's pause or panel screen updated. */
+int hos_sprint_step(int kind, int resumed, int menu) {
     int on = LOAD(active);
     const int was = on;
     const char *why = NULL;
@@ -254,19 +243,20 @@ int hos_sprint_step(int kind, int resumed, int frozen) {
         STORE(active, on);
         return on;
     }
-    /* The game's pause or its panel (Plus, Minus): Link's update goes on under them with the game stopped, his state and
-       place frozen. Held as it is from the first such update, ZL and a press there the menu's; when he moves or his state
-       changes again, the time a press gives to start moving, as after Insert */
-    if (__atomic_exchange_n(&pause_pressed, 0, __ATOMIC_RELAXED) && LOAD(toggled) && on) paused = 1, pause_wait = 0;
-    if (paused == 1 && !frozen && (pause_wait += frame_step_frames()) > PAUSE_OPEN_FRAMES) paused = 0;
-    if (paused && frozen && on && LOAD(toggled)) {
-        paused = 2, moved = 0, wait_frames = 0;
+    /* Screen updates, not Link's position, tell us when the menu is open and when it closes. */
+    if (__atomic_exchange_n(&pause_pressed, 0, __ATOMIC_RELAXED) && !paused && LOAD(toggled) && on)
+        pause_wait = PAUSE_OPEN_FRAMES;
+    if (menu && LOAD(toggled)) {
+        paused = 1, pause_wait = 0, moved = 0, wait_frames = 0;
         STORE(pressed, 0);
         STORE(active, on);
         return on;
     }
-    if (paused == 2) paused = 0, resumed = 1;
-    if (paused == 1 && kind == WAIT) kind = KEEP;   /* (the stick let go for Plus: standing while it opens is not a stop) */
+    if (paused) paused = 0, resumed = 1;
+    if (pause_wait > 0) {
+        pause_wait -= frame_step_frames();
+        if (kind == WAIT) kind = KEEP;
+    }
     const int press = __atomic_exchange_n(&pressed, 0, __ATOMIC_RELAXED);
     const int zl = LOAD(zl_held);
     if (zl) kind = STOP;
@@ -295,13 +285,13 @@ int hos_sprint_step(int kind, int resumed, int frozen) {
 /* (nx2/oot_patches.py) f_804caa80 at 0x804ce798, after its load of Link's input flags into x10 (Link in x19): the flags
    for the sprint's start and keep tests. */
 void hos_sprint_link(Ctx *c) {
+    int hos_oot_menu_sprint_active(void);
     if (!LOAD(enabled)) return;
     if (!is_link(c->x[19])) return;
     const int resumed = LOAD(polls) >= GAMEPLAY_POLLS;   /* (no update of Link for that many reads: a pause, a load) */
     STORE(polls, 0);
-    int frozen;
-    const int kind = state_kind(c->x[19], resumed, &frozen);
-    if (hos_sprint_step(kind, resumed, frozen)) c->x[10] |= DASH_INPUT;
+    const int kind = state_kind(c->x[19], resumed);
+    if (hos_sprint_step(kind, resumed, hos_oot_menu_sprint_active())) c->x[10] |= DASH_INPUT;
 }
 
 /* (nx2/oot_patches.py) f_80c225d0 at 0x80c27f3c, after its load of the same flags' low byte into x8 (Link in x19): the

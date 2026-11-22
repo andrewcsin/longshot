@@ -342,6 +342,8 @@ int hos_mem_region(uint64_t a, uint64_t size) {
 #define G64(a) get(a)
 #define G32(a) ((uint32_t)get(a))
 volatile uint32_t hos_frame_seconds_bits;
+static int menu_open;
+int hos_oot_menu_sprint_active(void) { return menu_open; }
 #include <stdarg.h>
 /* (hos_log: the toggled sprint's starts and ends, each a line; counted, and shown when an assert fails) */
 static int starts, ends;
@@ -495,16 +497,14 @@ int main(void) {
     state(S_WALK), assert(tap());
     blocked = AWAY, event(1), assert(!frame(0, 0, NULL)), event(0), blocked = 0;
     assert(!frame(0, 0, NULL));
-    /* the game's pause or its panel (Plus, Minus): Link's update goes on under them with the game stopped, his state and
-       place frozen. The sprint is held there, however long, ZL and a press of Sprint's in the menu are the menu's; when
-       the game goes on with Link left standing, the time a press gives to start moving (90 frames), then four */
+    /* The game's screen holds the sprint for as long as it is open. */
     state(S_WALK), assert(tap());
     blocked = PAUSE, assert(frame(0, 0, NULL)), blocked = 0;   /* (Plus: the pause opens a few frames later) */
     for (int i = 0; i < 3; i++) assert(frame(0, 0, NULL));
-    pace = 0.0f;
-    for (int i = 0; i < 300; i++) assert(frame(0, i % 50 < 10 ? BIT_ZL : 0, NULL));
+    pace = 0.0f, state(S_WAIT), menu_open = 1;
+    for (int i = 0; i < 180; i++) assert(frame(0, i >= 2 && i < 10 ? BIT_ZL : 0, NULL));
     assert(frame(1, 0, NULL) && frame(0, 0, NULL));
-    state(S_WAIT);   /* (closed: the game goes on, Link standing) */
+    menu_open = 0; /* close without Plus or Minus, no state or position change */
     for (int i = 0; i < 80; i++) assert(frame(0, 0, NULL));
     pace = 0.1f, state(S_WALK), assert(frame(0, 0, NULL));
     state(S_WAIT);
@@ -515,11 +515,29 @@ int main(void) {
     blocked = PAUSE, assert(frame(0, 0, NULL)), blocked = 0;
     state(S_WAIT);
     for (int i = 0; i < 10; i++) assert(frame(0, 0, NULL));
-    pace = 0.0f;
-    for (int i = 0; i < 100; i++) assert(frame(0, 0, NULL));
-    pace = 0.1f, state(S_WALK);   /* (closed, running on) */
+    pace = 0.0f, menu_open = 1;
+    for (int i = 0; i < 40; i++) assert(frame(0, 0, NULL));
+    menu_open = 0, pace = 0.1f, state(S_WALK);   /* (closed, running on) */
     for (int i = 0; i < 60; i++) assert(frame(0, 0, NULL));
     assert(!tap());
+    /* Closing without moving accepts the next Sprint press immediately. */
+    state(S_WAIT), pace = 0.0f, assert(tap());
+    blocked = PAUSE, assert(frame(0, 0, NULL)), blocked = 0;
+    menu_open = 1;
+    for (int i = 0; i < 180; i++) assert(frame(0, 0, NULL));
+    menu_open = 0;
+    assert(!frame(1, 0, NULL));
+    frame(0, 0, NULL);
+    /* ZL also takes effect on the first stationary update after closing. */
+    assert(tap());
+    menu_open = 1, assert(frame(0, 0, NULL));
+    menu_open = 0, assert(!frame(0, BIT_ZL, NULL));
+    assert(tap());
+    menu_open = 1, assert(frame(0, 0, NULL));
+    menu_open = 0;
+    for (int i = 0; i < 90; i++) assert(frame(0, 0, NULL));
+    assert(!frame(0, 0, NULL));
+    pace = 0.1f;
     /* ... Plus or Minus with no pause after it (Link goes on running): nothing held, standing in Walk ends it as ever */
     state(S_WALK), assert(tap());
     blocked = PAUSE, assert(frame(0, 0, NULL)), blocked = 0;

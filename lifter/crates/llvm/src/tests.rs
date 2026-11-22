@@ -91,3 +91,66 @@ fn clang_accepts_it() {
     let _ = std::fs::remove_dir_all(&dir);
     assert!(out.status.success(), "{}", String::from_utf8_lossy(&out.stderr));
 }
+
+#[test]
+fn an_instrumented_module_counts_each_block_and_branch_and_registers_them() {
+    let mut m = Module::instrumented(Options::default(), "lifted_007");
+    m.add_with(&sample(), Runs { hash: 0xabc, ..Runs::default() });
+    let counted = m.counted().to_vec();
+    let text = m.finish();
+    // (two blocks and b1's branch)
+    assert_eq!(counted.len(), 1);
+    let kinds: Vec<_> = counted[0].counters.iter().map(|&(c, i)| (c, i)).collect();
+    assert_eq!(
+        kinds,
+        [
+            (profile::Counter::Block(0x8000_1000), 0),
+            (profile::Counter::Block(0x8000_1004), 1),
+            (profile::Counter::Taken(0x8000_1004), 2)
+        ]
+    );
+    assert_eq!(counted[0].hash, 0xabc);
+    assert!(text.contains("@lsp.counts = internal global [3 x i64]"), "{text}");
+    assert!(text.contains("call void @lsp_register(ptr @lsp.counts, i64 3, ptr @lsp.unit)"), "{text}");
+    assert!(text.contains("c\"lifted_007\\00\""), "{text}");
+    compiles(&text);
+}
+
+#[test]
+fn a_profile_gives_the_branch_its_weights_and_the_function_its_entries() {
+    let mut counts = profile::Function { hash: 1, entries: 40, ..profile::Function::default() };
+    counts.blocks.insert(0x8000_1004, 100);
+    counts.taken.insert(0x8000_1004, 90);
+    let mut m = Module::new(Options::default());
+    m.add_with(&sample(), Runs { hash: 1, counts: Some(&counts), cold: false });
+    let text = m.finish();
+    assert!(text.contains("!{!\"function_entry_count\", i64 40}"), "{text}");
+    assert!(text.contains("!{!\"branch_weights\", i32 90, i32 10}"), "{text}");
+    compiles(&text);
+    let mut cold = Module::new(Options::default());
+    cold.add_with(&sample(), Runs { hash: 1, counts: None, cold: true });
+    assert!(cold.finish().contains("(ptr noalias nocapture %c) #1 {"));
+}
+
+/// Where clang is found, that it compiles `text` at -O1.
+fn compiles(text: &str) {
+    let Some(clang) = ["clang", "clang-23"]
+        .into_iter()
+        .find(|c| std::process::Command::new(c).arg("--version").output().is_ok_and(|o| o.status.success()))
+    else {
+        return;
+    };
+    let dir = std::env::temp_dir().join(format!("longshot-lift-llvm-p{}-{}", std::process::id(), text.len()));
+    std::fs::create_dir_all(&dir).unwrap();
+    let ll = dir.join("t.ll");
+    std::fs::write(&ll, text).unwrap();
+    let out = std::process::Command::new(clang)
+        .args(["-c", "-O1", "-Wno-override-module", "-mcx16"])
+        .arg(&ll)
+        .arg("-o")
+        .arg(dir.join("t.o"))
+        .output()
+        .unwrap();
+    let _ = std::fs::remove_dir_all(&dir);
+    assert!(out.status.success(), "{}", String::from_utf8_lossy(&out.stderr));
+}

@@ -13,6 +13,7 @@ members = [
     "crates/llvm",
     "crates/lift",
     "crates/passes",
+    "crates/profile",
     "crates/longshot-lift",
 ]
 
@@ -33,6 +34,7 @@ sem = { path = "crates/sem" }
 llvm = { path = "crates/llvm" }
 lift = { path = "crates/lift" }
 passes = { path = "crates/passes" }
+profile = { path = "crates/profile" }
 serde = { version = "1.0", features = ["derive"] }
 serde_json = "1.0"
 thiserror = "2.0"

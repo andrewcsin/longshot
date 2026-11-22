@@ -1321,6 +1321,10 @@ def source_flags(src, gen, fl, split_fl, hot_fl, deps, bar_kb, a64_rt_fl=None):
     name = os.path.basename(src)
     if name.startswith("code_hot"):
         return hot_fl
+    if name.startswith("lifted_hot_") and name.endswith(".ll"):
+        # (the new lifter's hot units, LONGSHOT_GUEST_PROFILE=<file>: at RX_HOT_OPT like the hot pieces, their branch weights
+        # and entry counts in the IR itself, so without clang's profile, which is the C's)
+        return [("-" + os.environ.get("RX_HOT_OPT", "O2")) if f == "-" + OPT else f for f in fl]
     if name in ("a64_rt.c", "a64_suyu.c"):
         return a64_rt_fl if a64_rt_fl is not None else a64_rt_flags(fl)[0]
     if name.startswith("code_") and os.path.dirname(src) == gen:

@@ -10,7 +10,7 @@
 //! loaded again after a call. Only the locations the function writes are stored back. The context parameter is
 //! `noalias`: no guest memory access can touch it, so a guest store never forces a register back to memory.
 
-use mir::{BinOp, Dest, Edge, Flag, Function, Loc, Op, Order, Pred, Rmw, Space, Term, Type, UnOp, Value};
+use mir::{BinOp, BlockId, Dest, Edge, Flag, Function, Loc, Op, Order, Pred, Rmw, Space, Term, Type, UnOp, Value};
 use std::collections::BTreeSet;
 use std::fmt::Write;
 
@@ -67,6 +67,25 @@ pub struct Module {
     called: BTreeSet<u64>,
     runtime: BTreeSet<&'static str>,
     intrinsics: BTreeSet<String>,
+    /// An instrumented unit's name (`--profile-generate`): its blocks and branches count into `@lsp.counts`.
+    unit: Option<String>,
+    /// The counters given out so far, and what each counts.
+    counted: Vec<profile::Counted>,
+    counters: u32,
+    /// Metadata nodes after `!0` (branch weights, entry counts), `!1` on.
+    meta: Vec<String>,
+}
+
+/// What the writer knows of a function's runs: its code's hash (the profile's key), its counts from a profile, and
+/// whether it never ran.
+#[derive(Clone, Copy, Debug, Default)]
+pub struct Runs<'p> {
+    /// Its instruction words' [`profile::code_hash`].
+    pub hash: u64,
+    /// Its counts, when a profile has them for this code.
+    pub counts: Option<&'p profile::Function>,
+    /// Whether the profile says it never ran (it is then `cold`: laid out apart, optimised for size).
+    pub cold: bool,
 }
 
 /// The runtime's functions the IR may call, with their declarations.
@@ -96,14 +115,40 @@ impl Module {
             called: BTreeSet::new(),
             runtime: BTreeSet::new(),
             intrinsics: BTreeSet::new(),
+            unit: None,
+            counted: Vec::new(),
+            counters: 0,
+            meta: Vec::new(),
         }
+    }
+
+    /// A module whose functions count their blocks' entries and their branches' taken edges, for a profile: `unit` is
+    /// its name in the profile's map (host/guest_profile.c gets the counters by it).
+    pub fn instrumented(opts: Options, unit: &str) -> Module {
+        Module { unit: Some(unit.to_string()), ..Module::new(opts) }
+    }
+
+    /// The counters of an instrumented module's functions so far, for the profile's map.
+    pub fn counted(&self) -> &[profile::Counted] {
+        &self.counted
+    }
+
+    /// `f` added, with what a profile says of its runs. `f` must verify (Function::verify).
+    pub fn add_with(&mut self, f: &Function, runs: Runs<'_>) {
+        self.defined.insert(f.entry);
+        let text = FnWriter::new(self, f, runs).write();
+        self.body.push_str(&text);
+    }
+
+    /// A metadata node's reference (`!N`), the node added.
+    fn node(&mut self, text: String) -> String {
+        self.meta.push(text);
+        format!("!{}", self.meta.len())
     }
 
     /// Writes `f` into the module. `f` must verify (Function::verify).
     pub fn add(&mut self, f: &Function) {
-        self.defined.insert(f.entry);
-        let text = FnWriter::new(self, f).write();
-        self.body.push_str(&text);
+        self.add_with(f, Runs::default());
     }
 
     /// How many functions it holds.
@@ -140,9 +185,26 @@ impl Module {
         for t in self.called.difference(&self.defined) {
             let _ = writeln!(out, "declare void @f_{t:08x}(ptr nocapture)");
         }
+        if let Some(unit) = &self.unit {
+            // (the counters, registered with host/guest_profile.c when the game starts)
+            let n = self.counters.max(1);
+            let _ = writeln!(out, "@lsp.counts = internal global [{n} x i64] zeroinitializer, align 8");
+            let _ =
+                writeln!(out, "@lsp.unit = private unnamed_addr constant [{} x i8] c\"{unit}\\00\"", unit.len() + 1);
+            out.push_str("@llvm.global_ctors = appending global [1 x { i32, ptr, ptr }] [{ i32, ptr, ptr } { i32 65535, ptr @lsp.ctor, ptr null }]\n");
+            out.push_str("declare void @lsp_register(ptr, i64, ptr)\n");
+            let _ = writeln!(
+                out,
+                "define internal void @lsp.ctor() {{\n  call void @lsp_register(ptr @lsp.counts, i64 {n}, ptr @lsp.unit)\n  ret void\n}}"
+            );
+        }
         out.push_str(&self.body);
         out.push_str("attributes #0 = { nounwind uwtable }\n");
+        out.push_str("attributes #1 = { nounwind uwtable cold minsize }\n");
         out.push_str("!0 = !{!\"branch_weights\", i32 2000, i32 1}\n");
+        for (i, m) in self.meta.iter().enumerate() {
+            let _ = writeln!(out, "!{} = {m}", i + 1);
+        }
         out
     }
 }
@@ -204,10 +266,14 @@ struct FnWriter<'m, 'f> {
     sites: u32,
     /// The blocks the edges that need code of their own go through: their label and their edge.
     trampolines: Vec<(String, Edge)>,
+    /// What a profile says of its runs.
+    runs: Runs<'f>,
+    /// Its counters, when the module is instrumented.
+    counters: Vec<(profile::Counter, u32)>,
 }
 
 impl<'m, 'f> FnWriter<'m, 'f> {
-    fn new(m: &'m mut Module, f: &'f Function) -> FnWriter<'m, 'f> {
+    fn new(m: &'m mut Module, f: &'f Function, runs: Runs<'f>) -> FnWriter<'m, 'f> {
         let mut used = BTreeSet::new();
         for (_, b) in f.blocks() {
             for &v in &b.insts {
@@ -229,6 +295,8 @@ impl<'m, 'f> FnWriter<'m, 'f> {
             cur: 0,
             sites: 0,
             trampolines: Vec::new(),
+            runs,
+            counters: Vec::new(),
         }
     }
 
@@ -286,7 +354,12 @@ impl<'m, 'f> FnWriter<'m, 'f> {
 
     fn write(mut self) -> String {
         let name = self.f.name();
-        let _ = writeln!(self.out, "define void @{name}(ptr noalias nocapture %c) #0 {{");
+        let attrs = if self.runs.cold { "#1" } else { "#0" };
+        let prof = match self.runs.counts {
+            Some(c) => format!(" !prof {}", self.m.node(format!("!{{!\"function_entry_count\", i64 {}}}", c.entries))),
+            None => String::new(),
+        };
+        let _ = writeln!(self.out, "define void @{name}(ptr noalias nocapture %c) {attrs}{prof} {{");
         self.label("entry");
         for loc in self.used.clone() {
             self.line(format!("{} = alloca {}", loc_name(loc), llvm_type(loc.ty())));
@@ -302,6 +375,7 @@ impl<'m, 'f> FnWriter<'m, 'f> {
         for (id, block) in self.f.blocks() {
             self.cur = id.0 as usize;
             self.label(&format!("b{}", id.0));
+            self.count(profile::Counter::Block(block.pc), None);
             for &v in &block.insts {
                 self.inst(v);
             }
@@ -313,6 +387,10 @@ impl<'m, 'f> FnWriter<'m, 'f> {
             }
         }
         self.out.push_str("}\n\n");
+        if self.m.unit.is_some() {
+            let counters = std::mem::take(&mut self.counters);
+            self.m.counted.push(profile::Counted { entry: self.f.entry, hash: self.runs.hash, counters });
+        }
         self.out
     }
 
@@ -359,6 +437,40 @@ impl<'m, 'f> FnWriter<'m, 'f> {
     fn spill_exit(&mut self) {
         let locs = self.sync.exit[self.cur].clone();
         self.spill(&locs);
+    }
+
+    /// In an instrumented module, a counter for `what` (a block's entries, or by `cond` a branch's taken edge).
+    fn count(&mut self, what: profile::Counter, cond: Option<&str>) {
+        if self.m.unit.is_none() {
+            return;
+        }
+        let i = self.m.counters;
+        self.m.counters += 1;
+        self.counters.push((what, i));
+        let (p, old, new) = (self.temp(), self.temp(), self.temp());
+        self.line(format!("{p} = getelementptr inbounds i64, ptr @lsp.counts, i64 {i}"));
+        self.line(format!("{old} = load i64, ptr {p}, align 8"));
+        let step = match cond {
+            Some(c) => {
+                let z = self.temp();
+                self.line(format!("{z} = zext i1 {c} to i64"));
+                z
+            }
+            None => "1".to_string(),
+        };
+        self.line(format!("{new} = add i64 {old}, {step}"));
+        self.line(format!("store i64 {new}, ptr {p}, align 8"));
+    }
+
+    /// A conditional branch's weights from the profile (its block's entries, its taken count), as `, !prof !N`.
+    fn weights(&mut self, pc: u64) -> String {
+        let Some(c) = self.runs.counts else { return String::new() };
+        let (Some(&n), Some(&t)) = (c.blocks.get(&pc), c.taken.get(&pc)) else { return String::new() };
+        let not = n.saturating_sub(t);
+        // (LLVM's weights are 32 bits: both scaled alike to fit)
+        let scale = (n.max(1) >> 31) + 1;
+        let node = self.m.node(format!("!{{!\"branch_weights\", i32 {}, i32 {}}}", t / scale, not / scale));
+        format!(", !prof {node}")
     }
 
     fn call_guest(&mut self, target: u64) {
@@ -709,8 +821,11 @@ impl<'m, 'f> FnWriter<'m, 'f> {
             }
             Term::Branch { cond, then, otherwise } => {
                 let c = self.val(*cond);
+                let pc = self.f.block(BlockId(self.cur as u32)).pc;
+                self.count(profile::Counter::Taken(pc), Some(&c));
                 let (t, f) = (self.edge_label(*then), self.edge_label(*otherwise));
-                self.line(format!("br i1 {c}, label {t}, label {f}"));
+                let weights = self.weights(pc);
+                self.line(format!("br i1 {c}, label {t}, label {f}{weights}"));
             }
             Term::Switch { value, cases } => {
                 let v = self.val(*value);

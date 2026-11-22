@@ -558,7 +558,8 @@ void sim_turf_tally_log(uint64_t frame) {
          demand[0], capacity[0], demand[1], capacity[1]);
 }
 VkDescriptorBufferInfo sim_turf_bound_result(SimTurfPrivate& g, uint64_t addr, uint32_t enc, bool pool, bool creator) {
-    if (creator && g.buf)
+    if (!g.buf) return {VK_NULL_HANDLE, 0, VK_WHOLE_SIZE};
+    if (creator)
         sim_turf_bound().push_back({addr, enc & 0xffffu, g.policy.capacity(), pool, g.buf});
     return {g.buf, 0, g.size};
 }
@@ -566,6 +567,7 @@ VkDescriptorBufferInfo sim_turf_private_binding(uint64_t addr, uint32_t enc, uin
     const VkDescriptorBufferInfo none{VK_NULL_HANDLE, 0, VK_WHOLE_SIZE};
     if (!addr || (sim_turf_adaptive() && !sim_turf_monitor_ready)) return none;
     const bool pool = (enc & Shader::kSimTurfStoragePool) != 0, creator = (enc & Shader::kSimTurfStorageCreator) != 0;
+    const uint32_t stock = pool ? Shader::Optimization::kSimTurfPoolCap : Shader::Optimization::kSimTurfBladeCap;
     std::lock_guard lk(sim_turf_mu);
     sim_turf_reap();
     std::vector<SimTurfPrivate>& v = sim_turf_private[pool];
@@ -575,14 +577,24 @@ VkDescriptorBufferInfo sim_turf_private_binding(uint64_t addr, uint32_t enc, uin
     for (SimTurfPrivate& g : v)
         if (g.addr == addr) {
             sim_turf_tally.found[pool]++, g.used = frame;
-            if (creator && (!g.buf || g.policy.target() != g.policy.capacity())) {
+            // Stay on the game's own buffer while at stock capacity in adaptive mode: avoids ~28 MB of duplicate private
+            // VRAM and ~14.4 MB/frame of GPU mirror copies + ALL_COMMANDS barriers in areas where demand fits stock.
+            // RX_VK_SIM_TURF_ADAPTIVE=0 keeps a stock-sized private buffer as before, for A/B comparison.
+            const bool want_private = !sim_turf_adaptive() || g.policy.target() > stock;
+            if (creator && (g.policy.target() != g.policy.capacity() || (want_private && !g.buf) || (!want_private && g.buf))) {
                 const uint32_t before = g.policy.capacity(), target = g.policy.target();
-                if (sim_turf_resize(g, pool, salign))
+                if (!want_private) {
+                    sim_turf_retire(g);
+                    g.policy.installed();
+                    logf("vk: simulated turf: %s at %#llx resized %u -> %u records (game's own buffer)", pool ? "pool" : "blade list",
+                         (unsigned long long)addr, before, g.policy.capacity());
+                } else if (sim_turf_resize(g, pool, salign)) {
                     logf("vk: simulated turf: %s at %#llx resized %u -> %u records (%.1f MB)", pool ? "pool" : "blade list",
                          (unsigned long long)addr, before, g.policy.capacity(), g.size / 1048576.0);
-                else
+                } else {
                     logf("vk: simulated turf: %s at %#llx stayed at %u records: allocation for %u failed", pool ? "pool" : "blade list",
                          (unsigned long long)addr, before, target);
+                }
             }
             return sim_turf_bound_result(g, addr, enc, pool, creator);
         }
@@ -591,41 +603,45 @@ VkDescriptorBufferInfo sim_turf_private_binding(uint64_t addr, uint32_t enc, uin
         return none;
     }
     SimTurfPrivate* g = nullptr;
-    if (v.size() < kSimTurfPrivateMax) {
+    const bool retaking = v.size() >= kSimTurfPrivateMax;
+    uint64_t old_addr = 0;
+    if (!retaking) {
         v.emplace_back(pool, sim_turf_max_records(pool, salign));
-        SimTurfPrivate& n = v.back();
-        n.addr = addr, n.used = frame;
-        if (!sim_turf_resize(n, pool, salign)) {
-            v.pop_back();
-            static std::atomic<int> failed{0};
-            if (failed++ < 4) logf("vk: simulated turf: no private %s for %#llx: the game's own buffer and its cap",
-                                   pool ? "pool" : "blade list", (unsigned long long)addr);
-            return none;
-        }
         g = &v.back();
-        sim_turf_tally.made[pool]++;
-        logf("vk: simulated turf: a private %s for %#llx (%u records, %.1f MB, %zu of them)", pool ? "pool" : "blade list",
-             (unsigned long long)addr, g->policy.capacity(), g->size / 1048576.0, v.size());
     } else {
         auto old = std::min_element(v.begin(), v.end(), [](const SimTurfPrivate& a, const SimTurfPrivate& b) { return a.used < b.used; });
         if (old == v.end() || frame <= old->used + 600) return none;   // all mappings are still live: stay safely on the game's buffer
-        const uint64_t old_addr = old->addr;
+        old_addr = old->addr;
         sim_turf_retire(*old);
         v.erase(old);
         v.emplace_back(pool, sim_turf_max_records(pool, salign));
-        SimTurfPrivate& replacement = v.back();
-        replacement.addr = addr, replacement.used = frame;
-        if (!sim_turf_resize(replacement, pool, salign)) {
-            v.pop_back();
-            return none;
-        }
-        g = &replacement;
-        sim_turf_tally.retaken[pool]++;
-        static std::atomic<int> told{0};
-        if (told++ < 8) logf("vk: simulated turf: the private %s of %#llx taken for %#llx", pool ? "pool" : "blade list",
-                             (unsigned long long)old_addr, (unsigned long long)addr);
+        g = &v.back();
     }
     g->addr = addr, g->used = frame;
+    const bool want_private = !sim_turf_adaptive() || g->policy.target() > stock;
+    if (want_private && !sim_turf_resize(*g, pool, salign)) {
+        v.pop_back();
+        if (!retaking) {
+            static std::atomic<int> failed{0};
+            if (failed++ < 4) logf("vk: simulated turf: no private %s for %#llx: the game's own buffer and its cap",
+                                   pool ? "pool" : "blade list", (unsigned long long)addr);
+        }
+        return none;
+    }
+    if (!retaking) {
+        sim_turf_tally.made[pool]++;
+        if (g->buf)
+            logf("vk: simulated turf: private %s for %#llx (%u records, %.1f MB, %zu tracked)", pool ? "pool" : "blade list",
+                 (unsigned long long)addr, g->policy.capacity(), g->size / 1048576.0, v.size());
+        else
+            logf("vk: simulated turf: tracking %s for %#llx at stock (%u records, game's own buffer, %zu tracked)",
+                 pool ? "pool" : "blade list", (unsigned long long)addr, g->policy.capacity(), v.size());
+    } else {
+        sim_turf_tally.retaken[pool]++;
+        static std::atomic<int> told{0};
+        if (told++ < 8) logf("vk: simulated turf: the tracked %s slot of %#llx taken for %#llx", pool ? "pool" : "blade list",
+                             (unsigned long long)old_addr, (unsigned long long)addr);
+    }
     sim_turf_tally.ever[pool].insert(addr);
     return sim_turf_bound_result(*g, addr, enc, pool, creator);
 }
@@ -4893,7 +4909,7 @@ void build_descriptors(const NvnState& s, const Program& p) {
                 {   // (longshot, RX_VK_SSBO_STRETCH=1: a read-only buffer bound to its pool's end, up to 64 MB. Lichii bf3f395c9: the grass's
                     // task and mesh programs read records 12-18 MB past a base whose size word said less, read 0 and culled every blade)
                     static const bool stretch = env_on("RX_VK_SSBO_STRETCH");
-                    if (stretch && !d.is_written && addr && d.count == 1)
+                    if (stretch && !d.is_written && addr && d.count == 1 && !Shader::IsSimTurfStorage(d))
                         if (const uint64_t end = gpu_pool_end(base); end > base + n)
                             n = std::max<uint64_t>(n, std::min<uint64_t>(end - base, 64ull << 20) & ~uint64_t{3});
                 }
@@ -4904,7 +4920,7 @@ void build_descriptors(const NvnState& s, const Program& p) {
                 uint64_t wide_n = 0;
                 {
                     static const uint64_t wide = getenv("RX_VK_SSBO_WIDE") ? (uint64_t)atoll(getenv("RX_VK_SSBO_WIDE")) << 20 : 0;
-                    if (wide && d.count == 1 && addr)
+                    if (wide && d.count == 1 && addr && !Shader::IsSimTurfStorage(d))
                         if (const uint64_t end = gpu_pool_end(base); end > base + n) wide_n = std::min(end - base, wide) & ~3ull;
                 }
                 const auto t0 = slow_desc_timing() ? std::chrono::steady_clock::now() : std::chrono::steady_clock::time_point{};
@@ -7098,8 +7114,14 @@ void sim_turf_sample_demand(VkCommandBuffer cmd, const NvnState& s, const Progra
     }
     barrier.srcStageMask = VK_PIPELINE_STAGE_2_COPY_BIT;
     barrier.srcAccessMask = VK_ACCESS_2_TRANSFER_WRITE_BIT;
-    barrier.dstStageMask = VK_PIPELINE_STAGE_2_ALL_COMMANDS_BIT | VK_PIPELINE_STAGE_2_HOST_BIT;
-    barrier.dstAccessMask = VK_ACCESS_2_MEMORY_READ_BIT | VK_ACCESS_2_HOST_READ_BIT;
+    if (mirrors.empty()) {
+        // Only 4-byte demand readback copies ran: no device-memory mirror was written, so do not stall GPU commands.
+        barrier.dstStageMask = VK_PIPELINE_STAGE_2_HOST_BIT;
+        barrier.dstAccessMask = VK_ACCESS_2_HOST_READ_BIT;
+    } else {
+        barrier.dstStageMask = VK_PIPELINE_STAGE_2_ALL_COMMANDS_BIT | VK_PIPELINE_STAGE_2_HOST_BIT;
+        barrier.dstAccessMask = VK_ACCESS_2_MEMORY_READ_BIT | VK_ACCESS_2_HOST_READ_BIT;
+    }
     vkCmdPipelineBarrier2(cmd, &dependency);
 }
 

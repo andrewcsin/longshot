@@ -11,7 +11,10 @@ another build.
 
 Nothing here runs a compiler or needs the game. nx2/build.py is imported as a build of fixed settings: the build's own
 variables (RX_*, LONGSHOT_*, OOT_*) cleared and RX_MARCH=x86-64-v3, so it asks neither the CPU nor clang what to build
-for, and no process may start while it loads (pkg-config, a compiler's probe): one that does fails the import.
+for, and no process may start while it loads (pkg-config, a compiler's probe): one that does fails the import. A Linux
+build's pkg-config probe for FFmpeg's flags is answered as a machine without FFmpeg's development libraries. The import
+is also checked as a Linux build's (toolchain.windows() false) on any system: it starts no process, and a process it
+starts through subprocess.run (another library's pkg-config too), subprocess.Popen or os.system fails it.
 
 python -I -B tests/test_asm_build.py
 """
@@ -19,6 +22,7 @@ import ast
 import importlib.util
 import os
 from pathlib import Path
+import subprocess
 import sys
 import tempfile
 import unittest
@@ -37,16 +41,26 @@ def import_build():
     def no_process(*args, **kwargs):
         raise AssertionError("importing nx2/build.py started a process: %r" % (args[:1],))
 
+    def no_probe(*args, **kwargs):
+        # (Linux's build asks pkg-config for FFmpeg's flags as it loads: answered as a machine without FFmpeg's
+        # development libraries, so the import starts nothing and asks nothing of the machine's FFmpeg. Any other
+        # command, another library's pkg-config too, is a process the import started)
+        command = args[0] if args else kwargs.get("args")
+        if isinstance(command, (list, tuple)) and list(command)[:1] == ["pkg-config"] and "libavcodec" in command:
+            raise FileNotFoundError("pkg-config (the import's: no FFmpeg)")
+        return no_process(*args, **kwargs)
+
     spec = importlib.util.spec_from_file_location("build_asm_jobs", ROOT / "nx2" / "build.py")
     module = importlib.util.module_from_spec(spec)
     with mock.patch.dict(os.environ, env, clear=True), mock.patch("subprocess.Popen", no_process), \
-            mock.patch("os.system", no_process):
+            mock.patch("subprocess.run", no_probe), mock.patch("os.system", no_process):
         spec.loader.exec_module(module)
     return module
 
 
 build = import_build()
 import version  # noqa: E402  (nx2/version.py, on the path above)
+import toolchain  # noqa: E402  (a64-kit's, on the path above: build.LINUX is not toolchain.windows())
 
 
 class Import(unittest.TestCase):
@@ -54,6 +68,29 @@ class Import(unittest.TestCase):
         """RX_MARCH as the test set it, whatever the machine's environment says: no -march=native resolved by clang"""
         self.assertEqual(build.MARCH, FIXED_MARCH)
         self.assertEqual(build.CPU, ["-march=" + FIXED_MARCH, "-ffp-contract=off"])
+
+    def test_a_linux_import_starts_no_process(self):
+        """A Linux build asks pkg-config for FFmpeg's flags while it loads (FFMPEG_LX = ffmpeg_linux()): the import
+        answers it as a machine without FFmpeg's libraries, on any system, and starts nothing"""
+        with mock.patch.object(toolchain, "windows", return_value=False):
+            linux = import_build()
+        self.assertTrue(linux.LINUX, "the import did not take the Linux build's path: the check proves nothing")
+        self.assertIsNone(linux.FFMPEG_LX, "FFmpeg's pkg-config probe was not answered as a machine without FFmpeg")
+
+    def test_a_linux_import_that_starts_another_process_fails(self):
+        """The guard still bites: a process the import starts, other than FFmpeg's pkg-config probe, fails it, through
+        subprocess.run (another library's pkg-config too), subprocess.Popen or os.system"""
+        python = [sys.executable, "-c", "pass"]
+        for how, start in (("subprocess.run", lambda: subprocess.run(python)),
+                           ("another library's pkg-config", lambda: subprocess.run(["pkg-config", "--cflags", "sdl2"])),
+                           ("subprocess.Popen", lambda: subprocess.Popen(python).wait()),
+                           ("os.system", lambda: os.system(subprocess.list2cmdline(python)))):
+            def linux_build(start=start):
+                start()   # (while nx2/build.py loads: its LINUX is not toolchain.windows())
+                return False
+            with self.subTest(how), mock.patch.object(toolchain, "windows", side_effect=linux_build), \
+                    self.assertRaisesRegex(AssertionError, "importing nx2/build.py started a process"):
+                import_build()
 
 
 class AsmJobs(unittest.TestCase):

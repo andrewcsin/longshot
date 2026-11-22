@@ -544,7 +544,11 @@ static int start_renderer(void) {
        stands over the Insert menu's Threaded rendering row for its half (gpu/vk/threaded_rendering.h): RX_VK_ASYNC for
        the replay's thread, RX_VK_RECORDER for the thread that makes the Vulkan calls. The renderer's line "vk: Threaded
        rendering: ..." still says what the row alone would choose) */
-    static const char *const serial[][2] = {{"RX_VK_ASYNC", "0"}, {"RX_VK_RECORDER", "off"}};
+    /* RX_VK_UPLOAD_BUDGET_MS=0: the renderer leaves new ASTC textures for a later frame once a frame's uploads have taken 12 ms
+       (a game that must hold its frame time), so the first rounds of a play drew without the ones deferred (99, then 65 more
+       in the next round, 0 from the third: the log's "new ASTC textures left for a later frame") and a round's picture
+       differed from the later ones by 0.03 to 0.04. A play has no frame time to hold: it uploads them all at once */
+    static const char *const serial[][2] = {{"RX_VK_ASYNC", "0"}, {"RX_VK_RECORDER", "off"}, {"RX_VK_UPLOAD_BUDGET_MS", "0"}};
     for (size_t i = 0; i < sizeof serial / sizeof *serial; i++) {
         if (getenv(serial[i][0])) continue;
 #ifdef _WIN32
@@ -737,6 +741,14 @@ int rx_trace_play(const char *path, int frames, int carry) {
             if (!play_record(&r, payload)) goto out;
         if (got < 0) goto cut;
         vk->nvn_finish();   /* (the round's work done before the next round's memory goes in) */
+        {   /* (what each round drew: the renderer's counts since the round before, so a round that differs says why) */
+            static int64_t was_drawn, was_skipped, was_pipelines;
+            int64_t drawn = 0, skipped = 0, pipelines = 0;
+            vk->stats(&drawn, &skipped, &pipelines);
+            say("round %d: %lld draws, %lld left out, %lld pipelines made", round + 1, (long long)(drawn - was_drawn),
+                (long long)(skipped - was_skipped), (long long)(pipelines - was_pipelines));
+            was_drawn = drawn, was_skipped = skipped, was_pipelines = pipelines;
+        }
         if (vk->trace_images_report && (round == 0 || round == frames - 1)) {
             vk->trace_images_report(&last);
             if (round == 0) first = last;

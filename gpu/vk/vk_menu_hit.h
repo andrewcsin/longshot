@@ -21,7 +21,7 @@ enum Part {
     kNrButton, // NR comparison toolbar, four cells (NR, Intensity, Save, Cancel)
     kButton,    // the restart question's buttons: index 0 Later, 1 Restart now
 };
-enum CtlColumn { kCtlPrimary, kCtlAlternate, kCtlKeyboard, kCtlToggle, kCtlColumns };
+enum CtlColumn { kCtlPrimary, kCtlAlternate, kCtlKeyboard, kCtlToggle, kCtlReset, kCtlColumns };
 struct Hit {
     Part part = kNone;
     int index = -1;

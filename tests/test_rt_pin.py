@@ -854,13 +854,15 @@ static void guard_wired() {
     CHECK(!mkwvk::rt_home_on && fx::aff_mask == 0xf000, "the wide mask's other core gone: free to move to the process's 0xf000, "
           "not kept home (%#llx):\n%s", (unsigned long long)fx::aff_mask, fx::log.c_str());
     fx::g_proc = 0xffff;
-    // (11-22's step 3: a 62.1 ms window, 11.4 ms on the CPU, a job wait of 49.4 ms in which it woke 32.9 ms late, both
+    // (11-22's step 3, in the 10 s of a sample at every present: a 62.1 ms window, 11.4 ms on the CPU, a job wait of 49.4 ms in which it woke 32.9 ms late, both
     // processors of its core taken by others 35 ms: the overlap bound over the window is -8.6 ms, but each processor was
     // busy with others longer than the wake: a hold)
     arm();
     frames_for(1.2);
     frames_for(1);
     fx::reset();
+    frame(200, 20, 0, 5, 0);   // (a load's blocking: from here a sample at every present, as after going home)
+    frame(11.5, 9.0, 2.2, 1.5, 0);
     frame_job(62.1, 11.4, 49.4, 32.9, 35, 35);
     CHECK(fx::aff_calls == 1 && fx::aff_mask == 0xffff, "a 33 ms wake in a long window with waits, its core taken: a hold (%d calls)",
           fx::aff_calls);

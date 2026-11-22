@@ -3,7 +3,7 @@
 Run the real lifted-C patch and host helpers with synthetic constants and allocator/draw
 stand-ins. On main the first fixture builds and fails because it draws one whole quarter.
 No game file is read. Also covers mirrored quarters, immutable prepared choices, guards,
-all HUD reaches, the full host planner and missing anchors across separate lift files.
+full-picture reaches, the full host planner and missing anchors across separate lift files.
 
 python -I -B tests/test_title_card_strips.py [--cc gcc]
 """
@@ -69,8 +69,8 @@ static void prep(void){ctx.x[0]=PARAMS;ctx.x[1]=0xaaaa;ctx.x[2]=16;ctx.x[8]=OUT;
 static int draw(void){ctx.x[0]=PICTURE;ctx.x[1]=PAIR;int handled=hos_wide_title_draw(&ctx,title_original_draw);if(!handled)title_original_draw(&ctx);return handled;}
 int main(void){
  const char*names[]={"P_DecoFrameLT_00","P_DecoFrameLTSh_00","P_DecoFrameRT_00","P_DecoFrameRTSh_00","P_DecoFrameLB_00","P_DecoFrameLBSh_00","P_DecoFrameRB_00","P_DecoFrameRBSh_00"};
- const float extensions[]={600,640,672};
- for(int k=0;k<8;k++)for(int z=0;z<3;z++){
+ const float extensions[]={600,640,672,1920,3840};
+ for(int k=0;k<8;k++)for(unsigned z=0;z<sizeof extensions/sizeof *extensions;z++){
   int right=(k/2)&1,bottom=k>=4;float ex=extensions[z];setup(names[k],right,bottom);title_plan_tick(ex);
   unsigned char original[0x640];memcpy(original,memory+PARAMS,sizeof original);prep();assert(allocations==4);assert(!memcmp(original,memory+PARAMS,sizeof original));assert(!memcmp(memory+OUT,descs[0],24));assert(ctx.x[0]==0x12345678&&ctx.x[1]==0x87654321);
   TitleStrip s[3];assert(title_strips(ex,right,s));float sum=0;
@@ -87,7 +87,7 @@ int main(void){
  setup(names[0],0,0);title_plan_tick(640);prep();title_plan_tick(0);assert(draw()&&draws==3);
  prep();assert(allocations==5);title_plan_tick(640);assert(!draw()&&draws==4&&draw_ids[3]==5);
  prep();assert(allocations==9);assert(draw()&&draws==7);
- /* No-op is byte exact, including narrow/Middle/extreme-wide planner results. */
+ /* No-op is byte exact, including narrow and Middle planner results. */
  setup(names[0],0,0);title_plan_tick(0);unsigned char copy[0x640];memcpy(copy,memory+PARAMS,sizeof copy);prep();assert(allocations==1);assert(!memcmp(copy,allocated[0],sizeof copy));assert(!draw()&&draws==1&&draw_ids[0]==1);
  setup(names[0],0,0);title_plan_tick(640);title_put(memory+PARAMS+0x20,0);prep();assert(allocations==1);assert(!draw()&&draws==1);
  setup("P_DecoFrameLT_CHANGED",0,0);title_plan_tick(640);prep();assert(allocations==1&&warnings_seen==1);assert(!draw());
@@ -145,7 +145,7 @@ int main(void){
   if(bad==11)title_put(memory+PARAMS+0xb4,INFINITY);
   prep();assert(allocations==1);assert(!draw()&&draws==1&&draw_ids[0]==1);
  }
- puts("PASS: actual strip helpers, all eight names, mirrored geometry/UVs, three reaches, independent data, restoration, prepared choice across option changes, no-op bytes, retained and reset state, bounded logs, idle fast paths, hidden pane, warning and banner guards");return 0;
+ puts("PASS: actual strip helpers, all eight names, mirrored geometry/UVs, five reaches, independent data, restoration, prepared choice across option changes, no-op bytes, retained and reset state, bounded logs, idle fast paths, hidden pane, warning and banner guards");return 0;
 }
 
 '''
@@ -320,9 +320,16 @@ def main():
     body = body.replace("extern volatile float hos_wide_ratio;\n", "", 1)
     extra = r'''
     { const float ratios[]={0,16.0f/9,21.0f/9,64.0f/27,32.0f/9,48.0f/9,16.0f/10,4.0f/3};
-      const float expected[]={0,0,600,640,672,0,0,0};
-      for(int i=0;i<8;i++){at(ratios[i]);uint32_t u=(uint32_t)title_plan_read();float e;memcpy(&e,&u,4);CHECK(near(e,expected[i]));}
-      fixture_hud_layout=1;at(64.0f/27);CHECK((uint32_t)title_plan_read()==0);
+      const float expected[]={0,0,600,640,1920,3840,0,0};
+      /* Screen's edges and Custom use the whole picture for the large frame;
+         the HUD checks above still require the ordinary HUD's limited reach. */
+      for(int layout=0;layout<3;layout++) {
+        fixture_hud_layout=layout;
+        for(int i=0;i<8;i++) {
+          at(ratios[i]);uint32_t u=(uint32_t)title_plan_read();float e;memcpy(&e,&u,4);
+          CHECK(near(e,layout==1?0:expected[i]));
+        }
+      }
       fixture_hud_layout=0;at(64.0f/27);uint32_t u=(uint32_t)title_plan_read();float e;memcpy(&e,&u,4);CHECK(near(e,640));
     }
     { const uint64_t location=BASE+0x11000;

@@ -49,7 +49,7 @@ static float generated(const unsigned char *p, unsigned matrix, unsigned size, u
 }
 int main(void) {
     const unsigned uv[] = {0xc0, 0x110, 0x150};
-    const float widths[] = {600, 640, 672};
+    const float widths[] = {600, 640, 672, 1920, 3840};
     const float texture_widths[] = {512, 1920, 3840};
     const float phases[] = {0, .08f, .3f, .62f, .8f, .93f, 1};
     for (int right = 0; right < 2; right++) for (int bottom = 0; bottom < 2; bottom++)

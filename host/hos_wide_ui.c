@@ -784,8 +784,8 @@ float hos_hud_scale(float r, float full) { return r > 0.0f && full > 0.0f && r <
 /* Each present (host/rx_backend.c host_wide_menus): the scales and moves for the picture's shape, and the plan */
 /* The area title card's baked frame is drawn in three strips, not stretched.
    Each quarter (and shadow) keeps its outside and middle ornaments at their own
-   size; only the plain line between them grows to the HUD's reach. Noise and
-   distortion coordinates span the whole widened quarter, preserving its reveal.
+   size; only the plain line between them grows to the HUD's reach. Artwork,
+   noise and distortion use the same cuts, keeping the reveal on its ornaments.
 
    The planner publishes the choice once per present. Preparation snapshots it,
    allocates independent constants, and records the original and three descriptors.
@@ -797,7 +797,7 @@ float hos_hud_scale(float r, float full) { return r > 0.0f && full > 0.0f && r <
    HOS_WIDE_UI_LOG traces these pairs at trace level and prints event totals after
    a card. Ordinary play reports each unexpected event only once per pane kind. */
 typedef struct {
-    float width, centre, source0, source1, effect0, effect1;
+    float width, centre, source0, source1;
 } TitleStrip;
 static int title_strips(float extension, int right, TitleStrip out[3]) {
     if (!(extension > 0.0f) || !isfinite(extension))
@@ -808,11 +808,9 @@ static int title_strips(float extension, int right, TitleStrip out[3]) {
         TitleStrip s = (TitleStrip){dest[i + 1] - dest[i],
                                     -960 - extension + (dest[i] + dest[i + 1]) * .5f,
                                     source[i] / 1920,
-                                    source[i + 1] / 1920,
-                                    dest[i] / (1920 + extension),
-                                    dest[i + 1] / (1920 + extension)};
+                                    source[i + 1] / 1920};
         if (right)
-            out[2 - i] = (TitleStrip){s.width, -s.centre, 1 - s.source1, 1 - s.source0, 1 - s.effect1, 1 - s.effect0};
+            out[2 - i] = (TitleStrip){s.width, -s.centre, 1 - s.source1, 1 - s.source0};
         else
             out[i] = s;
     }
@@ -828,8 +826,9 @@ static void title_put(unsigned char *p, float f) {
 }
 /* The prepared affine transform is three rows of four floats at +0x40. Keep all
    size/clipping fields unchanged, scaling its across column and moving its origin.
-   Artwork samples source strips; generated effect coordinates span the whole new
-   quarter, so the noise/reveal does not restart at each strip. */
+   Slice every material coordinate set at the same original positions. Stretching
+   an effect over the new width separately moves it across the unchanged artwork.
+   Adjacent strips still meet at the same coordinates, without restarting a reveal. */
 static void title_strip_params(unsigned char out[0x640], const unsigned char in[0x640], TitleStrip s) {
     memcpy(out, in, 0x640);
     for (int row = 0; row < 3; row++) {
@@ -840,7 +839,7 @@ static void title_strip_params(unsigned char out[0x640], const unsigned char in[
     }
     const unsigned offsets[3] = {0xc0, 0x110, 0x150};
     for (int k = 0; k < 3; k++) {
-        float a = k ? s.effect0 : s.source0, b = k ? s.effect1 : s.source1;
+        float a = s.source0, b = s.source1;
         for (int row = 0; row < 2; row++)
             for (int component = 0; component < 2; component++) {
                 unsigned o = offsets[k] + row * 16 + component * 4;

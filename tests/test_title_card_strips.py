@@ -75,8 +75,8 @@ int main(void){
   for(int i=0;i<3;i++){
    const unsigned char*p=allocated[i+1];sum+=s[i].width;near(title_float(p+0x40),s[i].width/1920);near(title_float(p+0x4c),(right?960:-960)+s[i].centre);
    near(title_float(p+0xc0),right?1-s[i].source0:s[i].source0);near(title_float(p+0xc8),right?1-s[i].source1:s[i].source1);near(title_float(p+0xc4),bottom?1:0);near(title_float(p+0xd4),bottom?0:1);
-   if(i<2){near(s[i].centre+s[i].width/2,s[i+1].centre-s[i+1].width/2);near(s[i].source1,s[i+1].source0);near(s[i].effect1,s[i+1].effect0);}
-   near(title_float(p+0x110),s[i].effect0);near(title_float(p+0x158),s[i].effect1);
+   if(i<2){near(s[i].centre+s[i].width/2,s[i+1].centre-s[i+1].width/2);near(s[i].source1,s[i+1].source0);}
+   near(title_float(p+0x110),s[i].source0);near(title_float(p+0x158),s[i].source1);
   }
   near(sum,1920+ex);near(s[right?2:0].width,384);near(s[right?0:2].width,168);
   assert(draw()&&draws==3);for(int i=0;i<3;i++)assert(draw_ids[i]==(unsigned)i+2);assert(!memcmp(memory+PICTURE+0x48,descs[0],24));

@@ -26,7 +26,7 @@ FIXTURE = r'''
 #include <string.h>
 @HELPERS@
 static void near(float a, float b) {
-    if (fabsf(a - b) > .00002f) {
+    if (!isfinite(a) || !isfinite(b) || fabsf(a - b) > .00002f) {
         fprintf(stderr, "animated material moved relative to artwork: %.7f != %.7f\n", a, b);
         assert(0);
     }
@@ -85,7 +85,7 @@ int main(void) {
             near(sample(strips[i], uv[k], component, 1, iy / 4.0f),
                  sample(strips[i + 1], uv[k], component, 0, iy / 4.0f));
     }
-    puts("title-card animated material remains aligned, with continuous seams and unchanged timing");
+    puts("title-card material coordinates remain aligned, with continuous seams and unchanged other parameters");
 }
 '''
 

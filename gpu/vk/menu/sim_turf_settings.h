@@ -257,8 +257,8 @@ void flush_config() {
         for (const int value : preset.values) out << ' ' << value;
         out << ' ' << preset.endpoint << '\n';
     }
-    // Version-one area records are retained until their installed baseline is
-    // available for conversion.
+    // Version-one area records retain their raw values until each corresponding
+    // row is explicitly edited through the new controls.
     for (const auto& [area, preset] : legacy_presets) {
         out << "legacy_area " << std::quoted(area) << ' ' << preset.changed;
         for (const int value : preset.values) out << ' ' << value;
@@ -306,30 +306,6 @@ void normalize_range(int& start, int& end) {
     if (start >= end) start = end - one;
 }
 
-void migrate_legacy_area(const std::array<double, count>& base) {
-    // A v1 global profile took precedence over its per-area values. Leave those
-    // records dormant until the global profile is no longer the Custom base.
-    if (legacy_global) return;
-    auto found = legacy_presets.find(location.area);
-    if (found == legacy_presets.end()) return;
-    auto node = legacy_presets.extract(found);
-    auto preset = node.mapped();
-    if (preset.changed & (1u << 1)) {
-        const double raw = preset.values[1];
-        preset.values[1] =
-            std::isfinite(base[1]) && base[1] > 0 && raw > 0 ? std::clamp(int(std::lround(raw * 100.0 / base[1])), 1, 200) : 100;
-    }
-    if (preset.changed & (1u << 2)) preset.values[2] = blade_choice(preset.values[2]);
-    preset.endpoint = stock_endpoint;
-    auto& saved = presets[node.key()];
-    for (size_t i = 0; i < count; ++i) {
-        const unsigned bit = 1u << i;
-        if ((preset.changed & bit) && !(saved.changed & bit)) saved.values[i] = preset.values[i];
-    }
-    saved.changed |= preset.changed;
-    mark_dirty();
-}
-
 const Preset& area_preset() {
     static constexpr Preset defaults;
     const auto saved = presets.find(location.area);
@@ -366,6 +342,23 @@ Desired desired() {
             out.display[1] = multipliers[1] == 0 ? 200 : std::clamp(int(std::lround(1000.0 / multipliers[1])), 1, 200);
             out.display[2] = blade_choice(out.fields[2]);
             out.display[3] = std::clamp(int(std::lround(out.fields[3] * 100)), 0, 2000);
+        } else {
+            const auto old = legacy_presets.find(location.area);
+            if (old != legacy_presets.end()) {
+                const auto& preset = old->second;
+                for (size_t i = 0; i < count; ++i) {
+                    if (!(preset.changed & (1u << i))) continue;
+                    out.edit[i] = true;
+                    out.fields[i] = double(preset.values[i]) / fields[i].scale;
+                    if (i == 0) out.display[i] = std::clamp(preset.values[i], 0, max_distance - one);
+                    if (i == 1) {
+                        const double percent = std::isfinite(base[i]) && base[i] > 0 ? preset.values[i] * 100.0 / base[i] : 100.0;
+                        out.display[i] = std::clamp(int(std::lround(percent)), 1, 200);
+                    }
+                    if (i == 2) out.display[i] = blade_choice(preset.values[i]);
+                    if (i == 3) out.display[i] = std::clamp(preset.values[i], fields[i].minimum, fields[i].maximum);
+                }
+            }
         }
         const auto& preset = area_preset();
         for (size_t i = 0; i < count; ++i) {
@@ -496,6 +489,11 @@ bool can_reset_area() {
     return ready && selected_preset == custom_preset && (area_preset().changed != 0 || legacy_presets.contains(location.area));
 }
 
+bool endpoint_override_selected() {
+    if (selected_preset == custom_preset) return (area_preset().changed & (1u << count)) != 0;
+    return selected_preset >= high_preset;
+}
+
 void apply() {
     if (!matches()) return;
     auto& resource = resources.at(location.scene.address);
@@ -568,15 +566,17 @@ bool tick(int64_t now) {
     if (!observed.scene.address || now - stable_since < 750'000'000) return false;
     if (ready) {
         // The game can clear the manager's endpoint override during events without
-        // replacing the area's resource. Keep the selected range live; this is the
-        // same quarter-second cadence used to watch scene changes.
-        if (observed == location) apply();
+        // replacing the area's resource. Watch only an active endpoint override;
+        // ordinary fields apply when their rows or the scene change.
+        if (observed == location && endpoint_override_selected()) {
+            const auto target = desired();
+            apply_endpoint(true, target.display[0], target.endpoint);
+        }
         return false;
     }
     if (!capture(candidate.scene)) return false;
     if (!(location == candidate)) {
         location = candidate;
-        migrate_legacy_area(resources.at(location.scene.address).baseline);
         logf("simulated turf: %s (preset %d)", location.area.c_str(), selected_preset);
     }
     ready = true;
@@ -589,7 +589,6 @@ void mode_changed() {
     selected_preset = custom_preset;
     legacy_global = global != 0;
     if (ready) {
-        migrate_legacy_area(resources.at(location.scene.address).baseline);
         display_values();
     }
     mark_dirty();
@@ -627,6 +626,11 @@ void save_custom_values(unsigned changed) {
     if (changed & (1u << count)) preset.endpoint = endpoint;
     preset.changed |= changed;
     presets[location.area] = preset;
+    auto old = legacy_presets.find(location.area);
+    if (old != legacy_presets.end()) {
+        old->second.changed &= ~preset.changed;
+        if (!old->second.changed) legacy_presets.erase(old);
+    }
     selected_preset = custom_preset;
     global = 0;
     mark_dirty();
@@ -667,7 +671,6 @@ void preset_changed() {
     legacy_global = false;
     mark_dirty();
     if (ready) {
-        if (selected_preset == custom_preset) migrate_legacy_area(resources.at(location.scene.address).baseline);
         display_values();
     }
     apply();

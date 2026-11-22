@@ -163,6 +163,11 @@ export type ContentFlag = {
   readonly values?: readonly string[];
   /** The game's ResetTypeValue bits, copied from a game flag the mod wants it reset with (0, none, when left out). */
   readonly reset?: number;
+  /** What Longshot keeps the flag set to, at the moment the game knows it, for the game's own event flows to branch on
+   *  (a `bool` only): `"ocarina.sung"` is set when the ocarina recognises a song, before the event flow goes on with it,
+   *  true when it was heard (the microphone) and false when it was played on the note buttons
+   *  (docs/modding/game-events.md#songs). Left out, only the game and the mod change it. */
+  readonly bind?: "ocarina.sung";
 };
 export type ContentText = {
   /** The message file in each language's text archive: `ActorMsg/PouchContent.msbt`. */
@@ -270,9 +275,10 @@ doc = """A new flag in the game's own flag list, under a name made of the mod's 
 placement's parameters, an event) can read it by that name, and `game.flags` reads and writes it as the game's own (a \
 `bool` or an `int`; `get` reads a `uint`'s and an `enum`'s value too). It is **not saved**: the game keeps it from its \
 start until it quits, the same in every slot (docs/modding/content.md#flags). A flag kept with the save is \
-`storage.save.flags`."""
+`storage.save.flags`. A `bool` flag may be bound to something Longshot knows (`bind`): Longshot sets it the moment the \
+game knows it, on the game's own thread, so an event flow can branch on it with nothing waiting on the mod's script."""
 params = [
-  { name = "def", type = "value", doc = "The flag: `{ id, kind, default?, values?, reset? }` (docs/modding/content.md#flags)" },
+  { name = "def", type = "value", doc = "The flag: `{ id, kind, default?, values?, reset?, bind? }` (docs/modding/content.md#flags)" },
 ]
 ts = "flag(def: ContentFlag): string"
 returns = { type = "string", doc = "The flag's game name, such as `M1a2b3c4d.ChestOpened`." }

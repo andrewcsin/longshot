@@ -509,7 +509,14 @@ export class ContentPlan {
 
   // A flag: its op of the flags patch (host/mod_patch.c read_flag_op's rules, said as a flag)
   _flag(d) {
-    only(d, ["id", "kind", "default", "values", "reset"], "a flag");
+    only(d, ["id", "kind", "default", "values", "reset", "bind"], "a flag");
+    // (bind: what the game keeps it set to, host/mod_content.c flag_ok: game.playSong sets the ones bound to "ocarina.sung")
+    if (d.bind !== undefined) {
+      if (d.bind !== "ocarina.sung")
+        throw new Error("a flag's \"bind\" is \"ocarina.sung\"");
+      if (d.kind !== "bool")
+        throw new Error("a flag with \"bind\" is a bool");
+    }
     const nameOk = (v) => typeof v === "string" && v.length > 0 && bytes(v) < 256 && !/[\u0000-\u001f\u007f]/.test(v);
     if (!FLAG_KINDS.includes(d.kind))
       throw new Error("a flag: an op without \"kind\" (bool, int, float, uint, enum or string)");

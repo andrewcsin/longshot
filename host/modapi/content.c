@@ -30,6 +30,7 @@
 #include "png_decode.h"
 #include "restbl.h"
 #include "romfs_merge.h"
+#include "game/ocarina.h"
 
 #include <stdarg.h>
 #include <stdio.h>
@@ -77,6 +78,20 @@ lsapi_status lsapi_impl_content_tree(lsapi_ctx *ctx, lsapi_json def, lsapi_str *
 typedef struct { char *mod; ModContent *c; } Added;
 static Added *added;
 static int nadded;
+
+/* the flags the mods' declarations bind (mod_content_bind), told to the game's side, which sets them as the game knows the
+   fact (host/game/ocarina.h): every mod with content, once its stage ran; again at a dev rebuild */
+static void publish_binds(void) {
+    uint32_t h[GAME_OCARINA_BINDS];
+    int n = 0;
+    for (int a = 0; a < nadded; a++)
+        for (int i = 0; i < mod_content_count(added[a].c) && n < GAME_OCARINA_BINDS; i++) {
+            const char *bind = mod_content_bind(added[a].c, i), *name = NULL;
+            if (bind && !strcmp(bind, MOD_CONTENT_BIND_SUNG) && mod_content_entry(added[a].c, i, NULL, NULL, &name))
+                h[n++] = modrt_game_flag_hash(name, strlen(name));
+        }
+    game_ocarina_binds(h, n);
+}
 
 int modrt_content_resolve(const char *caller, const char *ref, size_t len, char *out, size_t cap) {
     const char *colon = memchr(ref, ':', len);
@@ -609,6 +624,7 @@ static int content_stage(const char *id, const char *romfs_dir, const char *cach
         if (!strcmp(added[a].mod, id)) {
             mod_content_free(added[a].c);
             added[a].c = c;
+            publish_binds();
             return snprintf(out, cap, "%s", dir) < (int)cap;
         }
     Added *g = (Added *)realloc(added, sizeof *g * (size_t)(nadded + 1));
@@ -618,6 +634,7 @@ static int content_stage(const char *id, const char *romfs_dir, const char *cach
         if (added[nadded].mod) nadded++, c = NULL;
     }
     mod_content_free(c);
+    publish_binds();
     return snprintf(out, cap, "%s", dir) < (int)cap;
 }
 

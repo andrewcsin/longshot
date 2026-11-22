@@ -122,6 +122,8 @@ static void host_drag_read(int32_t stick[4]) { (void)stick; }
 static void player_used(void) { player_stamps++; }
 /* (script mods' input, host/game/pad.h: no mod here, so the player's read reaches the game as it is) */
 static void game_pad_hook(int connected, uint64_t *buttons, int32_t stick[4]) { (void)connected, (void)buttons, (void)stick; }
+/* (the ocarina's note buttons of a try, for the songs' source: host/game/ocarina.c; tests/test_game_ocarina.py has it) */
+static void oc_track(uint64_t word) { (void)word; }
 """
     actual = "\n".join(("static HoldToggle toggles;", cheat_state, cheat_spies, host_spies, block(hid, "static int key("), block(hid, "static int kmap_down("),
         block(hid, "static int game_in_front("), hid[start:end],

@@ -202,6 +202,7 @@ int modrt_fx_list(MkwVkEffect *out, int cap);
 size_t modrt_fx_code(uint32_t id, uint32_t *words, size_t cap);
 void modrt_fx_note(uint32_t id, int state, uint32_t gpu_us, const char *why);
 #include "game/modsites.h"
+#include "game/ocarina.h"
 #include "game/pause.h"
 #include "game/watch.h"
 
@@ -985,6 +986,30 @@ int game_watch_saves_take(void) {
     w_requests = 0;
     return n;
 }
+/* host/game/ocarina.h's: "song <0..12> <sung 0|1>" is one the game recognised (kept while watched, as the game's side
+   keeps them); the bound flags published are printed by their hashes */
+static int o_watch, o_nq;
+static GameSong o_q[GAME_OCARINA_SEEN];
+void game_ocarina_watch(int on) {
+    if (on != o_watch) printf("watch songs %d
+", on);
+    o_watch = on;
+    if (!on) o_nq = 0;
+}
+int game_ocarina_watch_on(void) { return o_watch; }
+int game_ocarina_take(GameSong *out, int max) {
+    const int n = o_nq < max ? o_nq : max;
+    memcpy(out, o_q, sizeof *out * (size_t)n);
+    o_nq = 0;
+    return n;
+}
+int game_ocarina_binds(const uint32_t *hashes, int n) {
+    printf("OCARINA binds %d", n);
+    for (int i = 0; i < n; i++) printf(" %08x", hashes[i]);
+    printf("
+");
+    return 1;
+}
 int game_watch_flag_value(uint32_t hash, int64_t *v) {
     const int i = flag_by_hash(hash);
     if (i < 0) return 0;
@@ -1361,6 +1386,8 @@ int main(void) {
             w_q[w_nq].loaded = 1;
             snprintf(w_q[w_nq].map, sizeof w_q[0].map, "%s", argv[1]);
             snprintf(w_q[w_nq++].from, sizeof w_q[0].from, "%s", dash(argv[2]) ? argv[2] : "");
+        } else if (!strcmp(c, "song") && argc == 3) {   /* song <0..12> <sung 0|1> */
+            if (o_watch && o_nq < GAME_OCARINA_SEEN) o_q[o_nq].song = atoi(argv[1]), o_q[o_nq++].sung = atoi(argv[2]) != 0;
         } else if (!strcmp(c, "savereq")) {
             game_watch_note_save();
         } else if (!strcmp(c, "gamepause") && argc == 2) {

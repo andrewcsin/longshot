@@ -136,6 +136,12 @@ int mod_content_entry(const ModContent *c, int i, const char **kind, const char 
     return 1;
 }
 
+const char *mod_content_bind(const ModContent *c, int i) {
+    if (!c || i < 0 || i >= c->n || c->v[i].kind != K_FLAG) return NULL;
+    const ModJson *b = mod_json_get(c->v[i].json, "bind");
+    return b && b->type == MOD_JSON_STRING ? b->str : NULL;
+}
+
 const char *mod_content_script(const ModContent *c, int i, int k) {
     if (!c || i < 0 || i >= c->n || c->v[i].kind > K_ACTOR) return NULL;
     const ModJson *s = mod_json_get(c->v[i].json, "scripts");
@@ -748,8 +754,15 @@ int mod_patch_check(const char *text, size_t n, char *why, size_t cap);
 /* a flag: its op of a flags patch (mod_patch.h "flags"), read by mod_patch_check, so the stage and the patch have one rule */
 static void flag_op(Buf *b, const Decl *e, const ModJson *d, const char *name);
 static int flag_ok(ModContent *c, const ModJson *d, const char *def, char *name, char *why, size_t cap) {
-    static const char *const known[] = {"id", "kind", "default", "values", "reset", NULL};
+    static const char *const known[] = {"id", "kind", "default", "values", "reset", "bind", NULL};
     if (!only(d, known, "a flag", why, cap)) return 0;
+    /* (bind: what Longshot keeps it set to, host/modapi/content.c modrt_content_binds; not part of the flag list's op) */
+    const ModJson *bind = mod_json_get(d, "bind");
+    if (bind) {
+        const char *b = str_field(d, "bind"), *kind = str_field(d, "kind");
+        if (!b || strcmp(b, MOD_CONTENT_BIND_SUNG)) return say(why, cap, "a flag's \"bind\" is \"%s\"", MOD_CONTENT_BIND_SUNG);
+        if (!kind || strcmp(kind, "bool")) return say(why, cap, "a flag with \"bind\" is a bool");
+    }
     snprintf(name, MOD_CONTENT_NAME, "%s.%s", c->word, str_field(d, "id"));
     const Decl e = {K_FLAG, "", "", (char *)def, 0, NULL};
     Buf b = {0};

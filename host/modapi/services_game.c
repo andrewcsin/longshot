@@ -105,6 +105,8 @@ bool modrt_game_has(lsapi_feature f) {
     case LSAPI_FEATURE_GAME_FLAG_CHANGED: return true;
     /* (paused: the mods' pauses on every build, the game's own where its pause manager is known: host/game/pause.h) */
     case LSAPI_FEATURE_GAME_PAUSED: return true;
+    /* (songPlayed: the site ocarina.melody, host/game/ocarina.h; every Ocarina of Time build has it, as the skips' sites) */
+    case LSAPI_FEATURE_GAME_SONG_PLAYED: return !hos_game_is_mkw();
     case LSAPI_FEATURE_PLAYER_SET:
         return (player & (GAME_PLAYER_LIFE | GAME_PLAYER_MAX_LIFE | GAME_PLAYER_RUPEES)) ==
                (GAME_PLAYER_LIFE | GAME_PLAYER_MAX_LIFE | GAME_PLAYER_RUPEES);

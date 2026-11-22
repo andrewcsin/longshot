@@ -88,7 +88,7 @@ static void f_832b35d0(Ctx *c) { c->x[2] = 0x35d0; }
 static void f_806aac40(Ctx *c) { c->x[0] = in_context; }
 static void f_82856760(Ctx *c) { c->x[0] = in_owner; }
 volatile int hos_oc_wait, hos_oc_last_kind;
-volatile unsigned hos_oc_beat;
+volatile unsigned hos_oc_beat, hos_oc_starts;   /* (the start counts each attempt: host/game/ocarina.h) */
 @NEW@
 @OLD@
 int main(void) {

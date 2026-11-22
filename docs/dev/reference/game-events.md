@@ -1,7 +1,7 @@
 # The game's moments: where they come from
 
-`longshot/game`'s `mapLoading`, `mapLoaded`, `saveWriting` and `flagChanged` ([for authors](../../../assets/modding/docs/game-events.md)),
-and the `textShown` filter that is not built yet. The game's side is one service, `host/game/watch.c` (`watch.h`); the
+`longshot/game`'s `mapLoading`, `mapLoaded`, `saveWriting`, `flagChanged` and `songPlayed`
+([for authors](../../../assets/modding/docs/game-events.md)), and the `textShown` filter that is not built yet. The game's side is one service, `host/game/watch.c` (`watch.h`); the
 script runtime's, `host/modapi/game_events.c`. The `paused` event is fired there too, from the game's pause manager:
 [camera.md](camera.md) has it. Checked without a game by `tests/test_game_watch.py` (the service over
 made-up guest memory, `tests/game_watch_test.c`) and `tests/test_modrt.py` (`check_moments`: the runtime over a
@@ -37,6 +37,25 @@ the Bool64bitKey container (`host/game/items.c`) and the actors' poll compares l
 
 The mode's `title` is inferred (`host/game/state.h`: Link not updated for 90 s, or never), so a load from the file
 select within 90 s of quitting a playthrough says the playthrough's last map as `from`. A game run should confirm it.
+
+## songPlayed and the flags bound to the ocarina
+
+Not polled like the four above: the song is told by a hook on the moment itself, because a flag a mod binds to it
+(`content.flag`'s `bind: "ocarina.sung"`) must be set before the game's event flow goes on with the song. The game's side
+is `host/game/ocarina.c` (`ocarina.h`); the script runtime's, `host/modapi/game_events.c` (the event) and
+`host/modapi/content.c` (`publish_binds`: the flags the mods' content declares, published after each content stage as the
+table `ocarina.sung`, a `HOS_TABLE` line of `host/game/sites.def`).
+
+| Part | Where it comes from | Confidence |
+|---|---|---|
+| The song | The site `ocarina.melody` (an engine site, `host/oot_sites.c` `hos_site_oc_melody`): the query node `QueryMelodyTypeForNormal`'s query `f_82a7c980`, after its `csinv`, `w1` the answer. It reads the ocarina component (component `0x20` of the actor its global holds, through `f_806aac40`) at `+0x220`: 0 to 12 a song in `Song`'s order (`Dm_SY_Ocarina`'s song switches route them so: 1 Epona's, 3 the Sun's, 6 to 11 the warps by their destinations, 12 Pierre's), 13 none, answered as -1 | High that this is the song the flows branch on (it is their query); that every way a song is recognised asks it (the field, a sequence, an NPC's request) is read from the flows, not yet seen in a run |
+| One a try | `hos_oc_starts`, counted at the site `ocarina.waitStart` (the note-wait action's start): the first song answered in a try is told, the flows' later asks in the same try (the result's switches) are not | High: the flows ask the query several times after one recognition |
+| Heard or the buttons | `hos_oc_buttons_used` (`host/nn_hid.c` `oc_track`): a note button (L, R, A, Y, X) going down in the word the game reads, during a button wait, since the try started (one held as it starts is not a note until pressed again); `hos_oc_mic_seen` (`oc_track` too): `hos_mic_listening` (`host/nn_audio_in.c`: a started input stream and the Insert menu's Microphone not Off) at any read of the wait, as the game stops its streams just before it recognises the song. Heard is no note button and listened | Medium: the game takes notes from both at once in its microphone mode, so a button press marks the try the buttons' whatever was sung; whether the game's microphone mode starts its streams only while the ocarina waits is not confirmed |
+| The bound flags | `game_flag_set_bool` on each bound flag's hash, the live byte, on the game's thread, before the query returns | High for the write (the flags service's own); that the flow's next `EventQueryIsGameDataBool` reads the live byte is the game's (it reads GameDataMgr) |
+
+The songs are kept for the poll only while a running mod granted `state.read` listens to `songPlayed` (gate 5); the bound
+flags are written whenever a mod declared one, listening or not. `tests/test_game_ocarina.py` checks the sources and
+runs `host/game/ocarina.c` over stand-ins (`tests/game_ocarina_test.c`).
 
 ## Parity gate 5
 
@@ -131,4 +150,7 @@ fields are not nullable). `game.flags`' rupee range stays 999: the wallet is rea
 4. The time of day: `game.state().timeOfDay` against the clock the game shows, and after the Debug tab sets an hour.
 5. The wallet: `player.state().maxRupees` 99, 200 and 500 with each wallet.
 6. Link's velocity: about 0 standing, several m/s running, negative `y` falling.
+7. `songPlayed`: each of the thirteen songs in the field with the right `song`; one played on the buttons is
+   `"buttons"`, one sung with the game's microphone option on is `"microphone"`; one at a door or Triforce mark and one
+   an NPC asked for are told once each; a bound flag reads the same as the event's `source` in the flow that follows.
 

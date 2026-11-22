@@ -1367,6 +1367,29 @@ static uint64_t oc_pad_word(uint64_t buttons) {
     return w;
 }
 
+/* (longshot) Whether a note was played on the buttons since the ocarina's note-wait action started (hos_oc_starts, bumped by
+   the ocarina.waitStart site), for the songs the ocarina recognises (host/game/ocarina.c): a note button of the word the
+   game reads going down during a button wait. And whether the game listened on the microphone at any read of the wait
+   (host/nn_audio_in.c hos_mic_listening): it stops its streams as it recognises the song, before the song is told, so
+   asked then it says no. A button already held as the action starts (the one that took the ocarina
+   out) is not a note until it is let go and pressed again. The controller's, the keyboard's and Longshot's note controls
+   all reach the game as these five, and so do a mod's presses. Only the reading thread writes it */
+volatile int hos_oc_buttons_used, hos_oc_mic_seen;
+volatile unsigned hos_oc_starts;
+int hos_mic_listening(void);   /* (host/nn_audio_in.c) */
+
+static void oc_track(uint64_t word) {
+    static const uint64_t notes = 1ULL << HOS_SW_L | 1ULL << HOS_SW_R | 1ULL << HOS_SW_A | 1ULL << HOS_SW_Y | 1ULL << HOS_SW_X;
+    static unsigned seen;
+    static uint64_t prev;
+    const uint64_t now = word & notes;
+    const unsigned starts = hos_oc_starts;
+    if (starts != seen) seen = starts, prev = now, hos_oc_buttons_used = 0, hos_oc_mic_seen = 0;
+    if (hos_oc_wait == 1 && (now & ~prev)) hos_oc_buttons_used = 1;
+    if (hos_oc_wait == 1 && !hos_oc_mic_seen && hos_mic_listening()) hos_oc_mic_seen = 1;
+    prev = now;
+}
+
 /* (longshot) Walking on the keyboard. The movement keys push the left stick to its edge, so on the keyboard Link always
    ran. While the Walk control's key is held (Caps Lock unless the Controls page changes it), or with the Controls tab's
    Walk mode on Toggle from one press of it to the next, they tilt it to the Walk speed row's share of the way instead,
@@ -1697,6 +1720,7 @@ static void npad_states(Ctx *c) {
         const MoviePad pad = {word, {stick[0], stick[1], stick[2], stick[3]}, flight, axes, height};
         hos_input_movie_end(&pad);   /* (recording: the frame's pad) */
     }
+    if (connected) oc_track(word);   /* (the note buttons of the try, for the songs: host/game/ocarina.c) */
     int64_t s = ++sampling;
     for (int i = 0; i < count; i++) {
         uint64_t e = out + (uint64_t)i * STATE_SIZE;

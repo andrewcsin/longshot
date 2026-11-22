@@ -2,6 +2,7 @@
    feature itself lives in another file: each is what the text patch it replaced (nx2/oot_patches.py) put at that place,
    with the answer the site's form reads (docs/dev/reference/hooks.md). */
 #include "hos.h"
+#include "game/ocarina.h"
 #include "game/sites.h"
 #include "game/skips.h"
 #include <string.h>
@@ -414,13 +415,14 @@ int hos_site_song_cue_other(Ctx *A64_NOESC c) {
 }
 
 extern volatile int hos_oc_wait, hos_oc_last_kind;   /* (host/nn_hid.c: the ocarina's note controls) */
-extern volatile unsigned hos_oc_beat;
+extern volatile unsigned hos_oc_beat, hos_oc_starts;
 /* (the input kinds the note buttons are for: 1 and 3 the field ocarina, 2 a song lesson, 7 the Lost Woods skull kids' songs, 10
    the scarecrow's recording, 11 its recall; 13, a dialogue's, stays the game's) */
 #define HOS_OC_BUTTONS(k) ((k) == 1 || (k) == 2 || (k) == 3 || (k) == 7 || (k) == 10 || (k) == 11)
 
 /* ocarina.waitStart (after ldr w1, [x19, #0x20]): the wait began, for the note buttons or not by its kind */
 int hos_site_oc_wait_start(Ctx *A64_NOESC c) {
+    hos_oc_starts++;   /* (a new attempt: host/nn_hid.c oc_track starts its note buttons over) */
     hos_oc_last_kind = (int)c->x[1], hos_oc_wait = HOS_OC_BUTTONS(c->x[1]) ? 1 : 2, hos_oc_beat++;
     return 0;
 }
@@ -441,6 +443,13 @@ int hos_site_oc_wait_mode(Ctx *A64_NOESC c) {
 /* ocarina.waitContext and ocarina.waitOwner (before the cbnz / cbz on the answer): none, no wait */
 int hos_site_oc_wait_none(Ctx *A64_NOESC c) {
     if (!c->x[0]) hos_oc_wait = 0;
+    return 0;
+}
+
+/* ocarina.melody (QueryMelodyTypeForNormal, after its csinv: w1 the song the ocarina recognised, -1 none): told to
+   host/game/ocarina.c, which sets the flags mods bound to it before the flow branches on the answer */
+int hos_site_oc_melody(Ctx *A64_NOESC c) {
+    game_ocarina_melody((int)(int32_t)(uint32_t)c->x[1]);
     return 0;
 }
 

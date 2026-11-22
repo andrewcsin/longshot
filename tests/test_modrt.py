@@ -2510,6 +2510,24 @@ def check_moments(exe, tmp, c):
     c.true("moments: no listener, nothing watched", not [l for l in lines if l.startswith("watch ")], "\n".join(lines))
 
 
+SONGS = r"""
+import { songPlayed } from "longshot/game";
+songPlayed.on((e) => log.info("song " + e.song + " " + e.source + " " + (e.frame > 0)));
+"""
+
+
+def check_songs(exe, tmp, c):
+    """game.songPlayed (host/modapi/game_events.c over the scripted host/game/ocarina.h): kept only while a running mod
+    listens, each song its own event, in order, with its source; nothing kept before the first frame's watch"""
+    lines = run_direct(exe, tmp, "songs", SONGS,
+                       after=["song 0 1", "frames 1", "song 3 1", "song 12 0", "frames 1", "frames 1", "stopall",
+                              "frames 1", "song 6 1", "frames 1"])
+    c.eq("songs: each song told once, in order, with how it was played; none before the watch, none after the last mod",
+         mod_lines(lines, "local/songs"), ["song sunsSong microphone true", "song scarecrowsSong buttons true"])
+    c.eq("songs: watched only while listened to", [l for l in lines if l.startswith("watch songs")],
+         ["watch songs 1", "watch songs 0"])
+
+
 PAUSED = r"""
 import { paused } from "longshot/game";
 paused.on((e) => log.info("paused " + e.frame + " " + e.paused + " " + e.game + " " + e.mod));
@@ -4263,7 +4281,7 @@ def main():
         tmp = Path(t)
         exe = build(a.cc, tmp)
         for check in (check_prelude, check_budgets, check_values, check_loader, check_writes, check_rules_actors, check_moments,
-                      check_paused, check_actors_list, check_list_rows, check_actor_writes, check_gifts, check_skips, check_player_move, check_actor_hits,
+                      check_songs, check_paused, check_actors_list, check_list_rows, check_actor_writes, check_gifts, check_skips, check_player_move, check_actor_hits,
                       check_actor_life, check_actor_more, check_player_life, check_behaviour, check_spawn, check_attach, check_answer,
                       check_input, check_pause, check_world, check_enemy_names, check_first_flush, check_example,
                       check_timers, check_perms, check_switches, check_system, check_reserve, check_system_always, check_discord_switches, check_ipc, check_discord_idle, check_unsafe, check_audio,

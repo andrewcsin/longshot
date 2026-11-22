@@ -1,8 +1,8 @@
 // Feature tests: the game's moments and the mod's own time. game.frame and update (each frame, update after frame),
-// mapLoading and mapLoaded, saveWriting, paused, the time of day (game.state().timeOfDay), game.after and
+// mapLoading and mapLoaded, saveWriting, paused, songPlayed, the time of day (game.state().timeOfDay), game.after and
 // longshot/time, lifecycle.stopping and dev.enabled.
 
-import game, { frame, mapLoaded, mapLoading, paused, saveWriting, update } from "longshot/game";
+import game, { frame, mapLoaded, mapLoading, paused, saveWriting, songPlayed, update } from "longshot/game";
 import { after, every } from "longshot/time";
 import { stopping } from "longshot/lifecycle";
 import dev from "longshot/dev";
@@ -21,6 +21,9 @@ mapLoading.on((e) => log.info(`map loading from ${e.from}`));
 mapLoaded.on((e) => log.info(`map loaded ${e.map} from ${e.from}`));
 saveWriting.on(() => log.info("save writing"));
 paused.on((e) => log.info(`paused ${e.paused} (game ${e.game}, mod ${e.mod})`));
+songPlayed.on((e) => log.info(`song ${e.song} on ${e.source}`));
+songPlayed.on((e) => log.info(`sung only: ${e.song}`), { source: "microphone" });
+songPlayed.on((e) => log.info(`storms only: ${e.source}`), { song: "songOfStorms" });
 stopping.on((e) => log.info(`stopping: ${e.reason}`));
 
 let ticks = 0;

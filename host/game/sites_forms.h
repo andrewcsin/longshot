@@ -61,6 +61,7 @@ HOS_SITE_FORM("music.changeFlags2", HOS_FORM_AFTER, 0, "x26:ptr:battle w8:u8:fla
 HOS_SITE_FORM("music.changeFlags6", HOS_FORM_AFTER, 0, "x26:ptr:battle w8:u8:flags")
 HOS_SITE_FORM("music.time", HOS_FORM_AFTER, 0, "x8:ptr:time s8:f32:step s9:f32:seconds")
 HOS_SITE_FORM("music.update", HOS_FORM_ENTRY, 0, "")
+HOS_SITE_FORM("ocarina.melody", HOS_FORM_BEFORE, 0, "w1:u32:melody")
 HOS_SITE_FORM("ocarina.waitContext", HOS_FORM_BEFORE, 0, "x0:ptr:context")
 HOS_SITE_FORM("ocarina.waitDone", HOS_FORM_AFTER, 0, "")
 HOS_SITE_FORM("ocarina.waitMode", HOS_FORM_BEFORE, 0, "")

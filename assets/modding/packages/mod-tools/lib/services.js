@@ -575,6 +575,7 @@ export const events = {
   "game.mapLoading": (game) => game._mapNow.loading,
   "game.mapLoaded": (game) => game._mapNow.loaded,
   "game.saveWriting": (game) => Array.from({ length: game._savesNow }, () => ({ frame: game.frame })),
+  "game.songPlayed": (game) => game._songsNow.map((x) => ({ frame: game.frame, song: x.song, source: x.source })),
   "game.flagChanged": (game) => game._flagChanges(),
   "game.paused": (game) => game._pausedEvents(),
 };

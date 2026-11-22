@@ -295,6 +295,7 @@ import { flag } from "longshot/content";
 const opened = flag({ id: "ChestOpened", kind: "bool" });                         // "M37444242.ChestOpened"
 flag({ id: "Visits", kind: "int", default: 0 });
 flag({ id: "Mood", kind: "enum", values: ["Calm", "Angry"], default: "Calm" });
+flag({ id: "Sung", kind: "bool", bind: "ocarina.sung" });                         // Longshot keeps it set
 ```
 
 Adds a flag to the game's own flag list (`GameData/GameDataList.Product.<n>.byml.zs`), under your game name. The game's
@@ -321,6 +322,12 @@ flags.set(OPENED, 1);
 
 `reset` (optional) is the game's `ResetTypeValue` bits: which of the game's resets set the flag back to its default. What
 each bit means is not known; leave it out (0: no reset) or copy the bits of a game flag that behaves as you want.
+
+`bind` (optional, a `bool` flag only) has Longshot keep the flag set to something it knows, at the moment the game knows
+it, on the game's own thread: for the game's event flows to branch on, with nothing waiting on your script.
+`"ocarina.sung"` is set as the ocarina recognises each song, before the event flow goes on with it: true when it was
+heard (sung or played on an instrument through the game's microphone option), false when it was played on the note
+buttons ([game-events.md](game-events.md#songs-in-the-games-own-event-flows-a-bound-flag)).
 
 **Not saved.** A flag of yours lives from the game's start until it quits, the same in every slot: the game never writes
 it into a save. For a value kept with the playthrough, use [`storage.save.flags`](storage.md#save-flags) (kept beside the

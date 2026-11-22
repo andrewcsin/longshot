@@ -148,6 +148,10 @@ HOS_SITE_ENGINE(ocarina_waitContext, "ocarina.waitContext", hos_site_oc_wait_non
 HOS_SITE_ENGINE(ocarina_waitOwner, "ocarina.waitOwner", hos_site_oc_wait_none)
 HOS_SITE_ENGINE(ocarina_waitDone, "ocarina.waitDone", hos_site_oc_wait_end)
 HOS_SITE_ENGINE(ocarina_waitReset, "ocarina.waitReset", hos_site_oc_wait_end)
+/* ... and the song it recognised, for longshot/game songPlayed and the flags mods bind to it: host/oot_sites.c over
+   host/game/ocarina.c, whose table the bound flags are */
+HOS_SITE_ENGINE(ocarina_melody, "ocarina.melody", hos_site_oc_melody)
+HOS_TABLE(ocarina_sung, "ocarina.sung", hos_ocarina_sung_table)
 
 /* A loop of one frame kept on one pose above 60 fps: host/oot_sites.c over host/nn_vi.c's hos_loop_step and hos_loop_pose */
 HOS_SITE_ENGINE(anim_loopStep, "anim.loopStep", hos_site_loop_step)

@@ -6,7 +6,7 @@
 // "types": ["@longshot/api"]. (No `/// <reference types>` here: npm links a file: dependency, and from this file's
 // real folder @longshot/api would not be found.)
 import type { Age, ErrorName, Feature, GameState, ItemReason, LiftState, PadButton, PadButtons, Permission, PlayerState,
-  Rotation, Stick, Value, Vec3, Version } from "longshot";
+  Rotation, Song, SongSource, Stick, Value, Vec3, Version } from "longshot";
 
 export interface LogLine {
   readonly level: "debug" | "info" | "warn" | "error";
@@ -871,6 +871,9 @@ export declare class FakeGame {
   /** The game saves into a slot (default: the playthrough's own, else 0): storage.save's data is committed to it, and
    *  game.saveWriting fires at the next frame. */
   saveGame(slot?: number): this;
+  /** The ocarina recognises a song: every flag bound to "ocarina.sung" is set at once (true for "microphone"), and
+   *  game.songPlayed fires at the next frame. `source` is "buttons" when left out. */
+  playSong(song: Song, options?: { source?: SongSource }): this;
   /** The game loads a slot: storage.save holds that slot's committed data. */
   loadSlot(slot: number): this;
   /** The game goes back to the last save: storage.save's changes since are dropped. */

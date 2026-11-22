@@ -83,13 +83,15 @@ def source_checks():
     check(0 <= rest.find("modrt_dev_frame();") < rest.find("switch_frame();") < rest.find("modrt_game_events_frame();")
           < rest.find("modrt_frame_end();"),
           "the game's moments are not fired after dev.reloading and lifecycle.stopping, before the frame's end")
-    # (the schema's orders: the five moments after every other event of the phase, in the order watch.c reports them and
-    # the pause after them)
+    # (the schema's orders: the six moments after every other event of the phase, in the order watch.c reports them, the
+    # pause after them and the songs last, as modrt_game_events_frame fires them)
     game = tomllib.loads((ROOT / "modapi/schema/game.toml").read_text(encoding="utf-8"))
     orders = {e["name"]: e["order"] for e in game["event"]}
-    check([orders[n] for n in ("mapLoading", "mapLoaded", "saveWriting", "flagChanged", "paused")] == [19, 20, 21, 22, 23],
-          "game.toml's moments are not orders 19 to 23")
-    moments = {"mapLoading", "mapLoaded", "saveWriting", "flagChanged", "paused"}
+    check([orders[n] for n in ("mapLoading", "mapLoaded", "saveWriting", "flagChanged", "paused", "songPlayed")]
+          == [19, 20, 21, 22, 23, 24], "game.toml's moments are not orders 19 to 24")
+    check(frame.find("pause_poll()") < frame.find("lsapi_fire_game_song_played("),
+          "modrt_game_events_frame fires the songs before the pause, against their orders")
+    moments = {"mapLoading", "mapLoaded", "saveWriting", "flagChanged", "paused", "songPlayed"}
     others = [e["order"] for f in (ROOT / "modapi/schema").glob("*.toml")
               for e in tomllib.loads(f.read_text(encoding="utf-8")).get("event", [])
               if e.get("phase") == "acquire" and not (f.name == "game.toml" and e["name"] in moments)]

@@ -668,7 +668,8 @@ list.
 9. `dev.reloading` (17) and the reloads (`modrt_dev_frame`), then `lifecycle.stopping` (18) and the Mods tab's switches
    (`switch_frame`: a mod turned off is stopped, one turned on starts at the next frame; [lifecycle](lifecycle.md)).
 10. The game's moments (`modrt_game_events_frame`, [game-events.md](game-events.md)): `game.mapLoading` and
-    `game.mapLoaded` (19, 20), `game.saveWriting` (21), `game.flagChanged` (22) and `game.paused` (23). Last, so what their listeners write
+    `game.mapLoaded` (19, 20), `game.saveWriting` (21), `game.flagChanged` (22), `game.paused` (23) and `game.songPlayed`
+    (24). Last, so what their listeners write
     is made at the next frame's writes, and a UI change drawn from the next frame.
 11. The frame's end and the Mods tab's numbers, the reap of the mods that stopped, input settled again without them
     (`modrt_input_settle`), the UI's snapshot (`modui_frame_end`) and the world layer's list (`modrt_world_frame_end`).

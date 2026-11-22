@@ -59,6 +59,9 @@ enum {
     MOD_CONTENT_DEF_MAX = 65536,  /* bytes of one declaration's JSON */
 };
 
+/* A flag's "bind" (docs/modding/content.md#flags): Longshot keeps it set to whether the song the ocarina recognised was heard */
+#define MOD_CONTENT_BIND_SUNG "ocarina.sung"
+
 /* the mod's word: "M" + 8 hex digits, into out (10 bytes) */
 void mod_content_word(const char *mod_id, char *out);
 /* a placement's id (see above) */
@@ -87,6 +90,8 @@ int mod_content_adds_nodes(const ModContent *c);
 /* The i-th declaration's k-th scripted component ("mymod.Flee", its "scripts"), NULL past the last: longshot/behaviour
    attaches them to the actor's game name */
 const char *mod_content_script(const ModContent *c, int i, int k);
+/* The i-th declaration's "bind" when it is a flag that has one (MOD_CONTENT_BIND_SUNG), NULL otherwise */
+const char *mod_content_bind(const ModContent *c, int i);
 
 /* The game's files the outputs name, as this game has them (host/modapi/content.c lists them): the text archives
    ("Mals/USen.Product.110.sarc.zs"), the actor tables' paths and the flag list's ("GameData/GameDataList.Product.110.byml.zs")

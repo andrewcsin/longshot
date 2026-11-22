@@ -1,4 +1,4 @@
-// The game's moments (game.frame, update, mapLoading, mapLoaded, saveWriting, paused), the time of day, the mod's
+// The game's moments (game.frame, update, mapLoading, mapLoaded, saveWriting, paused, songPlayed), the time of day, the mod's
 // timers and its lifecycle.
 
 import type { FakeGame, Tests } from "@longshot/mod-tools";
@@ -61,6 +61,18 @@ export default {
     game.setGamePaused(false);
     await game.frames(2);
     assert.deepEqual(said(game, "paused "), ["paused true (game true, mod false)", "paused false (game false, mod false)"]);
+  } },
+
+  "songPlayed: each song the ocarina recognised, and how it was played": { fake: true, run: async (game, assert) => {
+    await game.loadSave("kokiri-start");
+    game.playSong("preludeOfLight", { source: "microphone" }).playSong("scarecrowsSong");
+    assert.deepEqual(said(game, "song "), [], "told at the next frame, not at once");
+    await game.frames(1);
+    assert.deepEqual(said(game, "song "), ["song preludeOfLight on microphone", "song scarecrowsSong on buttons"]);
+    game.playSong("songOfStorms");
+    await game.frames(1);
+    assert.deepEqual(said(game, "sung only: "), ["sung only: preludeOfLight"], "a source filter: the sung song only");
+    assert.deepEqual(said(game, "storms only: "), ["storms only: buttons"], "a song filter: that song only");
   } },
 
   "lifecycle.stopping when the player turns the mod off": { fake: true, run: async (game, assert) => {

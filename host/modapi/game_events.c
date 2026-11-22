@@ -1,5 +1,6 @@
-/* longshot/game's moments (modapi/schema/game.toml mapLoading, mapLoaded, saveWriting, flagChanged, paused) over the
-   game's watch service (host/game/watch.h) and its pause manager (host/game/pause.h game_pause_types). What each comes from in the game and how sure it is: docs/dev/reference/game-events.md;
+/* longshot/game's moments (modapi/schema/game.toml mapLoading, mapLoaded, saveWriting, flagChanged, paused, songPlayed) over
+   the game's watch service (host/game/watch.h), its pause manager (host/game/pause.h game_pause_types) and its ocarina
+   (host/game/ocarina.h: the songs kept while some running mod listens to songPlayed). What each comes from in the game and how sure it is: docs/dev/reference/game-events.md;
    for authors, assets/modding/docs/game-events.md.
 
    paused (order 23) is the game's own pause, the pause manager holding one of the pause menu's types or the game over
@@ -20,6 +21,7 @@
 
 #include <string.h>
 
+#include "game/ocarina.h"
 #include "game/pause.h"
 #include "game/watch.h"
 
@@ -97,7 +99,7 @@ static void pause_poll(void) {
 }
 
 void modrt_game_events_frame(void) {
-    int maps = 0, saves = 0, full = 0, pauses = 0;
+    int maps = 0, saves = 0, full = 0, pauses = 0, songs = 0;
     nnames = 0, nhashes = 0;
     for (int k = 0; k < modrt_nrunning; k++) {
         const ModRt *m = modrt_running[k];
@@ -108,12 +110,14 @@ void modrt_game_events_frame(void) {
             maps |= s->event == LSAPI_EVENT_GAME_MAP_LOADING || s->event == LSAPI_EVENT_GAME_MAP_LOADED;
             saves |= s->event == LSAPI_EVENT_GAME_SAVE_WRITING;
             pauses |= s->event == LSAPI_EVENT_GAME_PAUSED;
+            songs |= s->event == LSAPI_EVENT_GAME_SONG_PLAYED;
             const lsapi_flag_filter *f = flag_filter(s);
             if (f && !add_name(&f->flag)) full = 1;
         }
     }
     maps = maps && lsapi_host_feature(LSAPI_FEATURE_GAME_MAP_LOADING);
     saves = saves && lsapi_host_feature(LSAPI_FEATURE_GAME_SAVE_WRITING);
+    songs = songs && lsapi_host_feature(LSAPI_FEATURE_GAME_SONG_PLAYED);
     if (!lsapi_host_feature(LSAPI_FEATURE_GAME_FLAG_CHANGED)) nnames = nhashes = 0;
     if (full && !told_full++)   /* (on() refuses past the limit: only names given before a permission came back) */
         hos_log_at(MODRT_LOG_WARN, "script runtime: more than %d flags named by flagChanged listeners: the first %d are "
@@ -121,6 +125,7 @@ void modrt_game_events_frame(void) {
 
     if (maps != game_watch_maps_on()) game_watch_maps(maps);
     if (saves != game_watch_saves_on()) game_watch_saves(saves);
+    if (songs != game_ocarina_watch_on()) game_ocarina_watch(songs);
     if (nhashes || game_watch_flags_count()) game_watch_flags_set(hashes, nhashes);
 
     if (maps) {
@@ -135,6 +140,15 @@ void modrt_game_events_frame(void) {
     if (nhashes) game_watch_flags_poll(on_flag, NULL);
     if (pauses) pause_poll();
     else paused_seen = 0;   /* (no listener: nothing read; the next listener's first frame is a baseline) */
+    if (songs) {   /* (each song its own event, oldest first) */
+        GameSong got[GAME_OCARINA_SEEN];
+        const int n = game_ocarina_take(got, GAME_OCARINA_SEEN);
+        for (int i = 0; i < n; i++) {
+            const lsapi_song_played e = {modrt_frame_no, (lsapi_song)got[i].song,
+                                         got[i].sung ? LSAPI_SONG_SOURCE_MICROPHONE : LSAPI_SONG_SOURCE_BUTTONS};
+            lsapi_fire_game_song_played(&e);
+        }
+    }
 }
 
 int modrt_watch_refused(ModRt *m, int event, const void *match) {

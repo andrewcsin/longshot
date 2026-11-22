@@ -64,7 +64,8 @@ const WORKER_MODULES = new Set(["longshot", "longshot/log", "longshot/worker", "
 // The fields of the game all its mods share: the world. A mod addMod made reads and writes the first game's
 const SHARED = ["frame", "time", "lastDt", "removed", "_state", "_player", "_flags", "_flagKinds", "_held", "_itemsNow",
   "_itemsQueued", "_version", "_t", "_gameTime", "claims", "_actorsPlaced", "memory", "romfs", "_mapNow", "_mapWas",
-  "_savesNow", "_savesQueued", "_textsQueued", "texts", "_gamePaused", "_pausePoll", "_gameHudShown"];
+  "_savesNow", "_savesQueued", "_songsNow", "_songsQueued", "_textsQueued", "texts", "_gamePaused", "_pausePoll",
+  "_gameHudShown"];
 
 const FUNCTIONS = new Map([...schema.namespaces.flatMap((n) => n.functions.map((f) => [f.path, f])),
   ...schema.handles.flatMap((h) => h.functions.map((f) => [f.path, f]))]);
@@ -300,6 +301,9 @@ export class FakeGame {
     this._mapWas = null;
     this._savesNow = 0;
     this._savesQueued = 0;
+    // the songs the ocarina recognised (playSong) since the last frame, and this frame's: game.songPlayed's payloads
+    this._songsNow = [];
+    this._songsQueued = [];
     // the game's own pause (setGamePaused: its pause menu), and the paused event's last poll: { frame, game, mod, events }
     this._gamePaused = false;
     this._pausePoll = null;
@@ -1016,6 +1020,26 @@ export class FakeGame {
     return this;
   }
 
+  /**
+   * The ocarina recognises a song (host/game/ocarina.c): every running mod's flag bound to "ocarina.sung" is set at once
+   * (true for "microphone"), as the game sets them before its event flow goes on, and game.songPlayed tells it at the next
+   * frame. song: a Song ("sunsSong"); source: a SongSource, "buttons" when left out.
+   */
+  playSong(song, { source = "buttons" } = {}) {
+    const songs = schema.enums.find((e) => e.name === "Song").values;
+    const sources = schema.enums.find((e) => e.name === "SongSource").values;
+    if (!songs.includes(song))
+      throw new Error(`playSong: "${song}" is not a Song (${songs.join(", ")})`);
+    if (!sources.includes(source))
+      throw new Error(`playSong: source "${source}" is not a SongSource (${sources.join(", ")})`);
+    for (const m of this._gameMods())
+      for (const name of m.content?.sung ?? [])
+        if (this._flags.has(name))
+          this._flags.set(name, source === "microphone" ? 1 : 0);
+    this._songsQueued.push({ song, source });
+    return this;
+  }
+
   /** The game loads a slot from the file select: storage.save holds that slot's committed data. */
   loadSlot(slot) {
     checkSlot("loadSlot", slot);
@@ -1476,6 +1500,8 @@ export class FakeGame {
       this._mapPoll();   // (the map loads since the last frame, and the save requests: host/game/watch.c's polls)
       this._savesNow = this._savesQueued;
       this._savesQueued = 0;
+      this._songsNow = this._songsQueued;
+      this._songsQueued = [];
       // (each event to every mod, in load order, before the next event: as lsapi_host_fire calls them. The timers after
       // frame and storage.save.loaded, before update; the actors' poll after update and the items', before the actors'
       // events: host/modapi/loader.c's order)
@@ -3035,7 +3061,9 @@ export class FakeGame {
       this.content = {
         names: Object.fromEntries(plan.decls.filter((d) => d.kind === "item" || d.kind === "actor").map((d) => [d.id, d.name])),
         results: plan.decls.map((d) => ({ kind: d.kind, id: d.id, name: d.name })),
-        plan: plan.plan(), outputs: plan.outputs(this.romfs), problems: plan.problems(this.romfs), error: null };
+        plan: plan.plan(), outputs: plan.outputs(this.romfs), problems: plan.problems(this.romfs), error: null,
+        // (its flags bound to "ocarina.sung", by their game names: what playSong sets, as host/modapi/content.c publishes them)
+        sung: plan.decls.filter((d) => d.kind === "flag" && d.def.bind === "ocarina.sung").map((d) => d.name) };
       // (the components against the player's own game's types, when longshot-mod types --game wrote them: lib/components.js)
       const types = readComponentTypes(this.modDir);
       if (types)

@@ -2,9 +2,9 @@
 //!
 //! It decodes what the Switch 2's CPU (Cortex-A78C) runs at EL0: Armv8.2-A with LSE, RCpc, FlagM, PAuth and CRC32. A word
 //! that architecture leaves unallocated, or that needs a feature the A78C lacks (MTE, SB, RCpc-immo, MOPS, LS64,
-//! AltNZCV, SVE, SME), decodes to `None`. The Advanced SIMD and floating-point data-processing group and the SIMD structure
-//! loads and stores decode to [`Insn::Simd`] for now (their fields come with the float and vector semantics): they are
-//! not branches, so discovery needs nothing more of them.
+//! AltNZCV, SVE, SME), decodes to `None`. Of the floating-point and Advanced SIMD extensions it has FP16, RDM, the dot
+//! product, AES, SHA1, SHA256 and PMULL; not FHM, FCMA, JSCVT, I8MM, BF16, SHA3, SHA512, SM3, SM4 or FRINT32/64. Their
+//! operand types and operations are the [`VReg`], [`Shape`], [`Simd3Op`] ... below.
 //!
 //! **Fields are named as the Arm ARM names them**, so an encoding diagram reads straight into a variant: `sf` is the
 //! 64-bit (X register) form; `rd`, `rn`, `rm`, `ra` are the destination and the sources; `rt`, `rt2` are the registers a
@@ -18,9 +18,11 @@
 mod bitmask;
 mod decode;
 pub mod print;
+mod simd;
 
 pub use bitmask::decode_bit_masks;
 pub use decode::decode;
+pub use simd::*;
 
 /// A general register number, 0 to 31. What 31 means (SP or the zero register) is the instruction's: each field says.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
@@ -448,9 +450,75 @@ pub enum Insn {
     /// The multiplies: MADD ... UMULH.
     DataProc3 { sf: bool, op: DataProc3Op, rd: Reg, rn: Reg, rm: Reg, ra: Reg },
 
-    /// An Advanced SIMD or floating-point instruction (data processing, or a structure load or store), not decoded
-    /// further yet: its word.
-    Simd(u32),
+    // ---- scalar floating point (`ty` the operands' format)
+    /// FMOV (register), FABS, FNEG, FSQRT, FRINT*.
+    Fp1 { op: Fp1Op, ty: FpType, rd: VReg, rn: VReg },
+    /// FCVT between formats: Rn of `from` to Rd of `to`.
+    FpCvt { from: FpType, to: FpType, rd: VReg, rn: VReg },
+    /// FMUL, FDIV, FADD, FSUB, FMAX, FMIN, FMAXNM, FMINNM, FNMUL.
+    Fp2 { op: Fp2Op, ty: FpType, rd: VReg, rn: VReg, rm: VReg },
+    /// FMADD, FMSUB, FNMADD, FNMSUB.
+    Fp3 { op: Fp3Op, ty: FpType, rd: VReg, rn: VReg, rm: VReg, ra: VReg },
+    /// FCMP, or FCMPE (`signaling`: a quiet NaN raises Invalid too), of Rn with Rm or (`None`) with +0.0.
+    FpCmp { ty: FpType, signaling: bool, rn: VReg, rm: Option<VReg> },
+    /// FCCMP, or FCCMPE (`signaling`): the flags of Rn compared with Rm if `cond` holds, else `nzcv`.
+    FpCondCmp { ty: FpType, signaling: bool, rn: VReg, rm: VReg, nzcv: u8, cond: Cond },
+    /// FCSEL: Rn if `cond` holds, else Rm.
+    FpCsel { ty: FpType, rd: VReg, rn: VReg, rm: VReg, cond: Cond },
+    /// FMOV (scalar, immediate): `imm8` an FP8 immediate ([`fp_expand_imm`]).
+    FpImm { ty: FpType, rd: VReg, imm8: u8 },
+    /// FCVT{N,P,M,Z,A}{S,U} to a general register (W, or X when `sf`), or with `fbits` (1 to 64, `round` Zero) FCVTZS
+    /// and FCVTZU to fixed point; `fbits` 0 is the integer form.
+    FpToInt { ty: FpType, sf: bool, round: Round, unsigned: bool, fbits: u8, rd: Reg, rn: VReg },
+    /// SCVTF, UCVTF (`unsigned`) of a general register, from fixed point with `fbits` (0: the integer form).
+    IntToFp { ty: FpType, sf: bool, unsigned: bool, fbits: u8, rd: VReg, rn: Reg },
+    /// FMOV (general): the bits of `part` from the SIMD and FP register to the general one (`to_general`) or back.
+    FmovGen { part: FmovPart, to_general: bool, gpr: Reg, fpr: VReg },
+
+    // ---- Advanced SIMD data processing
+    /// The three-same groups (integer, FP, FP16, the RDM and dot product extras).
+    Simd3 { op: Simd3Op, shape: Shape, rd: VReg, rn: VReg, rm: VReg },
+    /// The three-different group: `shape` the narrow operands' ([`DiffOp`]).
+    SimdDiff { op: DiffOp, shape: Shape, rd: VReg, rn: VReg, rm: VReg },
+    /// The two-register miscellaneous groups ([`Simd2Op`] says what `shape` is).
+    Simd2 { op: Simd2Op, shape: Shape, rd: VReg, rn: VReg },
+    /// An operation across the lanes of Rn, to the scalar Rd.
+    SimdAcross { op: AcrossOp, arr: Arr, rd: VReg, rn: VReg },
+    /// A scalar pairwise operation of the two elements of Rn (of `size`).
+    SimdPairwise { op: PairwiseOp, size: Size, rd: VReg, rn: VReg },
+    /// A shift by an immediate ([`ShiftOp`]: `shape` the source's).
+    SimdShift { op: ShiftOp, shape: Shape, rd: VReg, rn: VReg, shift: u8 },
+    /// An operation with element `index` of Rm ([`ElemOp`]: `shape` the first source's).
+    SimdElem { op: ElemOp, shape: Shape, rd: VReg, rn: VReg, rm: VReg, index: u8 },
+    /// UZP1, UZP2, TRN1, TRN2, ZIP1, ZIP2 (`second`: the …2 form).
+    SimdPermute { op: PermuteOp, second: bool, arr: Arr, rd: VReg, rn: VReg, rm: VReg },
+    /// EXT: bytes `index` onwards of Rm:Rn (of 16 bytes, or 8 without `q`).
+    SimdExt { q: bool, rd: VReg, rn: VReg, rm: VReg, index: u8 },
+    /// TBL, or TBX (`tbx`: an index out of range keeps Rd's byte): bytes of the `regs` registers from Rn.
+    SimdTable { q: bool, tbx: bool, regs: u8, rd: VReg, rn: VReg, rm: VReg },
+    /// DUP (element) to a vector, or (the scalar shape) to a scalar (written MOV): element `index` of Rn.
+    SimdDupElem { shape: Shape, rd: VReg, rn: VReg, index: u8 },
+    /// DUP (general): the low bits of a general register to every element.
+    SimdDupGen { arr: Arr, rd: VReg, rn: Reg },
+    /// INS (element): element `src` of Rn to element `dst` of Rd, both of `size`.
+    SimdInsElem { size: Size, rd: VReg, dst: u8, rn: VReg, src: u8 },
+    /// INS (general): the low bits of a general register to element `index` of Rd.
+    SimdInsGen { size: Size, rd: VReg, index: u8, rn: Reg },
+    /// UMOV, or SMOV (`signed`): element `index` of Rn to a W register, or an X one (`x64`).
+    SimdMovToGen { signed: bool, x64: bool, size: Size, rd: Reg, rn: VReg, index: u8 },
+    /// MOVI, MVNI, ORR, BIC, FMOV (vector, immediate).
+    SimdModImm { imm: ModImm, rd: VReg },
+    /// AESE, AESD, AESMC, AESIMC.
+    Aes { op: AesOp, rd: VReg, rn: VReg },
+    /// SHA1C ... SHA256SU1.
+    Sha3 { op: Sha3Op, rd: VReg, rn: VReg, rm: VReg },
+    /// SHA1H, SHA1SU1, SHA256SU0.
+    Sha2 { op: Sha2Op, rd: VReg, rn: VReg },
+
+    // ---- Advanced SIMD loads and stores
+    /// LD1 ... LD4, LD1R ... LD4R, ST1 ... ST4, from Rt (and the registers after it, modulo 32) at Rn (SP for 31),
+    /// written back by `post` when it has one.
+    SimdLdSt { load: bool, what: Structure, rt: VReg, rn: Reg, post: Option<PostIndex> },
 }
 
 /// What an instruction does to control flow: what discovery walks.

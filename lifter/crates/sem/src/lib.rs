@@ -88,7 +88,7 @@ impl<'f> Sem<'f> {
             | Svc { .. }
             | Brk { .. }
             | Udf { .. } => Err(Fault::Unsupported("a branch or a trap: the function builder's")),
-            Simd(_) => Err(Fault::Unsupported("SIMD and floating point")),
+            _ => Err(Fault::Unsupported("SIMD and floating point")),
         }
     }
 

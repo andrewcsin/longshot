@@ -5,6 +5,8 @@
 use crate::*;
 use std::fmt::{self, Display, Formatter};
 
+mod simd;
+
 /// A general register as an operand: 31 is SP or the zero register, as the operand's encoding says.
 #[derive(Clone, Copy)]
 struct Gpr {
@@ -497,7 +499,37 @@ impl Display for Insn {
                 }
                 _ => write!(f, "{} {}, {}, {}, {}", op.name(), x(rd), w(rn), w(rm), x(ra)),
             },
-            Insn::Simd(word) => write!(f, "<simd {word:#010x}>"),
+            Insn::Fp1 { .. }
+            | Insn::FpCvt { .. }
+            | Insn::Fp2 { .. }
+            | Insn::Fp3 { .. }
+            | Insn::FpCmp { .. }
+            | Insn::FpCondCmp { .. }
+            | Insn::FpCsel { .. }
+            | Insn::FpImm { .. }
+            | Insn::FpToInt { .. }
+            | Insn::IntToFp { .. }
+            | Insn::FmovGen { .. }
+            | Insn::Simd3 { .. }
+            | Insn::SimdDiff { .. }
+            | Insn::Simd2 { .. }
+            | Insn::SimdAcross { .. }
+            | Insn::SimdPairwise { .. }
+            | Insn::SimdShift { .. }
+            | Insn::SimdElem { .. }
+            | Insn::SimdPermute { .. }
+            | Insn::SimdExt { .. }
+            | Insn::SimdTable { .. }
+            | Insn::SimdDupElem { .. }
+            | Insn::SimdDupGen { .. }
+            | Insn::SimdInsElem { .. }
+            | Insn::SimdInsGen { .. }
+            | Insn::SimdMovToGen { .. }
+            | Insn::SimdModImm { .. }
+            | Insn::Aes { .. }
+            | Insn::Sha3 { .. }
+            | Insn::Sha2 { .. }
+            | Insn::SimdLdSt { .. } => simd::fmt(f, self),
         }
     }
 }

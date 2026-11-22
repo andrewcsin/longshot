@@ -2,8 +2,8 @@
 //! group's selector bits fixed), each decoded here and by `llvm-mc --disassemble -mcpu=cortex-a78c -M no-aliases`.
 //! Both must agree on whether the word is an instruction, and on its text.
 //!
-//! What is not compared: the Advanced SIMD and floating-point words (decoded later, `Insn::Simd`), the system
-//! registers this decoder does not name (llvm-mc names thousands), and the SYS aliases (DC, IC, AT, TLBI).
+//! What is not compared: the system registers this decoder does not name (llvm-mc names thousands), and the SYS
+//! aliases (DC, IC, AT, TLBI).
 //!
 //! Needs llvm-mc: the one `LLVM_MC` names, which must run (tests/test_lifter.py sets it), else the one on PATH; with
 //! neither, the check says so and passes. `LIFTER_WORDS=<n>` sets the words per group (default 40000).
@@ -112,25 +112,49 @@ fn words(per_group: usize) -> Vec<u32> {
     let mut out = Vec::new();
     let groups: &[(u32, u32)] = &[
         // (mask, value)
-        (0x1e00_0000, 0x1000_0000), // data processing, immediate (100x)
-        (0x1c00_0000, 0x1400_0000), // branches, system (101x)
-        (0x0a00_0000, 0x0800_0000), // loads and stores (x1x0)
-        (0x0e00_0000, 0x0a00_0000), // data processing, register (x101)
-        (0xffe0_0000, 0xd400_0000), // exception generation
-        (0xffc0_0000, 0xd500_0000), // system (hints, barriers, PSTATE, SYS, MRS, MSR)
-        (0xfe00_0000, 0xd600_0000), // branches to a register (incl. PAuth)
-        (0x3f00_0000, 0x0800_0000), // exclusive, ordered, compare and swap
-        (0x3f20_0c00, 0x3820_0000), // atomics
-        (0x3f20_0400, 0x3820_0400), // LDRAA, LDRAB
-        (0x3f20_0c00, 0x3820_0800), // register offset
-        (0x3b00_0000, 0x1800_0000), // literal
-        (0x7fe0_0000, 0x5ac0_0000), // data processing, 1 source (incl. PAuth)
-        (0x5fe0_0000, 0x1ac0_0000), // data processing, 2 sources
-        (0x1fe0_0000, 0x1a00_0000), // carry, RMIF, SETF
-        (0x1fe0_0000, 0x1a40_0000), // conditional compare
-        (0x1fe0_0000, 0x1a80_0000), // conditional select
-        (0x1f00_0000, 0x1b00_0000), // 3 sources
-        (0x0000_0000, 0x0000_0000), // anything
+        (0x1e00_0000, 0x1000_0000),           // data processing, immediate (100x)
+        (0x1c00_0000, 0x1400_0000),           // branches, system (101x)
+        (0x0a00_0000, 0x0800_0000),           // loads and stores (x1x0)
+        (0x0e00_0000, 0x0a00_0000),           // data processing, register (x101)
+        (0xffe0_0000, 0xd400_0000),           // exception generation
+        (0xffc0_0000, 0xd500_0000),           // system (hints, barriers, PSTATE, SYS, MRS, MSR)
+        (0xfe00_0000, 0xd600_0000),           // branches to a register (incl. PAuth)
+        (0x3f00_0000, 0x0800_0000),           // exclusive, ordered, compare and swap
+        (0x3f20_0c00, 0x3820_0000),           // atomics
+        (0x3f20_0400, 0x3820_0400),           // LDRAA, LDRAB
+        (0x3f20_0c00, 0x3820_0800),           // register offset
+        (0x3b00_0000, 0x1800_0000),           // literal
+        (0x7fe0_0000, 0x5ac0_0000),           // data processing, 1 source (incl. PAuth)
+        (0x5fe0_0000, 0x1ac0_0000),           // data processing, 2 sources
+        (0x1fe0_0000, 0x1a00_0000),           // carry, RMIF, SETF
+        (0x1fe0_0000, 0x1a40_0000),           // conditional compare
+        (0x1fe0_0000, 0x1a80_0000),           // conditional select
+        (0x1f00_0000, 0x1b00_0000),           // 3 sources
+        (0x1e00_0000, 0x0e00_0000),           // floating point and Advanced SIMD (x111)
+        (0x5f20_0000, 0x1e20_0000),           // scalar FP (incl. conversions)
+        (0x5f00_0000, 0x1f00_0000),           // FP 3 sources
+        (0x5f20_0000, 0x1e00_0000),           // FP and fixed-point conversions
+        (0x9f20_0400, 0x0e20_0400),           // vector three same
+        (0x9f20_0c00, 0x0e20_0000),           // vector three different
+        (0x9f3e_0c00, 0x0e20_0800),           // vector two-register miscellaneous
+        (0x9f3e_0c00, 0x0e30_0800),           // across lanes
+        (0x9f60_c400, 0x0e40_0400),           // three same FP16
+        (0x9f7e_0c00, 0x0e78_0800),           // two-register miscellaneous FP16
+        (0x9f20_8400, 0x0e00_8400),           // three same extra
+        (0x9fe0_8400, 0x0e00_0400),           // copy
+        (0xbf20_8000, 0x0e00_0000),           // table, permute, extract
+        (0x9ff8_0400, 0x0f00_0400),           // modified immediate
+        (0x9f80_0400, 0x0f00_0400),           // shift by immediate
+        (0x9f00_0400, 0x0f00_0000),           // by element
+        (0xdf00_0000, 0x5e00_0000),           // scalar Advanced SIMD, crypto
+        (0xdf00_0400, 0x5f00_0000),           // scalar shift, by element
+        (0xbf80_0000, 0x0c00_0000),           // structure loads and stores, multiple
+        (0xbf80_0000, 0x0d00_0000),           // structure loads and stores, single
+        (0xbf80_0000, 0x0c80_0000),           // structure loads and stores, multiple, post-index
+        (0xbf80_0000, 0x0d80_0000),           // structure loads and stores, single, post-index
+        (0x3b00_0000 | 1 << 26, 0x3d00_0000), // loads and stores of SIMD and FP registers, unsigned offset
+        (0x3a00_0000 | 1 << 26, 0x2c00_0000), // pairs of SIMD and FP registers
+        (0x0000_0000, 0x0000_0000),           // anything
     ];
     for &(mask, value) in groups {
         for _ in 0..per_group {
@@ -158,13 +182,9 @@ fn matches_llvm_mc() {
     let words = words(per_group);
     let theirs = disassemble(&mc, &words);
     let mut failures: BTreeMap<String, (usize, Vec<String>)> = BTreeMap::new();
-    let (mut compared, mut skipped) = (0usize, 0usize);
+    let mut compared = 0usize;
     for (&w, theirs) in words.iter().zip(theirs) {
         let insn = decode(w);
-        if matches!(insn, Some(Insn::Simd(_))) {
-            skipped += 1;
-            continue;
-        }
         compared += 1;
         let ours = insn.as_ref().map(Insn::to_string);
         let ok = match (&insn, &ours, &theirs) {
@@ -186,7 +206,7 @@ fn matches_llvm_mc() {
             }
         }
     }
-    eprintln!("llvm_mc: {compared} words compared, {skipped} SIMD/FP words skipped");
+    eprintln!("llvm_mc: {compared} words compared");
     if !failures.is_empty() {
         let total: usize = failures.values().map(|f| f.0).sum();
         let mut report = format!("{total} words differ from llvm-mc, by mnemonic:\n");

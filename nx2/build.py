@@ -46,6 +46,7 @@ long_paths.install()   # (paths past 260 characters on Windows, before anything 
 import kit
 import lifted_c
 import rtgen
+import fp_native
 import logo_rgba
 import object_store
 import reshade_fx
@@ -1784,12 +1785,18 @@ def main():
     tp_stamp = third_party_objects.stamp(cc, toolchain.find("clang++"), target(), THIRD_PARTY_CPU, vulkan_headers())
     tp_deps = b"third-party " + tp_stamp.encode()
     fl = flags(gen, rt64, OPT, True) + (["-DA64_POLL_CTX"] if a.dll else [])   # (the shim's poll takes the context: rtgen.py)
+    # (RX_FP_NATIVE, an experiment: native copies of the lift's float headers, found before the lift's own)
+    fp_dirs = ()
+    if fp_native.on() and all(os.path.isfile(os.path.join(gen, h)) for h in fp_native.HEADERS):
+        fp_dirs = (fp_native.write(gen, os.path.join(out, "fp-native")),)
+        fl = ["-I" + fp_dirs[0]] + fl
+        print("build: RX_FP_NATIVE: the lifted code's floats are host floats, no FPSR bookkeeping (nx2/fp_native.py)", flush=True)
     # (which Longshot this is, for the log's first line and the Insert menu: given to host/version.c and gpu/vk/vk_version.cpp
     # only, two one-line files, so a new version (every source change moves its fingerprint) compiles them and nothing else)
     stamp_def = version.define()
     print("version: %s" % version.describe(), flush=True)
     # (the lifted chunks include only the guest model: the emulator ABI header is a dependency of the shim alone)
-    deps = b"".join(open(os.path.join(d, f), "rb").read() for d in (gen, rt64) for f in sorted(os.listdir(d))
+    deps = b"".join(open(os.path.join(d, f), "rb").read() for d in (gen, rt64) + fp_dirs for f in sorted(os.listdir(d))
                     if f.endswith(".h"))
     shim_deps = deps + open(os.path.join(NX2_RT, "mkw_host.h"), "rb").read()
     eden_gen, eden_out = os.path.join(kit.WORK, "gen"), os.path.join(kit.WORK, "build")

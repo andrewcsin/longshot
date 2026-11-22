@@ -128,7 +128,7 @@ elements retain their usual placement, including the width limit on very wide sc
 | | Rescan ReShade presets | Refreshes the user preset list and reloads the selected file (with User selected). | — |
 | | Anisotropic filtering | Game's, 2x, 4x, 8x, 16x | 16x |
 | | Grass distance | Game's, 2x, 3x, 4x: how far the short grass blades reach | Game's |
-| | Simulated turf | Opens the area's six-row simulated-turf page: Use global multipliers; Fade start; Turf density; Minimum blades; Far power; Reset current area. With global multipliers on, the four value rows become multipliers of each area's installed profile. Fade start and Minimum blades can both be 0 for no simulated turf. Changes apply at once and save per area in `sim_turf_settings.ini`. | Each area's installed profile |
+| | Simulated turf | Opens the six-row simulated-turf page: Preset; Fade start; Fade endpoint; Turf density; Minimum blades; Reset current area. Named presets apply globally from each area's installed values; changing a value selects Custom and saves it for that area. Fade distances reach 200, density reaches 200% of the installed value, and Minimum blades offers 12, 24 or 36. | Game's |
 | | Shadow resolution | Auto (for the card's memory), Game's (1600), High (2200), Highest (3072): the sun's shadow maps, applies at once; Highest also keeps the nearest shadows from shimmering as much | Auto |
 | | GPU device | Auto, or each graphics card by name (after a restart) | Auto |
 | Audio | Volume | 0 to 100%, in steps of 5 | 100% |
@@ -219,11 +219,14 @@ helper asks you to.
   Shadow resolution for a card with that much memory. It leaves the Upscaler and Frame generation as you chose them:
   with DLSS, FSR 3.1 or FSR 4, the preset's resolution becomes their nearest mode. Changing most other rows yourself
   sets it to Custom.
-- **Simulated turf** controls the large-scale, flowing turf made by an area's fluid/turf simulation and keeps
-  a separate profile for each visited area. Leave **Use global multipliers** off to edit that area's Fade start, Turf
-  density, Minimum blades and Far power directly; turn it on to scale every area's installed values instead. **Reset
-  current area** removes only the current area's edits. Setting Fade start and Minimum blades to 0 disables its simulated
-  turf for lower-end systems; flowers, shrubs and the short decorative blades controlled by **Grass distance** can remain.
+- **Simulated turf** controls the large-scale, flowing turf made by an area's fluid/turf simulation. **Off**, **Low**,
+  **Game's**, **High**, **Highest** and **Extreme** are global choices calculated from every area's installed profile.
+  Off removes simulated turf; Low reduces density; High and Highest trade frame rate for successively greater coverage;
+  Extreme provides maximum reach at the cost of density and may be unstable. Changing Fade start, Fade endpoint, Turf
+  density or Minimum blades selects **Custom** and saves those values only for the current area. Fade start always stays
+  at least 1.0 below Fade endpoint, Turf density is a direct percentage of that area's installed value, and **Reset
+  current area** removes only that area's Custom edits. Flowers, shrubs and the short decorative blades controlled by
+  **Grass distance** remain separate.
   The renderer measures the resulting turf-list demand and grows its record capacity with headroom when an area needs
   more than the game's own lists hold; sustained lower demand releases that extra capacity, down to the game's own size.
 - **Auto (this PC)** chooses for the PC it runs on: the memory tier from the card's video memory (Minimum on an

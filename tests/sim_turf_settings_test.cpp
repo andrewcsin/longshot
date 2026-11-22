@@ -1,5 +1,6 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
-// The per-area simulated-turf settings over a sparse stand-in for the guest window, without Vulkan or the game.
+// The per-area simulated-turf settings over a sparse stand-in for the guest
+// window, without Vulkan or the game.
 #define NOMINMAX
 #ifdef _WIN32
 #include <windows.h>
@@ -109,6 +110,8 @@ int main(int argc, char** argv) {
     put<uint64_t>(0x84e42540, 0x10000);
     put<uint64_t>(0x100f0, 0x11000);
     put<uint64_t>(0x13a90, 0x14000);
+    put<float>(0x1014c, NAN);
+    put<float>(0x10150, NAN);
 
     constexpr uint64_t field = 0x18000, market = 0x19000, parent = 0x1a000;
     scene_data(field, 20.0f, 100.0f, 24, 0.8f);
@@ -123,38 +126,81 @@ int main(int argc, char** argv) {
 
     load(field, "HyruleField_Adult (adult)");
     assert((values == std::array<int, 4>{200, 100, 24, 80}));
+    assert(endpoint == 650 && selected_preset == game_preset && std::isnan(get<float>(0x1014c)) && std::isnan(get<float>(0x10150)));
 
-    // The explicit low-end mode writes both zero controls live and saves them for only this area.
-    values[0] = 0;
+    // Named presets are global transformations of each area's installed profile.
+    selected_preset = low_preset;
+    preset_changed();
+    assert(get<float>(field + 0x7c) == 20.0f && get<float>(field + 0x68) == 25.0f);
+    assert(get<int>(field + 0x70) == 24 && get<float>(field + 0x6c) == 1.0f);
+    assert(values[1] == 25 && endpoint == 650 && std::isnan(get<float>(0x1014c)) && std::isnan(get<float>(0x10150)));
+
+    selected_preset = high_preset;
+    preset_changed();
+    assert(get<float>(field + 0x7c) == 80.0f && get<float>(field + 0x68) == 200.0f);
+    assert(get<int>(field + 0x70) == 24 && get<float>(field + 0x6c) == 1.0f);
+    assert(endpoint == 975 && get<float>(0x1014c) == 80.0f && get<float>(0x10150) == 97.5f);
+    put<float>(0x1014c, NAN);
+    put<float>(0x10150, NAN);
+    clock_ns += 250'000'000;
+    tick(clock_ns);
+    assert(get<float>(0x1014c) == 80.0f && get<float>(0x10150) == 97.5f);
+
+    selected_preset = highest_preset;
+    preset_changed();
+    assert(get<float>(field + 0x7c) == 129.0f && get<float>(field + 0x68) == 100.0f);
+    assert(get<int>(field + 0x70) == 36 && endpoint == 1300 && get<float>(0x1014c) == 129.0f && get<float>(0x10150) == 130.0f);
+
+    selected_preset = extreme_preset;
+    preset_changed();
+    assert(get<float>(field + 0x7c) == 109.5f && get<float>(field + 0x68) == 50.0f);
+    assert(get<int>(field + 0x70) == 24 && get<float>(field + 0x6c) == 0.5f);
+    assert(endpoint == 1105 && get<float>(0x1014c) == 109.5f && get<float>(0x10150) == 110.5f);
+
+    selected_preset = off_preset;
+    preset_changed();
+    assert(get<float>(field + 0x7c) == 0.0f && get<float>(field + 0x68) == 100.0f);
+    assert(get<int>(field + 0x70) == 24 && get<float>(field + 0x6c) == 0.8f);
+
+    selected_preset = game_preset;
+    preset_changed();
+    assert(get<float>(field + 0x7c) == 20.0f && get<float>(field + 0x68) == 100.0f);
+    assert(get<int>(field + 0x70) == 24 && get<float>(field + 0x6c) == 0.8f);
+    assert(std::isnan(get<float>(0x1014c)) && std::isnan(get<float>(0x10150)));
+
+    // Any manual value makes a per-area Custom preset. The range callbacks
+    // preserve a 1.0-unit gap at both limits.
+    values[0] = 2000;
     area_changed(0);
-    values[2] = 0;
+    assert(selected_preset == custom_preset && values[0] == 1990 && endpoint == 2000);
+    assert(get<float>(field + 0x7c) == 199.0f && get<float>(0x1014c) == 199.0f && get<float>(0x10150) == 200.0f);
+    endpoint = 100;
+    endpoint_changed();
+    assert(values[0] == 90 && get<float>(field + 0x7c) == 9.0f && get<float>(0x1014c) == 9.0f && get<float>(0x10150) == 10.0f);
+    values[1] = 200;
+    area_changed(1);
+    values[2] = 36;
     area_changed(2);
     flush_config();
-    assert(get<float>(field + 0x7c) == 0.0f && get<int>(field + 0x70) == 0);
-    assert(!config_dirty && config_text().find("HyruleField_Adult") != std::string::npos);
+    assert(get<float>(field + 0x68) == 200.0f && get<int>(field + 0x70) == 36);
+    assert(!config_dirty && config_text().find("version 2") != std::string::npos);
+    assert(config_text().find("HyruleField_Adult") != std::string::npos);
 
-    // Global multipliers temporarily replace the area edit, including inherited values, then restore it.
-    global = 1;
-    mode_changed();
-    multipliers[1] = 20;
-    multiplier_changed();
-    assert(get<int>(field + 0x70) == 24 && get<float>(field + 0x68) == 50.0f);
+    // The named selection follows the player between areas and uses the new
+    // area's stock values.
+    selected_preset = high_preset;
+    preset_changed();
     load(market, "Market_Adult (adult)");
-    assert(get<float>(market + 0x68) == 100.0f && values[3] == 200);
-    multipliers[3] = 20;
-    multiplier_changed();
-    assert(get<float>(market + 0x6c) == 4.0f);
-    global = 0;
-    mode_changed();
-    assert(get<float>(market + 0x68) == 200.0f && get<uint8_t>(market + 0xb1) == 0);
+    assert(get<float>(market + 0x7c) == 32.0f && get<float>(market + 0x68) == 400.0f);
+    assert(get<int>(market + 0x70) == 24 && get<float>(market + 0x6c) == 1.0f);
+    assert(endpoint == 975 && get<float>(0x1014c) == 32.0f && get<float>(0x10150) == 97.5f);
 
-    // A failed atomic reset keeps both the saved edit and the live values; a successful one restores the install.
-    values[2] = 4;
+    // A failed atomic reset keeps both the saved edit and the live values; a
+    // successful one restores the install.
+    values[2] = 36;
     area_changed(2);
-    values[3] = 300;
-    area_changed(3);
     flush_config();
-    assert(can_reset_area() && get<int>(market + 0x70) == 4 && get<float>(market + 0x6c) == 3.0f);
+    assert(can_reset_area() && get<int>(market + 0x70) == 36);
     const auto before_reset = config_text();
     auto blocked_temp = config_path();
 #ifdef _WIN32
@@ -165,16 +211,16 @@ int main(int argc, char** argv) {
     assert(std::filesystem::create_directory(blocked_temp));
     reset_area();
     assert(save_failed && can_reset_area() && config_text() == before_reset);
-    assert(get<int>(market + 0x70) == 4 && get<float>(market + 0x6c) == 3.0f);
+    assert(get<int>(market + 0x70) == 36);
     // (the failed save removes its temp path: std::filesystem::remove takes the empty directory with it, DeleteFileW does not)
     assert(!std::filesystem::exists(blocked_temp) || std::filesystem::remove(blocked_temp));
     reset_area();
     assert(!save_failed && !can_reset_area());
     assert(get<int>(market + 0x70) == 2 && get<uint8_t>(market + 0xb1) == 0);
 
-    // Returning to the first area reapplies its own zero-turf edit, not Market's values.
+    // Returning to the first area reapplies its Custom edit, not Market's values.
     load(field, "HyruleField_Adult (adult)");
-    assert(get<float>(field + 0x7c) == 0.0f && get<int>(field + 0x70) == 0);
+    assert(get<float>(field + 0x7c) == 9.0f && get<int>(field + 0x70) == 36);
     load(market, "Market_Adult (adult)");
     assert(get<int>(market + 0x70) == 2 && !can_reset_area());
 #ifdef _WIN32
@@ -182,5 +228,6 @@ int main(int argc, char** argv) {
 #else
     assert(munmap(memory, mock_size()) == 0);
 #endif
-    std::puts("PASS: per-area simulated-turf settings, zero-turf mode, inheritance, persistence and reset rollback");
+    std::puts("PASS: global simulated-turf presets, Custom ranges, inheritance, "
+              "persistence and reset rollback");
 }

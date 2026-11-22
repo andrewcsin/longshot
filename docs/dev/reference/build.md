@@ -111,7 +111,7 @@ part; `dev.py paths <part>` prints one, for scripts.
 | Part | What | Before | Its own variable |
 |---|---|---|---|
 | `bases/` | Shared bases, one per commit of main (`dev.py base`) | `~/.cache/longshot-dev/bases` | |
-| `builder/` | `tools.lock`'s build tools, one folder per `tools.lock` | `~/.cache/longshot-dev/builder` | |
+| `tools-store/` | `tools.lock`'s build tools, one folder per archive, as a player's build keeps them (`scripts/tools_store.py`) | `builder/`, one folder per `tools.lock` | `LONGSHOT_TOOLS_STORE` (for every build) |
 | `stores/objects/` | Compiled objects every base and pack shares | `~/.cache/longshot-objects` | `LONGSHOT_OBJ_STORE` |
 | `stores/lifts/` | Translations every base and pack shares | `~/.cache/longshot-lifts` | `LONGSHOT_LIFT_STORE` |
 | `queue/` | The job queue's `history.jsonl`, jobs' `tmp/`, `nvcache/` | `~/.cache/longshot-queue` | `LONGSHOT_QUEUE_STATE` |

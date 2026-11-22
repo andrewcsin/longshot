@@ -22,9 +22,9 @@ there fills the memory, so this refuses one.
 The environment:
   - Python: LONGSHOT_DEV_PYTHON, else build-linux/deps/python of this checkout or of one beside it (scripts/linux/deps.sh
     makes it); on Windows the build tools' own. It must have the build's packages (PY_PACKAGES).
-  - the build tools a player's build uses: tools.lock's lines for this system, installed once per tools.lock into the
-    development folder's builder/ (Linux by builder/linux/linux_tools.py, Windows by scripts/tools.py install, with the
-    variables the Windows builder sets and its prebuilt SDL DLLs)
+  - the build tools a player's build uses: tools.lock's lines for this system, from the development folder's
+    tools-store/ (scripts/tools_store.py, which a player's build installs them with: each archive unpacked once, for
+    every checkout), with their variables; on Windows the Windows builder's Python (builder/windows/python.lock) too
   - DLSS: when LONGSHOT_NGX_SDK is unset, the development folder's sdk/ngx-<linux|windows> (scripts/fetch.py dlss)
   - the development folder's config/dev_build.json: "env" (variables for every build), "python", "romfs", "exefs",
     "fsr" (always --fsr). The game's unpacked files: LONGSHOT_DEV_ROMFS and LONGSHOT_DEV_EXEFS, else the newest game
@@ -49,12 +49,6 @@ WHO = "dev.py"
 COMPILE_ONLY_ENV = ("RX_HOT_OPT", "RX_PGO", "RX_VK_PGO", "RX_VK_PGO_FILE", "RX_A64_RT_O2", "RX_GAME_ONLY")   # (make_game.py's: left out of the lift key)
 PY_PACKAGES = ("capstone", "unicorn", "zstandard", "numpy")
 HOT_QUICK = {"RX_HOT_OPT": "O1"}   # (docs/dev/developing.md, Build quickly: compile-only, never in the lift key)
-# (the Windows builder's prebuilt third_party files that nothing in the repository builds: tools.lock's sdl, the DLLs of
-# third_party/sdl2, which it unpacks into)
-WINDOWS_PREBUILT = ("sdl2/SDL2.dll", "sdl2/SDL3.dll")
-# (the variables the Windows builder sets to its tools: builder/LongshotBuilder/Runner.cs sets RX_CPM, and nx2/build.py run
-# alone needs LONGSHOT_MINGW. No LONGSHOT_LLVM: llvm-mingw has every compiler and LLVM tool, tests/test_windows_toolchain.py)
-WINDOWS_TOOL_ENV = (("llvm-mingw", "LONGSHOT_MINGW"), ("cpm", "RX_CPM"))
 # (what host/rx_backend.c asks the renderer's DLL for: without mkwvk_init the game draws nothing)
 RENDERER_EXPORTS = ("mkwvk_init",)
 CONFIG = "dev_build.json"   # (in the development folder's config/, beside the job queue's job_queue.json)
@@ -171,81 +165,30 @@ def find_python(c, py_dir=None):
         ", ".join(PY_PACKAGES))
 
 
-def tools_lock_key():
-    with open(os.path.join(ROOT, "tools.lock"), encoding="utf-8") as f:
-        lines = [l for l in f if l.startswith("tool ") and " %s " % system() in l]
-    return hashlib.sha1("".join(lines).encode()).hexdigest()[:12]
+def tools_store_dir():
+    """The development folder's store of build tools (scripts/tools_store.py, as a player's build keeps them), shared by
+    every checkout: each archive is unpacked once, and a checkout on another tools.lock uses its own archives beside"""
+    return common.dev_path("tools-store")
 
 
-def builder_dir():
-    # (one install per tools.lock: two checkouts on other tools.lock never unpack over each other's tools mid-build)
-    return os.path.join(common.dev_path("builder"), tools_lock_key())
-
-
-def windows_tool_dirs():
-    """(Windows) {tool: its folder}: tools.lock's windows-x64 lines at their dest under the builder folder, as the Windows
-    builder's setup unpacks them (LongshotBuilder/tools/<tool>)"""
-    import tools   # (scripts/tools.py)
-    b = builder_dir()
-    return {t.name: os.path.join(b, *t.dest.split("/"))
-            for t in tools.of_system(tools.load(os.path.join(ROOT, "tools.lock")), system())}
-
-
-def windows_toolchain():
-    """(Windows) tools.lock's windows-x64 tools installed once (scripts/tools.py install: downloaded on first use, checked by
-    size and SHA-256), as ({variable: path}, {tool: folder})"""
+def build_tools():
+    """({variable: path} of tools.lock's tools for this system, and on Windows the Windows builder's Python's folder):
+    found in the store or installed into it (downloaded on first use, checked by size and SHA-256), as a player's build
+    does (nx2/make_game.py's tools stage). None of the PC's own (RX_CPM, LONGSHOT_MINGW...) stands in for them"""
     import tools
-    b = builder_dir()
-    lock = [t for t in tools.load(os.path.join(ROOT, "tools.lock")) if t.system == system()]
-    said = io.StringIO()
-    with common.Lock(b + ".lock"):   # (two checkouts at once: the second waits, then finds them there)
-        try:
-            with contextlib.redirect_stdout(said):
-                tools.install(b, lock, cache=os.path.join(common.dev_path("builder"), "downloads"))
-        except SystemExit as e:
-            die("the build tools could not be installed into %s (%s)" % (b, e))
-        finally:   # (on stderr: `env` prints the environment alone)
-            for line in said.getvalue().splitlines():
-                if not line.endswith("there already"):
-                    common.say(WHO, "build tools: " + line, err=True)
-    dirs = windows_tool_dirs()
-    env = {}
-    for name, var in WINDOWS_TOOL_ENV:
-        if not os.path.isdir(dirs.get(name, "")):
-            die("tools.lock has no %s for Windows: its tool folder %s is not there" % (name, dirs.get(name)))
-        env[var] = dirs[name]
-    return env, dirs
-
-
-def windows_prebuilt(tree):
-    """(Windows) SDL2.dll and SDL3.dll (the game's controllers), which nothing here builds, copied from the build tools into
-    the tree's third_party when it lacks them or has others. git ignores them (*.dll), so a pack or a base sees no change"""
-    src = windows_tool_dirs().get("sdl")   # (<builder>/LongshotBuilder/tools/third_party/sdl2)
-    for rel in WINDOWS_PREBUILT:
-        a, b = os.path.join(src or "", rel.split("/")[-1]), os.path.join(tree, "third_party", *rel.split("/"))
-        if not src or not os.path.isfile(a):
-            say("the build tools have no third_party/%s: the game folder goes without it" % rel)
-            continue
-        if os.path.isfile(b) and os.path.getsize(b) == os.path.getsize(a):
-            continue
-        os.makedirs(os.path.dirname(b), exist_ok=True)
-        shutil.copyfile(a, b + ".new")
-        os.replace(b + ".new", b)
-
-
-def toolchain(py):
-    """(Linux) {variable: path} of the build tools, installed once"""
-    r = subprocess.run([py, "-I", os.path.join(ROOT, "builder", "linux", "linux_tools.py"), "env", "--install"], cwd=ROOT,
-                       env=dict(os.environ, LONGSHOT_BUILDER_HOME=builder_dir()), stdout=subprocess.PIPE, text=True)
-    if r.returncode:
-        die("the build tools could not be installed (above)")
-    env = {}
-    for line in r.stdout.splitlines():
-        parts = shlex.split(line)
-        if len(parts) == 2 and parts[0] == "export" and "=" in parts[1]:
-            k, v = parts[1].split("=", 1)
-            env[k] = v
-    return env
+    import tools_store
+    env = {k: v for k, v in os.environ.items() if k not in {var for var, _ in tools_store.VARIABLES[system()].values()}}
+    env["LONGSHOT_TOOLS_STORE"] = tools_store_dir()
+    found, error = tools_store.ensure(True, ROOT, env, system(), tools_store.text_say())
+    if error:
+        die(error)
+    py_dir = None
+    if common.WINDOWS:   # (the Windows builder's Python, which its zip carries: builder/windows/python.lock)
+        py = tools.named(tools.load(tools.PACKAGE_LOCK), "python")
+        if not tools_store._stored(py, tools_store_dir()):
+            tools_store.install([py], env, system(), tools_store.text_say())
+        py_dir = tools_store._stored(py, tools_store_dir())
+    return tools_store.environment(found, system()), py_dir
 
 
 def game_roots():
@@ -285,11 +228,11 @@ def environment(quiet=False):
     """(python, env): the build's environment"""
     c = config()
     if common.WINDOWS:
-        tc, dirs = windows_toolchain()
-        py = find_python(c, dirs.get("python"))
+        tc, py_dir = build_tools()
+        py = find_python(c, py_dir)
     else:
         py = find_python(c)
-        tc = toolchain(py)
+        tc, _ = build_tools()
     env = jobqueue.without_queue_vars(os.environ)
     env.update(tc)
     ngx, ngx_lib = ngx_sdk()
@@ -405,8 +348,6 @@ def cmd_base(a):
         else:
             out(["git", "worktree", "add", "--detach", src, commit])
         try:
-            if common.WINDOWS:
-                windows_prebuilt(src)
             # (the shader caches of the newest base: the preparation then redoes only what changed)
             seed = [g for g in (os.path.join(p, "game") for p, _ in sorted(bases(), key=lambda x: -os.path.getmtime(x[0])))
                     if os.path.isdir(g)][:1]
@@ -428,8 +369,6 @@ def cmd_base(a):
 def cmd_pack(a):
     d, name = base_for(), pack_name()
     py, env = environment()
-    if common.WINDOWS:
-        windows_prebuilt(ROOT)
     on_base(d, "pack-" + name, "build", packs_cmd(py, ROOT, "pack", d, name, "--tree", ROOT), env)
     say("pack %s on the base %s" % (name, d))
     return 0
@@ -453,8 +392,6 @@ def cmd_game(a):
     not_on_ram(work, "the work folder")
     py, env = environment()
     romfs, exefs = game_files(config())
-    if common.WINDOWS:
-        windows_prebuilt(ROOT)
     env["LONGSHOT_KEEP_BUILD_FILES"] = "1"   # (the next build here compiles only what changed)
     env.setdefault("LONGSHOT_NO_PREPARE", "1")   # (its first start prepares the shaders; LONGSHOT_NO_PREPARE=0 prepares now)
     if a.quick:

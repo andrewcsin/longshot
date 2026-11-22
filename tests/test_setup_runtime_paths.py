@@ -26,7 +26,7 @@ def function(source, marker):
 def fixture(source):
     condition = re.search(r'if \((GetFileAttributesW\(marker\).*?)\) \{', source).group(1)
     start = source.index("        wchar_t staged_exe[MAX_PATH];")
-    end = source.index("        write_parts(install, parts, nparts);", start) + len("        write_parts(install, parts, nparts);")
+    end = source.index("        write_small(marker, tag);", start) + len("        write_small(marker, tag);")
     stage = source[start:end]
     code = r'''
 #define WIN32_LEAN_AND_MEAN
@@ -41,16 +41,14 @@ def fixture(source):
 #include <stdarg.h>
 static struct { wchar_t root[MAX_PATH]; int portable; } g_home;
 static wchar_t last_error[2048];
-static int moves, markers, receipts;
+static int moves, markers;
 static jmp_buf failed;
-struct Part { int unused; };
 static BOOL fixture_move(LPCWSTR, LPCWSTR) { moves++; return TRUE; }
 static int publish_install(const wchar_t *from, const wchar_t *to, int) { return fixture_move(from,to); }
 static void fail(const wchar_t *format, ...) {
     va_list args; va_start(args,format); vswprintf(last_error,2048,format,args); va_end(args); longjmp(failed,90);
 }
 static void write_small(const wchar_t *, const char *) { markers++; }
-static void write_parts(const wchar_t *, const Part *, int) { receipts++; }
 #define MoveFileW fixture_move
 '''
     code += function(source, "static int builder_ready(") + '\n'
@@ -60,7 +58,7 @@ static void write_parts(const wchar_t *, const Part *, int) { receipts++; }
 static int stage(const wchar_t *folder) {
     wchar_t install[MAX_PATH], final_dir[MAX_PATH], marker[MAX_PATH];
     const wchar_t *wrun=L"LongshotBuilder\\LongshotBuilder.exe";
-    const char *tag="fixture"; Part parts[1]; int nparts=0;
+    const char *tag="fixture";
     wcscpy(install,folder); wcscpy(final_dir,L"authored-final"); wcscpy(marker,L"authored-marker");
     int error=setjmp(failed);
     if(error) return error;
@@ -74,7 +72,7 @@ int main(void) {
     int reuse=admission(argv[2],argv[3]);
     int published=stage(argv[4]);
     if(published && (!wcsstr(last_error,L"antivirus") || !wcsstr(last_error,argv[4]))) return 5;
-    printf("%d %d %d %d %d\n",reuse,published,moves,markers,receipts);
+    printf("%d %d %d %d\n",reuse,published,moves,markers);
     LocalFree(argv); return 0;
 }
 '''
@@ -113,11 +111,11 @@ def main():
             def run():
                 p = subprocess.run([str(exe),str(root),str(folder/'LongshotBuilder.exe'),str(marker),str(folder.parent)],capture_output=True,text=True,check=True)
                 return tuple(map(int,p.stdout.split()))
-            assert run() == (0,0,1,1,1), (variant,'healthy',run())
+            assert run() == (0,0,1,1), (variant,'healthy',run())
             runtime = folder/'coreclr.dll'; runtime.unlink()
             got = run()
             runtime.write_bytes(b'restored authored runtime')
-            expected = (1,90,0,0,0)
+            expected = (1,90,0,0)
             if variant == 'production':
                 assert got == expected, (variant,got)
             else:

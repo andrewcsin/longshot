@@ -16,12 +16,13 @@ data is involved. Python's standard library only.
         llvm-mingw and tools.lock's cpm), as tools\\third_party_objects, which a player's build links instead
         of compiling them. --renhdrum: renhdrum.dll (scripts/renhdrum.py build), as tools\\third_party\\renhdrum\\renhdrum.dll,
         which a player's build places beside the game (nx2/build.py) for the controllers RenHDrum plays (host/vibration.h)
-    python -I scripts/builder_package.py zip <package folder> <version> --setup <setup exe> --out <zip>
+    python -I scripts/builder_package.py zip <package folder> <version> --setup <setup exe> --out <zip> [--offline] [--cache <folder>]
         LongshotBuilder-<version>-windows-x64.zip: LongshotBuilder.exe (the setup), LongshotBuilder\\ (the package),
         tools.lock, VERSION and recomplauncher.json (RecompLauncher reads it at the top, as it is). Deterministic: the
-        same files give the same bytes. --offline <cache>: LongshotBuilder-<version>-windows-x64-offline.zip, the same
-        with every tool of tools.lock's windows-x64 lines in tools\\<sha256>.zip, so its setup downloads nothing (and the
-        Longshot Launcher can import it)
+        same files give the same bytes. It carries the builder's Python (builder/windows/python.lock) at
+        LongshotBuilder\\tools\\python. --offline: LongshotBuilder-<version>-windows-x64-offline.zip, the same with every tool of
+        tools.lock's windows-x64 lines at its dest, stamped, so its build downloads nothing (and the Longshot Launcher can
+        import it). --cache: where the archives are downloaded first
 """
 import argparse
 import importlib.util
@@ -126,20 +127,49 @@ def state_list(tools):
     return 0
 
 
-def make_zip(package_dir, version, setup, out, offline=None):
-    """The release zip; offline (a tools download cache): the offline builder, with each of tools.lock's windows-x64 archives
-    as tools/<sha256>.zip, checked by its SHA-256 and size, which the setup unpacks from there instead of downloading it
-    (builder/setup/setup.c)"""
-    entries = {"LongshotBuilder.exe": setup, "tools.lock": os.path.join(ROOT, "tools.lock"),
+# (what a builder that owns its build tools says of itself: the Longshot Launcher reads it to know it runs make_game.py's tools
+# stage itself, scripts/tools_store.py. Beside tools.lock in the builder's tools, as appimage.sh writes it too)
+BUILDER_JSON = b'{"tools": "builder", "protocol": 1}\n'
+
+
+def carried(tool, cache, work, tools_dir):
+    """{zip name: file} of a tool unpacked at its dest, and its stamp in tools_dir's .tools (scripts/tools_store.py: carried)"""
+    folder = os.path.join(work, tool.sha256)
+    if not os.path.isdir(folder):
+        tools.unpack(tools.fetch(tool, cache), tool.prefix, folder)
+    entries = {tool.dest + "/" + rel: full for rel, full in helpers.walk_files(folder)}
+    entries["%s/%s/%s" % (tools_dir, tools.STAMPS, tool.name)] = ("%s %s %s\n" % (tool.sha256, tool.prefix, tool.dest)).encode()
+    return entries
+
+
+def make_zip(package_dir, version, setup, out, offline=False, cache=None):
+    """The release zip, with the builder's Python (builder/windows/python.lock) at its dest; offline: the offline builder, with
+    each of tools.lock's windows-x64 tools at its dest too, stamped, so its build downloads nothing (scripts/tools_store.py).
+    The archives come from cache (tools.py fetch: checked by SHA-256 and size)"""
+    cache = cache or tools.CACHE
+    lock = os.path.join(ROOT, "tools.lock")
+    entries = {"LongshotBuilder.exe": setup, "tools.lock": lock,
                "recomplauncher.json": os.path.join(ROOT, "recomplauncher.json"), "VERSION": (version + "\n").encode(),
                # (the release again where the builder and the game read it: Runner.cs's Version, nx2/version.py's release(),
                # and through them the game folder's longshot_version.txt and the first line of longshot_log.txt)
-               "LongshotBuilder/tools/version.txt": (version + "\n").encode()}
+               "LongshotBuilder/tools/version.txt": (version + "\n").encode(),
+               # (the lock the tools stage reads, beside the builder's sources, as the AppImage has it)
+               "LongshotBuilder/tools/tools.lock": lock, "LongshotBuilder/tools/builder.json": BUILDER_JSON}
     entries.update(("LongshotBuilder/" + rel, full) for rel, full in helpers.walk_files(package_dir))
-    if offline:
-        for t in tools.of_system(tools.load(), "windows-x64"):
-            entries["tools/%s.zip" % t.sha256] = tools.fetch(t, offline)
-    helpers.write_zip(out, entries)
+    work = out + ".tools"
+    shutil.rmtree(work, ignore_errors=True)
+    try:
+        carry = [tools.named(tools.load(tools.PACKAGE_LOCK), "python")]
+        if offline:
+            carry += tools.of_system(tools.load(lock), "windows-x64")
+        for t in carry:
+            for name, data in carried(t, cache, work, "LongshotBuilder/tools").items():
+                if name in entries:
+                    raise SystemExit("builder_package.py: %s is in the builder already: not where a tool goes" % name)
+                entries[name] = data
+        helpers.write_zip(out, entries)
+    finally:
+        shutil.rmtree(work, ignore_errors=True)
     print("%s: %d files, %d MB" % (out, len(entries), os.path.getsize(out) >> 20))
     return 0
 
@@ -162,10 +192,11 @@ def main():
     s.add_argument("version")
     s.add_argument("--setup", required=True)
     s.add_argument("--out", required=True)
-    s.add_argument("--offline", metavar="CACHE", help="the offline builder: every tool inside (downloaded into CACHE first)")
+    s.add_argument("--offline", action="store_true", help="the offline builder: every tool inside, at its dest")
+    s.add_argument("--cache", help="where the tools' archives are downloaded (tools.py fetch), default build-tools-cache")
     a = p.parse_args()
     if a.cmd == "zip":
-        return make_zip(a.package, a.version, a.setup, a.out, a.offline)
+        return make_zip(a.package, a.version, a.setup, a.out, a.offline, a.cache)
     return {"llvm-mingw": llvm_mingw, "package": package}[a.cmd](a)
 
 

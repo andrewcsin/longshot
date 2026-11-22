@@ -11,7 +11,7 @@ ROOT = Path(__file__).resolve().parents[1]
 
 # (the code that used to ask GitHub for a release or install a newer builder, and must not now)
 SOURCES = [
-    "builder/linux/AppRun", "builder/linux/longshot-folder", "builder/linux/linux_tools.py", "builder/LongshotBuilder/Program.cs",
+    "builder/linux/AppRun", "builder/linux/longshot-folder", "scripts/tools_store.py", "builder/LongshotBuilder/Program.cs",
     "builder/LongshotBuilder/Runner.cs", "builder/setup/setup.c", "host/hos_main.c",
 ]
 

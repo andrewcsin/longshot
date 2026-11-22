@@ -1,6 +1,6 @@
 """tools.lock: the build tools the Longshot Builders need, windows-x64 and linux-x64 (docs/dev/reference/releases.md,
 "tools.lock" and "Bumping a tool"). Python's standard library only. --system picks a system's lines (default
-windows-x64). The Linux builder reads its lines with this file too (builder/linux/linux_tools.py).
+windows-x64). A build finds or installs its tools with this file too (scripts/tools_store.py).
 
     python -I scripts/tools.py check [--require [<name> ...]]
         reads tools.lock and refuses a bad line (name, SHA-256, size, a path that leaves the install, a link that is not
@@ -42,6 +42,8 @@ import helpers  # noqa: E402
 from helpers import ROOT, sha256_file  # noqa: E402,F401  (sha256_file: the tests)
 
 LOCK = os.path.join(ROOT, "tools.lock")
+# (the Windows builder's Python: its zip carries it, so it is not one of tools.lock's tools. The same format and store)
+PACKAGE_LOCK = os.path.join(ROOT, "builder", "windows", "python.lock")
 CACHE = os.path.join(ROOT, "build-tools-cache")
 OWNER = "MagicBeanDev"
 SERVER = "https://git.magicbean.dev"
@@ -49,8 +51,8 @@ SERVER = "https://git.magicbean.dev"
 CDN = "https://git-cdn.magicbean.dev"
 SYSTEMS = ("windows-x64", "linux-x64")
 # (the tools each builder needs: the release workflow refuses a lock without one of them. The Linux AppImage carries its
-# Python; the rest is here, builder/linux/linux_tools.py)
-REQUIRED = {"windows-x64": ("llvm-mingw", "python", "cpm", "sdl"),
+# Python; the rest is here, scripts/tools_store.py)
+REQUIRED = {"windows-x64": ("llvm-mingw", "python", "cpm", "sdl"),   # (python: PACKAGE_LOCK's)
             "linux-x64": ("llvm", "cpm", "ffmpeg", "sdl2", "sysroot")}
 NAME = re.compile(r"^[a-z0-9][a-z0-9._-]{0,63}$")
 VERSION = re.compile(r"^[0-9A-Za-z][0-9A-Za-z._+-]{0,63}$")
@@ -400,7 +402,12 @@ def main(argv=None):
     for name in ("install", "mirror"):
         sub.choices[name].add_argument("--cache", default=CACHE)
     a = p.parse_args(argv)
-    tools = load(a.lock)
+    # (with the default lock, PACKAGE_LOCK's lines too: checked, listed, published and written as tools.lock's are)
+    locks = [a.lock] + ([PACKAGE_LOCK] if a.lock == LOCK and os.path.isfile(PACKAGE_LOCK) else [])
+    tools = [t for path in locks for t in load(path)]
+
+    def lock_of(name, system):
+        return next((path for path in locks if any(t.name == name and t.system == system for t in load(path))), a.lock)
 
     if a.cmd == "check":
         return check(tools, a.require)
@@ -429,15 +436,15 @@ def main(argv=None):
         first = store_urls(t)
         if t.urls[:2] != first:
             t.urls = first + [u for u in t.urls if u not in first]
-            write_line(t, a.lock)
+            write_line(t, lock_of(t.name, t.system))
         print("%s: %s" % (t.name, " ".join(t.urls)))
     elif a.cmd == "add":
         t = Tool(a.name, a.version, a.system, sha256_file(a.archive), os.path.getsize(a.archive), a.dest, a.prefix, [])
         if not a.no_upload:
             store(a.archive, t)
         t.urls = store_urls(t)
-        write_line(t, a.lock)
-        print("tools.lock: %s %s %s" % (a.name, a.version, t.sha256))
+        write_line(t, lock_of(a.name, a.system))
+        print("%s: %s %s %s" % (os.path.basename(lock_of(a.name, a.system)), a.name, a.version, t.sha256))
     return 0
 
 

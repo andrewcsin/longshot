@@ -439,8 +439,6 @@ def build_cmd(tree, game, log):
     else:
         romfs, exefs = build.game_files(build.config())
         args = ["--romfs", romfs, "--exefs", exefs, "--out", game, "--language", "en-US"]
-    if common.WINDOWS:
-        build.windows_prebuilt(tree)
     cmd = [py, "-I", "nx2/make_game.py"] + args + ["--work", part("work"), "--log", log]
     if build.config().get("fsr"):
         cmd.append("--fsr")

@@ -8,7 +8,6 @@ prebuilt third_party files a Windows tree gets, and the commands' options.
     python -I -B tests/test_dev_build.py
 """
 import contextlib
-import hashlib
 import importlib.util
 import io
 import os
@@ -32,12 +31,6 @@ def load(name, path):
 
 
 tools = load("tools_under_test", os.path.join(ROOT, "scripts", "tools.py"))
-
-
-def lock_key(system):
-    with open(os.path.join(ROOT, "tools.lock"), encoding="utf-8") as f:
-        lines = [l for l in f if l.startswith("tool ") and " %s " % system in l]
-    return hashlib.sha1("".join(lines).encode()).hexdigest()[:12]
 
 
 class OnSystem(unittest.TestCase):
@@ -94,8 +87,8 @@ class Linux(OnSystem):
 
     def test_tools_lock_linux_lines(self):
         self.assertEqual(db.system(), "linux-x64")
-        self.assertEqual(db.tools_lock_key(), lock_key("linux-x64"))
-        self.assertEqual(db.builder_dir(), os.path.join(common.dev_home(), "builder", lock_key("linux-x64")))
+        # (one store for every checkout, as a player's build keeps its tools: scripts/tools_store.py)
+        self.assertEqual(db.tools_store_dir(), os.path.join(common.dev_home(), "tools-store"))
 
     def test_python_from_build_linux_deps(self):
         c = db.python_candidates()
@@ -165,29 +158,27 @@ class Windows(OnSystem):
 
     def test_tools_lock_windows_lines(self):
         self.assertEqual(db.system(), "windows-x64")
-        self.assertEqual(db.tools_lock_key(), lock_key("windows-x64"))
-        self.assertNotEqual(db.tools_lock_key(), lock_key("linux-x64"))
-        dirs = db.windows_tool_dirs()
-        for t in tools.of_system(tools.load(), "windows-x64"):
-            self.assertEqual(dirs[t.name], os.path.join(db.builder_dir(), *t.dest.split("/")))
-        # (every variable the Windows builder sets comes from a tool its setup requires)
-        names = [n for n, _ in db.WINDOWS_TOOL_ENV]
-        self.assertEqual([v for _, v in db.WINDOWS_TOOL_ENV], ["LONGSHOT_MINGW", "RX_CPM"])
-        self.assertTrue(set(names + ["python", "third-party"]) <= set(tools.REQUIRED["windows-x64"]))
+        self.assertEqual(db.tools_store_dir(), os.path.join(common.dev_home(), "tools-store"))
+        # (every tool tools.lock names for Windows has its variable, and the Windows builder sets none itself)
+        import tools_store
+        self.assertEqual({t.name for t in tools.of_system(tools.load(), "windows-x64")}, set(tools_store.VARIABLES["windows-x64"]))
         with open(os.path.join(ROOT, "builder", "LongshotBuilder", "Runner.cs"), encoding="utf-8") as f:
             runner = f.read()
-        self.assertIn('var sets = new[] { ("RX_CPM", "cpm") };', runner)
+        self.assertNotIn("var sets = new[]", runner)
+        self.assertIn('"LONGSHOT_MINGW", "RX_CPM"', runner)   # (the PC's own taken out)
 
-    def test_windows_toolchain_env(self):
-        dirs = db.windows_tool_dirs()
-        for d in dirs.values():
-            os.makedirs(d)
-        with mock.patch.object(tools, "install") as inst, mock.patch.dict(sys.modules, tools=tools):
-            env, got = db.windows_toolchain()
-        inst.assert_called_once()
-        self.assertEqual(env, {"LONGSHOT_MINGW": dirs["llvm-mingw"], "RX_CPM": dirs["cpm"]})
-        self.assertEqual(got, dirs)
-        self.assertEqual(db.python_candidates(dirs["python"]), [os.path.join(dirs["python"], "python.exe")])
+    def test_build_tools_from_the_store(self):
+        import tools_store
+        found = {n: os.path.join(self.tmp, "store", n) for n in tools_store.VARIABLES["windows-x64"]}
+        py = os.path.join(self.tmp, "store", "python")
+        with mock.patch.object(tools_store, "ensure", return_value=(found, None)) as ensure, \
+                mock.patch.object(tools_store, "_stored", return_value=py), mock.patch.object(tools_store, "install") as inst:
+            env, got = db.build_tools()
+        self.assertEqual(ensure.call_args[0][2]["LONGSHOT_TOOLS_STORE"], db.tools_store_dir())
+        inst.assert_not_called()
+        self.assertEqual(env, {"LONGSHOT_MINGW": found["llvm-mingw"], "RX_CPM": found["cpm"], "LONGSHOT_SDL_DIR": found["sdl"]})
+        self.assertEqual(got, py)
+        self.assertEqual(db.python_candidates(py), [os.path.join(py, "python.exe")])
         self.assertEqual(db.python_candidates(None), [])
 
     def test_ngx_and_shell(self):
@@ -197,25 +188,11 @@ class Windows(OnSystem):
             self.assertIn('"libnvsdk_ngx.a" if linux else "%s"' % lib, f.read())
         self.assertEqual(db.shell_line("A", r"C:\x y\it's"), r"$env:A = 'C:\x y\it''s'")
 
-    def test_prebuilt_into_the_tree(self):
-        src = db.windows_tool_dirs()["sdl"]   # (tools.lock's sdl: third_party/sdl2's DLLs)
-        for rel in db.WINDOWS_PREBUILT:
-            p = os.path.join(src, os.path.basename(rel))
-            os.makedirs(os.path.dirname(p), exist_ok=True)
-            with open(p, "wb") as f:
-                f.write(b"MZ " + rel.encode())
-        tree = os.path.join(self.tmp, "tree")
-        with contextlib.redirect_stdout(io.StringIO()):
-            db.windows_prebuilt(tree)
-        for rel in db.WINDOWS_PREBUILT:
-            with open(os.path.join(tree, "third_party", *rel.split("/")), "rb") as f:
-                self.assertEqual(f.read(), b"MZ " + rel.encode())
-            self.assertTrue(rel.endswith(".dll"))   # (git ignores *.dll: a pack or a base sees no change)
-        # (the names the sdl archive holds: scripts/windows/deps.sh)
-        with open(os.path.join(ROOT, "scripts", "windows", "deps.sh"), encoding="utf-8") as f:
-            text = f.read()
-        for rel in db.WINDOWS_PREBUILT:
-            self.assertIn(os.path.basename(rel), text)
+    def test_sdl_from_the_tools(self):
+        # (SDL2.dll and SDL3.dll go beside the game from tools.lock's sdl, LONGSHOT_SDL_DIR: nothing is copied into the tree)
+        with open(os.path.join(ROOT, "nx2", "build.py"), encoding="utf-8") as f:
+            self.assertIn('os.environ.get("LONGSHOT_SDL_DIR")', f.read())
+        self.assertFalse(hasattr(db, "windows_prebuilt"))
 
     def test_dll_exports(self):
         text = ("\nThe Data Directory\n\nExport Table:\n DLL name: longshot_vk.dll\n Ordinal base: 1\n"

@@ -1,8 +1,9 @@
 #!/bin/bash
 # The Linux AppImage: Longshot Builder, its Python and Longshot's sources. No game data and nothing made from it is in it:
 # the game is built from the player's own copy, as on Windows. Its build tools (the compiler, the sysroot, FFmpeg, SDL2,
-# the Vulkan headers) are not in it either: they are tools.lock's linux-x64 lines, which the Longshot Launcher installs
-# beside it, or the AppImage itself at its first start (builder/linux/linux_tools.py; docs/dev/reference/releases.md, "tools.lock").
+# the Vulkan headers) are not in it either: they are tools.lock's linux-x64 lines, which a build finds or installs itself
+# (nx2/make_game.py's tools stage, scripts/tools_store.py; docs/dev/reference/releases.md, "tools.lock"). The offline
+# AppImage carries them.
 #
 #   scripts/linux/deps.sh        (first: Python, the AppImage packer, into build-linux/deps)
 #   scripts/linux/appimage.sh    -> build-linux/Longshot-<version>-x86_64.AppImage: the Linux builder a release ships, which
@@ -48,6 +49,8 @@ T=$APPDIR/usr/share/longshot
 
 # ---- the tools (the sources the player's build compiles, and the scripts) ----
 cp -a nx2 host scripts LICENSE README.md assets tools.lock "$T/"
+# (a builder that owns its build tools, as the Longshot Launcher reads it: scripts/builder_package.py BUILDER_JSON)
+printf '{"tools": "builder", "protocol": 1}\n' > "$T/builder.json"
 printf '%s
 ' "$VERSION" > "$T/VERSION"   # (no git history in here: nx2/version.py reads the release name from it)
 mkdir -p "$T/builder" "$T/gpu/render" "$T/gpu/vk" "$T/third_party"
@@ -157,20 +160,28 @@ rm -f "$OUT"
 ARCH=x86_64 APPIMAGE_EXTRACT_AND_RUN=1 "$DEPS/appimagetool" --runtime-file "$DEPS/runtime-x86_64" --comp zstd "$APPDIR" "$OUT"
 echo "$OUT: $(du -h "$OUT" | cut -f1)"
 
-# ---- the offline AppImage: the same, with each build tool of tools.lock's linux-x64 lines at its dest inside, where
-# builder/linux/linux_tools.py looks first: it downloads nothing, and the Longshot Launcher can import it. OFFLINE=0: not made
+# ---- the offline AppImage: the same, with each build tool of tools.lock's linux-x64 lines at its dest inside and its stamp
+# in usr/share/longshot/.tools, where the tools stage takes it as it is (scripts/tools_store.py, carried): it downloads
+# nothing, and the Longshot Launcher can import it. OFFLINE=0: not made
 if [ "${OFFLINE:-1}" != 0 ]; then
     mapfile -t DESTS < <("$PY" -I -c 'import sys; sys.path.insert(0, "scripts"); import tools
 print("\n".join(t.dest for t in tools.of_system(tools.load(), "linux-x64")))')
+    mapfile -t NAMES < <("$PY" -I -c 'import sys; sys.path.insert(0, "scripts"); import tools
+print("\n".join(t.name for t in tools.of_system(tools.load(), "linux-x64")))')
     for d in "${DESTS[@]}"; do
         [ ! -e "$APPDIR/$d" ] || { echo "appimage.sh: $d is in the AppDir already: not the place for a tool"; exit 1; }
         [ -d "$TOOLS/$d" ] || { echo "appimage.sh: $TOOLS has no $d"; exit 1; }
         mkdir -p "$(dirname "$APPDIR/$d")"
         cp -a "$TOOLS/$d" "$APPDIR/$d"
     done
+    mkdir -p "$T/.tools"
+    for n in "${NAMES[@]}"; do   # (tools.py install's stamps: "<sha256> <prefix> <dest>")
+        cp "$TOOLS/.tools/$n" "$T/.tools/$n"
+    done
     OFF=$B/Longshot-$VERSION-offline-x86_64.AppImage
     rm -f "$OFF"
     ARCH=x86_64 APPIMAGE_EXTRACT_AND_RUN=1 "$DEPS/appimagetool" --runtime-file "$DEPS/runtime-x86_64" --comp zstd "$APPDIR" "$OFF"
     for d in "${DESTS[@]}"; do rm -rf "${APPDIR:?}/$d"; done
+    rm -rf "${T:?}/.tools"
     echo "$OFF: $(du -h "$OFF" | cut -f1)"
 fi

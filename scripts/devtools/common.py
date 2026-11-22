@@ -46,7 +46,7 @@ def dev_home():
 # (what dev_home() holds, as `dev.py paths` prints it; docs/dev/reference/build.md, Where dev data lives)
 LAYOUT = (
     ("bases", "the shared bases, one per commit of main (`dev.py base`)"),
-    ("builder", "tools.lock's build tools, one folder per tools.lock, and their downloads"),
+    ("tools-store", "tools.lock's build tools, one folder per archive, as a player's build keeps them (scripts/tools_store.py)"),
     ("stores/objects", "the compiled objects every base and pack shares (LONGSHOT_OBJ_STORE)"),
     ("stores/lifts", "the translations every base and pack shares (LONGSHOT_LIFT_STORE)"),
     ("queue", "the job queue's history.jsonl, jobs' tmp/ and NVIDIA shader cache nvcache/ (LONGSHOT_QUEUE_STATE)"),

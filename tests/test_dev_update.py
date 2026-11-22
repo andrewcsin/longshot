@@ -227,8 +227,7 @@ class Update(unittest.TestCase):
         tree = os.path.join(self.tmp, "tree")
         env = mock.patch.object(build, "environment", lambda: ("py", {}))
         files = mock.patch.object(build, "game_files", lambda c: ("R", "E"))
-        pre = mock.patch.object(build, "windows_prebuilt", lambda t: None)
-        with env, files, pre:
+        with env, files:
             py, e, cmd = update.build_cmd(tree, self.game, "L")   # (no game files in the folder: dev.py's)
             self.assertEqual(cmd[:9], ["py", "-I", "nx2/make_game.py", "--romfs", "R", "--exefs", "E", "--out", self.game])
             self.assertEqual(e["LONGSHOT_KEEP_BUILD_FILES"], "1")

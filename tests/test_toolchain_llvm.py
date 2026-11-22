@@ -1,7 +1,7 @@
 """Where the build finds its LLVM (third_party/a64-kit/tools/toolchain.py llvm_bin).
 
 tools.lock's Linux compiler is llvm, an LLVM release's layout (bin/), at usr/lib/longshot/llvm; it was emsdk, with
-upstream/bin, at usr/lib/longshot/emsdk. LONGSHOT_LLVM names it (builder/linux/linux_tools.py prints it). An emsdk
+upstream/bin, at usr/lib/longshot/emsdk. LONGSHOT_LLVM names it (scripts/tools_store.py sets it). An emsdk
 checkout still works through EMSDK, and a Longshot Launcher from before the rename sets EMSDK to the builder's
 usr/lib/longshot/emsdk, which a new version doesn't have: the llvm beside it is taken then, so that launcher still builds
 new versions.

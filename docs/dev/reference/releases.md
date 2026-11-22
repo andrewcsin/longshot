@@ -19,11 +19,11 @@ One Forgejo release of MagicBeanDev/Longshot: a tag, a page with the notes, and 
 
 | File | What it is |
 |---|---|
-| `LongshotBuilder-<v>-windows-x64.zip` | the Windows builder: the setup as `LongshotBuilder.exe`, the builder and Longshot's sources in `LongshotBuilder\`, the prebuilt third-party objects, `tools.lock`, `VERSION`, `recomplauncher.json` |
+| `LongshotBuilder-<v>-windows-x64.zip` | the Windows builder: the setup as `LongshotBuilder.exe`, the builder, its Python (`builder/windows/python.lock`) and Longshot's sources in `LongshotBuilder\`, the prebuilt third-party objects, `tools.lock`, `VERSION`, `recomplauncher.json` |
 | `Longshot-<v>-x86_64.AppImage` | the Linux builder: the builder, its Python, Longshot's sources, the prebuilt third-party objects, `tools.lock`, `recomplauncher.json` |
-| `LongshotBuilder-<v>-windows-x64-offline.zip` | the offline Windows builder: the zip above with each of `tools.lock`'s Windows archives as `tools\<sha256>.zip`, which its setup unpacks from there (`builder_package.py zip --offline`) |
-| `Longshot-<v>-offline-x86_64.AppImage` | the offline Linux builder: the AppImage above with each of `tools.lock`'s Linux tools at its dest inside, where `linux_tools.py` looks first (`appimage.sh`; `OFFLINE=0` skips it) |
-| `tools.lock` | the build tools the builders download ([tools.lock](#toolslock)) |
+| `LongshotBuilder-<v>-windows-x64-offline.zip` | the offline Windows builder: the zip above with each of `tools.lock`'s Windows tools at its dest, stamped, which the tools stage takes as it is (`builder_package.py zip --offline`) |
+| `Longshot-<v>-offline-x86_64.AppImage` | the offline Linux builder: the AppImage above with each of `tools.lock`'s Linux tools at its dest, stamped (`appimage.sh`; `OFFLINE=0` skips it) |
+| `tools.lock` | the build tools a build finds or downloads ([tools.lock](#toolslock)) |
 | `SHA256SUMS`, `SHA256SUMS.sig` | each file's SHA-256 (`sha256sum` format), and its signature by the release key |
 
 Neither builder carries the game, its build tools or a Vulkan back end: the player's own build compiles the back end
@@ -235,14 +235,36 @@ The builders' build tools aren't in the release. [tools.lock](../../../tools.loc
 
 | System | Tools |
 |---|---|
-| Windows | `llvm-mingw` (clang, lld, the LLVM tools), `python` (with `requirements.txt`'s packages), `cpm` (FFmpeg and dav1d built with llvm-mingw, the Vulkan and SPIR-V headers, VMA), `sdl` (SDL3 and sdl2-compat) |
+| Windows | `llvm-mingw` (clang, lld, the LLVM tools), `cpm` (FFmpeg and dav1d built with llvm-mingw, the Vulkan and SPIR-V headers, VMA), `sdl` (SDL3 and sdl2-compat) |
 | Linux | `llvm` (LLVM's clang and lld), `sysroot` (glibc 2.35), `ffmpeg` (with dav1d), `sdl2`, `cpm` (Vulkan, SPIR-V and VMA headers) |
 
-The Windows setup, the AppImage's first start and the launcher download each tool from the first URL that answers,
-check its size and SHA-256, and unpack it; a tool another installed version has is reused. The first URLs are
-Longshot's copy, a file of an organization generic package `<name>-<system>` (from `git-cdn.magicbean.dev`, then
-`git.magicbean.dev`); upstream is the fallback. A package version's files never change and are never pruned.
-`release.yml` refuses a `tools.lock` that lacks a tool or whose package files are missing (`tools.py check --require`).
+The Windows builder's Python is no tool: its zip carries it at `LongshotBuilder\tools\python`, pinned in
+[builder/windows/python.lock](../../../builder/windows/python.lock) (the same format, made and uploaded as the tools are).
+
+**The build gets its own tools.** `nx2/make_game.py`'s first stage, `tools`, finds each of this system's lines or installs
+it ([scripts/tools_store.py](../../../scripts/tools_store.py)), and sets its variable (`LONGSHOT_MINGW`, `RX_CPM`,
+`LONGSHOT_SDL_DIR` on Windows; `LONGSHOT_LLVM`, `LONGSHOT_SYSROOT`, `LONGSHOT_FFMPEG`, `LONGSHOT_SDL2`, `RX_CPM` on Linux)
+for the build. Nothing else installs them: not the Windows setup, not AppRun, not the Longshot Launcher, which only
+installs the builder and runs it (`--tools-only` ahead of a build, for its progress bar). In order, a tool is:
+
+1. the caller's: its variable already names a folder that holds it (a Longshot Launcher from before this sets them);
+2. the builder's own: at its dest in the installed builder, stamped in `<tools>/.tools/<name>` (an offline builder), or
+   placed there by a Longshot Launcher whose `toolchain.json` names its archive for that dest;
+3. in the tools store, `<store>/<sha256>/`, shared by every version: `LONGSHOT_TOOLS_STORE` (the Launcher's, `dev.py`'s),
+   else `%LOCALAPPDATA%\LongshotBuilder\tools` (or the portable home's) and `~/.local/share/longshot/builder/tools`;
+4. downloaded into the store from the first URL that answers, checked by its size and SHA-256, under a lock.
+
+`@@stage tools`, `@@progress` and its plain lines say how far the download is; `--prepare` prints them as RecompLauncher's
+`progress` lines. `python -I scripts/tools_store.py gc --keep <tools.lock>...` removes what no lock names and no build used
+for 30 days. `make_game.py --stamps` prints `@@stamp compiler <hex>` (the archives that compile the renderer and the
+translator) and `@@stamp translator <hex>` (`nx2/translator_files.py`'s): the Launcher keeps a version's shader caches for
+another with the same two. A builder that does all this has `builder.json` (`{"tools": "builder", "protocol": 1}`) beside
+its `tools.lock`.
+
+The first URLs are Longshot's copy, a file of an organization generic package `<name>-<system>` (from
+`git-cdn.magicbean.dev`, then `git.magicbean.dev`); upstream is the fallback. A package version's files never change and
+are never pruned. `release.yml` makes and uploads a line whose copy is missing (Bumping a tool, below), then refuses a lock
+that still lacks one (`tools.py check --require`).
 
 ### Bumping a tool
 

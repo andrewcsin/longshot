@@ -2,7 +2,7 @@
 scripts/linux/appimage.sh into a temporary folder, then nx2/build.py --standalone --dry-run from there, as the AppImage runs
 it (the Vulkan back end compiled from the image's sources: the AppImage carries no built one since 2026-11-14), with
 stand-ins for the build tools tools.lock gives it outside the image (the compiler, sysroot, FFmpeg and the Vulkan headers,
-at their tools.lock places, builder/linux/linux_tools.py).
+at their tools.lock places, scripts/tools_store.py).
 The dry run goes up to the compile, where the lifted game is first needed, and fails on any other file the compile would
 read that is not in the tree. 2026-11-10: nx2/build.py wrote the menu's fonts from third_party/fonts at every start, the
 AppImage does not carry that folder, and every Linux player's build stopped (#1567); CI had packaged the AppImage and never
@@ -32,7 +32,7 @@ def package(tools):
 
 
 def dry_run(tools, work, **extra):
-    """nx2/build.py as nx2/make_game.py runs it in the AppImage (AppRun's variables, and linux_tools.py's for the build tools
+    """nx2/build.py as nx2/make_game.py runs it in the AppImage (AppRun's variables, and the tools stage's for the build tools
     in the builder's toolchains folder, work/toolchain), with nothing else of this PC's"""
     t = work / "toolchain"
     env = {**extra, "PATH": "/usr/bin:/bin", "HOME": str(work / "home"), "LANG": "C.UTF-8", "LONGSHOT_TOOLS": str(tools),
@@ -159,11 +159,12 @@ class TheChecksAreWired(unittest.TestCase):
         self.assertIn("build_vk = a.standalone and not game_only and vk_headers and spirv_headers and vma_headers", build)
 
     def test_the_test_sets_what_apprun_sets(self):
-        # (AppRun's own variables, and the build tools' that linux_tools.py prints for it)
+        # (AppRun's own variables, and the build tools' that the tools stage sets, scripts/tools_store.py VARIABLES)
         apprun = (ROOT / "builder/linux/AppRun").read_text(encoding="utf-8")
         exported = set(re.findall(r"^export (LONGSHOT_\w+|EMSDK)=", apprun, re.MULTILINE))
-        tools = (ROOT / "builder/linux/linux_tools.py").read_text(encoding="utf-8")
-        exported |= set(re.findall(r'\("(LONGSHOT_\w+|EMSDK|RX_CPM)", ', tools[tools.index("\nENV = "):tools.index("\nTAG = ")]))
+        tools = (ROOT / "scripts/tools_store.py").read_text(encoding="utf-8")
+        linux = tools[tools.index('"linux-x64": {"llvm"'):tools.index("DONE = ")]
+        exported |= set(re.findall(r'\("(LONGSHOT_\w+|EMSDK|RX_CPM)", ', linux))
         self.assertTrue({"LONGSHOT_LLVM", "LONGSHOT_SYSROOT", "LONGSHOT_FFMPEG", "RX_CPM"} <= exported, exported)
         source = Path(__file__).read_text(encoding="utf-8")
         used = set(re.findall(r'"(LONGSHOT_\w+|EMSDK|RX_CPM)":', source))

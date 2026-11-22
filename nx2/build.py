@@ -2378,15 +2378,17 @@ def main():
             for f in os.listdir(os.path.join(FFMPEG, "bin")):
                 if f.startswith(l + "-") and f.endswith(".dll"):
                     shutil.copyfile(os.path.join(FFMPEG, "bin", f), os.path.join(out, f))
-        # (longshot) SDL2.dll beside it: host/pad_sdl.c's controllers (DualSense, DualShock 4, Switch Pro ...)
-        sdl = os.path.join(kit.HERE, "..", "third_party", "sdl2", "SDL2.dll")
+        # (longshot) SDL2.dll beside it: host/pad_sdl.c's controllers (DualSense, DualShock 4, Switch Pro ...). From tools.lock's
+        # sdl (LONGSHOT_SDL_DIR, scripts/tools_store.py), else third_party/sdl2, where an older install put them
+        sdl_dir = os.environ.get("LONGSHOT_SDL_DIR") or os.path.join(kit.HERE, "..", "third_party", "sdl2")
+        sdl = os.path.join(sdl_dir, "SDL2.dll")
         sdl_dst = os.path.join(out, "SDL2.dll")
         if os.path.exists(sdl) and (not os.path.exists(sdl_dst) or os.path.getsize(sdl_dst) != os.path.getsize(sdl)):
             import shutil
             shutil.copyfile(sdl, sdl_dst)
         # (SDL2.dll is sdl2-compat: the SDL2 calls on SDL3, whose controller support is current (a Steam Controller user's
         # report). It loads SDL3.dll from beside it)
-        sdl3 = os.path.join(kit.HERE, "..", "third_party", "sdl2", "SDL3.dll")
+        sdl3 = os.path.join(sdl_dir, "SDL3.dll")
         sdl3_dst = os.path.join(out, "SDL3.dll")
         if os.path.exists(sdl3) and (not os.path.exists(sdl3_dst) or os.path.getsize(sdl3_dst) != os.path.getsize(sdl3)):
             import shutil

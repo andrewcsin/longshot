@@ -1,4 +1,5 @@
-"""Execute production portable part copying and repair publication over authored directories."""
+"""Execute production portable copying and repair publication over authored directories (the setup's copy of the builder and
+its publication; the build tools are the builder's own, scripts/tools_store.py)."""
 import argparse
 import os
 from pathlib import Path
@@ -44,23 +45,13 @@ static BOOL move_fixture(LPCWSTR from, LPCWSTR to) {
 #define MoveFileW move_fixture
 #define Sleep(ms) ((void)(ms))
 '''
-    part_end = source.index("} Part;") + len("} Part;")
-    code += source[source.rfind("typedef struct", 0, part_end):part_end] + "\n"
     for marker in ("static int home_path(", "static void rmtree_at(", "static void rmtree(", "static void mkdirs(", "static void read_small(",
-                   "static int part_folder(", "static int copy_tree_at(", "static int copy_part_tree(", "static BOOL move_retry(", "static int publish_install(",
-                   "static int reuse_part("):
+                   "static int copy_tree_at(", "static int copy_part_tree(", "static BOOL move_retry(", "static int publish_install("):
         code += function(source, marker) + "\n"
     code += r'''
 int wmain(int argc, wchar_t **argv) {
     if (argc != 5) return 20;
     int mode = _wtoi(argv[1]);
-    if (mode == 4 || mode == 5) {
-        Part part = {0};
-        strcpy(part.sha,"authored-checksum"); strcpy(part.dest,"LongshotBuilder/tools/python"); strcpy(part.from,"python");
-        strcpy(part.url,"https://invalid.example/python-authored.zip");
-        g_home.portable = mode == 4;
-        return reuse_part(argv[2],"v-new",&part,argv[3]) == _wtoi(argv[4]) ? 0 : 22;
-    }
     if (mode == 6) { rmtree(argv[2]); return 0; }
     if (mode == 2) failed_stage = argv[2];
     int ok = mode == 3 ? copy_part_tree(argv[2],argv[3]) : publish_install(argv[2],argv[3],mode != 0);
@@ -106,21 +97,6 @@ int wmain(int argc, wchar_t **argv) {
         fresh = root / "fresh version"
         run(1, next_stage, fresh, 1)
         assert (fresh / "keep").read_text() == "standard candidate"
-        versions = root / "versions"
-        old = versions / "v-old/LongshotBuilder/tools/python"
-        old.mkdir(parents=True)
-        (old / "keep").write_text("original reusable part")
-        (versions / "current.txt").write_text("v-old\n")
-        (versions / "v-old/parts.txt").write_text("authored-checksum\n")
-        candidate = versions / "v-new.part"
-        run(4, versions, candidate, 1)
-        copied_part = candidate / "LongshotBuilder/tools/python/keep"
-        assert old.is_dir() and copied_part.read_text() == "original reusable part"
-        copied_part.write_text("isolated portable copy")
-        assert (old / "keep").read_text() == "original reusable part"
-        standard_candidate = versions / "standard.part"
-        run(5, versions, standard_candidate, 1)
-        assert not old.exists() and (standard_candidate / "LongshotBuilder/tools/python/keep").read_text() == "original reusable part"
         # (a folder copied into itself or under itself, as --portable's home once was the zip's own LongshotBuilder: refused
         # before anything is written, whatever the case or a trailing \; a sibling that only starts with its name is copied)
         builder = root / "zip" / "LongshotBuilder"

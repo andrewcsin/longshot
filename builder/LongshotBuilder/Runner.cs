@@ -103,13 +103,10 @@ sealed class Runner
         si.Environment.Remove("LONGSHOT_NGX_SDK");
         si.Environment.Remove("LONGSHOT_FFX_SDK");
         si.Environment.Remove("LONGSHOT_XESS_SDK");
-        // (the folder's own compiler, headers and libraries, when it has them: nothing of the PC's but Windows' own)
-        var sets = new[] { ("RX_CPM", "cpm") };   // (no LONGSHOT_LLVM: the compiler is llvm-mingw's, nx2/make_game.py bundled_mingw)
-        foreach (var (name, folder) in sets)
-        {
-            var path = Path.Combine(tools.Root, folder);
-            if (Directory.Exists(path)) si.Environment[name] = path;
-        }
+        // (the build tools: nx2/make_game.py's tools stage finds or installs them and sets their variables
+        // (scripts/tools_store.py). Nothing of the PC's: a tool variable set on it is not passed on)
+        foreach (var name in new[] { "LONGSHOT_MINGW", "RX_CPM", "LONGSHOT_SDL_DIR", "LONGSHOT_LLVM", "EMSDK" })
+            si.Environment.Remove(name);
         foreach (var a in tools.PythonArgs ?? Array.Empty<string>()) si.ArgumentList.Add(a);
         si.ArgumentList.Add("-I");
         si.ArgumentList.Add(Path.Combine(tools.Root, "nx2", "make_game.py"));

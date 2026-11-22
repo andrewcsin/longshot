@@ -11,11 +11,19 @@
                                                                     exit 0 when the game is built; with --check, its "check ok|bad" line)
     python -I nx2/make_game.py --prepare --out <folder>            (RecompLauncher with the player's copy gone, prepare.keeps_copy:
                                                                     built again from the game files the folder keeps, as --update)
+    python -I nx2/make_game.py --tools-only                        (the tools stage alone: a front end's download ahead of a build)
+    python -I nx2/make_game.py --stamps                            (the compiler's and the shader translator's stamps, nothing built)
+
+Every run but --stamps begins with the tools stage: tools.lock's build tools for this system found or installed
+(scripts/tools_store.py: the caller's, carried by the builder, in the tools store, else downloaded into it), and their
+variables set for all the build runs. Nothing else installs them, so every front end (the Longshot Launcher, RecompLauncher,
+--cli) gets the same tools and the same progress. A checkout with no LONGSHOT_TOOLS_STORE skips it: its tools are the
+developer's (or dev.py's, which sets them).
 
 The folder holds the executable and all it needs, started with a double click: nothing goes back into the repository, and no game
 data ever comes with the tools. Lines the app reads, each on its own line of stdout:
 
-    @@stage <id> <text>      a step begins
+    @@stage <id> <text>      a step begins (tools, read, lift, compile, finish, shaders)
     @@progress <0..1>        how far that step is
     @@plan <changed> <total> how many files the compile rebuilds, of all of them
     @@file <name> <seconds> <new|cached|again>   one module's build
@@ -23,6 +31,7 @@ data ever comes with the tools. Lines the app reads, each on its own line of std
     @@times <total> <compile> <previous|-1>      finished: this build's times beside the last one's
     @@check <ok|bad> <text>  (--check) the answer
     @@done <folder>          finished
+    @@stamp <compiler|translator> <hex>   (--stamps) what the shader caches are keyed by: the same stamps, the same caches
     @@error <text>           stopped
 
 and one plain line the builders also read (older ones only show it): "the shaders were not prepared now (<why>): ..." when the
@@ -97,7 +106,7 @@ def no_throttle(handle=None):
 
 
 PREPARE = False   # (--prepare) say() prints RecompLauncher's "progress <0..1> <text>" lines instead of the builder app's @@ lines
-STAGE_SPAN = {"read": (0.0, 0.15), "lift": (0.15, 0.26), "compile": (0.26, 0.87), "finish": (0.87, 1.0)}   # (a share of the whole each stage takes: docs/dev/reference/build.md, Build times)
+STAGE_SPAN = {"tools": (0.0, 0.05), "read": (0.05, 0.15), "lift": (0.15, 0.26), "compile": (0.26, 0.87), "finish": (0.87, 1.0)}   # (a share of the whole each stage takes: docs/dev/reference/build.md, Build times)
 _stage = {"span": (0.0, 1.0), "text": ""}
 
 
@@ -974,6 +983,55 @@ def chosen_jobs(given):
         return requested_jobs(os.environ.get("LONGSHOT_JOBS")) or default_jobs()
     except ValueError as e:
         fail(str(e))
+
+
+# (the tools the compiler stamp holds: what compiles the renderer and the shader translator, and the headers it is built
+# with. The Longshot Launcher keys a version's shader caches by it and the translator's: docs/dev/reference/releases.md)
+COMPILER_TOOLS = {"windows-x64": ("llvm-mingw", "cpm"), "linux-x64": ("llvm", "sysroot", "cpm")}
+
+
+def tools_store():
+    sys.path.insert(0, os.path.join(ROOT, "scripts"))
+    try:
+        import tools_store as module
+    finally:
+        sys.path.pop(0)
+    return module
+
+
+def build_tools(a):
+    """The tools stage: tools.lock's build tools for this system found or installed (scripts/tools_store.py), their variables
+    set in this process's environment, which the build and all it starts read. Skipped in a checkout with no tools store
+    named (LONGSHOT_TOOLS_STORE): there the tools are the developer's own"""
+    ts = tools_store()
+    if not ts.lock(ROOT) or (ts.installed_root(ROOT) is None and not os.environ.get("LONGSHOT_TOOLS_STORE")):
+        return
+    say("stage", "tools", "Getting the build tools")
+    last = {"text": None}
+
+    def report(text, fraction):
+        if text and text != last["text"]:
+            last["text"] = text
+            print(text, flush=True)   # (a plain line: the front ends show it under the step)
+        if fraction is not None:
+            say("progress", "%.3f" % fraction)
+    error = ts.apply(os.environ, ROOT, say=report)
+    if error:
+        fail(error)
+
+
+def print_stamps():
+    """@@stamp compiler <hex>: the archives that compile the renderer and the translator (COMPILER_TOOLS, by their SHA-256 in
+    tools.lock); @@stamp translator <hex>: the translator's sources (nx2/translator_files.py, the renderer's
+    LONGSHOT_SHADER_STAMP). Two versions with the same two keep each other's shader caches"""
+    ts = tools_store()
+    have = {t.name: t.sha256 for t in ts.lock(ROOT)}
+    names = COMPILER_TOOLS[ts.SYSTEM]
+    if all(n in have for n in names):
+        say("stamp", "compiler", hashlib.sha256("".join("%s %s\n" % (n, have[n]) for n in names).encode()).hexdigest())
+    import translator_files
+    say("stamp", "translator", translator_files.stamp(os.path.join(ROOT, "gpu", "vk")))
+    return 0
 
 
 def bundled_mingw():
@@ -2763,6 +2821,8 @@ def parse_args():
     p.add_argument("--language", help="the game's language: a code from LANGUAGES, written to language.txt. Not given: the one the "
                                       "folder has; else the system's with --prepare; else en-US")
     p.add_argument("--check", action="store_true")
+    p.add_argument("--tools-only", action="store_true", help="only the tools stage: tools.lock's build tools found or installed")
+    p.add_argument("--stamps", action="store_true", help="print the compiler's and the shader translator's stamps (@@stamp)")
     p.add_argument("--game", help="your copy: a .nup file, or a folder with romfs and exefs in it (the same as --nup, or --romfs and --exefs)")
     p.add_argument("--prepare", action="store_true", help="for RecompLauncher: no window, progress lines, --out ~/Games/Longshot unless given")
     p.add_argument("--update", help="a game folder built before: built again from the game files it keeps (the game's update offer)")
@@ -2816,7 +2876,7 @@ def parse_args():
             fail("Your copy of the game was not found: %s" % a.game)
     # (RecompLauncher's prepare.keeps_copy: with the player's copy gone, it runs the step again with no --game. The game folder
     # keeps the game files it was built from, so it is built again from those, as the game's update offer does)
-    if a.prepare and not (a.game or a.nup or a.romfs or a.exefs or a.update):
+    if a.prepare and not (a.game or a.nup or a.romfs or a.exefs or a.update or a.tools_only or a.stamps):
         a.update = a.out
     if a.romfs_in_place and (a.nup or a.update or not a.romfs):
         fail("--romfs-in-place reads a romfs folder where it is: give it with --romfs and --exefs, not a .nup or --update.")
@@ -3021,6 +3081,12 @@ def main(a=None):
     a.jobs = chosen_jobs(a.jobs)
     if given:   # (every step that runs work side by side takes at most this many, not only the compile: nx2/build_jobs.py)
         os.environ["LONGSHOT_JOBS"] = str(a.jobs)
+    if a.stamps:
+        return print_stamps()
+    build_tools(a)
+    if a.tools_only:
+        say("done", "tools")
+        return 0
     os.makedirs(a.work, exist_ok=True)
     no_throttle()
     if os.name == "nt":   # (the PC kept awake while this runs: a build is 45 minutes, and sleep stopped it)

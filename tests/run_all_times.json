@@ -186,7 +186,6 @@
   "tests/test_run_all_declarations.py": 2.1,
   "tests/test_sampler_admission.py": 4.2,
   "tests/test_seed_reader.py": 16.3,
-  "tests/test_setup_tar_diagnostics.py": 4.4,
   "tests/test_temporal_history.py": 2.0,
   "tests/test_temporal_jitter.py": 3.4,
   "tests/test_texture_staging_publication.py": 2.3,

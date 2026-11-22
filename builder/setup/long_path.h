@@ -2,7 +2,7 @@
    deeper than 260 characters (the builder zip's deepest file is 163 characters below its folder). An absolute path gets the
    \\?\ form (\\?\UNC\ for a share), which Windows' file calls take up to 32767 characters; the trees are walked in one
    heap buffer per side, a name appended in place and cut off again.
-   Include after windows.h (or a stand-in for its file calls: tests/test_setup_tool_merge.py). */
+   Include after windows.h (or a stand-in for its file calls). */
 #ifndef LONGSHOT_LONG_PATH_H
 #define LONGSHOT_LONG_PATH_H
 #include <stdlib.h>

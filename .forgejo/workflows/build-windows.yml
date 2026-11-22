@@ -126,7 +126,7 @@ jobs:
           "$LLVM_MINGW/bin/x86_64-w64-mingw32-windres" setup.rc -O coff -o "$RUNNER_TEMP/setup_rc.o"
           "$LLVM_MINGW/bin/x86_64-w64-mingw32-clang" -O2 -mwindows -municode \
             setup.c "$RUNNER_TEMP/setup_rc.o" \
-            -lwinhttp -lbcrypt -lcomctl32 -lshell32 -lole32 -Wl,--dependent-load-flag=0x800 \
+            -lcomctl32 -lshell32 -lole32 -Wl,--dependent-load-flag=0x800 \
             -o "$RUNNER_TEMP/LongshotBuilder-Setup.exe"
           ls -l "$RUNNER_TEMP/LongshotBuilder-Setup.exe"
 
@@ -176,12 +176,13 @@ jobs:
       - name: The zip
         run: |
           mkdir -p dist
+          # (with the builder's Python, builder/windows/python.lock, at LongshotBuilder\tools\python)
           python -I scripts/builder_package.py zip "$RUNNER_TEMP/package" "$TAG" --setup "$RUNNER_TEMP/LongshotBuilder-Setup.exe" \
-            --out "dist/LongshotBuilder-$TAG-windows-x64.zip"
-          # (the offline builder: the same, with tools.lock's windows-x64 archives in its tools\, which its setup unpacks
-          # from there and the Longshot Launcher imports: nothing downloaded on the player's PC)
+            --cache "$RUNNER_TEMP/tools-cache" --out "dist/LongshotBuilder-$TAG-windows-x64.zip"
+          # (the offline builder: the same, with each of tools.lock's windows-x64 tools at its dest, stamped, which the build's
+          # tools stage takes as it is (scripts/tools_store.py) and the Longshot Launcher imports: nothing downloaded)
           python -I scripts/builder_package.py zip "$RUNNER_TEMP/package" "$TAG" --setup "$RUNNER_TEMP/LongshotBuilder-Setup.exe" \
-            --offline "$RUNNER_TEMP/tools-cache" --out "dist/LongshotBuilder-$TAG-windows-x64-offline.zip"
+            --offline --cache "$RUNNER_TEMP/tools-cache" --out "dist/LongshotBuilder-$TAG-windows-x64-offline.zip"
           ls -l dist
 
       # (what a Windows build gave and a Linux one could quietly lose: the setup's icon, manifest and version (windres),

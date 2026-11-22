@@ -1,0 +1,5 @@
+# The Windows builder's own Python, which its zip carries at LongshotBuilder/tools/python (scripts/builder_package.py):
+# not a tool a build finds or installs (scripts/tools_store.py reads tools.lock only), so a Longshot Launcher from before
+# that, which installs tools.lock's lines by their dests, never puts a second one there. tools.lock's format and store;
+# made by scripts/windows/deps.sh, uploaded by the release as tools.lock's are (tools.py missing / publish read both).
+tool python 3.12.16-20261026 windows-x64 76e62c21c4ca1eb283ed93acfc202586d4bab36c1c1f8f5f9bd17077e858f0d3 55672809 LongshotBuilder/tools/python python https://git-cdn.magicbean.dev/api/packages/MagicBeanDev/generic/python-windows-x64/3.12.16-20261026/76e62c21c4ca1eb283ed93acfc202586d4bab36c1c1f8f5f9bd17077e858f0d3-python.zip https://git.magicbean.dev/api/packages/MagicBeanDev/generic/python-windows-x64/3.12.16-20261026/76e62c21c4ca1eb283ed93acfc202586d4bab36c1c1f8f5f9bd17077e858f0d3-python.zip

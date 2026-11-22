@@ -9,8 +9,8 @@ involved. Python's standard library, and llvm-mingw's llvm-objdump and llvm-read
         .NET 8, win-x64, and no WPF: the builder has no window)
     python -I scripts/check_windows_files.py --wine <wine> <zip>
         each started under Wine, nothing downloaded: the setup's --play of an empty folder ("error No built game to start"),
-        the builder's --cli with no Python ("error The build tools could not start"). A sign that they load and their
-        imports and .NET resolve, not a test of what they do (docs/dev/reference/releases.md, "Windows tester")
+        the builder's --cli --stamps (its own Python runs nx2/make_game.py: "@@stamp translator"). A sign that they load and
+        their imports, .NET and the Python resolve, not a test of what they do (docs/dev/reference/releases.md, "Windows tester")
 
 Prints what is wrong, and exits 1, when anything is.
 """
@@ -30,13 +30,14 @@ BUILDER = ("LongshotBuilder.exe", "LongshotBuilder.dll", "LongshotBuilder.deps.j
            "LongshotBuilder-Setup.exe", "LICENSE",
            "hostfxr.dll", "hostpolicy.dll", "coreclr.dll", "clrjit.dll", "System.Private.CoreLib.dll",
            "tools/nx2/make_game.py", "tools/scripts/tools.py", "tools/scripts/fetch.py", "tools/scripts/helpers.py",
-           "tools/version.txt",
+           "tools/version.txt", "tools/tools.lock", "tools/builder.json",
+           "tools/python/python.exe", "tools/.tools/python",   # (the builder's own Python, carried: builder/windows/python.lock)
            "tools/third_party/renhdrum/renhdrum.dll")   # (RenHDrum, some controllers' vibration: scripts/renhdrum.py build)
 # (the libraries the setup may import: Windows' own, and the UCRT's api-ms-win-crt-*; never llvm-mingw's libc++ or winpthread)
 SETUP_IMPORTS = re.compile(r"^(kernel32|user32|gdi32|advapi32|shell32|ole32|comctl32|winhttp|bcrypt|shlwapi|oleaut32)\.dll$"
                            r"|^api-ms-win-crt-[a-z0-9-]+\.dll$", re.I)
 # (setup.c's -l libraries that it calls into: lld imports a library only when something of it is used, so -lole32 adds none)
-SETUP_NEEDS = ("winhttp.dll", "bcrypt.dll", "comctl32.dll", "shell32.dll")
+SETUP_NEEDS = ("comctl32.dll", "shell32.dll")   # (no winhttp or bcrypt: the setup downloads nothing, the builder gets its tools)
 # (llvm-readobj --coff-resources: the resource types each must carry)
 SETUP_RESOURCES = ("ICON", "GROUP_ICON", "VERSIONINFO", "MANIFEST")   # (setup.rc)
 APPHOST_RESOURCES = ("VERSIONINFO", "MANIFEST")   # (the assembly's, copied into the apphost by the SDK's HostWriter)
@@ -152,10 +153,10 @@ def wine(a):
         # (Z: is / in Wine)
         checks = (("the setup", [os.path.join(tmp, "LongshotBuilder.exe"), "--play", "Z:" + empty.replace("/", "\\")],
                    "error No built game to start"),
-                  # (the builder's --cli: its tools found beside it, no Python in the Wine prefix, so the Runner stops with an
-                  # "error" line; what matters is that .NET and the builder started)
-                  ("the builder", [os.path.join(tmp, "LongshotBuilder", "LongshotBuilder.exe"), "--cli", "--version"],
-                   "error The build tools"))
+                  # (the builder's --cli --stamps: .NET, the builder, its own Python and make_game.py started, nothing built
+                  # or downloaded)
+                  ("the builder", [os.path.join(tmp, "LongshotBuilder", "LongshotBuilder.exe"), "--cli", "--stamps"],
+                   "@@stamp translator"))
         for name, cmd, want in checks:
             try:
                 r = subprocess.run([a.wine] + cmd, cwd=tmp, env=env, stdout=subprocess.PIPE, stderr=subprocess.STDOUT,

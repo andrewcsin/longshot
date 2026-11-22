@@ -64,7 +64,7 @@ def test_route():
           r(["scripts/perf.py", "scripts/profiling/cpu.py", "mise.toml", ".circleci/config.yml", "nx2/test_insn.py"]) is None)
     for f in ("scripts/fetch.py", "scripts/tools.py", "scripts/helpers.py", "scripts/linux/deps.sh", "scripts/dev.py",
               "scripts/devtools/build.py", "scripts/devtools/packs.py", "scripts/devtools/common.py", "scripts/devtools/jobqueue.py",
-              "builder/linux/linux_tools.py", "tools.lock", "requirements.txt", "nx2/lower_test.py", "nx2/test_data.txt"):
+              "scripts/tools_store.py", "tools.lock", "requirements.txt", "nx2/lower_test.py", "nx2/test_data.txt"):
         check("%s (read by the build or its environment) builds the game" % f, r([f]) == "game")
 
 
@@ -74,7 +74,7 @@ def test_not_built():
     import ast
     readers = [f for f in (ROOT / "nx2").glob("*.py") if not f.name.startswith("test_")]
     readers += list((ROOT / "third_party" / "a64-kit").rglob("*.py"))
-    readers += [ROOT / f for f in ("builder/linux/linux_tools.py", "scripts/dev.py", "scripts/fetch.py", "scripts/tools.py",
+    readers += [ROOT / f for f in ("scripts/tools_store.py", "scripts/dev.py", "scripts/fetch.py", "scripts/tools.py",
                                    "scripts/helpers.py", "scripts/devtools/build.py", "scripts/devtools/packs.py",
                                    "scripts/devtools/common.py", "scripts/devtools/jobqueue.py")]
     named = []

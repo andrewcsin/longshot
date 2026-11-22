@@ -87,7 +87,8 @@ The build makes two modules: the game (`longshot.exe`, `longshot` on Linux) and 
 `longshot_vk.so`). Every build compiles the renderer, so its headers and clang++ are always needed.
 
 **The quickest way to get exactly a player's tools** is `python -I scripts/dev.py env`: it installs
-`tools.lock`'s build tools once in your development folder's `builder/` and prints the environment that uses them, for
+`tools.lock`'s build tools once in your development folder's `tools-store/` (as a player's build keeps them,
+`scripts/tools_store.py`) and prints the environment that uses them, for
 your shell to apply. On Linux it needs a Python with the build's packages: run `scripts/linux/deps.sh` once first (or
 set `LONGSHOT_DEV_PYTHON`). `dev.py`'s builds (`base`, `pack`, `rt`, `game`, `vk`) set the environment up
 for you ([developing](developing.md#test-a-change-against-a-base)).

@@ -59,6 +59,9 @@ def demangler():
     dirs = [os.environ.get("LONGSHOT_MINGW", "")]
     local = os.environ.get("LOCALAPPDATA")
     if local:
+        # (the build tools' stores, scripts/tools_store.py: the development folder's, the builder's; then older layouts)
+        dirs += sorted(glob.glob(os.path.join(local, "Longshot", "dev", "tools-store", "*")) +
+                       glob.glob(os.path.join(local, "LongshotBuilder", "tools", "*")), key=os.path.getmtime, reverse=True)
         dirs += sorted(glob.glob(os.path.join(local, "Longshot", "dev", "builder", "*", "LongshotBuilder", "tools",
                                               "llvm-mingw")), key=os.path.getmtime, reverse=True)
         dirs += sorted(glob.glob(os.path.join(local, "LongshotLauncher", "toolchains", "*", "LongshotBuilder", "tools",

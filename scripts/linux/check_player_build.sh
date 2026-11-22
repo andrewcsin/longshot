@@ -6,7 +6,7 @@
 #   scripts/linux/check_player_build.sh [<Longshot-...-x86_64.AppImage>]   (default: the newest in build-linux/)
 #
 # The image is extracted, as its runtime does, and run with AppRun's own environment (the AppImage's Python; the build tools
-# as builder/linux/linux_tools.py finds them, here tools.lock's in
+# as the tools stage finds them (scripts/tools_store.py), here tools.lock's in
 # build-linux/tools ($TOOLS), given as the builder's toolchains folder for this version, so nothing is downloaded) in an
 # otherwise empty one, so nothing of the checkout or of CI's caches stands in for what the image lacks:
 #   - AppRun --cli --help: nx2/make_game.py, as --cli starts it (RecompLauncher's prepare);
@@ -28,7 +28,7 @@ R=$TMP/squashfs-root
 T=$R/usr/share/longshot
 # (the image is the builder alone: its build tools are tools.lock's, never inside it)
 for d in usr/lib/longshot/llvm usr/lib/longshot/sysroot usr/lib/longshot/ffmpeg usr/lib/longshot/sdl2 usr/share/longshot/cpm; do
-    [ ! -e "$R/$d" ] || { echo "the AppImage carries $d: the build tools are tools.lock's (builder/linux/linux_tools.py)"; exit 1; }
+    [ ! -e "$R/$d" ] || { echo "the AppImage carries $d: the build tools are tools.lock's (scripts/tools_store.py)"; exit 1; }
 done
 TOOLS=$(readlink -f "${TOOLS:-build-linux/tools}")
 [ -d "$TOOLS/.tools" ] || { echo "no build tools in $TOOLS (scripts/tools.py install $TOOLS --system linux-x64)"; exit 1; }

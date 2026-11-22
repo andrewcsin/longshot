@@ -11,7 +11,7 @@
 # The AppImage:
 #   python/           CPython (python-build-standalone) with lz4, numpy, capstone, unicorn and zstandard: the tools
 #                     (and nx2/prompt_requirements.txt's, which draw the button prompts) and --cli's download of the
-#                     build tools (builder/linux/linux_tools.py). Without Tcl/Tk and tkinter: the builder has no window
+#                     build tools (nx2/make_game.py's tools stage, scripts/tools_store.py). Without Tcl/Tk and tkinter: the builder has no window
 #   appimagetool      the AppImage packer
 #   runtime-x86_64    the AppImage runtime it puts in front of the image (pinned: appimagetool's own download of the
 #                     'continuous' one, at packing time, fails whenever GitHub answers 504)

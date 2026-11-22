@@ -4,7 +4,7 @@ lock names (the next one when upstream is gone or changed); the download cache i
 unpacked, and nothing outside the install; a line is replaced in place; no tool is Hookshot's any more (the Windows ones
 are made from pinned sources by scripts/windows/deps.sh); no play profile is a tool (play profiles are committed in assets/profiles/). The Linux lines (linux-x64) unpack
 with their modes and relative links, a changed line is unpacked again, and an archive packed from a folder is
-deterministic. builder/setup/setup.c, builder/linux/linux_tools.py and the
+deterministic. scripts/tools_store.py and the
 launcher's Core/ToolsLock.cs read the same lines.
 
     python -I tests/test_tools_lock.py
@@ -62,8 +62,12 @@ class Lock(unittest.TestCase):
             self.assertTrue(t.urls[0].startswith(tools.CDN + "/api/packages/"), t.name)
             self.assertTrue(all(not tools.in_store(u) and not u.startswith(tools.CDN) for u in t.urls[2:]), t.name)
         self.assertEqual(tools.named(lock, "llvm-mingw").prefix, "llvm-mingw-20261104-ucrt-x86_64")
-        # (every tool the Linux builder needs is in the lock: the AppImage carries none, builder/linux/linux_tools.py)
+        # (every tool the Linux builder needs is in the lock: the AppImage carries none, scripts/tools_store.py)
         self.assertEqual(sorted(t.name for t in tools.of_system(lock, "linux-x64")), sorted(tools.REQUIRED["linux-x64"]))
+        # (Windows: the builder's Python is its zip's, builder/windows/python.lock, and the rest tools.lock's)
+        self.assertEqual(sorted(t.name for t in tools.of_system(lock, "windows-x64")),
+                         sorted(n for n in tools.REQUIRED["windows-x64"] if n != "python"))
+        self.assertEqual([t.name for t in tools.load(tools.PACKAGE_LOCK)], ["python"])
         # (Windows builds with llvm-mingw alone: no emsdk to download, tests/test_windows_toolchain.py)
         self.assertFalse({"emsdk", "llvm"} & {t.name for t in tools.of_system(lock, "windows-x64")})
         # (the release workflow requires every tool; docs/dev/reference/releases.md, One-time setup)

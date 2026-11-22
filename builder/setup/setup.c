@@ -1,25 +1,18 @@
 /* LongshotBuilder.exe in LongshotBuilder-<version>-windows-x64.zip (docs/dev/reference/releases.md): installs the Longshot Builder the zip
-   carries, with the build tools tools.lock names, and starts it. It looks for no release itself: the Longshot Launcher
-   (MagicBeanDev/LongshotLauncher) installs and updates the builder from Longshot's releases, and RecompLauncher runs this.
+   carries and starts it. It looks for no release itself: the Longshot Launcher (MagicBeanDev/LongshotLauncher) installs and
+   updates the builder from Longshot's releases, and RecompLauncher runs this.
    The builder has no window: only --cli installs and starts it, --play starts a built game, and this file as a game folder's
    longshot.exe starts that game. Started any other way (by hand), it says to get the Longshot Launcher and does nothing else.
-   The zip holds this setup, LongshotBuilder\ (the builder and Longshot's sources), tools.lock and VERSION: the builder is
-   copied into %LOCALAPPDATA%\LongshotBuilder\versions\<version>, and each tool of tools.lock (`tool <name> <version> <system>
-   <sha256> <size> <dest> <prefix> <url> [<url>]`) is downloaded from the first URL that answers, checked by its SHA-256,
-   and its <prefix> folder unpacked as <dest> (merged, file by file, into a <dest> the builder's zip has already: place_tool).
-   A tool an installed version has is moved over, not downloaded again.
-   Tools are unpacked with Windows' own tar.exe. Files fetched by a program carry no "downloaded from the internet" mark,
-   and the download itself holds no scripts, which is what antivirus programs' machine-learning guesses
-   (Trojan:Script/...!ml) fired on.
-   Build: clang -O2 -mwindows -municode setup.c setup_rc.o -lwinhttp -lbcrypt -lcomctl32 -lshell32 -lole32 -o LongshotBuilder-Setup.exe */
+   The zip holds this setup, LongshotBuilder\ (the builder, its Python and Longshot's sources) and VERSION: the builder is
+   copied into %LOCALAPPDATA%\LongshotBuilder\versions\<version>, published once whole, and older versions removed. The build
+   tools are the builder's to find or install (nx2/make_game.py's tools stage, scripts/tools_store.py): this downloads nothing.
+   Build: clang -O2 -mwindows -municode setup.c setup_rc.o -lcomctl32 -lshell32 -lole32 -o LongshotBuilder-Setup.exe */
 #define WIN32_LEAN_AND_MEAN
 #ifndef UNICODE
 #define UNICODE
 #endif
 #define _UNICODE
 #include <windows.h>
-#include <winhttp.h>
-#include <bcrypt.h>
 #include <commctrl.h>
 #include <shlobj.h>
 #include <stdio.h>
@@ -31,15 +24,12 @@
 
 #define WM_STATUS (WM_APP + 1)
 #define WM_DONE (WM_APP + 2)
-#define MAX_PARTS 16
 
 static HWND g_win, g_text, g_bar;
 static wchar_t g_status[512];
 static volatile LONG g_percent = -1;
-static DWORD g_http_status;   /* (the last answer: 0 when the server was not reached) */
 static wchar_t g_cmdline[2048];
 static wchar_t g_app[MAX_PATH];   /* (LongshotBuilder\ beside this setup, the builder its zip carries) */
-static wchar_t g_bundled[MAX_PATH];   /* (tools\ beside this setup: an offline builder's zip has the tools' archives there) */
 static HbHome g_home;
 static int g_home_ok;
 /* (RecompLauncher) --cli <make_game.py's options>: no window, the builder's lines on this process's stdout and stderr, its exit code
@@ -55,23 +45,6 @@ static void say_error(const wchar_t *msg) {
     if (n > 0 && h && h != INVALID_HANDLE_VALUE) WriteFile(h, "error ", 6, &wrote, NULL), WriteFile(h, u, n - 1, &wrote, NULL), WriteFile(h, "\n", 1, &wrote, NULL);
 }
 
-typedef struct {
-    char sha[65];
-    unsigned long long size;
-    char dest[260], from[260], url[1024], url2[1024];   /* (a tools.lock line: from is the archive's prefix, unpacked as dest) */
-} Part;
-/* the next non-empty line of a text, cut in place (its \r or \n made 0); *next moves past it. NULL at the end
-   (strtok's work without its hidden state) */
-static char *next_line(char **next) {
-    char *p = *next;
-    while (*p == '\r' || *p == '\n') p++;
-    if (!*p) return *next = p, (char *)NULL;
-    char *line = p;
-    while (*p && *p != '\r' && *p != '\n') p++;
-    if (*p) *p++ = 0;
-    *next = p;
-    return line;
-}
 /* a name from the setup list (a tag, or with path set a relative path with / or \ between its parts): letters, digits
    and . _ + - only, no ".." part, no drive, no root */
 static int list_name_ok(const char *s, int path) {
@@ -118,153 +91,6 @@ static int home_path(wchar_t *out, const wchar_t *format, ...) {
     if (g_home.portable && (n < 0 || n >= MAX_PATH))
         fail(L"A path in this portable installation is too long for the Windows setup. Use a shorter Builder home.");
     return n;
-}
-
-/* ---- HTTPS GET into a sink, following redirects (GitHub's release links go to its download host) ---- */
-typedef int (*Sink)(void *user, const void *data, DWORD n);
-
-static int http_get(const char *url8, Sink sink, void *user, unsigned long long expect, const wchar_t *accept) {
-    wchar_t url[1024];
-    MultiByteToWideChar(CP_UTF8, 0, url8, -1, url, 1024);
-    URL_COMPONENTS uc = {sizeof uc};
-    wchar_t host[256], path[1024];
-    uc.lpszHostName = host, uc.dwHostNameLength = 256;
-    uc.lpszUrlPath = path, uc.dwUrlPathLength = 1024;
-    if (!WinHttpCrackUrl(url, 0, 0, &uc)) return 0;
-    HINTERNET s = WinHttpOpen(L"LongshotBuilder-Setup/1.0", WINHTTP_ACCESS_TYPE_AUTOMATIC_PROXY, NULL, NULL, 0);
-    if (!s) s = WinHttpOpen(L"LongshotBuilder-Setup/1.0", WINHTTP_ACCESS_TYPE_DEFAULT_PROXY, NULL, NULL, 0);
-    if (!s) return 0;
-    /* (a stalled download fails after a minute without data, with the message, instead of waiting forever: a GitHub 504 hour) */
-    WinHttpSetTimeouts(s, 30000, 30000, 30000, 60000);
-    DWORD policy = WINHTTP_OPTION_REDIRECT_POLICY_DISALLOW_HTTPS_TO_HTTP;   /* (a redirect never drops to clear text) */
-    WinHttpSetOption(s, WINHTTP_OPTION_REDIRECT_POLICY, &policy, sizeof policy);
-    HINTERNET c = WinHttpConnect(s, host, uc.nPort, 0);
-    LPCWSTR types[2] = {accept, NULL};
-    HINTERNET r = c ? WinHttpOpenRequest(c, L"GET", path, NULL, WINHTTP_NO_REFERER, accept ? types : WINHTTP_DEFAULT_ACCEPT_TYPES,
-                                         uc.nScheme == INTERNET_SCHEME_HTTPS ? WINHTTP_FLAG_SECURE : 0)
-                    : NULL;
-    int ok = 0;
-    if (r && WinHttpSendRequest(r, WINHTTP_NO_ADDITIONAL_HEADERS, 0, NULL, 0, 0, 0) && WinHttpReceiveResponse(r, NULL)) {
-        DWORD code = 0, len = sizeof code;
-        WinHttpQueryHeaders(r, WINHTTP_QUERY_STATUS_CODE | WINHTTP_QUERY_FLAG_NUMBER, NULL, &code, &len, NULL);
-        g_http_status = code;
-        if (code == 200) {
-            static char buf[1 << 16];
-            unsigned long long got = 0;
-            ok = 1;
-            for (;;) {
-                DWORD n = 0;
-                if (!WinHttpReadData(r, buf, sizeof buf, &n)) { ok = 0; break; }
-                if (!n) break;
-                if (!sink(user, buf, n)) { ok = 0; break; }
-                got += n;
-                if (expect) InterlockedExchange(&g_percent, (LONG)(got * 100 / expect)), PostMessageW(g_win, WM_STATUS, 0, 0);
-            }
-            if (expect && got != expect) ok = 0;
-        }
-    }
-    if (r) WinHttpCloseHandle(r);
-    if (c) WinHttpCloseHandle(c);
-    WinHttpCloseHandle(s);
-    return ok;
-}
-
-typedef struct { char *p; size_t n, cap; } Mem;
-static int mem_sink(void *u, const void *d, DWORD n) {
-    Mem *m = (Mem *)u;
-    if (m->n + n + 1 > m->cap) {
-        m->cap = (m->n + n + 1) * 2;
-        m->p = (char *)realloc(m->p, m->cap);
-        if (!m->p) return 0;
-    }
-    memcpy(m->p + m->n, d, n);
-    m->n += n;
-    m->p[m->n] = 0;
-    return 1;
-}
-
-typedef struct { HANDLE f; BCRYPT_HASH_HANDLE h; } FileSink;
-static int file_sink(void *u, const void *d, DWORD n) {
-    FileSink *s = (FileSink *)u;
-    DWORD w = 0;
-    if (!WriteFile(s->f, d, n, &w, NULL) || w != n) return 0;
-    return BCryptHashData(s->h, (PUCHAR)d, n, 0) == 0;
-}
-
-static void hex(const unsigned char *d, int n, char *out) {
-    for (int i = 0; i < n; i++) sprintf(out + 2 * i, "%02x", d[i]);
-}
-
-/* the SHA-256 of a file already on disk (a part downloaded before) */
-static int file_sha256(const wchar_t *path, char out[65]) {
-    BCRYPT_ALG_HANDLE a;
-    BCRYPT_HASH_HANDLE h;
-    if (BCryptOpenAlgorithmProvider(&a, BCRYPT_SHA256_ALGORITHM, NULL, 0)) return 0;
-    BCryptCreateHash(a, &h, NULL, 0, NULL, 0, 0);
-    HANDLE f = CreateFileW(path, GENERIC_READ, FILE_SHARE_READ, NULL, OPEN_EXISTING, FILE_FLAG_SEQUENTIAL_SCAN, NULL);
-    int ok = f != INVALID_HANDLE_VALUE;
-    static unsigned char buf[1 << 20];
-    DWORD n;
-    while (ok && ReadFile(f, buf, sizeof buf, &n, NULL) && n) BCryptHashData(h, buf, n, 0);
-    if (f != INVALID_HANDLE_VALUE) CloseHandle(f);
-    unsigned char d[32];
-    BCryptFinishHash(h, d, 32, 0);
-    BCryptDestroyHash(h);
-    BCryptCloseAlgorithmProvider(a, 0);
-    if (ok) hex(d, 32, out);
-    return ok;
-}
-
-typedef struct {
-    DWORD code, start_error, status_error, capture_error;
-    char error[512];
-} RunResult;
-
-static RunResult run_wait(wchar_t *cmd, const wchar_t *dir) {
-    RunResult result = {0};
-    HANDLE rd = NULL, wr = NULL, null = INVALID_HANDLE_VALUE;
-    SECURITY_ATTRIBUTES sa = {sizeof sa, NULL, TRUE};
-    STARTUPINFOW si = {sizeof si};
-    PROCESS_INFORMATION pi;
-    si.dwFlags = STARTF_USESHOWWINDOW, si.wShowWindow = SW_HIDE;
-    if (CreatePipe(&rd, &wr, &sa, 0)) {
-        if (SetHandleInformation(rd, HANDLE_FLAG_INHERIT, 0))
-            null = CreateFileW(L"NUL", GENERIC_READ | GENERIC_WRITE, FILE_SHARE_READ | FILE_SHARE_WRITE, &sa, OPEN_EXISTING, 0, NULL);
-        if (null != INVALID_HANDLE_VALUE) {
-            si.dwFlags |= STARTF_USESTDHANDLES;
-            si.hStdInput = si.hStdOutput = null;   /* (setup has no console: supply valid inherited handles) */
-            si.hStdError = wr;
-        } else {
-            result.capture_error = GetLastError();
-            CloseHandle(rd), CloseHandle(wr);
-            rd = wr = NULL;
-        }
-    } else result.capture_error = GetLastError();
-    /* Capturing a diagnostic is optional: if pipe setup fails, keep the original child-process route. */
-    if (!CreateProcessW(NULL, cmd, NULL, NULL, wr != NULL, CREATE_NO_WINDOW, NULL, dir, &si, &pi)) {
-        result.start_error = GetLastError();
-        if (rd) CloseHandle(rd);
-        if (wr) CloseHandle(wr);
-        if (null != INVALID_HANDLE_VALUE) CloseHandle(null);
-        return result;
-    }
-    if (wr) CloseHandle(wr);   /* (otherwise EOF never arrives on the parent's reader) */
-    if (null != INVALID_HANDLE_VALUE) CloseHandle(null);
-    if (rd) {
-        char buf[512];
-        DWORD n;
-        size_t kept = 0;
-        while (ReadFile(rd, buf, sizeof buf, &n, NULL) && n) {
-            size_t copy = n < sizeof result.error - 1 - kept ? n : sizeof result.error - 1 - kept;
-            memcpy(result.error + kept, buf, copy);
-            kept += copy;   /* (keep draining after this buffer fills, so a noisy child cannot block) */
-        }
-        CloseHandle(rd);
-    }
-    WaitForSingleObject(pi.hProcess, INFINITE);
-    if (!GetExitCodeProcess(pi.hProcess, &result.code)) result.status_error = GetLastError();
-    CloseHandle(pi.hThread), CloseHandle(pi.hProcess);
-    return result;
 }
 
 static void mkdirs(const wchar_t *path) {
@@ -367,14 +193,6 @@ static void write_small(const wchar_t *path, const char *text) {
     CloseHandle(f);
 }
 
-/* The folder a tool of tools.lock unpacks into (the tools the builder ships: Python, the CPM packages, third_party,
-   llvm-mingw), relative to a version's folder, in rel: its dest */
-static int part_folder(const Part *p, wchar_t *rel, int n) {
-    swprintf(rel, n, L"%hs", p->dest);
-    for (wchar_t *q = rel; *q; q++) if (*q == L'/') *q = L'\\';
-    return 1;
-}
-
 /* src (a file or a folder, ns characters) copied as dst (nd characters), both in long_path's form; a link is refused */
 static int copy_tree_at(wchar_t *src, size_t ns, wchar_t *dst, size_t nd, int depth) {
     const DWORD attributes = GetFileAttributesW(src);
@@ -397,10 +215,8 @@ static int copy_tree_at(wchar_t *src, size_t ns, wchar_t *dst, size_t nd, int de
     FindClose(find);
     return ok;
 }
-/* (players asked for less in %LOCALAPPDATA%: the downloaded zips are not kept beside the unpacked version any more. So that an update
-   still downloads only what changed, a part whose checksum the installed version lists in its parts.txt (and whose folder it has)
-   is moved over from it instead of downloaded: that version is deleted after the install anyway) */
-/* Portable updates keep the old installation usable until publication; copied parts belong only to staging. */
+/* (the builder the zip carries, copied into the staged version. Portable updates keep the old installation usable until
+   publication) */
 /* (paths past MAX_PATH: the builder zip's deepest file is 163 characters below its folder, so a zip unpacked a little deep
    failed here with "Could not copy the Longshot Builder": long_path.h. A folder copied into itself, or under itself, is
    refused before anything is written: it would copy its own copy again, level after level, until the disk is full) */
@@ -442,86 +258,9 @@ static int publish_install(const wchar_t *staged, const wchar_t *final, int port
     return 1;
 }
 
-/* A tool's unpacked <prefix> folder (from), checked by its SHA-256 before it was unpacked, made <dest> (to) in the staged
-   install. A <dest> the builder's own zip already has (LongshotBuilder\tools\third_party\sdl2: the repository's notices, beside
-   which the sdl tool's SDL2.dll and SDL3.dll go) gets the tool's files merged in, file
-   by file: a file both have is refused, never replaced, and so is a link on either side. A refusal can leave half of the files
-   moved, but only in versions\<tag>.part, which is published once complete and removed by the next run: never a partial
-   install. 0 when the tool cannot be placed. */
-static int place_tool(const wchar_t *from, const wchar_t *to) {
-    const DWORD attributes = GetFileAttributesW(from), there = GetFileAttributesW(to);
-    if (attributes == INVALID_FILE_ATTRIBUTES || (attributes & FILE_ATTRIBUTE_REPARSE_POINT)) return 0;
-    if (there == INVALID_FILE_ATTRIBUTES) return move_retry(from, to) != 0;   /* (nothing there: moved whole, as before) */
-    if (!(attributes & FILE_ATTRIBUTE_DIRECTORY) || !(there & FILE_ATTRIBUTE_DIRECTORY) || (there & FILE_ATTRIBUTE_REPARSE_POINT))
-        return 0;   /* (a file where the other side has one, or a file and a folder: the tool would replace the builder's) */
-    wchar_t pattern[MAX_PATH];
-    if (!hb_home_join(pattern, MAX_PATH, from, L"*")) return 0;
-    WIN32_FIND_DATAW entry;
-    HANDLE find = FindFirstFileW(pattern, &entry);
-    if (find == INVALID_HANDLE_VALUE) return GetLastError() == ERROR_FILE_NOT_FOUND;
-    int ok = 1;
-    do {
-        if (!wcscmp(entry.cFileName, L".") || !wcscmp(entry.cFileName, L"..")) continue;
-        wchar_t source[MAX_PATH], target[MAX_PATH];
-        if (!hb_home_join(source, MAX_PATH, from, entry.cFileName) || !hb_home_join(target, MAX_PATH, to, entry.cFileName) ||
-            !place_tool(source, target)) { ok = 0; break; }
-    } while (FindNextFileW(find, &entry));
-    if (ok && GetLastError() != ERROR_NO_MORE_FILES) ok = 0;
-    FindClose(find);
-    return ok;
-}
-
-static int reuse_part(const wchar_t *versions, const char *tag, const Part *p, const wchar_t *install) {
-    wchar_t rel[MAX_PATH], cur[MAX_PATH], list[MAX_PATH], from[MAX_PATH], to[MAX_PATH], parent[MAX_PATH];
-    char was[128];
-    if (!part_folder(p, rel, MAX_PATH)) return 0;
-    home_path(cur, L"%ls\\current.txt", versions);
-    read_small(cur, was, sizeof was);
-    if (!was[0] || !strcmp(was, tag)) return 0;
-    home_path(list, L"%ls\\%hs\\parts.txt", versions, was);
-    HANDLE f = CreateFileW(list, GENERIC_READ, FILE_SHARE_READ, NULL, OPEN_EXISTING, 0, NULL);
-    if (f == INVALID_HANDLE_VALUE) return 0;
-    char buf[8192];
-    DWORD got = 0;
-    ReadFile(f, buf, sizeof buf - 1, &got, NULL);
-    CloseHandle(f);
-    buf[got] = 0;
-    if (!strstr(buf, p->sha)) return 0;
-    home_path(from, L"%ls\\%hs\\%ls", versions, was, rel);
-    home_path(to, L"%ls\\%ls", install, rel);
-    /* (a folder the staged install has already, the builder zip's tools\third_party\sdl2: the installed version's holds that
-       version's sources as well as the tool's files, so it is never moved or copied onto it, and a failed copy's cleanup below
-       never removes it. The tool comes from its checked archive instead, place_tool) */
-    if (GetFileAttributesW(to) != INVALID_FILE_ATTRIBUTES) return 0;
-    if (GetFileAttributesW(from) == INVALID_FILE_ATTRIBUTES) return 0;
-    wcscpy(parent, to);
-    wchar_t *slash = wcsrchr(parent, L'\\');
-    if (slash) *slash = 0, mkdirs(parent);
-    if (!g_home.portable) return MoveFileW(from, to) != 0;
-    if (copy_part_tree(from, to)) return 1;
-    rmtree(to);   /* only this attempt's derived part destination, never the source */
-    return 0;
-}
-
-/* The checksums of the parts this version holds in folders of their own (reuse_part reads them at the next update) */
-static void write_parts(const wchar_t *install, const Part *parts, int nparts) {
-    wchar_t list[MAX_PATH], rel[MAX_PATH];
-    home_path(list, L"%ls\\parts.txt", install);
-    HANDLE f = CreateFileW(list, GENERIC_WRITE, 0, NULL, CREATE_ALWAYS, 0, NULL);
-    if (f == INVALID_HANDLE_VALUE) return;
-    for (int i = 0; i < nparts; i++) {
-        if (!part_folder(&parts[i], rel, MAX_PATH)) continue;
-        char line[128];
-        const int n = snprintf(line, sizeof line, "%s\n", parts[i].sha);
-        DWORD put;
-        WriteFile(f, line, (DWORD)n, &put, NULL);
-    }
-    CloseHandle(f);
-}
-
 /* (as NX2navi's launcher keeps them: the version just installed and the one before it stay, older versions go, and so do downloads
    the list no longer names; a part unchanged since the last release keeps its checksum and stays cached) */
-static void prune(const wchar_t *versions, const wchar_t *downloads, const char *tag, const Part *parts, int nparts) {
+static void prune(const wchar_t *versions, const char *tag) {
     wchar_t cur[MAX_PATH], prev[MAX_PATH], pat[MAX_PATH], p[MAX_PATH];
     char was[128], before[128];
     home_path(cur, L"%ls\\current.txt", versions);
@@ -552,28 +291,9 @@ static void prune(const wchar_t *versions, const wchar_t *downloads, const char 
         } while (FindNextFileW(h, &fd));
         FindClose(h);
     }
-    home_path(pat, L"%ls\\*.zip", downloads);
-    h = FindFirstFileW(pat, &fd);
-    if (h != INVALID_HANDLE_VALUE) {
-        do {
-            char name[260];
-            WideCharToMultiByte(CP_UTF8, 0, fd.cFileName, -1, name, sizeof name, NULL, NULL);
-            int keep = 0;
-            for (int i = 0; i < nparts; i++)
-                if (!strncmp(name, parts[i].sha, 64)) keep = 1;
-            if (!keep) home_path(p, L"%ls\\%ls", downloads, fd.cFileName), DeleteFileW(p);
-        } while (FindNextFileW(h, &fd));
-        FindClose(h);
-    }
 }
 
 static void w(const char *s8, wchar_t *out, int n) { MultiByteToWideChar(CP_UTF8, 0, s8, -1, out, n); }
-
-/* an answer worth trying again: none (no connection), a server error, a download cut off half way (200), a timeout, or the API's
-   rate limit (403/429) */
-static int retryable(DWORD status) {
-    return !status || status >= 500 || status == 200 || status == 408 || status == 429 || status == 403;
-}
 
 /* The shipping Builder is a directory-based, self-contained WPF app: an EXE alone cannot start it.
    Keep this startup contract in step with the publish format; this is not an integrity check of every assembly. */
@@ -608,69 +328,29 @@ static DWORD WINAPI work(LPVOID unused) {
     wchar_t base[MAX_PATH], downloads[MAX_PATH];
     if (!g_home_ok || (g_home.portable && hb_home_marked(g_home.root) != 1)) fail(L"The Builder home is unavailable or its portable marker is invalid.");
     wcscpy(base, g_home.root);
+    /* (an older setup downloaded the build tools into downloads\: the builder installs them itself now, nx2/make_game.py's
+       tools stage, scripts/tools_store.py) */
     home_path(downloads, L"%ls\\downloads", base);
-    mkdirs(downloads);
+    rmtree(downloads);
 
-    status(L"Reading the parts list...");
-    Mem man = {0};
-    /* (the list beside this setup, as the zip carries it; nothing is looked up on a server) */
-    {
+    status(L"Reading the version...");
+    char tag[128] = "";
+    const char run[] = "LongshotBuilder/LongshotBuilder.exe";
+    {   /* (VERSION beside this setup, one line; the builder: LongshotBuilder\ beside it, as the zip carries them) */
         wchar_t list[MAX_PATH];
         GetModuleFileNameW(NULL, list, MAX_PATH);
         wchar_t *slash = wcsrchr(list, L'\\');
-        if (slash && (size_t)(slash + 1 - list) + 20 < MAX_PATH) wcscpy(slash + 1, L"tools.lock");
-        HANDLE h = slash ? CreateFileW(list, GENERIC_READ, FILE_SHARE_READ, NULL, OPEN_EXISTING, 0, NULL) : INVALID_HANDLE_VALUE;
-        if (h == INVALID_HANDLE_VALUE)
-            fail(L"No tools.lock beside this setup: unpack the whole LongshotBuilder zip, or get the Longshot Launcher from " LAUNCHER_DOWNLOAD);
-        char buf[4096];
-        DWORD got;
-        while (ReadFile(h, buf, sizeof buf, &got, NULL) && got && man.n < (1 << 20)) mem_sink(&man, buf, got);
-        CloseHandle(h);
-        if (!man.p) fail(L"The tools.lock beside this setup is empty.");
-        /* (the version: VERSION beside it, one line; the builder: LongshotBuilder\ beside it) */
-        char version[128] = "";
+        if (!slash || (size_t)(slash + 1 - list) + 20 >= MAX_PATH)
+            fail(L"This setup's folder could not be read: unpack the whole LongshotBuilder zip, or get the Longshot Launcher from " LAUNCHER_DOWNLOAD);
         wcscpy(slash + 1, L"VERSION");
-        read_small(list, version, sizeof version);
-        version[strcspn(version, "\r\n ")] = 0;
-        if (!version[0]) fail(L"No VERSION beside this setup: unpack the whole LongshotBuilder zip again.");
-        char head[256];
-        snprintf(head, sizeof head, "tag %s\nrun LongshotBuilder/LongshotBuilder.exe\n", version);
-        mem_sink(&man, head, (DWORD)strlen(head));
-        wcscpy(slash + 1, L"tools");
-        wcscpy(g_bundled, list);
+        read_small(list, tag, sizeof tag);
+        tag[strcspn(tag, "\r\n ")] = 0;
+        if (!tag[0]) fail(L"No VERSION beside this setup: unpack the whole LongshotBuilder zip again.");
         wcscpy(slash + 1, L"LongshotBuilder");
         wcscpy(g_app, list);
     }
-    /* (a tool's download is tried again on a server error or no answer: 8 tries over ~3 minutes) */
-    static const int waits[] = {3, 6, 12, 20, 30, 45, 60};
-    enum { TRIES = 8 };
-
-    char tag[128] = "", run[260] = "";
-    Part parts[MAX_PARTS];
-    int nparts = 0;
-    for (char *next = man.p, *line; (line = next_line(&next)) != NULL;) {
-        if (!strncmp(line, "tag ", 4)) sscanf(line + 4, "%127s", tag);
-        else if (!strncmp(line, "run ", 4)) sscanf(line + 4, "%259s", run);
-        else if (!strncmp(line, "tool ", 5) && nparts < MAX_PARTS) {   /* (tools.lock: name version system sha size dest prefix urls) */
-            Part *p = &parts[nparts];
-            char name[64], version[64], system[32];
-            memset(p, 0, sizeof *p);
-            const int got = sscanf(line + 5, "%63s %63s %31s %64s %llu %259s %259s %1023s %1023s", name, version, system, p->sha,
-                                   &p->size, p->dest, p->from, p->url, p->url2);
-            if (got >= 8 && !strcmp(system, "windows-x64")) nparts++;
-        }
-    }
-    if (!tag[0] || !run[0] || !nparts) fail(L"The release's setup list could not be read. Try again later.");
-    {   /* (the list's names become paths under the install folder, a folder this removes and remakes: they stay inside it) */
-        int bad = !list_name_ok(tag, 0) || !list_name_ok(run, 1);
-        for (int i = 0; i < nparts && !bad; i++) {
-            const Part *p = &parts[i];
-            bad = strlen(p->sha) != 64 || strspn(p->sha, "0123456789abcdef") != 64 || _strnicmp(p->url, "https://", 8) ||
-                  (p->url2[0] && _strnicmp(p->url2, "https://", 8)) ||
-                  !list_name_ok(p->dest, 1) || (strcmp(p->from, "-") && !list_name_ok(p->from, 1));
-        }
-        if (bad) fail(L"The release's setup list has a name this setup does not accept. Try again later.");
-    }
+    /* (the version becomes a folder under the install folder, a folder this removes and remakes: it stays inside it) */
+    if (!list_name_ok(tag, 0)) fail(L"The version beside this setup has a name this setup does not accept: unpack the whole zip again.");
     wchar_t install[MAX_PATH], marker[MAX_PATH], wtag[128], wrun[260], exe[MAX_PATH], versions[MAX_PATH], final_dir[MAX_PATH];
     w(tag, wtag, 128), w(run, wrun, 260);
     home_path(versions, L"%ls\\versions", base);
@@ -698,127 +378,6 @@ static DWORD WINAPI work(LPVOID unused) {
                      L"folder and start the setup with --portable there.", g_app);
             if (!copy_part_tree(g_app, app)) fail(L"Could not copy the Longshot Builder from %ls (unpack the whole zip again).", g_app);
         }
-        for (int i = 0; i < nparts; i++) {
-            Part *p = &parts[i];
-            wchar_t zip[MAX_PATH], wsha[65];
-            w(p->sha, wsha, 65);
-            home_path(zip, L"%ls\\%ls.zip", downloads, wsha);
-            if (reuse_part(versions, tag, p, install)) {   /* (unchanged since the installed version: its folder moved over) */
-                status(L"Part %d of %d unchanged: kept from the installed version", i + 1, nparts);
-                continue;
-            }
-            char have[65] = "";
-            int ready = GetFileAttributesW(zip) != INVALID_FILE_ATTRIBUTES && file_sha256(zip, have) && !strcmp(have, p->sha);
-            /* (an offline builder (scripts/builder_package.py zip --offline): the zip carries each tool's archive as
-               tools\<sha256>.zip beside this setup. One whose checksum is the line's is unpacked from there, and nothing is
-               downloaded; one that differs is ignored, and the tool downloaded as from any other zip) */
-            if (!ready && g_bundled[0]) {
-                wchar_t bundled[MAX_PATH];
-                if (swprintf(bundled, MAX_PATH, L"%ls\\%ls.zip", g_bundled, wsha) > 0 &&
-                    GetFileAttributesW(bundled) != INVALID_FILE_ATTRIBUTES && file_sha256(bundled, have) && !strcmp(have, p->sha)) {
-                    status(L"Part %d of %d: carried by this offline Builder", i + 1, nparts);
-                    wcscpy(zip, bundled);
-                    ready = 1;
-                }
-            }
-            if (!ready) {
-                wchar_t part[MAX_PATH];
-                home_path(part, L"%ls.part", zip);
-                int got = 0;
-                for (int attempt = 0; attempt < TRIES && !got; attempt++) {   /* (a server error or a dropped connection: again) */
-                    if (attempt) {
-                        status(L"Part %d of %d: the server didn't answer (%lu). Trying again in %d s...", i + 1, nparts, g_http_status,
-                               waits[attempt - 1]);
-                        Sleep(waits[attempt - 1] * 1000);
-                    }
-                    status(L"Downloading part %d of %d (%llu MB)...", i + 1, nparts, p->size >> 20);
-                    FileSink fs;
-                    BCRYPT_ALG_HANDLE a;
-                    fs.f = CreateFileW(part, GENERIC_WRITE, 0, NULL, CREATE_ALWAYS, FILE_FLAG_SEQUENTIAL_SCAN, NULL);
-                    if (fs.f == INVALID_HANDLE_VALUE) fail(L"Could not write to %ls.", downloads);
-                    BCryptOpenAlgorithmProvider(&a, BCRYPT_SHA256_ALGORITHM, NULL, 0);
-                    BCryptCreateHash(a, &fs.h, NULL, 0, NULL, 0, 0);
-                    g_http_status = 0;
-                    /* (a tool's second URL, where it came from, every other try; its first is Longshot's package) */
-                    got = http_get(attempt % 2 == 1 && p->url2[0] ? p->url2 : p->url, file_sink, &fs, p->size, NULL);
-                    CloseHandle(fs.f);
-                    unsigned char d[32];
-                    BCryptFinishHash(fs.h, d, 32, 0);
-                    BCryptDestroyHash(fs.h);
-                    BCryptCloseAlgorithmProvider(a, 0);
-                    InterlockedExchange(&g_percent, -1);
-                    hex(d, 32, have);
-                    /* (a download cut off half way answered 200 and stopped the tries at once: only a definite no stops them) */
-                    if (!got && !retryable(g_http_status)) break;
-                }
-                if (!got) DeleteFileW(part), fail(retryable(g_http_status)
-                    ? L"Downloading part %d of %d failed: the download server is failing right now (tried 8 times over 3 "
-                      L"minutes). The parts already downloaded are kept: try again in a few minutes and it carries on from here."
-                    : L"Downloading part %d of %d failed. Check your connection and free space, then try again.", i + 1, nparts);
-                if (strcmp(have, p->sha)) DeleteFileW(part), fail(L"Part %d of %d did not download correctly (its checksum differs). Try again.", i + 1, nparts);
-                /* (the checked file or nothing: an old <sha>.zip that could not be removed is never unpacked instead) */
-                if (!MoveFileExW(part, zip, MOVEFILE_REPLACE_EXISTING)) {
-                    const DWORD e = GetLastError();
-                    DeleteFileW(part);
-                    fail(L"Could not place part %d of %d in %ls (Windows error %lu).", i + 1, nparts, downloads, e);
-                }
-            }
-            status(L"Unpacking part %d of %d...", i + 1, nparts);
-            wchar_t dest[MAX_PATH], wdest[260], tarcmd[2 * MAX_PATH + 64], sys[MAX_PATH], final_tool[MAX_PATH];
-            w(p->dest, wdest, 260);
-            /* (a tool: unpacked aside, then its prefix folder moved in as dest) */
-            home_path(final_tool, L"%ls\\%ls", install, wdest);
-            for (wchar_t *q = final_tool; *q; q++) if (*q == L'/') *q = L'\\';
-            home_path(dest, L"%ls\\.tool-%d", install, i);
-            rmtree(dest);
-            for (wchar_t *q = dest; *q; q++) if (*q == L'/') *q = L'\\';
-            mkdirs(dest);
-            GetSystemDirectoryW(sys, MAX_PATH);
-            swprintf(tarcmd, 2 * MAX_PATH + 64, L"\"%ls\\tar.exe\" -xf \"%ls\" -C \"%ls\"", sys, zip, dest);
-            RunResult tar = run_wait(tarcmd, dest);
-            if (tar.start_error == ERROR_FILE_NOT_FOUND)
-                fail(L"Windows' tar.exe was not found (Windows error 2).\n"
-                     L"Open Command Prompt as administrator and run:\n"
-                     L"DISM /Online /Cleanup-Image /RestoreHealth\n"
-                     L"After DISM succeeds, run:\nsfc /scannow\n"
-                     L"Then restart Windows and run setup again.\n"
-                     L"Archive: %ls\nDestination: %ls", zip, dest);
-            if (tar.start_error) fail(L"Could not start Windows' tar.exe (Windows error %lu).\nArchive: %ls\nDestination: %ls", tar.start_error, zip, dest);
-            if (tar.status_error) fail(L"Could not read Windows' tar.exe exit status (Windows error %lu).\nArchive: %ls\nDestination: %ls", tar.status_error, zip, dest);
-            if (tar.code) {
-                wchar_t detail[512] = L"";
-                if (tar.capture_error) swprintf(detail, 512, L"Could not capture stderr (Windows error %lu).", tar.capture_error);
-                /* Best-effort UTF-8: tar may use an ANSI/OEM code page, or the byte cap may split a sequence. */
-                else MultiByteToWideChar(CP_UTF8, 0, tar.error, -1, detail, 512);
-                wchar_t heading[1024] = L"";
-                swprintf(heading, 1024, L"Unpacking part %d of %d failed: Windows' tar.exe exited with code %lu.\nArchive: %ls\nDestination: %ls\n%ls:\n",
-                         i + 1, nparts, tar.code, zip, dest,
-                         tar.capture_error ? L"Stderr unavailable" : L"Tar stderr excerpt (up to 511 bytes captured)");
-                heading[1023] = 0;
-                /* Keep both paths; the displayed excerpt uses only the space left in fail()'s 1024-wide message. */
-                fail(L"%ls%.*ls", heading, (int)(1023 - wcslen(heading)), detail);
-            }
-            {   /* (the tool's prefix folder, moved in as dest) */
-                wchar_t from[MAX_PATH], wf[260], parent[MAX_PATH];
-                w(p->from, wf, 260);
-                if (strcmp(p->from, "-")) home_path(from, L"%ls\\%ls", dest, wf);
-                else wcscpy(from, dest);
-                for (wchar_t *q = from; *q; q++) if (*q == L'/') *q = L'\\';
-                wcscpy(parent, final_tool);
-                wchar_t *cut = wcsrchr(parent, L'\\');
-                if (cut) *cut = 0, mkdirs(parent);
-                if (!place_tool(from, final_tool)) {
-                    const DWORD e = GetLastError();
-                    if (e == ERROR_ACCESS_DENIED || e == ERROR_SHARING_VIOLATION)
-                        fail(L"Could not set up tool %d of %d (moving %ls, Windows error %lu). Another program is holding the files just unpacked, "
-                             L"often an antivirus scan: run the setup again, and if it happens again allow the folder %ls in it.",
-                             i + 1, nparts, wf, e, g_home.root);
-                    fail(L"Could not set up tool %d of %d (%ls: no %ls in its archive, or a file the builder has already?).", i + 1, nparts,
-                         wdest, wf);
-                }
-                rmtree(dest);
-            }
-        }
         wchar_t staged_exe[MAX_PATH];
         home_path(staged_exe, L"%ls\\%ls", install, wrun);
         for (wchar_t *q = staged_exe; *q; q++) if (*q == L'/') *q = L'\\';
@@ -828,15 +387,8 @@ static DWORD WINAPI work(LPVOID unused) {
             fail(L"Could not finish installing into %ls (Windows error %lu). A preserved repair backup, if restoration was blocked, is beside it as .rollback-*.", final_dir, GetLastError());
         wcscpy(install, final_dir);
         write_small(marker, tag);
-        write_parts(install, parts, nparts);
     }
-    {   /* (a version an older setup installed has no parts.txt: written now, so the next update can move its folders over) */
-        wchar_t have_list[MAX_PATH];
-        home_path(have_list, L"%ls\\parts.txt", final_dir);
-        if (GetFileAttributesW(have_list) == INVALID_FILE_ATTRIBUTES) write_parts(final_dir, parts, nparts);
-    }
-    prune(versions, downloads, tag, parts, nparts);
-    rmtree(downloads);   /* (installed: its zips are not kept; an update moves unchanged folders over instead, reuse_part) */
+    prune(versions, tag);
 
     status(L"Starting the Longshot Builder...");
     wchar_t cmd[4096], dir[MAX_PATH];

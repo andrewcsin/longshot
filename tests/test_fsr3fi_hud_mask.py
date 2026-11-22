@@ -389,11 +389,11 @@ int main() {
 
 
 
-def pixel_fixture():
+def pixel_fixture(source):
     # Use the actual mask expression and the patched FSR shader that consumes it.
-    shader = (ROOT / "gpu/vk/shaders/fg_hud.comp").read_text(encoding="utf-8")
+    shader = (source / "gpu/vk/shaders/fg_hud.comp").read_text(encoding="utf-8")
     alpha = re.search(r"imageStore\(dst, g, vec4\(shown, (.*?)\)\);", shader)[1]
-    tool = ast.parse((ROOT / "scripts/shaders.py").read_text(encoding="utf-8"))
+    tool = ast.parse((source / "scripts/shaders.py").read_text(encoding="utf-8"))
     patches = next(node.value for node in tool.body if isinstance(node, ast.Assign)
                    and any(isinstance(target, ast.Name) and target.id == "FI_PATCHES" for target in node.targets))
     patched = "\n".join(edit.elts[1].value for edits in patches.values for edit in edits.elts
@@ -423,7 +423,7 @@ def main():
                           if m in fg or m not in LAYER_HELPERS)
     with tempfile.TemporaryDirectory(prefix="fsr3fi-hud-mask-") as temp:
         cpp, exe = Path(temp) / "fixture.cpp", Path(temp) / "fixture.exe"
-        cpp.write_text(PREFIX + structs + STUBS + hud + functions + pixel_fixture() + SUFFIX, encoding="utf-8")
+        cpp.write_text(PREFIX + structs + STUBS + hud + functions + pixel_fixture(a.source) + SUFFIX, encoding="utf-8")
         subprocess.run([a.cxx, "-std=c++20", "-O1", "-Wall", "-Wextra", "-Werror", "-Wno-missing-field-initializers",
                         "-Wno-unused-function", "-Wno-unused-parameter", "-pthread", "-I" + str(a.headers), str(cpp),
                         "-o", str(exe)], check=True)

@@ -1006,9 +1006,14 @@ def largest_function(text):
     return max([b - a for a, b in zip(starts, starts[1:])] or [0])
 
 
+# (MB per MB of a lifted file's largest function: 250 was measured before the giant probe; code_024_1.c, a 6.25 MB function in
+# 6.30 MB of C, peaked at 2,946 MB where 400 + 50*6.30 + 250*6.25 = 2,276 (1.29x under). 360 charges 2,963 MB, just over.)
+LARGEST_FUNCTION_MB = 360
+
+
 def mem_need(src):
     """What compiling a file takes at its peak, in MB, a little over. Measured on a cold build (clang 23, x86-64): a chunk of lifted
-    code 0.4 GB + 50 MB per MB of C + 250 MB per MB of its largest function (1.5 GB for 24 MB of small functions, 2.2 GB for a 6 MB
+    code 0.4 GB + 50 MB per MB of C + 360 MB per MB of its largest function (1.5 GB for 24 MB of small functions, 2.9 GB for a 6 MB
     function alone); a hot piece 0.8-1.3 GB whatever its size (-O2, the profile, inlining); the runtime's C files ~0.2 GB, the C++
     files up to ~1 GB"""
     name = os.path.basename(src)
@@ -1017,7 +1022,7 @@ def mem_need(src):
     if name.startswith("code_"):
         with open(src, "rb") as f:
             text = f.read()
-        return int(400 + 50 * len(text) / (1 << 20) + 250 * largest_function(text) / (1 << 20))
+        return int(400 + 50 * len(text) / (1 << 20) + LARGEST_FUNCTION_MB * largest_function(text) / (1 << 20))
     return 1000 if src.endswith(".cpp") else 400
 
 

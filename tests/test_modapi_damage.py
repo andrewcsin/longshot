@@ -27,11 +27,11 @@ typedef struct { ModRt *mod; } lsapi_ctx;
 typedef struct { uint32_t id, generation; } lsapi_handle;
 enum { LSAPI_OK, LSAPI_E_ARGUMENT, LSAPI_E_LIMIT, LSAPI_PERM_ACTORS_WRITE };
 static int play = 1, writable = 1;
-static GameActor target;
+static GameActor target = {.type="Enemy_Octorok"}, source = {.type="Player"};
 static int in_play(lsapi_ctx *ctx) { (void)ctx; return play; }
 static void modrt_message(lsapi_ctx *ctx, const char *fmt, ...) { (void)ctx; (void)fmt; }
 const GameActor *game_actors_find(uint32_t id, uint32_t gen) {
-    return id == 1 && gen == 1 ? &target : NULL;
+    return id == 1 && gen == 1 ? &target : id == 2 && gen == 1 ? &source : NULL;
 }
 int game_actor_can_write(uint32_t id, uint32_t gen, unsigned what) {
     (void)id; (void)gen; (void)what; return writable;
@@ -40,26 +40,31 @@ int game_actor_can_write(uint32_t id, uint32_t gen, unsigned what) {
 '''
 POST = r'''
 int main(void) {
-    ModRt mod; lsapi_ctx ctx = {&mod}; lsapi_handle a = {1, 1}; bool took = false;
-    CHECK(lsapi_impl_actors_damage(&ctx, a, 2, &took) == LSAPI_OK && took);
-    CHECK(lsapi_impl_actors_damage(&ctx, a, 3, &took) == LSAPI_OK && took);
-    CHECK(nqueued == 2 && queued[0].w.damage == 2 && queued[1].w.damage == 3);
+    ModRt mod; lsapi_ctx ctx = {&mod}; lsapi_handle a = {1, 1}, from = {2, 1}; bool took = false;
+    CHECK(lsapi_impl_actors_damage(&ctx, a, 2, from, &took) == LSAPI_OK && took);
+    CHECK(lsapi_impl_actors_damage(&ctx, a, 3, from, &took) == LSAPI_OK && took);
+    CHECK(nqueued == 2 && queued[0].w.damage == 2 && queued[1].w.damage == 3 &&
+          queued[0].w.damage_source_id == 2 && queued[0].w.damage_source_generation == 1);
     GameActorWrite setter = {.id=1, .generation=1, .what=GAME_ACTOR_WRITE_LIFE, .life=7};
     CHECK(queue_write(&ctx, a, &setter) == LSAPI_OK);
     setter.life = 6;
     CHECK(queue_write(&ctx, a, &setter) == LSAPI_OK);
     CHECK(nqueued == 3 && queued[2].w.life == 6 && queued[0].w.damage == 2);
-    for (int i = 3; i < 64; i++) CHECK(lsapi_impl_actors_damage(&ctx, a, 1, &took) == LSAPI_OK && took);
-    CHECK(lsapi_impl_actors_damage(&ctx, a, 1, &took) == LSAPI_E_LIMIT && !took && nqueued == 64);
+    for (int i = 3; i < 64; i++) CHECK(lsapi_impl_actors_damage(&ctx, a, 1, from, &took) == LSAPI_OK && took);
+    CHECK(lsapi_impl_actors_damage(&ctx, a, 1, from, &took) == LSAPI_E_LIMIT && !took && nqueued == 64);
     nqueued = 0;
-    CHECK(lsapi_impl_actors_damage(&ctx, a, 0, &took) == LSAPI_E_ARGUMENT && !took);
-    CHECK(lsapi_impl_actors_damage(&ctx, a, 65536, &took) == LSAPI_E_ARGUMENT && !took);
+    CHECK(lsapi_impl_actors_damage(&ctx, a, 0, from, &took) == LSAPI_E_ARGUMENT && !took);
+    CHECK(lsapi_impl_actors_damage(&ctx, a, 65536, from, &took) == LSAPI_E_ARGUMENT && !took);
+    CHECK(lsapi_impl_actors_damage(&ctx, a, 1, a, &took) == LSAPI_E_ARGUMENT && !took);
+    from.generation = 2;
+    CHECK(lsapi_impl_actors_damage(&ctx, a, 1, from, &took) == LSAPI_OK && !took);
+    from.generation = 1;
     play = 0;
-    CHECK(lsapi_impl_actors_damage(&ctx, a, 1, &took) == LSAPI_OK && !took);
+    CHECK(lsapi_impl_actors_damage(&ctx, a, 1, from, &took) == LSAPI_OK && !took);
     play = 1; writable = 0;
-    CHECK(lsapi_impl_actors_damage(&ctx, a, 1, &took) == LSAPI_OK && !took);
+    CHECK(lsapi_impl_actors_damage(&ctx, a, 1, from, &took) == LSAPI_OK && !took);
     writable = 1; a.generation = 2;
-    CHECK(lsapi_impl_actors_damage(&ctx, a, 1, &took) == LSAPI_OK && !took && !nqueued);
+    CHECK(lsapi_impl_actors_damage(&ctx, a, 1, from, &took) == LSAPI_OK && !took && !nqueued);
     puts("PASS: mod-layer native damage validation, separate requests, setters and limits");
 }
 '''

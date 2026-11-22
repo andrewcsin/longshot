@@ -1,6 +1,6 @@
 {
  "generated": "modapi/generate.py from modapi/schema/*.toml; do not edit",
- "schemaSha256": "dd1a3a227b5b488be517c7e508b21837d9efed4af51270991a109f4122c09e7e",
+ "schemaSha256": "644e586d165c2fb4fdb60905843b7516c7b39d274f41a27c3968901eb472b5af",
  "version": "0.1",
  "modules": [
   {
@@ -8578,6 +8578,17 @@
         "of": {
          "kind": "int"
         }
+       },
+       "variadic": false,
+       "structured": false,
+       "record": null,
+       "optional": false
+      },
+      {
+       "name": "source",
+       "type": {
+        "kind": "handle",
+        "name": "Actor"
        },
        "variadic": false,
        "structured": false,

@@ -420,6 +420,7 @@ const void *volatile hos_actor_writes_table;
 
 typedef struct {
     uint64_t actor, components, life;   /* the actor, and its components and life component when it was queued */
+    uint64_t damage_source;             /* the Player actor credited for a scripted hit */
     uint32_t what, ticket;              /* GAME_ACTOR_WRITE_*; its ticket (tickets[]) */
     int32_t value, damage;              /* the life, or a separate hit */
     float pos[3], rot[9], vel[3];
@@ -642,14 +643,21 @@ static int write_shown(const WriteEntry *e) {
 }
 
 /* A complete internal hit record, passed synchronously to the game's registrar. Type 9 is the internal
-   hit used by the life component itself; attribute 1, credited to Link (flag 1). This flag also means the
+   hit used by the life component itself; attribute 1, credited to a player (flag 1). This flag also means the
    registrar does not need a collision context (x1). No guest pointer to this stack record escapes the call.
    The life apply later in this actor's update performs the subtraction and normal death processing. */
 static int write_damage(Ctx *c, const WriteEntry *e) {
     if (!c || c->x[31] < 0x80 || e->damage < 1 || e->damage > GAME_ACTOR_DAMAGE_MAX) return 0;
     const uint64_t lc = ptr_at(e->components, GAME_ACTOR_LIFE_COMPONENT_AT);
+    const uint64_t source_components = ptr_at(e->damage_source, GAME_ACTOR_COMPONENTS_AT);
+    const uint64_t source_life = ptr_at(source_components, GAME_ACTOR_LIFE_COMPONENT_AT);
     int32_t life = 0;
-    if (!lc || lc != e->life || !game_actor_life_now(e->actor, &life) || life < 1 ||
+    uint64_t source_vtable = 0;
+    char source_type[GAME_RULE_TYPE_NAME];
+    if (!lc || lc != e->life || !e->damage_source ||
+        !game_peek(e->damage_source, &source_vtable, 8) || source_vtable != GAME_ACTOR_VTABLE ||
+        !game_life_type(source_life, source_type, sizeof source_type) || strcmp(source_type, "Player") ||
+        !game_actor_life_now(e->actor, &life) || life < 1 ||
         ptr_at(lc, 0) != GAME_LIFE_VTABLE || ptr_at(lc, GAME_ACTOR_INTERNAL_DAMAGE_AT + 8) != e->actor ||
         !game_guest_at(lc, GAME_ACTOR_INTERNAL_DAMAGE_AT, 0x570)) return 0;
     const uint64_t arg = (c->x[31] - 0x80) & ~0xfULL;
@@ -749,9 +757,12 @@ int game_actors_writes(const GameActorWrite *w, int n) {
         if (!address || !w[k].what || (w[k].what & ~GAME_ACTOR_WRITE_ALL) ||
             !(components = ptr_at(address, GAME_ACTOR_COMPONENTS_AT)))
             continue;
+        const GameActor *source = NULL;
         if ((w[k].what & GAME_ACTOR_WRITE_DAMAGE) &&
             (w[k].what != GAME_ACTOR_WRITE_DAMAGE || w[k].damage < 1 || w[k].damage > GAME_ACTOR_DAMAGE_MAX ||
-             !w[k].id || !game_actor_can_write(w[k].id, w[k].generation, GAME_ACTOR_WRITE_DAMAGE))) continue;
+             !w[k].id || !(source = game_actors_find(w[k].damage_source_id, w[k].damage_source_generation)) ||
+             strcmp(source->type, "Player") ||
+             !game_actor_can_write(w[k].id, w[k].generation, GAME_ACTOR_WRITE_DAMAGE))) continue;
         life = ptr_at(components, GAME_ACTOR_LIFE_COMPONENT_AT);
         int slot = -1, free_slot = -1;
         for (int i = 0; i < GAME_ACTOR_WRITES_MAX && slot < 0; i++) {
@@ -771,7 +782,8 @@ int game_actors_writes(const GameActorWrite *w, int n) {
         }
         WriteEntry *e = &pending[slot].e;
         if (w[k].what & GAME_ACTOR_WRITE_LIFE) e->what |= GAME_ACTOR_WRITE_LIFE, e->value = w[k].life;
-        if (w[k].what & GAME_ACTOR_WRITE_DAMAGE) e->what |= GAME_ACTOR_WRITE_DAMAGE, e->damage = w[k].damage;
+        if (w[k].what & GAME_ACTOR_WRITE_DAMAGE)
+            e->what |= GAME_ACTOR_WRITE_DAMAGE, e->damage = w[k].damage, e->damage_source = source->address;
         if (w[k].what & GAME_ACTOR_WRITE_POS) e->what |= GAME_ACTOR_WRITE_POS, memcpy(e->pos, w[k].pos, sizeof e->pos);
         if (w[k].what & GAME_ACTOR_WRITE_ROT) e->what |= GAME_ACTOR_WRITE_ROT, memcpy(e->rot, w[k].rot, sizeof e->rot);
         if (w[k].what & GAME_ACTOR_WRITE_VEL) e->what |= GAME_ACTOR_WRITE_VEL, memcpy(e->vel, w[k].vel, sizeof e->vel);

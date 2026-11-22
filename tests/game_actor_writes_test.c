@@ -440,6 +440,8 @@ int main(void) {
     GameActorWrite hits[2] = {life_write(10, 0), life_write(10, 0)};
     hits[0].what = hits[1].what = GAME_ACTOR_WRITE_DAMAGE;
     hits[0].damage = 2, hits[1].damage = 3;
+    hits[0].damage_source_id = hits[1].damage_source_id = of(3)->id;
+    hits[0].damage_source_generation = hits[1].damage_source_generation = of(3)->generation;
     CHECK(game_actors_writes(hits, 2) == 2 && damage_calls == 0);
     updated(10);
     CHECK(damage_calls == 2 && damage_total == 5 && get32(LIFE_AT(10)) == 8);

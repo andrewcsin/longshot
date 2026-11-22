@@ -85,9 +85,10 @@ in the repository beyond function names, offsets and the masked words of each si
 
 ### Registering scripted damage
 
-`actors.damage(actor, amount)` queues an independent request, taken once at the actor's update through the
+`actors.damage(actor, amount, source)` queues an independent request, taken once at the actor's update through the
 `actors.writes` table. Unlike setters, hits never merge with a waiting request: two calls mean two registrations.
-A ticket claimed by a worker stays reserved until that worker completes the native call.
+A ticket claimed by a worker stays reserved until that worker completes the native call. `source` is a listed
+`Player` actor; its handle is retained with the request and its address is checked again on the worker before the call.
 
 The native registrar is `f_804a58d0`, with the life component's internal damage object (`life + 0x1338`) as x0,
 zero as x1, and a 0x28-byte record as x2. The record contains amount at +0, internal type 9 at +0x14, attribute 1
@@ -96,9 +97,12 @@ collision-context check returns without following x1. Its record insertion copie
 stack record is used only synchronously. The registration updates internal hit state; the regular life apply later
 in the same actor update applies damage rules and subtracts health. The host never sets life or requests deletion.
 
-This is direct scripted damage credited to Link, not a reconstructed weapon collision. It does not supply a
-shield intersection, hit location, external attacker link or weapon-specific reaction. Damage amounts are bounded
-to 1..65535. Player targets, dead targets, stale handles, changed components, and invalid stacks are refused.
+This is direct scripted damage credited to the supplied player, not a reconstructed weapon collision. It does not
+supply a shield intersection, hit location, external attacker link or weapon-specific reaction. Damage amounts are bounded
+to 1..65535. Player targets, dead targets, stale target or source handles, non-player sources, changed components,
+and invalid stacks are refused. The retained source makes the API ready for multiplayer routing, but the native
+record still carries only the game's player-attribution flag; actor-specific reactions need the external-attacker
+link to be traced and tested with co-op.
 
 Local Windows game run, 2026-11-21: a spawned red Tektite on Death Mountain Trail took a nonlethal hit from 2 to 1,
 then a lethal hit to 0. Both `damaged` events reported sourceKind `player`; `died` fired, a green rupee appeared,

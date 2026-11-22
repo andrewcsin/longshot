@@ -30,11 +30,12 @@ update.on(() => {
     } }).then((made) => { key = made; phase = made ? 2 : -1; log.info(`native probe spawned ${made}`); });
   }
   const target = key ? list({ key })[0] : null;
-  if (phase === 2 && target && target.life !== null && target.life > 1) {
+  const source = list({ type: "Player", limit: 1 })[0];
+  if (phase === 2 && target && source && target.life !== null && target.life > 1) {
     before = target.life;
-    if (target.actor.damage(1)) { phase = 3; log.info(`native probe submitted nonlethal, life ${before}`); }
+    if (target.actor.damage(1, source.actor)) { phase = 3; log.info(`native probe submitted nonlethal, life ${before}`); }
   } else if (phase === 3 && target && target.life !== null && target.life < before) {
     log.info(`native probe nonlethal life ${target.life}, expected ${before - 1}`);
-    if (target.actor.damage(65535)) { phase = 4; log.info("native probe submitted lethal"); }
+    if (source && target.actor.damage(65535, source.actor)) { phase = 4; log.info("native probe submitted lethal"); }
   }
 });

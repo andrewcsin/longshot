@@ -572,16 +572,24 @@ static lsapi_status queue_checked(lsapi_ctx *ctx, lsapi_handle actor, const Game
     return st;
 }
 
-lsapi_status lsapi_impl_actors_damage(lsapi_ctx *ctx, lsapi_handle actor, int64_t amount, bool *out) {
+lsapi_status lsapi_impl_actors_damage(lsapi_ctx *ctx, lsapi_handle actor, int64_t amount, lsapi_handle source,
+                                      bool *out) {
     *out = false;
     if (amount < 1 || amount > GAME_ACTOR_DAMAGE_MAX) {
         modrt_message(ctx, "damage is 1 to %d quarter hearts", GAME_ACTOR_DAMAGE_MAX);
         return LSAPI_E_ARGUMENT;
     }
+    const GameActor *from = game_actors_find(source.id, source.generation);
+    if (from && strcmp(from->type, "Player")) {
+        modrt_message(ctx, "damage source is a Player actor");
+        return LSAPI_E_ARGUMENT;
+    }
+    if (!from) return LSAPI_OK;
     GameActorWrite w;
     memset(&w, 0, sizeof w);
     w.id = actor.id, w.generation = actor.generation;
     w.what = GAME_ACTOR_WRITE_DAMAGE, w.damage = (int32_t)amount;
+    w.damage_source_id = source.id, w.damage_source_generation = source.generation;
     return queue_checked(ctx, actor, &w, out);
 }
 

@@ -242,7 +242,9 @@ static void make_dirs(const char *path) {   /* every parent of path */
 /* ---- handles: a FileHandle / DirectoryHandle is one pointer-sized value; ours are table indices + 1 ----------- */
 typedef struct { char name[HOS_FS_PATH]; int is_dir; uint64_t size; } ExtraEntry;   /* (a listed folder's mod-only entries) */
 typedef struct {
-    HANDLE h; int writable; HANDLE find; WIN32_FIND_DATAA fd; int find_done, is_dir; char pat[HOS_FS_PATTERN];
+    /* (path: a file handle's own path, for the trace; pat: a directory handle's find pattern, which is longer than a path) */
+    HANDLE h; int writable; HANDLE find; WIN32_FIND_DATAA fd; int find_done, is_dir;
+    char path[HOS_FS_PATH]; char pat[HOS_FS_PATTERN];
     ExtraEntry *extras; int nextras, extra_pos;
     Save *save; char relative[HOS_FS_PATH]; int written;
 } Handle;

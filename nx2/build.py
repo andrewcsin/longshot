@@ -1681,6 +1681,11 @@ def compile_one(job):
     stamp = obj + ".sha1"
     if os.path.exists(obj) and os.path.exists(stamp) and open(stamp).read() == key:
         return src, 0.0, None
+    if os.path.exists(stamp):
+        # (it no longer vouches for the object, which is replaced below: linked from the cache, or compiled. A build that
+        # stops after the object is replaced and before its new stamp is written would leave the new object under this
+        # stamp, which matches again once the edit is reverted, and the check above would take that object)
+        os.remove(stamp)
     cached = os.path.join(OBJ_CACHE, key + ".o")
     if os.path.exists(cached):   # (the same source and flags built for the other target)
         if os.path.exists(obj):
@@ -1714,6 +1719,13 @@ def compile_one(job):
     if any(f.startswith("-DLONGSHOT_SPLIT_GIANTS=") for f in fl):   # (LONGSHOT_SPLIT_GIANTS: a copy with the giants cut, if any)
         import split_giants
         c_src = split_giants.compile_copy(src, obj, fl)
+    if os.path.exists(obj):
+        # (the compiler is run on a new file: the object may be a hard link to its cache entry (cache_put, or a link from
+        # the cache above in an earlier build), to the object store's (nx2/object_store.py) and to a pack base's
+        # (scripts/devtools/packs.py link_objects), and a compiler that writes its -o in place (clang's assembler for a .S,
+        # for one) would write through it: every entry kept under the old key would become the new object, and a build
+        # back at that key (an edit reverted, another pack or base) would link the wrong one)
+        os.remove(obj)
     lease = GATE.enter(c_src) if GATE else None
     t = time.time()
     try:

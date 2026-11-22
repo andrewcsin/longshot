@@ -420,6 +420,7 @@ def check_sources(s):
         bad.append("vk_menu.cpp: no threaded_choice(), the row resolved once")
     for need in ("static const threaded::Choice choice = [] {", "menu_init();", "const unsigned cpus = usable_cpus(), cores = usable_cores();",
                  "threaded::choose(opts.threaded_rendering, cores, unsafe != nullptr)",
+                 'const char* capture = getenv("RX_VK_CAPTURE");',
                  'capture && atoi(capture) == 0 ? "RX_VK_CAPTURE" :', '"RX_VK_LOW_SPEC"',
                  '"RX_VK_DUMP"', '"RX_VK_BENCH"', "if (threaded::auto_picked(c) && !pools_mirrored()) {",
                  "c = threaded::Choice{false, false, threaded::Why::AutoUnsafe};",
@@ -616,6 +617,8 @@ BROKEN = [
      "threaded::choose(opts.threaded_rendering, cpus, unsafe != nullptr)", "source"),
     ("the capture's test inverted (Auto on with the capture off)", "menu", "capture && atoi(capture) == 0 ?",
      "capture && atoi(capture) != 0 ?", "source"),
+    ("the capture's switch not read", "menu", 'const char* capture = getenv("RX_VK_CAPTURE");',
+     "const char* capture = nullptr;", "source"),
     ("the mirrors not asked", "menu", "if (threaded::auto_picked(c) && !pools_mirrored()) {",
      "if (false && !pools_mirrored()) {", "source"),
     ("the menu's recorder half from the render thread", "menu",

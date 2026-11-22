@@ -29,8 +29,9 @@ the texture threads.
 
 ## Who records
 
-The render thread replays every command buffer; from 4 cores (`threaded::kAutoCores`) the recorder thread makes
-the driver's calls for it.
+The render thread replays every command buffer; from 4 cores (`threaded::kAutoCores`), where Auto's mode is safe (a
+discrete GPU's mirrored pools, the capture on: `vk_menu.cpp` `threaded_choice`), the recorder thread makes the driver's
+calls for it.
 
 - **The recorder thread** (`RX_VK_RECORDER=thread`) takes the replay's Vulkan calls as packets through a ring and makes
   them in order. It was removed on 2026-11-19 and brought back the same day: without it the render thread makes every one
@@ -171,8 +172,9 @@ Elsewhere the call returns at once and the thread costs a hand-off.
 
 The log lines, in the order they come:
 
-- `vk: Threaded rendering: ...` at the start: the row, Auto's tier, and the cores and logical processors it counted
-  (`Auto: on, the render thread and the recorder thread (...)`, or `Auto: off (...)` with why).
+- `vk: Threaded rendering: ...` at the start: the row, Auto's tier and why, and the cores and logical processors it
+  counted, but for a run where the mode is not safe (`Auto: on, the render thread and the recorder thread (4 cores of 8
+  logical processors)`, `Auto: off (2 cores of 4 logical processors; ...)`, `Auto: off (not safe on this run: ...)`).
 - `vk: presenter thread: each present made on a thread of its own once its copy is done`, and `vk: the presenter thread
   waits for its presents to be shown: yes (VK_KHR_present_wait)` or `no`. Every 600 presents: `vk: presenter thread: the
   copy's fence X ms, the present Y ms`, with how long after it the frame was shown under FIFO.

@@ -30,11 +30,12 @@
 // left CPUs of 6 to 11 cores without SMT serial and counted a 4-core, 8-thread CPU (a Steam Deck) as 8: it is 4 here.
 //
 // That table is from before the threads were rewritten (#1763, 20 Nov) and before the recorder took whole parts, ended and
-// submitted them, and slept after a short spin instead of spinning (#1866, 21 Nov). On that code (22 Nov 2026, main
-// dd5ffe6a; a Ryzen 7 5700X3D, 8 cores / 16 threads, held to 4 of its cores by the process's affinity mask: masks of an
-// 8-core CPU, not 4-core CPUs; an RX 9070 XT on AMD's 26.11.2; Hyrule Field turning, uncapped; three alternating pairs,
-// medians, a diagnostic result) the recorder thread beside the render thread was the faster on 4 cores, with and without
-// their SMT siblings, and no tier is left for the render thread alone:
+// submitted them, and waited on its ring after a 10 us spin where it had spun 20-200 us (#1866, 21 Nov). On that code
+// (22 Nov 2026, main dd5ffe6a; a Ryzen 7 5700X3D, 8 cores / 16 threads, held to 4 of its cores by the process's affinity
+// mask: masks of an 8-core CPU, not 4-core CPUs; an RX 9070 XT on AMD's 26.11.2; Hyrule Field turning, the frame rate held
+// only by HOS_FPS_MAX=240, with a fixed light GPU load beside the game; three alternating pairs, medians, a diagnostic
+// result) the recorder thread beside the render thread was the faster on 4 cores, with and without their SMT siblings, and
+// no tier is left for the render thread alone:
 //
 //   mask                   the render thread alone      the render thread and the recorder thread
 //   4 cores, 8 threads     64.6 fps, p99 23.1 ms        78.7 fps, p99 18.6 ms

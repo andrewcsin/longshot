@@ -13,9 +13,15 @@ compiled against a model of a presentation engine that hands an image back at on
 Windows), with a clock that the frames and the waits move. Each platform's side of the source's _WIN32 lines is compiled on
 its own. Checked:
 
+The engine also takes a held image over into a swapchain made with the one before handed over (oldSwapchain, the same image
+count): #1482 again on nightly-745, after #2083's remake, where the new swapchain's first image was held at once with the
+game in front, until F11 went through a 1280x720 swapchain. A fresh swapchain (create_swapchain_fresh) takes none.
+
 - a hold the system ends itself (the window hidden under a second): no swapchain made again for it;
-- #1482: the window seen again but the held image never let go: the swapchain is made again within 1.5 s of the hold, with
-  the presenter drained and the queue's lock held, and the frames are copied again after it, one each present;
+- #1482: the window seen again but the held image never let go: the swapchain is made again fresh within 1.5 s of the
+  hold (Windows: at once when the game window is back in front, a frame copied within 100 ms), with the presenter drained
+  and the queue's lock held, and the frames are copied again after it, one each present;
+- a hold with the game in front all along (a hitch, an overlay), its image never let go: a fresh swapchain within 1.5 s;
 - the window hidden 20 s: the swapchain made again a few times, further apart each time (at most 4 s), not at every present;
   frames shown within 5 s of the window being seen again;
 - a swapchain that cannot be made (a window with no size): not tried again at every present.
@@ -96,23 +102,33 @@ struct Lost {};
 // shown would let it go, and none is) ----
 constexpr int kImages = 4;
 bool shown = true;
-int next_image = 0, submits = 0, remakes = 0, remake_tries = 0;
+bool front = true;   // (the game window in front: GetForegroundWindow, Windows)
+bool app_window_in_front() { return front; }
+int next_image = 0, submits = 0, remakes = 0, remake_tries = 0, fresh_remakes = 0;
 bool remake_fails = false;   // (create_swapchain makes none: a window with no size)
+// (#1482 on nightly-745, after #2083: a swapchain made with the one before handed over (oldSwapchain) at the same image
+// count took over its image never let go. The new one's first image was held again at once, with the game in front, until F11
+// made a 1280x720 one, which cannot take it. A fresh one (the one before let go first, another image count) takes none)
+bool carried = false;
 std::vector<VkFence> signaled, in_use;
 uint64_t next_fence = 500;
 template<class T> bool has(const std::vector<T>& v, T x) { for (T y : v) if (y == x) return true; return false; }
 template<class T> void drop(std::vector<T>& v, T x) { for (size_t i = 0; i < v.size(); i++) if (v[i] == x) { v.erase(v.begin() + (long)i); return; } }
 void engine_lets_go() { for (VkFence f : in_use) signaled.push_back(f); in_use.clear(); }
-bool create_swapchain(uint32_t, uint32_t) {
+bool remake(bool fresh) {
     ++remake_tries;
     if (!drained) problem("the swapchain made again with the presenter not drained first");
     if (!dev.present_mu.held) problem("the swapchain made again without the queue's lock");
     if (remake_fails) return false;
     ++remakes;
+    if (fresh) ++fresh_remakes;
+    carried = !fresh && !in_use.empty();   // (an image never let go, handed over with its swapchain)
     dev.swapchain_generation++, dev.swapchain++, next_image = 0;
     in_use.clear();   // (the old swapchain's images: never let go, their fences never signaled)
     return true;
 }
+bool create_swapchain(uint32_t, uint32_t) { return remake(false); }
+bool create_swapchain_fresh(uint32_t, uint32_t) { return remake(true); }
 VkResult vkAcquireNextImageKHR(int, VkSwapchainKHR sc, uint64_t, VkSemaphore, VkFence fence, uint32_t* index) {
     drained = false;
     if (sc != dev.swapchain) problem("an acquire on a swapchain made again since");
@@ -120,7 +136,8 @@ VkResult vkAcquireNextImageKHR(int, VkSwapchainKHR sc, uint64_t, VkSemaphore, Vk
         problem("the acquire's fence is signaled or still in use (VUID-vkAcquireNextImageKHR-fence-01287)");
     *index = (uint32_t)next_image;
     next_image = (next_image + 1) % kImages;
-    if (shown) signaled.push_back(fence);
+    if (carried) carried = false, in_use.push_back(fence);   // (the image taken over: never let go, seen or not)
+    else if (shown) signaled.push_back(fence);
     else in_use.push_back(fence);
     return VK_SUCCESS;
 }
@@ -166,24 +183,27 @@ int main() {
     // 1. the window seen: a copy each present, no swapchain made again
     for (int i = 0; i < 10; i++) step();
     if (submits != 10 || remake_tries) problem("the window seen: not one copy each present, or a swapchain made again");
-    // 2. a hold the system ends itself: hidden 0.5 s, then the image let go
-    shown = false;
+    // 2. a hold the system ends itself: behind another window 0.5 s, then in front with the image let go: no remake
+    shown = false, front = false;
     for (int64_t t0 = now_ns; now_ns - t0 < 500 * kMs;) step();
-    shown = true;
+    shown = true, front = true;
     engine_lets_go();
     if (until_copied(100 * kMs) < 0) problem("the held image let go: no copy after it");
     if (remake_tries) problem("a hold the system ended itself within a second made the swapchain again");
-    // 3. #1482: hidden (Alt+Tab), then seen again, the held image never let go
-    shown = false;
+    // 3. #1482: behind another window (Alt+Tab) 0.3 s, then in front again, the held image never let go
+    shown = false, front = false;
     const int64_t hold_t0 = now_ns;
-    step();
-    const int s3 = submits;
-    shown = true;   // (in front again: new images let go at once, the held one never)
+    for (int64_t t0 = now_ns; now_ns - t0 < 300 * kMs;) step();
+    shown = true, front = true;   // (in front again: new images let go at once, the held one never)
     const int64_t took = until_copied(3000 * kMs);
     if (took < 0)
-        problem("the window seen again, its held image never let go: no frame copied in 3 s, the picture frozen until the "
-                "swapchain is made again by hand (F11, #1482)");
+        problem("in front again, the held image never let go: no frame copied in 3 s, the picture frozen until F11 made "
+                "the swapchain again (#1482: a remake that hands the old swapchain over takes its held image with it)");
     else {
+        // (Windows: made fresh as the game window comes back in front, not after the hold's 1 s; Linux: after the 1 s)
+        if (kWindows && took > 100 * kMs)
+            problem("back in front with an image held: no frame copied within 100 ms (the swapchain waited for the hold's "
+                    "1 s instead of being made fresh at once)");
         if (now_ns - hold_t0 > 1500 * kMs) problem("the swapchain made again more than 1.5 s after the hold began");
         if (remakes != 1) problem("not one swapchain made again for the hold");
         if (!remake_lines) problem("the swapchain made again for a hold without a log line saying so");
@@ -191,19 +211,30 @@ int main() {
         for (int i = 0; i < 10; i++) step();
         if (submits != s + 10) problem("after the swapchain was made again: not one copy each present");
     }
-    (void)s3;
-    // 4. hidden 20 s: a few remakes, further apart; then seen again, frames shown within 5 s
+    // 3b. a hold with the game in front all along (a hitch in full screen, an overlay), its image never let go: a fresh
+    // swapchain after the hold's 1 s, frames after it
     shown = false;
+    const int64_t hitch_t0 = now_ns;
+    step();
+    shown = true;
+    if (until_copied(3000 * kMs) < 0)
+        problem("a hold with the game in front, its image never let go: no frame copied in 3 s (the remake took the held "
+                "image over)");
+    else if (now_ns - hitch_t0 > 1500 * kMs)
+        problem("a hold with the game in front: the swapchain made again more than 1.5 s after it began");
+    for (int i = 0; i < 5; i++) step();
+    // 4. behind another window 20 s: a few remakes, further apart; then in front again, frames shown within 5 s
+    shown = false, front = false;
     const int r4 = remakes, t4 = remake_tries;
     for (int64_t t0 = now_ns; now_ns - t0 < 20000 * kMs;) step();
     const int made = remakes - r4;
     if (remake_tries - t4 > 7) problem("the window hidden 20 s: the swapchain made again more than 7 times (not kept apart)");
     if (made < 3) problem("the window hidden 20 s: the swapchain made again fewer than 3 times");
-    shown = true;
+    shown = true, front = true;
     if (until_copied(5000 * kMs) < 0) problem("the window seen again after 20 s hidden: no frame in 5 s");
     for (int i = 0; i < 5; i++) step();
     // 5. a swapchain that cannot be made: not tried at every present
-    shown = false;
+    shown = false, front = false;
     remake_fails = true;
     const int t5 = remake_tries;
     for (int64_t t0 = now_ns; now_ns - t0 < 5000 * kMs;) step();
@@ -211,8 +242,8 @@ int main() {
     if (remake_tries == t5) problem("a held image never let go: no swapchain asked for in 5 s");
     if (problems) return 1;
     std::printf("PASS (%s): a hold the system ends itself left as it is; a held image never let go makes the swapchain again "
-                "within 1.5 s, frames copied after it; remakes kept apart while hidden; a failed remake not retried at "
-                "each present\n", PLATFORM);
+                "fresh within 1.5 s (Windows: at once when the game is back in front), frames copied after it; remakes kept "
+                "apart while hidden; a failed remake not retried at each present\n", PLATFORM);
     return 0;
 }
 '''
@@ -236,7 +267,8 @@ def fixture(replay, windows):
     helpers = between(replay, "static VkFence acquire_fence = VK_NULL_HANDLE;", "void present_image(VkImage src,")
     body = (FIXTURE_TAIL.replace("@@ACQUIRE@@", platform_side(acquire, windows))
             .replace("@@SUBMIT@@", platform_side(submit, windows)))
-    return ('#define PLATFORM "%s"\n' % ("Windows" if windows else "Linux") + FIXTURE_HEAD
+    return ('#define PLATFORM "%s"\nconstexpr bool kWindows = %s;\n' % ("Windows" if windows else "Linux",
+                                                                      "true" if windows else "false") + FIXTURE_HEAD
             + platform_side(helpers, windows) + body)
 
 

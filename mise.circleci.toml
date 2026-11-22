@@ -1,0 +1,5 @@
+# CircleCI's own tools, opt in: only for a change to .circleci/ (its manual check, docs/dev/reference/ci.md).
+# `MISE_ENV=circleci mise install`, then `MISE_ENV=circleci pre-commit run --hook-stage manual circleci-config-validate`.
+[tools]
+"github:CircleCI-Public/circleci-cli" = "1.14.0"
+"github:open-policy-agent/conftest" = "0.71.1"   # (the orb's policies: no secrets on a job that runs a pull request's code)

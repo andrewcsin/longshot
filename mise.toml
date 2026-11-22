@@ -11,13 +11,10 @@ run = "python3 -I scripts/setup.py"
 
 [tools]
 python = "3.12.15"
-node = "22.12.0"
 # The Aqua provider has no Windows build; PyPI gives every platform the same pinned pre-commit.
 "pypi:pre-commit" = "4.0.1"
 "pypi:ruff" = "0.12.0"   # (ruff.toml; pre-commit runs it on changed Python)
 "github:rhysd/actionlint" = "1.7.12"
-"github:open-policy-agent/conftest" = "0.71.1"
-"github:CircleCI-Public/circleci-cli" = "1.14.0"
 "github:koalaman/shellcheck" = "0.10.0"
 # glslang 16.6.0 linux x86_64 tarball (checksum in test-deps-linux and [tasks.test-deps]); no arm64 release.
 

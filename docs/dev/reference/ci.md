@@ -53,7 +53,9 @@ After 14 days with no push the label is removed.
 
 **Contexts** (secrets): `release-signing`, `forgejo-bot`, `cloudflare-prod`, `forgejo-comment`.
 
-**Checking a change to the config:** `MB_ORB_DIR=<a checkout of MagicBeanDev/orb> pre-commit run --hook-stage manual circleci-config-validate`.
+**Checking a change to the config:** its tools (the CircleCI CLI and conftest) are opt in, in `mise.circleci.toml`:
+`MISE_ENV=circleci mise install` once, then `MISE_ENV=circleci MB_ORB_DIR=<a checkout of MagicBeanDev/orb> pre-commit run
+--hook-stage manual circleci-config-validate`.
 
 ## Forgejo Actions
 

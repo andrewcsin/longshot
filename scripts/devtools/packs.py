@@ -96,7 +96,8 @@ NO_MODULE = ("docs/", "tests/", ".github/", ".forgejo/", ".claude/")   # (.forge
 # (what else no build reads: CI's settings, the website, the tasks, nx2/'s checks (nx2/test_*.py) and the developer tools that
 # neither the build nor the environment dev.py gives it runs or opens. tests/test_dev_packs.py test_not_built checks that no file
 # of the build names one)
-NOT_BUILT = (".circleci/", ".chunk/", "website/", "mise.toml", "mise.lock", "cliff.toml", ".pre-commit-config.yaml", ".gitignore",
+NOT_BUILT = (".circleci/", ".chunk/", "website/", "mise.toml", "mise.lock", "mise.circleci.toml", "mise.circleci.lock",
+             "cliff.toml", ".pre-commit-config.yaml", ".gitignore",
              "scripts/profiling/", "scripts/tours/", "scripts/screenshots/", "scripts/coverage/", "scripts/devtools/home.py",
              "scripts/devtools/procs.py", "scripts/perf.py", "scripts/shaders.py", "scripts/flash.py", "scripts/longshot_ctl.py",
              "scripts/longshot_bridge.py", "scripts/longshot_saves.py", "scripts/memtour.py", "scripts/pipeline_tour.py",

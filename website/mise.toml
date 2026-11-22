@@ -1,0 +1,4 @@
+# The website's own tools, only for work in website/ (`npm ci`, `npm run dev`, scripts/website_check.sh): `mise install`
+# here. package.json's engines asks for this Node or newer; CI's runners bring their own.
+[tools]
+node = "22.23.4"

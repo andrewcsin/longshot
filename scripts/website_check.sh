@@ -8,6 +8,8 @@ if [ ! -f package.json ]; then
   echo "website_check: no website/ here, nothing to check"
   exit 0
 fi
+# (website/mise.toml's Node when mise is here, as `mise run ci` runs this from the root; else the PATH's, as CI's runners)
+npm() { if command -v mise > /dev/null; then mise exec -- npm "$@"; else command npm "$@"; fi; }
 npm ci --no-audit --no-fund
 npm run build   # (check-site.ts reads dist/)
 npm run check

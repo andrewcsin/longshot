@@ -6,7 +6,8 @@ The game build is independent of this directory. Production deploys from main th
 
 ## Local preview
 
-Use Node 22.23.4 or newer with the pinned lockfile. From `website/`:
+Use Node 22.23.4 or newer (`mise install` in `website/` gets it, from `website/mise.toml`) with the pinned lockfile.
+From `website/`:
 
 ```sh
 npm ci

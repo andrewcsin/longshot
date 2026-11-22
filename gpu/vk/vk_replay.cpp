@@ -59,6 +59,7 @@
 #include "vk_colour_vision.h"
 
 #include "vk_internal.h"
+#include "vk_live.h"   // (the switches that change during a run)
 #ifndef LONGSHOT_ENV_H   // (env_on: the switches' one rule)
 #include "longshot_env.h"
 #endif
@@ -437,8 +438,27 @@ uint64_t time_left(uint64_t timeout_ns, uint64_t spent) { return timeout_ns == U
 // Default 2000: the game polls many times a frame, and each poll that flushed was a whole command submission, the cost
 // batching is there to avoid. RX 7800 XT, RADV, Kokiri: 525 -> 67 poll flushes per 120 presents, 38 -> 42.5 fps; issues
 // 413, 528)
+/// (RX_VK_BATCH_MAX=<command buffers>: a submit held beside this many sends them all; worked out again after an apply,
+/// vk_live.h: a lower one sends what is held at the next submit)
+static size_t batch_max() {
+    static std::atomic<size_t> cap{32};
+    static unsigned seen;
+    if (const unsigned g = vk_sw_due(&seen)) {
+        const char* e = vk_sw_env("RX_VK_BATCH_MAX");
+        cap.store(e ? (size_t)std::max(1, atoi(e)) : 32, std::memory_order_relaxed);
+        vk_sw_seen(&seen, g);
+    }
+    return cap.load(std::memory_order_relaxed);
+}
 void queue_flush_poll() {
-    static const int64_t us = getenv("RX_VK_BATCH_POLL_US") ? atoll(getenv("RX_VK_BATCH_POLL_US")) : 2000;
+    static std::atomic<int64_t> poll_us{2000};   // (worked out again after an apply, vk_live.h: each poll asks it)
+    static unsigned poll_seen;
+    if (const unsigned g = vk_sw_due(&poll_seen)) {
+        const char* e = vk_sw_env("RX_VK_BATCH_POLL_US");
+        poll_us.store(e ? atoll(e) : 2000, std::memory_order_relaxed);
+        vk_sw_seen(&poll_seen, g);
+    }
+    const int64_t us = poll_us.load(std::memory_order_relaxed);
     if (!pend_held.load(std::memory_order_acquire)) return;   // (nothing held: nothing to send, the mutex not taken)
     rec::Settled settled;   // (RX_VK_RECORDER_PARTS: a poll sends what is held, and waits for no part the recorder has yet to hold)
     std::lock_guard lk(dev.present_mu);
@@ -1104,8 +1124,7 @@ void submit_recording(Recording& r, bool signal_value = true, uint64_t signal_at
         r.batch = batch_next;
         r.submitted = true;
         // (RX_VK_BATCH_MAX=<command buffers>: held at most this many, default 32)
-        static const size_t cap = getenv("RX_VK_BATCH_MAX") ? (size_t)std::max(1, atoi(getenv("RX_VK_BATCH_MAX"))) : 32;
-        if (pend.cbs.size() >= cap) flush_reason = FR_CAP, queue_flush_locked();
+        if (pend.cbs.size() >= batch_max()) flush_reason = FR_CAP, queue_flush_locked();
         if (!pend.cbs.empty() && batch_gpu_idle()) flush_reason = FR_OTHER, queue_flush_locked();   // (the GPU idle: batch_gpu_idle)
         return;
     }
@@ -1159,8 +1178,7 @@ void part_submit(const PartSubmit& s) {
             if (s.seq) pend.rec = std::max(pend.rec, s.seq);
             r.batch = batch_next;
             r.submitted = true;
-            static const size_t cap = getenv("RX_VK_BATCH_MAX") ? (size_t)std::max(1, atoi(getenv("RX_VK_BATCH_MAX"))) : 32;
-            if (pend.cbs.size() >= cap) flush_reason = FR_CAP, queue_flush_locked();
+            if (pend.cbs.size() >= batch_max()) flush_reason = FR_CAP, queue_flush_locked();
             if (!pend.cbs.empty() && batch_gpu_idle()) flush_reason = FR_OTHER, queue_flush_locked();   // (the GPU idle: batch_gpu_idle)
             // (a wait that gave up on the parts before this one was held: its flush may have found nothing, and it waits for this)
             if (!pend.cbs.empty() && rec::take_flush_owed()) flush_reason = FR_WAIT, queue_flush_locked();

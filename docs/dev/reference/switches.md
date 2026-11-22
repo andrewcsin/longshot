@@ -56,8 +56,11 @@ change during a run, through the [control bridge](control-bridge.md#switch_list-
 `switch_set` gives one a value, `switch_apply` makes it the one the game reads. No restart, nothing rebuilt: a switch is
 listed only when what it decides is decided again at each use (a wait, a present, a lookup). Its readers keep their value
 as before and work it out again after an apply ([`host/switch_store.h`](../../../host/switch_store.h): `hos_sw_env` for the
-text, `hos_sw_due` and `hos_sw_seen` around the kept value). `HOS_AB` alternates a listed switch by setting and applying
-its value, with no reader asking `hos_ab_value`.
+text, `hos_sw_due` and `hos_sw_seen` around the kept value; the renderer's through
+[`gpu/vk/vk_live.h`](../../../gpu/vk/vk_live.h): `vk_sw_env`, `vk_sw_due`, `vk_sw_seen`, which read the host's store through
+`MkwVkHost`). A renderer switch is listed only when every use stands alone (a draw's bind, a poll, a budget at a pass): a
+change reaches each reader at its next use, wherever in a frame that is, so a frame may draw with both values. `HOS_AB`
+alternates a listed switch by setting and applying its value, with no reader asking `hos_ab_value`.
 
 To list a switch, move its reads to the store and add its line. `tests/test_switch_store.py` fails on a listed switch read
 anywhere outside the store, and on one with no row here.

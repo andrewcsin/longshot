@@ -39,7 +39,7 @@ class TargetImagePoolTests(unittest.TestCase):
                      "VK_IMAGE_USAGE_COLOR_ATTACHMENT_BIT", "VK_IMAGE_USAGE_DEPTH_STENCIL_ATTACHMENT_BIT"):
             self.assertIn(part, rule, part)
         cap = block(self.tex, "uint64_t pool_cap()")
-        self.assertIn('getenv("RX_VK_TARGET_POOL_MB")', cap)
+        self.assertIn('vk_sw_env("RX_VK_TARGET_POOL_MB")', cap)   # (it changes during a run: gpu/vk/vk_live.h)
         self.assertIn("target_pool::default_mb(vram_usage(&used, &allowed) ? allowed : 0)", cap)
         self.assertIn("uint64_t pool_key = 0;", self.hdr)
 

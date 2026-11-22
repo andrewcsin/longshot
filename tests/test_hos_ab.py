@@ -428,7 +428,7 @@ def wiring_checks():
     if "hos_ab_frame" not in names or names[names.index("hos_ab_frame") + 1:] != [
             "hos_mod_info", "hos_mod_edit", "hos_mods_changed", "hos_cheat_info", "hos_cheat_set",
             "host_ab_value", "nvn_output_preview_request", "host_input_record", "host_input_play", "host_input_status",
-            "hos_input_recording_at", "hos_reset_binding", "hos_rebind_control", "hos_binding_is_default"]:
+            "hos_input_recording_at", "hos_reset_binding", "hos_rebind_control", "hos_binding_is_default", "hos_sw_env"]:
         fail("host/rx_backend.c: vk_host does not have hos_ab_frame (MkwVkHost.ab_frame, version 34) right before the "
              "Mods tab's functions, and host_ab_value (ab_value, version 36) after them")
     if "static int host_ab_value(const char *name, int normal) { return hos_ab_value(name, normal); }" not in backend:

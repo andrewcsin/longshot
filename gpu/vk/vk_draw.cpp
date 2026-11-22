@@ -40,6 +40,7 @@
 #include "sim_turf_capacity.h"
 
 #include "vk_paths.h"
+#include "vk_live.h"   // (the switches that change during a run)
 #include "vk_progress.h"   // (PrepareWork: prepare_run's count of the programs, each at its cost)
 #include "pipeline_cache_file.h"
 #include "vk_draw.h"
@@ -3465,43 +3466,53 @@ VkPipeline build_graphics(const Program& p, const NvnState& s, const Targets& at
     return pl;
 }
 
-/// (longshot) RX_VK_QUICK_MS, read once and logged: quick_pipe.h
+/// (longshot) RX_VK_QUICK_MS, logged when it changes: quick_pipe.h
 double quick_budget_ms(bool must = false) {
-    static const char* setting = getenv("RX_VK_QUICK_MS");
-    static const bool required_only = [] {
-        if (setting && strcmp(setting, "required") != 0) return false;
-        logf("vk: quick pipelines only for draws that must wait (RX_VK_QUICK_MS=required)");
-        return true;
-    }();
+    // (worked out again after an apply, vk_live.h: each draw that waits asks it, against a budget refilled every frame)
+    static std::atomic<bool> required_only{true};
+    static std::atomic<double> budget{0};
+    static unsigned seen;
+    if (const unsigned g = vk_sw_due(&seen)) {
+        const char* setting = vk_sw_env("RX_VK_QUICK_MS");
+        const bool required = !setting || strcmp(setting, "required") == 0;
+        double v = 0;
+        if (required) {
+            logf("vk: quick pipelines only for draws that must wait (RX_VK_QUICK_MS=required)");
+        } else {
+            bool bad = false;
+            v = quick_pipe::quick_ms(setting, &bad);
+            if (bad)
+                logf("vk: RX_VK_QUICK_MS=%s is not a number of milliseconds: ignored, quick pipelines off (%.0f is the suggested value)",
+                     setting, quick_pipe::kQuickSuggestedMs);
+            if (v > 0)
+                logf("vk: a draw whose pipeline is still being built gets one from the caches or made without the driver's optimizer, "
+                     "%.0f ms of those a frame on each recording thread (RX_VK_QUICK_MS)", v);
+        }
+        budget.store(v, std::memory_order_relaxed);
+        required_only.store(required, std::memory_order_relaxed);
+        vk_sw_seen(&seen, g);
+    }
     // take() exempts mandatory draws from the frame budget. A positive value enables that path.
-    if (required_only) return must ? quick_pipe::kQuickSuggestedMs : 0;
-    static const double ms = [] {
-        const char* e = setting;
-        bool bad = false;
-        const double v = quick_pipe::quick_ms(e, &bad);
-        if (bad)
-            logf("vk: RX_VK_QUICK_MS=%s is not a number of milliseconds: ignored, quick pipelines off (%.0f is the suggested value)",
-                 e, quick_pipe::kQuickSuggestedMs);
-        if (v > 0)
-            logf("vk: a draw whose pipeline is still being built gets one from the caches or made without the driver's optimizer, "
-                 "%.0f ms of those a frame on each recording thread (RX_VK_QUICK_MS)", v);
-        return v;
-    }();
-    return ms;
+    if (required_only.load(std::memory_order_relaxed)) return must ? quick_pipe::kQuickSuggestedMs : 0;
+    return budget.load(std::memory_order_relaxed);
 }
-/// (longshot) RX_VK_PIPE_WAIT_MS, read once and logged: quick_pipe.h
+/// (longshot) RX_VK_PIPE_WAIT_MS, logged when it changes: quick_pipe.h
 double pipe_wait_budget_ms() {
-    static const double ms = [] {
-        const char* e = getenv("RX_VK_PIPE_WAIT_MS");
+    // (worked out again after an apply, vk_live.h: the budget is refilled from it every frame)
+    static std::atomic<double> ms{0};
+    static unsigned seen;
+    if (const unsigned g = vk_sw_due(&seen)) {
+        const char* e = vk_sw_env("RX_VK_PIPE_WAIT_MS");
         bool bad = false;
         const double v = quick_pipe::wait_ms(e, &bad);
         if (bad) logf("vk: RX_VK_PIPE_WAIT_MS=%s is not a number of milliseconds: ignored", e);
         if (v > 0)
             logf("vk: a pipeline still being built, for a draw on earlier frames' targets, is moved to the queue's front and waited "
                  "for at most %.0f ms a frame on each recording thread before the draw is left out (RX_VK_PIPE_WAIT_MS)", v);
-        return v;
-    }();
-    return ms;
+        ms.store(v, std::memory_order_relaxed);
+        vk_sw_seen(&seen, g);
+    }
+    return ms.load(std::memory_order_relaxed);
 }
 /// (longshot, ported from Mako, by sharkiix, 8292d363) A pipeline for a draw whose full build is not done (quick_pipe::take):
 /// the full one if a cache has it compiled, asked without compiling, else one made here without the driver's optimizer and
@@ -5246,8 +5257,11 @@ bool bind_descriptors(VkCommandBuffer cmd, VkPipelineBindPoint bp, const Program
                 if (!w.pImageInfo[k].sampler) return false;
     Pushed& ps = pushed()[bp == VK_PIPELINE_BIND_POINT_COMPUTE];
     if (p.push) {
-        static const bool whole = env_on("RX_VK_PUSH_ALL");   // (A/B: every binding every time)
-        if (whole || ps.cmd != cmd || ps.layout != p.layout || ps.n != wr.writes.size()) {
+        // (A/B: every binding every time; changes during a run, vk_live.h: a push that is whole sets what the next compares)
+        static std::atomic<bool> whole{false};
+        static unsigned whole_seen;
+        if (const unsigned g = vk_sw_due(&whole_seen)) whole.store(vk_sw_on("RX_VK_PUSH_ALL"), std::memory_order_relaxed), vk_sw_seen(&whole_seen, g);
+        if (whole.load(std::memory_order_relaxed) || ps.cmd != cmd || ps.layout != p.layout || ps.n != wr.writes.size()) {
             if (g_fine) {
                 fine_n[FC_PUSH_FULL]++, fine_n[FC_PUSH_WRITES] += (int64_t)wr.writes.size();
                 for (const VkWriteDescriptorSet& w : wr.writes) fine_n[FC_PUSH_DESCS] += w.descriptorCount;
@@ -9017,9 +9031,12 @@ void draw(VkCommandBuffer cmd, NvnState& s, const DrawArgs& d) {
     // loses the writes of translations that finish in a moment. With the bound, a translation slower than it can still lose a
     // memory write (its writes are not known before it is translated): so it is opt-in until it has been tested on more
     // machines. A target made this frame still waits it out. A value that is not a number is ignored with a warning.
-    static const double translate_wait_ms = [] {
+    // (worked out again after an apply, vk_live.h: the frame's budget is refilled from it, below)
+    static std::atomic<double> translate_wait_store{translate_wait::kOff};
+    static unsigned translate_wait_seen;
+    if (const unsigned g = vk_sw_due(&translate_wait_seen)) {
         double ms = translate_wait::kOff;
-        const char* e = getenv("RX_VK_TRANSLATE_WAIT_MS");
+        const char* e = vk_sw_env("RX_VK_TRANSLATE_WAIT_MS");
         if (e && !translate_wait::parse(e, ms)) {
             ms = translate_wait::kOff;
             logf("vk: RX_VK_TRANSLATE_WAIT_MS=%s is not a number of milliseconds: ignored", e);
@@ -9029,8 +9046,10 @@ void draw(VkCommandBuffer cmd, NvnState& s, const DrawArgs& d) {
                  "on earlier frames' targets are left out (RX_VK_TRANSLATE_WAIT_MS)", ms);
         else if (e)
             logf("vk: shaders still translating are waited out (RX_VK_TRANSLATE_WAIT_MS off)");
-        return ms;
-    }();
+        translate_wait_store.store(ms, std::memory_order_relaxed);
+        vk_sw_seen(&translate_wait_seen, g);
+    }
+    const double translate_wait_ms = translate_wait_store.load(std::memory_order_relaxed);
     if (!cp->ready.load(std::memory_order_acquire)) {
         if (legacy_translation_skip && targets_persistent(at)) return use.skipped(), void(st_pending_skips++);
         if (!always_wait && translate_wait_ms >= 0 && targets_persistent(at)) {
@@ -9680,8 +9699,16 @@ void draw(VkCommandBuffer cmd, NvnState& s, const DrawArgs& d) {
             // binds a draw in the Market on an RX 7900 XTX, each a driver call), and with it in the draw only a new buffer
             // does. Where the offset is not a whole number of indices, or the first index would not fit, the bind takes it as
             // before. RX_VK_INDEX_REBASE=0: always in the bind)
-            static const bool rebase = !(getenv("RX_VK_INDEX_REBASE") && !strcmp(getenv("RX_VK_INDEX_REBASE"), "0"));
-            if (rebase && ib.offset % unit == 0 && ib.offset / unit <= 0x7fffffffull) {
+            // (changes during a run, vk_live.h: bind_index compares the buffer, the offset and the type, so rebased and plain
+            // binds mix in one command buffer)
+            static std::atomic<bool> rebase{true};
+            static unsigned rebase_seen;
+            if (const unsigned g = vk_sw_due(&rebase_seen)) {
+                const char* e = vk_sw_env("RX_VK_INDEX_REBASE");
+                rebase.store(!(e && !strcmp(e, "0")), std::memory_order_relaxed);
+                vk_sw_seen(&rebase_seen, g);
+            }
+            if (rebase.load(std::memory_order_relaxed) && ib.offset % unit == 0 && ib.offset / unit <= 0x7fffffffull) {
                 first_index = (uint32_t)(ib.offset / unit);
                 bind_index(cmd, ib.buffer, 0, itype);
             } else {

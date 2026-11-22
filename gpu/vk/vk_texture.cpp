@@ -38,6 +38,7 @@
 
 #include "vk_texture.h"
 #include "vk_new.h"
+#include "vk_live.h"   // (the switches that change during a run)
 #ifdef TRACY_ENABLE
 #include "../../host/hos_tracy.h"   // (LONGSHOT_TRACY: the profiler's zones; nothing in any other build)
 #endif
@@ -409,14 +410,23 @@ static std::atomic<bool> memory_refused{false};
 static std::atomic<uint64_t> linux_shortfall_bytes{0}, linux_shortfall_seq{0};
 uint64_t pool_cap() {
     // (longshot) RX_VK_TARGET_POOL_MB=<MB>, else a twelfth of what the driver allows, 256 to 768 MB (target_pool.h)
-    static const uint64_t mb = [] {
-        if (const char* e = getenv("RX_VK_TARGET_POOL_MB")) return (uint64_t)std::max(0, atoi(e));
+    // (the switch changes during a run, vk_live.h: pool_trim asks at every present and lets go of what is over it; the rule's
+    // size is worked out once, by what the driver allows at the first look)
+    static const uint64_t rule_mb = [] {
         uint64_t used = 0, allowed = 0;
         const uint64_t v = target_pool::default_mb(vram_usage(&used, &allowed) ? allowed : 0);
         logf("vk: render target pool: up to %llu MB (RX_VK_TARGET_POOL_MB)", (unsigned long long)v);
         return v;
     }();
-    return mb << 20;
+    static std::atomic<int64_t> set_mb{-1};   // (-1: unset, the rule's)
+    static unsigned seen;
+    if (const unsigned g = vk_sw_due(&seen)) {
+        const char* e = vk_sw_env("RX_VK_TARGET_POOL_MB");
+        set_mb.store(e ? std::max(0, atoi(e)) : -1, std::memory_order_relaxed);
+        vk_sw_seen(&seen, g);
+    }
+    const int64_t mb = set_mb.load(std::memory_order_relaxed);
+    return (mb < 0 ? rule_mb : (uint64_t)mb) << 20;
 }
 uint64_t pool_key_of(const VkImageCreateInfo& ci) {
     uint64_t k = mix((uint64_t)ci.flags, (uint64_t)ci.imageType << 32 | (uint64_t)ci.format);
@@ -5884,7 +5894,14 @@ void texture_frame(uint64_t completed) {
     // to 13-20 ms with the shadows in place, the driver itself short. At 85 a five-minute walk across Hyrule Field at DLAA
     // 2560 x 1440 had 11-12 frames over 33 ms against 34-49 uncompacted, and a 1% low of 37 fps against 26-29
     if (compact_on() && known) {
-        static const uint64_t pct = getenv("RX_VK_COMPACT_PCT") ? (uint64_t)std::clamp(atoi(getenv("RX_VK_COMPACT_PCT")), 50, 90) : 80;
+        static std::atomic<uint64_t> pct_store{80};   // (worked out again after an apply, vk_live.h: each pass asks it)
+        static unsigned pct_seen;
+        if (const unsigned g = vk_sw_due(&pct_seen)) {
+            const char* e = vk_sw_env("RX_VK_COMPACT_PCT");
+            pct_store.store(e ? (uint64_t)std::clamp(atoi(e), 50, 90) : 80, std::memory_order_relaxed);
+            vk_sw_seen(&pct_seen, g);
+        }
+        const uint64_t pct = pct_store.load(std::memory_order_relaxed);
         const uint64_t held = vram_compact::held_budget(budget, total_bytes, used, reclaim, allowed, pct, active_floor);
         // (and what goes is the excess alone. Over its budget the cache is cut to 7/8 of it, below: right for a budget that
         // is a size, but this one is "what the textures hold less the excess", crossed again whenever anything else grows.

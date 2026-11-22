@@ -15,6 +15,7 @@
 #include "../gpu/vk/dlss_math.h"
 #include "control.h"
 #include "../gpu/vk/compat/longshot_env.h"   /* (env_value_off: the switches' one rule) */
+#include "switch_store.h"
 #include "audio_output_devices.h"
 int hos_monitor_count(void);
 int hos_monitor_info(int index, MkwVkMonitor *out);
@@ -512,6 +513,7 @@ static const MkwVkHost vk_host = {
     hos_reset_binding,
     hos_rebind_control,
     hos_binding_is_default,
+    hos_sw_env, &hos_sw_gen,   /* (version 45, longshot: the switch store, host/switch_store.c) */
 };
 
 static const MkwVkRenderer *vk;   /* the Vulkan back end, when it was chosen and started */

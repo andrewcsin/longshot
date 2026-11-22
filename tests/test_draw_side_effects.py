@@ -25,6 +25,10 @@ FIXTURE = r"""
 #include <cstdio>
 #include <cstdlib>
 #include <vector>
+// (gpu/vk/vk_live.h stood in for: the translate wait changes during a run; read once here, as no apply comes)
+static const char* vk_sw_env(const char* name) { return std::getenv(name); }
+static unsigned vk_sw_due(const unsigned* seen) { return *seen ? 0u : 1u; }
+static void vk_sw_seen(unsigned* seen, unsigned g) { *seen = g; }
 @TRANSLATE_WAIT_H@
 @QUICK_PIPE_H@
 #define PROF_EXACT() ((void)0)

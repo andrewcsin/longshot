@@ -67,6 +67,10 @@ VkPipeline build_graphics(const Program&, const NvnState&, const Targets&, VkPri
 std::vector<VkPipeline> destroyed;
 void vkDestroyPipeline(void*, VkPipeline pl, void*) { destroyed.push_back(pl); }
 
+// (gpu/vk/vk_live.h stood in for: the two budgets change during a run; read once here, as no apply comes)
+static const char* vk_sw_env(const char* name) { return std::getenv(name); }
+static unsigned vk_sw_due(const unsigned* seen) { return *seen ? 0u : 1u; }
+static void vk_sw_seen(unsigned* seen, unsigned g) { *seen = g; }
 #include "quick_cut.inc"   // (PipeEntry, quick_budget_ms, pipe_wait_budget_ms, quick_pipeline: vk_draw.cpp's own)
 
 namespace {

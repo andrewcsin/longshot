@@ -82,7 +82,9 @@ def check_source(draw):
             pipe.index("if (always_wait) {") > pipe.index("quick_pipeline("):
         raise SystemExit("RX_VK_PIPE_SKIP=0 draws with a quick pipeline: it waits for every pipeline")
     for switch in ("RX_VK_QUICK_MS", "RX_VK_PIPE_WAIT_MS", "RX_VK_TEST_SLOW_MS"):
-        if f'getenv("{switch}")' not in draw or "atoi(getenv(\"" + switch in draw or "atof(getenv(\"" + switch in draw:
+        # (RX_VK_QUICK_MS and RX_VK_PIPE_WAIT_MS change during a run: read through the switch store, gpu/vk/vk_live.h)
+        if (f'getenv("{switch}")' not in draw and f'vk_sw_env("{switch}")' not in draw) or "atoi(getenv(\"" + switch in draw or \
+                "atof(getenv(\"" + switch in draw:
             raise SystemExit(f"{switch} is not read strictly (quick_pipe.h)")
     table = (ROOT / "gpu/vk/switches.def").read_text(encoding="utf-8")
     for switch in ("RX_VK_QUICK_MS", "RX_VK_PIPE_WAIT_MS", "RX_VK_TEST_SLOW_MS"):
@@ -92,7 +94,7 @@ def check_source(draw):
 
 def cut(draw):
     entry = between(draw, "struct PipeEntry {", "\n};\n") + "\n};\n"
-    code = between(draw, "/// (longshot) RX_VK_QUICK_MS, read once and logged", "\n// ---- samplers")
+    code = between(draw, "/// (longshot) RX_VK_QUICK_MS, logged when it changes", "\n// ---- samplers")
     return entry + code
 
 

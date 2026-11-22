@@ -108,6 +108,11 @@ const char* getenv(const char* name) {
     return nullptr;
 }
 bool env_on(const char* name) { const char* v = getenv(name); return v && !env_value_off(v); }   // (the switches through the stand-in)
+// (gpu/vk/vk_live.h stood in for: a switch that changes during a run read through the stand-in too, once, as no apply comes)
+const char* vk_sw_env(const char* name) { return getenv(name); }
+bool vk_sw_on(const char* name) { return env_on(name); }
+unsigned vk_sw_due(const unsigned* seen) { return *seen ? 0u : 1u; }
+void vk_sw_seen(unsigned* seen, unsigned g) { *seen = g; }
 void logf(const char*, ...) {}
 // (sampler reuse) The recordings' timeline: the value the GPU reached, and the one the recording being made will signal, which
 // vk_replay.cpp's vk_retirement_value gives (a signal after every recording made so far)

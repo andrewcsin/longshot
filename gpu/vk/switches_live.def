@@ -3,7 +3,8 @@
 // next use, with no restart and nothing rebuilt. Every other switch is read once, as the game starts: a restart takes a new
 // value.
 //   LIVE(name)   the switch has its row in switches.def (kind, type, what it does); its reads go through host/switch_store.h
-//                (hos_sw_env, hos_sw_on, hos_sw_int), each reader working its value out again after an apply
+//                (hos_sw_env, hos_sw_on, hos_sw_int), the renderer's through gpu/vk/vk_live.h (vk_sw_env, vk_sw_on, vk_sw_int),
+//                each reader working its value out again after an apply
 // A switch goes here only when what it decides is decided again at each use (a wait, a present, a lookup), so a change between
 // two uses leaves nothing the old value built; tests/test_switch_store.py holds every read of these names to the store.
 LIVE(HOS_GAME_INTERVAL)
@@ -22,3 +23,12 @@ LIVE(HOS_VCORE_SLICE_US)
 LIVE(HOS_VCORE_STARVE_US)
 LIVE(HOS_VI_DOUBLE)
 LIVE(HOS_VSYNC_YIELD)
+LIVE(RX_VK_BATCH_MAX)
+LIVE(RX_VK_BATCH_POLL_US)
+LIVE(RX_VK_COMPACT_PCT)
+LIVE(RX_VK_INDEX_REBASE)
+LIVE(RX_VK_PIPE_WAIT_MS)
+LIVE(RX_VK_PUSH_ALL)
+LIVE(RX_VK_QUICK_MS)
+LIVE(RX_VK_TARGET_POOL_MB)
+LIVE(RX_VK_TRANSLATE_WAIT_MS)

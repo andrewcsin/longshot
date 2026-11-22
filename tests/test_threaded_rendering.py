@@ -27,6 +27,9 @@ Checked:
    read in one place; the host's present poll asks the renderer (HOS_OPT_RENDER_THREAD); the device policy and the facts
    count cores; the row's help, the settings page, the developer docs and the switch table say the tiers, and nothing names
    the render thread's tier that was taken out;
+ - the menu's threaded_choice, compiled from its source on stand-ins and run in made-up environments: Auto is off with the
+   capture off, RX_VK_LOW_SPEC, RX_VK_DUMP, RX_VK_BENCH, or pools with no mirrors (asked only where Auto picked the threads),
+   and logs which; On is not checked;
  - and the checks have teeth: broken copies (the recorder thread left off at 4 and 5 cores, or on below 4, the tier from
    6 or 12, SMT siblings counted as cores, the logical count back, the recorder hooked to the render thread's half, the
    mirrors not asked, the old words in the help and the docs, and others) must each fail.
@@ -334,6 +337,66 @@ READER_CASES = [
 ]
 SWITCHES = ("RX_VK_ASYNC", "RX_VK_RECORDER")
 
+# The menu's threaded_choice, cut from vk_menu.cpp whole and run on stand-ins (the row, the cores, the pools' mirrors) in
+# made-up environments: each of Auto's safety gates turns Auto off by its behaviour, not only by its text (the checker,
+# 22 Nov 2026: dropping the RX_VK_LOW_SPEC, RX_VK_DUMP or RX_VK_BENCH condition, keeping its string, passed every other
+# check)
+CHOICE_FIXTURE = r'''
+#define _CRT_SECURE_NO_WARNINGS
+#include "threaded_rendering.h"
+#include "@@ENV_H@@"
+#include <cstdarg>
+#include <cstdio>
+#include <cstdlib>
+namespace mkwvk {
+static struct { int threaded_rendering = 0; } opts;
+static unsigned fake_cores = 0;
+static bool fake_mirrors = false;
+static int mirrors_asked = 0;
+static void menu_init() {}
+static unsigned usable_cpus() { return fake_cores * 2; }
+static unsigned usable_cores() { return fake_cores; }
+static bool pools_mirrored() { mirrors_asked++; return fake_mirrors; }
+static void logf(const char* f, ...) {
+    va_list ap;
+    va_start(ap, f);
+    std::vprintf(f, ap);
+    va_end(ap);
+    std::printf("\n");
+}
+@@THREADED_CHOICE@@
+}
+int main(int argc, char** argv) {
+    if (argc != 4) return 2;
+    mkwvk::opts.threaded_rendering = std::atoi(argv[1]);
+    mkwvk::fake_cores = (unsigned)std::atoi(argv[2]);
+    mkwvk::fake_mirrors = std::atoi(argv[3]) != 0;
+    const mkwvk::threaded::Choice& c = mkwvk::threaded_choice();
+    std::printf("render=%d recorder=%d asked=%d\n", c.render_thread ? 1 : 0, c.recorder_thread ? 1 : 0, mkwvk::mirrors_asked);
+    return 0;
+}
+'''
+GATES = ("RX_VK_CAPTURE", "RX_VK_LOW_SPEC", "RX_VK_DUMP", "RX_VK_BENCH")
+# (the row, cores, the pools mirrored, the environment; then the render thread, the recorder thread, the mirrors asked, and
+# the start's line)
+CHOICE_CASES = [
+    (AUTO, 4, 1, {}, 1, 1, 1, "Auto: on, the render thread and the recorder thread (4 cores of 8 logical processors)"),
+    (AUTO, 5, 1, {}, 1, 1, 1, "Auto: on, the render thread and the recorder thread (5 cores of 10 logical processors)"),
+    (AUTO, 3, 1, {}, 0, 0, 0, "Auto: off (3 cores of 6 logical processors; "),
+    (AUTO, 3, 0, {}, 0, 0, 0, "Auto: off (3 cores of 6 logical processors; "),   # (the mirrors asked only where Auto picked)
+    (AUTO, 4, 0, {}, 0, 0, 1, "Auto: off (not safe on this run: the buffer pools have no mirrors)"),   # (the Deck, an iGPU)
+    (AUTO, 8, 0, {}, 0, 0, 1, "Auto: off (not safe on this run: the buffer pools have no mirrors)"),
+    (AUTO, 4, 1, {"RX_VK_CAPTURE": "0"}, 0, 0, 0, "Auto: off (not safe on this run: RX_VK_CAPTURE)"),
+    (AUTO, 4, 1, {"RX_VK_CAPTURE": "1"}, 1, 1, 1, "Auto: on, "),
+    (AUTO, 4, 1, {"RX_VK_LOW_SPEC": "1"}, 0, 0, 0, "Auto: off (not safe on this run: RX_VK_LOW_SPEC)"),
+    (AUTO, 4, 1, {"RX_VK_LOW_SPEC": "0"}, 1, 1, 1, "Auto: on, "),
+    (AUTO, 4, 1, {"RX_VK_DUMP": "1"}, 0, 0, 0, "Auto: off (not safe on this run: RX_VK_DUMP)"),
+    (AUTO, 4, 1, {"RX_VK_BENCH": "1"}, 0, 0, 0, "Auto: off (not safe on this run: RX_VK_BENCH)"),
+    (AUTO, 16, 1, {"RX_VK_BENCH": "1"}, 0, 0, 0, "Auto: off (not safe on this run: RX_VK_BENCH)"),
+    (ON, 2, 0, {"RX_VK_CAPTURE": "0"}, 1, 1, 0, "On"),   # (On is the player's word: nothing is checked for it)
+    (OFF, 16, 1, {}, 0, 0, 0, "Off"),
+]
+
 
 def block(text, marker):
     """From marker to the brace closing its first one"""
@@ -568,6 +631,29 @@ def check_readers(cxx, s, tmp, name="readers"):
     return None
 
 
+def check_choice(cxx, s, tmp, name="choice"):
+    """The menu's threaded_choice in each of CHOICE_CASES: None when every one answers and logs as expected"""
+    marker = "static const threaded::Choice& threaded_choice() {"
+    if marker not in s["menu"]:
+        return "no threaded_choice() in vk_menu.cpp"
+    source = CHOICE_FIXTURE.replace("@@ENV_H@@", (VK / "compat" / "longshot_env.h").as_posix()) \
+                           .replace("@@THREADED_CHOICE@@", block(s["menu"], marker))
+    base = {k: v for k, v in os.environ.items() if k not in GATES}
+    runs = [([setting, cores, mirrors], dict(base, **environment)) for setting, cores, mirrors, environment, *_ in CHOICE_CASES]
+    built, out = compile_and_run(cxx, source, with_rule(s, tmp, name), tmp, name, runs)
+    if not built:
+        return "build: " + out
+    for (setting, cores, mirrors, environment, render, recorder, asked, line), run in zip(CHOICE_CASES, out):
+        want = "render=%d recorder=%d asked=%d" % (render, recorder, asked)
+        lines = run.stdout.strip().splitlines()
+        logged = [x for x in lines if x.startswith("vk: Threaded rendering: ")]
+        if run.returncode or not lines or lines[-1] != want or len(logged) != 1 or \
+                not logged[0][len("vk: Threaded rendering: "):].startswith(line):
+            return "the row %d, %d cores, mirrors %d, %s: %s, expected %s and the line %r" % (
+                setting, cores, mirrors, environment or "no switch", (run.stdout + run.stderr).strip(), want, line)
+    return None
+
+
 # Broken copies, each of which a check must catch: (what, the source, its text, the text in its place, the check)
 BROKEN = [
     ("the recorder thread left off at 4 and 5 cores (18 Nov's tier back)", "rule",
@@ -636,6 +722,19 @@ BROKEN = [
      "6 or more cores, the render thread and the recorder thread, as On; 4 or 5, the render thread alone; fewer", "source"),
     ("the recorder's switch with 18 Nov's threshold", "switches", "Auto from 4 physical cores", "Auto from 6 physical cores",
      "source"),
+    # (each of Auto's safety gates dropped with its text kept: the menu's own code, run)
+    ("the capture's gate dropped", "menu", "capture && atoi(capture) == 0 ?", "false && capture && atoi(capture) == 0 ?",
+     "choice"),
+    ("RX_VK_LOW_SPEC's gate dropped", "menu", 'env_on("RX_VK_LOW_SPEC") ? "RX_VK_LOW_SPEC" :', 'false ? "RX_VK_LOW_SPEC" :',
+     "choice"),
+    ("RX_VK_DUMP's gate dropped", "menu", 'getenv("RX_VK_DUMP") ? "RX_VK_DUMP" :', 'false ? "RX_VK_DUMP" :', "choice"),
+    ("RX_VK_BENCH's gate dropped", "menu", 'getenv("RX_VK_BENCH") ? "RX_VK_BENCH" :', 'false ? "RX_VK_BENCH" :', "choice"),
+    ("the mirrors' gate dropped", "menu", "if (threaded::auto_picked(c) && !pools_mirrored()) {",
+     "if (threaded::auto_picked(c) && !pools_mirrored() && false) {", "choice"),
+    ("the mirrors asked before the cores", "menu", "if (threaded::auto_picked(c) && !pools_mirrored()) {",
+     "if (!pools_mirrored() && threaded::auto_picked(c)) {", "choice"),
+    ("the unsafe run given the threads", "menu", "c = threaded::Choice{false, false, threaded::Why::AutoUnsafe};",
+     "c = threaded::Choice{true, true, threaded::Why::AutoUnsafe};", "choice"),
 ]
 
 
@@ -668,6 +767,10 @@ def main():
         if why:
             raise SystemExit("FAIL: the readers: " + why)
         print("PASS: the readers take their halves, the switches over them (%d environments)" % len(READER_CASES))
+        why = check_choice(a.cxx, s, tmp)
+        if why:
+            raise SystemExit("FAIL: the menu's threaded_choice: " + why)
+        print("PASS: the menu's threaded_choice: Auto's safety gates and the mirrors, run (%d cases)" % len(CHOICE_CASES))
 
         for i, (what, key, old, new, check) in enumerate(BROKEN):
             if s[key].count(old) != 1:
@@ -676,7 +779,7 @@ def main():
             if check == "source":
                 caught = bool(check_sources(broken))
             else:
-                why = (check_rule if check == "rule" else check_readers)(a.cxx, broken, tmp, "broken%d" % i)
+                why = dict(rule=check_rule, readers=check_readers, choice=check_choice)[check](a.cxx, broken, tmp, "broken%d" % i)
                 if why and why.startswith("build: "):
                     raise SystemExit("FAIL: broken copy %r did not build, so it proves nothing:\n%s" % (what, why))
                 caught = why is not None

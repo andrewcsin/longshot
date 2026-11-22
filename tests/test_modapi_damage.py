@@ -27,7 +27,7 @@ typedef struct { ModRt *mod; } lsapi_ctx;
 typedef struct { uint32_t id, generation; } lsapi_handle;
 enum { LSAPI_OK, LSAPI_E_ARGUMENT, LSAPI_E_LIMIT, LSAPI_PERM_ACTORS_WRITE };
 static int play = 1, writable = 1;
-static GameActor target = {.type="Enemy_Octorok"}, source = {.type="Player"};
+static GameActor target = {.type="Enemy_Octorok"}, source = {.type="Enemy_Turret"};
 static int in_play(lsapi_ctx *ctx) { (void)ctx; return play; }
 static void modrt_message(lsapi_ctx *ctx, const char *fmt, ...) { (void)ctx; (void)fmt; }
 const GameActor *game_actors_find(uint32_t id, uint32_t gen) {
@@ -55,7 +55,6 @@ int main(void) {
     nqueued = 0;
     CHECK(lsapi_impl_actors_damage(&ctx, a, 0, from, &took) == LSAPI_E_ARGUMENT && !took);
     CHECK(lsapi_impl_actors_damage(&ctx, a, 65536, from, &took) == LSAPI_E_ARGUMENT && !took);
-    CHECK(lsapi_impl_actors_damage(&ctx, a, 1, a, &took) == LSAPI_E_ARGUMENT && !took);
     from.generation = 2;
     CHECK(lsapi_impl_actors_damage(&ctx, a, 1, from, &took) == LSAPI_OK && !took);
     from.generation = 1;

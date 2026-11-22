@@ -95,7 +95,7 @@ Yaw and roll read from -180 up to 180; straight up or down (pitch ±90) reads wi
 
 ## Scripted damage
 
-`actor.damage(2, source.actor)` queues a native internal hit credited to the player actor in `source`. The game applies
+`actor.damage(2, source.actor)` queues a native internal hit from the actor in `source`. The game applies
 damage rules, health loss and death processing. `true` means accepted into the queue; use `damaged`, `died` and
 snapshots to observe the outcome.
 Keep defeated actors alive in the world so their death animation and drops can finish: do not call `remove` on a kill.
@@ -105,9 +105,10 @@ This first version provides direct damage, without a weapon collision, shield te
 targets and calls outside play. Each hit consumes one of the shared 64 write requests per mod per frame, even when
 several target the same actor. Unconsumed requests expire after three frames.
 
-The source is required and must still be a listed actor whose type is `Player`. It stays with the queued request so a
-co-op implementation can route and validate which player dealt the hit. The native record currently marks it as player
-damage but does not yet fill the game's external-attacker link, so actor-specific aggro and reactions remain unverified.
+The source is required and can be any listed actor: a player, enemy, turret, trap or something else. It stays with the
+queued request and is checked again when the hit is registered. The native record currently marks every scripted hit
+as player damage and does not yet fill the game's external-attacker link, so actor-specific aggro, reactions and
+`sourceKind` for a non-player source remain unverified.
 
 ## Handles
 

@@ -206,7 +206,7 @@ typedef struct {
     unsigned what;             /* GAME_ACTOR_WRITE_* */
     int32_t life;              /* quarter hearts, 1 to its maximum */
     int32_t damage;            /* quarter hearts, 1 to GAME_ACTOR_DAMAGE_MAX */
-    uint32_t damage_source_id, damage_source_generation; /* the live Player actor credited for the hit */
+    uint32_t damage_source_id, damage_source_generation; /* the live actor declared as the hit's source */
     float pos[3];              /* metres, finite */
     float rot[9];              /* a rotation, by rows */
     float vel[3];              /* metres a second, finite */

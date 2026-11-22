@@ -440,8 +440,8 @@ int main(void) {
     GameActorWrite hits[2] = {life_write(10, 0), life_write(10, 0)};
     hits[0].what = hits[1].what = GAME_ACTOR_WRITE_DAMAGE;
     hits[0].damage = 2, hits[1].damage = 3;
-    hits[0].damage_source_id = hits[1].damage_source_id = of(3)->id;
-    hits[0].damage_source_generation = hits[1].damage_source_generation = of(3)->generation;
+    hits[0].damage_source_id = hits[1].damage_source_id = of(1)->id;
+    hits[0].damage_source_generation = hits[1].damage_source_generation = of(1)->generation;
     CHECK(game_actors_writes(hits, 2) == 2 && damage_calls == 0);
     updated(10);
     CHECK(damage_calls == 2 && damage_total == 5 && get32(LIFE_AT(10)) == 8);
@@ -469,6 +469,13 @@ int main(void) {
     put32(LIFE_AT(10), 8);
     updated(10), poll();
     hits[0].generation = of(10)->generation;
+    /* The source is any actor, but it must still be the same actor when the worker takes the hit. */
+    CHECK(game_actors_writes(hits, 1) == 1);
+    put64(ACTOR(1) + GAME_ACTOR_COMPONENTS_AT, ACTOR(1) + 0x2200);
+    updated(10);
+    CHECK(damage_calls == 4);
+    game_actors_writes(NULL, 0);
+    put64(ACTOR(1) + GAME_ACTOR_COMPONENTS_AT, ACTOR(1) + 0x1000);
     CHECK(game_actors_writes(hits, 1) == 1);
     put64(ACTOR(10) + 0x1000 + GAME_ACTOR_LIFE_COMPONENT_AT, ACTOR(10) + 0x2100);
     updated(10);

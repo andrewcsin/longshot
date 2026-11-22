@@ -1,6 +1,6 @@
 {
  "generated": "modapi/generate.py from modapi/schema/*.toml; do not edit",
- "schemaSha256": "644e586d165c2fb4fdb60905843b7516c7b39d274f41a27c3968901eb472b5af",
+ "schemaSha256": "066c1729d7fd7c2908ec83b210860451542401b43c5617f150a26d68ece6fe44",
  "version": "0.1",
  "modules": [
   {

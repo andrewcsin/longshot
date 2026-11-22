@@ -55,11 +55,11 @@ since = "0.1"
 permission = "actors.write"
 contexts = ["mod"]
 method = true
-doc = """Queues a scripted hit from a player actor, registered through the game's internal damage path on the target's next update. The game applies its damage rules and life/death processing; the call never sets health or removes the actor. This is direct damage, without weapon collisions, shield tests, or a hit location. Reactions depend on the actor's behaviour. In play only, for a living non-player actor with health and a live source whose type is `Player`. The source is kept with the request so multiplayer can route and validate the player that dealt it; this native path currently marks the hit as player damage but does not fill the game's external-attacker link. True means queued, not that damage or a kill occurred: observe `damaged`, `died`, and `info()`. Each call is a separate request (including repeated hits on one actor), sharing the 64 requests per mod per frame limit with setters. Unconsumed requests expire after three frames. Amount is 1 to 65,535 quarter hearts. Do not remove defeated actors if their death animation and drops should run."""
+doc = """Queues a scripted hit from a source actor, registered through the game's internal damage path on the target's next update. The game applies its damage rules and life/death processing; the call never sets health or removes the actor. This is direct damage, without weapon collisions, shield tests, or a hit location. Reactions depend on the actor's behaviour. In play only, for a living non-player actor with health and any live source actor. The source is kept with the request so multiplayer and mods can route and validate the player, enemy, turret, trap or other actor that dealt it; this native path currently marks the hit as player damage but does not fill the game's external-attacker link. True means queued, not that damage or a kill occurred: observe `damaged`, `died`, and `info()`. Each call is a separate request (including repeated hits on one actor), sharing the 64 requests per mod per frame limit with setters. Unconsumed requests expire after three frames. Amount is 1 to 65,535 quarter hearts. Do not remove defeated actors if their death animation and drops should run."""
 params = [
   { name = "actor", type = "Actor", doc = "The living target." },
   { name = "amount", type = "QuarterHearts", doc = "The hit before damage rules, in quarter hearts." },
-  { name = "source", type = "Actor", doc = "The live player actor that dealt the hit." },
+  { name = "source", type = "Actor", doc = "The live actor that dealt the hit." },
 ]
 returns = { type = "bool", doc = "True when queued; false outside play or for an unavailable target." }
 throws = ["LimitError"]

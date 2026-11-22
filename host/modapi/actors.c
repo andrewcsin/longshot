@@ -579,12 +579,7 @@ lsapi_status lsapi_impl_actors_damage(lsapi_ctx *ctx, lsapi_handle actor, int64_
         modrt_message(ctx, "damage is 1 to %d quarter hearts", GAME_ACTOR_DAMAGE_MAX);
         return LSAPI_E_ARGUMENT;
     }
-    const GameActor *from = game_actors_find(source.id, source.generation);
-    if (from && strcmp(from->type, "Player")) {
-        modrt_message(ctx, "damage source is a Player actor");
-        return LSAPI_E_ARGUMENT;
-    }
-    if (!from) return LSAPI_OK;
+    if (!game_actors_find(source.id, source.generation)) return LSAPI_OK;
     GameActorWrite w;
     memset(&w, 0, sizeof w);
     w.id = actor.id, w.generation = actor.generation;

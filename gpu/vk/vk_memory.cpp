@@ -6092,12 +6092,10 @@ bool mirrors_trim() {   // (pools_mu held; true when one was trimmed: its parts 
     }
     if (!pick) return false;
     const uint64_t kept = mirror_trim::bytes(pick_parts), size = pick->hi - pick->lo;
-    // (no room for both yet, beside the mirrors already wanted, which mirror_make takes first: looked at again in 64 submissions.
-    // Nor while RX_VK_MIRROR_TIGHT's rule refuses every mirror: the parts would get none)
+    // (no room for both yet, beside the mirrors already wanted, which mirror_make takes first: looked at again in 64 submissions)
     uint64_t wanted = 0;
     for (const Pool* w : mirror_wanted) wanted += w->hi - w->lo;
-    static const bool tight_rule = env_on("RX_VK_MIRROR_TIGHT");
-    if (mirror_bytes + wanted + kept > mirror_budget() || (tight_rule && used > allowed / 100 * 90)) return false;
+    if (mirror_bytes + wanted + kept > mirror_budget()) return false;
     std::vector<Pool> made;
     for (const mirror_trim::Range& r : pick_parts) {   // (all of them first: one that fails leaves everything as it was)
         Pool np;
@@ -6136,7 +6134,7 @@ bool mirrors_trim() {   // (pools_mu held; true when one was trimmed: its parts 
 }
 
 // (pools_mu held, after the submission's mirrors are made) A trimmed import's old mirror waits to be inherited until every pool
-// over its range has a mirror of its own. A part refused one (the budget, RX_VK_MIRROR_TIGHT, an allocation that failed) points
+// over its range has a mirror of its own. A part refused one (the budget, an allocation that failed) points
 // at its import meanwhile; when its mirror is made later, mirror_make still copies in what the GPU wrote there from the old
 // mirror, as for a pool made again larger. Let go at once, what the GPU wrote in that part and nowhere else was lost. A part
 // refused for a failed allocation is tried again at its next binding while the old mirror waits. kIdleEpochs still bounds the
@@ -6350,11 +6348,6 @@ bool mirror_make(Pool& pool) {
     }
     {
         const uint64_t n = p->hi - p->lo;
-        // (longshot: RX_VK_MIRROR_TIGHT=1, none while VRAM is 90% full. Off: 8 GB cards sit there all the time, and without their mirrors
-        // the GPU read game memory over PCIe)
-        static const bool tight_rule = env_on("RX_VK_MIRROR_TIGHT");
-        uint64_t used = 0, allowed = 0;
-        const bool tight = tight_rule && vram_usage(&used, &allowed) && allowed && used > allowed / 100 * 90;
         // (longshot, RX_VK_MIRROR_SPARSE) memory only for the blocks a game pool is in: what it takes is theirs
         VkBuffer sparse_buf = VK_NULL_HANDLE;
         VkMemoryRequirements sparse_req{};
@@ -6377,7 +6370,7 @@ bool mirror_make(Pool& pool) {
         // 44 to 68 MB took the rest before the 132 MB one
         const bool small_full = mirror_heat_on() && __atomic_load_n(&p->heat, __ATOMIC_RELAXED) < mirror_hot_bytes() &&
                                 mirror_bytes + take > mirror_small_cap();
-        if (mirror_bytes + take > mirror_budget() || n > (1ull << 30) || tight || small_full) {
+        if (mirror_bytes + take > mirror_budget() || n > (1ull << 30) || small_full) {
             if (sparse_buf) sparse_buffer_unused(sparse_buf, n, sparse_req, spare_after);
             p->mstate = n > (1ull << 30) ? Pool::MIRROR_REFUSED : Pool::MIRROR_NONE;
             static int logged;

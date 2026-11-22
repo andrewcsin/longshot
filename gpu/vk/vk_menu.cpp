@@ -44,6 +44,7 @@
 #include "vk_progress.h"   // (StartupView, version_text: the start-up screen)
 #include "vk_imgui.h"   // (the renderer's side of the overlay: begin, fonts, logo, record)
 #include "vk_ui.h"
+#include "menu_page.h"   // (what a page a module draws itself asks: menu/progress.cpp)
 #include "vk_menu_keys.h"   // (which gamepad buttons confirm and go back: those A and B are bound to)         // (how it looks: Dear ImGui, vk_imgui.h)
 #include "vk_dlss.h"
 #include "vk_framegen.h"   // (Frame generation by: who makes the frames now, framegen_maker)
@@ -391,6 +392,9 @@ Row rows[] = {
      "Swaps Link between child and adult and reloads this map in the other age (the Market when this map has no match).", nullptr, false, true, 9},
     {TAB_DEBUG, "Inventory", nullptr, 0, 0, 0, nullptr,
      "Enter opens the inventory editor: unlock or relock equipment, items, upgrades and quest items, and change amounts.", nullptr, false, true, 10},
+    {TAB_DEBUG, "Progress", nullptr, 0, 0, 0, nullptr,
+     "Enter opens the progress editor: move the story to any dungeon with its slider, or set the game's saved flags one by one.",
+     nullptr, false, true, 12},
     {TAB_DEBUG, "Movement speed", nullptr, 0, 0, 0, nullptr,
      "How fast Link walks, runs and swims, as a multiple of his own speed. Choose with Left or Right.", nullptr, false, true, 11},
     {TAB_DEBUG, "Developer", nullptr, 0, 0, 0, nullptr, nullptr, nullptr, false, true, -1, true},
@@ -744,7 +748,7 @@ void choose_inventory_filter(int filter) {
     inventory_amount = false;
     inventory_reveal();
 }
-constexpr int kCheatRows = 12;   // (the debug tools' rows: Row::cheat 0 to 11)
+constexpr int kCheatRows = 13;   // (the debug tools' rows: Row::cheat 0 to 12)
 /// A debug tool's value as its row shows it ("" an action: confirm does it)
 std::string cheat_value(int i) {
     char t[16];
@@ -767,12 +771,13 @@ bool age_shown(int i) { return i == 9 && link_age.load(std::memory_order_relaxed
 /// What confirm does on a tool's row, for its prompt (nullptr: nothing)
 const char* cheat_confirm(int i) {
     static const char* const says[kCheatRows] = {"Toggle", "Toggle", "Apply", "Apply", "Set", nullptr, "Apply", "Toggle", "Open list",
-                                                 "Switch", "Open", nullptr};
+                                                 "Switch", "Open", nullptr, "Open"};
     return i >= 0 && i < kCheatRows ? says[i] : nullptr;
 }
 /// The button label on an action tool's row ("": not a button action)
 const char* cheat_button_text(int i) {
-    static const char* const buttons[kCheatRows] = {"", "", "Mark", "Return", "", "", "", "", "Choose map", "Switch", "Edit items", ""};
+    static const char* const buttons[kCheatRows] = {"", "", "Mark", "Return", "", "", "", "", "Choose map", "Switch", "Edit items", "",
+                                                    "Edit progress"};
     return i >= 0 && i < kCheatRows ? buttons[i] : "";
 }
 
@@ -1691,7 +1696,7 @@ const std::vector<int>& bindable_keys() {
     }
     return k;
 }
-int page = 0;          // 0 the options, 1 the controls, 3 the teleport list, 4 the inventory, 5 the restart question (2: was the
+int page = 0;          // 0 the options, 1 the controls, 3 the teleport list, 4 the inventory, 5 the restart question, 6 the Progress page (menu/progress.cpp) (2: was the
                        // debug tools' own page, now on the Debug tab)
 int csel = 0, ccol = menu_hit::kCtlPrimary;   // the page's row (options, then bindings and reset) and binding column
 int blocked_reset_row = -1;
@@ -1781,7 +1786,9 @@ double fps_target_ms() {
     const bool fifo = menu_vsync() == 1 && opts.framegen == 0;
     return fps_stats::target_ms_for(cap, fifo, fifo ? (display_refresh_mhz() + 500) / 1000 : 0);
 }
+}   // (menu_page.h: a page a module draws asks these)
 menu_hit::Map hits;      // (the menu's controls as last drawn: the mouse's, menu_tick)
+namespace {
 float scroll_at[TAB_SIM_TURF + 2];   // (the first row shown, eased toward the selection: the tabs and subpages, then
                                    // the Controls page: kControlsSlot)
 constexpr int kControlsSlot = TAB_SIM_TURF + 1;
@@ -1916,6 +1923,7 @@ void scroll_bar(ui::Ctx& c, float x, float top, float bottom, int n, int shown, 
     c.d->AddRectFilled(ImVec2(x - 2 * s, top), ImVec2(x + 2 * s, bottom), ui::rgba(0, 0, 0, 140), 2 * s);
     c.d->AddRectFilled(ImVec2(x - 2 * s, y0), ImVec2(x + 2 * s, y1), ui::kAccent, 2 * s);
 }
+}   // (menu_page.h)
 /// The banner with a page's title in the middle (the Controls, Cheats and list pages), its height
 float title_banner(ui::Ctx& c, const char* title, const char* right) {
     const float hh = banner_h(c), s = c.s;
@@ -1924,6 +1932,7 @@ float title_banner(ui::Ctx& c, const char* title, const char* right) {
     if (right) ui::text_mid_right(c, c.f.body, 17 * s, c.w - c.safe, hh * 0.5f + s, ui::kBannerInk, right);
     return hh;
 }
+namespace {
 /// Keep translated microphone explanations readable in the available help area. Other help keeps its normal size.
 float mic_help_font_size(ui::Ctx& c, const char* help, float width, float height) {
     for (float px = 18; px > 14; px -= 0.5f)
@@ -1979,6 +1988,7 @@ void help_box(ui::Ctx& c, float x0, float x1, float y0, const char* title, const
     }
     c.d->PopClipRect();
 }
+}   // (menu_page.h)
 /// The menu's column: from the safe margin to about 58% of the width (wide enough for a row at any unit); the help box beside it,
 /// or, on a narrow window, over the column's foot (*narrow)
 void columns(const ui::Ctx& c, float* x0, float* x1, float* hx0, float* hx1, bool* narrow) {
@@ -1995,6 +2005,7 @@ void column(ui::Ctx& c, float x0, float x1, float top) {
     c.d->AddLine(ImVec2(x0, top), ImVec2(x0, c.h), ui::alpha(ui::kEdge, 1), 2 * s);
     c.d->AddLine(ImVec2(x1, top), ImVec2(x1, c.h), ui::alpha(ui::kEdge, 1), 2 * s);
 }
+namespace {
 /// A row's name cell, selected or not, its tag (After restart) at its right end
 /// A row's name cell, selected or not; pending: a change that applies after a restart, a small gold diamond at its right end
 /// (the help says it in words)
@@ -2163,8 +2174,8 @@ std::string restart_line(ui::Ctx& c, float px, float width) {
 /// and Change quantity are not shown (the Inventory page edits every amount)
 struct DebugGroup { const char* title; int from, to; };   // (debug_tools_order[from, to))
 // (-1 is the saved Damage taken option, not a cheat action: beside Heart protection in Player)
-constexpr int debug_tools_order[] = {0, -1, 1, 11, 9, 10, 8, 2, 3, 7, 4};
-constexpr DebugGroup debug_groups[] = {{"Player", 0, 6}, {"Travel", 6, 9}, {"Camera & world", 9, 11}};
+constexpr int debug_tools_order[] = {0, -1, 1, 11, 9, 10, 12, 8, 2, 3, 7, 4};
+constexpr DebugGroup debug_groups[] = {{"Player", 0, 7}, {"Travel", 7, 10}, {"Camera & world", 10, 12}};
 constexpr int kDebugGroups = sizeof debug_groups / sizeof debug_groups[0];
 constexpr int kDebugGeneralRows = 2;
 constexpr int kDebugTools = sizeof debug_tools_order / sizeof debug_tools_order[0];
@@ -3482,6 +3493,7 @@ void draw_menu(ui::Ctx& c) {
     }
     else if (page == 3) draw_teleport(k);
     else if (page == 4) draw_inventory(k);
+    else if (page == 6) progress_page_draw(k);
     else if (quick_debug && cur_tab == TAB_DEBUG) draw_quick_debug(k);
     else if (tune_mode) draw_tune_bar(k);
     else draw_options(k);
@@ -4943,6 +4955,7 @@ void cheat_press(int i, const bool* press, bool& changed) {
     }
     if (press[7] && i == 8) page = 3, teleport_follow = true, changed = true;
     if (press[7] && i == 10) page = 4, choose_inventory_filter(0), changed = true;
+    if (press[7] && i == 12) page = 6, progress_page_enter(), changed = true;   // (the Progress page: menu/progress.cpp)
     if (i == 9 && (press[3] || press[4])) {   // (Kid | Adult: Left Kid, Right Adult, a switch when Link is the other age)
         const int age = link_age.load(std::memory_order_relaxed);
         if (age >= 0 && age != (press[4] ? 1 : 0)) {
@@ -5497,6 +5510,8 @@ void menu_tick() {
                 }
             }
         }
+    } else if (open_now.load() && page == 6) {   // the Progress page (menu/progress.cpp)
+        if (progress_page_input(press, tab_left, tab_right, mouse, ptr, mx, my, changed)) page = 0, changed = true;
     } else if (open_now.load() && page == 4) {   // the inventory
         const int chosen = item_choice;   // (the page follows the choice when it moves; the wheel's page stays otherwise)
         if (mouse) inventory_mouse(ptr, mx, my, press, changed);

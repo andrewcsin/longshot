@@ -61,7 +61,7 @@ NX2_RT = os.path.join(kit.HERE, "rt")
 HOST = os.path.join(kit.HERE, "..", "host")
 OPUS = os.path.join(kit.HERE, "..", "third_party", "opus")
 ZSTD = os.path.normpath(os.path.join(kit.HERE, "..", "third_party", "zstd", "lib"))
-ZSTD_HOST = ("prompts.c", "hos_zstd.c", "zs.c", "audio_source.c", "oot_heart_containers.c")   # (the host files that use it: a
+ZSTD_HOST = ("prompts.c", "hos_zstd.c", "zs.c", "audio_source.c", "oot_heart_containers.c", "oot_progress.c")   # (the host files that use it: a
 # mod's size table; the game's stream decode; the mods' packs; the sound archives the controller speaker classes; the boss heart
 # containers' ids, read from the map files for the Discord status)
 OBJ_CACHE = os.path.join(kit.WORK, "objcache")

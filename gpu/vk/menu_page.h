@@ -1,0 +1,24 @@
+// What a page a module draws itself asks of the ImGui menu (vk_menu.cpp defines these): its banner, its column, the
+// mouse's map of the controls drawn. Renderer code: a module includes it under #ifndef MENU_LAYOUT_ONLY (menu/progress.cpp).
+#pragma once
+#include "vk_api.h"
+#include "vk_menu_hit.h"
+#include "vk_ui.h"
+
+namespace mkwvk {
+/// The banner with a page's title in the middle (right: a word at its right end, nullptr none), its height
+float title_banner(ui::Ctx& c, const char* title, const char* right);
+/// The menu's column (*x0 to *x1) and the help box's place beside it (*hx0 to *hx1; over the column's foot when *narrow)
+void columns(const ui::Ctx& c, float* x0, float* x1, float* hx0, float* hx1, bool* narrow);
+/// The column's backing from top down
+void column(ui::Ctx& c, float x0, float x1, float top);
+/// The menu's controls as last drawn: a page adds its own as it draws them, its input asks it (menu_hit::Map::at)
+extern menu_hit::Map hits;
+
+// (gpu/vk/menu/progress.cpp: the Debug tools' Progress page, vk_menu.cpp's page 6)
+void progress_page_enter();
+void progress_page_draw(ui::Ctx& c);
+/// The page's input for a frame; true when it goes back to the Debug tab
+bool progress_page_input(const bool* press, bool tab_left, bool tab_right, bool mouse, const MkwVkPointer& ptr, int mx, int my,
+                         bool& changed);
+} // namespace mkwvk

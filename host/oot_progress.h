@@ -1,0 +1,122 @@
+/* (longshot) The Progress page's game side: the game's saved flags, named, read and set (host/oot_progress.c).
+
+   The game keeps its progress as flags in GameDataMgr, each named by the MurmurHash3 (x86, 32 bits, seed 0) of its name:
+   Bools (a cutscene seen, an item had, a room cleared), Ints, Enums (the story: one chapter a flag, Step_SageOfForest,
+   whose value is the hash of its step's name, NotReady to Complete) and Bool64bitKey flags (a chest opened, by the
+   placement's 64-bit id). Which flags there are comes from the player's own RomFS (GameData/GameDataList.*.byml.zs, which
+   holds their hashes only), their names from the strings of the game's event flows and logic files, hashed and matched:
+   nothing of the game is written in this repository but the story's order and the words that tell a dungeon's flags
+   (the milestones in oot_progress.c). */
+#pragma once
+#include <stddef.h>
+#include <stdint.h>
+
+#ifdef __cplusplus
+extern "C" {
+#endif
+
+typedef enum { PROGRESS_BOOL, PROGRESS_INT, PROGRESS_ENUM, PROGRESS_BOOL64, PROGRESS_KINDS } ProgressKind;
+
+/* One flag of a slot's save (SaveFileIndex 0 in GameDataList) */
+typedef struct {
+    uint64_t key;        /* its hash (a Bool64bitKey's: the placement id) */
+    uint32_t name;       /* its name in the catalog's text (0: not named) */
+    uint32_t reset;      /* GameDataList's ResetTypeValue */
+    int32_t chapter;     /* an Enum's chapter (catalog.chapters), -1 none */
+    uint8_t kind;        /* ProgressKind */
+    uint8_t kept;        /* kept for good once set (no reset bit of a scene or a talk: PROGRESS_TEMPORARY) */
+} ProgressFlag;
+
+/* An Enum's values (a chapter of the story, or any Enum): their hashes and names */
+typedef struct {
+    uint32_t flag;       /* its flag (catalog.flags index) */
+    uint32_t first, count;   /* its values: catalog.values[first .. first + count) */
+} ProgressEnum;
+
+typedef struct {
+    uint32_t hash;
+    uint32_t name;       /* in the catalog's text */
+} ProgressValue;
+
+typedef struct {
+    ProgressFlag *flags;
+    uint32_t nflags;
+    ProgressEnum *chapters;   /* every Enum of a slot's save */
+    uint32_t nchapters;
+    ProgressValue *values;
+    uint32_t nvalues;
+    char *text;          /* names, NUL-ended, the first byte "" */
+    uint32_t ntext, text_cap;
+    uint32_t *index;     /* (open addressing over flags by key: size a power of two, ~0u empty) */
+    uint32_t index_size;
+    uint32_t named;      /* flags with a name */
+} ProgressCatalog;
+
+/* GameDataList's reset bits that make a flag temporary: 1 (left when the scene changes, as the guess goes), 32 (a talk's).
+   A guess from what carries them (a missed song, the room Link is in): docs/dev/reference/progress.md */
+#define PROGRESS_TEMPORARY (1u | 32u)
+
+/* MurmurHash3 x86-32, seed 0, of n bytes */
+uint32_t progress_hash(const void *data, size_t n);
+
+/* The flags of a slot's save from GameDataList's BYML (n bytes, either byte order): 1, 0 when it is not one (cat empty).
+   Frees what cat held first */
+int progress_catalog_read(ProgressCatalog *cat, const uint8_t *d, size_t n);
+/* The names found in a file's bytes: every run of name characters ([A-Za-z_] then [A-Za-z0-9_.[]], 4 to 95), whole and its
+   parts between '.', '[' and ']', hashed and matched to the flags (an Enum also as Step_ and each of the run's beginnings
+   that ends before an '_': the story's chapters, Step_SageOfForest from SageOfForest_IsAfter_Step01_Exp). How many flags
+   got a name */
+int progress_catalog_name(ProgressCatalog *cat, const uint8_t *d, size_t n);
+void progress_catalog_free(ProgressCatalog *cat);
+/* The flag of key in kind, -1 none */
+int progress_catalog_find(const ProgressCatalog *cat, int kind, uint64_t key);
+/* A flag's name, "" when it has none */
+const char *progress_flag_name(const ProgressCatalog *cat, const ProgressFlag *f);
+
+/* ---- the page's side (any thread; host/oot_progress.c) ---- */
+
+/* The story's milestones as the slider shows them: one per dungeon, in the story's order */
+typedef struct {
+    const char *label;     /* "Forest Temple" */
+    int end;               /* its last story position: the marker (positions 0 .. hos_progress_story_length()) */
+} ProgressMilestone;
+
+/* 0 not read yet (the page's first open asks it: hos_progress_open), 1 reading the RomFS, 2 ready, -1 failed */
+int hos_progress_state(void);
+/* The page is drawn (each frame it is: the first asks the RomFS read): while it was in the last half second the game's
+   thread reads the flags' values every quarter second */
+void hos_progress_open(void);
+/* A count that moves when a read of the values changed one (the page redraws then) */
+unsigned hos_progress_version(void);
+/* The catalog, once ready (never changes after): NULL before */
+const ProgressCatalog *hos_progress_catalog(void);
+/* flag's value as last read (a Bool 0/1, an Int, an Enum's value hash): 1, 0 not known yet */
+int hos_progress_value(uint32_t flag, int32_t *value);
+/* A flag set by the game's own setter at its next update (queued): 1, 0 refused (not ready, full) */
+int hos_progress_set(uint32_t flag, int32_t value);
+/* The story: positions 0 (nothing done) to its length (Ganon defeated), the chapters' steps in order */
+int hos_progress_story_length(void);
+/* The position the flags read show (the first chapter not Complete, at its step): -1 not known */
+int hos_progress_story_now(void);
+/* A position's words: "Forest Temple: Step03" */
+const char *hos_progress_story_label(int position, char *buf, size_t cap);
+/* The milestones (*out), how many */
+int hos_progress_milestones(const ProgressMilestone **out);
+/* The story moved to position (the slider let go): the chapters' steps, and for each milestone passed or undone its
+   flags, chests, items and rewards (docs/dev/reference/progress.md), queued for the game's thread. 1 queued */
+int hos_progress_story_go(int position);
+/* What the last change did, in words ("" none) */
+const char *hos_progress_status(void);
+/* The lists the page shows: the story's chapters (their Enum flags, in order), and each milestone's kept Bool flags and
+   chests (a chest's drop in *item); a flag's milestone, -1 none */
+int hos_progress_chapters(void);
+uint32_t hos_progress_chapter_flag(int i);
+int hos_progress_milestone_flags(int m);
+uint32_t hos_progress_milestone_flag(int m, int i);
+int hos_progress_milestone_chests(int m);
+uint32_t hos_progress_milestone_chest(int m, int i, const char **item);
+int hos_progress_flag_milestone(uint32_t flag);
+
+#ifdef __cplusplus
+}
+#endif

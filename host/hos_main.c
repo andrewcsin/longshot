@@ -938,6 +938,27 @@ static void oot_inventory_edit(Ctx *c, int action) {
     hos_log("cheats: inventory %s %+d (had %d, now %d, event status %d)", name, delta, have, oot_item_count(c, name), result);
 }
 
+/* (longshot) The Progress page's items (host/oot_progress.c): one of the editor's items had or not, as its Enter would
+   (unlock, relock), by its name or a chest's spelling of it (a chest gives Item_Range_Bow, the editor knows
+   Weapon_Range_Bow). 1 changed, 0 already so (or the pouch not ready), -1 not one of the editor's (an amount's item
+   neither: ammunition, rupees, a dungeon's keys) */
+int hos_oot_item_set(Ctx *c, const char *name, int have) {
+    static const char *const prefixes[] = {"Weapon_", "Armor_Adult_", "Armor_Child_"};
+    const char *rest = !strncmp(name, "Item_", 5) ? name + 5 : NULL;
+    for (unsigned p = 0; p <= (rest ? 3u : 0u); p++) {
+        char spelled[96];
+        snprintf(spelled, sizeof spelled, "%s%s", p ? prefixes[p - 1] : "", p ? rest : name);
+        for (unsigned i = 0; i < OOT_ITEM_COUNT; i++) {
+            if (strcmp(oot_item_names[i], spelled) || oot_item_kinds[i]) continue;
+            const int count = oot_item_count(c, spelled);
+            if (count < 0 || (count > 0) == (have != 0)) return 0;
+            oot_inventory_edit(c, OOT_CHEAT_ITEM_ACTION + (int)i * 256 + 200);
+            return 1;
+        }
+    }
+    return -1;
+}
+
 static void oot_set_time(Ctx *c, unsigned hour) {
     // ExecuteWmSetTime passes seconds since midnight to the world manager.
     const uint64_t singleton = recomp_load64(c, 0x84c9e898ULL);
@@ -1636,6 +1657,8 @@ static void oot_update_player_cheats(Ctx *c, uint64_t actor, uint64_t components
     int taken = action;   /* (what the game took, for an input recording: not an age switch to the age Link has) */
     oot_teleport_followup(c, actor);
     oot_inventory_refresh(c, now);
+    {   void hos_oot_progress_frame(Ctx *c, int64_t now);   /* (the Progress page: its reads and changes, host/oot_progress.c) */
+        hos_oot_progress_frame(c, now); }
     oot_player_speed(c, components);
     oot_map_refresh(c, now);
     if (action >= OOT_CHEAT_ITEM_ACTION && action < OOT_CHEAT_ITEM_ACTION + 256 * (int)OOT_ITEM_COUNT) {

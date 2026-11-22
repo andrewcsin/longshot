@@ -44,6 +44,7 @@
 #include "crash_markers.h"   // (mkwvk_close_asked: a close is not a crash)
 #include "vk_fps.h"
 #include "memory_priority.h"
+#include "swapchain_fresh.h"   // (#1482: create_swapchain_fresh's image count)
 #ifndef LONGSHOT_ENV_H   // (env_on: the switches' one rule)
 #include "longshot_env.h"
 #endif
@@ -995,6 +996,15 @@ void window_size(uint32_t* width, uint32_t* height);
 int system_hdr_on(std::string* display);
 }
 
+// (#1482) create_swapchain_fresh's ask, for the one create_swapchain it makes (dev.present_mu held: one at a time)
+static bool swapchain_fresh = false;
+bool create_swapchain_fresh(uint32_t width, uint32_t height) {
+    swapchain_fresh = true;
+    const bool made = create_swapchain(width, height);
+    swapchain_fresh = false;
+    return made;
+}
+
 bool create_swapchain(uint32_t width, uint32_t height) {
     // (longshot, review) the drain's answer is not decoration: the presenter thread holds this
     // chain's image index across its fence and shown-waits and reads dev.swap_rendered[index]
@@ -1166,6 +1176,10 @@ bool create_swapchain(uint32_t width, uint32_t height) {
     const uint32_t slots_made = (uint32_t)present_slots_for(swapchain_framegen(), fg_sets == 2);
     if (caps.maxImageCount) ci.minImageCount = std::min(ci.minImageCount, caps.maxImageCount);
     ci.imageFormat = fmt.format;
+    // (#1482) fresh: another image count than the one before had, so the driver cannot hand its images on (swapchain_fresh.h)
+    const uint32_t images_before = (uint32_t)dev.swap_images.size();
+    if (swapchain_fresh)
+        ci.minImageCount = fresh_image_count(ci.minImageCount, images_before, caps.minImageCount, caps.maxImageCount);
     ci.imageColorSpace = fmt.colorSpace;
     ci.imageExtent = {width, height};
     ci.imageArrayLayers = 1;
@@ -1215,6 +1229,14 @@ bool create_swapchain(uint32_t width, uint32_t height) {
     }
     reflex_swapchain_info(ci);   // (NVIDIA Reflex: latency mode on)
     VkSwapchainKHR sc;
+    // (#1482) fresh: the one before let go first, the GPU idle and it destroyed, so nothing of it is handed over; the image
+    // it held goes with it (present_image lets its fence go at the next present)
+    if (swapchain_fresh && dev.swapchain) {
+        retire_swapchain();
+        ci.oldSwapchain = VK_NULL_HANDLE;
+        logf("vk: a fresh swapchain: the one before (%u images) let go first, %u images asked for", images_before,
+             ci.minImageCount);
+    }
     if (dev.swapchain) fg_latency_swapchain_gone();   // (oldSwapchain: RX_VK_FG_LATENCY_LOG's waits on it end first)
     result = vkCreateSwapchainKHR(dev.device, &ci, nullptr, &sc);
     // Passing oldSwapchain retires it even when creation fails. Nothing may acquire from it again.
@@ -1967,6 +1989,10 @@ bool shaders_preparing() { return prep_running.load(std::memory_order_relaxed); 
 void prepare_compiled() { prepare_compiled_seen(); }
 /// (vk_internal.h: the CPU at work, as the watchdog above last saw it; false where no watchdog runs, a game start)
 bool prepare_compiler_busy() { return prepare_cpu_busy.load(std::memory_order_relaxed); }
+#ifdef _WIN32
+/// (vk_internal.h, #1482: present_image's hold, which makes a fresh swapchain as the game comes back in front)
+bool app_window_in_front() { return main_window && GetForegroundWindow() == main_window; }
+#endif
 } // namespace mkwvk
 
 // (longshot) The window is being closed (host/display.c, host/posix/display_sdl.c, before they end the process), or the game quit

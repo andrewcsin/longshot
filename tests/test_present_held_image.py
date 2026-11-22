@@ -251,7 +251,12 @@ int main() {
 # (what it breaks, the source's text, what it is replaced with): each must fail
 BROKEN = [
     ("no remake for a held image (main before #1482)",
-     "if (held_remake_due(now - held_since, remakes)) {", "if (false) {"),
+     "if (back || held_remake_due(now - held_since, remakes)) {", "if (false) {"),
+    ("the remake with the swapchain before handed over (#2083, nightly-745)",
+     "create_swapchain_fresh(dev.swap_extent.width, dev.swap_extent.height);   // (the held",
+     "create_swapchain(dev.swap_extent.width, dev.swap_extent.height);   // (the held"),
+    ("no fresh swapchain as the game window comes back in front (the 1 s wait only)",
+     "const bool back = in_front && behind;", "const bool back = false;"),
     ("the remakes not kept further apart",
      "return held_ns >= kHeldRemakeNs << (remakes < 2 ? remakes : 2);", "return held_ns >= kHeldRemakeNs;"),
     ("a failed remake tried again at every present",

@@ -1,6 +1,8 @@
 // Guest memory for the GPU: each NVN memory pool imported as host memory (VK_EXT_external_memory_host) with one
-// buffer over it. The GPU reads the game's memory where it is and its writes land there: no mirrored copies, no
-// write-backs, no upload streams. A GPU address (a guest address for the native pools) maps to (buffer, offset).
+// buffer over it. A GPU address (a guest address for the native pools) maps to (buffer, offset). A pool the GPU binds
+// is read and written in place only where it has no VRAM mirror (an integrated GPU, a pool past the mirror budget);
+// on a discrete GPU it gets a mirror, brought up to date from the pages the CPU wrote (submit-time captures, page
+// generations) and written back to guest memory at the end of each part of a submission: the sections below.
 //
 // Pools are imported the first time something on the GPU touches them, not all at once: MKW has ~2,400 pools at the
 // title and importing each is a buffer, a memory object and a device address (tens of seconds taken at one submit,

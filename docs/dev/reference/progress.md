@@ -52,7 +52,7 @@ order, and each milestone's marker is its last chapter's `Complete`:
 | Fire Temple | SageOfFire | FireTemple, Volvagia | Goron Tunic, Bolero of Fire, Fire Medallion |
 | Water Temple | SageOfWater | WaterTemple, Morpha | Iron Boots, Zora Tunic, Serenade of Water, Water Medallion |
 | Shadow Temple | SageOfShadow | ShadowTemple, BottomOfTheWell, BongoBongo | Lens of Truth, Nocturne of Shadow, Shadow Medallion |
-| Spirit Temple | SageOfSpirit | SpiritTemple, Twinrova | Requiem of Spirit, Spirit Medallion |
+| Spirit Temple | SageOfSpirit | SpiritTemple, Twinrova | Silver Gauntlets, Mirror Shield, Requiem of Spirit, Spirit Medallion |
 | Ganon's Castle | AllSage | InsideGanonCastle | Light Medallion, Light Arrow |
 | Ganon | Defeat_Ganon, EscapeFromCrumblingGanonCastle | FinalBattleField, DungeonBossGanon | |
 
@@ -66,7 +66,11 @@ Moving the slider from where the story is to another position (Confirm; going ba
 
 1. Every chapter goes to its step at the new position: those before it `Complete`, those after `NotReady`.
 2. Every milestone whose marker lies between the two positions is done (forward) or undone (back): its kept Bool flags
-   set or cleared, its chests opened or closed, the items its chests give and its rewards given or taken. Items go through
+   set or cleared; its chests that matter to the story opened or closed (one that gives a key item, or a dungeon's small
+   key, map, compass or boss key; rupee, ammunition and seed chests are left as they are), with the key items they give;
+   the overworld's chests that give one of its rewards opened or closed with it (the Kokiri Sword's with the Deku Tree,
+   the Hookshot's in the Graveyard with the Forest Temple, the Iron Boots' in the Ice Cavern with the Water Temple, the
+   Silver Gauntlets' and the Mirror Shield's at the Desert Colossus with the Spirit Temple); and its rewards given or taken. Items go through
    the Inventory editor's own path (`hos_oot_item_set` in `host/hos_main.c`): only its items, as it unlocks and relocks
    them; ammunition, rupees, hearts and a dungeon's keys are left (the dungeon's map, compass and boss key are its
    `DungeonInfo` flags).

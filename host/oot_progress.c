@@ -21,6 +21,7 @@
 #include "hos.h"
 #include "oot_progress.h"
 #include "oot_heart_containers.h"   /* (heart_sarc_find: Pack/ZsDic.pack.zs's dictionaries) */
+#include "../gpu/vk/oot_cheat_items.h"   /* (the Inventory editor's items: which chests matter to the story)*/
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
@@ -71,7 +72,7 @@ static const Milestone MILESTONES[] = {
     {"Shadow Temple", {"Step_SageOfShadow"}, {"ShadowTemple", "BottomOfTheWell"}, {"BongoBongo"},
      {"Item_GlassTruth", "Item_Melody_ShadowNocturne", "Item_Medal_Shadow"}},
     {"Spirit Temple", {"Step_SageOfSpirit"}, {"SpiritTemple"}, {"Twinrova", "KotakeKoume"},
-     {"Item_Melody_SpiritRequiem", "Item_Medal_Spirit"}},
+     {"Armor_Adult_Gauntlet_Silver", "Weapon_Shield_Mirror", "Item_Melody_SpiritRequiem", "Item_Medal_Spirit"}},
     {"Ganon's Castle", {"Step_AllSage"}, {"InsideGanonCastle"}, {0}, {"Item_Medal_Light", "Item_Arrow_Light"}},
     {"Ganon", {"Step_Defeat_Ganon", "Step_EscapeFromCrumblingGanonCastle"}, {"FinalBattleField", "EscapeFromCrumblingGanonCastle"},
      {"DungeonBossGanon", "DungeonBossGanondorf", "FinalBattle"}, {0}},
@@ -84,7 +85,27 @@ typedef struct {
     uint32_t flag;   /* its IsTreasureBoxOpen.<id> Bool (or, for one with none, its Bool64bitKey) */
     char item[48];   /* its drop (Drop__DropActor) */
     char where[40];  /* its map's folder in romfs Banc */
+    const char *key; /* the Inventory editor's item it gives (chest_key), NULL none */
+    uint8_t matters; /* the story's: a key item or a dungeon's (a key, its map, compass, boss key); rupees and ammo not */
 } Chest;
+
+/* the Inventory editor's item (one had or not, not an amount) a chest's drop is, as hos_oot_item_set spells it: the name
+   itself, or Item_X as Weapon_X, Armor_Adult_X or Armor_Child_X (a chest gives Item_Range_Bow, the editor knows
+   Weapon_Range_Bow). NULL: not one */
+#define KEY_ITEM_NAME(label, name, kind) {name, kind},
+#define KEY_ITEM_NONE(name)
+static const struct { const char *name; int kind; } KEY_ITEMS[] = {OOT_CHEAT_ITEMS(KEY_ITEM_NONE, KEY_ITEM_NAME)};
+static const char *chest_key(const char *drop) {
+    static const char *const prefixes[] = {"", "Weapon_", "Armor_Adult_", "Armor_Child_"};
+    const char *rest = !strncmp(drop, "Item_", 5) ? drop + 5 : NULL;
+    for (unsigned p = 0; p < (rest ? 4u : 1u); p++) {
+        char spelled[96];
+        snprintf(spelled, sizeof spelled, "%s%s", prefixes[p], p ? rest : drop);
+        for (size_t i = 0; i < sizeof KEY_ITEMS / sizeof KEY_ITEMS[0]; i++)
+            if (!KEY_ITEMS[i].kind && !strcmp(KEY_ITEMS[i].name, spelled)) return KEY_ITEMS[i].name;
+    }
+    return NULL;
+}
 
 typedef struct {
     int flag;        /* the chapter's Enum flag (-1: not in this game's data) */
@@ -101,6 +122,8 @@ typedef struct {
     int nflags_of[NMILESTONES];
     Chest *chests_of[NMILESTONES + 1];   /* (the last: the chests of no milestone, the overworld's) */
     int nchests_of[NMILESTONES + 1];
+    uint32_t *opens_of[NMILESTONES];   /* the overworld's chests that give one of its rewards (the Kokiri Sword's): opened with it */
+    int nopens_of[NMILESTONES];
     int8_t *owner;   /* (each flag's milestone, -1 none) */
 } Data;
 
@@ -302,6 +325,8 @@ static void map_chests(int m, const char *where, const uint8_t *d, size_t n) {
         if (data.owner) data.owner[f] = (int8_t)m;
         snprintf(c[data.nchests_of[m]].item, sizeof c->item, "%s", drop ? drop : "");
         snprintf(c[data.nchests_of[m]].where, sizeof c->where, "%s", where);
+        c[data.nchests_of[m]].key = drop ? chest_key(drop) : NULL;
+        c[data.nchests_of[m]].matters = c[data.nchests_of[m]].key || (drop && !strncmp(drop, "Item_Dungeon_", 13));
         data.nchests_of[m]++;
     }
 }
@@ -401,6 +426,18 @@ static DWORD WINAPI reader(void *arg) {
         FindClose(fh);
     }
     for (int m = 0; m <= NMILESTONES; m++) chests += data.nchests_of[m];
+    /* an overworld chest that gives a milestone's reward opens with it (the first that names it) */
+    for (int i = 0; i < data.nchests_of[NMILESTONES]; i++) {
+        const Chest *ch = &data.chests_of[NMILESTONES][i];
+        for (int m = 0; ch->key && m < NMILESTONES; m++) {
+            int named = 0;
+            for (int r = 0; r < 6 && MILESTONES[m].rewards[r] && !named; r++) named = !strcmp(MILESTONES[m].rewards[r], ch->key);
+            if (!named) continue;
+            uint32_t *l = realloc(data.opens_of[m], (size_t)(data.nopens_of[m] + 1) * sizeof *l);
+            if (l) data.opens_of[m] = l, l[data.nopens_of[m]++] = ch->flag;
+            break;
+        }
+    }
     AcquireSRWLockExclusive(&lock);
     values = calloc(data.cat.nflags, sizeof *values);
     known = calloc(data.cat.nflags, 1);
@@ -639,11 +676,13 @@ static void plan_move(int from, int to) {
         for (int i = 0; i < data.nflags_of[m]; i++) {
             flags += want(data.flags_of[m][i], now);
         }
-        for (int i = 0; i < data.nchests_of[m]; i++) {
+        for (int i = 0; i < data.nchests_of[m]; i++) {   /* (the chests that matter to the story; rupees and ammo left) */
             const Chest *ch = &data.chests_of[m][i];
+            if (!ch->matters) continue;
             flags += want(ch->flag, now);
-            if (ch->item[0]) queue(&(Change){1, 0, now, ch->item}), items++;
+            if (ch->key) queue(&(Change){1, 0, now, ch->key}), items++;
         }
+        for (int i = 0; i < data.nopens_of[m]; i++) flags += want(data.opens_of[m][i], now);   /* (its rewards' chests) */
         for (int r = 0; r < 6 && MILESTONES[m].rewards[r]; r++) queue(&(Change){1, 0, now, MILESTONES[m].rewards[r]}), items++;
     }
     char from_s[96], to_s[96];

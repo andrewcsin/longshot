@@ -7250,10 +7250,11 @@ std::chrono::milliseconds gate_ms() {
 }
 /// (longshot, RX_VK_RT_HOME=1) The render thread's wake from its job wait (job_wait), all under q_mu: rt_wake_on while it
 /// sits in that wait with the guard on; rt_ready_at, when rt_ready_set, the moment the job it will take could go while it
-/// sat there, stamped once by the thread that made it so (rt_ready_note: enqueue, gate_need_value, wait_queue_empty) or by
-/// the gate's deadline (gate_ready), never earlier than rt_wake_floor, the soonest its timed wait let it wake. The time from
-/// then to the job's start is its wake delay: ready and asleep, which the guard counts as lost, not as waiting. rt_woke and
-/// rt_woke_max: the delays summed and the largest since the guard's line, the render thread's own
+/// sat there, stamped once by the thread that made it so (rt_ready_note: enqueue, gate_need_value, wait_queue_empty, as the
+/// last thing before they let q_mu go) or by the gate's deadline (gate_ready), never earlier than rt_wake_floor, the soonest
+/// its timed wait let it wake and never before it went to sleep. The time from then to the job's start is its wake delay:
+/// ready and asleep, which the guard counts as lost, not as waiting. rt_woke and rt_woke_max: the delays summed and the
+/// largest since the guard's line, the render thread's own
 bool rt_wake_on = false, rt_ready_set = false;
 std::chrono::steady_clock::time_point rt_ready_at, rt_wake_floor;
 thread_local int64_t rt_woke = 0, rt_woke_max = 0;
@@ -7283,8 +7284,8 @@ void gate_need_value(uint64_t f) {
         // (the frame before's, the usual one, has its present handed over: nothing to let on)
         if (number > gate_upto && number > q_done && !q_presents) {
             gate_upto = number, gate_st.fences++;
-            rt_ready_note();
             q_cv.notify_all();
+            rt_ready_note();   // (q_mu is let go right after)
         }
         break;
     }
@@ -7302,13 +7303,14 @@ bool job_wait(std::unique_lock<std::mutex>& lk, Job& j, bool present_held, bool 
         if (guard) rt_wake_floor = std::chrono::steady_clock::now() + std::chrono::milliseconds(2);
         q_cv.wait_for(lk, std::chrono::milliseconds(2), [] { return gate_ready(); });
     } else if (blocked_n.load()) {   // (a queue stopped at a wait: the next job, or on without it after a while)
-        if (guard) rt_wake_floor = blocked_since + std::chrono::milliseconds(hold_ms());
+        if (guard)   // (its deadline may be gone by already: then from now, when it would sleep)
+            rt_wake_floor = std::max(blocked_since + std::chrono::milliseconds(hold_ms()), std::chrono::steady_clock::now());
         q_cv.wait_until(lk, blocked_since + std::chrono::milliseconds(hold_ms()), [] { return gate_ready(); });
     } else
         while (!gate_ready()) {
             if (q_jobs.empty()) q_cv.wait(lk);
             else {
-                if (guard) rt_wake_floor = q_jobs.front().queued + gate_ms();
+                if (guard) rt_wake_floor = std::max(q_jobs.front().queued + gate_ms(), std::chrono::steady_clock::now());
                 q_cv.wait_until(lk, q_jobs.front().queued + gate_ms());
             }
         }
@@ -7628,7 +7630,7 @@ struct RtHome {
     bool primed = false;   // (a sample taken: the next one has deltas)
     int64_t t0 = 0, w0 = 0, k0 = 0, wi0 = 0, wg0 = 0;   // (its waits, its wake delays (job_wait), its job and slot waits)
     int64_t t_prev = 0;    // (the present before)
-    unsigned long_n = 0;   // (the lines said of presents more than kLongNs after the one before, kLongLines at most)
+    unsigned long_n = 0;   // (the lines said of presents more than kLongNs after the one before: kLongLines a 600 presents)
     int64_t fine_until = 0;   // (until then a sample at every present: Guard::kFineNs)
     uint64_t c0 = 0, tsc0 = 0;
     uint64_t idle0[64] = {};   // (the core's processors' idle counts at the last sample, by processor number)
@@ -7790,9 +7792,9 @@ void rt_home_keep(RtHome& h, int64_t now, ULONG64 c, const ULONG64 (&idle)[64], 
 /// about every kSampleNs (at every present for kFineNs after a window that lost the time or after going home), what the
 /// clocks say since the sample before, for rt_pin::Guard (rt_pin.h). Its own waits count as waiting less their wake delays
 /// (job_wait: a job was ready and it did not run). Going home takes the readings, so the first window there is judged. An
-/// affinity call only when it widens or goes home; the log says the first 8 holds, the first kLongLines presents at home
-/// more than kLongNs after the one before (what the window held and what the guard did) and, every 600 presents, the time
-/// home and wide
+/// affinity call only when it widens or goes home; the log says the first 8 holds, in each 600 presents the first kLongLines
+/// at home more than kLongNs after the one before (what the window held and what the guard did: boot and loads would take
+/// a run's first 16) and, every 600 presents, the time home and wide
 void rt_home_frame() {
     if (!rt_home_on) return;
     RtHome& h = rt_home;
@@ -7804,11 +7806,12 @@ void rt_home_frame() {
         if (now - h.t_cal < 1000000000 || tsc <= h.tsc_cal) return;
         h.ns_per_tsc = (double)(now - h.t_cal) / (double)(tsc - h.tsc_cal);
     }
-    constexpr int64_t kLongNs = 40000000;   // (a present this long after the one before: said, kLongLines at most)
+    constexpr int64_t kLongNs = 40000000;   // (a present this long after the one before: said, kLongLines a 600 presents)
     constexpr unsigned kLongLines = 16;
     const int64_t since = now - h.t_prev;
     h.t_prev = now;
     rt_pin::Guard::Act act = rt_pin::Guard::Act::None;
+    char long_line[480] = "";
     if (g.wide) {
         act = g.tick(now);
         if (act == rt_pin::Guard::Act::Home) h.fine_until = now + rt_pin::Guard::kFineNs;   // (and the readings, below)
@@ -7847,13 +7850,13 @@ void rt_home_frame() {
                 logf("vk: RX_VK_RT_HOME: %.2f ms on the CPU in %.2f ms (the TSC at %.4f ns)", cpu / 1e6, gone / 1e6, h.ns_per_tsc);
             act = g.sample(now, gone, lost, others);
             if (lost >= g.held_ns) h.fine_until = now + rt_pin::Guard::kFineNs;
-            if (since > kLongNs && h.long_n < kLongLines)
-                logf("vk: RX_VK_RT_HOME: a present %.1f ms after the one before (%u of %u): in the window of %.1f ms it ran %.1f ms, "
-                     "waited for jobs %.1f ms (woke %.1f ms late in them) and for recording slots %.1f ms (%.1f ms in all); lost "
-                     "%.1f ms, its core taken by others %.1f ms at least: %s", since / 1e6, ++h.long_n, kLongLines, gone / 1e6,
-                     cpu / 1e6, (fps_rt_waited(fps_stats::kRtIdle) - h.wi0) / 1e6, woke / 1e6,
+            if (since > kLongNs && h.long_n < kLongLines)   // (said once the guard's affinity call, if any, is made: below)
+                std::snprintf(long_line, sizeof long_line, "vk: RX_VK_RT_HOME: a present %.1f ms after the one before (%u of %u): in "
+                     "the window of %.1f ms it ran %.1f ms, waited for jobs %.1f ms (woke %.1f ms late in them) and for recording slots "
+                     "%.1f ms (%.1f ms in all); lost %.1f ms, its core taken by others %.1f ms at least: %s", since / 1e6, ++h.long_n,
+                     kLongLines, gone / 1e6, cpu / 1e6, (fps_rt_waited(fps_stats::kRtIdle) - h.wi0) / 1e6, woke / 1e6,
                      (fps_rt_waited(fps_stats::kRtGpu) - h.wg0) / 1e6, (fps_rt_waited() - h.w0) / 1e6, lost / 1e6, others / 1e6,
-                     act == rt_pin::Guard::Act::Widen ? "held, free to move" : gone > rt_pin::Guard::kWindowNs ? "not judged (over 250 ms)"
+                     act == rt_pin::Guard::Act::Widen ? "held" : gone > rt_pin::Guard::kWindowNs ? "not judged (over 250 ms)"
                      : lost < g.held_ns ? "not lost" : others < g.held_ns ? "blocked, not held" : "no hold");
         } else
             g.account(now);
@@ -7862,24 +7865,27 @@ void rt_home_frame() {
         g.account(now);
     if (act != rt_pin::Guard::Act::None) {
         const uint64_t to = act == rt_pin::Guard::Act::Home ? h.home : h.wide;
+        // (home: the readings the first window there starts from, taken before the call, so that a hold the move itself
+        // meets, its core taken when it gets there, falls inside that window)
+        ULONG64 c = 0, idle[64];
+        uint64_t tsc = 0;
+        if (act == rt_pin::Guard::Act::Home && !rt_home_read(h, c, idle, tsc))
+            return rt_home_off("the processors' idle counts could not be read");
         if (!SetThreadAffinityMask(GetCurrentThread(), (DWORD_PTR)to)) {   // (the process's affinity narrowed since the start)
             char why[96];
             std::snprintf(why, sizeof why, "SetThreadAffinityMask(%#llx) failed (%lu)", (unsigned long long)to,
                           (unsigned long)GetLastError());
+            if (long_line[0]) logf("%s, not moved (below)", long_line);
             return rt_home_off(why);
         }
-        if (act == rt_pin::Guard::Act::Home) {   // (home: the readings the first window there starts from)
-            ULONG64 c = 0, idle[64];
-            uint64_t tsc = 0;
-            if (!rt_home_read(h, c, idle, tsc)) return rt_home_off("the processors' idle counts could not be read");
-            rt_home_keep(h, now, c, idle, tsc);
-        }
+        if (act == rt_pin::Guard::Act::Home) rt_home_keep(h, now, c, idle, tsc);
         if (act == rt_pin::Guard::Act::Widen && g.holds <= 8)
             logf("vk: RX_VK_RT_HOME: held off its core (hold %llu): in %.1f ms it lost %.1f ms off the CPU outside its waits, and "
                  "every processor of its core was taken by others %.1f ms at least: free to move to %#llx for %.0f s",
                  (unsigned long long)g.holds, g.hold_span / 1e6, g.hold_lost / 1e6, g.hold_others / 1e6, (unsigned long long)h.wide,
                  g.hold_stay / 1e9);
     }
+    if (long_line[0]) logf("%s%s", long_line, act == rt_pin::Guard::Act::Widen ? ", free to move" : "");
     if (++h.presents % 600 == 0) {
         logf("vk: RX_VK_RT_HOME (600 presents): home %.1f s, wide %.1f s, holds %llu; the most lost in a window %.1f ms (its "
              "core taken by others %.1f ms), %llu windows lost %d ms with a processor of its core not taken (blocked, not held), "
@@ -7888,7 +7894,7 @@ void rt_home_frame() {
              (unsigned long long)g.blocked, (int)(g.held_ns / 1000000), rt_woke_max / 1e6, g.home_ns / 1e9, g.wide_ns / 1e9,
              (unsigned long long)g.holds);
         h.home_log = g.home_ns, h.wide_log = g.wide_ns, h.holds_log = g.holds;
-        rt_woke_max = 0;
+        rt_woke_max = 0, h.long_n = 0;
         g.clear_top();
     }
 }
@@ -8116,8 +8122,8 @@ void enqueue(Job&& j) {
         if (gate_values.size() > 64) gate_values.pop_front();
     }
     q_jobs.push_back(std::move(j));
-    rt_ready_note();
     q_cv.notify_one();
+    rt_ready_note();   // (q_mu is let go right after)
 }
 
 void wait_queue_empty() {
@@ -8143,8 +8149,8 @@ void wait_queue_empty() {
     if (q_done >= upto) return;
     if (gate_on() && upto > gate_upto) {   // (on without their present)
         gate_upto = upto, gate_st.demands++;
-        rt_ready_note();
         q_cv.notify_all();
+        rt_ready_note();   // (q_mu is let go in the wait below)
     }
     const int64_t t0 = bh_now();
     q_idle.wait(lk, [upto] { return q_done >= upto; });

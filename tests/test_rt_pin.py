@@ -137,6 +137,9 @@ std::vector<std::function<void()>> steps;
 size_t step = 0;
 int sleeps = 0;
 bool gate = false;
+// (a move to move_to meets a hold of move_hold_ns: the clock goes on and both processors 14 and 15 run others meanwhile)
+int64_t move_hold_ns = 0;
+uint64_t move_to = 0;
 std::string log;
 int failures;
 void reset() {
@@ -154,6 +157,11 @@ static DWORD_PTR SetThreadAffinityMask(HANDLE, DWORD_PTR m) {   // (refused: aff
     fx::aff_calls++;
     if (!fx::aff_ok || (m & ~fx::aff_allow)) return 0;
     fx::aff_mask = m;
+    if (fx::move_hold_ns && m == fx::move_to) {
+        fx::now_ns += fx::move_hold_ns;
+        for (int i = 0; i < 14; i++) fx::idle_ns[i] += fx::move_hold_ns / 2;
+        fx::move_hold_ns = 0;
+    }
     return 1;
 }
 static DWORD SetThreadIdealProcessor(HANDLE, DWORD i) { fx::ideal_calls++, fx::ideal = (long)i; return 0; }
@@ -179,18 +187,27 @@ struct fx_steady {
     static constexpr bool is_steady = true;
     static time_point now() { return time_point(duration(fx::now_ns)); }
 };
-struct FakeMutex {
-    void lock() {}
-    void unlock() {}
-    bool try_lock() { return true; }
+struct FakeMutex {   // (held: q_mu's state; the queue (FxJobs) is only touched while it is held)
+    bool held = false;
+    void lock() {
+        if (held) std::fprintf(stderr, "FAIL: q_mu taken twice\n"), std::exit(1);
+        held = true;
+    }
+    void unlock() { held = false; }
+    bool try_lock() { return held ? false : (held = true); }
 };
 std::cv_status fx_sleep(fx_steady::time_point until);
 struct FxCv {   // (the render thread's q_cv: a sleep runs the next step, the other threads meanwhile)
     int notes = 0;
     void notify_one() { notes++; }
     void notify_all() { notes++; }
-    template <class L> void wait(L&) { fx_sleep(fx_steady::time_point::max()); }
-    template <class L> std::cv_status wait_until(L&, fx_steady::time_point t) { return fx_sleep(t); }
+    template <class L> void wait(L& l) { l.unlock(), fx_sleep(fx_steady::time_point::max()), l.lock(); }
+    template <class L> std::cv_status wait_until(L& l, fx_steady::time_point t) {
+        l.unlock();
+        const std::cv_status r = fx_sleep(t);
+        l.lock();
+        return r;
+    }
     template <class L, class P> bool wait_until(L& l, fx_steady::time_point t, P p) {
         while (!p())
             if (wait_until(l, t) == std::cv_status::timeout) return p();
@@ -260,9 +277,22 @@ struct Job {
     fx_steady::time_point queued;
 };
 FakeMutex q_mu;
+struct FxJobs {   // (q_jobs: a deque that fails the fixture when touched without q_mu)
+    std::deque<Job> d;
+    std::deque<Job>& at(int line) {
+        if (!q_mu.held) std::fprintf(stderr, "FAIL: q_jobs touched without q_mu (fixture line %d)\n", line), std::exit(1);
+        return d;
+    }
+    bool empty() { return at(__LINE__).empty(); }
+    size_t size() { return at(__LINE__).size(); }
+    Job& front() { return at(__LINE__).front(); }
+    void pop_front() { at(__LINE__).pop_front(); }
+    void push_back(Job&& j) { at(__LINE__).push_back(std::move(j)); }
+    void clear() { d.clear(); }
+};
 FxCv q_cv;
 FxCvGame q_space, q_idle;
-std::deque<Job> q_jobs;
+FxJobs q_jobs;
 int q_presents = 0;
 bool q_busy = false;
 uint64_t q_handed = 0, q_done = 0;
@@ -589,7 +619,7 @@ static void queue_wake() {
     w = wake_of({[] { hand(JOB_SUBMIT); fx::now_ns += 4 * kMsNs; hand(JOB_PRESENT); fx::now_ns += 30 * kMsNs; }}, false, &took);
     CHECK(took && w == 34 * kMsNs, "two jobs in one sleep: from the first, %lld ns", (long long)w);
     wake_of({}, false, &took);   // (the present, queued: no sleep)
-    CHECK(took && q_jobs.empty(), "the present taken");
+    CHECK(took && q_jobs.d.empty(), "the present taken");
     q_presents = 0;
     // (a submit 30 ms behind a running job: handed over while the thread ran, taken at once: nothing)
     hand(JOB_SUBMIT);
@@ -606,6 +636,14 @@ static void queue_wake() {
     blocked_n = 1, blocked_since = fx_steady::now();
     w = wake_of({[] { fx::now_ns += 80 * kMsNs; }}, false, &took);
     CHECK(!took && w == 0, "a stopped queue's wait ended by its deadline, late, with no job: nothing (%lld ns)", (long long)w);
+    blocked_n = 0;
+    // (a stopped queue's hold and the gate's deadline gone by while it ran: taken at once, nothing)
+    queue_reset(), fx::gate = true;
+    hand(JOB_SUBMIT);
+    blocked_n = 1, blocked_since = fx_steady::now();
+    fx::now_ns += 1500 * kMsNs;
+    w = wake_of({}, false, &took);
+    CHECK(took && w == 0, "a stopped queue's wait and the gate's deadline gone by while it ran: nothing (%lld ns)", (long long)w);
     blocked_n = 0;
     // (the frame gate, RX_VK_FRAME_GATE=1: a submit waits for its present, handed over 8 ms later; it starts 0.01 ms after
     // that: 0.01 ms, not the 8 ms the submit waited at the gate)
@@ -820,14 +858,14 @@ static void guard_wired() {
     frame_job(45, 8, 37, 35, 0, 0);
     CHECK(fx::aff_calls == 0 && mkwvk::rt_home.guard.blocked >= 1, "a late wake with its core idle: blocked, not held (%d calls)",
           fx::aff_calls);
-    CHECK(fx::log.find("woke 35.0 ms late in them") != std::string::npos && fx::log.find("blocked, not held") != std::string::npos,
+    CHECK(fx::log.find("woke 35.0 ms late in them") != std::string::npos && fx::log.find("at least: blocked, not held") != std::string::npos,
           "the long present's line: %s", fx::log.c_str());
     for (int i = 0; i < 20; i++) frame_job(11.5, 9.0, 2.2, 0.009, 1.5, 0);
     frame_job(45, 8, 37, 35, 45, 35);
     CHECK(fx::aff_calls == 1 && fx::aff_mask == 0xffff && mkwvk::rt_home.guard.holds == 1,
           "held 35 ms in its job wait, its core taken: a hold (%d calls, %llu holds)", fx::aff_calls,
           (unsigned long long)mkwvk::rt_home.guard.holds);
-    CHECK(fx::log.find("held, free to move") != std::string::npos, "the held present's line");
+    CHECK(fx::log.find("at least: held, free to move") != std::string::npos, "the held present's line");
     // (v3: going home takes the readings: the first 45 ms frame after the return home with a 35 ms hold in it is a hold at
     // once, not only the second; the count 1 -> 2 at the first of them)
     while (fx::aff_mask != 0xc000) frame(11.5, 9.0, 2.2, 1.5, 0);
@@ -839,6 +877,28 @@ static void guard_wired() {
     CHECK(mkwvk::rt_home.guard.holds == 2, "the second, wide: not counted");
     frames_for(8);
     CHECK(fx::log.find("the longest wake from a job wait 35.00 ms") != std::string::npos, "the 600 presents' line: the longest wake");
+    // (holds at once after each return home: stays 4 (above), 8, 16 s; home after the 16 s stay, more than kFineNs after the
+    // hold, a sample at every present again)
+    for (int stay : {8, 16}) {
+        while (fx::aff_mask != 0xc000) frame(11.5, 9.0, 2.2, 1.5, 0);
+        frame(45, 8, 2, 45, 35);
+        CHECK(fx::aff_mask == 0xffff && mkwvk::rt_home.guard.hold_stay == stay * 1000000000ll, "a hold: %d s (%lld)", stay,
+              (long long)mkwvk::rt_home.guard.hold_stay);
+    }
+    while (fx::aff_mask != 0xc000) frame(11.5, 9.0, 2.2, 1.5, 0);
+    const int home16 = fx::idle_calls;
+    for (int i = 0; i < 10; i++) frame(11.5, 9.0, 2.2, 1.5, 0);
+    CHECK(fx::idle_calls - home16 == 10, "home after a 16 s stay: a sample at every present (%d in 10)", fx::idle_calls - home16);
+    // (a hold, then the move home meets a 35 ms hold itself: the first window at home has it)
+    frame(45, 8, 2, 45, 35);
+    CHECK(fx::aff_mask == 0xffff, "a hold");
+    const uint64_t before_move = mkwvk::rt_home.guard.holds;
+    fx::move_hold_ns = 35 * kMsNs, fx::move_to = 0xc000;
+    while (fx::aff_mask != 0xc000) frame(11.5, 9.0, 2.2, 1.5, 0);
+    CHECK(!fx::move_hold_ns, "the move home met the hold");
+    frame(11.5, 9.0, 2.2, 1.5, 0);
+    CHECK(mkwvk::rt_home.guard.holds == before_move + 1 && fx::aff_mask == 0xffff,
+          "held 35 ms by the move home: a hold at the first present there (%llu holds)", (unsigned long long)mkwvk::rt_home.guard.holds);
     std::printf("guard wired: ok\n");
 }
 #endif
@@ -876,15 +936,16 @@ ANCHOR_FINE = " || now - h.fine_until < 0) {"
 ANCHOR_PARKED = "if (parked != h.home) use &= ~parked;"
 ANCHOR_LOST = "lost = gone - cpu - waited;"
 ANCHOR_WOKE = "waited = (fps_rt_waited() - h.w0) - woke;"
-ANCHOR_HOME_READ = "if (act == rt_pin::Guard::Act::Home) {   // (home: the readings the first window there starts from)"
+ANCHOR_HOME_READ = "if (act == rt_pin::Guard::Act::Home) rt_home_keep(h, now, c, idle, tsc);"
 # (the queue's cut, after its clock is the fixture's)
 Q_START = "/// (longshot, RX_VK_RT_HOME=1) The render thread's wake from its job wait"
 Q_END = "// (the render thread's log, every 600 presents"
 QA_HANDED = "if (have && rt_ready_set) {"
 QA_SINCE = "fx_steady::now() - rt_ready_at"
-QA_ENQUEUE = "    rt_ready_note();\n    q_cv.notify_one();"
-QA_NEED = "            gate_upto = number, gate_st.fences++;\n            rt_ready_note();"
-QA_EMPTY = "        gate_upto = upto, gate_st.demands++;\n        rt_ready_note();"
+QA_ENQUEUE = "    q_cv.notify_one();\n    rt_ready_note();"
+QA_NEED = "            q_cv.notify_all();\n            rt_ready_note();"
+QA_EMPTY = "        q_cv.notify_all();\n        rt_ready_note();"
+QA_BLOCKED_FLOOR = "rt_wake_floor = std::max(blocked_since + std::chrono::milliseconds(hold_ms()), fx_steady::now());"
 QA_OPEN = "if (rt_wake_on && !rt_ready_set && gate_open()) rt_ready_at"
 QA_FLOOR = "rt_ready_at = std::max(rt_wake_floor, q_jobs.front().queued + gate_ms()), rt_ready_set = true;"
 QA_CLEAR_IN = "rt_wake_on = guard, rt_ready_set = false;"
@@ -1037,10 +1098,13 @@ def check_source():
          "q_cv is waited for outside job_wait")
     enq, need_v, empty = block(replay, "void enqueue(Job&& j) {"), block(replay, "void gate_need_value(uint64_t f) {"), \
         block(replay, "void wait_queue_empty() {")
-    need(replay.count("rt_ready_note()") == 4 and enq.count("rt_ready_note();\n    q_cv.notify_one();") == 1
-         and need_v.count("rt_ready_note();\n            q_cv.notify_all();") == 1
-         and empty.count("rt_ready_note();\n        q_cv.notify_all();") == 1,
-         "rt_ready_note is not called right before each of the three places' q_cv notify")
+    need(replay.count("rt_ready_note()") == 4 and enq.count("q_cv.notify_one();\n    rt_ready_note();") == 1
+         and need_v.count("q_cv.notify_all();\n            rt_ready_note();") == 1
+         and empty.count("q_cv.notify_all();\n        rt_ready_note();") == 1,
+         "rt_ready_note is not the last thing each of the three places does after q_cv's notify, under q_mu")
+    for fn, text, lock in (("enqueue", enq, "std::unique_lock lk(q_mu);"), ("gate_need_value", need_v, "std::lock_guard lk(q_mu);"),
+                           ("wait_queue_empty", empty, "std::unique_lock lk(q_mu);")):
+        need(lock in text and text.index(lock) < text.index("rt_ready_note();"), "%s stamps outside q_mu" % fn)
     need(replay.count("q_cv.notify") == 3, "q_cv is notified somewhere else than the three places")
     decl = "bool rt_wake_on = false, rt_ready_set = false;"
     need(replay.count(decl) == 1, "vk_replay.cpp: the wake's state is not declared as it was")
@@ -1107,14 +1171,22 @@ def main():
             ("a failed affinity call ignored", None, (ANCHOR_FAILED, "(void)why;"), None),
             ("bh_shown no longer calling the guard", None, None, (ANCHOR_BH, "}")),
             ("the wake delay left in the waits (v2: a hold in the job wait missed)", None, (ANCHOR_WOKE, "waited = fps_rt_waited() - h.w0;"), None),
+            ("no fine sampling after going home", None,
+             ("if (act == rt_pin::Guard::Act::Home) h.fine_until = now + rt_pin::Guard::kFineNs;", "(void)0;"), None),
+            ("the readings at home taken after the affinity call (a hold the move meets missed)", None,
+             ("if (act == rt_pin::Guard::Act::Home) rt_home_keep(h, now, c, idle, tsc);",
+              "if (act == rt_pin::Guard::Act::Home) rt_home_read(h, c, idle, tsc), rt_home_keep(h, now, c, idle, tsc);"), None),
             ("the readings not taken when it goes home (v2: the first window at home not judged)", None,
-             (ANCHOR_HOME_READ, "if (act == rt_pin::Guard::Act::Home) { h.primed = false; } if (false) {"), None),
+             (ANCHOR_HOME_READ, "if (act == rt_pin::Guard::Act::Home) h.primed = false; if (false)"), None),
         ]
         qbroken = [
             ("the wake taken from every job's hand-over (ordinary play holds)", [(QA_HANDED, "if (have) {"), (QA_SINCE, "fx_steady::now() - j.queued")]),
-            ("no stamp at enqueue", [(QA_ENQUEUE, "    q_cv.notify_one();")]),
-            ("no stamp at gate_need_value", [(QA_NEED, "            gate_upto = number, gate_st.fences++;")]),
-            ("no stamp at wait_queue_empty", [(QA_EMPTY, "        gate_upto = upto, gate_st.demands++;")]),
+            ("no stamp at enqueue", [(QA_ENQUEUE, "    q_cv.notify_one();\n    (void)0;")]),
+            ("no stamp at gate_need_value", [(QA_NEED, "            q_cv.notify_all();")]),
+            ("no stamp at wait_queue_empty", [(QA_EMPTY, "        q_cv.notify_all();")]),
+            ("a stopped queue's floor before it slept (its deadline gone by)",
+             [(QA_BLOCKED_FLOOR, "rt_wake_floor = blocked_since + std::chrono::milliseconds(hold_ms());")]),
+            ("gate_need_value without q_mu", [("    if (!gate_on()) return;\n    std::lock_guard lk(q_mu);", "    if (!gate_on()) return;")]),
             ("a stamp while the gate is shut", [(QA_OPEN, "if (rt_wake_on && !rt_ready_set) rt_ready_at")]),
             ("the gate's deadline without the wait's floor", [(QA_FLOOR, "rt_ready_at = q_jobs.front().queued + gate_ms(), rt_ready_set = true;")]),
             ("the stamp not cleared when the wait ends", [(QA_CLEAR_IN, "rt_wake_on = guard;"), (QA_CLEAR_OUT, "    }\n    return have;")]),

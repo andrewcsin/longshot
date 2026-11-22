@@ -238,29 +238,64 @@ int hos_audio_source_trace(void) {
     return on;
 }
 
+/* Whether the host may read the n bytes at `at` (committed and readable pages) */
+static int readable(uint64_t at, size_t n) {
+#ifdef _WIN32
+    for (uintptr_t p = (uintptr_t)GP(at), end = p + n; p < end;) {
+        MEMORY_BASIC_INFORMATION info;
+        if (!VirtualQuery((const void *)p, &info, sizeof info) || info.State != MEM_COMMIT ||
+            (info.Protect & (PAGE_NOACCESS | PAGE_GUARD)) || !(info.Protect & (PAGE_READONLY | PAGE_READWRITE | PAGE_WRITECOPY |
+                PAGE_EXECUTE_READ | PAGE_EXECUTE_READWRITE | PAGE_EXECUTE_WRITECOPY))) return 0;
+        p = (uintptr_t)info.BaseAddress + info.RegionSize;
+    }
+#else
+    (void)at, (void)n;
+#endif
+    return 1;
+}
+
+/* The channel starts of the waves found so far, by address. A wave's later channels lie up to ~40 KB behind its header
+   (each channel's samples follow the one before), too far to search for on every buffer: they are taken from the
+   header's own table when its first channel is found. And a sound plays from the same memory each time it plays. An
+   entry is trusted only while the same wave's header (its magic and checksum) is still in front of it: the memory may
+   hold another wave by then. One caller at a time (host/nn_audio.c's audio lock). */
+enum { KNOWN = 512 };
+static struct { uint64_t data; uint32_t back, crc; } known[KNOWN];
+static unsigned known_slot(uint64_t data) { return (unsigned)(((data >> 6) * 0x9E3779B97F4A7C15ull) >> 55) & (KNOWN - 1); }
+
 /* The class of the asset whose samples start at the guest address `data` (a wave buffer's), with its checksum in *crc.
    -1 when no asset's samples start there (the buffer continues a streamed sound, or is no archive's): the voice keeps
-   the class it had. */
+   the class it had. Asked for every buffer the game queues, so it reads little: a channel start seen before, else the
+   few spots right behind a header where a wave's first channel starts (BWAV_FIRST_MAX). */
 int hos_audio_source_of(uint64_t data, uint32_t *crc) {
     if (!hos_audio_source_ready() || !data) return -1;
-    size_t before = BWAV_MAX_BEFORE;   /* (as far as the game's memory is mapped before it) */
-    while (before >= BWAV_ALIGN * 2 && (data < before || !hos_mem_region(data - before, before))) before >>= 1;
-    if (before < BWAV_ALIGN * 2) return -1;
-#ifdef _WIN32
-    /* Only scan committed, readable pages immediately preceding the samples. */
-    size_t readable = 0;
-    while (readable < before) {
-        MEMORY_BASIC_INFORMATION info;
-        const uintptr_t at = (uintptr_t)GP(data - readable) - 1;
-        if (!VirtualQuery((const void *)at, &info, sizeof info) || info.State != MEM_COMMIT ||
-            (info.Protect & (PAGE_NOACCESS | PAGE_GUARD)) || !(info.Protect & (PAGE_READONLY | PAGE_READWRITE | PAGE_WRITECOPY |
-                PAGE_EXECUTE_READ | PAGE_EXECUTE_READWRITE | PAGE_EXECUTE_WRITECOPY))) break;
-        const size_t span = at - (uintptr_t)info.BaseAddress + 1;
-        readable += span < before - readable ? span : before - readable;
+    const unsigned slot = known_slot(data);
+    if (known[slot].data == data) {   /* (only its header is read: mapped, and readable unless in the samples' own page) */
+        const uint64_t at = data - known[slot].back;
+        if (hos_mem_region(at, known[slot].back) && (at >> 12 == data >> 12 || readable(at, BWAV_HEADER))) {
+            const uint8_t *h = (const uint8_t *)GP(at);
+            if (audio_source_is_bwav(h, known[slot].back) && audio_source_u32(h + BWAV_CRC) == known[slot].crc) {
+                *crc = known[slot].crc;
+                return audio_source_get(&as_table, *crc);
+            }
+        }
+        known[slot].data = 0;
     }
-    before = readable;
-#endif
+    size_t before = BWAV_FIRST_MAX;   /* (as far as the game's memory is mapped before it) */
+    while (before >= BWAV_ALIGN * 2 && (data < before || !hos_mem_region(data - before, before))) before -= BWAV_ALIGN;
+    /* (the samples' own page is readable, the game just queued them; the one before it is asked once) */
+    if ((data - before) >> 12 != data >> 12 && !readable(data - before, before - (data & 0xfff))) before = data & 0xfff;
     if (before < BWAV_ALIGN * 2) return -1;
-    if (!audio_source_find((const uint8_t *)GP(data), before, crc)) return -1;
+    const size_t back = audio_source_find_back((const uint8_t *)GP(data), before, crc);
+    if (!back) return -1;
+    const uint8_t *h = (const uint8_t *)GP(data - back);
+    const unsigned channels = audio_source_u16(h + BWAV_CHANNELS);
+    for (unsigned ch = 0; ch < channels; ch++) {   /* (every channel's start, by the header's table) */
+        const uint32_t off = audio_source_u32(h + BWAV_HEADER + ch * BWAV_CHANNEL + BWAV_CHANNEL_DATA);
+        if (off < BWAV_ALIGN * 2 || off > BWAV_MAX_BEFORE) continue;
+        const uint64_t start = data - back + off;
+        const unsigned s = known_slot(start);
+        known[s].data = start, known[s].back = off, known[s].crc = *crc;
+    }
     return audio_source_get(&as_table, *crc);
 }

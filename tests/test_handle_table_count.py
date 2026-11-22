@@ -10,10 +10,11 @@ from guest memory when a GPU buffer write has marked it: a 3840x2160 target or a
 in the 15 seconds after the pause menu closes. No pixel asks for those elements: the lists a pixel's light index comes
 from hold only numbers under the table's count.
 
-stage_handles now gives 0 (no texture) for the elements at and behind the table's count, without computing them, where the table says it is one:
-word 0 the number of records, word 2 the capacity, which must be what the storage buffer's size holds, records of one size
-from byte 16 with each element's handle inside its record. Any other table: every element, as before.
-RX_VK_HANDLE_TABLE_COUNT=0: every element.
+stage_handles now gives 0 (no texture) for the elements at and behind the table's count, without computing them, where the
+table says it is one: word 0 the number of records, word 2 the capacity, which must be the storage buffer's size in whole
+records past the header, rounded down, records of one size from byte 16 with element k's handle inside record k (elements 0,
+1, 2 and the last on one line, one storage read each). Any other table (a masked index, a nested read, a header that cannot
+be read): every element, as before. RX_VK_HANDLE_TABLE_COUNT=0: every element.
 
 Built from the sources' own text (vk_shader.cpp's stage_handles and what it calls, shader_info.h's HandleOp and
 EvaluateHandleProgram), with stubs for the banks and memory, and run both ways.
@@ -40,6 +41,7 @@ PRELUDE = r'''
 #include <cstdlib>
 #include <cstring>
 #include <iostream>
+#include <mutex>
 #include <optional>
 #include <span>
 #include <string>
@@ -92,6 +94,12 @@ int main(int argc, char** argv) {
  st.info.handle_programs = {
   {u32(Op::Index), u32(Op::Immediate), 96, u32(Op::Mul), u32(Op::Immediate), 0x60, u32(Op::Add), u32(Op::Storage), 0},   // the light table's
   {u32(Op::Index), u32(Op::Immediate), 96, u32(Op::Mul), u32(Op::Immediate), 4, u32(Op::Add), u32(Op::Storage), 0},      // a table without that header
+  // a masked index, (k & 3) * 96 + 16: elements 0-2 on the light table's line, 4 and up naming live records 0-3 again
+  {u32(Op::Index), u32(Op::Immediate), 3, u32(Op::And), u32(Op::Immediate), 96, u32(Op::Mul), u32(Op::Immediate), 16, u32(Op::Add),
+   u32(Op::Storage), 0},
+  // a nested read: the record's number read from an index list at 0x800 of the same buffer first
+  {u32(Op::Index), u32(Op::Immediate), 4, u32(Op::Mul), u32(Op::Immediate), 0x800, u32(Op::Add), u32(Op::Storage), 0,
+   u32(Op::Immediate), 96, u32(Op::Mul), u32(Op::Immediate), 0x60, u32(Op::Add), u32(Op::Storage), 0},
  };
  u32 out[8];
  auto handles = [&](u32 program, u32 count) { std::fill(out, out + 8, 0xdeadu); stage_handles(s, st, program, count, out); };
@@ -133,6 +141,16 @@ int main(int argc, char** argv) {
  handles(0, 8);
  word0_fails = false;
  for (u32 k = 0; k < 8; k++) eq(out[k], 0x200 + k, "an unread count names every element (element " + std::to_string(k) + ")");
+ // a masked index under a header that would pass: every element, as the program gives it (a pixel's element 5 is record 1)
+ table(3, 8, 16 + 8 * 96 + 48, 0);
+ for (u32 k = 0; k < 8; k++) memory[(16 + 96 * k) / 4] = 0x500 + k;
+ handles(2, 8);
+ for (u32 k = 0; k < 8; k++) eq(out[k], 0x500 + (k & 3), "a masked index: every element (element " + std::to_string(k) + ")");
+ // a nested read under a header that would pass: every element
+ table(3, 8, 16 + 8 * 96 + 48, 8);
+ for (u32 k = 0; k < 8; k++) memory[(0x800 + 4 * k) / 4] = k;
+ handles(3, 8);
+ for (u32 k = 0; k < 8; k++) eq(out[k], 0x200 + k, "a nested read: every element (element " + std::to_string(k) + ")");
  // a single handle (no array): untouched
  table(0, 8, 16 + 8 * 96, 8);
  handles(0, 1);
@@ -164,6 +182,9 @@ def main():
         block(shader, 'uint64_t stage_storage_base('),
         block(shader, 'uint32_t stage_storage_word('),
         *optional,
+        # (vk_shader.h's default for the program key, where the source's stage_handles takes one; main's has five arguments)
+        *(['void stage_handles(const NvnState& s, const Stage& st, uint32_t program, uint32_t count, uint32_t* out, uint64_t key = 0);']
+          if 'uint64_t key)' in block(shader, 'void stage_handles(').split('{', 1)[0] else []),
         block(shader, 'void stage_handles('),
     ])
     with tempfile.TemporaryDirectory(prefix='longshot-handle-table-count-') as tmp:

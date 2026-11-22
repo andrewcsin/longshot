@@ -874,9 +874,10 @@ uint32_t stage_handle(const NvnState& s, const Stage& st, uint32_t program, uint
 /// under the count), but the draw fetched every element's texture, and a fetch uploads it from guest memory when a GPU
 /// buffer write has marked it: one such picture on every present or every second one, 4 to 8 GB in the 15 seconds after the
 /// pause menu closes. The elements at and behind the table's own count name nothing now.
-/// The count is taken only from a table that says it is one: records of one size from byte 16, each element's handle inside
-/// its record, word 0 the number of records and word 2 the capacity, which must be what the storage buffer's size holds.
-/// Anything else: every element, as before. RX_VK_HANDLE_TABLE_COUNT=0: every element.
+/// The count is taken only from a table that says it is one: records of one size from byte 16, element k's handle inside
+/// record k, word 0 the number of records and word 2 the capacity, which must be the storage buffer's size in whole records
+/// past the header, rounded down (the game's 1024-light buffer has 48 bytes over). Anything else: every element, as before.
+/// RX_VK_HANDLE_TABLE_COUNT=0: every element.
 /// off0, off1: the storage offsets elements 0 and 1 read their handles at; size: the storage buffer's; n, cap: its words 0 and 2
 uint32_t handle_table_live(uint32_t count, uint32_t off0, uint32_t off1, uint64_t size, uint32_t n, uint32_t cap) {
     if (off1 <= off0) return count;
@@ -893,7 +894,7 @@ bool handle_table_count_on() {
     return on;
 }
 
-void stage_handles(const NvnState& s, const Stage& st, uint32_t program, uint32_t count, uint32_t* out) {
+void stage_handles(const NvnState& s, const Stage& st, uint32_t program, uint32_t count, uint32_t* out, uint64_t key) {
     if (program >= st.info.handle_programs.size()) {
         std::fill(out, out + count, 0u);
         return;
@@ -925,17 +926,31 @@ void stage_handles(const NvnState& s, const Stage& st, uint32_t program, uint32_
     uint32_t capacity = 0;
     const uint32_t live = [&]() -> uint32_t {
         if (count < 2 || !handle_table_count_on()) return count;
-        if (code.size() < 2 || code[code.size() - 2] != static_cast<u32>(Shader::HandleOp::Storage)) return count;   // (the handle is not a table's word)
-        u32 table = ~0U;   // (the binding the handles are read from, and where: the program run with the offset for the word)
+        // (the layout: the program run with each storage read's offset for its word, so no memory is read. One storage read
+        // in each run (the program has no branches: a nested read shows as two); elements 0 and 1 give the record's size,
+        // element 2 and the last must lie on the same line, so a masked or clamped index ((k & 7) * 96 + 16, min(k, 39) * 96
+        // + 16), which would name live records from elements behind the count, is bound whole)
+        u32 table = ~0U, reads = 0;
         const auto read_offset = [&](u32 binding, u32 offset) -> u32 {
-            table = binding;
+            table = binding, ++reads;
             return offset;
         };
-        const u32 off0 = Shader::EvaluateHandleProgram(code, read_cbuf, read_offset, 0).value_or(0U);
-        const u32 off1 = Shader::EvaluateHandleProgram(code, read_cbuf, read_offset, 1).value_or(0U);
+        const auto offset_of = [&](u32 k) -> std::optional<u32> {
+            reads = 0;
+            const auto off = Shader::EvaluateHandleProgram(code, read_cbuf, read_offset, k);
+            return reads == 1 ? off : std::nullopt;
+        };
+        const auto first = offset_of(0), second = offset_of(1);
+        if (!first || !second || *second <= *first) return count;
+        const u32 off0 = *first, off1 = *second;
+        for (const u32 k : {2U, count - 1}) {
+            if (k < 2 || k >= count) continue;
+            const auto off = offset_of(k);
+            if (!off || *off != off0 + k * (off1 - off0)) return count;
+        }
         if (table >= st.info.storage_buffers_descriptors.size() || table >= bases.size()) return count;
         // (the layout first, as handle_table_live asks it: for a table of another shape nothing more is read)
-        if (off1 <= off0 || off0 < 16 || off0 - 16 >= off1 - off0) return count;
+        if (off0 < 16 || off0 - 16 >= off1 - off0) return count;
         const uint64_t base = storage_base(table);
         if (!base || (base & 15)) return count;   // (the offsets are from the address rounded down to 16)
         const auto& d = st.info.storage_buffers_descriptors[table];
@@ -950,10 +965,17 @@ void stage_handles(const NvnState& s, const Stage& st, uint32_t program, uint32_
     for (uint32_t k = 0; k < live; k++) out[k] = Shader::EvaluateHandleProgram(code, read_cbuf, read_storage, k).value_or(0U);
     if (live >= count) return;
     std::fill(out + live, out + count, 0u);
-    static std::atomic<int> told{0};
-    if (told.load(std::memory_order_relaxed) < 4 && told++ < 4)
-        logf("vk: handle table: %u of its %u elements are the game's (its table's count; capacity %u): the others name nothing "
-             "(RX_VK_HANDLE_TABLE_COUNT=0: every element)", live, count, capacity);
+    // (once a program: which programs the count cuts, for a tester's log)
+    static thread_local uint64_t last_told = ~0ULL;
+    if (key == last_told) return;
+    last_told = key;
+    static std::mutex told_mu;
+    static std::vector<uint64_t> told;
+    std::lock_guard lk(told_mu);
+    if (told.size() >= 64 || std::find(told.begin(), told.end(), key) != told.end()) return;
+    told.push_back(key);
+    logf("vk: handle table: program %016llx: %u of its %u elements are the game's (its table's count; capacity %u): the others "
+         "name nothing (RX_VK_HANDLE_TABLE_COUNT=0: every element)", (unsigned long long)key, live, count, capacity);
 }
 
 namespace {

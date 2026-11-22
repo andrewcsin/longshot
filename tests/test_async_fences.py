@@ -1,12 +1,15 @@
 """RX_VK_ASYNC_FENCES (gpu/vk/vk_replay.cpp async_fence_q, async_wait_fence, async_fences_done): with the replay on its own
-thread (RX_VK_ASYNC=1), a fence of one queue (nvnQueueFenceSync) is that queue's last submission handed over, and its wait is
-for that queue's work recorded whole, then for its last recording, not for every queue's work on the main timeline. No game
-or GPU required.
+thread (RX_VK_ASYNC=1), a fence of one queue (nvnQueueFenceSync) is that queue's last submission handed over, or the last
+present handed over if that came later, and the wait for a submission is for that queue's work recorded whole, then for its
+last recording, not for every queue's work on the main timeline. No game or GPU required.
 
 Cuts the real async_fence_q, async_wait_fence and async_fences_done out of vk_replay.cpp and runs them against stand-in
 queue maps, stopped queues and recordings' wait:
 
   - a queue with no submission handed over yet: every queue's fence (the values handed out);
+  - a present handed over after the queue's last submission (a value of its own, no queue): the queue's fence is not
+    earlier than the present, as the fence of every queue's work was, and is waited for on the main timeline; a submission
+    of the queue after it is the queue's fence again;
   - a queue recorded whole up to the value: its recording waited for, with what is left of the timeout, and its answer
     passed on: done, not done in the time given, or not known (the value not finished yet: the main timeline, as before);
   - not recorded whole: a poll answers not done; a wait ends at its timeout, not done; a wait ends when the replay thread
@@ -36,6 +39,7 @@ RUN_ALL_ARGS = ["--cxx", "{cxx}"]
 ROOT = Path(__file__).resolve().parents[1]
 
 FIXTURE = r"""
+#include <algorithm>
 #include <atomic>
 #include <chrono>
 #include <condition_variable>
@@ -53,6 +57,7 @@ std::mutex q_mu;
 std::condition_variable q_reached;
 int q_reach_waiters = 0;
 std::unordered_map<uint64_t, uint64_t> aq_last, aq_seen, aq_whole;
+uint64_t aq_present = 0;
 std::map<uint64_t, uint64_t> aq_value_queue;
 struct LaterSubmit { uint64_t value = 0; };
 struct QueueRun {   // (vk_replay.cpp's: the fields the code cut out reads)
@@ -121,6 +126,15 @@ int main() {
         async_fences_done(0, 0);
         CHECK(aq_whole[7] == 16);
     }
+    // a present handed over after queue 7's last submission (10): a value of its own and no queue (present_tagged). The
+    // queue's fence is not earlier than it, as the fence of every queue's work (q_values) was before; no queue's
+    // submission, so not waited for here (the main timeline)
+    q_values = 17, aq_present = 17;
+    CHECK(async_fence_q(7) == 17);
+    CHECK(!async_wait_fence(17, 0, &ok));
+    // a submission of queue 7 after the present: the queue's own fence again
+    aq_last[7] = 18, aq_value_queue[18] = 7, q_values = 18;
+    CHECK(async_fence_q(7) == 18);
     std::printf("PASS: a fence of one queue waits for that queue's work recorded whole, then its recording\n");
     return 0;
 }
@@ -236,6 +250,7 @@ def main():
     enq = block(replay, "uint64_t enqueue(Job&& j) {")
     need("aq_last[j.queue] = j.value;" in enq and "aq_value_queue.emplace_hint(aq_value_queue.end(), j.value, j.queue);" in enq,
          "enqueue does not note a submit's queue")
+    need("if (j.kind == JOB_PRESENT && async_fences()) aq_present = j.value;" in enq, "enqueue does not note a present's value")
     sw = block(replay, "bool async_fences() {")
     need('if (!env_on_or("RX_VK_ASYNC_FENCES", 1)) return false;' in sw and
          "if (!async_on() || per_queue_fences_off()) {" in sw and "return on && rec_timeline != VK_NULL_HANDLE;" in sw,

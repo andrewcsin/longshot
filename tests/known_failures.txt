@@ -9,53 +9,39 @@
 # a pytest module's file (every test of it) or one test's node id (tests/test_x.py::test_y). <os> is linux, windows or
 # both, comma-separated: each OS's entries are what a run on main showed there.
 
-# Windows, main a433db32 (2026-11-19, Windows 11, Ryzen 9 3900X, the Builder's llvm-mingw clang 23.1, Python 3.11).
-# The check no longer matches the source (a name it cuts or compiles against is gone or changed):
-tests/test_capture_read_once.py windows the check cuts memory_page_stamp( from gpu/vk/vk_memory.cpp, which no longer has it
-tests/test_damage_debug_menu.py windows its fixture no longer compiles: hn_pace undeclared
-tests/test_display_startup_failure.py windows its fixture no longer compiles: hos_profiling_env undeclared
-tests/test_dlss_feature_size.py windows its fixture no longer compiles: NVSDK_NGX_DLSS_Hint_Render_Preset_E undeclared
-tests/test_failed_compile_keeps_objects.py windows nx2/make_game.py no longer has forget_failed_build(work, bool(linking), failed)
-tests/test_guest_imported.py windows its fixture no longer compiles: import_reach undeclared
-tests/test_high_fps_fixes.py windows its fixture no longer compiles: HOS_HEAP_BASE undeclared
-tests/test_linux_pressure.py windows vk_texture.cpp's texture_frame() no longer has pool_pressed = true
-tests/test_pending_guest_import.py windows its fixture no longer compiles: import_reach undeclared
-tests/test_pipeline_play_cache.py windows its fixture no longer compiles: precompile_save undeclared
-tests/test_psychov35_fsr3_fg.py windows its fixture no longer compiles: no member present in Input
-tests/test_readback_timeout_source.py windows its fixture no longer compiles: vkDestroyCommandPool undeclared
-tests/test_song_note_cue.py windows its fixture no longer compiles: HOS_HEAP_BASE undeclared
-tests/test_upscaler_rows.py windows vk_menu.cpp: the scaling rows are not in the picture's order
-tests/test_vcore_escape.py windows its fixture no longer compiles: hos_fps_timing redefined with another type
-tests/test_walk_key.py windows its fixture no longer compiles: too many arguments to a function call
+# Windows, main a2dc5385 (stable v3.1.1; 2026-11-21, Windows 11, Ryzen 9 3900X, the Builder's llvm-mingw clang 23.1,
+# Python 3.11 with tests/requirements.txt and CI's packages). The check no longer matches the source (a name its fixture
+# compiles against or cuts is gone, renamed or defined twice):
+nx2/test_import_windows.py windows its fixture no longer compiles: st_imports_held and ImportHolds undeclared
+tests/test_damaged_rom_files.py windows its fixture no longer compiles: Save and save_for_path undeclared
+tests/test_fs_save_commit.py windows its fixture no longer compiles: memset and memcpy undeclared (C99 has no implicit declarations)
+tests/test_hold_toggle.py windows its fixture no longer compiles: sprint_menu_tick undeclared
+tests/test_input_movie.py windows its fixture no longer compiles: tp_cancels set but not used (-Werror)
+tests/test_menu_keys.py windows its fixture no longer compiles: options_save_mu defined twice
+tests/test_vibration_menu.py windows its fixture no longer compiles: grass_distance_now defined twice
+tests/test_lower_atomg_cas.py windows frontend/ir/opcodes.cpp: the opcode tables are not sized for the 544 opcodes
+tests/test_menu_i18n.py windows a translated text is no text of vk_menu.cpp (renamed? then translate it again)
+# The simulated turf (#2174) and the checks that read the whole renderer:
+tests/test_menu_slider_ends.py windows rows that stop at their ends: the sim_turf_* rows
+tests/test_sim_turf_pools.py windows adaptive buffers do not default to their measured minimum floor
+tests/test_switch_table.py windows switches.def is not sorted by name: RX_VK_GRASS_DISTANCE comes after RX_VK_SIM_TURF_ADAPTIVE
+tests/test_tls_objects.py windows the thread_local sim_turf_bound (std::vector) has a constructor and destructor: use TLS_OBJECT
 # Fails on Windows only, by what the check does there:
 tests/test_auto_handheld.py windows its fixture calls setenv, which Windows' C library has not
+tests/test_dev_build.py windows it wants ~/Games joined with a slash, where Windows' expanduser joins it with a backslash
+tests/test_linux_preflight.py windows its made-up .nup has no Pack/ZsDic.pack.zs, so the preflight stops at reading it (9 of 19 cases); was skipped before when no clang was on PATH
 tests/test_pads_after_menu.py windows its C fixture calls LoadLibraryExA undeclared (C99 has no implicit declarations)
 tests/test_sdiv_overflow.py windows ctypes cannot load the a64emit.dll it builds: Python does not look for the DLL's libc++ on PATH
-tests/test_linux_preflight.py windows its made-up .nup has no Pack/ZsDic.pack.zs, so the preflight stops at reading it (9 of 19 cases); was skipped before when no clang was on PATH
-tests/test_missing_nup.py windows its made-up .nup has no Pack/ZsDic.pack.zs: does not hold all of the game's files
 # Fails on main, cause not looked into yet (the failure's own words):
-tests/test_bug_report_defaults.py windows FAIL auto-profile: Auto-controlled shadow_res missing
+tests/test_close_waits_for_save.py windows CloseFile does not uncount a file opened for writing
+tests/test_compile_zero_byte.py windows TypeError: startswith first arg must be str or a tuple of str, not bytes
+tests/test_dev_update.py windows test_no_game_named: SystemExit not raised
+tests/test_guest_copies.py windows WriteFile does not run fs_write_file
+tests/test_perf_report.py windows an expired lock from a sender that is gone is not taken over
 tests/test_crash_dialog.py windows TypeError: 'NoneType' object is not subscriptable, after the helper's command line case
-tests/test_crt_options.py windows ValueError: substring not found
-tests/test_dev_packs.py windows a file the renderer keeps beside the game is not classified: longshot_fsr4_pipelines.bin
-tests/test_host_guest_writes.py windows FAIL with no message
-tests/test_hud_layout_row.py windows FAIL: the placing run failed
-tests/test_job_queue.py windows AssertionError: False is not true (1 of its cases)
-tests/test_libc_hooks.py windows ValueError: substring not found
-tests/test_longshot_ctl.py windows longshot_ctl: the game did not answer again in 30 s (10 failures, 2 errors)
-tests/test_mods_list.py windows test_mods_list: the game's note for the build
-tests/test_prepare_cache_save.py windows progress ['0.166', '0.666', '0.750'] for refresh / most / zero is not the expected one
-tests/test_present_thread.py windows FAIL: the presenter's queue is made while the presenter thread is off
-tests/test_profiling_mode.py windows HOS_RECORD_STUTTERS does not name what took its place
-tests/test_slow_frames.py windows a grant does not know who let the core go
-tests/test_work_lock.py windows @@error Another build is using the work folder ... Wait for it to end (or stop it), then build again.
-
-# Windows, main 068fb8eb (the same PC): checks the dev tools revamp left behind.
-tests/test_appimage_player_build.py windows nx2/build.py no longer has build_vk = a.standalone and vk_headers and spirv_headers and vma_headers
 tests/test_dev_ab.py windows it looks for the Skip title screen row in gpu/vk/vk_menu.cpp, which keeps its rows in gpu/vk/menu/ now
-tests/test_dev_build.py windows it wants ~/Games joined with a slash, where Windows' expanduser joins it with a backslash
 tests/test_dev_migrate.py windows a pack's busy marker is still there after the move (2 failures)
-tests/test_frame_overlap.py windows FAIL: the frame ahead line is gone from the log or from the page
-tests/test_lift_cache.py windows FAIL: ...and the others still by their code
-tests/test_make_game_ngx.py windows nx2/build.py no longer has build_vk = a.standalone and vk_headers and spirv_headers and vma_headers
-tests/test_ngx_sdk.py windows a wrong nvsdk_ngx_s.lib is now refused as "not the file pinned", not "not the file expected"
+tests/test_dev_packs.py windows a file the renderer keeps beside the game is not classified: longshot_fsr4_pipelines.bin
+tests/test_job_queue.py windows AssertionError: False is not true (1 of its cases)
+tests/test_longshot_ctl.py windows longshot_ctl: the game did not answer again in 30 s (10 failures, 2 errors)
+tests/test_work_lock.py windows @@error Another build is using the work folder ... Wait for it to end (or stop it), then build again.

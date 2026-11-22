@@ -50,10 +50,12 @@ static float generated(const unsigned char *p, unsigned matrix, unsigned size, u
 int main(void) {
     const unsigned uv[] = {0xc0, 0x110, 0x150};
     const float widths[] = {600, 640, 672};
+    const float texture_widths[] = {512, 1920, 3840};
     const float phases[] = {0, .08f, .3f, .62f, .8f, .93f, 1};
     for (int right = 0; right < 2; right++) for (int bottom = 0; bottom < 2; bottom++)
     for (unsigned z = 0; z < sizeof widths / sizeof *widths; z++)
-    for (unsigned phase = 0; phase < sizeof phases / sizeof *phases; phase++) {
+    for (unsigned phase = 0; phase < sizeof phases / sizeof *phases; phase++)
+    for (unsigned dimension = 0; dimension < sizeof texture_widths / sizeof *texture_widths; dimension++) {
         unsigned char original[0x640], strips[3][0x640];
         memset(original, 0x5a, sizeof original);
         for (int row = 0; row < 3; row++) {
@@ -66,7 +68,7 @@ int main(void) {
         title_put(original + 0xb0, 1920); title_put(original + 0xb4, 1080);
         for (unsigned k = 0; k < 2; k++) {
             unsigned size = k ? 0x190 : 0x108, matrix = k ? 0x170 : 0x130;
-            title_put(original + size, k ? 768 : 512);
+            title_put(original + size, texture_widths[dimension]);
             title_put(original + size + 4, k ? 384 : 256);
             float srt[] = {1.1f + phases[phase], -.4f, .3f, .8f, phases[phase], -.2f};
             memcpy(original + matrix, srt, sizeof srt);

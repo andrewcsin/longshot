@@ -59,7 +59,9 @@ static void setup(const char*name,int right,int bottom){
  memset(memory,0,sizeof memory);memset(&ctx,0,sizeof ctx);memset(title_saved,0,sizeof title_saved);title_work=0;allocations=draws=0;
  u64(PANE+0x18,LAYOUT);u32(PANE+0xa8,1u<<22);u64(LAYOUT+0xf8,RES);u64(LAYOUT+0x100,PANE);u32(LAYOUT+0x13c,1);
  u64(RES+0x18,0x4100);strcpy((char*)memory+0x4100,"Location_00");u64(RES+0x20,NAMES);u64(NAMES,0x4200);strcpy((char*)memory+0x4200,name);u64(PICTURE+0x30,0x9000);u64(PAIR+8,PANE);
+ u64(0x9030,0x9200);u32(0x9058,3u<<15);memory[0x9270]=memory[0x92c0]=6;
  unsigned char*p=memory+PARAMS;memset(p,0xa5,0x640);title_put(p+0x20,1);title_put(p+0xb0,1920);title_put(p+0xb4,1080);u32(PARAMS+0x630,3);
+ title_put(p+0x108,512);title_put(p+0x190,512);
  for(int row=0;row<3;row++){title_put(p+0x40+16*row,row==0?1:0);title_put(p+0x4c+16*row,row==0?(right?960:-960):(bottom?-540:540));}
  for(int k=0;k<3;k++){unsigned o=(unsigned[]){0xc0,0x110,0x150}[k];float uv[8]={0,0,1,0,0,1,1,1};if(!k)for(int j=0;j<4;j++){if(right)uv[2*j]=1-uv[2*j];if(bottom)uv[2*j+1]=1-uv[2*j+1];}memcpy(p+o,uv,32);}
 }
@@ -126,6 +128,23 @@ int main(void){
  hos_wide_title_prepare(&ctx,PICTURE,next,PARAMS,ctx.x[1],ctx.x[2],OUT,f_8154f1c0);
  memcpy(memory+PICTURE+0x48,memory+OUT,24);
  assert((title_work>>1)==1);assert(draw()&&draws==3);
+ /* A changed coordinate mode or invalid texture width retains the original. */
+ for(int bad=0;bad<12;bad++){
+  setup(names[0],0,0);title_plan_tick(640);
+  if(bad==0)memory[0x9270]=0;
+  if(bad==1)memory[0x92c1]=1;
+  if(bad==2)u64(0x9030,0);
+  if(bad==3)title_put(memory+PARAMS+0x108,0);
+  if(bad==4)title_put(memory+PARAMS+0x190,NAN);
+  if(bad==5)title_put(memory+PARAMS+0x190,INFINITY);
+  if(bad==6)title_put(memory+PARAMS+0x190,-1);
+  if(bad==7)u32(0x9058,2u<<15);
+  if(bad==8)u64(PICTURE+0x30,0);
+  if(bad==9)memory[0x9220]=1;
+  if(bad==10)title_put(memory+PARAMS+0xb0,NAN);
+  if(bad==11)title_put(memory+PARAMS+0xb4,INFINITY);
+  prep();assert(allocations==1);assert(!draw()&&draws==1&&draw_ids[0]==1);
+ }
  puts("PASS: actual strip helpers, all eight names, mirrored geometry/UVs, three reaches, independent data, restoration, prepared choice across option changes, no-op bytes, retained and reset state, bounded logs, idle fast paths, hidden pane, warning and banner guards");return 0;
 }
 
@@ -169,7 +188,9 @@ static void setup(const char*name,int right,int bottom){
  memset(memory,0,sizeof memory);memset(&ctx,0,sizeof ctx);allocations=draws=0;
  u64(PANE+0x18,LAYOUT);u32(PANE+0xa8,1u<<22);u64(LAYOUT+0xf8,RES);u64(LAYOUT+0x100,PANE);u32(LAYOUT+0x13c,1);
  u64(RES+0x18,0x4100);strcpy((char*)memory+0x4100,"Location_00");u64(RES+0x20,NAMES);u64(NAMES,0x4200);strcpy((char*)memory+0x4200,name);u64(PICTURE+0x30,0x9000);u64(PAIR+8,PANE);
+ u64(0x9030,0x9200);u32(0x9058,3u<<15);memory[0x9270]=memory[0x92c0]=6;
  unsigned char*p=memory+PARAMS;memset(p,0xa5,0x640);putf(p+0x20,1);putf(p+0xb0,1920);putf(p+0xb4,1080);u32(PARAMS+0x630,3);
+ putf(p+0x108,512);putf(p+0x190,512);
  for(int row=0;row<3;row++){putf(p+0x40+16*row,row==0?1:0);putf(p+0x4c+16*row,row==0?(right?960:-960):(bottom?-540:540));}
  for(int k=0;k<3;k++){unsigned o=(unsigned[]){0xc0,0x110,0x150}[k];float uv[8]={0,0,1,0,0,1,1,1};if(!k)for(int j=0;j<4;j++){if(right)uv[2*j]=1-uv[2*j];if(bottom)uv[2*j+1]=1-uv[2*j+1];}memcpy(p+o,uv,32);}
 }

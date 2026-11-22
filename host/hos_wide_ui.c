@@ -785,7 +785,7 @@ float hos_hud_scale(float r, float full) { return r > 0.0f && full > 0.0f && r <
 /* The area title card's baked frame is drawn in three strips, not stretched.
    Each quarter (and shadow) keeps its outside and middle ornaments at their own
    size; only the plain line between them grows to the HUD's reach. Artwork,
-   noise and distortion use the same cuts, keeping the reveal on its ornaments.
+   noise and distortion use the same cuts, including their generated coordinates.
 
    The planner publishes the choice once per present. Preparation snapshots it,
    allocates independent constants, and records the original and three descriptors.
@@ -847,6 +847,22 @@ static void title_strip_params(unsigned char out[0x640], const unsigned char in[
                 title_put(out + o, l + (r - l) * a);
                 title_put(out + o + 8, l + (r - l) * b);
             }
+    }
+    /* The two generated coordinate sets start from the quad's position, not
+       the UV corners above: .5 + (position - .5) * pane_size / texture_size.
+       Compose the slice into their transforms so each strip samples only its
+       part of that field, rather than starting the whole effect again. */
+    const unsigned matrices[2] = {0x130, 0x170}, sizes[2] = {0x108, 0x190};
+    float span = s.source1 - s.source0;
+    for (int k = 0; k < 2; k++) {
+        float ratio = title_float(in + 0xb0) / title_float(in + sizes[k]);
+        float shift = s.source0 * ratio + .5f * (1 - span) * (1 - ratio);
+        for (int row = 0; row < 2; row++) {
+            unsigned column = matrices[k] + row * 8, translation = matrices[k] + 16 + row * 4;
+            float x = title_float(in + column);
+            title_put(out + column, x * span);
+            title_put(out + translation, title_float(in + translation) + x * shift);
+        }
     }
 }
 /* Low bit: widening is planned. The other bits count live strip records.
@@ -1010,6 +1026,22 @@ static int title_slot(uint64_t picture) {
             return i;
     return -1;
 }
+static int title_mapping(Ctx *c, uint64_t material, const unsigned char *params) {
+    if (!material || ((recomp_load32(c, material + 0x58) >> 15) & 7) != 3)
+        return 0;
+    uint64_t samplers = recomp_load64(c, material + 0x30);
+    if (!samplers || recomp_load8(c, samplers + 0x20) != 0 ||
+        recomp_load8(c, samplers + 0x70) != 6 || recomp_load8(c, samplers + 0xc0) != 6 ||
+        recomp_load8(c, samplers + 0x71) || recomp_load8(c, samplers + 0xc1))
+        return 0;
+    const unsigned sizes[2] = {0x108, 0x190};
+    for (int k = 0; k < 2; k++) {
+        float width = title_float(params + sizes[k]);
+        if (!(width > 0) || !isfinite(width))
+            return 0;
+    }
+    return 1;
+}
 void hos_wide_title_prepare(Ctx *c, uint64_t picture, uint64_t pane, uint64_t params, uint64_t alloc, uint64_t align,
                             uint64_t out, void (*allocate)(Ctx *)) {
     allocate(c);
@@ -1038,8 +1070,9 @@ void hos_wide_title_prepare(Ctx *c, uint64_t picture, uint64_t pane, uint64_t pa
     uint32_t flags;
     memcpy(&flags, original + 0x630, 4);
     if (ext > 0 && alpha > 0) {
-        if ((flags & 7) != 3 || fabsf(title_float(original + 0xb0) - 1920) > .01f ||
-            fabsf(title_float(original + 0xb4) - 1080) > .01f) {
+        if ((flags & 7) != 3 || !isfinite(title_float(original + 0xb0)) || !isfinite(title_float(original + 0xb4)) ||
+            fabsf(title_float(original + 0xb0) - 1920) > .01f ||
+            fabsf(title_float(original + 0xb4) - 1080) > .01f || !title_mapping(c, state.material, original)) {
             title_note(TITLE_GUARD, kind);
         } else {
             TitleStrip strips[3];

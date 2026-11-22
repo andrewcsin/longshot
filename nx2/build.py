@@ -993,6 +993,85 @@ def rss_mb(proc):
         return 0
 
 
+def tree_peak_ws(pid):
+    """(windows) The peak working set in bytes of a process and the processes it started: PROCESS_MEMORY_COUNTERS'
+    PeakWorkingSetSize, which stays the peak for the whole run, so one read is enough"""
+    k = ctypes.WinDLL("kernel32")
+    psapi = ctypes.WinDLL("psapi")
+    k.CreateToolhelp32Snapshot.argtypes = [ctypes.c_uint32, ctypes.c_uint32]
+    k.CreateToolhelp32Snapshot.restype = ctypes.c_void_p
+    k.Process32FirstW.argtypes = k.Process32NextW.argtypes = [ctypes.c_void_p, ctypes.POINTER(ProcessEntry)]
+    k.OpenProcess.argtypes = [ctypes.c_uint32, ctypes.c_int, ctypes.c_uint32]
+    k.OpenProcess.restype = ctypes.c_void_p
+    k.CloseHandle.argtypes = [ctypes.c_void_p]
+    psapi.GetProcessMemoryInfo.argtypes = [ctypes.c_void_p, ctypes.POINTER(ProcessMemory), ctypes.c_uint32]
+    snapshot = k.CreateToolhelp32Snapshot(2, 0)   # (TH32CS_SNAPPROCESS)
+    if snapshot in (None, ctypes.c_void_p(-1).value):
+        return 0
+    children = {}
+    try:
+        e = ProcessEntry()
+        e.size = ctypes.sizeof(ProcessEntry)
+        more = k.Process32FirstW(snapshot, ctypes.byref(e))
+        while more:
+            children.setdefault(e.parent, []).append(e.pid)
+            more = k.Process32NextW(snapshot, ctypes.byref(e))
+    finally:
+        k.CloseHandle(snapshot)
+    total, seen, todo = 0, set(), [pid]
+    while todo:
+        p = todo.pop()
+        if p in seen:
+            continue
+        seen.add(p)
+        todo += children.get(p, [])
+        handle = k.OpenProcess(0x1000, 0, p)
+        if handle:
+            c = ProcessMemory()
+            c.cb = ctypes.sizeof(ProcessMemory)
+            if psapi.GetProcessMemoryInfo(handle, ctypes.byref(c), c.cb):
+                total += c.peak_ws
+            k.CloseHandle(handle)
+    return total
+
+
+def proc_peak_mb(pid, root="/proc"):
+    """A compiler tree's peak resident memory in MB (LONGSHOT_MEM_RECORD's samples): the high-water mark each process keeps
+    (Linux: VmHWM, which stays the peak for the whole run, so a sample every second is the run's peak too; a process that has
+    gone, or one whose mark cannot be read, counts 0), and a driver that runs its compiler as a child, the child's too.
+    root: the /proc to read (a check's own)"""
+    if os.name == "nt":
+        try:
+            return tree_peak_ws(pid) >> 20
+        except (OSError, ValueError, AttributeError, IndexError):
+            return 0
+    total, seen, todo = 0, set(), [pid]
+    while todo:
+        p = todo.pop()
+        if not p or p in seen:
+            continue
+        seen.add(p)
+        here = os.path.join(root, str(p))
+        try:
+            with open(os.path.join(here, "status")) as f:
+                for line in f:
+                    if line.startswith("VmHWM:"):
+                        total += int(line.split()[1]) >> 10
+                        break
+        except (OSError, ValueError, IndexError):
+            continue
+        try:
+            for task in os.listdir(os.path.join(here, "task")):
+                try:
+                    with open(os.path.join(here, "task", task, "children")) as f:
+                        todo.extend(int(child) for child in f.read().split())
+                except (OSError, ValueError):
+                    pass
+        except OSError:
+            pass
+    return total
+
+
 # (a piece's definition in split_giants.py's copy: `static __attribute__((noinline)) s_<addr>_CC uintptr_t s_<addr>_<n>(...) {`)
 PIECE_HEAD = re.compile(rb"\nstatic __attribute__\(\(noinline\)\) (?:\w+ )?uintptr_t s_[0-9a-f]+_\d+\([^;\n]*\) \{")
 
@@ -1006,19 +1085,101 @@ def largest_function(text):
     return max([b - a for a, b in zip(starts, starts[1:])] or [0])
 
 
-def mem_need(src):
-    """What compiling a file takes at its peak, in MB, a little over. Measured on a cold build (clang 23, x86-64): a chunk of lifted
-    code 0.4 GB + 50 MB per MB of C + 250 MB per MB of its largest function (1.5 GB for 24 MB of small functions, 2.2 GB for a 6 MB
-    function alone); a hot piece 0.8-1.3 GB whatever its size (-O2, the profile, inlining); the runtime's C files ~0.2 GB, the C++
-    files up to ~1 GB"""
+# LONGSHOT_MEM_RECORD (<file>): the peaks this PC's compiler really took, as a build measured them (write_mem_record), so the
+# memory gate starts the next compiles by a measured peak rather than by mem_estimate's pad. A shape without a record (another
+# compiler, a shape the record has not seen) keeps the formula. mem_charge never lets a record charge less than MEM_FLOOR of the
+# formula, so a peak read too low (a spike between two samples) cannot make the gate overfill.
+MEM_RECORD = {}     # (shape -> the peak MB a build measured for it, load_mem_record)
+MEM_HEADROOM = 1.15   # (a peak sampled while a compile runs, and what the compiler takes before it settles)
+MEM_FLOOR = 0.85      # (the least of mem_estimate a record may cut a charge to)
+
+
+def mem_estimate(src):
+    """(what compiling a file takes at its peak, in MB, a little over; the shape that peak is recorded by). Measured on a cold
+    build (clang 23, x86-64): a chunk of lifted code 0.4 GB + 50 MB per MB of C + 250 MB per MB of its largest function (1.5 GB
+    for 24 MB of small functions, 2.2 GB for a 6 MB function alone); a hot piece 0.8-1.3 GB whatever its size (-O2, the profile,
+    inlining); the runtime's C files ~0.2 GB, the C++ files up to ~1 GB. The shape is what a record is kept by: a chunk's MB of C
+    and of its largest function, a hot piece, a C or a C++ file, each by its MB (and a chunk's largest function)"""
     name = os.path.basename(src)
+    try:
+        mb = os.path.getsize(src) / (1 << 20)
+    except OSError:   # (a name a check gave, or a kept file not on disk: its shape is all that is asked)
+        mb = 0.0
     if name.startswith("code_hot"):
-        return COMPILER_MB
+        return COMPILER_MB, "hot:%d" % round(mb)
     if name.startswith("code_"):
         with open(src, "rb") as f:
             text = f.read()
-        return int(400 + 50 * len(text) / (1 << 20) + 250 * largest_function(text) / (1 << 20))
-    return 1000 if src.endswith(".cpp") else 400
+        fn = largest_function(text) / (1 << 20)
+        return int(400 + 50 * mb + 250 * fn), "code:%d:%d" % (round(mb), round(fn))
+    cpp = src.endswith(".cpp")
+    return (1000 if cpp else 400), "%s:%d" % ("cpp" if cpp else "c", round(mb))
+
+
+def mem_charge(need, peak):
+    """What to charge a compile: its estimate, or with a peak measured for its shape (MEM_RECORD), the larger of that peak
+    with MEM_HEADROOM and MEM_FLOOR of the estimate, and never more than the estimate: a record can only ever start more
+    compilers than the formula, never fewer. The floor is the guard: it gives back 15% of the formula at most, so a peak read
+    too low (a spike between two samples, a smaller compiler build) cannot make the gate overfill"""
+    if not peak:
+        return need
+    return min(need, max(int(peak * MEM_HEADROOM), int(need * MEM_FLOOR)))
+
+
+def mem_need(src):
+    """What compiling a file takes at its peak, in MB: mem_estimate, calibrated by the peak this PC measured for its shape"""
+    return mem_need_shape(src)[0]
+
+
+def mem_need_shape(src):
+    """mem_need, and the shape its peak is recorded by (the gate keeps the shape for a build that measures peaks)"""
+    need, shape = mem_estimate(src)
+    return mem_charge(need, MEM_RECORD.get(shape)), shape
+
+
+def mem_levels():
+    """The levels a record's peaks were measured at (a chunk's and the hot pieces'): an -O2 build never charges by an -O1
+    build's peaks, which are not the same compile"""
+    return "chunks=%s,hot=%s" % (chunk_level() if CHUNK_OPT_O2 is not None else OPT, os.environ.get("RX_HOT_OPT", "O2"))
+
+
+def load_mem_record(path, cc, levels=None):
+    """The peaks a file names for this compiler and these levels ({}: no file, another's, or one that cannot be read: the
+    formula decides). The file is {"format": 1, "compiler": [name, size, mtime_ns], "levels": "...", "peaks": {shape: MB}},
+    as write_mem_record makes it: a compiler or a level that changed measures memory another way"""
+    if not path:
+        return {}
+    levels = mem_levels() if levels is None else levels
+    try:
+        with open(path, encoding="utf-8") as f:
+            data = json.load(f)
+        st = os.stat(cc)
+        peaks = data.get("peaks")
+        if (data.get("format") != 1 or data.get("compiler") != [os.path.basename(cc), st.st_size, st.st_mtime_ns]
+                or data.get("levels") != levels or not isinstance(peaks, dict)):
+            print("build: the memory peaks in %s were measured by another compiler or at other levels: mem_estimate decides"
+                  % path, flush=True)
+            return {}
+        return {str(shape): int(mb) for shape, mb in peaks.items()
+                if isinstance(mb, (int, float)) and not isinstance(mb, bool) and mb > 0}
+    except FileNotFoundError:   # (a build about to measure them: LONGSHOT_MEM_RECORD names the file it will write)
+        return {}
+    except (OSError, ValueError, TypeError) as e:
+        print("build: the memory peaks in %s cannot be read (%s): mem_estimate decides" % (path, e), flush=True)
+        return {}
+
+
+def write_mem_record(path, cc, peaks, levels=None):
+    """The peaks a build measured, in load_mem_record's form, for the next one: the file whole, so a build stopped while
+    writing it leaves the last record in place"""
+    st = os.stat(cc)
+    tmp = path + ".new"
+    with open(tmp, "w", encoding="utf-8") as f:
+        json.dump({"format": 1, "compiler": [os.path.basename(cc), st.st_size, st.st_mtime_ns],
+                   "levels": mem_levels() if levels is None else levels,
+                   "peaks": {str(shape): int(mb) for shape, mb in sorted(peaks.items()) if mb > 0}}, f, indent=1)
+        f.write("\n")
+    os.replace(tmp, path)
 
 
 def mem_limit_mb():
@@ -1047,12 +1208,19 @@ class MemoryGate:
     compiles wait. With LONGSHOT_MEM_LIMIT_GB the player chooses instead: a compile starts when the needs of those running and its
     own fit in that, whatever is free, above the same floor"""
 
-    def __init__(self):
+    def __init__(self, trace=None):
         self.cv = threading.Condition()
         self.running = {}   # (per-compile lease: [need, Popen or None]; one source can have several objects)
         self.reserve = float(os.environ.get("LONGSHOT_MEM_RESERVE_GB") or 1.5) * 1024
         self.limit = mem_limit_mb()
         self.floor = max(1, min(4, (os.cpu_count() or 2) // 2)) if os.name == "nt" else 1
+        # (LONGSHOT_MEM_RECORD: the peaks this PC's compiler takes, sampled while each compile runs and written at the end)
+        self.trace = trace if trace is not None else (os.environ.get("LONGSHOT_MEM_RECORD") or None)
+        self.peak = {}      # (lease -> the highest MB its tree was seen at; tracing only)
+        self.shapes = {}    # (lease -> the shape mem_need_shape gave its source)
+        self.measured = {}  # (shape -> the highest MB this build measured for it)
+        self.stop = threading.Event()
+        self.thread = None
 
     def fits(self, need):
         if self.limit:
@@ -1064,17 +1232,38 @@ class MemoryGate:
         return free - owed - self.reserve >= need
 
     def enter(self, src):
-        need = mem_need(src)
+        need, shape = mem_need_shape(src)
         with self.cv:
             while len(self.running) >= self.floor and not self.fits(need):
                 self.cv.wait(1.0)
             lease = object()
             self.running[lease] = [need, None]
+            if self.trace:
+                self.shapes[lease] = shape
+                if self.thread is None:   # (one thread for the build's compiles: LONGSHOT_MEM_RECORD's samples)
+                    self.thread = threading.Thread(target=self._watch, name="memory peaks", daemon=True)
+                    self.thread.start()
             return lease
 
     def started(self, lease, proc):
         with self.cv:
             self.running[lease][1] = proc
+
+    def _sample(self):
+        """One pass: each running compile's tree, at the highest it has been (no compiler started: nothing to read)"""
+        with self.cv:
+            watching = [(lease, entry[1]) for lease, entry in self.running.items() if entry[1] is not None]
+        for lease, proc in watching:
+            mb = proc_peak_mb(getattr(proc, "pid", 0) or 0)
+            if mb:
+                with self.cv:
+                    if lease in self.running:
+                        self.peak[lease] = max(self.peak.get(lease, 0), mb)
+
+    def _watch(self):
+        """A sample a second while the build compiles: the peak is a high-water mark, so a sample after the peak is the peak"""
+        while not self.stop.wait(1.0):
+            self._sample()
 
     def expected(self, jobs):
         """How many compilers the memory free now is likely to hold at once (COMPILER_MB each), between the floor and the jobs:
@@ -1086,10 +1275,36 @@ class MemoryGate:
             return jobs
         return max(self.floor, min(jobs, int((free - self.reserve) // COMPILER_MB)))
 
-    def leave(self, lease):
+    def leave(self, lease, returncode=None):
+        """A compile ends: its reservation leaves, and with tracing its peak is kept for its shape (a compile the kernel
+        stopped is left out: its peak is where it was stopped, not what it takes)"""
         with self.cv:
             self.running.pop(lease, None)
+            if self.trace:
+                shape, peak = self.shapes.pop(lease, None), self.peak.pop(lease, 0)
+                if shape and peak and returncode in (0, None):
+                    self.measured[shape] = max(self.measured.get(shape, 0), peak)
             self.cv.notify_all()
+
+    def close(self):
+        """The build's compiles are done: the sampling thread ends"""
+        self.stop.set()
+        if self.thread is not None:
+            self.thread.join(timeout=5.0)
+            self.thread = None
+
+
+def mem_peaks_line(peaks, path):
+    """What a build says after writing its peaks: how many shapes, and each kind's range"""
+    by_kind = {}
+    for shape, mb in peaks.items():
+        by_kind.setdefault(shape.split(":", 1)[0], []).append(mb)
+    parts = []
+    for kind in sorted(by_kind):
+        marks = by_kind[kind]
+        parts.append("%s %s" % (kind, "%.0f MB" % min(marks) if min(marks) == max(marks)
+                                else "%.0f-%.0f MB" % (min(marks), max(marks))))
+    return "build: the memory peaks: %d shapes, written to %s (%s)" % (len(peaks), path, ", ".join(parts))
 
 
 GATE = None   # (main's MemoryGate; None: compiles start as the jobs allow)
@@ -1715,16 +1930,17 @@ def compile_one(job):
         import split_giants
         c_src = split_giants.compile_copy(src, obj, fl)
     lease = GATE.enter(c_src) if GATE else None
-    t = time.time()
+    t, rc = time.time(), None
     try:
         with subprocess.Popen([cc] + fl + ["-c", c_src, "-o", obj], stdout=subprocess.PIPE, stderr=subprocess.PIPE, text=True) as p:
             no_throttle(getattr(p, "_handle", None))
             if GATE:
                 GATE.started(lease, p)
             out, err = p.communicate()
+            rc = p.returncode
     finally:
         if GATE:
-            GATE.leave(lease)
+            GATE.leave(lease, rc)   # (rc: a compiler the kernel stopped keeps no memory peak, LONGSHOT_MEM_RECORD)
         if c_src != src and os.path.exists(c_src):
             os.remove(c_src)
     r = subprocess.CompletedProcess(p.args, p.returncode, out, err)
@@ -2208,6 +2424,9 @@ def main():
     global GATE
     GATE = None if os.environ.get("LONGSHOT_MEM_GATE") == "0" else MemoryGate()
     eta_jobs = GATE.expected(a.jobs) if GATE else a.jobs   # (the countdown with the compilers the memory holds, not --jobs)
+    # (LONGSHOT_MEM_RECORD: the peaks this PC's compiler took, measured by a build that wrote them: mem_need charges a shape by
+    # its measured peak, within MEM_FLOOR of the formula. Before any compile starts, so the countdown and the gate agree)
+    MEM_RECORD.update(load_mem_record(os.environ.get("LONGSHOT_MEM_RECORD", ""), cc))
     write_compdb(out, jobs, gen)
     counted, expected, pending = os.environ.get("LONGSHOT_TIMES"), {}, []
     if OBJ_STORE:   # (the objects this build needs that another work folder built: in the folder's cache before the plan counts them)
@@ -2281,6 +2500,14 @@ def main():
     print("compiled in %.0fs, %d failed" % (time.time() - t0, still), flush=True)
     print("compiler time (summed across parallel jobs): host and game %.1fs, renderer %.1fs" %
           (compile_seconds["host and game"], compile_seconds["renderer"]), flush=True)
+    if GATE and GATE.trace:   # (LONGSHOT_MEM_RECORD: this build's peaks, with what the file already had, for the next one)
+        GATE.close()
+        peaks = dict(MEM_RECORD)
+        for shape, mb in GATE.measured.items():
+            peaks[shape] = max(peaks.get(shape, 0), mb)
+        if peaks:
+            write_mem_record(GATE.trace, cc, peaks)
+            print(mem_peaks_line(peaks, GATE.trace), flush=True)
     if still:
         return 1
     if a.third_party_objects:   # (the release's set: these objects and their keys, nothing linked)

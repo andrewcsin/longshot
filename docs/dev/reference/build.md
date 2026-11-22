@@ -48,6 +48,7 @@ Read by the build, not the game, so they are not in `switches.def`.
 |---|---|
 | `LONGSHOT_JOBS=<n>` (or `--jobs`) | Compilers at once. Default: one per CPU thread but one, each started when memory holds it ([below](#the-compiler-memory-gate); `LONGSHOT_MEM_GATE=0` turns that off). Given (not 0), it is also the most workers of every other step `make_game.py` runs side by side: the lift's processes and its discovery, the prompts' faces, and the shader preparation, started on that many CPUs (`nx2/build_jobs.py`). Not given: each step keeps its own count |
 | `LONGSHOT_MEM_LIMIT_GB=<n>` | Memory the compilers may reserve together, whatever is free now |
+| `LONGSHOT_MEM_RECORD=<file>` | Measure each compile's peak into this file (sampled once a second, written at the end) and charge a shape with a peak by `min(formula, max(peak × 1.15, formula × 0.85))` instead of the formula alone |
 | `LONGSHOT_LIFT_JOBS=<n>` | Processes that write the lifted C |
 | `LONGSHOT_KEEP_BUILD_FILES=1` | Keep the lifted C and objects after a build |
 | `LONGSHOT_OBJ_STORE=<dir>` | One store of compiled objects shared by every work folder (hard links: same drive) |
@@ -89,6 +90,14 @@ Read by the build, not the game, so they are not in `switches.def`.
 - **What a running compiler holds** is `rss_mb`: the resident memory of the compiler driver and all its descendants, not
   the small driver alone. A compiler whose `Popen.poll()` says it has ended counts 0, before any counter is read, so a
   stale process-tree sample or a reused PID never adds memory. Counters that can't be read count 0 too.
+- **A measured peak** (`LONGSHOT_MEM_RECORD=<file>`): `mem_need`'s formula is a pad over what this PC's compiler really
+  takes, so a gate that starts compiles by it starts fewer than the memory holds. A build can measure each shape's peak
+  (a chunk's MB of C and of its largest function, a hot piece, a C or a C++ file) and write it with `write_mem_record`;
+  the next build charges that shape `min(formula, max(peak × 1.15, formula × 0.85))` — never more than the formula, so a
+  record can only start more compilers, never fewer. The 0.85 floor is the guard: a peak read too low
+  costs 15 % of the formula's room at most, never the reserve or the floor below it. The record names the compiler (its
+  path's size and time) and the levels (`chunks=`, `hot=`) it was measured at; either changing leaves the record out and
+  the formula decides.
 
 `tests/test_rss_liveness.py` and `tests/test_mem_gate_children.py` check this without a compiler or the game.
 

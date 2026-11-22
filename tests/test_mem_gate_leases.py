@@ -20,10 +20,11 @@ SOURCE = ROOT / "nx2/build.py"
 
 def actual_build(source):
     tree = ast.parse(source.read_text(encoding="utf-8"))
-    names = {"MemoryGate", "compile_one", "mem_need", "mem_limit_mb"}
+    names = {"MemoryGate", "compile_one", "mem_need", "mem_need_shape", "mem_limit_mb", "mem_estimate", "mem_charge"}
     nodes = [node for node in tree.body if isinstance(node, (ast.ClassDef, ast.FunctionDef)) and node.name in names]
     assert {node.name for node in nodes} == names
-    constants = {"DEPFILE_DEPS", "DEPFILE_PENDING"}   # (what compile_one tells a depfile key by)
+    constants = {"DEPFILE_DEPS", "DEPFILE_PENDING",   # (what compile_one tells a depfile key by)
+                 "MEM_RECORD", "MEM_HEADROOM", "MEM_FLOOR"}   # (what mem_need is charged by, an empty record here)
     nodes[:0] = [node for node in tree.body if isinstance(node, ast.Assign)
                  and any(isinstance(t, ast.Name) and t.id in constants for t in node.targets)]
     assert len(nodes) == len(names) + len(constants)

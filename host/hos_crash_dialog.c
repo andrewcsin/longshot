@@ -260,12 +260,10 @@ static char *redacted(const Who *w, const char *s, size_t n) {   /* (malloc'd) *
     const size_t cap = n * 3 + 64;   /* (each byte at most "<user>" for a name of 2 or more: never longer than 3x and a home) */
     char *out = (char *)malloc(cap);
     if (out) {
+        /* (the shared rule: home, user, mount labels, UNC hosts, controller and audio device names; the same one the JSON's
+           put_field runs, so the two public outputs hold a line redacted the same way. The microphone's own name from the
+           options, which put_field also takes out, needs the options: Report automatically reads them, this ring does not) */
         hos_crash_redact_line(out, cap, s, n, w->home, w->user, w->windows);
-        /* (the report's own rules too: this ring is the text Report manually copies and the page's log lines, and the JSON's
-           put_field does the same three on its lines — the two public outputs hold the same line redacted the same way.
-           The microphone's name, which put_field also takes out, needs the options: Report automatically reads them, the
-           manual report does not) */
-        hos_crash_devices_out(out, cap);
         hos_crash_homes_out(out, cap, w->user);
     }
     return out;

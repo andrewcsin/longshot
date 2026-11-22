@@ -1,7 +1,8 @@
 /* The game's logs written without the player's identity (host/log_redact.c). Players pass longshot_log.txt around, in issues
    and in chats, so what the game saves holds what a Bug report's copy holds: the home folder written ~ (%USERPROFILE% on
    Windows), the user's name as a folder of any path <user>, a mount point's label <disk>, a UNC path's host <host> and a
-   controller's name <device>, the rest of each path as it was (gpu/vk/compat/longshot_redact.h).
+   device's name <device> (a controller's, an audio device's), the rest of each path as it was
+   (gpu/vk/compat/longshot_redact.h).
    - each line the game and the renderer log (hos_log, hos_log_at, the renderer's logf, hos_fatal) is redacted before it is
      written (host/hos_thread.c hos_vlog);
    - what other code writes to stderr itself (the Vulkan loader, SDL, a printf before the log started) is redacted in the file

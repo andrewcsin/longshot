@@ -1,12 +1,15 @@
-// What a line of the logs leaves out, one implementation for the host (C) and the renderer (C++): the home folder, as a whole,
-// written ~ (%USERPROFILE% on Windows); the user's name as a folder of any path <user> (/run/media/<user>, D:\Users\<user>,
-// /var/home/<user>); the label of a mount point <disk> (/mnt/<label>, /run/media/<user>/<label>, /media/<user>/<label>, which
-// is a disk's name and often a person's); the host of a UNC path <host> (\\NAS-NAME\share); and the name a player gave their
-// controller <device> (hid: controller "Janes DualSense"). The rest of the line, the rest of each path too, stays as it is:
-// the drive, the folders around a mount point, the guid and mapping of a controller. Used by the game's log as it writes it
-// (host/log_redact.c), the crash window (host/hos_crash_dialog.h hos_crash_redact_line) and the Insert menu's Bug report
-// (gpu/vk/vk_bug_report.cpp redact). A line redacted again comes out the same: ~, %USERPROFILE%, <user>, <disk>, <host> and
-// <device> are never a home folder, a name, a label, a host or a device to take out.
+// What a line of the logs leaves out, one implementation for the host (C) and the renderer (C++), run on every line of every
+// output (the saved log, the Bug report's copy of it, the crash window's clipboard report and the JSON it posts): the home
+// folder, as a whole, written ~ (%USERPROFILE% on Windows); the user's name as a folder of any path <user> (/run/media/<user>,
+// D:\Users\<user>, /var/home/<user>); the label of a mount point <disk> (/mnt/<label>, /run/media/<user>/<label>,
+// /media/<user>/<label>, which is a disk's name and often a person's); the host of a UNC path <host> (\\NAS-NAME\share,
+// \\?\UNC\NAS-NAME\share, //NAS-NAME/share); the name a player gave their controller or a sound device <device>
+// (hid: controller "Janes DualSense", audio: output on Janes Speakers (3 devices), audio in: Private Mic open (48000 Hz)).
+// The rest of the line, the rest of each path too, stays as it is: the drive, the folders around a mount point, the guid and
+// mapping of a controller, the audio line's own shape. Used by the game's log as it writes it (host/log_redact.c), the crash
+// window (host/hos_crash_dialog.h hos_crash_redact_line) and the Insert menu's Bug report (gpu/vk/vk_bug_report.cpp redact).
+// A line redacted again comes out the same: ~, %USERPROFILE%, <user>, <disk>, <host> and <device> are never a home folder, a
+// name, a label, a host or a device to take out.
 #ifndef LONGSHOT_REDACT_H
 #define LONGSHOT_REDACT_H
 
@@ -67,6 +70,71 @@ static inline int longshot_redact_mount_label(const char *s, size_t i) {
         k = p - 1;
     }
 }
+/* (where the name an audio line gives ends: audio: output on <name> (N devices), and audio in: <name> open (48000 Hz),
+   <name> is back, <name>: why, tried again from time to time. at: the name's first byte; output: the output line's shape.
+   1 with *end set, 0: no name here) */
+static inline int longshot_redact_device_end(const char *s, size_t n, size_t at, int output, size_t *end) {
+    if (output) {
+        for (size_t q = at; q + 2 < n; q++) {
+            if (s[q] != ' ' || s[q + 1] != '(') continue;
+            size_t d = q + 2;
+            while (d < n && s[d] >= '0' && s[d] <= '9') d++;
+            if (d > q + 2 && d + 7 <= n && !memcmp(s + d, " device", 7)) return *end = q, 1;
+        }
+        return 0;
+    }
+    static const char open[] = " open (", back[] = " is back", again[] = ", tried again from time to time";
+    for (size_t q = at; q + sizeof open - 1 <= n; q++)
+        if (!memcmp(s + q, open, sizeof open - 1)) return *end = q, 1;
+    for (size_t q = at; q + sizeof back - 1 <= n; q++)
+        if (!memcmp(s + q, back, sizeof back - 1)) {
+            size_t e = q + sizeof back - 1;
+            while (e < n && (s[e] == '\n' || s[e] == '\r')) e++;
+            if (e >= n) return *end = q, 1;
+        }
+    for (size_t q = at; q + sizeof again - 1 <= n; q++)
+        if (!memcmp(s + q, again, sizeof again - 1)) {
+            for (size_t c = at; c + 1 < q; c++)
+                if (s[c] == ':' && s[c + 1] == ' ') return *end = c, 1;
+            return 0;
+        }
+    return 0;
+}
+/* (the head of an audio line a device's name follows: at: the line's start; *head its length, *end the name's end) */
+static inline int longshot_redact_audio(const char *s, size_t n, size_t at, size_t *head, size_t *end) {
+    static const char outs[] = "audio: output on ", ins[] = "audio in: ";
+    for (int k = 0; k < 2; k++) {
+        const char *lit = k ? ins : outs;
+        const size_t h = k ? sizeof ins - 1 : sizeof outs - 1;
+        if (at + h > n || memcmp(s + at, lit, h)) continue;
+        if (!longshot_redact_device_end(s, n, at + h, !k, end)) return 0;
+        *head = h;
+        return 1;
+    }
+    return 0;
+}
+/* (i: the first byte of a mount point's label. Where the label ends: a name character (an apostrophe too) and, between
+   words, a space that joins only when the word after it is part of the path (it ends at a separator: /mnt/John Smith/games),
+   so prose and punctuation after a label (", /var/home/…", " and /x") are left as they are) */
+static inline size_t longshot_redact_label_end(const char *s, size_t n, size_t i) {
+    size_t at = i;
+    while (at < n && !longshot_redact_sep(s[at])) {
+        if (longshot_redact_name_char(s[at]) || s[at] == '\'') {
+            at++;
+            continue;
+        }
+        if (s[at] == ' ' && at + 1 < n && (longshot_redact_name_char(s[at + 1]) || s[at + 1] == '\'')) {
+            size_t q = at + 1;
+            while (q < n && (longshot_redact_name_char(s[q]) || s[q] == '\'')) q++;
+            if (q < n && longshot_redact_sep(s[q])) {
+                at = q;
+                continue;
+            }
+        }
+        break;
+    }
+    return at;
+}
 /* line (n bytes) into out (cap bytes, NUL-terminated, cut to fit) with what the top of this file leaves out. The length
    written. home and user may be NULL or empty (then nothing of theirs is taken out). out needs at most n * 7 + 1 bytes: a
    home of 2 bytes becomes %USERPROFILE%'s 13, a name of 1 byte <user>'s 6 */
@@ -86,11 +154,15 @@ static inline size_t longshot_redact_line(char *out, size_t cap, const char *lin
             i += hn;
             continue;
         }
-        /* (a mount point's label, before the user's name: /mnt/<label> is a label even when it is spelt as the user) */
-        if (longshot_redact_name_char(line[i]) && longshot_redact_mount_label(line, i)) {
-            LONGSHOT_REDACT_OUT("<disk>", 6);
-            while (i < n && longshot_redact_name_char(line[i])) i++;
-            continue;
+        /* (a mount point's label, before the user's name: /mnt/<label> is a label even when it is spelt as the user; a label
+           may hold spaces, so it runs to its end (longshot_redact_label_end)) */
+        if (!longshot_redact_sep(line[i]) && longshot_redact_mount_label(line, i)) {
+            const size_t le = longshot_redact_label_end(line, n, i);
+            if (le > i) {   /* (le == i: punctuation where a label would start, as <disk> already is: copied below) */
+                LONGSHOT_REDACT_OUT("<disk>", 6);
+                i = le;
+                continue;
+            }
         }
         /* (the user's name as a folder of any path) */
         if (un && i > 0 && longshot_redact_sep(line[i - 1]) && longshot_redact_matches_at(line, n, i, user, un, windows) &&
@@ -99,13 +171,24 @@ static inline size_t longshot_redact_line(char *out, size_t cap, const char *lin
             i += un;
             continue;
         }
-        /* (the host of a UNC path; \\?\ is Windows' long-path prefix, which names no host) */
-        if (line[i] == '\\' && i + 2 < n && line[i + 1] == '\\' && line[i + 2] != '.' &&
-            longshot_redact_name_char(line[i + 2]) && longshot_redact_token_start(line, i)) {
-            LONGSHOT_REDACT_OUT("\\\\<host>", 8);
-            i += 2;
-            while (i < n && !longshot_redact_sep(line[i])) i++;
-            continue;
+        /* (the host of a UNC path: \\HOST\share, \\?\UNC\HOST\share (Windows's long-path form, host/nn_fs.c) and
+           //HOST/share; \\?\ alone is Windows's long-path prefix and names no host) */
+        if ((line[i] == '\\' || line[i] == '/') && longshot_redact_token_start(line, i)) {
+            size_t pn = 0;   /* (the prefix the host follows: its own text, copied as it is) */
+            if (i + 2 < n && line[i] == '\\' && line[i + 1] == '\\') {
+                if (line[i + 2] == '?' && i + 8 <= n && longshot_redact_matches_at(line, n, i + 4, "UNC\\", 4, 1)) pn = 8;
+                else if (line[i + 2] != '.' && longshot_redact_name_char(line[i + 2])) pn = 2;
+            } else if (i + 2 < n && line[i] == '/' && line[i + 1] == '/' && line[i + 2] != '.' &&
+                       longshot_redact_name_char(line[i + 2])) {
+                pn = 2;
+            }
+            if (pn) {
+                LONGSHOT_REDACT_OUT(line + i, pn);
+                LONGSHOT_REDACT_OUT("<host>", 6);
+                i += pn;
+                while (i < n && !longshot_redact_sep(line[i])) i++;
+                continue;
+            }
         }
         /* (the name a player gave their controller: hid: controller "<name>" ...) */
         if (line[i] == 'c' && i + 12 <= n && !memcmp(line + i, "controller \"", 12)) {
@@ -116,6 +199,14 @@ static inline size_t longshot_redact_line(char *out, size_t cap, const char *lin
                 i = e + 1;
                 continue;
             }
+        }
+        /* (the name of a sound device: audio: output on <name> (3 devices), audio in: <name> open (48000 Hz)) */
+        size_t ah = 0, ae = 0;
+        if (line[i] == 'a' && longshot_redact_audio(line, n, i, &ah, &ae)) {
+            LONGSHOT_REDACT_OUT(line + i, ah);
+            LONGSHOT_REDACT_OUT("<device>", 8);
+            i = ae;
+            continue;
         }
         LONGSHOT_REDACT_OUT(line + i, 1);
         i++;

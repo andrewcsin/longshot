@@ -500,9 +500,9 @@ std::string write(const Inputs& in) {
     if (!now.trouble.empty()) logs += "This run's first sign of trouble: " + now.trouble + "\n";
     if (!last.trouble.empty()) logs += "The run before's first sign of trouble: " + last.trouble + "\n";
     logs += in.windows ? "In both, the home folder is written %USERPROFILE%, the user's name <user>, a disk's label <disk>,\n"
-                         "a network share's host <host> and a controller's name <device>.\n"
+                         "a network share's host <host> and a device's name <device> (a controller's, an audio device's).\n"
                        : "In both, the home folder is written ~, the user's name <user>, a disk's label <disk>,\n"
-                         "a network share's host <host> and a controller's name <device>.\n";
+                         "a network share's host <host> and a device's name <device> (a controller's, an audio device's).\n";
     std::string files = "report.txt (this file)";
     for (const auto& [here, name] : {std::pair{now.copied, "longshot_log.txt"}, std::pair{last.copied, "longshot_log.1.txt"},
                                      std::pair{picture, "picture.png"}})

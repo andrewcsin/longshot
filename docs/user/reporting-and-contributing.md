@@ -24,7 +24,7 @@ Open a [new report](https://git.magicbean.dev/MagicBeanDev/Longshot/issues/new) 
   crashed last time);
 - `picture.png`, the game's picture without the menu.
 
-Your home folder and user name are taken out, and a disk's label, a network share's host and a controller's name are
+Your home folder and user name are taken out, and a disk's label, a network share's host and a device's name are
 written `<disk>`, `<host>` and `<device>`; nothing else goes in: no saves, no game files, not your settings
 files. Nothing is sent: open the form, write what happened, and drag the folder's files into it. Never attach game
 files, keys or saves.

@@ -540,8 +540,9 @@ static inline size_t hos_crash_message(char *out, size_t cap, int verdict, int s
 /* ---- privacy: the same rules as the Insert menu's Bug report (gpu/vk/vk_bug_report.cpp redact, value_shown) ---- */
 static inline int hos_crash_sep(char c) { return longshot_redact_sep(c); }
 /* A log line with the home folder written ~ (%USERPROFILE% on Windows), the user's name as a folder <user>, a mount point's
-   label <disk>, a UNC path's host <host> and a controller's name <device>: the menu's redact(), and the game's log as it
-   writes it (host/log_redact.c), one implementation (gpu/vk/compat/longshot_redact.h). The length written (cut to cap) */
+   label <disk>, a UNC path's host <host> and a device's name <device> (a controller's, an audio device's): the menu's
+   redact(), and the game's log as it writes it (host/log_redact.c), one implementation
+   (gpu/vk/compat/longshot_redact.h). The length written (cut to cap) */
 static inline size_t hos_crash_redact_line(char *out, size_t cap, const char *line, size_t n, const char *home, const char *user,
                                            int windows) {
     return longshot_redact_line(out, cap, line, n, home, user, windows);
@@ -841,34 +842,6 @@ static inline int hos_crash_in_device(const char *s, size_t at) {
         if (!strncmp(s + at - back, "<device>", 8)) return 1;
     return 0;
 }
-/* (the names a player gives their devices, as the log says them: host/nn_audio.c's output, host/nn_audio_in.c's microphone;
-   s has cap bytes) */
-static inline void hos_crash_devices_out(char *s, size_t cap) {
-    static const char *const heads[] = {"audio: output on ", "audio in: "};
-    for (int k = 0; k < 2; k++) {
-        char *at = strstr(s, heads[k]);
-        if (!at) continue;
-        char *name = at + strlen(heads[k]), *end = NULL;
-        if (k == 0) {   /* ("audio: output on <name> (3 devices)") */
-            for (char *q = strstr(name, " ("); q; q = strstr(q + 1, " (")) {
-                const char *d = q + 2;
-                if (!isdigit((unsigned char)*d)) continue;
-                while (isdigit((unsigned char)*d)) d++;
-                if (!strncmp(d, " device", 7)) { end = q; break; }
-            }
-        } else {   /* ("audio in: <name> open (48000 Hz", "<name> is back", "<name>: <why>, tried again from time to time") */
-            char *open = strstr(name, " open ("), *back = strstr(name, " is back"), *again = strstr(name, ", tried again from time to time");
-            if (open) end = open;
-            else if (back && !back[8]) end = back;
-            else if (again) {
-                end = strstr(name, ": ");
-                if (end && end > again) end = NULL;
-            }
-        }
-        if (!end || end == name) continue;
-        hos_crash_splice(s, cap, (size_t)(name - s), (size_t)(end - name), "<device>");
-    }
-}
 static inline int hos_crash_word_char(unsigned char c) { return isalnum(c); }
 static inline int hos_crash_ncase(const char *a, const char *b, size_t n) {   /* (strncasecmp, which not every C library has) */
     for (size_t i = 0; i < n; i++)
@@ -957,8 +930,7 @@ static inline void hos_crash_clean(char *s, size_t cap, size_t limit, const char
     for (const unsigned char *p = (const unsigned char *)s; *p; p++)
         if (!(*p < 0x20 && *p != '\t' && *p != '\n') && *p != 0x7f) s[o++] = (char)*p;
     s[o] = 0;
-    hos_crash_devices_out(s, cap);
-    /* (each name found from after the last one written: a name inside <device> itself, "dev" or "vice", is never found again) */
+    /* (the microphone's name: the log's audio lines are in the shared rule, the options' own name is not in them) */
     for (int d = 0; d < ndevices; d++) {
         const size_t dn = strlen(devices[d]);
         if (dn < 3) continue;

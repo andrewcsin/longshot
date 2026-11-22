@@ -1,9 +1,9 @@
 /* The game's logs written without the player's identity: who to leave out, a line, and a log file once its run has ended
    (host/log_redact.h). The rule is the Bug report's and the crash window's (gpu/vk/compat/longshot_redact.h): the home folder
-   and the user's name go, then a mount point's label, a UNC path's host and a controller's name, and the rest of each path
-   stays. On Windows the home folder is also left out as its short name (C:\Users\JOHNSM~1, which TEMP often holds), and the
-   user's name as both USERNAME and the home folder's own name, which can differ (an account renamed, a profile folder named
-   john.PC). */
+   and the user's name go, then a mount point's label, a UNC path's host and a device's name (a controller's, an audio
+   device's), and the rest of each path stays. On Windows the home folder is also left out as its short name
+   (C:\Users\JOHNSM~1, which TEMP often holds), and the user's name as both USERNAME and the home folder's own name, which
+   can differ (an account renamed, a profile folder named john.PC). */
 #if !defined(_WIN32) && !defined(_GNU_SOURCE)
 #define _GNU_SOURCE   /* (pread, pwrite, O_CLOEXEC under a strict -std) */
 #endif

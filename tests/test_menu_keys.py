@@ -7,7 +7,9 @@ and for bindings the menu cannot use. Then gpu/vk/vk_menu.cpp is checked for how
 are those positions (press[7], press[5]), RX_VK_MENU_SCRIPT's PADS/PADE/PADW/PADN go through the same mapping, and every page
 link answers to confirm (Enter, A, a click) and back (Esc, B): Motion, Controls, and the debug tools' rows on the Debug tab,
 whose Teleport and Inventory open the map list and the inventory, which go back to the tab. The prompts light the same buttons.
-The real keyboard polling block is also compiled to exercise both shortcut keys with queued presses and with polling.
+The real keyboard polling block is also compiled to exercise both shortcut keys with queued presses and with polling,
+and to close an open menu after Menu shortcut is changed to each of its three values (every key that value offers
+closes it, Insert included: "Menu cannot be closed after changing the Menu shortcut", #2127).
 The Controls confirmation block and its rebind helper run against test bindings and the real toggle and save helpers.
 With it, menu_tick's Esc block, gpu/vk/vk_menu.h's real Options and the Menu shortcut row's names: out of the box (no
 options file, or one without menu_shortcut=) the shortcut is "Insert, F1 or Esc", and Esc opens a closed menu, as a PC
@@ -165,6 +167,7 @@ int main(int argc, char** argv) {
     CHECK(argc == 2);   // (the options file to write: in the test's own folder)
     ini_file = argv[1];
     test_keyboard();
+    test_menu_shortcut_closes();
     test_esc();
     test_saved();
     CHECK(next_control_selection(3, kCtlToggle, 1) == 6);   // two disabled Toggle cells
@@ -321,7 +324,7 @@ static int cur_tab, tab_selected[2];
 [[maybe_unused]] static int warp_warning_action;
 static bool changed, tune_mode;   // (tune_mode: the compact bar, open; it opens when its key is held as the menu opens)
 static bool compact_key_held;     // (menu_tick's tune_down: Right Shift, or Right Ctrl, held)
-static std::mutex options_save_mu;
+// (options_save_mu is declared once, with save()'s fixture below: save() takes it)
 struct { unsigned w; } output_preview_target{};
 int output_preview_countdown;
 void answer_native_preview(bool) { CHECK(false); }   // This fixture opens and closes the normal menu.
@@ -369,6 +372,42 @@ static bool esc(const Options& o, bool queued, bool open_before, bool* back) {
     bool none = true;
     CHECK(tick_key(o, 0, queued, open, &none) == open && !none);
     return open;
+}
+
+// (a press and its release: the next one is a new edge, as a key let go and pressed again)
+static bool press(const Options& o, int key, bool queued, bool open_before) {
+    bool back = false;
+    const bool after = tick_key(o, key, queued, open_before, &back);
+    bool none = true;
+    CHECK(tick_key(o, 0, queued, after, &none) == after && !none);
+    return after;
+}
+
+// #2127: "Menu cannot be closed after changing the Menu shortcut". The menu is open, the player changes Menu
+// shortcut to each of the three values the row offers, and presses the keys that value offers: every one of them
+// closes the menu. No restart question stands in front of that close: the row takes no restart. Both polled and
+// queued presses.
+static void test_menu_shortcut_closes() {
+    for (bool queued : {false, true}) {
+        for (int mode = 0; mode <= 2; mode++) {
+            Options o{};
+            o.menu_shortcut = mode;
+            CHECK(press(o, VK_F1, queued, true) == false);              // F1 always closes
+            CHECK(press(o, VK_INSERT, queued, true) == (mode == 1));    // Insert closes unless F1 only
+            CHECK(press(o, VK_INSERT, queued, false) == (mode != 1));   // and opens again the same way
+            CHECK(press(o, VK_F1, queued, false) == true);
+        }
+        Options o{};   // (the reporter's first attempt, "Insert or F1": Insert both ways)
+        o.menu_shortcut = 0;
+        CHECK(press(o, VK_INSERT, queued, false) == true);
+        CHECK(press(o, VK_INSERT, queued, true) == false);
+        o.menu_shortcut = 1;   // ("F1 only": Insert is left to an overlay, F1 both ways)
+        CHECK(press(o, VK_INSERT, queued, false) == false);   // (Insert opens nothing)
+        CHECK(press(o, VK_INSERT, queued, true) == true);     // (and closes nothing: still open, by design)
+        CHECK(press(o, VK_F1, queued, true) == false);
+        CHECK(press(o, VK_F1, queued, false) == true);
+    }
+    std::puts("PASS: after changing Menu shortcut, every shortcut the row offers closes the open menu");
 }
 
 static void test_esc() {

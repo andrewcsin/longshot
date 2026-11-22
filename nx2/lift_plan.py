@@ -23,9 +23,80 @@ The plan is a text file, one record a line, numbers in hex (the format the lifte
 Every record is about the game's code at this PC's addresses: the plan stays in the work folder, as the lifted C does.
 """
 import os
+import subprocess
 
 PLAN = "lift_plan.txt"
 FORMAT = 1
+ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
+LIFTED = "lifted.txt"   # (the entries the new lifter wrote, in the lifted C's folder: longshot-lift emit)
+
+
+def lifter_mode():
+    """LONGSHOT_LIFTER: "old" (the default: a64-kit's lifter writes every function), or "mix" (the new lifter, lifter/, writes
+    every function it can, the old one the rest, and the build links both)"""
+    mode = os.environ.get("LONGSHOT_LIFTER", "old").strip().lower() or "old"
+    if mode not in ("old", "mix"):
+        raise SystemExit("LONGSHOT_LIFTER=%s: old or mix" % mode)
+    return mode
+
+
+def lifter_exe():
+    """The new lifter's command: LONGSHOT_LIFT, else lifter/'s release build (cargo build --release in lifter/)"""
+    exe = os.environ.get("LONGSHOT_LIFT") or os.path.join(
+        ROOT, "lifter", "target", "release", "longshot-lift" + (".exe" if os.name == "nt" else ""))
+    if not os.path.isfile(exe):
+        raise SystemExit("LONGSHOT_LIFTER=mix: the new lifter is not built (%s): `cargo build --release` in lifter/, or "
+                         "LONGSHOT_LIFT=<its path>" % exe)
+    return exe
+
+
+def lifter_sources():
+    """(nx2/make_game.py lift_key, with LONGSHOT_LIFTER=mix) the new lifter's files: its sources, manifests and lock"""
+    base = os.path.join(ROOT, "lifter")
+    out = []
+    for d, dirs, files in os.walk(base):
+        dirs[:] = sorted(x for x in dirs if x != "target")
+        out += sorted(os.path.join(d, f) for f in files if f.endswith((".rs", ".toml", ".lock")))
+    return out
+
+
+def emit_new(plan_path, img_dir, gen, polls, hot=()):
+    """The new lifter's functions into gen (lifted_NNN.ll, lifted.txt): the set of entries it wrote. `hot` (the hot list's
+    f_<entry> names, A64_HOT_FUNCS) stay with the old lifter: its code_hot.c builds them at RX_HOT_OPT with the play
+    profile, which the new lifter's units do not have yet"""
+    cmd = [lifter_exe(), "emit", "--image", img_dir, "--plan", plan_path, "--out", gen]
+    if hot:
+        except_path = os.path.join(img_dir, "lifted_except.txt")
+        with open(except_path, "w") as f:
+            f.write("".join("%s\n" % name[2:] for name in sorted(hot)))
+        cmd += ["--except", except_path]
+    if not polls:
+        cmd.append("--no-polls")
+    if os.environ.get("RX_MARK_BITMAP", "").strip().lower() in ("0", "off", "false", "no"):
+        cmd.append("--no-mark-bitmap")
+    subprocess.run(cmd, check=True)
+    with open(os.path.join(gen, LIFTED)) as f:
+        return {int(line, 16) for line in f if line.strip()}
+
+
+def clear_new(gen):
+    """(LONGSHOT_LIFTER=old) the new lifter's files of an earlier mixed lift out of gen: the build compiles what is there"""
+    for name in os.listdir(gen) if os.path.isdir(gen) else ():
+        if name == LIFTED or (name.startswith("lifted_") and name.endswith(".ll")):
+            os.remove(os.path.join(gen, name))
+
+
+def leave_out(entries):
+    """The old lifter writes no C for these functions (the new lifter's): Lifter.emit_function, outermost, gives nothing
+    for them. Their names stay declared where other functions call them, and a64_table.c lists them, as before"""
+    import a64_lift
+    base = a64_lift.Lifter.emit_function
+
+    def emit_function(self, e, texts):
+        if e in entries:
+            return "", set()
+        return base(self, e, texts)
+    a64_lift.Lifter.emit_function = emit_function
 
 
 def runs(pcs):

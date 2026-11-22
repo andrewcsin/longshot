@@ -237,6 +237,14 @@ def main():
         if not a.no_polls:
             poll.install()
         gen = os.path.join(out_dir, "gen")
+        if lift_plan.lifter_mode() == "mix":   # (longshot) the new lifter (lifter/) writes every function it can, this one the rest
+            plan_path = os.path.join(img_dir, lift_plan.PLAN) if a.plan else \
+                lift_plan.write(L, img, img_dir, oot_patches.mentioned_addresses())
+            new = lift_plan.emit_new(plan_path, img_dir, gen, polls=not a.no_polls, hot=a64_lift.hot_functions())
+            lift_plan.leave_out(new)
+            took("the new lifter: %d of %d functions" % (len(new), len(L.funcs)))
+        else:
+            lift_plan.clear_new(gen)
         files = chunks.write(L, gen, os.path.join(a.work, "image"), a.rechunk and not a.standalone,
                              counters=[] if a.no_polls else [poll.stats], took=took, beside=report)
         main_build = next((m["build_id"] for m in meta["modules"] if m["name"] == "main"), "")

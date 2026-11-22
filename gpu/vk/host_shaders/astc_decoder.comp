@@ -36,6 +36,7 @@ UNIFORM(6) uint block_height_mask;
 UNIFORM(7) uint native_tiling;
 UNIFORM(8) uint blocks_x;
 UNIFORM(9) uint blocks_y;
+UNIFORM(10) uint srgb;
 END_PUSH_CONSTANTS
 
 layout(binding = BINDING_INPUT_BUFFER, std430) readonly restrict buffer InputBufferU32 {
@@ -118,8 +119,10 @@ uint Uvec4At(uvec4 v, int idx) {
     return idx == 0 ? v.x : (idx == 1 ? v.y : (idx == 2 ? v.z : v.w));
 }
 
+// An 8-bit endpoint widened to 16 bits: v * 257 in the linear decode mode, (v << 8) | 0x80 in the sRGB one (all four channels, as the
+// specification and astcenc's sRGB decode have it).
 uvec4 ReplicateByteTo16(uvec4 value) {
-    return value * 0x101u;
+    return srgb != 0u ? (value << 8u) | 0x80u : value * 0x101u;
 }
 
 uint ReplicateBitTo7(uint value) {

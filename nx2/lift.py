@@ -42,6 +42,7 @@ import discover   # (longshot) the discovery's walks in new processes where ther
 import lift_fixes
 import entry_hooks
 import hooks   # (longshot) the game's hook sites, host/game/sites.toml: nx2/hooks.py
+import lift_plan   # (longshot) the plan the new lifter (lifter/) reads: nx2/lift_plan.py
 import suyu_rt_fixes
 import fpxkeep   # (longshot) NaN and infinite operands, exact-zero multiply-adds kept off the software bodies (A64_FPXKEEP)
 import chunks
@@ -68,6 +69,7 @@ walk.install()
 lift_fixes.install()
 entry_hooks.install()   # (host/*.c's ENTRY_HOOK_SYM hooks at the entry of their SDK functions: add() below)
 hooks.install()   # (the site table's hooks at a function's entry; a function with none is written as before)
+lift_plan.install(hooks)   # (each placed site recorded structured too, for the lift plan)
 suyu_rt_fixes.install()
 fpxkeep.install()   # (after fastvec's: it edits the kit's lane routes and wraps fpx_header around fastvec's)
 
@@ -156,6 +158,9 @@ def main():
     p.add_argument("--entries", help="extra entry addresses, one hex address a line (e.g. the misses ArmRecomp logged)")
     p.add_argument("--no-adr-entries", action="store_true",
                    help="no extra entries at the code addresses ADR / ADRP+ADD take (nx2/adr_entries.py)")
+    p.add_argument("--plan", action="store_true",
+                   help="write the lift plan for the new lifter (<image>/lift_plan.txt, nx2/lift_plan.py) after discovery; "
+                        "without --write, stop there")
     a = p.parse_args()
     a.exefs = a.exefs or kit.need_exefs()
     t0 = time.time()
@@ -208,6 +213,11 @@ def main():
               "locals: %d functions no play session ran kept in the context (nx2/ran_funcs.txt)" % cold)
     print("discovered %d functions (%.0fs)" % (len(L.funcs), time.time() - t0))
     last[0] = time.time()
+    if a.plan:
+        print("lift plan: %s" % lift_plan.write(L, img, img_dir, oot_patches.mentioned_addresses()))
+        took("lift plan")
+        if not a.write:
+            return
 
     def report():   # (reads the functions, writes none: with --write, run while the emit's new processes already work)
         coverage(L, img, img_dir)

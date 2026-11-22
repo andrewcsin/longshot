@@ -7,7 +7,9 @@ license.workspace = true
 rust-version.workspace = true
 
 [dependencies]
-a64 = { path = "../a64" }
+a64.workspace = true
+image.workspace = true
+plan.workspace = true
 
 [lints]
 workspace = true

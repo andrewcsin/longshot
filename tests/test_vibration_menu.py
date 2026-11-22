@@ -66,6 +66,7 @@ Options opts;
 int saves = 0, presets = 0;
 int debug_warning_choice = 0, output_pick = 0, monitor_pick = 0;
 bool debug_warning = false, menu_refresh = false;
+std::atomic<int> grass_distance_now{0};
 void save() { saves++; }
 void apply_pad_layout(int) {}
 int detect_pad_layout() { return opts.pad_layout; }
@@ -80,6 +81,7 @@ bool framegen_by_dlss_offered() { return false; }
 int dlss_fg_most() { return 0; }
 int framegen_capped(int v, int) { return v; }
 void sync_transition_autosave() {}
+std::atomic<int> grass_distance_now{0};   // (vk_menu.cpp: the Grass distance the game reads, set_row's)
 bool row_fixed(const int*) { return false; }
 int upscaler() { return 0; }
 namespace ur {
@@ -244,7 +246,8 @@ def host():
     poll = definition(pads, "static void pads_poll")
     for need, why in (("rx_option(HOS_OPT_VIBRATION, VIB_MODE_AUTO)", "the Vibration row does not reach the pads"),
                       ("if (strength <= 0) mode = VIB_MODE_OFF", "an options file's Rumble strength Off is not Off"),
-                      ("rh_tick(now, testing, strength, rx_option(HOS_OPT_DS_HD_HAPTICS, 1) != 0);",
+                      ("rh_tick(now, testing, strength, strength * hos_pad_speaker_pad_rumble_percent(rh_usb_owner()) / 100,\n"
+                       "                rx_option(HOS_OPT_DS_HD_HAPTICS, 1) != 0);",
                        "RenHDrum's backends do not get the test, the strength and DualSense HD Haptics"),
                       ("vib_choose(i, mode, now);", "the pads' backends are not chosen each poll"),
                       ("if (pads[i].vib == VIB_NONE) continue;", "Off still plays"),

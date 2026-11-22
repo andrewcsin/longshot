@@ -46,7 +46,8 @@ struct State {
     unsigned feature_ow = 0, feature_oh = 0, feature_rw = 0, feature_rh = 0, min_rw = 0, min_rh = 0;
     unsigned feature_preset = 0;
     bool feature_hdr = false, feature_aa = false;
-    uint64_t features_made = 0, refused = 0;
+    uint64_t features_made = 0;
+    dlss_checks::retry::Refusal refusal;
     void* caps = nullptr;
     void* params = nullptr;
 };

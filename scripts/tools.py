@@ -10,8 +10,15 @@ windows-x64). The Linux builder reads its lines with this file too (builder/linu
         each tool of the system (or the ones named) unpacked into a builder install: <prefix> of the archive becomes <dest>
     python -I scripts/tools.py mirror <name> [--system <s>] [--cache <folder>]
         the tool's archive, fetched from its URLs, put in Longshot's store; that copy becomes its line's first URLs
-    python -I scripts/tools.py add <name> <version> <archive> --dest <folder> [--prefix <folder>] [--system <s>]
-        an archive Longshot made, uploaded to Longshot's store and written into tools.lock in place of the tool's line
+    python -I scripts/tools.py add <name> <version> <archive> --dest <folder> [--prefix <folder>] [--system <s>] [--no-upload]
+        an archive Longshot made, uploaded to Longshot's store and written into tools.lock in place of the tool's line.
+        --no-upload: the line only, its first URLs the store's (a pull request's: the release uploads it, `publish`)
+    python -I scripts/tools.py missing
+        each line whose copy in Longshot's store is not there, as "<name> <system>": what the release makes and publishes
+    python -I scripts/tools.py publish <name> <archive> [--system <s>] [--check-only]
+        an archive made again from the pins (scripts/linux/deps.sh tools, scripts/windows/deps.sh) put in Longshot's store,
+        only when its SHA-256 and size are the ones the tool's line names: the release workflow's, with a token from its
+        Authorized Integration
     python -I scripts/tools.py pack <folder> --out <zip>
         a folder as a tool's archive under its own name, with its files' modes and its relative links (scripts/linux/
         deps.sh tools and scripts/windows/deps.sh pack the tools with it, from pinned sources and releases). Then `add` it
@@ -379,10 +386,16 @@ def main(argv=None):
     s.add_argument("archive")
     s.add_argument("--dest", required=True)
     s.add_argument("--prefix", default="-")
+    s.add_argument("--no-upload", action="store_true")
+    s = sub.add_parser("missing")
+    s = sub.add_parser("publish")
+    s.add_argument("name")
+    s.add_argument("archive")
+    s.add_argument("--check-only", action="store_true")
     s = sub.add_parser("pack")
     s.add_argument("folder")
     s.add_argument("--out", required=True)
-    for name in ("install", "mirror", "add"):
+    for name in ("install", "mirror", "add", "publish"):
         sub.choices[name].add_argument("--system", choices=SYSTEMS, default="windows-x64")
     for name in ("install", "mirror"):
         sub.choices[name].add_argument("--cache", default=CACHE)
@@ -395,6 +408,21 @@ def main(argv=None):
         install(a.folder, [t for t in of_system(tools, a.system) if not a.only or t.name in a.only], a.cache)
     elif a.cmd == "pack":
         pack(a.folder, a.out)
+    elif a.cmd == "missing":
+        for t in tools:
+            if t.urls[:2] == store_urls(t) and not exists(store_url(t))[0]:
+                print(t.name, t.system)
+    elif a.cmd == "publish":
+        t = named(tools, a.name, a.system)
+        sha, size = sha256_file(a.archive), os.path.getsize(a.archive)
+        if (sha, size) != (t.sha256, t.size):
+            fail("%s (%s): the archive made from its pins is %d bytes, SHA-256 %s; tools.lock names %d bytes, %s. Its "
+                 "sources or pins differ from the ones its line was made with, or it is not made the same twice"
+                 % (t.name, t.system, size, sha, t.size, t.sha256))
+        if a.check_only:
+            print("%s (%s): the archive tools.lock names" % (t.name, t.system))
+        else:
+            store(a.archive, t)
     elif a.cmd == "mirror":
         t = named(tools, a.name, a.system)
         store(fetch(t, a.cache), t)
@@ -405,7 +433,8 @@ def main(argv=None):
         print("%s: %s" % (t.name, " ".join(t.urls)))
     elif a.cmd == "add":
         t = Tool(a.name, a.version, a.system, sha256_file(a.archive), os.path.getsize(a.archive), a.dest, a.prefix, [])
-        store(a.archive, t)
+        if not a.no_upload:
+            store(a.archive, t)
         t.urls = store_urls(t)
         write_line(t, a.lock)
         print("tools.lock: %s %s %s" % (a.name, a.version, t.sha256))

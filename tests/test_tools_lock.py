@@ -289,6 +289,32 @@ class NoAssembly(unittest.TestCase):
             if name != "llvm-mingw":   # (an upstream archive, mirrored as it is)
                 self.assertIn("scripts/tools.py add %s " % name, deps)
 
+    def test_the_release_publishes_only_the_archive_a_line_names(self):
+        archive = self.dir / "t.zip"
+        sha, size = zip_of(archive, {"t/x.txt": "x"})
+        lock = self.dir / "tools.lock"
+        lock.write_text("tool t 1 windows-x64 %s %d LongshotBuilder/tools/t t %s\n"
+                        % (sha, size, " ".join(tools.store_urls(tools.Tool("t", "1", "windows-x64", sha, size, "-", "t", [])))))
+        with mock.patch.object(tools, "store") as store, contextlib.redirect_stdout(io.StringIO()):
+            self.assertEqual(tools.main(["--lock", str(lock), "publish", "t", str(archive), "--check-only"]), 0)
+            store.assert_not_called()
+            self.assertEqual(tools.main(["--lock", str(lock), "publish", "t", str(archive)]), 0)
+            store.assert_called_once()
+            other = self.dir / "other.zip"
+            zip_of(other, {"t/x.txt": "not the same"})
+            with self.assertRaises(SystemExit):
+                tools.main(["--lock", str(lock), "publish", "t", str(other)])
+            self.assertEqual(store.call_count, 1)   # (a different archive is never uploaded)
+        with mock.patch.object(tools, "exists", return_value=(False, None, None)), \
+                contextlib.redirect_stdout(io.StringIO()) as out:
+            tools.main(["--lock", str(lock), "missing"])
+        self.assertEqual(out.getvalue(), "t windows-x64\n")
+        release = (ROOT / ".forgejo" / "workflows" / "release.yml").read_text(encoding="utf-8")
+        for text in ("scripts/tools.py missing", "scripts/tools.py publish", "enable-openid-connect: true", "PACKAGES_AUDIENCE"):
+            self.assertIn(text, release)
+        for script in ("scripts/windows/deps.sh", "scripts/linux/deps.sh"):
+            self.assertIn("--no-upload", (ROOT / script).read_text(encoding="utf-8"))
+
     def test_no_play_profile_is_a_tool(self):
         # (play profiles are committed in assets/profiles/: tools.py assembles none, and tools.lock names none)
         self.assertFalse(hasattr(tools, "assemble_profile") or hasattr(tools, "PROFILE"))

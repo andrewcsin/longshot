@@ -6,7 +6,8 @@
 #
 #   scripts/linux/docker.sh windows-tools
 #
-# What it makes (add.sh there holds the tools.py add lines that publish them and write tools.lock):
+# What it makes (add.sh there holds the tools.py add lines that write their tools.lock lines; the release workflow makes
+# them again from the same pins, checks each is the archive its line names, and uploads it: release.yml, tools):
 #   python/   CPython (python-build-standalone, the version and release scripts/linux/deps.sh pins for the AppImage) with
 #             requirements.txt's packages (and nx2/prompt_requirements.txt's) for win_amd64: the builder's Python, which
 #             runs nx2/make_game.py. Without Tcl/Tk, tkinter and the test suite: the builder has no window of Python's
@@ -71,12 +72,15 @@ F=$C/ffmpeg/$FFMPEG_VER-windows-mingw
 fetch "https://ffmpeg.org/releases/ffmpeg-$FFMPEG_VER.tar.xz" ffmpeg.tar.xz "$FFMPEG_SHA256"
 rm -rf "$DEPS/src-ffmpeg" && mkdir -p "$DEPS/src-ffmpeg"
 tar -xJf "$DL/ffmpeg.tar.xz" -C "$DEPS/src-ffmpeg" --strip-components=1
+# (nasm through a wrapper with --reproducible: its COFF objects' time stamps, else each build's libraries differ)
+printf '#!/bin/sh\nexec "%s" --reproducible "$@"\n' "$(command -v nasm)" > "$DEPS/nasm"
+chmod +x "$DEPS/nasm"
 # (as scripts/linux/deps.sh's, for x86_64-w64-mingw32: the decoders the game uses and nothing that finds a library by itself;
 # w32threads named, as --disable-autodetect drops it, so VP9 decodes on several threads)
 (cd "$DEPS/src-ffmpeg" && ./configure --prefix="$F" --target-os=mingw32 --arch=x86_64 --enable-cross-compile \
     --cc="$MINGW/bin/x86_64-w64-mingw32-clang" --cxx="$MINGW/bin/x86_64-w64-mingw32-clang++" --ar="$MINGW/bin/llvm-ar" \
     --ranlib="$MINGW/bin/llvm-ranlib" --nm="$MINGW/bin/llvm-nm" --strip="$MINGW/bin/llvm-strip" \
-    --extra-cflags=-mno-incremental-linker-compatible \
+    --extra-cflags=-mno-incremental-linker-compatible --x86asmexe="$DEPS/nasm" \
     --enable-static --disable-shared --disable-programs --disable-doc --disable-network --disable-autodetect \
     --disable-everything --disable-avformat --disable-avfilter --disable-avdevice \
     --enable-avcodec --enable-swscale --enable-swresample --enable-avutil --enable-w32threads \
@@ -106,14 +110,14 @@ OUT=$DEPS/tools
 rm -rf "$OUT" && mkdir -p "$OUT"
 "$PIP_PY" -I scripts/tools.py pack "$P" --out "$OUT/python.zip"
 "$PIP_PY" -I scripts/tools.py pack "$C" --out "$OUT/cpm.zip"
-"$PIP_PY" -I scripts/tools.py pack "$S" --out "$OUT/sdl2.zip"
+"$PIP_PY" -I scripts/tools.py pack "$S" --out "$OUT/sdl.zip"
 CPM_VER=$(cd "$C" && for d in */*/; do printf '%s ' "${d%/}"; done)
 {
-    echo "# scripts/windows/deps.sh: each archive into Longshot's packages and tools.lock (RELEASE_TOKEN: your token)"
+    echo "# scripts/windows/deps.sh: each archive's line into tools.lock; the release uploads it (release.yml, tools)"
     echo "# (the CPM cache: $CPM_VER)"
-    echo "python3 -I scripts/tools.py add python $PY_VER-$PY_TAG \"${OUT#"$PWD/"}/python.zip\" --system windows-x64 --dest LongshotBuilder/tools/python --prefix python"
-    echo "python3 -I scripts/tools.py add cpm ffmpeg-$FFMPEG_VER-dav1d-$DAV1D_VER-vk-$(sed -n 's/^VK_HEADERS=//p' scripts/linux/deps.sh) \"${OUT#"$PWD/"}/cpm.zip\" --system windows-x64 --dest LongshotBuilder/tools/cpm --prefix cpm"
-    echo "python3 -I scripts/tools.py add sdl $SDL3_VER-compat-$SDL2_COMPAT_VER \"${OUT#"$PWD/"}/sdl2.zip\" --system windows-x64 --dest LongshotBuilder/tools/third_party/sdl2 --prefix sdl2"
+    echo "python3 -I scripts/tools.py add python $PY_VER-$PY_TAG \"${OUT#"$PWD/"}/python.zip\" --system windows-x64 --dest LongshotBuilder/tools/python --prefix python --no-upload"
+    echo "python3 -I scripts/tools.py add cpm ffmpeg-$FFMPEG_VER-dav1d-$DAV1D_VER-vk-$(sed -n 's/^VK_HEADERS=//p' scripts/linux/deps.sh) \"${OUT#"$PWD/"}/cpm.zip\" --system windows-x64 --dest LongshotBuilder/tools/cpm --prefix cpm --no-upload"
+    echo "python3 -I scripts/tools.py add sdl $SDL3_VER-compat-$SDL2_COMPAT_VER \"${OUT#"$PWD/"}/sdl.zip\" --system windows-x64 --dest LongshotBuilder/tools/third_party/sdl2 --prefix sdl2 --no-upload"
     echo "# (and the windows-x64 third-party line goes: sdl is what it carried that a build needs)"
 } > "$OUT/add.sh"
 cat "$OUT/add.sh"

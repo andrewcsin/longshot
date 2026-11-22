@@ -13,7 +13,7 @@
 #
 # The checkout is mounted at /src and the build runs as your user, so build-linux/ belongs to you. The deps are kept
 # between runs in build-linux/docker-deps, apart from a host build's. DOCKER=podman uses Podman. GH_TOKEN, JOBS,
-# LONGSHOT_JOBS and LONGSHOT_VERSION are passed through when set.
+# LONGSHOT_JOBS, LONGSHOT_VERSION and ONLY (deps.sh tools: only those tools) are passed through when set.
 set -euo pipefail
 cd "$(dirname "$0")/../.."
 DOCKER=${DOCKER:-docker}
@@ -51,7 +51,7 @@ fi
 # newer glibc. build-linux/AppDir and the AppImage are made again on every run, so they are shared)
 mkdir -p build-linux/docker-deps
 RUN+=(-e DEPS=/src/build-linux/docker-deps)
-for v in GH_TOKEN JOBS LONGSHOT_JOBS LONGSHOT_VERSION; do
+for v in GH_TOKEN JOBS LONGSHOT_JOBS LONGSHOT_VERSION ONLY; do
     [ -n "${!v:-}" ] && RUN+=(-e "$v")
 done
 

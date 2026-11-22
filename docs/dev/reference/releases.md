@@ -246,25 +246,34 @@ Longshot's copy, a file of an organization generic package `<name>-<system>` (fr
 
 ### Bumping a tool
 
-A bump is a pull request that changes the tool's line (`build(windows): llvm-mingw 20261201`). Uploads take your own
-token as `RELEASE_TOKEN`; one over 100 MB needs `FORGEJO_UPLOAD_API` set to the address without Cloudflare.
+A bump is a pull request that changes the tool's pins and its line (`build(windows): FFmpeg 9.1`). Nobody uploads
+anything: the line names an archive Longshot's store doesn't have yet, and the next release makes it again from the same
+pins and uploads it (`release.yml`'s `tools-make` and `tools-publish`, below).
 
-- **An upstream archive** (llvm-mingw): edit the line's version, `sha256`, size, prefix and upstream URL, then
-  `tools.py mirror <name>` uploads the copy and makes it the first URL. For llvm-mingw, also update
-  `LINUX_LLVM_MINGW` in `scripts/builder_package.py` to the same release's Linux build, which CI cross-builds with
-  (`tests/test_windows_on_linux.py` checks they match).
 - **A Windows tool** (`python`, `cpm`, `sdl`): change its pin in `scripts/windows/deps.sh` (or, for Python, FFmpeg and
   dav1d, the one in `scripts/linux/deps.sh` it shares; SDL with `third_party/sdl2/VERSION.txt`), run
   `scripts/linux/docker.sh windows-tools` (it makes each from its sources with llvm-mingw's Linux build, packs it into
-  `build-windows/deps/tools/` and writes the `tools.py add` lines to `tools/add.sh`), then run the lines for the tools you
-  changed.
-- **A Linux tool:** change its version and `sha256` pin in `scripts/linux/deps.sh`, run `scripts/linux/docker.sh tools`
-  (it builds and packs each into `build-linux/docker-deps/tools/` and writes the `tools.py add` lines to
-  `tools/add.sh`), run the lines for the tools you changed, then `scripts/linux/docker.sh` to build the AppImage with
-  them.
+  `build-windows/deps/tools/` and writes the `tools.py add ... --no-upload` lines to `tools/add.sh`), then run the lines
+  for the tools you changed.
+- **A Linux tool** (`llvm`, `ffmpeg`, `sdl2`, `cpm`): change its version and `sha256` pin in `scripts/linux/deps.sh`, run
+  `ONLY="<tools>" scripts/linux/docker.sh tools` (it builds and packs each into `build-linux/docker-deps/tools/` and
+  writes the lines to `tools/add.sh`), run them, then `scripts/linux/docker.sh` to build the AppImage with them.
+- **The sysroot** is the build system's own files of the day, so it never comes out the same twice: a new one is
+  uploaded by hand, `tools.py add` without `--no-upload`, with your token as `RELEASE_TOKEN` (and `FORGEJO_UPLOAD_API`).
+- **An upstream archive** (llvm-mingw): edit the line's version, `sha256`, size, prefix and upstream URL, then
+  `tools.py mirror <name>` uploads the copy, with your token, and makes it the first URL. For llvm-mingw, also update
+  `LINUX_LLVM_MINGW` in `scripts/builder_package.py` to the same release's Linux build, which CI cross-builds with
+  (`tests/test_windows_on_linux.py` checks they match).
 
-Finish with `tools.py check --require`. The next release uses the new line; installed versions keep theirs. Play
-profiles are not tools: they are committed in `assets/profiles/`.
+Each archive comes out the same from the same pins (`tools.py pack` is deterministic; nasm runs with `--reproducible`;
+the objects carry no time stamps), so what the release makes is the archive the line names. The release checks that by
+SHA-256 and size (`tools.py publish`), and stops with both checksums when it isn't. The next release uses the new line;
+installed versions keep theirs. Play profiles are not tools: they are committed in `assets/profiles/`.
+
+**The release's upload.** The version job lists the lines whose copy the store lacks (`tools.py missing`). `tools-make`
+makes those again in Ubuntu 22.04, as the Linux builder is built. `tools-publish`, on the deploy runner, asks Forgejo for
+an hour's token (`enable-openid-connect`) for the Authorized Integration that the variable `PACKAGES_AUDIENCE` names, and
+uploads them. The builders start only once both are done, or when nothing was missing.
 
 RenHDrum isn't a tool either. The release builds `renhdrum.dll` and `renhdrum.so` from `third_party/renhdrum`
 (`scripts/renhdrum.py build` in `build-windows.yml` and `build-linux.yml`, with a pinned Rust, its build crate by its
@@ -326,8 +335,11 @@ What a repository needs before its first release (the organization's secret is s
    `[repository.release] ALLOWED_TYPES` empty, so `.AppImage`, `.exe`, `.lock` and `SHA256SUMS` are accepted.
 5. **Actions and runners:** Actions enabled on the repository, and Linux runners registered (the Windows files are
    cross-built on Linux; the runners are in [CI](ci.md#runners)).
-6. **The tools' packages:** `python -I scripts/tools.py check --require` passes; `release.yml` stops in its first job
-   until it does.
+6. **The tools' uploads.** An organization owner opens *Settings* > *Authorized Integrations* > *New*, type
+   **Forgejo Actions (Local)**: Source repository `MagicBeanDev/Longshot`, Workflow file `release.yml`, Git reference
+   empty (main and the tags), Event `push`, and the permission `write:package` alone. Save, then set the organization
+   variable `PACKAGES_AUDIENCE` to its Audience (not a secret). `tools-publish` uploads as that account, with a token that
+   lasts an hour and is stored nowhere. A pull request's run never gets it: its event is `pull_request`.
 7. **Try it** on a fork, or with a throwaway key: `LONGSHOT_LAUNCHER_TRUST=<test .pub.pem>` makes a launcher accept a
    release signed with it.
 

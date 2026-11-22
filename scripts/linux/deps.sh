@@ -30,6 +30,8 @@ set -euo pipefail
 cd "$(dirname "$0")/../.."
 WHAT=${1:-appimage}
 case $WHAT in appimage|tools) ;; *) echo "usage: scripts/linux/deps.sh [tools]"; exit 2 ;; esac
+# (ONLY="llvm cpm": only those tools made and packed, the release's when its store lacks them: .forgejo/workflows/release.yml)
+wanted() { [ "$WHAT" = tools ] && { [ -z "${ONLY:-}" ] || [[ " $ONLY " == *" $1 "* ]]; }; }
 DEPS=${DEPS:-$PWD/build-linux/deps}
 DL=$DEPS/downloads
 mkdir -p "$DEPS" "$DL"
@@ -104,7 +106,7 @@ mark() { echo "$2" > "$DEPS/.$1"; }
 # (in the background, beside the parts below, which do not use it: unpacking its archive is one xz thread for about three
 # minutes, while the others build with every core. Its output is printed when it is done; a failure stops the script there)
 LLVM_JOB=
-if [ "$WHAT" = tools ] && ! done_for llvm "$LLVM_VER-bin"; then   # (-bin: the llvm/bin layout, not emsdk/upstream/bin)
+if wanted llvm && ! done_for llvm "$LLVM_VER-bin"; then   # (-bin: the llvm/bin layout, not emsdk/upstream/bin)
   (
     fetch "https://github.com/llvm/llvm-project/releases/download/llvmorg-$LLVM_VER/LLVM-$LLVM_VER-Linux-X64.tar.xz" llvm.tar.xz "$LLVM_SHA256"
     rm -rf "$DEPS/llvm" "$DEPS/emsdk" "$DEPS/llvm-x"
@@ -145,7 +147,7 @@ fi
 
 # ---- dav1d and FFmpeg (static, position independent: linked into the game's executable) ----
 P=$DEPS/ffmpeg
-if [ "$WHAT" = tools ] && ! done_for ffmpeg "$FFMPEG_VER-$DAV1D_VER"; then
+if wanted ffmpeg && ! done_for ffmpeg "$FFMPEG_VER-$DAV1D_VER"; then
     rm -rf "$P" "$DEPS/src-dav1d" "$DEPS/src-ffmpeg"
     fetch "https://code.videolan.org/videolan/dav1d/-/archive/$DAV1D_VER/dav1d-$DAV1D_VER.tar.gz" dav1d.tar.gz
     mkdir -p "$DEPS/src-dav1d" && tar -xzf "$DL/dav1d.tar.gz" -C "$DEPS/src-dav1d" --strip-components=1
@@ -165,7 +167,7 @@ if [ "$WHAT" = tools ] && ! done_for ffmpeg "$FFMPEG_VER-$DAV1D_VER"; then
 fi
 
 # ---- SDL2 (its X11, Wayland and sound back ends load their libraries at run time) ----
-if [ "$WHAT" = tools ] && ! done_for sdl2 "$SDL_VER"; then
+if wanted sdl2 && ! done_for sdl2 "$SDL_VER"; then
     fetch "https://github.com/libsdl-org/SDL/releases/download/release-$SDL_VER/SDL2-$SDL_VER.tar.gz" sdl2.tar.gz "$SDL_SHA256"
     rm -rf "$DEPS/src-sdl2" "$DEPS/sdl2"
     mkdir -p "$DEPS/src-sdl2" && tar -xzf "$DL/sdl2.tar.gz" -C "$DEPS/src-sdl2" --strip-components=1
@@ -181,7 +183,7 @@ if [ "$WHAT" = tools ] && ! done_for sdl2 "$SDL_VER"; then
 fi
 
 # ---- the Vulkan back end's headers ----
-if [ "$WHAT" = tools ] && ! done_for cpm "$VK_HEADERS-$SPIRV_HEADERS-$VMA"; then
+if wanted cpm && ! done_for cpm "$VK_HEADERS-$SPIRV_HEADERS-$VMA"; then
     rm -rf "$DEPS/cpm"
     get_headers() {   # repo tag name tree
         fetch "https://github.com/$1/archive/refs/tags/$2.tar.gz" "$3-$2.tar.gz"
@@ -216,8 +218,10 @@ if [ -n "$LLVM_JOB" ]; then
 fi
 
 if [ "$WHAT" = tools ]; then
+  S=$DEPS/sysroot
+  GV=$(basename "$(ls -d /usr/lib/gcc/x86_64-linux-gnu/*/ | sort -V | tail -1)")
+  if wanted sysroot; then
     # ---- the sysroot (made again each time: it is this system's files, which its packages' updates change) ----
-    S=$DEPS/sysroot
     rm -rf "$S"
     mkdir -p "$S/usr/lib/x86_64-linux-gnu" "$S/usr/lib/gcc/x86_64-linux-gnu" "$S/lib64"
     ln -s usr/lib "$S/lib"
@@ -241,17 +245,20 @@ if [ "$WHAT" = tools ]; then
         [ -e "$GCC/$f" ] && cp -aL "$GCC/$f" "$G/" || true
     done
     # (libgcc_s.so is a linker script naming /lib/x86_64-linux-gnu/libgcc_s.so.1: found in the sysroot through lib -> usr/lib)
+  fi
 
     # ---- each tool's licenses in its own folder, then the archives tools.lock names ----
     lic() { [ -s "$2" ] || "${CURL[@]}" -sS -o "$2" "$1"; }
-    lic "https://raw.githubusercontent.com/llvm/llvm-project/llvmorg-$LLVM_VER/llvm/LICENSE.TXT" "$DEPS/llvm/LLVM-LICENSE.TXT"
-    lic "https://raw.githubusercontent.com/FFmpeg/FFmpeg/n$FFMPEG_VER/COPYING.LGPLv2.1" "$DEPS/ffmpeg/FFmpeg-COPYING.LGPLv2.1"
-    lic "https://raw.githubusercontent.com/FFmpeg/FFmpeg/n$FFMPEG_VER/LICENSE.md" "$DEPS/ffmpeg/FFmpeg-LICENSE.md"
-    lic "https://code.videolan.org/videolan/dav1d/-/raw/$DAV1D_VER/COPYING" "$DEPS/ffmpeg/dav1d-COPYING"
+    ! wanted llvm || lic "https://raw.githubusercontent.com/llvm/llvm-project/llvmorg-$LLVM_VER/llvm/LICENSE.TXT" "$DEPS/llvm/LLVM-LICENSE.TXT"
+    if wanted ffmpeg; then
+        lic "https://raw.githubusercontent.com/FFmpeg/FFmpeg/n$FFMPEG_VER/COPYING.LGPLv2.1" "$DEPS/ffmpeg/FFmpeg-COPYING.LGPLv2.1"
+        lic "https://raw.githubusercontent.com/FFmpeg/FFmpeg/n$FFMPEG_VER/LICENSE.md" "$DEPS/ffmpeg/FFmpeg-LICENSE.md"
+        lic "https://code.videolan.org/videolan/dav1d/-/raw/$DAV1D_VER/COPYING" "$DEPS/ffmpeg/dav1d-COPYING"
+    fi
     # (the headers' include/ folders, with their licenses: nothing else of them is compiled)
     STAGE=$DEPS/tools-stage
     rm -rf "$STAGE" && mkdir -p "$STAGE/cpm"
-    for d in "$DEPS"/cpm/*/*; do
+    wanted cpm && for d in "$DEPS"/cpm/*/*; do
         r=${d#"$DEPS/cpm/"}
         mkdir -p "$STAGE/cpm/$r"
         cp -a "$d/include" "$STAGE/cpm/$r/"
@@ -260,12 +267,12 @@ if [ "$WHAT" = tools ]; then
     OUT=$DEPS/tools
     rm -rf "$OUT" && mkdir -p "$OUT"
     for t in "$DEPS/llvm" "$DEPS/ffmpeg" "$DEPS/sdl2" "$DEPS/sysroot" "$STAGE/cpm"; do
-        python3 -I scripts/tools.py pack "$t" --out "$OUT/$(basename "$t").zip"
+        ! wanted "$(basename "$t")" || python3 -I scripts/tools.py pack "$t" --out "$OUT/$(basename "$t").zip"
     done
     # (the lines that publish them as package versions and write tools.lock: docs/dev/reference/releases.md, "Bumping a tool")
     {
-        echo "# scripts/linux/deps.sh tools: each archive into Longshot's packages and tools.lock (RELEASE_TOKEN: your token)"
-        add() { echo "python3 -I scripts/tools.py add $1 $2 \"${OUT#"$PWD/"}/$1.zip\" --system linux-x64 --dest $3 --prefix $1"; }
+        echo "# scripts/linux/deps.sh tools: each archive's line into tools.lock; the release uploads it (release.yml, tools)"
+        add() { ! wanted "$1" || echo "python3 -I scripts/tools.py add $1 $2 \"${OUT#"$PWD/"}/$1.zip\" --system linux-x64 --dest $3 --prefix $1 --no-upload"; }
         add llvm "$LLVM_VER" usr/lib/longshot/llvm
         add ffmpeg "$FFMPEG_VER-dav1d-$DAV1D_VER" usr/lib/longshot/ffmpeg
         add sdl2 "$SDL_VER" usr/lib/longshot/sdl2

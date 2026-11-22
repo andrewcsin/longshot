@@ -4055,7 +4055,7 @@ void invalidate(uint64_t gpu, uint64_t size) {
             const bool behind = async_on();
             const bool unforced = behind || (sync_waits_on() && !per_queue_fences_off());
             static std::atomic<int64_t> settled{0}, held_back{0}, in_place{0};
-            // (RX_VK_ASYNC_PARTS, on unless =0: catch up to this read's place before looking up its write-back)
+            // (RX_VK_ASYNC_PARTS=1, off unless set: catch up to this read's place before looking up its write-back)
             const bool parts = async_parts() && !dump_on();
             const int64_t aq0 = async_queue_waits, rw0 = async_real_waits;
             // That is the console's answer for a read the game makes without waiting for the GPU: the latest result that has
@@ -7516,21 +7516,21 @@ bool async_on() {
 void readback_fell_back(int what) {
     (what == 0 ? bh_st.rb_fallback : what == 1 ? bh_st.tex_page_only : what == 2 ? bh_st.tex_exact : bh_st.rb_exact)++;
 }
-// ---- (longshot) RX_VK_ASYNC_PARTS (kill, on unless =0): with the replay on its own thread, a readback waits for the submits
-// handed over before it to be replayed (async_catch_up: nothing forced, the stopped work still stopped), then for the part
-// that writes its range back, as on the submitting thread; and a texture's texels go to guest memory by a job in its place
-// among the jobs (async_texels_to_guest). With =0 the render thread's readback reads what the work recorded so far wrote
-// back (invalidate) and a texture's catch-up waits for the whole queue, as before. Not yet measured ----
+// ---- (longshot) RX_VK_ASYNC_PARTS (attempt, off unless set): with the replay on its own thread, a readback waits for the
+// submits handed over before it to be replayed (async_catch_up: nothing forced, the stopped work still stopped), then for the
+// part that writes its range back, as on the submitting thread; and a texture's texels go to guest memory by a job in its
+// place among the jobs (async_texels_to_guest). Off (unset), the render thread's readback reads what the work recorded so far
+// wrote back (invalidate) and a texture's catch-up waits for the whole queue, as before. Not yet measured in play: off until
+// its comparison in the game exists ----
 bool async_parts() {
     static const bool on = [] {
-        if (!env_on_or("RX_VK_ASYNC_PARTS", 1)) return false;
+        if (!env_on("RX_VK_ASYNC_PARTS")) return false;
         if (!async_on() || per_queue_fences_off()) {   // (the part wait is the recordings' timeline's: wait_recorded_part)
-            if (env_on("RX_VK_ASYNC_PARTS"))   // (said only when it was set: unset, it is simply not for this run)
-                logf("vk: RX_VK_ASYNC_PARTS is not in use: it is for RX_VK_ASYNC=1, without RX_VK_PER_QUEUE_FENCES=0");
+            logf("vk: RX_VK_ASYNC_PARTS is not in use: it is for RX_VK_ASYNC=1, without RX_VK_PER_QUEUE_FENCES=0");
             return false;
         }
-        logf("vk: RX_VK_ASYNC_PARTS (on; =0 turns it off): a readback waits for the replay thread to reach its place in the "
-             "queue and for the part that writes its range back, not for the queue to be empty and the main timeline");
+        logf("vk: RX_VK_ASYNC_PARTS=1 (an attempt, off unless set): a readback waits for the replay thread to reach its place "
+             "in the queue and for the part that writes its range back, not for the queue to be empty and the main timeline");
         return true;
     }();
     return on;

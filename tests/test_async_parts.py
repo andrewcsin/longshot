@@ -14,8 +14,9 @@ and a stand-in replay thread that finishes the jobs one by one:
 
 Then reads the source: invalidate catches up with RX_VK_ASYNC_PARTS and waits for the write-back after it, the texture path
 writes the texels back by the job and not under replay_mu itself, the replay thread runs that job and tells the waiters
-at each job done, enqueue numbers the jobs and notes the last submit, and the switch is on by default (=0 off) and only with
-RX_VK_ASYNC=1.
+at each job done, enqueue numbers the jobs and notes the last submit, and the switch is off by default (an attempt: =1 on)
+and only with RX_VK_ASYNC=1, its row saying so. Off (unset, as the read in fresh processes shows), invalidate takes main's
+path: its catch-ups and texel write-back are main's lines, each in the branch without the switch.
 
 python -I -B tests/test_async_parts.py [--cxx g++]
 """
@@ -184,7 +185,7 @@ int main(int, char** argv) {
     return 0;
 }
 """
-KILL_ON = ((None, 1), ("0", 0), ("1", 1), ("2", 1), ("off", 0))      # (unset: on; 0 or off: off; any other value: on)
+ATTEMPT_OFF = ((None, 0), ("0", 0), ("1", 1), ("2", 1), ("off", 0))      # (unset: off; 0 or off: off; any other value: on)
 
 
 def check_switch_read(cxx, source, marker, call, name, cases, stubs=""):
@@ -216,7 +217,8 @@ def main():
     p.add_argument("--cxx", default=None)
     a = p.parse_args()
     a.cxx = a.cxx or default_cxx()
-    check_switch_read(a.cxx, "gpu/vk/vk_replay.cpp", "bool async_parts() {", "async_parts()", "RX_VK_ASYNC_PARTS", KILL_ON, ASYNC_STUB)
+    check_switch_read(a.cxx, "gpu/vk/vk_replay.cpp", "bool async_parts() {", "async_parts()", "RX_VK_ASYNC_PARTS", ATTEMPT_OFF,
+                      ASYNC_STUB)
     replay = (ROOT / "gpu" / "vk" / "vk_replay.cpp").read_text(encoding="utf-8")
     source = (FIXTURE.replace("/* CATCH_UP */", block(replay, "bool async_catch_up() {"))
               .replace("/* TEXELS */", block(replay, "void async_texels_to_guest(uint64_t gpu, uint64_t size) {")))
@@ -240,8 +242,23 @@ def main():
     need("const uint64_t seq = j.seq = ++q_handed;" in enq and "if (j.kind == JOB_SUBMIT) q_last_submit = seq;" in enq and
          "return seq;" in enq, "enqueue does not number the jobs or note the last submit")
     sw = block(replay, "bool async_parts() {")
-    need('if (!env_on_or("RX_VK_ASYNC_PARTS", 1)) return false;' in sw and
-         "if (!async_on() || per_queue_fences_off()) {" in sw, "RX_VK_ASYNC_PARTS is not on by default, or not only with RX_VK_ASYNC=1")
+    need('if (!env_on("RX_VK_ASYNC_PARTS")) return false;' in sw and
+         "if (!async_on() || per_queue_fences_off()) {" in sw, "RX_VK_ASYNC_PARTS is not off by default, or not only with RX_VK_ASYNC=1")
+    rows = (ROOT / "gpu" / "vk" / "switches.def").read_text(encoding="utf-8")
+    need('SW(RX_VK_ASYNC_PARTS, attempt, bool, "off: ' in rows, "RX_VK_ASYNC_PARTS's row is not an attempt, off when unset")
+    # (off, the default: main's path. The buffer readback's wait as before, w = !behind || exact (tests/test_readback_part.py
+    # runs that choice with parts false); a texture's two catch-ups main's line, and its texels written back here under
+    # replay_mu, after the one return the switch takes)
+    need("w = !behind || exact || parts;" in inv and "if (exact) wait_queue_empty(), readback_fell_back(3);\n"
+         "                    else if (parts) async_catch_up();\n                }" in inv,
+         "off, a readback does not wait as main's does")
+    main_catch_up = "else unforced ? sync_settle() : wait_queue_empty();"
+    need(inv.count("if (parts) async_catch_up();\n        " + main_catch_up) == 1 and
+         inv.count("if (parts) async_texels_to_guest(gpu, size);\n        " + main_catch_up) == 1,
+         "off, a texture's catch-ups are not main's")
+    need("if (parts) return;   // (written back on the replay thread: async_texels_to_guest)\n"
+         "    std::lock_guard lk(replay_mu);\n    texture_flush_to_guest(gpu, size);" in inv,
+         "off, a texture's texels are not written back under replay_mu on the reading thread, as main's")
     print("PASS: RX_VK_ASYNC_PARTS")
 
 

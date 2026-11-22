@@ -81,6 +81,19 @@ history that no texture of the game holds (a temporal upscaler's, frame generati
 expect the first rounds to differ), and the limits below. Two recordings are not comparable with each other: the game
 has a time of day, so a frame recorded in another session has other light, another sky and other shadows.
 
+**What has been checked** (RTX 4070 Ti, Linux, one frame each; HumanBean's Windows run of the first version, an RTX 4070
+with 12 rounds, is credited in the pull request and was not repeated on this head). Kokiri Forest and Castle Town's
+market (the `market` scene of `tools`' `gamerun`, the bridge's teleport 3) were each recorded and played 12 rounds: rounds
+2 to 11 agree to within 0.00001 in every play; the played round against the live frame of the same present was 0.0001
+to 0.0005 in the market and in the forest on the first recording (the live frames two presents either side of it,
+which the game drew in other places, 0.001 to 0.007). On the AMD integrated GPU (`RX_VK_DEVICE=1`, RADV) the forest was
+recorded and played: rounds 2 to 11 identical, played against live 0.0004. Under `RX_VK_VALIDATION=1` a play ran to its end
+with two message kinds, ten of each: `VUID-RuntimeSpirv-MeshEXT-10883` (a mesh shader with a task payload and no task
+shader) and `Undefined-Value-ShaderOutputNotConsumed-DynamicRendering` (a fragment output with no colour attachment): the
+renderer's own, not the player's. Not covered: Intel; Windows on this head; any other scene; the render thread on. One
+recording of the forest was 0.027 from its own plays on a frame the game drew right after the snapshot's stall: pick the
+live frame by the picture, or two presents before.
+
 **What it does not replace.** A play is a quick check, not the run in the game a pull request needs
 (`--tested-in-game`). It does not exercise:
 
@@ -151,3 +164,13 @@ presents before it:
   write-backs into guest memory are not rewound: the exposure the game reads is the likely one). Compare pictures from
   round 6 on.
 - A round took 754 ms, most of it putting the 828 MB back. `--carry` plays without that, for timing.
+
+Next steps, not done here, with what they would cost: **recording with the render thread on** (the default): the renderer
+applies calls in its job queue's order, not the order they reach `host/rx_backend.c` (a present waits for the main thread's
+event signal), so each job needs a sequence number handed to the recorder by one new `MkwVkHost` callback, and the images
+must be read from the render thread; a medium change in `gpu/vk/vk_replay.cpp`, `host/rx_trace.c` and an API bump.
+**More than one frame**: a frame is 4 to 5 GB uncompressed (3 to 4 GB of pool pages, 0.7 to 0.9 GB of images, 40 to 80 MB
+of calls), so a second of play at 60 frames is far past a disk unless pages are stored once by content and compressed:
+a large change to the format. **Recording the bytes the game reads back** (`nvn_read_texels`, invalidates, `wait_writebacks_reading`) and
+comparing them in play, so a change that gets a read-back wrong shows without a picture: medium, and what the memory-sync
+work needs of a trace.

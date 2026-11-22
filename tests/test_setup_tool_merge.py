@@ -1,14 +1,14 @@
-"""The Windows setup (builder/setup/setup.c) installs tools.lock's third-party tool into the builder's own
-LongshotBuilder/tools/third_party: the release zip has that folder already (the repository's third_party sources,
-scripts/builder_package.py), and the tool's archive holds only the prebuilt files that go among them (a64emit.dll,
-SDL3.dll, ..., scripts/tools.py assemble third-party). The tool's files are merged in, file by file; a file both have is
-refused and never replaced; an installed version's third_party (sources and tool together) is never moved or copied onto
-the new one, which in a portable home used to remove the new one's sources on the failed copy.
+"""The Windows setup (builder/setup/setup.c) installs tools.lock's sdl tool (SDL2.dll and SDL3.dll) into the builder's own
+LongshotBuilder/tools/third_party/sdl2: the release zip has that folder already (the repository's third_party sources, the
+notices among them, scripts/builder_package.py), and the tool's archive holds only the DLLs that go beside them
+(scripts/windows/deps.sh). The tool's files are merged in, file by file; a file both have is refused and never replaced; an
+installed version's folder (sources and tool together) is never moved or copied onto the new one, which in a portable home
+used to remove the new one's sources on the failed copy.
 
-A fake builder zip (builder_package.make_zip) and a fake third-party archive (tools.assemble_third_party) are unpacked
-the way the setup's tar.exe would unpack them (zipfile here), then the setup's own place_tool and reuse_part, cut out of
-setup.c, run over them: compiled against windows.h on Windows, and against a small POSIX stand-in for the Win32 file
-calls they make on Linux (no Wine needed). No game data, no network.
+A fake builder zip (builder_package.make_zip) and a fake sdl archive are unpacked the way the setup's tar.exe would unpack
+them (zipfile here), then the setup's own place_tool and reuse_part, cut out of setup.c, run over them: compiled against
+windows.h on Windows, and against a small POSIX stand-in for the Win32 file calls they make on Linux (no Wine needed). No
+game data, no network.
 
 Run with: python -I tests/test_setup_tool_merge.py [--cc gcc]
 """
@@ -191,8 +191,8 @@ static int run(int argc, wchar_t **argv) {
         Part part;
         memset(&part, 0, sizeof part);
         wcstombs(part.sha, argv[5], sizeof part.sha - 1);
-        strcpy(part.dest, "LongshotBuilder/tools/third_party"), strcpy(part.from, "third_party");
-        strcpy(part.url, "https://invalid.example/third-party.zip");
+        strcpy(part.dest, "LongshotBuilder/tools/third_party/sdl2"), strcpy(part.from, "sdl2");
+        strcpy(part.url, "https://invalid.example/sdl2.zip");
         g_home.portable = _wtoi(argv[4]);
         return reuse_part(argv[2], "v-new", &part, argv[3]) == _wtoi(argv[6]) ? 0 : 22;
     }
@@ -246,8 +246,8 @@ def main():
     source = (ROOT / "builder/setup/setup.c").read_text(encoding="utf-8")
     package = module("builder_package_under_test", ROOT / "scripts/builder_package.py")
     tools = module("tools_under_test", ROOT / "scripts/tools.py")
-    third = tools.named(tools.load(), "third-party")
-    assert third.dest == "LongshotBuilder/tools/third_party" and third.prefix == "third_party", third.line()
+    third = tools.named(tools.load(), "sdl")
+    assert third.dest == "LongshotBuilder/tools/third_party/sdl2" and third.prefix == "sdl2", third.line()
     with tempfile.TemporaryDirectory(prefix="setup-tool-merge-") as folder:
         root = Path(folder)
         c, exe = root / "merge.c", root / "merge.exe"
@@ -270,75 +270,69 @@ def main():
             (pkg / rel).write_bytes(data)
         (root / "setup.exe").write_bytes(b"MZ setup")
         package.make_zip(str(pkg), "v3.0.0-test", str(root / "setup.exe"), str(root / "builder.zip"))
-        # (the third-party tool: Hookshot's third_party part, with sources, made into the prebuilt files only)
-        prebuilt = {"a64-kit/lift/a64emit.dll": b"MZ a64emit", "a64-kit/tools/lld-link.exe": b"MZ lld-link",
-                    "sdl2/SDL2.dll": b"MZ SDL2", "sdl2/SDL3.dll": b"MZ SDL3", "zbic/zbic.dll": b"MZ zbic"}
-        with zipfile.ZipFile(root / "hookshot-third-party.zip", "w") as z:
+        # (the sdl tool: the two DLLs, under its prefix)
+        prebuilt = {"SDL2.dll": b"MZ SDL2", "SDL3.dll": b"MZ SDL3"}
+        with zipfile.ZipFile(root / "sdl2.zip", "w") as z:
             for rel, data in prebuilt.items():
-                z.writestr("HookshotBuilder/tools/third_party/" + rel, data)
-            z.writestr("HookshotBuilder/tools/third_party/a64-kit/lift/a64emit.cpp", b"// Hookshot's copy, not taken\n")
-        tools.assemble_third_party(str(root / "hookshot-third-party.zip"), "HookshotBuilder/tools/third_party",
-                                   str(root / "third-party.zip"), set(sources))
+                z.writestr("sdl2/" + rel, data)
 
-        # 1. a fresh install: the builder zip unpacked into the staged version, then the tool merged into its third_party
+        # 1. a fresh install: the builder zip unpacked into the staged version, then the tool merged into its third_party/sdl2
         staged = root / "versions/v-new.part"
         unpack(root / "builder.zip", staged)
-        dest = staged / "LongshotBuilder/tools/third_party"
-        assert dest.is_dir(), "the builder zip has no tools/third_party: this test's premise is gone"
-        unpack(root / "third-party.zip", staged / ".tool-0")
-        run("place", staged / ".tool-0/third_party", dest, 1)
-        want = {k[len("third_party/"):]: v for k, v in sources.items()}
+        dest = staged / "LongshotBuilder/tools/third_party/sdl2"
+        assert dest.is_dir(), "the builder zip has no tools/third_party/sdl2: this test's premise is gone"
+        unpack(root / "sdl2.zip", staged / ".tool-0")
+        run("place", staged / ".tool-0/sdl2", dest, 1)
+        want = {k[len("third_party/sdl2/"):]: v for k, v in sources.items() if k.startswith("third_party/sdl2/")}
         want.update(prebuilt)
         assert tree(dest) == want, sorted(tree(dest))
         assert not [p for p in (staged / ".tool-0").rglob("*") if p.is_file()], "a tool file was left behind"
 
         # 2. a tool file the builder has already: refused, and the builder's file kept as it was
         clash = root / "clash"
-        (clash / "a64-kit/lift").mkdir(parents=True)
-        (clash / "a64-kit/lift/a64emit.cpp").write_bytes(b"// not the builder's\n")
+        clash.mkdir()
+        (clash / "PROVENANCE.md").write_bytes(b"not the builder's\n")
         run("place", clash, dest, 0)
-        assert (dest / "a64-kit/lift/a64emit.cpp").read_bytes() == sources["third_party/a64-kit/lift/a64emit.cpp"]
-        # (a file where the builder has a folder, and the other way round: refused too)
-        (root / "file-for-folder").mkdir()
-        (root / "file-for-folder/sdl2").write_bytes(b"not a folder")
-        run("place", root / "file-for-folder", dest, 0)
-        assert (dest / "sdl2").is_dir()
+        assert (dest / "PROVENANCE.md").read_bytes() == sources["third_party/sdl2/PROVENANCE.md"]
+        # (a folder where the builder has a file: refused too)
+        (root / "folder-for-file/PROVENANCE.md").mkdir(parents=True)
+        run("place", root / "folder-for-file", dest, 0)
+        assert (dest / "PROVENANCE.md").is_file()
         if not WINDOWS:   # (a link in the tool's folder: refused, never followed)
-            (root / "linked/zbic").mkdir(parents=True)
-            os.symlink("/etc/hostname", root / "linked/zbic/extra.dll")
+            (root / "linked").mkdir()
+            os.symlink("/etc/hostname", root / "linked/extra.dll")
             run("place", root / "linked", dest, 0)
-            assert not (dest / "zbic/extra.dll").exists()
+            assert not (dest / "extra.dll").exists()
 
         # 3. a dest the builder zip lacks: the tool's folder moved whole, as before
         other = root / "other.part"
-        unpack(root / "third-party.zip", other / ".tool-1")
-        (other / "LongshotBuilder/tools").mkdir(parents=True)   # (the setup's mkdirs of dest's parent)
-        run("place", other / ".tool-1/third_party", other / "LongshotBuilder/tools/third_party", 1)
-        assert tree(other / "LongshotBuilder/tools/third_party") == prebuilt
+        unpack(root / "sdl2.zip", other / ".tool-1")
+        (other / "LongshotBuilder/tools/third_party").mkdir(parents=True)   # (the setup's mkdirs of dest's parent)
+        run("place", other / ".tool-1/sdl2", other / "LongshotBuilder/tools/third_party/sdl2", 1)
+        assert tree(other / "LongshotBuilder/tools/third_party/sdl2") == prebuilt
 
-        # 4. an update: the installed version (v-old) lists the tool's SHA-256, and its third_party holds its sources too.
-        # Never moved or copied onto the new version's own third_party, portable or not, and the new one is kept whole
+        # 4. an update: the installed version (v-old) lists the tool's SHA-256, and its third_party/sdl2 holds its notices
+        # too. Never moved or copied onto the new version's own folder, portable or not, and the new one is kept whole
         versions = root / "versions"
-        old = versions / "v-old/LongshotBuilder/tools/third_party"
-        (old / "a64-kit/lift").mkdir(parents=True)
-        (old / "a64-kit/lift/a64emit.cpp").write_bytes(b"// v-old's source\n")
-        (old / "a64-kit/lift/a64emit.dll").write_bytes(b"MZ a64emit")
+        old = versions / "v-old/LongshotBuilder/tools/third_party/sdl2"
+        old.mkdir(parents=True)
+        (old / "PROVENANCE.md").write_bytes(b"v-old's notices\n")
+        (old / "SDL3.dll").write_bytes(b"MZ SDL3")
         (versions / "current.txt").write_text("v-old\n")
         (versions / "v-old/parts.txt").write_text(third.sha256 + "\n")
         before = tree(dest)
         for portable in (1, 0):
             run("reuse", versions, staged, portable, third.sha256, 0)
-            assert tree(dest) == before, "portable=%d: the new version's third_party changed" % portable
-            assert (old / "a64-kit/lift/a64emit.cpp").read_bytes() == b"// v-old's source\n"
+            assert tree(dest) == before, "portable=%d: the new version's third_party/sdl2 changed" % portable
+            assert (old / "PROVENANCE.md").read_bytes() == b"v-old's notices\n"
         # (a tool folder the new version does not have yet is still taken from the installed one)
         (versions / "v-old/parts.txt").write_text(third.sha256 + "\n")
         bare = versions / "v-bare.part"
         bare.mkdir()
         run("reuse", versions, bare, 1, third.sha256, 1)
-        assert (bare / "LongshotBuilder/tools/third_party/a64-kit/lift/a64emit.dll").read_bytes() == b"MZ a64emit"
-    print("setup tool merge: the third-party tool merged into the builder zip's third_party; clashes, links and a reused "
+        assert (bare / "LongshotBuilder/tools/third_party/sdl2/SDL3.dll").read_bytes() == b"MZ SDL3"
+    print("setup tool merge: the sdl tool merged into the builder zip's third_party/sdl2; clashes, links and a reused "
           "folder refused; a fresh dest moved whole")
-
 
 if __name__ == "__main__":
     main()

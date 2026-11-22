@@ -6,6 +6,8 @@
 #   scripts/linux/docker.sh deps       deps.sh only
 #   scripts/linux/docker.sh tools      deps.sh tools: the Linux build tools made and packed for tools.lock (docs/dev/reference/releases.md,
 #                                      "Bumping a tool")
+#   scripts/linux/docker.sh windows-tools  scripts/windows/deps.sh: the Windows builder's tools made and packed for tools.lock
+#                                      (with llvm-mingw's Linux build), into build-windows/deps/tools
 #   scripts/linux/docker.sh shell      a shell in the build environment
 #   scripts/linux/docker.sh <command>  any other command, run in the checkout
 #
@@ -23,6 +25,7 @@ case "${1:-}" in
     "")    CMD=(bash -c 'scripts/linux/deps.sh && scripts/linux/appimage.sh') ;;
     deps)  CMD=(scripts/linux/deps.sh) ;;
     tools) CMD=(scripts/linux/deps.sh tools) ;;
+    windows-tools) CMD=(bash -c 'scripts/linux/deps.sh && scripts/windows/deps.sh') ;;
     shell) CMD=(bash) ;;
     *)     CMD=("$@") ;;
 esac

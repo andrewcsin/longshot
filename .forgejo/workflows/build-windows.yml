@@ -204,9 +204,9 @@ jobs:
           xvfb-run -a python -I scripts/check_windows_files.py \
             --wine "$(command -v wine || command -v wine64 || echo /usr/lib/wine/wine64)" "dist/LongshotBuilder-$TAG-windows-x64.zip"
 
-      # dav1d for the AV1 movies (issue 2316: the CPM cache's FFmpeg has none) is in tools.lock's CPM cache, the cpm package
-      # the setup installs on the player's PC; a maintainer makes it with scripts/windows/dav1d.sh and tools.py assemble cpm
-      # --add (docs/dev/reference/releases.md, "Bumping a tool"). That package's dav1d, checked by its SHA-256, under the test of host/dav1d_av1.c,
+      # dav1d for the AV1 movies (issue 2316: the CPM cache's FFmpeg decodes VP8 and VP9 only) is in tools.lock's CPM cache, the
+      # cpm package the setup installs on the player's PC; a maintainer makes that package with scripts/windows/deps.sh
+      # (docs/dev/reference/releases.md, "Bumping a tool"). That package's dav1d, checked by its SHA-256, under the test of host/dav1d_av1.c,
       # compiled with the llvm-mingw above and run under Wine
       - name: tools.lock's dav1d
         run: |

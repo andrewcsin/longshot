@@ -1,6 +1,6 @@
 #!/bin/bash
 # dav1d for the Windows game, in the CPM cache layout nx2/build.py reads: <cpm>/dav1d/<version>/{include,lib/libdav1d.a}.
-# The CPM cache's FFmpeg has no AV1 decoder, so without it OoT's AV1 movies go to Media Foundation, the software decoder of
+# The CPM cache's FFmpeg decodes VP8 and VP9 only, so without it OoT's AV1 movies go to Media Foundation, the software decoder of
 # Microsoft's AV1 Video Extension (a Store download where it is missing), and stutter behind their sound. With
 # it, host/dav1d_av1.c decodes them, as dav1d does on Linux. Built with llvm-mingw (the builder's own compiler: LONGSHOT_MINGW),
 # static, from the same dav1d release and source tree as scripts/linux/deps.sh pins. Runs on Linux or in MSYS2.
@@ -8,8 +8,8 @@
 #   LONGSHOT_MINGW=<llvm-mingw folder> scripts/windows/dav1d.sh [<cpm folder>, default $RX_CPM, else build-windows/cpm]
 #
 # CI does not run it: the Windows builder gets dav1d from tools.lock's CPM cache (the cpm package), and build-windows.yml
-# checks that package's dav1d under Wine. This is how a maintainer makes the package's dav1d, then adds it with
-# scripts/tools.py assemble cpm --add <cpm folder> (docs/dev/reference/releases.md, "Bumping a tool").
+# checks that package's dav1d under Wine. scripts/windows/deps.sh runs it when it makes that package
+# (docs/dev/reference/releases.md, "Bumping a tool").
 #
 # Needs meson, ninja and nasm 2.15 or newer (--reproducible: no time stamps in its objects). Prints the SHA-256 of the library
 # it made: the same pins, llvm-mingw and nasm give the same file.

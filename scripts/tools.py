@@ -14,13 +14,7 @@ windows-x64). The Linux builder reads its lines with this file too (builder/linu
         an archive Longshot made, uploaded to Longshot's store and written into tools.lock in place of the tool's line
     python -I scripts/tools.py pack <folder> --out <zip>
         a folder as a tool's archive under its own name, with its files' modes and its relative links (scripts/linux/
-        deps.sh tools packs the Linux tools with it). Then `add` it
-    python -I scripts/tools.py assemble python --requirements nx2/prompt_requirements.txt --out <zip>
-    python -I scripts/tools.py assemble cpm --add <CPM folder> --out <zip>
-    python -I scripts/tools.py assemble third-party --from <archive with tools/third_party> --out <zip>
-        a new archive from the tool's current one with what Longshot adds: the pinned prompt packages (pip, for the
-        archive's Python and win_amd64), packages for the CPM cache (dav1d: scripts/windows/dav1d.sh), or only the prebuilt
-        files of third_party (a64emit.dll, lld-link.exe, SDL2.dll, SDL3.dll, zbic.dll). Then `add` it
+        deps.sh tools and scripts/windows/deps.sh pack the tools with it, from pinned sources and releases). Then `add` it
 
 Store: RELEASE_TOKEN (your token) to upload; FORGEJO_UPLOAD_API (<server>/api/v1) uploads past Cloudflare's 100 MB limit.
 Every archive this makes is deterministic: the same files give the same bytes.
@@ -31,7 +25,6 @@ import json
 import os
 import re
 import shutil
-import subprocess
 import sys
 import urllib.error
 import urllib.request
@@ -50,11 +43,10 @@ CDN = "https://git-cdn.magicbean.dev"
 SYSTEMS = ("windows-x64", "linux-x64")
 # (the tools each builder needs: the release workflow refuses a lock without one of them. The Linux AppImage carries its
 # Python; the rest is here, builder/linux/linux_tools.py)
-REQUIRED = {"windows-x64": ("llvm-mingw", "python", "cpm", "third-party"),
+REQUIRED = {"windows-x64": ("llvm-mingw", "python", "cpm", "sdl"),
             "linux-x64": ("llvm", "cpm", "ffmpeg", "sdl2", "sysroot")}
 NAME = re.compile(r"^[a-z0-9][a-z0-9._-]{0,63}$")
 VERSION = re.compile(r"^[0-9A-Za-z][0-9A-Za-z._+-]{0,63}$")
-PREBUILT_EXT = (".dll", ".exe", ".lib", ".sha1")
 STAMPS = ".tools"
 
 
@@ -270,67 +262,6 @@ def pack(folder, out):
     return sha, size
 
 
-def members(archive, tool):
-    return helpers.archive_files(archive, tool.lead())
-
-
-def assemble_python(tool, archive, requirements, out, pip=None):
-    """The Python archive with requirements' pins (name==version) installed into Lib/site-packages, when it lacks one"""
-    with open(requirements, encoding="utf-8") as f:
-        pins = [p for p in (l.split("#")[0].strip() for l in f.read().splitlines()) if p]
-    files = members(archive, tool)
-    have = {m.split("/")[-2].lower() for m in files if "/" in m and m.split("/")[-2].endswith(".dist-info")}
-    missing = [p for p in pins if "%s-%s.dist-info" % tuple(x.strip().lower().replace("-", "_") for x in p.split("==")) not in have]
-    if not missing:
-        print("the Python archive has %s already" % ", ".join(pins))
-        return None
-    dll = [m for m in files if "/" not in m and m.lower().startswith("python3") and m[7:-4].isdigit()]
-    if len(dll) != 1:
-        fail("%s: no pythonXY.dll to give the version" % archive)
-    version = "3." + dll[0][7:-4]
-    stage = out + ".site"
-    shutil.rmtree(stage, ignore_errors=True)
-    (pip or subprocess.run)([sys.executable, "-m", "pip", "install", "--no-deps", "--only-binary", ":all:", "--no-compile",
-                             "--no-cache-dir", "--disable-pip-version-check", "-q", "--platform", "win_amd64", "--python-version",
-                             version, "--implementation", "cp", "--target", stage] + missing, check=True)
-    files.update(("Lib/site-packages/" + rel, full) for rel, full in helpers.walk_files(stage))
-    result = helpers.write_zip(out, {"python/" + rel: v for rel, v in files.items()})
-    shutil.rmtree(stage, ignore_errors=True)
-    print("python %s with %s: %s" % (version, ", ".join(missing), out))
-    return result
-
-
-def assemble_cpm(tool, archive, add, out):
-    """The CPM cache archive with the <package>/<version> folders of add (dav1d), when it lacks one"""
-    want = sorted((n, v) for n in os.listdir(add) if os.path.isdir(os.path.join(add, n))
-                  for v in os.listdir(os.path.join(add, n)) if os.path.isdir(os.path.join(add, n, v)))
-    if not want:
-        fail("%s: no <package>/<version> folders" % add)
-    files = members(archive, tool)
-    have = {tuple(m.split("/")[:2]) for m in files}
-    missing = [nv for nv in want if nv not in have]
-    if not missing:
-        print("the CPM archive has %s already" % ", ".join("/".join(nv) for nv in want))
-        return None
-    for name, version in missing:
-        files.update(("%s/%s/%s" % (name, version, rel), full) for rel, full in helpers.walk_files(os.path.join(add, name, version)))
-    result = helpers.write_zip(out, {"cpm/" + rel: v for rel, v in files.items()})
-    print("cpm with %s: %s" % (", ".join("/".join(nv) for nv in missing), out))
-    return result
-
-
-def assemble_third_party(source, prefix, out, tracked):
-    """The prebuilt files of a tools/third_party (rebuilt on the player's PC when their sources' stamps differ), never a
-    source file: third_party/'s sources are the repository's"""
-    files = {"third_party/" + rel: data for rel, data in helpers.archive_files(source, prefix.rstrip("/") + "/").items()
-             if rel.lower().endswith(PREBUILT_EXT) and ("third_party/" + rel) not in tracked}
-    if not files:
-        fail("%s: no prebuilt files under %s" % (source, prefix))
-    result = helpers.write_zip(out, files)
-    print("third-party: %s (%s)" % (out, ", ".join(sorted(f[len("third_party/"):] for f in files))))
-    return result
-
-
 # ---- Longshot's store: Forgejo's generic package registry ----
 # Each archive Longshot keeps a copy of, or makes, is a file of a generic package of the MagicBeanDev organization (its
 # Packages tab): the package <name>-<system>, its version the tool's, the file <sha256>-<name>.zip. A package version's
@@ -451,16 +382,9 @@ def main(argv=None):
     s = sub.add_parser("pack")
     s.add_argument("folder")
     s.add_argument("--out", required=True)
-    s = sub.add_parser("assemble")
-    s.add_argument("what", choices=("python", "cpm", "third-party"))
-    s.add_argument("--requirements", default=os.path.join(ROOT, "nx2", "prompt_requirements.txt"))
-    s.add_argument("--add")
-    s.add_argument("--from", dest="source")
-    s.add_argument("--from-prefix", default="HookshotBuilder/tools/third_party")
-    s.add_argument("--out", required=True)
     for name in ("install", "mirror", "add"):
         sub.choices[name].add_argument("--system", choices=SYSTEMS, default="windows-x64")
-    for name in ("install", "mirror", "assemble"):
+    for name in ("install", "mirror"):
         sub.choices[name].add_argument("--cache", default=CACHE)
     a = p.parse_args(argv)
     tools = load(a.lock)
@@ -485,14 +409,6 @@ def main(argv=None):
         t.urls = store_urls(t)
         write_line(t, a.lock)
         print("tools.lock: %s %s %s" % (a.name, a.version, t.sha256))
-    elif a.what == "python":
-        t = named(tools, "python")
-        assemble_python(t, fetch(t, a.cache), a.requirements, a.out)
-    elif a.what == "cpm":
-        t = named(tools, "cpm")
-        assemble_cpm(t, fetch(t, a.cache), a.add or fail("--add <CPM folder>"), a.out)
-    else:
-        assemble_third_party(a.source or fail("--from <archive>"), a.from_prefix, a.out, set(helpers.git_files("third_party")))
     return 0
 
 

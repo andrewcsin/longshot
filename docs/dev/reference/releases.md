@@ -233,7 +233,7 @@ The builders' build tools aren't in the release. [tools.lock](../../../tools.loc
 
 | System | Tools |
 |---|---|
-| Windows | `llvm-mingw` (clang, lld, the LLVM tools), `python` (with the prompt packages), `cpm` (FFmpeg, Vulkan and SPIR-V headers, VMA, dav1d), `third-party` (prebuilt `third_party` files) |
+| Windows | `llvm-mingw` (clang, lld, the LLVM tools), `python` (with `requirements.txt`'s packages), `cpm` (FFmpeg and dav1d built with llvm-mingw, the Vulkan and SPIR-V headers, VMA), `sdl` (SDL3 and sdl2-compat) |
 | Linux | `llvm` (LLVM's clang and lld), `sysroot` (glibc 2.35), `ffmpeg` (with dav1d), `sdl2`, `cpm` (Vulkan, SPIR-V and VMA headers) |
 
 The Windows setup, the AppImage's first start and the launcher download each tool from the first URL that answers,
@@ -251,9 +251,11 @@ token as `RELEASE_TOKEN`; one over 100 MB needs `FORGEJO_UPLOAD_API` set to the 
   `tools.py mirror <name>` uploads the copy and makes it the first URL. For llvm-mingw, also update
   `LINUX_LLVM_MINGW` in `scripts/builder_package.py` to the same release's Linux build, which CI cross-builds with
   (`tests/test_windows_on_linux.py` checks they match).
-- **An archive Longshot makes** (Windows `python`, `cpm`, `third-party`): `tools.py assemble python --requirements
-  nx2/prompt_requirements.txt --out <zip>`, `assemble cpm --add <CPM folder> --out <zip>` or `assemble third-party --from
-  <archive with tools/third_party> --out <zip>`, then `tools.py add <name> <version> <zip> --dest <folder> --prefix <folder>`. Check nothing made from the game is in it.
+- **A Windows tool** (`python`, `cpm`, `sdl`): change its pin in `scripts/windows/deps.sh` (or, for Python, FFmpeg and
+  dav1d, the one in `scripts/linux/deps.sh` it shares; SDL with `third_party/sdl2/VERSION.txt`), run
+  `scripts/linux/docker.sh windows-tools` (it makes each from its sources with llvm-mingw's Linux build, packs it into
+  `build-windows/deps/tools/` and writes the `tools.py add` lines to `tools/add.sh`), then run the lines for the tools you
+  changed.
 - **A Linux tool:** change its version and `sha256` pin in `scripts/linux/deps.sh`, run `scripts/linux/docker.sh tools`
   (it builds and packs each into `build-linux/docker-deps/tools/` and writes the `tools.py add` lines to
   `tools/add.sh`), run the lines for the tools you changed, then `scripts/linux/docker.sh` to build the AppImage with
@@ -354,7 +356,7 @@ What a repository needs before its first release (the organization's secret is s
 | Tool | What it does |
 |---|---|
 | `python -I ../Tooling/scripts/release.py` | versions (`next`, `check-tag`, `nightly-name`), notes, sums and signatures (`sums`, `sign`, `verify`, `keygen`), publishing (`publish`, `prune`, `released-as`, `channels`); `--help` lists all |
-| `python -I scripts/tools.py` | `tools.lock`: `check`, `fetch`, `install`, `mirror`, `add`, `pack`, `assemble` |
+| `python -I scripts/tools.py` | `tools.lock`: `check`, `fetch`, `install`, `mirror`, `add`, `pack` |
 | `python -I scripts/builder_package.py` | the Windows builder's folder and zip, and the pinned llvm-mingw |
 | `python -I scripts/check_windows_files.py` | the Windows zip checked as Windows files, and started under Wine |
 | `scripts/linux/deps.sh`, `appimage.sh`, `docker.sh` | the AppImage's dependencies, the AppImage, both in an Ubuntu 22.04 container; `deps.sh tools` builds the Linux tools |

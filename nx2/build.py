@@ -1095,10 +1095,20 @@ class MemoryGate:
 GATE = None   # (main's MemoryGate; None: compiles start as the jobs allow)
 
 
+# (longshot) tools.lock's cpm has FFmpeg built with llvm-mingw (<version>-windows-mingw, scripts/windows/deps.sh): static
+# lib<name>.a for the GNU ABI the llvm-mingw build links. A cache of an MSVC build (<name>.lib, which needs the MSVC runtime's
+# names, host/mingw_msvc_shims.c) still links; the Visual Studio route takes only that one, not a MinGW build
 FFMPEG = next((os.path.join(d, n) for d in [os.path.join(r, "ffmpeg") for r in cpm_dirs()] if os.path.isdir(d)
                for n in sorted(os.listdir(d)) if os.path.isdir(os.path.join(d, n, "lib"))
-               and "linux" not in n.lower()), None)   # (longshot: a cache with both systems' builds, cross-building)
+               and "linux" not in n.lower()   # (longshot: a cache with both systems' builds, cross-building)
+               and ("mingw" not in n.lower() or toolchain.mingw())), None)
 FFMPEG_LIBS = ("avcodec", "swscale", "swresample", "avutil")
+
+
+def ffmpeg_windows_libs():
+    """(windows) The static FFmpeg's libraries, in link order: lib<name>.a (an llvm-mingw build), else <name>.lib (MSVC's)"""
+    return [a if os.path.isfile(a) else os.path.join(FFMPEG, "lib", l + ".lib")
+            for l in FFMPEG_LIBS for a in [os.path.join(FFMPEG, "lib", "lib%s.a" % l)]]
 
 
 def dav1d_windows():
@@ -2343,7 +2353,7 @@ def main():
                            exe_resources() +   # (the exe's icon and name: nx2/game_title.py, nx2/make_icon.py)
                            [win_manifest.write(os.path.join(out, "longshot_manifest.res"))] +   # (UTF-8 paths: nx2/win_manifest.py)
                            ([toolchain.link_opt("/subsystem:windows"), toolchain.link_opt("/entry:mainCRTStartup")] if os.environ.get("RX_RELEASE") == "1" else []) +   # (no console window)
-                           ([os.path.join(FFMPEG, "lib", l + ".lib") for l in ("avcodec", "swscale", "swresample", "avutil")] +
+                           (ffmpeg_windows_libs() +
                             ["-lbcrypt", "-lmfplat", "-lmfuuid", "-lstrmiids", "-lole32"] if FFMPEG else []) +
                            ([os.path.join(dav1d_windows(), "lib", "libdav1d.a")] if dav1d_windows() else []) +
                            (["-lc++", "-lunwind"] if toolchain.mingw() else []) +   # (llvm-mingw: the C++ parts' runtime, linked in; MSVC's comes by itself)

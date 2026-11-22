@@ -77,8 +77,8 @@ def native_link(host=False):
     # (-fuse-ld=lld, found through -B: clang ignores --ld-path for the MSVC target and ran Microsoft's link.exe, which
     # cannot read the renderer's ThinLTO bitcode)
     if mingw(host):   # (its own lld; the C++ runtime and winpthread linked in, so no DLLs of the toolchain go beside the game)
-        # (/nodefaultlib: libraries built with Microsoft's compiler, the CPM cache's FFmpeg, ask in their objects for its C runtime;
-        # the MinGW one stands in, with host/mingw_msvc_shims.c for what it lacks)
+        # (/nodefaultlib: libraries built with Microsoft's compiler (NVIDIA's NGX; an MSVC build of FFmpeg in an older CPM cache)
+        # ask in their objects for its C runtime; the MinGW one stands in, with host/mingw_msvc_shims.c for what it lacks)
         return ["-fuse-ld=lld", "-static"] + ["-Wl,-Xlink=/nodefaultlib:" + l for l in ("libcmt", "oldnames", "libvcruntime", "msvcrt")]
     # (issue 439: clang names oldnames.lib as a default library for the MSVC target, and recent Windows SDKs no longer
     # ship it (an older SDK has it in ucrt\x64; Visual Studio has its own copy in its lib folder). The game and host use

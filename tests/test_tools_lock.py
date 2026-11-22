@@ -1,9 +1,8 @@
 """tools.lock and scripts/tools.py (docs/dev/reference/releases.md, "tools.lock"), with authored archives and no network: the lock in the
 repository reads and names only https links; a bad line is refused; a tool comes from the first URL that gives the bytes the
 lock names (the next one when upstream is gone or changed); the download cache is shared; only the archive's prefix is
-unpacked, and nothing outside the install; a line is replaced in place; and the archives Longshot assembles (Python with the
-prompt packages, the CPM cache with dav1d, the third_party prebuilt files) are deterministic and hold only what they
-should; no play profile is a tool (play profiles are committed in assets/profiles/). The Linux lines (linux-x64) unpack
+unpacked, and nothing outside the install; a line is replaced in place; no tool is Hookshot's any more (the Windows ones
+are made from pinned sources by scripts/windows/deps.sh); no play profile is a tool (play profiles are committed in assets/profiles/). The Linux lines (linux-x64) unpack
 with their modes and relative links, a changed line is unpacked again, and an archive packed from a folder is
 deterministic. builder/setup/setup.c, builder/linux/linux_tools.py and the
 launcher's Core/ToolsLock.cs read the same lines.
@@ -273,57 +272,22 @@ class Pack(unittest.TestCase):
         self.assertFalse((self.dir / "t").exists())
 
 
-class Assemble(unittest.TestCase):
+class NoAssembly(unittest.TestCase):
+    """The Windows tools are made from pinned sources and releases by scripts/windows/deps.sh, as the Linux ones by
+    scripts/linux/deps.sh, not assembled on top of an archive of Hookshot's: tools.py only packs and publishes them"""
     def setUp(self):
         self.dir = Path(tempfile.mkdtemp(prefix="tools-assemble-"))
         self.addCleanup(shutil.rmtree, self.dir, True)
-        ctx = contextlib.redirect_stdout(io.StringIO())
-        ctx.__enter__()
-        self.addCleanup(ctx.__exit__, None, None, None)
 
-    def test_cpm_gets_dav1d_once(self):
-        zip_of(self.dir / "cpm.zip", {"HookshotBuilder/tools/cpm/ffmpeg/9/lib/avcodec.lib": "ffmpeg"})
-        add = self.dir / "add" / "dav1d" / "1.5.4" / "lib"
-        add.mkdir(parents=True)
-        (add / "libdav1d.a").write_bytes(b"!<arch>\n")
-        t = tools.Tool("cpm", "1", "windows-x64", "a" * 64, 1, "LongshotBuilder/tools/cpm", "HookshotBuilder/tools/cpm", ["https://x"])
-        first = tools.assemble_cpm(t, str(self.dir / "cpm.zip"), str(self.dir / "add"), str(self.dir / "new.zip"))
-        with zipfile.ZipFile(self.dir / "new.zip") as z:
-            self.assertEqual(sorted(z.namelist()), ["cpm/dav1d/1.5.4/lib/libdav1d.a", "cpm/ffmpeg/9/lib/avcodec.lib"])
-        again = tools.assemble_cpm(t, str(self.dir / "cpm.zip"), str(self.dir / "add"), str(self.dir / "again.zip"))
-        self.assertEqual(first, again)                                   # (deterministic)
-        t2 = tools.Tool("cpm", "2", "windows-x64", "a" * 64, 1, "LongshotBuilder/tools/cpm", "cpm", ["https://x"])
-        self.assertIsNone(tools.assemble_cpm(t2, str(self.dir / "new.zip"), str(self.dir / "add"), str(self.dir / "n.zip")))
-
-    def test_python_gets_the_missing_pins_for_its_version(self):
-        zip_of(self.dir / "py.zip", {"HookshotBuilder/tools/python/python314.dll": "dll",
-                                     "HookshotBuilder/tools/python/Lib/site-packages/pillow-13.0.0.dist-info/METADATA": "m"})
-        req = self.dir / "req.txt"
-        req.write_text("pillow==13.0.0\nfonttools==4.68.0  # a comment\n")
-        t = tools.Tool("python", "1", "windows-x64", "a" * 64, 1, "LongshotBuilder/tools/python", "HookshotBuilder/tools/python", ["https://x"])
-        ran = []
-
-        def pip(args, check):
-            ran.append(args)
-            target = Path(args[args.index("--target") + 1])
-            (target / "fontTools").mkdir(parents=True)
-            (target / "fontTools" / "__init__.py").write_text("")
-        tools.assemble_python(t, str(self.dir / "py.zip"), str(req), str(self.dir / "new.zip"), pip=pip)
-        self.assertEqual(ran[0][-1], "fonttools==4.68.0")
-        self.assertIn("3.14", ran[0])
-        self.assertIn("win_amd64", ran[0])
-        with zipfile.ZipFile(self.dir / "new.zip") as z:
-            self.assertIn("python/Lib/site-packages/fontTools/__init__.py", z.namelist())
-            self.assertIn("python/python314.dll", z.namelist())
-
-    def test_third_party_keeps_only_prebuilt_files(self):
-        zip_of(self.dir / "tp.zip", {"HookshotBuilder/tools/third_party/a64-kit/lift/a64emit.dll": "dll",
-                                     "HookshotBuilder/tools/third_party/a64-kit/lift/a64_lift.py": "Hookshot's source",
-                                     "HookshotBuilder/tools/third_party/sdl2/SDL3.dll": "sdl"})
-        tools.assemble_third_party(str(self.dir / "tp.zip"), "HookshotBuilder/tools/third_party", str(self.dir / "o.zip"),
-                                   {"third_party/a64-kit/lift/a64_lift.py"})
-        with zipfile.ZipFile(self.dir / "o.zip") as z:
-            self.assertEqual(sorted(z.namelist()), ["third_party/a64-kit/lift/a64emit.dll", "third_party/sdl2/SDL3.dll"])
+    def test_no_tool_is_hookshot_s(self):
+        for t in tools.load(tools.LOCK):
+            self.assertNotIn("hookshot", (t.version + " " + t.prefix + " " + " ".join(t.urls)).lower(), t.line())
+        self.assertNotIn("third-party", [t.name for t in tools.load(tools.LOCK)])
+        self.assertFalse(any(hasattr(tools, n) for n in ("assemble_python", "assemble_cpm", "assemble_third_party")))
+        deps = (ROOT / "scripts" / "windows" / "deps.sh").read_text(encoding="utf-8")
+        for name in tools.REQUIRED["windows-x64"]:
+            if name != "llvm-mingw":   # (an upstream archive, mirrored as it is)
+                self.assertIn("scripts/tools.py add %s " % name, deps)
 
     def test_no_play_profile_is_a_tool(self):
         # (play profiles are committed in assets/profiles/: tools.py assembles none, and tools.lock names none)
@@ -333,7 +297,7 @@ class Assemble(unittest.TestCase):
         self.assertNotIn('"profile"', source)
         self.assertNotIn("profile", [t.name for t in tools.load(tools.LOCK)])
         with contextlib.redirect_stderr(io.StringIO()), self.assertRaises(SystemExit):
-            tools.main(["assemble", "profile", "--work", str(self.dir), "--out", str(self.dir / "p.zip")])
+            tools.main(["assemble", "profile", "--work", str(self.dir), "--out", str(self.dir / "p.zip")])   # (no such command)
         self.assertNotIn("--only profile", (ROOT / ".forgejo" / "workflows" / "build-linux.yml").read_text(encoding="utf-8"))
 
 

@@ -442,8 +442,8 @@ static int publish_install(const wchar_t *staged, const wchar_t *final, int port
 }
 
 /* A tool's unpacked <prefix> folder (from), checked by its SHA-256 before it was unpacked, made <dest> (to) in the staged
-   install. A <dest> the builder's own zip already has (LongshotBuilder\tools\third_party: the repository's sources, among which
-   the third-party tool's prebuilt files go, a64-kit\lift\a64emit.dll beside a64emit.cpp) gets the tool's files merged in, file
+   install. A <dest> the builder's own zip already has (LongshotBuilder\tools\third_party\sdl2: the repository's notices, beside
+   which the sdl tool's SDL2.dll and SDL3.dll go) gets the tool's files merged in, file
    by file: a file both have is refused, never replaced, and so is a link on either side. A refusal can leave half of the files
    moved, but only in versions\<tag>.part, which is published once complete and removed by the next run: never a partial
    install. 0 when the tool cannot be placed. */
@@ -488,7 +488,7 @@ static int reuse_part(const wchar_t *versions, const char *tag, const Part *p, c
     if (!strstr(buf, p->sha)) return 0;
     home_path(from, L"%ls\\%hs\\%ls", versions, was, rel);
     home_path(to, L"%ls\\%ls", install, rel);
-    /* (a folder the staged install has already, the builder zip's tools\third_party: the installed version's holds that
+    /* (a folder the staged install has already, the builder zip's tools\third_party\sdl2: the installed version's holds that
        version's sources as well as the tool's files, so it is never moved or copied onto it, and a failed copy's cleanup below
        never removes it. The tool comes from its checked archive instead, place_tool) */
     if (GetFileAttributesW(to) != INVALID_FILE_ATTRIBUTES) return 0;

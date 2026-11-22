@@ -1,8 +1,9 @@
-/* (longshot) The llvm-mingw build (LONGSHOT_MINGW, as TotK Recomp builds): the static FFmpeg libraries in the CPM cache were built
-   with Microsoft's compiler and name a few things of its C runtime that the MinGW one does not have: the stack-buffer
-   check (/GS), the float marker and the range-check report. Here they are, as the MSVC runtime defines them. The MSVC build
-   compiles nothing of this file. NVIDIA's NGX library (nvsdk_ngx_s.lib, a build with NVIDIA DLSS) asks for the same: this file
-   is linked into longshot_vk.dll too then, with gpu/vk/vk_ngx_msvc_rt.cpp for its C++ parts. */
+/* (longshot) The llvm-mingw build (LONGSHOT_MINGW, as TotK Recomp builds): a static library built with Microsoft's compiler
+   names a few things of its C runtime that the MinGW one does not have: the stack-buffer check (/GS), the float marker and the
+   range-check report. Here they are, as the MSVC runtime defines them. The MSVC build compiles nothing of this file.
+   NVIDIA's NGX library (nvsdk_ngx_s.lib, a build with NVIDIA DLSS) is one: this file is linked into longshot_vk.dll then, with
+   gpu/vk/vk_ngx_msvc_rt.cpp for its C++ parts. tools.lock's FFmpeg is built with llvm-mingw (scripts/windows/deps.sh) and
+   needs none of it; an older CPM cache's MSVC build of FFmpeg did, which is why the game's executable still links it. */
 #if defined(__MINGW32__)
 #include <windows.h>
 #include <stdint.h>

@@ -49,7 +49,8 @@ WHO = "dev.py"
 COMPILE_ONLY_ENV = ("RX_HOT_OPT", "RX_PGO", "RX_VK_PGO", "RX_VK_PGO_FILE", "RX_A64_RT_O2", "RX_GAME_ONLY")   # (make_game.py's: left out of the lift key)
 PY_PACKAGES = ("capstone", "unicorn", "zstandard", "numpy")
 HOT_QUICK = {"RX_HOT_OPT": "O1"}   # (docs/dev/developing.md, Build quickly: compile-only, never in the lift key)
-# (the Windows builder's prebuilt third_party files that nothing in the repository builds: tools.lock's third-party)
+# (the Windows builder's prebuilt third_party files that nothing in the repository builds: tools.lock's sdl, the DLLs of
+# third_party/sdl2, which it unpacks into)
 WINDOWS_PREBUILT = ("sdl2/SDL2.dll", "sdl2/SDL3.dll")
 # (the variables the Windows builder sets to its tools: builder/LongshotBuilder/Runner.cs sets RX_CPM, and nx2/build.py run
 # alone needs LONGSHOT_MINGW. No LONGSHOT_LLVM: llvm-mingw has every compiler and LLVM tool, tests/test_windows_toolchain.py)
@@ -219,9 +220,9 @@ def windows_toolchain():
 def windows_prebuilt(tree):
     """(Windows) SDL2.dll and SDL3.dll (the game's controllers), which nothing here builds, copied from the build tools into
     the tree's third_party when it lacks them or has others. git ignores them (*.dll), so a pack or a base sees no change"""
-    src = windows_tool_dirs().get("third-party")
+    src = windows_tool_dirs().get("sdl")   # (<builder>/LongshotBuilder/tools/third_party/sdl2)
     for rel in WINDOWS_PREBUILT:
-        a, b = os.path.join(src or "", *rel.split("/")), os.path.join(tree, "third_party", *rel.split("/"))
+        a, b = os.path.join(src or "", rel.split("/")[-1]), os.path.join(tree, "third_party", *rel.split("/"))
         if not src or not os.path.isfile(a):
             say("the build tools have no third_party/%s: the game folder goes without it" % rel)
             continue

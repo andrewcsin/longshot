@@ -198,9 +198,9 @@ class Windows(OnSystem):
         self.assertEqual(db.shell_line("A", r"C:\x y\it's"), r"$env:A = 'C:\x y\it''s'")
 
     def test_prebuilt_into_the_tree(self):
-        src = db.windows_tool_dirs()["third-party"]
+        src = db.windows_tool_dirs()["sdl"]   # (tools.lock's sdl: third_party/sdl2's DLLs)
         for rel in db.WINDOWS_PREBUILT:
-            p = os.path.join(src, *rel.split("/"))
+            p = os.path.join(src, os.path.basename(rel))
             os.makedirs(os.path.dirname(p), exist_ok=True)
             with open(p, "wb") as f:
                 f.write(b"MZ " + rel.encode())
@@ -211,8 +211,8 @@ class Windows(OnSystem):
             with open(os.path.join(tree, "third_party", *rel.split("/")), "rb") as f:
                 self.assertEqual(f.read(), b"MZ " + rel.encode())
             self.assertTrue(rel.endswith(".dll"))   # (git ignores *.dll: a pack or a base sees no change)
-        # (the names the third-party archive holds: scripts/tools.py assemble third-party)
-        with open(os.path.join(ROOT, "scripts", "tools.py"), encoding="utf-8") as f:
+        # (the names the sdl archive holds: scripts/windows/deps.sh)
+        with open(os.path.join(ROOT, "scripts", "windows", "deps.sh"), encoding="utf-8") as f:
             text = f.read()
         for rel in db.WINDOWS_PREBUILT:
             self.assertIn(os.path.basename(rel), text)

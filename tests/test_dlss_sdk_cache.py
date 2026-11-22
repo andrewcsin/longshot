@@ -21,13 +21,15 @@ def main():
     p.add_argument("--cxx", default="g++")
     a = p.parse_args()
     tree = ast.parse(a.build_script.read_text(encoding="utf-8"))
-    # (renderer_deps and its helpers: the back end's files are keyed by their depfile's headers once they have one)
-    wanted = ("tree_headers", "flag_text", "object_key", "renderer_deps", "depfile_paths", "depfile_of")
+    # (renderer_deps and its helpers: the back end's files are keyed by their depfile's headers once they have one, and the
+    # list of them a player's clean-up keeps)
+    wanted = ("tree_headers", "flag_text", "object_key", "renderer_deps", "depfile_paths", "depfile_of",
+              "header_entries", "deps_digest", "written_deps", "deps_stamp_of")
     functions = [n for n in tree.body if isinstance(n, ast.FunctionDef) and n.name in wanted]
     def assigned(n, names):
         return isinstance(n, ast.Assign) and any(isinstance(t, ast.Name) and t.id in names for t in n.targets)
-    inputs = [n for n in ast.walk(tree) if assigned(n, ("HEADER_EXTS", "_HEADER_DIGESTS", "DEPFILE_JOBS", "ngx_flags", "ngx_deps",
-                                                         "vdeps_roots", "vdeps"))]
+    inputs = [n for n in ast.walk(tree) if assigned(n, ("HEADER_EXTS", "_HEADER_DIGESTS", "DEPFILE_JOBS", "DEPFILE_DEPS",
+                                                         "DEPS_STAMP", "ngx_flags", "ngx_deps", "vdeps_roots", "vdeps"))]
     loops = [n for n in ast.walk(tree) if isinstance(n, ast.For) and isinstance(n.target, ast.Name) and n.target.id == "src"
              and isinstance(n.iter, ast.Call) and isinstance(n.iter.func, ast.Name) and n.iter.func.id == "vk_sources"]
     # (the depfile helpers are a later build.py's: an older --build-script has the first three alone)

@@ -26,12 +26,14 @@ THIRD_PARTY = ("gpu/vk/eden/", "gpu/vk/sirit/", "third_party/imgui/", "third_par
 def production_code(path):
     tree = ast.parse(path.read_text(encoding="utf-8"), filename=str(path))
     names = {"tree_headers", "vk_sources", "flag_text", "object_key", "zstd_jobs"}
-    # (renderer_deps and its helpers and globals: the back end's files keyed by their depfile's headers; an older build.py has none)
-    later = {"renderer_deps", "depfile_paths", "depfile_of"}
+    # (renderer_deps and its helpers and globals: the back end's files keyed by their depfile's headers, and the list of them
+    # that a clean-up keeps; an older build.py has none)
+    later = {"renderer_deps", "depfile_paths", "depfile_of", "header_entries", "deps_digest", "written_deps", "deps_stamp_of"}
     functions = [n for n in tree.body if isinstance(n, ast.FunctionDef) and n.name in names | later]
     assert names <= {n.name for n in functions}
     functions = [n for n in tree.body if isinstance(n, ast.Assign) and any(
-        isinstance(t, ast.Name) and t.id in ("HEADER_EXTS", "_HEADER_DIGESTS", "DEPFILE_JOBS") for t in n.targets)] + functions
+        isinstance(t, ast.Name) and t.id in ("HEADER_EXTS", "_HEADER_DIGESTS", "DEPFILE_JOBS", "DEPFILE_DEPS", "DEPS_STAMP")
+        for t in n.targets)] + functions
     main = next(n for n in tree.body if isinstance(n, ast.FunctionDef) and n.name == "main")
     # Execute the real branch that hashes the translator, chooses per-source flags/deps and appends Vulkan jobs.
     branches = [n for n in ast.walk(main) if isinstance(n, ast.If) and any(

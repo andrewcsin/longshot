@@ -3211,7 +3211,8 @@ void texture_begin_recording(VkCommandBuffer upload, uint64_t value) {
 // Counts every 120 presents (game_barrier_census_report) and the first cases by program
 namespace {
 enum CensusKind {
-    kCenTexGame, kCenTexPass, kCenMemGame, kCenMemPass, kCenVtxGame, kCenVtxPass, kCenGameAfterStore, kCenUnknown, kCenKinds
+    kCenTexGame, kCenTexPass, kCenMemGame, kCenMemPass, kCenVtxGame, kCenVtxPass, kCenGameAfterStore, kCenUnknown,
+    kCenGeomStoreGame, kCenKinds
 };
 std::atomic<int64_t> st_census[kCenKinds];
 struct CensusWrite {
@@ -3223,6 +3224,7 @@ thread_local uint64_t census_full = 0;            // (the full barrier on census
 thread_local bool census_stored = false;          // (a draw since that full barrier stored to memory)
 thread_local uint64_t census_stored_game = 0, census_stored_prog = 0;
 thread_local uint64_t census_game_seen = 0;       // (game_fragment_serial at the last event: the barriers between counted once)
+thread_local uint64_t census_full_game_seen = 0;  // (game_fragment_serial at census_cmd's last full barrier, as the census saw it)
 /// The census's state brought up to cmd's last full barrier: a new command buffer, or a full barrier recorded on it since the
 /// last event, starts it afresh
 void census_sync(VkCommandBuffer cmd) {
@@ -3232,6 +3234,7 @@ void census_sync(VkCommandBuffer cmd) {
         census_stored = false;
         census_cmd = cmd;
         census_full = last_barrier_cmd == cmd ? last_barrier_epoch : 0;
+        census_full_game_seen = game_fragment_serial;
     }
     if (game_fragment_serial != census_game_seen) {   // (fragments-only barriers of the game's after a draw that stored)
         if (census_stored) st_census[kCenGameAfterStore].fetch_add((int64_t)(game_fragment_serial - census_game_seen), std::memory_order_relaxed);
@@ -3263,9 +3266,15 @@ void game_barrier_census_write(VkCommandBuffer cmd, const Texture* t) {
     census_written[t] = {game_fragment_serial};
 }
 void game_barrier_census_draw(VkCommandBuffer cmd, uint64_t prog, const Texture* const* geometry_reads, size_t n,
-                              bool geometry_reads_memory, bool vertex_fetch, bool stores_memory) {
+                              bool geometry_reads_memory, bool vertex_fetch, bool stores_memory, bool geometry_stores_memory) {
     census_sync(cmd);
     if (last_barrier_cmd != cmd) st_census[kCenUnknown].fetch_add(1, std::memory_order_relaxed);
+    // (a non-fragment stage that stores to memory after a fragments-only barrier of the game's: not held back by it, it may
+    // write before the draws ahead of the barrier have read or written the same memory)
+    if (geometry_stores_memory && census_full_game_seen != game_fragment_serial) {
+        st_census[kCenGeomStoreGame].fetch_add(1, std::memory_order_relaxed);
+        census_tell("a non-fragment stage stores to memory after a fragments-only barrier", prog, nullptr, 0);
+    }
     for (size_t i = 0; i < n; i++) {
         const auto it = census_written.find(geometry_reads[i]);
         if (it == census_written.end()) continue;
@@ -3293,11 +3302,13 @@ void game_barrier_census_report() {
     logf("vk: game barrier census (120 presents; since the start in brackets): after a fragments-only barrier of the game's, "
          "with no full barrier since: %lld [%lld] non-fragment-stage reads of targets written before it, %lld [%lld] "
          "non-fragment-stage memory reads and %lld [%lld] draws fetching vertices after a draw that stored to memory before "
-         "it; %lld [%lld] such barriers after a draw that stored to memory. With pass starts alone between (main's own): "
-         "%lld [%lld], %lld [%lld], %lld [%lld]. %lld [%lld] draws whose command buffer's last full barrier was not known",
+         "it; %lld [%lld] such barriers after a draw that stored to memory; %lld [%lld] draws after one whose non-fragment "
+         "stages store to memory. With pass starts alone between (main's own): %lld [%lld], %lld [%lld], %lld [%lld]. %lld "
+         "[%lld] draws whose command buffer's last full barrier was not known",
          (long long)n[kCenTexGame], (long long)total[kCenTexGame], (long long)n[kCenMemGame], (long long)total[kCenMemGame],
          (long long)n[kCenVtxGame], (long long)total[kCenVtxGame], (long long)n[kCenGameAfterStore],
-         (long long)total[kCenGameAfterStore], (long long)n[kCenTexPass], (long long)total[kCenTexPass],
+         (long long)total[kCenGameAfterStore], (long long)n[kCenGeomStoreGame], (long long)total[kCenGeomStoreGame],
+         (long long)n[kCenTexPass], (long long)total[kCenTexPass],
          (long long)n[kCenMemPass], (long long)total[kCenMemPass], (long long)n[kCenVtxPass], (long long)total[kCenVtxPass],
          (long long)n[kCenUnknown], (long long)total[kCenUnknown]);
 }

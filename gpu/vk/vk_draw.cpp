@@ -8845,6 +8845,21 @@ static bool geometry_reads_memory(const Program& p) {
     return false;
 }
 
+/// (RX_VK_GAME_BARRIER_CENSUS) whether a stage of p other than its fragment stage stores to memory
+static bool geometry_writes_memory(const Program& p) {
+    for (const Stage& st : p.stages) {
+        if (st.vk_stage == VK_SHADER_STAGE_FRAGMENT_BIT) continue;
+        const auto& info = st.info;
+        const auto written = [](const auto& ds) {
+            return std::any_of(ds.begin(), ds.end(), [](const auto& d) { return d.is_written; });
+        };
+        if (info.stores_global_memory || written(info.storage_buffers_descriptors) || written(info.image_buffer_descriptors) ||
+            written(info.image_descriptors))
+            return true;
+    }
+    return false;
+}
+
 static bool writes_memory(const Program& p) {
     for (const Stage& st : p.stages) {
         const auto& info = st.info;
@@ -9369,7 +9384,7 @@ void draw(VkCommandBuffer cmd, NvnState& s, const DrawArgs& d) {
     ps.written |= writes;
     if (game_barrier_census_on())   // (RX_VK_GAME_BARRIER_CENSUS: what this draw reads, after its pass's barrier)
         game_barrier_census_draw(cmd, p.key, gfx_geometry_reads().data(), gfx_geometry_reads().size(), geometry_reads_memory(p),
-                                 !d.mesh || d.indirect, writes_memory(p));
+                                 !d.mesh || d.indirect, writes_memory(p), geometry_writes_memory(p));
     if (pl != cb.pipeline) {
         FINE_SCOPE(FT_BINDPL);
         FINE_N(FC_BIND_PIPE, 1);

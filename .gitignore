@@ -3,6 +3,7 @@
 work/
 gen/
 image/
+# (the lifter's crate that reads an image is source, not an image)
 !/lifter/crates/image/
 exefs/
 romfs/

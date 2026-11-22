@@ -2,7 +2,7 @@
 # that calls it (nx2/make_game.py). Its dependencies are few and pinned by checksum in Cargo.lock.
 [workspace]
 resolver = "3"
-members = ["crates/a64", "crates/cfg", "crates/image", "crates/plan", "crates/longshot-lift"]
+members = ["crates/a64", "crates/cfg", "crates/image", "crates/plan", "crates/sites", "crates/longshot-lift"]
 
 [workspace.package]
 version = "0.1.0"
@@ -15,9 +15,11 @@ a64 = { path = "crates/a64" }
 cfg = { path = "crates/cfg" }
 image = { path = "crates/image" }
 plan = { path = "crates/plan" }
+sites = { path = "crates/sites" }
 serde = { version = "1.0", features = ["derive"] }
 serde_json = "1.0"
 thiserror = "2.0"
+toml = "1.1"
 
 [workspace.lints.rust]
 unsafe_code = "forbid"

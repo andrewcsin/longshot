@@ -8821,6 +8821,62 @@ void mask_stabilize(VkCommandBuffer cmd, Texture* tex, uint32_t level, uint32_t 
     if (told++ == 0) logf("vk: tree-shadow mask blend on #%u %ux%u, weight %.2f", tex->id, w, h, weight);
 }
 
+// (longshot) Fixed-function state the replay does not carry out, logged when the game uses it: a blend that reads the target's
+// alpha on an NVN format with none (the image's own alpha is read where NVN reads one: draw_key.h nvn_alpha_is_one), blend
+// factors of a second colour output (dual-source: the translated shaders write none), an alpha test (nvnColorStateSetAlphaTest
+// with a function other than ALWAYS) and a logic op other than COPY. One line per program and value, the first 20 of each
+// kind; the draws, every 120 presents where any came (ff_census_report). Nothing is changed
+namespace {
+enum FfKind { kFfDstAlpha, kFfSrc1, kFfAlphaTest, kFfLogicOp, kFfKinds };
+std::atomic<int64_t> st_ff[kFfKinds];
+/// A draw of that kind counted; whether its program and value are logged (the first time, while its kind has room)
+bool ff_first(int kind, uint64_t prog, uint32_t value) {
+    st_ff[kind].fetch_add(1, std::memory_order_relaxed);
+    static std::mutex mu;
+    static std::unordered_set<uint64_t> seen;
+    static int told[kFfKinds];
+    std::lock_guard lk(mu);
+    if (told[kind] >= 20 || !seen.insert(prog * 0x9E3779B97F4A7C15ull ^ ((uint64_t)kind << 40 | value)).second) return false;
+    told[kind]++;
+    return true;
+}
+} // namespace
+/// (draw(), each draw recorded) the census above
+static void ff_census(const NvnState& s, const Targets& at, const Program& p) {
+    const nvn_color_st& c = s.color;
+    if (c.logic_op && c.logic_op != NVN_LOGIC_OP_COPY && ff_first(kFfLogicOp, p.key, c.logic_op))
+        logf("vk: fixed function not replayed: prog %016llx draws with logic op %#x (only COPY is drawn)", (unsigned long long)p.key,
+             (unsigned)c.logic_op);
+    if (c.alpha_func && c.alpha_func != NVN_ALPHA_FUNC_ALWAYS && ff_first(kFfAlphaTest, p.key, c.alpha_func))
+        logf("vk: fixed function not replayed: prog %016llx draws with alpha test function %u (no alpha test is made)",
+             (unsigned long long)p.key, (unsigned)c.alpha_func);
+    if (!c.blend_en) return;
+    for (int i = 0; i < at.n; i++) {
+        if (!(c.blend_en >> i & 1) || !at.color_format[i]) continue;
+        const nvn_blend_st& b = s.blend[i];
+        const uint32_t f[4] = {(uint32_t)b.src_rgb, (uint32_t)b.dst_rgb, (uint32_t)b.src_a, (uint32_t)b.dst_a};
+        const uint32_t factors = f[0] | f[1] << 8 | f[2] << 16 | f[3] << 24;
+        if ((blend_factor_src1(f[0]) || blend_factor_src1(f[1]) || blend_factor_src1(f[2]) || blend_factor_src1(f[3])) &&
+            ff_first(kFfSrc1, p.key, factors))
+            logf("vk: fixed function not replayed: prog %016llx blends target %d with dual-source factors %#x/%#x/%#x/%#x (the "
+                 "shader writes no second output)", (unsigned long long)p.key, i, f[0], f[1], f[2], f[3]);
+        if ((blend_factor_reads_dst_alpha(f[0]) || blend_factor_reads_dst_alpha(f[1]) || blend_factor_reads_dst_alpha(f[2]) ||
+             blend_factor_reads_dst_alpha(f[3])) && nvn_alpha_is_one((uint32_t)at.color_view_nvn[i]) &&
+            ff_first(kFfDstAlpha, p.key, factors ^ (uint32_t)at.color_view_nvn[i] << 4))
+            logf("vk: fixed function not replayed: prog %016llx blends target %d (NVN format %#x, no alpha; vk %d) with factors "
+                 "%#x/%#x/%#x/%#x that read its alpha: the image's alpha is read, not one", (unsigned long long)p.key, i,
+                 (unsigned)at.color_view_nvn[i], (int)at.color_format[i], f[0], f[1], f[2], f[3]);
+    }
+}
+void ff_census_report() {
+    int64_t n[kFfKinds], any = 0;
+    for (int i = 0; i < kFfKinds; i++) any |= n[i] = st_ff[i].exchange(0, std::memory_order_relaxed);
+    if (any)
+        logf("vk: a frame (120 presents): fixed function not replayed: %.1f draws blend with the alpha of a target that has none, "
+             "%.1f with dual-source factors, %.1f with an alpha test, %.1f with a logic op", n[kFfDstAlpha] / 120.0,
+             n[kFfSrc1] / 120.0, n[kFfAlphaTest] / 120.0, n[kFfLogicOp] / 120.0);
+}
+
 static bool writes_memory(const Program& p) {
     for (const Stage& st : p.stages) {
         const auto& info = st.info;
@@ -9342,6 +9398,7 @@ void draw(VkCommandBuffer cmd, NvnState& s, const DrawArgs& d) {
     }
     ps.sampled_targets |= samples;
     ps.written |= writes;
+    ff_census(s, at, p);   // (fixed function the replay does not carry out: logged)
     if (pl != cb.pipeline) {
         FINE_SCOPE(FT_BINDPL);
         FINE_N(FC_BIND_PIPE, 1);

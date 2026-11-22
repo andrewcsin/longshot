@@ -2369,7 +2369,13 @@ NV(nvnCommandBufferSetBlendColor) { memcpy(REC(CB(P(0)), NOP_BLEND_COLOR, nvn_p_
 /* hints and state with no effect on the picture here: lines and points come out of the shaders, ZCull and the tiled
    cache are Tegra hardware; non-default values are reported once */
 NV(nvnCommandBufferSetLineWidth) { if (F(0) != 1.0f) { static int once; if (!once++) hos_log("nvn: SetLineWidth %g: lines are one pixel", F(0)); } }
-NV(nvnCommandBufferSetPointSize) {}
+NV(nvnCommandBufferSetPointSize) {   /* (logged at the 1st, 10th, 100th ... size other than 1: points come out one pixel) */
+    static volatile LONG n, tell_at = 1;
+    if (F(0) != 1.0f) {
+        const LONG k = InterlockedIncrement(&n);
+        if (k == tell_at) tell_at *= 10, hos_log("nvn: SetPointSize %g (%ld so far other than 1): points are one pixel", F(0), (long)k);
+    }
+}
 NV(nvnCommandBufferSetDepthBounds) {
     if (BOOL(1) && (F(0) > 0.0f || F(1) < 1.0f)) { static int once; if (!once++) hos_log("nvn: SetDepthBounds [%g, %g]: no depth bounds test", F(0), F(1)); }
 }

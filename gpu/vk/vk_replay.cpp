@@ -1805,6 +1805,12 @@ void replay(VkCommandBuffer& cmd, NvnState& s, const uint8_t* p, const uint8_t* 
             const auto c = payload<nvn_p_counter>(a, avail);
             // (longshot) the run of occlusion queries this report counts (RX_VK_OCC_QUERIES), closed
             const OccRun occ_run = occ_close(s, (uint32_t)c.type == NVN_COUNTER_TYPE_SAMPLES_PASSED);
+            if (occ_run.counted && !occ_run.n) {   // (longshot) a run counted with no draw in it: its report stays 4096, not 0
+                static int64_t empty = 0, tell_at = 1;
+                if (++empty == tell_at)
+                    tell_at *= 10, logf("vk: a samples-passed report closed a counted run with no draw (%lld so far): it reads "
+                                        "4096, everything visible, where the console's count is 0", (long long)empty);
+            }
             const bool flag_written = (c.type & NVN_COUNTER_WRITTEN) != 0;   // (a clear flag: nvn_native.c wrote it as it was recorded)
             const bool samples = (uint32_t)c.type == NVN_COUNTER_TYPE_SAMPLES_PASSED;
             // (timestamps on the guest tick clock in counter ticks (19.2 MHz, nvnDeviceGetTimestampInNanoseconds
@@ -4800,6 +4806,7 @@ void log_frame_stats() {
                  waits[gpu_wait_stats::kIdle] * scale, waits[gpu_wait_stats::kQuery] * scale);
         }
         draw_skip_report(120.0);
+        ff_census_report();
         {   // (longshot: the full barriers recorded and the ones left out as the second of two in a row, RX_VK_BARRIER_DEDUPE_OFF=1)
             static int64_t l_made, l_left;
             int64_t made = 0, left = 0;

@@ -61,6 +61,25 @@ inline VkBlendFactor blend_factor(uint32_t f) {
     default: return VK_BLEND_FACTOR_ONE;
     }
 }
+/// (longshot) NVN colour formats with no alpha whose Vulkan image keeps one: the X formats, BGR5 and RGB5. Sampled, their
+/// alpha reads one (vk_texture.cpp's view swizzle); as a blend's destination the image's own alpha is read instead
+inline bool nvn_alpha_is_one(uint32_t nf) {
+    switch (nf) {
+    case NVN_FORMAT_RGBX8: case NVN_FORMAT_RGBX8SN: case NVN_FORMAT_RGBX8UI: case NVN_FORMAT_RGBX8I:
+    case NVN_FORMAT_RGBX16F: case NVN_FORMAT_RGBX16: case NVN_FORMAT_RGBX16SN: case NVN_FORMAT_RGBX16UI:
+    case NVN_FORMAT_RGBX16I: case NVN_FORMAT_RGBX32F: case NVN_FORMAT_RGBX32UI: case NVN_FORMAT_RGBX32I:
+    case NVN_FORMAT_RGBX8_SRGB: case NVN_FORMAT_BGRX8: case NVN_FORMAT_BGRX8_SRGB: case NVN_FORMAT_BGR5:
+    case NVN_FORMAT_RGB5:
+        return true;
+    default: return false;
+    }
+}
+/// (longshot) An NVN blend factor that reads the destination's alpha (SRC_ALPHA_SATURATE takes min(As, 1 - Ad))
+inline bool blend_factor_reads_dst_alpha(uint32_t f) {
+    return f == NVN_BLEND_FUNC_DST_ALPHA || f == NVN_BLEND_FUNC_ONE_MINUS_DST_ALPHA || f == NVN_BLEND_FUNC_SRC_ALPHA_SATURATE;
+}
+/// (longshot) An NVN blend factor of the second colour output (dual-source blending)
+inline bool blend_factor_src1(uint32_t f) { return f >= NVN_BLEND_FUNC_SRC1_COLOR && f <= NVN_BLEND_FUNC_ONE_MINUS_SRC1_ALPHA; }
 inline VkBlendOp blend_op(uint32_t e) {
     switch (e) {
     case NVN_BLEND_EQUATION_SUB: return VK_BLEND_OP_SUBTRACT;

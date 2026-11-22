@@ -62,7 +62,6 @@ bool gate = false;
 bool gate_on() { return gate; }
 std::atomic<int> blocked_n{0};
 std::atomic<bool> ev_wait_in_memory{false};
-thread_local int64_t async_real_waits = 0;   // (a counter of vk_replay.cpp's the cut code adds to)
 // (the render thread's wait_queue_empty, as vk_replay.cpp's: every job handed over before the call done, nothing forced; it
 // takes q_mu itself)
 int queue_empties = 0;

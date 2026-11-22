@@ -102,8 +102,6 @@ static bool readback_wait_value(uint64_t) { waited_whole_value++; return true; }
 static const bool unforced = true;
 static const bool behind = false;          // (RX_VK_ASYNC=1, the render thread: not here)
 static void readback_fell_back(int = 0) {}
-bool parts = false;   // (RX_VK_ASYNC_PARTS: the render thread's catch-up and part wait, not here)
-int64_t async_queue_waits = 0;   // (the waits for the whole queue the log line counts: aq1 in the cut reads it)
 static uint64_t in_place_part;   // (the newest part that reads guest memory in place, as vk_memory.cpp keeps it)
 static uint64_t memory_in_place_part() { return in_place_part; }
 static int held_back;
@@ -327,10 +325,6 @@ def main():
     after = inv[inv.index(lookup):]
     marker = "if (pending && !late) {\n                int ok = 0;"
     choice = after[after.index("const bool pending = v > completed()"):after.index(marker)] + block(after, marker)
-    # (RX_VK_ASYNC_PARTS: the log line's counts taken before the wait, aq1 and a_part, are read after the cut, at the counters'
-    # end of invalidate: used here so the cut compiles under -Werror)
-    if "const int64_t aq1 = async_queue_waits;" in choice:
-        choice += "\n    (void)aq1, (void)a_part;\n"
     assert "readback_late_wanted(size, newest)" in choice, "the readback's late rule is no longer asked before its wait"
     assert "rb_diag_wait(" not in inv[:inv.index("const bool pending = v > completed()")], \
         "RX_VK_LOG_RB_WRITERS's wait comes before the late rule: a read late would wait"

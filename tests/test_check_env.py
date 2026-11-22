@@ -126,6 +126,33 @@ def test_requires_marker_guards_a_real_build(compile_cxx):
     assert out == "e3069283"   # (CRC-32C's check value)
 
 
+def test_repo_import_is_for_the_test_alone(tmp_path):
+    """repo_import's module, and what its import adds to sys.path, are gone after the test: the next check in the same
+    pytest process imports its own"""
+    import pytest_longshot
+    (tmp_path / "pkg").mkdir()
+    (tmp_path / "pkg" / "longshot_probe_a.py").write_text("import sys\nsys.path.append('added-by-the-import')\nVALUE = 7\n")
+    (tmp_path / "pkg" / "longshot_probe_b.py").write_text("import longshot_probe_a\nVALUE = longshot_probe_a.VALUE + 1\n")
+    path = list(sys.path)
+    mp = pytest.MonkeyPatch()
+    imports = pytest_longshot.RepoImports(mp, root=tmp_path)
+    try:
+        a, b = imports("pkg", "longshot_probe_a", "longshot_probe_b")
+        assert (a.VALUE, b.VALUE) == (7, 8)
+        assert imports("pkg", "longshot_probe_b") is b
+        assert "added-by-the-import" in sys.path
+    finally:
+        imports.close()
+        mp.undo()
+    assert "longshot_probe_a" not in sys.modules and "longshot_probe_b" not in sys.modules
+    assert sys.path == path
+
+
+def test_cc_is_a_command(cc):
+    """{cc} as the fixture gives it: a list, its first word a program found here (CC=\"ccache gcc\" is two words)"""
+    assert isinstance(cc, list) and cc and check_env.which(cc[0])
+
+
 # ------------------------------------------------------------------------------------------------- known failures
 
 def test_known_parsed():

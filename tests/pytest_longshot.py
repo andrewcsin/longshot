@@ -18,9 +18,12 @@ tool fails it instead. A check in tests/known_failures.txt for this OS is an xfa
 known, and its pass fails the run until its line is removed.
 
 Fixtures: repo (the checkout's root, a Path), machine (check_env.Machine: OS, arch, CPU features, compiler), tools
-(run_all.find_tools()), cxx (the C++ compiler's path; skips without one), compile_cxx (builds a program and returns its
-path), read_source (a file of the checkout as text). Temporary files go where pytest's tmp_path puts them: under TEMP.
+(run_all.find_tools()), cxx (the C++ compiler's path; skips without one), cc (the C compiler as a command, a list),
+compile_cxx (builds a program and returns its path), read_source (a file of the checkout as text), repo_import (a module of
+the checkout, nx2/'s for one, imported for one test and let go after it). Temporary files go where pytest's tmp_path puts
+them: under TEMP.
 """
+import importlib
 import os
 import subprocess
 import sys
@@ -325,7 +328,45 @@ def compile_cxx(cxx, tmp_path):
 
 
 @pytest.fixture(scope="session")
+def cc(request):
+    """The C compiler as a command, a list: CC may be a whole one ("ccache gcc", tests/compiler_command.py). Skips without
+    one, or fails with --strict-tools"""
+    st = state(request.config)
+    command = run_all.parse_compiler(st.tools["cc"]) if st.tools.get("cc") else []
+    if not command or not check_env.which(command[0]):
+        st.missing("a C compiler")
+    return command
+
+
+@pytest.fixture(scope="session")
 def read_source():
     def read(rel):
         return (ROOT / rel).read_text(encoding="utf-8")
     return read
+
+
+class RepoImports:
+    """repo_import's modules (below): imported from a folder of the checkout for one test, let go after it"""
+
+    def __init__(self, monkeypatch, root=ROOT):
+        self.monkeypatch, self.root, self.before = monkeypatch, Path(root), set(sys.modules)
+
+    def __call__(self, folder, *names):
+        self.monkeypatch.syspath_prepend(str(self.root / folder))
+        mods = tuple(importlib.import_module(n) for n in names)
+        return mods[0] if len(mods) == 1 else mods
+
+    def close(self):
+        for name in set(sys.modules) - self.before:
+            sys.modules.pop(name, None)
+
+
+@pytest.fixture
+def repo_import(monkeypatch):
+    """repo_import("nx2", "chunks") -> nx2/chunks.py, imported for this test alone (several names: a tuple of modules).
+    pytest runs many checks in one process, where a script check had a process of its own: the folder is on sys.path only
+    while the test runs (with whatever the import added to sys.path: monkeypatch puts the whole list back), and each module
+    the import loaded is let go after it, so the next check imports its own"""
+    imports = RepoImports(monkeypatch)
+    yield imports
+    imports.close()

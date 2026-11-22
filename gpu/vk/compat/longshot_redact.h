@@ -47,12 +47,15 @@ static inline int longshot_redact_root_at(const char *s, size_t sep, const char 
     const size_t at = sep + 1 - rn;
     return at == 0 || (!longshot_redact_name_char(s[at - 1]) && !longshot_redact_sep(s[at - 1]));
 }
-/* (i starts a token: the text before it is nothing, or a space or punctuation a path follows in a line) */
-static inline int longshot_redact_token_start(const char *s, size_t i) {
+/* (i starts a token: the text before it is nothing, or a space or punctuation a path follows in a line; a share right
+   after an arrow, a pipe or a colon is a path too (->\\HOST\share, dir:\\HOST\share), while a URL's "//" is not a UNC
+   path (https://example.com)) */
+static inline int longshot_redact_token_start(const char *s, size_t n, size_t i) {
     if (i == 0) return 1;
     const char c = s[i - 1];
+    if (c == ':') return !(i + 1 < n && s[i] == '/' && s[i + 1] == '/');
     return c == ' ' || c == '\t' || c == '"' || c == '\'' || c == '(' || c == '[' || c == '{' || c == '=' || c == ',' ||
-           c == ';';
+           c == ';' || c == '>' || c == '|';
 }
 /* (i: the first byte of a path component, after its separator. Whether that component is a mount point's label: the first
    under /mnt, or the one after the user's own under /media/<user> and /run/media/<user>. A label is a disk's name, and a
@@ -186,7 +189,7 @@ static inline size_t longshot_redact_line(char *out, size_t cap, const char *lin
         }
         /* (the host of a UNC path: \\HOST\share, \\?\UNC\HOST\share (Windows's long-path form, host/nn_fs.c) and
            //HOST/share; \\?\ alone is Windows's long-path prefix and names no host) */
-        if ((line[i] == '\\' || line[i] == '/') && longshot_redact_token_start(line, i)) {
+        if ((line[i] == '\\' || line[i] == '/') && longshot_redact_token_start(line, n, i)) {
             size_t pn = 0;   /* (the prefix the host follows: its own text, copied as it is) */
             if (i + 2 < n && line[i] == '\\' && line[i + 1] == '\\') {
                 if (line[i + 2] == '?' && i + 8 <= n && longshot_redact_matches_at(line, n, i + 4, "UNC\\", 4, 1)) pn = 8;

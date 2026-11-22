@@ -27,10 +27,14 @@ def _root_at(s, sep, lit):
 
 
 def _token_start(s, i):
-    """i starts a token: the text before it is nothing, or a space or punctuation a path follows in a line"""
+    """i starts a token: the text before it is nothing, or a space or punctuation a path follows in a line; a share right
+    after an arrow, a pipe or a colon is a path too, while a URL's "//" is not a UNC path"""
     if i == 0:
         return True
-    return s[i - 1] in " \t\"'([{=,;"
+    c = s[i - 1]
+    if c == ":":
+        return not s.startswith("//", i)
+    return c in " \t\"'([{=,;>|"
 
 
 def _label_close(s, at):

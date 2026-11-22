@@ -27,6 +27,9 @@ def main():
     enums = "\n".join(re.findall(r"^enum \{ HOS_TEXT_[^\n]*\};$", api, re.M))
     policy = text.block(hid, "static int keyboard_counts(")
     queue = text.between(backend, "enum { TEXT_QUEUE", "static const MkwVkHost vk_host")
+    # (main's input-recording wrappers sit at the end of this stretch of rx_backend.c, pulling host/input_movie.h and
+    # its functions; neither is this fixture's subject - the text queue is - so the block is cut before them)
+    queue = queue[:queue.index("/* (longshot, issue 1113) MkwVkHost's input recordings")]
     source = text.HOST_FIXTURE.split("int main(void) {")[0]
     source = source.replace("int hos_keyboard_counts(int key) { (void)key; return 1; }", "")
     source = source.replace("@@TEXT_ENUMS@@", enums).replace("@@CUT@@", """

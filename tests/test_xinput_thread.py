@@ -144,6 +144,9 @@ def main():
     hid = (ROOT / "host" / "nn_hid.c").read_text(encoding="utf-8")
     api = (ROOT / "gpu" / "vk" / "vk_api.h").read_text(encoding="utf-8")
     state = hid[hid.index("static volatile LONG pad_raw_now;"):hid.index("uint32_t hos_pad_raw(")]
+    # (the shared keyboard policy declares pad_count_now earlier in nn_hid.c, outside this slice)
+    state += "\nstatic volatile LONG pad_count_now;   /* (the keyboard policy's; declared earlier in nn_hid.c) */\n" \
+        if "pad_count_now" not in state else ""
     # (the XInput code before pads_read: on main only xinput_pads_now and hos_xinput_pads)
     xinput = hid[hid.index("static volatile int xinput_pads_now;"):hid.index("static void pads_read(")]
     code = "\n".join((

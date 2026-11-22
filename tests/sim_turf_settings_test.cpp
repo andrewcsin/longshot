@@ -81,6 +81,12 @@ std::string config_text() {
     std::ifstream in(config_path());
     return {std::istreambuf_iterator<char>(in), std::istreambuf_iterator<char>()};
 }
+
+void write_config(const char* text) {
+    std::ofstream out(config_path(), std::ios::trunc);
+    out << text;
+    assert(!!out);
+}
 } // namespace
 
 int main(int argc, char** argv) {
@@ -90,6 +96,11 @@ int main(int argc, char** argv) {
     fixture = std::filesystem::path(argv[1]) / std::filesystem::path(u8"sim-turf-測試");
     assert(std::filesystem::create_directories(fixture));
     assert(!std::filesystem::exists(config_path()));
+    write_config("version 1\n"
+                 "global 1 10 20 10 10\n"
+                 "area \"Market_Adult (adult)\" 2 0 300 0 0\n");
+    load_config();
+    assert(selected_preset == custom_preset && legacy_global && multipliers[1] == 20);
 
     mock.guest_base = mock_base;
     mock.guest_size = mock_size;
@@ -113,10 +124,11 @@ int main(int argc, char** argv) {
     put<float>(0x1014c, NAN);
     put<float>(0x10150, NAN);
 
-    constexpr uint64_t field = 0x18000, market = 0x19000, parent = 0x1a000;
+    constexpr uint64_t field = 0x18000, market = 0x19000, parent = 0x1a000, legacy = 0x1c000;
     scene_data(field, 20.0f, 100.0f, 24, 0.8f);
     scene_data(market, 8.0f, 200.0f, 2, 0.0f);
     scene_data(parent, 8.0f, 200.0f, 2, 2.0f);
+    scene_data(legacy, 20.0f, 100.0f, 24, 0.8f);
     put(market + 0xb1, uint8_t{0});
     put<uint64_t>(market + 0x10, 1);
     put<uint64_t>(market + 0x18, 0x1b000);
@@ -124,6 +136,33 @@ int main(int argc, char** argv) {
     put<uint32_t>(market + 0x20, 1);
     put<uint32_t>(0x1b000 + 0xc, 1);
 
+    // Version-one density multipliers divide the installed raw field. Their
+    // direct-percentage display is therefore inverted, and editing another row
+    // must preserve that live density. The resulting v2 file reloads the same.
+    load(legacy, "LegacyGlobal_Adult (adult)");
+    assert(values[1] == 50 && get<float>(legacy + 0x68) == 50.0f);
+    values[2] = 36;
+    area_changed(2);
+    assert(get<float>(legacy + 0x68) == 50.0f && get<int>(legacy + 0x70) == 36);
+    assert(std::isnan(get<float>(0x1014c)) && std::isnan(get<float>(0x10150)));
+    flush_config();
+    assert(config_text().find("version 2") != std::string::npos);
+    global = 0;
+    multipliers = {one, one, one, one};
+    values = {};
+    endpoint = stock_endpoint;
+    selected_preset = game_preset;
+    presets.clear();
+    legacy_presets.clear();
+    legacy_global = false;
+    load_config();
+    assert(selected_preset == custom_preset && legacy_global && multipliers[1] == 20);
+    display_values();
+    apply();
+    assert(values[1] == 50 && get<float>(legacy + 0x68) == 50.0f && get<int>(legacy + 0x70) == 36);
+
+    selected_preset = game_preset;
+    preset_changed();
     load(field, "HyruleField_Adult (adult)");
     assert((values == std::array<int, 4>{200, 100, 24, 80}));
     assert(endpoint == 650 && selected_preset == game_preset && std::isnan(get<float>(0x1014c)) && std::isnan(get<float>(0x10150)));
@@ -186,12 +225,35 @@ int main(int argc, char** argv) {
     assert(!config_dirty && config_text().find("version 2") != std::string::npos);
     assert(config_text().find("HyruleField_Adult") != std::string::npos);
 
+    // The v1 Market record migrates from raw 300 to 150% once its installed
+    // baseline is known. A density-only edit must not snap stock blades from 2
+    // to 12 or enable the paired range override.
+    selected_preset = custom_preset;
+    preset_changed();
+    load(market, "Market_Adult (adult)");
+    assert(values[1] == 150 && get<float>(market + 0x68) == 300.0f);
+    assert(get<int>(market + 0x70) == 2 && std::isnan(get<float>(0x1014c)) && std::isnan(get<float>(0x10150)));
+    selected_preset = game_preset;
+    preset_changed();
+    values[1] = 150;
+    area_changed(1);
+    assert(presets.at("Market_Adult (adult)").changed == (1u << 1));
+    assert(get<float>(market + 0x68) == 300.0f && get<int>(market + 0x70) == 2);
+    assert(std::isnan(get<float>(0x1014c)) && std::isnan(get<float>(0x10150)));
+
     // The named selection follows the player between areas and uses the new
     // area's stock values.
     selected_preset = high_preset;
     preset_changed();
-    load(market, "Market_Adult (adult)");
     assert(get<float>(market + 0x7c) == 32.0f && get<float>(market + 0x68) == 400.0f);
+    assert(get<int>(market + 0x70) == 24 && get<float>(market + 0x6c) == 1.0f);
+    assert(endpoint == 975 && get<float>(0x1014c) == 32.0f && get<float>(0x10150) == 97.5f);
+
+    // Starting from a named preset keeps its other active fields when one row
+    // becomes Custom.
+    values[1] = 150;
+    area_changed(1);
+    assert(get<float>(market + 0x7c) == 32.0f && get<float>(market + 0x68) == 300.0f);
     assert(get<int>(market + 0x70) == 24 && get<float>(market + 0x6c) == 1.0f);
     assert(endpoint == 975 && get<float>(0x1014c) == 32.0f && get<float>(0x10150) == 97.5f);
 

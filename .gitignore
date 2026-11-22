@@ -3,6 +3,7 @@
 work/
 gen/
 image/
+!/lifter/crates/image/
 exefs/
 romfs/
 *.bin

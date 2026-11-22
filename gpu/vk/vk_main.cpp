@@ -1204,6 +1204,11 @@ bool create_swapchain(uint32_t width, uint32_t height) {
         ci.pQueueFamilyIndices = sharing;
     }
     ci.clipped = VK_TRUE;
+#ifdef _WIN32
+    // Streamline can release the old swapchain's images inside its create hook.
+    // Retire explicitly on NVIDIA so the game and overlay release their views first.
+    if (dev.props.vendorID == 0x10de) retire_swapchain();
+#endif
     ci.oldSwapchain = dev.swapchain;
     // (longshot) an sRGB swapchain (some drivers list no UNORM format) made mutable when the driver can: the overlays draw
     // through UNORM views, their colours as they are, as on a UNORM swapchain. Without it, vk_imgui.cpp makes them linear

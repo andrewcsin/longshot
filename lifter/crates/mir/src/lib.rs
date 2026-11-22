@@ -13,6 +13,11 @@
 //! **Control.** A block ends in a [`Term`]: a jump or branch to a block of this function, a tail call of another
 //! function, a return, an indirect jump, a switch over a recovered jump table, or a trap. An [`Edge`] that goes back
 //! (to an address at or below the branch's) polls for an interrupt first, as the old lifter's back edges do.
+//!
+//! **Fast paths.** A computation that is cheap in the common case and long in the rare one (a float operation: the
+//! host's IEEE op, unless a NaN or a flushed subnormal is involved) is an [`Op::Checked`]: its fast value, computed
+//! inline, and a condition under which the value is instead a [`Helper`]'s, a pure function of its arguments written
+//! once per module out of line. The writer branches around the helper's call, so the function's own IR stays short.
 
 use std::collections::HashMap;
 use std::fmt::{self, Display, Formatter};
@@ -314,6 +319,10 @@ pub enum FBinOp {
     Sub,
     Mul,
     Div,
+    /// IEEE 754-2019's maximum (LLVM's `llvm.maximum`): a NaN if either is one, and −0 below +0.
+    Maximum,
+    /// IEEE 754-2019's minimum (LLVM's `llvm.minimum`): a NaN if either is one, and −0 below +0.
+    Minimum,
 }
 
 /// A one-operand float operation (a NaN result's bits not defined, as [`FBinOp`]'s).
@@ -369,6 +378,8 @@ pub enum FCast {
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
 pub enum Reduce {
     Add,
+    /// Whether any lane is set (of a lane mask, or any integer vector: the OR of its lanes).
+    Or,
     SMax,
     SMin,
     UMax,
@@ -504,6 +515,34 @@ impl Display for BlockId {
     }
 }
 
+/// A [`Helper`] of the function: its index in [`Function::helpers`].
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, PartialOrd, Ord)]
+pub struct HelperId(pub u32);
+
+/// An out-of-line pure function that [`Op::Checked`] calls on its slow path: written once per module by its name, so
+/// the name must say everything its body computes (two helpers of one name are one helper).
+///
+/// Its body is one block of pure ops over its parameters ([`Op::Param`]), ending in [`Term::Return`]: what it returns
+/// is `result`. It reads no guest state and has no effect; the verifier checks that.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct Helper {
+    /// Its name in the module (without `@`).
+    pub name: String,
+    /// Its parameters' types.
+    pub params: Vec<Type>,
+    /// Its body.
+    pub body: Function,
+    /// The value it returns, of its body's block.
+    pub result: Value,
+}
+
+impl Helper {
+    /// The type it returns.
+    pub fn ret(&self) -> Type {
+        self.body.ty(self.result).expect("a helper's result is a value")
+    }
+}
+
 /// An instruction.
 #[derive(Clone, Debug, PartialEq, Eq, Hash)]
 pub enum Op {
@@ -530,6 +569,27 @@ pub enum Op {
     Cast(Cast, Type, Value),
     /// `a`'s bits as a type of their width.
     Bitcast(Type, Value),
+    /// A [`Helper`]'s parameter (only in a helper's body).
+    Param {
+        /// Which: 0 first.
+        index: u8,
+        /// Its type (the helper's `params[index]`).
+        ty: Type,
+    },
+    /// `fast`, unless `slow` (an `i1`) holds: then the [`Helper`] `helper`'s value for `args`. The helper returns
+    /// `fast`'s type; it is the exact computation, `fast` the one that agrees with it wherever `slow` does not hold.
+    Checked {
+        /// The fast path's value.
+        fast: Value,
+        /// When the helper's value is taken instead.
+        slow: Value,
+        /// The helper (one of [`Function::helpers`]).
+        helper: HelperId,
+        /// Its arguments, of its parameters' types.
+        args: Vec<Value>,
+    },
+    /// Whether the float `a` is subnormal (not zero, its exponent field zero): an `i1` (a lane mask of vectors).
+    IsSubnormal(Value),
     /// `a op b`, floats of one type.
     FBin(FBinOp, Value, Value),
     /// `op a`, a float.
@@ -726,9 +786,14 @@ impl Op {
     /// The values it reads, for a pass to rewrite.
     pub fn operands_mut(&mut self) -> Vec<&mut Value> {
         match self {
-            Op::Const { .. } | Op::Get(_) | Op::Fence | Op::Clrex | Op::Counter | Op::Call { .. } | Op::Svc { .. } => {
-                Vec::new()
-            }
+            Op::Const { .. }
+            | Op::Get(_)
+            | Op::Param { .. }
+            | Op::Fence
+            | Op::Clrex
+            | Op::Counter
+            | Op::Call { .. }
+            | Op::Svc { .. } => Vec::new(),
             Op::Set(_, v)
             | Op::Un(_, v)
             | Op::Cast(_, _, v)
@@ -738,7 +803,8 @@ impl Op {
             | Op::Extract(v, _)
             | Op::Splat(_, v)
             | Op::Reduce(_, v)
-            | Op::Lookup(_, v) => vec![v],
+            | Op::Lookup(_, v)
+            | Op::IsSubnormal(v) => vec![v],
             Op::Bin(_, a, b)
             | Op::Cmp(_, a, b)
             | Op::FBin(_, a, b)
@@ -754,6 +820,11 @@ impl Op {
             Op::CmpXchg { addr, expected, new } => vec![addr, expected, new],
             Op::Stxp { addr, lo, hi, .. } => vec![addr, lo, hi],
             Op::CallIndirect { target, .. } => vec![target],
+            Op::Checked { fast, slow, args, .. } => {
+                let mut all = vec![fast, slow];
+                all.extend(args.iter_mut());
+                all
+            }
         }
     }
 
@@ -835,12 +906,21 @@ pub struct Function {
     blocks: Vec<Block>,
     /// Each pure op already in a block, and its value: [`Function::push`] gives that value for the same op again.
     pure: HashMap<(BlockId, Op), Value>,
+    /// The helpers its [`Op::Checked`]s call.
+    helpers: Vec<Helper>,
 }
 
 impl Function {
     /// An empty function of this entry, with its first block (at the entry).
     pub fn new(entry: u64) -> Function {
-        let mut f = Function { entry, start: BlockId(0), insts: Vec::new(), blocks: Vec::new(), pure: HashMap::new() };
+        let mut f = Function {
+            entry,
+            start: BlockId(0),
+            insts: Vec::new(),
+            blocks: Vec::new(),
+            pure: HashMap::new(),
+            helpers: Vec::new(),
+        };
         f.start = f.add_block(entry);
         f
     }
@@ -939,6 +1019,31 @@ impl Function {
         self.blocks[b.0 as usize].term.is_some()
     }
 
+    /// Its helpers, with their ids.
+    pub fn helpers(&self) -> impl Iterator<Item = (HelperId, &Helper)> {
+        self.helpers.iter().enumerate().map(|(i, h)| (HelperId(i as u32), h))
+    }
+
+    /// The helper `id`.
+    pub fn helper(&self, id: HelperId) -> &Helper {
+        &self.helpers[id.0 as usize]
+    }
+
+    /// The helper of this name, if the function has it.
+    pub fn helper_named(&self, name: &str) -> Option<HelperId> {
+        self.helpers.iter().position(|h| h.name == name).map(|i| HelperId(i as u32))
+    }
+
+    /// `h` added to its helpers (or the one of its name it has already): its id.
+    pub fn add_helper(&mut self, h: Helper) -> HelperId {
+        if let Some(id) = self.helper_named(&h.name) {
+            debug_assert!(self.helper(id) == &h, "two helpers named {}", h.name);
+            return id;
+        }
+        self.helpers.push(h);
+        HelperId(self.helpers.len() as u32 - 1)
+    }
+
     /// The locations any instruction of the function sets.
     pub fn written(&self) -> std::collections::BTreeSet<Loc> {
         self.insts
@@ -958,11 +1063,13 @@ impl Function {
             | Op::Cast(_, ty, _)
             | Op::Bitcast(ty, _)
             | Op::FCast(_, ty, _)
+            | Op::Param { ty, .. }
             | Op::Splat(ty, _) => Some(*ty),
             Op::Get(loc) => Some(loc.ty()),
             Op::Bin(_, a, _) | Op::Un(_, a) | Op::FBin(_, a, _) | Op::FUn(_, a) | Op::Fma(a, ..) => of(a),
             Op::Select(_, a, _) | Op::Insert(a, ..) => of(a),
-            Op::FCmp(_, a, _) => of(a).map(|t| t.with_elem(Type::I1)),
+            Op::FCmp(_, a, _) | Op::IsSubnormal(a) => of(a).map(|t| t.with_elem(Type::I1)),
+            Op::Checked { fast, .. } => of(fast),
             Op::Extract(a, _) | Op::ExtractAt(a, _) | Op::Reduce(_, a) => of(a).map(Type::elem),
             Op::Shuffle(a, _, mask) => {
                 of(a).and_then(|t| Some(Type::Vec(u8::try_from(mask.len()).ok()?, Elem::of(t.elem())?)))
@@ -986,7 +1093,9 @@ impl Function {
     }
 
     /// Checks the IR's rules: every block ends; every operand is a value of this function, defined earlier in the same
-    /// block, of the type its op needs; every edge goes to a block that exists.
+    /// block, of the type its op needs; every edge goes to a block that exists; every fast path's helper is one of
+    /// the function's, called with its parameters' types, and every helper is one block of pure ops over its
+    /// parameters that returns a value.
     pub fn verify(&self) -> Result<(), VerifyError> {
         verify::verify(self)
     }
@@ -1015,7 +1124,10 @@ impl Op {
             | Op::Shuffle(..)
             | Op::Splat(..)
             | Op::Reduce(..)
-            | Op::Lookup(..) => true,
+            | Op::Lookup(..)
+            | Op::Param { .. }
+            | Op::Checked { .. }
+            | Op::IsSubnormal(..) => true,
             Op::Get(_)
             | Op::Set(..)
             | Op::Load { .. }
@@ -1049,6 +1161,12 @@ impl Display for Op {
             Op::Select(c, a, b) => write!(f, "select {c}, {a}, {b}"),
             Op::Cast(c, ty, a) => write!(f, "{} {a} to {ty}", format!("{c:?}").to_lowercase()),
             Op::Bitcast(ty, a) => write!(f, "bitcast {a} to {ty}"),
+            Op::Param { index, .. } => write!(f, "param {index}"),
+            Op::Checked { fast, slow, helper, args } => {
+                let args: Vec<String> = args.iter().map(Value::to_string).collect();
+                write!(f, "{fast} unless {slow}: h{}({})", helper.0, args.join(", "))
+            }
+            Op::IsSubnormal(a) => write!(f, "issubnormal {a}"),
             Op::FBin(op, a, b) => write!(f, "f{} {a}, {b}", format!("{op:?}").to_lowercase()),
             Op::FUn(op, a) => write!(f, "f{} {a}", format!("{op:?}").to_lowercase()),
             Op::Fma(a, b, c) => write!(f, "fma {a}, {b}, {c}"),
@@ -1125,9 +1243,21 @@ impl Display for Term {
 }
 
 impl Display for Function {
-    /// A readable dump: each block, its instructions, its end.
+    /// A readable dump: each block, its instructions, its end; then its helpers.
     fn fmt(&self, f: &mut Formatter<'_>) -> fmt::Result {
         writeln!(f, "{} (start {}):", self.name(), self.start)?;
+        self.fmt_blocks(f)?;
+        for (id, h) in self.helpers() {
+            let params: Vec<String> = h.params.iter().map(Type::to_string).collect();
+            writeln!(f, "h{} {} ({}) -> {}:", id.0, h.name, params.join(", "), h.result)?;
+            h.body.fmt_blocks(f)?;
+        }
+        Ok(())
+    }
+}
+
+impl Function {
+    fn fmt_blocks(&self, f: &mut Formatter<'_>) -> fmt::Result {
         for (id, b) in self.blocks() {
             writeln!(f, "{id} @{:x}:", b.pc)?;
             for &v in &b.insts {

@@ -238,3 +238,62 @@ fn a_call_gives_back_the_callee_saved_registers() {
     assert_eq!(field(&text, 19 * 8), 1, "without the rule, x19 is read after the call alone:\n{text}");
     assert_eq!(field(text.split("call void @f_80002000").next().unwrap(), 19 * 8), 0);
 }
+
+/// A function of one fast path, and its helper: `a + b` of V0's and V1's low singles, the helper's `b` when NaN.
+fn checked_sample(entry: u64) -> Function {
+    use mir::{FBinOp, FPred, Helper};
+    let mut body = Function::new(0);
+    let hb = body.start;
+    let p0 = body.push(hb, Op::Param { index: 0, ty: Type::F32 });
+    let p1 = body.push(hb, Op::Param { index: 1, ty: Type::F32 });
+    let sum = body.push(hb, Op::FBin(FBinOp::Add, p0, p1));
+    let nan = body.push(hb, Op::FCmp(FPred::Uno, sum, sum));
+    let r = body.push(hb, Op::Select(nan, p1, sum));
+    body.terminate(hb, Term::Return);
+    let helper = Helper { name: "lifter.test.add".into(), params: vec![Type::F32, Type::F32], body, result: r };
+
+    let mut f = Function::new(entry);
+    let h = f.add_helper(helper);
+    let b = f.start;
+    let mut single = |n: u8| {
+        let v = f.push(b, Op::Get(Loc::V(n)));
+        let lo = f.push(b, Op::Extract(v, 0));
+        let lo = f.push(b, Op::Cast(mir::Cast::Trunc, Type::I32, lo));
+        f.push(b, Op::Bitcast(Type::F32, lo))
+    };
+    let (x, y) = (single(0), single(1));
+    let fast = f.push(b, Op::FBin(FBinOp::Add, x, y));
+    let tiny = f.push(b, Op::IsSubnormal(fast));
+    let nan = f.push(b, Op::FCmp(FPred::Uno, fast, fast));
+    let slow = f.push(b, Op::Bin(BinOp::Or, tiny, nan));
+    let r = f.push(b, Op::Checked { fast, slow, helper: h, args: vec![x, y] });
+    let bits = f.push(b, Op::Bitcast(Type::I32, r));
+    let bits = f.push(b, Op::Cast(mir::Cast::Zext, Type::I64, bits));
+    let zero = f.push(b, Op::Const { ty: Type::I128, value: 0 });
+    let zero = f.push(b, Op::Bitcast(mir::V128, zero));
+    let v = f.push(b, Op::Insert(zero, 0, bits));
+    f.push(b, Op::Set(Loc::V(2), v));
+    f.terminate(b, Term::Return);
+    f.verify().unwrap();
+    f
+}
+
+#[test]
+fn a_fast_path_branches_around_its_helper_written_once_per_module() {
+    let mut m = Module::new(Options::default());
+    m.add(&checked_sample(0x8000_5000));
+    m.add(&checked_sample(0x8000_6000));
+    let text = m.finish();
+    assert_eq!(text.matches("define internal float @lifter.test.add(float %p0, float %p1) #2 {").count(), 1, "{text}");
+    assert_eq!(text.matches("call float @lifter.test.add(float %v").count(), 2, "{text}");
+    assert!(text.contains("@llvm.is.fpclass.f32(float %v"), "{text}");
+    assert!(text.contains("phi float [ %v"), "{text}");
+    assert!(text.contains("!{!\"branch_weights\", i32 1, i32 2000}"), "{text}");
+    assert!(text.contains("attributes #2 = { nounwind willreturn noinline cold optsize memory(none) }"), "{text}");
+    compiles(&text);
+    let mut counted = Module::new(Options { count_checks: true, ..Options::default() });
+    counted.add(&checked_sample(0x8000_5000));
+    let text = counted.finish();
+    assert!(text.contains("load i64, ptr @lifter_slow_checks"), "{text}");
+    compiles(&text);
+}

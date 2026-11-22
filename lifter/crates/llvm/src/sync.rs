@@ -11,6 +11,9 @@
 //! - **read** (backwards, may): the slots whose value is read before they are written: by a [`Op::Get`], or by a
 //!   later spill (a dirty slot). Only those are reloaded, at the entry and after a call.
 //!
+//! A fast path's helper ([`Op::Checked`]) is a pure function of its arguments, not a call of guest code: it neither
+//! exposes nor changes the state, so it syncs nothing.
+//!
 //! A spill reads only slots that are dirty, and a dirty slot was written, or reloaded because a later spill reads
 //! it: no spill reads a slot that holds nothing.
 //!

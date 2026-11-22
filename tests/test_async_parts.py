@@ -1,7 +1,7 @@
 """RX_VK_ASYNC_PARTS (gpu/vk/vk_replay.cpp async_catch_up, async_texels_to_guest, invalidate): with the replay on its own
-thread (RX_VK_ASYNC=1), a readback of GPU results waits for the submits handed over before it to be replayed, then for the part
-that writes its range back; and a texture's texels go to guest memory by a job in its place among the jobs. No game or GPU
-required.
+thread (RX_VK_ASYNC=1), a readback over a texture's storage waits for the submits handed over before it to be replayed, not
+for the whole queue, and the texture's texels go to guest memory by a job in its place among the jobs, not under replay_mu on
+the reading thread; a buffer readback is main's. No game or GPU required.
 
 Cuts the real async_catch_up and async_texels_to_guest out of vk_replay.cpp and runs them against a stand-in hand-over queue,
 a stand-in replay thread that finishes the jobs one by one on its own, waiter or not, telling the waiters as
@@ -15,13 +15,13 @@ replay_thread_main does, and the render thread's wait_queue_empty (every job han
     wakeup for a job before it does not end its wait; done at its hand-over, before its reader looks, it is not waited for;
   - reads racing the replay end, each after its own work (a watchdog fails a wait that does not end).
 
-Then cuts invalidate's texture-storage path and runs it: with RX_VK_ASYNC_PARTS the texels go by the job, the reading thread
-waits for no queue and takes no replay_mu; off, main's: the whole queue, then the texels under replay_mu.
+Then cuts two parts of invalidate and runs them: the texture-storage path (with RX_VK_ASYNC_PARTS the texels go by the job,
+the reading thread waits for no queue and takes no replay_mu; off, main's: the whole queue, then the texels under
+replay_mu), and the buffer readback's catch-up (main's, on or off: none on the render thread, not counted as a wait).
 
-Then reads the source: invalidate catches up with RX_VK_ASYNC_PARTS and waits for the write-back after it, the replay thread
-runs the texels' job and tells the waiters at each job done, enqueue numbers the jobs and notes the last submit, and the
-switch is off by default (an attempt: =1 on) and only with RX_VK_ASYNC=1, its row saying so. Off (unset, as the read in
-fresh processes shows), invalidate's buffer readback takes main's path.
+Then reads the source: the replay thread runs the texels' job and tells the waiters at each job done, enqueue numbers the
+jobs and notes the last submit, and the switch is off by default (an attempt: =1 on) and only with RX_VK_ASYNC=1, its row
+saying so.
 
 python -I -B tests/test_async_parts.py [--cxx g++]
 """
@@ -260,6 +260,53 @@ int main() {
 }
 """
 
+# (invalidate's buffer readback: its catch-up before the write-back's wait, cut from the source and run with invalidate's own
+# values as stand-ins. On the render thread main has none there (the comment above it: catching up held the game's job
+# threads for the replay of the frame, 7.5-11 ms a readback in the Market), and RX_VK_ASYNC_PARTS adds none)
+BUFFER_FIXTURE = r"""
+#include <atomic>
+#include <cstdint>
+#include <cstdio>
+#include <cstdlib>
+#define CHECK(x) do { if (!(x)) { std::fprintf(stderr, "FAIL:%d %s\n", __LINE__, #x); std::exit(1); } } while (0)
+// (invalidate's, read before the cut: the replay behind at the read, RX_VK_READBACK_NO_CATCHUP, the render thread, not
+// forced, RX_VK_READBACK_EXACT, RX_VK_ASYNC_PARTS; and whether the read counts as one that waited)
+bool behind0 = true, no_catchup = false, behind = true, unforced = true, exact = false, parts = true, w = false;
+std::atomic<int64_t> settled{0};
+int empties = 0, catch_ups = 0, settle_looks = 0, fell_back = 0;
+void wait_queue_empty() { empties++; }
+bool async_catch_up() { catch_ups++; return true; }
+bool sync_settle_met() { settle_looks++; return true; }
+void readback_fell_back(int = 0) { fell_back++; }
+void buffer_catch_up() {
+    /* CATCH_UP */
+}
+void run(bool render_thread, bool not_forced, bool exact_range, bool parts_on) {
+    behind = render_thread, unforced = not_forced, exact = exact_range, parts = parts_on, w = false;
+    empties = catch_ups = settle_looks = fell_back = 0;
+    buffer_catch_up();
+}
+int main() {
+    // the render thread, a buffer range with a write-back (OoT's exposure meter), RX_VK_ASYNC_PARTS on: no catch-up, no wait
+    // for the queue, not counted as a wait: main's (the write-backs recorded so far are waited for after this, by part)
+    run(true, true, false, true);
+    CHECK(catch_ups == 0 && empties == 0 && settle_looks == 0 && !w);
+    // off: the same
+    run(true, true, false, false);
+    CHECK(catch_ups == 0 && empties == 0 && settle_looks == 0 && !w);
+    // RX_VK_READBACK_EXACT (a test): the whole queue, either way
+    run(true, true, true, true);
+    CHECK(empties == 1 && fell_back == 1 && catch_ups == 0 && w);
+    // the submitting thread: a look at the stopped queues; forced (a dump, RX_VK_PER_QUEUE_FENCES=0): the whole queue
+    run(false, true, false, false);
+    CHECK(settle_looks == 1 && empties == 0 && catch_ups == 0 && w);
+    run(false, false, false, false);
+    CHECK(empties == 1 && settle_looks == 0 && catch_ups == 0 && w);
+    std::printf("PASS: a buffer readback catches up as main's does, RX_VK_ASYNC_PARTS on or off\n");
+    return 0;
+}
+"""
+
 
 def compiled(cxx, name, source):
     with tempfile.TemporaryDirectory(prefix="async-parts-") as temp:
@@ -351,10 +398,8 @@ def main():
 
     inv = block(replay, "void invalidate(uint64_t gpu, uint64_t size) {")
     need("const bool parts = async_parts() && !dump_on();" in inv, "invalidate does not read RX_VK_ASYNC_PARTS")
-    need("else if (parts) async_catch_up();" in inv and "w = !behind || exact || parts;" in inv,
-         "a readback with RX_VK_ASYNC_PARTS does not catch up to its place first")
-    need(inv.index("else if (parts) async_catch_up();") < inv.index("wait_recorded_part(part, UINT64_MAX, &ok)"),
-         "the catch-up does not come before the write-back's wait")
+    # (its buffer readback's catch-up, run: main's, RX_VK_ASYNC_PARTS on or off)
+    compiled(a.cxx, "async_parts_buffer", BUFFER_FIXTURE.replace("/* CATCH_UP */", block(inv, "if (behind0 && !no_catchup) {")))
     # (its texture-storage path, from its first look at the textures there to its end, run: RX_VK_ASYNC_PARTS's way and main's)
     tail_at = "\n    if (!texture_gpu_written_in(gpu, size)) {\n"
     need(inv.count(tail_at) == 1, "invalidate's texture-storage path is not where it was")
@@ -372,11 +417,6 @@ def main():
          "if (!async_on() || per_queue_fences_off()) {" in sw, "RX_VK_ASYNC_PARTS is not off by default, or not only with RX_VK_ASYNC=1")
     rows = (ROOT / "gpu" / "vk" / "switches.def").read_text(encoding="utf-8")
     need('SW(RX_VK_ASYNC_PARTS, attempt, bool, "off: ' in rows, "RX_VK_ASYNC_PARTS's row is not an attempt, off when unset")
-    # (off, the default: main's path. The buffer readback's wait as before, w = !behind || exact (tests/test_readback_part.py
-    # runs that choice with parts false); a texture's, run above)
-    need("w = !behind || exact || parts;" in inv and "if (exact) wait_queue_empty(), readback_fell_back(3);\n"
-         "                    else if (parts) async_catch_up();\n                }" in inv,
-         "off, a readback does not wait as main's does")
     print("PASS: RX_VK_ASYNC_PARTS")
 
 

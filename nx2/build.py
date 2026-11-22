@@ -2211,9 +2211,9 @@ def main():
     counted, expected, pending = os.environ.get("LONGSHOT_TIMES"), {}, []
     if OBJ_STORE:   # (the objects this build needs that another work folder built: in the folder's cache before the plan counts them)
         object_store.share(OBJ_CACHE, OBJ_STORE)   # (the folder's own first, those of a build that stopped before it shared them too)
-        for _, src, obj, fl, deps in jobs:
+        for _, src, obj, job_fl, deps in jobs:   # (not `fl`: the plan's line below names the game's flags, and this loop runs first)
             if (src, obj) not in PLANNED and os.path.exists(src):
-                PLANNED[(src, obj)] = key_of(src, fl, deps)
+                PLANNED[(src, obj)] = key_of(src, job_fl, deps)
         got = object_store.fetch(OBJ_STORE, OBJ_CACHE, [PLANNED[(j[1], j[2])] for j in jobs if (j[1], j[2]) in PLANNED])
         print("object store %s: %d objects from it" % (OBJ_STORE, got), flush=True)
     if counted:

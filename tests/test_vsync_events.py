@@ -11,9 +11,10 @@ The check cuts vsync_events, nvsync and vsync_thread, and the HLE, out of host/n
 into tests/vsync_events_test.c, whose CreateThread counts the ticker starts and holds its caller inside itself: exactly where
 the first caller is when the second looks at vsync_thread. Two callers at once must start one ticker and register both
 events; the table filled must answer the 9th with os::ResultOutOfResource (0x2C01), the repo's code for a full table
-(hos_thread.c's TLS slots), and leave the eight whole. The source is also read for the ticker's start between the lock's
-acquire and its release: the race is the behaviour, this says where the start sits even on a PC where the two callers never
-overlap. A ticker signaling twice a period is not timed here: that is the consequence of two starts, which is counted.
+(hos_thread.c's TLS slots), and leave the eight whole; a CreateThread that returns NULL must take the registration back,
+answer 0x2C01, and leave no event registered with no ticker. The source is also read for the ticker's start between the
+lock's acquire and its release: the race is the behaviour, this says where the start sits even on a PC where the two callers
+never overlap. A ticker signaling twice a period is not timed here: that is the consequence of two starts, which is counted.
 
 Needs a C compiler and pthreads (the fixture's two callers): checked on Linux.
 

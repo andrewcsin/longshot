@@ -3,8 +3,9 @@
    them, and the HLE itself. No display, no ticker and no game: CreateThread here counts the ticker starts and holds its
    caller inside itself, which is where the first caller is when a second one looks at vsync_thread.
 
-   Two cases: two callers at once (each must see the other's start, one ticker), and the table filled (the 9th registration
-   must come back a Result, not 0 with an event nothing ever signals). pthreads: the check is Linux's. */
+   Three cases: two callers at once (each must see the other's start, one ticker), the table filled (the 9th registration
+   must come back a Result, not 0 with an event nothing ever signals), and a ticker that cannot start (CreateThread returns
+   NULL: the event must not stay registered without a ticker). pthreads: the check is Linux's. */
 #include <pthread.h>
 #include <stdarg.h>
 #include <stddef.h>
@@ -34,6 +35,7 @@ typedef pthread_rwlock_t SRWLOCK;
 static void AcquireSRWLockExclusive(SRWLOCK *l) { pthread_rwlock_wrlock(l); }
 static void ReleaseSRWLockExclusive(SRWLOCK *l) { pthread_rwlock_unlock(l); }
 static LONG InterlockedIncrement(volatile LONG *p) { return __atomic_add_fetch(p, 1, __ATOMIC_SEQ_CST); }
+static LONG InterlockedDecrement(volatile LONG *p) { return __atomic_sub_fetch(p, 1, __ATOMIC_SEQ_CST); }
 static DWORD WINAPI vsync_main(void *p) { (void)p; return 0; }   /* (never started: CreateThread below only counts) */
 static void hos_system_event_init(uint64_t key, int autoclear) { (void)key; (void)autoclear; }
 static UNUSED void hos_log(const char *fmt, ...) {
@@ -48,12 +50,16 @@ static UNUSED void hos_log(const char *fmt, ...) {
 /* ---- the ticker's start: counted, and held inside until the test lets go ---- */
 static pthread_mutex_t start_mu = PTHREAD_MUTEX_INITIALIZER;
 static pthread_cond_t start_cv = PTHREAD_COND_INITIALIZER;
-static int starts, released;
+static int starts, released, create_fails;
 static HANDLE CreateThread(void *attr, size_t stack, DWORD(WINAPI *fn)(void *), void *arg, DWORD flags, DWORD *id) {
     (void)attr, (void)stack, (void)fn, (void)arg, (void)flags, (void)id;
     pthread_mutex_lock(&start_mu);
     starts++;
     pthread_cond_broadcast(&start_cv);
+    if (create_fails) {   /* (the host's thread limit or memory: no ticker) */
+        pthread_mutex_unlock(&start_mu);
+        return NULL;
+    }
     while (!released) pthread_cond_wait(&start_cv, &start_mu);   /* (where the first caller waits: vsync_thread unset) */
     pthread_mutex_unlock(&start_mu);
     return (HANDLE)&starts;
@@ -72,7 +78,7 @@ static int wait_starts(int n, int ms) {   /* 1 when n callers have reached Creat
 }
 static void starts_reset(void) {
     pthread_mutex_lock(&start_mu);
-    starts = 0, released = 0;
+    starts = 0, released = 0, create_fails = 0;
     pthread_mutex_unlock(&start_mu);
 }
 static void starts_release(void) {
@@ -138,9 +144,26 @@ static void full_table(void) {
     CHECK(starts == 1);       /* (a full table never starts a ticker of its own) */
 }
 
+/* CreateThread returns NULL: the registration must be taken back, the result a failure, no waiter left registered */
+static void ticker_failure(void) {
+    table_reset();
+    starts_reset();
+    create_fails = 1;
+    const uint64_t result = get_vsync_event(0x4000);
+    printf("a ticker that cannot start: result %#llx, %d event%s registered\n", (unsigned long long)result, (int)nvsync,
+           nvsync == 1 ? "" : "s");
+    CHECK(result == 0x2C01);   /* (main: 0, and the event stayed registered with no ticker) */
+    CHECK(nvsync == 0);
+    CHECK(vsync_events[0] == 0);
+    CHECK(vsync_thread == NULL);
+    CHECK(starts == 1);
+    create_fails = 0;
+}
+
 int main(void) {
     second_caller();
     full_table();
+    ticker_failure();
     puts("PASS");
     return 0;
 }

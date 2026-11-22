@@ -98,9 +98,25 @@ HLE(_ZN2nn2vi20GetDisplayVsyncEventEPNS_2os15SystemEventTypeEPNS0_7DisplayE) {
             RET(0x2C01);   /* os::ResultOutOfResource (as a full TLS slot table, hos_thread.c) */
             return;
         }
-        vsync_events[nvsync] = ARG(0);
+        const LONG slot = nvsync;
+        vsync_events[slot] = ARG(0);
         InterlockedIncrement(&nvsync);
-        if (!vsync_thread) vsync_thread = CreateThread(NULL, 0, vsync_main, NULL, 0, NULL);
+        if (!vsync_thread) {
+            vsync_thread = CreateThread(NULL, 0, vsync_main, NULL, 0, NULL);
+            if (!vsync_thread) {
+                /* (longshot) No ticker means the event would be signaled by nothing: its waiter blocks forever. Take the
+                   registration back and answer the failure, as a full table does, so a caller that checks its Result never
+                   waits on it. A later call tries the ticker again. */
+                vsync_events[slot] = 0;
+                InterlockedDecrement(&nvsync);
+                ReleaseSRWLockExclusive(&vsync_lock);
+                hos_log("vi: GetDisplayVsyncEvent: the vsync ticker could not start (CreateThread failed); the event is not "
+                        "registered");
+                RET(0x2C01);   /* os::ResultOutOfResource (as a full table, above) */
+                return;
+            }
+            hos_log("vi: the vsync ticker started");
+        }
         ReleaseSRWLockExclusive(&vsync_lock);
     }
     RET(0);

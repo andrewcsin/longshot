@@ -1645,7 +1645,19 @@ HLE(_ZN2nn5audio17OpenAudioRendererEPNS0_19AudioRendererHandleEPNS_2os11SystemEv
     hos_system_event_init(renderer_event, 1);
     au_lock();
     au_unlock();
-    if (!renderer_thread) renderer_thread = CreateThread(NULL, 0, renderer_main, NULL, 0, NULL);
+    if (!renderer_thread) {
+        renderer_thread = CreateThread(NULL, 0, renderer_main, NULL, 0, NULL);
+        if (!renderer_thread) {
+            /* (longshot) No renderer thread means the auto-cleared renderer event is signaled by nothing and its waiter
+               blocks forever. Answer the failure and leave no event or handle registered; a later call tries again. */
+            renderer_event = 0;
+            renderer_running = 0;
+            G64(ARG(0)) = 0;
+            hos_log("audio: OpenAudioRenderer: the audio renderer thread could not start; the event is not registered");
+            RET(0x2C01);   /* os::ResultOutOfResource */
+            return;
+        }
+    }
     hos_log("audio: renderer opened");
     RET(0);
 }

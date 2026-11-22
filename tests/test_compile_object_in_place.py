@@ -5,8 +5,8 @@ under its key, and object_store.share links the cache's object into the store ev
 names are one file, so a later compile of the same source, edited and so a new key, to the same object path wrote over it:
 the cache and the store kept the new object's bytes under the old key. A build that reused the old key (the source put back,
 or another work folder with the same source and flags) then linked the wrong object, and its stamp said the key matched, so
-no compiler ran to notice. build.py compiles to <obj>.part and renames it over the object, as object_store.py's invariant
-says: nothing writes an object in place.
+no compiler ran to notice. compile_one removes the object before it starts the compiler, so the compiler writes a new file,
+as object_store.py's invariant says: nothing writes an object in place.
 
 Executes compile_one, cache_put, flag_text and object_key cut out of nx2/build.py with ast, with a stand-in compiler that
 writes its output at -o as a compiler does (the file there opened for writing, truncated); --cc's real compiler shows that
@@ -53,11 +53,6 @@ with open(sys.argv[0] + ".runs", "a") as f:
 def object_of(text):
     """The bytes the stand-in compiler writes for a source"""
     return b"object of " + hashlib.sha1(text).hexdigest().encode()
-
-
-def output_object(path):
-    """The job's object path a compiler argument names (the .part, while a compile is writing it)"""
-    return path[:-len(".part")] if path.endswith(".part") else path
 
 
 def build_scope(cache, work):

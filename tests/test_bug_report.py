@@ -131,7 +131,7 @@ int main(int argc, char** argv) {
     CHECK(redact("/home/al", "/home/al/", "al", false) == "~");
     CHECK(redact("/home/alice/x /home/al", "/home/al", "al", false) == "/home/alice/x ~");
     CHECK(redact("/run/media/al/SD, /var/home/al/x, user\\al\\save", "/home/al", "al", false) ==
-          "/run/media/<user>/SD, /var/home/<user>/x, user\\<user>\\save");
+          "/run/media/<user>/<disk>, /var/home/<user>/x, user\\<user>\\save");
     CHECK(redact("Malice and al, /x/alx/ and vk: al", "/home/al", "al", false) == "Malice and al, /x/alx/ and vk: al");
     CHECK(redact("/HOME/AL/x", "/home/al", "al", false) == "/HOME/AL/x");   // (Linux: case counts)
     CHECK(redact("C:\\Users\\John Smith\\Games\\x", "C:\\Users\\John Smith", "John Smith", true) == "%USERPROFILE%\\Games\\x");
@@ -297,7 +297,7 @@ def main():
         no_private(files, home, user, game)
         copy = files["longshot_log.txt"]
         for kept in (home_as + sep + "Games" + sep + "Longshot" + sep + "romfs", home_as + "/Games/Longshot/user\\save",
-                     "/run/media/<user>/SD/Longshot", "Malice and alice123 stay, as /x/alice123/ does"):
+                     "/run/media/<user>/<disk>/Longshot", "Malice and alice123 stay, as /x/alice123/ does"):
             check(kept in copy, "the copy of this run's log does not read " + kept)
         check(len(copy.splitlines()) == len(now_log.read_text(encoding="utf-8").splitlines()), "lines lost in the copy")
         report = files["report.txt"]

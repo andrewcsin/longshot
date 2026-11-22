@@ -1,7 +1,9 @@
-"""The saved logs without the player's user name (host/log_redact.c, gpu/vk/compat/longshot_redact.h, nx2/log_redact.py).
+"""The saved logs without the player's identity (host/log_redact.c, gpu/vk/compat/longshot_redact.h, nx2/log_redact.py).
 
 - the shared rule: the home folder as a whole is ~ (%USERPROFILE% on Windows), the user's name as a folder of any path <user>,
-  and the rest of each path stays: names with spaces, an apostrophe, letters outside ASCII; another drive's Users folder;
+  a mount point's label <disk> (/mnt/<label>, /run/media/<user>/<label>, /media/<user>/<label>), the host of a UNC path <host>
+  (\\\\NAS-NAME\\share) and the name a player gave their controller <device> (controller "<name>"); and the rest of each path
+  stays: names with spaces, an apostrophe, letters outside ASCII; another drive's Users folder;
   OneDrive under the home folder; Linux's /home, /media, /run/media and /var/home; a name that is also a word of the line
   is left alone; redacting again changes nothing;
 - the game's own line (hos_log_redact): this PC's home folder and name, read from the environment, and on Windows the name
@@ -125,11 +127,22 @@ int main(int argc, char** argv) {
 """
 
 # (line, home, user, windows, expected)
+# (#1264: what a report keeps beyond the home folder: a mount point's label, a UNC path's host, a controller's name)
 CASES = [
     ("-> /home/al/Games/x\n", "/home/al", "al", 0, "-> ~/Games/x\n"),
     ("/home/alice/x /home/al\n", "/home/al", "al", 0, "/home/alice/x ~\n"),
     ("/run/media/al/SD, /var/home/al/x, /media/al/disk, /home/al/.local\n", "/home/al", "al", 0,
-     "/run/media/<user>/SD, /var/home/<user>/x, /media/<user>/disk, ~/.local\n"),
+     "/run/media/<user>/<disk>, /var/home/<user>/x, /media/<user>/<disk>, ~/.local\n"),
+    ("options: the settings file is /mnt/Games/pc-ports/Longshot/longshot_options.ini\n", "/home/al", "al", 0,
+     "options: the settings file is /mnt/<disk>/pc-ports/Longshot/longshot_options.ini\n"),
+    ("fs: mounted content: -> /run/media/al/JanesSSD/Longshot/romfs\n", "/home/al", "al", 0,
+     "fs: mounted content: -> /run/media/<user>/<disk>/Longshot/romfs\n"),
+    ("fs: save dir \\\\NAS-NAME\\share\\Longshot\\saves\n", "/home/al", "al", 0,
+     "fs: save dir \\\\<host>\\share\\Longshot\\saves\n"),
+    ("hid: controller \"Janes DualSense\" (bluetooth)\n", "/home/al", "al", 0,
+     "hid: controller \"<device>\" (bluetooth)\n"),
+    ("saves: al's files in /x/al/saves and /mnt/al/Jane's Games\n", "/home/al", "al", 0,
+     "saves: al's files in /x/<user>/saves and /mnt/<disk>/Jane's Games\n"),
     ("Malice and al, /x/alx/ and vk: al\n", "/home/al", "al", 0, "Malice and al, /x/alx/ and vk: al\n"),
     ("/HOME/AL/x\n", "/home/al", "al", 0, "/HOME/AL/x\n"),
     ("C:\\Users\\John Smith\\Games\\x\n", "C:\\Users\\John Smith", "John Smith", 1, "%USERPROFILE%\\Games\\x\n"),
@@ -217,7 +230,7 @@ def here_checks(exe, tmp):
     else:
         env = env_for("/home/al", "al")
         got = run(exe, ["line"], "[hos Main] saves in /home/al/.local/share/longshot and /run/media/al/SD\n", env)
-        assert got == "[hos Main] saves in ~/.local/share/longshot and /run/media/<user>/SD\n", got
+        assert got == "[hos Main] saves in ~/.local/share/longshot and /run/media/<user>/<disk>\n", got
 
 
 def file_checks(exe, tmp):
@@ -252,7 +265,7 @@ def python_checks(tmp):
     lines.write("compiling /ho")
     assert out.getvalue() == ""   # (whole lines only)
     lines.write("me/al/work/x.c\nlinked /home/al/y and /run/media/al/z\nleft")
-    assert out.getvalue() == "compiling ~/work/x.c\nlinked ~/y and /run/media/<user>/z\n", out.getvalue()
+    assert out.getvalue() == "compiling ~/work/x.c\nlinked ~/y and /run/media/<user>/<disk>\n", out.getvalue()
     lines.close()
     assert out.getvalue().endswith("\nleft")
     home, user, folder, windows = log_redact.who({"USERPROFILE": "C:\\Users\\john.PC", "USERNAME": "john"}, windows=True)

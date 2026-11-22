@@ -17,7 +17,8 @@ Longshot sends nothing about you until you say so. You choose each of these, and
 | **Failed build report** | When a build fails and you press **Send to the team** on the launcher's problem page | The launcher's and the game's versions, your CPU, memory and graphics cards, the build's settings and how far it got, and the last 200 lines of its log | The team only | A year, then deleted |
 | **Performance statistics** | Only while **Send performance statistics** is ticked in the launcher (off by default) | How frames, hitches and movies went on each map (Link's position rounded to 100 units), how each build ended and how long its steps took, with your GPU, driver, CPU, OS and settings | The team, as totals on our dashboards | Totals, 30 days |
 
-Every report has your user name and home folder taken out, on your PC and again on our server. None of them holds a
+Every report has your user name and home folder taken out, and a disk's label, a network share's host and a controller's
+name in it written `<disk>`, `<host>` and `<device>`, on your PC and again on our server. None of them holds a
 user name, an account, an ID, your saves or game files, your key or pad bindings, device names or hardware serials.
 Before you press **Send**, the crash window and the problem page show the whole report as it will be sent. With the
 performance statistics ticked, **Keep a copy of what was sent** keeps each summary in `perf_sent` in the game folder,

@@ -259,7 +259,15 @@ static void who_here(Who *w) {
 static char *redacted(const Who *w, const char *s, size_t n) {   /* (malloc'd) */
     const size_t cap = n * 3 + 64;   /* (each byte at most "<user>" for a name of 2 or more: never longer than 3x and a home) */
     char *out = (char *)malloc(cap);
-    if (out) hos_crash_redact_line(out, cap, s, n, w->home, w->user, w->windows);
+    if (out) {
+        hos_crash_redact_line(out, cap, s, n, w->home, w->user, w->windows);
+        /* (the report's own rules too: this ring is the text Report manually copies and the page's log lines, and the JSON's
+           put_field does the same three on its lines — the two public outputs hold the same line redacted the same way.
+           The microphone's name, which put_field also takes out, needs the options: Report automatically reads them, the
+           manual report does not) */
+        hos_crash_devices_out(out, cap);
+        hos_crash_homes_out(out, cap, w->user);
+    }
     return out;
 }
 
@@ -683,7 +691,8 @@ static char *report_text(const Report *in, size_t *len) {
         put(&b, "None: the game's crash handler wrote no record (it stopped before the game could run, or ended normally).\n\n");
     }
     if (in->log->found) {
-        putf(&b, "### The end of longshot_log.txt\n\nIts last %d lines (the home folder written %s, the user's name <user>):\n\n```\n",
+        putf(&b, "### The end of longshot_log.txt\n\nIts last %d lines (the home folder written %s, the user's name <user>, a "
+                 "mount point's label <disk>, a UNC host <host>, a device <device>):\n\n```\n",
              in->log->count, in->who->windows ? "%USERPROFILE%" : "~");
         for (int i = 0; i < in->log->count; i++) {
             const char *line = in->log->lines[(in->log->next - in->log->count + i + HOS_CRASH_LOG_LINES) % HOS_CRASH_LOG_LINES];

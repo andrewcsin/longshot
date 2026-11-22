@@ -1,6 +1,7 @@
-/* The game's logs written without the player's user name (host/log_redact.c). Players pass longshot_log.txt around, in issues
+/* The game's logs written without the player's identity (host/log_redact.c). Players pass longshot_log.txt around, in issues
    and in chats, so what the game saves holds what a Bug report's copy holds: the home folder written ~ (%USERPROFILE% on
-   Windows) and the user's name as a folder of any path <user>, the rest of each path as it was (gpu/vk/compat/longshot_redact.h).
+   Windows), the user's name as a folder of any path <user>, a mount point's label <disk>, a UNC path's host <host> and a
+   controller's name <device>, the rest of each path as it was (gpu/vk/compat/longshot_redact.h).
    - each line the game and the renderer log (hos_log, hos_log_at, the renderer's logf, hos_fatal) is redacted before it is
      written (host/hos_thread.c hos_vlog);
    - what other code writes to stderr itself (the Vulkan loader, SDL, a printf before the log started) is redacted in the file
@@ -9,8 +10,9 @@
 #pragma once
 #include <stddef.h>
 
-/* line (NUL-terminated) into out (cap bytes, NUL-terminated, cut to fit), the home folder and the user's name out. Safe from
-   any thread; no allocation, no lock after the first call. The length written */
+/* line (NUL-terminated) into out (cap bytes, NUL-terminated, cut to fit), the home folder, the user's name, a mount point's
+   label, a UNC host and a controller's name out. Safe from any thread; no allocation, no lock after the first call. The
+   length written */
 size_t hos_log_redact(char *out, size_t cap, const char *line);
 
 /* The log file at path redacted in place, line by line, once its run has ended (another writer would lose its place). With

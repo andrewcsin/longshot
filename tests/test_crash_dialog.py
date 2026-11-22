@@ -1088,6 +1088,12 @@ esac
            "[hos host] vk: NVIDIA GeForce RTX 3090, Vulkan 1.4, driver 0x9b118180; mesh shaders yes, host memory import yes",
            "[hos host] vk: driver: NVIDIA 580.95.05", "[hos host] report: gpu NVIDIA GeForce RTX 3090, NVIDIA 580.95.05",
            "[hos Main] map: Kokiri Forest", "[hos Main] reading %s/secret.txt" % home,
+           # (#1264: what a report keeps besides the home folder)
+           "[hos host] options: the settings file is /mnt/Games/pc-ports/Longshot-crashtest/longshot_options.ini",
+           "[hos host] fs: mounted content: -> /run/media/private-user/JanesSSD/Longshot/romfs",
+           "[hos host] fs: save dir \\\\NAS-NAME\\share\\Longshot\\saves",
+           "[hos host] hid: controller \"Janes DualSense\" (bluetooth)",
+           "[hos host] audio: output on Janes Speakers (3 devices)",
            "[hos host] CRASH: exception 0xc0000005 (read 0x8, guest 0x8) at %s/Games/longshot+0x1a2b" % home,
            "[hos host] CRASH:   x0 0000000000000001", "[hos host] CRASH: host backtrace: longshot+0x1a2b libc.so.6+0x10")
     for answer, buttons in (("sent", "0,1,0,0"), ("busy", "0,0,1"), ("refused", "0,0")):
@@ -1107,6 +1113,15 @@ esac
         assert report["crash"] == ["CRASH: exception 0xc0000005 (read 0x8, guest 0x8) at longshot+0x1a2b",
                                    "CRASH: host backtrace: longshot+0x1a2b libc.so.6+0x10"], report["crash"]
         assert "[hos Main] reading ~/secret.txt" in report["log_tail"] and "private-user" not in json.dumps(report), report
+        # (#1264: a mount point's label, a UNC path's host and a controller's name leave the posted report too)
+        tail = "\n".join(report["log_tail"])
+        assert "/mnt/<disk>/pc-ports/Longshot-crashtest/longshot_options.ini" in tail, tail
+        assert "/run/media/<user>/<disk>/Longshot/romfs" in tail, tail
+        assert "\\\\<host>\\share\\Longshot\\saves" in tail, tail
+        assert 'controller "<device>" (bluetooth)' in tail, tail
+        assert "audio: output on <device> (3 devices)" in tail, tail
+        for kept in ("/mnt/Games", "JanesSSD", "NAS-NAME", "Janes DualSense", "Janes Speakers", "private-user"):
+            assert kept not in json.dumps(report), (kept, tail)
         assert report["options"] == "ultrawide=1", "the settings, a value only as the menu's rules allow: %r" % report["options"]
         assert got[0][1].split("\n")[-1].startswith("Report automatically|Report manually|Open the log folder|Close"), got[0]
         assert got[1][1].startswith("Longshot: send to the team\n") and "Client: Longshot" in got[1][1] and \
@@ -1137,6 +1152,23 @@ esac
     _, got = game("crash", *log, folder=folder, extra={"CRASH_TEST_CURL": str(curl)})
     assert got[0][1].split("\n")[-1].startswith("Report manually|"), got[0]
     print("PASS: Report automatically: the game's own report shown, Show all of it, Send with curl, the answer, offered once")
+
+    # (#1264) Report manually: the markdown on the clipboard holds the same log lines as the JSON, redacted the same way, and
+    # the links of a mount point, a UNC path and a controller's name are in neither
+    folder = home / "manual-private"
+    folder.mkdir()
+    _, got = game("crash", *log, folder=folder, buttons="0")
+    clip = next((e[1] for e in got if e[0] == "CLIP"), "")
+    assert clip.startswith("Longshot crash report"), clip[:80]
+    assert "/mnt/<disk>/pc-ports/Longshot-crashtest/longshot_options.ini" in clip, clip
+    assert "/run/media/<user>/<disk>/Longshot/romfs" in clip, clip
+    assert "\\\\<host>\\share\\Longshot\\saves" in clip, clip
+    assert 'controller "<device>" (bluetooth)' in clip, clip
+    assert "audio: output on <device> (3 devices)" in clip, clip
+    assert "~/Games/longshot+0x1a2b" in clip, clip
+    for kept in ("/mnt/Games", "JanesSSD", "NAS-NAME", "Janes DualSense", "Janes Speakers", "private-user"):
+        assert kept not in clip, (kept, clip)
+    print("PASS: Report manually copies the same redacted lines as the JSON (mount labels, UNC hosts, device and controller names)")
 
     # Send crash reports automatically (the launcher's choice, longshot_crash.ini send=1): the same report posted with no
     # window at all; a busy server: the window as always, Report automatically still offered

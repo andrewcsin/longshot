@@ -278,7 +278,7 @@ static inline int hos_crash_setting(const char *line, char *key, size_t kcap, ch
     memcpy(value, v, vn), value[vn] = 0;
     return 1;
 }
-/* A line of the log (without its home folder: hos_crash_redact_line first, for what is kept of it) */
+/* A line of the log (redacted first: the window's read_log passes it through redacted()) */
 static inline void hos_crash_log_line(HosCrashLog *f, const char *line) {
     const char *at;
     /* (the stage) */
@@ -527,7 +527,8 @@ static inline size_t hos_crash_message(char *out, size_t cap, int verdict, int s
     const int n = snprintf(out, cap,
                            "%s.\n\nWhat went wrong: %s\n\n%s"
                            "Report manually copies a report to your clipboard (the error, your PC's hardware and the end of the log, "
-                           "with your home folder and user name taken out) and opens Longshot's issue form in your browser, "
+                           "with your home folder, user name, the names of your disks, network shares and controllers taken out) and "
+                           "opens Longshot's issue form in your browser, "
                            "for you to paste it into. %s",
                            headline, hos_crash_cause_text(cause),
                            send ? "Report automatically shows you what would go to the Longshot team, and sends it only when you "
@@ -538,9 +539,9 @@ static inline size_t hos_crash_message(char *out, size_t cap, int verdict, int s
 
 /* ---- privacy: the same rules as the Insert menu's Bug report (gpu/vk/vk_bug_report.cpp redact, value_shown) ---- */
 static inline int hos_crash_sep(char c) { return longshot_redact_sep(c); }
-/* A log line with the home folder written ~ (%USERPROFILE% on Windows) and the user's name as a folder <user>: the menu's
-   redact(), and the game's log as it writes it (host/log_redact.c), one implementation (gpu/vk/compat/longshot_redact.h).
-   The length written (cut to cap) */
+/* A log line with the home folder written ~ (%USERPROFILE% on Windows), the user's name as a folder <user>, a mount point's
+   label <disk>, a UNC path's host <host> and a controller's name <device>: the menu's redact(), and the game's log as it
+   writes it (host/log_redact.c), one implementation (gpu/vk/compat/longshot_redact.h). The length written (cut to cap) */
 static inline size_t hos_crash_redact_line(char *out, size_t cap, const char *line, size_t n, const char *home, const char *user,
                                            int windows) {
     return longshot_redact_line(out, cap, line, n, home, user, windows);

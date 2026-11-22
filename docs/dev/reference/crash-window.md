@@ -63,8 +63,9 @@ press nothing.
 | `client` | Always `"Longshot"` |
 
 **Never sent:** register and memory rows (they hold game memory), key and pad bindings, the microphone's name, hardware
-hashes, audio device names, any file. The user's name and home folder are replaced (`~`, `%USERPROFILE%`, `<user>`);
-the server does it again. After the run, the helper also rewrites its own run's `longshot_log.txt` with the same rule.
+hashes, audio device names, any file. The user's name and home folder are replaced (`~`, `%USERPROFILE%`, `<user>`), a mount
+point's label `<disk>`, a UNC path's host `<host>` and a controller's name `<device>`; the server does it again. After the
+run, the helper also rewrites its own run's `longshot_log.txt` with the same rule.
 
 ## Out of memory (Linux)
 

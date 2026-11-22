@@ -33,13 +33,18 @@ its commands.
   build with the same lift key.
 - **Kept files:** in the checkout's own `work/` (`--work work`), or with `LONGSHOT_KEEP_BUILD_FILES=1`, the lifted C and
   objects stay, so the next build compiles only what changed. In any other work folder, `make_game.py`'s default
-  included, only the last build's objects (and the translation's smaller files) are kept.
+  included, only the last build's objects (and the translation's smaller files) are kept: with them, each back-end and
+  host object's list of the headers it read (`sa/build/obj/*.deps`), so the next update's renderer and host objects come
+  from the object store instead of being compiled again.
 
 ### What builds again
 
 - **An object** is named by its source, flags and the headers it reads (`object_key` in `nx2/build.py`), so a header edit
-  recompiles only the files that include it. `hos_main.c` and `vk_menu.cpp` carry the version, a fingerprint of every
-  source under `host/`, `gpu/` and `nx2/`, so they compile again whenever any of those changes.
+  recompiles only the files that include it. A back-end or host object reads them by its depfile, whose lists the build
+  also keeps beside the object (`*.deps`) when a player's clean-up takes the build folder: the next update asks the
+  object store for the key it holds, whatever builder folder it runs from. `hos_main.c` and `vk_menu.cpp` carry the
+  version, a fingerprint of every source under `host/`, `gpu/` and `nx2/`, so they compile again whenever any of those
+  changes.
 - **The lift** runs again only when its key changes (`lift_key` in `nx2/make_game.py`): the game's code, the
   translator's sources (its Python by code alone: a comment or docstring edit keeps the translation), the HLE functions,
   the hot list, the chunk boundaries, and of the environment only `A64_*`,

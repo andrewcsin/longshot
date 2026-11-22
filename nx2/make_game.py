@@ -2480,6 +2480,7 @@ def lifted_before(work, key):
 KEPT_LIST = "lifted_objects.txt"   # (nx2/build.py's list of the lifted files' object keys, in <work>/sa/gen)
 KEPT_SCHEME = 1   # (that list's format: its first line names it with the lift key, nx2/build.py kept_header)
 KEPT_STALE = 75   # (nx2/build.py's exit status when that list no longer fits the build: the game is translated again. Not 3: abort())
+DEPS_STAMP = ".deps"   # (nx2/build.py's list of the headers a back-end or host object read, beside it in <work>/sa/build/obj)
 
 
 def kept_list_fits(gen, key):
@@ -2513,7 +2514,12 @@ def keep_translation(work, key):
     code_*.c) and the build's outputs. The lift's other files (~130 MB: the headers the objects are keyed by, the runtime tables, the
     image) and build.py's list of the lifted files' object keys stay, with the lift key marked "kept" (kept_before). Returns the
     bytes kept, or None when there is nothing to keep it by (the lift and that list not from this build). A file it cannot remove
-    (Windows: one still held open) is no failed build: the game folder is ready by then. All of sa goes as before, as far as it can"""
+    (Windows: one still held open) is no failed build: the game folder is ready by then. All of sa goes as before, as far as it can
+
+    The objects' dependency stamps (sa/build/obj/*.deps, nx2/build.py DEPS_STAMP) stay with it: a back-end or host object is named
+    by the headers its depfile lists, and the clean-up takes the depfiles (sa/build) with the objects. Without the stamps the next
+    update names every one of them by the whole folders' blob instead, a key the object store does not hold, and compiles them all
+    again (the update that reported "object store: 0 objects from it" and 561 files compiled). A few hundred small files."""
     gen = os.path.join(work, "sa", "gen")
     if not (lifted_before(work, key) or kept_before(work, key)) or not kept_list_fits(gen, key):
         return None
@@ -2521,7 +2527,23 @@ def keep_translation(work, key):
         for f in os.listdir(gen):
             if f.startswith("code_"):
                 os.remove(os.path.join(gen, f))
-        shutil.rmtree(os.path.join(work, "sa", "build"), ignore_errors=True)
+        build = os.path.join(work, "sa", "build")
+        obj_dir, stash = os.path.join(build, "obj"), os.path.join(work, "sa", "build-deps")
+        held = []
+        with contextlib.suppress(OSError):   # (the stamps out of the way, the build gone, the stamps back in place)
+            held = [f for f in os.listdir(obj_dir) if f.endswith(DEPS_STAMP)]
+        if held:
+            with contextlib.suppress(OSError):
+                os.makedirs(stash, exist_ok=True)
+                for f in held:
+                    os.replace(os.path.join(obj_dir, f), os.path.join(stash, f))
+        shutil.rmtree(build, ignore_errors=True)
+        with contextlib.suppress(OSError):
+            if held:
+                os.makedirs(obj_dir, exist_ok=True)
+                for f in os.listdir(stash):
+                    os.replace(os.path.join(stash, f), os.path.join(obj_dir, f))
+                os.rmdir(stash)
         with open(os.path.join(gen, LIFT_KEY), "w") as f:
             f.write(key + "\n" + gen_print(gen) + "\nkept\n")
         kept = 0

@@ -505,6 +505,11 @@ HEADER_EXTS = (".h", ".hpp", ".inc", ".inl", ".def")
 _HEADER_DIGESTS = {}   # (a header's path -> its name and content's sha1, once a run: many files read the same headers)
 DEPFILE_DEPS = b"depfile:"   # (what renderer_deps' dependency text starts with when it comes from a depfile)
 DEPFILE_PENDING = "depfile-pending"   # (the stamp of an object compiled now from a depfile key, until rekey_depfiles keys it)
+# (the depfile's dependency text beside the object, obj.deps, written by rekey_depfiles: it names the headers by their names and
+# contents, so it outlives the paths in the depfile. A player's clean-up lets the build folder go (make_game.py keep_translation)
+# and with it every depfile; without this the next update named each back-end and host object by the whole folders' blob, a key
+# the object store does not hold, and compiled every one of them again at every update)
+DEPS_STAMP = ".deps"
 
 
 def depfile_paths(text):
@@ -541,21 +546,34 @@ def depfile_of(obj):
     return obj[:-2] + ".d" if obj.endswith(".o") else obj + ".d"
 
 
-def renderer_deps(blob, roots, obj):
-    """The headers under roots that obj's last compile read (its depfile), by name and content; blob, the whole folders', when
-    there is no depfile or it names nothing under them. The back end's own objects and the host's"""
-    try:
-        with open(depfile_of(obj), encoding="utf-8", errors="replace") as f:
-            paths = depfile_paths(f.read())
-    except OSError:
-        return blob
+def deps_stamp_of(obj):
+    """The file that keeps the headers the object's last compile read (DEPS_STAMP), beside the object as its depfile is"""
+    return obj + DEPS_STAMP
+
+
+def header_entries(roots, paths):
+    """The headers of paths that are under one of roots, as (the root's place, its path below that root): what names a header
+    whatever folder the builder is in (the AppImage's mount is new at every start, a launcher's tools folder at every update)"""
     tops = [os.path.normcase(os.path.abspath(r)) + os.sep for r in roots]
-    picked = sorted({os.path.normcase(os.path.abspath(p)) for p in paths if p.endswith(HEADER_EXTS)
-                     and os.path.normcase(os.path.abspath(p)).startswith(tuple(tops))})
-    if not picked:
-        return blob
+    found = set()
+    for p in paths:
+        if not p.endswith(HEADER_EXTS):
+            continue
+        q = os.path.normcase(os.path.abspath(p))
+        for i, top in enumerate(tops):
+            if q.startswith(top):
+                found.add((i, os.path.relpath(q, top).replace(os.sep, "/")))
+                break
+    return sorted(found)
+
+
+def deps_digest(roots, entries):
+    """The digest an object's key holds for the headers its compile read: each one's name and content, in entries' order (a
+    header gone since counts as gone, so the key changes and the file is compiled again). One function for a depfile's paths
+    and for the list written beside an object, so the same headers give the same digest in another builder folder"""
     h = hashlib.sha1(b"depfile 1\0", usedforsecurity=False)
-    for path in picked:
+    for i, rel in entries:
+        path = os.path.normcase(os.path.join(roots[i], *rel.split("/")))
         if path not in _HEADER_DIGESTS:
             try:
                 with open(path, "rb") as f:
@@ -564,6 +582,36 @@ def renderer_deps(blob, roots, obj):
                 _HEADER_DIGESTS[path] = os.path.basename(path).encode() + b"\0gone"
         h.update(_HEADER_DIGESTS[path])
     return DEPFILE_DEPS + h.hexdigest().encode()
+
+
+def written_deps(roots, obj):
+    """The entries an object's last compile wrote beside it (deps_stamp_of), when their headers are under roots now"""
+    try:
+        with open(deps_stamp_of(obj), encoding="utf-8") as f:
+            lines = f.read().split("\n")
+    except (OSError, UnicodeDecodeError):
+        return []
+    entries = []
+    for line in lines:
+        place, _, rel = line.strip().partition(" ")
+        if rel and place.isdigit() and int(place) < len(roots):
+            entries.append((int(place), rel))
+    return sorted(set(entries))
+
+
+def renderer_deps(blob, roots, obj):
+    """The headers under roots that obj's last compile read, by name and content: its depfile's when that still names them, else
+    the list the compile wrote beside the object (deps_stamp_of: the paths are below roots, so another builder folder's work
+    folder gives the same digest, and each header is read as it is now). A player's clean-up takes the build folder, depfiles
+    and all, and an update runs from another builder folder, whose paths the depfile's are not under; blob, the whole folders',
+    when there is neither. The back end's own objects and the host's"""
+    try:
+        with open(depfile_of(obj), encoding="utf-8", errors="replace") as f:
+            paths = depfile_paths(f.read())
+    except OSError:
+        paths = []
+    entries = header_entries(roots, paths) or written_deps(roots, obj)
+    return deps_digest(roots, entries) if entries else blob
 
 
 def ngx_library(sdk, linux):
@@ -1633,7 +1681,8 @@ def rekey_depfiles(jobs):
     that vouches for it. An object compiled now is stamped DEPFILE_PENDING by compile_one when its planned key came from the last
     compile's depfile, which may lack a header the new source reads (add an include, take it out, edit the header, put it
     back, and that key names an object built with the old header); one compiled from the folders' blob was cached
-    by that key too, which covers every header. One stamped otherwise is another build's and is left alone"""
+    by that key too, which covers every header. One stamped otherwise is another build's and is left alone. The headers the
+    depfile named stay beside the object (deps_stamp_of), so a work folder a player's clean-up emptied plans the same key"""
     for cc, src, obj, fl, deps in jobs:
         if obj not in DEPFILE_JOBS or not os.path.exists(obj):
             continue
@@ -1646,8 +1695,23 @@ def rekey_depfiles(jobs):
         if old != DEPFILE_PENDING and old != (PLANNED.get((src, obj)) or object_key(src, fl, deps)):
             continue
         blob, roots, extras = DEPFILE_JOBS[obj]
-        key = object_key(src, fl, renderer_deps(blob, roots, obj) + extras)
+        try:
+            with open(depfile_of(obj), encoding="utf-8", errors="replace") as f:
+                depfile = f.read()
+        except OSError:   # (no depfile written: the planned deps were the last compile's own, or the blob)
+            depfile = ""
+        entries = header_entries(roots, depfile_paths(depfile))
+        got = deps_digest(roots, entries) if entries else renderer_deps(blob, roots, obj)
+        key = object_key(src, fl, got + extras)
         cache_put(obj, key)   # (also when it is the planned key: compile_one caches no object by a depfile key)
+        if entries:   # (beside the object: the depfile goes with a player's clean-up, this list stays)
+            with open(deps_stamp_of(obj), "w", encoding="utf-8", newline="\n") as f:
+                f.write("".join("%d %s\n" % e for e in entries))
+        elif depfile:   # (it reads nothing under the roots now: no list to name another build's headers with. No depfile at all is
+            try:        #  an object taken from the store, which keeps the list it was planned by)
+                os.remove(deps_stamp_of(obj))
+            except OSError:
+                pass
         if key != old:
             with open(stamp, "w") as f:
                 f.write(key)

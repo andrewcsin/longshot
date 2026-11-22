@@ -2160,6 +2160,7 @@ void regions_of(const Texture& t, std::vector<VkBufferImageCopy>& r, uint64_t& a
 /// The copy-out's bytes are in place once the GPU finished the recording: write the file under a temp name and
 /// rename it in, so a start cut short never reads a half file.
 void write_file(const Piece& s) {
+    invalidate_mapped(s.alloc, s.bytes);   // (the copy-out wrote them on the GPU: the CPU reads them now)
     const std::string tmp = s.path + ".tmp";
     FILE* f = fopen(tmp.c_str(), "wb");
     if (!f) { st_failed++; return; }
@@ -2218,6 +2219,7 @@ bool load_into(Texture& tex) {
         st_failed++;
         return false;
     }
+    flush_mapped_range(alloc, 0, bytes);   // (the file's bytes, written by the CPU: the copy reads them)
     std::vector<VkBufferImageCopy> r;
     uint64_t at = 0;
     regions_of(tex, r, at);

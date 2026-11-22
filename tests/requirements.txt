@@ -1,6 +1,13 @@
 # pytest for the game-free checks (tests/pytest_longshot.py). tests/run_all.py needs none of these; it runs a pytest
 # module only when pytest is installed (and skips it, or fails it with --strict, when it is not).
-#   python -m pip install -r tests/requirements.txt      (mise run test-deps)
+#   python -m pip install -r tests/requirements.txt      (mise run pytest-deps)
 pytest==9.2.0
 pytest-xdist==3.8.0
 pytest-timeout==2.4.0
+# (what those three need, pinned too: CI installs this file with --no-deps, as it does its other packages)
+iniconfig==2.3.1
+packaging==26.3
+pluggy==1.7.0
+Pygments==2.21.0
+execnet==2.1.2
+colorama==0.4.6 ; sys_platform == "win32"

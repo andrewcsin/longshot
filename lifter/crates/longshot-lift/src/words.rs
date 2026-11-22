@@ -95,11 +95,14 @@ fn words(args: &[String]) -> Result<usize, String> {
         let word = u32::from_str_radix(line.trim(), 16)
             .map_err(|_| format!("{}: line {}: {line:?}", input.display(), i + 1))?;
         let at = pc + 4 * i as u64;
-        let Some(f) = lift::single(word, at) else { continue };
+        let Some(mut f) = lift::single(word, at) else { continue };
         let insn = a64::decode(word).expect("a lifted word decodes");
         if unpredictable(&insn) {
             continue;
         }
+        // (the passes as emit runs them, so that the check covers them too)
+        passes::share_marks(&mut f);
+        passes::simplify(&mut f);
         f.verify().map_err(|e| format!("{word:08x}: {e}"))?;
         module.add(&f);
         let literal = matches!(insn, Insn::LoadStore { addr: Addr::Literal { .. }, .. });

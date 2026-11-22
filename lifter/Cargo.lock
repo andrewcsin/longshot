@@ -79,6 +79,7 @@ dependencies = [
  "image",
  "lift",
  "llvm",
+ "passes",
  "plan",
  "sites",
 ]
@@ -94,6 +95,15 @@ name = "mir"
 version = "0.1.0"
 dependencies = [
  "thiserror",
+]
+
+[[package]]
+name = "passes"
+version = "0.1.0"
+dependencies = [
+ "a64",
+ "mir",
+ "sem",
 ]
 
 [[package]]

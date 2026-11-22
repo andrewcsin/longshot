@@ -445,7 +445,72 @@ pub enum Term {
     },
 }
 
+impl Op {
+    /// The values it reads, for a pass to rewrite.
+    pub fn operands_mut(&mut self) -> Vec<&mut Value> {
+        match self {
+            Op::Const { .. } | Op::Get(_) | Op::Fence | Op::Clrex | Op::Counter | Op::Call { .. } | Op::Svc { .. } => {
+                Vec::new()
+            }
+            Op::Set(_, v) | Op::Un(_, v) | Op::Cast(_, _, v) => vec![v],
+            Op::Bin(_, a, b) | Op::Cmp(_, a, b) => vec![a, b],
+            Op::Select(c, a, b) => vec![c, a, b],
+            Op::Load { addr, .. } | Op::Mark { addr, .. } | Op::Ldxr { addr, .. } | Op::Ldxp { addr, .. } => vec![addr],
+            Op::Store { addr, value, .. } | Op::AtomicRmw { addr, value, .. } | Op::Stxr { addr, value, .. } => {
+                vec![addr, value]
+            }
+            Op::CmpXchg { addr, expected, new } => vec![addr, expected, new],
+            Op::Stxp { addr, lo, hi, .. } => vec![addr, lo, hi],
+            Op::CallIndirect { target, .. } => vec![target],
+        }
+    }
+
+    /// The values it reads.
+    pub fn operands(&self) -> Vec<Value> {
+        self.clone().operands_mut().into_iter().map(|v| *v).collect()
+    }
+
+    /// Whether it does nothing but make its value (a pass may drop it when nothing reads it). A plain load is one: the
+    /// guest reads memory it may read.
+    pub fn is_pure(&self) -> bool {
+        matches!(
+            self,
+            Op::Const { .. }
+                | Op::Get(_)
+                | Op::Bin(..)
+                | Op::Un(..)
+                | Op::Cmp(..)
+                | Op::Select(..)
+                | Op::Cast(..)
+                | Op::Load { order: None, .. }
+        )
+    }
+
+    /// Whether the guest state goes to the context and back across it (a call, an SVC): every location is read
+    /// there, and may have changed after.
+    pub fn exposes_state(&self) -> bool {
+        matches!(self, Op::Call { .. } | Op::CallIndirect { .. } | Op::Svc { .. })
+    }
+}
+
 impl Term {
+    /// The value it reads, if any, for a pass to rewrite.
+    pub fn operand_mut(&mut self) -> Option<&mut Value> {
+        match self {
+            Term::Branch { cond: v, .. } | Term::Switch { value: v, .. } | Term::IndirectJump(v) => Some(v),
+            Term::Jump(_) | Term::Return | Term::Trap { .. } => None,
+        }
+    }
+
+    /// Whether the guest state leaves the function by it (to the caller, another function, the host): every location
+    /// is read there. A jump to one of the function's blocks keeps it.
+    pub fn exposes_state(&self) -> bool {
+        match self {
+            Term::Return | Term::IndirectJump(_) | Term::Trap { .. } | Term::Switch { .. } => true,
+            Term::Jump(_) | Term::Branch { .. } => self.edges().iter().any(|e| !matches!(e.to, Dest::Block(_))),
+        }
+    }
+
     /// The edges it leaves by.
     pub fn edges(&self) -> Vec<Edge> {
         match self {
@@ -539,6 +604,31 @@ impl Function {
         self.insts.push(Inst { op, ty });
         self.blocks[b.0 as usize].insts.push(v);
         v
+    }
+
+    /// A new instruction in no block yet, its type worked out as [`Function::push`]'s: a pass places it with
+    /// [`Function::set_insts`].
+    pub fn detached(&mut self, op: Op) -> Value {
+        let ty = self.result_type(&op);
+        let v = Value(self.insts.len() as u32);
+        self.insts.push(Inst { op, ty });
+        v
+    }
+
+    /// Block `b`'s instructions replaced by `insts`, in that order (a pass's rewrite of it; [`Function::verify`]
+    /// checks that each is defined before its uses).
+    pub fn set_insts(&mut self, b: BlockId, insts: Vec<Value>) {
+        self.blocks[b.0 as usize].insts = insts;
+    }
+
+    /// The op that defines `v`, for a pass to rewrite (its type stays: a rewrite keeps the value's type).
+    pub fn op_mut(&mut self, v: Value) -> &mut Op {
+        &mut self.insts[v.0 as usize].op
+    }
+
+    /// Block `b`'s terminator, for a pass to rewrite.
+    pub fn term_mut(&mut self, b: BlockId) -> Option<&mut Term> {
+        self.blocks[b.0 as usize].term.as_mut()
     }
 
     /// Ends block `b` with `term`.

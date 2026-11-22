@@ -8,7 +8,7 @@
 //! Needs llvm-mc: the one `LLVM_MC` names, which must run (tests/test_lifter.py sets it), else the one on PATH; with
 //! neither, the check says so and passes. `LIFTER_WORDS=<n>` sets the words per group (default 40000).
 
-use a64::{Insn, decode, print::print};
+use a64::{Insn, decode};
 use std::collections::{BTreeMap, HashSet};
 use std::io::Write;
 use std::process::{Command, Stdio};
@@ -166,7 +166,7 @@ fn matches_llvm_mc() {
             continue;
         }
         compared += 1;
-        let ours = insn.as_ref().map(print);
+        let ours = insn.as_ref().map(Insn::to_string);
         let ok = match (&insn, &ours, &theirs) {
             (None, None, None) => true,
             (Some(i), Some(o), Some(t)) => o == t || tolerated(i, o, t) || later_architecture(Some(i), t),

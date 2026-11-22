@@ -3,7 +3,9 @@
 Run the real strip helpers with synthetic UV transforms and reveal values. Every
 point in an unchanged ornament must sample the same animated material as before
 the split; the connecting strip may grow, but must meet both neighbours without
-a material-coordinate seam. No game file is read.
+a material-coordinate seam. Generated coordinates also depend on pane and texture
+sizes, before their separate transform: slicing UV corners alone cannot change
+that path. No game file is read.
 
 python -I -B tests/test_title_card_reveal.py [--cc gcc]
 """
@@ -38,6 +40,13 @@ static float sample(const unsigned char *p, unsigned offset, unsigned component,
                    title_float(p + offset + component * 4 + 24) * x;
     return top * (1 - y) + bottom * y;
 }
+static float generated(const unsigned char *p, unsigned matrix, unsigned size, unsigned component, float x, float y) {
+    x = .5f + (x - .5f) * title_float(p + 0xb0) / title_float(p + size);
+    y = .5f + (y - .5f) * title_float(p + 0xb4) / title_float(p + size + 4);
+    unsigned row = matrix + component * 8;
+    return title_float(p + row) * x + title_float(p + row + 4) * y +
+           title_float(p + matrix + 16 + component * 4);
+}
 int main(void) {
     const unsigned uv[] = {0xc0, 0x110, 0x150};
     const float widths[] = {600, 640, 672};
@@ -54,6 +63,14 @@ int main(void) {
         /* Synthetic animated transforms: different scale, direction, rotation
            and offset in each channel. The material's clock/opacity is untouched. */
         title_put(original + 0x20, phases[phase]);
+        title_put(original + 0xb0, 1920); title_put(original + 0xb4, 1080);
+        for (unsigned k = 0; k < 2; k++) {
+            unsigned size = k ? 0x190 : 0x108, matrix = k ? 0x170 : 0x130;
+            title_put(original + size, k ? 768 : 512);
+            title_put(original + size + 4, k ? 384 : 256);
+            float srt[] = {1.1f + phases[phase], -.4f, .3f, .8f, phases[phase], -.2f};
+            memcpy(original + matrix, srt, sizeof srt);
+        }
         for (unsigned k = 0; k < 3; k++) for (unsigned v = 0; v < 4; v++) {
             float x = (float)(v & 1), y = (float)(v >> 1);
             if (!k) { if (right) x = 1 - x; if (bottom) y = 1 - y; }
@@ -70,6 +87,7 @@ int main(void) {
             for (unsigned b = 0; b < sizeof original; b++) {
                 int changed = (b >= 0x40 && b < 0x70);
                 for (unsigned k = 0; k < 3; k++) changed |= b >= uv[k] && b < uv[k] + 32;
+                changed |= (b >= 0x130 && b < 0x148) || (b >= 0x170 && b < 0x188);
                 if (!changed) assert(strips[i][b] == original[b]);
             }
             for (int ix = 0; ix <= 16; ix++) for (int iy = 0; iy <= 4; iy++) {
@@ -78,6 +96,9 @@ int main(void) {
                 for (unsigned k = 0; k < 3; k++) for (unsigned component = 0; component < 2; component++)
                     near(sample(strips[i], uv[k], component, x, y),
                          sample(original, uv[k], component, old_x, y));
+                for (unsigned k = 0; k < 2; k++) for (unsigned component = 0; component < 2; component++)
+                    near(generated(strips[i], k ? 0x170 : 0x130, k ? 0x190 : 0x108, component, x, y),
+                         generated(original, k ? 0x170 : 0x130, k ? 0x190 : 0x108, component, old_x, y));
             }
         }
         for (int i = 0; i < 2; i++) for (unsigned k = 0; k < 3; k++)

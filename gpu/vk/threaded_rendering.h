@@ -30,14 +30,18 @@
 // left CPUs of 6 to 11 cores without SMT serial and counted a 4-core, 8-thread CPU (a Steam Deck) as 8: it is 4 here.
 //
 // That table is from before the threads were rewritten (#1763, 20 Nov) and before the recorder took whole parts, ended and
-// submitted them, and slept after a short spin instead of spinning (#1866, 21 Nov). On that code (22 Nov 2026, main dd5ffe6a; a Ryzen 7 5700X3D,
-// 8 cores / 16 threads, held to 4 of its cores by the process's affinity mask: masks of an 8-core CPU, not 4-core CPUs; an
-// RX 9070 XT on AMD's 26.11.2; Hyrule Field turning, uncapped) the recorder thread beside the render thread was the faster
-// on 4 cores, with and without their SMT siblings, and no tier is left for the render thread alone:
+// submitted them, and slept after a short spin instead of spinning (#1866, 21 Nov). On that code (22 Nov 2026, main
+// dd5ffe6a; a Ryzen 7 5700X3D, 8 cores / 16 threads, held to 4 of its cores by the process's affinity mask: masks of an
+// 8-core CPU, not 4-core CPUs; an RX 9070 XT on AMD's 26.11.2; Hyrule Field turning, uncapped; three alternating pairs,
+// medians, a diagnostic result) the recorder thread beside the render thread was the faster on 4 cores, with and without
+// their SMT siblings, and no tier is left for the render thread alone:
 //
-//   mask                   the render thread alone          the render thread and the recorder thread
-//   4 cores, 8 threads     64.7 / 64.5 fps, p99 22-25 ms    77.5 / 77.1 fps, p99 18 ms
-//   4 cores, 4 threads     77.9 / 80.9 fps, p99 18 ms       86.3 / 87.2 fps, p99 17-19 ms
+//   mask                   the render thread alone      the render thread and the recorder thread
+//   4 cores, 8 threads     64.6 fps, p99 23.1 ms        78.7 fps, p99 18.6 ms
+//   4 cores, 4 threads     78.7 fps, p99 18.9 ms        89.2 fps, p99 16.1 ms
+//
+// Real 4-core CPUs (their own cache, no idle cores beside them for the driver and the system) and the Steam Deck are to be
+// measured.
 //
 // The recorder thread was taken out once (19 Nov 2026) and is back, from 4 cores since 22 Nov: without it the render thread
 // alone makes every one of the driver's calls, and on AMD's drivers (about twice NVIDIA's CPU time a call) the market's
@@ -66,8 +70,8 @@ enum { AUTO = 0, ON = 1, OFF = 2 };   // (the row's values, in V-Sync's order: A
 constexpr bool kAutoEnabled = true;
 /// (longshot) Auto's tier, in physical cores the process may run on (the game's own threads, the render thread and the
 /// recorder beside one another): from kAutoCores the render thread and the recorder thread (on 4 cores 67.6 / 67.9 fps with
-/// the render thread alone against 65.5 / 65.0 serial, 18 Nov; the recorder thread beside it +19 % on 4 cores of 8 threads and
-/// +9 % on 4 of 4, 22 Nov, the table above)
+/// the render thread alone against 65.5 / 65.0 serial, 18 Nov; the recorder thread beside it +22 % on a mask of 4 cores and 8
+/// threads and +13 % on 4 of 4, 22 Nov, the table above)
 constexpr unsigned kAutoCores = 4;
 
 enum class Why {

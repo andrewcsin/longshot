@@ -121,7 +121,7 @@ int main(int argc, char** argv) {
         else if (mode == "mirror_pending") pool.mstate = Pool::MIRROR_WANTED;
         else if (mode == "mirror_on") pool.mstate = Pool::MIRROR_ON;
         else if (mode == "left_out") {
-            // a 2 MB binding the CPU does not read, but for 64 KB in its middle and the page at its start that it shares
+            // a 2 MB binding with a CPU-used edge page and 64 KB in its middle
             pool.mstate = Pool::MIRROR_ON, guest = gpu = pool.lo + 4096, size = 2u << 20;
             wb_left_out = true, wb_kept = {{guest, guest + 4096}, {guest + (1u << 20), guest + (1u << 20) + 65536}};
         }
@@ -147,9 +147,9 @@ int main(int argc, char** argv) {
                         writebacks[1].hi == ref.offset + (1u << 20) + 65536, "the kept ranges are not written back");
                 if (arrived_on) {
                     // the bug: told of the whole binding, a texture over it was uploaded again from memory the write never reached
-                    require(texture_told.size() == 1 && texture_told[0].first == gpu + (1u << 20) && texture_told[0].second == 65536,
-                            "a binding whose write-back is left out: the textures must be told of what is written back alone "
-                            "(not the whole binding, not its edge page)");
+                    require(texture_told.size() == 2 && texture_told[0].first == gpu && texture_told[0].second == 4096 &&
+                            texture_told[1].first == gpu + (1u << 20) && texture_told[1].second == 65536,
+                            "the textures must be told of both kept ranges, including the used edge page");
                     require(left_out_bytes == size, "the binding left out is not counted");
                 } else {
                     require(texture_told.size() == 1 && texture_told[0].first == gpu && texture_told[0].second == size,

@@ -51,11 +51,8 @@ def check_source():
     success = block(touch, "if (up_ok) {")
     dirty = block(success, "if (gpu_dirty) {")
     failure = block(touch, "} else {\n        // (longshot) a BC3 image")
-    # (RX_VK_UPLOAD_ARRIVED: a write over a part of a drawn picture is seen and not taken, before any upload: the third place)
-    left = block(touch, "if (upload_arrived_on() && gpu_dirty_found && tex->gpu_written && arrived_over_part(*tex, seen_before)) {")
     if "tex->gpu_wrote_seen = gpu_dirty;" not in dirty or \
-            "tex->gpu_wrote_seen = gpu_dirty_found;" not in left or \
-            touch.count("tex->gpu_wrote_seen =") != 3 or \
+            touch.count("tex->gpu_wrote_seen =") != 2 or \
             "tex->gpu_wrote_seen = seen_before;" not in failure:
         raise SystemExit("a failed upload must leave the write available for a retry")
     for needle in ("gpu_wrote.newest(lo, hi, tex.gpu_written ? tex.id : 0)", "newest <= tex.gpu_wrote_seen"):

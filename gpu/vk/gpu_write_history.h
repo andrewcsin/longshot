@@ -36,8 +36,8 @@ class GpuWriteHistory {
     struct Image {
         uint64_t end = 0, first_write = 0;
         Position draw{}, write{};
-        // What the writes after its draw cover of it: merged, max_parts at most.
-        std::vector<std::pair<uint64_t, uint64_t>> wr;
+        // Exact ranges after the draw, kept by submission until taken.
+        std::map<uint64_t, std::vector<std::pair<uint64_t, uint64_t>>> wr;
     };
     using ImageKey = std::pair<uint64_t, uint32_t>;  // storage start, live texture id
     struct ImageIndex {
@@ -55,7 +55,6 @@ class GpuWriteHistory {
         if (size <= (256ull << 20)) return 2;
         return 3;
     }
-    static constexpr std::size_t max_parts = 8;
     bool parts_on = false;
     static void add_part(std::vector<std::pair<uint64_t, uint64_t>>& v, uint64_t a, uint64_t b) {
         if (a >= b) return;
@@ -67,13 +66,6 @@ class GpuWriteHistory {
             it->first = std::min(it->first, a), it->second = std::max(it->second, b);
             auto next = std::next(it);
             while (next != v.end() && next->first <= it->second) it->second = std::max(it->second, next->second), next = v.erase(next);
-        }
-        while (v.size() > max_parts) {
-            std::size_t best = 0;
-            for (std::size_t i = 1; i + 1 < v.size(); i++)
-                if (v[i + 1].first - v[i].second < v[best + 1].first - v[best].second) best = i;
-            v[best].second = v[best + 1].second;
-            v.erase(v.begin() + (std::ptrdiff_t)best + 1);
         }
     }
     void note_images(uint64_t lo, uint64_t hi, const Position& write) {
@@ -89,7 +81,7 @@ class GpuWriteHistory {
                 const auto value = std::get<0>(write);
                 if (image.draw < write && (!image.first_write || value < image.first_write))
                     image.first_write = value;
-                if (parts_on && image.draw < write) add_part(image.wr, std::max(lo, it->first.first), std::min(hi, image.end));
+                if (parts_on && image.draw < write) add_part(image.wr[value], std::max(lo, it->first.first), std::min(hi, image.end));
             }
         }
     }
@@ -148,7 +140,7 @@ public:
         if (draw < image.draw) return;  // an earlier segment recorded on a later worker
         image.draw = draw;
         image.first_write = image.write > draw ? std::get<0>(image.write) : 0;
-        if (!image.first_write) image.wr.clear();
+        image.wr.erase(image.wr.begin(), image.write > draw ? image.wr.lower_bound(value) : image.wr.upper_bound(value));
     }
     void forget(uint32_t id, uint64_t lo, uint64_t hi) {
         if (id && lo < hi) images[size_class(hi - lo)].ranges.erase({lo, id});
@@ -209,7 +201,13 @@ public:
             const auto& ranges = images[size_class(hi - lo)].ranges;
             auto it = ranges.find({lo, drawn_id});
             if (it == ranges.end() || it->second.wr.empty()) return false;
-            for (const auto& r : it->second.wr)
+            std::vector<std::pair<uint64_t, uint64_t>> ranges_done;
+            for (const auto& [value, parts] : it->second.wr) {
+                if (value > completed) break;
+                if (value <= seen) continue;
+                for (const auto& r : parts) add_part(ranges_done, r.first, r.second);
+            }
+            for (const auto& r : ranges_done)
                 if (r.first < hi && r.second > lo) out.push_back({std::max(lo, r.first), std::min(hi, r.second)});
             return !out.empty();
         }
@@ -231,8 +229,10 @@ public:
         auto it = ranges.find({lo, id});
         if (it == ranges.end()) return;
         auto& image = it->second;
-        if (std::get<0>(image.write) > found) image.first_write = std::get<0>(image.write);
-        else image.first_write = 0, image.wr.clear();
+        image.wr.erase(image.wr.begin(), image.wr.upper_bound(found));
+        if (parts_on) image.first_write = image.wr.empty() ? 0 : image.wr.begin()->first;
+        else if (std::get<0>(image.write) > found) image.first_write = std::get<0>(image.write);
+        else image.first_write = 0;
     }
 
     uint64_t newest(uint64_t lo, uint64_t hi, uint32_t drawn_id = 0) const {

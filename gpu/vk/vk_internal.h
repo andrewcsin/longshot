@@ -479,7 +479,6 @@ uint64_t memory_generation();
 bool memory_written_since(uint64_t guest, uint64_t size, uint64_t gen);
 /// RX_VK_UPLOAD_ARRIVED (vk_texture.cpp, above gpu_wrote_into)
 bool upload_arrived_on();
-bool memory_page_gpu_last(uint64_t guest);   // (the page's newest stamp is a GPU write's own, not a CPU write)
 void upload_arrived_left_out(uint64_t bytes);   // (a written binding whose write-back is left out: not told whole)
 void memory_stamp(uint64_t guest, uint64_t size);   // a write the watch does not see (GPU writes, host writes)
 /// The page runs of [guest, guest + size) written after gen, as byte ranges from guest (appended to out)

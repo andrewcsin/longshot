@@ -638,8 +638,7 @@ GpuWriteHistory gpu_wrote;
 std::mutex gpu_wrote_mu;
 // (longshot, RX_VK_UPLOAD_ARRIVED: the log's counts)
 struct ArrivedStats {
-    std::atomic<uint64_t> echo_n{0}, echo_bytes{0}, echo_kept{0}, part_n{0}, part_bytes{0}, part_of{0}, whole_n{0}, kept_drawn{0},
-        left_n{0}, left_bytes{0}, bindings{0}, binding_bytes{0};
+    std::atomic<uint64_t> part_n{0}, part_bytes{0}, part_of{0}, whole_n{0}, kept_drawn{0}, bindings{0}, binding_bytes{0};
 };
 ArrivedStats arrived_stats;
 }  // namespace
@@ -3568,9 +3567,7 @@ void rewrites_frame() {   // (once a texture frame)
 }  // namespace
 
 // (longshot, RX_VK_UPLOAD_ARRIVED: defined above gpu_wrote_into)
-uint64_t arrived_drop_echo(const Texture& tex, Ranges& dirty);
 bool arrived_parts(const Texture& tex, uint64_t seen, Ranges& out);
-bool arrived_over_part(const Texture& tex, uint64_t seen);
 void arrived_taken(const Texture& tex, uint64_t found);
 void arrived_report();
 Texture* texture_touch(Texture* tex, bool for_sampling) {
@@ -3585,13 +3582,14 @@ Texture* texture_touch(Texture* tex, bool for_sampling) {
     // GPU's contents, and MKW's font cache is cleared on the GPU with its glyphs written by the CPU as text appears
     // (the menus were missing every letter added later). Only whole pages of its storage: a write to another variable
     // sharing an edge page once re-uploaded garbage over a drawn LUT (the rainbow sky). Opt-in (RX_VK_CPU_OVER_GPU=1): transient render targets share memory the CPU writes for other things, and took that over their texels, and the menus' letters stayed missing with it.
-    if (tex->gpu_written && !tex->released) {
+    if (tex->gpu_written && !tex->released && !gpu_wrote_into(*tex)) {
         // (longshot) and a texture the GPU only cleared: the game's font cache, whose letters the CPU writes as text appears. Its menu text
         // went missing at random (Longshot issues 40 and 44), whenever the clear reached the image first
         static const bool take = env_on("RX_VK_CPU_OVER_GPU");
         if ((!take && !tex->only_cleared) || tex->checked_epoch == epoch) return tex;
         tex->checked_epoch = epoch;
         static thread_local Ranges cpu, inner;
+        const uint64_t gen = memory_generation();
         if (!texture_dirty(*tex, std::max(tex->upload_gen, tex->gpu_gen), cpu)) return tex;
         const uint64_t first = (0x1000 - (tex->gpu & 0xFFF)) & 0xFFF;
         const uint64_t last = ((tex->gpu + tex->guest_size) & ~0xFFFull) - tex->gpu;
@@ -3601,7 +3599,6 @@ Texture* texture_touch(Texture* tex, bool for_sampling) {
             const uint64_t a = std::max<uint64_t>(r.first, first), b = std::min<uint64_t>(r.second, last);
             if (a < b) inner.push_back({a, b}), bytes += b - a;
         }
-        const uint64_t gen = memory_generation();
         if (!inner.empty() && upload(*tex, &inner)) {
             static int logged;
             if (logged++ < 20)
@@ -3638,15 +3635,7 @@ Texture* texture_touch(Texture* tex, bool for_sampling) {
     // (a buffer the GPU wrote over its storage, done since: all of it again; the tiles of MKW's terrain are filled so
     // and stayed the flat placeholder they were made with)
     const uint64_t seen_before = tex->gpu_wrote_seen;   // (put back if the upload fails: the write is still to be taken)
-    uint64_t gpu_dirty_found = tex->uploaded ? gpu_wrote_into(*tex) : 0;
-    if (upload_arrived_on() && gpu_dirty_found && tex->gpu_written && arrived_over_part(*tex, seen_before)) {
-        // (longshot, RX_VK_UPLOAD_ARRIVED: not its own. Another object's write over a part of a drawn picture: it stays)
-        tex->gpu_wrote_seen = gpu_dirty_found;   // (seen, and not taken)
-        arrived_taken(*tex, gpu_dirty_found);
-        arrived_stats.left_n++, arrived_stats.left_bytes += tex->guest_size;
-        gpu_dirty_found = 0;
-    }
-    const uint64_t gpu_dirty = gpu_dirty_found;
+    const uint64_t gpu_dirty = tex->uploaded ? gpu_wrote_into(*tex) : 0;
     const bool partial = !gpu_dirty && tex->uploaded && !tex->gpu_written && !tex->released;
     // (a texture the GPU drew and the game finalized: only what the CPU wrote since then. Its memory never got the
     // GPU's texels, and a write before (another variable in the same page) re-uploaded garbage over a drawn LUT:
@@ -3660,20 +3649,11 @@ Texture* texture_touch(Texture* tex, bool for_sampling) {
                  "%llu)", tex->id, (unsigned long long)tex->gpu, tex->width, tex->height, tex->layers, tex->nvn_format,
                  (unsigned long long)frame_no, (unsigned long long)tex->last_written);
     }
+    // Page generations are collected on the replay thread. Do not acknowledge a
+    // write collected after this snapshot, even if the scan has passed its page.
+    const uint64_t gen = memory_generation();
     if (tex->uploaded && !gpu_dirty && !texture_dirty(*tex, since, dirty)) return tex;
     bool gpu_part = false;   // (a GPU write taken as its written ranges, not as the whole texture)
-    if (upload_arrived_on() && tex->uploaded && !gpu_dirty) {
-        // (longshot, RX_VK_UPLOAD_ARRIVED: not newer. The echo: a GPU write's own page stamps are not a CPU write)
-        uint64_t named = 0;
-        for (const auto& r : dirty) named += r.second - r.first;
-        const uint64_t dropped = arrived_drop_echo(*tex, dirty);
-        if (dirty.empty()) {
-            arrived_stats.echo_n++, arrived_stats.echo_bytes += named;
-            tex->upload_gen = memory_generation();   // (seen; a CPU write after this is newer and is taken)
-            return tex;
-        }
-        if (dropped) arrived_stats.echo_kept++;
-    }
     if (upload_arrived_on() && gpu_dirty && tex->uploaded && tex->levels == 1 && tex->layers == 1 && tex->depth <= 1 &&
         !tex->sparse && !tex->astc && !tex->bc) {
         // (longshot, RX_VK_UPLOAD_ARRIVED: only where the write reached memory, and what the CPU wrote besides: the upload
@@ -3681,7 +3661,6 @@ Texture* texture_touch(Texture* tex, bool for_sampling) {
         static thread_local Ranges part;
         if (arrived_parts(*tex, seen_before, part)) {
             texture_dirty(*tex, since, dirty);
-            arrived_drop_echo(*tex, dirty);
             dirty.insert(dirty.end(), part.begin(), part.end());
             std::sort(dirty.begin(), dirty.end());
             size_t k = 0;
@@ -3696,7 +3675,6 @@ Texture* texture_touch(Texture* tex, bool for_sampling) {
         }
     }
     if (upload_arrived_on() && gpu_dirty && !gpu_part) arrived_stats.whole_n++;
-    const uint64_t gen = memory_generation();
     // (storage render targets took last, which the CPU has not written since: nothing to upload, the memory holds
     // nothing the GPU's images did not replace. The game's transient heaps move with the dynamic resolution, and a
     // render target sampled before it is rendered at its new address (the culling reads last frame's shadow map)
@@ -4778,7 +4756,7 @@ bool texture_touch_quick(Texture* tex, bool for_sampling) {
     tex->last_frame = frame_no;   // (the same values whichever thread stores them)
     tex->last_value = rec_value;
     if (!for_sampling) return true;
-    if (tex->gpu_written && !tex->released && !tex->only_cleared) return true;
+    if (tex->gpu_written && !tex->released && !tex->only_cleared) return !gpu_wrote_into(*tex);
     return tex->uploaded && tex->checked_epoch == epoch;
 }
 void texture_gpu_wrote(uint64_t gpu, uint64_t size) {
@@ -4808,19 +4786,14 @@ void texture_gpu_wrote(uint64_t gpu, uint64_t size) {
 }
 // ---- (longshot) RX_VK_UPLOAD_ARRIVED: a texture is uploaded from guest memory only where memory holds newer data of its own ----
 // A buffer the GPU writes over a texture's storage has the texture uploaded again from guest memory (texture_touch), which
-// brought back old bytes over a picture the GPU had drawn since. Checked in the three places memory was taken for newer, or
-// for the texture's, when it was not:
-//  - not newer: the write's own page stamps read as a CPU write, "the echo" (arrived_drop_echo);
+// brought back old bytes over a picture the GPU had drawn since.
 //  - newer only where the write reached memory: a binding the CPU does not read is not written back (RX_VK_WB_MAX_KB), and
 //    the textures were told of all of it before that was decided (gpu_buffer_bind; arrived_parts);
-//  - not its own: another object's write over a part of a drawn picture, whose memory the game shares (arrived_over_part).
-//    A write over all of it is the texture filled through a buffer, and is taken as before.
+// GPU page stamps cannot be filtered: an earlier CPU write on the same page may still need uploading.
 bool upload_arrived_on() {
     static const bool v = [] {
         const bool on = env_on_or("RX_VK_UPLOAD_ARRIVED", 1);
-        logf(on ? "vk: a texture is uploaded from guest memory only where memory holds newer data of its own: not for a GPU "
-                  "write's page stamps, not for a write that is not written back, not a drawn picture for a write over a part "
-                  "of it (RX_VK_UPLOAD_ARRIVED=0: for every GPU write over it, whole, as before)"
+        logf(on ? "vk: texture buffer writes are reported only where written back (RX_VK_UPLOAD_ARRIVED=0: report the whole binding)"
                 : "vk: RX_VK_UPLOAD_ARRIVED=0: a texture is uploaded again whole for every GPU write over its storage, as before");
         return on;
     }();
@@ -4836,36 +4809,10 @@ void arrived_report() {
     const auto n = [](const std::atomic<uint64_t>& a) { return (unsigned long long)a.load(std::memory_order_relaxed); };
     const auto mb = [](const std::atomic<uint64_t>& a) { return a.load(std::memory_order_relaxed) / 1048576.0; };
     const ArrivedStats& a = arrived_stats;
-    logf("vk: upload arrived, up to present %llu: %llu written bindings not written back, not told whole (%.0f MB); the echo: %llu "
-         "checks found only the GPU's own page stamps and uploaded nothing (%.1f MB named), %llu went on with pages the CPU wrote; a "
-         "GPU write found: %llu refreshed in part (%.1f of %.1f MB), %llu whole; %llu of the part refreshes left a drawn picture the "
-         "GPU's; %llu times a drawn picture was left as it is for a write over a part of it (%.1f MB not uploaded)",
-         (unsigned long long)frame_no, n(a.bindings), mb(a.binding_bytes), n(a.echo_n), mb(a.echo_bytes), n(a.echo_kept), n(a.part_n),
-         mb(a.part_bytes), mb(a.part_of), n(a.whole_n), n(a.kept_drawn), n(a.left_n), mb(a.left_bytes));
-}
-/// Takes out of `dirty` (ranges within the texture) the pages whose newest stamp is a GPU write's own; the bytes taken out
-uint64_t arrived_drop_echo(const Texture& tex, Ranges& dirty) {
-    static thread_local Ranges out;
-    out.clear();
-    uint64_t dropped = 0;
-    for (const auto& r : dirty) {
-        uint64_t run = 0;
-        bool in = false;
-        for (uint64_t off = r.first; off < r.second;) {
-            const uint64_t g = host->gpu_guest(tex.gpu + off);
-            const uint64_t end = std::min<uint64_t>(r.second, off + (0x1000 - ((g ? g : tex.gpu + off) & 0xFFF)));
-            if (g && memory_page_gpu_last(g)) {
-                if (in) out.push_back({run, off}), in = false;
-                dropped += end - off;
-            } else if (!in) {
-                run = off, in = true;
-            }
-            off = end;
-        }
-        if (in) out.push_back({run, r.second});
-    }
-    dirty.swap(out);
-    return dropped;
+    logf("vk: upload arrived, up to present %llu: %llu written bindings not written back, not told whole (%.0f MB); "
+         "%llu refreshed in part (%.1f of %.1f MB), %llu whole; %llu part refreshes kept a drawn picture",
+         (unsigned long long)frame_no, n(a.bindings), mb(a.binding_bytes), n(a.part_n), mb(a.part_bytes), mb(a.part_of),
+         n(a.whole_n), n(a.kept_drawn));
 }
 /// The ranges within the texture that the GPU write gpu_wrote_into found covers; false: not known
 bool arrived_parts(const Texture& tex, uint64_t seen, Ranges& out) {
@@ -4874,14 +4821,6 @@ bool arrived_parts(const Texture& tex, uint64_t seen, Ranges& out) {
     if (!gpu_wrote.parts_since(lo, hi, seen, tex.gpu_written ? tex.id : 0, out)) return false;
     for (auto& r : out) r.first -= lo, r.second -= lo;
     return true;
-}
-/// The GPU write found for a drawn picture covers a part of it only (not known: no, it is taken whole)
-bool arrived_over_part(const Texture& tex, uint64_t seen) {
-    static thread_local Ranges part;
-    if (!arrived_parts(tex, seen, part)) return false;
-    uint64_t covered = 0;
-    for (const auto& r : part) covered += r.second - r.first;
-    return covered < tex.guest_size;
 }
 void arrived_taken(const Texture& tex, uint64_t found) {
     std::lock_guard lk(gpu_wrote_mu);

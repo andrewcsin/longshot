@@ -2,7 +2,8 @@
 
 - the shared rule: the home folder as a whole is ~ (%USERPROFILE% on Windows), the user's name as a folder of any path <user>,
   a mount point's label <disk> (/mnt/<label>, /run/media/<user>/<label>, /media/<user>/<label>), the host of a UNC path <host>
-  (\\\\NAS-NAME\\share) and the name a player gave their controller <device> (controller "<name>"); and the rest of each path
+  (\\\\NAS-NAME\\share, and right after an arrow, a colon or a pipe with no space) and the name a player gave their controller
+  <device> (controller "<name>"); and the rest of each path
   stays: names with spaces, an apostrophe, letters outside ASCII; another drive's Users folder;
   OneDrive under the home folder; Linux's /home, /media, /run/media and /var/home; a name that is also a word of the line
   is left alone; redacting again changes nothing;
@@ -158,6 +159,16 @@ CASES = [
      "fs: mounted content: -> \\\\?\\UNC\\<host>\\share\\Longshot\\romfs\n"),
     ("fs: save dir //NAS-NAME/share/Longshot/saves\n", "/home/al", "al", 0,
      "fs: save dir //<host>/share/Longshot/saves\n"),
+    ("fs: mounted content: ->\\\\NAS-NAME\\share\\Longshot\\romfs\n", "/home/al", "al", 0,
+     "fs: mounted content: ->\\\\<host>\\share\\Longshot\\romfs\n"),
+    ("fs: save dir:\\\\NAS-NAME\\share\\Longshot\\saves\n", "/home/al", "al", 0,
+     "fs: save dir:\\\\<host>\\share\\Longshot\\saves\n"),
+    ("fs: roots: C:\\Games|\\\\NAS-NAME\\share\\Longshot\n", "/home/al", "al", 0,
+     "fs: roots: C:\\Games|\\\\<host>\\share\\Longshot\n"),
+    ("fs: mounted content: ->\\\\?\\UNC\\NAS-NAME\\share\\Longshot\\romfs\n", "/home/al", "al", 0,
+     "fs: mounted content: ->\\\\?\\UNC\\<host>\\share\\Longshot\\romfs\n"),
+    ("launcher: https://example.com/share/Longshot\n", "/home/al", "al", 0,
+     "launcher: https://example.com/share/Longshot\n"),
     ("audio: output on Jane's AirPods (3 devices)\n", "/home/al", "al", 0,
      "audio: output on <device> (3 devices)\n"),
     ("audio in: Private Mic open (48000 Hz, 2 channels)\n", "/home/al", "al", 0,

@@ -2848,6 +2848,7 @@ bool run_submit(const uint64_t* handles, int n, uint64_t value, uint64_t queue, 
         if (rb_writers_on()) rb_span_begin(tag, first.part);
         texture_ahead_run();   // (longshot, RX_VK_TEX_AHEAD: into this recording's uploads, while the frames are light)
         temporal_prewarm(first.cmd);   // (longshot, RX_VK_DLSS_PREWARM: DLSS's feature, in a light frame before the first 3D one)
+        texture_cache_top_run();   // (TEST: the texture cache's big levels left for later, by a budget)
     }
     VkCommandBuffer cmd = rec_cur->cmd;
     const uint8_t* stop = nullptr;
@@ -4903,6 +4904,20 @@ void log_frame_stats() {
     }
 }
 
+/// (TEST, branch test/spin-evict-v300) the frame trace's row that the recordings made now belong to (status_tick's count), for
+/// the GPU's time per frame: longshot_frames_gpu.csv, written by fo_collect
+std::atomic<uint64_t> trace_row_no{0};
+// (TEST) the render thread's time by what it did, cumulative ns, for the frame trace's last columns: its jobs by kind (0 submit,
+// 1 present, 2 the CPU's signal, 3 others), its wait for a job, a present's hold for the CPU's signal, and inside a present the
+// wait for the frame slot's fence, the acquire of the window's image and vkQueuePresentKHR
+std::atomic<int64_t> tr_job_ns[4], tr_waitjob_ns{0}, tr_held_ns{0}, tr_pfence_ns{0}, tr_acquire_ns{0}, tr_qpresent_ns{0};
+struct TrScope {
+    std::atomic<int64_t>& a;
+    std::chrono::steady_clock::time_point t0 = std::chrono::steady_clock::now();
+    explicit TrScope(std::atomic<int64_t>& x) : a(x) {}
+    ~TrScope() { a.fetch_add(std::chrono::duration_cast<std::chrono::nanoseconds>(std::chrono::steady_clock::now() - t0).count(), std::memory_order_relaxed); }
+};
+
 /// (longshot) Once a game frame: every 600 a status line (the video memory, DLSS's details while it draws), and every 60
 /// a look at the driver's allowance, warned of once when the use passes it (again only after it was back under)
 void status_tick() {
@@ -4935,7 +4950,13 @@ void status_tick() {
                           "late_wait_ms,readback_wait_ms,tex_frame_ms,game_ms,render_ms,gpu_wait_ms,pace_ms,wait_render_ms,"
                           "wait_gpu_ms,wait_main_ms,main_cpu_ms,main_blocked_ms,main_vcore_ms,shown_ms,shown_at_ns,at_ns,ab_side,"
                           "create_ms,reuse_ms,astc_stage_ms,astc_record_ms,astc_view_ms,astc_flush_ms,astc_flushes,create_n,"
-                          "pool_reused,pool_new,pool_put,pool_idle,pool_destroyed,pool_holds,dead_waiting,compact_pass,pool_resized\n");
+                          "pool_reused,pool_new,pool_put,pool_idle,pool_destroyed,pool_holds,dead_waiting,compact_pass,pool_resized,"   // (TEST, wip/texture-ram-cache from here on; rm_*: texture_remake_stats, not the step times before)
+                          "rm_create_ms,rm_create_n,rm_astc_stage_ms,rm_astc_record_ms,astc_n,hash_ms,unswizzle_ms,cache_n,cache_mb,"   // (TEST: from here on)
+                          "k_cache_n,k_cache_mb,k_cache_ms,k_astc_n,k_astc_mb,k_astc_ms,k_zero_n,k_zero_mb,k_zero_ms,"
+                          "k_gpu_n,k_gpu_mb,k_gpu_ms,k_cpu_n,k_cpu_mb,k_cpu_ms,targets_made,"
+                          "rt_cpu_ms,job_submit_ms,job_present_ms,job_signal_ms,job_other_ms,rt_waitjob_ms,held_ms,p_fence_ms,p_acquire_ms,"
+                          "p_qpresent_ms,prof_submit_ms,prof_present_ms,prof_qsubmit_ms,prof_dispatch_ms,k_cpu_read_ms,k_cpu_stage_ms,"
+                          "views_n,views_ms,desc_builds,tg_n,tg_ms,tg_img_ms,tg_pool\n");
         return f;
     }();
 #ifdef TRACY_ENABLE
@@ -4984,8 +5005,13 @@ void status_tick() {
             texture_pool_counts(pc);
         }
         l_at = at;
+        // (TEST, branch test/spin-evict-v300: what making textures cost in this frame, by step: texture_remake_stats)
+        static int64_t l_rm[9];
+        int64_t rm[9];
+        texture_remake_stats(rm);
+        const auto drm = [&](int i) { return (rm[i] - l_rm[i]) / 1e6; };
         fprintf(trace, "%llu,%.2f,%lld,%.2f,%lld,%.1f,%lld,%.2f,%zu,%.2f,%.2f,%.2f,%.2f,%.2f,%.2f,%.2f,%.2f,%.2f,%.2f,%llu,%.2f,%.2f,%.2f,"
-                       "%.2f,%.2f,%.2f,%.2f,%.2f,%.2f,%.2f,%.2f,%.2f,%.2f,%.2f,%lld,%lld,%d,%.3f,%.3f,%.3f,%.3f,%.3f,%.3f,%lld,%lld,%lld,%lld,%lld,%lld,%lld,%lld,%lld,%lld,%lld\n",
+                       "%.2f,%.2f,%.2f,%.2f,%.2f,%.2f,%.2f,%.2f,%.2f,%.2f,%.2f,%lld,%lld,%d,%.3f,%.3f,%.3f,%.3f,%.3f,%.3f,%lld,%lld,%lld,%lld,%lld,%lld,%lld,%lld,%lld,%lld,%lld,",
                 (unsigned long long)frames, (now_ns - last_ns) / 1e6, (long long)(pw - l_pw), pwms - l_pwms, (long long)(ps - l_ps),
                 tr - l_tr, (long long)(up - l_up), (upb - l_upb) / 1048576.0, texture_count(), dp(PROF_MEMSYNC), dp(PROF_PIPE),
                 dp(PROF_UPLOAD), dp(PROF_PROGRAM), dp(PROF_SLOTWAIT), (st_wait_ns - l_wait) / 1e6, dp(PROF_DRAW), dp(PROF_DESC),
@@ -4999,6 +5025,46 @@ void status_tick() {
                 (long long)(pc[4] - l_pc[4]), (long long)pc[5], (long long)pc[6], (long long)pc[7], (long long)(pc[8] - l_pc[8]));
         memcpy(l_sp, sp, sizeof l_sp);
         memcpy(l_pc, pc, sizeof l_pc);
+        fprintf(trace, "%.3f,%lld,%.3f,%.3f,%lld,%.3f,%.3f,%lld,%.2f", drm(0), (long long)(rm[1] - l_rm[1]), drm(2), drm(3),
+                (long long)(rm[4] - l_rm[4]), drm(5), drm(6), (long long)(rm[7] - l_rm[7]), (rm[8] - l_rm[8]) / 1048576.0);
+        std::memcpy(l_rm, rm, sizeof l_rm);
+        static int64_t l_kd[18];
+        int64_t kd[18];
+        texture_kind_stats(kd);
+        for (int k = 0; k < 5; k++)
+            fprintf(trace, ",%lld,%.2f,%.3f", (long long)(kd[3 * k] - l_kd[3 * k]), (kd[3 * k + 1] - l_kd[3 * k + 1]) / 1048576.0,
+                    (kd[3 * k + 2] - l_kd[3 * k + 2]) / 1e6);
+        fprintf(trace, ",%lld", (long long)(kd[15] - l_kd[15]));
+        const double k_cpu_read = (kd[16] - l_kd[16]) / 1e6, k_cpu_stage = (kd[17] - l_kd[17]) / 1e6;   // (TEST: the row's last two)
+        std::memcpy(l_kd, kd, sizeof l_kd);
+        {   // (TEST: the render thread's own time on a processor since the last row (its cycle count against the TSC's rate), and
+            // what it did: its jobs by kind, its wait for a job, the present's hold, the present's three waits, four more phases)
+            static uint64_t l_cyc = 0, tsc0 = 0;
+            static int64_t ns0 = 0, l_t[9];
+            static double ns_per_cycle = 0;
+            ULONG64 cyc = 0;
+            QueryThreadCycleTime(GetCurrentThread(), &cyc);
+            const uint64_t tsc = __builtin_ia32_rdtsc();
+            if (!tsc0) tsc0 = tsc, ns0 = now_ns;
+            else if (tsc > tsc0 && now_ns > ns0) ns_per_cycle = (double)(now_ns - ns0) / (double)(tsc - tsc0);
+            const double rt_cpu = l_cyc ? (double)(cyc - l_cyc) * ns_per_cycle / 1e6 : 0.0;
+            l_cyc = cyc;
+            const int64_t t[9] = {tr_job_ns[0].load(), tr_job_ns[1].load(), tr_job_ns[2].load(), tr_job_ns[3].load(), tr_waitjob_ns.load(),
+                                  tr_held_ns.load(), tr_pfence_ns.load(), tr_acquire_ns.load(), tr_qpresent_ns.load()};
+            fprintf(trace, ",%.2f", rt_cpu);
+            for (int k = 0; k < 9; k++) fprintf(trace, ",%.2f", (t[k] - l_t[k]) / 1e6);
+            fprintf(trace, ",%.2f,%.2f,%.2f,%.2f,%.3f,%.3f", dp(PROF_SUBMIT), dp(PROF_PRESENT), dp(PROF_QSUBMIT), dp(PROF_DISPATCH),
+                    k_cpu_read, k_cpu_stage);
+            {   // (TEST: the views made and the descriptor builds since the last row)
+                static int64_t l_x[7];
+                const int64_t x[7] = {g_view_n.load(), g_view_ns.load(), g_desc_builds.load(), g_tg_n.load(), g_tg_ns.load(), g_tg_img_ns.load(),
+                                      g_tg_pool.load()};
+                fprintf(trace, ",%lld,%.2f,%lld,%lld,%.2f,%.2f,%lld\n", (long long)(x[0] - l_x[0]), (x[1] - l_x[1]) / 1e6, (long long)(x[2] - l_x[2]),
+                        (long long)(x[3] - l_x[3]), (x[4] - l_x[4]) / 1e6, (x[5] - l_x[5]) / 1e6, (long long)(x[6] - l_x[6]));
+                std::memcpy(l_x, x, sizeof l_x);
+            }
+            std::memcpy(l_t, t, sizeof l_t);
+        }
 #ifdef TRACY_ENABLE
         // (LONGSHOT_TRACY: the trace's main values as plots, beside the zones)
         HT_PLOT("game_ms", ff.part[fps_stats::kGame]);
@@ -5015,6 +5081,7 @@ void status_tick() {
         std::memcpy(l_prof, prof_ns, sizeof l_prof);
     }
     last_ns = now_ns;
+    trace_row_no.store(frames + 1, std::memory_order_relaxed);   // (TEST: the recordings from here on are the next row's)
     if (++frames % sl::kCheckEvery) return;
     uint64_t used = 0, allowed = 0;
     const bool known = vram_usage_now(&used, &allowed);
@@ -6375,7 +6442,10 @@ void present_image_with_trial(VkImage src, uint32_t sw, uint32_t sh, const int c
     // before; with the presenter off or idle, nothing)
     present_thread_drain();
     const int64_t fence_t0 = fps_breakdown_on() ? fps_clock() : 0;   // (the FPS counter's Breakdown: this frame slot's last copy)
-    if (vkWaitForFences(dev.device, 1, &f.done, VK_TRUE, UINT64_MAX) == VK_ERROR_DEVICE_LOST) device_lost();
+    {
+        TrScope tr_f(tr_pfence_ns);   // (TEST)
+        if (vkWaitForFences(dev.device, 1, &f.done, VK_TRUE, UINT64_MAX) == VK_ERROR_DEVICE_LOST) device_lost();
+    }
     framelog_collect(log_slot);
     if (output_trial_skip_present(nullptr, trial.native_generation)) return;
     uint32_t index = 0;
@@ -6399,7 +6469,10 @@ void present_image_with_trial(VkImage src, uint32_t sw, uint32_t sh, const int c
     VkResult res = VK_SUCCESS;
     const bool image_count = acquire_ahead_counted();   // (image_waits: RX_VK_ACQUIRE_AHEAD set only, the default costs nothing)
     const int64_t image_t0 = image_count ? fps_clock() : 0;
-    if (!was_held) res = vkAcquireNextImageKHR(dev.device, dev.swapchain, acquire_timeout, VK_NULL_HANDLE, acquire_fence, &index);
+    {
+        TrScope tr_a(tr_acquire_ns);   // (TEST)
+        if (!was_held) res = vkAcquireNextImageKHR(dev.device, dev.swapchain, acquire_timeout, VK_NULL_HANDLE, acquire_fence, &index);
+    }
     if (res == VK_ERROR_DEVICE_LOST) device_lost();
     if (acquire_t0) fps_wait(fps_stats::kPace, fps_clock() - acquire_t0);
     if (res == VK_ERROR_SURFACE_LOST_KHR) {
@@ -6760,6 +6833,7 @@ static bool present_out(uint32_t index, std::unique_lock<decltype(dev.present_mu
     const auto copy_done = [&] { return (::vkx::vkWaitForFences)(dev.device, 1, &copy, VK_TRUE, 0) == VK_SUCCESS; };
     const bool copy_was_done = copy && copy_done();
     const int64_t present_t0 = fps_breakdown_on() ? fps_clock() : 0;
+    const auto tr_q0 = std::chrono::steady_clock::now();   // (TEST)
     if (dev.present_queue_supported) {
         qk.unlock();
         std::lock_guard pq(dev.present_queue_mu);
@@ -6767,6 +6841,7 @@ static bool present_out(uint32_t index, std::unique_lock<decltype(dev.present_mu
     } else {
         res = vkQueuePresentKHR(dev.queue, &pi);
     }
+    tr_qpresent_ns.fetch_add(std::chrono::duration_cast<std::chrono::nanoseconds>(std::chrono::steady_clock::now() - tr_q0).count(), std::memory_order_relaxed);
     if (present_t0) {
         const bool waited_gpu = copy && !copy_was_done && copy_done();
         fps_wait(waited_gpu ? fps_stats::kGpuWait : fps_stats::kPace, fps_clock() - present_t0);
@@ -7260,6 +7335,7 @@ bool fo_tracking() {
 struct FoSlot {
     uint64_t seq = 0;   // (its number on the recordings' timeline)
     int column = 0;     // (frame_overlap::gap_column: where in its frame it comes)
+    uint64_t row = 0;   // (TEST: the frame trace's row it was recorded in, trace_row_no)
 };
 FoSlot fo_slots[kRecordings];   // (replay_mu, as the rest of fo: recordings are begun, ended and collected under it)
 VkQueryPool fo_up_pool = VK_NULL_HANDLE;   // (a timestamp at the start of each recording's upload command buffer, by slot)
@@ -7329,7 +7405,7 @@ void fo_recording_end(const Recording& r) {
     int64_t draws = 0, skipped = 0, dispatches = 0, pipes = 0;
     draw_stats(&draws, &skipped, &dispatches, &pipes);
     // (the six submits before the signal's job record no draw: they and the first part after them are the frame's lead)
-    fo_slots[r.slot] = {seq, frame_overlap::gap_column(fo.frame_working)};
+    fo_slots[r.slot] = {seq, frame_overlap::gap_column(fo.frame_working), trace_row_no.load(std::memory_order_relaxed)};
     if (draws + dispatches != fo.work0) {
         fo.frame_working++;
         if (fa_in_signal.load(std::memory_order_acquire)) {   // (frame ahead: a part of the signal's job, and what it took)
@@ -7365,6 +7441,26 @@ void fo_collect(const Recording& r, const uint64_t* t) {
     fo_st.idle_ns[s.column] += g.idle_ns, fo_st.uploads_ns[s.column] += g.uploads_ns;
     fo.last_end = t[1];
     const int64_t ns = (int64_t)((double)(t[1] - t[0]) * period);
+    {   // (TEST, branch test/spin-evict-v300) the GPU's time by the frame trace's row: its recordings' upload command buffers
+        // (mirror syncs, texture uploads and their decode passes, the readback refresh), its recordings themselves, and idle
+        // before them. One line a row, written when the first recording of a later row is collected (they come in order)
+        static FILE* gf = [] {
+            if (!getenv("RX_VK_FRAME_TRACE") || !atoi(getenv("RX_VK_FRAME_TRACE"))) return (FILE*)nullptr;
+            FILE* f = fopen(log_path("longshot_frames_gpu.csv").c_str(), "w");
+            if (f) fprintf(f, "frame,gpu_upload_ms,gpu_recs_ms,gpu_idle_ms,recs\n");
+            return f;
+        }();
+        static uint64_t cur_row = 0;
+        static int64_t a_up = 0, a_rec = 0, a_idle = 0, a_n = 0;
+        if (gf) {
+            if (s.row != cur_row) {
+                if (a_n) fprintf(gf, "%llu,%.3f,%.3f,%.3f,%lld\n", (unsigned long long)cur_row, a_up / 1e6, a_rec / 1e6, a_idle / 1e6, (long long)a_n);
+                if (cur_row % 60 == 0) fflush(gf);
+                cur_row = s.row, a_up = a_rec = a_idle = a_n = 0;
+            }
+            a_up += g.uploads_ns, a_rec += ns, a_idle += g.idle_ns, a_n++;
+        }
+    }
     if (fo.reads.after_release(s.seq)) fo_st.read_tail_ns += ns;
     if (fo.touches.after_release(s.seq)) fo_st.touch_tail_ns += ns;
 }
@@ -7541,6 +7637,7 @@ void replay_thread_main() {
         HT_SCOPE("render job: held present");
 #endif
         bh_st.held_ns += bh_now() - present_held_at, bh_st.held_forced += forced;
+        tr_held_ns += bh_now() - present_held_at;   // (TEST)
         present_held = false;
         const int64_t t0 = bh_now();
         drain(0);
@@ -7551,6 +7648,7 @@ void replay_thread_main() {
         bh_shown(held_present.queued);
         update_blocked();
         bh_st.job_ns[1] += bh_now() - t0;
+        tr_job_ns[1] += bh_now() - t0;   // (TEST)
         if (presents % 3600 == 0) log_order_stats();
         if (presents % 600 == 0) bh_log();
         std::lock_guard lk(q_mu);
@@ -7560,6 +7658,7 @@ void replay_thread_main() {
         Job j;
         bool have = false;
         {
+            TrScope tr_w(tr_waitjob_ns);   // (TEST: waiting for a job, the lock included)
             std::unique_lock lk(q_mu);
             FpsRtWait rt_idle(fps_stats::kRtIdle);   // (the FPS counter's render lane: waiting for a job)
             // (gate_ready: the oldest job, once its frame's present is handed over or a game's thread waits for it)
@@ -7671,6 +7770,8 @@ void replay_thread_main() {
         update_blocked();
         if (j.kind == JOB_PRESENT && !deferred && presents % 3600 == 0) log_order_stats();
         bh_st.job_ns[j.kind == JOB_SUBMIT ? 0 : j.kind == JOB_PRESENT ? 1 : 2] +=
+            std::chrono::duration_cast<std::chrono::nanoseconds>(std::chrono::steady_clock::now() - t_start).count();
+        tr_job_ns[j.kind == JOB_SUBMIT ? 0 : j.kind == JOB_PRESENT ? 1 : j.kind == JOB_EVENT_SIGNAL ? 2 : 3] +=   // (TEST)
             std::chrono::duration_cast<std::chrono::nanoseconds>(std::chrono::steady_clock::now() - t_start).count();
         if (j.kind == JOB_PRESENT && !deferred && presents % 600 == 0) bh_log();
         if (present_held && !deferred && !cpu_wait_unmet()) held_present_run(false);

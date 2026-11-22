@@ -617,6 +617,23 @@ NV(nvnTextureBuilderSetSize2D) {
             hos_backtrace();
         }
     }
+    {   /* (TEST, 2026-11-20) HOS_SIZE_TRACE_SQ=<lo>-<hi>: who asks for square sizes in that range (the ~800 depth targets whose size
+           changes by single texels), 40 of them with the guest backtrace */
+        static int lo = -1, hi = 0;
+        static volatile LONG left = 40;
+        if (lo < 0) {
+            const char *e = getenv("HOS_SIZE_TRACE_SQ");
+            lo = 0;
+            if (e) sscanf(e, "%d-%d", &lo, &hi);
+        }
+        const uint32_t w = U32(1), h = U32(2);
+        if (lo > 0 && w == h && (int)w >= lo && (int)w <= hi && InterlockedDecrement(&left) >= 0) {
+            void hos_backtrace(void);
+            hos_log("nvn: (TEST) square texture size %ux%u (lr %#llx, x19 %#llx, x20 %#llx)", w, h, (unsigned long long)c->x[30],
+                    (unsigned long long)c->x[19], (unsigned long long)c->x[20]);
+            hos_backtrace();
+        }
+    }
 }
 NV(nvnTextureBuilderSetSize3D) { nvn_tex_builder *b = TB(P(0)); b->d.width = U32(1); b->d.height = U32(2); b->d.depth = U32(3); }
 NV(nvnTextureBuilderSetLevels) { TB(P(0))->d.levels = U32(1); }
@@ -772,6 +789,28 @@ NV(nvnTextureInitialize) {
     memset(o, 0, sizeof *o);
     o->magic = NVN_MAGIC('T', 'E', 'X', 0);
     o->d = b->d;
+    {   /* (TEST, 2026-11-20) HOS_SIZE_TRACE_SQ=<lo>-<hi>: who makes square textures in that range, whatever set their size */
+        static int lo = -1, hi = 0;
+        static volatile LONG left = 40;
+        if (lo < 0) {
+            const char *e = getenv("HOS_SIZE_TRACE_SQ");
+            lo = 0;
+            if (e) sscanf(e, "%d-%d", &lo, &hi);
+        }
+        if (lo > 0 && o->d.format == 0x34 && o->d.width == o->d.height && (int)o->d.width >= lo && (int)o->d.width <= hi &&
+            InterlockedDecrement(&left) >= 0) {
+            char chain[200];   /* (the guest's frame chain: x29 -> [fp] the caller's fp, [fp + 8] its return address) */
+            int n = snprintf(chain, sizeof chain, "%#llx", (unsigned long long)c->x[30]);
+            uint64_t fp = c->x[29];
+            for (int k = 0; k < 8 && fp && n < (int)sizeof chain - 24; k++) {
+                const uint64_t *f = (const uint64_t *)hos_guest_range(fp, 16);
+                if (!f) break;
+                n += snprintf(chain + n, sizeof chain - n, " %#llx", (unsigned long long)f[1]);
+                fp = f[0];
+            }
+            hos_log("nvn: (TEST) square depth texture made %ux%u (callers %s)", o->d.width, o->d.height, chain);
+        }
+    }
     o->pool = b->pool;
     o->off = b->off;
     o->has_layout = b->has_layout;
@@ -1180,6 +1219,19 @@ NV(nvnSyncWait) {
     if (!s->fenced) { RET(NVN_SYNC_WAIT_RESULT_TIMEOUT_EXPIRED); return; }
     if (s->fenced == 1 && s->fence > rx_nvn_fence()) held_flush();   /* (a wait flushes what it waits for) */
     if (rx_nvn_wait(s->fence, 0)) { RET(NVN_SYNC_WAIT_RESULT_ALREADY_SIGNALED); return; }
+    {   /* (TEST, branch test/spin-evict-v300) HOS_NVN_SYNC_SKIP=1: a fenced wait the GPU has not reached yet is answered as
+           satisfied at once: the frame wait's ceiling for the pacing (the game may read results not written yet: glitches
+           expected). The render thread still holds the game a present ahead (RX_VK_PRESENTS_AHEAD) */
+        static int skip = -1;
+        static volatile LONG64 skipped;
+        if (skip < 0) skip = env_on("HOS_NVN_SYNC_SKIP");
+        if (skip) {
+            const LONG64 n = InterlockedIncrement64(&skipped);
+            if (n == 1 || n % 20000 == 0) hos_log("nvn: SyncWait (TEST, HOS_NVN_SYNC_SKIP=1): %lld waits answered at once", (long long)n);
+            RET(NVN_SYNC_WAIT_RESULT_CONDITION_SATISFIED);
+            return;
+        }
+    }
     static int block = -1;   /* HOS_NVN_SYNC_BLOCK=1 (experiment): a poll waits for the GPU */
     if (block < 0) block = env_on("HOS_NVN_SYNC_BLOCK");
 #ifdef TRACY_ENABLE

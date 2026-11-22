@@ -475,6 +475,8 @@ void vk_timeline_wait(uint64_t v);
 /// have no timeline of their own, RX_VK_PER_QUEUE_FENCES=0, no part number, or the part is not known)
 int vk_part_wait(uint64_t part, uint64_t timeout_ns);
 uint64_t memory_generation();
+extern std::atomic<int64_t> g_desc_builds, g_desc_builds_dgen, g_view_ns, g_view_n;
+extern std::atomic<int64_t> g_tg_n, g_tg_ns, g_tg_img_ns, g_tg_pool;   // (TEST: vk_texture.cpp, the trace's tg_* columns)   // (TEST: vk_texture.cpp, the trace's columns)
 /// 1: a page of [guest, guest + size) was written after generation gen; 0: none was
 bool memory_written_since(uint64_t guest, uint64_t size, uint64_t gen);
 void memory_stamp(uint64_t guest, uint64_t size);   // a write the watch does not see (GPU writes, host writes)

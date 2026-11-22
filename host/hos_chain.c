@@ -26,7 +26,10 @@ typedef struct {   /* (32 bytes; scripts/profiling/chain.py reads them as "<qQQH
     uint8_t pad[5];
 } ChainRec;
 
-enum { CHAIN_CAP = 2 << 20, CHAIN_THREADS = 1024 };
+enum { CHAIN_THREADS = 1024 };
+/* (TEST, branch test/spin-evict-v300) HOS_CHAIN_CAP_M=<millions of records>: 2 by default (64 MB); 16 holds ~15 s of the
+   market (512 MB) */
+static LONG64 CHAIN_CAP = 2 << 20;
 static ChainRec *recs;
 static volatile LONG64 nrecs;
 static HosThread *threads[CHAIN_THREADS];   /* (names resolved when written: games name threads after they start) */
@@ -85,7 +88,7 @@ static DWORD WINAPI chain_thread(void *p) {
         FILE *g = fopen(go, "rb");
         if (g) fclose(g);
         if (g && !hos_chain_on && !done && !nrecs) {
-            recs = (ChainRec *)calloc(CHAIN_CAP, sizeof *recs);
+            recs = (ChainRec *)calloc((size_t)CHAIN_CAP, sizeof *recs);
             if (!recs) { hos_log("chain: no memory for the records"); return 0; }
             hos_log("chain: recording (%s)", path);
             hos_chain_on = 1;
@@ -101,5 +104,7 @@ static DWORD WINAPI chain_thread(void *p) {
 
 void hos_chain_start(void) {
     const char *path = getenv("HOS_CHAIN");
+    const char *cap = getenv("HOS_CHAIN_CAP_M");
+    if (cap && atoi(cap) > 0) CHAIN_CAP = (LONG64)atoi(cap) << 20;
     if (path && *path) CreateThread(NULL, 0, chain_thread, (void *)path, 0, NULL);
 }

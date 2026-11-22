@@ -77,6 +77,8 @@ struct Texture {
     uint64_t written_back_hash = 0; // (its memory's hash after that write-back: still its own texels there, or the CPU's since)
     uint64_t verify_hash = 0;      // (RX_VK_VERIFY_DIM: its guest memory's hash when last uploaded)
     uint64_t blocks_hash = 0;      // (longshot) decoded ASTC: its blocks' hash at its last whole upload, 0 when unknown (astc_reuse.h)
+    uint64_t k1_hash = 0;          // (TEST, branch test/ramcache) a kind-1 texture's storage hash at its whole upload, 0 after any other upload
+    uint32_t tc_first = 0;         // (TEST, texture cache: levels below this one are not filled yet; sampled views start at it)
     bool freed_listed = false;     // (finalized by the game and listed by blocks_hash: its image may serve a new texture)
     bool reuse_retire = false;     // (its image served one: it goes at the next texture_frame unless used again first)
     uint32_t checked_epoch = 0;
@@ -131,6 +133,10 @@ bool texture_touch_quick(Texture* tex, bool for_sampling);
 uint32_t texture_epoch();
 /// Changes whenever a texture is destroyed (pointers to textures kept elsewhere go stale)
 uint64_t texture_destroy_generation();
+/// (longshot, RX_VK_EXACT_STALE) Whether what was resolved to the texture of creation number `id` at generation `since`
+/// still stands at generation `now` (texture_destroy_generation()): no generation between the two is that texture's going
+/// or one that makes every resolved view stale. False for id 0 (nothing was resolved) and past what the log holds.
+bool texture_still_resolved(uint32_t id, uint64_t since, uint64_t now);
 /// (longshot) Whether t, listed at gpu, is still that texture with that image: not destroyed since (t is only compared until
 /// it is found, so a freed one is never read). Replay thread
 bool texture_alive(uint64_t gpu, const Texture* t, VkImage image);
@@ -234,6 +240,9 @@ uint64_t texture_made();
 /// (and by kind: 0 colour targets, 1 depth, 2 ASTC or BC, 3 other; with their bytes)
 void texture_made_kinds(uint64_t n[4], uint64_t bytes[4]);
 void texture_unswizzle_stats(int64_t* bytes, int64_t* ns);
+void texture_remake_stats(int64_t out[9]);
+void texture_kind_stats(int64_t out[18]);   // (TEST: every upload by kind, the render targets made, the CPU route's read and staging ns)
+void texture_cache_top_run();   // (TEST: the texture cache's big levels left for later, into this recording's uploads, by a budget)   // (TEST, branch test/spin-evict-v300: what making a texture costs, by step)
 uint64_t texture_bytes();
 /// A full memory barrier (all commands, all accesses): what separates dependent work for now
 /// (why: its label in RX_VK_PASS_TIMING's barrier lines)

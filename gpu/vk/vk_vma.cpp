@@ -28,6 +28,23 @@
 namespace mkwvk {
 
 VmaAllocator vma;
+/// (TEST) where an allocation's memory is: its memory type, heap and the type's properties, logged
+void log_alloc_memory(const char* what, VmaAllocation a) {
+    if (!a) return;
+    VmaAllocationInfo ai{};
+    vmaGetAllocationInfo(vma, a, &ai);
+    const VkPhysicalDeviceMemoryProperties* mp = nullptr;
+    vmaGetMemoryProperties(vma, &mp);
+    if (!mp || ai.memoryType >= mp->memoryTypeCount) return;
+    const VkMemoryType& t = mp->memoryTypes[ai.memoryType];
+    const VkMemoryHeap& h = mp->memoryHeaps[t.heapIndex];
+    logf("vk: (TEST) %s: memory type %u (heap %u, %llu MB%s):%s%s%s%s", what, ai.memoryType, t.heapIndex,
+         (unsigned long long)(h.size >> 20), (h.flags & VK_MEMORY_HEAP_DEVICE_LOCAL_BIT) ? ", the GPU's" : ", system RAM",
+         (t.propertyFlags & VK_MEMORY_PROPERTY_DEVICE_LOCAL_BIT) ? " DEVICE_LOCAL" : "",
+         (t.propertyFlags & VK_MEMORY_PROPERTY_HOST_VISIBLE_BIT) ? " HOST_VISIBLE" : "",
+         (t.propertyFlags & VK_MEMORY_PROPERTY_HOST_COHERENT_BIT) ? " HOST_COHERENT" : "",
+         (t.propertyFlags & VK_MEMORY_PROPERTY_HOST_CACHED_BIT) ? " HOST_CACHED" : "");
+}
 
 /// Largest DEVICE_LOCAL heap size in bytes reported by Vulkan physical device memory properties.
 static uint64_t device_local_heap_bytes() {
@@ -87,6 +104,15 @@ const uint64_t kImageBlock = (getenv("RX_VK_IMAGE_BLOCK_MB") ? (uint64_t)std::ma
 // image made there then took 30-70 ms (RTX 5070)
 VmaPool target_image_pool = VK_NULL_HANDLE;
 bool target_pool_tried = false;
+/// (TEST) the render targets' block pool: its blocks and bytes held, and the bytes in use (the 600-present memory line)
+void target_blocks_log() {
+    if (!target_image_pool) return;
+    VmaDetailedStatistics st{};
+    vmaCalculatePoolStatistics(vma, target_image_pool, &st);
+    logf("vk: (TEST) render targets' blocks: %u held (%llu MB), %llu MB of them in use, %u images", st.statistics.blockCount,
+         (unsigned long long)(st.statistics.blockBytes >> 20), (unsigned long long)(st.statistics.allocationBytes >> 20),
+         st.statistics.allocationCount);
+}
 uint32_t target_image_pool_type = UINT32_MAX;   // (its memory type: VMA does not check an image's memoryTypeBits against a pool's)
 VmaPool images_pool();
 VmaPool target_images_pool() {
@@ -112,6 +138,10 @@ VmaPool target_images_pool() {
     pi.memoryTypeIndex = type;
     pi.blockSize = block_size;
     pi.priority = memory_tiers().targets;
+    // (TEST, 2026-11-20) RX_VK_TARGET_BLOCKS_MIN=<n>: n blocks made at once and never given back, so a new render target's image
+    // (the game's transient ones, ~40 at once in the Market's slow frames) fits in memory the pool holds: of the new images, the
+    // few that took a new block (>= 1 ms, up to 23) were ~70 % of the time making them
+    if (const char* e = getenv("RX_VK_TARGET_BLOCKS_MIN")) pi.minBlockCount = (size_t)std::max(0, atoi(e));
     if (vmaCreatePool(vma, &pi, &target_image_pool) != VK_SUCCESS) target_image_pool = VK_NULL_HANDLE;
     logf("vk: render targets' images from blocks of their own (%llu MB, memory type %u)%s", (unsigned long long)(block_size >> 20),
          type, target_image_pool ? "" : ": not made");
@@ -306,6 +336,63 @@ bool create_image(const VkImageCreateInfo& ci, VkImage& image, VmaAllocation& al
         pai.pool = pool;
         pai.usage = VMA_MEMORY_USAGE_UNKNOWN;
         if (pool == target_image_pool) pai.pUserData = &target_blocks_tag;
+        // (TEST, 2026-11-20) RX_VK_IMAGE_SPLIT=1: a render target's image made in three timed steps (the driver's image, the pool's
+        // memory for it, the bind) instead of vmaCreateImage's one: which of them the slow ones (1-23 ms) spend their time in, and
+        // whether the pool made a block for it. Each one over 0.5 ms logged (3000 at most), and the totals every 600 calls
+        static const bool split = getenv("RX_VK_IMAGE_SPLIT") && getenv("RX_VK_IMAGE_SPLIT")[0] == '1';
+        // (TEST, 2026-11-20) RX_VK_TARGET_DEDICATED_DEPTH=1: a depth render target's image in memory of its own (what NVIDIA
+        // reports it prefers for attachments: shared memory "could interfere with ... framebuffer compression or efficient page
+        // table usage", VK_KHR_dedicated_allocation), timed as above: does the bind get cheaper, the allocation dearer?
+        static const bool ded_depth = getenv("RX_VK_TARGET_DEDICATED_DEPTH") && getenv("RX_VK_TARGET_DEDICATED_DEPTH")[0] == '1';
+        const bool is_depth = ci.format >= VK_FORMAT_D16_UNORM && ci.format <= VK_FORMAT_D32_SFLOAT_S8_UINT;
+        if (split && target && pool == target_images_pool()) {
+            using clk = std::chrono::steady_clock;
+            const bool ded = ded_depth && is_depth;
+            VmaAllocationCreateInfo dai = ai;
+            dai.flags |= VMA_ALLOCATION_CREATE_DEDICATED_MEMORY_BIT;
+            dai.flags &= ~VMA_ALLOCATION_CREATE_WITHIN_BUDGET_BIT;   // (as the pool's blocks are: not refused under the 60 % line)
+            dai.usage = VMA_MEMORY_USAGE_UNKNOWN;   // (an AUTO usage needs the create info: vmaAllocateMemoryForImage refused it, -8; VRAM by requiredFlags)
+            const auto t0 = clk::now();
+            VkImage img = VK_NULL_HANDLE;
+            if (vkCreateImage(dev.device, &ci, nullptr, &img) == VK_SUCCESS) {
+                const auto t1 = clk::now();
+                VmaStatistics s0{}, s1{};
+                vmaGetPoolStatistics(vma, pool, &s0);
+                VmaAllocation al = nullptr;
+                const VkResult ar = vmaAllocateMemoryForImage(vma, img, ded ? &dai : &pai, &al, nullptr);
+                const auto t2 = clk::now();
+                vmaGetPoolStatistics(vma, pool, &s1);
+                const VkResult br = ar == VK_SUCCESS ? vmaBindImageMemory(vma, al, img) : ar;
+                const auto t3 = clk::now();
+                const auto ms = [](clk::time_point a, clk::time_point b) { return std::chrono::duration<double, std::milli>(b - a).count(); };
+                const double c_ms = ms(t0, t1), a_ms = ms(t1, t2), b_ms = ms(t2, t3);
+                static std::atomic<int64_t> n{0}, n_block{0};
+                static std::atomic<int64_t> c_ns{0}, a_ns{0}, b_ns{0};
+                static std::atomic<int64_t> dn{0}, dc_ns{0}, da_ns{0}, db_ns{0};   // (the dedicated depth ones, apart)
+                const bool new_block = s1.blockCount > s0.blockCount;
+                n++, n_block += new_block;
+                c_ns += (int64_t)(c_ms * 1e6), a_ns += (int64_t)(a_ms * 1e6), b_ns += (int64_t)(b_ms * 1e6);
+                static std::atomic<int64_t> dfail{0};
+                if (ded && br == VK_SUCCESS) dn++, dc_ns += (int64_t)(c_ms * 1e6), da_ns += (int64_t)(a_ms * 1e6), db_ns += (int64_t)(b_ms * 1e6);
+                if (ded && br != VK_SUCCESS && dfail++ < 20) logf("vk: (TEST) a dedicated depth image's memory refused (%d)", (int)br);
+                static std::atomic<int> told{0};
+                if (c_ms + a_ms + b_ms >= 0.5 && told++ < 3000)
+                    logf("vk: (TEST) target image %ux%u fmt %d: %.3f ms = the driver's image %.3f, the %s memory %.3f%s, the bind %.3f",
+                         ci.extent.width, ci.extent.height, (int)ci.format, c_ms + a_ms + b_ms, c_ms, ded ? "DEDICATED" : "pool's", a_ms,
+                         new_block ? " (A NEW BLOCK)" : "", b_ms);
+                if (n % 600 == 0)
+                    logf("vk: (TEST) target images so far: %lld, %lld with a new block; the driver's image %.1f ms, the memory %.1f ms, "
+                         "the bind %.1f ms in all; of them dedicated depth %lld: image %.1f, memory %.1f, bind %.1f ms", (long long)n.load(),
+                         (long long)n_block.load(), c_ns.load() / 1e6, a_ns.load() / 1e6, b_ns.load() / 1e6, (long long)dn.load(),
+                         dc_ns.load() / 1e6, da_ns.load() / 1e6, db_ns.load() / 1e6);
+                if (br == VK_SUCCESS) {
+                    image = img, allocation = al;
+                    return made();
+                }
+                if (al) vmaFreeMemory(vma, al);
+                vkDestroyImage(dev.device, img, nullptr);
+            }
+        }
         if ((pool != target_image_pool || target_pool_takes(ci, need)) && vmaCreateImage(vma, &ci, &pai, &image, &allocation,
                                                                                      nullptr) == VK_SUCCESS)
             return made();

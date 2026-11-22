@@ -124,7 +124,9 @@ inline uint64_t count_line_floor(uint64_t used, uint64_t allowed) { return floor
 /// Dynamic texture floor with hysteresis targeting the 86%-92% VRAM sweet spot on constrained GPUs.
 inline uint64_t update_dynamic_floor(uint64_t current_floor, uint64_t total_bytes, uint64_t used, uint64_t pressure, uint64_t allowed) {
     const uint64_t min_floor = texture_min_floor(allowed);
-    if (!allowed || allowed >= GLOBAL_MIN_GRAPHICS_REQ) return min_floor;
+    // (TEST, branch test/spin-evict-v300) RX_VK_FLOOR_ALL=1: the floor follows demand on cards of 8 GB and more too
+    static const bool floor_all = getenv("RX_VK_FLOOR_ALL") && atoi(getenv("RX_VK_FLOOR_ALL")) != 0;
+    if (!allowed || (allowed >= GLOBAL_MIN_GRAPHICS_REQ && !floor_all)) return min_floor;
 
     const uint64_t max_floor = std::max(min_floor, allowed / 2);
     uint64_t floor = current_floor ? std::clamp(current_floor, min_floor, max_floor) : min_floor;
@@ -174,7 +176,13 @@ inline uint64_t held_budget(uint64_t budget, uint64_t total, uint64_t used, uint
 inline constexpr uint64_t kHoldUnused = 180;
 
 /// Whether the hold's pass keeps a texture no render target has drawn over: one used in the last kHoldUnused presents
-inline bool hold_keeps(uint64_t unused) { return unused < kHoldUnused; }
+// (TEST, branch test/spin-evict-v300) RX_VK_HOLD_UNUSED / RX_VK_RESERVE_UNUSED: the two ages in presents, for one build to try several
+inline uint64_t hold_unused() {
+    static const uint64_t v = getenv("RX_VK_HOLD_UNUSED") ? (uint64_t)std::max(1, atoi(getenv("RX_VK_HOLD_UNUSED"))) : kHoldUnused;
+    return v;
+}
+inline uint64_t reserve_unused();
+inline bool hold_keeps(uint64_t unused) { return unused < hold_unused(); }
 
 /// The reserve: a second line, kReservePoints points of the allowance under the hold's own (80 for 85). Over it the hold lets go
 /// of textures unused for kReserveUnused presents (30 seconds at 60 fps), down to that line. With one line the cache sat at it,
@@ -185,6 +193,10 @@ inline bool hold_keeps(uint64_t unused) { return unused < kHoldUnused; }
 inline constexpr uint64_t kReservePoints = 5;
 inline constexpr uint64_t kReserveUnused = 600;
 inline uint64_t reserve_pct(uint64_t pct) { return pct > kReservePoints ? pct - kReservePoints : 0; }
+inline uint64_t reserve_unused() {
+    static const uint64_t v = getenv("RX_VK_RESERVE_UNUSED") ? (uint64_t)std::max(1, atoi(getenv("RX_VK_RESERVE_UNUSED"))) : kReserveUnused;
+    return v;
+}
 
 /// What the rules that are not the hold's (the budget's size, the 90% rule, the driver's limit at 97%) ask an eviction to go down
 /// to on their own: 7/8 of their budget once the textures hold more than it, as a pass over the budget cuts with the compaction
@@ -217,7 +229,7 @@ inline uint64_t rule_target(uint64_t total, uint64_t size_budget, uint64_t rule_
 inline uint64_t hold_target(uint64_t unused, uint64_t need_unused, uint64_t rule_to, uint64_t hold_to, uint64_t reserve_to) {
     uint64_t to = unused >= need_unused ? rule_to : UINT64_MAX;
     if (!hold_keeps(unused) && hold_to) to = std::min(to, hold_to);
-    if (unused >= kReserveUnused) to = std::min(to, reserve_to);
+    if (unused >= reserve_unused()) to = std::min(to, reserve_to);
     return to;
 }
 

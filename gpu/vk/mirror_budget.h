@@ -24,7 +24,8 @@ inline bool six_gb_card(uint64_t vram) { return !small_card(vram) && vram && vra
 /// the GPU's frame 27 ms against 19 at a quarter. 1024 MB fills within minutes on an 8 GB card and new pools go over PCIe; at
 /// a quarter (2048) none do, 37 -> 45 fps, 1% lows 16 -> 21. (The image blocks made at the start are in the textures' pool,
 /// where the textures take them: vram_compact.h blocks_at_start.) The mirrors are not squeezed when VRAM
-/// runs short (RX_VK_MIRROR_TIGHT is opt-in): the texture cache is (on the 6 GB laptop: 95% of what the driver allows, about
+/// runs short (a rule refusing new mirrors above 90% of the driver's allowance was tried and dropped, #237: 5 fps lower, and
+/// VRAM still ended at 95%): the texture cache is (on the 6 GB laptop: 95% of what the driver allows, about
 /// the same textures held, 39 fps against 18). 2 GB is enough under 15 GB of VRAM: at 2048 no pool goes over PCIe on an 8 GB
 /// card, and a quarter, 3 GB, beside 7.5 GB of textures leaves 10 and 11 GB cards too little (auto_settings.h). 3 GB from
 /// 15 GB. A small card keeps 256 MB (an eighth of a smaller one, the Minimum preset's)

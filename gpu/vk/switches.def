@@ -590,7 +590,6 @@ SW(RX_VK_MIRROR_HOT_MB, tune, int, "64 MB of bound bytes, decayed", "Sets the he
 SW(RX_VK_MIRROR_MB, hw, int, "by VRAM, mirror_budget.h's rule: a quarter (2-3 GB cap); min(1700 MB, a third) on cards of 6.5 GB or less; min(256 MB, an eighth) on cards of 4.5 GB or less", "Sets the VRAM mirrors' budget in MB.")
 SW(RX_VK_MIRROR_SMALL_PCT, tune, int, "70 %", "Sets the share of the budget the mirrors of pools under RX_VK_MIRROR_HOT_MB of heat may fill (100: no cap).")
 SW(RX_VK_MIRROR_SPARSE, kill, bool, "on where the device has strict sparse residency for buffers; whole mirrors elsewhere", "0 goes back to whole VRAM mirrors instead of sparse ones with memory only where a game pool is.")
-SW(RX_VK_MIRROR_TIGHT, attempt, bool, "off", "Refuses new pool mirrors (and trims) while VRAM is over 90% full.")
 SW(RX_VK_MISS_LOG, diag, bool, "off: no miss buffer, no section in the frame log", "Compute programs record global memory addresses no binding held in a buffer at c0+0xff0, listed in the frame log.")
 SW(RX_VK_MISS_LOG_PROG, diag, string, "unset: the miss log covers every program", "Key prefix that limits the NVN2 miss log (and RX_VK_DUMP_SPV) to that one program.")
 SW(RX_VK_MMA_A_ORDER, diag, string, "the element order measured on the GPU at start-up", "Gives matrix A's cooperative-matrix element order as a comma list instead of the measured one, and skips the layout test.")
@@ -963,3 +962,4 @@ GONE(HOS_TRACY_GAME, "2026-11-23", "nothing: the Rust lifter writes no zones of 
 GONE(HOS_IMAGE_MAP, "2026-11-23", "nothing: image.bin is read into the guest window (a file mapping there could break AMD's dma-buf and userptr imports)")
 GONE(HOS_CRASH_WATCH, "2026-11-24", "nothing: the game starts no crash helper; the builder that started it shows the crash window (docs/dev/reference/crash-window.md)")
 GONE(LONGSHOT_STARTED_BY, "2026-11-24", "nothing: a game the builder started has its channel (LONGSHOT_BUILDER_CHANNEL), and that is what stops it handing over to the builder")
+GONE(RX_VK_MIRROR_TIGHT, "2026-11-22", "nothing: a new pool's mirror is not refused while VRAM is over 90% full (the rule cost 5 fps and VRAM still ended at 95%, #237)")

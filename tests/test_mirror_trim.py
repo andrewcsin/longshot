@@ -54,7 +54,7 @@ def check_source():
           "p.mstate != Pool::MIRROR_ON",
           # (room for the new mirrors beside the old one, which stays until the GPU is done with it)
           "for (const Pool* w : mirror_wanted) wanted += w->hi - w->lo;",
-          "if (mirror_bytes + wanted + kept > mirror_budget() || (tight_rule && used > allowed / 100 * 90)) return false;"])
+          "if (mirror_bytes + wanted + kept > mirror_budget()) return false;"])
     # (every live part is imported before anything is retired: a failed import leaves the old one as it was; then the old one is
     # retired, marked, and each part gets its flags, its page table entries and a mirror wanted now)
     order("vk_memory.cpp: mirrors_trim()", trim,
@@ -120,7 +120,7 @@ int main() {
         CHECK(!old_one().inherit_pending && !old_one().trimmed && trims_waiting == 0);
     }
     for (int refused : {(int)Pool::MIRROR_NONE, (int)Pool::MIRROR_WANTED, (int)Pool::MIRROR_REFUSED}) {
-        // a part refused its mirror (the budget, RX_VK_MIRROR_TIGHT, or a failed allocation): the old mirror is kept for it
+        // a part refused its mirror (the budget, or a failed allocation): the old mirror is kept for it
         trim();
         add(LO, LO + 20 * MB, Pool::MIRROR_ON);
         Pool& part = add(LO + 100 * MB, LO + 112 * MB, refused);

@@ -3898,9 +3898,10 @@ Pool* pool_of(uint64_t guest, uint64_t size) {
 }
 
 // ---- pools imported in the background: an import took 5-45 ms (the driver locks the pages; the game's threads keep
-// the address space busy committing theirs), and the game makes ~13 pools a second. The host says when the game makes
-// one (memory_pool_created), a thread of ours imports it, and a lookup that finds one under way waits for it rather
-// than importing it again. Imports made are handed over in a list (the lookup holds pools_mu, the thread never). ----
+// the address space busy committing theirs), and the game makes ~13 pools a second. A thread of ours imports a chunk (the
+// ones RX_VK_ASYNC_IMPORT and RX_VK_PREFETCH_CHUNKS send), and a lookup that finds one under way waits for it rather than
+// importing it again. Imports made are handed over in a list (the lookup holds pools_mu, the thread never). Importing every
+// pool the game makes as it makes it (memory_pool_created) was tried and dropped: it stalled the game's threads (3-7 fps). ----
 std::mutex bg_mu;
 std::condition_variable bg_cv, bg_done_cv;
 std::deque<std::pair<uint64_t, uint64_t>> bg_queue;
@@ -5261,18 +5262,10 @@ BufferRef gpu_buffer(uint64_t gpu, uint64_t size) {
     return {p->buffer, guest - p->lo, size, p->address + (guest - p->lo)};
 }
 
-void memory_pool_created(uint64_t gpu, uint64_t size) {
-    // (RX_VK_BG_IMPORT=1 only: imported eagerly, every pool the game made, most never used by the GPU, the thread's
-    // page locking stalled the game's threads (3-7 fps); chunked imports at first use are the default)
-    static const bool on = env_on("RX_VK_BG_IMPORT");
-    if (!on || !size || gpu >= (1ull << 40) || !dev.external_memory_host) return;   // (virtual pools are not imported)
-    const uint64_t lo = gpu & ~(align - 1), hi = (gpu + size + align - 1) & ~(align - 1);
-    std::lock_guard lk(bg_mu);
-    bg_start();
-    if (bg_inflight.contains(lo)) return;
-    bg_inflight.emplace(lo, hi);
-    bg_queue.push_back({lo, hi});
-    bg_cv.notify_one();
+void memory_pool_created(uint64_t, uint64_t) {
+    // (nothing: pools are imported by chunk at their first binding. Importing every pool the game made, eagerly on a
+    // background thread (RX_VK_BG_IMPORT=1, gone), imported most that the GPU never used, and the thread's page locking stalled
+    // the game's threads (3-7 fps). The host still makes the call: MkwVkRenderer::nvn_pool_created)
 }
 
 struct DeadImport { VkBuffer buffer; VkDeviceMemory memory; uint64_t value; uint64_t lo, bytes; std::vector<VkDeviceMemory> pieces; };

@@ -42,11 +42,9 @@ layout(binding = BINDING_INPUT_BUFFER, std430) readonly restrict buffer InputBuf
     uvec4 astc_data[];
 };
 
-#ifdef VULKAN
-layout(binding = BINDING_OUTPUT_IMAGE) uniform writeonly restrict image2DArray dest_image;
-#else
-layout(binding = BINDING_OUTPUT_IMAGE, rgba8) uniform writeonly restrict image2DArray dest_image;
-#endif
+// The texels are stored as their bytes, through an R8G8B8A8_UINT view of the (R8G8B8A8_UNORM, MUTABLE_FORMAT) image: an integer
+// store keeps the bits as they are, where a UNORM store of n / 255.0 is exact only on a driver that rounds to nearest.
+layout(binding = BINDING_OUTPUT_IMAGE, rgba8ui) uniform writeonly restrict uimage2DArray dest_image;
 
 const uint GOB_SIZE_X_SHIFT = 6u;
 const uint GOB_SIZE_Y_SHIFT = 3u;
@@ -805,18 +803,19 @@ ivec3 image_extent;
 void FillError(ivec3 coord, uint max_x, uint max_y) {
     for (uint j = 0u; j < max_y; ++j) {
         for (uint i = 0u; i < max_x; ++i) {
-            imageStore(dest_image, coord + ivec3(int(i), int(j), 0), vec4(0.0));
+            imageStore(dest_image, coord + ivec3(int(i), int(j), 0), uvec4(0u));
         }
     }
 }
 
 void FillVoidExtentLDR(ivec3 coord, uint max_x, uint max_y) {
     SkipBits(52u);
-    const float r = float(StreamBits(16u)) * (1.0f / 65535.0f);
-    const float g = float(StreamBits(16u)) * (1.0f / 65535.0f);
-    const float b = float(StreamBits(16u)) * (1.0f / 65535.0f);
-    const float a = float(StreamBits(16u)) * (1.0f / 65535.0f);
-    const vec4 color = vec4(r, g, b, a);
+    // The colour is four UNORM16s; the texel is their top eight bits.
+    const uint r = StreamBits(16u) >> 8u;
+    const uint g = StreamBits(16u) >> 8u;
+    const uint b = StreamBits(16u) >> 8u;
+    const uint a = StreamBits(16u) >> 8u;
+    const uvec4 color = uvec4(r, g, b, a);
     for (uint j = 0u; j < max_y; ++j) {
         for (uint i = 0u; i < max_x; ++i) {
             imageStore(dest_image, coord + ivec3(int(i), int(j), 0), color);
@@ -1162,7 +1161,8 @@ void DecompressBlock(ivec3 coord, uint tid) {
             }
 
             const uvec4 Cf = (C0 * (uvec4(64u) - wv) + C1 * wv + uvec4(32u)) >> 6u;
-            const vec4 out_rgba = (vec4(Cf) * (1.0f / 65535.0f)).gbar;
+            // The texel is the top eight bits of the 16-bit result (astcenc's 8-bit decode truncates), channels (a, r, g, b) to (r, g, b, a).
+            const uvec4 out_rgba = Cf.yzwx >> 8u;
             imageStore(dest_image, ivec3(coord.x + int(i), y, coord.z), out_rgba);
         }
     }

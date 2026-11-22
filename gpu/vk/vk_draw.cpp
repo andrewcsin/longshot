@@ -4415,6 +4415,10 @@ struct DescWriter {
 TLS_OBJECT(dw, DescWriter)
 TLS_OBJECT(draw_sampled, std::vector<const Texture*>)   // (the textures the descriptors being built sample or store)
 TLS_OBJECT(gfx_sampled, std::vector<const Texture*>)    // (the last draw's: kept while its descriptors are reused)
+// (RX_VK_GAME_BARRIER_CENSUS: the textures and images the non-fragment stages of the descriptors being built read, and the
+// last draw's, kept with gfx_sampled)
+TLS_OBJECT(draw_geometry_reads, std::vector<const Texture*>)
+TLS_OBJECT(gfx_geometry_reads, std::vector<const Texture*>)
 
 /// Fills dw with the program's descriptors for the bound state (bindings in Eden's order). Storage the program
 /// writes is noted: textures it stores into are GPU-written, buffers it stores into are stamped (vk_memory.cpp).
@@ -4638,6 +4642,7 @@ void build_descriptors(const NvnState& s, const Program& p) {
     desc_samp_seen = sampler_registrations_generation();   // (so one registered during the build still forces the next rebuild)
     desc_destroy_seen = texture_destroy_generation();      // (an eviction retires views behind the slots' backs: it bumps only this)
     draw_sampled().clear();
+    draw_geometry_reads().clear();
     dump_written().clear();
     dump_inputs().clear();
     // (longshot) how many of each the program has: its own, the same at every build. Counted once and kept with the program
@@ -5044,6 +5049,8 @@ void build_descriptors(const NvnState& s, const Program& p) {
                                tex ? tex->width : 0, tex ? tex->height : 0, tex ? tex->layers : 0, tex ? (void*)tex->image : nullptr,
                                (void*)view, view ? "" : " (dummy)");
                 if (view && tex && tex->gpu_written) draw_sampled().push_back(tex);
+                if (view && tex && st.vk_stage != VK_SHADER_STAGE_FRAGMENT_BIT && game_barrier_census_on())
+                    draw_geometry_reads().push_back(tex);
                 if (!view) view = dummies.view[(int)vt], st_dummy_textures += handle != 0;
                 // (an image of one level: no anisotropy of the row's, sampler_make)
                 out.imgs.push_back({sampler_for((int)(handle >> 20), d.is_depth, tex && tex->levels <= 1), view,
@@ -5065,6 +5072,8 @@ void build_descriptors(const NvnState& s, const Program& p) {
                                           : VK_NULL_HANDLE;
                 if (view && tex && d.is_written) texture_written(tex, "a storage image of a draw");
                 if (view && tex) draw_sampled().push_back(tex);
+                if (view && tex && st.vk_stage != VK_SHADER_STAGE_FRAGMENT_BIT && game_barrier_census_on())
+                    draw_geometry_reads().push_back(tex);
                 if (log_img_wanted(p.key)) {
                     static std::atomic<int> told{0};
                     if (told++ < 16)
@@ -5750,6 +5759,7 @@ void begin_pass(VkCommandBuffer cmd, const Targets& at) {
         ps.tex[i] = at.color[i], ps.level[i] = at.color_level[i], ps.layer[i] = at.color_layer[i];
         texture_written(at.color[i], "a pass's colour target");
         texture_rendered(at.color[i]);
+        if (game_barrier_census_on()) game_barrier_census_write(cmd, at.color[i]);
     }
     for (int i = at.n; i < 8; i++) ps.color[i] = VK_NULL_HANDLE;
     VkRenderingAttachmentInfo da{VK_STRUCTURE_TYPE_RENDERING_ATTACHMENT_INFO};
@@ -5760,6 +5770,7 @@ void begin_pass(VkCommandBuffer cmd, const Targets& at) {
         da.storeOp = VK_ATTACHMENT_STORE_OP_STORE;
         texture_written(at.depth, "a pass's depth target");
         texture_rendered(at.depth);
+        if (game_barrier_census_on()) game_barrier_census_write(cmd, at.depth);
     }
     ps.depth = at.depth_view;
     ps.has_block_images = at.has_block_images;
@@ -8821,6 +8832,19 @@ void mask_stabilize(VkCommandBuffer cmd, Texture* tex, uint32_t level, uint32_t 
     if (told++ == 0) logf("vk: tree-shadow mask blend on #%u %ux%u, weight %.2f", tex->id, w, h, weight);
 }
 
+/// (RX_VK_GAME_BARRIER_CENSUS) whether a stage of p other than its fragment stage reads buffer memory: uniform or storage
+/// buffers, global memory, texel buffers
+static bool geometry_reads_memory(const Program& p) {
+    for (const Stage& st : p.stages) {
+        if (st.vk_stage == VK_SHADER_STAGE_FRAGMENT_BIT) continue;
+        const auto& info = st.info;
+        if (info.uses_global_memory || !info.constant_buffer_descriptors.empty() || !info.storage_buffers_descriptors.empty() ||
+            !info.texture_buffer_descriptors.empty() || !info.image_buffer_descriptors.empty())
+            return true;
+    }
+    return false;
+}
+
 static bool writes_memory(const Program& p) {
     for (const Stage& st : p.stages) {
         const auto& info = st.info;
@@ -9235,6 +9259,7 @@ void draw(VkCommandBuffer cmd, NvnState& s, const DrawArgs& d) {
     PROF_HOT(PROF_CMDS);
     texture_watch_prog(p.key);
     if (!same_desc) gfx_sampled() = draw_sampled();
+    if (!same_desc && game_barrier_census_on()) gfx_geometry_reads() = draw_geometry_reads();
     // (longshot) NVIDIA DLAA before the game's bloom and tone map: the frame's draws into the scene and those that read it, and
     // at the bloom's first draw DLAA on the scene, before this draw reads it (vk_temporal.cpp, pre_bloom.h). Its passes and
     // its actor motion's draws bound a pipeline, a viewport, vertex streams and descriptors of their own: this draw sets
@@ -9342,6 +9367,9 @@ void draw(VkCommandBuffer cmd, NvnState& s, const DrawArgs& d) {
     }
     ps.sampled_targets |= samples;
     ps.written |= writes;
+    if (game_barrier_census_on())   // (RX_VK_GAME_BARRIER_CENSUS: what this draw reads, after its pass's barrier)
+        game_barrier_census_draw(cmd, p.key, gfx_geometry_reads().data(), gfx_geometry_reads().size(), geometry_reads_memory(p),
+                                 !d.mesh || d.indirect, writes_memory(p));
     if (pl != cb.pipeline) {
         FINE_SCOPE(FT_BINDPL);
         FINE_N(FC_BIND_PIPE, 1);

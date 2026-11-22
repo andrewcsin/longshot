@@ -4847,6 +4847,7 @@ void log_frame_stats() {
                      "ORDER_FRAGMENTS, _TILED, INVALIDATE_TEXTURE alone, after draw passes alone), %.1f pass starts left out right "
                      "after one", (game - l_game) / 120.0, (after - l_after) / 120.0);
                 l_game = game, l_after = after;
+                game_barrier_census_report();   // (RX_VK_GAME_BARRIER_CENSUS=1)
             }
             std::string fl;   // (NVN's barrier bits: ORDER_PRIMITIVES 1, ORDER_FRAGMENTS 2, ORDER_FRAGMENTS_TILED 4, ORDER_INDIRECT_DATA 8, INVALIDATE_TEXTURE 0x10, _SHADER 0x20, _TEXTURE_DESCRIPTOR 0x40, _ZCULL 0x80)
             std::lock_guard lk(st_barrier_flags_mu);

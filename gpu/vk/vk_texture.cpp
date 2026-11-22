@@ -33,6 +33,7 @@
 #include <mutex>
 #include <thread>
 #include <tuple>
+#include <unordered_map>
 #include <unordered_set>
 #include <vector>
 
@@ -3101,6 +3102,7 @@ std::atomic<int64_t> st_pass_relaxed{0}, st_pass_after_game{0}, st_game_relaxed{
 // buffer after a recording's start (last_barrier_cmd forgotten), and moves the count past the one kept here)
 thread_local VkCommandBuffer last_fragment_cmd = VK_NULL_HANDLE;
 thread_local uint64_t last_fragment_epoch = 0;
+thread_local uint64_t game_fragment_serial = 0;   // (the game's barriers this thread recorded as fragment-stage ones: the census)
 bool pass_barrier_always_full() {
     static const bool always_full = [] {
         const char* e = getenv("RX_VK_PASS_BARRIER");
@@ -3180,6 +3182,7 @@ bool game_fragment_barrier(VkCommandBuffer cmd) {
     }
     if (cmd == last_fragment_cmd && work_epoch == last_fragment_epoch) return true;
     st_game_relaxed.fetch_add(1, std::memory_order_relaxed);
+    game_fragment_serial++;
     GprofSpan gp(cmd, "barrier (the game's, fragments)");
     fragment_barrier(cmd);
     return true;
@@ -3194,6 +3197,109 @@ void texture_begin_recording(VkCommandBuffer upload, uint64_t value) {
     up_astc_texels = 0;
     memory_table_begin();
     memory_rb_recording_begun();   // (which readback pages its uploads may refresh: memory_rb_refresh)
+}
+// (longshot, RX_VK_GAME_BARRIER_CENSUS=1: diag) What the game's fragments-only barriers (game_fragment_barrier) leave
+// unordered: a fragment-stage barrier holds back only the fragment-side stages of what follows, so a later draw's vertex,
+// task, mesh or geometry stage that reads what a draw before the barrier wrote reads it unordered, where the full barrier
+// ordered it. The census follows one command buffer, from its last full barrier on: the targets its passes wrote
+// (game_barrier_census_write, at each pass's begin) and whether a draw since stored to memory (storage buffers, global
+// memory, storage images or texel buffers); at each draw (game_barrier_census_draw), the textures and images its
+// non-fragment stages read that a pass wrote since, and whether those stages or its vertex fetch read memory after a draw
+// that stored to it. Each is counted by whether one of the game's fragment-stage barriers lies between (what this change
+// leaves unordered) or only pass starts after draw passes do (main's own, pass_start_barrier). A full barrier on the command
+// buffer forgets everything before it (seen through last_barrier_cmd and last_barrier_epoch at each event, not hooked).
+// Counts every 120 presents (game_barrier_census_report) and the first cases by program
+namespace {
+enum CensusKind {
+    kCenTexGame, kCenTexPass, kCenMemGame, kCenMemPass, kCenVtxGame, kCenVtxPass, kCenGameAfterStore, kCenUnknown, kCenKinds
+};
+std::atomic<int64_t> st_census[kCenKinds];
+struct CensusWrite {
+    uint64_t game;   // (game_fragment_serial when the pass that wrote it began)
+};
+thread_local std::unordered_map<const Texture*, CensusWrite> census_written;
+thread_local VkCommandBuffer census_cmd = VK_NULL_HANDLE;
+thread_local uint64_t census_full = 0;            // (the full barrier on census_cmd the census counts from: its work count)
+thread_local bool census_stored = false;          // (a draw since that full barrier stored to memory)
+thread_local uint64_t census_stored_game = 0, census_stored_prog = 0;
+thread_local uint64_t census_game_seen = 0;       // (game_fragment_serial at the last event: the barriers between counted once)
+/// The census's state brought up to cmd's last full barrier: a new command buffer, or a full barrier recorded on it since the
+/// last event, starts it afresh
+void census_sync(VkCommandBuffer cmd) {
+    const bool full_since = last_barrier_cmd == cmd && last_barrier_epoch != census_full;
+    if (cmd != census_cmd || full_since) {
+        census_written.clear();
+        census_stored = false;
+        census_cmd = cmd;
+        census_full = last_barrier_cmd == cmd ? last_barrier_epoch : 0;
+    }
+    if (game_fragment_serial != census_game_seen) {   // (fragments-only barriers of the game's after a draw that stored)
+        if (census_stored) st_census[kCenGameAfterStore].fetch_add((int64_t)(game_fragment_serial - census_game_seen), std::memory_order_relaxed);
+        census_game_seen = game_fragment_serial;
+    }
+}
+void census_tell(const char* what, uint64_t prog, const Texture* t, uint64_t writer) {
+    static std::atomic<int> told{0};
+    if (told.fetch_add(1, std::memory_order_relaxed) >= 60) return;
+    if (t)
+        logf("vk: game barrier census: %s: prog %016llx reads texture #%u %ux%u vk format %d", what, (unsigned long long)prog,
+             t->id, t->width, t->height, (int)t->format);
+    else
+        logf("vk: game barrier census: %s: prog %016llx after prog %016llx stored to memory", what, (unsigned long long)prog,
+             (unsigned long long)writer);
+}
+} // namespace
+bool game_barrier_census_on() {
+    static const bool on = [] {
+        const bool v = env_on("RX_VK_GAME_BARRIER_CENSUS");
+        if (v) logf("vk: RX_VK_GAME_BARRIER_CENSUS=1: what the game's fragments-only barriers leave unordered is counted");
+        return v;
+    }();
+    return on;
+}
+void game_barrier_census_write(VkCommandBuffer cmd, const Texture* t) {
+    if (!t) return;
+    census_sync(cmd);
+    census_written[t] = {game_fragment_serial};
+}
+void game_barrier_census_draw(VkCommandBuffer cmd, uint64_t prog, const Texture* const* geometry_reads, size_t n,
+                              bool geometry_reads_memory, bool vertex_fetch, bool stores_memory) {
+    census_sync(cmd);
+    if (last_barrier_cmd != cmd) st_census[kCenUnknown].fetch_add(1, std::memory_order_relaxed);
+    for (size_t i = 0; i < n; i++) {
+        const auto it = census_written.find(geometry_reads[i]);
+        if (it == census_written.end()) continue;
+        const bool game = it->second.game != game_fragment_serial;
+        st_census[game ? kCenTexGame : kCenTexPass].fetch_add(1, std::memory_order_relaxed);
+        census_tell(game ? "a non-fragment stage reads a target written before a fragments-only barrier of the game's"
+                         : "a non-fragment stage reads a target written since the last full barrier (pass starts only between)",
+                    prog, geometry_reads[i], 0);
+    }
+    if (census_stored) {
+        const bool game = census_stored_game != game_fragment_serial;
+        if (geometry_reads_memory) {
+            st_census[game ? kCenMemGame : kCenMemPass].fetch_add(1, std::memory_order_relaxed);
+            if (game) census_tell("a non-fragment stage reads memory after a draw stored to memory before a fragments-only barrier", prog, nullptr, census_stored_prog);
+        }
+        if (vertex_fetch) st_census[game ? kCenVtxGame : kCenVtxPass].fetch_add(1, std::memory_order_relaxed);
+    }
+    if (stores_memory) census_stored = true, census_stored_game = game_fragment_serial, census_stored_prog = prog;
+}
+void game_barrier_census_report() {
+    if (!game_barrier_census_on()) return;
+    static int64_t total[kCenKinds];
+    int64_t n[kCenKinds];
+    for (int i = 0; i < kCenKinds; i++) n[i] = st_census[i].exchange(0, std::memory_order_relaxed), total[i] += n[i];
+    logf("vk: game barrier census (120 presents; since the start in brackets): after a fragments-only barrier of the game's, "
+         "with no full barrier since: %lld [%lld] non-fragment-stage reads of targets written before it, %lld [%lld] "
+         "non-fragment-stage memory reads and %lld [%lld] draws fetching vertices after a draw that stored to memory before "
+         "it; %lld [%lld] such barriers after a draw that stored to memory. With pass starts alone between (main's own): "
+         "%lld [%lld], %lld [%lld], %lld [%lld]. %lld [%lld] draws whose command buffer's last full barrier was not known",
+         (long long)n[kCenTexGame], (long long)total[kCenTexGame], (long long)n[kCenMemGame], (long long)total[kCenMemGame],
+         (long long)n[kCenVtxGame], (long long)total[kCenVtxGame], (long long)n[kCenGameAfterStore],
+         (long long)total[kCenGameAfterStore], (long long)n[kCenTexPass], (long long)total[kCenTexPass],
+         (long long)n[kCenMemPass], (long long)total[kCenMemPass], (long long)n[kCenVtxPass], (long long)total[kCenVtxPass],
+         (long long)n[kCenUnknown], (long long)total[kCenUnknown]);
 }
 VkCommandBuffer upload_command_buffer() {
     return upload_cmd();

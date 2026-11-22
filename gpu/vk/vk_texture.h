@@ -254,6 +254,15 @@ int64_t pass_barriers_relaxed();
 bool game_fragment_barrier(VkCommandBuffer cmd);
 /// The game's barriers recorded as fragment-stage ones, and the pass starts left out right after one, since the start
 void game_barrier_stats(int64_t* relaxed, int64_t* pass_starts_left_out);
+/// (RX_VK_GAME_BARRIER_CENSUS=1: diag, vk_texture.cpp, the rule above game_barrier_census_on) whether the census runs; a pass's
+/// target written (at its begin); a draw (after its pass's begin): the textures and images its non-fragment stages read,
+/// whether those stages read memory (uniform, storage, global, texel buffers), whether it fetches vertices or indirect
+/// arguments, whether it stores to memory; the counts, every 120 presents
+bool game_barrier_census_on();
+void game_barrier_census_write(VkCommandBuffer cmd, const Texture* t);
+void game_barrier_census_draw(VkCommandBuffer cmd, uint64_t prog, const Texture* const* geometry_reads, size_t n,
+                              bool geometry_reads_memory, bool vertex_fetch, bool stores_memory);
+void game_barrier_census_report();
 void texture_stats(int64_t* uploads, int64_t* astc_gpu, int64_t* bytes_uploaded);
 /// (longshot) whether texture_read_texels' walk of r at that row stride (0: the region's own) and its own image stride
 /// stays within avail bytes of the data it is given (overflow-checked: the stride is the game's)

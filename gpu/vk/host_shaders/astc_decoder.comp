@@ -394,7 +394,9 @@ uint UnquantizeColorValue(uint encoding, uint bitlen, uint bitval, uint D) {
 uint UnquantizeTexelWeight(uint encoding, uint bitlen, uint bitval, uint D) {
     if (encoding == JUST_BITS) {
         if (bitlen >= 1u && bitlen <= 5u) {
-            return uint(floor(0.5f + float(bitval) * 64.0f / float((1u << bitlen) - 1u)));
+            // The specification's table: the weight's bits replicated to six, then 1 added above 32.
+            const uint r = bitlen == 1u ? bitval * 63u : (bitlen == 2u ? bitval * 21u : (bitlen == 3u ? (bitval << 3u) | bitval : (bitlen == 4u ? (bitval << 2u) | (bitval >> 2u) : (bitval << 1u) | (bitval >> 4u))));
+            return r + (r > 32u ? 1u : 0u);
         }
         return bitlen == 0u ? 0u : bitval;
     }

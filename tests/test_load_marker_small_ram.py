@@ -114,6 +114,10 @@ def main():
     args = parser.parse_args()
     progs = (ROOT / "gpu/vk/vk_programs.cpp").read_text(encoding="utf-8")
     decide = block(progs, "void programs_load_decide(bool native_mesh) {")
+    # (the lacked marker's log line says what the next start does on this PC's RAM, not start mode on every PC)
+    note = block(progs, "void programs_frames_note() {")
+    if "marker_counts(load_default::Marker::kLacked, ram_total_mb())" not in note:
+        raise SystemExit("programs_frames_note tells every PC its next start loads every listed program before the title")
     with tempfile.TemporaryDirectory(prefix="load-marker-ram-") as tmp:
         src = Path(tmp) / "decide.cpp"
         src.write_text(PRELUDE + PORTABLE_ENV + decide + "\n" + MAIN, encoding="utf-8")

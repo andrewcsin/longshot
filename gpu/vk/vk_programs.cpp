@@ -490,9 +490,13 @@ void programs_frames_note() {
     const long long lacked = census.load_pipes_cold.load(std::memory_order_relaxed) + census.load_computes_cold.load(std::memory_order_relaxed);
     if (!load_default::caches_lacked(lacked) || wait_marked.exchange(true)) return;
     const bool wrote = load_default::marker_write_lacked(load_fallback_path(), lacked);
+    // (what the marker does next: not followed on this PC's RAM, programs_load_decide)
+    const bool followed = load_default::marker_counts(load_default::Marker::kLacked, ram_total_mb());
     logf("vk: %lld listed pipelines were in no cache when their programs were loaded in this session (over %lld): they are "
-         "compiled in play, so the next start loads every listed program before the title again%s", lacked,
-         load_default::kNotInCacheMost, wrote ? " (longshot_load_start.txt)" : "; the marker did not write");
+         "compiled in play, %s%s", lacked, load_default::kNotInCacheMost,
+         followed ? "so the next start loads every listed program before the title again"
+                  : "and the next start still loads them when the game makes them: this PC has 20 GB of RAM or less",
+         wrote ? " (longshot_load_start.txt)" : "; the marker did not write");
 }
 
 void programs_load_wait(uint64_t key) {

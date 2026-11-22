@@ -611,6 +611,7 @@ SW(RX_VK_NO_SUBGROUP_PIN, kill, bool, "subgroup size pinned to 32 where the devi
 SW(RX_VK_NO_WRITEBACK, attempt, bool, "off: GPU writes are copied back to guest memory", "GPU writes to mirrored pools are not copied back to guest memory (an experiment, for A/B).")
 SW(RX_VK_OCC_COPY, hw, bool, "on for Intel discrete cards on Intel's Windows driver, off elsewhere", "1 copies occlusion results to a host buffer on any GPU, 0 reads them from the query pool.")
 SW(RX_VK_OCC_DRY, diag, bool, "off", "Occlusion queries are made and read but the reports are left at 4096, to time the queries alone.")
+SW(RX_VK_OCC_EMPTY, kill, bool, "on: a samples-passed report that closes a counted run with no draw in it (none, or only draws that render nothing) reads 0, as the console's counter", "=0 (or false, off, no) leaves such a report at 4096 (everything visible), as before.")
 SW(RX_VK_OCC_FIXED, attempt, int, "unset: real queries; the fallback fixed value is 4096", "Every samples-passed report reads this fixed value and real queries are off; -1 uses the per-draw count.")
 SW(RX_VK_OCC_LOG, diag, bool, "off", "Logs occlusion query statistics about every 5,000 reports.")
 SW(RX_VK_OCC_QUERIES, kill, int, "on (1) where the device can reset queries from the CPU", "=0 turns real occlusion queries off (every report reads 4096); =2 also counts runs with colour draws.")

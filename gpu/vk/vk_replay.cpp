@@ -1805,11 +1805,17 @@ void replay(VkCommandBuffer& cmd, NvnState& s, const uint8_t* p, const uint8_t* 
             const auto c = payload<nvn_p_counter>(a, avail);
             // (longshot) the run of occlusion queries this report counts (RX_VK_OCC_QUERIES), closed
             const OccRun occ_run = occ_close(s, (uint32_t)c.type == NVN_COUNTER_TYPE_SAMPLES_PASSED);
-            if (occ_run.counted && !occ_run.n) {   // (longshot) a run counted with no draw in it: its report stays 4096, not 0
+            // (longshot, RX_VK_OCC_EMPTY) A run counted with no draw in it (none between the reset and the report, or only draws
+            // that render nothing: render disabled by a condition, rasterizer discard) passed no sample: its report reads 0 now,
+            // as the console's counter does. Before, it read 4096 for good: no query was taken, so no count came to replace it.
+            // OoT closes such runs tens of times a frame (hundreds in the Market). RX_VK_OCC_EMPTY=0: 4096, as before
+            static const bool occ_empty_zero = env_on_or("RX_VK_OCC_EMPTY", 1);
+            const bool empty_run = occ_run.counted && !occ_run.n;
+            if (empty_run) {
                 static int64_t empty = 0, tell_at = 1;
                 if (++empty == tell_at)
-                    tell_at *= 10, logf("vk: a samples-passed report closed a counted run with no draw (%lld so far): it reads "
-                                        "4096, everything visible, where the console's count is 0", (long long)empty);
+                    tell_at *= 10, logf("vk: a samples-passed report closed a counted run with no draw (%lld so far): it reads %s",
+                                        (long long)empty, occ_empty_zero ? "0, as the console's count" : "4096 (RX_VK_OCC_EMPTY=0)");
             }
             const bool flag_written = (c.type & NVN_COUNTER_WRITTEN) != 0;   // (a clear flag: nvn_native.c wrote it as it was recorded)
             const bool samples = (uint32_t)c.type == NVN_COUNTER_TYPE_SAMPLES_PASSED;
@@ -1835,7 +1841,8 @@ void replay(VkCommandBuffer& cmd, NvnState& s, const uint8_t* p, const uint8_t* 
             // ground and the haze brightened over the whole picture (one-frame flicker, most of it at load-in; 30-52 per 2,700
             // frames in Kokiri, 4-6 with this, RX 7900 GRE). RX_VK_OCC_FIXED=<n>: that value; -1: the per-draw count as before
             static const int64_t occ_fixed = getenv("RX_VK_OCC_FIXED") ? atoll(getenv("RX_VK_OCC_FIXED")) : 4096;
-            const uint64_t rec[2] = {samples ? (occ_fixed >= 0 ? (uint64_t)occ_fixed : s.samples_passed) : 0, ns * 12 / 625};
+            const uint64_t count = occ_empty_zero && empty_run ? 0 : occ_fixed >= 0 ? (uint64_t)occ_fixed : s.samples_passed;
+            const uint64_t rec[2] = {samples ? count : 0, ns * 12 / 625};
             if (dump_on())
                 logf("vk: dump-op %03d REPORT_COUNTER type %d at %#llx: %llu", dump_seq(), (int)c.type,
                      (unsigned long long)c.addr, (unsigned long long)rec[0]);

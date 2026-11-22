@@ -1921,9 +1921,9 @@ def main():
     # as the three gpu headers the blob named before, so an edit to one of those kept their old objects.) What a file reads
     # from elsewhere (FFmpeg, dav1d, the system's) is in extras, as before
     host_fl = target() + CPU + (["-I" + POSIX, "-D_GNU_SOURCE"] if LINUX else []) + \
-        ["-I" + HOST, "-I" + rt64, "-I" + gen, "-Wno-everything", "-O2", "-g0", "-mcx16", "-DA64_POLLING"] + WRITE_TRACK + \
+        ["-I" + HOST] + ["-I" + d for d in fp_dirs] + ["-I" + rt64, "-I" + gen, "-Wno-everything", "-O2", "-g0", "-mcx16", "-DA64_POLLING"] + WRITE_TRACK + \
         (TRACY_FLAGS + ["-DTRACY_EXPORTS"] if TRACY else [])
-    host_roots = (HOST, gen, rt64, GPU, os.path.join(OPUS, "include"), ZSTD)
+    host_roots = (HOST, gen, rt64, GPU, os.path.join(OPUS, "include"), ZSTD) + fp_dirs
     host_blob = deps + tree_headers(HOST) + tree_headers(GPU, skip=("eden", "sirit", "third_party"))
     host_extras = ffmpeg_version_key()
     dav1d = dav1d_windows() if host_srcs else None

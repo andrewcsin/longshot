@@ -1685,6 +1685,11 @@ static void WINAPI fiber_main(void *p) {
     c->x[0] = f->arg;
     c->x[30] = 0;
     c->x[31] = (f->stack + f->size) & ~15ULL;
+#ifdef RECOMP_FPX_INHIBIT_BIT
+    /* (RX_FP_NATIVE, nx2/fp_native.py) the fiber has its creator's FPCR (fiber_switch) but a float state of its own
+       (FIBER_FLAG_FLOAT_SWITCH): its MXCSR follows FZ from its first instruction, as at every MSR FPCR */
+    a64_fpn_mxcsr(c);
+#endif
     a64_icall(c, f->fn);   /* FiberType* (*)(void*) */
     const uint64_t next = c->x[0];
     f->done = 1;

@@ -61,9 +61,77 @@ NX2_RT = os.path.join(kit.HERE, "rt")
 HOST = os.path.join(kit.HERE, "..", "host")
 OPUS = os.path.join(kit.HERE, "..", "third_party", "opus")
 ZSTD = os.path.normpath(os.path.join(kit.HERE, "..", "third_party", "zstd", "lib"))
-ZSTD_HOST = ("prompts.c", "hos_zstd.c", "zs.c", "audio_source.c", "oot_heart_containers.c")   # (the host files that use it: a
-# mod's size table; the game's stream decode; the mods' packs; the sound archives the controller speaker classes; the boss heart
-# containers' ids, read from the map files for the Discord status)
+ZSTD_HOST = ("prompts.c", "hos_zstd.c", "zs.c", "audio_source.c", "natives.c", "oot_heart_containers.c")   # (the host files
+# that use it: a mod's size table; the game's stream decode; the mods' packs; the sound archives the controller speaker
+# classes; `longshot mod types --game`'s reading of the player's game files, host/modtool/natives.c; the boss heart
+# containers' ids, read from the map files for player.state()'s heartPieces)
+MINIZ = os.path.normpath(os.path.join(kit.HERE, "..", "third_party", "miniz"))
+MINIZ_HOST = ("mod_archive.c", "png_decode.c", "texture_packs.c")   # (the host files that use it: a mod's package or plain .zip,
+# read and unpacked; a texture pack's PNG images, inflated: host/png_decode.c; an upscale recipe's input pictures, written as
+# PNG with tdefl: host/texture_packs.c)
+# (miniz's zip reader, inflate and deflate (tdefl, for those pictures): no archive writing, no zlib API, no stdio, no file
+# times. =: an empty definition, as miniz.h makes it itself when deflate is left out)
+MINIZ_FLAGS = ["-DMINIZ_NO_ARCHIVE_WRITING_APIS=", "-DMINIZ_NO_ZLIB_APIS", "-DMINIZ_NO_STDIO", "-DMINIZ_NO_TIME"]
+# (stb_vorbis 1.25, third_party/stb_vorbis: the Ogg Vorbis decoder of the mods' own sounds, longshot/audio. host/modapi/audio_mix.c
+# includes it for its declarations (STB_VORBIS_HEADER_ONLY, with these flags), and it is compiled once as a part of its own.
+# Always compiled, as QuickJS-ng is: with no script mod playing a sound, nothing of it runs)
+STB_VORBIS = os.path.normpath(os.path.join(kit.HERE, "..", "third_party", "stb_vorbis"))
+STB_VORBIS_FLAGS = ["-DSTB_VORBIS_NO_STDIO", "-DSTB_VORBIS_NO_PUSHDATA_API"]
+STB_VORBIS_HOST = ("audio_mix.c",)   # (the host file that includes it: its object is keyed on the decoder's source too)
+# (bc7enc, third_party/bc7enc: the BC7 block encoder of the mods' own images, made BNTX files on the player's PC (host/bntx_write.c,
+# assets/modding/docs/assets.md). host/bntx_write.c includes its header; it is compiled once as a part of its own, as stb_vorbis is)
+BC7ENC = os.path.normpath(os.path.join(kit.HERE, "..", "third_party", "bc7enc"))
+BC7ENC_HOST = ("bntx_write.c",)   # (the host file that includes it: its object is keyed on the encoder's header too)
+# (QuickJS-ng 0.18.0, third_party/quickjs-ng: the script runtime of script mods, host/modapi/. Its four sources, with the
+# definitions upstream's CMakeLists.txt gives them; Windows adds WIN32_LEAN_AND_MEAN and _WIN32_WINNT=0x0601 there too.
+# Always compiled: with no script mod on, nothing of it runs (docs/dev/reference/parity-gates.md, gate 5))
+QUICKJS = os.path.normpath(os.path.join(kit.HERE, "..", "third_party", "quickjs-ng"))
+# (longshot_quickjs.c is the interpreter's unit: upstream's quickjs.c, included whole, and one function of Longshot's after it,
+# third_party/quickjs-ng/PROVENANCE.md; its object is keyed on quickjs.c too)
+QUICKJS_SOURCES = ("longshot_quickjs.c", "libregexp.c", "libunicode.c", "dtoa.c")
+QUICKJS_FLAGS = ["-D_GNU_SOURCE", "-DQUICKJS_NG_BUILD", "-funsigned-char"]
+MODAPI = os.path.join(HOST, "modapi")   # (the runtime adapter and the loader of script mods: host/modapi/*.c, with QuickJS's headers)
+MODTOOL = os.path.join(HOST, "modtool")   # (`longshot mod`: mod-tools' JavaScript in QuickJS, with miniz and the TS compiler)
+
+
+def ts_library():
+    """(longshot) The game's TypeScript compiler, longshot_ts (host/ts: oxc's transformer, a static library), for this
+    build's system: its liblongshot_ts.a, which nx2/ts_compiler.py finds or makes once (LONGSHOT_TS_A, as
+    nx2/make_game.py hands it on, used as given; else the archive built from these sources, the tree's or the work
+    folder's, built now when there is none: scripts/longshot_ts.py ensure). With it, host/modapi/ts.c is compiled with
+    LONGSHOT_TS and the library is linked in (the linker keeps what ts.c calls: about 4 MB). None only when asked for
+    (LONGSHOT_TS_A=none) or with MSVC's link, each said loudly: the game then runs JavaScript mods only, and a TypeScript
+    one fails to start, saying why. A build that cannot have it stops here, saying what is missing. A dry run or a
+    third-party set builds nothing"""
+    if not TS_LIB:
+        TS_LIB.append(_ts_library())
+    return TS_LIB[0]
+
+
+TS_LIB = []
+TS_DRY = []   # (main: a dry run, or the third-party set: nothing built, said)
+
+
+def _ts_library():
+    if not LINUX and not toolchain.mingw():   # (a gnullvm archive: llvm-mingw links it, MSVC's link does not)
+        print("WARNING: the MSVC route (LONGSHOT_MSVC) links no TypeScript compiler: this game runs JavaScript mods only, "
+              "its TypeScript ones (the built-in Discord one too) do not start", flush=True)
+        return None
+    import ts_compiler
+    try:
+        return ts_compiler.for_build("linux" if LINUX else "windows", kit.WORK, dry_run=bool(TS_DRY))
+    except SystemExit as e:
+        if TS_DRY and isinstance(e.code, str):   # (said, not stopped: a dry run checks the files, not this)
+            print("dry run: " + e.code, flush=True)
+            return None
+        raise
+
+
+# (what the library needs of the system at the link: scripts/longshot_ts.py NATIVE_LIBS, which its build checks against
+# rustc's own list. The game links most of them already)
+def ts_libs():
+    return ["-lgcc_s", "-lutil", "-lrt", "-lpthread", "-lm", "-ldl", "-lc"] if LINUX else \
+        ["-lkernel32", "-lntdll", "-luserenv", "-lws2_32", "-ldbghelp", "-lunwind"]
 OBJ_CACHE = os.path.join(kit.WORK, "objcache")
 # (LONGSHOT_OBJ_STORE: one store of objects for every work folder, nx2/object_store.py. Its folder for this work folder's compiler
 # and headers, or None)
@@ -422,8 +490,9 @@ def HOT_ORDER():
 
 
 HOST_LIBS = ["-lpthread", "-ldl", "-lm"] if LINUX else \
-    ["-lwinhttp", "-luser32", "-lwinmm", "-ladvapi32", "-lole32", "-lshell32", "-lgdi32", "-ldbghelp",
-     "-lsetupapi", "-lwinusb", "-lhid"]   # (the last three: host/pad_switch2.c, the Switch 2 Pro Controller over USB)
+    ["-lwinhttp", "-lws2_32", "-luser32", "-lwinmm", "-ladvapi32", "-lole32", "-lshell32", "-lgdi32", "-ldbghelp",
+     "-lsetupapi", "-lwinusb", "-lhid"]   # (the last three: host/pad_switch2.c, the Switch 2 Pro Controller over USB;
+                                         #  ws2_32: host/broker_net.c's getaddrinfo, for mods' network)
 GPU = os.path.join(kit.HERE, "..", "gpu")
 # FFmpeg (libavcodec's VP8/VP9 decoders, swscale) for nn::codec's video decoders (host/nn_video.c): the static build
 # in the Eglantine clone's package cache
@@ -1014,7 +1083,7 @@ def mem_need(src):
     name = os.path.basename(src)
     if name.startswith("code_hot"):
         return COMPILER_MB
-    if name.startswith("code_"):
+    if name.startswith("code_") or SWITCH_FILES.fullmatch(name):   # (a64_switch*.c: lifted functions too, a giant's versions)
         with open(src, "rb") as f:
             text = f.read()
         return int(400 + 50 * len(text) / (1 << 20) + 250 * largest_function(text) / (1 << 20))
@@ -1311,15 +1380,23 @@ def a64_rt_flags(fl):
     return [("-O2" if rt_o2 else "-" + OPT) if f == "-" + OPT else f for f in fl], rt_o2
 
 
+# (nx2/exefs_switch.py: a64_switch.c, the switches' tables and lines, and a64_switch_<n>.c, the n-th other version of each
+# function the mods' switches change: one version of a function a file, so a giant's versions compile side by side)
+SWITCH_FILES = re.compile(r"a64_switch(?:_\d+)?\.c")
+
+
 def source_flags(src, gen, fl, split_fl, hot_fl, deps, bar_kb, a64_rt_fl=None):
     """A source's flags: the hot pieces' hot_fl; the shared A64 helpers' a64_rt_fl; a lifted chunk's split_fl at -O2 when
-    LONGSHOT_CHUNK_OPT selects it (no light flags), else light or not (lifted_flags); fl for the rest"""
+    LONGSHOT_CHUNK_OPT selects it (no light flags), else light or not (lifted_flags); fl for the rest. a64_switch.c is lifted
+    functions like a chunk, and so are a64_switch_<n>.c (each the n-th other version of the functions a mod changes, a giant's
+    among them): the chunks' flags, so their giants are cut into pieces for the compile (split_giants) and their light passes
+    follow their largest function, and mem_need counts them as chunks"""
     name = os.path.basename(src)
     if name.startswith("code_hot"):
         return hot_fl
     if name in ("a64_rt.c", "a64_suyu.c"):
         return a64_rt_fl if a64_rt_fl is not None else a64_rt_flags(fl)[0]
-    if name.startswith("code_") and os.path.dirname(src) == gen:
+    if (name.startswith("code_") or SWITCH_FILES.fullmatch(name)) and os.path.dirname(src) == gen:
         return chunk_flags(src, split_fl) or lifted_flags(src, split_fl, deps, bar_kb)
     return fl
 
@@ -1769,6 +1846,8 @@ def main():
     p.add_argument("--kept-lift", metavar="LIST", help="(make_game.py) the lifted C was let go after the last build: its objects "
                    "by this list (KEPT_LIST); exit status KEPT_STALE when it no longer fits")
     a = p.parse_args()
+    if a.dry_run or a.third_party_objects:   # (the TypeScript compiler: what would be linked said, nothing built: ts_library)
+        TS_DRY.append(True)
     sa = os.path.join(kit.WORK, "sa")
     gen = os.path.join(sa if a.standalone else kit.WORK, "gen")
     out = os.path.join(sa if a.standalone else kit.WORK, "build")
@@ -1816,7 +1895,11 @@ def main():
         print("build: LONGSHOT_CHUNK_OPT: %d lifted chunks at -%s: %s" % (len(CHUNK_OPT_O2), chunk_level(), " ".join(sorted(CHUNK_OPT_O2))), flush=True)
     srcs = [os.path.join(gen, c) for c in chunks]
     host_srcs = []
-    srcs += [os.path.join(gen, f) for f in ("a64_table.c", "a64_hooks.c", "a64_suyu.c")] + \
+    # (a64_switch.c and a64_switch_<n>.c, nx2/exefs_switch.py: the mods' switches' tables and the other versions of the code
+    # they change, as many files as a function has versions)
+    switch_srcs = ["a64_switch.c"] + sorted((f for f in os.listdir(gen) if SWITCH_FILES.fullmatch(f) and f != "a64_switch.c"),
+                                            key=lambda f: int(f[len("a64_switch_"):-2]))
+    srcs += [os.path.join(gen, f) for f in ("a64_table.c", "a64_hooks.c", "a64_suyu.c")] + [os.path.join(gen, f) for f in switch_srcs] + \
             [os.path.join(rt64, "a64_rt.c")]
     if a.standalone:
         srcs += [os.path.join(gen, f) for f in ("a64_stubs.c", "hos_image.c", "nvn2_exports.c")]
@@ -1826,11 +1909,14 @@ def main():
                            and (f != "hos_tracy_game.c" or TRACY)   # (LONGSHOT_TRACY's alone: no other build compiles it)
                            and not (LINUX and f in ("display.c", "mf_av1.c", "rx_nowgpu.c"))
                            and (f != "dav1d_av1.c" or dav1d_windows()))
-        # (host/game/: the game services, frame phases and hook sites (host/game/sites.c, nx2/hooks.py), the Modding API's
-        # core; their objects are host_game_<name>.o)
+        # (host/game/: the Modding API's core, below the script runtime: the game services, the frame phases and the hook
+        # sites' host side (host/game/sites.c, nx2/hooks.py); their objects are host_game_<name>.o)
         host_srcs += sorted(os.path.join(HOST, "game", f) for f in os.listdir(os.path.join(HOST, "game")) if f.endswith(".c"))
         if LINUX:   # (the window on SDL2, the Win32 calls on POSIX, no Media Foundation)
             host_srcs += [os.path.join(POSIX, f) for f in ("win32_posix.c", "display_sdl.c", "linux_stubs.c", "prof.c")]
+        host_srcs += sorted(os.path.join(MODAPI, f) for f in os.listdir(MODAPI) if f.endswith(".c"))
+        if os.path.isdir(MODTOOL):   # (their objects are host_modtool_<name>.o)
+            host_srcs += sorted(os.path.join(MODTOOL, f) for f in os.listdir(MODTOOL) if f.endswith(".c"))
     else:
         srcs += [os.path.join(NX2_RT, "eden_shim.c"), write_info(out)]
     if kit.env_on("RX_VK_ONLY"):   # (no lift needed: the back end alone)
@@ -1919,7 +2005,8 @@ def main():
     host_fl = target() + CPU + (["-I" + POSIX, "-D_GNU_SOURCE"] if LINUX else []) + \
         ["-I" + HOST, "-I" + rt64, "-I" + gen, "-Wno-everything", "-O2", "-g0", "-mcx16", "-DA64_POLLING"] + WRITE_TRACK + \
         (TRACY_FLAGS + ["-DTRACY_EXPORTS"] if TRACY else [])
-    host_roots = (HOST, gen, rt64, GPU, os.path.join(OPUS, "include"), ZSTD)
+    host_roots = (HOST, gen, rt64, GPU, os.path.join(OPUS, "include"), ZSTD, MINIZ, QUICKJS,
+                  os.path.normpath(os.path.join(kit.HERE, "..", "third_party", "oxc-runtime")))   # (ts.c embeds its helper: #embed)
     host_blob = deps + tree_headers(HOST) + tree_headers(GPU, skip=("eden", "sirit", "third_party"))
     host_extras = ffmpeg_version_key()
     dav1d = dav1d_windows() if host_srcs else None
@@ -1928,10 +2015,25 @@ def main():
         host_extras += open(os.path.join(dav1d, "include", "dav1d", "version.h"), "rb").read()
         print("AV1 movies: dav1d (%s)" % dav1d, flush=True)
     zstd_api = b"".join(open(os.path.join(ZSTD, f), "rb").read() for f in sorted(os.listdir(ZSTD)) if f.endswith(".h"))   # (ZSTD_HOST's)
+    miniz_api = open(os.path.join(MINIZ, "miniz.h"), "rb").read()   # (MINIZ_HOST's)
+    quickjs_api = open(os.path.join(QUICKJS, "quickjs.h"), "rb").read()   # (host/modapi's)
+    stb_vorbis_api = open(os.path.join(STB_VORBIS, "stb_vorbis.c"), "rb").read()   # (STB_VORBIS_HOST's: a .c no depfile names)
+    bc7enc_api = open(os.path.join(BC7ENC, "bc7enc.h"), "rb").read()   # (BC7ENC_HOST's: a header outside the host's roots)
+    host_objs = {}   # (object -> source: host/, host/game/, host/modapi/ and host/posix share one folder of objects)
     for s in host_srcs:
-        obj = os.path.join(obj_dir, ("host_game_" if os.path.dirname(s) == os.path.join(HOST, "game") else "host_") +
+        in_modtool = os.path.dirname(s) == MODTOOL
+        in_modapi = os.path.dirname(s) == MODAPI or in_modtool   # (QuickJS's headers either way)
+        in_game = os.path.dirname(s) == os.path.join(HOST, "game")
+        obj = os.path.join(obj_dir, "host_" + ("modtool_" if in_modtool else "modapi_" if in_modapi else "game_" if in_game else "") +
                            os.path.basename(s)[:-2] + ".o")
-        extras = host_extras + (zstd_api if os.path.basename(s) in ZSTD_HOST else b"")
+        # (host/game_x.c and host/game/x.c, or host/x.c and host/posix/x.c, would be one object: the link would miss one)
+        if obj in host_objs:
+            sys.exit("build: %s and %s would both compile to %s: rename one" % (host_objs[obj], s, os.path.basename(obj)))
+        host_objs[obj] = s
+        extras = host_extras + (zstd_api if os.path.basename(s) in ZSTD_HOST else b"") + \
+            (miniz_api if os.path.basename(s) in MINIZ_HOST or in_modtool else b"") + (quickjs_api if in_modapi else b"") + \
+            (stb_vorbis_api if in_modapi and os.path.basename(s) in STB_VORBIS_HOST else b"") + \
+            (bc7enc_api if os.path.basename(s) in BC7ENC_HOST else b"")
         DEPFILE_JOBS[obj] = (host_blob, host_roots, extras)
         jobs.append((cc, s, obj,
                      host_fl + ["-MD", "-I" + os.path.join(OPUS, "include")] +
@@ -1939,6 +2041,10 @@ def main():
                      (FFMPEG_LX[0] if LINUX and FFMPEG_LX else []) +
                      ([stamp_def] if os.path.basename(s) == "version.c" else []) +
                      (["-I" + ZSTD] if os.path.basename(s) in ZSTD_HOST else []) +
+                     (["-I" + MINIZ] + MINIZ_FLAGS if os.path.basename(s) in MINIZ_HOST or in_modtool else []) +
+                     (["-I" + QUICKJS] if in_modapi else []) +
+                     (["-DLONGSHOT_TS"] if in_modapi and os.path.basename(s) in ("ts.c", "natives.c") and ts_library() else []) +
+                     (["-I" + STB_VORBIS] if in_modapi and os.path.basename(s) in STB_VORBIS_HOST else []) +
                      (dav1d_fl if os.path.basename(s) in ("nn_video.c", "dav1d_av1.c") else []),
                      renderer_deps(host_blob, host_roots, obj) + extras))
     # (LONGSHOT_TRACY) the lifted game code's own zones: nx2/tracy_funcs.py. The listed functions' wrappers are a file of
@@ -2007,6 +2113,31 @@ def main():
         jobs += zstd_jobs(cc, target() + THIRD_PARTY_CPU + ["-O2", "-g0", "-DNDEBUG", "-Wno-everything", "-DZSTD_DISABLE_ASM",
                                                             "-DZSTD_LEGACY_SUPPORT=0", "-DZSTD_MULTITHREAD=0"], obj_dir, "zstd_",
                           tp_deps)
+    # miniz's zip reader, inflate and deflate (third_party/miniz, plain C): host/mod_archive.c reads a mod's package or plain
+    # .zip; host/texture_packs.c writes an upscale recipe's input pictures as PNG
+    if host_srcs:
+        jobs.append((cc, os.path.join(MINIZ, "miniz.c"), os.path.join(obj_dir, "miniz_miniz.o"),
+                     target() + THIRD_PARTY_CPU + ["-O2", "-g0", "-DNDEBUG", "-Wno-everything"] + MINIZ_FLAGS,
+                     open(os.path.join(MINIZ, "miniz.h"), "rb").read() + tp_deps))
+    # stb_vorbis (third_party/stb_vorbis, plain C): the Ogg Vorbis decoder of the mods' own sounds (host/modapi/audio_mix.c)
+    if host_srcs:
+        jobs.append((cc, os.path.join(STB_VORBIS, "stb_vorbis.c"), os.path.join(obj_dir, "stb_vorbis_stb_vorbis.o"),
+                     target() + THIRD_PARTY_CPU + ["-O2", "-g0", "-DNDEBUG", "-Wno-everything"] + STB_VORBIS_FLAGS,
+                     open(os.path.join(STB_VORBIS, "stb_vorbis.c"), "rb").read() + tp_deps))
+    # bc7enc (third_party/bc7enc, plain C): the BC7 encoder of the mods' own images (host/bntx_write.c)
+    if host_srcs:
+        jobs.append((cc, os.path.join(BC7ENC, "bc7enc.c"), os.path.join(obj_dir, "bc7enc_bc7enc.o"),
+                     target() + THIRD_PARTY_CPU + ["-O2", "-g0", "-DNDEBUG", "-Wno-everything"],
+                     open(os.path.join(BC7ENC, "bc7enc.c"), "rb").read() + bc7enc_api + tp_deps))
+    # QuickJS-ng (third_party/quickjs-ng, plain C): the script runtime of script mods (host/modapi/runtime.c)
+    if host_srcs:
+        qflags = target() + THIRD_PARTY_CPU + ["-O2", "-g0", "-DNDEBUG", "-Wno-everything"] + QUICKJS_FLAGS + \
+            ([] if LINUX else ["-DWIN32_LEAN_AND_MEAN", "-D_WIN32_WINNT=0x0601"])
+        qdeps = b"".join(open(os.path.join(QUICKJS, f), "rb").read() for f in sorted(os.listdir(QUICKJS)) if f.endswith(".h"))
+        for name in QUICKJS_SOURCES:
+            unit = open(os.path.join(QUICKJS, "quickjs.c"), "rb").read() if name == "longshot_quickjs.c" else b""
+            jobs.append((cc, os.path.join(QUICKJS, name), os.path.join(obj_dir, "quickjs_" + name[:-2] + ".o"), qflags,
+                         qdeps + unit + tp_deps))
     # the Vulkan back end, a DLL of its own (the only renderer): CPM cache, LONGSHOT_*_HEADERS, or system includes
     vk_jobs = []
     vk_headers, spirv_headers, vma_headers = vulkan_headers()
@@ -2086,6 +2217,8 @@ def main():
                        os.path.join(GPU, "third_party", "suyu", "video_core", "textures"))
         vdeps = tree_headers(*vdeps_roots)
         output_device_deps = open(os.path.join(HOST, "audio_output_devices.h"), "rb").read()
+        # (bcdec, the BC block decoder of gpu/vk/texture_decode.cpp, outside vdeps_roots: its bytes are that file's dependency)
+        bcdec_deps = open(os.path.join(kit.ROOT, "third_party", "bcdec", "bcdec.h"), "rb").read()
         # (longshot) Dear ImGui (third_party/imgui) draws the overlays over the window's image (gpu/vk/vk_imgui.cpp; vk_menu.cpp
         # draws with it). Its objects see only its own headers; its headers are a dependency of the two files that include them
         imgui = os.path.normpath(os.path.join(kit.HERE, "..", "third_party", "imgui"))
@@ -2094,7 +2227,7 @@ def main():
                        "-DIMGUI_DISABLE_WIN32_FUNCTIONS", "-DIMGUI_DISABLE_DEMO_WINDOWS", "-DIMGUI_DISABLE_DEBUG_TOOLS"]
         imgui_deps = b"".join(open(os.path.join(d, f), "rb").read() for d in (imgui, os.path.join(imgui, "backends"), zbic)
                               for f in sorted(os.listdir(d)) if f.endswith(".h"))
-        imgui_users = ("vk_imgui.cpp", "vk_menu.cpp", "vk_crash_window.cpp", "reshade.cpp")
+        imgui_users = ("vk_imgui.cpp", "vk_menu.cpp", "vk_crash_window.cpp", "reshade.cpp", "vk_modui.cpp")   # (vk_modui.cpp: mods' UI)
         for f in ("imgui.cpp", "imgui_draw.cpp", "imgui_tables.cpp", "imgui_widgets.cpp", "backends/imgui_impl_vulkan.cpp"):
             vk_jobs.append((cxx, os.path.join(imgui, *f.split("/")),
                             os.path.join(obj_dir, "vk_imgui_" + os.path.basename(f)[:-4] + ".o"), tp_vflags + imgui_flags,
@@ -2138,7 +2271,8 @@ def main():
                        else b"") +
                       (ngx_deps if os.path.basename(src) == "vk_dlss.cpp" else b"") +
                       (xess_deps if os.path.basename(src) == "vk_xess.cpp" else b"") +
-                      (imgui_deps if os.path.basename(src) in imgui_users else b""))
+                      (imgui_deps if os.path.basename(src) in imgui_users else b"") +
+                      (bcdec_deps if os.path.basename(src) == "texture_decode.cpp" else b""))
             if not lib:   # (the back end's own files: the headers their depfile names, renderer_deps; DEPFILE_JOBS re-keys them)
                 DEPFILE_JOBS[obj] = (vdeps, vdeps_roots, extras)
             vk_jobs.append((cxx, src, obj,
@@ -2322,7 +2456,7 @@ def main():
                      ["-Wl,--gc-sections", "-Wl,--export-dynamic-symbol=hos_posix_*", "@" + rsp] + HOT_ORDER() +
                      (["-Wl,--export-dynamic-symbol=___tracy_*", "-static-libstdc++", "-static-libgcc"] if TRACY else []) +
                      (["-fprofile-instr-generate"] if PGO == "gen" else []) +
-                     (FFMPEG_LX[1] if FFMPEG_LX else []) + HOST_LIBS, exe)
+                     (FFMPEG_LX[1] if FFMPEG_LX else []) + ([ts_library()] + ts_libs() if ts_library() else []) + HOST_LIBS, exe)
         undefined = sorted({l.strip() for l in (r.stdout + r.stderr).splitlines() if "undefined symbol" in l})
         if r.returncode:
             print("link FAILED (%.0fs), %d undefined symbols" % (time.time() - t, len(undefined)))
@@ -2350,6 +2484,8 @@ def main():
                            ([os.path.join(FFMPEG, "lib", l + ".lib") for l in ("avcodec", "swscale", "swresample", "avutil")] +
                             ["-lbcrypt", "-lmfplat", "-lmfuuid", "-lstrmiids", "-lole32"] if FFMPEG else []) +
                            ([os.path.join(dav1d_windows(), "lib", "libdav1d.a")] if dav1d_windows() else []) +
+                           # (longshot_ts, the TypeScript compiler: a gnullvm archive, which llvm-mingw's lld links)
+                           ([ts_library()] + ts_libs() if ts_library() else []) +
                            (["-lc++", "-lunwind"] if toolchain.mingw() else []) +   # (llvm-mingw: the C++ parts' runtime, linked in; MSVC's comes by itself)
                            # (LONGSHOT_TRACY: the client's sockets, the user name it shows the viewer (GetUserNameExA, which
                            # TracySystem.cpp asks secur32 for only under MSVC), and its exported C API's import library

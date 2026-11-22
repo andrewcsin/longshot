@@ -1,0 +1,41 @@
+{
+  "name": "@longshot/mod-tools",
+  "version": "0.1.0",
+  "description": "The longshot-mod command: runs a mod's tests against the fake game (no game, no dump), compiling its TypeScript as the game does (oxc), checks its types and packs it; the dev loop with the game, lint, add, publish and sites port.",
+  "private": true,
+  "license": "GPL-3.0-or-later",
+  "type": "module",
+  "bin": {
+    "longshot-mod": "bin/longshot-mod.js"
+  },
+  "exports": {
+    ".": {
+      "types": "./lib/index.d.ts",
+      "default": "./lib/index.js"
+    }
+  },
+  "files": [
+    "bin",
+    "lib"
+  ],
+  "dependencies": {
+    "@oxc-project/runtime": "0.157.0",
+    "oxc-transform": "0.157.0"
+  },
+  "peerDependencies": {
+    "@longshot/api": "~0.1.0"
+  },
+  "peerDependenciesMeta": {
+    "@longshot/api": {
+      "optional": true
+    }
+  },
+  "engines": {
+    "node": ">=22"
+  },
+  "repository": {
+    "type": "git",
+    "url": "https://git.magicbean.dev/MagicBeanDev/Longshot.git",
+    "directory": "assets/modding/packages/mod-tools"
+  }
+}

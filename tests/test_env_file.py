@@ -3,8 +3,9 @@
 A scripted or A/B test run brings its own switches this way, and the player's longshot_env.txt is neither read nor
 changed. Unset or empty, the game reads longshot_env.txt as before. A named file that does not exist sets nothing: the
 run does not fall back to the player's switches. A switch already in the environment the game was started with goes over
-the file's line for it. HOS_CONTROL_PEER_SID, which lets another account into the control bridge's pipe, is refused from
-the player's file and still read from the environment.
+the file's line for it. HOS_CONTROL_PEER_SID, which lets another account into the control bridge's pipe, and every other control switch
+(HOS_CONTROL, HOS_CONTROL_MEM, HOS_CONTROL_EVAL and any HOS_CONTROL_ name to come) are refused from the player's file and
+still read from the environment.
 
 python -I -B tests/test_env_file.py [--cc gcc]
 """
@@ -39,6 +40,7 @@ def main():
             "RX_VK_DUMP_DIR=dumps\nHOS_PRESENT_TRACE=t.txt\nRX_VK_DLSS_DIR=\\\\server\\share\n"
             "HOS_AUDIO_DUMP=image.bin\nRX_VK_HANG_DUMP=longshot_options.ini\nRX_VK_SHOTS=user\n"
             "HOS_INPUT_SCRIPT=1:A,2:A\nRX_VK_MENU_SCRIPT=1:INS\nHOS_CONTROL_PEER_SID=S-1-5-21-1-2-3-1001\n"
+            "HOS_CONTROL=ctl\nHOS_CONTROL_MEM=rw\nHOS_CONTROL_EVAL=1\nHOS_CONTROL_X=1\n"
             "HOS_T_NOTE=0  # mute\nHOS_T_TAB=off\t# a tab before it\nHOS_T_HASH=a#b\nHOS_T_ONLY= # nothing but a note\n", encoding="utf-8")
         (tmp / "test_env.txt").write_text("# a test run's own switches\nHOS_T_OTHER=1\nHOS_T_SHARED=other\n"
                                           "VK_T_LAYER=/y\n", encoding="utf-8")
@@ -80,6 +82,9 @@ int main(int argc, char **argv) {
     CHECK(is("HOS_AUDIO_DUMP", NULL) && is("RX_VK_HANG_DUMP", NULL) && is("RX_VK_SHOTS", NULL));
     CHECK(is("HOS_INPUT_SCRIPT", NULL) && is("RX_VK_MENU_SCRIPT", NULL));
     CHECK(is("HOS_CONTROL_PEER_SID", NULL));       /* (another account into the control pipe: never from a shared file) */
+    /* (nor the bridge itself, its guest memory, its eval or any control switch to come: a shared file must not open the game
+       to another program) */
+    CHECK(is("HOS_CONTROL", NULL) && is("HOS_CONTROL_MEM", NULL) && is("HOS_CONTROL_EVAL", NULL) && is("HOS_CONTROL_X", NULL));
     CHECK(is("RX_VK_SKIP_CODE", "2c56,ab") && is("RX_VK_DLSS_DIR", "/opt/ngx"));
     CHECK(is("SDL_VULKAN_LIBRARY", NULL) && is("SDL_VIDEO_EGL_DRIVER", NULL) && is("HOS_T_UP", NULL));
     CHECK(is("SDL_AUDIODRIVER", "pulseaudio") && is("HOS_SAMPLE_FILE", NULL) && is("RX_VK_FRAME_LOG", NULL));
@@ -123,7 +128,7 @@ int main(int argc, char **argv) {
     setenv("HOS_CONTROL_PEER_SID", "S-1-5-21-7-8-9-1002", 1);
     load_longshot_env();
     CHECK(is("HOS_CONTROL_PEER_SID", "S-1-5-21-7-8-9-1002") && is("HOS_T_BESIDE", "1"));
-    printf("PASS: HOS_ENV_FILE replaces longshot_env.txt; unset or empty reads it as before; the player's file sets only the game's switches, never HOS_CONTROL_PEER_SID, and a note after a value is not part of it; the environment goes over the file\n");
+    printf("PASS: HOS_ENV_FILE replaces longshot_env.txt; unset or empty reads it as before; the player's file sets only the game's switches, never a control switch (HOS_CONTROL*), and a note after a value is not part of it; the environment goes over the file\n");
     return 0;
 }
 '''

@@ -26,6 +26,7 @@
    play of either. */
 #include "oot_autoload.h"
 #include "../gpu/vk/vk_api.h"   /* (HOS_OPT_SKIP_TITLE, HOS_OPT_INSERT_MENU) */
+#include <stdlib.h>
 #include <string.h>
 #include <sys/stat.h>
 #ifdef _WIN32
@@ -219,9 +220,11 @@ void hos_oot_autoload_reset(void) {
     __atomic_store_n(&finished, 0, __ATOMIC_SEQ_CST);
 }
 
-/* The Insert menu's row */
+/* The row, or the game's test mode (host/modapi/testing.c): a test run loads the newest save by itself, as its tests start in
+   play (assets/modding/docs/testing.md), and takes the same path as the row */
 static int skip_title_on(void) {
-    return rx_option(HOS_OPT_SKIP_TITLE, 0);
+    const char *tests = getenv("HOS_MOD_TESTS");
+    return rx_option(HOS_OPT_SKIP_TITLE, 0) || (tests && tests[0]);
 }
 
 static long long frame(void) { return (long long)__atomic_load_n(&hos_present_count, __ATOMIC_RELAXED); }
@@ -306,7 +309,7 @@ void hos_oot_autoload_input(void) {
                     "every %.0f s", save_path, kFirstMs / 1000.0, kEveryMs / 1000.0);
     }
     if (!active) return;
-    if (!rx_option(HOS_OPT_SKIP_TITLE, 0)) {
+    if (!skip_title_on()) {
         hos_log("skip title: the row was turned off while waiting");
         finish();
         return;

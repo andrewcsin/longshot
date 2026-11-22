@@ -315,7 +315,7 @@ def diff_changes(diff):
             files.add(path)
         elif line.startswith("--- "):
             continue
-        elif path and not path.startswith(("docs/", "tests/")) and not path.endswith(".md"):
+        elif path and not path.startswith(("docs/", "tests/", "assets/modding/docs/")) and not path.endswith(".md"):
             if line.startswith("+"):
                 added.update(SWITCH.findall(line))
             elif line.startswith("-"):
@@ -332,7 +332,7 @@ def read_by_tests(files):
     def named(f, t):
         name = f.rsplit("/", 1)[-1]
         return f in t or '"%s"' % name in t or "'%s'" % name in t
-    return {f for f in files if not f.startswith(("tests/", "docs/")) and not f.endswith(".md")
+    return {f for f in files if not f.startswith(("tests/", "docs/", "assets/modding/docs/")) and not f.endswith(".md")
             and any(named(f, t) for t in texts)}
 
 

@@ -1,0 +1,17 @@
+{
+  // As assets/modding/examples/heart-log's: tsc only checks (noEmit, longshot-mod check). Nothing is built: the game compiles
+  // src/ and test/ itself as it loads them (longshot-mod test --game, dev.py game-tests), as the fake game does.
+  "compilerOptions": {
+    "target": "ES2023",
+    "lib": ["ES2023"],
+    "module": "NodeNext",
+    "moduleDetection": "force",
+    "moduleResolution": "NodeNext",
+    "types": ["@longshot/api"],
+    "strict": true,
+    "isolatedModules": true,
+    "verbatimModuleSyntax": true,
+    "noEmit": true
+  },
+  "include": ["src", "test", "longshot-env.d.ts"]
+}

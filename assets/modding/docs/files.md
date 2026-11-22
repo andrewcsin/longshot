@@ -1,0 +1,210 @@
+# Files in a mod: the RomFS layers
+
+This page is for mod authors. It says how Longshot serves the files of the mods that are on, and what happens when
+several mods have the same file. [The mods reference](../../../docs/dev/reference/mods.md) has the rest of the file contract: where mods live, the
+list and its order, the size table and the code mods.
+
+## Layers
+
+The game's data is a read-only file system, the RomFS. Longshot serves it as layers:
+
+- **Layer 0** is the game's own RomFS, extracted from your dump. A mod never ships it.
+- **Each mod that is on is a layer above it**, in the order of the Insert menu's Mods tab (`mods.json`). The mod lowest
+  in the list is the top layer.
+- A path that no mod has is the game's own file.
+- A path that several mods have is served **the last layer's copy** (the mod lowest in the list), whole. The Mods tab
+  says how many of a mod's files are taken by a mod lower in the list.
+
+A mod's files are the ones under its `romfs` folder, at the path they have there:
+
+```
+mods/
+  01-brighter-ui/romfs/UI/Some/File.bntx.zs      replaces the game's UI/Some/File.bntx.zs
+  02-other/romfs/UI/Some/File.bntx.zs            lower in the list: this one is served
+```
+
+The layers are built at each start, before the game opens its first file, and again while the game runs when a file of
+a folder mod's `romfs` or `patches` changes ([hot reload](dev.md#files-content-and-patches)): the new file is served from
+its next load.
+
+With no mod on, nothing is indexed and nothing is written: every file is the game's own.
+
+## Pack members by their path
+
+Many of the game's files live inside archives: an actor pack (`Pack/Actor/<Actor>.pack.zs`) holds the actor's parameter
+files, and the same parameter file is often in many packs (one drop table is in about three hundred). Replacing the
+whole pack to change one file inside it means shipping the game's other files, and two mods that change different files
+of one pack would fight over the whole pack.
+
+Ship the one file instead, in a folder named as the archive, at its path inside the archive:
+
+```
+mods/
+  03-tougher-octorok/romfs/Pack/Actor/Enemy_Octorok.pack.zs/Component/EnemyParam/Octorok.game__component__EnemyParam.bgyml
+```
+
+- The folder `romfs/<archive's path>/` is a folder whose name ends in `.zs`, named as the archive's file is in the RomFS.
+  Use the archive's exact spelling for the member's path: names inside an archive are matched exactly, case included.
+- The member goes into **every pack of the game's that carries a member of that path**, not only the one its folder
+  names: the game loads a file by its path once, from whichever pack it reads first, so every copy has to agree.
+- A member the named archive does not have is added to that archive alone. Its name must be printable ASCII with `/`
+  between its parts. Other packs only have members they already carry replaced.
+- The archive the member goes into is the one the layers serve: the game's own, a mod's whole copy of it, or the one
+  archive made of several mods' copies. Each member keeps the alignment its archive gave it.
+- Two mods that put the same member into one pack: the mod lower in the list wins it, in every pack. The log names
+  both, and the Mods tab says the other's member is taken.
+- A mod lower in the list that serves the whole pack and changes that member in it wins over a member file of a mod
+  above it (last layer wins). A whole copy that leaves the member as the game has it does not. Where several mods' copies
+  of the pack are made one, the copy that changed the member decides, not the lowest copy.
+- A member file whose archive no mod and not the game has goes nowhere; the Mods tab says so.
+
+Longshot writes each changed pack on your PC, in `modcache/files/`, and serves it in the game's pack's place. The first
+start after a change looks into the game's packs once to find which carry the members (a few seconds), and keeps what it
+found in `modcache/members.txt`. A start with the same files makes nothing again.
+
+## Typed patches: changing keys, not whole files
+
+Most balance and behaviour changes are a few values in a parameter file (`.bgyml`, `.byml`). Shipping the whole file
+means shipping the game's file, and two mods that change different values of it fight over the whole file. A typed patch
+names only the keys it changes, and Longshot applies it to your own copy of the file at the start.
+
+Put patch files in a `patches` folder beside your mod's `romfs` folder, at any path, ending in `.json`:
+
+```
+mods/
+  03-tougher-octorok/
+    romfs/                                    (a mod is a folder with romfs, exefs or cheats: it may be empty)
+    patches/Component/EnemyParam/Octorok.json
+```
+
+```json
+{
+  "target": "Component/EnemyParam/Octorok.game__component__EnemyParam.bgyml",
+  "description": "Octoroks take three hits",
+  "ops": [
+    { "op": "set", "path": "Life", "value": 12 },
+    { "op": "set", "path": "Speed", "value": 1.5, "type": "float" },
+    { "op": "add", "path": "Drops/-", "value": { "Name": "Rupee", "Count": 1 } },
+    { "op": "remove", "path": "Unused" }
+  ]
+}
+```
+
+- `target` is the file's path inside the RomFS, `/` between its parts (no leading `/`, no `.` or `..` part, no `\` or
+  `:`). When it is a file of the RomFS (the game's own, or one a mod serves) that file is
+  patched; otherwise it is a path inside the packs, and the member is patched in **every pack that carries it**, as a
+  member file is.
+- `ops` are applied in order. `path` names a value from the file's root, its parts between `/`: a key, an array's
+  index, or a hash map's key as a number (`0x1A2B3C4D` or decimal). Inside a part, write `~1` for a `/` and `~0` for a
+  `~`.
+  - `set` changes the value at `path`. A number keeps the type the value has (an int stays an int, a float a float)
+    and must fit it; `type` names another (`bool`, `int`, `uint`, `float`, `int64`, `uint64`, `double`, `string`,
+    `null`).
+  - `add` puts a new value in: a new key of a dictionary or hash map, or into an array before the index (`-`: at its
+    end). Without `type`, a whole number is an int, another number a float, an object a dictionary, an array an array.
+  - `remove` takes the value at `path` out.
+- Any other key is an error, except `description` and keys starting with `$`.
+- An op that does not apply (its path is not in the file, its value does not fit) is left out, the others are applied,
+  and the log and the Mods tab say so. A file that is not a patch file is named, with the line and what is wrong.
+
+**Order and conflicts.** The patches of one file are applied in the order of the mods in the list, the mod lowest in the
+list last, so its value wins. Two mods that change different keys of one file both apply. Two that set the same key to
+different values are a **conflict**: the log and both mods' lines on the Mods tab name it ("Both 01-life and
+03-life-too set Octorok's Life: 03-life-too's is used"), with the value used in the end (when the lower mod's op does
+not apply, the other's; when a mod lower still serves the whole file, that file's); move a mod in the list to choose. Two mods adding to the end of
+one array are not a conflict: both are added. A mod lower in the list that ships the whole file (or the whole member,
+or the whole pack with its own change of the member) wins over the patches of mods above it, as layers do.
+
+The patched file is written on your PC by Longshot's own writer and kept in `modcache/files/`; the game's parser only
+ever sees a well-formed file. Nothing of the game's file is in your mod: share the patch file freely.
+
+### Rows, placements, texts and flags
+
+Four more kinds of patch file, for the files that are lists of things rather than one thing's keys. Each has its own key
+in place of `ops` (one kind a file), and a script mod's [content module](content.md) writes these for you.
+
+**Rows of a table** (`"rows"`): the game's data tables (`RSDB/*.rstbl.byml.zs`) are arrays of rows, each named by its
+key column (`__RowId`, or the one `"column"` names), kept in that column's order.
+
+```json
+{ "target": "RSDB/ActorInfo.Product.111.rstbl.byml.zs",
+  "rows": [
+    { "op": "add", "key": "Obj_M37444242_Rupee7", "from": "Obj_Rupee_Blue", "set": { "ModelVariationFmabFrame": 3.0 } },
+    { "op": "set", "key": "Enemy_Octorok", "path": "CalcRadius", "value": 50.0 },
+    { "op": "remove", "key": "Obj_Unused" } ] }
+```
+
+`add` puts a new row in at its sorted place: the whole row (`"value"`), or a copy of the row of another key (`"from"`)
+with the paths of `"set"` set where the row has them and added where not (a copied row's `ActorName`, when it names the
+row copied, names the new row). `set` changes a path inside the row of `key` (a number keeps the value's type, as for
+keys), `remove` takes the row out. A key the table has already does not add; a key it has not does not set.
+
+**Placements in a map** (`"placements"`): a map's file (`Banc/<map>/<map>_<Child|Adult>_<Dynamic|Static>.bcett.byml.zs`)
+lists its placed actors, each named by its 64-bit `Hash`, written as `"0x"` and up to 16 hex digits.
+
+```json
+{ "target": "Banc/KokiriForest/KokiriForest_Child_Dynamic.bcett.byml.zs",
+  "placements": [
+    { "op": "add", "hash": "0xb8d89c9c5eee78d8",
+      "value": { "Gyaml": "Obj_Pot_A_01", "Translate": [-77, 117, -4], "Rotate": [0, 0.785, 0],
+                 "Dynamic": { "Drop__DropActor": "Obj_Rupee_Red" } } },
+    { "op": "set", "hash": "0x1234567890abcdef", "path": "Dynamic/Drop__DropActor", "value": "Obj_Rupee_Blue" } ] }
+```
+
+`add` appends the placement with its `Hash` and `Phive`/`Placement`/`ID` set to the hash (a hash the file has already
+does not add), its `Translate`, `Rotate` (radians) and `Scale` numbers as floats and its `SRTHash` as a uint; `set`
+changes a path inside the placement, `remove` takes it out. Choose a hash no other mod will: a content module's
+placements get one made of the mod's id.
+
+**Texts by label** (`"texts"`): a language's text archive (`Mals/<language>.Product.<n>.sarc.zs`) holds message files;
+`"file"` names one, and its ops change labels.
+
+```json
+{ "target": "Mals/USen.Product.110.sarc.zs", "file": "ActorMsg/PouchContent.msbt",
+  "texts": [ { "op": "set", "label": "Obj_Rupee_Blue_Name", "text": "Sky Rupee" },
+             { "op": "remove", "label": "Obj_Unused_Name" } ] }
+```
+
+`set` gives the label its text (added when the file has none), `remove` takes the label out. A text is plain text (a line
+break is `\n`); the game's control tags are not written. One patch file is one language: a content module writes one for
+every language the game has. Where no mod serves the archive, the patch applies to the one Longshot's build reworded for
+the PC (the microphone hint), so that wording stays.
+
+**Flags** (`"flags"`): the game's flag list (`GameData/GameDataList.Product.<n>.byml.zs`) keeps its flags in a list for
+each kind, each named by the MurmurHash3 x86 32 of its name. Only `add`:
+
+```json
+{ "target": "GameData/GameDataList.Product.110.byml.zs",
+  "flags": [ { "op": "add", "name": "M37444242.ChestOpened", "kind": "bool" },
+             { "op": "add", "name": "M37444242.Mood", "kind": "enum", "values": ["Calm", "Angry"], "default": "Calm" } ] }
+```
+
+`kind` is `bool`, `int`, `uint`, `float`, `enum` or `string`, `default` its value at the start, `values` an enum's names,
+`reset` the game's `ResetTypeValue` bits. The flag goes at the end of its kind's list and is **never saved** (its
+`SaveFileIndex` is -1); a name whose hash the list has already does not add. A content module's
+[`flag`](content.md#flags) writes these for you, with names no other mod has.
+
+Conflicts are as for keys: two mods adding one row's key, setting one path of one row or placement, one label, or adding
+one flag's name, to different values are named, the lower mod's used.
+
+## The merged-file cache
+
+Everything Longshot makes from the game's files and the mods' (merged archives, packs with members put in, patched
+files, the size table) stays on your PC, in the game folder's `modcache/`. It is never shipped. Each made file is named by the content of
+what it was made of, so switching back to a set of mods you used before finds its files made already. Files no mod that
+is on uses are removed, oldest first, once `modcache/files/` holds more than about 1 GiB. Deleting `modcache/` is always
+safe: the next start makes what it needs again.
+
+## The resource size table
+
+The game sizes the memory it loads a file into from its entry in the resource size table
+(`System/Resource/ResourceSizeTable.*.rsizetable.zs`). A file larger than the game's own needs a larger entry, and a file
+the game does not have needs one of its own, or the game can wait at a loading screen for ever.
+
+**Do not count on shipping a table.** Longshot computes the table from the final files at each start that needs it: the
+game's entries, each served file's entry raised to fit its size, and each file inside a pack (`Pack/.../*.pack.zs`) the
+same. A table a mod ships is still read: its entries are a floor (the larger entry wins), so an emulator mod made with
+its own table keeps working. A table for another game version gives only the entries of its own mod's files.
+
+The table is kept in `modcache/` with a record of the files it was made of, by their content: a start with the same mods
+serves the table made before and does no work. Changing a file, the order or a switch makes it again.

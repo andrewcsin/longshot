@@ -42,6 +42,12 @@ void hos_log(const char *fmt, ...);
 int64_t hos_now_ns(void);
 """
 
+# (host/game/pad.h's one function mouse_native.c calls: a script mod's pointer capture has the mouse's motion)
+PAD_H = r"""
+#pragma once
+int game_pointer_held(void);
+"""
+
 FIXTURE = r"""
 #include "hos.h"
 #include <math.h>
@@ -63,6 +69,8 @@ int rx_option(int id, int otherwise) {
 }
 int hos_mouse_take(int32_t *dx, int32_t *dy) { *dx = move_x, *dy = move_y; move_x = move_y = 0; return captured; }
 void hos_mouse_give_back(int32_t dx, int32_t dy) { move_x += dx, move_y += dy; }
+static int pointer_held;
+int game_pointer_held(void) { return pointer_held; }
 /* (an input recording's hooks, host/input_movie.c: nothing recorded or played here; no script's mouse motion) */
 #include "input_movie.h"
 int hos_script_mouse_take(int32_t *dx, int32_t *dy) { *dx = *dy = 0; return 0; }
@@ -123,6 +131,11 @@ int main(int argc, char **argv) {
     seed_at(0, 0);
     frame(0, -100000);
     CHECK(near(getf(PITCH), -85.0f));
+    seed_at(0, 0);
+    pointer_held = 1;   /* a script mod's pointer capture: the motion is the mod's, the camera keeps its angles */
+    frame(10, 4);
+    CHECK(near(getf(YAW), 0.0f) && near(getf(PITCH), 0.0f) && move_x == 10 && move_y == 4);
+    pointer_held = 0, move_x = move_y = 0;
     seed_at(0, -179.5f);
     frame(10, 0);
     CHECK(near(getf(YAW), 179.5f));   /* wrapped */
@@ -234,6 +247,8 @@ class MouseNativeTests(unittest.TestCase):
         with tempfile.TemporaryDirectory(prefix="longshot-mouse-native-") as tmp:
             tmp = Path(tmp)
             (tmp / "hos.h").write_text(HOS_H, encoding="utf-8")
+            (tmp / "game").mkdir()
+            (tmp / "game" / "pad.h").write_text(PAD_H, encoding="utf-8")
             # (beside the stand-in hos.h, so its #include "hos.h" finds that one)
             shutil.copy(ROOT / "host" / "mouse_native.c", tmp / "mouse_native.c")
             shutil.copy(ROOT / "host" / "input_movie.h", tmp / "input_movie.h")   # (MovieCam, the recording's camera lines)

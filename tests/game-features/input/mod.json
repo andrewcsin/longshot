@@ -1,0 +1,27 @@
+{
+  "id": "features/input",
+  "name": "Feature tests: input",
+  "version": "1.0.0",
+  "license": "GPL-3.0-or-later",
+  "api": "0.1",
+  "runtime": "js",
+  "entry": "src/main.ts",
+  "game": {
+    "builds": [
+      "*"
+    ]
+  },
+  "permissions": [
+    "input.read",
+    "input.write",
+    "state.read"
+  ],
+  "settings": [
+    {
+      "id": "jump",
+      "type": "keybind",
+      "label": "Jump",
+      "default": "J"
+    }
+  ]
+}

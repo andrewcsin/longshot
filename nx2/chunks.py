@@ -83,6 +83,15 @@ def save(img_dir, starts):
     whole_write.write_whole(os.path.join(img_dir, FILE), text, sync=True)   # (read by every later lift: issue #765)
 
 
+def with_mod_modules(starts, img):
+    """Saved boundaries, and one at the start of each mod's code module (nx2/exefs_modules.py: the modules after the
+    game's last): its functions get a chunk of their own, and the game's last chunk is the file it was without the mod,
+    not compiled again. Nothing saved (the size rule decides, and records its own): nothing added"""
+    if not starts:
+        return starts
+    return sorted(set(starts) | {m.base for m in getattr(img, "modules", ()) if getattr(m, "mod", None)})
+
+
 def seed_from_gen(gen_dir):
     """The boundaries of an existing size-chunked lift: the first function defined in each code_NNN.c after the
     first"""
@@ -401,6 +410,7 @@ def write(L, gen_dir, img_dir, rechunk=False, counters=(), jobs=None, took=None,
     starts = [] if rechunk else load(img_dir)
     if not starts and not rechunk:
         starts = seed_from_gen(gen_dir)
+    starts = with_mod_modules(starts, getattr(L, "img", None))
     b = Boundaries(a64_lift.CHUNK_BYTES, starts, L.funcs)
     plain = _plain(L)   # (before L.emit_function is set below)
     base_emit = L.emit_function
@@ -438,6 +448,10 @@ def write(L, gen_dir, img_dir, rechunk=False, counters=(), jobs=None, took=None,
         got = next(made, None)
         if got is None or got[0] != e:
             raise SystemExit("chunks: write() asked for f_%08x, the emit made %s" % (e, "f_%08x" % got[0] if got else "nothing"))
+        switch = getattr(L, "switch", None)
+        if switch and e in switch.funcs:   # (a function a mod's switch changes: written in the mods' state at the build, its
+            import exefs_switch            # other versions declared with what it calls; its line goes in after the C's
+            return exefs_switch.written(switch, e, got[1], got[2])   # edits, edit_c)
         return got[1], got[2]
     L.emit_function = emit_function
     try:
@@ -608,10 +622,14 @@ def split_big(gen_dir, files, budget=None, jobs=None):
 def _edit_patches(job):
     """(edit_c, one file, in a process of its own) the game's patches (oot_patches)"""
     import oot_patches
-    path, supported = job
+    path, supported = job[:2]
     with open(path, encoding="utf-8", newline="") as f:
         s = f.read()
-    out, counts, lines = oot_patches.patch_file(s, os.path.basename(path), supported)
+    text = s
+    if len(job) > 2 and job[2]:   # (the switched functions' lines out first: the edits see the function as the lift wrote it)
+        import exefs_switch
+        text = exefs_switch.strip_lines(s)
+    out, counts, lines = oot_patches.patch_file(text, os.path.basename(path), supported)
     if out != s:
         whole_write.write_whole(path, out, newline="")
     return counts, lines
@@ -621,12 +639,18 @@ def _edit_marks(path):
     """(edit_c, one file, in a process of its own) the output-size edits, then the page marks of each group of stores
     (a64_lift.mark_groups, which changes the text they match)"""
     import oot_patches
+    switched = None
+    if isinstance(path, tuple):   # ((the file, the switched functions' lines): nx2/exefs_switch.py, put in last)
+        path, switched = path
     with open(path, encoding="utf-8", newline="") as f:
         s = f.read()
     out, found, lines = oot_patches.output_size_file(s, os.path.basename(path))
     st = collections.Counter()
     if not os.environ.get("A64_MARK_EACH"):   # (a64_lift.group_marks' switch: no groups)
         out = a64_lift.mark_groups(out, st)
+    if switched:
+        import exefs_switch
+        out = exefs_switch.add_lines(out, switched)
     if out != s:
         whole_write.write_whole(path, out, newline="")
     return found, lines, st
@@ -741,18 +765,41 @@ def edit_c(gen, stats, supported, whole=True, took=None, jobs=None):
     took = took or (lambda what: None)
     jobs = file_jobs() if jobs is None else jobs
     paths = sorted(glob.glob(os.path.join(glob.escape(gen), "code_*.c")))
-    done = _each(_edit_patches, [(p, supported) for p in paths], jobs)
+    # (nx2/exefs_switch.py: the line at the top of each function a mod's switch changes is not there while the edits run, and
+    # goes in after them: a host call an edit puts first in a function would land above it and run in both versions)
+    import exefs_switch
+    switched = exefs_switch.lines(gen)
+    done = _each(_edit_patches, [(p, supported, bool(switched)) for p in paths], jobs)
     for _, lines in done:
         if lines:
             print("\n".join(lines))
     oot_patches.report(paths, [counts for counts, _ in done], supported)
     took("patches (%d processes)" % jobs)
     found = [0] * len(oot_patches.OUT_EDITS)
-    for here, lines, st in _each(_edit_marks, paths, jobs):
+    for here, lines, st in _each(_edit_marks, [(p, switched) for p in paths] if switched else paths, jobs):
         found = [a + b for a, b in zip(found, here)]
         if lines:
             print("\n".join(lines))
         for k, v in st.items():
             stats[k] = stats.get(k, 0) + v
+    # (nx2/exefs_switch.py's file: the other versions of the functions the mods' switches change, each under its function's
+    # own head. The same edits as the functions themselves got, each version by itself, counted nowhere: the counts above
+    # are of the game's functions, once each)
+    if os.path.exists(os.path.join(gen, exefs_switch.FILE)):
+        # (the step divides are hook sites now, frame.stepDivide and frame.globalStepDivide: placed together or the lift stops
+        # (nx2/hooks.py), and in the versions too, which the kit's emit writes with the sites' hooks as the function's own)
+        stepped = True
+        lines, sizes = exefs_switch.edit(gen, supported, stepped)
+        if lines:
+            print("\n".join(lines))
+        # (an output-size place a switched mod's patch changes: the function as written, in the mods' state at the build, has
+        # not got it, a version for another state has (the mod off, or on where it was off at the build). Before the switch a
+        # mod that was off was not in the build at all, and the build went through: so it does now, and says what the mod
+        # does in the state the function is written in)
+        only = [i for i, (a, b) in enumerate(zip(found, sizes)) if not a and b]
+        if only:
+            found = [1 if i in only else n for i, n in enumerate(found)]
+            print("oot_patches: WARNING: the output size places %s are only in a function's version with a mod switched off "
+                  "or on: in the mods' state at the build the Output resolution is not followed there" % only)
     oot_patches.check_output_size(found, required=supported and whole)
     took("output size and page-mark groups")

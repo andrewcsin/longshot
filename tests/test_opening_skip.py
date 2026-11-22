@@ -184,7 +184,7 @@ def main():
 
     # Skip title now occupies its reserved slot: check the declaration, not the obsolete reservation comment.
     need(re.search(r"enum\s*\{\s*HOS_OPT_HDR_NATIVE\s*=\s*40\s*,\s*HOS_OPT_HDR_PEAK\s*,\s*"
-                   r"HOS_OPT_HDR_WHITE\s*,\s*HOS_OPT_DISCORD\s*,\s*HOS_OPT_SKIP_TITLE\s*\};", api),
+                   r"HOS_OPT_HDR_WHITE\s*,\s*HOS_OPT_RESERVED_43\s*,\s*HOS_OPT_SKIP_TITLE\s*\};", api),
          "Skip title is not option id 44")
     need(re.search(r"enum \{ HOS_OPT_SKIP_OPENING = 52 \};", api), "Skip opening is not option id 52")
     need("HOS_OPT_SKIP_OPENING = 44" not in api, "Skip opening took id 44")

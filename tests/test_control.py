@@ -2,7 +2,10 @@
 host/control.c (HOS_CONTROL_NO_GAME: no game behind it) and drives it as a client. Valid commands, malformed JSON, unknown
 commands, oversized lines, clients that disconnect mid-command or never read, too many clients, the socket's mode, a file
 in the way (Linux) or the pipe's name and DACL (Windows), quit, relaunch (refused by a game that cannot, and the
-socket let go of before the game's relaunch runs), and guest memory at each HOS_CONTROL_MEM level. Linux
+socket let go of before the game's relaunch runs), guest memory at each HOS_CONTROL_MEM level, and the mods' commands
+(status's pid, dev, capabilities, mod commands and eval, the discovery file, mods, mod_reload, mod_logs, subscribe mod_log,
+and the game's jobs mod_eval, mod_test and mod_restart: asked, refused with the game's gate, answered once done, let go
+past their timeout). Linux
 drives the Unix socket, Windows the named pipe.
 
 python -I -B tests/test_control.py [--cc gcc] [--source-root OTHER_CHECKOUT]
@@ -37,7 +40,7 @@ def main():
                         str(ROOT / "tests" / "control_test.c"), str(a.source_root / "host" / "control.c"), "-o", exe]
                        + warnings + libs, check=True)
         # (the general cases, quit, relaunch, the level unit, and the memory cases at each HOS_CONTROL_MEM level)
-        runs = [([], None), (["quit"], None), (["relaunch"], None), (["level"], None),
+        runs = [([], None), (["quit"], None), (["relaunch"], None), (["level"], None), (["mods"], None),
                 (["mem"], None), (["mem"], "ro"), (["mem"], "rw"), (["mem"], "bogus")]
         if windows:
             runs.append((["peersid"], None))   # (HOS_CONTROL_PEER_SID's check)

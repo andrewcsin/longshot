@@ -30,6 +30,8 @@
 #include <unordered_set>
 
 #include "vk_temporal.h"
+#include "vk_effects.h"   // (longshot: fx_poll, once a present)
+#include "vk_world_layer.h"   // (longshot: world_layer_poll, once a present)
 #include "vk_fsr3_inputs.h"   // (the camera jitter while AMD FSR 3.1 upscales)
 #include "status_line.h"
 #include "vk_reflex.h"
@@ -46,8 +48,10 @@
 #include "vk_dlss.h"   // (longshot: dlss_fg_idle)
 #include "vk_fps.h"
 #include "perf_report.h"
+#include "mods_view.h"
 #include "vk_menu.h"
 #include "reshade/fx_runtime.h"
+#include "vk_modui.h"   // (option 1: a script mod's window with the focus holds the game's input back, as the menu)
 #include "vk_jobs.h"
 #include "vk_shader.h"
 #include "vk_state.h"
@@ -5409,6 +5413,8 @@ void do_present(const nvn_tex* t, const int crop[4], uint64_t native_generation 
     // next frame's input stage
     temporal_idle();   // (DLSS, FSR: their video memory let go once not used for a while)
     if (reshade::needs_tick.load(std::memory_order_relaxed)) reshade::tick();
+    fx_poll();   // (longshot: script mods' screen effects, the host's list and their GPU times; nothing with none)
+    world_layer_poll();   // (longshot: script mods' world layer, the host's newest list; one host load with none)
     status_tick();   // (the status line, and the video-memory warning)
     reflex_present_begins();
     struct ReflexSleep { ~ReflexSleep() { FpsWait fw(fps_stats::kPace); reflex_sleep(); antilag_input(); } } reflex_sleep_after;
@@ -5558,7 +5564,7 @@ void do_present(const nvn_tex* t, const int crop[4], uint64_t native_generation 
             // (RX_VK_SHOT_MENU=1, a debug aid: without a window the Insert menu is neither ticked nor drawn; this ticks it
             // at each present and draws it into the shots, for pictures of it from a headless run)
             static const bool shot_menu = env_on("RX_VK_SHOT_MENU");
-            if (shot_menu && dev.offscreen) menu_tick();
+            if (shot_menu && dev.offscreen) mods_view_frame(), menu_tick();
             // (RX_VK_SHOT_MADE=1: the frame interpolation made before it too, written beside it as vk_N_made.png)
             static const bool shot_made = env_on("RX_VK_SHOT_MADE");
             uint32_t mw = 0, mh = 0;
@@ -6342,6 +6348,7 @@ void present_image_with_trial(VkImage src, uint32_t sw, uint32_t sh, const int c
                                    dev.swapchain_generation != output_trial.swapchain_generation)))
                 released = clear_output_trial();
         }
+        mods_view_frame();   // (version 46: the Mods tab's snapshot for this frame, before the menu reads it)
         menu_tick();
     }
     if (trial.native_generation) {
@@ -8225,7 +8232,6 @@ void fill_replay_table(MkwVkRenderer& t) {
         if (id == HOS_OPT_HDR_TONEMAP) return scene_tonemap_on();
         if (id == HOS_OPT_HDR_PEAK) return std::clamp(opts.hdr_peak, 400, 10000);
         if (id == HOS_OPT_HDR_WHITE) return std::clamp(opts.hdr_white, 80, 500);
-        if (id == HOS_OPT_DISCORD) return opts.discord != 0;
         if (id == HOS_OPT_VOLUME) return opts.volume;
         if (id == HOS_OPT_AUDIO_OUTPUT) return opts.audio_output;
         if (id == HOS_OPT_MUTE_BACKGROUND) return opts.mute_background;
@@ -8262,7 +8268,7 @@ void fill_replay_table(MkwVkRenderer& t) {
         if (id == HOS_OPT_VIBRATION) return opts.vibration;
         if (id == HOS_OPT_DS_HD_HAPTICS) return opts.ds_hd_haptics;
         if (id == HOS_OPT_VIBRATION_STATUS) return menu_vibration_status_option();
-        return id == 0 ? opts.realtime : id == 1 ? menu_is_open() : id == 2 ? resolution_auto() && !temporal_full_scale() : id == 3 ? (temporal_full_scale() ? 10000 : resolution_scale()) : id == 4 ? opts.pad_background : id == 5 ? opts.text_speed : id == 6 ? opts.mouse_native :
+        return id == 0 ? opts.realtime : id == 1 ? menu_is_open() || modui_captures_input() : id == 2 ? resolution_auto() && !temporal_full_scale() : id == 3 ? (temporal_full_scale() ? 10000 : resolution_scale()) : id == 4 ? opts.pad_background : id == 5 ? opts.text_speed : id == 6 ? opts.mouse_native :
                id == 7 ? opts.mouse_sens : id == 8 ? opts.mouse_invert : id == 9 ? opts.rumble : id == 16 ? opts.invert_cam_x : id == 17 ? opts.invert_cam_y : id == HOS_OPT_GYRO ? opts.gyro : id == HOS_OPT_GYRO_SENS_X ? opts.gyro_sens_x : id == HOS_OPT_GYRO_SENS_Y ? opts.gyro_sens_y : id == HOS_OPT_GYRO_INV_X ? opts.gyro_inv_x : id == HOS_OPT_GYRO_INV_Y ? opts.gyro_inv_y : id == HOS_OPT_GYRO_DEADZONE ? opts.gyro_deadzone :
                id == HOS_OPT_DLSS_JITTER_W || id == HOS_OPT_DLSS_JITTER_H || id == HOS_OPT_DLSS_JITTER_PHASES ? jitter_option(id) : 0;
     };

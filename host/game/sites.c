@@ -1,5 +1,5 @@
-/* (longshot) The hook sites' flags and callback slots, and the data rules' values and tables (host/game/sites.h has what
-   they are; docs/dev/reference/hooks.md the whole). */
+/* (longshot) The hook sites' flags and callback slots, their subscribers, the vslot sites' thunks, and the data rules'
+   values and tables (host/game/sites.h has what they are; docs/dev/reference/hooks.md the whole). */
 #include "sites.h"
 #include "phases.h"
 
@@ -17,30 +17,353 @@ _Thread_local uint64_t hos_site_callee;
 #define HOS_SITE_ENGINE(id, name, fn) volatile uint8_t hos_site_on_##id = 1; HosSiteFn volatile hos_site_fn_##id = fn;
 #define HOS_VALUE(id, name, type, symbol)
 #define HOS_TABLE(id, name, symbol)
+#define HOS_VSLOT(id, name) HOS_SITE(id, name)
 #include "sites.def"
 #undef HOS_SITE
 #undef HOS_SITE_ENGINE
 #undef HOS_VALUE
 #undef HOS_TABLE
+#undef HOS_VSLOT
+
+enum {
+#define HOS_SITE(id, name) SITE_I_##id,
+#define HOS_SITE_ENGINE(id, name, fn) HOS_SITE(id, name)
+#define HOS_VALUE(id, name, type, symbol)
+#define HOS_TABLE(id, name, symbol)
+#define HOS_VSLOT(id, name) HOS_SITE(id, name)
+#include "sites.def"
+#undef HOS_SITE
+#undef HOS_SITE_ENGINE
+#undef HOS_VALUE
+#undef HOS_TABLE
+#undef HOS_VSLOT
+    SITE_I_COUNT
+};
+
+/* ---- the subscribers ----
+
+   Each site has its owner (the engine's callback from the start, or the one hos_site_set gives: owner_fn) and the
+   subscribers hos_site_subscribe added (subs, under sub_lock, never read by a hook). What a hook calls is worked out from
+   them whenever they change (rebuild), in their order, with the one answerer picked:
+     - none: the flag off and the slot hos_site_none;
+     - the owner alone, answering: its callback in the slot itself, as before there were subscribers (one indirect call);
+     - otherwise: the site's dispatcher in the slot, which calls each entry of the site's snapshot (snaps) in order and
+       answers the answerer's answer. A snapshot is never written once published; the one it replaced is retired with
+       the site's reader count and freed once that count is seen at 0, the argument of hos_table_publish's tables
+       (docs/dev/reference/hooks.md#when-a-replaced-table-is-freed): a dispatcher counts itself in and out.
+   With no subscriber but the engine's, nothing here is reached by a hook (parity gate 5) */
+static HosSiteFn volatile owner_fn[SITE_I_COUNT + 1] = {
+#define HOS_SITE(id, name) NULL,
+#define HOS_SITE_ENGINE(id, name, fn) fn,
+#define HOS_VALUE(id, name, type, symbol)
+#define HOS_TABLE(id, name, symbol)
+#define HOS_VSLOT(id, name) HOS_SITE(id, name)
+#include "sites.def"
+#undef HOS_SITE
+#undef HOS_SITE_ENGINE
+#undef HOS_VALUE
+#undef HOS_TABLE
+#undef HOS_VSLOT
+    NULL
+};
+
+typedef struct {
+    int handle;                 /* (0: the owner's place in a rebuild) */
+    uint32_t order, seq;
+    int flags;
+    HosSiteSubFn fn;
+    HosSiteFn plain;            /* (the owner's: a plain callback) */
+    void *user;
+    char who[64];
+} Sub;
+static Sub subs[SITE_I_COUNT + 1][HOS_SITE_SUBS];
+static int nsubs[SITE_I_COUNT + 1];
+static uint32_t next_seq;
+static int next_handle;
+static volatile long sub_lock;   /* (the subscribers' and the snapshots' writers: a hook never takes it) */
+
+typedef struct {
+    HosSiteSubFn fn;
+    HosSiteFn plain;
+    void *user;
+    int answers;
+} Entry;
+typedef struct {
+    int n;
+    Entry e[HOS_SITE_SUBS];
+} Snap;
+static const Snap *volatile snaps[SITE_I_COUNT + 1];
+static volatile uint32_t snap_readers[SITE_I_COUNT + 1];
+static char answerer[SITE_I_COUNT + 1][64];   /* (under sub_lock: the who of the site's answerer, "" with none) */
+static struct {
+    Snap *snap;
+    int site;
+} retired_snaps[64];
+static int nretired_snaps;
+
+static HosSiteClashFn volatile clash_fn;
+static struct {
+    int site;
+    char holder[64], refused[64];
+} clashes[64];
+static int nclashes;
+
+static void lock_subs(void) { while (__sync_lock_test_and_set(&sub_lock, 1)) {} }
+static void unlock_subs(void) { __sync_lock_release(&sub_lock); }
+
+static int dispatch(int i, Ctx *A64_NOESC c) {
+    __atomic_add_fetch(&snap_readers[i], 1, __ATOMIC_SEQ_CST);
+    const Snap *s = __atomic_load_n(&snaps[i], __ATOMIC_SEQ_CST);
+    int answer = 0;
+    for (int k = 0; s && k < s->n; k++) {
+        const Entry *e = &s->e[k];
+        const int r = e->plain ? e->plain(c) : e->fn(c, e->user, i, e->answers);
+        if (e->answers) answer = r;
+    }
+    __atomic_sub_fetch(&snap_readers[i], 1, __ATOMIC_RELEASE);
+    return answer;
+}
+#define HOS_SITE(id, name) static int disp_##id(Ctx *A64_NOESC c) { return dispatch(SITE_I_##id, c); }
+#define HOS_SITE_ENGINE(id, name, fn) HOS_SITE(id, name)
+#define HOS_VALUE(id, name, type, symbol)
+#define HOS_TABLE(id, name, symbol)
+#define HOS_VSLOT(id, name) HOS_SITE(id, name)
+#include "sites.def"
+#undef HOS_SITE
+#undef HOS_SITE_ENGINE
+#undef HOS_VALUE
+#undef HOS_TABLE
+#undef HOS_VSLOT
+
+/* ---- vslot sites: the thunk in the game's vtable ----
+
+   The lift wrote each vslot site's slot (a guest address in a vtable) and the method it holds (a64_table.c's
+   hos_vslot_resolved, nx2/hooks.py place_vslots); a build with none links this file's weak stand-in. While the site has a
+   subscriber, its slot holds the guest address of a host call (host/hos_hostcall.c: a64_lookup finds it as a plain host
+   function, so each virtual call site caches it as it caches a lifted function) whose handler is the site's thunk: the
+   site's callback and the method, called as the guest's call would (x30 is the caller's, as the call set it). The slot is
+   written with one compare-and-swap, the method for the thunk and back, so a slot that holds anything else (another
+   build, a mod's write) is never taken. Guest memory through HOS_SITES_GUEST_PTR (its tests map their own) */
+#ifndef HOS_SITES_GUEST_PTR
+#define HOS_SITES_GUEST_PTR(a) ((void *)A64_PTR(a))
+#endif
+uint64_t hos_hostcall(const char *name, void (*fn)(Ctx *c, void *user), void *user);   /* (host/hos_hostcall.c) */
+
+__attribute__((weak)) const char *const *hos_vslot_resolved(const uint64_t **at) {
+    *at = NULL;
+    return NULL;
+}
+
+/* (unused: a list with no HOS_VSLOT line has no thunk to call it) */
+__attribute__((unused)) static void vslot_visit(int i, Ctx *A64_NOESC c);
+#define HOS_SITE(id, name)
+#define HOS_SITE_ENGINE(id, name, fn)
+#define HOS_VALUE(id, name, type, symbol)
+#define HOS_TABLE(id, name, symbol)
+#define HOS_VSLOT(id, name) \
+    static void vthunk_##id(Ctx *A64_NOESC c, void *user) { (void)user; vslot_visit(SITE_I_##id, c); }
+#include "sites.def"
+#undef HOS_SITE
+#undef HOS_SITE_ENGINE
+#undef HOS_VALUE
+#undef HOS_TABLE
+#undef HOS_VSLOT
 
 typedef struct {
     const char *name;
     volatile uint8_t *on;
     HosSiteFn volatile *fn;
+    HosSiteFn disp;
+    void (*thunk)(Ctx *A64_NOESC c, void *user);   /* (a vslot site's; NULL for the others) */
 } Site;
 
 static const Site sites[] = {
-#define HOS_SITE(id, name) {name, &hos_site_on_##id, &hos_site_fn_##id},
+#define HOS_SITE(id, name) {name, &hos_site_on_##id, &hos_site_fn_##id, disp_##id, NULL},
 #define HOS_SITE_ENGINE(id, name, fn) HOS_SITE(id, name)
 #define HOS_VALUE(id, name, type, symbol)
 #define HOS_TABLE(id, name, symbol)
+#define HOS_VSLOT(id, name) {name, &hos_site_on_##id, &hos_site_fn_##id, disp_##id, vthunk_##id},
 #include "sites.def"
 #undef HOS_SITE
 #undef HOS_SITE_ENGINE
 #undef HOS_VALUE
 #undef HOS_TABLE
-    {NULL, NULL, NULL}
+#undef HOS_VSLOT
+    {NULL, NULL, NULL, NULL, NULL}
 };
+
+typedef struct {
+    uint64_t slot, method, thunk;   /* (guest addresses; thunk 0 until first taken) */
+    A64Fn call;                     /* (the method's lifted function) */
+    int form;                       /* (HOS_FORM_VSLOT_ENTRY or _RETURN) */
+    int known;                      /* (1: the build has it; -1: looked for, not there) */
+    volatile int held;              /* (the slot holds the thunk) */
+} Vslot;
+static Vslot vslots[SITE_I_COUNT + 1];
+
+__attribute__((unused)) static void vslot_visit(int i, Ctx *A64_NOESC c) {
+    const Site *s = &sites[i];
+    const Vslot *v = &vslots[i];
+    if (v->form == HOS_FORM_VSLOT_RETURN) {
+        v->call(c);
+        if (__atomic_load_n(s->on, __ATOMIC_ACQUIRE)) (*s->fn)(c);
+        return;
+    }
+    if (__atomic_load_n(s->on, __ATOMIC_ACQUIRE)) (*s->fn)(c);
+    v->call(c);
+}
+
+/* (under sub_lock) the build's slot and method for the site, once */
+static Vslot *vslot_of(int i) {
+    Vslot *v = &vslots[i];
+    if (!sites[i].thunk) return NULL;
+    if (!v->known) {
+        v->known = -1;
+        const uint64_t *at = NULL;
+        const char *const *names = hos_vslot_resolved(&at);
+        HosSiteForm f;
+        for (int k = 0; names && at && names[k]; k++)
+            if (!strcmp(names[k], sites[i].name) && hos_site_form(i, &f) &&
+                (f.form == HOS_FORM_VSLOT_ENTRY || f.form == HOS_FORM_VSLOT_RETURN)) {
+                v->slot = at[2 * k], v->method = at[2 * k + 1], v->form = f.form;
+                v->call = a64_lookup(v->method);
+                if (v->call) v->known = 1;
+            }
+    }
+    return v->known > 0 ? v : NULL;
+}
+
+/* (under sub_lock) the thunk into the slot (on) or the method back (off): 1 when the slot is as asked */
+static int vslot_hold(int i, int on) {
+    Vslot *v = vslot_of(i);
+    if (!v) return !on;
+    if (on == v->held) return 1;
+    if (!v->thunk) v->thunk = hos_hostcall(sites[i].name, sites[i].thunk, NULL);
+    uint64_t *p = (uint64_t *)HOS_SITES_GUEST_PTR(v->slot);
+    uint64_t want = on ? v->method : v->thunk;
+    if (!v->thunk || !p || !__atomic_compare_exchange_n(p, &want, on ? v->thunk : v->method, 0, __ATOMIC_SEQ_CST,
+                                                         __ATOMIC_SEQ_CST))
+        return 0;
+    v->held = on;
+    return 1;
+}
+
+int hos_vslot_where(int site, uint64_t *slot, uint64_t *method) {
+    if (site < 0 || site >= SITE_I_COUNT) return 0;
+    lock_subs();
+    const Vslot *v = vslot_of(site);
+    if (v) *slot = v->slot, *method = v->method;
+    unlock_subs();
+    return v != NULL;
+}
+
+/* ---- the forms (host/game/sites_forms.h) ---- */
+typedef struct {
+    const char *name;
+    int form, flags;
+    const char *args;
+} Form;
+static const Form forms[] = {
+#define HOS_SITE_FORM(name, form, flags, args) {name, form, flags, args},
+#include "sites_forms.h"
+#undef HOS_SITE_FORM
+    {NULL, 0, 0, NULL}
+};
+
+int hos_site_form(int site, HosSiteForm *out) {
+    if (site < 0 || site >= SITE_I_COUNT) return 0;
+    for (const Form *f = forms; f->name; f++)
+        if (!strcmp(f->name, sites[site].name)) {
+            out->form = f->form;
+            out->serial = (f->flags & HOS_SITE_SERIAL) != 0;
+            out->reads_answer = (f->form == HOS_FORM_ENTRY && (f->flags & HOS_SITE_CAN_RETURN)) || f->form == HOS_FORM_BRANCH ||
+                                f->form == HOS_FORM_ALLOW || f->form == HOS_FORM_JUMP;
+            out->args = f->args;
+            return 1;
+        }
+    return 0;
+}
+
+/* ---- the dispatch worked out again ---- */
+
+/* (under sub_lock) a clash told once a pair */
+static void clash(int i, const char *holder, const char *refused) {
+    for (int k = 0; k < nclashes; k++)
+        if (clashes[k].site == i && !strcmp(clashes[k].holder, holder) && !strcmp(clashes[k].refused, refused)) return;
+    if (nclashes < (int)(sizeof clashes / sizeof clashes[0])) {
+        clashes[nclashes].site = i;
+        strncpy(clashes[nclashes].holder, holder, sizeof clashes[0].holder - 1);
+        strncpy(clashes[nclashes].refused, refused, sizeof clashes[0].refused - 1);
+        nclashes++;
+    }
+    const HosSiteClashFn f = __atomic_load_n(&clash_fn, __ATOMIC_ACQUIRE);
+    if (f) f(i, holder, refused);
+}
+
+static void reclaim_snaps(void) {
+    int kept = 0;
+    for (int k = 0; k < nretired_snaps; k++) {
+        if (__atomic_load_n(&snap_readers[retired_snaps[k].site], __ATOMIC_SEQ_CST)) retired_snaps[kept++] = retired_snaps[k];
+        else free(retired_snaps[k].snap);
+    }
+    nretired_snaps = kept;
+}
+
+/* (under sub_lock) site i's slot, flag and snapshot from its owner and subscribers */
+static void rebuild(int i) {
+    const Site *s = &sites[i];
+    Sub all[HOS_SITE_SUBS + 1];
+    int n = 0;
+    const HosSiteFn owner = __atomic_load_n(&owner_fn[i], __ATOMIC_ACQUIRE);
+    if (owner) {
+        memset(&all[n], 0, sizeof all[n]);
+        all[n].order = HOS_SITE_ORDER_ENGINE, all[n].flags = HOS_SITE_ANSWER, all[n].plain = owner;
+        strcpy(all[n].who, "engine");
+        n++;
+    }
+    for (int k = 0; k < nsubs[i]; k++) {   /* (in order: by order, then by when they came; the owner first at order 0) */
+        int at = n++;
+        while (at > 0 && (all[at - 1].order > subs[i][k].order ||
+                          (all[at - 1].order == subs[i][k].order && all[at - 1].handle && all[at - 1].seq > subs[i][k].seq)))
+            all[at] = all[at - 1], at--;
+        all[at] = subs[i][k];
+    }
+    Snap *sn = (Snap *)calloc(1, sizeof *sn);
+    int holder = -1;
+    answerer[i][0] = 0;
+    for (int k = 0; k < n; k++) {
+        int answers = 0;
+        if (all[k].flags & HOS_SITE_ANSWER) {
+            if (holder < 0) {
+                holder = k, answers = 1;
+                strcpy(answerer[i], all[k].who);
+            } else {
+                clash(i, all[holder].who, all[k].who);
+                if (!(all[k].flags & HOS_SITE_READ_IF_OUTRANKED)) continue;
+            }
+        }
+        if (sn) sn->e[sn->n++] = (Entry){all[k].fn, all[k].plain, all[k].user, answers};
+    }
+    const int live = sn ? sn->n : n;
+    if (s->thunk) vslot_hold(i, live > 0);   /* (a vslot site: the thunk in the slot while it has a subscriber) */
+    /* (the snapshot first, then the slot, then the flag: a hook that sees the flag calls a callback that has what it
+       needs; off, the flag first) */
+    Snap *old = (Snap *)__atomic_exchange_n(&snaps[i], sn, __ATOMIC_SEQ_CST);
+    if (!live) {
+        __atomic_store_n(s->on, 0, __ATOMIC_RELEASE);
+        __atomic_store_n(s->fn, hos_site_none, __ATOMIC_RELEASE);
+    } else {
+        const int plain = sn && sn->n == 1 && sn->e[0].plain && sn->e[0].answers;
+        __atomic_store_n(s->fn, plain ? sn->e[0].plain : s->disp, __ATOMIC_RELEASE);
+        __atomic_store_n(s->on, 1, __ATOMIC_RELEASE);
+    }
+    if (old) {
+        if (nretired_snaps < (int)(sizeof retired_snaps / sizeof retired_snaps[0]))
+            retired_snaps[nretired_snaps].snap = old, retired_snaps[nretired_snaps++].site = i;
+        /* (past 64 waiting for their readers an old snapshot stays allocated: never freed early) */
+    }
+    reclaim_snaps();
+}
 
 static const Site *find(const char *name) {
     for (const Site *s = sites; name && s->name; s++)
@@ -51,19 +374,86 @@ static const Site *find(const char *name) {
 int hos_site_set(const char *name, HosSiteFn fn) {
     const Site *s = find(name);
     if (!s) return 0;
-    if (fn) {   /* (the slot first, then the flag: a hook that sees the flag sees this callback or the one before) */
-        *s->fn = fn;
-        __atomic_store_n(s->on, 1, __ATOMIC_RELEASE);
-    } else {    /* (the flag first; the slot then calls nothing, for a hook that read the flag just before) */
-        __atomic_store_n(s->on, 0, __ATOMIC_RELEASE);
-        *s->fn = hos_site_none;
+    const int i = (int)(s - sites);
+    lock_subs();
+    int ok = 1;
+    if (fn && s->thunk && !vslot_of(i)) ok = 0;   /* (a vslot site the build has no slot for) */
+    if (ok) {
+        const HosSiteFn before = __atomic_load_n(&owner_fn[i], __ATOMIC_ACQUIRE);
+        __atomic_store_n(&owner_fn[i], fn, __ATOMIC_RELEASE);
+        rebuild(i);
+        if (fn && s->thunk && !vslots[i].held) {   /* (its slot held something else: not taken) */
+            __atomic_store_n(&owner_fn[i], before, __ATOMIC_RELEASE);
+            rebuild(i);
+            ok = 0;
+        }
     }
-    return 1;
+    unlock_subs();
+    return ok;
 }
 
 HosSiteFn hos_site_get(const char *name) {
     const Site *s = find(name);
-    return s ? (*s->on ? *s->fn : hos_site_none) : NULL;
+    if (!s) return NULL;
+    const HosSiteFn o = __atomic_load_n(&owner_fn[s - sites], __ATOMIC_ACQUIRE);
+    return o ? o : hos_site_none;
+}
+
+int hos_site_subscribe(int site, uint32_t order, const char *who, int flags, HosSiteSubFn fn, void *user) {
+    if (site < 0 || site >= SITE_I_COUNT || !fn) return 0;
+    lock_subs();
+    int h = 0;
+    if (nsubs[site] < HOS_SITE_SUBS - 1 && (!sites[site].thunk || vslot_of(site))) {
+        Sub *x = &subs[site][nsubs[site]++];
+        memset(x, 0, sizeof *x);
+        x->handle = h = ++next_handle, x->order = order, x->seq = ++next_seq, x->flags = flags, x->fn = fn, x->user = user;
+        strncpy(x->who, who && *who ? who : "?", sizeof x->who - 1);
+        rebuild(site);
+        if (sites[site].thunk && !vslots[site].held) {   /* (the slot held something else: not taken, the subscriber gone) */
+            nsubs[site]--;
+            rebuild(site);
+            clash(site, "the game's vtable slot (it does not hold the method the build found)", x->who);
+            h = 0;
+        }
+    }
+    unlock_subs();
+    return h;
+}
+
+int hos_site_unsubscribe(int handle) {
+    if (handle <= 0) return 0;
+    lock_subs();
+    int done = 0;
+    for (int i = 0; i < SITE_I_COUNT && !done; i++)
+        for (int k = 0; k < nsubs[i]; k++)
+            if (subs[i][k].handle == handle) {
+                memmove(&subs[i][k], &subs[i][k + 1], (size_t)(nsubs[i] - k - 1) * sizeof subs[i][0]);
+                nsubs[i]--;
+                rebuild(i);
+                done = 1;
+                break;
+            }
+    unlock_subs();
+    return done;
+}
+
+const char *hos_site_answerer(int site, char *who, size_t cap) {
+    if (site < 0 || site >= SITE_I_COUNT || !cap) return NULL;
+    lock_subs();
+    const int any = answerer[site][0] != 0;
+    if (any) {
+        strncpy(who, answerer[site], cap - 1);
+        who[cap - 1] = 0;
+    }
+    unlock_subs();
+    return any ? who : NULL;
+}
+
+void hos_site_clash_handler(HosSiteClashFn fn) { __atomic_store_n(&clash_fn, fn, __ATOMIC_RELEASE); }
+
+int hos_site_index(const char *name) {
+    const Site *s = find(name);
+    return s ? (int)(s - sites) : -1;
 }
 
 int hos_site_count(void) { return (int)(sizeof sites / sizeof sites[0]) - 1; }
@@ -82,11 +472,13 @@ static const Value values[] = {
 #define HOS_SITE_ENGINE(id, name, fn)
 #define HOS_VALUE(id, name, type, symbol) {name, &symbol, sizeof(type)},
 #define HOS_TABLE(id, name, symbol)
+#define HOS_VSLOT(id, name)
 #include "sites.def"
 #undef HOS_SITE
 #undef HOS_SITE_ENGINE
 #undef HOS_VALUE
 #undef HOS_TABLE
+#undef HOS_VSLOT
     {NULL, NULL, 0}
 };
 
@@ -115,22 +507,26 @@ typedef struct {
 #define HOS_SITE_ENGINE(id, name, fn)
 #define HOS_VALUE(id, name, type, symbol)
 #define HOS_TABLE(id, name, symbol) volatile uint32_t hos_table_readers_##id;
+#define HOS_VSLOT(id, name)
 #include "sites.def"
 #undef HOS_SITE
 #undef HOS_SITE_ENGINE
 #undef HOS_VALUE
 #undef HOS_TABLE
+#undef HOS_VSLOT
 
 static const Table tables[] = {
 #define HOS_SITE(id, name)
 #define HOS_SITE_ENGINE(id, name, fn)
 #define HOS_VALUE(id, name, type, symbol)
 #define HOS_TABLE(id, name, symbol) {name, &symbol, &hos_table_readers_##id},
+#define HOS_VSLOT(id, name)
 #include "sites.def"
 #undef HOS_SITE
 #undef HOS_SITE_ENGINE
 #undef HOS_VALUE
 #undef HOS_TABLE
+#undef HOS_VSLOT
     {NULL, NULL, NULL}
 };
 

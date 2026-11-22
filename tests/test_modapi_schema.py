@@ -1,0 +1,129 @@
+"""The modding API's generated files match its schema (no game required): host/modapi/longshot_api.h, longshot.d.ts,
+the fake game's schema.json, the reference, the permission table and the guide's generated blocks are what
+`python -I modapi/generate.py` makes from modapi/schema/*.toml now, and the header compiles as C and as C++, with and
+without LSAPI_IMPLEMENTATION, with no warning (assets/modding/docs/api-schema.md). The generator's check also compares
+the fake game's services.js with the schema, as text. With Node 22 or later on the PATH, every example mod's tests run in
+the fake game (`longshot-mod test` in each folder of assets/modding/examples with a mod.json, assets/modding/docs/examples.md); without
+it that part is skipped and says so. The examples are all TypeScript (a UI in TSX), with no build step and no dist/: the
+fake game runs src/ as the game does, each module compiled as it is loaded with oxc-transform, the npm build of the oxc
+the game links (lib/compile.js: @longshot/mod-tools' own dependency, else the example's node_modules, else
+LONGSHOT_OXC_TRANSFORM); with none, an example is skipped, saying so (exit 77). tests/test_modapi_ts.py checks that the
+game's compiler and oxc-transform give the same bytes for every example's sources.
+
+python -I -B tests/test_modapi_schema.py [--cxx COMPILER]
+"""
+import argparse
+import os
+import shutil
+import subprocess
+import sys
+import tempfile
+from pathlib import Path
+
+RUN_ALL_ARGS = ["--cxx", "{cxx}"]
+
+ROOT = Path(__file__).resolve().parents[1]
+HEADER = ROOT / "host" / "modapi" / "longshot_api.h"
+
+
+def check_generated():
+    r = subprocess.run([sys.executable, "-I", "-B", str(ROOT / "modapi" / "generate.py"), "--check"],
+                       capture_output=True, text=True, encoding="utf-8")
+    if r.returncode != 0:
+        raise SystemExit("FAIL: the modding API's generated files do not match its schema:\n" + r.stdout + r.stderr)
+    print(r.stdout.strip())
+
+
+def c_driver(cxx):
+    """The C driver beside a C++ one (clang++ -> clang, g++ -> gcc), or None: clang++ -x c warns."""
+    base = os.path.basename(cxx)
+    for plus, plain in (("clang++", "clang"), ("g++", "gcc"), ("c++", "cc")):
+        if base.endswith(plus) or base.endswith(plus + ".exe"):
+            cc = os.path.join(os.path.dirname(cxx), base.replace(plus, plain, 1))
+            return cc if shutil.which(cc) else None
+    return None
+
+
+def check_compiles(cxx):
+    with tempfile.TemporaryDirectory(prefix="longshot-modapi-") as tmp:
+        decl = os.path.join(tmp, "decl.c")
+        impl = os.path.join(tmp, "impl.c")
+        include = HEADER.as_posix()
+        with open(decl, "w", encoding="utf-8") as fh:
+            fh.write('#include "%s"\n' % include)
+        with open(impl, "w", encoding="utf-8") as fh:
+            fh.write('#define LSAPI_IMPLEMENTATION\n#include "%s"\n' % include)
+        cc = c_driver(cxx)
+        for driver, lang, std in ((cc, "c", "-std=c11"), (cxx, "c++", "-std=c++17")):
+            if driver is None:
+                print("(no C driver beside %s: the header is compiled as C++ only)" % cxx)
+                continue
+            for src in (decl, impl):
+                cmd = [driver, "-x", lang, std, "-Wall", "-Wextra", "-Werror", "-fsyntax-only", src]
+                r = subprocess.run(cmd, capture_output=True, text=True)
+                if r.returncode != 0:
+                    raise SystemExit("FAIL: %s\n%s%s" % (" ".join(cmd), r.stdout, r.stderr))
+    print("PASS: host/modapi/longshot_api.h compiles as C11 and C++17, with and without LSAPI_IMPLEMENTATION")
+
+
+def example_mods():
+    """Every example mod's folder: those under assets/modding/examples with a mod.json (lib-and-dependent holds two), and the
+    system mods'"""
+    examples = ROOT / "assets" / "modding" / "examples"
+    found = [f.parent for f in examples.rglob("mod.json") if "node_modules" not in f.relative_to(examples).parts]
+    # (and the system mods, assets/modding/system/<name>: Longshot's own, tested the same way: assets/modding/docs/system-mods.md)
+    found += [f.parent for f in (ROOT / "assets" / "modding" / "system").glob("*/mod.json")]
+    return sorted(found)
+
+
+def check_examples():
+    node = shutil.which("node")
+    if not node:
+        print("SKIP: no node on the PATH: the examples' tests in the fake game did not run")
+        return
+    r = subprocess.run([node, "--version"], capture_output=True, text=True)
+    try:
+        major = int(r.stdout.strip().lstrip("v").split(".")[0])
+    except ValueError:
+        major = 0
+    if major < 22:
+        print("SKIP: node %s is older than 22: the examples' tests in the fake game did not run" % r.stdout.strip())
+        return
+    mods = example_mods()
+    if not any(m.name == "heart-log" for m in mods):
+        raise SystemExit("FAIL: no assets/modding/examples/heart-log/mod.json: the examples were not found")
+    failed = []
+    skipped = []
+    tool = str(ROOT / "assets" / "modding" / "packages" / "mod-tools" / "bin" / "longshot-mod.js")
+    for mod in mods:
+        rel = mod.relative_to(ROOT).as_posix()
+        if (mod / "dist").exists():
+            failed.append("%s: has a dist/: the game compiles src/ itself, so nothing built is committed" % rel)
+        for step in (["test", str(mod)],):
+            r = subprocess.run([node, tool] + step, capture_output=True, text=True, encoding="utf-8", timeout=300)
+            if r.returncode == 77:   # (TypeScript, and no oxc-transform here: it says what to install)
+                skipped.append("%s (%s): %s" % (rel, step[0], (r.stdout + r.stderr).strip().splitlines()[-1]))
+            elif r.returncode != 0:
+                failed.append("%s (longshot-mod %s):\n%s%s" % (rel, " ".join(step[:-1]), r.stdout, r.stderr))
+            else:
+                print(r.stdout.strip())
+    for s in skipped:
+        print("SKIP:", s)
+    if failed:
+        raise SystemExit("FAIL: example mods in the fake game:\n" + "\n".join(failed))
+    print("PASS: the example mods pass in the fake game (%d mods%s)"
+          % (len(mods), ", %d steps skipped for want of oxc-transform" % len(skipped) if skipped else ""))
+
+
+def main():
+    ap = argparse.ArgumentParser()
+    ap.add_argument("--cxx", help="a C++ compiler driver (g++, clang++) to compile the header with")
+    args = ap.parse_args()
+    check_generated()
+    check_examples()
+    if args.cxx:
+        check_compiles(args.cxx)
+
+
+if __name__ == "__main__":
+    main()

@@ -2,7 +2,7 @@
    carries, with the build tools tools.lock names, and starts it. It looks for no release itself: the Longshot Launcher
    (MagicBeanDev/LongshotLauncher) installs and updates the builder from Longshot's releases, and RecompLauncher runs this.
    The builder has no window: only --cli installs and starts it, --play starts a built game, and this file as a game folder's
-   longshot.exe starts that game. Started any other way (by hand), it says to get the Longshot Launcher and does nothing else.
+   longshot.exe starts that game (and hands the game's tools, `mod ...`, --version and --help, to bin\longshot.exe). Started any other way (by hand), it says to get the Longshot Launcher and does nothing else.
    The zip holds this setup, LongshotBuilder\ (the builder and Longshot's sources), tools.lock and VERSION: the builder is
    copied into %LOCALAPPDATA%\LongshotBuilder\versions\<version>, and each tool of tools.lock (`tool <name> <version> <system>
    <sha256> <size> <dest> <prefix> <url> [<url>]`) is downloaded from the first URL that answers, checked by its SHA-256,
@@ -886,6 +886,58 @@ static int play_folder(const wchar_t *args) {
     return (int)code;
 }
 
+/* (a game folder's longshot.exe) whether the command line is one of the game's tools, which bin\longshot.exe answers:
+   "mod <command> ...", --version, --help (assets/modding/docs/tools.md) */
+static int tool_command(const wchar_t *c) {
+    static const wchar_t *const words[] = {L"mod", L"--version", L"--help", L"-h"};
+    while (*c == L' ') c++;
+    for (size_t i = 0; i < sizeof words / sizeof *words; i++) {
+        const size_t n = wcslen(words[i]);
+        if (!wcsncmp(c, words[i], n) && (c[n] == L' ' || c[n] == L'\t' || !c[n])) return 1;
+    }
+    return 0;
+}
+
+/* (a game folder's longshot.exe) a tool command run by the game, bin\longshot.exe of folder dir, with the same arguments,
+   in the caller's folder: on the console the stub was started from (attached, so the game, a GUI program as this one is,
+   attaches to it too: host/modtool/modtool.c console_up) and with the caller's standard handles when it gave any (a pipe,
+   a file), waited for, its exit code the stub's. cmd and PowerShell do not wait for a GUI program:
+   assets/modding/docs/tools.md says how to (start /wait, or a pipe) */
+static int forward_tool(const wchar_t *dir, const wchar_t *args) {
+    AttachConsole(ATTACH_PARENT_PROCESS);
+    wchar_t game[MAX_PATH];
+    home_path(game, L"%ls\\bin\\longshot.exe", dir);
+    const size_t cap = wcslen(game) + wcslen(args) + 8;
+    wchar_t *cmd = (wchar_t *)malloc(sizeof *cmd * cap);
+    if (!cmd) return 2;
+    swprintf(cmd, cap, L"\"%ls\" %ls", game, args);
+    STARTUPINFOW si = {sizeof si};
+    const DWORD which[3] = {STD_INPUT_HANDLE, STD_OUTPUT_HANDLE, STD_ERROR_HANDLE};
+    HANDLE std[3];
+    int given = 0;
+    for (int i = 0; i < 3; i++) {
+        std[i] = GetStdHandle(which[i]);
+        if (std[i] && std[i] != INVALID_HANDLE_VALUE && GetFileType(std[i]) != FILE_TYPE_UNKNOWN) {
+            SetHandleInformation(std[i], HANDLE_FLAG_INHERIT, HANDLE_FLAG_INHERIT);
+            given = 1;
+        } else {
+            std[i] = NULL;
+        }
+    }
+    if (given) si.dwFlags = STARTF_USESTDHANDLES, si.hStdInput = std[0], si.hStdOutput = std[1], si.hStdError = std[2];
+    PROCESS_INFORMATION pi;
+    DWORD code = 2;
+    if (!CreateProcessW(game, cmd, NULL, NULL, given, 0, NULL, NULL, &si, &pi)) {
+        free(cmd);
+        fwprintf(stderr, L"longshot: the game (%ls) is missing from this folder: build it again with the Longshot Launcher\n", game);
+        return 2;
+    }
+    free(cmd);
+    WaitForSingleObject(pi.hProcess, INFINITE), GetExitCodeProcess(pi.hProcess, &code);
+    CloseHandle(pi.hThread), CloseHandle(pi.hProcess);
+    return (int)code;
+}
+
 int WINAPI wWinMain(HINSTANCE inst, HINSTANCE prev, LPWSTR cmdline, int show) {
     (void)prev;
     /* (libraries loaded from here on come from System32 only, never from the folder the setup was downloaded to) */
@@ -904,9 +956,11 @@ int WINAPI wWinMain(HINSTANCE inst, HINSTANCE prev, LPWSTR cmdline, int show) {
         GetModuleFileNameW(NULL, self, MAX_PATH);
         const wchar_t *name = wcsrchr(self, L'\\');
         name = name ? name + 1 : self;
-        if (!_wcsicmp(name, L"longshot.exe") && !wcsstr(g_cmdline, L"--")) {
+        const int tool = tool_command(cmdline ? cmdline : L"");   /* (the game's tools: mod, --version, --help) */
+        if (!_wcsicmp(name, L"longshot.exe") && (tool || !wcsstr(g_cmdline, L"--"))) {
             wchar_t *slash = wcsrchr(self, L'\\');
             if (slash) *slash = 0;
+            if (tool) return forward_tool(self, cmdline);
             wchar_t game[MAX_PATH], cmd[MAX_PATH + 4];
             home_path(game, L"%ls\\bin\\longshot.exe", self);
             swprintf(cmd, MAX_PATH + 4, L"\"%ls\"", game);

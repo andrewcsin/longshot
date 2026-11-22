@@ -60,6 +60,8 @@ int hos_oot_hearts_enabled(void) { return protection; }
 typedef struct { uint64_t x[32]; } Ctx;
 static int hos_oot_is_player(Ctx *c, uint64_t actor) { (void)c; return player && actor == 100; }
 static uint64_t recomp_load64(Ctx *c, uint64_t address) { (void)c; assert(address == 100 + 7184); return 200; }
+/* (no mod's damage rule here: the hit is the game's. tests/test_rules_debug_damage.py has the two together) */
+static uint32_t hos_rules_hit(uint64_t target, uint32_t old, uint32_t hit) { (void)target, (void)old; return hit; }
 '''
     main_c = r'''
 int main(void) {

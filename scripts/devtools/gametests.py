@@ -1,0 +1,278 @@
+"""`dev.py game-tests`: the mods' feature tests (tests/game-features/, or a mod you name) run in the real game, through the
+PC's job queue, with one command (docs/dev/game-tests.md; the game's side: assets/modding/docs/testing.md). Python's standard
+library alone: nothing is built, the game compiles each mod's TypeScript itself (host/modapi/ts.c).
+
+    dev.py game-tests                          the repository suite, tests/game-features/ (every mod in it)
+    dev.py game-tests tests/game-features/items   one area's mod (or any mod folder, or a folder of mods)
+       [--runtime DIR] [--save NAME] [--window] [--timeout S] [--json] [--dry-run]
+
+What it does:
+  - looks for each mod's test files (test/**/*.test.ts, or .js): the game runs the mod's src/ and those files as they
+    are, as the fake game does (no build, no dist/);
+  - starts the runtime (default rt-<checkout>, else rt-base, as `dev.py ab`) once, headless unless --window, as one job
+    of the queue in shared mode,
+    through the control bridge's supervisor, with none of this shell's game switches (HOS_, RX_, A64_, OOT_, LONGSHOT_
+    but the queue's and LONGSHOT_DEV_*: said, and left out), from the repository save NAME (assets/saves/; default kokiri-start) copied
+    into a user folder of the run's own, with HOS_MOD_TESTS naming the target (the game's test mode: the mods load alone,
+    in dev mode, their tests run once the save is loaded, then the game quits) and HOS_MOD_TESTS_SAVE the save;
+  - has the game write its results.json and junit.xml into the run's own folder, the development folder's
+    runs/game-tests/<time>-<target>/mod-tests/ (a new folder each run; HOS_MOD_TESTS_OUT: never the runtime's logs/mod-tests/, which
+    other runs share), waits for the game to quit (--timeout, 1800 s), keeps the game's log beside them, and prints each
+    test's line as `longshot-mod test` does. --json prints the results' JSON instead (what `longshot-mod test --game`
+    reads). The results are taken only whole (both files there and read) and when the game exited with the code they say.
+Exit status: 0 every test passed, 1 one failed, 2 the run did not finish (or its reports are not whole, or not the game's
+exit code), 3 nothing to run.
+"""
+import argparse
+import contextlib
+import json
+import os
+import re
+import shutil
+import sys
+import time
+import xml.etree.ElementTree as ET
+
+from . import build, common, packs
+
+WHO = "dev.py game-tests"
+SUITE = os.path.join(common.ROOT, "tests", "game-features")
+DEFAULT_SAVE = "kokiri-start"
+# (what every run sets: no sound, no Discord, the window behind the one in front, no settings file of the player's)
+COMMON_ENV = {"HOS_AUDIO_MUTE": "1", "HOS_WINDOW_NOACTIVATE": "1"}
+# (the game's switches, which a run takes only as it declares them (plan_of's env, the bridge's headless): a shell's
+# HOS_MOD_TESTS_ONLY would drop most of a suite, HOS_HEADLESS defeat --window, an RX_ one change the renderer unsaid. The
+# development folder's and the queue's own (its settings, a job's marks) stay: the queue and this folder need them)
+SWITCHES = ("HOS_", "RX_", "A64_", "OOT_", "LONGSHOT_")
+KEPT = ("LONGSHOT_DEV_", "LONGSHOT_QUEUE_", "LONGSHOT_JOB")
+
+
+def say(text, err=False):
+    common.say(WHO, text, err)
+
+
+def die(text, code=2):
+    say(text, err=True)
+    sys.exit(code)
+
+
+def mods_of(target):
+    """The mod folders a target holds: itself when it has mod.json, else each folder of it that has one"""
+    target = os.path.abspath(target)
+    if os.path.isfile(os.path.join(target, "mod.json")):
+        return [target]
+    if not os.path.isdir(target):
+        return []
+    return sorted(os.path.join(target, n) for n in os.listdir(target)
+                  if not n.startswith((".", "_", "-")) and os.path.isfile(os.path.join(target, n, "mod.json")))
+
+
+TEST_FILE = re.compile(r".+\.test\.(?:[mc]?ts|tsx|m?js)$")
+
+
+def test_files(mod):
+    """A mod's test files as the game's test mode finds them (host/modapi/testing.c): test/**/*.test.ts (.mts, .tsx,
+    .js, .mjs), no dot names, no node_modules, four folders deep at most; '/' between, sorted"""
+    out = []
+    top = os.path.join(mod, "test")
+    for d, dirs, files in os.walk(top):
+        depth = os.path.relpath(d, top).count(os.sep) + (d != top)
+        dirs[:] = sorted(n for n in dirs if not n.startswith(".") and n != "node_modules" and depth < 4)
+        out += [os.path.relpath(os.path.join(d, n), mod).replace(os.sep, "/") for n in files
+                if not n.startswith(".") and TEST_FILE.fullmatch(n)]
+    return sorted(out)
+
+
+def default_runtime():
+    for name in ("rt-" + build.pack_name(), "rt-base"):
+        rt = os.path.join(build.own_dir(), name)
+        if os.path.isdir(rt):
+            return rt
+    return os.path.join(build.own_dir(), "rt-" + build.pack_name())
+
+
+def plan_of(a):
+    target = os.path.abspath(a.target or SUITE)
+    mods = mods_of(target)
+    runtime = os.path.abspath(a.runtime or default_runtime())
+    # (a folder of the run's own, its name the time and the target: run_game makes it new, so two runs never share one)
+    folder = os.path.join(common.dev_path("runs"), "game-tests", time.strftime("%Y%m%d-%H%M%S-")
+                          + os.path.basename(target.rstrip(os.sep)))
+    env = dict(COMMON_ENV, HOS_MOD_TESTS=target, HOS_MOD_TESTS_SAVE=a.save,
+               HOS_MOD_TESTS_TIMEOUT=str(a.timeout), HOS_MOD_TESTS_OUT=os.path.join(folder, "mod-tests"))
+    desc = "mod tests: %s (%d mod%s, save %s)" % (os.path.relpath(target, common.ROOT) if target.startswith(common.ROOT)
+                                                  else target, len(mods), "" if len(mods) == 1 else "s", a.save)
+    return {"target": target, "mods": mods, "runtime": runtime, "folder": folder, "save": a.save, "env": env,
+            "desc": desc, "headless": not a.window, "timeout": a.timeout}
+
+
+def plan_text(plan):
+    lines = ["target: %s" % plan["target"], "mods: %s" % (", ".join(os.path.basename(m) for m in plan["mods"]) or "none"),
+             "runtime: %s" % plan["runtime"], "save: %s (assets/saves/)" % plan["save"],
+             "run folder: %s" % plan["folder"], "queue: shared, \"%s\"" % plan["desc"],
+             "window: %s" % ("none (HOS_HEADLESS=1)" if plan["headless"] else "shown (--window)"),
+             "switches: %s" % " ".join("%s=%s" % kv for kv in sorted(plan["env"].items()))]
+    for m in plan["mods"]:
+        lines.append("tests: %s: %s" % (os.path.basename(m), ", ".join(test_files(m)) or "none"))
+    return "\n".join(lines)
+
+
+def print_results(results, out=print):
+    """Each test's line, as longshot-mod test prints a fake-game run"""
+    for m in results.get("mods") or []:
+        if m.get("error"):
+            out("not ok - %s: %s" % (m.get("mod"), m["error"]))
+        for t in m.get("tests") or []:
+            if t["status"] == "passed":
+                out("ok - %s: %s" % (t["file"], t["name"]))
+            elif t["status"] == "skipped":
+                out("ok - %s: %s # skip %s" % (t["file"], t["name"], t.get("message", "")))
+            else:
+                out("not ok - %s: %s" % (t["file"], t["name"]))
+                out("\n".join("    " + l for l in str(t.get("stack") or t.get("message", "")).splitlines()))
+    out("%d passed, %d failed%s (in the game)" % (results.get("passed", 0), results.get("failed", 0),
+                                                 ", %d skipped" % results["skipped"] if results.get("skipped") else ""))
+
+
+# (what results.json holds, the test mode's (host/modapi/testing.c finish): a report without one of them is not whole)
+RESULT_KEYS = (("passed", int), ("failed", int), ("skipped", int), ("exit", int), ("mods", list))
+
+
+def read_reports(out, exit_code):
+    """The game's reports in out, the run's own folder: (results, None) when results.json and junit.xml are there and
+    whole, and the game exited with the code they say; else (None, why)"""
+    p = os.path.join(out, "results.json")
+    if not os.path.isfile(p):
+        return None, "no results (the game exited %s)" % exit_code
+    try:
+        with open(p, encoding="utf-8") as f:
+            results = json.load(f)
+    except (OSError, ValueError) as e:
+        return None, "results.json is not whole (%s)" % e
+    lacks = [k for k, kind in RESULT_KEYS if not isinstance(results, dict) or not isinstance(results.get(k), kind)
+             or isinstance(results.get(k), bool)]
+    if lacks:
+        return None, "results.json is not whole: no %s in it" % ", ".join(lacks)
+    try:
+        ET.parse(os.path.join(out, "junit.xml"))
+    except (OSError, ET.ParseError) as e:
+        return None, "junit.xml is not whole (%s)" % e
+    if exit_code != results["exit"]:
+        return None, "the game exited %s, and its results say %s: not taken" % (exit_code, results["exit"])
+    return results, None
+
+
+@contextlib.contextmanager
+def without_switches():
+    """The block run with this process's environment less the game's switches (SWITCHES, but KEPT): what the bridge's
+    supervisor, the queue and the game inherit. The names left out are yielded; the environment is given back after"""
+    out = {k: v for k, v in os.environ.items() if k.startswith(SWITCHES) and not k.startswith(KEPT)}
+    for k in out:
+        del os.environ[k]
+    try:
+        yield sorted(out)
+    finally:
+        os.environ.update(out)
+
+
+def run_game(plan, quiet):
+    """The one game run: queued (shared), started from the save, waited for until it quits. Its results (its own
+    folder's reports, whole, with the game's exit code: read_reports) or None, and the bridge's info"""
+    import longshot_bridge
+    base, k = plan["folder"], 1
+    while True:   # (a new folder: another run that began in the same second has its own, -2, -3...)
+        try:
+            os.makedirs(plan["folder"])
+            break
+        except FileExistsError:
+            k += 1
+            plan["folder"] = "%s-%d" % (base, k)
+    out = plan["env"]["HOS_MOD_TESTS_OUT"] = os.path.join(plan["folder"], "mod-tests")
+    os.makedirs(out)   # (the game's reports, and only this run's: new and empty)
+    opts, no_env = os.path.join(plan["folder"], "options.ini"), os.path.join(plan["folder"], "empty-env.txt")
+    with open(opts, "w", encoding="utf-8") as f:
+        f.write("skip_title_screen=1\n")   # (the test mode skips the title by itself; the row says so to a reader too)
+    open(no_env, "w").close()
+    env = dict(plan["env"], HOS_OPTIONS_FILE=opts, HOS_ENV_FILE=no_env)
+    wrapper = [sys.executable, "-I", os.path.join(common.SCRIPTS, "dev.py"), "queue", "run", "game-tests",
+               "--mode", "shared", "--desc", plan["desc"], "--"]
+    if not quiet:
+        say("queued (shared); %s" % plan["desc"])
+    with without_switches() as left_out:
+        if left_out:
+            say("left out of the run (set in this shell): %s" % ", ".join(left_out), err=True)
+        try:
+            session = longshot_bridge.start_session(
+                plan["runtime"], romfs=packs.runtime_romfs(plan["runtime"]), run=os.path.join(plan["folder"], "game"),
+                user=os.path.join(plan["folder"], "user"), repo_save=plan["save"], env=env, ready="present",
+                headless=plan["headless"], timeout=1800, wrapper=wrapper)
+        except longshot_bridge.Failed as e:
+            say("the game did not start: %s" % e, err=True)
+            return None, {"exit_code": None}
+    end = time.monotonic() + plan["timeout"] + 600   # (the queue's wait, the start, the run: the game's own timeout first)
+    info = session.info()
+    while info["state"] not in ("finished", "failed"):
+        if time.monotonic() > end:
+            say("the game did not quit in time: stopped", err=True)
+            try:
+                info = session.stop(timeout=30, terminate=True)
+            except longshot_bridge.Failed as e:
+                say("could not stop it: %s" % e, err=True)
+            break
+        time.sleep(2)
+        info = session.info()
+    if info.get("log") and os.path.isfile(info["log"]):
+        shutil.copyfile(info["log"], os.path.join(plan["folder"], "longshot_log.txt"))
+    results, why = read_reports(out, info.get("exit_code"))
+    if why:
+        say("%s: its log is %s" % (why, info.get("log")), err=True)
+        return None, info
+    return results, info
+
+
+def cmd_game_tests(a):
+    if not re.fullmatch(r"[a-z0-9-]+", a.save or ""):
+        die("--save: a repository save's name (a-z, 0-9 and -: %s)" % DEFAULT_SAVE)
+    if a.timeout < 30:
+        die("--timeout: 30 seconds or more")
+    plan = plan_of(a)
+    if not plan["mods"]:
+        die("no mod in %s (a folder with mod.json, or a folder of them)" % plan["target"], 3)
+    if a.dry_run:
+        print(plan_text(plan))
+        return 0
+    if not os.path.isfile(longshot_exe(plan["runtime"])):
+        die("no runtime at %s: make one with `dev.py rt`, or name one with --runtime" % plan["runtime"])
+    for m in plan["mods"]:
+        if not test_files(m):
+            say("%s: no test files (test/*.test.ts, or .js): the game reports it as not run" % os.path.basename(m),
+                err=a.json)   # (--json: stdout is the results' JSON alone)
+    sys.path.insert(0, common.SCRIPTS)
+    results, info = run_game(plan, a.json)
+    if results is None:
+        return 2
+    if a.json:
+        print(json.dumps(results))
+    else:
+        print_results(results)
+        say("results in %s" % plan["env"]["HOS_MOD_TESTS_OUT"])
+    return results["exit"]
+
+
+def longshot_exe(runtime):
+    return os.path.join(runtime, "longshot.exe" if common.WINDOWS else "longshot")
+
+
+def add_commands(sub):
+    """`dev.py game-tests`"""
+    p = sub.add_parser("game-tests", help="the mods' feature tests (tests/game-features/) in the real game, through the queue",
+                       description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter, allow_abbrev=False)
+    p.add_argument("target", nargs="?", help="a mod folder or a folder of mods (default tests/game-features)")
+    p.add_argument("--runtime", metavar="DIR", help="the runtime to run (default rt-<checkout>, else rt-base)")
+    p.add_argument("--save", default=DEFAULT_SAVE, help="the repository save the run starts from (default %(default)s)")
+    p.add_argument("--window", action="store_true", help="a window to watch the run in (default: none, HOS_HEADLESS=1)")
+    p.add_argument("--timeout", type=int, default=1800, help="seconds the run may take (HOS_MOD_TESTS_TIMEOUT; "
+                                                             "default %(default)s)")
+    p.add_argument("--json", action="store_true", help="print the results' JSON (longshot-mod test --game reads it)")
+    p.add_argument("--dry-run", action="store_true", help="print the plan, build and run nothing")
+    p.set_defaults(func=cmd_game_tests)

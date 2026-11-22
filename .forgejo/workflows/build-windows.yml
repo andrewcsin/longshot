@@ -166,12 +166,25 @@ jobs:
         run: >-
           python -I scripts/renhdrum.py build --target windows --llvm-mingw "$LLVM_MINGW" --cache "$RUNNER_TEMP/renhdrum-rust"
           --out "$RUNNER_TEMP/renhdrum/renhdrum.dll"
+      # (liblongshot_ts.a, the game's TypeScript compiler (host/ts, host/modapi/ts.c): built here from host/ts and the
+      # vendored crates of third_party/oxc with the same pinned Rust, offline, for x86_64-pc-windows-gnullvm, so a player's
+      # build links it into longshot.exe with llvm-mingw and needs no Rust. Its build scripts and proc macros run on this
+      # Linux runner: gcc links them, and this system's standard library comes with the Rust (scripts/longshot_ts.py))
+      - uses: https://github.com/actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        with:
+          path: ${{ runner.temp }}/longshot-ts-rust
+          key: longshot-ts-rust-windows-${{ hashFiles('scripts/renhdrum.py', 'scripts/longshot_ts.py') }}
+      - name: liblongshot_ts.a
+        run: >-
+          python -I scripts/longshot_ts.py build --target windows --llvm-mingw "$LLVM_MINGW" --linker gcc
+          --cache "$RUNNER_TEMP/longshot-ts-rust" --out "$RUNNER_TEMP/longshot_ts/liblongshot_ts.a"
       # (it stops when assets/pipeline_states/, the sources of the pipeline state list every release ships, hold none or one does not read)
       - name: Package folder
         run: >-
           python -I scripts/builder_package.py package "$RUNNER_TEMP/package"
           --publish "$RUNNER_TEMP/publish" --setup "$RUNNER_TEMP/LongshotBuilder-Setup.exe"
           --third-party-objects "$RUNNER_TEMP/third_party_objects" --renhdrum "$RUNNER_TEMP/renhdrum/renhdrum.dll"
+          --longshot-ts "$RUNNER_TEMP/longshot_ts/liblongshot_ts.a"
       # (the release's file: the setup as LongshotBuilder.exe, the package, tools.lock, VERSION and recomplauncher.json)
       - name: The zip
         run: |

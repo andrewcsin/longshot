@@ -85,3 +85,26 @@ test('a legacy symptom link opens its native card, including nested help targets
   assert.equal(outer.open, true);
   assert.equal(inner.open, true);
 });
+
+test('the mod pages: the players\' guide, the authors\' tutorial and the API tour link to each other on the site', async () => {
+  const { renderPage } = await import('../src/repo-docs/pages.ts');
+  const { GAME_BRANDING } = await import('../src/lib/public-copy.ts');
+  const pages = {
+    mods: await renderPage('mods'),
+    'mods/create': await renderPage('mods/create'),
+    'mods/api': await renderPage('mods/api'),
+  };
+  assert.equal(pages['mods/create'].title, 'Your first mod');
+  assert.equal(pages['mods/api'].title, 'Using the Longshot API');
+  assert(pages.mods.markdown.includes('](/mods/create/)'), 'the players\' guide links the tutorial on the site');
+  assert(pages['mods/create'].markdown.includes('](/mods/api/#the-modules)'), 'the tutorial links the API tour');
+  assert(pages['mods/create'].markdown.includes('](/mods/#by-hand-the-mods-folder)'), 'the tutorial links installing');
+  assert(pages['mods/api'].markdown.includes('](/mods/create/)'), 'the API tour links the tutorial');
+  // (the rest of assets/modding/docs stays on Forgejo: its links go to the source tree)
+  assert.match(pages['mods/api'].markdown, /\]\(https:\/\/git\.magicbean\.dev\/[^)]*docs\/modding\/reference\.md/);
+  // Their prose keeps to the site's neutral wording; code (names of the game's own actors) is left as it is.
+  for (const [page, { markdown }] of Object.entries(pages)) {
+    const prose = markdown.replace(/^```[^\n]*\n[\s\S]*?^```\s*$/gm, '').replace(/`[^`\n]*`/g, '');
+    assert.doesNotMatch(prose, GAME_BRANDING, page);
+  }
+});

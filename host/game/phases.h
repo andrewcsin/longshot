@@ -5,7 +5,8 @@
    (actor create/delete, loading, placement) run through it.
 
    Order numbers reserved: 0..99 engine (the control bridge's memory service uses 10, the hook tables' reclaim 20:
-   host/game/sites.c), 100.. script runtime (frame 100, update 110). host/game/phases.c says how a run and a removal meet. */
+   host/game/sites.c, dev mode's rebuild of changed mod files 30: host/modapi/dev.c), 100.. script runtime (frame 100, update 110),
+   then the Mods tab's edits and snapshot 120 (host/mods.c: there at every start, a script mod or none). host/game/phases.c says how a run and a removal meet. */
 #ifndef LONGSHOT_GAME_PHASES_H
 #define LONGSHOT_GAME_PHASES_H
 #include <stdint.h>

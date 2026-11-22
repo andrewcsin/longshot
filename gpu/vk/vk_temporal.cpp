@@ -84,6 +84,8 @@
 #include "xess_rules.h"
 #include "vk_menu.h"
 #include "vk_texture.h"
+#include "vk_world_depth.h"   // (longshot: the mods' World roots tested against the scene's depth, temporal_world_depth)
+#include "vk_world_layer.h"   // (longshot: the mods' world layer, world_layer_any and temporal_world_scene)
 
 #include "vk_builtin_spv.h"   // (RX_VK_SHADER_DIR)
 #include "shaders/dlss_actor_frag_spv.h"
@@ -239,6 +241,10 @@ struct State {
     VkFormat history_input = VK_FORMAT_UNDEFINED;
     Camera cam;               // (this frame's, since the last upscale)
     SceneDepth reshade_depth; // The upscale consumes the camera before the post-processing pass can use its depth.
+    // (longshot) the frame's scene camera for the mods' world layer (temporal_world_scene), the largest of the frame as cam:
+    // the world layer draws on the picture after the upscale wrote it, and every upscaler takes cam as it draws (valid
+    // false), so it reads this one, which none of them takes
+    Camera world_cam;
     // (the gameplay upscale's output, as last seen: the scene sizes the upscaler can take follow from it,
     // temporal_scene_size. Read on the game's draws without the lock)
     std::atomic<uint32_t> out_w{0}, out_h{0};
@@ -968,13 +974,19 @@ void temporal_note_scene_draw(const Texture* color0, uint32_t width, uint32_t he
     if (!color0 || !depth || !camera || camera_size < 0x230 || !temporal_scene_size(width, height)) return;
     // (with the Upscaler Off too: its stretch takes the fixed shares' networks only with the frame's scene as their input)
     // (and with no engine, for frame generation's inputs: temporal_fg_inputs)
-    if (!temporal_scene_format(color0->format) || (!temporal_wanted() && !temporal_off() && !temporal_fg_inputs() &&
-                                                !reshade::depth_requested.load(std::memory_order_relaxed))) return;
+    // (and for the mods' World roots' depth test: temporal_world_depth; and their world layer: temporal_world_scene)
+    if (!temporal_scene_format(color0->format) ||
+        (!temporal_wanted() && !temporal_off() && !temporal_fg_inputs() && !world_depth_wanted() && !world_layer_any() &&
+         !reshade::depth_requested.load(std::memory_order_relaxed)))
+        return;
     State& s = st();
     std::lock_guard lk(s.mu);
     const uint64_t now = texture_frame_no();
     if (s.cam.valid && s.cam.frame == now && (uint64_t)width * height <= (uint64_t)s.cam.width * s.cam.height)
         return;   // (the largest one of the frame wins)
+    // (and the world layer's: the largest of the frame too, a smaller one after the upscale took cam left out)
+    const bool world = !(s.world_cam.valid && s.world_cam.frame == now &&
+                         (uint64_t)width * height <= (uint64_t)s.world_cam.width * s.world_cam.height);
     float c[0x230 / 4];
     if (!memory_read_as_submitted(camera, c, sizeof c)) return;
     // (the target's size at 0x120; the projection at 0x70, its w row (0, 0, -1, 0) at 0xa0)
@@ -997,6 +1009,7 @@ void temporal_note_scene_draw(const Texture* color0, uint32_t width, uint32_t he
     k.scene_format = color0->format;
     k.color = color0;
     k.valid = true;
+    if (world) s.world_cam = k;
     if (reshade::depth_requested.load(std::memory_order_relaxed))
         s.reshade_depth = {depth, width, height, k.depth_gen, now};
     // (longshot) DLAA before the bloom: the scene at the output's size (as last seen: a frame that changed it runs DLAA at the
@@ -1816,6 +1829,36 @@ bool draw_engine(VkCommandBuffer cmd, State& s, int mode, const Camera& cam, uin
 }  // namespace
 
 bool temporal_fg_inputs() { return temporal_mode() == ur::GAME && fsr3fi::frames_wanted() != 0; }
+
+void temporal_world_depth(VkCommandBuffer cmd, bool known, const Texture* in, const Texture* out, uint32_t out_level) {
+    if (!world_depth_wanted() || !in || !out) return;
+    State& s = st();
+    std::lock_guard lk(s.mu);
+    // (the gameplay networks' formats, a picture larger than the input unless the network is a known one: as temporal_upscale)
+    if (!temporal_colour_pair(in->format, out->format) || (!known && (out->width >> out_level) <= in->width)) return;
+    note_output(out, out_level);   // (the scene sizes temporal_note_scene_draw takes follow from it, with no engine too)
+    const Camera& c = s.cam;
+    if (!c.valid || texture_frame_no() - c.frame > 1 || in->width != c.width || in->height != c.height || !c.depth ||
+        c.depth_gen != texture_destroy_generation())
+        return;
+    world_depth_record(cmd, c.depth->image, c.depth->format, c.depth->aspect, c.depth->samples, c.depth->width,
+                       c.depth->height, c.width, c.height, c.projection);
+}
+
+bool temporal_world_scene(TemporalScene& out) {
+    if (!world_layer_any()) return false;
+    State& s = st();
+    std::lock_guard lk(s.mu);
+    const Camera& c = s.world_cam;   // (not cam: the upscaler that drew this frame's upscale took it, before the world layer)
+    if (!c.valid || texture_frame_no() - c.frame > 1 || !c.depth || c.depth_gen != texture_destroy_generation() || !c.width ||
+        !c.height)
+        return false;
+    std::memcpy(out.view_projection, c.current, sizeof out.view_projection);
+    std::memcpy(out.projection, c.projection, sizeof out.projection);
+    out.jitter[0] = c.jitter[0], out.jitter[1] = c.jitter[1];
+    out.depth = c.depth, out.width = c.width, out.height = c.height;
+    return true;
+}
 
 bool temporal_upscale(VkCommandBuffer cmd, uint64_t key, bool known, Texture* in, VkImageView in_view, Texture* out,
                       VkImageView out_view, uint32_t out_level) {

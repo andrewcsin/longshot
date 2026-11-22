@@ -1,4 +1,5 @@
-/* (longshot) The pieces of heart Link has found, for the Discord status ({heart_pieces}: host/discord_activity.c).
+/* (longshot) The pieces of heart Link has found: player.state()'s heartPieces (host/modapi/services_game.c), which a
+   built-in mod's status shows.
 
    The game keeps the pieces Link holds, 0 to 3 (four make a heart: host/hos_main.c counts them in his pouch), and nothing
    that counts the ones he found. The total comes from his hearts instead: he starts with 3, each boss heart container he
@@ -111,7 +112,15 @@ int heart_pieces_total(int max_life, int containers, int held) {
     return total >= 0 && total <= 99 ? total : -1;
 }
 
-#ifndef HEART_CONTAINERS_NO_GAME   /* (tests/test_discord_activity.py compiles the readers above alone) */
+#ifndef HEART_CONTAINERS_NO_GAME   /* (tests/test_heart_containers.py compiles the readers above alone) */
+#ifdef _WIN32
+#ifndef WIN32_LEAN_AND_MEAN
+#define WIN32_LEAN_AND_MEAN
+#endif
+#include <windows.h>   /* (CreateThread: hos_oot_heart_containers_want) */
+#else
+#include <pthread.h>
+#endif
 #include "zstd.h"   /* (third_party/zstd: nx2/build.py's ZSTD_HOST) */
 #include "game/flags.h"   /* (game_flag_bool64: whether a container was taken) */
 
@@ -182,8 +191,34 @@ void hos_oot_heart_containers_load(void) {
         memcpy(heart_ids, ids, sizeof ids);
         __atomic_store_n(&heart_ready, 1, __ATOMIC_RELEASE);
     }
-    hos_log("discord: the boss heart containers: %d of %d found in the RomFS%s", got, HEART_CONTAINERS,
+    hos_log("hearts: the boss heart containers: %d of %d found in the RomFS%s", got, HEART_CONTAINERS,
             got == HEART_CONTAINERS ? "" : " (no total of the pieces of heart)");
+}
+
+#ifdef _WIN32
+static DWORD WINAPI load_thread(LPVOID arg) {
+    (void)arg;
+    hos_oot_heart_containers_load();
+    return 0;
+}
+#else
+static void *load_thread(void *arg) {
+    (void)arg;
+    hos_oot_heart_containers_load();
+    return NULL;
+}
+#endif
+
+void hos_oot_heart_containers_want(void) {
+    static int asked;
+    if (__atomic_exchange_n(&asked, 1, __ATOMIC_ACQ_REL)) return;
+#ifdef _WIN32
+    HANDLE th = CreateThread(NULL, 256u << 10, load_thread, NULL, 0, NULL);
+    if (th) CloseHandle(th);
+#else
+    pthread_t th;
+    if (!pthread_create(&th, NULL, load_thread, NULL)) pthread_detach(th);
+#endif
 }
 
 int hos_oot_heart_containers_taken(void) {

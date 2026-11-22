@@ -355,6 +355,67 @@ void mods_list_free(ModsList *list) {
     memset(list, 0, sizeof *list);
 }
 
+int mods_list_mod_string(const ModsListMod *m, const char *key, char *out, size_t cap) {
+    for (int i = 0; i < m->nextra; i++) {
+        if (strcmp(m->extra[i].key, key)) continue;
+        const char *raw = m->extra[i].value;
+        if (raw[0] != '"') return 0;
+        Scan s = {raw, raw + strlen(raw), NULL, 0};
+        char *text = (char *)malloc(strlen(raw) + 1);   /* (a string is never longer than its text) */
+        if (!text || !string(&s, text)) {
+            free(text);
+            return 0;
+        }
+        snprintf(out, cap, "%s", text);
+        free(text);
+        return 1;
+    }
+    return -1;
+}
+static void put_string_into(char **out, const char *s);
+int mods_list_mod_set_string(ModsListMod *m, const char *key, const char *value) {
+    char *raw = NULL;
+    put_string_into(&raw, value);
+    if (!raw) return 0;
+    for (int i = 0; i < m->nextra; i++)
+        if (!strcmp(m->extra[i].key, key)) {
+            free(m->extra[i].value);
+            m->extra[i].value = raw;
+            return 1;
+        }
+    char *own = copy(key, strlen(key));
+    ModsListExtra *grown = own ? (ModsListExtra *)realloc(m->extra, sizeof *grown * (size_t)(m->nextra + 1)) : NULL;
+    if (!grown) {
+        free(own), free(raw);
+        return 0;
+    }
+    m->extra = grown;
+    grown[m->nextra++] = (ModsListExtra){own, raw};
+    return 1;
+}
+
+int mods_list_mod_set_raw(ModsListMod *m, const char *key, const char *json) {
+    const size_t n = strlen(json) + 1;
+    char *raw = (char *)malloc(n);
+    if (!raw) return 0;
+    memcpy(raw, json, n);
+    for (int i = 0; i < m->nextra; i++)
+        if (!strcmp(m->extra[i].key, key)) {
+            free(m->extra[i].value);
+            m->extra[i].value = raw;
+            return 1;
+        }
+    char *own = copy(key, strlen(key));
+    ModsListExtra *grown = own ? (ModsListExtra *)realloc(m->extra, sizeof *grown * (size_t)(m->nextra + 1)) : NULL;
+    if (!grown) {
+        free(own), free(raw);
+        return 0;
+    }
+    m->extra = grown;
+    grown[m->nextra++] = (ModsListExtra){own, raw};
+    return 1;
+}
+
 static ModsListCheat *cheat_of(const ModsList *list, const char *key) {   /* key's cheat: the last one with it, or NULL */
     for (int i = list->ncheats; i-- > 0;)
         if (!strcmp(list->cheats[i].key, key)) return &list->cheats[i];
@@ -402,25 +463,31 @@ static void put_string(Text *t, const char *s) {   /* a JSON string of UTF-8 tex
     }
     put(t, "\"", 1);
 }
+static void put_string_into(char **out, const char *s) {   /* (a JSON string of UTF-8 text, malloc'd; NULL out of memory) */
+    Text t = {NULL, 0, 0, 0};
+    put_string(&t, s);
+    if (t.failed) free(t.p), t.p = NULL;
+    *out = t.p;
+}
 static void put_extra(Text *t, const ModsListExtra *e) {
     put_string(t, e->key);
     put_text(t, ": ");
     put_text(t, e->value);
 }
 
-char *mods_list_write(const ModsList *list, size_t *len) {
+static char *write_list(const ModsList *list, size_t *len, int switches) {
     Text t = {NULL, 0, 0, 0};
     put_text(&t, list->nmods ? "{\n  \"mods\": [\n" : "{\n  \"mods\": [");
     for (int i = 0; i < list->nmods; i++) {
         const ModsListMod *m = &list->mods[i];
         put_text(&t, "    { \"id\": ");
         put_string(&t, m->id);
-        put_text(&t, m->enabled ? ", \"enabled\": true" : ", \"enabled\": false");
+        if (switches) put_text(&t, m->enabled ? ", \"enabled\": true" : ", \"enabled\": false");
         for (int k = 0; k < m->nextra; k++) put_text(&t, ", "), put_extra(&t, &m->extra[k]);
         put_text(&t, i + 1 < list->nmods ? " },\n" : " }\n");
     }
     put_text(&t, list->nmods ? "  ]" : "]");
-    if (list->ncheats || list->has_cheats) {
+    if (switches && (list->ncheats || list->has_cheats)) {
         put_text(&t, list->ncheats ? ",\n  \"cheats\": {\n" : ",\n  \"cheats\": {");
         for (int i = 0; i < list->ncheats; i++) {
             const ModsListCheat *c = &list->cheats[i];
@@ -441,3 +508,5 @@ char *mods_list_write(const ModsList *list, size_t *len) {
     if (len) *len = t.n;
     return t.p;
 }
+char *mods_list_write(const ModsList *list, size_t *len) { return write_list(list, len, 1); }
+char *mods_list_write_trust(const ModsList *list, size_t *len) { return write_list(list, len, 0); }

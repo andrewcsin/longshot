@@ -45,6 +45,7 @@ def main():
         block(posix, "BOOL RemoveDirectoryA(LPCSTR name) {"),
         block(posix, "BOOL DeleteFileA(LPCSTR name) {"),
         "typedef struct { HObj h; DIR *d; char dir[PATH_MAX], pat[256]; } HFind;",
+        block(posix, "static void filetime_of(FILETIME *ft, struct timespec ts) {"),   # (the find data's times)
         block(posix, "static BOOL find_next(HFind *f, WIN32_FIND_DATAA *fd) {"),
         block(posix, "HANDLE FindFirstFileA(LPCSTR pattern, WIN32_FIND_DATAA *fd) {"),
         block(posix, "BOOL FindNextFileA(HANDLE h, WIN32_FIND_DATAA *fd) {"),
@@ -70,10 +71,14 @@ static DWORD last_error;
 static void hos_log(const char *f, ...) { (void)f; }
 static void lower_slash(char *s) { (void)s; }
 static int nput;
-static void put(const char *key, const char *host, const char *rel, uint64_t size, int is_dir, int mod) {
-    (void)key; (void)host; (void)rel; (void)size; (void)is_dir; (void)mod; nput++;
+static void put(const char *key, const char *host, const char *rel, uint64_t size, uint64_t mtime, int is_dir, int mod) {
+    (void)key; (void)host; (void)rel; (void)size; (void)mtime; (void)is_dir; (void)mod; nput++;
 }
-typedef struct { int replaced, added; } Mod;   /* (the mod's counts: host/mods.c) */
+typedef struct { int replaced, added, members; } Mod;   /* (the mod's counts: host/mods.c) */
+static int ends_ci(const char *s, const char *tail) { size_t n = strlen(s), k = strlen(tail); return n >= k && !strcasecmp(s + n - k, tail); }
+static int index_members(const char *host_dir, const char *archive_rel, const char *member, int depth, int mod) {
+    (void)host_dir; (void)archive_rel; (void)member; (void)depth; (void)mod; return 0;   /* (an archive's member files: none here) */
+}
 static Mod mods[1];
 typedef struct { char *host, *key; int mod, other; } Shipped;   /* (the size tables a mod carries) */
 static Shipped *shipped;

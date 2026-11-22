@@ -61,14 +61,24 @@ call. The host fills a value with one atomic store and a table by swapping a poi
 patch_clashes() is M2's check of the mods' ExeFS patches (nx2/exefs_patches.py collect): a patch file that writes the
 code a site is found by, or makes its signature match a second place, is refused, named with the site.
 
-A second kind of site, "vslot" (a virtual method's slot in a vtable, resolved as data per build: the Modding API plan's S3),
-is part of the format and checked by the reader, and stops the lift with a note that it is not implemented yet.
+A second kind of site, "vslot": a virtual method's slot in a vtable (the Modding API plan's S3), found as data, not by a
+signature: `vtable` (the vtable's guest address in this build) and `slot` (the method's index). The lift checks the slot
+against the image (place_vslots(): in main's data, a pointer the game's loader writes, holding a function the lift found
+and the one `function` names) and stops on one that does not hold; nothing is emitted into any function. The slot's
+address and the method are written into a64_table.c (hos_vslot_resolved, read by host/game/sites.c), and the host puts a
+thunk of its own in the slot while the site has a subscriber: virtual calls through that vtable reach the thunk, which
+runs the site's callback and calls the method (at = "entry"), or calls it and then runs the callback (at = "return").
+A dormant vslot site costs nothing: the slot holds the game's method.
+
+host_forms() writes host/game/sites_forms.h, each callback site's form, thread and arguments for the host's subscribers
+(host/game/sites.c hos_site_form: who may answer and write at a site), from every table: python -I nx2/hooks.py --host-forms.
 
 This module reads no environment variable: the lift key holds the tables' hash (nx2/make_game.py lift_key, tables_hash()).
 """
 import hashlib
 import os
 import re
+import struct
 import sys
 
 try:
@@ -103,6 +113,40 @@ MAX_WORDS = 16   # (a signature names as few words as make it unique: docs/dev/r
 
 FORMS = ("entry", "return", "after", "before", "replace", "branch", "allow", "jump")
 AT_OFFSET = ("after", "before", "replace", "branch", "allow", "jump")   # (the forms at an instruction inside the function)
+# (the life rules' C: %%(table)s is the table's ident, %%(sym)s its symbol, %s the hit each template fills in. The write
+# must lower the life before anything else is looked at: the game writes every actor's life each frame, a hit of 0 most
+# frames, so that test is all most writes cost)
+LIFE_RULES = (
+    "    { extern const void *volatile %%(sym)s; extern volatile uint32_t hos_table_readers_%%(table)s; "
+    "extern uint32_t hos_rules_life(Ctx *, const void *, uint64_t, uint64_t, uint32_t, uint32_t, uint32_t); "
+    "if ((uint32_t)c->x[%%(next)s] < (uint32_t)c->x[%%(old)s] && __atomic_load_n(&%%(sym)s, __ATOMIC_RELAXED)) { "
+    "__atomic_add_fetch(&hos_table_readers_%%(table)s, 1, __ATOMIC_SEQ_CST); "
+    "const void *_t = __atomic_load_n(&%%(sym)s, __ATOMIC_SEQ_CST); "
+    "if (_t) c->x[%%(next)s] = hos_rules_life(c, _t, c->x[%%(target)s], c->x[%%(life)s], (uint32_t)c->x[%%(old)s], "
+    "(uint32_t)c->x[%%(next)s], %s); "
+    "__atomic_sub_fetch(&hos_table_readers_%%(table)s, 1, __ATOMIC_RELEASE); } }   /* (nx2/hooks.py: rule %%(name)s) */")
+# (a rule over a table that hands the host's C some registers and changes no register itself: %(fn)s the host function,
+# %(params)s its parameters' C types after the context and the table, %(call)s its arguments. Off, one relaxed load of
+# the pointer; on, the reader count around the call, as LIFE_RULES)
+TABLE_CALL = (
+    "    { extern const void *volatile %%(sym)s; extern volatile uint32_t hos_table_readers_%%(table)s; "
+    "extern void %(fn)s(Ctx *, const void *, %(params)s); "
+    "if (__atomic_load_n(&%%(sym)s, __ATOMIC_RELAXED)) { "
+    "__atomic_add_fetch(&hos_table_readers_%%(table)s, 1, __ATOMIC_SEQ_CST); "
+    "const void *_t = __atomic_load_n(&%%(sym)s, __ATOMIC_SEQ_CST); "
+    "if (_t) %(fn)s(c, _t, %(call)s); "
+    "__atomic_sub_fetch(&hos_table_readers_%%(table)s, 1, __ATOMIC_RELEASE); } }   /* (nx2/hooks.py: rule %%(name)s) */")
+# (a rule over a table whose host function answers a register's new value: %(fn)s the host function, %(params)s its
+# parameters' C types after the context and the table, %(call)s its arguments, %(out)s the register's argument name. Off,
+# one relaxed load of the pointer; on, the reader count around the call, as TABLE_CALL)
+TABLE_ANSWER = (
+    "    { extern const void *volatile %%(sym)s; extern volatile uint32_t hos_table_readers_%%(table)s; "
+    "extern uint32_t %(fn)s(Ctx *, const void *, %(params)s); "
+    "if (__atomic_load_n(&%%(sym)s, __ATOMIC_RELAXED)) { "
+    "__atomic_add_fetch(&hos_table_readers_%%(table)s, 1, __ATOMIC_SEQ_CST); "
+    "const void *_t = __atomic_load_n(&%%(sym)s, __ATOMIC_SEQ_CST); "
+    "if (_t) c->x[%%(%(out)s)s] = (uint64_t)%(fn)s(c, _t, %(call)s); "
+    "__atomic_sub_fetch(&hos_table_readers_%%(table)s, 1, __ATOMIC_RELEASE); } }   /* (nx2/hooks.py: rule %%(name)s) */")
 # The data rules' templates: (the host value's C type, {argument name: register letter}, the C, with %(sym)s the value's
 # symbol and %(<argument>)s each register's number). Each is the compiler's own C: a table names a template, never C
 RULES = {
@@ -119,6 +163,59 @@ RULES = {
     # the value = a register (the game tells the host something, as data: a store, no call)
     "note_u64": ("uint64_t", {"what": "x"},
                  "    { extern volatile uint64_t %(sym)s; %(sym)s = c->x[%(what)s]; }   /* (nx2/hooks.py: rule %(name)s) */"),
+    # An actor's life about to be written by a compare-and-swap (old: the life loaded, next: the life it writes, hit: the
+    # hit, max(raw, 0), target: the actor's life component, life: the address written), with the mods' damage rules: a
+    # table (a HOS_TABLE line; "table" is its type here). A write that does not lower the life costs one compare; one that
+    # does, while no table is published, one load more. On, the host's C applies the table (host/game/rules.c
+    # hos_rules_life, never script) and answers the life to write, inside the table's reader count (sites.h's
+    # hos_table_enter and hos_table_leave, written out: a lifted file includes only a64.h)
+    "life_rules_hit": ("table", {"target": "x", "life": "x", "old": "w", "next": "w", "hit": "w"},
+                       LIFE_RULES % "(uint32_t)c->x[%(hit)s]"),
+    # An actor about to be updated on its own thread (actor: the actor), with the mods' queued writes to actors (life,
+    # position): a table. Off, one relaxed load; on, the host's C (host/game/actors.c hos_actor_writes) makes this
+    # actor's write when the table has one, here on the actor's thread (docs/dev/reference/actors.md)
+    "actor_writes": ("table", {"actor": "x"},
+                     TABLE_CALL % {"fn": "hos_actor_writes", "params": "uint64_t", "call": "c->x[%(actor)s]"}),
+    # An actor's drop just read from its placement (drop: the drop's record, its name's buffer at +0x48; info: the
+    # reader's second argument, the dropping actor at +0x40), with the mods' rewards: a table. Off, one relaxed load; on,
+    # the host's C (host/game/rewards.c hos_rewards_drop) writes the reward's item in place of the drop's name when the
+    # actor's placement id has one (docs/dev/reference/items.md)
+    # A query's answer about to be stored for its node (slot: the register holding the node's +0x20, the answer's
+    # pointer; state: the answer, a u32), with the mods' lit bombs: a table. Off, one relaxed load; on, the host's C
+    # (host/game/actors.c hos_actor_lights) answers the state for the node's actor: 2 (lit) for an actor a mod lit in
+    # the last frames, the game's own answer for every other (docs/dev/reference/actors.md#bombs)
+    "actor_lights": ("table", {"slot": "x", "state": "w"},
+                     TABLE_ANSWER % {"fn": "hos_actor_lights", "params": "uint64_t, uint32_t", "out": "state",
+                                     "call": "c->x[%(slot)s], (uint32_t)c->x[%(state)s]"}),
+    # An actor's life component about to store the maximum (and then the life) its data gives it, as the actor is set
+    # up (target: the component; cell: the parameter written; value: the game's), with the mods' actor-life rules: a
+    # table. Off, one relaxed load; on, the host's C (host/game/rules.c hos_rules_spawn_max, hos_rules_spawn_life)
+    # answers the value to store (docs/dev/reference/actors.md#an-actors-life-at-spawn)
+    "spawn_rules_max": ("table", {"target": "x", "cell": "x", "value": "w"},
+                        TABLE_ANSWER % {"fn": "hos_rules_spawn_max", "params": "uint64_t, uint64_t, uint32_t", "out": "value",
+                                        "call": "c->x[%(target)s], c->x[%(cell)s], (uint32_t)c->x[%(value)s]"}),
+    "spawn_rules_life": ("table", {"target": "x", "cell": "x", "value": "w"},
+                         TABLE_ANSWER % {"fn": "hos_rules_spawn_life", "params": "uint64_t, uint64_t, uint32_t",
+                                         "out": "value",
+                                         "call": "c->x[%(target)s], c->x[%(cell)s], (uint32_t)c->x[%(value)s]"}),
+    # An actor about to be updated on its own thread (actor: the actor), with the mods' asked attachments: a table. Off,
+    # one relaxed load; on, the host's C (host/game/attach.c hos_actor_binds) makes this actor's asked clear and bind of
+    # its model bind, the game's own calls, here on the actor's thread (docs/dev/reference/actors.md#attaching)
+    "actor_binds": ("table", {"actor": "x"},
+                    TABLE_CALL % {"fn": "hos_actor_binds", "params": "uint64_t", "call": "c->x[%(actor)s]"}),
+    # A behaviour-tree query's answer about to be stored for its node (node: the node; answer: the game's answer, a u32
+    # or a byte's value), with the mods' answers to that query: a table. Off, one relaxed load; on, the host's C
+    # (host/game/queries.c hos_query_answer) answers for the node's actor: the mod's answer for an actor a mod answered
+    # for, the game's own for every other (docs/dev/reference/actors.md#answers). The generalised actor_lights
+    "query_answer": ("table", {"node": "x", "answer": "w"},
+                     TABLE_ANSWER % {"fn": "hos_query_answer", "params": "uint64_t, uint32_t", "out": "answer",
+                                     "call": "c->x[%(node)s], (uint32_t)c->x[%(answer)s]"}),
+    "reward_rules_drop": ("table", {"drop": "x", "info": "x"},
+                          TABLE_CALL % {"fn": "hos_rewards_drop", "params": "uint64_t, uint64_t",
+                                        "call": "c->x[%(drop)s], c->x[%(info)s]"}),
+    "reward_rules_gift": ("table", {"frame": "x", "node": "x"},
+                          TABLE_CALL % {"fn": "hos_rewards_gift", "params": "uint64_t, uint64_t",
+                                        "call": "c->x[%(frame)s], c->x[%(node)s]"}),
 }
 RULE_FORMS = ("entry", "return", "after", "before")
 # (the forms that change the game's outcome: where it goes (branch, allow, jump; with can_return, an entry too) or what an
@@ -129,7 +226,9 @@ OUTCOME_FORMS = ("branch", "allow", "jump", "replace")
 
 CODE_KEYS = {"name", "kind", "doc", "function", "at", "offset", "signature", "signature_offset", "shape", "thread", "args",
              "returns", "module", "can_return", "rule", "value", "to", "guards"}
-VSLOT_KEYS = {"name", "kind", "doc", "vtable", "slot", "function", "shape", "thread", "args", "returns", "module"}
+VSLOT_KEYS = {"name", "kind", "doc", "vtable", "slot", "function", "at", "shape", "thread", "args", "returns", "module"}
+VSLOT_FORMS = ("entry", "return")   # (the thunk runs the callback before the method, or after it returns)
+VSLOT_MAX = 4096   # (a method's index in a vtable: no class has more)
 TOP_KEYS = {"format", "build", "site"}
 
 
@@ -144,7 +243,7 @@ class ResolveError(SystemExit):
 class Site:
     """One checked site of a table"""
     __slots__ = ("name", "kind", "doc", "function", "at", "offset", "signature", "signature_offset", "shape", "thread",
-                 "args", "returns", "module", "vtable", "slot", "can_return", "rule", "value", "to", "guards")
+                 "args", "returns", "module", "vtable", "slot", "can_return", "rule", "value", "to", "guards", "mod_slot")
 
     def __init__(self, **kw):
         for k in self.__slots__:
@@ -267,9 +366,16 @@ def check_site(raw, engine=None):
     if kind == "vslot":
         if shape == "filter":
             raise ValueError("a vslot site is an event or a data rule (it runs on the caller's thread)")
-        return Site(name=name, kind=kind, doc=doc, function=function, shape=shape, thread=thread, args=args,
+        at = raw.get("at", "entry")
+        if at not in VSLOT_FORMS:
+            raise ValueError("at %r: a vslot site is one of %s (its thunk runs before the method or after it)"
+                             % (at, ", ".join(VSLOT_FORMS)))
+        slot = _int(raw.get("slot"), "slot (the method's index in the vtable)")
+        if slot >= VSLOT_MAX:
+            raise ValueError("slot %d: a method's index in a vtable is below %d" % (slot, VSLOT_MAX))
+        return Site(name=name, kind=kind, doc=doc, function=function, at=at, shape=shape, thread=thread, args=args,
                     returns=returns, module=module, vtable=_int(raw.get("vtable"), "vtable (the vtable's guest address)", 8, 1),
-                    slot=_int(raw.get("slot"), "slot (the method's index in the vtable)"))
+                    slot=slot)
     if function is None:
         raise ValueError("function: the function's name in this build (f_80b1e140)")
     at = raw.get("at", "entry")
@@ -302,7 +408,8 @@ def check_site(raw, engine=None):
         if can_return:
             raise ValueError("a rule cannot return from the function")
         if not isinstance(value, str) or not NAME.match(value):
-            raise ValueError("value: the name of the host value the rule reads (host/game/sites.def's HOS_VALUE lines)")
+            raise ValueError("value: the name of the host value the rule reads (host/game/sites.def's HOS_VALUE lines, or "
+                             "for a rule over a table its HOS_TABLE line)")
         regs = {a.split(":")[2]: a.split(":")[0] for a in args if a.count(":") == 2}
         for want, letter in sorted(RULES[rule][1].items()):
             if want not in regs or regs[want][0] != letter:
@@ -517,6 +624,11 @@ def code_of(img, module="main"):
 
 # ---- placement and emission -------------------------------------------------------------------------------------------
 CALLBACK = ("extern volatile uint8_t hos_site_on_%(i)s; extern int (*volatile hos_site_fn_%(i)s)(Ctx *A64_NOESC);")
+# (a mod's own site, the unsafe tier: nx2/mod_sites.py. Its flag and value are slot k of the host's arrays, and its one callback
+#  host/game/modsites.c's hos_modsite_call, told the slot: no line of host/game/sites.def, as the host cannot know a mod's sites)
+MOD_SLOTS = 256   # (host/game/modsites.h HOS_MODSITES: tests/test_mod_sites.py holds the two together)
+MOD_CALLBACK = ("extern volatile uint8_t hos_modsite_on[%d]; extern int hos_modsite_call(Ctx *A64_NOESC, uint32_t);" % MOD_SLOTS)
+MOD_VALUE = "hos_modsite_value[%d]"   # (a mod's data rule's value: a float's bits, as mul_f32 and scale_f32 read theirs)
 GOTO = "{goto}"   # (site_branch's and site_jump's texts: where the emit puts the transfer to the target)
 COND = "{cond}"   # (site_allow's texts: where the emit puts the branch's own test)
 THEN = "{then}"   # (site_allow's texts: the branch's own block, its transfer to its target)
@@ -526,22 +638,31 @@ def line(s, values=None):
     """The C of a site's hook at its point. A callback site: its flag byte tested, its callback called with the context, as its
     form asks (can_return: return when it says so; branch: take the branch, GOTO; replace: the opening of the if whose else
     is the instruction, closed by the emit). A rule: its template, with its value's symbol (values: host_values())"""
+    k = getattr(s, "mod_slot", None)
     if s.rule:
         ctype, regs, text = RULES[s.rule]
-        sym = (values or {}).get(s.value, (None, None, "hos_value_" + ident(s.value)))[2]
         named = {a.split(":")[2]: a.split(":")[0][1:] for a in s.args if a.count(":") == 2}
-        return text % dict(named, sym=sym, name=s.name)
-    d = CALLBACK % {"i": s.ident}
-    i, note = s.ident, "   /* (nx2/hooks.py: site %s) */" % s.name
+        if k is not None:   # (a mod's rule: its value is its slot's, declared as the host's whole array)
+            text = text.replace("extern volatile uint32_t %(sym)s; ", "extern volatile uint32_t hos_modsite_value[%d]; "
+                                % MOD_SLOTS, 1)
+            return text % dict(named, sym=MOD_VALUE % k, name="mod %s" % s.name, table="")
+        table, _, sym = (values or {}).get(s.value, (ident(s.value), None, "hos_value_" + ident(s.value)))
+        return text % dict(named, sym=sym, name=s.name, table=table)
+    if k is not None:
+        d, on, call = MOD_CALLBACK, "hos_modsite_on[%d]" % k, "hos_modsite_call(c, %du)" % k
+        note = "   /* (nx2/mod_sites.py: a mod's site %s, slot %d) */" % (s.name, k)
+    else:
+        d, on, call = CALLBACK % {"i": s.ident}, "hos_site_on_%s" % s.ident, "hos_site_fn_%s(c)" % s.ident
+        note = "   /* (nx2/hooks.py: site %s) */" % s.name
     if s.at in ("branch", "jump"):
-        return "    { %s if (hos_site_on_%s && hos_site_fn_%s(c)) { %s } }%s" % (d, i, i, GOTO, note)
+        return "    { %s if (%s && %s) { %s } }%s" % (d, on, call, GOTO, note)
     if s.at == "allow":
-        return "{ %s if (%s && (!hos_site_on_%s || hos_site_fn_%s(c))) %s }%s" % (d, COND, i, i, THEN, note)
+        return "{ %s if (%s && (!%s || %s)) %s }%s" % (d, COND, on, call, THEN, note)
     if s.at == "replace":
-        return "    { %s if (hos_site_on_%s) hos_site_fn_%s(c); else {%s" % (d, i, i, note)
+        return "    { %s if (%s) %s; else {%s" % (d, on, call, note)
     if s.can_return:
-        return "    { %s if (hos_site_on_%s && hos_site_fn_%s(c)) return; }%s" % (d, i, i, note)
-    return "    { %s if (hos_site_on_%s) hos_site_fn_%s(c); }%s" % (d, i, i, note)
+        return "    { %s if (%s && %s) return; }%s" % (d, on, call, note)
+    return "    { %s if (%s) %s; }%s" % (d, on, call, note)
 
 
 REPLACE_END = "    } }"   # (closes a replace site's else, after the instruction's own C)
@@ -715,11 +836,20 @@ def place(sites, lifter, found, log=print, values=None):
 
 
 def host_sites(path=SITES_DEF):
-    """{ident: name} of the sites the host gives a flag and a slot (host/game/sites.def's HOS_SITE lines)"""
+    """{ident: name} of the sites the host gives a flag and a slot (host/game/sites.def's HOS_SITE, HOS_SITE_ENGINE and
+    HOS_VSLOT lines)"""
     if not os.path.isfile(path):
         return {}
     with open(path, encoding="utf-8") as f:
-        return {i: n for i, n in re.findall(r'^HOS_SITE(?:_ENGINE)?\((\w+),\s*"([^"]+)"', f.read(), re.M)}
+        return {i: n for i, n in re.findall(r'^HOS_(?:SITE(?:_ENGINE)?|VSLOT)\((\w+),\s*"([^"]+)"', f.read(), re.M)}
+
+
+def host_vslots(path=SITES_DEF):
+    """The names of the sites the host gives a vtable thunk (host/game/sites.def's HOS_VSLOT lines)"""
+    if not os.path.isfile(path):
+        return set()
+    with open(path, encoding="utf-8") as f:
+        return set(re.findall(r'^HOS_VSLOT\(\w+,\s*"([^"]+)"', f.read(), re.M))
 
 
 def engine_sites(path=SITES_DEF):
@@ -732,17 +862,28 @@ def engine_sites(path=SITES_DEF):
 
 
 def host_values(path=SITES_DEF):
-    """{name: (ident, C type, symbol)} of the values the host gives the rules (host/game/sites.def's HOS_VALUE lines)"""
+    """{name: (ident, C type, symbol)} of the values the host gives the rules (host/game/sites.def's HOS_VALUE lines), and
+    of its tables (HOS_TABLE lines: their type "table")"""
     if not os.path.isfile(path):
         return {}
     with open(path, encoding="utf-8") as f:
-        return {n: (i, t, sym) for i, n, t, sym in
-                re.findall(r'^HOS_VALUE\((\w+),\s*"([^"]+)",\s*(\w+),\s*(\w+)\)', f.read(), re.M)}
+        text = f.read()
+    out = {n: (i, t, sym) for i, n, t, sym in
+           re.findall(r'^HOS_VALUE\((\w+),\s*"([^"]+)",\s*(\w+),\s*(\w+)\)', text, re.M)}
+    out.update({n: (i, "table", sym) for i, n, sym in re.findall(r'^HOS_TABLE\((\w+),\s*"([^"]+)",\s*(\w+)\)', text, re.M)})
+    return out
 
 
-def apply(lifter, img, build_id, game=GAME, host_def=SITES_DEF, log=print):
-    """(nx2/lift.py, the standalone lift, after discovery) The build's table read, resolved and placed. Returns how many
-    hooks were placed; 0, and nothing changed, with no table or no sites"""
+def apply(lifter, img, build_id, game=GAME, host_def=SITES_DEF, log=print, mod_list=None):
+    """(nx2/lift.py, the standalone lift, after discovery) The build's table read, resolved and placed, then the mods' own
+    sites (nx2/mod_sites.py apply: the unsafe tier's, when make_game.py gave the lift any; what became of them written to
+    mod_list). Returns how many hooks were placed; 0, and nothing changed, with no table, no sites and no mod's sites"""
+    n = _apply_table(lifter, img, build_id, game, host_def, log)
+    import mod_sites
+    return n + mod_sites.apply(lifter, img, build_id, mod_list, log)
+
+
+def _apply_table(lifter, img, build_id, game, host_def, log):
     try:
         sites = load(build_id, game)
     except TableError as e:
@@ -750,28 +891,105 @@ def apply(lifter, img, build_id, game=GAME, host_def=SITES_DEF, log=print):
     if not sites:
         log("hooks: %s" % ("no site table for build %s" % build_id if sites is None else "the site table has no sites"))
         return 0
-    slots, values = host_sites(host_def), host_values(host_def)
+    slots, values, vslots = host_sites(host_def), host_values(host_def), host_vslots(host_def)
     missing = [s.name for s in sites if not s.rule and slots.get(s.ident) != s.name]
     if missing:
         raise ResolveError("hooks: host/game/sites.def has no HOS_SITE line for %s: the game would not link"
                            % ", ".join(missing))
+    kinds = ["%s (%s)" % (s.name, "a HOS_VSLOT line for a vslot site" if s.kind == "vslot" else "a HOS_SITE line, not HOS_VSLOT")
+             for s in sites if not s.rule and (s.kind == "vslot") != (s.name in vslots)]
+    if kinds:
+        raise ResolveError("hooks: host/game/sites.def's line is of the other kind for %s: the host would give it no thunk, "
+                           "or a thunk no slot holds" % ", ".join(kinds))
     wrong = ["%s (%s)" % (s.name, s.value) for s in sites if s.rule and
              (s.value not in values or values[s.value][1] != RULES[s.rule][0])]
     if wrong:
-        raise ResolveError("hooks: host/game/sites.def has no HOS_VALUE line of the rule's type for %s: the game would not "
-                           "link" % ", ".join(wrong))
-    later = [s.name for s in sites if s.kind == "vslot"]
-    if later:
-        raise ResolveError("hooks: %s: vslot sites are part of the format but not implemented yet (the Modding API plan's "
-                           "S3, M3's trampolines): take them out of the table for now" % ", ".join(later))
+        raise ResolveError("hooks: host/game/sites.def has no HOS_VALUE line of the rule's type (a HOS_TABLE line for a rule "
+                           "over a table) for %s: the game would not link" % ", ".join(wrong))
     by_module = {}
     for s in sites:
-        by_module.setdefault(s.module, []).append(s)
+        if s.kind == "code":
+            by_module.setdefault(s.module, []).append(s)
     found = {}
     for module, group in sorted(by_module.items()):
         code, base = code_of(img, module)
         found.update(resolve(group, code, base))
-    return place(sites, lifter, found, log, values)
+    n = place(sites, lifter, found, log, values) if by_module else 0
+    return n + place_vslots(sites, lifter, img, log)
+
+
+# ---- vslot sites -----------------------------------------------------------------------------------------------------
+def place_vslots(sites, lifter, img, log=print):
+    """Each vslot site's slot checked against the image (img: nx2/image.py's, relocated: its modules' segments and
+    relocations, read()) and the lift, and recorded in lifter.site_vslot {name: (the slot's guest address, the method)},
+    which install()'s wrapper of the table's write puts in a64_table.c. ResolveError naming each site that does not hold:
+      - the slot (vtable + 8 * slot) is in the module's data (its read-only data or its data), not its code;
+      - the game's loader writes it (a relocation there): a pointer, not a word that looks like one;
+      - it holds a function the lift found (a64_lookup finds it at run time), not an HLE function of the host's; the one
+        `function` names, when it names one;
+      - no two sites hook one slot.
+    Returns how many were placed; 0 and nothing changed with no vslot site"""
+    want = [s for s in sites if s.kind == "vslot"]
+    if not want:
+        return 0
+    bad, out, lines, taken = [], {}, [], {}
+    by_name = {m.name: m for m in getattr(img, "modules", ())}
+    relocs = {}
+    for s in want:
+        m = by_name.get(s.module)
+        if m is None:
+            bad.append("  %s: the image has no module %s" % (s.name, s.module))
+            continue
+        if s.module not in relocs:
+            relocs[s.module] = {m.base + r["offset"] for r in m.relocs}
+        at = s.vtable + 8 * s.slot
+        data = [(m.base + off, m.base + off + size) for off, size, *_ in m.segments[1:]]
+        if not any(lo <= s.vtable and at + 8 <= hi for lo, hi in data):
+            bad.append("  %s: %#x[%d] (%#x) is not in %s's data: a vtable is" % (s.name, s.vtable, s.slot, at, s.module))
+            continue
+        if at not in relocs[s.module]:
+            bad.append("  %s: %#x[%d] is not a pointer the game's loader writes (no relocation at %#x): not a vtable's slot"
+                       % (s.name, s.vtable, s.slot, at))
+            continue
+        method = struct.unpack("<Q", img.read(at, 8))[0]
+        name = "f_%08x" % method
+        if method not in lifter.funcs or method in (getattr(img, "hooks", None) or {}):
+            bad.append("  %s: %#x[%d] holds %#x, which is not a function the lift found" % (s.name, s.vtable, s.slot, method))
+            continue
+        if s.function is not None and s.function != name:
+            bad.append("  %s: %#x[%d] holds %s, the table names %s" % (s.name, s.vtable, s.slot, name, s.function))
+            continue
+        if at in taken:
+            bad.append("  %s: %#x[%d] is %s's slot already: one site a slot" % (s.name, s.vtable, s.slot, taken[at]))
+            continue
+        taken[at] = s.name
+        out[s.name] = (at, method)
+        lines.append("hooks: %s vslot %#x[%d] (%s, at its %s)" % (s.name, s.vtable, s.slot, name, s.at))
+    if bad:
+        raise ResolveError("hooks: %d vslot site(s) do not fit the image:\n%s\nA vslot site names its vtable and slot for one "
+                           "build: this game's differ there, or the table is wrong (docs/dev/reference/hooks.md)"
+                           % (len(bad), "\n".join(bad)))
+    _table(lifter, "site_vslot").update(out)
+    for x in lines:
+        log(x)
+    return len(out)
+
+
+def vslot_table_c(resolved):
+    """The C a64_table.c gets for the vslot sites (resolved: {name: (slot address, method)}): host/game/sites.c's
+    hos_vslot_resolved, the names and each one's two words, in name order; "" with none (the file as before)"""
+    if not resolved:
+        return ""
+    names = sorted(resolved)
+    return ("/* (nx2/hooks.py: the vslot sites, each slot's guest address and the method it holds in this build; "
+            "host/game/sites.c reads them) */\n"
+            "const char *const *hos_vslot_resolved(const uint64_t **at);\n"
+            "const char *const *hos_vslot_resolved(const uint64_t **at) {\n"
+            "    static const char *const names[] = {%s, 0};\n"
+            "    static const uint64_t where[] = {%s};\n"
+            "    *at = where;\n    return names;\n}\n") % (
+                ", ".join('"%s"' % n for n in names),
+                ", ".join("0x%xULL, 0x%xULL" % resolved[n] for n in names))
 
 
 # ---- the mods' ExeFS patches (M2 piece 5) -----------------------------------------------------------------------------
@@ -832,6 +1050,42 @@ def patch_clashes(build_id, code, base, files, game=GAME):
     return out
 
 
+# ---- the host's list of forms (host/game/sites_forms.h) ------------------------------------------------------------
+FORMS_H = os.path.join(ROOT, "host", "game", "sites_forms.h")
+HOST_FORMS = {"entry": "HOS_FORM_ENTRY", "return": "HOS_FORM_RETURN", "after": "HOS_FORM_AFTER", "before": "HOS_FORM_BEFORE",
+              "replace": "HOS_FORM_REPLACE", "branch": "HOS_FORM_BRANCH", "allow": "HOS_FORM_ALLOW", "jump": "HOS_FORM_JUMP"}
+HOST_VSLOT_FORMS = {"entry": "HOS_FORM_VSLOT_ENTRY", "return": "HOS_FORM_VSLOT_RETURN"}
+
+
+def host_forms(game=GAME):
+    """host/game/sites_forms.h's text: a line for each callback site of every table (not the inline rules, which have no
+    callback), in name order: its name, its form, its flags (HOS_SITE_SERIAL, HOS_SITE_CAN_RETURN) and its args as the
+    table writes them. What the host's subscribers are told of a site: whether its answer is read, whether a listener may
+    write (a serial site only) and which registers its arguments are (host/game/sites.c hos_site_form). A site in two
+    builds' tables must have one form, thread and args in both; TableError otherwise"""
+    seen = {}
+    if os.path.isdir(game):
+        for d in sorted(os.listdir(game)):
+            if not os.path.isfile(table_path(d, game)):
+                continue
+            for x in load(d, game) or []:
+                if x.rule:
+                    continue
+                form = (HOST_VSLOT_FORMS if x.kind == "vslot" else HOST_FORMS)[x.at]
+                flags = " | ".join(f for f, on in (("HOS_SITE_SERIAL", x.thread == "serial"),
+                                                   ("HOS_SITE_CAN_RETURN", x.can_return)) if on) or "0"
+                row = (form, flags, " ".join(x.args))
+                if seen.get(x.name, row) != row:
+                    raise TableError("%s: the site %s has another form, thread or args than in another build's table: the "
+                                     "host has one line for it" % (table_path(d, game), x.name))
+                seen[x.name] = row
+    lines = ['HOS_SITE_FORM("%s", %s, %s, "%s")' % ((n,) + seen[n]) for n in sorted(seen)]
+    return ("/* (longshot) Generated by python3 -I nx2/hooks.py --host-forms from host/game/sites/<build id>/sites.toml: do not edit "
+            "(tests/test_hooks.py\n   checks it is current). Each callback site's form, flags and arguments, for the "
+            "host's subscribers (host/game/sites.c\n   hos_site_form, docs/dev/reference/hooks.md#several-subscribers-a-site). "
+            "Included with HOS_SITE_FORM defined. */\n" + "\n".join(lines) + "\n")
+
+
 _installed = False
 
 
@@ -846,6 +1100,16 @@ def install():
         return
     _installed = True
     import a64_lift
+    # (each method is wrapped once: a wrapper carries __hooks_wrapped__, and one already in place is left. install() may run
+    # again over a method put back (the checks swap in their own emit and run it with _installed reset), and must then wrap
+    # that one, but never wrap its own wrapper a second time: the vslot table would be appended once a call)
+    if not getattr(a64_lift.Lifter.emit_function, "__hooks_wrapped__", False):
+        _wrap_emit(a64_lift)
+    if not getattr(a64_lift.Lifter._write_table, "__hooks_wrapped__", False):
+        _wrap_write_table(a64_lift)
+
+
+def _wrap_emit(a64_lift):
     base_emit_function = a64_lift.Lifter.emit_function
 
     def emit_function(self, e, texts):
@@ -858,7 +1122,22 @@ def install():
             text = wrap_return(text, e, hook)
         return text, refs
 
+    emit_function.__hooks_wrapped__ = True
     a64_lift.Lifter.emit_function = emit_function
+
+
+def _wrap_write_table(a64_lift):
+    base_write_table = a64_lift.Lifter._write_table
+
+    def write_table(self, out_dir):
+        base_write_table(self, out_dir)
+        extra = vslot_table_c(getattr(self, "site_vslot", None))
+        if extra:   # (the vslot sites' slots after the function table: none, the file as the kit writes it)
+            with open(os.path.join(out_dir, "a64_table.c"), "a", newline="\n") as f:
+                f.write(extra)
+
+    write_table.__hooks_wrapped__ = True
+    a64_lift.Lifter._write_table = write_table
 
 
 def head_of(e):
@@ -898,7 +1177,14 @@ def main(argv=None):
     p = argparse.ArgumentParser(description=main.__doc__)
     p.add_argument("--image", default=os.path.join(ROOT, "work", "sa", "image"))
     p.add_argument("--signature", help="look for these words (8 hex digits each, ? or /mask) instead of the table's sites")
+    p.add_argument("--host-forms", action="store_true", help="write host/game/sites_forms.h from the tables (no image read)")
     a = p.parse_args(argv)
+    if a.host_forms:
+        text = host_forms()
+        with open(FORMS_H, "w", encoding="utf-8", newline="\n") as f:
+            f.write(text)
+        print("hooks: wrote %s (%d sites)" % (os.path.relpath(FORMS_H, ROOT), text.count("HOS_SITE_FORM(\"")))
+        return 0
     with open(os.path.join(a.image, "image.json"), encoding="utf-8") as f:
         meta = json.load(f)
     main_mod = next(m for m in meta["modules"] if m["name"] == "main")
@@ -917,6 +1203,12 @@ def main(argv=None):
         return 1
     found = resolve([s for s in sites if s.kind == "code"], code, text["addr"])
     for s in sites:
+        if s.kind == "vslot":   # (the slot's word as image.bin has it, relocated: the method, when it is a vtable's)
+            with open(os.path.join(a.image, "image.bin"), "rb") as f:
+                f.seek(s.vtable + 8 * s.slot - meta["base"])
+                method = struct.unpack("<Q", f.read(8))[0]
+            print("%s: vslot %#x[%d] holds f_%08x%s" % (s.name, s.vtable, s.slot, method, "" if s.function in (
+                None, "f_%08x" % method) else " (the table names %s)" % s.function))
         if s.kind == "code":
             entry = found[s.name] - s.signature_offset
             ok = "f_%08x" % entry == s.function

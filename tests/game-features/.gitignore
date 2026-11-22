@@ -1,0 +1,5 @@
+# Written where the suite runs (npm install, longshot-mod check and types, pack): never committed. Nothing is built:
+# the game and the fake game compile src/ and test/ as they load them
+node_modules/
+longshot-env.d.ts
+*.lsmod

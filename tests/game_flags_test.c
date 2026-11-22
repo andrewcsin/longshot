@@ -3,6 +3,7 @@
    hos.h of its own (game/../hos.h) and runs it. No flag name, value or layout is taken from a dump: the layout is the
    one flags.c declares, the names are made up or the few the host names in its source. */
 #include "hos.h"
+#include "hos_mem_part.h"
 #include "game/flags.h"
 
 #include <math.h>
@@ -215,8 +216,148 @@ static void read_case(void) {
     puts("PASS: a container's header is checked whole; its slots read as a flag, empty, or unreadable");
 }
 
+/* A header read mid-change (or not a container): its entries near the top of the address space and its count all ones, so
+   that an entry's address, entries + index * stride + the value's offset, wraps around 2^64 to a byte of the heap. The
+   entries are not in the guest window, so there is no flag: nothing read there, nothing written */
+static void wrap_case(void) {
+    const uint64_t mgr = alloc(0x1000);
+    for (int k = 0; k < GAME_FLAG_KINDS; k++) container(mgr, k, 16);
+    const uint64_t victim = alloc(64);
+    w8(victim, 1), w32(victim + 8, 0x1234);
+    const uint32_t index = 0x0b000000u;   /* (index * stride past the victim's address: the sum wraps) */
+    for (int k = GAME_FLAG_BOOL; k <= GAME_FLAG_INT; k++) {
+        const uint64_t box = mgr + game_flag_layout[k].at, table = r64(box + 24), stride = game_flag_layout[k].stride;
+        const uint64_t aim = k == GAME_FLAG_BOOL ? victim : victim + 8;
+        const uint64_t entries = aim - game_flag_layout[k].value - (uint64_t)index * stride;   /* (mod 2^64) */
+        CHECK(entries >= (1ull << 63));
+        const uint32_t hash = H(k == GAME_FLAG_BOOL ? "Test.WrappedBool" : "Test.WrappedInt");
+        w64(box + 16, entries), w32(box + 8, 0xffffffffu);
+        w32(table + (hash % 16) * 8ull, hash), w32(table + (hash % 16) * 8ull + 4, index);
+    }
+    int b = -1;
+    int64_t v = 0;
+    marks = 0;
+    CHECK(!game_flag_entry(mgr, GAME_FLAG_BOOL, H("Test.WrappedBool")));
+    CHECK(!game_flag_bool(mgr, H("Test.WrappedBool"), &b) && b == -1);
+    CHECK(!game_flag_number(mgr, GAME_FLAG_INT, H("Test.WrappedInt"), &v) && v == 0);
+    CHECK(!game_flag_set_bool(mgr, H("Test.WrappedBool"), 0) && r8(victim) == 1);
+    CHECK(!game_flag_set_int(mgr, H("Test.WrappedInt"), 7) && r32(victim + 8) == 0x1234 && marks == 0);
+    puts("PASS: an entry whose address would wrap past 2^64 is no flag: not read, not written");
+}
+
+/* Pages with nothing behind them (Windows: decommitted, given back by the game, or reserved and never touched), as the
+   host's kernel copy sees them (host/hos_mem_part.h hos_mem_copy_out and hos_mem_copy_in: 0, nothing copied). This
+   check's hos.h says the build has such pages (HOS_GUEST_PAGES_GIVEN_BACK), as host/hos.h does on Windows */
+static uint64_t gone_lo, gone_hi;   /* ([lo, hi): no memory behind it) */
+static int copies, copies_in;   /* (every copy through the kernel's; those into guest memory) */
+static int backed(uint64_t a, uint64_t n) { return a + n <= gone_lo || a >= gone_hi; }
+int hos_mem_copy_out(uint64_t a, void *dst, uint64_t n) {
+    copies++;
+    const void *p = hos_guest_range(a, n);
+    if (!p || !backed(a, n)) return 0;
+    memcpy(dst, p, (size_t)n);
+    return 1;
+}
+int hos_mem_copy_in(uint64_t a, const void *src, uint64_t n) {
+    copies++, copies_in++;
+    void *p = hos_guest_range(a, n);
+    if (!p || !backed(a, n)) return 0;
+    memcpy(p, src, (size_t)n);
+    HOS_WRITTEN(p, n);
+    return 1;
+}
+/* (host/hos_mem.c's parts, as this check's memory has them: the slots the image's data, the heap the heap but for a page
+   made read-only, [ro_lo, ro_hi), the image's read-only data a stray pointer can land in) */
+static uint64_t ro_lo, ro_hi;
+int hos_mem_part(uint64_t a, uint64_t n) {
+    if (!n || a + n < a) return HOS_MEM_PART_NONE;
+    if (a >= SLOTS && a + n <= SLOTS + sizeof slots) return HOS_MEM_PART_DATA;
+    if (a >= HEAP && a + n <= HEAP + sizeof heap) {
+        if (a < ro_hi && a + n > ro_lo) return a >= ro_lo && a + n <= ro_hi ? HOS_MEM_PART_READ_ONLY : HOS_MEM_PART_NONE;
+        return HOS_MEM_PART_HEAP;
+    }
+    return HOS_MEM_PART_NONE;
+}
+static uint64_t page_alloc(uint64_t n) {   /* (pages of their own, so one can be given back alone) */
+    heap_next = (heap_next + 0xfff) & ~0xfffull;
+    const uint64_t a = alloc((n + 0xfff) & ~0xfffull);
+    return a;
+}
+
+/* A flag read or written by its name while the page under it is given back (an actor gone mid-poll, a save loading): no
+   flag, nothing written, never a fault; through the kernel copy, not a plain one */
+static void backing_case(void) {
+    const uint64_t mgr = page_alloc(0x1000);
+    const uint64_t b = mgr + game_flag_layout[GAME_FLAG_BOOL].at, i = mgr + game_flag_layout[GAME_FLAG_INT].at;
+    const uint64_t bool_entries = page_alloc(0x1000), int_entries = page_alloc(0x1000), tables = page_alloc(0x1000);
+    w64(b + 16, bool_entries), w64(b + 24, tables), w32(b + 36, 16), w32(b + 8, 0);
+    w64(i + 16, int_entries), w64(i + 24, tables + 0x800), w32(i + 36, 16), w32(i + 8, 0);
+    const uint64_t on = flag(mgr, GAME_FLAG_BOOL, H("Test.GoneBool")), n = flag(mgr, GAME_FLAG_INT, H("Test.GoneInt"));
+    w8(on, 1), w32(n, 77);
+    const uint64_t list = page_alloc(0x1000);
+    w32(mgr + 0xc58, 2), w64(mgr + 0xc58 + 8, list);
+    w64(list, 0x5555ull), w8(list + 12, 1), w64(list + 16, 0x6666ull), w8(list + 16 + 12, 1);
+    int v = -1, found = -1;
+    int64_t x = 0;
+    copies = 0;
+    CHECK(game_flag_bool(mgr, H("Test.GoneBool"), &v) && v == 1 && game_flag_number(mgr, GAME_FLAG_INT, H("Test.GoneInt"), &x) &&
+          x == 77 && game_flag_bool64(mgr, 0x6666ull, &found) == 1);
+    CHECK(copies > 0);   /* (read through the kernel copy) */
+    marks = 0;
+    gone_lo = bool_entries, gone_hi = bool_entries + 0x1000;   /* (the Bools' entries given back) */
+    v = -1;
+    CHECK(!game_flag_bool(mgr, H("Test.GoneBool"), &v) && v == -1);
+    CHECK(!game_flag_set_bool(mgr, H("Test.GoneBool"), 0) && r8(on) == 1 && marks == 0);
+    CHECK(game_flag_number(mgr, GAME_FLAG_INT, H("Test.GoneInt"), &x) && x == 77);   /* (another page: still read) */
+    gone_lo = int_entries, gone_hi = int_entries + 0x1000;
+    CHECK(!game_flag_number(mgr, GAME_FLAG_INT, H("Test.GoneInt"), &x));
+    CHECK(!game_flag_set_int(mgr, H("Test.GoneInt"), 5) && r32(n) == 77 && marks == 0);
+    gone_lo = tables, gone_hi = tables + 0x1000;   /* (the hash tables) */
+    CHECK(!game_flag_entry(mgr, GAME_FLAG_BOOL, H("Test.GoneBool")) && !game_flag_entry(mgr, GAME_FLAG_INT, H("Test.GoneInt")));
+    gone_lo = mgr, gone_hi = mgr + 0x1000;   /* (GameDataMgr's own page: the containers' headers) */
+    CHECK(!game_flag_bool(mgr, H("Test.GoneBool"), &v) && game_flag_bool64(mgr, 0x6666ull, &found) == -1);
+    gone_lo = list, gone_hi = list + 0x1000;   /* (the Bool64bitKey list) */
+    found = -1;
+    CHECK(game_flag_bool64(mgr, 0x6666ull, &found) == -1 && game_flag_bool64(mgr, 0x5555ull, &found) == -1);
+    gone_lo = gone_hi = 0;
+    CHECK(game_flag_bool(mgr, H("Test.GoneBool"), &v) && v == 1 && game_flag_set_int(mgr, H("Test.GoneInt"), 5) && r32(n) == 5);
+    puts("PASS: a flag on a page given back is no flag, read or written by name, through the kernel copy");
+}
+
+/* A flag entry whose pointer lands in read-only memory (a torn or stale table: the image's read-only data, its code). The
+   kernel's copy on Windows (WriteProcessMemory) makes such a page writable for the write, where a plain store would have
+   been refused: a write by name goes only to the game's data, its heap or a region it mapped, and is not made elsewhere.
+   A read there is still a read */
+static void read_only_case(void) {
+    const uint64_t mgr = page_alloc(0x1000);
+    const uint64_t b = mgr + game_flag_layout[GAME_FLAG_BOOL].at, i = mgr + game_flag_layout[GAME_FLAG_INT].at;
+    const uint64_t bool_entries = page_alloc(0x1000), int_entries = page_alloc(0x1000), tables = page_alloc(0x1000);
+    w64(b + 16, bool_entries), w64(b + 24, tables), w32(b + 36, 16), w32(b + 8, 0);
+    w64(i + 16, int_entries), w64(i + 24, tables + 0x800), w32(i + 36, 16), w32(i + 8, 0);
+    const uint64_t on = flag(mgr, GAME_FLAG_BOOL, H("Test.ReadOnlyBool")), n = flag(mgr, GAME_FLAG_INT, H("Test.ReadOnlyInt"));
+    w8(on, 1), w32(n, 77);
+    int v = -1;
+    int64_t x = 0;
+    ro_lo = bool_entries, ro_hi = int_entries + 0x1000;   /* (both flags' values on pages made read-only) */
+    marks = 0, copies_in = 0;
+    CHECK(game_flag_bool(mgr, H("Test.ReadOnlyBool"), &v) && v == 1);   /* (read: as before) */
+    CHECK(game_flag_number(mgr, GAME_FLAG_INT, H("Test.ReadOnlyInt"), &x) && x == 77);
+    CHECK(!game_flag_set_bool(mgr, H("Test.ReadOnlyBool"), 0) && r8(on) == 1);
+    CHECK(!game_flag_set_int(mgr, H("Test.ReadOnlyInt"), 5) && r32(n) == 77);
+    CHECK(copies_in == 0 && marks == 0);   /* (no copy into it was asked for) */
+    ro_lo = int_entries, ro_hi = int_entries + 0x1000;   /* (the Bools' page the heap again: written) */
+    CHECK(game_flag_set_bool(mgr, H("Test.ReadOnlyBool"), 0) && r8(on) == 0 && copies_in == 1);
+    CHECK(!game_flag_set_int(mgr, H("Test.ReadOnlyInt"), 5) && r32(n) == 77);
+    ro_lo = ro_hi = 0;
+    CHECK(game_flag_set_int(mgr, H("Test.ReadOnlyInt"), 5) && r32(n) == 5);
+    puts("PASS: a flag on a read-only page is read, and not written by name (the kernel's copy would have written it)");
+}
+
 int main(void) {
     hash_case();
     read_case();
+    wrap_case();
+    backing_case();
+    read_only_case();
     return 0;
 }

@@ -30,6 +30,7 @@
 #include "renderer_guard.h"
 #include "gpu_choice.h"
 #include "vk_menu.h"
+#include "mods_view.h"
 #include "vk_bug_report.h"
 #include "auto_settings.h"
 #include "vk_dlss.h"
@@ -2091,8 +2092,14 @@ static const MkwVkRenderer* init_body(const MkwVkHost* h) {
         h->version < 35 ? offsetof(MkwVkHost, mod_info) :
         h->version < 36 ? offsetof(MkwVkHost, ab_value) :
         h->version < 41 ? offsetof(MkwVkHost, output_preview_request) :
+        h->version < 42 ? offsetof(MkwVkHost, input_record) :
+        h->version < 43 ? offsetof(MkwVkHost, reset_binding) :
+        h->version < 44 ? offsetof(MkwVkHost, binding_is_default) :
+        h->version < 45 ? offsetof(MkwVkHost, mod_code) :   // (each block copied only from a host that has it: never past its end)
+        h->version < 46 ? offsetof(MkwVkHost, mods_snapshot) :
         sizeof(MkwVkHost);
     std::memcpy(&host_storage, h, std::min(sizeof(host_storage), copy_size));
+    mods_view_install(&host_storage);   // (version 46: the Mods tab's calls answered from the host's snapshot)
     host = &host_storage;
     std::set_new_handler(new_refused);   // (a refused C++ allocation waits, then says out of memory)
     // (a C++ exception out of the renderer: said with its type and what(), then out of memory or the FATAL line: cxx_escape.h)

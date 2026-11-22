@@ -1,0 +1,3103 @@
+{
+ "description": "The content stage's declarations and the files made of them (host/mod_content.c, and the fake game's lib/fake-content.js): tests/test_mod_content.py holds both to these. Made-up names only.",
+ "cases": [
+  {
+   "name": "an item, an actor, a placement and a text in two languages",
+   "mod": "local/seven-rupee",
+   "defaultLanguage": "USen",
+   "game": {
+    "mals": [
+     "Mals/EUfr.Product.1.sarc.zs",
+     "Mals/USen.Product.1.sarc.zs"
+    ],
+    "tables": {
+     "ActorInfo": "RSDB/ActorInfo.Product.1.rstbl.byml.zs",
+     "GameActorInfo": "RSDB/GameActorInfo.Product.1.rstbl.byml.zs",
+     "PouchActorInfo": "RSDB/PouchActorInfo.Product.1.rstbl.byml.zs"
+    }
+   },
+   "decls": [
+    {
+     "kind": "item",
+     "def": {
+      "id": "Rupee7",
+      "from": "Obj_Rupee_Blue",
+      "name": {
+       "en": "Seven Rupee",
+       "fr": "Rubis sept"
+      },
+      "description": "Worth seven.",
+      "params": {
+       "PouchContent": {
+        "BundleActorNum": 7
+       },
+       "ModelInfo": {
+        "ModelVariationAnims/0/Frame": 3.5
+       }
+      },
+      "rows": {
+       "ActorInfo": {
+        "ModelVariationFmabFrame": 3.5
+       }
+      },
+      "pouch": {
+       "BundleActorNum": 7
+      }
+     }
+    },
+    {
+     "kind": "actor",
+     "def": {
+      "id": "LuckyPot",
+      "from": "Obj_Pot_A_01"
+     }
+    },
+    {
+     "kind": "place",
+     "def": {
+      "id": "Pot1",
+      "map": "TestField",
+      "actor": "Obj_M37444242_LuckyPot",
+      "position": [
+       -79,
+       117,
+       -3.25
+      ],
+      "rotation": [
+       0,
+       90,
+       0
+      ],
+      "params": {
+       "Drop__DropActor": "Obj_M37444242_Rupee7"
+      },
+      "age": "child"
+     }
+    },
+    {
+     "kind": "place",
+     "def": {
+      "id": "Both",
+      "map": "TestField",
+      "actor": "Obj_Thing",
+      "position": [
+       1,
+       2,
+       3
+      ],
+      "scale": [
+       2,
+       2,
+       2
+      ]
+     }
+    },
+    {
+     "kind": "text",
+     "def": {
+      "file": "EventFlowMsg/Test.msbt",
+      "label": "Greeting",
+      "text": {
+       "fr": "Salut",
+       "de": "Hallo"
+      }
+     }
+    }
+   ],
+   "results": [
+    {
+     "result": "Obj_M37444242_Rupee7"
+    },
+    {
+     "result": "Obj_M37444242_LuckyPot"
+    },
+    {
+     "result": "0xb8d89c9c5eee78d8"
+    },
+    {
+     "result": "0x8141aa76326421e7"
+    },
+    {
+     "result": "Greeting"
+    }
+   ],
+   "outputs": {
+    "packs/Obj_M37444242_LuckyPot.txt": "longshot content pack 1\nname Obj_M37444242_LuckyPot\nfrom Obj_Pot_A_01\n",
+    "packs/Obj_M37444242_Rupee7/ModelInfoRef.json": {
+     "target": "component",
+     "ops": [
+      {
+       "op": "set",
+       "path": "ModelVariationAnims/0/Frame",
+       "value": 3.5
+      }
+     ]
+    },
+    "packs/Obj_M37444242_Rupee7/PouchContentRef.json": {
+     "target": "component",
+     "ops": [
+      {
+       "op": "set",
+       "path": "BundleActorNum",
+       "value": 7
+      }
+     ]
+    },
+    "packs/Obj_M37444242_Rupee7.txt": "longshot content pack 1\nname Obj_M37444242_Rupee7\nfrom Obj_Rupee_Blue\ncomponent PouchContentRef packs/Obj_M37444242_Rupee7/PouchContentRef.json\ncomponent ModelInfoRef packs/Obj_M37444242_Rupee7/ModelInfoRef.json\n",
+    "patches/place-0.json": {
+     "description": "the content stage: placements",
+     "target": "Banc/TestField/TestField_Child_Dynamic.bcett.byml.zs",
+     "placements": [
+      {
+       "op": "add",
+       "hash": "0xb8d89c9c5eee78d8",
+       "value": {
+        "Gyaml": "Obj_M37444242_LuckyPot",
+        "SRTHash": 81552886,
+        "Translate": [
+         -79,
+         117,
+         -3.25
+        ],
+        "Rotate": [
+         0,
+         1.57079633,
+         0
+        ],
+        "Dynamic": {
+         "Drop__DropActor": "Obj_M37444242_Rupee7"
+        }
+       }
+      },
+      {
+       "op": "add",
+       "hash": "0x8141aa76326421e7",
+       "value": {
+        "Gyaml": "Obj_Thing",
+        "SRTHash": 654945336,
+        "Translate": [
+         1,
+         2,
+         3
+        ],
+        "Scale": [
+         2,
+         2,
+         2
+        ]
+       }
+      }
+     ]
+    },
+    "patches/place-1.json": {
+     "description": "the content stage: placements",
+     "target": "Banc/TestField/TestField_Adult_Dynamic.bcett.byml.zs",
+     "placements": [
+      {
+       "op": "add",
+       "hash": "0xa15a72a18e61f339",
+       "value": {
+        "Gyaml": "Obj_Thing",
+        "SRTHash": 654945336,
+        "Translate": [
+         1,
+         2,
+         3
+        ],
+        "Scale": [
+         2,
+         2,
+         2
+        ]
+       }
+      }
+     ]
+    },
+    "patches/rows-ActorInfo.json": {
+     "description": "the content stage: new actors' rows",
+     "target": "RSDB/ActorInfo.Product.1.rstbl.byml.zs",
+     "rows": [
+      {
+       "op": "add",
+       "key": "Obj_M37444242_Rupee7",
+       "from": "Obj_Rupee_Blue",
+       "set": {
+        "ModelVariationFmabFrame": 3.5
+       }
+      },
+      {
+       "op": "add",
+       "key": "Obj_M37444242_LuckyPot",
+       "from": "Obj_Pot_A_01"
+      }
+     ]
+    },
+    "patches/rows-GameActorInfo.json": {
+     "description": "the content stage: new actors' rows",
+     "target": "RSDB/GameActorInfo.Product.1.rstbl.byml.zs",
+     "rows": [
+      {
+       "op": "add",
+       "key": "Obj_M37444242_Rupee7",
+       "from": "Obj_Rupee_Blue"
+      },
+      {
+       "op": "add",
+       "key": "Obj_M37444242_LuckyPot",
+       "from": "Obj_Pot_A_01"
+      }
+     ]
+    },
+    "patches/rows-PouchActorInfo.json": {
+     "description": "the content stage: new actors' rows",
+     "target": "RSDB/PouchActorInfo.Product.1.rstbl.byml.zs",
+     "rows": [
+      {
+       "op": "add",
+       "key": "Obj_M37444242_Rupee7",
+       "from": "Obj_Rupee_Blue",
+       "set": {
+        "BundleActorNum": 7
+       }
+      }
+     ]
+    },
+    "patches/texts-EUfr-0.json": {
+     "description": "the content stage: texts",
+     "target": "Mals/EUfr.Product.1.sarc.zs",
+     "file": "ActorMsg/PouchContent.msbt",
+     "texts": [
+      {
+       "op": "set",
+       "label": "Obj_M37444242_Rupee7_Name",
+       "text": "Rubis sept"
+      },
+      {
+       "op": "set",
+       "label": "Obj_M37444242_Rupee7_Caption",
+       "text": "Worth seven."
+      },
+      {
+       "op": "set",
+       "label": "Obj_M37444242_Rupee7_GetCaption",
+       "text": "Worth seven."
+      },
+      {
+       "op": "set",
+       "label": "Obj_M37444242_Rupee7_GetMessage",
+       "text": "Rubis sept"
+      }
+     ]
+    },
+    "patches/texts-EUfr-1.json": {
+     "description": "the content stage: texts",
+     "target": "Mals/EUfr.Product.1.sarc.zs",
+     "file": "EventFlowMsg/Test.msbt",
+     "texts": [
+      {
+       "op": "set",
+       "label": "Greeting",
+       "text": "Salut"
+      }
+     ]
+    },
+    "patches/texts-USen-0.json": {
+     "description": "the content stage: texts",
+     "target": "Mals/USen.Product.1.sarc.zs",
+     "file": "ActorMsg/PouchContent.msbt",
+     "texts": [
+      {
+       "op": "set",
+       "label": "Obj_M37444242_Rupee7_Name",
+       "text": "Seven Rupee"
+      },
+      {
+       "op": "set",
+       "label": "Obj_M37444242_Rupee7_Caption",
+       "text": "Worth seven."
+      },
+      {
+       "op": "set",
+       "label": "Obj_M37444242_Rupee7_GetCaption",
+       "text": "Worth seven."
+      },
+      {
+       "op": "set",
+       "label": "Obj_M37444242_Rupee7_GetMessage",
+       "text": "Seven Rupee"
+      }
+     ]
+    },
+    "patches/texts-USen-1.json": {
+     "description": "the content stage: texts",
+     "target": "Mals/USen.Product.1.sarc.zs",
+     "file": "EventFlowMsg/Test.msbt",
+     "texts": [
+      {
+       "op": "set",
+       "label": "Greeting",
+       "text": "Salut"
+      }
+     ]
+    },
+    "plan.json": {
+     "content": 1,
+     "mod": "local/seven-rupee",
+     "decls": [
+      {
+       "kind": "item",
+       "def": {
+        "id": "Rupee7",
+        "from": "Obj_Rupee_Blue",
+        "name": {
+         "en": "Seven Rupee",
+         "fr": "Rubis sept"
+        },
+        "description": "Worth seven.",
+        "params": {
+         "PouchContent": {
+          "BundleActorNum": 7
+         },
+         "ModelInfo": {
+          "ModelVariationAnims/0/Frame": 3.5
+         }
+        },
+        "rows": {
+         "ActorInfo": {
+          "ModelVariationFmabFrame": 3.5
+         }
+        },
+        "pouch": {
+         "BundleActorNum": 7
+        }
+       }
+      },
+      {
+       "kind": "actor",
+       "def": {
+        "id": "LuckyPot",
+        "from": "Obj_Pot_A_01"
+       }
+      },
+      {
+       "kind": "place",
+       "def": {
+        "id": "Pot1",
+        "map": "TestField",
+        "actor": "Obj_M37444242_LuckyPot",
+        "position": [
+         -79,
+         117,
+         -3.25
+        ],
+        "rotation": [
+         0,
+         90,
+         0
+        ],
+        "params": {
+         "Drop__DropActor": "Obj_M37444242_Rupee7"
+        },
+        "age": "child"
+       }
+      },
+      {
+       "kind": "place",
+       "def": {
+        "id": "Both",
+        "map": "TestField",
+        "actor": "Obj_Thing",
+        "position": [
+         1,
+         2,
+         3
+        ],
+        "scale": [
+         2,
+         2,
+         2
+        ]
+       }
+      },
+      {
+       "kind": "text",
+       "def": {
+        "file": "EventFlowMsg/Test.msbt",
+        "label": "Greeting",
+        "text": {
+         "fr": "Salut",
+         "de": "Hallo"
+        }
+       }
+      }
+     ]
+    }
+   }
+  },
+  {
+   "name": "refusals",
+   "mod": "local/bad",
+   "game": {
+    "mals": [
+     "Mals/USen.Product.1.sarc.zs"
+    ],
+    "tables": {}
+   },
+   "decls": [
+    {
+     "kind": "actor",
+     "def": {
+      "id": "Fine",
+      "from": "Enemy_Thing"
+     }
+    },
+    {
+     "kind": "actor",
+     "def": {
+      "id": "Fine",
+      "from": "Enemy_Other"
+     }
+    },
+    {
+     "kind": "item",
+     "def": {
+      "id": "9bad",
+      "from": "Obj_A"
+     }
+    },
+    {
+     "kind": "item",
+     "def": {
+      "id": "Ok",
+      "from": "Obj A"
+     }
+    },
+    {
+     "kind": "item",
+     "def": {
+      "id": "Ok",
+      "from": "Obj_A",
+      "colour": 1
+     }
+    },
+    {
+     "kind": "actor",
+     "def": {
+      "id": "VeryLongIdentifierHereXY",
+      "from": "ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefgh_X"
+     }
+    },
+    {
+     "kind": "actor",
+     "def": {
+      "id": "Rows",
+      "from": "Obj_A",
+      "rows": {
+       "PouchActorInfo": {
+        "X": 1
+       }
+      }
+     }
+    },
+    {
+     "kind": "item",
+     "def": {
+      "id": "Two",
+      "from": "Obj_A",
+      "pouch": {
+       "X": 1
+      },
+      "rows": {
+       "PouchActorInfo": {
+        "X": 2
+       }
+      }
+     }
+    },
+    {
+     "kind": "actor",
+     "def": {
+      "id": "Model",
+      "from": "Obj_A",
+      "model": "M00000000_Nothing"
+     }
+    },
+    {
+     "kind": "place",
+     "def": {
+      "id": "P",
+      "map": "A Map",
+      "actor": "Obj_A",
+      "position": [
+       0,
+       0,
+       0
+      ]
+     }
+    },
+    {
+     "kind": "place",
+     "def": {
+      "id": "P",
+      "map": "AMap",
+      "actor": "Obj_A",
+      "position": [
+       0,
+       0
+      ]
+     }
+    },
+    {
+     "kind": "place",
+     "def": {
+      "id": "P",
+      "map": "AMap",
+      "actor": "Obj_M12345678_Theirs",
+      "position": [
+       0,
+       0,
+       0
+      ]
+     }
+    },
+    {
+     "kind": "place",
+     "def": {
+      "id": "P",
+      "map": "AMap",
+      "actor": "Obj_A",
+      "position": [
+       0,
+       0,
+       0
+      ],
+      "age": "old"
+     }
+    },
+    {
+     "kind": "text",
+     "def": {
+      "file": "a/b.txt",
+      "label": "L",
+      "text": "t"
+     }
+    },
+    {
+     "kind": "text",
+     "def": {
+      "file": "a/b.msbt",
+      "label": "L",
+      "text": "bell\u0007"
+     }
+    },
+    {
+     "kind": "model",
+     "def": {
+      "id": "Mesh",
+      "file": "models/mesh.bfres",
+      "textures": []
+     }
+    },
+    {
+     "kind": "model",
+     "def": {
+      "id": "Mesh",
+      "file": "models/mesh.bfres.zs",
+      "textures": [
+       "t/Other_Alb.bntx.zs"
+      ]
+     }
+    },
+    {
+     "kind": "boat",
+     "def": {
+      "id": "B"
+     }
+    }
+   ],
+   "results": [
+    {
+     "result": "Enemy_M7fc56c98_Fine"
+    },
+    {
+     "error": "the id \"Fine\" is this mod's actor already"
+    },
+    {
+     "error": "\"id\" is the mod's own name for it: a letter, then letters and digits, at most 24"
+    },
+    {
+     "error": "an item's \"from\" names the actor it copies (letters, digits and _)"
+    },
+    {
+     "error": "an item has the field \"colour\", which it does not take"
+    },
+    {
+     "error": "an actor's name would be over 63 bytes: a shorter id (the actor it copies starts \"ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefgh_\")"
+    },
+    {
+     "error": "an actor's rows: \"PouchActorInfo\" is not ActorInfo or GameActorInfo"
+    },
+    {
+     "error": "an item's pouch row is \"pouch\" or rows.PouchActorInfo, not both"
+    },
+    {
+     "error": "an actor's \"model\" is a model's name that content.model gave, declared before it"
+    },
+    {
+     "error": "a placement's \"map\" is a map's name (KokiriForest)"
+    },
+    {
+     "error": "a placement's \"position\" is [x, y, z]"
+    },
+    {
+     "error": "a placement's actor \"Obj_M12345678_Theirs\" is another mod's: a mod places its own and the game's"
+    },
+    {
+     "error": "a placement's \"age\" is \"child\", \"adult\" or \"both\""
+    },
+    {
+     "error": "a text's \"file\" is a message file in the archives (ActorMsg/PouchContent.msbt)"
+    },
+    {
+     "error": "a text's text holds a control character"
+    },
+    {
+     "error": "a model's \"file\" is its .bfres.zs file in the mod's folder (\"models/x.bfres.zs\")"
+    },
+    {
+     "error": "a model's texture file is named M7fc56c98_<name>.bntx.zs, so it is no game texture and no other mod's (\"Other_Alb.bntx.zs\")"
+    },
+    {
+     "error": "\"boat\" is not a kind of content"
+    }
+   ],
+   "outputs": {
+    "packs/Enemy_M7fc56c98_Fine.txt": "longshot content pack 1\nname Enemy_M7fc56c98_Fine\nfrom Enemy_Thing\n",
+    "plan.json": {
+     "content": 1,
+     "mod": "local/bad",
+     "decls": [
+      {
+       "kind": "actor",
+       "def": {
+        "id": "Fine",
+        "from": "Enemy_Thing"
+       }
+      }
+     ]
+    }
+   }
+  },
+  {
+   "name": "a model of the mod's own on a copied actor",
+   "mod": "owner/lanterns",
+   "game": {
+    "mals": [],
+    "tables": {
+     "ActorInfo": "RSDB/ActorInfo.Product.1.rstbl.byml.zs"
+    }
+   },
+   "decls": [
+    {
+     "kind": "model",
+     "def": {
+      "id": "Lantern",
+      "file": "models/lantern.bfres.zs",
+      "textures": [
+       "models/M7fcf5528_Lantern_Alb.bntx.zs"
+      ]
+     }
+    },
+    {
+     "kind": "actor",
+     "def": {
+      "id": "Lamp",
+      "from": "Obj_Lamp",
+      "model": "M7fcf5528_Lantern",
+      "params": {
+       "ModelInfo": {
+        "Scale/X": 2
+       }
+      },
+      "rows": {
+       "ActorInfo": {
+        "FmdbName": "ignored",
+        "CalcRadius": 3
+       }
+      }
+     }
+    },
+    {
+     "kind": "actor",
+     "def": {
+      "id": "Lamp2",
+      "from": "Obj_M7fcf5528_Lamp"
+     }
+    },
+    {
+     "kind": "place",
+     "def": {
+      "id": "L1",
+      "map": "Village",
+      "actor": "Obj_M7fcf5528_Lamp2",
+      "position": [
+       0,
+       0,
+       0
+      ],
+      "age": "adult",
+      "layer": "static"
+     }
+    }
+   ],
+   "results": [
+    {
+     "result": "M7fcf5528_Lantern"
+    },
+    {
+     "result": "Obj_M7fcf5528_Lamp"
+    },
+    {
+     "result": "Obj_M7fcf5528_Lamp2"
+    },
+    {
+     "result": "0x197824d663ef4598"
+    }
+   ],
+   "outputs": {
+    "packs/Obj_M7fcf5528_Lamp/ModelInfoRef.json": {
+     "target": "component",
+     "ops": [
+      {
+       "op": "set",
+       "path": "ModelProjectName",
+       "value": "M7fcf5528_Lantern"
+      },
+      {
+       "op": "set",
+       "path": "FmdbName",
+       "value": "M7fcf5528_Lantern"
+      },
+      {
+       "op": "set",
+       "path": "Scale/X",
+       "value": 2
+      }
+     ]
+    },
+    "packs/Obj_M7fcf5528_Lamp.txt": "longshot content pack 1\nname Obj_M7fcf5528_Lamp\nfrom Obj_Lamp\ncomponent ModelInfoRef packs/Obj_M7fcf5528_Lamp/ModelInfoRef.json\nmodel M7fcf5528_Lantern M7fcf5528_Lantern\n",
+    "packs/Obj_M7fcf5528_Lamp2.txt": "longshot content pack 1\nname Obj_M7fcf5528_Lamp2\nfrom Obj_M7fcf5528_Lamp\n",
+    "patches/place-0.json": {
+     "description": "the content stage: placements",
+     "target": "Banc/Village/Village_Adult_Static.bcett.byml.zs",
+     "placements": [
+      {
+       "op": "add",
+       "hash": "0x197824d663ef4598",
+       "value": {
+        "Gyaml": "Obj_M7fcf5528_Lamp2",
+        "SRTHash": 157477576,
+        "Translate": [
+         0,
+         0,
+         0
+        ]
+       }
+      }
+     ]
+    },
+    "patches/rows-ActorInfo.json": {
+     "description": "the content stage: new actors' rows",
+     "target": "RSDB/ActorInfo.Product.1.rstbl.byml.zs",
+     "rows": [
+      {
+       "op": "add",
+       "key": "Obj_M7fcf5528_Lamp",
+       "from": "Obj_Lamp",
+       "set": {
+        "ModelProjectName": "M7fcf5528_Lantern",
+        "FmdbName": "M7fcf5528_Lantern",
+        "CalcRadius": 3
+       }
+      },
+      {
+       "op": "add",
+       "key": "Obj_M7fcf5528_Lamp2",
+       "from": "Obj_M7fcf5528_Lamp"
+      }
+     ]
+    },
+    "plan.json": {
+     "content": 1,
+     "mod": "owner/lanterns",
+     "decls": [
+      {
+       "kind": "model",
+       "def": {
+        "id": "Lantern",
+        "file": "models/lantern.bfres.zs",
+        "textures": [
+         "models/M7fcf5528_Lantern_Alb.bntx.zs"
+        ]
+       }
+      },
+      {
+       "kind": "actor",
+       "def": {
+        "id": "Lamp",
+        "from": "Obj_Lamp",
+        "model": "M7fcf5528_Lantern",
+        "params": {
+         "ModelInfo": {
+          "Scale/X": 2
+         }
+        },
+        "rows": {
+         "ActorInfo": {
+          "FmdbName": "ignored",
+          "CalcRadius": 3
+         }
+        }
+       }
+      },
+      {
+       "kind": "actor",
+       "def": {
+        "id": "Lamp2",
+        "from": "Obj_M7fcf5528_Lamp"
+       }
+      },
+      {
+       "kind": "place",
+       "def": {
+        "id": "L1",
+        "map": "Village",
+        "actor": "Obj_M7fcf5528_Lamp2",
+        "position": [
+         0,
+         0,
+         0
+        ],
+        "age": "adult",
+        "layer": "static"
+       }
+      }
+     ]
+    },
+    "romfs/Model/M7fcf5528_Lantern.M7fcf5528_Lantern.bfres.zs": {
+     "from": "models/lantern.bfres.zs"
+    },
+    "romfs/Tex/M7fcf5528_Lantern_Alb.bntx.zs": {
+     "from": "models/M7fcf5528_Lantern_Alb.bntx.zs"
+    }
+   }
+  },
+  {
+   "name": "flags of every kind, and refusals",
+   "mod": "local/chest-flags",
+   "defaultLanguage": "USen",
+   "game": {
+    "mals": [
+     "Mals/USen.Product.1.sarc.zs"
+    ],
+    "tables": {},
+    "flags": "GameData/GameDataList.Product.1.byml.zs"
+   },
+   "decls": [
+    {
+     "kind": "flag",
+     "def": {
+      "id": "ChestOpened",
+      "kind": "bool"
+     }
+    },
+    {
+     "kind": "flag",
+     "def": {
+      "id": "Count",
+      "kind": "int",
+      "default": -5,
+      "reset": 8
+     }
+    },
+    {
+     "kind": "flag",
+     "def": {
+      "id": "Speed",
+      "kind": "float",
+      "default": 1.5
+     }
+    },
+    {
+     "kind": "flag",
+     "def": {
+      "id": "Big",
+      "kind": "uint",
+      "default": 4000000000
+     }
+    },
+    {
+     "kind": "flag",
+     "def": {
+      "id": "Mood",
+      "kind": "enum",
+      "values": [
+       "Calm",
+       "Angry"
+      ],
+      "default": "Angry"
+     }
+    },
+    {
+     "kind": "flag",
+     "def": {
+      "id": "Note",
+      "kind": "string",
+      "default": "hi"
+     }
+    },
+    {
+     "kind": "flag",
+     "def": {
+      "id": "Bad1",
+      "kind": "vector"
+     }
+    },
+    {
+     "kind": "flag",
+     "def": {
+      "id": "Bad2",
+      "kind": "enum"
+     }
+    },
+    {
+     "kind": "flag",
+     "def": {
+      "id": "Bad3",
+      "kind": "bool",
+      "values": [
+       "A"
+      ]
+     }
+    },
+    {
+     "kind": "flag",
+     "def": {
+      "id": "Bad4",
+      "kind": "int",
+      "default": 3000000000
+     }
+    },
+    {
+     "kind": "flag",
+     "def": {
+      "id": "Bad5",
+      "kind": "enum",
+      "values": [
+       "A",
+       "A"
+      ]
+     }
+    },
+    {
+     "kind": "flag",
+     "def": {
+      "id": "Bad6",
+      "kind": "enum",
+      "values": [
+       "A"
+      ],
+      "default": "B"
+     }
+    },
+    {
+     "kind": "flag",
+     "def": {
+      "id": "Bad7",
+      "kind": "string",
+      "default": "xxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxx"
+     }
+    },
+    {
+     "kind": "flag",
+     "def": {
+      "id": "ChestOpened",
+      "kind": "int"
+     }
+    },
+    {
+     "kind": "flag",
+     "def": {
+      "id": "Bad8",
+      "kind": "bool",
+      "saved": true
+     }
+    },
+    {
+     "kind": "flag",
+     "def": {
+      "id": "Bad9",
+      "kind": "bool",
+      "reset": -1
+     }
+    },
+    {
+     "kind": "flag",
+     "def": {
+      "id": "Bad10",
+      "kind": "float",
+      "default": "fast"
+     }
+    },
+    {
+     "kind": "flag",
+     "def": {
+      "id": "Bad11",
+      "kind": "bool",
+      "default": 1
+     }
+    }
+   ],
+   "results": [
+    {
+     "result": "Mcc08c4f8.ChestOpened"
+    },
+    {
+     "result": "Mcc08c4f8.Count"
+    },
+    {
+     "result": "Mcc08c4f8.Speed"
+    },
+    {
+     "result": "Mcc08c4f8.Big"
+    },
+    {
+     "result": "Mcc08c4f8.Mood"
+    },
+    {
+     "result": "Mcc08c4f8.Note"
+    },
+    {
+     "error": "a flag: an op without \"kind\" (bool, int, float, uint, enum or string)"
+    },
+    {
+     "error": "an enum flag has \"values\", a list of 1 to 512 names"
+    },
+    {
+     "error": "only an enum flag has \"values\""
+    },
+    {
+     "error": "an int flag's default is a whole number of 32 bits"
+    },
+    {
+     "error": "an enum flag's values are named twice"
+    },
+    {
+     "error": "an enum flag's default is one of its"
+    },
+    {
+     "error": "a string flag's default is text of at most 63 bytes"
+    },
+    {
+     "error": "the id \"ChestOpened\" is this mod's flag already"
+    },
+    {
+     "error": "a flag has the field \"saved\", which it does not take"
+    },
+    {
+     "error": "\"reset\" is the game's ResetTypeValue bits"
+    },
+    {
+     "error": "a float flag's default is a number a float holds"
+    },
+    {
+     "error": "a bool flag's default is true or false"
+    }
+   ],
+   "outputs": {
+    "patches/flags.json": {
+     "description": "the content stage: new flags",
+     "target": "GameData/GameDataList.Product.1.byml.zs",
+     "flags": [
+      {
+       "op": "add",
+       "name": "Mcc08c4f8.ChestOpened",
+       "kind": "bool"
+      },
+      {
+       "op": "add",
+       "name": "Mcc08c4f8.Count",
+       "kind": "int",
+       "default": -5,
+       "reset": 8
+      },
+      {
+       "op": "add",
+       "name": "Mcc08c4f8.Speed",
+       "kind": "float",
+       "default": 1.5
+      },
+      {
+       "op": "add",
+       "name": "Mcc08c4f8.Big",
+       "kind": "uint",
+       "default": 4000000000
+      },
+      {
+       "op": "add",
+       "name": "Mcc08c4f8.Mood",
+       "kind": "enum",
+       "default": "Angry",
+       "values": [
+        "Calm",
+        "Angry"
+       ]
+      },
+      {
+       "op": "add",
+       "name": "Mcc08c4f8.Note",
+       "kind": "string",
+       "default": "hi"
+      }
+     ]
+    },
+    "plan.json": {
+     "content": 1,
+     "mod": "local/chest-flags",
+     "decls": [
+      {
+       "kind": "flag",
+       "def": {
+        "id": "ChestOpened",
+        "kind": "bool"
+       }
+      },
+      {
+       "kind": "flag",
+       "def": {
+        "id": "Count",
+        "kind": "int",
+        "default": -5,
+        "reset": 8
+       }
+      },
+      {
+       "kind": "flag",
+       "def": {
+        "id": "Speed",
+        "kind": "float",
+        "default": 1.5
+       }
+      },
+      {
+       "kind": "flag",
+       "def": {
+        "id": "Big",
+        "kind": "uint",
+        "default": 4000000000
+       }
+      },
+      {
+       "kind": "flag",
+       "def": {
+        "id": "Mood",
+        "kind": "enum",
+        "values": [
+         "Calm",
+         "Angry"
+        ],
+        "default": "Angry"
+       }
+      },
+      {
+       "kind": "flag",
+       "def": {
+        "id": "Note",
+        "kind": "string",
+        "default": "hi"
+       }
+      }
+     ]
+    }
+   }
+  },
+  {
+   "name": "flags with no flag list in the game: declared, nothing made",
+   "mod": "local/chest-flags",
+   "defaultLanguage": "USen",
+   "game": {
+    "mals": [],
+    "tables": {}
+   },
+   "decls": [
+    {
+     "kind": "flag",
+     "def": {
+      "id": "ChestOpened",
+      "kind": "bool"
+     }
+    }
+   ],
+   "results": [
+    {
+     "result": "Mcc08c4f8.ChestOpened"
+    }
+   ],
+   "outputs": {
+    "plan.json": {
+     "content": 1,
+     "mod": "local/chest-flags",
+     "decls": [
+      {
+       "kind": "flag",
+       "def": {
+        "id": "ChestOpened",
+        "kind": "bool"
+       }
+      }
+     ]
+    }
+   }
+  },
+  {
+   "name": "the actor kit: components through files, relative values, add, remove, scripts and a tree",
+   "mod": "local/actor-kit",
+   "defaultLanguage": "USen",
+   "game": {
+    "mals": [],
+    "tables": {
+     "ActorInfo": "RSDB/ActorInfo.Product.1.rstbl.byml.zs"
+    }
+   },
+   "decls": [
+    {
+     "kind": "tree",
+     "def": {
+      "id": "Flee",
+      "from": "AI/Enemy_Test.action.root.ainb",
+      "patch": [
+       {
+        "op": "param",
+        "node": 3,
+        "name": "Speed",
+        "value": 2.5
+       },
+       {
+        "op": "input",
+        "node": "QueryTestThing",
+        "name": "In",
+        "value": [
+         1,
+         2,
+         3
+        ]
+       },
+       {
+        "op": "blackboard",
+        "name": "Fear",
+        "value": true
+       },
+       {
+        "op": "link",
+        "node": 0,
+        "link": 1,
+        "to": 4
+       }
+      ]
+     }
+    },
+    {
+     "kind": "actor",
+     "def": {
+      "id": "Brave",
+      "from": "Enemy_Test",
+      "components": {
+       "Life": {
+        "LifeParameters/MaxLife": {
+         "$mul": 2
+        },
+        "Extra": 3
+       },
+       "BSARef": {
+        "ActionSlotMainAin": "Mc0f49bc7_Flee.action.root"
+       }
+      },
+      "params": {
+       "DropRef": {
+        "Table/0": "Drop_None"
+       }
+      },
+      "add": [
+       {
+        "ref": "ShapeRef",
+        "file": "Component/Shape/X.game__component__Shape.bgyml"
+       },
+       {
+        "ref": "LiftableRef",
+        "from": "Obj_Test"
+       }
+      ],
+      "remove": [
+       "ModelInfoRef"
+      ],
+      "scripts": [
+       "kit.Flee",
+       "kit.Glow"
+      ]
+     }
+    },
+    {
+     "kind": "actor",
+     "def": {
+      "id": "Twice",
+      "from": "Enemy_Test",
+      "params": {
+       "Life": {
+        "a": 1
+       }
+      },
+      "components": {
+       "LifeRef": {
+        "b": 1
+       }
+      }
+     }
+    },
+    {
+     "kind": "actor",
+     "def": {
+      "id": "Both",
+      "from": "Enemy_Test",
+      "add": [
+       {
+        "ref": "ShapeRef",
+        "file": "Component/S.bgyml",
+        "from": "Obj_Test"
+       }
+      ]
+     }
+    },
+    {
+     "kind": "actor",
+     "def": {
+      "id": "AddRemove",
+      "from": "Enemy_Test",
+      "add": [
+       {
+        "ref": "Shape",
+        "from": "Obj_Test"
+       }
+      ],
+      "remove": [
+       "ShapeRef"
+      ]
+     }
+    },
+    {
+     "kind": "actor",
+     "def": {
+      "id": "BadScript",
+      "from": "Enemy_Test",
+      "scripts": [
+       "Flee"
+      ]
+     }
+    },
+    {
+     "kind": "actor",
+     "def": {
+      "id": "BadRef",
+      "from": "Enemy_Test",
+      "remove": [
+       "Model_Info"
+      ]
+     }
+    },
+    {
+     "kind": "tree",
+     "def": {
+      "id": "Bad",
+      "from": "Enemy_Test"
+     }
+    },
+    {
+     "kind": "tree",
+     "def": {
+      "id": "Bad2",
+      "from": "AI/Enemy_Test.action.root.ainb",
+      "patch": [
+       {
+        "op": "grow",
+        "node": 1
+       }
+      ]
+     }
+    },
+    {
+     "kind": "tree",
+     "def": {
+      "id": "Bad3",
+      "from": "AI/Enemy_Test.action.root.ainb",
+      "patch": [
+       {
+        "op": "link",
+        "node": 1,
+        "link": 0
+       }
+      ]
+     }
+    },
+    {
+     "kind": "tree",
+     "def": {
+      "id": "Bad4",
+      "from": "AI/Enemy_Test.action.root.ainb",
+      "patch": [
+       {
+        "op": "param",
+        "node": 1,
+        "name": "X",
+        "value": null
+       }
+      ]
+     }
+    }
+   ],
+   "results": [
+    {
+     "result": "Mc0f49bc7_Flee.action.root"
+    },
+    {
+     "result": "Enemy_Mc0f49bc7_Brave"
+    },
+    {
+     "error": "an actor names the component Life twice"
+    },
+    {
+     "error": "an actor's \"add\" of ShapeRef has \"file\" (a component file of its pack) or \"from\" (an actor whose component it copies), one of them"
+    },
+    {
+     "error": "an actor names the component Shape twice"
+    },
+    {
+     "error": "an actor's \"scripts\" holds scripted components' names (\"mymod.Flee\": parts between '.')"
+    },
+    {
+     "error": "an actor's \"remove\" holds components' references (LiftableRef)"
+    },
+    {
+     "error": "a tree's \"from\" is a behaviour tree of the pack: \"AI/<name>.<kind>.ainb\""
+    },
+    {
+     "error": "a tree's patch[0] has \"op\" \"param\", \"input\", \"blackboard\", \"link\" or \"root\""
+    },
+    {
+     "error": "a tree's patch[0] has \"to\": the node it leads to"
+    },
+    {
+     "error": "a tree's patch[0] has \"value\": a number, a bool, a string or [x, y, z]"
+    }
+   ],
+   "outputs": {
+    "patches/rows-ActorInfo.json": {
+     "description": "the content stage: new actors' rows",
+     "target": "RSDB/ActorInfo.Product.1.rstbl.byml.zs",
+     "rows": [
+      {
+       "op": "add",
+       "key": "Enemy_Mc0f49bc7_Brave",
+       "from": "Enemy_Test"
+      }
+     ]
+    },
+    "packs/Enemy_Mc0f49bc7_Brave/DropRef.json": {
+     "target": "component",
+     "ops": [
+      {
+       "op": "set",
+       "path": "Table/0",
+       "value": "Drop_None"
+      }
+     ]
+    },
+    "packs/Enemy_Mc0f49bc7_Brave/Life.json": {
+     "target": "component",
+     "ops": [
+      {
+       "op": "set",
+       "path": "LifeParameters/MaxLife",
+       "value": {
+        "$mul": 2
+       }
+      },
+      {
+       "op": "set",
+       "path": "Extra",
+       "value": 3
+      }
+     ]
+    },
+    "packs/Enemy_Mc0f49bc7_Brave/BSARef.json": {
+     "target": "component",
+     "ops": [
+      {
+       "op": "set",
+       "path": "ActionSlotMainAin",
+       "value": "Work/AI/Root/Mc0f49bc7_Flee.action.root.ain"
+      }
+     ]
+    },
+    "packs/Enemy_Mc0f49bc7_Brave.txt": "longshot content pack 1\nname Enemy_Mc0f49bc7_Brave\nfrom Enemy_Test\ncomponent DropRef packs/Enemy_Mc0f49bc7_Brave/DropRef.json\ncomponent Life packs/Enemy_Mc0f49bc7_Brave/Life.json\ncomponent BSARef packs/Enemy_Mc0f49bc7_Brave/BSARef.json\nadd-file ShapeRef Component/Shape/X.game__component__Shape.bgyml\nadd-from LiftableRef Obj_Test\nremove ModelInfoRef\ntree Flee trees/Mc0f49bc7_Flee.action.root.json AI/Mc0f49bc7_Flee.action.root.ainb\n",
+    "trees/Mc0f49bc7_Flee.action.root.json": {
+     "tree": 1,
+     "name": "Mc0f49bc7_Flee.action.root",
+     "from": "AI/Enemy_Test.action.root.ainb",
+     "patch": [
+      {
+       "op": "param",
+       "node": 3,
+       "name": "Speed",
+       "value": 2.5
+      },
+      {
+       "op": "input",
+       "node": "QueryTestThing",
+       "name": "In",
+       "value": [
+        1,
+        2,
+        3
+       ]
+      },
+      {
+       "op": "blackboard",
+       "name": "Fear",
+       "value": true
+      },
+      {
+       "op": "link",
+       "node": 0,
+       "link": 1,
+       "to": 4
+      }
+     ]
+    },
+    "plan.json": {
+     "content": 1,
+     "mod": "local/actor-kit",
+     "decls": [
+      {
+       "kind": "tree",
+       "def": {
+        "id": "Flee",
+        "from": "AI/Enemy_Test.action.root.ainb",
+        "patch": [
+         {
+          "op": "param",
+          "node": 3,
+          "name": "Speed",
+          "value": 2.5
+         },
+         {
+          "op": "input",
+          "node": "QueryTestThing",
+          "name": "In",
+          "value": [
+           1,
+           2,
+           3
+          ]
+         },
+         {
+          "op": "blackboard",
+          "name": "Fear",
+          "value": true
+         },
+         {
+          "op": "link",
+          "node": 0,
+          "link": 1,
+          "to": 4
+         }
+        ]
+       }
+      },
+      {
+       "kind": "actor",
+       "def": {
+        "id": "Brave",
+        "from": "Enemy_Test",
+        "components": {
+         "Life": {
+          "LifeParameters/MaxLife": {
+           "$mul": 2
+          },
+          "Extra": 3
+         },
+         "BSARef": {
+          "ActionSlotMainAin": "Mc0f49bc7_Flee.action.root"
+         }
+        },
+        "params": {
+         "DropRef": {
+          "Table/0": "Drop_None"
+         }
+        },
+        "add": [
+         {
+          "ref": "ShapeRef",
+          "file": "Component/Shape/X.game__component__Shape.bgyml"
+         },
+         {
+          "ref": "LiftableRef",
+          "from": "Obj_Test"
+         }
+        ],
+        "remove": [
+         "ModelInfoRef"
+        ],
+        "scripts": [
+         "kit.Flee",
+         "kit.Glow"
+        ]
+       }
+      }
+     ]
+    }
+   }
+  },
+  {
+   "name": "changes of the game's placements: an actor and params, two files, and refusals",
+   "mod": "local/exits",
+   "defaultLanguage": "USen",
+   "game": {
+    "mals": [
+     "Mals/USen.Product.1.sarc.zs"
+    ],
+    "tables": {}
+   },
+   "decls": [
+    {
+     "kind": "change",
+     "def": {
+      "file": "Banc/Field/Field_Child_Dynamic.bcett.byml.zs",
+      "placement": "00A1B2C3D4E5F607",
+      "actor": "Obj_Heart_Piece",
+      "params": {
+       "NextStartPosName": "Exit_02",
+       "IsAir": true,
+       "Count": 3
+      }
+     }
+    },
+    {
+     "kind": "change",
+     "def": {
+      "file": "Banc/Dungeon/Dungeon_Static.bcett.byml.zs",
+      "placement": "0x0000000000000009",
+      "params": {
+       "ScrubBusiness_ShopItemActorName0": "Item_Bomb"
+      }
+     }
+    },
+    {
+     "kind": "change",
+     "def": {
+      "file": "Banc/Field/Field_Child_Dynamic.bcett.byml.zs",
+      "placement": "0000000000000011",
+      "actor": "Item_Arrow"
+     }
+    },
+    {
+     "kind": "change",
+     "def": {
+      "file": "Banc/Field/Field.bcett.byml.zs",
+      "placement": "0000000000000001",
+      "actor": "Item_Bomb"
+     }
+    },
+    {
+     "kind": "change",
+     "def": {
+      "file": "Banc/Field/Field_Child_Dynamic.bcett.byml.zs",
+      "placement": "123",
+      "actor": "Item_Bomb"
+     }
+    },
+    {
+     "kind": "change",
+     "def": {
+      "file": "Banc/Field/Field_Child_Dynamic.bcett.byml.zs",
+      "placement": "0000000000000001"
+     }
+    },
+    {
+     "kind": "change",
+     "def": {
+      "file": "Banc/Field/Field_Child_Dynamic.bcett.byml.zs",
+      "placement": "0000000000000001",
+      "params": {
+       "a/b": 1
+      }
+     }
+    },
+    {
+     "kind": "change",
+     "def": {
+      "file": "Banc/Field/Field_Child_Dynamic.bcett.byml.zs",
+      "placement": "0000000000000001",
+      "params": {
+       "Nested": {
+        "x": 1
+       }
+      }
+     }
+    },
+    {
+     "kind": "change",
+     "def": {
+      "file": "Banc/Field/Field_Child_Dynamic.bcett.byml.zs",
+      "placement": "0000000000000001",
+      "actor": "Item_Bomb",
+      "map": "Field"
+     }
+    }
+   ],
+   "results": [
+    {
+     "result": "0x00a1b2c3d4e5f607"
+    },
+    {
+     "result": "0x0000000000000009"
+    },
+    {
+     "result": "0x0000000000000011"
+    },
+    {
+     "error": "a change's \"file\" is the placement's map file"
+    },
+    {
+     "error": "a change's \"placement\" is the placement's id"
+    },
+    {
+     "error": "a change changes something"
+    },
+    {
+     "error": "a change's params are keys of letters, digits and _"
+    },
+    {
+     "error": "is a string, a number or a boolean"
+    },
+    {
+     "error": "map"
+    }
+   ],
+   "outputs": {
+    "patches/change-0.json": {
+     "description": "the content stage: changed placements",
+     "target": "Banc/Field/Field_Child_Dynamic.bcett.byml.zs",
+     "placements": [
+      {
+       "op": "set",
+       "hash": "0x00a1b2c3d4e5f607",
+       "path": "Gyaml",
+       "value": "Obj_Heart_Piece"
+      },
+      {
+       "op": "set",
+       "hash": "0x00a1b2c3d4e5f607",
+       "path": "Dynamic/NextStartPosName",
+       "value": "Exit_02"
+      },
+      {
+       "op": "set",
+       "hash": "0x00a1b2c3d4e5f607",
+       "path": "Dynamic/IsAir",
+       "value": true
+      },
+      {
+       "op": "set",
+       "hash": "0x00a1b2c3d4e5f607",
+       "path": "Dynamic/Count",
+       "value": 3
+      },
+      {
+       "op": "set",
+       "hash": "0x0000000000000011",
+       "path": "Gyaml",
+       "value": "Item_Arrow"
+      }
+     ]
+    },
+    "patches/change-1.json": {
+     "description": "the content stage: changed placements",
+     "target": "Banc/Dungeon/Dungeon_Static.bcett.byml.zs",
+     "placements": [
+      {
+       "op": "set",
+       "hash": "0x0000000000000009",
+       "path": "Dynamic/ScrubBusiness_ShopItemActorName0",
+       "value": "Item_Bomb"
+      }
+     ]
+    },
+    "plan.json": {
+     "content": 1,
+     "mod": "local/exits",
+     "decls": [
+      {
+       "kind": "change",
+       "def": {
+        "file": "Banc/Field/Field_Child_Dynamic.bcett.byml.zs",
+        "placement": "00A1B2C3D4E5F607",
+        "actor": "Obj_Heart_Piece",
+        "params": {
+         "NextStartPosName": "Exit_02",
+         "IsAir": true,
+         "Count": 3
+        }
+       }
+      },
+      {
+       "kind": "change",
+       "def": {
+        "file": "Banc/Dungeon/Dungeon_Static.bcett.byml.zs",
+        "placement": "0x0000000000000009",
+        "params": {
+         "ScrubBusiness_ShopItemActorName0": "Item_Bomb"
+        }
+       }
+      },
+      {
+       "kind": "change",
+       "def": {
+        "file": "Banc/Field/Field_Child_Dynamic.bcett.byml.zs",
+        "placement": "0000000000000011",
+        "actor": "Item_Arrow"
+       }
+      }
+     ]
+    }
+   }
+  },
+  {
+   "name": "a tree with new nodes (sequence, selectors, a class), changes naming them, and refusals",
+   "mod": "local/tree-nodes",
+   "defaultLanguage": "USen",
+   "game": {
+    "mals": [],
+    "tables": {}
+   },
+   "decls": [
+    {
+     "kind": "tree",
+     "def": {
+      "id": "Grow",
+      "from": "AI/Enemy_Test.action.root.ainb",
+      "add": [
+       {
+        "id": "Wrap",
+        "kind": "sequence",
+        "children": [
+         "Do",
+         {
+          "command": 0
+         }
+        ]
+       },
+       {
+        "id": "Do",
+        "class": "OneShotTestDo",
+        "params": {
+         "EveryFrame": true
+        },
+        "inputs": {
+         "Speed": 2.5,
+         "Offset": [
+          0,
+          1,
+          0
+         ]
+        }
+       },
+       {
+        "id": "Pick",
+        "kind": "selector.bool",
+        "children": {
+         "true": "Do",
+         "false": 3
+        }
+       },
+       {
+        "id": "Cases",
+        "kind": "selector.int",
+        "cases": [
+         {
+          "is": 2,
+          "child": "Pick"
+         }
+        ],
+        "default": {
+         "command": "Root"
+        }
+       },
+       {
+        "id": "Dice",
+        "kind": "selector.random",
+        "children": [
+         "Cases",
+         1
+        ],
+        "weights": [
+         1,
+         2.5
+        ]
+       }
+      ],
+      "patch": [
+       {
+        "op": "root",
+        "command": 0,
+        "to": "Wrap"
+       },
+       {
+        "op": "link",
+        "node": 0,
+        "link": 1,
+        "to": "Dice"
+       }
+      ]
+     }
+    },
+    {
+     "kind": "tree",
+     "def": {
+      "id": "B1",
+      "from": "AI/Enemy_Test.action.root.ainb",
+      "add": [
+       {
+        "id": "X",
+        "kind": "sequence",
+        "class": "Y",
+        "children": [
+         1
+        ]
+       }
+      ]
+     }
+    },
+    {
+     "kind": "tree",
+     "def": {
+      "id": "B2",
+      "from": "AI/Enemy_Test.action.root.ainb",
+      "add": [
+       {
+        "id": "X",
+        "kind": "sequence",
+        "children": [
+         1
+        ]
+       },
+       {
+        "id": "X",
+        "kind": "sequence",
+        "children": [
+         1
+        ]
+       }
+      ]
+     }
+    },
+    {
+     "kind": "tree",
+     "def": {
+      "id": "B3",
+      "from": "AI/Enemy_Test.action.root.ainb",
+      "add": [
+       {
+        "id": "X",
+        "kind": "selector.bool",
+        "children": {
+         "true": 1
+        }
+       }
+      ]
+     }
+    },
+    {
+     "kind": "tree",
+     "def": {
+      "id": "B4",
+      "from": "AI/Enemy_Test.action.root.ainb",
+      "add": [
+       {
+        "id": "X",
+        "kind": "selector.int",
+        "children": [
+         1
+        ],
+        "cases": [
+         {
+          "is": 1,
+          "child": 1
+         }
+        ],
+        "default": 1
+       }
+      ]
+     }
+    },
+    {
+     "kind": "tree",
+     "def": {
+      "id": "B5",
+      "from": "AI/Enemy_Test.action.root.ainb",
+      "add": [
+       {
+        "id": "X",
+        "kind": "sequence",
+        "children": [
+         1
+        ],
+        "weights": [
+         1
+        ]
+       }
+      ]
+     }
+    },
+    {
+     "kind": "tree",
+     "def": {
+      "id": "B6",
+      "from": "AI/Enemy_Test.action.root.ainb",
+      "add": [
+       {
+        "id": "X",
+        "kind": "sequence",
+        "children": [
+         {
+          "command": 0,
+          "x": 1
+         }
+        ]
+       }
+      ]
+     }
+    },
+    {
+     "kind": "tree",
+     "def": {
+      "id": "B7",
+      "from": "AI/Enemy_Test.action.root.ainb",
+      "add": [
+       {
+        "id": "X",
+        "class": "OneShotA",
+        "params": {
+         "P": [
+          1,
+          2
+         ]
+        }
+       }
+      ]
+     }
+    },
+    {
+     "kind": "tree",
+     "def": {
+      "id": "B8",
+      "from": "AI/Enemy_Test.action.root.ainb",
+      "patch": [
+       {
+        "op": "root",
+        "to": 1
+       }
+      ]
+     }
+    },
+    {
+     "kind": "tree",
+     "def": {
+      "id": "B9",
+      "from": "AI/Enemy_Test.action.root.ainb",
+      "add": [
+       {
+        "id": "9X",
+        "kind": "sequence",
+        "children": [
+         1
+        ]
+       }
+      ]
+     }
+    },
+    {
+     "kind": "tree",
+     "def": {
+      "id": "B10",
+      "from": "AI/Enemy_Test.action.root.ainb",
+      "add": {
+       "id": "X"
+      }
+     }
+    }
+   ],
+   "results": [
+    {
+     "result": "M86a1d645_Grow.action.root"
+    },
+    {
+     "error": "a tree's add[0] has a \"kind\" (sequence, simultaneous, selector.bool, selector.int, selector.random) or a \"class\" (one of the game's), not both"
+    },
+    {
+     "error": "a tree's add[1]: the id X is there twice"
+    },
+    {
+     "error": "a tree's add[0]'s \"children\" is { true: <node>, false: <node> }"
+    },
+    {
+     "error": "a tree's add[0]: a selector.int's children are its \"cases\" and \"default\""
+    },
+    {
+     "error": "a tree's add[0]: \"weights\" are a selector.random's"
+    },
+    {
+     "error": "a tree's add[0]'s children are nodes: an index, a name or id, or {\"command\": n}"
+    },
+    {
+     "error": "a tree's add[0]'s parameter P is a number, a bool, a string or [x, y, z]"
+    },
+    {
+     "error": "a tree's patch[0] has \"command\": the command's index, or its name"
+    },
+    {
+     "error": "a tree's add[0] has \"id\": a letter, then letters and digits, at most 24"
+    },
+    {
+     "error": "a tree's \"add\" is a list of at most 256 new nodes"
+    }
+   ],
+   "outputs": {
+    "trees/M86a1d645_Grow.action.root.json": {
+     "tree": 1,
+     "name": "M86a1d645_Grow.action.root",
+     "from": "AI/Enemy_Test.action.root.ainb",
+     "add": [
+      {
+       "id": "Wrap",
+       "kind": "sequence",
+       "children": [
+        "Do",
+        {
+         "command": 0
+        }
+       ]
+      },
+      {
+       "id": "Do",
+       "class": "OneShotTestDo",
+       "params": {
+        "EveryFrame": true
+       },
+       "inputs": {
+        "Speed": 2.5,
+        "Offset": [
+         0,
+         1,
+         0
+        ]
+       }
+      },
+      {
+       "id": "Pick",
+       "kind": "selector.bool",
+       "children": {
+        "true": "Do",
+        "false": 3
+       }
+      },
+      {
+       "id": "Cases",
+       "kind": "selector.int",
+       "cases": [
+        {
+         "is": 2,
+         "child": "Pick"
+        }
+       ],
+       "default": {
+        "command": "Root"
+       }
+      },
+      {
+       "id": "Dice",
+       "kind": "selector.random",
+       "children": [
+        "Cases",
+        1
+       ],
+       "weights": [
+        1,
+        2.5
+       ]
+      }
+     ],
+     "patch": [
+      {
+       "op": "root",
+       "command": 0,
+       "to": "Wrap"
+      },
+      {
+       "op": "link",
+       "node": 0,
+       "link": 1,
+       "to": "Dice"
+      }
+     ]
+    },
+    "plan.json": {
+     "content": 1,
+     "mod": "local/tree-nodes",
+     "decls": [
+      {
+       "kind": "tree",
+       "def": {
+        "id": "Grow",
+        "from": "AI/Enemy_Test.action.root.ainb",
+        "add": [
+         {
+          "id": "Wrap",
+          "kind": "sequence",
+          "children": [
+           "Do",
+           {
+            "command": 0
+           }
+          ]
+         },
+         {
+          "id": "Do",
+          "class": "OneShotTestDo",
+          "params": {
+           "EveryFrame": true
+          },
+          "inputs": {
+           "Speed": 2.5,
+           "Offset": [
+            0,
+            1,
+            0
+           ]
+          }
+         },
+         {
+          "id": "Pick",
+          "kind": "selector.bool",
+          "children": {
+           "true": "Do",
+           "false": 3
+          }
+         },
+         {
+          "id": "Cases",
+          "kind": "selector.int",
+          "cases": [
+           {
+            "is": 2,
+            "child": "Pick"
+           }
+          ],
+          "default": {
+           "command": "Root"
+          }
+         },
+         {
+          "id": "Dice",
+          "kind": "selector.random",
+          "children": [
+           "Cases",
+           1
+          ],
+          "weights": [
+           1,
+           2.5
+          ]
+         }
+        ],
+        "patch": [
+         {
+          "op": "root",
+          "command": 0,
+          "to": "Wrap"
+         },
+         {
+          "op": "link",
+          "node": 0,
+          "link": 1,
+          "to": "Dice"
+         }
+        ]
+       }
+      }
+     ]
+    }
+   }
+  },
+  {
+   "name": "skins: a copied actor's and an item's model with the mod's images as textures",
+   "mod": "local/red-cucco",
+   "game": {
+    "mals": [
+     "Mals/USen.Product.1.sarc.zs"
+    ],
+    "tables": {
+     "ActorInfo": "RSDB/ActorInfo.Product.1.rstbl.byml.zs",
+     "GameActorInfo": "RSDB/GameActorInfo.Product.1.rstbl.byml.zs"
+    }
+   },
+   "decls": [
+    {
+     "kind": "actor",
+     "def": {
+      "id": "RedCucco",
+      "from": "Animal_Cucco",
+      "skin": {
+       "Mt_Body_Animal_Cucco_Alb": "skins/red_body.png",
+       "Mt_Hair_Animal_Cucco_Alb": {
+        "file": "skins/red_hair.png",
+        "format": "rgba8"
+       }
+      },
+      "params": {
+       "ModelInfo": {
+        "DebugModelScale": 1.5
+       }
+      },
+      "rows": {
+       "ActorInfo": {
+        "ModelProjectName": "Ignored",
+        "CalcRadius": 2
+       }
+      }
+     }
+    },
+    {
+     "kind": "item",
+     "def": {
+      "id": "GoldRupee",
+      "from": "Obj_Rupee_Blue",
+      "skin": {
+       "Mt_Rupee_Alb.00": {
+        "file": "gold.png"
+       }
+      }
+     }
+    },
+    {
+     "kind": "model",
+     "def": {
+      "id": "RedCucco",
+      "file": "models/x.bfres.zs"
+     }
+    },
+    {
+     "kind": "model",
+     "def": {
+      "id": "Lamp",
+      "file": "models/lamp.bfres.zs"
+     }
+    },
+    {
+     "kind": "actor",
+     "def": {
+      "id": "Both",
+      "from": "Animal_Cucco",
+      "model": "Mf949833e_Lamp",
+      "skin": {
+       "A": "a.png"
+      }
+     }
+    },
+    {
+     "kind": "actor",
+     "def": {
+      "id": "Empty",
+      "from": "Animal_Cucco",
+      "skin": {}
+     }
+    },
+    {
+     "kind": "actor",
+     "def": {
+      "id": "BadName",
+      "from": "Animal_Cucco",
+      "skin": {
+       "Mt Body": "a.png"
+      }
+     }
+    },
+    {
+     "kind": "actor",
+     "def": {
+      "id": "Digits",
+      "from": "Animal_Cucco",
+      "skin": {
+       "123": "a.png"
+      }
+     }
+    },
+    {
+     "kind": "actor",
+     "def": {
+      "id": "NotPng",
+      "from": "Animal_Cucco",
+      "skin": {
+       "Mt_A": "a.jpg"
+      }
+     }
+    },
+    {
+     "kind": "actor",
+     "def": {
+      "id": "Up",
+      "from": "Animal_Cucco",
+      "skin": {
+       "Mt_A": "../a.png"
+      }
+     }
+    },
+    {
+     "kind": "actor",
+     "def": {
+      "id": "Fmt",
+      "from": "Animal_Cucco",
+      "skin": {
+       "Mt_A": {
+        "file": "a.png",
+        "format": "astc"
+       }
+      }
+     }
+    },
+    {
+     "kind": "actor",
+     "def": {
+      "id": "FmtNum",
+      "from": "Animal_Cucco",
+      "skin": {
+       "Mt_A": {
+        "file": "a.png",
+        "format": 7
+       }
+      }
+     }
+    },
+    {
+     "kind": "actor",
+     "def": {
+      "id": "More",
+      "from": "Animal_Cucco",
+      "skin": {
+       "Mt_A": {
+        "file": "a.png",
+        "size": 7
+       }
+      }
+     }
+    },
+    {
+     "kind": "actor",
+     "def": {
+      "id": "Lamp",
+      "from": "Animal_Cucco",
+      "skin": {
+       "Mt_A": "a.png"
+      }
+     }
+    }
+   ],
+   "results": [
+    {
+     "result": "Animal_Mf949833e_RedCucco"
+    },
+    {
+     "result": "Obj_Mf949833e_GoldRupee"
+    },
+    {
+     "error": "a model's name Mf949833e_RedCucco is the skin of this mod's actor RedCucco already: another id"
+    },
+    {
+     "result": "Mf949833e_Lamp"
+    },
+    {
+     "error": "an actor has a \"model\" or a \"skin\", not both"
+    },
+    {
+     "error": "an actor's \"skin\" is an object of 1 to 32 textures: { \"<texture name>\": \"<image>.png\" }"
+    },
+    {
+     "error": "an actor's skin: \"Mt Body\" is no texture's name (letters, digits, _ . and -)"
+    },
+    {
+     "error": "an actor's skin: \"123\" is no texture's name (letters, digits, _ . and -)"
+    },
+    {
+     "error": "an actor's skin of Mt_A is a .png file in the mod's folder, or { file, format }"
+    },
+    {
+     "error": "an actor's skin of Mt_A is a .png file in the mod's folder, or { file, format }"
+    },
+    {
+     "error": "an actor's skin of Mt_A: \"format\" is \"auto\", \"bc7\" or \"rgba8\""
+    },
+    {
+     "error": "an actor's skin of Mt_A: \"format\" is \"auto\", \"bc7\" or \"rgba8\""
+    },
+    {
+     "error": "a skin's texture has the field \"size\", which it does not take"
+    },
+    {
+     "error": "an actor's skin would be the model Mf949833e_Lamp, a model of this mod's: another id"
+    }
+   ],
+   "outputs": {
+    "patches/rows-ActorInfo.json": {
+     "description": "the content stage: new actors' rows",
+     "target": "RSDB/ActorInfo.Product.1.rstbl.byml.zs",
+     "rows": [
+      {
+       "op": "add",
+       "key": "Animal_Mf949833e_RedCucco",
+       "from": "Animal_Cucco",
+       "set": {
+        "ModelProjectName": "Mf949833e_RedCucco",
+        "CalcRadius": 2
+       }
+      },
+      {
+       "op": "add",
+       "key": "Obj_Mf949833e_GoldRupee",
+       "from": "Obj_Rupee_Blue",
+       "set": {
+        "ModelProjectName": "Mf949833e_GoldRupee"
+       }
+      }
+     ]
+    },
+    "patches/rows-GameActorInfo.json": {
+     "description": "the content stage: new actors' rows",
+     "target": "RSDB/GameActorInfo.Product.1.rstbl.byml.zs",
+     "rows": [
+      {
+       "op": "add",
+       "key": "Animal_Mf949833e_RedCucco",
+       "from": "Animal_Cucco"
+      },
+      {
+       "op": "add",
+       "key": "Obj_Mf949833e_GoldRupee",
+       "from": "Obj_Rupee_Blue"
+      }
+     ]
+    },
+    "packs/Animal_Mf949833e_RedCucco.txt": "longshot content pack 1\nname Animal_Mf949833e_RedCucco\nfrom Animal_Cucco\ncomponent ModelInfoRef packs/Animal_Mf949833e_RedCucco/ModelInfoRef.json\nskin-model Mf949833e_RedCucco\nskin Mt_Body_Animal_Cucco_Alb auto skins/Animal_Mf949833e_RedCucco/0.png\nskin Mt_Hair_Animal_Cucco_Alb rgba8 skins/Animal_Mf949833e_RedCucco/1.png\n",
+    "packs/Animal_Mf949833e_RedCucco/ModelInfoRef.json": {
+     "target": "component",
+     "ops": [
+      {
+       "op": "set",
+       "path": "ModelProjectName",
+       "value": "Mf949833e_RedCucco"
+      },
+      {
+       "op": "set",
+       "path": "DebugModelScale",
+       "value": 1.5
+      }
+     ]
+    },
+    "skins/Animal_Mf949833e_RedCucco/0.png": {
+     "from": "skins/red_body.png"
+    },
+    "skins/Animal_Mf949833e_RedCucco/1.png": {
+     "from": "skins/red_hair.png"
+    },
+    "packs/Obj_Mf949833e_GoldRupee.txt": "longshot content pack 1\nname Obj_Mf949833e_GoldRupee\nfrom Obj_Rupee_Blue\ncomponent ModelInfoRef packs/Obj_Mf949833e_GoldRupee/ModelInfoRef.json\nskin-model Mf949833e_GoldRupee\nskin Mt_Rupee_Alb.00 auto skins/Obj_Mf949833e_GoldRupee/0.png\n",
+    "packs/Obj_Mf949833e_GoldRupee/ModelInfoRef.json": {
+     "target": "component",
+     "ops": [
+      {
+       "op": "set",
+       "path": "ModelProjectName",
+       "value": "Mf949833e_GoldRupee"
+      }
+     ]
+    },
+    "skins/Obj_Mf949833e_GoldRupee/0.png": {
+     "from": "gold.png"
+    },
+    "romfs/Model/Mf949833e_Lamp.Mf949833e_Lamp.bfres.zs": {
+     "from": "models/lamp.bfres.zs"
+    },
+    "plan.json": {
+     "content": 1,
+     "mod": "local/red-cucco",
+     "decls": [
+      {
+       "kind": "actor",
+       "def": {
+        "id": "RedCucco",
+        "from": "Animal_Cucco",
+        "skin": {
+         "Mt_Body_Animal_Cucco_Alb": "skins/red_body.png",
+         "Mt_Hair_Animal_Cucco_Alb": {
+          "file": "skins/red_hair.png",
+          "format": "rgba8"
+         }
+        },
+        "params": {
+         "ModelInfo": {
+          "DebugModelScale": 1.5
+         }
+        },
+        "rows": {
+         "ActorInfo": {
+          "ModelProjectName": "Ignored",
+          "CalcRadius": 2
+         }
+        }
+       }
+      },
+      {
+       "kind": "item",
+       "def": {
+        "id": "GoldRupee",
+        "from": "Obj_Rupee_Blue",
+        "skin": {
+         "Mt_Rupee_Alb.00": {
+          "file": "gold.png"
+         }
+        }
+       }
+      },
+      {
+       "kind": "model",
+       "def": {
+        "id": "Lamp",
+        "file": "models/lamp.bfres.zs"
+       }
+      }
+     ]
+    }
+   }
+  },
+  {
+   "name": "a model of the mod's own with PNG textures made BNTX files, and their refusals",
+   "mod": "local/lamp",
+   "game": {
+    "mals": [
+     "Mals/USen.Product.1.sarc.zs"
+    ],
+    "tables": {
+     "ActorInfo": "RSDB/ActorInfo.Product.1.rstbl.byml.zs"
+    }
+   },
+   "decls": [
+    {
+     "kind": "model",
+     "def": {
+      "id": "Lamp",
+      "file": "models/lamp.bfres.zs",
+      "textures": [
+       "models/M4863c7db_Lamp_Alb.png",
+       {
+        "file": "models/M4863c7db_Lamp_Nrm.png",
+        "srgb": false
+       },
+       {
+        "file": "models/M4863c7db_Lamp_Emm.png",
+        "format": "rgba8"
+       },
+       "models/M4863c7db_Lamp_Old.bntx.zs"
+      ]
+     }
+    },
+    {
+     "kind": "actor",
+     "def": {
+      "id": "Lamp",
+      "from": "Obj_Lamp",
+      "model": "M4863c7db_Lamp"
+     }
+    },
+    {
+     "kind": "model",
+     "def": {
+      "id": "A",
+      "file": "a.bfres.zs",
+      "textures": [
+       {
+        "file": "models/M4863c7db_A.bntx.zs"
+       }
+      ]
+     }
+    },
+    {
+     "kind": "model",
+     "def": {
+      "id": "B",
+      "file": "a.bfres.zs",
+      "textures": [
+       "models/Lamp_Alb.png"
+      ]
+     }
+    },
+    {
+     "kind": "model",
+     "def": {
+      "id": "C",
+      "file": "a.bfres.zs",
+      "textures": [
+       {
+        "file": "M4863c7db_C.png",
+        "format": "astc"
+       }
+      ]
+     }
+    },
+    {
+     "kind": "model",
+     "def": {
+      "id": "D",
+      "file": "a.bfres.zs",
+      "textures": [
+       {
+        "file": "M4863c7db_D.png",
+        "srgb": "yes"
+       }
+      ]
+     }
+    },
+    {
+     "kind": "model",
+     "def": {
+      "id": "E",
+      "file": "a.bfres.zs",
+      "textures": [
+       "x/M4863c7db_E.png",
+       "y/M4863c7db_E.bntx.zs"
+      ]
+     }
+    },
+    {
+     "kind": "model",
+     "def": {
+      "id": "F",
+      "file": "a.bfres.zs",
+      "textures": [
+       {
+        "file": "M4863c7db_F.png",
+        "mips": 0
+       }
+      ]
+     }
+    },
+    {
+     "kind": "model",
+     "def": {
+      "id": "G",
+      "file": "a.bfres.zs",
+      "textures": [
+       "M4863c7db_G.jpg"
+      ]
+     }
+    }
+   ],
+   "results": [
+    {
+     "result": "M4863c7db_Lamp"
+    },
+    {
+     "result": "Obj_M4863c7db_Lamp"
+    },
+    {
+     "error": "a model's textures are .bntx.zs files in the mod's folder, or .png images"
+    },
+    {
+     "error": "a model's texture file is named M4863c7db_<name>.png, so it is no game texture and no other mod's (\"Lamp_Alb.png\")"
+    },
+    {
+     "error": "a model's texture M4863c7db_C.png: \"format\" is \"bc7\" or \"rgba8\""
+    },
+    {
+     "error": "a model's texture M4863c7db_D.png: \"srgb\" is true (colour) or false (data: normals, masks)"
+    },
+    {
+     "error": "a model names the texture M4863c7db_E twice"
+    },
+    {
+     "error": "a model's texture has the field \"mips\", which it does not take"
+    },
+    {
+     "error": "a model's textures are .bntx.zs files in the mod's folder, or .png images"
+    }
+   ],
+   "outputs": {
+    "patches/rows-ActorInfo.json": {
+     "description": "the content stage: new actors' rows",
+     "target": "RSDB/ActorInfo.Product.1.rstbl.byml.zs",
+     "rows": [
+      {
+       "op": "add",
+       "key": "Obj_M4863c7db_Lamp",
+       "from": "Obj_Lamp",
+       "set": {
+        "ModelProjectName": "M4863c7db_Lamp",
+        "FmdbName": "M4863c7db_Lamp"
+       }
+      }
+     ]
+    },
+    "packs/Obj_M4863c7db_Lamp.txt": "longshot content pack 1\nname Obj_M4863c7db_Lamp\nfrom Obj_Lamp\ncomponent ModelInfoRef packs/Obj_M4863c7db_Lamp/ModelInfoRef.json\nmodel M4863c7db_Lamp M4863c7db_Lamp\n",
+    "packs/Obj_M4863c7db_Lamp/ModelInfoRef.json": {
+     "target": "component",
+     "ops": [
+      {
+       "op": "set",
+       "path": "ModelProjectName",
+       "value": "M4863c7db_Lamp"
+      },
+      {
+       "op": "set",
+       "path": "FmdbName",
+       "value": "M4863c7db_Lamp"
+      }
+     ]
+    },
+    "romfs/Model/M4863c7db_Lamp.M4863c7db_Lamp.bfres.zs": {
+     "from": "models/lamp.bfres.zs"
+    },
+    "romfs/Tex/M4863c7db_Lamp_Alb.bntx.zs": {
+     "from": "bntx:bc7-srgb:models/M4863c7db_Lamp_Alb.png"
+    },
+    "romfs/Tex/M4863c7db_Lamp_Nrm.bntx.zs": {
+     "from": "bntx:bc7-unorm:models/M4863c7db_Lamp_Nrm.png"
+    },
+    "romfs/Tex/M4863c7db_Lamp_Emm.bntx.zs": {
+     "from": "bntx:rgba8-srgb:models/M4863c7db_Lamp_Emm.png"
+    },
+    "romfs/Tex/M4863c7db_Lamp_Old.bntx.zs": {
+     "from": "models/M4863c7db_Lamp_Old.bntx.zs"
+    },
+    "plan.json": {
+     "content": 1,
+     "mod": "local/lamp",
+     "decls": [
+      {
+       "kind": "model",
+       "def": {
+        "id": "Lamp",
+        "file": "models/lamp.bfres.zs",
+        "textures": [
+         "models/M4863c7db_Lamp_Alb.png",
+         {
+          "file": "models/M4863c7db_Lamp_Nrm.png",
+          "srgb": false
+         },
+         {
+          "file": "models/M4863c7db_Lamp_Emm.png",
+          "format": "rgba8"
+         },
+         "models/M4863c7db_Lamp_Old.bntx.zs"
+        ]
+       }
+      },
+      {
+       "kind": "actor",
+       "def": {
+        "id": "Lamp",
+        "from": "Obj_Lamp",
+        "model": "M4863c7db_Lamp"
+       }
+      }
+     ]
+    }
+   }
+  },
+  {
+   "name": "animations of the mod's in a copied actor's AnimationResources, and their refusals",
+   "mod": "local/dancing-cucco",
+   "game": {
+    "mals": [
+     "Mals/USen.Product.1.sarc.zs"
+    ],
+    "tables": {}
+   },
+   "decls": [
+    {
+     "kind": "actor",
+     "def": {
+      "id": "Dancer",
+      "from": "Animal_Cucco",
+      "animations": [
+       "anims/dance.anim.bfres",
+       {
+        "file": "anims/wait.anim.bfres.zs",
+        "order": "last"
+       },
+       {
+        "file": "anims/hop.anim.bfres",
+        "order": "first"
+       }
+      ]
+     }
+    },
+    {
+     "kind": "actor",
+     "def": {
+      "id": "Many",
+      "from": "Animal_Cucco",
+      "animations": []
+     }
+    },
+    {
+     "kind": "actor",
+     "def": {
+      "id": "Both",
+      "from": "Animal_Cucco",
+      "components": {
+       "Animation": {
+        "X": 1
+       }
+      },
+      "animations": [
+       "a.anim.bfres"
+      ]
+     }
+    },
+    {
+     "kind": "actor",
+     "def": {
+      "id": "Ext",
+      "from": "Animal_Cucco",
+      "animations": [
+       "a.bfres"
+      ]
+     }
+    },
+    {
+     "kind": "actor",
+     "def": {
+      "id": "Ord",
+      "from": "Animal_Cucco",
+      "animations": [
+       {
+        "file": "a.anim.bfres",
+        "order": "middle"
+       }
+      ]
+     }
+    },
+    {
+     "kind": "actor",
+     "def": {
+      "id": "Fld",
+      "from": "Animal_Cucco",
+      "animations": [
+       {
+        "file": "a.anim.bfres",
+        "loop": true
+       }
+      ]
+     }
+    }
+   ],
+   "results": [
+    {
+     "result": "Animal_M14cee539_Dancer"
+    },
+    {
+     "error": "an actor's \"animations\" is a list of 1 to 8 animation files"
+    },
+    {
+     "error": "an actor changes its Animation component and has \"animations\""
+    },
+    {
+     "error": "an actor's animations are .anim.bfres (or .anim.bfres.zs) files in the mod's folder, or { file, order }"
+    },
+    {
+     "error": "an actor's animation a.anim.bfres: \"order\" is \"first\" (before the game's) or \"last\""
+    },
+    {
+     "error": "an animation has the field \"loop\", which it does not take"
+    }
+   ],
+   "outputs": {
+    "packs/Animal_M14cee539_Dancer.txt": "longshot content pack 1\nname Animal_M14cee539_Dancer\nfrom Animal_Cucco\ncomponent AnimationRef packs/Animal_M14cee539_Dancer/AnimationRef.json\nanim Model/M14cee539_Dancer_A0.anim.bfres.zs\nanim Model/M14cee539_Dancer_A1.anim.bfres.zs\nanim Model/M14cee539_Dancer_A2.anim.bfres.zs\n",
+    "packs/Animal_M14cee539_Dancer/AnimationRef.json": {
+     "target": "component",
+     "ops": [
+      {
+       "op": "add",
+       "path": "AnimationResources/0",
+       "value": {
+        "ModelProjectName": "M14cee539_Dancer_A0"
+       }
+      },
+      {
+       "op": "add",
+       "path": "AnimationResources/-",
+       "value": {
+        "ModelProjectName": "M14cee539_Dancer_A1"
+       }
+      },
+      {
+       "op": "add",
+       "path": "AnimationResources/1",
+       "value": {
+        "ModelProjectName": "M14cee539_Dancer_A2"
+       }
+      }
+     ]
+    },
+    "romfs/Model/M14cee539_Dancer_A0.anim.bfres.zs": {
+     "from": "zs:anims/dance.anim.bfres"
+    },
+    "romfs/Model/M14cee539_Dancer_A1.anim.bfres.zs": {
+     "from": "anims/wait.anim.bfres.zs"
+    },
+    "romfs/Model/M14cee539_Dancer_A2.anim.bfres.zs": {
+     "from": "zs:anims/hop.anim.bfres"
+    },
+    "plan.json": {
+     "content": 1,
+     "mod": "local/dancing-cucco",
+     "decls": [
+      {
+       "kind": "actor",
+       "def": {
+        "id": "Dancer",
+        "from": "Animal_Cucco",
+        "animations": [
+         "anims/dance.anim.bfres",
+         {
+          "file": "anims/wait.anim.bfres.zs",
+          "order": "last"
+         },
+         {
+          "file": "anims/hop.anim.bfres",
+          "order": "first"
+         }
+        ]
+       }
+      }
+     ]
+    }
+   }
+  }
+ ]
+}

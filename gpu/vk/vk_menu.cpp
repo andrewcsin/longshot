@@ -43,6 +43,7 @@
 #include "oot_cheat_items.h"
 #include "vk_progress.h"   // (StartupView, version_text: the start-up screen)
 #include "vk_imgui.h"   // (the renderer's side of the overlay: begin, fonts, logo, record)
+#include "vk_modui.h"   // (script mods' UI: its HUD and windows under the menu, its input before the menu's)
 #include "vk_ui.h"
 #include "vk_menu_keys.h"   // (which gamepad buttons confirm and go back: those A and B are bound to)         // (how it looks: Dear ImGui, vk_imgui.h)
 #include "vk_dlss.h"
@@ -816,6 +817,75 @@ namespace mr = menu_restart;
 mr::State restart_state;
 int mods_slot = -1;   // (hookshot: the Mods tab's slot in restart_state: its order and switches)
 bool can_mods();      // (the Mods tab, below: whether the host has mods' functions)
+// (the mods as the game started with them, for the restart texts: written once by mods_keep_start, in restart_init, before any
+// frame is drawn or the control bridge sets a row; only read after that, as restart_state.start is)
+std::vector<mr::Mod> mods_start;
+bool mods_start_known = false;
+/// (a version 45 host) Whether mod i, as it is switched now, has code a restart does not switch: its ExeFS patches or code
+/// modules go in or out at the next build of the game, not at the restart. An older host: never said
+bool mod_needs_build(int i) { return host && host->version >= 45 && host->mod_build && host->mod_build(i); }
+/// (a version 45 host) Whether mod i's switch takes effect at once: a script mod with nothing a start makes, started or
+/// stopped while the game runs. An older host, and every other mod: at the next start
+bool mod_live(int i) { return host && host->version >= 45 && host->mod_live && host->mod_live(i); }
+/// (longshot) The mods as the player reads them, in the list's order. ids: what the host calls each (mod_info's name: a manifest
+/// mod's id, an emulator mod's folder name), what the menu matches a mod by. names: a manifest mod's name (its page's, a version
+/// 37 host's MkwVkModPage.name: the id when its mod.json names none or cannot be read), an emulator mod's folder name. shown: the
+/// name, followed by the id ("Twins (local/a)") where another mod on the list has the same name, so the two can be told
+/// apart: the list, the help, the restart texts. A mod's page title is its name, its id beside it
+struct ModNames {
+    std::vector<std::string> ids, names, shown;
+};
+ModNames mod_names() {
+    ModNames out;
+    const char *n, *d, *o;
+    int e;
+    for (int i = 0; can_mods() && host->mod_info(i, &n, &d, &o, &e); i++) {
+        out.ids.push_back(n);
+        MkwVkModPage pg{};
+        const bool page = host->version >= 45 && host->mod_page && host->mod_page(i, &pg) && pg.name && *pg.name;
+        out.names.push_back(page ? pg.name : out.ids.back());
+    }
+    out.shown = out.names;
+    for (size_t i = 0; i < out.names.size(); i++)
+        for (size_t j = 0; j < out.names.size() && out.names[i] != out.ids[i]; j++)
+            if (j != i && out.names[j] == out.names[i]) {
+                out.shown[i] = out.names[i] + " (" + out.ids[i] + ")";
+                break;
+            }
+    return out;
+}
+/// The mod the host calls id as the player reads it (ModNames.shown); id itself for one not on the list
+std::string mod_shown(const ModNames& m, const char* id) {
+    for (size_t i = 0; id && i < m.ids.size(); i++)
+        if (m.ids[i] == id) return m.shown[i];
+    return id ? id : "";
+}
+/// The mods as the Mods tab has them now, in the list's order (their texts' labels: ModNames.shown)
+std::vector<mr::Mod> mods_now() {
+    std::vector<mr::Mod> out;
+    const ModNames names = mod_names();
+    const char *n, *d, *o;
+    int e;
+    for (int i = 0; i < (int)names.ids.size() && host->mod_info(i, &n, &d, &o, &e); i++)
+        out.push_back({n, e != 0, mod_needs_build(i), mod_live(i), names.ids[i] == n ? names.shown[i] : std::string(n)});
+    return out;
+}
+/// Keeps the mods as the game started with them: the restart line and question name what differs from them. Once, from
+/// restart_init (menu_init): host/hos_main.c ran hos_mods_init before hos_display_start, so the list is whole, and nothing has
+/// switched a mod yet (should the host say otherwise, the texts say "the mods"). Not from restart_values: it runs on the draw
+/// path (restart_pending, without menu_mu) and on the control bridge's thread (set_row), and two of them at once would both
+/// write mods_start and call mod_info, which rewrites the host's notes
+void mods_keep_start() {
+    if (mods_start_known || !can_mods() || host->mods_changed()) return;
+    mods_start = mods_now(), mods_start_known = true;
+}
+/// Whether the mod of this name is switched otherwise than the game started with (its line's mark, as a changed row's). A
+/// mod whose switch takes effect at once never waits for a restart
+bool mod_switched(const char* name, bool on) {
+    for (const mr::Mod& m : mods_start)
+        if (m.name == name) return !m.live && m.on != on;
+    return false;
+}
 int restart_slot[kMaxRows];          // (a row's slot in restart_state, -1 none)
 const char* restart_names[mr::kMax];
 /// (longshot) A row's value as a restart compares it: the Output resolution's size itself, so another size of the player's own
@@ -837,6 +907,7 @@ void restart_init() {
     }
     mods_slot = restart_state.add(0);   // (hookshot: the Mods tab's order and switches, 0 as the game started)
     if (mods_slot >= 0) restart_names[mods_slot] = "the mods";
+    mods_keep_start();   // (the mods' switches and order at the start, by name: before any draw or the bridge reads them)
 }
 int restart_slot_of(const Row& r) { return restart_slot[&r - &rows[0]]; }
 /// A row that takes a restart, changed from what the game started with (a row past menu_restart.h's kMax has no slot: never)
@@ -864,14 +935,56 @@ bool restart_ask() {
     restart_values(now);
     return app_window() && restart_state.ask(now);
 }
-/// The rows' names in the menu's language, for the restart line and question
-const char* const* tr_names() {
-    static const char* t[mr::kMax];
-    for (int i = 0; i < restart_state.n; i++) t[i] = i18n::tr(restart_names[i]);
+/// What a restart would apply, in the menu's language, for the restart line and question: the changed rows by name, the
+/// mods switched ("<name> (Off)"; "<name> (On, its code needs a build)" for a code mod whose patches or modules are not
+/// built in yet, or are built in for good: the restart applies its files, a build its code) and whether their order changed
+/// (menu_restart.h mod_changes). A mod whose warning waits is off and not switched: not here until it is accepted (On)
+struct RestartTexts {
+    unsigned all = 0;            // (restart_pending: a bit a slot; 0 nothing waits)
+    std::vector<std::string> rows;
+    mr::ModChanges mods;
+    bool mods_unknown = false;   // (the mods changed, and what the game started with is not known: "the mods")
+};
+/// (once a frame where it is drawn: mods_now asks the host for every mod)
+RestartTexts restart_texts() {
+    RestartTexts t;
+    const unsigned all = t.all = restart_pending();
+    for (int i = 0; i < restart_state.n; i++) {
+        if (!((all >> i) & 1)) continue;
+        if (i != mods_slot) {
+            t.rows.push_back(i18n::tr(restart_names[i]));
+            continue;
+        }
+        if (mods_start_known)
+            t.mods = mr::mod_changes(mods_start, mods_now(), i18n::tr("On"), i18n::tr("Off"), i18n::tr("its code needs a build"));
+        t.mods_unknown = t.mods.switched.empty() && !t.mods.moved;
+    }
     return t;
 }
-std::string restart_list(const char* last) {
-    return mr::names(tr_names(), restart_state.n, restart_pending(), ", ", last);
+/// A count with its word in the menu's language, by i18n::plural's form: one, other, and many (the form Russian and Polish
+/// take for 5 and up, never asked in English). A many form with no translation yet is shown as other, never as its key
+std::string counted_text(int n, const char* one, const char* other, const char* many) {
+    const int form = i18n::plural(n);
+    const char* word = i18n::tr(form == 0 ? one : form == 1 ? other : many);
+    if (form == 2 && !strcmp(word, many)) word = i18n::tr(other);
+    return std::to_string(n) + word;
+}
+/// "1 setting", "3 settings"; "1 mod", "2 mods" (the Mods tab's texts have no translations yet: their many form falls back)
+std::string counted_settings(int n) { return counted_text(n, " setting", " settings", " settings (many)"); }
+std::string counted_mods(int n) { return counted_text(n, " mod", " mods", " mods (many)"); }
+/// The mods counted for the line, with those whose code waits for a build: "2 mods", "2 mods (1 needs a build)"
+std::string counted_mods(const mr::ModChanges& m) {
+    std::string s = counted_mods((int)m.switched.size());
+    if (m.build) s += " (" + counted_text(m.build, " needs a build", " need a build", " need a build (many)") + ")";
+    return s;
+}
+/// Everything a restart would apply, a text each: the rows, the mods switched, the order (the question's list, the log)
+std::vector<std::string> restart_all(const RestartTexts& t) {
+    std::vector<std::string> out = t.rows;
+    out.insert(out.end(), t.mods.switched.begin(), t.mods.switched.end());
+    if (t.mods.moved) out.push_back(i18n::tr("the mods' order"));
+    if (t.mods_unknown) out.push_back(i18n::tr(restart_names[mods_slot]));
+    return out;
 }
 int ask_sel = 0;   // (the safe answer is first in both confirmation dialogs)
 int output_preview_countdown{};
@@ -1011,7 +1124,7 @@ void save() {
     // (one writer at a time: the present's thread, the game's (menu_option_set) and the control bridge's, menu_setting_set)
     std::lock_guard lk(options_save_mu);
     // (longshot) the lines that are not the menu's are kept: the controls, pad_ and key_ (host/nn_hid.c), and their toggle_ flags
-    // (and every other line the menu does not write, such as discord_app_id=: they were dropped at the next save)
+    // (and every other line the menu does not write, such as a line an older build wrote: they were dropped at the next save)
     std::string kept, others;
     if (FILE* f = fopen(ini_path().c_str(), "r")) {
         char line[4096];
@@ -2094,23 +2207,17 @@ void text_cell(ui::Ctx& c, ImVec2 a, ImVec2 b, const TextField& f, bool sel, boo
     }
     if (sel) value_glow(c, a, b);
 }
-/// "Restart needed: " and the pending rows, on one line of width: the last ones as "and N more" when they do not fit
-std::string restart_line(ui::Ctx& c, float px, float width) {
-    const unsigned all = restart_pending();
+/// "Restart needed: " and what waits for it (t: restart_texts, the caller's of this frame), on one line of width: the rows
+/// changed by name (the last ones as "and N more", or all as "N settings", when they do not fit), then the mods as a group:
+/// one mod's switch or the order by name ("Randomizer (On, its code needs a build)"), more of them counted, "2 mods" or "2 mods
+/// (1 needs a build)", the order after them when it changed too (menu_restart.h mods_part, line_forms: the first form that fits)
+std::string restart_line(ui::Ctx& c, const RestartTexts& t, float px, float width) {
+    mr::ModsPart part = mr::mods_part(t.mods, counted_mods(t.mods), i18n::tr("the mods' order"));
+    if (t.mods_unknown) part.named = i18n::tr(restart_names[mods_slot]);
     std::string line;
-    for (int keep = restart_state.n; keep >= 0; keep--) {   // (the first `keep` pending rows by name)
-        unsigned shown = 0;
-        int named = 0, more = 0;
-        for (int i = 0; i < restart_state.n; i++)
-            if ((all >> i) & 1) (named < keep ? (shown |= 1u << i, named++) : more++);
-        const char* names[mr::kMax];
-        for (int i = 0; i < restart_state.n; i++) names[i] = i18n::tr(restart_names[i]);
-        line = i18n::tr("Restart needed: ") + mr::names(names, restart_state.n, shown);
-        if (more) {   // (" settings (many)": the form Russian and Polish take for 5 and up, i18n::plural; never asked in English)
-            const int form = i18n::plural(more);
-            line += std::string(named ? i18n::tr(" and ") : "") + std::to_string(more) +
-                    i18n::tr(named ? " more" : form == 0 ? " setting" : form == 1 ? " settings" : " settings (many)");
-        }
+    for (const std::string& form : mr::line_forms(t.rows, t.rows.empty() ? "" : counted_settings((int)t.rows.size()), part.named,
+                                                  part.counted, i18n::tr(" and "), i18n::tr(" more"))) {
+        line = i18n::tr("Restart needed: ") + form;
         if (ui::size_of(c.f.strong, px, line.c_str()).x <= width) break;
     }
     return line;
@@ -2415,10 +2522,22 @@ void row_value_cell(ui::Ctx& c, const Row& r, ImVec2 va, ImVec2 vb, bool selecte
     }
 }
 
-// ---- the Mods tab: the mods of the mods folder (host/mods.c), in their order, each on or off, and the cheats of those
-// that were on at the start (host/cheats.c). Shown only when there are mods. Left and Right (or a click on a half) switch the
-// selected one; Enter picks a mod up, Up and Down move it, Enter or Esc puts it down. The order and the mods' switches apply at the
-// next start (the restart question names them); a cheat's switch at once.
+// ---- the Mods tab: the list of the mods folder's mods (host/mods.c), in their order, a line each with its name and what it
+// is doing, and a page for each mod, which its line opens (Enter, or a click). Shown only when there are mods.
+// - The list: the system mods under Built in, the player's under Your mods, and Restart now under them while a switch waits
+//   for a restart. A mod picked up from its page's Move in the list is moved here: Up and Down a place, Enter or Esc put it
+//   down.
+// - A mod's page: its switch first (Left and Right, a click on a half, or Enter), then its Permissions line, which opens a
+//   page of its own, then its declared settings, its own settings page and its cheats (those of a mod that was on at the
+//   start, host/cheats.c), then what it has: its version, its state, its files, its notes, Start again for a script mod
+//   stopped by its faults, Reload in dev mode, and Move in the list.
+// - Its Permissions: each with what it lets the mod do and its risk, an optional one switched there.
+// - Back (Esc, the pad's back button, a right click: mods_back) goes up a page, to the line it was opened from; on the list
+//   it closes the menu, as on every tab.
+// The order and the mods' switches apply at the next start (the restart question names them, and Restart now offers it); a
+// cheat's switch at once, and (version 45) a script mod's switch at once too: started or stopped while the game runs
+// (mod_live), Off for one that running mods need asked again first (they stop with it), and one stopped by its faults
+// started again from its Start again line.
 bool can_mods() {
     return host && host->version >= 35 && host->mod_info && host->mod_edit && host->mods_changed && host->cheat_info && host->cheat_set;
 }
@@ -2428,25 +2547,176 @@ bool mods_present() {
     return can_mods() && host->mod_info(0, &n, &d, &o, &e);
 }
 bool tab_shown(int t) { return t != TAB_MODS || mods_present(); }
+// (longshot, version 45) script mods switched while the game runs: a library's dependents named before it is turned off,
+// and a mod stopped by its faults started again from its page
+bool can_mod_live() {
+    return can_mods() && host->version >= 45 && host->mod_live && host->mod_dependents && host->mod_restart;
+}
+bool mods_restart_offer();   // (below the tab's keys: a switch that waits for a restart, and a window the game can restart)
+void mods_restart_now();     // (below: the restart question's Restart now, menu_restart_game)
+// (longshot, version 45) a script mod's page lines: its declared settings and its permissions (gpu/vk/modpage.h: the host's
+// loader of script mods), the line that opens its own settings page when it mounted one (vk_modui.h modui_draw_settings), and
+// when it mounted a debug page, the key that opens it (the host's row, MKWVK_MOD_SETTING_DEBUG_KEY) and the Debug line
+bool can_mod_pages() {
+    return can_mods() && host->version >= 45 && host->mod_page && host->mod_setting && host->mod_setting_set &&
+           host->mod_permission && host->mod_permission_set;
+}
 struct ModLine {
-    char kind;   // 'm' a mod (index: its place), 'h' the heading over a mod's cheats, 's' a cheat file's own heading, 'c' a cheat
-    int index;   // (the cheat's, for 'h', 's' and 'c')
+    char kind;   // the list (index: the mod's place): 'm' a mod, 'b' the heading over the system mods ("Built in"), 'u' the one
+                 // over the player's own after them, 'S' Safe start's line (HOS_NO_MODS), 'R' Restart now, under the mods
+                 // while a switch waits for a restart (version 45).
+                 // A mod's page (index: the mod's place): 't' its title, 'e' its switch, 'p' its Permissions line (opens
+                 // them), 'g' the heading over its settings, 'v' a setting (sub: its k), 'P' its own settings page, 'h' the
+                 // heading over its cheats, 's' a cheat file's own heading and 'c' a cheat (index: the cheat's), 'a' the
+                 // heading over what it has, 'i' a line of that (sub: MOD_INFO_*), 'x' Start again (a script mod stopped by
+                 // its faults), 'M' Move in the list, 'D' Debug (its debug page: opens it), the last.
+                 // Its Permissions (index: the mod's place): 't' the title, 'q' a permission (sub: its k)
+    int index;
+    int sub = 0;
 };
+enum { MODS_LIST, MODS_PAGE, MODS_PERMS };   // (the Mods tab's pages: the list, a mod's page, its Permissions)
+int mods_view = MODS_LIST;
+int mods_view_mod = -1;       // (the mod whose page, or Permissions, is open: its place)
+std::string mods_view_name;   // (its name: found again by it should its place change)
+int mods_page_open = -1;        // (the mod whose own settings page is shown in the tab's rows' place: its place; -1 none)
+float mods_page_scroll = 0;     // (its scroll, virtual px)
+bool mods_listening = false;    // (a keybind's line waits for a key)
+enum { MOD_INFO_VERSION, MOD_INFO_STATE, MOD_INFO_HAS, MOD_INFO_NOTES, MOD_INFO_N };   // (the 'i' lines, in their order)
+bool mods_has_page(const char* id);   // (below: vk_modui.h's modui_has_settings)
+bool mods_has_debug(const char* id);  // (below: vk_modui.h's modui_has_debug)
+void mods_open_debug(int i);          // (below: its debug page opened, over the game, the menu closed: modui_open_debug)
+/// (longshot) a system mod's name (its id, "system/<name>": only the host's loader gives one, assets/modding/docs/system-mods.md)
+bool mod_is_system(const char* name) { return name && !strncmp(name, "system/", 7); }
+bool mod_is_system_line(const struct ModLine& l) {
+    const char *n = "", *d, *o;
+    int e;
+    return l.kind == 'm' && host->mod_info(l.index, &n, &d, &o, &e) && mod_is_system(n);
+}
+/// The line of mod i (its place), or -1
+int mod_line_of(const std::vector<struct ModLine>& lines, int i) {
+    for (int k = 0; k < (int)lines.size(); k++)
+        if (lines[k].kind == 'm' && lines[k].index == i) return k;
+    return -1;
+}
+/// Line `sub` of what mod i has (MOD_INFO_*): its label and its text; false when it has nothing to say there
+bool mod_info_line(int i, int sub, std::string& label, std::string& text) {
+    const char *n, *d = "", *o = "";
+    int e;
+    if (!host->mod_info(i, &n, &d, &o, &e)) return false;
+    MkwVkModPage pg{};
+    const bool page = can_mod_pages() && host->mod_page(i, &pg);
+    switch (sub) {
+    case MOD_INFO_VERSION:
+        if (!page || !pg.version || !*pg.version) return false;
+        label = "Version", text = pg.version;
+        if (pg.author && *pg.author) text += std::string(", by ") + pg.author;
+        return true;
+    case MOD_INFO_STATE:
+        if (!page || !pg.state || !*pg.state) return false;
+        label = "State", text = pg.state;
+        return true;
+    case MOD_INFO_HAS: label = "Has", text = *d ? d : "Nothing Longshot uses."; return true;
+    case MOD_INFO_NOTES:
+        if (!*o) return false;
+        label = "Notes", text = o;
+        return true;
+    default: return false;
+    }
+}
+/// The page that is open still has its mod, found again by its name should its place have changed; the list when it went
+bool mods_view_valid() {
+    if (mods_view == MODS_LIST) return false;
+    const char *n, *d, *o;
+    int e;
+    if (host->mod_info(mods_view_mod, &n, &d, &o, &e) && mods_view_name == n) return true;
+    for (int i = 0; host->mod_info(i, &n, &d, &o, &e); i++)
+        if (mods_view_name == n) return mods_view_mod = i, true;
+    mods_view = MODS_LIST, mods_view_mod = -1, mods_page_open = -1;
+    return false;
+}
+void mods_page_tick(const ModLine& l, const bool* press, bool& changed);   // (below: a page line's keys)
+/// The lines of the page that is open: the list, a mod's page or its Permissions
 std::vector<ModLine> mod_lines() {
     std::vector<ModLine> out;
     if (!can_mods()) return out;
-    const char *n, *d, *o, *mod, *last = nullptr;
+    const char *n, *d, *o, *mod;
     int e, kind, on;
-    for (int i = 0; host->mod_info(i, &n, &d, &o, &e); i++) out.push_back({'m', i});
-    for (int j = 0; host->cheat_info(j, &n, &mod, &o, &kind, &on); j++) {
-        if (!last || strcmp(last, mod)) out.push_back({'h', j}), last = mod;
-        out.push_back({kind == MKWVK_CHEAT_HEADING ? 's' : 'c', j});
+    if (mods_view_valid()) {
+        const int i = mods_view_mod;
+        MkwVkModPage pg{};
+        const bool page = can_mod_pages() && host->mod_page(i, &pg);
+        out.push_back({'t', i});
+        if (mods_view == MODS_PERMS) {
+            for (int k = 0; page && k < pg.permissions; k++) out.push_back({'q', i, k});
+            return out;
+        }
+        out.push_back({'e', i});
+        if (page && pg.permissions > 0) out.push_back({'p', i});
+        const bool own_page = page && pg.id && mods_has_page(pg.id);
+        const bool debug_page = page && pg.id && mods_has_debug(pg.id);   // (a debug page: its key's row, and the Debug line)
+        const bool can_restart = page && can_mod_live() && pg.can_restart;
+        if (page && (pg.settings > 0 || own_page || debug_page)) {
+            out.push_back({'g', i});
+            for (int k = 0; k < pg.settings; k++) out.push_back({'v', i, k});
+            if (debug_page) out.push_back({'v', i, MKWVK_MOD_SETTING_DEBUG_KEY});
+            if (own_page) out.push_back({'P', i});
+        }
+        std::string name = host->mod_info(i, &n, &d, &o, &e) ? n : "";
+        bool cheats = false;   // (its cheats: those of the mods that were on at the start, by the mod's name)
+        for (int j = 0; host->cheat_info(j, &n, &mod, &o, &kind, &on); j++) {
+            if (name != mod) continue;
+            if (!cheats) out.push_back({'h', j}), cheats = true;
+            out.push_back({kind == MKWVK_CHEAT_HEADING ? 's' : 'c', j});
+        }
+        out.push_back({'a', i});
+        std::string label, text;
+        for (int s = 0; s < MOD_INFO_N; s++)
+            if (mod_info_line(i, s, label, text)) out.push_back({'i', i, s});
+        if (can_restart) out.push_back({'x', i});
+        if (!mod_is_system(name.c_str())) out.push_back({'M', i});
+        if (debug_page) out.push_back({'D', i});
+        return out;
     }
+    // (longshot) the system mods, first in the host's list (assets/modding/docs/system-mods.md), under "Built in", the player's own
+    // under a heading of theirs after them; with no system mod, no heading
+    const char* safe = getenv("HOS_NO_MODS");
+    if (safe && *safe && strcmp(safe, "0")) out.push_back({'S', 0});   // (Safe start: the player's mods are not loaded)
+    bool system_seen = false;
+    for (int i = 0; host->mod_info(i, &n, &d, &o, &e); i++) {
+        const bool sys = mod_is_system(n);
+        if (sys && !system_seen) out.push_back({'b', 0}), system_seen = true;
+        else if (!sys && system_seen && (out.back().kind == 'm' && mod_is_system_line(out.back()))) out.push_back({'u', 0});
+        out.push_back({'m', i});
+    }
+    if (mods_restart_offer()) out.push_back({'R', 0});
     return out;
 }
-bool mod_line_chosen(const ModLine& l) { return l.kind == 'm' || l.kind == 'c'; }
-int mods_sel = 0;     // (the selected line: a mod or a cheat)
+bool mod_line_chosen(const ModLine& l) { return strchr("mSRepvPcixLMqD", l.kind) != nullptr && l.kind; }
+/// The list's words for a mod (std only): on or off, a fault, what waits for a restart or a build, and the unsafe mark
+std::string mod_status_text(bool on, int status, bool faulted, bool switched, bool build, bool unsafe) {
+    std::string s = faulted ? "Faulted"
+                   : !on ? "Off"
+                   : status == MKWVK_MOD_STATUS_WAITING ? "On, waits for permissions"
+                   : status == MKWVK_MOD_STATUS_NOT_LOADED || status == MKWVK_MOD_STATUS_CANNOT ? "On, not loaded"
+                                                                                                 : "On";
+    if (switched) s += build ? ", needs a rebuild" : ", waits for restart";
+    if (unsafe) s += ", unsafe";
+    return s;
+}
+int mods_sel = 0;     // (the selected line of the page shown)
 int mods_grab = -1;   // (the mod picked up to move: its place; -1 none)
+// (version 45) Off for a mod that running mods need: its help names them, and Off (Left) again within 5 s turns it
+// off, and them with it. Anything else, or the time, leaves it on
+int mods_off_confirm = -1;
+int64_t mods_off_until = 0;
+std::string mods_off_names;   // (the host's names of those mods, as they were when it asked)
+int64_t mods_now_ns();        // (below: prof_now, the menu's clock)
+int mods_warn = -1;   // (the mod whose code's warning is open: its place; -1 none. Enter accepts it, Esc or Left closes it)
+/// Whether mod i's code waits for the player's acceptance (a version 45 host), with the warning to show
+bool mod_asks(int i, const char** warning) {
+    *warning = "";
+    return host && host->version >= 45 && host->mod_code && host->mod_code(i, warning);
+}
 /// The line after (dir 1) or before (dir -1) sel that can be chosen; sel itself at the ends
 int mods_step(const std::vector<ModLine>& lines, int sel, int dir) {
     for (int i = sel + dir; i >= 0 && i < (int)lines.size(); i += dir)
@@ -2454,61 +2724,716 @@ int mods_step(const std::vector<ModLine>& lines, int sel, int dir) {
     return sel;
 }
 /// The Mods tab's keys (menu_tick): the selection, the switches and the order
+// (the selected line by what it is, not by its place: a mod's page lines come and go as it starts and stops, and the
+// selection stays on its line. mods_sel is its place in the lines of the last tick or drawing)
+ModLine mods_sel_line{'m', 0, 0};
+bool mods_sel_known = false;
+int mods_sel_place = -1;   // (mods_sel when its line was remembered: another value is a new choice, the mouse's, kept)
+int mods_sel_of(const std::vector<ModLine>& lines) {
+    for (int i = 0; mods_sel_known && mods_sel == mods_sel_place && i < (int)lines.size(); i++)
+        if (lines[i].kind == mods_sel_line.kind && lines[i].index == mods_sel_line.index && lines[i].sub == mods_sel_line.sub)
+            return i;
+    return mods_sel;
+}
+struct ModsSelKeep {   // (as the tick ends, whichever way: the line now selected remembered)
+    const std::vector<ModLine>& lines;
+    ~ModsSelKeep() {
+        if (mods_sel >= 0 && mods_sel < (int)lines.size())
+            mods_sel_line = lines[mods_sel], mods_sel_known = true, mods_sel_place = mods_sel;
+    }
+};
+/// Line l selected on the page shown next (found by what it is: mods_sel_of)
+void mods_select(const ModLine& l) { mods_sel_line = l, mods_sel_known = true, mods_sel = mods_sel_place = 0; }
+/// Page `view` shown, of mod i (-1 the list), its first line selected
+void mods_go(int view, int i) {
+    const char *n = "", *d, *o;
+    int e;
+    mods_view_name = i >= 0 && host->mod_info(i, &n, &d, &o, &e) ? n : "";
+    mods_view = i >= 0 ? view : MODS_LIST, mods_view_mod = i;
+    mods_page_open = -1, mods_listening = false, mods_off_confirm = -1, mods_warn = -1;
+    mods_sel = 0, mods_sel_known = false;
+}
+/// Back (Esc, the pad's back button, a right click: menu_tick): the mod put down, the warning or a keybind's wait closed, a
+/// mod's own settings page closed, else up a page to the line that opened it. False on the list: the menu closes
+bool mods_back() {
+    if (mods_grab >= 0 || mods_warn >= 0) return mods_grab = mods_warn = -1, true;
+    if (mods_listening || mods_page_open >= 0) return mods_listening = false, mods_page_open = -1, true;
+    const int i = mods_view_mod;
+    if (mods_view == MODS_PERMS) return mods_go(MODS_PAGE, i), mods_select({'p', i}), true;
+    if (mods_view == MODS_PAGE) return mods_go(MODS_LIST, -1), mods_select({'m', i}), true;
+    return false;
+}
+/// (longshot) Back from mod i's debug page opened from its Debug line: its page again, the Debug line selected
+void mods_debug_back(int i) { mods_go(MODS_PAGE, i), mods_select({'D', i}); }
+/// A click on line `line` of the page shown, on its value's left half (side -1), its right (1) or its name (0): the key it
+/// is (press's index), or -1. A line that opens a page or acts is Enter wherever it is clicked; a switch's halves are Off and On
+int mods_click_press(int line, int side) {
+    const std::vector<ModLine> lines = mod_lines();
+    if (line < 0 || line >= (int)lines.size()) return -1;
+    const ModLine& l = lines[line];
+    if (mods_warn >= 0 && l.kind == 'e' && l.index == mods_warn) return side > 0 ? 7 : side < 0 ? 3 : -1;   // (Accept, or not)
+    if (strchr("mpPRxLMD", l.kind)) return 7;
+    return side ? (side < 0 ? 3 : 4) : -1;
+}
 void mods_tick(const bool* press, bool& changed) {
     const std::vector<ModLine> lines = mod_lines();
     if (lines.empty()) return;
-    mods_sel = std::clamp(mods_sel, 0, (int)lines.size() - 1);
+    ModsSelKeep keep{lines};
+    mods_sel = std::clamp(mods_sel_of(lines), 0, (int)lines.size() - 1);
     if (!mod_line_chosen(lines[mods_sel])) mods_sel = mods_step(lines, mods_sel, 1);
+    if (!mod_line_chosen(lines[mods_sel])) mods_sel = mods_step(lines, mods_sel, -1);
     const ModLine l = lines[mods_sel];
-    if (mods_grab >= 0) {   // (a mod picked up: Up and Down move it a place, Enter or Esc put it down)
-        if (press[1] && mods_grab > 0) host->mod_edit(mods_grab, 2), mods_grab--, mods_sel = mods_grab, changed = true;
+    if (mods_warn >= 0) {   // (a mod's code warning open: Enter accepts it and turns the mod on; anything else closes it)
+        const char* w;
+        if (press[7] && mod_asks(mods_warn, &w)) host->mod_edit(mods_warn, 4), mods_warn = -1, changed = true;
+        else if (press[7] || press[1] || press[2] || press[3] || press[5]) mods_warn = -1, changed = true;
+        return;
+    }
+    if (mods_grab >= 0) {   // (a mod picked up, on the list: Up and Down move it a place, Enter or Esc put it down)
+        // (longshot: never above a system mod, which stays first: assets/modding/docs/system-mods.md)
+        const int above = mod_line_of(lines, mods_grab - 1);
+        if (press[1] && mods_grab > 0 && !(above >= 0 && mod_is_system_line(lines[above])))
+            host->mod_edit(mods_grab, 2), mods_grab--, mods_sel = mod_line_of(lines, mods_grab), changed = true;
         if (press[2] && mods_grab + 1 < (int)std::count_if(lines.begin(), lines.end(), [](const ModLine& x) { return x.kind == 'm'; }))
-            host->mod_edit(mods_grab, 3), mods_grab++, mods_sel = mods_grab, changed = true;
+            host->mod_edit(mods_grab, 3), mods_grab++, mods_sel = mod_line_of(lines, mods_grab), changed = true;
         if (press[7] || press[5]) mods_grab = -1, changed = true;
         return;
+    }
+    if (l.kind == 'v' || l.kind == 'P' || l.kind == 'q') {   // (a page's line: its own keys first, a keybind's wait for a key)
+        bool used = false;
+        mods_page_tick(l, press, used);
+        if (used) {
+            changed = true;
+            return;
+        }
     }
     if (press[1]) mods_sel = mods_step(lines, mods_sel, -1), changed = true;
     if (press[2]) mods_sel = mods_step(lines, mods_sel, 1), changed = true;
     if (press[1] || press[2]) return;
     const char *n, *d, *o;
     int on = 0, kind = 0;
-    if (l.kind == 'm' && host->mod_info(l.index, &n, &d, &o, &on)) {
-        if (press[3] || press[4]) host->mod_edit(l.index, press[4] ? 1 : 0), changed = true;
-        if (press[7]) mods_grab = l.index, changed = true;
-    } else if (l.kind == 'c' && host->cheat_info(l.index, &n, &d, &o, &kind, &on) && kind == MKWVK_CHEAT_DATA) {
-        if (press[3] || press[4] || press[7]) host->cheat_set(l.index, press[7] ? !on : press[4] ? 1 : 0), changed = true;
+    switch (l.kind) {
+    case 'm':   // (the list: Enter, or a click, opens the mod's page)
+        if (press[7]) mods_go(MODS_PAGE, l.index), changed = true;
+        return;
+    case 'p':   // (its Permissions: their own page)
+        if (press[7]) mods_go(MODS_PERMS, l.index), changed = true;
+        return;
+    case 'D':   // (Debug: its debug page, over the game; Back comes back to this line: mods_debug_back)
+        if (press[7] || press[4]) mods_open_debug(l.index), changed = true;   // (Enter, or a click on its value)
+        return;
+    case 'M':   // (Move in the list: to the list, the mod picked up)
+        if (press[7]) mods_go(MODS_LIST, -1), mods_grab = l.index, mods_select({'m', l.index}), changed = true;
+        return;
+    case 'R':   // (Restart now: as the restart question's)
+        if (press[7] || press[4]) mods_restart_now(), changed = true;   // (Enter, or a click on its value)
+        return;
+    case 'x':   // (Start again: a script mod stopped by its faults, at the next frame)
+        if (press[7] || press[4]) host->mod_restart(l.index), changed = true;
+        return;
+    case 'e':   // (its switch: Left Off, Right On, Enter the other)
+        if (host->mod_info(l.index, &n, &d, &o, &on)) {
+            const char* w;
+            const char* names = "";
+            const bool off = press[3] || (press[7] && on), turn_on = press[4] || (press[7] && !on);
+            const bool asked = mods_off_confirm == l.index && mods_now_ns() < mods_off_until;
+            if (turn_on && !on && mod_asks(l.index, &w)) mods_warn = l.index, changed = true;   // (On: its warning first)
+            else if (off && on && !asked && can_mod_live() && mod_live(l.index) && host->mod_dependents(l.index, &names) > 0)
+                mods_off_confirm = l.index, mods_off_until = mods_now_ns() + 5000000000LL, mods_off_names = names, changed = true;
+            else if (off || turn_on) host->mod_edit(l.index, turn_on ? 1 : 0), mods_off_confirm = -1, changed = true;
+        }
+        return;
+    case 'c':
+        if (host->cheat_info(l.index, &n, &d, &o, &kind, &on) && kind == MKWVK_CHEAT_DATA && (press[3] || press[4] || press[7]))
+            host->cheat_set(l.index, press[7] ? !on : press[4] ? 1 : 0), changed = true;
+        return;
+    default: return;
     }
 }
 /// The Mods tab's rows and help, under the tab strip (draw_options)
+// (version 45: the tab's Restart now, under the mods while the switch of one that is not live waits for a restart, and only
+// where closing the menu could ask the restart question: a window the game restarts in)
+bool mods_restart_offer() { return can_mod_live() && mods_slot >= 0 && app_window() && ((restart_pending() >> mods_slot) & 1u); }
+void mods_restart_now() { menu_restart_game(); }
+int64_t mods_now_ns() { return prof_now(); }
+// ---- (longshot) the permission prompt's keys: a rule of their own, std only (tests/test_mod_prompt_keys.py cuts it from
+// here to its end marker). A new prompt (its serial) starts at Not now and takes nothing for kPromptQuietNs, then not until
+// every key, button and mouse button is up: what the player was pressing in the game as it appeared cannot answer it. A move
+// (any arrow) only moves, in its own tick: a move and a confirm together take the move alone. Back, or a right click, is Not
+// now at once; Allow is the confirm on Allow, or a click on it ----
+struct PromptKeys {
+    uint32_t serial;        // the prompt that waits (0: none)
+    int64_t now;            // ns
+    bool up, down, left, right, confirm, back;   // this tick's fresh presses: no repeats, nothing scripted
+    bool click_allow, click_deny;                // a left click on a button
+    int hover;              // the button the mouse moved onto (-1 none)
+    bool any_held;          // a key, a button or a mouse button is down now
+};
+struct PromptState {
+    uint32_t serial = 0;
+    int64_t shown = 0;
+    bool armed = false;
+    int sel = 0;            // 0 Not now, 1 Allow
+};
+enum PromptAnswer { PROMPT_NONE, PROMPT_DENY, PROMPT_ALLOW };
+constexpr int64_t kPromptQuietNs = 750000000LL;
+PromptAnswer prompt_keys(PromptState& st, const PromptKeys& k) {
+    if (k.serial != st.serial) {
+        st = PromptState{};
+        st.serial = k.serial, st.shown = k.now;
+    }
+    if (!k.serial) return PROMPT_NONE;
+    if (!st.armed) {
+        if (k.now - st.shown < kPromptQuietNs || k.any_held) return PROMPT_NONE;
+        st.armed = true;
+        return PROMPT_NONE;   // (the tick that arms it takes nothing)
+    }
+    if (k.back || k.click_deny) return PROMPT_DENY;
+    if (k.up || k.down || k.left || k.right) {
+        st.sel ^= 1;
+        return PROMPT_NONE;   // (never moved and confirmed in one tick)
+    }
+    if (k.hover >= 0) st.sel = k.hover;
+    if (k.click_allow) return PROMPT_ALLOW;
+    if (k.confirm) return st.sel == 1 ? PROMPT_ALLOW : PROMPT_DENY;
+    return PROMPT_NONE;
+}
+// ---- (end of the permission prompt's keys) ----
+
+// ---- (longshot, version 45) a script mod's page: its settings' and its permissions' lines (mod_lines), their keys, its own
+// settings page and the permission prompt (gpu/vk/modpage.h) ----
+
+constexpr ImU32 kModDanger = ui::rgba(226, 104, 80);   // (an unsafe permission, a fault, a slow frame)
+/// The words for a permission's risk (MkwVkModPermission.risk), and its colour
+const char* mod_risk_text(int risk) {
+    return risk >= 3 ? "Unsafe: only for mods you trust" : risk >= 2 ? "High" : risk >= 1 ? "Medium" : "Low";
+}
+ImU32 mod_risk_ink(int risk) { return risk >= 3 ? kModDanger : risk >= 1 ? ui::kGoldHi : ui::kSoft; }
+bool mods_has_page(const char* id) { return modui_has_settings(id); }
+bool mods_has_debug(const char* id) { return modui_has_debug(id); }
+// (longshot) a mod's debug page (vk_modui.h modui_open_debug): opened from its Debug line, the menu closes under it and the
+// page has the input; its close opens the menu again on the mod's page, the Debug line selected, at the start of the next
+// tick (menu_tick), so that the press that closed it (B, a right click) is not the menu's Back as well
+std::string mods_debug_return;   // (the mod whose page to come back to: its id; "" none)
+void mods_open_debug(int i) {
+    MkwVkModPage pg{};
+    if (!host->mod_page(i, &pg) || !pg.id || !modui_open_debug(pg.id, true)) return;
+    open_now = false, page = 0, listening = 0, tune_mode = false, quick_debug = false;
+}
+} // namespace   // (vk_modui.cpp calls it, when a debug page opened from the Mods tab closes: vk_menu.h)
+void menu_mods_debug_closed(const char* mod_id) { mods_debug_return = mod_id ? mod_id : ""; }
+// (longshot) The keys a script mod binds (vk_menu.h; vk_modui.cpp modui_tick reads them as one of its windows takes the input,
+// and again after the menu, where the player sets them): its keybind settings' keys, which its actions are on, and its debug
+// page's key. While one of its windows has the input, each of them closes that window, as the key that opened it
+void menu_mod_keys(const char* mod_id, std::vector<int>* out) {
+    out->clear();
+    const char *n, *d, *o;
+    int e;
+    for (int i = 0; mod_id && can_mod_pages() && host->mod_info(i, &n, &d, &o, &e); i++) {
+        MkwVkModPage pg{};
+        if (!host->mod_page(i, &pg) || !pg.id || strcmp(pg.id, mod_id)) continue;
+        auto add = [&](const char* key) {
+            for (int vk = 0x08; key && *key && vk <= 0xFE; vk++)
+                if (const char* name = modui_key_name(vk); name && !strcmp(name, key)) {
+                    if (std::find(out->begin(), out->end(), vk) == out->end()) out->push_back(vk);
+                    return;
+                }
+        };
+        for (int k = 0; k < pg.settings; k++) {
+            MkwVkModSetting st{};
+            if (host->mod_setting(i, k, &st) && st.type == MKWVK_SETTING_KEYBIND) add(st.key);
+        }
+        MkwVkModSetting st{};
+        if (host->mod_setting(i, MKWVK_MOD_SETTING_DEBUG_KEY, &st)) add(st.key);
+        return;
+    }
+}
+namespace {
+void mods_debug_reopen() {
+    const std::string id = mods_debug_return;
+    mods_debug_return.clear();
+    const char *n, *d, *o;
+    int e;
+    for (int i = 0; can_mod_pages() && host->mod_info(i, &n, &d, &o, &e); i++) {
+        MkwVkModPage pg{};
+        if (!host->mod_page(i, &pg) || !pg.id || id != pg.id) continue;
+        mods_debug_back(i);
+        cur_tab = TAB_MODS, page = 0, listening = 0, open_now = true, menu_refresh = true;
+        return;
+    }
+}
+/// (longshot) Each mod's debug page by its key (the host's Open debug page row), the menu closed: the key opens the page,
+/// and closes it again. The keys are read again when the mods with a page change and each time the menu closes (where the
+/// player sets one), never a frame: with no key set, a frame costs a string compare
+void mods_debug_keys() {
+    static std::string seen = "?";   // (modui_debug_mods as the keys were read)
+    static bool was_open = false;
+    static std::vector<std::pair<std::string, int>> keys;   // (a mod's id and its key's virtual-key code)
+    const bool open = open_now.load(std::memory_order_relaxed);
+    const std::string& now = modui_debug_mods();
+    if (now != seen || (was_open && !open)) {
+        seen = now, keys.clear();
+        const char *n, *d, *o;
+        int e;
+        for (int i = 0; !now.empty() && can_mod_pages() && host->mod_info(i, &n, &d, &o, &e); i++) {
+            MkwVkModPage pg{};
+            if (!host->mod_page(i, &pg) || !pg.id || !modui_has_debug(pg.id)) continue;
+            const std::string id = pg.id;
+            MkwVkModSetting st{};
+            if (!host->mod_setting(i, MKWVK_MOD_SETTING_DEBUG_KEY, &st) || !st.key || !*st.key) continue;
+            for (int vk = 0x08; vk <= 0xFE; vk++)
+                if (const char* name = modui_key_name(vk); name && !strcmp(name, st.key)) {
+                    keys.push_back({id, vk});
+                    break;
+                }
+        }
+    }
+    was_open = open;
+    if (open || keys.empty() || !host->take_key_press || modui_owns_text()) return;
+    for (const auto& k : keys)
+        if (host->take_key_press(k.second)) {
+            if (modui_debug_open(k.first.c_str())) modui_close_debug(k.first.c_str());
+            else modui_open_debug(k.first.c_str(), false);
+        }
+}
+int mods_listen_mod = -1, mods_listen_k = -1;
+int64_t mods_listen_end = 0;
+TextField mod_field;            // (a text, number or color setting being typed: the menu's own field, editing)
+int mod_field_mod = -1, mod_field_k = -1, mod_field_type = 0;
+bool mod_field_secret = false;  // (a secret's: drawn as stars while typed)
+const char* mods_page_note = nullptr;   // (why the selected line did not do what was asked: the help's hint, until it moves)
+int mods_note_mod = -1, mods_note_k = -1;
+int perm_confirm_mod = -1, perm_confirm_k = -1;   // (an optional permission's grant asked once: Enter again grants it)
+int64_t perm_confirm_until = 0;
+
+/// A JSON string of t: its quotes and backslashes escaped (the field holds printable ASCII)
+std::string json_string(const char* t) {
+    std::string o = "\"";
+    for (; *t; t++) {
+        if (*t == '"' || *t == '\\') o += '\\';
+        o += *t;
+    }
+    return o + "\"";
+}
+/// A number as JSON, the shortest text that reads back as the same double (a whole number below 2^53 exactly)
+std::string json_number(double v) {
+    char b[40];
+    if (v == (double)(long long)v && v > -9007199254740992.0 && v < 9007199254740992.0) {
+        snprintf(b, sizeof b, "%lld", (long long)v);
+        return b;
+    }
+    for (int digits = 15; digits <= 17; digits++) {
+        snprintf(b, sizeof b, "%.*g", digits, v);
+        if (strtod(b, nullptr) == v) break;
+    }
+    return b;
+}
+std::string keybind_json(const char* key, const char* pad) {
+    return std::string("{\"key\":") + (key && *key ? json_string(key) : "null") + ",\"pad\":" + (pad && *pad ? json_string(pad) : "null") + "}";
+}
+
+/// The setting's value as its cell shows it
+std::string mod_setting_value(const MkwVkModSetting& st) {
+    switch (st.type) {
+    case MKWVK_SETTING_CHOICE: {
+        const int i = (int)st.number;
+        return i >= 0 && i < st.noptions ? st.options[i] : "?";
+    }
+    case MKWVK_SETTING_SLIDER:
+    case MKWVK_SETTING_NUMBER: return json_number(st.number) + (st.unit && *st.unit ? std::string(" ") + st.unit : "");
+    case MKWVK_SETTING_TEXT:
+        if (st.secret) return *st.text ? std::string(std::min<size_t>(strlen(st.text), 12), '*') : "";
+        return st.text;
+    case MKWVK_SETTING_COLOR: return st.text;
+    case MKWVK_SETTING_KEYBIND: {
+        std::string v = *st.key ? st.key : "";
+        if (*st.pad) v += (v.empty() ? "" : " / ") + std::string(st.pad);
+        return v.empty() ? "None" : v;
+    }
+    default: return st.on ? "On" : "Off";
+    }
+}
+
+bool allow_number(char ch) { return (ch >= '0' && ch <= '9') || ch == '.' || ch == '-' || ch == '+' || ch == 'e' || ch == 'E'; }
+bool allow_color(char ch) { return ch == '#' || (ch >= '0' && ch <= '9') || (ch >= 'a' && ch <= 'f') || (ch >= 'A' && ch <= 'F'); }
+
+/// The typed value set (the field's Enter): nullptr when the mod took it, else why not (the help's line)
+const char* mod_field_apply() {
+    std::string json;
+    if (mod_field_type == MKWVK_SETTING_NUMBER) {
+        char* end = nullptr;
+        const double v = strtod(mod_field.text, &end);
+        if (!mod_field.len || !end || *end) return "Not a number.";
+        json = json_number(v);
+    } else {
+        json = json_string(mod_field.text);
+    }
+    return host->mod_setting_set(mod_field_mod, mod_field_k, json.c_str()) ? nullptr
+         : mod_field_type == MKWVK_SETTING_COLOR ? "A color is #rrggbb." : "Not one of this setting's values (its range, or its length).";
+}
+
+void mods_page_tick(const ModLine& l, const bool* press, bool& used) {
+    used = false;
+    if (!can_mod_pages()) return;
+    if (l.kind == 'P') {   // (its own settings page: Enter shows it in the rows' place)
+        if (press[7]) mods_page_open = l.index, mods_page_scroll = 0, used = true;
+        return;
+    }
+    if (l.kind == 'q') {   // (a permission: an optional one switches, a required one is the mod's switch's; a system mod's
+                           // are what its manifest lists, never switched: host/modapi/perms.c modrt_permission_set)
+        MkwVkModPermission pm{};
+        const char *n = "", *d, *o;
+        int e;
+        if (!host->mod_info(l.index, &n, &d, &o, &e) || mod_is_system(n)) return;
+        if (!host->mod_permission(l.index, l.sub, &pm) || !pm.optional) return;
+        const bool grant = press[4] || (press[7] && !pm.granted), take_back = press[3] || (press[7] && pm.granted);
+        if (take_back && pm.granted) {   // (taking one back: at once)
+            host->mod_permission_set(l.index, l.sub, 0), perm_confirm_mod = -1, used = true;
+        } else if (grant && !pm.granted) {   // (granting one: asked first, then Enter (or Right) again within 5 s)
+            const bool confirmed = perm_confirm_mod == l.index && perm_confirm_k == l.sub && prof_now() < perm_confirm_until;
+            if (confirmed) host->mod_permission_set(l.index, l.sub, 1), perm_confirm_mod = -1;
+            else perm_confirm_mod = l.index, perm_confirm_k = l.sub, perm_confirm_until = prof_now() + 5000000000LL;
+            used = true;
+        }
+        return;
+    }
+    MkwVkModSetting st{};
+    if (!host->mod_setting(l.index, l.sub, &st)) return;
+    if (mods_listening) {   // (a keybind waits for its key: the first one pressed, Esc or ten seconds to give up)
+        used = true;
+        if (mods_listen_mod != l.index || mods_listen_k != l.sub || press[5] || prof_now() > mods_listen_end) {
+            mods_listening = false;
+            return;
+        }
+        for (int vk = 0x08; vk <= 0xFE && host->take_key_press; vk++) {
+            if (vk == VK_ESCAPE || vk == VK_F1 || vk == VK_INSERT) continue;   // (the menu's own)
+            const char* name = modui_key_name(vk);
+            const bool taken = (vk == VK_UP && press[1]) || (vk == VK_DOWN && press[2]) || (vk == VK_LEFT && press[3]) ||
+                               (vk == VK_RIGHT && press[4]) || (vk == VK_RETURN && press[7]) || (vk == VK_DELETE && press[8]) ||
+                               (vk == VK_BACK && press[9]) || (vk == 'Q' && press[10]) || (vk == 'E' && press[11]) ||
+                               (vk == VK_TAB && press[12]) || (vk == 'R' && press[18]);
+            if (!name || !(taken || host->take_key_press(vk))) continue;
+            host->mod_setting_set(l.index, l.sub, keybind_json(name, st.pad).c_str());
+            mods_listening = false;
+            break;
+        }
+        return;
+    }
+    if (!st.editable) return;
+    if (press[8] || press[18]) {   // (Delete or R: its default)
+        host->mod_setting_set(l.index, l.sub, "null"), used = true;
+        return;
+    }
+    const int dir = press[4] ? 1 : press[3] ? -1 : 0;
+    switch (st.type) {
+    case MKWVK_SETTING_TOGGLE:
+        if (dir || press[7]) host->mod_setting_set(l.index, l.sub, (press[7] ? !st.on : dir > 0) ? "true" : "false"), used = true;
+        break;
+    case MKWVK_SETTING_CHOICE: {
+        const int i = (int)st.number, n = std::max(1, st.noptions);
+        const int to = press[7] ? (i + 1) % n : std::clamp(i + dir, 0, n - 1);
+        if ((dir || press[7]) && to != i) host->mod_setting_set(l.index, l.sub, json_number(to).c_str());
+        used = dir || press[7];
+        break;
+    }
+    case MKWVK_SETTING_SLIDER:
+    case MKWVK_SETTING_NUMBER:
+        if (dir) {
+            const double step = st.step > 0 ? st.step : 1;
+            double v = st.number + dir * step;
+            if (st.has_min || st.type == MKWVK_SETTING_SLIDER) v = std::max(v, st.min);
+            if (st.has_max || st.type == MKWVK_SETTING_SLIDER) v = std::min(v, st.max);
+            if (v != st.number) host->mod_setting_set(l.index, l.sub, json_number(v).c_str());
+            used = true;
+        } else if (press[7] && st.type == MKWVK_SETTING_NUMBER) {
+            mod_field.max = 24, mod_field.allow = allow_number, mod_field.pad_chars = nullptr;
+            text_set(mod_field, json_number(st.number).c_str());
+            mod_field_mod = l.index, mod_field_k = l.sub, mod_field_type = st.type;
+            edit_start(mod_field, mod_field_apply);
+            used = true;
+        }
+        break;
+    case MKWVK_SETTING_TEXT:
+    case MKWVK_SETTING_COLOR:
+        if (press[7] && strlen(st.text) > sizeof mod_field.text - 1) {   // (longer than the field: not cut short by an edit)
+            mods_page_note = "Longer than the menu's field holds: the mod or the launcher changes it.";
+            mods_note_mod = l.index, mods_note_k = l.sub, used = true;
+        } else if (press[7]) {   // (the menu's field: printable ASCII, up to 63; the launcher edits longer text)
+            mod_field.max = st.type == MKWVK_SETTING_COLOR ? 7 : std::clamp(st.max_length, 1, (int)sizeof mod_field.text - 1);
+            mod_field.allow = st.type == MKWVK_SETTING_COLOR ? allow_color : nullptr, mod_field.pad_chars = nullptr;
+            mod_field_secret = st.secret != 0;
+            text_set(mod_field, st.text);
+            mod_field_mod = l.index, mod_field_k = l.sub, mod_field_type = st.type;
+            edit_start(mod_field, mod_field_apply);
+            used = true;
+        }
+        break;
+    case MKWVK_SETTING_KEYBIND:
+        if (press[7]) mods_listening = true, mods_listen_mod = l.index, mods_listen_k = l.sub, mods_listen_end = prof_now() + 10000000000LL, used = true;
+        else if (press[9]) host->mod_setting_set(l.index, l.sub, keybind_json(nullptr, st.pad).c_str()), used = true;   // (Backspace: no key)
+        break;
+    default: break;
+    }
+}
+
+/// The page's lines' help: what the selected setting or permission is (title, help, hint)
+void mod_page_help(const ModLine& l, std::string& title, std::string& help, std::string& hint) {
+    MkwVkModPage pg{};
+    if (!host->mod_page(l.index, &pg)) return;
+    if (l.kind == 'P') {
+        title = pg.name, help = "Its own settings page: what it shows and does is the mod's.", hint = "Enter shows it; Esc comes back.";
+        return;
+    }
+    if (l.kind == 'q') {
+        MkwVkModPermission pm{};
+        if (!host->mod_permission(l.index, l.sub, &pm)) return;
+        title = pm.name;
+        help = std::string(*pm.told ? pm.told : "A permission this Longshot does not have: never granted here") + ". Risk: " +
+               mod_risk_text(pm.risk) + ".";
+        const bool asked = perm_confirm_mod == l.index && perm_confirm_k == l.sub && prof_now() < perm_confirm_until;
+        const char *n = "", *d, *o;
+        int e;
+        const bool system = host->mod_info(l.index, &n, &d, &o, &e) && mod_is_system(n);
+        hint = system ? "A built-in mod's: it holds what it lists, and none is switched here."
+             : asked ? "Press Enter again to grant it."
+             : pm.optional ? (pm.granted ? "Optional: the mod asked for it while it ran. Left takes it back."
+                                         : "Optional: the mod may ask for it while it runs. Enter, then Enter again, grants it.")
+                           : "Required: granted when the mod was turned on. Turn the mod off to take it back.";
+        return;
+    }
+    MkwVkModSetting st{};
+    if (!host->mod_setting(l.index, l.sub, &st)) return;
+    title = st.label;
+    help = *st.help ? st.help : std::string("A setting of ") + pg.name + ".";
+    static const char* const scopes[] = {"Kept for every mod list and save.", "Kept with this mod list.", "Kept with the save it was set in."};
+    hint = scopes[std::clamp(st.scope, 0, 2)];
+    if (st.restart) hint += " Applies at the next start.";
+    if (!st.editable) hint += " Load a save of the game to change it.";
+    else if (mods_listening && mods_listen_mod == l.index && mods_listen_k == l.sub) hint = "Press a key for it (Esc: no change).";
+    else if (mods_page_note && mods_note_mod == l.index && mods_note_k == l.sub) hint = mods_page_note;
+    else if (st.type == MKWVK_SETTING_KEYBIND) hint += " Enter: a new key; Backspace: none; R or Delete: its default.";
+    else hint += st.is_default ? "" : " R or Delete: its default.";
+}
+
+/// Its own settings page (the mod's mounted SettingsPage), in the rows' place: the Up and Down keys and the controller move its
+/// focus, Left and Right change, Enter presses; Esc comes back (menu_tick)
+void draw_mod_page_view(ui::Ctx& c, float cx0, float cx1, float top, float bottom) {
+    MkwVkModPage pg{};
+    if (mods_page_open < 0 || !host->mod_page(mods_page_open, &pg) || !pg.id || !modui_has_settings(pg.id)) {
+        mods_page_open = -1;   // (it unmounted it, or stopped: the generated rows again)
+        return;
+    }
+    const float s = c.s;
+    c.d->PushClipRect(ImVec2(cx0, top), ImVec2(cx1, bottom), true);
+    float content = 0;
+    modui_draw_settings(c, pg.id, cx0 + 24 * s, top, cx1 - 24 * s, bottom, mods_page_scroll, &content, true);
+    c.d->PopClipRect();
+    const float view = (bottom - top) / (c.s / 1.5f);
+    mods_page_scroll = std::clamp(mods_page_scroll, 0.0f, std::max(0.0f, content - view));
+}
+
+/// The permission prompt (host/modapi/perms.c): over everything, the mod's name and what each permission lets it do, Not now
+/// (the default) or Allow; only the player's keys, mouse and controller answer it (menu_tick, page 6)
+int prompt_sel = 0;
+bool prompt_opened_menu = false;
+PromptState prompt_state;
+void draw_prompt(ui::Ctx& c) {
+    MkwVkModPrompt pr{};
+    if (!host || host->version < 45 || !host->mod_prompt || !host->mod_prompt(&pr)) return;
+    const float s = c.s, W = 640 * s;
+    const float line = 26 * s, H = (196 + 22) * s + std::max(1, pr.count) * line * 1.6f;
+    const ImVec2 p((c.w - W) * 0.5f, std::max(20 * s, (c.h - H) * 0.5f)), q = p + ImVec2(W, H);
+    ui::shadow(c, p, q, 30 * s, 1.0f, 8 * s);
+    c.d->AddRectFilled(p, q, ui::rgba(36, 28, 19, 250));
+    c.d->AddRect(p, q, ui::rgba(122, 98, 64, 230), 0, 2 * s);
+    const float hb = 50 * s;
+    c.d->AddRectFilledMultiColor(p, ImVec2(q.x, p.y + hb), ui::kBannerTop, ui::kBannerTop, ui::kBanner, ui::kBanner);
+    c.d->AddRectFilled(ImVec2(p.x, p.y + hb - 3 * s), ImVec2(q.x, p.y + hb), ui::kBannerEdge);
+    ui::text_mid_centre(c, c.f.heading, 23 * s, (p.x + q.x) * 0.5f, p.y + hb * 0.5f, ui::kBannerInk, "Permissions");
+    const std::string who = std::string(pr.mod_name) + " " + pr.version;
+    const std::string ask = pr.kind == MKWVK_PROMPT_UPDATE ? "This version of " + who + " asks for more:"
+                          : pr.kind == MKWVK_PROMPT_REQUEST ? who + " asks, while it runs, to:"
+                                                            : who + " asks to:";
+    ui::para(c, c.f.body, 19 * s, ImVec2(p.x + 28 * s, p.y + 64 * s), ui::kInk, ask.c_str(), W - 56 * s);
+    float y = p.y + 104 * s;
+    for (int i = 0; i < pr.count; i++) {
+        const ImU32 tag = pr.risks[i] >= 3 ? kModDanger : pr.risks[i] >= 1 ? ui::kGoldHi : ui::kSoft;
+        ui::diamond(c, ImVec2(p.x + 36 * s, y + 2 * s), 4 * s, tag);
+        ui::text_mid(c, c.f.strong, 18 * s, p.x + 50 * s, y, ui::kInkBright, pr.told[i] && *pr.told[i] ? pr.told[i] : pr.names[i]);
+        ui::text_mid(c, c.f.body, 14 * s, p.x + 50 * s, y + 18 * s, ui::kSoft,
+                     (std::string(pr.names[i]) + (pr.risks[i] >= 3 ? ": unsafe, only for mods you trust" : pr.risks[i] >= 2 ? ": high"
+                                                  : pr.risks[i] >= 1 ? ": medium" : "")).c_str());
+        y += line * 1.6f;
+    }
+    ui::text_mid(c, c.f.body, 15 * s, p.x + 28 * s, q.y - 92 * s, ui::kSoft,
+                 pr.kind == MKWVK_PROMPT_REQUEST ? "You can take it back in the Mods tab: the mod's Permissions."
+                                                 : "You can see them in the Mods tab: the mod's Permissions. Not now keeps the mod off.");
+    const float bw = 210 * s, bh = 46 * s, gap = 24 * s, by = q.y - 66 * s, x0 = (p.x + q.x) * 0.5f - bw - gap * 0.5f;
+    const char* labels[2] = {"Not Now", "Allow"};
+    for (int i = 0; i < 2; i++) {
+        const ImVec2 a(x0 + i * (bw + gap), by), b = a + ImVec2(bw, bh);
+        ui::button(c, a, b, labels[i], i == prompt_sel);
+        hits.add(a.x, a.y, b.x, b.y, menu_hit::kButton, i);
+    }
+    const ui::Prompt prompt_list[] = {{ui::kLeftRight, "Choose"}, {ui::kConfirm, "Confirm"}, {ui::kBack, "Not now"}};
+    ui::prompt_bar(c, prompt_list, 3);
+}
+
+/// Mod i's line on the list: its words, and whether they are a warning (a fault, the unsafe mark)
+std::string mod_status(int i, bool* danger) {
+    const char *n = "", *d = "", *o = "";
+    int on = 0;
+    *danger = false;
+    if (!host->mod_info(i, &n, &d, &o, &on)) return "";
+    const std::string name = n;
+    const bool switched = mod_switched(name.c_str(), on != 0);
+    bool unsafe = !strncmp(d, "Unsafe", 6);   // (native code, its own hook sites: host/mods.c mod_text's words)
+    MkwVkModPage pg{};
+    int status = on ? MKWVK_MOD_STATUS_RUNNING : MKWVK_MOD_STATUS_OFF;
+    bool faulted = false;
+    if (can_mod_pages() && host->mod_page(i, &pg)) {
+        status = pg.status;
+        faulted = pg.can_restart || pg.status == MKWVK_MOD_STATUS_STOPPED || pg.status == MKWVK_MOD_STATUS_FAILED;
+        const int perms = pg.permissions;
+        for (int k = 0; k < perms && !unsafe; k++) {   // (an unsafe permission it holds, or needs)
+            MkwVkModPermission pm{};
+            unsafe = host->mod_permission(i, k, &pm) && pm.risk >= 3 && (pm.granted || !pm.optional);
+        }
+    }
+    *danger = faulted || unsafe;
+    return mod_status_text(on != 0, status, faulted, switched, switched && mod_needs_build(i), unsafe);
+}
+/// (draw_mods) the page shown (the list, a mod's page, its Permissions) in the tab's rows; its help box beside them
 void draw_mods(ui::Ctx& c, float cx0, float cx1, float hx0, float hx1, bool narrow, float hh) {
     const float s = c.s;
     const std::vector<ModLine> lines = mod_lines();
+    const ModNames names = mod_names();   // (the mods as the player reads them: once a frame)
+    auto said = [&](int i, const char* id) {   // (mod i, mod_info's id: its name as the player reads it)
+        return i >= 0 && i < (int)names.ids.size() && names.ids[i] == id ? names.shown[i] : std::string(id);
+    };
     const int count = (int)lines.size();
-    mods_sel = count ? std::clamp(mods_sel, 0, count - 1) : 0;
+    mods_sel = count ? std::clamp(mods_sel_of(lines), 0, count - 1) : 0;
+    ModsSelKeep keep_sel{lines};
     if (count && !mod_line_chosen(lines[mods_sel])) mods_sel = mods_step(lines, mods_sel, 1);
-    // (the help: the selected mod's two lines, or the cheat's mod and state)
+    if (count && !mod_line_chosen(lines[mods_sel])) mods_sel = mods_step(lines, mods_sel, -1);
+    // (the help: what the selected line is, and what its keys do)
     const char *name = "", *detail = "", *note = "", *mod = "";
     int on = 0, kind = 0;
-    std::string help, hint;
-    if (count && lines[mods_sel].kind == 'm' && host->mod_info(lines[mods_sel].index, &name, &detail, &note, &on)) {
+    std::string help, hint, title;
+    const char* warning = "";
+    const ModLine sel = count ? lines[mods_sel] : ModLine{0, 0};
+    const char sel_kind = sel.kind;
+    std::string mod_name, mod_said;   // (the page's mod: its id, and its name as the player reads it)
+    if (mods_view != MODS_LIST && host->mod_info(mods_view_mod, &name, &detail, &note, &on))
+        mod_name = name, mod_said = said(mods_view_mod, name);
+    if (mods_warn >= 0 && host->mod_info(mods_warn, &name, &detail, &note, &on) && mod_asks(mods_warn, &warning)) {
+        title = said(mods_warn, name);
+        help = warning;   // (the code's warning, in the game's own help box: Accept or not)
+        hint = "Enter accepts it and turns the mod on. Esc or Left leaves it off.";
+    } else if ((sel_kind == 'm' || sel_kind == 'e') && host->mod_info(sel.index, &name, &detail, &note, &on)) {
+        const int at = sel.index;
+        title = sel_kind == 'm' ? said(at, name) : "Enabled";
         help = detail;
-        hint = *note ? std::string(note) + " " : "";
-        hint += mods_grab >= 0 ? "Up or Down moves it; Enter puts it down."
-                               : "A mod lower in the list wins a file two mods have. Its switch and its place apply at the next start.";
-    } else if (count && host->cheat_info(lines[mods_sel].index, &name, &mod, &note, &kind, &on)) {
-        help = std::string("A cheat of ") + mod + ".";
+        MkwVkModPage pg{};   // (a script mod's page header: who made it, and what its script costs a frame)
+        if (can_mod_pages() && host->mod_page(at, &pg)) {
+            if (*pg.author) help += std::string(" By ") + pg.author + ".";
+            if (pg.running) {
+                char t[96];
+                snprintf(t, sizeof t, " Its script: %.2f ms a frame (%.2f on average).", pg.frame_ms, pg.frame_avg_ms);
+                help += t;
+            }
+        }
+        // (version 45: a script mod's switch applies at once; every other mod's, and every mod's place, at the next start, or
+        // its code at the next build. Off for a mod that running mods need names them first)
+        const bool live = mod_live(at);
+        const bool switched = mod_switched(name, on != 0);
+        if (mods_off_confirm == at && prof_now() < mods_off_until)
+            hint = "Turning it off stops " + mods_off_names + " too: they need it. Left again turns them all off. ";
+        if (sel_kind == 'm') {
+            if (mods_grab >= 0) hint = "Up or Down moves it; Enter puts it down. A mod lower in the list wins a file two mods have; its place applies at the next start.";
+            else hint = (switched ? std::string(mod_needs_build(at) ? "Its code goes in or out at the next build of the game. "
+                                                                    : "Takes effect when you restart (Restart now, under the mods). ")
+                                  : std::string()) + "Enter opens its page: its switch, permissions and settings.";
+        } else {
+            hint += mod_switched(name, on != 0) && mod_needs_build(at) ? "Needs a rebuild: its code goes in or out at the next build of the game (Longshot Builder); its files at the next start."
+                  : switched ? "Takes effect when you restart (Restart now, on the list)."
+                  : !can_mod_live() ? "Its switch applies at the next start."
+                  : live ? "A script mod: On and Off take effect at once, while you play."
+                         : "Its switch takes effect when you restart.";
+        }
+    } else if (sel_kind == 'S') {
+        title = "Safe start";
+        help = "Longshot started without your mods (the launcher's Safe start): none of their files, cheats or code is loaded, and "
+               "their list is left as it is.";
+        hint = "Start the game normally to use them again.";
+    } else if (sel_kind == 'R') {
+        title = "Restart now";
+        help = "Closes the game and starts it again, with the mods as they are switched now.";
+        hint = "Enter restarts. Script mods' switches apply at once and need no restart.";
+    } else if (sel_kind == 'p') {
+        MkwVkModPage pg{};
+        int optional = 0;
+        for (int k = 0; host->mod_page(sel.index, &pg) && k < pg.permissions; k++) {
+            MkwVkModPermission pm{};
+            optional += host->mod_permission(sel.index, k, &pm) && pm.optional;
+        }
+        title = "Permissions";
+        help = "What " + mod_said + " may do: what it needs, granted when it was turned on, and what it may ask for while it runs (" +
+               std::to_string(optional) + " optional).";
+        hint = "Enter shows them, with their risks; the optional ones are switched there.";
+    } else if (sel_kind == 'i') {
+        mod_info_line(sel.index, sel.sub, title, help);
+    } else if (sel_kind == 'M') {
+        title = "Move in the list";
+        help = "Its place in the load order: a mod lower in the list wins a file two mods have.";
+        hint = "Enter takes you to the list with it picked up: Up or Down moves it, Enter puts it down. Its place applies at the next start.";
+    } else if (sel_kind == 'D') {
+        title = "Debug";
+        help = "Its debug page: a page of the mod's own, over the whole screen, for what it shows while you test it.";
+        hint = "Enter opens it; Esc, or B, comes back here. Its Open debug page key, under Settings, opens it in play.";
+    } else if (sel_kind == 'x') {
+        MkwVkModPage pg{};
+        if (host->mod_page(sel.index, &pg)) title = std::string("Start ") + pg.name + " again", help = pg.state;
+        hint = "Enter starts it again at the next frame, its script afresh. Its storage and settings are kept.";
+    } else if (sel_kind == 'v' || sel_kind == 'P' || sel_kind == 'q') {
+        mod_page_help(sel, title, help, hint);
+    } else if (sel_kind == 'c' && host->cheat_info(sel.index, &name, &mod, &note, &kind, &on)) {
+        title = name;
+        help = "A cheat of " + mod_shown(names, mod) + ".";
         hint = kind == MKWVK_CHEAT_DATA ? "On and Off apply at once."
              : kind == MKWVK_CHEAT_MASTER ? "Its file's master code: always on while its mod is."
                                           : std::string("Not supported: ") + note + ".";
     }
-    const std::string pending_line = restart_pending() ? restart_line(c, 16 * s, hx1 - hx0 - 66 * s) : "";
-    ui::Prompt prompt_list[5] = {{ui::kUpDown, "Choose"}, {ui::kLeftRight, "On / Off"}, {ui::kConfirm, "Move"}, {ui::kTabs, "Tabs"},
-                                 {ui::kBack, "Close"}};
-    int prompts_n = 5;
-    if (mods_grab >= 0) prompt_list[0] = {ui::kUpDown, "Move"}, prompt_list[1] = {ui::kConfirm, "Put down"}, prompts_n = 2;
-    else if (count && lines[mods_sel].kind == 'c') {
-        prompt_list[2] = prompt_list[3], prompt_list[3] = prompt_list[4], prompts_n = 4;
-        if (kind != MKWVK_CHEAT_DATA) prompt_list[1] = prompt_list[2], prompt_list[2] = prompt_list[3], prompts_n = 3;
+    // (the selected mod switched otherwise than the game started with: the help says it waits for a restart, as a changed row's)
+    bool switched_now = false;
+    if ((sel_kind == 'm' || sel_kind == 'e') && host->mod_info(sel.index, &name, &detail, &note, &on)) switched_now = mod_switched(name, on != 0);
+    const bool waits = switched_now;
+    // (the Restart needed line is for what else waits: not shown while the selected mod's own switch, which its help says, is
+    // all there is)
+    const RestartTexts waiting = restart_texts();   // (once a frame: it asks the host for every mod)
+    const bool only_this = switched_now && waiting.rows.empty() && !waiting.mods.moved && waiting.mods.switched.size() == 1;
+    const std::string pending_line = waiting.all && !only_this ? restart_line(c, waiting, 16 * s, hx1 - hx0 - 66 * s) : "";
+    // (the prompts: Choose, what the line's keys do, the tabs, and Back, or Close on the list)
+    ui::Prompt prompt_list[6] = {{ui::kUpDown, "Choose"}};
+    int prompts_n = 1;
+    const char* back = mods_view == MODS_LIST ? "Close" : "Back";
+    if (mods_warn >= 0) prompt_list[0] = {ui::kConfirm, "Accept"}, prompt_list[1] = {ui::kBack, "Not now"}, prompts_n = 2;
+    else if (mods_grab >= 0) prompt_list[0] = {ui::kUpDown, "Move"}, prompt_list[1] = {ui::kConfirm, "Put down"}, prompts_n = 2;
+    else if (mods_page_open >= 0) prompt_list[1] = {ui::kLeftRight, "Change"}, prompt_list[2] = {ui::kConfirm, "Select"},
+                                  prompt_list[3] = {ui::kBack, "Back"}, prompts_n = 4;
+    else {
+        MkwVkModPermission pm{};
+        const bool perm_switch = sel_kind == 'q' && !mod_is_system(mod_name.c_str()) && host->mod_permission(sel.index, sel.sub, &pm) &&
+                                 pm.optional;
+        const bool cheat_switch = sel_kind == 'c' && host->cheat_info(sel.index, &name, &mod, &note, &kind, &on) && kind == MKWVK_CHEAT_DATA;
+        const bool own_switch = sel_kind == 'e';
+        if (own_switch || perm_switch || cheat_switch) prompt_list[prompts_n++] = {ui::kLeftRight, "On / Off"};
+        else if (sel_kind == 'v') prompt_list[prompts_n++] = {ui::kLeftRight, "Change"};
+        const char* verb = sel_kind == 'm' || sel_kind == 'p' || sel_kind == 'P' ? "Open" : sel_kind == 'v' ? "Select"
+                         : sel_kind == 'R' ? "Restart now" : sel_kind == 'x' ? "Start again"
+                         : sel_kind == 'M' ? "Move" : sel_kind == 'D' ? "Open" : nullptr;
+        if (verb) prompt_list[prompts_n++] = {ui::kConfirm, verb};
+        prompt_list[prompts_n++] = {ui::kTabs, "Tabs"}, prompt_list[prompts_n++] = {ui::kBack, back};
     }
     const float bar_top = ui::prompt_bar_top(c);
     float bottom = std::min(c.h - c.safe, bar_top) - 10 * s;
@@ -2516,42 +3441,153 @@ void draw_mods(ui::Ctx& c, float cx0, float cx1, float hx0, float hx1, bool narr
     if (narrow) {
         const float help_h = (bottom - hh) * 0.4f;
         bottom = std::min(bar_top, c.h - c.safe) - help_h - 16 * s;
-        help_box(c, hx0, hx1, bottom + 8 * s, name, help.c_str(), hint.empty() ? nullptr : hint.c_str(), gold, 0, false, bottom + 8 * s,
-                 bar_top - 10 * s);
+        help_box(c, hx0, hx1, bottom + 8 * s, title.c_str(), help.c_str(), hint.empty() ? nullptr : hint.c_str(), gold, 0, waits,
+                 bottom + 8 * s, bar_top - 10 * s);
     } else {
-        help_box(c, hx0, hx1, kHelpCentre, name, help.c_str(), hint.empty() ? nullptr : hint.c_str(), gold, 0,
-                 false, hh + 18 * s, bar_top - 12 * s);
+        help_box(c, hx0, hx1, kHelpCentre, title.c_str(), help.c_str(), hint.empty() ? nullptr : hint.c_str(), gold, 0,
+                 waits, hh + 18 * s, bar_top - 12 * s);
     }
     const float rh = 40 * s, pitch = 48 * s, top = hh + 24 * s, rx0 = cx0 + 44 * s, rx1 = cx1 - 44 * s, split = rx0 + (rx1 - rx0) * 0.62f;
+    if (mods_page_open >= 0) {   // (a mod's own settings page, in the rows' place)
+        draw_mod_page_view(c, rx0, rx1, top, bottom);
+        ui::prompt_bar(c, prompt_list, prompts_n);
+        return;
+    }
     int shown = 0;
     const float first = scroll_rows(TAB_MODS, count, mods_sel, top, bottom, pitch, &shown);
     scroll_bar(c, cx0 + 20 * s, top, top + shown * pitch - (pitch - rh), count, shown, first);
     marquee_max = 0;
     c.d->PushClipRect(ImVec2(cx0, top - 8 * s), ImVec2(cx1, bottom + 8 * s));
+    const bool system_page = mod_is_system(mod_name.c_str());
     for (int i = 0; i < count; i++) {
         const float y = top + (i - first) * pitch;
         if (y + rh < top - 8 * s || y > bottom + 8 * s) continue;
         const ModLine& l = lines[i];
+        const bool selected = i == mods_sel;
+        const ImVec2 na(rx0, y), nb(split, y + rh), va(split, y), vb(rx1, y + rh);
         const char *n = "", *d = "", *o = "", *m = "";
         int e = 0, k = 0;
-        if (l.kind == 'm') host->mod_info(l.index, &n, &d, &o, &e);
-        else host->cheat_info(l.index, &n, &m, &o, &k, &e);
-        if (l.kind == 'h' || l.kind == 's') {   // (a heading: gold for a mod's cheats, quieter for its file's own)
-            const std::string title = l.kind == 'h' ? std::string("Cheats: ") + m : std::string(n);
-            const float ty = y + rh * 0.62f, px = (l.kind == 'h' ? 19 : 17) * s;
-            const std::string t = fit(c, c.f.heading, px, rx1 - rx0 - 40 * s, title, false);
+        if (l.kind == 'h' || l.kind == 's' || l.kind == 'c') host->cheat_info(l.index, &n, &m, &o, &k, &e);
+        else if (l.kind != 'S' && l.kind != 'R' && l.kind != 'b' && l.kind != 'u') host->mod_info(l.index, &n, &d, &o, &e);
+        if (l.kind == 't' || l.kind == 'g' || l.kind == 'h' || l.kind == 's' || l.kind == 'a' || l.kind == 'b' || l.kind == 'u') {
+            // (a heading: the page's title, its settings', cheats' and what it has, the Built in and Your mods groups, in gold;
+            // a cheat file's own quieter)
+            // (a mod's page and its Permissions: titled by its name, its id beside it in small type where the two differ)
+            const std::string named = l.kind == 't' && l.index < (int)names.names.size() && names.ids[l.index] == n
+                                          ? names.names[l.index] : std::string(n);
+            const std::string head = l.kind == 't' ? (mods_view == MODS_PERMS ? named + ": Permissions" : named)
+                                   : l.kind == 'g' ? std::string("Settings") : l.kind == 'h' ? std::string("Cheats")
+                                   : l.kind == 'a' ? std::string("About") : l.kind == 'b' ? std::string("Built in")
+                                   : l.kind == 'u' ? std::string("Your mods") : std::string(n);
+            const bool gold = l.kind != 's';
+            const float ty = y + rh * 0.62f, px = (l.kind == 't' ? 22 : gold ? 19 : 17) * s;
+            const bool with_id = l.kind == 't' && named != n;
+            const float id_px = 14 * s;
+            const std::string id = with_id ? fit(c, c.f.body, id_px, (rx1 - rx0) * 0.4f, n, false) : std::string();
+            const float id_w = with_id ? ui::size_of(c.f.body, id_px, id.c_str()).x + 16 * s : 0;
+            const std::string t = fit(c, c.f.heading, px, rx1 - rx0 - 40 * s - id_w, head, false);
             const float tw = ui::size_of(c.f.heading, px, t.c_str()).x;
-            ui::text_mid(c, c.f.heading, px, rx0 + 2 * s, ty, l.kind == 'h' ? ui::kGoldHi : ui::kSoft, t.c_str());
-            if (l.kind == 'h') c.d->AddLine(ImVec2(rx0 + tw + 16 * s, ty), ImVec2(rx1, ty), ui::alpha(ui::kEdge, 0.9f), std::max(1.0f, s));
+            ui::text_mid(c, c.f.heading, px, rx0 + 2 * s, ty, l.kind == 't' ? ui::kInkBright : gold ? ui::kGoldHi : ui::kSoft, t.c_str());
+            if (with_id) ui::text_mid(c, c.f.body, id_px, rx1 - id_w + 16 * s, ty, ui::kSoft, id.c_str());
+            if (gold) c.d->AddLine(ImVec2(rx0 + tw + 16 * s, ty), ImVec2(rx1 - id_w, ty), ui::alpha(ui::kEdge, 0.9f), std::max(1.0f, s));
             continue;
         }
-        const bool selected = i == mods_sel;
-        name_cell(c, ImVec2(rx0, y), ImVec2(split, y + rh), n, selected);
-        const ImVec2 va(split, y), vb(rx1, y + rh);
-        if (l.kind == 'm' && mods_grab == l.index) choice_cell(c, va, vb, "Moving", selected, l.index > 0, true);
-        else if (l.kind == 'm' || k == MKWVK_CHEAT_DATA) halves_cell(c, va, vb, "Off", "On", e != 0, selected, false);
-        else choice_cell(c, va, vb, k == MKWVK_CHEAT_MASTER ? "Always on" : "Not supported", selected, false, false, true);
+        float t0 = 0, t1 = 0;
+        switch (l.kind) {
+        case 'm': {   // (the list: its name, and what it is doing; the line opens its page)
+            bool danger = false;
+            const std::string status = mod_status(l.index, &danger);
+            name_cell(c, na, nb, said(l.index, n).c_str(), selected, mod_switched(n, e != 0));
+            if (danger) ui::diamond(c, ImVec2(split - 16 * s, y + rh * 0.5f), 5 * s, kModDanger);
+            if (mods_grab == l.index) choice_cell(c, va, vb, "Moving", selected, l.index > 0, true);
+            else choice_cell(c, va, vb, status, selected, false, true);
+            break;
+        }
+        case 'S':
+            name_cell(c, na, nb, "Safe start", selected);
+            choice_cell(c, va, vb, "Your mods are off", selected, false, false, true);
+            break;
+        case 'e': {   // (its switch)
+            name_cell(c, na, nb, "Enabled", selected, mod_switched(n, e != 0));
+            halves_cell(c, va, vb, "Off", "On", e != 0, selected, false);
+            break;
+        }
+        case 'p': {   // (its Permissions: how many it holds)
+            MkwVkModPage pg{};
+            int granted = 0, total = 0;
+            for (int q = 0; host->mod_page(l.index, &pg) && q < pg.permissions; q++, total++) {
+                MkwVkModPermission pm{};
+                granted += host->mod_permission(l.index, q, &pm) && pm.granted;
+            }
+            name_cell(c, na, nb, "Permissions", selected);
+            choice_cell(c, va, vb, std::to_string(granted) + " of " + std::to_string(total) + " granted", selected, false, true);
+            break;
+        }
+        case 'P':
+            name_cell(c, na, nb, "Its own settings page", selected);
+            choice_cell(c, va, vb, "Open", selected, false, true);
+            break;
+        case 'q': {   // (a permission: its words and its risk; an optional one's switch, read only for a system mod)
+            MkwVkModPermission pm{};
+            host->mod_permission(l.index, l.sub, &pm);
+            name_cell(c, na, nb, pm.told && *pm.told ? pm.told : pm.name ? pm.name : "?", selected);
+            ui::diamond(c, ImVec2(split - 16 * s, y + rh * 0.5f), 5 * s, mod_risk_ink(pm.risk));
+            if (pm.optional && !system_page) halves_cell(c, va, vb, "Off", "On", pm.granted != 0, selected, false);
+            else choice_cell(c, va, vb, pm.optional ? (pm.granted ? "Granted" : "Not granted")
+                                        : pm.granted ? "Required, granted" : "Required, not granted", selected, false, false, true);
+            break;
+        }
+        case 'v': {
+            MkwVkModSetting st{};
+            host->mod_setting(l.index, l.sub, &st);
+            const bool typing = editing == &mod_field && mod_field_mod == l.index && mod_field_k == l.sub;
+            name_cell(c, na, nb, st.label ? st.label : "?", selected, !st.is_default);
+            if (typing) {
+                TextField typed = mod_field;   // (a secret's typed as stars)
+                if (mod_field_secret) memset(typed.text, '*', (size_t)std::clamp(typed.len, 0, (int)sizeof typed.text - 1));
+                text_cell(c, va, vb, typed, selected, true, "");
+            } else if (!st.editable) {
+                choice_cell(c, va, vb, mod_setting_value(st), selected, false, false, true);
+            } else if (st.type == MKWVK_SETTING_TOGGLE) {
+                halves_cell(c, va, vb, "Off", "On", st.on != 0, selected, false);
+            } else if (st.type == MKWVK_SETTING_SLIDER && st.max > st.min) {
+                const int permille = (int)std::clamp((st.number - st.min) * 1000.0 / (st.max - st.min), 0.0, 1000.0);
+                slider_cell(c, va, vb, mod_setting_value(st).c_str(), permille, selected, &t0, &t1);
+            } else if (st.type == MKWVK_SETTING_KEYBIND && mods_listening && mods_listen_mod == l.index && mods_listen_k == l.sub) {
+                choice_cell(c, va, vb, "Press a key...", selected, false, false);
+            } else {
+                const bool arrows = st.type == MKWVK_SETTING_CHOICE || st.type == MKWVK_SETTING_NUMBER;
+                choice_cell(c, va, vb, mod_setting_value(st), selected, arrows, arrows);
+            }
+            break;
+        }
+        case 'c':
+            name_cell(c, na, nb, n, selected);
+            if (k == MKWVK_CHEAT_DATA) halves_cell(c, va, vb, "Off", "On", e != 0, selected, false);
+            else choice_cell(c, va, vb, k == MKWVK_CHEAT_MASTER ? "Always on" : "Not supported", selected, false, false, true);
+            break;
+        case 'i': {   // (what it has: the whole text in the help)
+            std::string label, text;
+            mod_info_line(l.index, l.sub, label, text);
+            name_cell(c, na, nb, label.c_str(), selected);
+            choice_cell(c, va, vb, text, selected, false, false, true);
+            break;
+        }
+        default: {   // (an action: Restart now, Start again, Move in the list)
+            std::string label = l.kind == 'R' ? "Restart the game now" : l.kind == 'M' ? "Move in the list"
+                              : l.kind == 'D' ? "Debug" : "";
+            if (l.kind == 'x') {
+                MkwVkModPage pg{};
+                label = std::string("Start ") + (host->mod_page(l.index, &pg) && pg.name ? pg.name : "?") + " again";
+            }
+            name_cell(c, na, nb, label.c_str(), selected);
+            choice_cell(c, va, vb, l.kind == 'R' ? "Restart" : l.kind == 'M' ? "Move"
+                                   : l.kind == 'D' ? "Open" : "Start", selected, false, true);
+            break;
+        }
+        }
         hits.add(rx0, std::max(y, top - 8 * s), rx1, std::min(y + rh, bottom + 8 * s), menu_hit::kRow, i, va.x, vb.x);
+        (void)t0, (void)t1;
     }
     c.d->PopClipRect();
     ui::prompt_bar(c, prompt_list, prompts_n);
@@ -2645,7 +3681,7 @@ void draw_options(ui::Ctx& c) {
     const char* hint = selr.value && selr.hint ? selr.hint(*selr.value, -1) : field && editing == field->field ? edit_why : nullptr;
     // (#1633: a module's button's own line, as the NFC tab's: what its press did, or what its scan is doing)
     if (!selr.value && selr.setting && selr.setting->hint) hint = selr.setting->hint(0, -1);
-    const std::string pending_line = (cur_tab == TAB_GRAPHICS || cur_tab == TAB_DEBUG) && restart_pending() ? restart_line(c, 16 * s, hx1 - hx0 - 66 * s) : "";
+    const std::string pending_line = (cur_tab == TAB_GRAPHICS || cur_tab == TAB_DEBUG) && restart_pending() ? restart_line(c, restart_texts(), 16 * s, hx1 - hx0 - 66 * s) : "";
     static float help_tall = 0, help_tall_w = 0;
     static std::string help_said;   // (Save my pipeline list's line as measured: measured again when it changes)
     if (help_tall_w != hx1 - hx0 || help_said != share_said)
@@ -3326,7 +4362,37 @@ void rebind_control(int row, int set, int slot, int code, uint64_t approved = 0)
 }
 
 void draw_ask(ui::Ctx& c) {
-    const float s = c.s, W = 560 * s, H = 232 * s;
+    const float s = c.s, W = 560 * s;
+    // (the question counts what a restart applies, "Restart to apply 1 setting and 2 mods?", and lists it under that, a line
+    // each: the rows changed, the mods switched with On or Off (and "its code needs a build" for a code mod whose code the
+    // restart does not switch), the order when mods are listed. Eight lines at most, the last one then how many more; under
+    // them, when a mod's code waits for a build, what applies when. The window is as tall as its lines: as before for a
+    // question of one line and no list)
+    const RestartTexts t = restart_texts();
+    const int mods = (int)t.mods.switched.size();
+    std::vector<std::string> what;
+    if (!t.rows.empty()) what.push_back(counted_settings((int)t.rows.size()));
+    if (mods) what.push_back(counted_mods(mods));
+    else if (t.mods.moved) what.push_back(i18n::tr("the mods' order"));
+    else if (t.mods_unknown) what.push_back(i18n::tr(restart_names[mods_slot]));
+    const std::string ask = i18n::tr("Restart to apply ") + mr::list(what, what.size(), ", ", i18n::tr(" and ")) + "?";
+    std::vector<std::string> lines = t.rows;
+    lines.insert(lines.end(), t.mods.switched.begin(), t.mods.switched.end());
+    if (mods && t.mods.moved) lines.push_back(i18n::tr("the mods' order"));
+    const int shown = (int)std::min(lines.size(), (size_t)8);
+    // (Modding API spec 8.4: a mod turned on whose code is not in the game waits whole for the build, its files too; one turned
+    // off whose code is built in for good loses its files at the restart and its code at the build)
+    const char* build = t.mods.build ? i18n::tr("A mod that needs a build: turned on, none of it is used until the game is built "
+                                                "again (Longshot Builder); turned off, its files go at the restart and its code at "
+                                                "that build. Everything else applies at the restart.")
+                                     : nullptr;
+    const float th = ui::para(c, c.f.body, 19 * s, ImVec2(), 0, ask.c_str(), W - 56 * s, false), lh = 25 * s;
+    // (a preview of an Output change asks only to keep it, with its countdown: the window as for one line and no list)
+    const bool preview = output_preview_countdown > 0;
+    const float build_h = build && !preview ? 6 * s + ui::para(c, c.f.body, 16 * s, ImVec2(), 0, build, W - 56 * s, false) : 0;
+    const float list_h = shown && !preview ? 6 * s + shown * lh : 0,
+                note_mid = preview ? 124 * s : std::max(124 * s, 64 * s + th + list_h + build_h + 14 * s);
+    const float H = note_mid + 108 * s;
     const ImVec2 p((c.w - W) * 0.5f, (c.h - H) * 0.5f), q = p + ImVec2(W, H);
     ui::shadow(c, p, q, 30 * s, 1.0f, 8 * s);
     c.d->AddRectFilled(p, q, ui::kBox, ui::kRound * 1.5f * s);
@@ -3334,7 +4400,6 @@ void draw_ask(ui::Ctx& c) {
     const float hb = 50 * s;   // (a tan title strip, as the banner, its title in dark ink)
     c.d->AddRectFilledMultiColor(p, ImVec2(q.x, p.y + hb), ui::kBannerTop, ui::kBannerTop, ui::kBanner, ui::kBanner);
     c.d->AddRectFilled(ImVec2(p.x, p.y + hb - 3 * s), ImVec2(q.x, p.y + hb), ui::kBannerEdge);
-    const bool preview = output_preview_countdown > 0;
     ui::text_mid_centre(c, c.f.heading, 23 * s, (p.x + q.x) * 0.5f, p.y + hb * 0.5f, ui::kBannerInk,
                        preview ? "Keep changes?" : "Restart Needed");
     if (preview) {
@@ -3342,11 +4407,19 @@ void draw_ask(ui::Ctx& c) {
         snprintf(countdown, sizeof countdown, i18n::tr("Restoring in %d seconds."), output_preview_countdown);
         ui::para(c, c.f.body, 19 * s, ImVec2(p.x + 28 * s, p.y + 64 * s), ui::kInk, countdown, W - 56 * s);
     } else {
-        const std::string ask = i18n::tr("Restart to apply ") + restart_list(i18n::tr(" and ")) + "?";
         ui::para(c, c.f.body, 19 * s, ImVec2(p.x + 28 * s, p.y + 64 * s), ui::kInk, ask.c_str(), W - 56 * s);
-        ui::text_mid(c, c.f.body, 16 * s, p.x + 28 * s, p.y + 124 * s, ui::kSoft, "Progress since your last save is lost.");
+        float ly = p.y + 64 * s + th + 6 * s;
+        for (int i = 0; i < shown; i++, ly += lh) {
+            const bool rest = i == shown - 1 && lines.size() > (size_t)shown;   // (the last line when there are more: how many)
+            const std::string text = rest ? std::to_string(lines.size() - shown + 1) + i18n::tr(" more") : lines[i];
+            if (!rest) ui::diamond(c, ImVec2(p.x + 40 * s, ly + lh * 0.5f), 3.5f * s, ui::kAccent);
+            ui::text_mid(c, c.f.body, 17 * s, p.x + 54 * s, ly + lh * 0.5f, rest ? ui::kSoft : ui::kInk,
+                         fit(c, c.f.body, 17 * s, W - 82 * s, text, false).c_str());
+        }
+        if (build) ui::para(c, c.f.body, 16 * s, ImVec2(p.x + 28 * s, ly + 6 * s), ui::kSoft, build, W - 56 * s);
+        ui::text_mid(c, c.f.body, 16 * s, p.x + 28 * s, p.y + note_mid, ui::kSoft, "Progress since your last save is lost.");
     }
-    const float bw = 210 * s, bh = 46 * s, gap = 24 * s, by = p.y + 160 * s, x0 = (p.x + q.x) * 0.5f - bw - gap * 0.5f;
+    const float bw = 210 * s, bh = 46 * s, gap = 24 * s, by = p.y + note_mid + 36 * s, x0 = (p.x + q.x) * 0.5f - bw - gap * 0.5f;
     const char* labels[2] = {preview ? "No" : "Later", preview ? "Yes" : "Restart Now"};
     for (int i = 0; i < 2; i++) {
         const ImVec2 a(x0 + i * (bw + gap), by), b = a + ImVec2(bw, bh);
@@ -3421,7 +4494,8 @@ void draw_menu(ui::Ctx& c) {
     menu_ox = std::floor((c.w - k.w) * 0.5f);
     const int vtx0 = c.d->VtxBuffer.Size, cmd0 = c.d->CmdBuffer.Size;
     hits.clear(0, 0, k.w, k.h);
-    if (debug_warning) draw_debug_warning(k);
+    if (page == 6) draw_prompt(k);   // (longshot: the permission prompt, over everything)
+    else if (debug_warning) draw_debug_warning(k);
     else if (page == 5) draw_ask(k);
     else if (page == 1) {
         draw_controls(k);
@@ -4463,8 +5537,14 @@ int menu_memory_tier() {
 /// The size the host draws the sun's cascades at (HOS_OPT_SHADOW_RES: 0 the game's 1600, 1 2200, 2 3072): the row's, or for
 /// Auto the one for the card's memory tier, the preset's (opts.budget) or else Auto's own for this PC (auto_choice): the
 /// game's on Minimum and Low (4 and 6 GB, where 113 MB is a lot), 2200 on Balanced (8 GB), 3072 from High (12 GB) up
+/// (longshot) A mod's render-target recipe (host/modapi/recipes.c, MkwVkHost version 45) stands in for Auto: the row the
+/// player set wins, and Auto with a recipe takes the recipe's size (docs/dev/reference/architecture.md#render-target-recipes)
 int menu_shadow_res() {
     if (opts.shadow_res > 0) return std::min(opts.shadow_res, 3) - 1;
+    if (host && host->version >= 45 && host->gfx_recipe) {
+        const int recipe = host->gfx_recipe(MKWVK_TARGET_SUN_SHADOW, nullptr);
+        if (recipe >= 0) return std::min(recipe, 2);
+    }
     const int tier = opts.budget > 0 ? opts.budget : auto_choice.tier;
     return tier == 1 || tier == 2 ? 0 : tier >= 4 ? 2 : 1;   // (an unknown tier: 2200, the middle)
 }
@@ -4963,6 +6043,8 @@ void outputs_follow_screen() {
 }
 
 void menu_tick() {
+    if (!mods_debug_return.empty()) mods_debug_reopen();   // (a debug page closed: the menu on its mod's page, vk_modui.cpp)
+    modui_tick();   // (script mods' UI first: a focused window's keys are taken before the menu reads them, vk_modui.h)
     std::lock_guard lk(menu_mu);   // (the control bridge's settings: menu_setting_set)
     share_finish();   // (Save my pipeline list's worker, done)
     fullscreen_tick();
@@ -4992,12 +6074,13 @@ void menu_tick() {
             menu_refresh = true;
         }
     }
-    enum { K_N = 18 };
+    enum { K_N = 19 };
     static bool held[K_N];
     static const int keys[K_N] = {VK_INSERT, VK_UP, VK_DOWN, VK_LEFT, VK_RIGHT, VK_ESCAPE, VK_F1,   // (F1: for keyboards without Insert)
                                   VK_RETURN, VK_DELETE, VK_BACK,
                                   'Q', 'E', VK_TAB,   // (the tabs: Q and E, Tab and Shift+Tab)
-                                  VK_PRIOR, VK_NEXT, VK_HOME, VK_END, VK_F10};   // (the long lists: a page, the ends)
+                                  VK_PRIOR, VK_NEXT, VK_HOME, VK_END, VK_F10,   // (the long lists: a page, the ends)
+                                  'R'};   // (a mod's setting: its default, as Delete; mods_page_tick)
     HWND fg = GetForegroundWindow();
     DWORD pid = 0;
     if (fg) GetWindowThreadProcessId(fg, &pid);
@@ -5063,6 +6146,7 @@ void menu_tick() {
                            : opts.pad_menu == 3 ? (int)HOS_PAD_RPADDLE1 : -1;
         if ((menu_pad >= 0 && pad(menu_pad)) || chord_now) press[0] = true;
     }
+    bool repeated[5] = {};   // (longshot: the presses this tick that are a held key's repeats: not the permission prompt's)
     {   // holding an arrow or the D-pad repeats it: after 0.35 s, 12 a second, then 30 a second after 1.5 s held
         static int64_t held_since[5], next_repeat[5];
         const int pads[5] = {0, HOS_PAD_UP, HOS_PAD_DOWN, HOS_PAD_LEFT, HOS_PAD_RIGHT};
@@ -5072,6 +6156,7 @@ void menu_tick() {
             if (!down) { held_since[i] = 0; continue; }
             if (!held_since[i]) { held_since[i] = t, next_repeat[i] = t + 350000000LL; continue; }
             if (t >= next_repeat[i] && open_now.load() && listening == 0) {
+                if (!press[i]) repeated[i] = true;
                 press[i] = true;
                 next_repeat[i] = t + (t - held_since[i] > 1500000000LL ? 33000000LL : 83000000LL);
             }
@@ -5083,6 +6168,8 @@ void menu_tick() {
         press[4] |= pad(HOS_PAD_RIGHT), press[5] |= pad(pad_back), press[7] |= pad(pad_confirm);
         press[8] |= can_clear_control && pad(pad_paste);
     }
+    bool unscripted[K_N];   // (longshot: the presses before RX_VK_MENU_SCRIPT's: the permission prompt takes only these)
+    for (int i = 0; i < K_N; i++) unscripted[i] = press[i];
     std::vector<uint32_t> scripted;   // (longshot: RX_VK_MENU_SCRIPT's typing, for the text field that has the keyboard)
     {   // RX_VK_MENU_SCRIPT (test runs, which never have the focus): timed menu keys, "<seconds>:<INS|UP|DOWN|LEFT|RIGHT|ESC|ENTER|TABL|TABR>,...";
         // and the gamepad's face buttons by position, PADS PADE PADW PADN (bottom, right, left, top), as a controller's press.
@@ -5128,7 +6215,8 @@ void menu_tick() {
     uint32_t typed[64];
     int typed_n = 0;
     const bool pasting = editing && open_now.load() && pad(pad_paste);
-    if (host && host->take_text) typed_n = host->take_text(!editing ? HOS_TEXT_OFF : pasting ? HOS_TEXT_PASTE : HOS_TEXT_ON, typed, 64);
+    if (host && host->take_text && (editing || !modui_owns_text()))   // (a mod window's field has the keyboard: its own)
+        typed_n = host->take_text(!editing ? HOS_TEXT_OFF : pasting ? HOS_TEXT_PASTE : HOS_TEXT_ON, typed, 64);
     if (editing && press[0] && !(pad(HOS_PAD_GUIDE) || chord_now)) press[0] = false;   // (Insert is the field's: Shift+Insert pastes)
     if (editing && (press[0] || press[6])) edit_end(false);   // (F1 or Home: the menu closes, the text as it was)
     // (the keyboard's Enter or Esc that ended an edit, as the menu's own press too: its queued press or its key state can come a
@@ -5158,6 +6246,56 @@ void menu_tick() {
         last_x = mx, last_y = my, mouse_read = true;                     // menu as it opens leaves the selection alone)
         if (moved) pad_last = false;
         if (!mouse) ptr.pressed = 0, ptr.wheel = 0;
+    }
+    if (mods_present()) mods_debug_keys();    // (longshot: a mod's debug page by its key, the Open debug page row's)
+    {   // (longshot) the permission prompt (host/modapi/perms.c, MkwVkHost version 45): a script mod asks, and the menu opens on
+        // it, over everything; Not now (the default) or Allow, by the player's own keys, mouse and controller, nothing else
+        MkwVkModPrompt pr{};
+        const bool asking = mods_present() && host->version >= 45 && host->mod_prompt && host->mod_prompt_answer &&
+                            host->mod_prompt(&pr);
+        if (asking && page != 6) {
+            if (editing) edit_end(false);
+            prompt_opened_menu = !open_now.load();
+            open_now = true, page = 6, prompt_sel = 0, listening = 0, tune_mode = false, quick_debug = false;
+            mods_listening = false, debug_warning = false, pending = nullptr;
+            changed = true;
+        } else if (!asking && page == 6) {
+            page = 0, changed = true;
+            if (prompt_opened_menu) open_now = false;
+        }
+        if (page == 6) {
+            // (only the player's own fresh presses: not a held key's repeats, not RX_VK_MENU_SCRIPT's, not the tab keys; and
+            // nothing until the prompt has shown for a moment with every key, button and mouse button up: prompt_keys)
+            PromptKeys k{};
+            k.serial = asking ? pr.serial : 0, k.now = prof_now();
+            k.up = unscripted[1] && !repeated[1], k.down = unscripted[2] && !repeated[2];
+            k.left = unscripted[3] && !repeated[3], k.right = unscripted[4] && !repeated[4];
+            k.back = unscripted[5], k.confirm = unscripted[7];
+            if (open_now.load() && listening != 1) {   // (the controller's, fresh only)
+                k.up |= pad(HOS_PAD_UP), k.down |= pad(HOS_PAD_DOWN), k.left |= pad(HOS_PAD_LEFT), k.right |= pad(HOS_PAD_RIGHT);
+                k.back |= pad(pad_back), k.confirm |= pad(pad_confirm);
+            }
+            k.hover = -1;
+            if (mouse) {   // (a button under the cursor chosen, a click on it answers, a right click is Not now)
+                const menu_hit::Hit hit = hits.at((float)mx, (float)my);
+                if (hit.part == menu_hit::kButton && moved) k.hover = hit.index;
+                if ((ptr.pressed & HOS_MOUSE_LEFT) && hit.part == menu_hit::kButton) (hit.index ? k.click_allow : k.click_deny) = true;
+                if (ptr.pressed & HOS_MOUSE_RIGHT) k.back = true;
+            }
+            for (int i = 0; i < K_N && !k.any_held; i++) k.any_held = held[i];
+            k.any_held = k.any_held || raw != 0 || (mouse && ptr.held != 0);
+            const int before = prompt_state.sel;
+            const PromptAnswer a = prompt_keys(prompt_state, k);
+            prompt_sel = prompt_state.sel;
+            if (prompt_sel != before) changed = true;
+            if (a != PROMPT_NONE && asking) {
+                host->mod_prompt_answer(pr.serial, a == PROMPT_ALLOW);
+                changed = true;   // (the next prompt, if any, starts again from Not now: a new serial)
+            }
+            for (int i = 0; i < K_N; i++) press[i] = false;   // (the prompt's alone: no other page or the game sees them)
+            tab_left = tab_right = false;
+            ptr.pressed = 0, ptr.wheel = 0;
+        }
     }
     // (closing with a setting that takes a restart changed: the restart question first, Later already chosen on it)
     auto later = [&] {
@@ -5291,7 +6429,8 @@ void menu_tick() {
         } else if (press[5] || (press[7] && ask_sel == 0)) {
             later();
         } else if (press[7]) {   // (Restart now: everything saved, then the window closes as the player would close it)
-            logf("menu: restart now, to apply %s", restart_list(", ").c_str());
+            const std::vector<std::string> applied = restart_all(restart_texts());
+            logf("menu: restart now, to apply %s", mr::list(applied, applied.size()).c_str());
             save();
             pipeline_cache_save(true);
             open_now = false, page = 0, tune_mode = false, changed = true;
@@ -5503,7 +6642,9 @@ void menu_tick() {
                 else if (hit.part == menu_hit::kTabNext) tab_right = true;
                 else if (hit.part == menu_hit::kTab && hit.index != cur_tab) cur_tab = hit.index, changed = true;
                 else if (hit.part == menu_hit::kRow && cur_tab == TAB_MODS) {
-                    if (hit.side) press[hit.side < 0 ? 3 : 4] = true;   // (a switch's halves: Off and On)
+                    // (a line that opens a page or acts: as Enter; a switch's halves: Off, On; On again, its warning open:
+                    // Accept)
+                    if (const int k = mods_click_press(hit.index, hit.side); k >= 0) press[k] = true;
                 } else if (hit.part == menu_hit::kSlider) {
                     Row& d = rows[tab_row_to_global(cur_tab, hit.index)];
                     drag_row = hit.index;
@@ -5538,7 +6679,9 @@ void menu_tick() {
         if (press[5] && cur_tab == TAB_RECORDINGS) cur_tab = TAB_DEBUG, press[5] = false, changed = true;   // (back)
         if (press[5] && cur_tab == TAB_SPEAKER) cur_tab = TAB_AUDIO, press[5] = false, changed = true;   // (back)
         if (press[5] && cur_tab == TAB_SIM_TURF) cur_tab = TAB_GRAPHICS, press[5] = false, changed = true;   // (back)
-        if (press[5] && cur_tab == TAB_MODS && mods_grab >= 0) mods_grab = -1, press[5] = false, changed = true;   // (puts the mod down)
+        // (the Mods tab: the mod put down, its warning or a keybind's wait closed, a mod's own settings page closed, else up a
+        // page, to the line it was opened from: mods_back. On the list, Esc closes the menu as on every tab)
+        if (press[5] && cur_tab == TAB_MODS && mods_back()) press[5] = false, changed = true;
         if (press[5] && pending) pending = nullptr, changed = true;   // (a Restart or Quit waiting for its second press: cancelled)
         else if (press[5] && cur_tab == TAB_MOTION) cur_tab = TAB_CONTROLS, press[5] = false, changed = true;   // (back)
         else if (press[5] && cur_tab == TAB_FPS_DEV) cur_tab = TAB_GAMEPLAY, press[5] = false, changed = true;   // (back)
@@ -5559,10 +6702,17 @@ void menu_tick() {
             changed = true;
         }
         if (!tab_shown(cur_tab)) cur_tab = TAB_GRAPHICS;   // (the Mods tab, its mods gone: never, as the list is the start's)
-        if (cur_tab != TAB_MODS) mods_grab = -1;
+        if (cur_tab != TAB_MODS) mods_grab = mods_warn = -1;
         if (cur_tab == TAB_MODS) {   // (the Mods tab: its own lines, draw_mods)
             if (pending) pending = nullptr, changed = true;   // (a Restart or Quit waiting for its second press: not on this tab)
-            mods_tick(press, changed);
+            if (mods_page_open < 0) mods_tick(press, changed);
+            else {   // (a mod's own settings page: its controls, as a mod window's, vk_modui.h)
+                if (modui_settings_input(press[1], press[2], press[3], press[4], press[7])) changed = true;
+                if (ptr.wheel) mods_page_scroll = std::max(0.0f, mods_page_scroll - ptr.wheel * 60.0f), changed = true;
+            }
+            int now[mr::kMax];   // (a mod switched or moved, told to the restart state as set_row tells a row's change: after
+            restart_values(now);   // Later, a mod switched again is asked about at the next close, as a row changed again is)
+            restart_state.note(now);
         } else if (tab_row_count(cur_tab) == 0) {
             // (#1633: a tab with no row shown, every row's shown() false: nothing to select or press, and no count to step
             // by; tests/test_menu_empty_tab.py)
@@ -5633,9 +6783,11 @@ void menu_tick() {
             changed = true;
         }
     }
-    {   // (longshot) the window lets the mouse go while the menu is open, and takes it back after (host/display.c)
+    {   // (longshot) the window lets the mouse go while the menu is open, or a mod's window has the focus (vk_modui.cpp), and
+        // takes it back after (host/display.c): told from here alone for both, so the two never tell the window apart
         static bool told = false;
         const bool now_open = open_now.load();
+        const bool free_mouse = now_open || modui_window_focused();   // (not let go and taken back as the menu closes over one)
         if (!now_open) {
             tune_mode = false;
             if (drag_row >= 0) save();   // (a slider let go off the window: kept now)
@@ -5644,9 +6796,9 @@ void menu_tick() {
             pending = nullptr;
             edit_end(false);   // (longshot: a text field being edited, its text as it was)
         }
-        if (now_open != told && app_window()) {
-            told = now_open;
-            PostMessageA(app_window(), WM_APP + 8, (WPARAM)now_open, (LPARAM)(now_open && esc_opens));
+        if (free_mouse != told && app_window()) {
+            told = free_mouse;
+            PostMessageA(app_window(), WM_APP + 8, (WPARAM)free_mouse, (LPARAM)(now_open && esc_opens));
         }
     }
     fps_level_now.store(fps_stats::level_of(opts.show_fps), std::memory_order_relaxed);   // (what vk_fps.cpp measures)
@@ -5681,7 +6833,8 @@ void menu_record(VkCommandBuffer cmd, uint32_t index, uint32_t w, uint32_t h, in
     const bool start = startup_on.load(std::memory_order_acquire);
     const bool fps = opts.show_fps && !start;   // (no game frames yet: not "0 FPS" over the start-up screen)
     const bool open = open_now.load(std::memory_order_relaxed);
-    if (!start && !fps && !open) {   // (nothing shows: no ImGui frame, no render pass)
+    const bool mods = modui_shown();   // (script mods' HUD and windows: false while no mod has mounted any)
+    if (!start && !fps && !open && !mods) {   // (nothing shows: no ImGui frame, no render pass)
         // (but a new window size or Menu size since the last bake: one frame with nothing drawn that bakes the menu's glyphs
         // and measures its page for the new size, so the next open has no hitch whatever was resized while nothing showed)
         if (prebake_needed(w, h) && ui::begin(w, h)) {
@@ -5704,6 +6857,7 @@ void menu_record(VkCommandBuffer cmd, uint32_t index, uint32_t w, uint32_t h, in
     ui::Ctx c = ui_ctx(w, h);
     prebake(c);   // (the menu's glyphs at this size, before it opens: no hitch then)
     if (start) draw_startup(c);   // (under the menu)
+    if (mods && !start) modui_draw(c, open);   // (over the game, under the menu)
     if (open) draw_menu(c);
     if (fps) draw_fps(c, open);
     ::mkwvk::rec::boundary(::mkwvk::rec::B_DIRECT);   // (Dear ImGui records into cmd directly, its backend through its own pointers: what this thread recorded through vk_work.h reaches cmd first)
@@ -5713,9 +6867,11 @@ void menu_record(VkCommandBuffer cmd, uint32_t index, uint32_t w, uint32_t h, in
 void menu_record_image(VkCommandBuffer cmd, VkImage image, VkImageView view, uint32_t w, uint32_t h) {
     const bool open = open_now.load(std::memory_order_relaxed);
     const bool fps = opts.show_fps && !startup_on.load(std::memory_order_acquire);
-    if (!open && !fps) return;
+    const bool mods = modui_shown();
+    if (!open && !fps && !mods) return;
     if (!ui::begin(w, h)) return;
     ui::Ctx c = ui_ctx(w, h);
+    if (mods) modui_draw(c, open);
     if (open) draw_menu(c);
     if (fps) draw_fps(c, open);
     ::mkwvk::rec::boundary(::mkwvk::rec::B_DIRECT);   // (Dear ImGui records into cmd directly, its backend through its own pointers: what this thread recorded through vk_work.h reaches cmd first)

@@ -383,6 +383,12 @@ A recording other than a route holds the game's memory words: it stays on the PC
 request, a comment or a test request). Write in the pull request what the recording does (where, how long, its loads)
 and what the replays logged, not the file.
 
+### The mods' feature tests in the game
+
+`python -I scripts/dev.py game-tests` runs the Modding API's feature-test suite, `tests/game-features/`, in the real game
+through the queue (shared mode): each area's mod and tests built, the runtime started once from the repository save
+`kokiri-start` in the game's test mode, the results printed and kept. Its own page: [game tests](game-tests.md).
+
 ### Memory tour
 
 `scripts/memtour.py <game folder> --save <save folder>` (Linux) starts the game headless through the control bridge,

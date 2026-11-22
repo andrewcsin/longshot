@@ -1,7 +1,8 @@
 """The real AppImage source-copy block preserves repository-local quoted header dependencies.
 
 No AppImage, toolchain, generated files or game is built. Bash runs only the source
-copy block before the separately bundled third-party dependencies.
+copy block and the host's own third-party folders after it (up to the controller fonts), before the
+separately bundled dependencies.
 """
 from pathlib import Path
 import os
@@ -47,7 +48,9 @@ class AppImageHeaders(unittest.TestCase):
         script = (ROOT / "scripts/linux/appimage.sh").read_text(encoding="utf-8")
         # Execute production commands, stopping before binaries/dependencies and all native build steps.
         start = script.index("# ---- the tools (the sources")
-        end = script.index("cp -a third_party/opus", start)
+        # (up to the controller fonts: the C sources' own third-party folders included, which the host includes by a
+        #  relative path, as host/bntx_write.c does bc7enc's header)
+        end = script.index("cp -a third_party/kenney_input ", start)
         with tempfile.TemporaryDirectory(prefix="longshot-appimage-headers-") as folder:
             packaged = Path(folder) / "tools"
             packaged.mkdir()

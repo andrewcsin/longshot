@@ -372,7 +372,7 @@ def wiring_checks():
             fail("host/rx_backend.c: " + entry + " does not use the shared present dispatch")
     table = re.sub(r"/\*.*?\*/", "", block(backend, "static const MkwVkHost vk_host = {"), flags=re.S)
     names = [v.strip() for v in table.split(",") if re.fullmatch(r"\w+", v.strip())]
-    if "hos_ab_frame" not in names or names[names.index("hos_ab_frame") + 1:] != [
+    if "hos_ab_frame" not in names or names[names.index("hos_ab_frame") + 1:names.index("hos_ab_frame") + 15] != [
             "hos_mod_info", "hos_mod_edit", "hos_mods_changed", "hos_cheat_info", "hos_cheat_set",
             "host_ab_value", "nvn_output_preview_request", "host_input_record", "host_input_play", "host_input_status",
             "hos_input_recording_at", "hos_reset_binding", "hos_rebind_control", "hos_binding_is_default"]:
@@ -384,16 +384,17 @@ def wiring_checks():
     if int(re.search(r"#define MKWVK_API_VERSION (\d+)", api).group(1)) < 36 or \
             not re.search(r"int \(\*ab_frame\)\(int64_t from_ns, int64_t to_ns\);\n    /\* \(version 35: .*?\*/\n"
                           r"    int \(\*mod_info\)\(", api, re.S) or \
-            ("int (*ab_value)(const char *name, int normal);\n"
-             "    /* Version 41: request a live output preview. */\n"
-             "    int (*output_preview_request)(uint32_t width, uint32_t height);\n") not in api or \
-            not re.search(r"int \(\*output_preview_request\)\(uint32_t width, uint32_t height\);\n    /\* \(version 42, longshot\)"
+            not re.search(r"    void \(\*cheat_set\)\(int i, int on\);\n    /\* \(version 36, longshot\) .*?\*/\n"
+                          r"    int \(\*ab_value\)\(const char \*name, int normal\);\n"
+                          r"    /\* Version 41: request a live output preview\. \*/\n"
+                          r"    int \(\*output_preview_request\)\(uint32_t width, uint32_t height\);\n    /\* \(version 42, longshot\)"
                           r".*?\*/\n    int \(\*input_record\)\(int start\);\n    int \(\*input_play\)\(int start, int sync, const char \*path\);\n"
                           r"    void \(\*input_status\)\(MkwVkInputStatus \*out\);\n"
                           r"    int \(\*input_recording\)\(int i, char \*out, size_t cap\);\n"
                           r"    /\* Version 43: restore one control's default bindings", api, re.S):
         fail("gpu/vk/vk_api.h: MkwVkHost does not have ab_frame at version 34 right before the Mods tab's functions, and "
-             "ab_value (version 36) before the output preview callback")
+             "ab_value (version 36), the output preview's callback (version 41) and input recordings (version 42) right after "
+             "them (the mods' after those)")
     replay = (ROOT / "gpu/vk/vk_replay.cpp").read_text(encoding="utf-8")
     if "host->version >= 34 && host->ab_frame ? host->ab_frame(l_at, at) : -1" not in replay:
         fail("gpu/vk/vk_replay.cpp: the frame trace does not ask the host for ab_side (only from a version 34 host)")

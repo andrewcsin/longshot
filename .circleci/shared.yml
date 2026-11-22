@@ -514,10 +514,18 @@ jobs:
           git-branch: << pipeline.git.branch >>
           key: v1-linux-tools-{{ checksum "tools.lock" }}
           paths: build-linux/tools
+      # (liblongshot_ts.a, the game's TypeScript compiler, as build-linux.yml builds it: scripts/longshot_ts.py's pinned Rust,
+      # offline, from the vendored crates. The AppImage carries it and stops without it: its game would start no TypeScript mod)
+      - run:
+          name: liblongshot_ts.a (build-linux.yml)
+          no_output_timeout: 30m
+          command: >-
+            python3 -I scripts/longshot_ts.py build --target linux --linker gcc --cache /tmp/longshot-ts-rust
+            --out /tmp/longshot_ts/liblongshot_ts.a
       - run:
           name: AppImage
           no_output_timeout: 40m
-          command: scripts/linux/appimage.sh
+          command: LONGSHOT_TS_A=/tmp/longshot_ts/liblongshot_ts.a scripts/linux/appimage.sh
       - run:
           name: longshot_vk.so (build check)
           no_output_timeout: 30m
@@ -627,12 +635,20 @@ jobs:
             W="/tmp/win-tools/LongshotBuilder/tools"
             RX_TARGET=windows LONGSHOT_MINGW="$LLVM_MINGW" RX_CPM="$W/cpm" \
               python3 -I -B nx2/third_party_objects.py make /tmp/third_party_objects --jobs "$(nproc)"
+      # (liblongshot_ts.a for Windows, the game's TypeScript compiler, as build-windows.yml builds it: the pinned Rust for
+      # x86_64-pc-windows-gnullvm with llvm-mingw, its build scripts linked here with gcc. The package stops without it)
+      - run:
+          name: liblongshot_ts.a (build-windows.yml)
+          no_output_timeout: 30m
+          command: >-
+            python3 -I scripts/longshot_ts.py build --target windows --llvm-mingw "$LLVM_MINGW" --linker gcc
+            --cache /tmp/longshot-ts-rust --out /tmp/longshot_ts/liblongshot_ts.a
       - run:
           name: Package folder
           command: >-
             python3 -I scripts/builder_package.py package /tmp/package
             --publish /tmp/publish --setup /tmp/LongshotBuilder-Setup.exe
-            --third-party-objects /tmp/third_party_objects
+            --third-party-objects /tmp/third_party_objects --longshot-ts /tmp/longshot_ts/liblongshot_ts.a
       - run:
           name: The zip
           command: |
@@ -935,7 +951,10 @@ jobs:
             export LONGSHOT_VERSION="$TAG"
             scripts/linux/deps.sh
             python3 -I scripts/tools.py install build-linux/tools --system linux-x64
-            scripts/linux/appimage.sh
+            # (the game's TypeScript compiler, which the AppImage carries and stops without: build-linux.yml's)
+            python3 -I scripts/longshot_ts.py build --target linux --linker gcc --cache /tmp/longshot-ts-rust \
+              --out /tmp/longshot_ts/liblongshot_ts.a
+            LONGSHOT_TS_A=/tmp/longshot_ts/liblongshot_ts.a scripts/linux/appimage.sh
             ls -l build-linux/*.AppImage
       - run:
           name: A player's build from the AppImage (check_player_build.sh)
@@ -1005,8 +1024,11 @@ jobs:
             W="/tmp/win-tools/LongshotBuilder/tools"
             RX_TARGET=windows LONGSHOT_MINGW="$LLVM_MINGW" RX_CPM="$W/cpm" \
               python3 -I -B nx2/third_party_objects.py make /tmp/third_party_objects --jobs "$(nproc)"
+            # (the game's TypeScript compiler, which the package carries and stops without: build-windows.yml's)
+            python3 -I scripts/longshot_ts.py build --target windows --llvm-mingw "$LLVM_MINGW" --linker gcc \
+              --cache /tmp/longshot-ts-rust --out /tmp/longshot_ts/liblongshot_ts.a
             python3 -I scripts/builder_package.py package /tmp/package --publish /tmp/publish --setup /tmp/LongshotBuilder-Setup.exe \
-              --third-party-objects /tmp/third_party_objects
+              --third-party-objects /tmp/third_party_objects --longshot-ts /tmp/longshot_ts/liblongshot_ts.a
             mkdir -p dist
             python3 -I scripts/builder_package.py zip /tmp/package "$rel_tag" --setup /tmp/LongshotBuilder-Setup.exe \
               --out "dist/LongshotBuilder-${rel_tag}-windows-x64.zip"

@@ -1123,6 +1123,11 @@ BOOL CopyFileA(LPCSTR from, LPCSTR to, BOOL fail_if_exists) {
     return ok;
 }
 typedef struct { HObj h; DIR *d; char dir[PATH_MAX], pat[256]; } HFind;
+/* (longshot) a stat time as Windows' FILETIME: 100 ns ticks from 1601 */
+static void filetime_of(FILETIME *ft, struct timespec ts) {
+    const uint64_t t = ((uint64_t)ts.tv_sec + 11644473600ULL) * 10000000ULL + (uint64_t)ts.tv_nsec / 100;
+    ft->dwLowDateTime = (DWORD)t, ft->dwHighDateTime = (DWORD)(t >> 32);
+}
 static BOOL find_next(HFind *f, WIN32_FIND_DATAA *fd) {
     struct dirent *e;
     while ((e = readdir(f->d)) != NULL) {
@@ -1135,6 +1140,11 @@ static BOOL find_next(HFind *f, WIN32_FIND_DATAA *fd) {
         if (stat(full, &st) == 0) {
             fd->dwFileAttributes = S_ISDIR(st.st_mode) ? FILE_ATTRIBUTE_DIRECTORY : FILE_ATTRIBUTE_NORMAL;
             fd->nFileSizeLow = (DWORD)st.st_size, fd->nFileSizeHigh = (DWORD)((uint64_t)st.st_size >> 32);
+            /* (longshot) the times as FindFirstFile gives them, 100 ns ticks since 1601 (host/romfs_layers.h's copies; a file
+               rewritten at the same size is seen to change, host/modapi/dev.c) */
+            filetime_of(&fd->ftLastWriteTime, st.st_mtim);
+            filetime_of(&fd->ftLastAccessTime, st.st_atim);
+            filetime_of(&fd->ftCreationTime, st.st_ctim);
         } else {
             fd->dwFileAttributes = e->d_type == DT_DIR ? FILE_ATTRIBUTE_DIRECTORY : FILE_ATTRIBUTE_NORMAL;
         }

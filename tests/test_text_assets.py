@@ -95,10 +95,10 @@ class TextAssetsTests(unittest.TestCase):
                 self.assertLessEqual(len(new.encode()), stop - start, (label, key))   # (never longer than what it replaces)
 
     def test_a_mod_wins(self):
-        mods = (ROOT / "host" / "mods.c").read_text(encoding="utf-8")
+        layers = (ROOT / "host" / "romfs_layers.c").read_text(encoding="utf-8")   # (the RomFS as layers: the mods' files)
         texts = (ROOT / "host" / "texts.c").read_text(encoding="utf-8")
-        self.assertIn("hos_prompts_romfs(key, NULL, out, cap) || hos_texts_romfs(key, NULL, out, cap)", mods)
-        self.assertEqual(mods.count("hos_texts_romfs(key, "), 1)   # (asked only where no mod has the file)
+        self.assertIn("hos_prompts_romfs(key, NULL, out, cap) || hos_texts_romfs(key, NULL, out, cap)", layers)
+        self.assertEqual(layers.count("hos_texts_romfs(key, "), 1)   # (asked only where no mod has the file)
         self.assertIn("if (mod) return 0;", texts)
 
 

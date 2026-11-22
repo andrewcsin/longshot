@@ -191,6 +191,22 @@ heading).
 On a cabled DualSense whose vibration plays its voice coils (`host/rumble_renhdrum.c`), the speaker's two channels ride on
 the vibration's stream (`hos_pad_speaker_fill`); otherwise the speaker opens its own, the voice coils' channels silent.
 
+### Mods
+
+The [mods](mods.md) a run loads. `HOS_MODS`, `HOS_MODS_LIST` and `HOS_NO_MODS` are read from the environment only:
+`longshot_env.txt` takes none of them.
+
+| Switch | What it does |
+|---|---|
+| `HOS_MODS=<folder>` | The folder the mods are loaded from, in place of the game folder's `mods` (`host/mods.c`) |
+| `HOS_MODS_LIST=<path>` | The `mods.json` the game reads and writes the mods' order and switches in, ahead of the settings file's folder: the launcher's list for an instance. Nothing is carried into it, no note is left for the build and an older note is taken away (a builder for an instance must give the build the same file: `make_game.py --mods <path>`; without it the build reads the game folder's list). Script mods' `storage.profile` data is kept per list (`host/modapi/storage.c`) |
+| `HOS_MODS_WATCH=0\|poll` | Hot reload's watch ([mods](mods.md#hot-reload)), on for everyone by default: `0` watches nothing (the RomFS readers count nothing, what changes in the mods folder waits for the next start), `poll` walks the mods folder and `mods.json` every 2 s instead of asking the system for change notices. For A/B (`host/modapi/watch.c`) |
+| `HOS_NO_MODS=1` | A start without mods, the launcher's Safe start: no mod files and no cheats, the list neither read nor written, one log line saying so. ExeFS patches a build took stay in the game until it is built again |
+| `HOS_SYSTEM_MODS_OFF=<name>[,<name>...]` or `*` | Those built-in (system) mods are not looked at this run: not read, not started (`host/modapi/system.c`). `discord` is the Discord status's; the parity gates, the pipeline tour and `dev.py ab` set `*` |
+| `HOS_DISCORD=0` | The Discord status (the built-in mod `system/discord`) is not looked at this run, as `HOS_SYSTEM_MODS_OFF=discord`: no script runtime and no network engine for it. Kept from before it was a mod, as its manifest's `"system"."offSwitch"` (`host/modapi/system.c`); `dev.py ab` sets it too, so a baseline from before the mod compares |
+| `HOS_DISCORD_APP_ID=<id>` | The Discord application id this run, over that mod's own Discord application id setting (when it is digits, at most 20): its manifest's `"system"."settingSwitches"` (`host/modapi/settings.c`). The Mods tab keeps the player's value |
+| `HOS_QUERY_MEMORY_OLD=1` | `svcQueryMemory` answers for the whole image as one executable region, as before. By default it answers module by module as the kernel does: each module's `.text`, `.rodata` and `.data` with its `.bss` (`image_region`, `host/hos_svc.c`, from the table `nx2/standalone.py` writes into `gen/hos_image.c`). A mod's code module finds the game's `main` by those regions (`nx2/exefs_modules.py`), so with this switch it does not. For A/B |
+
 ### GPU debugging
 
 | Switch | What it does |

@@ -2,7 +2,9 @@
 // (shader hashes and draw state, no game data: longshot_pipeline_states.bin) with the "Submit your pipelines" issue's template
 // filled in from this run (pipeline_share.h; the builders do the same with nx2/pipeline_share.py), zipped into the Downloads
 // folder; then the report on the clipboard, the folder shown and the issue opened in the browser, on a worker so the present
-// is not held (vk_menu.cpp's menu_tick finishes it: menu/pipeline_list.h). Fenced from a layout-only build (MENU_LAYOUT_ONLY).
+// is not held (vk_menu.cpp's menu_tick finishes it: menu/pipeline_list.h). In a run the sandbox confines the network broker
+// saves the zip and opens the folder and the issue (MkwVkHost.broker_save_download, broker_open: the game can write neither
+// Downloads nor start a browser of the desktop's). Fenced from a layout-only build (MENU_LAYOUT_ONLY).
 #include "menu_module.h"
 
 #include "menu/pipeline_list.h"
@@ -381,15 +383,27 @@ void share_pipeline_list() {
 #endif
     const std::string zip = ps::share_zip(list, lines, (uint16_t)((t.tm_year - 80) << 9 | (t.tm_mon + 1) << 5 | t.tm_mday),
                                           (uint16_t)(t.tm_hour << 11 | t.tm_min << 5 | t.tm_sec / 2));
-    std::string where;
-    const std::string dir = share_downloads(&where), name = ps::zip_name(t.tm_year + 1900, t.tm_mon + 1, t.tm_mday);
+    std::string where, dir;
+    const std::string name = ps::zip_name(t.tm_year + 1900, t.tm_mon + 1, t.tm_mday);
 #ifdef _WIN32
     const char* sep = "\\";   // (Explorer's /select takes back slashes only)
 #else
     const char* sep = "/";
 #endif
+    // (a run the sandbox confines: the broker saves it in Downloads and opens the folder; -1 when no broker serves the game)
+    // (both systems: Linux's broker takes the bytes as a memory file, Windows' as a file of the game's own temp folder)
+    int brokered = -1;
+    bool written = false;
+    if (host && host->version >= 45 && host->broker_save_download && host->broker_open) {
+        char d[4096] = "";
+        int wh = 0;
+        brokered = host->broker_save_download(name.c_str(), zip.data(), zip.size(), env_on("HOS_HEADLESS") ? 0 : 1, d, sizeof d, &wh);
+        if (brokered >= 0) dir = d, written = brokered == 1 && d[0], where = wh ? "your home folder" : "";
+    }
+    if (brokered < 0) dir = share_downloads(&where);
+    if (dir.empty()) dir = game_folder(), where = "the game folder";   // (the broker found no folder: said as not written there)
     const std::string path = dir + (dir.back() == '/' || dir.back() == '\\' ? "" : sep) + name;
-    const bool written = share_write(path, zip);
+    if (brokered < 0) written = share_write(path, zip);
     const std::string folder = share_folder_name(dir, where);
     if (!written) {
         share_said = share_not_written_line(folder), share_value = "Not saved";
@@ -410,7 +424,7 @@ void share_pipeline_list() {
     share_busy.store(true);
     share_said = share_saved + i18n::tr("Opening the issue...");
     try {
-        std::thread([lines, path, dir] {
+        std::thread([lines, path, dir, brokered] {
 #ifdef _WIN32
             using CoInitFn = HRESULT(WINAPI*)(void*, DWORD);
             using CoUninitFn = void(WINAPI*)();
@@ -421,12 +435,13 @@ void share_pipeline_list() {
 #endif
             const bool copied = share_clipboard(lines);
 #ifdef _WIN32
-            share_open(path, true);
+            (void)dir;
+            if (brokered < 0) share_open(path, true);   // (the broker opened the folder it saved in)
 #else
             (void)path;
-            share_open(dir);
+            if (brokered < 0) share_open(dir);
 #endif
-            const bool opened = share_open(ps::kIssueUrl);
+            const bool opened = brokered < 0 ? share_open(ps::kIssueUrl) : host->broker_open(ps::kIssueUrl) == 1;
 #ifdef _WIN32
             if (com) co_uninit();
 #endif

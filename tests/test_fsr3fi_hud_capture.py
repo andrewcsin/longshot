@@ -25,7 +25,7 @@ using VkFormat = unsigned;
 constexpr VkFormat VK_FORMAT_UNDEFINED = 0, SCENE = 1, MOVIE = 2;
 constexpr unsigned VK_IMAGE_VIEW_TYPE_2D = 1;
 enum class ViewUse { Sample, Storage };
-struct Texture { uint32_t width, height; VkFormat format; };
+struct Texture { uint32_t width, height; VkFormat format; bool astc = false, bc = false; };
 struct Descriptor { unsigned handle; VkFormat format; };
 struct StageInfo {
     bool uses_cooperative_matrix;
@@ -39,6 +39,15 @@ bool enabled = true;
 bool frames_wanted() { return enabled; }
 }
 namespace reshade { std::atomic<bool> enabled{false}; }
+// (the mods' screen effects, none here: vk_effects.h fx_any; and what upscale_picture asks of the scene's input for them)
+bool fx_any() { return false; }
+// (the mods' world layer, none here: vk_world_layer.h world_layer_any, which upscale_picture's gate takes beside fx_any)
+bool world_layer_any() { return false; }
+struct nvn_tex {};
+struct nvn_view {};
+bool texture_of(int, nvn_tex*, nvn_view*, bool*) { return false; }
+int view_nvn_format(const nvn_tex*, const nvn_view*) { return 0; }
+VkFormat view_format_of(VkFormat f, bool, bool, int, ViewUse, VkFormat) { return f; }
 
 Texture in_tex{1920, 1080, SCENE}, out_tex{1920, 1080, SCENE};
 uint32_t output_level = 0;

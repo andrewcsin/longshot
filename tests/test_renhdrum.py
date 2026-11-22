@@ -384,7 +384,8 @@ class Ships(unittest.TestCase):
                 dll, out = os.path.join(d, name), os.path.join(d, "out-" + name)
                 with open(dll, "wb") as f:
                     f.write(data)
-                a = mock.MagicMock(out=out, publish=publish, setup=setup, third_party_objects=None, renhdrum=dll)
+                a = mock.MagicMock(out=out, publish=publish, setup=setup, third_party_objects=None, renhdrum=dll,
+                                   longshot_ts="none")   # (a package without the TypeScript compiler, said)
                 with mock.patch.object(bp, "tracked", lambda *p: []), mock.patch.object(bp, "state_list", lambda t: 0), \
                         contextlib.redirect_stdout(io.StringIO()), contextlib.redirect_stderr(io.StringIO()):
                     self.assertEqual(bp.package(a), want, name)

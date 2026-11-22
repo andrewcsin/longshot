@@ -1,0 +1,96 @@
+# The module "longshot/world": questions about the game's world itself (spec 9's longshot/world), and travel through it. A
+# ray against the game's own collision first (host/modapi/world.c). No game build answers it yet: the game's synchronous query takes its physics
+# world's lock, and whether the main thread may take it at the acquire phase is not known (docs/dev/reference/world.md),
+# so has("world.ray") is false and ray() throws NotAvailableError until a build's run has shown it.
+
+[namespace]
+name = "world"
+since = "0.1"
+doc = "The game's world: a ray against its own collision, and travel to its maps."
+
+[[function]]
+name = "ray"
+since = "0.1"
+permission = "state.read"
+contexts = ["mod"]
+doc = """Casts a ray from `from` to `to` against the game's own collision (the ground, walls, the scenery Link stands on \
+and bumps into), as the game's own checks see it this frame, and gives where it first hits. A ray that hits nothing \
+gives `hit` false with `to`, no normal and the whole length. Null when the game has no world to ask (the title screen, \
+a load). No game build has it yet: `has("world.ray")` says so."""
+params = [
+  { name = "from", type = "Vec3", doc = "Where the ray starts, in metres." },
+  { name = "to", type = "Vec3", doc = "Where it ends, in metres." },
+]
+returns = { type = "RayHit?", doc = "Where it hit, or null with no world to ask." }
+
+# Travel (host/modapi/travel.c over the host's own map change, host/hos_main.c oot_teleport: the event request the game's
+# entrances send, built by the host, as the Debug tab's Teleport and Switch age and the control bridge's travel do). The
+# destinations are the host's own table of the game's maps (the Debug tab's), names only.
+[[function]]
+name = "destinations"
+since = "0.1"
+permission = "state.read"
+contexts = ["mod"]
+doc = """The places `travel` can take Link: each a pair of the game's map names, the child's and the adult's (null when \
+that age has none there), as the Debug tab's Teleport lists them. The same list every call, in the same order."""
+returns = { type = "value", doc = "The destinations: each `{ child, adult }`, a map's name or null." }
+ts = "destinations(): { child: string | null; adult: string | null }[]"
+
+[[function]]
+name = "travel"
+since = "0.1"
+permission = "state.write"
+contexts = ["mod"]
+doc = """Takes Link to another map, through the game's own map change (the event request an entrance sends: the map \
+loads as through a door, with its own arrival). Taken at Link's next update in play, out of an event and a load: \
+asked elsewhere, it waits (up to 30 s, then `{ done: false }`). One travel at a time, for the whole game: a later one \
+(this mod's, another's, the Debug tab's) replaces one not taken yet, which settles `{ done: false }`, and the game \
+takes one every 8 s. For a randomizer's spawn, a warp song's new place, a test's start. Link arrives at the map's \
+first entrance, not at a position: `player.setPosition` moves him after `mapLoaded`."""
+params = [{ name = "map", type = "string", doc = "The map, by its name as `destinations()` gives it (either age's: the one for Link's age is used)." }]
+returns = { type = "value", async = true, doc = """`{ done, map, why }`: `done` true when the game was asked (`map` the map it loads, for Link's age), false with `why` when it was not (Link's age has no map there, an event playing, another travel in its place).""" }
+ts = "travel(map: string): Promise<{ done: boolean; map: string | null; why: string | null }>"
+throws = ["UnknownNameError"]
+unknown_name = { list = "maps", param = "map" }
+
+# The world's state by name (host/modapi/worldstate.c over the game's own flags: docs/dev/reference/world.md, "The
+# world's state"): for a randomizer's settings (an open forest, the Door of Time, the card, the gate, the trials, Ganon's
+# boss key). Each name is a few of the game's saved flags, set through the game's setter; names only, no values of the
+# game's files.
+[[function]]
+name = "states"
+since = "0.1"
+permission = "state.read"
+contexts = ["mod"]
+doc = """The names `state` and `setState` take, in their order: each a part of the game's story state the host knows \
+the flags of (docs/modding/writes.md#the-worlds-state)."""
+returns = { type = "list<string>", doc = "The names." }
+
+[[function]]
+name = "state"
+since = "0.1"
+permission = "state.read"
+contexts = ["mod"]
+doc = """Whether a part of the world's state is on now: every one of its flags at its value for on. Null when the game \
+has no save loaded (its flags not made yet)."""
+params = [{ name = "name", type = "string", doc = "The state's name, as `states()` gives it: `openDoorOfTime`." }]
+returns = { type = "bool?", doc = "On or off; null with no save loaded." }
+throws = ["UnknownNameError"]
+unknown_name = { list = "states", param = "name" }
+
+[[function]]
+name = "setState"
+since = "0.1"
+permission = "state.write"
+contexts = ["mod"]
+doc = """Turns a part of the world's state on or off: its flags written through the game's own setter (the save's copy \
+follows), at the call, in play only (elsewhere nothing is written and it answers false). The game's own logic may \
+write a flag back later (a level's graph reaching its own step): a mod sets the state at a new playthrough's start, \
+and again after a load if it must."""
+params = [
+  { name = "name", type = "string", doc = "The state's name, as `states()` gives it." },
+  { name = "value", type = "bool", doc = "On, true (the randomizer's open) or off (the game's own start)." },
+]
+returns = { type = "bool", doc = "True when written; false when the game is not in play now." }
+throws = ["UnknownNameError"]
+unknown_name = { list = "states", param = "name" }

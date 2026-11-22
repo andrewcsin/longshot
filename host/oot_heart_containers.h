@@ -1,4 +1,5 @@
-/* (longshot) The boss heart containers Link has taken, for the Discord status's pieces of heart (host/oot_heart_containers.c) */
+/* (longshot) The boss heart containers Link has taken, for the pieces of heart he found (player.state()'s heartPieces;
+   host/oot_heart_containers.c) */
 #pragma once
 #include <stddef.h>
 #include <stdint.h>
@@ -16,8 +17,11 @@ int heart_byml_actor_ids(const uint8_t *d, size_t n, const char *gyaml, uint64_t
    holds (0-3): 4 * (hearts - 3 - containers) + held. -1 when one is not known or they do not add up */
 int heart_pieces_total(int max_life, int containers, int held);
 
-/* Reads the containers' ids from the RomFS once (a few map files: on the Discord status's thread, not the game's) */
+/* Reads the containers' ids from the RomFS once (a few map files: on a thread of its own, never the game's) */
 void hos_oot_heart_containers_load(void);
+/* hos_oot_heart_containers_load on a thread of its own, once (player.state()'s heartPieces: host/modapi/services_game.c, on
+   the main thread, at its first call). Any thread; at once after the first */
+void hos_oot_heart_containers_want(void);
 
 /* (on the game's thread, host/hos_main.c) how many of the containers Link has taken, -1 not known (not loaded, or a flag
    that cannot be read) */

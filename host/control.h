@@ -14,6 +14,9 @@ void hos_control_start(const char *version);
 /* nn_hid.c, each read of the controller: the bridge's presses added to buttons and stick. 1 while one of them asked for
    the player's own devices to be left out (exclusive) */
 int hos_control_input(uint64_t *buttons, int32_t stick[4]);
+/* the game's main thread, once a frame between frames (the frame phase GAME_PHASE_ACQUIRE, host/game/phases.h; added by
+   hos_control_start when HOS_CONTROL_MEM is on): the queued guest memory reads and writes. Nothing to do otherwise */
+void hos_control_mem_phase(void *user, uint64_t frame);
 /* hos_thread.c, each log line: for the clients that subscribed to log lines */
 void hos_control_log(const char *line);
 extern volatile int hos_control_on;
@@ -64,8 +67,8 @@ typedef struct HosControlGame {
     int (*setting_set)(const char *key, int value, HosControlSetting *out);
     /* guest memory, when a level is on (host/control.c reads HOS_CONTROL_MEM). region: 0 when [addr, addr + size) is not
        wholly in mapped guest memory (hos_mem_region's class otherwise). read/write copy between guest memory and a host
-       buffer; write also marks the pages so the GPU mirror picks them up. Both are called on the game thread, at a
-       controller read */
+       buffer; write also marks the pages so the GPU mirror picks them up. Both are called on the game's main thread, between
+       frames (hos_control_mem_phase) */
     int (*mem_region)(uint64_t addr, uint64_t size);
     void (*mem_read)(uint64_t addr, void *dst, uint64_t size);
     void (*mem_write)(uint64_t addr, const void *src, uint64_t size);
@@ -122,7 +125,32 @@ typedef struct HosControlGame {
     int (*play_start)(const char *path, int sync, float sync_max);
     void (*play_stop)(void);
     void (*recorder)(HosControlRecorder *out);
+    /* (the "mods" capability, host/modapi/control_mods.c; NULL: none) dev: 1 in dev mode (`longshot mod run`'s --mod-dev, a
+       test run). mods: the mods' last list as a JSON object {"dev", "mods": [...], "prompt"} (malloc'd; NULL before the
+       first). mod_reload: a folder mod's reload asked for, 1, or 0 with why. mod_logs: a mod's last max lines (0: all kept)
+       as a JSON array (malloc'd). Any thread; none answers a prompt or accepts anything */
+    int (*dev)(void);
+    char *(*mods)(void);
+    int (*mod_reload)(const char *id, char *why, size_t why_cap);
+    char *(*mod_logs)(const char *id, int max);
+    /* (the mods capability's jobs: mod_restart, mod_test, mod_eval; NULL: none) mod_ask: cmd asked of the game's main
+       thread for mod id (arg: mod_test's filter, mod_eval's code, or NULL): a ticket (> 0), or 0 with code ("refused",
+       "busy", "bad_request") and why, a refusal naming the gate that refused. mod_job: 0 while the job runs, 1 done with its
+       reply's fields as JSON text (malloc'd), -1 with code and why. mod_drop: its client went. mod_eval_on: eval's switches
+       are on (dev mode, HOS_CONTROL_EVAL=1), as status says. Any thread */
+    int (*mod_ask)(const char *cmd, const char *id, const char *arg, size_t arg_len, char *code, size_t code_cap, char *why,
+                   size_t why_cap);
+    int (*mod_job)(int ticket, char **json, char *code, size_t code_cap, char *why, size_t why_cap);
+    void (*mod_drop)(int ticket);
+    int (*mod_eval_on)(void);
+    /* where the discovery file is written once the bridge listens (NULL: none): {"protocol", "pid", "socket", "version",
+       "dev", "capabilities"}, for a tool that looks for the running game (`longshot mod status`); the game's is
+       <game>/logs/control.json */
+    const char *discovery;
 } HosControlGame;
+
+/* (host/modapi/control_mods.c, any thread) a mod's own log line, for the clients that subscribed to mod_log */
+void hos_control_mod_log(const char *id, const char *level, const char *text);
 
 /* Listens on path and serves on a thread of its own. 0 when it could not (logged) */
 int hos_control_serve(const char *path, const HosControlGame *game);

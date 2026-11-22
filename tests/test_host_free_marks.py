@@ -128,6 +128,10 @@ MEM_FIXTURE = r'''
 #include "common.h"
 #include <stdarg.h>
 const uint64_t hos_image_base = 0x80000000ULL, hos_image_end = 0x80001000ULL;
+/* (the image's segment table, gen/hos_image.c: none here; hos_mem_part reads it, these checks never do) */
+const int hos_region_count = 0;
+const uint64_t hos_region_addr[1], hos_region_size[1];
+const unsigned char hos_region_perm[1];
 int hos_large_pages;   /* (Windows: hos_main.c's) */
 static int discards;   /* (Linux: pages handed back to the system) */
 int hos_posix_guest_discard(void *p, size_t n) {
@@ -311,6 +315,7 @@ def main():
         (tmp / "common.h").write_text(COMMON_H, encoding="utf-8")
         # (beside the stand-in hos.h: an include in quotes looks in the including file's folder first)
         (tmp / "hos_mem.c").write_text((ROOT / "host" / "hos_mem.c").read_text(encoding="utf-8"), encoding="utf-8")
+        (tmp / "hos_mem_part.h").write_text((ROOT / "host" / "hos_mem_part.h").read_text(encoding="utf-8"), encoding="utf-8")
         (tmp / "mem.c").write_text(MEM_FIXTURE, encoding="utf-8")
         (tmp / "svc.c").write_text(SVC_FIXTURE.replace("@CASE@", case), encoding="utf-8")
         for name in ("mem", "svc"):

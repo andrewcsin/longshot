@@ -56,8 +56,11 @@
 #include "hidden_mesh.h"      // (longshot: a hidden mesh's depth draws left out, hidden_depth_draw)
 #include "vk_temporal.h"
 #include "upscale_route.h"   // (the FPS counter footer's record of the gameplay upscale as drawn)
+#include "vk_world_depth.h"   // (longshot: world_depth_wanted, the mods' World roots' depth test at the gameplay upscale)
 #include "vk_framegen.h"   // (framegen_hud_before: a gameplay upscale's picture, for FSR 3.1 frame interpolation's HUD mark)
 #include "reshade/fx_runtime.h"
+#include "vk_effects.h"    // (longshot: script mods' screen effects at the gameplay upscale, fx_run)
+#include "vk_world_layer.h"   // (longshot: script mods' world layer on the gameplay upscale's picture, world_layer_run)
 #include "vk_fsr3fi.h"     // (frames_wanted)
 #include "vk_fsr3.h"          // (AMD FSR 3.1 in the gameplay upscale's place)
 #include "vk_fsr3_inputs.h"
@@ -3851,7 +3854,7 @@ VkSampler sampler_make(int id, bool compare, bool one_level) {
                  p.cmp_mode, p.cmp_func, ci.compareEnable ? "on" : "off", (int)ci.compareOp, (int)ci.minFilter, (int)ci.magFilter);
     }
     {   // (longshot) A depth comparison through a nearest filter is one test a pixel: shadow edges in stair steps, the shadow map's
-        // texels as squares over Hyrule Field's hills (Discord, 2026-11-09). Linear, the GPU tests the four nearest texels and blends
+        // texels as squares over Hyrule Field's hills (a player's report, 2026-11-09). Linear, the GPU tests the four nearest texels and blends
         // them (percentage-closer filtering), the soft edge the console's picture has
         if (ci.compareEnable) ci.magFilter = ci.minFilter = VK_FILTER_LINEAR;
     }
@@ -3979,6 +3982,7 @@ struct HandleHit {
     VkImageView view;
     Texture* tex;
     uint64_t destroy_gen;
+    uint64_t pack_gen;   // (longshot: texture_pack_generation when resolved: a texture pack's override came or went since)
     uint32_t level;   // (the image level the view starts at)
     uint32_t version; // (the slot's, when resolved)
     uint32_t tex_epoch;   // (the texture epoch it was last touched in)
@@ -4025,6 +4029,7 @@ VkImageView texture_view_of(uint32_t handle, VkImageViewType want, ViewUse use, 
                             Texture** tex_out = nullptr, uint32_t* level_out = nullptr) {
     const uint32_t version = texture_slot_version((int)(handle & 0xFFFFF));
     const uint64_t dgen = texture_destroy_generation();
+    const uint64_t pgen = texture_pack_generation();
     const uint64_t key = (uint64_t)(handle & 0xFFFFF) | (uint64_t)want << 20 | (uint64_t)use << 28 | (uint64_t)storage_as << 32;
     static const bool log_hits = env_on("RX_VK_LOG_HITS");
     static int64_t st_hit, st_new, st_ver, st_gen, st_n;
@@ -4038,7 +4043,8 @@ VkImageView texture_view_of(uint32_t handle, VkImageViewType want, ViewUse use, 
         else if (it->second.destroy_gen != dgen) st_gen++;
         else st_hit++;
     }
-    if (it != handle_hits().end() && it->second.version == version && it->second.destroy_gen == dgen) {
+    if (it != handle_hits().end() && it->second.version == version && it->second.destroy_gen == dgen &&
+        it->second.pack_gen == pgen) {
         if (it->second.tex && it->second.tex_epoch != texture_epoch()) {   // (once a submission: its age and contents)
             if (!texture_touch_quick(it->second.tex, it->second.sampling)) texture_touch(it->second.tex, it->second.sampling);
             it->second.tex_epoch = texture_epoch();
@@ -4072,7 +4078,7 @@ VkImageView texture_view_of(uint32_t handle, VkImageViewType want, ViewUse use, 
                      has_view && v.set_format ? v.format : 0, has_view && v.set_target ? v.target : -1, (int)want, (int)use);
         }
     }
-    handle_hits()[key] = {view, tex, dgen, level, version, texture_epoch(), use == ViewUse::Sample || use == ViewUse::Storage};
+    handle_hits()[key] = {view, tex, dgen, pgen, level, version, texture_epoch(), use == ViewUse::Sample || use == ViewUse::Storage};
     if (tex_out) *tex_out = tex;
     if (level_out) *level_out = level;
     return view;
@@ -9891,6 +9897,10 @@ bool upscale_stub(VkCommandBuffer cmd, const NvnState& s, uint64_t key) {
     // GPU without cooperative matrices they are left out): the temporal upscaler is offered it first, as temporal_stand_in
     // offers the networks that did translate, and so is FSR 3.1, as fsr3_stand_in. It takes only the scene into the picture;
     // anything else goes on below
+    if (world_depth_wanted()) {   // (longshot: the mods' World roots' depth test, as world_depth_at at the networks that translated)
+        end_pass(cmd);
+        temporal_world_depth(cmd, false, src, dst, 0);
+    }
     if ((temporal_wanted() || temporal_off() || fsr3_inputs::wanted()) && temporal_rejected_network(cmd, key, src, &in, dst, &out))
         return true;
     VkFormatProperties fs{}, fd{};
@@ -10203,6 +10213,27 @@ bool fsr3_stand_in(VkCommandBuffer cmd, const NvnState& s, const Program& p) {
     }
     return fsr3_upscale(cmd, p.key, gameplay_network(p.key), in, input_view, out, output_view, level);
 }
+/// (longshot) The mods' World roots tested against the scene's depth (vk_world_depth.h): at a gameplay upscale's dispatch, found
+/// as temporal_stand_in finds it and before any upscaler takes it, the frame's scene depth is whole. Nothing is drawn in its
+/// place: the dispatch goes on. Without a World root that asks, one relaxed load
+static void world_depth_at(VkCommandBuffer cmd, const NvnState& s, const Program& p) {
+    if (!world_depth_wanted() || p.stages.empty()) return;
+    const Stage& st = p.stages[0];
+    const bool known = gameplay_network(p.key);
+    if (!known && !(st.info.uses_cooperative_matrix && st.info.texture_descriptors.size() == 1 &&
+                    st.info.image_descriptors.size() == 1))
+        return;
+    if (st.info.texture_descriptors.empty() || st.info.image_descriptors.empty()) return;
+    Texture* in = nullptr;
+    const uint32_t in_handle = handle_of(s, st, st.info.texture_descriptors[0], 0);
+    if (in_handle) texture_view_of(in_handle, VK_IMAGE_VIEW_TYPE_2D, ViewUse::Sample, VK_FORMAT_UNDEFINED, &in);
+    const auto& od = st.info.image_descriptors[0];
+    Texture* out = nullptr;
+    uint32_t level = 0;
+    const uint32_t out_handle = handle_of(s, st, od, 0);
+    if (out_handle) texture_view_of(out_handle, VK_IMAGE_VIEW_TYPE_2D, ViewUse::Storage, image_format(od.format), &out, &level);
+    temporal_world_depth(cmd, known, in, out, level);
+}
 /// (longshot) A temporal upscaler (NVIDIA DLSS, AMD FSR 4: vk_temporal.cpp) in place of the gameplay upscale network, when
 /// one is on and its inputs are as expected: the network's input as it samples it, its output's storage view
 bool temporal_stand_in(VkCommandBuffer cmd, const NvnState& s, const Program& p) {
@@ -10239,10 +10270,16 @@ bool temporal_stand_in(VkCommandBuffer cmd, const NvnState& s, const Program& p)
     return done;
 }
 /// (longshot) The picture a gameplay upscale writes (its output, found as temporal_stand_in finds it), for frame generation's
-/// HUD mark (vk_framegen.h framegen_hud_before: copied once the upscale wrote it, whichever drew it). Null unless AMD FSR
-/// 3.1's frame interpolation is asked for, or for any other dispatch
-static Texture* upscale_picture(const NvnState& s, const Program& p, uint32_t* level) {
-    if (p.stages.empty() || (!fsr3fi::frames_wanted() && !reshade::enabled.load(std::memory_order_relaxed))) return nullptr;
+/// HUD mark (vk_framegen.h framegen_hud_before: copied once the upscale wrote it, whichever drew it), ReShade's effects, the
+/// mods' screen effects after the upscale (vk_effects.h fx_run) and their world layer (vk_world_layer.h world_layer_run). Null
+/// unless AMD FSR 3.1's frame interpolation is asked for, ReShade is on, an effect is on or a world layer has something to
+/// draw, or for any other dispatch. scene (when not null): the upscale's input, and *scene_format the format it reads it in,
+/// for the effects before the upscale
+static Texture* upscale_picture(const NvnState& s, const Program& p, uint32_t* level, Texture** scene = nullptr,
+                                VkFormat* scene_format = nullptr) {
+    if (p.stages.empty() || (!fsr3fi::frames_wanted() && !fx_any() && !world_layer_any() &&
+                             !reshade::enabled.load(std::memory_order_relaxed)))
+        return nullptr;
     const Stage& st = p.stages[0];
     const bool known = gameplay_network(p.key);
     if (!known && !(st.info.uses_cooperative_matrix && st.info.texture_descriptors.size() == 1 &&
@@ -10260,6 +10297,17 @@ static Texture* upscale_picture(const NvnState& s, const Program& p, uint32_t* l
     // At 100% render resolution the known gameplay pass writes the picture at the scene's own size.
     const uint32_t width = out->width >> *level;
     if (width <= in->width && !(known && width == in->width && (out->height >> *level) == in->height)) return nullptr;
+    if (scene) {   // (the effects before the upscale: the format the network reads its input in, RGB9E5 bits at some shares)
+        *scene = in;
+        nvn_tex t;
+        nvn_view v;
+        bool hv = false;
+        if (scene_format)
+            *scene_format = texture_of((int)(in_handle & 0xFFFFF), &t, &v, &hv)
+                                ? view_format_of(in->format, in->astc, in->bc, view_nvn_format(&t, hv ? &v : nullptr),
+                                                 ViewUse::Sample, VK_FORMAT_UNDEFINED)
+                                : VK_FORMAT_UNDEFINED;
+    }
     return out;
 }
 /// (the FPS counter's footer, upscale_route.h) The game's own gameplay upscale network drew as itself: its input and output, as
@@ -10282,8 +10330,13 @@ static void route_network_drawn(const NvnState& s, const Program& p) {
         texture_view_of(h, VK_IMAGE_VIEW_TYPE_2D, ViewUse::Storage, image_format(od.format), &out, &level);
     if (in && out && (known || in->format == out->format)) route_publish(upscale_route::Route::Network, known, in, out, level);
 }
-
-static void finish_upscale_picture(VkCommandBuffer cmd, Texture* picture, uint32_t level) {
+/// (longshot) A gameplay upscale's picture written, whoever wrote it: the mods' world layer drawn in it (vk_world_layer.h, part
+/// of the scene: under the effects), the mods' screen effects after it (vk_effects.h; mods false: a picture in a format they
+/// do not take, neither), then ReShade's, then frame generation's HUD-less copy of it, so made frames carry them all
+static void upscale_written(VkCommandBuffer cmd, Texture* picture, uint32_t level, bool mods = true) {
+    if (picture && mods && !level && world_layer_any() && world_layer_run(cmd, picture)) bound().reset();
+    if (picture && mods && !level && fx_any() && fx_run(cmd, MKWVK_FX_AFTER_UPSCALE, picture, VK_FORMAT_UNDEFINED))
+        bound().reset();
     if (picture && reshade::enabled.load(std::memory_order_relaxed) &&
         reshade::record(cmd, picture, level, dev.hdr && opts.hdr == 2)) bound().reset();
     framegen_hud_before(cmd, picture, level);
@@ -10996,7 +11049,7 @@ void prepare_background() {
 
 /// (longshot) A line every 10 s while the preparation builds pipelines: their count and an estimate of the time left. The
 /// pipeline steps wrote nothing to the log for 10-30 minutes on some AMD cards, and players pasted a log whose last lines (the
-/// vertex formats) looked like a hang (Discord 2026-11-10, "stuck on preparing shaders"); the Builder's bar moved, the log did not
+/// vertex formats) looked like a hang (a player's report, 2026-11-10, "stuck on preparing shaders"); the Builder's bar moved, the log did not
 /// (longshot) The pipeline cache written while a warm builds, every kWarmSaveEvery, not only at its end. A preparation on a cold
 /// driver cache is hours of compiles (AMD: nightly-622's, 80 minutes in and going, with no longshot_vk_pipelines.bin written yet),
 /// and one killed, crashed, or stopped before its end (make_game's silence timeout, the player closing it) kept none of them: the
@@ -11016,7 +11069,6 @@ bool warm_save_due(std::chrono::steady_clock::time_point now, std::chrono::stead
 void warm_save_tick(std::chrono::steady_clock::time_point& next) {
     if (warm_save_due(std::chrono::steady_clock::now(), next)) pipeline_cache_save(false);
 }
-
 void prepare_progress_log(const char* what, size_t done, size_t total, std::chrono::steady_clock::time_point t0,
                           std::chrono::steady_clock::time_point& next) {
     const auto now = std::chrono::steady_clock::now();
@@ -11535,7 +11587,7 @@ void precompile_run(void (*progress)(size_t done, size_t total)) {
     const double read_ms = std::chrono::duration<double, std::milli>(std::chrono::steady_clock::now() - t0).count();
     const size_t total = notes.size() + computes.size() + fallbacks.size();
     // (the workers' state on the heap: a start whose last pipelines never finish (two of 4926 on an RX 5700 XT, "stuck at
-    // 99%", Discord 11-08) goes on to the game after PRE_STALL_S seconds with no progress, the stragglers left running; it is
+    // 99%", a player's report, 11-08) goes on to the game after PRE_STALL_S seconds with no progress, the stragglers left running; it is
     // let go then, never freed. RX_VK_PRECOMPILE_STALL_S=<s>, 0: wait for all, as before. In a --prepare-shaders run a compute
     // compile still at work is left to the watchdog: a 32-lane compile on an Iris Xe was measured at 531 s, and one left behind
     // here died with the run's end, its work lost)
@@ -12332,7 +12384,8 @@ void dispatch(VkCommandBuffer cmd, NvnState& s, uint32_t x, uint32_t y, uint32_t
                                 (force_stub >= 2 || !gameplay_network(cp->key))));
     if ((!cp || cp->failed || slow_network) && upscale_stub(cmd, s, compute_code_key(s))) {
         // (a gameplay upscale's picture, as the dispatch below copies its own: frame generation's HUD mark)
-        if (stub_picture) finish_upscale_picture(cmd, stub_picture, 0);
+        if (stub_picture)
+            upscale_written(cmd, stub_picture, 0, temporal_colour_pair(stub_picture->format, stub_picture->format));
         return void(st_dispatches++);
     }
     if (slow_network) SKIP_HERE();   // (an earlier pass of the network: the stub is its last pass)
@@ -12557,12 +12610,18 @@ void dispatch(VkCommandBuffer cmd, NvnState& s, uint32_t x, uint32_t y, uint32_t
             logf("%s", line);
         }
     }
-    // (a gameplay upscale's picture, copied for frame generation's HUD mark once it is written, whoever writes it)
+    // (a gameplay upscale's picture, copied for frame generation's HUD mark once it is written, whoever writes it; and the
+    // mods' screen effects on its input before any upscaler takes it, and on the picture after: vk_effects.h)
     uint32_t picture_level = 0;
-    Texture* const picture = upscale_picture(s, p, &picture_level);
-    if (fsr3_stand_in(cmd, s, p)) return finish_upscale_picture(cmd, picture, picture_level), void(st_dispatches++);
-    if (temporal_stand_in(cmd, s, p)) return finish_upscale_picture(cmd, picture, picture_level), void(st_dispatches++);
-    if (taau_stand_in(cmd, s, p)) return finish_upscale_picture(cmd, picture, picture_level), void(st_dispatches++);
+    Texture* scene_in = nullptr;
+    VkFormat scene_format = VK_FORMAT_UNDEFINED;
+    Texture* const picture = upscale_picture(s, p, &picture_level, &scene_in, &scene_format);
+    world_depth_at(cmd, s, p);   // (longshot: the mods' World roots' depth test, before an upscaler takes the dispatch)
+    if (picture && fx_any() && fx_run(cmd, MKWVK_FX_BEFORE_UPSCALE, scene_in, scene_format))
+        bound().reset();   // (the effects bound pipelines of their own; the dispatch's descriptors are pushed again: fx_run)
+    if (fsr3_stand_in(cmd, s, p)) return upscale_written(cmd, picture, picture_level), void(st_dispatches++);
+    if (temporal_stand_in(cmd, s, p)) return upscale_written(cmd, picture, picture_level), void(st_dispatches++);
+    if (taau_stand_in(cmd, s, p)) return upscale_written(cmd, picture, picture_level), void(st_dispatches++);
     const VkPipeline pipe = cpipe();
     if (!pipe) SKIP_HERE();
     dump_ssbos(cmd, p, "before");
@@ -12656,7 +12715,7 @@ void dispatch(VkCommandBuffer cmd, NvnState& s, uint32_t x, uint32_t y, uint32_t
         snprintf(label, sizeof label, "dispatch %s prog %016llx", indirect ? "indirect" : "", (unsigned long long)p.key);
         gprof_end(cmd, label);
     }
-    finish_upscale_picture(cmd, picture, picture_level);   // (the game's own network drew the gameplay upscale)
+    upscale_written(cmd, picture, picture_level);   // (the game's own network drew the gameplay upscale)
     st_dispatches++;
     if (pass_trace_on())
         trace_line("dispatch %ux%ux%u%s prog %016llx", x, y, z, indirect ? " indirect" : "", (unsigned long long)p.key);

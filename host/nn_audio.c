@@ -7,6 +7,8 @@
        -> their destination mix or splitter (per channel pair volumes)
        -> sub mixes in dependency order (sub mix volume, then to their destination)
        -> the final mix (volume) -> the device sink (its channel map: 5.1 as it is to a 5.1 device, else down to stereo)
+       -> the mods' own sounds added (host/modapi/audio_mix.c modaudio_mix: their bus and its limiter), then the player's
+          Volume and Mono
        -> waveOut
    and signals the renderer event the game's audio thread waits on. I3DL2 reverb is processed locally; Aux effects
    exchange planar PCM32 with the game's CPU effect workers. Other effects remain incomplete.
@@ -36,6 +38,7 @@
 #endif
 #include "options_path.h"   /* (longshot_options.ini, au_menu_output) */
 #include "audio_output_devices.h"
+#include "modapi/audio_mix.h"   /* (the mods' own sounds: modaudio_mix, after the game's frame) */
 #include "audio_source.h"   /* (the sounds' classes, for the controller speaker: host/audio_source.c) */
 #include "pad_speaker.h"    /* (the DualSense's speaker: the classes the player sends there) */
 #ifndef LONGSHOT_ENV_H   /* (env_on: the switches' one rule) */
@@ -1548,7 +1551,7 @@ static void audio_apply_gain_mono(float *s, int frames, float from, float want) 
 }
 
 /* Whether the game's window counts as in front, as host/nn_hid.c's game_in_front decides it: the game's own window does,
-   another normal window does not, and an overlay (a tool or no-activate window: Steam's, Discord's, but also a toast or
+   another normal window does not, and an overlay (a tool or no-activate window: Steam's, a chat program's, but also a toast or
    a tray flyout) counts as the game's only while the last normal window in front was the game's. *last_normal_was_us
    keeps that between calls. tests/test_audio_volume.py */
 static int audio_front_decide(int ours, int overlay, int *last_normal_was_us) {
@@ -1617,6 +1620,9 @@ static DWORD WINAPI renderer_main(void *p) {
         if (ncmds && hos_now_ns() - last_update_ns > 50000000) commit();   /* (no update came: see "parameter updates") */
         render_frame(pcm, out_channels);
         au_unlock();
+        /* the mods' bus (longshot/audio: host/modapi/audio_mix.c) after the game's own mix, through its limiter, and before
+           the player's Volume and Mono, which it follows; one load while no mod's voice plays */
+        modaudio_mix(pcm, FRAME, out_channels);
         if (gain_frames-- <= 0) gain_want = audio_player_gain(), gain_frames = 20;   /* (the menu read every 100 ms) */
         const float gain_from = gain;
         gain = audio_apply_gain(pcm, FRAME, out_channels, gain_from, gain_want);

@@ -150,10 +150,10 @@ std::vector<std::string> names(const std::string& in) {
 bool has(const std::string& text, const char* line) { return text.find(line) != std::string::npos; }
 /// The player's options, as a save writes them, with a line the menu keeps for others
 std::string first_save() {
-    if (FILE* f = std::fopen(ini_path().c_str(), "w")) std::fputs("discord_app_id=1234567890\n", f), std::fclose(f);
+    if (FILE* f = std::fopen(ini_path().c_str(), "w")) std::fputs("old_build_line=1234567890\n", f), std::fclose(f);
     save();
     const std::string s = slurp(ini_path());
-    CHECK(has(s, "game_frame_rate_cap=0\n") && has(s, "discord_app_id=1234567890\n") && has(s, "key_walk="));
+    CHECK(has(s, "game_frame_rate_cap=0\n") && has(s, "old_build_line=1234567890\n") && has(s, "key_walk="));
     logged.clear();
     return s;
 }
@@ -205,7 +205,7 @@ int main(int argc, char** argv) {
         CHECK(setrlimit(RLIMIT_FSIZE, &was) == 0);
         save();   // (with room again, the change is saved)
         const std::string again = slurp(ini_path());
-        CHECK(has(again, "game_frame_rate_cap=3\n") && has(again, "discord_app_id=1234567890\n") && has(again, "key_walk="));
+        CHECK(has(again, "game_frame_rate_cap=3\n") && has(again, "old_build_line=1234567890\n") && has(again, "key_walk="));
         CHECK(has(again, "audio_output_device_id=fixture-new-id\n"));
         CHECK(has(again, "audio_output_device_name=Fixture new speakers\n"));
         CHECK(!has(again, "fixture-old-id") && !has(again, "Fixture old speakers"));
@@ -222,7 +222,7 @@ int main(int argc, char** argv) {
         const std::string synced = dir + "/synced", game = dir + "/game";
         CHECK(mkdir(synced.c_str(), 0755) == 0 && mkdir(game.c_str(), 0755) == 0);
         const std::string target = synced + "/longshot_options.ini";
-        if (FILE* f = std::fopen(target.c_str(), "w")) std::fputs("discord_app_id=1234567890\n", f), std::fclose(f);
+        if (FILE* f = std::fopen(target.c_str(), "w")) std::fputs("old_build_line=1234567890\n", f), std::fclose(f);
         dir = game;
         CHECK(symlink(target.c_str(), ini_path().c_str()) == 0);
         struct stat st{};
@@ -235,7 +235,7 @@ int main(int argc, char** argv) {
             return 1;
         }
         const std::string synced_now = slurp(target);
-        CHECK(has(synced_now, "game_frame_rate_cap=2\n") && has(synced_now, "discord_app_id=1234567890\n"));
+        CHECK(has(synced_now, "game_frame_rate_cap=2\n") && has(synced_now, "old_build_line=1234567890\n"));
         CHECK(names(game).size() == 1 && names(synced).size() == 1);
         CHECK(logged.empty());
     } else if (c == "folder_read_only") {
@@ -303,7 +303,7 @@ int main(int argc, char** argv) {
         first_save();
         opts.fps_cap = 2;
         save();
-        CHECK(has(slurp(ini_path()), "game_frame_rate_cap=2\n") && has(slurp(ini_path()), "discord_app_id=1234567890\n"));
+        CHECK(has(slurp(ini_path()), "game_frame_rate_cap=2\n") && has(slurp(ini_path()), "old_build_line=1234567890\n"));
         CHECK(names(user).size() == 1 && names(game).empty());
         CHECK(logged.empty());
         CHECK(chmod(ini_path().c_str(), 0444) == 0);
@@ -319,7 +319,7 @@ int main(int argc, char** argv) {
     } else if (c == "output_device") {
         FILE* f = std::fopen(ini_path().c_str(), "w");
         CHECK(f);
-        std::fputs("discord_app_id=1234567890\noutput_device=7\n"
+        std::fputs("old_build_line=1234567890\noutput_device=7\n"
                    "audio_output_device_id=stale-id\naudio_output_device_name=Stale speakers\n", f);
         CHECK(std::fclose(f) == 0);
         output_pick = 2;
@@ -332,7 +332,7 @@ int main(int argc, char** argv) {
         CHECK(named.find("audio_output_device_id=") == named.rfind("audio_output_device_id="));
         CHECK(named.find("audio_output_device_name=") == named.rfind("audio_output_device_name="));
         CHECK(!has(named, "\noutput_device=") && !has(named, "stale-id") && !has(named, "Stale speakers"));
-        CHECK(has(named, "discord_app_id=1234567890\n") && has(named, "key_walk="));
+        CHECK(has(named, "old_build_line=1234567890\n") && has(named, "key_walk="));
         output_pick = 37;   // (the enumeration index changes; the saved endpoint stays the same)
         save();
         CHECK(slurp(ini_path()) == named);
@@ -343,7 +343,7 @@ int main(int argc, char** argv) {
         const std::string defaults = slurp(ini_path());
         CHECK(!has(defaults, "audio_output_device_id=") && !has(defaults, "audio_output_device_name="));
         CHECK(!has(defaults, "\noutput_device="));
-        CHECK(has(defaults, "discord_app_id=1234567890\n") && has(defaults, "key_walk="));
+        CHECK(has(defaults, "old_build_line=1234567890\n") && has(defaults, "key_walk="));
         CHECK(names(dir).size() == 1 && logged.empty());
     } else if (c == "sprint_auto") {
         sprint_auto = 7;

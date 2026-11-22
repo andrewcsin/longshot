@@ -108,7 +108,8 @@ class ShippedList(unittest.TestCase):
         setup = self.tmp / "setup.exe"
         setup.write_bytes(b"MZ")
         out = self.tmp / "package"
-        a = argparse.Namespace(out=str(out), publish=str(publish), setup=str(setup), list=None, python_packages=None)
+        a = argparse.Namespace(out=str(out), publish=str(publish), setup=str(setup), list=None, python_packages=None,
+                               longshot_ts="none")   # (a package without the TypeScript compiler, said)
         return rp.package(a), out
 
     def test_windows_package_carries_it(self):

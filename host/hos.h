@@ -7,7 +7,8 @@
 
    Guest address map (mkw-recomp: the 64-bit window of a 39-bit process, reserved whole and committed as used):
      0x01000000 - 0x07000000      system region: our own guest objects (main stack, TLS blocks, thread regions)
-     0x80000000 - image end       rtld, main, subsdk0, subsdk1, sdk in Eden's layout (hos_image_base, the lift's)
+     0x80000000 - image end       rtld, main, subsdk0, subsdk1, sdk in Eden's layout (hos_image_base, the lift's),
+                                  then the mods' code modules (nx2/exefs_modules.py)
      0x1000000000 - ...           heap (SetMemoryHeapSize), up from 64 GB
      ... - 0x8000000000           address regions (AllocateAddressRegion), down from 512 GB */
 #ifndef HOS_H
@@ -106,6 +107,15 @@ extern uint64_t hos_space_end;   /* web: the guest window ends where the host's 
 static inline void *hos_guest_range(uint64_t a, uint64_t n) {
     return a < (uint64_t)HOS_SPACE_END && n <= (uint64_t)HOS_SPACE_END - a ? GP(a) : (void *)0;
 }
+/* (longshot) Windows: guest pages can be given back (FreeMemoryPages and UnmapPhysicalMemory decommit them, and the heap is
+   committed as it is touched), so a plain read of one faults into mkw_glue.c's commit_on_touch. Code that reads memory the
+   game may have let go of (host/game/flags.c's flags by name) copies through the kernel instead: host/hos_mem_part.h's
+   hos_mem_copy_out and hos_mem_copy_in, 0 for a page with nothing behind it. Linux maps the window whole */
+#if defined(_WIN32) && !defined(__EMSCRIPTEN__)
+#define HOS_GUEST_PAGES_GIVEN_BACK 1
+int hos_mem_copy_out(uint64_t a, void *dst, uint64_t n);
+int hos_mem_copy_in(uint64_t a, const void *src, uint64_t n);
+#endif
 /* (longshot) Host code's bulk writes of guest memory: n bytes at guest address a filled with a value, or copied from
    host memory. The write, then the mark of its pages (HOS_WRITTEN), in that order: the renderer's capture takes a mark
    and then copies the page, so a mark set before the bytes could be taken with the old bytes, and nothing would say

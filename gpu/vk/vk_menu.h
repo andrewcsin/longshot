@@ -149,7 +149,6 @@ struct Options {
                           // 0: none, and Custom goes by Auto (this PC)'s tier (menu_memory_tier). No preset or row sets the
                           // VRAM budgets: one rule by the card (texture_budget.h, mirror_budget.h)
     int audio_output = 0; // (longshot) the speakers the game mixes for: 0 Auto (the default output's), 1 Stereo, 2 5.1, 3 Mono; layout read at the start (host/nn_audio.c; HOS_AUDIO_CHANNELS)
-    int discord = 1;   // (longshot) the Discord status (host/discord_rpc.c): 1 on, shown while a Discord client runs on this PC
     int debug_tools = 0;   // (longshot) the Debug tab's tools (flight, free camera, teleport, inventory): 0 off; HOS_OOT_CHEATS=1 also turns them on
     int volume = 100;     // (longshot) the game's sound in percent, 0 to 100 (host/nn_audio.c: HOS_OPT_VOLUME, 27)
     int mute_background = 0;   // (longshot) no sound while another window has the focus (host/nn_audio.c: HOS_OPT_MUTE_BACKGROUND, 28)
@@ -191,6 +190,12 @@ uint64_t output_preview_take_rebuilt_size();
 void menu_tick();             // (each frame shown: the keys, while the game's window has the focus)
 bool menu_is_open();
 int menu_grass_distance();   // renderer's atomic snapshot of the live row
+/// (longshot) A mod's debug page opened from its page in the Mods tab was closed by the player (vk_modui.cpp close_window):
+/// the menu opens again on that page, its Debug line selected, from the next tick
+void menu_mods_debug_closed(const char* mod_id);
+/// (longshot) The keys the script mod mod_id binds (its keybind settings', its debug page's), as virtual-key codes: while one
+/// of its windows has the input, each closes it (vk_modui.cpp modui_tick). The menu's thread
+void menu_mod_keys(const char* mod_id, std::vector<int>* out);
 /// (longshot) The game's scene tone mapped by PsychoV35: HDR set to Native on an HDR display, and the Tone mapper row so
 bool scene_tonemap_on();
 bool resolution_auto();       // (the game's dynamic resolution: Resolution Auto)

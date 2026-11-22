@@ -1,0 +1,27 @@
+# The module "longshot/gfx": the mod's own screen effects (spec 10.3). The host's half is host/modapi/gfx.c, the renderer's
+# gpu/vk/vk_effects.cpp, and the template a shader keeps gpu/vk/fx_spirv.h; docs/modding/gfx.md is the guide, and
+# docs/dev/reference/architecture.md#screen-effects the renderer's rules.
+
+[namespace]
+name = "gfx"
+since = "0.1"
+doc = """Graphics of the mod's own (spec 10): screen effects, GLSL fragment shaders the renderer runs as a pass over the \
+picture at a point the mod names. A shader sees the picture and its params, nothing else, and nothing reads its output \
+back. Shapes drawn inside the scene are its world layer, `gfx.world`; models come later."""
+
+[[function]]
+name = "effect"
+since = "0.1"
+permission = "gfx.shader"
+contexts = ["mod"]
+doc = """Runs one of the mod's shaders over the picture from the next frame on. `options.shader` is the GLSL file in the \
+mod's folder (`effects/tone.glsl`), compiled beside it by `longshot-mod shaders` (`effects/tone.glsl.spv`) and checked \
+against the effect template (docs/modding/gfx.md); `options.at` is where it runs: `afterUpscale` (the default), \
+`beforeUpscale` or `beforeHud`; `options.params` sets the shader's params block by name (a number for a float, a list \
+of 2 to 4 for a vector; those left out are 0). The shader is refused with ArgumentError, saying why, when it breaks the \
+template or its .spv is older than its .glsl. Effects run in the mods' load order, then the order they were made in. A \
+mod has at most 8 at once."""
+ts = "effect(options: EffectOptions): Effect"
+params = [{ name = "options", type = "value", doc = "`{ shader, at?, params? }`." }]
+returns = { type = "Effect", doc = "The effect, live until it is released or the mod stops." }
+throws = ["LimitError"]

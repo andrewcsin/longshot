@@ -38,9 +38,9 @@ _installed = False
 
 
 def host_sources(host=HOST):
-    """The host's C files every game build compiles: host/*.c and host/game/*.c (nx2/build.py; host/posix is Linux's
-    stand-ins for Win32, with no hooks or HLE functions)"""
-    for d in (host, os.path.join(host, "game")):
+    """The host's C files every game build compiles: host/*.c, host/game/*.c and host/modapi/*.c (nx2/build.py; host/posix
+    is Linux's stand-ins for Win32, with no hooks or HLE functions)"""
+    for d in (host, os.path.join(host, "game"), os.path.join(host, "modapi")):
         if os.path.isdir(d):
             for f in sorted(os.listdir(d)):
                 if f.endswith(".c"):
@@ -48,7 +48,7 @@ def host_sources(host=HOST):
 
 
 def hooks(host=HOST):
-    """{symbol: the smallest size (x2) the hook is called for, 0 for any} of the hooks host/*.c and host/game/*.c define"""
+    """{symbol: the smallest size (x2) the hook is called for, 0 for any} of the hooks host_sources define"""
     out = {}
     for path in host_sources(host):
         with open(path, encoding="utf-8", errors="replace") as fh:

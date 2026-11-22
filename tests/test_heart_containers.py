@@ -1,5 +1,5 @@
-"""The Discord status's pieces of heart in all (host/oot_heart_containers.c): 4 * (hearts - 3 - boss containers taken) +
-pieces held, the containers' ids read from the map files.
+"""The pieces of heart Link found in all (host/oot_heart_containers.c: player.state()'s heartPieces, which the
+built-in Discord status shows): 4 * (hearts - 3 - boss containers taken) + pieces held, the containers' ids read from the map files.
 
 No game file: the SARC (Pack/ZsDic.pack.zs's dictionaries) and the BYML map files (an Actors list of dictionaries with
 Gyaml and Hash) are made here, in both byte orders, with made-up names and ids. The readers find the named file and the
@@ -8,7 +8,8 @@ every length is refused or read without reading past its end (the harness is bui
 compiler has it). A SARC whose string table passes 256 KiB is read too: the name's offset in an SFAT node is 24 bits,
 and its bits 16 to 23 are the ones a 16-bit mask loses. The total adds up, and is -1 (not shown) when a part is not known
 or the parts do not add up.
-host/hos_main.c, host/discord_rpc.c, host/game/flags.c and nx2/build.py are checked in their source for using them.
+host/hos_main.c, host/modapi/services_game.c, host/game/flags.c and nx2/build.py are checked in their source for using
+them.
 
     python -I -B tests/test_heart_containers.py [--cc gcc]
 """
@@ -198,9 +199,15 @@ def check_source():
     main = (HOST / "hos_main.c").read_text(encoding="utf-8")
     if "heart_pieces_total(stats[1], hos_oot_heart_containers_taken(), oot_pouch_count(c, \"Obj_Heart_Piece\"))" not in main:
         raise SystemExit("host/hos_main.c: the pieces of heart are not the total (heart_pieces_total) any more")
-    rpc = (HOST / "discord_rpc.c").read_text(encoding="utf-8")
-    if "hos_oot_heart_containers_load();" not in rpc:
-        raise SystemExit("host/discord_rpc.c: the boss containers' ids are not loaded on the Discord status's thread")
+    if "game_player_progress(tokens, pieces);" not in main:
+        raise SystemExit("host/hos_main.c: the tokens and pieces are not handed to the player service (game_player_progress)")
+    services = (HOST / "modapi" / "services_game.c").read_text(encoding="utf-8")
+    if "hos_oot_heart_containers_want();" not in services or "out->heart_pieces = p.pieces" not in services:
+        raise SystemExit("host/modapi/services_game.c: player.state()'s heartPieces is not the total, or the boss containers' "
+                         "ids are not asked for")
+    containers0 = (HOST / "oot_heart_containers.c").read_text(encoding="utf-8")
+    if "void hos_oot_heart_containers_want(void)" not in containers0 or "hos_oot_heart_containers_load();" not in containers0:
+        raise SystemExit("host/oot_heart_containers.c: the boss containers' ids are not loaded on a thread of their own")
     flags = (HOST / "game" / "flags.c").read_text(encoding="utf-8")
     if "int game_flag_bool64(uint64_t mgr, uint64_t id, int *at)" not in flags or "#define FLAG_BOOL64 0xc58u" not in flags:
         raise SystemExit("host/game/flags.c: the Bool64bitKey flag reader is gone")

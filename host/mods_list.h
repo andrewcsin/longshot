@@ -44,5 +44,17 @@ void mods_list_free(ModsList *list);
 /* A cheat's switch: the list's when it has one for key, else otherwise */
 int mods_list_cheat(const ModsList *list, const char *key, int otherwise);
 void mods_list_cheat_set(ModsList *list, const char *key, int on);
+/* A key of a mod's entry that this code keeps as it is written (ModsListExtra), read as a string: 1 with the string in out
+   (cut to cap), 0 when the entry has the key and its value is not a string, -1 when it has no such key. "accepted" (the hash
+   of the mod's code the player accepted, host/mods.c code_hash) is read and written this way in the trust file
+   (host/mods_trust.h), which has this file's shape; in mods.json it is kept as any key this code does not know, and read
+   by nobody */
+int mods_list_mod_string(const ModsListMod *m, const char *key, char *out, size_t cap);
+/* The key's value in a mod's entry set to the string value (added after its other keys when it has none); 0 out of memory */
+int mods_list_mod_set_string(ModsListMod *m, const char *key, const char *value);
+/* The same with a value that is JSON text already, kept as it is (the caller checked it: an array of names); 0 out of memory */
+int mods_list_mod_set_raw(ModsListMod *m, const char *key, const char *json);
+/* (host/mods_trust.h) The list as the trust file's text: as mods_list_write, without an entry's "enabled" or "cheats" */
+char *mods_list_write_trust(const ModsList *list, size_t *len);
 /* 1 when s is UTF-8 text a JSON string can hold as it is (no NUL: it ends there) */
 int mods_list_utf8(const char *s);

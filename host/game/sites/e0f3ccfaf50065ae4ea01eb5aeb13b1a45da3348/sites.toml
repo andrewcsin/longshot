@@ -292,11 +292,74 @@ shape = "data"
 thread = "worker"
 args = ["w9:u32:format"]
 
+# The mods' damage rules (host/game/rules.c; how the damage path was found, and what is known and not: docs/dev/reference/actors.md).
+# f_804bd8c0 applies the frame's hits to an actor's life component (x19: the component an actor's components hold at
+# +0x2b8, through which the event query QueryActorLife reads an actor's life and maximum), called once a frame by
+# GameActor's method f_82c3d740 for each actor (Link and the enemies alike). Its first compare-and-swap (cas w11, w12,
+# [x13]: the life loaded in w11, the new life min(life - hit, max), 0 when below, in w12, x13 the life's address: the
+# pointer at +0x1c10, plus 8) is the damage, x9 the hit (max(raw, 0): bic at +0x3fc). It runs every frame for every actor
+# with a life, a hit of 0 most frames; a failed swap loads the life again and goes back to +0x410, which computes w12 from
+# w9 again (and reaches this site again). Its other two compare-and-swaps (+0x610, +0x14a4) add to the life (heals,
+# lowering it only when it is above the maximum): no rule applies there. An inline table rule before the first: a write
+# that does not lower the life costs one compare. The same place as the Debug tab's Damage taken (the site player.lifeHit,
+# just below): this rule is before it in this table, so it runs first (several before sites at one instruction run in the
+# table's order), and the Debug tab's scale is applied to the ruled hit after it (host/game/rules.c hos_rules_hit).
+[[site]]
+name = "rules.lifeHit"
+doc = "An actor's life is about to be written by the damage's compare-and-swap: the mods' damage rules give the new life (w12)"
+function = "f_804bd8c0"
+at = "before"
+offset = 0x438
+signature_offset = 0x42c
+signature = "7201019f 1a8b13ec 2a0a03eb 88ab7dac 6b0a017f"   # (tst w12, #0x80000000; csel w12, wzr, w11, ne; mov w11, w10; cas w11, w12, [x13]; cmp w11, w10)
+shape = "data"
+thread = "worker"
+rule = "life_rules_hit"
+value = "rules.life"
+args = ["x19:ptr:target", "x13:ptr:life", "w11:u32:old", "w12:u32:next", "w9:u32:hit"]
+
+# The mods' actor-life rules (host/game/rules.c; docs/dev/reference/actors.md#an-actors-life-at-spawn). f_808f8c50 sets a life
+# component's (x19) maximum and life from the actor's data: called by the component's set-up as the actor is created
+# (f_82e63210, after it makes the two parameters) and by its reset (f_808f9310). The maximum (the placement's own, else
+# its LifeParam's, plus a bonus) is stored with str w8, [x9, #8] at +0x19c, x9 the maximum's parameter ([x19, #0x1c18]);
+# the life (the placement's Life_InitLife, else 0 by a Bool, else the maximum loaded again from the parameter, the ruled
+# one) with the same at +0x35c, x9 the life's ([x19, #0x1c10]). A component synced with the save (Link's: its +0x1d1c is
+# 1) stores neither. Inline table rules before each store: the maximum the rules make, and a life above it held to it.
+# On the game's threads that create actors: worker sites, their outcome inline rules'.
+[[site]]
+name = "rules.lifeInitMax"
+doc = "A life component is about to store the maximum its data gives (w8) in its parameter (x9; x19 the component): the mods' actor-life rules"
+function = "f_808f8c50"
+at = "before"
+offset = 0x19c
+signature_offset = 0x198
+signature = "f94e0e69 b9000928 f94e0a60 b4000000/ff00001f"   # (ldr x9, [x19, #0x1c18]; str w8, [x9, #8]; ldr x0, [x19, #0x1c10]; cbz x0, *)
+shape = "data"
+thread = "worker"
+rule = "spawn_rules_max"
+value = "rules.spawn"
+args = ["x19:ptr:target", "x9:ptr:cell", "w8:u32:value"]
+
+[[site]]
+name = "rules.lifeInit"
+doc = "A life component is about to store the life its data gives (w8) in its parameter (x9; x19 the component): held to the ruled maximum"
+function = "f_808f8c50"
+at = "before"
+offset = 0x35c
+signature_offset = 0x358
+signature = "f94e0a69 b9000928 5283a308"   # (ldr x9, [x19, #0x1c10]; str w8, [x9, #8]; mov w8, #0x1d18)
+shape = "data"
+thread = "worker"
+rule = "spawn_rules_life"
+value = "rules.spawn"
+args = ["x19:ptr:target", "x9:ptr:cell", "w8:u32:value"]
+
 # The Debug tab's Damage taken and heart protection (host/oot_damage.c hos_oot_damage, through host/oot_sites.c): an
 # actor's life (x19 the actor) is written by one of two compare-and-swaps of f_804bd8c0 (cas w11, w12, [x13]: the life
 # loaded, w11, and the new life, w12). Before each, a write that lowers the player's own life (x13 its life field, the
 # pointer at +0x1c10 plus 8) takes the host's new life instead. The first is the damage, x9 still the whole hit before the
-# game clamped the life at 0; the second takes the difference as the hit.
+# game clamped the life at 0, as the mods' rules made it (rules.lifeHit, above, runs first: host/game/rules.c hos_rules_hit);
+# the second takes the difference as the hit.
 [[site]]
 name = "player.lifeHit"
 doc = "An actor's life is about to be written by the damage's compare-and-swap (w11 the life, w12 the new life, w9 the hit)"
@@ -1368,6 +1431,247 @@ thread = "worker"
 rule = "mul_f32"
 value = "frame.seconds"
 args = ["s0:f32:out", "s1:f32:in"]
+
+# Items (host/game/items.c; what the game's item path is and how it was found: docs/dev/reference/items.md). f_8112d570 is the pouch's
+# add, (pouch, &name, ?, count, reason, ...) -> bool: the event actions OneShotAddOrRemovePouchContent,
+# OneShotPouchContentPushToPouchOwnInEvent and SeqOneShotPushToPouch, an item actor taken by Link and the enemy museum all
+# reach it, and it is where the game reports its own play report "pouch_content_change" with the reason (w4, the game's
+# ChangeReason: PickUp, Use, Put, Break, Sell, Buy, Borrow, Event, Seq, Script, EnemyMuseum, EnemyMuseumRestore). The name is
+# a string whose first word points at its text (x1). It calls itself for a wallet's or a quiver's growth.
+[[site]]
+name = "items.pouchAdd"
+doc = "An item is about to be added to the pouch: x1 its name's string, w3 the count, w4 the game's reason"
+function = "f_8112d570"
+signature_offset = 0x20
+signature = "d11083ff b90073e7 2a0503f7 aa0403f8"   # (sub sp, sp, #0x420; str w7, [sp, #0x70]; mov w23, w5; mov x24, x4)
+shape = "event"
+thread = "worker"
+args = ["x1:ptr:name", "w3:i32:count", "w4:u32:reason"]
+
+[[site]]
+name = "items.pouchAdded"
+doc = "The pouch's add returned: w0 bit 0 whether the item was added"
+function = "f_8112d570"
+at = "return"
+signature_offset = 0x20
+signature = "d11083ff b90073e7 2a0503f7 aa0403f8"
+shape = "event"
+thread = "worker"
+args = ["w0:u32:added"]
+
+# The save's load (host/game/items.c: grants given since the last save are given again). f_832518e0 is a step of the game's
+# sequence (a vtable's method; it names "load_save_data" and "LoadSaveData", and reads the save's Bool64bitKey flags through
+# f_8059b0a0). It returns at once unless its request byte (+0x388) is set; the site is the first instruction past that test.
+[[site]]
+name = "save.load"
+doc = "The sequence's load of the save data runs (its request was set): the game's flags are about to be the save's"
+function = "f_832518e0"
+at = "before"
+offset = 0x10                      # (pacibsp, past ldr w8, [x0, #0x388]; tst w8, #0xff; b.ne; ret)
+signature_offset = 0x3c
+signature = "d13203ff 5284c308"   # (sub sp, sp, #0xc80; mov w8, #0x2618)
+shape = "event"
+thread = "worker"
+args = ["x0:ptr:sequence"]
+
+# The actors (host/game/actors.c; docs/dev/reference/actors.md). f_82c3d740 is a method of GameActor (its vtable 0x84b45e18, slot 51;
+# the class is registered under the name "GameActor" by f_83392300, with f_80ad3230 its creator), which Link and the other
+# actors share. It begins each actor's frame (it applies the hits above through the actor's life component). The site is
+# its entry: x0 the actor. Off until a mod holding actors.read runs; then each actor seen is recorded, and the service
+# makes its list at the next acquire phase.
+[[site]]
+name = "actors.update"
+doc = "A GameActor's frame begins (x0 the actor): the actor service notes that it is live"
+function = "f_82c3d740"
+signature_offset = 0x24
+signature = "d10f83ff aa0103f4 aa0003f3 94000000/fc000000 b946a668"   # (sub sp, sp, #0x3e0; mov x20, x1; mov x19, x0; bl *; ldr w8, [x19, #0x6a4])
+shape = "event"
+thread = "worker"
+args = ["x0:ptr:actor"]
+
+# The mods' writes to actors (host/game/actors.c; docs/dev/reference/actors.md): the same entry, after actors.update. The
+# actor's own update runs on the game's job threads, so a mod's write to its life or position is made here, on the thread
+# about to update it, from the table of writes the main thread published after the mods' update (an inline rule: one
+# relaxed load while nothing is pending). The frame's hits are applied later in the same method, on top of the write.
+[[site]]
+name = "actors.write"
+doc = "A GameActor's frame begins (x0 the actor): the mods' queued writes to it (life, position) are made"
+function = "f_82c3d740"
+signature_offset = 0x24
+signature = "d10f83ff aa0103f4 aa0003f3 94000000/fc000000 b946a668"   # (as actors.update's)
+shape = "data"
+thread = "worker"
+rule = "actor_writes"
+value = "actors.writes"
+args = ["x0:ptr:actor"]
+
+# The mods' attachments (host/game/attach.c; docs/dev/reference/actors.md#attaching): the same entry, after
+# actors.write. A model bind is the game's own (f_808b01e0, as the action OneShotModelBindSetModelBind asks it) and is
+# made from the child's own update, as the action runs from the child's own tree: here, on the thread about to update it,
+# from the table of binds and clears the main thread published (an inline rule: one relaxed load while none is asked).
+[[site]]
+name = "actors.bind"
+doc = "A GameActor's frame begins (x0 the actor): the mods' asked binds and clears of its model bind are made"
+function = "f_82c3d740"
+signature_offset = 0x24
+signature = "d10f83ff aa0103f4 aa0003f3 94000000/fc000000 b946a668"   # (as actors.update's)
+shape = "data"
+thread = "worker"
+rule = "actor_binds"
+value = "actors.binds"
+args = ["x0:ptr:actor"]
+
+# The mods' answers to behaviour-tree queries (host/game/queries.c; docs/dev/reference/actors.md#answers). Each is the
+# query's store of its answer, the node's actor at node +8 -> +8 -> +0x1f0: an inline table rule before it (query_answer,
+# the generalised actors.lights): for an actor a mod answered for, the mod's answer (0 or 1); for every other, the
+# game's. Off, one relaxed load. The queries run in the actors' trees, on the job threads: worker sites.
+#
+# QueryDeathIsDead (f_808541b0): x0 the node (put back after the notifier's calls, at +0x124 and +0x13c), w21 the
+# answer, stored as a byte through the node's +0x20 at +0x74.
+[[site]]
+name = "actors.answers.isDead"
+doc = "QueryDeathIsDead is about to store its answer (w21) through its node's +0x20 (x0 the node): the mods' answers stand"
+function = "f_808541b0"
+at = "before"
+offset = 0x74
+signature_offset = 0x64
+signature = "6b15011f 540004e1 f9400268 927ef508 39000115"   # (cmp w8, w21; b.ne; ldr x8, [x19]; and x8, x8, #~3; strb w21, [x8])
+shape = "data"
+thread = "worker"
+rule = "query_answer"
+value = "actors.answers.isDead"
+args = ["x0:ptr:node", "w21:u32:answer"]
+guards = [
+    { offset = 0x18, signature = "f9400408 f9400508 f940f908" },   # (ldr x8, [x0, #8]; ldr x8, [x8, #8]; ldr x8, [x8, #0x1f0])
+    { offset = 0x124, signature = "aa1603e0" },   # (mov x0, x22: the node back, after the notifier)
+    { offset = 0x13c, signature = "aa1603e0" },   # (mov x0, x22)
+]
+
+# QueryLiftableIsThrownState (f_82a6b220): x0 the node (put back from x20 after the notifier, at +0x100 and +0x118), w19
+# the answer
+# (active and state 6), stored as a byte at +0x8c.
+[[site]]
+name = "actors.answers.isThrown"
+doc = "QueryLiftableIsThrownState is about to store its answer (w19) through its node's +0x20 (x0 the node): the mods' answers stand"
+function = "f_82a6b220"
+at = "before"
+offset = 0x8c
+signature_offset = 0x5c
+signature = "7100191f 1a9f17e8 0a080133 f9401008 360800c8 f27ef508 54000080 39400108 6b13011f 54000301 f9401008 927ef508 39000113"   # (cmp w8, #6; cset w8, eq; and w19, w9, w8; ldr x8, [x0, #0x20]; tbz; ands; b.eq; ldrb; cmp w8, w19; b.ne; ldr x8, [x0, #0x20]; and x8, x8, #~3; strb w19, [x8]: the shortest run found once)
+shape = "data"
+thread = "worker"
+rule = "query_answer"
+value = "actors.answers.isThrown"
+args = ["x0:ptr:node", "w19:u32:answer"]
+guards = [
+    { offset = 0x38, signature = "f9400408 f9400508 f940f908" },   # (the node's actor chain)
+    { offset = 0x100, signature = "aa1403e0" },   # (mov x0, x20: the node back, after the notifier)
+    { offset = 0x118, signature = "aa1403e0" },   # (mov x0, x20)
+]
+
+# QueryLiftableIsPutState (f_82a6aeb0): x19 the node (mov x19, x0 at +0x10), w1 the answer on each of the three paths
+# that meet at +0x40 (state 8, state 9 and active, or no liftable component: 0), on the way to the shared bool setter.
+[[site]]
+name = "actors.answers.isPutAway"
+doc = "QueryLiftableIsPutState is about to hand its answer (w1) to the shared setter (x19 the node): the mods' answers stand"
+function = "f_82a6aeb0"
+at = "before"
+offset = 0x40
+signature_offset = 0x30
+signature = "54000121 52800021 14000002 2a1f03e1 91008260"   # (b.ne; mov w1, #1; b +8; mov w1, wzr; add x0, x19, #0x20)
+shape = "data"
+thread = "worker"
+rule = "query_answer"
+value = "actors.answers.isPutAway"
+args = ["x19:ptr:node", "w1:u32:answer"]
+guards = [
+    { offset = 0x10, signature = "aa0003f3 94000000/fc000000 94000000/fc000000" },   # (mov x19, x0; bl (the actor); bl (its liftable))
+    { offset = 0x5c, signature = "0a090101 17fffff8" },   # (and w1, w8, w9; b +0x40)
+]
+
+# The mods' lit bombs (host/game/actors.c; docs/dev/reference/actors.md#bombs). f_82b03400 is the execute of the AI query
+# QueryShootableGetState: the node (x0) names its actor at node +8 -> +8 -> +0x1f0, whose Shootable component
+# (components +0x3d0: an active bit at +0x20, the state at +0x24) it reads, and it stores the answer, a u32 in w19,
+# through the pointer at node +0x20 (x0 is node + 0x20 from its pre-indexed load on every path to the store). A bomb's own
+# tree lights its fuse when the query answers 2 (the person you work for's notes: "confirmed on screen", on their build;
+# the countdown and the blast stay the game's). An inline table rule before the store: for an actor a mod lit in the last
+# frames the answer is 2, for every other the game's. Off, one relaxed load. The query runs in the actors' behaviour
+# trees, on the job threads: a worker site, its outcome an inline rule's (docs/dev/reference/hooks.md#who-may-change-the-outcome).
+[[site]]
+name = "actors.lights"
+doc = "QueryShootableGetState is about to store its answer (w19) through its node's +0x20 (x0 the node + 0x20): the mods' lit bombs answer 2"
+function = "f_82b03400"
+at = "before"
+offset = 0xa4
+signature_offset = 0x94
+signature = "2a1f03f3 f9400008 a9417bfd 927ef508 b9000113"   # (mov w19, wzr; ldr x8, [x0]; ldp x29, x30, [sp, #0x10]; and x8, x8, #~3; str w19, [x8])
+shape = "data"
+thread = "worker"
+rule = "actor_lights"
+value = "actors.lights"
+args = ["x0:ptr:slot", "w19:u32:state"]
+# (the guards: the node's actor chain, and x0 moved to the node's +0x20 on both paths that reach the store)
+guards = [
+    { offset = 0x14, signature = "f9400408 f9400508 f940f908" },   # (ldr x8, [x0, #8]; ldr x8, [x8, #8]; ldr x8, [x8, #0x1f0])
+    { offset = 0x34, signature = "f8420c08" },   # (ldr x8, [x0, #0x20]!)
+    { offset = 0x8c, signature = "f8420c08" },   # (ldr x8, [x0, #0x20]!)
+]
+
+# The mods' rewards (host/game/rewards.c; docs/dev/reference/items.md, "What a placement gives"). f_80bf1c00 reads the
+# drop of an actor from its placement's dynamic parameters (Drop__OverwriteDropActor, else Drop__DropActor) into the
+# drop's record (x0: its name's buffer at +0x48, its size at +0x50; x1: a record whose +0x40 is the dropping actor),
+# then its drop table. Its two callers set up an actor's drop as the actor is created: the sites are just after each
+# call, where the name is read and nothing has used it yet (no other path reaches either instruction). Each is an inline
+# rule over the rewards' table: the name replaced when the actor's placement id has a reward.
+[[site]]
+name = "rewards.drop"
+doc = "An actor's drop was read from its placement (x24 the drop's record, x22 the reader's record of the actor): the mods' rewards apply"
+function = "f_82f145e0"
+at = "before"
+offset = 0x2ac
+signature_offset = 0x298
+signature = "39413028 910a8274 aa1803e0 390ac268 94000000/fc000000 f9400308"   # (ldrb w8, [x1, #0x4c]; add x20, x19, #0x2a0; mov x0, x24; strb w8, [x19, #0x2b0]; bl *; ldr x8, [x24])
+shape = "data"
+thread = "worker"
+rule = "reward_rules_drop"
+value = "rewards.drop"
+args = ["x24:ptr:drop", "x22:ptr:info"]
+
+# (the other caller: x0 from x22, x1 from x2, which x23 holds on every path where the record's actor is set; on the one
+# path where it is not, x23 is not the record, and the host's C finds no saved placement id behind it: a bounded read)
+[[site]]
+name = "rewards.dropOther"
+doc = "An actor's drop was read from its placement (x22 the drop's record, x23 the reader's record of the actor): the mods' rewards apply"
+function = "f_82f162f0"
+at = "before"
+offset = 0x274
+signature_offset = 0x260
+signature = "39413048 aa1603e0 aa0203e1 390ac268 94000000/fc000000 f94026c8"   # (ldrb w8, [x2, #0x4c]; mov x0, x22; mov x1, x2; strb w8, [x19, #0x2b0]; bl *; ldr x8, [x22, #0x48])
+shape = "data"
+thread = "worker"
+rule = "reward_rules_drop"
+value = "rewards.drop"
+args = ["x22:ptr:drop", "x23:ptr:info"]
+
+# The mods' gifts (host/game/rewards.c hos_rewards_gift; docs/dev/reference/items.md, "What an event gives"). f_828d4a70 is
+# the event action OneShotAddOrRemovePouchContent's execute: every give of an event flow (an NPC's gift, a minigame's prize,
+# a business scrub's sale, a song through GetPouchContentByActorName, a shop's purchase from NpcCommon's event tree) ends
+# in it. Its four paths join here with the item's name copied into a buffer of its own frame ([x29-0x98] the text, its
+# capacity at [x29-0x90], 0x80), before the name is turned into its category and before the add: the inline rule writes
+# the reward's name there, so the category follows. x19 is the action's node (its owner actor at [[[x19+8]+8]+0x1f0]).
+[[site]]
+name = "rewards.gift"
+doc = "An event action is about to give an item by name (x29 its frame, the name's buffer at [x29-0x98]; x19 the node): the mods' gifts apply"
+function = "f_828d4a70"
+at = "before"
+offset = 0x254
+signature_offset = 0x254
+signature = "f9400be8 b9801be9 8b090108 381ff11f f9400be8 39400108 34000008/ff00001f f85683a8 b89703a9"
+shape = "data"
+thread = "worker"
+rule = "reward_rules_gift"
+value = "rewards.gift"
+args = ["x29:ptr:frame", "x19:ptr:node"]
 
 # The neighbouring map the OptimizeChangeBank thread preloads, kept while the game's choice only flickers
 # (host/oot_ocb_hold.h has why; host/oot_ocb_hold.c the rule and HOS_OCB_HOLD_MS). f_832b9880 is the preload manager's

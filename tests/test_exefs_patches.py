@@ -60,6 +60,18 @@ def main():
         need(False, "a cut-short IPS file is accepted")
     except ValueError:
         pass
+    # (bounded by main's size: a run past it, or runs that together write more bytes than it has, stop before they are
+    # expanded; within it, as before. 20,000 runs of 65,535 bytes from 160 KB of file would be 1.3 GB of writes)
+    need(ep.parse_ips(ips, 0x3000) == ep.parse_ips(ips), "a file within main parses otherwise with main's size")
+    for bad, why in ((b"PATCH" + bytes([0, 0x30, 0x00, 0, 0, 0x20, 0, 0xAA]) + b"EOF", "outside"),
+                     (b"PATCH" + bytes([0, 0x01, 0x00, 0, 0, 0x10, 0, 0xAA]) * 20000 + b"EOF", "more bytes")):
+        try:
+            ep.parse_ips(bad, 0x3000)
+            need(False, "an IPS file whose runs pass main's size is expanded")
+        except ValueError as e:
+            need(why in str(e), "an IPS file whose runs pass main's size: %s" % e)
+    need(ep.classify_file(ep.Main(FakeNso()), BID.upper() + ".ips", b"PATCH" + bytes([0, 0x01, 0x00, 0, 0, 0xff, 0xff, 0xAA]) * 20000
+                          + b"EOF")[0] == "unsupported", "a file of runs past main's size is not unsupported")
     bid, w = ep.parse_pchtxt("@nsobid-E0F3CCFAF50065AE4EA01EB5AEB13B1A45DA3348\n@flag offset_shift 0x100\n// a comment\n"
                              "@enabled\n00000100 1F2003D5\n@disabled\n00000200 FFFFFFFF\n@enabled\n00000300 \"ab\\n\"\n@stop\n"
                              "00000400 01\n")
@@ -80,8 +92,10 @@ def main():
 
     with tempfile.TemporaryDirectory(prefix="exefs-patches-") as tmp:
         mods = os.path.join(tmp, "mods")
-        for d in ("b-mod/exefs", "a-mod/exefs", "_off/exefs", "deep/contents/0400486024DEC000/c-mod/exefs", "plain"):
+        for d in ("b-mod/exefs", "a-mod/exefs", "_off/exefs", "deep/contents/0400486024DEC000/c-mod/exefs", "plain",
+                  "manifest/exefs", "manifest/inner/exefs"):
             os.makedirs(os.path.join(mods, d))
+        open(os.path.join(mods, "manifest", "mod.json"), "w").write('{"id": "x/manifest"}')   # (left out with what is below it)
         open(os.path.join(mods, "a-mod/exefs", BID.upper() + ".ips"), "wb").write(ips)
         open(os.path.join(mods, "a-mod/exefs", "notes.txt"), "w").write("x")
         open(os.path.join(mods, "b-mod/exefs", "x.pchtxt"), "w").write("@nsobid-%s\n@enabled\n00000100 01020304\n" % BID)

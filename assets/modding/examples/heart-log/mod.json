@@ -1,0 +1,12 @@
+{
+  "id": "local/heart-log",
+  "name": "Heart Log",
+  "version": "0.1.0",
+  "license": "GPL-3.0-or-later",
+  "api": "0.1",
+  "runtime": "js",
+  "entry": "src/main.ts",
+  "game": { "builds": ["*"] },
+  "permissions": ["state.read"],
+  "requires": ["player.state.life", "player.state.maxLife"]
+}

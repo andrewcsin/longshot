@@ -1,0 +1,28 @@
+# The module "longshot/native": calls into a native source mod's C or C++ (spec 8.6), the unsafe tier's strongest step. The
+# mod's library is built on the player's PC from its native/ folder (nx2/native_mods.py) and exports functions by name with
+# its table's export_fn (host/modapi/native/longshot_native.h). Host: host/modapi/native.c over host/modapi/native_core.c; the fake
+# game: lib/fake-native.js game.native, whose functions a test registers.
+
+[namespace]
+name = "native"
+since = "0.1"
+doc = """Functions a native source mod's own C or C++ exports (its `native/` folder, built into a library of its own on \
+the player's PC). The mod's own script calls them by name; a mod that names it in its `dependencies` and holds the \
+permission `native` itself calls them as `"<owner>/<name>:<function>"`. Values cross as JSON's plain data without objects: null, booleans, finite numbers, strings \
+and arrays of them (at most 16 arguments, 8 arrays deep, 256 KB of result). The call runs on the game's main thread and \
+waits for the native code, which nothing can stop: a slow one is named in the log."""
+
+[[function]]
+name = "call"
+since = "0.1"
+permission = "none"
+contexts = ["mod"]
+doc = """Calls a function a native mod exports, with `args` as its arguments, and returns its result. `name` is the \
+function's name for the mod's own native code, or `"<owner>/<name>:<function>"` for a mod in its `dependencies` \
+(which needs the permission `native`: `PermissionError` without)."""
+params = [
+  { name = "name", type = "string", doc = "The function: `\"add\"`, or `\"ana/math:add\"` for a dependency's." },
+  { name = "args", type = "value", doc = "Its arguments, an array of null, booleans, numbers, strings and arrays of them." },
+]
+returns = { type = "value", doc = "What the function returned." }
+throws = ["ModCallError", "LimitError"]

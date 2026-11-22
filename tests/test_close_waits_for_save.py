@@ -30,9 +30,16 @@ HARNESS = r"""
 #include <stdio.h>
 #include <string.h>
 static int64_t now_ns = 5000000000LL, write_every_ns, next_write_ns;
-static int sleeps, logs;
+static int sleeps, logs, flushes;
+static int64_t flushed_at;
 static char last_log[256];
 static void wrote_now(void);
+/* (host/modapi/storage.c: the script mods' data handed to its writer and waited for, after the game's own save is written) */
+static void modstore_flush(int64_t timeout_ns) {
+    assert(timeout_ns == 3000000000LL);
+    flushes++;
+    flushed_at = now_ns;
+}
 int64_t hos_now_ns(void) { return now_ns; }
 void hos_sleep_ns(int64_t ns) {   /* (the game's threads go on meanwhile: one may write again) */
     sleeps++;
@@ -62,6 +69,7 @@ int main(void) {
     int64_t t0 = now_ns;
     hos_fs_wait_writes();
     assert(logs == 1 && now_ns - t0 >= 890000000LL && now_ns - t0 <= 920000000LL);
+    assert(flushed_at == now_ns);   /* the mods' storage after the game's write, not before it */
 
     write_every_ns = 50000000LL, next_write_ns = 0, logs = 0;
     wrote_now();
@@ -73,6 +81,7 @@ int main(void) {
     wrote_now();
     hos_fs_wait_writes();
     assert(!sleeps && !logs);   /* written just now, but closed */
+    assert(flushes == 5);   /* every close flushes the mods' storage, last */
     puts("ok");
     return 0;
 }

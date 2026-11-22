@@ -376,7 +376,9 @@ extern const char *hos_romfs_dir;   /* nn_fs.c, set by hos_main.c */
 static const char *host_romfs_dir(void) { return hos_romfs_dir; }
 const char *hos_options_file(void);   /* options_path.c */
 
-#ifdef _WIN32
+/* (longshot) the keys' presses for the renderer (MkwVkHost.take_key_press: the Insert menu, the mods' windows), each taken
+   once: noted as a key goes down by the window's procedure on Windows (host/display.c), by the SDL window's keys read
+   each pump on Linux (host/posix/display_sdl.c keys_update). tests/test_linux_key_presses.py */
 static unsigned char menu_key_press[256];
 void hos_vk_note_key_press(unsigned key) {
     if (key < sizeof menu_key_press) __atomic_store_n(&menu_key_press[key], 1, __ATOMIC_RELAXED);
@@ -386,9 +388,6 @@ int hos_vk_take_key_press(int key) {
            __atomic_exchange_n(&menu_key_press[key], 0, __ATOMIC_RELAXED);
 }
 #define host_take_key_press hos_vk_take_key_press
-#else
-#define host_take_key_press NULL
-#endif
 
 /* (longshot) the FPS counter's Breakdown: this thread's sleeps so far (host/hos_thread.c) */
 extern _Thread_local int64_t hos_slept_ns[2];
@@ -459,6 +458,46 @@ void hos_mod_edit(int i, int op);
 uint64_t hos_mods_changed(void);
 int hos_cheat_info(int i, const char **name, const char **mod, const char **note, int *kind, int *on);
 void hos_cheat_set(int i, int on);
+int hos_mod_code(int i, const char **warning);
+int hos_mod_build(int i);
+/* (version 45) script mods' UI: host/modapi/ui.h */
+const struct MkwVkUiSnapshot *modui_host_snapshot(void);
+void modui_host_post(const struct MkwVkUiEvent *e);
+/* (version 45) script mods' pages and the permission prompt: host/mods.c, host/modapi/modrt.h */
+int hos_mod_page(int i, MkwVkModPage *out);
+int hos_mod_setting(int i, int k, MkwVkModSetting *out);
+int hos_mod_setting_set(int i, int k, const char *json);
+int hos_mod_permission(int i, int k, MkwVkModPermission *out);
+void hos_mod_permission_set(int i, int k, int on);
+int modrt_prompt(MkwVkModPrompt *out);
+void modrt_prompt_answer(uint32_t serial, int allow);
+/* (longshot, version 45) the texture packs' replacements: host/texture_packs.c */
+int hos_texture_replacement(int i, MkwVkTextureReplacement *out);
+void *hos_texture_replacement_image(int i, uint32_t max_side, uint32_t *w, uint32_t *h);
+void hos_texture_replacement_free(void *pixels);
+/* (longshot, version 45) script mods switched while the game runs: host/mods.c */
+int hos_mod_live(int i);
+int hos_mod_dependents(int i, const char **names);
+int hos_mod_restart(int i);
+/* (longshot, version 45) script mods' screen effects (host/modapi/gfx.c) and render-target recipes (host/modapi/recipes.c) */
+uint64_t modrt_fx_generation(void);
+int modrt_fx_list(MkwVkEffect *out, int cap);
+size_t modrt_fx_code(uint32_t id, uint32_t *words, size_t cap);
+void modrt_fx_note(uint32_t id, int state, uint32_t gpu_us, const char *why);
+int modrt_gfx_recipe(int target, const char **mod);
+/* (longshot, version 45) the network broker's for the renderer: host/broker.h */
+int hos_broker_perf_send(const char *path);
+int hos_broker_save_download(const char *name, const void *data, size_t size, int show, char *dir, size_t cap, int *where);
+int hos_broker_open(const char *what);
+/* (longshot, version 45) the world layer's lists: host/modapi/gfx_world.c */
+const struct MkwVkWorldList *modrt_world_take(uint64_t have);
+void modrt_world_give(const struct MkwVkWorldList *list);
+/* (longshot, version 46) the Mods tab from one snapshot, its edits by id: host/mods.c */
+const MkwVkModsSnapshot *hos_mods_snapshot(int reading);
+void hos_mod_edit_id(const char *id, int op);
+void hos_mod_setting_set_id(const char *id, const char *setting, const char *json);
+void hos_mod_permission_set_id(const char *id, const char *permission, int on);
+void hos_mod_restart_id(const char *id);
 
 int nvn_output_preview_request(uint32_t width, uint32_t height);
 /* (longshot, issue 1113) MkwVkHost's input recordings (version 42): host/input_movie.c's start, stop and status, for the
@@ -512,10 +551,26 @@ static const MkwVkHost vk_host = {
     hos_reset_binding,
     hos_rebind_control,
     hos_binding_is_default,
+    hos_mod_code,   /* (version 45, longshot: a mod's code waits for the player's acceptance, host/mods.c) */
+    hos_mod_build,   /* (version 45, longshot: a switched mod whose code waits for a build, host/mods.c) */
+    modui_host_snapshot, modui_host_post,   /* (version 45: script mods' UI, host/modapi/ui.h) */
+    hos_mod_page, hos_mod_setting, hos_mod_setting_set, hos_mod_permission, hos_mod_permission_set,   /* (version 45: host/mods.c) */
+    modrt_prompt, modrt_prompt_answer, NULL, NULL,   /* (version 45: host/modapi/modrt.h; mod_dev and mod_reload unused) */
+    hos_texture_replacement, hos_texture_replacement_image, hos_texture_replacement_free,   /* (version 45: texture packs) */
+    hos_mod_live, hos_mod_dependents, hos_mod_restart,   /* (version 45: script mods switched while the game runs) */
+    modrt_fx_generation, modrt_fx_list, modrt_fx_code, modrt_fx_note,   /* (version 45: screen effects, host/modapi/gfx.c) */
+    modrt_gfx_recipe,   /* (version 45: render-target recipes, host/modapi/recipes.c) */
+    hos_broker_perf_send, hos_broker_save_download, hos_broker_open,   /* (version 45: the broker's, host/broker.h) */
+    modrt_world_take, modrt_world_give,   /* (version 45: the world layer, host/modapi/gfx_world.c) */
+    hos_mods_snapshot, hos_mod_edit_id, hos_mod_setting_set_id, hos_mod_permission_set_id,
+    hos_mod_restart_id,   /* (version 46: the Mods tab from the host's snapshot, edits by id: host/mods.c) */
 };
 
 static const MkwVkRenderer *vk;   /* the Vulkan back end, when it was chosen and started */
 static HMODULE vk_module;   /* (the last back end loaded: rx_close_asked) */
+/* (longshot) its mkwvk_texture_decode (rx_texture_decoder), set once the module is loaded: before its start, which can take
+   minutes (the shaders prepared) */
+static void *texture_decoder;
 
 /* The game registers its first textures and samplers before the window's thread starts the renderer (NVN is up
    first): those calls are kept here and given to the renderer rx_start chose, in order. Without that the Vulkan back
@@ -601,6 +656,7 @@ static const MkwVkRenderer *load_vulkan(const char *dll) {
         return NULL;
     }
     vk_module = m;
+    (void)InterlockedExchangePointer((PVOID *)&texture_decoder, (void *)GetProcAddress(m, "mkwvk_texture_decode"));   /* (longshot) */
     mkwvk_init_fn init = (mkwvk_init_fn)(void *)GetProcAddress(m, "mkwvk_init");
     if (!init) {
         hos_log("rx: %s has no mkwvk_init: nothing is drawn", path);
@@ -668,6 +724,14 @@ void rx_close_asked(void) {
     if (!vk_module) return;
     void (*close_asked)(void) = (void (*)(void))(void *)GetProcAddress(vk_module, "mkwvk_close_asked");
     if (close_asked) close_asked();
+}
+/* (longshot) the back end's CPU texture decoder (gpu/vk/texture_decode.cpp mkwvk_texture_decode, looked up by name as
+   mkwvk_close_asked is), for an upscale recipe's job (host/texture_packs.c), any thread: NULL with *later 1 while rx_start has
+   not loaded the back end yet, NULL with *later 0 when it did not load or has no such export */
+mkwvk_texture_decode_fn rx_texture_decoder(int *later) {
+    void *const d = InterlockedCompareExchangePointer((PVOID *)&texture_decoder, NULL, NULL);
+    *later = !d && !InterlockedOr(&started, 0);
+    return (mkwvk_texture_decode_fn)d;
 }
 void rx_resize(int width, int height) { vk ? vk->resize(width, height) : wgr_resize(width, height); }
 const char *rx_describe(void) { return vk ? vk->describe() : wgr_describe(); }

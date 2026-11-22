@@ -1,0 +1,90 @@
+# The module "longshot/items": what Link finds and takes, and items a mod gives (spec 8.2, 9.1). Where each piece comes
+# from in the game, what it covers and what it does not: docs/dev/reference/items.md. What a placement gives is the data rule
+# rules.rewards (rules.rewards.toml, under the claim items.rewards); the inventory as a whole comes later.
+
+[namespace]
+name = "items"
+since = "0.1"
+doc = """Items: the places Link checks, the items that reach his inventory, and items a mod gives. Items and places \
+are named by the game's own names (an item's actor name, a map's name and a placement id), as docs/dev/reference/items.md says."""
+
+[[function]]
+name = "grant"
+since = "0.1"
+permission = "items.grant"
+contexts = ["mod"]
+doc = """Gives Link an item. The grant waits in the mod's queue, saved on the PC, and is given at the next frame where \
+the game can take an item (in play, not in a cutscene, not loading); `granted` then fires with this mod's id and \
+the key. A grant given since the game last saved is given again when a save is loaded (an older save does not have \
+it). With a key, a grant is made once: a second grant with the same key does nothing and says `known`, in this session \
+and later ones, as a multiworld client needs."""
+params = [
+  { name = "item", type = "string", doc = "The item by the game's own actor name, such as `Item_Bomb` or `Item_Melody_SariaSong`; a dungeon's item as `Item_Dungeon_<Map|Compass|BossKey|SmallKey>_<dungeon>` (`Item_Dungeon_SmallKey_ForestTemple`: the game's DungeonInfo flags)." },
+  { name = "options", type = "GrantOptions", optional = true, doc = "How many, and the grant's key; left out, one with no key." },
+]
+# (spec 9.1 has grant return a Promise; it answers at once instead: queued, or known. The grant's arrival is
+# `granted`, with this mod's id and the key.)
+returns = { type = "GrantState", doc = "Whether it was queued, or a grant with this key was made before." }
+throws = ["UnknownNameError", "LimitError"]
+unknown_name = { list = "items", param = "item" }
+
+[[function]]
+name = "pending"
+since = "0.1"
+permission = "items.grant"
+contexts = ["mod"]
+doc = "How many of this mod's grants wait to be given."
+returns = { type = "int", doc = "The grants in the queue, 0 when none waits." }
+
+[[function]]
+name = "held"
+since = "0.1"
+permission = "items.read"
+contexts = ["mod"]
+doc = """How many of an item Link holds: for a song, 1 when he knows it; for a dungeon's map, compass or boss key \
+(`Item_Dungeon_Map_ForestTemple`) 1 when he has it, for its small keys (`Item_Dungeon_SmallKey_ForestTemple`) how many. Read from the game at the call, so call it \
+in `update` or an item event rather than every frame for a long list."""
+params = [{ name = "item", type = "string", doc = "The item by the game's own actor name, such as `Item_Bomb`." }]
+returns = { type = "int?", doc = "How many; nothing when the game cannot say now (no save loaded)." }
+throws = ["UnknownNameError"]
+unknown_name = { list = "items", param = "item" }
+
+[[function]]
+name = "remove"
+since = "0.1"
+permission = "items.grant"
+contexts = ["mod"]
+doc = """Takes items from Link, at the call: a pouch content through the game's own action (the one that adds, with a \
+negative count: `OneShotAddOrRemovePouchContent`, which takes what Link has, down to none), a song by clearing his \
+knowing it (its saved flag, through the game's own setter, so the save's copy follows). Only in play, out of a \
+cutscene and a load (as a grant is given): elsewhere nothing is taken and it answers false. Nothing is queued or \
+kept: a remove is not given back by a load, and the game's own events (`granted`) do not report it."""
+params = [
+  { name = "item", type = "string", doc = "The item by the game's own actor name, such as `Item_Bomb` or `Item_Melody_SariaSong`." },
+  { name = "options", type = "RemoveOptions", optional = true, doc = "How many; left out, one." },
+]
+returns = { type = "bool", doc = "True when the game took it (or Link had none to take); false when the game could not now." }
+throws = ["UnknownNameError"]
+unknown_name = { list = "items", param = "item" }
+
+[[event]]
+name = "checked"
+since = "0.1"
+permission = "items.read"
+phase = "acquire"
+order = 3
+payload = "ItemCheckedEvent"
+doc = """A place was checked: a chest opened, a piece of heart or a heart container taken, anything whose done state \
+the save keeps by its placement. Seen at the frame's serial point after it happened, once for each place, and not \
+for the places a loaded save already had done."""
+
+[[event]]
+name = "granted"
+since = "0.1"
+permission = "items.read"
+phase = "acquire"
+order = 4
+payload = "ItemGrantedEvent"
+doc = """An item reached Link's inventory, whatever gave it: a chest, a drop, a shop, a gift, an event, or a mod's \
+`items.grant`. The game adds it on its own threads; the event is delivered at the next serial point, in the order the \
+items were added. Rupees and hearts are not items here (`player.state()` has them)."""

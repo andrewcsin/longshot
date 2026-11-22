@@ -40,6 +40,7 @@
 #include "../gpu/vk/vk_api.h"   /* (the controls' names: HOS_SW_*, HOS_PAD_*) */
 #include "hos_motion.h"
 #include "hold_toggle.h"
+#include "game/pad.h"   /* (script mods' input: game_pad_hook) */
 #include "input_movie.h"   /* (MoviePad, MovieMotion: input recordings) */
 _Static_assert(sizeof(HosMotionState) == sizeof(((MovieMotion *)0)->v), "a motion reading is 18 floats in a recording");
 #include "hos_atomic_file.h"   /* (the sensitivity is written whole or not at all) */
@@ -263,7 +264,9 @@ static int mouse_stick(int32_t *rx, int32_t *ry, int pointing) {
     const int64_t now = hos_now_ns();
     if (now >= next_tick) {
         int32_t dx, dy;
-        captured = hos_mouse_take(&dx, &dy);
+        /* (a script mod's pointer capture has the mouse's motion: host/game/pad.h game_pointer_held) */
+        if (game_pointer_held()) dx = dy = 0, captured = 1;
+        else captured = hos_mouse_take(&dx, &dy);
         if (pointing != was_pointing) look_x = look_y = 0, was_pointing = pointing;
         if (!captured) look_x = look_y = 0;
         else if (pointing) {
@@ -320,6 +323,13 @@ static int game_in_front(void) {
 #endif
     return front;
 }
+
+/* A key as the game's own bindings see it (never while the Insert menu or a mod's window has the keyboard, never while the
+   game is in the background): a script mod's action's key (host/modapi/services_input.c) */
+int hos_hid_key(int vk) { return vk > 0 && vk < 256 && game_in_front() && key(vk); }
+/* The player's input is not the game's: the Insert menu or a mod's window has it (option 1), or another program is in
+   front. A script mod's action's key held from then is no press when the game has it back (host/modapi/input.c) */
+int hos_hid_input_taken(void) { return rx_option(1, 0) || !game_in_front(); }
 
 /* HOS_INPUT_SCRIPT, and HOS_INPUT_LIVE=<file>: lines appended to that file while the game runs are presses in the
    script's syntax, their times counted from when the line is read ("0:LUP/2000,2:A"): a test can steer the game
@@ -1668,6 +1678,9 @@ static void npad_states(Ctx *c) {
     if (connected && !played) buttons = hos_title_input(buttons);
     uint64_t hos_frame_step_buttons(uint64_t buttons);   /* nn_vi.c: the frame step of the wheel and quick menus */
     if (connected && !played) buttons = hos_frame_step_buttons(buttons);
+    /* (script mods' input, host/game/pad.h: the player's read recorded, then the mods' filters, consumed buttons and presses;
+       with no mod using input, one relaxed load) */
+    game_pad_hook(connected, &buttons, stick);
     /* (no stick direction bits 16-23 in the state: the game's own controllers take bits 16-19 as the D-pad, so the left
        stick pushed forward, bit 17, held one and A pressed while running forward did not roll. They work out the
        sticks' directions from the axes themselves) */

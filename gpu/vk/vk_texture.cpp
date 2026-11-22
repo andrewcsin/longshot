@@ -55,6 +55,10 @@
 #include "vk_paths.h"
 
 #include <span>
+#include <cstdio>
+#include <cerrno>
+#include <condition_variable>
+#include <sys/stat.h>   // (bc3-disk pilot: the cache/bc3 folder)
 
 #include "texdecode/texdecode.h"
 
@@ -2045,6 +2049,268 @@ bool upload(Texture& tex, const Ranges* dirty) {
     }
     return ok;
 }
+// ---- (pilot, bc3-disk) A finished ASTC conversion kept in a file: the same blocks, made again in a later start,
+// read from the file into the image instead of decoded and re-encoded. The key is the blocks' hash the reuse system
+// already takes (astc_reuse.h) plus the shape, so a file only ever serves a texture it was made for. Off unless
+// RX_VK_BC3_DISK=1. Only whole first uploads of 2D non-sparse BC3-kept textures whose every level is a whole number
+// of blocks across and down (a copy's rows are block-rounded, its extents raw: the BC output buffer's convention).
+namespace bc3_disk {
+constexpr uint32_t kMagic = 0x42433344;   // 'BC3D'
+constexpr uint16_t kVersion = 1;
+constexpr uint64_t kMaxBytes = 64ull << 20;   // one texture's finished bytes: more is not worth the read
+
+struct Header {
+    uint32_t magic;
+    uint16_t version, spare;
+    uint64_t hash;
+    astc_reuse::Shape shape;
+    uint64_t bytes;
+    uint32_t levels, spare2;
+};
+
+struct Piece {   // (dmu until written; then wmu's wqueue, then the writer's own)
+    uint64_t value = 0;   // (the recording that copied the bytes out: safe to read the buffer once it completed)
+    VkBuffer buffer = VK_NULL_HANDLE;
+    VmaAllocation alloc = nullptr;
+    void* mapped = nullptr;
+    uint64_t bytes = 0;
+    Header h{};
+    std::string path;
+};
+
+std::mutex dmu;
+std::vector<Piece> pending;            // (dmu: copy-out recorded, the GPU not done with it yet)
+std::vector<Piece> loaded;             // (dmu: file bytes in a buffer the image copy has not finished reading)
+std::unordered_set<uint64_t> queued;   // (dmu: hashes whose copy-out is in flight or written this session)
+std::deque<Piece> wqueue;              // (wmu: for the writer thread)
+std::mutex wmu;
+std::condition_variable wcv;
+std::thread writer;
+bool writer_started = false;           // (wmu)
+bool dir_ready = false;                // (dmu)
+std::string dir;                       // (dmu, once made)
+std::atomic<uint64_t> st_files{0}, st_wbytes{0}, st_loaded{0}, st_loaded_bytes{0}, st_miss_bytes{0},
+                            st_skip_small{0}, st_skip_big{0}, st_failed{0};
+uint64_t issued_this_frame = 0;        // (the replay thread: this frame's copy-out bytes)
+constexpr uint64_t kFrameIssueCap = 32ull << 20;
+
+bool on() {
+    static const bool v = env_on("RX_VK_BC3_DISK");
+    return v;
+}
+
+bool make_dir() {
+    if (dir_ready) return !dir.empty();
+    std::lock_guard lk(dmu);
+    if (dir_ready) return !dir.empty();
+    const std::string d = cache_path("bc3/");
+#ifdef _WIN32
+    for (size_t at = d.find_first_of("/\\"); at != std::string::npos; at = d.find_first_of("/\\", at + 1))
+        _mkdir(d.substr(0, at + 1).c_str());
+    dir = d;
+#else
+    std::string part;
+    for (size_t at = 0; at < d.size(); at++) {
+        part += d[at];
+        if (d[at] == '/' && part != "/" && mkdir(part.c_str(), 0755) != 0 && errno != EEXIST) break;
+    }
+    if (mkdir(d.c_str(), 0755) == 0 || errno == EEXIST) dir = d;
+    else logf("vk: bc3 disk: cache/bc3 could not be made: the disk cache stays off");
+#endif
+    dir_ready = true;
+    return !dir.empty();
+}
+
+std::string path_of(uint64_t hash) { return dir + std::to_string(hash) + ".bc3"; }
+
+astc_reuse::Shape shape_of(const Texture& t) {   // (the reuse system's key: built the same way, kept local to the pilot)
+    return {(uint32_t)t.format, t.width, t.height, t.depth, t.levels, t.layers, t.skip, (uint32_t)t.nvn_format,
+            t.key_layout, t.bc, t.bc_resized};
+}
+
+bool fits(const Texture& t) {
+    return t.type == VK_IMAGE_TYPE_2D && !t.sparse && t.samples == VK_SAMPLE_COUNT_1_BIT && t.image &&
+           t.aspect == VK_IMAGE_ASPECT_COLOR_BIT && t.layers <= 4;
+}
+
+uint64_t image_bytes(const Texture& t) {
+    uint64_t n = 0;
+    for (uint32_t l = 0; l < t.levels; l++) {
+        const uint64_t bx = (std::max(1u, t.width >> l) + 3) / 4, by = (std::max(1u, t.height >> l) + 3) / 4;
+        n += bx * by * 16 * t.layers;
+    }
+    return n;
+}
+
+void regions_of(const Texture& t, std::vector<VkBufferImageCopy>& r, uint64_t& at) {
+    for (uint32_t l = 0; l < t.levels; l++) {
+        const uint32_t w = std::max(1u, t.width >> l), h = std::max(1u, t.height >> l);
+        const uint32_t bx = (w + 3) / 4, by = (h + 3) / 4;
+        VkBufferImageCopy c{};
+        c.bufferOffset = at;
+        c.bufferRowLength = bx * 4;    // (whole blocks across: the BC output buffer's copies' convention, #2015)
+        c.bufferImageHeight = by * 4;
+        c.imageSubresource = {t.aspect, l, 0, t.layers};
+        c.imageExtent = {w, h, 1};
+        at += uint64_t(bx) * by * 16 * t.layers;
+        r.push_back(c);
+    }
+}
+
+/// The copy-out's bytes are in place once the GPU finished the recording: write the file under a temp name and
+/// rename it in, so a start cut short never reads a half file.
+void write_file(const Piece& s) {
+    const std::string tmp = s.path + ".tmp";
+    FILE* f = fopen(tmp.c_str(), "wb");
+    if (!f) { st_failed++; return; }
+    bool ok = fwrite(&s.h, sizeof s.h, 1, f) == 1 && fwrite(s.mapped, 1, s.bytes, f) == s.bytes;
+    ok = fclose(f) == 0 && ok;
+    if (ok) ok = rename(tmp.c_str(), s.path.c_str()) == 0;
+    if (!ok) { st_failed++; remove(tmp.c_str()); return; }
+    st_wbytes += s.bytes;
+    st_files++;
+}
+
+void writer_start_locked() {
+    if (writer_started) return;
+    writer_started = true;
+    writer = std::thread([] {
+        for (;;) {
+            std::deque<Piece> todo;
+            {
+                std::unique_lock lk(wmu);
+                wcv.wait(lk, [] { return !wqueue.empty(); });
+                todo.swap(wqueue);
+            }
+            for (const Piece& s : todo) {
+                write_file(s);
+                // (frame() queued this only once its recording completed: the GPU is done with the buffer, so
+                // the writer gives it back after writing rather than handing it to the frame loop: no race
+                // between the fwrite and a destroy)
+                destroy_buffer(s.buffer, s.alloc);
+            }
+        }
+    });
+}
+
+/// A first whole upload whose blocks hash to a saved file of the same shape: the file's bytes copied into the image
+/// inside this recording instead of decoded: true when it was. Checked when the in-session reuse found nothing.
+bool load_into(Texture& tex) {
+    if (!on() || !make_dir()) return false;
+    if (!tex.astc || !tex.bc || tex.bc_resized || tex.blocks_hash == 0 || !fits(tex)) return false;
+    const uint64_t bytes = image_bytes(tex);
+    if (bytes == 0 || bytes > kMaxBytes) return false;
+    FILE* f = fopen(path_of(tex.blocks_hash).c_str(), "rb");
+    if (!f) { st_miss_bytes += bytes; return false; }
+    Header h{};
+    bool ok = fread(&h, sizeof h, 1, f) == 1 && h.magic == kMagic && h.version == kVersion &&
+              h.hash == tex.blocks_hash && h.bytes == bytes && h.shape == shape_of(tex);
+    void* mapped = nullptr;
+    VkBuffer buffer = VK_NULL_HANDLE;
+    VmaAllocation alloc = nullptr;
+    if (ok) {
+        ok = create_buffer(bytes, VK_BUFFER_USAGE_TRANSFER_SRC_BIT, true, buffer, alloc, &mapped) && mapped;
+        if (ok) ok = fread(mapped, 1, bytes, f) == bytes;
+    }
+    fclose(f);
+    if (!ok) {
+        if (buffer) destroy_buffer(buffer, alloc);
+        st_failed++;
+        return false;
+    }
+    std::vector<VkBufferImageCopy> r;
+    uint64_t at = 0;
+    regions_of(tex, r, at);
+    VkCommandBuffer cmd = upload_cmd();
+    full_barrier(cmd);
+    vkCmdCopyBufferToImage(cmd, buffer, tex.image, VK_IMAGE_LAYOUT_GENERAL, (uint32_t)r.size(), r.data());
+    full_barrier(cmd);
+    {
+        std::lock_guard lk(dmu);
+        loaded.push_back(Piece{rec_value, buffer, alloc, nullptr, 0, {}, {}});
+        queued.insert(tex.blocks_hash);   // (no need to save it again this session)
+    }
+    st_loaded++;
+    st_loaded_bytes += bytes;
+    if (st_loaded.load() <= 8 || st_loaded.load() % 200 == 0)
+        logf("vk: bc3 disk: texture #%u %#llx %ux%u x%u levels %u read from its file, not decoded (%lld so far, %lld MB)",
+             tex.id, (unsigned long long)tex.gpu, tex.width, tex.height, tex.layers, tex.levels,
+             (long long)st_loaded.load(), (long long)(st_loaded_bytes.load() >> 20));
+    return true;
+}
+
+/// A first whole upload of a BC3-kept ASTC texture just finished making its image: record a copy of the image into
+/// a host buffer in the same submission, so the writer can save it once the GPU is done. Frame-paced.
+void note_saved(Texture& tex) {
+    if (!on() || !make_dir()) return;
+    if (!tex.astc || !tex.bc || tex.bc_resized || tex.blocks_hash == 0 || !fits(tex)) return;
+    const uint64_t bytes = image_bytes(tex);
+    if (bytes == 0) return;
+    if (bytes < 2048) { st_skip_small++; return; }   // (a file of a few KB: the read saves nothing)
+    if (bytes > kMaxBytes) { st_skip_big++; return; }
+    {
+        std::lock_guard lk(dmu);
+        if (queued.count(tex.blocks_hash)) return;
+    }
+    if (issued_this_frame >= kFrameIssueCap) return;
+    Piece s;
+    s.value = rec_value;
+    s.bytes = bytes;
+    s.path = path_of(tex.blocks_hash);
+    s.h = Header{kMagic, kVersion, 0, tex.blocks_hash, shape_of(tex), bytes, tex.levels, 0};
+    if (!create_buffer(bytes, VK_BUFFER_USAGE_TRANSFER_DST_BIT, true, s.buffer, s.alloc, &s.mapped)) {
+        st_failed++;
+        return;
+    }
+    std::vector<VkBufferImageCopy> r;
+    uint64_t at = 0;
+    regions_of(tex, r, at);
+    VkCommandBuffer cmd = upload_cmd();
+    full_barrier(cmd);   // (the image's bytes: the decode and the re-encode into it are recorded before here)
+    vkCmdCopyImageToBuffer(cmd, tex.image, VK_IMAGE_LAYOUT_GENERAL, s.buffer, (uint32_t)r.size(), r.data());
+    full_barrier(cmd);
+    {
+        std::lock_guard lk(dmu);
+        queued.insert(tex.blocks_hash);
+        pending.push_back(s);
+    }
+    issued_this_frame += bytes;
+}
+
+/// texture_frame, right after completed_value is set: hand the completed copy-outs to the writer, and give back
+/// every host buffer the GPU is done reading.
+void frame(uint64_t completed) {
+    if (!on()) return;
+    issued_this_frame = 0;
+    bool any = false;
+    std::deque<Piece> hand;
+    {
+        std::lock_guard lk(dmu);
+        for (auto it = pending.begin(); it != pending.end();)
+            if (it->value <= completed) { hand.push_back(*it); it = pending.erase(it); any = true; }
+            else ++it;
+        for (auto it = loaded.begin(); it != loaded.end();)
+            if (it->value <= completed) { destroy_buffer(it->buffer, it->alloc); it = loaded.erase(it); }
+            else ++it;
+    }
+    if (any) {
+        std::lock_guard lk(wmu);   // (wqueue is the writer's: touched under wmu only)
+        for (const Piece& s : hand) wqueue.push_back(s);
+        writer_start_locked();
+        wcv.notify_all();
+    }
+    static uint64_t logged_w = ~0ull;
+    if (frame_no % 300 == 0 && st_wbytes.load() != logged_w) {
+        logged_w = st_wbytes.load();
+        logf("vk: bc3 disk: %lld files %lld MB saved; %lld MB read back for %lld uploads; %zu saving, %zu waiting; "
+             "%zu small and %zu big skipped, %zu failed",
+             (long long)st_files.load(), (long long)(st_wbytes.load() >> 20),
+             (long long)(st_loaded_bytes.load() >> 20), (long long)st_loaded.load(), pending.size(), loaded.size(),
+             (long long)st_skip_small.load(), (long long)st_skip_big.load(), (long long)st_failed.load());
+    }
+}
+}  // namespace bc3_disk
+
 // ---- (longshot) decoded ASTC used again (astc_reuse.h): a new texture whose blocks and image are those of one the game
 // finalized takes that one's image by a GPU copy, and the old one goes at the next texture_frame ----
 std::mutex reuse_mu;
@@ -2124,16 +2390,19 @@ bool reuse_upload(Texture& tex, uint64_t total) {
     st_reuse_hash_ns += std::chrono::duration_cast<std::chrono::nanoseconds>(std::chrono::steady_clock::now() - t0).count();
     st_reuse_hash_bytes += (int64_t)total;
     if (tex.sparse || tex.type != VK_IMAGE_TYPE_2D || !tex.image) return false;
-    Texture* from;
+    Texture* from = nullptr;
     {
         std::lock_guard lk(reuse_mu);
-        if (!freed.size()) return false;
-        from = freed.find(tex.blocks_hash, reuse_shape(tex), [](const Texture* t) { return reuse_shape(*t); });
-        if (!from || from == &tex || !from->image || !from->uploaded || from->gpu_written) return false;
-        freed.unlist(from->blocks_hash, from);
-        from->freed_listed = false, from->reuse_retire = true;
-        reuse_gone.push_back(from);
+        if (freed.size())
+            from = freed.find(tex.blocks_hash, reuse_shape(tex), [](const Texture* t) { return reuse_shape(*t); });
+        if (from && (from == &tex || !from->image || !from->uploaded || from->gpu_written)) from = nullptr;
+        if (from) {
+            freed.unlist(from->blocks_hash, from);
+            from->freed_listed = false, from->reuse_retire = true;
+            reuse_gone.push_back(from);
+        }
     }
+    if (!from) return bc3_disk::load_into(tex);   // (pilot: the same blocks, finished by an earlier start)
     VkCommandBuffer cmd = upload_cmd();
     full_barrier(cmd);
     std::vector<VkImageCopy> regions(tex.levels);
@@ -2317,7 +2586,10 @@ bool upload_inner(Texture& tex, const Ranges* dirty) {
         tex.blocks_hash = 0;
         if (!dirty && !tex.uploaded && reuse_upload(tex, total)) return up_route = UP_ASTC, true;
     }
-    if (tex.astc && (up_route = UP_ASTC, upload_astc_gpu(tex, total, dirty))) return true;
+    if (tex.astc && (up_route = UP_ASTC, upload_astc_gpu(tex, total, dirty))) {
+        bc3_disk::note_saved(tex);   // (pilot: keep the finished image in a file for the next start)
+        return true;
+    }
     up_route = UP_CPU;
     if (tex.bc) return false;   // (no CPU path into BC3)
     // (the GPU's unswizzle reads guest memory as it is: not where the capture kept the storage as it was at its submit)
@@ -5767,6 +6039,7 @@ void texture_frame(uint64_t completed) {
                  (long long)st_deferred.load(std::memory_order_relaxed));
     }
     completed_value = completed;
+    bc3_disk::frame(completed);   // (pilot: copy-outs the GPU finished go to the writer)
     texture_complete_writes(completed);
     frame_no++;
     drawn_writeback_frame();

@@ -407,6 +407,7 @@ void load_wait_note(int64_t ns) {
 }
 
 void programs_index(std::vector<NoteRef> notes, const std::unordered_set<uint64_t>& compute_keys) {
+    if (index_ready.load(std::memory_order_acquire)) return;
     const auto t0 = Clock::now();
     std::unordered_set<uint64_t> seen;
     for (const NoteRef& n : notes) {

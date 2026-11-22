@@ -12811,10 +12811,10 @@ void pipeline_cache_play() {
     // (longshot) When precompile_run() did not run (RX_VK_PRECOMPILE=0 or dev build), still index kept programs and notes
     // for RX_VK_LOAD=create (zero compilation) so create calls load kept programs and noted pipelines from caches ahead of
     // first use instead of discarding them before the index is ready.
-    if (!precompile_wanted() && !env_on("LONGSHOT_PREPARE_ONLY") && programs_load_at_create() &&
-        !program_cache_kept_keys().empty()) {
+    if (!precompile_wanted() && !env_on("LONGSHOT_PREPARE_ONLY") && !env_on("RX_VK_NO_PROGRAM_CACHE") &&
+        programs_load_at_create() && !program_cache_kept_keys().empty()) {
         std::vector<NoteRef> refs = start_note_refs(true);
-        if (!env_on("RX_VK_NO_PROGRAM_CACHE")) {
+        {
             std::lock_guard lk(note_mu);
             if (!note_file) {
                 for (const NoteRef& r : refs) noted.insert(r.key);

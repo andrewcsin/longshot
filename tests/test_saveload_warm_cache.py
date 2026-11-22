@@ -324,6 +324,31 @@ static std::atomic<bool> wait_marked{false}, wait_struck{false};
 #include "load_wait_note.inc"
 #include "programs_frames_note.inc"
 
+// ---- Production programs_index() cut from gpu/vk/vk_programs.cpp (tested in isolation for one-shot idempotency) ----
+namespace prod_index {
+using Clock = std::chrono::steady_clock;
+struct IndexNote { int64_t at; uint64_t variant, key; };
+struct Signature { uint32_t vattr[16]{}; uint8_t color_types[8]{}; };
+static std::atomic<bool> index_ready{false};
+static std::unordered_map<uint64_t, std::vector<IndexNote>> index_notes;
+static std::vector<Signature> index_signatures;
+static std::unordered_set<uint64_t> index_computes;
+static std::unordered_set<uint64_t> index_kept;
+static std::unordered_map<uint64_t, std::vector<uint64_t>> index_compute_variants;
+static std::mutex jobs_mu;
+static bool workers_started = false;
+static inline uint32_t attribute_type_of(uint32_t a) { return a & 0xFFu; }
+static inline std::vector<std::pair<uint64_t, uint64_t>> compute_variants_learned() { return {{0x9999, 7}}; }
+static inline int workers_cap(bool) { return 0; }
+static inline void load_worker(int) {}
+struct PipeSource { const char* name() const { return "pipeline caches"; } };
+static inline PipeSource pipeline_source() { return {}; }
+static inline double ms_between(Clock::time_point a, Clock::time_point b) {
+    return std::chrono::duration<double, std::milli>(b - a).count();
+}
+#include "programs_index.inc"
+} // namespace prod_index
+
 static int fails = 0;
 #define CHECK(cond) do { if (!(cond)) { std::fprintf(stderr, "FAIL line %d: %s\n", __LINE__, #cond); ++fails; } } while (0)
 
@@ -360,6 +385,15 @@ static void reset_pipe_counters() {
     stub_probe_busy = false;
 }
 
+static void set_env_var(const char* name, const char* value) {
+#ifdef _WIN32
+    _putenv_s(name, value ? value : "");
+#else
+    if (value && *value) setenv(name, value, 1);
+    else unsetenv(name);
+#endif
+}
+
 int main() {
     // 1. Play-cache init + create-time index: precompile_wanted()==false, warm kept keys -> pcache_init runs before
     //    play_cache_begin, and programs_index runs.
@@ -378,6 +412,39 @@ int main() {
     CHECK(stub_state_open_calls == 1);
     CHECK(stub_programs_index_calls == 1 && stub_programs_index_notes == 2 && stub_programs_index_computes == 1);
     CHECK(stub_programs_play_begin_calls == 1);
+
+    // 1b. RX_VK_NO_PROGRAM_CACHE=1 -> pcache_init + play_cache_begin still run, indexing & state/notes open are skipped.
+    reset_play_state();
+    stub_precompile_wanted = false;
+    stub_load_at_create = true;
+    stub_kept_keys = {0x1111, 0x2222};
+    set_env_var("RX_VK_NO_PROGRAM_CACHE", "1");
+    pipeline_cache_play();
+    set_env_var("RX_VK_NO_PROGRAM_CACHE", nullptr);
+    CHECK(stub_pcache_init_calls == 1 && stub_pcache_ready_at_play_begin);
+    CHECK(stub_start_note_refs_calls == 0);
+    CHECK(stub_notes_open_calls == 0 && stub_state_open_calls == 0);
+    CHECK(stub_programs_index_calls == 0);
+    CHECK(stub_programs_play_begin_calls == 1);
+
+    // 1c. programs_index() one-shot guard: calling programs_index() twice does not duplicate index_notes,
+    //     index_signatures, or index_compute_variants.
+    {
+        std::vector<NoteRef> n1 = {NoteRef{101, 0x1111, 1, 16, {}, {}}, NoteRef{102, 0x2222, 2, 32, {}, {}}};
+        std::unordered_set<uint64_t> c1 = {0x9999};
+        prod_index::programs_index(n1, c1);
+        CHECK(prod_index::index_ready.load());
+        CHECK(prod_index::index_notes[0x1111].size() == 1);
+        CHECK(prod_index::index_notes[0x2222].size() == 1);
+        CHECK(prod_index::index_signatures.size() == 1);
+        CHECK(prod_index::index_compute_variants[0x9999].size() == 1);
+        // Second call must be a no-op.
+        prod_index::programs_index(n1, c1);
+        CHECK(prod_index::index_notes[0x1111].size() == 1);
+        CHECK(prod_index::index_notes[0x2222].size() == 1);
+        CHECK(prod_index::index_signatures.size() == 1);
+        CHECK(prod_index::index_compute_variants[0x9999].size() == 1);
+    }
 
     // 2. Cold cache: empty kept keys -> pcache_init + play_cache_begin still run, programs_index is skipped.
     reset_play_state();
@@ -541,6 +608,7 @@ def main():
     pcp_inc = block(draw, "void pipeline_cache_play() {")
     lwn_inc = block(progs, "void load_wait_note(int64_t ns) {")
     pfn_inc = block(progs, "void programs_frames_note() {")
+    pi_inc = block(progs, "void programs_index(")
 
     with tempfile.TemporaryDirectory(prefix="saveload-warm-cache-") as tmp:
         tmp = Path(tmp)
@@ -548,6 +616,7 @@ def main():
         (tmp / "pipeline_cache_play.inc").write_text(pcp_inc + "\n", encoding="utf-8")
         (tmp / "load_wait_note.inc").write_text(lwn_inc + "\n", encoding="utf-8")
         (tmp / "programs_frames_note.inc").write_text(pfn_inc + "\n", encoding="utf-8")
+        (tmp / "programs_index.inc").write_text(pi_inc + "\n", encoding="utf-8")
         cpp = tmp / "fixture.cpp"
         exe = tmp / ("fixture.exe" if os.name == "nt" else "fixture")
         cpp.write_text(FIXTURE, encoding="utf-8")

@@ -195,6 +195,11 @@ build's shader preparation and the queue's runs would fill and evict the cache o
 The queue-managed cache allows NVIDIA's cleanup and defaults to a 10 GiB limit (`__GL_SHADER_DISK_CACHE_SIZE` can
 override it). If its folder cannot be created, the job stops instead of using the player's cache.
 
+A job waits for free memory: a 2 GB base plus what its mode needs (2 GB more for a build, 4 for `timing-cpu`, 8 for a game
+or `timing`), capped at 40% of the PC's RAM. That lets an 8 GiB PC and a loaded 15.5 GiB PC run a light check, while a
+game run waits for its 8-12 GB. Raise `LONGSHOT_QUEUE_MIN_FREE_GB` in `config/job_queue.json` on a PC with more RAM for
+more headroom; lower it only with a reason.
+
 - **Measure with `timing`, run everything else with `shared`.** Keep each GPU job short: a long batch holds the queue.
 - **A timed run says when the PC was busy.** While it measures, the queue samples every 2 s what the run's own processes
   stalled on (CPU, memory and disk: its job's systemd scope, the whole PC's without one), the other CPUs' use, builds

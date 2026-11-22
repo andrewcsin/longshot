@@ -12,8 +12,8 @@ first-upload seed out of the source as they are, over a fake GPU mapping and fak
 - a texture drawn in a virtual pool and finalized, nothing written since: not uploaded again, also after other pages
   were remapped, when it is drawn and finalized a second time, and when a writer that gives no reason wrote it before
   the pass;
-- what the CPU wrote after the finalize, a page remapped since, and what the CPU wrote over a texture the GPU still owns
-  (RX_VK_CPU_OVER_GPU=1): those alone are taken for written (a finalized texture's upload stays whole);
+- what the CPU wrote after the finalize, a page remapped since, and what the CPU wrote over a texture the GPU only
+  cleared (and still owns): those alone are taken for written (a finalized texture's upload stays whole);
 - a writer that gives no reason (the upscaler's stand-ins, a texture clear), a texture below 1 TB, one already noted and
   one of no size: no page walk, as before. A texture clear's texture has its map from its first upload (resolve() samples
   it before the clear), so what the CPU writes after the clear is taken alone, as before.
@@ -195,8 +195,8 @@ CUT_CHECK
     upload_done(tex, memory_generation());
     return nullptr;
 }
-// (its check of a texture the GPU owns, made for one only cleared or with RX_VK_CPU_OVER_GPU=1: the texture back when it
-// takes nothing, nullptr when what the CPU wrote is uploaded)
+// (its check of a texture the GPU owns, made for one only cleared: the texture back when it takes nothing, nullptr when what
+// the CPU wrote is uploaded)
 Texture* live(Texture* tex) {
     CUT_LIVE
     return nullptr;
@@ -278,14 +278,6 @@ int main() {
     vpages[vpool + 0x1f110000] = 0x80300000, vmaps_now++;
     kept = touch(depth);
     expect(!kept && dirty == span(0x10000, 0x20000), "its second 64 KB page remapped: that page", &dirty);
-
-    // RX_VK_CPU_OVER_GPU=1 checks a texture the GPU still owns too: what the CPU wrote since the GPU's write, that page alone
-    Texture* target = make(vpool + 0x1f600000, 0x80700000, 0x8000);
-    texture_written(target, "the dry pass (a draw's target)");
-    cpu_write(0x80704000, 0x10);
-    kept = live(target);
-    expect(!kept && dirty == span(0x4000, 0x5000),
-           "RX_VK_CPU_OVER_GPU=1, the CPU's write over a texture the GPU owns: that page", &dirty);
 
     // Drawn and finalized twice: one page walk, at the first write, and nothing taken either time
     Texture* twice = make(vpool + 0x1f400000, 0x80500000, 0x10000);

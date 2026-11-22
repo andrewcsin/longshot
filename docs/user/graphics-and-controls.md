@@ -153,6 +153,7 @@ after a restart, only on some GPUs or builds, only while HDR is on, or set for y
 | | Invert mouse horizontal | Off, On | Off |
 | | Invert camera X | Off, On | Off |
 | | Invert camera Y | Off, On | Off |
+| | Minimap button | Off, D-pad down | Off |
 | | Camera speed | 50% to 400%, in steps of 25 | 100% |
 | | Stick dead zone | Default (24%), 5%, 10%, 15%, 20%, 30% | Default (24%) |
 | | Vibration | Auto, Basic, Off | Auto |
@@ -303,6 +304,13 @@ helper asks you to.
 - **Camera speed** is how fast the right stick and the camera keys turn the camera, in percent of the game's own.
 - **Stick dead zone:** how far a stick moves before it counts. Lower it for a precise stick, raise it for one that
   drifts.
+- **Minimap button** (Controls tab) puts a switch on D-pad down that shows or hides the minimap during gameplay,
+  whatever the game's In-Game Interface option does with it (Normal shows it, Pro and Master do not), and the rest of the
+  interface stays. Hold D-pad down for a quarter of a second to switch it; a tap still does what the game gives it
+  (changing boots), a moment later than without the switch, since the game gets it when you let go. The choice is kept
+  (`minimap=` in the options file, no row of its own); Off leaves the minimap as the game has it. In menus, conversations
+  and cutscenes the button keeps its own role, and the pause menu's map is never touched. A shown minimap the game left
+  closed is opened after a moment of gameplay, and closed again for a conversation or a cutscene.
 - **Vibration:** Auto plays the best each controller can (a DualSense its voice coils, on a cable or over Bluetooth;
   an Xbox One or Series controller all four motors; a Switch Pro Controller its HD rumble; a Steam Controller (2026) its
   grips, still experimental; any other its two motors); Basic plays the two motors on every controller.

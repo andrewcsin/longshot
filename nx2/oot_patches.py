@@ -275,6 +275,17 @@ def patch_camera_centering(source):
         '#include "a64.h"\n', '#include "a64.h"\nextern int hos_disable_camera_centering(void);\n', 1)
 
 
+# The minimap toggle (host/oot_minimap.c): Link's movement update, f_804caa80 (the actor in x0), tells the host it ran, so
+# the Minimap button counts only in gameplay and the shown minimap is opened only then.
+MINIMAP_LINK_HEAD = "void f_804caa80(Ctx *__restrict A64_NOESC c) {\n"
+MINIMAP_LINK_CALL = "    hos_minimap_link(c->x[0]);   /* (nx2/oot_patches.py: the minimap toggle) */\n"
+MINIMAP_LINK_DECL = "extern void hos_minimap_link(uint64_t actor);\n"
+
+
+def patch_minimap_link(source):
+    return _hook_head(source, MINIMAP_LINK_HEAD, MINIMAP_LINK_CALL, MINIMAP_LINK_DECL)
+
+
 MENU_FOCUS_HEAD = "void f_802ed660(Ctx *__restrict A64_NOESC c) {\n"
 
 
@@ -1767,6 +1778,11 @@ def patch_file(s, name, protect_hearts=False):
         out = center
         counts["disable camera centering"] += 1
         lines.append("oot_patches: disable camera centering switch in " + name)
+    minimap = patch_minimap_link(out) if protect_hearts else None
+    if minimap is not None:
+        out = minimap
+        counts["minimap link"] += 1
+        lines.append("oot_patches: the minimap toggle's gameplay mark in " + name)
     if protect_hearts and "if (hos_oot_trace_save(c)) return;" not in out:
         signature = "void f_80bc72d0(Ctx *__restrict A64_NOESC c) {\n"
         if signature in out:
@@ -1924,6 +1940,7 @@ def report(paths, counts, protect_hearts=False):
         done["free camera"] = 0
         done["mouse camera"] = 0
         done["disable camera centering"] = 0
+        done["minimap link"] = 0
         done["scene format"] = 0
         done["zstd stream hook"] = 0
         done["zstd frames hook"] = 0

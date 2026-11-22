@@ -8243,6 +8243,8 @@ void fill_replay_table(MkwVkRenderer& t) {
         if (id == HOS_OPT_SKIP_OPENING) return opts.skip_opening;
         if (id == HOS_OPT_FPS_CAP) return opts.fps_cap;
         if (id == HOS_OPT_HOLD_TOGGLE) return opts.hold_toggle;
+        if (id == HOS_OPT_MINIMAP) return opts.minimap;   // (host/oot_minimap.c: the minimap toggle)
+        if (id == HOS_OPT_MINIMAP_BUTTON) return opts.minimap_button;
         if (id == HOS_OPT_MOUSE_INVERT_X) return opts.mouse_invert_x;
         if (id >= HOS_OPT_HUD_LAYOUT && id <= HOS_OPT_HUD_MINIMAP) return menu_hud_option(id);
         if (id == HOS_OPT_WIDE_MENUS) return opts.wide_menus;

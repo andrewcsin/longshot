@@ -129,6 +129,8 @@ struct Options {
     // where each kind of sound plays, host/audio_source.h's classes in order from Navi's voice: 0 Off (the game's
     // sound alone), 1 the controller only, 2 the controller and the TV
     int pad_speaker[12] = {1, 2, 1, 2, 1, 2, 2, 1, 1, 1, 1, 1};
+    int minimap = 0;         // (longshot) what the Minimap button last chose, no row: 0 the game's own, 1 shown, 2 hidden (host/oot_minimap.c, HOS_OPT_MINIMAP 90; the ini line minimap=)
+    int minimap_button = 0;  // its button: 0 off, 1 the D-pad's down (HOS_OPT_MINIMAP_BUTTON 91)
     int prompts = 0;      // the button icons: 0 Auto (the controller), 1 Switch, 2 Xbox, 3 PS4, 4 PS5, 5 Steam Deck (host/prompts.c)
     int robust = 0;       // bounds-checked buffer access: 0 Auto (on), 1 Off, 2 On (gpu/vk/vk_main.cpp; RX_VK_ROBUST)
     int present_queue = 0;   // (longshot) Present queue (Debug tab): 0 Off, 1 On, the presents on a compute family's queue of

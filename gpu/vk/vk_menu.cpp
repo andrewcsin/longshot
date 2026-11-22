@@ -1034,7 +1034,7 @@ void save() {
             // (memory_budget and auto_for too: save() writes them, and the file's old line, kept after it, won at the next start;
             // auto_output, the Output resolution Auto once set, is no longer written: its old line is dropped)
             bool mine = key == "audio_output_device_id" || key == "audio_output_device_name" || key == "output_device" ||
-                        key == "microphone_device" || key == "options_version" || key == "memory_budget" || key == "auto_for" ||
+                        key == "microphone_device" || key == "minimap" || key == "options_version" || key == "memory_budget" || key == "auto_for" ||
                         key == "auto_tuned" || key == "auto_output" || key == "auto_steps";
             mine |= key == "sprint_auto_bind";
             mine |= key == "fullscreen_monitor_id";
@@ -1081,6 +1081,7 @@ void save() {
         const std::string card = opts.gpu_device > 0 ? gpu_choice::card_id(gpu_device_cards, opts.gpu_device - 1)
                                  : opts.gpu_device == 0 && gpu_card_missing ? gpu_saved_card : std::string();
         if (!card.empty()) fprintf(f, "gpu_device_id=%s\n", card.c_str());
+        fprintf(f, "minimap=%d\n", opts.minimap);   // (not a row: what the Minimap button last chose, 0 game, 1 shown, 2 hidden)
         if (auto_for) fprintf(f, "auto_for=%016llx\n", (unsigned long long)auto_for);   // (the hardware Auto (this PC) chose for)
         if (auto_tuned) fprintf(f, "auto_tuned=%016llx\n", (unsigned long long)auto_tuned);   // (and measured in play for)
         // (the tuning's steps so far and whether one went down: the no-seesaw rule and the two steps hold across restarts)
@@ -4221,6 +4222,7 @@ void menu_init() {
                     auto_tuning.steps = std::max(steps, 0), auto_tuning.went_down = down != 0;
             }
             if (!strcmp(line, "memory_budget")) opts.budget = std::min(std::max(atoi(eq + 1), 0), 5), has_memory_budget = true;
+            if (!strcmp(line, "minimap")) opts.minimap = std::min(std::max(atoi(eq + 1), 0), 2);
             if (!strcmp(line, "microphone_device")) {   // (longshot: the microphone, by its name)
                 mic_want = mic_key(eq + 1);
             }
@@ -4622,6 +4624,12 @@ void menu_option_set(int id, int value) {
             int expected = value ? 0 : 1;
             player_flight.compare_exchange_strong(expected, value != 0, std::memory_order_relaxed);
         }
+        return;
+    }
+    if (id == HOS_OPT_MINIMAP) {   // (host/oot_minimap.c: the Minimap button's press, kept as the Minimap row)
+        std::lock_guard lk(menu_mu);
+        opts.minimap = std::min(std::max(value, 0), 2);
+        save();
         return;
     }
     if (id == HOS_OPT_VIBRATION_STATUS) {   // (longshot: what plays the controller used last, host/pad_sdl.c)

@@ -139,6 +139,8 @@ static void player_used(void) { player_stamps++; }
     glue = (ROOT / "host/mkw_glue.c").read_text(encoding="utf-8")
     actual += "\n" + "\n".join(block(glue, "uint64_t " + name + "(")
                                   for name in ("hos_title_input", "hos_frame_step_buttons"))
+    # (host/oot_minimap.c reads the game's memory: here the buttons pass through it as they are)
+    actual += "\nuint64_t hos_minimap_buttons(Ctx *c, uint64_t buttons) { (void)c; return buttons; }\n"
     env = os.environ.copy()
     for name in list(env):
         if name.startswith("HOS_INPUT_") or name in ("HOS_HEADLESS", "HOS_WINDOW_NOACTIVATE"):

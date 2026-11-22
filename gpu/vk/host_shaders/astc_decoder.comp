@@ -557,11 +557,15 @@ uint LowBitsMask(uint n, uint base) {
     return n > base ? (1u << (n - base)) - 1u : 0u;
 }
 
-void DecodeColorValues(uint tid, uvec4 modes, uint num_partitions, uint color_data_bits) {
+// false: not a legal block, which is one with more than 18 colour values, or too few colour bits for 6 levels.
+bool DecodeColorValues(uint tid, uvec4 modes, uint num_partitions, uint color_data_bits) {
     uint num_values = ((modes.x >> 2u) + 1u) << 1u;
     if (num_partitions > 1u) num_values += ((modes.y >> 2u) + 1u) << 1u;
     if (num_partitions > 2u) num_values += ((modes.z >> 2u) + 1u) << 1u;
     if (num_partitions > 3u) num_values += ((modes.w >> 2u) + 1u) << 1u;
+    if (num_values > 18u) {
+        return false;
+    }
     // Binary search for the largest encoding within color_data_bits (monotonic in range).
     int lo = 0;
     int hi = 21;
@@ -573,6 +577,9 @@ void DecodeColorValues(uint tid, uvec4 modes, uint num_partitions, uint color_da
             hi = mid - 1;
         }
     }
+    if (lo < 5) {   // (the ranges below 6 levels are not allowed: encoding_values[5] is 6 levels)
+        return false;
+    }
     // The values take GetBitLength(num_values, lo) bits; the bits the block has left over after them are not part of the
     // sequence. The last trit or quint group holds fewer values than it has slots, and the slots with no value read as zero
     // (the specification's decode, astcenc's), not as those left-over bits.
@@ -581,6 +588,7 @@ void DecodeColorValues(uint tid, uvec4 modes, uint num_partitions, uint color_da
                                  LowBitsMask(used_bits, 96u));
     result_vector_max_index = min(32u, num_values);
     DecodeIntegerSequence(tid, uint(lo), num_values, true);
+    return true;
 }
 
 ivec2 BitTransferSigned(int a, int b) {
@@ -1177,6 +1185,15 @@ void DecompressBlock(ivec3 coord, uint tid) {
         return;
     }
     if ((mode & 0x1FFu) == 0x1FCu) {
+        // The four 13-bit extent coordinates must be ordered unless all of them are ones (no extent).
+        const uint s0 = ExtractBits(local_buff, 12, 13);
+        const uint s1 = ExtractBits(local_buff, 25, 13);
+        const uint t0 = ExtractBits(local_buff, 38, 13);
+        const uint t1 = ExtractBits(local_buff, 51, 13);
+        if ((s0 & s1 & t0 & t1) != 0x1FFFu && (s0 >= s1 || t0 >= t1)) {
+            FillError(coord, max_x, max_y);
+            return;
+        }
         FillVoidExtentLDR(coord, max_x, max_y);
         return;
     }
@@ -1280,7 +1297,10 @@ void DecompressBlock(ivec3 coord, uint tid) {
     }
 
     // Phase 1: Decode color values directly into LDS and compute scalar endpoints (no private arrays).
-    DecodeColorValues(tid, color_endpoint_mode, num_partitions, color_data_bits);
+    if (!DecodeColorValues(tid, color_endpoint_mode, num_partitions, color_data_bits)) {
+        FillError(coord, max_x, max_y);
+        return;
+    }
     uvec4 ep0_0 = uvec4(0u), ep1_0 = uvec4(0u);
     uvec4 ep0_1 = uvec4(0u), ep1_1 = uvec4(0u);
     uvec4 ep0_2 = uvec4(0u), ep1_2 = uvec4(0u);

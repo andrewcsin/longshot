@@ -136,6 +136,15 @@ const char *progress_flag_name(const ProgressCatalog *cat, const ProgressFlag *f
     return cat->text && f->name < cat->ntext ? cat->text + f->name : "";
 }
 
+int progress_catalog_set_name(ProgressCatalog *cat, uint32_t flag, const char *name) {
+    if (flag >= cat->nflags || !*name) return 0;
+    const uint32_t at = text_add(cat, name, strlen(name));
+    if (!at) return 0;
+    if (!cat->flags[flag].name) cat->named++;
+    cat->flags[flag].name = at;
+    return 1;
+}
+
 int progress_catalog_read(ProgressCatalog *cat, const uint8_t *d, size_t n) {
     progress_catalog_free(cat);
     if (n < 16 || !((d[0] == 'Y' && d[1] == 'B') || (d[0] == 'B' && d[1] == 'Y'))) return 0;

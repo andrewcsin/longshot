@@ -72,6 +72,8 @@ void progress_catalog_free(ProgressCatalog *cat);
 int progress_catalog_find(const ProgressCatalog *cat, int kind, uint64_t key);
 /* A flag's name, "" when it has none */
 const char *progress_flag_name(const ProgressCatalog *cat, const ProgressFlag *f);
+/* A flag named from what the game builds at run time (a chest's IsTreasureBoxOpen.<id>): 1 */
+int progress_catalog_set_name(ProgressCatalog *cat, uint32_t flag, const char *name);
 
 /* ---- the page's side (any thread; host/oot_progress.c) ---- */
 
@@ -116,13 +118,14 @@ int hos_progress_put_back(void);
 /* What the last change did, in words ("" none) */
 const char *hos_progress_status(void);
 /* The lists the page shows: the story's chapters (their Enum flags, in order), and each milestone's kept Bool flags and
-   chests (a chest's drop in *item); a flag's milestone, -1 none */
+   chests (a chest's drop in *item, its map's folder in *where); milestone hos_progress_milestones()'s count is the chests
+   of no milestone's (the overworld's). A flag's milestone (that count for an overworld chest), -1 none */
 int hos_progress_chapters(void);
 uint32_t hos_progress_chapter_flag(int i);
 int hos_progress_milestone_flags(int m);
 uint32_t hos_progress_milestone_flag(int m, int i);
 int hos_progress_milestone_chests(int m);
-uint32_t hos_progress_milestone_chest(int m, int i, const char **item);
+uint32_t hos_progress_milestone_chest(int m, int i, const char **item, const char **where);
 int hos_progress_flag_milestone(uint32_t flag);
 
 #ifdef __cplusplus

@@ -41,20 +41,22 @@ float track_x0 = 0, track_x1 = 1, drawn_s = 1;   // (the slider's track and the 
 
 struct Line {
     uint32_t flag;
-    const char* item;   // (a chest's drop, nullptr none)
+    const char* item;    // (a chest's drop, nullptr none)
+    const char* where = nullptr;   // (a chest's map)
 };
 std::vector<Line> lines;
 int lines_section = -1;
 
 int sections() {
     const ProgressMilestone* m = nullptr;
-    return 2 + hos_progress_milestones(&m);   // (the story, each milestone, the rest)
+    return 3 + hos_progress_milestones(&m);   // (the story, each milestone, the overworld's chests, the rest)
 }
 const char* section_name(int i) {
     const ProgressMilestone* m = nullptr;
     const int n = hos_progress_milestones(&m);
     if (i == kSectionStory) return "Story";
     if (i - 1 < n) return m[i - 1].label;
+    if (i - 1 == n) return "Overworld chests";
     return "Other";
 }
 
@@ -68,12 +70,13 @@ void build_lines() {
     const int n = hos_progress_milestones(&m);
     if (section == kSectionStory) {
         for (int i = 0; i < hos_progress_chapters(); i++) lines.push_back({hos_progress_chapter_flag(i), nullptr});
-    } else if (section - 1 < n) {
+    } else if (section - 1 <= n) {   // (a milestone's chests and flags; past the last, the overworld's chests)
         const int k = section - 1;
         for (int i = 0; i < hos_progress_milestone_chests(k); i++) {
             const char* item = nullptr;
-            const uint32_t f = hos_progress_milestone_chest(k, i, &item);
-            lines.push_back({f, item});
+            const char* where = nullptr;
+            const uint32_t f = hos_progress_milestone_chest(k, i, &item, &where);
+            lines.push_back({f, item, where});
         }
         for (int i = 0; i < hos_progress_milestone_flags(k); i++) lines.push_back({hos_progress_milestone_flag(k, i), nullptr});
     } else {   // (every other named flag of a slot's save: Bools, Ints and Enums)
@@ -106,8 +109,10 @@ std::string value_text(const ProgressCatalog* cat, uint32_t f) {
 std::string flag_text(const ProgressCatalog* cat, const Line& l) {
     const ProgressFlag& pf = cat->flags[l.flag];
     char b[160];
-    if (pf.kind == PROGRESS_BOOL64)
-        snprintf(b, sizeof b, "Chest %016llx%s%s", (unsigned long long)pf.key, l.item && *l.item ? ": " : "", l.item ? l.item : "");
+    if (l.where)   // (a chest: where, and what it gives)
+        snprintf(b, sizeof b, "Chest, %s%s%s", l.where, l.item && *l.item ? ": " : "", l.item ? l.item : "");
+    else if (pf.kind == PROGRESS_BOOL64)
+        snprintf(b, sizeof b, "Placement %016llx", (unsigned long long)pf.key);
     else if (pf.name)
         snprintf(b, sizeof b, "%s", progress_flag_name(cat, &pf));
     else

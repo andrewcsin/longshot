@@ -20,8 +20,16 @@ page's first open starts a reader thread over the player's own RomFS, as the bos
   `Step_SageOfForest`, their other names begin `SageOfForest_IsAfter_...`. This names about a quarter of the Bools and
   nearly half of the Enums; the rest are shown by their hash.
 - **An Enum's values** are the hashes of its `RawValues`' names, which GameDataList holds.
-- **A chest** is a Bool64bitKey flag named by its placement's 64-bit id. Each milestone's maps (`Banc/<dungeon>/*.bcett.byml.zs`)
-  give its chests (`Obj_TBox...` actors) and what each gives (`Drop__DropActor`).
+- **A chest's "opened"** is a Bool its AI names at run time: `AI/TreasureBox.module` asks
+  `QueryGetNonStructGameDataStruct` with the chest's instance id, and the flag is `IsTreasureBoxOpen.<its placement id in
+  decimal>` (the Kokiri Sword's chest: `IsTreasureBoxOpen.16757992849254467386`). GameDataList declares one for each of the
+  game's 194 chests; on a finished save every dungeon chest's is 1. The one chest model with none (`Obj_TBox_A_04`, 6
+  chests) is a Bool64bitKey by its placement id instead. Every map (`Banc/<folder>/*.bcett.byml.zs`) gives its chests
+  (`Obj_TBox...` actors) and what each gives (`Drop__DropActor`): a milestone's when the folder is one of its areas, the
+  overworld's otherwise (their own section of the page; the slider leaves them).
+- **The Bool64bitKey flags** are the placements a finished game has collected or broken: in a finished save 100 Gold
+  Skulltulas, 80 silver rupees, 13 pieces of heart, the 8 boss heart containers, broken rocks and cracked walls. A save
+  lists only those set.
 - **Kept or temporary:** a flag whose reset type has bit 1 or bit 32 is taken as temporary (left at a scene change, or a
   talk's), and a milestone leaves it alone. This is a guess from what carries those bits (a missed song, the room Link is
   in), not from the game's code.
@@ -107,7 +115,7 @@ On a save at the start of the game:
 1. The page opens and lists the flags (the log: `progress: N flags of a slot's save, M named; the story ...`).
 2. The slider moved to after the Forest Temple: after a map change, the Forest Temple's Sage is awake, its chests are
    open, the Fairy Bow, the Hookshot and the medallions before it are in the inventory, and the map change's autosave
-   waited (the log). Kept and saved, a reload keeps it all, chests included (the Bool64bitKey write in place); put back,
+   waited (the log). Kept and saved, a reload keeps it all, chests included; put back,
    the next map change shows the game as it was.
 3. An Enum stepped by hand (a chapter on the Story section) and a Bool toggled are what the next read shows.
 4. Moving back to before the Forest Temple undoes it after a map change.

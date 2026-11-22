@@ -12,6 +12,10 @@
        Bool64bitKey               its entry's byte written in place (mgr+0xc58: a sorted array of {id, ..., value at +12});
                                   the game's queue drain (f_80bb9980) has no part for this kind, so the game writes it so too
 
+   A chest's "opened" is a Bool the chest's AI names at run time (AI/TreasureBox.module: QueryGetNonStructGameDataStruct
+   with its instance id): IsTreasureBoxOpen.<its placement id in decimal>, declared in GameDataList like any other
+   (checked on a finished save: every dungeon chest's is 1). Obj_TBox_A_04 has none: it is a Bool64bitKey by its id.
+
    The Enum setter was found by its container's offsets in the lifted code (the Int setter's shape at mgr+0x248's
    container: its table at +0x260, size +0x26c, queue +0x278, count +0x280): docs/dev/reference/progress.md. */
 #include "hos.h"
@@ -77,8 +81,9 @@ static const Milestone MILESTONES[] = {
 /* ---- what the reader thread publishes (never changed after) ---- */
 
 typedef struct {
-    uint32_t flag;   /* a Bool64bitKey flag */
+    uint32_t flag;   /* its IsTreasureBoxOpen.<id> Bool (or, for one with none, its Bool64bitKey) */
     char item[48];   /* its drop (Drop__DropActor) */
+    char where[40];  /* its map's folder in romfs Banc */
 } Chest;
 
 typedef struct {
@@ -94,8 +99,8 @@ typedef struct {
     int first_chapter[NMILESTONES], last_chapter[NMILESTONES];   /* (each milestone's chapters, -1 none) */
     uint32_t *flags_of[NMILESTONES];   /* its kept Bool flags */
     int nflags_of[NMILESTONES];
-    Chest *chests_of[NMILESTONES];
-    int nchests_of[NMILESTONES];
+    Chest *chests_of[NMILESTONES + 1];   /* (the last: the chests of no milestone, the overworld's) */
+    int nchests_of[NMILESTONES + 1];
     int8_t *owner;   /* (each flag's milestone, -1 none) */
 } Data;
 
@@ -259,7 +264,7 @@ static int mget(const Map *b, size_t off, const char *key, size_t *word) {
     }
     return 0;
 }
-static void map_chests(int m, const uint8_t *d, size_t n) {
+static void map_chests(int m, const char *where, const uint8_t *d, size_t n) {
     if (n < 16 || !((d[0] == 'Y' && d[1] == 'B') || (d[0] == 'B' && d[1] == 'Y'))) return;
     Map b = {d, n, d[0] == 'B', 0, 0};
     b.keys = mrd(&b, 4, 4), b.strs = mrd(&b, 8, 4);
@@ -284,14 +289,19 @@ static void map_chests(int m, const uint8_t *d, size_t n) {
             if (mget(&b, dd, "Drop__OverwriteDropActor", &w) == 0xa0 || mget(&b, dd, "Drop__DropActor", &w) == 0xa0)
                 drop = mstr(&b, b.strs, mrd(&b, w, 4));
         }
-        const int f = progress_catalog_find(&data.cat, PROGRESS_BOOL64, id);
-        if (f < 0 || (drop && collectible(drop))) continue;
+        char name[64];
+        snprintf(name, sizeof name, "IsTreasureBoxOpen.%llu", (unsigned long long)id);
+        int f = progress_catalog_find(&data.cat, PROGRESS_BOOL, progress_hash(name, strlen(name)));
+        if (f >= 0) progress_catalog_set_name(&data.cat, (uint32_t)f, name);
+        else f = progress_catalog_find(&data.cat, PROGRESS_BOOL64, id);
+        if (f < 0 || (data.owner && data.owner[f] >= 0) || (drop && collectible(drop))) continue;   /* (a chest in two maps: once) */
         Chest *c = realloc(data.chests_of[m], (size_t)(data.nchests_of[m] + 1) * sizeof *c);
         if (!c) return;
         data.chests_of[m] = c;
         c[data.nchests_of[m]].flag = (uint32_t)f;
         if (data.owner) data.owner[f] = (int8_t)m;
         snprintf(c[data.nchests_of[m]].item, sizeof c->item, "%s", drop ? drop : "");
+        snprintf(c[data.nchests_of[m]].where, sizeof c->where, "%s", where);
         data.nchests_of[m]++;
     }
 }
@@ -364,30 +374,41 @@ static DWORD WINAPI reader(void *arg) {
         if (data.owner) data.owner[f] = (int8_t)m;
     }
     int chests = 0;
-    for (int m = 0; m < NMILESTONES && dict_bcett; m++) {
-        for (int a = 0; a < 3 && MILESTONES[m].areas[a]; a++) {
-            char pattern[1024];
-            snprintf(pattern, sizeof pattern, "%s/Banc/%s/*.bcett.byml.zs", hos_romfs_dir, MILESTONES[m].areas[a]);
-            HANDLE mh = FindFirstFileA(pattern, &fd);
+    char pattern[1024];
+    snprintf(pattern, sizeof pattern, "%s/Banc/*", hos_romfs_dir);
+    HANDLE fh = dict_bcett ? FindFirstFileA(pattern, &fd) : INVALID_HANDLE_VALUE;
+    if (fh != INVALID_HANDLE_VALUE) {
+        do {   /* (each folder of Banc: a milestone's when it is one of its areas, else the overworld's) */
+            if (fd.cFileName[0] == '.' || !(fd.dwFileAttributes & FILE_ATTRIBUTE_DIRECTORY)) continue;
+            char folder[260];
+            snprintf(folder, sizeof folder, "%s", fd.cFileName);
+            int m = NMILESTONES;
+            for (int k = 0; k < NMILESTONES && m == NMILESTONES; k++)
+                for (int a = 0; a < 3 && MILESTONES[k].areas[a]; a++)
+                    if (!strcmp(MILESTONES[k].areas[a], folder)) m = k;
+            WIN32_FIND_DATAA md;
+            snprintf(path, sizeof path, "%s/Banc/%s/*.bcett.byml.zs", hos_romfs_dir, folder);
+            HANDLE mh = FindFirstFileA(path, &md);
             if (mh == INVALID_HANDLE_VALUE) continue;
             do {
-                snprintf(path, sizeof path, "%s/Banc/%s/%s", hos_romfs_dir, MILESTONES[m].areas[a], fd.cFileName);
+                snprintf(path, sizeof path, "%s/Banc/%s/%s", hos_romfs_dir, folder, md.cFileName);
                 uint8_t *map = romfs_file(path, &n);
-                if (map) map_chests(m, map, n);
+                if (map) map_chests(m, folder, map, n);
                 free(map);
-            } while (FindNextFileA(mh, &fd));
+            } while (FindNextFileA(mh, &md));
             FindClose(mh);
-        }
-        chests += data.nchests_of[m];
+        } while (FindNextFileA(fh, &fd));
+        FindClose(fh);
     }
+    for (int m = 0; m <= NMILESTONES; m++) chests += data.nchests_of[m];
     AcquireSRWLockExclusive(&lock);
     values = calloc(data.cat.nflags, sizeof *values);
     known = calloc(data.cat.nflags, 1);
     touched = calloc(data.cat.nflags, 1);
     before = calloc(data.cat.nflags, sizeof *before);
     ReleaseSRWLockExclusive(&lock);
-    hos_log("progress: %u flags of a slot's save, %u named; the story %d steps in %d chapters; %d chests in its dungeons",
-            data.cat.nflags, data.cat.named, data.length, data.nchapters, chests);
+    hos_log("progress: %u flags of a slot's save, %u named; the story %d steps in %d chapters; %d chests, %d of them the overworld's",
+            data.cat.nflags, data.cat.named, data.length, data.nchapters, chests, data.nchests_of[NMILESTONES]);
     __atomic_store_n(&state, values && known && touched && before && data.owner ? 2 : -1, __ATOMIC_RELEASE);
     return 0;
 }
@@ -527,9 +548,10 @@ int hos_progress_chapters(void) { return hos_progress_state() == 2 ? data.nchapt
 uint32_t hos_progress_chapter_flag(int i) { return (uint32_t)data.chapters[i].flag; }
 int hos_progress_milestone_flags(int m) { return hos_progress_state() == 2 && m >= 0 && m < NMILESTONES ? data.nflags_of[m] : 0; }
 uint32_t hos_progress_milestone_flag(int m, int i) { return data.flags_of[m][i]; }
-int hos_progress_milestone_chests(int m) { return hos_progress_state() == 2 && m >= 0 && m < NMILESTONES ? data.nchests_of[m] : 0; }
-uint32_t hos_progress_milestone_chest(int m, int i, const char **item) {
+int hos_progress_milestone_chests(int m) { return hos_progress_state() == 2 && m >= 0 && m <= NMILESTONES ? data.nchests_of[m] : 0; }
+uint32_t hos_progress_milestone_chest(int m, int i, const char **item, const char **where) {
     *item = data.chests_of[m][i].item;
+    *where = data.chests_of[m][i].where;
     return data.chests_of[m][i].flag;
 }
 int hos_progress_flag_milestone(uint32_t flag) {

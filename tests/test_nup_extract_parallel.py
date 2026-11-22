@@ -182,7 +182,6 @@ def test_worker_defaults():
 
 
 def main():
-    test_worker_defaults()
     game = compressor.compress(b"a game file's own zstd frame" * 300)
     files = [("plain.bin", b"first" * 3000, 0),
              ("packed.bin", b"second" * 9000, 1),
@@ -258,6 +257,10 @@ def main():
             check("a second extraction removes a stale .part beside a member already there", stale_parts(parallel) == [])
             check("a second extraction leaves every member's inode and time",
                   {k: v for k, v in stats(parallel).items() if k != nup.HEADS_NAME} == before)
+
+            # (after the worker and `.part` checks, so an old head fails on those first: the default's cgroup reader is
+            # newer than the worker pool and the review fix, and its absence must not hide them)
+            test_worker_defaults()
         finally:
             reader.f.close()
             os.environ.pop("LONGSHOT_NUP_WORKERS", None)

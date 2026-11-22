@@ -14,13 +14,13 @@ enum class GpuArch : uint8_t {
     Unknown = 0,
     // AMD
     AmdGcn,      // GFX6-8 (GCN 1-4: HD 7000/8000, Rx 200/300, RX 400/500)
-    AmdVega,     // GFX9 (Vega, Radeon VII, Raven/Picasso/Renoir/Cezanne/Barcelo APUs)
+    AmdVega,     // GFX9 (Vega 10/12/20, Radeon VII, Raven/Picasso/Renoir/Cezanne/Barcelo APUs)
     AmdRdna1,    // GFX10.1 (Navi 10/12/14: RX 5000 series)
     AmdRdna2,    // GFX10.3 (Navi 21-24: RX 6000 series, Van Gogh / Steam Deck, Rembrandt, Raphael/Granite Ridge)
     AmdRdna3,    // GFX11 / GFX11.5 (Navi 31-33: RX 7000 series, Phoenix/Hawk/Strix/Krackan APUs)
     AmdRdna4,    // GFX12 (Navi 44/48: RX 9060/9070, Radeon AI PRO R9700)
     // Intel
-    IntelGen12,       // Xe-LP iGPUs (Tiger/Rocket/Alder/Raptor Lake)
+    IntelGen12,       // Xe-LP (Tiger/Rocket/Alder/Raptor Lake iGPUs, DG1)
     IntelAlchemist,   // Arc A-series (DG2: 0x56xx)
     IntelMeteorArrow, // Meteor Lake / Arrow Lake iGPUs (0x7Dxx)
     IntelLunar,       // Lunar Lake iGPUs (Xe2: 0x64xx)
@@ -149,17 +149,28 @@ inline GpuArch classify_gpu_arch(uint32_t vendor_id, uint32_t device_id, const c
         if (is_rdna3(vendor_id, device_id, device_name)) return GpuArch::AmdRdna3;
         if (is_rdna2(vendor_id, device_id, device_name)) return GpuArch::AmdRdna2;
         if (is_rdna1(vendor_id, device_id, device_name)) return GpuArch::AmdRdna1;
-        // Vega (GFX9): discrete Vega 10/20 and Raven/Picasso/Renoir/Cezanne/Barcelo APUs
-        if ((device_id >= 0x6860u && device_id <= 0x687Fu) || (device_id >= 0x66A0u && device_id <= 0x66AFu))
+        // Vega (GFX9): discrete Vega 10/12/20 and Raven/Picasso/Renoir/Cezanne/Barcelo APUs
+        if ((device_id >= 0x6860u && device_id <= 0x687Fu) || (device_id >= 0x69A0u && device_id <= 0x69AFu) ||
+            (device_id >= 0x66A0u && device_id <= 0x66AFu))
             return GpuArch::AmdVega;
         switch (device_id) {
         case 0x15D8: case 0x15DD: case 0x1636: case 0x1638: case 0x164C: case 0x15E7:
             return GpuArch::AmdVega;
-        case 0x67DF: case 0x67EF: case 0x67FF: case 0x699F: case 0x7300:
-            return GpuArch::AmdGcn;
         default:
             break;
         }
+        // GCN 1-4 (GFX6-8): Oland/Bonaire/Hainan (0x6600-0x667F), Tahiti/Hawaii/Polaris 10/11 (0x6780-0x67FF),
+        // Pitcairn/Cape Verde (0x6800-0x683F), Topaz/Tonga (0x6900-0x693F), Polaris 22/Vega M (0x694C-0x694F),
+        // Polaris 12 (0x6980-0x699F), Polaris 10 RX 580 2048SP / 590 GME (0x6FDF), Fiji (0x7300).
+        // Excludes TeraScale (0x6700-0x677F, 0x6840-0x685F, 0x6880-0x68FF).
+        if ((device_id >= 0x6600u && device_id <= 0x667Fu) ||
+            (device_id >= 0x6780u && device_id <= 0x67FFu) ||
+            (device_id >= 0x6800u && device_id <= 0x683Fu) ||
+            (device_id >= 0x6900u && device_id <= 0x693Fu) ||
+            (device_id >= 0x694Cu && device_id <= 0x694Fu) ||
+            (device_id >= 0x6980u && device_id <= 0x699Fu) ||
+            device_id == 0x6FDFu || device_id == 0x7300u)
+            return GpuArch::AmdGcn;
         if (device_name && (std::strstr(device_name, "Vega") || std::strstr(device_name, "VEGA") ||
                             std::strstr(device_name, "GFX9")))
             return GpuArch::AmdVega;
@@ -173,7 +184,7 @@ inline GpuArch classify_gpu_arch(uint32_t vendor_id, uint32_t device_id, const c
         case 0x6400u: return GpuArch::IntelLunar;
         case 0x7D00u: return GpuArch::IntelMeteorArrow;
         case 0x5600u: return GpuArch::IntelAlchemist;
-        case 0x9A00u: case 0x4600u: case 0xA700u: case 0x4C00u: return GpuArch::IntelGen12;
+        case 0x9A00u: case 0x4600u: case 0xA700u: case 0x4C00u: case 0x4900u: return GpuArch::IntelGen12;
         default: return GpuArch::Unknown;
         }
     }
@@ -181,9 +192,10 @@ inline GpuArch classify_gpu_arch(uint32_t vendor_id, uint32_t device_id, const c
         const uint32_t hi = device_id & 0xFF00u;
         if ((hi >= 0x2B00u && hi <= 0x2D00u) || hi == 0x2F00u) return GpuArch::NvidiaBlackwell;
         if (hi >= 0x2600u && hi <= 0x2800u) return GpuArch::NvidiaAda;
-        if (hi >= 0x2200u && hi <= 0x2500u) return GpuArch::NvidiaAmpere;
+        if (hi == 0x2200u || hi == 0x2400u || hi == 0x2500u) return GpuArch::NvidiaAmpere;  // (0x23xx is Hopper GH100)
         if (hi == 0x1E00u || hi == 0x1F00u || hi == 0x2100u) return GpuArch::NvidiaTuring;
-        if (hi >= 0x1B00u && hi <= 0x1D00u) return GpuArch::NvidiaPascal;
+        // Pascal: GP102/104/106/107 (0x1Bxx-0x1Cxx) and GP108 (0x1D00-0x1D7F); 0x1D80-0x1DFF is Volta (GV100).
+        if (hi == 0x1B00u || hi == 0x1C00u || (device_id >= 0x1D00u && device_id <= 0x1D7Fu)) return GpuArch::NvidiaPascal;
         if (device_name) {
             if (std::strstr(device_name, "RTX 50")) return GpuArch::NvidiaBlackwell;
             if (std::strstr(device_name, "RTX 40")) return GpuArch::NvidiaAda;

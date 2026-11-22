@@ -4193,10 +4193,7 @@ VkImageView texture_view_of(uint32_t handle, VkImageViewType want, ViewUse use, 
         // (the epoch's touch is done here, as the map's path does it: the map's own copy of the epoch may go stale, and then
         // the first lookup of that key through the map touches the texture again, which only marks it used twice)
         if (vf->tex && vf->tex_epoch != texture_epoch()) {
-            if (!texture_touch_quick(vf->tex, vf->sampling)) {
-                ParLock lk;
-                texture_touch(vf->tex, vf->sampling);
-            }
+            if (!texture_touch_quick(vf->tex, vf->sampling)) texture_touch(vf->tex, vf->sampling);
             vf->tex_epoch = texture_epoch();
         }
         if (tex_out) *tex_out = vf->tex;

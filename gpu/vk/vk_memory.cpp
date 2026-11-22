@@ -5508,14 +5508,6 @@ BufferRef gpu_buffer_bind(uint64_t gpu, uint64_t size, bool written) {
     if (p->last_value < mem_rec_value) p->last_value = mem_rec_value;
     __atomic_fetch_add(&p->heat, Pool::heat_of(size), __ATOMIC_RELAXED);   // (longshot: mirrors_by_heat)
     const uint64_t off = guest - p->lo;
-    if (p->mstate == Pool::MIRROR_REFUSED && p->mirror_retry_epoch && mirror_epoch >= p->mirror_retry_epoch) {
-        if (mirror_bytes + (p->hi - p->lo) <= mirror_budget()) {
-            p->mstate = Pool::MIRROR_NONE;
-            p->mirror_retry_epoch = 0;
-        } else {
-            p->mirror_retry_epoch = mirror_epoch + 120;
-        }
-    }
     if (!mirror_on() || !mirror_upload || p->mstate == Pool::MIRROR_REFUSED) {
         if (written) note_direct_write(*p, off, size);
         if (mirror_on()) { auto& e = direct_by_pool[p->lo]; e.first++, e.second = mirror_upload ? (int)p->mstate : 9; direct_bytes_by_pool[p->lo] += size; }
@@ -6406,7 +6398,6 @@ bool mirror_make(Pool& pool) {
         if (mirror_bytes + take > mirror_budget() || n > (1ull << 30) || tight || small_full) {
             if (sparse_buf) sparse_buffer_unused(sparse_buf, n, sparse_req, spare_after);
             p->mstate = n > (1ull << 30) ? Pool::MIRROR_REFUSED : Pool::MIRROR_NONE;
-            if (n > (1ull << 30)) p->mirror_retry_epoch = 0;
             static int logged;
             if (logged++ < 8)
                 logf("vk: pool %#llx (%llu MB, its mirror %llu MB) stays in system memory: the mirrors have %llu MB of %llu",
@@ -6436,7 +6427,6 @@ bool mirror_make(Pool& pool) {
                      (unsigned long long)(n >> 20), again ? "tried again later" : "never again");
             return false;
         }
-        p->mirror_retry_epoch = 0;
         {   // (longshot) the page table points at the mirror: what the GPU wrote is there, and guest memory has it only after the write-back
             const uint64_t ma = buffer_address(p->mirror);
             if (p->sparse)

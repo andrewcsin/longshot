@@ -20,6 +20,7 @@ A file that is itself zstd in the game (the romfs .zs files) is not one of those
 """
 import argparse
 from contextlib import suppress
+import concurrent.futures
 import errno
 import hashlib
 import os
@@ -28,6 +29,7 @@ import shutil
 import stat
 import struct
 import sys
+import threading
 from time import monotonic
 if os.path.dirname(os.path.abspath(__file__)) not in sys.path:   # (python -I leaves the script folder off)
     sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
@@ -594,85 +596,204 @@ def out_of_space(error, dst, part, rel, size):
         part, rel, size, free, ", " + kind if kind else ""))
 
 
+# How many members extract at once. Bounded by memory, never by the CPU count: a worker holds a zstd frame's window and
+# its buffers (hundreds of MB for a large frame), and this PC freezes when a build opens many at a time. The Rust builder
+# extracts with 4 workers (builder/rust/src/nup.rs).
+NUP_WORKERS = 4
+NUP_WORKER_MB = 1024
+
+
+def available_mb():
+    """The memory free now (MemAvailable on Linux, the available physical memory on Windows), in MB; None: not known"""
+    try:
+        if os.name == "nt":
+            import ctypes
+
+            class MemoryStatus(ctypes.Structure):
+                _fields_ = [("len", ctypes.c_uint32), ("load", ctypes.c_uint32)] + \
+                           [(f, ctypes.c_uint64) for f in ("total", "avail", "pt", "pa", "vt", "va", "ve")]
+
+            m = MemoryStatus()
+            m.len = ctypes.sizeof(MemoryStatus)
+            return m.avail >> 20 if ctypes.windll.kernel32.GlobalMemoryStatusEx(ctypes.byref(m)) else None
+        with open("/proc/meminfo") as f:
+            for line in f:
+                if line.startswith("MemAvailable:"):
+                    return int(line.split()[1]) >> 10
+    except (OSError, ValueError, AttributeError):
+        return None
+    return None
+
+
+def extract_workers(files):
+    """How many members extract at once: LONGSHOT_NUP_WORKERS when it is a number, else one per GB free (NUP_WORKERS at
+    most) for a tree with enough members to fill them"""
+    raw = os.environ.get("LONGSHOT_NUP_WORKERS", "").strip()
+    if raw.isdigit():
+        return max(1, int(raw))
+    if files < 2:
+        return 1
+    free = available_mb()
+    if free is None:
+        return min(2, files)
+    return max(1, min(NUP_WORKERS, files, free // NUP_WORKER_MB))
+
+
+class ExtractProgress:
+    """The extraction's bytes and completed files, and the line every INTERVAL seconds: the workers share one, and a lock
+    keeps the counter and the line whole (the output is the same as one writer's)"""
+    INTERVAL = 2
+
+    def __init__(self, quiet):
+        self.quiet, self.lock = quiet, threading.Lock()
+        self.reported = self.total = self.files = 0
+        self.next = 0 if quiet else monotonic() + self.INTERVAL
+
+    def report(self, size):
+        with self.lock:
+            self.reported += size
+            if not self.quiet:
+                now = monotonic()
+                if now >= self.next:
+                    print("  %.1f MiB written (%d files completed)" % (self.reported / (1 << 20), self.files), flush=True)
+                    self.next = now + self.INTERVAL
+
+    def completed(self):
+        with self.lock:
+            self.files += 1
+
+    def add(self, size):
+        with self.lock:
+            self.total += size
+
+
+class FirstWrite:
+    """True once, for the first member written (the workers ask it together)"""
+    def __init__(self):
+        self.lock, self.done = threading.Lock(), False
+
+    def __call__(self):
+        with self.lock:
+            if self.done:
+                return False
+            self.done = True
+            return True
+
+
+def extract_one(reader, dst, part, rel, r, checked, expected, progress, first):
+    """One member into dst, as extract does it: (None, whether the member already there is damaged) when the member is
+    already there (the size, and for a romfs .zs file the header and digest the package holds), else (the bytes written,
+    whether what was written is damaged)"""
+    try:
+        info = os.lstat(dst)
+    except FileNotFoundError:
+        info = None
+    if info is not None and is_link(info):
+        raise SystemExit("extraction path is a link or reparse point: %s" % dst)
+    # (an interrupted member is shorter than its size: written again. A member that is there is not written again even
+    # when it is damaged: the heads list names it, and the stand-ins are looked for once the extraction is over)
+    if info is not None and stat.S_ISREG(info.st_mode) and info.st_size == r[2]:
+        if checked:
+            with open(dst, "rb") as f:
+                prefix = f.read(4)
+                damaged = not zstd_start(prefix)
+                if not damaged and expected is not None:
+                    digest = hashlib.sha256(prefix)
+                    for block in iter(lambda: f.read(1 << 20), b""):
+                        digest.update(block)
+                    damaged = digest.digest() != expected
+            return None, damaged
+        return None, False
+    # Written in place: a temporary and a rename per member took most of an extraction's time on Windows.
+    # A stale file is unlinked, not truncated, so another hard link to it keeps its data.
+    if info is not None:
+        os.unlink(dst)
+    if first():   # (an interrupted builder that wrote through a temporary left it beside the first member still to write)
+        with suppress(OSError):
+            os.unlink(dst + ".part")
+    g = open(os.open(dst, os.O_WRONLY | os.O_CREAT | os.O_EXCL | getattr(os, "O_BINARY", 0)), "wb")
+    try:
+        with g:
+            sink = HeadSink(g, expected) if checked else g
+            reader.copy_to(r, sink if progress.quiet else ProgressSink(sink, progress.report), rel)
+            damaged = checked and sink.damaged()
+    except BaseException as error:
+        full = out_of_space(error, dst, part, rel, r[2])   # (measured before the member's space is freed)
+        # Free the failed member's space without hiding the extraction error.
+        with suppress(OSError):
+            os.unlink(dst)
+        if full:
+            raise full from error
+        raise
+    return r[2], damaged
+
+
 def extract(nup, t, out, only=None, quiet=False):
-    total = n = written = 0
+    progress = ExtractProgress(quiet)
     digests = {}
     details = getattr(nup, "file_details", ())
     if only != "exefs" and details:
         digests = {id(record): expected for record, (expected, _, _) in zip(nup.files, details)
                    if expected != bytes(32)}
-    interval = 2
-    next_report = 0 if quiet else monotonic() + interval
-
-    def progress(size):
-        nonlocal written, next_report
-        written += size
-        now = monotonic()
-        if now >= next_report:
-            print("  %.1f MiB written (%d files completed)" % (written / (1 << 20), n), flush=True)
-            next_report = now + interval
-
     where = Destination(out)
-    stale = True
     for part in ("exefs", "romfs"):
         if only and part != only:
             continue
-        damaged = [] if part == "romfs" else None
+        # (the folders are made here, on one thread: the workers share no bookkeeping, only the package and the output)
+        entries = []
         for rel, r in nup.walk(t[part]):
             dst = where.path(part, rel)
-            checked = damaged is not None and rel.endswith(".zs")
-            expected = digests.get(id(r)) if checked else None
+            expected = digests.get(id(r)) if part == "romfs" and rel.endswith(".zs") else None
+            entries.append((rel, r, dst, expected))
+        damaged = [False] * len(entries)
+        # (a reader that is not a package on disk (a check's stand-in) has no path to open another: it extracts on one thread)
+        workers = extract_workers(len(entries)) if getattr(nup, "path", None) else 1
+        first = FirstWrite()
+        readers, readers_lock, local = [], threading.Lock(), threading.local()
+
+        def work(entry):
+            reader = getattr(local, "reader", None)
+            if reader is None:   # (one open package per worker: copy_to seeks, and the main reader is not shared)
+                reader = local.reader = Nup(nup.path)
+                with readers_lock:
+                    readers.append(reader)
+            rel, r, dst, expected = entry
+            return extract_one(reader, dst, part, rel, r, part == "romfs" and rel.endswith(".zs"),
+                               expected, progress, first)
+
+        if workers == 1:
+            for i, (rel, r, dst, expected) in enumerate(entries):
+                got, bad = extract_one(nup, dst, part, rel, r, part == "romfs" and rel.endswith(".zs"),
+                                       expected, progress, first)
+                damaged[i] = bad
+                if got is not None:
+                    progress.completed()
+                    progress.add(got)
+        else:
             try:
-                info = os.lstat(dst)
-            except FileNotFoundError:
-                info = None
-            if info is not None and is_link(info):
-                raise SystemExit("extraction path is a link or reparse point: %s" % dst)
-            # (an interrupted member is shorter than its size: written again)
-            if info is not None and stat.S_ISREG(info.st_mode) and info.st_size == r[2]:
-                if checked:
-                    with open(dst, "rb") as f:
-                        prefix = f.read(4)
-                        if not zstd_start(prefix):
-                            damaged.append(rel)
-                        elif expected is not None:
-                            digest = hashlib.sha256(prefix)
-                            for block in iter(lambda: f.read(1 << 20), b""):
-                                digest.update(block)
-                            if digest.digest() != expected:
-                                damaged.append(rel)
-                continue
-            # Written in place: a temporary and a rename per member took most of an extraction's time on Windows.
-            # A stale file is unlinked, not truncated, so another hard link to it keeps its data.
-            if info is not None:
-                os.unlink(dst)
-            if stale:   # (an interrupted builder that wrote through a temporary left it beside the first member still to write)
-                stale = False
-                with suppress(OSError):
-                    os.unlink(dst + ".part")
-            g = open(os.open(dst, os.O_WRONLY | os.O_CREAT | os.O_EXCL | getattr(os, "O_BINARY", 0)), "wb")
-            try:
-                with g:
-                    sink = HeadSink(g, expected) if checked else g
-                    nup.copy_to(r, sink if quiet else ProgressSink(sink, progress), rel)
-                if checked and sink.damaged():
-                    damaged.append(rel)
-            except BaseException as error:
-                full = out_of_space(error, dst, part, rel, r[2])   # (measured before the member's space is freed)
-                # Free the failed member's space without hiding the extraction error.
-                with suppress(OSError):
-                    os.unlink(dst)
-                if full:
-                    raise full from error
-                raise
-            total += r[2]
-            n += 1
-        if damaged is not None:   # (the whole romfs was walked: its answer is complete)
+                with concurrent.futures.ThreadPoolExecutor(max_workers=workers, thread_name_prefix="nup") as pool:
+                    futures = {pool.submit(work, entry): i for i, entry in enumerate(entries)}
+                    try:
+                        for future in concurrent.futures.as_completed(futures):
+                            i = futures[future]
+                            got, bad = future.result()
+                            damaged[i] = bad
+                            if got is not None:
+                                progress.completed()
+                                progress.add(got)
+                    except BaseException:
+                        for future in futures:
+                            future.cancel()
+                        raise
+            finally:
+                for reader in readers:
+                    reader.f.close()
+        if part == "romfs":   # (the whole romfs was walked: its answer is complete)
             heads = os.path.join(out, HEADS_NAME)
             with open(heads + ".part", "w", encoding="utf-8", newline="\n") as f:
-                f.write(HEADS_MAGIC + "\n" + "".join(rel + "\n" for rel in damaged))
+                f.write(HEADS_MAGIC + "\n" + "".join(rel + "\n" for (rel, _, _, _), bad in zip(entries, damaged) if bad))
             os.replace(heads + ".part", heads)
-    return n, total
+    return progress.files, progress.total
 
 
 def read_heads(path):

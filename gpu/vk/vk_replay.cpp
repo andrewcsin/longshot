@@ -3227,7 +3227,8 @@ static void wait_rec_seq(uint64_t seq, uint64_t timeout_ns, int* ok) {
 uint64_t fence();
 /// (longshot) A fence of one queue (nvnQueueFenceSync): the value of that queue's last submission
 uint64_t fence_q(uint64_t queue) {
-    // (RX_VK_ASYNC_FENCES: the same with the replay on its own thread, from what was handed over to it: async_fence_q)
+    // (RX_VK_ASYNC_FENCES: the same with the replay on its own thread, from what was handed over to it, and not earlier than
+    // the last present handed over: async_fence_q)
     if (queue && async_fences() && !dump_on()) return async_fence_q(queue);
     if (async_on() || !sync_waits_on() || per_queue_fences_off() || !queue) return fence();
     std::lock_guard lk(sync_order_mu);
@@ -7187,6 +7188,7 @@ int q_reach_waiters = 0;
 // its oldest stopped at a wait (async_fences_done)
 std::unordered_map<uint64_t, uint64_t> aq_last, aq_seen, aq_whole;
 std::map<uint64_t, uint64_t> aq_value_queue;
+uint64_t aq_present = 0;   // (and the last present's value handed over: a queue's fence is not earlier, async_fence_q)
 // (longshot, the render thread) Whole frames, a test: RX_VK_FRAME_GATE=1. The render thread then starts a frame's jobs
 // when the frame's present has been handed over, not before, and the present is handed over after the main thread's
 // signal for the frame (present(): the signal the frame's work waits for): the game has then written the whole frame.
@@ -7519,9 +7521,10 @@ bool async_parts() {
     return on;
 }
 // ---- (longshot) RX_VK_ASYNC_FENCES (kill, on unless =0): with the replay on its own thread, a fence of one queue
-// (nvnQueueFenceSync) is that queue's last submission handed over, and its wait is for that queue's work recorded whole and
-// then for its last recording (async_fence_q, async_wait_fence), as on the submitting thread (fence_q, wait). With =0 a
-// fence there waits for every queue's work up to it on the main timeline, as before. Not yet measured ----
+// (nvnQueueFenceSync) is that queue's last submission handed over, or the last present handed over if that came later, and
+// the wait for a submission is for that queue's work recorded whole and then for its last recording (async_fence_q,
+// async_wait_fence), as on the submitting thread (fence_q, wait). With =0 a fence there waits for every queue's work up to it
+// on the main timeline, as before. Not yet measured ----
 bool async_fences() {
     static const bool on = [] {
         if (!env_on_or("RX_VK_ASYNC_FENCES", 1)) return false;
@@ -7530,8 +7533,8 @@ bool async_fences() {
                 logf("vk: RX_VK_ASYNC_FENCES is not in use: it is for RX_VK_ASYNC=1, without RX_VK_PER_QUEUE_FENCES=0");
             return false;
         }
-        logf("vk: RX_VK_ASYNC_FENCES (on; =0 turns it off): a fence is its own queue's last submission, waited for on the "
-             "recordings' timeline, not every queue's work on the main timeline");
+        logf("vk: RX_VK_ASYNC_FENCES (on; =0 turns it off): a fence is its own queue's last submission, or the last present if "
+             "later, a submission waited for on the recordings' timeline, not every queue's work on the main timeline");
         return true;
     }();
     // (and not without the recordings' timeline: a fence's wait would then end on the main timeline, wait_recorded finding
@@ -7846,6 +7849,7 @@ uint64_t enqueue(Job&& j) {   // (its number among the jobs, in the order handed
         aq_value_queue.emplace_hint(aq_value_queue.end(), j.value, j.queue);
         while (aq_value_queue.size() > 8192) aq_value_queue.erase(aq_value_queue.begin());
     }
+    if (j.kind == JOB_PRESENT && async_fences()) aq_present = j.value;   // (RX_VK_ASYNC_FENCES: no fence before it from here on)
     if ((j.kind == JOB_SUBMIT || j.kind == JOB_PRESENT) && gate_on()) {   // (a fence of it, waited for before its present: gate_need_value)
         gate_values.emplace_back(j.value, q_handed);
         if (gate_values.size() > 64) gate_values.pop_front();
@@ -7926,11 +7930,14 @@ void async_texels_to_guest(uint64_t gpu, uint64_t size) {
     q_reach_waiters--;
 }
 /// (RX_VK_ASYNC_FENCES) A fence of one queue (nvnQueueFenceSync) with the replay on its own thread: the value of the last
-/// submission handed over on that queue, as fence_q's on the submitting thread; a queue with none yet: every queue's
+/// submission handed over on that queue, as fence_q's on the submitting thread, or of the last present handed over if that
+/// came later; a queue with none yet: every queue's. (A present has a value and no queue, present_tagged: a fence after it
+/// was every queue's work up to it, the present's included, and is not earlier now. Its wait is the main timeline's, as
+/// before: async_wait_fence knows no queue for it)
 uint64_t async_fence_q(uint64_t queue) {
     std::lock_guard lk(q_mu);
     const auto it = aq_last.find(queue);
-    return it != aq_last.end() ? it->second : q_values.load();
+    return it != aq_last.end() ? std::max(it->second, aq_present) : q_values.load();
 }
 /// (RX_VK_ASYNC_FENCES) The wait for such a fence: until the replay thread has recorded its queue's submissions up to f whole
 /// (none of them stopped at a wait: aq_whole), then for the recording f was finished in (wait_recorded). Other queues' work,

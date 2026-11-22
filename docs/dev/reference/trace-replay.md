@@ -28,19 +28,49 @@ Pick the present from a run's log: the renderer's `vk: N presents, ... a frame: 
 play (a loading screen runs at hundreds of presents a second with a handful of draws, so the number is larger than
 the seconds suggest).
 
-Record once with the base build, then play the same trace with each dev pack laid over that base: a pack that changes
-the structs the records hold is refused, and wants its own recording. Through the job queue like any run: `--mode
-shared` for pictures, `--mode timing` for numbers.
+Record once with the base build, then play the same trace on each dev pack laid over that base. **A trace plays on any
+build whose trace format, `MKWVK_API_VERSION` and layout digest match the recording's** (the digest,
+`rx_trace_struct_check` in `host/rx_trace_format.h`, covers the NVN structs and op records the file stores); the build
+that recorded it is told in the log and is not compared. A build that changed one of those is refused with both values
+(`was recorded with other layouts ... digest A; this build B: record it again with this build`), and wants its own
+recording. A change to the renderer that touches none of them (a decoder, a draw path, a shader) is played on the same
+trace, which is what a before-and-after needs. Through the job queue like any run: `--mode shared` for pictures, `--mode
+timing` for numbers.
+
+To play one trace on two runtimes and compare them round by round, `scripts/trace_compare.py` does both runs through the
+queue, takes a picture of every round, and prints the difference of each round (the mean absolute RGB difference, 0 to
+1: 0.001 is about a quarter of a level on 8 bits) with a difference image, and exits 1 when a judged round is past
+`--max`:
+
+```
+python -I scripts/trace_compare.py work/traces/kokiri.trace --a work/rt-base --b work/rt-pack --frames 12 --from-round 2 --max 0.001 --out work/traces/cmp
+```
+
+Its pictures hold the game's graphics: `--out` outside the repository or under `work/`.
 
 **What a round starts from.** The snapshot is taken once the present `HOS_RX_TRACE_AT` named has been made, and holds
 what the next frame starts from: guest memory, and every image whose content the GPU wrote (render targets, shadow maps,
 the tables the game computes from the time of day, textures it drew once such as a button prompt), read back from the
 renderer. By default **every round starts from the snapshot**: the player takes back what the frame's memory records
-wrote and has the renderer put the images back before the round's first submit, so each round draws the recorded frame,
+wrote, puts back and marks every other page of guest memory that the renderer wrote since (it keeps a copy of the
+snapshot's pages: about 770 pages a round in Kokiri Forest, and a round costs a 3 GB compare) and has the renderer put the
+images back before the round's first submit, so each round draws the recorded frame,
 and a round of one build can be compared with the same round of another, pixel by pixel. That is the default because
 it is what a before-and-after comparison wants: no round depends on how many came before it. With `--carry` only the
 first round starts from the snapshot and each later one from what the round before left, as the game's frame N + 1
 starts from frame N; use it to watch something that accumulates.
+
+**Round 1 is a warm-up, by rule.** Rounds 2 and later came out equal to within 0.00001 (the mean absolute RGB difference,
+0 to 1) in every one of six plays of a Kokiri Forest trace, with no change to how they are drawn. Round 1 differs from
+them, by 0.0047 to 0.044 (0.00003 once), and the player says so at the start (`round 1 is the warm-up`): compare pictures from
+round 2 (`scripts/trace_compare.py --from-round 2` is its default). What was found: every round draws the same 773 draws
+with none left out, so it is not skipped draws; the player prints `play: round N: D draws, L left out, P pipelines made`
+for every round to show it. The renderer deferred new ASTC textures to a later frame once a frame's uploads took 12 ms
+(`RX_VK_UPLOAD_BUDGET_MS`; the log said `99 new ASTC textures left for a later frame`, then 88, 72 and 60 more in the
+next rounds), which gave round 1 a difference of 0.044 and rounds 2 and 3 a smaller one; the player now sets that budget
+to 0 unless the run sets it, which removed it from rounds 2 and 3 and lowered round 1 to 0.005 to 0.015. What is left in
+round 1 is not explained: it did not depend on a warm pipeline cache, and making the renderer wait for pipelines and
+programs (`RX_VK_SYNC_PIPELINES=1`, `RX_VK_SYNC_SHADERS=1`) did not remove it, so those are not the player's defaults.
 
 **Against the live frame.** A round is meant to be the picture the game showed for that frame, and the player's last
 lines say what stands in the way: `play: the first round: N images the GPU wrote put back (M MB), ... not, ... not in
@@ -77,19 +107,22 @@ addresses mean nothing in another process).
 
 Its limits, for now:
 
-- **The build that recorded it plays it, on the same PC.** The command records hold the build's structs and host
+- **A trace plays on builds with the same layouts, on the same PC.** The command records hold the structs and host
   pointers into the guest window, and the pages hold what that run's GPU wrote into guest memory (exposure sums,
-  culling counts, event values). The player refuses a trace of another build and says which it was. The settings are
-  this PC's options file as it is when the trace plays, not as it was when it was recorded.
+  culling counts, event values). The player refuses a trace whose format, renderer interface version, layout digest or
+  guest window differs, and says both values. The settings are this PC's options file as it is when the trace plays,
+  not as it was when it was recorded. A field that keeps its place and changes its meaning is not seen by the digest:
+  whoever changes one bumps `RX_TRACE_VERSION`.
 - **The renderer's own images are not in it**, only the game's textures: a temporal upscaler's history and frame
   generation's start empty. Multisampled and sparse images are not read back (the recording's log names them, and the
   player counts those the frame used).
 - **The game's choices are recorded, not made again**: the render size, the scene's format, the shadow resolution, the
   field of view and the camera jitter are what the game submitted in that frame. Renderer-only settings can differ.
-- **What the playing renderer itself writes into guest memory** outside the frame's memory records (its write-backs
-  of a round) is not taken back between rounds; texture creations and registrations the frame made are made again each
-  round. Putting the images back each round copies all of them (hundreds of MB): a round takes longer than the frame
-  did, so time the renderer with `--carry`, where only the first round does.
+- **A round costs more than the frame did** (the images and 3 GB of pages are put back and compared): 255 to 450 ms in
+  Kokiri Forest. Time the renderer with `--carry`, where nothing is put back after the first round.
+- **Recording needs `RX_VK_ASYNC=0`** (the images are read from the replay on the game's thread); with the render thread
+  on, the default, the recorder says so and records nothing. One frame only. Not recorded: the bytes the game reads back
+  (`nvn_read_texels`, invalidates) and compares, so a wrong result the game reads back does not show in a picture.
 - **Not recorded:** fence waits (`nvnSyncWait`), the window's resize, and the calls made before the snapshot other
   than those above. The snapshot's programs load as the player announces them, so the first rounds can leave draws
   out while they do (`vk: a frame: ... draws left out (not ready)`).

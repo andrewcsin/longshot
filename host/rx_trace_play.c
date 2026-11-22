@@ -701,6 +701,9 @@ int rx_trace_play(const char *path, int frames, int carry) {
 
     const int64_t t0 = hos_now_ns();
     MkwVkTraceReport first = {0}, last = {0};
+    if (frames > 1 && !carry)
+        say("round 1 is the warm-up: its picture can differ from the later rounds' (0.005 to 0.04 in Kokiri Forest, whatever the "
+            "draw counts say); rounds 2 to %d came out equal to within 0.00001 every time. Compare pictures from round 2", frames);
     for (int round = 0; round < frames; round++) {
         /* What a round starts from. By default every round starts as the recorded frame did: guest memory as the
            snapshot left it (what the frame's records wrote over is taken back) and the snapshot's images put back, so

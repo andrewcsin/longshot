@@ -699,6 +699,11 @@ static void frames_for(double seconds) {   // (normal frames: 11.5 ms, 9 on the 
     const int64_t until = fx::now_ns + (int64_t)(seconds * 1e9);
     while (fx::now_ns < until) frame(11.5, 9.0, 2.2, 1.5, 0);
 }
+static void until_home() {   // (normal frames until it is home again, 40 s at most: a broken stay must not hang the check)
+    const int64_t until = fx::now_ns + 40'000'000'000ll;
+    while (fx::aff_mask != 0xc000 && fx::now_ns < until) frame(11.5, 9.0, 2.2, 1.5, 0);
+    CHECK(fx::aff_mask == 0xc000, "not home again within 40 s");
+}
 // (as frame, its waits a job wait through the real job_wait: the job handed over wait_ms - woke_ms into it, started woke_ms
 // later; others on processor 15 o15_ms of the time it was ready and not running)
 static void frame_job(double gone_ms, double cpu_ms, double wait_ms, double woke_ms, double o14_ms, double o15_ms) {
@@ -868,7 +873,7 @@ static void guard_wired() {
     CHECK(fx::log.find("at least: held, free to move") != std::string::npos, "the held present's line");
     // (v3: going home takes the readings: the first 45 ms frame after the return home with a 35 ms hold in it is a hold at
     // once, not only the second; the count 1 -> 2 at the first of them)
-    while (fx::aff_mask != 0xc000) frame(11.5, 9.0, 2.2, 1.5, 0);
+    until_home();
     CHECK(mkwvk::rt_home.guard.holds == 1, "home after the stay");
     frame(45, 8, 2, 45, 35);
     CHECK(mkwvk::rt_home.guard.holds == 2 && fx::aff_mask == 0xffff, "the first 45 ms frame with a 35 ms hold after going home: "
@@ -880,12 +885,12 @@ static void guard_wired() {
     // (holds at once after each return home: stays 4 (above), 8, 16 s; home after the 16 s stay, more than kFineNs after the
     // hold, a sample at every present again)
     for (int stay : {8, 16}) {
-        while (fx::aff_mask != 0xc000) frame(11.5, 9.0, 2.2, 1.5, 0);
+        until_home();
         frame(45, 8, 2, 45, 35);
         CHECK(fx::aff_mask == 0xffff && mkwvk::rt_home.guard.hold_stay == stay * 1000000000ll, "a hold: %d s (%lld)", stay,
               (long long)mkwvk::rt_home.guard.hold_stay);
     }
-    while (fx::aff_mask != 0xc000) frame(11.5, 9.0, 2.2, 1.5, 0);
+    until_home();
     const int home16 = fx::idle_calls;
     for (int i = 0; i < 10; i++) frame(11.5, 9.0, 2.2, 1.5, 0);
     CHECK(fx::idle_calls - home16 == 10, "home after a 16 s stay: a sample at every present (%d in 10)", fx::idle_calls - home16);
@@ -894,7 +899,7 @@ static void guard_wired() {
     CHECK(fx::aff_mask == 0xffff, "a hold");
     const uint64_t before_move = mkwvk::rt_home.guard.holds;
     fx::move_hold_ns = 35 * kMsNs, fx::move_to = 0xc000;
-    while (fx::aff_mask != 0xc000) frame(11.5, 9.0, 2.2, 1.5, 0);
+    until_home();
     CHECK(!fx::move_hold_ns, "the move home met the hold");
     frame(11.5, 9.0, 2.2, 1.5, 0);
     CHECK(mkwvk::rt_home.guard.holds == before_move + 1 && fx::aff_mask == 0xffff,
@@ -1006,7 +1011,7 @@ int main() {
 }
 '''
 WAIT_SUM = "void fps_rt_wait_sum() { rt_wait_sum = on_render_thread; }"
-WAIT_ADD = "if (rt_wait_sum) rt_waited += ns;"
+WAIT_ADD = "        rt_waited += ns;\n"
 WAIT_T0 = "if (lane || rt_wait_sum) t0 = fps_clock();"
 WAIT_KIND = "if (kind >= 0 && kind < fs::kRtParts) rt_waited_kind[kind] += ns;"
 
@@ -1177,7 +1182,7 @@ def main():
              ("if (act == rt_pin::Guard::Act::Home) rt_home_keep(h, now, c, idle, tsc);",
               "if (act == rt_pin::Guard::Act::Home) rt_home_read(h, c, idle, tsc), rt_home_keep(h, now, c, idle, tsc);"), None),
             ("the readings not taken when it goes home (v2: the first window at home not judged)", None,
-             (ANCHOR_HOME_READ, "if (act == rt_pin::Guard::Act::Home) h.primed = false; if (false)"), None),
+             (ANCHOR_HOME_READ, "if (act == rt_pin::Guard::Act::Home) h.primed = false;"), None),
         ]
         qbroken = [
             ("the wake taken from every job's hand-over (ordinary play holds)", [(QA_HANDED, "if (have) {"), (QA_SINCE, "fx_steady::now() - j.queued")]),

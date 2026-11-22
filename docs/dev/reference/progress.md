@@ -50,7 +50,9 @@ order, and each milestone's marker is its last chapter's `Complete`:
 
 This table (`MILESTONES` in `host/oot_progress.c`) is the only part written by hand: the order and the words. A flag is a
 milestone's when its name begins with one of its first words (then `_` or `.`), or `DungeonInfo.<dungeon>.`, or one of
-its name's parts begins with one of its other words (a boss's); the first milestone that matches takes it.
+its name's parts begins with one of its other words (a boss's); the first milestone that matches takes it. Pieces of
+heart and Gold Skulltulas are collectibles, not the story's: no milestone takes a flag whose name says one
+(`HeartPiece`, `Skulltula_Gold`, `Token_Gold`, ...) or a chest that gives one. A boss's heart container is the story's.
 
 Moving the slider from where the story is to another position (Confirm; going back asks a second Confirm):
 
@@ -63,6 +65,19 @@ Moving the slider from where the story is to another position (Confirm; going ba
 3. The changes are queued and made on the game's thread, 48 a frame with at most 4 items (each an event).
 
 The world follows at the next map change: a scene already loaded keeps what it read when it loaded.
+
+## What a change lasts
+
+A change is the game's data in memory, as the game's own changes are until it saves: a save the player makes keeps it, a
+reload without one undoes it. From the first change on the page the game side keeps a snapshot (each flag's value before
+its first change, each item the page gave or took). Leaving the page with changes asks:
+
+- **Keep** (Confirm): the snapshot is dropped and the changes stay; the next save the player makes keeps them.
+- **Put back** (Back): every changed flag and item is set back to the snapshot.
+
+Until one or the other, the game's autosaves at a map change wait (`hos_oot_trace_save` in `host/hos_main.c`, the
+same place the Autosave option skips them), so a change can reach a save file only through a save the player makes. A
+put back after such a save undoes the game's data, not the file.
 
 ## How a change is made
 
@@ -91,7 +106,8 @@ On a save at the start of the game:
 
 1. The page opens and lists the flags (the log: `progress: N flags of a slot's save, M named; the story ...`).
 2. The slider moved to after the Forest Temple: after a map change, the Forest Temple's Sage is awake, its chests are
-   open, the Fairy Bow, the Hookshot and the medallions before it are in the inventory; a save and a reload keep it
-   all, chests included (the Bool64bitKey write in place).
+   open, the Fairy Bow, the Hookshot and the medallions before it are in the inventory, and the map change's autosave
+   waited (the log). Kept and saved, a reload keeps it all, chests included (the Bool64bitKey write in place); put back,
+   the next map change shows the game as it was.
 3. An Enum stepped by hand (a chapter on the Story section) and a Bool toggled are what the next read shows.
 4. Moving back to before the Forest Temple undoes it after a map change.

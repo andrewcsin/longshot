@@ -653,6 +653,12 @@ int hos_oot_trace_save(Ctx *c) {
     const int transition = (parent == 0x80bc7710ULL && reason == 6) ||
         (parent == 0x80bc7864ULL && reason == 2) ||
         (parent == 0x832a9764ULL && reason == 1);
+    int hos_progress_pending(void);   /* (the Progress page's changes neither kept nor put back: host/oot_progress.c) */
+    if (caller == 0x80bc7764ULL && transition && (uint32_t)c->x[2] == 0 && hos_progress_pending()) {
+        hos_log("save trace: a map change's autosave waits: the Progress page has changes neither kept nor put back");
+        c->x[0] = 0;
+        return 1;
+    }
     if (caller == 0x80bc7764ULL && transition &&
         (uint32_t)c->x[2] == 0 && !rx_option(HOS_OPT_TRANSITION_AUTOSAVE, 1)) {
         if (env_on("HOS_OOT_TRACE_SAVES")) hos_log("save trace: transition autosave suppressed");

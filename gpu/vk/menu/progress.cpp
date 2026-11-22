@@ -9,6 +9,11 @@
 // second confirm (going back undoes the dungeons passed: their flags, chests, items and rewards). Down goes to the list:
 // Up and Down a flag, Q and E (or a click on a tab) another section, Confirm turns a Bool over, Left and Right step an Int or
 // an Enum (a chapter's step).
+//
+// Every change is the game's data in memory only, as the game's own are until it saves: the page keeps a snapshot from the
+// first change (host/oot_progress.h hos_progress_pending), and leaving with changes asks whether to keep them (Confirm: a
+// save the player makes then keeps them) or put them back (Back: the game as it was). Until one or the other, the game's
+// autosaves at a map change wait.
 #include "menu_module.h"
 
 #ifndef MENU_LAYOUT_ONLY
@@ -30,6 +35,7 @@ bool on_list = false;      // (the list has the keys; false: the slider)
 int pick = -1;             // (the slider's position chosen, -1: where the story is)
 bool confirm_back = false; // (a move back asked once: the next confirm makes it)
 bool dragging = false;
+bool asking = false;       // (leaving with changes: keep them or put them back)
 unsigned seen_version = ~0u;
 float track_x0 = 0, track_x1 = 1, drawn_s = 1;   // (the slider's track and the scale as drawn, for a drag)
 
@@ -174,8 +180,29 @@ void apply_pick() {
 
 void progress_page_enter() {
     hos_progress_open();
-    on_list = false, pick = -1, confirm_back = false, dragging = false, lines_section = -1;
+    on_list = false, pick = -1, confirm_back = false, dragging = false, asking = false, lines_section = -1;
 }
+
+namespace {
+/// leaving with changes: the question, over the page
+void draw_question(ui::Ctx& c, int pending) {
+    const float s = c.s, w = std::min(c.w - 2 * c.safe, 620 * s), h = 190 * s;
+    const ImVec2 a((c.w - w) * .5f, (c.h - h) * .5f), b(a.x + w, a.y + h);
+    c.d->AddRectFilled(ImVec2(0, 0), ImVec2(c.w, c.h), ui::rgba(0, 0, 0, 120));
+    ui::box(c, a, b);
+    ui::text(c, c.f.heading, 21 * s, ImVec2(a.x + 24 * s, a.y + 22 * s), ui::kInk, "Keep the changes to progress?");
+    char line[160];
+    snprintf(line, sizeof line, "%d changes since this page was opened. Kept, a save you make keeps them; put back, the game "
+                                "is as it was.", pending);
+    ui::para(c, c.f.body, 16 * s, ImVec2(a.x + 24 * s, a.y + 62 * s), ui::kSoft, line, w - 48 * s);
+    const float bw = 150 * s, by = b.y - 54 * s;
+    const ImVec2 k0(b.x - 24 * s - 2 * bw - 12 * s, by), k1(k0.x + bw, by + 34 * s), p0(k1.x + 12 * s, by), p1(p0.x + bw, by + 34 * s);
+    ui::button(c, k0, k1, "Keep", true);
+    ui::button(c, p0, p1, "Put back", false);
+    hits.add(k0.x, k0.y, k1.x, k1.y, menu_hit::kButton, 10);
+    hits.add(p0.x, p0.y, p1.x, p1.y, menu_hit::kButton, 11);
+}
+} // namespace
 
 void progress_page_draw(ui::Ctx& c) {
     hos_progress_open();   // (drawn: the game's thread reads the values while it is)
@@ -226,6 +253,12 @@ void progress_page_draw(ui::Ctx& c) {
     hits.add(track_x0 - 10 * s, ty - 14 * s, track_x1 + 10 * s, ty + 14 * s, menu_hit::kSlider, 0, 0, 0, track_x0, track_x1);
     y = ty + 58 * s;
     const char* status = hos_progress_status();
+    const int pending = hos_progress_pending();
+    char pending_line[160];
+    if (pending) {
+        snprintf(pending_line, sizeof pending_line, "%d changes not kept yet: leaving the page asks to keep or put them back", pending);
+        status = pending_line;
+    }
     const char* line = confirm_back ? "Going back undoes the dungeons after it: their flags, chests, items and rewards. Confirm again."
                      : to != now ? (to < now ? "Confirm to go back to here." : "Confirm to move the story here: every dungeon before it done.")
                      : status;
@@ -275,6 +308,12 @@ void progress_page_draw(ui::Ctx& c) {
     char count[48];
     snprintf(count, sizeof count, "%d flags", (int)lines.size());
     ui::text_mid_right(c, c.f.body, 13.5f * s, right, y - 18 * s, ui::kSoft, count);
+    if (asking) {
+        draw_question(c, pending);
+        const ui::Prompt ask[] = {{ui::kConfirm, "Keep"}, {ui::kBack, "Put back"}};
+        ui::prompt_bar(c, ask, 2);
+        return;
+    }
     ui::Prompt prompts[5] = {{ui::kUpDown, "Move"}, {ui::kLeftRight, on_list ? "Change" : "Step"}, {ui::kTabs, "Section"},
                              {ui::kConfirm, on_list ? "Toggle" : confirm_back ? "Go back" : "Apply"}, {ui::kBack, "Back"}};
     ui::prompt_bar(c, prompts, 5);
@@ -283,7 +322,17 @@ void progress_page_draw(ui::Ctx& c) {
 bool progress_page_input(const bool* press, bool tab_left, bool tab_right, bool mouse, const MkwVkPointer& ptr, int mx, int my,
                          bool& changed) {
     if (hos_progress_version() != seen_version) seen_version = hos_progress_version(), changed = true;
+    bool press5 = false;   // (a right click: as Back)
     if (hos_progress_state() != 2) return press[5];
+    if (asking) {   // (leaving with changes: Confirm keeps them, Back puts them back; either leaves)
+        const menu_hit::Hit hit = mouse && (ptr.pressed & HOS_MOUSE_LEFT) ? hits.at((float)mx, (float)my) : menu_hit::Hit{};
+        const bool keep = press[7] || (hit.part == menu_hit::kButton && hit.index == 10);
+        const bool back = press[5] || (hit.part == menu_hit::kButton && hit.index == 11) || (mouse && (ptr.pressed & HOS_MOUSE_RIGHT));
+        if (keep) hos_progress_keep();
+        else if (back) hos_progress_put_back();
+        if (keep || back) asking = false, changed = true;
+        return keep || back;
+    }
     if (mouse) {
         const menu_hit::Hit hit = hits.at((float)mx, (float)my);
         if (dragging) {
@@ -300,12 +349,16 @@ bool progress_page_input(const bool* press, bool tab_left, bool tab_right, bool 
                 choice = hit.index, on_list = true, changed = true;
             }
         }
-        if (ptr.pressed & HOS_MOUSE_RIGHT) return true;
+        if (ptr.pressed & HOS_MOUSE_RIGHT) press5 = true;
         if (ptr.wheel && on_list) choice = std::clamp(choice - ptr.wheel * 3, 0, std::max(0, (int)lines.size() - 1)), changed = true;
     }
-    if (press[5]) {   // (back: a move asked first, then the page)
+    if (press[5] || press5) {   // (back: a move asked first, then the page, which asks first when there are changes)
         if (confirm_back || pick >= 0) {
             confirm_back = false, pick = -1, changed = true;
+            return false;
+        }
+        if (hos_progress_pending()) {
+            asking = true, changed = true;
             return false;
         }
         return true;

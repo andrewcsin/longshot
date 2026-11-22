@@ -105,6 +105,14 @@ int hos_progress_milestones(const ProgressMilestone **out);
 /* The story moved to position (the slider let go): the chapters' steps, and for each milestone passed or undone its
    flags, chests, items and rewards (docs/dev/reference/progress.md), queued for the game's thread. 1 queued */
 int hos_progress_story_go(int position);
+/* The changes since the page was opened, or since the last keep or put back (the snapshot): each flag's value before its
+   first change, each item given or taken. Kept: the snapshot dropped, the changes stay in the game's data (a save keeps them,
+   as any of the game's own changes). Put back: every changed flag and item back to the snapshot. While there are changes
+   neither kept nor put back, the game's autosaves at a map change wait (host/hos_main.c hos_oot_trace_save): a save the
+   player makes is the only way they reach a save file. How many flags and items are changed */
+int hos_progress_pending(void);
+void hos_progress_keep(void);
+int hos_progress_put_back(void);
 /* What the last change did, in words ("" none) */
 const char *hos_progress_status(void);
 /* The lists the page shows: the story's chapters (their Enum flags, in order), and each milestone's kept Bool flags and

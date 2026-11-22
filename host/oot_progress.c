@@ -105,7 +105,7 @@ static int state;   /* 0 not read, 1 reading, 2 ready, -1 failed (atomic) */
 /* ---- shared between the menu's thread and the game's: the values read, the changes asked ---- */
 
 typedef struct {
-    uint8_t op;       /* 0 a flag (kind's setter), 1 an item had or not */
+    uint8_t op;       /* 0 a flag (kind's setter), 1 an item had or not, 2 the same for a put back (not recorded) */
     uint32_t flag;    /* op 0: the flag */
     int32_t value;    /* op 0: its value; op 1: had */
     const char *item; /* op 1 */
@@ -119,6 +119,14 @@ static unsigned long long drawn_at;   /* (GetTickCount64 at the page's last draw
 static unsigned version;
 static Change *changes;
 static size_t nchanges, changes_cap, changes_done;
+/* the snapshot (host/oot_progress.h hos_progress_pending): each flag's value before its first change, the items changed */
+static uint8_t *touched;
+static int32_t *before;
+static int ntouched;
+typedef struct { const char *item; int32_t had; } ItemUndo;
+static ItemUndo *item_undo;
+static size_t nitem_undo, item_undo_cap;
+static int pending_count;   /* (flags touched + items changed: read without the lock) */
 static char status[160];
 
 /* ---- the reader thread ---- */
@@ -199,7 +207,18 @@ static int has_part(const char *name, const char *w) {
     return 0;
 }
 
+/* pieces of heart and Gold Skulltulas are collectibles, not the story's: no milestone takes them (their flags or a chest
+   that gives one) */
+static int collectible(const char *name) {
+    static const char *const words[] = {"HeartPiece", "Heart_Piece", "PieceOfHeart", "Skulltula_Gold", "GoldSkulltula",
+                                        "Token_Gold", "Sta_Gold"};
+    for (size_t i = 0; i < sizeof words / sizeof words[0]; i++)
+        if (strstr(name, words[i])) return 1;
+    return 0;
+}
+
 static int milestone_of(const char *name) {
+    if (collectible(name)) return -1;
     for (int m = 0; m < NMILESTONES; m++) {
         for (int a = 0; a < 3 && MILESTONES[m].areas[a]; a++) {
             const char *area = MILESTONES[m].areas[a];
@@ -266,7 +285,7 @@ static void map_chests(int m, const uint8_t *d, size_t n) {
                 drop = mstr(&b, b.strs, mrd(&b, w, 4));
         }
         const int f = progress_catalog_find(&data.cat, PROGRESS_BOOL64, id);
-        if (f < 0) continue;
+        if (f < 0 || (drop && collectible(drop))) continue;
         Chest *c = realloc(data.chests_of[m], (size_t)(data.nchests_of[m] + 1) * sizeof *c);
         if (!c) return;
         data.chests_of[m] = c;
@@ -364,10 +383,12 @@ static DWORD WINAPI reader(void *arg) {
     AcquireSRWLockExclusive(&lock);
     values = calloc(data.cat.nflags, sizeof *values);
     known = calloc(data.cat.nflags, 1);
+    touched = calloc(data.cat.nflags, 1);
+    before = calloc(data.cat.nflags, sizeof *before);
     ReleaseSRWLockExclusive(&lock);
     hos_log("progress: %u flags of a slot's save, %u named; the story %d steps in %d chapters; %d chests in its dungeons",
             data.cat.nflags, data.cat.named, data.length, data.nchapters, chests);
-    __atomic_store_n(&state, values && known && data.owner ? 2 : -1, __ATOMIC_RELEASE);
+    __atomic_store_n(&state, values && known && touched && before && data.owner ? 2 : -1, __ATOMIC_RELEASE);
     return 0;
 }
 
@@ -414,9 +435,52 @@ static int queue(const Change *ch) {   /* (the lock held) */
     return 1;
 }
 
+/* a flag's value before its first change, for a put back (the lock held; a value not read yet cannot be put back) */
+static void snapshot(uint32_t f) {
+    if (touched[f] || !known[f]) return;
+    touched[f] = 1, before[f] = values[f], ntouched++;
+    __atomic_store_n(&pending_count, ntouched + (int)nitem_undo, __ATOMIC_RELAXED);
+}
+
+int hos_progress_pending(void) { return __atomic_load_n(&pending_count, __ATOMIC_RELAXED); }
+
+static void snapshot_drop(void) {   /* (the lock held) */
+    if (touched) memset(touched, 0, data.cat.nflags);
+    ntouched = 0, nitem_undo = 0;
+    __atomic_store_n(&pending_count, 0, __ATOMIC_RELAXED);
+}
+
+void hos_progress_keep(void) {
+    if (hos_progress_state() != 2) return;
+    AcquireSRWLockExclusive(&lock);
+    snapshot_drop();
+    snprintf(status, sizeof status, "Kept: a save keeps them for good, as it keeps the game's own changes");
+    version++;
+    ReleaseSRWLockExclusive(&lock);
+}
+
+int hos_progress_put_back(void) {
+    if (hos_progress_state() != 2) return 0;
+    AcquireSRWLockExclusive(&lock);
+    int n = 0;
+    for (size_t i = nitem_undo; i-- > 0;)   /* (the items first, newest first) */
+        n += queue(&(Change){2, 0, item_undo[i].had, item_undo[i].item});
+    for (uint32_t f = 0; f < data.cat.nflags; f++) {
+        if (!touched[f]) continue;
+        n += queue(&(Change){0, f, before[f], NULL});
+        values[f] = before[f];
+    }
+    snapshot_drop();
+    snprintf(status, sizeof status, "Put back as it was: %d changes undone", n);
+    version++;
+    ReleaseSRWLockExclusive(&lock);
+    return n;
+}
+
 int hos_progress_set(uint32_t flag, int32_t value) {
     if (hos_progress_state() != 2 || flag >= data.cat.nflags) return 0;
     AcquireSRWLockExclusive(&lock);
+    snapshot(flag);
     const int ok = queue(&(Change){0, flag, value, NULL});
     if (ok) values[flag] = value, known[flag] = 1;   /* (shown at once; the next read says what the game took) */
     ReleaseSRWLockExclusive(&lock);
@@ -530,6 +594,7 @@ static int position_now(void) {
 /* a flag's change queued, its value taken as made (a next move plans from it; the next read says what the game took) */
 static int want(uint32_t f, int32_t v) {
     if (known[f] && values[f] == v) return 0;
+    snapshot(f);
     if (!queue(&(Change){0, f, v, NULL})) return 0;
     values[f] = v, known[f] = 1;
     return 1;
@@ -569,8 +634,18 @@ static void plan_move(int from, int to) {
 
 /* one change made on the game's thread */
 static void apply(Ctx *c, uint64_t mgr, const Change *ch) {
-    if (ch->op == 1) {
-        hos_oot_item_set(c, ch->item, ch->value);
+    if (ch->op) {
+        if (hos_oot_item_set(c, ch->item, ch->value) == 1 && ch->op == 1) {   /* (changed: what a put back undoes) */
+            AcquireSRWLockExclusive(&lock);
+            if (nitem_undo == item_undo_cap) {
+                const size_t cap = item_undo_cap ? item_undo_cap * 2 : 64;
+                ItemUndo *u = realloc(item_undo, cap * sizeof *u);
+                if (u) item_undo = u, item_undo_cap = cap;
+            }
+            if (nitem_undo < item_undo_cap) item_undo[nitem_undo++] = (ItemUndo){ch->item, !ch->value};
+            __atomic_store_n(&pending_count, ntouched + (int)nitem_undo, __ATOMIC_RELAXED);
+            ReleaseSRWLockExclusive(&lock);
+        }
         return;
     }
     const ProgressFlag *f = &data.cat.flags[ch->flag];
@@ -613,7 +688,7 @@ void hos_oot_progress_frame(Ctx *c, int64_t now) {
     Change batch[48];   /* (a few dozen flags a frame, the game's queues take a frame's worth; 4 items: each is an event) */
     size_t n = 0, items = 0;
     while (changes_done < nchanges && n < sizeof batch / sizeof batch[0] && items < 4) {
-        items += changes[changes_done].op == 1;
+        items += changes[changes_done].op != 0;
         batch[n++] = changes[changes_done++];
     }
     if (changes_done == nchanges) nchanges = changes_done = 0;

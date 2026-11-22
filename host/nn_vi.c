@@ -10,6 +10,7 @@
 #include <string.h>
 #ifndef LONGSHOT_ENV_H   /* (env_on: the switches' one rule) */
 #include "../gpu/vk/compat/longshot_env.h"
+#include "switch_store.h"
 #endif
 
 void hos_system_event_init(uint64_t key, int autoclear);   /* nn_os_sync.c */
@@ -44,8 +45,10 @@ static void vsync_wait_ns(int64_t ns) {
     hos_sleep_ns(ns);
 }
 static void vsync_sleep(int64_t ns) {
-    static int yield = -1;   /* (read once: only the ticker calls this) */
-    if (yield < 0) yield = env_on("HOS_VSYNC_YIELD");
+    static int yield;   /* (only the ticker calls this; worked out again after an apply: switch_store.h) */
+    static unsigned seen;
+    unsigned g;
+    if ((g = hos_sw_due(&seen))) yield = hos_sw_on("HOS_VSYNC_YIELD"), hos_sw_seen(&seen, g);
     if (yield) hos_sleep_ns(ns);
     else vsync_wait_ns(ns);
 }
@@ -216,8 +219,10 @@ int hos_vi_native_interval(Ctx *c, int requested) {
        PC managed. With game time following the clock (the Insert menu's Real time, realtime_step), a frame is shown as soon
        as it is ready, 60 at most; the game still reads back its own interval. HOS_GAME_INTERVAL=1, or Game speed Per frame:
        paced to the game's interval, as before */
-    static int game_interval = -1;
-    if (game_interval < 0) game_interval = env_on("HOS_GAME_INTERVAL");
+    static int game_interval;   /* (worked out again after an apply: switch_store.h) */
+    static unsigned interval_seen;
+    unsigned g;
+    if ((g = hos_sw_due(&interval_seen))) game_interval = hos_sw_on("HOS_GAME_INTERVAL"), hos_sw_seen(&interval_seen, g);
     int rx_option(int id, int otherwise);
     const int clamped = requested < 1 ? 1 : requested > 4 ? 4 : requested;
     /* (longshot) 30 has its own display period; interval 2 would pace it to 15.
@@ -237,9 +242,14 @@ int hos_vi_native_interval(Ctx *c, int requested) {
 static int64_t shown_at[16];
 static volatile LONG64 shown_count;
 void hos_vi_native_acquire(int active) {
-    static int no_pacing = -1, double_buffered = -1;
-    if (no_pacing < 0) no_pacing = env_on("HOS_NO_PACING");
-    if (double_buffered < 0) double_buffered = env_on("HOS_VI_DOUBLE");
+    static int no_pacing, double_buffered;   /* (worked out again after an apply: switch_store.h) */
+    static unsigned pacing_seen;
+    unsigned g;
+    if ((g = hos_sw_due(&pacing_seen))) {
+        no_pacing = hos_sw_on("HOS_NO_PACING");
+        double_buffered = hos_sw_on("HOS_VI_DOUBLE");
+        hos_sw_seen(&pacing_seen, g);
+    }
     if (no_pacing || !next_frame_at) return;
     int64_t until = next_frame_at;
     if (!double_buffered && active >= 2) {

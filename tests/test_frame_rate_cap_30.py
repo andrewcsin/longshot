@@ -44,6 +44,7 @@ static char *fake_getenv(const char *name) {
 }
 #define getenv fake_getenv
 #include "ENV_ON_H"   /* (env_on_or, the switches' rule, reading through the fake) */
+#include "STORE_STUB_H"   /* (the interval switch changes during a run: host/switch_store.h, reading through the fake) */
 #define hos_log(...) ((void)0)
 int hos_ini_option(const char *key, int other) { ++ini_reads; return !strcmp(key,"frame_rate_cap") ? chosen : other; }
 int rx_option(int id, int other) { return id == HOS_OPT_FPS_CAP ? chosen : id == 0 ? !per_frame : other; }
@@ -83,7 +84,7 @@ int main(int argc, char **argv) {
     }
     assert(env_reads == 1 && ini_reads == 1 && movie_reads == 1);
 }
-'''.replace("ENV_ON_H", (ROOT / "gpu/vk/compat/longshot_env.h").as_posix()).replace("CAP_ENUM", cap_enum).replace("SELECTION", selection).replace("INTERVAL", interval)
+'''.replace("ENV_ON_H", (ROOT / "gpu/vk/compat/longshot_env.h").as_posix()).replace("STORE_STUB_H", (ROOT / "tests/switch_store_stub.h").as_posix()).replace("CAP_ENUM", cap_enum).replace("SELECTION", selection).replace("INTERVAL", interval)
     with tempfile.TemporaryDirectory(prefix="cap-30-") as tmp:
         source = Path(tmp) / "fixture.c"
         exe = Path(tmp) / "fixture.exe"

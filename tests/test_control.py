@@ -34,7 +34,8 @@ def main():
         warnings = ["-Wno-format-truncation"] if "clang" not in Path(a.cc).name else []
         subprocess.run([a.cc, "-std=c11", "-O1", "-g", "-Wall", "-Wextra", "-Werror", "-Wno-missing-field-initializers",
                         "-D_GNU_SOURCE", "-D_CRT_SECURE_NO_WARNINGS", "-DHOS_CONTROL_NO_GAME", "-I", str(a.source_root / "host"),
-                        str(ROOT / "tests" / "control_test.c"), str(a.source_root / "host" / "control.c"), "-o", exe]
+                        str(ROOT / "tests" / "control_test.c"), str(a.source_root / "host" / "control.c"),
+                        str(a.source_root / "host" / "switch_store.c"), "-o", exe]
                        + warnings + libs, check=True)
         # (the general cases, quit, relaunch, the level unit, and the memory cases at each HOS_CONTROL_MEM level)
         runs = [([], None), (["quit"], None), (["relaunch"], None), (["level"], None),

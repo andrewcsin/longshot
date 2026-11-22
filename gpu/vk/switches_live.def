@@ -1,0 +1,24 @@
+// (longshot) The switches that change during a run, one line each, sorted by name: a value set during the run (the control
+// bridge's switch_set, HOS_AB) becomes the one the game reads at the next apply (switch_apply), each reader taking it at its
+// next use, with no restart and nothing rebuilt. Every other switch is read once, as the game starts: a restart takes a new
+// value.
+//   LIVE(name)   the switch has its row in switches.def (kind, type, what it does); its reads go through host/switch_store.h
+//                (hos_sw_env, hos_sw_on, hos_sw_int), each reader working its value out again after an apply
+// A switch goes here only when what it decides is decided again at each use (a wait, a present, a lookup), so a change between
+// two uses leaves nothing the old value built; tests/test_switch_store.py holds every read of these names to the store.
+LIVE(HOS_GAME_INTERVAL)
+LIVE(HOS_NO_PACING)
+LIVE(HOS_NVN_SYNC_BLOCK)
+LIVE(HOS_POLL_SLEEP_NS)
+LIVE(HOS_PRESENT_NOWAIT)
+LIVE(HOS_PRESENT_POLL)
+LIVE(HOS_SHORT_SLEEP_POLLERS)
+LIVE(HOS_SHORT_SLEEP_TIMER)
+LIVE(HOS_SPIN_OTHER_US)
+LIVE(HOS_SPIN_US)
+LIVE(HOS_VCORE_ESCAPE_EQ_US)
+LIVE(HOS_VCORE_ESCAPE_US)
+LIVE(HOS_VCORE_SLICE_US)
+LIVE(HOS_VCORE_STARVE_US)
+LIVE(HOS_VI_DOUBLE)
+LIVE(HOS_VSYNC_YIELD)

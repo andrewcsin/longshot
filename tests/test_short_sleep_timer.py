@@ -55,6 +55,7 @@ FIXTURE = r'''#define _CRT_SECURE_NO_WARNINGS
 #include <stdlib.h>
 #include <string.h>
 #include "longshot_env.h"   /* (env_value_off: the switches' one rule) */
+#include "switch_store_stub.h"   /* (the two switches change during a run: host/switch_store.h) */
 #ifndef _WIN32
 #define _WIN32 1   /* (the choice by processors is the Windows build's: the cut code is that build on every runner) */
 #endif
@@ -234,7 +235,7 @@ def main():
             text = text.replace(key, changed.get(key.strip("@").lower(), part))
         c, exe = Path(tmp) / (name + ".c"), Path(tmp) / (name + ".exe")
         c.write_text(text, encoding="utf-8")
-        subprocess.run([a.cc, "-std=c11", "-Wall", "-Wextra", "-Werror", "-Wno-unused-function", "-I", str(ROOT / "gpu" / "vk" / "compat"),
+        subprocess.run([a.cc, "-std=c11", "-Wall", "-Wextra", "-Werror", "-Wno-unused-function", "-I", str(ROOT / "gpu" / "vk" / "compat"), "-I", str(ROOT / "tests"),
                         str(c), "-o", str(exe)], check=True)
         return exe
 

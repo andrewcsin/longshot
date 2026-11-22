@@ -26,6 +26,14 @@ RUN_ALL_ARGS = ["--cc", "gcc"]
 ROOT = Path(__file__).resolve().parents[1]
 
 FIXTURE_HEAD = r'''#include "control.h"
+#include "switch_store.h"
+/* (host/switch_store.c stood in for: the bridge's switch commands are tests/test_control.py's; none is asked here) */
+unsigned hos_sw_gen = 1;
+int hos_sw_set(const char *name, const char *value, char *why, size_t cap) { (void)name, (void)value, (void)why, (void)cap; return HOS_SW_UNKNOWN; }
+int hos_sw_pending(void) { return 0; }
+int hos_sw_apply(char *names, size_t cap) { if (names && cap) names[0] = 0; return 0; }
+int hos_sw_each(int i, const char **name, const char **type, const char **kind, int *live, const char **now, const char **pending,
+                int *pending_set) { (void)i, (void)name, (void)type, (void)kind, (void)live, (void)now, (void)pending, (void)pending_set; return 0; }
 #include <math.h>
 #include <stdarg.h>
 #include <stdint.h>

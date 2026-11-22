@@ -8,8 +8,10 @@
 
    A switch takes part when its reader asks hos_ab_value (host/hos.h) each time it is used, instead of only its value cached
    at the start: host/rx_backend.c's collect_in (HOS_COLLECT_WIDE) does, and tests/test_hos_ab.py lists every reader that
-   does. Only a switch that can change between two calls without breaking what the other value built may be wired so; a
-   switch whose value sets something up once, at the start or at the lift, may not.
+   does. A switch of the store (gpu/vk/switches_live.def, host/switch_store.h) takes part with no reader asking: at each
+   change of side this thread sets and applies its value (the side's, or its text at the start), and its readers take it at
+   their next use. Only a switch that can change between two calls without breaking what the other value built may be wired
+   either way; a switch whose value sets something up once, at the start or at the lift, may not.
 
    The side changes on a thread of its own (a sleep to the next flip on the host's clock, hos_now_ns), never at a present.
    The frame trace (RX_VK_FRAME_TRACE) gets each frame's side as its ab_side column (MkwVkHost.ab_frame): -1 outside the A/B,
@@ -17,6 +19,7 @@
    end), which scripts/perf.py ab leaves out. The host also sums the presents' intervals by side (rx_nvn_present) and logs
    the sums at the end of the run (hos_close_finish): "ab: ...". docs/dev/developing.md, "An A/B within one run". */
 #include "hos.h"
+#include "switch_store.h"
 #include <stdint.h>
 #include <stdio.h>
 #include <stdlib.h>
@@ -35,6 +38,9 @@ int hos_ab_side_now = -1;   /* (hos_ab_side: written by the A/B's thread alone) 
 typedef struct AbPlan {
     int on, value;
     char name[64];
+    int live;               /* (a switch of the store, host/switch_store.h: the sides set and applied here, no reader asks) */
+    char side1[24];         /* (its value as text, for the store) */
+    const char *side0;      /* (the store's text for it at the start of the A/B: NULL unset) */
     int64_t t0, warm, period;   /* (ns: the start, the warm-up, a period) */
     double period_s, warm_s;
 } AbPlan;
@@ -132,6 +138,11 @@ static int64_t hos_ab_tick(int64_t now) {
     if (!ab.on) return INT64_MAX;
     const int side = ab_side_at(&ab, now);
     const int was = __atomic_exchange_n(&hos_ab_side_now, side, __ATOMIC_RELAXED);
+    if (ab.live && side >= 0 && side != was) {   /* (a store switch: its value applied now, each reader taking it at its next use) */
+        hos_sw_set(ab.name, side ? ab.side1 : ab.side0, NULL, 0);
+        hos_sw_apply(NULL, 0);
+        __atomic_store_n(&ab_read, 1, __ATOMIC_RELAXED);
+    }
     if (side != was && was < 0)
         hos_log("ab: the warm-up is over: %s alternates now, its normal value and %d, %.1f s each", ab.name, ab.value, ab.period_s);
     else if (side != was)
@@ -143,6 +154,12 @@ static int hos_ab_setup(const char *text, int64_t now) {
     AbPlan p;
     if (!text || !*text || !ab_parse(text, &p)) return 0;
     p.t0 = now;
+    if (hos_sw_live(p.name)) {
+        p.live = 1;
+        snprintf(p.side1, sizeof p.side1, "%d", p.value);
+        const char *e = hos_sw_env(p.name);
+        p.side0 = e ? strdup(e) : NULL;
+    }
     ab = p;
     __atomic_store_n(&ab.on, 1, __ATOMIC_RELEASE);   /* (the plan whole before a thread that reads it sees it on) */
     __atomic_store_n(&hos_ab_side_now, -1, __ATOMIC_RELAXED);

@@ -10,6 +10,7 @@
 #define _GNU_SOURCE
 #endif
 #include "control.h"
+#include <stdarg.h>
 
 #include <stdio.h>
 #include <stdlib.h>
@@ -685,6 +686,15 @@ static void peer_sid_unit(void) {
 }
 #endif
 
+/* (host/switch_store.c's log: its apply line) */
+void hos_log(const char *fmt, ...) {
+    va_list a;
+    va_start(a, fmt);
+    vfprintf(stderr, fmt, a);
+    va_end(a);
+    fputc('\n', stderr);
+}
+
 int main(int argc, char **argv) {
     CHECK(argc >= 2);
 #ifdef _WIN32
@@ -989,6 +999,35 @@ int main(int argc, char **argv) {
     ask(c, "{\"id\":28,\"cmd\":\"option_set\",\"name\":\"text_speed\",\"value\":1e300}\n", "28", line, sizeof line, 2000);
     CHECK(strstr(line, "\"error\":\"bad_request\""));
     puts("PASS: option_get and option_set by key or name; a fixed row refused; a value out of range");
+
+    /* the switches that change during a run (host/switch_store.h): neither of the two used here is set in this process */
+    ask(c, "{\"id\":29,\"cmd\":\"switch_list\",\"live\":true}\n", "29", line, sizeof line, 2000);
+    CHECK(strstr(line, "\"switches\":[") && strstr(line, "{\"name\":\"HOS_SPIN_US\",\"type\":\"int\",\"kind\":\"tune\",\"live\":true,\"value\":null}"));
+    CHECK(!strstr(line, "\"live\":false") && strstr(line, "\"pending\":0"));
+    ask(c, "{\"id\":30,\"cmd\":\"switch_get\",\"name\":\"HOS_AUDIO\"}\n", "30", line, sizeof line, 2000);
+    CHECK(strstr(line, "\"switch\":{\"name\":\"HOS_AUDIO\"") && strstr(line, "\"live\":false"));
+    ask(c, "{\"id\":31,\"cmd\":\"switch_set\",\"name\":\"HOS_AUDIO\",\"value\":0}\n", "31", line, sizeof line, 2000);
+    CHECK(strstr(line, "\"error\":\"at_start\"") && strstr(line, "read once, as the game starts"));
+    ask(c, "{\"id\":32,\"cmd\":\"switch_set\",\"name\":\"HOS_NO_SUCH_SWITCH\",\"value\":1}\n", "32", line, sizeof line, 2000);
+    CHECK(strstr(line, "\"error\":\"not_found\""));
+    ask(c, "{\"id\":33,\"cmd\":\"switch_set\",\"name\":\"HOS_SPIN_US\",\"value\":\"abc\"}\n", "33", line, sizeof line, 2000);
+    CHECK(strstr(line, "\"error\":\"bad_request\"") && strstr(line, "no number"));
+    ask(c, "{\"id\":34,\"cmd\":\"switch_set\",\"name\":\"HOS_SPIN_US\",\"value\":5}\n", "34", line, sizeof line, 2000);
+    CHECK(strstr(line, "\"ok\":true") && strstr(line, "\"pending\":1"));
+    ask(c, "{\"id\":35,\"cmd\":\"switch_get\",\"name\":\"HOS_SPIN_US\"}\n", "35", line, sizeof line, 2000);
+    CHECK(strstr(line, "\"value\":null,\"pending\":\"5\""));   /* (not the game's before an apply) */
+    ask(c, "{\"id\":36,\"cmd\":\"switch_apply\"}\n", "36", line, sizeof line, 2000);
+    CHECK(strstr(line, "\"changed\":1,\"applied\":\"HOS_SPIN_US=5\""));
+    ask(c, "{\"id\":37,\"cmd\":\"switch_get\",\"name\":\"HOS_SPIN_US\"}\n", "37", line, sizeof line, 2000);
+    CHECK(strstr(line, "\"value\":\"5\"}") && !strstr(line, "\"pending\""));
+    ask(c, "{\"id\":38,\"cmd\":\"switch_set\",\"name\":\"HOS_VI_DOUBLE\",\"value\":true,\"apply\":true}\n", "38", line, sizeof line, 2000);
+    CHECK(strstr(line, "\"changed\":1,\"applied\":\"HOS_VI_DOUBLE=1\""));
+    ask(c, "{\"id\":39,\"cmd\":\"switch_set\",\"name\":\"HOS_SPIN_US\",\"value\":null,\"apply\":true}\n", "39", line, sizeof line, 2000);
+    CHECK(strstr(line, "\"changed\":1,\"applied\":\"HOS_SPIN_US unset\""));
+    ask(c, "{\"id\":41,\"cmd\":\"switch_apply\"}\n", "41", line, sizeof line, 2000);
+    CHECK(strstr(line, "\"changed\":0,\"applied\":\"\""));
+    puts("PASS: switch_list, switch_get, switch_set and switch_apply: a switch read once and a name that is none refused, a "
+         "value its type does not take refused, a value not the game's until applied, applied at once, unset");
 
     {   /* saves: none before the game opens them; then the folder, newest slot first, caption.sav's fields when its
            layout is the game's */

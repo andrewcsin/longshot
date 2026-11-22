@@ -10,6 +10,7 @@
 #include "log_redact.h"
 #ifndef LONGSHOT_ENV_H   /* (env_on: the switches' one rule) */
 #include "../gpu/vk/compat/longshot_env.h"
+#include "switch_store.h"
 #endif
 #include <stdio.h>
 #include <stdlib.h>
@@ -719,17 +720,19 @@ static int process_threads(void) {
    serial threads keep 20 us, as their wait ends are on the frame's path. HOS_SPIN_OTHER_US=20: as before, one spin for all;
    HOS_SPIN_US=0: no spin. */
 int64_t hos_spin_ns(void) {
-    static int64_t both = -1;   /* (the serial threads' ns << 32 | the others': one atomic word, chosen once) */
-    int64_t b = __atomic_load_n(&both, __ATOMIC_RELAXED);
-    if (b < 0) {
-        const char *e = getenv("HOS_SPIN_US"), *o = getenv("HOS_SPIN_OTHER_US");
+    static int64_t both;   /* (the serial threads' ns << 32 | the others': one atomic word, chosen again after an apply) */
+    static unsigned seen;  /* (switch_store.h: the switches' generation it was chosen at) */
+    unsigned g;
+    if ((g = hos_sw_due(&seen))) {
+        const char *e = hos_sw_env("HOS_SPIN_US"), *o = hos_sw_env("HOS_SPIN_OTHER_US");
         int64_t s = e ? atoll(e) : 20, other = o ? atoll(o) : process_threads() > SHORT_SLEEP_TIMER_THREADS ? 5 : s;   /* (us, clamped before they become ns) */
         s = (s < 0 ? 0 : s > 1000000 ? 1000000 : s) * 1000;
         other = (other < 0 ? 0 : other > 1000000 ? 1000000 : other) * 1000;
         other = other > s ? s : other;
-        b = s << 32 | other;
-        __atomic_store_n(&both, b, __ATOMIC_RELAXED);
+        __atomic_store_n(&both, s << 32 | other, __ATOMIC_RELAXED);
+        hos_sw_seen(&seen, g);
     }
+    const int64_t b = __atomic_load_n(&both, __ATOMIC_RELAXED);
     return hos_thread_serial(hos_self()) ? b >> 32 : b & 0xFFFFFFFF;
 }
 
@@ -1281,11 +1284,15 @@ static void sleep_ns(int64_t ns, int guest) {
     /* Under a millisecond: yielded away until the time, or the timer for the game's own sleeps where the processors
        are few (hos_short_sleep_timer). HOS_SHORT_SLEEP_TIMER=1: the timer always, 0: never, not set: by the processors */
     /* (the choice, how | the cap << 2: one atomic word, so a thread sees both or neither) */
-    static int choice = -1;
-    int chosen = __atomic_load_n(&choice, __ATOMIC_RELAXED);
-    if (chosen < 0) {
+    /* (chosen again when an apply changes the two switches: switch_store.h; a thread's timer is made at its first use, so a
+       change needs only the word) */
+    static int choice;
+    static unsigned choice_seen;
+    unsigned g;
+    if ((g = hos_sw_due(&choice_seen))) {
         const int threads = process_threads();   /* (0 elsewhere than Windows: the timer when asked for) */
-        int how = hos_short_sleep_timer(getenv("HOS_SHORT_SLEEP_TIMER"), threads);
+        const char *const timer_sw = hos_sw_env("HOS_SHORT_SLEEP_TIMER");
+        int how = hos_short_sleep_timer(timer_sw, threads);
 #if !defined(_WIN32)
         /* (longshot) Linux: the game's own sleeps wait on the timer whatever the processors, the host's still yield (1).
            Yielding, OoT's five idle job workers and sead::MainThread take 3.3-3.6 ms a frame each in Hyrule Field,
@@ -1294,23 +1301,25 @@ static void sleep_ns(int64_t ns, int guest) {
            The job workers are not on the frame's critical path there (HOS_CHAIN), so their ~0.5 ms later wake costs
            nothing measured; on 4-8 thread CPUs (the Steam Deck: 8) those yields took processors the frame needs.
            HOS_SHORT_SLEEP_TIMER=0: all yield; =1: all on the timer */
-        if (!getenv("HOS_SHORT_SLEEP_TIMER")) how = 1;
+        if (!timer_sw) how = 1;
 #endif
         /* (the line says what was chosen, before any thread has made its timer: where the high-resolution timer cannot
-           be made, Windows before 10 1803, a short sleep falls through to the yield loop at the end and nothing changes) */
-        static volatile LONG told;
-        if (how && !InterlockedExchange(&told, 1))
+           be made, Windows before 10 1803, a short sleep falls through to the yield loop at the end and nothing changes.
+           Once for each generation of the switches: a change says what it chose) */
+        static unsigned told;
+        if (how && __atomic_exchange_n(&told, g, __ATOMIC_RELAXED) != g)
             hos_log("sleep: %s sleeps under a millisecond wait on the timer where the high-resolution one can be made "
                     "(%d logical processors, 0: not counted; HOS_SHORT_SLEEP_TIMER=0: all yield)",
                     how == 2 ? "all" : "the game's", threads);
         /* (HOS_SHORT_SLEEP_TIMER set says how all short sleeps wait: no limit then) */
-        const int cap = how || getenv("HOS_SHORT_SLEEP_TIMER") ? 0 : hos_short_sleep_pollers(getenv("HOS_SHORT_SLEEP_POLLERS"), threads);
-        if (cap && !InterlockedExchange(&told, 1))
+        const int cap = how || timer_sw ? 0 : hos_short_sleep_pollers(hos_sw_env("HOS_SHORT_SLEEP_POLLERS"), threads);
+        if (cap && __atomic_exchange_n(&told, g, __ATOMIC_RELAXED) != g)
             hos_log("sleep: at most %d of the game's threads yield through a short sleep at a time, the others wait on the "
                     "timer (%d logical processors; HOS_SHORT_SLEEP_POLLERS=0: all yield)", cap, threads);
-        chosen = how | cap << 2;
-        __atomic_store_n(&choice, chosen, __ATOMIC_RELAXED);
+        __atomic_store_n(&choice, how | cap << 2, __ATOMIC_RELAXED);
+        hos_sw_seen(&choice_seen, g);
     }
+    const int chosen = __atomic_load_n(&choice, __ATOMIC_RELAXED);
     const int short_timer = chosen & 3, poll_cap = chosen >> 2;
     if (ns < 1000000 && short_timer < (guest ? 1 : 2)) {
         const int counted = guest && poll_cap && !hos_thread_serial(hos_self());
@@ -1438,10 +1447,13 @@ void hos_sleep_logged(int64_t ns, uint64_t lr) {
        waits for its workers by sleeping 20 us and looking again (~90 times a frame at the castle, on MainThread and
        the workers): a shorter step notices the job's end sooner (the loop looks again; nothing else changes).
        Measured 2026-10-21 (castle, 2000 ns, 3 rounds): no change. */
-    static int64_t poll_cap = -1;
-    if (poll_cap < 0) {
-        const char *e = getenv("HOS_POLL_SLEEP_NS");
+    static int64_t poll_cap;
+    static unsigned poll_seen;   /* (switch_store.h: worked out again after an apply) */
+    unsigned pg;
+    if ((pg = hos_sw_due(&poll_seen))) {
+        const char *e = hos_sw_env("HOS_POLL_SLEEP_NS");
         poll_cap = e ? atoll(e) : 0;
+        hos_sw_seen(&poll_seen, pg);
     }
     if (poll_cap && ns > poll_cap && ns <= 100000) ns = poll_cap;
     static int on = -1;
@@ -1482,9 +1494,11 @@ void hos_sleep_logged(int64_t ns, uint64_t lr) {
    1, at the latest when the asked time is up. Only where the poll is nvnEventGetValue. HOS_PRESENT_POLL=1 (an
    experiment: no fps change measured, and it keeps a core busy while it looks) */
 static int present_poll(Ctx *c, int64_t ns) {
-    static int on = -1;
+    static int on;
+    static unsigned seen;   /* (switch_store.h: worked out again after an apply) */
     static uint64_t fn_ok, fn_bad;
-    if (on < 0) on = env_on("HOS_PRESENT_POLL");
+    unsigned g;
+    if ((g = hos_sw_due(&seen))) on = hos_sw_on("HOS_PRESENT_POLL"), hos_sw_seen(&seen, g);
     if (!on || c->x[30] != 0x80590520 || ns <= 0 || ns > 20000000) return 0;
     const uint64_t fp = G64(c->x[24]);
     if (fp != fn_ok) {
@@ -1975,8 +1989,8 @@ static void vc_stats_locked(int64_t now) {
     memset(&vc_st, 0, sizeof vc_st);
     vc_st.since = now;
 }
-static int64_t vc_env_ns(const char *name, int64_t us) {
-    const char *e = getenv(name);
+static int64_t vc_sw_ns(const char *name, int64_t us) {   /* (switches of switches_live.def: changed by an apply) */
+    const char *e = hos_sw_env(name);
     return (e ? atoll(e) : us) * 1000;
 }
 /* (longshot) HOS_VCORE_LOG_MS=<ms> (50 by default; 0: none): a wait for a core that long is logged with its cause, the thread
@@ -2024,12 +2038,17 @@ static void vc_long_wait(HosThread *t, int64_t waited, int how, unsigned m) {
                         waited / 1e6, (long long)(now - waited), t->name, t->priority, by, who);
 }
 static void vc_acquire(HosThread *t) {
-    static int64_t esc_better = -1, esc_eq, slice, starve;
-    if (esc_better < 0) {
-        esc_eq = vc_env_ns("HOS_VCORE_ESCAPE_EQ_US", 2000000);
-        esc_better = vc_env_ns("HOS_VCORE_ESCAPE_US", 2000000);
-        slice = vc_env_ns("HOS_VCORE_SLICE_US", 2000);
-        starve = vc_env_ns("HOS_VCORE_STARVE_US", 1000000);
+    /* (worked out again after an apply: switch_store.h; each acquire decides with them anew, so a change needs only the
+       numbers. A thread acquiring while they change may decide with some of each) */
+    static int64_t esc_better, esc_eq, slice, starve;
+    static unsigned vc_seen;
+    unsigned g;
+    if ((g = hos_sw_due(&vc_seen))) {
+        esc_eq = vc_sw_ns("HOS_VCORE_ESCAPE_EQ_US", 2000000);
+        esc_better = vc_sw_ns("HOS_VCORE_ESCAPE_US", 2000000);
+        slice = vc_sw_ns("HOS_VCORE_SLICE_US", 2000);
+        starve = vc_sw_ns("HOS_VCORE_STARVE_US", 1000000);
+        hos_sw_seen(&vc_seen, g);
     }
     AcquireSRWLockExclusive(&vc_lock);
     vc_st.takes++;

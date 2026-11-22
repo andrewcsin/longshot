@@ -15,7 +15,8 @@
    (gpu/vk/vk_replay.cpp shot_ask), the Insert menu's settings through its own setter. The game never waits for the
    bridge: the controller's read takes one short lock that the bridge never holds over I/O.
 
-   Commands: status, press, stick, sequence, release, shot, wait, option_get, option_set, saves, teleport and age (OoT),
+   Commands: status, press, stick, sequence, release, shot, wait, option_get, option_set, switch_list, switch_get,
+   switch_set and switch_apply (the switches that change during a run, host/switch_store.h), saves, teleport and age (OoT),
    subscribe,
    unsubscribe, quit, relaunch, and guest memory (mem_read, mem_read_many, mem_write) when HOS_CONTROL_MEM allows it.
    Inputs are timed in frames, from the first controller read after the request. The state (intro, menu, loading,
@@ -24,6 +25,7 @@
 
    tests/control_test.c builds this file with a fake game (HOS_CONTROL_NO_GAME) and drives it over a real socket. */
 #include "control.h"
+#include "switch_store.h"
 
 #include <ctype.h>
 #include <errno.h>
@@ -1233,6 +1235,105 @@ static void cmd_option_set(int ci, const JDoc *d, int req, const char *id) {
     reply_end(c, &b);
 }
 
+/* ---- switch_list, switch_get, switch_set, switch_apply: the switches that change during a run (host/switch_store.h, the
+   list in gpu/vk/switches_live.def). switch_set gives one a value for the next apply (a switch read once at the start is
+   refused: it takes a restart); switch_apply makes the values set the game's, each reader taking its switch's at its next
+   use. A value is a string, a number, true (1), false (0) or null (unset) */
+static void switch_json(Buf *b, const char *name, const char *type, const char *kind, int live, const char *now,
+                        const char *pending, int pending_set) {
+    buf_puts(b, "{\"name\":");
+    buf_str(b, name);
+    buf_printf(b, ",\"type\":\"%s\",\"kind\":\"%s\",\"live\":%s,\"value\":", type, kind, live ? "true" : "false");
+    if (now) buf_str(b, now);
+    else buf_puts(b, "null");
+    if (pending_set) {
+        buf_puts(b, ",\"pending\":");
+        if (pending) buf_str(b, pending);
+        else buf_puts(b, "null");
+    }
+    buf_puts(b, "}");
+}
+static void cmd_switch_list(int ci, const JDoc *d, int req, const char *id) {
+    Conn *c = &G.conns[ci];
+    const JNode *only = j_get(d, req, "live");
+    if (only && only->type != J_TRUE && only->type != J_FALSE) return reply_error(c, id, "bad_request", "live: true or false");
+    const int live_only = only && only->type == J_TRUE;
+    Buf b = {0};
+    reply_start(&b, id, 1);
+    buf_puts(&b, ",\"switches\":[");
+    const char *name, *type, *kind, *now, *pending;
+    int live, pending_set, n = 0;
+    for (int i = 0; hos_sw_each(i, &name, &type, &kind, &live, &now, &pending, &pending_set); i++) {
+        if (live_only && !live) continue;
+        if (n++) buf_puts(&b, ",");
+        switch_json(&b, name, type, kind, live, now, pending, pending_set);
+    }
+    buf_printf(&b, "],\"pending\":%d,\"generation\":%u", hos_sw_pending(), hos_sw_generation());
+    reply_end(c, &b);
+}
+static void cmd_switch_get(int ci, const JDoc *d, int req, const char *id) {
+    Conn *c = &G.conns[ci];
+    const char *want = str_arg(d, req, "name");
+    if (!want) return reply_error(c, id, "bad_request", "switch_get: name");
+    const char *name, *type, *kind, *now, *pending;
+    int live, pending_set;
+    for (int i = 0; hos_sw_each(i, &name, &type, &kind, &live, &now, &pending, &pending_set); i++) {
+        if (strcmp(name, want)) continue;
+        Buf b = {0};
+        reply_start(&b, id, 1);
+        buf_puts(&b, ",\"switch\":");
+        switch_json(&b, name, type, kind, live, now, pending, pending_set);
+        buf_printf(&b, ",\"generation\":%u", hos_sw_generation());
+        return reply_end(c, &b);
+    }
+    reply_error(c, id, "not_found", "%.80s is not a switch of this build", want);
+}
+static void switch_applied_json(Buf *b, int changed, const char *names) {
+    buf_printf(b, ",\"changed\":%d,\"applied\":", changed);
+    buf_str(b, names);
+    buf_printf(b, ",\"generation\":%u", hos_sw_generation());
+}
+static void cmd_switch_set(int ci, const JDoc *d, int req, const char *id) {
+    Conn *c = &G.conns[ci];
+    const char *name = str_arg(d, req, "name");
+    const JNode *v = j_get(d, req, "value"), *now = j_get(d, req, "apply");
+    if (!name || !v || v->type == J_ARR || v->type == J_OBJ)
+        return reply_error(c, id, "bad_request", "switch_set: name, and value (a string, a number, true, false or null)");
+    if (now && now->type != J_TRUE && now->type != J_FALSE) return reply_error(c, id, "bad_request", "apply: true or false");
+    char text[64];
+    const char *value = text;
+    if (v->type == J_STR) value = v->s;
+    else if (v->type == J_NULL) value = NULL;
+    else if (v->type == J_TRUE || v->type == J_FALSE) snprintf(text, sizeof text, "%d", v->type == J_TRUE);
+    else if (v->num == floor(v->num) && fabs(v->num) < 9e15) snprintf(text, sizeof text, "%lld", (long long)v->num);
+    else snprintf(text, sizeof text, "%.17g", v->num);
+    char why[256];
+    const int r = hos_sw_set(name, value, why, sizeof why);
+    if (r == HOS_SW_UNKNOWN) return reply_error(c, id, "not_found", "%s", why);
+    if (r == HOS_SW_AT_START) return reply_error(c, id, "at_start", "%s", why);
+    if (r != HOS_SW_OK) return reply_error(c, id, "bad_request", "%s", why);
+    ctl_log("control: switch %s %s%s", name, value ? value : "unset", now && now->type == J_TRUE ? ", applied" : ", at the next apply");
+    Buf b = {0};
+    reply_start(&b, id, 1);
+    if (now && now->type == J_TRUE) {
+        char names[1024];
+        const int changed = hos_sw_apply(names, sizeof names);
+        switch_applied_json(&b, changed, names);
+    } else {
+        buf_printf(&b, ",\"pending\":%d,\"generation\":%u", hos_sw_pending(), hos_sw_generation());
+    }
+    reply_end(c, &b);
+}
+static void cmd_switch_apply(int ci, const char *id) {
+    Conn *c = &G.conns[ci];
+    char names[1024];
+    const int changed = hos_sw_apply(names, sizeof names);
+    Buf b = {0};
+    reply_start(&b, id, 1);
+    switch_applied_json(&b, changed, names);
+    reply_end(c, &b);
+}
+
 /* ---- subscribe ---- */
 static void log_wanted_update(void) {   /* (log lines are copied only while some client subscribed to them) */
     int any_log = 0;
@@ -1978,6 +2079,10 @@ static void request(int ci, const char *line, size_t len) {
     else if (!strcmp(cmd, "wait")) cmd_wait(ci, &d, req, id);
     else if (!strcmp(cmd, "option_get")) cmd_option_get(ci, &d, req, id);
     else if (!strcmp(cmd, "option_set")) cmd_option_set(ci, &d, req, id);
+    else if (!strcmp(cmd, "switch_list")) cmd_switch_list(ci, &d, req, id);
+    else if (!strcmp(cmd, "switch_get")) cmd_switch_get(ci, &d, req, id);
+    else if (!strcmp(cmd, "switch_set")) cmd_switch_set(ci, &d, req, id);
+    else if (!strcmp(cmd, "switch_apply")) cmd_switch_apply(ci, id);
     else if (!strcmp(cmd, "subscribe")) cmd_subscribe(ci, &d, req, id);
     else if (!strcmp(cmd, "unsubscribe")) {
         c->sub_on = 0;

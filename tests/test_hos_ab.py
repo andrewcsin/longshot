@@ -16,6 +16,8 @@ It checks:
   that share the table's slots, copies of the name at other addresses);
 - the wired switch flips with the side: HOS_COLLECT_WIDE (1 and 0), both ways round (the switch set in the environment and
   an A/B value of 1);
+- a switch of the store (gpu/vk/switches_live.def): the A/B sets and applies its value at each change of side, its
+  text at the start for side 0 and through the warm-up, and sets nothing for a switch that is not the store's;
 - the host's sums: frames of 16 ms on side 0 and 18 ms on side 1 give exactly those means and +12.50 %, transitions counted
   apart, the end line written once, and its note when no reader named the switch.
 Then broken variants of host/hos_ab.c must fail: the warm-up ignored, the sides swapped, no settle time after a flip, a frame
@@ -108,6 +110,34 @@ void hos_log_at(int level, const char *fmt, ...);
 int64_t hos_now_ns(void);
 /* (host/hos.h's own A/B declarations) */
 @AB_DECLS@
+"""
+
+STUB_SWITCH_STORE = r"""#pragma once
+#include <stddef.h>
+#include <stdio.h>
+#include <stdlib.h>
+#include <string.h>
+/* (host/switch_store.h stood in for: one switch of the store, HOS_TEST_LIVE, its text "4" at the start; the A/B's sets and
+   applies counted) */
+static const char *store_now = "4", *store_pending;
+static int store_has_pending, store_sets, store_applies;
+static int hos_sw_live(const char *name) { return !strcmp(name, "HOS_TEST_LIVE"); }
+static const char *hos_sw_env(const char *name) { return hos_sw_live(name) ? store_now : getenv(name); }
+static int hos_sw_set(const char *name, const char *value, char *why, size_t cap) {
+    (void)why, (void)cap;
+    if (!hos_sw_live(name)) return -2;
+    store_pending = value, store_has_pending = 1, store_sets++;
+    return 0;
+}
+static int hos_sw_apply(char *names, size_t cap) {
+    (void)names, (void)cap;
+    store_applies++;
+    if (!store_has_pending) return 0;
+    store_has_pending = 0;
+    const int changed = !(store_now == store_pending || (store_now && store_pending && !strcmp(store_now, store_pending)));
+    store_now = store_pending;
+    return changed;
+}
 """
 
 FIXTURE = r"""#define _CRT_SECURE_NO_WARNINGS
@@ -313,6 +343,28 @@ static void sums(void) {
     CHECK(first && !strstr(first + 1, "ab: HOS_COLLECT_WIDE=0 against"));
 }
 
+static void store(void) {
+    step = "a switch of the store";
+    ab_reset();
+    store_now = "4", store_sets = store_applies = 0;
+    CHECK(hos_ab_setup("HOS_TEST_LIVE=9", T0));
+    CHECK(ab.live && !strcmp(ab.side1, "9") && ab.side0 && !strcmp(ab.side0, "4"));
+    int changes = 0, was = -1;
+    for (int ms = 0; ms <= 40000; ms += 250) {
+        at(ms / 1000.0);
+        const int side = expected_side(ms / 1000.0, 20, 3);
+        if (side >= 0 && side != was) changes++;
+        was = side;
+        CHECK(!strcmp(hos_sw_env("HOS_TEST_LIVE"), side == 1 ? "9" : "4"));   /* (its normal text through the warm-up) */
+    }
+    CHECK(changes > 4 && store_sets == changes && store_applies == changes && ab_read);
+    ab_reset();   /* (another switch: nothing set) */
+    store_sets = 0;
+    CHECK(hos_ab_setup("HOS_COLLECT_WIDE=0", T0) && !ab.live);
+    for (int ms = 0; ms <= 30000; ms += 250) at(ms / 1000.0);
+    CHECK(store_sets == 0);
+}
+
 int main(int argc, char **argv) {
     const char *mode = argc > 1 ? argv[1] : "main";
     if (!strcmp(mode, "main")) {
@@ -321,6 +373,7 @@ int main(int argc, char **argv) {
         frames();
         values();
         sums();
+        store();
     }
     wired(mode);
     printf("hos_ab %s: all passed\n", mode);
@@ -431,6 +484,7 @@ def c_fixture(cc, tmp):
         d.mkdir()
         (d / "hos.h").write_text(STUB_HOS.replace("@AB_DECLS@", decls), encoding="utf-8")
         (d / "windows.h").write_text(STUB_WINDOWS, encoding="utf-8")
+        (d / "switch_store.h").write_text(STUB_SWITCH_STORE, encoding="utf-8")
         (d / "hos_ab.c").write_text(ab_source, encoding="utf-8")
         (d / "fixture.c").write_text(fixture, encoding="utf-8")
         exe = d / "fixture.exe"

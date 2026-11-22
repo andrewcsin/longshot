@@ -32,6 +32,7 @@
 #endif
 #ifndef LONGSHOT_ENV_H   /* (env_on: the switches' one rule) */
 #include "../gpu/vk/compat/longshot_env.h"
+#include "switch_store.h"
 #endif
 uint64_t hos_hostcall(const char *name, void (*fn)(Ctx *, void *), void *user);   /* hos_hostcall.c */
 void hos_gpu_track(uint64_t guest, uint64_t size, int on);                          /* nvdrv.c */
@@ -1180,8 +1181,10 @@ NV(nvnSyncWait) {
     if (!s->fenced) { RET(NVN_SYNC_WAIT_RESULT_TIMEOUT_EXPIRED); return; }
     if (s->fenced == 1 && s->fence > rx_nvn_fence()) held_flush();   /* (a wait flushes what it waits for) */
     if (rx_nvn_wait(s->fence, 0)) { RET(NVN_SYNC_WAIT_RESULT_ALREADY_SIGNALED); return; }
-    static int block = -1;   /* HOS_NVN_SYNC_BLOCK=1 (experiment): a poll waits for the GPU */
-    if (block < 0) block = env_on("HOS_NVN_SYNC_BLOCK");
+    static int block;   /* HOS_NVN_SYNC_BLOCK=1 (experiment): a poll waits for the GPU; worked out again after an apply */
+    static unsigned block_seen;
+    unsigned block_g;
+    if ((block_g = hos_sw_due(&block_seen))) block = hos_sw_on("HOS_NVN_SYNC_BLOCK"), hos_sw_seen(&block_seen, block_g);
 #ifdef TRACY_ENABLE
     HT_WAIT(tz, "nvnSyncWait");
     HT_ZONE_TEXTF(tz, "fence %llu, timeout %.3f ms, lr %#llx", (unsigned long long)s->fence, U64(1) / 1e6,
@@ -1228,12 +1231,16 @@ NV(nvnEventGetValue) {
            unset, and the poll must then be answered exactly as with RX_VK_ASYNC=1. Kept once the renderer has answered
            (-1: none loaded yet, or one without the option: polled, and asked again) */
         int rx_option(int id, int otherwise);   /* (rx_backend.c: the renderer's answer, `otherwise` with none) */
+        /* (worked out again after an apply (switch_store.h), and until the renderer has said what its render thread does) */
         static int nowait = -1;
-        int now = nowait;
+        static unsigned nowait_seen;
+        unsigned nowait_g;
+        if ((nowait_g = hos_sw_due(&nowait_seen))) __atomic_store_n(&nowait, -1, __ATOMIC_RELAXED), hos_sw_seen(&nowait_seen, nowait_g);
+        int now = __atomic_load_n(&nowait, __ATOMIC_RELAXED);
         if (now < 0) {
-            const char *e = getenv("HOS_PRESENT_NOWAIT");
+            const char *e = hos_sw_env("HOS_PRESENT_NOWAIT");
             now = e ? !env_value_off(e) : rx_option(HOS_OPT_RENDER_THREAD, -1);
-            if (now >= 0) nowait = now = now != 0;
+            if (now >= 0) __atomic_store_n(&nowait, now = now != 0, __ATOMIC_RELAXED);
         }
         if (now > 0 && (c->x[30] == 0x805904a0 || c->x[30] == 0x80590530)) { RET(1); return; }
     }

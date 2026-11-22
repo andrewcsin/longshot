@@ -22,6 +22,7 @@ STUBS = r'''
 #include <cstdlib>
 #include <cstring>
 #include "gpu/vk/compat/longshot_env.h"
+#include "tests/switch_store_stub.h"   // (the pacing switches change during a run: host/switch_store.h)
 #include "gpu/vk/fps_stats.h"
 #include "gpu/vk/vk_api.h"
 

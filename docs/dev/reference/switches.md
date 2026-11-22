@@ -49,6 +49,19 @@ only `0` is off. A switch that takes a number or a list reads its value as its r
   switch (misspelt, from another build) gets a line of its own, and a removed one says what replaced it.
 - `vk: policy:` lines show the hardware rules and mark with `*` any value a switch set ([architecture](architecture.md)).
 
+## Switches that change during a run
+
+Most switches are read once, as the game starts. Those in [`gpu/vk/switches_live.def`](../../../gpu/vk/switches_live.def)
+change during a run, through the [control bridge](control-bridge.md#switch_list-switch_get-switch_set-and-switch_apply):
+`switch_set` gives one a value, `switch_apply` makes it the one the game reads. No restart, nothing rebuilt: a switch is
+listed only when what it decides is decided again at each use (a wait, a present, a lookup). Its readers keep their value
+as before and work it out again after an apply ([`host/switch_store.h`](../../../host/switch_store.h): `hos_sw_env` for the
+text, `hos_sw_due` and `hos_sw_seen` around the kept value). `HOS_AB` alternates a listed switch by setting and applying
+its value, with no reader asking `hos_ab_value`.
+
+To list a switch, move its reads to the store and add its line. `tests/test_switch_store.py` fails on a listed switch read
+anywhere outside the store, and on one with no row here.
+
 ## The switch table
 
 Each row of `gpu/vk/switches.def` is `SW(name, kind, type, "unset", "set")`, sorted by name; a removed switch is

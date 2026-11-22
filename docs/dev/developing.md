@@ -455,10 +455,12 @@ switch in one run ([`host/hos_ab.c`](../../host/hos_ab.c)):
    side's frames, mean, median, p99, share of frames of 16.7 ms or more and fps, then side 1 less side 0 with a 95 %
    bootstrap interval and whether it holds 0. The log's closing `ab:` line says if the switch was never read.
 
-Only switches whose reader calls `hos_ab_value` at each use take part: their rows in
-[`switches.def`](../../gpu/vk/switches.def) say "HOS_AB may flip it", and
-[`tests/test_hos_ab.py`](../../tests/test_hos_ab.py) lists them. Wire another only if it can change between two calls
-without breaking what the other value built.
+Two kinds of switch take part. One whose reader calls `hos_ab_value` at each use: its row in
+[`switches.def`](../../gpu/vk/switches.def) says "HOS_AB may flip it", and
+[`tests/test_hos_ab.py`](../../tests/test_hos_ab.py) lists them. And every switch that changes during a run
+([`switches_live.def`](../../gpu/vk/switches_live.def)): the A/B sets and applies its value at each change of side, as the
+control bridge's `switch_set` does. Wire or list another only if it can change between two calls without breaking what
+the other value built.
 
 ### Measure the build time
 

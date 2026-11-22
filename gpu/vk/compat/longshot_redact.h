@@ -113,9 +113,22 @@ static inline int longshot_redact_audio(const char *s, size_t n, size_t at, size
     }
     return 0;
 }
+/* (the byte after a label's word keeps that word part of the path: a separator, the line's end, or punctuation only a path
+   would meet there (a space before such punctuation too: "My Disk (read-only)"); a space before a separator is prose and
+   keeps its word out ("SD and /x")) */
+static inline int longshot_redact_label_close(const char *s, size_t n, size_t at) {
+    if (at >= n || longshot_redact_sep(s[at]) || s[at] == '\n' || s[at] == '\r') return 1;
+    if (s[at] == '(' || s[at] == ')' || s[at] == ':' || s[at] == ',' || s[at] == ';' || s[at] == '.' || s[at] == ']' ||
+        s[at] == '}' || s[at] == '=')
+        return 1;
+    if (s[at] != ' ' || at + 1 >= n) return 0;
+    const char c = s[at + 1];
+    return c == '(' || c == ')' || c == ':' || c == ',' || c == ';' || c == '.' || c == ']' || c == '}' || c == '=';
+}
 /* (i: the first byte of a mount point's label. Where the label ends: a name character (an apostrophe too) and, between
-   words, a space that joins only when the word after it is part of the path (it ends at a separator: /mnt/John Smith/games),
-   so prose and punctuation after a label (", /var/home/…", " and /x") are left as they are) */
+   words, a space that joins only when the word after it is part of the path (longshot_redact_label_close: it ends at a
+   separator, the line's end or punctuation, /mnt/John Smith/games or /mnt/My Disk (read-only)), so prose after a label
+   (", /var/home/…", " and /x") is left as it is) */
 static inline size_t longshot_redact_label_end(const char *s, size_t n, size_t i) {
     size_t at = i;
     while (at < n && !longshot_redact_sep(s[at])) {
@@ -126,7 +139,7 @@ static inline size_t longshot_redact_label_end(const char *s, size_t n, size_t i
         if (s[at] == ' ' && at + 1 < n && (longshot_redact_name_char(s[at + 1]) || s[at + 1] == '\'')) {
             size_t q = at + 1;
             while (q < n && (longshot_redact_name_char(s[q]) || s[q] == '\'')) q++;
-            if (q < n && longshot_redact_sep(s[q])) {
+            if (longshot_redact_label_close(s, n, q)) {
                 at = q;
                 continue;
             }

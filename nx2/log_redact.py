@@ -33,9 +33,19 @@ def _token_start(s, i):
     return s[i - 1] in " \t\"'([{=,;"
 
 
+def _label_close(s, at):
+    """the byte after a label's word keeps that word in the path: a separator, the line's end, or punctuation (a space before
+    such punctuation too); a space before a separator is prose and keeps its word out"""
+    if at >= len(s) or _sep(s[at]) or s[at] in "\r\n":
+        return True
+    if s[at] in "():,;.]}=":
+        return True
+    return s[at] == " " and at + 1 < len(s) and s[at + 1] in "():,;.]}="
+
+
 def _label_end(s, i):
     """where a mount point's label ends: name characters (an apostrophe too) and, between words, a space that joins only when
-    the word after it is part of the path (it ends at a separator), so prose and punctuation after a label are left"""
+    the word after it is part of the path (_label_close), so prose and punctuation after a label are left"""
     n = len(s)
     at = i
     while at < n and not _sep(s[at]):
@@ -46,7 +56,7 @@ def _label_end(s, i):
             q = at + 1
             while q < n and (_name_char(s[q]) or s[q] == "'"):
                 q += 1
-            if q < n and _sep(s[q]):
+            if _label_close(s, q):
                 at = q
                 continue
         break

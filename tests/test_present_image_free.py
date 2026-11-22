@@ -92,8 +92,6 @@ template<class... T> void logf(const char*, T...) {}
 void present_thread_drain() {}
 bool invalidate_lost_surface(VkResult) { return true; }
 bool create_swapchain(uint32_t, uint32_t) { return true; }
-bool create_swapchain_fresh(uint32_t, uint32_t) { return true; }   // (#1482: the held image's remake)
-bool app_window_in_front() { return true; }   // (Windows: the game window in front; test_present_held_image.py models it)
 struct Lost {};
 int lost_reports = 0;
 [[noreturn]] void device_lost() { ++lost_reports; throw Lost{}; }

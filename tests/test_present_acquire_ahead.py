@@ -159,8 +159,6 @@ void remake() {   // (the swapchain made again)
     dev.swapchain_generation++, dev.swapchain++, next_image = 0, out_of_date = false;
 }
 bool create_swapchain(uint32_t, uint32_t) { remake(); return true; }
-bool create_swapchain_fresh(uint32_t, uint32_t) { remake(); return true; }   // (#1482: the held image's remake)
-bool app_window_in_front() { return true; }   // (Windows: the game window in front; test_present_held_image.py models it)
 void engine_lets_go() { for (auto& s : fences) if (s.at == kNever) s.at = now_ns; }
 void hide() {   // (the window hidden: what is out and not given back yet stays so, an image asked for ahead too)
     shown = false;

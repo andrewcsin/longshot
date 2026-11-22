@@ -13,15 +13,14 @@ compiled against a model of a presentation engine that hands an image back at on
 Windows), with a clock that the frames and the waits move. Each platform's side of the source's _WIN32 lines is compiled on
 its own. Checked:
 
-The engine also takes a held image over into a swapchain made with the one before handed over (oldSwapchain, the same image
-count): #1482 again on nightly-745, after #2083's remake, where the new swapchain's first image was held at once with the
-game in front, until F11 went through a 1280x720 swapchain. A fresh swapchain (create_swapchain_fresh) takes none.
+The engine keeps the image it shows until another image is shown on the window (#1482: on nightly-745, after #2083,
+an image was held as the game came back in front, and #2083's remake took it over into the new swapchain). Showing
+another image in the held one's place lets it go; a remake with the swapchain before handed over does not.
 
 - a hold the system ends itself (the window hidden under a second): no swapchain made again for it;
-- #1482: the window seen again but the held image never let go: the swapchain is made again fresh within 1.5 s of the
-  hold (Windows: at once when the game window is back in front, a frame copied within 100 ms), with the presenter drained
-  and the queue's lock held, and the frames are copied again after it, one each present;
-- a hold with the game in front all along (a hitch, an overlay), its image never let go: a fresh swapchain within 1.5 s;
+- #1482: the window seen again but the held image not let go: another image shown in its place, a frame copied within
+  100 ms and no remake, then one each present;
+- a hold with the game in front all along (a hitch, an overlay): a frame within 1.5 s;
 - the window hidden 20 s: the swapchain made again a few times, further apart each time (at most 4 s), not at every present;
   frames shown within 5 s of the window being seen again;
 - a swapchain that cannot be made (a window with no size): not tried again at every present.
@@ -165,6 +164,7 @@ void present(Frame& f) {
 @@SUBMIT@@
     (void)si;
     ++submits;
+    if (shown) engine_lets_go();   // (#1482: another image shown on the window lets the one the system kept go)
 }
 
 Frame fr;
@@ -200,13 +200,12 @@ int main() {
         problem("in front again, the held image never let go: no frame copied in 3 s, the picture frozen until F11 made "
                 "the swapchain again (#1482: a remake that hands the old swapchain over takes its held image with it)");
     else {
-        // (Windows: made fresh as the game window comes back in front, not after the hold's 1 s; Linux: after the 1 s)
-        if (kWindows && took > 100 * kMs)
-            problem("back in front with an image held: no frame copied within 100 ms (the swapchain waited for the hold's "
-                    "1 s instead of being made fresh at once)");
-        if (now_ns - hold_t0 > 1500 * kMs) problem("the swapchain made again more than 1.5 s after the hold began");
-        if (remakes != 1) problem("not one swapchain made again for the hold");
-        if (!remake_lines) problem("the swapchain made again for a hold without a log line saying so");
+        // (another image shown in the held one's place as soon as the window is seen: no wait for a remake)
+        if (took > 100 * kMs)
+            problem("seen again with an image held: no frame copied within 100 ms (no other image shown in its place)");
+        if (now_ns - hold_t0 > 1500 * kMs) problem("a frame more than 1.5 s after the hold began");
+        if (remakes) problem("a swapchain made again though another image could be shown");
+        (void)kWindows, (void)remake_lines;
         const int s = submits;
         for (int i = 0; i < 10; i++) step();
         if (submits != s + 10) problem("after the swapchain was made again: not one copy each present");
@@ -251,12 +250,9 @@ int main() {
 # (what it breaks, the source's text, what it is replaced with): each must fail
 BROKEN = [
     ("no remake for a held image (main before #1482)",
-     "if (back || held_remake_due(now - held_since, remakes)) {", "if (false) {"),
-    ("the remake with the swapchain before handed over (#2083, nightly-745)",
-     "create_swapchain_fresh(dev.swap_extent.width, dev.swap_extent.height);   // (the held",
-     "create_swapchain(dev.swap_extent.width, dev.swap_extent.height);   // (the held"),
-    ("no fresh swapchain as the game window comes back in front (the 1 s wait only)",
-     "const bool back = in_front && behind;", "const bool back = false;"),
+     "if (held_remake_due(now - held_since, remakes)) {", "if (false) {"),
+    ("no other image shown while one is held (main: #2083's remake only)",
+     "            if (!other_image(other)) return;", "            if (true) return;"),
     ("the remakes not kept further apart",
      "return held_ns >= kHeldRemakeNs << (remakes < 2 ? remakes : 2);", "return held_ns >= kHeldRemakeNs;"),
     ("a failed remake tried again at every present",

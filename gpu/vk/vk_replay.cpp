@@ -6209,11 +6209,7 @@ constexpr uint64_t kImageFreeNs = 250000000ull;
 // screen) an image held after Alt+Tab was not given back once the game was in front again either, until F11 made the
 // swapchain again: the game and its sound went on, its picture stayed as it was. The system lets an image go when another
 // is shown, and while one is held nothing else is presented, so nothing ever let it go. A new swapchain's images are all
-// free; while the window stays hidden its first image is held again, and the remakes are kept far apart.
-// The swapchain is made fresh (create_swapchain_fresh): on nightly-745 a remake with the one before handed over
-// (oldSwapchain, the same image count) took its held image over, and the new one's first image was held again at once with
-// the game in front, until F11 went through a 1280x720 swapchain. On Windows the game window back in front with an image
-// held (it was behind another one during the hold: Alt+Tab) makes it fresh at once, not after the rest of the second
+// free; while the window stays hidden its first image is held again, and the remakes are kept far apart
 constexpr int64_t kHeldRemakeNs = 1000000000ll;
 /// Whether an image held for held_ns, after `remakes` swapchains made again for holds that brought no image back, is let go
 /// with its swapchain
@@ -6268,6 +6264,61 @@ static bool acquire_fence_ready() {
     VkFence made = VK_NULL_HANDLE;
     if (vkCreateFence(dev.device, &fi, nullptr, &made) != VK_SUCCESS) return false;
     acquire_fence = made;
+    return true;
+}
+// (longshot, #1482) Another image shown in a held one's place. The system keeps the image it shows until another one is
+// shown on the window, and while one is held nothing else was presented, so with frame generation on AMD's Windows driver
+// an image held after Alt+Tab (or as the game came back in front) was never given back, and the picture stayed frozen until
+// F11 changed the window. #2083's remake did not help: the new swapchain took the held image over, and one made with the
+// one before let go first waited 12 s in its destroy for the system to let it go. So while an image is held, one more is
+// asked for (a timeout of 0: never more than the driver gives at once) with a fence of its own, and shown if it is free
+// within kOtherFreeNs; the system then lets the held one go, and it is shown at a later present. One not free is kept
+// (held_other) and looked at again at the next present, without waiting. At most these two are held
+static VkFence other_fence = VK_NULL_HANDLE;
+static HeldImage held_other;
+constexpr uint64_t kOtherFreeNs = 2000000ull;   // (2 ms: an image not on the screen comes back at once)
+/// Whether `fence` is signaled within timeout_ns (then reset for its next acquire)
+static bool fence_free(VkFence fence, uint64_t timeout_ns) {
+    if (!fence) return false;
+    VkResult r;
+    {
+        const gpu_wait_stats::Exclude pacing;   // (the display's pace, not the GPU's work)
+        r = vkWaitForFences(dev.device, 1, &fence, VK_TRUE, timeout_ns);
+    }
+    if (r == VK_ERROR_DEVICE_LOST) device_lost();
+    if (r != VK_SUCCESS) return false;
+    if (vkResetFences(dev.device, 1, &fence) == VK_ERROR_DEVICE_LOST) device_lost();
+    return true;
+}
+/// held_other of a swapchain made again since: let go, as held_image_drop does
+static void held_other_drop() {
+    held_other.held = false;
+    if (fence_free(other_fence, 0)) return;
+    if (fences_let_go.size() < 8) fences_let_go.push_back(other_fence);
+    other_fence = VK_NULL_HANDLE;
+}
+/// (#1482) With the image of this present held: another image to show in its place, free now (true, in index), or none
+static bool other_image(uint32_t& index) {
+    if (held_other.held && held_other.generation != dev.swapchain_generation) held_other_drop();
+    if (held_other.held) {   // (asked for at an earlier present, not free then)
+        if (!fence_free(other_fence, 0)) return false;
+        held_other.held = false;
+        index = held_other.index;
+        return true;
+    }
+    if (!other_fence) {
+        VkFenceCreateInfo fi{VK_STRUCTURE_TYPE_FENCE_CREATE_INFO};
+        if (vkCreateFence(dev.device, &fi, nullptr, &other_fence) != VK_SUCCESS) return other_fence = VK_NULL_HANDLE, false;
+    }
+    uint32_t other = 0;
+    const VkResult r = vkAcquireNextImageKHR(dev.device, dev.swapchain, 0, VK_NULL_HANDLE, other_fence, &other);
+    if (r == VK_ERROR_DEVICE_LOST) device_lost();
+    if (r != VK_SUCCESS && r != VK_SUBOPTIMAL_KHR) return false;   // (none given at once: the fence untouched)
+    if (!fence_free(other_fence, kOtherFreeNs)) {
+        held_other = {true, other, dev.swapchain_generation, false};
+        return false;
+    }
+    index = other;
     return true;
 }
 
@@ -6396,14 +6447,19 @@ void present_image_with_trial(VkImage src, uint32_t sw, uint32_t sh, const int c
     const uint64_t acquire_timeout = unseen ? 0 : 100000000ull;
 #endif
     if (held_image.held && held_image.generation != dev.swapchain_generation) held_image_drop();   // (its swapchain is gone)
+    if (held_other.held && held_other.generation != dev.swapchain_generation) held_other_drop();
     const bool was_held = held_image.held;
     const bool was_ahead = was_held && held_image.ahead;   // (acquire ahead: asked for on the presenter right after the present before)
-    if (!was_held && !acquire_fence_ready()) return;   // (no fence to acquire with: the frame is not shown)
+    // (#1482: an image asked for in a held one's place, not free then and free now: shown, with no acquire)
+    const bool from_other = !was_held && held_other.held && fence_free(other_fence, 0);
+    if (from_other) held_other.held = false, index = held_other.index;
+    if (!was_held && !from_other && !acquire_fence_ready()) return;   // (no fence to acquire with: the frame is not shown)
     if (was_held) index = held_image.index;   // (acquired at an earlier present, not free then: no other acquire meanwhile)
     VkResult res = VK_SUCCESS;
     const bool image_count = acquire_ahead_counted();   // (image_waits: RX_VK_ACQUIRE_AHEAD set only, the default costs nothing)
     const int64_t image_t0 = image_count ? fps_clock() : 0;
-    if (!was_held) res = vkAcquireNextImageKHR(dev.device, dev.swapchain, acquire_timeout, VK_NULL_HANDLE, acquire_fence, &index);
+    if (!was_held && !from_other)
+        res = vkAcquireNextImageKHR(dev.device, dev.swapchain, acquire_timeout, VK_NULL_HANDLE, acquire_fence, &index);
     if (res == VK_ERROR_DEVICE_LOST) device_lost();
     if (acquire_t0) fps_wait(fps_stats::kPace, fps_clock() - acquire_t0);
     if (res == VK_ERROR_SURFACE_LOST_KHR) {
@@ -6440,7 +6496,7 @@ void present_image_with_trial(VkImage src, uint32_t sw, uint32_t sh, const int c
             if (ready) image_waits.ahead_free++;
             else image_waits.ahead_waited++, ready = image_free(kImageFreeNs);
         } else {
-            ready = image_free(was_held ? 0 : kImageFreeNs);
+            ready = from_other || image_free(was_held ? 0 : kImageFreeNs);
         }
         if (free_t0) fps_wait(fps_stats::kPace, fps_clock() - free_t0);
         if (image_count) image_waits_note(fps_clock() - image_t0);
@@ -6448,46 +6504,39 @@ void present_image_with_trial(VkImage src, uint32_t sw, uint32_t sh, const int c
         static bool told;    // (this hold was said)
         static int64_t held_since;   // (#1482: when this hold began, fps_clock)
         static int remakes, said_remakes;   // (swapchains made again for holds since an image last came back; the first 16 said)
-        static bool behind;   // (#1482: the game window was behind another one during this hold, Windows)
         if (!ready) {
             const int64_t now = fps_clock();
             if (!was_held || was_ahead) {
                 held_since = now;
-                behind = false;
                 told = said < 16;
                 if (told) said++, logf("vk: the window's image was not given back in 250 ms (the window hidden?): frames are not "
                                        "shown until it is");
             }
             held_image = {true, index, dev.swapchain_generation, false};
-#ifdef _WIN32
-            const bool in_front = app_window_in_front();
-            if (!in_front) behind = true;
-            const bool back = in_front && behind;   // (Alt+Tab back with the image still held: a fresh swapchain now)
-#else
-            const bool back = false;
-#endif
-            if (back || held_remake_due(now - held_since, remakes)) {   // (#1482: never given back; a new swapchain, as F11 makes)
-                if (said_remakes < 16) {
-                    said_remakes++;
-                    if (back)
-                        logf("vk: the game window is in front again with its image not given back: the swapchain made again, "
-                             "fresh");
-                    else
-                        logf("vk: the window's image was not given back in %.0f s: the swapchain made again, fresh",
-                             (now - held_since) / 1e9);
-                }
-                if (back) behind = false, remakes = 0;   // (in front now: the waits start over from 1 s)
-                else if (remakes < 1000) remakes++;
+            if (held_remake_due(now - held_since, remakes)) {   // (#1482: never given back; a new swapchain, as F11 makes)
+                if (said_remakes < 16)
+                    said_remakes++, logf("vk: the window's image was not given back in %.0f s: the swapchain made again",
+                                         (now - held_since) / 1e9);
+                if (remakes < 1000) remakes++;
                 present_thread_drain();   // (before the queue's lock: the presenter takes it)
                 std::lock_guard qk(dev.present_mu);
-                create_swapchain_fresh(dev.swap_extent.width, dev.swap_extent.height);   // (the held image let go at the next present)
+                create_swapchain(dev.swap_extent.width, dev.swap_extent.height);   // (the held image let go at the next present)
                 held_since = now;   // (not made, a window with no size: tried again only after the next wait, not at each present)
+                return;
             }
-            return;
+            // (#1482: another image shown in the held one's place, so the system lets that one go; it stays held, and is
+            // shown at a later present once it is given back. The remake above only when none could be shown for its wait)
+            uint32_t other = 0;
+            if (!other_image(other)) return;
+            index = other;
+            held_since = now;
+            static int said_other;   // (the first 16 said)
+            if (said_other < 16) said_other++, logf("vk: another of the window's images shown in place of the one not given back");
+        } else {
+            held_image.held = false, held_image.ahead = false;
+            remakes = 0;
+            if (was_held && told) told = false, logf("vk: the window's image was given back: frames are shown again");
         }
-        held_image.held = false, held_image.ahead = false;
-        remakes = 0, behind = false;
-        if (was_held && told) told = false, logf("vk: the window's image was given back: frames are shown again");
     }
     if (vkResetFences(dev.device, 1, &f.done) == VK_ERROR_DEVICE_LOST) device_lost();
     if (vkResetCommandPool(dev.device, f.pool, 0) == VK_ERROR_DEVICE_LOST) device_lost();
@@ -6702,7 +6751,7 @@ static bool acquire_ahead_wanted() {
 /// came back VK_SUCCESS on sc, the swapchain of generation) The next present's image, asked for now. A lost device ends the
 /// process in device_lost, so the locks held there are no matter
 static void acquire_ahead(VkSwapchainKHR sc, uint64_t generation) {
-    if (held_image.held || generation != dev.swapchain_generation || !acquire_fence_ready()) return;
+    if (held_image.held || held_other.held || generation != dev.swapchain_generation || !acquire_fence_ready()) return;
     uint32_t index = 0;
     VkResult res;
     {   // (the swapchain's lock, as the presenter's present takes it: RX_VK_FG_LATENCY_LOG's waits on the chain never beside it)

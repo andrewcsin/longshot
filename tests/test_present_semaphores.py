@@ -127,11 +127,7 @@ bool swapchain_made_ready() { return present_thread_drain(); }   // (vk_replay.c
 void fg_latency_swapchain_gone() {}   // (RX_VK_FG_LATENCY_LOG unset: no waits for presents)
 std::atomic<bool> presenter_surface_lost{false};   // (and nothing found lost by it)
 std::atomic<bool> output_preview_path{false};
-bool swapchain_fresh=false;   // (vk_main.cpp: create_swapchain_fresh's ask, #1482)
-bool chains_at_create=false;   // (a swapchain still alive as the new one was made)
-uint64_t old_at_create=0;      // (the oldSwapchain the new one was made with)
 int vkCreateSwapchainKHR(int,const CreateInfo* ci,void*,uint64_t* out) {
-    chains_at_create=!chains.empty();old_at_create=ci->oldSwapchain;
     if(ci->oldSwapchain) {
         if(!chains.count(ci->oldSwapchain) || retired.count(ci->oldSwapchain))bad_chain=true;
         retired.insert(ci->oldSwapchain); // Vulkan retires oldSwapchain even on creation failure.
@@ -168,7 +164,6 @@ bool recreate() {
     struct {uint32_t minImageCount=2;} caps;   // (the surface's: present ahead holds images past it, vk_framegen.cpp)
     CreateInfo ci;int mode=0;VkResult result;
     const uint32_t slots_made=6;   // (vk_main.cpp: present_slots_for's count for the chain, computed before the cut)
-    const uint32_t images_before=(uint32_t)dev.swap_images.size();   // (vk_main.cpp: the same, before the cut)
 ''' + tail + r'''
     reflex_swapchain_created(sc);
     return true;
@@ -341,25 +336,6 @@ int main() {
     create_result=VK_ERROR_SURFACE_LOST_KHR;
     idle=false;
     if (recreate() || surfaces_destroyed!=3 || dev.surface || dev.swapchain || bad_destroy) return 39;
-    // (#1482) a fresh swapchain: the one before let go first (the device idle, it destroyed, its semaphores too), and the
-    // new one made with no oldSwapchain, so nothing of it is handed over; a remake without it hands the one before over
-    create_result=0;dev.surface=3;
-    if(!recreate() || !dev.swapchain)return 52;
-    {
-        const uint64_t before=dev.swapchain;auto old_sems=dev.swap_rendered;
-        swapchain_fresh=true;idle=false;destroyed_swapchain=0;
-        const bool made_fresh=recreate();
-        swapchain_fresh=false;
-        if(!made_fresh || !dev.swapchain || destroyed_swapchain!=before || !idle) {
-            std::puts("FAIL: a fresh swapchain did not let the one before go (device idle, destroyed)");return 53;
-        }
-        if(chains_at_create || old_at_create) {
-            std::puts("FAIL: a fresh swapchain was made with the one before alive or handed over (oldSwapchain)");return 54;
-        }
-        for(auto s:old_sems)if(live.count(s)) {std::puts("FAIL: a fresh swapchain kept the semaphores of the one before");return 55;}
-        const uint64_t fresh=dev.swapchain;
-        if(!recreate() || old_at_create!=fresh) {std::puts("FAIL: a plain remake did not hand the one before over");return 56;}
-    }
     if(bad_destroy || bad_chain)return 8;
     reflex_swapchain_destroyed();
     if(cached.swapchain || cached.latency || cached.frame_marked || cached.mode!=-1)return 26;

@@ -29,7 +29,9 @@ GAME = ROOT / "host" / "game"
 A64_H = """#include <stdint.h>
 #define A64_NOESC
 typedef struct { uint64_t x[32]; } Ctx;
-uint64_t a64_lookup(uint64_t guest);
+typedef void (*A64Fn)(Ctx *A64_NOESC);
+A64Fn a64_lookup(uint64_t guest);
+#define A64_PTR(a) ((void *)(uintptr_t)(a))
 """
 
 SITES_DEF = '''HOS_SITE_ENGINE(test_engine, "test.engine", engine_fn)
@@ -44,6 +46,9 @@ TEST = r'''
 #include "phases.h"
 
 int game_phase_add(GamePhase phase, int order, GamePhaseFn fn, void *user) { (void)phase, (void)order, (void)fn, (void)user; return 1; }
+/* (the vslot sites' needs: none here, a stand-in list with no HOS_VSLOT line) */
+A64Fn a64_lookup(uint64_t guest) { (void)guest; return 0; }
+uint64_t hos_hostcall(const char *name, void (*fn)(Ctx *c, void *user), void *user) { (void)name, (void)fn, (void)user; return 0; }
 
 static char trail[256];
 static void mark(const char *s) { strncat(trail, s, sizeof trail - strlen(trail) - 1); }
@@ -142,7 +147,7 @@ def main():
                               capture_output=True)
         if real.returncode:
             raise SystemExit("FAIL: host/game/sites.c does not compile with host/game/sites.def:\n" + real.stderr)
-        for f in ("sites.c", "sites.h", "phases.h"):
+        for f in ("sites.c", "sites.h", "phases.h", "sites_forms.h"):
             shutil.copy(GAME / f, tmp / f)
         (tmp / "sites.def").write_text(SITES_DEF, encoding="utf-8")
         (tmp / "test.c").write_text(TEST, encoding="utf-8")

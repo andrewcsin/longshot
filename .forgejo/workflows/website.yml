@@ -27,10 +27,10 @@ name: Website
 on:
   push:
     branches: [main]
-    paths: ['website/**', 'docs/**', 'CONTRIBUTING.md', '.forgejo/workflows/website.yml']
+    paths: ['website/**', 'docs/**', 'assets/modding/docs/**', 'CONTRIBUTING.md', '.forgejo/workflows/website.yml']
   pull_request:
     types: [opened, synchronize, reopened]
-    paths: ['website/**', 'docs/**', 'CONTRIBUTING.md', '.forgejo/workflows/website.yml']
+    paths: ['website/**', 'docs/**', 'assets/modding/docs/**', 'CONTRIBUTING.md', '.forgejo/workflows/website.yml']
   pull_request_target:
     types: [labeled]
   schedule:

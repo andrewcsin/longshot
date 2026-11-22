@@ -1595,6 +1595,49 @@ def ship_state_list(out):
     print("the shipped pipeline state list: %d pipelines" % len(recs), flush=True)
 
 
+def ship_system_mods(out):
+    """The system mods (assets/modding/system/<name>/: script mods that ship with Longshot, assets/modding/docs/system-mods.md) into the game
+    folder's system_mods/, exactly as nx2/system_mods.py lists their files: the game trusts one only when its files hash to
+    what this build compiled in (host/modapi/system_mods.h), so the folder holds the checkout's copy and nothing else. Tools
+    without assets/modding/system (an older builder's): the folder is left as it is"""
+    import system_mods
+    if not os.path.isdir(os.path.join(ROOT, system_mods.SOURCE)):
+        return
+    n = system_mods.install(ROOT, out)
+    print("the system mods: %d installed in %s" % (n, os.path.join(out, system_mods.INSTALLED)), flush=True)
+
+
+def ship_sdk(out, tag=""):
+    """(longshot) The game folder's sdk/ (nx2/sdk.py): the modding docs, the examples, the API's types, the mod tools
+    `longshot mod` runs (host/modtool/) and the new mod's template, so a player's build is all a mod author or their coding
+    agent needs (assets/modding/docs/agents.md). It is made of assets/modding/ alone. Tools without its docs or its template
+    (an older builder's): the folder is left as it is. Returns the SDK's version, for longshot_version.txt's sdk= line, or None"""
+    import sdk
+    modding = os.path.join(ROOT, "assets", "modding")
+    if not os.path.isdir(os.path.join(modding, "docs")) or not os.path.isdir(os.path.join(modding, "templates")):
+        print("the SDK was left out: these tools have no assets/modding/docs or assets/modding/templates", flush=True)
+        return None
+    version = tag or "checkout"
+    n = sdk.install(ROOT, out, version, mods_api_version() or "")
+    print("the SDK: %d files in %s" % (n, os.path.join(out, sdk.SDK)), flush=True)
+    return version
+
+
+def prefill_ts(out, work):
+    """(longshot) The installed mods' TypeScript compiled into the game folder's modcache/js/ now (nx2/mod_ts.py, with the
+    game's own compiler), so their first start compiles nothing. Never stops the build: without it the game compiles them
+    at that start"""
+    import mod_ts
+    try:
+        made, there, failed = mod_ts.prefill(out, os.path.join(work, "mod_ts"))
+    except (OSError, subprocess.SubprocessError, ValueError) as e:
+        print("TypeScript modules: not compiled now (%s): the game compiles them at its first start" % e, flush=True)
+        return
+    if made or there or failed:
+        print("TypeScript modules: %d compiled into modcache/js/, %d there already%s" % (
+            made, there, ", %d that do not compile (the game says why)" % failed if failed else ""), flush=True)
+
+
 # (the builders read this line's start: the step was skipped or failed, and the shaders' row says so instead of a check mark)
 NOT_PREPARED = "the shaders were not prepared now"
 # (a run that prints nothing this long is stopped. Not its whole length: that is 25 minutes on some AMD GPUs, and the driver's own
@@ -2148,9 +2191,14 @@ COMPILE_ONLY_ENV = ("RX_HOT_OPT", "RX_PGO", "RX_VK_PGO", "RX_VK_PGO_FILE", "RX_A
 # tests/test_lift_cache.py checks that every variable the lift's sources read is one of these, a path, or in LIFT_ENV_NOT_OUTPUT
 LIFT_ENV_PREFIXES = ("A64_", "SUYU_RECOMP_")
 # (OOT_EXEFS_PATCHES_SHA1: the mods' ExeFS patches, nx2/exefs_patches.py: the lift writes them into main before it translates it,
-# so their list's hash is in the key; the list itself is a file in the work folder, named by OOT_EXEFS_PATCHES)
-LIFT_ENV_NAMES = ("RX_TARGET", "OOT_EXEFS_PATCHES_SHA1")   # (RX_TARGET, toolchain.py: the target the emitter and its tables are made for)
-LIFT_PATH_ENV = ("OOT_WORK", "OOT_EXEFS", "OOT_ROMFS", "OOT_DUMP", "A64_HOT_FUNCS", "OOT_EXEFS_PATCHES")
+# so their list's hash is in the key; the list itself is a file in the work folder, named by OOT_EXEFS_PATCHES.
+# OOT_EXEFS_MODULES_SHA1 likewise: the mods' code modules, nx2/exefs_modules.py, which the lift loads after the game's own; the
+# key is their bytes and order (exefs_modules.modules_key: no mod's name or note), and the JSON is a file in the work folder,
+# named by OOT_EXEFS_MODULES. OOT_MOD_SITES_SHA1: the mods' own hook sites, the unsafe tier (nx2/mod_sites.py: the taken mods'
+# ids, hashes and tables), the JSON named by OOT_MOD_SITES)
+LIFT_ENV_NAMES = ("RX_TARGET", "OOT_EXEFS_PATCHES_SHA1", "OOT_EXEFS_MODULES_SHA1", "OOT_MOD_SITES_SHA1")   # (RX_TARGET, toolchain.py: the target the emitter and its tables are made for)
+LIFT_PATH_ENV = ("OOT_WORK", "OOT_EXEFS", "OOT_ROMFS", "OOT_DUMP", "A64_HOT_FUNCS", "OOT_EXEFS_PATCHES", "OOT_EXEFS_MODULES",
+                 "OOT_MOD_SITES")
 LIFT_ENV_NOT_OUTPUT = {   # (read by the lift's sources, and no change to what it writes)
     "LONGSHOT_LIFT_JOBS": "how many processes", "LONGSHOT_JOBS": "how many processes (nx2/build_jobs.py)", "LONGSHOT_LIFT_NO_FORK": "how they are started", "RX_JOBS": "how many processes",
     "EMSDK": "where the compiler is", "LONGSHOT_MINGW": "where the compiler is",
@@ -2159,6 +2207,7 @@ LIFT_ENV_NOT_OUTPUT = {   # (read by the lift's sources, and no change to what i
     "HOS_FMA_FAST": "the game's runtime (nx2/fma_soft.h, read by the generated C at play)",
     "HOS_MODS": "where make_game.py finds the mods (exefs_patches.collect); the lift reads the patches' list, whose hash is in the key",
     "HOS_OPTIONS_FILE": "where make_game.py finds mods.json (exefs_patches.list_file); the lift reads the patches' list, whose hash is in the key",
+    "LONGSHOT_PATCH_SWITCH": "which mods are switches (exefs_switch.plan, in make_game.py before the lift); the plan is in the patches' list, whose hash is in the key",
 }
 
 
@@ -2168,6 +2217,10 @@ def lift_reads_env(name):
             and name not in COMPILE_ONLY_ENV)
 
 
+# (the mods' switches this build's game reads, for the launcher: longshot_version.txt's mods_switches= line. HOS_MODS_LIST
+# names the instance's mods.json, HOS_NO_MODS=1 is its Safe start (host/mods.c); a folder whose stamp lacks the line is from
+# tools before them. tests/test_mods_list.py checks each is read there)
+MODS_SWITCHES = ("HOS_MODS_LIST", "HOS_NO_MODS")
 LIFT_SCRIPTS = ("lift.py", "split_hot.py")   # (in nx2/: the two steps of the lift)
 LIFT_DATA = (".c", ".h", ".cpp", ".hpp", ".txt", ".json")
 
@@ -2224,7 +2277,9 @@ SOURCE_MARKS = {"__file__", "__doc__", "__loader__", "__spec__", "__code__", "in
                 "_getframe", "f_lineno", "f_code", "co_firstlineno", "co_lines", "co_positions", "co_lnotab"}
 MARKS_NOT_OUTPUT = {   # (per lift module, the SOURCE_MARKS it names that do not reach another module's text)
     "nx2/exefs_patches.py": {"__doc__"},   # (its command line's description)
+    "nx2/exefs_modules.py": {"__doc__"},   # (its command line's description)
     "nx2/hooks.py": {"__doc__"},   # (its command line's description: main.__doc__)
+    "nx2/mod_sites.py": {"__doc__"},   # (its command line's description: main.__doc__)
     "nx2/long_paths.py": {"inspect", "__doc__", "__file__"},   # (inspect.signature and __doc__: which calls it wraps and the
                                                                # wrappers' help; os.__file__, a module's __file__: stdlib or not)
     "nx2/oot_patches.py": {"__file__"},   # (mentioned_addresses reads its own text, which is hashed whole: _uses_own_file)
@@ -2782,6 +2837,9 @@ def parse_args():
                    help="the user folder the game is started with (the launcher's, the game's own --user): mods.json there says "
                         "which mods' ExeFS patches go in and in which order. Not given: where the game last read its list "
                         "(the game folder's modcache/mods_json.txt), else mods.json in the game folder")
+    p.add_argument("--mods", metavar="FILE",
+                   help="the mods.json whose order and switches say which mods' ExeFS patches go in (the launcher's list for an "
+                        "instance, which it names to the game with HOS_MODS_LIST); ahead of --user. Not given: as --user says")
     p.add_argument("--no-prepare-shaders", action="store_true",
                    help="leave the shaders' preparation to the game's first start (the builder's \"Prepare shaders now\" unticked)")
     p.add_argument("--compile-shaders", choices=tuple(COMPILE_LEVELS),
@@ -3017,6 +3075,61 @@ def end_stale_games(folders):
             k32.CloseHandle(h)
     return sorted(visible)
 
+
+def mods_api_version(root=None):
+    """The script mods' API version the game is built with, "major.minor" (host/modapi/longshot_api.h's LSAPI_VERSION,
+    generated from modapi/schema/api.toml), or None when the header is not there"""
+    path = os.path.join(root or ROOT, "host", "modapi", "longshot_api.h")
+    try:
+        with open(path, encoding="utf-8") as f:
+            for line in f:
+                m = re.match(r'#define LSAPI_VERSION "(\d+\.\d+)"\s*$', line)
+                if m:
+                    return m.group(1)
+    except OSError:
+        return None
+    return None
+
+def system_mods_trust(root=None):
+    """The system mods' trust table this game is built with, [(name, sha256, flags)] in its order: host/modapi/system_mods.h's
+    modrt_system_mods, generated by modapi/generate.py from assets/modding/system/ (nx2/system_mods.py tree_hash) and compiled into
+    the game (host/modapi/system.c trusts <game>/system_mods/<name>/ only when its files hash to it). flags: its
+    MODRT_SYSTEM_* bits (1 on unless switched off, 2 loads with no mod of the player's too, 4 required; 8 reserved,
+    never reused: it was "with-presence", gone 2026-11-20); a row's last field, its legacySwitch, is not in the table this
+    gives (the launcher reads it from the installed mod.json's "system"). None when the header
+    is not there or its rows are not MODRT_SYSTEM_MODS of them"""
+    path = os.path.join(root or ROOT, "host", "modapi", "system_mods.h")
+    try:
+        with open(path, encoding="utf-8") as f:
+            text = f.read()
+    except OSError:
+        return None
+    count = re.search(r"^#define MODRT_SYSTEM_MODS (\d+)\s*$", text, re.M)
+    at = text.find("modrt_system_mods[")
+    if not count or at < 0:
+        return None
+    rows = [(m.group(1), m.group(2), int(m.group(3))) for m in re.finditer(
+        r'^\s*\{"([a-z0-9][a-z0-9._-]{0,63})", "([0-9a-f]{64})", (\d+)u, (?:0|"[a-z0-9_]{1,64}")\},', text[at:], re.M)]
+    return rows if len(rows) == int(count.group(1)) else None
+
+
+def ts_compiler(work, fetch_only=False):
+    """(longshot) The game's TypeScript compiler, liblongshot_ts.a, for this build (nx2/ts_compiler.py): first, before the
+    game is read, the pinned Rust fetched when the archive must be built (an offline PC is told before the long part);
+    then, at the compile, the archive found or built (about a minute or two), handed to nx2/build.py as LONGSHOT_TS_A so it
+    is built once. A build that cannot have one stops, saying what is missing and what to do: a game without it is one
+    whose TypeScript mods, the built-in Discord one too, do not start. LONGSHOT_TS_A=none builds that game anyway, warned"""
+    if not LINUX and not _toolchain.mingw():   # (the MSVC route: nx2/build.py says it links none)
+        return
+    import ts_compiler as tsc
+    try:
+        lib = tsc.for_build("linux" if LINUX else "windows", work, fetch_only=fetch_only)
+    except SystemExit as e:
+        fail(e.code if isinstance(e.code, str) else "The game's TypeScript compiler could not be had (the lines above say why).")
+    if not fetch_only:
+        os.environ["LONGSHOT_TS_A"] = lib or "none"
+
+
 def main(a=None):
     if a is None:
         a = parse_args()
@@ -3077,6 +3190,7 @@ def main(a=None):
     romfs = os.path.join(out, "romfs")
 
     remaining_assets = None
+    ts_compiler(work, fetch_only=True)   # (before the game is read: the Rust its compiler needs, when it is to be built)
     say("stage", "read", "Reading your game files")
     clear_folder(exefs)
     kept = os.path.join(out, ".longshot_exefs")   # (the game's code as read, kept in the folder: what an update builds from again)
@@ -3203,18 +3317,34 @@ def main(a=None):
         env["RX_VK_PGO"] = vk_profile
 
     # (hookshot) the mods' ExeFS patches (nx2/exefs_patches.py): the lift writes them into main before it translates it, so they
-    # are part of its key; none (no mods, or none with ExeFS patches for this version): the lift and its key as without mods
+    # are part of its key, by the bytes it applies (a renamed mod keeps the translation); none (no mods, or none with ExeFS patches
+    # for this version that change a byte): the lift and its key as without mods
     import exefs_patches
-    patch_files = exefs_patches.collect(exefs, out, user=getattr(a, "user", None))   # (mods.json: exefs_patches.list_file)
-    patches_json = os.path.join(work, "exefs_patches.json")
-    if any(f["kind"] in ("code", "data") for f in patch_files):
-        with open(patches_json, "w", encoding="utf-8") as f:
-            json.dump(patch_files, f)
-        env[exefs_patches.ENV] = patches_json
-        with open(patches_json, "rb") as f:
-            env[exefs_patches.ENV + "_SHA1"] = hashlib.sha1(f.read(), usedforsecurity=False).hexdigest()
-    elif os.path.exists(patches_json):
-        os.remove(patches_json)
+    patch_files = exefs_patches.collect(exefs, out, user=getattr(a, "user", None),   # (mods.json: exefs_patches.list_file)
+                                        mods=getattr(a, "mods", None))
+    # (the key follows the bytes put into the game (bytes_key), not the mods that are off, left out or not accepted, nor
+    # mods.json, where the player's acceptance is kept)
+    env.update(exefs_patches.lift_env(patch_files, os.path.join(work, "exefs_patches.json")))
+    # (longshot) the mods' code modules (nx2/exefs_modules.py): the lift loads them after the game's own, so they are part of its
+    # key the same way; they are listed with the patch files (a line a file, kind "module")
+    import exefs_modules
+    module_files = exefs_modules.collect(exefs, out, work, user=getattr(a, "user", None),   # (the list and the acceptance
+                                         mods=getattr(a, "mods", None))                     # collect read above)
+    modules_json = os.path.join(work, "exefs_modules.json")
+    if any(f["kind"] == "module" for f in module_files):
+        with open(modules_json, "w", encoding="utf-8") as f:   # (those built in only: another file's change is no new lift)
+            json.dump([m for m in module_files if m["kind"] == "module"], f)
+        env[exefs_modules.ENV] = modules_json
+        env[exefs_modules.ENV + "_SHA1"] = exefs_modules.modules_key(module_files)   # (their bytes and order, no names)
+    elif os.path.exists(modules_json):
+        os.remove(modules_json)
+    patch_files = patch_files + module_files
+    # (longshot, M11) the mods' own hook sites, the unsafe tier (nx2/mod_sites.py): a manifest mod's sites.toml, taken as the
+    # player accepted it, resolved and placed by the lift after the game's own sites; their key is their ids, hashes and tables.
+    # None taken: no file, no key, the lift as without them
+    import mod_sites
+    site_mods = mod_sites.collect(out, user=getattr(a, "user", None), mods=getattr(a, "mods", None))
+    env.update(mod_sites.lift_env(site_mods, os.path.join(work, "mod_sites.json")))
     built_list = os.path.join(work, "exefs_patches.txt")   # (put in the game folder once the build is in: below)
     if patch_files:
         exefs_patches.write_list(patch_files, built_list)
@@ -3226,6 +3356,17 @@ def main(a=None):
     # rebuild after a change to host/ alone skips the minutes of the lift)
     key = lift_key(exefs, work, env)
     gen_dir = os.path.join(work, "sa", "gen")
+    # (longshot) the lift's key holds no mod's state, so profiles and switched mods share a translation (nx2/exefs_switch.py). The
+    # one exception: a switch the kept translation built in for good (a third mod on one function, or a version that would stop
+    # at code that is no function) is in its code as its mod was then. Switched since, the game is translated again
+    import exefs_switch
+    rebuilt = exefs_switch.rebuilt_for(gen_dir, patch_files)
+    for mod, was in rebuilt:
+        print("exefs: %s: the translation has its code built in for good as %s, and it is %s now: the game is translated again"
+              % (mod, "on" if was else "off", "off" if was else "on"), flush=True)
+    if rebuilt:
+        with contextlib.suppress(FileNotFoundError):
+            os.remove(os.path.join(gen_dir, LIFT_KEY))
     # (a lifted file cut short, "g_module_b" where g_module_base was, stops the compile at every try. Before the compile
     # every one must end as a function does: one that does not is translated again, once; a second time says what to check)
     kept_lift = []   # (build.py's --kept-lift: the lift skipped, its objects by the kept list)
@@ -3265,7 +3406,9 @@ def main(a=None):
                 # boundaries and hot pieces too, so its key is taken again after it)
                 lifts = _lift_store.root()
                 share = lift_share_key(exefs, work, out, env) if lifts else None
-                if share and _lift_store.restore(lifts, share, work, bad=lambda: lifted_cut_short(gen_dir)):
+                # (a copy whose switches built in for good are in another state than the mods now: not taken, as above)
+                if share and _lift_store.restore(lifts, share, work, bad=lambda: lifted_cut_short(gen_dir) or
+                                                 exefs_switch.rebuilt_for(gen_dir, patch_files)):
                     print("the game was translated with these tools in another work folder: its translation is copied (%s)" %
                           os.path.join(lifts, share), flush=True)
                     key = lift_key(exefs, work, env)
@@ -3319,6 +3462,7 @@ def main(a=None):
     run_files, plan = {}, [0, 0]
     say("stage", "compile", "Compiling")
     compile_started = time.time()
+    ts_compiler(work)   # (the game's TypeScript compiler, built now when it must be: nx2/build.py links it)
     done = {"n": 0.0, "of": 1.0}
     # (the progress by each file's share of the compile time, not by the count of files: the build takes the biggest first, and
     # the 515 small files were 89% of the count and 10% of the time, so 45 of 579 files read as 8% when it was ~45%, and the
@@ -3471,6 +3615,21 @@ def main(a=None):
         shutil.copyfile(os.path.join(work, "exefs_patches.txt"), patch_list)
     elif os.path.exists(patch_list):
         os.remove(patch_list)
+    # (longshot, M11) which of the mods' own sites this game was built with (host/modapi/hooks.c reads it): the lift's list, with
+    # the mods it was not given (not accepted, no hooks.unsafe) added; none with sites: no list
+    site_list = os.path.join(out, mod_sites.LIST_NAME)
+    lifted_list = os.path.join(work, "sa", "image", mod_sites.LIST_NAME)
+    if any(m["take"] for m in site_mods) and os.path.exists(lifted_list):
+        shutil.copyfile(lifted_list, site_list)
+    elif os.path.exists(site_list):
+        os.remove(site_list)
+    if site_mods:
+        mod_sites.add_left(site_list, site_mods)
+    # (longshot, M11) native source mods (nx2/native_mods.py): each taken mod's native/ compiled with the game's compiler into a
+    # library of its own beside the game, never into the game (a native change compiles that mod alone); one that fails is
+    # left out with the compiler's first lines, the rest go on. native_mods.txt says what (host/modapi/native.c reads it)
+    import native_mods
+    native_mods.build(out, game_dir, work, user=getattr(a, "user", None), mods=getattr(a, "mods", None))
     if fsr_wanted(a, out) and getattr(a, "fetch_fsr_runtime", False):
         place_fsr_runtime(out)
     if getattr(a, "fetch_xess_runtime", False):
@@ -3509,6 +3668,8 @@ def main(a=None):
         copy_writable(icon, os.path.join(out, "longshot.png"))   # (a second build overwrites the first's)
     seed_pipelines(out)
     ship_state_list(out)
+    ship_system_mods(out)
+    prefill_ts(out, work)
     language = os.path.join(out, "language.txt")   # (the same text as host/nn_applet.c writes)
     with open(language, "w", encoding="utf-8", newline="\n") as f:
         f.write("# The game's language. Change the line below to one of the codes listed here, save, and start the game again.\n\n%s\n\n" % a.language)
@@ -3522,9 +3683,12 @@ def main(a=None):
                 tag = f.readline().strip()
             if tag:
                 break
+    sdk_version = ship_sdk(out, tag)   # (the SDK: docs, types, examples, tools; its version for the sdk= line)
     if tag:
         with open(os.path.join(out, "longshot_version.txt"), "w", encoding="utf-8", newline="\n") as f:
             f.write("version=%s\n" % tag)
+            if sdk_version:   # (the SDK in sdk/ and its version: `longshot mod where`, the launcher)
+                f.write("sdk=%s\n" % sdk_version)
             # (packaged tools (a tag comes from their VERSION or version.txt; a checkout has neither): their sources'
             # fingerprint, as the game's first log line names it. The crash report's release flag (host/hos_crash_dialog.c) wants
             # the two equal and a release's version, so a checkout's build, or a log from another build of the folder, is not a
@@ -3533,6 +3697,19 @@ def main(a=None):
             f.write("source=%s\n" % _version.fingerprint(ROOT))
             if os.environ.get("LONGSHOT_BUILDER_EXE"):
                 f.write("builder=%s\n" % os.environ["LONGSHOT_BUILDER_EXE"])
+            # (beside mods_switches=: the script API this game runs, major.minor: the launcher skips a mod written for another,
+            # which the game would turn off (docs/dev/reference/mods.md). From the generated header the game is built with, so
+            # it is the API compiled in)
+            api = mods_api_version()
+            if api:
+                f.write("mods_api=%s\n" % api)
+            f.write("mods_switches=%s\n" % ",".join(MODS_SWITCHES))   # (what the launcher may set for this folder's game)
+            # (the system mods this game trusts, as it trusts them: each one's name, the tree hash of its installed folder
+            # system_mods/<name>/ and its MODRT_SYSTEM_* flags, from the table compiled in (docs/dev/reference/mods.md). The
+            # launcher checks the folder by it: a game with no system mod has the line, empty)
+            trust = system_mods_trust()
+            if trust is not None:
+                f.write("system_mods=%s\n" % ",".join("%s:%s:%d" % row for row in trust))
             # (where the crash window's Report automatically posts the report: the game sends it itself, with the system's
             # curl (host/hos_crash_dialog.c). Left out of nx2/addresses.ini: no Send)
             import addresses as _addresses

@@ -27,6 +27,25 @@ APPDIR=$B/AppDir
 # describe --long, which is on no channel: the launcher installs only released versions, docs/dev/reference/releases.md)
 VERSION=${LONGSHOT_VERSION:-$(git describe --tags --long --always --match "v[0-9]*" 2>/dev/null || echo dev)}
 PY=$DEPS/python/bin/python3
+# ---- the game's TypeScript compiler, which every image carries: checked first, before anything slow ----
+# (liblongshot_ts.a for Linux, named by LONGSHOT_TS_A, else the checkout's own build of it (scripts/longshot_ts.py build
+# --target linux). A player's build links it into the game (nx2/build.py ts_library); a game without it starts no TypeScript
+# mod, the built-in Discord one neither, so no image is made without it. LONGSHOT_TS_A=none makes one anyway, whose game runs
+# JavaScript mods only: a local try, never a release)
+if [ -z "${LONGSHOT_TS_A:-}" ] && [ -f host/ts/lib/linux/liblongshot_ts.a ]; then
+    LONGSHOT_TS_A=$PWD/host/ts/lib/linux/liblongshot_ts.a
+fi
+if [ -z "${LONGSHOT_TS_A:-}" ]; then
+    echo "error: no LONGSHOT_TS_A, the game's TypeScript compiler (liblongshot_ts.a): python3 -I scripts/longshot_ts.py build" \
+         "--target linux makes it (LONGSHOT_TS_A=none: an image whose game runs JavaScript mods only)" >&2
+    exit 1
+elif [ "$LONGSHOT_TS_A" = none ]; then
+    echo "warning: LONGSHOT_TS_A=none: this image's game runs JavaScript mods only, no TypeScript one" >&2
+elif ! python3 -I scripts/longshot_ts.py check --target linux "$LONGSHOT_TS_A" >&2; then
+    echo "error: LONGSHOT_TS_A=$LONGSHOT_TS_A is not a usable liblongshot_ts.a for Linux" >&2
+    exit 1
+fi
+# ---- end of the compiler's check ----
 # ---- the build tools, tools.lock's linux-x64 lines, at their places under $TOOLS (as in an installed builder) ----
 TOOLS=${TOOLS:-$B/tools}
 "$PY" -I scripts/tools.py install "$TOOLS" --system linux-x64 --cache "${TOOLS_CACHE:-$B/tools-cache}"
@@ -48,7 +67,11 @@ T=$APPDIR/usr/share/longshot
 
 # ---- the tools (the sources the player's build compiles, and the scripts) ----
 # (host/ with the hook site tables, host/game/sites/<build id>/sites.toml, which the lift reads: nx2/hooks.py)
+# (assets/ with assets/modding/: the system mods every build installs into the game folder, nx2/make_game.py
+# ship_system_mods, and the modding docs, the examples, the API's types, mod-tools and the new mod's template that the
+# game folder's sdk/ is made of, ship_sdk over nx2/sdk.py; never their node_modules)
 cp -a nx2 host scripts LICENSE README.md assets tools.lock "$T/"
+rm -rf "$T"/assets/modding/*/*/node_modules
 printf '%s
 ' "$VERSION" > "$T/VERSION"   # (no git history in here: nx2/version.py reads the release name from it)
 mkdir -p "$T/builder" "$T/gpu/render" "$T/gpu/vk" "$T/third_party"
@@ -61,6 +84,13 @@ for h in $(grep -rhoE 'gpu/vk/[A-Za-z0-9_/]+[.]h' host | sort -u); do if [ -f "$
 mkdir -p "$T/third_party/renhdrum/include"
 cp third_party/renhdrum/include/renhdrum.h "$T/third_party/renhdrum/include/"
 cp -a third_party/opus "$T/third_party/"
+# (miniz, QuickJS-ng, stb_vorbis and bc7enc, which every player's build compiles too: the mods' package reader
+# (host/mod_archive.c), the script mods' runtime (host/modapi/), their sounds' Ogg Vorbis decoder (host/modapi/audio_mix.c)
+# and their images' BC7 encoder (host/bntx_write.c); each folder carries its licence and PROVENANCE.md.
+# tests/test_appimage_third_party.py checks that every folder nx2/build.py reads is carried)
+cp -a third_party/miniz third_party/quickjs-ng third_party/stb_vorbis third_party/bc7enc "$T/third_party/"
+# (oxc's runtime helper the game provides to compiled TypeScript, which host/modapi/ts.c embeds: its licence with it)
+cp -a third_party/oxc-runtime "$T/third_party/"
 # (RenHDrum, which some controllers' vibration plays through (host/rumble_renhdrum.c): renhdrum.so, built by the workflow
 # (scripts/renhdrum.py build --target linux) and named by RENHDRUM_SO; a player's build puts it beside the game. Without it
 # every controller keeps its motors or its own HD rumble)
@@ -71,13 +101,22 @@ if [ -n "${RENHDRUM_SO:-}" ]; then
        third_party/renhdrum/PROVENANCE.md "$T/licenses/renhdrum/"
     cp third_party/opus/COPYING "$T/licenses/renhdrum/opus-COPYING"   # (libopus, built into it since RenHDrum 0.5)
 fi
+# (the game's TypeScript compiler, longshot_ts (host/modapi/ts.c): liblongshot_ts.a, built by the workflow
+# (scripts/longshot_ts.py build --target linux) and named by LONGSHOT_TS_A, which a player's build links into the game
+# (nx2/build.py ts_library), checked at the start. Its crates' licences go with it; the crates themselves
+# (third_party/oxc/vendor) stay out. LONGSHOT_TS_A=none: none, and the game runs JavaScript mods only)
+if [ -n "${LONGSHOT_TS_A:-}" ] && [ "$LONGSHOT_TS_A" != none ]; then
+    mkdir -p "$T/host/ts/lib/linux"
+    cp "$LONGSHOT_TS_A" "$T/host/ts/lib/linux/liblongshot_ts.a"
+    python3 -I scripts/longshot_ts.py licences "$T/licenses/oxc"
+fi
 cp -a third_party/kenney_input "$T/third_party/"
 cp -a third_party/kenney_input_keyboard "$T/third_party/"
 # (the Vulkan back end's sources, which every player's build compiles (nx2/build.py); for NVIDIA DLSS when ticked in the
 # builder, with LONGSHOT_NGX_SDK from scripts/fetch.py dlss, which scripts/ above carries. assets/ above carries its play
 # profile and the hot list, assets/profiles/)
 cp -a gpu/vk gpu/compat gpu/third_party "$T/gpu/"
-cp -a third_party/imgui third_party/zstd third_party/fonts "$T/third_party/"
+cp -a third_party/imgui third_party/zstd third_party/fonts third_party/bcdec "$T/third_party/"   # (bcdec: gpu/vk/texture_decode.cpp)
 cp -a third_party/reshade_fx third_party/stb_image "$T/third_party/"
 # (AMD FSR 4, when chosen: AMD's MIT FSR API headers, which the player's Vulkan back end builds with (make_game.py --fsr,
 # nx2/build.py). AMD's runtime is not among them: on Linux the player's own amd_fidelityfx_upscaler_vk.so, the readme)
@@ -102,9 +141,10 @@ find "$T" -name __pycache__ -prune -exec rm -rf {} +
 # ---- what it starts with: its Python (the tools' download, nx2/make_game.py) ----
 cp -a "$DEPS/python" "$APPDIR/usr/python"
 # ---- the licences of the third-party parts compiled into longshot_vk.so (tests/test_appimage_licenses.py) ----
-mkdir -p "$T/licenses/imgui" "$T/licenses/zstd" "$T/licenses/libertinus" "$T/licenses/fidelityfx" "$T/licenses/fidelityfx-sdk"
+mkdir -p "$T/licenses/imgui" "$T/licenses/zstd" "$T/licenses/libertinus" "$T/licenses/fidelityfx" "$T/licenses/fidelityfx-sdk" "$T/licenses/bcdec"
 cp third_party/imgui/LICENSE.txt third_party/imgui/PROVENANCE.md "$T/licenses/imgui/"
 cp third_party/zstd/LICENSE third_party/zstd/PROVENANCE.md "$T/licenses/zstd/"
+cp third_party/bcdec/LICENSE third_party/bcdec/PROVENANCE.md "$T/licenses/bcdec/"   # (the upscale runner's pictures' BC decoder)
 cp third_party/fonts/libertinus/OFL.txt third_party/fonts/PROVENANCE.md "$T/licenses/libertinus/"
 cp third_party/fidelityfx/LICENSE.md third_party/fidelityfx/PROVENANCE.md "$T/licenses/fidelityfx/"   # (with AMD FSR 4)
 # (AMD's FidelityFX SDK shaders, compiled into gpu/vk/shaders' FSR 3.1 headers that every build has: scripts/shaders.py fsr3)

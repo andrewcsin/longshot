@@ -84,6 +84,15 @@ static uint32_t recomp_load32(Ctx *c, uint64_t a) {
 }
 static void a64_vset64(void *v, uint64_t bits) { memcpy(v, &bits, 8); memset((char *)v + 8, 0, 8); }
 int rx_option(int id, int otherwise) { CHECK(id == HOS_OPT_FOV && otherwise == 100); return menu; }
+/* (host/game/camera.h: a script mod's camera. Off unless a check turns it on; an override's angle in radians) */
+static int cam_active;
+static float cam_fov, cam_seen;
+static int game_camera_active(void) { return cam_active; }
+static int game_camera_fov_hook(float *angle) {
+    cam_seen = *angle;
+    if (cam_fov > 0) { *angle = cam_fov; return 1; }
+    return 0;
+}
 '''
 
 MAIN = r'''
@@ -157,6 +166,16 @@ int main(void) {
     put64(manager + 40, 0); unchanged(1.0f); setup();
     put64(cameras, 0); unchanged(1.0f); setup();
     c = input(1.0f); c.x[19] = 0; Ctx before = c; site(&c); CHECK(!memcmp(&c, &before, sizeof c));
+
+    /* A script mod's camera: with the menu at 100% the angle is still seen (camera.state's fov) and kept; an override's
+       angle takes its place, after the menu's scale; another view or an event keeps its own */
+    menu = 100; cam_active = 1; cam_fov = 0; cam_seen = 0;
+    unchanged(1.0f); CHECK(near(cam_seen, 1.0f));
+    cam_fov = 0.7f; c = input(1.0f); site(&c); CHECK(near(output(&c), 0.7f));
+    menu = 150; c = input(1.0f); site(&c); CHECK(near(output(&c), 0.7f) && near(cam_seen, 1.5f));
+    menu = 100; put64(events + 104, 1); unchanged(1.0f); setup();
+    put64(main_camera + 120, view + 0x100); unchanged(1.0f); setup();
+    cam_active = 0; cam_fov = 0; reads = 0; unchanged(1.0f); CHECK(reads == 0);   /* (no mod: nothing read at 100%) */
     puts("PASS: live FOV, original reset, zoom, view ownership, events, bounds and register preservation");
     return 0;
 }

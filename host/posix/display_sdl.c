@@ -87,6 +87,14 @@ static void pointer_update(uint32_t pressed, int wheel) {
     hos_sdl_mouse_position(&x, &y);
     pointer_publish_at(x, y, pressed, wheel);
 }
+/* (longshot) the script mods' windows on the screen (WM_APP + 13, gpu/vk/vk_api.h MKWVK_UI_RECT_MSG): a click on one while no
+   menu has the mouse is the renderer's (it focuses that window), not a capture */
+static HosUiRects ui_rects;
+static int mod_window_at(float x, float y) {
+    int ww = 0, wh = 0;
+    hos_sdl_window_size(window, &ww, &wh);
+    return hos_ui_rects_hit(&ui_rects, x, y, ww, wh);
+}
 static uint32_t sdl_button_bit(int b) { return b == 1 ? HOS_MOUSE_LEFT : b == 3 ? HOS_MOUSE_RIGHT : b == 2 ? HOS_MOUSE_MIDDLE : 0; }
 
 /* ---- keys: SDL's scancodes (USB HID usages) as Windows' virtual keys ---- */
@@ -119,7 +127,12 @@ static void keys_update(void) {
         const uint32_t b = hos_sdl_mouse_buttons();
         v[VK_LBUTTON] = (b & 1) != 0, v[VK_MBUTTON] = (b & 2) != 0, v[VK_RBUTTON] = (b & 4) != 0;
     }
-    for (int i = 0; i < 256; i++) hos_posix_keys[i] = v[i];
+    /* (a key going down is a press for the renderer, as Windows' WM_KEYDOWN notes it: host/rx_backend.c) */
+    void hos_vk_note_key_press(unsigned key);
+    for (int i = 0; i < 256; i++) {
+        if (v[i] && !hos_posix_keys[i]) hos_vk_note_key_press((unsigned)i);
+        hos_posix_keys[i] = v[i];
+    }
 }
 
 /* ---- (longshot) typed text, for the Insert menu's text field that has the keyboard (MkwVkHost.take_text): SDL's text input on
@@ -239,7 +252,8 @@ static volatile int restart_asked;           /* (the Insert menu's Restart now: 
 static volatile int close_asked;             /* (the Insert menu's Quit: likewise, without the relaunch) */
 
 /* PostMessageA to the window (host/posix/win32_posix.c): WM_APP + 7, the Insert menu's Fullscreen row, WM_APP + 8 the
-   menu opened or closed, WM_APP + 9 its Restart now, WM_CLOSE its Quit (host/display.c's) */
+   menu opened or closed (or a mod's window took or gave back the mouse), WM_APP + 9 its Restart now, WM_APP + 13 the
+   mods' windows on the screen, WM_CLOSE its Quit (host/display.c's) */
 __attribute__((visibility("default"))) void hos_posix_post_message(uint32_t msg, uintptr_t wp, intptr_t lp) {
     if (msg == WM_APP + 7) __atomic_store_n(&fullscreen_asked, wp ? 1 : 0, __ATOMIC_RELEASE);
     if (msg == WM_APP + 8) {
@@ -247,6 +261,7 @@ __attribute__((visibility("default"))) void hos_posix_post_message(uint32_t msg,
         __atomic_store_n(&menu_asked, !wp ? 0 : 1 + (lp != 0), __ATOMIC_RELEASE);
     }
     if (msg == WM_APP + 9) __atomic_store_n(&restart_asked, 1, __ATOMIC_RELEASE);
+    if (msg == MKWVK_UI_RECT_MSG) hos_ui_rects_set(&ui_rects, wp, lp);
     if (msg == WM_CLOSE) __atomic_store_n(&close_asked, 1, __ATOMIC_RELEASE);
 }
 /* the menu opened: the mouse let go (its capture kept for later); closed: the capture back, if the window still has the focus */
@@ -445,6 +460,8 @@ void hos_display_loop(void) {
                     ptr_in = 1;
                     ptr_held |= sdl_button_bit(e.button);
                     if (menu_open) pointer_publish_at(e.x, e.y, sdl_button_bit(e.button), 0);   /* (the menu's click) */
+                    else if (!mouse_captured && mod_window_at(e.x, e.y))   /* (a mod's window: its click, no capture) */
+                        pointer_publish_at(e.x, e.y, sdl_button_bit(e.button), 0);
                     else if (renderer && !mouse_captured) mouse_capture(1);
                     break;
                 case HOS_SDL_EV_MOUSE_UP:

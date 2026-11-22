@@ -26,7 +26,8 @@ The launcher updates itself the same way. What changed in each version is on
 | Your menu choices and controls (`longshot_options.ini`) | `image.bin` and the shader list |
 | `longshot_env.txt` | `language.txt`, written again with the game's language |
 | Your `mods` folder, and `mods.json` (their order and switches) | `texts`, the game's texts reworded for a PC |
-| | `exefs_patches.txt`, the list of the mods' code patches the build applied |
+| Your mods' own data and settings (`modstore`, beside your saves) | `exefs_patches.txt`, the list of the mods' code patches the build applied |
+| | `system_mods`, the [built-in mods](using-mods.md#built-in-mods) |
 
 The first start after an update prepares the game's shaders again, so it's slower than the next ones.
 
@@ -78,7 +79,11 @@ kept: [privacy](privacy.md).
   each checked by SHA-256. With DLSS on, NVIDIA's DLSS library comes from `github.com/NVIDIA/DLSS`. The game itself
   checks for nothing when it starts.
 - **Your Discord status**, through the Discord app on this PC while it runs: "Playing Longshot", where Link is and the
-  time played. Turn it off with **Gameplay → Discord status**.
+  time played: Longshot's built-in mod **Discord status**. Turn it off on its page in the Mods tab
+  ([the Discord status](using-mods.md#the-discord-status)).
+- **Servers a mod talks to**, only for a script mod you gave that permission ("Can talk to ..."), through a small
+  helper process beside the game; the game itself has no network while a script mod is on
+  ([Permissions](using-mods.md#permissions)).
 - **Performance statistics**, only if you tick **Send performance statistics** in the launcher (off by default): the
   game counts how its frames, hitches and movies went on each map, with Link's position rounded to 100 units, and the
   launcher sends them to the team with your GPU, driver, CPU and OS, but no paths, user name or ID. Unticking it deletes

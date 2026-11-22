@@ -78,7 +78,7 @@ WINDOWS = os.name == "nt"
 # The game's settings for a run, over a fresh options file (the test profile's user folder holds none): no window, sound or
 # controller (the test profile and HOS_NO_SDL); the bridge's input alone; no pacing; the 60 cap with Game speed Per frame,
 # every frame a 60th of a second of game time, so a press of N frames is the same game time on every PC; the smallest
-# output; text at once; no frame generation or Discord; each save request logged (gate 4 needs a save the run wrote). Nothing
+# output; text at once; no frame generation or built-in mods; each save request logged (gate 4 needs a save the run wrote). Nothing
 # here changes what the game does in a frame, only how fast frames come and how big they are.
 BASE_ENV = {
     "HOS_NO_SDL": "1",
@@ -94,7 +94,7 @@ BASE_ENV = {
     "HOS_OUTPUT_RES": "640x360",
     "HOS_RT_POOL_MB": "320",
     "HOS_TEXT_SPEED": "3",
-    "HOS_DISCORD": "0",
+    "HOS_SYSTEM_MODS_OFF": "*",
     "HOS_OOT_TRACE_SAVES": "1",       # (save trace: a line each save request)
     "RX_VK_FRAMEGEN": "0",
 }
@@ -168,19 +168,32 @@ MAX_NOISY_SAVE_BYTES = 64     # (a save file's bytes that differed between two r
 #     HOS_MODS is an empty folder of its own) is REQUIRED, and its lines for mods found are MODS_LOADED;
 #   - every later piece of the mod system says in the log when it starts, with a line that begins with one of RESERVED_LOG's
 #     names ("script runtime: started ...", host/modapi/loader.c; "modcache: wrote ...", "broker: started ...", "texture packs: ..."
-#     of host/texture_packs.c and the renderer's "vk: texture packs: ..."), and none
+#     of host/texture_packs.c and the renderer's "vk: texture packs: ...", the renderer's "vk: screen effects: ..." of
+#     gpu/vk/vk_effects.cpp and "recipes: ..." of host/modapi/recipes.c, the world layer's "mods: gfx world: ..." of
+#     host/modapi/gfx_world.c and the renderer's "vk: mods' world layer: ..." of gpu/vk/vk_world_layer.cpp), and none
 #     may appear;
 #   - the mod system's folder is modcache in the game folder (CACHE_NAMES: host/mods.c's size table and list note, the
 #     unpacked packages of host/modapi/loader.c, the merged-file cache): none in the game folder, the run's user folder or
 #     its working folder;
 #   - the mod system's threads are named lsmod-<what> (15 characters at most, Linux's limit) and its broker process
 #     longshot-broker (RESERVED_THREADS, RESERVED_PROCESSES): neither among the game's threads or children at the run's end,
-#     which must both be read.
+#     which must both be read;
+#   - but for one thread: hot reload's watch, IDLE_THREAD (host/modapi/watch.c), which every game starts, with no mods too
+#     (host/mods.c hot_begin_empty), so that a mod the launcher adds later is found. It is allowed once, and only idle: the
+#     log's WATCH_LOG says it waits on the system's notices (inotify, ReadDirectoryChangesW: blocked in poll() or
+#     WaitForMultipleObjects with no timeout), not "walked every 2 s"; at the run's end it sleeps (/proc's state S) and
+#     has run at most IDLE_MAX_CPU_S of CPU and been switched in at most IDLE_MAX_SWITCHES times (each a wake-up: a notice
+#     of the mods folder or of a file written in mods.json's folder).
 REQUIRED_LOG = (("the mods loader found no mods", re.compile(r"\bmods: none in ")),)
 MODS_LOADED = re.compile(r"\bmods: (\d+ mods from |.+ <- |.+: \d+ RomFS files)")
-RESERVED_LOG = re.compile(r"(?:^|\] |: )(script runtime|mod runtime|modcache|merged files|broker|texture packs): ", re.I)
+RESERVED_LOG = re.compile(r"(?:^|\] |: )(script runtime|mod runtime|modcache|merged files|broker|texture packs|screen effects|"
+                          r"recipes|gfx world|mods' world layer): ", re.I)
 CACHE_NAMES = ("modcache",)
 RESERVED_THREADS = ("lsmod",)
+IDLE_THREAD = "lsmod-watch"
+WATCH_LOG = re.compile(r"\bmods: watching .+ for changes while the game runs \((.*)\)\s*$")
+IDLE_MAX_CPU_S = 0.1        # (its start: one inotify watch on the empty mods folder and one on mods.json's; measured 6 us)
+IDLE_MAX_SWITCHES = 64      # (a few at its start, one a wake-up)
 RESERVED_PROCESSES = ("longshot-broker", "lsmod")
 CACHE_WALK_SKIP = ("romfs", "exefs")   # (the game's own files: large, read-only, never a cache)
 
@@ -494,6 +507,53 @@ def snapshot_saves(folder, run_dir, source):
             "written": written_by_run(files, source)}
 
 
+def thread_state(path):
+    """(Linux) one thread's state at /proc/<pid>/task/<tid>: {state, cpu_s, switches}, each None when it cannot be read"""
+    out = {"state": None, "cpu_s": None, "switches": None}
+    try:
+        with open(os.path.join(path, "stat"), encoding="ascii", errors="replace") as f:
+            fields = f.read().rpartition(")")[2].split()   # (after the name, which may hold spaces: state, ppid, ...)
+        out["state"] = fields[0]
+        out["cpu_s"] = (int(fields[11]) + int(fields[12])) / os.sysconf("SC_CLK_TCK")   # (utime, stime: fields 14, 15)
+    except (OSError, ValueError, IndexError):
+        pass
+    try:
+        with open(os.path.join(path, "status"), encoding="ascii", errors="replace") as f:
+            n = [int(line.split()[1]) for line in f if line.startswith(("voluntary_ctxt_switches", "nonvoluntary_ctxt_switches"))]
+        out["switches"] = sum(n) if len(n) == 2 else None
+    except (OSError, ValueError, IndexError):
+        pass
+    return out
+
+
+def idle_watch(text, ev, v):
+    """Gate 5's one allowed thread, IDLE_THREAD: once, waiting on the system's notices, asleep and all but unused (v: the
+    gate's Verdict)"""
+    named = [n for n in ev.get("threads") or () if n.lower() == IDLE_THREAD]
+    if not named:
+        return
+    if len(named) > 1:
+        v.bad("fail", "%d threads named %s: hot reload's watch is one" % (len(named), IDLE_THREAD))
+    said = [m.group(1) for m in (WATCH_LOG.search(line) for line in text) if m]
+    if not said:
+        v.bad("fail", "a thread %s, and the log does not say how it watches (%s)" % (IDLE_THREAD, WATCH_LOG.pattern))
+    elif any("walked" in s or "notices" not in s for s in said):
+        v.bad("fail", "hot reload's watch walks the folders instead of waiting on the system's notices: %s" % said[0])
+    states = ev.get("idle") or []
+    if len(states) != len(named) or any(None in s.values() for s in states):
+        v.bad("fail", "%s's state, CPU time and switches could not be read: %s" % (IDLE_THREAD, states))
+        return
+    for s in states:
+        if s["state"] != "S":
+            v.bad("fail", "%s is not asleep at the run's end: state %s" % (IDLE_THREAD, s["state"]))
+        if s["cpu_s"] > IDLE_MAX_CPU_S or s["switches"] > IDLE_MAX_SWITCHES:
+            v.bad("fail", "%s is not idle: %.3f s of CPU (at most %g), switched in %d times (at most %d)" % (
+                IDLE_THREAD, s["cpu_s"], IDLE_MAX_CPU_S, s["switches"], IDLE_MAX_SWITCHES))
+    if v.verdict == "pass":
+        v.say("hot reload's watch (%s), the one thread allowed: %s; asleep, %.3f s of CPU, switched in %d times" % (
+            IDLE_THREAD, said[0], states[0]["cpu_s"], states[0]["switches"]))
+
+
 def process_evidence(pid):
     """(Linux) the game's threads by name and its child processes, from /proc: gate 5 reads them. read is False unless every
     live thread's name and children were read (a thread that ended meanwhile is skipped: its children go to the others)"""
@@ -508,7 +568,10 @@ def process_evidence(pid):
     for tid in tids:
         try:
             with open(os.path.join(task, tid, "comm"), encoding="utf-8", errors="replace") as f:
-                out["threads"].append(f.read().strip())
+                name = f.read().strip()
+            out["threads"].append(name)
+            if name == IDLE_THREAD:
+                out.setdefault("idle", []).append(thread_state(os.path.join(task, tid)))
             with open(os.path.join(task, tid, "children"), encoding="ascii") as f:
                 children.update(int(c) for c in f.read().split())
         except (OSError, ValueError) as e:
@@ -1036,8 +1099,9 @@ def nothing_started(result, run_dir):
     elif not ev.get("read"):
         v.bad("fail", "the game's threads and children could not be read: %s" % ev.get("why", "unknown"))
     for name in ev.get("threads") or ():
-        if name.lower().startswith(RESERVED_THREADS):
+        if name.lower().startswith(RESERVED_THREADS) and name.lower() != IDLE_THREAD:
             v.bad("fail", "a mod system thread: %s" % name)
+    idle_watch(text, ev, v)
     for child in ev.get("children") or ():
         name = (child.get("name") or "").lower()
         if name.startswith(RESERVED_PROCESSES):
@@ -1045,8 +1109,9 @@ def nothing_started(result, run_dir):
         else:
             v.say("a child process, not the mod system's: %s (pid %s)" % (child.get("name"), child.get("pid")))
     if v.verdict == "pass":
-        v.lines.insert(0, "the mods loader found none; no runtime, cache or broker line, folder, thread or process "
-                          "(%d threads read)" % len(ev.get("threads") or ()))
+        watch = IDLE_THREAD in [n.lower() for n in ev.get("threads") or ()]
+        v.lines.insert(0, "the mods loader found none; no runtime, cache or broker line, folder, thread%s or process "
+                          "(%d threads read)" % (" (but hot reload's idle watch)" if watch else "", len(ev.get("threads") or ())))
     return v.out()
 
 

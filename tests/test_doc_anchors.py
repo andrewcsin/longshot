@@ -1,6 +1,6 @@
 """Anchors from code to the docs that hold its rules (`// doc: docs/dev/reference/architecture.md#rules-from-mkw`): every
 anchor in our own code (host/, gpu/, nx2/, scripts/, builder/; not eden, sirit or third_party) names a file under docs/
-that exists and, after #, a heading in it (GitHub's anchor for it). The functions that enforce a documented rule keep
+(or the modding docs, assets/modding/docs/) that exists and, after #, a heading in it (GitHub's anchor for it). The functions that enforce a documented rule keep
 theirs: an agent reading one sees where its rule is written before it "simplifies" a capture or a wait away.
 
     python -I -B tests/test_doc_anchors.py
@@ -20,6 +20,9 @@ ANCHOR = re.compile(r"(?://|#)\s*doc: (\S+?)(?:#([^\s)]+))?(?=[\s)]|$)")
 # or definition starts with, the anchor's target)
 RULES = "docs/dev/reference/architecture.md#rules-from-mkw"
 FG_RULES = "docs/dev/reference/architecture.md#frame-generations-presents"
+MODUI_RULES = "docs/dev/reference/architecture.md#mod-ui-in-the-renderer"
+PACK_RULES = "docs/dev/reference/architecture.md#texture-packs-replace-at-upload"
+SANDBOX_RULES = "docs/dev/reference/architecture.md#the-process-sandbox"
 REQUIRED = [
     ("gpu/vk/vk_replay.cpp", "/// A submit on the replay thread: replayed as far", RULES),
     ("gpu/vk/vk_memory.cpp", "// (and the game's pools up to RX_VK_CAPTURE_POOL_MB", RULES),
@@ -34,6 +37,18 @@ REQUIRED = [
     ("gpu/vk/vk_replay.cpp", "/// (longshot) The frame slots present_image uses while frame generation runs", FG_RULES),
     ("gpu/vk/vk_main.cpp", "// (longshot) A fixed frame generation multiplier's set is presented ahead", FG_RULES),
     ("gpu/vk/vk_imgui.cpp", "// (in a window, what a present's copy used is let go this many presents later", FG_RULES),
+    ("host/modapi/ui.c", "const MkwVkUiSnapshot *modui_host_snapshot(void) {", MODUI_RULES),
+    ("gpu/vk/vk_modui.cpp", "void modui_tick() {", MODUI_RULES),
+    ("gpu/vk/vk_texture.cpp", "/// A texture's first whole upload, with a pack on: looked up", PACK_RULES),
+    ("gpu/vk/vk_texture.cpp", "/// A texture's override taken away: the GPU wrote it", PACK_RULES),
+    ("gpu/vk/vk_texture.cpp", "/// The override's view for a sampled view of the whole texture", PACK_RULES),
+    ("gpu/vk/vk_texture.cpp", "/// Whether a pack is on: asked of the host once", PACK_RULES),
+    ("host/hos_main.c", "/* (longshot) the process sandbox (host/sandbox_linux.c): the broker started, then", SANDBOX_RULES),
+    ("host/sandbox_linux.c", "int hos_sandbox_start(int argc, char **argv) {", SANDBOX_RULES),
+    ("host/broker.c", "int hos_broker_launch(const char *game_dir) {", SANDBOX_RULES),
+    ("host/hos_main.c", "/* (longshot) the process sandbox (host/sandbox_windows.c): while a script mod is on, this process", SANDBOX_RULES),
+    ("host/sandbox_windows.c", "int hos_sandbox_start(int argc, char **argv) {", SANDBOX_RULES),
+    ("host/broker_windows.c", "int hos_broker_launch(const char *game_dir) {", SANDBOX_RULES),
 ]
 
 
@@ -72,8 +87,8 @@ def check(anchors):
     bad, cache = [], {}
     for where, target, frag in anchors:
         doc = ROOT / target
-        if not target.startswith("docs/") or not doc.is_file():
-            bad.append("%s: %s is not a file under docs/" % (where, target))
+        if not target.startswith(("docs/", "assets/modding/docs/")) or not doc.is_file():
+            bad.append("%s: %s is not a file under docs/ or assets/modding/docs/" % (where, target))
             continue
         if frag is not None:
             if target not in cache:

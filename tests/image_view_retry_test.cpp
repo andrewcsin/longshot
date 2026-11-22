@@ -4,6 +4,7 @@
 #include <cstdint>
 #include <cstdio>
 #include <cstdlib>
+#include <cstring>
 #include <exception>
 #include <new>
 #include <set>
@@ -30,6 +31,7 @@ struct Texture {
     VkFormat format = VK_FORMAT_R8G8B8A8_UNORM; VkImageType type = VK_IMAGE_TYPE_2D;
     VkImageAspectFlags aspect = VK_IMAGE_ASPECT_COLOR_BIT;
     uint32_t width=64, height=64, levels=4, skip=0, layers=2, depth=8, id=1;
+    void* pack = nullptr;   // (a texture pack's image: none here, so texture_view never asks pack_view for one)
     uint64_t gpu=0x1000, view_failed_frame=0; bool astc=false, bc=false, cube=false;
     ViewMap views;
 };
@@ -68,6 +70,9 @@ VkResult vkCreateImageView(VkDevice, const VkImageViewCreateInfo* ci, const VkAl
 }
 void vkDestroyImageView(VkDevice, VkImageView v, const VkAllocationCallbacks*) {
     require(live.erase(v) == 1, "destroy only a newly owned live view, exactly once"); destroyed++;
+}
+VkImageView pack_view(Texture*, VkImageViewType, VkFormat, const unsigned*, uint32_t, uint32_t, uint32_t, uint32_t, VkFormat*) {
+    require(false, "no texture here has a pack's image"); return VK_NULL_HANDLE;
 }
 /* ACTUAL */
 

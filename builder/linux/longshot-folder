@@ -4,6 +4,7 @@
 #
 # It starts the builder= line in longshot_version.txt (what made this game: the Longshot Launcher, or the builder AppImage
 # for a build with --cli, which plays it) with --launch <this folder>. When that one is gone, it starts the game.
+# `longshot mod <command>`, --version and --help go to the game itself.
 set -eu
 HERE=$(CDPATH= cd -- "$(dirname -- "$0")" && pwd)
 
@@ -18,6 +19,15 @@ builder_line() {
     [ -n "$path" ] && [ -x "$path" ] || return 1
     printf '%s\n' "$path"
 }
+
+# (`longshot mod ...`, --version and --help are the game's own command line, for mod authors and their tools: straight
+# to the game, here or wherever the shell is, never to the launcher. assets/modding/docs/tools.md)
+case ${1:-} in
+    mod|--version|--help)
+        if [ -x "$HERE/bin/longshot" ]; then exec "$HERE/bin/longshot" "$@"; fi
+        echo "Longshot: the game (bin/longshot) is missing from this folder. Build it again with the Longshot Launcher." >&2
+        exit 1 ;;
+esac
 
 run=$(builder_line || true)
 if [ -n "$run" ]; then

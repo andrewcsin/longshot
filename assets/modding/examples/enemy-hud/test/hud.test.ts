@@ -1,0 +1,51 @@
+// Enemy HUD's tests, against the fake game: actors a test places (game.setActor) are spawned at the next frame's serial
+// point, after update, so the HUD (read at update) shows them a frame later.
+
+import type { FakeGame, Tests } from "@longshot/mod-tools";
+
+const hudText = (game: FakeGame) => game.ui.text(game.ui.hud()[0]);
+
+export default {
+  "lists the enemies with health, not the others": async (game, assert) => {
+    game.enterMap("test-field");
+    game.setActor("a", { type: "Enemy_Octorok", life: 8, maxLife: 8 });
+    game.setActor("b", { type: "Npc_Mido", life: 4, maxLife: 4 });
+    game.setActor("c", { type: "Enemy_Keese", life: null, maxLife: null });
+    await game.frames(2);
+    assert.equal(hudText(game), "Octorok 8 / 8 0 defeated");
+  },
+
+  "a low enemy is danger, and a defeat is counted once": async (game, assert) => {
+    game.enterMap("test-field").setActor("a", { type: "Enemy_Octorok", life: 8, maxLife: 8 });
+    await game.frames(2);
+    game.damage({ target: "a", hit: 6 });
+    await game.frames(2);
+    assert.equal(game.ui.find("2 / 8").props.color, "danger");
+    game.damage({ target: "a", hit: 6 });
+    await game.frames(3);
+    assert.equal(hudText(game), "1 defeated");
+    assert.deepEqual(game.logs.map((l) => l.text), ["defeated Enemy_Octorok (1 so far)"]);
+  },
+
+  "a filtered event hears its type only": async (game, assert) => {
+    game.setActor("o", { type: "Enemy_Octorok", life: 8, maxLife: 8 });
+    game.setActor("big", { type: "Enemy_BigOcto", life: 64, maxLife: 64 });
+    await game.frames(1);
+    assert.equal(game.logs.length, 1);
+    assert.match(game.logs[0].text, /^a Big Octo appeared \(\d+\.\d+\)$/);
+  },
+
+  "an enemy removed leaves the list": async (game, assert) => {
+    game.setActor("a", { type: "Enemy_Octorok", life: 8, maxLife: 8 }).setActor("k", { type: "Enemy_Keese", life: 2 });
+    await game.frames(2);
+    assert.equal(hudText(game), "Octorok 8 / 8 Keese 2 0 defeated");
+    game.removeActor("a");
+    await game.frames(2);
+    assert.equal(hudText(game), "Keese 2 0 defeated");
+  },
+
+  "without actors.read the mod cannot start": async (game, assert) => {
+    game.revoke("actors.read");
+    await assert.rejects(game.frames(1), /PermissionError/);
+  },
+} satisfies Tests;

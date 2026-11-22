@@ -186,7 +186,13 @@ def main():
         print("extra entries: %d of %d listed are new code addresses" % (len(new), len(extra)))
     if not a.no_adr_entries:   # (longshot) callbacks reached only through a pointer the code builds
         spans = adr_entries.fde_spans(img.modules)
-        refs = adr_entries.code_address_refs(open(os.path.join(img_dir, "image.bin"), "rb").read(), meta, spans=spans)
+        data = open(os.path.join(img_dir, "image.bin"), "rb").read()
+        refs = adr_entries.code_address_refs(data, meta, spans=spans)
+        import exefs_switch   # (longshot) and those the game's own words form where a switched mod writes: its code with the mod off
+        plain = exefs_switch.plain_image(img, data, meta["base"])
+        if plain is not None:
+            refs = set(refs) | set(adr_entries.code_address_refs(plain, meta, spans=spans))
+        del data, plain
         new = {e for e in refs if img.in_code(e)} - img.entries
         img.entries |= new
         print("ADR / ADRP+ADD code addresses outside the %d unwind-covered functions: %d, %d of them new entries" % (
@@ -197,7 +203,8 @@ def main():
     discover.discover(L, img_dir, chunks.file_jobs(), max_insns=a.max_func)
     if a.standalone:   # (the build's site table, each site found by its signature and its hook recorded for the emit, before the
         # locals are decided: a hook after an instruction keeps its function in the context. One that does not resolve once stops)
-        hooks.apply(L, img, next((m["build_id"] for m in meta["modules"] if m["name"] == "main"), ""))
+        hooks.apply(L, img, next((m["build_id"] for m in meta["modules"] if m["name"] == "main"), ""),
+                    mod_list=os.path.join(img_dir, "mod_sites.txt"))   # (the mods' own sites: nx2/mod_sites.py)
     if a64_lift.local_regs() or a64_lift.local_flags():   # (C spliced after an instruction reads and writes the context)
         print("locals: %d functions with spliced code kept in the context" % local_regs.keep_spliced(L))
         print("locals: %d functions entered above their first block kept in the context" % local_regs.keep_entered_below(L))
@@ -227,8 +234,11 @@ def main():
         if not a.no_polls:
             poll.install()
         gen = os.path.join(out_dir, "gen")
+        import exefs_switch   # (longshot) the mods' ExeFS patches switched at a start: the code they change, both ways
+        switch = exefs_switch.install(L, img)
         files = chunks.write(L, gen, os.path.join(a.work, "image"), a.rechunk and not a.standalone,
                              counters=[] if a.no_polls else [poll.stats], took=took, beside=report)
+        exefs_switch.write(switch, gen)   # (a64_switch.c: before the C is edited, chunks.edit_c edits it too)
         main_build = next((m["build_id"] for m in meta["modules"] if m["name"] == "main"), "")
         def tables():   # (the runtime tables and the standalone files: they read the image, not the lifted C)
             lines = []

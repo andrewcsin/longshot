@@ -2,7 +2,12 @@
 
   - the site table's reader: a table that follows the format reads; each rule broken stops with the file, the site and
     the rule (unknown keys, names, shapes, a filter off the serial thread, arguments by register and type, the signature's
-    words and masks, offsets, the format and the build); a vslot site reads (the format has it) and stops the lift;
+    words and masks, offsets, the format and the build); a vslot site reads (its vtable, slot and form);
+  - vslot sites against a made-up image and lift: a slot in the module's data, written by a relocation, holding a function
+    the lift found (the one the table names) is placed, and its slot and method go into a64_table.c after the kit's table
+    (the file as the kit writes it with none); a slot in code, without a relocation, holding no function or another one,
+    two sites on one slot, or a host line of the other kind stop the lift, naming the site;
+  - host/game/sites_forms.h is what nx2/hooks.py host_forms() writes from the tables (python -I nx2/hooks.py --host-forms);
   - the repository's tables: each reads with its folder's build id, and every site has its flag and slot in
     host/game/sites.def;
   - the resolver on a made-up code blob: a signature found exactly once resolves; not found, or found twice, stops with
@@ -176,30 +181,123 @@ class Reader(unittest.TestCase):
         self.bad(table(SITE, SITE), "test.step", "taken")
         self.bad(table(SITE, site(name='"test.step"', offset="0xc")), "taken")
 
-    def test_a_vslot_site_reads_and_is_not_placed_yet(self):
-        vslot = '\n[[site]]\nname = "actor.update"\nkind = "vslot"\ndoc = "An actor\'s update"\nvtable = 0x84000000\nslot = 5\n' \
-                'shape = "event"\nthread = "worker"\nargs = ["x0:ptr:actor"]\n'
-        (s,) = hooks.parse_table(table(vslot), "t", BUILD)
-        self.assertEqual((s.kind, s.vtable, s.slot, s.signature), ("vslot", 0x84000000, 5, None))
-        self.bad(table(vslot.replace('"event"', '"filter"').replace('"worker"', '"serial"')), "vslot")
-        self.bad(table(vslot.replace("slot = 5", "slot = -1")), "slot")
-        self.bad(table(vslot.replace("vtable = 0x84000000", "vtable = 0x84000004")), "vtable")
-        self.bad(table(vslot.replace("slot = 5", "slot = 5\nsignature = \"d10043ff\"")), "unknown key", "signature")
+    def test_a_vslot_site_reads(self):
+        (s,) = hooks.parse_table(table(VSLOT), "t", BUILD)
+        self.assertEqual((s.kind, s.vtable, s.slot, s.signature, s.at), ("vslot", 0x84000000, 5, None, "entry"))
+        (s,) = hooks.parse_table(table(VSLOT.replace('slot = 5', 'slot = 5\nat = "return"')), "t", BUILD)
+        self.assertEqual(s.at, "return")
+        self.bad(table(VSLOT.replace('"event"', '"filter"').replace('"worker"', '"serial"')), "vslot")
+        self.bad(table(VSLOT.replace("slot = 5", "slot = -1")), "slot")
+        self.bad(table(VSLOT.replace("slot = 5", "slot = 5000")), "slot", "below")
+        self.bad(table(VSLOT.replace("vtable = 0x84000000", "vtable = 0x84000004")), "vtable")
+        self.bad(table(VSLOT.replace("slot = 5", "slot = 5\nsignature = \"d10043ff\"")), "unknown key", "signature")
+        self.bad(table(VSLOT.replace("slot = 5", 'slot = 5\nat = "after"')), "vslot", "entry, return")
+
+
+VSLOT = '\n[[site]]\nname = "actor.update"\nkind = "vslot"\ndoc = "An actor\'s update"\nvtable = 0x84000000\nslot = 5\n' \
+        'shape = "event"\nthread = "worker"\nargs = ["x0:ptr:actor"]\n'
+VTABLE = 0x84000000
+METHOD = 0x80001000
+
+
+class VModule:
+    """What place_vslots reads of an nx2/image.py module: its name, base, segments (offset, size, ...) and relocations"""
+
+    def __init__(self, relocs):
+        self.name, self.base = "main", 0x80000000
+        self.segments = [(0x0, 0x4000000, 0), (0x4000000, 0x10000, 0), (0x4010000, 0x10000, 0)]   # (code, rodata, data)
+        self.relocs = [{"offset": off, "type": "RELATIVE"} for off in relocs]
+
+
+class VImage:
+    """A relocated image's read() and modules, with the vtable's words"""
+
+    def __init__(self, words, relocs=None, hle=()):
+        self.words = dict(words)
+        self.modules = [VModule(relocs if relocs is not None else [a - 0x80000000 for a in self.words])]
+        self.hooks = {a: "hle" for a in hle}
+
+    def read(self, a, n):
+        return struct.pack("<Q", self.words.get(a, 0))[:n]
+
+
+def vslot_def(d, line='HOS_VSLOT(actor_update, "actor.update")\n'):
+    path = Path(d, "sites.def")
+    path.write_text(line, encoding="utf-8")
+    return str(path)
+
+
+class Vslots(unittest.TestCase):
+    def apply(self, img, funcs, extra="", line='HOS_VSLOT(actor_update, "actor.update")\n'):
         with tempfile.TemporaryDirectory() as d:
-            put(d, table(vslot))
-            sites_def = Path(d, "sites.def")
-            sites_def.write_text('HOS_SITE(actor_update, "actor.update")\n', encoding="utf-8")
+            game = put(d, table(VSLOT.replace("slot = 5", "slot = 5" + extra)))
+            lifter = FakeLifter(funcs)
+            logs = []
+            n = hooks.apply(lifter, img, BUILD, game=game, host_def=vslot_def(d, line), log=logs.append)
+            return lifter, n, logs
+
+    def bad(self, img, funcs, *words, extra="", line='HOS_VSLOT(actor_update, "actor.update")\n'):
+        with self.assertRaises(hooks.ResolveError) as e:
+            self.apply(img, funcs, extra, line)
+        for w in ("actor.update",) + words:
+            self.assertIn(w, str(e.exception))
+
+    def test_placed_and_written_into_the_table(self):
+        at = VTABLE + 8 * 5
+        lifter, n, logs = self.apply(VImage({at: METHOD}), {METHOD: straight(METHOD, 3)}, '\nfunction = "f_80001000"')
+        self.assertEqual(n, 1)
+        self.assertEqual(lifter.site_vslot, {"actor.update": (at, METHOD)})
+        self.assertTrue(any("actor.update vslot" in x and "f_80001000" in x for x in logs), logs)
+        self.assertFalse(getattr(lifter, "site_entry", None) or lifter.after or lifter.no_local, "a vslot site emits no code")
+        text = hooks.vslot_table_c(lifter.site_vslot)
+        self.assertIn('"actor.update"', text)
+        self.assertIn("0x%xULL, 0x%xULL" % (at, METHOD), text)
+        self.assertIn("hos_vslot_resolved(const uint64_t **at)", text)
+        self.assertEqual(hooks.vslot_table_c({}), "")
+
+    def test_the_slot_is_checked(self):
+        at = VTABLE + 8 * 5
+        funcs = {METHOD: straight(METHOD, 3)}
+        self.bad(VImage({at: METHOD}, relocs=[]), funcs, "no relocation")
+        self.bad(VImage({at: METHOD + 0x40}), funcs, "not a function the lift found")
+        self.bad(VImage({at: METHOD}, hle=[METHOD]), funcs, "not a function the lift found")
+        self.bad(VImage({at: METHOD}), funcs, "the table names f_80002000", extra='\nfunction = "f_80002000"')
+        code = VSLOT.replace("vtable = 0x84000000", "vtable = 0x80000100")
+        with tempfile.TemporaryDirectory() as d:
+            game = put(d, table(code))
             with self.assertRaises(hooks.ResolveError) as e:
-                hooks.apply(FakeLifter({}), None, BUILD, game=os.path.join(d, "sites"), host_def=str(sites_def),
+                hooks.apply(FakeLifter(funcs), VImage({0x80000100 + 40: METHOD}), BUILD, game=game, host_def=vslot_def(d),
                             log=lambda *_: None)
-            self.assertIn("actor.update", str(e.exception))
-            self.assertIn("not implemented", str(e.exception))
+            self.assertIn("not in main's data", str(e.exception))
+        self.bad(VImage({at: METHOD}), funcs, "HOS_VSLOT", line='HOS_SITE(actor_update, "actor.update")\n')
+        two = VSLOT + VSLOT.replace('"actor.update"', '"actor.again"')
+        with tempfile.TemporaryDirectory() as d:
+            game = put(d, table(two))
+            with self.assertRaises(hooks.ResolveError) as e:
+                hooks.apply(FakeLifter(funcs), VImage({at: METHOD}), BUILD, game=game,
+                            host_def=vslot_def(d, 'HOS_VSLOT(actor_update, "actor.update")\nHOS_VSLOT(actor_again, "actor.again")\n'),
+                            log=lambda *_: None)
+            self.assertIn("one site a slot", str(e.exception))
+
+    def test_a64_table_gets_them_after_the_kits(self):
+        import a64_lift
+        hooks.install()
+        lifter = a64_lift.Lifter.__new__(a64_lift.Lifter)
+        lifter.funcs, lifter.hooks = {METHOD: ({}, set())}, {}
+        with tempfile.TemporaryDirectory() as d:
+            lifter._write_table(d)
+            plain = Path(d, "a64_table.c").read_text(encoding="utf-8")
+            self.assertNotIn("hos_vslot_resolved", plain)
+            lifter.site_vslot = {"actor.update": (VTABLE + 40, METHOD)}
+            lifter._write_table(d)
+            text = Path(d, "a64_table.c").read_text(encoding="utf-8")
+            self.assertTrue(text.startswith(plain), "the kit's table changed")
+            self.assertEqual(text[len(plain):], hooks.vslot_table_c(lifter.site_vslot))
 
 
 class RepositoryTables(unittest.TestCase):
     def test_every_table_reads_and_has_its_host_slots(self):
-        slots = hooks.host_sites()
-        values = hooks.host_values()
+        slots, values = hooks.host_sites(), hooks.host_values()
         self.assertTrue(os.path.isdir(hooks.GAME), "no host/game/sites/ folder")
         builds = sorted(os.listdir(hooks.GAME))
         self.assertIn("e0f3ccfaf50065ae4ea01eb5aeb13b1a45da3348", builds)
@@ -209,10 +307,12 @@ class RepositoryTables(unittest.TestCase):
                 sites = hooks.load(b)
                 self.assertIsNotNone(sites, "%s has no locations.toml" % b)
                 for s in sites:
-                    if s.rule:   # (an inline rule has no flag or slot, no HOS_SITE line: the value it reads has its line)
-                        self.assertIn(s.value, values, "%s: no HOS_VALUE line for %s in host/game/sites.def" % (s.name, s.value))
-                    else:
-                        self.assertEqual(slots.get(s.ident), s.name, "%s: no HOS_SITE line in host/game/sites.def" % s.name)
+                    if s.rule:   # (an inline rule has no flag or slot: its value or table, of the template's type)
+                        self.assertEqual(values.get(s.value, (None, None))[1], hooks.RULES[s.rule][0],
+                                         "%s: no HOS_VALUE (or HOS_TABLE) line of its rule's type for %s in "
+                                         "host/game/sites.def" % (s.name, s.value))
+                        continue
+                    self.assertEqual(slots.get(s.ident), s.name, "%s: no HOS_SITE line in host/game/sites.def" % s.name)
                     if s.kind == "code" and s.signature:   # (as few words as find it: docs/dev/reference/hooks.md, what the
                         self.assertLessEqual(len(s.signature), 8, s.name)   # repository may hold)
         # (and the other way: every engine callback's site is a row of a table, or nothing places its hook and the feature
@@ -233,10 +333,17 @@ class RepositoryTables(unittest.TestCase):
             self.assertEqual(sorted(s.name for s in hooks.load(b)), sorted(d["name"] for d in defs if d.get("require", True)
                                                                            or d["name"] in {s.name for s in hooks.load(b)}))
 
+    def test_the_host_forms_are_current(self):
+        text = (ROOT / "host" / "game" / "sites_forms.h").read_text(encoding="utf-8")
+        self.assertEqual(text, hooks.host_forms(), "host/game/sites_forms.h is not what the tables make: "
+                         "python -I nx2/hooks.py --host-forms")
+        self.assertIn('HOS_SITE_FORM("text.letterStep", HOS_FORM_AFTER, 0, "x19:ptr:anim w9:u32:letters s0:f32:time")', text)
+        self.assertNotIn('"rules.lifeHit"', text, "an inline rule has no callback, so no form line")
+
     def test_the_host_list_names_each_site_once(self):
         text = (ROOT / "host" / "game" / "sites.def").read_text(encoding="utf-8")
         import re
-        lines = re.findall(r'^HOS_SITE(?:_ENGINE)?\((\w+),\s*"([^"]+)"', text, re.M)
+        lines = re.findall(r'^HOS_(?:SITE(?:_ENGINE)?|VSLOT)\((\w+),\s*"([^"]+)"', text, re.M)
         self.assertEqual(len(lines), len({i for i, _ in lines}))
         for ident, name in lines:
             self.assertRegex(name, hooks.NAME.pattern)
@@ -797,6 +904,40 @@ class Forms(unittest.TestCase):
                         hooks.apply(L, img, BUILD, game=os.path.join(d, "sites"), host_def=str(sites_def),
                                     log=lambda *_: None)
                     self.assertIn("HOS_VALUE", str(e.exception))
+
+    def test_a_table_rule_reads_its_table(self):
+        """A rule over a table (life_rules_hit) names a HOS_TABLE line: off is a relaxed load of the pointer, the
+        reader count's adds only inside the test, the host's C called with the registers its args name"""
+        f = 0x80001000
+        code = blob([0xd10043ff, 0x910043fd, 0xf9400c08, 0xd503201f])
+        img = type("Img", (), {})()
+        img.code, img.mem = [(f, f + len(code), "main")], bytearray(code)
+        import nx_image
+        args = '["x19:ptr:target", "x13:ptr:life", "w11:u32:old", "w12:u32:next", "w9:u32:hit"]'
+        rule = site(rule='"life_rules_hit"', value='"t.life"', shape='"data"', args=args)
+        self.assertEqual(self.sites(rule)[0].rule, "life_rules_hit")
+        self.bad(site(rule='"life_rules_hit"', value='"t.life"', shape='"data"',
+                      args='["x19:ptr:target", "x13:ptr:life", "w11:u32:old", "w12:u32:next"]'), "argument named hit")
+        with tempfile.TemporaryDirectory() as d, mock.patch.object(nx_image, "MAIN_BASE", f):
+            game = put(d, table(rule))
+            sites_def = Path(d, "sites.def")
+            for text, ok in (('HOS_VALUE(t_life, "t.life", uint32_t, sym)\n', False),
+                             ('HOS_TABLE(t_life, "t.life", hos_t_table)\n', True)):
+                sites_def.write_text(text, encoding="utf-8")
+                L = FakeLifter({f: straight(f, 4)})
+                if ok:
+                    self.assertEqual(hooks.apply(L, img, BUILD, game=game, host_def=str(sites_def), log=lambda *_: None), 1)
+                    c = L.after[f + 8]
+                    self.assertNotIn("hos_site_", c)
+                    self.assertLess(c.index("__atomic_load_n(&hos_t_table, __ATOMIC_RELAXED)"),
+                                    c.index("__atomic_add_fetch(&hos_table_readers_t_life, 1, __ATOMIC_SEQ_CST)"))
+                    self.assertIn("c->x[12] = hos_rules_life(c, _t, c->x[19], c->x[13], (uint32_t)c->x[11], "
+                                  "(uint32_t)c->x[12], (uint32_t)c->x[9]);", c)
+                    self.assertIn("__atomic_sub_fetch(&hos_table_readers_t_life, 1, __ATOMIC_RELEASE)", c)
+                else:
+                    with self.assertRaises(hooks.ResolveError) as e:
+                        hooks.apply(L, img, BUILD, game=game, host_def=str(sites_def), log=lambda *_: None)
+                    self.assertIn("HOS_TABLE", str(e.exception))
 
     def test_return_wraps_the_function(self):
         text = "/* named */\n" + LIFTED

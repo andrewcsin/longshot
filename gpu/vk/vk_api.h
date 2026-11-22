@@ -6,17 +6,30 @@
    carries Eden's shader recompiler (gpu/vk/eden, SPIR-V back end) and sirit. */
 #pragma once
 
+#include <stddef.h>
 #include <stdint.h>
 
 #include "../render/rx_nvn.h"   /* (the NVN objects and command records: C) */
+#include "modpage.h"              /* (version 45: a script mod's page, the permission prompt) */
+#include "mod_gfx.h"              /* (version 45: mods' screen effects and render-target recipes) */
 
 #ifdef __cplusplus
 extern "C" {
 #endif
 
-#define MKWVK_API_VERSION 44   /* (42: input recordings; 43: reset and rebind; 44: binding_is_default) */
+#define MKWVK_API_VERSION 46   /* (42: input recordings; 43: reset and rebind; 44: binding_is_default; 45: the Modding API's host and menu calls; 46: the Mods tab from the host's snapshot, edits by id) */
 
 enum { OUTPUT_TRIAL_EXPIRED, OUTPUT_TRIAL_PREPARING, OUTPUT_TRIAL_READY, OUTPUT_TRIAL_ACTIVE, OUTPUT_TRIAL_SHOWN };
+struct MkwVkUiSnapshot;   /* (version 45: script mods' UI, gpu/vk/modui_snapshot.h) */
+struct MkwVkUiEvent;
+struct MkwVkWorldList;   /* (version 45: script mods' world layer, gpu/vk/mod_world.h) */
+/* (version 45, longshot) one texture a pack replaces (host/texture_packs.c, MkwVkHost's texture_replacement): the full hash,
+   shape-free signature and size of the texture's data in the game's file (gpu/vk/texture_pack.h), and for the log the
+   texture ("<file>:<name>") and the mod */
+typedef struct MkwVkTextureReplacement {
+    uint64_t hash, signature, size;
+    const char *name, *mod;
+} MkwVkTextureReplacement;
 enum { HOS_MONITOR_CURRENT = 1, HOS_MONITOR_PRIMARY = 2 };
 /* (version 42) what an input recording does now (MkwVkHost.input_status; host/input_movie.h's HosInputMovieStatus) */
 typedef struct MkwVkInputStatus {
@@ -51,13 +64,13 @@ enum { HOS_OPT_VOLUME = 27, HOS_OPT_MUTE_BACKGROUND };
 enum { HOS_OPT_WALK_MODE = 49, HOS_OPT_WALK_SPEED };
 /* (longshot) the Insert menu's HDR set to Native (host/nn_vi.c QueryDisplayHdrStatus and QueryDisplayHdrPaperWhite): whether
    the game is told its display is HDR10 (the swapchain is one), and the peak and paper white it is told, in nits */
-/* (HOS_OPT_DISCORD, 43: the Insert menu's Discord status row, host/discord_rpc.c: 1 on; HOS_OPT_SKIP_TITLE, 44: its Skip
-   title screen row, host/oot_autoload.c: 1 on) */
-enum { HOS_OPT_HDR_NATIVE = 40, HOS_OPT_HDR_PEAK, HOS_OPT_HDR_WHITE, HOS_OPT_DISCORD, HOS_OPT_SKIP_TITLE };
+/* (43: reserved, never reused: a row that is gone, read by the host while it had one (2026-11-20, mods/ipc: that status is a
+   built-in mod's own setting now); HOS_OPT_SKIP_TITLE, 44: the Skip title screen row, host/oot_autoload.c: 1 on) */
+enum { HOS_OPT_HDR_NATIVE = 40, HOS_OPT_HDR_PEAK, HOS_OPT_HDR_WHITE, HOS_OPT_RESERVED_43, HOS_OPT_SKIP_TITLE };
 /* (HOS_OPT_DISABLE_CAMERA_CENTERING, 45: Controls' movement-follow yaw, host/mouse_native.c: 0 stock, 1 disabled) */
 enum { HOS_OPT_DISABLE_CAMERA_CENTERING = 45 };
 /* (longshot) the Insert menu's Camera speed: the right stick's camera turn in percent of the game's, 50 to 400 (host/nn_vi.c
-   hos_camera_scale, the hook sites camera.*Speed*). 48: after the HDR and Discord rows' 40 to 43, Skip title's 44 and camera centering's 45 */
+   hos_camera_scale, the hook sites camera.*Speed*). 48: after the HDR rows' 40 to 42, the reserved 43, Skip title's 44 and camera centering's 45 */
 enum { HOS_OPT_CAMERA_SPEED = 48 };
 /* (HOS_OPT_PROMPTS, 46: the Button prompts row, host/prompts.c: 0 Auto, else HOS_PROMPT_* + 1; a change shows at once) */
 enum { HOS_OPT_PROMPTS = 46 };
@@ -123,6 +136,12 @@ enum { HOS_HUD_DEFAULT_PLACEMENT = 16 | (16 << 6) | (100 << 12) };
    its voice coils only, as before. host/pad_sdl.c reads it by its number each poll. The existing option callback: no new
    member. 93: 62 to 70, 80, 88 and 90 are taken by open pull requests */
 enum { HOS_OPT_DS_HD_HAPTICS = 93 };
+/* (longshot) HOS_OPT_INSERT_MENU, 99: the Insert menu itself is open, 1 or 0. Option 1 is the menu or a mod window that has
+   the input (the player's keys and pads held from the game); this is the menu alone, for what the host presses itself,
+   which a mod window has no reason to stop: host/oot_autoload.c's title skip waits on it. The existing option callback: no
+   new member; an older renderer answers 0 (the title skip then also presses while the menu is open: its taps reach the
+   game, not the menu). 94 to 96 and 102 are taken by open pull requests. */
+enum { HOS_OPT_INSERT_MENU = 99 };
 /* (HOS_OPT_WIDE_MENUS, 102: Graphics' Ultrawide menus, host/hos_wide_ui.c reads it at each present by its number: 3 is Extended,
    the menus at their 16:9 size with their side panes at the screen's edges. The existing option callback: no new member.) */
 enum { HOS_OPT_WIDE_MENUS = 102, HOS_WIDE_MENUS_EXTENDED = 3 };
@@ -194,6 +213,17 @@ typedef struct MkwVkPointer {
     uint32_t held, pressed;
     int32_t wheel;
 } MkwVkPointer;
+
+/* (longshot) the script mods' windows on the screen, for the window's thread (gpu/vk/vk_modui.cpp to host/display.c and
+   host/posix/display_sdl.c): a click on one while no menu has the mouse is the renderer's (it focuses the window, or
+   closes it by its close box), not the game's, and does not capture the mouse. Posted as WM_APP + 13, one message a
+   window, front to back after it changed: wParam its index (bits 0 to 7) and how many there are (bits 8 to 15; 0: none,
+   with index 0), lParam its rectangle as fractions of the window's width and height in 1/65535ths, packed 16 bits each:
+   x0, y0, x1, y1 from the lowest bits (MKWVK_UI_RECT_PACK). At most MKWVK_UI_RECTS: the ones past are not clickable
+   while no window has the focus. Not part of MkwVkHost: no version */
+enum { MKWVK_UI_RECTS = 16, MKWVK_UI_RECT_MSG = 0x8000 + 13 };
+#define MKWVK_UI_RECT_PACK(x0, y0, x1, y1) \
+    ((int64_t)((uint64_t)(uint16_t)(x0) | (uint64_t)(uint16_t)(y0) << 16 | (uint64_t)(uint16_t)(x1) << 32 | (uint64_t)(uint16_t)(y1) << 48))
 
 /* (longshot) one of the Insert menu's settings, for the control bridge (MkwVkRenderer setting): key is its line in
    longshot_options.ini, name the row's, text how the menu shows the value */
@@ -411,6 +441,106 @@ typedef struct MkwVkHost {
     int (*rebind_control)(int set, int button, int slot, int code, uint64_t approved, uint64_t *conflicts);
     /* Version 44: whether the row's bindings match its current reset defaults. */
     int (*binding_is_default)(int button);
+    /* (version 45, longshot) a mod's code and the player's acceptance of it (host/mods.c): mod_code returns 1 while mod i has
+       code (ExeFS patches, code modules) not accepted as it is now, with the warning to show in *warning; 0 for a mod without
+       code or whose code is accepted. Such a mod is off and mod_edit's op 1 does not turn it on: op 4 accepts the warning,
+       keeps the code's hash in mods.json and turns the mod on */
+    int (*mod_code)(int i, const char **warning);
+    /* (version 45, longshot) whether mod i, as it is switched now, has code a restart does not switch (host/mods.c): 1 on, with
+       ExeFS patches or code modules not in the game yet (or in another order than at the build with a mod writing the same
+       bytes), or off, with code built in for good; 0 for a mod whose switch a restart applies whole (RomFS, cheats, the ExeFS
+       patches the build made a switch). The restart line and question say "needs a build" for it */
+    int (*mod_build)(int i);
+    /* (version 45, longshot) script mods' UI (host/modapi/ui.h, gpu/vk/modui_snapshot.h; assets/modding/docs/ui-channel.md). ui_snapshot: the
+       newest snapshot of every mod's mounted trees, NULL while no mod has mounted anything; the renderer reads it on the thread
+       that presents until its next call, which may give back a newer one (the older is then the host's again: no pointer into
+       it is kept). One relaxed load while nothing changed. ui_post: an event for the mod that owns a node (a press, a change,
+       a window closed by the player), copied before it returns and delivered at the next frame phase */
+    const struct MkwVkUiSnapshot *(*ui_snapshot)(void);
+    void (*ui_post)(const struct MkwVkUiEvent *event);
+    /* (version 45, longshot) script mods in the Mods tab (gpu/vk/modpage.h; host/modapi/modrt.h through host/mods.c): mod_page,
+       mod i of mod_info's list as a script mod's page (0 for an emulator mod); its declared setting k (mod_setting) and the
+       player's new value of it as JSON text, null its default (mod_setting_set: 1 kept, 0 not one of its values); its
+       permission k (mod_permission: its permissions, then its optional ones) and an optional one switched (mod_permission_set).
+       The game's permission prompt: mod_prompt 1 while one waits (the menu opens on it, above everything), mod_prompt_answer
+       the player's answer to the prompt of that serial (MkwVkModPrompt.serial; 1 allow), which the host ignores when that
+       prompt is not the one waiting any more (it went, with its mod, between the drawing and the answer). mod_dev and
+       mod_reload are unused (the dev overlay's, gone; the mod inspector shows a mod's numbers and reloads it): kept for the
+       table's layout, NULL. Every string the host's until the next call of the same function, on the menu's thread */
+    int (*mod_page)(int i, struct MkwVkModPage *out);
+    int (*mod_setting)(int i, int k, struct MkwVkModSetting *out);
+    int (*mod_setting_set)(int i, int k, const char *json);
+    int (*mod_permission)(int i, int k, struct MkwVkModPermission *out);
+    void (*mod_permission_set)(int i, int k, int on);
+    int (*mod_prompt)(struct MkwVkModPrompt *out);
+    void (*mod_prompt_answer)(uint32_t serial, int allow);
+    int (*mod_dev)(int k, void *out);   /* (unused: NULL) */
+    void (*mod_reload)(int k);          /* (unused: NULL) */
+    /* (version 45, longshot) texture packs (host/texture_packs.c; docs/dev/reference/architecture.md#texture-packs-replace-at-upload): replacement
+       i of the packs that are on, 0 past the end (0 for i = 0: no pack, and the renderer adds nothing for them). The pack's
+       image of replacement i decoded to RGBA8, *w x *h, no side over max_side (malloc'd; NULL when it cannot be read, and the
+       host's log says why), given back with texture_replacement_free. Any thread */
+    int (*texture_replacement)(int i, struct MkwVkTextureReplacement *out);
+    void *(*texture_replacement_image)(int i, uint32_t max_side, uint32_t *w, uint32_t *h);
+    void (*texture_replacement_free)(void *pixels);
+    /* (version 45, longshot) script mods switched while the game runs (host/mods.c, host/modapi/modrt.h; Modding API spec
+       7.6). mod_live: 1 when mod i's switch (mod_edit's op 0 and 1) takes effect at once, a script mod with nothing a start
+       makes; 0 at the next start (files, texture packs, code: the Mods tab says "Takes effect when you restart"). mod_dependents:
+       the running mods that turning mod i off stops too (they need it), how many, their names in *names (", " between, the
+       host's until the next call): the menu asks before it turns such a mod off. mod_restart: mod i, stopped by its faults or
+       whose entry failed (MkwVkModPage.can_restart), started again at the next frame: 1 when asked. MkwVkModPage gained
+       status, live and can_restart. The menu's thread */
+    int (*mod_live)(int i);
+    int (*mod_dependents)(int i, const char **names);
+    int (*mod_restart)(int i);
+    /* (version 45, longshot) script mods' screen effects (host/modapi/gfx.c, gpu/vk/mod_gfx.h; drawn by gpu/vk/vk_effects.cpp,
+       docs/dev/reference/architecture.md#screen-effects). fx_generation: a number that changes whenever an effect is made,
+       changed or released, 0 while no mod ever made one (one relaxed load: the renderer asks once a present). fx_list: the
+       effects now, copied into out (at most cap), in the order they run; their count. fx_code: effect id's SPIR-V (checked by
+       the host against gpu/vk/fx_spirv.h's template; the renderer checks it again) copied into words (at most cap words); its
+       count of words, 0 for an effect that is gone. fx_note: what the renderer did with effect id (MKWVK_FX_RUNNING ...), its
+       GPU time a frame (microseconds, 0 not measured) and, stopped or unsupported, why (copied). Any thread */
+    uint64_t (*fx_generation)(void);
+    int (*fx_list)(struct MkwVkEffect *out, int cap);
+    size_t (*fx_code)(uint32_t id, uint32_t *words, size_t cap);
+    void (*fx_note)(uint32_t id, int state, uint32_t gpu_us, const char *why);
+    /* (version 45, longshot) render-target recipes of the mods that are on (host/modapi/recipes.c): target's size as its index
+       in mod_gfx.h's mkwvk_target_scales (MKWVK_TARGET_SUN_SHADOW: 0 the game's 1600, 1 2200, 2 3072), or -1 when no mod's
+       recipe sizes it; *mod (when not NULL) the mod's id. Fixed from the mods' start on; any thread */
+    int (*gfx_recipe)(int target, const char **mod);
+    /* (version 45, longshot) what the renderer asks the network broker for when one serves the game (a run the sandbox confines:
+       host/broker.c; docs/dev/reference/sandbox.md#the-broker), each -1 when none does (the renderer then does it itself, as
+       before). broker_perf_send: a performance summary's file (path) posted to longshot_version.txt's perf_reports= address:
+       the HTTP status, 0 no answer. broker_save_download: size bytes at data saved as name (longshot-<...>.zip) in the
+       player's Downloads folder, else the home folder (*where 1), the folder opened when show: 1 saved, the folder in dir (cap
+       bytes), 0 refused or failed. broker_open: a https link under Longshot's pages opened in the browser: 1 opened, 0 not.
+       Any thread but a frame's: each waits for the broker's answer (a summary's send up to 15 s) */
+    int (*broker_perf_send)(const char *path);
+    int (*broker_save_download)(const char *name, const void *data, size_t size, int show, char *dir, size_t cap, int *where);
+    int (*broker_open)(const char *what);
+    /* (version 45, longshot) the world layer: script mods' shapes drawn inside the scene (host/modapi/gfx_world.c,
+       gpu/vk/mod_world.h; drawn by gpu/vk/vk_world_layer.cpp, docs/dev/reference/architecture.md#the-world-layer). world_take:
+       the newest list the host published when its serial is not have (the one the renderer holds, 0 none), held for the
+       renderer until world_give; NULL when there is no newer one, or no mod ever drew in the world (one relaxed load). The
+       renderer holds one list at most, and gives it back when it takes the next. Any thread */
+    const struct MkwVkWorldList *(*world_take)(uint64_t have);
+    void (*world_give)(const struct MkwVkWorldList *list);
+    /* (version 46, longshot) the Mods tab from one snapshot (gpu/vk/modpage.h MkwVkModsSnapshot; host/mods.c): the game's
+       thread rewrites its live rows on a reload, so a version 46 renderer reads none of them (mod_info ... mod_restart,
+       which stay for an older renderer) but the snapshot, and names a mod by its row's id in an edit (gpu/vk/mods_view.cpp).
+       mods_snapshot: the newest the host published, NULL when there is none newer than the one the renderer holds; taking a
+       newer one gives the held one back to the host, so the renderer takes one at the start of a frame and reads it alone
+       until the next frame. reading: the tab read rows of the one it holds since it last took one; the host builds one
+       again every quarter second only while that was said within the last second, else only after an edit, a change of
+       the list or of mods_changed's answer, or a prompt (the snapshot carries mods_changed's answer and the prompt too, so
+       a version 46 renderer asks neither of the host). The edits are queued and made on the game's thread in their order, by id (mod_edit_id's op as
+       mod_edit's; a setting by its id, "$debugKey" for MKWVK_MOD_SETTING_DEBUG_KEY's row, its value as mod_setting_set's;
+       an optional permission by its name), each counted in MkwVkModsSnapshot.edits once taken. The menu's thread */
+    const struct MkwVkModsSnapshot *(*mods_snapshot)(int reading);
+    void (*mod_edit_id)(const char *id, int op);
+    void (*mod_setting_set_id)(const char *id, const char *setting, const char *json);
+    void (*mod_permission_set_id)(const char *id, const char *permission, int on);
+    void (*mod_restart_id)(const char *id);
 } MkwVkHost;
 /* (version 35) a cheat's kind: a heading (no opcodes), a data cheat (switched), a master cheat (always on), not supported (note) */
 enum { MKWVK_CHEAT_HEADING, MKWVK_CHEAT_DATA, MKWVK_CHEAT_MASTER, MKWVK_CHEAT_UNSUPPORTED };
@@ -502,6 +632,16 @@ typedef struct MkwVkRenderer {
 
 /* the DLL's one export: null when Vulkan is not usable (the executable then draws nothing) */
 typedef const MkwVkRenderer *(*mkwvk_init_fn)(const MkwVkHost *host);
+
+/* (longshot) mkwvk_texture_decode, looked up by name as mkwvk_close_asked is (gpu/vk/texture_decode.cpp): level 0 of a texture
+   of the game's BNTX files, as stored there, made RGBA8 on the CPU for an upscale recipe's job (host/texture_packs.c;
+   assets/modding/docs/textures.md#upscale-recipes). format: the BRTI's (nn::gfx's, channels << 8 | type); width x height pixels;
+   the Switch 2's block-linear layout with 2^block_height_log2 GOBs a block; size bytes at data. rgba: width * height * 4
+   bytes, the values as stored (no colour space conversion: an sRGB texture's bytes), one channel as grey with alpha 255,
+   two as red and green. 1 done, 0 a format it does not take (float, signed, 16-bit), -1 data shorter than the level or a
+   size past 16384. Any thread; no Vulkan and no mkwvk_init needed */
+typedef int (*mkwvk_texture_decode_fn)(uint32_t format, uint32_t width, uint32_t height, uint32_t block_height_log2,
+                                       const void *data, uint64_t size, uint8_t *rgba);
 #ifdef MKWVK_BUILDING
 #ifdef _WIN32
 __declspec(dllexport) const MkwVkRenderer *mkwvk_init(const MkwVkHost *host);

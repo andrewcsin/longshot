@@ -21,6 +21,7 @@ SOURCE = ROOT / "nx2" / "make_game.py"
 spec = importlib.util.spec_from_file_location("make_game_finish", SOURCE)
 make_game = importlib.util.module_from_spec(spec)
 spec.loader.exec_module(make_game)
+import mod_sites  # noqa: E402  (nx2/, on the path make_game.py puts it on)
 
 
 def finish_statements(source, filename):
@@ -79,7 +80,9 @@ class FinishOutputTests(unittest.TestCase):
             (self.root / "LongshotBuilder-Setup.exe").write_bytes(b"new synthetic launcher")
         with mock.patch.object(make_game, "BESIDE", ["longshot.exe"]):
             # Comprehensions use globals. Keep one namespace, as in production, and discover only authored setup files.
+            # (and what main() made before the finish: no mod with sites of its own or native code, nx2/mod_sites.py)
             namespace = dict(make_game.__dict__, built=str(self.built), out=str(self.out), work=str(self.work),
+                             mod_sites=mod_sites, site_mods=[], game_dir=str(self.out),
                              ROOT=str(self.root / "tools"), LINUX=False if launcher else make_game.LINUX,
                              a=SimpleNamespace(fsr=False, no_fsr=False, update=None, fetch_fsr_runtime=False))
             exec(FINISH, namespace)

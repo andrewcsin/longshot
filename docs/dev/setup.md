@@ -122,7 +122,8 @@ the dump and lists everything missing in one error. To get the environment the A
 ```sh
 scripts/linux/deps.sh          # the AppImage's Python (with the build's packages), appimagetool and runtime
 scripts/linux/deps.sh tools    # also LLVM, FFmpeg with dav1d, SDL2 and the headers, packed for tools.lock
-scripts/linux/appimage.sh      # the AppImage, in build-linux/
+python3 -I scripts/longshot_ts.py build --target linux   # the game's TypeScript compiler, which it carries
+scripts/linux/appimage.sh      # the AppImage, in build-linux/ (LONGSHOT_TS_A=none: JavaScript mods only)
 scripts/linux/docker.sh        # both, in scripts/linux/Dockerfile's Ubuntu 22.04 (DOCKER=podman for Podman)
 scripts/linux/docker.sh shell  # a shell in that environment, with the checkout at /src
 ```
@@ -132,6 +133,18 @@ shaders recommended). On another distribution, build in the container. Where SEL
 container with `--security-opt label=disable`.
 
 `RX_TARGET=windows` builds the Windows game on Linux, with llvm-mingw's Linux build in `LONGSHOT_MINGW`.
+
+### The game's TypeScript compiler
+
+A build links `liblongshot_ts.a`, the game's TypeScript compiler (`host/ts`), and builds it itself when the checkout
+has none built from its sources: the first build fetches the pinned Rust (`RUST_VERSION` in `scripts/renhdrum.py`,
+about 125 MB from static.rust-lang.org, each part checked by its SHA-256) into `work/longshot_ts/rust/` and compiles
+`host/ts` with the crates vendored in `third_party/oxc`, offline, in about 30 s on a 24-thread desktop (a few minutes on a small PC).
+Later builds reuse it until `host/ts`, the vendored crates or the Rust change. `python -I scripts/longshot_ts.py ensure
+--dry-run` says what a build would do. Offline with no archive, the build stops and says so;
+`LONGSHOT_TS_A=<file>` names an archive to link, `LONGSHOT_TS_A=none` builds a game that runs JavaScript mods only
+(its TypeScript ones, the built-in Discord mod too, don't start). The [releases reference](reference/releases.md) has
+the rules.
 
 ### Upscaler SDKs (optional)
 
@@ -195,14 +208,23 @@ versions.
 |---|---|
 | `nx2/` | The lift pipeline and `make_game.py`, which the launcher and the builders run ([build](reference/build.md)) |
 | `host/` | The Horizon OS runtime and the native NVN2 layer (`nvn_native.c`); `host/posix/` has the Win32 calls on Linux |
-| `host/game/` | The game services, frame phases and hook sites: `game_call` (`game.h`), the one way host code calls the game's functions, taking a virtual core back for a thread that gave its own up; the game's flags (`flags.h`), the one reader of GameDataMgr; the frame phases (`phases.h`), host callbacks run in order on the main thread at the window acquire, once a frame in every state; and the hook sites' flags and callbacks (`sites.h`, `sites.def`, [hooks.md](reference/hooks.md)) |
+| `host/game/` | The Modding API's core, below the script runtime: the game services (`game_call`, `game.h`, the one way host code calls the game's functions, taking a virtual core back for a thread that gave its own up; the game's flags, `flags.h`, the one reader and writer of GameDataMgr, with the game's own Bool setter in `flag_set.c`; the game's state, `state.h`, and Link, `player.h`, read-only: [Game services](reference/architecture.md#game-services); the items, `items.h`: checks, items reaching the inventory and the one way to give one, [items.md](reference/items.md)), the frame phases (`phases.h`: host callbacks run in order on the main thread at the window acquire, once a frame in every state; the control bridge's guest memory and the script runtime run there) and the hook sites' host side (`sites.h`, `sites.def`: each site's flag and callback, the data rules' values and tables; [hooks.md](reference/hooks.md)) |
 | `host/game/sites.toml` | The hook sites' definitions: what each is and its callback's contract, the same in every game build ([hooks.md](reference/hooks.md)) |
 | `host/game/sites/` | One folder per supported game build, `<build id>/locations.toml`: where each hook site is in that build, which the lift finds and hooks ([hooks.md](reference/hooks.md)). Function names, offsets and a few masked instruction words; no other game data. In `host/` because every builder carries it: a pull request built with a nightly's tools gets its own tables |
+| `host/modapi/` | The script runtime of script mods: one QuickJS-ng interpreter a mod with its budgets and faults (`runtime.c`), the adapter between the API's value model and JavaScript (`bindings.c`), the API's services over `host/game/` (`services.c`, `services_game.c`, and `items.c`: the items' events and the mods' grants with their queue), script mods' writes with their deny list and ranges (`writes.c`; [writes.md](../../assets/modding/docs/writes.md)), the loader of mods with `mod.json` (`loader.c`: manifests, the resolver, packages, grants, started at the acquire phase), and mods' UI (`ui.c`: each mod's retained tree, its batches and caps, slots across mods, the snapshot the renderer draws: [modding/ui-channel.md](../../assets/modding/docs/ui-channel.md)); `longshot_api.h` is generated from `modapi/` ([api-schema.md](../../assets/modding/docs/api-schema.md)) |
+| `modapi/` | The Modding API's schema (`schema/`) and its generator (`generate.py`: the host's bindings, the TypeScript types, the reference), and the JavaScript the game embeds (`ui/`, `together/`, `behaviour/`, `testing/`) ([assets/modding/docs](../../assets/modding/docs/README.md)) |
+| `assets/modding/` | What the build ships of the Modding API, in `assets/` so a pull request built over a nightly's tools ships its own: the system mods (`system/`), the npm packages `@longshot/api` and `@longshot/mod-tools` (the fake game and `longshot-mod test`), the example mods and the new mod's template, which the game folder's `sdk/` is made of ([api-schema.md](../../assets/modding/docs/api-schema.md#layout)) |
 | `gpu/vk/` | The Vulkan renderer, with Eden's shader recompiler and sirit ([architecture](reference/architecture.md)) |
 | `gpu/render/`, `gpu/third_party/` | The op stream the host records and the renderer replays; suyu's texture decoders |
 | `builder/` | The command-line Builder: the Windows `--cli` program and its setup, the Linux AppImage's `AppRun` |
 | `scripts/` | Development builds, test runs, profile readers, release tooling; `scripts/linux/` (dependencies, AppImage) |
 | `tests/` | The game-free checks ([developing](developing.md#run-the-checks)) |
-| `third_party/` | Unmodified upstream code, each part with its `PROVENANCE.md` |
+| `third_party/` | Unmodified upstream code, each part with its `PROVENANCE.md`; miniz is a mod package's zip reader, QuickJS-ng the script runtime's interpreter |
 | `assets/` | Shipped data: the hot list and renderer profile (`profiles/`), pipeline state lists (`pipeline_states/`), scrubbed saves (`saves/`) |
 | `docs/dev/` | These pages; `docs/user/` is the player docs the website publishes |
+
+What the build reads, and what it ships into the game folder, goes in `assets/`, `gpu/`, `host/`, `nx2/`, `scripts/` or
+`third_party/`: the top folders every nightly's tools have. The launcher builds a pull request with the newest nightly's
+tools, each of their top folders replaced by the pull request's, and leaves the rest of its source out (`docs/`, `tests/`,
+`modapi/`, a new top folder): a file there is missing from that build, which then stops or silently ships without it.
+`tests/test_launcher_pr_build.py` builds such a tree and checks the build's code and what it ships.

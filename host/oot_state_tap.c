@@ -14,10 +14,14 @@
    the first sample establishes a baseline, at most 32 changes are sent, and more counts any left out.
 
    The game's flags are read through the flags service (host/game/flags.h: GameDataMgr's typed containers, every read
-   bounded, the table size capped for lookups and scans alike). */
+   bounded, the table size capped for lookups and scans alike); the map, the load, the age and the event through the
+   game-state service (host/game/state.h), Link's position, facing, life and rupees through the player service
+   (host/game/player.h): the same readers the script runtime's game.state() and player.state() use. */
 #include "hos.h"
 #include "control.h"
 #include "game/flags.h"
+#include "game/player.h"
+#include "game/state.h"
 #include <math.h>
 #include <stdarg.h>
 #include <stdio.h>
@@ -27,35 +31,19 @@
 
 extern volatile LONG64 hos_present_count;   /* (host/nvn_native.c: the game's presents) */
 
-#define STATE_EVENTMGR_SLOT 0x84c9e090ULL   /* EventMgr's (OOT_EVENTMGR_SLOT) */
 #define STATE_CAMERAS_SLOT 0x84ca6bc0ULL    /* the camera manager's (host/hos_main.c oot_gameplay_view) */
 #define STATE_VIEW_VTABLE 0x84c18a88ULL     /* a camera's view (hos_oot_free_view) */
-#define STATE_LINK_POS 0x31c                /* Link's position in the actor hos_oot_lift_player is given */
 
-#define STATE_MAP 0x1d6189dau        /* Sequence_CurrentBanc (String64) */
-#define STATE_LOADING 0xef2b60c2u    /* Sequence_IsLoadingBanc (Bool) */
-#define STATE_CHILD 0xcea220d3u      /* Sequence_IsChildhood (Bool) */
-#define STATE_ROT 0xa4aee8cdu        /* Player_Rot_For_Map (Float) */
-#define STATE_LIFE 0x31ab5580u       /* PlayerStatus.Life (Int) */
-#define STATE_MAX_LIFE 0xfbe01da1u   /* PlayerStatus.MaxLife (Int) */
-#define STATE_RUPEES 0xa77921d7u     /* PlayerStatus.CurrentRupee (Int) */
 #define STATE_PROMPT 0x9824206cu     /* the A button's action (String64; its name is not known) */
 #define STATE_MUSIC 0xcad3ffe5u      /* the music playing (String64; its name is not known) */
 
-/* n guest bytes at a into dst: 0 for a null pointer's page or anything outside the guest window */
-static int state_peek(uint64_t a, void *dst, size_t n) {
-    const void *p = a >= 0x100000 ? hos_guest_range(a, n) : NULL;
-    if (!p) return 0;
-    memcpy(dst, p, n);
-    return 1;
-}
 static uint64_t state_u64(uint64_t a) {
     uint64_t v = 0;
-    return state_peek(a, &v, 8) ? v : 0;
+    return game_peek(a, &v, 8) ? v : 0;
 }
 static uint32_t state_u32(uint64_t a) {
     uint32_t v = 0;
-    return state_peek(a, &v, 4) ? v : 0;
+    return game_peek(a, &v, 4) ? v : 0;
 }
 
 /* ---- the line */
@@ -97,10 +85,10 @@ static void state_put_text(StateLine *l, const char *s) {
     state_put(l, "\"");
 }
 
-/* ,"<key>":<number flag> or null */
-static void state_put_number(StateLine *l, uint64_t mgr, const char *key, int kind, uint32_t hash) {
+/* ,"<key>":<one of Link's numbers (host/game/player.h)> or null */
+static void state_put_number(StateLine *l, uint64_t mgr, const char *key, uint32_t flag) {
     int64_t v;
-    if (game_flag_number(mgr, kind, hash, &v)) state_put(l, ",\"%s\":%lld", key, (long long)v);
+    if (game_player_number(mgr, flag, &v)) state_put(l, ",\"%s\":%lld", key, (long long)v);
     else state_put(l, ",\"%s\":null", key);
 }
 
@@ -126,20 +114,14 @@ static void state_put_any(StateLine *l, uint64_t mgr, uint32_t hash) {
     else state_put(l, "null");
 }
 
-/* An angle in degrees in [-180, 180) */
-static double state_wrap(double d) {
-    d = fmod(d + 180.0, 360.0);
-    return (d < 0 ? d + 360.0 : d) - 180.0;
-}
-
 /* The gameplay camera's yaw (degrees, 0 toward +z, 90 toward +x), 0 when it cannot be read */
 static int state_camera(double *yaw) {
     const uint64_t manager = state_u64(state_u64(STATE_CAMERAS_SLOT));
     const uint64_t cameras = manager && state_u32(manager + 32) ? state_u64(manager + 40) : 0;
     const uint64_t camera = cameras ? state_u64(cameras) : 0, view = camera ? state_u64(camera + 120) : 0;
     double eye[3], at[3];
-    if (!view || state_u64(view) != STATE_VIEW_VTABLE || !state_peek(view + 96, eye, sizeof eye) ||
-        !state_peek(view + 120, at, sizeof at))
+    if (!view || state_u64(view) != STATE_VIEW_VTABLE || !game_peek(view + 96, eye, sizeof eye) ||
+        !game_peek(view + 120, at, sizeof at))
         return 0;
     const double x = at[0] - eye[0], z = at[2] - eye[2];
     if (!(x * x + z * z > 1e-9) || !isfinite(x) || !isfinite(z)) return 0;
@@ -347,7 +329,7 @@ int hos_oot_poll(int slot, char *out, size_t cap) {
     return have;
 }
 
-/* Each update of Link (actor: the one whose +0x31c is his position). Only this function reads guest memory. */
+/* Each update of Link (actor: his, host/game/player.h). Only this function reads guest memory. */
 void hos_oot_state_tap(uint64_t actor) {
     if (!hos_control_on) return;
     const int64_t due = __atomic_load_n(&state_due, __ATOMIC_ACQUIRE);
@@ -402,28 +384,26 @@ void hos_oot_state_tap(uint64_t actor) {
     StateLine *l = &line;
     l->n = 0;
     state_put(l, "{\"t\":%.3f,\"frame\":%lld", (double)hos_now_ns() / 1e9, (long long)frame);
-    state_put_flag_text(l, mgr, "map", STATE_MAP);
-    float p[3], rot;
-    if (state_peek(actor + STATE_LINK_POS, p, sizeof p) && isfinite(p[0]) && isfinite(p[1]) && isfinite(p[2]))
-        state_put(l, ",\"pos\":[%.2f,%.2f,%.2f]", p[0], p[1], p[2]);
+    char map[64];
+    state_put(l, ",\"map\":");
+    if (game_state_map(mgr, map, sizeof map)) state_put_text(l, map);
+    else state_put(l, "null");
+    float p[3];
+    double facing;
+    if (game_player_pos(actor, p)) state_put(l, ",\"pos\":[%.2f,%.2f,%.2f]", p[0], p[1], p[2]);
     else state_put(l, ",\"pos\":null");
-    if (game_flag_float(mgr, STATE_ROT, &rot)) state_put(l, ",\"facing\":%.1f", state_wrap(rot + 180.0));
+    if (game_player_facing(mgr, &facing)) state_put(l, ",\"facing\":%.1f", facing);
     else state_put(l, ",\"facing\":null");
     double yaw;
     if (state_camera(&yaw)) state_put(l, ",\"camera\":%.1f", yaw);
     else state_put(l, ",\"camera\":null");
-    const uint64_t events = state_u64(state_u64(STATE_EVENTMGR_SLOT));
-    uint64_t event;
-    state_put(l, ",\"event\":%s", events && state_peek(events + 104, &event, sizeof event) ?
-              (event ? "true" : "false") : "null");
-    int64_t value;
-    state_put(l, ",\"loading\":%s", game_flag_number(mgr, GAME_FLAG_BOOL, STATE_LOADING, &value) ?
-              (value ? "true" : "false") : "null");
-    state_put(l, ",\"age\":%s", game_flag_number(mgr, GAME_FLAG_BOOL, STATE_CHILD, &value) ?
-              (value ? "\"child\"" : "\"adult\"") : "null");
-    state_put_number(l, mgr, "life", GAME_FLAG_INT, STATE_LIFE);
-    state_put_number(l, mgr, "max_life", GAME_FLAG_INT, STATE_MAX_LIFE);
-    state_put_number(l, mgr, "rupees", GAME_FLAG_INT, STATE_RUPEES);
+    int value;
+    state_put(l, ",\"event\":%s", game_state_event(&value) ? (value ? "true" : "false") : "null");
+    state_put(l, ",\"loading\":%s", game_state_loading(mgr, &value) ? (value ? "true" : "false") : "null");
+    state_put(l, ",\"age\":%s", game_state_child(mgr, &value) ? (value ? "\"child\"" : "\"adult\"") : "null");
+    state_put_number(l, mgr, "life", GAME_FLAG_LIFE);
+    state_put_number(l, mgr, "max_life", GAME_FLAG_MAX_LIFE);
+    state_put_number(l, mgr, "rupees", GAME_FLAG_RUPEES);
     state_put_flag_text(l, mgr, "prompt", STATE_PROMPT);
     state_put_flag_text(l, mgr, "music", STATE_MUSIC);
     state_put(l, "}");

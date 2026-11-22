@@ -1,0 +1,11 @@
+# storage.profile: the mod's data with the mod list. A Store (types.toml); host/modapi/storage.c; docs/modding/storage.md.
+
+[namespace]
+name = "storage.profile"
+since = "0.1"
+implements = "Store"
+doc = """Data that lives with the mod list the game was started with (the launcher's profile, Modding API spec \
+5.4): settings-like state for one set of mods. Until the launcher has profiles, a list is the file the launcher \
+names with `HOS_MODS_LIST`, and a game started without one shares the list "default". Written to the disk in the \
+background about a second after the last change, and when the game closes. Quota: 4 MB (4194304 bytes) a mod and a \
+list."""

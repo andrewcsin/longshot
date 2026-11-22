@@ -103,6 +103,9 @@ static void ReleaseSRWLockExclusive(SRWLOCK *l) { (void)l; lock_touches++; locke
 typedef struct { HANDLE h; int writable; char path[HOS_FS_PATH]; Save *save; char relative[HOS_FS_PATH]; } Handle;
 static uint64_t new_handle(Handle *h) { free(h); return 7; }
 static int writes_open;
+/* (the script mods' storage.save hears of a slot read: host/modapi/storage.h; not this test's) */
+enum { MODSTORE_READ = 1 };
+static void slot_note(const char *guest, int file, int what) { (void)guest, (void)file, (void)what; }
 
 @OPEN@
 

@@ -11,7 +11,7 @@ run = "python3 -I scripts/setup.py"
 
 [tools]
 python = "3.12.15"
-node = "22.12.0"
+node = "26.13.1"
 # The Aqua provider has no Windows build; PyPI gives every platform the same pinned pre-commit.
 "pypi:pre-commit" = "4.0.1"
 "pypi:ruff" = "0.12.0"   # (ruff.toml; pre-commit runs it on changed Python)
@@ -65,6 +65,11 @@ for a in "$@"; do case "$a" in --work|--work=*) work= ;; esac; done
 [ -z "$work" ] || set -- --work "$(python3 -I scripts/dev.py paths work)" "$@"
 python3 -I nx2/make_game.py "$@"
 """
+
+[tasks.texture-names]
+description = "List the game's textures a texture pack can replace, from a game folder's own RomFS (mise run texture-names <game folder> [--match <text>]; the index is made the first time)"
+shell = "bash -c"
+run = 'python3 -I nx2/texture_index.py --list "$@"'
 
 [tasks.build-dev]
 description = "Compile the lifted tree in work/sa again (LONGSHOT_JOBS, else a compiler per CPU thread but one, as memory allows; RX_HOT_OPT=O1 before it: a quicker build, never measured)"

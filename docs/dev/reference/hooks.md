@@ -1,19 +1,24 @@
 # Hook sites
 
-Longshot changes the game's code at **hook sites**: places in the game's functions, listed as data (what each site is,
-once, and where it is, per game build), that the lift finds by their instructions and hooks while it writes the C. They replaced the exact-text
-patches over the lifted C in `nx2/oot_patches.py` and the C that widescreen, the field of view, the shadows and the camera
-jitter wrote after instructions by address, one feature at a time: a text patch whose line the lift no longer wrote was
-silently left out, where a site that does not resolve stops the build, naming it. What is still done another way, and why,
-is [below](#what-is-still-done-another-way-and-why).
+Longshot changes the game's code at **hook sites**, and the mods do through the Modding API: places in the game's
+functions, listed as data (what each site is, once, and where it is, per game build), that the lift finds by their
+instructions and hooks while it writes the C. They replaced the exact-text patches over the lifted C in
+`nx2/oot_patches.py` and the C that widescreen, the field of view, the shadows and the camera jitter wrote after
+instructions by address, one feature at a time (the Modding API plan's M2; the spec's sections 4 and 8): a text patch
+whose line the lift no longer wrote was silently left out, where a site that does not resolve stops the build, naming
+it. What is still done another way, and why, is [below](#what-is-still-done-another-way-and-why).
 
 | What | Where |
 |---|---|
 | The sites' definitions: what each is, its form and its callback's arguments, the same in every build | `host/game/sites.toml` |
 | Where each is, one file per supported game build | `host/game/sites/<build id>/locations.toml` |
 | The reader, the resolver and the emitter | `nx2/hooks.py`, called by `nx2/lift.py` in the standalone lift |
-| Each site's flag byte and callback slot, and the handlers on it | `host/game/sites.def` (the list), `host/game/sites.c`, `host/game/sites.h` |
-| The checks | `tests/test_hooks.py`, `tests/test_hooks_emit.py`, `tests/test_hook_anchors.py`, `tests/test_site_chain.py`, and each converted feature's own (`tests/test_text_speed.py`) |
+| Each site's flag byte and callback slot, its chain: handlers and subscribers | `host/game/sites.def` (the list), `host/game/sites.c`, `host/game/sites.h` |
+| The checks | `tests/test_hooks.py`, `tests/test_hooks_emit.py`, `tests/test_hook_anchors.py`, `tests/test_site_chain.py`, `tests/test_site_subscribers.py`, and each converted feature's own (`tests/test_text_speed.py`) |
+| The first named hooks for mods: the items' (`items.pouchAdd`, `items.pouchAdded`, `save.load`) | `host/game/items.c`; how they were found and what they cover: [items.md](items.md) |
+| The damage rules' (`rules.lifeHit`: an inline rule over a table) and the actors' (`actors.update`; `actors.write`, an inline rule over the mods' writes) | `host/game/rules.c`, `host/game/actors.c`; how they were found: [actors.md](actors.md) |
+| The rewards' (`rewards.drop`, `rewards.dropOther`: inline rules over a table) | `host/game/rewards.c`; how they were found: [items.md](items.md#what-a-placement-gives) |
+| The lit bombs' (`actors.lights`) and the actor-life rules' (`rules.lifeInitMax`, `rules.lifeInit`): inline rules over a table | `host/game/actors.c`, `host/game/rules.c`; [actors.md](actors.md#bombs) |
 | Skip title screen's (`menu.buttonWait`, `menu.buttonWaitNoDecideAnim`: the enter of the sequence nodes that wait for a screen's button, which tell the screen's name; the title's, the file list's and the check's get A, on every user of the skip: the row, `dev.py ab`, the game's test mode) | `host/oot_autoload.c`, `host/oot_sites.c`; how they were found: the table's comment |
 
 The build id is main's 40-digit build id in lower case, as `nx2/lift.py` reads it from the image (the supported dump's is
@@ -62,10 +67,10 @@ the same one.
 | `name` | both | dot-separated words, each a lower-case letter then letters and digits; its C identifier is the name with `_` for `.` (`text_letterStep`) | required, unique |
 | `doc` | definition | one line: what has happened, or is about to, when the site is reached | required |
 | `kind` | definition | `code` (found in the code), or `vslot` (below) | `code` |
-| `at` | definition | the form: `entry`, `return`, `after`, `before`, `replace`, `branch`, `allow` or `jump` ([below](#forms)) | `entry` |
+| `at` | definition | the form: `entry`, `return`, `after`, `before`, `replace`, `branch`, `allow` or `jump` ([below](#forms)); a vslot site's `entry` or `return` | `entry` |
 | `can_return` | definition | `entry` only: the callback's non-zero answer returns from the function at once | `false` |
 | `rule` | definition | an inline data rule's template ([below](#inline-data-rules)) in place of a callback; `shape = "data"` | |
-| `value` | definition | a rule's host value, by name (`host/game/sites.def`'s `HOS_VALUE` lines) | |
+| `value` | definition | a rule's host value, by name (`host/game/sites.def`'s `HOS_VALUE` lines; a `HOS_TABLE` line for a rule over a table) | |
 | `shape` | definition | `event` (tells), `filter` (may change the outcome; a serial site only) or `data` (a rule applied in C) | required |
 | `thread` | definition | `serial` or `worker`: where the site is reached. A filter needs `serial`; say `worker` when not sure | required |
 | `args` | definition; a location may repeat them | `<register>:<type>[:<name>]` for each register the site's subscribers read: `x` registers hold `ptr`, `u64`, `i64`; `w` ones `u32`, `i32`, `u16`, `i16`, `u8`, `i8`, `bool`; `s` ones `f32`; `d` ones `f64`. A build whose code holds them in other registers gives them in its location, each the same type and name, in the same order | `[]` |
@@ -227,25 +232,32 @@ loop; a `before` site after a call on an instruction other paths reach (a label)
 
 ### Several handlers on one site
 
-A site has one slot, its own callback: the engine's (`HOS_SITE_ENGINE`), or one set at run time with `hos_site_set`. More
-handlers chain around it with `hos_site_add(name, fn, priority)` (`host/game/sites.h`), as MixinExtras' wrap handlers do
-where a replacement would shut every other out:
+Everything that runs at a site is one chain (`host/game/sites.c`), published whole. Innermost is the site's **core**: its
+own callback, the engine's (`HOS_SITE_ENGINE`) or one set at run time with `hos_site_set`, and the subscribers the
+services and the native mods add with `hos_site_subscribe`, in their order with one answerer
+([below](#several-subscribers-a-site)). More handlers chain around the core with `hos_site_add(name, fn, priority)`
+(`host/game/sites.h`), as MixinExtras' wrap handlers do where a replacement would shut every other out:
 
-- they run lowest `priority` first, the earlier added first among equal priorities, and the site's own callback last,
-  innermost;
+- they run lowest `priority` first, the earlier added first among equal priorities, and the core last, innermost;
 - each runs the rest with `hos_site_next(c)`, which returns their answer, and returns the site's answer itself. A wrap
   of a call (a `replace` site on a `bl`, whose own callback makes the call) or of a return value does its work before
   and after `hos_site_next`, and a condition (`allow`) is `return ok(c) && hos_site_next(c);`. A handler that does not
   call `hos_site_next` stops the chain there;
-- `hos_site_remove(handle)` takes one off (`hos_site_add` returns the handle, or 0 for no such site, or one past
-  `HOS_SITE_HANDLERS`, 8). With none left, the site's own callback is in its slot itself again.
+- `hos_site_remove(handle)` takes one off (`hos_site_add` returns the handle, or 0 for no such site, one past
+  `HOS_SITE_HANDLERS`, 8, or a vslot site whose slot cannot be taken). With none left, and the owner alone in the core,
+  the site's own callback is in its slot itself again;
+- `hos_site_next` from the last handler runs the core and answers the core's answer (its answerer's); in the core, and
+  outside any handler, it answers 0. A handle is one count for handlers and subscribers, and each is removed only by its
+  own call (`hos_site_remove`, `hos_site_unsubscribe`).
 
-While no handler is added, nothing changes: the hook calls the site's own callback, and a dormant site costs its flag's
-load and a predicted branch. With handlers, the hook calls the site's dispatcher (`host/game/sites.c` `run`), one more
-call, and each `hos_site_next` another. A chain is published whole, so a hook that loaded the old one runs the old one,
-and a replaced chain is kept, never freed. A hook reached inside a handler's call runs its own site's chain, and the first
-chain goes on after it. Only the host changes: the lifted C is the same with or without handlers.
-`tests/test_site_chain.py` checks all of it.
+While no handler is added and the core is the owner alone, nothing changes: the hook calls the site's own callback, and a
+dormant site costs its flag's load and a predicted branch. Otherwise the hook calls the site's dispatcher
+(`host/game/sites.c` `dispatch`), one more call, and each `hos_site_next` another. A chain is published whole, so a hook
+that loaded the old one runs the old one; the dispatcher counts itself into the site's readers for the whole chain, and a
+replaced chain is freed once that count is seen at 0 (the argument of [the tables](#when-a-replaced-table-is-freed)). A
+hook reached inside a handler's call runs its own site's chain, and the first chain goes on after it. Only the host
+changes: the lifted C is the same with or without handlers. `tests/test_site_chain.py` checks the handlers,
+`tests/test_site_subscribers.py` the core and the two together.
 
 ### Who may change the outcome
 
@@ -259,12 +271,14 @@ does the work in its place), is one of two things:
   retries' replaced calls); or
 - **an inline data rule** (below): the compiler's own C over a host value, no callback at all.
 
-Never a callback set at run time (a `HOS_SITE` line, off until `hos_site_set()`): nothing orders its answer with the
-game's other threads. The reader checks it (`nx2/hooks.py` `check_site`, with the engine's site names from
-`host/game/sites.def` when `load()` reads a build's table): a site with one of those forms on a worker thread that is
-neither stops the lift, naming the site. The other forms (`entry` without `can_return`, `return`, `after`, `before`) run
-beside the game's code rather than in its place, and are not checked here; on the `serial` thread any form may be any
-site's.
+Never a callback a mod's service sets (a `HOS_SITE` line, off until `hos_site_set()`). A script mod reaches such a place
+only through a data rule (its rules become a table the inline C reads, as `rules.lifeHit` reads the damage rules) or
+through a `filter` on the `serial` thread, where its answer can be asked for in order; a worker site gives a mod's
+service events to record and hand over at the next acquire phase (the items', the actors'). The reader checks it
+(`nx2/hooks.py` `check_site`, with the engine's site names from `host/game/sites.def` when `load()` reads a build's
+table): a mod-callback site with one of those forms on a worker thread stops the lift, naming the site. The other forms
+(`entry` without `can_return`, `return`, `after`, `before`) run beside the game's code rather than in its place, and are
+not checked here; on the `serial` thread any form may be any site's. (The decision of 2026-11-19, for the Modding API spec's 8.2.)
 
 ### Inline data rules
 
@@ -277,9 +291,19 @@ template's type instead). Off is a value of 0: one load and a predicted branch.
 | `mul_f32` | `sN:f32:out`, `sM:f32:in` | `uint32_t`, a float's bits | `out = in * value` when the value is not 0 (after a divide: the divide still runs, its flags as before) |
 | `scale_f32` | `sN:f32:out` | `uint32_t`, a float's bits | `out *= value` unless the value is 0 or 1.0 |
 | `note_u64` | `xN:...:what` | `uint64_t` | `value = what`: the game tells the host something with a store, no call |
+| `life_rules_hit` | `xN:ptr:target`, `xN:ptr:life`, `wN:u32:old`, `wN:u32:next`, `wN:u32:hit` | a table (`HOS_TABLE`) | for a write that lowers the life (`next < old`, tested first) while a table is published, `next = hos_rules_life(c, table, target, life, old, next, hit)`: the mods' damage rules at an actor's life write ([actors.md](actors.md)) |
+| `actor_writes` | `xN:ptr:actor` | a table | while a table is published, `hos_actor_writes(c, table, actor)`: the mods' writes to an actor, made at the entry of its own update ([actors.md](actors.md#writes-to-actors)) |
+| `reward_rules_drop` | `xN:ptr:drop`, `xN:ptr:info` | a table | while a table is published, `hos_rewards_drop(c, table, drop, info)`: the mods' rewards, where a placement's drop was just read ([items.md](items.md#what-a-placement-gives)) |
+| `actor_lights` | `xN:ptr:slot`, `wN:u32:state` | a table | while a table is published, `state = hos_actor_lights(c, table, slot, state)`: a query's answer, 2 (lit) for an actor a mod lit ([actors.md](actors.md#bombs)) |
+| `spawn_rules_max`, `spawn_rules_life` | `xN:ptr:target`, `xN:ptr:cell`, `wN:u32:value` | a table | while a table is published, `value = hos_rules_spawn_max(...)` / `hos_rules_spawn_life(...)`: the mods' actor-life rules at a life component's set-up ([actors.md](actors.md#an-actors-life-at-spawn)) |
+| `actor_binds` | `xN:ptr:actor` | a table | while a table is published, `hos_actor_binds(c, table, actor)`: the mods' asked clears and binds of an actor's model bind, made at the entry of its own update ([actors.md](actors.md#attaching)) |
+| `query_answer` | `xN:ptr:node`, `wN:u32:answer` | a table | while a table is published, `answer = hos_query_answer(c, table, node, answer)`: a behaviour-tree query's answer, the mods' for an actor a mod answered for (the generalised `actor_lights`; one table a query) ([actors.md](actors.md#answers)) |
 
-A table names a template and its registers, never C. Templates are added to
-`RULES` in `nx2/hooks.py` with their first user.
+A table names a template and its registers, never C: a mod's rule (later) is the same data. Templates are added to
+`RULES` in `nx2/hooks.py` with their first user; one that only hands registers to the host's C (`actor_writes`,
+`reward_rules_drop`) is `TABLE_CALL` filled in, and one whose host function answers a register's new value
+(`actor_lights`, `spawn_rules_*`) is `TABLE_ANSWER`: one relaxed load of the pointer while off, the reader count around
+the call while on.
 
 How the host fills a rule, with no lock on the game's side (`host/game/sites.h`):
 
@@ -287,10 +311,15 @@ How the host fills a rule, with no lock on the game's side (`host/game/sites.h`)
   stores it with one atomic store (`hos_value_set`, or the feature's own store), the hook reads it with one load and sees a
   whole value, old or new;
 - a **table** (`HOS_TABLE(<ident>, "<name>", <symbol>)`, for rules over many keys: rewards, damage by source) is built
-  whole by the host, never written again, and published with one atomic exchange of the pointer
+  whole by the host or a mod, never written again, and published with one atomic exchange of the pointer
   (`hos_table_publish`); a hook that loaded the old pointer finishes with the old table, so the old one is retired and
-  freed only once no hook can still hold it (below). No template reads a table yet: the first is added with its first
-  user, and reads it through `hos_table_enter` / `hos_table_leave`.
+  freed only once no hook can still hold it (below). The first template that reads one is `life_rules_hit` (the mods'
+  damage rules): it tests that the write lowers the life (most of the writes it sits at do not), then the pointer with a
+  relaxed load, so with no table published it costs those and a branch, and only then enters and leaves the table as
+  below (written out in the template, as
+  `hos_table_enter` and `hos_table_leave` do it: a lifted file includes only `a64.h`). On, the template calls the
+  host's C (`hos_rules_life`), never script: a table rule that needs more than a few instructions does its work in a
+  host function, called only while a table is there.
 
 #### When a replaced table is freed
 
@@ -325,24 +354,83 @@ The cost is on the readers: two atomic adds on a counter all of the table's read
 on a path many threads run at once is measured before it lands, and moves to a per-thread scheme if the shared counter
 shows.
 
-### `vslot` sites (planned)
+### `vslot` sites
 
-A virtual method's slot in a vtable, hooked at run time by a host thunk in the slot. Its address is data
-per build, not a signature:
+A virtual method's slot in a vtable, hooked by a host thunk in the slot (the plan's S3): virtual calls through that
+class's vtable reach the site, a direct call of the method or a call through another class's vtable does not. Its
+definition says it is one; its address is its location, data per build, not a signature:
 
 ```toml
+# host/game/sites.toml
 [[site]]
 name = "actor.update"
 kind = "vslot"
 doc = "..."
-vtable = 0x84a2c3b0     # (the vtable's guest address in this build: 8-aligned)
-slot = 5                # (the method's index in it)
+at = "entry"            # (entry: the callback, then the method; return: the method, then the callback)
 shape = "event"         # (events and data rules only: the hook runs on the caller's thread)
 thread = "worker"
 args = ["x0:ptr:actor"]
 ```
 
-The reader checks these keys today; the lift stops on a `vslot` site with a note that it is not implemented yet.
+```toml
+# host/game/sites/<build id>/locations.toml
+[[site]]
+name = "actor.update"
+vtable = 0x84a2c3b0     # (the vtable's guest address in this build: 8-aligned)
+slot = 5                # (the method's index in it)
+function = "f_80b1e140" # (optional: the method the slot must hold)
+```
+
+Its host line is `HOS_VSLOT(<ident>, "<name>")` in `host/game/sites.def` (a flag and a slot as `HOS_SITE`'s, and a thunk).
+
+- **The lift checks the slot** (`nx2/hooks.py` `place_vslots`, against the image as relocated): it lies in main's data
+  (read-only data or data, not code); the game's loader writes it (a relocation there), so it is a pointer and not a word
+  that only looks like one; it holds a function the lift found, not one of the host's HLE functions, and the one `function`
+  names when the table names one; no two sites hook one slot. Any of those failing stops the lift, naming the site, as a
+  signature not found does. Nothing is emitted into any function: the slot's address and the method go into `a64_table.c`
+  after the kit's function table (`hos_vslot_resolved`; with no vslot site the file is byte for byte the kit's).
+- **At run time** (`host/game/sites.c`): while the site's chain has anything (a handler, its owner or a subscriber), its
+  slot in guest memory holds the guest address of a host call (`host/hos_hostcall.c`) whose handler is the site's thunk.
+  `a64_lookup` answers that address as a plain host function, so each virtual call site caches it as it caches a lifted
+  function. The thunk calls the site's callback
+  and the method (`a64_lookup` of it, the lifted function) with the caller's context, x30 as the call set it. The slot is
+  written by a compare-and-swap, method for thunk and back: a slot that holds anything else (another build, a mod's write)
+  is never taken, and the subscription (or the handler) is refused and named as a clash.
+- **Cost**: dormant, nothing at all (the slot holds the game's method); subscribed, one call more per virtual call through
+  that slot.
+- **What to watch for**: code that compares a vtable's slot with a method's address (the host's own `host/game/actors.c`
+  checks a component's method that way) sees the thunk while the site is on. Pick slots nothing compares.
+
+## Several subscribers a site
+
+A site's core, the innermost link of its chain ([above](#several-handlers-on-one-site)), is its owner (the engine's
+callback, a `HOS_SITE_ENGINE` line, on from the start; or the service `hos_site_set` gives it) and any number of
+subscribers more (`hos_site_subscribe`, up to `HOS_SITE_SUBS` a site, `host/game/sites.h`): the game services and the
+native mods' listeners (`host/modapi/native.c`). Handlers wrap the whole core, so a wrap of a return value sees the
+answerer's answer, and the subscribers are called in their order within it.
+
+- **The order**: by an order number, lower first: the engine's own callback and the owner (`HOS_SITE_ORDER_ENGINE`, 0),
+  then the services (`HOS_SITE_ORDER_SERVICE` + the service's number), then the mods by load order
+  (`HOS_SITE_ORDER_MOD` + its place); equal numbers by when they subscribed.
+- **One answerer**: a subscriber asks to answer (`HOS_SITE_ANSWER`); the first in the order that asks is the site's
+  answerer, whose answer the site's form reads (`can_return`, `branch`, `allow`, `jump`) and which alone may write the
+  site's arguments. Another that asks is outranked: it is not called, or, with `HOS_SITE_READ_IF_OUTRANKED`, called and
+  told it does not answer. The clash goes to `hos_site_clash_handler`'s handler once a pair: the native mods' names both
+  in the log and gives the outranked mod a note in its Mods tab row ("Only reads the site ...: ... answers there"), as
+  other clashes are named. Subscribers that only listen are called in order and their answers are not looked at.
+- **Who may change the outcome is kept** ([above](#who-may-change-the-outcome)): a native listener asks to answer only at a
+  `serial` site whose form lets a listener write (not `replace`, whose callback does the instruction's work), and writes
+  or answers only when the visit is on the main thread. On a `worker` site it listens, and nobody is outranked. Every
+  named site of today's table is a `worker` site.
+- **What the host knows of a site's form**: `host/game/sites_forms.h`, written by `python -I nx2/hooks.py --host-forms`
+  from the definitions joined with every build's locations (each callback site's form, `serial` and `can_return`, its
+  `args`; a site whose builds give its arguments in other registers stops it, as the host has one line a site), read by
+  `hos_site_form`;
+  `tests/test_hooks.py` checks it is current. A named site's `args` are what a native listener's `site_nargs`,
+  `site_arg` and `site_set_arg` read and write.
+- **Cost**: a site with its owner alone keeps the owner's callback in its slot (one indirect call, as before). With more,
+  the slot holds the site's dispatcher, which counts itself into the site's readers (two atomic adds) and calls each: the
+  chain's cost [above](#several-handlers-on-one-site).
 
 ## How a site is placed
 
@@ -392,7 +480,8 @@ The hook itself:
 | `... is a cbz, not a plain instruction` | the form needs another kind of instruction there | another form (`before`, `branch`), or the instruction before |
 | `... no HOS_VALUE line of the rule's type` | the host has no value for the rule, or one of another width | add the line, of the template's type |
 | `host/game/sites.def has no HOS_SITE line` | the host has no flag and slot for the site | add the line |
-| `vslot sites ... not implemented yet` | | take the site out for now |
+| `vslot site(s) do not fit the image` | the vtable or slot is not this build's, or the slot holds another method | find the vtable again for this build (`python -I nx2/hooks.py` prints what each slot holds) |
+| `the other kind` | a vslot site with a `HOS_SITE` line, or a code site with a `HOS_VSLOT` line | the line of its kind |
 
 ## Adding a site, or converting a text patch
 
@@ -420,7 +509,7 @@ The hook itself:
    the context for it). If the patch ran after a branch, the site goes on the instruction before the branch and the
    callback tests the branch's condition (`tests/test_text_speed.py` checks the two give the same guest context).
 7. The [parity gates](parity-gates.md) before the pull request: gate 1 (code parity: `tests/test_hooks_emit.py`, the
-   lifted C byte for byte the same with an empty table), gate 2 (speed, the `measure` skill: the build against `main`,
+   lifted C byte for byte the same with an empty table), gate 2 (speed, the `measure` skill: the build with no mods against `main`,
    inside the 2% band), gate 3 (behaviour: a scripted run through the control bridge on a fixed save, map, position and
    changed flags as on `main`).
 
@@ -441,6 +530,47 @@ The hook itself:
   changed translates the game again, the same tables do not, and a change to `host/game/`'s C alone only compiles the
   host again.
 
+## A mod's own sites (the unsafe tier)
+
+A manifest mod may declare sites of its own in a `sites.toml` beside its `mod.json` (with the permission `hooks.unsafe`;
+for authors: [assets/modding/docs/unsafe.md](../../../assets/modding/docs/unsafe.md)), found and hooked by the same
+compiler, in `nx2/mod_sites.py`, after the game's own table (`nx2/hooks.py` `apply` calls it in the lift).
+
+- **One file, both halves in each row.** The game keeps a site's definition and each build's location apart because a
+  new game build needs only its locations. A mod's site is found by its signature in whatever build the player has, so
+  its definition's keys and its location's (`signature`, `signature_offset`, `offset`, `guards`) are one `[[site]]` row
+  of one file, `format = 1`: the one-file form `nx2/hooks.py` `parse_table` reads, plus `builds` for what differs by build.
+  `point`, `in`, `fingerprint` and `require` are the game's tables' only, for now: a mod's site is found by its words,
+  its instruction by its offset in their function.
+
+- **Found by signature in any build.** No `function`: a mod names its function per build in `builds` (`{ <build id> =
+  "f_..." }`), which checks the signature where the player's build is listed and picks among several places. A site
+  found nowhere, or several times and not settled, **leaves its whole mod out**, not the build: the mod is "not
+  available for your game version", as the spec's 8.3 asks.
+- **Slots, not lines of `sites.def`.** The host is compiled before any mod is known, so a mod's site is slot k of
+  `host/game/modsites.h`'s arrays: `if (hos_modsite_on[k]) hos_modsite_call(c, k);`, and a data rule reads
+  `hos_modsite_value[k]` (the template's C with its value declared as the whole array, `nx2/hooks.py` `line`). 256 slots,
+  given in the list's order; one byte load and a predicted branch when off, as an engine site. `hos_modsite_call` reads the
+  site's arguments by register and type, hands them to the script runtime's handler (`host/modapi/hooks.c`) and writes
+  back what a filter changed, registers only.
+- **Who may change the outcome, kept for mods too** ([above](#who-may-change-the-outcome)): `nx2/mod_sites.py`
+  `check_mod_site` allows the forms `entry`, `return`, `after`, `before`, `branch` and `allow` (`replace` and `jump` are the
+  engine's); a `worker` site is an `event` (recorded, told at the next frame) or a `data` rule (`mul_f32`, `scale_f32` over
+  its slot's value), never a filter, a branch, an allow or a `can_return`. At run time the handler calls a script only at a
+  `serial` site reached on the main thread, and only while no script is running; every other visit is recorded.
+- **Placed whole or not at all.** `apply` takes a snapshot of the lift's tables before a mod's sites and puts it back when
+  one of them does not fit (`place` stops on it), so a refused mod leaves nothing behind, and the mods after it take the
+  slots.
+- **Taken only as accepted.** `collect` (make_game.py) takes a mod whose `sites.toml`'s hash is its entry's `accepted` in
+  mods.json (the M0 rule for code), on or off; the lift's key holds `OOT_MOD_SITES_SHA1`, the taken mods' ids, hashes and
+  tables. None taken: no file, no key, and the lift writes exactly what it wrote without this (parity gate 1).
+- **What happened** goes to `mod_sites.txt` in the image folder and then the game folder (a line a site, `*` for a mod
+  left out whole), which the game reads to know each mod's slots and to hold back a mod whose sites it was not built with.
+
+`python -I nx2/mod_sites.py <mod folder>` checks a mod's table and finds its sites in an image an earlier lift wrote, without
+a lift. The checks: `tests/test_mod_sites.py` (the rules, two made-up game versions, the emit, a mod placed whole or not
+at all, the list, the host's register reads and writes), `tests/test_modrt.py` `check_unsafe` (the runtime's side).
+
 ## ExeFS patch mods
 
 A mod's ExeFS patch file ([mods](mods.md)) that writes the code a site is found by (its signature's words) or hooked at (the instruction of its
@@ -455,11 +585,16 @@ A point by an anchor, or a function by a fingerprint alone, is found only in the
 
 ## Not yet
 
-- Templates that read a table: added with their first users.
+- Scripts at named sites: a script's events come through a service (the items' own their slots, record what the game's
+  threads report under a small lock, and hand it over at the next acquire phase, where `items.checked` and
+  `items.granted` fire: [items.md](items.md)). A general queue for any site comes with the hook namespaces. The services
+  still take their sites as owners (`hos_site_set`); one that only listens can subscribe instead.
 - C after a call as a form of its own (today `before` the instruction after the call, when nothing else jumps there).
 - An operand swapped for one instruction as a form of its own (today a `replace` site whose callback does the
   instruction's work with the host's operand: `anim.loop*`, `steer.rate*`).
-- `vslot` sites.
+- A vslot site in the table: the format, the lift's checks and the host's thunk are built, and no feature uses one yet.
+- The mods' ExeFS patches are checked against code sites only (`patch_clashes`): a patch that writes a vtable a vslot site
+  names is not refused (the host's compare-and-swap then leaves the slot untaken).
 - A tool that proposes a new build's locations from the last build's: the fingerprints' tests are what it would match.
 
 ## What is still done another way, and why

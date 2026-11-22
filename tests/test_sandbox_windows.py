@@ -1,0 +1,525 @@
+"""The Windows process sandbox's decisions (host/sandbox_win_plan.h; host/sandbox_windows.c applies them, host/broker_windows.c
+is its broker; docs/dev/reference/sandbox.md#windows), with no Windows: the plain-C parts built for this host, and the Windows
+sources read.
+
+- the relaunch decision: HOS_SANDBOX's values (unset: only with a script mod; 1, 0, strict) against a script mod on, a
+  process already in an AppContainer (always INSIDE, whatever HOS_SANDBOX says), the builder's --prepare-shaders and the
+  launcher's --sandbox-revoke; a failure goes on unconfined but under strict;
+- paths: a drive's whole path made the plan's form ('/' to '\\', \\\\?\\ dropped, the drive upper-cased, no '\\' at the end);
+  a share, a relative path, a "." or ".." part, an alternate stream and a name Windows takes otherwise refused; "under" by
+  NTFS's ASCII case folding, and not by a common prefix ("C:\\Games2" is not under "C:\\Games");
+- the ACL plan for a launcher's layout: the game folder read and first, its own folders written, the user folder listed
+  and its folders written (the mods' stores' modstore\\ too), the four files written in place (the settings, mods.json,
+  language.txt, the items' journal beside the settings), the drivers' shader caches and the NFC tags written, an image
+  and a RomFS from elsewhere read, one under another with as much left out, nothing at or above the player's own folders
+  (the profile, %APPDATA%, %LOCALAPPDATA%, the Windows and Program Files folders), no drive's root, no share; the access
+  masks (a file written in place has no DELETE, a folder's write has) and inheritance (a folder's, not a file's);
+- the record of the grants written and read back, and every hostile record refused whole (CRLF, a second SID, a SID that is
+  not an AppContainer's, an unknown access, a relative path, a "..", a drive's root, a path not in the plan's form, a tab
+  too many, a NUL, a last line cut, too many grants);
+- the broker's pipe: its name made and checked (only the form the outer process makes is taken from the environment); its
+  SDDL: the user all, the container read and write without FILE_CREATE_PIPE_INSTANCE, a low label, nothing inherited;
+- the confined game's environment: LONGSHOT_BROKER_PIPE, LONGSHOT_SANDBOX_NOTE, TMP and TEMP replaced (any case of their
+  names), Windows' "=C:" lines kept, the cap;
+- host/broker_frame.h's Windows parts: a handle's value in a reply (0, all ones, a low bit set, past 32 bits refused); what
+  one ReadFile of a message-mode pipe says (a message longer than the buffer, the peer gone, a zero-length message, a whole
+  frame, a request where a reply is wanted); the last type (BROKER_SAVE_DOWNLOAD) known and the next not; what the
+  broker opens on Windows (under its roots by case folding, .txt/.json/.log in any case, a folder; not a sibling with the root's prefix, an
+  alternate stream, a "..", a '/', a doubled '\\', an .exe);
+- in the sources: the AppContainer has no capability (PROC_THREAD_ATTRIBUTE_SECURITY_CAPABILITIES with CapabilityCount 0,
+  no capability SID anywhere), the game is started suspended, put in a KILL_ON_JOB_CLOSE job and then let go, only its
+  standard handles are inherited; the broker serves only a client in its job and its container, impersonates only to open
+  the crash report and reverts at once, makes its pipe the first instance and local only; Windows' main() calls the
+  sandbox after the settings file is chosen and before the log, the game run's start and the crash window's helper;
+  LONGSHOT_BROKER_PIPE and LONGSHOT_SANDBOX_NOTE are refused from longshot_env.txt and have their rows;
+- with LONGSHOT_MINGW set (llvm-mingw's folder), every Windows file of the sandbox and the broker syntax-checked for
+  x86_64-w64-mingw32.
+
+    python -I -B tests/test_sandbox_windows.py [--cc gcc]
+"""
+import argparse
+import os
+import re
+import subprocess
+import sys
+import tempfile
+from pathlib import Path
+
+sys.path.insert(0, str(Path(__file__).resolve().parent))   # (tests/srccut.py: python -I leaves this folder off the path)
+from srccut import block, between   # noqa: E402
+
+RUN_ALL_ARGS = ["--cc", "gcc"]
+RUN_ALL_SKIP = {"windows": "builds the plan's plain C with the host's gcc; the Windows code itself is a Windows run's (docs/dev/reference/sandbox.md#windows)"}
+
+ROOT = Path(__file__).resolve().parents[1]
+
+DRIVER = r"""
+#include "sandbox_win_plan.h"
+#include "broker_frame.h"
+#include <stdio.h>
+#include <stdlib.h>
+
+static int failed, checks;
+#define CHECK(name, cond) do { checks++; if (cond) printf("ok %s\n", name); else { printf("FAIL %s\n", name); failed = 1; } } while (0)
+
+static void decide(void) {
+    CHECK("unset, no script mod: run", sbxw_decide(sbx_mode_of(NULL), 0, 0, 0, 0) == SBXW_RUN);
+    CHECK("unset, a script mod: relaunch", sbxw_decide(sbx_mode_of(NULL), 1, 0, 0, 0) == SBXW_RELAUNCH);
+    CHECK("1, no mod: relaunch", sbxw_decide(sbx_mode_of("1"), 0, 0, 0, 0) == SBXW_RELAUNCH);
+    CHECK("strict, no mod: relaunch", sbxw_decide(sbx_mode_of("strict"), 0, 0, 0, 0) == SBXW_RELAUNCH);
+    CHECK("0, a script mod: run", sbxw_decide(sbx_mode_of("0"), 1, 0, 0, 0) == SBXW_RUN);
+    CHECK("in a container, 0: inside", sbxw_decide(sbx_mode_of("0"), 0, 1, 0, 0) == SBXW_INSIDE);
+    CHECK("in a container, unset: inside", sbxw_decide(sbx_mode_of(NULL), 0, 1, 0, 0) == SBXW_INSIDE);
+    CHECK("prepare-shaders, 1: run", sbxw_decide(sbx_mode_of("1"), 1, 0, 1, 0) == SBXW_RUN);
+    CHECK("prepare-shaders in a container: inside", sbxw_decide(sbx_mode_of("1"), 1, 1, 1, 0) == SBXW_INSIDE);
+    CHECK("revoke first", sbxw_decide(sbx_mode_of("strict"), 1, 1, 1, 1) == SBXW_REVOKE);
+    CHECK("an unknown value is unset's", sbxw_decide(sbx_mode_of("maybe"), 0, 0, 0, 0) == SBXW_RUN &&
+                                         sbxw_decide(sbx_mode_of("maybe"), 1, 0, 0, 0) == SBXW_RELAUNCH);
+    CHECK("a failure goes on unconfined", sbxw_failure_goes_on(SBX_MODE_AUTO) && sbxw_failure_goes_on(SBX_MODE_ON));
+    CHECK("strict: a failure ends the start", !sbxw_failure_goes_on(SBX_MODE_STRICT));
+}
+
+static int norm_is(const char *in, const char *want) {
+    char out[SBXW_PATH_MAX];
+    const int ok = sbxw_path_norm(in, out, sizeof out);
+    return want ? ok && !strcmp(out, want) : !ok;
+}
+static void paths(void) {
+    CHECK("norm plain", norm_is("C:\\Games\\Longshot", "C:\\Games\\Longshot"));
+    CHECK("norm slashes and the end", norm_is("c:/Games/Longshot/", "C:\\Games\\Longshot"));
+    CHECK("norm doubled", norm_is("C:\\Games\\\\Longshot", "C:\\Games\\Longshot"));
+    CHECK("norm \\\\?\\", norm_is("\\\\?\\D:\\x", "D:\\x"));
+    CHECK("norm root kept", norm_is("C:\\", "C:\\"));
+    CHECK("norm UTF-8 kept", norm_is("C:\\Users\\J\xc3\xb6rg\\x", "C:\\Users\\J\xc3\xb6rg\\x"));
+    CHECK("norm share refused", norm_is("\\\\server\\share\\Longshot", NULL));
+    CHECK("norm relative refused", norm_is("Games\\Longshot", NULL));
+    CHECK("norm drive-relative refused", norm_is("C:Games", NULL));
+    CHECK("norm .. refused", norm_is("C:\\Games\\..\\Windows", NULL));
+    CHECK("norm . refused", norm_is("C:\\Games\\.\\x", NULL));
+    CHECK("norm stream refused", norm_is("C:\\Games\\a.txt:evil", NULL));
+    CHECK("norm wildcard refused", norm_is("C:\\Games\\*", NULL));
+    CHECK("norm trailing dot refused", norm_is("C:\\Games\\x.", NULL));
+    CHECK("norm trailing space refused", norm_is("C:\\Games\\x ", NULL));
+    CHECK("norm control refused", norm_is("C:\\Games\\a\nb", NULL));
+    CHECK("under itself", sbxw_under("C:\\Games", "C:\\Games"));
+    CHECK("under by case", sbxw_under("c:\\games\\Longshot", "C:\\Games"));
+    CHECK("not under a sibling prefix", !sbxw_under("C:\\Games2\\x", "C:\\Games"));
+    CHECK("under a root", sbxw_under("C:\\x", "C:\\"));
+    CHECK("not under another drive", !sbxw_under("D:\\Games", "C:\\Games"));
+    CHECK("same by case", sbxw_same("C:\\GAMES", "c:\\games") && !sbxw_same("C:\\Games", "C:\\Games\\x"));
+}
+
+static const SbxwGrant *find(const SbxwPlan *p, const char *path) {
+    for (int i = 0; i < p->n; i++)
+        if (sbxw_same(p->g[i].path, path)) return &p->g[i];
+    return NULL;
+}
+static int has(const SbxwPlan *p, const char *path, int access) {
+    const SbxwGrant *g = find(p, path);
+    return g && g->access == access;
+}
+static SbxwInput layout(void) {
+    SbxwInput in;
+    memset(&in, 0, sizeof in);
+    in.game_dir = "C:\\Games\\Longshot";
+    in.user_dir = "C:\\Users\\p\\AppData\\Roaming\\Longshot";
+    in.options_file = "C:\\Users\\p\\AppData\\Roaming\\Longshot\\longshot_options.ini";
+    in.mods_list = "C:\\Users\\p\\AppData\\Roaming\\Longshot\\mods.json";
+    in.mods_trust = "C:\\Users\\p\\AppData\\Roaming\\Longshot\\mods-trust.json";
+    in.mods_dir = "C:\\Games\\Longshot\\mods";
+    in.romfs = "C:\\Games\\Longshot\\romfs";
+    in.local_appdata = "C:\\Users\\p\\AppData\\Local";
+    in.nfc_dir = "C:\\Users\\p\\AppData\\Local\\Longshot\\nfc";
+    in.never[0] = "C:\\Users\\p", in.never[1] = "C:\\Users\\p\\AppData\\Roaming", in.never[2] = "C:\\Users\\p\\AppData\\Local";
+    in.never[3] = "C:\\Windows", in.never[4] = "C:\\Program Files", in.never[5] = "C:\\ProgramData";
+    return in;
+}
+static void plan(void) {
+    SbxwInput in = layout();
+    static SbxwPlan p;
+    CHECK("plan made", sbxw_plan(&in, &p) && !p.full);
+    CHECK("plan: the game folder read, first", p.n && !strcmp(p.g[0].path, "C:\\Games\\Longshot") && p.g[0].access == SBXW_READ);
+    static const char *const game_w[] = {"cache", "logs", "bug-reports", "modcache", "perf_pending", "perf_sent", "user"};
+    int all = 1;
+    for (int i = 0; i < 7; i++) {
+        char path[128];
+        snprintf(path, sizeof path, "C:\\Games\\Longshot\\%s", game_w[i]);
+        const SbxwGrant *g = find(&p, path);
+        all &= g && g->access == SBXW_WRITE && g->make == (strcmp(game_w[i], "user") != 0);
+    }
+    CHECK("plan: the game folder's own folders written, made first (but user\\, the game's to make)", all);
+    CHECK("plan: the user folder only listed", has(&p, "C:\\Users\\p\\AppData\\Roaming\\Longshot", SBXW_FILE_READ));
+    static const char *const user_w[] = {"save", "save-work", "temp", "cache", "nfc", "logs", "modcache", "modstore"};
+    all = 1;
+    for (int i = 0; i < 8; i++) {
+        char path[128];
+        snprintf(path, sizeof path, "C:\\Users\\p\\AppData\\Roaming\\Longshot\\%s", user_w[i]);
+        all &= has(&p, path, SBXW_WRITE);
+    }
+    CHECK("plan: the user folder's folders written", all);
+    CHECK("plan: no launcher folder", !find(&p, "C:\\Users\\p\\AppData\\Roaming\\Longshot\\launcher"));
+    CHECK("plan: the settings written in place", has(&p, in.options_file, SBXW_FILE_RW));
+    CHECK("plan: mods.json written in place", has(&p, in.mods_list, SBXW_FILE_RW));
+    CHECK("plan: mods-trust.json read alone (the broker writes it)", has(&p, in.mods_trust, SBXW_FILE_READ));
+    CHECK("plan: the items' journal beside the settings written in place",
+          has(&p, "C:\\Users\\p\\AppData\\Roaming\\Longshot\\longshot_mod_items.txt", SBXW_FILE_RW));
+    CHECK("plan: language.txt written in place", has(&p, "C:\\Games\\Longshot\\language.txt", SBXW_FILE_RW));
+    CHECK("plan: the mods and the RomFS under the game folder: no grant of their own", !find(&p, in.mods_dir) && !find(&p, in.romfs));
+    CHECK("plan: NVIDIA's cache", has(&p, "C:\\Users\\p\\AppData\\Local\\NVIDIA\\DXCache", SBXW_WRITE) &&
+                                  has(&p, "C:\\Users\\p\\AppData\\Local\\NVIDIA\\GLCache", SBXW_WRITE));
+    CHECK("plan: AMD's and Intel's caches", has(&p, "C:\\Users\\p\\AppData\\Local\\AMD\\VkCache", SBXW_WRITE) &&
+                                            has(&p, "C:\\Users\\p\\AppData\\Local\\Intel\\ShaderCache", SBXW_WRITE));
+    CHECK("plan: D3D's cache", has(&p, "C:\\Users\\p\\AppData\\Local\\D3DSCache", SBXW_WRITE));
+    CHECK("plan: the NFC tags", has(&p, in.nfc_dir, SBXW_WRITE));
+    int above = 0;
+    for (int i = 0; i < p.n; i++)
+        for (int k = 0; k < 8 && in.never[k]; k++) above |= sbxw_under(in.never[k], p.g[i].path);
+    CHECK("plan: nothing at or above the player's folders", !above);
+    CHECK("plan: nothing dropped", p.ndropped == 0);
+
+    in = layout();
+    in.romfs = "D:\\Dumps\\romfs", in.image = "D:\\Dumps\\image.bin", in.mods_dir = "E:\\Mods";
+    sbxw_plan(&in, &p);
+    CHECK("plan: a RomFS elsewhere read", has(&p, "D:\\Dumps\\romfs", SBXW_READ));
+    CHECK("plan: an image elsewhere read as a file", has(&p, "D:\\Dumps\\image.bin", SBXW_FILE_READ));
+    CHECK("plan: HOS_MODS elsewhere read", has(&p, "E:\\Mods", SBXW_READ));
+
+    in = layout();
+    in.user_dir = "C:\\Games\\Longshot\\user";
+    in.options_file = "C:\\Games\\Longshot\\user\\longshot_options.ini";
+    in.mods_list = "C:\\Games\\Longshot\\user\\mods.json";
+    sbxw_plan(&in, &p);
+    CHECK("plan: a user folder in the game folder: not listed apart", !find(&p, "C:\\Games\\Longshot\\user") ||
+                                                                    has(&p, "C:\\Games\\Longshot\\user", SBXW_WRITE));
+    CHECK("plan: files under a written folder: no grant of their own", !find(&p, in.options_file) && !find(&p, in.mods_list));
+    CHECK("plan: a folder under a written one: none of its own", !find(&p, "C:\\Games\\Longshot\\user\\save"));
+
+    in = layout();
+    in.user_dir = "C:\\Users\\p\\AppData\\Roaming";
+    sbxw_plan(&in, &p);
+    CHECK("plan: %APPDATA% itself as the user folder: not listed", !find(&p, "C:\\Users\\p\\AppData\\Roaming"));
+    in = layout();
+    in.user_dir = "C:\\";
+    sbxw_plan(&in, &p);
+    CHECK("plan: a drive's root as the user folder: not granted", !find(&p, "C:\\") && p.ndropped > 0);
+    in = layout();
+    in.game_dir = "\\\\nas\\games\\Longshot";
+    CHECK("plan: a game folder on a share: no plan", !sbxw_plan(&in, &p));
+    in = layout();
+    in.game_dir = "C:\\Users\\p";
+    CHECK("plan: the profile as the game folder: no plan", !sbxw_plan(&in, &p));
+    in = layout();
+    in.game_dir = "C:\\Users";
+    CHECK("plan: above the profile: no plan", !sbxw_plan(&in, &p));
+    in = layout();
+    in.extra_read[0] = "C:\\Users\\p\\env.txt";
+    sbxw_plan(&in, &p);
+    CHECK("plan: a file the game reads from the profile", has(&p, "C:\\Users\\p\\env.txt", SBXW_FILE_READ));
+
+    /* (one with as much from higher up: the lower one goes, whichever comes first) */
+    static SbxwPlan q;
+    memset(&q, 0, sizeof q);
+    SbxwInput none;
+    memset(&none, 0, sizeof none);
+    sbxw_add(&q, &none, "D:\\a\\b", SBXW_WRITE, 1, "low");
+    sbxw_add(&q, &none, "D:\\a", SBXW_WRITE, 0, "high");
+    sbxw_add(&q, &none, "D:\\a\\c", SBXW_READ, 0, "under");
+    sbxw_add(&q, &none, "D:\\a", SBXW_WRITE, 0, "again");
+    CHECK("dedup: one write left", q.n == 1 && !strcmp(q.g[0].path, "D:\\a") && q.g[0].access == SBXW_WRITE);
+    memset(&q, 0, sizeof q);
+    sbxw_add(&q, &none, "D:\\a", SBXW_READ, 0, "read");
+    sbxw_add(&q, &none, "D:\\a\\w", SBXW_WRITE, 0, "write under read");
+    CHECK("dedup: a write under a read kept", q.n == 2);
+    memset(&q, 0, sizeof q);
+    for (int i = 0; i < SBXW_GRANTS_MAX + 4; i++) {
+        char path[32];
+        snprintf(path, sizeof path, "D:\\x%d", i);
+        sbxw_add(&q, &none, path, SBXW_READ, 0, "many");
+    }
+    CHECK("plan: full is said, never past the end", q.full && q.n == SBXW_GRANTS_MAX);
+
+    CHECK("mask: read", sbxw_access_mask(SBXW_READ) == 0x1200a9u);
+    CHECK("mask: write has DELETE", (sbxw_access_mask(SBXW_WRITE) & 0x10000u) && (sbxw_access_mask(SBXW_WRITE) & 0x2u));
+    CHECK("mask: a file written in place has no DELETE", !(sbxw_access_mask(SBXW_FILE_RW) & 0x10000u) &&
+                                                         (sbxw_access_mask(SBXW_FILE_RW) & 0x2u));
+    CHECK("mask: a file read cannot write", !(sbxw_access_mask(SBXW_FILE_READ) & 0x6u));
+    CHECK("inherit: a folder's", sbxw_access_inherit(SBXW_READ) == 3 && sbxw_access_inherit(SBXW_WRITE) == 3);
+    CHECK("inherit: a file's none", !sbxw_access_inherit(SBXW_FILE_RW) && !sbxw_access_inherit(SBXW_FILE_READ));
+    CHECK("access names both ways", sbxw_access_of("write") == SBXW_WRITE && sbxw_access_of("file-write") == SBXW_FILE_RW &&
+                                    !sbxw_access_of("full") && !sbxw_access_name(9));
+}
+
+static int record_ok(const char *text) {
+    static SbxwRecord r;
+    return sbxw_record_read(text, strlen(text), &r);
+}
+static void record(void) {
+    static SbxwRecord r, back;
+    memset(&r, 0, sizeof r);
+    snprintf(r.sid, sizeof r.sid, "S-1-15-2-1-2-3-4-5-6-7");
+    snprintf(r.g[0].path, SBXW_PATH_MAX, "C:\\Games\\Longshot"), r.g[0].access = SBXW_READ;
+    snprintf(r.g[1].path, SBXW_PATH_MAX, "C:\\Users\\p\\AppData\\Roaming\\Longshot\\save"), r.g[1].access = SBXW_WRITE;
+    snprintf(r.g[2].path, SBXW_PATH_MAX, "C:\\Games\\Longshot\\language.txt"), r.g[2].access = SBXW_FILE_RW;
+    r.n = 3;
+    static char text[1 << 16];
+    const size_t n = sbxw_record_write(&r, text, sizeof text);
+    CHECK("record written", n > 0 && !strncmp(text, SBXW_RECORD_HEAD, strlen(SBXW_RECORD_HEAD)));
+    CHECK("record read back", sbxw_record_read(text, n, &back) && back.n == 3 && !strcmp(back.sid, r.sid) &&
+                              back.g[2].access == SBXW_FILE_RW && !strcmp(back.g[1].path, r.g[1].path));
+    CHECK("record: too small a buffer", !sbxw_record_write(&r, text, 40));
+    const char *head = SBXW_RECORD_HEAD;
+    char bad[2048];
+#define BAD(name, body) do { snprintf(bad, sizeof bad, "%s%s", head, body); CHECK(name, !record_ok(bad)); } while (0)
+    snprintf(bad, sizeof bad, "%ssid\tS-1-15-2-9\ngrant\tread\tC:\\G\n", head);
+    CHECK("record: a small good one", record_ok(bad));
+    BAD("record: no sid", "grant\tread\tC:\\G\n");
+    BAD("record: two sids", "sid\tS-1-15-2-9\nsid\tS-1-15-2-8\n");
+    BAD("record: a user's sid", "sid\tS-1-5-21-1-2-3-1001\n");
+    BAD("record: a sid with letters", "sid\tS-1-15-2-9x\n");
+    BAD("record: a sid ending in a dash", "sid\tS-1-15-2-9-\n");
+    BAD("record: CRLF", "sid\tS-1-15-2-9\r\ngrant\tread\tC:\\G\r\n");
+    BAD("record: an unknown access", "sid\tS-1-15-2-9\ngrant\tall\tC:\\G\n");
+    BAD("record: a relative path", "sid\tS-1-15-2-9\ngrant\tread\tGames\n");
+    BAD("record: a ..", "sid\tS-1-15-2-9\ngrant\twrite\tC:\\G\\..\\Windows\n");
+    BAD("record: a drive's root", "sid\tS-1-15-2-9\ngrant\twrite\tC:\\\n");
+    BAD("record: not the plan's form", "sid\tS-1-15-2-9\ngrant\tread\tc:/G\n");
+    BAD("record: a tab too many", "sid\tS-1-15-2-9\ngrant\tread\tC:\\G\tx\n");
+    BAD("record: a share", "sid\tS-1-15-2-9\ngrant\tread\t\\\\nas\\G\n");
+    BAD("record: an unknown line", "sid\tS-1-15-2-9\nrevoke\tC:\\G\n");
+    BAD("record: the last line cut", "sid\tS-1-15-2-9\ngrant\tread\tC:\\G");
+    CHECK("record: another head", !record_ok("# longshot sandbox grants 2\nsid\tS-1-15-2-9\n"));
+    snprintf(bad, sizeof bad, "%ssid\tS-1-15-2-9\ngrant\tread\tC:\\G\n", head);
+    bad[strlen(head) + 3] = 0;
+    CHECK("record: a NUL", !sbxw_record_read(bad, strlen(head) + 30, &back));
+    static char many[1 << 20];
+    size_t k = (size_t)snprintf(many, sizeof many, "%ssid\tS-1-15-2-9\n", head);
+    for (int i = 0; i <= SBXW_RECORD_MAX; i++) k += (size_t)snprintf(many + k, sizeof many - k, "grant\tread\tC:\\G%d\n", i);
+    CHECK("record: too many grants", !sbxw_record_read(many, k, &back));
+}
+
+static void pipe_and_env(void) {
+    char name[SBXW_PIPE_MAX];
+    CHECK("pipe name made", sbxw_pipe_name(name, sizeof name, 4242, 0x0123456789abcdefull) &&
+                            !strcmp(name, "\\\\.\\pipe\\longshot-broker-4242-0123456789abcdef"));
+    CHECK("pipe name taken", sbxw_pipe_name_ok(name));
+    CHECK("pipe name: no nonce", !sbxw_pipe_name_ok("\\\\.\\pipe\\longshot-broker-4242"));
+    CHECK("pipe name: a short nonce", !sbxw_pipe_name_ok("\\\\.\\pipe\\longshot-broker-4242-0123"));
+    CHECK("pipe name: upper case", !sbxw_pipe_name_ok("\\\\.\\pipe\\longshot-broker-4242-0123456789ABCDEF"));
+    CHECK("pipe name: more after", !sbxw_pipe_name_ok("\\\\.\\pipe\\longshot-broker-4242-0123456789abcdef\\x"));
+    CHECK("pipe name: Discord's", !sbxw_pipe_name_ok("\\\\.\\pipe\\discord-ipc-0"));
+    CHECK("pipe name: a remote one", !sbxw_pipe_name_ok("\\\\nas\\pipe\\longshot-broker-4242-0123456789abcdef"));
+    CHECK("pipe name: none", !sbxw_pipe_name_ok(NULL) && !sbxw_pipe_name_ok(""));
+    char sddl[512];
+    CHECK("sddl made", sbxw_pipe_sddl(sddl, sizeof sddl, "S-1-5-21-1-2-3-1001", "S-1-15-2-1-2-3"));
+    CHECK("sddl: the user all, the container its own, a low label, protected",
+          !strcmp(sddl, "D:P(A;;GA;;;S-1-5-21-1-2-3-1001)(A;;0x120183;;;S-1-15-2-1-2-3)S:(ML;;NW;;;LW)"));
+    CHECK("sddl: no FILE_CREATE_PIPE_INSTANCE for the container", !(SBXW_PIPE_CLIENT_ACCESS & 0x4u));
+    CHECK("sddl: no write of the DACL or the owner", !(SBXW_PIPE_CLIENT_ACCESS & (0x40000u | 0x80000u | 0x10000u)));
+    CHECK("sddl: a container's SID only", !sbxw_pipe_sddl(sddl, sizeof sddl, "S-1-5-21-1", "S-1-5-21-2"));
+    CHECK("sddl: a SID with SDDL in it", !sbxw_pipe_sddl(sddl, sizeof sddl, "S-1-5-21-1)(A;;GA;;;WD", "S-1-15-2-1"));
+
+    const char *entries[] = {"=C:=C:\\Games", "PATH=C:\\Windows", "longshot_broker_pipe=\\\\.\\pipe\\old", "Temp=C:\\Users\\p\\Temp",
+                             "TMP=C:\\Users\\p\\Temp", "LONGSHOT_SANDBOX_NOTE=old", "TMPX=kept", NULL};
+    const char *sets[] = {"LONGSHOT_BROKER_PIPE=\\\\.\\pipe\\new", "TMP=C:\\U\\temp", "TEMP=C:\\U\\temp", NULL};
+    const char *out[16];
+    const int n = sbxw_env_build(entries, sets, out, 16);
+    int old = 0;
+    for (int i = 0; i < n; i++) old |= strstr(out[i], "old") != NULL || strstr(out[i], "Users\\p\\Temp") != NULL;
+    CHECK("env: ours replaced, any case", n == 6 && !old);
+    CHECK("env: Windows' own lines and the rest kept", n == 6 && !strcmp(out[0], "=C:=C:\\Games") && !strcmp(out[1], "PATH=C:\\Windows") &&
+                                                       !strcmp(out[2], "TMPX=kept") && out[6] == NULL);
+    CHECK("env: the sets last", n == 6 && !strcmp(out[3], sets[0]) && !strcmp(out[5], sets[2]));
+    CHECK("env: past the cap", sbxw_env_build(entries, sets, out, 4) == -1);
+    CHECK("note: a sandbox line", sbxw_note_line_ok("sandbox: confined", 17));
+    CHECK("note: another line", !sbxw_note_line_ok("vk: hello there", 15));
+    CHECK("note: a control character", !sbxw_note_line_ok("sandbox: a\033[2J", 14));
+}
+
+static void frames(void) {
+    uint8_t v[8];
+    uint64_t h = 0;
+    broker_handle_put(v, 0x1234);
+    CHECK("handle round trip", broker_handle_take(v, 8, &h) && h == 0x1234);
+    broker_handle_put(v, 0);
+    CHECK("handle 0 refused", !broker_handle_take(v, 8, &h));
+    broker_handle_put(v, ~0ull);
+    CHECK("handle all ones refused", !broker_handle_take(v, 8, &h));
+    broker_handle_put(v, 0x1235);
+    CHECK("handle low bits refused", !broker_handle_take(v, 8, &h));
+    broker_handle_put(v, 0x100000000ull);
+    CHECK("handle past 32 bits refused", !broker_handle_take(v, 8, &h));
+    broker_handle_put(v, 0x1234);
+    CHECK("handle: not 8 bytes", !broker_handle_take(v, 4, &h) && !broker_handle_take(v, 9, &h));
+
+    uint8_t buf[BROKER_HEADER + BROKER_PAYLOAD_MAX + 1];
+    BrokerFrame f;
+    const size_t n = broker_frame_put(buf, sizeof buf, BROKER_NET_CHANNEL, NULL, 0);
+    CHECK("win read: a whole request", broker_win_read_result(1, 0, n, sizeof buf, buf, 0, &f) == BROKER_PARSE_OK &&
+                                       f.type == BROKER_NET_CHANNEL);
+    CHECK("win read: a request where a reply is wanted", broker_win_read_result(1, 0, n, sizeof buf, buf, 1, &f) == BROKER_PARSE_TYPE);
+    CHECK("win read: longer than the buffer", broker_win_read_result(0, 234ul, sizeof buf, sizeof buf, buf, 0, &f) == BROKER_PARSE_OVERSIZE);
+    CHECK("win read: as long as the buffer", broker_win_read_result(1, 0, sizeof buf, sizeof buf, buf, 0, &f) == BROKER_PARSE_OVERSIZE);
+    CHECK("win read: the peer gone", broker_win_read_result(0, 109ul, 0, sizeof buf, buf, 0, &f) == 1 &&
+                                     broker_win_read_result(0, 233ul, 0, sizeof buf, buf, 0, &f) == 1);
+    CHECK("win read: a zero-length message is the end", broker_win_read_result(1, 0, 0, sizeof buf, buf, 0, &f) == 1);
+    CHECK("win read: short", broker_win_read_result(1, 0, 5, sizeof buf, buf, 0, &f) == BROKER_PARSE_SHORT);
+    const size_t r = broker_frame_put(buf, sizeof buf, BROKER_NET_CHANNEL | BROKER_REPLY, "\0\0\0\0\x34\x12\0\0\0\0\0\0", 12);
+    CHECK("win read: a reply with a handle", broker_win_read_result(1, 0, r, sizeof buf, buf, 1, &f) == BROKER_PARSE_OK &&
+                                             f.length == 12 && broker_handle_take(f.payload + 4, f.length - 4, &h) && h == 0x1234);
+    const size_t next = broker_frame_put(buf, sizeof buf, BROKER_TYPE_LAST + 1, NULL, 0);
+    CHECK("the type past the last unknown", BROKER_TYPE_LAST == BROKER_TRUST &&
+                                            broker_win_read_result(1, 0, next, sizeof buf, buf, 0, &f) == BROKER_PARSE_TYPE);
+
+    const char *roots[] = {"C:\\Games\\Longshot\\logs", "C:\\Games\\Longshot\\bug-reports"};
+    CHECK("win open: a log", broker_win_path_allowed("C:\\Games\\Longshot\\logs\\longshot_log.txt", 0, roots, 2));
+    CHECK("win open: by case", broker_win_path_allowed("c:\\games\\longshot\\LOGS\\A.TXT", 0, roots, 2));
+    CHECK("win open: \\\\?\\ dropped", broker_win_path_allowed("\\\\?\\C:\\Games\\Longshot\\bug-reports\\r.json", 0, roots, 2));
+    CHECK("win open: a folder", broker_win_path_allowed("C:\\Games\\Longshot\\bug-reports", 1, roots, 2) &&
+                                broker_win_path_allowed("C:\\Games\\Longshot\\bug-reports\\sent", 1, roots, 2));
+    CHECK("win open: an exe", !broker_win_path_allowed("C:\\Games\\Longshot\\logs\\x.exe", 0, roots, 2));
+    CHECK("win open: a shortcut", !broker_win_path_allowed("C:\\Games\\Longshot\\logs\\x.lnk", 0, roots, 2));
+    CHECK("win open: no extension", !broker_win_path_allowed("C:\\Games\\Longshot\\logs\\x", 0, roots, 2));
+    CHECK("win open: the root's prefix", !broker_win_path_allowed("C:\\Games\\Longshot\\logs2\\a.txt", 0, roots, 2));
+    CHECK("win open: a stream", !broker_win_path_allowed("C:\\Games\\Longshot\\logs\\a.txt:x.exe", 0, roots, 2));
+    CHECK("win open: ..", !broker_win_path_allowed("C:\\Games\\Longshot\\logs\\..\\image.bin.txt", 0, roots, 2));
+    CHECK("win open: a slash", !broker_win_path_allowed("C:\\Games\\Longshot\\logs/a.txt", 0, roots, 2));
+    CHECK("win open: doubled", !broker_win_path_allowed("C:\\Games\\Longshot\\logs\\\\a.txt", 0, roots, 2));
+    CHECK("win open: a quote", !broker_win_path_allowed("C:\\Games\\Longshot\\logs\\a\".txt", 0, roots, 2));
+    CHECK("win open: the game folder", !broker_win_path_allowed("C:\\Games\\Longshot", 1, roots, 2));
+    CHECK("win open: a share", !broker_win_path_allowed("\\\\nas\\Games\\Longshot\\logs\\a.txt", 0, roots, 2));
+    const char *empty[] = {"", NULL};
+    CHECK("win open: no roots", !broker_win_path_allowed("C:\\Games\\Longshot\\logs\\a.txt", 0, empty, 2));
+}
+
+int main(void) {
+    decide();
+    paths();
+    plan();
+    record();
+    pipe_and_env();
+    frames();
+    printf("checks %d\n", checks);
+    return failed;
+}
+"""
+
+
+def check(ok, what):
+    if not ok:
+        raise SystemExit("FAIL: " + what)
+
+
+def test_source():
+    sbx = (ROOT / "host/sandbox_windows.c").read_text(encoding="utf-8")
+    broker = (ROOT / "host/broker_windows.c").read_text(encoding="utf-8")
+    start = block(sbx, "static HANDLE start_confined(PSID sid, const char *temp, const char *pipe_name, HANDLE *job, const char **why) {")
+    check("PROC_THREAD_ATTRIBUTE_SECURITY_CAPABILITIES, &caps" in start and "caps.CapabilityCount = 0" in start and
+          "caps.Capabilities = NULL" in start, "the AppContainer is given no capability")
+    code = re.sub(r"/\*.*?\*/|//[^\n]*", "", sbx + broker, flags=re.S)
+    check("S-1-15-3-" not in code and "WinCapability" not in code and "DeriveCapabilitySids" not in code,
+          "no capability SID anywhere in the sandbox's code (internetClient is S-1-15-3-1)")
+    check("CREATE_SUSPENDED" in start and start.index("CreateProcessW(") < start.index("AssignProcessToJobObject(") <
+          start.index("ResumeThread("), "the game is started suspended, put in the job, then let go")
+    check("JOB_OBJECT_LIMIT_KILL_ON_JOB_CLOSE" in start, "a launcher that ends the broker ends the confined game")
+    check("PROC_THREAD_ATTRIBUTE_HANDLE_LIST" in start and "std_handles(pass, std)" in start,
+          "only the standard handles are inherited")
+    check("JOB_OBJECT_LIMIT_BREAKAWAY_OK" not in code, "nothing breaks away from the job")
+    relaunch = block(sbx, "static int relaunch(int argc, char **argv, const char *game, const char **why) {")
+    check(relaunch.index("grant(g->path") < relaunch.index("hos_broker_win_listen(") < relaunch.index("start_confined("),
+          "the grants, then the pipe, then the game")
+    sandbox_start = block(sbx, "int hos_sandbox_start(int argc, char **argv) {")
+    check("sbxw_failure_goes_on(mode)" in sandbox_start and "return -1;" in sandbox_start, "strict refuses a failed relaunch")
+    check('getenv("HOS_SANDBOX")' in sandbox_start, "HOS_SANDBOX read from the environment")
+
+    ours = block(broker, "static int client_is_ours(HANDLE pipe, HANDLE *process) {")
+    check("IsProcessInJob(" in ours and "TokenAppContainerSid" in ours and "EqualSid(" in ours,
+          "the broker serves only a client in its job and its AppContainer")
+    opened = block(broker, "static HANDLE open_as_client(HANDLE pipe, const wchar_t *path) {")
+    check(opened.index("ImpersonateNamedPipeClient(") < opened.index("CreateFileW(") < opened.index("RevertToSelf()") and
+          "ExitProcess" in opened, "the crash report is opened as the client, and the broker reverts at once")
+    check(broker.count("ImpersonateNamedPipeClient(") == 1, "impersonation in one place, open_as_client")
+    named = block(broker, "static HANDLE client_file(Client *cl, const uint8_t *payload, size_t n, int *regular, long long *size) {")
+    check("open_as_client(cl->pipe" in named and "FILE_ATTRIBUTE_REPARSE_POINT" in named and "FILE_TYPE_DISK" in named,
+          "a file a client names (a crash report, a summary, a download) is opened as the client, a plain file on a disk")
+    perf = block(broker, "static int perf_send(Client *cl, const uint8_t *payload, size_t n, uint8_t *out) {")
+    check("client_file(" in perf and "perf_reports)" in perf and "--proto =https" in perf and "--disable" in perf and
+          "--location" not in perf and "broker_perf_allowed(" in perf,
+          "a performance summary goes to the stamp's perf_reports= address, https only, no redirect, within its limits")
+    save = block(broker, "static int save_download(Client *cl, const uint8_t *payload, size_t n, char *dir, size_t cap, int *where) {")
+    check("broker_win_download_take(" in save and "client_file(" in save and "CREATE_NEW" in save and
+          "FILE_FLAG_OPEN_REPARSE_POINT" in save and save.index("DeleteFileW(wpart)") < save.index("CreateFileW(wpart") <
+          save.index("MoveFileExW(wpart, wpath") and "BROKER_DOWNLOADS_MAX" in save,
+          "a download: a name of Longshot's, read as the client, <name>.new made fresh (never through a link), renamed over")
+    client = block(broker, "int hos_broker_perf_send(const char *path) {")
+    check("side_request(BROKER_PERF_SEND" in client, "a summary's send waits on the side channel, never the game's")
+    dbus = block(broker, "int hos_broker_dbus_proxy(char *out, size_t cap) {")
+    check("HOS_BROKER_NOT_ON_WINDOWS" in dbus and "-1" not in dbus, "the session bus's filter: not on Windows, never 'no broker'")
+    instance = block(broker, "static HANDLE new_instance(int first) {")
+    check("FILE_FLAG_FIRST_PIPE_INSTANCE" in instance and "PIPE_REJECT_REMOTE_CLIENTS" in instance and "&pipe_sa" in instance,
+          "the broker's pipe: the first instance, local only, its own DACL")
+    send = block(broker, "static int crash_send(Client *cl, const uint8_t *payload, size_t n, uint8_t *out, size_t cap, size_t *out_n) {")
+    check("reports)" in send and "--proto =https" in send and "--disable" in send and "--location" not in send,
+          "the crash report goes to the stamp's address, https only, no redirect, no _curlrc")
+
+    main = (ROOT / "host/hos_main.c").read_text(encoding="utf-8")
+    win_main = between(main, "int main(int argc, char **argv) {\n#else\nstatic int game_main(int argc, char **argv) {",
+                       "longshot_log.txt")
+    at = win_main.index("hos_sandbox_start(argc, argv)")
+    check(win_main.index("hos_crash_helper_main(argc, argv)") < at, "the crash window's helper before the sandbox (it is the container's)")
+    check(win_main.index("load_longshot_env();") < at and win_main.index("hos_options_choose(argc, argv);") < at,
+          "the sandbox after longshot_env.txt and the settings file are chosen")
+    check("hos_sandbox_exit_code()" in win_main, "a broker's run ends with the confined game's exit code")
+    rest = main[main.index("hos_sandbox_start(argc, argv);\n        if (sandbox < 0)"):]
+    check(rest.index("longshot_log.txt") < rest.index("modrt_note_game_start();"), "the sandbox before the log and the game run's start")
+    allowed = block(main, "static int env_line_allowed(const char *name, const char *value) {")
+    check('"LONGSHOT_BROKER_PIPE"' in allowed and '"LONGSHOT_SANDBOX_NOTE"' in allowed,
+          "the broker's pipe and the note are refused from longshot_env.txt")
+    table = (ROOT / "gpu/vk/switches.def").read_text(encoding="utf-8")
+    check("SW(LONGSHOT_BROKER_PIPE," in table and "SW(LONGSHOT_SANDBOX_NOTE," in table, "the new variables have their rows")
+    net = (ROOT / "host/broker_net.c").read_text(encoding="utf-8")
+    link = block(net, "BNetLink *bnet_link_open(void) {")
+    check(link.index("routed()") < link.index("bnet_link_from_handle") < link.index("engine_new("),
+          "a confined game asks the broker for mods' network and never starts an engine of its own")
+
+
+def test_mingw():
+    mingw = os.environ.get("LONGSHOT_MINGW")
+    clang = Path(mingw, "bin", "x86_64-w64-mingw32-clang") if mingw else None
+    if not clang or not clang.exists():
+        print("(no LONGSHOT_MINGW: the Windows files were not syntax-checked here)")
+        return 0
+    files = ["host/sandbox_windows.c", "host/broker_windows.c", "host/broker_net.c", "host/hos_crash_dialog.c"]
+    for f in files:
+        r = subprocess.run([str(clang), "-fsyntax-only", "-std=gnu11", "-fms-extensions", "-Wall", "-Wextra", "-Werror",
+                            "-I", str(ROOT / "host"), "-I", str(ROOT / "third_party/a64-kit/rt"), str(ROOT / f)],
+                           capture_output=True, text=True, timeout=120)
+        check(r.returncode == 0, "%s for x86_64-w64-mingw32: %s" % (f, r.stderr.strip()[:2000]))
+    return len(files)
+
+
+def main():
+    parser = argparse.ArgumentParser(description=__doc__)
+    parser.add_argument("--cc", default="gcc")
+    args = parser.parse_args()
+    with tempfile.TemporaryDirectory() as tmp:
+        tmp = Path(tmp)
+        src, exe = tmp / "driver.c", tmp / "driver"
+        src.write_text(DRIVER, encoding="utf-8")
+        subprocess.run([args.cc, "-std=gnu11", "-D_GNU_SOURCE", "-O1", "-Wall", "-Wextra", "-Werror", "-I", str(ROOT / "host"),
+                        str(src), "-o", str(exe)], check=True, timeout=120)
+        out = subprocess.run([str(exe)], capture_output=True, text=True, timeout=60)
+    lines = out.stdout.splitlines()
+    bad = [l for l in lines if l.startswith("FAIL")]
+    if bad or out.returncode:
+        raise SystemExit("FAIL: " + "; ".join(bad or ["the driver ended with %d" % out.returncode]))
+    if len(lines) < 140:
+        raise SystemExit("FAIL: only %d checks ran" % len(lines))
+    test_source()
+    syntax = test_mingw()
+    print("PASS: %d checks of the Windows sandbox's relaunch decision, ACL plan, grant record, pipe and environment, and the "
+          "broker's Windows framing and open rule; the sources' order and limits%s" %
+          (len(lines) - 1, "; %d Windows files syntax-checked" % syntax if syntax else ""))
+
+
+if __name__ == "__main__":
+    main()

@@ -1,0 +1,290 @@
+# The module "longshot/content": the content stage (Modding API spec 6.2, "a script registers patch operations during a
+# prepare stage"). A mod's "content" module runs once when the game starts, before the game reads its first file, and
+# declares what the mod adds: items, actors, models, placements, texts, flags. Its output is data: the host makes new packs and
+# typed patches of it on the player's own copy of the game (host/modapi/content.c, host/mod_content.c), cached by content.
+# What the game defines and how sure each part is: docs/dev/reference/content.md; for authors: docs/modding/content.md.
+
+[namespace]
+name = "content"
+since = "0.1"
+doc = """What a mod adds to the game: new items, actors, models, placements in maps, texts and flags, declared once by the \
+mod's `content` module while the game starts (before its first file is read) and made into the game's own kinds of \
+files on this PC. Every new thing has a mod-owned id (`owner/name:local`) and a game name made of it that no other mod \
+and no game file has, the same at every start. The declarations are callable only from the content module, which has \
+no game and no frames; a mod's entry imports this module for `read` (the game's data, `content.read`)."""
+ts_types = """
+/** Text in every language (one string), or by language: `en`, `fr`, `es`, `de`, `it`, `nl`, `pl`, `ru`, `pt`, `ja`,
+ *  `ko`, `zh-Hans`, `zh-Hant`, or an archive's own code (`USen`, `EUfr`). A language left out has the manifest's
+ *  `defaultLanguage`'s text, else English's, else the first given. */
+export type ContentLocalized = string | { readonly [language: string]: string };
+/** Changes of a copied actor's component parameters: by the component's reference in its actor's parameters
+ *  (`PouchContentRef`, or `PouchContent`), an object of paths inside that component file and their values. */
+export type ContentParams = { readonly [component: string]: { readonly [path: string]: Value } };
+/** A number changed relative to the copied actor's own value: added to it, or multiplied by it (an integer stays one). */
+export type ContentRelative = { readonly $add: number } | { readonly $mul: number };
+/** Changes of a copied actor's components, by the component's reference (`Life`, `LifeRef`, `CppExecutorParam`): paths
+ *  inside its file and their values, a path going on through a file the component names (`"LifeParameters/MaxLife"`).
+ *  `longshot-mod types --game` augments this with the player's own game's components and their paths' types. */
+export interface ContentComponents {
+  readonly [component: string]: { readonly [path: string]: Value | ContentRelative | undefined } | undefined;
+}
+/** A component the copy gets that it did not have: a component file of its pack (`file`), or another actor's
+ *  component of that reference, copied with the files it needs (`from`). */
+export type ContentAdd = { readonly ref: string; readonly file: string } | { readonly ref: string; readonly from: string };
+/** Changes of the copied actor's rows in the game's actor tables (`ActorInfo`, `GameActorInfo`, `PouchActorInfo`):
+ *  paths inside its row and their values. */
+export type ContentRows = { readonly [table: string]: { readonly [path: string]: Value } };
+export type ContentActor = {
+  /** The mod's own name for it: a letter, then letters and digits, at most 24. */
+  readonly id: string;
+  /** The game's actor (or one of the mod's, by its game name) it is a copy of: `Enemy_Octorok`. */
+  readonly from: string;
+  readonly params?: ContentParams;
+  /** Its components' values changed (docs/modding/content.md#components). */
+  readonly components?: ContentComponents;
+  /** Components it gets (at most 32). */
+  readonly add?: readonly ContentAdd[];
+  /** Components taken away, by reference (at most 32): refused when the actor's own behaviour uses one. */
+  readonly remove?: readonly string[];
+  /** The mod's scripted components (`longshot/behaviour`'s `component()` names) its every actor runs (at most 16). */
+  readonly scripts?: readonly string[];
+  readonly rows?: ContentRows;
+  /** A model of `content.model` (its game name), used in place of the copied actor's. */
+  readonly model?: string;
+  /** Images of the mod's in place of textures of the copied actor's own model, by the texture's name
+   *  (`{ Mt_Body_Animal_Cucco_Alb: "skins/red_body.png" }`, at most 32): the model and the textures are made on the
+   *  player's PC from their game (docs/modding/assets.md#skins). Not with `model`. */
+  readonly skin?: { readonly [texture: string]: ContentSkinImage };
+  /** Animation files of the mod's (`.anim.bfres`, as `longshot-mod anim` makes them from glTF, or `.anim.bfres.zs`; at
+   *  most 8), put in its Animation component's AnimationResources before the game's (`order: "first"`, when left out)
+   *  or after them (`"last"`): an animation named as one the actor plays already can take its place
+   *  (docs/modding/assets.md#animations). */
+  readonly animations?: readonly (string | { readonly file: string; readonly order?: "first" | "last" })[];
+};
+/** A skin's image: a PNG file in the mod's folder, or the file and how it is kept: `"auto"` (when left out: BC7, in the
+ *  game texture's colour space), `"bc7"`, or `"rgba8"` (not compressed: 4 bytes a pixel, exact). At most 4096 a side. */
+export type ContentSkinImage = string | { readonly file: string; readonly format?: "auto" | "bc7" | "rgba8" };
+/** A node of a behaviour tree: its index, its name (one node of that name), a new node's `id` (the tree's `add`), or
+ *  `{ command }`: the node one of the tree's commands (its index or name) starts at in the tree copied. */
+export type ContentTreeNode = number | string | { readonly command: number | string };
+/** One change of a tree: a node's parameter (`param`: its own; `input`: an input's default), a blackboard entry's
+ *  default (`blackboard`), one of a node's links led to another node (`link`), or the node a command starts at (`root`). */
+export type ContentTreeChange =
+  | { readonly op: "param" | "input"; readonly node: ContentTreeNode; readonly name: string; readonly value: Value }
+  | { readonly op: "blackboard"; readonly name: string; readonly value: Value }
+  | { readonly op: "link"; readonly node: ContentTreeNode; readonly link: number; readonly to: ContentTreeNode }
+  | { readonly op: "root"; readonly command: number | string; readonly to: ContentTreeNode };
+/** A new node's parameters or inputs, by name: each its class's, of its type (an int, a bool, a float, a string or
+ *  [x, y, z]). One left out takes its class's default, the value the game's own trees give it most. */
+export type ContentTreeValues = { readonly [name: string]: Value };
+type ContentTreeNew = {
+  /** The mod's name for the node in this tree: a letter, then letters and digits, at most 24; children and changes name it. */
+  readonly id: string;
+  readonly params?: ContentTreeValues;
+  /** Its inputs' own values (an input of a new node is never fed by another node yet). */
+  readonly inputs?: ContentTreeValues;
+};
+/** A node added to a tree (docs/modding/behaviour.md#new-nodes): one of the built-ins (`kind`), or a class of the game's
+ *  code its trees use (`class`, one of those a new node may be: a OneShot, or an Execute of Generic or Blackboard). A new
+ *  node runs only when a node or a command leads to it (a `link` or `root` change, or another new node's child). */
+export type ContentTreeAdd = ContentTreeNew & (
+  | { readonly kind: "sequence" | "simultaneous"; readonly children: readonly ContentTreeNode[] }
+  | { readonly kind: "selector.bool"; readonly children: { readonly true: ContentTreeNode; readonly false: ContentTreeNode } }
+  | { readonly kind: "selector.int"; readonly cases: readonly { readonly is: number; readonly child: ContentTreeNode }[];
+      readonly default: ContentTreeNode }
+  | { readonly kind: "selector.random"; readonly children: readonly ContentTreeNode[]; readonly weights?: readonly number[] }
+  | { readonly class: string; readonly children?: { readonly [slot: string]: ContentTreeNode } });
+export type ContentTree = {
+  readonly id: string;
+  /** The tree copied: a behaviour tree of the pack of the actor that uses it, `"AI/Enemy_Octorok.action.root.ainb"`. */
+  readonly from: string;
+  /** New nodes (at most 256), after the tree's own: no node of it moves. Checked against the player's own game's tree
+   *  schema when the pack is made; refused, with why, when one is not a node the game makes (the actor is not added). */
+  readonly add?: readonly ContentTreeAdd[];
+  /** Its changes, in order (at most 256), after its new nodes are added: they may name them by their ids. */
+  readonly patch?: readonly ContentTreeChange[];
+};
+export type ContentItem = ContentActor & {
+  readonly name?: ContentLocalized;
+  readonly description?: ContentLocalized;
+  /** The get box's line when Link gets it (its `_GetMessage`): its name when left out. */
+  readonly getMessage?: ContentLocalized;
+  /** Paths in its row of the pouch's table (`PouchActorInfo`) and their values: `{ BundleActorNum: 7 }`. */
+  readonly pouch?: { readonly [path: string]: Value };
+};
+export type ContentModel = {
+  readonly id: string;
+  /** The model file in the mod's folder: `models/lantern.bfres.zs`. */
+  readonly file: string;
+  /** Its textures, files in the mod's folder named `<word>_<name>` (at most 64): `.bntx.zs` files, served as
+   *  Tex/<their file name>, or `.png` images, made BNTX files on the player's PC (docs/modding/assets.md#models). */
+  readonly textures?: readonly (string | ContentModelTexture)[];
+};
+/** A model's PNG texture and how it is made: `"bc7"` (when left out) or `"rgba8"` (not compressed), sRGB colour
+ *  (`srgb`, when left out) or data (`srgb: false`: normal maps, masks). At most 4096 a side. */
+export type ContentModelTexture = { readonly file: string; readonly format?: "bc7" | "rgba8"; readonly srgb?: boolean };
+export type ContentPlace = {
+  readonly id: string;
+  /** The map: `KokiriForest` (Banc/<map>/). */
+  readonly map: string;
+  /** The actor placed: a game name (the game's, or one this mod's `item` or `actor` gave). */
+  readonly actor: string;
+  /** Where, in the map's units: [x, y, z]. */
+  readonly position: readonly [number, number, number];
+  /** Degrees about x, y and z; none when left out. */
+  readonly rotation?: readonly [number, number, number];
+  readonly scale?: readonly [number, number, number];
+  /** The placement's own parameters (its `Dynamic`): `{ Drop__DropActor: "Obj_Rupee_Blue" }`. */
+  readonly params?: { readonly [key: string]: Value };
+  /** Which of the map's two versions: "child", "adult" or "both" (when left out). */
+  readonly age?: "child" | "adult" | "both";
+  /** The map's file of dynamic placements (when left out) or of static ones. */
+  readonly layer?: "dynamic" | "static";
+};
+export type ContentChange = {
+  /** The placement's map file, as `read.placements` gives it: `Banc/KokiriForest/KokiriForest_Child_Dynamic.bcett.byml.zs`. */
+  readonly file: string;
+  /** The game's placement changed, by its id: 16 hex digits, as `read.placements` and `items.checked` give it. */
+  readonly placement: string;
+  /** Its actor (`Gyaml`) from now on: a game name (the game's, or one this mod's `item` or `actor` gave). */
+  readonly actor?: string;
+  /** Keys of its own parameters (its `Dynamic`) and their new values: keys it has, as `read.placements` shows them. */
+  readonly params?: { readonly [key: string]: string | number | boolean };
+};
+export type ContentFlag = {
+  /** The mod's own name for it: a letter, then letters and digits, at most 24. */
+  readonly id: string;
+  /** Its kind, the game's list it goes into: `bool` (a switch), `int` (32 bits, signed), `uint`, `float`, `enum` (one of
+   *  `values`) or `string` (at most 63 bytes). */
+  readonly kind: "bool" | "int" | "uint" | "float" | "enum" | "string";
+  /** Its value when the game starts: false, 0, 0.0, the first of `values` or "" when left out. */
+  readonly default?: boolean | number | string;
+  /** An enum's names, 1 to 512. */
+  readonly values?: readonly string[];
+  /** The game's ResetTypeValue bits, copied from a game flag the mod wants it reset with (0, none, when left out). */
+  readonly reset?: number;
+};
+export type ContentText = {
+  /** The message file in each language's text archive: `ActorMsg/PouchContent.msbt`. */
+  readonly file: string;
+  readonly label: string;
+  readonly text: ContentLocalized;
+};
+"""
+
+[[function]]
+name = "item"
+since = "0.1"
+permission = "content.add"
+contexts = ["content"]
+doc = """A new item: an actor copied from an existing item (`from`) with its own parameters, model, name and \
+description, and the pouch's row for it. Its game name is what `items.grant` and `items.held` take (or its id, \
+`owner/name:local`). An item gets no slot of its own in the pause menu's grid: an item the menu shows is one of the \
+game's (docs/modding/content.md)."""
+params = [
+  { name = "def", type = "value", doc = """The item: `{ id, from, name?, description?, params?, rows?, pouch?, model?, skin?, animations? }` \
+(docs/modding/content.md#items)""" },
+]
+ts = "item(def: ContentItem): string"
+returns = { type = "string", doc = "The item's game name, such as `Obj_M1a2b3c4d_Rupee7`." }
+
+[[function]]
+name = "actor"
+since = "0.1"
+permission = "content.add"
+contexts = ["content"]
+doc = """A new actor (an enemy, a character, an object): a copy of an existing actor's pack (`from`) under a new name, \
+with the component parameters, table rows and model the mod changes, or the copied model with the mod's images as its \
+textures (`skin`). Its behaviour is the actor it copies."""
+params = [
+  { name = "def", type = "value", doc = "The actor: `{ id, from, params?, rows?, model?, skin?, animations?, components?, add?, remove?, scripts? }` (docs/modding/content.md#actors)" },
+]
+ts = "actor(def: ContentActor): string"
+returns = { type = "string", doc = "The actor's game name, such as `Enemy_M1a2b3c4d_RedOctorok`." }
+
+[[function]]
+name = "model"
+since = "0.1"
+permission = "content.add"
+contexts = ["content"]
+doc = """A model of the mod's own: its `.bfres.zs` file (and the `.bntx.zs` or `.png` textures its materials name), served \
+under a name made of its id, for an item or actor's `model`. It is checked before an actor uses it: a BFRES 10 of one model \
+named as its file, every texture its materials name the mod's or the game's; the bones the actor's components name that \
+its skeleton lacks are said in the log."""
+params = [
+  { name = "def", type = "value", doc = "The model: `{ id, file, textures? }` (docs/modding/content.md#models)" },
+]
+ts = "model(def: ContentModel): string"
+returns = { type = "string", doc = "The model's game name (its project and file name), such as `M1a2b3c4d_Lantern`." }
+
+[[function]]
+name = "place"
+since = "0.1"
+permission = "content.add"
+contexts = ["content"]
+doc = """An actor placed in a map: the game's own or the mod's, at a position, with a rotation and its placement's \
+parameters, under a placement id made of the mod's id. A check (`items.checked`) of it names that id."""
+params = [
+  { name = "def", type = "value", doc = """The placement: `{ id, map, actor, position, rotation?, scale?, params?, age?, \
+layer? }` (docs/modding/content.md#placements)""" },
+]
+ts = "place(def: ContentPlace): string"
+returns = { type = "string", doc = "The placement id, `0x` and 16 hex digits (the child's, when it is placed for both ages)." }
+
+[[function]]
+name = "change"
+since = "0.1"
+permission = "content.add"
+contexts = ["content"]
+doc = """Changes one of the game's own placements in a map: its actor (what is placed there) and some of its parameters, \
+keys it already has, by the placement's id (`read.placements` lists a map's, with their parameters). For an entrance \
+randomizer (an exit's destination parameters), a randomizer's freestanding items (the actor placed) and its business \
+scrubs (their stock's parameters). A placement the map's file does not have, or a key it lacks, is the stage's \
+error at the start: the mod's content is not added."""
+params = [
+  { name = "def", type = "value", doc = """The change: `{ file, placement, actor?, params? }` \
+(docs/modding/content.md#changing-the-games-placements)""" },
+]
+ts = "change(def: ContentChange): string"
+returns = { type = "string", doc = "The placement's id, `0x` and 16 hex digits." }
+
+[[function]]
+name = "text"
+since = "0.1"
+permission = "content.add"
+contexts = ["content"]
+doc = """Texts by label in one of the game's message files, each language's (or one text for all), added or \
+replacing the game's."""
+params = [
+  { name = "def", type = "value", doc = "The texts: `{ file, label, text }` (docs/modding/content.md#texts)" },
+]
+ts = "text(def: ContentText): string"
+returns = { type = "string", doc = "The label." }
+
+[[function]]
+name = "flag"
+since = "0.1"
+permission = "content.add"
+contexts = ["content"]
+doc = """A new flag in the game's own flag list, under a name made of the mod's id: the game's code and data (a \
+placement's parameters, an event) can read it by that name, and `game.flags` reads and writes it as the game's own (a \
+`bool` or an `int`; `get` reads a `uint`'s and an `enum`'s value too). It is **not saved**: the game keeps it from its \
+start until it quits, the same in every slot (docs/modding/content.md#flags). A flag kept with the save is \
+`storage.save.flags`."""
+params = [
+  { name = "def", type = "value", doc = "The flag: `{ id, kind, default?, values?, reset? }` (docs/modding/content.md#flags)" },
+]
+ts = "flag(def: ContentFlag): string"
+returns = { type = "string", doc = "The flag's game name, such as `M1a2b3c4d.ChestOpened`." }
+
+[[function]]
+name = "tree"
+since = "0.1"
+permission = "content.add"
+contexts = ["content"]
+doc = """A behaviour tree of the mod's: a copy of one of the game's (an AINB file of the pack of the actor that uses it), with node parameters, inputs' defaults, blackboard defaults, links and commands' roots changed, and new nodes added (`add`: the built-in sequences and selectors, and the game's own OneShot and Execute classes its trees use), each checked against the player's own game when the pack is made (docs/modding/behaviour.md#trees). A new actor uses it where one of its components names it: `components: { BSA: { ActionSlotMainAin: tree } }`. No new kinds of nodes: a node is a class of the game's code. Risks: a new node of a class runs that class's code where the game's own trees never put it, and a game run has yet to confirm each (docs/dev/reference/behaviour-trees.md#adding-nodes); a node the game cannot make is refused before the game reads the tree."""
+params = [
+  { name = "def", type = "value", doc = "The tree: `{ id, from, add?, patch? }` (docs/modding/behaviour.md#trees)" },
+]
+ts = "tree(def: ContentTree): string"
+returns = { type = "string", doc = "The tree's name, such as `M1a2b3c4d_Flee.action.root`: given as a component's value." }

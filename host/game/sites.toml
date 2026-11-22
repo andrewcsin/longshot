@@ -186,6 +186,18 @@ shape = "data"
 thread = "worker"
 args = ["w9:u32:format"]
 
+# The mods' damage rules (host/game/rules.c hos_rules_hit; docs/dev/reference/actors.md). Before player.lifeHit at the
+# same instruction, so it runs first: the Debug tab's scale is applied to the ruled hit.
+[[site]]
+name = "rules.lifeHit"
+doc = "An actor's life is about to be written by the damage's compare-and-swap: the mods' damage rules give the new life (w12)"
+at = "before"
+shape = "data"
+thread = "worker"
+rule = "life_rules_hit"
+value = "rules.life"
+args = ["x19:ptr:target", "x13:ptr:life", "w11:u32:old", "w12:u32:next", "w9:u32:hit"]
+
 # The Debug tab's Damage taken and heart protection (host/oot_damage.c hos_oot_damage, through host/oot_sites.c).
 [[site]]
 name = "player.lifeHit"
@@ -1109,3 +1121,153 @@ at = "after"
 shape = "data"
 thread = "worker"
 args = ["x19:ptr:layout"]
+
+# The mods' actor-life rules (host/game/rules.c; docs/dev/reference/actors.md#an-actors-life-at-spawn).
+[[site]]
+name = "rules.lifeInitMax"
+doc = "A life component is about to store the maximum its data gives (w8) in its parameter (x9; x19 the component): the mods' actor-life rules"
+at = "before"
+shape = "data"
+thread = "worker"
+rule = "spawn_rules_max"
+value = "rules.spawn"
+args = ["x19:ptr:target", "x9:ptr:cell", "w8:u32:value"]
+
+[[site]]
+name = "rules.lifeInit"
+doc = "A life component is about to store the life its data gives (w8) in its parameter (x9; x19 the component): held to the ruled maximum"
+at = "before"
+shape = "data"
+thread = "worker"
+rule = "spawn_rules_life"
+value = "rules.spawn"
+args = ["x19:ptr:target", "x9:ptr:cell", "w8:u32:value"]
+
+# Items (host/game/items.c; docs/dev/reference/items.md): the pouch's add, and its answer.
+[[site]]
+name = "items.pouchAdd"
+doc = "An item is about to be added to the pouch: x1 its name's string, w3 the count, w4 the game's reason"
+shape = "event"
+thread = "worker"
+args = ["x1:ptr:name", "w3:i32:count", "w4:u32:reason"]
+
+[[site]]
+name = "items.pouchAdded"
+doc = "The pouch's add returned: w0 bit 0 whether the item was added"
+at = "return"
+shape = "event"
+thread = "worker"
+args = ["w0:u32:added"]
+
+# The save's load (host/game/items.c: grants given since the last save are given again).
+[[site]]
+name = "save.load"
+doc = "The sequence's load of the save data runs (its request was set): the game's flags are about to be the save's"
+at = "before"
+shape = "event"
+thread = "worker"
+args = ["x0:ptr:sequence"]
+
+# The actors (host/game/actors.c; docs/dev/reference/actors.md): each actor's frame begins. actors.write and actors.bind
+# are at the same entry, after it, in this order.
+[[site]]
+name = "actors.update"
+doc = "A GameActor's frame begins (x0 the actor): the actor service notes that it is live"
+shape = "event"
+thread = "worker"
+args = ["x0:ptr:actor"]
+
+# The mods' writes to actors (host/game/actors.c; docs/dev/reference/actors.md).
+[[site]]
+name = "actors.write"
+doc = "A GameActor's frame begins (x0 the actor): the mods' queued writes to it (life, position) are made"
+shape = "data"
+thread = "worker"
+rule = "actor_writes"
+value = "actors.writes"
+args = ["x0:ptr:actor"]
+
+# The mods' attachments (host/game/attach.c; docs/dev/reference/actors.md#attaching).
+[[site]]
+name = "actors.bind"
+doc = "A GameActor's frame begins (x0 the actor): the mods' asked binds and clears of its model bind are made"
+shape = "data"
+thread = "worker"
+rule = "actor_binds"
+value = "actors.binds"
+args = ["x0:ptr:actor"]
+
+# The mods' answers to behaviour-tree queries (host/game/queries.c; docs/dev/reference/actors.md#answers).
+[[site]]
+name = "actors.answers.isDead"
+doc = "QueryDeathIsDead is about to store its answer (w21) through its node's +0x20 (x0 the node): the mods' answers stand"
+at = "before"
+shape = "data"
+thread = "worker"
+rule = "query_answer"
+value = "actors.answers.isDead"
+args = ["x0:ptr:node", "w21:u32:answer"]
+
+[[site]]
+name = "actors.answers.isThrown"
+doc = "QueryLiftableIsThrownState is about to store its answer (w19) through its node's +0x20 (x0 the node): the mods' answers stand"
+at = "before"
+shape = "data"
+thread = "worker"
+rule = "query_answer"
+value = "actors.answers.isThrown"
+args = ["x0:ptr:node", "w19:u32:answer"]
+
+[[site]]
+name = "actors.answers.isPutAway"
+doc = "QueryLiftableIsPutState is about to hand its answer (w1) to the shared setter (x19 the node): the mods' answers stand"
+at = "before"
+shape = "data"
+thread = "worker"
+rule = "query_answer"
+value = "actors.answers.isPutAway"
+args = ["x19:ptr:node", "w1:u32:answer"]
+
+# The mods' lit bombs (host/game/actors.c; docs/dev/reference/actors.md#bombs).
+[[site]]
+name = "actors.lights"
+doc = "QueryShootableGetState is about to store its answer (w19) through its node's +0x20 (x0 the node + 0x20): the mods' lit bombs answer 2"
+at = "before"
+shape = "data"
+thread = "worker"
+rule = "actor_lights"
+value = "actors.lights"
+args = ["x0:ptr:slot", "w19:u32:state"]
+# (the guards: the node's actor chain, and x0 moved to the node's +0x20 on both paths that reach the store)
+
+# The mods' rewards (host/game/rewards.c; docs/dev/reference/items.md, "What a placement gives").
+[[site]]
+name = "rewards.drop"
+doc = "An actor's drop was read from its placement (x24 the drop's record, x22 the reader's record of the actor): the mods' rewards apply"
+at = "before"
+shape = "data"
+thread = "worker"
+rule = "reward_rules_drop"
+value = "rewards.drop"
+args = ["x24:ptr:drop", "x22:ptr:info"]
+
+[[site]]
+name = "rewards.dropOther"
+doc = "An actor's drop was read from its placement (x22 the drop's record, x23 the reader's record of the actor): the mods' rewards apply"
+at = "before"
+shape = "data"
+thread = "worker"
+rule = "reward_rules_drop"
+value = "rewards.drop"
+args = ["x22:ptr:drop", "x23:ptr:info"]
+
+# The mods' gifts (host/game/rewards.c hos_rewards_gift; docs/dev/reference/items.md, "What an event gives").
+[[site]]
+name = "rewards.gift"
+doc = "An event action is about to give an item by name (x29 its frame, the name's buffer at [x29-0x98]; x19 the node): the mods' gifts apply"
+at = "before"
+shape = "data"
+thread = "worker"
+rule = "reward_rules_gift"
+value = "rewards.gift"
+args = ["x29:ptr:frame", "x19:ptr:node"]

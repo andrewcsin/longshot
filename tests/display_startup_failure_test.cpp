@@ -28,7 +28,7 @@ float hos_aspect_ratio = 16.0f / 9;
 static std::string mode;
 static unsigned loads, inits, windows, threads, offscreen, signals, sleeps, flushes, waited, prepares;
 static std::vector<std::string> logs;
-void hos_discord_start() {} // Inert optional IPC startup; the fixture exercises display startup only.
+void modrt_note_game_start() {} // (host/modapi/timers.c: the game run's start, for longshot/time; not this fixture's)
 int hos_crash_helper_main(int, char**) { return -1; } // (host/hos_crash_dialog.c: not a crash window's helper, the game itself)
 
 static void require(bool condition, const char* message) {

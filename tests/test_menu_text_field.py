@@ -182,6 +182,7 @@ uint32_t pad_raw_now = 0;
 void routed_tick() {
     const bool mine = true;
     bool pad_last = false, held[5] = {};
+    bool repeated[5] = {};   // (menu_tick's: the repeat block marks a held key's repeats, which the permission prompt ignores)
     const int listening = 0;
     std::fill(std::begin(press), std::end(press), false);
     @@PAD_POLL@@
@@ -190,6 +191,7 @@ void routed_tick() {
     @@FOCUSED@@
     (void)chord_now;
     (void)pad_last;
+    (void)repeated;
 }
 void test_toggle_text_isolation() {
     startup("1920x800");
@@ -617,6 +619,14 @@ static LONG InterlockedCompareExchange(volatile LONG *p, LONG v, LONG cmp) { LON
 @@TEXT_ENUMS@@
 static int pastes;
 void hos_display_paste(void) { pastes++; }
+struct MkwVkUiSnapshot;   /* (gpu/vk/vk_api.h's, which the cut's declarations of the mods' UI name) */
+struct MkwVkUiEvent;
+typedef struct MkwVkModPage MkwVkModPage;   /* (and the mods' pages, settings, permissions and prompt) */
+typedef struct MkwVkModSetting MkwVkModSetting;
+typedef struct MkwVkModPermission MkwVkModPermission;
+typedef struct MkwVkModPrompt MkwVkModPrompt;
+typedef struct MkwVkTextureReplacement MkwVkTextureReplacement;   /* (and the texture packs' replacements, version 37) */
+typedef struct MkwVkEffect MkwVkEffect;   /* (and the mods' screen effects, version 37) */
 @@CUT@@
 static int take(int focus, uint32_t *out) { return host_take_text(focus, out, 512); }
 int main(void) {

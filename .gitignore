@@ -22,6 +22,8 @@ gamefile/
 # ---- build output and caches ----
 build/
 /third_party_objects/
+# (the game's TypeScript compiler as scripts/longshot_ts.py build makes it: host/ts/lib/<linux|windows>/liblongshot_ts.a)
+/host/ts/lib/
 __pycache__/
 *.pyc
 *.o
@@ -57,3 +59,8 @@ CppProperties.json
 
 # .NET build output
 **/obj/
+
+# longshot-mod types --game: a mod's component types, made of the player's own game files (never committed)
+longshot-components.d.ts
+longshot-components.json
+longshot-ainb-schema.txt

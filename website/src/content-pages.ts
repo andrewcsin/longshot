@@ -1,5 +1,6 @@
 // The pages published from the repository's own documents: the site path, then the file it is made from.
-// Only these are published; other notes stay on Forgejo until they are added here.
+// Only these are published; other notes stay on Forgejo until they are added here. The two assets/modding/docs pages are the
+// mod authors' way in (the tutorial and the API's tour); the rest of assets/modding/docs is linked on Forgejo.
 export const contentPages: Record<string, string> = {
   'install': 'docs/user/getting-started.md',
   'install/steam-deck': 'docs/user/steam-deck-playbook.md',
@@ -9,6 +10,8 @@ export const contentPages: Record<string, string> = {
   'saves': 'docs/user/updates-and-saves.md',
   'saves/transfer': 'docs/user/saves.md',
   'mods': 'docs/user/using-mods.md',
+  'mods/create': 'assets/modding/docs/getting-started.md',
+  'mods/api': 'assets/modding/docs/api-guide.md',
   'help': 'docs/user/common-issues.md',
   'help/report': 'docs/user/reporting-and-contributing.md',
   'help/performance': 'docs/user/performance-report.md',

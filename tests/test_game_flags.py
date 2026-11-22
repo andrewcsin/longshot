@@ -6,7 +6,9 @@ HOS_WRITTEN counted): the hash (MurmurHash3 x86 32, seed 0, against its referenc
 source gives), every container kind by hash with collisions walked past the table's end, Int signed and UInt and Enum
 unsigned, Float finite only, String64 through its pointer and cut to the buffer, a Bool's write marked, Bool64bitKey by
 id with the place kept, a container's header and its slots as the changes scan reads them, and every bound (an entry
-past the count, a size past the cap, a table or text out of the window, no GameDataMgr) reading as no flag, never a fault.
+past the count, a size past the cap, a table or text out of the window, no GameDataMgr, an entry whose address wraps past
+2^64 back into the heap, a page given back under a flag read or written by its name) reading as no flag and written
+nowhere, never a fault.
 Then, in the source, that no host file outside host/game/ keeps GameDataMgr's slot or a reader of its own.
 
 python -I -B tests/test_game_flags.py [--cc gcc]
@@ -37,6 +39,11 @@ static inline void *hos_guest_range(uint64_t a, uint64_t n) {
     return (void *)0;
 }
 #define HOS_WRITTEN(p, n) ((void)(p), (void)(n), marks++)
+/* (as host/hos.h on Windows: guest pages can be given back, and flags.c reads and writes a flag through the kernel copy,
+   tests/game_flags_test.c's stand-ins of host/hos_mem_part.h's) */
+#define HOS_GUEST_PAGES_GIVEN_BACK 1
+int hos_mem_copy_out(uint64_t a, void *dst, uint64_t n);
+int hos_mem_copy_in(uint64_t a, const void *src, uint64_t n);
 '''
 
 
@@ -72,6 +79,7 @@ def main():
         (tmp / "hos.h").write_text(HOS_H, encoding="utf-8")
         for name in ("flags.c", "flags.h"):   # (flags.c's "../hos.h" is the one above)
             (tmp / "game" / name).write_text((ROOT / "host" / "game" / name).read_text(encoding="utf-8"), encoding="utf-8")
+        (tmp / "hos_mem_part.h").write_text((ROOT / "host" / "hos_mem_part.h").read_text(encoding="utf-8"), encoding="utf-8")
         exe = tmp / ("game_flags_test.exe" if os.name == "nt" else "game_flags_test")
         subprocess.run([a.cc, "-std=c11", "-O1", "-g", "-Wall", "-Wextra", "-Werror", "-I", str(tmp),
                         str(ROOT / "tests" / "game_flags_test.c"), str(tmp / "game" / "flags.c"), "-lm", "-o", str(exe)], check=True)

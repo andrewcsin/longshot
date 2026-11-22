@@ -268,6 +268,32 @@ RenHDrum isn't a tool either. The release builds `renhdrum.dll` and `renhdrum.so
 builders, where a player's build finds them. A newer RenHDrum: its `PROVENANCE.md` says how. A newer Rust:
 `RUST_VERSION` and the parts' SHA-256 in `scripts/renhdrum.py`.
 
+Nor is `longshot_ts`, the game's TypeScript compiler. The release builds `liblongshot_ts.a` for both systems from
+`host/ts` and the oxc crates vendored in `third_party/oxc` (`scripts/longshot_ts.py build` in `build-windows.yml` and
+`build-linux.yml`, with the same pinned Rust, offline), and ships it in the builders: the Windows package as
+`tools/host/ts/lib/windows/liblongshot_ts.a`, the AppImage as `host/ts/lib/linux/liblongshot_ts.a`. A player's build
+links it into the game statically, so the player needs no Rust ([mods](mods.md), the script mods' TypeScript). Neither
+builder is made without it, since its game would start no TypeScript mod, the built-in Discord one neither:
+`scripts/linux/appimage.sh` stops at its start without `LONGSHOT_TS_A` (else the checkout's own
+`host/ts/lib/linux/liblongshot_ts.a`), and `builder_package.py package` without `--longshot-ts` (else
+`host/ts/lib/windows/`), each archive checked for its system. `LONGSHOT_TS_A=none` and `--longshot-ts none` make one
+anyway for a local try, JavaScript mods only; CircleCI's builder jobs build the archive as Forgejo's do.
+
+A build whose tools have the sources builds the archive itself: a checkout, and a pull request's build through the
+launcher's pull-request track, whose tools are the nightly's with the pull request's source in place of its folders
+(`third_party/oxc/vendor` among them). `nx2/make_game.py` asks `nx2/ts_compiler.py` (`scripts/longshot_ts.py ensure`)
+once: `LONGSHOT_TS_A` is used as given (the release paths, `none` for a JavaScript-only game, warned); else an archive
+whose stamp (`liblongshot_ts.a.key` beside it) is the sources' key, `source_key`: the pinned Rust, `host/ts` and each
+vendored crate's `.cargo-checksum.json`; else one is built into `<work>/longshot_ts/lib/`. Presence alone is never
+trusted while the sources are there: a nightly's archive kept in a pull request's tools has no stamp, or another, and is
+built again. Tools without the sources (the AppImage's, the Builder's) use the archive they carry. Before the game is
+read, the pinned Rust is fetched when the archive must be built (three parts, about 125 MB, each checked by its SHA-256,
+into `<work>/longshot_ts/rust/`, about 600 MB unpacked), so an offline PC is told at once; the archive itself is built
+at the compile, about 30 s on a 24-thread desktop for one system, a few minutes on a small PC. A build that cannot have the archive
+stops, saying what is missing; none goes on to a game whose TypeScript mods do not start. On Linux the crates' build
+scripts are linked by the tools' clang against `LONGSHOT_SYSROOT` (a player's PC may have no `cc`); on Windows by
+llvm-mingw.
+
 ## Update channels
 
 The launcher reads the channels from the repository's list of published releases, by the same rules as

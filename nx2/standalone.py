@@ -29,9 +29,10 @@ OS_NAMESPACES = {"audio", "hid", "oe", "prepo", "nfp", "time", "account", "vi", 
 
 
 def implemented(host=HOST):
-    """C names of the HLE functions in host/*.c and host/game/*.c: `void imp_x(Ctx` definitions and `HLE(x)` macros"""
+    """C names of the HLE functions in host/*.c, host/game/*.c and host/modapi/*.c: `void imp_x(Ctx` definitions and `HLE(x)`
+    macros"""
     names = set()
-    for d in (host, os.path.join(host, "game")):   # (the files every build compiles: nx2/entry_hooks.py host_sources)
+    for d in (host, os.path.join(host, "game"), os.path.join(host, "modapi")):   # (the files every build compiles: nx2/entry_hooks.py host_sources)
         for f in sorted(os.listdir(d)) if os.path.isdir(d) else ():
             if f.endswith(".c"):
                 src = open(os.path.join(d, f), errors="replace").read()
@@ -164,6 +165,30 @@ def thread_hooks(img, meta):
     return [0, 0]
 
 
+def regions(meta):
+    """[(address, size, permission)] of the image as the kernel reports a process's modules (svcQueryMemory): each
+    module's .text (5, r-x) up to its .rodata, its .rodata (1, r--) up to its .data, and its .data with the .bss (3, rw-)
+    up to the module's end; in address order, back to back as the modules are"""
+    out = []
+    for m in sorted(meta["modules"], key=lambda m: m["base"]):
+        seg = {s["name"]: s["addr"] for s in m["segments"]}
+        text, ro, data, end = seg[".text"], seg[".rodata"], seg[".data"], m["base"] + m["size"]
+        if not m["base"] <= text <= ro <= data <= end:
+            raise SystemExit("%s: its segments are not .text, .rodata, .data in order" % m["name"])
+        out += [(a, b - a, perm) for a, b, perm in ((m["base"], ro, 5), (ro, data, 1), (data, end, 3)) if b > a]
+    return out
+
+
+def region_lines(meta):
+    """hos_image.c's table of regions(meta), for host/hos_svc.c's svcQueryMemory"""
+    r = regions(meta)
+    return ["/* the modules' segments as the kernel reports them: host/hos_svc.c query_memory */",
+            "const int hos_region_count = %d;" % len(r),
+            "const uint64_t hos_region_addr[] = {%s};" % ", ".join("%#xULL" % a for a, _, _ in r),
+            "const uint64_t hos_region_size[] = {%s};" % ", ".join("%#xULL" % s for _, s, _ in r),
+            "const unsigned char hos_region_perm[] = {%s};" % ", ".join("%d" % p for _, _, p in r)]
+
+
 def write_image_c(gen, img, meta, exefs):
     """Boot constants for hos_main.c: the image span, each module's DT_INIT in rtld's order (rtld itself is not run:
     the image is already relocated), the entry points, and the main thread's stack, priority and core (main.npdm)"""
@@ -202,6 +227,7 @@ def write_image_c(gen, img, meta, exefs):
     start_hook, exit_hook = thread_hooks(img, meta)
     lines.append("const uint64_t hos_thread_start_hook = %#xULL, hos_thread_exit_hook = %#xULL;"
                  % (start_hook, exit_hook))
+    lines += region_lines(meta)
     text = "\n".join(lines) + "\n"
     path = os.path.join(gen, "hos_image.c")
     if not os.path.exists(path) or open(path).read() != text:

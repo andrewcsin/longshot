@@ -1,10 +1,11 @@
 /* The control bridge (host/control.c, built with HOS_CONTROL_NO_GAME) against a fake game, over the real transport: a
-   Unix socket on Linux, a named pipe on Windows. A thread stands in for the game (a controller read, then a present,
-   every 2 ms; draws a frame as a case sets them), and the test is the client. tests/test_control.py builds and runs it.
+   Unix socket on Linux, a named pipe on Windows. A thread stands in for the game (the frame phase that serves guest
+   memory, a controller read, then a present, every 2 ms; draws a frame as a case sets them), and the test is the client.
+   tests/test_control.py builds and runs it.
 
-   control_test <folder> [quit | relaunch | level | mem | peersid]: the cases, quit (a child serving while the parent
-   asks it to quit), relaunch (the same, asked to start again), the HOS_CONTROL_MEM levels, or the memory cases at the
-   level in the environment. (Windows: peersid, HOS_CONTROL_PEER_SID's check; quitserve <pipe>, relaunchserve <pipe>
+   control_test <folder> [quit | relaunch | level | mem | mods | peersid]: the cases, quit (a child serving while the parent
+   asks it to quit), relaunch (the same, asked to start again), the HOS_CONTROL_MEM levels, the memory cases at the
+   level in the environment, or the mods' commands. (Windows: peersid, HOS_CONTROL_PEER_SID's check; quitserve <pipe>, relaunchserve <pipe>
    and servefail <pipe> are the children those start.) */
 #ifndef _GNU_SOURCE
 #define _GNU_SOURCE
@@ -74,6 +75,7 @@ static volatile int64_t frame;
 static volatile double draws_per_frame = 2;
 static volatile int64_t draws_total;
 static volatile int paused;
+static volatile int phase_held;   /* (the frame phase not run: the controller is still read, memory is not served) */
 #define FRAMES 200000
 static uint64_t seen_buttons[FRAMES];
 static int32_t seen_stick[FRAMES][4];
@@ -257,6 +259,55 @@ static HosControlGame game = {
     .age = fake_age, .oot_state = fake_state, .oot_sample_ask = fake_sample_ask,
     .oot_sample_cancel = fake_sample_cancel, .oot_sample = fake_sample, .picture = fake_picture};
 
+/* ---- the fake game's mods (the "mods" capability: host/modapi/control_mods.c in the game) ---- */
+static int fake_dev(void) { return 1; }
+static char *fake_mods(void) {
+    static const char list[] = "{\"dev\":true,\"mods\":[{\"id\":\"local/x\",\"name\":\"X\",\"version\":\"1.0.0\","
+                               "\"state\":\"running\",\"why\":\"\",\"system\":false,\"canReload\":true,\"canRestart\":false,"
+                               "\"faults\":0,\"lastFault\":\"\"}],\"prompt\":{\"mod\":\"local/x\",\"kind\":\"request\"}}";
+    char *c = (char *)malloc(sizeof list);
+    if (c) memcpy(c, list, sizeof list);
+    return c;
+}
+static int reloads_asked;
+static int fake_mod_reload(const char *id, char *why, size_t cap) {
+    if (strcmp(id, "local/x")) return snprintf(why, cap, "no mod %s in this game", id), 0;
+    reloads_asked++;
+    return 1;
+}
+static char *fake_mod_logs(const char *id, int max) {
+    char *c = (char *)malloc(200);
+    if (c) snprintf(c, 200, "[{\"frame\":1,\"level\":\"info\",\"text\":\"%s %d\"}]", id, max);
+    return c;
+}
+
+/* (mod_restart, mod_test, mod_eval: the game's jobs) the fake refuses an eval whose code says "refuse" with a gate's
+   words, never finishes one that says "forever", and finishes the others after a few polls */
+static int jobs_asked, jobs_dropped, job_polls[64], job_forever[64];
+static char job_args[64][200];
+static int fake_mod_ask(const char *cmd, const char *id, const char *arg, size_t arg_len, char *code, size_t code_cap,
+                        char *why, size_t why_cap) {
+    (void)arg_len;
+    if (strcmp(id, "local/x")) return snprintf(code, code_cap, "refused"), snprintf(why, why_cap, "no mod %s in this game", id), 0;
+    if (!strcmp(cmd, "mod_eval") && arg && strstr(arg, "refuse"))
+        return snprintf(code, code_cap, "refused"), snprintf(why, why_cap, "eval refused by the gate \"dev mode\": test"), 0;
+    if (jobs_asked >= 63) return snprintf(code, code_cap, "busy"), snprintf(why, why_cap, "full"), 0;
+    const int t = ++jobs_asked;
+    snprintf(job_args[t], sizeof job_args[t], "%s %s", cmd, arg ? arg : "-");
+    job_forever[t] = arg && strstr(arg, "forever") != NULL;
+    return t;
+}
+static int fake_mod_job(int ticket, char **json, char *code, size_t code_cap, char *why, size_t why_cap) {
+    (void)code, (void)code_cap, (void)why, (void)why_cap;
+    if (ticket < 1 || ticket > jobs_asked) return snprintf(code, code_cap, "failed"), snprintf(why, why_cap, "gone"), -1;
+    if (job_forever[ticket] || ++job_polls[ticket] < 3) return 0;
+    *json = (char *)malloc(200);
+    if (*json) snprintf(*json, 200, "\"mod\":\"local/x\",\"job\":\"%s\",\"value\":2", job_args[ticket]);
+    return 1;
+}
+static void fake_mod_drop(int ticket) { (void)ticket, jobs_dropped++; }
+static int fake_eval_on(void) { return 1; }
+
 static void *game_thread(void *unused) {
     (void)unused;
     for (;;) {
@@ -264,6 +315,7 @@ static void *game_thread(void *unused) {
         if (paused) continue;
         uint64_t b = 0;
         int32_t st[4] = {0, 0, 0, 0};
+        if (!phase_held) hos_control_mem_phase(NULL, (uint64_t)fake_frame());   /* (the frame phase at the window acquire) */
         const int ex = hos_control_input(&b, st);
         if (!teleport_held) {   /* (taken, then done a while later, as the game's update takes it and then asks for it) */
             log_lock();
@@ -481,6 +533,102 @@ static DWORD wait_exit(HANDLE p, DWORD ms) {
 }
 #endif
 
+/* the mods' commands: status's pid, dev and capabilities, the discovery file, mods, mod_reload, mod_logs, subscribe
+   mod_log (one mod's lines, or every mod's), and the control bridge's presses never answering the permission prompt the
+   list shows waiting (nothing the bridge does reaches it) */
+static void mods_case(const char *folder) {
+    static char discovery[1200];
+    snprintf(discovery, sizeof discovery, "%s/control.json", folder);
+    game.dev = fake_dev, game.mods = fake_mods, game.mod_reload = fake_mod_reload, game.mod_logs = fake_mod_logs;
+    game.mod_ask = fake_mod_ask, game.mod_job = fake_mod_job, game.mod_drop = fake_mod_drop, game.mod_eval_on = fake_eval_on;
+    game.discovery = discovery;
+    transport_name(folder, "mods");
+    CHECK(hos_control_serve(sock_path, &game));
+    start_thread(game_thread, NULL);
+    Client *c = dial();
+    static char line[70000];
+    ask(c, "{\"id\":1,\"cmd\":\"status\"}\n", "1", line, sizeof line, 2000);
+#ifdef _WIN32
+    const long pid = (long)GetCurrentProcessId();
+#else
+    const long pid = (long)getpid();
+#endif
+    CHECK(num_after(line, "\"pid\":") == pid && strstr(line, "\"dev\":true") && strstr(line, "\"capabilities\":[\"mods\"]"));
+    CHECK(strstr(line, "\"modCommands\":[\"mods\",\"mod_reload\",\"mod_logs\",\"mod_restart\",\"mod_test\",\"mod_eval\"]") &&
+          strstr(line, "\"eval\":true"));
+    puts("PASS: status says the pid, dev mode and the mods capability, its mod commands and that eval is on");
+    FILE *f = fopen(discovery, "rb");
+    CHECK(f);
+    char text[2000] = "";
+    CHECK(fread(text, 1, sizeof text - 1, f) > 0);
+    fclose(f);
+    CHECK(num_after(text, "\"pid\":") == pid && strstr(text, "\"protocol\":1") && strstr(text, "\"socket\":") &&
+          strstr(text, "\"capabilities\":[\"mods\"]") && strstr(text, "\"version\":\"test\"") &&
+          strstr(text, "\"modCommands\":[") && strstr(text, "\"mod_eval\"") && strstr(text, "\"eval\":true"));
+    puts("PASS: the discovery file names the socket, the pid and the capabilities");
+    ask(c, "{\"id\":2,\"cmd\":\"mods\"}\n", "2", line, sizeof line, 2000);
+    CHECK(strstr(line, "\"ok\":true") && strstr(line, "\"mods\":[{\"id\":\"local/x\"") && strstr(line, "\"prompt\":{\"mod\":\"local/x\"") &&
+          strstr(line, "\"frame\":"));
+    puts("PASS: mods lists the mods and the prompt that waits");
+    ask(c, "{\"id\":3,\"cmd\":\"mod_reload\",\"mod\":\"local/x\"}\n", "3", line, sizeof line, 2000);
+    CHECK(strstr(line, "\"ok\":true") && strstr(line, "\"queued\":true") && reloads_asked == 1);
+    ask(c, "{\"id\":4,\"cmd\":\"mod_reload\",\"mod\":\"local/nope\"}\n", "4", line, sizeof line, 2000);
+    CHECK(strstr(line, "\"error\":\"refused\"") && strstr(line, "no mod local/nope"));
+    ask(c, "{\"id\":5,\"cmd\":\"mod_reload\"}\n", "5", line, sizeof line, 2000);
+    CHECK(strstr(line, "\"error\":\"bad_request\""));
+    puts("PASS: mod_reload asks for a folder mod's reload, and refuses another with the game's reason");
+    ask(c, "{\"id\":6,\"cmd\":\"mod_logs\",\"mod\":\"local/x\",\"lines\":7}\n", "6", line, sizeof line, 2000);
+    CHECK(strstr(line, "\"ok\":true") && strstr(line, "\"lines\":[{\"frame\":1,\"level\":\"info\",\"text\":\"local/x 7\"}]"));
+    ask(c, "{\"id\":7,\"cmd\":\"mod_logs\",\"lines\":-1,\"mod\":\"local/x\"}\n", "7", line, sizeof line, 2000);
+    CHECK(strstr(line, "\"error\":\"bad_request\""));
+    puts("PASS: mod_logs gives a mod's last lines");
+    ask(c, "{\"id\":8,\"cmd\":\"subscribe\",\"events\":[\"mod_log\"],\"mod\":\"local/x\"}\n", "8", line, sizeof line, 2000);
+    CHECK(strstr(line, "\"events\":[\"mod_log\"]"));
+    hos_control_mod_log("local/other", "info", "not this one");
+    hos_control_mod_log("local/x", "debug", "a \"quoted\" line");
+    int got = 0;
+    for (int i = 0; i < 50 && !got; i++) {
+        if (!hear(c, line, sizeof line, 200)) continue;
+        CHECK(!strstr(line, "not this one"));
+        got = strstr(line, "\"event\":\"mod_log\"") && strstr(line, "\"mod\":\"local/x\"") &&
+              strstr(line, "\"level\":\"debug\"") && strstr(line, "\"text\":\"a \\\"quoted\\\" line\"");
+    }
+    CHECK(got);
+    ask(c, "{\"id\":9,\"cmd\":\"subscribe\",\"events\":[\"present\"],\"mod\":\"local/x\"}\n", "9", line, sizeof line, 2000);
+    CHECK(strstr(line, "\"error\":\"bad_request\""));
+    puts("PASS: subscribe mod_log streams one mod's lines");
+    /* the jobs: asked of the game, answered once done; a refusal said with the game's code and words */
+    ask(c, "{\"id\":20,\"cmd\":\"mod_eval\",\"mod\":\"local/x\"}\n", "20", line, sizeof line, 2000);
+    CHECK(strstr(line, "\"error\":\"bad_request\"") && jobs_asked == 0);
+    ask(c, "{\"id\":21,\"cmd\":\"mod_eval\",\"mod\":\"local/x\",\"code\":\"refuse\"}\n", "21", line, sizeof line, 2000);
+    CHECK(strstr(line, "\"error\":\"refused\"") && strstr(line, "the gate \\\"dev mode\\\""));
+    ask(c, "{\"id\":22,\"cmd\":\"mod_eval\",\"mod\":\"local/x\",\"code\":\"export default 1 + 1\"}\n", "22", line, sizeof line, 4000);
+    CHECK(strstr(line, "\"ok\":true") && strstr(line, "\"job\":\"mod_eval export default 1 + 1\"") && strstr(line, "\"value\":2"));
+    puts("PASS: mod_eval asks the game, refuses with the game's gate, answers once the game's job is done");
+    ask(c, "{\"id\":23,\"cmd\":\"mod_test\",\"mod\":\"local/x\",\"filter\":\"hearts\"}\n", "23", line, sizeof line, 4000);
+    CHECK(strstr(line, "\"ok\":true") && strstr(line, "\"job\":\"mod_test hearts\""));
+    ask(c, "{\"id\":24,\"cmd\":\"mod_restart\",\"mod\":\"local/x\"}\n", "24", line, sizeof line, 4000);
+    CHECK(strstr(line, "\"ok\":true") && strstr(line, "\"job\":\"mod_restart -\""));
+    ask(c, "{\"id\":25,\"cmd\":\"mod_restart\",\"mod\":\"local/x\",\"manifest\":true}\n", "25", line, sizeof line, 2000);
+    CHECK(strstr(line, "\"error\":\"unavailable\""));   /* (this fake cannot start again: relaunch's case has that) */
+    ask(c, "{\"id\":26,\"cmd\":\"mod_test\",\"mod\":\"local/nope\"}\n", "26", line, sizeof line, 2000);
+    CHECK(strstr(line, "\"error\":\"refused\"") && strstr(line, "no mod local/nope"));
+    const int dropped = jobs_dropped;
+    ask(c, "{\"id\":27,\"cmd\":\"mod_eval\",\"mod\":\"local/x\",\"code\":\"forever\",\"timeout\":0.2}\n", "27", line,
+        sizeof line, 4000);
+    CHECK(strstr(line, "\"error\":\"timeout\"") && jobs_dropped == dropped + 1);
+    puts("PASS: mod_test and mod_restart answer once done, a job past its timeout is let go of in the game");
+    /* the bridge's presses while a prompt waits: they go to the controller's read alone, and the prompt still waits */
+    ask(c, "{\"id\":10,\"cmd\":\"press\",\"buttons\":\"A\",\"frames\":3}\n", "10", line, sizeof line, 4000);
+    ask(c, "{\"id\":11,\"cmd\":\"sequence\",\"steps\":[{\"buttons\":\"A\",\"frames\":2},{\"buttons\":\"B\",\"frames\":2}]}\n",
+        "11", line, sizeof line, 4000);
+    ask(c, "{\"id\":13,\"cmd\":\"stick\",\"x\":1,\"y\":0,\"frames\":2}\n", "13", line, sizeof line, 4000);
+    ask(c, "{\"id\":12,\"cmd\":\"mods\"}\n", "12", line, sizeof line, 2000);
+    CHECK(strstr(line, "\"prompt\":{\"mod\":\"local/x\""));
+    puts("PASS: the bridge's presses do not answer the prompt");
+    paused = 1;
+}
+
 static void quit_case(const char *folder) {
     transport_name(folder, "quit");
 #ifdef _WIN32
@@ -604,6 +752,14 @@ static void mem_case(const char *folder) {
     ask(c, "{\"id\":8,\"cmd\":\"mem_read_many\",\"ranges\":[{\"addr\":65536,\"size\":2},{\"addr\":65792,\"size\":2}]}\n",
         "8", line, sizeof line, 2000);
     CHECK(strstr(line, "\"ranges\":[") && strstr(line, "\"addr\":65536") && strstr(line, "\"addr\":65792"));
+    /* only the frame phase serves memory, never the controller's read: the game makes that from its job workers too, in
+       the middle of a frame (it served memory there before) */
+    phase_held = 1;
+    ask(c, "{\"id\":14,\"cmd\":\"mem_read\",\"addr\":65536,\"size\":2,\"timeout\":0.3}\n", "14", line, sizeof line, 3000);
+    CHECK(strstr(line, "\"error\":\"timeout\"") && strstr(line, "next frame"));
+    phase_held = 0;
+    ask(c, "{\"id\":15,\"cmd\":\"mem_read\",\"addr\":65536,\"size\":2}\n", "15", line, sizeof line, 2000);
+    CHECK(strstr(line, "\"data\":\"030a\""));
     if (level < 2) {   /* ro: writes refused */
         ask(c, "{\"id\":9,\"cmd\":\"mem_write\",\"addr\":65536,\"hex\":\"ff\"}\n", "9", line, sizeof line, 2000);
         CHECK(strstr(line, "\"error\":\"forbidden\"") && strstr(line, "rw"));
@@ -713,6 +869,7 @@ int main(int argc, char **argv) {
     if (argc > 2 && !strcmp(argv[2], "relaunch")) return relaunch_case(argv[1]), 0;
     if (argc > 2 && !strcmp(argv[2], "level")) return level_unit(), 0;
     if (argc > 2 && !strcmp(argv[2], "mem")) return mem_case(argv[1]), 0;
+    if (argc > 2 && !strcmp(argv[2], "mods")) return mods_case(argv[1]), 0;
     static char line[70000];
 
 #ifndef _WIN32

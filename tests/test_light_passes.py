@@ -83,6 +83,10 @@ def build_checks():
             "code_001.c": function(0x81000000, 4000) + function(0x81000010, 300 * 1024),        # a function split_giants cuts
             "code_002.c": function(0x82000000, 1100 * 1024),                                    # a giant
             "code_hot_0.c": function(0x83000000, 4000),                                         # a hot piece
+            # (nx2/exefs_switch.py: the tables, and a giant's other version, one version of a function a file)
+            "a64_switch.c": "const unsigned hos_patch_count = 1;\n",
+            "a64_switch_1.c": "#define f_82000000 f_82000000__s0\n" + function(0x82000000, 1100 * 1024) + "#undef f_82000000\n",
+            "a64_switch_2.c": "#define f_80000000 f_80000000__s1\n" + function(0x80000000, 4000) + "#undef f_80000000\n",
         }
         srcs = []
         for name, body in files.items():
@@ -102,6 +106,10 @@ def build_checks():
         check(got["code_001.c"] == split_fl + light, "a chunk with a function split_giants cuts compiles light, its pieces too")
         check(got["code_002.c"] == split_fl, "a giant keeps every pass")
         check(got["code_hot_0.c"] == hot_fl, "a hot piece keeps its flags")
+        # (review of #1036, point 2: the switched functions' versions are lifted C as a chunk is, a giant's among them: the
+        # chunks' flags, so the giants are cut into pieces for the compile, and the light passes by their largest function)
+        check(got["a64_switch_1.c"] == split_fl and got["a64_switch_2.c"] == split_fl + light and got["a64_switch.c"] == split_fl + light,
+              "the switched functions' versions do not compile as chunks: %r" % {k: v for k, v in got.items() if "switch" in k})
         check(got["code_runtime.c"] == fl and got["hos_main.c"] == fl, "a file outside gen keeps its flags")
 
         got, fl, split_fl, hot_fl, bar = flags_of({"LONGSHOT_SPLIT_GIANTS": "0"}, srcs, gen)
@@ -116,6 +124,7 @@ def build_checks():
             got, fl, split_fl, hot_fl, bar = flags_of({"LONGSHOT_LIGHT_PASSES": off}, srcs, gen)
             check(bar is None, "LONGSHOT_LIGHT_PASSES=%s: off" % off)
             check(got == {"code_000.c": split_fl, "code_001.c": split_fl, "code_002.c": split_fl, "code_hot_0.c": hot_fl,
+                          "a64_switch.c": split_fl, "a64_switch_1.c": split_fl, "a64_switch_2.c": split_fl,
                           "code_runtime.c": fl, "hos_main.c": fl},
                   "LONGSHOT_LIGHT_PASSES=%s: every source gets the flags it had before the switch" % off)
 

@@ -68,7 +68,8 @@ change puts you there at the next build.
 ## Content and source guards
 
 `src/content-pages.ts` lists the pages made from the repository's own documents, each site path with the file it is
-made from (`docs/user/*.md` and `CONTRIBUTING.md`); `src/repo-docs/` renders them. Edit those files, not the site: only
+made from (`docs/user/*.md`, `CONTRIBUTING.md`, and the mod authors' tutorial and API tour,
+`assets/modding/docs/getting-started.md` and `api-guide.md`, under `/mods/create/` and `/mods/api/`); `src/repo-docs/` renders them. Edit those files, not the site: only
 the listed pages are published, and their other relative links go to the Forgejo source tree.
 
 The progress board and the front page's release and activity panels are collected from Forgejo when the site is

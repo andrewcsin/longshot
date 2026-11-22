@@ -31,7 +31,8 @@ for what to set.
 Fedora, Arch and SteamOS all work.
 
 **Download:** an internet connection. The launcher installs the builder, which brings its own compiler and tools: there
-is nothing else to install.
+is nothing else to install. A build of a pull request (the **Pull request** track) also downloads the Rust compiler
+once, about 125 MB, to build the game's TypeScript compiler.
 
 **We do not host, store, or distribute game files.** You need your own supported copy, and Longshot builds it on your
 PC. Next: [install Longshot](getting-started.md).

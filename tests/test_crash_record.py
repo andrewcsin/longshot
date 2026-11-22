@@ -88,10 +88,12 @@ def source_contract():
     expected = {
         "control.c": ["ExitProcess(0);"],
         "display.c": ["ExitProcess(1);", "ExitProcess(1);"],  # a window that failed to start; the renderer did not start (#2102)
-        "hos_main.c": ["ExitProcess(result);"],
+        "hos_main.c": ["ExitProcess((UINT)mod_tests_exit);", "ExitProcess((UINT)code);",   # the game's test mode's end
+                       "ExitProcess(result);"],
         "hos_relaunch.c": ["ExitProcess(0);"],
         "hos_svc.c": ["ExitProcess(0);"],
         "hos_thread.c": ["ExitProcess(3);"],  # fatal: record, not a clean end
+        "broker_windows.c": ["ExitProcess(3);"],  # fatal: the broker could not stop acting as its client
         "posix/display_sdl.c": ["ExitProcess(1);", "ExitProcess(1);"],  # the renderer did not start (#2102); no window
         "windows_stop.c": ["TerminateProcess(GetCurrentProcess(), 0);",
                            "TerminateProcess(GetCurrentProcess(), STOP_TIMEOUT_EXIT);"],
@@ -106,9 +108,11 @@ def source_contract():
             prefix = text[text.rfind("\n", 0, match.start()) + 1:match.start()]
             if re.search(r"\bvoid\s*$", prefix):
                 continue
+            if match.group().startswith("TerminateProcess(") and not match.group().startswith("TerminateProcess(GetCurrentProcess()"):
+                continue   # (another process ended: the sandbox's confined child, not this one)
             calls.append(match.group())
             rel = path.relative_to(ROOT / "host").as_posix()
-            exempt = rel == "hos_thread.c" or rel == "posix/win32_posix.c" or (
+            exempt = rel in ("hos_thread.c", "broker_windows.c") or rel == "posix/win32_posix.c" or (
                 rel == "windows_stop.c" and match.group() == "TerminateProcess(GetCurrentProcess(), STOP_TIMEOUT_EXIT);")
             if not exempt:
                 clean = "hos_close_finish();" if rel in ("control.c", "hos_relaunch.c", "windows_stop.c") else "hos_crash_clean_end();"

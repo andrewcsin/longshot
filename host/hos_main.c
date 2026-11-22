@@ -16,11 +16,20 @@
 #include "../gpu/vk/compat/longshot_env.h"
 #endif
 #include "hos_paths.h"
-#include "oot_heart_containers.h"   /* (the Discord status's pieces of heart) */
+#include "oot_heart_containers.h"   /* (player.state()'s pieces of heart) */
 #include "game/game.h"    /* (game_call: the Debug tab's calls into the game) */
-#include "game/flags.h"   /* (the game's flags: Link's age, the map, the songs, the Discord status's numbers) */
+#include "game/flags.h"   /* (the game's flags: Link's age, the map, the songs, player.state()'s numbers) */
+#include "game/player.h"  /* (Link's update seen: game_player_seen) */
+#include "game/state.h"   /* (GAME_PLAYER_PRESENT_NS) */
+#include "game/skips.h"   /* (rules.skips: the mods' skipped events, reset with Skip opening's) */
+#include "game/items.h"   /* (the Inventory page's pouch calls; the save requests told to the item service) */
+#include "game/camera.h"  /* (a script mod's camera.override, at the free camera's place: oot_mod_view) */
+#include "game/watch.h"   /* (the save requests told to the mods' saveWriting: host/game/watch.c) */
+#include "game/spawn.h"   /* (the actor spawner's calls, made from Link's update: host/game/spawn.c) */
 #include "game_layout.h"
 #include "options_path.h"
+#include "modapi/modrt.h"   /* (the game's test mode and dev mode: modrt_tests_args, modrt_dev_args) */
+#include "sandbox.h"   /* (the process sandbox: hos_sandbox_start in main, hos_sandbox_log in game_main) */
 #include "hos_wide_size.h"   /* (the widescreen picture's size, shared with the Insert menu) */
 #include "ws_floor.h"        /* (the game's memory kept in RAM: HOS_WS_FLOOR_MB) */
 #include "../gpu/vk/vk_api.h"
@@ -51,6 +60,7 @@ const char *hos_version(void);   /* (host/version.c: the one file nx2/build.py g
 #include <unistd.h>
 #include <sys/syscall.h>
 #endif
+#include "modapi/storage.h"   /* (the save request, for the script mods' storage.save: hos_oot_trace_save) */
 #include "hos_atomic_file.h"   /* (the files the saves' move copies, saves-moved.txt and the stand-ins' clean-up: whole or not at all) */
 /* (linux) the separator of the paths the executable's folder is joined with */
 #ifdef _WIN32
@@ -528,7 +538,7 @@ static void recover_writes(void) {
    HOS_ENV_FILE=<path> reads that file instead: a scripted or A/B test run brings its own switches and leaves the
    player's longshot_env.txt as it is.
    (longshot) longshot_env.txt is a file players pass around, so it sets only the game's own switches (RX_, HOS_,
-   LONGSHOT_, EDEN_, NVN_ and SDL_ names), never HOS_ENV_FILE, HOS_CONTROL_PEER_SID or SDL's library override, and no
+   LONGSHOT_, EDEN_, NVN_ and SDL_ names), never HOS_ENV_FILE, a control switch (HOS_CONTROL*) or SDL's library override, and no
    value that is a path but RX_VK_DLSS_DIR's: the system's variables (the Vulkan loader's layers, PATH and the like) can
    load code, and the dump switches write files where they name. The file HOS_ENV_FILE names sets anything. */
 static int env_line_allowed(const char *name, const char *value) {
@@ -539,6 +549,15 @@ static int env_line_allowed(const char *name, const char *value) {
     /* (longshot) nor HOS_CONTROL_PEER_SID: it lets one more account into the control bridge's pipe (host/control.c), so a
        shared file would let another user of this PC steer the game and read its memory. The environment still sets it */
     if (!strcmp(name, "HOS_CONTROL_PEER_SID")) return 0;
+    /* (longshot) nor any control switch (HOS_CONTROL, its guest memory HOS_CONTROL_MEM, an eval to come, any HOS_CONTROL_
+       name): a shared file must not open the running game to another program; `longshot mod run` and the tests set them in
+       the real environment */
+    if (!strncmp(name, "HOS_CONTROL", 11)) return 0;
+    /* (longshot) nor HOS_SANDBOX, nor the broker's channel: a run the sandbox confined (host/sandbox_linux.c) must not be
+       able to turn the next run's sandbox off through a file; only the real environment does (docs/dev/reference/sandbox.md) */
+    if (!strcmp(name, "HOS_SANDBOX") || !strcmp(name, "LONGSHOT_BROKER_FD") || !strcmp(name, "LONGSHOT_BROKER_PIPE") ||
+        !strcmp(name, "LONGSHOT_SANDBOX_NOTE"))
+        return 0;
     /* (longshot) nor the libraries SDL loads by name (SDL_VULKAN_LIBRARY, SDL_OPENGL_LIBRARY, SDL_VIDEO_GL_DRIVER,
        SDL_VIDEO_EGL_DRIVER...): a bare file name is looked for beside the game and in the current folder on Windows */
     if (!strncmp(name, "SDL_", 4) && (strstr(name, "_LIB") || strstr(name, "GL_DRIVER"))) return 0;
@@ -553,7 +572,7 @@ static int env_line_allowed(const char *name, const char *value) {
        overwrote the game's image), or that press buttons and menu keys on a timer (a shared file erased a save from
        the file select) */
     static const char *const by_name[] = {
-        "HOS_AUDIO_DUMP", "HOS_AUDIO_WB_DUMP", "HOS_SHADER_DUMP", "HOS_FS_OVERLAY", "HOS_MODS", "HOS_INPUT_LIVE",
+        "HOS_AUDIO_DUMP", "HOS_AUDIO_WB_DUMP", "HOS_SHADER_DUMP", "HOS_FS_OVERLAY", "HOS_MODS", "HOS_MODS_LIST", "HOS_MOD_TESTS", "HOS_MOD_TESTS_PLAYER_LIST", "HOS_INPUT_LIVE",
         "HOS_INPUT_SCRIPT", "HOS_SAMPLE_ALL", "HOS_SLOW_FRAMES", "HOS_CHAIN", "HOS_WATCH", "HOS_CRASH_TEST", "LONGSHOT_BUILDER_HOME", "RX_VK_SHOTS", "RX_VK_SHOT_GO",
         "RX_VK_FRAMELOG", "RX_VK_HANG_DUMP", "RX_VK_DUMP", "RX_VK_DUMP_SPV", "RX_VK_DUMP_MESH_SPV", "RX_VK_DUMP_STAGES",
         "RX_VK_DUMP_FAILED", "RX_VK_IR", "RX_VK_MENU_SCRIPT"};
@@ -630,6 +649,23 @@ static void load_longshot_env(void) {
    one log line each, naming what took its place, so a bug report shows the switch did nothing. Only the names of
    another family are left here: a removed RX_ or HOS_ switch is a GONE row of gpu/vk/switches.def, said by the
    renderer's start (switches.h) */
+/* (longshot) a player's script mod may start (host/modapi/loader.c live_start_ok, at the start and while the game runs): the
+   process is confined whole (host/sandbox.h): its files and folders, and its network closed (Linux: Landlock and seccomp;
+   Windows: an AppContainer with no capability), never one of the two; or the sandbox was turned off on purpose by
+   HOS_SANDBOX=0 (or off, false, no: its reader's words, host/sandbox_plan.h sbx_mode_of), which runs every script mod
+   unconfined. The sandbox's log lines say which part failed when one did */
+int hos_sandbox_confined(void);
+int hos_sandbox_network_closed(void);
+static int sandbox_lets_scripts(void) {
+    const char *v = getenv("HOS_SANDBOX");
+    char low[8];
+    size_t n = 0;
+    for (; v && v[n] && n + 1 < sizeof low; n++) low[n] = (char)(v[n] >= 'A' && v[n] <= 'Z' ? v[n] + 32 : v[n]);
+    low[n] = 0;
+    const int off = v && !v[n] && (!strcmp(low, "0") || !strcmp(low, "off") || !strcmp(low, "false") || !strcmp(low, "no"));
+    return (hos_sandbox_confined() && hos_sandbox_network_closed()) || off;
+}
+
 static void removed_switch_notes(void) {
     static const char *const gone[][2] = {
         {"TOTK_MINIMAL_LAYOUT", NULL},
@@ -660,6 +696,11 @@ int hos_oot_trace_save(Ctx *c) {
         c->x[0] = 0;
         return 1;
     }
+    /* the game's save moment for the script mods' storage.save: its data as it is now goes with this save, committed when
+       the game has written the slot (host/modapi/storage.c; nothing when no script mod started) */
+    modstore_note(MODSTORE_REQUEST, -1);
+    game_items_note_save();   /* (the item service's grants given before it are in this save: host/game/items.h) */
+    game_watch_note_save();   /* (longshot/game saveWriting, at the next frame: host/game/watch.h) */
     return 0;
 }
 
@@ -702,44 +743,12 @@ void hos_oot_cct_speed(Ctx *c, uint64_t controller, int per_second) {
 }
 
 #if defined(_WIN32) || defined(__linux__)   /* (the debug tools: host/posix has what they call) */
-/* OneShotAddOrRemovePouchContent (f_828d4a70) for one pouch content by actor name: delta > 0 adds, < 0 removes.
-   Returns the event status (top bits of the result word), or -1 when the pouch is not ready. */
-static int oot_pouch_change(Ctx *c, const char *name, int delta) {
-    const uint64_t pouch_singleton = recomp_load64(c, 0x84c9e0d0ULL);
-    const uint64_t state_singleton = recomp_load64(c, 0x84c9e2a8ULL);
-    const uint64_t actor_db = recomp_load64(c, 0x84eb6888ULL);
-    const uint64_t actor_info = recomp_load64(c, 0x84e8c060ULL);
-    if (!game_has(0x828d4a70ULL) || !pouch_singleton || !recomp_load64(c, pouch_singleton) ||
-        !state_singleton || !recomp_load64(c, state_singleton) || !actor_db || !actor_info || !delta ||
-        strlen(name) >= 0x60) return -1;
+/* One pouch content by actor name, through the item service (host/game/items.h, which holds the game's addresses): delta > 0
+   adds, < 0 removes, with OneShotAddOrRemovePouchContent. Returns the event status, or -1 when the pouch is not ready. */
+static int oot_pouch_change(Ctx *c, const char *name, int delta) { return game_items_pouch_change(c, name, delta); }
 
-    // OneShotAddOrRemovePouchContent reads the event parameters through pointers.
-    const uint64_t event = (c->x[31] - 0xe0) & ~0xfULL;
-    memset(A64_PTR(event), 0, 0xe0);
-    memcpy(A64_PTR(event + 0x80), name, strlen(name) + 1);
-    recomp_store64_sp(c, event + 0x20, event + 0x60);
-    recomp_store64_sp(c, event + 0x30, event + 0x70);
-    recomp_store64_sp(c, event + 0x38, event + 0x68);
-    recomp_store64_sp(c, event + 0x48, event + 0x74);
-    recomp_store64_sp(c, event + 0x50, event + 0x74);
-    recomp_store64_sp(c, event + 0x60, event + 0x80);
-    recomp_store64_sp(c, event + 0x68, 0x83f0a6d8ULL); // Script
-    recomp_store32_sp(c, event + 0x70, (uint32_t)delta);
-    if (!game_call(c, 0x828d4a70ULL, event, 1, (const uint64_t[]){event}, NULL)) return -1;
-    return (int)(recomp_load32(c, event + 0x18) >> 30);
-}
-
-/* QueryGetPouchContentNumByActorName (f_82a3c260): f_805b63e0(pouch manager, &name, 0, 0) counts one content. */
-static int oot_pouch_count(Ctx *c, const char *name) {
-    const uint64_t manager = recomp_load64(c, 0x84e98e28ULL);
-    if (!manager || !game_has(0x805b63e0ULL) || strlen(name) >= 0x60) return -1;
-    const uint64_t frame = (c->x[31] - 0x80) & ~0xfULL;
-    memcpy(A64_PTR(frame + 0x10), name, strlen(name) + 1);
-    recomp_store64_sp(c, frame, frame + 0x10);
-    uint64_t n;
-    if (!game_call(c, 0x805b63e0ULL, frame, 4, (const uint64_t[]){manager, frame, 0, 0}, &n)) return -1;
-    return (int)(int32_t)n;
-}
+/* How many of one pouch content Link holds (the pouch manager's count, through the item service); -1 when not known. */
+static int oot_pouch_count(Ctx *c, const char *name) { return game_items_pouch_count(c, name); }
 
 static void oot_edit_pouch(Ctx *c, int action) {
     static const char *const items[] = {
@@ -1208,9 +1217,6 @@ static void oot_teleport_followup(Ctx *c, uint64_t actor) {
 static SRWLOCK oot_map_lock = SRWLOCK_INIT;
 static char oot_map[80];
 static int oot_flags = -1;   /* (1 an event playing, 2 a map loading, 4 the child; -1 not read yet) */
-/* (with the map, for the Discord status: Link's life and its most in quarter hearts, his rupees, his Gold Skulltula
-   tokens, his pieces of heart; -1 not known) */
-static int oot_stats[5] = {-1, -1, -1, -1, -1};
 static void oot_map_refresh(Ctx *c, int64_t now) {
     static int64_t next;
     if (now < next) return;
@@ -1224,37 +1230,26 @@ static void oot_map_refresh(Ctx *c, int64_t now) {
     if (!game_flag_bool(mgr, 0xcea220d3u, &child)) child = 0;       /* Sequence_IsChildhood */
     const uint64_t events = oot_singleton(c, OOT_EVENTMGR_SLOT);
     const int flags = (events && recomp_load64(c, events + 104) ? 1 : 0) | (loading ? 2 : 0) | (child ? 4 : 0);
-    int stats[5] = {-1, -1, -1, -1, -1};
-    static const uint32_t hashes[3] = {0x31ab5580u, 0xfbe01da1u, 0xa77921d7u};   /* PlayerStatus.Life, .MaxLife, .CurrentRupee */
-    for (int i = 0; i < 3; i++) {
+    int stats[2] = {-1, -1};
+    static const uint32_t hashes[2] = {0x31ab5580u, 0xfbe01da1u};   /* PlayerStatus.Life, .MaxLife (his most, for the pieces) */
+    for (int i = 0; i < 2; i++) {
         int64_t v;
         if (game_flag_number(mgr, GAME_FLAG_INT, hashes[i], &v) && v >= 0 && v < 100000) stats[i] = (int)v;
     }
-    /* (the Gold Skulltula tokens, as the Cheats page counts them, -1 none: a call into the game, so every 2 s, not 250 ms; the
-       Discord status changes at most every 15 s) */
-    static int tokens = -1, pieces = -1;
+    /* (the Gold Skulltula tokens, as the Cheats page counts them, -1 none: a call into the game, so every 2 s, not 250 ms;
+       for player.state()'s skulltulas and heartPieces, host/game/player.h game_player_progress) */
     static unsigned refreshes;
     if (refreshes++ % 8 == 0) {
-        tokens = oot_pouch_count(c, "Item_Token_Gold");
+        const int tokens = oot_pouch_count(c, "Item_Token_Gold");
         /* (the pieces of heart he found: from those he holds, 0-3, Pouch_Heart_Piece's pouch content by its actor name,
            his most life and the boss containers he took; -1 until host/oot_heart_containers.c has their ids) */
-        pieces = heart_pieces_total(stats[1], hos_oot_heart_containers_taken(), oot_pouch_count(c, "Obj_Heart_Piece"));
+        const int pieces = heart_pieces_total(stats[1], hos_oot_heart_containers_taken(), oot_pouch_count(c, "Obj_Heart_Piece"));
+        game_player_progress(tokens, pieces);
     }
-    stats[3] = tokens, stats[4] = pieces;
     AcquireSRWLockExclusive(&oot_map_lock);
     memcpy(oot_map, map, sizeof oot_map);
     oot_flags = flags;
-    memcpy(oot_stats, stats, sizeof oot_stats);
     ReleaseSRWLockExclusive(&oot_map_lock);
-}
-/* (with the map, host/discord_rpc.c) Link's life and its most in quarter hearts, his rupees, Gold Skulltula tokens and pieces
-   of heart, each -1 when not known; 0 before any */
-int hos_oot_stats(int *life, int *max_life, int *rupees, int *tokens, int *pieces) {
-    AcquireSRWLockShared(&oot_map_lock);
-    const int have = oot_flags >= 0;
-    *life = oot_stats[0], *max_life = oot_stats[1], *rupees = oot_stats[2], *tokens = oot_stats[3], *pieces = oot_stats[4];
-    ReleaseSRWLockShared(&oot_map_lock);
-    return have;
 }
 /* (with the map) whether an event (a cutscene, a map change's) is playing, a map is loading, Link is the child: 0 before any */
 int hos_oot_state(int *event, int *loading, int *child) {
@@ -1429,7 +1424,6 @@ static void oot_perf_pose(Ctx *c, uint64_t actor) {
 static _Thread_local uint64_t flight_transform_controller;
 static _Thread_local uint64_t flight_pose_actor;
 static _Thread_local float flight_transform_yaw;
-static int64_t flight_player_seen;
 
 /* Link's controller (vtable 0x84c54f10, the one OneShotPhysicsCctChangePosition moves) from his components, 0 when the chain
    is not there */
@@ -1484,7 +1478,6 @@ static void oot_update_player_cheats(Ctx *c, uint64_t actor, uint64_t components
     if (flying && oot_event_playing(c)) flying = 0;
     if (!flying) flying_actor = 0;
     const int64_t now = hos_now_ns();
-    __atomic_store_n(&flight_player_seen, now, __ATOMIC_RELAXED);
     if (marked_actor != actor || now - last_player_tick > 2000000000LL) marked_controller = 0;
     last_player_tick = now;
     int action = rx_option(HOS_OPT_CHEAT_ACTION, 0);
@@ -1624,23 +1617,9 @@ static void oot_update_player_cheats(Ctx *c, uint64_t actor, uint64_t components
 }
 #endif
 
-/* (host/discord_rpc.c) when Link's update last ran (hos_now_ns), 0 never: the place in the Discord status is his map's while
-   he has been seen lately */
-int64_t hos_oot_player_seen_ns(void) {
-#if defined(_WIN32) || defined(__linux__)
-    return __atomic_load_n(&flight_player_seen, __ATOMIC_RELAXED);
-#else
-    return 0;
-#endif
-}
-
 int hos_oot_player_seen(void) {
-#if defined(_WIN32) || defined(__linux__)   /* (the debug tools: host/posix has what they call) */
-    const int64_t seen = __atomic_load_n(&flight_player_seen, __ATOMIC_RELAXED);
-    return seen && hos_now_ns() - seen < 250000000;
-#else
-    return 0;
-#endif
+    const int64_t seen = game_player_seen_ns();
+    return seen && hos_now_ns() - seen < GAME_PLAYER_PRESENT_NS;
 }
 
 int hos_oot_flight_shortcut_ready(void) {
@@ -1791,10 +1770,16 @@ void hos_oot_lift_player(Ctx *c, uint64_t actor) {
     const uint64_t movement = components ? recomp_load64(c, components + 800) : 0;
     if (movement < HOS_HEAP_BASE + 0x1d50 || recomp_load64(c, movement + 24) != actor ||
         !hos_oot_is_player(c, movement - 0x1d50)) return;
-    if (!oot_event_playing(c)) hos_oot_opening(c, 3);   /* the opening has let Link go: later events keep their own skip */
+    game_player_seen(actor);   /* (host/game/player.h: Link's actor and when, for the services and hos_oot_player_seen) */
+    if (!oot_event_playing(c)) {   /* the opening has let Link go: later events keep their own skip (a mod's too) */
+        hos_oot_opening(c, 3);
+        game_skips_site(c, 3);
+    }
     void hos_oot_note_link(uint64_t components);   /* host/oot_high_fps.c: his driven body's target above 60 fps (here, in the
                                                      debug tools' block, as the player's other hooks: built on both) */
     hos_oot_note_link(components);
+    game_spawn_link_update(c);   /* (the actor spawner: the game's create, take and delete from his update, as co-op's #68
+                                    makes its bodies; one load while nothing is asked: host/game/spawn.h) */
 
     // Link can be updated by different guest workers on successive frames.
     // (Kept with the frame phases: the Debug tab's tools and the state tap still run here, on whichever job worker updates
@@ -1827,6 +1812,23 @@ void hos_oot_lift_player(Ctx *c, uint64_t actor) {
 }
 
 #if defined(_WIN32) || defined(__linux__)   /* (the debug tools: host/posix has what they call) */
+/* The view matrix at out (the view's +8: a row-major 3x4 of floats, world to view) of an eye turned by yaw and pitch (yaw 0
+   toward +z, pi/2 toward +x; pitch positive looking up), as the game lays it out: right, up and back rows */
+static void oot_write_view(Ctx *c, uint64_t out, const double eye[3], double yaw, double pitch) {
+    const double sy = sin(yaw), cy = cos(yaw), sp = sin(pitch), cp = cos(pitch);
+    const double axes[3][3] = {{cy, 0, -sy}, {-sp * sy, cp, -sp * cy}, {cp * sy, sp, cp * cy}};
+    for (int row = 0; row < 3; row++) {
+        const double *axis = axes[row];
+        const float values[4] = {(float)axis[0], (float)axis[1], (float)axis[2],
+            (float)-(axis[0] * eye[0] + axis[1] * eye[1] + axis[2] * eye[2])};
+        for (int col = 0; col < 4; col++) {
+            uint32_t bits;
+            memcpy(&bits, &values[col], sizeof bits);
+            recomp_store32(c, out + (row * 4 + col) * 4, bits);
+        }
+    }
+}
+
 static void oot_build_free_view(Ctx *c, uint64_t view, uint64_t out) {
     int rx_option(int id, int otherwise);
     static uint64_t active_view;
@@ -1873,16 +1875,32 @@ static void oot_build_free_view(Ctx *c, uint64_t view, uint64_t out) {
         for (int i = 0; i < 3; i++)
             eye[i] += step * (right * axes[0][i] - forward * axes[2][i]);
     }
-    for (int row = 0; row < 3; row++) {
-        const double *axis = axes[row];
-        const float values[4] = {(float)axis[0], (float)axis[1], (float)axis[2],
-            (float)-(axis[0] * eye[0] + axis[1] * eye[1] + axis[2] * eye[2])};
-        for (int col = 0; col < 4; col++) {
-            uint32_t bits;
-            memcpy(&bits, &values[col], sizeof bits);
-            recomp_store32(c, out + (row * 4 + col) * 4, bits);
-        }
-    }
+    oot_write_view(c, out, eye, yaw, pitch);
+}
+
+/* A script mod's camera.override (host/game/camera.h, docs/dev/reference/camera.md): the game's eye and target recorded for
+   camera.state(), and the override's view written in place of the game's matrix. 1 when it wrote one */
+static int oot_mod_view(Ctx *c, uint64_t view) {
+    if (!game_camera_active()) return 0;
+    double eye[3], target[3], oe[3], ot[3];
+    memcpy(eye, A64_PTR(view + 96), sizeof eye);
+    memcpy(target, A64_PTR(view + 120), sizeof target);
+    for (int i = 0; i < 3; i++)
+        if (!isfinite(eye[i]) || !isfinite(target[i])) return 0;
+    if (!game_camera_view_hook(eye, target, oe, ot)) return 0;
+    const double x = oe[0] - ot[0], y = oe[1] - ot[1], z = oe[2] - ot[2];
+    oot_write_view(c, view + 8, oe, atan2(x, z), atan2(y, hypot(x, z)));
+    return 1;
+}
+
+/* The view matrix the frame is drawn with, once every writer has had its turn (the game's own before this hook, the free
+   camera's or a mod's in it), for World roots and ui.project (host/game/camera.h game_camera_matrix_hook). With nothing
+   watched, the one relaxed load */
+static void oot_record_matrix(Ctx *c, uint64_t view) {
+    if (!game_camera_active()) return;
+    float m[12];
+    for (int i = 0; i < 12; i++) m[i] = oot_load_float(c, view + 8 + (uint64_t)i * 4);
+    game_camera_matrix_hook(m);
 }
 #endif
 
@@ -1896,8 +1914,13 @@ void hos_oot_free_view(Ctx *c, uint64_t view) {
 
     static SRWLOCK lock = SRWLOCK_INIT;
     AcquireSRWLockExclusive(&lock);
-    const int enabled = rx_option(HOS_OPT_CHEAT_CAMERA, 0);
-    oot_build_free_view(c, enabled ? view : 0, view + 8);
+    if (oot_mod_view(c, view)) {   /* (a mod's view wins over the free camera: the free camera starts again after it) */
+        oot_build_free_view(c, 0, view + 8);
+    } else {
+        const int enabled = rx_option(HOS_OPT_CHEAT_CAMERA, 0);
+        oot_build_free_view(c, enabled ? view : 0, view + 8);
+    }
+    oot_record_matrix(c, view);
     ReleaseSRWLockExclusive(&lock);
 #else
     (void)c;
@@ -1980,6 +2003,50 @@ static char driver_env_said[1024];
 static void driver_env_log(void) {
     if (driver_env_said[0]) hos_log("%s", driver_env_said);
 }
+/* (longshot) the game's test mode (host/modapi/testing.c, assets/modding/docs/testing.md): --mod-tests <folder> or HOS_MOD_TESTS,
+   made into the switches the rest of the start follows, before the options file, the sandbox and the mods are looked at.
+   Once a process. Its setup API's teleport and age switch are the control bridge's (below), and its end the bridge's quit with the run's
+   exit code, on a thread of its own: the acquire phase asks for it, and the close waits for work of the main thread */
+int hos_oot_destination(int index, const char **child, const char **adult);
+int hos_oot_teleport_ask(int index);
+int hos_oot_teleport_result(int ticket, char *why, size_t why_cap, char *map, size_t map_cap, int *accepted);
+int hos_oot_age_ask(int adult);
+static int mod_tests_exit;
+static DWORD WINAPI mod_tests_quit_thread(LPVOID unused) {
+    (void)unused;
+    void rx_close_asked(void);     /* (rx_backend.c) */
+    void hos_close_finish(void);   /* (hos_relaunch.c) */
+    void hos_crash_clean_end(void);   /* (a test run's end is a normal exit, not a crash: host/hos_crash_record.c) */
+    rx_close_asked();
+    hos_log("mod tests: the run is over: exiting with %d", mod_tests_exit);
+    hos_close_finish();
+    hos_crash_clean_end();
+    ExitProcess((UINT)mod_tests_exit);
+    return 0;
+}
+static void mod_tests_quit(int code) {
+    mod_tests_exit = code;
+    HANDLE t = CreateThread(NULL, 0, mod_tests_quit_thread, NULL, 0, NULL);
+    if (t) CloseHandle(t);
+    else {
+        void hos_crash_clean_end(void);
+        hos_crash_clean_end();
+        ExitProcess((UINT)code);
+    }
+}
+static void mod_tests_args(int argc, char **argv) {
+    static int done;
+    if (done++) return;
+    char dir[MAX_PATH];
+    const DWORD n = hos_game_path_a(dir, MAX_PATH);
+    char *slash = n && n < MAX_PATH ? strrchr(dir, SEP) : NULL;
+    if (slash) *slash = 0;
+    else snprintf(dir, sizeof dir, ".");
+    static const ModRtTestHooks hooks = {hos_oot_destination, hos_oot_teleport_ask, hos_oot_age_ask, hos_oot_teleport_result,
+                                         mod_tests_quit};
+    modrt_tests_args(argc, argv, dir, &hooks);
+}
+
 #ifdef _WIN32
 /* (longshot) On laptops with two GPUs, the drivers run a program on the dedicated one when it exports these (NVIDIA Optimus, AMD
    PowerXpress): without them a laptop could put the game on its integrated GPU, 5 fps */
@@ -2020,6 +2087,11 @@ int main(int argc, char **argv) {
 static int game_main(int argc, char **argv) {
 #endif
 #ifdef _WIN32
+    {   /* (longshot) `longshot mod ...`, --version and --help (host/modtool/): before anything, so they start nothing of the game */
+        int hos_modtool_main(int argc, char **argv);
+        const int tool = hos_modtool_main(argc, argv);
+        if (tool >= 0) return tool;
+    }
     {   /* (longshot) the crash window's helper of this run (host/hos_crash_dialog.c): first, so it starts nothing of the game */
         int hos_crash_helper_main(int argc, char **argv);
         const int helper = hos_crash_helper_main(argc, argv);
@@ -2037,9 +2109,24 @@ static int game_main(int argc, char **argv) {
     load_longshot_env();
     hos_profiling_env();   /* (HOS_PROFILE=1, host/profiling.c: after the file, which may set it) */
 #endif
-    /* (the settings file, in the user folder: chosen before the crash window's helper, the Discord status and the renderer read
+    mod_tests_args(argc, argv);   /* (a test run's switches, which the sandbox and the mods' list follow) */
+    modrt_dev_args(argc, argv);   /* (--mod-dev: dev mode, `longshot mod run`'s: host/modapi/dev.c) */
+    /* (the settings file, in the user folder: chosen before the crash window's helper and the renderer read
        it, and after longshot_env.txt, which may set HOS_OPTIONS_FILE; Linux's main chose it already: host/options_path.c) */
     hos_options_choose(argc, argv);
+#ifdef _WIN32
+    // doc: docs/dev/reference/architecture.md#the-process-sandbox
+    /* (longshot) the process sandbox (host/sandbox_windows.c): while a script mod is on, this process starts the game again
+       inside an AppContainer and stays outside as its broker, ending with its exit code (1); before the log is moved, the
+       crash window's helper or anything that starts a thread, and after the settings file is chosen (it
+       is granted, and mods.json is beside it). Inside the container it connects to the broker (0). HOS_SANDBOX=strict that
+       cannot confine ends the start here (-1). Not for the builder's preparation, which runs no game */
+    {
+        const int sandbox = hos_sandbox_start(argc, argv);
+        if (sandbox < 0) return 1;
+        if (sandbox > 0) return hos_sandbox_exit_code();
+    }
+#endif
     {
         const char *protect_hearts = getenv("HOS_OOT_PROTECT_HEARTS");
         hos_oot_protect_hearts = protect_hearts && !strcmp(protect_hearts, "1");
@@ -2140,6 +2227,14 @@ static int game_main(int argc, char **argv) {
                           review round three)) */
     hos_game_layout_log();
     driver_env_log();
+    {
+        void hos_sandbox_log(void);   /* (what the process sandbox did before the log was open: host/sandbox_linux.c) */
+        hos_sandbox_log();
+        /* (longshot, hot reload) whether a script mod may start while the game runs: the loader asks before one that was
+           not on at the start starts live (host/modapi/loader.c live_start_ok) */
+        void modrt_confined_hook(int (*confined)(void));
+        modrt_confined_hook(sandbox_lets_scripts);
+    }
     void hos_crash_record_log_notes(void);
     hos_crash_record_log_notes();
     removed_switch_notes();
@@ -2165,8 +2260,10 @@ static int game_main(int argc, char **argv) {
     for (int i = 1; i < argc; i++) {
         if (!strcmp(argv[i], "--romfs") && i + 1 < argc) hos_romfs_dir = argv[++i];
         else if (!strcmp(argv[i], "--compile-shaders") && i + 1 < argc) i++;   /* (taken above) */
+        else if (!strcmp(argv[i], "--mod-tests") && i + 1 < argc) i++;   /* (taken by mod_tests_args) */
         else if (!strcmp(argv[i], "--user") && i + 1 < argc) hos_user_dir = argv[++i];
         else if (!strcmp(argv[i], "--trace")) hos_trace = 1;
+        else if (!strcmp(argv[i], "--mod-dev")) {}   /* (taken by modrt_dev_args) */
         else if (!strcmp(argv[i], "--prepare-shaders")) {   /* (longshot) a build's last step: no game */
 #ifdef _WIN32
             _putenv("LONGSHOT_PREPARE_ONLY=1");
@@ -2184,10 +2281,10 @@ static int game_main(int argc, char **argv) {
         else if (!image) image = argv[i];
     }
 #ifdef _WIN32
-    {   /* (longshot) the Discord status (discord_rpc.c), a game run only (a --prepare-shaders run returned above). Linux starts
-           it in its own main, below; on Windows it was never started: no status and no "discord:" line in any log */
-        void hos_discord_start(void);
-        hos_discord_start();
+    {   /* (longshot) the game run starts (a --prepare-shaders run returned above): longshot/time's gameStarted()
+           (host/modapi/timers.c). Linux notes it in its own main, below */
+        void modrt_note_game_start(void);
+        modrt_note_game_start();
     }
 #endif
     static char beside_image[MAX_PATH], beside_romfs[MAX_PATH], beside_user[MAX_PATH];
@@ -2213,8 +2310,9 @@ static int game_main(int argc, char **argv) {
         }
     }
     if (!image) {
-        fprintf(stderr, "usage: %s [image.bin] [--romfs <dir>] [--user <dir>] [--trace] [--prepare-shaders] [--compile-shaders all|most]\n",
-                argv[0]);
+        fprintf(stderr, "usage: %s [image.bin] [--romfs <dir>] [--user <dir>] [--trace] [--prepare-shaders] [--compile-shaders all|most] "
+                "[--mod-tests <mod or suite folder>] [--mod-dev]; %s mod <command>; %s --help\n",
+                argv[0], argv[0], argv[0]);
         return 2;
     }
     if (env_on("HOS_TRACE")) hos_trace = 1;
@@ -2330,7 +2428,10 @@ static int game_main(int argc, char **argv) {
     memory_notice();
 #endif
     void hos_mods_init(const char *image_path);
+    void hos_patch_switch_offer(void), hos_patch_switch_apply(void);   /* mod_switch.c */
+    hos_patch_switch_offer();   /* (longshot) the mods' ExeFS patches the build made switchable: told to mods.c */
     hos_mods_init(image);   /* mods.c: <exe folder>\mods (RomFS files) */
+    hos_patch_switch_apply();   /* (and set as the mods are switched, before any of the game's code runs) */
     void hos_cheats_init(void);
     hos_cheats_init();   /* (hookshot) cheats.c: the cheats of the mods that are on */
 
@@ -2466,6 +2567,16 @@ static void driver_env_choose(void) {
     fprintf(stderr, "%s\n", driver_env_said);
 }
 int main(int argc, char **argv) {
+    {   /* (longshot) `longshot mod ...`, --version and --help (host/modtool/): before anything, so they start nothing of the game */
+        int hos_modtool_main(int argc, char **argv);
+        const int tool = hos_modtool_main(argc, argv);
+        if (tool >= 0) return tool;
+    }
+    {   /* (longshot) the network broker (host/broker.c, `--broker`): first, so it starts nothing of the game */
+        int hos_broker_main(int argc, char **argv);
+        const int broker = hos_broker_main(argc, argv);
+        if (broker >= 0) return broker;
+    }
     {   /* (longshot) the crash window's helper of this run (host/hos_crash_dialog.c): first, so it starts nothing of the game */
         int hos_crash_helper_main(int argc, char **argv);
         const int helper = hos_crash_helper_main(argc, argv);
@@ -2483,7 +2594,9 @@ int main(int argc, char **argv) {
     }
     load_longshot_env();
     hos_profiling_env();   /* (HOS_PROFILE=1, host/profiling.c: after the file, which may set it) */
-    hos_options_choose(argc, argv);   /* (before the Discord status reads it, below: host/options_path.c) */
+    mod_tests_args(argc, argv);   /* (a test run's switches, which the sandbox and the mods' list follow) */
+    modrt_dev_args(argc, argv);   /* (--mod-dev: dev mode, `longshot mod run`'s: host/modapi/dev.c) */
+    hos_options_choose(argc, argv);   /* (before anything reads it: host/options_path.c) */
     driver_cache_room();
     driver_cache_folder();
     driver_env_choose();
@@ -2491,7 +2604,16 @@ int main(int argc, char **argv) {
     int prepare_shaders = 0;
     for (int i = 1; i < argc; i++) {
         if (!strcmp(argv[i], "--prepare-shaders")) prepare_shaders = 1;
-        else if (!strcmp(argv[i], "--romfs") || !strcmp(argv[i], "--user") || !strcmp(argv[i], "--compile-shaders")) i++;
+        else if (!strcmp(argv[i], "--romfs") || !strcmp(argv[i], "--user") || !strcmp(argv[i], "--compile-shaders") ||
+                 !strcmp(argv[i], "--mod-tests")) i++;
+    }
+    // doc: docs/dev/reference/architecture.md#the-process-sandbox
+    /* (longshot) the process sandbox (host/sandbox_linux.c): the broker started, then the process confined, before SDL, the
+       sound or Vulkan start a thread (one already running would stay outside Landlock below ABI 8). Not for the builder's
+       preparation, which runs no game. HOS_SANDBOX=strict that cannot confine ends the start here */
+    if (!prepare_shaders) {
+        int hos_sandbox_start(int argc, char **argv);
+        if (hos_sandbox_start(argc, argv) < 0) return 1;
     }
     /* The builder's preparation worker needs Vulkan, but no SDL display. */
     const int window = prepare_shaders ? 0 : hos_display_init();
@@ -2499,9 +2621,9 @@ int main(int argc, char **argv) {
         hos_log_flush();
         return 1;
     }
-    if (!prepare_shaders) {   /* (longshot) the Discord status (discord_rpc.c): only a game run */
-        void hos_discord_start(void);
-        hos_discord_start();
+    if (!prepare_shaders) {   /* (longshot) the game run starts: longshot/time's gameStarted() (host/modapi/timers.c) */
+        void modrt_note_game_start(void);
+        modrt_note_game_start();
     }
     HANDLE t = CreateThread(NULL, 64u << 20, game_thread, NULL, 0, NULL);
     if (!t) {

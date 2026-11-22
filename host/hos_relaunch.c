@@ -163,6 +163,11 @@ static void relaunch(void) {
         }
         closedir(d);
     }
+    {   /* (but the broker's channel, which the new run adopts (LONGSHOT_BROKER_FD): it cannot start an unconfined broker from
+           inside the sandbox this run is in, host/broker.c) */
+        char **hos_broker_exec_env(char **envp);
+        r.envp = hos_broker_exec_env(r.envp);
+    }
     fflush(NULL);
     /* (a game given no stderr has its own log there, which execve would keep: the new run would take it for a stderr it was
        given, and neither move it to .1 nor name it for the crash window. It is given none again; its log back if the exec fails) */
@@ -190,6 +195,8 @@ void hos_close_finish(void) {
     hos_pad_speaker_shutdown();
     void hos_fs_wait_writes(void);   /* (nn_fs.c: a file the game is writing, up to 3 s) */
     hos_fs_wait_writes();
+    void modnet_shutdown(void);   /* (host/modapi/net.c: mods' network engine stopped, at most 2 s; nothing when unused) */
+    modnet_shutdown();
     hos_log("stop: close work done (a file the game was writing waited for, at most 3 s)");
     hos_ab_end();   /* (longshot) HOS_AB: the sides' sums in the log (host/hos_ab.c) */
     hos_log_flush();

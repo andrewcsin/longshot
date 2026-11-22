@@ -1,0 +1,36 @@
+# longshot_ts: the game's TypeScript compiler (host/ts/README in lib.rs's top comment). oxc's parser, transformer and
+# code generator behind a C ABI (longshot_ts.h), built as a static library that a player's build links into the game.
+# Its crates are vendored in third_party/oxc/vendor (cargo vendor, offline): scripts/longshot_ts.py build.
+[package]
+name = "longshot_ts"
+version = "1.0.0"
+edition = "2024"
+rust-version = "1.97"
+license = "GPL-3.0-or-later"
+publish = false
+
+[lib]
+crate-type = ["staticlib"]
+path = "src/lib.rs"
+
+# (the version pinned in one place: oxc-transform, the fake game's compiler, is the npm build of the same release,
+# assets/modding/packages/mod-tools/package.json. Default features off: TypeScript and JSX stripping, the source map, and the
+# regular expressions' parser oxc-transform's parser has too, so the two report the same errors)
+[dependencies]
+oxc_allocator = { version = "=0.157.0", default-features = false }
+oxc_codegen = { version = "=0.157.0", default-features = false, features = ["sourcemap"] }
+oxc_diagnostics = { version = "=0.157.0", default-features = false }
+oxc_parser = { version = "=0.157.0", default-features = false, features = ["regular_expression"] }
+oxc_semantic = { version = "=0.157.0", default-features = false }
+oxc_span = { version = "=0.157.0", default-features = false }
+oxc_transformer = { version = "=0.157.0", default-features = false }
+
+[profile.release]
+opt-level = 3
+lto = "fat"
+codegen-units = 1
+debug = false
+strip = "debuginfo"
+# (unwind, not abort: a panic inside oxc is caught at the C ABI and becomes the mod's fault, never the game's end)
+panic = "unwind"
+incremental = false

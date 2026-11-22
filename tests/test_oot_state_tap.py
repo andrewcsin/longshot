@@ -108,6 +108,8 @@ static void *hos_guest_range(uint64_t a, uint64_t n) {
     return NULL;
 }
 #define HOS_WRITTEN(p, n) ((void)0)   /* (host/hos.h's mark, for host/game/flags.c: nothing reads the marks here) */
+static int hos_game_is_mkw(void) { return 0; }      /* (host/hos.h's, for host/game/state.c and player.c: OoT) */
+static int hos_movie_playing(void) { return 0; }    /* (host/nn_vi.c's, for host/game/state.c) */
 static void scan_probe(void);
 static unsigned scan_log_count;
 static char scan_log[256];
@@ -247,11 +249,11 @@ static void setup(void) {
     mgr = alloc(0x800), holder = alloc(16);
     w64(GAME_FLAGS_SLOT, holder), w64(holder, mgr);
     for (int k = 0; k < GAME_FLAG_KINDS; k++) container(mgr, k, k == GAME_FLAG_TEXT || k == GAME_FLAG_INT ? 128 : 16);
-    map_value = flag(mgr, GAME_FLAG_TEXT, STATE_MAP), map_text = text("KokiriForest_Child");
+    map_value = flag(mgr, GAME_FLAG_TEXT, GAME_FLAG_CURRENT_BANC), map_text = text("KokiriForest_Child");
     w64(map_value, map_text);
     prompt = flag(mgr, GAME_FLAG_TEXT, STATE_PROMPT), music = flag(mgr, GAME_FLAG_TEXT, STATE_MUSIC);
     w64(prompt, text("Open")), w64(music, text("BGM_\"House\"\x01"));
-    loading = flag(mgr, GAME_FLAG_BOOL, STATE_LOADING), child = flag(mgr, GAME_FLAG_BOOL, STATE_CHILD);
+    loading = flag(mgr, GAME_FLAG_BOOL, GAME_FLAG_LOADING_BANC), child = flag(mgr, GAME_FLAG_BOOL, GAME_FLAG_CHILDHOOD);
     w8(loading, 0), w8(child, 1);
     test_flag = flag(mgr, GAME_FLAG_BOOL, H("Test.Flag"));
     w8(test_flag, 1);
@@ -259,11 +261,11 @@ static void setup(void) {
     w8(flag(mgr, GAME_FLAG_BOOL, 0x00000100u), 0);
     w8(flag(mgr, GAME_FLAG_BOOL, 0x00000110u), 1);
     resize_guard = flag(mgr, GAME_FLAG_INT, 0x60000070u);   /* slot 112 before and after the 128 -> 256 resize */
-    w32(flag(mgr, GAME_FLAG_INT, STATE_LIFE), 12), w32(flag(mgr, GAME_FLAG_INT, STATE_MAX_LIFE), 12);
-    rupees = flag(mgr, GAME_FLAG_INT, STATE_RUPEES);
+    w32(flag(mgr, GAME_FLAG_INT, GAME_FLAG_LIFE), 12), w32(flag(mgr, GAME_FLAG_INT, GAME_FLAG_MAX_LIFE), 12);
+    rupees = flag(mgr, GAME_FLAG_INT, GAME_FLAG_RUPEES);
     w32(rupees, 5);
     w32(flag(mgr, GAME_FLAG_INT, H("Test.Negative")), (uint32_t)-3);
-    rotation = flag(mgr, GAME_FLAG_FLOAT, STATE_ROT);
+    rotation = flag(mgr, GAME_FLAG_FLOAT, GAME_FLAG_PLAYER_ROT);
     wf(rotation, -71.43f);
     w32(flag(mgr, GAME_FLAG_ENUM, H("Step.Test")), 0xdeadbeefu);
     w32(flag(mgr, GAME_FLAG_UINT, H("Test.Unsigned")), 3000000000u);
@@ -278,7 +280,7 @@ static void setup(void) {
         w64(flag(mgr, GAME_FLAG_TEXT, H(name)), escaped_text);
     }
     events = alloc(128), eholder = alloc(16);
-    w64(STATE_EVENTMGR_SLOT, eholder), w64(eholder, events), w64(events + 104, 1);
+    w64(GAME_EVENTMGR_SLOT, eholder), w64(eholder, events), w64(events + 104, 1);
     const uint64_t cholder = alloc(16), cmgr = alloc(64), cams = alloc(16), cam = alloc(128);
     view = alloc(160);
     w64(STATE_CAMERAS_SLOT, cholder), w64(cholder, cmgr), w32(cmgr + 32, 1), w64(cmgr + 40, cams), w64(cams, cam);
@@ -286,7 +288,7 @@ static void setup(void) {
     wd(view + 96, 0.0), wd(view + 104, 5.0), wd(view + 112, 0.0);
     wd(view + 120, 1.0), wd(view + 128, 4.0), wd(view + 136, 1.0);
     actor = alloc(0x400);
-    wf(actor + STATE_LINK_POS, -20.1f), wf(actor + STATE_LINK_POS + 4, 0.0f), wf(actor + STATE_LINK_POS + 8, 6.8f);
+    wf(actor + GAME_PLAYER_POS_AT, -20.1f), wf(actor + GAME_PLAYER_POS_AT + 4, 0.0f), wf(actor + GAME_PLAYER_POS_AT + 8, 6.8f);
 }
 static void resize_int_table(void) {
     const uint64_t box = mgr + game_flag_layout[GAME_FLAG_INT].at, table = r64(box + 24);
@@ -447,7 +449,7 @@ int main(int argc, char **argv) {
             measuring_tap = 0;
             if (tap_formats != formats) tap_captures++;
             char map[64];
-            if (game_flag_text(game_flags_mgr(), STATE_MAP, map, sizeof map)) {
+            if (game_flag_text(game_flags_mgr(), GAME_FLAG_CURRENT_BANC, map, sizeof map)) {
                 AcquireSRWLockExclusive(&map_lock);
                 memcpy(last_map, map, sizeof map);
                 ReleaseSRWLockExclusive(&map_lock);
@@ -468,13 +470,13 @@ int main(int argc, char **argv) {
         } else if (!strcmp(command, "no_mgr\n")) {
             w64(GAME_FLAGS_SLOT, 0);
         } else if (!strcmp(command, "restore\n")) {
-            w64(GAME_FLAGS_SLOT, holder), w64(STATE_EVENTMGR_SLOT, eholder), w64(eholder, events);
+            w64(GAME_FLAGS_SLOT, holder), w64(GAME_EVENTMGR_SLOT, eholder), w64(eholder, events);
             w64(view, STATE_VIEW_VTABLE), w64(map_value, map_text), w64(events + 104, 1);
-            wf(actor + STATE_LINK_POS, -20.1f), wf(rotation, -71.43f);
+            wf(actor + GAME_PLAYER_POS_AT, -20.1f), wf(rotation, -71.43f);
         } else if (!strcmp(command, "adult\n")) {
             w8(child, 0), w8(loading, 1);
         } else if (!strcmp(command, "nulls\n")) {
-            wf(actor + STATE_LINK_POS, NAN), wf(rotation, INFINITY), w64(eholder, 0x7000000000ull);
+            wf(actor + GAME_PLAYER_POS_AT, NAN), wf(rotation, INFINITY), w64(eholder, 0x7000000000ull);
         } else if (!strcmp(command, "move\n")) {
             const uint64_t box = mgr + game_flag_layout[GAME_FLAG_INT].at, old = r64(box + 24);
             const uint32_t size = r32(box + 36);
@@ -564,20 +566,23 @@ def wiring(root, tap, mutation):
     for name in ("oot", "flags", "changes", "every", "game", "frame"):
         check("`%s`" % name in protocol or '"%s"' % name in protocol, "control protocol does not describe " + name)
 
-    defs = dict(re.findall(r"#define (STATE_\w+) (0x[0-9a-fA-F]+)", tap))
+    # (the tap's own marks, and the game-state and player services' it reads the map, the age and Link through)
+    services_h = "".join((root / "host" / "game" / name).read_text(encoding="utf-8") for name in ("state.h", "player.h"))
+    defs = dict(re.findall(r"#define ((?:STATE|GAME)_\w+) (0x[0-9a-fA-F]+)", tap + services_h))
+    check("0x84c9e090" not in tap and "0x31c" not in tap, "the tap keeps a copy of EventMgr's slot or Link's position")
     flags_h = (root / "host" / "game" / "flags.h").read_text(encoding="utf-8")
     check(re.search(r"#define GAME_FLAGS_SLOT 0x84c9e180ULL\b", flags_h) is not None, "GameDataMgr's slot is not the flags service's")
     check("0x84c9e180" not in tap and "0x84c9e180" not in main_c, "a copy of GameDataMgr's slot outside host/game/")
-    check(re.search(r"#define OOT_EVENTMGR_SLOT %sULL\b" % defs["STATE_EVENTMGR_SLOT"], main_c) is not None,
+    check(re.search(r"#define OOT_EVENTMGR_SLOT %sULL\b" % defs["GAME_EVENTMGR_SLOT"], main_c) is not None,
           "EventMgr's slot differs from hos_main.c's")
     check("recomp_load64(c, %sULL)" % defs["STATE_CAMERAS_SLOT"] in block(main_c, "static uint64_t oot_gameplay_view("),
           "the camera manager's slot differs from oot_gameplay_view's")
     check("recomp_load64(c, view) != %sULL" % defs["STATE_VIEW_VTABLE"] in main_c,
           "the view's vtable differs from hos_oot_free_view's")
-    check(int(defs["STATE_LINK_POS"], 16) == 796 and "actor + 796" in main_c, "Link's position differs from the mark's")
-    named = {"STATE_MAP": "Sequence_CurrentBanc", "STATE_LOADING": "Sequence_IsLoadingBanc", "STATE_CHILD": "Sequence_IsChildhood",
-             "STATE_ROT": "Player_Rot_For_Map", "STATE_LIFE": "PlayerStatus.Life", "STATE_MAX_LIFE": "PlayerStatus.MaxLife",
-             "STATE_RUPEES": "PlayerStatus.CurrentRupee"}
+    check(int(defs["GAME_PLAYER_POS_AT"], 16) == 796 and "actor + 796" in main_c, "Link's position differs from the mark's")
+    named = {"GAME_FLAG_CURRENT_BANC": "Sequence_CurrentBanc", "GAME_FLAG_LOADING_BANC": "Sequence_IsLoadingBanc", "GAME_FLAG_CHILDHOOD": "Sequence_IsChildhood",
+             "GAME_FLAG_PLAYER_ROT": "Player_Rot_For_Map", "GAME_FLAG_LIFE": "PlayerStatus.Life", "GAME_FLAG_MAX_LIFE": "PlayerStatus.MaxLife",
+             "GAME_FLAG_RUPEES": "PlayerStatus.CurrentRupee"}
     for macro, name in named.items():
         value = int(defs[macro], 16)
         check(value == murmur(name), "%s is not the hash of %s" % (macro, name))
@@ -620,9 +625,9 @@ def mutate_sources(tap, flags, control, mode):
     elif mode == "independent":
         tap = once(tap, "state_put_changes(s, &work[slot].changes)", "state_put_changes(s, &work[0].changes)")
     elif mode == "null-range":
-        flags = within(flags, "static int flag_peek(", "if (!p) return 0;", "if (!p) { memset(dst, 0, n); return 1; }")
+        flags = within(flags, "int game_peek(", "if (!p) return 0;", "if (!p) { memset(dst, 0, n); return 1; }")
     elif mode == "nonfinite":
-        tap = once(tap, "isfinite(p[0]) && isfinite(p[1]) && isfinite(p[2])", "1")
+        flags = once(flags, "if (!isfinite(p[i]) || fabsf(p[i]) > 1e6f) return 0;", "")
     elif mode == "lookup-cap":
         flags = within(flags, "uint64_t game_flag_entry(", "size > FLAG_TABLE_MAX", "0")
     elif mode == "changes-cap":
@@ -1201,7 +1206,8 @@ def main():
     args = parser.parse_args()
     root = args.source_root.resolve()
     tap = (root / "host" / "oot_state_tap.c").read_text(encoding="utf-8")
-    flags = (root / "host" / "game" / "flags.c").read_text(encoding="utf-8")
+    # (the services the sampler reads through: flags, then the game's state and Link; mutated and compiled as one)
+    flags = "".join((root / "host" / "game" / name).read_text(encoding="utf-8") for name in ("flags.c", "state.c", "player.c"))
     if args.mutate == "hook":
         print("MUTATION: hook (expected source-wiring failure, not a compiled negative)", flush=True)
     wiring(root, tap, args.mutate)
@@ -1213,8 +1219,8 @@ def main():
     body = "".join(line for line in tap.splitlines(keepends=True)
                    if not line.startswith('#include "hos.h"') and not line.startswith("#include <windows.h>"))
     # (the flags service the sampler reads the game's flags through, ahead of it: its guest reads are the fixture's too)
-    flags_body = "".join(line.replace('#include "flags.h"', '#include "game/flags.h"') for line in flags.splitlines(keepends=True)
-                         if not line.startswith('#include "../hos.h"'))
+    flags_body = "".join(re.sub(r'^#include "(flags|state|player)\.h"', r'#include "game/\1.h"', line)
+                         for line in flags.splitlines(keepends=True) if not line.startswith('#include "../hos.h"'))
     check(body.count("budget--;") == 1, "scan slot counter has no unique instrumentation point")
     body = body.replace("budget--;", "budget--; scan_visits++; scan_probe();")
     body = body.replace("static int state_scan(uint64_t mgr, StateChanges *out) {",

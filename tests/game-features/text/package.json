@@ -1,0 +1,15 @@
+{
+  "name": "game-features-text",
+  "private": true,
+  "type": "module",
+  "scripts": {
+    "check": "longshot-mod check",
+    "test": "longshot-mod test",
+    "test:game": "longshot-mod test --game"
+  },
+  "devDependencies": {
+    "@longshot/api": "file:../../../assets/modding/packages/api",
+    "@longshot/mod-tools": "file:../../../assets/modding/packages/mod-tools",
+    "typescript": "7.0.2"
+  }
+}

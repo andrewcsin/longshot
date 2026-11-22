@@ -60,6 +60,7 @@ A64 = r'''
 #define A64_H
 #include <stdint.h>
 #include <stddef.h>
+#include <string.h>   /* (hos.h's hos_guest_fill and hos_guest_copy: memset, memcpy) */
 typedef struct { uint64_t x[32]; } Ctx;
 extern unsigned char test_guest[2 * 1024 * 1024];
 #define A64_PTR(a) (test_guest + (uint64_t)(a))
@@ -77,6 +78,7 @@ STUBS = r'''
 #include <pthread.h>
 #endif
 unsigned char test_guest[2 * 1024 * 1024];
+int hos_stand_in_damaged(const char *guest, char *path, size_t cap) { (void)guest, (void)path, (void)cap; return 0; }   /* (oot_damaged_files.c: a whole dump) */
 char test_logs[1024 * 1024];
 int hos_trace, test_fail_renames, test_crash_apply, test_apply_count;
 int hos_hle_stats;   /* (HOS_HLE_STATS: off here, every HLE runs its body directly) */
@@ -126,6 +128,28 @@ int hos_mods_dir_extras(const char *r, const char *b, void (*f)(void *, const ch
 }
 int hos_blank_cached_icon(const char *g, const char *h) { (void)g; (void)h; return 0; }
 int hos_ultrawide_redirect(const char *g, char *o, size_t n) { (void)g; (void)o; (void)n; return 0; }
+/* (host/romfs_layers.c's, which the RomFS mount asks: no layers here) */
+int hos_romfs_resolve(const char *r, char *o, size_t n) { (void)r; (void)o; (void)n; return 0; }
+int hos_romfs_dir_extras(const char *r, const char *b, void (*f)(void *, const char *, int, uint64_t), void *a) {
+    (void)r; (void)b; (void)f; (void)a; return 0;
+}
+/* (host/modapi/storage.h's, which host/nn_fs.c tells the game's save slots: test_watching says a script mod started, and
+   each note is kept in test_notes as "<what>:<slot>,". A slot is slot_<n>, its progress.sav for file 1, as storage.c says) */
+int test_watching;
+char test_notes[4096];
+int modstore_watching(void) { return test_watching; }
+int modstore_slot_of(const char *rel, int file) {
+    while (*rel == '/' || *rel == '\\') rel++;
+    int n = -1, end = 0;
+    if (sscanf(rel, "slot_%2d%n", &n, &end) != 1 || n < 0) return -1;
+    if (!file) return rel[end] == 0 ? n : -1;
+    return !strcmp(rel + end, "/progress.sav") ? n : -1;
+}
+void modstore_note(int what, int slot) {
+    size_t at = strlen(test_notes);
+    snprintf(test_notes + at, sizeof test_notes - at, "%d:%d,", what, slot);
+}
+void modstore_flush(int64_t timeout_ns) { (void)timeout_ns; }
 #ifndef _WIN32
 BOOL __real_MoveFileExA(LPCSTR a, LPCSTR b, DWORD flags);
 /* (failure injection at the boundary; successful calls always use the real POSIX implementation) */
@@ -731,6 +755,69 @@ def run_cases(lib, tmp, only):
         assert f.commit() == 0 and not f.w.exists()
         f.unmount()
     print("PASS: read-only-save, cache and temp mount behavior stays in place", flush=True)
+
+    # (the script mods' storage.save follows a slot's progress.sav once the game's save of it is done: host/nn_fs.c tells
+    #  host/modapi/storage.c MODSTORE_WRITTEN (2), which commits the mods' data to that slot. A write or a resize the disk
+    #  refused, and a save written but not committed, are never one)
+    #  A staged save's close keeps the mods' data for its slot, MODSTORE_STAGED (5), and one that is no save any more (a later
+    #  write failed, the work copy discarded) is told MODSTORE_UNSTAGED (6): the mods' data is the close's, whatever the
+    #  game reads between the close and the Commit
+    written, staged, unstaged = b"2:0,", b"5:0,", b"6:0,"
+    notes = (ctypes.c_char * 4096).in_dll(lib, "test_notes")
+    watching = ctypes.c_int.in_dll(lib, "test_watching")
+    watching.value = 1
+    try:
+        f = new("slots")
+        (f.c / "slot_00").mkdir()
+        (f.c / "slot_00/progress.sav").write_bytes(b"old progress" * 64)
+        f.mount()
+        notes[0] = b"\0"
+        h = f.open("slot_00/progress.sav")
+        assert limited(8, lambda: f.write(h, b"N" * 1024)) == ERROR
+        f.close(h)
+        assert written not in notes.value, "a write the disk refused (short) told the slot saved: %r" % notes.value
+        h = f.open("slot_00/progress.sav")
+        assert limited(8, lambda: f.call("resize", h, 4096)) == ERROR
+        f.close(h)
+        assert written not in notes.value, "a resize the disk refused told the slot saved: %r" % notes.value
+        f.commit()
+        assert written not in notes.value, "a save whose writes failed, committed, told the slot saved: %r" % notes.value
+        assert unstaged not in notes.value, "a save that never was one told undone: %r" % notes.value
+        f.replace("slot_00/progress.sav", b"new progress")
+        assert written not in notes.value, "a save written and not yet committed told the slot saved: %r" % notes.value
+        assert notes.value.count(staged) == 1, "a staged save closed whole did not keep the mods' data, once: %r" % notes.value
+        assert f.commit() == 0
+        assert notes.value.count(written) == 1, "a save committed did not tell the slot saved, once: %r" % notes.value
+        assert notes.value.index(staged) < notes.value.index(written), "told saved before kept: %r" % notes.value
+        notes[0] = b"\0"
+        f.replace("slot_00/progress.sav", b"kept")
+        h = f.open("slot_00/progress.sav")
+        assert limited(8, lambda: f.write(h, b"N" * 1024)) == ERROR
+        f.close(h)
+        assert notes.value.count(unstaged) == 1, "a staged save whose file then failed was not told undone: %r" % notes.value
+        f.commit()
+        assert written not in notes.value, "a staged save undone told the slot saved at the Commit: %r" % notes.value
+        notes[0] = b"\0"
+        f.replace("slot_00/new.sav", b"newer progress")
+        assert f.call("rename", f.path("slot_00/new.sav"), f.path("slot_00/progress.sav", 2048)) == 0
+        assert written not in notes.value, "a save moved over progress.sav, not committed, told the slot saved: %r" % (
+            notes.value)
+        assert f.commit() == 0
+        assert notes.value.count(written) == 1, "a save moved in and committed did not tell the slot saved: %r" % notes.value
+        notes[0] = b"\0"
+        f.replace("slot_00/progress.sav", b"discarded")
+        f.unmount()
+        f.mount()
+        f.commit()
+        assert written not in notes.value, "a save never committed (discarded at the remount) told the slot saved: %r" % (
+            notes.value)
+        assert notes.value.count(unstaged) == 1, "a staged save discarded at the remount was not told undone: %r" % (
+            notes.value)
+        f.unmount()
+    finally:
+        watching.value = 0
+    print("PASS: a slot's save tells the mods' storage only once it is committed, never after a refused write or resize",
+          flush=True)
 
 
 

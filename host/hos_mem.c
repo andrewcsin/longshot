@@ -1,6 +1,7 @@
 /* Guest memory map: the system region (our own objects), the heap, address regions.
    The whole 4 GB window is committed up front (hos_main.c), so "mapping" here is only bookkeeping and zeroing. */
 #include "hos.h"
+#include "hos_mem_part.h"
 #ifndef LONGSHOT_ENV_H   /* (env_on: the switches' one rule) */
 #include "../gpu/vk/compat/longshot_env.h"
 #endif
@@ -349,6 +350,84 @@ int hos_mem_mapped(uint64_t addr, uint64_t n) {
     for (int i = 0; i < nregions && !ok; i++) ok = addr >= regions[i].addr && addr + n <= regions[i].addr + regions[i].size;
     UNLOCK();
     return ok;
+}
+
+/* (longshot, the unsafe tier's longshot/memory: host/modapi/memory.c) the parts of the game's memory a mod's raw access sees,
+   hos_mem_part.h. The image by its segments' permissions as the kernel reports them (gen/hos_image.c's table, which
+   host/hos_svc.c's svcQueryMemory reads too), so a range is code, read-only data or data, never a mix */
+extern const int hos_region_count;
+extern const uint64_t hos_region_addr[], hos_region_size[];
+extern const unsigned char hos_region_perm[];
+
+static int image_part(unsigned char perm) {
+    return perm & 4 ? HOS_MEM_PART_CODE : perm & 2 ? HOS_MEM_PART_DATA : HOS_MEM_PART_READ_ONLY;
+}
+
+int hos_mem_part(uint64_t addr, uint64_t n) {
+    uint64_t end;
+    if (!n || __builtin_add_overflow(addr, n, &end) || !hos_guest_range(addr, n)) return HOS_MEM_PART_NONE;
+    if (addr >= hos_image_base && end <= hos_image_end) {
+        for (int i = 0; i < hos_region_count; i++)
+            if (addr >= hos_region_addr[i] && end <= hos_region_addr[i] + hos_region_size[i]) return image_part(hos_region_perm[i]);
+        return HOS_MEM_PART_NONE;   /* (across two segments, or between modules) */
+    }
+    int part = HOS_MEM_PART_NONE;
+    LOCK();
+    if (addr >= HOS_SYSTEM_BASE && end <= sys_next) part = HOS_MEM_PART_SYSTEM;
+    else if (addr >= HOS_HEAP_BASE && end <= HOS_HEAP_BASE + hos_heap_size) part = HOS_MEM_PART_HEAP;
+    else
+        for (int i = 0; i < nregions && !part; i++)
+            if (addr >= regions[i].addr && end <= regions[i].addr + regions[i].size) part = HOS_MEM_PART_REGION;
+    UNLOCK();
+    return part;
+}
+
+int hos_mem_parts(uint64_t *start, uint64_t *size, int *kind, int cap) {
+    int n = 0;
+#define PART(a, s, k) do { if (n < cap) start[n] = (a), size[n] = (s), kind[n] = (k); n++; } while (0)
+    for (int i = 0; i < hos_region_count; i++) PART(hos_region_addr[i], hos_region_size[i], image_part(hos_region_perm[i]));
+    LOCK();
+    const int from = n;
+    if (hos_heap_size) PART(HOS_HEAP_BASE, hos_heap_size, HOS_MEM_PART_HEAP);
+    for (int i = nregions - 1; i >= 0; i--) PART(regions[i].addr, regions[i].size, HOS_MEM_PART_REGION);   /* (kept descending) */
+    UNLOCK();
+#undef PART
+    /* (the regions below the heap, from the holes, come before it: in address order) */
+    for (int i = from + 1; i < n && i < cap; i++)
+        for (int j = i; j > from && start[j] < start[j - 1]; j--) {
+            const uint64_t a = start[j], s = size[j];
+            const int k = kind[j];
+            start[j] = start[j - 1], size[j] = size[j - 1], kind[j] = kind[j - 1];
+            start[j - 1] = a, size[j - 1] = s, kind[j - 1] = k;
+        }
+    return n;
+}
+
+/* (hos_mem_part.h) Windows: the heap is reserved and committed on its first touch (mkw_glue.c commit_on_touch), and
+   FreeMemoryPages and UnmapPhysicalMemory decommit what the game gives back, so a plain copy of a range the map calls the
+   heap's or a region's can commit pages for a look, or fault when the commit is refused, and no lock of the map is held
+   through it. The kernel's copy of this process's memory (ReadProcessMemory, WriteProcessMemory) touches the pages from the
+   kernel: a page that is not committed, then or while it copies, fails the call with nothing committed and no fault. Linux
+   maps the whole window (a page given back reads as zeros), so the copy is memcpy */
+int hos_mem_copy_out(uint64_t a, void *dst, uint64_t n) {
+#if defined(_WIN32) && !defined(__EMSCRIPTEN__)
+    SIZE_T got = 0;
+    return ReadProcessMemory(GetCurrentProcess(), GP(a), dst, (SIZE_T)n, &got) && got == (SIZE_T)n;
+#else
+    memcpy(dst, GP(a), (size_t)n);
+    return 1;
+#endif
+}
+int hos_mem_copy_in(uint64_t a, const void *src, uint64_t n) {
+#if defined(_WIN32) && !defined(__EMSCRIPTEN__)
+    SIZE_T put = 0;
+    if (!WriteProcessMemory(GetCurrentProcess(), GP(a), src, (SIZE_T)n, &put) || put != (SIZE_T)n) return 0;
+    HOS_WRITTEN(GP(a), (size_t)n);
+    return 1;
+#else
+    hos_guest_copy(a, src, n);
+    return 1;
+#endif
 }
 
 /* ---- nn::os memory -------------------------------------------------------------------------------------- */

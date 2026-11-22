@@ -3,6 +3,7 @@
    with the answer the site's form reads (docs/dev/reference/hooks.md). */
 #include "hos.h"
 #include "game/sites.h"
+#include "game/skips.h"
 #include <string.h>
 
 /* ---- build e0f3ccfa's addresses the callbacks read (docs/dev/reference/hooks.md: a callback naming an address belongs to that build) */
@@ -14,17 +15,18 @@
 
 int hos_oot_opening(Ctx *c, int mode);   /* (host/hos_main.c: Skip opening) */
 
-/* opening.request (entry): mode 0 observes the request; the function goes on */
+/* opening.request (entry): mode 0 observes the request (the mods' skips, then Skip opening); the function goes on */
 int hos_site_opening_request(Ctx *A64_NOESC c) {
+    game_skips_site(c, 0);
     hos_oot_opening(c, 0);
     return 0;
 }
 
-/* opening.timeline (entry, can_return): non-zero leaves the timeline unstarted */
-int hos_site_opening_timeline(Ctx *A64_NOESC c) { return hos_oot_opening(c, 1); }
+/* opening.timeline (entry, can_return): non-zero leaves the timeline unstarted (a mod's skip first, host/game/skips.c) */
+int hos_site_opening_timeline(Ctx *A64_NOESC c) { return game_skips_site(c, 1) > 0 ? 1 : hos_oot_opening(c, 1); }
 
-/* opening.skipQuery (entry, can_return): non-zero answers the query (x0 set by hos_oot_opening) */
-int hos_site_opening_skip_query(Ctx *A64_NOESC c) { return hos_oot_opening(c, 2); }
+/* opening.skipQuery (entry, can_return): non-zero answers the query (x0 set by game_skips_site or hos_oot_opening) */
+int hos_site_opening_skip_query(Ctx *A64_NOESC c) { return game_skips_site(c, 2) > 0 ? 1 : hos_oot_opening(c, 2); }
 
 int hos_oot_autoload_watching(void);   /* (host/oot_autoload.c: Skip title screen waits for the title) */
 void hos_oot_autoload_wait(const char *screen);
@@ -45,12 +47,12 @@ int hos_site_menu_button_wait(Ctx *A64_NOESC c) {
     return 0;
 }
 
-/* Whether the build running has the two sites, so Skip title screen hears the game's button waits: this build is the one
-   the callback's offset is of */
+/* Whether the build running has the two sites, so Skip title screen hears the game's button waits: they are in this
+   build's table (host/game/sites_forms.h, from the tables) and this build is the one the callback's offset is of */
 int hos_oot_button_wait_sites(void) {
-    /* (its table, host/game/sites.toml, has menu.buttonWait and menu.buttonWaitNoDecideAnim, and a lift
-       that cannot place a site of the table stops: nx2/hooks.py resolve. So a game of this build has both) */
-    return !strcmp(hos_main_build_id, OOT_SITES_BUILD);
+    HosSiteForm form;
+    return !strcmp(hos_main_build_id, OOT_SITES_BUILD) && hos_site_form(hos_site_index("menu.buttonWait"), &form) &&
+           hos_site_form(hos_site_index("menu.buttonWaitNoDecideAnim"), &form);
 }
 
 int hos_oot_trace_save(Ctx *c);   /* (host/hos_main.c) */
@@ -157,6 +159,7 @@ int hos_site_scene_format(Ctx *A64_NOESC c) {
 
 uint32_t hos_oot_damage(uint32_t old, uint32_t next, uint32_t hit);   /* (host/oot_damage.c) */
 int hos_oot_is_player(Ctx *c, uint64_t actor);   /* (host/hos_main.c) */
+uint32_t hos_rules_hit(uint64_t target, uint32_t old, uint32_t hit);   /* (host/game/rules.c: the hit the mods' rules made) */
 
 /* A life write that lowers the player's own life (x19 the actor, x13 its life field: the pointer at +7184, plus 8) takes the
    host's new life in w12: Damage taken's scale, or the old life under heart protection */
@@ -166,9 +169,12 @@ static void life_write(Ctx *A64_NOESC c, uint32_t hit) {
         c->x[12] = hos_oot_damage((uint32_t)c->x[11], (uint32_t)c->x[12], hit);
 }
 
-/* player.lifeHit (before the damage's cas): the hit is x9, whole, before the game clamped the life at 0 */
+/* player.lifeHit (before the damage's cas): the hit is x9, whole, before the game clamped the life at 0, as the mods' damage
+   rules made it. rules.lifeHit, the site before this one at the same instruction (host/game/sites.toml), may have changed
+   w12: Damage taken scales the hit the rules made (hos_rules_hit: x9 itself when no rule applied), never x9 itself, which a
+   failed cas computes w12 from again (assets/modding/docs/rules.md: the rules, then the Debug tab's scale, then heart protection) */
 int hos_site_life_hit(Ctx *A64_NOESC c) {
-    life_write(c, (uint32_t)c->x[9]);
+    life_write(c, hos_rules_hit(c->x[19], (uint32_t)c->x[11], (uint32_t)c->x[9]));
     return 0;
 }
 

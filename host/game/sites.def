@@ -7,6 +7,9 @@
      HOS_VALUE(<ident>, "<name>", <type>, <sym>)   a value a data rule reads (rule sites' `value`): the C variable sym,
                                                    volatile, defined by the feature that owns it; hos_value_set writes it
      HOS_TABLE(<ident>, "<name>", <sym>)           a table a data rule reads: const void *volatile sym; hos_table_publish
+     HOS_VSLOT(<ident>, "<name>")                  a vslot site (a virtual method's slot in a vtable): a flag and a slot as
+                                                   HOS_SITE's, and a thunk the host puts in the game's vtable while the
+                                                   site has a subscriber (nx2/hooks.py place_vslots; off until then)
 
    <ident> is the site's name with each dot an underscore (nx2/hooks.py ident()); the lifted code names hos_site_on_<ident> and
    hos_site_fn_<ident>, so a site in a table with no line here would not link: the lift stops first, naming it
@@ -20,12 +23,15 @@ HOS_SITE_ENGINE(text_letterStep, "text.letterStep", hos_text_letter_step)
 HOS_SITE_ENGINE(opening_request, "opening.request", hos_site_opening_request)
 HOS_SITE_ENGINE(opening_timeline, "opening.timeline", hos_site_opening_timeline)
 HOS_SITE_ENGINE(opening_skipQuery, "opening.skipQuery", hos_site_opening_skip_query)
+/* ... and the mods' skipped events (rules.skips): a table host/game/skips.c publishes, read by the same three callbacks */
+HOS_TABLE(events_skips, "events.skips", hos_event_skips_table)
 
 /* Skip title screen: host/oot_sites.c over host/oot_autoload.c's hos_oot_autoload_wait (the screen a button wait is on) */
 HOS_SITE_ENGINE(menu_buttonWait, "menu.buttonWait", hos_site_menu_button_wait)
 HOS_SITE_ENGINE(menu_buttonWaitNoDecideAnim, "menu.buttonWaitNoDecideAnim", hos_site_menu_button_wait)
 
-/* The save requests' trace and Transition autosave: host/oot_sites.c over host/hos_main.c's hos_oot_trace_save */
+/* The save requests' trace and Transition autosave, and the mods' saveWriting (host/game/watch.c): host/oot_sites.c over
+   host/hos_main.c's hos_oot_trace_save */
 HOS_SITE_ENGINE(save_request, "save.request", hos_site_save_request)
 
 /* Camera speed: host/oot_sites.c, hos_camera_scale (host/nn_vi.c) at each turn-speed function's return */
@@ -225,3 +231,41 @@ HOS_SITE_ENGINE(ui_layoutBuilt, "ui.layoutBuilt", hos_site_ui_layout_built)
 /* The frame's real time at the step divides (inline rules: host/nn_vi.c owns both values) */
 HOS_VALUE(frame_seconds, "frame.seconds", uint32_t, hos_frame_seconds_bits)
 HOS_VALUE(frame_stepObject, "frame.stepObject", uint64_t, hos_step_probe)
+
+/* Items: host/game/items.c, on while something watches the items (game_items_watch): the pouch's add and its answer, and
+   the save's load */
+HOS_SITE(items_pouchAdd, "items.pouchAdd")
+HOS_SITE(items_pouchAdded, "items.pouchAdded")
+HOS_SITE(save_load, "save.load")
+
+/* The mods' damage rules: one table host/game/rules.c publishes (rules.lifeHit reads it inline) */
+HOS_TABLE(rules_life, "rules.life", hos_rules_life_table)
+/* ... and the actor-life rules (rules.actorLife): the other table host/game/rules.c publishes (rules.lifeInitMax and
+   rules.lifeInit read it inline) */
+HOS_TABLE(rules_spawn, "rules.spawn", hos_rules_spawn_table)
+
+/* The actors: host/game/actors.c, on while something watches the actors (game_actors_watch); and the mods' writes to
+   actors, one table host/game/actors.c publishes while a write is pending (actors.write reads it inline) */
+HOS_SITE(actors_update, "actors.update")
+HOS_TABLE(actors_writes, "actors.writes", hos_actor_writes_table)
+
+/* The mods' attachments (actors.attach): one table host/game/attach.c publishes while a bind or a clear is asked
+   (actors.bind reads it inline, at the entry of an actor's frame) */
+HOS_TABLE(actors_binds, "actors.binds", hos_actor_binds_table)
+
+/* The mods' answers to behaviour-tree queries (actors.answer): a table a query, host/game/queries.c publishes while a
+   mod answers it (each query's site reads its own inline, at the query's store of its answer) */
+HOS_TABLE(actors_answers_isDead, "actors.answers.isDead", hos_query_dead_table)
+HOS_TABLE(actors_answers_isThrown, "actors.answers.isThrown", hos_query_thrown_table)
+HOS_TABLE(actors_answers_isPutAway, "actors.answers.isPutAway", hos_query_put_table)
+
+/* The mods' lit bombs (actors.light): one table host/game/actors.c publishes for a few frames after a light
+   (actors.light reads it inline, at QueryShootableGetState's answer) */
+HOS_TABLE(actors_lights, "actors.lights", hos_actor_lights_table)
+
+/* The mods' rewards (what a placement gives): one table host/game/rewards.c publishes (rewards.drop and
+   rewards.dropOther read it inline) */
+HOS_TABLE(rewards_drop, "rewards.drop", hos_rewards_drop_table)
+/* ... and what events give (rules.rewards' gifts): the other table host/game/rewards.c publishes (rewards.gift reads it
+   inline, in OneShotAddOrRemovePouchContent) */
+HOS_TABLE(rewards_gift, "rewards.gift", hos_rewards_gift_table)

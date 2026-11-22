@@ -70,6 +70,15 @@ int hos_crash_test_box(const char *title, const char *text, const char *const *b
 int hos_crash_test_clipboard(const char *text);
 int hos_crash_test_open(const char *what);
 #endif
+/* (in the process sandbox: the network, the desktop and systemd go through the broker: Linux's the game handed this helper a
+   channel to (host/broker.c), Windows' the helper reaches by the pipe LONGSHOT_BROKER_PIPE names (host/broker_windows.c);
+   docs/dev/reference/sandbox.md. Not in the test's build, which has its own stand-ins for all three) */
+#if !defined(HOS_CRASH_DIALOG_TEST)
+#include "broker.h"
+#define CRASH_BROKER 1
+#else
+#define CRASH_BROKER 0
+#endif
 
 /* ---- files, by UTF-8 paths ---- */
 #ifdef _WIN32
@@ -900,6 +909,12 @@ static int open_thing(const char *what) {   /* (a link, a folder or a file: what
 #ifdef HOS_CRASH_DIALOG_TEST
     return hos_crash_test_open(what);
 #endif
+#if CRASH_BROKER
+    /* (in the AppContainer, what ShellExecuteW starts from here would be confined too: the broker opens it, when its rule
+       allows (the issue form, the game folder's logs\ and bug-reports\)) */
+    const int brokered = hos_broker_open(what);
+    if (brokered >= 0) return brokered;
+#endif
     wchar_t *w = wide_of(what);
     CoInitializeEx(NULL, COINIT_APARTMENTTHREADED | COINIT_DISABLE_OLE1DDE);
     const int ok = w && (INT_PTR)ShellExecuteW(NULL, L"open", w, NULL, NULL, SW_SHOWNORMAL) > 32;
@@ -977,6 +992,12 @@ static void file_url(char *out, size_t cap, const char *path) {
 static int open_thing(const char *what) {
 #ifdef HOS_CRASH_DIALOG_TEST
     return hos_crash_test_open(what);
+#endif
+#if CRASH_BROKER
+    /* (confined, a browser or file manager started from here would be confined too, with no network: the broker opens it,
+       when its rule allows (the issue form, the game folder's logs/ and bug-reports/)) */
+    const int brokered = hos_broker_open(what);
+    if (brokered >= 0) return brokered;
 #endif
     char url[PATH_MAX_UTF8 * 3 + 16];
     if (what[0] == '/') file_url(url, sizeof url, what);
@@ -1373,6 +1394,11 @@ static int find_curl(char *out, size_t cap) {
 static int post_report(const Shown *s, const char *payload, char **body) {
     char curl[PATH_MAX_UTF8], headers[PATH_MAX_UTF8], answer[PATH_MAX_UTF8], data[PATH_MAX_UTF8 + 1];
     *body = NULL;
+#if CRASH_BROKER
+    /* (confined, this helper has no network: the broker posts the file to the stamp's address it read itself) */
+    const int brokered = hos_broker_crash_send(payload, body);
+    if (brokered >= 0) return brokered;
+#endif
     if (!find_curl(curl, sizeof curl) || !sending_path(s, ".headers.txt", headers, sizeof headers) ||
         !sending_path(s, ".answer.txt", answer, sizeof answer))
         return 0;
@@ -1593,6 +1619,10 @@ static char **system_env(void) {
    in a Flatpak, which keeps the sandbox's processes in its scope), it stays; an out-of-memory end is then shown at the
    next start (hos_crash_show_at_start). At most 2 s, its output nowhere, without the game's library paths */
 static void own_scope(void) {
+#if CRASH_BROKER
+    /* (confined, the session bus is the broker's to ask: it moves this helper, and itself, into the scope) */
+    if (hos_broker_own_scope() >= 0) return;
+#endif
     char unit[64], pid[24];
     snprintf(pid, sizeof pid, "%ld", (long)getpid());
     snprintf(unit, sizeof unit, "longshot-crash-%s.scope", pid);
@@ -1741,18 +1771,22 @@ static int helper(const HosCrashArgs *a) {
 #ifndef _WIN32
 /* (Linux: what the game had open without close-on-exec (what a launcher or a shell left it) is let go first, so the helper,
    which can outlive the game while its window is open, holds no pipe or file of the game's) */
+static int broker_fd = -1;   /* (the broker's channel the game handed this helper: kept, hos_broker_from_env) */
 static void close_inherited(void) {
 #ifndef SYS_close_range
 #define SYS_close_range 436
 #endif
-    if (syscall(SYS_close_range, 3u, ~0u, 0u) == 0) return;
+    if (broker_fd < 0 && syscall(SYS_close_range, 3u, ~0u, 0u) == 0) return;
+    if (broker_fd >= 0 && (broker_fd == 3 || syscall(SYS_close_range, 3u, (unsigned)broker_fd - 1u, 0u) == 0) &&
+        syscall(SYS_close_range, (unsigned)broker_fd + 1u, ~0u, 0u) == 0)
+        return;
     int fds[256], n = 0;
     DIR *d = opendir("/proc/self/fd");
     if (!d) return;
     const int own = dirfd(d);
     for (struct dirent *e; (e = readdir(d)) && n < 256;) {
         const int fd = atoi(e->d_name);
-        if (fd > 2 && fd != own) fds[n++] = fd;
+        if (fd > 2 && fd != own && fd != broker_fd) fds[n++] = fd;
     }
     closedir(d);
     for (int i = 0; i < n; i++) close(fds[i]);
@@ -1774,7 +1808,13 @@ int hos_crash_helper_main(int argc, char **argv) {
 #endif
     const int mode = hos_crash_args(argc, argv, &a);
     if (!mode) return -1;
+#if defined(_WIN32) && CRASH_BROKER
+    hos_broker_from_env();   /* (LONGSHOT_BROKER_PIPE: the game runs in the sandbox's AppContainer, and this helper with it) */
+#endif
 #ifndef _WIN32
+#if CRASH_BROKER
+    broker_fd = hos_broker_from_env();   /* (LONGSHOT_BROKER_FD: the game's sandbox handed one down) */
+#endif
     close_inherited();
 #endif
     return mode < 0 ? 0 : helper(&a);
@@ -1838,9 +1878,32 @@ static int spawn_exe(const char *exe_path, const char *const *args, int n, int w
     /* (a program of the system's, curl, without the game's library paths: system_env; this executable with them) */
     char **env = exe_path ? system_env() : NULL;
     if (exe_path && !env) return posix_spawn_file_actions_destroy(&fa), 0;
+    char **with = NULL;   /* (this executable, in the process sandbox: a channel of its own to the broker, as its fd 3) */
+    int channel = -1;
+#if CRASH_BROKER
+    if (!exe_path && (channel = hos_broker_child_channel()) >= 0) {
+        if (channel <= 3) {   /* (dup2 onto itself would keep its close-on-exec) */
+            const int moved = fcntl(channel, F_DUPFD_CLOEXEC, 10);
+            close(channel);
+            channel = moved;
+        }
+        size_t k = 0;
+        while (environ && environ[k]) k++;
+        with = channel >= 0 ? (char **)malloc((k + 2) * sizeof *with) : NULL;
+        if (with) {
+            size_t m = 0;
+            for (size_t i = 0; i < k; i++)
+                if (strncmp(environ[i], "LONGSHOT_BROKER_FD=", 19)) with[m++] = environ[i];
+            with[m++] = (char *)"LONGSHOT_BROKER_FD=3", with[m] = NULL;
+            posix_spawn_file_actions_adddup2(&fa, channel, 3);
+        }
+    }
+#endif
     pid_t pid;
-    const int ok = posix_spawn(&pid, exe_path ? exe_path : "/proc/self/exe", &fa, NULL, argv, env ? env : environ) == 0;
+    const int ok = posix_spawn(&pid, exe_path ? exe_path : "/proc/self/exe", &fa, NULL, argv, with ? with : env ? env : environ) == 0;
     posix_spawn_file_actions_destroy(&fa);
+    if (channel >= 0) close(channel);
+    free(with);
     free(env);
     if (!ok) return 0;
     for (int waited = 0; wait_ms; waited += 50) {

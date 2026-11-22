@@ -78,6 +78,7 @@ class ShaderStampCacheTests(unittest.TestCase):
             "host/posix/windows.h": "struct Posix {};\n",
             "host/posix/win32_posix.c": "int win32;\n",
             "gen/ui_fonts.cpp": "int fonts;\n",
+            "third_party/bcdec/bcdec.h": "int bcdec;\n",
             "third_party/imgui/imgui.h": "struct ImGui {};\n",
             "third_party/imgui/backends/imgui_impl_vulkan.h": "struct ImGuiVulkan {};\n",
             "third_party/imgui/imgui.cpp": "int imgui;\n",

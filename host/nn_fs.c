@@ -11,6 +11,8 @@
 #include <string.h>
 #define WIN32_LEAN_AND_MEAN
 #include <windows.h>
+#include "hos_path_w.h"   /* (a long path's \\?\: the rule every host open of Longshot's follows) */
+#include "modapi/storage.h"   /* (the script mods' storage.save follows the game's save slots) */
 #ifndef LONGSHOT_ENV_H   /* (env_on: the switches' one rule) */
 #include "../gpu/vk/compat/longshot_env.h"
 #endif
@@ -23,31 +25,13 @@
 #define HOS_FS_PATH 1024
 #ifdef _WIN32
 static const wchar_t *fs_wide(const char *p, wchar_t *w, size_t cap) {
-    const size_t n = strlen(p);
-    const int already = p[0] == '\\' && p[1] == '\\' && p[2] == '?';
-    const int unc = !already && p[0] == '\\' && p[1] == '\\';
-    const int drive = p[0] && p[1] == ':' && (p[2] == '\\' || p[2] == '/');
-    const int extended = !already && n >= 240 && (drive || unc);
-    size_t at = 0;
-    if (extended) {
-        wcscpy(w, unc ? L"\\\\?\\UNC" : L"\\\\?\\");
-        at = wcslen(w);
-        if (unc) p++;   /* (\\server\share -> \\?\UNC\server\share) */
-    }
-    if (MultiByteToWideChar(CP_UTF8, 0, p, -1, w + at, (int)(cap - at)) <= 0) w[0] = 0;
-    if (extended) {
-        /* (under the prefix Windows takes a path as it is: a / is no separator, and a doubled one is an invalid name
-           (ERROR_INVALID_NAME), where a short path has both tidied. The game doubles one itself, in its streamed
-           voices' "Voice/Resource//Stream/...": in a game folder long enough their files would be "not found" and the
-           cutscenes silent. So here every / is a \, and a run of them one) */
-        wchar_t *d = w + at;
-        for (const wchar_t *q = w + at; *q; q++) {
-            const wchar_t c = *q == L'/' ? L'\\' : *q;
-            if (c == L'\\' && d > w + at && d[-1] == L'\\') continue;
-            *d++ = c;
-        }
-        *d = 0;
-    }
+    /* (the rule, host/hos_path_w.h: under the prefix Windows takes a path as it is, a / no separator and a doubled one an
+       invalid name (ERROR_INVALID_NAME), where a short path has both tidied. The game doubles one itself, in its streamed
+       voices' "Voice/Resource//Stream/...": in a game folder long enough their files would be "not found" and the
+       cutscenes silent. So in a long path every / is a \, and a run of them one) */
+    wchar_t raw[HOS_FS_PATH + 8];
+    if (MultiByteToWideChar(CP_UTF8, 0, p, -1, raw, (int)(sizeof raw / sizeof *raw)) <= 0 || hos_path_w_rule(raw, w, cap) == (size_t)-1)
+        w[0] = 0;
     return w;
 }
 #define FS_W(p) fs_wide((p), (wchar_t[HOS_FS_PATH + 8]){0}, HOS_FS_PATH + 8)
@@ -108,6 +92,8 @@ struct SaveNote { SaveNote *next; char path[HOS_FS_PATH]; char kind; int failed,
 struct Save {
     Save *next; char committed[HOS_FS_PATH], work[HOS_FS_PATH], journal[HOS_FS_PATH];
     SaveNote *notes, *deleted; int lost, handles, writers, cleanup, owned, direct;
+    uint64_t slots_written[2];   /* (longshot) the slots whose progress.sav this work copy holds a save of (slot_written):
+                                    told to the mods' storage when a Commit publishes it, forgotten when the work copy is */
     intptr_t owner;   /* (kept open until process exit, including after Unmount or a failed work copy) */
 };
 /* (save_lock comes before mount_lock or handle_lock; neither is held while taking save_lock.
@@ -144,8 +130,8 @@ static int mount_entry(const char *name, const char *root, int writable, Save *s
 
 static int mount(const char *name, const char *root, int writable) { return mount_entry(name, root, writable, NULL); }
 
-int hos_mods_romfs(const char *rel, char *out, size_t cap);   /* mods.c */
-int hos_mods_dir_extras(const char *rel, const char *base_dir, void (*fn)(void *, const char *, int, uint64_t), void *arg);
+int hos_romfs_resolve(const char *rel, char *out, size_t cap);   /* romfs_layers.c: the RomFS as layers */
+int hos_romfs_dir_extras(const char *rel, const char *base_dir, void (*fn)(void *, const char *, int, uint64_t), void *arg);
 
 /* (longshot) a guest path below its mount stays below it on the host: no "." or ".." part, no \\ or : (a drive or a
    Windows stream), no control characters; on Windows also no part ending in a dot or a space (Windows drops them) and
@@ -186,7 +172,7 @@ static int guest_path_ok(const char *rest) {
 
 static int save_guard(const char *root, const char *rel);
 
-/* "mount:/a/b" -> host path (a mod's file instead of the RomFS one, when a mod has it: mods.c). Returns 0 if the mount
+/* "mount:/a/b" -> host path (for rom: the RomFS layers' file, when a mod has one: romfs_layers.c). Returns 0 if the mount
    is unknown, or the path leaves it (guest_path_ok); 2 for a staged save, 1 otherwise. */
 static int host_path(const char *guest_mem, char *out, size_t cap, int *writable) {
     /* (longshot) one copy of the path, read once: another guest thread may change guest memory between the check and
@@ -203,7 +189,7 @@ static int host_path(const char *guest_mem, char *out, size_t cap, int *writable
             const char *rest = colon + 1;
             while (*rest == '/') rest++;
             if (!guest_path_ok(rest) || (mounts[i].save && !save_guard(mounts[i].root, rest))) break;
-            if (mounts[i].writable || !hos_mods_romfs(rest, out, cap))
+            if (mounts[i].writable || !hos_romfs_resolve(rest, out, cap))
                 if ((size_t)snprintf(out, cap, "%s/%s", mounts[i].root, rest) >= cap) break;   /* (cut short: not this path) */
             if (writable) *writable = mounts[i].writable;
             ok = mounts[i].save ? 2 : 1;
@@ -240,6 +226,9 @@ typedef struct {
     HANDLE h; int writable; HANDLE find; WIN32_FIND_DATAA fd; int find_done, is_dir; char path[HOS_FS_PATH];
     ExtraEntry *extras; int nextras, extra_pos;
     Save *save; char relative[HOS_FS_PATH]; int written;
+    int wrote;         /* (longshot) written to, every write and resize whole: its close may be a save that ended (the
+                          mods' storage.save, slot_written) */
+    int write_failed;  /* (longshot) a write or resize of it failed or was short: its close is no save */
 } Handle;
 static Handle *handles[4096];
 static SRWLOCK handle_lock = SRWLOCK_INIT;
@@ -280,6 +269,9 @@ void hos_fs_wait_writes(void) {
     int waited = 0;
     while (fs_writing() && hos_now_ns() - t0 < 3000000000LL) waited = 1, hos_sleep_ns(10000000);
     if (waited) hos_log("stop: the game was writing a file: waited %.0f ms for it", (double)(hos_now_ns() - t0) / 1e6);
+    /* then the script mods' data (host/modapi/storage.c; nothing when no mod started): after the game's own save is
+       written, so the save moment it notes (a slot written: storage.save committed to it) is acted on in this flush */
+    modstore_flush(3000000000LL);
 }
 
 /* (a missing entry is different from a failed lookup: never publish a deletion after an access error) */
@@ -445,7 +437,9 @@ static void save_clear(Save *s) {
     save_free_notes(&s->notes);
     save_free_notes(&s->deleted);
     s->lost = s->cleanup = 0;
+    s->slots_written[0] = s->slots_written[1] = 0;
 }
+static void slots_discarded(Save *s);   /* (longshot: below, with the mods' storage notes) */
 static SaveNote *save_note(Save *s, const char *rel, char kind) {
     for (SaveNote *n = s->notes; n; n = n->next)
         if (!strcmp(n->path, rel)) { if (kind == 'T') n->kind = kind; return n; }
@@ -976,7 +970,7 @@ static int save_mount(const char *name, const char *uid) {
                 }
             }
         }
-        if (ok) save_clear(s);
+        if (ok) slots_discarded(s), save_clear(s);
     }
     if (ok && live) {
         DWORD at;
@@ -999,6 +993,57 @@ static int save_mount(const char *name, const char *uid) {
     }
     ReleaseSRWLockExclusive(&save_lock);
     return mounted;
+}
+
+/* (longshot) The save slot a guest path of the game's save mount names, or -1 (host/modapi/storage.h modstore_slot_of): file 1
+   for a slot's progress.sav, 0 for its folder. Only asked once a script mod started (modstore_watching), so the game's own
+   file calls cost one load more without mods */
+static int save_slot(const char *guest, int file) {
+    const char *colon = strchr(guest, ':');
+    if (!colon || !modstore_watching()) return -1;
+    int save = 0;
+    AcquireSRWLockShared(&mount_lock);
+    for (int i = 0; i < nmounts && !save; i++)
+        save = strlen(mounts[i].name) == (size_t)(colon - guest) && !strncmp(mounts[i].name, guest, (size_t)(colon - guest)) &&
+               (mounts[i].save || (save_root[0] && !strcmp(mounts[i].root, save_root)));   /* (staged or not) */
+    ReleaseSRWLockShared(&mount_lock);
+    return save ? modstore_slot_of(colon + 1, file) : -1;
+}
+static void slot_note(const char *guest, int file, int what) {
+    const int slot = save_slot(guest, file);
+    if (slot >= 0) modstore_note(what, slot);
+}
+/* (longshot) a slot's progress.sav written whole (closed after writes that all succeeded, or a file moved over it): the mods'
+   storage.save is committed to that slot when the game's save is. In place (s NULL), that is now; in a staged save (#607),
+   at the Commit that publishes it (save_publish's caller), since until then the progress is in the work copy only, and a
+   remount throws it away. ok 0: the file's write failed (it was put back as committed), so a save of it noted before is not
+   one any more. Under save_lock for a staged save */
+static void slot_written(Save *s, const char *guest, int ok) {
+    const int slot = save_slot(guest, 1);
+    if (slot < 0 || slot >= 128) return;
+    const uint64_t bit = 1ull << (slot & 63);
+    if (!s) {
+        if (ok) modstore_note(MODSTORE_WRITTEN, slot);
+    } else if (ok) {   /* (the mods' data of this save kept for the slot now: the game may read a slot before the Commit) */
+        s->slots_written[slot >> 6] |= bit;
+        modstore_note(MODSTORE_STAGED, slot);
+    } else if (s->slots_written[slot >> 6] & bit) {
+        s->slots_written[slot >> 6] &= ~bit;
+        modstore_note(MODSTORE_UNSTAGED, slot);
+    }
+}
+/* (longshot) the work copy thrown away (a remount): each slot saved in it is no save (under save_lock) */
+static void slots_discarded(Save *s) {
+    for (int slot = 0; slot < 128; slot++)
+        if (s->slots_written[slot >> 6] >> (slot & 63) & 1) modstore_note(MODSTORE_UNSTAGED, slot);
+    s->slots_written[0] = s->slots_written[1] = 0;
+}
+/* (longshot) a Commit published s: each slot written in it told now (under save_lock). written: s->slots_written as it was
+   before save_publish, which forgets them with the rest of the work copy's notes once it has published them */
+static void slots_published(Save *s, const uint64_t written[2]) {
+    for (int slot = 0; slot < 128; slot++)
+        if (written[slot >> 6] >> (slot & 63) & 1) modstore_note(MODSTORE_WRITTEN, slot);
+    s->slots_written[0] = s->slots_written[1] = 0;
 }
 
 /* nn::fs::IsSaveDataExisting(ApplicationId, account::Uid const&) -> bool */
@@ -1071,7 +1116,9 @@ HLE(_ZN2nn2fs6CommitEPKc) {
     ReleaseSRWLockShared(&mount_lock);
     const int away = s ? hos_vcore_away() : 0;
     if (s) AcquireSRWLockExclusive(&save_lock);
+    const uint64_t written[2] = {s ? s->slots_written[0] : 0, s ? s->slots_written[1] : 0};
     int ok = !s || save_publish(s);
+    if (s && ok) slots_published(s, written);   /* (longshot: the slots saved in it, now that the save is on the disk) */
     if (!s && fs_trace()) hos_log("fs: Commit(%s): in place, 0 staged files, result 0", gstr(ARG(0)));
     if (s) ReleaseSRWLockExclusive(&save_lock);
     if (away) hos_vcore_back();
@@ -1197,6 +1244,7 @@ HLE(_ZN2nn2fs8OpenFileEPNS0_10FileHandleEPKci) {
     G64(ARG(0)) = new_handle(fh);
     if (save) { ReleaseSRWLockExclusive(&save_lock); if (away) hos_vcore_back(); }
     if (hos_trace || fs_trace()) hos_log("fs: OpenFile(%s)", g);
+    if (!want_write) slot_note(g, 1, MODSTORE_READ);   /* (a slot's progress.sav read: the game loads that slot) */
     RET(0);
 }
 
@@ -1323,6 +1371,7 @@ static void fs_write_file(Ctx *c, Handle *fh) {
     /* (longshot) from guest memory only, and the whole size: a DWORD cut wrote less than asked and said so */
     if (ARG(3) <= 0xFFFFFFFFu && hos_guest_range(ARG(2), ARG(3))) {
         if (ARG(3) && !hos_commit(ARG(2), ARG(3))) {   /* (as the read: refused, an error, not a short write) */
+            fh->write_failed = 1;
             if (fh->save) { SaveNote *n = save_note(fh->save, fh->relative, 'F'); if (n) n->failed = 1; }
             if (fh->writable && fs_trace()) hos_log("fs: write %s at %llu, %llu bytes, result %#x", fh->path,
                 (unsigned long long)ARG(1), (unsigned long long)ARG(3), R_OUT_OF_MEMORY);
@@ -1335,6 +1384,8 @@ static void fs_write_file(Ctx *c, Handle *fh) {
     }
     if (fh->save && !ok) { SaveNote *n = save_note(fh->save, fh->relative, 'F'); if (n) n->failed = 1; }
     const int success = fh->save ? ok : put == ARG(3);
+    if (success) fh->wrote = 1;
+    else fh->write_failed = 1;   /* (longshot: a failed or short write: its close is no save) */
     if (fh->writable && fs_trace()) hos_log("fs: write %s at %llu, %llu bytes, %lu written, result %#x", fh->path,
         (unsigned long long)ARG(1), (unsigned long long)ARG(3), (unsigned long)put, success ? 0 : 0x2EE202);
     RET(success ? 0 : 0x2EE202);
@@ -1346,6 +1397,8 @@ static void fs_set_file_size(Ctx *c, Handle *fh) {
     wrote_now();
     const int ok = SetFilePointerEx(fh->h, sz, NULL, FILE_BEGIN) && SetEndOfFile(fh->h);
     fh->written = 1;
+    if (ok) fh->wrote = 1;
+    else fh->write_failed = 1;
     if (fh->save && !ok) { SaveNote *n = save_note(fh->save, fh->relative, 'F'); if (n) n->failed = 1; }
     if (fh->writable && fs_trace()) hos_log("fs: resize %s to %llu", fh->path, (unsigned long long)ARG(1));
     RET(ok ? 0 : 0x2EE202);
@@ -1371,6 +1424,8 @@ static void fs_close_file(Ctx *c, Handle *fh) {
         }
     }
     if (fh->writable && fs_trace()) hos_log("fs: close %s, written %d, result %d", fh->path, fh->written, closed);
+    /* (a slot's progress.sav written whole: the game saved it, now or at its Commit. A write that failed: no save) */
+    if (fh->wrote || fh->write_failed) slot_written(fh->save, fh->path, fh->wrote && !fh->write_failed && closed);
     free_handle(ARG(0));
     free(fh);
 }
@@ -1426,6 +1481,7 @@ static void fs_create_file(Ctx *c, const char *path, Save *save, const char *rel
         RET(0x2EE202); return;
     }
     save_changed(save, save ? relative : path, 'F', "create file");
+    slot_note(gstr(ARG(0)), 1, MODSTORE_CREATED);
     RET(0);
 }
 HLE(_ZN2nn2fs10CreateFileEPKcl) { save_path_call(c, fs_create_file); }
@@ -1438,6 +1494,7 @@ static void fs_delete_file(Ctx *c, const char *path, Save *save, const char *rel
     if (!DeleteFileA(path)) { save_free_notes(&deleted); RET(R_PATH_NOT_FOUND); return; }
     if (save) save_keep_deleted(save, deleted);
     save_changed(save, save ? relative : path, 'T', "delete file");
+    slot_note(gstr(ARG(0)), 1, MODSTORE_DELETED);
     RET(0);
 }
 HLE(_ZN2nn2fs10DeleteFileEPKc) { save_path_call(c, fs_delete_file); }
@@ -1445,7 +1502,7 @@ static void fs_create_directory(Ctx *c, const char *path, Save *save, const char
     if (save) { if (!save_parents(save, relative)) { RET(0x2EE202); return; } }
     else make_dirs(path);
     int made = CreateDirectoryA(path, NULL);
-    if (made) save_changed(save, save ? relative : path, 'D', "create directory");
+    if (made) save_changed(save, save ? relative : path, 'D', "create directory"), slot_note(gstr(ARG(0)), 0, MODSTORE_CREATED);
     RET(made ? 0 : GetLastError() == ERROR_ALREADY_EXISTS ? R_PATH_EXISTS : R_PATH_NOT_FOUND);
 }
 HLE(_ZN2nn2fs15CreateDirectoryEPKc) { save_path_call(c, fs_create_directory); }
@@ -1478,7 +1535,7 @@ static void fs_delete_directory_recursively(Ctx *c, const char *path, Save *save
         int ok = save_remove(path);
         /* (a failed recursive removal may already have removed children) */
         save_keep_deleted(save, deleted);
-        if (ok) save_changed(save, relative, 'T', "delete tree");
+        if (ok) save_changed(save, relative, 'T', "delete tree"), slot_note(gstr(ARG(0)), 0, MODSTORE_DELETED);
         RET(ok ? 0 : R_PATH_NOT_FOUND); return;
     }
     /* (longshot) the folder named itself a link: the link goes, never what it points to (as for the links inside) */
@@ -1489,6 +1546,7 @@ static void fs_delete_directory_recursively(Ctx *c, const char *path, Save *save
         return;
     }
     delete_tree(path);
+    slot_note(gstr(ARG(0)), 0, MODSTORE_DELETED);
     RET(0);
 }
 HLE(_ZN2nn2fs26DeleteDirectoryRecursivelyEPKc) { save_path_call(c, fs_delete_directory_recursively); }
@@ -1504,6 +1562,7 @@ static void fs_rename_file(Ctx *c, const char *a, const char *b, Save *sa, Save 
         if (sa) save_keep_deleted(sa, deleted);
         save_changed(sa, sa ? ra : a, 'T', "rename source");
         save_changed(sb, sb ? rb : b, (at & FILE_ATTRIBUTE_DIRECTORY) ? 'T' : 'F', "rename target");
+        slot_written(sb, gstr(ARG(1)), 1);   /* (a save written beside it and moved over it: now, or at its Commit) */
     } else save_free_notes(&deleted);
     RET(ok ? 0 : R_PATH_NOT_FOUND);
 }
@@ -1545,7 +1604,7 @@ static const char *rom_rel(const char *guest) {   /* the path inside the RomFS m
 static int is_mod_dir(const char *guest) {
     const char *rel = rom_rel(guest);
     int n = 0;
-    if (rel) hos_mods_dir_extras(rel, "<", count_extra, &n);   /* ("<": no such folder: every entry counts) */
+    if (rel) hos_romfs_dir_extras(rel, "<", count_extra, &n);   /* ("<": no such folder: every entry counts) */
     return n > 0;
 }
 
@@ -1581,7 +1640,7 @@ HLE(_ZN2nn2fs13OpenDirectoryEPNS0_15DirectoryHandleEPKci) {
     snprintf(dh->path, sizeof dh->path, "%s", pat);   /* (for GetDirectoryEntryCount) */
     dh->find = FindFirstFileA(pat, &dh->fd);
     if (dh->find == INVALID_HANDLE_VALUE) dh->find_done = 1;
-    if (rom_rel(gstr(ARG(1)))) hos_mods_dir_extras(rom_rel(gstr(ARG(1))), path, add_extra, dh);
+    if (rom_rel(gstr(ARG(1)))) hos_romfs_dir_extras(rom_rel(gstr(ARG(1))), path, add_extra, dh);
     if (fs_trace())
         hos_log("fs: OpenDirectory(%s, mode %d)%s, %d entries from mods", gstr(ARG(1)), (int)ARG(2),
                 dh->find == INVALID_HANDLE_VALUE ? ": not found" : "", dh->nextras);

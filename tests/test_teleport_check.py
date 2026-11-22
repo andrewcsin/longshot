@@ -162,7 +162,7 @@ def main():
     where = "host/hos_main.c"
     state = srccut.between(src, "static struct {\n    int64_t requested_at, check_at;", "\nstatic int oot_teleport(", where=where)
     prelude = srccut.between(src, "static int oot_teleport(Ctx *c, uint64_t actor, unsigned index) {",
-                             "    const uint64_t events = oot_singleton(c, OOT_EVENTMGR_SLOT);\n", where=where)
+                             "    const uint64_t events = oot_singleton(c, OOT_EVENTMGR_SLOT);\n    A64Fn make_arg", where=where)
     sent = srccut.between(src, "    teleport.requested_at = now;\n    teleport.check_at", "    return ok;   /* (sent;", where=where)
     followup = srccut.block(src, "static void oot_teleport_followup(", where=where)
     sequence = (SEQUENCE.replace("@STATE@", state).replace("@PRELUDE@", prelude).replace("@SENT@", sent)

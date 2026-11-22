@@ -67,7 +67,7 @@ The player guide, also at [longshot.magicbean.dev](https://longshot.magicbean.de
 | [Advanced setup](docs/user/advanced.md) | Build options, DLSS, FSR 4 and XeSS, `longshot_env.txt`, the command line |
 | [Updates and saves](docs/user/updates-and-saves.md) | Updates, channels, where the files go, what Longshot connects to |
 | [Moving your saves](docs/user/saves.md) | Saves from and to emulators, Hookshot and other builds |
-| [Mods](docs/user/using-mods.md) | Installing, ordering and checking mods |
+| [Mods](docs/user/using-mods.md) | Installing mods, the Mods tab, permissions, the built-in mods, Safe start |
 
 ## Features
 
@@ -77,7 +77,9 @@ The player guide, also at [longshot.magicbean.dev](https://longshot.magicbean.de
   upscaling and frame generation with NVIDIA DLSS, AMD FSR 3.1 and FSR 4, and Intel XeSS.
 - **Controllers, keyboard and mouse:** any controller SDL supports, rumble and DualSense haptics, motion, a mouse
   camera, and figure tags read from files or a Switch 2 Pro Controller.
-- **Mods:** file mods, ExeFS patches and cheats, ordered and switched on a Mods tab in the in-game menu.
+- **Mods:** file mods, texture packs, ExeFS patches and cheats, and script mods in TypeScript that read and change the
+  game through a sandboxed API with the player's permission, all ordered and switched on a Mods tab in the in-game menu
+  ([making mods](assets/modding/docs/README.md)).
 - **An in-game menu** for graphics, audio, gameplay and controls ([settings](docs/user/graphics-and-controls.md)), and
   crash and bug reports you can send in one press.
 

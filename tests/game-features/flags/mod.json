@@ -1,0 +1,33 @@
+{
+  "id": "features/flags",
+  "name": "Feature tests: flags",
+  "version": "1.0.0",
+  "license": "GPL-3.0-or-later",
+  "api": "0.1",
+  "runtime": "js",
+  "entry": "src/main.ts",
+  "game": {
+    "builds": [
+      "*"
+    ]
+  },
+  "permissions": [
+    "state.read",
+    "state.write",
+    "storage",
+    "content.add"
+  ],
+  "content": "src/content.ts",
+  "multiplayer": "all",
+  "saveFlags": [
+    {
+      "id": "loads",
+      "kind": "counter",
+      "max": 999
+    },
+    {
+      "id": "touched",
+      "kind": "switch"
+    }
+  ]
+}

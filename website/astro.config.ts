@@ -39,6 +39,8 @@ export default defineConfig({
         { label: 'Updates & saves', slug: 'saves' },
         { label: 'Transfer a save', slug: 'saves/transfer' },
         { label: 'Mods', slug: 'mods' },
+        { label: 'Make a mod', slug: 'mods/create' },
+        { label: 'The mod API', slug: 'mods/api' },
       ] },
       { label: 'Help', items: [
         { label: 'Common problems', slug: 'help' },

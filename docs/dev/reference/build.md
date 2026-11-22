@@ -50,6 +50,7 @@ Read by the build, not the game, so they are not in `switches.def`.
 | `LONGSHOT_MEM_LIMIT_GB=<n>` | Memory the compilers may reserve together, whatever is free now |
 | `LONGSHOT_LIFT_JOBS=<n>` | Processes that write the lifted C |
 | `LONGSHOT_KEEP_BUILD_FILES=1` | Keep the lifted C and objects after a build |
+| `LONGSHOT_PATCH_SWITCH=0` or `on` | `0`: the mods' ExeFS patches are built in as before `nx2/exefs_switch.py` (those of the mods that are on, switched only by a build); `on`: only the mods that are on at the build get a switch. Unset: every mod with patches, on or off, is switched at a start ([mods](mods.md#switching-a-code-mod-without-a-build)) |
 | `LONGSHOT_OBJ_STORE=<dir>` | One store of compiled objects shared by every work folder (hard links: same drive) |
 | `LONGSHOT_LIFT_STORE=<dir>` | Translations shared by every work folder with the same lift key |
 | `LONGSHOT_NO_PREPARE=1` | Skip the shader preparation |

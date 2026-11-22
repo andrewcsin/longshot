@@ -1,17 +1,16 @@
 # SPDX-License-Identifier: GPL-3.0-or-later
 """Warm-cache save-load pipeline lookup, play-cache init, and load-at-create indexing (gpu/vk/vk_draw.cpp, vk_programs.cpp).
 
-Checks three behaviors behind save-load warm-cache stalls and skipped 3D draws (no game, GPU, or Vulkan loader):
+Checks the behaviors behind save-load warm-cache stalls and skipped 3D draws (no game, GPU, or Vulkan loader):
   - Play-cache init: pipeline_cache_play() calls pcache_init() before play_cache_begin(), so play-cache generations and
     from-driver / from-start / compiled counters stay active even when precompile_run() was skipped (RX_VK_PRECOMPILE=0).
   - Create-time indexing: when !precompile_wanted() && programs_load_at_create() && !program_cache_kept_keys().empty(),
     pipeline_cache_play() runs the lightweight index-only path (start_note_refs, notes/state open, computes_plan,
     programs_index) with zero compilation; and programs_frames_note() / load_wait_note() never poison
     longshot_load_start.txt when !precompile_wanted().
-  - Bounded cache probe: graphics_pipeline() performs a bounded, non-compiling FAIL_ON_PIPELINE_COMPILE_REQUIRED cache
-    probe before queuing an async job, returning ready=true on warm hits (updating play_from_start / play_from_driver /
-    e->how / predicted_use), respecting pipelineCreationCacheControl, !program_modules_dropped(p), AMD fault-gate busy,
-    no double-probing of deferred cold entries, and a per-frame cap so cold-cache bursts never stall the replay thread.
+  - No cache probe: a pipeline state new to play goes to the background build as on `main`, with no non-compiling ask of
+    the caches first (that probe is left to its own change); a noted state the loader yielded to first use is still asked
+    of its cache once, as on `main`.
 
 python -I -B tests/test_saveload_warm_cache.py [--cxx g++] [--source-dir .]
 """
@@ -484,106 +483,38 @@ int main() {
     load_wait_note(3000LL * 1000000LL);
     CHECK(stub_marker_writes == 1);
 
-    // 5. Warm cache probe hit from start cache (made_how=2) + predicted_use + zero async job.
+    // 5. A pipeline state new to play: no ask of the caches before the background build (no probe), the entry not ready.
     NvnState s{};
     Targets at{};
     uint8_t types[8]{};
     reset_pipe_counters();
     dev.vk13.pipelineCreationCacheControl = true;
-    stub_frame_no = 10;
     stub_probe_hits = true;
-    stub_probe_how = 2;
-    stub_fresh_note = true;
-    stub_predicted = true;
-    Program p1{0x10, 1, false, false};
-    PipeEntry* e1 = graphics_pipeline(p1, s, at, 3, types);
-    CHECK(e1 && e1->ready.load() && e1->pipeline.load() != nullptr);
-    CHECK(e1->how.load() == 2);
-    CHECK(stub_build_probe_calls == 1 && stub_build_probe_ask_start_first == 1);
-    CHECK(stub_jobs_pushed == 0);
-    CHECK(census.play_from_start.load() == 1 && census.play_from_driver.load() == 0);
-    CHECK(stub_predicted_use_calls == 1 && stub_predicted_use_how == 2);
-
-    // 6. Warm cache probe hit from driver cache (made_how=1).
-    reset_pipe_counters();
-    stub_probe_hits = true;
-    stub_probe_how = 1;
     stub_fresh_note = false;
     stub_predicted = false;
-    Program p2{0x11, 1, false, false};
-    PipeEntry* e2 = graphics_pipeline(p2, s, at, 3, types);
-    CHECK(e2 && e2->ready.load() && e2->pipeline.load() != nullptr);
-    CHECK(e2->how.load() == 1);
-    CHECK(stub_jobs_pushed == 0);
-    CHECK(census.play_from_start.load() == 0 && census.play_from_driver.load() == 1);
+    Program p1{0x10, 1, false, false};
+    PipeEntry* e1 = graphics_pipeline(p1, s, at, 3, types);
+    CHECK(e1 && !e1->ready.load() && e1->pipeline.load() == nullptr);
+    CHECK(stub_build_probe_calls == 0 && stub_jobs_pushed == 1);
+    CHECK(census.play_from_start.load() == 0 && census.play_from_driver.load() == 0);
 
-    // 7. Cold miss -> falls through cleanly to jobs_push with ready=false (zero compile on replay thread).
+    // 6. A noted state the loader yielded to first use (main's own path): asked of its cache once; cold, it goes to the
+    //    background build.
     reset_pipe_counters();
     stub_probe_hits = false;
-    Program p3{0x12, 1, false, false};
-    PipeEntry* e3 = graphics_pipeline(p3, s, at, 3, types);
-    CHECK(e3 && !e3->ready.load() && e3->pipeline.load() == nullptr);
-    CHECK(stub_build_probe_calls == 1 && stub_jobs_pushed == 1);
-
-    // 8. Driver fault-gate busy -> non-blocking fallthrough to jobs_push.
-    reset_pipe_counters();
-    stub_probe_hits = true;
-    stub_probe_busy = true;
-    Program p4{0x13, 1, false, false};
-    PipeEntry* e4 = graphics_pipeline(p4, s, at, 3, types);
-    CHECK(e4 && !e4->ready.load() && stub_build_probe_calls == 1 && stub_jobs_pushed == 1);
-
-    // 9. program_modules_dropped(p)==true -> probe skipped, async job queued.
-    reset_pipe_counters();
-    stub_probe_hits = true;
-    Program p5{0x14, 1, false, true};
-    PipeEntry* e5 = graphics_pipeline(p5, s, at, 3, types);
-    CHECK(e5 && !e5->ready.load() && stub_build_probe_calls == 0 && stub_jobs_pushed == 1);
-
-    // 10. pipelineCreationCacheControl==false -> probe skipped, async job queued.
-    reset_pipe_counters();
-    dev.vk13.pipelineCreationCacheControl = false;
-    Program p6{0x15, 1, false, false};
-    PipeEntry* e6 = graphics_pipeline(p6, s, at, 3, types);
-    CHECK(e6 && !e6->ready.load() && stub_build_probe_calls == 0 && stub_jobs_pushed == 1);
-    dev.vk13.pipelineCreationCacheControl = true;
-
-    // 11. Deferred cold entry -> probed once in deferred block, NOT probed a second time.
-    reset_pipe_counters();
-    stub_probe_hits = false;
-    Program p7{0x16, 1, false, false};
-    const uint64_t k7 = pipeline_key(p7, s, at, 3);
-    kept_ready[k7] = nullptr;
+    Program p2{0x16, 1, false, false};
+    const uint64_t k2 = pipeline_key(p2, s, at, 3);
+    kept_ready[k2] = nullptr;
     kept_ready_n.store(kept_ready.size(), std::memory_order_release);
-    PipeEntry* e7 = graphics_pipeline(p7, s, at, 3, types);
-    CHECK(e7 && !e7->ready.load());
+    PipeEntry* e2 = graphics_pipeline(p2, s, at, 3, types);
+    CHECK(e2 && !e2->ready.load());
     CHECK(stub_build_probe_calls == 1 && census.load_pipes_cold.load() == 1 && stub_jobs_pushed == 1);
-
-    // 12. Per-frame probe time cap: a slow cold probe (>= 6 ms) exhausts this frame's budget; next miss in same frame
-    //     skips probing completely; advancing texture_frame_no() restores the budget next frame.
-    reset_pipe_counters();
-    stub_frame_no = 20;
-    stub_probe_hits = false;
-    stub_probe_sleep_ms = 8;
-    Program p8{0x17, 1, false, false};
-    PipeEntry* e8 = graphics_pipeline(p8, s, at, 3, types);
-    CHECK(e8 && !e8->ready.load() && stub_build_probe_calls == 1 && stub_jobs_pushed == 1);
-    stub_probe_sleep_ms = 0;
-    stub_probe_hits = true;
-    Program p9{0x18, 1, false, false};
-    PipeEntry* e9 = graphics_pipeline(p9, s, at, 3, types);
-    CHECK(e9 && !e9->ready.load() && stub_build_probe_calls == 1 && stub_jobs_pushed == 2);
-    // Next frame: budget resets, warm probe succeeds again.
-    stub_frame_no = 21;
-    Program p10{0x19, 1, false, false};
-    PipeEntry* e10 = graphics_pipeline(p10, s, at, 3, types);
-    CHECK(e10 && e10->ready.load() && e10->pipeline.load() != nullptr && stub_build_probe_calls == 2 && stub_jobs_pushed == 2);
 
     if (fails) {
         std::fprintf(stderr, "FAIL: %d checks failed\n", fails);
         return 1;
     }
-    std::printf("PASS: play-cache init, load-at-create index & marker guard, and bounded warm-cache probe\n");
+    std::printf("PASS: play-cache init, load-at-create index & marker guard, no cache probe\n");
     return 0;
 }
 """

@@ -2520,9 +2520,11 @@ export class FakeGame {
 
   _actorWrite(handle, field, value) {
     const what = memberName({ life: "actors.setLife", position: "actors.setPosition", rotation: "actors.setRotation",
-      velocity: "actors.setVelocity", visible: "actors.setVisible" }[field], "()");
+      velocity: "actors.setVelocity", visible: "actors.setVisible", damage: "actors.damage" }[field], "()");
     const a = this._actorList.find((x) => x.id === handle.id && x.generation === handle.generation);
     const axes = (v, limit) => ["x", "y", "z"].every((k) => Number.isFinite(v[k]) && Math.abs(v[k]) <= limit);
+    if (field === "damage" && (!Number.isSafeInteger(value) || value < 1 || value > 65535))
+      throw new ApiError("ArgumentError", `${what}: damage is 1 to 65535 quarter hearts`);
     if (field === "life") {
       if (a && a.maxLife !== null && (!Number.isSafeInteger(value) || value < 1 || value > a.maxLife))
         throw new ApiError("ArgumentError", `${what}: an actor's life is 1 to its maxLife (${a.maxLife}), not ${value} `
@@ -2539,7 +2541,7 @@ export class FakeGame {
     const placed = this._actorsPlaced.get(a.key);
     if (!placed)
       return false;
-    if (field === "life" && (a.life === null || a.maxLife === null || a.maxLife < 1 || a.life < 1
+    if ((field === "life" || field === "damage") && (a.life === null || a.maxLife === null || a.maxLife < 1 || a.life < 1
       || !this.hasFeature("actors.died") || a.type === "Player"))
       return false;
     // (a controller, or a physics object's rigid body: its transform is set whole, with what this poll read)
@@ -2551,7 +2553,7 @@ export class FakeGame {
       return false;
     if (field === "visible" && (placed.visible === null || placed.visible === undefined))
       return false;
-    let w = this._actorWrites.find((x) => x.key === a.key);
+    let w = field === "damage" ? null : this._actorWrites.find((x) => x.key === a.key && x.damage === undefined);
     if (!w) {
       if (this._actorWrites.length >= ACTOR_WRITES_PER_MOD)
         throw new ApiError("LimitError", `${what}: a mod may write to ${ACTOR_WRITES_PER_MOD} actors a frame, and the mods `
@@ -2574,6 +2576,10 @@ export class FakeGame {
       const placed = this._actorsPlaced.get(w.key);
       if (!placed)
         continue;   // (gone before its update: dropped)
+      if (w.damage !== undefined) {
+        if (placed.life === null || placed.life <= 0) continue;
+        this.damage({ target: w.key, hit: w.damage, sourceKind: "player" });
+      }
       if (w.life !== undefined && placed.maxLife !== null)
         placed.life = Math.min(w.life, placed.maxLife);
       if (w.position !== undefined)

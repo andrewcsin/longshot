@@ -462,6 +462,7 @@ export interface FakeActorSpec {
 export interface ActorWriteRecord {
   readonly key: string;
   readonly life?: number;
+  readonly damage?: number;
   readonly position?: Vec3;
   readonly rotation?: Rotation;
   readonly velocity?: Vec3;

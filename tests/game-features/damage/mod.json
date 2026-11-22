@@ -1,0 +1,7 @@
+{
+  "id": "test/native-damage", "name": "Native damage probe", "version": "0.1.0",
+  "api": "0.1", "runtime": "js", "entry": "src/main.ts",
+  "permissions": ["state.read", "actors.read", "actors.spawn", "actors.write"],
+  "requires": ["actors.damage", "actors.damaged", "actors.died", "actors.spawn"],
+  "multiplayer": "all"
+}

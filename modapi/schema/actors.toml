@@ -50,6 +50,20 @@ params = [{ name = "actor", type = "Actor", doc = "The actor." }]
 returns = { type = "bool", doc = "True while it is in the list." }
 
 [[function]]
+name = "damage"
+since = "0.1"
+permission = "actors.write"
+contexts = ["mod"]
+method = true
+doc = """Queues a scripted hit credited to Link, registered through the game's internal damage path on the target's next update. The game applies its damage rules and life/death processing; the call never sets health or removes the actor. This is direct damage, without weapon collisions, shield tests, or a hit location. Reactions depend on the actor's behaviour. In play only, for a living non-player actor with health. True means queued, not that damage or a kill occurred: observe `damaged`, `died`, and `info()`. Each call is a separate request (including repeated hits on one actor), sharing the 64 requests per mod per frame limit with setters. Unconsumed requests expire after three frames. Amount is 1 to 65,535 quarter hearts. Do not remove defeated actors if their death animation and drops should run."""
+params = [
+  { name = "actor", type = "Actor", doc = "The living target." },
+  { name = "amount", type = "QuarterHearts", doc = "The hit before damage rules, in quarter hearts." },
+]
+returns = { type = "bool", doc = "True when queued; false outside play or for an unavailable target." }
+throws = ["LimitError"]
+
+[[function]]
 name = "setLife"
 since = "0.1"
 permission = "actors.write"

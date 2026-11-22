@@ -146,6 +146,7 @@ bool modrt_game_has(lsapi_feature f) {
     case LSAPI_FEATURE_ACTORS_DIED: return (game_actors_features() & GAME_ACTORS_LIFE) != 0;
     /* (writes, made by the site actors.write: life with the life component, position with the controller's method) */
     case LSAPI_FEATURE_ACTORS_SET_LIFE: return (game_actors_features() & GAME_ACTORS_WRITE_LIFE) != 0;
+    case LSAPI_FEATURE_ACTORS_DAMAGE: return (game_actors_features() & GAME_ACTORS_DAMAGE) != 0;
     case LSAPI_FEATURE_ACTORS_SET_POSITION: return (game_actors_features() & GAME_ACTORS_WRITE_POS) != 0;
     case LSAPI_FEATURE_ACTORS_SET_ROTATION: return (game_actors_features() & GAME_ACTORS_WRITE_ROT) != 0;
     case LSAPI_FEATURE_ACTORS_SET_VELOCITY: return (game_actors_features() & GAME_ACTORS_WRITE_VEL) != 0;

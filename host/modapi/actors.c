@@ -454,7 +454,8 @@ static lsapi_status queue_write_as(lsapi_ctx *ctx, lsapi_permission perm, const 
     for (int i = 0; i < nqueued; i++) {
         mine += queued[i].mod == ctx->mod;
         if (queued[i].w.id == w->id && queued[i].w.generation == w->generation && queued[i].w.address == w->address &&
-            queued[i].mod == ctx->mod && queued[i].perm == perm) {
+            queued[i].mod == ctx->mod && queued[i].perm == perm &&
+            !((queued[i].w.what | w->what) & GAME_ACTOR_WRITE_DAMAGE)) {
             GameActorWrite *q = &queued[i].w;
             if (w->what & GAME_ACTOR_WRITE_LIFE) q->what |= GAME_ACTOR_WRITE_LIFE, q->life = w->life;
             if (w->what & GAME_ACTOR_WRITE_POS) q->what |= GAME_ACTOR_WRITE_POS, memcpy(q->pos, w->pos, sizeof q->pos);
@@ -569,6 +570,19 @@ static lsapi_status queue_checked(lsapi_ctx *ctx, lsapi_handle actor, const Game
     const lsapi_status st = queue_write(ctx, actor, w);
     *out = st == LSAPI_OK;
     return st;
+}
+
+lsapi_status lsapi_impl_actors_damage(lsapi_ctx *ctx, lsapi_handle actor, int64_t amount, bool *out) {
+    *out = false;
+    if (amount < 1 || amount > GAME_ACTOR_DAMAGE_MAX) {
+        modrt_message(ctx, "damage is 1 to %d quarter hearts", GAME_ACTOR_DAMAGE_MAX);
+        return LSAPI_E_ARGUMENT;
+    }
+    GameActorWrite w;
+    memset(&w, 0, sizeof w);
+    w.id = actor.id, w.generation = actor.generation;
+    w.what = GAME_ACTOR_WRITE_DAMAGE, w.damage = (int32_t)amount;
+    return queue_checked(ctx, actor, &w, out);
 }
 
 lsapi_status lsapi_impl_actors_set_rotation(lsapi_ctx *ctx, lsapi_handle actor, const lsapi_rotation *rotation, bool *out) {

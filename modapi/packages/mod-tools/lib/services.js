@@ -343,6 +343,7 @@ export const services = {
   "actors.alive": (game, actor) => game._actorInfo(actor) !== null,
   // (writes: checked as the host checks them, made after the frame's writes, at the actor's next update)
   "actors.setLife": (game, actor, life) => game._actorWrite(actor, "life", life),
+  "actors.damage": (game, actor, amount) => game._actorWrite(actor, "damage", amount),
   "actors.setPosition": (game, actor, position) => game._actorWrite(actor, "position", position),
   "actors.light": (game, actor) => game._actorLight(actor),
   "actors.setRotation": (game, actor, rotation) => game._actorWrite(actor, "rotation", rotation),

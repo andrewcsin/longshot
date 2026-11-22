@@ -178,6 +178,9 @@ int game_actors_site_update(Ctx *c);
 #define GAME_BODY_SET_TRANSFORM 0x806d21c0ULL    /* a rigid body's transform (body, 3x4 by rows): OneShotPhysicsRigidBodyChangePositionAndRotation's */
 #define GAME_ACTOR_WRITES_MAX 256          /* writes pending at once, every mod's together */
 #define GAME_ACTOR_WRITE_FRAMES 3          /* frames a write waits for its actor's update before it is dropped */
+#define GAME_ACTOR_REGISTER_DAMAGE 0x804a58d0ULL /* registers an internal hit; docs/dev/reference/actors.md */
+#define GAME_ACTOR_INTERNAL_DAMAGE_AT 0x1338
+#define GAME_ACTOR_DAMAGE_MAX 65535
 
 enum {
     GAME_ACTORS_WRITE_LIFE = 1u << 2,   /* (game_actors_features) life writes: the life component and the site */
@@ -186,12 +189,14 @@ enum {
     GAME_ACTORS_WRITE_ROT = 1u << 4,    /* rotation writes: the controller's rotation method */
     GAME_ACTORS_WRITE_VEL = 1u << 5,    /* velocity writes: the controller's or the rigid body's method */
     GAME_ACTORS_WRITE_SHOWN = 1u << 6,  /* shown writes: the model controller's byte, as OneShotSetModelVisible sets it */
+    GAME_ACTORS_DAMAGE = 1u << 8,
 };
 enum {   /* GameActorWrite.what */
     GAME_ACTOR_WRITE_LIFE = 1u << 0, GAME_ACTOR_WRITE_POS = 1u << 1, GAME_ACTOR_WRITE_ROT = 1u << 2,
     GAME_ACTOR_WRITE_VEL = 1u << 3, GAME_ACTOR_WRITE_SHOWN = 1u << 4,
+    GAME_ACTOR_WRITE_DAMAGE = 1u << 5, /* a separate, one-shot request: never merged with a setter or another hit */
 };
-#define GAME_ACTOR_WRITE_ALL 0x1fu
+#define GAME_ACTOR_WRITE_ALL 0x3fu
 
 typedef struct {
     uint32_t id, generation;   /* the actor, by its handle in the list */
@@ -200,6 +205,7 @@ typedef struct {
                                   script's */
     unsigned what;             /* GAME_ACTOR_WRITE_* */
     int32_t life;              /* quarter hearts, 1 to its maximum */
+    int32_t damage;            /* quarter hearts, 1 to GAME_ACTOR_DAMAGE_MAX; credited to Link */
     float pos[3];              /* metres, finite */
     float rot[9];              /* a rotation, by rows */
     float vel[3];              /* metres a second, finite */

@@ -1,6 +1,6 @@
 {
  "generated": "modapi/generate.py from modapi/schema/*.toml; do not edit",
- "schemaSha256": "fed56c17d27826ec14733e83957372c78c12c348a51292c0052cc7b6adbeba97",
+ "schemaSha256": "dd1a3a227b5b488be517c7e508b21837d9efed4af51270991a109f4122c09e7e",
  "version": "0.1",
  "modules": [
   {
@@ -622,6 +622,10 @@
   },
   {
    "name": "actors.attached",
+   "kind": "function"
+  },
+  {
+   "name": "actors.damage",
    "kind": "function"
   },
   {
@@ -1688,6 +1692,10 @@
     {
      "name": "alive",
      "path": "actors.alive"
+    },
+    {
+     "name": "damage",
+     "path": "actors.damage"
     },
     {
      "name": "setLife",
@@ -8536,6 +8544,61 @@
       "ContextError",
       "PermissionError",
       "NotAvailableError"
+     ],
+     "interface": null,
+     "handle": null,
+     "method": "Actor",
+     "dispose": false
+    },
+    {
+     "name": "damage",
+     "path": "actors.damage",
+     "permission": "actors.write",
+     "contexts": [
+      "mod"
+     ],
+     "feature": "actors.damage",
+     "params": [
+      {
+       "name": "actor",
+       "type": {
+        "kind": "handle",
+        "name": "Actor"
+       },
+       "variadic": false,
+       "structured": false,
+       "record": null,
+       "optional": false
+      },
+      {
+       "name": "amount",
+       "type": {
+        "kind": "unit",
+        "name": "QuarterHearts",
+        "of": {
+         "kind": "int"
+        }
+       },
+       "variadic": false,
+       "structured": false,
+       "record": null,
+       "optional": false
+      }
+     ],
+     "returns": {
+      "kind": "bool"
+     },
+     "async": false,
+     "callback": null,
+     "subscribes": false,
+     "cache": null,
+     "unknownName": null,
+     "throws": [
+      "ArgumentError",
+      "ContextError",
+      "PermissionError",
+      "NotAvailableError",
+      "LimitError"
      ],
      "interface": null,
      "handle": null,

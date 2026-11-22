@@ -93,6 +93,17 @@ takes three angles and makes the matrix:
 Yaw and roll read from -180 up to 180; straight up or down (pitch ±90) reads with roll 0. Writing yaw 400 reads back as
 40.
 
+## Scripted damage
+
+`actor.damage(2)` queues a native internal hit credited to Link. The game applies damage rules, health loss and
+death processing. `true` means accepted into the queue; use `damaged`, `died` and snapshots to observe the outcome.
+Keep defeated actors alive in the world so their death animation and drops can finish: do not call `remove` on a kill.
+
+This first version provides direct damage, without a weapon collision, shield test or hit location. It requires
+`actors.write` and feature `actors.damage`, accepts 1..65535 quarter hearts, and refuses Link, dead or unavailable
+targets and calls outside play. Each hit consumes one of the shared 64 write requests per mod per frame, even when
+several target the same actor. Unconsumed requests expire after three frames.
+
 ## Handles
 
 An `Actor` is a handle: an object with no data of its own, only methods. `actor.info()` gives its snapshot this frame,

@@ -83,6 +83,30 @@ in the repository beyond function names, offsets and the masked words of each si
 - **A kill.** A life written as 0 is a kill; the actor's death has its own component (`components[+0x1c0]`, read by
   `QueryDeathIsDead`), not used here.
 
+### Registering scripted damage
+
+`actors.damage(actor, amount)` queues an independent request, taken once at the actor's update through the
+`actors.writes` table. Unlike setters, hits never merge with a waiting request: two calls mean two registrations.
+A ticket claimed by a worker stays reserved until that worker completes the native call.
+
+The native registrar is `f_804a58d0`, with the life component's internal damage object (`life + 0x1338`) as x0,
+zero as x1, and a 0x28-byte record as x2. The record contains amount at +0, internal type 9 at +0x14, attribute 1
+at +0x20, and player attribution flag 1 at +0x24. Other fields are zero. With that attribution flag the registrar's
+collision-context check returns without following x1. Its record insertion copies 0x28 bytes, so the caller's guest
+stack record is used only synchronously. The registration updates internal hit state; the regular life apply later
+in the same actor update applies damage rules and subtracts health. The host never sets life or requests deletion.
+
+This is direct scripted damage credited to Link, not a reconstructed weapon collision. It does not supply a
+shield intersection, hit location, external attacker link or weapon-specific reaction. Damage amounts are bounded
+to 1..65535. Player targets, dead targets, stale handles, changed components, and invalid stacks are refused.
+
+Local Windows game run, 2026-11-21: a spawned red Tektite on Death Mountain Trail took a nonlethal hit from 2 to 1,
+then a lethal hit to 0. Both `damaged` events reported sourceKind `player`; `died` fired, a green rupee appeared,
+and the engine removed the actor 74 frames later, without a remove call from the probe. The headless test did not
+visually assess animation quality. Other enemy reactions and full weapon collision semantics remain unverified.
+The reproducible probe is `tests/game-features/damage`; game-free queue checks are in `test_game_actors.py` and
+`test_modapi_damage.py`.
+
 ### The actors: GameActor and its method
 
 - **No list found.** `"ActorMgr"`, `"ActorList"` and `createActorAndConnectSync` are named in the code, but which object

@@ -58,16 +58,28 @@ int hos_table_publish(const char *name, const void *table) {
 int game_has(uint64_t fn) {
     return fn == GAME_ACTOR_UPDATE || fn == GAME_RULES_LIFE_APPLY || fn == GAME_CCT_CHANGE_POSITION ||
            fn == GAME_CCT_CHANGE_ROTATION || fn == GAME_CCT_SET_VELOCITY || fn == GAME_BODY_SET_VELOCITY ||
-           fn == GAME_BODY_SET_TRANSFORM || fn == GAME_QUERY_SHOOTABLE_STATE;
+           fn == GAME_BODY_SET_TRANSFORM || fn == GAME_QUERY_SHOOTABLE_STATE || fn == GAME_ACTOR_REGISTER_DAMAGE;
 }
 /* (the game's methods, recorded: what host/game/actors.c's writes called them with; v the floats x1 points at) */
 static struct { int n; uint64_t fn, sp, x0, x1, x2; int nargs; float v[12]; Ctx *c; } called;
+static int damage_calls, damage_total, requeue_during_call;
+static GameActorWrite during_call;
 int game_call(Ctx *c, uint64_t fn, uint64_t sp, int nargs, const uint64_t *args, uint64_t *ret) {
     (void)ret;
     called.n++, called.fn = fn, called.sp = sp, called.c = c, called.nargs = nargs;
-    CHECK(nargs == 2 || (nargs == 3 && fn == GAME_BODY_SET_VELOCITY));
+    CHECK(nargs == 2 || (nargs == 3 && (fn == GAME_BODY_SET_VELOCITY || fn == GAME_ACTOR_REGISTER_DAMAGE)));
     called.x0 = args[0], called.x1 = args[1], called.x2 = nargs == 3 ? args[2] : 0x5555;
-    memcpy(called.v, hos_guest_range(args[1], 48), 48);
+    if (fn == GAME_ACTOR_REGISTER_DAMAGE) {
+        CHECK(args[1] == 0 && args[2] == sp && sp < c->x[31] && !(sp & 15));
+        const uint32_t *r = hos_guest_range(args[2], 0x28);
+        CHECK(r && r[0] > 0 && r[5] == 9 && r[8] == 1 && r[9] == 1);
+        CHECK(!r[1] && !r[2] && !r[3] && !r[4] && !r[6] && !r[7]);
+        damage_calls++, damage_total += r[0];
+        if (requeue_during_call) {
+            requeue_during_call = 0;
+            CHECK(game_actors_writes(&during_call, 1) == 1);
+        }
+    } else memcpy(called.v, hos_guest_range(args[1], 48), 48);
     return 1;
 }
 
@@ -86,6 +98,7 @@ static void actor(int i, const char *type, int life, int max, int movable) {
     put64(a + GAME_ACTOR_COMPONENTS_AT, comps);
     put64(comps + GAME_ACTOR_LIFE_COMPONENT_AT, lc);
     put64(lc, GAME_LIFE_VTABLE);
+    put64(lc + GAME_ACTOR_INTERNAL_DAMAGE_AT + 8, a);
     put64(lc + GAME_LIFE_RESOURCE_AT, lc + 0x800);
     memcpy(hos_guest_range(lc + 0x800 + GAME_RESOURCE_NAME_AT, strlen(type) + 1), type, strlen(type) + 1);
     put64(lc + GAME_LIFE_CURRENT_AT, lc + 0x900);
@@ -157,7 +170,7 @@ static GameActorWrite pos_write(int i, float x, float y, float z) {
 int main(void) {
     CHECK(game_actors_features() == (GAME_ACTORS_LIST | GAME_ACTORS_LIFE | GAME_ACTORS_WRITE_LIFE | GAME_ACTORS_WRITE_POS |
                                      GAME_ACTORS_WRITE_ROT | GAME_ACTORS_WRITE_VEL | GAME_ACTORS_WRITE_SHOWN |
-                                     GAME_ACTORS_LIGHT));
+                                     GAME_ACTORS_LIGHT | GAME_ACTORS_DAMAGE));
     game_actors_watch(1);
     actor(1, "Enemy_Octorok", 8, 8, 1);
     actor(2, "Enemy_Keese", 4, 4, 0);
@@ -421,6 +434,45 @@ int main(void) {
     put64(ACTOR(6) + GAME_ACTOR_COMPONENTS_AT, ACTOR(6) + 0x1000);
     CHECK(hos_actor_lights(&q, held, node_bomb + GAME_QUERY_ANSWER_AT, 3) == 3);
     CHECK(hos_actor_lights(&q, held, 0x10, 3) == 3);
-    puts("PASS: the writes to actors, queued, taken once by the actor's own update, handed on and dropped; the lights");
+    /* Native hits remain separate, and calling the registrar never writes health directly. */
+    actor(10, "Enemy_Tektite", 8, 8, 0);
+    updated(10), poll();
+    GameActorWrite hits[2] = {life_write(10, 0), life_write(10, 0)};
+    hits[0].what = hits[1].what = GAME_ACTOR_WRITE_DAMAGE;
+    hits[0].damage = 2, hits[1].damage = 3;
+    CHECK(game_actors_writes(hits, 2) == 2 && damage_calls == 0);
+    updated(10);
+    CHECK(damage_calls == 2 && damage_total == 5 && get32(LIFE_AT(10)) == 8);
+    CHECK(called.x0 == ACTOR(10) + 0x2000 + GAME_ACTOR_INTERNAL_DAMAGE_AT);
+    updated(10);
+    CHECK(damage_calls == 2);
+    game_actors_writes(NULL, 0);
+    /* A main-thread publication while a native call is in flight must not reuse its ticket. */
+    during_call = hits[1];
+    requeue_during_call = 1;
+    CHECK(game_actors_writes(hits, 1) == 1);
+    updated(10);
+    CHECK(damage_calls == 3);
+    updated(10);
+    CHECK(damage_calls == 4 && damage_total == 10);
+    updated(10);
+    CHECK(damage_calls == 4);
+    game_actors_writes(NULL, 0);
+    /* Health can reach zero between the snapshot and the update; do not register a hit on a corpse. */
+    CHECK(game_actors_writes(hits, 1) == 1);
+    put32(LIFE_AT(10), 0);
+    updated(10);
+    CHECK(damage_calls == 4);
+    game_actors_writes(NULL, 0);
+    put32(LIFE_AT(10), 8);
+    updated(10), poll();
+    hits[0].generation = of(10)->generation;
+    CHECK(game_actors_writes(hits, 1) == 1);
+    put64(ACTOR(10) + 0x1000 + GAME_ACTOR_LIFE_COMPONENT_AT, ACTOR(10) + 0x2100);
+    updated(10);
+    CHECK(damage_calls == 4);
+    game_actors_writes(NULL, 0);
+    CHECK(!game_actor_can_write(of(3)->id, of(3)->generation, GAME_ACTOR_WRITE_DAMAGE));
+    puts("PASS: actor writes, native damage calls taken once (including in-flight publication), and lights");
     return 0;
 }

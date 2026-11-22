@@ -78,7 +78,7 @@ int vkCreateShaderModule(uintptr_t device, const VkShaderModuleCreateInfo* info,
 }
 using VkResult = int;
 constexpr VkResult VK_SUCCESS = 0;
-struct IntelDriverGate { bool busy = false; explicit IntelDriverGate(bool = false) {} };   // (vk_internal.h's, never held here)
+struct IntelDriverGate { bool busy = false; explicit IntelDriverGate(bool = false, bool = false) {} };   // (vk_internal.h's, never held here)
 thread_local uint64_t module_program = 0;
 bool driver_faulted_program(uint64_t) { return false; }
 void driver_faulted_module(uint64_t) {}
@@ -102,7 +102,7 @@ constexpr uint32_t kCompressedKind = 16;
 // (the shader store, gpu/vk/spirv_pack.h, as vk_progcache.cpp has it: on when the runner names a folder for it, a second
 // argument. Each stage's SPIR-V is then a reference to it, and every read takes it from there)
 #include "../gpu/vk/spirv_pack.h"
-spirv_pack::Store store;
+spirv_pack::Store& store = *new spirv_pack::Store;   // (never destroyed, as there: its threads' read handles outlive it)
 bool store_on = false;
 constexpr uint64_t kStoreWords = 1ull << 63;
 constexpr int64_t kInStore = 1ll << 62;

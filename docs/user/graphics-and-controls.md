@@ -21,7 +21,7 @@ A and B on. Beside the rows, the help says what the row does and what the chosen
 
 </a>
 
-*UI-only example from main f1f2dc5b (nightly 680) on Linux. The Custom values shown are illustrative, not recommended defaults.*
+*UI-only example in the Modern dark theme, from 124e4a4d (after nightly 695) on Linux. The Custom values shown are illustrative, not recommended defaults.*
 
 Your choices are saved as you go, in `longshot_options.ini`: in `%APPDATA%\Longshot` when the launcher starts the game
 on Windows, so every version shares them, otherwise in the game folder ([where the files go](updates-and-saves.md#where-the-files-go)).
@@ -61,7 +61,8 @@ previous resolution. Other mode changes apply after a restart.
 - **DLSS and DLAA look softer** than the game's own upscaler: set **Sharpness** to around 80% with them.
 - **Ultrawide and 4:3:** leave **Aspect ratio** on your monitor's shape (the default). The 3D fills the screen while the
   HUD keeps its 16:9 size with its corners at the screen's edges (or in the middle, with **HUD layout**); movies stay in
-  the middle.
+  the middle. **Ultrawide menus** at Extended does the same for the menus: they keep their own size, and what sits at
+  their sides (the pause menu's panels, its pages, the item and map screens' side panes) moves out to the screen's edges.
 - **HDR:** turn on **HDR** (Expanded or Native), then set **HDR peak brightness** to your monitor's.
 
 ## Every setting
@@ -77,7 +78,8 @@ after a restart, only on some GPUs or builds, only while HDR is on, or set for y
 | | Custom output size | A size of your own, typed as `<width>x<height>` (most changes apply after a restart) | None |
 | | Profile | Docked, Handheld (after a restart) | Docked; a quality preset sets it |
 | | Upscaler | Game's own, NVIDIA DLSS (only in builds with NVIDIA's DLSS SDK, on NVIDIA RTX GPUs), AMD FSR 3.1 (every build, on GPUs it runs on), AMD FSR 4 (only in builds with FSR 4, on GPUs AMD's files cover), Off (no upscaling), Intel XeSS (Windows, with Intel's `libxess.dll` beside the game). NVIDIA DLAA, AMD FSR 4 Native AA and Intel XeSS Native AA are DLSS's, FSR 4's and XeSS's Native, chosen on the Render resolution row | Game's own; Auto (this PC) chooses DLSS or FSR 4 where they run, never XeSS |
-| | DLSS model | Transformer (K) (CNN (E) in its place on cards with less than 7 GB of video memory), Transformer 2 (M), Transformer 2 (L), NVIDIA default, CNN (E), CNN (F) (shown where DLSS runs; used by DLSS and DLAA) | Transformer (K); CNN (E) under 7 GB |
+| | DLSS model | Transformer (K) (CNN (E) in its place on cards with less than 7 GB of video memory), Transformer 2 (M), Transformer 2 (L), NVIDIA default, CNN (E), CNN (F) (shown where DLSS runs, with DLSS or DLAA chosen as the Upscaler) | Transformer (K); CNN (E) under 7 GB |
+| | FSR 4 model | Auto (AMD's), Lite (INT8) (shown where FSR 4 runs, only in builds with FSR 4's Lite provider). Forcing Lite requires a supported Windows runtime with a verified provider; currently forcing is disabled. Linux retains a saved Lite value but uses Auto. | Auto (AMD's) |
 | | DLAA before the bloom | Off, On: where NVIDIA DLAA smooths the picture, after the game's bloom and tone map or before them (shown with NVIDIA DLSS; changeable with Render resolution Native (DLAA) only; changes at once; `RX_VK_DLSS_PRE_BLOOM` over it for one run) | Off |
 | | Render resolution | Auto (the game's own dynamic resolution), 100%, 75%, 67%, 50% (each with its size). With DLSS or FSR 4: Auto, Native (DLAA or FSR 4 Native AA: the 3D at full size), 92%, 83%, 75%, Quality (67%), Balanced (58%), Performance (50%), Ultra Performance (33%). With Intel XeSS the same stops, named by the XeSS mode each runs under: Native (XeSS Native AA), Ultra Quality Plus (92%, 83%), 75%, Ultra Quality (67%), Balanced (58%, 50%), Ultra Performance (33%). With FSR 3.1: Auto, 100% (its native AA), then the same as DLSS from 92%. With Off: Auto, 100%, 75%, 67%, 50%, 33% | Auto; a quality preset sets it |
 | | Sharpness | 0 to 100%, in steps of 10 | 0%; a quality preset sets it |
@@ -92,7 +94,7 @@ after a restart, only on some GPUs or builds, only while HDR is on, or set for y
 | | Window scaling filter | Off, Catmull-Rom, Lanczos (shows "Not needed (window = output)" while the window is the Output resolution's size) | Off; a quality preset sets it |
 | | CRT filter | Off, Lottes aperture grille, Lottes consumer TV, Hyllian Fast, zfast CRT (changes at once; Native HDR bypasses it) | Off |
 | | CRT lines | 240, 480, 720 virtual lines (shown with a CRT filter on; changes at once; capped at half the destination height) | 240 |
-| | Ultrawide menus | Full width; Centred, blurred sides; Centred, black bars (with the Aspect ratio at the monitor's shape) | Centred, blurred sides |
+| | Ultrawide menus | Full width; Centred, blurred sides; Centred, black bars; Extended (with the Aspect ratio at the monitor's shape) | Centred, blurred sides |
 | | HUD layout | Screen's edges, Middle 16:9 or Custom. `HOS_WIDE_UI`, when set, overrides the choice | Screen's edges |
 | | Hearts and magic horizontal | From −15% to +15% of the picture's width (shown with HUD layout set to Custom and no `HOS_WIDE_UI` override) | 0% |
 | | Hearts and magic vertical | From −15% to +15% of the picture's height (shown with HUD layout set to Custom and no `HOS_WIDE_UI` override) | 0% |
@@ -110,13 +112,20 @@ after a restart, only on some GPUs or builds, only while HDR is on, or set for y
 | | HDR contrast | 50% to 200% around mid grey, in steps of 5 (while HDR is on) | 100% |
 | | HDR tone mapper | Vanilla (the game's curve), PsychoV35 (RenoDX's; with HDR set to Native). Compatible DLSS/DLAA, FSR 4/native AA and shared-chain FSR 3.1 upscaling run automatically; `RX_VK_PSYCHOV35_DLSS=0` disables that compatibility route. Off and the spatial/FXAA TAAU replacement support PsychoV35 directly. FSR 3.1 FG remains separately opt-in and 2x only; legacy own-input FSR upscaling remains unsupported | Vanilla |
 | | Colour vision correction | Off, Protan (red-green), Deutan (red-green), Tritan (blue-yellow). Changes apply immediately. | Off |
+| | ReShade preset | Applies a built-in or imported preset to the gameplay scene before the HUD. Includes twenty Clarity looks for Zelda, depth effects and an HDR preset. See [ReShade FX presets](reshade-presets.md). | Off |
+| | Compare ReShade Preset | Opens a compact toolbar to toggle the effect and browse presets. User adds a row for imported INI files. | — |
+| | User preset file | A ReShade INI from the profile's `reshade/presets` folder (with User selected). | No preset |
+| | Rescan ReShade presets | Refreshes the user preset list and reloads the selected file (with User selected). | — |
 | | Anisotropic filtering | Game's, 2x, 4x, 8x, 16x | 16x |
+| | Grass distance | Game's, 2x, 3x, 4x: how far the short grass blades reach | Game's |
+| | Simulated turf | Opens the area's six-row simulated-turf page: Use global multipliers; Fade start; Turf density; Minimum blades; Far power; Reset current area. With global multipliers on, the four value rows become multipliers of each area's installed profile. Fade start and Minimum blades can both be 0 for no simulated turf. Changes apply at once and save per area in `sim_turf_settings.ini`. | Each area's installed profile |
 | | Shadow resolution | Auto (for the card's memory), Game's (1600), High (2200), Highest (3072): the sun's shadow maps, applies at once; Highest also keeps the nearest shadows from shimmering as much | Auto |
 | | GPU device | Auto, or each graphics card by name (after a restart) | Auto |
 | Audio | Volume | 0 to 100%, in steps of 5 | 100% |
 | | Mute in background | Off, On | Off |
 | | Output device | Default or a named Windows playback device; applies live | Default |
 | | Speaker layout | Auto, Stereo, 5.1, Mono (layout changes after a restart; Mono/Stereo live on stereo output) | Auto |
+| | Controller speaker | Opens the Controller speaker page, for a DualSense on a USB cable: Speaker volume (0% to 200%, in steps of 10; 100%), Controller sync (-100 ms to 150 ms, in steps of 10: below 0 the TV waits, above 0 the controller waits; 0 ms), Headphones on the controller (Off, Controller sounds, All sound; All sound), Headphone volume (0% to 100%, in steps of 10; 80%), then where each kind of sound plays (Off, Controller only, Controller + TV): Navi's voice (Controller only), Navi's flight sounds (Controller + TV), Z-targeting (Controller only), Ocarina (Controller + TV), Pick-ups (Controller only), Items (Controller + TV), Fairies (Controller + TV), Menu sounds (Controller only), Stone of Agony (Controller only), Low health alarm (Controller only), Fishing (Controller only), Bottles (Controller only) | |
 | | Microphone | Off, Default, or each microphone by name | Default |
 | | Microphone gain | Software input level, 0–400%; applies to new samples without changing system volume | 100% |
 | | Test microphone | Start/stop capture; live levels appear in the help box for Test microphone and Microphone gain | Stopped |
@@ -125,6 +134,7 @@ after a restart, only on some GPUs or builds, only while HDR is on, or set for y
 | | FPS counter size | Auto, Small, Medium, Large | Auto |
 | | FPS counter details | Opens the FPS counter details page: Version and hardware at every level (Off, On; Off), then a line each of the Dev level (VRAM, Textures, Draws, Dispatches, Render passes, Draws skipped, Texture uploads, Pipelines built, GPU slot waits, Queue submits, Write-backs) and the footer's CPU and GPU lines and its render lines: the resolution the 3D is drawn at and what upscales it (Off, On; On each) | Version and hardware off, every line on |
 | | Menu size | Small, Medium, Large | Medium |
+| | Menu theme | Modern dark, Classic (the game's own tan and gold); the menu, the FPS counter and the start-up screen | Modern dark |
 | | Game speed | Per frame, Real time | Real time |
 | | Field of view | 50% to 150%, in steps of 5; applies immediately during gameplay | 100% (original) |
 | | Text speed | Normal, 2x, 4x, Instant | Normal |
@@ -155,7 +165,7 @@ after a restart, only on some GPUs or builds, only while HDR is on, or set for y
 | | Motion | Opens the Motion page: Motion controls (Off, On; On), Motion sensitivity X (10% to 600%) and Y (10% to 300%, in steps of 10; 100%), Invert motion X and Y (Off, On; Off), Motion deadzone (Low, Standard, High; Standard) | |
 | | Walk mode | Hold, Toggle | Hold |
 | | Walk speed | 15% to 90%, in steps of 5 | 45% |
-| | Sprint | Off, On (by default, Link runs while you move and hold <kbd>Shift</kbd> or the left stick pressed in, without rolling; the Controls page's Toggle cell changes this to a press; turning Sprint on moves Shift and the left stick's press to Sprint) | Off |
+| | Sprint | Off, On (a press of <kbd>Shift</kbd> or the left stick pressed in makes Link run, without rolling, until he stops or does something else; the Controls page's Toggle cell, on by default, turns off to sprint only while you hold it; turning Sprint on moves Shift and the left stick's press to Sprint) | Off |
 | | Controls | Opens the Controls page | |
 | | Menu shortcut | Insert or F1; F1 only; Insert, F1 or Esc | Insert, F1 or Esc |
 | | Controller menu button | None, Home, Back left (GL), Back right (GR) | Home |
@@ -178,6 +188,9 @@ after a restart, only on some GPUs or builds, only while HDR is on, or set for y
 | | Developer: Intel shader compiles | Auto, Side by side, One at a time (after a restart; Intel graphics on Windows only) | Auto |
 | | Developer: Intel quick compute builds | Off, On (changes at once; Intel graphics on Windows only) | On |
 | | Developer: Set up for a weak laptop | Sets the rows for integrated graphics with 4 CPU threads or fewer (shown on integrated graphics only) | |
+| | Input recording: Record input | Records your input from Link's next update until you press it again: the controller, motion, the mouse camera, and the Debug tools' teleports and switches. The file goes in your folder, `recordings/`. For tests and bug reports | |
+| | Input recording: Play recording | Opens a page: Stop playback while one plays, Last recording, then your recordings, newest first. Link is taken to a recording's age and map and put where it started; your controller does nothing for the game until it ends or you stop it, and the menu turns compact so you can watch | |
+| | Input recording: Drift correction | Off, Every update, Every second, Every 5 s: how often a replay puts Link and the camera back on the recording while they are within 1 m of it | Every update |
 
 For a live preview while adjusting Custom HUD placement, use the compact menu. Right Shift switches to it by default.
 
@@ -196,6 +209,13 @@ helper asks you to.
   Shadow resolution for a card with that much memory. It leaves the Upscaler and Frame generation as you chose them:
   with DLSS, FSR 3.1 or FSR 4, the preset's resolution becomes their nearest mode. Changing most other rows yourself
   sets it to Custom.
+- **Simulated turf** controls the large-scale, flowing turf made by an area's fluid/turf simulation and keeps
+  a separate profile for each visited area. Leave **Use global multipliers** off to edit that area's Fade start, Turf
+  density, Minimum blades and Far power directly; turn it on to scale every area's installed values instead. **Reset
+  current area** removes only the current area's edits. Setting Fade start and Minimum blades to 0 disables its simulated
+  turf for lower-end systems; flowers, shrubs and the short decorative blades controlled by **Grass distance** can remain.
+  The renderer measures the resulting turf-list demand and grows its record capacity with headroom when an area needs
+  more than the game's own lists hold; sustained lower demand releases that extra capacity, down to the game's own size.
 - **Auto (this PC)** chooses for the PC it runs on: the memory tier from the card's video memory (Minimum on an
   integrated GPU, a Steam Deck or a card without mesh shaders), DLSS on an NVIDIA RTX card or FSR 4 on an AMD RDNA 4 card (RX 9000)
   where the build has them. In the first minute of play it lowers the Render resolution a step while frames are missed
@@ -207,6 +227,8 @@ helper asks you to.
   window, and **Sharpness** sharpens it. For the sharpest picture, set the Output resolution to your screen's size: the
   filter row then shows "Not needed (window = output)". NVIDIA DLSS, AMD FSR 4 and Intel XeSS need files of their
   makers' ([optional upscalers](advanced.md#optional-upscalers)); AMD FSR 3.1 is in every build.
+  For a non-AI alternative to the game's own upscaler, choose **Off** on the Upscaler row and select a smaller Render
+  resolution. This stretches the picture with a linear filter; its appearance and performance differ from the game's network.
 - **Aspect ratio** lists the shapes of your screen's resolutions, your monitor's own marked "(monitor's)", and **Output
   resolution** that shape's sizes, your screen's own marked "(native)". A size larger than your screen is drawn at that
   size and scaled down. For a size the menu doesn't offer, type it in **Custom output size** (`<width>x<height>`, each
@@ -232,6 +254,11 @@ helper asks you to.
   to 6 GB, High at 8 GB, Highest from 12 GB). On Highest the nearest shadows shimmer less while the camera turns or
   Link walks: the map near Link stays put in the world instead of following the view. The steady fit is a little coarser
   than the game's own fit standing still, so below Highest the game's fit is kept ([developer switches](../dev/reference/switches.md)).
+- **Grass distance** sets how far the short grass blades reach: the starting forest's tufts and the moss on its stones. The game
+  picks patches within 22 m of Link and thins blades by distance from the camera, from 12 m to about 20 m. 2x, 3x and 4x
+  extend their radius and fades by that factor. Game's, the default, keeps the console's reach. The change applies at once.
+  This row does not change the large-scale simulated turf controlled by **Simulated turf**. Saved as `grass_distance`;
+  `RX_VK_GRASS_DISTANCE=<n>` (1 to 8) overrides the row for one run.
 - **GPU device** matters on a PC with more than one graphics card: Auto prefers a dedicated one. The card you choose is
   remembered as that card, not its place in the list.
 - **Threaded rendering:** On draws the picture on threads of its own (a render thread and a recorder thread) while the
@@ -241,7 +268,8 @@ helper asks you to.
 - **Robust buffers** drops a read past a buffer's end instead of stopping the GPU: Auto is on, on every card.
   **ASTC as RGBA8** is the [AMD texture workaround](common-issues.md#amd-blocky-textures-solid-rectangles-in-the-sky-or-dark-courtyard-surfaces).
   **Intel shader compiles** (Intel graphics on Windows): One at a time is the safe choice; Side by side builds faster
-  on many cores but can crash in Intel's driver. Auto is side by side on the Arc B-series with driver 101.9154 or newer.
+  on many cores but can crash in Intel's driver. Auto is side by side on the Arc B-series with driver 101.9154 or newer,
+  and for the shader preparation's graphics pipelines on every Intel GPU with driver 101.9175 or newer.
 - **FPS counter** has five levels: **FPS**; **Frame time** (with the 1% low, green at the cap's rate, amber under it,
   red under two thirds of it); **Graph** (the last 4 seconds, red marks over frames that took twice the cap's time);
   **Breakdown** (where each frame's time went: the game, the renderer, the waits); **Dev** (the renderer's own numbers,
@@ -257,6 +285,19 @@ helper asks you to.
 - **Speaker layout:** Auto is 5.1 when the output device has 5.1 speakers, else stereo. Mono puts both channels in both
   ears. **Microphone** is what the game hears when its own microphone option is on; **Test microphone**
   shows its level.
+- **Controller speaker** (a page on the Audio tab) plays chosen kinds of the game's sounds on a DualSense's own speaker:
+  Navi's voice and her flight, Z-targeting, the ocarina, pick-ups, items, fairies, the menus' sounds, the Stone of Agony,
+  the low-health alarm, fishing and bottles, each Off, Controller only (no longer on the TV) or Controller + TV, with a
+  volume for the speaker. **Controller sync** lines the two up: below 0 the TV's copy of the Controller + TV sounds waits
+  for a controller that plays later, above 0 the controller waits for a TV that plays later. With headphones in the
+  controller's jack, **Headphones on the controller** decides: All sound (as on the console) plays the whole game on them
+  and the TV is silent, Controller sounds sends them only what would play on the speaker, Off leaves them out; they have
+  their own volume. While an ocarina sound plays on the speaker the vibration is at half, as the motors would shake it into
+  crackling. With **DualSense HD Haptics** on, its taps play on the speaker together with these sounds; off, the speaker
+  plays these sounds alone. On Windows, the controller must be on a USB cable and Windows must identify its sound card as
+  belonging to it. The speaker is unavailable when the two cannot be matched, including on Linux for now; the vibration
+  plays as before there (a wired DualSense's voice coils included). Its sound card is not there over Bluetooth. The sounds are told apart by the archives of your own copy of the game, read at
+  the start.
 - **Mouse camera:** Native turns the camera with the mouse one to one, as in a PC game; As the stick uses the mouse in
   the right stick's place (<kbd>-</kbd> and <kbd>=</kbd> change the sensitivity in game); Off leaves the mouse out.
   **Disable camera centering** stops the game turning the camera toward your movement.
@@ -272,11 +313,17 @@ helper asks you to.
   pads in Switch mode, DualSense and DualShock 4. Set the pad down for a second if the aim creeps.
 - **Walk mode** and **Walk speed:** while the Walk key is held (<kbd>Caps Lock</kbd> unless you change it), the movement
   keys tilt the stick only Walk speed of the way. With Toggle, one press walks and the next runs.
-- **Sprint** (Controls tab, off by default): Link runs the game's own run, the one after a roll while A stays held,
-  without the roll. By default, hold <kbd>Shift</kbd> while you move, or on a controller hold the left stick pressed in; let go and
-  he moves as before. With Sprint On, its **Toggle** cell on the Controls page instead starts and stops it with a press.
-  He runs past people, signs and pots without talking, reading or picking up; tap A to roll or
-  act as usual. Sprint is disabled while the instrument is waiting for a note. Turning the row on moves <kbd>Shift</kbd> from B
+- **Sprint** (Controls tab, off by default): Link runs the game's own run, the one after a roll, without the roll.
+  By default (its **Toggle** cell on the Controls page on), press <kbd>Shift</kbd>, or on a controller press the left
+  stick in, and run: he sprints until he stops (a few frames standing still, or a second and a half after a press made
+  standing still, to start moving), or until he attacks, targets with ZL, uses an item, talks, swims, climbs or rides, or
+  you press it again. A roll, a jump or a turn, a U-turn too, keeps it. Opening Insert or the game's pause, or
+  switching to another window, does not end it: back in the game, he has the same second and a half to move on. With
+  the Toggle cell off, hold <kbd>Shift</kbd> or the left stick pressed in while you move instead; let go and he moves as
+  before.
+  Sprint never presses A: he runs past people, signs and pots without talking, reading or picking up, and A rolls or acts
+  as usual, sprinting or not. In a conversation or a cutscene the left stick's press is the game's again (it hides the
+  text box) and starts no sprint. Sprint is disabled while the instrument is waiting for a note. Turning the row on moves <kbd>Shift</kbd> from B
   to Sprint (B goes to <kbd>V</kbd>, when no control has V) and the left stick's press from LS to Sprint; turning it off
   puts them back. Controls you rebound yourself are left alone, and the Controls page's **Sprint** line rebinds it.
 
@@ -313,9 +360,16 @@ over any gameplay action on the same key or button.
 
 **Change a binding** on the Controls tab's **Controls** page: choose a row and a column (Gamepad or Keyboard), press
 <kbd>Enter</kbd> (or the bottom face button), then the new button or key. <kbd>Esc</kbd> cancels, <kbd>Delete</kbd>
-clears it, and **Reset to defaults** puts them all back. A gamepad button taken from another Switch button swaps with
-it. The **Toggle** column makes a Switch button stay held from one press to the next, and Sprint run from one press to
-the next instead of while held, when the Controls tab's Sprint setting is On. The five note rows (the
+clears it. With a controller, use the face button shown next to **Clear**. Use the curved arrow at the end of a row
+to restore that control's default gamepad and keyboard
+bindings and its Toggle's default (on for Sprint, off for the buttons). The arrow is disabled when the row already
+matches its defaults. Up and Down skip
+unavailable Toggle cells and reset buttons. If another control already uses a required input, free it
+first. **Reset to defaults** at the bottom
+restores all controls together. Both resets ask for confirmation. If a new binding is already in use, the menu names
+the input and the affected control. Confirm to remove the old assignment and apply the new one. The **Toggle** column
+makes a Switch button stay held from one press to the next (off by default), and Sprint run from a press until
+Link stops or the next press instead of while held (on by default), when the Controls tab's Sprint setting is On. The five note rows (the
 instrument's notes) are unset until you bind them to inputs of your own.
 
 **Mouse in the game's menus (Windows):** the title screen, the pause menu, the map and the save dialogs free the mouse.
@@ -359,7 +413,7 @@ keys only, the left stick's and the camera's directions and walking: `move_up` `
 `cam_up` `cam_down` `cam_left` `cam_right` `walk`; and the five notes, which also take a `pad_` line:
 `note_l` `note_r` `note_a` `note_y` `note_x`; and `sprint`, which takes both lines (none by default; the Sprint row
 gives it Shift and the left stick's press). A button the file leaves out keeps its default. `toggle_<button>=1` turns
-that button's Toggle on (not for `plus`, `minus`, the stick directions, `walk` or the notes; `toggle_sprint=1` for Sprint).
+that button's Toggle on (not for `plus`, `minus`, the stick directions, `walk` or the notes; `toggle_sprint=0` holds Sprint instead, on by default).
 
 </details>
 

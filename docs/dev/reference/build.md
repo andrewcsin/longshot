@@ -46,7 +46,7 @@ Read by the build, not the game, so they are not in `switches.def`.
 
 | Switch | What it does |
 |---|---|
-| `LONGSHOT_JOBS=<n>` (or `--jobs`) | Compilers at once. Default: one per CPU thread but one, each started when memory holds it ([below](#the-compiler-memory-gate); `LONGSHOT_MEM_GATE=0` turns that off) |
+| `LONGSHOT_JOBS=<n>` (or `--jobs`) | Compilers at once. Default: one per CPU thread but one, each started when memory holds it ([below](#the-compiler-memory-gate); `LONGSHOT_MEM_GATE=0` turns that off). Given (not 0), it is also the most workers of every other step `make_game.py` runs side by side: the lift's processes and its discovery, the prompts' faces, and the shader preparation, started on that many CPUs (`nx2/build_jobs.py`). Not given: each step keeps its own count |
 | `LONGSHOT_MEM_LIMIT_GB=<n>` | Memory the compilers may reserve together, whatever is free now |
 | `LONGSHOT_LIFT_JOBS=<n>` | Processes that write the lifted C |
 | `LONGSHOT_KEEP_BUILD_FILES=1` | Keep the lifted C and objects after a build |
@@ -75,6 +75,7 @@ Read by the build, not the game, so they are not in `switches.def`.
 | `A64_FASTFP_STORES=0`, `A64_FASTFP_VMOVES=0` | Fast float regions (`nx2/fastfp.py`) stop at a guest store, or at a vector move or shuffle (`nx2/fastvec.py`'s `a64_vld16`, `a64_vdup`, `A64_EXT16`, `A64_EXT8`, `a64_tbl1`), as before. Both on by default: a region may hold stores but no load after one, and its fast copy keeps their addresses and values and stores them, in order, once its MXCSR check passed (its exact copy is unchanged). Lift-time switches: they change the lift key |
 | `A64_VECFP=0` or a list of `elem`, `vec`, `minmax`, `fcvt` | The SSE fast paths for the float forms the translator otherwise does lane by lane (`nx2/vecfp.py`); each keeps a result only where it is provably Arm's, else the instruction's own C runs. All on by default; `0` lifts exactly as without them. A lift-time switch: it changes the lift key |
 | `A64_FPXKEEP=0` | Without `nx2/fpxkeep.py`: float ops with a NaN or infinite operand, and multiply-adds that cancel exactly, go to the software bodies as before. On by default: inside the float gate (round to nearest, DN = 0, IXC set) their exact results are kept from the operands' bits; invalid ones (inf - inf, inf * 0) still take the bodies, and a binary64 multiply-add that cancels is kept only with a host FMA. A lift-time switch: it changes the lift key |
+| `A64_SUB_V=0` | A flag-setting subtraction's V (SUBS, CMP, CCMP) written as the result's sign xor (a < b, signed), which is the same bit, so that the compiler folds the signed conditions (LT, GE, GT, LE: N against V) to one host compare (`nx2/cmpflags.py`). On by default; `0` lifts exactly as without it. A lift-time switch: it changes the lift key |
 
 ## The compiler memory gate
 

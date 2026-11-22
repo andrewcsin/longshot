@@ -30,10 +30,10 @@ Each is a runtime switch where it can be, so the game's own path stays reachable
   (f_80797240) asks the Compaction thread for a round whenever none runs (its flag bit 1, always set), and each texture a
   round moved is made again; hos_oot_tex_compact_due says whether it may ask now (HOS_TEX_COMPACT_MS: once a second as
   shipped, 0 at every frame, the game's own). The round itself is untouched.
-- Sprint without the press (host/nn_hid.c sprint_step): the controllers' update works out "pressed this frame" as held now and
-  not held before, and stores it with "released" at +8 (f_8038a220: the four the game plays with; f_834a3680: the menus').
-  While Sprint is the one holding A, hos_sprint_press_mask (A's bit) is cleared from "pressed": the game sees A held, its
-  run, and never pressed, so no roll and no talk, open or pick up. 0 otherwise: the game's own presses.
+- Sprint (host/oot_sprint.c): two places load Link's input flags, whose bit 4 is the dash input, the game's own run after a
+  roll: his movement update (f_804caa80, at 0x804ce798, for the sprint's start and keep tests) and his stance and camera
+  update (f_80c225d0, at 0x80c27f3c). A call right after each load (hos_sprint_link, hos_sprint_stance) ORs the bit in
+  while Sprint runs. A and the game's buttons are left alone.
 - Ocarina note controls: the note-wait action's start (f_828a9190) and tick (f_828a9280) report the wait to the host (hos_oc_wait, hos_oc_beat), which swaps the five notes for its own controls (host/nn_hid.c); a tick whose gates refuse reports no wait, so a dialogue keeps its buttons.
 - The neighbouring map the OptimizeChangeBank thread preloads, kept while the game's choice only flickers
   (host/oot_ocb_hold.h): the preload manager's update (f_832b9880) picks one of the map's neighbours each frame and a
@@ -788,6 +788,25 @@ DRIVE_READ = ("    c->x[%d]=recomp_load64(c,c->x[20] + 240);\n"
 DRIVE_CALL = ("    hos_oot_drive_target(c->x[20], c->x[%d], " + SOUND_SLOT + " + 2192);"
               "   /* (nx2/oot_patches.py: Link's driven body follows its target above 60 fps) */\n")
 DRIVE_DECL = "extern void hos_oot_drive_target(uint64_t controller, uint64_t body, uint64_t slot);\n"
+# A jump's takeoff speed (f_80b97d10: sqrt(2 g h) - g dt / 2 along the character's up, written to the vector its caller gave in x2,
+# kept in x19): on a backflip Link's body gets it for one physics update, so above 60 fps his hop was lower (one shorter step of
+# it) and a backflip down a slope took off twice. After its last store, hos_oot_jump_speed(the vector) keeps the speed for the
+# takeoff's velocity (TAKEOFF_VELOCITY_* below; host/oot_high_fps.h oot_takeoff_rest_speed). x19 is c->x[19] where the lift
+# keeps the function as the edits expect, x19_ in a lift with register locals.
+TAKEOFF_HEAD = "void f_80b97d10(Ctx *__restrict A64_NOESC c) {\n"
+TAKEOFF_STORE = "    {{ {{ uint64_t _v=0; memcpy(&_v,&c->vreg[2][0],4); recomp_store32(c,({x}+8ULL),_v); }} }}\n"
+TAKEOFF_X19 = ("c->x[19]", "x19_")
+TAKEOFF_CALL = "    hos_oot_jump_speed({x});   /* (nx2/oot_patches.py: a jump's takeoff above 60 fps) */\n"
+TAKEOFF_DECL = "extern void hos_oot_jump_speed(uint64_t vec);\n"
+# The takeoff's velocity: f_804f5030 hands Havok a body's velocity with the world's set-velocity call (its vtable +0x190, at
+# 0x804f6694: x1 the body's id, x2 the linear velocity it reads, x19 the body's object), Link's takeoff speed on the takeoff's
+# update. hos_oot_takeoff_velocity(the object, the velocity, the game's time object's slot) before the call gives a body the rest
+# of a 60 fps takeoff step's rise on the next update when the game asks no vertical speed there (a backflip), above a 60 cap.
+# f_804f5030 is kept as the edits expect (DRIVE_HEAD), so the call is written one way.
+TAKEOFF_VELOCITY_SITE = "{ uint64_t _t = c->x[8]; c->x[30] = 0x804f6698ULL; A64_ICALL(c, _t); }\n"
+TAKEOFF_VELOCITY_CALL = ("    hos_oot_takeoff_velocity(c->x[19], c->x[2], " + SOUND_SLOT + " + 2192);"
+                         "   /* (nx2/oot_patches.py: a jump's takeoff above 60 fps) */\n")
+TAKEOFF_VELOCITY_DECL = "extern void hos_oot_takeoff_velocity(uint64_t object, uint64_t velocity, uint64_t slot);\n"
 
 # Below 60 fps, Havok cloth (Link's cap, romfs Phive/Cloth): the simulate operator's per-frame setup, f_81b3aa48, loads its step
 # context's time (x22 + 8) and stores it with a substep's (+44, +48 of its frame data). The time is a 60th whatever the frame, so the
@@ -1182,6 +1201,46 @@ def patch_drive_target(s):
     return s, done
 
 
+def patch_jump_speed(s):
+    """A jump's takeoff speed to the host after f_80b97d10's last store: (s, 1) when f_80b97d10 is in s with it (made now or
+    before), (s, 0) when it is not here or its store of the vector's last part is not found once, as written"""
+    at = _function(s, TAKEOFF_HEAD)
+    if at is None:
+        return s, 0
+    head, end = at
+    body = s[head:end]
+    for x in TAKEOFF_X19:
+        store = TAKEOFF_STORE.format(x=x)
+        made = store + TAKEOFF_CALL.format(x=x)
+        if body.count(made) == 1:
+            return s, 1
+        if body.count(store) != 1:
+            continue
+        s = s[:head] + body.replace(store, made, 1) + s[end:]
+        if TAKEOFF_DECL not in s:
+            s = s.replace('#include "a64.h"\n', '#include "a64.h"\n' + TAKEOFF_DECL, 1)
+        return s, 1
+    return s, 0
+
+
+def patch_takeoff_velocity(s):
+    """A body's velocity through the host before f_804f5030's set-velocity call: (s, 1) when f_804f5030 is in s with it (made now
+    or before), (s, 0) when it is not here or the call is not found once, as written"""
+    at = _function(s, DRIVE_HEAD)
+    if at is None:
+        return s, 0
+    head, end = at
+    body = s[head:end]
+    if body.count(TAKEOFF_VELOCITY_CALL + TAKEOFF_VELOCITY_SITE) == 1:
+        return s, 1
+    if body.count(TAKEOFF_VELOCITY_SITE) != 1 or TAKEOFF_VELOCITY_CALL in body:
+        return s, 0
+    s = s[:head] + body.replace(TAKEOFF_VELOCITY_SITE, TAKEOFF_VELOCITY_CALL + TAKEOFF_VELOCITY_SITE, 1) + s[end:]
+    if TAKEOFF_VELOCITY_DECL not in s:
+        s = s.replace('#include "a64.h"\n', '#include "a64.h"\n' + TAKEOFF_VELOCITY_DECL, 1)
+    return s, 1
+
+
 def patch_floor_carry(s):
     """The floor carry's slow-time test through the host in the three modules: (s, how many of them are in s with it, made
     now or before); a module whose test and branch are not found once, as written, is left as it is"""
@@ -1543,38 +1602,55 @@ def patch_ocarina_wait(s):
     return s
 
 
-# (the controllers' update: f_8038a220, the game's four; f_834a3680, the menus' one. Each computes "pressed" (x9: held now
-# x8 and not before) and "released" (x8: before and not now), then stores the two at +8. The before is x28 in the one and
-# x21 in the other; the pair is once in each function. The mask goes in after the pair, before the store, however a later
-# pass spells the store)
-SPRINT_DECL = "extern volatile uint32_t hos_sprint_press_mask;\n"
-SPRINT_HEADS = ("void f_8038a220(Ctx *__restrict A64_NOESC c) {", "void f_834a3680(Ctx *__restrict A64_NOESC c) {")
-SPRINT_PAIR = ("    { uint64_t _r = (c->x[8] & ~((uint64_t)(uint32_t)(((uint32_t)(c->x[%d])) << 0))); _r &= 0xFFFFFFFFULL; c->x[9] = _r; }\n"
-               "    { uint64_t _r = (c->x[%d] & ~((uint64_t)(uint32_t)(((uint32_t)(c->x[8])) << 0))); _r &= 0xFFFFFFFFULL; c->x[8] = _r; }\n")
-SPRINT_MASK = "    c->x[9] &= ~(uint64_t)hos_sprint_press_mask;   /* (nx2/oot_patches.py: Sprint's A held, never pressed) */\n"
+# Sprint (host/oot_sprint.c): two places load Link's input flags, whose bit 4 is the dash input that makes him sprint.
+# Link's movement update, f_804caa80, loads them into x10 at 0x804ce798 for the sprint's start and keep tests; the stance
+# and camera update, f_80c225d0, loads their low byte into x8 at 0x80c27f3c. Link is in x19 at both. A call right after
+# each load ORs the bit in while Sprint runs.
+SPRINT_LINK_HEAD = "void f_804caa80(Ctx *__restrict A64_NOESC c) {\n"
+# Match the loads and their surrounding landmarks as patterns, not excerpts from lifted game code.
+# The named group ends at the instruction whose result the host hook changes.
+_SPRINT_LOAD = r"c->x\[%d\]\s*=\s*recomp_load%d\(c,\s*c->x\[%d\]\s*\+\s*%d\);\s*"
+SPRINT_LINK_AT = (r"L_804ce790:;\s*" + _SPRINT_LOAD % (10, 64, 19, 80) +
+                  _SPRINT_LOAD % (9, 32, 19, 44) +
+                  r"(?P<site>" + _SPRINT_LOAD % (10, 64, 10, 0) + r")")
+SPRINT_LINK_CALL = "    hos_sprint_link(c);   /* (nx2/oot_patches.py: Sprint) */\n"
+SPRINT_STANCE_HEAD = "void f_80c225d0(Ctx *__restrict A64_NOESC c) {\n"
+SPRINT_STANCE_AT = (_SPRINT_LOAD % (8, 64, 19, 80) +
+                    r"(?P<site>" + _SPRINT_LOAD % (8, 8, 8, 0) + r")" +
+                    r"if\s*\(\(\(c->x\[8\]\s*>>\s*4\)\s*&\s*1\)\)\s*\{\s*goto\s+L_80c27f54;\s*\}")
+SPRINT_STANCE_CALL = "    hos_sprint_stance(c);   /* (nx2/oot_patches.py: Sprint) */\n"
+SPRINT_DECL = "extern void hos_sprint_link(Ctx *c);\nextern void hos_sprint_stance(Ctx *c);\n"
 
 
-def patch_sprint_press(s):
-    """Sprint's A without its press, in the controllers' update: (s, the functions patched, made now or before)"""
-    found, out = 0, s
-    for head in SPRINT_HEADS:
-        at = out.find(head)
-        if at < 0:
-            continue
-        end = out.find("\n}\n", at + len(head))   # (the function's own closing brace: what follows it is never read)
-        end = end + 1 if end >= 0 else len(out)
-        body = out[at:end]
-        if SPRINT_MASK in body:
-            found += 1
-            continue
-        pairs = [SPRINT_PAIR % (r, r) for r in (28, 21) if body.count(SPRINT_PAIR % (r, r)) == 1]
-        if len(pairs) != 1:
-            continue
-        out = out[:at] + body.replace(pairs[0], pairs[0] + SPRINT_MASK, 1) + out[end:]
-        found += 1
-    if found and SPRINT_DECL not in out:
-        out = out.replace('#include "a64.h"\n', '#include "a64.h"\n' + SPRINT_DECL, 1)
-    return out, found
+def _sprint_hook(source, head, pattern, call):
+    """Put call after the unique matching site in the function, or leave differing code alone."""
+    start = source.find(head)
+    if start < 0:
+        return source, 0
+    end = source.find("\nvoid f_", start + len(head))
+    end = end if end >= 0 else len(source)
+    body = source[start:end]
+    if call in body:
+        return source, 1
+    matches = list(re.finditer(pattern, body))
+    if len(matches) != 1:
+        return source, 0
+    at = matches[0].end("site")
+    body = body[:at] + call + body[at:]
+    source = source[:start] + body + source[end:]
+    if SPRINT_DECL not in source:
+        source = source.replace('#include "a64.h"\n', '#include "a64.h"\n' + SPRINT_DECL, 1)
+    return source, 1
+
+
+def patch_sprint_link(source):
+    """f_804caa80 calls hos_sprint_link right after it loads Link's input flags into x10 (0x804ce798): (source, found)"""
+    return _sprint_hook(source, SPRINT_LINK_HEAD, SPRINT_LINK_AT, SPRINT_LINK_CALL)
+
+
+def patch_sprint_stance(source):
+    """f_80c225d0 calls hos_sprint_stance right after it loads the flags' low byte into x8 (0x80c27f3c): (source, found)"""
+    return _sprint_hook(source, SPRINT_STANCE_HEAD, SPRINT_STANCE_AT, SPRINT_STANCE_CALL)
 
 
 def patch_file(s, name, protect_hearts=False):
@@ -1656,11 +1732,12 @@ def patch_file(s, name, protect_hearts=False):
             lines.append("oot_patches: the ocarina note wait in " + name)
         out = ocw
     if protect_hearts:   # (the supported build's functions)
-        sprint, n = patch_sprint_press(out)
-        counts["sprint press"] += n
-        if sprint != out:
-            lines.append("oot_patches: Sprint's A without its press at %d function(s) in %s" % (n, name))
-        out = sprint
+        for what, patch in (("sprint link", patch_sprint_link), ("sprint stance", patch_sprint_stance)):
+            sprint, n = patch(out)
+            counts[what] += n
+            if sprint != out:
+                lines.append("oot_patches: Sprint's %s site in %s" % (what.split()[1], name))
+            out = sprint
     out, n = fixed_scale(out)
     if n:
         counts["fixed path's scale"] += 1
@@ -1811,6 +1888,16 @@ def patch_file(s, name, protect_hearts=False):
     if drive != out:
         lines.append("oot_patches: Link's driven body's target above 60 fps in " + name)
     out = drive
+    jump, found = patch_jump_speed(out)
+    counts["jump takeoff"] += found
+    if jump != out:
+        lines.append("oot_patches: a jump's takeoff speed above 60 fps in " + name)
+    out = jump
+    velocity, found = patch_takeoff_velocity(out)
+    counts["takeoff velocity"] += found
+    if velocity != out:
+        lines.append("oot_patches: a jump's takeoff velocity above 60 fps in " + name)
+    out = velocity
     cue, found = patch_song_cue(out)
     counts["song note flag"] += found
     if cue != out:
@@ -1876,6 +1963,10 @@ def report(paths, counts, protect_hearts=False):
         print("oot_patches: WARNING: a moving floor's carry was found at %d of %d places" % (total["floor carry"], len(FLOOR_SITES)))
     if total["driven target"] != len(DRIVE_REGS):   # (without them, above 60 fps Link's pull-up onto a ledge falls short)
         print("oot_patches: WARNING: the driven body's target was found at %d of %d places" % (total["driven target"], len(DRIVE_REGS)))
+    if total["jump takeoff"] != 1:   # (without it, above 60 fps Link's jumps hop lower and a backflip down a slope takes off twice)
+        print("oot_patches: WARNING: a jump's takeoff speed was found %d times, not once" % total["jump takeoff"])
+    if total["takeoff velocity"] != 1:   # (without it the takeoff speed is kept and not used: the hop is the game's)
+        print("oot_patches: WARNING: the set-velocity call for a jump's takeoff was found %d times, not once" % total["takeoff velocity"])
     if total["cloth time"] != 1:   # (without it, below 60 fps Link's cap and the other cloth run slow: they swing out and settle slowly)
         print("oot_patches: WARNING: the cloth's time was found %d times, not once" % total["cloth time"])
     if total["cloth solve"] != 1:   # (without it, above 60 fps with HOS_FPS_CLOTH_60=1 the cloth is still solved every frame)
@@ -1888,9 +1979,9 @@ def report(paths, counts, protect_hearts=False):
             print("oot_patches: WARNING: the %s was found %d times" % (what, n))
     if protect_hearts and speed_hooks != len(SPEED_PLACES):
         print("oot_patches: WARNING: the movement speed's places were found %d times, not %d" % (speed_hooks, len(SPEED_PLACES)))
-    if protect_hearts and total["sprint press"] != len(SPRINT_HEADS):   # (without it Sprint's A rolls and acts as a press)
-        print("oot_patches: WARNING: the controllers' press was found in %d of %d functions (Sprint's A is a press there)"
-              % (total["sprint press"], len(SPRINT_HEADS)))
+    if protect_hearts and (total["sprint link"], total["sprint stance"]) != (1, 1):   # (without them Sprint does nothing)
+        print("oot_patches: WARNING: Sprint's sites were found %d and %d times of 1 each (movement, stance): Sprint does "
+              "nothing" % (total["sprint link"], total["sprint stance"]))
     if protect_hearts and total["opening skip"] != 3:
         print("oot_patches: WARNING: the opening skip was found at %d of 3 functions" % total["opening skip"])
     if protect_hearts and camera_speed != len(CAMERA_SPEED_HEADS):

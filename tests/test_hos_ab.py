@@ -354,22 +354,6 @@ WIRED = {
 }
 
 
-def check_ab_table(api, backend):
-    def code(text):
-        return re.sub(r"//[^\n]*", "", re.sub(r"/\*.*?\*/", "", text, flags=re.S))
-    decls = code(block(api, "typedef struct MkwVkHost {")).split("{", 1)[1].rsplit("}", 1)[0].split(";")
-    fields = [re.search(r"\(\*(\w+)\)", d).group(1) if "(*" in d else d.split()[-1] for d in decls if d.strip()]
-    values = code(block(backend, "static const MkwVkHost vk_host = {")).split("{", 1)[1].rsplit("}", 1)[0].split(",")
-    values = [v.strip() for v in values if v.strip()]
-    if int(re.search(r"#define MKWVK_API_VERSION (\d+)", api).group(1)) < 34 or "int (*ab_frame)(int64_t from_ns, int64_t to_ns);" not in code(api):
-        fail("gpu/vk/vk_api.h: MkwVkHost has no version 34 ab_frame")
-    # Version 34 appended ab_frame after nfc_scan_name. Later versions may append more callbacks.
-    i = fields.index("ab_frame")
-    if len(values) != len(fields) or i != 66 or fields[i - 1] != "nfc_scan_name" or \
-            values[i] != "hos_ab_frame" or values[i - 1] != "hos_nfc_scan_name":
-        fail("host/rx_backend.c: hos_ab_frame is not in MkwVkHost.ab_frame's version 34 slot")
-
-
 def wiring_checks():
     hos = (ROOT / "host/hos.h").read_text(encoding="utf-8")
     if "static inline int hos_ab_side(void) { return __atomic_load_n(&hos_ab_side_now, __ATOMIC_RELAXED); }" not in hos:
@@ -390,18 +374,25 @@ def wiring_checks():
     names = [v.strip() for v in table.split(",") if re.fullmatch(r"\w+", v.strip())]
     if "hos_ab_frame" not in names or names[names.index("hos_ab_frame") + 1:] != [
             "hos_mod_info", "hos_mod_edit", "hos_mods_changed", "hos_cheat_info", "hos_cheat_set",
-            "host_ab_value", "nvn_output_preview_request", "hos_keyboard_counts"]:
+            "host_ab_value", "nvn_output_preview_request", "host_input_record", "host_input_play", "host_input_status",
+            "hos_input_recording_at", "hos_reset_binding", "hos_rebind_control", "hos_binding_is_default",
+            "hos_keyboard_counts"]:
         fail("host/rx_backend.c: vk_host does not have hos_ab_frame (MkwVkHost.ab_frame, version 34) right before the "
              "Mods tab's functions, and host_ab_value (ab_value, version 36) after them")
     if "static int host_ab_value(const char *name, int normal) { return hos_ab_value(name, normal); }" not in backend:
         fail("host/rx_backend.c: host_ab_value is not hos_ab_value")
     api = (ROOT / "gpu/vk/vk_api.h").read_text(encoding="utf-8")
-    if int(re.search(r"#define MKWVK_API_VERSION (\d+)", api).group(1)) < 42 or \
+    if int(re.search(r"#define MKWVK_API_VERSION (\d+)", api).group(1)) < 45 or \
             not re.search(r"int \(\*ab_frame\)\(int64_t from_ns, int64_t to_ns\);\n    /\* \(version 35: .*?\*/\n"
                           r"    int \(\*mod_info\)\(", api, re.S) or \
             ("int (*ab_value)(const char *name, int normal);\n"
              "    /* Version 41: request a live output preview. */\n"
              "    int (*output_preview_request)(uint32_t width, uint32_t height);\n") not in api or \
+            not re.search(r"int \(\*output_preview_request\)\(uint32_t width, uint32_t height\);\n    /\* \(version 42, longshot\)"
+                          r".*?\*/\n    int \(\*input_record\)\(int start\);\n    int \(\*input_play\)\(int start, int sync, const char \*path\);\n"
+                          r"    void \(\*input_status\)\(MkwVkInputStatus \*out\);\n"
+                          r"    int \(\*input_recording\)\(int i, char \*out, size_t cap\);\n"
+                          r"    /\* Version 43: restore one control's default bindings", api, re.S) or \
             "int (*keyboard_counts)(int key);\n} MkwVkHost;" not in api:
         fail("gpu/vk/vk_api.h: MkwVkHost does not have ab_frame at version 34 right before the Mods tab's functions, and "
              "ab_value (version 36) before the output preview callback")

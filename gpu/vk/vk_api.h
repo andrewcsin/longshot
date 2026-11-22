@@ -14,10 +14,19 @@
 extern "C" {
 #endif
 
-#define MKWVK_API_VERSION 42   /* (40: HOS_BIND_SPRINT_TOGGLE; 41: live output preview; 42: shared keyboard policy) */
+#define MKWVK_API_VERSION 45   /* (40: HOS_BIND_SPRINT_TOGGLE; 41: live output preview; 42: input recordings; 43: reset and rebind; 44: binding_is_default; 45: shared keyboard policy) */
 
 enum { OUTPUT_TRIAL_EXPIRED, OUTPUT_TRIAL_PREPARING, OUTPUT_TRIAL_READY, OUTPUT_TRIAL_ACTIVE, OUTPUT_TRIAL_SHOWN };
 enum { HOS_MONITOR_CURRENT = 1, HOS_MONITOR_PRIMARY = 2 };
+/* (version 42) what an input recording does now (MkwVkHost.input_status; host/input_movie.h's HosInputMovieStatus) */
+typedef struct MkwVkInputStatus {
+    int mode;   /* 0 nothing, 1 recording, 2 playing */
+    int started, held, diverged;
+    uint32_t frame, end, link_apart, syncs;
+    float largest;   /* metres: Link's largest correction */
+    char path[512];  /* the file recorded or played; with nothing, the last recording made ("" none) */
+    char why[128];   /* why the last playback was given up before its start ("" none) */
+} MkwVkInputStatus;
 typedef struct MkwVkMonitor {
     char id[512];             /* opaque persistent preference; never a runtime handle or list index */
     char name[256];           /* UTF-8 label, may collide: the UI also shows dimensions */
@@ -78,11 +87,11 @@ enum { HOS_OPT_HOLD_TOGGLE = 54 };
 enum { HOS_OPT_KEYBOARD = 99 };
 /* Audio output: 0 Auto, 1 Stereo, 2 5.1, 3 Mono. Only Mono averages final stereo output live. */
 enum { HOS_OPT_AUDIO_OUTPUT = 57 };
-/* (HOS_OPT_SPRINT, 97: the Controls tab's Sprint row, host/nn_hid.c sprint_step: 1 on, 0 Sprint's key and button do
+/* (HOS_OPT_SPRINT, 97: the Controls tab's Sprint row, host/oot_sprint.c: 1 on, 0 Sprint's key and button do
    nothing) */
 enum { HOS_OPT_SPRINT = 97 };
 /* (HOS_OPT_SPRINT_TOGGLE, 98: the Controls page's Toggle for Sprint, toggle_sprint=: 1, a press of Sprint's key or button
-   turns it on and the next turns it off (host/nn_hid.c sprint_toggle_step); 0, the default: Sprint while held) */
+   turns it on and the next or Link's state turns it off (host/oot_sprint.c); 0, the default: Sprint while held) */
 enum { HOS_OPT_SPRINT_TOGGLE = 98 };
 /* Damage taken: 0 Half, 1 Normal (unchanged), 2 Double, 3 Quadruple. */
 enum { HOS_OPT_DAMAGE_TAKEN = 55 };
@@ -122,6 +131,28 @@ enum { HOS_HUD_DEFAULT_PLACEMENT = 16 | (16 << 6) | (100 << 12) };
    its voice coils only, as before. host/pad_sdl.c reads it by its number each poll. The existing option callback: no new
    member. 93: 62 to 70, 80, 88 and 90 are taken by open pull requests */
 enum { HOS_OPT_DS_HD_HAPTICS = 93 };
+/* (HOS_OPT_WIDE_MENUS, 102: Graphics' Ultrawide menus, host/hos_wide_ui.c reads it at each present by its number: 3 is Extended,
+   the menus at their 16:9 size with their side panes at the screen's edges. The existing option callback: no new member.) */
+enum { HOS_OPT_WIDE_MENUS = 102, HOS_WIDE_MENUS_EXTENDED = 3 };
+/* (longshot) the Controller speaker page (host/pad_speaker.c), a block of its own from 140 (the numbers below are taken by
+   main or by open pull requests). HOS_OPT_PAD_SPEAKER_VOLUME, 140: its volume in percent; HOS_OPT_PAD_SPEAKER_CLASS + n,
+   141 to 149: where the n-th kind of sound plays, host/audio_source.h's classes from Navi's voice (class n + 1): 0 Off,
+   1 the controller only, 2 the controller and the TV */
+enum { HOS_OPT_PAD_SPEAKER_VOLUME = 140 };
+enum { HOS_OPT_PAD_SPEAKER_CLASS = 141 };
+/* (HOS_OPT_PAD_SPEAKER_CLASS2 + n, 150 to 152: the classes after the first nine, from the low-health alarm, as above) */
+enum { HOS_OPT_PAD_SPEAKER_CLASS2 = 150 };
+enum { HOS_PAD_SPEAKER_CLASS_OPTIONS = 12 };   /* (141 to 152) */
+/* the option of the n-th class's row, n from 0 (Navi's voice) */
+#define HOS_OPT_PAD_SPEAKER_OF(n) ((n) < 9 ? HOS_OPT_PAD_SPEAKER_CLASS + (n) : HOS_OPT_PAD_SPEAKER_CLASS2 + (n) - 9)
+/* (HOS_OPT_PAD_SPEAKER_SYNC, 153: the Controller speaker page's Controller sync, -100 to 150 ms: above 0 the pad's sound
+   held back by that much more, for a TV that plays later than the pad; below 0 the TV's copy of the Controller + TV
+   sounds held back instead, for a pad that plays later than the TV. host/pad_speaker.c, host/nn_audio.c) */
+enum { HOS_OPT_PAD_SPEAKER_SYNC = 153 };
+/* (HOS_OPT_PAD_SPEAKER_HEADPHONES, 154: Headphones on the controller, 0 Off, 1 the controller's sounds, 2 all sound;
+   HOS_OPT_PAD_SPEAKER_HEADPHONE_VOLUME, 155: their volume in percent. host/pad_speaker.c) */
+enum { HOS_OPT_PAD_SPEAKER_HEADPHONES = 154 };
+enum { HOS_OPT_PAD_SPEAKER_HEADPHONE_VOLUME = 155 };
 
 /* (longshot) the controls' names (host/nn_hid.c, host/pad_sdl.c, the pad_ and key_ lines of longshot_options.ini):
    the Switch's buttons in nn::hid's bit order, and a gamepad's inputs by position (the bottom face button first:
@@ -156,7 +187,7 @@ enum { HOS_PROMPTS_LIVE_TEXTURES = 1, HOS_PROMPTS_LIVE_LAYOUTS = 2, HOS_PROMPTS_
    key is held, the movement keys tilt the left stick less: host/nn_hid.c walk_held). The ocarina's five note controls
    take a gamepad input too, and share it: a note's key can be some other control's key at once, host/nn_hid.c has_pad.
    The HUD shortcut (keys and gamepad inputs, its own: host/nn_hid.c hud_pad_mask). Then Sprint, keys and gamepad inputs,
-   which holds A while Link is steered (host/nn_hid.c sprint_step: the game's run on A held) */
+   which sets the game's dash input in Link's flags (host/oot_sprint.c: the game's run after a roll) */
 enum { HOS_KEY_MOVE_UP = HOS_SW_N, HOS_KEY_MOVE_DOWN, HOS_KEY_MOVE_LEFT, HOS_KEY_MOVE_RIGHT, HOS_KEY_CAM_UP,
        HOS_KEY_CAM_DOWN, HOS_KEY_CAM_LEFT, HOS_KEY_CAM_RIGHT, HOS_KEY_OC_NOTE_L, HOS_KEY_OC_NOTE_R,
        HOS_KEY_OC_NOTE_A, HOS_KEY_OC_NOTE_Y, HOS_KEY_OC_NOTE_X, HOS_KEY_WALK, HOS_KEY_TOGGLE_HUD, HOS_KEY_SPRINT, HOS_KEY_N };
@@ -371,7 +402,24 @@ typedef struct MkwVkHost {
     int (*ab_value)(const char *name, int normal);
     /* Version 41: request a live output preview. */
     int (*output_preview_request)(uint32_t width, uint32_t height);
-    /* (version 42, longshot) shared keyboard acceptance policy; mouse buttons stay independent. nn_hid.c's
+    /* (version 42, longshot) input recordings (host/input_movie.c), for the Insert menu's Debug tab (gpu/vk/menu/
+       input_recording.cpp). input_record: start 1 a recording to the player's recordings folder from Link's next update, 0 its
+       stop; 1 done, 0 something is recorded or played already. input_play: start 1 the recording at path (NULL: the last
+       made, or the folder's newest), put back at every sync-th update (HOS_INPUT_SYNC's; 0 never), 0 its stop; 1 started,
+       0 busy, -1 none, -2 it starts on a map no teleport goes to. input_status: what is recorded or played now.
+       input_recording: the i-th newest of the recordings folder (its path), 0 past the last */
+    int (*input_record)(int start);
+    int (*input_play)(int start, int sync, const char *path);
+    void (*input_status)(MkwVkInputStatus *out);
+    int (*input_recording)(int i, char *out, size_t cap);
+    /* Version 43: restore one control's default bindings. Returns 0 if another row owns a needed input. */
+    int (*reset_binding)(int button);
+    /* Version 43: apply the Controls menu's rebind only if the conflicting rows match approved.
+       On conflict, return 0 and report a bit per affected HOS_KEY_* or HOS_SW_* row. */
+    int (*rebind_control)(int set, int button, int slot, int code, uint64_t approved, uint64_t *conflicts);
+    /* Version 44: whether the row's bindings match its current reset defaults. */
+    int (*binding_is_default)(int button);
+    /* (version 45, longshot) shared keyboard acceptance policy; mouse buttons stay independent. nn_hid.c's
        keyboard_counts(): 1 On (a keyboard beside a controller), 0 Auto (only while no controller is connected), 2 Off —
        gameplay's key() and the Insert menu's own key intake answer by the same rule (issue #1563) */
     int (*keyboard_counts)(int key);

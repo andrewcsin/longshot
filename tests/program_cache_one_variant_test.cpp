@@ -77,7 +77,7 @@ constexpr VkResult VK_SUCCESS = 0;
 bool gate_held = false;   // (Windows Intel: a worker inside the compiler, so a gate that is only tried comes back busy)
 struct IntelDriverGate {
     bool busy = false;
-    explicit IntelDriverGate(bool ask = false) : busy(ask && gate_held) {}
+    explicit IntelDriverGate(bool ask = false, bool /*prepare_ok*/ = false) : busy(ask && gate_held) {}
 };
 thread_local uint64_t module_program = 0;
 bool driver_faulted_program(uint64_t) { return false; }
@@ -107,7 +107,9 @@ constexpr uint32_t kCompressedKind = 16;
 // (the shader store, gpu/vk/spirv_pack.h, as vk_progcache.cpp has it: on when the runner names a folder for it, a second
 // argument. Each stage's SPIR-V is then a reference to it, and every read takes it from there)
 #include "../gpu/vk/spirv_pack.h"
-spirv_pack::Store store;
+// (never destroyed, as vk_progcache.cpp's: destroyed at exit, after the main thread's read handle, it would close that handle
+// a second time)
+spirv_pack::Store& store = *new spirv_pack::Store;
 bool store_on = false;
 constexpr uint64_t kStoreWords = 1ull << 63;
 constexpr int64_t kInStore = 1ll << 62;

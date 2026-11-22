@@ -23,6 +23,7 @@
 namespace mkwvk {
 static uint8_t* memory;
 static int64_t clock_ns;
+static int perf_calls;
 static std::filesystem::path fixture;
 static std::string test_area;
 
@@ -30,6 +31,7 @@ static uint8_t* mock_base() { return memory; }
 static uint64_t mock_size() { return 0x85000000ull; }
 static int64_t mock_now() { return clock_ns; }
 static const char* mock_perf(char* out, int size, int64_t[5], float[5], int* has_pose) {
+    ++perf_calls;
     std::snprintf(out, size, "%s", test_area.c_str());
     *has_pose = 0;
     return "fixture";
@@ -98,7 +100,8 @@ int main(int argc, char** argv) {
     assert(!std::filesystem::exists(config_path()));
     write_config("version 1\n"
                  "global 1 10 20 10 10\n"
-                 "area \"Market_Adult (adult)\" 2 0 300 0 0\n");
+                 "area \"Market_Adult (adult)\" 2 0 300 0 0\n"
+                 "area \"LegacyRaw_Adult (adult)\" 6 0 500 4 0\n");
     load_config();
     assert(selected_preset == custom_preset && legacy_global && multipliers[1] == 20);
 
@@ -124,11 +127,12 @@ int main(int argc, char** argv) {
     put<float>(0x1014c, NAN);
     put<float>(0x10150, NAN);
 
-    constexpr uint64_t field = 0x18000, market = 0x19000, parent = 0x1a000, legacy = 0x1c000;
+    constexpr uint64_t field = 0x18000, market = 0x19000, parent = 0x1a000, legacy = 0x1c000, legacy_raw = 0x1d000;
     scene_data(field, 20.0f, 100.0f, 24, 0.8f);
     scene_data(market, 8.0f, 200.0f, 2, 0.0f);
     scene_data(parent, 8.0f, 200.0f, 2, 2.0f);
     scene_data(legacy, 20.0f, 100.0f, 24, 0.8f);
+    scene_data(legacy_raw, 20.0f, 100.0f, 24, 0.8f);
     put(market + 0xb1, uint8_t{0});
     put<uint64_t>(market + 0x10, 1);
     put<uint64_t>(market + 0x18, 0x1b000);
@@ -161,11 +165,32 @@ int main(int argc, char** argv) {
     apply();
     assert(values[1] == 50 && get<float>(legacy + 0x68) == 50.0f && get<int>(legacy + 0x70) == 36);
 
+    // Version-one per-area values remain exact until that particular row is
+    // edited, even when the old value is outside the new control's choices.
+    global = 0;
+    mode_changed();
+    load(legacy_raw, "LegacyRaw_Adult (adult)");
+    assert(values[1] == 200 && values[2] == 12);
+    assert(get<float>(legacy_raw + 0x68) == 500.0f && get<int>(legacy_raw + 0x70) == 4);
+    assert(legacy_presets.at("LegacyRaw_Adult (adult)").changed == 6 && !presets.contains("LegacyRaw_Adult (adult)"));
+    values[1] = 150;
+    area_changed(1);
+    assert(get<float>(legacy_raw + 0x68) == 150.0f && get<int>(legacy_raw + 0x70) == 4);
+    assert(legacy_presets.at("LegacyRaw_Adult (adult)").changed == 4);
+    values[2] = 36;
+    area_changed(2);
+    assert(get<float>(legacy_raw + 0x68) == 150.0f && get<int>(legacy_raw + 0x70) == 36);
+    assert(!legacy_presets.contains("LegacyRaw_Adult (adult)"));
+
     selected_preset = game_preset;
     preset_changed();
     load(field, "HyruleField_Adult (adult)");
     assert((values == std::array<int, 4>{200, 100, 24, 80}));
     assert(endpoint == 650 && selected_preset == game_preset && std::isnan(get<float>(0x1014c)) && std::isnan(get<float>(0x10150)));
+    const int default_sample_calls = perf_calls;
+    clock_ns += 250'000'000;
+    tick(clock_ns);
+    assert(perf_calls == default_sample_calls + 1);
 
     // Named presets are global transformations of each area's installed profile.
     selected_preset = low_preset;

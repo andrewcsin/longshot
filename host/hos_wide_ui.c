@@ -302,7 +302,7 @@ static void classify(Node *n, uint64_t pane, uint64_t layout) {
             guest_is(pname, "N_HeartPos_00") || guest_is(pname, "N_MpGauge_00")) n->custom_group = HUD_HEALTH + 1;
         else if (guest_is(pname, "Pa_SelectItem_00")) n->custom_group = HUD_ITEMS + 1;
         else if (guest_is(pname, "Pa_GuideCross_00") || guest_is(pname, "N_Shortcut_00") || guest_is(pname, "Pa_AgonyStone_00")) n->custom_group = HUD_EQUIP + 1;
-    } else if (n->action_layout && guest_is(pname, "N_PosType_00")) n->custom_group = HUD_ACTION + 1;
+    }
     for (int i = 0; i < COUNT(RULES) && pname; i++)
         if (guest_is(lname, RULES[i].layout) && guest_is(pname, RULES[i].pane)) n->rule = RULES[i].rule;
 #undef COUNT
@@ -816,7 +816,7 @@ void hos_wide_ui_placed(Ctx *c, uint64_t pane) {
         int hide_pane = 0;
         if (n->custom_group == HUD_HEALTH + 1 && hud_opt_health) hide_pane = 1;
         else if (n->custom_group == HUD_EQUIP + 1 && hud_opt_equip) hide_pane = 1;
-        else if ((n->custom_group == HUD_ITEMS + 1 || n->custom_group == HUD_ACTION + 1) && hud_opt_items) hide_pane = 1;
+        else if (n->custom_group == HUD_ITEMS + 1 && hud_opt_items) hide_pane = 1;
         else if (pn && pn->placed.scale == 0.0f) hide_pane = 1;
 
         if (hide_pane) {
@@ -896,9 +896,6 @@ static int gameplay_hud_screen(uint64_t vtable) {
     switch (vtable) {
     case 0x84c0b710ULL:   /* UIPlayerStatusScreen: hearts, magic, and items */
     case 0x84c0afe0ULL:   /* PlayerStatus3D_00: dive gauge */
-    case 0x84c05a50ULL:   /* UIDoCommandScreen: action prompts */
-    case 0x84c02d48ULL:   /* UIActionGuideScreen */
-    case 0x84c05318ULL:   /* UICtrlGuideScreen */
     case 0x84c07400ULL:   /* UIHorseGaugeScreen */
         return 1;
     default:
@@ -922,8 +919,6 @@ void hos_gameplay_hud_screen(Ctx *c, A64Fn update) {
             int collapse = 0;
             if (vtable == 0x84c0b710ULL) {
                 collapse = (hud_opt_health && hud_opt_equip && hud_opt_items);
-            } else if (vtable == 0x84c05a50ULL || vtable == 0x84c02d48ULL || vtable == 0x84c05318ULL) {
-                collapse = hud_opt_items;
             } else if (vtable == 0x84c0afe0ULL || vtable == 0x84c07400ULL) {
                 collapse = hud_opt_health;
             }

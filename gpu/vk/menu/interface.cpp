@@ -50,8 +50,8 @@ MENU_MODULE(interface) {
               .text = [](int v) { return std::string(tx_hud_mode(v)); },
               .hint = hn_hud_mode}, menu::after("hud_equip_mode").order(120))
         .row({.key = "hud_items_mode",
-              .label = "Action and item buttons",
-              .help = "Whether the item buttons and action prompt buttons are always visible or toggled with L3.",
+              .label = "Item buttons",
+              .help = "Whether the item buttons are always visible or toggled with L3.",
               .value = &opts.hud_items_mode,
               .lo = 0, .hi = 1,
               .preset_exempt = true,

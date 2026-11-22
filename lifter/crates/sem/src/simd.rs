@@ -1,6 +1,7 @@
 //! The Advanced SIMD data-processing instructions, lane by lane on LLVM vectors (a scalar form is the same operation on
 //! one element). Integer saturation sets FPSR.QC, as the architecture does.
 
+use crate::fpfast::Fast;
 use crate::fpscalar::{HALF, rounding};
 use crate::vreg::{int_type, shape_float, shape_int, vector_of};
 use crate::{Fault, Sem};
@@ -67,15 +68,11 @@ impl Sem<'_> {
                 let b = self.op(Op::Extract(v, 1));
                 let r = match op {
                     PairwiseOp::Addp => self.bin(BinOp::Add, a, b),
-                    PairwiseOp::Faddp => {
-                        let env = self.fp_env();
-                        self.farith(env, FBinOp::Add, a, b)
-                    }
+                    PairwiseOp::Faddp => self.fp(Fast::Arith(FBinOp::Add), &[a, b]),
                     PairwiseOp::Fmaxp | PairwiseOp::Fminp | PairwiseOp::Fmaxnmp | PairwiseOp::Fminnmp => {
-                        let env = self.fp_env();
                         let max = matches!(op, PairwiseOp::Fmaxp | PairwiseOp::Fmaxnmp);
                         let nm = matches!(op, PairwiseOp::Fmaxnmp | PairwiseOp::Fminnmp);
-                        self.fminmax(env, a, b, max, nm)
+                        self.fp(Fast::MinMax { max, nm }, &[a, b])
                     }
                 };
                 self.vwrite(rd, r);
@@ -570,23 +567,23 @@ impl Sem<'_> {
         let env = self.fp_env();
         let (n, m) = (self.vread(rn, ty), self.vread(rm, ty));
         let r = match op {
-            Fadd => self.farith(env, FBinOp::Add, n, m),
-            Fsub => self.farith(env, FBinOp::Sub, n, m),
-            Fmul => self.farith(env, FBinOp::Mul, n, m),
-            Fdiv => self.farith(env, FBinOp::Div, n, m),
-            Fmulx => self.fmulx(env, n, m),
+            Fadd => self.fp(Fast::Arith(FBinOp::Add), &[n, m]),
+            Fsub => self.fp(Fast::Arith(FBinOp::Sub), &[n, m]),
+            Fmul => self.fp(Fast::Arith(FBinOp::Mul), &[n, m]),
+            Fdiv => self.fp(Fast::Arith(FBinOp::Div), &[n, m]),
+            Fmulx => self.fp(Fast::MulX, &[n, m]),
             Fabd => {
-                let d = self.farith(env, FBinOp::Sub, n, m);
+                let d = self.fp(Fast::Arith(FBinOp::Sub), &[n, m]);
                 self.fabs(d)
             }
-            Fmax => self.fminmax(env, n, m, true, false),
-            Fmin => self.fminmax(env, n, m, false, false),
-            Fmaxnm => self.fminmax(env, n, m, true, true),
-            Fminnm => self.fminmax(env, n, m, false, true),
+            Fmax => self.fp(Fast::MinMax { max: true, nm: false }, &[n, m]),
+            Fmin => self.fp(Fast::MinMax { max: false, nm: false }, &[n, m]),
+            Fmaxnm => self.fp(Fast::MinMax { max: true, nm: true }, &[n, m]),
+            Fminnm => self.fp(Fast::MinMax { max: false, nm: true }, &[n, m]),
             Fmla | Fmls => {
                 let d = self.vread(rd, ty);
                 let n = if op == Fmls { self.fneg(n) } else { n };
-                self.fmuladd(env, d, n, m)
+                self.fp(Fast::MulAdd, &[d, n, m])
             }
             Fcmeq | Fcmge | Fcmgt | Facge | Facgt => {
                 let (a, b) = if matches!(op, Facge | Facgt) { (self.fabs(n), self.fabs(m)) } else { (n, m) };
@@ -598,16 +595,16 @@ impl Sem<'_> {
                 let mask = self.fcompare(env, pred, a, b);
                 self.mask_to(mask, ty.as_int())
             }
-            Frecps => self.step(env, n, m, false),
-            Frsqrts => self.step(env, n, m, true),
+            Frecps => self.fp(Fast::Step { rsqrt: false }, &[n, m]),
+            Frsqrts => self.fp(Fast::Step { rsqrt: true }, &[n, m]),
             Faddp | Fmaxp | Fminp | Fmaxnmp | Fminnmp => {
                 let (a, b) = self.pairs(n, m);
                 match op {
-                    Faddp => self.farith(env, FBinOp::Add, a, b),
-                    Fmaxp => self.fminmax(env, a, b, true, false),
-                    Fminp => self.fminmax(env, a, b, false, false),
-                    Fmaxnmp => self.fminmax(env, a, b, true, true),
-                    _ => self.fminmax(env, a, b, false, true),
+                    Faddp => self.fp(Fast::Arith(FBinOp::Add), &[a, b]),
+                    Fmaxp => self.fp(Fast::MinMax { max: true, nm: false }, &[a, b]),
+                    Fminp => self.fp(Fast::MinMax { max: false, nm: false }, &[a, b]),
+                    Fmaxnmp => self.fp(Fast::MinMax { max: true, nm: true }, &[a, b]),
+                    _ => self.fp(Fast::MinMax { max: false, nm: true }, &[a, b]),
                 }
             }
             _ => unreachable!("not an FP three-same form: {op:?}"),
@@ -617,12 +614,29 @@ impl Sem<'_> {
     }
 
     /// FRECPS (2 − n × m) and FRSQRTS ((3 − n × m) ÷ 2), fused: infinity times zero gives 2.0 and 1.5.
-    fn step(&mut self, env: crate::fp::Env, n: Value, m: Value, rsqrt: bool) -> Value {
+    pub(crate) fn step(&mut self, env: crate::fp::Env, n: Value, m: Value, rsqrt: bool) -> Value {
         let neg = self.fneg(n);
         let a = self.flush(env, neg);
         let b = self.flush(env, m);
         let f = self.fmt(a);
-        let r = if rsqrt {
+        let r = self.step_core(a, b, rsqrt);
+        let r = self.nan_fix(env, r, &[a, b]);
+        let (ia, ib) = (self.is_inf(a), self.is_inf(b));
+        let (za, zb) = (self.is_fzero(a), self.is_fzero(b));
+        let x = self.bin(BinOp::And, ia, zb);
+        let y = self.bin(BinOp::And, za, ib);
+        let special = self.bin(BinOp::Or, x, y);
+        let k = if rsqrt { f.pow2(0) | (1 << (f.frac - 1)) } else { f.pow2(1) };
+        let k = self.k_like(a, k);
+        let r = self.select(special, k, r);
+        self.flush(env, r)
+    }
+
+    /// The host's 2 + a × b (FRECPS) or (3 + a × b) ÷ 2 (FRSQRTS), `a` the negated operand: [`Sem::step`] without its
+    /// NaNs, its flushes and its infinity times zero.
+    pub(crate) fn step_core(&mut self, a: Value, b: Value, rsqrt: bool) -> Value {
+        let f = self.fmt(a);
+        if rsqrt {
             // ((3 − n × m) ÷ 2, rounded once: with m ÷ 2 where that is exact, else halved after)
             let half = self.k_like(b, f.pow2(-1));
             let hb = self.op(Op::FBin(FBinOp::Mul, b, half));
@@ -638,17 +652,7 @@ impl Sem<'_> {
         } else {
             let two = self.k_like(a, f.pow2(1));
             self.op(Op::Fma(a, b, two))
-        };
-        let r = self.nan_fix(env, r, &[a, b]);
-        let (ia, ib) = (self.is_inf(a), self.is_inf(b));
-        let (za, zb) = (self.is_fzero(a), self.is_fzero(b));
-        let x = self.bin(BinOp::And, ia, zb);
-        let y = self.bin(BinOp::And, za, ib);
-        let special = self.bin(BinOp::Or, x, y);
-        let k = if rsqrt { f.pow2(0) | (1 << (f.frac - 1)) } else { f.pow2(1) };
-        let k = self.k_like(a, k);
-        let r = self.select(special, k, r);
-        self.flush(env, r)
+        }
     }
 
     // ---- three different
@@ -873,16 +877,15 @@ impl Sem<'_> {
                 let narrow = narrow_type(shape).with_elem(Type::float(e).expect("an FP format"));
                 let wide = narrow.with_elem(Type::float(2 * e).expect("an FP format"));
                 let x = self.vread(rn, wide);
-                let r = if op == Fcvtn { self.fconvert(env, x, narrow) } else { self.round_odd(env, x, narrow) };
+                let r = if op == Fcvtn { self.fp(Fast::Convert(narrow), &[x]) } else { self.round_odd(env, x, narrow) };
                 self.vwrite_part(rd, r, up && !shape.is_scalar());
                 return Ok(());
             }
             Fcvtl => {
-                let env = self.fp_env();
                 let narrow = narrow_type(shape).with_elem(Type::float(e).expect("an FP format"));
                 let wide = narrow.with_elem(Type::float(2 * e).expect("an FP format"));
                 let x = self.vread_part(rn, narrow, up);
-                self.fconvert(env, x, wide)
+                self.fp(Fast::Convert(wide), &[x])
             }
             Urecpe | Ursqrte => {
                 let x = self.vread(rn, ty);
@@ -901,20 +904,22 @@ impl Sem<'_> {
                 match op {
                     Scvtf | Ucvtf => {
                         let x = self.vread(rn, ty);
-                        self.inttof(env, x, 0, fty, op == Ucvtf)
+                        self.inttof(x, 0, fty, op == Ucvtf)
                     }
                     _ => {
                         let x = self.vread(rn, fty);
                         match op {
                             Frint(round) => {
                                 let op = rounding(round).unwrap_or(FUnOp::Trunc);
-                                self.frint(env, op, x)
+                                self.fp(Fast::Rint(op), &[x])
                             }
-                            FcvtInt { round, unsigned } => self.ftoint(env, x, 0, rounding(round), ty, unsigned),
+                            FcvtInt { round, unsigned } => {
+                                self.fp(Fast::ToInt { fbits: 0, round: rounding(round), to: ty, unsigned }, &[x])
+                            }
                             Frecpe => self.recip_estimate(env, x),
                             Frsqrte => self.rsqrt_estimate(env, x),
                             Frecpx => self.recip_exponent(env, x),
-                            Fsqrt => self.fsqrt(env, x),
+                            Fsqrt => self.fp(Fast::Sqrt, &[x]),
                             Fcmp0(c) => {
                                 let zero = self.k_like(x, 0);
                                 let pred = match c {
@@ -1179,16 +1184,15 @@ impl Sem<'_> {
             if arr.size.0 == 1 {
                 return Err(Fault::Unsupported(HALF));
             }
-            let env = self.fp_env();
             let ty = vector_of(arr, Type::F32);
             let x = self.vread(rn, ty);
             let max = matches!(op, Fmaxnmv | Fmaxv);
             let nm = matches!(op, Fmaxnmv | Fminnmv);
             // (the Arm ARM's Reduce: the lower half's result with the upper half's, recursively)
             let e: Vec<Value> = (0..4).map(|i| self.op(Op::Extract(x, i))).collect();
-            let lo = self.fminmax(env, e[0], e[1], max, nm);
-            let hi = self.fminmax(env, e[2], e[3], max, nm);
-            let r = self.fminmax(env, lo, hi, max, nm);
+            let lo = self.fp(Fast::MinMax { max, nm }, &[e[0], e[1]]);
+            let hi = self.fp(Fast::MinMax { max, nm }, &[e[2], e[3]]);
+            let r = self.fp(Fast::MinMax { max, nm }, &[lo, hi]);
             self.vwrite(rd, r);
             return Ok(());
         }
@@ -1245,14 +1249,13 @@ impl Sem<'_> {
             if e == 16 {
                 return Err(Fault::Unsupported(HALF));
             }
-            let env = self.fp_env();
             let fty = shape_float(shape);
             let r = if matches!(op, Scvtf | Ucvtf) {
                 let x = self.vread(rn, ty);
-                self.inttof(env, x, s, fty, op == Ucvtf)
+                self.inttof(x, s, fty, op == Ucvtf)
             } else {
                 let x = self.vread(rn, fty);
-                self.ftoint(env, x, s, None, ty, op == Fcvtzu)
+                self.fp(Fast::ToInt { fbits: s, round: None, to: ty, unsigned: op == Fcvtzu }, &[x])
             };
             self.vwrite(rd, r);
             return Ok(());
@@ -1344,18 +1347,17 @@ impl Sem<'_> {
             if shape.size().0 == 1 {
                 return Err(Fault::Unsupported(HALF));
             }
-            let env = self.fp_env();
             let ty = shape_float(shape);
             let x = self.vlane(rm, ty.elem(), index);
             let m = if ty.is_vector() { self.op(Op::Splat(ty, x)) } else { x };
             let n = self.vread(rn, ty);
             let r = match op {
-                Fmul => self.farith(env, FBinOp::Mul, n, m),
-                Fmulx => self.fmulx(env, n, m),
+                Fmul => self.fp(Fast::Arith(FBinOp::Mul), &[n, m]),
+                Fmulx => self.fp(Fast::MulX, &[n, m]),
                 _ => {
                     let d = self.vread(rd, ty);
                     let n = if op == Fmls { self.fneg(n) } else { n };
-                    self.fmuladd(env, d, n, m)
+                    self.fp(Fast::MulAdd, &[d, n, m])
                 }
             };
             self.vwrite(rd, r);

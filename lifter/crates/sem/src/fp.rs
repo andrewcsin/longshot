@@ -100,6 +100,11 @@ impl Sem<'_> {
     /// FPCR's FZ and DN, read for the instruction being lowered.
     pub(crate) fn fp_env(&mut self) -> Env {
         let fpcr = self.get(Loc::Fpcr);
+        self.env_of(fpcr)
+    }
+
+    /// FZ and DN of the FPCR value `fpcr` (an `i64`).
+    pub(crate) fn env_of(&mut self, fpcr: Value) -> Env {
         let fz = self.bit(fpcr, 24);
         let dn = self.bit(fpcr, 25);
         Env { fz, dn }
@@ -388,12 +393,17 @@ impl Sem<'_> {
     /// and result, not to half precision.
     pub(crate) fn fconvert(&mut self, env: Env, x: Value, to: Type) -> Value {
         let x = self.flush(env, x);
-        let wider = to.elem().bits() > self.ty(x).elem().bits();
-        let r = self.op(Op::FCast(if wider { mir::FCast::Ext } else { mir::FCast::Trunc }, to, x));
+        let r = self.fcast_float(x, to);
         let r = self.flush(env, r);
         let nan = self.convert_nan(env, x, to);
         let is = self.is_nan(x);
         self.select(is, nan, r)
+    }
+
+    /// `x` converted to the float type `to`, wider or narrower (rounded to nearest): the host's conversion.
+    pub(crate) fn fcast_float(&mut self, x: Value, to: Type) -> Value {
+        let wider = to.elem().bits() > self.ty(x).elem().bits();
+        self.op(Op::FCast(if wider { mir::FCast::Ext } else { mir::FCast::Trunc }, to, x))
     }
 
     /// FPToFixed: `x` × 2^`fbits` rounded by `round` (a [`FUnOp`] rounding, or `None` for towards zero) to an integer
@@ -407,7 +417,19 @@ impl Sem<'_> {
         to: Type,
         unsigned: bool,
     ) -> Value {
-        let mut x = self.flush(env, x);
+        let x = self.flush(env, x);
+        self.ftoint_core(x, fbits, round, to, unsigned)
+    }
+
+    /// [`Sem::ftoint`] of an operand already flushed.
+    pub(crate) fn ftoint_core(
+        &mut self,
+        mut x: Value,
+        fbits: u32,
+        round: Option<FUnOp>,
+        to: Type,
+        unsigned: bool,
+    ) -> Value {
         if fbits != 0 {
             let f = self.fmt(x);
             let scale = self.k_like(x, f.pow2(fbits as i32));
@@ -421,7 +443,11 @@ impl Sem<'_> {
     }
 
     /// FixedToFP: the integer `x` (signed unless `unsigned`) ÷ 2^`fbits` as a float of `to`, rounded to nearest.
-    pub(crate) fn inttof(&mut self, env: Env, x: Value, fbits: u32, to: Type, unsigned: bool) -> Value {
+    ///
+    /// FZ needs no flush here: no result is subnormal. A nonzero integer of 64 bits or fewer, as a float, is at least
+    /// 1 in magnitude, and ÷ 2^`fbits` (at most 64), exact, at least 2^-64: a normal single or double. (A half is
+    /// not flushed: FZ16 is not modelled.)
+    pub(crate) fn inttof(&mut self, x: Value, fbits: u32, to: Type, unsigned: bool) -> Value {
         let cast = if unsigned { mir::FCast::FromUnsigned } else { mir::FCast::FromSigned };
         let mut r = self.op(Op::FCast(cast, to, x));
         if fbits != 0 {
@@ -429,6 +455,6 @@ impl Sem<'_> {
             let scale = self.splat_k(to, f.pow2(-(fbits as i32)));
             r = self.op(Op::FBin(FBinOp::Mul, r, scale));
         }
-        self.flush(env, r)
+        r
     }
 }

@@ -5,6 +5,10 @@ rich in NaNs, infinities, zeros and subnormals; FPCR with FZ and DN at random); 
 CRC32, FP16, RDM, the dot product, AES, SHA) runs the same word from the same state; every general register, SP, the
 flags, the 32 V registers, FPSR.QC and the memory page must come out the same. Game-free: every word is generated.
 
+The float operations have a fast path (the host's IEEE operation) and a slow one (the exact semantics, out of line:
+lifter/crates/sem/src/fpfast.rs). The functions count how often each ran (`words --count-checks`), and the check fails
+unless both did: the NaN-rich and subnormal-rich lanes, with FZ at random, send many runs down the slow path.
+
     python -I tests/test_lifter_semantics.py --cargo <cargo> --cxx <clang++> [--words N] [--trials N] [--seed N]
 
 Not compared, because there the lifter follows the old lifter's host model rather than the architecture (or Unicorn
@@ -202,7 +206,8 @@ def build(a, tmp, word_list):
     words_in, ll, listing = (os.path.join(tmp, n) for n in ("words.txt", "words.ll", "list.txt"))
     with open(words_in, "w") as f:
         f.write("".join("%08x\n" % w for w in word_list))
-    subprocess.run([exe, "words", "--in", words_in, "--pc", "%x" % CODE, "--out", ll, "--list", listing], check=True)
+    subprocess.run([exe, "words", "--in", words_in, "--pc", "%x" % CODE, "--out", ll, "--list", listing,
+                    "--count-checks"], check=True)
     so = os.path.join(tmp, "words.so")
     rt = os.path.join(ROOT, "tests", "lifter_semantics_rt.c")
     subprocess.run([a.cxx, "-shared", "-fPIC", "-O1", "-mcx16", "-Wno-override-module", "-x", "ir", ll, "-x", "c", rt,
@@ -248,6 +253,11 @@ def main():
 
     failures = collections.defaultdict(list)
     compared = skipped = emulator_faults = 0
+    checks = ctypes.c_uint64.in_dll(lib, "lifter_fast_checks")
+    slow_checks = ctypes.c_uint64.in_dll(lib, "lifter_slow_checks")
+    # (fast paths run and slow paths taken, with FZ set and without)
+    paths = {fz: collections.Counter() for fz in (False, True)}
+    by_mnemonic = collections.defaultdict(collections.Counter)
     faulted = collections.Counter()
     for i, w, kind, rn, rm, size, text in rows:
         mnemonic = text.split(" ")[0]
@@ -285,7 +295,13 @@ def main():
             struct.pack_into("<QQ", ctx, FPCR_AT, fpcr, 0)
             lib.window_write(ctypes.c_uint64(PAGE), page, ctypes.c_uint64(PAGE_SIZE))
             ctypes.c_int.in_dll(lib, "trapped").value = 0
+            checks.value = slow_checks.value = 0
             fn(ctypes.addressof(ctx))
+            tally = paths[bool(fpcr & FPCR_FZ)]
+            tally["runs"] += checks.value
+            tally["slow"] += slow_checks.value
+            by_mnemonic[mnemonic]["runs"] += checks.value
+            by_mnemonic[mnemonic]["slow"] += slow_checks.value
             ours_x = list(struct.unpack_from("<31Q", ctx, 0))
             ours_sp = struct.unpack_from("<Q", ctx, 31 * 8)[0]
             f = struct.unpack_from("<4B", ctx, NZCV_AT)
@@ -338,6 +354,14 @@ def main():
         compared, len(rows) - skipped, skipped, emulator_faults))
     if faulted:
         print("test_lifter_semantics: Unicorn faulted on %s" % ", ".join("%s %d" % kv for kv in faulted.most_common(12)))
+    for fz in (False, True):
+        t = paths[fz]
+        print("test_lifter_semantics: FZ %s: %d float fast paths ran, %d took the slow path (%.1f%%)" % (
+            "set" if fz else "clear", t["runs"], t["slow"], 100.0 * t["slow"] / max(1, t["runs"])))
+    one_path = sorted(m for m, t in by_mnemonic.items() if t["runs"] and t["slow"] in (0, t["runs"]))
+    print("test_lifter_semantics: %d mnemonics ran fast paths, %d of them only one of the two%s" % (
+        sum(1 for t in by_mnemonic.values() if t["runs"]), len(one_path),
+        (": " + ", ".join(one_path[:20])) if one_path else ""))
     if failures:
         total = sum(len(v) for v in failures.values())
         print("test_lifter_semantics: %d words differ from Unicorn, by mnemonic:" % total)
@@ -346,6 +370,12 @@ def main():
             for c in cases[:3]:
                 print("    " + c)
         return 1
+    for fz in (False, True):
+        t = paths[fz]
+        if t["slow"] == 0 or t["slow"] == t["runs"]:
+            print("test_lifter_semantics: with FZ %s, %d of %d fast paths took the slow path: both must run" % (
+                "set" if fz else "clear", t["slow"], t["runs"]))
+            return 1
     print("test_lifter_semantics: ok")
     return 0
 

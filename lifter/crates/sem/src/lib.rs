@@ -14,6 +14,7 @@ use mir::{BinOp, BlockId, Cast, Flag, Function, Loc, Op, Pred, Type, UnOp, Value
 
 mod crypto;
 mod fp;
+mod fpfast;
 mod fpscalar;
 mod int;
 mod mem;

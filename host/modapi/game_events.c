@@ -17,7 +17,9 @@
    A flag's payload names it as the listener's filter did (filter_takes compares the text): two names of one hash (a
    collision, or the same name twice) are each told. */
 #include "modrt_internal.h"
+#include "mod_content.h"
 
+#include <stdlib.h>
 #include <string.h>
 
 #include "game/pause.h"
@@ -137,9 +139,42 @@ void modrt_game_events_frame(void) {
     else paused_seen = 0;   /* (no listener: nothing read; the next listener's first frame is a baseline) */
 }
 
-int modrt_watch_refused(ModRt *m, int event, const void *match) {
+/* (modrt_internal.h: game.flags' names and flagChanged's, here beside the watch, which every runtime build links) */
+int modrt_flag_name(const ModRt *m, lsapi_str name, char *buf, size_t cap, lsapi_str *out) {
+    *out = name;
+    if (!memchr(name.ptr, ':', name.len)) return 1;
+    if (!mod_content_flag_ref(m ? m->id : NULL, name.ptr, name.len, buf, cap)) return 0;
+    *out = (lsapi_str){buf, strlen(buf)};
+    return 1;
+}
+
+int modrt_watch_refused(ModRt *m, int event, void **match) {
     if (event != LSAPI_EVENT_GAME_FLAG_CHANGED) return 0;
-    const lsapi_flag_filter *f = (const lsapi_flag_filter *)match;
+    const lsapi_flag_filter *f = (const lsapi_flag_filter *)*match;
+    if (f->flag.len && memchr(f->flag.ptr, ':', f->flag.len)) {   /* (":Sung": kept as the game's name, which the event tells) */
+        char buf[MOD_CONTENT_NAME];
+        lsapi_str named;
+        if (!modrt_flag_name(m, f->flag, buf, sizeof buf, &named)) {
+            char name[FLAG_NAME + 1];
+            const size_t n = f->flag.len > FLAG_NAME ? FLAG_NAME : f->flag.len;
+            memcpy(name, f->flag.ptr, n);
+            name[n] = 0;
+            modrt_throw(m, LSAPI_E_UNKNOWN_NAME, "flags", name, "longshot/game flagChanged.on(): no flag named \"%.80s\" "
+                        "(\":id\" names one of your mod's content flags, \"<mod>:id\" another mod's)", name);
+            return 1;
+        }
+        lsapi_flag_filter *g = (lsapi_flag_filter *)malloc(sizeof *g + named.len + 1);
+        if (!g) {
+            JS_ThrowOutOfMemory(m->cx);
+            return 1;
+        }
+        char *text = (char *)(g + 1);
+        memcpy(text, named.ptr, named.len);
+        text[named.len] = 0;
+        g->has_flag = true, g->flag = (lsapi_str){text, named.len};
+        free(*match);
+        *match = g, f = g;
+    }
     if (f->flag.len < 1 || f->flag.len > FLAG_NAME) {
         modrt_throw(m, LSAPI_E_ARGUMENT, NULL, NULL, "longshot/game flagChanged.on(): a flag's name is 1 to %d bytes "
                     "(this one is %zu)", FLAG_NAME, f->flag.len);

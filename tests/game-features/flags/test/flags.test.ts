@@ -20,15 +20,23 @@ export default {
     await game.frames(2);
   },
 
-  // (UNCONFIRMED in the game: content.flag's flag in the game's list, read and written by its name)
-  "the mod's own flag is in the game's list, and takes a write": async (game, assert) => {
+  // (content.flag's flag in the game's list, read, written and watched by its id, ":Seen")
+  "the mod's own flag is in the game's list, and takes a write by its id": async (game, assert) => {
     await game.loadSave("kokiri-start");
     const line = await game.waitFor(() => said(game, "own flag ")[0], 120);
-    const name = line.split(" ")[2].replace(/:$/, "");
-    assert.match(name, /^M[0-9a-f]{8}\.Seen$/);
-    assert.match(line, /: 0, set true$/);
-    await game.waitFor(() => game.flag(name) === 1, 60);
+    assert.equal(line, "own flag :Seen: 0, set true");
+    const changed = await game.waitFor(() => said(game, "own changed ")[0], 60);
+    const name = changed.split(" ")[2].replace(/:$/, "");
+    assert.match(name, /^M[0-9a-f]{8}\.Seen$/, "flagChanged tells the game name of a flag named by its id");
+    assert.match(changed, /: 0 -> 1$/);
+    assert.equal(game.flag(name), 1);
   },
+
+  "a name with a colon that is no declaration's id is refused": { fake: true, run: async (game, assert) => {
+    await game.loadSave("kokiri-start");
+    await game.waitFor(() => said(game, "own flag ")[0], 120);
+    assert.deepEqual(said(game, "bad ref: "), ["bad ref: UnknownNameError, false"]);
+  } },
 
   // (UNCONFIRMED in the game: the reset at a load. A run never saves, so what "touched" read at the save's load is the
   // slot's value: 0, though the run before set it to 1 after the load)

@@ -1010,10 +1010,16 @@ int modrt_coop_room(void);
    them, polled and fired; then the game's pause (host/game/pause.h game_pause_types) and the mods', while one listens to
    paused. With none, every watch off: nothing read (parity gate 5) */
 void modrt_game_events_frame(void);
-/* on() of a watched event (lsapi_event_info.filter_required), its filter made (match): 1 when it is refused, the script's
-   exception thrown (flagChanged: a name too long, one this build's flags do not have once they exist, or one flag more
-   than the game watches at once) */
-int modrt_watch_refused(ModRt *m, int event, const void *match);
+/* on() of a watched event (lsapi_event_info.filter_required), its filter made (*match, a malloc'd block): 1 when it is
+   refused, the script's exception thrown (flagChanged: a name too long, one this build's flags do not have once they
+   exist, or one flag more than the game watches at once). flagChanged's flag named ":id" (the mod's own content flag) is
+   kept as its game name: *match is then another block, the one given freed, so the event's flag matches it */
+int modrt_watch_refused(ModRt *m, int event, void **match);
+/* A flag's name as a mod gives it to game.flags and flagChanged: a game name as it is, or a content flag by its id as the
+   runtime takes a mod's content (":Sung" the mod's own, "<mod>:Sung" another mod's: host/mod_content.h
+   mod_content_flag_ref), its game name written into buf. 1 with *out the name to read; 0 when a name with a ":" names no
+   content flag (no id after it, an id that is not a declaration's) */
+int modrt_flag_name(const ModRt *m, lsapi_str name, char *buf, size_t cap, lsapi_str *out);
 
 /* ---- the loader (loader.c) ---- */
 

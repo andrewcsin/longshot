@@ -38,6 +38,20 @@ int mod_content_id_ok(const char *id) {
     return 1;
 }
 
+int mod_content_flag_ref(const char *caller, const char *ref, size_t len, char *out, size_t cap) {
+    const char *colon = ref ? (const char *)memchr(ref, ':', len) : NULL;
+    if (!colon) return 0;
+    char mod[160], id[MOD_CONTENT_ID + 1], word[10];
+    const size_t ml = (size_t)(colon - ref), il = len - ml - 1;
+    if (ml >= sizeof mod || !il || il > MOD_CONTENT_ID || (!ml && (!caller || !*caller))) return 0;
+    memcpy(id, colon + 1, il), id[il] = 0;
+    if (!mod_content_id_ok(id)) return 0;
+    if (ml) memcpy(mod, ref, ml), mod[ml] = 0;
+    else snprintf(mod, sizeof mod, "%s", caller);
+    mod_content_word(mod, word);
+    return snprintf(out, cap, "%s.%s", word, id) < (int)cap;
+}
+
 /* a game actor's or file's name part: letters, digits and '_', 1 to 63 bytes */
 static int game_name_ok(const char *s) {
     const size_t n = s ? strlen(s) : 0;

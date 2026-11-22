@@ -524,8 +524,12 @@
         if (e.filterRequired && !Object.keys(filter).length)
           throw makeError("ArgumentError", name + ": its filter (" + e.filter + ") names nothing: give one of its fields");
         // (a watched event's filter goes to the game, which watches what it names and may refuse it, as the host does)
-        const watch = e.filterRequired ? JSON.stringify(filter) : "";
-        ask("subscribe", e.path, watch);
+        let watch = e.filterRequired ? JSON.stringify(filter) : "";
+        const kept = ask("subscribe", e.path, watch);
+        if (e.filterRequired && kept) {   // (as the game keeps it: flagChanged's ":id" as the flag's game name)
+          filter = kept;
+          watch = JSON.stringify(kept);
+        }
         const entry = { listener, active: true, filter };
         if (!listeners.has(e.path))
           listeners.set(e.path, []);

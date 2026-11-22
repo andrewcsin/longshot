@@ -1385,7 +1385,7 @@ static JSValue api_on(JSContext *cx, JSValueConst this_val, int argc, JSValueCon
             return throw_error(m, LSAPI_E_ARGUMENT, 0, NULL, "%s: its filter (%s) names nothing: give one of its fields",
                                what, ev->filter);
         }
-        if (modrt_watch_refused(m, magic, match)) {   /* (the service's own refusal: host/modapi/game_events.c) */
+        if (modrt_watch_refused(m, magic, &match)) {   /* (the service's own refusal: host/modapi/game_events.c) */
             free(match);
             return JS_EXCEPTION;
         }

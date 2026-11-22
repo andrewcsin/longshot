@@ -65,6 +65,11 @@ void mod_content_word(const char *mod_id, char *out);
 uint64_t mod_content_place_hash(const char *mod_id, const char *file, const char *id);
 /* 1 when id is a declaration's id: a letter, then letters and digits, 1 to MOD_CONTENT_ID bytes */
 int mod_content_id_ok(const char *id);
+/* A content flag named as a mod names its own content (items.grant's ":Rupee7"): ":id" is the caller's flag, "<mod>:id"
+   another mod's (owner/name). Its game name ("M1a2b3c4d.id": the mod's word, a dot, the id) into out: 1, or 0 when ref
+   is not one (no ":", an id that is not a declaration's, no caller for ":id", out too short). A name only: whether the
+   game's list has that flag is the reader's to find */
+int mod_content_flag_ref(const char *caller, const char *ref, size_t len, char *out, size_t cap);
 
 typedef struct ModContent ModContent;
 ModContent *mod_content_new(const char *mod_id, const char *default_language);

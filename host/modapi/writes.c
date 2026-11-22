@@ -36,6 +36,7 @@
    the tests) and the log: a mod's first write the game took at info ("<mod> changed the game: ..."), so a bug report
    shows a mod wrote, and every write at debug. */
 #include "modrt_internal.h"
+#include "mod_content.h"
 
 #include <stdio.h>
 #include <string.h>
@@ -317,6 +318,12 @@ static lsapi_str player_flag(const char *field) {
 lsapi_status lsapi_impl_game_flags_set(lsapi_ctx *ctx, lsapi_str name, int64_t value, bool *out) {
     Pending p;
     *out = false;
+    char buf[MOD_CONTENT_NAME];   /* (":Sung": the mod's own content flag, by its game name) */
+    if (!modrt_flag_name(ctx->mod, name, buf, sizeof buf, &name)) {
+        modrt_message(ctx, "no flag named \"%.*s\" in this game build (\":id\" names one of your mod's content flags, "
+                      "\"<mod>:id\" another mod's)", (int)(name.len > 80 ? 80 : name.len), name.ptr);
+        return LSAPI_E_UNKNOWN_NAME;
+    }
     lsapi_status st = check(ctx, "game.flags.set", name, value, 0, &p);
     if (st == MODRT_WRITE_LATER) {
         p.w.status = st;

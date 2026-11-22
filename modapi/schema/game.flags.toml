@@ -20,7 +20,7 @@ since = "0.1"
 permission = "state.read"
 contexts = ["mod"]
 doc = "A flag's value. A flag that is a switch reads 0 or 1."
-params = [{ name = "name", type = "string", doc = "The flag's name from the name list, such as `PlayerStatus.Life`." }]
+params = [{ name = "name", type = "string", doc = "The flag's name from the name list, such as `PlayerStatus.Life`; or one of your mod's content flags by its id, `\":Seen\"` (another mod's: `\"owner/name:Seen\"`)." }]
 returns = { type = "int", doc = "Its value now." }
 throws = ["UnknownNameError"]
 # (an unknown name is UnknownNameError with list "flags" and value the argument `name`)
@@ -32,7 +32,7 @@ since = "0.1"
 permission = "state.read"
 contexts = ["mod"]
 doc = "Whether a flag of that name is in this build's name list."
-params = [{ name = "name", type = "string", doc = "The flag's name." }]
+params = [{ name = "name", type = "string", doc = "The flag's name, as `get` takes it." }]
 returns = { type = "bool", doc = "True when `get` would find it." }
 
 [[function]]

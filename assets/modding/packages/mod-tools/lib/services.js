@@ -139,14 +139,21 @@ export const services = {
     return { ...s, frame: game.frame };
   },
 
-  "game.flags.get": (game, name) => {
-    if (!game._flagExists(name))
-      throw new ApiError("UnknownNameError", `no flag named ${JSON.stringify(name)} in this build's name list `
-        + "(in the fake game, a flag exists once a test sets it with game.setFlag)", { list: "flags", value: name });
+  "game.flags.get": (game, given) => {
+    const name = game._flagName(given) ?? given;
+    if (game._flagName(given) === null || !game._flagExists(name))
+      throw new ApiError("UnknownNameError", `no flag named ${JSON.stringify(given)} in this build's name list `
+        + "(in the fake game, a flag exists once a test sets it with game.setFlag, or a content module declares it; "
+        + "\":id\" names one of your mod's content flags)", { list: "flags", value: given });
     return game._flagValue(name);
   },
-  "game.flags.has": (game, name) => game._flagExists(name),
-  "game.flags.set": (game, name, value) => setFlag(game, name, value),
+  "game.flags.has": (game, name) => game._flagName(name) !== null && game._flagExists(game._flagName(name)),
+  "game.flags.set": (game, name, value) => {
+    if (game._flagName(name) === null)
+      throw new ApiError("UnknownNameError", `no flag named ${JSON.stringify(name)} in this build's name list (":id" `
+        + "names one of your mod's content flags, \"<mod>:id\" another mod's)", { list: "flags", value: name });
+    return setFlag(game, game._flagName(name), value);
+  },
 
   "player.state": (game) => (game._player ? { ...structuredClone(game._player), frame: game.frame } : null),
   "player.set": (game, changes) => setPlayer(game, changes),

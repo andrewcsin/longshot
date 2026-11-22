@@ -57,6 +57,7 @@
      player.setPosition         Link's actor (the player service) and the controller's ChangePosition in this build
                                 (game_actors_features' GAME_ACTORS_WRITE_POS): made by actors.c's writes */
 #include "modrt_internal.h"
+#include "mod_content.h"
 
 #include <string.h>
 
@@ -237,8 +238,17 @@ static int flag_value(lsapi_str name, int64_t *v) {
     return 0;
 }
 
+/* (a name with a ":" that names no content flag: the same refusal as a name the game does not have) */
+static lsapi_status no_flag(lsapi_ctx *ctx, lsapi_str name) {
+    modrt_message(ctx, "no flag named \"%.*s\" in this game build (\":id\" names one of your mod's content flags, "
+                  "\"<mod>:id\" another mod's)", (int)(name.len > 80 ? 80 : name.len), name.ptr);
+    return LSAPI_E_UNKNOWN_NAME;
+}
+
 lsapi_status lsapi_impl_game_flags_get(lsapi_ctx *ctx, lsapi_str name, int64_t *out) {
     *out = 0;
+    char buf[MOD_CONTENT_NAME];
+    if (!modrt_flag_name(ctx->mod, name, buf, sizeof buf, &name)) return no_flag(ctx, name);
     const int r = flag_value(name, out);
     if (r > 0) return LSAPI_OK;
     if (r < 0) modrt_message(ctx, "the game's flags are not made yet (flags.has says false until they are)");
@@ -247,9 +257,9 @@ lsapi_status lsapi_impl_game_flags_get(lsapi_ctx *ctx, lsapi_str name, int64_t *
 }
 
 lsapi_status lsapi_impl_game_flags_has(lsapi_ctx *ctx, lsapi_str name, bool *out) {
-    (void)ctx;
     int64_t v;
-    *out = flag_value(name, &v) > 0;
+    char buf[MOD_CONTENT_NAME];
+    *out = modrt_flag_name(ctx->mod, name, buf, sizeof buf, &name) && flag_value(name, &v) > 0;
     return LSAPI_OK;
 }
 

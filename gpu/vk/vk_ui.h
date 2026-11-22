@@ -87,6 +87,7 @@ inline float unit(float h, int size, float* margin) {
     return h / 720.0f * k;
 }
 
+enum Glyph { kUpDown, kLeftRight, kTabs, kConfirm, kBack, kKey, kCompact, kPaste, kAddChar, kRemoveChar, kClear, kGlyphs };
 struct Ctx {
     ImDrawList* d;
     Fonts f;
@@ -96,6 +97,7 @@ struct Ctx {
     bool pad;     // (a controller was the last input: its buttons in the prompts)
     int confirm_dot = 3, back_dot = 1;   // (the face buttons that confirm and go back: vk_menu_keys.h dot, 3 the bottom, 1 the right)
     int paste_dot = 0;   // (the spare face button for Paste in text fields or Clear in the binding grid)
+    unsigned icon[kGlyphs][2] = {};   // (longshot: each prompt's icons in f.icons, one or two, of the keys or the pad as pad says; 0: drawn)
 };
 
 inline ImVec2 size_of(ImFont* font, float px, const char* t, float wrap = 0) {
@@ -223,13 +225,38 @@ inline void gold(Ctx& c, ImVec2 a0, ImVec2 b0) {
     else c.d->AddRectFilledMultiColor(a0, b0, kGoldHi, kGoldHi, kGold, kGold);
 }
 
-// ---- the button prompts: the keys, or a controller's buttons by position (any layout: the dot lit) ----
-enum Glyph { kUpDown, kLeftRight, kTabs, kConfirm, kBack, kKey, kCompact, kPaste, kAddChar, kRemoveChar, kClear };
+// ---- the button prompts: the icons the game's texts show (Ctx icon), else the keys, or a controller's buttons by position (any
+// layout: the dot lit) ----
 struct Prompt {
     Glyph g;
     const char* what;
     const char* key = nullptr;   // (kKey: a key's name, shown with the keys and with a controller alike)
 };
+/// (longshot) Icons of the prompt font (input_icons.h codes) side by side, gap apart, left at x and centred on my, about h high:
+/// their width. 0 when the font has none of one of them (the caller draws its text or shape instead). draw false: measured only
+inline float icon_row(Ctx& c, float h, float x, float my, const unsigned* codes, int n, float gap, ImU32 col, bool draw) {
+    if (!c.f.icons || n <= 0 || n > 4) return 0;
+    const float size = std::round(h * 1.7f);   // (the icons are 0.56 em high: nx2/prompt_assets.py)
+    ImFontBaked* b = c.f.icons->GetFontBaked(size);
+    const ImFontGlyph* g[4] = {};
+    for (int i = 0; i < n; i++)
+        if (!codes[i] || codes[i] > 0xFFFF || !(g[i] = b->FindGlyphNoFallback((ImWchar)codes[i])) || g[i]->X1 <= g[i]->X0) return 0;
+    float w = 0;
+    for (int i = 0; i < n; i++) {
+        if (i) w += gap;
+        if (draw) {
+            const unsigned u = codes[i];   // (UTF-8: the icons are in the BMP's private use area, ImWchar's 16 bits)
+            const char t[4] = {(char)(0xE0 | u >> 12), (char)(0x80 | (u >> 6 & 0x3F)), (char)(0x80 | (u & 0x3F)), 0};
+            c.d->AddText(c.f.icons, size, ImVec2(x + w - g[i]->X0, my - (g[i]->Y0 + g[i]->Y1) * 0.5f), col, t);
+        }
+        w += g[i]->X1 - g[i]->X0;
+    }
+    return w;
+}
+/// (longshot) A prompt's icons (Ctx icon): their width, 0 when it has none (the shapes below are drawn instead)
+inline float icon_glyphs(Ctx& c, float hh, float x, float my, const unsigned* codes, bool draw) {
+    return icon_row(c, hh, x, my, codes, codes[1] ? 2 : 1, 3 * c.s, kInk, draw);
+}
 /// One glyph at p (its top left; the line px + 10 points high); its width. draw false: measured only
 inline float glyph(Ctx& c, float px, ImVec2 p, const Prompt& pr, bool draw) {
     const float s = c.s, hh = px + 10 * s, my = p.y + hh * 0.5f, kpx = px * 0.84f;
@@ -243,6 +270,7 @@ inline float glyph(Ctx& c, float px, ImVec2 p, const Prompt& pr, bool draw) {
         return w;
     };
     if (pr.g == kKey) return key(p.x, pr.key);
+    if (const float w = icon_glyphs(c, hh, p.x, my, c.icon[pr.g], draw); w > 0) return w;
     if (pr.g == kCompact) {
         if (!c.pad) return key(p.x, pr.key ? pr.key : "RShift");
         const float r = hh * 0.5f;

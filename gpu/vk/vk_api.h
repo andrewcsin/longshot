@@ -14,7 +14,7 @@
 extern "C" {
 #endif
 
-#define MKWVK_API_VERSION 44   /* (42: input recordings; 43: reset and rebind; 44: binding_is_default) */
+#define MKWVK_API_VERSION 45   /* (42: input recordings; 43: reset and rebind; 44: binding_is_default; 45: input icons) */
 
 enum { OUTPUT_TRIAL_EXPIRED, OUTPUT_TRIAL_PREPARING, OUTPUT_TRIAL_READY, OUTPUT_TRIAL_ACTIVE, OUTPUT_TRIAL_SHOWN };
 enum { HOS_MONITOR_CURRENT = 1, HOS_MONITOR_PRIMARY = 2 };
@@ -211,6 +211,7 @@ enum { HOS_TEXT_KEY = 0x40000000 };
 enum { HOS_TEXT_OFF, HOS_TEXT_ON, HOS_TEXT_PASTE };
 
 /* what the executable gives the back end */
+struct HosIcon;   /* (gpu/vk/input_icons.h: what an input's icon shows, the icon_* functions below) */
 typedef struct MkwVkHost {
     uint32_t version;   /* MKWVK_API_VERSION */
     void (*log)(const char *line);
@@ -411,6 +412,23 @@ typedef struct MkwVkHost {
     int (*rebind_control)(int set, int button, int slot, int code, uint64_t approved, uint64_t *conflicts);
     /* Version 44: whether the row's bindings match its current reset defaults. */
     int (*binding_is_default)(int button);
+    /* (version 45, longshot) the input icons (host/input_icons.c, the rules gpu/vk/input_icons.h): what the button prompts show
+       now, the game's texts and the Insert menu alike. icon_face: the face shown, -1 none yet. icon_of_button: Switch button sw's
+       icon with its bindings now; icon_of_pad, icon_of_key, icon_of_dpad: an input's (name: where a key's made-up name goes);
+       each 1 when the prompt font has a glyph for it. icon_override: one icon pointed at another glyph (code 0: its own again),
+       icon_face_as: a face shown with another face's icons (-1: its own). icons_generation: changes when what an icon shows may
+       have (the face, a binding, an override). icon_font: the prompt font's OpenType (its bytes in n), NULL without one.
+       icon_of_switch: Switch button sw itself, the Switch's own icon of it whatever the face and the bindings */
+    int (*icon_face)(void);
+    int (*icon_of_button)(int sw, struct HosIcon *out, char *name, size_t cap);
+    int (*icon_of_pad)(int pad, struct HosIcon *out);
+    int (*icon_of_key)(int vk, struct HosIcon *out, char *name, size_t cap);
+    int (*icon_of_dpad)(int which, struct HosIcon *out);
+    void (*icon_override)(int face, int kind, int input, uint32_t code);
+    void (*icon_face_as)(int face, int as);
+    uint32_t (*icons_generation)(void);
+    const uint8_t *(*icon_font)(size_t *n);
+    int (*icon_of_switch)(int sw, struct HosIcon *out);
 } MkwVkHost;
 /* (version 35) a cheat's kind: a heading (no opcodes), a data cheat (switched), a master cheat (always on), not supported (note) */
 enum { MKWVK_CHEAT_HEADING, MKWVK_CHEAT_DATA, MKWVK_CHEAT_MASTER, MKWVK_CHEAT_UNSUPPORTED };

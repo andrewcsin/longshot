@@ -37,6 +37,7 @@
 #define WIN32_LEAN_AND_MEAN
 #include <windows.h>
 #include "../gpu/vk/vk_api.h"   /* (HOS_SW_*, HOS_PAD_*, HOS_BIND_PAD) */
+#include "../gpu/vk/input_icons.h"   /* (what a button shows on a face: hos_icon_button, hos_icon_default_pad) */
 #include "zstd.h"   /* (third_party/zstd: a mod's size table) */
 #include "hd_rumble.h"   /* (hd_rumble_kind: SDL's types of the Switch's controllers) */
 #include "restbl.h"   /* (the game's size table, its font entry raised: own_sizes) */
@@ -79,11 +80,8 @@ static const char *const faces[HOS_PROMPT_N] = {"switch", "xbox", "ps4", "ps5", 
 /* the Switch buttons' code points in the font, in HOS_SW_* order (nx2/prompt_assets.py SWITCH) */
 static const uint16_t switch_code[HOS_SW_N] = {0xE040, 0xE041, 0xE042, 0xE043, 0xE056, 0xE057, 0xE044, 0xE045,
                                                0xE046, 0xE047, 0xE04B, 0xE04C, 0xE062, 0xE060, 0xE063, 0xE061};
-/* the pad input whose icon an unbound Switch button shows (nx2/prompt_assets.py DEFAULT: host/nn_hid.c's default controls) */
-static const unsigned char switch_pad[HOS_SW_N] = {
-    HOS_PAD_EAST, HOS_PAD_SOUTH, HOS_PAD_NORTH, HOS_PAD_WEST, HOS_PAD_LSTICK, HOS_PAD_RSTICK, HOS_PAD_LSHOULDER,
-    HOS_PAD_RSHOULDER, HOS_PAD_LTRIGGER, HOS_PAD_RTRIGGER, HOS_PAD_START, HOS_PAD_BACK, HOS_PAD_LEFT, HOS_PAD_UP,
-    HOS_PAD_RIGHT, HOS_PAD_DOWN};
+/* (the pad input whose icon an unbound Switch button shows: gpu/vk/input_icons.h hos_icon_default_pad, the menu's too) */
+const HosIconOverrides *hos_icons_overrides(void);   /* (host/input_icons.c: the overrides in force) */
 /* the d-pad icons that follow the face, not the controls (nx2/prompt_assets.py STATIC) */
 static const uint16_t static_code[3] = {0xE049, 0xE064, 0xE065};
 /* the sticks' icons the keyboard face shows as keys (nx2/prompt_keys.py STICKS): L down, up, left-right, right, left, up-down,
@@ -277,7 +275,7 @@ static int cmap4_bind(uint8_t *st, size_t n, int face) {
             continue;
         }
         const int pad = hos_binding(HOS_BIND_PAD, b, 0), bound = pad >= 0 && pad < HOS_PAD_ART_N;   /* (a paddle: the default's icon) */
-        const unsigned gid = cmap4_glyph(st, n, base + (unsigned)(bound ? pad : switch_pad[b]));
+        const unsigned gid = cmap4_glyph(st, n, base + (unsigned)(bound ? pad : hos_icon_default_pad[b]));
         if (gid && cmap4_point(st, segs, switch_code[b], gid)) done += bound && !keys;
     }
     for (int k = 0; k < 3; k++) {
@@ -722,7 +720,7 @@ static Run *texture_runs(const uint8_t *t, long tn, const int *bind, size_t *nru
 static int texture_face(int face) { return face == HOS_PROMPT_KEYBOARD ? HOS_PROMPT_SWITCH : face; }
 static const int *texture_bind(int face, const int *bind, int *own) {
     if (face != HOS_PROMPT_KEYBOARD) return bind;
-    for (int b = 0; b < HOS_SW_N; b++) own[b] = switch_pad[b];
+    for (int b = 0; b < HOS_SW_N; b++) own[b] = hos_icon_default_pad[b];
     return own;
 }
 
@@ -1228,12 +1226,19 @@ static int text_code(unsigned c, int face, const int *bind) {   /* the code that
         k = (int)((c - PAD_BASE) % FACE_CODES - STATIC_AT);
     if (k >= 0) return PAD_BASE + FACE_CODES * face + STATIC_AT + k;
     if (b < 0) return -1;
-    if (face == HOS_PROMPT_KEYBOARD && bind[HOS_SW_N + b]) {   /* (its key's code; none: the Switch's icon, as unbound) */
-        const int s = key_slot(b, bind[HOS_SW_N + b]);
+    /* (what it shows, as the menu's prompts say it: gpu/vk/input_icons.h. A key's own code, else its pad input's on the face) */
+    const HosIconOverrides *o = hos_icons_overrides();
+    char name[16];
+    HosIcon ic = hos_icon_button(o, face, b, bind[b], bind[HOS_SW_N + b], name, sizeof name);
+    if (ic.kind == HOS_ICON_KEY) {
+        if (ic.code != HOS_ICON_KEY_BASE + (unsigned)ic.input) return (int)ic.code;   /* (an override: its glyph itself) */
+        const int s = key_slot(b, ic.input);
         if (s >= 0) return s;
+        ic = hos_icon_button(o, face, b, bind[b], 0, name, sizeof name);   /* (a key with no icon: its pad input's, as unbound) */
     }
-    const int pad = bind[b] >= 0 && bind[b] < HOS_PAD_ART_N ? bind[b] : switch_pad[b];   /* (a paddle: the default's icon) */
-    return BIND_BASE + (face * HOS_SW_N + b) * HOS_PAD_ART_N + pad;
+    if (!ic.code) return -1;   /* (no face: left as it is) */
+    if (ic.code != HOS_ICON_PAD_BASE + HOS_ICON_FACE_CODES * (unsigned)ic.face + (unsigned)ic.input) return (int)ic.code;
+    return BIND_BASE + (ic.face * HOS_SW_N + b) * HOS_PAD_ART_N + ic.input;
 }
 
 /* the box's codes for the buttons as they are now; 1 when it changed them */
@@ -1346,6 +1351,16 @@ static int live_face(void) {
     int type = 0, sdl = 0;
     hos_sdl_pad_first(name, sizeof name, &type, &sdl);
     return auto_face(name, sdl, type);
+}
+
+/* the face the prompts show now (live_face), -1 none yet: host/input_icons.c, for the Insert menu's icons too. Looked at again
+   every 100 ms at most (Auto asks SDL for the first controller) */
+int hos_prompts_face_now(void) {
+    static volatile int64_t at;
+    static volatile int face = -1;
+    const int64_t now = hos_now_ns();
+    if (now - at >= 100000000 || at == 0) face = live_face(), at = now;
+    return face;
 }
 
 /* nn_hid.c, as the game reads its controller (every frame; looked at every 100 ms): the face or the controls changed, or a

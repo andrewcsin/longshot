@@ -93,6 +93,15 @@ void load_fonts() {
         logf("vk: ui: the bundled font (Libertinus): the game's files have no menu font");
     }
     fonts_ = {body, strong, heading};
+    // (longshot: the prompt font the game's texts show their buttons with, for the menu's prompts: the host's bytes, input_icons.h)
+    size_t n = 0;
+    const uint8_t* otf = host && host->version >= 45 && host->icon_font ? host->icon_font(&n) : nullptr;
+    if (otf && n >= 12) {
+        ImFontConfig cfg;
+        cfg.FontDataOwnedByAtlas = false;   // (the host keeps them for the process's life)
+        snprintf(cfg.Name, sizeof cfg.Name, "%s", "Longshot prompts");
+        fonts_.icons = ImGui::GetIO().Fonts->AddFontFromMemoryTTF((void*)otf, (int)n, 18.0f, &cfg);
+    }
 }
 
 // ---- the letters of the menu's language that the fonts above lack: other fonts merged into them ----

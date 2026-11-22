@@ -80,6 +80,17 @@ int hos_reset_binding(int button);
 int hos_binding_is_default(int button);
 int hos_rebind_control(int set, int button, int slot, int code, uint64_t approved, uint64_t *conflicts);
 int hos_prompts_face(void);         /* prompts.c */
+struct HosIcon;   /* (input_icons.c: the input icons, gpu/vk/input_icons.h) */
+int hos_icons_face(void);
+int hos_icon_of_button(int sw, struct HosIcon *out, char *name, size_t cap);
+int hos_icon_of_pad(int pad, struct HosIcon *out);
+int hos_icon_of_key(int vk, struct HosIcon *out, char *name, size_t cap);
+int hos_icon_of_dpad(int which, struct HosIcon *out);
+void hos_icon_override(int face, int kind, int input, uint32_t code);
+void hos_icon_face_as(int face, int as);
+uint32_t hos_icons_generation(void);
+const uint8_t *hos_icons_font(size_t *n);
+int hos_icon_of_switch(int sw, struct HosIcon *out);
 int hos_prompts_live_parts(void);   /* prompts.c */
 const char *hos_perf_info(char *map, int cap, int64_t movie[5], float pose[5], int *has_pose);   /* hos_main.c */
 void hos_perf_tracking(int enabled);   /* hos_main.c: read Link's pose only for the opt-in performance summary */
@@ -512,6 +523,8 @@ static const MkwVkHost vk_host = {
     hos_reset_binding,
     hos_rebind_control,
     hos_binding_is_default,
+    hos_icons_face, hos_icon_of_button, hos_icon_of_pad, hos_icon_of_key, hos_icon_of_dpad,   /* (version 45: host/input_icons.c) */
+    hos_icon_override, hos_icon_face_as, hos_icons_generation, hos_icons_font, hos_icon_of_switch,
 };
 
 static const MkwVkRenderer *vk;   /* the Vulkan back end, when it was chosen and started */

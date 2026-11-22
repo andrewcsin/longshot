@@ -52,6 +52,8 @@ class MenuI18nTests(unittest.TestCase):
     def setUp(self):
         self.tables, self.langs = tables()
         self.menu = set(c_strings(menu_sources()))   # (vk_menu.cpp's texts and its modules', gpu/vk/menu/: #1633)
+        # (and the inputs' names it shows, input_icons.h's: shared with the game's texts)
+        self.menu |= set(c_strings((ROOT / "gpu" / "vk" / "input_icons.h").read_text(encoding="utf-8")))
         runtime = set()
         for name in ("fx_runtime.cpp", "fx_preset.cpp"):
             runtime.update(c_strings((VK / "reshade" / name).read_text(encoding="utf-8")))

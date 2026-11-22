@@ -9,9 +9,11 @@ own); in a text, a button on a key a code of its own (key_slot), the sticks' cod
 movement keys (MOVES): one way shows its key's icon, in a text through a code of its own (unbound or a key without an icon:
 the game's stick icon), several ways the W A S D picture only while those are the keys, and current_binds notices a movement
 key changed without the buttons' part changing. Also the faces' order: host/prompts.c faces[], gpu/vk/vk_api.h HOS_PROMPT_*
-and nx2/prompt_faces.py FACES (after the Switch, then the keyboard), and the defaults: host/prompts.c switch_pad, static_code,
-stick_code, stick_ways and move_default, nx2/prompt_assets.py DEFAULT and STATIC, nx2/prompt_keys.py STICKS, MOVE and the code
-points.
+and nx2/prompt_faces.py FACES (after the Switch, then the keyboard), and the defaults: gpu/vk/input_icons.h hos_icon_default_pad,
+host/prompts.c static_code, stick_code, stick_ways and move_default, nx2/prompt_assets.py DEFAULT and STATIC, nx2/prompt_keys.py
+STICKS, MOVE and the code points. And the input icons' rules the game's texts and the Insert menu share (gpu/vk/input_icons.h,
+check_icons): each face's icon of a pad input, a d-pad icon and a key, what a Switch button shows with its bindings on each face,
+and the overrides (one icon pointed elsewhere, a face shown with another's icons).
 
 python -I -B tests/test_prompt_font_bind.py [--cc gcc]
 """
@@ -98,10 +100,11 @@ def main():
     ids = [e.strip() for e in enum.group(1).split(",") if e.strip()]
     check(ids == ["HOS_PROMPT_" + n.upper() for n in names] + ["HOS_PROMPT_N"], "HOS_PROMPT_* %s is not faces[]" % ids)
 
-    pads = re.search(r"switch_pad\[HOS_SW_N\] = \{([^}]*)\}", src)
-    check(pads is not None, "host/prompts.c has no switch_pad[HOS_SW_N]")
+    icons = (ROOT / "gpu" / "vk" / "input_icons.h").read_text(encoding="utf-8")
+    pads = re.search(r"hos_icon_default_pad\[HOS_SW_N\] = \{([^}]*)\}", icons)
+    check(pads is not None, "gpu/vk/input_icons.h has no hos_icon_default_pad[HOS_SW_N]")
     check([e.strip() for e in pads.group(1).split(",")] == ["HOS_PAD_" + p.upper() for p in prompt_assets.DEFAULT],
-          "host/prompts.c switch_pad is not nx2/prompt_assets.py DEFAULT")
+          "gpu/vk/input_icons.h hos_icon_default_pad is not nx2/prompt_assets.py DEFAULT")
     statics = re.search(r"static_code\[3\] = \{([^}]*)\}", src)
     check(statics is not None and [int(c, 16) for c in statics.group(1).split(",")] == list(prompt_assets.STATIC),
           "host/prompts.c static_code is not nx2/prompt_assets.py STATIC")
@@ -144,6 +147,7 @@ def main():
 
     harness = "\n".join([
         "#include <stdio.h>", "#include <stdlib.h>", "#include <string.h>", '#include "gpu/vk/vk_api.h"',
+        '#include "gpu/vk/input_icons.h"',
         "#define PAD_BASE 0xF700", "#define FACE_CODES %d" % prompt_assets.FACE_CODES,
         "#define STATIC_AT %d" % prompt_assets.STATIC_AT, *defines(src),
         "_Static_assert(HOS_PAD_ART_N == %d, \"vk_api.h HOS_PAD_ART_N is not nx2/prompt_assets.py PADS\");" % len(prompt_assets.PADS),
@@ -158,7 +162,6 @@ def main():
         "    return -1;",
         "}",
         re.search(r"static const uint16_t switch_code\[HOS_SW_N\] = \{[^}]*\};", src).group(0),
-        re.search(r"static const unsigned char switch_pad\[HOS_SW_N\] = \{[^}]*\};", src).group(0),
         re.search(r"static const uint16_t static_code\[3\] = \{[^}]*\};", src).group(0),
         re.search(r"static const uint16_t stick_code\[15\] = \{[^}]*\};", src).group(0),
         *move_tables(src),
@@ -258,9 +261,11 @@ def main():
     check(defaults is not None and [int(x, 16) for x in defaults.group(1).split(",")] == [prompt_keys.MOVE[w] for w in WAYS],
           "host/prompts.c move_default is not nx2/prompt_keys.py MOVE")
     texts = check_text_code(a.cc, src, nfaces)
+    rules = check_icons(a.cc, icons, nfaces)
     print("ok: on each of %d faces, %d of %d Switch buttons pointed at the face's pad icons (a paddle at its default's), the "
           "rest at their defaults', the d-pad at its own; the faces' icons kept; the keyboard's left stick icons on %d sets of "
-          "movement keys; %d text codes rewritten" % (nfaces, len(BIND), len(prompt_assets.SWITCH), len(MOVES), texts))
+          "movement keys; %d text codes rewritten; %d input icons by the shared rules" %
+          (nfaces, len(BIND), len(prompt_assets.SWITCH), len(MOVES), texts, rules))
 
 
 def stick_glyph(i, move):
@@ -285,6 +290,8 @@ def check_text_code(cc, src, nfaces):
           "host/prompts.c BIND_BASE is not nx2/prompt_assets.py BIND_BASE")
     harness = "\n".join([
         "#include <stdio.h>", "#include <stdlib.h>", "#include <string.h>", '#include "gpu/vk/vk_api.h"',
+        '#include "gpu/vk/input_icons.h"',
+        "static const HosIconOverrides *hos_icons_overrides(void) { return NULL; }   /* (none: each face its own icons) */",
         "#define PAD_BASE 0x%X" % prompt_assets.PAD_BASE, "#define FACE_CODES %d" % prompt_assets.FACE_CODES,
         "#define STATIC_AT %d" % prompt_assets.STATIC_AT, base.group(0), *defines(src),
         "static int keyboard_built = 1;",
@@ -301,7 +308,6 @@ def check_text_code(cc, src, nfaces):
         "}",
         re.search(r"static const uint16_t stick_code\[15\] = \{[^}]*\};", src).group(0),
         re.search(r"static const uint16_t switch_code\[HOS_SW_N\] = \{[^}]*\};", src).group(0),
-        re.search(r"static const unsigned char switch_pad\[HOS_SW_N\] = \{[^}]*\};", src).group(0),
         re.search(r"static const uint16_t static_code\[3\] = \{[^}]*\};", src).group(0),
         *move_tables(src),
         *([block(src, "static unsigned stick_shows(")] if "static unsigned stick_shows(" in src else []),
@@ -392,6 +398,123 @@ def check_text_code(cc, src, nfaces):
         out = run("face", 0, prompt_keys.SLOT_BASE)
         check(out == [-1], "a slot not given out in this run named a button: %r" % out)
     return len(codes)
+
+
+def check_icons(cc, icons, nfaces):
+    """gpu/vk/input_icons.h's rules, as the game's texts and the Insert menu both ask them: every face's icon of each pad input,
+    its d-pad icons and the keys', what each Switch button shows with the test's bindings, and the overrides. Each icon as kind,
+    face, input, code and name"""
+    for name, value in (("HOS_ICON_PAD_BASE", prompt_assets.PAD_BASE), ("HOS_ICON_FACE_CODES", prompt_assets.FACE_CODES),
+                        ("HOS_ICON_DPAD_AT", prompt_assets.STATIC_AT)):
+        d = re.search(r"#define %s (0x[0-9A-Fa-f]+|\d+)u" % name, icons)
+        check(d is not None and int(d.group(1), 0) == value, "gpu/vk/input_icons.h %s is not nx2/prompt_assets.py's" % name)
+    check(list(prompt_assets.STATIC.values()) == ["dpad", "dpad_vertical_outline", "dpad_horizontal_outline"],
+          "nx2/prompt_assets.py STATIC is not in HOS_ICON_DPAD_* order (all, up / down, left / right)")
+    harness = "\n".join([
+        "#include <stdio.h>", "#include <stdlib.h>", "#include <string.h>", '#include "gpu/vk/input_icons.h"',
+        "_Static_assert(HOS_ICON_KEY_BASE == 0x%X, \"input_icons.h HOS_ICON_KEY_BASE is not nx2/prompt_keys.py KEY_BASE\");" %
+        prompt_keys.KEY_BASE,
+        # (the arguments in their order: "face_as F A", "pad F P C", "dpad_to F W C", "key_to K C" set an override, "clear" drops
+        # them; "button F SW PAD KEY", "icon F P", "dpad F W", "key K" print an icon)
+        "int main(int argc, char **argv) {",
+        "    static HosIconOverrides o;",
+        "    const HosIconOverrides *use = NULL;",
+        "    char buf[16];",
+        "    hos_icon_overrides_clear(&o);",
+        "    for (int i = 1; i < argc; i++) {",
+        "        const char *w = argv[i];",
+        "        HosIcon c = {0, 0, 0, 0, NULL};",
+        "        if (!strcmp(w, \"clear\")) { hos_icon_overrides_clear(&o), use = NULL; continue; }",
+        "        if (!strcmp(w, \"face_as\")) { const int f = atoi(argv[++i]); o.face_as[f] = atoi(argv[++i]), use = &o; continue; }",
+        "        if (!strcmp(w, \"pad\")) { const int f = atoi(argv[++i]), p = atoi(argv[++i]); o.pad[f][p] = (uint32_t)atoi(argv[++i]), use = &o; continue; }",
+        "        if (!strcmp(w, \"dpad_to\")) { const int f = atoi(argv[++i]), d = atoi(argv[++i]); o.dpad[f][d] = (uint32_t)atoi(argv[++i]), use = &o; continue; }",
+        "        if (!strcmp(w, \"key_to\")) { const int k = atoi(argv[++i]); o.key[k] = (uint32_t)atoi(argv[++i]), use = &o; continue; }",
+        "        if (!strcmp(w, \"button\")) {",
+        "            const int f = atoi(argv[i + 1]), b = atoi(argv[i + 2]), p = atoi(argv[i + 3]), k = atoi(argv[i + 4]);",
+        "            c = hos_icon_button(use, f, b, p, k, buf, sizeof buf), i += 4;",
+        "        } else if (!strcmp(w, \"icon\")) {",
+        "            const int f = atoi(argv[++i]);",
+        "            c = hos_icon_pad(use, f, atoi(argv[++i]));",
+        "        } else if (!strcmp(w, \"dpad\")) {",
+        "            const int f = atoi(argv[++i]);",
+        "            c = hos_icon_dpad(use, f, atoi(argv[++i]));",
+        "        } else if (!strcmp(w, \"switch\")) {",
+        "            c = hos_icon_switch(use, atoi(argv[++i]));",
+        "        } else if (!strcmp(w, \"key\")) {",
+        "            c = hos_icon_key(use, atoi(argv[++i]), buf, sizeof buf);",
+        "        } else return 2;",
+        "        printf(\"%d %d %d %u %s\\n\", c.kind, c.face, c.input, (unsigned)c.code, c.name ? c.name : \"(null)\");",
+        "    }",
+        "    return 0;",
+        "}", ""])
+    PAD, KEY, DPAD = 1, 2, 3   # (HOS_ICON_PAD, _KEY, _DPAD)
+    npad, nart, nsw = 21, len(prompt_assets.PADS), len(prompt_assets.SWITCH)   # (HOS_PAD_N: past the art, the four paddles)
+    pad_code = lambda f, p: prompt_assets.PAD_BASE + prompt_assets.FACE_CODES * f + p
+    key_code = lambda k: prompt_keys.KEY_BASE + k
+    with tempfile.TemporaryDirectory() as tmp:
+        c, exe = Path(tmp) / "icons.c", Path(tmp) / "icons"
+        c.write_text(harness, encoding="utf-8")
+        subprocess.run([cc, "-std=c11", "-Wall", "-Wextra", "-Werror", "-I", str(ROOT), str(c), "-o", str(exe)], check=True)
+        def run(*args):
+            out = subprocess.run([str(exe)] + [str(x) for x in args], check=True, capture_output=True, text=True).stdout
+            return [(int(k), int(f), int(i), int(code), name) for k, f, i, code, name in
+                    (line.split(" ", 4) for line in out.splitlines())]
+
+        asks, want = [], []   # (each icon asked, and what it must be: kind, face, input, code; its name checked apart)
+        for f in range(nfaces):
+            for p in range(-1, npad + 1):
+                asks += ["icon", f, p]
+                want.append((PAD, f, p, pad_code(f, p) if 0 <= p < nart else 0))
+            for d in range(4):
+                asks += ["dpad", f, d]
+                want.append((DPAD, f, d, pad_code(f, prompt_assets.STATIC_AT + d) if d < 3 else 0))
+            for b in range(nsw):
+                pad, key = BIND.get(b, -1), first_key(b)
+                asks += ["button", f, b, pad, key]
+                if f == KEYBOARD and 0 < key <= 0xFF:
+                    want.append((KEY, KEYBOARD, key, key_code(key)))
+                else:
+                    shown = pad if ART(b) else prompt_assets.PADS.index(prompt_assets.DEFAULT[b])
+                    want.append((PAD, f, shown, pad_code(f, shown)))
+        # (a Switch button itself: the Switch face's icon at its place, the game's own icon of it (SWITCH_ICON), whatever the face)
+        place = [next(p for p, code in prompt_assets.SWITCH_ICON.items() if code == sc) for sc in prompt_assets.SWITCH]
+        for b in range(-1, nsw + 1):
+            asks += ["switch", b]
+            want.append((PAD, 0, b, pad_code(0, prompt_assets.PADS.index(place[b])) if 0 <= b < nsw else 0))
+        for k in (0x01, 0x0D, 0x1B, 0x41, 0xA1, 0xFF, 0x100, 0):
+            asks += ["key", k]
+            want.append((KEY, KEYBOARD, k, key_code(k) if 0 < k <= 0xFF else 0))
+        got = run(*asks)
+        checked = len(want)
+        check(len(got) == len(want), "input_icons.h: %d icons printed for %d asked" % (len(got), len(want)))
+        for g, w in zip(got, want):
+            check(g[:4] == w, "input_icons.h: kind, face, input, code %s, not %s" % (g[:4], w))
+        # (the names: each face's as the menu shows them, the paddles and none by their own, the keys' made up or named)
+        names = {}
+        for g in got:   # (the pad icons asked first: the Switch buttons' own after them have the same kind and face)
+            if g[0] == PAD:
+                names.setdefault((g[1], g[2]), g[4])
+        check(names[(0, 0)] == "B" and names[(1, 0)] == "A" and names[(2, 0)] == "Cross" and names[(KEYBOARD, 0)] == "Bottom button" and
+              names[(1, 17)] == "R4" and names[(1, -1)] == "None" and names[(1, npad)] == "None",
+              "input_icons.h: the pad inputs' names on the faces: %s" % names)
+        keys = [g[4] for g in got if g[0] == KEY][-8:]
+        check(keys == ["Left click", "Enter", "Esc", "A", "RShift", "Key 255", "Key 256", "Key 0"], "input_icons.h: the keys' names %s" % keys)
+
+        # (the overrides: a face shown with another's icons, its names too; one pad icon, a d-pad icon and a key pointed at
+        # another glyph; dropped again, each face its own)
+        xbox, ps5 = 1, 3
+        got = run("face_as", xbox, ps5, "icon", xbox, 0, "button", xbox, 0, 0, 0, "dpad", xbox, 1, "icon", 0, 0,
+                  "pad", 0, 1, 0xF123, "icon", 0, 1, "icon", 0, 0, "button", 0, 1, -1, 0, "dpad_to", 0, 2, 0xF124, "dpad", 0, 2,
+                  "key_to", 0x0D, 0xF125, "key", 0x0D, "button", KEYBOARD, 0, 0, 0x0D, "face_as", KEYBOARD, 0,
+                  "button", KEYBOARD, 0, 0, 0x45, "clear", "icon", xbox, 0, "icon", 0, 1, "key", 0x0D)
+        want = [(PAD, ps5, 0, pad_code(ps5, 0), "Cross"), (PAD, ps5, 0, pad_code(ps5, 0), "Cross"),
+                (DPAD, ps5, 1, pad_code(ps5, prompt_assets.STATIC_AT + 1), "D-pad up / down"), (PAD, 0, 0, pad_code(0, 0), "B"),
+                (PAD, 0, 1, 0xF123, "A"), (PAD, 0, 0, pad_code(0, 0), "B"), (PAD, 0, 0, pad_code(0, 0), "B"),
+                (DPAD, 0, 2, 0xF124, "D-pad left / right"), (KEY, KEYBOARD, 0x0D, 0xF125, "Enter"),
+                (KEY, KEYBOARD, 0x0D, 0xF125, "Enter"), (PAD, 0, 0, pad_code(0, 0), "B"),
+                (PAD, xbox, 0, pad_code(xbox, 0), "A"), (PAD, 0, 1, pad_code(0, 1), "A"), (KEY, KEYBOARD, 0x0D, key_code(0x0D), "Enter")]
+        check(got == want, "input_icons.h overrides:\n  %s\nnot\n  %s" % (got, want))
+    return checked + len(want)
 
 
 def defines(src):

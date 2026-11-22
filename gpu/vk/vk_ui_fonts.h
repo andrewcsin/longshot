@@ -10,6 +10,7 @@ struct Fonts {
     ImFont* body = nullptr;      // (rows, help, prompts)
     ImFont* strong = nullptr;    // (the selected row, values, buttons)
     ImFont* heading = nullptr;   // (tabs, titles, the wordmark)
+    ImFont* icons = nullptr;     // (longshot: the prompt font, the controllers' and keys' icons, input_icons.h; none: drawn shapes)
 };
 
 } // namespace mkwvk::ui

@@ -44,6 +44,7 @@
 #include "vk_progress.h"   // (StartupView, version_text: the start-up screen)
 #include "vk_imgui.h"   // (the renderer's side of the overlay: begin, fonts, logo, record)
 #include "vk_ui.h"
+#include "input_icons.h"    // (longshot: the button prompts' icons and the inputs' names, shared with the game's texts)
 #include "vk_menu_keys.h"   // (which gamepad buttons confirm and go back: those A and B are bound to)         // (how it looks: Dear ImGui, vk_imgui.h)
 #include "vk_dlss.h"
 #include "vk_framegen.h"   // (Frame generation by: who makes the frames now, framegen_maker)
@@ -1566,73 +1567,16 @@ void toggle_set(int button, bool on) {
     }
     else opts.hold_toggle = on ? opts.hold_toggle | (1 << button) : opts.hold_toggle & ~(1 << button);
 }
-// a pad input's name on the controller of the button prompts (the Button prompts row's choice; Auto: the face in use),
-// else by its place
-const char* pad_name(int p) {
-    if (p < 0 || p >= HOS_PAD_N) return "None";
-    static const char* paddles[] = {"R4", "L4", "R5", "L5"};
-    if (p >= HOS_PAD_RPADDLE1) return paddles[p - HOS_PAD_RPADDLE1];
-    static const char* t[HOS_PROMPT_KEYBOARD + 1][HOS_PAD_RPADDLE1] = {   // (by place, then HOS_PROMPT_*; the keyboard's: by place)
-        {"Bottom button", "Right button", "Left button", "Top button", "Select / Back", "Home", "Start", "L3", "R3",
-         "L1 / LB", "R1 / RB", "D-pad up", "D-pad down", "D-pad left", "D-pad right", "L2 / LT", "R2 / RT"},
-        {"B", "A", "Y", "X", "Minus", "Home", "Plus", "L3", "R3", "L", "R", "D-pad up",
-         "D-pad down", "D-pad left", "D-pad right", "ZL", "ZR"},
-        {"A", "B", "X", "Y", "View", "Xbox", "Menu", "L3", "R3", "LB", "RB", "D-pad up",
-         "D-pad down", "D-pad left", "D-pad right", "LT", "RT"},
-        {"Cross", "Circle", "Square", "Triangle", "Share", "PS", "Options", "L3", "R3", "L1", "R1", "D-pad up", "D-pad down",
-         "D-pad left", "D-pad right", "L2", "R2"},
-        {"Cross", "Circle", "Square", "Triangle", "Create", "PS", "Options", "L3", "R3", "L1", "R1", "D-pad up", "D-pad down",
-         "D-pad left", "D-pad right", "L2", "R2"},
-        {"A", "B", "X", "Y", "View", "Steam", "Menu", "L3", "R3", "L1", "R1", "D-pad up", "D-pad down", "D-pad left",
-         "D-pad right", "L2", "R2"}};
-    const int face = opts.prompts ? opts.prompts - 1 : host && host->prompt_face ? host->prompt_face() : -1;
-    return t[face >= 0 && face < HOS_PROMPT_KEYBOARD ? face + 1 : 0][p];
+// a pad input's name on the controller of the button prompts, else by its place (input_icons.h, as the game's texts name it).
+// That face: the Button prompts row's choice, Auto the face in use, an override's; -1 none
+int icon_face() {
+    if (host && host->version >= 45 && host->icon_face) return host->icon_face();
+    return opts.prompts ? opts.prompts - 1 : host && host->prompt_face ? host->prompt_face() : -1;
 }
+const char* pad_name(int p) { return hos_icon_pad_name(icon_face(), p); }
 const char* key_name(int vk) {
     static char b[16];
-    if ((vk >= 'A' && vk <= 'Z') || (vk >= '0' && vk <= '9')) return b[0] = (char)vk, b[1] = 0, b;
-    if (vk >= VK_F1 && vk <= VK_F12) return snprintf(b, sizeof b, "F%d", vk - VK_F1 + 1), b;
-    if (vk >= VK_NUMPAD0 && vk <= VK_NUMPAD0 + 9) return snprintf(b, sizeof b, "Num %d", vk - VK_NUMPAD0), b;
-    switch (vk) {
-    case VK_SPACE: return "Space";
-    case VK_SHIFT: return "Shift";
-    case VK_CONTROL: return "Ctrl";
-    case VK_MENU: return "Alt";
-    case VK_TAB: return "Tab";
-    case VK_RETURN: return "Enter";
-    case VK_BACK: return "Backspace";
-    case VK_CAPITAL: return "Caps Lock";
-    case VK_UP: return "Up";
-    case VK_DOWN: return "Down";
-    case VK_LEFT: return "Left";
-    case VK_RIGHT: return "Right";
-    case VK_HOME: return "Home";
-    case VK_END: return "End";
-    case VK_PRIOR: return "Page Up";
-    case VK_NEXT: return "Page Down";
-    case VK_ADD: return "Num +";
-    case VK_SUBTRACT: return "Num -";
-    case VK_MULTIPLY: return "Num *";
-    case VK_DIVIDE: return "Num /";
-    case VK_DECIMAL: return "Num .";
-    case VK_OEM_1: return ";";
-    case VK_OEM_PLUS: return "=";
-    case VK_OEM_COMMA: return ",";
-    case VK_OEM_MINUS: return "-";
-    case VK_OEM_PERIOD: return ".";
-    case VK_OEM_2: return "/";
-    case VK_OEM_3: return "`";
-    case VK_OEM_4: return "[";
-    case VK_OEM_5: return "\\";
-    case VK_OEM_6: return "]";
-    case VK_OEM_7: return "'";
-    case VK_LBUTTON: return "Left click";
-    case VK_RBUTTON: return "Right click";
-    case VK_MBUTTON: return "Middle click";
-    case 0x05: return "Mouse 4";   // (VK_XBUTTON1)
-    case 0x06: return "Mouse 5";
-    }
-    return snprintf(b, sizeof b, "Key %d", vk), b;
+    return hos_icon_key_name(vk, b, sizeof b);
 }
 // the keys a binding can take (Esc cancels, Insert and F1 are the menu's, Delete clears)
 const std::vector<int>& bindable_keys() {
@@ -1750,10 +1694,41 @@ int scrolled_to[TAB_SIM_TURF + 2] = {-1, -1, -1, -1, -1, -1, -1, -1, -1, -1, -1,
 float scroll_want[TAB_SIM_TURF + 2];   // (where scroll_at is going: the wheel moves it, a new selection too)
 float ease_step = 0;     // (this drawing's share of the way: the time since the last one)
 
+/// (longshot) The prompts' icons: the icons the game's texts show for the menu's buttons or keys (the host's, input_icons.h), so a
+/// face or an override changed shows in both. None (the drawn shapes) on an older host, without the prompt font, or for a
+/// controller while the prompts show the keyboard
+void ui_icons(ui::Ctx& c) {
+    if (!host || host->version < 45 || !host->icon_of_pad || !host->icon_of_dpad || !host->icon_of_key || !c.f.icons) return;
+    HosIcon i;
+    char name[16];
+    const auto pad = [&](int p) { return host->icon_of_pad(p, &i) ? i.code : 0u; };
+    const auto key = [&](int vk) { return host->icon_of_key(vk, &i, name, sizeof name) ? i.code : 0u; };
+    const auto one = [&](ui::Glyph g, unsigned a) { c.icon[g][0] = a; };
+    const auto two = [&](ui::Glyph g, unsigned a, unsigned b) {   // (both or neither)
+        if (a && b) c.icon[g][0] = a, c.icon[g][1] = b;
+    };
+    if (c.pad) {
+        if (icon_face() == HOS_PROMPT_KEYBOARD) return;
+        one(ui::kUpDown, host->icon_of_dpad(HOS_ICON_DPAD_UP_DOWN, &i) ? i.code : 0);
+        one(ui::kLeftRight, host->icon_of_dpad(HOS_ICON_DPAD_LEFT_RIGHT, &i) ? i.code : 0);
+        two(ui::kTabs, pad(HOS_PAD_LSHOULDER), pad(HOS_PAD_RSHOULDER));
+        one(ui::kAddChar, pad(HOS_PAD_LSHOULDER)), one(ui::kRemoveChar, pad(HOS_PAD_RSHOULDER));
+        one(ui::kConfirm, pad(pad_confirm)), one(ui::kBack, pad(pad_back));
+        one(ui::kPaste, pad(pad_paste)), one(ui::kClear, pad(pad_paste));
+        one(ui::kCompact, pad(HOS_PAD_WEST));
+        return;
+    }
+    two(ui::kUpDown, key(VK_UP), key(VK_DOWN)), two(ui::kLeftRight, key(VK_LEFT), key(VK_RIGHT));
+    two(ui::kTabs, key('Q'), key('E')), two(ui::kPaste, key(VK_CONTROL), key('V'));
+    one(ui::kConfirm, key(VK_RETURN)), one(ui::kBack, key(VK_ESCAPE));
+    one(ui::kAddChar, key(VK_INSERT)), one(ui::kRemoveChar, key(VK_DELETE)), one(ui::kClear, key(VK_DELETE));
+    one(ui::kCompact, key(opts.compact_menu_key == 1 ? VK_RCONTROL : VK_RSHIFT));
+}
 ui::Ctx ui_ctx(uint32_t w, uint32_t h) {
     ui::Ctx c{ImGui::GetForegroundDrawList(), ui::fonts(), 1, (float)w, (float)h, 0, pad_last};
     c.confirm_dot = menu_keys::dot(pad_confirm), c.back_dot = menu_keys::dot(pad_back);
     c.paste_dot = menu_keys::dot(pad_paste);   // (longshot: a text field's Paste)
+    ui_icons(c);
     c.s = ui::unit((float)h, opts.menu_size, &c.safe);
     ui::set_theme(opts.menu_theme);   // (the Menu theme's palette, before anything is drawn)
     return c;

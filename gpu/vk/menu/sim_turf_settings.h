@@ -307,6 +307,9 @@ void normalize_range(int& start, int& end) {
 }
 
 void migrate_legacy_area(const std::array<double, count>& base) {
+    // A v1 global profile took precedence over its per-area values. Leave those
+    // records dormant until the global profile is no longer the Custom base.
+    if (legacy_global) return;
     auto found = legacy_presets.find(location.area);
     if (found == legacy_presets.end()) return;
     auto node = legacy_presets.extract(found);
@@ -318,7 +321,12 @@ void migrate_legacy_area(const std::array<double, count>& base) {
     }
     if (preset.changed & (1u << 2)) preset.values[2] = blade_choice(preset.values[2]);
     preset.endpoint = stock_endpoint;
-    presets[node.key()] = preset;
+    auto& saved = presets[node.key()];
+    for (size_t i = 0; i < count; ++i) {
+        const unsigned bit = 1u << i;
+        if ((preset.changed & bit) && !(saved.changed & bit)) saved.values[i] = preset.values[i];
+    }
+    saved.changed |= preset.changed;
     mark_dirty();
 }
 
@@ -346,14 +354,19 @@ Desired desired() {
     out.display[2] = std::isfinite(base[2]) ? blade_choice(base[2]) : 12;
     out.display[3] = std::isfinite(base[3]) ? std::clamp(int(std::lround(base[3] * 100)), 0, 2000) : 100;
 
-    if (legacy_global) {
-        out.fields = legacy_scaled(base);
-        for (size_t i = 0; i < count; ++i) out.edit[i] = multipliers[i] != one;
-        out.display[0] = std::clamp(int(std::lround(out.fields[0] * 10)), 0, max_distance - one);
-        out.display[1] = std::clamp(multipliers[1] * 10, 1, 200);
-        out.display[2] = blade_choice(out.fields[2]);
-        out.display[3] = std::clamp(int(std::lround(out.fields[3] * 100)), 0, 2000);
-    } else if (selected_preset == custom_preset) {
+    if (selected_preset == custom_preset) {
+        if (legacy_global) {
+            out.fields = legacy_scaled(base);
+            for (size_t i = 0; i < count; ++i) out.edit[i] = multipliers[i] != one;
+            out.display[0] = std::clamp(int(std::lround(out.fields[0] * 10)), 0, max_distance - one);
+            // The old raw density factor divided the installed field, whereas
+            // the new percentage multiplies it. Zero has no exact percentage;
+            // show the closest available value while retaining the legacy base
+            // until this area's density row is explicitly changed.
+            out.display[1] = multipliers[1] == 0 ? 200 : std::clamp(int(std::lround(1000.0 / multipliers[1])), 1, 200);
+            out.display[2] = blade_choice(out.fields[2]);
+            out.display[3] = std::clamp(int(std::lround(out.fields[3] * 100)), 0, 2000);
+        }
         const auto& preset = area_preset();
         for (size_t i = 0; i < count; ++i) {
             if (!(preset.changed & (1u << i))) continue;
@@ -575,7 +588,10 @@ bool tick(int64_t now) {
 void mode_changed() {
     selected_preset = custom_preset;
     legacy_global = global != 0;
-    if (ready) display_values();
+    if (ready) {
+        migrate_legacy_area(resources.at(location.scene.address).baseline);
+        display_values();
+    }
     mark_dirty();
     apply();
     menu_redraw();
@@ -589,37 +605,59 @@ void multiplier_changed() {
     apply();
 }
 
-void save_custom_values() {
-    auto& preset = presets[location.area];
-    preset.changed = all_custom;
-    preset.values = values;
-    preset.endpoint = endpoint;
+void save_custom_values(unsigned changed) {
+    Preset preset;
+    if (selected_preset == custom_preset) {
+        preset = area_preset();
+    } else {
+        const auto active = desired();
+        for (size_t i = 0; i < count; ++i) {
+            if (!active.edit[i]) continue;
+            preset.changed |= 1u << i;
+            preset.values[i] = active.display[i];
+        }
+        if (active.edit_endpoint) {
+            preset.changed |= 1u << count;
+            preset.endpoint = active.endpoint;
+        }
+    }
+    for (size_t i = 0; i < count; ++i) {
+        if (changed & (1u << i)) preset.values[i] = values[i];
+    }
+    if (changed & (1u << count)) preset.endpoint = endpoint;
+    preset.changed |= changed;
+    presets[location.area] = preset;
     selected_preset = custom_preset;
     global = 0;
-    legacy_global = false;
-    legacy_presets.erase(location.area);
     mark_dirty();
     apply();
 }
 
 void area_changed(size_t index) {
     if (!matches() || index >= count) return;
-    values[0] = std::clamp(values[0], 0, max_distance);
-    values[1] = std::clamp(values[1], 1, 200);
-    values[2] = blade_choice(values[2]);
+    unsigned changed = 1u << index;
+    if (index == 0) values[0] = std::clamp(values[0], 0, max_distance);
+    if (index == 1) values[1] = std::clamp(values[1], 1, 200);
+    if (index == 2) values[2] = blade_choice(values[2]);
+    if (index == 3) values[3] = std::clamp(values[3], fields[3].minimum, fields[3].maximum);
     if (index == 0 && values[0] >= endpoint) {
         if (values[0] < max_distance) endpoint = values[0] + one;
         else values[0] = max_distance - one, endpoint = max_distance;
+        changed |= 1u << count;
     }
-    save_custom_values();
+    save_custom_values(changed);
     menu_redraw();
 }
 
 void endpoint_changed() {
     if (!matches()) return;
+    unsigned changed = 1u << count;
     endpoint = std::clamp(endpoint, one, max_distance);
-    if (values[0] >= endpoint) values[0] = endpoint - one;
-    save_custom_values();
+    if (values[0] >= endpoint) {
+        values[0] = endpoint - one;
+        changed |= 1u;
+    }
+    save_custom_values(changed);
     menu_redraw();
 }
 
@@ -628,7 +666,10 @@ void preset_changed() {
     global = 0;
     legacy_global = false;
     mark_dirty();
-    if (ready) display_values();
+    if (ready) {
+        if (selected_preset == custom_preset) migrate_legacy_area(resources.at(location.scene.address).baseline);
+        display_values();
+    }
     apply();
     menu_redraw();
 }

@@ -19,6 +19,7 @@
 
 #ifndef _WIN32
 #include <sys/resource.h>
+#include <unistd.h>
 #endif
 
 #include "vk_internal.h"
@@ -361,9 +362,31 @@ PipelineSource& pipeline_source() {
 /// mesh shaders or through the compute fallback), start otherwise. Decided once the device is up (vk_main.cpp); start until then
 std::atomic<int> load_mode{-1};
 std::atomic<bool> struck_last_session{false};   // (load_default.h: the session before this one left a strike)
+namespace {
+/// The PC's RAM in MB, 0 when it is not known (load_default::marker_counts)
+uint32_t ram_total_mb() {
+#ifdef _WIN32
+    MEMORYSTATUSEX m{};
+    m.dwLength = sizeof m;
+    return GlobalMemoryStatusEx(&m) ? (uint32_t)std::min<uint64_t>(m.ullTotalPhys >> 20, UINT32_MAX) : 0;
+#else
+    const long pages = sysconf(_SC_PHYS_PAGES), page = sysconf(_SC_PAGE_SIZE);
+    return pages > 0 && page > 0 ? (uint32_t)std::min<uint64_t>(((uint64_t)pages * (uint64_t)page) >> 20, UINT32_MAX) : 0;
+#endif
+}
+}   // namespace
+
 void programs_load_decide(bool native_mesh) {
     struck_last_session = load_default::strike_take(load_fallback_path());
-    const load_default::Choice c = load_default::choose(getenv("RX_VK_LOAD"), native_mesh, load_default::marker_there(load_fallback_path()),
+    // (a marker left by loads that found listed pipelines in no cache is not followed where RAM cannot hold start: load_default.h)
+    const load_default::Marker kind = load_default::marker_kind(load_fallback_path());
+    const uint32_t ram_mb = ram_total_mb();
+    const bool marker = load_default::marker_counts(kind, ram_mb);
+    if (kind != load_default::Marker::kNone && !marker && !getenv("RX_VK_LOAD"))
+        logf("vk: longshot_load_start.txt (listed pipelines in no cache) not followed: %u MB of RAM, %u MB or less: every "
+             "listed program before the title would not fit (RX_VK_LOAD=start: before the title all the same)", ram_mb,
+             load_default::kStartRamMb);
+    const load_default::Choice c = load_default::choose(getenv("RX_VK_LOAD"), native_mesh, marker,
                                                         env_on("RX_VK_PROGRAM_CACHE_ZSTD"), precompile_wanted());
     const bool host_v14 = (!getenv("RX_VK_LOAD") && host && host->version <= 14);
     const bool load_create = host_v14 ? false : c.create;

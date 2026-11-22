@@ -1,12 +1,17 @@
-"""The romfs extraction's workers: the tree they write is the serial extraction's, file for file and byte for byte, and a
-second extraction over the same output writes nothing again.
+"""The romfs extraction's workers: the tree they write is the serial extraction's, file for file and byte for byte, a second
+extraction over the same output writes nothing again, and stale `.part` temporaries go wherever their member is.
 
 nx2/nup.py extract walks a title's tree and writes its members. With more than one member it hands them to a small thread
-pool (nx2/nup.py extract_workers: LONGSHOT_NUP_WORKERS, else one per GB free, 4 at most, never the CPU count: a worker
+pool (nx2/nup.py extract_workers: LONGSHOT_NUP_WORKERS, else one per GiB free, 4 at most, never the CPU count: a worker
 holds a zstd frame's window and this PC freezes when a build opens many). Each worker opens the package for itself, so the
 package's seeks are never shared; the output's folders are made before the workers start, and the progress counter and the
-heads list are the main thread's. This is the game-free check that the result does not depend on the worker count: the
-same file set and the same SHA-256 of every member as one worker's, and a second run over that output writes nothing.
+heads list are the main thread's.
+
+This is the game-free check: it drives nup.extract_one from two threads at once (a barrier) and requires that two workers
+are seen, so a fall-back to one worker fails here; it compares the same file set and SHA-256 of every member against one
+worker's; it plants a `.part` beside every member and requires every one gone (the old first-write-only clean-up left most
+of them); and it requires a second run, where every member is already there, to write nothing and still remove a planted
+`.part`.
 
 python -I -B tests/test_nup_extract_parallel.py
 """
@@ -19,6 +24,7 @@ from pathlib import Path
 import struct
 import sys
 import tempfile
+import threading
 
 import zstandard
 
@@ -133,6 +139,11 @@ def stats(root):
     return out
 
 
+def stale_parts(root):
+    """Every *.part under root (the temporaries an interrupted extraction leaves)"""
+    return [os.path.join(folder, name) for folder, _, names in os.walk(root) for name in names if name.endswith(".part")]
+
+
 def check(what, ok):
     if not ok:
         raise SystemExit("FAIL: " + what)
@@ -153,33 +164,71 @@ def main():
         path.write_bytes(package(files))
         reader = nup.Nup(str(path))
         try:
-            results = []
-            for workers, name in (("1", "serial"), ("4", "parallel")):
-                os.environ["LONGSHOT_NUP_WORKERS"] = workers
-                out = Path(d) / name
+            check("the extraction has a worker path (nup.extract_one/extract_workers)",
+                  hasattr(nup, "extract_one") and hasattr(nup, "extract_workers"))
+            os.environ["LONGSHOT_NUP_WORKERS"] = "4"
+            check("LONGSHOT_NUP_WORKERS sets the worker count", nup.extract_workers(8) == 4)
+            os.environ["LONGSHOT_NUP_WORKERS"] = "1"
+            check("one worker is one", nup.extract_workers(8) == 1)
+
+            results, out = [], Path(d) / "serial"
+            os.environ["LONGSHOT_NUP_WORKERS"] = "1"
+            with redirect_stdout(io.StringIO()):
+                results.append(nup.extract(reader, reader.titles[0], str(out), only="romfs", quiet=True))
+            check("the serial extraction wrote every member", results[-1][0] == len(files))
+            check("the serial extraction's bytes are the package's",
+                  results[-1][1] == sum(len(logical) for _, logical, _ in files))
+
+            # (a `.part` beside every member: an interrupted builder's. The workers start in any order, so a clean-up that
+            # takes only the first written member's leaves the rest.)
+            parallel = Path(d) / "parallel"
+            for rel, _, _ in files:
+                stale = parallel / "romfs" / rel
+                stale.parent.mkdir(parents=True, exist_ok=True)
+                Path(str(stale) + ".part").write_bytes(b"stale")
+
+            # (two threads inside extract_one at once: a fall-back to one worker waits here and fails the count below)
+            seen, real = set(), nup.extract_one
+            barrier = threading.Barrier(2, timeout=10)
+
+            def recorded(*args, **kwargs):
+                seen.add(threading.get_ident())
+                try:
+                    barrier.wait()
+                except threading.BrokenBarrierError:
+                    pass
+                return real(*args, **kwargs)
+
+            os.environ["LONGSHOT_NUP_WORKERS"] = "4"
+            nup.extract_one = recorded
+            try:
                 with redirect_stdout(io.StringIO()):
-                    results.append(nup.extract(reader, reader.titles[0], str(out), only="romfs", quiet=True))
-                check("%s extraction wrote every member" % name, results[-1][0] == len(files))
-                check("%s extraction's bytes are the package's" % name,
-                      results[-1][1] == sum(len(logical) for _, logical, _ in files))
-            os.environ.pop("LONGSHOT_NUP_WORKERS", None)
-            serial, parallel = Path(d) / "serial", Path(d) / "parallel"
-            check("the parallel tree is the serial tree", tree(serial) == tree(parallel))
+                    results.append(nup.extract(reader, reader.titles[0], str(parallel), only="romfs", quiet=True))
+            finally:
+                nup.extract_one = real
+            check("four workers extract at once (more than one thread seen)", len(seen) > 1)
+            check("the parallel extraction wrote every member", results[-1][0] == len(files))
+            check("the parallel extraction's bytes are the package's",
+                  results[-1][1] == sum(len(logical) for _, logical, _ in files))
+            check("every stale .part is removed, not just the first member's", stale_parts(parallel) == [])
+            check("the parallel tree is the serial tree", tree(parallel) == tree(Path(d) / "serial"))
             expected = {rel: hashlib.sha256(logical).hexdigest() for rel, logical, _ in files}
             check("every member came out as the package holds it", tree(parallel / "romfs") == expected)
 
-            # (the same output again: nothing is rewritten, whatever the worker count)
-            os.environ["LONGSHOT_NUP_WORKERS"] = "4"
+            # (the same output again: nothing is rewritten, whatever the worker count, and a `.part` beside a member that is
+            # already there still goes)
             before = {k: v for k, v in stats(parallel).items() if k != nup.HEADS_NAME}
+            Path(str(parallel / "romfs" / "packed.bin") + ".part").write_bytes(b"stale")
             with redirect_stdout(io.StringIO()):
                 again = nup.extract(reader, reader.titles[0], str(parallel), only="romfs", quiet=True)
             check("a second extraction writes no member again", again == (0, 0))
+            check("a second extraction removes a stale .part beside a member already there", stale_parts(parallel) == [])
             check("a second extraction leaves every member's inode and time",
                   {k: v for k, v in stats(parallel).items() if k != nup.HEADS_NAME} == before)
         finally:
             reader.f.close()
             os.environ.pop("LONGSHOT_NUP_WORKERS", None)
-    print("ok: the parallel extraction's tree is the serial one's, and a second run writes nothing")
+    print("ok: four workers extract at once, their tree is the serial one's, stale .parts go, and a second run writes nothing")
 
 
 if __name__ == "__main__":

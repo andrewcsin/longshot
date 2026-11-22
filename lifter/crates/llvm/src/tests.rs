@@ -263,7 +263,7 @@ fn checked_sample(entry: u64) -> Function {
     };
     let (x, y) = (single(0), single(1));
     let fast = f.push(b, Op::FBin(FBinOp::Add, x, y));
-    let tiny = f.push(b, Op::IsSubnormal(fast));
+    let tiny = f.push(b, Op::FClass(mir::FClass::NanOrSubnormal, fast));
     let nan = f.push(b, Op::FCmp(FPred::Uno, fast, fast));
     let slow = f.push(b, Op::Bin(BinOp::Or, tiny, nan));
     let r = f.push(b, Op::Checked { fast, slow, helper: h, args: vec![x, y] });

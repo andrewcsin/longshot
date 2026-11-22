@@ -381,6 +381,7 @@ namespace {
 std::atomic<int64_t> wait_worst_ns{0}, wait_long_ns{0};
 std::atomic<bool> wait_marked{false}, wait_struck{false};
 void load_wait_note(int64_t ns) {
+    if (!precompile_wanted()) return;
     int64_t worst = wait_worst_ns.load(std::memory_order_relaxed);
     while (ns > worst && !wait_worst_ns.compare_exchange_weak(worst, ns)) {}
     if (!load_default::counts(ns / 1e6)) return;
@@ -460,7 +461,7 @@ void module_ids_on() {
 }
 
 void programs_frames_note() {
-    if (!programs_load_at_create()) return;
+    if (!programs_load_at_create() || !precompile_wanted()) return;
     // (what the loads at create calls asked of the caches and no cache had: load_work counts them)
     const long long lacked = census.load_pipes_cold.load(std::memory_order_relaxed) + census.load_computes_cold.load(std::memory_order_relaxed);
     if (!load_default::caches_lacked(lacked) || wait_marked.exchange(true)) return;

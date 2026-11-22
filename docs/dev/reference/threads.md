@@ -159,10 +159,15 @@ The barrier bookkeeping is the recording thread's own (`vk_work.h`: `work_epoch`
   `RX_VK_RT_HOME_MS` (4) off the CPU outside its own waits, and every logical processor of its core it could run on (the
   ones Windows has not parked) was taken by other threads together for at least as long (a lower bound from their idle
   counts). Blocked in the driver, on a lock or on the recorder thread, a processor of its core is idle or runs what it
-  waits for, which is not a hold. The stay is 2 s, doubled for each hold within a minute at home, 30 s at most. `strict`
+  waits for, which is not a hold. A job handed over while it sat in its job wait (`job_wait`) and that it started late
+  counts as lost from the moment it could go (stamped under `q_mu` by the thread that let it go), not as waiting: a hold
+  that starts while it waits for work is still a hold. Going home takes the readings, so the first stretch there is
+  judged too. The stay is 2 s, doubled for each hold within a minute at home, 30 s at most. `strict`
   keeps it there with no guard, for measuring. Both keep the thread on the core only when the core lies inside the
   process's affinity and is of the fastest kind; otherwise they do as unset and say so.
-  The log's `vk: RX_VK_RT_HOME` lines say each of the first 8 holds and, every 600 presents, the time home and wide.
+  The log's `vk: RX_VK_RT_HOME` lines say each of the first 8 holds, up to 16 presents in each 600 at home that came
+  more than 40 ms after the one before (the window's CPU time, waits by kind, wake delay, the two facts and what the
+  guard did) and, every 600 presents, the time home and wide and the longest wake from a job wait.
 - **The presenter** is not pinned: it spends its time waiting on a fence.
 
 ## The presenter thread

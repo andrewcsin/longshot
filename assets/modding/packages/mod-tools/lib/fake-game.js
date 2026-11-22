@@ -1104,6 +1104,9 @@ export class FakeGame {
       throw new Error("setFlag(name, value): a name and a whole number (a switch is 0 or 1)");
     if (!FLAG_KINDS.includes(kind))
       throw new Error(`setFlag: kind must be one of ${FLAG_KINDS.join(", ")}`);
+    if (this._flagName(name) === null)
+      throw new Error(`setFlag: "${name}" names no flag (":id" is one of the mod's content flags, "<mod>:id" another mod's)`);
+    name = this._flagName(name);   // (":Sung": the mod's content flag, by its game name, as game.flags takes it)
     this._flags.set(name, value);
     this._flagKinds.set(name, kind);
     return this;
@@ -1197,7 +1200,8 @@ export class FakeGame {
 
   /** A flag's value as the game holds it now (after the mod's writes), or undefined when there is no such flag. */
   flag(name) {
-    return this._flagExists(name) ? this._flagValue(name) : undefined;
+    name = this._flagName(name);   // (":Sung": the mod's content flag, by its game name, as game.flags takes it)
+    return name !== null && this._flagExists(name) ? this._flagValue(name) : undefined;
   }
 
   // ---- items: what the game does, scripted (each reported to the mod at the next frame, as the game's are) ----

@@ -828,8 +828,10 @@ export declare class FakeGame {
    *  map change no load was seen for (mapLoading and mapLoaded together). */
   enterMap(map: string, options?: { age?: Age; timeOfDay?: number }): this;
   toTitle(): this;
+  /** Sets a flag (name: a game name, or one of the mod's content flags by its id, ":Sung", as `game.flags` takes it). */
   setFlag(name: string, value: number, options?: { kind?: FlagKind }): this;
-  /** A flag's value now (after the mod's writes), or undefined when the fake game has no such flag. */
+  /** A flag's value now (after the mod's writes), or undefined when the fake game has no such flag. The name as
+   *  `game.flags` takes it: a game name, or one of the mod's content flags by its id (":Sung"). */
   flag(name: string): number | undefined;
   /** One of the mod's declared settings (mod.json "settings") changed as by the player in the Mods tab (null: its
    *  default): settings.changed (by "player") and useSetting see it at the next frame. Not one of its values: throws. */

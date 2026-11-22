@@ -866,6 +866,30 @@ static void guard_wired() {
     frame_job(62.1, 11.4, 49.4, 32.9, 35, 35);
     CHECK(fx::aff_calls == 1 && fx::aff_mask == 0xffff, "a 33 ms wake in a long window with waits, its core taken: a hold (%d calls)",
           fx::aff_calls);
+    // (the per-processor rule's terms, each in the fine sampling after a load's block as above: the wake must reach
+    // RX_VK_RT_HOME_MS, the least busy processor counts (not the most busy, not their sum), and its CPU time and its other
+    // waits are taken out of it)
+    const auto fine = [] {
+        arm();
+        frames_for(1.2);
+        frames_for(1);
+        fx::reset();
+        frame(200, 20, 0, 5, 0);
+        frame(11.5, 9.0, 2.2, 1.5, 0);
+    };
+    fine();
+    frame_job(40, 5, 3.9, 3.9, 30, 10);   // (the recorder on 14 then another thread on 15, one after the other, a 3.9 ms wake)
+    CHECK(fx::aff_calls == 0, "a 3.9 ms wake (under RX_VK_RT_HOME_MS), each processor busy in turn: no hold (%d calls)", fx::aff_calls);
+    fine();
+    frame_job(45, 8, 37, 35, 40, 0);      // (a 35 ms wake; 14 taken 40 ms, 15 running only the thread itself)
+    CHECK(fx::aff_calls == 0, "a 35 ms wake with one processor of its core taken, the other free: no hold (%d calls)", fx::aff_calls);
+    fine();
+    frame_job(40, 5, 30, 5, 20, 20);      // (a 5 ms wake; both processors taken 20 ms, inside its 25 ms of waiting for work)
+    CHECK(fx::aff_calls == 0, "a 5 ms wake, its core taken only while it waited for work: no hold (%d calls)", fx::aff_calls);
+    fine();
+    frame_job(62.1, 11.4, 21.5, 5, 35, 35);   // (as 11-22's step 3, but a 5 ms wake: the threshold is RX_VK_RT_HOME_MS, no more)
+    CHECK(fx::aff_calls == 1 && fx::aff_mask == 0xffff, "a 5 ms wake in a long window with waits, its core taken: a hold (%d calls)",
+          fx::aff_calls);
     // (v3: a hold that starts while it waits for a job, through the real job_wait. Ordinary frames whose job comes 0.009 ms
     // after it is handed over, then one whose job starts 35 ms late with its core idle (Windows slow, nobody held it): no
     // hold; then 35 ms late with both processors of its core taken by others: a hold)
@@ -1193,6 +1217,18 @@ def main():
              ("if (woke >= g.held_ns) others = std::max(others, (int64_t)((least - dc) * h.ns_per_tsc) - waited);", "(void)least;"), None),
             ("fact 2 by each processor alone without a wake delay (the recorder's case would hold)", None,
              ("if (woke >= g.held_ns) others = std::max(", "if (true) others = std::max("), None),
+            ("fact 2 by each processor alone with any wake at all", None,
+             ("if (woke >= g.held_ns) others = std::max(", "if (woke > 0) others = std::max("), None),
+            ("fact 2 by each processor alone only with a wake of 2.5 x RX_VK_RT_HOME_MS", None,
+             ("if (woke >= g.held_ns) others = std::max(", "if (woke >= g.held_ns * 5 / 2) others = std::max("), None),
+            ("fact 2 by one processor of the core, not the least busy", None,
+             ("least = std::min(least, dt - (double)(idle[i] - h.idle0[i]));", "least = i == 14 ? dt - (double)(idle[i] - h.idle0[i]) : least;"), None),
+            ("fact 2 by the processors' sum with a wake delay", None,
+             ("(int64_t)((least - dc) * h.ns_per_tsc) - waited);", "(int64_t)((busy - dc) * h.ns_per_tsc) - waited);"), None),
+            ("fact 2 by each processor alone, its CPU time left in", None,
+             ("(int64_t)((least - dc) * h.ns_per_tsc) - waited);", "(int64_t)((least) * h.ns_per_tsc) - waited);"), None),
+            ("fact 2 by each processor alone, its other waits left in", None,
+             ("(int64_t)((least - dc) * h.ns_per_tsc) - waited);", "(int64_t)((least - dc) * h.ns_per_tsc));"), None),
             ("the wake delay left in the waits (v2: a hold in the job wait missed)", None, (ANCHOR_WOKE, "waited = fps_rt_waited() - h.w0;"), None),
             ("no fine sampling after going home", None,
              ("if (act == rt_pin::Guard::Act::Home) h.fine_until = now + rt_pin::Guard::kFineNs;", "(void)0;"), None),

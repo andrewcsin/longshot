@@ -311,8 +311,8 @@ fn emit(args: &[String]) -> Result<(), String> {
         marks.groups, marks.grouped, marks.stores
     );
     println!(
-        "  simplified: {} reads forwarded, {} dead writes, {} dead values",
-        simplified.forwarded, simplified.dead_writes, simplified.dead_values
+        "  simplified: {} reads forwarded, {} pure ops shared, {} dead writes, {} dead values",
+        simplified.forwarded, simplified.shared, simplified.dead_writes, simplified.dead_values
     );
     let mut reasons: Vec<_> = why.into_iter().collect();
     reasons.sort_by_key(|(_, n)| std::cmp::Reverse(*n));

@@ -146,3 +146,30 @@ fn a_write_read_in_another_block_lives() {
     assert_eq!(st.dead_writes, 4, "{f}");
     assert_eq!(count(&f, |op| matches!(op, Op::Set(mir::Loc::X(0), _))), 2, "{f}");
 }
+
+const FADD_S0_S1_S2: u32 = 0x1e22_2820; // fadd s0, s1, s2
+const FMUL_S3_S0_S2: u32 = 0x1e22_0803; // fmul s3, s0, s2
+
+#[test]
+fn the_fpcr_bits_and_register_reads_of_float_instructions_are_shared() {
+    let mut f = lowered(&[Some(FADD_S0_S1_S2), Some(FMUL_S3_S0_S2)]);
+    let checked =
+        |f: &Function| f.block(f.start).insts.iter().filter(|&&v| matches!(f.inst(v).op, Op::Checked { .. })).count();
+    let st = simplify(&mut f);
+    f.verify().unwrap();
+    assert!(st.shared > 0, "{st:?}");
+    assert_eq!(checked(&f), 2, "{f}");
+    // (one FPCR bit 24 for both instructions' checks: the second instruction's read is forwarded, then shared)
+    let shifts =
+        f.block(f.start).insts.iter().filter(|&&v| matches!(f.inst(v).op, Op::Bin(mir::BinOp::LShr, ..))).count();
+    assert_eq!(shifts, 1, "{f}");
+    assert_eq!(f.helpers().count(), 2, "{f}");
+}
+
+#[test]
+fn a_float_instruction_does_not_end_a_run_of_marks() {
+    let mut f = lowered(&[Some(STR_X1_X0), Some(FADD_S0_S1_S2), Some(STR_X2_X0_8)]);
+    share_marks(&mut f);
+    f.verify().unwrap();
+    assert_eq!(marks(&f), [16], "{f}");
+}

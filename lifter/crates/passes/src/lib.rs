@@ -10,7 +10,7 @@ mod marks;
 mod simplify;
 
 pub use marks::{MarkStats, share_marks};
-pub use simplify::{SimplifyStats, dead_values, dead_writes, forward, simplify};
+pub use simplify::{SimplifyStats, dead_values, dead_writes, forward, share_pure, simplify};
 
 #[cfg(test)]
 mod tests;

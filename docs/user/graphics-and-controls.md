@@ -263,7 +263,9 @@ helper asks you to.
 - **Threaded rendering:** On draws the picture on threads of its own (a render thread and a recorder thread) while the
   game goes on to its next frame, for a higher frame rate on a processor with cores to spare; it can still show
   flashes. Auto counts the processor's cores for the game: both threads with 4 or more, Off with fewer or where it is
-  not safe (for one, an integrated GPU such as the Steam Deck's, whose memory is not mirrored by default). It applies after a restart.
+  not safe (for one, an integrated GPU such as the Steam Deck's, whose memory is not mirrored by default). The count is of
+  the cores the game may run on: a launcher or tool that limits the game to some logical processors limits it too (two
+  cores' four threads count as 2). Where the cores can't be read, it counts logical processors. It applies after a restart.
 - **Robust buffers** drops a read past a buffer's end instead of stopping the GPU: Auto is on, on every card.
   **ASTC as RGBA8** is the [AMD texture workaround](common-issues.md#amd-blocky-textures-solid-rectangles-in-the-sky-or-dark-courtyard-surfaces).
   **Intel shader compiles** (Intel graphics on Windows): One at a time is the safe choice; Side by side builds faster

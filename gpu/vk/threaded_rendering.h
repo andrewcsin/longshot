@@ -70,9 +70,11 @@ enum { AUTO = 0, ON = 1, OFF = 2 };   // (the row's values, in V-Sync's order: A
 /// on: the game's large GPU-written tables (Hyrule Field's culling tables) can be read a frame old behind the game.
 constexpr bool kAutoEnabled = true;
 /// (longshot) Auto's tier, in physical cores the process may run on (the game's own threads, the render thread and the
-/// recorder beside one another): from kAutoCores the render thread and the recorder thread (on 4 cores 67.6 / 67.9 fps with
-/// the render thread alone against 65.5 / 65.0 serial, 18 Nov; the recorder thread beside it +22 % on a mask of 4 cores and 8
-/// threads and +13 % on 4 of 4, 22 Nov, the table above)
+/// recorder beside one another): from kAutoCores the render thread and the recorder thread. On 4 cores on 18 Nov the render
+/// thread alone was 67.6 / 67.9 fps against 60.9 / 62.1 for both, and 65.5 / 65.0 serial; on 22 Nov's code both threads
+/// were +22 % on a mask of 4 cores and 8 threads and +13 % on 4 of 4 (the tables above). The count follows the process's
+/// affinity mask, not the PC's cores: a 4-core, 8-thread CPU held to 2 cores' 4 siblings counts 2. Where the core masks
+/// cannot be read, usable_cores counts logical processors instead (its fallback, older than this tier)
 constexpr unsigned kAutoCores = 4;
 
 enum class Why {

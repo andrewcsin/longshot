@@ -18,7 +18,7 @@ queue maps, stopped queues and recordings' wait:
 
 Then reads the source: fence_q and wait take this path with the switch (wait_inner: before the hold of stopped work and the
 main timeline's wait, vkWaitSemaphores), the replay thread notes each job and each look at the stopped queues, enqueue notes
-each submit's queue, and the switch is on by default (=0 off) and only with RX_VK_ASYNC=1.
+each submit's queue, and the switch is off by default (an attempt: =1 on) and only with RX_VK_ASYNC=1, its row saying so.
 
 python -I -B tests/test_async_fences.py [--cxx g++]
 """
@@ -190,7 +190,7 @@ int main(int, char** argv) {
     return 0;
 }
 """
-KILL_ON = ((None, 1), ("0", 0), ("1", 1), ("2", 1), ("off", 0))      # (unset: on; 0 or off: off; any other value: on)
+ATTEMPT_OFF = ((None, 0), ("0", 0), ("1", 1), ("2", 1), ("off", 0))      # (unset: off; 0 or off: off; any other value: on)
 
 
 def check_switch_read(cxx, source, marker, call, name, cases, stubs=""):
@@ -228,7 +228,8 @@ def main():
     p.add_argument("--cxx", default=None)
     a = p.parse_args()
     a.cxx = a.cxx or default_cxx()
-    check_switch_read(a.cxx, "gpu/vk/vk_replay.cpp", "bool async_fences() {", "async_fences()", "RX_VK_ASYNC_FENCES", KILL_ON, FENCE_STUB)
+    check_switch_read(a.cxx, "gpu/vk/vk_replay.cpp", "bool async_fences() {", "async_fences()", "RX_VK_ASYNC_FENCES", ATTEMPT_OFF,
+                      FENCE_STUB)
     replay = (ROOT / "gpu" / "vk" / "vk_replay.cpp").read_text(encoding="utf-8")
     source = (FIXTURE.replace("/* FENCE_Q */", block(replay, "uint64_t async_fence_q(uint64_t queue) {"))
               .replace("/* DONE */", block(replay, "void async_fences_done(uint64_t queue, uint64_t value) {"))
@@ -252,9 +253,11 @@ def main():
          "enqueue does not note a submit's queue")
     need("if (j.kind == JOB_PRESENT && async_fences()) aq_present = j.value;" in enq, "enqueue does not note a present's value")
     sw = block(replay, "bool async_fences() {")
-    need('if (!env_on_or("RX_VK_ASYNC_FENCES", 1)) return false;' in sw and
+    need('if (!env_on("RX_VK_ASYNC_FENCES")) return false;' in sw and
          "if (!async_on() || per_queue_fences_off()) {" in sw and "return on && rec_timeline != VK_NULL_HANDLE;" in sw,
-         "RX_VK_ASYNC_FENCES is not on by default, or not only with RX_VK_ASYNC=1 and the recordings' timeline")
+         "RX_VK_ASYNC_FENCES is not off by default, or not only with RX_VK_ASYNC=1 and the recordings' timeline")
+    rows = (ROOT / "gpu" / "vk" / "switches.def").read_text(encoding="utf-8")
+    need('SW(RX_VK_ASYNC_FENCES, attempt, bool, "off: ' in rows, "RX_VK_ASYNC_FENCES's row is not an attempt, off when unset")
     print("PASS: RX_VK_ASYNC_FENCES")
 
 

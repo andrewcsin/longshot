@@ -7520,21 +7520,21 @@ bool async_parts() {
     }();
     return on;
 }
-// ---- (longshot) RX_VK_ASYNC_FENCES (kill, on unless =0): with the replay on its own thread, a fence of one queue
+// ---- (longshot) RX_VK_ASYNC_FENCES (attempt, off unless set): with the replay on its own thread, a fence of one queue
 // (nvnQueueFenceSync) is that queue's last submission handed over, or the last present handed over if that came later, and
 // the wait for a submission is for that queue's work recorded whole and then for its last recording (async_fence_q,
-// async_wait_fence), as on the submitting thread (fence_q, wait). With =0 a fence there waits for every queue's work up to it
-// on the main timeline, as before. Not yet measured ----
+// async_wait_fence), as on the submitting thread (fence_q, wait). Off (unset), a fence there waits for every queue's work up
+// to it on the main timeline, as before. Not yet measured in play: off until its comparison in the game exists ----
 bool async_fences() {
     static const bool on = [] {
-        if (!env_on_or("RX_VK_ASYNC_FENCES", 1)) return false;
+        if (!env_on("RX_VK_ASYNC_FENCES")) return false;
         if (!async_on() || per_queue_fences_off()) {
-            if (env_on("RX_VK_ASYNC_FENCES"))   // (said only when it was set: unset, it is simply not for this run)
-                logf("vk: RX_VK_ASYNC_FENCES is not in use: it is for RX_VK_ASYNC=1, without RX_VK_PER_QUEUE_FENCES=0");
+            logf("vk: RX_VK_ASYNC_FENCES is not in use: it is for RX_VK_ASYNC=1, without RX_VK_PER_QUEUE_FENCES=0");
             return false;
         }
-        logf("vk: RX_VK_ASYNC_FENCES (on; =0 turns it off): a fence is its own queue's last submission, or the last present if "
-             "later, a submission waited for on the recordings' timeline, not every queue's work on the main timeline");
+        logf("vk: RX_VK_ASYNC_FENCES=1 (an attempt, off unless set): a fence is its own queue's last submission, or the last "
+             "present if later, a submission waited for on the recordings' timeline, not every queue's work on the main "
+             "timeline");
         return true;
     }();
     // (and not without the recordings' timeline: a fence's wait would then end on the main timeline, wait_recorded finding

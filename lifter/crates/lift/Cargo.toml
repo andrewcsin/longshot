@@ -1,0 +1,17 @@
+[package]
+name = "lift"
+description = "The function builder: a discovered guest function and its instructions as mid IR"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+rust-version.workspace = true
+
+[dependencies]
+a64.workspace = true
+image.workspace = true
+mir.workspace = true
+plan.workspace = true
+sem.workspace = true
+
+[lints]
+workspace = true

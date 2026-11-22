@@ -10,6 +10,8 @@ rust-version.workspace = true
 a64.workspace = true
 cfg.workspace = true
 image.workspace = true
+lift.workspace = true
+llvm.workspace = true
 plan.workspace = true
 sites.workspace = true
 

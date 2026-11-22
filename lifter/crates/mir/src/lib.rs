@@ -355,6 +355,15 @@ pub enum FPred {
     Uno,
 }
 
+/// A class of floats [`Op::FClass`] tests for.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
+pub enum FClass {
+    /// Subnormal: not zero, its exponent field zero.
+    Subnormal,
+    /// A NaN, or subnormal.
+    NanOrSubnormal,
+}
+
 /// A conversion of floats.
 #[allow(missing_docs)]
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
@@ -588,8 +597,8 @@ pub enum Op {
         /// Its arguments, of its parameters' types.
         args: Vec<Value>,
     },
-    /// Whether the float `a` is subnormal (not zero, its exponent field zero): an `i1` (a lane mask of vectors).
-    IsSubnormal(Value),
+    /// Whether the float `a` is of the class: an `i1` (a lane mask of vectors).
+    FClass(FClass, Value),
     /// `a op b`, floats of one type.
     FBin(FBinOp, Value, Value),
     /// `op a`, a float.
@@ -804,7 +813,7 @@ impl Op {
             | Op::Splat(_, v)
             | Op::Reduce(_, v)
             | Op::Lookup(_, v)
-            | Op::IsSubnormal(v) => vec![v],
+            | Op::FClass(_, v) => vec![v],
             Op::Bin(_, a, b)
             | Op::Cmp(_, a, b)
             | Op::FBin(_, a, b)
@@ -1068,7 +1077,7 @@ impl Function {
             Op::Get(loc) => Some(loc.ty()),
             Op::Bin(_, a, _) | Op::Un(_, a) | Op::FBin(_, a, _) | Op::FUn(_, a) | Op::Fma(a, ..) => of(a),
             Op::Select(_, a, _) | Op::Insert(a, ..) => of(a),
-            Op::FCmp(_, a, _) | Op::IsSubnormal(a) => of(a).map(|t| t.with_elem(Type::I1)),
+            Op::FCmp(_, a, _) | Op::FClass(_, a) => of(a).map(|t| t.with_elem(Type::I1)),
             Op::Checked { fast, .. } => of(fast),
             Op::Extract(a, _) | Op::ExtractAt(a, _) | Op::Reduce(_, a) => of(a).map(Type::elem),
             Op::Shuffle(a, _, mask) => {
@@ -1127,7 +1136,7 @@ impl Op {
             | Op::Lookup(..)
             | Op::Param { .. }
             | Op::Checked { .. }
-            | Op::IsSubnormal(..) => true,
+            | Op::FClass(..) => true,
             Op::Get(_)
             | Op::Set(..)
             | Op::Load { .. }
@@ -1166,7 +1175,7 @@ impl Display for Op {
                 let args: Vec<String> = args.iter().map(Value::to_string).collect();
                 write!(f, "{fast} unless {slow}: h{}({})", helper.0, args.join(", "))
             }
-            Op::IsSubnormal(a) => write!(f, "issubnormal {a}"),
+            Op::FClass(c, a) => write!(f, "fclass {} {a}", format!("{c:?}").to_lowercase()),
             Op::FBin(op, a, b) => write!(f, "f{} {a}, {b}", format!("{op:?}").to_lowercase()),
             Op::FUn(op, a) => write!(f, "f{} {a}", format!("{op:?}").to_lowercase()),
             Op::Fma(a, b, c) => write!(f, "fma {a}, {b}, {c}"),

@@ -88,7 +88,8 @@ against Unicorn.
 
 Each arithmetic operation, square root, rounding, min/max, conversion and FRECPS/FRSQRTS has a fast path
 (`crates/sem/src/fpfast.rs`): the host's IEEE operation inline, which under the host's MXCSR (round to nearest, DAZ and
-FTZ clear) is the exact result unless the result is a NaN or, with FPCR.FZ, an operand or the result is subnormal. Then
+FTZ clear) is the exact result unless the result is a NaN or, with FPCR.FZ, an operand or the result is subnormal. The
+check is a NaN result or any subnormal (FZ or not: rare, and it keeps the check to an `is.fpclass` per value). Then
 (a branch weighted unlikely) the exact semantics run instead, in a helper written once per unit (`internal`, `noinline`,
 `cold`), taking the operands and FPCR. The semantics check counts both paths and fails unless both ran.
 

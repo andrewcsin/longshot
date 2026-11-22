@@ -151,7 +151,7 @@ const FADD_S0_S1_S2: u32 = 0x1e22_2820; // fadd s0, s1, s2
 const FMUL_S3_S0_S2: u32 = 0x1e22_0803; // fmul s3, s0, s2
 
 #[test]
-fn the_fpcr_bits_and_register_reads_of_float_instructions_are_shared() {
+fn the_fpcr_and_register_reads_of_float_instructions_are_shared() {
     let mut f = lowered(&[Some(FADD_S0_S1_S2), Some(FMUL_S3_S0_S2)]);
     let checked =
         |f: &Function| f.block(f.start).insts.iter().filter(|&&v| matches!(f.inst(v).op, Op::Checked { .. })).count();
@@ -159,10 +159,11 @@ fn the_fpcr_bits_and_register_reads_of_float_instructions_are_shared() {
     f.verify().unwrap();
     assert!(st.shared > 0, "{st:?}");
     assert_eq!(checked(&f), 2, "{f}");
-    // (one FPCR bit 24 for both instructions' checks: the second instruction's read is forwarded, then shared)
-    let shifts =
-        f.block(f.start).insts.iter().filter(|&&v| matches!(f.inst(v).op, Op::Bin(mir::BinOp::LShr, ..))).count();
-    assert_eq!(shifts, 1, "{f}");
+    // (one FPCR read for both instructions' helpers, and V2's lane read once: forwarded, then shared)
+    let count =
+        |f: &Function, want: fn(&Op) -> bool| f.block(f.start).insts.iter().filter(|&&v| want(&f.inst(v).op)).count();
+    assert_eq!(count(&f, |op| matches!(op, Op::Get(mir::Loc::Fpcr))), 1, "{f}");
+    assert_eq!(count(&f, |op| matches!(op, Op::Get(mir::Loc::V(2)))), 1, "{f}");
     assert_eq!(f.helpers().count(), 2, "{f}");
 }
 

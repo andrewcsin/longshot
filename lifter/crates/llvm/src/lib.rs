@@ -15,8 +15,8 @@
 //! `cold`, reading no memory: LLVM keeps the slow path out of the hot code and lays it apart.
 
 use mir::{
-    BinOp, BlockId, Dest, Edge, FBinOp, FCast, FPred, FUnOp, Flag, Function, Loc, Op, Order, Pred, Reduce, Rmw, Space,
-    Table, Term, Type, UnOp, Value,
+    BinOp, BlockId, Dest, Edge, FBinOp, FCast, FClass, FPred, FUnOp, Flag, Function, Loc, Op, Order, Pred, Reduce, Rmw,
+    Space, Table, Term, Type, UnOp, Value,
 };
 use std::collections::BTreeSet;
 use std::fmt::Write;
@@ -291,6 +291,9 @@ fn mangle(ty: Type) -> String {
 
 /// The mask of `llvm.is.fpclass`'s classes that are subnormal (negative and positive).
 const FPCLASS_SUBNORMAL: u32 = 0x10 | 0x80;
+
+/// The mask of `llvm.is.fpclass`'s NaN classes (signalling and quiet).
+const FPCLASS_NAN: u32 = 0x1 | 0x2;
 
 /// The global a table is written as.
 fn table_name(t: Table) -> &'static str {
@@ -1002,9 +1005,13 @@ impl<'m, 'f> FnWriter<'m, 'f> {
                 self.reload(&reload);
             }
             Op::Param { .. } => {} // (named by the helper's definition)
-            Op::IsSubnormal(a) => {
+            Op::FClass(class, a) => {
                 let ty = self.ty(a);
-                let args = [self.arg(a), ("i32".to_string(), FPCLASS_SUBNORMAL.to_string())];
+                let mask = match class {
+                    FClass::Subnormal => FPCLASS_SUBNORMAL,
+                    FClass::NanOrSubnormal => FPCLASS_SUBNORMAL | FPCLASS_NAN,
+                };
+                let args = [self.arg(a), ("i32".to_string(), mask.to_string())];
                 self.call_intrinsic(&dst, "is.fpclass", ty.with_elem(Type::I1), &[ty], &args);
             }
             Op::Checked { fast, slow, helper, args } => {

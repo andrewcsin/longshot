@@ -189,7 +189,7 @@ impl Checker<'_> {
                 }
                 Some(_) => {}
             },
-            IsSubnormal(x) => float(self.operand(b, pos, *x)?, v)?,
+            FClass(_, x) => float(self.operand(b, pos, *x)?, v)?,
             Checked { fast, slow, helper, args } => {
                 if self.params.is_some() {
                     return Err(format!("{v}: a helper's call in a helper"));

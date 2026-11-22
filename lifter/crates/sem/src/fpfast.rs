@@ -8,13 +8,17 @@
 //!   operation), the host's is not; every NaN operand makes a NaN result, so testing the result covers them;
 //! - under FPCR.FZ, where an operand or the result is subnormal (FZ flushes single and double precision only).
 //!
-//! So each operation is an [`Op::Checked`]: its fast value the host's operation, its slow condition a NaN result or,
-//! with FZ, a subnormal operand or result (in any lane of a vector), and its helper the exact semantics, written once
-//! per module and called with the operands and FPCR. FPCR.DN changes only NaN results: the helper reads it.
+//! So each operation is an [`Op::Checked`]: its fast value the host's operation, its slow condition a NaN result or a
+//! subnormal operand or result (in any lane of a vector), and its helper the exact semantics, written once per module
+//! and called with the operands and FPCR. FPCR.DN changes only NaN results: the helper reads it.
+//!
+//! The check does not read FZ: a subnormal takes the slow path with FZ clear too, where the fast value would have
+//! been right. That is rare (and slow on the host's own float unit anyway), and it keeps the check short: one
+//! `is.fpclass` per operand, one for the result (NaN or subnormal), ORed, and for a vector one reduction.
 
 use crate::Sem;
 use crate::fp::Env;
-use mir::{BinOp, FBinOp, FPred, FUnOp, Function, Helper, HelperId, Loc, Op, Reduce, Term, Type, Value};
+use mir::{BinOp, FBinOp, FClass, FPred, FUnOp, Function, Helper, HelperId, Loc, Op, Reduce, Term, Type, Value};
 
 /// A float operation with a fast path: what [`Sem::fp`] computes.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
@@ -102,39 +106,36 @@ impl Fast {
 }
 
 impl Sem<'_> {
-    /// `kind` of `ops`: the host's operation unless its result is a NaN, or FPCR.FZ is set and an operand or the
-    /// result is subnormal, else the exact semantics' (an out-of-line helper's).
+    /// `kind` of `ops`: the host's operation unless its result is a NaN or an operand or the result is subnormal,
+    /// else the exact semantics' (an out-of-line helper's).
     pub(crate) fn fp(&mut self, kind: Fast, ops: &[Value]) -> Value {
         let fpcr = self.get(Loc::Fpcr);
         let fast = self.quick(kind, ops);
-        let mut slow = None;
-        if self.ty(fast).is_float() {
-            let nan = self.op(Op::FCmp(FPred::Uno, fast, fast));
-            slow = Some(self.any_lane(nan));
-        }
         // (the values FZ would flush: single and double operands, and the result where it can be subnormal)
-        let result = match kind {
-            Fast::Arith(_) | Fast::MulX | Fast::MulAdd | Fast::Step { .. } => true,
-            Fast::Convert(to) => to.elem().bits() < self.ty(ops[0]).elem().bits(),
-            Fast::MinMax { .. } | Fast::Sqrt | Fast::Rint(_) | Fast::ToInt { .. } => false,
-        };
-        let flushed = ops.iter().copied().chain(result.then_some(fast));
-        let flushed: Vec<Value> = flushed.filter(|&x| matches!(self.ty(x).elem(), Type::F32 | Type::F64)).collect();
-        if let Some((&first, rest)) = flushed.split_first() {
-            let mut tiny = self.op(Op::IsSubnormal(first));
-            for &x in rest {
-                let t = self.op(Op::IsSubnormal(x));
-                tiny = self.bin(BinOp::Or, tiny, t);
+        let flushable = |s: &Self, x: Value| matches!(s.ty(x).elem(), Type::F32 | Type::F64);
+        let result_flushed = flushable(self, fast)
+            && match kind {
+                Fast::Arith(_) | Fast::MulX | Fast::MulAdd | Fast::Step { .. } => true,
+                Fast::Convert(to) => to.elem().bits() < self.ty(ops[0]).elem().bits(),
+                Fast::MinMax { .. } | Fast::Sqrt | Fast::Rint(_) | Fast::ToInt { .. } => false,
+            };
+        let mut tests = Vec::new();
+        for &x in ops {
+            if flushable(self, x) {
+                tests.push(self.op(Op::FClass(FClass::Subnormal, x)));
             }
-            let tiny = self.any_lane(tiny);
-            let fz = self.bit(fpcr, 24);
-            let tiny = self.bin(BinOp::And, fz, tiny);
-            slow = Some(match slow {
-                Some(nan) => self.bin(BinOp::Or, nan, tiny),
-                None => tiny,
-            });
         }
-        let Some(slow) = slow else { return fast };
+        if result_flushed {
+            tests.push(self.op(Op::FClass(FClass::NanOrSubnormal, fast)));
+        } else if self.ty(fast).is_float() {
+            tests.push(self.op(Op::FCmp(FPred::Uno, fast, fast)));
+        }
+        let Some((&first, rest)) = tests.split_first() else { return fast };
+        let mut any = first;
+        for &t in rest {
+            any = self.bin(BinOp::Or, any, t);
+        }
+        let slow = self.any_lane(any);
         let helper = self.fp_helper(kind, ops);
         let mut args = ops.to_vec();
         args.push(fpcr);

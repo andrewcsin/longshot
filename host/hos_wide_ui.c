@@ -784,7 +784,7 @@ float hos_hud_scale(float r, float full) { return r > 0.0f && full > 0.0f && r <
 /* Each present (host/rx_backend.c host_wide_menus): the scales and moves for the picture's shape, and the plan */
 /* The area title card's baked frame is drawn in three strips, not stretched.
    Each quarter (and shadow) keeps its outside and middle ornaments at their own
-   size; only the plain line between them grows to the HUD's reach. Artwork,
+   size; only the plain line between them grows to the picture's sides. Artwork,
    noise and distortion use the same cuts, including their generated coordinates.
 
    The planner publishes the choice once per present. Preparation snapshots it,
@@ -1208,7 +1208,9 @@ void hos_wide_ui_tick(void) {
         qx = k * GAME / r, qy = k, fit = r / GAME / k;
         if (hud) ex = CANVAS_HALF * (r / (k * GAME) - 1.0f), ey = CANVAS_HALF_Y * (1.0f / k - 1.0f);
     }
-    title_plan_tick(r > GAME * 1.001f && hud ? ex : 0.0f);
+    /* The large area frame reaches the picture's sides, even where the gameplay
+       HUD stays nearer the middle. Middle 16:9 retains the original frame. */
+    title_plan_tick(r > GAME * 1.001f && hud ? CANVAS_HALF * (r / GAME - 1.0f) : 0.0f);
     /* (the Ultrawide menus row at Extended, on a wider screen: the menus placed as the HUD is, by the whole extra width;
        HOS_WIDE_UI is about the HUD's moves only) */
     const int menus = r > GAME * 1.001f && rx_option(HOS_OPT_WIDE_MENUS, 0) == HOS_WIDE_MENUS_EXTENDED;

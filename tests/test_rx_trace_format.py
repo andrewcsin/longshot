@@ -6,8 +6,9 @@ record of every kind the way the recorder does (a struct, then what follows it, 
 among them), and reads the file back both ways the player does: record by record from the file (the snapshot), and
 from memory (the frame, whose submits are handed to the renderer in place). Every record must come back with its kind,
 order, tick and bytes, each payload in memory at a multiple of 8, and a submit's recordings where its sizes say. A file
-cut short and a record of no kind are refused, and so is a header of another build, renderer interface, struct layout,
-guest window or format, each for its own reason. An image the GPU wrote (the renderer's description of it,
+cut short and a record of no kind are refused, and so is a header of another renderer interface, struct layout,
+guest window or format, each for its own reason with both values in the message; a header of another build
+is not (it plays, which is how a change to the renderer is judged). An image the GPU wrote (the renderer's description of it,
 gpu/vk/vk_api.h MkwVkTraceImage, then its texels) and one it could not read back are records like the others.
 
 A recording's texture pointers are the recording process's own heap addresses (host/nvn_native.c tex_copy), so the
@@ -177,7 +178,8 @@ static void header(RxTraceHeader *h) {
     snprintf(h->build, sizeof h->build, "%s", "v0.0-test fingerprint 0123abcd");
 }
 static const char *refusal(const RxTraceHeader *h) {
-    return rx_trace_refusal(h, 29, "v0.0-test fingerprint 0123abcd", 0x100000000000ull, 1ull << 39);
+    static char buf[400];
+    return rx_trace_refusal(h, 29, rx_trace_struct_check(), 0x100000000000ull, 1ull << 39, buf, sizeof buf);
 }
 
 int main(int argc, char **argv) {
@@ -294,7 +296,7 @@ int main(int argc, char **argv) {
     emit(f, RX_TRACE_FRAME_END, NULL, 0, NULL, 0);
     CHECK(fclose(f) == 0);
 
-    /* ---- the header: read, and refused when it is another build's ---- */
+    /* ---- the header: read, and refused when its layouts or interface are not this build's ---- */
     f = fopen(argv[1], "rb");
     CHECK(f);
     RxTraceHeader got;
@@ -302,23 +304,29 @@ int main(int argc, char **argv) {
     CHECK(!memcmp(&got, &head, sizeof got));
     CHECK(refusal(&got) == NULL);
     {
-        const char *why[6];
+        const char *why[5];
+        char keep[5][400];
         RxTraceHeader h = got;
-        h.magic[0] = 'X', why[0] = refusal(&h), h = got;
-        h.format++, why[1] = refusal(&h), h = got;
-        h.build[3] = '1', why[2] = refusal(&h), h = got;
-        h.api++, why[3] = refusal(&h), h = got;
-        h.structs ^= 1, why[4] = refusal(&h), h = got;
-        h.guest_base += 0x1000, why[5] = refusal(&h), h = got;
-        for (int i = 0; i < 6; i++) {
+        h.magic[0] = 'X', why[0] = refusal(&h), strcpy(keep[0], why[0]), h = got;
+        h.format++, why[1] = refusal(&h), strcpy(keep[1], why[1]), h = got;
+        h.api++, why[2] = refusal(&h), strcpy(keep[2], why[2]), h = got;
+        h.structs ^= 1, why[3] = refusal(&h), strcpy(keep[3], why[3]), h = got;
+        h.guest_base += 0x1000, why[4] = refusal(&h), strcpy(keep[4], why[4]), h = got;
+        for (int i = 0; i < 5; i++) {
             CHECK(why[i] != NULL);
-            for (int k = 0; k < i; k++) CHECK(strcmp(why[i], why[k]));   /* (each for its own reason) */
+            for (int k = 0; k < i; k++) CHECK(strcmp(keep[i], keep[k]));   /* (each for its own reason) */
         }
-        CHECK(strstr(why[2], "another build"));
+        CHECK(strstr(keep[1], "format") && strstr(keep[2], "interface version 30") && strstr(keep[2], "has 29"));
+        CHECK(strstr(keep[3], "layouts") && strstr(keep[4], "guest window"));
         h.guest_size >>= 1;
         CHECK(refusal(&h) != NULL);
-        memset(h.build, 'a', sizeof h.build);   /* (a build string with no end is no match for anything) */
-        CHECK(refusal(&h) != NULL);
+        h = got;
+        /* ANOTHER BUILD plays: the build string is not compared, a trace of one commit plays on another with the same
+           layouts (that is how a change to the renderer is judged) */
+        snprintf(h.build, sizeof h.build, "%s", "v9.9-another-commit deadbeef");
+        CHECK(refusal(&h) == NULL);
+        memset(h.build, 'a', sizeof h.build);   /* (not even one with no end) */
+        CHECK(refusal(&h) == NULL);
     }
 
     /* ---- record by record from the file, as the player reads the snapshot ---- */
@@ -454,7 +462,7 @@ def main():
         subprocess.run([a.cc, "-std=c11", "-O1", "-Wall", "-Wextra", "-Werror", "-I" + str(ROOT), str(c), "-o", str(exe)],
                        check=True)
         subprocess.run([str(exe), str(Path(tmp) / "trace.bin")], check=True, timeout=60)
-    print("ok: a trace reads back as written; a cut file and another build's header are refused")
+    print("ok: a trace reads back as written; a cut file and a header of other layouts are refused; another build's plays")
 
 
 if __name__ == "__main__":

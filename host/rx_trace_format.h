@@ -141,7 +141,7 @@ typedef struct {
 } RxTraceTexels;
 
 /* A number that changes when a struct the trace holds changes its size or one of the fields below moves. It does not
-   see a field that keeps its place and changes its meaning: the header's build string is the check for that. */
+   see a field that keeps its place and changes its meaning: that is a new RX_TRACE_VERSION or MKWVK_API_VERSION. */
 static inline uint64_t rx_trace_struct_check(void) {
     const uint64_t v[] = {
         NOP_COUNT_, sizeof(nvn_op_hdr), sizeof(nvn_tex), sizeof(nvn_view), sizeof(nvn_samp_par), sizeof(nvn_prog),
@@ -168,17 +168,35 @@ static inline uint64_t rx_trace_struct_check(void) {
     return h;
 }
 
-/* Why this build cannot play a trace with that header, as the end of "the trace ...": NULL when it can. api, build
-   and the guest window are the playing build's. */
-static inline const char *rx_trace_refusal(const RxTraceHeader *h, uint32_t api, const char *build, uint64_t guest_base,
-                                           uint64_t guest_size) {
+/* Why this build cannot play a trace with that header, as the end of "the trace ...": NULL when it can, else buf with what
+   differs (both values). What has to match is what the trace stores and the renderer reads: the format, the renderer's
+   interface version, the layout digest (rx_trace_struct_check: the structs and op encodings in the file) and the guest
+   window. NOT the build: a trace recorded by one build plays on another with the same layouts, which is how a change to
+   the renderer is judged (the header's build string says who recorded it, for the log only). api, structs and the guest
+   window are the playing build's. */
+static inline const char *rx_trace_refusal(const RxTraceHeader *h, uint32_t api, uint64_t structs, uint64_t guest_base,
+                                           uint64_t guest_size, char *buf, size_t n) {
     if (memcmp(h->magic, RX_TRACE_MAGIC, sizeof h->magic)) return "is not a Longshot trace (HOS_RX_TRACE writes them)";
-    if (h->format != RX_TRACE_VERSION) return "is in another version of the trace format";
-    if (h->build[sizeof h->build - 1] || strncmp(h->build, build, sizeof h->build - 1))
-        return "was recorded by another build (a trace plays only in the build that recorded it)";
-    if (h->api != api) return "was recorded with another version of the renderer's interface";
-    if (h->structs != rx_trace_struct_check()) return "was recorded with other NVN structs";
-    if (h->guest_base != guest_base || h->guest_size != guest_size) return "was recorded with the guest window elsewhere";
+    if (h->format != RX_TRACE_VERSION) {
+        snprintf(buf, n, "is in trace format %u; this build reads format %u", h->format, (unsigned)RX_TRACE_VERSION);
+        return buf;
+    }
+    if (h->api != api) {
+        snprintf(buf, n, "was recorded with renderer interface version %u; this build has %u (record it again with this build)",
+                 h->api, api);
+        return buf;
+    }
+    if (h->structs != structs) {
+        snprintf(buf, n, "was recorded with other layouts of the structs and op records it stores (digest %016llx; this build %016llx): "
+                 "record it again with this build", (unsigned long long)h->structs, (unsigned long long)structs);
+        return buf;
+    }
+    if (h->guest_base != guest_base || h->guest_size != guest_size) {
+        snprintf(buf, n, "was recorded with the guest window at %#llx (%#llx bytes); this run has it at %#llx (%#llx bytes)",
+                 (unsigned long long)h->guest_base, (unsigned long long)h->guest_size, (unsigned long long)guest_base,
+                 (unsigned long long)guest_size);
+        return buf;
+    }
     return NULL;
 }
 

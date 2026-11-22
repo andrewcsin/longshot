@@ -587,7 +587,9 @@ int rx_trace_play(const char *path, int frames, int carry) {
         say("the trace %s is too short to be one", path);
         goto out;
     }
-    const char *why = rx_trace_refusal(&head, MKWVK_API_VERSION, hos_version(), (uint64_t)(uintptr_t)hos_guest_base(), hos_guest_size());
+    char reason[400];
+    const char *why = rx_trace_refusal(&head, MKWVK_API_VERSION, rx_trace_struct_check(), (uint64_t)(uintptr_t)hos_guest_base(),
+                                       hos_guest_size(), reason, sizeof reason);
     if (why) {
         head.build[sizeof head.build - 1] = 0;
         say("the trace %s %s: not played", path, why);
@@ -601,6 +603,9 @@ int rx_trace_play(const char *path, int frames, int carry) {
     have = (uint8_t *)hos_xcalloc((size_t)n_pages, 1, "play: the pages held");
     say("%s: the frame after present %llu of longshot %s, %d time%s", path, (unsigned long long)head.present, head.build,
         frames, frames == 1 ? "" : "s");
+    head.build[sizeof head.build - 1] = 0;
+    if (strcmp(head.build, hos_version()))   /* (a build string is no reason to refuse: the layouts and the interface match) */
+        say("recorded by longshot %s, played by %s: the layouts and the renderer's interface match, so it plays", head.build, hos_version());
 
     /* the state: memory straight from the file into the window; the renderer started before the first call */
     RxTraceRecord r;

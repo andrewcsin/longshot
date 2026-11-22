@@ -119,7 +119,7 @@ def main():
     args = parser.parse_args()
     source = (ROOT / "host/hos_wide_ui.c").read_text(encoding="utf-8")
     start = "typedef struct {\n    float width, centre, source0, source1"
-    helpers = between(source, start, "/* Low bit: widening is planned.")
+    helpers = between(source, start, "static unsigned title_work;")
     with tempfile.TemporaryDirectory(prefix="title-reveal-") as tmp:
         c = Path(tmp) / "test.c"
         exe = Path(tmp) / ("test.exe" if os.name == "nt" else "test")

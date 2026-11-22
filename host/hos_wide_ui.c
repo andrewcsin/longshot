@@ -501,8 +501,8 @@ static void visit(int p, int depth) {
             visit(c, depth + 1);
             continue;
         }
-        /* The frame grows in its prepared strips, not by scaling its pane.
-           At 16:9 and narrower keep the old planner, including visit_y's moves. */
+        /* Horizontal resizing belongs to the prepared strips. The old narrow
+           planner still handles the frame's vertical placement. */
         if (n->rule == RULE_TITLE_FRAME && ui_ex > 0.0f) continue;
         if (n->rule == RULE_WIDEN || n->rule == RULE_TITLE_FRAME) {
             widen(c, depth);
@@ -784,7 +784,7 @@ float hos_hud_scale(float r, float full) { return r > 0.0f && full > 0.0f && r <
 /* Each present (host/rx_backend.c host_wide_menus): the scales and moves for the picture's shape, and the plan */
 /* The area title card's baked frame is drawn in three strips, not stretched.
    Each quarter (and shadow) keeps its outside and middle ornaments at their own
-   size; only the plain line between them grows to the picture's sides. Artwork,
+   size; only the plain line between them changes to reach the picture's sides. Artwork,
    noise and distortion use the same cuts, including their generated coordinates.
 
    The planner publishes the choice once per present. Preparation snapshots it,
@@ -800,7 +800,7 @@ typedef struct {
     float width, centre, source0, source1;
 } TitleStrip;
 static int title_strips(float extension, int right, TitleStrip out[3]) {
-    if (!(extension > 0.0f) || !isfinite(extension))
+    if (extension == 0.0f || !isfinite(extension) || extension <= -1368.0f)
         return 0;
     const float source[4] = {0, 384, 1752, 1920};
     const float dest[4] = {0, 384, 1752 + extension, 1920 + extension};
@@ -865,7 +865,7 @@ static void title_strip_params(unsigned char out[0x640], const unsigned char in[
         }
     }
 }
-/* Low bit: widening is planned. The other bits count live strip records.
+/* Low bit: resizing is planned. The other bits count live strip records.
    A narrow/Middle preparation and an idle draw each need one atomic read. */
 static unsigned title_work;
 static void title_diagnostics(uint32_t epoch);
@@ -881,7 +881,7 @@ static void title_plan_tick(float extension) {
     uint32_t bits;
     memcpy(&bits, &extension, sizeof bits);
     __atomic_store_n(&title_plan, ((uint64_t)++epoch << 32) | bits, __ATOMIC_RELEASE);
-    if (extension > 0)
+    if (extension != 0 && isfinite(extension))
         __atomic_fetch_or(&title_work, 1u, __ATOMIC_RELEASE);
     else
         __atomic_fetch_and(&title_work, ~1u, __ATOMIC_RELEASE);
@@ -1069,7 +1069,7 @@ void hos_wide_title_prepare(Ctx *c, uint64_t picture, uint64_t pane, uint64_t pa
     float alpha = title_float(original + 0x20);
     uint32_t flags;
     memcpy(&flags, original + 0x630, 4);
-    if (ext > 0 && alpha > 0) {
+    if (ext != 0 && alpha > 0) {
         if ((flags & 7) != 3 || !isfinite(title_float(original + 0xb0)) || !isfinite(title_float(original + 0xb4)) ||
             fabsf(title_float(original + 0xb0) - 1920) > .01f ||
             fabsf(title_float(original + 0xb4) - 1080) > .01f || !title_mapping(c, state.material, original)) {
@@ -1210,7 +1210,8 @@ void hos_wide_ui_tick(void) {
     }
     /* The large area frame reaches the picture's sides, even where the gameplay
        HUD stays nearer the middle. Middle 16:9 retains the original frame. */
-    title_plan_tick(r > GAME * 1.001f && hud ? CANVAS_HALF * (r / GAME - 1.0f) : 0.0f);
+    const float title_ex = r > GAME * 1.001f ? CANVAS_HALF * (r / GAME - 1.0f) : ex;
+    title_plan_tick(hud ? title_ex : 0.0f);
     /* (the Ultrawide menus row at Extended, on a wider screen: the menus placed as the HUD is, by the whole extra width;
        HOS_WIDE_UI is about the HUD's moves only) */
     const int menus = r > GAME * 1.001f && rx_option(HOS_OPT_WIDE_MENUS, 0) == HOS_WIDE_MENUS_EXTENDED;

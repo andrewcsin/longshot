@@ -70,10 +70,10 @@ previous resolution. Other mode changes apply after a restart.
 Each row of the menu, in the menu's order, with its choices and its default. Labels on a setting say when it applies:
 after a restart, only on some GPUs or builds, only while HDR is on, or set for you by a quality preset.
 
-On screens wider than 16:9, the area title card's frame reaches the picture's sides with **HUD layout** at
-Screen's edges or Custom, including at 32:9 and 48:9. Its ornaments keep their size; only the joining lines grow.
-Middle 16:9, 16:9 screens and narrower screens keep the original frame. The other HUD elements retain their
-usual placement, including the width limit on very wide screens.
+The area title card's frame reaches the picture's sides with **HUD layout** at Screen's edges or Custom,
+including at 16:10, 21:9, 32:9 and 48:9. Only the joining lines lengthen or shorten; the ornaments keep their
+usual size. Middle 16:9 keeps the game's original frame, and a 16:9 picture is unchanged. The other HUD
+elements retain their usual placement, including the width limit on very wide screens.
 
 | Tab | Option | Choices | Default |
 |---|---|---|---|

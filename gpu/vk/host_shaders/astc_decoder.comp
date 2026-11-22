@@ -549,6 +549,14 @@ void DecodeIntegerSequence(uint tid, uint max_range, uint num_values, bool is_co
     FlushBytes(tid);
 }
 
+// The bits of the 32-bit word that starts at bit `base` of a stream that is `n` bits long.
+uint LowBitsMask(uint n, uint base) {
+    if (n >= base + 32u) {
+        return 0xFFFFFFFFu;
+    }
+    return n > base ? (1u << (n - base)) - 1u : 0u;
+}
+
 void DecodeColorValues(uint tid, uvec4 modes, uint num_partitions, uint color_data_bits) {
     uint num_values = ((modes.x >> 2u) + 1u) << 1u;
     if (num_partitions > 1u) num_values += ((modes.y >> 2u) + 1u) << 1u;
@@ -565,6 +573,12 @@ void DecodeColorValues(uint tid, uvec4 modes, uint num_partitions, uint color_da
             hi = mid - 1;
         }
     }
+    // The values take GetBitLength(num_values, lo) bits; the bits the block has left over after them are not part of the
+    // sequence. The last trit or quint group holds fewer values than it has slots, and the slots with no value read as zero
+    // (the specification's decode, astcenc's), not as those left-over bits.
+    const uint used_bits = GetBitLength(num_values, uint(lo));
+    color_endpoint_data &= uvec4(LowBitsMask(used_bits, 0u), LowBitsMask(used_bits, 32u), LowBitsMask(used_bits, 64u),
+                                 LowBitsMask(used_bits, 96u));
     result_vector_max_index = min(32u, num_values);
     DecodeIntegerSequence(tid, uint(lo), num_values, true);
 }

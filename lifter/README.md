@@ -21,7 +21,7 @@ that need them in memory, flags are values, and the calling convention, tail cal
 
 | Crate | What |
 |---|---|
-| `crates/a64` | Decoder: an instruction word to a typed `Insn`; `Insn::flow()` for discovery |
+| `crates/a64` | Decoder: an instruction word to a typed `Insn` (every group of the A78C's architecture at EL0, floating point and Advanced SIMD included); `Insn::flow()` for discovery |
 | `crates/image`, `crates/plan` | The loaded image (`image.bin`, `image.json`) and the old lifter's lift plan (`nx2/lift_plan.py`) |
 | `crates/cfg` | Discovery: the functions and their control flow, the same as the old lifter's on the game (`longshot-lift discover --check`) |
 | `crates/sites` | The [hook sites](../docs/dev/reference/hooks.md): tables read, signatures resolved, each placed (`longshot-lift sites --check`) |
@@ -70,7 +70,8 @@ or another clang made them stale) and said only hot or not of a function.
 
 ## What it decodes
 
-Cortex-A78C's architecture at EL0: Armv8.2-A with LSE, RCpc, FlagM, PAuth and CRC32. A word that it leaves unallocated,
+Cortex-A78C's architecture at EL0: Armv8.2-A with LSE, RCpc, FlagM, PAuth and CRC32, and of the floating-point and
+Advanced SIMD extensions FP16, RDM, the dot product, AES, SHA1, SHA256 and PMULL. A word that it leaves unallocated,
 or that needs a feature the A78C lacks (MTE, SB, RCpc-immo, MOPS, LS64, AltNZCV, SVE, SME), is `None`. Should-be-one and
 should-be-zero fields are decoded whatever they hold, as LLVM and the hardware do; the exceptions are the ones LLVM
 checks too (CAS's and CASP's Rt2).

@@ -2,6 +2,8 @@
 
 use crate::*;
 
+mod simd;
+
 #[inline]
 fn b(w: u32, hi: u32, lo: u32) -> u32 {
     (w >> lo) & ((1u32 << (hi - lo + 1)) - 1)
@@ -32,7 +34,7 @@ pub fn decode(w: u32) -> Option<Insn> {
         0b1010 | 0b1011 => branch_sys(w),
         0b0100 | 0b0110 | 0b1100 | 0b1110 => ldst(w),
         0b0101 | 0b1101 => dp_reg(w),
-        0b0111 | 0b1111 => Some(Insn::Simd(w)),
+        0b0111 | 0b1111 => simd::data(w),
         _ => None, // (0001, 0011 unallocated; 0010 SVE)
     }
 }
@@ -272,7 +274,7 @@ fn ldst(w: u32) -> Option<Insn> {
         0b00 => {
             if v {
                 // Advanced SIMD structure loads and stores (only with bit 31 clear), else unallocated
-                return (!bit(w, 31)).then_some(Insn::Simd(w));
+                return if bit(w, 31) { None } else { simd::structure(w) };
             }
             if op2 >> 1 == 0 { exclusive(w) } else { None }
         }

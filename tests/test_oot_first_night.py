@@ -32,6 +32,7 @@ typedef struct { uint64_t x[32]; } Ctx;
 static int flag = 1;                 /* HrlField_isFirstNightTime_Adult */
 static int child = 1;                /* Sequence_IsChildhood: 1 child, 0 adult */
 static int switch_on = 1;            /* HOS_OOT_FIRST_NIGHT_FIX */
+static int event_playing;            /* the game's event manager has an active event */
 static const char *map_name = "Market_Child";
 static int cleared;
 
@@ -62,6 +63,7 @@ static int oot_gamedata_string(Ctx *c, uint32_t hash, char *buf, size_t size) {
     snprintf(buf, size, "%s", map_name);
     return 1;
 }
+__attribute__((unused)) static int oot_event_playing(Ctx *c) { (void)c; return event_playing; }
 typedef struct { int unused; } SRWLOCK;
 static SRWLOCK map_lock;
 #define AcquireSRWLockExclusive(x) ((void)(x))
@@ -120,6 +122,18 @@ int main(void) {
     flag = 1, map_name = "", switch_on = 1, cleared = 0;
     oot_inventory_refresh(&c, now);
     check("an empty map leaves the flag", 1, 0);
+
+    /* An event running (the escape's cutscene, say) leaves the flag for a later refresh. */
+    now += 500000000LL;
+    flag = 1, map_name = "Market_Child", switch_on = 1, event_playing = 1, cleared = 0;
+    oot_inventory_refresh(&c, now);
+    check("an event running leaves the flag", 1, 0);
+
+    /* The event over, the next refresh clears it. */
+    now += 500000000LL;
+    event_playing = 0, cleared = 0;
+    oot_inventory_refresh(&c, now);
+    check("after the event it clears", 0, 1);
 
     /* A map change after the Field: the next refresh clears it. */
     now += 500000000LL;

@@ -126,14 +126,17 @@ static int make_dir(const char *p) { return CreateDirectoryA(p, NULL) || GetFile
 static int make_dirs(const char *path) {   /* every folder of path above its last part */
     char p[1024];
     if (snprintf(p, sizeof p, "%s", path) >= (int)sizeof p) return 0;
+    int ok = 1;
     for (char *q = p + 1; *q; q++)
         if (*q == '/' || *q == '\\') {
             const char c = *q;
             *q = 0;
-            if (!make_dir(p)) return 0;
+            /* (only the last folder must be there: under the sandbox's AppContainer an ancestor of the game folder, such
+               as the user's own folders, is neither made nor read, so its check fails though it is there) */
+            ok = make_dir(p);
             *q = c;
         }
-    return 1;
+    return ok;
 }
 static char *read_all(const char *path, size_t max, size_t *n) {
     FILE *f = fopen(path, "rb");

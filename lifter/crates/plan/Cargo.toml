@@ -1,0 +1,13 @@
+[package]
+name = "plan"
+description = "The lift plan: the functions a discovery found, their jump tables, PLT stubs and hook sites"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+rust-version.workspace = true
+
+[dependencies]
+thiserror.workspace = true
+
+[lints]
+workspace = true

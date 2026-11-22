@@ -54,8 +54,8 @@ def main():
     mingw = tools.named(tools.load(str(ROOT / "tools.lock")), "llvm-mingw")
     if mingw.version != LISTED_VERSION:
         bad.append("tools.lock's llvm-mingw is %s, LLVM_MINGW_BIN lists %s's bin: list the new one's" % (mingw.version, LISTED_VERSION))
-    if "emsdk" in [t.name for t in tools.of_system(tools.load(str(ROOT / "tools.lock")), "windows-x64")]:
-        bad.append("tools.lock has an emsdk for Windows again: nothing of the Windows build uses it")
+    if {"emsdk", "llvm"} & {t.name for t in tools.of_system(tools.load(str(ROOT / "tools.lock")), "windows-x64")}:
+        bad.append("tools.lock has an emsdk or llvm for Windows again: nothing of the Windows build uses it")
     names = looked_up()
     for want in ("clang", "clang++"):
         if want not in names:
@@ -64,7 +64,7 @@ def main():
         if bin_name(name) not in LLVM_MINGW_BIN:
             bad.append("%s looks up %s, which llvm-mingw does not have: a Windows build would look for it in an emsdk that "
                        "tools.lock no longer installs" % (where, name))
-    saved = {k: os.environ.get(k) for k in ("RX_TARGET", "LONGSHOT_MINGW", "EMSDK", "PATH")}
+    saved = {k: os.environ.get(k) for k in ("RX_TARGET", "LONGSHOT_MINGW", "EMSDK", "LONGSHOT_LLVM", "PATH")}
     try:
         with tempfile.TemporaryDirectory() as d:
             mingw_dir, empty = Path(d) / "llvm-mingw", Path(d) / "emsdk"
@@ -74,6 +74,7 @@ def main():
             for name in names:
                 (mingw_dir / "bin" / (bin_name(name) + ext)).write_bytes(b"")
             os.environ.update(RX_TARGET="windows", LONGSHOT_MINGW=str(mingw_dir), EMSDK=str(empty), PATH=str(empty))
+            os.environ.pop("LONGSHOT_LLVM", None)
             for name in sorted(names):
                 got = toolchain.find(name)
                 if Path(got).parent != mingw_dir / "bin":

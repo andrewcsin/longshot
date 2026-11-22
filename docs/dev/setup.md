@@ -97,8 +97,9 @@ for you ([developing](developing.md#test-a-change-against-a-base)).
 1. Install Python 3 from [python.org](https://www.python.org/downloads/), not the Microsoft Store build (`python -I`
    doesn't see packages installed there), then `python -m pip install -r requirements.txt`.
 2. Get [llvm-mingw](https://github.com/mstorsjo/llvm-mingw) (the `ucrt-x86_64` build) and set `LONGSHOT_MINGW` to its
-   folder. Without it the build takes an `llvm-mingw\` folder at the checkout's root, else falls back to emsdk's clang
-   at `C:\emsdk` (or `EMSDK`) with Visual Studio's C++ tools and the Windows SDK; `LONGSHOT_MSVC=1` forces that route.
+   folder. Without it the build takes an `llvm-mingw\` folder at the checkout's root, else falls back to an LLVM's clang
+   (`LONGSHOT_LLVM`, an LLVM release's folder; or emsdk's at `C:\emsdk`, or `EMSDK`) with Visual Studio's C++ tools and
+   the Windows SDK; `LONGSHOT_MSVC=1` forces that route.
 3. Copy what a clone doesn't carry from the Builder's `tools` folder. Run the newest
    [release's](https://git.magicbean.dev/MagicBeanDev/Longshot/releases) Windows Builder once; the folder is
    `%LOCALAPPDATA%\LongshotBuilder\versions\<version>\LongshotBuilder\tools`.

@@ -919,7 +919,7 @@ def check_linux_prerequisites(work=None):
     tools = [("clang", cc), ("clang++", build.toolchain.find("clang++"))]
     for name, path in tools:
         if not os.path.isfile(path):
-            missing.append("%s compiler %s (EMSDK/upstream/bin, else ~/emsdk/upstream/bin, then PATH; "
+            missing.append("%s compiler %s (LONGSHOT_LLVM/bin, else EMSDK/upstream/bin or ~/emsdk/upstream/bin, then PATH; "
                            "install clang or use the AppImage)" % (name, path))
     if os.path.isfile(cc):
         with tempfile.TemporaryDirectory() as d:
@@ -1073,8 +1073,8 @@ def check_windows_sdk(work=None):
     import toolchain
     cc = toolchain.find("clang")
     if not os.path.isfile(cc):   # (toolchain.need() would raise SystemExit, which the builder cannot show: said in its protocol)
-        fail("No C compiler was found. Install clang (and lld) and put it on PATH, set EMSDK to an emsdk checkout, or set "
-             "LONGSHOT_MINGW to an llvm-mingw folder. (%s)" % cc)
+        fail("No C compiler was found. Install clang (and lld) and put it on PATH, set LONGSHOT_LLVM to an LLVM release's folder (or EMSDK to "
+             "an emsdk checkout), or set LONGSHOT_MINGW to an llvm-mingw folder. (%s)" % cc)
     # (an INCLUDE set for the whole machine, by an old Visual Studio or another tool, is all clang reads: without the Windows SDK's C
     # library in it, it is dropped and the compiler looks for Visual Studio itself. Issues 80 and 89)
     for k in [n for n in os.environ if n.upper() == "INCLUDE"]:
@@ -1819,7 +1819,7 @@ def profile_unread_message(prof, version_text, stderr, linux, wanted):
     major = re.match(r"\d+", wanted or "")
     if linux and major and (not m or int(m.group(1)) < int(major.group(0))):
         line += (". The build tools' LLVM %s reads it: `python -I scripts/dev.py env` installs them and prints the "
-                 "variables that point the build at them (EMSDK), or install clang %s or newer" % (wanted, major.group(0)))
+                 "variables that point the build at them (LONGSHOT_LLVM), or install clang %s or newer" % (wanted, major.group(0)))
     return line
 
 
@@ -2153,7 +2153,7 @@ LIFT_ENV_NAMES = ("RX_TARGET", "OOT_EXEFS_PATCHES_SHA1")   # (RX_TARGET, toolcha
 LIFT_PATH_ENV = ("OOT_WORK", "OOT_EXEFS", "OOT_ROMFS", "OOT_DUMP", "A64_HOT_FUNCS", "OOT_EXEFS_PATCHES")
 LIFT_ENV_NOT_OUTPUT = {   # (read by the lift's sources, and no change to what it writes)
     "LONGSHOT_LIFT_JOBS": "how many processes", "LONGSHOT_JOBS": "how many processes (nx2/build_jobs.py)", "LONGSHOT_LIFT_NO_FORK": "how they are started", "RX_JOBS": "how many processes",
-    "EMSDK": "where the compiler is", "LONGSHOT_MINGW": "where the compiler is",
+    "LONGSHOT_LLVM": "where the compiler is", "EMSDK": "where the compiler is", "LONGSHOT_MINGW": "where the compiler is",
     "A64_SITE_PROFILE": "the game's runtime (a64_rt.c), at play",
     "HOS_NO_FASTFP": "the game's runtime (FASTFP_HEADER in nx2/fastfp.py, read by the lifted C at play)",
     "HOS_FMA_FAST": "the game's runtime (nx2/fma_soft.h, read by the generated C at play)",

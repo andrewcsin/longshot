@@ -66,7 +66,7 @@ class Lock(unittest.TestCase):
         # (every tool the Linux builder needs is in the lock: the AppImage carries none, builder/linux/linux_tools.py)
         self.assertEqual(sorted(t.name for t in tools.of_system(lock, "linux-x64")), sorted(tools.REQUIRED["linux-x64"]))
         # (Windows builds with llvm-mingw alone: no emsdk to download, tests/test_windows_toolchain.py)
-        self.assertNotIn("emsdk", [t.name for t in tools.of_system(lock, "windows-x64")])
+        self.assertFalse({"emsdk", "llvm"} & {t.name for t in tools.of_system(lock, "windows-x64")})
         # (the release workflow requires every tool; docs/dev/reference/releases.md, One-time setup)
         with self.assertRaises(SystemExit):
             tools.named(lock, "nothing")
@@ -154,8 +154,8 @@ class Lock(unittest.TestCase):
         self.assertEqual(tools.named(tools.load(str(lock)), "zlib").prefix, "zlib")
 
     def test_the_store_is_the_package_registry(self):
-        t = tools.parse("tool emsdk 23.1.5 linux-x64 %s 10 usr/lib/longshot/emsdk emsdk https://x/e" % ("a" * 64))[0]
-        url = "https://git.magicbean.dev/api/packages/MagicBeanDev/generic/emsdk-linux-x64/23.1.5/" + "a" * 64 + "-emsdk.zip"
+        t = tools.parse("tool llvm 23.1.5 linux-x64 %s 10 usr/lib/longshot/llvm llvm https://x/e" % ("a" * 64))[0]
+        url = "https://git.magicbean.dev/api/packages/MagicBeanDev/generic/llvm-linux-x64/23.1.5/" + "a" * 64 + "-llvm.zip"
         self.assertEqual(tools.store_url(t), url)
         self.assertTrue(tools.in_store(url) and not tools.in_store("https://github.com/x/y.zip"))
         # (the upload: one PUT to the address without Cloudflare when it is set; a copy there already of the same size is kept)
@@ -219,10 +219,10 @@ class Lock(unittest.TestCase):
         # (no play profile is required: play profiles are committed in assets/profiles/, not tools)
         self.assertNotIn("profile", tools.REQUIRED["windows-x64"] + tools.REQUIRED["linux-x64"])
         lock.write_text("".join("tool %s 1 %s %s 10 %s - https://x/%s\n" % (n, s, "a" * 64, d, n) for s, n, d in full
-                                if (s, n) != ("linux-x64", "emsdk")))
+                                if (s, n) != ("linux-x64", "llvm")))
         with contextlib.redirect_stderr(io.StringIO()) as err:
             self.assertEqual(tools.main(["--lock", str(lock), "check", "--require"]), 1)
-        self.assertIn("emsdk (linux-x64)", err.getvalue())
+        self.assertIn("llvm (linux-x64)", err.getvalue())
 
 
 @unittest.skipUnless(hasattr(os, "symlink") and os.name == "posix", "modes and links: the Linux tools")
@@ -233,7 +233,7 @@ class Pack(unittest.TestCase):
         ctx = contextlib.redirect_stdout(io.StringIO())
         ctx.__enter__()
         self.addCleanup(ctx.__exit__, None, None, None)
-        self.tool = self.dir / "src" / "emsdk"
+        self.tool = self.dir / "src" / "llvm"
         (self.tool / "upstream/bin").mkdir(parents=True)
         (self.tool / "upstream/bin/clang-23").write_text("#!/bin/sh\n")
         (self.tool / "upstream/bin/clang-23").chmod(0o755)
@@ -247,10 +247,10 @@ class Pack(unittest.TestCase):
         again = tools.pack(str(self.tool), str(self.dir / "b.zip"))
         self.assertEqual(again, (sha, size))   # (deterministic)
         with zipfile.ZipFile(self.dir / "a.zip") as z:
-            self.assertTrue(all(n.startswith("emsdk/") for n in z.namelist()))
-        t = tools.parse("tool emsdk 1 linux-x64 %s %d usr/lib/longshot/emsdk emsdk https://x/a" % (sha, size))[0]
+            self.assertTrue(all(n.startswith("llvm/") for n in z.namelist()))
+        t = tools.parse("tool llvm 1 linux-x64 %s %d usr/lib/longshot/llvm llvm https://x/a" % (sha, size))[0]
         tools.install(str(self.dir / "install"), [t], str(self.dir / "cache"), lambda url: (self.dir / "a.zip").read_bytes())
-        out = self.dir / "install/usr/lib/longshot/emsdk"
+        out = self.dir / "install/usr/lib/longshot/llvm"
         self.assertTrue(os.access(out / "upstream/bin/clang-23", os.X_OK))
         self.assertFalse(os.access(out / "LICENSE.TXT", os.X_OK))
         self.assertEqual(os.readlink(out / "upstream/bin/clang"), "clang-23")

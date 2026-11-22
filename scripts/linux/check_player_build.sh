@@ -27,7 +27,7 @@ trap 'rm -rf "$TMP"' EXIT
 R=$TMP/squashfs-root
 T=$R/usr/share/longshot
 # (the image is the builder alone: its build tools are tools.lock's, never inside it)
-for d in usr/lib/longshot/emsdk usr/lib/longshot/sysroot usr/lib/longshot/ffmpeg usr/lib/longshot/sdl2 usr/share/longshot/cpm; do
+for d in usr/lib/longshot/llvm usr/lib/longshot/sysroot usr/lib/longshot/ffmpeg usr/lib/longshot/sdl2 usr/share/longshot/cpm; do
     [ ! -e "$R/$d" ] || { echo "the AppImage carries $d: the build tools are tools.lock's (builder/linux/linux_tools.py)"; exit 1; }
 done
 TOOLS=$(readlink -f "${TOOLS:-build-linux/tools}")

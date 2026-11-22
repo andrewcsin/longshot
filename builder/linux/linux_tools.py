@@ -5,7 +5,7 @@ nx2/make_game.py (--cli), and puts what it prints in the environment.
     linux_tools.py env [--install]
 
 Each tool is looked for, in order:
-  1. in the builder itself, at its tools.lock dest (<AppDir>/usr/lib/longshot/emsdk, ...): the Longshot Launcher unpacks
+  1. in the builder itself, at its tools.lock dest (<AppDir>/usr/lib/longshot/llvm, ...): the Longshot Launcher unpacks
      the AppImage into <launcher home>/toolchains/<version>/ and each tool beside it there (Core/Toolchains.cs), as it does
      on Windows; a developer's AppDir too;
   2. in the launcher's own copy of this version (<launcher home>/toolchains/<version>/, its toolchain.json naming the tool's
@@ -30,7 +30,7 @@ HERE = os.path.dirname(os.path.abspath(__file__))
 TOOLS_ROOT = os.environ.get("LONGSHOT_TOOLS") or os.path.dirname(os.path.dirname(HERE))   # (usr/share/longshot, or a checkout)
 SYSTEM = "linux-x64"
 # (what make_game.py and nx2/build.py read for each tool, and the file in it when it is one file)
-ENV = {"emsdk": ("EMSDK", ""), "sysroot": ("LONGSHOT_SYSROOT", ""), "ffmpeg": ("LONGSHOT_FFMPEG", ""),
+ENV = {"llvm": ("LONGSHOT_LLVM", ""), "sysroot": ("LONGSHOT_SYSROOT", ""), "ffmpeg": ("LONGSHOT_FFMPEG", ""),
        "sdl2": ("LONGSHOT_SDL2", "libSDL2-2.0.so.0"), "cpm": ("RX_CPM", "")}
 TAG = re.compile(r"^[0-9A-Za-z][0-9A-Za-z._+-]{0,127}$")
 

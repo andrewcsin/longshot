@@ -52,7 +52,7 @@ HOT_QUICK = {"RX_HOT_OPT": "O1"}   # (docs/dev/developing.md, Build quickly: com
 # (the Windows builder's prebuilt third_party files that nothing in the repository builds: tools.lock's third-party)
 WINDOWS_PREBUILT = ("sdl2/SDL2.dll", "sdl2/SDL3.dll")
 # (the variables the Windows builder sets to its tools: builder/LongshotBuilder/Runner.cs sets RX_CPM, and nx2/build.py run
-# alone needs LONGSHOT_MINGW. No EMSDK: llvm-mingw has every compiler and LLVM tool, tests/test_windows_toolchain.py)
+# alone needs LONGSHOT_MINGW. No LONGSHOT_LLVM: llvm-mingw has every compiler and LLVM tool, tests/test_windows_toolchain.py)
 WINDOWS_TOOL_ENV = (("llvm-mingw", "LONGSHOT_MINGW"), ("cpm", "RX_CPM"))
 # (what host/rx_backend.c asks the renderer's DLL for: without mkwvk_init the game draws nothing)
 RENDERER_EXPORTS = ("mkwvk_init",)

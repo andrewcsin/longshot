@@ -234,7 +234,7 @@ The builders' build tools aren't in the release. [tools.lock](../../../tools.loc
 | System | Tools |
 |---|---|
 | Windows | `llvm-mingw` (clang, lld, the LLVM tools), `python` (with the prompt packages), `cpm` (FFmpeg, Vulkan and SPIR-V headers, VMA, dav1d), `third-party` (prebuilt `third_party` files) |
-| Linux | `emsdk` (LLVM's clang and lld), `sysroot` (glibc 2.35), `ffmpeg` (with dav1d), `sdl2`, `cpm` (Vulkan, SPIR-V and VMA headers) |
+| Linux | `llvm` (LLVM's clang and lld), `sysroot` (glibc 2.35), `ffmpeg` (with dav1d), `sdl2`, `cpm` (Vulkan, SPIR-V and VMA headers) |
 
 The Windows setup, the AppImage's first start and the launcher download each tool from the first URL that answers,
 check its size and SHA-256, and unpack it; a tool another installed version has is reused. The first URLs are

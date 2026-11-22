@@ -30,13 +30,13 @@ PY=$DEPS/python/bin/python3
 # ---- the build tools, tools.lock's linux-x64 lines, at their places under $TOOLS (as in an installed builder) ----
 TOOLS=${TOOLS:-$B/tools}
 "$PY" -I scripts/tools.py install "$TOOLS" --system linux-x64 --cache "${TOOLS_CACHE:-$B/tools-cache}"
-export EMSDK=$TOOLS/usr/lib/longshot/emsdk RX_CPM=$TOOLS/usr/share/longshot/cpm
+export LONGSHOT_LLVM=$TOOLS/usr/lib/longshot/llvm RX_CPM=$TOOLS/usr/share/longshot/cpm
 S=$TOOLS/usr/lib/longshot/sysroot
 
 # ---- the tools' native helpers, built now: the AppImage is read-only. a64emit with its C++ runtime inside (the one this system
 # builds with is newer than older systems have), and the stamp build_emit.py checks, so it is not built again ----
 E=third_party/a64-kit/lift
-"$EMSDK/upstream/bin/clang++" -std=c++20 -O2 -shared -fPIC -static-libstdc++ -static-libgcc -Wno-everything \
+"$LONGSHOT_LLVM/bin/clang++" -std=c++20 -O2 -shared -fPIC -static-libstdc++ -static-libgcc -Wno-everything \
     -o "$E/liba64emit.so" "$E/a64emit.cpp"
 "$PY" -I -c "import hashlib, sys; f = ['$E/a64emit.cpp', '$E/suyu/arm64_to_c.h']; open('$E/liba64emit.so.sha1', 'w').write(hashlib.sha1(b''.join(open(x, 'rb').read() for x in f)).hexdigest())"
 "$PY" -I third_party/a64-kit/lift/build_emit.py
@@ -128,7 +128,7 @@ cat > "$B/t.c" <<'EOF'
 static void *f(void *p) { return p; }
 int main(void) { pthread_t t; pthread_create(&t, 0, f, 0); pthread_join(t, 0); printf("ok %g\n", sqrt(2.0)); return 0; }
 EOF
-"$EMSDK/upstream/bin/clang" --sysroot="$S" -fuse-ld=lld -O2 -march=x86-64-v3 "$B/t.c" -o "$B/t" -lpthread -lm
+"$LONGSHOT_LLVM/bin/clang" --sysroot="$S" -fuse-ld=lld -O2 -march=x86-64-v3 "$B/t.c" -o "$B/t" -lpthread -lm
 "$B/t"
 cat > "$B/t.cpp" <<'EOF'
 #include <algorithm>
@@ -137,7 +137,7 @@ cat > "$B/t.cpp" <<'EOF'
 #include <string>
 extern "C" int t_cpp(int v) { return (int)std::format("{}", v).size(); }
 EOF
-"$EMSDK/upstream/bin/clang++" --sysroot="$S" -fuse-ld=lld -std=c++20 -O2 -march=x86-64-v3 -shared -fPIC -static-libstdc++ -static-libgcc \
+"$LONGSHOT_LLVM/bin/clang++" --sysroot="$S" -fuse-ld=lld -std=c++20 -O2 -march=x86-64-v3 -shared -fPIC -static-libstdc++ -static-libgcc \
     "$B/t.cpp" -o "$B/t.so" -ldl -lpthread -lm
 
 # ---- the AppDir's own files ----

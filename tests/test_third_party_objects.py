@@ -293,7 +293,7 @@ class Release(unittest.TestCase):
         appimage = (ROOT / "scripts" / "linux" / "appimage.sh").read_text(encoding="utf-8")
         self.assertIn('LONGSHOT_SYSROOT=$S "$PY" -I -B nx2/third_party_objects.py make "$T/third_party_objects"', appimage)
         # (with tools.lock's compiler and headers, as a player's build: exported before it)
-        self.assertLess(appimage.index("export EMSDK=$TOOLS/usr/lib/longshot/emsdk RX_CPM="), appimage.index("third_party_objects.py make"))
+        self.assertLess(appimage.index("export LONGSHOT_LLVM=$TOOLS/usr/lib/longshot/llvm RX_CPM="), appimage.index("third_party_objects.py make"))
         # (outside the tools' copy, which tests/test_appimage_player_build.py runs by itself)
         copy = appimage[appimage.index("# ---- the tools (the sources"):appimage.index("# ---- what it starts with")]
         self.assertNotIn("third_party_objects.py", copy)

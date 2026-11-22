@@ -7,7 +7,7 @@ Memory operands get a base register inside the scratch area and a small index, s
 
 Usage:  python insn_test.py <image_dir from nso.py> [--modules main,sdk] [--per 6] [--states 12] [--seed 1]
         [--fpsr] (also compare FPSR cumulative flags) [--list] (show every failing form)
-Needs: unicorn, capstone, emsdk clang (native). Builds in a temp folder.
+Needs: unicorn, capstone, clang (native: LONGSHOT_LLVM, an emsdk checkout or PATH). Builds in a temp folder.
 """
 import argparse
 import collections

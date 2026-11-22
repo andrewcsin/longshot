@@ -7,6 +7,21 @@ def emsdk():
     return os.environ.get("EMSDK") or (r"C:\emsdk" if os.name == "nt" else os.path.expanduser("~/emsdk"))
 
 
+def llvm_bin():
+    """(longshot) The folder of the LLVM the build compiles with (clang, lld, the llvm- tools): LONGSHOT_LLVM/bin, an LLVM
+    release's layout (tools.lock's llvm, the Linux builder's). Else an emsdk checkout's upstream/bin (EMSDK, else C:\\emsdk or
+    ~/emsdk: a developer's own, the Visual Studio route). A Longshot Launcher from before tools.lock named it llvm sets
+    EMSDK to the builder's usr/lib/longshot/emsdk, which is gone: the llvm beside it is the one then"""
+    if os.environ.get("LONGSHOT_LLVM"):
+        return os.path.join(os.environ["LONGSHOT_LLVM"], "bin")
+    root = emsdk()
+    if not os.path.isdir(root) and os.path.basename(os.path.normpath(root)) == "emsdk":
+        beside = os.path.join(os.path.dirname(os.path.normpath(root)), "llvm")
+        if os.path.isdir(os.path.join(beside, "bin")):
+            return os.path.join(beside, "bin")
+    return os.path.join(root, "upstream", "bin")
+
+
 def windows():
     """(hookshot) the game is built for Windows: on Windows, or with RX_TARGET=windows on another system (a cross build, with
     llvm-mingw's release for that system in HOOKSHOT_MINGW)"""
@@ -26,10 +41,9 @@ def find(tool, host=False):
         path = os.path.join(mingw(host), "bin", ("ld.lld" if tool == "lld" else tool) + (".exe" if os.name == "nt" else ""))
         if os.path.isfile(path):
             return path
-    root = emsdk()
     exts = (".exe", ".bat") if os.name == "nt" else ("",)
     native = tool in ("clang", "clang++", "lld") or tool.startswith("llvm-")
-    folder = os.path.join(root, "upstream", "bin") if native else os.path.join(root, "upstream", "emscripten")
+    folder = llvm_bin() if native else os.path.join(emsdk(), "upstream", "emscripten")
     for ext in exts:
         path = os.path.join(folder, tool + ext)
         if os.path.isfile(path):
@@ -39,13 +53,14 @@ def find(tool, host=False):
 
 def need(path):
     if not os.path.isfile(path):
-        raise SystemExit("%s not found: set EMSDK to an emsdk checkout (now %s), or put %s on PATH"
-                         % (path, emsdk(), os.path.splitext(os.path.basename(path))[0]))
+        raise SystemExit("%s not found: set LONGSHOT_LLVM to an LLVM release's folder or EMSDK to an emsdk checkout (now %s), "
+                         "or put %s on PATH" % (path, llvm_bin(), os.path.splitext(os.path.basename(path))[0]))
     return path
 
 
 def lld_link():
-    """emsdk's lld under the name lld-link (lld picks its COFF linker from its own file name), made on first use"""
+    """The LLVM's lld (llvm-mingw's, else llvm_bin's) under the name lld-link (lld picks its COFF linker from its own file
+    name), made on first use"""
     path = os.path.join(HERE, "lld-link-mingw.exe" if mingw() else "lld-link.exe")
     if not os.path.exists(path):
         shutil.copyfile(need(find("lld")), path)

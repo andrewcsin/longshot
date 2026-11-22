@@ -36,7 +36,7 @@ def dry_run(tools, work, **extra):
     in the builder's toolchains folder, work/toolchain), with nothing else of this PC's"""
     t = work / "toolchain"
     env = {**extra, "PATH": "/usr/bin:/bin", "HOME": str(work / "home"), "LANG": "C.UTF-8", "LONGSHOT_TOOLS": str(tools),
-           "EMSDK": str(t / "usr/lib/longshot/emsdk"), "LONGSHOT_SYSROOT": str(t / "usr/lib/longshot/sysroot"),
+           "LONGSHOT_LLVM": str(t / "usr/lib/longshot/llvm"), "LONGSHOT_SYSROOT": str(t / "usr/lib/longshot/sysroot"),
            "LONGSHOT_FFMPEG": str(t / "usr/lib/longshot/ffmpeg"), "RX_CPM": str(t / "usr/share/longshot/cpm"),
            "OOT_WORK": str(work / "work"), "RX_RELEASE": "1",
            "A64_HOT_CHUNK": "1", "RX_MARCH": "x86-64-v3"}
@@ -56,9 +56,9 @@ class PlayerBuildFromTheAppImage(unittest.TestCase):
         # (stand-ins for tools.lock's tools: a compiler that is never run, the sysroot, FFmpeg, the Vulkan headers in their CPM
         # layout)
         t = self.root / "toolchain"
-        (t / "usr/lib/longshot/emsdk/upstream/bin").mkdir(parents=True)
+        (t / "usr/lib/longshot/llvm/bin").mkdir(parents=True)
         for name in ("clang", "clang++"):
-            clang = t / "usr/lib/longshot/emsdk/upstream/bin" / name
+            clang = t / "usr/lib/longshot/llvm/bin" / name
             clang.write_text("#!/bin/sh\nexit 1\n")
             clang.chmod(0o755)
         for d in ("sysroot", "ffmpeg/include", "ffmpeg/lib"):
@@ -164,7 +164,7 @@ class TheChecksAreWired(unittest.TestCase):
         exported = set(re.findall(r"^export (LONGSHOT_\w+|EMSDK)=", apprun, re.MULTILINE))
         tools = (ROOT / "builder/linux/linux_tools.py").read_text(encoding="utf-8")
         exported |= set(re.findall(r'\("(LONGSHOT_\w+|EMSDK|RX_CPM)", ', tools[tools.index("\nENV = "):tools.index("\nTAG = ")]))
-        self.assertTrue({"EMSDK", "LONGSHOT_SYSROOT", "LONGSHOT_FFMPEG", "RX_CPM"} <= exported, exported)
+        self.assertTrue({"LONGSHOT_LLVM", "LONGSHOT_SYSROOT", "LONGSHOT_FFMPEG", "RX_CPM"} <= exported, exported)
         source = Path(__file__).read_text(encoding="utf-8")
         used = set(re.findall(r'"(LONGSHOT_\w+|EMSDK|RX_CPM)":', source))
         self.assertEqual(exported - used - {"LONGSHOT_SDL2", "LONGSHOT_BUILDER_EXE"}, set())   # (those two: the game's, after the build)

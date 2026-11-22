@@ -535,7 +535,7 @@ jobs:
             fi
             echo "VK_PGO=$VK_PGO" >> "$BASH_ENV"
             D="$PWD/build-linux/deps" T="$PWD/build-linux/tools"
-            OOT_WORK="$VKW" EMSDK="$T/usr/lib/longshot/emsdk" RX_CPM="$T/usr/share/longshot/cpm" RX_MARCH=x86-64-v3 \
+            OOT_WORK="$VKW" LONGSHOT_LLVM="$T/usr/lib/longshot/llvm" RX_CPM="$T/usr/share/longshot/cpm" RX_MARCH=x86-64-v3 \
               RX_VK_ONLY=1 RX_RELEASE=1 RX_VK_PGO="$VK_PGO" "$D/python/bin/python3" -I nx2/build.py --standalone --jobs "$(nproc)"
             test -f "$VKW/sa/build/longshot_vk.so"
       - run:
@@ -546,7 +546,7 @@ jobs:
             cp -r build-linux/vk-work /tmp/vk-fsr
             rm -f /tmp/vk-fsr/sa/build/longshot_vk.so
             D="$PWD/build-linux/deps" T="$PWD/build-linux/tools"
-            OOT_WORK=/tmp/vk-fsr EMSDK="$T/usr/lib/longshot/emsdk" RX_CPM="$T/usr/share/longshot/cpm" RX_MARCH=x86-64-v3 \
+            OOT_WORK=/tmp/vk-fsr LONGSHOT_LLVM="$T/usr/lib/longshot/llvm" RX_CPM="$T/usr/share/longshot/cpm" RX_MARCH=x86-64-v3 \
               RX_VK_ONLY=1 RX_RELEASE=1 RX_VK_PGO="$VK_PGO" LONGSHOT_FSR=1 "$D/python/bin/python3" -I nx2/build.py --standalone --jobs "$(nproc)" | tee /tmp/vk-fsr.log
             test "${PIPESTATUS[0]}" -eq 0
             grep -q "with AMD FSR 4" /tmp/vk-fsr.log

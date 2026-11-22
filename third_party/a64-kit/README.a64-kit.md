@@ -40,7 +40,7 @@ python a64-kit/tests/insn_test.py TOTK/image --per 8 --states 12 --fpsr
 | `tools/nx.py` | NSP (PFS0) → NCA → ExeFS / RomFS. AES-XTS header, AES-CTR sections, keys from `~/.switch/prod.keys` (never printed) |
 | `tools/nso.py` | NSO loader: LZ4 segments, MOD0, dynamic section, symbols, relocations, init_array, `.eh_frame_hdr` function starts |
 | `tools/survey.py` | Instruction census of a module's `.text` |
-| `tools/toolchain.py` | emsdk clang/lld lookup, native target flags |
+| `tools/toolchain.py` | clang/lld lookup (LONGSHOT_LLVM, else an emsdk checkout), native target flags |
 | `hos/nx_image.py` | The image builder (rtld's job at build time) |
 | `hos/hos_main.c` | Native process start (loads the image; booting is next) |
 | `lift/a64_lift.py` | The lifter |

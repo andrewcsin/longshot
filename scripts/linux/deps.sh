@@ -16,7 +16,7 @@
 #   runtime-x86_64    the AppImage runtime it puts in front of the image (pinned: appimagetool's own download of the
 #                     'continuous' one, at packing time, fails whenever GitHub answers 504)
 # The build tools (tools.lock's linux-x64 lines, each <name>/ here packed as tools/<name>.zip):
-#   emsdk/upstream/   LLVM's clang and lld (the layout third_party/a64-kit/tools/toolchain.py finds through EMSDK):
+#   llvm/             LLVM's clang and lld, an LLVM release's layout (bin/, lib/clang; toolchain.py finds it through LONGSHOT_LLVM):
 #                     the player's PC compiles the game with them. The play profile (work/longshot_pieces.prof) wants
 #                     LLVM 23 or newer.
 #   ffmpeg/           FFmpeg's libavcodec, libswscale, libswresample, libavutil, static and LGPL, with dav1d for OoT's
@@ -104,14 +104,14 @@ mark() { echo "$2" > "$DEPS/.$1"; }
 # (in the background, beside the parts below, which do not use it: unpacking its archive is one xz thread for about three
 # minutes, while the others build with every core. Its output is printed when it is done; a failure stops the script there)
 LLVM_JOB=
-if [ "$WHAT" = tools ] && ! done_for llvm "$LLVM_VER"; then
+if [ "$WHAT" = tools ] && ! done_for llvm "$LLVM_VER-bin"; then   # (-bin: the llvm/bin layout, not emsdk/upstream/bin)
   (
     fetch "https://github.com/llvm/llvm-project/releases/download/llvmorg-$LLVM_VER/LLVM-$LLVM_VER-Linux-X64.tar.xz" llvm.tar.xz "$LLVM_SHA256"
-    rm -rf "$DEPS/emsdk" "$DEPS/llvm-x"
+    rm -rf "$DEPS/llvm" "$DEPS/emsdk" "$DEPS/llvm-x"
     mkdir -p "$DEPS/llvm-x"
     tar -xJf "$DL/llvm.tar.xz" -C "$DEPS/llvm-x" --strip-components=1 --wildcards \
         '*/bin/clang' '*/bin/clang++' '*/bin/clang-[0-9]*' '*/bin/lld' '*/bin/ld.lld' '*/bin/llvm-profdata' '*/lib/clang/*'
-    U=$DEPS/emsdk/upstream
+    U=$DEPS/llvm
     mkdir -p "$U/bin" "$U/lib"
     mv "$DEPS/llvm-x/bin/"* "$U/bin/"
     mv "$DEPS/llvm-x/lib/clang" "$U/lib/clang"
@@ -121,7 +121,7 @@ if [ "$WHAT" = tools ] && ! done_for llvm "$LLVM_VER"; then
     strip "$U/bin/clang-"[0-9]* "$U/bin/lld" "$U/bin/llvm-profdata" 2>/dev/null || true
     "$U/bin/clang" --version | head -1
     [ -f "$U/lib/clang/${LLVM_VER%%.*}/include/stddef.h" ] || { echo "clang's own headers are missing"; exit 1; }
-    mark llvm "$LLVM_VER"
+    mark llvm "$LLVM_VER-bin"
   ) > "$DEPS/llvm.log" 2>&1 &
     LLVM_JOB=$!
 fi
@@ -244,7 +244,7 @@ if [ "$WHAT" = tools ]; then
 
     # ---- each tool's licenses in its own folder, then the archives tools.lock names ----
     lic() { [ -s "$2" ] || "${CURL[@]}" -sS -o "$2" "$1"; }
-    lic "https://raw.githubusercontent.com/llvm/llvm-project/llvmorg-$LLVM_VER/llvm/LICENSE.TXT" "$DEPS/emsdk/LLVM-LICENSE.TXT"
+    lic "https://raw.githubusercontent.com/llvm/llvm-project/llvmorg-$LLVM_VER/llvm/LICENSE.TXT" "$DEPS/llvm/LLVM-LICENSE.TXT"
     lic "https://raw.githubusercontent.com/FFmpeg/FFmpeg/n$FFMPEG_VER/COPYING.LGPLv2.1" "$DEPS/ffmpeg/FFmpeg-COPYING.LGPLv2.1"
     lic "https://raw.githubusercontent.com/FFmpeg/FFmpeg/n$FFMPEG_VER/LICENSE.md" "$DEPS/ffmpeg/FFmpeg-LICENSE.md"
     lic "https://code.videolan.org/videolan/dav1d/-/raw/$DAV1D_VER/COPYING" "$DEPS/ffmpeg/dav1d-COPYING"
@@ -259,14 +259,14 @@ if [ "$WHAT" = tools ]; then
     done
     OUT=$DEPS/tools
     rm -rf "$OUT" && mkdir -p "$OUT"
-    for t in "$DEPS/emsdk" "$DEPS/ffmpeg" "$DEPS/sdl2" "$DEPS/sysroot" "$STAGE/cpm"; do
+    for t in "$DEPS/llvm" "$DEPS/ffmpeg" "$DEPS/sdl2" "$DEPS/sysroot" "$STAGE/cpm"; do
         python3 -I scripts/tools.py pack "$t" --out "$OUT/$(basename "$t").zip"
     done
     # (the lines that publish them as package versions and write tools.lock: docs/dev/reference/releases.md, "Bumping a tool")
     {
         echo "# scripts/linux/deps.sh tools: each archive into Longshot's packages and tools.lock (RELEASE_TOKEN: your token)"
         add() { echo "python3 -I scripts/tools.py add $1 $2 \"${OUT#"$PWD/"}/$1.zip\" --system linux-x64 --dest $3 --prefix $1"; }
-        add emsdk "$LLVM_VER" usr/lib/longshot/emsdk
+        add llvm "$LLVM_VER" usr/lib/longshot/llvm
         add ffmpeg "$FFMPEG_VER-dav1d-$DAV1D_VER" usr/lib/longshot/ffmpeg
         add sdl2 "$SDL_VER" usr/lib/longshot/sdl2
         add sysroot "ubuntu22.04-gcc$GV-$(date -u +%Y%m%d)" usr/lib/longshot/sysroot

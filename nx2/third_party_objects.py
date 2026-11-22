@@ -23,7 +23,7 @@ Made by the release (scripts/linux/appimage.sh; .forgejo/workflows/build-windows
   python -I nx2/third_party_objects.py make <out folder> [--jobs N]
 
 which runs nx2/build.py --standalone --third-party-objects <out> with no game, at RX_MARCH=x86-64-v3, and with the build
-tools the players' builds use (EMSDK, LONGSHOT_SYSROOT, RX_CPM; LONGSHOT_MINGW and RX_TARGET=windows for Windows).
+tools the players' builds use (LONGSHOT_LLVM, LONGSHOT_SYSROOT, RX_CPM; LONGSHOT_MINGW and RX_TARGET=windows for Windows).
 
 LONGSHOT_THIRD_PARTY_OBJECTS=0: not used (compiled as before); =<folder>: that set instead of the tools' own.
 """

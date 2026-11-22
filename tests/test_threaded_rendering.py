@@ -419,7 +419,8 @@ def check_sources(s):
     if not resolved:
         bad.append("vk_menu.cpp: no threaded_choice(), the row resolved once")
     for need in ("static const threaded::Choice choice = [] {", "menu_init();", "const unsigned cpus = usable_cpus(), cores = usable_cores();",
-                 "threaded::choose(opts.threaded_rendering, cores, unsafe != nullptr)", '"RX_VK_CAPTURE"', '"RX_VK_LOW_SPEC"',
+                 "threaded::choose(opts.threaded_rendering, cores, unsafe != nullptr)",
+                 'capture && atoi(capture) == 0 ? "RX_VK_CAPTURE" :', '"RX_VK_LOW_SPEC"',
                  '"RX_VK_DUMP"', '"RX_VK_BENCH"', "if (threaded::auto_picked(c) && !pools_mirrored()) {",
                  "c = threaded::Choice{false, false, threaded::Why::AutoUnsafe};",
                  "threaded::describe(line, sizeof line, c, cores, cpus, unsafe);", 'logf("vk: Threaded rendering: %s", line);'):
@@ -575,6 +576,8 @@ BROKEN = [
     ("the recorder thread left off in Auto's tier", "rule", "return {true, true, Why::AutoBothThreads};",
      "return {true, false, Why::AutoBothThreads};", "rule"),
     ("the recorder thread on below 4 cores", "rule", "return {false, false, Why::AutoFewCores};",
+     "return {false, true, Why::AutoFewCores};", "rule"),
+    ("both threads below 4 cores", "rule", "return {false, false, Why::AutoFewCores};",
      "return {true, true, Why::AutoFewCores};", "rule"),
     ("the render thread alone below 4 cores", "rule", "return {false, false, Why::AutoFewCores};",
      "return {true, false, Why::AutoFewCores};", "rule"),
@@ -611,6 +614,8 @@ BROKEN = [
      'if (g_setting_thread && g_setting_thread()) e = "thread";', "readers"),
     ("the menu counting logical processors", "menu", "threaded::choose(opts.threaded_rendering, cores, unsafe != nullptr)",
      "threaded::choose(opts.threaded_rendering, cpus, unsafe != nullptr)", "source"),
+    ("the capture's test inverted (Auto on with the capture off)", "menu", "capture && atoi(capture) == 0 ?",
+     "capture && atoi(capture) != 0 ?", "source"),
     ("the mirrors not asked", "menu", "if (threaded::auto_picked(c) && !pools_mirrored()) {",
      "if (false && !pools_mirrored()) {", "source"),
     ("the menu's recorder half from the render thread", "menu",

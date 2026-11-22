@@ -172,7 +172,7 @@ Elsewhere the call returns at once and the thread costs a hand-off.
 The log lines, in the order they come:
 
 - `vk: Threaded rendering: ...` at the start: the row, Auto's tier, and the cores and logical processors it counted
-  (`Auto: the render thread (...)`).
+  (`Auto: on, the render thread and the recorder thread (...)`, or `Auto: off (...)` with why).
 - `vk: presenter thread: each present made on a thread of its own once its copy is done`, and `vk: the presenter thread
   waits for its presents to be shown: yes (VK_KHR_present_wait)` or `no`. Every 600 presents: `vk: presenter thread: the
   copy's fence X ms, the present Y ms`, with how long after it the frame was shown under FIFO.

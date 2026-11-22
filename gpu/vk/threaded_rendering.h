@@ -30,7 +30,7 @@
 // left CPUs of 6 to 11 cores without SMT serial and counted a 4-core, 8-thread CPU (a Steam Deck) as 8: it is 4 here.
 //
 // That table is from before the threads were rewritten (#1763, 20 Nov) and before the recorder took whole parts, ended and
-// submitted them and slept instead of spinning (#1866, 21 Nov). On that code (22 Nov 2026, main dd5ffe6a; a Ryzen 7 5700X3D,
+// submitted them, and slept after a short spin instead of spinning (#1866, 21 Nov). On that code (22 Nov 2026, main dd5ffe6a; a Ryzen 7 5700X3D,
 // 8 cores / 16 threads, held to 4 of its cores by the process's affinity mask: masks of an 8-core CPU, not 4-core CPUs; an
 // RX 9070 XT on AMD's 26.11.2; Hyrule Field turning, uncapped) the recorder thread beside the render thread was the faster
 // on 4 cores, with and without their SMT siblings, and no tier is left for the render thread alone:

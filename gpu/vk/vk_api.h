@@ -14,7 +14,7 @@
 extern "C" {
 #endif
 
-#define MKWVK_API_VERSION 45   /* (44: binding_is_default; 45: Windows Vulkan loader resolver) */
+#define MKWVK_API_VERSION 46   /* (44: binding_is_default; 45: Windows Vulkan loader resolver; 46: progress) */
 
 enum { OUTPUT_TRIAL_EXPIRED, OUTPUT_TRIAL_PREPARING, OUTPUT_TRIAL_READY, OUTPUT_TRIAL_ACTIVE, OUTPUT_TRIAL_SHOWN };
 enum { HOS_MONITOR_CURRENT = 1, HOS_MONITOR_PRIMARY = 2 };
@@ -211,6 +211,39 @@ enum { HOS_TEXT_KEY = 0x40000000 };
 enum { HOS_TEXT_OFF, HOS_TEXT_ON, HOS_TEXT_PASTE };
 
 /* what the executable gives the back end */
+/* (version 46, longshot) the Debug tab's Progress page (gpu/vk/menu/progress.cpp): the host's progress editor
+   (host/oot_progress.h, where each function is told; the catalog's types are its ProgressCatalog and ProgressFlag) */
+struct ProgressCatalog;
+struct ProgressFlag;
+typedef struct MkwVkProgress {
+    const char *(*flag_name)(const struct ProgressCatalog *cat, const struct ProgressFlag *f);
+    int (*state)(void);
+    void (*open)(void);
+    unsigned (*version)(void);
+    const struct ProgressCatalog *(*catalog)(void);
+    int (*value)(uint32_t flag, int32_t *value);
+    int (*set)(uint32_t flag, int32_t value);
+    int (*item)(const char *name, int have);
+    int (*groups)(void);
+    const char *(*group_label)(int g);
+    int (*group_side)(int g);
+    int (*group_state)(int g);
+    int (*group_set)(int g, int done);
+    int (*group_chapters)(int g);
+    uint32_t (*group_chapter)(int g, int i);
+    int (*group_chests)(int g);
+    uint32_t (*group_chest)(int g, int i, const char **item, const char **where, int *matters);
+    int (*group_rewards)(int g);
+    const char *(*group_reward)(int g, int i);
+    int (*group_flags)(int g);
+    uint32_t (*group_flag)(int g, int i);
+    int (*flag_group)(uint32_t flag);
+    int (*pending)(void);
+    void (*keep)(void);
+    int (*put_back)(void);
+    const char *(*status)(void);
+} MkwVkProgress;
+
 typedef struct MkwVkHost {
     uint32_t version;   /* MKWVK_API_VERSION */
     void (*log)(const char *line);
@@ -413,6 +446,8 @@ typedef struct MkwVkHost {
     int (*binding_is_default)(int button);
     /* (version 45) Resolve vkGetInstanceProcAddr through the executable on Windows. */
     uintptr_t (*vulkan_loader_proc)(void);
+    /* Version 46: the Progress page's host side (MkwVkProgress, above) */
+    const MkwVkProgress *progress;
 } MkwVkHost;
 /* (version 35) a cheat's kind: a heading (no opcodes), a data cheat (switched), a master cheat (always on), not supported (note) */
 enum { MKWVK_CHEAT_HEADING, MKWVK_CHEAT_DATA, MKWVK_CHEAT_MASTER, MKWVK_CHEAT_UNSUPPORTED };

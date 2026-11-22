@@ -145,6 +145,10 @@ writes those in place too; whether such a write reaches the save is one of the t
 While the page is drawn the game's thread reads every flag's value each quarter second (the containers' tables walked
 whole); the page shows them, and redraws when one changed.
 
+The page (gpu/vk/menu/progress.cpp, in the renderer's library) calls none of this by name: it reaches host/oot_progress.h's
+functions through `MkwVkHost`'s `progress` table (gpu/vk/vk_api.h, version 46), which host/rx_backend.c fills. With an
+older host the page has no catalog and says it is not ready.
+
 ## What a game run has to confirm
 
 On a save at the start of the game:

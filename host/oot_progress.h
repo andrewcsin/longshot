@@ -18,7 +18,7 @@ extern "C" {
 typedef enum { PROGRESS_BOOL, PROGRESS_INT, PROGRESS_ENUM, PROGRESS_BOOL64, PROGRESS_KINDS } ProgressKind;
 
 /* One flag of a slot's save (SaveFileIndex 0 in GameDataList) */
-typedef struct {
+typedef struct ProgressFlag {
     uint64_t key;        /* its hash (a Bool64bitKey's: the placement id) */
     uint32_t name;       /* its name in the catalog's text (0: not named) */
     uint32_t reset;      /* GameDataList's ResetTypeValue */
@@ -38,7 +38,7 @@ typedef struct {
     uint32_t name;       /* in the catalog's text */
 } ProgressValue;
 
-typedef struct {
+typedef struct ProgressCatalog {
     ProgressFlag *flags;
     uint32_t nflags;
     ProgressEnum *chapters;   /* every Enum of a slot's save */
@@ -75,7 +75,8 @@ const char *progress_flag_name(const ProgressCatalog *cat, const ProgressFlag *f
 /* A flag named from what the game builds at run time (a chest's IsTreasureBoxOpen.<id>): 1 */
 int progress_catalog_set_name(ProgressCatalog *cat, uint32_t flag, const char *name);
 
-/* ---- the page's side (any thread; host/oot_progress.c) ---- */
+/* ---- the page's side (any thread; host/oot_progress.c). The renderer reaches these through MkwVkHost's progress
+   (gpu/vk/vk_api.h, version 46), filled in host/rx_backend.c ---- */
 
 /* 0 not read yet (the page's first open asks it: hos_progress_open), 1 reading the RomFS, 2 ready, -1 failed */
 int hos_progress_state(void);

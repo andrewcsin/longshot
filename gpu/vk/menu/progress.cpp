@@ -18,6 +18,7 @@
 #include "../menu_page.h"
 #include "../vk_menu_hit.h"
 #include "../vk_ui.h"
+#include "../vk_internal.h"   // (host: the page's host side, MkwVkHost's progress)
 #include "../../../host/oot_progress.h"
 
 #include <vector>
@@ -365,4 +366,40 @@ bool progress_page_input(const bool* press, bool tab_left, bool tab_right, bool 
 }
 
 } // namespace mkwvk
+
+// (the host's side of the page, host/oot_progress.h, through MkwVkHost's progress: the renderer calls nothing of the game's
+// by name. A host without it (before version 46) has no catalog, and the page says it is not ready)
+namespace {
+const MkwVkProgress* P() { return mkwvk::host && mkwvk::host->version >= 46 ? mkwvk::host->progress : nullptr; }
+}
+extern "C" {
+const char* progress_flag_name(const ProgressCatalog* cat, const ProgressFlag* f) { return P() ? P()->flag_name(cat, f) : ""; }
+int hos_progress_state(void) { return P() ? P()->state() : -1; }
+void hos_progress_open(void) { if (P()) P()->open(); }
+unsigned hos_progress_version(void) { return P() ? P()->version() : 0; }
+const ProgressCatalog* hos_progress_catalog(void) { return P() ? P()->catalog() : nullptr; }
+int hos_progress_value(uint32_t flag, int32_t* value) { return P() ? P()->value(flag, value) : 0; }
+int hos_progress_set(uint32_t flag, int32_t value) { return P() ? P()->set(flag, value) : 0; }
+int hos_progress_item(const char* name, int have) { return P() ? P()->item(name, have) : 0; }
+int hos_progress_groups(void) { return P() ? P()->groups() : 0; }
+const char* hos_progress_group_label(int g) { return P() ? P()->group_label(g) : ""; }
+int hos_progress_group_side(int g) { return P() ? P()->group_side(g) : 0; }
+int hos_progress_group_state(int g) { return P() ? P()->group_state(g) : -1; }
+int hos_progress_group_set(int g, int done) { return P() ? P()->group_set(g, done) : 0; }
+int hos_progress_group_chapters(int g) { return P() ? P()->group_chapters(g) : 0; }
+uint32_t hos_progress_group_chapter(int g, int i) { return P() ? P()->group_chapter(g, i) : 0; }
+int hos_progress_group_chests(int g) { return P() ? P()->group_chests(g) : 0; }
+uint32_t hos_progress_group_chest(int g, int i, const char** item, const char** where, int* matters) {
+    return P() ? P()->group_chest(g, i, item, where, matters) : 0;
+}
+int hos_progress_group_rewards(int g) { return P() ? P()->group_rewards(g) : 0; }
+const char* hos_progress_group_reward(int g, int i) { return P() ? P()->group_reward(g, i) : ""; }
+int hos_progress_group_flags(int g) { return P() ? P()->group_flags(g) : 0; }
+uint32_t hos_progress_group_flag(int g, int i) { return P() ? P()->group_flag(g, i) : 0; }
+int hos_progress_flag_group(uint32_t flag) { return P() ? P()->flag_group(flag) : -1; }
+int hos_progress_pending(void) { return P() ? P()->pending() : 0; }
+void hos_progress_keep(void) { if (P()) P()->keep(); }
+int hos_progress_put_back(void) { return P() ? P()->put_back() : 0; }
+const char* hos_progress_status(void) { return P() ? P()->status() : ""; }
+}
 #endif

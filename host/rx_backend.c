@@ -499,6 +499,15 @@ static uintptr_t host_vulkan_loader_proc(void) {
 }
 #endif
 
+#include "oot_progress.h"
+static const MkwVkProgress progress_api = {   /* (version 46: the Debug tab's Progress page, host/oot_progress.c) */
+    progress_flag_name, hos_progress_state, hos_progress_open, hos_progress_version, hos_progress_catalog,
+    hos_progress_value, hos_progress_set, hos_progress_item, hos_progress_groups, hos_progress_group_label,
+    hos_progress_group_side, hos_progress_group_state, hos_progress_group_set, hos_progress_group_chapters,
+    hos_progress_group_chapter, hos_progress_group_chests, hos_progress_group_chest, hos_progress_group_rewards,
+    hos_progress_group_reward, hos_progress_group_flags, hos_progress_group_flag, hos_progress_flag_group,
+    hos_progress_pending, hos_progress_keep, hos_progress_put_back, hos_progress_status,
+};
 static const MkwVkHost vk_host = {
     MKWVK_API_VERSION, host_log, hos_guest_base, hos_guest_size, hos_gpu_ptr, nvn_gpu_guest, nvn_gpu_read,
     nvn_gpu_write, host_collect, host_free_pages, host_mark_written, hos_ticks, hos_now_ns, nvn_tex_layout,
@@ -527,6 +536,7 @@ static const MkwVkHost vk_host = {
 #else
     NULL,
 #endif
+    &progress_api,   /* (version 46) */
 };
 
 static const MkwVkRenderer *vk;   /* the Vulkan back end, when it was chosen and started */

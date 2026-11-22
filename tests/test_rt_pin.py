@@ -314,6 +314,9 @@ struct FpsWait {
 static int64_t bh_now() { return fx::now_ns; }
 static void gf_note_value(uint64_t) {}
 static void replay_thread_main() {}
+namespace cxx_escape {   // (main's #2170: enqueue starts the render thread through cxx_escape.h's spawn_needed; here as std::thread did)
+template <class F> void spawn_needed(const char*, F&& f) { std::thread(f).detach(); }
+}   // namespace cxx_escape
 static bool async_on() { return true; }
 std::mutex sync_order_mu;
 static void burst_begin(int) {}

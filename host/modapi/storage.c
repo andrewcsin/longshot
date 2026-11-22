@@ -75,7 +75,9 @@
 #define MODSTORE_DATA_VERSION_MAX 2147483647LL
 
 extern const char *hos_user_dir;   /* (host/nn_fs.c: --user's folder, set by host/hos_main.c) */
-int hos_fs_save_root(char *out, size_t cap);   /* (host/nn_fs.c: the folder the game's saves are mounted from) */
+int hos_fs_save_root(char *out, size_t cap);   /* (host/nn_fs.c: the folder the game's saves are mounted from, the save
+                                                  lock held when it answers 1) */
+void hos_fs_save_end(void);                     /* (host/nn_fs.c: lets go of that hold) */
 
 /* ---- entries: a key and its value's JSON text, immutable, shared by the working data and snapshots ---- */
 
@@ -269,6 +271,7 @@ static void save_user(char *out, size_t cap) {
         snprintf(out, cap, "default");
         return;
     }
+    hos_fs_save_end();   /* (only the name is wanted: held on, the game's next save open would wait for it for ever) */
     slash(root);
     size_t n = strlen(root);
     while (n && root[n - 1] == '/') root[--n] = 0;

@@ -305,6 +305,7 @@ int hos_fs_save_root(char *out, size_t cap) {
     snprintf(out, cap, "%s/save/5a3c9e1f0b7d24680000000000000001", user_dir);
     return 1;
 }
+void hos_fs_save_end(void) {}
 
 /* ---- the frame phases ---- */
 

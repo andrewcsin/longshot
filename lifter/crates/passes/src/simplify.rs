@@ -3,6 +3,8 @@
 //!
 //! 1. [`forward`]: in a block, a location read after it was written or read, with no call or SVC between, is the
 //!    value it has (a block's values are its own: a location's value reaches another block through the location).
+//! 1. [`share_pure`]: in a block, a pure op that an earlier one already computes (the same op of the same operands,
+//!    once reads are forwarded: each instruction's FPCR bits, a register's bitcasts) is that op's value.
 //! 2. [`dead_writes`]: a write of a location that nothing reads before it is written again, on every path, goes
 //!    (most flag writes: an ADDS whose flags no branch reads). A location is read by every way the state leaves the
 //!    function or goes to the host: a call, an SVC, a return, a tail call, a trap, an indirect jump.
@@ -16,6 +18,8 @@ use std::collections::HashMap;
 pub struct SimplifyStats {
     /// Reads of a location replaced by the value it holds.
     pub forwarded: usize,
+    /// Pure ops replaced by an earlier one's value.
+    pub shared: usize,
     /// Writes of a location nothing read.
     pub dead_writes: usize,
     /// Instructions whose value nothing read.
@@ -25,14 +29,56 @@ pub struct SimplifyStats {
 impl std::ops::AddAssign for SimplifyStats {
     fn add_assign(&mut self, o: SimplifyStats) {
         self.forwarded += o.forwarded;
+        self.shared += o.shared;
         self.dead_writes += o.dead_writes;
         self.dead_values += o.dead_values;
     }
 }
 
-/// `f` simplified ([`forward`], [`dead_writes`], [`dead_values`]); what went.
+/// `f` simplified ([`forward`], [`share_pure`], [`dead_writes`], [`dead_values`]); what went.
 pub fn simplify(f: &mut Function) -> SimplifyStats {
-    SimplifyStats { forwarded: forward(f), dead_writes: dead_writes(f), dead_values: dead_values(f) }
+    let forwarded = forward(f);
+    let shared = share_pure(f);
+    SimplifyStats { forwarded, shared, dead_writes: dead_writes(f), dead_values: dead_values(f) }
+}
+
+/// Each block's pure ops that an earlier pure op of the block computes already (the same op, of the same operands
+/// once those are rewritten): their uses given that op's value. How many. (Their instructions stay, unused, for
+/// [`dead_values`].)
+pub fn share_pure(f: &mut Function) -> usize {
+    let mut n = 0;
+    for b in 0..f.block_count() {
+        let b = BlockId(b as u32);
+        let insts = f.block(b).insts.clone();
+        let mut seen: HashMap<Op, Value> = HashMap::new();
+        let mut subst: HashMap<Value, Value> = HashMap::new();
+        for v in insts {
+            for x in f.op_mut(v).operands_mut() {
+                if let Some(&y) = subst.get(x) {
+                    *x = y;
+                }
+            }
+            let op = &f.inst(v).op;
+            if !op.is_pure() {
+                continue;
+            }
+            match seen.get(op) {
+                Some(&earlier) => {
+                    subst.insert(v, earlier);
+                    n += 1;
+                }
+                None => {
+                    seen.insert(op.clone(), v);
+                }
+            }
+        }
+        if let Some(x) = f.term_mut(b).and_then(|t| t.operand_mut())
+            && let Some(&y) = subst.get(x)
+        {
+            *x = y;
+        }
+    }
+    n
 }
 
 /// Each block's reads of a location that a write or a read before it in the block (and no call or SVC between)

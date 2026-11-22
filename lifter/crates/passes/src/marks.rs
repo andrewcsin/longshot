@@ -149,17 +149,10 @@ fn share_in(f: &mut Function, b: BlockId) -> MarkStats {
                     _ => {} // (an address the pass does not follow, or an atomic's mark: it keeps its own)
                 }
             }
-            // (what a run may hold: arithmetic, the state's reads and writes, plain loads and stores)
-            Op::Const { .. }
-            | Op::Get(_)
-            | Op::Set(..)
-            | Op::Bin(..)
-            | Op::Un(..)
-            | Op::Cmp(..)
-            | Op::Select(..)
-            | Op::Cast(..)
-            | Op::Load { order: None, .. }
-            | Op::Store { order: None, .. } => {}
+            // (what a run may hold: pure ops, a fast path's among them (its helper touches no memory and is no call
+            // into the host), the state's reads and writes, plain loads and stores)
+            ref op if op.is_pure() => {}
+            Op::Get(_) | Op::Set(..) | Op::Load { order: None, .. } | Op::Store { order: None, .. } => {}
             // (calls, SVCs, fences, atomics and exclusives end the run: its marks go before them)
             _ => run.flush_all(i),
         }

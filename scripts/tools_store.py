@@ -85,7 +85,14 @@ def _launcher_parts(inst):
             parts = json.load(f).get("parts") or []
     except (OSError, ValueError, AttributeError):
         return {}
-    return {p.get("dest"): p.get("sha") for p in parts if isinstance(p, dict)}
+    # (a part with a prefix is recorded as the folder it was unpacked into, dest's parent, and its folder's name, "to":
+    # Core/ToolsLock.cs. Keyed here by tools.lock's dest, the two together)
+    out = {}
+    for p in parts:
+        if isinstance(p, dict) and p.get("dest"):
+            dest = p["dest"] + "/" + p["to"] if p.get("to") else p["dest"]
+            out[dest[2:] if dest.startswith("./") else dest] = p.get("sha")
+    return out
 
 
 def _carried(tool, root, system):

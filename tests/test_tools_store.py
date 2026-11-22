@@ -148,11 +148,30 @@ class Store(unittest.TestCase):
         # (a Launcher from before the builder owned its tools: each at its dest, and its toolchain.json (camelCase) names it)
         for t in self.lock():
             (self.app / t.dest).mkdir(parents=True)
+        # (as Core/ToolsLock.cs records a part with a prefix: the folder it was unpacked into, and its folder's name)
         (self.app / "toolchain.json").write_text(json.dumps({"format": 1, "parts": [
-            {"sha": t.sha256, "dest": t.dest} for t in self.lock()]}))
+            {"sha": t.sha256, "dest": t.dest.rsplit("/", 1)[0], "from": t.prefix, "to": t.dest.rsplit("/", 1)[1]}
+            for t in self.lock()]}))
         found, error, _ = self.ensure(self.offline)
         self.assertEqual((found, error, self.asked),
                          ({t.name: str(self.app / t.dest) for t in self.lock()}, None, []))
+
+    def test_an_older_launchers_record_by_another_dest_is_not_taken(self):
+        for t in self.lock():
+            (self.app / t.dest).mkdir(parents=True)
+        (self.app / "toolchain.json").write_text(json.dumps({"format": 1, "parts": [
+            {"sha": t.sha256, "dest": "usr/lib/longshot", "from": t.prefix, "to": "elsewhere"} for t in self.lock()]}))
+        found, error, _ = self.ensure()
+        self.assertIsNone(error)
+        self.assertTrue(all(f.startswith(str(self.store)) for f in found.values()), found)
+
+    def test_tools_only_and_stamps_need_nothing_else(self):
+        # (a front end's --tools-only and --stamps: no game, no --out, no work folder)
+        text = (ROOT / "nx2/make_game.py").read_text(encoding="utf-8")
+        main = text[text.index("def main(a=None):"):]
+        self.assertLess(main.index("if a.stamps:"), main.index("os.makedirs(a.work"))
+        self.assertLess(main.index("if a.tools_only:"), main.index("os.makedirs(a.work"))
+        self.assertIn("a.tools_only or a.stamps):", text)   # (--prepare with no game is not an --update then)
 
     def test_no_connection_says_so(self):
         found, error, _ = self.ensure(self.offline)

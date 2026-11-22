@@ -683,6 +683,50 @@ static int read_flag_op(Scan *s, const ModJson *o, ModPatchOp *op) {
     return key_path(s, op, name->s, NULL);
 }
 
+/* a flow op (mod_evfl.h): its keys, and each one's type and text, checked; its id is its path. What the flow has (its
+   events, actors, actions) is checked as it is applied (host/mod_evfl.c) */
+static int flow_name_ok(const ModJson *j) { return j && j->kind == J_STR && mod_patch_name_ok(j->s, j->len, MOD_PATCH_KEY_MAX); }
+static int letter(char c) { return (c >= 'A' && c <= 'Z') || (c >= 'a' && c <= 'z'); }
+static int read_flow_op(Scan *s, const ModJson *o, ModPatchOp *op) {
+    static const char *const known[] = {"op", "id", "actor", "action", "params", "next", "before", "flag", "then", NULL};
+    if (!keys_only(s, o, known, "op, id, actor, action, params, next, before, flag, then")) return 0;
+    const ModJson *opn = member(o, "op"), *id = member(o, "id");
+    const int action = opn && opn->kind == J_STR && !strcmp(opn->s, "action");
+    if (!action && !(opn && opn->kind == J_STR && !strcmp(opn->s, "branch")))
+        return fail(s, "a flow op is \"action\" (a new action event) or \"branch\" (a flag checked before an event)");
+    int id_ok = id && id->kind == J_STR && id->len >= 1 && id->len <= 24 && letter(id->s[0]);
+    for (size_t i = 0; id_ok && i < id->len; i++) id_ok = letter(id->s[i]) || (id->s[i] >= '0' && id->s[i] <= '9');
+    if (!id_ok) return fail(s, "a flow op's \"id\" is the mod's own name for its event: a letter, then letters and digits, at most 24");
+    static const char *const action_only[] = {"actor", "action", "params", "next"}, *const branch_only[] = {"before", "flag", "then"};
+    for (int k = 0; k < (action ? 3 : 4); k++) {
+        const char *other = action ? branch_only[k] : action_only[k];
+        if (member(o, other)) return fail(s, "a%s op has no \"%s\"", action ? "n action" : " branch", other);
+    }
+    if (action) {
+        if (!flow_name_ok(member(o, "actor")) || !flow_name_ok(member(o, "action")))
+            return fail(s, "an action op names its \"actor\" and its \"action\", as the flow names them (text)");
+        if (member(o, "next") && !flow_name_ok(member(o, "next")))
+            return fail(s, "an action op's \"next\" is an event's name or an id (text)");
+        const ModJson *params = member(o, "params");
+        if (params) {
+            if (params->kind != J_OBJ || params->n > 32) return fail(s, "an action op's \"params\" is an object of at most 32 values");
+            for (int i = 0; i < params->n; i++) {
+                const ModJson *v = params->items[i];
+                const int fits = v->kind == J_BOOL || v->kind == J_STR ||
+                                 (v->kind == J_NUM && (!v->is_int || (v->num >= -2147483648.0 && v->num <= 2147483647.0)));
+                if (!mod_patch_name_ok(params->keys[i], strlen(params->keys[i]), MOD_PATCH_KEY_MAX) || !fits)
+                    return fail(s, "an action op's params are named, each a bool, a number (a whole one fits 32 bits) or text: "
+                                   "\"%.60s\" is not", params->keys[i]);
+            }
+        }
+    } else if (!flow_name_ok(member(o, "before")) || !flow_name_ok(member(o, "then")) || !flow_name_ok(member(o, "flag"))) {
+        return fail(s, "a branch op names \"before\" and \"then\" (events' names or ids) and its \"flag\" (a bool flag's name)");
+    }
+    op->op = MOD_PATCH_ADD;
+    op->value = (ModJson *)o;
+    return key_path(s, op, id->s, NULL);
+}
+
 /* a target stays inside the RomFS, by host/nn_fs.c guest_path_ok's rule: parts between '/', none empty, "." or "..", no
    '\\', ':' or control character; no leading '/' */
 static int target_ok(const char *t) {
@@ -712,23 +756,23 @@ int mod_patch_parse(const char *text, size_t n, ModPatch *p, char *why, size_t c
         fail(&s, "more after the object");
         goto bad;
     }
-    static const char *const known[] = {"target", "ops", "rows", "placements", "texts", "flags", "column", "file", NULL};
-    static const char *const kinds[] = {"ops", "rows", "placements", "texts", "flags"};
+    static const char *const known[] = {"target", "ops", "rows", "placements", "texts", "flags", "flow", "column", "file", NULL};
+    static const char *const kinds[] = {"ops", "rows", "placements", "texts", "flags", "flow"};
     if (root->kind != J_OBJ) {
         fail(&s, "the file is not one JSON object");
         goto bad;
     }
     for (int i = 0; i < root->n; i++)
         if (!allowed(root->keys[i], known)) {
-            fail(&s, "the key \"%.60s\" is not target, ops, rows, placements, texts, flags, column or file", root->keys[i]);
+            fail(&s, "the key \"%.60s\" is not target, ops, rows, placements, texts, flags, flow, column or file", root->keys[i]);
             goto bad;
         }
     const ModJson *target = member(root, "target"), *ops = NULL, *column = member(root, "column"), *file = member(root, "file");
     int nkinds = 0;
-    for (int k = 0; k < 5; k++)
+    for (int k = 0; k < 6; k++)
         if (member(root, kinds[k])) ops = member(root, kinds[k]), p->kind = k, nkinds++;
     if (nkinds > 1) {
-        fail(&s, "one kind of ops a file: ops, rows, placements, texts or flags");
+        fail(&s, "one kind of ops a file: ops, rows, placements, texts, flags or flow");
         goto bad;
     }
     if (column && (p->kind != MOD_PATCH_ROWS || column->kind != J_STR || !mod_patch_name_ok(column->s, column->len, MOD_PATCH_KEY_MAX))) {
@@ -774,6 +818,7 @@ int mod_patch_parse(const char *text, size_t n, ModPatch *p, char *why, size_t c
                        : p->kind == MOD_PATCH_PLACEMENTS ? read_place_op(&s, ops->items[i], &p->ops[i])
                        : p->kind == MOD_PATCH_TEXTS ? read_text_op(&s, ops->items[i], &p->ops[i])
                        : p->kind == MOD_PATCH_FLAGS ? read_flag_op(&s, ops->items[i], &p->ops[i])
+                       : p->kind == MOD_PATCH_FLOW ? read_flow_op(&s, ops->items[i], &p->ops[i])
                        : read_op(&s, ops->items[i], &p->ops[i]);
         if (!ok) goto bad;
     }
@@ -847,6 +892,8 @@ int mod_patch_conflicts(const ModPatchUse *uses, int n, ModPatchConflict *confli
             if (uses[i].layer == uses[j].layer) continue;
             const ModPatch *a = uses[i].patch, *b = uses[j].patch;
             if (a->kind != b->kind || (a->file && b->file && strcmp(a->file, b->file))) continue;
+            /* (flow ops: each mod's events are its own, named after it, and two mods' checks before one event chain) */
+            if (a->kind == MOD_PATCH_FLOW) continue;
             for (int x = 0; x < a->nops; x++)
                 for (int y = 0; y < b->nops; y++) {
                     if (++checks > 4000000) return count;   /* (patches this large: the rest are not compared) */
@@ -1380,11 +1427,37 @@ const char *mod_json_string(const ModJson *j, size_t *len) {
     return j->s;
 }
 
+int mod_patch_json_kind(const ModJson *j) {
+    if (!j) return MOD_PATCH_J_NULL;
+    switch (j->kind) {
+    case J_BOOL: return MOD_PATCH_J_BOOL;
+    case J_NUM: return MOD_PATCH_J_NUM;
+    case J_STR: return MOD_PATCH_J_STR;
+    case J_ARR: return MOD_PATCH_J_ARR;
+    case J_OBJ: return MOD_PATCH_J_OBJ;
+    default: return MOD_PATCH_J_NULL;
+    }
+}
+const ModJson *mod_patch_json_get(const ModJson *obj, const char *key) { return obj && obj->kind == J_OBJ ? member(obj, key) : NULL; }
+int mod_patch_json_count(const ModJson *j) { return j && (j->kind == J_ARR || j->kind == J_OBJ) ? j->n : 0; }
+const ModJson *mod_patch_json_at(const ModJson *j, int i) {
+    return j && (j->kind == J_ARR || j->kind == J_OBJ) && i >= 0 && i < j->n ? j->items[i] : NULL;
+}
+const char *mod_patch_json_key(const ModJson *obj, int i) {
+    return obj && obj->kind == J_OBJ && i >= 0 && i < obj->n ? obj->keys[i] : NULL;
+}
+int mod_patch_json_bool(const ModJson *j) { return j && j->kind == J_BOOL && j->b; }
+double mod_patch_json_number(const ModJson *j, int *is_int) {
+    if (is_int) *is_int = j && j->kind == J_NUM && j->is_int;
+    return j && j->kind == J_NUM ? j->num : 0.0;
+}
+
 static const char *apply_op(Byml *doc, const ModPatch *p, const ModPatchOp *op) {
     switch (p->kind) {
     case MOD_PATCH_ROWS: return apply_row(doc, p, op);
     case MOD_PATCH_PLACEMENTS: return apply_place(doc, op);
     case MOD_PATCH_TEXTS: return "a text's op applies to a text archive, not to BYML";
+    case MOD_PATCH_FLOW: return "a flow op applies to an event flow (BFEVFL), not to BYML";
     case MOD_PATCH_FLAGS: return apply_flag(doc, op);
     default: break;
     }

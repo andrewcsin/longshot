@@ -39,6 +39,9 @@
    - "texts": entries of a message file (MSBT) inside a text archive (Mals/<language>.Product.<n>.sarc.zs), by label:
      "file" names the member ("ActorMsg/PouchContent.msbt"); set gives the label "text" (added when it has none), remove
      takes the label out. host/mod_text.c applies them; the others host/mod_patch.c.
+   - "flow": changes to an event flow (Event/EventFlow/<name>.bfevfl.zs) by its events' names: "action" a new action event,
+     "branch" a check of a bool game flag before an event. Each op has an "id" of the mod's own. Read and checked here,
+     applied by host/mod_evfl.c (its header has the ops).
 
    - "flags": new flags in the game's flag list (GameData/GameDataList.Product.<n>.byml.zs: a dictionary whose "Data"
      holds a list of entries for each kind of flag, and whose "MetaData" says each save file's layout). Only add: "name"
@@ -64,7 +67,7 @@
 
 enum { MOD_PATCH_MAX = 1 << 20, MOD_PATCH_OPS = 10000, MOD_PATCH_DEPTH = 64, MOD_PATCH_PARTS = 64 };
 enum { MOD_PATCH_SET = 1, MOD_PATCH_ADD, MOD_PATCH_REMOVE };
-enum { MOD_PATCH_KEYS = 0, MOD_PATCH_ROWS, MOD_PATCH_PLACEMENTS, MOD_PATCH_TEXTS, MOD_PATCH_FLAGS };   /* ModPatch.kind */
+enum { MOD_PATCH_KEYS = 0, MOD_PATCH_ROWS, MOD_PATCH_PLACEMENTS, MOD_PATCH_TEXTS, MOD_PATCH_FLAGS, MOD_PATCH_FLOW };   /* .kind */
 /* a flags op's kind (ModPatchOp.type), each the flag list it goes into */
 enum { MOD_FLAG_BOOL = 1, MOD_FLAG_INT, MOD_FLAG_FLOAT, MOD_FLAG_UINT, MOD_FLAG_ENUM, MOD_FLAG_STRING };
 enum { MOD_FLAG_VALUES = 512, MOD_FLAG_TEXT = 64 };   /* an enum's names, at most; a string flag's bytes, its NUL included */
@@ -91,7 +94,7 @@ typedef struct {
     ModPatchOp *ops;
     int nops;
     ModJson *json;       /* (the whole text, the values point into it) */
-    int kind;            /* MOD_PATCH_KEYS ("ops"), _ROWS, _PLACEMENTS, _TEXTS, _FLAGS */
+    int kind;            /* MOD_PATCH_KEYS ("ops"), _ROWS, _PLACEMENTS, _TEXTS, _FLAGS, _FLOW */
     char *column;        /* (rows) the key column */
     char *file;          /* (texts) the message file inside the archive */
 } ModPatch;
@@ -140,5 +143,16 @@ uint32_t mod_patch_flag_hash(const char *name, size_t n);
 /* the flag list of a MOD_FLAG_* kind ("Bool"), NULL none; and the kind of a name ("bool"), 0 none */
 const char *mod_patch_flag_list(int kind);
 int mod_patch_flag_kind(const char *name);
+/* A value read (for host/mod_evfl.c, the flow ops' applier): its kind; an object's member by key (NULL none); an array's or
+   an object's count, its i-th item and an object's i-th key; a bool's value; a number's, *is_int 1 when it was written
+   as a whole number */
+enum { MOD_PATCH_J_NULL, MOD_PATCH_J_BOOL, MOD_PATCH_J_NUM, MOD_PATCH_J_STR, MOD_PATCH_J_ARR, MOD_PATCH_J_OBJ };
+int mod_patch_json_kind(const ModJson *j);
+const ModJson *mod_patch_json_get(const ModJson *obj, const char *key);
+int mod_patch_json_count(const ModJson *j);
+const ModJson *mod_patch_json_at(const ModJson *j, int i);
+const char *mod_patch_json_key(const ModJson *obj, int i);
+int mod_patch_json_bool(const ModJson *j);
+double mod_patch_json_number(const ModJson *j, int *is_int);
 /* a row's key, a label or a placement's text checked: UTF-8 with no control character, 1 to cap - 1 bytes. 1, or 0 */
 int mod_patch_name_ok(const char *s, size_t n, size_t cap);

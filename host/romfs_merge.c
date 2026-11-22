@@ -5,6 +5,7 @@
 #include "byml.h"
 #include "mod_ainb_add.h"
 #include "mod_content.h"
+#include "mod_evfl.h"
 #include "mod_patch.h"
 #include "mod_text.h"
 #include "modcache.h"
@@ -351,9 +352,12 @@ static void op_failed(int use, int op, const char *why, void *ctx) {
    NULL when nothing of them applied or it cannot be read; res[i] each patch's: 'a' all its ops, 'p' some, 'f' none */
 static uint8_t *text_patched(const uint8_t *bytes, size_t len, Patch **pats, int n, const char *rel, PutCount *pc, char *res,
                              size_t *out_n);
+static uint8_t *flow_patched(const uint8_t *bytes, size_t len, Patch **pats, int n, const char *rel, PutCount *pc, char *res,
+                             size_t *out_n);
 static uint8_t *patched(const uint8_t *bytes, size_t len, Patch **pats, int n, const char *rel, PutCount *pc, char *res,
                         size_t *out_n) {
     if (n && pats[0]->patch.kind == MOD_PATCH_TEXTS) return text_patched(bytes, len, pats, n, rel, pc, res, out_n);
+    if (n && pats[0]->patch.kind == MOD_PATCH_FLOW) return flow_patched(bytes, len, pats, n, rel, pc, res, out_n);
     Byml doc;
     const char *why = NULL;
     memset(res, 'f', (size_t)n);
@@ -404,6 +408,47 @@ static uint8_t *text_patched(const uint8_t *bytes, size_t len, Patch **pats, int
         res[i] = done == pats[i]->patch.nops ? 'a' : done ? 'p' : 'f';
         if (made) free(cur), cur = made, cur_n = made_n;
         else res[i] = 'f';
+    }
+    *out_n = cur_n;
+    return cur;
+}
+
+/* the same for an event flow (bytes: a decompressed BFEVFL) and its flow patches (host/mod_evfl.h), each applied on what the
+   ones before it made, its new events named after its mod; a patch of another kind in the group does not apply to it */
+typedef struct { Patch *pt; FailCtx *f; } FlowFail;
+static void flow_op_failed(int op, const char *why, void *ctx) {
+    FlowFail *x = (FlowFail *)ctx;
+    op_failed(0, op, why, x->f);
+}
+static uint8_t *flow_patched(const uint8_t *bytes, size_t len, Patch **pats, int n, const char *rel, PutCount *pc, char *res,
+                             size_t *out_n) {
+    uint8_t *cur = NULL;
+    size_t cur_n = len;
+    memset(res, 'f', (size_t)n);
+    for (int i = 0; i < n; i++) {
+        if (pats[i]->patch.kind != MOD_PATCH_FLOW) {
+            if (pc->failures++ < FAIL_LINES) hos_log("mods: %s (%s): %s is an event flow: only flow patches apply to it", pats[i]->file,
+                                                     name_of(pats[i]->layer), rel);
+            continue;
+        }
+        const ModJson **ops = (const ModJson **)calloc((size_t)pats[i]->patch.nops + 1, sizeof *ops);
+        if (!ops) continue;
+        for (int k = 0; k < pats[i]->patch.nops; k++) ops[k] = pats[i]->patch.ops[k].value;
+        Patch *one[1] = {pats[i]};
+        FailCtx f1 = {one, rel, pc};
+        FlowFail ff = {pats[i], &f1};
+        int done = 0;
+        size_t made_n = 0;
+        char why[200] = "";
+        uint8_t *made = mod_evfl_apply(cur ? cur : bytes, cur ? cur_n : len, ops, pats[i]->patch.nops, name_of(pats[i]->layer),
+                                       flow_op_failed, &ff, &done, &made_n, why, sizeof why);
+        free(ops);
+        res[i] = done == pats[i]->patch.nops ? 'a' : done ? 'p' : 'f';
+        if (made) free(cur), cur = made, cur_n = made_n;
+        else {
+            res[i] = 'f';
+            if (why[0] && pc->failures++ < FAIL_LINES) hos_log("mods: %s (%s) does not apply to %s: %s", pats[i]->file, name_of(pats[i]->layer), rel, why);
+        }
     }
     *out_n = cur_n;
     return cur;

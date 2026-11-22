@@ -15,11 +15,11 @@ own (tests/test_mods_sizes.py), with the headers HEADERS before them.
     import mods_build
 """
 HOST = ("romfs_layers.c", "modcache.c", "romfs_merge.c")
-PURE = ("byml.c", "mod_patch.c", "mod_text.c", "mod_content_pack.c", "mod_watch.c", "mod_ainb.c", "mod_ainb_model.c", "mod_ainb_add.c", "mod_json.c",
+PURE = ("byml.c", "mod_patch.c", "mod_text.c", "mod_evfl.c", "mod_content_pack.c", "mod_watch.c", "mod_ainb.c", "mod_ainb_model.c", "mod_ainb_add.c", "mod_json.c",
         "mods_trust.c")
 CUT = {"romfs_layers.c": "/* ---- the layers", "modcache.c": "/* ---- the cache's folder",
        "romfs_merge.c": "/* ---- the parts the mods ship"}
-HEADERS = ("romfs_layers.h", "modcache.h", "romfs_merge.h", "restbl.h", "byml.h", "mod_patch.h", "mod_text.h", "mod_content.h",
+HEADERS = ("romfs_layers.h", "modcache.h", "romfs_merge.h", "restbl.h", "byml.h", "mod_patch.h", "mod_text.h", "mod_evfl.h", "mod_content.h",
            "mod_archive.h", "mod_watch.h", "mod_ainb.h", "mod_ainb_add.h")
 ARCHIVE = (("host", "mod_archive.c"), ("third_party/miniz", "miniz.c"))
 MINIZ_FLAGS = ("MINIZ_NO_ARCHIVE_WRITING_APIS", "MINIZ_NO_DEFLATE_APIS", "MINIZ_NO_ZLIB_APIS", "MINIZ_NO_STDIO", "MINIZ_NO_TIME")

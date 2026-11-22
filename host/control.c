@@ -1296,14 +1296,18 @@ static void switch_applied_json(Buf *b, int changed, const char *names) {
 static void cmd_switch_set(int ci, const JDoc *d, int req, const char *id) {
     Conn *c = &G.conns[ci];
     const char *name = str_arg(d, req, "name");
-    const JNode *v = j_get(d, req, "value"), *now = j_get(d, req, "apply");
-    if (!name || !v || v->type == J_ARR || v->type == J_OBJ)
-        return reply_error(c, id, "bad_request", "switch_set: name, and value (a string, a number, true, false or null)");
+    /* ("unset": true, for a client that leaves a null argument out, as scripts/longshot_bridge.py does) */
+    const JNode *v = j_get(d, req, "value"), *now = j_get(d, req, "apply"), *unset = j_get(d, req, "unset");
+    if (unset && unset->type != J_TRUE && unset->type != J_FALSE) return reply_error(c, id, "bad_request", "unset: true or false");
+    const int unsetting = unset && unset->type == J_TRUE;
+    if (!name || (unsetting ? v != NULL : !v || v->type == J_ARR || v->type == J_OBJ))
+        return reply_error(c, id, "bad_request", "switch_set: name, and value (a string, a number, true, false or null), or "
+                                                 "\"unset\": true");
     if (now && now->type != J_TRUE && now->type != J_FALSE) return reply_error(c, id, "bad_request", "apply: true or false");
     char text[64];
     const char *value = text;
-    if (v->type == J_STR) value = v->s;
-    else if (v->type == J_NULL) value = NULL;
+    if (unsetting || v->type == J_NULL) value = NULL;
+    else if (v->type == J_STR) value = v->s;
     else if (v->type == J_TRUE || v->type == J_FALSE) snprintf(text, sizeof text, "%d", v->type == J_TRUE);
     else if (v->num == floor(v->num) && fabs(v->num) < 9e15) snprintf(text, sizeof text, "%lld", (long long)v->num);
     else snprintf(text, sizeof text, "%.17g", v->num);

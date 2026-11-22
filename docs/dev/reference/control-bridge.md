@@ -154,7 +154,7 @@ listed.
 | `option_set` | `name`, `value` (number or boolean) | `was`, `option` |
 | `switch_list` | `live` (optional: `true` lists only the switches that change during a run) | `switches`, `pending`, `generation` |
 | `switch_get` | `name` | `switch`, `generation` |
-| `switch_set` | `name`, `value` (string, number, boolean or `null`), `apply` (default `false`) | `pending`, `generation`; with `apply`, as `switch_apply` |
+| `switch_set` | `name`, `value` (string, number, boolean or `null`) or `unset` (`true`), `apply` (default `false`) | `pending`, `generation`; with `apply`, as `switch_apply` |
 | `switch_apply` | none | `changed`, `applied`, `generation` |
 | `subscribe` | `events`, `every` (60), `log`, `flags`, `changes` | `events`, `every`; then events |
 | `unsubscribe` | none | none |
@@ -275,7 +275,8 @@ The switches that change during a run, listed in `gpu/vk/switches_live.def` ([sw
 `switch_set` gives one a value for the next apply; `switch_apply` makes every value set the game's at once, each reader
 taking its switch's at its next use (a wait, a present, a lookup), and moves the `generation`. `switch_set` with
 `"apply": true` does both. A `value` is text as the environment has it: a number is written in full (`5`, `0.25`), `true`
-is `1`, `false` is `0`, `null` unsets the switch. An int or float switch takes only a number. Refused: a name that is no
+is `1`, `false` is `0`, `null` unsets the switch, as `"unset": true` does (for a client that leaves a `null` out, as
+`scripts/longshot_bridge.py` does). An int or float switch takes only a number. Refused: a name that is no
 switch (`not_found`), a switch read once as the game starts (`at_start`: it takes a restart), a value its type does not
 take (`bad_request`). Each entry of `switch_list` and `switch_get` is `{name, type, kind, live, value}`, with `pending`
 when a value is set for the next apply; `value` is the text the game reads now (`null`: unset), for a switch read once

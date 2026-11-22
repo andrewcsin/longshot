@@ -1026,6 +1026,11 @@ int main(int argc, char **argv) {
     CHECK(strstr(line, "\"changed\":1,\"applied\":\"HOS_SPIN_US unset\""));
     ask(c, "{\"id\":41,\"cmd\":\"switch_apply\"}\n", "41", line, sizeof line, 2000);
     CHECK(strstr(line, "\"changed\":0,\"applied\":\"\""));
+    /* ("unset": true, for a client that leaves a null out; not with a value) */
+    ask(c, "{\"id\":42,\"cmd\":\"switch_set\",\"name\":\"HOS_VI_DOUBLE\",\"unset\":true,\"apply\":true}\n", "42", line, sizeof line, 2000);
+    CHECK(strstr(line, "\"changed\":1,\"applied\":\"HOS_VI_DOUBLE unset\""));
+    ask(c, "{\"id\":43,\"cmd\":\"switch_set\",\"name\":\"HOS_VI_DOUBLE\",\"unset\":true,\"value\":1}\n", "43", line, sizeof line, 2000);
+    CHECK(strstr(line, "\"error\":\"bad_request\""));
     puts("PASS: switch_list, switch_get, switch_set and switch_apply: a switch read once and a name that is none refused, a "
          "value its type does not take refused, a value not the game's until applied, applied at once, unset");
 

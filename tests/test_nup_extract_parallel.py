@@ -149,7 +149,40 @@ def check(what, ok):
         raise SystemExit("FAIL: " + what)
 
 
+def test_worker_defaults():
+    """The worker count follows memory (the cgroup limit included) and the build's own worker count, not the CPUs alone."""
+    real_avail, real_limit = nup.available_mb, nup.cgroup_limit_mb
+    saved = {name: os.environ.pop(name, None) for name in ("LONGSHOT_NUP_WORKERS", "LONGSHOT_JOBS")}
+    try:
+        def seen(avail, limit):
+            nup.available_mb = lambda: avail
+            nup.cgroup_limit_mb = lambda: limit
+            return nup.extract_workers(8)
+
+        check("2 GiB free picks 2 workers", seen(2048, None) == 2)
+        check("1 GiB free picks 1 worker", seen(1024, None) == 1)
+        check("a 1 GiB cgroup limits 8 GiB free to 1 worker", seen(8192, 1024) == 1)
+        check("a 3 GiB cgroup limits 30 GiB free to 3 workers", seen(30720, 3072) == 3)
+        check("30 GiB free, no cgroup, is the 4 cap", seen(30720, None) == 4)
+        check("no memory reading falls back to 2", seen(None, None) == 2)
+        check("one member is one worker", nup.extract_workers(1) == 1)
+        seen(8192, None)
+        os.environ["LONGSHOT_JOBS"] = "2"
+        check("LONGSHOT_JOBS caps the workers", nup.extract_workers(8) == 2)
+        os.environ["LONGSHOT_JOBS"] = "0"   # (automatic, as make_game.py reads it)
+        check("LONGSHOT_JOBS=0 is automatic", nup.extract_workers(8) == 4)
+        os.environ["LONGSHOT_NUP_WORKERS"] = "3"
+        check("LONGSHOT_NUP_WORKERS is the explicit override", nup.extract_workers(8) == 3)
+    finally:
+        nup.available_mb, nup.cgroup_limit_mb = real_avail, real_limit
+        for name, value in saved.items():
+            os.environ.pop(name, None)
+            if value is not None:
+                os.environ[name] = value
+
+
 def main():
+    test_worker_defaults()
     game = compressor.compress(b"a game file's own zstd frame" * 300)
     files = [("plain.bin", b"first" * 3000, 0),
              ("packed.bin", b"second" * 9000, 1),

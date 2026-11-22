@@ -625,18 +625,56 @@ def available_mb():
     return None
 
 
+def cgroup_limit_mb():
+    """The tightest cgroup v2 memory limit on this process, in MB (a systemd scope's MemoryMax is memory.max in its own
+    cgroup, and a parent may be tighter still), or None when there is no cgroup v2 limit or it cannot be read. The same
+    budget tests/run_all.py's default checks use; MemAvailable alone is the whole PC's, not what a scope may take"""
+    if os.name == "nt":
+        return None
+    try:
+        with open("/proc/self/cgroup", encoding="ascii", errors="replace") as f:
+            line = next((ln for ln in f if ln.startswith("0::")), None)
+        if line is None:   # (no cgroup v2 unified entry: v1 keeps its limit elsewhere)
+            return None
+        path = line.strip().split("::", 1)[1]
+        limits = []
+        while True:
+            try:
+                with open(os.path.join("/sys/fs/cgroup", path.strip("/"), "memory.max"), encoding="ascii",
+                          errors="replace") as f:
+                    text = f.read().strip()
+            except OSError:
+                text = "max"
+            if text.isdigit() and int(text) > 0:
+                limits.append(int(text))
+            if path in ("", "/"):
+                break
+            path = os.path.dirname(path) or "/"
+        return min(limits) >> 20 if limits else None
+    except (OSError, ValueError, IndexError):
+        return None
+
+
 def extract_workers(files):
-    """How many members extract at once: LONGSHOT_NUP_WORKERS when it is a number, else one per GB free (NUP_WORKERS at
-    most) for a tree with enough members to fill them"""
+    """How many members extract at once: LONGSHOT_NUP_WORKERS when it is a number, else one per GiB of the memory a build
+    may take (the smallest of the cgroup v2 limit and MemAvailable, so a systemd scope or a loaded desktop counts),
+    NUP_WORKERS at most and LONGSHOT_JOBS when that is given (the build's own worker count). Fewer than two members: one"""
     raw = os.environ.get("LONGSHOT_NUP_WORKERS", "").strip()
     if raw.isdigit():
         return max(1, int(raw))
     if files < 2:
         return 1
+    cap = NUP_WORKERS
+    asked = os.environ.get("LONGSHOT_JOBS", "").strip()
+    if asked.isdigit() and int(asked) > 0:   # (0 is automatic, as make_game.py reads it)
+        cap = min(cap, int(asked))
     free = available_mb()
+    limit = cgroup_limit_mb()
+    if limit is not None:
+        free = limit if free is None else min(free, limit)
     if free is None:
-        return min(2, files)
-    return max(1, min(NUP_WORKERS, files, free // NUP_WORKER_MB))
+        return min(2, files, cap)
+    return max(1, min(cap, files, free // NUP_WORKER_MB))
 
 
 class ExtractProgress:

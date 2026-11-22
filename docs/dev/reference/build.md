@@ -94,10 +94,11 @@ Read by the build, not the game, so they are not in `switches.def`.
   takes, so a gate that starts compiles by it starts fewer than the memory holds. A build can measure each shape's peak
   (a chunk's MB of C and of its largest function, a hot piece, a C or a C++ file) and write it with `write_mem_record`;
   the next build charges that shape `min(formula, max(peak × 1.15, formula × 0.85))` — never more than the formula, so a
-  record can only start more compilers, never fewer. The 0.85 floor is the guard: a peak read too low
-  costs 15 % of the formula's room at most, never the reserve or the floor below it. The record names the compiler (its
-  path's size and time) and the levels (`chunks=`, `hot=`) it was measured at; either changing leaves the record out and
-  the formula decides.
+  record can only start more compilers, never fewer. The 0.85 floor is the guard for a peak read too low: it costs 15 %
+  of the formula's room at most, never the reserve or the floor below it. A shape names the optimisation level it was
+  measured at (`code:O2:24:1`), because `LONGSHOT_CHUNK_OPT` leaves the chunks it does not select at `OPT` (-O1): a peak
+  measured at one level never charges another level's compile of the same shape. The record names the compiler (its
+  path's size and time); another compiler, an older format, or a shape without a peak leaves the formula deciding.
 
 `tests/test_rss_liveness.py` and `tests/test_mem_gate_children.py` check this without a compiler or the game.
 

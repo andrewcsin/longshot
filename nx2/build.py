@@ -1087,40 +1087,55 @@ def largest_function(text):
 
 # LONGSHOT_MEM_RECORD (<file>): the peaks this PC's compiler really took, as a build measured them (write_mem_record), so the
 # memory gate starts the next compiles by a measured peak rather than by mem_estimate's pad. A shape without a record (another
-# compiler, a shape the record has not seen) keeps the formula. mem_charge never lets a record charge less than MEM_FLOOR of the
-# formula, so a peak read too low (a spike between two samples) cannot make the gate overfill.
+# compiler, a shape the record has not seen, another optimisation level) keeps the formula. A shape names the level it was
+# measured at (code:O2:24:1), because LONGSHOT_CHUNK_OPT leaves the chunks it does not select at OPT, and a peak measured for
+# that -O1 compile is no bound on the same chunk's -O2 one. mem_charge never lets a record charge less than MEM_FLOOR of the
+# formula, so a peak read too low (a spike between two samples) cannot make the gate overfill at the shape and level it measured.
 MEM_RECORD = {}     # (shape -> the peak MB a build measured for it, load_mem_record)
 MEM_HEADROOM = 1.15   # (a peak sampled while a compile runs, and what the compiler takes before it settles)
-MEM_FLOOR = 0.85      # (the least of mem_estimate a record may cut a charge to)
+MEM_FLOOR = 0.85      # (the least of mem_estimate a record may cut a charge to, for the shape and level it measured)
 
 
-def mem_estimate(src):
+def mem_estimate(src, level=None):
     """(what compiling a file takes at its peak, in MB, a little over; the shape that peak is recorded by). Measured on a cold
     build (clang 23, x86-64): a chunk of lifted code 0.4 GB + 50 MB per MB of C + 250 MB per MB of its largest function (1.5 GB
     for 24 MB of small functions, 2.2 GB for a 6 MB function alone); a hot piece 0.8-1.3 GB whatever its size (-O2, the profile,
-    inlining); the runtime's C files ~0.2 GB, the C++ files up to ~1 GB. The shape is what a record is kept by: a chunk's MB of C
-    and of its largest function, a hot piece, a C or a C++ file, each by its MB (and a chunk's largest function)"""
+    inlining); the runtime's C files ~0.2 GB, the C++ files up to ~1 GB. The shape is what a record is kept by: its kind and
+    optimisation level, and a chunk's MB of C with its largest function's, a hot piece's or a C or C++ file's MB. level is the
+    compile's own (-O2 for a chunk LONGSHOT_CHUNK_OPT selects); None: this source's level from the build's switches"""
     name = os.path.basename(src)
     try:
         mb = os.path.getsize(src) / (1 << 20)
     except OSError:   # (a name a check gave, or a kept file not on disk: its shape is all that is asked)
         mb = 0.0
     if name.startswith("code_hot"):
-        return COMPILER_MB, "hot:%d" % round(mb)
+        return COMPILER_MB, "hot:%s:%d" % (level or os.environ.get("RX_HOT_OPT", "O2"), round(mb))
     if name.startswith("code_"):
+        if level is None:
+            # (a chunk's parts and split copies are compiled only for a chunk CHUNK_OPT_O2 selects; the rest stay at OPT)
+            base = name[:-len(".split.c")] + ".c" if name.endswith(".split.c") else name
+            part = re.fullmatch(r".+\.p\d+\.c", base) is not None
+            level = chunk_level() if part or (CHUNK_OPT_O2 is not None
+                                              and (CHUNK_OPT_O2 == "*" or base in CHUNK_OPT_O2)) else OPT
         with open(src, "rb") as f:
             text = f.read()
         fn = largest_function(text) / (1 << 20)
-        return int(400 + 50 * mb + 250 * fn), "code:%d:%d" % (round(mb), round(fn))
+        return int(400 + 50 * mb + 250 * fn), "code:%s:%d:%d" % (level, round(mb), round(fn))
     cpp = src.endswith(".cpp")
-    return (1000 if cpp else 400), "%s:%d" % ("cpp" if cpp else "c", round(mb))
+    if level is None:
+        # (the shared A64 helpers are -O2 unless RX_A64_RT_O2 says otherwise; the host's files are OPT. The renderer's own
+        # -O2 files arrive with their flags through mem_need_shape)
+        rt_o2 = os.environ.get("RX_A64_RT_O2", "1").strip().lower() not in ("", "0", "false", "off", "no")
+        level = "O2" if name in ("a64_rt.c", "a64_suyu.c") and rt_o2 else OPT
+    return (1000 if cpp else 400), "%s:%s:%d" % ("cpp" if cpp else "c", level, round(mb))
 
 
 def mem_charge(need, peak):
-    """What to charge a compile: its estimate, or with a peak measured for its shape (MEM_RECORD), the larger of that peak
-    with MEM_HEADROOM and MEM_FLOOR of the estimate, and never more than the estimate: a record can only ever start more
-    compilers than the formula, never fewer. The floor is the guard: it gives back 15% of the formula at most, so a peak read
-    too low (a spike between two samples, a smaller compiler build) cannot make the gate overfill"""
+    """What to charge a compile: its estimate, or with a peak measured for its shape (MEM_RECORD: the shape names the
+    compile's level), the larger of that peak with MEM_HEADROOM and MEM_FLOOR of the estimate, and never more than the
+    estimate: a record can only ever start more compilers than the formula, never fewer. The floor is the guard for a peak
+    read too low (a spike between two samples, a smaller compiler build) at the same shape and level; another level is
+    another compile and has no record at all."""
     if not peak:
         return need
     return min(need, max(int(peak * MEM_HEADROOM), int(need * MEM_FLOOR)))
@@ -1131,33 +1146,35 @@ def mem_need(src):
     return mem_need_shape(src)[0]
 
 
-def mem_need_shape(src):
-    """mem_need, and the shape its peak is recorded by (the gate keeps the shape for a build that measures peaks)"""
-    need, shape = mem_estimate(src)
+def mem_need_shape(src, flags=None):
+    """mem_need, and the shape its peak is recorded by (the gate keeps the shape for a build that measures peaks). flags: the
+    compile's own, whose level the shape names; None: the build's switches decide (mem_estimate)"""
+    level = None
+    if flags is not None:
+        level = OPT
+        for flag in reversed(flags):   # (clang's last -O wins)
+            if len(flag) == 3 and flag[:2] == "-O" and flag[2] in "0123sgz":
+                level = flag[1:]
+                break
+    need, shape = mem_estimate(src, level)
     return mem_charge(need, MEM_RECORD.get(shape)), shape
 
 
-def mem_levels():
-    """The levels a record's peaks were measured at (a chunk's and the hot pieces'): an -O2 build never charges by an -O1
-    build's peaks, which are not the same compile"""
-    return "chunks=%s,hot=%s" % (chunk_level() if CHUNK_OPT_O2 is not None else OPT, os.environ.get("RX_HOT_OPT", "O2"))
-
-
-def load_mem_record(path, cc, levels=None):
-    """The peaks a file names for this compiler and these levels ({}: no file, another's, or one that cannot be read: the
-    formula decides). The file is {"format": 1, "compiler": [name, size, mtime_ns], "levels": "...", "peaks": {shape: MB}},
-    as write_mem_record makes it: a compiler or a level that changed measures memory another way"""
+def load_mem_record(path, cc):
+    """The peaks a file names for this compiler ({}: no file, another's, an older format's, or one that cannot be read: the
+    formula decides). The file is {"format": 2, "compiler": [name, size, mtime_ns], "peaks": {shape: MB}}, as
+    write_mem_record makes it; each shape names the optimisation level it was measured at (code:O2:24:1), so another level
+    is another shape and the formula decides for it. A compiler that changed measures memory another way."""
     if not path:
         return {}
-    levels = mem_levels() if levels is None else levels
     try:
         with open(path, encoding="utf-8") as f:
             data = json.load(f)
         st = os.stat(cc)
         peaks = data.get("peaks")
-        if (data.get("format") != 1 or data.get("compiler") != [os.path.basename(cc), st.st_size, st.st_mtime_ns]
-                or data.get("levels") != levels or not isinstance(peaks, dict)):
-            print("build: the memory peaks in %s were measured by another compiler or at other levels: mem_estimate decides"
+        if (data.get("format") != 2 or data.get("compiler") != [os.path.basename(cc), st.st_size, st.st_mtime_ns]
+                or not isinstance(peaks, dict)):
+            print("build: the memory peaks in %s were measured by another compiler or in an older format: mem_estimate decides"
                   % path, flush=True)
             return {}
         return {str(shape): int(mb) for shape, mb in peaks.items()
@@ -1169,14 +1186,13 @@ def load_mem_record(path, cc, levels=None):
         return {}
 
 
-def write_mem_record(path, cc, peaks, levels=None):
+def write_mem_record(path, cc, peaks):
     """The peaks a build measured, in load_mem_record's form, for the next one: the file whole, so a build stopped while
     writing it leaves the last record in place"""
     st = os.stat(cc)
     tmp = path + ".new"
     with open(tmp, "w", encoding="utf-8") as f:
-        json.dump({"format": 1, "compiler": [os.path.basename(cc), st.st_size, st.st_mtime_ns],
-                   "levels": mem_levels() if levels is None else levels,
+        json.dump({"format": 2, "compiler": [os.path.basename(cc), st.st_size, st.st_mtime_ns],
                    "peaks": {str(shape): int(mb) for shape, mb in sorted(peaks.items()) if mb > 0}}, f, indent=1)
         f.write("\n")
     os.replace(tmp, path)
@@ -1231,8 +1247,8 @@ class MemoryGate:
         owed = sum(max(0, n - rss_mb(p)) for n, p in self.running.values())
         return free - owed - self.reserve >= need
 
-    def enter(self, src):
-        need, shape = mem_need_shape(src)
+    def enter(self, src, flags=None):
+        need, shape = mem_need_shape(src, flags)
         with self.cv:
             while len(self.running) >= self.floor and not self.fits(need):
                 self.cv.wait(1.0)
@@ -1929,7 +1945,7 @@ def compile_one(job):
     if any(f.startswith("-DLONGSHOT_SPLIT_GIANTS=") for f in fl):   # (LONGSHOT_SPLIT_GIANTS: a copy with the giants cut, if any)
         import split_giants
         c_src = split_giants.compile_copy(src, obj, fl)
-    lease = GATE.enter(c_src) if GATE else None
+    lease = GATE.enter(c_src, fl) if GATE else None   # (fl: the shape's level, so a record never crosses -O levels)
     t, rc = time.time(), None
     try:
         with subprocess.Popen([cc] + fl + ["-c", c_src, "-o", obj], stdout=subprocess.PIPE, stderr=subprocess.PIPE, text=True) as p:

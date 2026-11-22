@@ -32,7 +32,7 @@ def gate_with(limit):
 def main():
     saved_env = os.environ.get("LONGSHOT_MEM_LIMIT_GB")
     saved_need, saved_free = build.mem_need_shape, build.free_mb
-    build.mem_need_shape = lambda src: (NEED, "c:0")
+    build.mem_need_shape = lambda src, flags=None: (NEED, "c:0")
     try:
         automatic = gate_with(None)
         check("automatic keeps the free-memory policy", automatic.limit is None)

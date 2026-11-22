@@ -52,7 +52,7 @@ def main():
         gate.reserve = 500
         gate.floor = 1
         need = 1200
-        build.mem_need_shape = lambda src: (need, "c:0")   # (the gate asks mem_need_shape, for the record's shape too)
+        build.mem_need_shape = lambda src, flags=None: (need, "c:0")   # (the gate asks mem_need_shape, for the record's shape too)
         a = gate.enter("a")   # (one always runs, whatever the memory)
         check("the first compile started", a in gate.running)
         got = []

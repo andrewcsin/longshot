@@ -3,11 +3,12 @@
 mem_need is what the memory gate starts a compiler by: 400 MB + 50 per MB of C + 250 per MB of the largest function (a hot
 piece 1.5 GB, a C++ file 1 GB, a C file 0.4 GB). It is a pad, not a measurement: on the docstring's own cold build 24 MB of
 small functions took 1.5 GB against 1850 MB, and a chunk with a 6 MB function 2.2 GB against 3150 MB. A build can measure the
-peak each shape really takes; LONGSHOT_MEM_RECORD then charges the next compiles of that shape by it, but never less than
-MEM_FLOOR (0.85) of the formula, so a peak read too low cannot make the gate overfill.
+peak each shape really takes; LONGSHOT_MEM_RECORD then charges the next compiles of that shape at its own optimisation
+level by it, but never less than MEM_FLOOR (0.85) of the formula, so a peak read too low cannot make the gate overfill.
 
-This is the game-free check of that: the shapes, the charge and its floor, a record of another compiler left alone, a broken
-record left alone, and a record written and read back. No compiler, no build, no memory pressure.
+This is the game-free check of that: the shapes and their levels, the charge and its floor, a mixed LONGSHOT_CHUNK_OPT
+selection kept at its levels, a record of another compiler or an older format left alone, a broken record left alone, and a
+record written and read back. No compiler, no build, no memory pressure.
 
 python -I -B tests/test_mem_record.py
 """
@@ -54,27 +55,33 @@ def chunk_of(d, fns, name="code_001.c"):
 
 
 def test_the_shapes():
-    """A record is kept by shape, so it reaches tomorrow's lift: a chunk's MB of C and of its largest function, a hot piece, a
-    C or a C++ file"""
+    """A record is kept by shape at the level it was measured, so it reaches tomorrow's lift: a chunk's MB of C and of its
+    largest function, a hot piece, a C or a C++ file"""
     with tempfile.TemporaryDirectory(prefix="longshot-mem-") as d:
         small = chunk_of(d, [function(0x80000000 + 0x1000 * i, 100000) for i in range(4)])
         need, shape = build.mem_estimate(small)
-        check("a chunk of small functions is shaped by its MB and its largest function (%s)" % shape,
-              shape.startswith("code:") and shape.count(":") == 2)
+        check("a chunk of small functions is shaped by its level, MB and largest function (%s)" % shape,
+              shape.startswith("code:") and shape.count(":") == 3 and shape.split(":")[1] == build.OPT)
         check("its estimate is the formula", need == int(400 + 50 * os.path.getsize(small) / (1 << 20) +
                                                         250 * build.largest_function(open(small, "rb").read()) / (1 << 20)))
         fn6 = chunk_of(d, [function(0x81000000, 6 << 20)], "code_002.c")
         need6, shape6 = build.mem_estimate(fn6)
-        check("a 6 MB function is its own shape (%s)" % shape6, shape6.endswith(":6"))
+        check("a 6 MB function is its own shape (%s)" % shape6,
+              shape6.endswith(":6") and shape6.split(":")[1] == build.OPT)
+        check("another level is another shape", build.mem_estimate(fn6, "O2")[1] != shape6)
+        check("the compile's own flags decide the level", build.mem_need_shape(fn6, ["-g0", "-O2"])[1] ==
+              "code:O2:%d:6" % round(os.path.getsize(fn6) / (1 << 20)))
         check("and it is charged for the function", need6 > need)
         hot = chunk_of(d, [function(0x82000000, 1000)], "code_hot_0.c")
-        check("a hot piece is shaped by its MB", build.mem_estimate(hot) == (build.COMPILER_MB, "hot:0"))
+        hot_level = os.environ.get("RX_HOT_OPT", "O2")
+        check("a hot piece is shaped by its level and MB",
+              build.mem_estimate(hot) == (build.COMPILER_MB, "hot:%s:0" % hot_level))
         cpp = os.path.join(d, "vk_draw.cpp")
         Path(cpp).write_text("int x;\n")
-        check("a C++ file is shaped by its MB", build.mem_estimate(cpp) == (1000, "cpp:0"))
+        check("a C++ file is shaped by its level and MB", build.mem_estimate(cpp) == (1000, "cpp:%s:0" % build.OPT))
         c = os.path.join(d, "nn_fs.c")
         Path(c).write_text("int x;\n")
-        check("a C file is shaped by its MB", build.mem_estimate(c) == (400, "c:0"))
+        check("a C file is shaped by its level and MB", build.mem_estimate(c) == (400, "c:%s:0" % build.OPT))
 
 
 def test_the_charge_and_its_floor():
@@ -103,7 +110,7 @@ def test_mem_need_reads_the_record():
             build.MEM_RECORD[shape] = 1
             check("a record read too low: the floor", build.mem_need(src) == int(need * build.MEM_FLOOR))
             build.MEM_RECORD.clear()
-            build.MEM_RECORD["code:999:99"] = 100   # (another shape's)
+            build.MEM_RECORD["code:O1:999:99"] = 100   # (another shape's)
             check("another shape's record does not reach it", build.mem_need(src) == need)
         finally:
             build.MEM_RECORD.clear()
@@ -160,26 +167,24 @@ def test_another_compilers_record_is_left_alone():
         cc = os.path.join(d, "clang")
         Path(cc).write_text("not a compiler\n")
         path = os.path.join(d, "peaks.json")
-        build.write_mem_record(path, cc, {"code:24:1": 1504, "hot:9": 980}, "chunks=O1,hot=O2")
+        build.write_mem_record(path, cc, {"code:O1:24:1": 1504, "hot:O2:9": 980})
         check("this compiler's record is read",
-              build.load_mem_record(path, cc, "chunks=O1,hot=O2") == {"code:24:1": 1504, "hot:9": 980})
-        check("another level's is not", build.load_mem_record(path, cc, "chunks=O2,hot=O2") == {})
+              build.load_mem_record(path, cc) == {"code:O1:24:1": 1504, "hot:O2:9": 980})
         st = os.stat(cc)
-        Path(path).write_text(json.dumps({"format": 1, "compiler": ["clang", st.st_size + 1, st.st_mtime_ns],
-                                         "levels": "chunks=O1,hot=O2", "peaks": {"code:24:1": 1504}}), newline=chr(10))
-        check("another compiler's is not", build.load_mem_record(path, cc, "chunks=O1,hot=O2") == {})
-        Path(path).write_text(json.dumps({"format": 2, "compiler": ["clang", st.st_size, st.st_mtime_ns],
+        Path(path).write_text(json.dumps({"format": 2, "compiler": ["clang", st.st_size + 1, st.st_mtime_ns],
+                                         "peaks": {"code:O1:24:1": 1504}}), newline=chr(10))
+        check("another compiler's is not", build.load_mem_record(path, cc) == {})
+        Path(path).write_text(json.dumps({"format": 1, "compiler": ["clang", st.st_size, st.st_mtime_ns],
                                           "levels": "chunks=O1,hot=O2", "peaks": {"code:24:1": 1504}}), newline=chr(10))
-        check("another format is not", build.load_mem_record(path, cc, "chunks=O1,hot=O2") == {})
+        check("an older format's is not", build.load_mem_record(path, cc) == {})
         Path(path).write_text("{not json", newline=chr(10))
-        check("a broken file is not", build.load_mem_record(path, cc, "chunks=O1,hot=O2") == {})
+        check("a broken file is not", build.load_mem_record(path, cc) == {})
         check("no file: none", build.load_mem_record("", cc) == {})
         check("a missing file: none", build.load_mem_record(os.path.join(d, "absent.json"), cc) == {})
-        Path(path).write_text(json.dumps({"format": 1, "compiler": ["clang", st.st_size, st.st_mtime_ns],
-                                          "levels": "chunks=O1,hot=O2",
-                                          "peaks": {"code:24:1": 1504, "bad": 0, "worse": -3}}), newline=chr(10))
+        Path(path).write_text(json.dumps({"format": 2, "compiler": ["clang", st.st_size, st.st_mtime_ns],
+                                          "peaks": {"code:O1:24:1": 1504, "bad": 0, "worse": -3}}), newline=chr(10))
         check("a zero or negative peak is left out",
-              build.load_mem_record(path, cc, "chunks=O1,hot=O2") == {"code:24:1": 1504})
+              build.load_mem_record(path, cc) == {"code:O1:24:1": 1504})
 
 
 def test_a_record_written_is_a_record_read():
@@ -187,14 +192,14 @@ def test_a_record_written_is_a_record_read():
         cc = os.path.join(d, "clang")
         Path(cc).write_text("not a compiler\n")
         path = os.path.join(d, "peaks.json")
-        build.write_mem_record(path, cc, {"code:24:1": 1504, "c:1": 210, "hot:9": 0})
+        build.write_mem_record(path, cc, {"code:O1:24:1": 1504, "c:O1:1": 210, "hot:O2:9": 0})
         data = json.loads(Path(path).read_text())
         check("the file names this compiler", data["compiler"] == ["clang", os.path.getsize(cc), os.stat(cc).st_mtime_ns])
-        check("and the levels", data["levels"] == build.mem_levels())
-        check("a zero peak is not written", "hot:9" not in data["peaks"])
-        check("and it reads back", build.load_mem_record(path, cc) == {"c:1": 210, "code:24:1": 1504})
-        check("the levels are the chunk's and the hot pieces'",
-              build.mem_levels().startswith("chunks=") and ",hot=" in build.mem_levels())
+        check("its format is the per-shape one", data["format"] == 2 and "levels" not in data)
+        check("a zero peak is not written", "hot:O2:9" not in data["peaks"])
+        check("and it reads back", build.load_mem_record(path, cc) == {"c:O1:1": 210, "code:O1:24:1": 1504})
+        check("each shape carries the level it was measured at",
+              all(shape.split(":")[1] in ("O1", "O2", "O3") for shape in data["peaks"]))
         check("no temporary file is left", not os.path.exists(path + ".new"))
 
 
@@ -264,7 +269,7 @@ def test_off_unless_the_variable_is_set():
     """No variable: no thread, no sample, no record, and the gate starts compiles as it always did"""
     saved_env = os.environ.pop("LONGSHOT_MEM_RECORD", None)
     saved_need, saved_free = build.mem_need_shape, build.free_mb
-    build.mem_need_shape = lambda src: (100, "c:0")
+    build.mem_need_shape = lambda src, flags=None: (100, "c:0")
     build.free_mb = lambda: 1 << 20
     try:
         gate = build.MemoryGate()

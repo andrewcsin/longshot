@@ -24,7 +24,8 @@ def actual_build(source):
     nodes = [node for node in tree.body if isinstance(node, (ast.ClassDef, ast.FunctionDef)) and node.name in names]
     assert {node.name for node in nodes} == names
     constants = {"DEPFILE_DEPS", "DEPFILE_PENDING",   # (what compile_one tells a depfile key by)
-                 "MEM_RECORD", "MEM_HEADROOM", "MEM_FLOOR"}   # (what mem_need is charged by, an empty record here)
+                 "MEM_RECORD", "MEM_HEADROOM", "MEM_FLOOR",   # (what mem_need is charged by, an empty record here)
+                 "OPT"}   # (mem_estimate names a C or C++ file's level, which its flags override)
     nodes[:0] = [node for node in tree.body if isinstance(node, ast.Assign)
                  and any(isinstance(t, ast.Name) and t.id in constants for t in node.targets)]
     assert len(nodes) == len(names) + len(constants)

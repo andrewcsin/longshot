@@ -110,6 +110,51 @@ def test_mem_need_reads_the_record():
             build.MEM_RECORD.update(saved)
 
 
+def test_a_chunk_at_o2_is_not_charged_an_o1_peak():
+    """A build that sends a subset of the lifted chunks to -O2 leaves the rest at OPT (-O1). A later build that selects one
+    of those chunks for -O2 must not charge it by the -O1 peak the first build recorded: another level is another compile,
+    and MEM_FLOOR of the formula is no bound on the -O2 compile (review #2239: the record's levels key was one for the whole
+    build). The -O1 peak must still charge an -O1 build."""
+    with tempfile.TemporaryDirectory(prefix="longshot-mem-") as d:
+        gen = os.path.join(d, "gen")
+        os.makedirs(gen)
+        subset = chunk_of(gen, [function(0x80000000, 300000)], "code_001.c")
+        later = chunk_of(gen, [function(0x81000000, 700000)], "code_002.c")
+        cc = os.path.join(d, "clang")
+        Path(cc).write_text("not a compiler\n")
+        path = os.path.join(d, "peaks.json")
+        saved_opt, saved_record = build.CHUNK_OPT_O2, dict(build.MEM_RECORD)
+        saved_env = {k: os.environ.get(k) for k in ("LONGSHOT_CHUNK_LEVEL", "RX_HOT_OPT")}
+        try:
+            os.environ["LONGSHOT_CHUNK_LEVEL"] = "O2"
+            os.environ.pop("RX_HOT_OPT", None)
+            build.MEM_RECORD.clear()
+            # (build A: code_001.c at -O2, code_002.c left at OPT, as LONGSHOT_CHUNK_OPT does)
+            build.CHUNK_OPT_O2 = {os.path.basename(subset)}
+            o1_need, o1_shape = build.mem_estimate(later)
+            check("a chunk not selected is shaped as the chunk it is (%s)" % o1_shape, o1_shape.startswith("code:"))
+            build.write_mem_record(path, cc, {o1_shape: 120})
+            build.MEM_RECORD.update(build.load_mem_record(path, cc))
+            check("an -O1 build is still charged by its -O1 peak (%d MB)" % build.mem_need(later),
+                  build.mem_need(later) == build.mem_charge(o1_need, 120))
+            # (build B: code_002.c is now selected for -O2, another compile of the same chunk)
+            build.CHUNK_OPT_O2 = {os.path.basename(later)}
+            build.MEM_RECORD.clear()
+            build.MEM_RECORD.update(build.load_mem_record(path, cc))
+            o2_need = build.mem_estimate(later)[0]
+            check("the -O2 compile is not charged the -O1 peak (charged %d MB, formula %d MB)"
+                  % (build.mem_need(later), o2_need), build.mem_need(later) == o2_need)
+        finally:
+            build.CHUNK_OPT_O2 = saved_opt
+            build.MEM_RECORD.clear()
+            build.MEM_RECORD.update(saved_record)
+            for key, value in saved_env.items():
+                if value is None:
+                    os.environ.pop(key, None)
+                else:
+                    os.environ[key] = value
+
+
 def test_another_compilers_record_is_left_alone():
     with tempfile.TemporaryDirectory(prefix="longshot-mem-") as d:
         cc = os.path.join(d, "clang")
@@ -293,6 +338,7 @@ def main():
     test_the_shapes()
     test_the_charge_and_its_floor()
     test_mem_need_reads_the_record()
+    test_a_chunk_at_o2_is_not_charged_an_o1_peak()
     test_another_compilers_record_is_left_alone()
     test_a_record_written_is_a_record_read()
     test_a_process_tree_peak()

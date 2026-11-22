@@ -1854,14 +1854,25 @@ def main():
           ("O2" if rt_o2 else OPT), flush=True)
     # (longshot) RX_PGO=gen: code_hot.c counts its branches (host/pgo_rt.c writes them; -O1 builds much sooner, and the counters are
     # placed before the optimiser, so a profile from it fits the -O2 build). RX_PGO=<merged .prof>: built with that profile
+    # (longshot) the lifted chunks get the profile as the hot pieces do, unless LONGSHOT_PGO_CHUNKS=0 (the hot pieces alone, as
+    # before): measured over RX_FP_NATIVE on a Ryzen 9 3900X, the chunks' share doubles the gain (the game's loop -9% at the
+    # Market against -5% with the hot pieces alone), and the compile takes as long. RX_PGO=gen counts them as well, so one run
+    # records the whole profile (assets/profiles/README.md, longshot_game.profdata.xz)
+    pgo_chunks = os.environ.get("LONGSHOT_PGO_CHUNKS", "1").strip().lower() not in ("0", "off", "false", "no")
+    chunk_pgo = []
     if PGO == "gen":
         hot_fl = [f if f != "-O2" else "-O1" for f in hot_fl] + ["-fprofile-instr-generate", "-mllvm", "-disable-vp=true"]
+        if pgo_chunks:
+            chunk_pgo = ["-fprofile-instr-generate", "-mllvm", "-disable-vp=true"]
     elif PGO:
         # (the profile's contents in the flags the object key hashes: its path alone stays the same across releases, so an update with a
         # new profile kept the hot code built from the old one)
         with open(PGO, "rb") as f:
-            hot_fl = hot_fl + ["-fprofile-instr-use=" + PGO, "-DLONGSHOT_PROFILE_SHA1=" + hashlib.sha1(f.read(), usedforsecurity=False).hexdigest()[:16]]
-    split_fl = fl + split_giants_flags()   # (the lifted chunks; the hot pieces carry their own split in hot_fl)
+            use = ["-fprofile-instr-use=" + PGO, "-DLONGSHOT_PROFILE_SHA1=" + hashlib.sha1(f.read(), usedforsecurity=False).hexdigest()[:16]]
+        hot_fl = hot_fl + use
+        if pgo_chunks:
+            chunk_pgo = use
+    split_fl = fl + split_giants_flags() + chunk_pgo   # (the lifted chunks; the hot pieces carry their own split in hot_fl)
     bar_kb = light_passes_kb()
     if bar_kb is not None and not light_flags_work(cc):
         bar_kb = None

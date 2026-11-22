@@ -53,6 +53,30 @@ samples say, is not added: 4 of its 22 functions are in the list by their sample
 - Not yet: other areas (dungeons, the overworld's other places, fights), child Link in play, a play profile of the
   pieces, a build from scratch, and the build time and memory on fewer cores.
 
+## longshot_game.profdata.xz: the lifted code's
+
+The game's lifted code's play profile (nx2/build.py `RX_PGO`), sparse (only the functions that ran) and compressed with xz.
+`nx2/make_game.py` (`game_profile_for`) unpacks it into the work folder and builds every lifted chunk with it, the hot pieces
+at `-O2` and the rest at `-O1` (`LONGSHOT_PGO_CHUNKS=0`: the hot pieces alone), unless `RX_PGO` is set, the checkout has its
+own `work/longshot_pieces.prof`, or `LONGSHOT_GAME_PROFILE=0`. It was recorded from the native float headers, so a build with
+`RX_FP_NATIVE=0` goes without it. A compiler that can't read it builds without it.
+
+What it holds: the lifted functions' names (`f_<guest address>`, `s_<address>_<n>` for a giant's pieces), a hash of each
+one's shape and how often its branches ran. No game code or data. It fits the lift it was recorded from: a function whose
+shape a new translator or a patch changes is compiled as if there were no profile, the rest keep theirs. Record it again
+when the translator, the float headers or the game's version change.
+
+Recorded 2026-11-22 from main a2dc5385 (v3.1.1) with #2235's native float headers, Windows 11, a Ryzen 9 3900X and an RTX
+3080, 3440x1440 at 67%, uncapped: an `RX_PGO=gen` pack (every lifted chunk counts), the repository save `kokiri-start`
+teleported by `dev.py ab`'s scenes, the counters cleared 15 s after the teleport and written 30 s later (`HOS_PGO=<file>`,
+`<file>.reset`, `<file>.dump`), six scenes merged with `llvm-profdata merge --sparse` (LLVM 23): the Market, Lake Hylia,
+Kakariko Village, Hyrule Field, Kokiri Forest and the Fire Temple. 112 MB of counters, 18.9 MB sparse, 975 KB in xz.
+
+Measured (Windows 11, Ryzen 9 3900X, RTX 3080, `dev.py ab`, 2 runs a side, against the same build without it): with three
+of those scenes, Hyrule Field 79.0 -> 85.0 fps and the game's loop 12.2 -> 11.1 ms, the Market 59.0 -> 61.5 fps and 16.0 ->
+14.7 ms; the six-scene profile measured the same as the three-scene one, and Hyrule Field was in neither of the first
+profile's scenes. Compile time the same; the executable about 11 MB larger.
+
 ## longshot_vk.profdata.xz: the renderer's
 
 The Vulkan back end's play profile (nx2/build.py `RX_VK_PGO`; docs/dev/developing.md, "Record the renderer's play profile"),

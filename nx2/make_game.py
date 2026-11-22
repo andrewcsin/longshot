@@ -1856,6 +1856,35 @@ def vk_profile_for(work, environ, readable=None, root=ROOT):
     return prof if (readable or (lambda p: profile_readable(p, any_os=True)))(prof) else None
 
 
+GAME_PROFILE_SHIPPED = os.path.join("assets", "profiles", "longshot_game.profdata.xz")
+GAME_PROFILE_UNPACKED = "longshot_game.shipped.profdata"
+
+
+def game_profile_for(work, environ, readable=None, root=ROOT):
+    """The lifted code's play profile nx2/build.py is given (RX_PGO), or None: the committed
+    assets/profiles/longshot_game.profdata.xz, unpacked into <work>, when this compiler reads it. Not when RX_PGO is set already
+    (gen, or another profile) or the checkout has its own work/longshot_pieces.prof (main uses that, as before); not with
+    LONGSHOT_GAME_PROFILE=0, and not with RX_FP_NATIVE=0: it was recorded from the native float headers (nx2/fp_native.py), and the
+    exact ones give the lifted functions other shapes, so it would fit few of them. A function whose shape has changed since the
+    recording (a new translator, a patch) is compiled as if there were no profile; the rest keep theirs"""
+    off = ("0", "off", "false", "no", "")
+    if environ.get("RX_PGO") or environ.get("LONGSHOT_GAME_PROFILE", "1").strip().lower() in off or \
+            environ.get("RX_FP_NATIVE", "1").strip().lower() in off:
+        return None
+    if os.path.exists(os.path.join(root, "work", "longshot_pieces.prof")) or not os.path.exists(os.path.join(root, GAME_PROFILE_SHIPPED)):
+        return None
+    import lzma
+    with lzma.open(os.path.join(root, GAME_PROFILE_SHIPPED)) as f:
+        data = f.read()
+    prof = os.path.join(work, GAME_PROFILE_UNPACKED)
+    # (written only when it differs: the object keys are its contents, and a compiler still ending from a cancelled build keeps the
+    # file mapped on Windows, WinError 1224)
+    if not os.path.exists(prof) or open(prof, "rb").read() != data:
+        with open(prof, "wb") as f:
+            f.write(data)
+    return prof if (readable or (lambda p: profile_readable(p, any_os=True)))(prof) else None
+
+
 HOT_LIST = "hot_funcs.txt"   # (the lift's hot list, A64_HOT_FUNCS: one lifted function a line, f_<its guest address>)
 # (the one every build uses: committed, with its note in assets/profiles/README.md: guest addresses only, no game code. Copied to
 # <work>/hot_funcs.txt, where the lift key hashes its contents as it hashes a developer's own list)
@@ -3193,6 +3222,12 @@ def main(a=None):
     print(hot_list_line(hot, os.environ), flush=True)
     if os.path.exists(os.path.join(work, "longshot_pieces.prof")) and profile_readable(os.path.join(work, "longshot_pieces.prof")):
         env["RX_PGO"] = os.path.join(work, "longshot_pieces.prof")
+    else:
+        game_profile = game_profile_for(work, os.environ)
+        if game_profile:
+            env["RX_PGO"] = game_profile
+        print("the lifted code's play profile: %s" % (game_profile or "none (LONGSHOT_GAME_PROFILE, RX_PGO, RX_FP_NATIVE=0, "
+                                                                     "or a compiler that cannot read it)"), flush=True)
     vk_profile = vk_profile_for(work, os.environ)
     if vk_profile:
         env["RX_VK_PGO"] = vk_profile

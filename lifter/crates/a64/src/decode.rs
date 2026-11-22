@@ -346,7 +346,7 @@ fn pair(w: u32) -> Option<Insn> {
         (false, 0b00) => (if l { PairKind::Load } else { PairKind::Store }, 2),
         (false, 0b01) if l && !nontemporal => (PairKind::LoadSignedWord, 2),
         (false, 0b10) => (if l { PairKind::Load } else { PairKind::Store }, 3),
-        (true, 0b00 | 0b01 | 0b10) => (if l { PairKind::LoadFp } else { PairKind::StoreFp }, 2 + opc as u8),
+        (true, 0b00..=0b10) => (if l { PairKind::LoadFp } else { PairKind::StoreFp }, 2 + opc as u8),
         _ => return None, // (STGP: MTE)
     };
     let rn = reg(w, 5);
@@ -616,6 +616,25 @@ fn dp1(w: u32, sf: bool, rd: Reg, rn: Reg) -> Option<Insn> {
     }
 }
 
+fn dp3(w: u32, sf: bool, rd: Reg, rn: Reg, rm: Reg) -> Option<Insn> {
+    if b(w, 30, 29) != 0 {
+        return None;
+    }
+    let ra = reg(w, 10);
+    let op = match (b(w, 23, 21), bit(w, 15)) {
+        (0b000, false) => DataProc3Op::Madd,
+        (0b000, true) => DataProc3Op::Msub,
+        (0b001, false) if sf => DataProc3Op::Smaddl,
+        (0b001, true) if sf => DataProc3Op::Smsubl,
+        (0b010, false) if sf => DataProc3Op::Smulh, // (Ra should be one)
+        (0b101, false) if sf => DataProc3Op::Umaddl,
+        (0b101, true) if sf => DataProc3Op::Umsubl,
+        (0b110, false) if sf => DataProc3Op::Umulh,
+        _ => return None,
+    };
+    Some(Insn::DataProc3 { sf, op, rd, rn, rm, ra })
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -693,23 +712,4 @@ mod tests {
             })
         );
     }
-}
-
-fn dp3(w: u32, sf: bool, rd: Reg, rn: Reg, rm: Reg) -> Option<Insn> {
-    if b(w, 30, 29) != 0 {
-        return None;
-    }
-    let ra = reg(w, 10);
-    let op = match (b(w, 23, 21), bit(w, 15)) {
-        (0b000, false) => DataProc3Op::Madd,
-        (0b000, true) => DataProc3Op::Msub,
-        (0b001, false) if sf => DataProc3Op::Smaddl,
-        (0b001, true) if sf => DataProc3Op::Smsubl,
-        (0b010, false) if sf => DataProc3Op::Smulh, // (Ra should be one)
-        (0b101, false) if sf => DataProc3Op::Umaddl,
-        (0b101, true) if sf => DataProc3Op::Umsubl,
-        (0b110, false) if sf => DataProc3Op::Umulh,
-        _ => return None,
-    };
-    Some(Insn::DataProc3 { sf, op, rd, rn, rm, ra })
 }

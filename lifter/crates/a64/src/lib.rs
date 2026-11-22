@@ -2,12 +2,18 @@
 //!
 //! It decodes what the Switch 2's CPU (Cortex-A78C) runs at EL0: Armv8.2-A with LSE, RCpc, FlagM, PAuth and CRC32. A word
 //! that architecture leaves unallocated, or that needs a feature the A78C lacks (MTE, SB, RCpc-immo, MOPS, LS64,
-//! AltNZCV, SVE), decodes to `None`. The Advanced SIMD and floating-point data-processing group and the SIMD structure
+//! AltNZCV, SVE, SME), decodes to `None`. The Advanced SIMD and floating-point data-processing group and the SIMD structure
 //! loads and stores decode to [`Insn::Simd`] for now (their fields come with the float and vector semantics): they are
 //! not branches, so discovery needs nothing more of them.
 //!
-//! [`print`] writes an instruction the way LLVM's disassembler does with `-M no-aliases`, so that the decoder can be
-//! checked word for word against llvm-mc (`tests/llvm_mc.rs`).
+//! **Fields are named as the Arm ARM names them**, so an encoding diagram reads straight into a variant: `sf` is the
+//! 64-bit (X register) form; `rd`, `rn`, `rm`, `ra` are the destination and the sources; `rt`, `rt2` are the registers a
+//! load or store moves and `rs` a status or compare register; `imm*`, `immr`, `imms`, `hw`, `nzcv` and `cond` are the
+//! fields of those names. Branch and literal offsets are in bytes from the instruction's own address; memory offsets
+//! are in bytes, already scaled.
+//!
+//! `Display` writes an instruction the way LLVM's disassembler does with `-M no-aliases` (the [`print`] module), so
+//! the decoder is checked against llvm-mc word for word (`tests/llvm_mc.rs`).
 
 mod bitmask;
 mod decode;
@@ -21,16 +27,21 @@ pub use decode::decode;
 pub struct Reg(pub u8);
 
 impl Reg {
+    /// Register 31: SP or the zero register.
     pub const SP_OR_ZR: Reg = Reg(31);
+
+    /// Whether this is register 31.
     pub fn is_31(self) -> bool {
         self.0 == 31
     }
 }
 
-/// A condition (the 4-bit field of B.cond, CSEL, CCMP).
+/// A condition: the 4-bit field of B.cond, CSEL, CCMP (0 EQ ... 14 AL, 15 NV).
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
 pub struct Cond(pub u8);
 
+/// A shifted register's shift, as the architecture names them.
+#[allow(missing_docs)]
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
 pub enum Shift {
     Lsl,
@@ -39,6 +50,8 @@ pub enum Shift {
     Ror,
 }
 
+/// An extended register's extension, as the architecture names them (UXTX is the identity: written LSL).
+#[allow(missing_docs)]
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
 pub enum Extend {
     Uxtb,
@@ -52,16 +65,20 @@ pub enum Extend {
 }
 
 impl Extend {
+    /// The extension an `option` field (3 bits) names.
     pub fn from_option(option: u32) -> Extend {
         [Extend::Uxtb, Extend::Uxth, Extend::Uxtw, Extend::Uxtx, Extend::Sxtb, Extend::Sxth, Extend::Sxtw, Extend::Sxtx]
             [option as usize & 7]
     }
+
     /// Whether the register it extends is an X register (UXTX, SXTX) rather than a W one.
     pub fn is_64(self) -> bool {
         matches!(self, Extend::Uxtx | Extend::Sxtx)
     }
 }
 
+/// The logical operations, by mnemonic (the immediate forms have only AND, ORR, EOR, ANDS).
+#[allow(missing_docs)]
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
 pub enum LogicOp {
     And,
@@ -74,6 +91,8 @@ pub enum LogicOp {
     Bics,
 }
 
+/// MOVN, MOVZ, MOVK.
+#[allow(missing_docs)]
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
 pub enum MoveOp {
     Movn,
@@ -81,6 +100,8 @@ pub enum MoveOp {
     Movk,
 }
 
+/// SBFM, BFM, UBFM (every bitfield move and extension is one of these).
+#[allow(missing_docs)]
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
 pub enum BitfieldOp {
     Sbfm,
@@ -88,6 +109,8 @@ pub enum BitfieldOp {
     Ubfm,
 }
 
+/// CSEL, CSINC, CSINV, CSNEG.
+#[allow(missing_docs)]
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
 pub enum CselOp {
     Csel,
@@ -96,17 +119,21 @@ pub enum CselOp {
     Csneg,
 }
 
+/// The one-source data-processing operations, by mnemonic.
+#[allow(missing_docs)]
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
 pub enum DataProc1Op {
     Rbit,
     Rev16,
-    /// REV32 on an X register; on a W register the same encoding is REV.
+    /// REV32, of an X register only: on a W register that encoding is [`DataProc1Op::Rev`].
     Rev32,
     Rev,
     Clz,
     Cls,
 }
 
+/// The two-source data-processing operations (the shifts are the register-amount ones: LSLV ...).
+#[allow(missing_docs)]
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
 pub enum DataProc2Op {
     Udiv,
@@ -118,6 +145,8 @@ pub enum DataProc2Op {
     Pacga,
 }
 
+/// The three-source data-processing operations (multiplies), by mnemonic.
+#[allow(missing_docs)]
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
 pub enum DataProc3Op {
     Madd,
@@ -130,7 +159,8 @@ pub enum DataProc3Op {
     Umulh,
 }
 
-/// PAuth's key: A or B, for instructions (I) or data (D).
+/// A PAuth key: A or B, for instructions (I) or data (D).
+#[allow(missing_docs)]
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
 pub enum PacKey {
     Ia,
@@ -139,33 +169,31 @@ pub enum PacKey {
     Db,
 }
 
-/// PACIA and the rest (sign) or AUTIA and the rest (authenticate), with the modifier in a register or zero (`None`,
-/// the Z forms).
+/// PACIA and the rest (sign, `auth` false) or AUTIA and the rest (authenticate), with a key.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
 pub struct PacOp {
+    /// Authenticate (AUT*) rather than sign (PAC*).
     pub auth: bool,
+    /// The key.
     pub key: PacKey,
 }
 
-/// What a branch to a register authenticates first (PAuth's BRAA, BLRAAZ, RETAA ...).
+/// What a branch to a register authenticates first (PAuth's BRAA, BLRAAZ, RETAA ...). `b`: the B key, else A.
+#[allow(missing_docs)]
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
 pub enum BranchAuth {
+    /// Nothing: a plain BR, BLR, RET.
     None,
-    /// The modifier is zero (BRAAZ, BLRAAZ); `b` is the B key.
-    Zero {
-        b: bool,
-    },
+    /// The modifier is zero (BRAAZ, BLRAAZ).
+    Zero { b: bool },
     /// The modifier is a register (BRAA, BLRAA).
-    Reg {
-        b: bool,
-        rm: Reg,
-    },
+    Reg { b: bool, rm: Reg },
     /// The modifier is SP (RETAA, ERETAA).
-    Sp {
-        b: bool,
-    },
+    Sp { b: bool },
 }
 
+/// The branches to a register, by mnemonic.
+#[allow(missing_docs)]
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
 pub enum BranchRegOp {
     Br,
@@ -175,11 +203,12 @@ pub enum BranchRegOp {
     Drps,
 }
 
-/// The size of a memory access: 1 << log2 bytes (0: a byte .. 4: a Q register's 16 bytes).
+/// The size of a memory access: `1 << log2` bytes (0: a byte .. 4: a Q register's 16 bytes).
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
 pub struct Size(pub u8);
 
 impl Size {
+    /// Its bytes.
     pub fn bytes(self) -> u32 {
         1 << self.0
     }
@@ -188,51 +217,67 @@ impl Size {
 /// What a single-register load or store does with its register.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
 pub enum LsKind {
+    /// A store of a general register.
     Store,
-    /// Zero-extending load (for a W or X register of the access's size, or smaller: LDRB, LDRH into W).
+    /// A zero-extending load into a general register (W for sizes below 8 bytes).
     Load,
-    /// Sign-extending load into a W register (`x64 = false`) or an X one.
+    /// A sign-extending load into a W register (`x64` false) or an X one.
     LoadSigned {
+        /// Into an X register.
         x64: bool,
     },
+    /// A store of a SIMD and FP register.
     StoreFp,
+    /// A load into a SIMD and FP register.
     LoadFp,
-    /// PRFM: the 5-bit prefetch operation (in the Rt field).
+    /// PRFM: the 5-bit prefetch operation is in the Rt field.
     Prefetch,
 }
 
-/// LDUR and the rest (`Unscaled`), LDTR and the rest (`Unprivileged`), or the plain forms.
+/// Which of a load's or store's mnemonic families it is.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
 pub enum LsFlavour {
+    /// LDR, STR and their forms.
     Normal,
+    /// LDUR, STUR: an unscaled 9-bit offset.
     Unscaled,
+    /// LDTR, STTR: an unprivileged access (at EL0, a plain one).
     Unprivileged,
 }
 
+/// A load's or store's address. `rn` is the base register (31 is SP); offsets are bytes.
+#[allow(missing_docs)]
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
 pub enum Addr {
-    /// [Rn, #imm] (scaled offsets are given in bytes).
+    /// `[Rn, #imm]`.
     Offset { rn: Reg, imm: i64 },
-    /// [Rn, #imm]!
+    /// `[Rn, #imm]!`: the base is written back first.
     PreIndex { rn: Reg, imm: i64 },
-    /// [Rn], #imm
+    /// `[Rn], #imm`: the base is written back after.
     PostIndex { rn: Reg, imm: i64 },
-    /// [Rn, Rm{, extend {#amount}}]; `shifted` is the S bit (the amount is the access size's log2 when set, else 0).
+    /// `[Rn, Rm{, extend {#amount}}]`: `shifted` is the S bit (the index is shifted by the access size's log2 when set).
     RegOffset { rn: Reg, rm: Reg, extend: Extend, shifted: bool },
-    /// PC + imm (a literal load), in bytes from the instruction.
+    /// PC + `imm`: a literal load.
     Literal { imm: i64 },
 }
 
+/// What a load or store pair does with its registers.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
 pub enum PairKind {
+    /// STP, STNP of general registers.
     Store,
+    /// LDP, LDNP into general registers.
     Load,
-    /// LDPSW.
+    /// LDPSW: two sign-extended words into X registers.
     LoadSignedWord,
+    /// STP, STNP of SIMD and FP registers.
     StoreFp,
+    /// LDP, LDNP into SIMD and FP registers.
     LoadFp,
 }
 
+/// LSE's atomic memory operations (LDADD and the rest), and SWP.
+#[allow(missing_docs)]
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
 pub enum AtomicOp {
     Add,
@@ -246,6 +291,8 @@ pub enum AtomicOp {
     Swp,
 }
 
+/// The barriers (CRm is their option: SY, ISH ...).
+#[allow(missing_docs)]
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
 pub enum Barrier {
     Dsb,
@@ -258,351 +305,152 @@ pub enum Barrier {
 pub struct SysReg(pub u16);
 
 impl SysReg {
+    /// The condition flags.
     pub const NZCV: SysReg = SysReg::new(3, 3, 4, 2, 0);
+    /// The floating-point control register.
     pub const FPCR: SysReg = SysReg::new(3, 3, 4, 4, 0);
+    /// The floating-point status register.
     pub const FPSR: SysReg = SysReg::new(3, 3, 4, 4, 1);
+    /// The thread pointer (C++ thread-local storage).
     pub const TPIDR_EL0: SysReg = SysReg::new(3, 3, 13, 0, 2);
+    /// The OS's read-only thread pointer (Horizon's thread-local region).
     pub const TPIDRRO_EL0: SysReg = SysReg::new(3, 3, 13, 0, 3);
+    /// The virtual counter.
     pub const CNTVCT_EL0: SysReg = SysReg::new(3, 3, 14, 0, 2);
+    /// The counter's frequency.
     pub const CNTFRQ_EL0: SysReg = SysReg::new(3, 3, 14, 0, 0);
+
+    /// The register of these fields.
     pub const fn new(op0: u16, op1: u16, crn: u16, crm: u16, op2: u16) -> SysReg {
         SysReg((op0 << 14) | (op1 << 11) | (crn << 7) | (crm << 3) | op2)
     }
+
+    /// Its fields: (op0, op1, CRn, CRm, op2).
     pub fn fields(self) -> (u16, u16, u16, u16, u16) {
         let v = self.0;
         (v >> 14, (v >> 11) & 7, (v >> 7) & 15, (v >> 3) & 15, v & 7)
     }
 }
 
-/// One decoded instruction. Branch and literal offsets are in bytes from the instruction's own address. `sf` is true
-/// for the 64-bit (X register) form.
+/// A conditional compare's second operand.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
+pub enum CmpRhs {
+    /// A register.
+    Reg(Reg),
+    /// A 5-bit immediate.
+    Imm(u8),
+}
+
+/// One decoded instruction (field names: see the crate's docs).
+#[allow(missing_docs)]
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
 pub enum Insn {
     // ---- data processing, immediate
-    /// ADR (`page` false) or ADRP (`page` true: the offset is in bytes, a multiple of 4096 from the instruction's page).
-    Adr {
-        page: bool,
-        rd: Reg,
-        imm: i64,
-    },
-    /// ADD, ADDS, SUB, SUBS with a 12-bit immediate, shifted left 12 when `shift12`. Rd is SP unless `setflags`, Rn is SP.
-    AddSubImm {
-        sf: bool,
-        sub: bool,
-        setflags: bool,
-        rd: Reg,
-        rn: Reg,
-        imm12: u16,
-        shift12: bool,
-    },
-    /// AND, ORR, EOR, ANDS with a bitmask immediate (decoded). Rd is SP unless ANDS.
-    LogicalImm {
-        sf: bool,
-        op: LogicOp,
-        rd: Reg,
-        rn: Reg,
-        imm: u64,
-    },
-    MoveWide {
-        sf: bool,
-        op: MoveOp,
-        rd: Reg,
-        imm16: u16,
-        hw: u8,
-    },
-    Bitfield {
-        sf: bool,
-        op: BitfieldOp,
-        rd: Reg,
-        rn: Reg,
-        immr: u8,
-        imms: u8,
-    },
-    Extr {
-        sf: bool,
-        rd: Reg,
-        rn: Reg,
-        rm: Reg,
-        lsb: u8,
-    },
+    /// ADR, or ADRP (`page`: the offset is from the instruction's 4 KB page, a multiple of 4096).
+    Adr { page: bool, rd: Reg, imm: i64 },
+    /// ADD, ADDS, SUB, SUBS with a 12-bit immediate, shifted left 12 when `shift12`. Rd is SP unless `setflags`; Rn is SP.
+    AddSubImm { sf: bool, sub: bool, setflags: bool, rd: Reg, rn: Reg, imm12: u16, shift12: bool },
+    /// AND, ORR, EOR, ANDS with a bitmask immediate, decoded. Rd is SP unless ANDS.
+    LogicalImm { sf: bool, op: LogicOp, rd: Reg, rn: Reg, imm: u64 },
+    /// MOVN, MOVZ, MOVK of `imm16` at bit `hw * 16`.
+    MoveWide { sf: bool, op: MoveOp, rd: Reg, imm16: u16, hw: u8 },
+    /// SBFM, BFM, UBFM.
+    Bitfield { sf: bool, op: BitfieldOp, rd: Reg, rn: Reg, immr: u8, imms: u8 },
+    /// EXTR: Rn:Rm shifted right by `lsb`.
+    Extr { sf: bool, rd: Reg, rn: Reg, rm: Reg, lsb: u8 },
 
     // ---- branches, exceptions, system
-    /// B (`link` false) or BL.
-    B {
-        link: bool,
-        offset: i64,
-    },
-    BCond {
-        cond: Cond,
-        offset: i64,
-    },
-    /// CBZ (`nonzero` false) or CBNZ.
-    Cbz {
-        sf: bool,
-        nonzero: bool,
-        rt: Reg,
-        offset: i64,
-    },
-    /// TBZ (`nonzero` false) or TBNZ of bit `bit` of Rt.
-    Tbz {
-        nonzero: bool,
-        rt: Reg,
-        bit: u8,
-        offset: i64,
-    },
-    BranchReg {
-        op: BranchRegOp,
-        rn: Reg,
-        auth: BranchAuth,
-    },
-    Svc {
-        imm: u16,
-    },
-    Hvc {
-        imm: u16,
-    },
-    Smc {
-        imm: u16,
-    },
-    Brk {
-        imm: u16,
-    },
-    Hlt {
-        imm: u16,
-    },
-    Dcps {
-        level: u8,
-        imm: u16,
-    },
-    Udf {
-        imm: u16,
-    },
-    /// The hint space (NOP, YIELD, the PAuth hints, BTI, ...): CRm:op2.
-    Hint {
-        imm: u8,
-    },
-    Clrex {
-        crm: u8,
-    },
-    Barrier {
-        op: Barrier,
-        crm: u8,
-    },
-    /// MSR (immediate): a PSTATE field (op1, op2) set from CRm. CFINV is op1 0, op2 0.
-    Pstate {
-        op1: u8,
-        op2: u8,
-        crm: u8,
-    },
-    /// SYS (`l` false) or SYSL.
-    Sys {
-        l: bool,
-        op1: u8,
-        crn: u8,
-        crm: u8,
-        op2: u8,
-        rt: Reg,
-    },
-    Mrs {
-        reg: SysReg,
-        rt: Reg,
-    },
-    Msr {
-        reg: SysReg,
-        rt: Reg,
-    },
+    /// B, or BL (`link`).
+    B { link: bool, offset: i64 },
+    /// B.cond.
+    BCond { cond: Cond, offset: i64 },
+    /// CBZ, or CBNZ (`nonzero`).
+    Cbz { sf: bool, nonzero: bool, rt: Reg, offset: i64 },
+    /// TBZ, or TBNZ (`nonzero`), of bit `bit` of Rt.
+    Tbz { nonzero: bool, rt: Reg, bit: u8, offset: i64 },
+    /// BR, BLR, RET, ERET, DRPS, and their PAuth forms.
+    BranchReg { op: BranchRegOp, rn: Reg, auth: BranchAuth },
+    /// SVC: a supervisor call.
+    Svc { imm: u16 },
+    /// HVC (traps at EL0).
+    Hvc { imm: u16 },
+    /// SMC (traps at EL0).
+    Smc { imm: u16 },
+    /// BRK: a breakpoint.
+    Brk { imm: u16 },
+    /// HLT: a halt (traps at EL0).
+    Hlt { imm: u16 },
+    /// DCPS1 to DCPS3 (trap at EL0).
+    Dcps { level: u8, imm: u16 },
+    /// UDF: permanently undefined.
+    Udf { imm: u16 },
+    /// The hint space (NOP, YIELD, the PAuth hints, BTI ...): CRm:op2.
+    Hint { imm: u8 },
+    /// CLREX: clear the exclusive monitor.
+    Clrex { crm: u8 },
+    /// DSB, DMB, ISB.
+    Barrier { op: Barrier, crm: u8 },
+    /// MSR (immediate): the PSTATE field (op1, op2) set from CRm. CFINV is op1 0, op2 0.
+    Pstate { op1: u8, op2: u8, crm: u8 },
+    /// SYS, or SYSL (`l`): DC, IC, AT and TLBI are SYS.
+    Sys { l: bool, op1: u8, crn: u8, crm: u8, op2: u8, rt: Reg },
+    /// MRS: Rt from a system register.
+    Mrs { reg: SysReg, rt: Reg },
+    /// MSR (register): a system register from Rt.
+    Msr { reg: SysReg, rt: Reg },
 
     // ---- loads and stores
-    LoadStore {
-        kind: LsKind,
-        flavour: LsFlavour,
-        size: Size,
-        rt: Reg,
-        addr: Addr,
-    },
-    /// LDP, STP, LDNP, STNP, LDPSW: offsets in bytes.
-    Pair {
-        kind: PairKind,
-        nontemporal: bool,
-        size: Size,
-        rt: Reg,
-        rt2: Reg,
-        addr: Addr,
-    },
-    /// LDXR, LDAXR, STXR, STLXR and their pair forms (`rt2`). `ordered` is the acquire or release (o0). Rs is the
-    /// status register of a store.
-    Exclusive {
-        load: bool,
-        ordered: bool,
-        size: Size,
-        rs: Reg,
-        rt: Reg,
-        rt2: Option<Reg>,
-        rn: Reg,
-    },
-    /// LDAR, LDLAR, STLR, STLLR: `limited` for the LORegions forms (LDLAR, STLLR).
-    Ordered {
-        load: bool,
-        limited: bool,
-        size: Size,
-        rt: Reg,
-        rn: Reg,
-    },
+    /// A single-register load, store or prefetch.
+    LoadStore { kind: LsKind, flavour: LsFlavour, size: Size, rt: Reg, addr: Addr },
+    /// LDP, STP, LDNP, STNP, LDPSW.
+    Pair { kind: PairKind, nontemporal: bool, size: Size, rt: Reg, rt2: Reg, addr: Addr },
+    /// LDXR, LDAXR, STXR, STLXR and their pair forms (`rt2`): `ordered` is the acquire or release; Rs is a store's
+    /// status register.
+    Exclusive { load: bool, ordered: bool, size: Size, rs: Reg, rt: Reg, rt2: Option<Reg>, rn: Reg },
+    /// LDAR, STLR, or (`limited`) the LORegions forms LDLAR, STLLR.
+    Ordered { load: bool, limited: bool, size: Size, rt: Reg, rn: Reg },
     /// LDAPR (RCpc).
-    Ldapr {
-        size: Size,
-        rt: Reg,
-        rn: Reg,
-    },
-    /// CAS (`pair` false: Rs, Rt the compare and new values) or CASP (Rs:Rs+1, Rt:Rt+1).
-    Cas {
-        pair: bool,
-        size: Size,
-        acquire: bool,
-        release: bool,
-        rs: Reg,
-        rt: Reg,
-        rn: Reg,
-    },
-    /// LSE's LDADD and the rest, and SWP: Rs the operand, Rt the old value.
-    Atomic {
-        op: AtomicOp,
-        size: Size,
-        acquire: bool,
-        release: bool,
-        rs: Reg,
-        rt: Reg,
-        rn: Reg,
-    },
-    /// LDRAA (`b` false) or LDRAB: Rn authenticated with the D key, then the offset (bytes), written back when
-    /// `writeback`.
-    LdrPac {
-        b: bool,
-        writeback: bool,
-        rt: Reg,
-        rn: Reg,
-        imm: i64,
-    },
+    Ldapr { size: Size, rt: Reg, rn: Reg },
+    /// CAS (Rs the compare value, Rt the new one), or CASP (`pair`: Rs:Rs+1 and Rt:Rt+1).
+    Cas { pair: bool, size: Size, acquire: bool, release: bool, rs: Reg, rt: Reg, rn: Reg },
+    /// LDADD and the rest, and SWP: Rs the operand, Rt the old value.
+    Atomic { op: AtomicOp, size: Size, acquire: bool, release: bool, rs: Reg, rt: Reg, rn: Reg },
+    /// LDRAA, or LDRAB (`b`): Rn authenticated with a D key, then the offset; written back when `writeback`.
+    LdrPac { b: bool, writeback: bool, rt: Reg, rn: Reg, imm: i64 },
 
     // ---- data processing, register
-    LogicalReg {
-        sf: bool,
-        op: LogicOp,
-        rd: Reg,
-        rn: Reg,
-        rm: Reg,
-        shift: Shift,
-        amount: u8,
-    },
+    /// The logical operations with a shifted register.
+    LogicalReg { sf: bool, op: LogicOp, rd: Reg, rn: Reg, rm: Reg, shift: Shift, amount: u8 },
     /// ADD, ADDS, SUB, SUBS with a shifted register (never ROR).
-    AddSubReg {
-        sf: bool,
-        sub: bool,
-        setflags: bool,
-        rd: Reg,
-        rn: Reg,
-        rm: Reg,
-        shift: Shift,
-        amount: u8,
-    },
-    /// ADD, ADDS, SUB, SUBS with an extended register. Rd is SP unless `setflags`, Rn is SP.
-    AddSubExt {
-        sf: bool,
-        sub: bool,
-        setflags: bool,
-        rd: Reg,
-        rn: Reg,
-        rm: Reg,
-        extend: Extend,
-        amount: u8,
-    },
+    AddSubReg { sf: bool, sub: bool, setflags: bool, rd: Reg, rn: Reg, rm: Reg, shift: Shift, amount: u8 },
+    /// ADD, ADDS, SUB, SUBS with an extended register. Rd is SP unless `setflags`; Rn is SP.
+    AddSubExt { sf: bool, sub: bool, setflags: bool, rd: Reg, rn: Reg, rm: Reg, extend: Extend, amount: u8 },
     /// ADC, ADCS, SBC, SBCS.
-    AddSubCarry {
-        sf: bool,
-        sub: bool,
-        setflags: bool,
-        rd: Reg,
-        rn: Reg,
-        rm: Reg,
-    },
-    /// RMIF (FlagM).
-    Rmif {
-        rn: Reg,
-        shift: u8,
-        mask: u8,
-    },
-    /// SETF8 (`sixteen` false) or SETF16 (FlagM).
-    Setf {
-        sixteen: bool,
-        rn: Reg,
-    },
-    /// CCMP (`negate` false) or CCMN, with a register or a 5-bit immediate.
-    CondCompare {
-        sf: bool,
-        negate: bool,
-        rn: Reg,
-        rhs: CmpRhs,
-        nzcv: u8,
-        cond: Cond,
-    },
-    CondSelect {
-        sf: bool,
-        op: CselOp,
-        rd: Reg,
-        rn: Reg,
-        rm: Reg,
-        cond: Cond,
-    },
-    DataProc1 {
-        sf: bool,
-        op: DataProc1Op,
-        rd: Reg,
-        rn: Reg,
-    },
-    DataProc2 {
-        sf: bool,
-        op: DataProc2Op,
-        rd: Reg,
-        rn: Reg,
-        rm: Reg,
-    },
-    /// CRC32B ... CRC32X, CRC32CB ... CRC32CX: `size` is the data's (Rm's) size.
-    Crc32 {
-        castagnoli: bool,
-        size: Size,
-        rd: Reg,
-        rn: Reg,
-        rm: Reg,
-    },
-    /// PACIA ... AUTDB on Rd with the modifier Rn (`None`: the Z forms, a zero modifier).
-    Pac {
-        op: PacOp,
-        rd: Reg,
-        rn: Option<Reg>,
-    },
-    /// XPACI (`data` false) or XPACD.
-    Xpac {
-        data: bool,
-        rd: Reg,
-    },
-    DataProc3 {
-        sf: bool,
-        op: DataProc3Op,
-        rd: Reg,
-        rn: Reg,
-        rm: Reg,
-        ra: Reg,
-    },
+    AddSubCarry { sf: bool, sub: bool, setflags: bool, rd: Reg, rn: Reg, rm: Reg },
+    /// RMIF (FlagM): NZCV from Rn rotated right by `shift`, where `mask` says.
+    Rmif { rn: Reg, shift: u8, mask: u8 },
+    /// SETF8, or SETF16 (`sixteen`) (FlagM).
+    Setf { sixteen: bool, rn: Reg },
+    /// CCMP, or CCMN (`negate`).
+    CondCompare { sf: bool, negate: bool, rn: Reg, rhs: CmpRhs, nzcv: u8, cond: Cond },
+    /// CSEL, CSINC, CSINV, CSNEG.
+    CondSelect { sf: bool, op: CselOp, rd: Reg, rn: Reg, rm: Reg, cond: Cond },
+    /// RBIT, REV16, REV32, REV, CLZ, CLS.
+    DataProc1 { sf: bool, op: DataProc1Op, rd: Reg, rn: Reg },
+    /// UDIV, SDIV, the register shifts, PACGA.
+    DataProc2 { sf: bool, op: DataProc2Op, rd: Reg, rn: Reg, rm: Reg },
+    /// CRC32B ... CRC32X, or (`castagnoli`) CRC32CB ... CRC32CX: `size` is the data's (Rm's).
+    Crc32 { castagnoli: bool, size: Size, rd: Reg, rn: Reg, rm: Reg },
+    /// PACIA ... AUTDB on Rd, with the modifier Rn (`None`: the Z forms, a zero modifier).
+    Pac { op: PacOp, rd: Reg, rn: Option<Reg> },
+    /// XPACI, or XPACD (`data`).
+    Xpac { data: bool, rd: Reg },
+    /// The multiplies: MADD ... UMULH.
+    DataProc3 { sf: bool, op: DataProc3Op, rd: Reg, rn: Reg, rm: Reg, ra: Reg },
 
-    /// An Advanced SIMD or floating-point instruction (data processing, or a structure load or store), not yet decoded
-    /// further: the word.
+    /// An Advanced SIMD or floating-point instruction (data processing, or a structure load or store), not decoded
+    /// further yet: its word.
     Simd(u32),
-}
-
-#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
-pub enum CmpRhs {
-    Reg(Reg),
-    Imm(u8),
 }
 
 /// What an instruction does to control flow: what discovery walks.
@@ -611,16 +459,25 @@ pub enum Flow {
     /// Goes on to the next instruction.
     Next,
     /// B: always to `offset`.
-    Jump { offset: i64 },
+    Jump {
+        /// Bytes from the instruction.
+        offset: i64,
+    },
     /// B.cond, CBZ, TBZ ...: to `offset` or the next instruction.
-    CondJump { offset: i64 },
+    CondJump {
+        /// Bytes from the instruction.
+        offset: i64,
+    },
     /// BL: a call to `offset`, then the next instruction.
-    Call { offset: i64 },
+    Call {
+        /// Bytes from the instruction.
+        offset: i64,
+    },
     /// BLR (and BLRAA ...): a call through a register.
     CallReg,
     /// BR (and BRAA ...): a jump through a register (a jump table, or a tail call).
     JumpReg,
-    /// RET (and RETAA ...), ERET.
+    /// RET (and RETAA ...), ERET, DRPS.
     Return,
     /// SVC: a supervisor call, then the next instruction.
     Svc,
@@ -629,6 +486,7 @@ pub enum Flow {
 }
 
 impl Insn {
+    /// What it does to control flow.
     pub fn flow(&self) -> Flow {
         match *self {
             Insn::B { link: false, offset } => Flow::Jump { offset },

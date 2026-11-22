@@ -16,7 +16,7 @@ fn main() -> ExitCode {
                     continue;
                 };
                 match a64::decode(w) {
-                    Some(insn) => println!("{w:08x}  {}  {:?}", a64::print::print(&insn), insn.flow()),
+                    Some(insn) => println!("{w:08x}  {insn}  {:?}", insn.flow()),
                     None => println!("{w:08x}  (unallocated)"),
                 }
             }

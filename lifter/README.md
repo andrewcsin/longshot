@@ -46,10 +46,12 @@ cd lifter && cargo build --release
 python -I tests/test_lifter.py --cargo cargo --llvm-mc llvm-mc    # (tests/run_all.py runs it where both are found)
 ```
 
-`crates/a64/tests/llvm_mc.rs` checks the decoder against LLVM's disassembler (`llvm-mc -mcpu=cortex-a78c -M
-no-aliases`) word for word: random words in every encoding group, both must agree on whether each is an instruction
-and on its text (`a64::print` writes LLVM's syntax for that). `LIFTER_WORDS=<n>` sets the words per group (40000 by
-default; 400000 has been run). Every word is generated: no check reads the game.
+`tests/test_lifter.py` runs rustfmt's check, clippy with warnings as errors, and `cargo test`. The workspace lints
+forbid `unsafe` and ask for docs on every public item. `crates/a64/tests/llvm_mc.rs` checks the decoder against LLVM's
+disassembler (`llvm-mc -mcpu=cortex-a78c -M no-aliases`) word for word: random words in every encoding group, both
+must agree on whether each is an instruction and on its text (an `Insn`'s `Display` writes LLVM's syntax).
+`LIFTER_WORDS=<n>` sets the words per group (40000 by default; 400000 has been run). Every word is generated: no
+check reads the game.
 
 Like everything in this repository, nothing in `lifter/` holds or is made from the game: no instruction words of it, no
 addresses beyond what a [site table](../docs/dev/reference/hooks.md#what-a-table-may-hold) may hold.

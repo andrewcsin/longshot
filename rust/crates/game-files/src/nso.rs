@@ -211,6 +211,25 @@ fn segment_data(name: &str, raw: &[u8], flags: u32, i: usize) -> Result<Vec<u8>>
     Ok(data)
 }
 
+/// The most symbols a module's table may hold (the game's main has some tens of thousands).
+pub const MAX_SYMBOLS: u64 = 1 << 22;
+
+/// How many symbols the table from `symtab` to `strtab` holds, its entries of `syment` bytes (0: the ELF64 size, 24):
+/// an entry of another size, a table outside the image's `len` bytes or of more than [`MAX_SYMBOLS`] is refused.
+fn symbol_count(strtab: u64, symtab: u64, syment: u64, len: u64) -> std::result::Result<u64, String> {
+    if syment != 0 && syment != 24 {
+        return Err(format!("symbol entries of {syment} bytes, not 24"));
+    }
+    if strtab <= symtab {
+        return Ok(0);
+    }
+    let count = (strtab - symtab) / 24;
+    if count > MAX_SYMBOLS || symtab.checked_add(count * 24).is_none_or(|end| end > len) {
+        return Err(format!("a symbol table of {count} entries at {symtab:#x}, outside the module"));
+    }
+    Ok(count)
+}
+
 impl Nso {
     /// The module in the file at `path`.
     pub fn load(path: &Path) -> Result<Nso> {
@@ -287,6 +306,7 @@ impl Nso {
     }
 
     fn read_tables(&mut self) -> std::result::Result<(), String> {
+        // (each symbol read is checked against the image; the count, bounded first, keeps the list itself small)
         let m = u64::from(u32_at(&self.image, 4).ok_or("no MOD0 offset")?);
         if self.image.get(m as usize..m as usize + 4) != Some(b"MOD0") {
             return Err("no MOD0".into());
@@ -315,12 +335,9 @@ impl Nso {
             self.dynamic.entry(tag).or_default().push(value);
         }
         let (strtab, symtab) = (self.dyn_value(DT_STRTAB), self.dyn_value(DT_SYMTAB));
-        let syment = match self.dyn_value(DT_SYMENT) {
-            0 => 24,
-            n => n,
-        };
-        let count = if strtab > symtab { (strtab - symtab) / syment } else { 0 };
+        let count = symbol_count(strtab, symtab, self.dyn_value(DT_SYMENT), self.image.len() as u64)?;
         for i in 0..count {
+            let syment = 24;
             let at = symtab + i * syment;
             let b = self.image.get(at as usize..at as usize + 24).ok_or("the symbol table is outside the module")?;
             let name_off = u64::from(u32::from_le_bytes([b[0], b[1], b[2], b[3]]));
@@ -580,6 +597,16 @@ pub(crate) mod tests {
         raw[0x40] = build_id;
         raw.extend_from_slice(&body);
         raw
+    }
+
+    #[test]
+    fn a_symbol_table_of_another_entry_size_or_too_big_is_refused() {
+        assert_eq!(symbol_count(0x1000 + 48, 0x1000, 0, 0x2000), Ok(2));
+        assert_eq!(symbol_count(0x1000 + 48, 0x1000, 24, 0x2000), Ok(2));
+        assert!(symbol_count(0x1000 + 48, 0x1000, 1, 0x2000).is_err(), "1-byte entries: 48 symbols of one table");
+        assert!(symbol_count(0x10_0000, 0x1000, 24, 0x2000).is_err(), "past the image");
+        assert!(symbol_count((MAX_SYMBOLS + 1) * 24, 0, 24, u64::MAX).is_err());
+        assert_eq!(symbol_count(0x1000, 0x2000, 24, 0x2000), Ok(0));
     }
 
     #[test]

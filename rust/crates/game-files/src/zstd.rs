@@ -309,6 +309,12 @@ impl Fse {
         let mut cells = vec![Cell::default(); size];
         let mut next = vec![0u32; counts.len()];
         let mut high = size;
+        // (a count is -1 ("less than one": a cell of its own at the top) or more; the cells are exactly filled)
+        let filled: i64 = counts.iter().map(|&c| i64::from(c.max(0))).sum();
+        if counts.iter().any(|&c| c < -1) || filled + counts.iter().filter(|&&c| c == -1).count() as i64 != size as i64
+        {
+            return bad("an FSE table's counts do not fill it");
+        }
         for (s, &c) in counts.iter().enumerate() {
             if c == -1 {
                 high = high.checked_sub(1).ok_or_else(|| ZstdError("an FSE table over its size".into()))?;
@@ -335,6 +341,9 @@ impl Fse {
         for cell in &mut cells {
             let s = usize::from(cell.symbol);
             let n = next[s];
+            if n == 0 {
+                return bad("an FSE table's cell of a symbol with no count");
+            }
             next[s] += 1;
             let bits = log - high_bit(n);
             cell.bits = bits as u8;
@@ -483,6 +492,9 @@ fn counts_zbic(src: &[u8], max_symbol: usize) -> Result<(Vec<i16>, u32, usize)> 
     for &c in &cum[1..=highest as usize + 1] {
         let count = i64::from(c) - prev - i64::from(low);
         prev = i64::from(c);
+        if count < -1 {
+            return bad("a ZBIC count below -1");
+        }
         remaining -= count.abs();
         counts.push(i16::try_from(count).map_err(|_| ZstdError("a ZBIC count out of range".into()))?);
     }
@@ -861,6 +873,15 @@ mod tests {
         out.extend(bytes.iter());
         out.push(0); // (the block goes on after the table)
         out
+    }
+
+    #[test]
+    fn an_fse_table_of_counts_that_do_not_fill_it_or_below_minus_1_is_refused() {
+        for counts in [&[0i16, 0][..], &[-2, 33][..], &[16, 15][..], &[-1, -1][..]] {
+            assert!(Fse::new(counts, 5).is_err(), "{counts:?}");
+        }
+        assert!(Fse::new(&[-1, 31], 5).is_ok());
+        assert!(Fse::new(&[16, 16], 5).is_ok());
     }
 
     #[test]

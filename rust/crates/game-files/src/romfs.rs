@@ -45,6 +45,8 @@ use std::path::{Path, PathBuf};
 
 /// The index's file in the game folder.
 pub const INDEX_FILE: &str = "longshot_romfs.idx";
+/// The most a zstd-stored file of the index may decode to (host/romfs_index.c's limit: such a file is decoded whole).
+pub const MAX_PACKED: u64 = 1 << 30;
 const MAGIC: &[u8; 4] = b"LSRI";
 const VERSION: u32 = 1;
 const HEADER: usize = 0x40;
@@ -395,6 +397,11 @@ impl Index {
         if n < 0x80 || len != le64(&raw, 0x10) || head[24..56] != raw[0x18..0x38] {
             return Err(gone("is not the one the game was built from".into()));
         }
+        // (a zstd entry is decoded whole in memory: at most 1 GB, its frame at most a little more than that, as
+        // host/romfs_index.c takes them)
+        if entries.iter().any(|e| e.codec == 1 && (e.size > MAX_PACKED || e.stored > e.size + (e.size >> 15) + 64)) {
+            return Err(bad());
+        }
         // (every entry's data inside the .nup: an index cut or changed on the disk reads no further)
         if entries.iter().any(|e| {
             let extent = if e.codec == 1 {
@@ -445,9 +452,11 @@ impl Index {
             return Ok(data);
         }
         let mut out = Vec::with_capacity(e.size.min(64 << 20) as usize);
-        let mut dec =
+        let dec =
             ruzstd::decoding::StreamingDecoder::new(&data[..]).map_err(|err| Error::format(rel, err.to_string()))?;
-        std::io::Read::read_to_end(&mut dec, &mut out).map_err(|err| Error::format(rel, err.to_string()))?;
+        // (no more than one byte past its size decoded: a frame that would make more is refused, not followed)
+        std::io::Read::read_to_end(&mut std::io::Read::take(dec, e.size + 1), &mut out)
+            .map_err(|err| Error::format(rel, err.to_string()))?;
         if out.len() as u64 != e.size {
             return Err(Error::format(rel, "decoded to another size"));
         }
@@ -556,6 +565,29 @@ mod tests {
         // (no note, as an index written by a builder before this one: made again)
         std::fs::remove_file(d.join(INDEX_NOTE)).unwrap();
         assert!(!index_or_keep(&nup, &t, &d, &mut |_| {}).unwrap().1);
+        std::fs::remove_dir_all(&d).unwrap();
+    }
+
+    #[test]
+    fn a_packed_entry_over_1_gb_or_of_too_big_a_frame_refuses_the_index() {
+        let d = scratch("romfs-packed-cap");
+        let p = d.join("game.nup");
+        std::fs::write(&p, sample().build()).unwrap();
+        let nup = Nup::open(&p).unwrap();
+        let t = nup.pick_title(None).unwrap().clone();
+        index(&nup, &t, &d, &mut |_| {}).unwrap();
+        let good = std::fs::read(d.join(INDEX_FILE)).unwrap();
+        let (count, path_len) = (le32(&good, 8) as usize, le32(&good, 0x38) as usize);
+        let table_at = (HEADER + path_len).div_ceil(8) * 8;
+        let k = (0..count).find(|k| good[table_at + k * ENTRY + 30] == 1).expect("a packed entry");
+        let e = table_at + k * ENTRY;
+        let size = le64(&good, e + 8);
+        for (field, v) in [(8, MAX_PACKED + 1), (16, size + (size >> 15) + 65)] {
+            let mut bad = good.clone();
+            bad[e + field..e + field + 8].copy_from_slice(&v.to_le_bytes());
+            std::fs::write(d.join(INDEX_FILE), &bad).unwrap();
+            assert!(Index::open(&d.join(INDEX_FILE)).is_err(), "field {field} = {v}");
+        }
         std::fs::remove_dir_all(&d).unwrap();
     }
 

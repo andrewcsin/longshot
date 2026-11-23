@@ -46,3 +46,21 @@ int hos_write_whole(const char *path, const void *data, size_t size) { return pa
    HOS_OPT_OPTIONS_SAVE), with the game side's own lines as it has them now (game.h's game_options_value): a setting kept in
    the file changed without the menu. On the calling thread, under the menu's lock */
 void hos_options_save(void) { rx_option_set(HOS_OPT_OPTIONS_SAVE, 1); }
+
+/* Whether the player's input is not the game's now: the Insert menu is open (its option 1), or another window is in front
+   (as the Debug tools' free camera tested before it read a key) */
+int hos_input_taken(void) {
+    if (rx_option(1, 0)) return 1;
+    HWND front = GetForegroundWindow();
+    DWORD owner = 0;
+    if (!front) return 1;
+    GetWindowThreadProcessId(front, &owner);
+    return owner != GetCurrentProcessId();
+}
+
+/* Whether the key with this Windows key code (VK_*: a letter's capital, a digit's character, VK_SHIFT...; 1 to 255) is down
+   now for the game: never while hos_input_taken. GetAsyncKeyState (host/posix's on Linux: the window's keyboard) */
+int hos_key_down(int vk) {
+    if (vk <= 0 || vk > 255 || hos_input_taken()) return 0;
+    return (GetAsyncKeyState(vk) & 0x8000) != 0;
+}

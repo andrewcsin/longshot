@@ -319,6 +319,7 @@ The memory budget and its `vk: budget:` lines are in [architecture](architecture
 | `HOS_VCORES=0` | No virtual cores |
 | `HOS_CORES=<1..8>` | The cores the game sees (6) |
 | `HOS_RESERVE_CORE=0/1` | Keep a core for the replay (one is kept with 8 or more logical processors, but none on Windows CPUs whose L3 caches differ, unless `=1`) |
+| `HOS_WORKERS_SPREAD=1` | An experiment, off by default: the game's six job workers (`BaseProcExecutor*`) on one logical processor of each whole core the game may use, worked out from the CPU (inside the process's affinity and the cache cores, the reserved core left out). It does nothing on a CPU without SMT, with cores of more than one kind, or with no more such cores than the six workers; the log's `threads: HOS_WORKERS_SPREAD=1` line says the set or why not. `HOS_PIN` still wins |
 | `HOS_AB=<switch>=<value>[,<s>[,<warm-up s>]]` | Alternate a switch within one run for an A/B ([developing](../developing.md#an-ab-within-one-run)) |
 
 ### Movies

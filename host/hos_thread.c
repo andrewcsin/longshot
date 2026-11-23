@@ -862,6 +862,43 @@ static uint64_t pick_reserved_core(const uint64_t *masks, const unsigned char *c
     }
     return last;
 }
+/* (longshot) HOS_WORKERS_SPREAD=1 (an experiment, off unless set): the game's job workers (the threads named
+   BaseProcExecutor*, six of them) each get one logical processor of every whole core the game's threads may use, instead of
+   every game thread's processors. Their work is float-heavy and they run together (one batch of jobs), and two of them on
+   the two halves of one core each run slower. Lost Woods on a Ryzen 7 5700X3D (8 cores, SMT; 2026-11-23, singles): the six
+   on HOS_PIN=BaseProcExecutor=1555, the first processor of cores 0-6, 87.5-92.6 fps against 84.0-86.1 unpinned.
+   The cores are those whose logical processors are all inside the process's affinity mask (process_cpus, #522/#1776) and,
+   where hos_cache_cpus narrows the game, inside the cache cores (as hos_thread_pin narrows every game thread), less the
+   reserved core (hos_reserved_cpus: the render thread's). It declines (0, and *why says why), and the workers keep every
+   game thread's processors, on a CPU of more than one kind of core (EfficiencyClass, or the logical processors a core has,
+   differ: Intel's hybrid CPUs), without SMT (one logical processor a core), and with no more such cores than workers: one
+   spare keeps a processor another program holds from stopping a worker. *cores: how many such cores there are.
+   (the choice: the cores' logical processor masks and classes, n of them; proc, cache and reserved as hos_thread_pin has them.
+   tests/test_workers_spread.py) */
+static uint64_t pick_worker_cpus(const uint64_t *masks, const unsigned char *classes, int n, uint64_t proc, uint64_t cache,
+                                 uint64_t reserved, int workers, int *cores, const char **why) {
+    uint64_t may = proc, set = 0;
+    if (cache && (may & cache)) may &= cache;
+    may &= ~reserved;
+    int width = 0, kind = -1;
+    *cores = 0;
+    *why = NULL;
+    for (int i = 0; i < n; i++) {
+        if (!masks[i]) continue;
+        if (kind < 0) kind = classes[i], width = __builtin_popcountll(masks[i]);
+        else if (classes[i] != kind || __builtin_popcountll(masks[i]) != width) {
+            *cores = 0;
+            *why = "the CPU has cores of more than one kind";
+            return 0;
+        }
+        if (masks[i] & ~may) continue;   /* (a processor of it the game may not use, or the reserved core) */
+        set |= masks[i] & (~masks[i] + 1);   /* (its first logical processor) */
+        (*cores)++;
+    }
+    if (width < 2) *why = "no core has two logical processors (SMT off)";
+    else if (*cores <= workers) *why = "no more whole cores the game may use than job workers";
+    return *why ? 0 : set;
+}
 #if defined(_WIN32)
 /* (pick_cache_cores over the calling thread's group's L3 caches; 0: no such split, or HOS_CACHE_CORES=0) */
 uint64_t hos_cache_cpus(void) {
@@ -1143,6 +1180,88 @@ uint64_t hos_reserved_cpus(void) {
     return mask;
 }
 
+/* (longshot) HOS_WORKERS_SPREAD's input: the cores' logical processor masks and classes, as hos_reserved_cpus reads them;
+   0 cores and *why when they cannot be read or the masks cannot say them all (more than one processor group, more than 64
+   logical processors). Windows: the calling thread's group's cores and their EfficiencyClass. Linux: the cores
+   GetLogicalProcessorInformation makes from sysfs (win32_posix.c), class 1 for those in /sys/devices/cpu_core/cpus (Intel's
+   hybrid CPUs, as last_fastest_core) */
+static int worker_cores(uint64_t *masks, unsigned char *classes, int max, const char **why) {
+    int n = 0;
+    *why = "the cores could not be read";
+#if defined(_WIN32)
+    if (GetActiveProcessorGroupCount() > 1) {
+        *why = "more than one processor group";
+        return 0;
+    }
+    GROUP_AFFINITY ga;
+    const WORD group = GetThreadGroupAffinity(GetCurrentThread(), &ga) ? ga.Group : 0;
+    DWORD len = 0;
+    if (GetLogicalProcessorInformationEx(RelationProcessorCore, NULL, &len) || GetLastError() != ERROR_INSUFFICIENT_BUFFER)
+        return 0;
+    char *buf = (char *)malloc(len);
+    if (buf && GetLogicalProcessorInformationEx(RelationProcessorCore, (SYSTEM_LOGICAL_PROCESSOR_INFORMATION_EX *)buf, &len))
+        for (DWORD at = 0; at < len && n < max;) {
+            const SYSTEM_LOGICAL_PROCESSOR_INFORMATION_EX *e = (const SYSTEM_LOGICAL_PROCESSOR_INFORMATION_EX *)(buf + at);
+            if (!e->Size) break;
+            if (e->Relationship == RelationProcessorCore && e->Processor.GroupCount && e->Processor.GroupMask[0].Group == group) {
+                masks[n] = (uint64_t)e->Processor.GroupMask[0].Mask;
+                classes[n] = e->Processor.EfficiencyClass;
+                n++;
+            }
+            at += e->Size;
+        }
+    free(buf);
+#elif !defined(__EMSCRIPTEN__)
+    SYSTEM_INFO si;
+    GetSystemInfo(&si);
+    if (si.dwNumberOfProcessors > 64) {
+        *why = "more than 64 logical processors";
+        return 0;
+    }
+    SYSTEM_LOGICAL_PROCESSOR_INFORMATION info[64];
+    DWORD len = sizeof info;
+    if (!GetLogicalProcessorInformation(info, &len)) return 0;
+    char line[256] = {0};
+    uint64_t fast = 0;
+    FILE *f = fopen("/sys/devices/cpu_core/cpus", "r");
+    if (f) {
+        if (fgets(line, sizeof line, f)) fast = parse_cpu_list(line);
+        fclose(f);
+    }
+    for (DWORD i = 0; i < len / sizeof info[0] && n < max; i++)
+        if (info[i].Relationship == RelationProcessorCore) {
+            masks[n] = (uint64_t)info[i].ProcessorMask;
+            classes[n] = (masks[n] & fast) != 0;
+            n++;
+        }
+#else
+    (void)masks, (void)classes, (void)max;
+#endif
+    return n;
+}
+#define HOS_JOB_WORKERS 6   /* (the game's job workers, BaseProcExecutor0-5) */
+/* (longshot) HOS_WORKERS_SPREAD=1: the set pick_worker_cpus chooses, logged once; 0 when the switch is off or it declines.
+   reserved and cache: hos_thread_pin's */
+static uint64_t workers_spread_cpus(uint64_t reserved, uint64_t cache) {
+    if (!env_on("HOS_WORKERS_SPREAD")) return 0;
+    uint64_t masks[64];
+    unsigned char classes[64];
+    const char *why = NULL;
+    int cores = 0;
+    const int n = worker_cores(masks, classes, 64, &why);
+    const uint64_t proc = process_cpus();
+    const uint64_t set = n ? pick_worker_cpus(masks, classes, n, proc, cache, reserved, HOS_JOB_WORKERS, &cores, &why) : 0;
+    if (set)
+        hos_log("threads: HOS_WORKERS_SPREAD=1: the job workers (BaseProcExecutor*) on logical processors %#llx, one of each "
+                "of the %d whole cores the game may use (the process's %#llx, the cache cores %#llx, the reserved %#llx left out)",
+                (unsigned long long)set, cores, (unsigned long long)proc, (unsigned long long)cache,
+                (unsigned long long)reserved);
+    else
+        hos_log("threads: HOS_WORKERS_SPREAD=1 does nothing here: %s (%d cores read, %d whole cores the game may use, %d job "
+                "workers); they run where every game thread does", why, n, cores, HOS_JOB_WORKERS);
+    return set;
+}
+
 void hos_thread_pin(void *h, const char *name) {
     const uint64_t reserved = hos_reserved_cpus();
 #if defined(_WIN32)
@@ -1150,22 +1269,25 @@ void hos_thread_pin(void *h, const char *name) {
 #else
     const uint64_t cache = 0;
 #endif
-    if (reserved || cache) {
+    static NameSpec pins[24], prios[24];
+    static int npins = -1, nprios;
+    static uint64_t spread;   /* (HOS_WORKERS_SPREAD's set, 0 for none: chosen with the specs, once) */
+    static SRWLOCK lk = SRWLOCK_INIT;
+    AcquireSRWLockExclusive(&lk);
+    if (npins < 0) {
+        npins = parse_name_specs(getenv("HOS_PIN"), pins, 24, 16);
+        nprios = parse_name_specs(getenv("HOS_PRIO"), prios, 24, 10);
+        spread = workers_spread_cpus(reserved, cache);
+    }
+    ReleaseSRWLockExclusive(&lk);
+    if (spread && !strncmp(name, "BaseProcExecutor", 16)) SetThreadAffinityMask(h, (DWORD_PTR)spread);
+    else if (reserved || cache || spread) {   /* (spread: a thread renamed from a job worker's name gets the others' back) */
         DWORD_PTR proc = 0, sys = 0;
         GetProcessAffinityMask(GetCurrentProcess(), &proc, &sys);
         uint64_t may = (uint64_t)proc;
         if (cache && (may & cache)) may &= cache;
         if (may & ~reserved) SetThreadAffinityMask(h, (DWORD_PTR)(may & ~reserved));
     }
-    static NameSpec pins[24], prios[24];
-    static int npins = -1, nprios;
-    static SRWLOCK lk = SRWLOCK_INIT;
-    AcquireSRWLockExclusive(&lk);
-    if (npins < 0) {
-        npins = parse_name_specs(getenv("HOS_PIN"), pins, 24, 16);
-        nprios = parse_name_specs(getenv("HOS_PRIO"), prios, 24, 10);
-    }
-    ReleaseSRWLockExclusive(&lk);
     const NameSpec *p = match_name_spec(pins, npins, name);
     if (p && p->value) SetThreadAffinityMask(h, (DWORD_PTR)p->value);
     static const int levels[5] = {THREAD_PRIORITY_LOWEST, THREAD_PRIORITY_BELOW_NORMAL, THREAD_PRIORITY_NORMAL,

@@ -153,6 +153,9 @@ The barrier bookkeeping is the recording thread's own (`vk_work.h`: `work_epoch`
 - **The render thread** is pinned to the core the host keeps from the game's threads (`host/hos_thread.c`, on machines
   with 8 or more logical processors; on a hybrid CPU the last core of the fastest kind; `HOS_RESERVE_CORE=0`: none).
 - **The presenter** is not pinned: it spends its time waiting on a fence.
+- **The job workers** (`BaseProcExecutor0-5`) run where every game thread does. `HOS_WORKERS_SPREAD=1` (an experiment,
+  off by default; `pick_worker_cpus` in `host/hos_thread.c`) gives them one logical processor of each whole core the game
+  may use instead, so no two of them share a core's halves; never the reserved core, so not the render thread's.
 
 ## The presenter thread
 

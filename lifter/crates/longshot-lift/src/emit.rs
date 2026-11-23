@@ -10,7 +10,8 @@
 //! `--no-mark-bitmap` are the build's RX_MARK_BITMAP=0 and `lift.py --no-polls`; `--mark-each` keeps every store's own
 //! page mark (the old lifter's A64_MARK_EACH=1), where they are otherwise shared ([`passes::share_marks`]);
 //! `--no-simplify` writes the guest state's reads and writes as the semantics made them ([`passes::simplify`]: to
-//! tell whether a difference comes from it).
+//! tell whether a difference comes from it); `--sync-all-at-calls` reloads X19 to X29 and SP after a guest call too,
+//! where they are otherwise taken as the calling convention gives them back.
 //!
 //! The guest profile (the `profile` crate):
 //! - `--profile-generate`: every unit counts its blocks and branches, and `<out>/profile_map.txt` says what each
@@ -71,6 +72,7 @@ fn parse(args: &[String]) -> Result<Args, String> {
             "--per-unit" => a.per_unit = value("a number")?.parse().map_err(|_| "--per-unit needs a number")?,
             "--no-polls" => a.opts.polls = false,
             "--no-mark-bitmap" => a.opts.mark_bitmap = false,
+            "--sync-all-at-calls" => a.opts.callee_saved = false,
             "--mark-each" => a.mark_each = true,
             "--no-simplify" => a.no_simplify = true,
             "--profile-generate" => a.profiling = Profiling::Generate,

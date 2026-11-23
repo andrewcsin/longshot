@@ -54,12 +54,21 @@ pub struct Options {
     pub dirty_pages: u64,
     /// Where guest address 0 is in the host (A64_HOST_BASE).
     pub memory_base: u64,
+    /// A guest call gives back X19 to X29 and SP as they were (the calling convention, as the old lifter takes it):
+    /// they are not reloaded after it (sync.rs).
+    pub callee_saved: bool,
 }
 
 impl Default for Options {
-    /// The native build's: polls, the GPU bitmap, 2^27 pages, the window at 16 TB.
+    /// The native build's: polls, the GPU bitmap, 2^27 pages, the window at 16 TB, callee-saved registers kept.
     fn default() -> Options {
-        Options { polls: true, mark_bitmap: true, dirty_pages: 1 << 27, memory_base: 0x1000_0000_0000 }
+        Options {
+            polls: true,
+            mark_bitmap: true,
+            dirty_pages: 1 << 27,
+            memory_base: 0x1000_0000_0000,
+            callee_saved: true,
+        }
     }
 }
 
@@ -360,13 +369,14 @@ impl<'m, 'f> FnWriter<'m, 'f> {
                 }
             }
         }
+        let sync = sync::sync(f, m.opts.callee_saved);
         FnWriter {
             m,
             f,
             out: String::new(),
             tmp: 0,
             used,
-            sync: sync::sync(f),
+            sync,
             cur: 0,
             sites: 0,
             trampolines: Vec::new(),

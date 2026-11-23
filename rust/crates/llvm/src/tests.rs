@@ -68,13 +68,7 @@ fn a_function_without_calls_reads_what_it_reads_and_writes_back_what_it_writes()
 
 #[test]
 fn clang_accepts_it() {
-    let Some(clang) = ["clang", "clang-23"]
-        .into_iter()
-        .find(|c| std::process::Command::new(c).arg("--version").output().is_ok_and(|o| o.status.success()))
-    else {
-        eprintln!("llvm: clang not found, the IR's text checked only");
-        return;
-    };
+    let Some(clang) = clang() else { return };
     let mut m = Module::new(Options::default());
     m.add(&sample());
     m.add(&vector_sample());
@@ -134,14 +128,24 @@ fn a_profile_gives_the_branch_its_weights_and_the_function_its_entries() {
 }
 
 /// Where clang is found, that it compiles `text` at -O1.
-fn compiles(text: &str) {
-    let Some(clang) = ["clang", "clang-23"]
+/// The clang the tests compile with; a test fails without one, unless `LONGSHOT_NO_CLANG=1` says to pass over what
+/// needs it.
+pub(crate) fn clang() -> Option<&'static str> {
+    let found = ["clang", "clang-23"]
         .into_iter()
-        .find(|c| std::process::Command::new(c).arg("--version").output().is_ok_and(|o| o.status.success()))
-    else {
-        return;
-    };
-    let dir = std::env::temp_dir().join(format!("longshot-lift-llvm-p{}-{}", std::process::id(), text.len()));
+        .find(|c| std::process::Command::new(c).arg("--version").output().is_ok_and(|o| o.status.success()));
+    if found.is_none() && std::env::var("LONGSHOT_NO_CLANG").as_deref() != Ok("1") {
+        panic!("no clang to compile the lifted IR with (LONGSHOT_NO_CLANG=1 passes over these checks)");
+    }
+    found
+}
+
+fn compiles(text: &str) {
+    let Some(clang) = clang() else { return };
+    // (a folder of each call's own: tests run at once)
+    static NEXT: std::sync::atomic::AtomicUsize = std::sync::atomic::AtomicUsize::new(0);
+    let n = NEXT.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+    let dir = std::env::temp_dir().join(format!("longshot-lift-llvm-p{}-{n}", std::process::id()));
     std::fs::create_dir_all(&dir).unwrap();
     let ll = dir.join("t.ll");
     std::fs::write(&ll, text).unwrap();
@@ -296,4 +300,26 @@ fn a_fast_path_branches_around_its_helper_written_once_per_module() {
     let text = counted.finish();
     assert!(text.contains("load i64, ptr @lifter_slow_checks"), "{text}");
     compiles(&text);
+}
+
+#[test]
+fn a_piece_edge_that_polls_polls() {
+    // (a piece whose back edge to its own loop head, in another piece, is a polled piece edge)
+    for poll in [true, false] {
+        let mut f = Function::new(0x8000_1000);
+        f.pieces = Some(mir::Pieces { base: "f_80001000".into(), index: 1 });
+        let b0 = f.start;
+        let x0 = f.push(b0, Op::Get(Loc::X(0)));
+        f.push(b0, Op::Set(Loc::X(1), x0));
+        f.terminate(b0, Term::Jump(Edge::new(Dest::Piece { piece: 2, entry: 0 }, poll)));
+        f.verify().unwrap();
+        let mut m = Module::new(Options::default());
+        m.add(&f);
+        // (the other piece, in the same module in a lift)
+        let text = m.finish() + "declare void @f_80001000.p2(ptr)\n";
+        let polls = text.contains("call void @a64_poll_cur()");
+        assert_eq!(polls, poll, "{text}");
+        assert!(text.contains("musttail call void @f_80001000.p2(ptr %c)"), "{text}");
+        compiles(&text);
+    }
 }

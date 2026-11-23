@@ -141,14 +141,21 @@ fn lifted(img: &Image, p: &Plan, e: &Edits, entry: u64) -> Lifted {
     l
 }
 
-/// Where clang is found, that it compiles `text` at -O2.
-fn compiles(text: &str) {
-    let Some(clang) = ["clang", "clang-23"]
+/// The clang the tests compile and run with; a test fails without one, unless `LONGSHOT_NO_CLANG=1` says to pass over
+/// what needs it.
+fn clang() -> Option<&'static str> {
+    let found = ["clang", "clang-23"]
         .into_iter()
-        .find(|c| std::process::Command::new(c).arg("--version").output().is_ok_and(|o| o.status.success()))
-    else {
-        return;
-    };
+        .find(|c| std::process::Command::new(c).arg("--version").output().is_ok_and(|o| o.status.success()));
+    if found.is_none() && std::env::var("LONGSHOT_NO_CLANG").as_deref() != Ok("1") {
+        panic!("no clang to compile the lifted IR with (LONGSHOT_NO_CLANG=1 passes over these checks)");
+    }
+    found
+}
+
+/// That clang compiles `text` at -O2.
+fn compiles(text: &str) {
+    let Some(clang) = clang() else { return };
     // (a folder of each call's own: tests run at once)
     static NEXT: std::sync::atomic::AtomicUsize = std::sync::atomic::AtomicUsize::new(0);
     let n = NEXT.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
@@ -563,12 +570,7 @@ int main(void) {
 
 #[test]
 fn the_hooks_behave_as_the_old_c_did() {
-    let Some(clang) = ["clang", "clang-23"]
-        .into_iter()
-        .find(|c| std::process::Command::new(c).arg("--version").output().is_ok_and(|o| o.status.success()))
-    else {
-        return;
-    };
+    let Some(clang) = clang() else { return };
     if !(cfg!(target_arch = "x86_64") && cfg!(target_os = "linux")) {
         return;
     }
@@ -697,12 +699,7 @@ fn a_split_function_runs_as_the_whole_one() {
     let decls: String = names.iter().map(|n| format!("void {n}(Ctx *);\n")).collect();
     let table = format!("{decls}static void (*const splits[])(Ctx *) = {{{}}};", names.join(", "));
     let harness = SPLIT_HARNESS.replace("SPLITS", &table);
-    let Some(clang) = ["clang", "clang-23"]
-        .into_iter()
-        .find(|c| std::process::Command::new(c).arg("--version").output().is_ok_and(|o| o.status.success()))
-    else {
-        return;
-    };
+    let Some(clang) = clang() else { return };
     if !(cfg!(target_arch = "x86_64") && cfg!(target_os = "linux")) {
         return;
     }
@@ -930,12 +927,7 @@ fn calls_in_registers_leave_the_state_the_context_s_calls_do() {
     ] {
         assert!(regs.contains(want), "{want} in\n{regs}");
     }
-    let Some(clang) = ["clang", "clang-23"]
-        .into_iter()
-        .find(|c| std::process::Command::new(c).arg("--version").output().is_ok_and(|o| o.status.success()))
-    else {
-        return;
-    };
+    let Some(clang) = clang() else { return };
     if !(cfg!(target_arch = "x86_64") && cfg!(target_os = "linux")) {
         return;
     }

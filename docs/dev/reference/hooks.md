@@ -12,9 +12,10 @@ wrote its line. What is done another way, and why, is [below](#what-is-done-anot
 | Where each is, one file per supported game build | `game/sites/<build id>/locations.toml` |
 | The reader, the resolver and the placement | `builder/crates/sites`, called by the lift (`lift::whole`) after discovery |
 | Each form as mid IR, over the host's ABI | `builder/crates/edits/src/site.rs`, written in by the function builder (`builder/crates/lift`) |
-| Each site's flag byte and callback slot, and the handlers on it | `game/sites.def` (the list), `game/sites.c`, `game/sites.h` |
+| Each site's flag byte and callback slot, and what runs there | `game/sites.def` (the list), the Rust runtime `game/crates/game-sites` (its `build.rs` makes the symbols the lifted code names; `chain` runs a site; [game/DESIGN.md](../../../game/DESIGN.md#site-chains)) |
+| The core's own callbacks, on their sites from the start | `game/crates/oot` (`oot::engine::install`) |
 | The checks | `cargo test -p sites`, `cargo test -p edits`, `cargo test -p lift` (game-free tables and functions), and each feature's own: its callback run behind its hook as the lift lowers it (`tests/sitehooks.py`, `longshot-builder dev site-hooks`: [the builder](builder.md#building-and-checking-the-builder)) |
-| Skip title screen's (`menu.buttonWait`, `menu.buttonWaitNoDecideAnim`: the enter of the sequence nodes that wait for a screen's button, which tell the screen's name; the title's, the file list's and the check's get A, on every user of the skip: the row, `dev.py ab`, the game's test mode) | `game/oot_autoload.c`, `game/oot_sites.c`; how they were found: the table's comment |
+| Skip title screen's (`menu.buttonWait`, `menu.buttonWaitNoDecideAnim`: the enter of the sequence nodes that wait for a screen's button, which tell the screen's name; the title's, the file list's and the check's get A, on every user of the skip: the row, `dev.py ab`, the game's test mode) | the Skip title system mod (`game/mods/skip-title`); how they were found: the table's comment |
 
 The build id is main's 40-digit build id in lower case, as the lift reads it from the image (the supported dump's is
 `e0f3ccfaf50065ae4ea01eb5aeb13b1a45da3348`, `e0f3ccfa` for short). A build with no locations file gets no hooks, and
@@ -218,12 +219,12 @@ its place) is `replace` on the call.
 
 A replaced call: the callback is the call's wrapper ([several handlers](#several-handlers-on-one-site) wrap it in turn). It finds the callee as the guest would: for a `bl`,
 `a64_lookup(hos_site_callee)`, the function the lift calls there (past any PLT stub), which the hook stores on the thread
-before the callback (`game/sites.h`), so the callback names no address of this build's; for a `blr`,
+before the callback (`game_sites::SiteCx::callee`), so the callback names no address of this build's; for a `blr`,
 `a64_icall(c, c->x[<n>])`. It calls it with the context; x30 is already the return address. It may also not call it (the call
 held), or call it and then change what it returned. A `bl` to a function the lift does not call plainly (no entry, or a
 setjmp owner, whose call takes a host setjmp) cannot be replaced: the lift stops.
 
-A callback that names an address of the game's, a global's slot (the time object's, the cloth's clock) or a function, belongs to the one build whose table names its site: `game/oot_sites.c` and `game/oot_wide_sites.c` keep those in
+A callback that names an address of the game's, a global's slot (the time object's, the cloth's clock) or a function, belongs to the one build whose table names its site: `oot::layout` keeps those in
 one block each, named, for build e0f3ccfa. A second build's table brings its own values for them before it can reuse the callbacks. What a
 callback reads elsewhere in the function (a register a loop's head loaded, a stack slot written at the entry) the site
 checks with `guards`, so code that moved them does not resolve.
@@ -237,13 +238,18 @@ loop; a `before` site after a call on an instruction other paths reach (a label)
 
 ### Several handlers on one site
 
-A site has one slot, its own callback: the engine's (`HOS_SITE_ENGINE`), or one set at run time with `hos_site_set`. More
-handlers chain around it with `hos_site_add(name, fn, priority)` (`game/sites.h`), as MixinExtras' wrap handlers do
-where a replacement would shut every other out:
+Everything that runs at a site is one chain (`game_sites::chain`): handlers outermost, then its core: the site's owner
+(the core's callback, installed at start with `chain::install_engine`, or one set at run time with `chain::set_owner`)
+and its subscribers (`chain::subscribe`, in order: the engine first, then the services, then the mods by load order),
+of which one answers. A Rust callback is a `fn(&mut SiteCx) -> i32` (or a shared closure, a mod's, let go after the
+grace below); the host's own C features on sites are `Handler::C`. The C functions below (`hos_site_set`,
+`hos_site_add`, `hos_site_next`, `hos_site_subscribe` ...) stay, over the same runtime, for that C. Handlers chain
+around the core with `chain::add(site, priority, handler)` (`hos_site_add(name, fn, priority)` from C), as MixinExtras'
+wrap handlers do where a replacement would shut every other out:
 
 - they run lowest `priority` first, the earlier added first among equal priorities, and the site's own callback last,
   innermost;
-- each runs the rest with `hos_site_next(c)`, which returns their answer, and returns the site's answer itself. A wrap
+- each runs the rest with `cx.next()` (`hos_site_next(c)` in C), which returns their answer, and returns the site's answer itself. A wrap
   of a call (a `replace` site on a `bl`, whose own callback makes the call) or of a return value does its work before
   and after `hos_site_next`, and a condition (`allow`) is `return ok(c) && hos_site_next(c);`. A handler that does not
   call `hos_site_next` stops the chain there;
@@ -255,13 +261,15 @@ where a replacement would shut every other out:
   a rule's table is freed), at the acquire phase's reclaim: where what the handler used may go.
 
 While no handler is added, nothing changes: the hook calls the site's own callback, and a dormant site costs its flag's
-load and a predicted branch. With handlers, the hook calls the site's dispatcher (`game/sites.c` `run`), one more
-call, and each `hos_site_next` another, and the dispatcher counts the hooks in it. A chain is published whole, so a hook
-that loaded the old one runs the old one, and a replaced chain is kept, never freed. A hook reached inside a handler's
+load and a predicted branch (a C owner sits in the slot itself, a Rust owner behind the site's plain trampoline). With
+handlers or subscribers, the hook calls the site's dispatcher (`chain::dispatch`), one more call, and each `next`
+another, and the dispatcher counts the hooks in it. A chain is published whole, so a hook that loaded the old one runs
+the old one, and a replaced chain is retired with the site's reader count and dropped once that is seen at 0, as a
+table is (below). A hook reached inside a handler's
 call runs its own site's chain, and the first chain goes on after it. The place in a chain is the guest context's, not
 the OS thread's (a fiber resumed on another thread goes on with it), and the chain keeps the replace site's callee across
 a handler's own calls into the game. Only the host changes: the lifted code is the same with or without handlers.
-`tests/test_site_chain.py` checks all of it.
+`game-sites`' tests check it (`cargo test -p game-sites`).
 
 ### Who may change the outcome
 
@@ -270,8 +278,8 @@ with no frame phase around it to hand anything over. There, a site that changes 
 (`branch`, `allow`, `jump`, and `entry` with `can_return`) or what an instruction or a call does (`replace`: the callback
 does the work in its place), is one of two things:
 
-- **an engine feature's**: a `HOS_SITE_ENGINE` line in `game/sites.def`, its callback Longshot's own C, on from the
-  start (Disable camera centering's `jump`, a moving floor's carry's `allow`, the zstd decodes' `can_return`, the heap
+- **an engine feature's**: a `HOS_SITE_ENGINE` line in `game/sites.def`, its callback the core's own, installed at
+  start (`oot::engine::install`); a system mod whose feature sits there sets a rule the callback reads, never the site (Disable camera centering's `jump`, a moving floor's carry's `allow`, the zstd decodes' `can_return`, the heap
   retries' replaced calls); or
 - **an inline data rule** (below): the lifter's own code over a host value, no callback at all.
 
@@ -280,7 +288,8 @@ game's other threads. The reader checks it (`sites::check_site`, with the engine
 `game/sites.def` when it reads a build's table): a site with one of those forms on a worker thread that is
 neither stops the lift, naming the site. Each such site has a `HOS_SITE_OUTCOME(<ident>, "<name>")` line in
 `game/sites.def` too (the lift stops when those lines are not exactly the table's such sites: `sites::apply`), and
-the host refuses it a handler or a callback at run time (`hos_site_add`, `hos_site_set` answer 0). The other forms
+the runtime refuses it an owner, a handler or a subscriber at run time (`SiteError::Outcome`; `hos_site_add`,
+`hos_site_set` answer 0). The other forms
 (`entry` without `can_return`, `return`, `after`, `before`) leave the game's own instructions and branches in place
 (their callbacks may still change the registers the game reads next), and are not checked here; on the `serial` thread
 any form may be any site's.
@@ -300,7 +309,7 @@ template's type instead). Off is a value of 0: one load and a predicted branch.
 A table names a template and its registers, never code. Templates are added to `Rule` (`builder/crates/sites/src/table.rs`)
 and their lowering to `builder/crates/edits/src/site.rs` with their first user.
 
-How the host fills a rule, with no lock on the game's side (`game/sites.h`):
+How the game side fills a rule, with no lock on the game's side (`game_sites::rules`):
 
 - a **value** is one word (`HOS_VALUE(<ident>, "<name>", <type>, <symbol>)`, the symbol the feature already owns): the host
   stores it with one atomic store (`hos_value_set`, or the feature's own store), the hook reads it with one load and sees a
@@ -337,8 +346,9 @@ never be left holding a freed table, and no reader waits for anything.
 
 When it runs: `hos_table_publish` calls it, and the first table ever retired adds it to the acquire phase at order 20 (the
 engine's range, 0 to 99), so a retired table goes within a frame of its last reader leaving. With no table replaced,
-nothing is added to the phase (parity gate 5). Past 256 tables waiting for their readers, a further old table stays
-allocated: a leak, never a free too early.
+nothing is added to the phase (parity gate 5). Publishing the live table again retires nothing. The game side's tables
+are Rust values (`rules::publish`, a `#[repr(C)]` type in the layout the template reads); a table the host's C publishes
+(`hos_table_publish`) is freed with the host's `free`.
 
 The cost is on the readers: two atomic adds on a counter all of the table's readers share. A template that reads a table
 on a path many threads run at once is measured before it lands, and moves to a per-thread scheme if the shared counter
@@ -431,13 +441,14 @@ if (hos_site_on_text_letterStep) hos_site_fn_text_letterStep(c);    /* the state
 3. Check it: `longshot-builder lift --work <work folder>` places every site as a build does and prints a line per site
    saying how it was found, or stops naming what did not resolve ([below](#why-a-build-stops-here)); with every other
    function's key unchanged it lifts only the units the new site touches. Without a lift, `longshot-builder dev sites --image
-   <work folder>/image --tables game` places the sites over the image's own discovery, a line each, and exits 1
+   <work folder>/image --tables host/game` places the sites over the image's own discovery, a line each, and exits 1
    naming any that does not resolve or fit, as the lift would stop.
-4. Give the host its line in `game/sites.def`: `HOS_SITE_ENGINE(<ident>, "<name>", <callback>)` for an engine
-   feature, on from the start; `HOS_SITE(<ident>, "<name>")` for a named hook nothing in the engine uses yet; and
-   `HOS_SITE_OUTCOME(<ident>, "<name>")` as well for a site that changes the outcome on a worker thread. The callback
-   is `int <callback>(Ctx *A64_NOESC c)` (`HosSiteFn`), reads and writes the registers `args` names in `c`, and returns
-   the site's answer (0 where its form takes none).
+4. Give the site its line in `game/sites.def`: `HOS_SITE_ENGINE(<ident>, "<name>", <callback>)` for a core feature
+   (installed at start by `oot::engine::install`); `HOS_SITE(<ident>, "<name>")` for one a service or a mod sets at
+   run time; and `HOS_SITE_OUTCOME(<ident>, "<name>")` as well for a site that changes the outcome on a worker thread.
+   The callback is a `fn(&mut SiteCx) -> i32`: it reads and writes the registers `args` names through `cx.guest()`
+   (by the names in `oot::layout`, never a number), and returns the site's answer (0 where its form takes none). A
+   system mod's handler goes through the API (`hooks.unsafe`).
 5. After a lift, read the hooked function: `gen/edits.txt` names it and what changes it, and its unit's `.ll` holds
    it (a `return` site's wrapper `f_<entry>` and its body `f_1<entry>`). It is lifted code: it stays in your work
    folder, on your PC.
@@ -460,7 +471,7 @@ if (hos_site_on_text_letterStep) hos_site_fn_text_letterStep(c);    /* the state
 - **What builds again**: the site tables of this build and the host's list (`game/sites.def`, whose `HOS_VALUE`
   symbols the lift writes and whose lines it checks) are in the lift's key, and each function's edits in its own key
   ([the builder](builder.md#the-lifts-cache)), so a table changed lifts and compiles only the units of the functions
-  whose sites changed. A change to `game/`'s C alone only compiles the host again.
+  whose sites changed. A change to `host/game/`'s C alone only compiles the host again.
 
 ## ExeFS patch mods
 
@@ -500,6 +511,6 @@ in `builder/crates/edits` rather than as a site of the table:
   its locals.
 - **Boot and a thread's entry** (`host/hos_main.c` `call_guest_args`, `host/hos_thread.c`): they start the game's code on
   a fresh stack, before anything a `game_call` needs exists. Every other call the host makes into the game's functions
-  goes through `game_call` (`host/game_call.h`), or `game_call_more` where it needs x8, its own LR or s0 and s1 back.
-- **The SDK's functions** are hooked by symbol (`edits::entry_hooks`, from `host/`'s and `game/`'s `ENTRY_HOOK_SYM` lines), not by
+  goes through `game_call` (`host/game/game.h`), or `game_call_more` where it needs x8, its own LR or s0 and s1 back.
+- **The SDK's functions** are hooked by symbol (`edits::entry_hooks`, from `host/`'s `ENTRY_HOOK_SYM` lines), not by
   the table: they are found by name in every build.

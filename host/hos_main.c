@@ -44,6 +44,7 @@ const char *hos_version(void);   /* (host/version.c: the one file rust/crates/bu
 #else
 #include <windows.h>   /* (linux: host/posix's) */
 #include <sys/mman.h>
+#include <sys/stat.h>
 #ifdef __linux__
 #include <sys/prctl.h>
 #include <sys/sysinfo.h>
@@ -292,6 +293,34 @@ static int reserve_guest(void) {
    they read as zero again on either kind of mapping */
 int hos_guest_memfd = -1;
 int hos_posix_guest_memfd(void) { return hos_guest_memfd; }
+/* (longshot) the window's range whose pages are image.bin's private mapping, not the memfd's (empty when it was read):
+   the Vulkan back end makes no dma-buf of it and reads no holes there (vk_memory.cpp, vk_texture.cpp) */
+static uint64_t hos_image_mapped_lo, hos_image_mapped_hi;
+int hos_posix_guest_private(uint64_t *lo, uint64_t *hi) {
+    *lo = hos_image_mapped_lo, *hi = hos_image_mapped_hi;
+    return hos_image_mapped_hi > hos_image_mapped_lo;
+}
+/* image.bin mapped over its place in the window, private and copy-on-write: the game starts without reading its
+   100 MB (pages come from the file as they are first touched, and stay shared with the page cache until written).
+   The size, or -1 when it cannot be mapped (then it is read). HOS_IMAGE_MAP=0: read, as before */
+static long long map_image(const char *image) {
+    const char *e = getenv("HOS_IMAGE_MAP");
+    if (e && !env_on("HOS_IMAGE_MAP")) return -1;
+    const int fd = open(image, O_RDONLY | O_CLOEXEC);
+    if (fd < 0) return -1;
+    struct stat st;
+    long long n = -1;
+    if (!fstat(fd, &st) && st.st_size > 0 && (uint64_t)st.st_size <= GUEST_SPACE - IMAGE_BASE && !(IMAGE_BASE & 4095)) {
+        void *at = A64_MEM + IMAGE_BASE;
+        if (mmap(at, (size_t)st.st_size, PROT_READ | PROT_WRITE, MAP_PRIVATE | MAP_FIXED, fd, 0) == at) {
+            n = (long long)st.st_size;
+            hos_image_mapped_lo = IMAGE_BASE;
+            hos_image_mapped_hi = (IMAGE_BASE + (uint64_t)n + 4095) & ~4095ULL;
+        }
+    }
+    close(fd);   /* (the mapping keeps the file: a build that replaces image.bin while the game runs renames over it) */
+    return n;
+}
 int hos_posix_guest_discard(void *p, size_t n) {
     return madvise(p, n, hos_guest_memfd >= 0 ? MADV_REMOVE : MADV_DONTNEED);
 }
@@ -2294,20 +2323,31 @@ static int game_main(int argc, char **argv) {
     }
     size_t n = (size_t)got;
 #else
-    FILE *f = fopen(image, "rb");
-    if (!f) {
+#ifndef _WIN32
+    /* (linux) mapped (map_image); on Windows it is read: a view can go into the reserved window only as a placeholder
+       (MapViewOfFile3), and the window is one reservation committed on first touch (or large pages) */
+    const long long mapped = map_image(image);
+    if (mapped > 0) hos_log("image: %s mapped, %lld bytes, copy-on-write", image, mapped);
+#else
+    const long long mapped = -1;
+#endif
+    size_t n = mapped > 0 ? (size_t)mapped : 0;
+    FILE *f = mapped > 0 ? NULL : fopen(image, "rb");
+    if (mapped <= 0 && !f) {
         fprintf(stderr, "cannot open %s\n", image);
         return 1;
     }
     /* exactly the file's size: a read into "the rest of the guest window" (~4 GB) made Windows commit physical memory
        for ~2 GB of it before the game ran (the whole heap was resident from the start, ~1.3 GB of it never used) */
-    fseek(f, 0, SEEK_END);
-    const long long file_size = _ftelli64(f);
-    fseek(f, 0, SEEK_SET);
-    if (file_size > 0) hos_commit(IMAGE_BASE, (uint64_t)file_size);
-    size_t n = file_size > 0 && (uint64_t)file_size <= GUEST_SPACE - IMAGE_BASE
-                   ? fread(A64_MEM + IMAGE_BASE, 1, (size_t)file_size, f) : 0;
-    fclose(f);
+    if (f) {
+        fseek(f, 0, SEEK_END);
+        const long long file_size = _ftelli64(f);
+        fseek(f, 0, SEEK_SET);
+        if (file_size > 0) hos_commit(IMAGE_BASE, (uint64_t)file_size);
+        n = file_size > 0 && (uint64_t)file_size <= GUEST_SPACE - IMAGE_BASE
+                ? fread(A64_MEM + IMAGE_BASE, 1, (size_t)file_size, f) : 0;
+        fclose(f);
+    }
 #endif
     if (IMAGE_BASE + n != hos_image_end) {
         fprintf(stderr, "%s: %zu bytes, the lifted code expects %#llx: lift and image do not match\n", image, n,

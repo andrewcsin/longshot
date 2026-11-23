@@ -92,21 +92,28 @@ def test_clone(d):
 
 
 def test_stamp_matches_build(d):
-    """A runtime prepares again when its build's shader stamp moved: the files build-compile's generated/shader_stamp.rs
-    stamps (its DIRS and FILES), or that file itself"""
-    src = (ROOT / "builder" / "crates" / "build-compile" / "src" / "generated" / "shader_stamp.rs").read_text(encoding="utf-8")
-    check("shader_stamp.rs stamps eden, sirit and compat", 'const DIRS: [&str; 3] = ["eden", "sirit", "compat"];' in src)
-    check("...and vk_shader.cpp, vk_bank.cpp, vk_state.h",
-          'const FILES: [&str; 3] = ["vk_shader.cpp", "vk_bank.cpp", "vk_state.h"];' in src)
-    for path, prepares in (("gpu/vk/eden/shader_recompiler/ir_opt/texture_pass.cpp", True), ("gpu/vk/sirit/src/a.cpp", True),
-                           ("gpu/vk/compat/longshot_env.h", True), ("gpu/vk/vk_shader.cpp", True),
-                           ("gpu/vk/vk_bank.cpp", True), ("gpu/vk/vk_state.h", True),
-                           ("builder/crates/build-compile/src/generated/shader_stamp.rs", True),
-                           ("gpu/vk/vk_api.h", False), ("gpu/vk/vk_draw.cpp", False), ("gpu/vk/vk_menu.cpp", False),
-                           ("builder/crates/lift/src/lib.rs", False)):
-        check("%s %s the runtime prepare again" % (path, "makes" if prepares else "does not make"),
-              packs.translator_changed([path]) == prepares)
-    check("nothing changed: no prepare", not packs.translator_changed([]))
+    """A runtime prepares again when its build's shader stamp moved: the translator_stamp longshot-builder writes in the
+    game folder's longshot_version.txt (build-driver's build.rs, of build-compile's generated/shader_stamp.rs), compared
+    with the base's: the builder's own key, not a copy of its list of files"""
+    src = (ROOT / "builder" / "crates" / "build-driver" / "src" / "build.rs").read_text(encoding="utf-8")
+    check("the build writes translator_stamp= into longshot_version.txt",
+          'translator_stamp={translator}' in src and '"longshot_version.txt"' in src)
+    base, same, moved, none = d / "stamp-base", d / "stamp-same", d / "stamp-moved", d / "stamp-none"
+    for folder, stamp in ((base, "aa"), (same, "aa"), (moved, "bb")):
+        write(folder / "longshot_version.txt", b"version=x\ncompiler_stamp=cc\ntranslator_stamp=" + stamp.encode() + b"\n")
+    none.mkdir()
+    check("the stamp read", packs.translator_stamp(str(base)) == "aa")
+    check("the same stamp: no prepare", not packs.translator_changed(str(base), str(same)))
+    check("another stamp: the runtime prepares again", packs.translator_changed(str(base), str(moved)))
+    check("a folder without one: prepares again", packs.translator_changed(str(base), str(none)))
+
+
+def test_setting_flags():
+    """dev.py's LONGSHOT_NGX_SDK goes to longshot-builder as --ngx-sdk (its flag; the variable is the builder's for one
+    more release), not when the command line has one already"""
+    check("--ngx-sdk from the environment", packs.setting_flags({"LONGSHOT_NGX_SDK": "/sdk"}) == ["--ngx-sdk", "/sdk"])
+    check("none without it", packs.setting_flags({}) == [] and packs.setting_flags({"LONGSHOT_NGX_SDK": " "}) == [])
+    check("the command line's wins", packs.setting_flags({"LONGSHOT_NGX_SDK": "/sdk"}, ["build", "--ngx-sdk", "/x"]) == [])
 
 
 def test_cache_format(d):
@@ -767,6 +774,7 @@ def argparse_namespace(**kw):
 
 def main():
     test_env_upscalers()
+    test_setting_flags()
     test_route()
     test_built_covers_what_rust_reads()
     test_stamped_objects_match_build()

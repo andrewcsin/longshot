@@ -16,12 +16,12 @@ pub struct Entry {
 }
 
 fn u16_at(data: &[u8], at: usize, big: bool) -> Option<u16> {
-    let b: [u8; 2] = data.get(at..at + 2)?.try_into().ok()?;
+    let b: [u8; 2] = data.get(at..at.checked_add(2)?)?.try_into().ok()?;
     Some(if big { u16::from_be_bytes(b) } else { u16::from_le_bytes(b) })
 }
 
 fn u32_at(data: &[u8], at: usize, big: bool) -> Option<u32> {
-    let b: [u8; 4] = data.get(at..at + 4)?.try_into().ok()?;
+    let b: [u8; 4] = data.get(at..at.checked_add(4)?)?.try_into().ok()?;
     Some(if big { u32::from_be_bytes(b) } else { u32::from_le_bytes(b) })
 }
 

@@ -76,11 +76,11 @@ struct Short;
 type Got<T> = std::result::Result<T, Short>;
 
 fn u16_at(d: &[u8], at: usize) -> Got<u16> {
-    Ok(u16::from_le_bytes(d.get(at..at + 2).ok_or(Short)?.try_into().map_err(|_| Short)?))
+    Ok(u16::from_le_bytes(d.get(at..at.checked_add(2).ok_or(Short)?).ok_or(Short)?.try_into().map_err(|_| Short)?))
 }
 
 fn u32_at(d: &[u8], at: usize) -> Got<u32> {
-    Ok(u32::from_le_bytes(d.get(at..at + 4).ok_or(Short)?.try_into().map_err(|_| Short)?))
+    Ok(u32::from_le_bytes(d.get(at..at.checked_add(4).ok_or(Short)?).ok_or(Short)?.try_into().map_err(|_| Short)?))
 }
 
 fn i32_at(d: &[u8], at: usize) -> Got<i32> {
@@ -88,7 +88,7 @@ fn i32_at(d: &[u8], at: usize) -> Got<i32> {
 }
 
 fn u64_at(d: &[u8], at: usize) -> Got<u64> {
-    Ok(u64::from_le_bytes(d.get(at..at + 8).ok_or(Short)?.try_into().map_err(|_| Short)?))
+    Ok(u64::from_le_bytes(d.get(at..at.checked_add(8).ok_or(Short)?).ok_or(Short)?.try_into().map_err(|_| Short)?))
 }
 
 /// `d[a..b]`, clamped to `d` as Python's slices are.
@@ -147,9 +147,11 @@ fn bnsh_programs(data: &[u8], out: &mut Found) -> Got<()> {
             }
             let stage = u16_at(control, 0x56)?;
             let code = slice(data, code_off, code_off + code_size);
-            stages.push(out.stage((control_off, control_size, code_off, code_size), || {
-                (stage, control.to_vec(), code.to_vec())
-            }));
+            stages.push(
+                out.stage((control_off, control_size, code_off, code_size), || {
+                    (stage, control.to_vec(), code.to_vec())
+                }),
+            );
         }
         if !stages.is_empty() {
             out.programs.push(stages);
@@ -302,7 +304,8 @@ fn ndve_programs(data: &[u8], out: &mut Found) -> Got<()> {
             let first = table + 8 + 8 * blobs.min(16);
             if 0 < n && n < 256 && blobs < 16 && entry >= first && (entry - first) % 16 == 0 && (entry - first) / 16 < n
             {
-                let s = out.stage((c, 0xd8, c + to_code, end), || stage(control, &data[c + to_code..c + to_code + end]));
+                let s =
+                    out.stage((c, 0xd8, c + to_code, end), || stage(control, &data[c + to_code..c + to_code + end]));
                 out.programs.push(vec![s]);
                 break;
             }

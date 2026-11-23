@@ -4,7 +4,7 @@
    Whether the job workers have joined there is not yet proven; background threads (actor create/delete, loading,
    placement) run through it.
 
-   Order numbers: 0..99 the engine's (the hook tables' reclaim 20: host/game/sites.c). host/game/phases.c says how a run
+   Order numbers: 0..99 the engine's (the hook tables' reclaim 20: game/sites.c). game/phases.c says how a run
    and a removal meet. */
 #ifndef LONGSHOT_GAME_PHASES_H
 #define LONGSHOT_GAME_PHASES_H

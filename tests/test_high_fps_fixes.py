@@ -1,5 +1,5 @@
 """Above a 60 fps cap the sound job runs at 60 Hz and the physics solver keeps whole-frame steps (host/oot_high_fps.h, the hook
-sites sound.*, music.* and physics.solverSteps*: host/game/sites.toml, host/oot_sites.c).
+sites sound.*, music.* and physics.solverSteps*: game/sites/sites.toml, host/oot_sites.c).
 
 Sound: under a Frame rate cap above 60 the frame step is the frame's own time (0.5 at 120 fps). The sound manager's job (f_80435300)
 fed steps under 1 left sounds unreleased at area changes until the game's voice budget was full and sounds, then the music,
@@ -594,7 +594,7 @@ class HighFpsTests(unittest.TestCase):
                  site("physics.solverStepsOther", "f_838cfc10", "after", 0x110)]
         compiler = CC
         for x in sites:   # (each site's own flag and slot, holding the one callback)
-            self.assertEqual(engine_fn(x), "hos_site_solver_steps", "%s's host/game/sites.def line calls another callback"
+            self.assertEqual(engine_fn(x), "hos_site_solver_steps", "%s's game/sites.def line calls another callback"
                              % x.name)
             line = sitehooks.line(x)
             code = (SOLVER_SIDE.replace("@CALLBACK@", callback("int hos_site_solver_steps(")).replace("@SLOT@", slot(x))

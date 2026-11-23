@@ -1,8 +1,8 @@
-/* (longshot) The engine's callbacks at the game's hook sites (host/game/sites.toml, host/game/sites.def), where the
+/* (longshot) The engine's callbacks at the game's hook sites (game/sites/sites.toml, game/sites.def), where the
    feature itself lives in another file: each is what the old builder's text patch it replaced put at that place,
    with the answer the site's form reads (docs/dev/reference/hooks.md). */
 #include "hos.h"
-#include "game/sites.h"
+#include "../game/sites.h"
 #include <string.h>
 
 /* ---- build e0f3ccfa's addresses the callbacks read (docs/dev/reference/hooks.md: a callback naming an address belongs to that build) */
@@ -48,7 +48,7 @@ int hos_site_menu_button_wait(Ctx *A64_NOESC c) {
 /* Whether the build running has the two sites, so Skip title screen hears the game's button waits: this build is the one
    the callback's offset is of */
 int hos_oot_button_wait_sites(void) {
-    /* (its table, host/game/sites.toml, has menu.buttonWait and menu.buttonWaitNoDecideAnim, and a lift
+    /* (its table, game/sites/sites.toml, has menu.buttonWait and menu.buttonWaitNoDecideAnim, and a lift
        that cannot place a site of the table stops: builder/crates/sites resolve. So a game of this build has both) */
     return !strcmp(hos_main_build_id, OOT_SITES_BUILD);
 }

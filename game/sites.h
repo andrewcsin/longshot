@@ -1,6 +1,6 @@
 /* (longshot) The hook sites' host side (builder/crates/sites, docs/dev/reference/hooks.md).
 
-   Callback sites: for each site of host/game/sites.def a flag byte and a callback slot, which the hook the lift emits at
+   Callback sites: for each site of game/sites.def a flag byte and a callback slot, which the hook the lift emits at
    the site reads:
 
        if (hos_site_on_<ident>) hos_site_fn_<ident>(c);
@@ -17,7 +17,7 @@
 
    A hook that loaded the old pointer finishes with the old table, so the old one is retired, not freed, and freed only once
    no hook can still hold it. There is no point in the game's frame where no game thread can be inside a hook: the frame
-   phase GAME_PHASE_ACQUIRE (host/game/phases.h) is the main thread's alone, and the game's background threads (actor
+   phase GAME_PHASE_ACQUIRE (game/phases.h) is the main thread's alone, and the game's background threads (actor
    create/delete, loading, placement) run through it, the job workers perhaps too (not proven). So a table counts its readers
    instead: a rule that reads a table enters and leaves it (hos_table_enter / hos_table_leave below, inlined: two atomic
    adds on the table's own counter), and a retired table is freed once its counter has been seen at 0 after it was replaced
@@ -92,7 +92,7 @@ int hos_site_remove_then(int handle, void (*done)(void *user), void *user);
    OS thread goes on with it there) */
 int hos_site_next(Ctx *A64_NOESC c);
 
-/* The sites the host knows, in host/game/sites.def's order: their count, and each one's name (NULL past the end) */
+/* The sites the host knows, in game/sites.def's order: their count, and each one's name (NULL past the end) */
 int hos_site_count(void);
 const char *hos_site_name(int i);
 

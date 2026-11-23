@@ -2,7 +2,7 @@
    layer, and the display's vsync event, signaled at 60 Hz by a host thread. HDR and VRR are reported unsupported,
    so the game takes its SDR path. Frames are paced at the native NVN layer's window acquire (the end of this file). */
 #include "hos.h"
-#include "game/phases.h"   /* (GAME_PHASE_ACQUIRE: run at the window acquire, hos_vi_native_acquire) */
+#include "../game/phases.h"   /* (GAME_PHASE_ACQUIRE: run at the window acquire, hos_vi_native_acquire) */
 #include "../gpu/vk/vk_api.h"   /* (HOS_OPT_HDR_*, HOS_OPT_CAMERA_SPEED: the Insert menu's HDR and Camera speed, answered by the renderer) */
 #define WIN32_LEAN_AND_MEAN
 #include <windows.h>
@@ -237,7 +237,7 @@ int hos_vi_native_interval(Ctx *c, int requested) {
    that behaviour */
 static int64_t shown_at[16];
 static volatile LONG64 shown_count;
-/* (longshot) The frame phase GAME_PHASE_ACQUIRE (host/game/phases.h) runs first, on the game's main thread, once a game frame
+/* (longshot) The frame phase GAME_PHASE_ACQUIRE (game/phases.h) runs first, on the game's main thread, once a game frame
    in every state, with the frame's number (the acquisitions before it). Here because:
    - the main thread acquires a window texture once a frame in play, menus, pause, loading and movies alike, and
      this host code is the first the acquire runs;
@@ -340,7 +340,7 @@ volatile int hos_scene_rgba16f = 0;   /* (the scene buffer RGBA16F, not R11G11B1
                                          Native with the PsychoV35 tone mapper: the temporal upscalers take only
                                          R11G11B10F, so Vanilla keeps it) */
 volatile uint64_t hos_step_probe = 0;   /* (f_80706be0's object, set by the lifted code when the frame-time hook is in this build; its
-                                            +0xd58 is the game clock in 1/60 s: the site frame.stepProbe, host/game/sites.def) */
+                                            +0xd58 is the game clock in 1/60 s: the site frame.stepProbe, game/sites.def) */
 volatile uint32_t hos_frame_seconds_bits = 0;   /* (the frame's seconds as a float's bits for that hook, 0: the game's own step; the
                                                    value frame.seconds the frame.stepDivide and frame.globalStepDivide sites' inline rules read) */
 /* A movie's frame count while the frames' time is given (a Frame rate cap above 60): how many 60ths of a second this update of

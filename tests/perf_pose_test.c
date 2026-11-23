@@ -66,7 +66,7 @@ static char save_map[80];
 static void hos_log(const char *fmt, ...) { (void)fmt; }
 void rx_option_set(int id, int value) { (void)id, (void)value; }
 static int oot_item_count(Ctx *c, const char *name) { (void)c, (void)name; return save_loaded ? 0 : -1; }
-/* (the flags service, host/game/flags.h: Link's age and the map, from what the save says) */
+/* (the flags service, game/flags.h: Link's age and the map, from what the save says) */
 static uint64_t game_flags_mgr(void) { return save_loaded ? 0x3000 : 0; }
 static int game_flag_bool(uint64_t mgr, uint32_t hash, int *value) {
     (void)hash;

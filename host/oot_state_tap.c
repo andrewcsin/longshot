@@ -13,11 +13,11 @@
    A watched Enum is "#" followed by the hash of its value's name. Changed Bool/Int/Enum/UInt flags are keyed by hash;
    the first sample establishes a baseline, at most 32 changes are sent, and more counts any left out.
 
-   The game's flags are read through the flags service (host/game/flags.h: GameDataMgr's typed containers, every read
+   The game's flags are read through the flags service (game/flags.h: GameDataMgr's typed containers, every read
    bounded, the table size capped for lookups and scans alike). */
 #include "hos.h"
 #include "control.h"
-#include "game/flags.h"
+#include "../game/flags.h"
 #include <math.h>
 #include <stdarg.h>
 #include <stdio.h>

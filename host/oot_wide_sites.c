@@ -1,5 +1,5 @@
 /* (longshot) Widescreen and ultrawide for Ocarina of Time 1.1.1: the engine's callbacks at the hook sites wide.* and ui.*
-   (host/game/sites.toml, host/game/sites.def), each after one of the game's instructions.
+   (game/sites/sites.toml, game/sites.def), each after one of the game's instructions.
 
    The game draws a 2560x1440 picture whatever the screen and renders its scene at 1920x1080; its cameras use a 16:9 ratio.
    With these sites the picture takes the window's shape (the height stays the game's, the width grows on an ultrawide
@@ -14,7 +14,7 @@
    constants that file names; the save picture's site is Longshot's own. Each is C after the original instruction instead
    of a replacement of it. The HUD's layout sites are from https://github.com/NotRexed/Hookshot/pull/2843. */
 #include "hos.h"
-#include "game/sites.h"
+#include "../game/sites.h"
 #include <stdlib.h>
 #include <string.h>
 

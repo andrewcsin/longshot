@@ -91,7 +91,7 @@ int heart_pieces_total(int max_life, int containers, int held) {
 }
 
 #ifndef HEART_CONTAINERS_NO_GAME   /* (tests/test_discord_activity.py compiles the readers above alone) */
-#include "game/flags.h"   /* (game_flag_bool64: whether a container was taken) */
+#include "../game/flags.h"   /* (game_flag_bool64: whether a container was taken) */
 
 void hos_log(const char *fmt, ...);
 

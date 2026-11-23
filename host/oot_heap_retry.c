@@ -33,7 +33,7 @@
    the GPU memory and of the CPU buffers) are refused by the heap they name, as a full heap would, so the retry runs (with
    HOS_GPU_ALLOC_RETRY=0: the game's crash, as shipped). */
 #include "hos.h"
-#include "game/game.h"   /* (game_call_more: the heaps' methods called again) */
+#include "game_call.h"   /* (game_call_more: the heaps' methods called again) */
 #ifndef LONGSHOT_ENV_H   /* (env_on: the switches' one rule) */
 #include "../gpu/vk/compat/longshot_env.h"
 #endif

@@ -1,5 +1,5 @@
-/* (longshot) The Insert menu's Text speed and Text size, at the hook site text.letterStep (host/game/sites.toml,
-   host/game/sites.def: the engine's own subscriber, on from the start).
+/* (longshot) The Insert menu's Text speed and Text size, at the hook site text.letterStep (game/sites/sites.toml,
+   game/sites.def: the engine's own subscriber, on from the start).
 
    f_80b1e140 steps a text pane's letter animation, the LetterAnimControl (x19) of the panes with "LetterAnimOn" user data
    (dialogue, Navi, signs). The site is after it loads the pane's letter count (w9, +0x6e); with letters the game goes on to
@@ -15,7 +15,7 @@
    patch ran right after the letter count's test, the site runs right before it, and this tests the count itself (the test
    reads only w9, which nothing here writes). docs/dev/reference/hooks.md. */
 #include "hos.h"
-#include "game/sites.h"
+#include "../game/sites.h"
 #include <string.h>
 
 extern volatile float hos_text_scale;

@@ -16,7 +16,7 @@
    it is also yes when the option's value is not the one it had at the update before: then the game's own branch reads the
    option and applies it, as for a write. The first update only notes the value (the default was applied just before).
 
-   The option is an Enum flag of GameDataMgr, read through the flags service (host/game/flags.h) as the update's own branch
+   The option is an Enum flag of GameDataMgr, read through the flags service (game/flags.h) as the update's own branch
    reads it (0x80a9cd30): GameDataMgr's Enum container, +0x248 (its table at +0x260, probed from hash % its size, +0x26c;
    its entries of 0x38 bytes at +0x258, +0x250 how many), the value's hash at +0x1c. The game takes the first entry for an
    index past the count; the service reads that as no option (the game's answer then stands).
@@ -27,7 +27,7 @@
 #include "../gpu/vk/compat/longshot_env.h"
 #endif
 #include <stdlib.h>
-#include "game/flags.h"
+#include "../game/flags.h"
 
 #define VOICE_OPTION 0xa2dcdc9dU   /* (MurmurHash3 of "OptionData.VoiceLanguage") */
 

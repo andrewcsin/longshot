@@ -1,5 +1,5 @@
 """The temporal upscalers' camera jitter (DLSS, FSR 4, FSR 3.1): its hook sites jitter.viewRows, jitter.viewRowX and
-jitter.viewRowY (host/game/sites.toml) are after the loads of a view's projection where the game fills the
+jitter.viewRowY (game/sites/sites.toml) are after the loads of a view's projection where the game fills the
 views' uniform buffers, and their callbacks (host/oot_sites.c) add the jitter to the loaded registers only (the third
 lane: P[0][2], P[1][2]), never to the game's memory, where the shadow cascades' fit and culling would see it too (#841:
 shadows flickered). The callbacks, with the hooks as the lift lowers them (tests/sitehooks.py: longshot-builder dev

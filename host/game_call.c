@@ -1,4 +1,4 @@
-/* Game services (game.h): calls into the game's functions.
+/* Calling the game's functions (game_call.h).
 
    Before, each tool called the game its own way: hos_main.c's Debug tab looked a function up (a64_lookup), copied the
    context, set the stack and the arguments and called it, and hos_hostcall.c had a hos_call_guest (a64_icall, LR kept)
@@ -6,8 +6,8 @@
    runs only on a thread that holds one of the game's cores (or ran without one since an escape), so a thread that gave
    its core up for a block takes one back first (hos_vcore_back) and gives it up again after (hos_vcore_away), and the
    block around it finds the thread as it left it. */
-#include "../hos.h"
-#include "game.h"
+#include "hos.h"
+#include "game_call.h"
 #include <stddef.h>
 #include <string.h>
 

@@ -107,7 +107,7 @@ static void *hos_guest_range(uint64_t a, uint64_t n) {
     if (allow_large_range) return heap;   /* range-validation-only boundary fixture; never copied */
     return NULL;
 }
-#define HOS_WRITTEN(p, n) ((void)0)   /* (host/hos.h's mark, for host/game/flags.c: nothing reads the marks here) */
+#define HOS_WRITTEN(p, n) ((void)0)   /* (host/hos.h's mark, for game/flags.c: nothing reads the marks here) */
 static void scan_probe(void);
 static unsigned scan_log_count;
 static char scan_log[256];
@@ -544,7 +544,7 @@ def block(text, head):
 def wiring(root, tap, mutation):
     main_c = (root / "host" / "hos_main.c").read_text(encoding="utf-8")
     sites = (root / "host" / "oot_sites.c").read_text(encoding="utf-8")
-    table = (root / "host" / "game" / "sites.toml").read_text(encoding="utf-8")   # (the sites' definitions)
+    table = (root / "game" / "sites" / "sites.toml").read_text(encoding="utf-8")   # (the sites' definitions)
     control = (root / "host" / "control.c").read_text(encoding="utf-8")
     docs = (root / "docs" / "dev" / "developing.md").read_text(encoding="utf-8")
     protocol = (root / "docs" / "dev" / "reference" / "control-bridge.md").read_text(encoding="utf-8")
@@ -565,9 +565,9 @@ def wiring(root, tap, mutation):
         check("`%s`" % name in protocol or '"%s"' % name in protocol, "control protocol does not describe " + name)
 
     defs = dict(re.findall(r"#define (STATE_\w+) (0x[0-9a-fA-F]+)", tap))
-    flags_h = (root / "host" / "game" / "flags.h").read_text(encoding="utf-8")
+    flags_h = (root / "game" / "flags.h").read_text(encoding="utf-8")
     check(re.search(r"#define GAME_FLAGS_SLOT 0x84c9e180ULL\b", flags_h) is not None, "GameDataMgr's slot is not the flags service's")
-    check("0x84c9e180" not in tap and "0x84c9e180" not in main_c, "a copy of GameDataMgr's slot outside host/game/")
+    check("0x84c9e180" not in tap and "0x84c9e180" not in main_c, "a copy of GameDataMgr's slot outside game/")
     check(re.search(r"#define OOT_EVENTMGR_SLOT %sULL\b" % defs["STATE_EVENTMGR_SLOT"], main_c) is not None,
           "EventMgr's slot differs from hos_main.c's")
     check("recomp_load64(c, %sULL)" % defs["STATE_CAMERAS_SLOT"] in block(main_c, "static uint64_t oot_gameplay_view("),
@@ -1201,7 +1201,7 @@ def main():
     args = parser.parse_args()
     root = args.source_root.resolve()
     tap = (root / "host" / "oot_state_tap.c").read_text(encoding="utf-8")
-    flags = (root / "host" / "game" / "flags.c").read_text(encoding="utf-8")
+    flags = (root / "game" / "flags.c").read_text(encoding="utf-8")
     if args.mutate == "hook":
         print("MUTATION: hook (expected source-wiring failure, not a compiled negative)", flush=True)
     wiring(root, tap, args.mutate)
@@ -1214,7 +1214,7 @@ def main():
                    if not line.startswith('#include "hos.h"') and not line.startswith("#include <windows.h>"))
     # (the flags service the sampler reads the game's flags through, ahead of it: its guest reads are the fixture's too)
     flags_body = "".join(line.replace('#include "flags.h"', '#include "game/flags.h"') for line in flags.splitlines(keepends=True)
-                         if not line.startswith('#include "../hos.h"'))
+                         if not line.startswith('#include "hos.h"'))
     check(body.count("budget--;") == 1, "scan slot counter has no unique instrumentation point")
     body = body.replace("budget--;", "budget--; scan_visits++; scan_probe();")
     body = body.replace("static int state_scan(uint64_t mgr, StateChanges *out) {",
@@ -1233,7 +1233,7 @@ def main():
         warnings = ["-Wno-format-truncation"] if "clang" not in Path(args.cc).name else []
         libraries = ["-ladvapi32", "-lm"] if windows else ["-lpthread", "-lm"]
         subprocess.run([args.cc, "-std=c11", "-O2", "-Wall", "-Wextra", "-Werror", "-Wno-missing-field-initializers",
-                        "-D_GNU_SOURCE", "-D_CRT_SECURE_NO_WARNINGS", "-DHOS_CONTROL_NO_GAME", "-I", str(root / "host"), str(src),
+                        "-D_GNU_SOURCE", "-D_CRT_SECURE_NO_WARNINGS", "-DHOS_CONTROL_NO_GAME", "-I", str(root / "host"), "-I", str(root), str(src),
                         str(bridge_src), "-o", str(exe)] + warnings + libraries, check=True)
         address = "longshot-oot-test-%d" % os.getpid() if windows else str(tmp / "control.sock")
         env = dict(os.environ)

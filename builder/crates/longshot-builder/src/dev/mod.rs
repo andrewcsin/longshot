@@ -24,7 +24,7 @@ mod tools_cmd;
 mod words;
 
 const USAGE: &str = "usage: longshot-builder dev discover --image <dir>
-       longshot-builder dev sites --image <dir> --tables <host/game>
+       longshot-builder dev sites --image <dir> --tables <game>
        longshot-builder dev lift (--work <dir> | --image <dir> --gen <dir>) [--repo <dir> | --host <dir> --tables <dir>]
                                  [--exefs <dir> | --npdm <file>] [--entries <file>] [--devirt <file>]
                                  [--profile-generate | --profile <file> [--hot-share F] [--hot-max N]]
@@ -33,7 +33,7 @@ const USAGE: &str = "usage: longshot-builder dev discover --image <dir>
                                  [--cold-unit-cost N] [--jobs N] [--store <dir>] [--force]
                                  [--output json|text]
        longshot-builder dev profile --map <profile_map.txt> --raw <counts> ... [--into <profile>] --out <profile>
-       longshot-builder dev site-hooks --tables <host/game> --build <build id> --out <file.ll>
+       longshot-builder dev site-hooks --tables <game> --build <build id> --out <file.ll>
                                        <name>=<site>[@<pc>[:<callee>]][/<ident>] ...
        longshot-builder dev words --in <file> --pc <hex> --out <file.ll> --list <file> [--seq <file>] [--count-checks]
        longshot-builder dev decode <hex word> ...

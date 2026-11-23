@@ -370,15 +370,15 @@ def check_sites(cc, tmp, extra):
     """The two sites: entries of the button waits' enter in the supported build's table, engine sites calling the one callback,
     which only looks (the function goes on), on every user of the skip (the row, the A/B bench, the game tests: one entry)"""
     sys.path.insert(0, str(ROOT / "tests"))
-    import sitecheck
-    table = {x.name: x for x in sitecheck.load(BUILD)}
-    sites_def = (ROOT / "host" / "game" / "sites.def").read_text(encoding="utf-8")
+    import sitetable as hooks
+    table = {x.name: x for x in hooks.load(BUILD)}
+    sites_def = (ROOT / "game" / "sites.def").read_text(encoding="utf-8")
     for name, function in SITES:
         x = table.get(name)
         if x is None or (x.at, x.function, bool(x.can_return), x.shape) != ("entry", function, False, "event"):
             raise SystemExit("%s is not an event at the entry of %s" % (name, function))
         if '"%s", hos_site_menu_button_wait)' % name not in sites_def or "HOS_SITE_ENGINE(%s," % sitecheck.ident(name) not in sites_def:
-            raise SystemExit("host/game/sites.def: %s is not an engine site calling hos_site_menu_button_wait" % name)
+            raise SystemExit("game/sites.def: %s is not an engine site calling hos_site_menu_button_wait" % name)
         if not x.guards or x.guards[0][0] != 0x24:
             raise SystemExit("%s: the ScreenName loads the callback repeats are not its guard" % name)
     sites_c = (ROOT / "host" / "oot_sites.c").read_text(encoding="utf-8")

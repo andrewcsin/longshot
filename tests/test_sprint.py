@@ -738,7 +738,7 @@ class SprintEngineTests(unittest.TestCase):
 
 
 class SprintSiteTests(unittest.TestCase):
-    """the hook sites sprint.link and sprint.stance (host/game/sites.toml) in place of the text patch"""
+    """the hook sites sprint.link and sprint.stance (game/sites/sites.toml) in place of the text patch"""
 
     def test_sites(self):
         link, stance = sprint_sites()

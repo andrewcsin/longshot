@@ -15,7 +15,7 @@ how the renderer accounts for memory and decides per PC, and the rules the code 
 |---|---|---|
 | The builder | [`builder/`](../../../builder) | `longshot-builder`: reads the dump, lays out the image, lifts each guest function to LLVM IR through its mid IR, compiles and links the game and the renderer, writes the game folder ([the builder](builder.md)) |
 | The host | [`host/`](../../../host) | Horizon OS: threads, SVCs, memory, file system, HID, audio, display, and NVN2 (`nvn_native.c`) |
-| The hook sites | [`host/game/`](../../../host/game) | Where Longshot changes the game's functions, as data the lift reads, and the host's callbacks ([hook sites](hooks.md)) |
+| The hook sites | [`game/`](../../../game) | Where Longshot changes the game's functions, as data the lift reads, and the host's callbacks ([hook sites](hooks.md)) |
 | The renderer | [`gpu/vk/`](../../../gpu/vk) | The Vulkan back end: replays NVN2 command streams, translates shaders, presents, runs upscalers and frame generation |
 | Vendored code | [`third_party/`](../../../third_party), `gpu/vk/eden`, `gpu/vk/sirit` | Eden's SM86 shader recompiler, SDL, ImGui, zstd, libopus, Tracy, the upscaler SDKs' headers. Each part of `third_party/` is checked against its `PROVENANCE.md`; `gpu/vk/eden` and `gpu/vk/sirit` are adapted copies kept in the tree |
 
@@ -84,7 +84,7 @@ changed, and a new builder release reuses the object store ([the builder](builde
 The lifter does not write C and patch it. Each guest function is built as mid IR (`builder/crates/mir`): blocks of typed
 SSA values over the guest state's locations, each instruction's semantics from the Arm ARM (`crates/sem`). Every change
 Longshot makes to a function is an edit of that IR, in Rust data (`crates/edits`): each [hook site](hooks.md)'s form,
-placed by `crates/sites` from `host/game/`'s tables, the supported build's patches, and the host's entry hooks of the
+placed by `crates/sites` from `game/`'s tables, the supported build's patches, and the host's entry hooks of the
 SDK's functions. The function builder writes them in as it builds the function, where it knows each instruction's
 place, so nothing matches lifted text. The passes then share page marks and remove the guest state's dead reads and
 writes, and the LLVM writer syncs the state with the context only where it must: guest memory never aliases the CPU

@@ -1,5 +1,5 @@
 """Run the OoT save-request hook against synthetic requests, without game data: the hook site save.request (the entry of
-f_80bc72d0, which can return: host/game/sites.toml), as the lift lowers it (tests/sitehooks.py), with its callback
+f_80bc72d0, which can return: game/sites/sites.toml), as the lift lowers it (tests/sitehooks.py), with its callback
 (host/oot_sites.c) and host/hos_main.c's hos_oot_trace_save. A request Transition autosave drops returns from the
 function at once with x0 = 0; every other goes on into it, x0 as it was; with the site off, every request goes on.
 

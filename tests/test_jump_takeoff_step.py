@@ -8,7 +8,7 @@ met the slope from the lower hop, landed and took off a second time (2.8 m again
 updates hand the takeoff speed less each step's gravity, which the variable step already moves as at 60. The patches have
 f_80b97d10 hand the speed to the host and f_804f5030 hand it each body's velocity before the set-velocity call; a body handed
 the takeoff speed in the takeoff's own update gets, on its next update, the rest of a 60 fps takeoff step's rise when the
-game asks no vertical speed there. The sites (host/game/sites.toml) are where the text patches they
+game asks no vertical speed there. The sites (game/sites/sites.toml) are where the text patches they
 replaced put their calls: after f_80b97d10's last store of the vector, and before f_804f5030's set-velocity call.
 
 An authored f_80b97d10 (its last store of the vector as the lift writes it) and an authored f_804f5030 (the velocity built

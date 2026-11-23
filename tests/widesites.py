@@ -31,7 +31,7 @@ def preamble():
 def site(name):
     x = {s.name: s for s in load(BUILD)}.get(name)
     check(x is not None and x.at == "after", "the table has no after site %s" % name)
-    check(host_sites().get(x.ident) == name, "host/game/sites.def has no HOS_SITE line for %s" % name)
+    check(hooks.host_sites().get(x.ident) == name, "game/sites.def has no HOS_SITE line for %s" % name)
     return x
 
 

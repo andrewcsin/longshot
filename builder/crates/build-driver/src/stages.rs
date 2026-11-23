@@ -265,7 +265,7 @@ pub fn profiling(root: &Path, g: &crate::GuestProfile) -> lift::whole::Profiling
 pub fn lift_options(ask: &LiftAsk) -> lift::whole::LiftOptions {
     let mut o = lift::whole::LiftOptions::new(&ask.image, &ask.gen_dir);
     o.host = Some(ask.root.join("host"));
-    o.tables = Some(ask.root.join("host").join("game"));
+    o.tables = Some(ask.root.join("game"));
     o.npdm = Some(ask.npdm.clone());
     o.jobs = ask.jobs.max(1);
     o.store = ask.store.clone();

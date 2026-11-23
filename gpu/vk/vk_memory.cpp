@@ -398,15 +398,6 @@ bool import_dma_buf(uint64_t lo, uint64_t hi, Pool& p) {
                  dev.sparse_buffers ? "are several, in a sparse buffer" : "are host-pointer imports (no sparse binding)");
     }
     if (dmabuf_memfd < 0 || (lo & 4095) || (hi & 4095)) return false;
-    // (longshot) the part of the window that is image.bin's private mapping (host/hos_main.c map_image) has none of its
-    // pages in the memfd: a dma-buf of it would be the memfd's zeros, so it is a host-pointer import
-    static uint64_t priv_lo = 0, priv_hi = 0;
-    static const bool priv = [] {
-        typedef int (*PrivateFn)(uint64_t*, uint64_t*);
-        const PrivateFn fn = (PrivateFn)dlsym(RTLD_DEFAULT, "hos_posix_guest_private");
-        return fn && fn(&priv_lo, &priv_hi);
-    }();
-    if (priv && lo < priv_hi && priv_lo < hi) return false;
     if (hi - lo > piece && !dev.sparse_buffers) return false;
     radv_import_headroom(hi - lo);
     if (hi - lo > piece) {

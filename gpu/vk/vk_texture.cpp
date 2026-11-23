@@ -2191,15 +2191,7 @@ bool upload_all_zero(Texture& tex, uint64_t total, const Ranges* dirty, bool wid
         }();
         const uint8_t* base = host->guest_base();
         const uint64_t window = host->guest_size();
-        bool in_window = base && p >= base && (uint64_t)(p - base) <= window && total <= window - (uint64_t)(p - base);
-        // (image.bin's private mapping, host/hos_main.c map_image: its pages are not the memfd's, whose holes there say nothing)
-        static uint64_t priv_lo = 0, priv_hi = 0;
-        static const bool priv = [] {
-            typedef int (*PrivateFn)(uint64_t*, uint64_t*);
-            const PrivateFn fn = (PrivateFn)dlsym(RTLD_DEFAULT, "hos_posix_guest_private");
-            return fn && fn(&priv_lo, &priv_hi);
-        }();
-        if (in_window && priv && (uint64_t)(p - base) < priv_hi && priv_lo < (uint64_t)(p - base) + total) in_window = false;
+        const bool in_window = base && p >= base && (uint64_t)(p - base) <= window && total <= window - (uint64_t)(p - base);
         holes_used = memfd >= 0 && in_window && guest_holes::fd_data_extents(memfd, (uint64_t)(p - base), total, scan);
         if (!holes_used) scan.assign(1, {0, total});
     }

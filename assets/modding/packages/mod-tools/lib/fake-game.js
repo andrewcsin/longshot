@@ -38,7 +38,6 @@ import { ipcProblem } from "./fake-ipc.js";
 import { FakeCamera, FakeInput } from "./fake-input.js";
 import { FakeGfx } from "./fake-gfx.js";
 import { FakeMemory, FakeRomfs, FakeSites, applyMemory } from "./fake-unsafe.js";
-import { FakeNative } from "./fake-native.js";
 import { FakeAudio } from "./fake-audio.js";
 import { importKind } from "./fake-files.js";
 import { jsonModule } from "./json-module.js";
@@ -260,8 +259,6 @@ export class FakeGame {
     this.romfs = new FakeRomfs();
     this._memoryQueue = [];
     this.sites = new FakeSites(this);
-    /** Native source mods (lib/fake-native.js): the functions of the mod's C a test stands in for. */
-    this.native = new FakeNative(this);
     /** The mod's sounds (lib/fake-audio.js): every play recorded (game.audio.plays), the voices playing, its Sound volume. */
     this.audio = new FakeAudio(this);
 

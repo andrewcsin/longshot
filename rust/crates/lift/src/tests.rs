@@ -372,6 +372,24 @@ fn a_jump_site_goes_to_its_target_which_starts_a_block() {
 }
 
 #[test]
+fn whether_an_edit_s_goto_target_is_an_entry_is_in_the_function_s_inputs() {
+    // (the jump site's target, +0x10, past the function's own instructions: whether it is an entry decides its edge,
+    // so the function's key changes with it though none of its own instructions goes there)
+    let img = image(&[ADD_X0_1, ADD_X0_1, RET, RET, RET]);
+    let p = plan(&[(BASE, 3)]);
+    let e = edits_of(
+        &img,
+        &p,
+        vec![site("t.skip", BASE, Point::Jump { pc: BASE + 4, to: BASE + 0x10 }, Hook::Callback, vec![])],
+        &[(BASE, BASE + 0x10)],
+    );
+    let mut q = p.clone();
+    q.entries.insert(BASE + 0x10);
+    let (before, after) = (Program::new(&img, &p, &e).inputs(BASE), Program::new(&img, &q, &e).inputs(BASE));
+    assert_ne!(before, after, "the target's entry status");
+}
+
+#[test]
 fn the_rules_are_inline_with_their_value_read_once() {
     let img = image(&[ADD_X0_1, ADD_X0_1, ADD_X0_1, RET]);
     let p = plan(&[(BASE, 4)]);

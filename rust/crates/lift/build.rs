@@ -6,7 +6,7 @@
 use std::path::{Path, PathBuf};
 
 const CRATES: &[&str] = &["a64", "sem", "mir", "passes", "llvm", "profile", "plan", "image", "lift"];
-/// Single files of other crates: the edits' translation into mid IR. (What the edits are, each site's code and each
+/// Single files of other crates: the edits' translation into mid IR (code.rs: statements and wrappers). (What the edits are, each site's code and each
 /// patch's, is in each function's own key, FunctionEdits::key: one patch changed is not a new lifter.)
 const FILES: &[&str] = &["edits/src/code.rs"];
 

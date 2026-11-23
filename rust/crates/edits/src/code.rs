@@ -393,3 +393,77 @@ impl Cond {
         Cond::Or(Box::new(self), Box::new(o))
     }
 }
+
+/// A function that runs under a wrapper of its name (`f_<entry>`), its own body lifted as [`Wrap::body_symbol`].
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum Wrap {
+    /// The wrapper calls the body, then this code: a `return` site's hooks, after every way out of the body (a
+    /// return, a tail call, an indirect jump all come back to the wrapper).
+    Return(Vec<Stmt>),
+    /// The wrapper calls the host function `host(Ctx *, A64Fn body)`, which calls the body itself.
+    Host {
+        /// The host function.
+        host: String,
+    },
+}
+
+impl Wrap {
+    /// The symbol a wrapped function's body is lifted as: `f_1<entry>`, nine hex digits (no guest function's name).
+    pub fn body_symbol(entry: u64) -> String {
+        format!("f_1{entry:08x}")
+    }
+
+    /// The wrapper of the body `f_1<entry>`, `f_<entry>`, as mid IR.
+    pub fn wrapper(&self, entry: u64) -> mir::Function {
+        let body = Wrap::body_symbol(entry);
+        let mut w = Wrapper { f: mir::Function::new(entry) };
+        w.f.wrapper = true;
+        let b = w.f.start;
+        let end = match self {
+            Wrap::Return(after) => {
+                w.f.push(
+                    b,
+                    mir::Op::HostCall { callee: mir::Callee::Named(body), args: vec![mir::HostArg::Ctx], ret: None },
+                );
+                let Ok(end) = emit(&mut w, b, after);
+                end
+            }
+            Wrap::Host { host } => {
+                w.f.push(
+                    b,
+                    mir::Op::HostCall {
+                        callee: mir::Callee::Named(host.clone()),
+                        args: vec![mir::HostArg::Ctx, mir::HostArg::Function(body)],
+                        ret: None,
+                    },
+                );
+                Some(b)
+            }
+        };
+        if let Some(end) = end {
+            w.f.terminate(end, mir::Term::Return);
+        }
+        w.f
+    }
+}
+
+/// A wrapper's builder: its code has no guest instruction and no goto.
+struct Wrapper {
+    f: mir::Function,
+}
+
+impl Emit for Wrapper {
+    type Error = std::convert::Infallible;
+    fn func(&mut self) -> &mut mir::Function {
+        &mut self.f
+    }
+    fn guest_block(&self) -> u64 {
+        self.f.entry
+    }
+    fn edge(&mut self, to: Target) -> mir::Edge {
+        unreachable!("a wrapper's code goes nowhere but back: {to:?}")
+    }
+    fn insn(&mut self, _: mir::BlockId) -> Result<(), Self::Error> {
+        unreachable!("a wrapper has no instruction of its own")
+    }
+}

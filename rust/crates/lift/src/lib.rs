@@ -98,8 +98,9 @@ impl<'a> Program<'a> {
     }
 
     /// Everything [`Program::lift`] reads to build the function at `entry`, written out: its instructions' addresses
-    /// and words, its labels, its jump tables and devirtualised calls, and of each address its code may go to (a
-    /// branch's, a call's, a table's target, the next instruction) whether that is an entry, the function a call there
+    /// and words, its labels, its jump tables and devirtualised calls, and of each address its code or its edits' code
+    /// may go to (a branch's, a call's, a table's target, the next instruction, an edit's goto or label) whether that
+    /// is an entry, the function a call there
     /// reaches through the PLT, and that function's setjmp return addresses; a PLT stub's record. Two functions with
     /// the same text lift to the same IR, so a function's key is this text's hash, and a change elsewhere in the
     /// program (another function's code, an entry far away) leaves it as it was.
@@ -133,6 +134,10 @@ impl<'a> Program<'a> {
                 }
                 _ => {}
             }
+        }
+        // (and where its edits' code goes, and its labels: an entry there is a tail call)
+        if let Some(e) = self.edits.get(&entry) {
+            targets.extend(e.targets());
         }
         for t in targets {
             let entry = self.plan.entries.contains(&t);

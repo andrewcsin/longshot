@@ -16,7 +16,8 @@
 //! - `FILTERS: &[FilterSpec]`, each `path`, `namespace: Namespace`, `name`, `permission: Permission`, `feature:
 //!   Feature`, `check_draft: fn(&Value, &str) -> ApiResult<Value>` (the draft a filter left, checked as an argument
 //!   is), `readonly: &[&str]` and `claim: Option<&str>`;
-//! - `MODULES: &[ModuleSpec]`, each `name`, `namespace: Option<Namespace>`, `reserved`, `js: Option<(source, path)>`;
+//! - `MODULES: &[ModuleSpec]`, each `name`, `namespace: Option<Namespace>`, `reserved`, `js: Option<(source, path)>`
+//!   (the JavaScript the host ships for it, by its path from the repository's root: `game/modapi/ui/runtime.js`);
 //! - `CONSTANTS: &[ConstantSpec]`, each `namespace`, `name`, `value: ConstValue` (`Text(&str)` or `Record(fn(&dyn
 //!   ApiServices, &mut CallCx) -> ApiResult<Value>)`);
 //! - `Namespace::ALL`, `name()` ("game.flags"), `member()`, `parent()` and `module()`;
@@ -73,8 +74,8 @@ pub(crate) struct ModDesc {
     pub name: &'static str,
     pub ns: Option<usize>,
     pub reserved: bool,
-    /// Made by JavaScript the host ships (crate::modules), evaluated at the first import.
-    pub js: bool,
+    /// Made by JavaScript the host ships (crate::modules), evaluated at the first import: its source and its path.
+    pub js: Option<(&'static str, &'static str)>,
 }
 
 /// A filtered event's filter.
@@ -221,7 +222,7 @@ fn from_bindings() -> Tables {
         .collect();
     let modules = b::MODULES
         .iter()
-        .map(|m| ModDesc { name: m.name, ns: m.namespace.map(ns_index), reserved: m.reserved, js: m.js.is_some() })
+        .map(|m| ModDesc { name: m.name, ns: m.namespace.map(ns_index), reserved: m.reserved, js: m.js })
         .collect();
     let events = b::EVENTS
         .iter()
@@ -295,9 +296,9 @@ pub(crate) mod fake {
             NsDesc { name: "t", member: "t", parent: None, module: "longshot/t" },
         ];
         let modules = vec![
-            ModDesc { name: "longshot", ns: Some(0), reserved: false, js: false },
-            ModDesc { name: "longshot/t", ns: Some(1), reserved: false, js: false },
-            ModDesc { name: "longshot/later", ns: None, reserved: true, js: false },
+            ModDesc { name: "longshot", ns: Some(0), reserved: false, js: None },
+            ModDesc { name: "longshot/t", ns: Some(1), reserved: false, js: None },
+            ModDesc { name: "longshot/later", ns: None, reserved: true, js: None },
         ];
         let fields = |c: ErrorClass| -> &'static [&'static str] {
             match c {

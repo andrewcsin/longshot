@@ -1299,7 +1299,7 @@ fn prelude(m: &ModState) -> Result<(), EngineError> {
     let Ok(f) = cx.eval_global(PRELUDE, "<longshot prelude>", true) else { return Err(failed(m)) };
     let Ok(mods) = cx.new_array() else { return Err(failed(m)) };
     let mut n = 0u32;
-    for md in t.modules.iter().filter(|md| !md.reserved && !md.js) {
+    for md in t.modules.iter().filter(|md| !md.reserved && md.js.is_none()) {
         // (the JavaScript ones freeze themselves)
         let Some(obj) = md.ns.and_then(|i| m.bind.borrow().ns.get(i).cloned()) else { continue };
         if cx.set_index(&mods, n, obj).is_err() {

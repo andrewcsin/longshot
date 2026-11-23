@@ -1,0 +1,161 @@
+//! Which features this game build has (`has()`, a manifest's `requires`): the host's own services always, the game's
+//! by what `oot` found in the build (services.c's `modrt_service_has`, services_game.c's `modrt_game_has`,
+//! services_input.c's `modrt_input_game_has`).
+//!
+//! A feature is matched by its schema name, so a name the schema adds and nothing here knows is absent until a service
+//! says it is there. A namespace's feature is false whenever its members all are; a member's is false whenever its
+//! namespace's is (the generated thunks check the member's alone).
+
+use oot::actors::Features as Actors;
+
+use crate::bindings::{Feature, FeatureKind};
+
+use super::Services;
+
+/// Features that are here, but Preview: built and tested without the game, absent until a game run shows them
+/// (services_game.c kept them false the same way).
+const PREVIEW_ABSENT: [&str; 2] = ["world.ray", "game.textShown"];
+
+fn state_has(bit: u32) -> bool {
+    oot::state::features() & bit == bit
+}
+
+fn player_has(bit: u32) -> bool {
+    oot::player::features() & bit == bit
+}
+
+fn actors_have(f: Actors) -> bool {
+    oot::actors::features().contains(f)
+}
+
+fn scale_has(k: oot::rules::ScaleKind) -> bool {
+    oot::rules::scale_features().contains(&k)
+}
+
+impl Services {
+    /// Whether this game build has the feature (the generated thunks' `has`).
+    #[must_use]
+    pub fn feature(&self, f: Feature) -> bool {
+        self.feature_named(f.name(), f.kind())
+    }
+
+    fn feature_named(&self, name: &str, kind: FeatureKind) -> bool {
+        use oot::state::field as st;
+        if PREVIEW_ABSENT.contains(&name) {
+            return false;
+        }
+        if let Some(own) = host_own(name) {
+            return own;
+        }
+        let items = oot::items::features();
+        let rules = oot::rules::features();
+        match name {
+            "game.flags" | "game.flags.get" | "game.flags.has" | "game.flagChanged" | "game.paused" => true,
+            "game.state" | "game.after" | "game.saveWriting" => state_has(st::MODE),
+            "game.state.timeOfDay" => state_has(st::TIME_OF_DAY),
+            "game.mapLoading" | "game.mapLoaded" => state_has(st::LOADING | st::MAP),
+            "game.flags.set" => oot::locations::Location::flags_setBool.func().is_some(),
+            "game.pause" => state_has(st::MODE) && oot::pause::features() & oot::pause::feature::HOLD != 0,
+            "player" | "player.state" => player_has(oot::player::field::PRESENT),
+            "player.state.position" => player_has(oot::player::field::POS),
+            "player.state.velocity" => player_has(oot::player::field::VEL),
+            "player.state.life" => player_has(oot::player::field::LIFE),
+            "player.state.maxLife" => player_has(oot::player::field::MAX_LIFE),
+            "player.state.rupees" => player_has(oot::player::field::RUPEES),
+            "player.state.maxRupees" => player_has(oot::player::field::WALLET),
+            "player.state.skulltulas" => player_has(oot::player::field::TOKENS),
+            "player.state.heartPieces" => player_has(oot::player::field::PIECES),
+            "player.set" => {
+                use oot::player::field as p;
+                player_has(p::LIFE | p::MAX_LIFE | p::RUPEES)
+            }
+            "player.setPosition" => player_has(oot::player::field::PRESENT) && actors_have(Actors::WRITE_POS),
+            "player.setAge" | "world" | "world.destinations" | "world.travel" | "world.states" | "world.state"
+            | "world.setState" => true,
+            "items" => items.checked || items.granted || items.give || items.held,
+            "items.checked" => items.checked,
+            "items.granted" => items.granted,
+            "items.grant" | "items.pending" | "items.remove" => items.give,
+            "items.held" => items.held,
+            "rules" | "rules.remove" => rules.damage || rules.spawn,
+            "rules.damageTaken" | "rules.damageTaken.add" | "rules.damageDealt" | "rules.damageDealt.add" => rules.damage,
+            "rules.actorLife" | "rules.actorLife.add" => rules.spawn,
+            "rules.skips" | "rules.skips.add" => true,
+            "rules.rewards" | "rules.rewards.add" => oot::rewards::features(),
+            "rules.heals" | "rules.heals.add" => scale_has(oot::rules::ScaleKind::Heal),
+            "rules.falls" | "rules.falls.add" => scale_has(oot::rules::ScaleKind::Fall),
+            "rules.rupees" | "rules.rupees.add" => scale_has(oot::rules::ScaleKind::Rupees),
+            "rules.bottles" | "rules.bottles.add" => oot::rewards::bottles_features(),
+            "rules.prices" | "rules.prices.add" => oot::rewards::prices_features(),
+            "actors" | "actors.list" | "actors.info" | "actors.alive" | "actors.spawned" | "actors.removed"
+            | "actors.lifted" | "actors.thrown" | "actors.dropped" | "actors.lifted.lifter" => actors_have(Actors::LIST),
+            "actors.died" => actors_have(Actors::LIFE),
+            "actors.setLife" => actors_have(Actors::WRITE_LIFE),
+            "actors.damage" => actors_have(Actors::DAMAGE),
+            "actors.setPosition" => actors_have(Actors::WRITE_POS),
+            "actors.setRotation" => actors_have(Actors::WRITE_ROT),
+            "actors.setVelocity" => actors_have(Actors::WRITE_VEL),
+            "actors.setVisible" => actors_have(Actors::WRITE_SHOWN),
+            "actors.light" => actors_have(Actors::LIGHT),
+            "actors.info.target" => actors_have(Actors::LIST | Actors::TARGET),
+            "actors.info.behaviour" => actors_have(Actors::LIST | Actors::BEHAVIOUR),
+            "actors.attach" | "actors.detach" | "actors.attached" => oot::attach::features() && actors_have(Actors::LIST),
+            "actors.answer" => oot::queries::features() != 0 && actors_have(Actors::LIST),
+            "actors.damaged" => actors_have(Actors::LIFE) && rules.damage,
+            "actors.spawn" | "actors.remove" => oot::spawn::features().spawn && actors_have(Actors::LIST),
+            "actors.despawn" => oot::spawn::features().despawn && actors_have(Actors::LIST),
+            "camera" | "camera.state" | "camera.state.fov" | "camera.override" => state_has(st::MODE),
+            "audio.setGroupVolume" | "audio.duck" => self.audio_groups_known(),
+            "net" | "net.connect" | "net.fetch" => host_sys::net::available(),
+            "ipc" | "ipc.connect" => host_sys::net::available(),
+            // (a namespace or a module the lists above do not name: here when one of its members is)
+            _ if matches!(kind, FeatureKind::Namespace | FeatureKind::Module) => {
+                let prefix = format!("{name}.");
+                Feature::ALL
+                    .iter()
+                    .filter(|f| f.name().starts_with(&prefix) && !matches!(f.kind(), FeatureKind::Namespace))
+                    .any(|f| self.feature_named(f.name(), f.kind()))
+            }
+            _ => false,
+        }
+    }
+}
+
+/// The host's own services, in every build: `Some(true)`; `None` for one the game decides.
+fn host_own(name: &str) -> Option<bool> {
+    const OWN: [&str; 21] = [
+        "log", "game", "game.frame", "game.update", "settings", "permissions", "dev", "time", "lifecycle", "mods",
+        "worker", "gfx", "content", "files", "memory", "romfs", "hooks", "storage", "input", "ui", "audio",
+    ];
+    const OWN_PREFIXES: [&str; 16] = [
+        "log.", "settings.", "permissions.", "dev.", "time.", "lifecycle.", "gfx.", "content.", "files.", "memory.",
+        "romfs.", "hooks.", "storage.", "input.", "ui.", "audio.",
+    ];
+    if name == "has" || OWN.contains(&name) {
+        return Some(true);
+    }
+    // (the audio groups depend on the mix: asked of the audio service)
+    if name == "audio.setGroupVolume" || name == "audio.duck" {
+        return None;
+    }
+    // (a saved flag of the content stage: Preview until a run shows a save keeping one)
+    if name == "content.flag.saved" {
+        return Some(false);
+    }
+    OWN_PREFIXES.iter().any(|p| name.starts_with(p)).then_some(true)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn the_hosts_own_services_are_always_here_and_preview_ones_absent() {
+        assert_eq!(host_own("log.info"), Some(true));
+        assert_eq!(host_own("files.textSync"), Some(true));
+        assert_eq!(host_own("content.flag.saved"), Some(false));
+        assert_eq!(host_own("audio.duck"), None);
+        assert_eq!(host_own("actors.list"), None);
+        assert!(PREVIEW_ABSENT.contains(&"world.ray"));
+    }
+}

@@ -154,7 +154,7 @@ static void mouse_look_tick(void) {
     if (fabs(look_x) < 1e-6 && fabs(look_y) < 1e-6) look_x = look_y = 0;
 }
 
-/* (host/oot_menu.c) A drag of the free mouse in the game's own menus (the map, the tapestry): panned as
+/* (game/oot_menu.c) A drag of the free mouse in the game's own menus (the map, the tapestry): panned as
    the camera's mouse is (mouse_look_move, mouse_look_tick: the same sensitivity, least deflection and decay), on the
    left stick (right = 0: the map's and the tapestry's pan) or the right (1: Key Items' stones turned). The pixels it
    moved (y up) come from the game's thread; the read takes them. The camera's 0.03 a count is for raw counts, several
@@ -464,7 +464,7 @@ static int parse_presses(const char *s, int64_t base_ms, int live) {
     return got;
 }
 
-/* the host's own presses and stick (host/oot_menu.c: the game's menus' mouse), below: taken with the script's */
+/* the host's own presses and stick (game/oot_menu.c: the game's menus' mouse), below: taken with the script's */
 static void host_taps(void);
 static void host_stick_read(int32_t stick[4]);
 static void host_drag_read(int32_t stick[4]);   /* (above) */
@@ -496,7 +496,7 @@ static void scripted_input(uint64_t *buttons, uint64_t *taps, int32_t stick[4]) 
     host_drag_read(stick);
 }
 
-/* (host/oot_menu.c) presses from the host, in the script's syntax ("0:A/100"), from now: the game's pause
+/* (game/oot_menu.c) presses from the host, in the script's syntax ("0:A/100"), from now: the game's pause
    menu's clicks. Any thread; the next read takes them */
 static SRWLOCK tap_lock = SRWLOCK_INIT;
 static char tap_text[256];
@@ -549,7 +549,7 @@ static void stick_max(int32_t stick[4], const int32_t v[4]) {
    key_<button>=<key code>,<key code> (Windows key codes, 0 none), <button> one of bind_names. Read once, at the
    first use; what the file leaves out keeps its default. Keys only, after the Switch's buttons (HOS_KEY_*): the left
    stick's and the camera's directions, and Walk; the ocarina's five note controls take a gamepad input too, and so does
-   Sprint (held, or toggled, it sets the game's dash input: host/oot_sprint.c; none by default, the Controls tab's Sprint
+   Sprint (held, or toggled, it sets the game's dash input: game/oot_sprint.c; none by default, the Controls tab's Sprint
    row gives it Shift and the left stick's press, gpu/vk/menu/sprint.cpp apply_sprint_layout).
    A key can be a mouse button (1 2 4 5 6: left, right, middle, 4, 5), which counts
    only while the mouse is captured; 4 and 5 also while one of the game's menus has it (mouse_buttons_arm) ---- */
@@ -1209,7 +1209,7 @@ static uint64_t flight_input;
 static uint64_t free_camera_axes;
 static int free_camera_height;
 static int move_stick_held;   /* (the left stick pushed as the game got it: hos_move_stick_held) */
-static int sprint_now;   /* (Sprint as read_input last read it, SPRINT_KEY | SPRINT_PAD | SPRINT_L3: host/oot_sprint.c's) */
+static int sprint_now;   /* (Sprint as read_input last read it, SPRINT_KEY | SPRINT_PAD | SPRINT_L3: game/oot_sprint.c's) */
 enum { SPRINT_KEY = 1, SPRINT_PAD = 2, SPRINT_L3 = 4 };   /* (L3: the gamepad input held is the left stick's press) */
 
 /* Sprint's gamepad input held at the last read of the pads (pad_raw_now): SPRINT_PAD, and SPRINT_L3 when it is the left
@@ -1227,11 +1227,11 @@ static int pad_sprint_down(void) {
     return down;
 }
 
-/* Sprint itself is host/oot_sprint.c: it sets the game's dash input in Link's flags (the run after a roll) while Sprint
+/* Sprint itself is game/oot_sprint.c: it sets the game's dash input in Link's flags (the run after a roll) while Sprint
    runs, and never touches A. npad_states hands it Sprint's input each read; it hands back the buttons, with LS while a
    press of the left stick that is not Sprint's (a conversation's, which hides the text box) is held. */
 uint64_t hos_sprint_input(uint64_t buttons, int on, int down, int l3, int toggle, int reset, int blocked);
-enum { SPRINT_BLOCKED = 1, SPRINT_AWAY = 2, SPRINT_PAUSE = 4 };   /* (its blocked: host/oot_sprint.c's) */
+enum { SPRINT_BLOCKED = 1, SPRINT_AWAY = 2, SPRINT_PAUSE = 4 };   /* (its blocked: game/oot_sprint.c's) */
 
 uint64_t hos_flight_input(void) {
     return __atomic_load_n(&flight_input, __ATOMIC_RELAXED);
@@ -1421,7 +1421,7 @@ static void read_input(uint64_t *buttons, uint64_t *taps, int32_t stick[4]) {
     input_snapshot_active = 1;
     ReleaseSRWLockShared(&input_bind_lock);
     void hos_mouse_native_stick(int held);
-    void hos_oot_autoload_input(void);   /* (host/oot_autoload.c: the Skip title screen row's presses) */
+    void hos_oot_autoload_input(void);   /* (game/oot_autoload.c: the Skip title screen row's presses) */
     hos_oot_autoload_input();
     /* (longshot) HOS_CONTROL: the control bridge's presses (host/control.c); one that asked to be exclusive keeps the
        player's devices out while it lasts */
@@ -1657,7 +1657,7 @@ static void npad_states(Ctx *c) {
         const int steered = abs(stick[0]) > 4096 || abs(stick[1]) > 4096;
         __atomic_store_n(&move_stick_held, steered, __ATOMIC_RELAXED);
         /* Sprint (the Controls page's line; the Controls tab's Sprint row on gives it Shift and the left stick's press):
-           host/oot_sprint.c, the game's dash input while Sprint's key or button is held, or from a press to the next with
+           game/oot_sprint.c, the game's dash input while Sprint's key or button is held, or from a press to the next with
            its Toggle (the Controls page, on by default). The Toggle's sprint is Link's state's to end, not the buttons'
            toggles': opening Insert or the game's pause and the focus lost hold it as it is (away), and only the row turned
            off or the bindings laid out again end it here. The row off (the default): its key and button do nothing */

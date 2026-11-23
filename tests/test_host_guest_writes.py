@@ -100,9 +100,9 @@ ALLOWED = {
         (["memcpy(gw(at, sizeof mark), mark, sizeof mark)"],
          "16 bytes in a command buffer's control memory, which NVN keeps for the CPU: the GPU reads command memory, not control memory"),
     ],
-    "host/oot_high_fps.c": [(["memcpy(GP(controller + 0x3c), target, sizeof target)"],
+    "game/oot_high_fps.c": [(["memcpy(GP(controller + 0x3c), target, sizeof target)"],
                             "Link's driven body's target, three floats of the game's controller object")],
-    "host/oot_menu.c": [(["memcpy(to, key, n + 1)"], "an item's key, into the menu screen's own string buffer")],
+    "game/oot_menu.c": [(["memcpy(to, key, n + 1)"], "an item's key, into the menu screen's own string buffer")],
     "host/prompts.c": [
         (["memcpy(q, b + 8, (size_t)n - 8)"],
          "the font file's bytes, which the game's own (lifted, marked) code rasterizes: the GPU reads the glyphs it draws, not the font"),

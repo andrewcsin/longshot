@@ -1,4 +1,4 @@
-/* (longshot) The pieces of heart Link has found, for the Discord status ({heart_pieces}: host/discord_activity.c).
+/* (longshot) The pieces of heart Link has found, for the Discord status ({heart_pieces}: game/discord_activity.c).
 
    The game keeps the pieces Link holds, 0 to 3 (four make a heart: host/hos_main.c counts them in his pouch), and nothing
    that counts the ones he found. The total comes from his hearts instead: he starts with 3, each boss heart container he
@@ -9,7 +9,7 @@
    (exact, and it counts every piece, some of which the map's own heart icons do not mark). Each of the eight dungeons with
    a boss places one container, an Obj_Heart_Container actor in its map file
    (romfs Banc/<dungeon>/<dungeon>_Static.bcett.byml.zs), and the game data keeps whether Link took it in a Bool64bitKey
-   flag named by the actor's 64-bit placement id (host/oot_state_tap.c reads it). The ids are read from the player's own
+   flag named by the actor's 64-bit placement id (game/oot_state_tap.c reads it). The ids are read from the player's own
    RomFS at the first use, not written here: the map files are zstd frames made with the dictionary bcett.byml.zsdic of
    Pack/ZsDic.pack.zs (host/zs.c finds it by the frame's dictionary id), a BYML inside. Checked on a save at the Water Temple: five containers taken (Deku Tree to Fire), 9 hearts and 1 piece held,
    so 5 found, the pieces its map marks plus one it does not. */
@@ -91,7 +91,7 @@ int heart_pieces_total(int max_life, int containers, int held) {
 }
 
 #ifndef HEART_CONTAINERS_NO_GAME   /* (tests/test_discord_activity.py compiles the readers above alone) */
-#include "../game/flags.h"   /* (game_flag_bool64: whether a container was taken) */
+#include "flags.h"   /* (game_flag_bool64: whether a container was taken) */
 
 void hos_log(const char *fmt, ...);
 

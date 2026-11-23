@@ -34,7 +34,7 @@ typedef struct MkwVkMonitor {
     int flags;                /* HOS_MONITOR_* */
 } MkwVkMonitor;
 enum { HOS_OPT_CHEAT_HEARTS = 32, HOS_OPT_CHEAT_FLIGHT, HOS_OPT_CHEAT_ACTION, HOS_OPT_CHEAT_CAMERA, HOS_OPT_CHEAT_SPEED };
-/* (longshot) the Gameplay tab's Text size (host/oot_text_size.c): 0 the game's, 1 110%, 2 125%, 3 150%, 4 175% */
+/* (longshot) the Gameplay tab's Text size (game/oot_text_size.c): 0 the game's, 1 110%, 2 125%, 3 150%, 4 175% */
 enum { HOS_OPT_TEXT_SIZE = 10 };
 /* (longshot) the Motion page's rows (host/pad_sdl.c reads them, vk_replay.cpp's option answers them): Motion controls on
    or off, the horizontal's and the vertical's sensitivity in percent, each turned around, and the deadzone (0 to 2) */
@@ -51,8 +51,8 @@ enum { HOS_OPT_VOLUME = 27, HOS_OPT_MUTE_BACKGROUND };
 enum { HOS_OPT_WALK_MODE = 49, HOS_OPT_WALK_SPEED };
 /* (longshot) the Insert menu's HDR set to Native (host/nn_vi.c QueryDisplayHdrStatus and QueryDisplayHdrPaperWhite): whether
    the game is told its display is HDR10 (the swapchain is one), and the peak and paper white it is told, in nits */
-/* (HOS_OPT_DISCORD, 43: the Insert menu's Discord status row, host/discord_rpc.c: 1 on; HOS_OPT_SKIP_TITLE, 44: its Skip
-   title screen row, host/oot_autoload.c: 1 on) */
+/* (HOS_OPT_DISCORD, 43: the Insert menu's Discord status row, game/discord_rpc.c: 1 on; HOS_OPT_SKIP_TITLE, 44: its Skip
+   title screen row, game/oot_autoload.c: 1 on) */
 enum { HOS_OPT_HDR_NATIVE = 40, HOS_OPT_HDR_PEAK, HOS_OPT_HDR_WHITE, HOS_OPT_DISCORD, HOS_OPT_SKIP_TITLE };
 /* (HOS_OPT_DISABLE_CAMERA_CENTERING, 45: Controls' movement-follow yaw, host/mouse_native.c: 0 stock, 1 disabled) */
 enum { HOS_OPT_DISABLE_CAMERA_CENTERING = 45 };
@@ -79,15 +79,15 @@ enum { HOS_OPT_FPS_CAP = 53 };
 enum { HOS_OPT_HOLD_TOGGLE = 54 };
 /* Audio output: 0 Auto, 1 Stereo, 2 5.1, 3 Mono. Only Mono averages final stereo output live. */
 enum { HOS_OPT_AUDIO_OUTPUT = 57 };
-/* (HOS_OPT_SPRINT, 97: the Controls tab's Sprint row, host/oot_sprint.c: 1 on, 0 Sprint's key and button do
+/* (HOS_OPT_SPRINT, 97: the Controls tab's Sprint row, game/oot_sprint.c: 1 on, 0 Sprint's key and button do
    nothing) */
 enum { HOS_OPT_SPRINT = 97 };
 /* (HOS_OPT_SPRINT_TOGGLE, 98: the Controls page's Toggle for Sprint, toggle_sprint=: 1, a press of Sprint's key or button
-   turns it on and the next or Link's state turns it off (host/oot_sprint.c); 0, the default: Sprint while held) */
+   turns it on and the next or Link's state turns it off (game/oot_sprint.c); 0, the default: Sprint while held) */
 enum { HOS_OPT_SPRINT_TOGGLE = 98 };
 /* Damage taken: 0 Half, 1 Normal (unchanged), 2 Double, 3 Quadruple. */
 enum { HOS_OPT_DAMAGE_TAKEN = 55 };
-/* (HOS_OPT_SHADOW_RES, 56: Graphics' Shadow resolution, host/oot_shadow.c: the sun's cascades as drawn, its Auto resolved
+/* (HOS_OPT_SHADOW_RES, 56: Graphics' Shadow resolution, game/oot_shadow.c: the sun's cascades as drawn, its Auto resolved
    (gpu/vk/vk_menu.cpp menu_shadow_res), 0 the game's 1600, 1 2200, 2 3072, read each frame. The existing option callback:
    no new member.) */
 enum { HOS_OPT_SHADOW_RES = 56 };
@@ -111,7 +111,7 @@ enum { HOS_OPT_VIBRATION = 63 };
 enum { HOS_OPT_VIBRATION_STATUS = 64 };
 /* (HOS_OPT_NATIVE_ZSTD, 65: an unset HOS_NATIVE_ZSTD on this GPU, host/hos_zstd.c: 1 or 2; 0 until the device is made) */
 enum { HOS_OPT_NATIVE_ZSTD = 65 };
-/* (HOS_OPT_HUD_LAYOUT, 71: Graphics' HUD layout, host/hos_wide_ui.c reads it at each present by its number: on a screen
+/* (HOS_OPT_HUD_LAYOUT, 71: Graphics' HUD layout, game/hos_wide_ui.c reads it at each present by its number: on a screen
    that is not 16:9, 0 the HUD's corners at the screen's edges, 1 the HUD in the middle 16:9 as before #95 (on a narrower
    screen fitted to its width, as the menus). HOS_WIDE_UI, when set, stands over it. The existing option callback: no new
    member. 62 to 70, 80, 88 and 90 are taken by open pull requests.) */
@@ -123,7 +123,7 @@ enum { HOS_HUD_DEFAULT_PLACEMENT = 16 | (16 << 6) | (100 << 12) };
    its voice coils only, as before. host/pad_sdl.c reads it by its number each poll. The existing option callback: no new
    member. 93: 62 to 70, 80, 88 and 90 are taken by open pull requests */
 enum { HOS_OPT_DS_HD_HAPTICS = 93 };
-/* (HOS_OPT_WIDE_MENUS, 102: Graphics' Ultrawide menus, host/hos_wide_ui.c reads it at each present by its number: 3 is Extended,
+/* (HOS_OPT_WIDE_MENUS, 102: Graphics' Ultrawide menus, game/hos_wide_ui.c reads it at each present by its number: 3 is Extended,
    the menus at their 16:9 size with their side panes at the screen's edges. The existing option callback: no new member.) */
 enum { HOS_OPT_WIDE_MENUS = 102, HOS_WIDE_MENUS_EXTENDED = 3 };
 /* (longshot) the Controller speaker page (host/pad_speaker.c), a block of its own from 140 (the numbers below are taken by
@@ -179,7 +179,7 @@ enum { HOS_PROMPTS_LIVE_TEXTURES = 1, HOS_PROMPTS_LIVE_LAYOUTS = 2, HOS_PROMPTS_
    key is held, the movement keys tilt the left stick less: host/nn_hid.c walk_held). The ocarina's five note controls
    take a gamepad input too, and share it: a note's key can be some other control's key at once, host/nn_hid.c has_pad.
    The HUD shortcut (keys and gamepad inputs, its own: host/nn_hid.c hud_pad_mask). Then Sprint, keys and gamepad inputs,
-   which sets the game's dash input in Link's flags (host/oot_sprint.c: the game's run after a roll) */
+   which sets the game's dash input in Link's flags (game/oot_sprint.c: the game's run after a roll) */
 enum { HOS_KEY_MOVE_UP = HOS_SW_N, HOS_KEY_MOVE_DOWN, HOS_KEY_MOVE_LEFT, HOS_KEY_MOVE_RIGHT, HOS_KEY_CAM_UP,
        HOS_KEY_CAM_DOWN, HOS_KEY_CAM_LEFT, HOS_KEY_CAM_RIGHT, HOS_KEY_OC_NOTE_L, HOS_KEY_OC_NOTE_R,
        HOS_KEY_OC_NOTE_A, HOS_KEY_OC_NOTE_Y, HOS_KEY_OC_NOTE_X, HOS_KEY_WALK, HOS_KEY_TOGGLE_HUD, HOS_KEY_SPRINT, HOS_KEY_N };
@@ -285,7 +285,7 @@ typedef struct MkwVkHost {
     /* (longshot) the controller face of the button prompts the game was given at its start (host/prompts.c): HOS_PROMPT_*;
        -1 none (the game's own icons), or not chosen yet */
     int (*prompt_face)(void);
-    /* (longshot) ultrawide's menus (host/oot_wide_sites.c WIDE_KEEP_*): keep_mask sets which of those screens keep the whole picture
+    /* (longshot) ultrawide's menus (game/oot_wide_sites.c WIDE_KEEP_*): keep_mask sets which of those screens keep the whole picture
        (a bit each; HOS_WIDE_KEEP=<hex> over it); returns the margin of the middle 16:9 at either side, a fraction of the
        picture's width (0: the picture is 16:9) */
     float (*wide_menus)(uint32_t keep_mask);
@@ -374,7 +374,7 @@ typedef struct MkwVkHost {
        its warm-up), 0 the switch's normal value, 1 the A/B's, 2 or 3 those sides in a transition (a flip inside the frame,
        or less than 0.3 s before its end), which scripts/perf.py ab leaves out */
     int (*ab_frame)(int64_t from_ns, int64_t to_ns);
-    /* (version 35: 24 is the audio outputs, 25 the microphone test, 26 the performance summary, 27 the frame trace, 28 the renderer's out of memory note, 29 the monitors, 30 the performance sample's tracking, 31 the renderer's quick invalidate, 32 the rumble test, 33 the NFC tags, 34 the A/B within one run) the Mods tab (host/mods.c, host/cheats.c). mod_info: mod i in the list's order, 0 past the end
+    /* (version 35: 24 is the audio outputs, 25 the microphone test, 26 the performance summary, 27 the frame trace, 28 the renderer's out of memory note, 29 the monitors, 30 the performance sample's tracking, 31 the renderer's quick invalidate, 32 the rumble test, 33 the NFC tags, 34 the A/B within one run) the Mods tab (host/mods.c, game/cheats.c). mod_info: mod i in the list's order, 0 past the end
        (name: its folder; detail: what it has; note: what of it is not used and why, "" none); mod_edit: op 0 off, 1 on, 2 up a
        place, 3 down a place, kept at once and applied at the next start; mods_changed: 0 while the order and the switches are
        the start's, else a number for them (the restart question). cheat_info: cheat i of the mods that were on at the start,

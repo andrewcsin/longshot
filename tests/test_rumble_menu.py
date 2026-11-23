@@ -245,7 +245,7 @@ def option_ids():
         raise SystemExit("vk_replay.cpp: an option id is read twice: %s" % sorted(ids))
     if not re.search(r"\bid == 9 \? opts\.rumble\b", table):
         raise SystemExit("vk_replay.cpp: option 9 is not the menu's Vibration strength")
-    base = int(re.search(r"#define OOT_CHEAT_ITEM_BASE (\d+)", read("gpu", "vk", "oot_cheat_items.h")).group(1))
+    base = int(re.search(r"#define OOT_CHEAT_ITEM_BASE (\d+)", read("game", "oot_cheat_items.h")).group(1))
     if any(i >= base for i in ids):
         raise SystemExit("vk_replay.cpp: an option id is among the cheat items'")
     users = []

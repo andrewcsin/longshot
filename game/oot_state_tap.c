@@ -17,7 +17,7 @@
    bounded, the table size capped for lookups and scans alike). */
 #include "hos.h"
 #include "control.h"
-#include "../game/flags.h"
+#include "flags.h"
 #include <math.h>
 #include <stdarg.h>
 #include <stdio.h>

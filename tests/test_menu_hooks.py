@@ -1,6 +1,6 @@
-"""The game's menus' mouse (host/oot_menu.c) and the button prompts changed while the game runs (host/prompts.c) hook five
+"""The game's menus' mouse (game/oot_menu.c) and the button prompts changed while the game runs (host/prompts.c) hook five
 functions of the lifted game at their entries, hook sites of the supported build's table (game/sites/sites.toml, with
-host/oot_sites.c's callbacks), as the text patches they replaced put each call first:
+game/oot_sites.c's callbacks), as the text patches they replaced put each call first:
 
 - menu.focus, a menu screen's handler of a pane getting the focus (f_802ed660): hos_oot_menu_focus with the screen, the pane
   and the caller's return address;

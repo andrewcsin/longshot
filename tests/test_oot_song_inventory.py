@@ -31,7 +31,7 @@ FIXTURE = r'''
 #include <cstring>
 #include <map>
 #include <string>
-#include "gpu/vk/oot_cheat_items.h"
+#include "game/oot_cheat_items.h"
 #define CHECK(x) do { if (!(x)) { std::fprintf(stderr, "FAIL:%d %s\n", __LINE__, #x); std::exit(1); } } while (0)
 struct Ctx { uint64_t x[32]{}; };
 static std::map<std::string, int> pouch;

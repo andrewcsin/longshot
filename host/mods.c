@@ -1,7 +1,7 @@
 /* Mods, in the layout emulators use, so RomFS mods made for them work as they are:
      <mods>/<name>/romfs/...          files that replace (or add to) the game's RomFS
      <mods>/<name>/exefs/*.ips        ExeFS patches (IPS, IPS32, IPSwitch .pchtxt) for the game's code
-     <mods>/<name>/cheats/<id>.txt    Atmosphere cheats (host/cheats.c), <id> the first 8 bytes of the code's build id
+     <mods>/<name>/cheats/<id>.txt    Atmosphere cheats (game/cheats.c), <id> the first 8 bytes of the code's build id
    <mods> is the "mods" folder beside the executable, or HOS_MODS=<dir>. A mod may sit deeper, as emulators keep them
    (<mods>/contents/<title id>/<name>/romfs): any folder holding a romfs, exefs or cheats folder is a mod. Folders whose names
    start with '-' or '_' are left out (off).

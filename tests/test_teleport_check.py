@@ -1,4 +1,4 @@
-"""The debug teleport sends a dropped request once more (host/oot_teleport_check.h, host/hos_main.c oot_teleport_followup).
+"""The debug teleport sends a dropped request once more (game/oot_teleport_check.h, host/hos_main.c oot_teleport_followup).
 
 A request sent in the first frames after a save has loaded was answered 0 and then dropped by the game: nothing reserved, no
 event, Link where he was; the control bridge's `teleport --arrive` timed out, in about one scripted start in four. The
@@ -171,14 +171,14 @@ def main():
     if "oot_teleport_followup(c, actor);" not in src:
         print("FAIL: the player's update gives the follow-up Link's actor, to send the request with")
         ok = False
-    if not (ROOT / "host" / "oot_teleport_check.h").is_file():
-        print("FAIL: no host/oot_teleport_check.h")
+    if not (ROOT / "game" / "oot_teleport_check.h").is_file():
+        print("FAIL: no game/oot_teleport_check.h")
         return 1
     with tempfile.TemporaryDirectory() as tmp:
         for name, text in (("decision", FIXTURE), ("sequence", sequence)):
             c, exe = Path(tmp) / (name + ".c"), Path(tmp) / (name + ".exe")
             c.write_text(text, encoding="utf-8")
-            subprocess.run([a.cc, "-std=c11", "-Wall", "-Wextra", "-Werror", "-I", str(ROOT / "host"), str(c), "-o", str(exe)],
+            subprocess.run([a.cc, "-std=c11", "-Wall", "-Wextra", "-Werror", "-I", str(ROOT / "host"), "-I", str(ROOT / "game"), str(c), "-o", str(exe)],
                            check=True)
             r = subprocess.run([str(exe)], capture_output=True, text=True)
             print(r.stdout, end="")

@@ -9,7 +9,7 @@
 
    The game's 2D layouts keep their panes in an array (the layout's +0x100, 0xb0 bytes each). f_8154cab0 makes a pane's
    final 3x4 transform (+0x28, the translation at +0x4c) from its own position, scale and rotation and its parent's
-   transform, only when the pane is marked for it (dirty bit 6, f_8154caa0). The hook sites ui.* call in here (host/oot_wide_sites.c):
+   transform, only when the pane is marked for it (dirty bit 6, f_8154caa0). The hook sites ui.* call in here (game/oot_wide_sites.c):
 
    - hos_wide_ui_parent: the parent f_8154cab0 multiplies by (0 for none), on the thread that is making the transform
    - hos_wide_ui_placed: the transform just stored. A layout's root pane is noted (its kind, by its layout's name), and
@@ -62,7 +62,7 @@ static const float CROSS = 0.25f;           /* (a pane with less than this share
 static const float SIZE_CAP = 960.0f;       /* (wider panes count by their origin only: glows, hit boxes, backdrops) */
 static const float PAGE_STRIDE = 4280.0f;   /* (the pause menu's pages along their strips) */
 
-volatile uint32_t hos_wide_ui_force;   /* (read by the hook site ui.paneDirty in f_8154caa0, host/oot_wide_sites.c) */
+volatile uint32_t hos_wide_ui_force;   /* (read by the hook site ui.paneDirty in f_8154caa0, game/oot_wide_sites.c) */
 static volatile int ui_on, ui_custom;
 uint32_t hos_gameplay_hud_hidden;
 static int hud_minimap_placement = HOS_HUD_DEFAULT_PLACEMENT;
@@ -243,7 +243,7 @@ static int live_map_anchor(const Node *n) {
 static const char *const WORLD_LAYOUTS[] = {"PlayerStatus3D_00", "Pointer_00", "BalloonMessage_00"};
 static const char *const PAGE_LAYOUTS[] = {"PaCollectMenu_00", "PaItemMenu_00", "PaEquipmentMenu_00"};
 static const char *const CANVAS_LAYOUTS[] = {"PaSystemMenu_00"};
-/* (layouts of screens the hook site wide.hud keeps whole (host/oot_wide_sites.c): their canvas already spans the screen, so nothing in
+/* (layouts of screens the hook site wide.hud keeps whole (game/oot_wide_sites.c): their canvas already spans the screen, so nothing in
    them moves or widens. The item wheel's background picture widened to 5160 units mapped its capture over 3840 / 5160
    of the screen, black at the sides) */
 static const char *const WHOLE_LAYOUTS[] = {"ShortCutBG_00", "EventFade_00"};

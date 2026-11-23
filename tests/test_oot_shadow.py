@@ -1,6 +1,6 @@
 """Game-free Shadow resolution hook: the site, the sun's object only, raise-only, live changes, menu wiring.
 
-Compile the actual host helper (host/oot_shadow.c) with the hook site shadow.cascadeSize's callback (host/oot_sites.c) and
+Compile the actual host helper (game/oot_shadow.c) with the hook site shadow.cascadeSize's callback (game/oot_sites.c) and
 its hook as the lift lowers it (tests/sitehooks.py), against an authored shadow object.
 No dump, lifted code or game assets are needed.
 
@@ -144,7 +144,7 @@ def main():
     result = unittest.TextTestRunner().run(unittest.defaultTestLoader.loadTestsFromTestCase(InstallTests))
     if not result.wasSuccessful():
         raise SystemExit(1)
-    host = (ROOT / "host/oot_shadow.c").read_text(encoding="utf-8")
+    host = (ROOT / "game/oot_shadow.c").read_text(encoding="utf-8")
     body = "".join(line for line in host.splitlines(keepends=True) if not line.startswith("#include"))
     with tempfile.TemporaryDirectory(prefix="oot-shadow-") as temporary:
         source = Path(temporary) / "fixture.c"

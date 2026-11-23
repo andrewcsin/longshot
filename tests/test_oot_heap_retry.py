@@ -1,10 +1,10 @@
-"""The OptimizeChangeBank thread's allocations are tried again when their heap is full (host/oot_heap_retry.c, the hook sites heap.*).
+"""The OptimizeChangeBank thread's allocations are tried again when their heap is full (game/oot_heap_retry.c, the hook sites heap.*).
 
 Issue 1697 (thread OptimizeChangeBanc writes guest 0x8 a few frames after loading a save), TomShafford/Hookshot's crash at
 backflip + attack, issue 2437 (the same thread writes guest 0x20, lr 0x8044f684, crossing Gerudo Valley's bridge) and the
 crash reports that end with a buffer made in the parent and a crash at the build's next allocation: a model's CPU
 buffer, one of its 0x238-byte objects, that object's buffers or f_80443000's blocks (a heap's tryAlloc) or its GPU memory
-(f_80522050) came back null from a full heap and the game wrote through it. Builds host/oot_heap_retry.c, as it is,
+(f_80522050) came back null from a full heap and the game wrote through it. Builds game/oot_heap_retry.c, as it is,
 over a guest memory of its own with made-up sead heaps (name, size, parent, a vtable with tryAlloc and getFreeSize) and
 a stand-in for the game's f_80522050, then checks:
 
@@ -22,7 +22,7 @@ a stand-in for the game's f_80522050, then checks:
   heap without calling it (nothing leaks), and the retry makes them; <gpu>,<cpu>,<objects>: each kind its own count;
   HOS_GPU_ALLOC_TEST_FILL=<n>[,<place>]: the first n heaps at the place (the object's when none is named) are emptied
   through their own tryAlloc, once each, and never the parent a build was handed;
-- the eleven places are hook sites (game/sites/sites.toml, host/oot_sites.c's callbacks: nine replace sites, the two reads
+- the eleven places are hook sites (game/sites/sites.toml, game/oot_sites.c's callbacks: nine replace sites, the two reads
   before sites): built as the lift lowers them (tests/sitehooks.py) and, side by side, as the text patch they replaced had
   them (OLD_*, nx2/oot_patches.py on main), over stand-ins that log each call to the host and the game: the same calls
   with the same arguments (the heaps' holder read where each function keeps it) and the same registers, with the test
@@ -54,13 +54,13 @@ import sitehooks  # noqa: E402
 
 # (the calls as the lift writes them, and as the text patch had them on main)
 GPU_CALL = "c->x[30] = %#xULL; f_80522050(c);"
-OLD_GPU = "c->x[30] = %#xULL; hos_oot_gpu_alloc(c, f_80522050);   /* (nx2/oot_patches.py: host/oot_heap_retry.c) */"
+OLD_GPU = "c->x[30] = %#xULL; hos_oot_gpu_alloc(c, f_80522050);   /* (nx2/oot_patches.py: game/oot_heap_retry.c) */"
 CPU_CALL = "{ uint64_t _t = c->x[8]; c->x[30] = %#xULL; A64_ICALL(c, _t); }\n"
-OLD_CPU = ("{ const uint64_t _hh = c->x[0], _hn = c->x[1], _ha = c->x[2], _ho = %s;   /* (nx2/oot_patches.py: host/oot_heap_retry.c) */\n"
+OLD_CPU = ("{ const uint64_t _hh = c->x[0], _hn = c->x[1], _ha = c->x[2], _ho = %s;   /* (nx2/oot_patches.py: game/oot_heap_retry.c) */\n"
            "  if (hos_oot_heap_test_enabled && hos_oot_heap_refuse(c, _hh, _ho, %#xULL)) c->x[0] = 0;\n"
            "  else { uint64_t _t = c->x[8]; c->x[30] = %#xULL; A64_ICALL(c, _t); }\n"
            "  if (!c->x[0]) hos_oot_heap_retry(c, _hh, _hn, _ha, %#xULL, _ho); }\n")
-OLD_REST = ("    hos_oot_heap_rest_%s(c, recomp_load64(c, c->x[31] + 56));   /* (nx2/oot_patches.py: host/oot_heap_retry.c) */\n"
+OLD_REST = ("    hos_oot_heap_rest_%s(c, recomp_load64(c, c->x[31] + 56));   /* (nx2/oot_patches.py: game/oot_heap_retry.c) */\n"
             + CPU_CALL)
 SP56, SP0 = "recomp_load64(c, c->x[31] + 56)", "recomp_load64(c, c->x[31] + 0)"
 # (name, function, its address, the site's offset, its kind, the holder as main's patch read it)
@@ -684,7 +684,7 @@ def main():
         (tmp / "hos.h").write_text(HOS_H, encoding="utf-8")
         (tmp / "game_call.h").write_text(GAME_H, encoding="utf-8")
         (tmp / "fixture.c").write_text(FIXTURE, encoding="utf-8")
-        (tmp / "oot_heap_retry.c").write_text((ROOT / "host" / "oot_heap_retry.c").read_text(encoding="utf-8"),
+        (tmp / "oot_heap_retry.c").write_text((ROOT / "game" / "oot_heap_retry.c").read_text(encoding="utf-8"),
                                               encoding="utf-8")
         exe = tmp / ("fixture.exe" if os.name == "nt" else "fixture")
         subprocess.run([cc, "-std=gnu11", "-O1", "-include", ENV_ON_H, "-Wall", "-Wextra", "-Werror", "-I", str(tmp), str(tmp / "fixture.c"),

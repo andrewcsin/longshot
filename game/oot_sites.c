@@ -2,7 +2,7 @@
    feature itself lives in another file: each is what the old builder's text patch it replaced put at that place,
    with the answer the site's form reads (docs/dev/reference/hooks.md). */
 #include "hos.h"
-#include "../game/sites.h"
+#include "sites.h"
 #include <string.h>
 
 /* ---- build e0f3ccfa's addresses the callbacks read (docs/dev/reference/hooks.md: a callback naming an address belongs to that build) */
@@ -26,7 +26,7 @@ int hos_site_opening_timeline(Ctx *A64_NOESC c) { return hos_oot_opening(c, 1); 
 /* opening.skipQuery (entry, can_return): non-zero answers the query (x0 set by hos_oot_opening) */
 int hos_site_opening_skip_query(Ctx *A64_NOESC c) { return hos_oot_opening(c, 2); }
 
-int hos_oot_autoload_watching(void);   /* (host/oot_autoload.c: Skip title screen waits for the title) */
+int hos_oot_autoload_watching(void);   /* (game/oot_autoload.c: Skip title screen waits for the title) */
 void hos_oot_autoload_wait(const char *screen);
 
 /* menu.buttonWait and menu.buttonWaitNoDecideAnim (entry): a sequence node starts waiting for a press of a screen's button
@@ -83,7 +83,7 @@ int hos_site_mouse_camera(Ctx *A64_NOESC c) {
     return 0;
 }
 
-void hos_oot_menu_focus(Ctx *c, uint64_t screen, uint64_t pane, uint64_t lr);   /* (host/oot_menu.c: the menus' mouse) */
+void hos_oot_menu_focus(Ctx *c, uint64_t screen, uint64_t pane, uint64_t lr);   /* (game/oot_menu.c: the menus' mouse) */
 void hos_oot_menu_tick(Ctx *c, uint64_t screen);
 
 /* menu.focus (entry): the screen, the pane and the caller's return address, before the handler runs */
@@ -129,7 +129,7 @@ int hos_site_zstd_stream(Ctx *A64_NOESC c) { return hos_zstd_stream(c); }
 /* zstd.frames (entry, can_return): the same for the whole-buffer decode */
 int hos_site_zstd_frames(Ctx *A64_NOESC c) { return hos_zstd_frames(c); }
 
-int hos_oot_cloth_solve(uint32_t step_bits);   /* (host/oot_high_fps.c: HOS_FPS_CLOTH_60) */
+int hos_oot_cloth_solve(uint32_t step_bits);   /* (game/oot_high_fps.c: HOS_FPS_CLOTH_60) */
 
 /* cloth.solve (entry, can_return): the game's frame step (the float f_83b6ea90 writes at 0x84d61fc8) to the gate; a frame it
    holds returns at once with the job's own result, 0 */
@@ -155,7 +155,7 @@ int hos_site_scene_format(Ctx *A64_NOESC c) {
     return 0;
 }
 
-uint32_t hos_oot_damage(uint32_t old, uint32_t next, uint32_t hit);   /* (host/oot_damage.c) */
+uint32_t hos_oot_damage(uint32_t old, uint32_t next, uint32_t hit);   /* (game/oot_damage.c) */
 int hos_oot_is_player(Ctx *c, uint64_t actor);   /* (host/hos_main.c) */
 
 /* A life write that lowers the player's own life (x19 the actor, x13 its life field: the pointer at +7184, plus 8) takes the
@@ -223,7 +223,7 @@ int hos_site_speed_per_second(Ctx *A64_NOESC c) {
     return 0;
 }
 
-int hos_oot_horse_whole_step(uint32_t step_bits, uint64_t slot);   /* (host/oot_high_fps.c) */
+int hos_oot_horse_whole_step(uint32_t step_bits, uint64_t slot);   /* (game/oot_high_fps.c) */
 
 /* horse.jumpStep (branch, before the b.pl past the slow-motion branch): taken when the step is the whole frame's. The slot is
    the guest address of the pointer to the game's time object (its +0x10 the frame's step), as the patches named it */
@@ -231,13 +231,13 @@ int hos_site_horse_jump_step(Ctx *A64_NOESC c) {
     return hos_oot_horse_whole_step((uint32_t)c->vreg[10][0], OOT_TIME_SLOT);
 }
 
-int hos_oot_tex_compact_due(void);   /* (host/oot_tex_compact.c) */
+int hos_oot_tex_compact_due(void);   /* (game/oot_tex_compact.c) */
 
 /* texture.compactAsk (branch, before tbz w8, #1 past the ask): taken (no ask) when the flag is set but the host says not now;
    with the flag clear the tbz's own test takes it, and the host is not asked, as the patch's || had it */
 int hos_site_tex_compact_ask(Ctx *A64_NOESC c) { return ((c->x[8] >> 1) & 1) && !hos_oot_tex_compact_due(); }
 
-uint32_t hos_oot_solver_steps(uint32_t game, uint32_t scaled_bits, uint32_t per_frame_bits);   /* (host/oot_high_fps.c) */
+uint32_t hos_oot_solver_steps(uint32_t game, uint32_t scaled_bits, uint32_t per_frame_bits);   /* (game/oot_high_fps.c) */
 
 /* physics.solverSteps and physics.solverStepsOther (after fcvtzs w1, s0): w1 the host's count, the game's at a cap of 60 */
 int hos_site_solver_steps(Ctx *A64_NOESC c) {
@@ -245,7 +245,7 @@ int hos_site_solver_steps(Ctx *A64_NOESC c) {
     return 0;
 }
 
-int hos_oot_sound_gate(Ctx *c, uint32_t phase, uint64_t slot);   /* (host/oot_high_fps.c: the sound job at 60 Hz) */
+int hos_oot_sound_gate(Ctx *c, uint32_t phase, uint64_t slot);   /* (game/oot_high_fps.c: the sound job at 60 Hz) */
 uint32_t hos_oot_sound_step(uint32_t step_bits);
 uint32_t hos_oot_sound_seconds(uint32_t seconds_bits, uint32_t step_bits);
 void hos_oot_bgm_begin(void);
@@ -283,7 +283,7 @@ int hos_site_music_change_flags(Ctx *A64_NOESC c) {
     return 0;
 }
 
-void hos_oot_drive_target(uint64_t controller, uint64_t body, uint64_t slot);   /* (host/oot_high_fps.c) */
+void hos_oot_drive_target(uint64_t controller, uint64_t body, uint64_t slot);   /* (game/oot_high_fps.c) */
 
 /* physics.driveTarget (after ldr x23, [x20, #0xf0]): the controller and its body, before the target is read; the slot is the
    guest address of the pointer to the game's time object */
@@ -298,7 +298,7 @@ int hos_site_drive_target_other(Ctx *A64_NOESC c) {
     return 0;
 }
 
-uint32_t hos_oot_cloth_seconds(uint32_t seconds_bits, uint32_t step_bits);   /* (host/oot_high_fps.c) */
+uint32_t hos_oot_cloth_seconds(uint32_t seconds_bits, uint32_t step_bits);   /* (game/oot_high_fps.c) */
 
 /* cloth.time (after ldr d0, [x22, #8]): its low half the host's time, by the game's frame step (the float at 0x84d61fc8); the
    high half as loaded */
@@ -357,7 +357,7 @@ int hos_site_camera_follow_yaw(Ctx *A64_NOESC c) {
     return 1;
 }
 
-int hos_oot_floor_carry_slow(uint32_t inv_dt_bits, uint64_t slot);   /* (host/oot_high_fps.c) */
+int hos_oot_floor_carry_slow(uint32_t inv_dt_bits, uint64_t slot);   /* (game/oot_high_fps.c) */
 
 /* physics.floorCarry and the two after it (allow, the b.gt to the tenth): asked only when the game's own test holds; the slot is
    the guest address of the pointer to the game's time object */
@@ -365,7 +365,7 @@ int hos_site_floor_carry(Ctx *A64_NOESC c) {
     return hos_oot_floor_carry_slow((uint32_t)c->vreg[0][0], OOT_TIME_SLOT);
 }
 
-void hos_oot_voice_option(Ctx *A64_NOESC c, A64Fn game);   /* (host/oot_voice.c) */
+void hos_oot_voice_option(Ctx *A64_NOESC c, A64Fn game);   /* (game/oot_voice.c) */
 
 /* options.voiceWritten (replace bl f_80a9d1c0, x30 set): the host's wrapper, given the game's function */
 int hos_site_voice_written(Ctx *A64_NOESC c) {
@@ -373,7 +373,7 @@ int hos_site_voice_written(Ctx *A64_NOESC c) {
     return 0;
 }
 
-void hos_oot_gpu_alloc(Ctx *A64_NOESC c, A64Fn game);   /* (host/oot_heap_retry.c) */
+void hos_oot_gpu_alloc(Ctx *A64_NOESC c, A64Fn game);   /* (game/oot_heap_retry.c) */
 extern int hos_oot_heap_test_enabled;
 int hos_oot_heap_refuse(Ctx *c, uint64_t heap, uint64_t holder, uint64_t lr);
 void hos_oot_heap_retry(Ctx *c, uint64_t heap, uint64_t size, uint64_t align, uint64_t lr, uint64_t holder);
@@ -427,7 +427,7 @@ int hos_site_heap_rest_end(Ctx *A64_NOESC c) {
     return 0;
 }
 
-uint64_t hos_oot_song_cue(uint32_t site, uint64_t game);   /* (host/oot_high_fps.c) */
+uint64_t hos_oot_song_cue(uint32_t site, uint64_t game);   /* (game/oot_high_fps.c) */
 
 /* song.noteCue (before the instruction after f_832b2af0's call of f_832b7b50): the flag through the host, as site 0 */
 int hos_site_song_cue_played(Ctx *A64_NOESC c) {
@@ -544,7 +544,7 @@ int hos_site_turn_rate_upper(Ctx *A64_NOESC c) {
     return 0;
 }
 
-int hos_oot_barrier_on(void);   /* (host/oot_barrier.c) */
+int hos_oot_barrier_on(void);   /* (game/oot_barrier.c) */
 int hos_oot_barrier_wait(uint64_t p, uint32_t off1, uint32_t seen1, uint32_t off2, uint32_t seen2, uint32_t full);
 void hos_oot_barrier_wake(uint64_t p);
 
@@ -646,7 +646,7 @@ int hos_site_fixed_scale_flags(Ctx *A64_NOESC c) {
     return 0;
 }
 
-uint64_t hos_oot_ocb_pick(Ctx *c, uint64_t mgr, uint64_t chosen);   /* (host/oot_ocb_hold.c: HOS_OCB_HOLD_MS) */
+uint64_t hos_oot_ocb_pick(Ctx *c, uint64_t mgr, uint64_t chosen);   /* (game/oot_ocb_hold.c: HOS_OCB_HOLD_MS) */
 
 /* preload.choice (before the update's test of its choice, tbnz w21, #31): x21 = the unit the update goes on with, the
    held neighbour while another choice has not lasted the hold (the game's own with HOS_OCB_HOLD_MS=0); x19 the manager */
@@ -655,7 +655,7 @@ int hos_site_preload_choice(Ctx *A64_NOESC c) {
     return 0;
 }
 
-void hos_sprint_link(Ctx *c);     /* (host/oot_sprint.c: Sprint) */
+void hos_sprint_link(Ctx *c);     /* (game/oot_sprint.c: Sprint) */
 void hos_sprint_stance(Ctx *c);
 
 /* sprint.link (after Link's movement update loads his input flags into x10; x19 Link): the dash input ORed in while Sprint
@@ -671,7 +671,7 @@ int hos_site_sprint_stance(Ctx *A64_NOESC c) {
     return 0;
 }
 
-void hos_oot_jump_speed(uint64_t vec);   /* (host/oot_high_fps.c: a jump's takeoff above 60 fps) */
+void hos_oot_jump_speed(uint64_t vec);   /* (game/oot_high_fps.c: a jump's takeoff above 60 fps) */
 void hos_oot_takeoff_velocity(uint64_t object, uint64_t velocity, uint64_t slot);
 
 /* jump.takeoffSpeed (after f_80b97d10's last store of the takeoff speed to the vector at x19): the speed kept */
@@ -686,9 +686,9 @@ int hos_site_jump_takeoff_velocity(Ctx *A64_NOESC c) {
     return 0;
 }
 
-void hos_oot_fov(Ctx *c, uint64_t camera);           /* (host/oot_fov.c: the gameplay field of view) */
-void hos_oot_shadow(Ctx *c, uint64_t shadow);        /* (host/oot_shadow.c: the sun's shadow resolution) */
-void hos_shadow_fit_basis(Ctx *c, uint64_t cascade); /* (host/oot_shadow_fit.c: steady sun shadows) */
+void hos_oot_fov(Ctx *c, uint64_t camera);           /* (game/oot_fov.c: the gameplay field of view) */
+void hos_oot_shadow(Ctx *c, uint64_t shadow);        /* (game/oot_shadow.c: the sun's shadow resolution) */
+void hos_shadow_fit_basis(Ctx *c, uint64_t cascade); /* (game/oot_shadow_fit.c: steady sun shadows) */
 int hos_shadow_fit_box(Ctx *c, uint64_t cascade, float b[4]);
 
 /* camera.lens (after the camera update loads its vertical angle into s0; x19 the camera) */

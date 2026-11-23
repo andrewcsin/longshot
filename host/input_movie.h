@@ -7,7 +7,7 @@
    - host/nn_hid.c's GetSixAxisSensorStates: the motion readings (the gyroscope) the game is given;
    - host/mouse_native.c's hos_mouse_camera, the player camera's update: the native mouse camera, which turns the camera's
      own angles by the mouse's motion, not by a stick;
-   - host/oot_menu.c: the mouse in the game's menus, which hands a button the focus (or the Items page its item) by calling
+   - game/oot_menu.c: the mouse in the game's menus, which hands a button the focus (or the Items page its item) by calling
      the game, where it points.
    Whichever device made it, a replay gives the game the same state at the same point.
 
@@ -403,7 +403,7 @@ typedef struct {
     char why[128];   /* (why the last playback started at run time ended before its start: "" none) */
 } HosInputMovieStatus;
 
-/* (a clock for the host's own decisions by time (host/oot_ocb_hold.c's hold, host/oot_tex_compact.c's gap): the wall clock,
+/* (a clock for the host's own decisions by time (game/oot_ocb_hold.c's hold, game/oot_tex_compact.c's gap): the wall clock,
    or while a recording is recorded or played the game clock's time (1/60 s a frame), so a decision lands on the same frame
    of the replay as of the recording; kept going on from where it was when it changes from one to the other. One a caller,
    under the caller's lock: host/input_movie.c hos_input_movie_time) */

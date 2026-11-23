@@ -1,7 +1,7 @@
 /* (longshot) Discord Rich Presence: "Playing Longshot" with the time played in the player's Discord status, through the local
    IPC of a Discord client running on this PC, and the place Link is while he is in a map ("Kakariko Village"; the title
    and the start say "Longshot" and the release instead). What it says is the player's to change in longshot_options.ini
-   (host/discord_activity.c). Nothing leaves the machine but the activity itself, and nothing is sent while the Insert
+   (game/discord_activity.c). Nothing leaves the machine but the activity itself, and nothing is sent while the Insert
    menu's "Discord status" row is off (on by default; it does nothing without a Discord client running).
 
    Discord shows the *application's* name above the status ("Playing <name>") and its art: the status needs a Discord application
@@ -150,7 +150,7 @@ static int valid_app_id(const char *s) {
     return 1;
 }
 /* the application id: HOS_DISCORD_APP_ID, then longshot_options.ini's discord_app_id=, then the default; and the status's
-   texts, its discord_*= lines (host/discord_activity.c) */
+   texts, its discord_*= lines (game/discord_activity.c) */
 static DiscordSettings settings;
 static void read_app_id(char *out, size_t cap) {
     snprintf(out, cap, "%s", LONGSHOT_DISCORD_APP_ID_DEFAULT);
@@ -231,7 +231,7 @@ static Ipc connect_client(const char *app_id) {
     }
     return IPC_NONE;
 }
-/* the activity (host/discord_activity.c): in a map the place Link is, elsewhere "Longshot" and the release; the start of
+/* the activity (game/discord_activity.c): in a map the place Link is, elsewhere "Longshot" and the release; the start of
    play for the elapsed time; the application's art. json is the activity with nonce 0, for telling a change */
 static void activity_now(unsigned nonce, long long started, char *json, size_t cap) {
     char version[64], build[64], commit[64], release[64], map[96] = "", area[128] = "";

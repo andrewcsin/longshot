@@ -18,7 +18,7 @@ MODULE_HINTS(hn_wide_menus, 0, "The menus stretched over the whole screen, as be
              "The menus in the middle 16:9; beside them, what the game draws there, out of focus.",
              "The menus in the middle 16:9; black beside them.",
              "The menus at their 16:9 size, what sits at their sides moved out to the screen's edges.")
-/// (the HUD layout row, HOS_OPT_HUD_LAYOUT: host/hos_wide_ui.c places the HUD by it at each present, #1133)
+/// (the HUD layout row, HOS_OPT_HUD_LAYOUT: game/hos_wide_ui.c places the HUD by it at each present, #1133)
 std::atomic<int> hud_layout{0};
 std::atomic<int> hud_health{HOS_HUD_DEFAULT_PLACEMENT};
 std::atomic<int> hud_buttons{HOS_HUD_DEFAULT_PLACEMENT};

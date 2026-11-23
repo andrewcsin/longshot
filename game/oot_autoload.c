@@ -15,7 +15,7 @@
      (SystemLoadList_00, open on the newest save), and then its check (SystemSaveLoad_00), whose Yes ends in the game's own
      load of that save.
      Each wait is a sequence node, and the sites menu.buttonWait and menu.buttonWaitNoDecideAnim (game/sites/sites.toml,
-     host/oot_sites.c) tell its screen as it begins. On those three screens alone A is pressed, 300 ms after the wait
+     game/oot_sites.c) tell its screen as it begins. On those three screens alone A is pressed, 300 ms after the wait
      begins (its screen's opening), again every 600 ms for the first 4 and every 2 s after, until the next wait begins; a
      wait on any other screen gets nothing, and a screen waiting a 4th time (a press that leads back) ends the presses.
      Once the check has had its A and a load begins after it (Sequence_IsLoadingBanc, host/hos_main.c hos_oot_loading:
@@ -52,7 +52,7 @@ extern int rx_option(int id, int otherwise);   /* (host/rx_backend.c) */
 extern int hos_oot_player_seen(void);   /* (host/hos_main.c) */
 extern int hos_oot_loading(void);       /* (host/hos_main.c: the game is loading a map) */
 extern void hos_hid_tap(const char *presses);   /* (host/nn_hid.c) */
-extern int hos_oot_button_wait_sites(void);   /* (host/oot_sites.c: this build has menu.buttonWait's two sites) */
+extern int hos_oot_button_wait_sites(void);   /* (game/oot_sites.c: this build has menu.buttonWait's two sites) */
 extern volatile int64_t hos_present_count;   /* (host/display.c: the game's presents, the log's frame) */
 
 /* (the timed path: the wait before the first press, the gap between presses, and when to give up: the intro and title take

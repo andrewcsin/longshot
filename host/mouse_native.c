@@ -121,7 +121,7 @@ void hos_mouse_native_free(int free) { InterlockedExchange(&game_free, free ? 1 
    mouse both turn the camera instead of undoing each other. */
 void hos_mouse_native_stick(int held) { InterlockedExchange(&stick_held, held ? 1 : 0); }
 
-/* f_80644c80's entry (the site camera.update, through host/oot_sites.c): cam is the player camera, the game's thread.
+/* f_80644c80's entry (the site camera.update, through game/oot_sites.c): cam is the player camera, the game's thread.
    (longshot, issue 1113) An input recording takes each update's decisions down (HOS_INPUT_RECORD: whether the mouse camera was
    on, whether the game left the camera free, whether a stick turned it, and the degrees the mouse turned it by), and a
    replay gives them back at the same update (HOS_INPUT_PLAY) in place of the mouse, the menu's row and the window's

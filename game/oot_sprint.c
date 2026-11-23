@@ -1,7 +1,7 @@
 /* (longshot) Sprint (the Controls tab's Sprint row, the Controls page's Sprint line and its Toggle; host/nn_hid.c reads
    them): Link sprints while his input flags hold the dash input (bit 4 of the word at *(Link +0x50)), the flag the game sets
    itself for the run that follows a roll. Two places load those flags (the hook sites sprint.link
-   and sprint.stance, host/oot_sites.c): Link's movement update, f_804caa80 at 0x804ce798, for the sprint's start and keep tests, and the
+   and sprint.stance, game/oot_sites.c): Link's movement update, f_804caa80 at 0x804ce798, for the sprint's start and keep tests, and the
    stance and camera update, f_80c225d0 at 0x80c27f3c. Right after each load they call hos_sprint_link and
    hos_sprint_stance below, which OR the bit in while Sprint is on, so the game's own sprint runs: its speed, animation,
    camera and every rule that ends it. A is never touched: the player's own A (a roll, talking, opening, picking up) is
@@ -52,7 +52,7 @@ enum { SPRINT_BLOCKED = 1, SPRINT_AWAY = 2, SPRINT_PAUSE = 4 };   /* (hos_sprint
    WAIT_STOP_FRAMES more end the sprint): held against a wall, or with a stick resting a little off its centre, Walk never
    becomes Wait. A run is 4.5 (child) to 5.3, a walk at the Walk key's 45% about 2. A U-turn stands Link still in Walk for
    about 6 frames before he runs back: a turn keeps the sprint. His position: x, y, z floats at +0x31c in the actor at
-   Link +0x18 (host/oot_state_tap.c's). */
+   Link +0x18 (game/oot_state_tap.c's). */
 #define STILL_SPEED 0.5
 #define STILL_WALK_FRAMES 16.0
 /* Allow the game's pause or panel time to open after Plus or Minus. */

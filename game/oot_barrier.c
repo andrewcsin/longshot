@@ -1,5 +1,5 @@
-/* (longshot) OoT's job barriers wait for their masks instead of sleeping (host/oot_barrier.h has the protocol and why):
-   the hook sites barrier.* (host/oot_sites.c) make the lifted f_800998a0, f_800738e0 and f_8007e200 call hos_oot_barrier_wait
+/* (longshot) OoT's job barriers wait for their masks instead of sleeping (game/oot_barrier.h has the protocol and why):
+   the hook sites barrier.* (game/oot_sites.c) make the lifted f_800998a0, f_800738e0 and f_8007e200 call hos_oot_barrier_wait
    in place of the 20 us SleepThread of each of their five barrier loops, and hos_oot_barrier_wake right after each atomic OR
    into a mask word those loops poll.
 

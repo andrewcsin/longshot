@@ -6,7 +6,7 @@
    screen and shrinks on a 16:10 or 4:3 one), the 16:9 cameras take the picture's ratio, the HUD and menus keep their 16:9
    shape in the middle of a wider picture (a narrower one: its whole width), pre-rendered movies keep their 16:9 shape,
    and the picture a save keeps shows that middle 16:9 (a narrower picture: its middle band, at the texture's shape). Every
-   callback reads host globals (host/hos_main.c, host/hos_wide_ui.c) that stay 0 for a 16:9 window, so the game runs as
+   callback reads host globals (host/hos_main.c, game/hos_wide_ui.c) that stay 0 for a 16:9 window, so the game runs as
    shipped then.
 
    The sites and what each does come from NX2navi's recomp/patches-v111.txt, where they are credited to Ivan0xFF (MIT,
@@ -14,7 +14,7 @@
    constants that file names; the save picture's site is Longshot's own. Each is C after the original instruction instead
    of a replacement of it. The HUD's layout sites are from https://github.com/NotRexed/Hookshot/pull/2843. */
 #include "hos.h"
-#include "../game/sites.h"
+#include "sites.h"
 #include <stdlib.h>
 #include <string.h>
 
@@ -23,12 +23,12 @@
    the whole picture; the event and loading fades cover it. Bit k of host/hos_main.c's hos_wide_keep_mask keeps screen k
    whole; the Insert menu's Ultrawide menus row clears bit 1, the pause / system menus, and bit 3, the loading fade
    (vk_framegen.cpp): their layout then keeps its 16:9 shape in the middle (the loading fade's placed as the HUD's,
-   host/hos_wide_ui.c), instead of being stretched over the whole picture. Bit 0, the item wheel's background (the last
+   game/hos_wide_ui.c), instead of being stretched over the whole picture. Bit 0, the item wheel's background (the last
    frame of play, blurred, HUD and all), and bit 2, the event fade, keep covering it all: bit 0 cleared, that capture went
    into the middle at twice its width. By the class each vtable's factory makes: UIShortCutBGScreen, UICommonScreen,
    UIEventFadeScreen, UILoadingFadeScreen. Bit 4: UISystemOverlayScreen, which draws the item quick select's background
    and the system menus' header and buttons. Squeezed, that background went into the middle 16:9 from its first opening
-   on, so it is kept whole; the Ultrawide menus row at Extended clears the bit on a wider screen (host/hos_wide_ui.c), the
+   on, so it is kept whole; the Ultrawide menus row at Extended clears the bit on a wider screen (game/hos_wide_ui.c), the
    screen then squeezed and its layout placed as the menus') */
 #define WIDE_KEEP_SHORTCUT_BG 0x84c0d098ULL
 #define WIDE_KEEP_COMMON 0x84c04fb0ULL
@@ -44,7 +44,7 @@
 extern volatile uint64_t hos_wide_out, hos_wide_scene;   /* (host/hos_main.c) */
 extern volatile float hos_wide_ratio, hos_wide_squeeze, hos_wide_margin;
 extern volatile uint32_t hos_wide_keep_mask;
-extern volatile float hos_ui_qx, hos_ui_qy;   /* (host/hos_wide_ui.c) */
+extern volatile float hos_ui_qx, hos_ui_qy;   /* (game/hos_wide_ui.c) */
 extern volatile uint32_t hos_wide_ui_force;
 void hos_wide_ui_parent(uint64_t parent);
 void hos_wide_ui_placed(Ctx *c, uint64_t pane);
@@ -175,7 +175,7 @@ int hos_site_wide_clearance_follow(Ctx *A64_NOESC c) {
 }
 
 /* wide.hud (after the 2D canvas setup's ldp q1, q4, [x2]: the layout's projection rows; the canvas x0, its screen 0x1b8
-   before it): the UI projection of every 2D screen not kept whole scaled across and up by host/hos_wide_ui.c's hos_ui_qx
+   before it): the UI projection of every 2D screen not kept whole scaled across and up by game/hos_wide_ui.c's hos_ui_qx
    and hos_ui_qy for the picture's shape (before the first present: hos_wide_squeeze across), which also places the HUD's
    panes and fits the menus. At 16:9 hos_wide_squeeze is 0 and the projection is the game's */
 int hos_site_wide_hud(Ctx *A64_NOESC c) {
@@ -283,7 +283,7 @@ int hos_site_wide_save_picture(Ctx *A64_NOESC c) {
     return 0;
 }
 
-/* The HUD's layout for the screen's shape (host/hos_wide_ui.c). A 2D layout pane's final transform is made by f_8154cab0
+/* The HUD's layout for the screen's shape (game/hos_wide_ui.c). A 2D layout pane's final transform is made by f_8154cab0
    when its dirty bit 6 is set (f_8154caa0 checks it and falls into it); the pane is x0 there and x19 in it. The parent it
    multiplies by is x0 after +0x334; +0x2f8 is where every path without one joins. The translation is stored at +0x3c4,
    before the stored transform is read back to tell whether the children need theirs remade. f_8154ac30 reads a pane's

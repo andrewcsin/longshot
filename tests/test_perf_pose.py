@@ -11,7 +11,7 @@ gave a title-screen second a place. This test runs the real code:
     the guest up: the camera manager's chain to the gameplay view, its eye and target, the event manager, Link's place,
     the clock, the locks and what the save says (nothing is taken from a dump);
   - yaw and pitch (radians) follow the camera as the control bridge's camera does (tests also run that arithmetic, and this
-    test checks it is the one host/oot_state_tap.c has), over a whole turn at three heights, within the relay's range
+    test checks it is the one game/oot_state_tap.c has), over a whole turn at three heights, within the relay's range
     for every direction (|yaw| <= pi, |pitch| <= pi/2, straight behind included); straight up has none;
   - an event playing, another kind of camera object, a stray place, an unticked game: no pose; a pose not set for a
     second: none; the map line changing: none until the next update; no map (the title): none, even just after a
@@ -62,7 +62,7 @@ def main():
     p.add_argument("--source-root", type=Path, default=ROOT)
     a = p.parse_args()
     source = (a.source_root / "host" / "hos_main.c").read_text(encoding="utf-8")
-    tap = (a.source_root / "host" / "oot_state_tap.c").read_text(encoding="utf-8")
+    tap = (a.source_root / "game" / "oot_state_tap.c").read_text(encoding="utf-8")
     with tempfile.TemporaryDirectory() as tmp:
         Path(tmp, "perf_pose_cut.h").write_text(cut(source, tap), encoding="utf-8")
         exe = Path(tmp, "perf_pose_test")

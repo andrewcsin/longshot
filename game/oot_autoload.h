@@ -12,7 +12,7 @@ uint64_t hos_oot_newest_save(const char *user_dir, char *path, size_t size);
    on each (hos_oot_autoload_wait), or by the clock on a build without the sites. */
 void hos_oot_autoload_input(void);
 
-/* (host/oot_sites.c, the sites menu.buttonWait and menu.buttonWaitNoDecideAnim, on the game's threads) whether the run still
+/* (game/oot_sites.c, the sites menu.buttonWait and menu.buttonWaitNoDecideAnim, on the game's threads) whether the run still
    wants to hear the game's button waits (the row or test mode on, and the skip not over), and a wait beginning on the screen
    named screen */
 int hos_oot_autoload_watching(void);

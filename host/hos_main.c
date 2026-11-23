@@ -26,10 +26,10 @@ void hos_tracy_start(void) {
 #include "../gpu/vk/compat/longshot_env.h"
 #endif
 #include "hos_paths.h"
-#include "oot_heart_containers.h"   /* (the Discord status's pieces of heart) */
+#include "../game/oot_heart_containers.h"   /* (the Discord status's pieces of heart) */
 #include "game_call.h"    /* (game_call: the Debug tab's calls into the game) */
 #include "../game/flags.h"   /* (the game's flags: Link's age, the map, the songs, the Discord status's numbers) */
-#include "game_layout.h"
+#include "../game/game_layout.h"
 #include "options_path.h"
 #include "save_dir.h"       /* (the profile's saves/: the run's save folder, refused at the start when unusable) */
 #include "longshot_exit.h"
@@ -38,8 +38,8 @@ void hos_tracy_start(void) {
 #include "hos_wide_size.h"   /* (the widescreen picture's size, shared with the Insert menu) */
 #include "ws_floor.h"        /* (the game's memory kept in RAM: HOS_WS_FLOOR_MB) */
 #include "../gpu/vk/vk_api.h"
-#include "../gpu/vk/oot_cheat_items.h"
-#include "oot_teleport_check.h"   /* (the teleport's follow-up: a dropped request sent again) */
+#include "../game/oot_cheat_items.h"
+#include "../game/oot_teleport_check.h"   /* (the teleport's follow-up: a dropped request sent again) */
 #include <math.h>
 #include <stdio.h>
 #include <stdlib.h>
@@ -837,7 +837,7 @@ int hos_oot_is_player(Ctx *c, uint64_t actor) {
 static uint64_t oot_speed_controller;
 static int oot_speed_percent = 100;
 
-/* A character controller's forward speed being set (the hook sites player.speed*, host/oot_sites.c: s0, in metres a second, or a frame when
+/* A character controller's forward speed being set (the hook sites player.speed*, game/oot_sites.c: s0, in metres a second, or a frame when
    per_second is 0): Link's scaled by the row while it is above 1x and the player steers him (a scene's walk, as the one into a
    map, keeps its pace), the physics step moving him by it with its collisions. Only speeds up to 15 m/s (his run is 4.5): a ledge
    climb sets some 55 for a frame, and scaled it threw him past the ledge. Every other controller as it is. */
@@ -904,7 +904,7 @@ static void oot_edit_pouch(Ctx *c, int action) {
     if (result >= 0) hos_log("cheats: pouch %s %+d (event status %d)", items[item], delta, result);
 }
 
-/* The Inventory page (gpu/vk/oot_cheat_items.h): counts go to the menu twice a second, edits come back as actions. */
+/* The Inventory page (game/oot_cheat_items.h): counts go to the menu twice a second, edits come back as actions. */
 #define OOT_ITEM_NAME(label, name, kind) name,
 #define OOT_ITEM_KIND(label, name, kind) kind,
 #define OOT_NO_SECTION(name)
@@ -1418,7 +1418,7 @@ static void oot_map_refresh(Ctx *c, int64_t now) {
     if (refreshes++ % 8 == 0) {
         tokens = oot_pouch_count(c, "Item_Token_Gold");
         /* (the pieces of heart he found: from those he holds, 0-3, Pouch_Heart_Piece's pouch content by its actor name,
-           his most life and the boss containers he took; -1 until host/oot_heart_containers.c has their ids) */
+           his most life and the boss containers he took; -1 until game/oot_heart_containers.c has their ids) */
         pieces = heart_pieces_total(stats[1], hos_oot_heart_containers_taken(), oot_pouch_count(c, "Obj_Heart_Piece"));
     }
     stats[3] = tokens, stats[4] = pieces;
@@ -1428,7 +1428,7 @@ static void oot_map_refresh(Ctx *c, int64_t now) {
     memcpy(oot_stats, stats, sizeof oot_stats);
     ReleaseSRWLockExclusive(&oot_map_lock);
 }
-/* (with the map, host/discord_rpc.c) Link's life and its most in quarter hearts, his rupees, Gold Skulltula tokens and pieces
+/* (with the map, game/discord_rpc.c) Link's life and its most in quarter hearts, his rupees, Gold Skulltula tokens and pieces
    of heart, each -1 when not known; 0 before any */
 int hos_oot_stats(int *life, int *max_life, int *rupees, int *tokens, int *pieces) {
     AcquireSRWLockShared(&oot_map_lock);
@@ -1805,7 +1805,7 @@ static void oot_update_player_cheats(Ctx *c, uint64_t actor, uint64_t components
 }
 #endif
 
-/* (host/discord_rpc.c) when Link's update last ran (hos_now_ns), 0 never: the place in the Discord status is his map's while
+/* (game/discord_rpc.c) when Link's update last ran (hos_now_ns), 0 never: the place in the Discord status is his map's while
    he has been seen lately */
 int64_t hos_oot_player_seen_ns(void) {
 #if defined(_WIN32) || defined(__linux__)
@@ -1815,7 +1815,7 @@ int64_t hos_oot_player_seen_ns(void) {
 #endif
 }
 
-/* (host/oot_autoload.c) whether the game is loading a map: GameDataMgr's Sequence_IsLoadingBanc; 0 before GameDataMgr is made
+/* (game/oot_autoload.c) whether the game is loading a map: GameDataMgr's Sequence_IsLoadingBanc; 0 before GameDataMgr is made
    or without the flag. Any thread: one byte of the game's, read */
 int hos_oot_loading(void) {
     int loading = 0;
@@ -1980,7 +1980,7 @@ void hos_oot_lift_player(Ctx *c, uint64_t actor) {
     if (movement < HOS_HEAP_BASE + 0x1d50 || recomp_load64(c, movement + 24) != actor ||
         !hos_oot_is_player(c, movement - 0x1d50)) return;
     if (!oot_event_playing(c)) hos_oot_opening(c, 3);   /* the opening has let Link go: later events keep their own skip */
-    void hos_oot_note_link(uint64_t components);   /* host/oot_high_fps.c: his driven body's target above 60 fps (here, in the
+    void hos_oot_note_link(uint64_t components);   /* game/oot_high_fps.c: his driven body's target above 60 fps (here, in the
                                                      debug tools' block, as the player's other hooks: built on both) */
     hos_oot_note_link(components);
 
@@ -2094,7 +2094,7 @@ void hos_oot_free_view(Ctx *c, uint64_t view) {
 }
 
 float hos_aspect_ratio = 0;   /* (the window's default shape: host/display.c) */
-/* (host/oot_wide_sites.c) read by the widescreen hook sites in the game's code; 0: the game's own 16:9 */
+/* (game/oot_wide_sites.c) read by the widescreen hook sites in the game's code; 0: the game's own 16:9 */
 volatile uint64_t hos_wide_out, hos_wide_scene;
 volatile float hos_wide_ratio, hos_wide_squeeze, hos_wide_margin;
 int hos_camera_trace_enabled(void) {
@@ -2103,7 +2103,7 @@ int hos_camera_trace_enabled(void) {
     fclose(marker);
     return 1;
 }
-volatile uint32_t hos_wide_keep_mask = 0x1f;   /* (host/oot_wide_sites.c WIDE_KEEP_*: the screens that keep the whole picture, a bit each; MkwVkHost.wide_menus) */
+volatile uint32_t hos_wide_keep_mask = 0x1f;   /* (game/oot_wide_sites.c WIDE_KEEP_*: the screens that keep the whole picture, a bit each; MkwVkHost.wide_menus) */
 /* Swap can keep a small Linux PC from running out of backing storage without keeping it responsive.
    Warn below the existing 10 GiB floor in physical RAM there too; this is not a promise that 10 GiB is enough.
    The game starts anyway, and headless runs only log the warning. Windows keeps its commit-limit check. */
@@ -2318,7 +2318,7 @@ static int game_main(int argc, char **argv) {
     if (!narrow_paths_ok(argc, argv)) return 1;
     hand_over(argc, argv);   /* (started by itself in a version folder: the builder's to start, host/longshot_exit.h) */
     bc_claim();   /* (the builder's channel ends kept from what the game starts, after the hand-over read them) */
-    hos_game_layout();   /* (the game folder's cache/ and logs/, before anything writes there: host/game_layout.c) */
+    hos_game_layout();   /* (the game folder's cache/ and logs/, before anything writes there: game/game_layout.c) */
     {
         void hos_relaunch_keep_env(void);   /* (host/hos_relaunch.c: the environment before the file's lines, for a restart) */
         hos_relaunch_keep_env();
@@ -2347,7 +2347,7 @@ static int game_main(int argc, char **argv) {
 #endif
     void hos_crash_record_prepare(const char *log_path);
     int hos_log_redact_file(const char *path, const char *run_id);   /* (host/log_redact.h) */
-    {   // (started from its icon the game has nowhere to log to: longshot_log.txt in the game folder's logs/ (host/game_layout.c), for players to send in)
+    {   // (started from its icon the game has nowhere to log to: longshot_log.txt in the game folder's logs/ (game/game_layout.c), for players to send in)
 #ifdef _WIN32
         {   /* (started again by the Insert menu's Restart now (host/hos_relaunch.c): the run before still has its log open until
                it exits, so wait for it (up to 10 s) before the log moves to .1, or the move fails and its log is overwritten) */
@@ -2578,7 +2578,7 @@ static int game_main(int argc, char **argv) {
         return 1;
     }
     hos_mem_init(hos_image_end);
-    {   /* (longshot) Widescreen and ultrawide (host/oot_wide_sites.c): HOS_ASPECT=<ratio> (2.3889 for 3440x1440), else the Insert menu's
+    {   /* (longshot) Widescreen and ultrawide (game/oot_wide_sites.c): HOS_ASPECT=<ratio> (2.3889 for 3440x1440), else the Insert menu's
            Aspect ratio (on unless it says 0) takes the main monitor's shape. The game's picture takes that shape at its own height (the
            world wider at the sides on an ultrawide screen, narrower on a 16:10 or 4:3 one), its 16:9 cameras the picture's ratio.
            An output that is not 16:9 takes precedence over both HOS_ASPECT and the Aspect ratio, matching the menu's picture. Wider
@@ -2788,7 +2788,7 @@ int main(int argc, char **argv) {
 #endif
     int hos_display_init(void);
     void hos_display_loop(void);
-    hos_game_layout();   /* (the game folder's cache/ and logs/, before anything writes there, --prepare-shaders too: host/game_layout.c) */
+    hos_game_layout();   /* (the game folder's cache/ and logs/, before anything writes there, --prepare-shaders too: game/game_layout.c) */
     {
         void hos_relaunch_keep_env(void);   /* (host/hos_relaunch.c: whether the game was given a stderr, for a restart) */
         hos_relaunch_keep_env();

@@ -543,7 +543,7 @@ def block(text, head):
 
 def wiring(root, tap, mutation):
     main_c = (root / "host" / "hos_main.c").read_text(encoding="utf-8")
-    sites = (root / "host" / "oot_sites.c").read_text(encoding="utf-8")
+    sites = (root / "game" / "oot_sites.c").read_text(encoding="utf-8")
     table = (root / "game" / "sites" / "sites.toml").read_text(encoding="utf-8")   # (the sites' definitions)
     control = (root / "host" / "control.c").read_text(encoding="utf-8")
     docs = (root / "docs" / "dev" / "developing.md").read_text(encoding="utf-8")
@@ -1200,7 +1200,7 @@ def main():
     parser.add_argument("--mutate", choices=MUTATIONS, default="", help="inject this regression in temporary source; must fail")
     args = parser.parse_args()
     root = args.source_root.resolve()
-    tap = (root / "host" / "oot_state_tap.c").read_text(encoding="utf-8")
+    tap = (root / "game" / "oot_state_tap.c").read_text(encoding="utf-8")
     flags = (root / "game" / "flags.c").read_text(encoding="utf-8")
     if args.mutate == "hook":
         print("MUTATION: hook (expected source-wiring failure, not a compiled negative)", flush=True)
@@ -1233,7 +1233,7 @@ def main():
         warnings = ["-Wno-format-truncation"] if "clang" not in Path(args.cc).name else []
         libraries = ["-ladvapi32", "-lm"] if windows else ["-lpthread", "-lm"]
         subprocess.run([args.cc, "-std=c11", "-O2", "-Wall", "-Wextra", "-Werror", "-Wno-missing-field-initializers",
-                        "-D_GNU_SOURCE", "-D_CRT_SECURE_NO_WARNINGS", "-DHOS_CONTROL_NO_GAME", "-I", str(root / "host"), "-I", str(root), str(src),
+                        "-D_GNU_SOURCE", "-D_CRT_SECURE_NO_WARNINGS", "-DHOS_CONTROL_NO_GAME", "-I", str(root / "host"), "-I", str(root / "game"), "-I", str(root), str(src),
                         str(bridge_src), "-o", str(exe)] + warnings + libraries, check=True)
         address = "longshot-oot-test-%d" % os.getpid() if windows else str(tmp / "control.sock")
         env = dict(os.environ)

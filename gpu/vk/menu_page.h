@@ -15,6 +15,10 @@ void column(ui::Ctx& c, float x0, float x1, float top);
 /// The menu's controls as last drawn: a page adds its own as it draws them, its input asks it (menu_hit::Map::at)
 extern menu_hit::Map hits;
 
+/// A value cell of n parts side by side, the menu's On/Off halves widened (Not done, Part done, Done), the chosen one
+/// filled (-1: none), its text px high
+void segments_cell(ui::Ctx& c, ImVec2 a, ImVec2 b, const char* const* labels, int n, int chosen, bool sel, float px);
+
 /// One of the Inventory editor's items by its pouch name: how many Link has (-1 not known), *label its name in the editor
 int menu_inventory_count(const char* pouch, const char** label);
 

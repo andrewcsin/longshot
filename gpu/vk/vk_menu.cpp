@@ -2108,6 +2108,25 @@ void halves_cell(ui::Ctx& c, ImVec2 a, ImVec2 b, const char* lo, const char* hi,
     ui::text_mid_centre(c, high ? c.f.strong : c.f.body, px, (xm + b.x) * 0.5f, mid, high ? on : ui::kDim, hi);
     if (sel) value_glow(c, a, b);
 }
+} // namespace
+/// (menu_page.h) A value cell of n parts side by side, as halves_cell's two (the Progress page's Not done, Part done, Done),
+/// the chosen one filled (-1: none), its text px high
+void segments_cell(ui::Ctx& c, ImVec2 a, ImVec2 b, const char* const* labels, int n, int chosen, bool sel, float px) {
+    const float s = c.s, mid = (a.y + b.y) * 0.5f, in = 4 * s, w = (b.x - a.x) / std::max(1, n);
+    value_frame(c, a, b, sel);
+    for (int i = 0; i < n; i++) {
+        const float x0 = a.x + i * w, x1 = x0 + w;
+        if (i == chosen) {
+            const ImVec2 fa(i ? x0 : x0 + in, a.y + in), fb(i + 1 < n ? x1 : x1 - in, b.y - in);
+            if (sel) ui::gold(c, fa, fb);
+            else c.d->AddRectFilled(fa, fb, ui::kBronze, ui::kRound * s);
+        }
+        const ImU32 ink = i == chosen ? (sel ? ui::kGoldInk : ui::kInk) : ui::kDim;
+        ui::text_mid_centre(c, i == chosen ? c.f.strong : c.f.body, px, (x0 + x1) * 0.5f, mid, ink, labels[i]);
+    }
+    if (sel) value_glow(c, a, b);
+}
+namespace {
 /// A slider's value cell; a display-only meter omits adjustment arrows and mouse track bounds.
 void slider_cell(ui::Ctx& c, ImVec2 a, ImVec2 b, const char* value, int permille, bool sel, float* t0, float* t1, bool adjustable = true) {
     const float s = c.s, mid = (a.y + b.y) * 0.5f, in = 4 * s, px = 18 * s;

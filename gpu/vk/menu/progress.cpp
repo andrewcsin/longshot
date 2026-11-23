@@ -8,7 +8,10 @@
 //
 // Up and Down a line, Q and E the previous or next group; on a group, Confirm does it all (or undoes it, when done) and
 // Right and Left open and fold it; on a line, Confirm turns it over and Left and Right step an Int or an Enum (a chapter's
-// step). Every change is the game's data in memory only, as the game's own are until it saves: the page keeps a snapshot
+// step). Each group has a switch at its right (Not done, Part done, Done) and each line of two values one (Off, On; Not
+// had, Have), as the menu's On/Off rows; a click on a part sets it, a click on a group's name folds or opens it. The
+// lines are named in words (readable), the game's own name beside the one chosen, in the order they come in play
+// (build_lines). Every change is the game's data in memory only, as the game's own are until it saves: the page keeps a snapshot
 // from the first change (host/oot_progress.h hos_progress_pending), and leaving with changes asks whether to keep them
 // (Confirm: a save the player makes then keeps them) or put them back (Back: the game as it was). Until one or the other,
 // the game's autosaves at a map change wait.
@@ -21,6 +24,11 @@
 #include "../vk_internal.h"   // (host: the page's host side, MkwVkHost's progress)
 #include "../../../host/oot_progress.h"
 
+#include <algorithm>
+#include <cctype>
+#include <cstdlib>
+#include <cstring>
+#include <string>
 #include <vector>
 
 namespace mkwvk {
@@ -38,6 +46,11 @@ struct Line {
     const char* text = nullptr;    // (a heading's)
 };
 std::vector<Line> lines;
+struct Cell {
+    float x0 = 0, x1 = 0;   // (a line's value at the right, as last drawn)
+    int parts = 0;          // (its switch's parts: switch_parts)
+};
+std::vector<Cell> cells;   // (by line, for the mouse)
 std::vector<char> open_groups;   // (a group folded open: the groups, then the overworld's chests, the areas, the rest)
 int choice = 0, first_line = 0, rows_shown = 1;
 bool asking = false;             // (leaving with changes: keep them or put them back)
@@ -45,13 +58,88 @@ unsigned seen_version = ~0u;
 
 bool is_open(int k) { return k >= 0 && k < (int)open_groups.size() && open_groups[k]; }
 
-/// the lines as shown: the story's groups, the side quests', then the two lists, each group's lines under it when open
+/// a game name in words: its parts ('_', '.') and its CamelCase apart, a letter and a number apart, the small words in
+/// lower case after the first ("SageOfForest_IsAfter_Step01" "Sage of Forest Is After Step 01")
+std::string readable(const char* raw) {
+    std::string out;
+    char prev = 0;
+    for (const char* p = raw; *p; p++) {
+        const char ch = *p;
+        if (ch == '_' || ch == '.') {
+            if (!out.empty() && out.back() != ' ') out += ' ';
+            prev = ' ';
+            continue;
+        }
+        const bool up = isupper((unsigned char)ch), digit = isdigit((unsigned char)ch);
+        const bool apart = prev && prev != ' ' &&
+                           ((up && (islower((unsigned char)prev) || isdigit((unsigned char)prev))) ||
+                            (digit && isalpha((unsigned char)prev)) ||
+                            (up && isupper((unsigned char)prev) && islower((unsigned char)p[1])));
+        if (apart) out += ' ';
+        out += ch;
+        prev = ch;
+    }
+    static const char* const small[] = {"Of", "The", "In", "To", "And", "At", "On", "For", "From", "With"};
+    std::string words;
+    size_t at = 0;
+    for (int w = 0; at <= out.size(); w++) {
+        size_t end = out.find(' ', at);
+        if (end == std::string::npos) end = out.size();
+        std::string word = out.substr(at, end - at);
+        if (w)
+            for (const char* s : small)
+                if (word == s) word[0] = (char)tolower((unsigned char)word[0]);
+        if (!word.empty()) words += (words.empty() ? "" : " ") + word;
+        at = end + 1;
+    }
+    return words;
+}
+
+/// where a flag falls in its chapter: the step its name says (Step01, Step07_00: 100 a step, then the part), -1 none
+int step_of(const char* name) {
+    const char* p = strstr(name, "Step");
+    while (p && !isdigit((unsigned char)p[4])) p = strstr(p + 4, "Step");
+    if (!p) return -1;
+    const int step = atoi(p + 4);
+    const char* q = p + 4;
+    while (isdigit((unsigned char)*q)) q++;
+    return step * 100 + (*q == '_' && isdigit((unsigned char)q[1]) ? atoi(q + 1) : 0);
+}
+
+/// the lines as shown: the story's groups, the side quests', then the three lists, each group's lines under it when open.
+/// A group's lines in the order they come in play: its chapters (the story's order), the chests it opens (by map), its
+/// items, its flags (by the step their name says, then by name); the lists by name
 void build_lines() {
     lines.clear();
     const int n = hos_progress_groups();
     const ProgressCatalog* cat = hos_progress_catalog();
     if (!cat || !n) return;
     if ((int)open_groups.size() != n + 3) open_groups.assign(n + 3, 0);
+    auto name_of = [&](uint32_t f) { return progress_flag_name(cat, &cat->flags[f]); };
+    auto by_step = [&](const Line& x, const Line& y) {   // (no step after the steps, then by name)
+        const int sx = step_of(name_of(x.flag)), sy = step_of(name_of(y.flag));
+        if ((sx < 0) != (sy < 0)) return sy < 0;
+        if (sx != sy) return sx < sy;
+        return strcmp(name_of(x.flag), name_of(y.flag)) < 0;
+    };
+    auto by_name = [&](const Line& x, const Line& y) { return strcmp(name_of(x.flag), name_of(y.flag)) < 0; };
+    auto by_map = [&](const Line& x, const Line& y) {   // (the ones it opens first, then by map and drop)
+        if (x.matters != y.matters) return x.matters;
+        const int w = strcmp(x.where ? x.where : "", y.where ? y.where : "");
+        return w ? w < 0 : strcmp(x.item ? x.item : "", y.item ? y.item : "") < 0;
+    };
+    auto chests = [&](int g) {
+        std::vector<Line> out;
+        for (int i = 0; i < hos_progress_group_chests(g); i++) {
+            Line l{kChest, g};
+            int matters = 0;
+            l.flag = hos_progress_group_chest(g, i, &l.item, &l.where, &matters);
+            l.matters = matters != 0;
+            out.push_back(l);
+        }
+        std::stable_sort(out.begin(), out.end(), by_map);
+        lines.insert(lines.end(), out.begin(), out.end());
+    };
     for (int side = 0; side < 2; side++) {
         lines.push_back({kHeading, -1, 0, nullptr, nullptr, false, side ? "Side quests" : "Story"});
         for (int g = 0; g < n; g++) {
@@ -59,36 +147,29 @@ void build_lines() {
             lines.push_back({kGroup, g});
             if (!is_open(g)) continue;
             for (int i = 0; i < hos_progress_group_chapters(g); i++) lines.push_back({kChapter, g, hos_progress_group_chapter(g, i)});
-            for (int i = 0; i < hos_progress_group_chests(g); i++) {
-                Line l{kChest, g};
-                int matters = 0;
-                l.flag = hos_progress_group_chest(g, i, &l.item, &l.where, &matters);
-                l.matters = matters != 0;
-                lines.push_back(l);
-            }
+            chests(g);
             for (int i = 0; i < hos_progress_group_rewards(g); i++) lines.push_back({kReward, g, 0, hos_progress_group_reward(g, i)});
-            for (int i = 0; i < hos_progress_group_flags(g); i++) lines.push_back({kFlag, g, hos_progress_group_flag(g, i)});
+            std::vector<Line> flags;
+            for (int i = 0; i < hos_progress_group_flags(g); i++) flags.push_back({kFlag, g, hos_progress_group_flag(g, i)});
+            std::stable_sort(flags.begin(), flags.end(), by_step);
+            lines.insert(lines.end(), flags.begin(), flags.end());
         }
     }
     lines.push_back({kHeading, -1, 0, nullptr, nullptr, false, "Everything else"});
     lines.push_back({kOtherGroup, n});
-    if (is_open(n))
-        for (int i = 0; i < hos_progress_group_chests(n); i++) {
-            Line l{kChest, n};
-            int matters = 0;
-            l.flag = hos_progress_group_chest(n, i, &l.item, &l.where, &matters);
-            lines.push_back(l);
-        }
-    auto visit = [&](uint32_t f) { return !strncmp(progress_flag_name(cat, &cat->flags[f]), "IsVisitLocation.", 16); };
-    lines.push_back({kOtherGroup, n + 1});
-    if (is_open(n + 1))   // (the areas' title cards seen, the overworld's: a dungeon's is its group's)
+    if (is_open(n)) chests(n);
+    auto visit = [&](uint32_t f) { return !strncmp(name_of(f), "IsVisitLocation.", 16); };
+    auto listed = [&](int k, auto take) {
+        lines.push_back({kOtherGroup, k});
+        if (!is_open(k)) return;
+        std::vector<Line> out;
         for (uint32_t f = 0; f < cat->nflags; f++)
-            if (cat->flags[f].name && visit(f) && hos_progress_flag_group(f) < 0) lines.push_back({kFlag, -1, f});
-    lines.push_back({kOtherGroup, n + 2});
-    if (is_open(n + 2))   // (every other named flag of a slot's save: Bools, Ints and Enums)
-        for (uint32_t f = 0; f < cat->nflags; f++)
-            if (cat->flags[f].name && cat->flags[f].kind != PROGRESS_BOOL64 && hos_progress_flag_group(f) < 0 && !visit(f))
-                lines.push_back({kFlag, -1, f});
+            if (cat->flags[f].name && hos_progress_flag_group(f) < 0 && take(f)) out.push_back({kFlag, -1, f});
+        std::stable_sort(out.begin(), out.end(), by_name);
+        lines.insert(lines.end(), out.begin(), out.end());
+    };
+    listed(n + 1, visit);   // (the areas' title cards seen, the overworld's: a dungeon's is its group's)
+    listed(n + 2, [&](uint32_t f) { return cat->flags[f].kind != PROGRESS_BOOL64 && !visit(f); });   // (every other named flag)
     choice = std::clamp(choice, 0, std::max(0, (int)lines.size() - 1));
 }
 
@@ -127,9 +208,16 @@ void change(uint32_t f, int dir) {
     }
 }
 
-/// a line's name and value
-void line_text(const ProgressCatalog* cat, const Line& l, std::string* name, std::string* value) {
-    char b[200];
+/// an item's name as the Inventory editor says it (a chest's drop, a reward), else in words
+std::string item_words(const char* item) {
+    const char* label = nullptr;
+    if (item && *item && menu_inventory_count(item, &label) >= 0 && label && strcmp(label, item)) return label;
+    return item ? readable(item) : "";
+}
+
+/// a line's name in words, the game's own name for it (*raw: "" when the words are all there is) and its value
+void line_text(const ProgressCatalog* cat, const Line& l, std::string* name, std::string* value, std::string* raw) {
+    *raw = "";
     switch (l.kind) {
     case kGroup: {
         *name = hos_progress_group_label(l.group);
@@ -141,33 +229,54 @@ void line_text(const ProgressCatalog* cat, const Line& l, std::string* name, std
         *name = l.group == hos_progress_groups() ? "Overworld chests" : l.group == hos_progress_groups() + 1 ? "Areas visited (title cards)" : "Other flags";
         *value = "";
         return;
-    case kChapter:
-        snprintf(b, sizeof b, "Story: %s", progress_flag_name(cat, &cat->flags[l.flag]));
-        *name = b, *value = value_text(cat, l.flag);
+    case kChapter: {
+        const char* chapter = progress_flag_name(cat, &cat->flags[l.flag]);
+        *name = "Chapter: " + readable(strncmp(chapter, "Step_", 5) ? chapter : chapter + 5);
+        *raw = chapter, *value = value_text(cat, l.flag);
         return;
-    case kChest:
-        snprintf(b, sizeof b, "Chest, %s%s%s%s", l.where ? l.where : "", l.item && *l.item ? ": " : "", l.item ? l.item : "",
-                 l.matters || l.group == hos_progress_groups() ? "" : " (left as it is)");
-        *name = b, *value = value_text(cat, l.flag);
+    }
+    case kChest: {
+        const std::string what = item_words(l.item);
+        *name = "Chest: " + (what.empty() ? std::string("?") : what) + (l.where && *l.where ? ", " + readable(l.where) : "") +
+                (l.matters || l.group == hos_progress_groups() ? "" : " (left as it is)");
+        *raw = progress_flag_name(cat, &cat->flags[l.flag]), *value = value_text(cat, l.flag);
         return;
+    }
     case kReward: {
-        const char* label = l.item;
-        const int have = menu_inventory_count(l.item, &label);
-        snprintf(b, sizeof b, "Item: %s", label);
-        *name = b, *value = have < 0 ? "…" : have ? "Have" : "Not had";
+        const int have = menu_inventory_count(l.item, nullptr);
+        *name = "Item: " + item_words(l.item), *raw = l.item;
+        *value = have < 0 ? "…" : have ? "Have" : "Not had";
         return;
     }
     case kFlag: {
         const ProgressFlag& pf = cat->flags[l.flag];
-        if (pf.name) *name = progress_flag_name(cat, &pf);
-        else snprintf(b, sizeof b, "%s %08llx", pf.kind == PROGRESS_INT ? "Int" : pf.kind == PROGRESS_ENUM ? "Enum" : "Flag",
-                      (unsigned long long)pf.key), *name = b;
+        if (pf.name) {
+            const char* n = progress_flag_name(cat, &pf);
+            *name = !strncmp(n, "IsVisitLocation.", 16) ? "Title card seen: " + readable(n + 16) : readable(n);
+            *raw = n;
+        } else {
+            char b[64];
+            snprintf(b, sizeof b, "%s %08llx", pf.kind == PROGRESS_INT ? "Int" : pf.kind == PROGRESS_ENUM ? "Enum" : "Flag",
+                     (unsigned long long)pf.key);
+            *name = b;
+        }
         *value = value_text(cat, l.flag);
         return;
     }
     default:
         *name = l.text ? l.text : "", *value = "";
     }
+}
+
+/// a line with a switch (its value one of two, or a group's three) rather than a value to step: how many parts, 0 none
+int switch_parts(const ProgressCatalog* cat, const Line& l) {
+    if (l.kind == kGroup) return 3;
+    if (l.kind == kReward) return 2;
+    if ((l.kind == kChest || l.kind == kFlag) && cat) {
+        const int k = cat->flags[l.flag].kind;
+        return k == PROGRESS_BOOL || k == PROGRESS_BOOL64 ? 2 : 0;
+    }
+    return 0;
 }
 
 /// what Confirm does on a line (dir 0), or Left and Right (dir -1, 1)
@@ -285,22 +394,39 @@ void progress_page_draw(ui::Ctx& c) {
         const float indent = group ? 0 : 30 * s;
         const ImVec2 a(left + indent, ry), b(right, ry + pitch - 4 * s);
         c.d->AddRectFilled(a, b, sel ? ui::kCellNameSel : group ? ui::kCellName : ui::alpha(ui::kCellName, 0.6f), 3 * s);
-        std::string name, value;
-        line_text(cat, l, &name, &value);
+        std::string name, value, raw;
+        line_text(cat, l, &name, &value, &raw);
         float tx = a.x + 10 * s;
         if (group) {   // (its fold: an arrow down when open)
             ui::triangle(c, ImVec2(tx + 5 * s, my), 7 * s, is_open(l.group) ? 3 : 1, sel ? ui::kGoldHi : ui::kInk);
             tx += 20 * s;
         }
-        const float vw = ui::size_of(c.f.strong, 15 * s, value.c_str()).x;
-        c.d->PushClipRect(a, ImVec2(b.x - vw - 24 * s, b.y), true);
-        ui::text_mid(c, group ? c.f.strong : c.f.body, 15 * s, tx, my, sel ? ui::kInkBright : ui::kInk, name.c_str());
+        // (the value at the right: a switch of two or three parts (Off/On, Not had/Have; a group's Not done, Part done,
+        // Done), the chosen one filled; else its value in words)
+        const int parts = switch_parts(cat, l);
+        const float cw = parts == 3 ? 276 * s : parts == 2 ? 150 * s : ui::size_of(c.f.strong, 15 * s, value.c_str()).x + 20 * s;
+        const ImVec2 va(b.x - cw, a.y + 1 * s), vb(b.x - 1 * s, b.y - 1 * s);
+        c.d->PushClipRect(a, ImVec2(va.x - 12 * s, b.y), true);
+        const float nw = ui::text_mid(c, group ? c.f.strong : c.f.body, 15 * s, tx, my, sel ? ui::kInkBright : ui::kInk, name.c_str());
+        if (sel && !raw.empty())   // (the game's own name beside the words, for the one chosen)
+            ui::text_mid(c, c.f.body, 12 * s, tx + nw + 12 * s, my, ui::kDim, raw.c_str());
         c.d->PopClipRect();
-        const bool on = value == "On" || value == "Done" || value == "Have" || value == "Complete";
-        ui::text_mid_right(c, c.f.strong, 15 * s, b.x - 10 * s, my, on ? ui::kAccent : value == "Part done" ? ui::kGoldHi : ui::kSoft,
-                           value.c_str());
+        if (parts) {
+            static const char* const group_parts[] = {"Not done", "Part done", "Done"};
+            static const char* const had[] = {"Not had", "Have"};
+            static const char* const onoff[] = {"Off", "On"};
+            const int chosen = l.kind == kGroup ? hos_progress_group_state(l.group)   // (NONE 0, PART 1, DONE 2; -1 not read yet)
+                             : l.kind == kReward ? (value == "Have" ? 1 : value == "Not had" ? 0 : -1)
+                                                 : (value == "On" ? 1 : value == "Off" ? 0 : -1);
+            segments_cell(c, va, vb, l.kind == kGroup ? group_parts : l.kind == kReward ? had : onoff, parts, chosen, sel, 14 * s);
+        } else {
+            const bool on = value == "Complete";
+            ui::text_mid_right(c, c.f.strong, 15 * s, b.x - 10 * s, my, on ? ui::kAccent : ui::kSoft, value.c_str());
+        }
         if (sel) ui::glow(c, a, b);
-        hits.add(a.x, a.y, b.x, b.y, menu_hit::kListLine, i, b.x - vw - 24 * s, b.x);
+        if ((int)cells.size() < (int)lines.size()) cells.resize(lines.size());
+        cells[i] = {va.x, vb.x, parts};
+        hits.add(a.x, a.y, b.x, b.y, menu_hit::kListLine, i, va.x, vb.x);
     }
     c.d->PopClipRect();
     if (asking) {
@@ -336,9 +462,18 @@ bool progress_page_input(const bool* press, bool tab_left, bool tab_right, bool 
         const menu_hit::Hit hit = hits.at((float)mx, (float)my);
         if ((ptr.pressed & HOS_MOUSE_LEFT) && hit.part == menu_hit::kListLine && hit.index >= 0 && hit.index < (int)lines.size()) {
             const Line& l = lines[hit.index];
-            if (l.kind == kGroup || l.kind == kOtherGroup) {   // (the name folds and opens it, the value at the right does it all)
-                if (hit.side) act(hit.index, 0);
-                else open_groups[l.group] = !open_groups[l.group];
+            const Cell cell = hit.index < (int)cells.size() ? cells[hit.index] : Cell{};
+            const int part = cell.parts && hit.side && cell.x1 > cell.x0
+                                 ? std::clamp((int)((mx - cell.x0) * cell.parts / (cell.x1 - cell.x0)), 0, cell.parts - 1)
+                                 : -1;
+            if (part >= 0) {   // (a switch's part: that value; a group's Part done is only shown)
+                if (l.kind == kGroup) {
+                    if (part != 1) hos_progress_group_set(l.group, part == 2);
+                } else {
+                    act(hit.index, part ? 1 : -1);
+                }
+            } else if (l.kind == kGroup || l.kind == kOtherGroup) {   // (the name folds and opens it)
+                open_groups[l.group] = !open_groups[l.group];
             } else if (choice == hit.index) {
                 act(hit.index, hit.side);
             }

@@ -1,5 +1,5 @@
 [package]
-name = "area-names"
+name = "sysmod-area-names"
 description = "Area names, a system mod: the place a map of the game is, in English"
 version.workspace = true
 edition.workspace = true
@@ -7,8 +7,16 @@ license.workspace = true
 rust-version.workspace = true
 publish = false
 
+[lib]
+name = "sysmod_area_names"
+
 [dependencies]
 api.workspace = true
+oot.workspace = true
+
+[dev-dependencies]
+# (game-free tests: the stand-in host)
+oot = { workspace = true, features = ["fake"] }
 
 [lints]
 workspace = true

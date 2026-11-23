@@ -64,6 +64,22 @@ impl Services {
         self.content.borrow_mut().added.insert(id.clone(), c);
     }
 
+    /// The `[type, component]` pairs of a mod's content declarations (content.actor's `scripts`): each new actor's
+    /// game name and a scripted component it names, in the declarations' order (`longshot/behaviour`'s `attached()`).
+    #[must_use]
+    pub fn content_scripts(&self, id: &ModId) -> Vec<(String, String)> {
+        let s = self.content.borrow();
+        let Some(c) = s.added.get(id) else { return Vec::new() };
+        let mut out = Vec::new();
+        for (i, e) in c.entries().enumerate() {
+            for k in 0.. {
+                let Some(script) = c.script(i, k) else { break };
+                out.push((e.name.to_owned(), script.to_owned()));
+            }
+        }
+        out
+    }
+
     /// A mod's own item or actor by its id (`"owner/name:id"`, `":id"` the caller's own): its game name.
     #[must_use]
     pub fn content_resolve(&self, caller: &ModId, reference: &str) -> Option<String> {

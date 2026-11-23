@@ -85,13 +85,27 @@ pub fn prune_work(works: &Path, current: &Path, record: &str) -> Vec<String> {
             .filter_map(|f| std::fs::metadata(dir.join(f)).and_then(|m| m.modified()).ok())
             .max();
         let old = used.and_then(|t| now.duration_since(t).ok()).is_some_and(|a| a > ORPHAN_AFTER);
-        if out.as_os_str().is_empty() || out.join(record).is_file() || !old {
+        // (gone: its record missing in a folder whose parent is there; a drive not plugged in, or a parent folder
+        // moved, says nothing of the game folder)
+        let parent_there = out.parent().is_some_and(|p| !p.as_os_str().is_empty() && p.is_dir());
+        if out.as_os_str().is_empty() || !parent_there || out.join(record).is_file() || !old {
             continue;
         }
-        // (held while it is checked: a build starting in it now keeps it)
+        // (held while everything but the lock is removed: a build starting in it meanwhile waits on the lock, then
+        // finds a folder it makes again; the lock file last, once let go)
         let Ok(lock) = build_core::lock::WorkLock::take(&dir) else { continue };
+        let emptied = std::fs::read_dir(&dir).is_ok_and(|entries| {
+            entries.flatten().filter(|e| e.file_name() != build_core::lock::FILE).all(|e| {
+                let p = e.path();
+                if p.is_dir() && !p.is_symlink() {
+                    build_core::fsx::remove_tree(&p).is_ok()
+                } else {
+                    std::fs::remove_file(&p).is_ok()
+                }
+            })
+        });
         drop(lock);
-        if build_core::fsx::remove_tree(&dir).is_ok() {
+        if emptied && build_core::fsx::remove_tree(&dir).is_ok() {
             gone.push(e.file_name().to_string_lossy().into_owned());
         }
     }
@@ -224,9 +238,16 @@ mod tests {
         std::fs::create_dir_all(&kept_game).unwrap();
         std::fs::write(kept_game.join("longshot_build.json"), "{}").unwrap();
         let (a, b, c) = (work("a", &d.join("gone"), 3), work("b", &kept_game, 3), work("c", &d.join("gone2"), 0));
+        // (a game folder on a drive not there now: its parent is missing, so it is not called gone)
+        let unplugged = work("unplugged", &d.join("no-such-drive/Longshot"), 3);
         let current = work("current", &d.join("gone3"), 3);
         assert_eq!(prune_work(&d.join("work"), &current, "longshot_build.json"), ["a"]);
-        assert!(!a.exists() && b.exists() && c.exists() && current.exists());
+        assert!(!a.exists() && b.exists() && c.exists() && current.exists() && unplugged.exists());
+        // (one a build holds is kept)
+        let held = work("held", &d.join("gone4"), 3);
+        let lock = build_core::lock::WorkLock::take(&held).unwrap();
+        assert!(prune_work(&d.join("work"), &current, "longshot_build.json").is_empty());
+        drop(lock);
         let _ = std::fs::remove_dir_all(&d);
     }
 

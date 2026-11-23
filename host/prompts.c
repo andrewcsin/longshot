@@ -28,6 +28,7 @@
    change (the textures, the layouts) are left the game's too when the build's copy is not the size of the RomFS's
    (same_as_game). */
 #include "hos.h"
+#include "romfs.h"
 #include "hos_paths.h"
 #include "options_path.h"
 #include <ctype.h>
@@ -41,14 +42,13 @@
 #include "hd_rumble.h"   /* (hd_rumble_kind: SDL's types of the Switch's controllers) */
 #include "restbl.h"   /* (the game's size table, its font entry raised: own_sizes) */
 
-uint8_t *hos_zs_read(const char *path, size_t *n, size_t limit);   /* zs.c */
-uint64_t hos_zs_content_size(const char *path);
+uint8_t *hos_zs_read_romfs(const char *rel, size_t *n, size_t limit);   /* zs.c */
+uint64_t hos_zs_romfs_content_size(const char *rel);
 int hos_zs_write(const char *path, const uint8_t *data, size_t n);
 int hos_binding(int set, int button, int slot);   /* nn_hid.c */
 int hos_sdl_pads(uint64_t *buttons, int32_t stick[4], int *deck_builtin_input);   /* pad_sdl.c */
 void hos_sdl_pad_first(char *out, size_t cap, int *type, int *sdl);
 int hos_mods_file(const char *rel, char *out, size_t cap);   /* mods.c */
-extern const char *hos_romfs_dir;   /* nn_fs.c: the game's RomFS folder */
 int hos_xinput_pads(void);   /* nn_hid.c */
 int rx_option(int id, int otherwise);   /* rx_backend.c: the Insert menu's rows */
 
@@ -441,24 +441,21 @@ static uint8_t *merge_restbl(const uint8_t *a, size_t an, const uint8_t *b, size
 
 /* the RomFS's size table (System/Resource/ResourceSizeTable.*.rsizetable.zs) whose path in lower case is key; with key NULL,
    the one whose name sorts first (the game has opened none yet: the font asked first). Its RomFS path into out; 0 none */
+typedef struct { const char *key; char name[MAX_PATH]; } TableHunt;
+static void table_of(void *arg, const char *name, int is_dir, uint64_t size) {
+    (void)size;
+    TableHunt *h = (TableHunt *)arg;
+    const size_t n = strlen(name);
+    char low[MAX_PATH];
+    if (is_dir || n < 32 || (size_t)snprintf(low, sizeof low, "system/resource/%s", name) >= sizeof low) return;
+    for (char *p = low; *p; p++) *p = (char)tolower((unsigned char)*p);
+    if (strncmp(low + 16, "resourcesizetable.", 18) || strcmp(low + strlen(low) - 14, ".rsizetable.zs")) return;
+    if (h->key ? !strcmp(low, h->key) : !h->name[0] || strcmp(name, h->name) < 0) snprintf(h->name, sizeof h->name, "%s", name);
+}
 static int game_table(const char *key, char *out, size_t cap) {
-    char pattern[MAX_PATH], name[MAX_PATH] = "";
-    if (!hos_romfs_dir) return 0;
-    snprintf(pattern, sizeof pattern, "%s/System/Resource/ResourceSizeTable.*.rsizetable.zs", hos_romfs_dir);
-    WIN32_FIND_DATAA fd;
-    HANDLE f = FindFirstFileA(pattern, &fd);
-    if (f == INVALID_HANDLE_VALUE) return 0;
-    do {
-        if (fd.dwFileAttributes & FILE_ATTRIBUTE_DIRECTORY) continue;
-        char low[MAX_PATH];
-        snprintf(low, sizeof low, "system/resource/%s", fd.cFileName);
-        for (char *p = low; *p; p++) *p = (char)tolower((unsigned char)*p);
-        if (key ? !strcmp(low, key) : !name[0] || strcmp(fd.cFileName, name) < 0) snprintf(name, sizeof name, "%s", fd.cFileName);
-        if (key && name[0]) break;
-    } while (FindNextFileA(f, &fd));
-    FindClose(f);
-    if (!name[0]) return 0;
-    snprintf(out, cap, "System/Resource/%s", name);
+    TableHunt h = {key, ""};
+    if (hos_romfs_list("System/Resource", table_of, &h) < 0 || !h.name[0]) return 0;
+    snprintf(out, cap, "System/Resource/%s", h.name);
     return 1;
 }
 
@@ -468,7 +465,7 @@ static int game_table(const char *key, char *out, size_t cap) {
    fits; 0 when the game folder has no prompts' font or the RomFS no font of its own (then no font is served) */
 uint32_t hos_prompts_font_entry(uint32_t entry) {
     char dir[MAX_PATH], path[MAX_PATH];
-    if (!game_dir(dir, sizeof dir) || !hos_romfs_dir) return 0;
+    if (!game_dir(dir, sizeof dir) || !hos_romfs_ready()) return 0;
     snprintf(path, sizeof path, "%sprompts/External.bfotf", dir);
     FILE *f = fopen(path, "rb");
     long ours = -1;
@@ -476,8 +473,7 @@ uint32_t hos_prompts_font_entry(uint32_t entry) {
         if (!fseek(f, 0, SEEK_END)) ours = ftell(f);
         fclose(f);
     }
-    snprintf(path, sizeof path, "%s/%s", hos_romfs_dir, FONT_ROMFS);
-    const uint64_t game = GetFileAttributesA(path) != INVALID_FILE_ATTRIBUTES ? hos_zs_content_size(path) : 0;
+    const uint64_t game = hos_zs_romfs_content_size(FONT_ROMFS);
     if (ours < 16 || !game) return 0;
     const uint64_t need = (uint64_t)ours + entry > game ? (uint64_t)ours + entry - game : 0;
     return need > entry ? (need > 0xFFFFFFF0u ? 0 : (uint32_t)need) : entry;
@@ -494,14 +490,13 @@ static int own_sizes(const char *key, char *out, size_t cap) {
     static char of[MAX_PATH], path[MAX_PATH];
     if (InterlockedCompareExchange(&state, 1, 0) == 0) {
         snprintf(of, sizeof of, "%s", key);
-        char rel[MAX_PATH], file[MAX_PATH], made[MAX_PATH], font_key[MAX_PATH];
+        char rel[MAX_PATH], made[MAX_PATH], font_key[MAX_PATH];
         const char *why = "the game's files have no table of that name";
         LONG r = 4;
         uint32_t entry = 0, need = 0;
         if (game_table(key, rel, sizeof rel)) {
-            snprintf(file, sizeof file, "%s/%s", hos_romfs_dir, rel);
             size_t n = 0;
-            uint8_t *raw = hos_zs_read(file, &n, 64u << 20);
+            uint8_t *raw = hos_zs_read_romfs(rel, &n, 64u << 20);
             Restbl *t = raw ? restbl_parse(raw, n) : NULL;
             free(raw);
             restbl_key(FONT_ROMFS, font_key, sizeof font_key);
@@ -742,10 +737,7 @@ static int same_as_game(const char *dir, const char *copy, const char *rel) {
         fclose(f);
     }
     uint64_t game = 0;
-    if (hos_romfs_dir) {
-        snprintf(path, sizeof path, "%s/%s", hos_romfs_dir, rel);
-        if (GetFileAttributesA(path) != INVALID_FILE_ATTRIBUTES) game = hos_zs_content_size(path);
-    }
+    game = hos_zs_romfs_content_size(rel);
     if (n > 0 && (uint64_t)n == game) return 1;
     hos_log("prompts: prompts/%s (%ld bytes) is not made from this game's %s (%llu bytes): the game's own", copy, n, rel,
             (unsigned long long)game);

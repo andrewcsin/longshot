@@ -191,12 +191,6 @@ impl FitMode {
         }
     }
 
-    /// The mode the switch sets now.
-    #[must_use]
-    pub fn from_env() -> Self {
-        Self::from_switch(host_sys::paths::switch("HOS_SHADOW_STABLE").as_deref())
-    }
-
     /// The line the C logged when the switch set a mode of its own (`None` for the default).
     #[must_use]
     pub fn log_line(self) -> Option<&'static str> {

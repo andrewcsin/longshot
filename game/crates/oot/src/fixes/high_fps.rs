@@ -91,12 +91,6 @@ pub(crate) fn switch_on_or(name: &str, default: bool) -> bool {
     host_sys::paths::switch(name).map_or(default, |v| !value_off(&v))
 }
 
-/// A switch that is on unless set to a text that is off (unset or empty: on).
-#[must_use]
-pub(crate) fn switch_on_unless_off(name: &str) -> bool {
-    host_sys::paths::switch(name).is_none_or(|v| v.is_empty() || !value_off(&v))
-}
-
 /// A number as the C's `%#llx` writes it: `0` for zero, `0x...` otherwise.
 #[must_use]
 pub(crate) fn hex(v: u64) -> String {
@@ -771,14 +765,12 @@ pub fn jump_speed(vec: u64) {
 /// f_804f5030, before its set-velocity call for a body (`hos_oot_takeoff_velocity`): `object` the body's object,
 /// `velocity` the guest address of the linear velocity the call reads (x, y, z). A body handed the takeoff's speed in
 /// the takeoff's own update (within half that frame of f_80b97d10) is kept; on its next call, the vertical speed
-/// [`takeoff_rest_speed`] gives. It returns at once while no takeoff is waiting. `HOS_FPS_TAKEOFF=0` (or off, false,
-/// no): the game's speed.
+/// [`takeoff_rest_speed`] gives. It returns at once while no takeoff is waiting.
 #[allow(clippy::cast_precision_loss, reason = "nanoseconds within 50 ms")]
 pub fn takeoff_velocity(object: u64, velocity: u64) {
-    static ON: OnceLock<bool> = OnceLock::new();
     static LIFTS: AtomicI64 = AtomicI64::new(0);
     let when = JUMP_NS.load(Ordering::Acquire);
-    if when == 0 || !*ON.get_or_init(|| switch_on_unless_off("HOS_FPS_TAKEOFF")) {
+    if when == 0 {
         return;
     }
     let since = host_sys::time::now_ns() - when;
@@ -928,22 +920,20 @@ pub fn drive_target(controller: u64, body: u64) {
 // ---- the cloth ----
 
 /// The time f_81b3aa48 loads from the cloth's step context, times the game's frame step below 60 fps
-/// (`hos_oot_cloth_seconds`). `HOS_FPS_CLOTH=0` (or off, false, no): the game's, a 60th a frame.
+/// (`hos_oot_cloth_seconds`).
 #[must_use]
 pub fn cloth_seconds(seconds_bits: u32, step_bits: u32) -> u32 {
-    static ON: OnceLock<bool> = OnceLock::new();
     static CALLS: AtomicI64 = AtomicI64::new(0);
-    let on = *ON.get_or_init(|| switch_on_unless_off("HOS_FPS_CLOTH"));
-    let seconds = cloth_seconds_rule(seconds_bits, step_bits, on);
+    // (HOS_FPS_CLOTH, the C's A/B of this settled fix, is gone: always on)
+    let seconds = cloth_seconds_rule(seconds_bits, step_bits, true);
     if fps_log() {
         let n = CALLS.fetch_add(1, Ordering::Relaxed) + 1;
         if n % 600 == 1 {
             host_sys::log::info(&format!(
-                "oot: cloth time {:.2} ms (the game's {:.2} ms: frame step {:.3}{}; {n} setups)",
+                "oot: cloth time {:.2} ms (the game's {:.2} ms: frame step {:.3}; {n} setups)",
                 f64::from(float(seconds) * 1000.0),
                 f64::from(float(seconds_bits) * 1000.0),
                 f64::from(float(step_bits)),
-                if on { "" } else { ", HOS_FPS_CLOTH=0" }
             ));
         }
     }

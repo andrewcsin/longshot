@@ -52,15 +52,15 @@ fn lock<T>(m: &Mutex<T>) -> MutexGuard<'_, T> {
 pub struct Switches {
     /// `HOS_FPS_STEP` (on): above or below a 60 cap the game steps by the frames' own time.
     pub fps_step: bool,
-    /// `HOS_FPS_MOVIE` (on): a movie player's frame count follows the frames' own time.
+    /// Always on (the C's `HOS_FPS_MOVIE`, gone): a movie player's frame count follows the frames' own time.
     pub fps_movie: bool,
-    /// `HOS_FRAME_CARRY` (on): at a 60 cap, a step that is not a whole frame keeps its fractions in the counters.
+    /// Always on (the C's `HOS_FRAME_CARRY`, gone): at a 60 cap, a step that is not a whole frame keeps its fractions in the counters.
     pub frame_carry: bool,
     /// `HOS_FPS_LOG` (off): the limiter, the game clock and the whole-frame counters logged now and then.
     pub fps_log: bool,
     /// `HOS_FPS_TARGET` (0, left alone): the engine's frame limiter held at least at this rate.
     pub fps_target: i32,
-    /// `HOS_REALTIME_WINDOW` (5): how many frames (1 to 5) the real-time step averages.
+    /// 5 (the C's `HOS_REALTIME_WINDOW`, gone): how many frames (1 to 5) the real-time step averages.
     pub realtime_window: usize,
 }
 
@@ -75,14 +75,13 @@ impl Switches {
     #[must_use]
     pub fn read() -> Self {
         let d = Self::default();
-        let window = host_sys::paths::switch("HOS_REALTIME_WINDOW").map_or(5, |v| atoi(&v));
+        // (HOS_FPS_MOVIE, HOS_FRAME_CARRY and HOS_REALTIME_WINDOW were the C's A/Bs of settled steps: gone, their
+        // defaults kept)
         Self {
             fps_step: switch_on("HOS_FPS_STEP", d.fps_step),
-            fps_movie: switch_on("HOS_FPS_MOVIE", d.fps_movie),
-            frame_carry: switch_on("HOS_FRAME_CARRY", d.frame_carry),
             fps_log: switch_on("HOS_FPS_LOG", d.fps_log),
             fps_target: host_sys::paths::switch("HOS_FPS_TARGET").map_or(0, |v| atoi(&v)),
-            realtime_window: window.clamp(1, 5) as usize,
+            ..d
         }
     }
 }

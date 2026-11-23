@@ -232,12 +232,12 @@ user name, saves, logs, game files or IDs are sent.
 
 | Part | Where |
 |---|---|
-| Counting, summaries, sending (system curl, off the render thread) | [`gpu/vk/perf_report.cpp`](../../../gpu/vk/perf_report.cpp), [`perf_curl.cpp`](../../../gpu/vk/perf_curl.cpp) |
+| Counting, summaries, the game's own sending (system curl, off the render thread) | [`gpu/vk/perf_report.cpp`](../../../gpu/vk/perf_report.cpp), [`perf_curl.cpp`](../../../gpu/vk/perf_curl.cpp) |
 | The tick | `send=1` in the game folder's `longshot_perf.ini` (`keep_sent=0` keeps no copies), written by the launcher |
-| Waiting and sent summaries | `perf_pending/` (48 at most), `perf_sent/` (each summary the relay took, as sent; the game keeps them all, `longshot-build perf-report --send` keeps the last 48) |
-| Relay address | `perf_reports=` in `longshot_version.txt`, which the build's finish stamps from [`assets/addresses.ini`](../../../assets/addresses.ini), in a build from packaged tools only (a `VERSION` or `version.txt` at the tools' root) |
+| Waiting and sent summaries | `perf_pending/` (48 at most): the game writes each there and sends it as it plays; what it could not send waits there for the launcher's sender. `perf_sent/`: a copy of each the relay took, exactly as sent, unless `keep_sent=0` (the game keeps all of its own, the launcher's sender trims the folder to the last 48) |
+| Relay address | The game sends to `perf_reports=` in `longshot_version.txt`, which the build's finish stamps from [`assets/addresses.ini`](../../../assets/addresses.ini) (packaged tools only: a `VERSION` or `version.txt` at the tools' root). The launcher's sender sends to its own tree's `assets/addresses.ini` (a release's tree only), never to what the game folder names |
 | Map, movies and Link's pose | the host's `hos_perf_info` (`MkwVkHost::perf_info`) |
-| The launcher's sender | `longshot-build perf-report <game folder> --send` ([build-driver's `perf.rs`](../../../rust/crates/build-driver/src/perf.rs)), started by the launcher in a process of its own; its answer is the [`perf_report` event](build-events.md#the-events) |
+| The launcher's sender | `longshot-build perf-report <game folder> --send` ([build-driver's `perf.rs`](../../../rust/crates/build-driver/src/perf.rs)), started by the launcher in a process of its own; its answer is the [`perf_report` event](build-events.md#the-events). It sends each summary as the game wrote it (only `version` and `release` filled in), and drops unsent a file there that is not one ([its schema](../../../rust/crates/build-driver/src/perf/schema.rs), the game's keys and the histograms' bucket counts) |
 
 A summary goes every `RX_VK_PERF_INTERVAL` seconds of play (default 300, 60 to 840) and at exit, holds at most 16 maps,
 and stays under 60 KiB (`perf_report::kMaxBody`; samples are thinned to fit). The log says `vk: performance statistics

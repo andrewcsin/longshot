@@ -26,6 +26,13 @@ spec.loader.exec_module(tools)
 HAVE_ZSTD = bool(os.environ.get("ZSTD") or shutil.which("zstd"))
 
 
+def lock_line(name, version, system, sha, size, dest=None, prefix="-"):
+    """A tools.lock line with the store's URLs, as `tools.py add` writes one"""
+    t = tools.Tool(name, version, system, sha, size, dest or "tools/" + name, prefix, [])
+    t.urls = tools.store_urls(t)
+    return t.line()
+
+
 class Quiet(unittest.TestCase):
     def setUp(self):
         self.dir = Path(tempfile.mkdtemp(prefix="tools-lock-"))
@@ -62,9 +69,12 @@ class Lock(Quiet):
         self.assertNotIn("profile", names)   # (play profiles are committed in assets/profiles/, not tools)
 
     def test_a_bad_line_is_refused(self):
-        good = "tool zstd 1.0 windows-x64 %s 10 tools/zstd - https://x/z.tar.zst" % ("a" * 64)
+        good = lock_line("zstd", "1.0", "windows-x64", "a" * 64, 10)
         self.assertEqual(tools.parse(good)[0].prefix, "-")
+        self.assertEqual(len(tools.parse(good + " https://mirror/z.tar.zst")[0].urls), 3, "a mirror after the store's")
         for bad in (good.replace("https://", "http://"), good.replace(".tar.zst", ".zip"), good.replace("a" * 64, "A" * 64),
+                    good.replace("https://git-cdn.magicbean.dev", "https://elsewhere.example"),
+                    good.replace(" tools/zstd - https", " tools/zstd - https://elsewhere.example/z.tar.zst https"),
                     good.replace(" 10 ", " -1 "), good.replace("tools/zstd", "../zstd"), good.replace("tools/zstd", "/etc"),
                     good.replace(" - ", " a/../b "), good.replace("windows-x64", "mac"), good + "\n" + good, "part x"):
             with self.assertRaises(SystemExit, msg=bad):
@@ -73,19 +83,22 @@ class Lock(Quiet):
     def test_systems_are_apart_and_a_line_is_replaced_in_place(self):
         lock = self.dir / "tools.lock"
         lines = ["# a comment",
-                 "tool cpm 1 windows-x64 %s 10 tools/cpm - https://x/w.tar.zst" % ("a" * 64),
-                 "tool cpm 1 linux-x64 %s 11 tools/cpm - https://x/l.tar.zst" % ("b" * 64)]
+                 lock_line("cpm", "1", "windows-x64", "a" * 64, 10),
+                 lock_line("cpm", "1", "linux-x64", "b" * 64, 11)]
         lock.write_text("\n".join(lines) + "\n")
         both = tools.load(str(lock))
         self.assertEqual((tools.named(both, "cpm").size, tools.named(both, "cpm", "linux-x64").size), (10, 11))
         t = tools.named(both, "cpm", "linux-x64")
         t.version = "2"
+        with self.assertRaises(SystemExit, msg="a new version at the old version's URLs"):
+            tools.write_line(t, str(lock))
+        t.urls = tools.store_urls(t)
         tools.write_line(t, str(lock))
         self.assertEqual([(x.system, x.version) for x in tools.load(str(lock))], [("windows-x64", "1"), ("linux-x64", "2")])
         self.assertTrue(lock.read_text().startswith("# a comment\n"))
 
     def test_the_store_is_the_package_registry(self):
-        t = tools.parse("tool llvm 23.1.5-x64-1 linux-x64 %s 10 tools/llvm - https://x/e.tar.zst" % ("a" * 64))[0]
+        t = tools.parse(lock_line("llvm", "23.1.5-x64-1", "linux-x64", "a" * 64, 10))[0]
         url = "https://git.magicbean.dev/api/packages/MagicBeanDev/generic/llvm-linux-x64/23.1.5-x64-1/%s-llvm.tar.zst" % ("a" * 64)
         self.assertEqual(tools.store_url(t), url)
         archive = self.dir / "e.tar.zst"
@@ -132,24 +145,24 @@ class Archives(Quiet):
     def test_fetch_tries_the_next_url(self):
         path, sha, size = self.archive("t", {"x.txt": "x"})
         data = path.read_bytes()
-        t = tools.parse("tool t 1 windows-x64 %s %d tools/t - https://upstream/a.tar.zst https://mirror/a.tar.zst" % (sha, size))[0]
+        t = tools.parse(lock_line("t", "1", "windows-x64", sha, size))[0]
         asked = []
 
         def getter(url):
             asked.append(url)
-            return b"changed" if "upstream" in url else data
+            return b"changed" if "git-cdn" in url else data
         got = tools.fetch(t, str(self.dir / "cache"), getter)
         self.assertEqual((Path(got).read_bytes(), len(asked)), (data, 2))
         self.assertEqual(tools.fetch(t, str(self.dir / "cache"), lambda url: self.fail("downloaded again")), got)
 
     def test_install_stamps_and_unpacks_a_changed_line_again(self):
         a, sha, size = self.archive("a", {"old.txt": "1"})
-        old = tools.parse("tool t 1 linux-x64 %s %d tools/t - https://x/a.tar.zst" % (sha, size))[0]
+        old = tools.parse(lock_line("t", "1", "linux-x64", sha, size))[0]
         tools.install(str(self.dir / "b"), [old], str(self.dir / "cache"), lambda url: a.read_bytes())
         self.assertEqual(tools.stamp_of(str(self.dir / "b"), "t"), sha)
         tools.install(str(self.dir / "b"), [old], str(self.dir / "cache"), lambda url: self.fail("again"))
         b, sha2, size2 = self.archive("b", {"new.txt": "2"})
-        new = tools.parse("tool t 2 linux-x64 %s %d tools/t - https://x/b.tar.zst" % (sha2, size2))[0]
+        new = tools.parse(lock_line("t", "2", "linux-x64", sha2, size2))[0]
         tools.install(str(self.dir / "b"), [new], str(self.dir / "cache"), lambda url: b.read_bytes())
         self.assertEqual(sorted(p.name for p in (self.dir / "b/tools/t").iterdir()), ["new.txt"])
 
@@ -186,7 +199,7 @@ class Archives(Quiet):
     def test_publish_takes_only_the_line_s_archive(self):
         path, sha, size = self.archive("sdl", {"SDL3.dll": "dll"})
         lock = self.dir / "tools.lock"
-        lock.write_text("tool sdl 1 windows-x64 %s %d tools/sdl - https://x/s.tar.zst\n" % (sha, size))
+        lock.write_text(lock_line("sdl", "1", "windows-x64", sha, size) + "\n")
         self.assertEqual(tools.main(["--lock", str(lock), "publish", "sdl", str(path), "--system", "windows-x64",
                                      "--check-only"]), 0)
         other, _, _ = self.archive("sdl2", {"SDL3.dll": "another"})

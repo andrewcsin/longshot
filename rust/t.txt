@@ -1,0 +1,734 @@
+   Compiling build-core v0.1.0 (/home/charles/Projects/Longshot-integ/rust/crates/build-core)
+   Compiling mir v0.1.0 (/home/charles/Projects/Longshot-integ/rust/crates/mir)
+   Compiling game-files v0.1.0 (/home/charles/Projects/Longshot-integ/rust/crates/game-files)
+   Compiling profile v0.1.0 (/home/charles/Projects/Longshot-integ/rust/crates/profile)
+   Compiling cfg v0.1.0 (/home/charles/Projects/Longshot-integ/rust/crates/cfg)
+   Compiling lift v0.1.0 (/home/charles/Projects/Longshot-integ/rust/crates/lift)
+   Compiling sem v0.1.0 (/home/charles/Projects/Longshot-integ/rust/crates/sem)
+   Compiling passes v0.1.0 (/home/charles/Projects/Longshot-integ/rust/crates/passes)
+   Compiling llvm v0.1.0 (/home/charles/Projects/Longshot-integ/rust/crates/llvm)
+   Compiling edits v0.1.0 (/home/charles/Projects/Longshot-integ/rust/crates/edits)
+   Compiling build-compile v0.1.0 (/home/charles/Projects/Longshot-integ/rust/crates/build-compile)
+   Compiling image-build v0.1.0 (/home/charles/Projects/Longshot-integ/rust/crates/image-build)
+   Compiling build-assets v0.1.0 (/home/charles/Projects/Longshot-integ/rust/crates/build-assets)
+   Compiling longshot-lift v0.1.0 (/home/charles/Projects/Longshot-integ/rust/crates/longshot-lift)
+   Compiling build-driver v0.1.0 (/home/charles/Projects/Longshot-integ/rust/crates/build-driver)
+   Compiling synthetic-game v0.1.0 (/home/charles/Projects/Longshot-integ/rust/crates/synthetic-game)
+   Compiling longshot-build v0.1.0 (/home/charles/Projects/Longshot-integ/rust/crates/longshot-build)
+    Finished `test` profile [unoptimized + debuginfo] target(s) in 6.53s
+     Running unittests src/lib.rs (/home/charles/.cache/longshot-dev/integ/target/debug/deps/a64-9c5e85a0b3651af9)
+
+running 5 tests
+test bitmask::tests::known_values ... ok
+test decode::tests::branch_flow ... ok
+test kind::tests::kinds ... ok
+test decode::tests::fields ... ok
+test kind::tests::writes ... ok
+
+test result: ok. 5 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.00s
+
+     Running tests/llvm_mc.rs (/home/charles/.cache/longshot-dev/integ/target/debug/deps/llvm_mc-606aefd5113149ab)
+
+running 1 test
+test matches_llvm_mc ... ok
+
+test result: ok. 1 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 9.82s
+
+     Running unittests src/lib.rs (/home/charles/.cache/longshot-dev/integ/target/debug/deps/build_assets-1f115a46141254c5)
+
+running 68 tests
+test census::tests::a_folder_s_files_come_before_its_folders ... ok
+test census::tests::a_bahs_head_of_no_bytes_is_refused_not_walked_four_billion_times ... ok
+test census::tests::a_sarc_holding_itself_is_refused ... ok
+test census::tests::matches_do_not_overlap ... ok
+test census::tests::sarcs_nest_three_deep_at_most_and_a_file_unpacks_to_its_budget ... ok
+test census::tests::an_ndsr_holds_a_graphics_program_and_a_compute_one ... ok
+test draw::tests::a_polygon_and_an_ellipse_fill_their_inside ... ok
+test draw::tests::rectangles_include_both_ends ... ok
+test draw::tests::a_square_rotated_a_quarter_turn_is_itself ... ok
+test font::outline::tests::a_charstring_of_whole_units ... ok
+test font::outline::tests::bounds_area_and_reversal ... ok
+test font::outline::tests::coverage_of_a_square ... ok
+test font::tests::a_cmap_s_segments ... ok
+test font::tests::a_crafted_cff_table_is_refused_not_read_past ... ok
+test font::tests::a_dict_keeps_what_it_does_not_change ... ok
+test font::tests::an_index_round_trip ... ok
+test icon::tests::a_jpeg_that_says_it_is_huge_is_refused ... ok
+test font::tests::two_tables_of_one_tag_and_a_table_cut_short_are_refused ... ok
+test pipelines::tests::a_merge_keeps_each_record_once_and_packs_as_version_2 ... ok
+test census::tests::the_same_stage_twice_is_one_and_the_list_is_the_same_each_time ... ok
+test pipelines::tests::names_the_order_can_rely_on ... ok
+test font::tests::a_glyph_added_reads_back_with_its_outline_and_code ... ok
+test pipelines::tests::version_1_converts_its_formats_and_the_mesh_fallback ... ok
+test prompts::base::tests::a_bin_s_ranges ... ok
+test prompts::base::tests::ranges_merge_into_runs_of_the_game_s_bytes ... ok
+test census::tests::the_pairs_found_in_one_pass_are_find_all_s ... ok
+test prompts::glyphs::tests::a_mouse_key_is_a_key_a_mouse_cut_out_and_a_button ... ok
+test prompts::guides::tests::a_way_is_level_and_upright ... ok
+test census::tests::a_stage_named_many_times_is_one_copy ... ok
+test prompts::icons::tests::a_glyph_far_past_its_em_draws_no_picture_of_its_size ... ok
+test prompts::layout::tests::a_hint_s_widths_past_what_fits ... ok
+test prompts::layout::tests::copies_by_name ... ok
+test prompts::layout::tests::runs_past_the_file_are_left_out ... ok
+test prompts::tests::a_bfotf_round_trip ... ok
+test prompts::textures::tests::textures_of_another_size_are_not_drawn_on ... ok
+test raster::tests::a_blur_keeps_a_flat_image ... ok
+test raster::tests::a_flat_image_resizes_flat_and_a_resize_is_deterministic ... ok
+test raster::tests::a_png_that_says_it_is_huge_is_refused_before_its_buffer ... ok
+test raster::tests::paste_rank_flood_and_png ... ok
+test pipelines::tests::a_seed_list_is_kept_while_its_build_is_the_same ... ok
+test sarc::tests::files_by_name ... ok
+test pipelines::tests::the_tour_s_list_first_each_pipeline_once_and_a_damaged_source_left_out ... ok
+test share::tests::the_log_s_gpu_and_version ... ok
+test share::tests::the_settings_as_the_menu_names_them ... ok
+test texts::tests::a_crafted_string_table_is_refused_not_allocated ... ok
+test texts::tests::a_known_wording_is_reworded_in_its_room ... ok
+test texts::tests::a_missing_file_or_string_is_left ... ok
+test texts::tests::an_archive_of_an_unsafe_name_is_left_out ... ok
+test texts::tests::labels_named_again_and_again_stop_at_what_the_data_holds ... ok
+test texts::tests::make_writes_the_languages_reworded_and_keeps_them_while_their_archive_stays ... ok
+test texture::astc::tests::a_block_that_does_not_decode_is_magenta ... ok
+test share::tests::a_zip_of_the_list_and_the_report ... ok
+test texture::astc::tests::integer_sequences_round_trip ... ok
+test texture::astc::tests::unquantised_values_span_the_range ... ok
+test texture::tests::a_texture_that_says_a_size_past_its_file_is_refused ... ok
+test texture::tests::bc4_round_trip_keeps_the_extremes ... ok
+test texture::tests::runs_join_neighbours_and_a_mask_picks_blocks ... ok
+test texture::tests::the_gob_layout_puts_each_block_once ... ok
+test romfs::tests::a_folder_lists_its_files_by_romfs_path ... ok
+test zs::tests::a_frame_that_states_a_huge_size_reserves_what_its_bytes_can_hold ... ok
+test zs::tests::the_empty_file ... ok
+test texture::astc::tests::encoded_blocks_decode_close ... ok
+test icon::tests::a_picture_fits_its_square_and_an_ico_reads_back ... ok
+test icon::tests::a_res_is_whole_entries ... ok
+test cache::tests::an_output_stays_fresh_until_its_inputs_or_itself_change ... ok
+test zs::tests::a_frame_states_its_size_and_reads_back ... ok
+test prompts::base::tests::the_host_patches_the_stream ... ok
+test prompts::guides::tests::the_switch_face_s_lines_route_round_its_parts ... ok
+
+test result: ok. 68 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.79s
+
+     Running unittests src/lib.rs (/home/charles/.cache/longshot-dev/integ/target/debug/deps/build_compile-3cec0751705b2de5)
+
+running 34 tests
+test compile::tests::a_depfile_s_prerequisites ... ok
+test generated::res::tests::an_icon_s_records_come_out_and_the_rest_stay ... ok
+test generated::shader_stamp::tests::comments_and_spacing_leave_the_tokens_as_they_are ... ok
+test key::tests::every_part_moves_the_key ... ok
+test key::tests::flags_name_their_folders_and_leave_the_depfile_out ... ok
+test link::tests::maps_and_named_files ... ok
+test key::tests::the_sysroot_s_place_is_not_part_of_a_key ... ok
+test generated::tests::a_png_s_filters_are_undone ... ok
+test options::tests::the_switches_read_as_build_py_reads_them ... ok
+test plan::tests::the_ir_units_cap_llvm_s_time_on_giant_functions ... ok
+test link::tests::the_linker_s_list_is_parted_from_its_output ... ok
+test compile::tests::a_zero_byte_is_named_where_it_is ... ok
+test generated::version::tests::the_description_is_safe_on_a_command_line ... ok
+test schedule::tests::a_stop_starts_nothing_more ... ok
+test schedule::tests::a_job_too_big_for_now_lets_smaller_ones_by_and_starts_when_there_is_room ... ok
+test plan::tests::the_units_are_those_units_txt_lists ... ok
+test schedule::tests::the_time_left_is_the_work_spread_or_the_longest ... ok
+test packages::tests::a_header_package_too_old_is_no_package ... ok
+test store::tests::the_clean_up_takes_the_oldest_and_never_a_recent_one ... ok
+test toolchain::tests::a_missing_compiler_says_what_to_set ... ok
+test store::tests::an_object_is_found_by_its_base_while_its_headers_are_as_they_were ... ok
+test toolchain::tests::native_s_name_is_the_cpu_and_the_features_hash ... ok
+test toolchain::tests::the_builder_s_llvm_comes_before_emsdk_and_the_path ... ok
+test toolchain::tests::lld_link_is_lld_s_bytes_every_build ... ok
+test vk_profile::tests::a_developer_s_choice_stands ... ok
+test vk_profile::tests::a_compiler_that_cannot_read_it_builds_without_it ... ok
+test vk_profile::tests::no_committed_profile_is_none ... ok
+test compile::tests::a_stop_between_an_object_and_its_stamp_leaves_no_stamp_of_another_key ... ok
+test state::tests::a_file_is_read_again_unless_its_record_is_older_than_the_racy_step ... ok
+test schedule::tests::every_job_runs_once_and_no_more_than_the_workers_at_once ... ok
+test state::tests::a_file_written_while_it_was_read_is_not_recorded ... ok
+test vk_profile::tests::the_copy_is_written_only_when_it_differs ... ok
+test prebuilt::tests::a_damaged_object_is_not_taken ... ok
+test compile::tests::a_header_written_during_the_compile_keeps_its_object_out_of_the_store ... ok
+
+test result: ok. 34 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.04s
+
+     Running tests/compile_link.rs (/home/charles/.cache/longshot-dev/integ/target/debug/deps/compile_link-ec1f93a450f500f9)
+
+running 2 tests
+test a_lifted_unit_s_text_made_on_demand_compiles_to_its_file_s_object_and_is_kept_by_its_key ... ok
+test an_unchanged_rebuild_compiles_nothing_and_a_change_compiles_what_it_touches ... ok
+
+test result: ok. 2 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 3.50s
+
+     Running unittests src/lib.rs (/home/charles/.cache/longshot-dev/integ/target/debug/deps/build_core-fde2eb30ab64c2ce)
+
+running 20 tests
+test jobs::tests::a_count_is_1_or_more_or_automatic ... ok
+test fsx::tests::two_writers_never_share_a_temporary ... ok
+test key::tests::parts_are_kept_apart ... ok
+test key::tests::sha1_as_python_s ... ok
+test jobs::tests::given_wins_then_the_variable_then_the_default ... ok
+test lock::tests::a_second_build_is_refused_until_the_first_lets_go ... ok
+test memory::tests::the_first_that_fits_is_let_in_past_a_bigger_one ... ok
+test memory::tests::the_memory_free_less_what_the_running_still_take ... ok
+test memory::tests::the_variable_s_limit ... ok
+test report::tests::json_lines_with_the_version_and_the_overall_progress ... ok
+test report::tests::text_for_a_person_says_each_percent_once ... ok
+test res::tests::an_ico_reads_back ... ok
+test res::tests::an_icon_s_entries_come_out_and_the_rest_stay ... ok
+test fsx::tests::a_link_at_the_temporary_s_name_is_not_written_through ... ok
+test fsx::tests::a_link_over_its_own_source_keeps_the_data ... ok
+test fsx::tests::an_atomic_write_leaves_no_temporary_and_an_unchanged_file_is_not_written ... ok
+test fsx::tests::a_tree_is_linked_or_copied_whole ... ok
+test memory::tests::a_first_choice_that_waited_its_patience_is_gone_by_no_more ... ok
+test memory::tests::a_new_first_choice_of_the_same_need_waits_its_own_patience ... ok
+test memory::tests::a_limit_holds_the_needs_and_the_floor_always_runs ... ok
+
+test result: ok. 20 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.20s
+
+     Running unittests src/lib.rs (/home/charles/.cache/longshot-dev/integ/target/debug/deps/build_driver-001384a14ddd3e83)
+
+running 51 tests
+test folder::tests::a_folder_not_made_yet_under_a_link_to_the_dump_is_inside_the_dump ... ok
+test folder::tests::the_places_are_apart_from_the_builder_s_and_the_game_s ... ok
+test folder::tests::a_vendor_file_whose_copy_is_not_its_pin_is_not_swapped_in ... ok
+test hle::tests::os_facing_free_functions_only ... ok
+test layout::tests::a_work_folder_per_game_folder_and_the_stores_beside_them ... ok
+test folder::tests::a_swap_that_fails_half_way_leaves_the_old_build ... ok
+test folder::tests::a_removal_is_undone_with_the_rest_when_a_swap_fails ... ok
+test log::tests::whole_lines_without_the_home_folder ... ok
+test options::tests::the_closest_language ... ok
+test options::tests::upscalers_and_levels ... ok
+test layout::tests::a_work_folder_whose_game_folder_is_gone_goes_after_a_day ... ok
+test perf::tests::a_file_that_is_not_a_summary_the_game_writes_is_not_sent ... ok
+test folder::tests::the_folder_s_choices_read_back ... ok
+test folder::tests::only_what_the_builder_put_there_is_its_to_replace_or_remove ... ok
+test folder::tests::what_a_stopped_swap_left_is_made_whole_first ... ok
+test perf::tests::the_answers ... ok
+test perf::tests::the_folder_facts ... ok
+test perf::tests::the_relay_is_the_builder_s_own_never_the_game_folder_s ... ok
+test perf::tests::the_status ... ok
+test perf::tests::the_tick_and_what_off_deletes ... ok
+test redact::tests::the_home_folder_as_a_whole_and_the_name_as_a_folder ... ok
+test redact::tests::who_names_the_home_folder_when_it_is_not_the_user ... ok
+test redact::tests::windows_any_separator_and_case ... ok
+test runtimes::tests::a_downloader_beside_the_program_or_in_the_game_folder_is_not_run ... ok
+test runtimes::tests::a_pinned_file_with_no_note_is_the_builder_s_and_any_other_the_player_s ... ok
+test perf::tests::the_schema_is_the_game_s ... ok
+test runtimes::tests::a_players_own_dll_is_left_alone ... ok
+test runtimes::tests::each_file_is_pinned ... ok
+test runtimes::tests::what_needs_which_license ... ok
+test folder::tests::a_license_is_the_player_s_on_this_pc_not_the_record_s ... ok
+test shaders::tests::the_drivers_are_known_on_linux_and_the_cache_switches_count ... ok
+test shaders::tests::when_the_preparation_is_left_to_the_game ... ok
+test shaders::tests::windows_drivers_are_read_from_the_registry_with_their_files ... ok
+test sources::tests::a_damaged_or_hostile_pack_is_refused ... ok
+test perf::tests::sent_oldest_first_with_the_version_and_kept ... ok
+test sources::tests::links_stay_inside ... ok
+test runtimes::tests::the_builder_s_own_dll_of_an_earlier_pin_is_replaced_and_the_player_s_kept ... ok
+test shaders::tests::a_preparation_is_kept_only_while_its_inputs_and_drivers_and_caches_are_the_same ... ok
+test perf::tests::busy_refused_and_later ... ok
+test sources::tests::a_pack_unpacked_before_is_not_hashed_again ... ok
+test folder::tests::an_install_copies_what_changed_and_keeps_what_did_not ... ok
+test tools::tests::a_tree_s_tools_are_found_at_their_dests ... ok
+test tools::tests::the_bundle_s_tools_win_over_the_pc_s_variables ... ok
+test tools::tests::the_compiler_stamp_is_of_the_compiler_s_lines ... ok
+test perf::tests::one_sender_at_a_time ... ok
+test sources::tests::nested_links_do_not_escape ... ok
+test sources::tests::the_carried_release_is_read_from_the_pack_and_an_unpack_known_before_it_runs ... ok
+test perf::tests::the_caps ... ok
+test sources::tests::the_folders_no_release_used_for_a_while_go_and_the_last_ones_stay ... ok
+test sources::tests::unpacked_once_and_tools_kept_across_releases ... ok
+test times::tests::the_last_builds_are_kept_and_the_previous_total_said ... ok
+
+test result: ok. 51 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.61s
+
+     Running tests/codes.rs (/home/charles/.cache/longshot-dev/integ/target/debug/deps/codes-526503f466e954ea)
+
+running 1 test
+test every_code_said_is_in_build_events_md_and_every_code_there_is_said ... FAILED
+
+failures:
+
+---- every_code_said_is_in_build_events_md_and_every_code_there_is_said stdout ----
+
+thread 'every_code_said_is_in_build_events_md_and_every_code_there_is_said' (591402) panicked at crates/build-driver/tests/codes.rs:91:5:
+said by the builder, not in build-events.md: ["prompts_textures"]
+note: run with `RUST_BACKTRACE=1` environment variable to display a backtrace
+
+
+failures:
+    every_code_said_is_in_build_events_md_and_every_code_there_is_said
+
+test result: FAILED. 0 passed; 1 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.03s
+
+error: test failed, to rerun pass `-p build-driver --test codes`
+     Running tests/driver.rs (/home/charles/.cache/longshot-dev/integ/target/debug/deps/driver-ba5a0b1c65d017b0)
+
+running 5 tests
+test a_second_build_into_the_same_game_folder_from_another_work_folder_is_refused ... ok
+test the_default_places ... ok
+test a_build_into_the_dump_or_with_its_work_folder_in_it_is_refused_before_anything_is_touched ... ok
+test a_build_whose_compile_fails_leaves_the_old_build_s_assets_in_the_game_folder ... ok
+test a_build_an_update_and_a_failed_link ... ok
+
+test result: ok. 5 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.48s
+
+     Running unittests src/lib.rs (/home/charles/.cache/longshot-dev/integ/target/debug/deps/cfg-4802b8a6fa014cae)
+
+running 2 tests
+test classify::tests::adr_forms ... ok
+test entries::tests::spans_filter_inner_addresses ... ok
+
+test result: ok. 2 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.00s
+
+     Running tests/discovery.rs (/home/charles/.cache/longshot-dev/integ/target/debug/deps/discovery-7fea904cd319ca21)
+
+running 7 tests
+test a_mask_after_the_table_s_load_bounds_nothing ... ok
+test an_index_masked_to_two_bits_bounds_its_table_at_four ... ok
+test an_entry_inside_cuts_the_walk ... ok
+test a_mask_the_table_s_block_can_be_reached_without_bounds_nothing ... ok
+test an_unbounded_table_reads_until_a_target_leaves_the_function ... ok
+test finds_the_table_the_stub_and_the_setjmp_owner ... ok
+test a_mask_every_way_into_the_table_s_block_comes_through_bounds_it ... ok
+
+test result: ok. 7 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.00s
+
+     Running unittests src/lib.rs (/home/charles/.cache/longshot-dev/integ/target/debug/deps/edits-1bf0930f78f87af3)
+
+running 9 tests
+test tests::entry_hooks_are_read_from_the_host_s_lines ... ok
+test tests::every_patch_shape_is_what_the_decoder_prints_for_its_instruction ... ok
+test tests::the_patches_are_for_their_build_alone ... ok
+test tests::several_sites_at_one_place_keep_the_table_s_order ... ok
+test tests::an_entry_hook_needs_the_sdk_s_function ... ok
+test tests::an_edit_on_a_plt_stub_stops_the_plan ... ok
+test tests::return_sites_share_one_wrapper_in_order ... ok
+test tests::each_site_lands_in_its_function_alone_and_its_key_changes_alone ... ok
+test tests::two_replacements_of_one_instruction_stop_the_plan ... ok
+
+test result: ok. 9 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.00s
+
+     Running unittests src/lib.rs (/home/charles/.cache/longshot-dev/integ/target/debug/deps/game_files-2f3d76db89f93a34)
+
+running 46 tests
+test disk::tests::a_missing_folder_is_measured_by_its_parent ... ok
+test nso::tests::a_damaged_segment_is_refused ... ok
+test nso::tests::a_bss_before_its_start_is_said_not_a_panic ... ok
+test nso::tests::a_module_s_sizes_are_bounded_before_anything_is_allocated ... ok
+test nso::tests::a_module_that_is_not_zbic_is_kept ... ok
+test nso::tests::a_symbol_table_of_another_entry_size_or_too_big_is_refused ... ok
+test nso::tests::a_module_s_tables ... ok
+test checks::tests::links_are_refused ... ok
+test checks::tests::modules_and_builds ... ok
+test nup::tests::a_read_error_in_plain_words ... ok
+test checks::tests::a_romfs_needs_its_system_files ... ok
+test nup::tests::unsafe_paths_are_refused ... ok
+test disk::tests::sysfs_answers ... ok
+test patches::tests::a_cave_after_the_code_becomes_code ... ok
+test patches::tests::builds_match_with_zeros_left_off ... ok
+test patches::tests::ips_and_ips32 ... ok
+test patches::tests::mods_are_found_and_ordered ... ok
+test patches::tests::pchtxt ... ok
+test patches::tests::the_list_s_rules ... ok
+test patches::tests::writes_are_classified_against_main ... ok
+test romfs::tests::a_kind_is_its_last_part_and_extension ... ok
+test nup::tests::a_cut_package_is_said_so ... ok
+test nup::tests::a_directory_or_file_with_two_parents_is_refused_at_open ... ok
+test nup::tests::a_record_larger_than_a_module_is_not_read_whole ... ok
+test checks::tests::check_reads_main_from_the_package ... ok
+test romfs::tests::stand_ins_rank_by_name_then_size ... ok
+test romfs::tests::a_packed_entry_over_1_gb_or_of_too_big_a_frame_refuses_the_index ... ok
+test nup::tests::a_record_s_extent_outside_the_package_is_refused_at_open ... ok
+test romfs::tests::the_recipe_is_of_the_sources_that_make_an_index_and_changes_with_them ... ok
+test nup::tests::a_package_reads_back ... ok
+test title::tests::records_and_names ... ok
+test zstd::tests::a_block_decodes_to_no_more_than_128_kb ... ok
+test zstd::tests::a_prefix_needs_only_its_blocks ... ok
+test zstd::tests::a_zbic_count_table_reads_back ... ok
+test zstd::tests::an_fse_table_of_counts_that_do_not_fill_it_or_below_minus_1_is_refused ... ok
+test zstd::tests::frame_heads ... ok
+test title::tests::kept_in_the_folder ... ok
+test zstd::tests::the_bisection_is_the_format_s_order ... ok
+test zstd::tests::zstd_s_own_frames ... ok
+test zstd::tests::ruzstd_s_frames ... ok
+test romfs::tests::an_index_reads_the_romfs_from_the_package ... ok
+test romfs::tests::a_romfs_name_that_is_no_safe_path_refuses_the_package ... ok
+test romfs::tests::an_index_made_from_this_nup_by_these_rules_is_kept ... ok
+test patches::tests::a_write_outside_main_or_a_bomb_of_runs_stops_the_file ... ok
+test romfs::tests::the_host_streams_a_wrapped_zs ... ok
+test romfs::tests::the_host_s_reader ... ok
+
+test result: ok. 46 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 1.86s
+
+     Running unittests src/lib.rs (/home/charles/.cache/longshot-dev/integ/target/debug/deps/image-d59c924d6d0620f3)
+
+running 4 tests
+test tests::code_and_words ... ok
+test tests::code_outside_the_memory_is_refused ... ok
+test tests::modules_are_in_address_order ... ok
+test tests::ranges_past_the_address_space_are_refused ... ok
+
+test result: ok. 4 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.00s
+
+     Running unittests src/lib.rs (/home/charles/.cache/longshot-dev/integ/target/debug/deps/image_build-4e16ce9b37da815b)
+
+running 3 tests
+test json::as_python_writes_it ... ok
+test tests::hle_changes_a_weak_import_and_an_aslr_moves_everything ... ok
+test tests::modules_are_laid_out_relocated_and_bound ... ok
+
+test result: ok. 3 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.02s
+
+     Running unittests src/lib.rs (/home/charles/.cache/longshot-dev/integ/target/debug/deps/lift-63555623b37d4ff5)
+
+running 40 tests
+test tests::a_conditional_branch_and_its_fall_through ... ok
+test tests::a_loop_polls_on_its_back_edge ... ok
+test tests::a_replaced_blr_sets_its_return_address ... ok
+test tests::a_replaced_instruction_runs_only_while_its_site_is_off ... ok
+test tests::a_return_site_wraps_the_body_and_hooks_after_it ... ok
+test tests::a_branch_site_takes_the_branch_on_its_answer_before_the_branch_s_own_test ... ok
+test tests::a_replaced_call_gets_its_return_address_and_callee ... ok
+test tests::a_patch_s_code_goes_where_its_instructions_are ... ok
+test tests::a_jump_site_goes_to_its_target_which_starts_a_block ... ok
+test tests::a_before_site_at_a_branch_target_runs_on_every_way_into_it ... ok
+test tests::an_uncovered_instruction_stops_the_guest_there ... ok
+test tests::another_entry_is_a_tail_call_and_a_call_needs_an_entry ... ok
+test tests::code_after_an_instruction_that_ends_its_block_stops_the_lift ... ok
+test tests::an_after_site_runs_after_its_instruction ... ok
+test tests::an_entry_hook_asks_the_host_first_from_its_size_on ... ok
+test tests::an_entry_site_that_can_return_returns_on_its_answer ... ok
+test tests::an_entry_site_runs_once_per_call_not_on_a_loop_back_to_the_entry ... ok
+test tests::key_crates::every_workspace_crate_lift_depends_on_is_in_the_lifter_s_key_or_says_why_not ... ok
+test tests::an_allow_site_is_asked_only_when_the_branch_s_own_test_holds ... ok
+test tests::whether_an_edit_s_goto_target_is_an_entry_is_in_the_function_s_inputs ... ok
+test whole::host::tests::nvn_names ... ok
+test whole::host::tests::scans_definitions_and_hooks ... ok
+test tests::the_rules_are_inline_with_their_value_read_once ... ok
+test whole::tests::a_call_of_a_setjmp_owner_takes_a_host_setjmp ... ok
+test tests::hooks_in_code_two_functions_share_go_in_each ... ok
+test tests::the_hooks_behave_as_the_old_c_did ... ok
+test tests::more_sites_behave_as_their_contracts_say ... ok
+test tests::a_split_function_runs_as_the_whole_one ... ok
+test whole::tests::a_host_store_on_the_gpu_bitmap_marks_when_its_last_page_is_the_gpu_s ... ok
+test whole::units::tests::hot_functions_have_units_of_their_own ... ok
+test whole::units::tests::never_run_functions_have_units_of_their_own_unless_asked_not_to ... ok
+test whole::units::tests::the_list_reads_back ... ok
+test whole::units::tests::units_stay_within_budget_and_cover_everything ... ok
+test whole::units::tests::a_change_moves_only_nearby_boundaries ... ok
+test tests::every_patch_compiles_in_a_function ... ok
+test whole::tests::the_store_gives_a_lift_to_another_folder ... ok
+test tests::calls_in_registers_leave_the_state_the_context_s_calls_do ... ok
+test whole::tests::writes_every_file_and_they_compile ... ok
+test whole::tests::without_the_texts_kept_a_unit_s_text_is_made_when_asked_the_same_as_its_file ... ok
+test whole::tests::an_unchanged_lift_is_skipped_and_a_change_rewrites_its_units ... ok
+
+test result: ok. 40 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.66s
+
+     Running unittests src/lib.rs (/home/charles/.cache/longshot-dev/integ/target/debug/deps/llvm-ef18703bbd1f90a2)
+
+running 13 tests
+test tests::a_function_without_calls_reads_what_it_reads_and_writes_back_what_it_writes ... ok
+test tests::a_call_gives_back_the_callee_saved_registers ... ok
+test tests::a_thread_local_global_is_asked_for_at_each_access ... ok
+test tests::a_splat_wider_than_128_bits_is_written_lane_by_lane ... ok
+test tests::writes_the_abi_and_the_sync ... ok
+test tests::writes_vectors ... ok
+test tests::a_nan_constant_is_defined_with_its_payload ... ok
+test tests::a_mark_on_the_gpu_bitmap_asks_for_both_its_pages ... ok
+test tests::an_instrumented_module_counts_each_block_and_branch_and_registers_them ... ok
+test tests::a_profile_gives_the_branch_its_weights_and_the_function_its_entries ... ok
+test tests::a_piece_edge_that_polls_polls ... ok
+test tests::a_fast_path_branches_around_its_helper_written_once_per_module ... ok
+test tests::clang_accepts_it ... ok
+
+test result: ok. 13 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.06s
+
+     Running unittests src/main.rs (/home/charles/.cache/longshot-dev/integ/target/debug/deps/longshot_build-28ff8a62c3b3e620)
+
+running 1 test
+test tests::the_command_lines_it_takes ... ok
+
+test result: ok. 1 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.00s
+
+     Running tests/cli.rs (/home/charles/.cache/longshot-dev/integ/target/debug/deps/cli-cb2ad3c211c9240b)
+
+running 1 test
+test help_is_the_usage_and_version_says_what_is_carried ... ok
+
+test result: ok. 1 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.01s
+
+     Running tests/panic.rs (/home/charles/.cache/longshot-dev/integ/target/debug/deps/panic-021e95ce61887512)
+
+running 1 test
+test a_panic_is_an_internal_error_event_and_status_1 ... ok
+
+test result: ok. 1 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.00s
+
+     Running unittests src/main.rs (/home/charles/.cache/longshot-dev/integ/target/debug/deps/longshot_lift-488c0ef9a09a71a9)
+
+running 0 tests
+
+test result: ok. 0 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.00s
+
+     Running unittests src/lib.rs (/home/charles/.cache/longshot-dev/integ/target/debug/deps/mir-2b0005586e72c330)
+
+running 6 tests
+test tests::builds_and_prints ... ok
+test verify::tests::pieces_name_pieces_and_entries_there_are ... ok
+test verify::tests::catches_each_kind_of_fault ... ok
+test verify::tests::catches_what_llvm_would_refuse_or_make_poison_of ... ok
+test verify::tests::checks_fast_paths_and_helpers ... ok
+test tables::tests::known_values ... ok
+
+test result: ok. 6 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.00s
+
+     Running unittests src/lib.rs (/home/charles/.cache/longshot-dev/integ/target/debug/deps/passes-f0b6b2f1127b6f19)
+
+running 16 tests
+test tests::a_call_between_ends_the_run ... ok
+test tests::a_call_reads_every_location ... ok
+test tests::a_cut_goes_where_fewest_edges_cross_and_not_through_a_loop ... ok
+test tests::a_location_read_after_its_write_is_the_written_value ... ok
+test tests::a_float_instruction_does_not_end_a_run_of_marks ... ok
+test tests::a_span_over_4_kb_keeps_its_marks ... ok
+test tests::a_small_function_is_not_split ... ok
+test tests::a_register_s_old_value_used_after_its_write_marks_from_itself ... ok
+test tests::atomic_stores_keep_their_own_marks_and_sp_stores_have_none ... ok
+test tests::stores_through_one_register_share_a_mark_over_their_span ... ok
+test tests::the_register_written_between_ends_the_group ... ok
+test tests::a_split_function_is_a_trampoline_and_pieces_that_go_to_each_other ... ok
+test tests::flags_written_again_before_any_read_are_dead ... ok
+test tests::a_write_read_in_another_block_lives ... ok
+test tests::the_shared_mark_goes_before_the_block_s_end_and_before_a_branch ... ok
+test tests::the_fpcr_and_register_reads_of_float_instructions_are_shared ... ok
+
+test result: ok. 16 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.00s
+
+     Running unittests src/lib.rs (/home/charles/.cache/longshot-dev/integ/target/debug/deps/plan-b5a4a9086a765cf4)
+
+running 2 tests
+test tests::from_pcs_makes_runs ... ok
+test tests::a_pc_belongs_to_the_function_that_holds_it ... ok
+
+test result: ok. 2 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.00s
+
+     Running unittests src/lib.rs (/home/charles/.cache/longshot-dev/integ/target/debug/deps/profile-1e68d8a38c13df08)
+
+running 7 tests
+test tests::a_function_entered_in_its_middle_ran ... ok
+test tests::counts_add_up_for_the_same_code_and_a_changed_function_takes_the_newer ... ok
+test tests::never_ran_only_on_the_build_it_was_recorded_on ... ok
+test tests::the_hash_follows_every_word ... ok
+test tests::the_text_reads_back_as_it_was_written ... ok
+test tests::raw_counts_become_a_profile_by_the_map ... ok
+test tests::a_profile_reads_from_its_xz_file_and_a_changed_function_takes_none_of_its_counts ... ok
+
+test result: ok. 7 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.00s
+
+     Running unittests src/lib.rs (/home/charles/.cache/longshot-dev/integ/target/debug/deps/sem-86db65897a3d8e33)
+
+running 7 tests
+test int::tests::bitfield_masks_match_the_arm_arm ... ok
+test tests::add_immediate_reads_and_writes_the_right_registers ... ok
+test fpfast::tests::names_differ_where_the_computations_do ... ok
+test tests::dczid_el0_says_the_block_dc_zva_zeroes ... ok
+test tests::fp16_arithmetic_is_computed_in_single_precision ... ok
+test tests::every_decoded_word_lowers_to_valid_ir ... ok
+test tests::every_simd_word_lowers_to_valid_ir ... ok
+
+test result: ok. 7 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 5.39s
+
+     Running unittests src/lib.rs (/home/charles/.cache/longshot-dev/integ/target/debug/deps/sites-b89047fb2c78a6d3)
+
+running 48 tests
+test signature::tests::finds_masked_words_on_the_grid_only ... ok
+test host::tests::reads_each_kind_of_line ... ok
+test signature::tests::parses_nibbles_and_masks ... ok
+test signature::tests::names_the_nearest_misses ... ok
+test signature::tests::refuses_what_is_not_a_signature ... ok
+test table::tests::an_empty_table_reads ... ok
+test table::tests::a_table_reads ... ok
+test table::tests::a_vslot_site_reads ... ok
+test table::tests::names_are_one_each ... ok
+test table::tests::points_ins_and_fingerprints_read ... ok
+test table::tests::allow_and_jump_read ... ok
+test table::tests::definitions_and_locations_join ... ok
+test table::tests::the_table_itself ... ok
+test table::tests::each_rule_of_the_split ... ok
+test table::tests::the_forms_rules_and_returns ... ok
+test table::tests::each_rule_of_points_ins_and_fingerprints ... ok
+test table::tests::each_rule_of_a_site ... ok
+test tests::a_jump_to_another_function_s_entry_is_refused ... ok
+test table::tests::who_may_change_the_outcome_on_a_worker_thread ... ok
+test tests::a_fingerprint_beside_a_signature ... ok
+test tests::a_signature_resolves_exactly_once ... ok
+test tests::a_signature_found_nowhere_names_its_nearest_misses ... ok
+test tests::a_jump_back_is_a_loop_and_a_label_after_a_call_warns ... ok
+test tests::a_call_through_a_vtable_slot ... ok
+test tests::a_point_in_a_loop_is_reported ... ok
+test tests::a_site_in_another_sites_function_at_an_offset ... ok
+test tests::a_vslot_site_is_not_placed_yet ... ok
+test tests::after_an_instruction_and_at_an_entry ... ok
+test tests::a_rule_needs_its_value_on_the_host ... ok
+test tests::code_shared_with_another_function_is_said ... ok
+test tests::apply_resolves_and_places_and_checks_the_host ... ok
+test tests::a_string ... ok
+test tests::each_form_is_placed ... ok
+test tests::a_fingerprint_found_several_times_or_none ... ok
+test tests::no_table_places_nothing ... ok
+test tests::guards_are_checked_where_the_signature_puts_the_function ... ok
+test tests::allow_jump_and_a_replaced_call ... ok
+test tests::the_signature_may_start_inside_the_function ... ok
+test tests::a_slice ... ok
+test tests::not_found_or_twice_stops_naming_the_site ... ok
+test tests::a_fingerprint_found_exactly_once ... ok
+test tests::waits_cycles_and_failures ... ok
+test tests::the_shape_of_jump_takeoff_velocity ... ok
+test tests::what_a_replaced_call_allow_and_jump_refuse ... ok
+test tests::calls_by_function_site_and_symbol ... ok
+test tests::what_does_not_fit_stops ... ok
+test tests::what_does_not_fit_a_form ... ok
+test tests::words_shift_and_ordinal ... ok
+
+test result: ok. 48 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.02s
+
+     Running tests/repository.rs (/home/charles/.cache/longshot-dev/integ/target/debug/deps/repository-b9b2345c2f00b227)
+
+running 2 tests
+test the_host_list_names_each_site_once ... ok
+test every_table_reads_and_has_its_host_lines ... ok
+
+test result: ok. 2 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.02s
+
+     Running unittests src/lib.rs (/home/charles/.cache/longshot-dev/integ/target/debug/deps/synthetic_game-30c7457f6f981064)
+
+running 2 tests
+test tests::a_module_s_segments_become_an_nso_s ... ok
+test tests::the_change_changes_the_result ... ok
+
+test result: ok. 2 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.00s
+
+     Running tests/end_to_end.rs (/home/charles/.cache/longshot-dev/integ/target/debug/deps/end_to_end-477333bece1039ef)
+
+running 1 test
+test the_synthetic_game_builds_runs_and_builds_again_one_unit ... ignored, builds and runs the synthetic game with the pinned clang: cargo test -p synthetic-game -- --ignored
+
+test result: ok. 0 passed; 0 failed; 1 ignored; 0 measured; 0 filtered out; finished in 0.00s
+
+   Doc-tests a64
+
+running 0 tests
+
+test result: ok. 0 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.00s
+
+   Doc-tests build_assets
+
+running 0 tests
+
+test result: ok. 0 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.00s
+
+   Doc-tests build_compile
+
+running 0 tests
+
+test result: ok. 0 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.00s
+
+   Doc-tests build_core
+
+running 0 tests
+
+test result: ok. 0 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.00s
+
+   Doc-tests build_driver
+
+running 0 tests
+
+test result: ok. 0 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.00s
+
+   Doc-tests cfg
+
+running 1 test
+test crates/cfg/src/lib.rs - (line 7) - compile ... ok
+
+test result: ok. 1 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.00s
+
+all doctests ran in 0.25s; merged doctests compilation took 0.24s
+   Doc-tests edits
+
+running 0 tests
+
+test result: ok. 0 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.00s
+
+   Doc-tests game_files
+
+running 0 tests
+
+test result: ok. 0 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.00s
+
+   Doc-tests image
+
+running 0 tests
+
+test result: ok. 0 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.00s
+
+   Doc-tests image_build
+
+running 0 tests
+
+test result: ok. 0 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.00s
+
+   Doc-tests lift
+
+running 0 tests
+
+test result: ok. 0 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.00s
+
+   Doc-tests llvm
+
+running 0 tests
+
+test result: ok. 0 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.00s
+
+   Doc-tests mir
+
+running 0 tests
+
+test result: ok. 0 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.00s
+
+   Doc-tests passes
+
+running 0 tests
+
+test result: ok. 0 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.00s
+
+   Doc-tests plan
+
+running 0 tests
+
+test result: ok. 0 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.00s
+
+   Doc-tests profile
+
+running 0 tests
+
+test result: ok. 0 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.00s
+
+   Doc-tests sem
+
+running 0 tests
+
+test result: ok. 0 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.00s
+
+   Doc-tests sites
+
+running 0 tests
+
+test result: ok. 0 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.00s
+
+   Doc-tests synthetic_game
+
+running 0 tests
+
+test result: ok. 0 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.00s
+
+error: 1 target failed:
+    `-p build-driver --test codes`

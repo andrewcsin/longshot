@@ -104,12 +104,9 @@ impl<'a> Finish<'a> {
         Ok(())
     }
 
-    /// The pipeline lists shipped with the tools: the seed list (`cache/longshot_pipelines.bin`) and the merged state
-    /// list (`longshot_pipeline_states_shipped.bin`).
+    /// The merged pipeline state list shipped with the tools (`longshot_pipeline_states_shipped.bin`). The seed list
+    /// goes in the game's own cache, not with the assets: [`seed_pipelines`].
     pub fn pipelines(&self, r: &Reporter) -> Result<()> {
-        if pipelines::seed(&self.root.join("longshot_pipelines_seed.bin"), &self.game)? {
-            r.log("the seed pipeline list: placed, built before the first title");
-        }
         let n = pipelines::ship(&self.root.join("assets/pipeline_states"), &self.game, &mut |l| r.log(l))?;
         if n > 0 {
             r.log(format!("the shipped pipeline state list: {n} pipelines"));
@@ -125,6 +122,15 @@ impl<'a> Finish<'a> {
         }
         Ok(())
     }
+}
+
+/// The seed pipeline list (`<game>/cache/longshot_pipelines.bin`, the game's own cache, which the game adds to)
+/// placed from the tools' `longshot_pipelines_seed.bin` when it is another: once the game folder has the new build.
+pub fn seed_pipelines(root: &Path, game: &Path, r: &Reporter) -> Result<()> {
+    if pipelines::seed(&root.join("longshot_pipelines_seed.bin"), game)? {
+        r.log("the seed pipeline list: placed, built before the first title");
+    }
+    Ok(())
 }
 
 /// The name Windows shows for the exe, as a `.res` at `path`: the game's `title`; without one the file is removed

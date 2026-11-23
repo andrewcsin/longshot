@@ -35,6 +35,11 @@ impl Romfs for Indexed {
     }
 }
 
+/// What the assets are, by their place in the game folder (a file, or a folder of them): what a finish puts there from
+/// the assets' folder ([`stages::AssetPlaces::into`]), and takes away when it is made no more.
+pub const MADE: [&str; 5] =
+    ["texts", "prompts", build_assets::census::FILE, build_assets::pipelines::SHIPPED, build_assets::icon::WINDOW_ICON];
+
 /// The game folder's romfs: its index, else its linked folder.
 fn open(at: &AssetPlaces<'_>) -> Result<Box<dyn Romfs>> {
     let idx = at.out.join(INDEX_FILE);
@@ -48,7 +53,7 @@ fn open(at: &AssetPlaces<'_>) -> Result<Box<dyn Romfs>> {
 
 fn with<T>(at: &AssetPlaces<'_>, f: impl FnOnce(&build_assets::Finish<'_>) -> Result<T>) -> Result<T> {
     let romfs = open(at)?;
-    let finish = build_assets::Finish::new(romfs.as_ref(), at.out, at.work, at.root, at.jobs);
+    let finish = build_assets::Finish::new(romfs.as_ref(), at.into, at.work, at.root, at.jobs);
     f(&finish)
 }
 
@@ -72,12 +77,12 @@ impl Assets for FinishAssets {
     fn pipelines(&self, at: &AssetPlaces<'_>, r: &Reporter) -> Result<()> {
         // (no game file read: the tools' lists alone)
         let none = build_assets::romfs::Folder::empty();
-        build_assets::Finish::new(&none, at.out, at.work, at.root, at.jobs).pipelines(r)
+        build_assets::Finish::new(&none, at.into, at.work, at.root, at.jobs).pipelines(r)
     }
 
     fn window_icon(&self, at: &AssetPlaces<'_>, _: &Reporter) -> Result<()> {
         let (_, icon) = game_files::title::kept(at.out);
         let none = build_assets::romfs::Folder::empty();
-        build_assets::Finish::new(&none, at.out, at.work, at.root, at.jobs).window_icon(icon.as_deref())
+        build_assets::Finish::new(&none, at.into, at.work, at.root, at.jobs).window_icon(icon.as_deref())
     }
 }

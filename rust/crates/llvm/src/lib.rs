@@ -441,8 +441,14 @@ fn is_nan_bits(w: u32, bits: u128) -> bool {
 
 /// A constant of `ty` with these bits, as an LLVM literal: `-1`, `true`, `0x3FF0000000000000` (a float, written as
 /// the double of its value), `0xH3C00` (a half), `<i32 1, i32 2>`, `zeroinitializer`.
+/// The bits of lane `i` (of `w` bits) of a constant's `bits` ([`FnWriter::constant`]: a vector wider than 128 bits has
+/// its low 128 bits there, which repeat)
+fn lane_bits(bits: u128, i: u32, w: u32) -> u128 {
+    let mask = if w >= 128 { u128::MAX } else { (1u128 << w) - 1 };
+    (bits >> ((i * w) % 128)) & mask
+}
+
 fn literal(ty: Type, bits: u128) -> String {
-    let mask = |w: u32| if w >= 128 { u128::MAX } else { (1u128 << w) - 1 };
     match ty {
         Type::Vec(n, e) => {
             if bits == 0 {
@@ -451,7 +457,7 @@ fn literal(ty: Type, bits: u128) -> String {
             let et = e.scalar();
             let w = et.bits();
             let lanes: Vec<String> = (0..u32::from(n))
-                .map(|i| format!("{} {}", llvm_type(et), literal(et, (bits >> (i * w)) & mask(w))))
+                .map(|i| format!("{} {}", llvm_type(et), literal(et, lane_bits(bits, i, w))))
                 .collect();
             format!("<{}>", lanes.join(", "))
         }
@@ -574,21 +580,26 @@ impl<'m, 'f> FnWriter<'m, 'f> {
     }
 
     /// The bits of `v` when it is a constant the writer prints as a literal: a constant, or a bitcast or splat of one
-    /// (not a float NaN: LLVM's float literals are written as doubles, which keep no NaN's payload).
+    /// (not a float NaN: LLVM's float literals are written as doubles, which keep no NaN's payload). A vector wider than
+    /// 128 bits (a splat's: `<4 x i64>` of SQRDMULH's rounding) has its low 128 bits here, which repeat across it
+    /// ([`lane_bits`]); no other constant that wide is made.
     fn constant(&self, v: Value) -> Option<u128> {
         let bits = match self.f.inst(v).op {
-            Op::Const { value, .. } => value,
+            Op::Const { ty, value } => {
+                assert!(ty.bits() <= 128, "a constant of {ty:?}: wider than its 128 bits of value");
+                value
+            }
             Op::Bitcast(_, x) => self.constant(x)?,
             Op::Splat(ty, x) => {
                 let e = self.constant(x)?;
                 let w = ty.elem().bits();
-                (0..ty.lanes()).fold(0u128, |acc, i| acc | (e << (i * w)))
+                (0..ty.lanes()).take_while(|i| i * w < 128).fold(0u128, |acc, i| acc | (e << (i * w)))
             }
             _ => return None,
         };
         let ty = self.ty(v);
         let w = ty.elem().bits();
-        let has_nan = ty.is_float() && (0..ty.lanes()).any(|i| is_nan_bits(w, bits >> (i * w)));
+        let has_nan = ty.is_float() && (0..ty.lanes()).any(|i| is_nan_bits(w, lane_bits(bits, i, w)));
         (!has_nan).then_some(bits)
     }
 

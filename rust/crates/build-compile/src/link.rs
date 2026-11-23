@@ -284,11 +284,11 @@ pub fn image_span(path: &Path) -> Option<u64> {
         let (phoff, phentsize, phnum) = (u64le(0x20)? as usize, u16le(0x36)? as usize, u16le(0x38)? as usize);
         let (mut lo, mut hi) = (u64::MAX, 0u64);
         for i in 0..phnum {
-            let e = phoff + i * phentsize;
+            let e = phoff.checked_add(i.checked_mul(phentsize)?)?;
             if u32le(e)? == 1 {
                 let (vaddr, memsz) = (u64le(e + 0x10)?, u64le(e + 0x28)?);
                 lo = lo.min(vaddr);
-                hi = hi.max(vaddr + memsz);
+                hi = hi.max(vaddr.saturating_add(memsz)); // (a header's sum past 2^64: no wrap, the most)
             }
         }
         return (hi > 0).then(|| hi - lo);

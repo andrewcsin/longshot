@@ -38,8 +38,8 @@ struct Lease {
 struct Running {
     next: u64,
     leases: HashMap<u64, Lease>,
-    /// The first choice that did not fit, by its need, and since when it waits.
-    head: Option<(u64, std::time::Instant)>,
+    /// The first choice that did not fit, by its job's id, and since when it waits.
+    head: Option<(u64, std::time::Instant)>, // (the job's id, and since when)
 }
 
 /// How long the first choice of [`Gate::enter_first`] waits while smaller jobs go by it: past that, none does, so the
@@ -164,31 +164,32 @@ impl Gate {
     /// its index; `None` when none does. The memory free is read once for all of them, so a scheduler can look past a
     /// job too big for now to the next one that fits (the compile: the longest first, the CPUs kept busy meanwhile);
     /// but only for [`PATIENCE`]: once the first choice has waited that long, nothing else goes by it.
-    pub fn enter_first(&self, needs: &[u64]) -> Option<(usize, Ticket<'_>)> {
+    pub fn enter_first(&self, jobs: &[(u64, u64)]) -> Option<(usize, Ticket<'_>)> {
         let mut r = self.running.lock().unwrap_or_else(|p| p.into_inner());
-        let head = *needs.first()?;
+        let &(head_id, head) = jobs.first()?;
         let room = if r.leases.len() < self.floor { None } else { self.room(&r) };
         let first = match room {
             Some(room) if head > room => {
+                // (the same job still first: its wait goes on; another job of the same need starts its own)
                 let since = match r.head {
-                    Some((n, t)) if n == head => t,
+                    Some((id, t)) if id == head_id => t,
                     _ => {
                         let now = std::time::Instant::now();
-                        r.head = Some((head, now));
+                        r.head = Some((head_id, now));
                         now
                     }
                 };
                 if since.elapsed() >= self.patience {
                     return None;
                 }
-                needs.iter().position(|&n| n <= room)?
+                jobs.iter().position(|&(_, n)| n <= room)?
             }
             _ => 0,
         };
         if first == 0 {
             r.head = None;
         }
-        Some((first, self.admit(&mut r, needs[first])))
+        Some((first, self.admit(&mut r, jobs[first].1)))
     }
 
     /// Waits until a job leaves the gate, or `timeout` passes (the memory free may have changed meanwhile).
@@ -262,26 +263,36 @@ mod tests {
     #[test]
     fn a_first_choice_that_waited_its_patience_is_gone_by_no_more() {
         let gate = Gate::with_probes(0, Some(1000), 1, || None, |_| None).with_patience(Duration::from_millis(50));
-        let (_, a) = gate.enter_first(&[600]).unwrap();
+        let (_, a) = gate.enter_first(&[(0, 600)]).unwrap();
         // (800 does not fit beside 600: 100s go by it, until it has waited its patience)
-        let (i, b) = gate.enter_first(&[800, 100]).unwrap();
+        let (i, b) = gate.enter_first(&[(1, 800), (2, 100)]).unwrap();
         assert_eq!(i, 1);
         drop(b);
         std::thread::sleep(Duration::from_millis(60));
-        assert!(gate.enter_first(&[800, 100]).is_none(), "past its patience, the 100 waits too");
+        assert!(gate.enter_first(&[(1, 800), (2, 100)]).is_none(), "past its patience, the 100 waits too");
         drop(a);
-        let (i, _c) = gate.enter_first(&[800, 100]).unwrap();
+        let (i, _c) = gate.enter_first(&[(1, 800), (2, 100)]).unwrap();
         assert_eq!(i, 0, "the room came: the first choice goes in");
+    }
+
+    #[test]
+    fn a_new_first_choice_of_the_same_need_waits_its_own_patience() {
+        let gate = Gate::with_probes(0, Some(1000), 1, || None, |_| None).with_patience(Duration::from_millis(50));
+        let (_, _a) = gate.enter_first(&[(0, 600)]).unwrap();
+        assert_eq!(gate.enter_first(&[(1, 800), (2, 100)]).unwrap().0, 1);
+        std::thread::sleep(Duration::from_millis(60));
+        // (job 1 went another way, and job 3, of the same 800, is first now: not yet past its patience)
+        assert_eq!(gate.enter_first(&[(3, 800), (4, 100)]).map(|t| t.0), Some(1));
     }
 
     #[test]
     fn the_first_that_fits_is_let_in_past_a_bigger_one() {
         let gate = Gate::with_probes(0, Some(1000), 1, || None, |_| None);
-        let (i, a) = gate.enter_first(&[900, 100]).unwrap(); // (below the floor: the first, whatever it needs)
+        let (i, a) = gate.enter_first(&[(0, 900), (1, 100)]).unwrap(); // (below the floor: the first, whatever it needs)
         assert_eq!(i, 0);
-        let (i, b) = gate.enter_first(&[900, 100]).unwrap(); // (900 + 900 is over 1000: 100 fits)
+        let (i, b) = gate.enter_first(&[(0, 900), (1, 100)]).unwrap(); // (900 + 900 is over 1000: 100 fits)
         assert_eq!(i, 1);
-        assert!(gate.enter_first(&[900, 200]).is_none());
+        assert!(gate.enter_first(&[(0, 900), (2, 200)]).is_none());
         assert_eq!(gate.inside(), 2);
         drop((a, b));
         assert_eq!(gate.inside(), 0);

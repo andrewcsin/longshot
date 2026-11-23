@@ -38,6 +38,9 @@ pub const VERSION: u32 = 1;
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, Serialize)]
 #[serde(rename_all = "snake_case")]
 pub enum Stage {
+    /// The first run of a release: the tools and sources it carries unpacked into the per-user cache (seconds, a
+    /// minute on a hard drive), before anything else. Outside the build's bar.
+    Tools,
     /// Reading the game files (unpack, checks, the image).
     Read,
     /// Lifting the game's code.
@@ -56,6 +59,7 @@ impl Stage {
     /// times").
     pub fn span(self) -> (f64, f64) {
         match self {
+            Stage::Tools => (0.0, 0.0),
             Stage::Read => (0.0, 0.15),
             Stage::Lift => (0.15, 0.26),
             Stage::Compile => (0.26, 0.87),
@@ -226,6 +230,18 @@ struct State {
     shown_eta: u64,
 }
 
+/// The run's last event, once a reporter of this process sent it: 1 `done`, 2 `error` (0: not yet). A panic after it
+/// says no second one.
+static ENDED: std::sync::atomic::AtomicU8 = std::sync::atomic::AtomicU8::new(0);
+
+/// The run's last event, if this process sent it: `Some(true)` for `done`, `Some(false)` for `error`.
+pub fn ended() -> Option<bool> {
+    match ENDED.load(std::sync::atomic::Ordering::SeqCst) {
+        0 => None,
+        n => Some(n == 1),
+    }
+}
+
 /// The build's voice, shared by every thread.
 pub struct Reporter {
     format: Format,
@@ -257,6 +273,11 @@ impl Reporter {
 
     /// Says `event`.
     pub fn send(&self, event: Event) {
+        match event {
+            Event::Done { .. } => ENDED.store(1, std::sync::atomic::Ordering::SeqCst),
+            Event::Error { .. } => ENDED.store(2, std::sync::atomic::Ordering::SeqCst),
+            _ => {}
+        }
         // (a thread that panicked while it held the lock left no half line: the state is still good to write with)
         let mut st = self.state.lock().unwrap_or_else(|p| p.into_inner());
         if let Event::Stage { stage, .. } = &event {

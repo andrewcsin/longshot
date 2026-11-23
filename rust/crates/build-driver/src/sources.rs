@@ -103,6 +103,21 @@ fn path_ok(p: &str) -> bool {
         && p.split('/').all(|c| !c.is_empty() && c != "." && c != "..")
 }
 
+/// The first folder of `rel` under `dir` that is a symbolic link already there: nothing is written through a link a
+/// member wrote (`a/b -> ..`, then `a/b/c -> ..`, would escape the folder).
+fn through_link(dir: &Path, rel: &str) -> Option<String> {
+    let mut at = dir.to_path_buf();
+    let mut so_far = Vec::new();
+    for part in rel.split('/') {
+        at.push(part);
+        so_far.push(part);
+        if std::fs::symlink_metadata(&at).is_ok_and(|m| m.file_type().is_symlink()) {
+            return Some(so_far.join("/"));
+        }
+    }
+    None
+}
+
 /// A link at `rel` to `target` stays inside its folder: relative, its `..` never climbing above the folder.
 fn link_inside(rel: &str, target: &str) -> bool {
     if target.is_empty() || target.starts_with('/') || target.contains('\\') || target.contains(':') {
@@ -225,6 +240,55 @@ fn place(members: &[&Member<'_>], key: &str, dir: &Path, links: &[(PathBuf, Path
     Ok((true, files))
 }
 
+/// The tree's hash: of its members' names and recorded hashes (the pack's table alone).
+fn tree_hash(all: &[Member<'_>]) -> String {
+    let mut h = Sha256::new();
+    for m in all {
+        h.update(m.name.as_bytes());
+        h.update(m.sha.as_bytes());
+    }
+    hex(&h.finalize())
+}
+
+/// Whether [`unpack`] of `pack` into `cache` would unpack its tree now (the first run of a release: seconds, minutes
+/// on a hard drive), from the pack's table alone. A pack it cannot read: true (the unpack says why).
+pub fn unpacks_now(pack: &[u8], cache: &Path) -> bool {
+    let Ok(all) = members(pack) else { return true };
+    let hash = tree_hash(&all);
+    let note = std::fs::read_to_string(cache.join("sources").join(&hash[..16]).join(COMPLETE)).unwrap_or_default();
+    note.split_whitespace().next() != Some(hash.as_str())
+}
+
+/// The release a pack carries (its tree's `VERSION`, in its `tree/files` member: a few small files, decoded alone) and
+/// its tree's hash (16 digits); `None` when it carries none.
+pub fn carried_release(pack: &[u8]) -> Option<(String, String)> {
+    let all = members(pack).ok()?;
+    let hash = tree_hash(&all)[..16].to_string();
+    let files = all.iter().find(|m| m.name == "tree/files")?;
+    if hex(&Sha256::digest(files.bytes)) != files.sha {
+        return None;
+    }
+    let mut z = ruzstd::decoding::StreamingDecoder::new(files.bytes).ok()?;
+    if read_exact(&mut z, MAGIC.len()).ok()? != MAGIC {
+        return None;
+    }
+    loop {
+        let len = u16::from_le_bytes(read_exact(&mut z, 2).ok()?.try_into().ok()?) as usize;
+        if len == 0 {
+            return None;
+        }
+        let rel = String::from_utf8(read_exact(&mut z, len).ok()?).ok()?;
+        let _mode = read_exact(&mut z, 1).ok()?;
+        let size = le_u64(&read_exact(&mut z, 8).ok()?);
+        let _sha = read_exact(&mut z, 32).ok()?;
+        // (a top-level file is small; anything larger here is not a pack of this format)
+        let bytes = read_exact(&mut z, usize::try_from(size).ok().filter(|&n| n <= 16 << 20)?).ok()?;
+        if rel == "VERSION" {
+            return Some((String::from_utf8_lossy(&bytes).trim().to_string(), hash));
+        }
+    }
+}
+
 /// `pack` unpacked into the cache: its tree into `<cache>/sources/<hash>/` with each tool at `tools/<name>/` in it,
 /// hard-linked from `<cache>/tools/<name>-<hash>/`, each folder unpacked only when it is not there already. Two
 /// builders at once each unpack into a folder of their own and the first rename wins; a stopped one leaves a folder
@@ -236,12 +300,7 @@ pub fn unpack(pack: &[u8], cache: &Path) -> Result<Unpacked> {
         return Err(bad("no tree in it"));
     }
     let tool_members: Vec<&Member<'_>> = all.iter().filter(|m| m.name.starts_with("tools/")).collect();
-    let mut h = Sha256::new();
-    for m in &all {
-        h.update(m.name.as_bytes());
-        h.update(m.sha.as_bytes());
-    }
-    let hash = hex(&h.finalize());
+    let hash = tree_hash(&all);
     let dir = cache.join("sources").join(&hash[..16]);
     let mut fresh = 0;
     let mut cached = BTreeMap::new();
@@ -370,6 +429,12 @@ fn write_files(m: &Member<'_>, dir: &Path) -> Result<u64> {
         let size = le_u64(&read_exact(&mut z, 8)?);
         let want = hex(&read_exact(&mut z, 32)?);
         let path = dir.join(&rel);
+        if let Some(link) = through_link(dir, &rel) {
+            return Err(rel_err(format!("{rel} goes through the link {link}")));
+        }
+        if std::fs::symlink_metadata(&path).is_ok() {
+            return Err(rel_err(format!("{rel} is there twice")));
+        }
         if let Some(parent) = path.parent() {
             std::fs::create_dir_all(parent).at(parent)?;
         }
@@ -427,6 +492,23 @@ mod tests {
             raw.extend((p.len() as u16).to_le_bytes());
             raw.extend(p.as_bytes());
             raw.push(0);
+            raw.extend((data.len() as u64).to_le_bytes());
+            raw.extend(Sha256::digest(data));
+            raw.extend(*data);
+        }
+        raw.extend(0u16.to_le_bytes());
+        raw.extend((files.len() as u64).to_le_bytes());
+        ruzstd::encoding::compress_to_vec(&raw[..], ruzstd::encoding::CompressionLevel::Fastest)
+    }
+
+    /// A member of `(path, mode, bytes)` entries (mode 2: a link, its bytes the target).
+    #[cfg(unix)]
+    fn member_modes(files: &[(&str, u8, &[u8])]) -> Vec<u8> {
+        let mut raw = MAGIC.to_vec();
+        for (p, mode, data) in files {
+            raw.extend((p.len() as u16).to_le_bytes());
+            raw.extend(p.as_bytes());
+            raw.push(*mode);
             raw.extend((data.len() as u64).to_le_bytes());
             raw.extend(Sha256::digest(data));
             raw.extend(*data);
@@ -542,12 +624,48 @@ mod tests {
     }
 
     #[test]
+    fn the_carried_release_is_read_from_the_pack_and_an_unpack_known_before_it_runs() {
+        let _one = serial();
+        let cache = scratch("release");
+        let p = pack(&[
+            ("tree/files", member(&[("VERSION", b"nightly-7\n"), ("README", b"r")])),
+            ("tree/host", member(&[("host/a.c", b"int a;")])),
+        ]);
+        let (release, hash) = carried_release(&p).unwrap();
+        assert_eq!((release.as_str(), hash.len()), ("nightly-7", 16));
+        assert!(carried_release(&pack(&[("tree/host", member(&[("host/a.c", b"x")]))])).is_none());
+        assert!(unpacks_now(&p, &cache));
+        let u = unpack(&p, &cache).unwrap();
+        assert!(!unpacks_now(&p, &cache) && u.hash.starts_with(&hash));
+        let _ = std::fs::remove_dir_all(&cache);
+    }
+
+    #[test]
     fn links_stay_inside() {
         assert!(link_inside("lib", "usr/lib"));
         assert!(link_inside("a/b/c", "../../x"));
         assert!(!link_inside("a/b", "../../x"));
         assert!(!link_inside("a", "/etc/passwd"));
         assert!(!link_inside("a", ""));
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn nested_links_do_not_escape() {
+        let _one = serial();
+        let cache = scratch("nested");
+        // (each link alone is inside: a/b -> .. is a/, a/b/c -> .. would be a/b/.. = a/ too, but written through the
+        // link a/b it lands at the folder's parent's parent)
+        let hostile = member_modes(&[("a/b", 2, b".."), ("a/b/c", 2, b".."), ("a/b/c/escaped", 0, b"x")]);
+        assert!(unpack(&pack(&[("tree/x", hostile)]), &cache).is_err());
+        assert!(!cache.join("escaped").exists() && !cache.parent().unwrap().join("escaped").exists());
+        // (nor a file written over a link a member made)
+        let over = member_modes(&[("a/l", 2, b"x"), ("a/l", 0, b"y")]);
+        assert!(unpack(&pack(&[("tree/x", over)]), &cache).is_err());
+        // (a link inside, then files beside it: fine)
+        let fine = member_modes(&[("usr/lib/a.so", 0, b"a"), ("lib", 2, b"usr/lib")]);
+        assert!(unpack(&pack(&[("tree/x", fine)]), &cache).is_ok());
+        let _ = std::fs::remove_dir_all(&cache);
     }
 
     #[test]

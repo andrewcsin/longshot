@@ -34,7 +34,7 @@ pub fn run<R: Send>(
                 let pick = match gate {
                     None => Some((0, None)),
                     Some(g) => {
-                        let wanted: Vec<u64> = waiting.iter().map(|&j| needs[j]).collect();
+                        let wanted: Vec<(u64, u64)> = waiting.iter().map(|&j| (j as u64, needs[j])).collect();
                         g.enter_first(&wanted).map(|(i, t)| (i, Some(t)))
                     }
                 };

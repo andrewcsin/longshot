@@ -343,6 +343,10 @@ def unpack_member(raw, folder):
         if hashlib.sha256(body).digest() != want:
             fail("%s is damaged" % rel)
         dst = os.path.join(folder, *parts)
+        if helpers.through_link(folder, rel):
+            fail("%s goes through the link %s" % (rel, helpers.through_link(folder, rel)))
+        if os.path.lexists(dst):
+            fail("%s is there twice" % rel)
         os.makedirs(os.path.dirname(dst), exist_ok=True)
         if mode == 2:
             if not link_inside(rel, body.decode("utf-8")):
@@ -614,8 +618,10 @@ def cmd_build(a):
     out = os.path.abspath(a.out or os.path.join(ROOT, "build-windows" if target == "windows" else "build-linux",
                                                 NAMES[target]))
     # (the crates, offline: a cargo directory source in a cargo home of its own, made again each time from the checked
-    # downloads; the target folder is kept in the cache, so a second build compiles only what changed)
-    work = os.path.join(cache, "work")
+    # downloads. The work folder, the target folder in it, is kept apart from the cache (--work, default beside it): a
+    # CI cache holds downloads only, and nothing compiled is ever restored from one. Kept between builds on one PC, so a
+    # second build compiles only what changed)
+    work = os.path.abspath(a.work or cache + "-work")
     shutil.rmtree(os.path.join(work, "cargo-home"), ignore_errors=True)
     shutil.rmtree(os.path.join(work, "crates"), ignore_errors=True)
     home = os.path.join(work, "cargo-home")
@@ -637,7 +643,7 @@ def cmd_build(a):
                                 + [env.get("PATH", "")]),
         "RUSTC": os.path.join(bin_dir, "rustc" + exe),
         "CARGO_HOME": home,
-        "CARGO_TARGET_DIR": os.path.join(cache, "target"),
+        "CARGO_TARGET_DIR": os.path.join(work, "target"),
         "CARGO_TARGET_%s_LINKER" % under.upper(): linker,
         "RUSTFLAGS": flags,
         # (the sources it carries: rust/crates/longshot-build/build.rs; none, a program that builds from --root)
@@ -650,7 +656,7 @@ def cmd_build(a):
     print("longshot_build: %s (Rust %s, linker %s)" % (" ".join(cmd[1:]), renhdrum.RUST_VERSION, linker), flush=True)
     if subprocess.run(cmd, cwd=RUST_DIR, env=env).returncode:
         fail("cargo build failed")
-    built = os.path.join(cache, "target", triple, a.profile, NAMES[target])
+    built = os.path.join(work, "target", triple, a.profile, NAMES[target])
     if not os.path.isfile(built):
         fail("cargo made no %s" % built)
     with open(built, "rb") as f:
@@ -674,7 +680,9 @@ def main(argv=None):
     b.add_argument("--profile", choices=PROFILES, default="dist", help="rust/Cargo.toml's profile (default: dist)")
     b.add_argument("--llvm-mingw", help="windows: llvm-mingw's folder (default: LONGSHOT_MINGW)")
     b.add_argument("--linker", help="linux: the C compiler that links it (default: cc)")
-    b.add_argument("--cache", help="where the pinned Rust and the build are kept (default: build/longshot-build-rust)")
+    b.add_argument("--cache", help="where the pinned Rust's and the crates' downloads are kept (default: "
+                                   "build/longshot-build-rust)")
+    b.add_argument("--work", help="where the build is made (default: <cache>-work, never inside the cache)")
     b.add_argument("--out", help="its path (default: build-linux/longshot-build or build-windows/longshot-build.exe)")
     b.add_argument("--jobs", type=int, help="cargo's jobs")
     b.add_argument("--sources", help="the archive it carries (`sources` makes it): a release's")

@@ -25,4 +25,4 @@ mod error;
 mod sys;
 
 pub use error::{Error, IoContext, Result};
-pub use sys::stay_awake;
+pub use sys::{machine_registry, stay_awake};

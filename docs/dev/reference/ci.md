@@ -119,6 +119,9 @@ rests on main and the `v*` tags being protected: whoever may push to main or pus
 - A runner that takes such a job and can't reach the broker (anyone else's) gets text it can't open: the job fails, and
   signs or deploys nothing.
 - A job of a branch, or of a pull request, gets no key, on any runner.
+- **CircleCI's contexts** that hold secrets must be restricted to `main` and the release tags in CircleCI's own settings
+  (Organization Settings > Contexts > the context's security: an expression on the branch and tag); the config cannot
+  restrict them itself.
 
 | Secret (organization) | Sealed | Used by |
 |---|---|---|

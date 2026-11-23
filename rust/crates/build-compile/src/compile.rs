@@ -358,6 +358,14 @@ pub fn compile(u: &Unit, base: Option<&str>, keys: &Keys, ticket: Option<&Ticket
 }
 
 /// Whether the file at `p` was written at or after `t` (its time; a file not there has not).
+///
+/// What this can miss, by the clocks it compares: `t` is this PC's clock when the compiler started, a file's time is
+/// the one its writer's file system set. A write within the file system's time resolution before `t` (2 s on FAT,
+/// 100 ns on NTFS, 1 ns on ext4 and btrfs, coarser where the kernel's tick is), a file written by another PC whose
+/// clock is behind (a network drive), or an editor that sets a file's time back (a `touch -d`, a restored backup) is
+/// not seen as changed: its object is stored under the hash read after the compile. The next build's key of that
+/// header is then of its bytes as they are, so a wrong object is used only while the header stays exactly as it was
+/// after the write it missed.
 fn changed_since(p: &Path, t: std::time::SystemTime) -> bool {
     std::fs::metadata(p).and_then(|m| m.modified()).is_ok_and(|m| m >= t)
 }

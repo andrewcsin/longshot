@@ -53,6 +53,15 @@ pub fn sha1_hex(bytes: &[u8]) -> String {
     Sha1::from(bytes).digest().to_string()
 }
 
+/// Bytes as lowercase hex digits (a SHA-256's 32 bytes as 64).
+pub fn to_hex(bytes: &[u8]) -> String {
+    use std::fmt::Write as _;
+    bytes.iter().fold(String::with_capacity(2 * bytes.len()), |mut s, b| {
+        let _ = write!(s, "{b:02x}");
+        s
+    })
+}
+
 /// The SHA-1 of a file's bytes, streamed (a compiler or a game's exe is hundreds of MB), 40 hex digits.
 pub fn file_sha1(path: &Path) -> crate::Result<String> {
     use crate::error::IoContext;

@@ -67,9 +67,7 @@ pub fn tool_dir(name: &str) -> Option<PathBuf> {
     TOOLS.lock().unwrap_or_else(|p| p.into_inner()).get(name).cloned()
 }
 
-fn hex(bytes: &[u8]) -> String {
-    bytes.iter().map(|b| format!("{b:02x}")).collect()
-}
+use build_core::key::to_hex as hex;
 
 /// An unpacked pack.
 #[derive(Clone, Debug)]

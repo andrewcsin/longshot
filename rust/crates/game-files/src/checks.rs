@@ -28,7 +28,7 @@ pub fn check_modules(exefs: &Path) -> Result<()> {
                 format!(
                     "The file {name} in this dump is not a game module (it starts {}). Try another dump of the game, or send \
                      this message to the Longshot developers.",
-                    head[..n].iter().map(|b| format!("{b:02x}")).collect::<String>()
+                    build_core::key::to_hex(&head[..n])
                 ),
             ));
         }
@@ -94,7 +94,7 @@ pub fn check(nup: Option<&Path>, exefs: Option<&Path>) -> Result<(bool, String, 
             if head.len() < 0x60 || head[..4] != *b"NSO0" {
                 return Err(Error::player("not_a_module", "The .nup's exefs/main is not a game executable."));
             }
-            head[0x40..0x60].iter().map(|b| format!("{b:02x}")).collect::<String>()
+            build_core::key::to_hex(&head[0x40..0x60])
         }
         (None, Some(e)) => main_build_id(e)?,
         (None, None) => return Err(Error::player("no_game_files", "Choose your .nup, or the dump's exefs folder.")),

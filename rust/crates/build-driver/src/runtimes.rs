@@ -70,6 +70,15 @@ impl Vendor {
         Ok(out)
     }
 
+    /// The pinned commit its files come from: a license accepted for one pin is asked again for the next.
+    pub fn pin(self) -> &'static str {
+        match self {
+            Vendor::Nvidia => DLSS_REPO.1,
+            Vendor::Amd => FSR_REPO.1,
+            Vendor::Intel => XESS_REPO.1,
+        }
+    }
+
     /// The license's page at the pinned commit.
     pub fn license_url(self) -> String {
         let (repo, commit, path) = match self {
@@ -334,23 +343,29 @@ pub struct Fetched {
     pub kept: Vec<String>,
 }
 
+/// A file's SHA-256, streamed (the DLSS runtime is 60 MB), as hex.
 fn sha256_of(path: &Path) -> Option<String> {
-    let data = std::fs::read(path).ok()?;
-    Some(Sha256::digest(&data).iter().map(|b| format!("{b:02x}")).collect())
+    let mut f = std::fs::File::open(path).ok()?;
+    let mut h = Sha256::new();
+    std::io::copy(&mut f, &mut h).ok()?;
+    Some(build_core::key::to_hex(&h.finalize()))
 }
+
+/// curl's options: a few retries, and a download that stalls (under 1 KB/s for a minute) given up, not waited on
+/// for ever.
+const CURL: [&str; 9] =
+    ["-fsSL", "--retry", "3", "--connect-timeout", "60", "--speed-limit", "1024", "--speed-time", "60"];
 
 /// One download of `url` into `to`: curl (every Windows 10 and 11 has it, as most Linux systems), else wget.
 fn download(url: &str, to: &Path) -> std::result::Result<(), String> {
-    let curl = Command::new(if cfg!(windows) { "curl.exe" } else { "curl" })
-        .args(["-fsSL", "--retry", "3", "--connect-timeout", "60", "-o"])
-        .arg(to)
-        .arg(url)
-        .status();
+    let curl =
+        Command::new(if cfg!(windows) { "curl.exe" } else { "curl" }).args(CURL).arg("-o").arg(to).arg(url).status();
     match curl {
         Ok(s) if s.success() => return Ok(()),
         Ok(s) => return Err(format!("curl failed ({s})")),
         Err(_) => {}
     }
+    // (--timeout bounds each read too: a stalled download ends)
     match Command::new("wget").args(["-q", "--tries=3", "--timeout=60", "-O"]).arg(to).arg(url).status() {
         Ok(s) if s.success() => Ok(()),
         Ok(s) => Err(format!("wget failed ({s})")),
@@ -368,7 +383,8 @@ fn cached(dir: &Path, repo: (&str, &str), file: &File, r: &Reporter) -> Result<P
     std::fs::create_dir_all(dir).at(dir)?;
     let url = format!("https://raw.githubusercontent.com/{}/{}/{}", repo.0, repo.1, file.path);
     r.log(format!("downloading {url}"));
-    let part = at.with_extension("part");
+    // (a name of this call's own: two builds downloading the same file never write one file)
+    let part = fsx::temporary(&at);
     let failed = |why: String| {
         let _ = std::fs::remove_file(&part);
         Error::player(
@@ -387,7 +403,7 @@ fn cached(dir: &Path, repo: (&str, &str), file: &File, r: &Reporter) -> Result<P
             return Err(failed(format!("its SHA-256 is {}, not the pinned {}", got.unwrap_or_default(), file.sha256)));
         }
     }
-    std::fs::rename(&part, &at).at(&at)?;
+    fsx::rename(&part, &at).at(&at)?;
     Ok(at)
 }
 

@@ -1,8 +1,12 @@
-"""The ocarina note layer (host/nn_hid.c): while the game's note wait is on (hos_oc_wait 1), a note row the player bound
+"""The ocarina note layer (host/nn_hid.c): while the game's note wait is on (game/game.h game_note_wait 1), a note row the player bound
 drives hos_oc_note_bits and its keys and gamepad inputs are consumed, so they press nothing else (the Switch-key loop,
 pads_read's pads, and the Move/Cam stick keys all let the consumed inputs through as nothing). A row left unset takes
-nothing over: that Switch button keeps its own binding. The microphone wait (hos_oc_wait 2) and wait off
-change nothing.
+nothing over: that Switch button keeps its own binding. The microphone wait (2) and wait off change nothing.
+
+The wait is the game side's (game/crates/oot's video.rs: the ocarina sites set it, and its NotePoll ends a button wait
+nobody ticked for half a second, which its own tests check); here a stand-in for game.h's game_note_wait,
+game_note_wait_poll and game_note_kind does the same over the fixture's hos_oc_wait and hos_oc_beat, so the cases check
+what the host does with the wait.
 python -I -B tests/test_ocarina_notes.py   (needs a C compiler)
 """
 import shutil
@@ -100,6 +104,21 @@ static int key(int vk) { return held[vk & 255]; }
 static int oc_menu, oc_front = 1;   /* (oc_pad_word shares read_input's gates: the Insert menu, the pads held after it, the window) */
 int rx_option(int id, int otherwise) { return id == 1 ? oc_menu : otherwise; }
 static int game_in_front(void) { return oc_front; }
+/* (game/game.h's note wait, as the game side answers it: hos_oc_wait set by the cases as the ocarina sites set it, a
+   button wait with no new beat for 500 ms over at the poll) */
+static int hos_oc_wait, hos_oc_last_kind;
+static unsigned hos_oc_beat;
+int game_note_wait(void) { return hos_oc_wait; }
+int game_note_kind(void) { return hos_oc_last_kind; }
+int game_note_wait_poll(void) {
+    static unsigned last_beat;
+    static int64_t beat_ns;
+    if (hos_oc_wait == 1) {
+        if (hos_oc_beat != last_beat) last_beat = hos_oc_beat, beat_ns = hos_now_ns();
+        else if (hos_now_ns() - beat_ns > 500000000LL) hos_oc_wait = 0;
+    }
+    return hos_oc_wait;
+}
 """
 
 MAIN = r"""

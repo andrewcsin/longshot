@@ -215,6 +215,51 @@ fn an_unchanged_lift_is_skipped_and_a_change_rewrites_its_units() {
 }
 
 #[test]
+fn without_the_texts_kept_a_unit_s_text_is_made_when_asked_the_same_as_its_file() {
+    let dir = scratch("texts");
+    let kept = options(&dir);
+    let with_files = run(&kept, &quiet()).unwrap();
+    let mut o = kept.clone();
+    o.gen_dir = dir.join("gen-texts");
+    o.keep_text = false;
+    let (out, session) = run_with(&o, &quiet()).unwrap();
+    assert_eq!(out.how, How::Lifted);
+    assert_eq!(out.key, with_files.key, "the same lift");
+    assert!(out.units.iter().all(Listed::is_pending), "listed by their keys, no texts made");
+    let ll = |d: &Path| -> usize {
+        std::fs::read_dir(d).unwrap().flatten().filter(|e| e.file_name().to_string_lossy().ends_with(".ll")).count()
+    };
+    assert_eq!(ll(&o.gen_dir), 0, "no unit files");
+    // (made from the lift's session, and from one worked out again: each the text the kept lift wrote)
+    for texts in [Texts::new(o.clone(), session), Texts::new(o.clone(), None)] {
+        for u in &with_files.units {
+            let file = std::fs::read_to_string(kept.gen_dir.join(format!("{}.ll", u.name))).unwrap();
+            assert_eq!(texts.text(&format!("{}.ll", u.name)).unwrap(), file);
+        }
+        texts.finish().unwrap();
+    }
+    assert!(texts_not_of_this_lift(&o));
+    // (the list now holds each unit's content key, as the kept lift's does; the next lift is unchanged, makes nothing)
+    let list = units::parse_list(&std::fs::read_to_string(o.gen_dir.join(UNITS_FILE)).unwrap());
+    let kept_list = units::parse_list(&std::fs::read_to_string(kept.gen_dir.join(UNITS_FILE)).unwrap());
+    assert_eq!(list, kept_list);
+    let again = run(&o, &quiet()).unwrap();
+    assert_eq!(again.how, How::Unchanged);
+    // (a lift with the texts kept again writes them)
+    o.keep_text = true;
+    let back = run(&o, &quiet()).unwrap();
+    assert_eq!((back.how, back.units_lifted), (How::Lifted, 2));
+    assert_eq!(ll(&o.gen_dir), 2);
+}
+
+/// Whether asking for a text of a lift gen/ no longer holds is refused.
+fn texts_not_of_this_lift(o: &LiftOptions) -> bool {
+    let mut other = o.clone();
+    other.codegen.polls = !other.codegen.polls;
+    Texts::new(other, None).text(&format!("lifted_{F0:08x}.ll")).is_err()
+}
+
+#[test]
 fn the_store_gives_a_lift_to_another_folder() {
     let dir = scratch("store");
     let mut o = options(&dir);

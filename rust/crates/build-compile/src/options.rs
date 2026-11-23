@@ -223,6 +223,25 @@ pub struct Options {
     pub store: Option<PathBuf>,
     /// The switches.
     pub settings: Settings,
+    /// Where a lifted unit's text comes from when its file is not in gen/ (the lift keeps no texts by default):
+    /// made as the compile needs it, and given to the compiler on its standard input.
+    pub ir_text: Option<IrSource>,
+}
+
+/// What makes a lifted unit's text on demand (the lift's `lift::whole::Texts`, through the driver).
+pub trait IrText: Send + Sync {
+    /// The text of the unit whose file would be `name` (`lifted_*.ll`).
+    fn text(&self, name: &str) -> build_core::Result<String>;
+}
+
+/// An [`IrText`], shared.
+#[derive(Clone)]
+pub struct IrSource(pub std::sync::Arc<dyn IrText>);
+
+impl std::fmt::Debug for IrSource {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.write_str("IrSource")
+    }
 }
 
 impl Options {
@@ -247,6 +266,7 @@ impl Options {
             jobs: None,
             store: None,
             settings,
+            ir_text: None,
         }
     }
 

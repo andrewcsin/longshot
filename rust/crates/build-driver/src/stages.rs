@@ -13,6 +13,7 @@ use build_core::report::Reporter;
 use build_core::{Error, Result};
 use std::collections::BTreeSet;
 use std::path::{Path, PathBuf};
+use std::sync::Arc;
 
 /// A game check's answer (`longshot-build check`).
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -173,6 +174,39 @@ pub struct Lifted {
     pub units: (usize, usize),
     /// The lift was skipped or taken from the store.
     pub reused: bool,
+    /// Where the compile gets the units' texts the lift did not write (none: it wrote them all).
+    pub texts: Option<Arc<LiftTexts>>,
+}
+
+impl Lifted {
+    /// The compile's source of the units' texts.
+    pub fn ir_source(&self) -> Option<build_compile::IrSource> {
+        self.texts.clone().map(|t| build_compile::IrSource(t as Arc<dyn build_compile::IrText>))
+    }
+
+    /// The units whose texts were made noted in gen/'s `units.txt` (after the compile, whatever came of it).
+    pub fn note_texts(&self, r: &Reporter) {
+        if let Some(t) = &self.texts
+            && let Err(e) = t.0.finish()
+        {
+            r.log(format!("lift: the units' list not updated ({e}): the next build makes those units' texts again"));
+        }
+    }
+}
+
+/// The lift's units' texts, made for the compile ([`lift::whole::Texts`]).
+pub struct LiftTexts(pub lift::whole::Texts);
+
+impl std::fmt::Debug for LiftTexts {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.write_str("LiftTexts")
+    }
+}
+
+impl build_compile::IrText for LiftTexts {
+    fn text(&self, name: &str) -> Result<String> {
+        self.0.text(name)
+    }
 }
 
 /// The lift stage.
@@ -203,8 +237,8 @@ pub fn profiling(root: &Path, g: &crate::GuestProfile) -> lift::whole::Profiling
     }
 }
 
-/// The lift (`lift::whole::run`): the one place the driver calls it.
-pub fn lift(ask: &LiftAsk, r: &Reporter) -> Result<Lifted> {
+/// The lift's options for `ask`.
+pub fn lift_options(ask: &LiftAsk) -> lift::whole::LiftOptions {
     let mut o = lift::whole::LiftOptions::new(&ask.image, &ask.gen_dir);
     o.host = Some(ask.root.join("host"));
     o.tables = Some(ask.root.join("host").join("game"));
@@ -215,9 +249,29 @@ pub fn lift(ask: &LiftAsk, r: &Reporter) -> Result<Lifted> {
     // registers, llvm::regs; the lift's key holds it)
     o.codegen.reg_calls = crate::env("LONGSHOT_LIFT_REG_CALLS").is_some_and(|v| v == "1");
     o.profiling = ask.profiling.clone();
-    let out = lift::whole::run(&o, r)?;
+    // (the units' texts, 5.7 GB on the game, are made as the compile needs them and not kept; LONGSHOT_KEEP_IR=1 keeps
+    // them in gen/ to read or compare)
+    o.keep_text = crate::env("LONGSHOT_KEEP_IR").is_some_and(|v| v == "1");
+    o
+}
+
+/// The texts of the lift `ask` asks for, made when the compile needs one (`session`: the lift's, when it ran now).
+pub fn lift_texts(ask: &LiftAsk, session: Option<Arc<lift::whole::Session>>) -> Option<Arc<LiftTexts>> {
+    let o = lift_options(ask);
+    (!o.keeps_text()).then(|| Arc::new(LiftTexts(lift::whole::Texts::new(o, session))))
+}
+
+/// The lift (`lift::whole::run`): the one place the driver calls it.
+pub fn lift(ask: &LiftAsk, r: &Reporter) -> Result<Lifted> {
+    let (out, session) = lift::whole::run_with(&lift_options(ask), r)?;
     let reused = !matches!(out.how, lift::whole::How::Lifted);
-    Ok(Lifted { units: (out.units.len(), out.units_lifted), key: out.key, reused, edited: out.edited })
+    Ok(Lifted {
+        units: (out.units.len(), out.units_lifted),
+        key: out.key,
+        reused,
+        edited: out.edited,
+        texts: lift_texts(ask, session),
+    })
 }
 
 /// The compile (`build_compile::run`): the one place the driver calls it.

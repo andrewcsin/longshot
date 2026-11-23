@@ -146,7 +146,9 @@ no such tool (a checkout without `tools/`), or for a developer who sets `LONGSHO
 shader preparation runs the game without the builder's own environment (its `LONGSHOT_*` switches, the tools'
 libraries on the search path), but with `LONGSHOT_SHADER_STORE`, so it prepares in the store the game plays with.
 
-**The lift** takes `LONGSHOT_LIFT_REG_CALLS=1`: direct calls pass guest registers in machine registers (off by
+**The lift** keeps no unit's text by default: the compile has each made as it needs it ([the
+builder](builder.md#the-units-texts)). `LONGSHOT_KEEP_IR=1` writes them to gen/ (5.7 GB), to read or compare them.
+It takes `LONGSHOT_LIFT_REG_CALLS=1`: direct calls pass guest registers in machine registers (off by
 default; `longshot-lift lift --reg-calls`). A function of more than 60,000 mid IR instructions is split into pieces of
 about 20,000 for the compiler (`longshot-lift lift --split-over N --split-piece N`; `0`: no split), and lifted units are
 compiled with two caps on LLVM's slowest passes (`-mllvm -cgpp-huge-func=1000 -grow-region-complexity-budget=1000`).
@@ -196,7 +198,8 @@ A launcher sets `LONGSHOT_CACHE` to a folder of its own (the Longshot Launcher: 
 folder), so its Storage page covers the builder's files too.
 
 The layout and what each holds: [the builder](builder.md#the-stores-and-the-work-folder). A first build writes about
-6 GB of lifted IR and 2 GB of objects there; the builder warns (`low_disk_space`) below 9 GB free for a first build
+2 GB of objects and the executable there (the lifted IR, 5.7 GB, is made as the compile needs it and not kept: 26 MB of
+gen/ stays); the builder warns (`low_disk_space`) below 3 GB free for a first build (9 GB with `LONGSHOT_KEEP_IR=1`)
 and 1 GB in the game folder. Keep the work folder to keep updates quick; deleting it, or the whole cache, only makes the
 next build a first build. The game folder must not be inside the work folder, the stores or the tools, nor hold them
 (`game_folder_overlaps`).

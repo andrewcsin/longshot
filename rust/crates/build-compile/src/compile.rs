@@ -1,6 +1,7 @@
 //! One unit: its key worked out, its object found in the store, or compiled.
 
 use crate::key::{self, Anchors};
+use crate::options::IrSource;
 use crate::plan::{Kind, Unit};
 use crate::prebuilt::Prebuilt;
 use crate::state::State;
@@ -58,6 +59,8 @@ pub enum Made {
     Compiled(String),
     /// Compiled, but its key could not be worked out (a header gone meanwhile): the object is used, not stored.
     Unstored,
+    /// Its text made, its object found in the store by it (a lifted unit whose key changed but not its text).
+    Stored(String),
     /// It did not compile: what the compiler said, and whether the system stopped it (out of memory, most likely).
     Failed {
         /// The compiler's last words.
@@ -79,6 +82,8 @@ pub struct Keys<'a> {
     pub prebuilt: Option<&'a Prebuilt>,
     /// Each compiler's identity.
     pub compilers: HashMap<PathBuf, String>,
+    /// Where a lifted unit's text comes from when gen/ does not hold its file.
+    pub ir: Option<IrSource>,
     headers: Mutex<HashMap<String, Option<String>>>,
 }
 
@@ -91,18 +96,32 @@ impl<'a> Keys<'a> {
         prebuilt: Option<&'a Prebuilt>,
         compilers: HashMap<PathBuf, String>,
     ) -> Keys<'a> {
-        Keys { anchors, state, store, prebuilt, compilers, headers: Mutex::new(HashMap::new()) }
+        Keys { anchors, state, store, prebuilt, compilers, ir: None, headers: Mutex::new(HashMap::new()) }
     }
 
-    /// A unit's base key.
-    pub fn base(&self, u: &Unit) -> Result<String> {
-        // (a lifted unit's hash is the lift's, while its file is the size the lift listed: 5.7 GB not read again)
+    /// A unit's base key; `None` for a lifted unit whose text is not made yet (neither its file nor its content key
+    /// listed).
+    pub fn base(&self, u: &Unit) -> Result<Option<String>> {
+        // (a lifted unit's hash is the lift's, while its file is the size the lift listed, or not there at all: the
+        // lift keeps no texts by default. 5.7 GB not read again)
         let sha1 = match &u.listed {
-            Some(l) if std::fs::metadata(&u.source).is_ok_and(|m| m.len() == l.bytes) => l.sha1.clone(),
+            Some(l) if l.pending() && !u.source.is_file() => return Ok(None),
+            Some(l)
+                if !l.pending()
+                    && std::fs::metadata(&u.source).ok().is_none_or(|m| m.len() == l.bytes)
+                    && (u.source.is_file() || self.ir.is_some()) =>
+            {
+                l.sha1.clone()
+            }
             _ => self.state.sha1(&u.source)?,
         };
+        Ok(Some(self.base_of(u, &sha1)))
+    }
+
+    /// A unit's base key, its source's content key given.
+    pub fn base_of(&self, u: &Unit, sha1: &str) -> String {
         let cc = self.compilers.get(&u.compiler).map_or("?", String::as_str);
-        Ok(key::base(cc, &key::normal_flags(&u.flags, &self.anchors), &sha1, &u.extra))
+        key::base(cc, &key::normal_flags(&u.flags, &self.anchors), sha1, &u.extra)
     }
 
     /// A named header's hash now (`None`: gone), once a build.
@@ -195,14 +214,41 @@ fn signal_of(s: &std::process::ExitStatus) -> Option<i32> {
     s.code().filter(|&c| c as u32 == 0xC000_0017 || c as u32 == 0xC000_012D)
 }
 
-/// Compiles a unit (its base given), inside the gate's `ticket`: the object stored and placed, or why not. `peak`
-/// gets the most memory the compiler was seen to hold (MB).
-pub fn compile(u: &Unit, base: &str, keys: &Keys, ticket: Option<&Ticket<'_>>, peak: &mut u64) -> Result<Made> {
+/// Compiles a unit (its base given, or `None`: a lifted unit whose text is made now), inside the gate's `ticket`:
+/// the object stored and placed, or why not. `peak` gets the most memory the compiler was seen to hold (MB).
+///
+/// A lifted unit whose file gen/ does not hold has its text made ([`Keys::ir`]) and given to the compiler on its
+/// standard input; its key is its text's, as a file's would be (the text names its file inside, so the object is the
+/// same byte for byte), and an object the store has for that text is taken instead.
+pub fn compile(u: &Unit, base: Option<&str>, keys: &Keys, ticket: Option<&Ticket<'_>>, peak: &mut u64) -> Result<Made> {
     if u.source.extension().is_some_and(|e| e == "c" || e == "cpp" || e == "h")
         && let Some(text) = zero_byte(&u.source)
     {
         return Ok(Made::Failed { text, killed: false });
     }
+    let made_text = match &keys.ir {
+        Some(ir) if u.listed.is_some() && !u.source.is_file() => {
+            let name = u.source.file_name().map(|n| n.to_string_lossy().into_owned()).unwrap_or_default();
+            Some(ir.0.text(&name)?)
+        }
+        _ => None,
+    };
+    let owned_base;
+    let base = match (&made_text, base) {
+        (Some(text), _) => {
+            owned_base = keys.base_of(u, &build_core::key::sha1_hex(text.as_bytes()));
+            if let Some(k) = keys.find(&owned_base, false)
+                && take(u, &k, keys.store)?
+            {
+                return Ok(Made::Stored(k));
+            }
+            owned_base.as_str()
+        }
+        (None, Some(b)) => b,
+        (None, None) => {
+            return Err(Error::format(u.name.clone(), "neither its file nor a way to make its text".to_string()));
+        }
+    };
     if let Some(dir) = u.object.parent() {
         std::fs::create_dir_all(dir).at(dir)?;
     }
@@ -215,11 +261,22 @@ pub fn compile(u: &Unit, base: &str, keys: &Keys, ticket: Option<&Ticket<'_>>, p
     if u.depfile {
         cmd.arg("-MD").arg("-MF").arg(&dep);
     }
-    cmd.arg("-c").arg(&u.source).arg("-o").arg(&tmp).stdin(Stdio::null()).stdout(Stdio::piped()).stderr(Stdio::piped());
+    match &made_text {
+        Some(_) => cmd.args(["-x", "ir", "-c", "-"]).stdin(Stdio::piped()),
+        None => cmd.arg("-c").arg(&u.source).stdin(Stdio::null()),
+    };
+    cmd.arg("-o").arg(&tmp).stdout(Stdio::piped()).stderr(Stdio::piped());
     let mut child = cmd.spawn().map_err(|e| Error::tool(u.compiler.display().to_string(), e.to_string()))?;
     if let Some(t) = ticket {
         t.started(child.id());
     }
+    // (the text written on a thread of its own while the compiler's output is read: neither waits on the other)
+    let feed = made_text.zip(child.stdin.take()).map(|(text, mut stdin)| {
+        std::thread::spawn(move || {
+            use std::io::Write;
+            let _ = stdin.write_all(text.as_bytes());
+        })
+    });
     let pipe = |r: Option<Box<dyn Read + Send>>| {
         std::thread::spawn(move || {
             let mut s = Vec::new();
@@ -240,6 +297,9 @@ pub fn compile(u: &Unit, base: &str, keys: &Keys, ticket: Option<&Ticket<'_>>, p
         std::thread::sleep(Duration::from_millis(200));
     };
     let (out, err) = (out.join().unwrap_or_default(), err.join().unwrap_or_default());
+    if let Some(f) = feed {
+        let _ = f.join();
+    }
     if !status.success() {
         let _ = std::fs::remove_file(&tmp);
         let said = if !err.is_empty() { err } else { out };

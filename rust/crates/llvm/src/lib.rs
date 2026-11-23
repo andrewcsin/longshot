@@ -120,6 +120,8 @@ pub struct Module {
     host_functions: BTreeMap<String, String>,
     /// The host's globals the IR reads or writes, by name: their declarations.
     host_globals: BTreeMap<String, String>,
+    /// The module's `source_filename`, when given.
+    source_filename: Option<String>,
 }
 
 /// What the writer knows of a function's runs: its code's hash (the profile's key), its counts from a profile, and
@@ -179,7 +181,14 @@ impl Module {
             symbols: BTreeSet::new(),
             host_functions: BTreeMap::new(),
             host_globals: BTreeMap::new(),
+            source_filename: None,
         }
+    }
+
+    /// The module's `source_filename` (the object's file symbol): its file's name, so the object is the same whether
+    /// the compiler reads the file or the text on its standard input.
+    pub fn set_source_filename(&mut self, name: &str) {
+        self.source_filename = Some(name.to_string());
     }
 
     /// The entries of every lifted function of the program (each has a body, [`regs`]): with
@@ -278,6 +287,9 @@ impl Module {
             "; Written by longshot-lift (lifter/): {} functions of the game's code. Do not edit.",
             self.len()
         );
+        if let Some(name) = &self.source_filename {
+            let _ = writeln!(out, "source_filename = \"{}\"", name.replace(['\\', '"'], "_"));
+        }
         let _ = writeln!(out, "@a64_dirty = external global [{} x i8]", self.opts.dirty_pages);
         if self.opts.mark_bitmap {
             let _ = writeln!(out, "@a64_gpu_pages = external global [{} x i8]", self.opts.dirty_pages / 8);

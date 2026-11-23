@@ -355,8 +355,9 @@ def cmd_build(a):
     bin_dir = toolchain(cache, target)
     out = os.path.abspath(a.out or os.path.join(SRC, NAMES[target]))
     # (the tracked source only, copied out of the tree: target/ and the cargo home are not written into third_party/. One
-    # fixed folder, emptied first, so two builds of the same source are the same bytes)
-    work = os.path.join(cache, "work")
+    # fixed folder beside the cache (never in it: a cache holds downloads only), emptied first, so two builds of the same
+    # source are the same bytes)
+    work = cache + "-renhdrum-work"
     shutil.rmtree(work, ignore_errors=True)
     try:
         crate = os.path.join(work, "renhdrum")

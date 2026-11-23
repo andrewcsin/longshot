@@ -161,17 +161,17 @@ commands:
             done
   llvm-mingw:
     parameters:
-      cache: # release builds pass false: no caches restored
+      release: # (a release's build: no cache restored or saved, the archive downloaded and checked)
         type: boolean
-        default: true
+        default: false
     steps:
       # (only the archive is kept (~/llvm/.cache), checked by its size and SHA-256 each time it is taken, and unpacked on
       # every run: never an unpacked folder, which nothing checks again)
       - run:
           name: llvm-mingw's name
           command: python3 -I scripts/longshot_build.py llvm-mingw --name --host linux | tee /tmp/llvm-mingw-name
-      - when:
-          condition: << parameters.cache >>
+      - unless:
+          condition: << parameters.release >>
           steps:
             - restore_cache:
                 keys:
@@ -182,8 +182,8 @@ commands:
             set -euo pipefail
             echo "export LLVM_MINGW=\"$(python3 -I scripts/longshot_build.py llvm-mingw "$HOME/llvm" --host linux)\"" >> "$BASH_ENV"
             echo 'export PATH="$LLVM_MINGW/bin:$PATH"' >> "$BASH_ENV"
-      - when:
-          condition: << parameters.cache >>
+      - unless:
+          condition: << parameters.release >>
           steps:
             - mb/save-cache-main:
                 fork-pr: << pipeline.parameters.fork_pr >>
@@ -198,10 +198,10 @@ commands:
       profile: {type: enum, enum: [dist, release], default: release}
       out: {type: string}
       sources: {type: string, default: ""}   # (the archive it carries (scripts/longshot_build.py sources): a release's)
-      cache: {type: boolean, default: true}
+      release: {type: boolean, default: false}   # (a release's build: no cache restored or saved)
     steps:
-      - when:
-          condition: << parameters.cache >>
+      - unless:
+          condition: << parameters.release >>
           steps:
             - restore_cache:
                 keys:
@@ -211,16 +211,18 @@ commands:
           no_output_timeout: 30m
           command: |
             set -euo pipefail
-            if [ -d "$HOME/longshot-build-rust-cache" ]; then   # (the restored downloads: checked by their SHA-256 when used)
-              mkdir -p "$HOME/longshot-build-rust" && cp -an "$HOME/longshot-build-rust-cache/." "$HOME/longshot-build-rust/"
+            mkdir -p "$HOME/longshot-build-rust/crates"
+            if [ -d "$HOME/longshot-build-rust-cache" ]; then   # (the restored downloads only, checked by their SHA-256 when used)
+              cp -n "$HOME"/longshot-build-rust-cache/*.tar.xz "$HOME/longshot-build-rust/" 2>/dev/null || true
+              cp -n "$HOME"/longshot-build-rust-cache/crates/*.crate "$HOME/longshot-build-rust/crates/" 2>/dev/null || true
             fi
             args=(--target << parameters.target >> --profile << parameters.profile >> --cache "$HOME/longshot-build-rust"
                   --out "<< parameters.out >>" --jobs "$(nproc)")
             if [ "<< parameters.target >>" = windows ]; then args+=(--llvm-mingw "$LLVM_MINGW"); fi
             if [ -n "<< parameters.sources >>" ]; then args+=(--sources "<< parameters.sources >>"); fi
             python3 -I scripts/longshot_build.py build "${args[@]}"
-      - when:
-          condition: << parameters.cache >>
+      - unless:
+          condition: << parameters.release >>
           steps:
             - run:
                 name: The pinned Rust's downloads alone, for the cache
@@ -635,9 +637,12 @@ jobs:
             echo "$tag"
       # (tools.lock's linux-x64 bundle, at tools/<name>/ of the bundle (scripts/tools.py install); the downloads kept for
       # every run, a release's too: tools.py checks a kept archive's size and SHA-256 each time it takes one)
-      - restore_cache:
-          keys:
-            - v1-linux-tools-downloads-{{ checksum "tools.lock" }}
+      - unless:
+          condition: << parameters.release >>
+          steps:
+            - restore_cache:
+                keys:
+                  - v1-linux-tools-downloads-{{ checksum "tools.lock" }}
       - run:
           name: The build tools (tools.lock, linux-x64)
           no_output_timeout: 20m
@@ -645,15 +650,19 @@ jobs:
             set -euo pipefail
             python3 -I scripts/tools.py install "$HOME/bundle" --system linux-x64 --cache "$HOME/tools-cache"
             echo 'export BUNDLE="$HOME/bundle"' >> "$BASH_ENV"
-      - mb/save-cache-main:
-          fork-pr: << pipeline.parameters.fork_pr >>
-          git-branch: << pipeline.git.branch >>
-          key: v1-linux-tools-downloads-{{ checksum "tools.lock" }}
-          paths: ~/tools-cache
+      - unless:
+          condition: << parameters.release >>
+          steps:
+            - mb/save-cache-main:
+                fork-pr: << pipeline.parameters.fork_pr >>
+                git-branch: << pipeline.git.branch >>
+                key: v1-linux-tools-downloads-{{ checksum "tools.lock" }}
+                paths: ~/tools-cache
       # (a longshot-build that carries nothing, the release profile: it makes the third-party objects from the checkout
       # (--root), and builds the back end's checks)
       - longshot-build:
           target: linux
+          release: << parameters.release >>
           profile: release
           out: /tmp/host/longshot-build
       - run:
@@ -665,23 +674,33 @@ jobs:
       # (renhdrum.so from third_party/renhdrum with scripts/renhdrum.py's pinned Rust, linked here against glibc 2.35)
       # (only the downloads are kept, each checked by its SHA-256 when taken: never an unpacked Rust, which nothing
       # checks again)
-      - restore_cache:
-          keys:
-            - v2-renhdrum-rust-linux-{{ checksum "scripts/renhdrum.py" }}-{{ checksum "third_party/renhdrum/Cargo.lock" }}
+      - unless:
+          condition: << parameters.release >>
+          steps:
+            - restore_cache:
+                keys:
+                  - v2-renhdrum-rust-linux-{{ checksum "scripts/renhdrum.py" }}-{{ checksum "third_party/renhdrum/Cargo.lock" }}
       - run:
           name: renhdrum.so
           no_output_timeout: 20m
           command: |
             mkdir -p "$HOME/renhdrum-rust"
-            [ -d "$HOME/renhdrum-rust-cache" ] && cp -an "$HOME/renhdrum-rust-cache/." "$HOME/renhdrum-rust/"
+            mkdir -p "$HOME/renhdrum-rust/crates"
+            if [ -d "$HOME/renhdrum-rust-cache" ]; then   # (the restored downloads only, checked by their SHA-256 when used)
+              cp -n "$HOME"/renhdrum-rust-cache/*.tar.xz "$HOME/renhdrum-rust/" 2>/dev/null || true
+              cp -n "$HOME"/renhdrum-rust-cache/crates/*.crate "$HOME/renhdrum-rust/crates/" 2>/dev/null || true
+            fi
             python3 -I scripts/renhdrum.py build --target linux --linker gcc --cache "$HOME/renhdrum-rust" --out /tmp/renhdrum/renhdrum.so
             mkdir -p "$HOME/renhdrum-rust-cache"
             cp -al "$HOME"/renhdrum-rust/*.tar.xz "$HOME/renhdrum-rust/crates" "$HOME/renhdrum-rust-cache/" 2>/dev/null || true
-      - mb/save-cache-main:
-          fork-pr: << pipeline.parameters.fork_pr >>
-          git-branch: << pipeline.git.branch >>
-          key: v2-renhdrum-rust-linux-{{ checksum "scripts/renhdrum.py" }}-{{ checksum "third_party/renhdrum/Cargo.lock" }}
-          paths: ~/renhdrum-rust-cache
+      - unless:
+          condition: << parameters.release >>
+          steps:
+            - mb/save-cache-main:
+                fork-pr: << pipeline.parameters.fork_pr >>
+                git-branch: << pipeline.git.branch >>
+                key: v2-renhdrum-rust-linux-{{ checksum "scripts/renhdrum.py" }}-{{ checksum "third_party/renhdrum/Cargo.lock" }}
+                paths: ~/renhdrum-rust-cache
       # (what the program carries, each part a zstd member of its own (scripts/longshot_build.py sources); then the
       # program, static, the dist profile, with it inside)
       - run:
@@ -694,6 +713,7 @@ jobs:
             mkdir -p dist
       - longshot-build:
           target: linux
+          release: << parameters.release >>
           profile: dist
           sources: /tmp/sources.pack
           out: dist/longshot-build-$TAG-linux-x64
@@ -725,10 +745,13 @@ jobs:
             - release-checked-skip
       # The Vulkan back end's object store (longshot-build's, build-linux/vk-store: each object under the key of its
       # compiler, flags, source and the headers it read): a build check compiles only the files a change reaches
-      - restore_cache:
-          keys:
-            - v1-linux-vk-store-{{ checksum "tools.lock" }}-{{ .Revision }}
-            - v1-linux-vk-store-{{ checksum "tools.lock" }}-
+      - unless:
+          condition: << parameters.release >>
+          steps:
+            - restore_cache:
+                keys:
+                  - v1-linux-vk-store-{{ checksum "tools.lock" }}-{{ .Revision }}
+                  - v1-linux-vk-store-{{ checksum "tools.lock" }}-
       # (the back end alone (compile --only renderer: no lift, no game), as a player's build compiles it, without and with
       # AMD FSR 4. RX_MARCH=x86-64-v3, not this machine's own CPU, so the store's keys stay the same between machines)
       - run:
@@ -752,11 +775,14 @@ jobs:
             test "${PIPESTATUS[0]}" -eq 0
             grep -q "with AMD FSR 4" /tmp/vk-fsr.log
             test -f /tmp/vk-fsr/build/longshot_vk.so
-      - mb/save-cache-main:
-          fork-pr: << pipeline.parameters.fork_pr >>
-          git-branch: << pipeline.git.branch >>
-          key: v1-linux-vk-store-{{ checksum "tools.lock" }}-{{ .Revision }}
-          paths: build-linux/vk-store
+      - unless:
+          condition: << parameters.release >>
+          steps:
+            - mb/save-cache-main:
+                fork-pr: << pipeline.parameters.fork_pr >>
+                git-branch: << pipeline.git.branch >>
+                key: v1-linux-vk-store-{{ checksum "tools.lock" }}-{{ .Revision }}
+                paths: build-linux/vk-store
 
   windows-longshot-build:
     # (.forgejo/workflows/build-windows.yml package: longshot-build-<version>-windows-x64.exe, one program
@@ -797,15 +823,8 @@ jobs:
           command: |
             set -euo pipefail
             sudo apt-get install -y --no-install-recommends wine64 xvfb xauth zstd
-      - unless:
-          condition: << parameters.release >>
-          steps:
-            - llvm-mingw
-      - when:
-          condition: << parameters.release >>
-          steps:
-            - llvm-mingw:
-                cache: false
+      - llvm-mingw:
+          release: << parameters.release >>
       - run:
           name: Version (build-windows.yml)
           command: |
@@ -819,9 +838,12 @@ jobs:
             echo "$tag"
       # (tools.lock's windows-x64 bundle, at tools/<name>/ of the bundle (scripts/tools.py install), each archive checked
       # by its size and SHA-256; the downloads kept for every run)
-      - restore_cache:
-          keys:
-            - v1-windows-tools-downloads-{{ checksum "tools.lock" }}
+      - unless:
+          condition: << parameters.release >>
+          steps:
+            - restore_cache:
+                keys:
+                  - v1-windows-tools-downloads-{{ checksum "tools.lock" }}
       - run:
           name: The build tools (tools.lock, windows-x64)
           no_output_timeout: 20m
@@ -829,14 +851,18 @@ jobs:
             set -euo pipefail
             python3 -I scripts/tools.py install "$HOME/bundle" --system windows-x64 --cache "$HOME/tools-cache"
             echo 'export BUNDLE="$HOME/bundle"' >> "$BASH_ENV"
-      - mb/save-cache-main:
-          fork-pr: << pipeline.parameters.fork_pr >>
-          git-branch: << pipeline.git.branch >>
-          key: v1-windows-tools-downloads-{{ checksum "tools.lock" }}
-          paths: ~/tools-cache
+      - unless:
+          condition: << parameters.release >>
+          steps:
+            - mb/save-cache-main:
+                fork-pr: << pipeline.parameters.fork_pr >>
+                git-branch: << pipeline.git.branch >>
+                key: v1-windows-tools-downloads-{{ checksum "tools.lock" }}
+                paths: ~/tools-cache
       # (a Linux longshot-build that carries nothing, this machine's: the third-party objects below and the dry run)
       - longshot-build:
           target: linux
+          release: << parameters.release >>
           profile: release
           out: /tmp/host/longshot-build
       # (the third-party code's objects a player's build takes instead of compiling them: made with the bundle's
@@ -854,23 +880,33 @@ jobs:
       # above. --target windows: this machine is Linux)
       # (only the downloads are kept, each checked by its SHA-256 when taken: never an unpacked Rust, which nothing
       # checks again)
-      - restore_cache:
-          keys:
-            - v2-renhdrum-rust-windows-{{ checksum "scripts/renhdrum.py" }}-{{ checksum "third_party/renhdrum/Cargo.lock" }}
+      - unless:
+          condition: << parameters.release >>
+          steps:
+            - restore_cache:
+                keys:
+                  - v2-renhdrum-rust-windows-{{ checksum "scripts/renhdrum.py" }}-{{ checksum "third_party/renhdrum/Cargo.lock" }}
       - run:
           name: renhdrum.dll
           no_output_timeout: 20m
           command: |
             mkdir -p "$HOME/renhdrum-rust"
-            [ -d "$HOME/renhdrum-rust-cache" ] && cp -an "$HOME/renhdrum-rust-cache/." "$HOME/renhdrum-rust/"
+            mkdir -p "$HOME/renhdrum-rust/crates"
+            if [ -d "$HOME/renhdrum-rust-cache" ]; then   # (the restored downloads only, checked by their SHA-256 when used)
+              cp -n "$HOME"/renhdrum-rust-cache/*.tar.xz "$HOME/renhdrum-rust/" 2>/dev/null || true
+              cp -n "$HOME"/renhdrum-rust-cache/crates/*.crate "$HOME/renhdrum-rust/crates/" 2>/dev/null || true
+            fi
             python3 -I scripts/renhdrum.py build --target windows --llvm-mingw "$LLVM_MINGW" --cache "$HOME/renhdrum-rust" --out /tmp/renhdrum/renhdrum.dll
             mkdir -p "$HOME/renhdrum-rust-cache"
             cp -al "$HOME"/renhdrum-rust/*.tar.xz "$HOME/renhdrum-rust/crates" "$HOME/renhdrum-rust-cache/" 2>/dev/null || true
-      - mb/save-cache-main:
-          fork-pr: << pipeline.parameters.fork_pr >>
-          git-branch: << pipeline.git.branch >>
-          key: v2-renhdrum-rust-windows-{{ checksum "scripts/renhdrum.py" }}-{{ checksum "third_party/renhdrum/Cargo.lock" }}
-          paths: ~/renhdrum-rust-cache
+      - unless:
+          condition: << parameters.release >>
+          steps:
+            - mb/save-cache-main:
+                fork-pr: << pipeline.parameters.fork_pr >>
+                git-branch: << pipeline.git.branch >>
+                key: v2-renhdrum-rust-windows-{{ checksum "scripts/renhdrum.py" }}-{{ checksum "third_party/renhdrum/Cargo.lock" }}
+                paths: ~/renhdrum-rust-cache
       # (what the program carries, each part a zstd member of its own (scripts/longshot_build.py sources), then the
       # program, the dist profile, with it inside; checked: x86-64, Windows' own DLLs only)
       - run:
@@ -883,6 +919,7 @@ jobs:
             mkdir -p dist
       - longshot-build:
           target: windows
+          release: << parameters.release >>
           profile: dist
           sources: /tmp/sources.pack
           out: dist/longshot-build-$TAG-windows-x64.exe

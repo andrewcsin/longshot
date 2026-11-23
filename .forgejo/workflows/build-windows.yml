@@ -75,12 +75,9 @@ jobs:
       - name: llvm-mingw version
         id: llvm
         run: echo "name=$(python -I scripts/longshot_build.py llvm-mingw --name --host linux)" >> "$GITHUB_OUTPUT"
-      # (only llvm-mingw's archive is kept, checked by its size and SHA-256 each time it is taken, and unpacked on every
-      # run: never an unpacked folder from a cache, which nothing checks again)
-      - uses: https://github.com/actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
-        with:
-          path: ${{ runner.temp }}/llvm/.cache
-          key: ${{ steps.llvm.outputs.name }}-archive
+      # (no cache in this job, which makes the release's files: every download (llvm-mingw, the tools, the pinned Rust,
+      # the crates) is fetched afresh and checked by its SHA-256, and unpacked into this run's own $RUNNER_TEMP. A cache's
+      # key is anyone's to save first, and what a release ships must come from nothing a cache holds)
       - name: llvm-mingw
         run: echo "LLVM_MINGW=$(python -I scripts/longshot_build.py llvm-mingw "$RUNNER_TEMP/llvm" --host linux)" >> "$GITHUB_ENV"
 
@@ -88,30 +85,19 @@ jobs:
         run: echo "TAG=$RELEASE_TAG" >> "$GITHUB_ENV"
 
       # (tools.lock's windows-x64 bundle, at tools/<name>/ of the bundle (scripts/tools.py install), each archive checked by
-      # its size and SHA-256; the downloads kept for every run)
-      - uses: https://github.com/actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
-        with:
-          path: ${{ runner.temp }}/tools-cache
-          key: windows-tools-downloads-${{ hashFiles('tools.lock') }}
+      # its size and SHA-256)
       - name: The build tools (tools.lock, windows-x64)
         run: |
           python -I scripts/tools.py install "$RUNNER_TEMP/bundle" --system windows-x64 --cache "$RUNNER_TEMP/tools-cache"
           echo "BUNDLE=$RUNNER_TEMP/bundle" >> "$GITHUB_ENV"
 
-      # (the pinned Rust's downloads (scripts/renhdrum.py's RUST: rustc, cargo and each target's standard library) and
-      # rust/Cargo.lock's crates, kept between runs and checked by their SHA-256 each time they are taken; never an unpacked
-      # Rust, which nothing checks again. The programs are built again on every run)
-      - uses: https://github.com/actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
-        with:
-          path: |
-            ${{ runner.temp }}/longshot-build-rust/*.tar.xz
-            ${{ runner.temp }}/longshot-build-rust/crates
-          key: longshot-build-rust-downloads-${{ hashFiles('scripts/renhdrum.py', 'rust/Cargo.lock') }}
+      # (the pinned Rust (scripts/renhdrum.py's RUST: rustc, cargo and each target's standard library) and rust/Cargo.lock's
+      # crates, each checked by its SHA-256, into $RUNNER_TEMP/rust, which RenHDrum's build below takes too)
       # (a Linux longshot-build that carries nothing, this runner's: the third-party objects below and the dry run)
       - name: longshot-build for this runner
         run: >-
           python -I scripts/longshot_build.py build --target linux --profile release
-          --cache "$RUNNER_TEMP/longshot-build-rust" --out "$RUNNER_TEMP/host/longshot-build"
+          --cache "$RUNNER_TEMP/rust" --out "$RUNNER_TEMP/host/longshot-build"
 
       # (the third-party code's objects a player's build takes instead of compiling them (build-compile's prebuilt.rs): made
       # with the bundle's llvm-mingw and CPM cache, what a player's build compiles them with)
@@ -123,15 +109,9 @@ jobs:
             --third-party-objects "$RUNNER_TEMP/third_party_objects"
       # (renhdrum.dll, the DualSense haptics' back end (host/haptic.c), from third_party/renhdrum with the pinned Rust and the
       # llvm-mingw above. --target windows: this runner is Linux)
-      - uses: https://github.com/actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
-        with:
-          path: |
-            ${{ runner.temp }}/renhdrum-rust/*.tar.xz
-            ${{ runner.temp }}/renhdrum-rust/crates
-          key: renhdrum-rust-downloads-${{ hashFiles('scripts/renhdrum.py', 'third_party/renhdrum/Cargo.lock') }}
       - name: renhdrum.dll
         run: >-
-          python -I scripts/renhdrum.py build --target windows --llvm-mingw "$LLVM_MINGW" --cache "$RUNNER_TEMP/renhdrum-rust"
+          python -I scripts/renhdrum.py build --target windows --llvm-mingw "$LLVM_MINGW" --cache "$RUNNER_TEMP/rust"
           --out "$RUNNER_TEMP/renhdrum/renhdrum.dll"
 
       # (what the program carries, each part a zstd member of its own (scripts/longshot_build.py sources), then the program,
@@ -144,7 +124,7 @@ jobs:
             --add "third_party/renhdrum/renhdrum.dll=$RUNNER_TEMP/renhdrum/renhdrum.dll" --tools "$BUNDLE/tools"
           mkdir -p dist
           python -I scripts/longshot_build.py build --target windows --profile dist --llvm-mingw "$LLVM_MINGW" \
-            --cache "$RUNNER_TEMP/longshot-build-rust" --sources "$RUNNER_TEMP/sources.pack" \
+            --cache "$RUNNER_TEMP/rust" --sources "$RUNNER_TEMP/sources.pack" \
             --out "dist/longshot-build-$TAG-windows-x64.exe"
           python -I scripts/longshot_build.py check "dist/longshot-build-$TAG-windows-x64.exe"
           ls -l dist

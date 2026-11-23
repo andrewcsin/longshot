@@ -347,14 +347,3 @@ unsafe extern "C" {
     pub fn hos_site_fixed_scale_flags(c: *mut Ctx) -> c_int;
 }
 
-/// [`hos_free`] by the stand-in's name, which `longshot-game`'s `host.rs` still calls: not a host function, a Rust
-/// forward to the real one until that caller moves to [`crate::mem::free_host`].
-///
-/// # Safety
-///
-/// As [`hos_free`]: `p` is null or the host's allocation, not used again.
-#[deprecated(note = "game_host.h's function is hos_free: call host_sys::mem::free_host")]
-pub unsafe fn game_host_free(p: *mut c_void) {
-    // SAFETY: the caller's contract.
-    unsafe { hos_free(p) }
-}

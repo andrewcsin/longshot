@@ -112,6 +112,11 @@ The game reads the romfs through one API, [`host/romfs.h`](../../../host/romfs.h
 folder has one, or a romfs folder (`--romfs <folder>`, or `romfs` beside the game). `host/nn_fs.c`, the game's own
 file calls, and the host's readers (the mods, the prompts, the sounds, the zstd dictionaries, the renderer's menu font)
 go through it. Every call may come from any thread: the index never changes once open, and a file is read at an offset.
+A zstd-stored file is decoded whole at its open, one copy for every open of it; closed copies are kept, 256 MB of
+them at most (the least recently used let go first), as the game opens some files again and again, and the most held
+at once is logged. A caller that wants a file's first bytes only (`hos_romfs_head`) gets them from its frame's first
+blocks, nothing decoded whole; a `.zs` file the .nup keeps in a frame of its own streams through both frames
+(`host/zs.c`).
 
 ## The whole lift
 

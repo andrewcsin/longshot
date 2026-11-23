@@ -251,12 +251,13 @@ not in these times: about 5 minutes on an RTX 3090 with `most`.
 
 ### Disk space
 
-A first build needs **about 5 GB free**: the work folder ends at 1.7 GB, the game folder about 1 GB, a release's
+A first build needs **about 5 GB free**: the work folder ends at 1.7 GB, the game folder about 0.6 GB (and the romfs's
+index, 16 MB), a release's
 longshot-build unpacks what it carries into its cache (about 0.6 GB: the sources and the build tools), and the builder
 warns (`low_disk_space`) below 3 GB free for a first build ([where things are](#where-things-are)). This is the one
 place the number is worked out: the player docs ([requirements](../../user/requirements.md)) link here.
 
-The player docs (`docs/user/`) quote the disk space ([above](#disk-space)) and link here: change them together. How to measure them again:
+The player docs (`docs/user/`) quote these figures and link here: change them together. How to measure them again:
 [developing](../developing.md#measure-the-build-time).
 
 ## When a build stops

@@ -55,7 +55,7 @@ pub enum ResolveError {
         "hooks: {} site(s) of the table do not resolve exactly once, so the build stops (a hook is never placed by \
          guess):\n{}\nThe signature is the code the hook expects; this game's code differs there. The ExeFS patch mods \
          are written into the code first: one that stops a site on its own is refused before the lift \
-         (nx2/exefs_patches.py, its kind \"refused\"), so here it is several together, or none: turn the code mods off \
+         (game-files's patch check, its kind \"refused\"), so here it is several together, or none: turn the code mods off \
          and build again to tell. Otherwise the table needs the site found again (docs/dev/reference/hooks.md)",
         .0.len(),
         .0.join("\n")

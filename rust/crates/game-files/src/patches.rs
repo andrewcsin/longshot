@@ -21,7 +21,7 @@
 //! code. A file that would stop one of the game's hook sites resolving is refused, naming the site ([`refuse_clashes`]).
 //!
 //! The formats' parse follows valentderah/totk-pc-recomp's tools/exefs_patches.py (MIT, Copyright (c) 2026 Valiantsin
-//! Dzerakh), through nx2/exefs_patches.py.
+//! Dzerakh), through Longshot's earlier Python builder.
 
 use crate::nso::{Nso, RelocKind};
 use build_core::{Error, IoContext, Result};

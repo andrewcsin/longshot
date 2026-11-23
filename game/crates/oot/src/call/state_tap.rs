@@ -1,1 +1,1 @@
-//! Calls into the game for state_tap: typed bindings of the functions it calls.
+//! Calls into the game for the state tap: none. The tap only reads (crate::state_tap).

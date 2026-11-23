@@ -496,13 +496,14 @@ without breaking what the other value built.
 A change to the lifter, the compile flags, the shader preparation or `tools.lock` measures the players' build time
 ([standards](standards.md#performance-and-build-changes)); so does each stable, on its nightly. From a clean build:
 
-1. Use fresh folders so nothing is reused: an empty `LONGSHOT_CACHE` (the work folder and the stores), a new game
-   folder, and an empty `__GL_SHADER_DISK_CACHE_PATH`.
-2. Download the release's (or your build's) AppImage and `SHA256SUMS`, check them
+1. Use fresh folders so nothing is reused: an empty `LONGSHOT_CACHE` (the unpacked sources and tools, the work
+   folder, the stores), a new game folder, and an empty `__GL_SHADER_DISK_CACHE_PATH`.
+2. Download the release's (or your build's) `longshot-build-<v>-<platform>` and `SHA256SUMS`, and check them
    (`python -I ../Tooling/scripts/release.py verify SHA256SUMS --files .`, Tooling's release tool, with
-   `SHA256SUMS.sig` beside it), and extract it (`--appimage-extract`).
-3. Run `squashfs-root/AppRun --cli build --game <your .nup> --out <new folder> --language en-US --compile-shaders
-   most --json` (it runs `usr/share/longshot/bin/longshot-build` with the AppImage's tools), keeping the events.
+   `SHA256SUMS.sig` beside it). A build of your own: `python -I scripts/longshot_build.py sources` and `build
+   --sources` ([releases](reference/releases.md#tools)).
+3. Run `longshot-build-<v>-<platform> build --game <your .nup> --out <new folder> --language en-US --compile-shaders
+   most --json`, keeping the events. Its first step unpacks what it carries (about 2 s), in the `read` stage's time.
 4. Read the times: each stage from its `stage` event to the next, the whole build and the compile from the `done`
    event (`seconds`, `compile_seconds`), the shader preparation from the `shaders` stage to the end. The work
    folder's `build_times.json` keeps each build's stages, and `build/compile_state.json` each unit's compile time.

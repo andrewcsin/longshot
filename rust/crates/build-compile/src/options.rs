@@ -89,7 +89,7 @@ pub struct Settings {
     pub mingw: Option<PathBuf>,
     /// `EMSDK`: where clang and lld are looked for when not on the PATH.
     pub emsdk: PathBuf,
-    /// `LONGSHOT_SYSROOT`: the root a Linux build compiles and links against (the AppImage's).
+    /// `LONGSHOT_SYSROOT`: the root a Linux build compiles and links against (tools.lock's `sysroot`).
     pub sysroot: Option<PathBuf>,
     /// `RX_MARCH`: the CPU level, else this PC's CPU.
     pub march: Option<String>,

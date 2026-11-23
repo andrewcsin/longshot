@@ -4,9 +4,9 @@ How `longshot-build` turns a player's own dump into a game folder: its parts, th
 gen/ folder, the runtime, the guest profile and the caches. How to run it, its switches, its times and its errors are in
 [the build](build.md); what a launcher reads from it is in [its events](build-events.md).
 
-The builder is one Rust workspace, [`rust/`](../../../rust), and one command, `longshot-build`. Every builder a player
-uses (the Longshot Launcher, the Windows Builder, the Linux AppImage) runs `longshot-build build --json`; no player
-needs Python. It reads the .nup, lays out the game's image, lifts every guest function to LLVM IR through a typed SSA
+The builder is one Rust workspace, [`rust/`](../../../rust), and one command, `longshot-build`. A release ships it as
+one self-contained file per platform, which carries everything it builds with ([below](#what-a-release-carries)).
+Players build through the Longshot Launcher, which runs `longshot-build build --json`; no player needs Python. It reads the .nup, lays out the game's image, lifts every guest function to LLVM IR through a typed SSA
 mid IR (where its analyses and the [hook sites](hooks.md) live), compiles that IR and the host with the pinned clang,
 and writes the game folder and its assets.
 
@@ -31,7 +31,7 @@ and writes the game folder and its assets.
 | `crates/build-compile` | The compile: every unit and its flags, keys by content, the object store, the scheduler under the memory gate, the links ([below](#the-compile)) |
 | `crates/build-assets` | The finish's assets, from the romfs (the index or a folder): the texts reworded for a PC, the button prompts (the icon font, the textures in ASTC and BC4, the ring and hint places), the shader list, the shipped pipeline lists, the window's icon and the exe's name, the pipeline list's zip for `share`; each output cached by exactly its inputs |
 | `crates/build-driver` | The driver: the stages in order with their caches, the work folder and the stores, the game folder's files ([below](#a-build)) |
-| `crates/longshot-build` | The command players' builders run |
+| `crates/longshot-build` | The command the launcher runs; a release's carries the pack (`build.rs` embeds the file `LONGSHOT_SOURCES` names) |
 | `crates/synthetic-game` | The builder end to end on a synthetic game: a small AArch64 program of its own (`game/main.S`) packed as a .nup, built through every stage, run with a test host, and built again after a one-instruction change ([below](#building-and-checking-the-builder)) |
 | `crates/longshot-lift` | The lifter's own command, for developers: `lift`, `discover`, `sites`, `profile`, `words`, `decode` |
 | `rt/` | The runtime the lifted code and the host share (`a64.h`, `a64_rt.c`, `a64_fp.c`), written into gen/rt/ by the lift ([below](#the-runtime)) |
@@ -73,7 +73,7 @@ upscalers and its user folder; its language is kept. A folder this builder did n
 
 | File | What |
 |---|---|
-| `longshot` / `longshot.exe` | The game. From a packaged builder, its launcher is here and the game and its libraries are in `bin/` (`host/hos_paths.h`) |
+| `longshot` / `longshot.exe` | The game (a folder built by the old Windows Builder had it in `bin/`, which `host/hos_paths.h` still reads) |
 | `longshot_vk.so` / `longshot_vk.dll` | The renderer, beside the game |
 | `libSDL2-2.0.so.0`, `renhdrum.so` / `SDL2.dll`, `SDL3.dll`, `renhdrum.dll` | The controllers' libraries, beside the game; on Windows a shared FFmpeg's DLLs too |
 | `image.bin` | The game's image: its modules laid out, patched and relocated. Made from the dump: it never leaves the PC |
@@ -217,10 +217,34 @@ recompiler, sirit, Dear ImGui, ReShade's FX compiler and zbic's zstd. `cargo run
   comment changes nothing), compiled into the renderer. A new stamp drops the shader caches: every player translates
   every program again.
 
+## What a release carries
+
+A release's `longshot-build` (`longshot-build-<v>-linux-x64`, `longshot-build-<v>-windows-x64.exe`) carries, packed
+inside it (`rust/crates/build-driver/src/sources.rs`; `scripts/longshot_build.py sources` makes the pack):
+
+- **the tree** it builds from: `host/`, `gpu/`, the `third_party/` and `assets/` the build reads, the release's name
+  (`VERSION`), the prebuilt third-party objects (`third_party_objects/`), RenHDrum's library;
+- **the build tools**, `tools.lock`'s for its platform, each at `tools/<name>/` in the tree.
+
+The pack is made of members, each a zstd frame of its own (`tree/<part>`, `tools/<name>`), so that a release whose tools
+or most of whose sources did not change has the same bytes there, and a delta from the last release is small (about
+760 KB for a one-file change). At the first use the tree is unpacked into `<cache>/sources/<the members' hash>/`, each
+file checked against its SHA-256 and the folder renamed into place once whole; each tool once into
+`<cache>/tools/<name>-<hash>/`, linked from there, so a release with the same tool unpacks nothing of it. That takes
+about 2 s. `longshot-build sources` unpacks it now and prints the folders (a launcher can do it ahead of the first
+build).
+
+The tree a build uses is, in order: `--root`, `LONGSHOT_ROOT`, the pack the program carries, else the checkout the
+program is in (a developer's build, under `rust/target/`, carries no pack). A program with none of them stops with
+`tools_incomplete`.
+
 ## The stores and the work folder
 
 ```
 <cache>/                       LONGSHOT_CACHE, else %LOCALAPPDATA%\Longshot\Build, else $XDG_CACHE_HOME/longshot-build or ~/.cache/longshot-build
+  sources/<hash>/              the tree a release's longshot-build carries, unpacked (above)
+  tools/<name>-<hash>/         its build tools, unpacked
+  runtimes/                    the upscalers' downloaded runtimes
   work/<folder name>-<hash>/   a game folder's work folder (--work names another); <hash>: of the game folder's absolute path
     longshot-build.lock        one build at a time
     exefs/                     the game's code modules as read (every build reads them again)
@@ -235,7 +259,7 @@ recompiler, sirit, Dear ImGui, ReShade's FX compiler and zbic's zstd. `cargo run
 ```
 
 A work folder per game folder, so two game folders never wait on each other's lock or undo each other's lift. The
-stores are outside the builder's install folder and every work folder, so a new builder release finds them and reuses
+stores are outside the builder's own file and every work folder, so a new builder release finds them and reuses
 what its keys still match. Nothing is written in place: a file is written beside its place and renamed in, so a reader
 sees a whole file or none, and two builds side by side make the same bytes for the same key. A work folder's objects
 are hard links to the store's (a copy across drives).

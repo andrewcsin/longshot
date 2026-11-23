@@ -55,7 +55,8 @@ message with the [supported version](requirements.md).
 
 Choose where the game goes (`Games\Longshot` in your user folder on Windows, `~/Games/Longshot` on Linux, by
 default), its language and the options ([build options](advanced.md#build-options)). The launcher downloads this
-version's Longshot Builder, checks it against the release's signed checksums, and builds the game: about 7 minutes
+version's builder (one file, with everything it builds with inside), checks it against the release's signed
+checksums, and builds the game: about 7 minutes
 on a 12-core desktop, then a few more to prepare the shaders, longer on a slower PC. Then press **Play**. The first start prepares the game's shaders, so it's
 slower than the next ones. The launcher can also add desktop and Start menu shortcuts (on Linux, an applications menu
 entry).

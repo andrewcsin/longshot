@@ -124,7 +124,7 @@ else).
 | `perf` | faster, or less memory | patch |
 | `refactor` | no effect on behaviour | patch |
 | `docs`, `test` | documentation, tests only | patch |
-| `ci`, `build` | the workflows; the build scripts, AppImage, Builder package | patch |
+| `ci`, `build` | the workflows; the build scripts, the release's `longshot-build` and its pack | patch |
 | `chore` | anything else | patch |
 | `revert` | undoing an earlier change, the reverted PR in the body | patch |
 

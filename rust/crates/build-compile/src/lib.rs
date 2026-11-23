@@ -788,7 +788,7 @@ fn links(
         }
         if linux {
             if let Some(sdl) = s.sdl2.as_ref().filter(|p| p.exists()) {
-                std::fs::copy(sdl, l.out.join("libSDL2-2.0.so.0")).at(sdl)?; // (the AppImage's)
+                std::fs::copy(sdl, l.out.join("libSDL2-2.0.so.0")).at(sdl)?; // (tools.lock's sdl2)
             }
             beside(&o.root.join("third_party/renhdrum/renhdrum.so"), &l.out.join("renhdrum.so"))?;
         } else {
@@ -817,7 +817,7 @@ fn links(
         link::response_file(&vrsp, &vk_objs)?;
         let mut cmd: Vec<String>;
         if linux {
-            // (its C++ runtime inside: the game folder runs where the AppImage's sysroot is older than the system)
+            // (its C++ runtime inside: the game folder runs where tools.lock's sysroot is older than the system)
             cmd = vec![tc.cxx.display().to_string()];
             cmd.extend(tc.target.iter().cloned());
             cmd.extend(["-fuse-ld=lld".into(), "-shared".into(), "-o".into(), vdll.display().to_string()]);

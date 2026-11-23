@@ -46,7 +46,7 @@ whether each started, and why not.
   cannot force it, so Auto is used.
 - **Intel XeSS** (Windows): turn on **XeSS** in the launcher's build settings. It shows Intel's license first, then
   fetches Intel's `libxess.dll` into the game folder; a newer one from a recent
-  [Intel XeSS SDK](https://github.com/intel/xess/releases) release, put beside `bin\longshot.exe` by hand, is kept. It
+  [Intel XeSS SDK](https://github.com/intel/xess/releases) release, put beside `longshot.exe` by hand, is kept. It
   runs on Intel Arc and Iris Xe GPUs, and on other GPUs whose Vulkan driver has what XeSS needs. There is no XeSS for
   Linux.
 
@@ -64,8 +64,8 @@ The switches worth knowing as a player are on the pages that need them ([common 
 
 ## Start the game from the command line
 
-The game itself is `bin\longshot.exe` on Windows and `bin/longshot` on Linux, in the game folder. The `longshot`
-launcher beside `bin` doesn't pass arguments on: start the game directly to use them.
+The game itself is `longshot.exe` on Windows and `longshot` on Linux, in the game folder (in its `bin` folder, if an
+older version's builder made the folder).
 
 | Argument | What it does |
 |---|---|
@@ -76,24 +76,24 @@ launcher beside `bin` doesn't pass arguments on: start the game directly to use 
 
 ```sh
 cd ~/Games/Longshot
-./bin/longshot --user "$HOME/longshot-data"
+./longshot --user "$HOME/longshot-data"
 ```
 
 ## The builder from the command line
 
-The launcher builds with the Longshot Builder, which also runs on its own from the command line, over SSH or in a
-script. Each version's builder is on [Longshot's releases](https://git.magicbean.dev/MagicBeanDev/Longshot/releases).
+Build through the launcher. Its builder is one file per version, `longshot-build`, which also runs on its own from the
+command line, over SSH or in a script: each version's (`longshot-build-<version>-linux-x64`,
+`longshot-build-<version>-windows-x64.exe`) is on [Longshot's releases](https://git.magicbean.dev/MagicBeanDev/Longshot/releases).
+It needs nothing else: what it builds with is inside, unpacked into its cache the first time (about 2 s).
 
 ```sh
-./Longshot-<version>-x86_64.AppImage --cli build --game ~/your-game.nup --out ~/Games/Longshot   # build
-./Longshot-<version>-x86_64.AppImage --cli update ~/Games/Longshot                              # build again with this version
-./Longshot-<version>-x86_64.AppImage --cli check --game ~/your-game.nup                         # only check your game's version
-./Longshot-<version>-x86_64.AppImage --play ~/Games/Longshot                                    # play
+./longshot-build-<version>-linux-x64 build --game ~/your-game.nup --out ~/Games/Longshot   # build
+./longshot-build-<version>-linux-x64 update ~/Games/Longshot                              # build again with this version
+./longshot-build-<version>-linux-x64 check --game ~/your-game.nup                         # only check your game's version
 ```
 
-On Windows, unpack `LongshotBuilder-<version>-windows-x64.zip` and run `LongshotBuilder.exe --cli` with the same
-arguments; it writes each step and its percent, warnings and errors as text. `--cli` passes everything after it to
-`longshot-build`, the builder itself ([its options](../dev/reference/build.md#build-a-game-folder)). An upscaler's
+On Windows, run `longshot-build-<version>-windows-x64.exe` with the same arguments ([all its
+options](../dev/reference/build.md#build-a-game-folder)). An upscaler's
 files need its maker's license: `--upscaler dlss,fsr4,xess --accept-licenses nvidia,amd,intel`. `--log <file>` saves the
 build's output; `--jobs <n>` (or `LONGSHOT_JOBS=<n>`) limits how many files compile at once, and how many CPU threads
 every other step of the build uses (translating, the button prompts, preparing the shaders), so the PC stays usable

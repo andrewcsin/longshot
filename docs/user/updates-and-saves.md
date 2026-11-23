@@ -23,7 +23,7 @@ The launcher updates itself the same way. What changed in each version is on
 
 | An update keeps | An update replaces |
 |---|---|
-| Your saves | The game itself (`bin`) and its files |
+| Your saves | The game itself (`longshot.exe` or `longshot`, the renderer and their libraries) |
 | Your menu choices and controls (`longshot_options.ini`) | `image.bin`, `longshot_romfs.idx` (where your game files are in the `.nup`) and the shader list |
 | `longshot_env.txt` | `language.txt`, written again with the game's language |
 | Your `mods` folder, and `mods.json` (their order and switches) | `texts`, the game's texts reworded for a PC |
@@ -43,10 +43,6 @@ The launcher builds from one of two channels:
 Any launcher can build from either channel. To go back to a released version, build one from the **Stable** channel.
 When you report a problem, say the exact version: it's on the launcher's home page, and on the first line of
 `longshot_log.txt`. [The release guide](../dev/reference/releases.md#versions) explains the numbers.
-
-Each version also ships the files [RecompLauncher](https://recomplauncher.com) installs (`recomplauncher.json`). It only
-finds releases on GitHub, so for now add a downloaded release to it by hand.
-
 ## Where the files go
 
 The build reads your game and never changes it.
@@ -80,8 +76,9 @@ everything it does on the network or with other programs. What the reports hold,
 kept: [privacy](privacy.md).
 
 - **Downloads from git.magicbean.dev:** the launcher reads the release lists, downloads a version's files and checks
-  each against the SHA-256 in the release's signed `SHA256SUMS`. The builder's tools come from the links in `tools.lock`,
-  each checked by SHA-256. With DLSS on, NVIDIA's DLSS library comes from `github.com/NVIDIA/DLSS`. The game itself
+  each against the SHA-256 in the release's signed `SHA256SUMS`: the builder, one file with its build tools inside, or
+  only the difference from the version you have. With DLSS, FSR 4 or XeSS on (and its license accepted), the builder
+  downloads that maker's files from the maker's GitHub (`github.com/NVIDIA/DLSS` for DLSS), each checked by SHA-256. The game itself
   checks for nothing when it starts.
 - **Your Discord status**, through the Discord app on this PC while it runs: "Playing Longshot", where Link is and the
   time played. Turn it off with **Gameplay → Discord status**.

@@ -7,15 +7,19 @@ set up a PC, see [setup](../setup.md); for quick builds against a base, see [dev
 
 ## Build a game folder
 
-`longshot-build` is in `rust/target/release/` once built (`cd rust && cargo build --release`), and in every player's
-builder beside the tree it builds from. It finds that tree (`host/`, `gpu/vk/`, `third_party/`, `assets/`) at or above
-its own folder; `--root` or `LONGSHOT_ROOT` names another.
+A release's `longshot-build` is one self-contained file per platform (`longshot-build-<v>-linux-x64`,
+`longshot-build-<v>-windows-x64.exe`): the sources, assets, prebuilt objects and build tools are packed inside and
+unpacked into its cache at the first use ([what a release carries](builder.md#what-a-release-carries)). A developer's
+is `rust/target/release/longshot-build` once built (`cd rust && cargo build --release`) and builds from the checkout it
+is in. The tree it builds from (`host/`, `gpu/vk/`, `third_party/`, `assets/`) is, in order: `--root`,
+`LONGSHOT_ROOT`, the pack it carries, the checkout above the program.
 
 ```sh
 longshot-build build --game <file.nup> --out <game folder>     # a first build
 longshot-build update <game folder>                            # the same folder again, from what it was built from
 longshot-build check --game <file.nup>                         # the supported build? (exit 0: yes; 1: no)
 longshot-build share <game folder> [--out <dir>]               # the pipeline list zipped for the "Submit your pipelines" issue
+longshot-build sources                                         # unpack the pack it carries now, and print the folders
 longshot-build --version
 ```
 
@@ -28,7 +32,7 @@ in place: **keep the .nup where it was**, or the game stops with `nup_moved` and
 |---|---|
 | `--work <dir>` | The work folder. Default: one per game folder in the per-user cache ([where things are](#where-things-are)) |
 | `--store <dir>` | The stores' folder (the object store and the lifts' store), shared by every work folder. Default: `LONGSHOT_STORE`, else the cache's `store/` |
-| `--root <tools>` | The tree to build from. Default: `LONGSHOT_ROOT`, else found beside the program |
+| `--root <tools>` | The tree to build from. Default: `LONGSHOT_ROOT`, else the pack the program carries, else the checkout above it |
 | `--jobs N` | Workers for every step that runs side by side: the lift's units, the compilers, the prompts' textures, the shader preparation. Default: `LONGSHOT_JOBS`, else one per CPU thread but one; `0` is the default. The [memory gate](#the-compiler-memory-gate) holds back the big compiles either way |
 | `--json` | [Events](build-events.md) as JSON Lines on stdout, and nothing else there. Without it, the same as text for a person |
 | `--language <code>` | The game's language (`en-US`, `en-GB`, `fr`, `fr-CA`, `de`, `it`, `es`, `es-419`, `pt-BR`, `nl`, `pl`, `ru`, `ja`, `ko`, `zh-Hans`, `zh-Hant`). Default: the folder's, else the system's (`LC_ALL`, `LC_MESSAGES`, `LANG`, `LANGUAGE`), else `en-US`. `update` keeps the folder's |
@@ -119,16 +123,19 @@ empty, `0`, `false`, `off` or `no` is off.
 |---|---|
 | `EMSDK=<dir>` | Where clang and lld are looked for when not on the PATH (`~/emsdk`, `C:\emsdk`) |
 | `RX_TARGET=windows`, `LONGSHOT_MINGW=<dir>` | The Windows game, with llvm-mingw's clang, headers and libraries (on Linux: the Windows game built there; its shaders are prepared on the PC that plays it) |
-| `LONGSHOT_SYSROOT=<dir>` | The root a Linux build compiles and links against (the AppImage's) |
+| `LONGSHOT_SYSROOT=<dir>` | The root a Linux build compiles and links against (`tools.lock`'s `sysroot`, glibc 2.35) |
 | `RX_CPM=<dir>` | A CPM package cache, looked in first for the Vulkan, SPIR-V and VMA headers and FFmpeg |
 | `LONGSHOT_VULKAN_HEADERS`, `LONGSHOT_SPIRV_HEADERS`, `LONGSHOT_VMA_HEADERS` | Each a package root or its `include/` |
 | `LONGSHOT_FFMPEG=<prefix>` | FFmpeg's static libraries (Linux; else `pkg-config`'s) |
 | `LONGSHOT_SDL2=<file>` | `libSDL2-2.0.so.0` to put beside a Linux game |
-| `LONGSHOT_TOOLS`, `LONGSHOT_BUILDER_EXE` | Set by a packaged builder: the game folder gets the builder's launcher, and `longshot_version.txt` names the builder |
+| `LONGSHOT_BUILDER_EXE=<path>` | Set by a launcher: `longshot_version.txt` names the builder that made the folder |
+
+A release's `longshot-build` carries its build tools in its pack. The trimmed toolchain it will carry, and how each
+tool is handed to the compile, are still landing; until then these switches name the tools as above.
 
 **The read stage** takes `HOS_MODS` and `HOS_OPTIONS_FILE` as the game does, to find the same mods' ExeFS patches. The
-shader preparation runs the game without the builder's own environment (its `LONGSHOT_*` switches, the AppImage's
-libraries), but with `LONGSHOT_SHADER_STORE`, so it prepares in the store the game plays with.
+shader preparation runs the game without the builder's own environment (its `LONGSHOT_*` switches, the tools'
+libraries on the search path), but with `LONGSHOT_SHADER_STORE`, so it prepares in the store the game plays with.
 
 **The lift** takes `LONGSHOT_LIFT_REG_CALLS=1`: direct calls pass guest registers in machine registers (off by
 default; `longshot-lift lift --reg-calls`). A function of more than 60,000 mid IR instructions is split into pieces of
@@ -240,9 +247,8 @@ the build log, `build.log` in the work folder.
 | `game_running`, `stage_failed` | The new files could not replace the old (the game is running from there) or could not be written; the old game is untouched | Close the game, free room, build again |
 | `disk_full`, `drive_error` | No room, or the drive could not read its own files | Free room; repair the drive (`chkdsk <drive> /f` on Windows) |
 | `not_built_here` | `update` of a folder this builder did not build (no `longshot_build.json`) | `build` into it once |
-| `tools_incomplete`, `stage_not_ready` | The tree, or a build tool, is not beside the program | Install the tools again, or `--root` |
+| `tools_incomplete`, `stage_not_ready` | The program carries no pack (a developer's build) and is not in a checkout, or a build tool is missing | `--root <checkout>`, or a release's `longshot-build` |
 | `tool_failed` | A tool the build ran failed | Read `build.log` |
-| `builder_home` | The Windows Builder (`LongshotBuilder.exe`) cannot use its own folder | Install the Builder again, or into another folder |
 | `license_not_accepted`, `bad_license` | An upscaler's vendor files are needed without its license in `--accept-licenses`, or a name there is not `nvidia`, `amd` or `intel` | Accept the license, or build without that upscaler |
 | `download_failed` | A vendor's runtime could not be downloaded, or its SHA-256 did not match | Check the connection and build again |
 | `compiler_missing`, `cpu_unknown`, `vulkan_headers_missing`, `ffmpeg_missing` | A tool or a package is missing | [Setup](../setup.md#3-set-up-the-compiler); `RX_MARCH` for `cpu_unknown` |

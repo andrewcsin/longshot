@@ -109,18 +109,12 @@ land, the tools are `tools.lock`'s as they are.
 2. Get [llvm-mingw](https://github.com/mstorsjo/llvm-mingw) (the `ucrt-x86_64` build) and set `LONGSHOT_MINGW` to its
    folder. Without it the build takes clang from the PATH or emsdk (`C:\emsdk`, or `EMSDK`), with Visual Studio's C++
    tools and the Windows SDK (the MSVC target).
-3. Copy what a clone doesn't carry from the Builder's `tools` folder. Run the newest
-   [release's](https://git.magicbean.dev/MagicBeanDev/Longshot/releases) Windows Builder once; the folder is
-   `%LOCALAPPDATA%\LongshotBuilder\versions\<version>\LongshotBuilder\tools`.
-
-   | From `tools` | To | Why |
-   |---|---|---|
-   | `cpm` | anywhere; `RX_CPM` points at it | Vulkan, SPIR-V and VMA headers and FFmpeg. Without it the build stops, unless `LONGSHOT_*_HEADERS` are set |
-   | `third_party` | `third_party\` | `sdl2\SDL2.dll` and `SDL3.dll` (the controllers), which nothing here builds; `renhdrum\renhdrum.dll` (RenHDrum, some controllers' vibration; `python -I scripts/renhdrum.py build` also makes it from `third_party/renhdrum`, with a pinned Rust it downloads) |
-
-   That folder holds `bin\longshot-build.exe`, the tree it builds (`host`, `gpu`, `third_party`, `assets`),
-   `third_party_objects\` and `version.txt`; the setup adds `llvm-mingw`, `cpm` and `third_party` from `tools.lock`.
-   The renderer's play profile is committed in `assets/profiles/`: copy nothing else.
+3. Take what a clone doesn't carry from `tools.lock`: `python -I scripts/dev.py env` installs its windows-x64 tools
+   (`cpm`: the Vulkan, SPIR-V and VMA headers and FFmpeg, for `RX_CPM`; `third-party`: `sdl2\SDL2.dll` and `SDL3.dll`,
+   the controllers' libraries, which nothing here builds). `renhdrum\renhdrum.dll` (RenHDrum, some controllers'
+   vibration) comes from `python -I scripts/renhdrum.py build`, with a pinned Rust it downloads. A release's
+   `longshot-build-<v>-windows-x64.exe` carries the same tools: `longshot-build sources` unpacks them and prints their
+   folders.
 
 ### Linux
 
@@ -128,19 +122,18 @@ The build needs clang, clang++ and lld, the Vulkan, SPIR-V and VMA headers (from
 `LONGSHOT_VULKAN_HEADERS` / `LONGSHOT_SPIRV_HEADERS` / `LONGSHOT_VMA_HEADERS`, else `/usr/local` and `/usr`) and FFmpeg
 (`LONGSHOT_FFMPEG` with `lib/libavcodec.a`, else `pkg-config`). A missing one stops the build with its code
 (`compiler_missing`, `vulkan_headers_missing`, `ffmpeg_missing`; [when a build stops](reference/build.md#when-a-build-stops)).
-To get the environment the AppImage is built in:
+`dev.py env` gives you a player's: `tools.lock`'s linux-x64 tools (LLVM, the glibc 2.35 sysroot, FFmpeg with dav1d,
+SDL2, the headers). The release's Linux `longshot-build` is a static (musl) program that carries the same tools, so a
+game built with it runs on glibc 2.35 and newer with a Vulkan 1.3 driver (mesh shaders recommended). To make the Linux
+tools themselves (a maintainer's step, [bumping a tool](reference/releases.md#bumping-a-tool)):
 
 ```sh
-scripts/linux/deps.sh          # appimagetool and the AppImage's runtime
-scripts/linux/deps.sh tools    # also LLVM, FFmpeg with dav1d, SDL2 and the headers, packed for tools.lock
-scripts/linux/appimage.sh      # the AppImage, in build-linux/
-scripts/linux/docker.sh        # both, in scripts/linux/Dockerfile's Ubuntu 22.04 (DOCKER=podman for Podman)
+scripts/linux/deps.sh tools    # LLVM, FFmpeg with dav1d, SDL2 and the headers, packed for tools.lock
+scripts/linux/docker.sh tools  # the same in scripts/linux/Dockerfile's Ubuntu 22.04 (DOCKER=podman for Podman)
 scripts/linux/docker.sh shell  # a shell in that environment, with the checkout at /src
 ```
 
-The AppImage carries Ubuntu 22.04's C library, so it runs on glibc 2.35 and newer with a Vulkan 1.3 driver (mesh
-shaders recommended). On another distribution, build in the container. Where SELinux is enforcing, `docker.sh` runs the
-container with `--security-opt label=disable`.
+Where SELinux is enforcing, `docker.sh` runs the container with `--security-opt label=disable`.
 
 `RX_TARGET=windows` builds the Windows game on Linux, with llvm-mingw's Linux build in `LONGSHOT_MINGW`.
 
@@ -189,36 +182,26 @@ setup](../user/advanced.md#start-the-game-from-the-command-line).
 Once you have one build, don't build whole game folders to try a change: build it
 [against a base](developing.md#test-a-change-against-a-base).
 
-## Portable Builder on Windows
+## A release's longshot-build
 
-Players use the [Longshot Launcher](https://longshot.magicbean.dev/download); the Builder itself is command-line only.
-To keep a Builder on an external SSD, unpack the release zip into a writable folder there and pass `--portable` first:
-
-```powershell
-.\LongshotBuilder.exe --portable --cli build --game "E:\your-game.nup" --out "E:\Longshot"
-```
-
-`--cli` takes `longshot-build`'s own arguments, adds `--json` itself, and writes each stage and its percent, the
-warnings and errors, and `done:` as text on stderr.
-
-It creates a marked `LongshotBuilder-data` folder beside itself (the installed Builder, tools, build files). Keep it and
-its `.longshot-portable` marker. Later `--cli` runs find it without the flag, even after the drive letter changes.
-Child processes get `LONGSHOT_SETUP_BASE` and `LONGSHOT_BUILDER_PORTABLE=1`. A portable update needs room for both
-versions.
+Players build through the [Longshot Launcher](https://longshot.magicbean.dev/download) only. To try a release's builder
+yourself, take its file for your platform from [the releases](https://git.magicbean.dev/MagicBeanDev/Longshot/releases)
+(`longshot-build-<v>-linux-x64`, `longshot-build-<v>-windows-x64.exe`), check it against `SHA256SUMS`, and run it as
+above; it needs nothing else, and unpacks what it carries into its cache at the first use (about 2 s).
+`LONGSHOT_CACHE` on an external SSD keeps that, the work folders and the stores there.
 
 ## Repository layout
 
 | Path | What |
 |---|---|
-| `rust/` | The builder: `longshot-build`, which the launcher and the builders run, and `longshot-lift` ([the builder](reference/builder.md), [the build](reference/build.md)); `rust/rt/`, the runtime the lifted code and the host share |
+| `rust/` | The builder: `longshot-build`, which the launcher runs, and `longshot-lift` ([the builder](reference/builder.md), [the build](reference/build.md)); `rust/rt/`, the runtime the lifted code and the host share |
 | `host/` | The Horizon OS runtime and the native NVN2 layer (`nvn_native.c`); `host/posix/` has the Win32 calls on Linux |
 | `host/game/` | The game services, frame phases and hook sites: `game_call` (`game.h`), the one way host code calls the game's functions, taking a virtual core back for a thread that gave its own up; the game's flags (`flags.h`), the one reader of GameDataMgr; the frame phases (`phases.h`), host callbacks run in order on the main thread at the window acquire, once a frame in every state; and the hook sites' flags and callbacks (`sites.h`, `sites.def`, [hooks.md](reference/hooks.md)) |
 | `host/game/sites.toml` | The hook sites' definitions: what each is and its callback's contract, the same in every game build ([hooks.md](reference/hooks.md)) |
-| `host/game/sites/` | One folder per supported game build, `<build id>/locations.toml`: where each hook site is in that build, which the lift finds and hooks ([hooks.md](reference/hooks.md)). Function names, offsets and a few masked instruction words; no other game data. In `host/` because every builder carries it: a pull request built with a nightly's tools gets its own tables |
+| `host/game/sites/` | One folder per supported game build, `<build id>/locations.toml`: where each hook site is in that build, which the lift finds and hooks ([hooks.md](reference/hooks.md)). Function names, offsets and a few masked instruction words; no other game data. In `host/` because every `longshot-build` carries it: a pull request built with a nightly's tools gets its own tables |
 | `gpu/vk/` | The Vulkan renderer, with Eden's shader recompiler and sirit ([architecture](reference/architecture.md)) |
 | `gpu/render/`, `gpu/third_party/` | The op stream the host records and the renderer replays; suyu's headers, kept whole (none of its sources is compiled) |
-| `builder/` | The command-line Builder: the Windows `--cli` program and its setup, the Linux AppImage's `AppRun` |
-| `scripts/` | Development builds, test runs, profile readers, release tooling; `scripts/linux/` (dependencies, AppImage) |
+| `scripts/` | Development builds, test runs, profile readers, release tooling (`longshot_build.py`: the release's `longshot-build`, its pack and deltas); `scripts/linux/` (the Linux build tools) |
 | `tests/` | The game-free checks ([developing](developing.md#run-the-checks)) |
 | `third_party/` | Unmodified upstream code, each part with its `PROVENANCE.md` |
 | `assets/` | Shipped data: the guest profile and the renderer's profile (`profiles/`), pipeline state lists (`pipeline_states/`), scrubbed saves (`saves/`) |

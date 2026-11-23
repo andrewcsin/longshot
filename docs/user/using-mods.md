@@ -16,7 +16,7 @@ checking that they loaded.
 
 1. **Open the game folder.** In the launcher, select the version and choose **Open folder**. Each version has its
    own game folder, so each has its own mods.
-2. **Make a `mods` folder** there, beside `bin`, if there isn't one yet.
+2. **Make a `mods` folder** there, beside `image.bin`, if there isn't one yet.
 3. **Put each mod in a folder of its own** inside `mods`, with the mod's `romfs` folder in it (and its `exefs` and
    `cheats` folders, when it has them):
 
@@ -96,7 +96,7 @@ rate patch. Longshot builds the game's code ahead of time, so such a patch is no
 the game is built:
 
 1. Put the mod in `mods` as any other.
-2. **Build the game again** into the same folder with Longshot Builder. The build reads your mods and their order,
+2. **Build the game again** into the same folder with the launcher. The build reads your mods and their order,
    and builds the patches of the mods that are on into the game. Only the game code the patches change is rebuilt,
    so this takes seconds to a minute or two.
 3. Start the game. The Mods tab says for each mod whether its patches are built into the game or still wait for a

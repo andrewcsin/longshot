@@ -24,6 +24,7 @@
 //! - [`read`]: what content.read reads of the game's data: table rows, documents, placements and texts.
 //! - [`ainb`]: behaviour trees (AINB) read, shown as JSON and changed in place, and a content stage's tree with its new nodes.
 //! - [`pack`]: a new actor's pack (or a game actor's, changed in place) made from its content-stage spec.
+//! - [`plan`]: the content stage: a mod's declarations checked and named, and the patches, pack specs and files made of them.
 
 mod bin;
 pub mod ainb;
@@ -34,6 +35,7 @@ pub mod json;
 pub mod layers;
 pub mod pack;
 pub mod patch;
+pub mod plan;
 pub mod read;
 pub mod sarc;
 pub mod text;

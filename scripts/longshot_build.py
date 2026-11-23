@@ -5,30 +5,69 @@ library only.
 
     python -I scripts/longshot_build.py build [--target linux|windows] [--profile dist|release] [--llvm-mingw <folder>]
                                               [--linker <cc>] [--cache <folder>] [--out <file>] [--jobs N]
+                                              [--sources <archive>]
+    python -I scripts/longshot_build.py sources --out <archive> --version <name> [--third-party-objects <folder>]
+                                                [--add <path in the tree>=<file> ...] [--tool <name>=<folder> ...]
+    python -I scripts/longshot_build.py unpack <archive> <folder>
     python -I scripts/longshot_build.py check <file>
+    python -I scripts/longshot_build.py llvm-mingw [<folder>] [--name] [--host windows|linux]
+    python -I scripts/longshot_build.py fetch-bases --platform <p> --channel nightly|stable --not <tag> --out <folder>
+                                                    [--api <url>] [--repo <owner/name>] [--keep 5]
+    python -I scripts/longshot_build.py deltas <full file> --version <tag> --channel nightly|stable --platform <p>
+                                               --bases <folder> --out <folder> [--stamps <json file>]
+
+A release's longshot-build is self-contained: `sources` makes the archive of everything a player's PC compiles the game
+from (SOURCES: the tracked host/, gpu/, the third_party/ the compile reads, the assets the build reads; the release's
+name as VERSION; the third-party objects `longshot-build compile --third-party-objects` made, as third_party_objects/;
+--add: a file built for the release, such as RenHDrum's library or the prebuilt SDL DLLs; --tool: a build tool's folder),
+as members each compressed apart (tree/<top folder> and tools/<name>: a release whose tools or most sources did not
+change has the same bytes there, so a delta from it is small), the same files giving the same bytes, and `build
+--sources` embeds it (rust/crates/longshot-build/build.rs; the format:
+rust/crates/build-driver/src/sources.rs, which unpacks it into the player's cache at the first use). `unpack` reads one
+back, as the program would (a release's check of its archive). `llvm-mingw`: llvm-mingw unpacked into <folder>, its
+SHA-256 checked, and its folder printed (--name: only its name, a cache key); --host windows is tools.lock's, linux the
+same release's Linux build (LINUX_LLVM_MINGW), which CI makes the Windows files with.
+
+The release's files, per platform (linux-x64, windows-x64): the full program, NAME % (version, platform) (.exe on
+Windows); a delta from each of the last KEEP releases of its channel, `zstd --patch-from=<that release's full file>
+--long=LONG` of the full file, DELTA % (from, version, platform); and the manifest, MANIFEST % (version, platform):
+
+    {"v": 1, "version": <tag>, "channel": "nightly" | "stable", "platform": <p>,
+     "full": {"name", "size", "sha256"},
+     "deltas": [{"from": <older tag>, "from_sha256": <its full file's>, "name", "size", "sha256", "long": LONG}],
+     "stamps": {...}}                         (`longshot-build stamps`' answer, when given)
+
+A launcher with an earlier full file whose SHA-256 a delta names downloads that delta, checks it, runs `zstd -d
+--long=LONG --patch-from=<its file> <delta>` (any zstd 1.4.5 or later, with a window of 2^LONG), and checks the result
+against "full"'s SHA-256; else it downloads the full file. `fetch-bases` gets the earlier full files from the
+release pages (newest first, the same channel: nightly-* tags for nightly, vX.Y.Z for stable), each checked against
+the manifest it was published with.
 
 `build` compiles the longshot-build package with rust/Cargo.toml's profile (dist, the release's: fat LTO, one codegen
 unit; release, a developer's quicker one):
 - linux (the default elsewhere): x86_64-unknown-linux-musl, static, so it runs on any Linux system whatever its C
-  library (the AppImage's, the Steam Deck's); linked by --linker (default cc), with Rust's own musl start files;
+  library (any distribution's, the Steam Deck's); linked by --linker (default cc), with Rust's own musl start files;
 - windows (the default on Windows): x86_64-pc-windows-gnullvm, linked by llvm-mingw (--llvm-mingw, else LONGSHOT_MINGW),
   the one the game is built with, its unwinder linked in and the C runtime Windows' own UCRT.
 No time stamp and no path of this machine go in. Its output (--out, default build-<system>/longshot-build[.exe]) is
 checked as `check` checks it: x86-64, and a Linux program with no library to load, a Windows one with Windows' own only.
 
-The release builds both in CI (.forgejo/workflows/build-linux.yml, build-windows.yml): the AppImage carries the Linux
-one as usr/bin/longshot-build, the Windows builder's zip the Windows one as LongshotBuilder\\tools\\bin\\longshot-build.exe,
-beside the sources it builds the game from (rust/README.md, layout::tree_root). A developer runs `cargo build --release
--p longshot-build` in rust/ with mise's Rust instead (scripts/devtools/build.py does).
+The release builds both in CI (.forgejo/workflows/build-linux.yml, build-windows.yml) and publishes them as they are:
+longshot-build-<version>-linux-x64 and longshot-build-<version>-windows-x64.exe. A developer runs `cargo build
+--release -p longshot-build` in rust/ with mise's Rust instead (scripts/devtools/packs.py does), which carries no
+sources and builds from the checkout (--root).
 """
 import argparse
 import hashlib
+import io
 import os
 import shutil
+import struct
 import subprocess
 import sys
 
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))   # (python -I leaves the script's folder off the path)
+import helpers  # noqa: E402
 import renhdrum  # noqa: E402
 from helpers import ROOT  # noqa: E402
 
@@ -38,6 +77,31 @@ STD = {"linux": "linux-musl", "windows": "windows"}   # (renhdrum.RUST_STD's key
 NAMES = {"linux": "longshot-build", "windows": "longshot-build.exe"}
 PROFILES = ("dist", "release")
 PT_INTERP = 3
+NAME = "longshot-build-%s-%s"                   # (version, platform): + ".exe" on Windows
+DELTA = "longshot-build-%s-to-%s-%s.zst-patch"   # (from, version, platform)
+MANIFEST = "longshot-build-%s-%s.json"
+KEEP = 5
+LONG = 30   # (the delta's window log: 1 GB, past any full file; LongshotLauncher's LongshotBuildRelease.DeltaWindowLog)
+PLATFORMS = {"linux-x64": "", "windows-x64": ".exe"}
+API = "https://git.magicbean.dev/api/v1"
+REPO = "MagicBeanDev/Longshot"
+# (the tree a player's build reads, as tracked: the game's sources, the third-party code it compiles and the licences the
+# game folder gets, the assets the finish makes its files from. Not the third-party code only developers build
+# (Tracy's client, FidelityFX SDK's shader sources) nor RenHDrum's Rust sources: its built library comes with --add)
+SOURCES = ("host", "gpu", "third_party", "assets/profiles", "assets/pipeline_states", "assets/prompt_faces",
+           "assets/longshot.png", "assets/longshot.ico", "assets/addresses.ini", "LICENSE", "tools.lock")
+LEFT_OUT = ("third_party/a64-kit/", "third_party/tracy/", "third_party/fidelityfx-sdk/", "third_party/renhdrum/src/",
+            "third_party/renhdrum/vendor/", "third_party/renhdrum/Cargo.", "third_party/renhdrum/build.rs")
+MAGIC = b"LSSRC01\n"        # (a member: rust/crates/build-driver/src/sources.rs)
+PACK_MAGIC = b"LSPAK02\n"   # (the pack of members)
+ZSTD_LEVEL = 19
+# llvm-mingw's Linux build, the same release as tools.lock's (tests/test_windows_on_linux.py keeps the two the same): CI
+# has no Windows runner, so the Windows longshot-build, the Windows renderer and dav1d are compiled on Linux with it.
+# (version, folder in the archive, SHA-256, size, URL), as a tools.lock line has them
+LINUX_LLVM_MINGW = ("20261104", "llvm-mingw-20261104-ucrt-ubuntu-22.04-x86_64",
+                    "919380403de87dca3c581c2053230cd298af5e891286628ba0613b7fed370926", 84104244,
+                    "https://github.com/mstorsjo/llvm-mingw/releases/download/20261104/"
+                    "llvm-mingw-20261104-ucrt-ubuntu-22.04-x86_64.tar.xz")
 
 
 def fail(message):
@@ -87,6 +151,356 @@ def cmd_check(a):
     return 1 if bad else 0
 
 
+def tracked(paths):
+    """The files tracked under paths, relative with /: jj's in a jj checkout, else git's"""
+    if os.path.isdir(os.path.join(ROOT, ".jj")):
+        out = subprocess.run(["jj", "file", "list", "--ignore-working-copy", "-r", "@"] + list(paths), cwd=ROOT,
+                             capture_output=True, text=True)
+        if out.returncode == 0:
+            # (jj's working copy, as the last jj command saw it: `jj status` first takes in what changed since)
+            return sorted(l.strip().replace("\\", "/") for l in out.stdout.splitlines() if l.strip())
+    return sorted(helpers.git_files(*paths, root=ROOT))
+
+
+def compress(raw):
+    """raw as one zstd frame at ZSTD_LEVEL, with its checksum, the same bytes each time: the zstandard package's, else the
+    zstd program's"""
+    try:
+        import zstandard
+    except ImportError:
+        zstd = shutil.which("zstd")
+        if not zstd:
+            fail("no zstd: pip install zstandard, or install the zstd program")
+        r = subprocess.run([zstd, "-%d" % ZSTD_LEVEL, "-T1", "-q", "-c", "--check"], input=raw, capture_output=True)
+        if r.returncode:
+            fail("zstd failed: %s" % r.stderr.decode(errors="replace")[-300:])
+        return r.stdout
+    return zstandard.ZstdCompressor(level=ZSTD_LEVEL, write_checksum=True, threads=0).compress(raw)
+
+
+def archive_entries(version, objects=None, extra=()):
+    """[(path in the tree, bytes or file, executable)], sorted: the tracked SOURCES but LEFT_OUT, VERSION, the third-party
+    objects (third_party_objects/) and extra (path=file)"""
+    entries = {}
+    for rel in tracked([p for p in SOURCES if os.path.exists(os.path.join(ROOT, p))]):
+        if rel.startswith(LEFT_OUT) or not os.path.isfile(os.path.join(ROOT, rel)):
+            continue
+        full = os.path.join(ROOT, rel)
+        entries[rel] = (full, os.access(full, os.X_OK))
+    entries["VERSION"] = ((version + "\n").encode(), False)
+    if objects:
+        if not os.path.isfile(os.path.join(objects, "set.json")):
+            fail("%s has no set.json (longshot-build compile --third-party-objects makes it)" % objects)
+        for rel, full in helpers.walk_files(objects):
+            entries["third_party_objects/" + rel] = (full, False)
+    for spec in extra:
+        rel, _, full = spec.partition("=")
+        if not rel or not os.path.isfile(full):
+            fail("--add %s: not <path in the tree>=<file>" % spec)
+        entries[rel.replace("\\", "/")] = (full, os.access(full, os.X_OK))
+    if not any(r.startswith("assets/pipeline_states/") and r.endswith(".bin.xz") for r in entries):
+        fail("assets/pipeline_states/ holds no pipeline state list: a release ships them")
+    return sorted((rel, data, x) for rel, (data, x) in entries.items())
+
+
+def member(entries):
+    """A member's bytes before compression (sources.rs's format): its files"""
+    out = io.BytesIO()
+    out.write(MAGIC)
+    for rel, data, mode in entries:   # (mode: False/0 plain, True/1 executable, 2 a link, data its target)
+        if not isinstance(data, bytes):
+            with open(data, "rb") as f:
+                data = f.read()
+        name = rel.encode("utf-8")
+        out.write(struct.pack("<H", len(name)) + name + bytes([int(mode)]) + struct.pack("<Q", len(data)))
+        out.write(hashlib.sha256(data).digest())
+        out.write(data)
+    out.write(struct.pack("<HQ", 0, len(entries)))
+    return out.getvalue()
+
+
+def link_inside(rel, target):
+    """A link at rel to target stays inside its folder (sources.rs's link_inside)"""
+    if not target or target.startswith("/") or "\\" in target or ":" in target:
+        return False
+    depth = rel.count("/")
+    for c in target.split("/"):
+        depth += {"": 0, ".": 0, "..": -1}.get(c, 1)
+        if depth < 0:
+            return False
+    return True
+
+
+def tool_entries(folder):
+    """[(path, file or link target, mode)] of a tool's folder, its relative links kept as links (mode 2)"""
+    out = []
+    for top, dirs, names in os.walk(folder):
+        for name in sorted(dirs + names):
+            full = os.path.join(top, name)
+            rel = os.path.relpath(full, folder).replace(os.sep, "/")
+            if os.path.islink(full):
+                target = os.readlink(full)
+                if not link_inside(rel, target):
+                    fail("%s: %s links outside the tool (%s)" % (folder, rel, target))
+                out.append((rel, target.encode("utf-8"), 2))
+            elif os.path.isfile(full):
+                out.append((rel, full, 1 if os.access(full, os.X_OK) else 0))
+        dirs[:] = [d for d in dirs if not os.path.islink(os.path.join(top, d))]
+    return sorted(out)
+
+
+def group(rel):
+    """The tree member a file goes in: tree/<its top folder> (third_party/<name>, the objects by their top folder too:
+    a change compresses again only its own part), tree/files for the top-level files"""
+    parts = rel.split("/")
+    if len(parts) == 1:
+        return "tree/files"
+    if parts[0] in ("third_party", "assets", "gpu") and len(parts) > 2:
+        return "tree/%s-%s" % (parts[0], parts[1])
+    return "tree/" + parts[0]
+
+
+def make_pack(members):
+    """[(name, compressed bytes)] as the pack (sources.rs's format)"""
+    head = io.BytesIO()
+    head.write(PACK_MAGIC + struct.pack("<I", len(members)))
+    off = len(PACK_MAGIC) + 4 + sum(2 + len(n.encode()) + 48 for n, _ in members)
+    for name, data in members:
+        n = name.encode()
+        head.write(struct.pack("<H", len(n)) + n + struct.pack("<QQ", off, len(data)) + hashlib.sha256(data).digest())
+        off += len(data)
+    return head.getvalue() + b"".join(d for _, d in members)
+
+
+def cmd_sources(a):
+    entries = archive_entries(a.version, a.third_party_objects, a.add or ())
+    groups = {}
+    for e in entries:
+        groups.setdefault(group(e[0]), []).append(e)
+    members, raw_size, files = [], 0, len(entries)
+    for name in sorted(groups):
+        raw = member(groups[name])
+        raw_size += len(raw)
+        members.append((name, compress(raw)))
+    tools = list(a.tool or ())
+    for d in a.tools or ():   # (a bundle's tools/: each folder a tool)
+        tools += ["%s=%s" % (n, os.path.join(d, n)) for n in sorted(os.listdir(d)) if os.path.isdir(os.path.join(d, n))]
+    for spec in tools:
+        name, _, folder = spec.partition("=")
+        if not name or not os.path.isdir(folder):
+            fail("--tool %s: not <name>=<folder>" % spec)
+        tool = tool_entries(folder)
+        raw = member(tool)
+        raw_size += len(raw)
+        files += len(tool)
+        members.append(("tools/" + name, compress(raw)))
+    data = make_pack(members)
+    os.makedirs(os.path.dirname(os.path.abspath(a.out)), exist_ok=True)
+    with open(a.out + ".new", "wb") as f:
+        f.write(data)
+    os.replace(a.out + ".new", a.out)
+    print("longshot_build: %s: %d members, %d files, %d MB, %d MB compressed, sha256 %s" % (
+        a.out, len(members), files, raw_size >> 20, len(data) >> 20, hashlib.sha256(data).hexdigest()))
+    return 0
+
+
+def decompress(data):
+    try:
+        import zstandard
+        return zstandard.ZstdDecompressor().stream_reader(io.BytesIO(data)).read()
+    except ImportError:
+        r = subprocess.run([shutil.which("zstd") or "zstd", "-d", "-q", "-c"], input=data, capture_output=True)
+        if r.returncode:
+            fail("zstd -d failed")
+        return r.stdout
+
+
+def unpack_member(raw, folder):
+    """A member's files written into folder, each checked (as sources.rs does); how many"""
+    if raw[:len(MAGIC)] != MAGIC:
+        fail("not a member of this format")
+    at, n = len(MAGIC), 0
+    while True:
+        (length,) = struct.unpack_from("<H", raw, at)
+        at += 2
+        if not length:
+            (count,) = struct.unpack_from("<Q", raw, at)
+            if count != n:
+                fail("%d files, the member says %d" % (n, count))
+            return n
+        rel = raw[at:at + length].decode("utf-8")
+        at += length
+        mode, (size,) = raw[at], struct.unpack_from("<Q", raw, at + 1)
+        want, at = raw[at + 9:at + 41], at + 41
+        body, at = raw[at:at + size], at + size
+        parts = rel.split("/")
+        if rel.startswith("/") or "\\" in rel or ":" in rel or any(p in ("", ".", "..") for p in parts):
+            fail("a path outside the folder: %r" % rel)
+        if hashlib.sha256(body).digest() != want:
+            fail("%s is damaged" % rel)
+        dst = os.path.join(folder, *parts)
+        os.makedirs(os.path.dirname(dst), exist_ok=True)
+        if mode == 2:
+            if not link_inside(rel, body.decode("utf-8")):
+                fail("%s links outside the folder" % rel)
+            os.symlink(body.decode("utf-8"), dst)
+        else:
+            with open(dst, "wb") as f:
+                f.write(body)
+            if mode:
+                os.chmod(dst, 0o755)
+        n += 1
+
+
+def unpack(data, folder):
+    """A pack's tree into folder and each tool into folder/tools/<name>, checked; the tree's files"""
+    if data[:8] != PACK_MAGIC:
+        fail("not a pack of this format")
+    (count,) = struct.unpack_from("<I", data, 8)
+    at, n = 12, 0
+    for _ in range(count):
+        (length,) = struct.unpack_from("<H", data, at)
+        name = data[at + 2:at + 2 + length].decode()
+        at += 2 + length
+        off, size = struct.unpack_from("<QQ", data, at)
+        want, at = data[at + 16:at + 48], at + 48
+        body = data[off:off + size]
+        if hashlib.sha256(body).digest() != want:
+            fail("%s is damaged" % name)
+        if name.startswith("tree/"):
+            n += unpack_member(decompress(body), folder)
+        else:
+            unpack_member(decompress(body), os.path.join(folder, "tools", name[len("tools/"):]))
+    return n
+
+
+def cmd_unpack(a):
+    with open(a.archive, "rb") as f:
+        n = unpack(f.read(), a.folder)
+    print("longshot_build: %d files into %s" % (n, a.folder))
+    return 0
+
+
+def cmd_llvm_mingw(a):
+    import tools
+    if a.host == "windows":
+        t = tools.named(tools.load(), "llvm-mingw")
+    else:
+        version, prefix, sha256, size, url = LINUX_LLVM_MINGW
+        t = tools.Tool("llvm-mingw", version, "linux-x64", sha256, size, "-", prefix, [url])
+    if a.name:
+        print(t.prefix)
+        return 0
+    folder = os.path.join(a.folder, t.prefix)
+    clang = os.path.join(folder, "bin", "clang.exe" if a.host == "windows" else "clang")
+    if not os.path.isfile(clang):
+        helpers.extract(tools.fetch(t, os.path.join(a.folder, ".cache")), a.folder)   # (its size and SHA-256 checked)
+    print(folder)
+    return 0
+
+
+def full_name(version, platform):
+    return NAME % (version, platform) + PLATFORMS[platform]
+
+
+def sha256_of(path):
+    return helpers.sha256_file(path)
+
+
+def channel_of(tag):
+    return "nightly" if tag.startswith("nightly-") else "stable" if tag.startswith("v") else None
+
+
+def cmd_fetch_bases(a):
+    """The last --keep releases of the channel (but --not) that published this platform's full file, into --out"""
+    import json
+    import urllib.request
+    os.makedirs(a.out, exist_ok=True)
+    got, page = [], 1
+    while len(got) < a.keep and page < 20:
+        url = "%s/repos/%s/releases?draft=false&limit=50&page=%d" % (a.api, a.repo, page)
+        with urllib.request.urlopen(url, timeout=120) as r:
+            releases = json.load(r)
+        if not releases:
+            break
+        for rel in releases:
+            tag = rel.get("tag_name", "")
+            if tag == a.not_ or channel_of(tag) != a.channel or len(got) >= a.keep:
+                continue
+            assets = {x["name"]: x["browser_download_url"] for x in rel.get("assets", [])}
+            full, manifest = full_name(tag, a.platform), MANIFEST % (tag, a.platform)
+            if full not in assets or manifest not in assets:
+                continue   # (a release from before longshot-build shipped alone)
+            with urllib.request.urlopen(assets[manifest], timeout=120) as r:
+                want = json.load(r)["full"]
+            dst = os.path.join(a.out, full)
+            try:
+                helpers.download([assets[full]], dst, want["sha256"], want["size"])
+            except (OSError, ValueError) as e:
+                print("longshot_build: %s left out: %s" % (tag, e), flush=True)
+                continue
+            got.append(tag)
+            print("longshot_build: base %s" % tag, flush=True)
+        page += 1
+    print("longshot_build: %d bases: %s" % (len(got), ", ".join(got) or "none"))
+    return 0
+
+
+def cmd_deltas(a):
+    """A delta from each base in --bases (named as the release named its full file) to the full file, and the
+    manifest"""
+    import json
+    import re
+    zstd = shutil.which("zstd") or fail("no zstd program (zstd 1.4.5 or later) for the deltas")
+    full = os.path.abspath(a.full)
+    os.makedirs(a.out, exist_ok=True)
+    name = full_name(a.version, a.platform)
+    if os.path.basename(full) != name:
+        shutil.copyfile(full, os.path.join(a.out, name))
+        full = os.path.join(a.out, name)
+    pattern = re.compile(r"^longshot-build-(.+)-%s%s$" % (re.escape(a.platform), re.escape(PLATFORMS[a.platform])))
+    deltas = []
+    for base in sorted(os.listdir(a.bases)) if a.bases and os.path.isdir(a.bases) else ():
+        m = pattern.match(base)
+        if not m or m.group(1) == a.version:
+            continue
+        frm, path = m.group(1), os.path.join(a.bases, base)
+        delta = os.path.join(a.out, DELTA % (frm, a.version, a.platform))
+        r = subprocess.run([zstd, "-q", "-f", "-19", "--long=%d" % LONG, "--patch-from=" + path, full, "-o", delta])
+        if r.returncode:
+            fail("zstd --patch-from %s failed" % base)
+        back = delta + ".check"
+        r = subprocess.run([zstd, "-q", "-f", "-d", "--long=%d" % LONG, "--patch-from=" + path, delta, "-o", back])
+        if r.returncode or sha256_of(back) != sha256_of(full):
+            fail("the delta from %s does not give the full file back" % frm)
+        os.remove(back)
+        deltas.append({"from": frm, "from_sha256": sha256_of(path), "name": os.path.basename(delta),
+                       "size": os.path.getsize(delta), "sha256": sha256_of(delta), "long": LONG})
+        print("longshot_build: delta from %s: %d KB" % (frm, os.path.getsize(delta) >> 10), flush=True)
+    stamps = {}
+    if a.stamps:
+        # (an object, or `longshot-build stamps --json`'s JSON Lines: the last event with "stamps" in it)
+        with open(a.stamps, encoding="utf-8") as f:
+            text = f.read()
+        try:
+            found = [json.loads(text)]
+        except ValueError:
+            found = [json.loads(line) for line in text.splitlines() if line.strip().startswith("{")]
+        found = [d.get("stamps", d) for d in found if isinstance(d, dict) and ("stamps" in d or len(found) == 1)]
+        if not found or not isinstance(found[-1], dict):
+            fail("%s holds no stamps" % a.stamps)
+        stamps = found[-1]
+    manifest = {"v": 1, "version": a.version, "channel": a.channel, "platform": a.platform,
+                "full": {"name": name, "size": os.path.getsize(full), "sha256": sha256_of(full)},
+                "deltas": sorted(deltas, key=lambda d: d["from"]), "stamps": stamps}
+    out = os.path.join(a.out, MANIFEST % (a.version, a.platform))
+    with open(out, "w", encoding="utf-8", newline="\n") as f:
+        json.dump(manifest, f, indent=1, sort_keys=True)
+        f.write("\n")
+    print("longshot_build: %s: the full file and %d deltas" % (out, len(deltas)))
+    return 0
+
+
 def cmd_build(a):
     target = a.target or renhdrum.host()
     triple = TARGETS[target]
@@ -131,6 +545,8 @@ def cmd_build(a):
         "CARGO_TARGET_DIR": os.path.join(cache, "target"),
         "CARGO_TARGET_%s_LINKER" % under.upper(): linker,
         "RUSTFLAGS": flags,
+        # (the sources it carries: rust/crates/longshot-build/build.rs; none, a program that builds from --root)
+        "LONGSHOT_SOURCES": os.path.abspath(a.sources) if a.sources else "",
     })
     for k in ("RUSTUP_TOOLCHAIN", "CARGO_BUILD_TARGET", "CARGO_ENCODED_RUSTFLAGS", "CARGO_PROFILE_DIST_LTO"):
         env.pop(k, None)
@@ -166,11 +582,48 @@ def main(argv=None):
     b.add_argument("--cache", help="where the pinned Rust and the build are kept (default: build/longshot-build-rust)")
     b.add_argument("--out", help="its path (default: build-linux/longshot-build or build-windows/longshot-build.exe)")
     b.add_argument("--jobs", type=int, help="cargo's jobs")
+    b.add_argument("--sources", help="the archive it carries (`sources` makes it): a release's")
     b.set_defaults(fn=cmd_build)
+    so = s.add_parser("sources", help="the archive of the sources a release's longshot-build carries")
+    so.add_argument("--out", required=True)
+    so.add_argument("--version", required=True, help="the release's name (its VERSION)")
+    so.add_argument("--third-party-objects", help="longshot-build compile --third-party-objects's folder")
+    so.add_argument("--add", action="append", help="<path in the tree>=<file>: a file built for the release")
+    so.add_argument("--tool", action="append", help="<name>=<folder>: a build tool it carries, at tools/<name>")
+    so.add_argument("--tools", action="append", help="a folder whose folders are the tools it carries (tools.py "
+                                                     "install's <root>/tools)")
+    so.set_defaults(fn=cmd_sources)
+    u = s.add_parser("unpack", help="an archive's files into a folder, checked")
+    u.add_argument("archive")
+    u.add_argument("folder")
+    u.set_defaults(fn=cmd_unpack)
+    m = s.add_parser("llvm-mingw", help="llvm-mingw unpacked, its folder printed")
+    m.add_argument("folder", nargs="?", default="")
+    m.add_argument("--name", action="store_true")
+    m.add_argument("--host", choices=("windows", "linux"), default="windows" if os.name == "nt" else "linux")
+    m.set_defaults(fn=cmd_llvm_mingw)
     c = s.add_parser("check", help="check a longshot-build program's headers: x86-64, and no library a player lacks")
     c.add_argument("file")
     c.add_argument("--target", choices=sorted(TARGETS), help="its system (default: by its name)")
     c.set_defaults(fn=cmd_check)
+    fb = s.add_parser("fetch-bases", help="the last releases' full files of a channel, to make deltas from")
+    fb.add_argument("--platform", choices=sorted(PLATFORMS), required=True)
+    fb.add_argument("--channel", choices=("nightly", "stable"), required=True)
+    fb.add_argument("--not", dest="not_", default="", help="this release's own tag")
+    fb.add_argument("--out", required=True)
+    fb.add_argument("--api", default=API)
+    fb.add_argument("--repo", default=REPO)
+    fb.add_argument("--keep", type=int, default=KEEP)
+    fb.set_defaults(fn=cmd_fetch_bases)
+    d = s.add_parser("deltas", help="the deltas from earlier full files, and the release's manifest")
+    d.add_argument("full")
+    d.add_argument("--version", required=True)
+    d.add_argument("--channel", choices=("nightly", "stable"), required=True)
+    d.add_argument("--platform", choices=sorted(PLATFORMS), required=True)
+    d.add_argument("--bases", help="a folder of earlier full files, named as their releases named them")
+    d.add_argument("--out", required=True)
+    d.add_argument("--stamps", help="a JSON file: `longshot-build stamps`' answer")
+    d.set_defaults(fn=cmd_deltas)
     a = p.parse_args(argv)
     return a.fn(a)
 

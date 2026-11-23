@@ -9,8 +9,34 @@
 # the checkout is mounted at its own path, and, for a git worktree, the repository it belongs to, read-only. Podman, else
 # Docker; DOCKER=<program> names one. CC and CXX are passed through when set.
 set -euo pipefail
+CALLER_DIR=$(pwd -P)
 cd "$(dirname "$0")/../.."
-ROOT=$PWD
+ROOT=$(pwd -P)
+# Resolve report paths before changing the working directory seen by the runner. Only the checkout is writable in the
+# container; reject other destinations before building the image or starting the checks.
+ARGS=("$@")
+for ((i=0; i<${#ARGS[@]}; i++)); do
+    case ${ARGS[i]} in
+        --) break ;;
+        --ju|--jun|--juni|--junit)
+            ((i+=1))
+            [ "$i" -lt "${#ARGS[@]}" ] || break
+            [[ ${ARGS[i]} != -* ]] || continue
+            prefix= ;;
+        --ju=*|--jun=*|--juni=*|--junit=*)
+            prefix=${ARGS[i]%%=*}=
+            ARGS[i]=${ARGS[i]#*=} ;;
+        *) continue ;;
+    esac
+    if [ -z "${ARGS[i]}" ]; then ARGS[i]=$prefix; continue; fi
+    path=$(realpath -m -- "$CALLER_DIR/${ARGS[i]}")
+    if [[ ${ARGS[i]} = /* ]]; then path=$(realpath -m -- "${ARGS[i]}"); fi
+    if [[ $path != "$ROOT"/* ]]; then
+        echo "checks.sh: --junit destination must be inside the checkout when using --container" >&2
+        exit 2
+    fi
+    ARGS[i]=$prefix$path
+done
 IMAGE=${LONGSHOT_CHECKS_IMAGE:-longshot-checks}
 DOCKER=${DOCKER:-}
 for engine in podman docker; do
@@ -40,4 +66,4 @@ for v in CC CXX; do
     if [ -n "${!v:-}" ]; then RUN+=(-e "$v"); fi
 done
 
-exec "$DOCKER" "${RUN[@]}" "$IMAGE" python3 -I -B tests/run_all.py "$@"
+exec "$DOCKER" "${RUN[@]}" "$IMAGE" python3 -I -B tests/run_all.py "${ARGS[@]}"

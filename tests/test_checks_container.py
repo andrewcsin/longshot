@@ -66,7 +66,7 @@ class RunTests(unittest.TestCase):
         self.bin = self.top / "bin"
         self.bin.mkdir()
         # (the scripts' own tools, and none of the PC's engines)
-        for tool in ("bash", "env", "git", "dirname", "grep", "id", "cat"):
+        for tool in ("bash", "env", "git", "dirname", "grep", "id", "cat", "realpath"):
             os.symlink(shutil.which(tool), self.bin / tool)
         self.root = self.checkout(self.top / "a checkout")
 
@@ -81,11 +81,11 @@ class RunTests(unittest.TestCase):
         path.write_text(ENGINE % sys.executable)
         path.chmod(0o755)
 
-    def run_all(self, *args, root=None, **environment):
+    def run_all(self, *args, root=None, cwd=None, **environment):
         self.log.write_text("")
         env = {"PATH": str(self.bin), "HOME": str(self.top), "FAKE_LOG": str(self.log), "LC_ALL": "C", **environment}
         done = subprocess.run([sys.executable, "-I", "-B", str((root or self.root) / "tests/run_all.py"), *args], env=env,
-                              text=True, stdout=subprocess.PIPE, stderr=subprocess.PIPE, timeout=60)
+                              cwd=cwd, text=True, stdout=subprocess.PIPE, stderr=subprocess.PIPE, timeout=60)
         self.calls = [json.loads(line) for line in self.log.read_text().splitlines()]
         return done
 
@@ -113,6 +113,22 @@ class RunTests(unittest.TestCase):
         self.assertEqual(run[run.index("-w") + 1], str(self.root))
         self.assertIn("--rm", run)
         self.assertFalse([a for a in run if "privileged" in a or "docker.sock" in a])
+
+    def test_junit_paths_use_the_callers_directory_and_stay_in_the_checkout(self):
+        self.engine("podman")
+        done = self.run_all("--container", "--junit", "a checkout/results/report.xml", cwd=self.top)
+        self.assertEqual(done.returncode, 0, done.stderr)
+        run = self.command()
+        self.assertEqual(run[run.index("--junit") + 1], str(self.root / "results/report.xml"))
+        done = self.run_all("--container", "--juni=results/report.xml", cwd=self.root)
+        self.assertEqual(done.returncode, 0, done.stderr)
+        self.assertIn("--juni=" + str(self.root / "results/report.xml"), self.command())
+        (self.root / "outside").symlink_to(self.top, target_is_directory=True)
+        for path in (str(self.top / "report.xml"), "../report.xml", "outside/report.xml"):
+            done = self.run_all("--container", "--junit", path, cwd=self.root)
+            self.assertEqual(done.returncode, 2, path)
+            self.assertIn("--junit destination must be inside the checkout", done.stderr)
+            self.assertEqual(self.calls, [])
 
     def test_a_worktree_has_its_repository_read_only(self):
         self.engine("podman")

@@ -1,7 +1,7 @@
 //! The RomFS as the game is served it: the host's file system asks the mods' layers (`content::layers`) before its
 //! own index. These keep the C names the host's `nn_fs.c` and `romfs.c` call (they were `host/romfs_layers.c`'s), so
 //! the host needs no change; `game.h`'s `game_romfs_resolve` and `game_romfs_opened` are the same under the
-//! boundary's names.
+//! boundary's names. Also the damaged files' stand-ins (`hos_stand_in_damaged`, `nn_fs.c`'s OpenFile).
 
 use core::ffi::{CStr, c_char, c_int, c_void};
 use std::path::Path;
@@ -133,4 +133,29 @@ pub unsafe extern "C" fn romfs_opened(key: *const c_char) -> c_int {
 pub unsafe extern "C" fn game_romfs_opened(key: *const c_char) -> c_int {
     // SAFETY: the same contract.
     unsafe { romfs_opened(key) }
+}
+
+// ---- the damaged files (host/nn_fs.c) ----
+
+/// OpenFile's host path for a game file: one of the damaged textures of an incomplete dump becomes its whole stand-in
+/// (`oot::fixes::damaged_files`): 1 with `path` rewritten, 0 left as it is. The calling thread's.
+///
+/// # Safety
+///
+/// `guest` null or NUL-terminated; `path` NUL-terminated and writable for `cap` bytes.
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn hos_stand_in_damaged(guest: *const c_char, path: *mut c_char, cap: usize) -> c_int {
+    // SAFETY: the caller's contract.
+    let (Some(guest), Some(host)) = (unsafe { arg(guest) }, unsafe { arg(path) }) else { return 0 };
+    if cap == 0 {
+        return 0;
+    }
+    match oot::fixes::damaged_files::stand_in(guest, host, cap - 1) {
+        Some(p) if p.len() < cap => {
+            // SAFETY: the caller's contract; p fits with its NUL.
+            unsafe { crate::options::put_text(&p, path, cap) };
+            1
+        }
+        _ => 0,
+    }
 }

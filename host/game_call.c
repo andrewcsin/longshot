@@ -65,3 +65,10 @@ int game_run(Ctx *c, uint64_t fn) {
     if (take) hos_vcore_away();
     return 1;
 }
+
+/* (a stand-in until the lift writes the build's table of named locations: none, so every location is 0 and what needs
+   one is off) */
+__attribute__((weak)) const char *const *hos_locations_resolved(const uint64_t **at) {
+    if (at) *at = NULL;
+    return NULL;
+}

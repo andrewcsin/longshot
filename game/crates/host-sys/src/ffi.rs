@@ -132,6 +132,12 @@ unsafe extern "C" {
     /// `a / b`, single precision, as `recomp_fpe_fma32`.
     pub fn recomp_fpe_div32(c: *mut Ctx, a: u64, b: u64) -> u64;
 
+    // ---- the named locations ----
+
+    /// The build's named locations (`host/game/game.h`): the names, null-terminated, and their addresses in `*at`, one
+    /// each, both alive for the whole run; null (and `*at` null) for a build without the table.
+    pub fn hos_locations_resolved(at: *mut *const u64) -> *const *const c_char;
+
     // ---- the log, the clock, the build ----
 
     /// `hos_log_at`: one line of the log at a level (`HOS_LOG_ERROR` 0 ... `HOS_LOG_TRACE` 4), printf-style.

@@ -6,6 +6,14 @@
 //! each service keeps its state in a `RefCell` of its own. Everything here runs on the main thread; a service never
 //! holds a borrow across a call back into a script (`CallHost::call_now`) or across another service's call.
 //!
+//! `Services` implements the generated `ApiServices` and every namespace and handle trait (one file each here), and
+//! [`Services::frame`] steps them all once a phase, firing the events in their order. Every write to the game's state
+//! goes through the undo journal: a flag, an item, memory, a placement as a [`Write`], and whatever lives while the mod
+//! runs (a rule, an effect, a shape, a sound, a hook) as a [`Live`] effect undone at its stop. What the services need
+//! of the host and of `longshot-game` (the renderer's post-process passes and world layer, the game's memory, the
+//! audio output and decoder, the reader of the game's data) are the traits of [`host`], given by
+//! [`Services::set_hosts`]; with one missing, its feature is off.
+//!
 //! [`ModApi`] is what a native mod's [`ModCx`] lends: its id, its grants, its journal, and typed accessors to the
 //! services, each checked against the permissions its manifest declares exactly as the script bindings check them.
 

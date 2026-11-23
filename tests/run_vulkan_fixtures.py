@@ -37,6 +37,10 @@ FIXTURES = (
         r"PASS: [1-9][0-9]* whole levels bit-exact against texdecode: layers, edge blocks, GOB tiles, a short binding",
         r"PASS: [1-9][0-9]* hand-built levels bit-exact against texdecode: void extents, illegal blocks, 1-4 partitions, two planes, grids",
     ), "PASS: the GPU ASTC decoder equals astcenc and texdecode on the GPU"),
+    ("test_tex_cache_gpu.py", ("--device",), (
+        r"PASS: [1-9][0-9]* shapes decoded on the GPU, captured, written, read back and copied into a fresh image byte-equal: BC3 and "
+        r"RGBA8, 1 and 3 layers, 11-level chains at 1365 and 683 down to 1 x 1",
+    ), "PASS: the disk texture cache's copies keep every byte on the GPU"),
 )
 VALIDATION_ERROR = re.compile(r"validation error|\bVUID-|^validation:", re.I | re.M)
 

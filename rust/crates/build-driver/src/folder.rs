@@ -306,9 +306,14 @@ pub fn write_compile_shaders(out: &Path, level: CompileShaders) -> Result<()> {
 /// `longshot_version.txt`: which release these tools are (`version=`) and their sources' fingerprint (`source=`, the
 /// game's first log line's: the crash report calls a build a release only when the two match a release's), and where
 /// the game sends what the player agreed to send (the tree's addresses).
-pub fn version_text(release: &str, describe: &str, addresses: &BTreeMap<String, String>) -> String {
+pub fn version_text(
+    release: &str,
+    describe: &str,
+    builder: Option<&str>,
+    addresses: &BTreeMap<String, String>,
+) -> String {
     let mut s = format!("version={release}\nsource={describe}\n");
-    if let Ok(exe) = std::env::var("LONGSHOT_BUILDER_EXE") {
+    if let Some(exe) = builder {
         s.push_str(&format!("builder={exe}\n"));
     }
     for key in ["crash_reports", "perf_reports"] {
@@ -419,33 +424,11 @@ impl Record {
     }
 }
 
-/// What an older builder left in a game folder that this one does not use (its marks, its copy of the exefs, its
-/// unpack's staging folder): the names removed. Its unpacked romfs goes with the romfs's placing (crate::read).
-pub fn old_builder_leftovers(out: &Path) -> Result<Vec<String>> {
-    let mut gone = Vec::new();
-    for name in [".longshot_romfs", ".longshot_romfs_heads", ".longshot_romfs_checked", ".longshot_exefs", ".game"] {
-        let p = out.join(name);
-        if p.is_dir() {
-            fsx::remove_tree(&p)?;
-            gone.push(name.to_string());
-        } else if p.is_file() {
-            fsx::remove_file(&p)?;
-            gone.push(name.to_string());
-        }
-    }
-    Ok(gone)
-}
-
 #[cfg(test)]
 mod tests {
     use super::*;
 
-    fn scratch(name: &str) -> PathBuf {
-        let d = std::env::temp_dir().join(format!("build-driver-folder-{name}-{}", std::process::id()));
-        let _ = std::fs::remove_dir_all(&d);
-        std::fs::create_dir_all(&d).unwrap();
-        d
-    }
+    use crate::scratch;
 
     #[test]
     fn an_install_copies_what_changed_and_keeps_what_did_not() {
@@ -559,10 +542,6 @@ mod tests {
                 w.display()
             );
         }
-        std::fs::write(d.join(".longshot_romfs"), b"unpacked by this builder: x.nup 1\n").unwrap();
-        std::fs::create_dir_all(d.join(".longshot_exefs")).unwrap();
-        assert_eq!(old_builder_leftovers(&d).unwrap(), [".longshot_romfs", ".longshot_exefs"]);
-        assert!(old_builder_leftovers(&d).unwrap().is_empty());
         std::fs::remove_dir_all(&d).unwrap();
     }
 }

@@ -157,8 +157,7 @@ mod tests {
 
     #[test]
     fn a_tree_s_tools_are_found_at_their_dests() {
-        let d = std::env::temp_dir().join(format!("build-driver-tools-{}", std::process::id()));
-        let _ = std::fs::remove_dir_all(&d);
+        let d = crate::scratch("tools");
         for n in ["llvm", "sysroot", "cpm", "sdl"] {
             std::fs::create_dir_all(d.join("tools").join(n)).unwrap();
         }

@@ -70,7 +70,7 @@ mod tests {
 
     #[test]
     fn the_last_builds_are_kept_and_the_previous_total_said() {
-        let d = std::env::temp_dir().join(format!("build-driver-times-{}", std::process::id()));
+        let d = crate::scratch("times");
         let p = d.join("build_times.json");
         let b = |t: f64| BuildTime {
             when: 0,

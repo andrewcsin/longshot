@@ -529,8 +529,7 @@ mod tests {
 
     #[test]
     fn the_builder_s_own_dll_of_an_earlier_pin_is_replaced_and_the_player_s_kept() {
-        let d = std::env::temp_dir().join(format!("build-driver-runtimes-pin-{}", std::process::id()));
-        let _ = std::fs::remove_dir_all(&d);
+        let d = crate::scratch("runtimes-pin");
         let (src, out) = (d.join("src"), d.join("out"));
         std::fs::create_dir_all(&src).unwrap();
         let r = Reporter::to(build_core::report::Format::Text, Box::new(std::io::sink()));
@@ -564,9 +563,7 @@ mod tests {
 
     #[test]
     fn a_players_own_dll_is_left_alone() {
-        let d = std::env::temp_dir().join(format!("build-driver-runtimes-{}", std::process::id()));
-        let _ = std::fs::remove_dir_all(&d);
-        std::fs::create_dir_all(&d).unwrap();
+        let d = crate::scratch("runtimes");
         std::fs::write(d.join("libxess.dll"), b"the player's own").unwrap();
         let r = Reporter::to(build_core::report::Format::Text, Box::new(std::io::sink()));
         let got = fetch(&[Upscaler::Xess], true, None, &d.join("cache"), &d, &r).unwrap();

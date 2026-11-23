@@ -135,7 +135,7 @@ fn lifted(img: &Image, p: &Plan, e: &Edits, entry: u64) -> Lifted {
     }
     let mut m = llvm::Module::new(llvm::Options::default());
     for f in l.functions() {
-        m.add(f);
+        m.add(f, llvm::Runs::default());
     }
     compiles(&m.finish());
     l
@@ -634,7 +634,7 @@ fn the_hooks_behave_as_the_old_c_did() {
             g.verify().unwrap();
         }
         for g in l.functions() {
-            m.add(g);
+            m.add(g, llvm::Runs::default());
         }
     }
     let dir = std::env::temp_dir().join(format!("longshot-lift-run-{}", std::process::id()));
@@ -694,7 +694,7 @@ fn a_split_function_runs_as_the_whole_one() {
     // (cut at every size from a block a piece to a few: pieces entered at one block and at several)
     let opts = llvm::Options { polls: true, mark_bitmap: false, dirty_pages: 4096, ..llvm::Options::default() };
     let mut m = llvm::Module::new(opts);
-    m.add(&whole);
+    m.add(&whole, llvm::Runs::default());
     let (mut names, mut multi, mut most) = (Vec::new(), false, 0);
     for size in 1..=12 {
         let mut copy = whole.clone();
@@ -702,7 +702,7 @@ fn a_split_function_runs_as_the_whole_one() {
         let pieces = passes::split(copy, passes::SplitOptions { over: 1, piece: size });
         for f in &pieces {
             f.verify().unwrap_or_else(|e| panic!("{e}\n{f}"));
-            m.add(f);
+            m.add(f, llvm::Runs::default());
         }
         multi |= pieces.iter().any(|f| f.entries.len() > 1);
         most = most.max(pieces.len());
@@ -918,10 +918,10 @@ fn calls_in_registers_leave_the_state_the_context_s_calls_do() {
             body.rotate_left(1);
             for g in &body {
                 g.verify().unwrap();
-                m.add(g);
+                m.add(g, llvm::Runs::default());
             }
             if let Some(w) = &l.wrapper {
-                m.add(w);
+                m.add(w, llvm::Runs::default());
             }
         }
         // (the harness's setjmp is the C library's own: a function returning twice can't be wrapped)

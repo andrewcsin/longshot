@@ -147,15 +147,7 @@ pub fn plan_edits(inputs: &Inputs<'_>) -> Result<Planned, EditError> {
     let Inputs { image, plan, placement, entry_hooks: hooks } = *inputs;
     let mut edits = Edits::new();
     let mut notes = Vec::new();
-    let callee = |mut t: u64| {
-        for _ in 0..4 {
-            match plan.plt.get(&t) {
-                Some(stub) => t = stub.target,
-                None => break,
-            }
-        }
-        t
-    };
+    let callee = |t: u64| plan.callee(t);
     let word = |pc: u64| image.insn(pc);
 
     // the patches first: their code goes ahead of the sites' at one place
@@ -168,7 +160,7 @@ pub fn plan_edits(inputs: &Inputs<'_>) -> Result<Planned, EditError> {
                 why: "the lift has no such function".into(),
             })?;
             let pc = patches::locate(&p, f, &word, &callee)?;
-            let holders: Vec<u64> = plan.functions.iter().filter(|(_, g)| g.contains(pc)).map(|(&e, _)| e).collect();
+            let holders = plan.holders(pc);
             if p.find.is_some() && holders != [p.function] {
                 return Err(EditError::Patch {
                     what: p.what,

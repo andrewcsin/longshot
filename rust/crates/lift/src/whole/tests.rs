@@ -290,7 +290,7 @@ fn a_call_of_a_setjmp_owner_takes_a_host_setjmp() {
     let f = Program::new(&image, &plan, &::edits::Edits::new()).lift(F0).unwrap().body;
     assert!(f.to_string().contains(&format!("with setjmp ({:x}, 0, 0, 0)", F1 + 8)), "{f}");
     let mut m = llvm::Module::new(llvm::Options::default());
-    m.add(&f);
+    m.add(&f, llvm::Runs::default());
     let text = m.finish();
     assert!(text.contains("call i32 @recomp_sj_setjmp(ptr") && text.contains("returns_twice"), "{text}");
     if let Some(cc) = clang() {

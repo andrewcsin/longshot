@@ -272,6 +272,11 @@ impl Loc {
     /// Every location's bit.
     pub const ALL_BITS: u128 = (1 << 72) - 1;
 
+    /// The locations of a set of bits, in [`Loc::all`]'s order.
+    pub fn from_bits(set: u128) -> Vec<Loc> {
+        Loc::all().filter(|l| set & l.bit() != 0).collect()
+    }
+
     /// Every location, in a fixed order (a writer's slots).
     pub fn all() -> impl Iterator<Item = Loc> {
         (0..31u8)
@@ -1187,6 +1192,25 @@ impl Function {
     /// Every block, with its id, in creation order.
     pub fn blocks(&self) -> impl Iterator<Item = (BlockId, &Block)> {
         self.blocks.iter().enumerate().map(|(i, b)| (BlockId(i as u32), b))
+    }
+
+    /// Each block's successors in the function, by index (its edges to its own blocks; a tail call, a piece's edge
+    /// or a trap goes out of it).
+    pub fn succs(&self) -> Vec<Vec<usize>> {
+        self.blocks()
+            .map(|(_, b)| {
+                b.term
+                    .as_ref()
+                    .expect("a finished function")
+                    .edges()
+                    .iter()
+                    .filter_map(|e| match e.to {
+                        Dest::Block(t) => Some(t.0 as usize),
+                        _ => None,
+                    })
+                    .collect()
+            })
+            .collect()
     }
 
     /// How many blocks it has.

@@ -137,6 +137,22 @@ pub struct Plan {
 }
 
 impl Plan {
+    /// A call's target followed through PLT stubs (at most four deep) to the function it calls.
+    pub fn callee(&self, mut t: u64) -> u64 {
+        for _ in 0..4 {
+            match self.plt.get(&t) {
+                Some(stub) => t = stub.target,
+                None => break,
+            }
+        }
+        t
+    }
+
+    /// The functions the instruction at `pc` is lifted in (its own, and any whose body runs into it), by entry.
+    pub fn holders(&self, pc: u64) -> Vec<u64> {
+        self.functions.iter().filter(|(_, f)| f.contains(pc)).map(|(&e, _)| e).collect()
+    }
+
     /// The plan in the file at `path`.
     pub fn load(path: &Path) -> Result<Plan, Error> {
         let text = std::fs::read_to_string(path).map_err(|source| Error::Io { path: path.into(), source })?;

@@ -554,11 +554,11 @@ impl Session {
             // (a split function: its pieces first, then the trampoline of its name)
             body.rotate_left(1);
             for f in &body {
-                m.add_with(f, runs);
+                m.add(f, runs);
             }
             if let Some(w) = &lifted.wrapper {
                 // (the wrapper of a body: f_<entry>, in the body's unit; a profile counts the body)
-                m.add_with(w, llvm::Runs { hash: runs.hash, ..llvm::Runs::default() });
+                m.add(w, llvm::Runs { hash: runs.hash, ..llvm::Runs::default() });
             }
             sizes.push((m.size() - before) as u64);
         }

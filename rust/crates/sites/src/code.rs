@@ -169,20 +169,14 @@ impl<'a> Lift<'a> {
         self.plan.functions.get(&entry).map(|func| Function { entry, func, image: self.image })
     }
 
-    /// The functions the instruction at `pc` is lifted in (its own, and any whose body runs into it), by entry.
+    /// The functions the instruction at `pc` is lifted in, by entry ([`Plan::holders`]).
     pub fn holders(&self, pc: u64) -> Vec<u64> {
-        self.plan.functions.iter().filter(|(_, f)| f.contains(pc)).map(|(&e, _)| e).collect()
+        self.plan.holders(pc)
     }
 
-    /// A call's target followed through PLT stubs (at most four) to what it calls.
-    pub fn callee(&self, mut t: u64) -> u64 {
-        for _ in 0..4 {
-            match self.plan.plt.get(&t) {
-                Some(stub) => t = stub.target,
-                None => break,
-            }
-        }
-        t
+    /// A call's target followed through PLT stubs to what it calls ([`Plan::callee`]).
+    pub fn callee(&self, t: u64) -> u64 {
+        self.plan.callee(t)
     }
 
     /// Whether control may enter at `addr` as a function of its own.

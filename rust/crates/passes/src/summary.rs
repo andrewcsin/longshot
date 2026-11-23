@@ -7,7 +7,7 @@
 //! host call given the context, a setjmp owner's call) and an exit to the host (an indirect jump, a trap) read and
 //! write everything.
 
-use mir::{BlockId, Dest, Function, Loc, Op, Summary, Term};
+use mir::{BlockId, Dest, Function, Op, Summary, Term};
 use std::collections::{BTreeSet, HashMap};
 
 /// A function's own code's part of its summary.
@@ -129,9 +129,4 @@ pub fn close(locals: &HashMap<u64, Local>) -> HashMap<u64, Summary> {
 /// A summary as text, for a key: its reads and writes in hex.
 pub fn key_text(s: &Summary) -> String {
     format!("{:x}/{:x}", s.reads, s.writes)
-}
-
-/// The locations of a set (for tests and logs).
-pub fn locs(set: u128) -> Vec<Loc> {
-    Loc::all().filter(|l| set & l.bit() != 0).collect()
 }

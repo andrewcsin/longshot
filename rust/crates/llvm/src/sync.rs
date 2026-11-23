@@ -18,35 +18,14 @@
 //! A spill reads only slots that are dirty, and a dirty slot was written, or reloaded because a later spill reads
 //! it: no spill reads a slot that holds nothing.
 //!
-//! A guest call (BL, BLR) keeps the calling convention's callee-saved registers, X19 to X29 and SP, as the old lifter
-//! does (its sync after a call reloads X0 to X18 and X30 alone): their slots still hold their values after the call,
+//! A guest call (BL, BLR) keeps the calling convention's callee-saved registers, X19 to X29 and SP (after a call only
+//! X0 to X18 and X30 are reloaded): their slots still hold their values after the call,
 //! so they are not reloaded; one that is read after the call must hold its value before it instead. An SVC keeps
 //! nothing (the host may write any register), nor does a host call with the context (a hook's callback, an entry
 //! hook). `Options::callee_saved` off syncs every location at a call.
 
-use mir::{BlockId, Dest, Function, Loc, Op, Value};
+use mir::{BlockId, Function, Loc, Op, Value};
 use std::collections::HashMap;
-
-/// The locations as bits of a `u128`.
-#[derive(Clone)]
-pub(crate) struct LocBits {
-    all: Vec<Loc>,
-}
-
-impl LocBits {
-    pub(crate) fn new() -> LocBits {
-        LocBits { all: Loc::all().collect() }
-    }
-
-    fn bit(&self, l: Loc) -> u128 {
-        l.bit()
-    }
-
-    /// The locations of a set, in [`Loc::all`]'s order.
-    pub(crate) fn locs(&self, set: u128) -> Vec<Loc> {
-        self.all.iter().copied().filter(|l| set & l.bit() != 0).collect()
-    }
-}
 
 /// What is spilled before and reloaded after each call or SVC.
 pub(crate) type Around = HashMap<Value, (Vec<Loc>, Vec<Loc>)>;
@@ -73,8 +52,7 @@ pub(crate) struct RegSync<'a> {
 }
 
 pub(crate) fn sync(f: &Function, callee_saved: bool, reg: &RegSync<'_>) -> Sync {
-    let bits = LocBits::new();
-    let mask = |locs: &[Loc]| locs.iter().fold(0u128, |acc, &l| acc | bits.bit(l));
+    let mask = |locs: &[Loc]| locs.iter().fold(0u128, |acc, &l| acc | l.bit());
     let (args, rets) = (mask(&crate::regs::ARGS), mask(&crate::regs::RETS));
     let reg_call = |op: &Op| match *op {
         Op::Call { target } => (reg.target)(target),
@@ -83,18 +61,7 @@ pub(crate) fn sync(f: &Function, callee_saved: bool, reg: &RegSync<'_>) -> Sync 
     let nb = f.block_count();
     let block = |b: usize| f.block(BlockId(b as u32));
     let term = |b: usize| block(b).term.as_ref().expect("a verified function");
-    let succs: Vec<Vec<usize>> = (0..nb)
-        .map(|b| {
-            term(b)
-                .edges()
-                .iter()
-                .filter_map(|e| match e.to {
-                    Dest::Block(t) => Some(t.0 as usize),
-                    _ => None,
-                })
-                .collect()
-        })
-        .collect();
+    let succs = f.succs();
     let mut preds = vec![Vec::new(); nb];
     for (b, ss) in succs.iter().enumerate() {
         for &s in ss {
@@ -112,16 +79,15 @@ pub(crate) fn sync(f: &Function, callee_saved: bool, reg: &RegSync<'_>) -> Sync 
         Some(s) => (d & !(s.reads | s.writes)) | (rets & s.writes),
         None => 0,
     };
-    let dirty_through = |b: usize, mut d: u128| -> u128 {
-        for &v in &block(b).insts {
-            match f.inst(v).op {
-                Op::Set(loc, _) => d |= bits.bit(loc),
-                ref op if op.exposes_state() => d = after_call(op, d),
-                _ => {}
-            }
+    // (one instruction's effect on the dirty set)
+    let dirty_step = |v: Value, d: u128| -> u128 {
+        match f.inst(v).op {
+            Op::Set(loc, _) => d | loc.bit(),
+            ref op if op.exposes_state() => after_call(op, d),
+            _ => d,
         }
-        d
     };
+    let dirty_through = |b: usize, d: u128| -> u128 { block(b).insts.iter().fold(d, |d, &v| dirty_step(v, d)) };
     let mut dirty_in = vec![0u128; nb];
     let mut dirty_out = vec![0u128; nb];
     let mut changed = true;
@@ -158,24 +124,19 @@ pub(crate) fn sync(f: &Function, callee_saved: bool, reg: &RegSync<'_>) -> Sync 
         let mut out = Vec::with_capacity(block(b).insts.len());
         for &v in &block(b).insts {
             out.push(d);
-            match f.inst(v).op {
-                Op::Set(loc, _) => d |= bits.bit(loc),
-                ref op if op.exposes_state() => d = after_call(op, d),
-                _ => {}
-            }
+            d = dirty_step(v, d);
         }
         out
     };
     let dirty_at: Vec<Vec<u128>> = (0..nb).map(dirty_before).collect();
     // (what a guest call gives back as it was)
-    let kept =
-        if callee_saved { (19..=29).map(|n| bits.bit(Loc::X(n))).fold(bits.bit(Loc::Sp), |acc, b| acc | b) } else { 0 };
+    let kept = if callee_saved { (19..=29).map(|n| Loc::X(n).bit()).fold(Loc::Sp.bit(), |acc, b| acc | b) } else { 0 };
     let read_through = |b: usize, mut r: u128, around: Option<&mut Around>| -> u128 {
         let mut around = around;
         for (i, &v) in block(b).insts.iter().enumerate().rev() {
             match f.inst(v).op {
-                Op::Get(loc) => r |= bits.bit(loc),
-                Op::Set(loc, _) => r &= !bits.bit(loc),
+                Op::Get(loc) => r |= loc.bit(),
+                Op::Set(loc, _) => r &= !loc.bit(),
                 ref op if op.exposes_state() => {
                     let keeps = if op.keeps_callee_saved() { kept } else { 0 };
                     // (a call that passes registers: what the callee reads or writes spilled (it reads its arguments
@@ -189,7 +150,7 @@ pub(crate) fn sync(f: &Function, callee_saved: bool, reg: &RegSync<'_>) -> Sync 
                     let spill = dirty_at[b][i] & touched;
                     let killed = written & !keeps;
                     if let Some(a) = around.as_deref_mut() {
-                        a.insert(v, (bits.locs(spill), bits.locs(r & killed & !returned)));
+                        a.insert(v, (Loc::from_bits(spill), Loc::from_bits(r & killed & !returned)));
                     }
                     r = spill | passed | (r & !killed);
                 }
@@ -220,5 +181,5 @@ pub(crate) fn sync(f: &Function, callee_saved: bool, reg: &RegSync<'_>) -> Sync 
     if reg.body {
         entry &= !args; // (they come in as the body's arguments)
     }
-    Sync { entry: bits.locs(entry), around, exit: (0..nb).map(|b| bits.locs(dirty_out[b])).collect() }
+    Sync { entry: Loc::from_bits(entry), around, exit: (0..nb).map(|b| Loc::from_bits(dirty_out[b])).collect() }
 }

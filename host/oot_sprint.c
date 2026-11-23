@@ -115,11 +115,11 @@ static int32_t rd32(uint64_t a) { return a && hos_mem_region(a, 4) ? (int32_t)G3
 /* 1 when link is the Link the player controls. Link's class has one more instance the player does not control: the game's
    actor manager names the controlled one at +0x470, whose +0x18 must be Link's own +0x18. */
 static int is_link(uint64_t link) {
-    if (!link || rd64(link) != g_module_base + LINK_CLASS) return 0;
-    const uint64_t mgr = rd64(rd64(g_module_base + ACTOR_MGR));
-    if (!mgr || rd64(mgr) != g_module_base + ACTOR_MGR_CLASS) return 0;
+    if (!link || rd64(link) != LINK_CLASS) return 0;
+    const uint64_t mgr = rd64(rd64(ACTOR_MGR));
+    if (!mgr || rd64(mgr) != ACTOR_MGR_CLASS) return 0;
     const uint64_t ctl = rd64(mgr + 0x470);
-    if (!ctl || rd64(ctl) != g_module_base + CONTROLLED_CLASS) return 0;
+    if (!ctl || rd64(ctl) != CONTROLLED_CLASS) return 0;
     const uint64_t actor = rd64(ctl + 0x18);
     return actor && actor == rd64(link + 0x18);
 }
@@ -127,7 +127,7 @@ static int is_link(uint64_t link) {
 /* An event (a conversation, a cutscene) is running: the event manager has an active event at +0x68, the field the game's
    SeqQueryIsEventRunning reads. */
 static int event_running(void) {
-    const uint64_t m = rd64(rd64(g_module_base + EVENT_MGR));
+    const uint64_t m = rd64(rd64(EVENT_MGR));
     return m && rd64(m + 0x68);
 }
 

@@ -1,12 +1,11 @@
-# The lifter (new, in progress)
+# The new builder (in progress)
 
-A rewrite of the step that turns the game's AArch64 code into the PC's: a native lifter, in Rust, with a typed SSA mid
-IR where its analyses and the [hook sites](../docs/dev/reference/hooks.md) live, writing LLVM IR that the pinned clang
-compiles. It replaces, once it matches them, `nx2/lift.py` and its passes over C text, and the vendored a64-kit's
-translator (`third_party/a64-kit`). `nx2/make_game.py` and `nx2/build.py` stay the build's driver: they call this lifter
-as one step.
-
-It writes part of a game build when asked (`LONGSHOT_LIFTER=mix`, below); the default is still the old lifter alone.
+A rewrite of the whole builder in Rust, from the player's dump to the game folder: reading the game files, a native
+lifter with a typed SSA mid IR where its analyses and the [hook sites](../docs/dev/reference/hooks.md) live, writing
+LLVM IR that the pinned clang compiles, the compile, the assets. It is a command of its own (`longshot-build`) beside
+the old builder (`nx2/make_game.py`, `nx2/build.py`, the Python lift and a64-kit's translator), which it replaces
+once it passes the [parity gates](../docs/dev/reference/parity-gates.md). The plan is in Longshot-notes'
+builder-rust-plan.
 
 ## Why
 
@@ -38,20 +37,14 @@ sites as edits of the mid IR (the functions a site or a patch touches stay the o
 between functions in machine registers, then the new lifter as the default and the old path deleted. That happens
 only when the [parity gates](../docs/dev/reference/parity-gates.md) pass against the current one.
 
-## In a build
+## Two builders, side by side
 
-| Variable | What |
-|---|---|
-| `LONGSHOT_LIFTER=mix` | The new lifter writes every function it can (`gen/lifted_*.ll`), the old one the rest; `nx2/build.py` compiles both and the game links them. `old`, or unset: the old lifter alone |
-| `LONGSHOT_LIFT=<path>` | The `longshot-lift` to run; else `rust/target/release/`'s, which the lift builds first with cargo where it is found |
-| `LONGSHOT_GUEST_PROFILE=gen` | (with `mix`) every unit counts its blocks and branches, for a guest profile |
-| `LONGSHOT_GUEST_PROFILE=<file>` | (with `mix`) the guest profile the units are built by |
-| `HOS_GUEST_PROFILE=<file>` | (playing an instrumented build) where `host/guest_profile.c` writes the counts: at exit, and when `<file>.dump` appears (`<file>.reset` clears them) |
-
-Both lifters keep the same ABI and the same symbols (`f_<entry>`, the context's layout, the runtime's calls), so their
-objects link together function by function. Without a guest profile, the hot list's functions stay the old lifter's,
-in `code_hot.c` at `RX_HOT_OPT`. `longshot-lift emit --only <file>` and `--except <file>` narrow the new lifter's set,
-to find, by halves, a function on which the two disagree.
+The old builder (`nx2/make_game.py`, `nx2/build.py`, the Python lift and a64-kit's translator) is untouched and stays
+what players build with until the new one replaces it. The new builder is this workspace alone: a command of its own,
+`longshot-build`, that reads the player's dump, lifts, compiles and writes the game folder, with nothing of `nx2/` in
+its path. The two share only the game's own sources (`host/`, `gpu/`, the hook site tables). Being separate, either
+can be run, measured and compared against the other at any time, and the old one is deleted in one step when the new
+one has passed the parity gates.
 
 ## The guest profile
 
@@ -62,9 +55,9 @@ or another clang made them stale) and said only hot or not of a function.
 - **Keyed by the guest code:** a function by its entry and a hash of its instruction words, a block by its first
   instruction's address. A function whose words changed is left out, never put on other code. Runs add up
   (`longshot-lift profile --into`). The file holds addresses and counts only, nothing of the game.
-- **Recorded** with an instrumented build (`LONGSHOT_GUEST_PROFILE=gen`), played with `HOS_GUEST_PROFILE=<raw>`, then
-  `longshot-lift profile --map gen/profile_map.txt --raw <raw> --out <profile>`.
-- **Used** (`LONGSHOT_GUEST_PROFILE=<profile>`): branch weights and entry counts in the IR, so any clang reads them;
+- **Recorded** with an instrumented build, played with `HOS_GUEST_PROFILE=<raw>` (`host/guest_profile.c` writes the
+  counts), then `longshot-lift profile --map gen/profile_map.txt --raw <raw> --out <profile>`.
+- **Used**: branch weights and entry counts in the IR, so any clang reads them;
   the functions that never ran `cold` (laid out apart from the code that runs); the hottest, those that hold 95 % of the counted
   runs, in `lifted_hot_*.ll` units built at `RX_HOT_OPT`, the hot list's functions among them.
 

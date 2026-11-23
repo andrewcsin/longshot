@@ -2165,16 +2165,11 @@ COMPILE_ONLY_ENV = ("RX_HOT_OPT", "RX_PGO", "RX_VK_PGO", "RX_VK_PGO_FILE", "RX_A
 LIFT_ENV_PREFIXES = ("A64_", "SUYU_RECOMP_")
 # (OOT_EXEFS_PATCHES_SHA1: the mods' ExeFS patches, nx2/exefs_patches.py: the lift writes them into main before it translates it,
 # so their list's hash is in the key; the list itself is a file in the work folder, named by OOT_EXEFS_PATCHES)
-LIFT_ENV_NAMES = ("RX_TARGET", "OOT_EXEFS_PATCHES_SHA1",   # (RX_TARGET, toolchain.py: the target the emitter and its tables are made for)
-                  # (LONGSHOT_LIFTER=mix: the new lifter writes part of the game as LLVM IR, which it makes with the marks
-                  # RX_MARK_BITMAP asks for, where the C leaves them to the compile: nx2/lift_plan.py)
-                  "LONGSHOT_LIFTER", "RX_MARK_BITMAP")
-# (LONGSHOT_GUEST_PROFILE: "gen" is in the key as it is; a profile's file is a path, its contents in the key: lift_key)
-LIFT_PATH_ENV = ("OOT_WORK", "OOT_EXEFS", "OOT_ROMFS", "OOT_DUMP", "A64_HOT_FUNCS", "OOT_EXEFS_PATCHES", "LONGSHOT_GUEST_PROFILE")
+LIFT_ENV_NAMES = ("RX_TARGET", "OOT_EXEFS_PATCHES_SHA1")   # (RX_TARGET, toolchain.py: the target the emitter and its tables are made for)
+LIFT_PATH_ENV = ("OOT_WORK", "OOT_EXEFS", "OOT_ROMFS", "OOT_DUMP", "A64_HOT_FUNCS", "OOT_EXEFS_PATCHES")
 LIFT_ENV_NOT_OUTPUT = {   # (read by the lift's sources, and no change to what it writes)
     "LONGSHOT_LIFT_JOBS": "how many processes", "LONGSHOT_JOBS": "how many processes (nx2/build_jobs.py)", "LONGSHOT_LIFT_NO_FORK": "how they are started", "RX_JOBS": "how many processes",
     "EMSDK": "where the compiler is", "LONGSHOT_MINGW": "where the compiler is",
-    "LONGSHOT_LIFT": "where the new lifter's command is (its sources are in the key: lift_plan.lifter_sources)",
     "A64_SITE_PROFILE": "the game's runtime (a64_rt.c), at play",
     "HOS_NO_FASTFP": "the game's runtime (FASTFP_HEADER in nx2/fastfp.py, read by the lifted C at play)",
     "HOS_FMA_FAST": "the game's runtime (nx2/fma_soft.h, read by the generated C at play)",
@@ -2354,7 +2349,6 @@ def lift_key(exefs, work, env, planning=True, paths=None):
     import standalone
     import entry_hooks
     import hooks
-    import lift_plan
     h = hashlib.sha1(sys.version.encode(), usedforsecurity=False)
     h.update(" ".join(sorted(standalone.implemented())).encode())
     h.update((" entry hooks: " + " ".join(entry_hooks.hooked_symbols())).encode())   # (spliced in the lift: nx2/entry_hooks.py)
@@ -2363,13 +2357,6 @@ def lift_key(exefs, work, env, planning=True, paths=None):
     # (each file named from its own base: the exefs and the work folder may be on another drive than the source, which relpath refuses)
     files = [(exefs, os.path.join(exefs, f)) for f in sorted(os.listdir(exefs))]
     files += [(ROOT, f) for f in lift_sources()]
-    if lift_plan.lifter_mode() != "old":   # (the new lifter writes part of the lift: its sources are part of the key)
-        files += [(ROOT, f) for f in lift_plan.lifter_sources()]
-        prof = lift_plan.guest_profile()
-        if prof == "gen":
-            h.update(b" guest profile: gen")
-        elif prof:
-            files.append((os.path.dirname(os.path.abspath(prof)), os.path.abspath(prof)))
     # (hot_pieces.txt: split_hot's pieces of the last lift, which the next split keeps. The pieces' C follows it, so two work folders
     # with other histories may lift the same game into other pieces: their keys differ too)
     if planning:
@@ -2440,9 +2427,6 @@ def lifted_cut_short(gen):
     bad = []
     if not os.path.isdir(gen):
         return bad
-    # (LONGSHOT_LIFTER=mix: a chunk every function of which the new lifter wrote holds its header alone, and is whole. Only in a
-    # mixed lift, whose lifted.txt names those functions: anywhere else a file of the header alone is one cut short)
-    mixed = os.path.exists(os.path.join(gen, "lifted.txt"))
     for f in sorted(os.listdir(gen)):
         if not (f.startswith("code_") and f.endswith(".c")):
             continue
@@ -2452,13 +2436,9 @@ def lifted_cut_short(gen):
                 n = h.tell()
                 h.seek(max(0, n - 2))
                 end = h.read()
-                header_only = False
-                if mixed and n < 4096:
-                    h.seek(0)
-                    header_only = all(line.startswith(b"#include ") for line in h.read().splitlines() if line.strip())
         except OSError:
-            end, header_only = b"", False
-        if end != b"}\n" and not header_only:
+            end = b""
+        if end != b"}\n":
             bad.append(f)
     return bad
 

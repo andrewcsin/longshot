@@ -150,16 +150,16 @@ impl Sem<'_> {
     /// `kind`'s fast value: the host's operation, the exact one's wherever [`Sem::fp`]'s check passes.
     fn quick(&mut self, kind: Fast, ops: &[Value]) -> Value {
         match kind {
-            Fast::Arith(op) => self.op(Op::FBin(op, ops[0], ops[1])),
-            Fast::MulX => self.op(Op::FBin(FBinOp::Mul, ops[0], ops[1])),
+            Fast::Arith(op) => self.host_bin(op, ops[0], ops[1]),
+            Fast::MulX => self.host_bin(FBinOp::Mul, ops[0], ops[1]),
             Fast::MulAdd => self.op(Op::Fma(ops[1], ops[2], ops[0])),
             Fast::MinMax { max, .. } => {
                 // (without NaNs FPMaxNum is FPMax, and FPMax is IEEE's maximum: −0 below +0)
                 let op = if max { FBinOp::Maximum } else { FBinOp::Minimum };
-                self.op(Op::FBin(op, ops[0], ops[1]))
+                self.host_bin(op, ops[0], ops[1])
             }
-            Fast::Sqrt => self.op(Op::FUn(FUnOp::Sqrt, ops[0])),
-            Fast::Rint(op) => self.op(Op::FUn(op, ops[0])),
+            Fast::Sqrt => self.host_un(FUnOp::Sqrt, ops[0]),
+            Fast::Rint(op) => self.host_un(op, ops[0]),
             Fast::Convert(to) => self.fcast_float(ops[0], to),
             Fast::ToInt { fbits, round, to, unsigned } => self.ftoint_core(ops[0], fbits, round, to, unsigned),
             Fast::Step { rsqrt } => {

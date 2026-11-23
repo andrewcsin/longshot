@@ -1,3 +1,104 @@
-//! The hook-site runtime: each site's flag and slot, handler chains, data rules' values and tables, the frame phases.
+//! The hook-site runtime: what runs where the lifted game calls out to the game side.
 //!
-//! game/DESIGN.md says what this crate owns and how it fits with the others.
+//! The builder places a hook at each site of the game's site tables (`game/sites/sites.toml`, one
+//! `locations.toml` per game build). The hook reads a flag and, when it is set, calls the site's slot with the
+//! guest thread's registers:
+//!
+//! ```c
+//! if (hos_site_on_text_letterStep) hos_site_fn_text_letterStep(c);
+//! ```
+//!
+//! This crate defines those flags and slots (from `game/sites.def`, by `build.rs`), and everything behind them:
+//!
+//! - [`chain`]: a site's chain of handlers, its owner and its subscribers, published whole and run by the hook;
+//! - [`rules`]: data rules' values and tables, which the lifted code reads in C without calling back;
+//! - [`retire`]: what was replaced while a hook may still read it, let go once no hook can;
+//! - [`modsite`]: the pool of slots for the mods' own sites;
+//! - [`phase`]: the frame phases, and the [`MainThread`] token only the acquire phase makes;
+//! - `ffi`: the same as C functions, for the host's own C features on sites, and `game_phase_run`.
+//!
+//! A dormant site costs the hook one byte load and a predicted branch, as before. docs/dev/reference/hooks.md has
+//! the whole; game/DESIGN.md, "Site chains", the rules.
+#![allow(unsafe_code)]
+
+pub mod chain;
+mod ffi;
+pub mod modsite;
+pub mod phase;
+pub mod retire;
+pub mod rules;
+mod slot;
+mod table;
+
+pub use chain::{Handler, HandlerHandle, SharedSiteFn, SiteCx, SiteFn, SubFlags, SubHandle};
+pub use phase::{MainCell, MainThread, Phase, PhaseFn, PhaseHandle};
+pub use rules::{TableId, ValueId};
+pub use table::{CSiteFn, Form, SITE_COUNT, SiteForm};
+
+/// A site the host knows, by its index in `game/sites.def`.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, PartialOrd, Ord)]
+pub struct SiteId(pub(crate) usize);
+
+impl SiteId {
+    /// The site of that name (`"text.letterStep"`), `None` when the host has none (another game build's).
+    #[must_use]
+    pub fn by_name(name: &str) -> Option<Self> {
+        table::SITES.iter().position(|s| s.name == name).map(SiteId)
+    }
+
+    /// Its name.
+    #[must_use]
+    pub fn name(self) -> &'static str {
+        table::SITES[self.0].name
+    }
+
+    /// Its index in `game/sites.def`.
+    #[must_use]
+    pub fn index(self) -> usize {
+        self.0
+    }
+
+    /// What the site table says of it, `None` for a site no table of this checkout has.
+    #[must_use]
+    pub fn form(self) -> Option<SiteForm> {
+        table::SITES[self.0].form
+    }
+
+    /// Whether it changes the game's outcome on a worker thread: only its engine callback, installed at start, runs
+    /// there.
+    #[must_use]
+    pub fn is_outcome(self) -> bool {
+        table::SITES[self.0].outcome
+    }
+
+    /// Every site, in `game/sites.def`'s order.
+    pub fn all() -> impl Iterator<Item = SiteId> {
+        (0..SITE_COUNT).map(SiteId)
+    }
+}
+
+/// Why a site refused what was asked.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, thiserror::Error)]
+pub enum SiteError {
+    /// The host has no site of that name.
+    #[error("there is no hook site {0:?}")]
+    Unknown(&'static str),
+    /// The site changes the game's outcome on a worker thread: nothing is set there at run time.
+    #[error("the hook site {0} changes the game's outcome on a worker thread: only its engine callback runs there")]
+    Outcome(&'static str),
+    /// The site has as many handlers, or subscribers, as it takes.
+    #[error("the hook site {0} takes no more handlers")]
+    Full(&'static str),
+}
+
+impl SiteError {
+    /// A stable number for the error.
+    #[must_use]
+    pub fn code(&self) -> u32 {
+        match self {
+            SiteError::Unknown(_) => 1,
+            SiteError::Outcome(_) => 2,
+            SiteError::Full(_) => 3,
+        }
+    }
+}

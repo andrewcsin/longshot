@@ -56,6 +56,21 @@ pub mod mem {
         }
     }
 
+    /// Frees memory the host's C allocated and handed to the game side (a data rule's table the C published).
+    ///
+    /// # Safety
+    ///
+    /// `p` must be null or come from the host's allocator, and must not be used again.
+    pub unsafe fn free_host(p: *mut core::ffi::c_void) {
+        #[cfg(not(feature = "fake"))]
+        // SAFETY: the caller's contract.
+        unsafe {
+            crate::ffi::game_host_free(p);
+        }
+        #[cfg(feature = "fake")]
+        let _ = p;
+    }
+
     /// Marks the pages of a range the game side wrote, as the lifted code's stores do, so the renderer's write
     /// watch and the control bridge's watches see it.
     pub fn mark(addr: u64, len: u64) {

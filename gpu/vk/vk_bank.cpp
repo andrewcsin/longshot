@@ -258,14 +258,20 @@ void driver_bank(const NvnState& s, int bank, int stage, uint8_t d[0xA00]) {
 // gave 0: skinned and instanced models lost their bones and collapsed into spikes.
 struct PointerEntry { uint64_t addr, size; };
 constexpr uint32_t kPointerTable = 0x880, kPointerEntries = 3;
+struct PointerCache {
+    PointerEntry e[kPointerEntries]{};
+    uint64_t for_gen = ~0ull;
+    uint64_t for_view = ~0ull;
+    const NvnState* for_state = nullptr;
+};
 const PointerEntry* pointer_table(const NvnState& s, int stage) {
-    thread_local PointerEntry e[kPointerEntries];
-    thread_local uint64_t for_gen = ~0ull;
-    thread_local const NvnState* for_state = nullptr;
-    thread_local int for_stage = -1;
-    if (for_gen == s.bind_gen && for_state == &s && for_stage == stage) return e;
-    for_gen = s.bind_gen, for_state = &s, for_stage = stage;
-    std::memset(e, 0, sizeof e);
+    thread_local PointerCache cache[kNvnStages];
+    const uint64_t view = memory_capture_view();
+    PointerCache& c = cache[stage];
+    if (c.for_gen == s.bind_gen && c.for_view == view && c.for_state == &s) return c.e;
+    c.for_gen = s.bind_gen, c.for_view = view, c.for_state = &s;
+    PointerEntry* e = c.e;
+    std::memset(e, 0, sizeof c.e);
     uint64_t found[32];
     uint32_t n = 0;
     const auto bound = [&](uint64_t v) {

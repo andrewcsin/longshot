@@ -4254,10 +4254,14 @@ VkDescriptorBufferInfo uniform_range(const NvnState& s, const Stage& st, uint32_
         }
         const bool grid_same = st.nvn_stage != 5 || !std::memcmp(c.grid, s.grid, sizeof c.grid);
         static const bool no_bank_cache = desc_reuse_level() == 0;   // (RX_VK_DESC_REUSE=never: filled every time)
-        // (longshot) a graphics stage's c2 is made from its textures, samplers and images, its c0 from its storage buffers: it stands while
-        // those do, whatever else was bound (a uniform buffer for each draw))
+        // (longshot) a graphics, task or mesh stage's c2 is made only from its textures, samplers and images, and its c0 up to
+        // 0x880 only from its storage buffers: they stand while those do, whatever else was bound (a uniform buffer for each draw).
+        // Compute c0 (stage 5) and task/mesh c0 past 0x880 (which includes pointer_table) stay on bind_gen.
         const int bank_stage = std::clamp(st.nvn_stage, 0, kNvnStages - 1);
-        const uint64_t gen = bank_stage > 4 ? s.bind_gen : index == 2 ? s.tex_gen[bank_stage] : s.ssbo_gen[bank_stage];
+        const bool has_pointer_table = index == 0 && (bank_stage == 6 || bank_stage == 7) && n > 0x880;
+        const uint64_t gen = (bank_stage == 5 || has_pointer_table) ? s.bind_gen
+                           : index == 2                             ? s.tex_gen[bank_stage]
+                                                                    : s.ssbo_gen[bank_stage];
         if (!no_bank_cache && c.at != UINT64_MAX && c.bind_gen == gen && grid_same && c.size >= n) {
             FINE_N(FC_BANK_GEN, 1);
             return {c.buf, c.at, n};

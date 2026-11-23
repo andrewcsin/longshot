@@ -1,8 +1,8 @@
-"""A graphics stage's driver banks are kept by the generation of the bindings they are made from.
+"""A graphics, task or mesh stage's driver banks are kept by the generation of the bindings they are made from.
 
-c2 of a graphics stage holds its texture, sampler and image handles and c0 its storage buffer table, so a uniform buffer's bind (nearly every
-draw) does not make the bank stale: tex_gen[stage] and ssbo_gen[stage] are what bind_gen was when those last changed. Compute, task and
-mesh stages (c0 holds a grid, push constants, the pointer table) stay on bind_gen.
+c2 holds a stage's texture, sampler and image handles and c0 (up to 0x880) its storage buffer table, so a uniform buffer's bind (nearly
+every draw) does not make the bank stale: tex_gen[stage] and ssbo_gen[stage] are what bind_gen was when those last changed. Compute
+(stage 5: c0 holds a grid, push constants, tables) and task/mesh c0 past 0x880 (the pointer table) stay on bind_gen.
 python -I -B tests/test_bank_gen.py
 """
 import re
@@ -49,11 +49,14 @@ def main():
         if stores:
             raise SystemExit(f"{name} is stored to outside the bind handlers' arrays")
     uniform = block(draw, "VkDescriptorBufferInfo uniform_range(")
-    if "bank_stage > 4 ? s.bind_gen" not in uniform:
-        raise SystemExit("compute, task and mesh banks are not kept by bind_gen")
+    if "bank_stage == 5 || has_pointer_table" not in uniform or "n > 0x880" not in uniform:
+        raise SystemExit("compute banks and task/mesh c0 past 0x880 are not kept by bind_gen")
     if "c.bind_gen = gen;" not in uniform or "c.bind_gen == gen" not in uniform:
         raise SystemExit("the bank cache is not kept and checked by the same generation")
-    print("PASS: a graphics stage's banks are kept by the generation of the bindings they are made from")
+    pt = block(bank, "const PointerEntry* pointer_table(")
+    if "cache[kNvnStages]" not in pt or "memory_capture_view()" not in pt or "c.for_gen == s.bind_gen" not in pt:
+        raise SystemExit("pointer_table is not cached per stage by bind_gen and memory_capture_view")
+    print("PASS: graphics, task and mesh banks are kept by the generation of the bindings they are made from")
 
 
 if __name__ == "__main__":

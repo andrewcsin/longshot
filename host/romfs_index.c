@@ -68,28 +68,29 @@ RomfsFile romfs_os_open(const char *path) {
     return CreateFileW(w, GENERIC_READ, FILE_SHARE_READ | FILE_SHARE_WRITE, NULL, OPEN_EXISTING,
                        FILE_ATTRIBUTE_NORMAL | FILE_FLAG_OVERLAPPED, NULL);
 }
-/* (each thread's event for its reads: an overlapped read on a handle others read too must wait on its own event) */
-static HANDLE read_event(void) {
-    static _Thread_local HANDLE ev;
-    if (!ev) ev = CreateEventW(NULL, TRUE, FALSE, NULL);
-    return ev;
-}
+/* (an overlapped read on a handle others read too waits on an event of its own: one a call, made and closed with it, a
+   few microseconds against the read; a thread's own kept one would outlive its thread) */
 int64_t romfs_os_read(RomfsFile f, uint64_t off, void *buf, uint64_t n) {
+    HANDLE ev = CreateEventW(NULL, TRUE, FALSE, NULL);
+    if (!ev) return -1;
     uint64_t done = 0;
+    int64_t result = 0;
     while (done < n) {
         OVERLAPPED ov = {0};
         const uint64_t o = off + done;
         ov.Offset = (DWORD)o, ov.OffsetHigh = (DWORD)(o >> 32);
-        ov.hEvent = read_event();
-        if (!ov.hEvent) return -1;
+        ov.hEvent = ev;
         DWORD got = 0, want = (DWORD)(n - done > 0x40000000 ? 0x40000000 : n - done);
         if (!ReadFile(f, (uint8_t *)buf + done, want, &got, &ov) &&
-            (GetLastError() != ERROR_IO_PENDING || !GetOverlappedResult(f, &ov, &got, TRUE)))
-            return GetLastError() == ERROR_HANDLE_EOF ? (int64_t)done : -1;
+            (GetLastError() != ERROR_IO_PENDING || !GetOverlappedResult(f, &ov, &got, TRUE))) {
+            if (GetLastError() != ERROR_HANDLE_EOF) result = -1;
+            break;
+        }
         if (!got) break;
         done += got;
     }
-    return (int64_t)done;
+    CloseHandle(ev);
+    return result < 0 ? -1 : (int64_t)done;
 }
 int64_t romfs_os_size(RomfsFile f) {
     LARGE_INTEGER s;

@@ -386,7 +386,9 @@ jobs:
         run: |
           python3 -I "$RELEASE_PY" sums files/* --out files/SHA256SUMS
           umask 077
-          # (the key is sealed: only the seal broker's seal.key opens it, for main and v* tags, scripts/ci_secret.sh)
+          # (the key is sealed: only the seal broker's seal.key opens it, for main and v* tags, scripts/ci_secret.sh. Removed
+          # however the step ends: a failed signing leaves no key on the runner)
+          trap 'rm -f "$RUNNER_TEMP/key.pem"' EXIT
           printf '%s' "$SEALED" | scripts/ci_secret.sh unseal > "$RUNNER_TEMP/key.pem"
           python3 -I "$RELEASE_PY" sign files/SHA256SUMS --key "$RUNNER_TEMP/key.pem" --out files/SHA256SUMS.sig
           rm -f "$RUNNER_TEMP/key.pem"

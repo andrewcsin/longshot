@@ -10,7 +10,18 @@ publish = false
 [dependencies]
 guest.workspace = true
 host-sys.workspace = true
+game-sites.workspace = true
 thiserror.workspace = true
+
+[features]
+# Game-free tests of the crates above oot (api, longshot-game): the stand-in host's guest memory, named locations a
+# test sets (locations::set_for_tests), and the MainThread token for tests.
+fake = ["guest/fake", "host-sys/fake", "game-sites/fake"]
+
+[dev-dependencies]
+host-sys = { workspace = true, features = ["fake"] }
+guest = { workspace = true, features = ["fake"] }
+game-sites = { workspace = true, features = ["fake"] }
 
 [lints]
 workspace = true

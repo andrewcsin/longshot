@@ -51,21 +51,27 @@ build` makes it; `nx2/build.py` copies it beside the game from `third_party/renh
 
 ## Triggers
 
-An SDL controller's trigger presses ZL or ZR past 8000 of 32767, and only once it has been seen let go (at 8000 or
-below) since the pad was opened, each trigger on its own. A device whose trigger axes read held for good (#2327: a USB
-receiver with its full-range axes at about 16384) would otherwise hold ZL and ZR from every pad. It would also keep the
-Controls page from listening for a binding, since that waits for every input to be let go. And once the Insert menu
-closed, it would keep the player's own triggers from the game, since an input down at the close waits to be let go. A
-real trigger rests when its pad opens, so it counts from its first pull. One held as the pad opens counts once let go. A
-DualSense's HD Haptics triggers read the same admitted value.
+An SDL controller's trigger presses ZL or ZR past 8000 of 32767, and only once it has read let go (8000 or below) for a
+second without a break since the pad was opened, each trigger on its own (`trigger_pull` in `host/pad_sdl.c`). A device
+whose trigger reads held for good (#2327: a ShanWan USB receiver, 2563:0575) would otherwise hold ZL and ZR from every
+pad. It would also keep the Controls page from listening for a binding, since that waits for every input to be let go.
+And once the Insert menu closed, it would keep the player's own triggers from the game, since an input down at the
+close waits to be let go. One let-go reading is not enough: with that receiver, "seen let go once" still let its
+triggers through. A real trigger rests when its pad opens, so it counts a second later. A pull in that second, or one
+held as the pad opens, counts once the trigger has been let go for a second. A DualSense's HD Haptics triggers read the
+same admitted value.
 
 The log names the pad and the reading, once each per pad and trigger:
 
-- `hid: "<pad>": its left trigger has read held (16384 of 32767) since it was opened, so it does not count until it is
-  let go`: still held 3 s after the pad opened;
-- `... its left trigger was let go (0 of 32767): it counts from now`: let go after that line;
+- `hid: "<pad>": its left trigger reads 16384 of 32767 and has not read let go for a second since it was opened, so it
+  does not count until it does`: not counting 3 s after the pad opened;
+- `... its left trigger has read let go for a second (0 of 32767): it counts from now`: counting after that line;
 - `... its left trigger has read held (16384 of 32767) for 30 s without a break`: held 30 s once it counts. This is a
-  player's long pull, or a device that read let go as it opened and held afterwards, which the rule above lets through.
+  player's long pull, or a device whose trigger was let go for a while and then held, which the rule lets through.
+
+At debug, each trigger's first reading and its first changes between let go and held (nine lines at most per trigger),
+each with its time since the pad opened: `... its left trigger reads 16384 of 32767 (held), 0.004 s after it was
+opened`. They show how a device's trigger reads as it opens.
 
 ## The free pointer
 

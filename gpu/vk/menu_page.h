@@ -18,6 +18,10 @@ extern menu_hit::Map hits;
 /// A value cell of n parts side by side, the menu's On/Off halves widened (Not done, Part done, Done), the chosen one
 /// filled (-1: none), its text px high
 void segments_cell(ui::Ctx& c, ImVec2 a, ImVec2 b, const char* const* labels, int n, int chosen, bool sel, float px);
+/// A value cell of one choice with arrows at its ends (left, right: whether it steps that way), gold when selected; fixed:
+/// shown only; its text text_px high
+void choice_cell(ui::Ctx& c, ImVec2 a, ImVec2 b, const std::string& value, bool sel, bool left, bool right, bool fixed = false,
+                 float text_px = 18);
 
 /// One of the Inventory editor's items by its pouch name: how many Link has (-1 not known), *label its name in the editor
 int menu_inventory_count(const char* pouch, const char** label);

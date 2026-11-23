@@ -268,6 +268,36 @@ void line_text(const ProgressCatalog* cat, const Line& l, std::string* name, std
     }
 }
 
+/// a line whose value steps (a chapter's step, an Enum, an Int): *text its value in words with where it is among its
+/// steps ("Step 05 (9 of 12)"), *back and *on whether it can step that way; false: not one
+bool stepper(const ProgressCatalog* cat, const Line& l, std::string* text, bool* back, bool* on) {
+    if (!cat || (l.kind != kChapter && l.kind != kChest && l.kind != kFlag)) return false;
+    const ProgressFlag& pf = cat->flags[l.flag];
+    if (pf.kind != PROGRESS_INT && !(pf.kind == PROGRESS_ENUM && pf.chapter >= 0)) return false;
+    int32_t v = 0;
+    *back = *on = true;
+    if (!hos_progress_value(l.flag, &v)) {
+        *text = "…", *back = *on = false;
+        return true;
+    }
+    if (pf.kind == PROGRESS_INT) {
+        *text = std::to_string(v);
+        return true;
+    }
+    const ProgressEnum& e = cat->chapters[pf.chapter];
+    int at = -1;
+    for (uint32_t j = 0; j < e.count; j++)
+        if (cat->values[e.first + j].hash == (uint32_t)v) at = (int)j;
+    if (at < 0) {
+        *text = "?";
+        return true;
+    }
+    *text = readable(cat->text + cat->values[e.first + at].name) + "  (" + std::to_string(at + 1) + " of " +
+            std::to_string(e.count) + ")";
+    *back = at > 0, *on = at + 1 < (int)e.count;
+    return true;
+}
+
 /// a line with a switch (its value one of two, or a group's three) rather than a value to step: how many parts, 0 none
 int switch_parts(const ProgressCatalog* cat, const Line& l) {
     if (l.kind == kGroup) return 3;
@@ -404,7 +434,10 @@ void progress_page_draw(ui::Ctx& c) {
         // (the value at the right: a switch of two or three parts (Off/On, Not had/Have; a group's Not done, Part done,
         // Done), the chosen one filled; else its value in words)
         const int parts = switch_parts(cat, l);
-        const float cw = parts == 3 ? 276 * s : parts == 2 ? 150 * s : ui::size_of(c.f.strong, 15 * s, value.c_str()).x + 20 * s;
+        std::string step;   // (a value that steps: arrows at its ends, where it is among its steps)
+        bool step_back = false, step_on = false;
+        const bool steps = !parts && stepper(cat, l, &step, &step_back, &step_on);
+        const float cw = parts == 3 || steps ? 276 * s : parts == 2 ? 150 * s : ui::size_of(c.f.strong, 15 * s, value.c_str()).x + 20 * s;
         const ImVec2 va(b.x - cw, a.y + 1 * s), vb(b.x - 1 * s, b.y - 1 * s);
         c.d->PushClipRect(a, ImVec2(va.x - 12 * s, b.y), true);
         const float nw = ui::text_mid(c, group ? c.f.strong : c.f.body, 15 * s, tx, my, sel ? ui::kInkBright : ui::kInk, name.c_str());
@@ -419,6 +452,8 @@ void progress_page_draw(ui::Ctx& c) {
                              : l.kind == kReward ? (value == "Have" ? 1 : value == "Not had" ? 0 : -1)
                                                  : (value == "On" ? 1 : value == "Off" ? 0 : -1);
             segments_cell(c, va, vb, l.kind == kGroup ? group_parts : l.kind == kReward ? had : onoff, parts, chosen, sel, 14 * s);
+        } else if (steps) {
+            choice_cell(c, va, vb, step, sel, step_back, step_on, false, 14);
         } else {
             const bool on = value == "Complete";
             ui::text_mid_right(c, c.f.strong, 15 * s, b.x - 10 * s, my, on ? ui::kAccent : ui::kSoft, value.c_str());
@@ -437,11 +472,17 @@ void progress_page_draw(ui::Ctx& c) {
     }
     const Line* l = choice < (int)lines.size() ? &lines[choice] : nullptr;
     const bool on_group = l && (l->kind == kGroup || l->kind == kOtherGroup);
+    std::string step;
+    bool step_back = false, step_on = false;
+    const bool steps = l && stepper(cat, *l, &step, &step_back, &step_on);
+    const bool is_int = steps && cat->flags[l->flag].kind == PROGRESS_INT;
     const char* confirm = !l ? "" : l->kind == kGroup ? (hos_progress_group_state(l->group) == PROGRESS_GROUP_DONE ? "Undo all" : "Do all")
-                        : l->kind == kOtherGroup ? "Open" : "Toggle";
-    ui::Prompt prompts[5] = {{ui::kUpDown, "Move"}, {ui::kLeftRight, on_group ? "Fold" : "Change"}, {ui::kTabs, "Group"},
-                             {ui::kConfirm, confirm}, {ui::kBack, "Back"}};
-    ui::prompt_bar(c, prompts, 5);
+                        : l->kind == kOtherGroup ? "Open" : is_int ? "" : steps ? (step_on ? "To the last step" : "To the first step")
+                        : "Toggle";
+    ui::Prompt prompts[5] = {{ui::kUpDown, "Move"}, {ui::kLeftRight, on_group ? "Fold" : steps ? "Step" : "Change"},
+                             {ui::kTabs, "Group"}, {ui::kConfirm, confirm}, {ui::kBack, "Back"}};
+    if (!*confirm) prompts[3] = prompts[4];   // (an Int: Confirm does nothing)
+    ui::prompt_bar(c, prompts, *confirm ? 5 : 4);
 }
 
 bool progress_page_input(const bool* press, bool tab_left, bool tab_right, bool mouse, const MkwVkPointer& ptr, int mx, int my,
@@ -474,6 +515,8 @@ bool progress_page_input(const bool* press, bool tab_left, bool tab_right, bool 
                 }
             } else if (l.kind == kGroup || l.kind == kOtherGroup) {   // (the name folds and opens it)
                 open_groups[l.group] = !open_groups[l.group];
+            } else if (hit.side && (l.kind == kChapter || l.kind == kChest || l.kind == kFlag)) {   // (a value that steps: its halves)
+                act(hit.index, hit.side);
             } else if (choice == hit.index) {
                 act(hit.index, hit.side);
             }

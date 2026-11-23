@@ -2083,9 +2083,11 @@ void value_glow(ui::Ctx& c, ImVec2 a, ImVec2 b) {
     if (ui::kRound <= 0) return ui::glow(c, a, b);
     c.d->AddRect(a + ImVec2(4 * s, 4 * s), b - ImVec2(4 * s, 4 * s), ui::kOutline, std::max(0.0f, (ui::kRound - 1) * s), 0, std::max(1.0f, 1.75f * s));
 }
-/// A value cell: a choice with arrows at its ends (left, right: whether it can go that way), gold when selected
-void choice_cell(ui::Ctx& c, ImVec2 a, ImVec2 b, const std::string& value, bool sel, bool left, bool right, bool fixed = false) {
-    const float s = c.s, mid = (a.y + b.y) * 0.5f, in = 4 * s, px = 18 * s;
+} // namespace
+/// (menu_page.h) A value cell: a choice with arrows at its ends (left, right: whether it can go that way), gold when
+/// selected, its text px high (the menu's rows: 18)
+void choice_cell(ui::Ctx& c, ImVec2 a, ImVec2 b, const std::string& value, bool sel, bool left, bool right, bool fixed, float text_px) {
+    const float s = c.s, mid = (a.y + b.y) * 0.5f, in = 4 * s, px = text_px * s;
     value_frame(c, a, b, sel);
     if (sel && !fixed) ui::gold(c, a + ImVec2(in, in), b - ImVec2(in, in));
     const ImU32 ink = sel && !fixed ? ui::kGoldInk : fixed ? ui::kDim : ui::kInk, arrow = sel && !fixed ? ui::kGoldInk : ui::kDim;
@@ -2096,6 +2098,7 @@ void choice_cell(ui::Ctx& c, ImVec2 a, ImVec2 b, const std::string& value, bool 
     ui::text_mid_centre(c, f, px, (a.x + b.x) * 0.5f, mid, ink, shown.c_str());
     if (sel) value_glow(c, a, b);
 }
+namespace {
 /// A value cell of two halves (a row of two values: On and Off), the chosen one filled
 void halves_cell(ui::Ctx& c, ImVec2 a, ImVec2 b, const char* lo, const char* hi, bool high, bool sel, bool fixed) {
     const float s = c.s, mid = (a.y + b.y) * 0.5f, in = 4 * s, px = 18 * s, xm = (a.x + b.x) * 0.5f;

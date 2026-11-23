@@ -46,6 +46,10 @@ done; open (Right, or a click on its name), it lists its chapters' steps, its ch
 each set by hand, so a group can be left part done. Its line says **Done**, **Part done** or **Not done** from the values
 read (its chapters' steps, its flags and the chests it opens; not its items).
 
+A line whose value steps (a chapter's step, any Enum or Int) shows it between arrows with where it is among its steps
+(`Step 05 (9 of 12)`): Left and Right, or a click on either half, step it; Confirm takes a chapter to its last step, or
+from there back to its first. A chapter stepped by hand moves no other chapter (the hand-off below is a group's).
+
 The story is the game's own chapters: Enum flags `Step_<chapter>` with ordered steps (`NotReady`, `Ready`, `Step01`, ...,
 `DefeatBoss`, `GoToWarpPoint`, `Complete`); the world asks whether a chapter is at or past a step (the BoolExp flags
 `<chapter>_IsAfter_<step>_Exp`). A group ends at a chapter's step: `Complete`, or one before it when the chapter holds
@@ -55,13 +59,27 @@ chapter goes to that step (not back from a later one); undone, back to where the
 ends (`NotReady` for the first), not on from an earlier one. The groups of different chapters are free of each other, as
 the game lets the temples be done in any order.
 
+A chapter can wait for another: the game's chapter table (`RSDB/Challenge`, each row's `DependFlagName`,
+`<chapter>_IsCompleted_Exp`) says which, and the game's end of that chapter moves it from `NotReady` to `Ready` (the Door
+of Time waits for Hyrule Castle). A group done does the same for the chapters that wait for its own, when it leaves it
+complete; undone, one still at `Ready` goes back to `NotReady`, and a chapter undone rests at `Ready` (not `NotReady`)
+while the one it waits for is complete. Without it the next chapter never starts: the Door of Time's events (Zelda's
+escape, the Ocarina of Time) wait for `Ready` and on.
+
+The Door of Time's chapter is two groups. Ocarina of Time ends at Step05: the Song of Time learnt (`Dm_MelodyGet_Time`),
+the door still shut, so playing the song at the altar opens it as the game does (the altar's event asks
+`DoorOfTime_IsAfter_Step04_Exp`; the stones are counted as they are placed, `DoorOfTime_GetStoneCount`, which the page
+leaves). Door of Time is the door opened (`Dm_TimeTemple_0010`, Step06; `Market_Child_TimeTempleDoor_Opened`) and the
+Master Sword (`Complete`).
+
 | Group | Chapter, to the step | Its flags' first word | Items it gives |
 |---|---|---|---|
 | Deku Tree | Meet_DekuTree, Get_StoneOfForest | InsideTheDekuTree, Gohma | Kokiri Sword, Deku Shield, Fairy Ocarina, Kokiri's Emerald |
 | Hyrule Castle | Goto_HyruleCastle | HyruleCastle | Zelda's Letter, Zelda's Lullaby |
 | Dodongo's Cavern | Get_StoneOfFire | DodongoCavern, KingDodongo | Saria's Song, Goron's Bracelet, Goron's Ruby |
 | Jabu-Jabu's Belly | Get_StoneOfWater | InsideJabuJabuBelly, Barinade | Zora's Sapphire |
-| Door of Time | DoorOfTime | DoorOfTime, TimeTemple | Ocarina of Time, Song of Time, Master Sword |
+| Ocarina of Time | DoorOfTime, to Step05 | | Ocarina of Time, Song of Time |
+| Door of Time | DoorOfTime | DoorOfTime, TimeTemple; TimeTempleDoor | Master Sword |
 | Forest Temple | SageOfForest | ForestTemple, PhantomGanon | Hookshot, Minuet of Forest, Forest Medallion, Prelude of Light |
 | Fire Temple | SageOfFire | FireTemple, Volvagia | Goron Tunic, Bolero of Fire, Fire Medallion |
 | Ice Cavern | SageOfWater, to Step05 | IceCavern | Iron Boots, Zora Tunic, Serenade of Water |
@@ -161,5 +179,6 @@ On a save at the start of the game:
 3. An Enum stepped by hand (a chapter on the Story section) and a Bool toggled are what the next read shows.
 4. The Forest Temple undone undoes it after a map change; a group left part done (one chest of it opened by hand) says
    Part done.
-5. Each split chapter's step is where the game has that part done: the Ice Cavern at Step05 (Iron Boots, Serenade), the
+5. Each split chapter's step is where the game has that part done: the Ocarina of Time at Step05 (the song opens the door
+   at the altar), the Ice Cavern at Step05 (Iron Boots, Serenade), the
    Bottom of the Well at GetGlassTruth, Gerudo Fortress at Step03 (the card), the child Spirit Temple at Step07_00.

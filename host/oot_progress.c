@@ -74,7 +74,11 @@ static const GroupDef GROUPS[] = {
      {"Item_Melody_SariaSong", "Item_Gauntlet_Goron", "Item_Stone_Fire"}},
     {"Jabu-Jabu's Belly", 0, {{"Step_Get_StoneOfWater", NULL}}, {"InsideJabuJabuBelly", "Insidejabujabu"}, {"Barinade"},
      {"Item_Stone_Water"}},
-    {"Door of Time", 0, {{"Step_DoorOfTime", NULL}}, {"DoorOfTime", "TimeTemple"}, {0}, {"Item_Ocarina_Time", "Item_Melody_TimeSong", "Weapon_Sword_Master"}},
+    /* (DoorOfTime's Step05: the Song of Time learnt (Dm_MelodyGet_Time), the door shut; the altar's event asks
+       DoorOfTime_IsAfter_Step04_Exp and opens it (Dm_TimeTemple_0010, Step06), the Master Sword ends it) */
+    {"Ocarina of Time", 0, {{"Step_DoorOfTime", "Step05"}}, {0}, {0}, {"Item_Ocarina_Time", "Item_Melody_TimeSong"}},
+    {"Door of Time", 0, {{"Step_DoorOfTime", NULL}}, {"DoorOfTime", "TimeTemple"}, {"TimeTempleDoor", "TimeTemple_DeleteLightShaft"},
+     {"Weapon_Sword_Master"}},
     {"Forest Temple", 0, {{"Step_SageOfForest", NULL}}, {"ForestTemple"}, {"PhantomGanon"},
      {"Item_Hookshot", "Item_Melody_ForestMinuet", "Item_Medal_Forest", "Item_Melody_LightPrelude"}},
     {"Fire Temple", 0, {{"Step_SageOfFire", NULL}}, {"FireTemple"}, {"Volvagia"}, {"Armor_Adult_Goron", "Item_Melody_FireBolero", "Item_Medal_Fire"}},
@@ -167,10 +171,20 @@ typedef struct {
     int nopens;
 } Group;
 
+/* a chapter that waits for another to be complete (RSDB/Challenge's DependFlagName, <chapter>_IsCompleted_Exp): the game
+   moves it from NotReady to Ready when that one is done */
+typedef struct {
+    int flag;    /* its Enum flag (Step_<chapter>) */
+    int on;      /* the Enum flag of the chapter it waits for */
+    int ready;   /* its Ready's index among its values */
+} Depend;
+
 typedef struct {
     ProgressCatalog cat;
     Group groups[NGROUPS + 1];   /* (the last: the overworld's chests) */
     int8_t *owner;               /* (each flag's group, -1 none) */
+    Depend depends[96];
+    int ndepends;
 } Data;
 
 static Data data;
@@ -421,8 +435,45 @@ static void group_steps(void) {
     }
 }
 
+/* RSDB/Challenge's rows (a BYML array of dicts): each chapter's DependFlagName, <chapter>_IsCompleted_Exp, as a Depend
+   (a row's __RowId is Work/Challenge/<chapter>.game__challenge__Challenge.gyml; its Enum is Step_<chapter>) */
+static void challenge_depends(const uint8_t *d, size_t n) {
+    if (n < 16 || !((d[0] == 'Y' && d[1] == 'B') || (d[0] == 'B' && d[1] == 'Y'))) return;
+    Map b = {d, n, d[0] == 'B', 0, 0};
+    b.keys = mrd(&b, 4, 4), b.strs = mrd(&b, 8, 4);
+    const size_t list = mrd(&b, 12, 4);
+    if (!list || list >= n || d[list] != 0xc0) return;
+    const uint32_t count = mrd(&b, list + 1, 3);
+    const size_t types = list + 4, words = types + ((count + 3u) & ~3u);
+    static const char row[] = "Work/Challenge/", done[] = "_IsCompleted_Exp";
+    for (uint32_t i = 0; i < count && data.ndepends < (int)(sizeof data.depends / sizeof data.depends[0]); i++) {
+        if (types + i >= n || d[types + i] != 0xc1) continue;
+        const size_t entry = mrd(&b, words + 4 * (size_t)i, 4);
+        size_t w;
+        const char *id = mget(&b, entry, "__RowId", &w) == 0xa0 ? mstr(&b, b.strs, mrd(&b, w, 4)) : NULL;
+        const char *dep = mget(&b, entry, "DependFlagName", &w) == 0xa0 ? mstr(&b, b.strs, mrd(&b, w, 4)) : NULL;
+        if (!id || !dep || strncmp(id, row, sizeof row - 1)) continue;
+        const char *name = id + sizeof row - 1, *dot = strchr(name, '.');
+        const size_t dl = strlen(dep);
+        if (!dot || dl <= sizeof done - 1 || strcmp(dep + dl - (sizeof done - 1), done)) continue;
+        char a[96], o[96];
+        snprintf(a, sizeof a, "Step_%.*s", (int)(dot - name), name);
+        snprintf(o, sizeof o, "Step_%.*s", (int)(dl - (sizeof done - 1)), dep);
+        const int fa = progress_catalog_find(&data.cat, PROGRESS_ENUM, progress_hash(a, strlen(a)));
+        const int fo = progress_catalog_find(&data.cat, PROGRESS_ENUM, progress_hash(o, strlen(o)));
+        if (fa < 0 || fo < 0 || data.cat.flags[fa].chapter < 0 || data.cat.flags[fo].chapter < 0) continue;
+        const ProgressEnum *e = &data.cat.chapters[data.cat.flags[fa].chapter];
+        const uint32_t want = progress_hash("Ready", 5);
+        int ready = -1;
+        for (uint32_t j = 0; j < e->count; j++)
+            if (data.cat.values[e->first + j].hash == want) ready = (int)j;
+        if (ready > 0) data.depends[data.ndepends++] = (Depend){fa, fo, ready};
+    }
+}
+
 static DWORD WINAPI reader(void *arg) {
     (void)arg;
+    const unsigned long long t0 = GetTickCount64();
     char path[1024];
     size_t n = 0, pack_n = 0;
     snprintf(path, sizeof path, "%s/Pack/ZsDic.pack.zs", hos_romfs_dir);
@@ -450,10 +501,12 @@ static DWORD WINAPI reader(void *arg) {
         __atomic_store_n(&state, -1, __ATOMIC_RELEASE);
         return 0;
     }
+    const unsigned long long t_list = GetTickCount64();
     snprintf(path, sizeof path, "%s/Event/EventFlow", hos_romfs_dir);
     name_folder(path, 0);
     snprintf(path, sizeof path, "%s/Logic", hos_romfs_dir);
     name_folder(path, 0);
+    const unsigned long long t_names = GetTickCount64();
     /* the areas' title cards seen: IsVisitLocation.<location> for each row of RSDB/Location (its rows' names in the file:
        Work/Location/<location>.game__location__Location.gyml) */
     snprintf(path, sizeof path, "%s/RSDB/Location.*.rstbl.byml.zs", hos_romfs_dir);
@@ -479,6 +532,17 @@ static DWORD WINAPI reader(void *arg) {
     data.owner = malloc(data.cat.nflags);
     if (data.owner) memset(data.owner, -1, data.cat.nflags);
     group_steps();
+    /* the chapters that wait for another (RSDB/Challenge): a group done moves them on to Ready, as the game does */
+    snprintf(path, sizeof path, "%s/RSDB/Challenge.*.rstbl.byml.zs", hos_romfs_dir);
+    h = FindFirstFileA(path, &fd);
+    if (h != INVALID_HANDLE_VALUE) {
+        snprintf(path, sizeof path, "%s/RSDB/%s", hos_romfs_dir, fd.cFileName);
+        FindClose(h);
+        uint8_t *rows = romfs_file(path, &n);
+        if (rows) challenge_depends(rows, n);
+        free(rows);
+    }
+    hos_log("progress: %d chapters wait for another (RSDB/Challenge)", data.ndepends);
     /* each group's kept Bools, by name */
     for (uint32_t f = 0; f < data.cat.nflags; f++) {
         const ProgressFlag *pf = &data.cat.flags[f];
@@ -533,6 +597,7 @@ static DWORD WINAPI reader(void *arg) {
             break;
         }
     }
+    const unsigned long long t_chests = GetTickCount64();
     int chests = 0;
     for (int g = 0; g <= NGROUPS; g++) chests += data.groups[g].nchests;
     AcquireSRWLockExclusive(&lock);
@@ -543,6 +608,8 @@ static DWORD WINAPI reader(void *arg) {
     ReleaseSRWLockExclusive(&lock);
     hos_log("progress: %u flags of a slot's save, %u named; %d groups; %d chests, %d of them the overworld's",
             data.cat.nflags, data.cat.named, NGROUPS, chests, world->nchests);
+    hos_log("progress: read in %llu ms (the list %llu, the names %llu, the title cards, groups and chests %llu, the rest %llu)",
+            GetTickCount64() - t0, t_list - t0, t_names - t_list, t_chests - t_names, GetTickCount64() - t_chests);
     __atomic_store_n(&state, values && known && touched && before && data.owner ? 2 : -1, __ATOMIC_RELEASE);
     return 0;
 }
@@ -684,6 +751,16 @@ static int step_of(int f) {
     return -1;
 }
 
+/* where a chapter not done rests (the lock held): from, or its Ready when it is NotReady's and the chapter it waits for is
+   complete (the game has moved it on) */
+static int rest_step(int f, int from) {
+    for (int i = 0; from == 0 && i < data.ndepends; i++) {
+        const Depend *dp = &data.depends[i];
+        if (dp->flag == f && step_of(dp->on) == (int)data.cat.chapters[data.cat.flags[dp->on].chapter].count - 1) return dp->ready;
+    }
+    return from;
+}
+
 int hos_progress_group_state(int g) {
     if (hos_progress_state() != 2 || g < 0 || g >= NGROUPS) return -1;
     const Group *gr = &data.groups[g];
@@ -692,7 +769,7 @@ int hos_progress_group_state(int g) {
     for (int k = 0; k < gr->nsteps; k++) {
         const int s = step_of(gr->flag[k]);
         if (s < 0) continue;
-        any = 1, done &= s >= gr->to[k], none &= s <= gr->from[k];
+        any = 1, done &= s >= gr->to[k], none &= s <= rest_step(gr->flag[k], gr->from[k]);
     }
     for (int i = 0; i < gr->nflags; i++) {
         const uint32_t f = gr->flags[i];
@@ -775,9 +852,21 @@ static void plan_group(int g, int done) {
     int flags = 0, items = 0;
     for (int k = 0; k < gr->nsteps; k++) {
         const int f = gr->flag[k], s = step_of(f);
-        const int target = done ? (s > gr->to[k] ? s : gr->to[k]) : (s >= 0 && s < gr->from[k] ? s : gr->from[k]);
+        int target = done ? (s > gr->to[k] ? s : gr->to[k]) : (s >= 0 && s < gr->from[k] ? s : gr->from[k]);
         const ProgressEnum *e = &data.cat.chapters[data.cat.flags[f].chapter];
+        if (!done && target == 0) target = rest_step(f, 0);
         flags += want((uint32_t)f, (int32_t)data.cat.values[e->first + target].hash);
+        /* the chapters that wait for this one: on to Ready when it is complete, back to NotReady from Ready when not (as
+           the game's own end of a chapter does; one further on is left as it is) */
+        const int complete = target == (int)e->count - 1;
+        for (int i = 0; i < data.ndepends; i++) {
+            const Depend *dp = &data.depends[i];
+            if (dp->on != f) continue;
+            const int ds = step_of(dp->flag);
+            const ProgressEnum *de = &data.cat.chapters[data.cat.flags[dp->flag].chapter];
+            if (complete && ds == 0) flags += want((uint32_t)dp->flag, (int32_t)data.cat.values[de->first + dp->ready].hash);
+            else if (!complete && ds == dp->ready) flags += want((uint32_t)dp->flag, (int32_t)data.cat.values[de->first].hash);
+        }
     }
     for (int i = 0; i < gr->nflags; i++) flags += want(gr->flags[i], done);
     for (int i = 0; i < gr->nchests; i++) {   /* (the chests that matter to the story; rupees and ammo left) */

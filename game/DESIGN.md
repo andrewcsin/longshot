@@ -325,6 +325,30 @@ Each entry: what the C did, and why it was wrong. Behaviour players see is other
 15. **A changed actor's ActorParam that was not a dictionary** got Components written into its root array. It is refused.
 16. **A component named twice was missed** past the first 162 names of a kit of up to 192. Every name is checked.
 17. **Messages could be cut in the middle of a character.** Cuts stop at a character boundary.
+18. **A build that named no vtable or method matched everything** (actors, player, rules). An address of 0 matched any
+    first word or slot of 0, so a bogus actor, Link or controller was taken. Each match now needs a named, non-zero
+    address.
+19. **A dropped actor write was counted as made** when its compare-and-swap failed; it is counted by its state. A list
+    slot's generation could wrap to 0, the "none" value; 0 is skipped.
+20. **Attach called the game with half-written cells.** Such a bind now ends refused.
+21. **The damage and spawn tables could be published out of step**, one failing and the other live. Both or neither.
+22. **An item sink that gave an item deadlocked**: sinks ran inside the poll's lock. They run after it.
+23. **The song list stayed empty for the whole run** when it was first read before the RomFS index was ready.
+24. **A stale ocarina wait cleared a re-arm** made by another thread meanwhile. The clear is a compare-exchange.
+25. **The age switch compared an uninitialised map name**, the follow-up log printed a pointer just set to null,
+    ticket 0 read as waiting, and with no hold a controller or actor of 0 matched the flight's.
+26. **A NaN stick was cast to an int** (undefined behaviour in C). It reads as 0.
+27. **Unchecked game reads** in texts, the high-fps fixes, the barrier, the free camera, the graphics module and the
+    loops are bounded; an unreadable word gets the game's own behaviour.
+28. **The menus' item key was copied without marking its pages**, so the renderer's watch missed it.
+29. **A refused Voice language call left a stale x0 as the answer.** It answers "not written" and logs once.
+30. **Cheats in regions 2 and 3 (alias, ASLR) read and wrote real memory** at base 0 plus the offset. They reach
+    nothing now.
+31. **A cheat write that ran into main's code got through**: only its first byte was checked. Every byte is.
+32. **Cheat opcodes 1 and 9 compared the whole value word at widths 1 and 2**; dmnt cuts it to the width.
+33. **Cheat words were read with `strtoul`**, which took `0x12`, `+1234567` and `-1234567`. A word is eight hex digits.
+34. **A cheat file that could not be read, or was over 4 MiB, was skipped silently.** It is reported.
+35. **An int argument of i64::MIN overflowed the range check.** It is refused.
 
 Further entries are added by the commit that fixes them.
 

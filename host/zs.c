@@ -20,7 +20,13 @@ typedef struct { unsigned id; ZSTD_DDict *dict; } Dict;
 static Dict dicts[8];
 static int ndicts, dicts_read;
 
+int64_t hos_romfs_index_head(const char *path, uint8_t *buf, size_t n, uint64_t *size);   /* nn_fs.c */
+uint8_t *hos_romfs_index_read_all(const char *path, size_t *n, size_t limit, int *handled);
+
 static uint8_t *read_file(const char *path, size_t *n) {
+    int in_index = 0;   /* (longshot: the RomFS in the .nup, romfs_index.h) */
+    uint8_t *from_index = hos_romfs_index_read_all(path, n, (size_t)1 << 30, &in_index);
+    if (in_index) return from_index;
     FILE *f = fopen(path, "rb");
     if (!f) return NULL;
     fseek(f, 0, SEEK_END);
@@ -107,13 +113,22 @@ uint8_t *hos_zs_read(const char *path, size_t *n, size_t limit) {
 /* the size a .zs file decompresses to, as its frame says (the game's tools and zstd's write it), from its first bytes;
    4 times the bytes when the frame does not say; the bytes themselves for a file that is not a frame */
 uint64_t hos_zs_content_size(const char *path) {
-    FILE *f = fopen(path, "rb");
-    if (!f) return 0;
     uint8_t head[18];
-    const size_t got = fread(head, 1, sizeof head, f);
-    fseek(f, 0, SEEK_END);
-    const long long size = _ftelli64(f);
-    fclose(f);
+    uint64_t in_index = 0;
+    const int64_t from_index = hos_romfs_index_head(path, head, sizeof head, &in_index);
+    size_t got;
+    long long size;
+    if (from_index >= 0) {   /* (longshot: the RomFS in the .nup) */
+        if (!from_index) return 0;
+        got = (size_t)from_index, size = (long long)in_index;
+    } else {
+        FILE *f = fopen(path, "rb");
+        if (!f) return 0;
+        got = fread(head, 1, sizeof head, f);
+        fseek(f, 0, SEEK_END);
+        size = _ftelli64(f);
+        fclose(f);
+    }
     const unsigned long long c = ZSTD_getFrameContentSize(head, got);
     return c == ZSTD_CONTENTSIZE_ERROR ? (uint64_t)size : c == ZSTD_CONTENTSIZE_UNKNOWN ? (uint64_t)size * 4 : c;
 }

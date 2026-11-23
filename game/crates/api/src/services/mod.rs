@@ -34,9 +34,12 @@ pub mod camera;
 mod dev;
 mod features;
 pub mod game;
+pub mod hooks;
+pub mod host;
 pub mod input;
 pub mod items;
 pub mod longshot;
+pub mod memory;
 pub mod rules;
 mod slots;
 mod store;
@@ -108,6 +111,9 @@ pub struct Services {
     rules: RefCell<rules::RulesService>,
     actors: RefCell<actors::ActorsService>,
     world: RefCell<world::WorldService>,
+    memory: RefCell<memory::MemoryService>,
+    hooks: RefCell<hooks::HooksService>,
+    hosts: RefCell<host::Hosts>,
     disk: Arc<dyn Disk>,
 }
 
@@ -143,6 +149,9 @@ impl Services {
             rules: RefCell::default(),
             actors: RefCell::default(),
             world: RefCell::default(),
+            memory: RefCell::default(),
+            hooks: RefCell::default(),
+            hosts: RefCell::default(),
             disk: Arc::clone(&cfg.disk),
         }
     }
@@ -248,6 +257,8 @@ impl Services {
         self.items_gone(id);
         self.actors_gone(id);
         self.world_gone(main, id);
+        self.memory_gone(id);
+        self.hooks_gone(id);
     }
 
     /// At the acquire phase, before the mods' frame event: the save's moments (the journal follows them), and the

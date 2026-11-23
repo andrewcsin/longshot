@@ -1,0 +1,175 @@
+//! The system mod `system/sprint-walk`: its manifest, its start and stop, and its rows' values published to the
+//! threads that read them.
+
+use std::borrow::Cow;
+use std::sync::atomic::Ordering;
+
+use api::journal::Live;
+use api::mods::Enabled;
+use api::settings::{Publish, SettingValue};
+use api::{Manifest, Mod, ModCx, ModError};
+use game_sites::{Handler, SiteFn, SiteId, chain};
+
+use crate::log;
+use crate::settings::{self, WALK_MODE, WALK_SPEED, WALK_SPEED_DEFAULT};
+use crate::sites::{self, RUNNING, SPRINT, WALK};
+
+/// The mod's id.
+pub const ID: &str = "system/sprint-walk";
+
+/// The game's sites its handlers use.
+pub const SITES: [&str; 2] = ["sprint.link", "sprint.stance"];
+
+/// Its handlers' place among a site's handlers (lowest first; the game's own callback runs last, innermost).
+const PRIORITY: i32 = 0;
+
+/// Why the mod did not start.
+#[derive(Debug, Clone, PartialEq, Eq, thiserror::Error)]
+pub enum SprintError {
+    /// A site refused its handler.
+    #[error("the sprint's handler on {site}: {source}")]
+    Site {
+        /// The site.
+        site: &'static str,
+        /// Why.
+        source: game_sites::SiteError,
+    },
+}
+
+impl SprintError {
+    /// A stable number for the error.
+    #[must_use]
+    pub fn code(&self) -> u32 {
+        match self {
+            SprintError::Site { source, .. } => 100 + source.code(),
+        }
+    }
+}
+
+/// Sprint and walk, as a native system mod.
+pub struct SprintWalk {
+    manifest: Manifest,
+}
+
+impl Default for SprintWalk {
+    fn default() -> Self {
+        Self::new()
+    }
+}
+
+impl SprintWalk {
+    /// The mod, not started.
+    #[must_use]
+    pub fn new() -> Self {
+        SprintWalk {
+            manifest: Manifest {
+                id: Cow::Borrowed(ID),
+                name: Cow::Borrowed("Sprint and walk"),
+                version: Cow::Borrowed("1.0.0"),
+                permissions: Cow::Borrowed(&["hooks.unsafe"]),
+                sites: Cow::Borrowed(&SITES),
+                settings: Cow::Owned(settings::settings()),
+                enabled: Enabled::Always,
+                required: false,
+                legacy_switch: None,
+            },
+        }
+    }
+}
+
+/// The constructor the game's list of native system mods holds.
+#[must_use]
+pub fn ctor() -> Box<dyn Mod> {
+    Box::new(SprintWalk::new())
+}
+
+/// Adds `f` to the site named `site`, taken off again when the mod stops (its journal's live effect). A site this
+/// game build does not have is skipped, logged.
+fn hook(cx: &mut ModCx<'_>, site: &'static str, f: SiteFn) -> Result<(), SprintError> {
+    let Some(id) = SiteId::by_name(site) else {
+        log::say(format!("sprint: this build has no hook site {site}: the sprint does nothing there"));
+        return Ok(());
+    };
+    let handle = chain::add(id, PRIORITY, Handler::Fn(f)).map_err(|source| SprintError::Site { site, source })?;
+    cx.journal().live(Live {
+        what: format!("the sprint's handler on {site}"),
+        undo: Box::new(move |_, _| {
+            chain::remove(handle);
+        }),
+    });
+    Ok(())
+}
+
+/// A setting's value as a number, `otherwise` when it cannot be read.
+fn setting_i64(cx: &mut ModCx<'_>, key: &str, otherwise: i64) -> i64 {
+    cx.settings().get(key).map_or(otherwise, |v: SettingValue| i64::of_value(&v))
+}
+
+/// Publishes the walk rows' values to the keyboard's thread.
+fn publish_rows(cx: &mut ModCx<'_>) {
+    let mode = setting_i64(cx, WALK_MODE, 0);
+    let speed = setting_i64(cx, WALK_SPEED, WALK_SPEED_DEFAULT);
+    sites::WALK_MODE.store(mode, Ordering::Relaxed);
+    sites::WALK_SPEED.store(speed, Ordering::Relaxed);
+}
+
+impl Mod for SprintWalk {
+    fn manifest(&self) -> &Manifest {
+        &self.manifest
+    }
+
+    fn start(&mut self, cx: &mut ModCx<'_>) -> Result<(), ModError> {
+        cx.api.require("hooks.unsafe")?;
+        SPRINT.reset();
+        // (a fresh Walk key: one held as the mod starts counts only after its release)
+        WALK.read(true, false, false);
+        publish_rows(cx);
+        let hooks: [(&'static str, SiteFn); 2] = [(SITES[0], sites::on_link), (SITES[1], sites::on_stance)];
+        for (site, f) in hooks {
+            hook(cx, site, f).map_err(|e| ModError::Refused(e.to_string()))?;
+        }
+        RUNNING.store(true, Ordering::Release);
+        cx.journal().live(Live {
+            what: "the sprint's and the Walk key's reads".to_owned(),
+            undo: Box::new(|_, _| {
+                RUNNING.store(false, Ordering::Release);
+                SPRINT.reset();
+            }),
+        });
+        Ok(())
+    }
+
+    fn setting_changed(&mut self, cx: &mut ModCx<'_>, key: &str) {
+        if key == WALK_MODE || key == WALK_SPEED {
+            publish_rows(cx);
+        }
+    }
+
+    fn stop(&mut self, _cx: &mut ModCx<'_>) {
+        // (the journal takes the handlers off and resets the sprint after this; the reads stop counting at once)
+        RUNNING.store(false, Ordering::Release);
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn the_manifest_names_its_sites_and_rows() {
+        let m = SprintWalk::new();
+        let m = m.manifest();
+        assert_eq!(m.id, "system/sprint-walk");
+        assert_eq!(m.permissions.as_ref(), ["hooks.unsafe"]);
+        assert_eq!(m.sites.as_ref(), ["sprint.link", "sprint.stance"]);
+        let keys: Vec<&str> = m.settings.iter().map(|s| s.key.as_ref()).collect();
+        assert_eq!(keys, ["walk_mode", "walk_speed", "sprint"]);
+        assert_eq!(m.enabled, Enabled::Always);
+    }
+
+    #[test]
+    fn an_error_has_a_stable_code() {
+        let e = SprintError::Site { site: "sprint.link", source: game_sites::SiteError::Full("sprint.link") };
+        assert_eq!(e.code(), 103);
+    }
+}

@@ -153,7 +153,7 @@ def generate(cxx, tmp, flags):
     try:
         off = variant("0", None)
         off_quick = variant("0", "1")
-        header = variant("1", None)
+        header = variant("1", "0")
         header_unset = variant(None, None)
         header_zero = variant("1", "0")
         quick = variant("1", "1")
@@ -163,16 +163,18 @@ def generate(cxx, tmp, flags):
             pass
         else:
             raise SystemExit("fpxkeep: A64_FPXKEEP_QUICK=2 accepted")
-        header = variant("1", None)   # (as the rest of the test and the build use it, fpxkeep's module state included)
+        header = variant("1", "0")   # (as the rest of the test and the build use it, fpxkeep's module state included)
     finally:
         env_set("A64_FPXKEEP", saved[0])
         env_set("A64_FPXKEEP_QUICK", saved[1])
     if off != base or off_quick != base:
         raise SystemExit("fpxkeep: A64_FPXKEEP=0 changed a64_fpx.h (A64_FPXKEEP_QUICK unset: %s, 1: %s)"
                          % (off != base, off_quick != base))
-    if header_unset != header or header_zero != header:
-        raise SystemExit("fpxkeep: A64_FPXKEEP_QUICK unset or 0 is not a64_fpx.h without it (unset: %s, 0: %s)"
-                         % (header_unset != header, header_zero != header))
+    # (TEMPORARY, for a Test Farm run: the switch is on unless 0, so unset is the quick header and 0 the one without it)
+    if header_unset != quick or header_zero != header:
+        raise SystemExit("fpxkeep: A64_FPXKEEP_QUICK unset is not the quick header, or 0 not the one without it"
+                         " (unset: %s, 0: %s)"
+                         % (header_unset != quick, header_zero != header))
     if quick == header:
         raise SystemExit("fpxkeep: A64_FPXKEEP_QUICK=1 changed nothing (no quick route in nx2/fpxkeep.py)")
     for hook in QUICK_HOOKS:

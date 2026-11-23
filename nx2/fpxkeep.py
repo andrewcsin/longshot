@@ -37,7 +37,8 @@ byte. Game-free tests: tests/test_fpxkeep.py (every rule against the bodies, wit
 fail). install() runs after nx2/fastvec.py's (it edits the lane function fastvec keeps) in nx2/lift.py; the lift's emit
 processes run that module level again.
 
-The quick route (A64_FPXKEEP_QUICK, lift time, an experiment: off unless 1; 0 or unset writes a64_fpx.h as without it,
+The quick route (A64_FPXKEEP_QUICK, lift time, an experiment: TEMPORARILY on unless 0, for a Test Farm run;
+0 writes a64_fpx.h as without it,
 to the byte; A64_FPXKEEP=0 turns it off with the rest). The Havok cloth's vector FMUL / FADD / FSUB carry a quiet NaN in
 their unused w lane, so each such op fails the vector check and takes the lane route, whose head above (N's rescue) runs
 the op a second time through memory, in a cold function that saves ten vector registers on every call. With the switch
@@ -352,11 +353,11 @@ def on():
 
 
 def quick():
-    """A64_FPXKEEP_QUICK: off unless 1 (also on, true, yes); unset, empty or 0 (off, false, no) off"""
+    """A64_FPXKEEP_QUICK, TEMPORARILY on unless 0 (Test Farm): unset, 1, on, true, yes: on; 0, off, false, no: off"""
     v = os.environ.get("A64_FPXKEEP_QUICK", "").strip().lower()
-    if v in ("1", "on", "true", "yes"):
+    if v in ("", "1", "on", "true", "yes"):
         return True
-    if v in ("", "0", "off", "false", "no"):
+    if v in ("0", "off", "false", "no"):
         return False
     raise SystemExit("A64_FPXKEEP_QUICK=%s: 1 or 0" % os.environ.get("A64_FPXKEEP_QUICK"))
 

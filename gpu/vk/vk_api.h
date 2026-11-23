@@ -14,7 +14,7 @@
 extern "C" {
 #endif
 
-#define MKWVK_API_VERSION 45   /* (40: HOS_BIND_SPRINT_TOGGLE; 41: live output preview; 42: input recordings; 43: reset and rebind; 44: binding_is_default; 45: shared keyboard policy) */
+#define MKWVK_API_VERSION 46   /* (42: input recordings; 43: reset and rebind; 44: binding_is_default; 45: Windows Vulkan loader resolver; 46: shared keyboard policy) */
 
 enum { OUTPUT_TRIAL_EXPIRED, OUTPUT_TRIAL_PREPARING, OUTPUT_TRIAL_READY, OUTPUT_TRIAL_ACTIVE, OUTPUT_TRIAL_SHOWN };
 enum { HOS_MONITOR_CURRENT = 1, HOS_MONITOR_PRIMARY = 2 };
@@ -419,7 +419,9 @@ typedef struct MkwVkHost {
     int (*rebind_control)(int set, int button, int slot, int code, uint64_t approved, uint64_t *conflicts);
     /* Version 44: whether the row's bindings match its current reset defaults. */
     int (*binding_is_default)(int button);
-    /* (version 45, longshot) shared keyboard acceptance policy; mouse buttons stay independent. nn_hid.c's
+    /* (version 45) Resolve vkGetInstanceProcAddr through the executable on Windows. */
+    uintptr_t (*vulkan_loader_proc)(void);
+    /* (version 46, longshot) shared keyboard acceptance policy; mouse buttons stay independent. nn_hid.c's
        keyboard_counts(): 1 On (a keyboard beside a controller), 0 Auto (only while no controller is connected), 2 Off —
        gameplay's key() and the Insert menu's own key intake answer by the same rule (issue #1563) */
     int (*keyboard_counts)(int key);

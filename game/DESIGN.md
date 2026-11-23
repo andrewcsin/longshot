@@ -241,10 +241,11 @@ map), behind `script::ts::compile`, so the fake game's `oxc-transform` still giv
 ## Node is optional for mods
 
 A mod's author needs the game binary and nothing else: `longshot mod` (the game exe's mod tool, which runs
-`assets/modding/packages/mod-tools/lib/game-cli.js` in QuickJS) checks, packs, formats (`mod-format`), types and runs
-a mod. Node is for type checking with `tsc`, and, until they move into the binary, for the commands that still need
-it: `longshot-mod test` against the fake game (Node's `vm` realms; QuickJS contexts can stand in), `shaders`
-(glslang) and `sites port` (a checkout's Python). A new tool goes into the binary, not into Node.
+`assets/modding/packages/mod-tools/lib/game-cli.js` in QuickJS, hosted by the `modtool` module of the `script`
+crate) checks, packs, formats (`mod-format`), types, tests and runs a mod. `longshot mod test` runs a mod's tests
+against the fake game in QuickJS too, the mod in a context of its own as the game gives it one, so a test runs on
+the engine the mod will run on. Node is for type checking with `tsc`, and for the two commands that still need it:
+`shaders` (glslang) and `sites port` (a checkout's Python). A new tool goes into the binary, not into Node.
 
 ## The post-process interface
 

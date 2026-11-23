@@ -88,10 +88,14 @@ fn quiet() -> Reporter {
     Reporter::to(Format::Text, Box::new(std::io::sink()))
 }
 
-/// clang, where this PC has it.
+/// clang (or `CC`); a test fails without one, unless `LONGSHOT_NO_CLANG=1` says to pass over what needs it.
 fn clang() -> Option<String> {
     let cc = std::env::var("CC").unwrap_or_else(|_| "clang".into());
-    Command::new(&cc).arg("--version").output().ok().filter(|o| o.status.success()).map(|_| cc)
+    let found = Command::new(&cc).arg("--version").output().ok().filter(|o| o.status.success()).map(|_| cc);
+    if found.is_none() && std::env::var("LONGSHOT_NO_CLANG").as_deref() != Ok("1") {
+        panic!("no clang to compile the lift's files with (LONGSHOT_NO_CLANG=1 passes over these checks)");
+    }
+    found
 }
 
 fn compiles(cc: &str, file: &Path, include: &Path) {
@@ -294,4 +298,32 @@ fn a_call_of_a_setjmp_owner_takes_a_host_setjmp() {
         std::fs::write(&path, text).unwrap();
         compiles(&cc, &path, &dir);
     }
+}
+
+#[test]
+fn a_host_store_on_the_gpu_bitmap_marks_when_its_last_page_is_the_gpu_s() {
+    // (A64_MARK as the lifted code marks: a store from a page the GPU does not map into one it does marks both)
+    let Some(cc) = clang() else { return };
+    let d = scratch("mark-bitmap");
+    let rt = d.join("rt");
+    std::fs::create_dir_all(&rt).unwrap();
+    let o = llvm::Options { mark_bitmap: true, dirty_pages: 4096, ..llvm::Options::default() };
+    std::fs::write(rt.join("a64_config.h"), files::config_h(&o)).unwrap();
+    std::fs::copy(Path::new(env!("CARGO_MANIFEST_DIR")).join("../../rt/a64.h"), rt.join("a64.h")).unwrap();
+    let c = d.join("m.c");
+    std::fs::write(
+        &c,
+        "#include \"a64.h\"\n#include <stdint.h>\nuint8_t a64_dirty[A64_DIRTY_PAGES];\n\
+         uint8_t a64_gpu_pages[A64_DIRTY_PAGES / 8];\n\
+         int main(void) {\n    a64_gpu_pages[0] = 2; /* page 1 the GPU's, page 0 not */\n\
+             A64_MARK(0x0f00, 0x200); /* from page 0 into page 1 */\n\
+             A64_MARK(0x2f00, 0x200); /* pages 2 and 3, neither the GPU's */\n\
+             return !(a64_dirty[0] && a64_dirty[1] && !a64_dirty[2] && !a64_dirty[3]);\n}\n",
+    )
+    .unwrap();
+    let exe = d.join("m");
+    let r = Command::new(&cc).args(["-O1", "-mcx16", "-I"]).arg(&rt).arg(&c).arg("-o").arg(&exe).output().unwrap();
+    assert!(r.status.success(), "{}", String::from_utf8_lossy(&r.stderr));
+    assert!(Command::new(&exe).status().unwrap().success(), "both pages marked, and only those");
+    let _ = std::fs::remove_dir_all(&d);
 }

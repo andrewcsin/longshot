@@ -323,3 +323,20 @@ fn a_piece_edge_that_polls_polls() {
         compiles(&text);
     }
 }
+
+#[test]
+fn a_mark_on_the_gpu_bitmap_asks_for_both_its_pages() {
+    // (a shared mark spans up to 4 KB: it may start on a page the GPU does not map and end on one it does)
+    let mut f = Function::new(0x8000_1000);
+    let b0 = f.start;
+    let a = f.push(b0, Op::Get(Loc::X(0)));
+    f.push(b0, Op::Mark { addr: a, bytes: 4096 });
+    f.terminate(b0, Term::Return);
+    f.verify().unwrap();
+    let mut m = Module::new(Options { mark_bitmap: true, ..Options::default() });
+    m.add(&f);
+    let text = m.finish();
+    assert_eq!(text.matches("getelementptr inbounds i8, ptr @a64_gpu_pages").count(), 2, "{text}");
+    assert_eq!(text.matches("ptr @a64_dirty, i64").count(), 2, "one mark of two pages: {text}");
+    compiles(&text);
+}

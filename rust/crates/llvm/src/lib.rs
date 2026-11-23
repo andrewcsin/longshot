@@ -1484,6 +1484,9 @@ impl<'m, 'f> FnWriter<'m, 'f> {
 
     /// The soft write watch's marks for `bytes` bytes at `addr`: its first and its last byte's pages (A64_MARK).
     fn mark(&mut self, addr: Value, bytes: u32) {
+        if bytes == 0 {
+            return; // (no byte written: no page)
+        }
         let a = self.val(addr);
         let pages = self.m.opts.dirty_pages - 1;
         let (first, first_page) = (self.temp(), self.temp());
@@ -1494,19 +1497,26 @@ impl<'m, 'f> FnWriter<'m, 'f> {
         self.line(format!("{last} = lshr i64 {end}, 12"));
         self.line(format!("{last_page} = and i64 {last}, {pages}"));
         let done = if self.m.opts.mark_bitmap {
-            // (only a store that starts on a GPU page marks: host/mark_bitmap.c's bit per page)
-            let (byte_at, byte_p, byte, shift, shift8, bits, bit) =
-                (self.temp(), self.temp(), self.temp(), self.temp(), self.temp(), self.temp(), self.temp());
-            self.line(format!("{byte_at} = lshr i64 {first_page}, 3"));
-            self.line(format!("{byte_p} = getelementptr inbounds i8, ptr @a64_gpu_pages, i64 {byte_at}"));
-            self.line(format!("{byte} = load i8, ptr {byte_p}, align 1"));
-            self.line(format!("{shift} = and i64 {first_page}, 7"));
-            self.line(format!("{shift8} = trunc i64 {shift} to i8"));
-            self.line(format!("{bits} = lshr i8 {byte}, {shift8}"));
-            self.line(format!("{bit} = trunc i8 {bits} to i1"));
+            // (only a store that writes a page the GPU maps marks: host/mark_bitmap.c's bit per page, of its first
+            // page or its last (a shared mark may start on a CPU page and end on a GPU one))
+            let mut on = Vec::new();
+            for page in [&first_page, &last_page] {
+                let (byte_at, byte_p, byte, shift, shift8, bits, bit) =
+                    (self.temp(), self.temp(), self.temp(), self.temp(), self.temp(), self.temp(), self.temp());
+                self.line(format!("{byte_at} = lshr i64 {page}, 3"));
+                self.line(format!("{byte_p} = getelementptr inbounds i8, ptr @a64_gpu_pages, i64 {byte_at}"));
+                self.line(format!("{byte} = load i8, ptr {byte_p}, align 1"));
+                self.line(format!("{shift} = and i64 {page}, 7"));
+                self.line(format!("{shift8} = trunc i64 {shift} to i8"));
+                self.line(format!("{bits} = lshr i8 {byte}, {shift8}"));
+                self.line(format!("{bit} = trunc i8 {bits} to i1"));
+                on.push(bit);
+            }
+            let either = self.temp();
+            self.line(format!("{either} = or i1 {}, {}", on[0], on[1]));
             let (yes, done) = (self.temp(), self.temp());
             let (yes, done) = (yes[1..].to_string(), done[1..].to_string());
-            self.line(format!("br i1 {bit}, label %{yes}, label %{done}"));
+            self.line(format!("br i1 {either}, label %{yes}, label %{done}"));
             self.label(&yes);
             Some(done)
         } else {

@@ -11,13 +11,6 @@ use crate::qjs::sys::JS_PROP_ENUMERABLE;
 use crate::qjs::{JsResult, ModuleDef, ModuleKind, Thrown, Val};
 use crate::runtime::ModState;
 
-/// Longshot's JavaScript for the UI modules (`game/modapi/ui/runtime.js`).
-const UI_JS: &str = include_str!("../../../modapi/ui/runtime.js");
-/// The together source (`game/modapi/together/runtime.js`).
-const TOGETHER_JS: &str = include_str!("../../../modapi/together/runtime.js");
-/// `longshot/behaviour` (`game/modapi/behaviour/runtime.js`).
-const BEHAVIOUR_JS: &str = include_str!("../../../modapi/behaviour/runtime.js");
-
 /// What a worker may import of the API (spec 7.4): no game, only the version and errors, the log, its own files.
 fn worker_module(name: &str) -> bool {
     matches!(name, "longshot" | "longshot/log" | "longshot/worker" | "longshot/files")
@@ -250,8 +243,8 @@ fn api_module(m: &ModState, name: &str) -> JsResult<ModuleDef> {
     let Some(md) = t.module(name).filter(|md| !md.reserved) else {
         return Err(cx.throw_reference(&format!("import \"{name}\": no such module")));
     };
-    let obj = if md.js {
-        js_module(m, name)?
+    let obj = if let Some((src, path)) = md.js {
+        js_module(m, name, src, path)?
     } else {
         match md.ns.and_then(|i| m.bind.borrow().ns.get(i).cloned()) {
             Some(o) => o,
@@ -268,23 +261,22 @@ fn api_module(m: &ModState, name: &str) -> JsResult<ModuleDef> {
     cx.new_module(name, ModuleKind::Members, obj, &exports)
 }
 
-/// Which of Longshot's sources makes a module the host ships as JavaScript.
-fn group_of(name: &str) -> (&'static str, &'static str) {
-    if name == "longshot/behaviour" {
-        ("behaviour", BEHAVIOUR_JS)
-    } else if name.starts_with("longshot/ui") {
-        ("ui", UI_JS)
-    } else {
-        ("together", TOGETHER_JS)
+/// Which of Longshot's sources a module's JavaScript is, by the path the generated table gives
+/// (`game/modapi/ui/runtime.js`: "ui"): what its native members and its label go by, and what makes it once for all
+/// the modules it makes.
+fn group_of(path: &'static str) -> &'static str {
+    match path.rsplit('/').nth(1) {
+        Some(dir @ ("ui" | "behaviour")) => dir,
+        _ => "together",
     }
 }
 
-/// The object of a module the host ships as JavaScript: its source (one function expression) evaluated in the mod's
-/// context at the first import of its group, called with its native part and the mod's own frozen API objects; the
-/// modules' objects by specifier.
-pub(crate) fn js_module(m: &ModState, name: &str) -> JsResult<Val> {
+/// The object of a module the host ships as JavaScript (`src`, the generated table's, from the file at `path`): its
+/// source (one function expression) evaluated in the mod's context at the first import of its group, called with its
+/// native part and the mod's own frozen API objects; the modules' objects by specifier.
+pub(crate) fn js_module(m: &ModState, name: &str, src: &str, path: &'static str) -> JsResult<Val> {
     let cx = &m.cx;
-    let (group, src) = group_of(name);
+    let group = group_of(path);
     let have = m.bind.borrow().js_groups.iter().find(|(g, _)| *g == group).map(|(_, v)| v.clone());
     let made = match have {
         Some(v) => v,
@@ -349,5 +341,12 @@ mod tests {
     fn typescript_is_ts_tsx_and_mts_but_not_declarations() {
         assert!(is_ts("/a.ts") && is_ts("/a.tsx") && is_ts("/a.mts"));
         assert!(!is_ts("/a.d.ts") && !is_ts("/a.d.mts") && !is_ts("/a.js"));
+    }
+
+    #[test]
+    fn the_host_javascript_is_grouped_by_its_source() {
+        assert_eq!(group_of("game/modapi/ui/runtime.js"), "ui");
+        assert_eq!(group_of("game/modapi/behaviour/runtime.js"), "behaviour");
+        assert_eq!(group_of("game/modapi/together/runtime.js"), "together");
     }
 }

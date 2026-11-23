@@ -6,22 +6,25 @@
    Paths are the RomFS's ("Pack/ZsDic.pack.zs"), '/' or '\' between parts. A name is found as the place finds it: the
    index exactly as the game spells it, a folder as its file system does (Windows any case, Linux exactly);
    hos_romfs_case finds it in any case where a caller needs that (a mod's path in another case than the game's).
-   Every call may come from any thread: the index never changes once open, and a file is read at an offset.
-
-   nn_fs.c, the game's own file calls, keeps its folder path for a romfs folder (its handles, as before) and reads the
-   index through this. */
+   Every call may come from any thread: the index never changes once open, and a file is read at an offset. A file the
+   .nup keeps as a zstd frame is decoded at its open, one copy for every open of it, kept a while after (256 MB of
+   closed ones at most); its first bytes alone (hos_romfs_head) come from its frame's first blocks. */
 #ifndef HOS_ROMFS_H
 #define HOS_ROMFS_H
 #include <stddef.h>
 #include <stdint.h>
 
-/* whether the game has a RomFS (an index or a folder) */
+/* the index's path beside image (UTF-8, either separator): 0 when it does not fit in cap */
+int hos_romfs_index_beside(const char *image, char *out, size_t cap);
+
+/* whether the game has a RomFS (an index open, or a folder that is there) */
 int hos_romfs_ready(void);
 
 /* rel: 1 a file (*size its size, when size is given), 2 a folder, 0 neither */
 int hos_romfs_stat(const char *rel, uint64_t *size);
 
-/* rel's spelling in the RomFS, its letters in any case: 1 with it in out; 0 when there is no such file (out: rel) */
+/* rel's spelling in the RomFS, a file or a folder, its letters in any case (its very spelling first): 1 with it in out;
+   0 when there is none (out: rel) */
 int hos_romfs_case(const char *rel, char *out, size_t cap);
 
 /* a whole file: malloc'd (one byte more, for a caller's 0), *n its size; NULL when there is none, or it is larger than

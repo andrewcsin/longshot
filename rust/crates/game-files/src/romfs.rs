@@ -546,9 +546,24 @@ mod tests {
         let out = String::from_utf8_lossy(&run.stdout);
         assert!(run.status.success(), "{out}{}", String::from_utf8_lossy(&run.stderr));
         assert!(
-            out.contains(&format!("ok {} files", names.len())) && out.contains("root: Model/ Pack/ System/ big.bin "),
+            out.contains(&format!("ok {} files", names.len())) && out.contains("root: Case/ Model/ Pack/ System/ big.bin "),
             "{out}"
         );
+        // a damaged index: an entry past the .nup's end, the names out of order: refused as romfs_index_bad
+        let good = std::fs::read(game.join(INDEX_FILE)).unwrap();
+        let table = (0x40 + u32::from_le_bytes(good[0x38..0x3c].try_into().unwrap()) as usize).div_ceil(8) * 8;
+        let mut past = good.clone();
+        past[table..table + 8].copy_from_slice(&(u64::MAX / 4).to_le_bytes());
+        let mut unsorted = good.clone();
+        let (first, second) = (good[table..table + 32].to_vec(), good[table + 32..table + 64].to_vec());
+        unsorted[table..table + 32].copy_from_slice(&second);
+        unsorted[table + 32..table + 64].copy_from_slice(&first);
+        for (name, bytes) in [("past", past), ("unsorted", unsorted)] {
+            let bad = d.join(format!("{name}.idx"));
+            std::fs::write(&bad, bytes).unwrap();
+            let run = std::process::Command::new(&exe).arg("bad").arg(&bad).output().unwrap();
+            assert!(run.status.success(), "{name}: {}", String::from_utf8_lossy(&run.stdout));
+        }
         // another .nup where the index's was: refused with its code
         let mut other = sample();
         other.titles[1].3.pop();

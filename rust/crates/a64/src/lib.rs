@@ -545,11 +545,11 @@ pub enum Flow {
     CallReg,
     /// BR (and BRAA ...): a jump through a register (a jump table, or a tail call).
     JumpReg,
-    /// RET (and RETAA ...), ERET, DRPS.
+    /// RET (and RETAA ...).
     Return,
     /// SVC: a supervisor call, then the next instruction.
     Svc,
-    /// BRK, HLT, UDF, HVC, SMC, DCPS: the instruction traps.
+    /// BRK, HLT, UDF, HVC, SMC, DCPS, ERET, DRPS: the instruction traps (the last five are undefined at EL0).
     Trap,
 }
 
@@ -564,7 +564,8 @@ impl Insn {
             }
             Insn::BranchReg { op: BranchRegOp::Br, .. } => Flow::JumpReg,
             Insn::BranchReg { op: BranchRegOp::Blr, .. } => Flow::CallReg,
-            Insn::BranchReg { op: BranchRegOp::Ret | BranchRegOp::Eret | BranchRegOp::Drps, .. } => Flow::Return,
+            Insn::BranchReg { op: BranchRegOp::Ret, .. } => Flow::Return,
+            Insn::BranchReg { op: BranchRegOp::Eret | BranchRegOp::Drps, .. } => Flow::Trap,
             Insn::Svc { .. } => Flow::Svc,
             Insn::Brk { .. }
             | Insn::Hlt { .. }

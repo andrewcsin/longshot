@@ -660,6 +660,9 @@ mod tests {
             (0xd4001001, Flow::Svc),                      // svc #0x80
             (0xd4200020, Flow::Trap),                     // brk #1
             (0x00000000, Flow::Trap),                     // udf #0
+            (0xd69f03e0, Flow::Trap),                     // eret: undefined at EL0
+            (0xd69f0bff, Flow::Trap),                     // eretaa
+            (0xd6bf03e0, Flow::Trap),                     // drps
             (0x8b020020, Flow::Next),                     // add x0, x1, x2
         ];
         for &(w, flow) in cases {

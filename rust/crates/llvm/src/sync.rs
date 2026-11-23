@@ -9,7 +9,8 @@
 //! - **dirty** (forwards, may): the slots that may hold a value the context does not, written since the last sync.
 //!   Only those are spilled; a call leaves none dirty (it spilled them, and its own writes are in the context).
 //! - **read** (backwards, may): the slots whose value is read before they are written: by a [`Op::Get`], or by a
-//!   later spill (a dirty slot). Only those are reloaded, at the entry and after a call.
+//!   later spill (a dirty slot). Only those are reloaded, at the entry (of a split function's piece: what any of its
+//!   entry blocks reads) and after a call.
 //!
 //! A fast path's helper ([`Op::Checked`]) is a pure function of its arguments, not a call of guest code: it neither
 //! exposes nor changes the state, so it syncs nothing.
@@ -180,5 +181,7 @@ pub(crate) fn sync(f: &Function, callee_saved: bool) -> Sync {
     for b in 0..nb {
         read_through(b, read_out(b, &read_in), Some(&mut around));
     }
-    Sync { entry: bits.locs(read_in[start]), around, exit: (0..nb).map(|b| bits.locs(dirty_out[b])).collect() }
+    // (a piece of a split function may be entered at any of its entries: what any of them reads)
+    let entry = f.entries.iter().fold(read_in[start], |acc, b| acc | read_in[b.0 as usize]);
+    Sync { entry: bits.locs(entry), around, exit: (0..nb).map(|b| bits.locs(dirty_out[b])).collect() }
 }

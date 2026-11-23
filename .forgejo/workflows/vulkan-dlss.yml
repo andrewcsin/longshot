@@ -3,10 +3,11 @@
 # pull request only when a file DLSS's build depends on changed (the paths below), not on every push. scripts/fetch.py
 # dlss fetches the SDK at its pinned release, SHA-256 checked, without DLSS's runtime: NVIDIA's license is accepted for that run
 # alone (--accept-nvidia-license), and nothing of it is uploaded or cached.
-# AMD FSR 4 (LONGSHOT_FSR=1: AMD's MIT headers, nothing downloaded) is built in the same run: both engines share
+# AMD FSR 4 (--upscaler fsr4: AMD's MIT headers, nothing downloaded) is built in the same run: both engines share
 # vk_temporal.cpp.
 # It runs on the Linux runner (there is no Windows one, docs/dev/reference/ci.md): RX_TARGET=windows, with llvm-mingw's Linux
-# build of tools.lock's release (scripts/builder_package.py --host linux), as build-windows.yml builds the back end.
+# build of tools.lock's release (scripts/builder_package.py --host linux) and a Linux longshot-build (scripts/longshot_build.py,
+# the pinned Rust), as build-windows.yml builds the back end.
 name: Vulkan back end with NVIDIA DLSS
 
 on:
@@ -55,24 +56,35 @@ jobs:
         run: |
           echo "LONGSHOT_MINGW=$(python -I scripts/builder_package.py llvm-mingw "$RUNNER_TEMP/llvm" --host linux)" >> "$GITHUB_ENV"
           echo "RX_TARGET=windows" >> "$GITHUB_ENV"
+      - uses: https://github.com/actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        with:
+          path: |
+            ${{ runner.temp }}/longshot-build-rust
+            !${{ runner.temp }}/longshot-build-rust/target
+            !${{ runner.temp }}/longshot-build-rust/work
+          key: longshot-build-rust-${{ hashFiles('scripts/renhdrum.py') }}-${{ hashFiles('rust/Cargo.lock') }}
+      - name: longshot-build for this runner
+        run: >-
+          python -I scripts/longshot_build.py build --target linux --profile release
+          --cache "$RUNNER_TEMP/longshot-build-rust" --out "$RUNNER_TEMP/longshot-build"
       - name: NVIDIA's DLSS SDK (headers and nvsdk_ngx_s.lib)
         run: python -I scripts/fetch.py dlss --platform windows --build-only --accept-nvidia-license "$RUNNER_TEMP/ngx-sdk"
+      # (the back end alone (compile --only renderer), with both upscalers asked for: longshot-build's compile says each in its notes)
       - name: longshot_vk.dll with NVIDIA DLSS and AMD FSR 4
         env:
-          RX_VK_ONLY: '1'
           RX_RELEASE: '1'
-          LONGSHOT_FSR: '1'
         run: |
-          OOT_WORK="$RUNNER_TEMP/vk-work" RX_CPM="$GITHUB_WORKSPACE/_deps/cpm" LONGSHOT_NGX_SDK="$RUNNER_TEMP/ngx-sdk" \
-            python -I nx2/build.py --standalone --jobs "$(nproc)" | tee "$RUNNER_TEMP/vk-build.log"
+          RX_CPM="$GITHUB_WORKSPACE/_deps/cpm" LONGSHOT_NGX_SDK="$RUNNER_TEMP/ngx-sdk" \
+            "$RUNNER_TEMP/longshot-build" compile --only renderer --work "$RUNNER_TEMP/vk-work" --store "$RUNNER_TEMP/vk-store" --root "$PWD" \
+            --jobs "$(nproc)" --upscaler dlss,fsr4 | tee "$RUNNER_TEMP/vk-build.log"
           test "${PIPESTATUS[0]}" -eq 0
-          grep -q "with NVIDIA DLSS" "$RUNNER_TEMP/vk-build.log"
-          grep -q "with AMD FSR 4" "$RUNNER_TEMP/vk-build.log"
+          grep -q "the Vulkan back end: with NVIDIA DLSS" "$RUNNER_TEMP/vk-build.log"
+          grep -q "the Vulkan back end: with AMD FSR 4" "$RUNNER_TEMP/vk-build.log"
       # (what it loads is only Windows' own: the system DLLs and the UCRT's api-ms-win-crt-*. NVIDIA's runtime, nvngx_dlss.dll,
       # is loaded by NGX at run time from the game folder's ngx folder, and its core, _nvngx.dll, from the driver's)
       - name: Imports
         run: |
-          dll="$RUNNER_TEMP/vk-work/sa/build/longshot_vk.dll"
+          dll="$RUNNER_TEMP/vk-work/build/longshot_vk.dll"
           "$LONGSHOT_MINGW/bin/llvm-objdump" -p "$dll" | sed -n 's/^ *DLL Name: //p' | tr -d '\r' | sort -u | tee "$RUNNER_TEMP/imports.txt"
           if grep -viE '^(kernel32|user32|gdi32|advapi32)\.dll$|^api-ms-win-crt-[a-z0-9-]+\.dll$' "$RUNNER_TEMP/imports.txt"; then
             echo "::error::longshot_vk.dll with NVIDIA DLSS imports a DLL that is not Windows' own (above)"

@@ -6,23 +6,25 @@ data is involved. Python's standard library only.
         key). --host (default: this system): windows is tools.lock's, the one players get; linux is the same release's Linux
         build (LINUX_LLVM_MINGW below), which the release's Windows files are made with on the Linux runner
     python -I scripts/builder_package.py package <out folder> --publish <dotnet publish folder> --setup <setup exe>
-            [--third-party-objects <folder>] [--renhdrum <dll>]
+            --longshot-build <longshot-build.exe> [--third-party-objects <folder>] [--renhdrum <dll>]
         the builder's folder, LongshotBuilder\\ in the zip: the published builder, the setup (a game folder's longshot.exe:
-        make_game.py copies it there), LICENSE,
-        the tracked gpu, host, nx2, scripts and third_party under tools\\, the play profiles (assets/profiles/: the hot list
-        and the renderer's profile, which make_game.py builds with), the logo (assets/longshot.png), and the pipeline state list's sources
-        (assets/pipeline_states/, which must be there and read). None of tools.lock's tools: the setup or the launcher adds
-        those on the player's PC. --third-party-objects: the third-party code's objects (nx2/third_party_objects.py make, with
-        llvm-mingw and tools.lock's cpm), as tools\\third_party_objects, which a player's build links instead
-        of compiling them. --renhdrum: renhdrum.dll (scripts/renhdrum.py build), as tools\\third_party\\renhdrum\\renhdrum.dll,
-        which a player's build places beside the game (nx2/build.py) for the controllers RenHDrum plays (host/vibration.h)
+        longshot-build copies it there), LICENSE, and under tools\\ the tree longshot-build builds the game from
+        (rust/README.md, layout::tree_root): bin\\longshot-build.exe (scripts/longshot_build.py build --target windows,
+        checked as a player's PC needs it), the tracked host, gpu and third_party, the play profiles (assets/profiles/),
+        the logo (assets/longshot.png), the button prompts' own pictures (assets/prompt_faces/), the exe's icon
+        (builder/setup/longshot.ico) and the pipeline state lists (assets/pipeline_states/, which must hold some). No
+        Python and none of tools.lock's tools: the setup or the launcher adds those on the player's PC.
+        --third-party-objects: the third-party code's objects (longshot-build compile --third-party-objects, with
+        llvm-mingw and tools.lock's cpm), as tools\\third_party_objects, which a player's build takes instead of compiling
+        them. --renhdrum: renhdrum.dll (scripts/renhdrum.py build), as tools\\third_party\\renhdrum\\renhdrum.dll, which a
+        player's build places beside the game for the controllers RenHDrum plays (host/vibration.h)
     python -I scripts/builder_package.py zip <package folder> <version> --setup <setup exe> --out <zip>
         LongshotBuilder-<version>-windows-x64.zip: LongshotBuilder.exe (the setup), LongshotBuilder\\ (the package),
         tools.lock, VERSION and recomplauncher.json (RecompLauncher reads it at the top, as it is). Deterministic: the
         same files give the same bytes
 """
 import argparse
-import importlib.util
+import glob
 import os
 import shutil
 import sys
@@ -68,31 +70,40 @@ def copy(src, dst):
     shutil.copyfile(src, dst)
 
 
+# (the tree longshot-build reads, under tools\: the game's sources and what the finish's assets are made from)
+TREE = ("gpu", "host", "third_party", "assets/profiles", "assets/longshot.png", "assets/prompt_faces",
+        "builder/setup/longshot.ico")
+
+
 def package(a):
     out = os.path.abspath(a.out)
     if os.path.exists(out):
         shutil.rmtree(out)
     shutil.copytree(a.publish, out)
-    copy(a.setup, os.path.join(out, "LongshotBuilder-Setup.exe"))   # (a game folder's longshot.exe: make_game.py copies it there)
+    copy(a.setup, os.path.join(out, "LongshotBuilder-Setup.exe"))   # (a game folder's longshot.exe: longshot-build copies it there)
     copy(os.path.join(ROOT, "LICENSE"), os.path.join(out, "LICENSE"))
     dest = os.path.join(out, "tools")
-    # (assets/profiles/: the hot list and the renderer's play profile, which nx2/make_game.py looks for under tools/ as in a
-    # checkout: without them a player's build compiles every lifted function at -O1 and the renderer without its profile).
-    # assets/longshot.png: the logo the renderer compiles in (nx2/logo_rgba.py); without it a player's build drew the start-up
-    # screen and the menu's banner with no logo, the wordmark alone
-    # (host/game/sites/: the hook site tables, host/game/sites.toml, which the lift reads: nx2/hooks.py)
-    for f in tracked("gpu", "host", "nx2", "scripts", "third_party", "assets/profiles", "assets/longshot.png"):
+    for f in tracked(*TREE):
         copy(os.path.join(ROOT, f), os.path.join(dest, *f.split("/")))
     if state_list(dest) != 0:
         return 1
+    exe = getattr(a, "longshot_build", None)
+    if exe:   # (scripts/longshot_build.py build --target windows: in bin\, the tree above it, as layout::tree_root looks)
+        import longshot_build
+        with open(exe, "rb") as f:
+            bad = longshot_build.problems(f.read(), "windows")
+        if bad:
+            print("error: %s: %s" % (exe, "; ".join(bad)), file=sys.stderr)
+            return 1
+        copy(exe, os.path.join(dest, "bin", "longshot-build.exe"))
     objects = getattr(a, "third_party_objects", None)
-    if objects:   # (nx2/third_party_objects.py: found by their keys alone, so a set that does not fit is not used)
-        if not os.path.isfile(os.path.join(objects, "manifest.json")):
-            print("error: %s has no manifest.json (nx2/third_party_objects.py make)" % objects, file=sys.stderr)
+    if objects:   # (longshot-build's set, build-compile's prebuilt.rs: found by their keys alone, so a set that does not fit is not used)
+        if not os.path.isfile(os.path.join(objects, "set.json")):
+            print("error: %s has no set.json (longshot-build compile --third-party-objects)" % objects, file=sys.stderr)
             return 1
         shutil.copytree(objects, os.path.join(dest, "third_party_objects"))
     dll = getattr(a, "renhdrum", None)
-    if dll:   # (scripts/renhdrum.py build: where nx2/build.py looks for it, as in a checkout)
+    if dll:   # (scripts/renhdrum.py build: where longshot-build looks for it, as in a checkout)
         import renhdrum
         with open(dll, "rb") as f:
             bad = renhdrum.problems(f.read(), "windows")   # (a Linux library under the name: a "Bad Image" box on Windows)
@@ -105,31 +116,27 @@ def package(a):
 
 
 def state_list(tools):
-    """The sources of the pipeline state list a release ships (assets/pipeline_states/: the tour's list, the contributed ones and
-    their notes), into tools/ at the same path: nx2/make_game.py merges them beside the game. Required: without them a new
-    install's first field load is drawn white for seconds while its pipelines compile. 1, with the reason, when there are
-    none or one does not read (nx2/pipeline_states.py check)"""
-    spec = importlib.util.spec_from_file_location("pipeline_states", os.path.join(ROOT, "nx2", "pipeline_states.py"))
-    states = importlib.util.module_from_spec(spec)
-    spec.loader.exec_module(states)
-    src = states.sources_dir(ROOT)
-    try:
-        recs = states.check_sources(src)
-    except SystemExit as e:
-        print("error: %s" % e, file=sys.stderr)
+    """The pipeline state lists a release ships (assets/pipeline_states/: the tour's list, the contributed ones and their
+    notes), into tools/ at the same path: longshot-build merges them beside the game (build-assets). Required: without them
+    a new install's first field load is drawn white for seconds while its pipelines compile. 1, with the reason, when
+    there are none"""
+    src = os.path.join(ROOT, "assets", "pipeline_states")
+    lists = sorted(glob.glob(os.path.join(src, "**", "*.bin.xz"), recursive=True))
+    if not lists:
+        print("error: %s holds no pipeline state list (*.bin.xz): a release ships them" % src, file=sys.stderr)
         return 1
-    dst = states.sources_dir(tools)
+    dst = os.path.join(tools, "assets", "pipeline_states")
     shutil.rmtree(dst, ignore_errors=True)
     shutil.copytree(src, dst)
-    print("the pipeline state list: %s" % states.describe(recs))
+    print("the pipeline state lists: %d" % len(lists))
     return 0
 
 
 def make_zip(package_dir, version, setup, out):
     entries = {"LongshotBuilder.exe": setup, "tools.lock": os.path.join(ROOT, "tools.lock"),
                "recomplauncher.json": os.path.join(ROOT, "recomplauncher.json"), "VERSION": (version + "\n").encode(),
-               # (the release again where the builder and the game read it: Runner.cs's Version, nx2/version.py's release(),
-               # and through them the game folder's longshot_version.txt and the first line of longshot_log.txt)
+               # (the release again where the builder and the game read it: Runner.cs's Version, build-compile's
+               # version.rs release(), and through them the game folder's longshot_version.txt and longshot_log.txt's first line)
                "LongshotBuilder/tools/version.txt": (version + "\n").encode()}
     entries.update(("LongshotBuilder/" + rel, full) for rel, full in helpers.walk_files(package_dir))
     helpers.write_zip(out, entries)
@@ -148,6 +155,7 @@ def main():
     s.add_argument("out")
     s.add_argument("--publish", required=True)
     s.add_argument("--setup", required=True)
+    s.add_argument("--longshot-build", required=True)
     s.add_argument("--third-party-objects")
     s.add_argument("--renhdrum")
     s = sub.add_parser("zip")

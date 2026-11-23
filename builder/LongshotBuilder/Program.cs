@@ -5,9 +5,11 @@ using System.Text;
 namespace LongshotBuilder;
 
 /// The Windows builder has no window: players use the Longshot Launcher, which builds and starts the game. What is left:
-///   LongshotBuilder.exe --cli <make_game.py's options>   (RecompLauncher, through the setup) no window; make_game.py's lines on
-///                                                        stdout, and its result as the exit code
-///   LongshotBuilder.exe                                  anything else: a message, get the Longshot Launcher
+///   LongshotBuilder.exe --cli <longshot-build's arguments>   (RecompLauncher, through the setup) no window: longshot-build
+///                                                           with --json, its events (docs/dev/reference/build-events.md) on
+///                                                           stdout as they are, a person's text of them on stderr, and its
+///                                                           exit code as ours
+///   LongshotBuilder.exe                                     anything else: a message, get the Longshot Launcher
 static class Program
 {
     /// Where players get the launcher (docs/user/getting-started.md)
@@ -17,21 +19,20 @@ static class Program
         "The Longshot Builder has no window of its own: the Longshot Launcher builds the game and starts it. Get the launcher from " +
         LauncherDownload;
 
-    // (RecompLauncher) --cli <make_game.py's options>: no window; its lines on stdout, and its result as the exit code.
-    // Why it stopped is one "error <text>" line on stdout (the stream a launcher reads) and again on stderr
+    // (RecompLauncher) --cli <longshot-build's arguments>: no window. Why it stopped is always an error event on stdout (the
+    // stream a launcher reads), longshot-build's own or, when it could not say one, ours; and "error <code>: <text>" on stderr
     [STAThread]
     static int Main(string[] args)
     {
-        var cli = args.Length > 0 && args[0] == "--cli";
-        if (cli)
+        if (args.Length > 0 && args[0] == "--cli")
         {
             try { _ = BuilderHome.Base; }
             catch (Exception error) when (error is IOException or UnauthorizedAccessException or ArgumentException)
             {
                 var why = "The Builder home could not be opened. " + error.Message;
                 using var output = new StreamWriter(Console.OpenStandardOutput(), new UTF8Encoding(false)) { AutoFlush = true };
-                output.WriteLine("error " + why);
-                Console.Error.WriteLine("error " + why);
+                output.WriteLine(Events.Error("builder_home", why));
+                Console.Error.WriteLine("error builder_home: " + why);
                 return 1;
             }
             return Cli(args.Skip(1).ToList());
@@ -40,33 +41,43 @@ static class Program
         return 1;
     }
 
-    static int Cli(List<string> args)
+    internal static int Cli(List<string> args, Tools? found = null)
     {
         using var stdout = new StreamWriter(Console.OpenStandardOutput(), new UTF8Encoding(false)) { AutoFlush = true };
-        var tools = Tools.Find();
+        var stderr = Console.Error;
+        var tools = found ?? Tools.Find();
         if (tools == null)
         {
-            const string missing = "error The build tools were not found next to this program.";
-            stdout.WriteLine(missing);
-            Console.Error.WriteLine(missing);
+            const string missing = "The build tools were not found next to this program: unpack the whole LongshotBuilder zip again.";
+            stdout.WriteLine(Events.Error("tools_incomplete", missing));
+            stderr.WriteLine("error tools_incomplete: " + missing);
             return 1;
         }
         var done = new ManualResetEventSlim();
-        string? failure = null, said = null;   // (said: make_game's own "error" line in --prepare mode, already passed on to stdout)
+        var exit = 0;
+        var last = -1;
         var runner = new Runner(tools, args);
         runner.Line += line =>
         {
-            if (line.StartsWith("error ")) said = line[6..];
             lock (stdout) stdout.WriteLine(line);
+            if (Events.Read(line) is { } e && Events.Describe(e.Type, e.Event, ref last) is { } text)
+                lock (stdout) stderr.WriteLine(text);
         };
-        runner.Finished += result => { failure = result; done.Set(); };
+        runner.Text += text => { lock (stdout) stderr.WriteLine(text); };
+        runner.Finished += (code, own) =>
+        {
+            exit = code;
+            if (own != null)
+                lock (stdout)
+                {
+                    stdout.WriteLine(own);
+                    if (Events.Read(own) is { } e && Events.Describe(e.Type, e.Event, ref last) is { } text) stderr.WriteLine(text);
+                }
+            done.Set();
+        };
         runner.Start();
         done.Wait();
-        if (failure == null) return 0;
-        var reason = said ?? failure;
-        if (said == null) lock (stdout) stdout.WriteLine("error " + reason);
-        Console.Error.WriteLine("error " + reason);
-        return 1;
+        return exit;
     }
 
     /// A message on stderr (for whoever started this from a command line or a script) and in a message box

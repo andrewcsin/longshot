@@ -1,6 +1,6 @@
 """Validate cooperative-matrix capability setup without a GPU or game files.
 
-python nx2/test_coop_spirv.py --cxx clang++ --headers <SPIRV-Headers/include> --spirv-val <spirv-val>
+python tests/test_coop_spirv.py --cxx clang++ --headers <SPIRV-Headers/include> --spirv-val <spirv-val>
 Uses this repository's Sirit and the actual self-test builder/native-emitter setup.
 """
 import argparse

@@ -1,6 +1,6 @@
 """Exercise the actual fence allocators across ordered, dump/legacy and queued paths; no GPU/game.
 
-python nx2/test_timeline_modes.py [--cxx clang++]
+python tests/test_timeline_modes.py [--cxx clang++]
 """
 import argparse
 from pathlib import Path

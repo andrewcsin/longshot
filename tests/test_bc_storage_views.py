@@ -1,6 +1,6 @@
 """Create BC/raw views using the actual image flags and make_view; Windows Vulkan device required.
 
-python nx2/test_bc_storage_views.py --headers <Vulkan-Headers/include> [--cxx clang++]
+python tests/test_bc_storage_views.py --headers <Vulkan-Headers/include> [--cxx clang++]
 Enable the Khronos validation layer through VK_LAYER_PATH/VK_INSTANCE_LAYERS.
 No game data, shader, or image contents are used; this checks creation, not storage-write fidelity.
 """

@@ -1,6 +1,6 @@
 """Check actual vertex runtime setup and Eden's fixed-size emitter; no game/GPU required.
 
-python nx2/test_default_point_size.py --headers <SPIRV-Headers/include> [--cxx clang++] [--spirv-val spirv-val]
+python tests/test_default_point_size.py --headers <SPIRV-Headers/include> [--cxx clang++] [--spirv-val spirv-val]
 """
 import argparse
 from pathlib import Path

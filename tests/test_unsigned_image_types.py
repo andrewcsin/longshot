@@ -1,6 +1,6 @@
-"""Validate real texture-pass depth sampling without game files or a GPU.
+"""Validate real texture-pass unsigned image types without game files or a GPU.
 
-python nx2/test_depth_sample_types.py --headers <SPIRV-Headers/include> --spirv-val spirv-val [--cxx clang++]
+python tests/test_unsigned_image_types.py --headers <SPIRV-Headers/include> --spirv-val spirv-val [--cxx clang++]
 Builds the same Eden IR/SPIR-V and Sirit sources as the renderer, with its compatibility headers.
 """
 # SPDX-License-Identifier: GPL-3.0-or-later
@@ -49,21 +49,30 @@ def main():
               ROOT / 'gpu/third_party/suyu', vk / 'sirit/include', vk / 'sirit/src', args.headers)]
     work = ROOT / 'work'
     work.mkdir(exist_ok=True)
-    with tempfile.TemporaryDirectory(prefix='depth-types-', dir=work) as temp:
+    with tempfile.TemporaryDirectory(prefix='unsigned-image-types-', dir=work) as temp:
         folder = Path(temp).resolve()
         exe = folder / 'fixture.exe'
-        build_fixture(args.cxx, flags, [ROOT / 'tests/depth_sample_types_ir.cpp', *sources], exe)
+        build_fixture(args.cxx, flags, [ROOT / 'tests/unsigned_image_types_ir.cpp', *sources], exe)
         emitted = subprocess.run([str(exe), str(folder)], check=True, capture_output=True, text=True)
-        print(emitted.stdout, end='')
-        for shape in ('2d', 'array'):
-            floating, integer = (folder / f'{shape}-{kind}.spv' for kind in ('float', 'integer'))
+        print(emitted.stderr, end='')
+        cases = ('r32-read', 'r32-write', 'buffer-r32-write', 'atomic-r32-add',
+                 'atomic-r32-smin', 'typeless-read', 'typeless-write')
+        for case in cases:
+            floating, integer = (folder / f'{case}-{kind}.spv' for kind in ('float', 'int'))
             for module in (floating, integer):
                 subprocess.run([args.spirv_val, '--target-env', 'vulkan1.3', str(module)], check=True)
-            assert floating.read_bytes() == integer.read_bytes(), f'{shape}: irrelevant integer answer changed depth SPIR-V'
-        lines = emitted.stdout.splitlines()
-        assert len(lines) == 4 and all(line.endswith('integer-queries=0') for line in lines), emitted.stdout
-    print('PASS: 2D/2D-array depth sampling ignores integer-format answers; all four modules validate')
+            if not case.startswith('typeless-'):
+                assert floating.read_bytes() == integer.read_bytes(), f'{case}: unsigned format depends on Env answer'
+        counts = dict(line.split(' questions=') for line in emitted.stderr.splitlines())
+        assert len(counts) == 14, emitted.stderr
+        for case in cases:
+            for kind in ('float', 'int'):
+                expected = '1' if case.startswith('typeless-') else '0'
+                assert counts[f'{case}-{kind}'] == expected, emitted.stderr
+    print('PASS: explicit unsigned image types ignore Env answers; Typeless queries retained; 14 modules validate')
+
 
 
 if __name__ == '__main__':
     main()
+

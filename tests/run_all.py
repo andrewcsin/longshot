@@ -1,4 +1,4 @@
-"""Every game-free check in one run: each tests/test_*.py and nx2/test_*.py in its own process, the C++ unit tests under
+"""Every game-free check in one run: each tests/test_*.py in its own process, the C++ unit tests under
 gpu/vk/tests and a byte-compile of every tracked Python file. All of them run even when one fails; the failures are
 printed whole at the end, with a table of every check (slowest first), also to $GITHUB_STEP_SUMMARY when it is set.
 Exits 1 when anything failed. On Linux a check that ends or times out takes every process it started with it.
@@ -90,7 +90,7 @@ def which(*names):
 
 
 def header_dir(env, cpm_name, probe):
-    """A headers folder: the environment variable, else the CPM cache nx2/build.py reads (RX_CPM, build-linux/deps/cpm)"""
+    """A headers folder: the environment variable, else the CPM cache the build reads (RX_CPM, build-linux/deps/cpm)"""
     if os.environ.get(env):
         return os.environ[env]
     for cpm in (os.environ.get("RX_CPM"), os.path.join(ROOT, "build-linux", "deps", "cpm")):
@@ -118,8 +118,8 @@ def dav1d_prefix():
 
 
 def bundled_mingw():
-    """(windows) The clone's llvm-mingw folder as LONGSHOT_MINGW for every check, as nx2/make_game.py's bundled_mingw() gives
-    it to the build (CONTRIBUTING.md: the variable, or that folder). Without it a check that builds with
+    """(windows) The clone's llvm-mingw folder as LONGSHOT_MINGW for every check, as the builder gives it
+    to the build (CONTRIBUTING.md: the variable, or that folder). Without it a check that builds with
     toolchain.native_target() asks that folder's clang, found on PATH, for the MSVC target: "'algorithm' file not found".
     LONGSHOT_MINGW set already wins; LONGSHOT_MSVC=1 (the Visual Studio route) and a folder without its clang leave it unset"""
     if not WINDOWS or os.environ.get("LONGSHOT_MINGW") or os.environ.get("LONGSHOT_MSVC") == "1":
@@ -615,7 +615,7 @@ def main():
     tools = find_tools()
 
     checks = []
-    tests = sorted(d + "/" + f for d in ("tests", "nx2") for f in os.listdir(os.path.join(ROOT, d))
+    tests = sorted("tests/" + f for f in os.listdir(os.path.join(ROOT, "tests"))
                    if f.startswith("test_") and f.endswith(".py"))
     stale = stale_tables()
     if stale:

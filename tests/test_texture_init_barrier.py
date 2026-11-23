@@ -1,6 +1,6 @@
 """Execute create()'s image initialization with Vulkan command spies; no GPU/loader.
 Covers Segmentree's initialization dependency fix in PR #228.
-Run in a compiler environment: python -I -B nx2/test_texture_init_barrier.py --cxx clang++ --headers path/to/include
+Run in a compiler environment: python -I -B tests/test_texture_init_barrier.py --cxx clang++ --headers path/to/include
 """
 import argparse
 from pathlib import Path

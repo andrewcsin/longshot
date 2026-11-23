@@ -1,5 +1,5 @@
 """Check the actual first-task setup creates its required 64-bit address type.
-python nx2/test_mesh_first_types.py --headers <SPIRV-Headers/include> [--cxx clang++]
+python tests/test_mesh_first_types.py --headers <SPIRV-Headers/include> [--cxx clang++]
 No GPU or game files needed; tests setup/type prerequisites, not full task execution.
 """
 import argparse

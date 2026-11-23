@@ -17,7 +17,7 @@ launcher's side (nx2/perf_report.py):
   - at most 48 wait: the oldest past that go unsent;
   - each one the relay took is kept as sent in perf_sent/ (the 48 sent last), for a tester to read; off deletes those too,
     and none is kept once the tick is off; a copy that can't be kept doesn't stop the sending;
-  - the relay's address is perf_reports in nx2/addresses.ini (none in the code);
+  - the relay's address is perf_reports in assets/addresses.ini (none in the code);
   - the summary's map before the first one: "Preparing shaders", then "Title and intro".
 
 python -I -B tests/test_perf_report.py [--cxx g++]

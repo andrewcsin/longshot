@@ -1,11 +1,11 @@
-"""The addresses Longshot's tools send to, from nx2/addresses.ini: kept out of the code, to edit in one place.
+"""The addresses Longshot's tools send to, from assets/addresses.ini: kept out of the code, to edit in one place.
 
     address("perf_reports")   -> "https://data-services.magicbean.dev/telemetry/perf", or "" when it isn't set
 """
 import configparser
 import os
 
-ADDRESSES = os.path.join(os.path.dirname(os.path.abspath(__file__)), "addresses.ini")
+ADDRESSES = os.path.join(os.path.dirname(os.path.dirname(os.path.abspath(__file__))), "assets", "addresses.ini")
 
 
 def address(key, path=ADDRESSES):

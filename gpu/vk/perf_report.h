@@ -327,7 +327,7 @@ inline std::string kernel_of(const std::string& os_text) {
     return "";
 }
 
-/// The relay's address in a game folder's longshot_version.txt stamp (nx2/make_game.py writes it from nx2/addresses.ini):
+/// The relay's address in a game folder's longshot_version.txt stamp (longshot-build writes it from assets/addresses.ini):
 /// only an https:// address on a line of its own, like the crash helper's stamp reader. False when there is no such key
 inline bool stamp_address(const std::string& stamp, const std::string& key, std::string& out) {
     const std::string prefix = key + "=";

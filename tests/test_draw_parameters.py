@@ -1,6 +1,6 @@
 """Validate the actual DrawParameters capability block across input/profile combinations; no game or GPU.
 
-python nx2/test_draw_parameters.py --headers <SPIRV-Headers/include> [--cxx clang++] [--spirv-val spirv-val]
+python tests/test_draw_parameters.py --headers <SPIRV-Headers/include> [--cxx clang++] [--spirv-val spirv-val]
 """
 import argparse
 from pathlib import Path

@@ -3,8 +3,10 @@
 //!
 //! game/DESIGN.md says what this crate owns and how it fits with the others ("The script engine", "Threads").
 //!
-//! - [`engine`]: the [`Engine`](engine::Engine) and [`Runtime`](engine::Runtime) traits, the boundary between the API
-//!   and an interpreter;
+//! - [`engine`]: the [`Engine`] and [`Runtime`] traits, the boundary between the API and an interpreter;
+//! - [`runtime`]: QuickJS-ng's runtime of one mod, its budgets and faults ([`QuickJs`], [`QjsRuntime`]);
+//! - `bind`: the adapter between a script and the API's generated tables (values, calls, events, filters, promises,
+//!   the prelude); [`modules`]: what a script imports; [`natives`]: the native parts of Longshot's own JavaScript;
 //! - [`limits`], [`budget`], [`error`]: every limit of the sandbox, the accounting of budgets and faults, the errors;
 //! - [`watchdog`]: the one thread that has a runtime whose call is past its budget look at its deadline;
 //! - [`heap`]: a mod's heap counter, which its interpreter and its workers' charge;
@@ -13,14 +15,23 @@
 //!   layer; the only module with `unsafe`, each block with its `SAFETY:` line. The allow is on that module alone, so the
 //!   compiler holds every other module to the workspace's `unsafe_code = "deny"`.
 
+pub(crate) mod bind;
 pub mod budget;
 pub mod engine;
 pub mod error;
 pub mod files;
 pub mod heap;
 pub mod limits;
+pub mod modules;
+pub mod natives;
 #[allow(unsafe_code)]
 pub(crate) mod qjs;
+pub mod runtime;
+pub(crate) mod testing;
+pub mod ts;
 pub mod watchdog;
+pub(crate) mod worker;
 
 pub use engine::{Deadline, Engine, EngineError, Fault, FaultKind, HeapStats, InterruptHandle, Limits, Runtime, RuntimeHost};
+pub use natives::{NativeGroup, NativeSpec};
+pub use runtime::{HostHooks, InspectNumbers, ModStats, NoHooks, QjsRuntime, QuickJs};

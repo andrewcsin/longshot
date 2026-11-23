@@ -1,0 +1,1295 @@
+//! The adapter between QuickJS-ng and the mod API (Modding API spec 7.1): the API's objects built on a mod's context
+//! from the generated tables (one object a namespace; the modules a script imports are made from them: there is no
+//! global), every value converted to the API's value model and back ([`values`]), the calls of the generated thunks
+//! with what they ask of the engine ([`api::call::CallHost`]: the call's promise, a callback called now or kept), the
+//! events and their subscriptions, the filters' drafts, the promises' settling, and the prelude that takes the language
+//! cuts of spec 7.2 and 12.3 before a mod's code runs.
+//!
+//! It does what the fake game does (mod-tools' `prelude.js` and `fake-game.js`), so a mod behaves the same in both: the
+//! same exports on the same modules, the same order of checks (where it runs, the permission, the feature, then the
+//! arguments: the generated thunks do them), errors that are the mod's own instances of the API's classes, a fresh
+//! payload object for each listener, the state records frozen and the same within a frame, log parts shown as the fake
+//! game shows them (one `display` function, in the prelude).
+
+pub(crate) mod tables;
+pub(crate) mod values;
+
+use api::call::{CallCx, CallHost, Promise};
+use api::error::{ApiError, ApiResult, ErrorClass};
+use api::value::{Handle, Json};
+use api::{CallbackId, Context as Place, Value};
+use host_sys::time::now_ns;
+
+use crate::error::{EngineError, FaultKind};
+use crate::limits::{ARGS, CALLBACK_NS, DESCRIBE_NS, KEYED, PROMISES, SUBSCRIPTIONS};
+use crate::qjs::sys::{JS_PROP_C_W_E, JS_PROP_ENUMERABLE};
+use crate::qjs::{Atom, JsResult, Thrown, Val};
+use crate::runtime::{Interrupt, ModState, Shared};
+use tables::{Tables, Thunk};
+use values::Arg;
+
+/// The prelude's source (bindings.c's `prelude_src`, unchanged).
+const PRELUDE: &str = include_str!("prelude.js");
+
+/// What a subscription's slot is for.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) enum SubKind {
+    /// An event's listener (its index in the tables).
+    Event(usize),
+    /// A filter's (its index).
+    Filter(usize),
+    /// A callback argument the host keeps (a timer's).
+    Callback,
+}
+
+/// One slot of a mod's subscriptions.
+pub(crate) struct Sub {
+    pub kind: SubKind,
+    /// Its number, for `off()`: a callback's `CallbackId`.
+    pub id: u32,
+    /// The function; `None` once off: the slot is free for the next `on()`.
+    pub func: Option<Val>,
+    /// The round of the events it was made in (it waits for the next).
+    pub round: u64,
+    /// A filter's that took its claim: given back with `off()`.
+    pub exclusive: bool,
+    /// An event of one handle: only that handle's fire reaches it.
+    pub handle: Option<Handle>,
+    /// A filtered event's filter: each field it gives must equal the payload's.
+    pub matcher: Option<Value>,
+}
+
+/// A promise of an asynchronous call, until the host settles it.
+pub(crate) struct Pending {
+    pub id: u64,
+    pub resolve: Val,
+    pub reject: Val,
+}
+
+/// What the running API call holds (put back after a nested one).
+#[derive(Default)]
+pub(crate) struct CallFrame {
+    /// Its promise, made by `CallHost::promise`.
+    pub promise: Option<(Val, u64)>,
+    /// Why its promise could not be made (the limit, out of memory): the call throws it.
+    pub promise_refused: Option<String>,
+    /// Its callback argument, kept as a slot while it runs.
+    pub callback: Option<u32>,
+    /// The callback asked to be kept past the call.
+    pub kept: bool,
+    /// The exception of a callback the service called now (`call_now`): thrown again by the call.
+    pub threw: Option<Val>,
+}
+
+/// The adapter's state of one runtime.
+#[derive(Default)]
+pub(crate) struct BindState {
+    /// The API's objects, by namespace.
+    pub ns: Vec<Val>,
+    /// Each handle type's prototype: its methods.
+    pub handle_proto: Vec<Val>,
+    /// `Symbol.dispose`'s atom.
+    pub dispose: Option<Atom>,
+    /// The results of the functions kept for the frame: the frame they were made in.
+    pub cache: Vec<Option<(u64, Val)>>,
+    /// The results a service numbered this frame (`CallCx::result_key`), round robin.
+    pub keyed: Vec<Option<(u64, u64, Val)>>,
+    pub next_keyed: usize,
+    /// The subscriptions, in the order they were made.
+    pub subs: Vec<Sub>,
+    pub live: usize,
+    pub next_sub: u32,
+    /// The API's promises not settled yet.
+    pub promises: Vec<Pending>,
+    /// The running call's.
+    pub call: CallFrame,
+    /// The running filter's draft's `cancel()` was called; the running draft's number.
+    pub filter_cancel: bool,
+    pub filter_draft: u32,
+    /// The modules the host ships as JavaScript, made at the first import of each group.
+    pub js_groups: Vec<(&'static str, Val)>,
+    /// The function the together source gave `native.onDeliver`.
+    pub deliver: Option<Val>,
+}
+
+impl BindState {
+    /// Live subscriptions, callbacks included.
+    pub fn live_subs(&self) -> usize {
+        self.live
+    }
+
+    /// Every value given back (the runtime's end); the promises never settled stay pending.
+    pub fn release(self, _shared: &Shared) {
+        drop(self);
+    }
+}
+
+// ---- errors: instances of the mod's own classes (the prelude's)
+
+/// An instance of the API's class `class` in this runtime (the prelude's `makeError`), with its fields; before the
+/// prelude has run (no mod code can see it), a plain `Error`.
+pub(crate) fn make_error(m: &ModState, class: ErrorClass, message: &str, fields: &[Option<String>]) -> JsResult<Val> {
+    let cx = &m.cx;
+    let maker = m.make_error.borrow().clone();
+    if let Some(f) = maker {
+        let mut args = vec![cx.string(class.name())?, cx.string(message)?];
+        for i in 0..2 {
+            args.push(match fields.get(i).and_then(Option::as_ref) {
+                Some(s) => cx.string(s)?,
+                None => cx.undefined(),
+            });
+        }
+        return cx.call(&f, &cx.undefined(), &args);
+    }
+    let e = cx.new_error()?;
+    let flags = crate::qjs::sys::JS_PROP_WRITABLE | crate::qjs::sys::JS_PROP_CONFIGURABLE;
+    cx.define(&e, "message", cx.string(message)?, flags)?;
+    cx.define(&e, "name", cx.string(class.name())?, flags)?;
+    Ok(e)
+}
+
+/// The same, thrown.
+pub(crate) fn throw_error(m: &ModState, class: ErrorClass, message: &str, fields: &[Option<String>]) -> Thrown {
+    match make_error(m, class, message, fields) {
+        Ok(e) => m.cx.throw(e),
+        Err(Thrown) => Thrown, // (out of memory, or out of time: that exception stands)
+    }
+}
+
+/// The error of a call the API refused, as the C adapter worded it: `what` names the call ("longshot/game
+/// flags.get()").
+pub(crate) fn throw_api(m: &ModState, what: &str, e: &ApiError) -> Thrown {
+    let f0 = e.fields[0].clone();
+    match e.class {
+        ErrorClass::Permission => {
+            if let Some(p) = f0.as_deref().filter(|p| e.message == ApiError::permission(p).message) {
+                let msg = format!(
+                    "{what} needs the permission \"{p}\": the mod's mod.json must ask for it in \"permissions\", and the \
+                     player must grant it"
+                );
+                return throw_error(m, e.class, &msg, &[Some(p.to_string())]);
+            }
+            throw_error(m, e.class, &format!("{what}: {}", e.message), &e.fields)
+        }
+        ErrorClass::NotAvailable => {
+            if let Some(f) = f0.as_deref().filter(|f| e.message == ApiError::not_available(f).message) {
+                let msg = format!("{what}: this game build has no \"{f}\" (has() says false)");
+                return throw_error(m, e.class, &msg, &[Some(f.to_string())]);
+            }
+            throw_error(m, e.class, &format!("{what}: {}", e.message), &e.fields)
+        }
+        ErrorClass::Context => throw_error(m, e.class, &format!("{what} cannot be called from here"), &[]),
+        ErrorClass::Limit if e.message.is_empty() => {
+            throw_error(m, e.class, &format!("{what}: a limit of the sandbox was hit (spec 12.6)"), &[])
+        }
+        ErrorClass::Host => throw_error(
+            m,
+            ErrorClass::Host,
+            &format!(
+                "{what}: Longshot broke its own promise{}{} (a bug in Longshot, worth reporting)",
+                if e.message.is_empty() { "" } else { ": " },
+                e.message
+            ),
+            &[],
+        ),
+        _ => throw_error(m, e.class, &format!("{what}: {}", e.message), &e.fields),
+    }
+}
+
+// ---- the checks every subscribe makes, in the thunks' order: where it runs, the permission and the feature
+
+fn granted(m: &ModState, p: Option<api::bindings::Permission>) -> bool {
+    let Some(p) = p else { return true };
+    m.shared.services.take(|s| s.is_some_and(|s| s.granted(&m.id, p)))
+}
+
+fn has(m: &ModState, f: Option<api::bindings::Feature>) -> bool {
+    let Some(f) = f else { return true };
+    m.shared.services.take(|s| s.is_some_and(|s| s.has(f)))
+}
+
+fn sub_enter(
+    m: &ModState,
+    what: &str,
+    permission: Option<api::bindings::Permission>,
+    feature: Option<api::bindings::Feature>,
+) -> JsResult<()> {
+    if m.place != Place::Mod {
+        return Err(throw_error(m, ErrorClass::Context, &format!("{what} cannot be called from here"), &[]));
+    }
+    if let Some(p) = permission.filter(|_| !granted(m, permission)) {
+        let name = p.name();
+        let msg = format!(
+            "{what} needs the permission \"{name}\": the mod's mod.json must ask for it in \"permissions\", and the \
+             player must grant it"
+        );
+        return Err(throw_error(m, ErrorClass::Permission, &msg, &[Some(name.to_string())]));
+    }
+    if let Some(f) = feature.filter(|_| !has(m, feature)) {
+        let name = f.name();
+        let msg = format!("{what}: this game build has no \"{name}\" (has() says false)");
+        return Err(throw_error(m, ErrorClass::NotAvailable, &msg, &[Some(name.to_string())]));
+    }
+    Ok(())
+}
+
+// ---- subscriptions
+
+/// A slot for `sub` (its function duplicated, its id and round set): its id and slot, or the script's exception
+/// (`LimitError` past 1024 slots). A free slot (one taken off) first, else a new one: the slots stored are bounded.
+pub(crate) fn sub_take(m: &ModState, mut sub: Sub, what: &str) -> JsResult<(u32, usize)> {
+    let mut b = m.bind.borrow_mut();
+    let slot = b.subs.iter().position(|s| s.func.is_none()).unwrap_or(b.subs.len());
+    if slot == b.subs.len() && b.subs.len() >= SUBSCRIPTIONS {
+        drop(b);
+        let msg = format!("{what}: a mod may have {SUBSCRIPTIONS} subscriptions and callbacks at once");
+        return Err(throw_error(m, ErrorClass::Limit, &msg, &[]));
+    }
+    // an id from 1 to 2^31 - 1 that no live subscription has (so a stale off() never takes another one off)
+    let id = loop {
+        b.next_sub = b.next_sub.wrapping_add(1);
+        let id = b.next_sub & 0x7fff_ffff;
+        if id != 0 && !b.subs.iter().any(|s| s.func.is_some() && s.id == id) {
+            break id;
+        }
+    };
+    sub.id = id;
+    sub.round = m.shared.fire_round.get();
+    if slot == b.subs.len() {
+        b.subs.push(sub);
+    } else {
+        b.subs[slot] = sub;
+    }
+    b.live += 1;
+    Ok((id, slot))
+}
+
+fn plain_sub(kind: SubKind, f: &Val) -> Sub {
+    Sub { kind, id: 0, func: Some(f.clone()), round: 0, exclusive: false, handle: None, matcher: None }
+}
+
+/// A slot let go (its id no longer live); a filter's claim given back.
+pub(crate) fn slot_free(m: &ModState, id: u32) {
+    let claim = {
+        let mut b = m.bind.borrow_mut();
+        let Some(s) = b.subs.iter_mut().find(|s| s.id == id && s.func.is_some()) else { return };
+        s.func = None;
+        s.matcher = None;
+        let claim = if s.exclusive {
+            match s.kind {
+                SubKind::Filter(f) => m.shared.tables.filters.get(f).and_then(|f| f.claim),
+                _ => None,
+            }
+        } else {
+            None
+        };
+        s.exclusive = false;
+        b.live -= 1;
+        claim
+    };
+    if let Some(c) = claim {
+        m.shared.hooks.claim_release(&m.id, c);
+    }
+}
+
+/// The function of a live callback, `None` when it is gone (or the mod stopped).
+pub(crate) fn callback_fn(m: &ModState, cb: u32) -> Option<Val> {
+    if m.stopped.get() {
+        return None;
+    }
+    let b = m.bind.borrow();
+    b.subs.iter().find(|s| s.id == cb && s.kind == SubKind::Callback).and_then(|s| s.func.clone())
+}
+
+/// Whether the callback is still kept.
+pub(crate) fn callback_live(m: &ModState, cb: u32) -> bool {
+    callback_fn(m, cb).is_some()
+}
+
+/// A kept callback called now with `args`, under the callback budget: `true` when it was called (whatever it did: a
+/// throw is a fault), `false` when it is gone.
+pub(crate) fn callback_fire(m: &ModState, cb: u32, args: &[Value], at: &str) -> bool {
+    let Some(f) = callback_fn(m, cb) else { return false };
+    m.cx.update_stack_top();
+    let mut js = Vec::with_capacity(args.len());
+    for a in args {
+        match values::to_js(m, a, false) {
+            Ok(v) => js.push(v),
+            Err(Thrown) => {
+                m.cx.clear_exception();
+                m.fault(FaultKind::Host, at, "its arguments could not be made: out of memory");
+                return true;
+            }
+        }
+    }
+    m.call(&f, &js, at, CALLBACK_NS);
+    true
+}
+
+/// The Subscription of a slot: a frozen object whose `off()` and `[Symbol.dispose]` are one function.
+fn subscription(m: &ModState, id: u32, slot: usize) -> JsResult<Val> {
+    let cx = &m.cx;
+    let w = m.weak();
+    let off = cx.new_function("off", 0, move |cx, _this, _args| {
+        if let Some(m) = w.upgrade() {
+            let live = m.bind.borrow().subs.get(slot).is_some_and(|s| s.id == id && s.func.is_some());
+            if live {
+                slot_free(&m, id);
+            }
+        }
+        Ok(cx.undefined())
+    })?;
+    let sub = cx.new_object()?;
+    cx.define(&sub, "off", off.clone(), JS_PROP_ENUMERABLE)?;
+    let dispose = m.bind.borrow().dispose.clone();
+    if let Some(d) = dispose {
+        cx.define_atom(&sub, &d, off, 0)?;
+    }
+    cx.freeze(&sub)?;
+    Ok(sub)
+}
+
+fn subscribe(m: &ModState, what: &str, sub: Sub) -> JsResult<Val> {
+    let (id, slot) = sub_take(m, sub, what)?;
+    match subscription(m, id, slot) {
+        Ok(v) => Ok(v),
+        Err(Thrown) => {
+            slot_free(m, id);
+            Err(Thrown)
+        }
+    }
+}
+
+/// An event's options (SubscribeOptions): none yet, so an object with no field of its own, or nothing.
+fn no_options(m: &ModState, what: &str, args: &[Val]) -> JsResult<()> {
+    let cx = &m.cx;
+    if args.is_empty() || !cx.is_function(&args[0]) {
+        return Err(throw_error(m, ErrorClass::Argument, &format!("{what} needs a function as its first argument"), &[]));
+    }
+    if args.len() > 2 {
+        let msg = format!("{what} takes a listener and its options, given {} arguments", args.len());
+        return Err(throw_error(m, ErrorClass::Argument, &msg, &[]));
+    }
+    if args.len() == 2 && !cx.is_undefined(&args[1]) {
+        if !cx.is_object(&args[1]) || cx.is_function(&args[1]) {
+            let msg = format!("{what}: its options are an object (SubscribeOptions)");
+            return Err(throw_error(m, ErrorClass::Argument, &msg, &[]));
+        }
+        let keys = cx.own_keys(&args[1])?;
+        if let Some(k) = keys.first() {
+            let first = k.name.clone().unwrap_or_else(|_| "?".into());
+            let msg = format!("{what}: its options have no field \"{first}\" in API {}", m.shared.tables.version);
+            return Err(throw_error(m, ErrorClass::Argument, &msg, &[]));
+        }
+    }
+    Ok(())
+}
+
+/// Whether a payload is one the filter takes: each field the filter gives equals the payload's, and a payload without
+/// that field (an optional one absent) never matches it.
+pub(crate) fn filter_takes(matcher: Option<&Value>, payload: &Value) -> bool {
+    let Some(Value::Record(fields)) = matcher else { return true };
+    fields.iter().filter(|(_, v)| *v != Value::Null).all(|(name, v)| match payload.field(name) {
+        None | Some(Value::Null) => false,
+        Some(p) => match (p, v) {
+            (Value::Int(a), Value::Number(b)) | (Value::Number(b), Value::Int(a)) => (*a as f64) == *b,
+            _ => p == v,
+        },
+    })
+}
+
+/// An event's `on(listener, options)`.
+fn api_on(m: &ModState, ei: usize, args: &[Val]) -> JsResult<Val> {
+    let t = m.shared.tables;
+    let cx = &m.cx;
+    let ev = &t.events[ei];
+    let what = t.member_what(ev.ns, ev.name, ".on()");
+    sub_enter(m, &what, ev.permission, ev.feature)?;
+    // a filtered event's filter (its record, checked as an argument is), or the options (SubscribeOptions)
+    let mut matcher = None;
+    let filtered = ev.filter.as_ref();
+    if let Some(fl) = filtered.filter(|_| args.len() == 2 && !cx.is_undefined(&args[1])) {
+        if !cx.is_function(&args[0]) {
+            let msg = format!("{what} needs a function as its first argument");
+            return Err(throw_error(m, ErrorClass::Argument, &msg, &[]));
+        }
+        let refused = |why: String| throw_error(m, ErrorClass::Argument, &format!("{what}: its filter ({}) {why}", fl.name), &[]);
+        let rec = match values::to_fields(m, &args[1])? {
+            Arg::Ok(v) => v,
+            Arg::Refused(why) => return Err(refused(why)),
+        };
+        let parsed = match fl.parse {
+            Some(p) => p(&rec).map_err(|e| refused(e.message))?,
+            None => rec,
+        };
+        matcher = Some(parsed);
+    } else if let Some(fl) = filtered.filter(|f| f.required) {
+        // (a watched event: what the listener is to be told of, named)
+        if args.is_empty() || !cx.is_function(&args[0]) {
+            let msg = format!("{what} needs a function as its first argument");
+            return Err(throw_error(m, ErrorClass::Argument, &msg, &[]));
+        }
+        let msg = format!("{what} needs its filter ({}) as its second argument", fl.name);
+        return Err(throw_error(m, ErrorClass::Argument, &msg, &[]));
+    } else {
+        no_options(m, &what, args)?;
+    }
+    if let Some(fl) = filtered.filter(|f| f.required) {
+        let given = matches!(&matcher, Some(Value::Record(f)) if f.iter().any(|(_, v)| *v != Value::Null));
+        if !given {
+            let msg = format!("{what}: its filter ({}) names nothing: give one of its fields", fl.name);
+            return Err(throw_error(m, ErrorClass::Argument, &msg, &[]));
+        }
+        // (the service's own refusal: a name too long, one this build's flags lack, one flag more than it watches)
+        let refused = m.shared.services.take(|s| match (s, &matcher) {
+            (Some(s), Some(f)) => m.shared.hooks.watch_refused(s, &m.id, ei, f).err(),
+            _ => None,
+        });
+        if let Some(e) = refused {
+            return Err(throw_api(m, &what, &e));
+        }
+    }
+    let mut sub = plain_sub(SubKind::Event(ei), &args[0]);
+    sub.matcher = matcher;
+    subscribe(m, &what, sub)
+}
+
+/// A handle's event's `on(listener, options)`: only that handle's fire reaches it.
+fn api_on_handle(m: &ModState, ei: usize, h: Handle, args: &[Val]) -> JsResult<Val> {
+    let t = m.shared.tables;
+    let ev = &t.events[ei];
+    let owner = ev.handle.and_then(|i| t.handles.get(i)).map_or("?", |d| d.name);
+    let what = format!("{owner}.{}.on()", ev.name);
+    sub_enter(m, &what, ev.permission, ev.feature)?;
+    no_options(m, &what, args)?;
+    let mut sub = plain_sub(SubKind::Event(ei), &args[0]);
+    sub.handle = Some(h);
+    subscribe(m, &what, sub)
+}
+
+/// A filter's subscribe, `name(filter, options?)`: `exclusive` takes the filter's claim, refused with `ClaimError` when
+/// another mod holds or declares it.
+fn api_filter(m: &ModState, fi: usize, args: &[Val]) -> JsResult<Val> {
+    let t = m.shared.tables;
+    let cx = &m.cx;
+    let f = &t.filters[fi];
+    let what = t.member_what(Some(f.ns), f.name, "()");
+    sub_enter(m, &what, f.permission, f.feature)?;
+    let arg_err = |msg: String| throw_error(m, ErrorClass::Argument, &msg, &[]);
+    if args.is_empty() || !cx.is_function(&args[0]) {
+        return Err(arg_err(format!("{what} needs a function as its first argument")));
+    }
+    if args.len() > 2 {
+        return Err(arg_err(format!("{what} takes a filter and its options, given {} arguments", args.len())));
+    }
+    let mut exclusive = false;
+    if args.len() == 2 && !cx.is_undefined(&args[1]) {
+        if !cx.is_object(&args[1]) || cx.is_function(&args[1]) || cx.is_array(&args[1]) {
+            return Err(arg_err(format!("{what}: its options are an object (FilterOptions)")));
+        }
+        for k in cx.own_keys(&args[1])? {
+            let v = cx.get_atom(&args[1], &k.atom)?;
+            match k.name.as_deref() {
+                Ok("exclusive") if cx.is_bool(&v) => exclusive = cx.to_bool(&v)?,
+                Ok("exclusive") if cx.is_undefined(&v) => {}
+                Ok("exclusive") => return Err(arg_err(format!("{what}: its options' exclusive is a boolean"))),
+                other => {
+                    let key = other.unwrap_or("?");
+                    return Err(arg_err(format!("{what}: its options have no field \"{key}\" in API {}", t.version)));
+                }
+            }
+        }
+    }
+    if exclusive && f.claim.is_none() {
+        return Err(arg_err(format!("{what}: no filter here may be exclusive")));
+    }
+    if let Some(claim) = f.claim.filter(|_| exclusive) {
+        if let Err(holder) = m.shared.hooks.claim_take(&m.id, claim) {
+            let msg = format!("{what}: the claim \"{claim}\" is {holder}'s: another mod's filter takes the controller");
+            return Err(throw_error(m, ErrorClass::Claim, &msg, &[Some(claim.to_string()), Some(holder)]));
+        }
+    }
+    let mut sub = plain_sub(SubKind::Filter(fi), &args[0]);
+    sub.exclusive = exclusive;
+    let r = subscribe(m, &what, sub);
+    if r.is_err() && exclusive {
+        if let Some(c) = f.claim {
+            m.shared.hooks.claim_release(&m.id, c);
+        }
+    }
+    r
+}
+
+/// How many live subscriptions a filter has in this mod.
+pub(crate) fn filter_subscribed(m: &ModState, fi: usize) -> usize {
+    if m.stopped.get() {
+        return 0;
+    }
+    m.bind.borrow().subs.iter().filter(|s| s.kind == SubKind::Filter(fi) && s.func.is_some()).count()
+}
+
+// ---- firing
+
+/// The listener's name in a fault: "Action.pressed listener", or the namespace's event's.
+pub(crate) fn listener_where(t: &Tables, ei: usize) -> String {
+    let ev = &t.events[ei];
+    match ev.handle {
+        Some(h) => format!("{}.{} listener", t.handles.get(h).map_or("?", |d| d.name), ev.name),
+        None => t.member_what(ev.ns, ev.name, " listener"),
+    }
+}
+
+/// One mod's subscribers of the event (of the one handle, when given), in the order it subscribed, each with its own
+/// copy of the payload and its own budget. A listener added during the round waits for the next; one taken off is not
+/// called.
+pub(crate) fn fire_mod(m: &ModState, ei: usize, handle: Option<Handle>, payload: &Value, round: u64, at: &str) {
+    let ev = &m.shared.tables.events[ei];
+    if m.stopped.get() || !granted(m, ev.permission) {
+        return;
+    }
+    let n = m.bind.borrow().subs.len();
+    for i in 0..n {
+        if m.stopped.get() {
+            break;
+        }
+        let f = {
+            let b = m.bind.borrow();
+            let Some(s) = b.subs.get(i) else { break };
+            if s.kind != SubKind::Event(ei) || s.round == round {
+                continue;
+            }
+            if let Some(h) = handle {
+                if s.handle.is_none_or(|sh| sh.id != h.id || sh.generation != h.generation) {
+                    continue;
+                }
+            }
+            if !filter_takes(s.matcher.as_ref(), payload) {
+                continue;
+            }
+            match &s.func {
+                Some(f) => f.clone(), // (the slot may be taken off while it runs: the call holds its own)
+                None => continue,
+            }
+        };
+        m.cx.update_stack_top();
+        match values::to_js(m, payload, false) {
+            Ok(arg) => {
+                m.call(&f, &[arg], at, CALLBACK_NS);
+            }
+            Err(Thrown) => {
+                m.cx.clear_exception();
+                m.fault(FaultKind::Host, at, "its payload could not be made: out of memory");
+            }
+        }
+    }
+}
+
+/// The function the together source gave `native.onDeliver` called with `kind` and `args` (a worker's message, another
+/// mod's event): a throw is a fault of the mod's.
+pub(crate) fn deliver(m: &ModState, kind: &str, args: &[Val]) {
+    let Some(f) = m.bind.borrow().deliver.clone() else { return };
+    let Ok(k) = m.cx.string(kind) else {
+        m.cx.clear_exception();
+        return;
+    };
+    let mut all = vec![k];
+    all.extend(args.iter().cloned());
+    let at = if m.is_worker() { "a message" } else { "a delivery" };
+    m.call(&f, &all, at, if m.is_worker() { crate::limits::WORKER_CALL_NS } else { CALLBACK_NS });
+}
+
+// ---- filters: a draft of a record handed to each filter in turn, and read back
+
+fn seal_draft(m: &ModState, obj: &Val, readonly: &[&str]) -> JsResult<()> {
+    let cx = &m.cx;
+    for k in cx.own_keys(obj)? {
+        let Ok(name) = k.name else { continue };
+        let v = cx.get_atom(obj, &k.atom)?;
+        if readonly.contains(&name.as_str()) {
+            cx.define_atom(obj, &k.atom, v, JS_PROP_ENUMERABLE)?;
+        } else if cx.is_object(&v) && !cx.is_function(&v) {
+            seal_draft(m, &v, &[])?;
+        }
+    }
+    cx.seal(obj)
+}
+
+/// One filter run on the draft: `false` when it cancelled.
+pub(crate) fn run_filter(m: &ModState, fi: usize, f: &Val, draft: &mut Value, at: &str) -> bool {
+    let t = m.shared.tables;
+    let desc = &t.filters[fi];
+    let cx = &m.cx;
+    cx.update_stack_top();
+    let serial = {
+        let mut b = m.bind.borrow_mut();
+        b.filter_draft = b.filter_draft.wrapping_add(1).max(1);
+        b.filter_draft
+    };
+    let made = (|| -> JsResult<Val> {
+        let obj = values::to_js(m, draft, false)?;
+        let w = m.weak();
+        let cancel = cx.new_function("cancel", 0, move |cx, _, _| {
+            if let Some(m) = w.upgrade() {
+                let mut b = m.bind.borrow_mut();
+                if b.filter_draft == serial {
+                    b.filter_cancel = true;
+                }
+            }
+            Ok(cx.undefined())
+        })?;
+        cx.define(&obj, "cancel", cancel, 0)?;
+        seal_draft(m, &obj, desc.readonly)?;
+        Ok(obj)
+    })();
+    let obj = match made {
+        Ok(o) => o,
+        Err(Thrown) => {
+            cx.clear_exception();
+            m.fault(FaultKind::Host, at, "its draft could not be made: out of memory");
+            return true;
+        }
+    };
+    m.bind.borrow_mut().filter_cancel = false;
+    let ok = m.call(f, std::slice::from_ref(&obj), at, CALLBACK_NS);
+    let mut go_on = true;
+    if ok && m.bind.borrow().filter_cancel {
+        go_on = false;
+    } else if ok {
+        // (own data properties only, so no code of the mod's runs; a deadline of its own all the same)
+        let saved = m.deadline_in(DESCRIBE_NS);
+        let back = values::draft_back(cx, &obj, "");
+        m.deadline_restore(saved);
+        m.interrupted.set(Interrupt::No);
+        cx.clear_exception();
+        match back {
+            Ok(Ok(Value::Record(mut fields))) => {
+                // (the fixed fields as they were: a filter cannot change them)
+                if let Value::Record(orig) = &*draft {
+                    for (name, v) in &mut fields {
+                        if desc.readonly.contains(&name.as_str()) {
+                            if let Some((_, o)) = orig.iter().find(|(n, _)| n == name) {
+                                *v = o.clone();
+                            }
+                        }
+                    }
+                }
+                match (desc.check_draft)(&Value::Record(fields)) {
+                    Ok(v) => *draft = v,
+                    Err(e) => m.fault(FaultKind::Threw, at, &format!("its draft: {}", e.message)),
+                }
+            }
+            Ok(Ok(_)) => {}
+            Ok(Err(why)) => m.fault(FaultKind::Threw, at, &why),
+            Err(Thrown) => m.fault(FaultKind::Host, at, "its draft could not be read back"),
+        }
+    }
+    let mut b = m.bind.borrow_mut();
+    b.filter_cancel = false;
+    b.filter_draft = b.filter_draft.wrapping_add(1); // (this draft's cancel() is an old one's from now)
+    go_on
+}
+
+// ---- asynchronous calls: their promises, settled at the acquire phase
+
+/// A promise settled: its mod's continuation called with the value (or an instance of its own error class). `false`
+/// when this mod has no such promise.
+pub(crate) fn settle(m: &ModState, id: u64, result: &ApiResult<Value>) -> bool {
+    if m.stopped.get() {
+        return false;
+    }
+    let p = {
+        let mut b = m.bind.borrow_mut();
+        let Some(i) = b.promises.iter().position(|p| p.id == id) else { return false };
+        b.promises.remove(i)
+    };
+    m.cx.update_stack_top();
+    let arg = match result {
+        Ok(v) => values::to_js(m, v, false),
+        Err(e) => make_error(m, e.class, &e.message, &e.fields),
+    };
+    match arg {
+        Ok(a) => {
+            let f = if result.is_ok() { &p.resolve } else { &p.reject };
+            m.call(f, &[a], "a Promise's continuation", CALLBACK_NS);
+        }
+        Err(Thrown) => {
+            m.cx.clear_exception();
+            m.fault(FaultKind::Host, "a Promise's settlement", "its value could not be made: out of memory");
+        }
+    }
+    true
+}
+
+/// What the engine lends a thunk while it runs: the call's promise, its callback.
+struct CallHostImpl<'a> {
+    m: &'a ModState,
+}
+
+impl CallHost for CallHostImpl<'_> {
+    fn promise(&mut self) -> Promise {
+        let m = self.m;
+        let id = m.shared.promise_serial.get() + 1;
+        m.shared.promise_serial.set(id);
+        let p = m.shared.settlements.promise(id);
+        {
+            let mut b = m.bind.borrow_mut();
+            if b.call.promise.is_some() {
+                b.call.promise_refused = Some("the call made two Promises (a bug in Longshot)".into());
+                return p;
+            }
+            if b.promises.len() >= PROMISES {
+                b.call.promise_refused = Some(format!("a mod may have {PROMISES} of the API's Promises waiting at once"));
+                return p;
+            }
+        }
+        match m.cx.promise_capability() {
+            Ok((pv, resolve, reject)) => {
+                let mut b = m.bind.borrow_mut();
+                b.promises.push(Pending { id, resolve, reject });
+                b.call.promise = Some((pv, id));
+            }
+            Err(Thrown) => {
+                m.cx.clear_exception();
+                m.bind.borrow_mut().call.promise_refused = Some("out of memory".into());
+            }
+        }
+        p
+    }
+
+    fn call_now(&mut self, cb: CallbackId) -> ApiResult<Value> {
+        let m = self.m;
+        if m.bind.borrow().call.callback != Some(cb.0) {
+            return Err(ApiError::host("the callback is not this call's"));
+        }
+        let Some(f) = callback_fn(m, cb.0) else { return Err(ApiError::host("the callback is not this call's")) };
+        let cx = &m.cx;
+        // (inside the mod's call: under its budget and its deadline)
+        let threw = |m: &ModState| {
+            let e = m.cx.take_exception();
+            m.bind.borrow_mut().call.threw = Some(e);
+            ApiError::host("the callback threw")
+        };
+        let r = match cx.call(&f, &cx.undefined(), &[]) {
+            Ok(r) => r,
+            Err(Thrown) => return Err(threw(m)),
+        };
+        match values::json_of(m, &r, "the value", 0) {
+            Err(Thrown) => Err(threw(m)),
+            Ok(Err(why)) => {
+                Err(ApiError::argument(format!("the callback's result is not a value (reference.md#values): {why}")))
+            }
+            Ok(Ok(text)) => Ok(Value::Json(Json::parse(&text)?)),
+        }
+    }
+
+    fn keep(&mut self, cb: CallbackId) {
+        let mut b = self.m.bind.borrow_mut();
+        if b.call.callback == Some(cb.0) {
+            b.call.kept = true;
+        }
+    }
+
+    fn release(&mut self, cb: CallbackId) {
+        slot_free(self.m, cb.0);
+    }
+}
+
+/// A thunk run with the lent services and the main thread's token (none on a worker: its calls are made elsewhere):
+/// its result and the key its service gave it.
+fn run_thunk(m: &ModState, thunk: Thunk, vals: &[Value]) -> (ApiResult<Value>, u64) {
+    m.shared.services.take(|svc| {
+        let Some(svc) = svc else {
+            // (a callback a service calls now, inside its call: the API is that call's until it returns)
+            return (Err(ApiError::context("the API cannot be called from a callback the API is calling now")), 0);
+        };
+        let mut host = CallHostImpl { m };
+        m.shared.main.with(|main| {
+            let mut cx = match (main, m.place) {
+                (Some(main), Place::Mod) => CallCx::on_main(main, &m.id, &mut host),
+                (_, place) => CallCx::elsewhere(place, &m.id, &mut host),
+            };
+            let r = thunk(svc, &mut cx, vals);
+            (r, cx.result_key)
+        })
+    })
+}
+
+/// Whether an argument error is about a value given as bytes or a handle to a parameter that takes text (`log`'s
+/// parts), which the C offered again as its text.
+fn refused_bytes_or_handle(e: &ApiError) -> bool {
+    e.class == ErrorClass::Argument && (e.message.ends_with("not bytes") || e.message.ends_with("not a handle"))
+}
+
+/// One call of the API's function `fi`: a namespace's (no handle), or a handle's method (its handle first, ahead of the
+/// script's arguments).
+pub(crate) fn api_call(m: &ModState, fi: usize, this_handle: Option<Handle>, argv: &[Val]) -> JsResult<Val> {
+    let t = m.shared.tables;
+    let cx = &m.cx;
+    let f = &t.fns[fi];
+    let frame = m.shared.frame.get();
+    // a result kept for this frame: what the call would give again (its checks hold for the whole frame)
+    if f.cache_frame && argv.is_empty() {
+        let b = m.bind.borrow();
+        if let Some(Some((fr, v))) = b.cache.get(fi) {
+            if *fr == frame {
+                return Ok(v.clone());
+            }
+        }
+    }
+    let what = match f.handle {
+        Some(h) => format!("{}.{}()", t.handles.get(h).map_or("?", |d| d.name), f.name),
+        None => t.member_what(f.ns, f.name, "()"),
+    };
+    if argv.len() > ARGS {
+        return Err(throw_error(m, ErrorClass::Argument, &format!("{what}: more than {ARGS} arguments"), &[]));
+    }
+    // a trailing options record given as undefined is left out (grant(item, undefined) is grant(item))
+    let mut argc = argv.len();
+    if argc > 0 && argc <= 32 && (f.record_args >> (argc - 1)) & 1 == 1 && cx.is_undefined(&argv[argc - 1]) {
+        argc -= 1;
+    }
+    let mut vals = Vec::with_capacity(argc + 1);
+    if let Some(h) = this_handle {
+        vals.push(Value::Handle(h));
+    }
+    let off = vals.len();
+    // an argument the adapter refused: its index and why (the thunk is given text it refuses, and says this)
+    let mut refused: Option<String> = None;
+    let mut cb: Option<u32> = None;
+    for (i, a) in argv.iter().take(argc).enumerate() {
+        if Some(i) == f.callback_arg {
+            if !cx.is_function(a) {
+                refused.get_or_insert_with(|| format!("argument {} is not a function", i + 1));
+                vals.push(Value::Text(String::new()));
+                continue;
+            }
+            match sub_take(m, plain_sub(SubKind::Callback, a), &what) {
+                Ok((id, _)) => {
+                    cb = Some(id);
+                    vals.push(Value::Callback(CallbackId(id)));
+                }
+                Err(Thrown) => return Err(Thrown),
+            }
+            continue;
+        }
+        let structured = i < 32 && (f.json_args >> i) & 1 == 1;
+        let record = i < 32 && (f.record_args >> i) & 1 == 1;
+        let arg = if structured {
+            values::to_json(m, a)
+        } else if record {
+            values::to_fields(m, a)
+        } else {
+            values::to_value(m, a)
+        };
+        match arg {
+            Ok(Arg::Ok(v)) => vals.push(v),
+            Ok(Arg::Refused(why)) => {
+                let why = if structured { why } else { format!("argument {} {why}", i + 1) };
+                refused.get_or_insert(why);
+                vals.push(Value::Text(String::new()));
+            }
+            Err(Thrown) => {
+                if let Some(c) = cb {
+                    slot_free(m, c);
+                }
+                return Err(Thrown);
+            }
+        }
+    }
+    // (a callback the service calls at once can call the API again: what this call holds is put back after it)
+    let outer = std::mem::replace(&mut m.bind.borrow_mut().call, CallFrame { callback: cb, ..CallFrame::default() });
+    let t0 = now_ns();
+    let (mut res, mut key) = run_thunk(m, f.call, &vals);
+    if let Err(e) = &res {
+        if refused_bytes_or_handle(e) {
+            // (bytes and handles offered to a `value` parameter as their text, which is what it takes)
+            let mut again = false;
+            for (i, a) in argv.iter().take(argc).enumerate() {
+                if matches!(vals[off + i], Value::Bytes(_) | Value::Handle(_)) {
+                    match values::as_text(m, a) {
+                        Ok(v) => vals[off + i] = v,
+                        Err(Thrown) => {
+                            let frame = std::mem::replace(&mut m.bind.borrow_mut().call, outer);
+                            drop(frame);
+                            if let Some(c) = cb {
+                                slot_free(m, c);
+                            }
+                            return Err(Thrown);
+                        }
+                    }
+                    again = true;
+                }
+            }
+            if again {
+                (res, key) = run_thunk(m, f.call, &vals);
+            }
+        }
+    }
+    let frame_state = std::mem::replace(&mut m.bind.borrow_mut().call, outer);
+    if let (Err(e), Some(why)) = (&mut res, &refused) {
+        if e.class == ErrorClass::Argument {
+            e.message.clone_from(why);
+        }
+    }
+    // a handle released: its events' subscriptions go with it (they would never fire again)
+    if res.is_ok() && f.dispose {
+        if let (Some(h), Some(ht)) = (this_handle, f.handle) {
+            let ids: Vec<u32> = m
+                .bind
+                .borrow()
+                .subs
+                .iter()
+                .filter(|s| {
+                    s.func.is_some()
+                        && matches!(s.kind, SubKind::Event(e) if t.events[e].handle == Some(ht))
+                        && s.handle.is_some_and(|sh| sh.id == h.id && sh.generation == h.generation)
+                })
+                .map(|s| s.id)
+                .collect();
+            for id in ids {
+                slot_free(m, id);
+            }
+        }
+    }
+    let promise = frame_state.promise;
+    let out: JsResult<Val> = if let Some(exc) = frame_state.threw {
+        // (a callback the service called threw: its exception stands)
+        Err(cx.throw(exc))
+    } else {
+        match res {
+            Err(e) => Err(throw_api(m, &what, &e)),
+            Ok(_) if f.is_async => match (&promise, &frame_state.promise_refused) {
+                (Some((p, _)), _) => Ok(p.clone()),
+                (None, Some(why)) => Err(throw_error(m, ErrorClass::Limit, &format!("{what}: {why}"), &[])),
+                (None, None) => Err(throw_error(
+                    m,
+                    ErrorClass::Host,
+                    &format!("{what}: no Promise was made for it (a bug in Longshot)"),
+                    &[],
+                )),
+            },
+            Ok(_) if f.subscribes => match cb {
+                Some(id) => {
+                    let slot = m.bind.borrow().subs.iter().position(|s| s.id == id && s.func.is_some());
+                    match slot {
+                        Some(slot) => subscription(m, id, slot),
+                        None => Err(throw_error(m, ErrorClass::Host, &format!("{what}: no callback (a bug in Longshot)"), &[])),
+                    }
+                }
+                None => Err(throw_error(m, ErrorClass::Host, &format!("{what}: no callback (a bug in Longshot)"), &[])),
+            },
+            Ok(Value::Handle(h)) if f.result_handle.is_some() => handle_object(m, f.result_handle, h),
+            Ok(v @ Value::List(_)) if key != 0 => keyed_result(m, key, frame, &v),
+            Ok(v) => values::to_js(m, &v, f.cache_frame),
+        }
+    };
+    if let Some((_, id)) = promise.as_ref().filter(|_| out.is_err()) {
+        // (never handed out)
+        m.bind.borrow_mut().promises.retain(|p| p.id != *id);
+    }
+    if let Some(c) = cb {
+        if !(f.subscribes || frame_state.kept) || out.is_err() {
+            slot_free(m, c); // (let go: the call is over)
+        }
+    }
+    m.cost.borrow_mut().host(f.path, now_ns() - t0);
+    if let Ok(v) = &out {
+        if f.cache_frame {
+            let mut b = m.bind.borrow_mut();
+            if b.cache.len() <= fi {
+                b.cache.resize_with(fi + 1, || None);
+            }
+            b.cache[fi] = Some((frame, v.clone()));
+        }
+    }
+    out
+}
+
+/// A result its service numbered: the frozen value made of it this frame, or made now and kept.
+fn keyed_result(m: &ModState, key: u64, frame: u64, v: &Value) -> JsResult<Val> {
+    {
+        let b = m.bind.borrow();
+        if let Some(Some((_, _, js))) = b.keyed.iter().find(|k| matches!(k, Some((kk, fr, _)) if *kk == key && *fr == frame)) {
+            return Ok(js.clone());
+        }
+    }
+    let out = values::to_js(m, v, true)?;
+    let mut b = m.bind.borrow_mut();
+    if b.keyed.len() < KEYED {
+        b.keyed.resize_with(KEYED, || None);
+    }
+    let k = b.next_keyed;
+    b.next_keyed = (k + 1) % KEYED;
+    b.keyed[k] = Some((key, frame, out.clone()));
+    Ok(out)
+}
+
+// ---- handles: objects a call gives the mod, each its handle and its own members
+
+/// The object of a handle: of the handle class (so it crosses back as a `Handle`, its id, generation and type kept
+/// inside where no script reaches them), with its type's prototype, its own methods, its events (each an object with
+/// `on()`), and `[Symbol.dispose]` the same function as its release; frozen. A handle of no schema type (`ty` out of
+/// range): the class's object alone.
+pub(crate) fn handle_object(m: &ModState, ty: Option<usize>, mut h: Handle) -> JsResult<Val> {
+    let t = m.shared.tables;
+    let cx = &m.cx;
+    let typed = ty.filter(|&i| i < t.handles.len());
+    if let Some(i) = typed {
+        h.ty = u16::try_from(i).unwrap_or(h.ty);
+    }
+    let proto = typed.and_then(|i| m.bind.borrow().handle_proto.get(i).cloned());
+    let obj = cx.new_handle(proto.as_ref(), values::handle_data(h))?;
+    let Some(ty) = typed else {
+        cx.freeze(&obj)?;
+        return Ok(obj);
+    };
+    let dispose = m.bind.borrow().dispose.clone();
+    for (fi, f) in t.fns.iter().enumerate().filter(|(_, f)| f.handle == Some(ty)) {
+        let w = m.weak();
+        let func = cx.new_function(f.name, 0, move |cx, _this, args| match w.upgrade() {
+            Some(m) => api_call(&m, fi, Some(h), args),
+            None => Err(cx.throw_internal("the mod is gone")),
+        })?;
+        cx.define(&obj, f.name, func.clone(), JS_PROP_ENUMERABLE)?;
+        if f.dispose {
+            if let Some(d) = &dispose {
+                cx.define_atom(&obj, d, func, 0)?;
+            }
+        }
+    }
+    for (ei, ev) in t.events.iter().enumerate().filter(|(_, e)| e.handle == Some(ty)) {
+        let w = m.weak();
+        let on = cx.new_function("on", 1, move |cx, _this, args| match w.upgrade() {
+            Some(m) => api_on_handle(&m, ei, h, args),
+            None => Err(cx.throw_internal("the mod is gone")),
+        })?;
+        let e = cx.new_object()?;
+        cx.define(&e, "on", on, JS_PROP_ENUMERABLE)?;
+        cx.freeze(&e)?;
+        cx.define(&obj, ev.name, e, JS_PROP_ENUMERABLE)?;
+    }
+    cx.freeze(&obj)?;
+    Ok(obj)
+}
+
+// ---- the API's objects, and the prelude
+
+/// The API's objects (one per namespace, from the tables) made on the mod's context, then the prelude run.
+pub(crate) fn setup(m: &ModState) -> Result<(), EngineError> {
+    let r = bind(m).and_then(|()| prelude(m));
+    if let Err(e) = &r {
+        m.cx.clear_exception();
+        let _ = e;
+    }
+    r
+}
+
+fn js<T>(m: &ModState, r: JsResult<T>, why: &str) -> Result<T, EngineError> {
+    r.map_err(|Thrown| {
+        let what = m.describe_pending();
+        EngineError::Bind(format!("{why}: {what}"))
+    })
+}
+
+fn bind(m: &ModState) -> Result<(), EngineError> {
+    let t = m.shared.tables;
+    let cx = &m.cx;
+    let setup_err = "the API could not be set up in its context";
+    // the handle class's own prototype: none of its own, frozen
+    let null = cx.null();
+    let proto = js(m, cx.new_object_proto(&null), setup_err)?;
+    js(m, cx.freeze(&proto), setup_err)?;
+    cx.set_handle_class_proto(proto);
+    // each handle type's prototype: no prototype of its own, its methods, its [Symbol.dispose]
+    let mut handle_proto = Vec::with_capacity(t.handles.len());
+    for _ in &t.handles {
+        handle_proto.push(js(m, cx.new_object_proto(&null), setup_err)?);
+    }
+    // Symbol.dispose, read before any of the mod's code runs
+    let global = cx.global();
+    let sym = js(m, cx.get(&global, "Symbol"), setup_err)?;
+    let disp = js(m, cx.get(&sym, "dispose"), setup_err)?;
+    let dispose = if cx.is_symbol(&disp) { Some(js(m, cx.atom_of(&disp), setup_err)?) } else { None };
+    let Some(dispose) = dispose else { return Err(EngineError::Bind(setup_err.into())) };
+    m.bind.borrow_mut().dispose = Some(dispose.clone());
+    // one object a namespace, a nested one on its parent
+    let mut ns: Vec<Option<Val>> = vec![None; t.ns.len()];
+    let mut order: Vec<usize> = (0..t.ns.len()).collect();
+    order.sort_by_key(|&i| t.ns[i].name.matches('.').count());
+    for &i in &order {
+        let obj = js(m, cx.new_object(), setup_err)?;
+        if let Some(p) = t.ns[i].parent.and_then(|p| ns[p].clone()) {
+            js(m, cx.define(&p, t.ns[i].member, obj.clone(), JS_PROP_ENUMERABLE), setup_err)?;
+        }
+        ns[i] = Some(obj);
+    }
+    let ns: Vec<Val> = ns.into_iter().map(|o| o.unwrap_or_else(|| cx.undefined())).collect();
+    for c in &t.consts {
+        let v = match c.value {
+            tables::ConstValue::Str(s) => js(m, cx.string(s), setup_err)?,
+            tables::ConstValue::Get(get) => {
+                let r = m.shared.services.take(|s| s.map(|s| get(s)));
+                match r {
+                    Some(Ok(v)) => js(m, values::to_js(m, &v, true), setup_err)?,
+                    other => {
+                        let why = match other {
+                            Some(Err(e)) => e.class.name().to_string(),
+                            _ => "no services".to_string(),
+                        };
+                        host_sys::log::error(&format!(
+                            "script runtime: the constant {} could not be read ({why}: a bug in Longshot)",
+                            c.name
+                        ));
+                        return Err(EngineError::Bind(format!("the constant {} could not be read", c.name)));
+                    }
+                }
+            }
+        };
+        js(m, cx.define(&ns[c.ns], c.name, v, JS_PROP_ENUMERABLE), setup_err)?;
+    }
+    for (fi, f) in t.fns.iter().enumerate() {
+        let Some(n) = f.ns else { continue }; // (a handle's method: on each handle's object)
+        let w = m.weak();
+        let func = js(
+            m,
+            cx.new_function(f.name, 0, move |cx, _this, args| match w.upgrade() {
+                Some(m) => api_call(&m, fi, None, args),
+                None => Err(cx.throw_internal("the mod is gone")),
+            }),
+            setup_err,
+        )?;
+        js(m, cx.define(&ns[n], f.name, func, JS_PROP_ENUMERABLE), setup_err)?;
+        if let Some(ht) = f.method.filter(|&h| h < handle_proto.len()) {
+            // the function on its handle's prototype: the handle first (on anything else, the function called with
+            // that as its first argument, which the thunk refuses as any argument)
+            let w = m.weak();
+            let method = js(
+                m,
+                cx.new_function(f.name, 0, move |cx, this, args| match w.upgrade() {
+                    Some(m) => {
+                        let mut all = Vec::with_capacity(args.len() + 1);
+                        all.push(this.clone());
+                        all.extend(args.iter().cloned());
+                        api_call(&m, fi, None, &all)
+                    }
+                    None => Err(cx.throw_internal("the mod is gone")),
+                }),
+                setup_err,
+            )?;
+            js(m, cx.define(&handle_proto[ht], f.name, method.clone(), JS_PROP_ENUMERABLE), setup_err)?;
+            if f.dispose {
+                js(m, cx.define_atom(&handle_proto[ht], &dispose, method, 0), setup_err)?;
+            }
+        }
+    }
+    for (fi, f) in t.filters.iter().enumerate() {
+        let w = m.weak();
+        let func = js(
+            m,
+            cx.new_function(f.name, 1, move |cx, _this, args| match w.upgrade() {
+                Some(m) => api_filter(&m, fi, args),
+                None => Err(cx.throw_internal("the mod is gone")),
+            }),
+            setup_err,
+        )?;
+        js(m, cx.define(&ns[f.ns], f.name, func, JS_PROP_ENUMERABLE), setup_err)?;
+    }
+    for p in &handle_proto {
+        js(m, cx.freeze(p), setup_err)?;
+    }
+    for (ei, ev) in t.events.iter().enumerate() {
+        let Some(n) = ev.ns else { continue }; // (a handle's event: on each handle's object)
+        let w = m.weak();
+        let on = js(
+            m,
+            cx.new_function("on", 1, move |cx, _this, args| match w.upgrade() {
+                Some(m) => api_on(&m, ei, args),
+                None => Err(cx.throw_internal("the mod is gone")),
+            }),
+            setup_err,
+        )?;
+        let obj = js(m, cx.new_object(), setup_err)?;
+        js(m, cx.define(&obj, "on", on, JS_PROP_ENUMERABLE), setup_err)?;
+        js(m, cx.define(&ns[n], ev.name, obj, JS_PROP_ENUMERABLE), setup_err)?;
+    }
+    let mut b = m.bind.borrow_mut();
+    b.ns = ns;
+    b.handle_proto = handle_proto;
+    b.cache.resize_with(t.fns.len(), || None);
+    Ok(())
+}
+
+/// The prelude (the language cuts, the error classes, the freeze of the built-ins and the API), run before any of the
+/// mod's code: its `display` and `makeError` kept.
+fn prelude(m: &ModState) -> Result<(), EngineError> {
+    let t = m.shared.tables;
+    let cx = &m.cx;
+    cx.update_stack_top();
+    let failed = |m: &ModState| {
+        let s = if m.cx.has_exception() {
+            let e = m.cx.take_exception();
+            m.cx.to_string_lossy(&e).unwrap_or_default()
+        } else {
+            "it gave no display and makeError functions".into()
+        };
+        EngineError::Prelude(s)
+    };
+    let Ok(f) = cx.eval_global(PRELUDE, "<longshot prelude>", true) else { return Err(failed(m)) };
+    let Ok(mods) = cx.new_array() else { return Err(failed(m)) };
+    let mut n = 0u32;
+    for md in t.modules.iter().filter(|md| !md.reserved && !md.js) {
+        // (the JavaScript ones freeze themselves)
+        let Some(obj) = md.ns.and_then(|i| m.bind.borrow().ns.get(i).cloned()) else { continue };
+        if cx.set_index(&mods, n, obj).is_err() {
+            return Err(failed(m));
+        }
+        n += 1;
+    }
+    let Ok(spec) = cx.string(&t.error_spec) else { return Err(failed(m)) };
+    let Ok(r) = cx.call(&f, &cx.undefined(), &[cx.global(), mods, spec]) else { return Err(failed(m)) };
+    let display = cx.get_index(&r, 0).ok().filter(|v| cx.is_function(v));
+    let make = cx.get_index(&r, 1).ok().filter(|v| cx.is_function(v));
+    match (display, make) {
+        (Some(d), Some(e)) => {
+            *m.display.borrow_mut() = Some(d);
+            *m.make_error.borrow_mut() = Some(e);
+            Ok(())
+        }
+        _ => Err(failed(m)),
+    }
+}
+
+/// A namespace's object, by its module's specifier ("longshot/settings").
+pub(crate) fn module_object(m: &ModState, specifier: &str) -> Option<Val> {
+    let i = m.shared.tables.module(specifier)?.ns?;
+    m.bind.borrow().ns.get(i).cloned()
+}
+
+/// The object a native member of the host's JavaScript is (defined on `native`).
+pub(crate) fn define_native(m: &ModState, native: &Val, name: &str, v: Val) -> JsResult<()> {
+    m.cx.define(native, name, v, JS_PROP_ENUMERABLE)
+}
+
+/// Every own member of an object copied onto another (an API object's members on a native part).
+pub(crate) fn define_value(m: &ModState, obj: &Val, name: &str, v: Val) -> JsResult<()> {
+    m.cx.define(obj, name, v, JS_PROP_C_W_E)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn a_filter_takes_payloads_whose_fields_it_names() {
+        let payload = Value::Record(vec![("flag".into(), Value::String("A".into())), ("value".into(), Value::Int(1))]);
+        let f = |v: Value| Value::Record(vec![("flag".into(), v)]);
+        assert!(filter_takes(None, &payload));
+        assert!(filter_takes(Some(&f(Value::String("A".into()))), &payload));
+        assert!(!filter_takes(Some(&f(Value::String("B".into()))), &payload));
+        assert!(filter_takes(Some(&f(Value::Null)), &payload));
+        let other = Value::Record(vec![("missing".into(), Value::Int(1))]);
+        assert!(!filter_takes(Some(&other), &payload));
+        let num = Value::Record(vec![("value".into(), Value::Number(1.0))]);
+        assert!(filter_takes(Some(&num), &payload));
+    }
+}

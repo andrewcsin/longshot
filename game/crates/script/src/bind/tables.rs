@@ -1,0 +1,359 @@
+//! The generated tables of `api::bindings`, read once into the adapter's own descriptors: the one file that names the
+//! generated code, so a change of its shape is reconciled here alone, and the adapter's tests make tables by hand.
+//!
+//! What it reads of `api::bindings` (game/crates/api/src/bindings.rs's contract):
+//!
+//! - `FUNCTIONS: &[FunctionSpec]`, each `path`, `namespace: Option<Namespace>`, `name`, `permission:
+//!   Option<Permission>`, `feature: Option<Feature>`, `contexts: u8` (by `Context::bit`), `cache_frame`, `is_async`,
+//!   `callback_arg: Option<usize>`, `subscribes`, `handle: Option<HandleType>`, `result_handle: Option<HandleType>`,
+//!   `method: Option<HandleType>` (also a method of that handle type's objects, the handle first), `dispose` (the
+//!   method is also that handle's `[Symbol.dispose]`, and for a handle's own method the one that releases it),
+//!   `json_args: u32` and `record_args: u32` (bit i: the script's argument i is a structured value, a record), `call`;
+//! - `EVENTS: &[EventSpec]`, each `path`, `namespace: Option<Namespace>`, `name`, `permission`, `feature`, `handle`,
+//!   `to_mod`, `filter: Option<&str>` (the filter record's name), `parse_filter: Option<fn(&Value) -> ApiResult<Value>>`
+//!   (the filter checked and made the record the payload is matched against, field by field of the same name) and
+//!   `filter_required`;
+//! - `FILTERS: &[FilterSpec]`, each `path`, `namespace: Namespace`, `name`, `permission`, `feature`, `check_draft:
+//!   fn(&Value) -> ApiResult<Value>` (the draft a filter left, checked as an argument is), `readonly: &[&str]` and
+//!   `claim: Option<&str>`;
+//! - `MODULES: &[ModuleSpec]`, each `name`, `namespace: Option<Namespace>`, `reserved`, `js: bool`;
+//! - `CONSTANTS: &[ConstantSpec]`, each `namespace`, `name`, `value: ConstantValue` (`Str(&str)` or `Get(fn(&mut dyn
+//!   ApiServices) -> ApiResult<Value>)`);
+//! - `Namespace::ALL` and `Namespace::name()` ("game.flags": its parent is the name before the last dot);
+//!   `HandleType::ALL` and `HandleType::name()`; `ERROR_BASE` ("LongshotError") and `error_fields(ErrorClass)`;
+//!   `API_VERSION`.
+
+use std::sync::OnceLock;
+
+use api::bindings as b;
+use api::bindings::{ApiServices, Feature, Permission};
+use api::call::CallCx;
+use api::error::{ApiResult, ErrorClass};
+use api::value::Value;
+
+/// A generated thunk: the context, the permission, the feature and every argument checked, then the service called.
+pub(crate) type Thunk = fn(&mut dyn ApiServices, &mut CallCx<'_>, &[Value]) -> ApiResult<Value>;
+
+/// One API function.
+#[derive(Clone)]
+pub(crate) struct FnDesc {
+    pub path: &'static str,
+    pub ns: Option<usize>,
+    pub name: &'static str,
+    pub permission: Option<Permission>,
+    pub feature: Option<Feature>,
+    pub cache_frame: bool,
+    pub is_async: bool,
+    pub callback_arg: Option<usize>,
+    pub subscribes: bool,
+    pub handle: Option<usize>,
+    pub result_handle: Option<usize>,
+    pub method: Option<usize>,
+    pub dispose: bool,
+    pub json_args: u32,
+    pub record_args: u32,
+    pub call: Thunk,
+}
+
+/// One namespace: its object, a member of its parent's.
+#[derive(Clone)]
+pub(crate) struct NsDesc {
+    pub name: &'static str,
+    pub member: &'static str,
+    pub parent: Option<usize>,
+    pub module: &'static str,
+}
+
+/// One module a script imports.
+#[derive(Clone)]
+pub(crate) struct ModDesc {
+    pub name: &'static str,
+    pub ns: Option<usize>,
+    pub reserved: bool,
+    /// Made by JavaScript the host ships (crate::modules), evaluated at the first import.
+    pub js: bool,
+}
+
+/// A filtered event's filter.
+#[derive(Clone)]
+pub(crate) struct EventFilter {
+    pub name: &'static str,
+    pub parse: Option<fn(&Value) -> ApiResult<Value>>,
+    pub required: bool,
+}
+
+/// One event.
+#[derive(Clone)]
+pub(crate) struct EvDesc {
+    pub path: &'static str,
+    pub ns: Option<usize>,
+    pub name: &'static str,
+    pub permission: Option<Permission>,
+    pub feature: Option<Feature>,
+    pub handle: Option<usize>,
+    pub to_mod: bool,
+    pub filter: Option<EventFilter>,
+}
+
+/// One filter (a draft of a record handed to each subscriber in turn).
+#[derive(Clone)]
+pub(crate) struct FiDesc {
+    pub path: &'static str,
+    pub ns: usize,
+    pub name: &'static str,
+    pub permission: Option<Permission>,
+    pub feature: Option<Feature>,
+    pub check_draft: fn(&Value) -> ApiResult<Value>,
+    pub readonly: &'static [&'static str],
+    pub claim: Option<&'static str>,
+}
+
+/// One handle type.
+#[derive(Clone)]
+pub(crate) struct HandleDesc {
+    pub name: &'static str,
+}
+
+/// One constant of a namespace.
+#[derive(Clone)]
+pub(crate) enum ConstValue {
+    Str(&'static str),
+    Get(fn(&mut dyn ApiServices) -> ApiResult<Value>),
+}
+
+/// One constant.
+#[derive(Clone)]
+pub(crate) struct ConstDesc {
+    pub ns: usize,
+    pub name: &'static str,
+    pub value: ConstValue,
+}
+
+/// The tables.
+pub(crate) struct Tables {
+    pub fns: Vec<FnDesc>,
+    pub ns: Vec<NsDesc>,
+    pub modules: Vec<ModDesc>,
+    pub events: Vec<EvDesc>,
+    pub filters: Vec<FiDesc>,
+    pub handles: Vec<HandleDesc>,
+    pub consts: Vec<ConstDesc>,
+    /// The error classes as the prelude takes them: "LongshotError|ArgumentError:|PermissionError:permission|...".
+    pub error_spec: String,
+    /// Each class's fields, by `ErrorClass::code() - 1`.
+    pub error_fields: Vec<&'static [&'static str]>,
+    /// The API version ("0.1").
+    pub version: &'static str,
+}
+
+impl Tables {
+    /// The module of that specifier.
+    pub fn module(&self, name: &str) -> Option<&ModDesc> {
+        self.modules.iter().find(|m| m.name == name)
+    }
+
+    /// The fields of an error class.
+    pub fn fields_of(&self, class: ErrorClass) -> &'static [&'static str] {
+        self.error_fields.get(usize::from(class.code()) - 1).copied().unwrap_or(&[])
+    }
+
+    /// The "module member" text a message names a namespace's member by: "longshot/game flags.get".
+    pub fn member_what(&self, ns: Option<usize>, name: &str, suffix: &str) -> String {
+        let Some(n) = ns.and_then(|i| self.ns.get(i)) else { return format!("{name}{suffix}") };
+        if n.parent.is_some() {
+            format!("{} {}.{name}{suffix}", n.module, n.member)
+        } else {
+            format!("{} {name}{suffix}", n.module)
+        }
+    }
+}
+
+/// The error classes as the prelude takes them.
+pub(crate) fn error_spec(base: &str, fields: &dyn Fn(ErrorClass) -> &'static [&'static str]) -> String {
+    let mut s = base.to_string();
+    for c in ErrorClass::ALL {
+        s.push('|');
+        s.push_str(c.name());
+        s.push(':');
+        s.push_str(&fields(c).join(","));
+    }
+    s
+}
+
+fn ns_index(n: b::Namespace) -> usize {
+    b::Namespace::ALL.iter().position(|x| *x == n).unwrap_or(0)
+}
+
+fn handle_index(h: b::HandleType) -> usize {
+    h as usize
+}
+
+fn from_bindings() -> Tables {
+    let ns: Vec<NsDesc> = b::Namespace::ALL
+        .iter()
+        .map(|n| {
+            let name = n.name();
+            let (parent, member) = match name.rfind('.') {
+                Some(i) => (b::Namespace::ALL.iter().position(|p| p.name() == &name[..i]), &name[i + 1..]),
+                None => (None, name),
+            };
+            NsDesc { name, member, parent, module: n.module() }
+        })
+        .collect();
+    let fns = b::FUNCTIONS
+        .iter()
+        .map(|f| FnDesc {
+            path: f.path,
+            ns: f.namespace.map(ns_index),
+            name: f.name,
+            permission: f.permission,
+            feature: f.feature,
+            cache_frame: f.cache_frame,
+            is_async: f.is_async,
+            callback_arg: f.callback_arg,
+            subscribes: f.subscribes,
+            handle: f.handle.map(handle_index),
+            result_handle: f.result_handle.map(handle_index),
+            method: f.method.map(handle_index),
+            dispose: f.dispose,
+            json_args: f.json_args,
+            record_args: f.record_args,
+            call: f.call,
+        })
+        .collect();
+    let modules = b::MODULES
+        .iter()
+        .map(|m| ModDesc { name: m.name, ns: m.namespace.map(ns_index), reserved: m.reserved, js: m.js })
+        .collect();
+    let events = b::EVENTS
+        .iter()
+        .map(|e| EvDesc {
+            path: e.path,
+            ns: e.namespace.map(ns_index),
+            name: e.name,
+            permission: e.permission,
+            feature: e.feature,
+            handle: e.handle.map(handle_index),
+            to_mod: e.to_mod,
+            filter: e.filter.map(|name| EventFilter { name, parse: e.parse_filter, required: e.filter_required }),
+        })
+        .collect();
+    let filters = b::FILTERS
+        .iter()
+        .map(|f| FiDesc {
+            path: f.path,
+            ns: ns_index(f.namespace),
+            name: f.name,
+            permission: f.permission,
+            feature: f.feature,
+            check_draft: f.check_draft,
+            readonly: f.readonly,
+            claim: f.claim,
+        })
+        .collect();
+    let handles = b::HandleType::ALL.iter().map(|h| HandleDesc { name: h.name() }).collect();
+    let consts = b::CONSTANTS
+        .iter()
+        .map(|c| ConstDesc {
+            ns: ns_index(c.namespace),
+            name: c.name,
+            value: match c.value {
+                b::ConstantValue::Str(s) => ConstValue::Str(s),
+                b::ConstantValue::Get(g) => ConstValue::Get(g),
+            },
+        })
+        .collect();
+    let error_fields = ErrorClass::ALL.iter().map(|c| b::error_fields(*c)).collect();
+    Tables {
+        fns,
+        ns,
+        modules,
+        events,
+        filters,
+        handles,
+        consts,
+        error_spec: error_spec(b::ERROR_BASE, &|c| b::error_fields(c)),
+        error_fields,
+        version: b::API_VERSION,
+    }
+}
+
+/// The game's tables, read once.
+pub(crate) fn tables() -> &'static Tables {
+    static T: OnceLock<Tables> = OnceLock::new();
+    T.get_or_init(from_bindings)
+}
+
+#[cfg(test)]
+pub(crate) mod fake {
+    //! Tables made by hand, for the adapter's tests: a few functions over a services stand-in.
+
+    use super::*;
+
+    /// Tables of `fns` in one namespace "t" of a module "longshot/t", and the module "longshot" itself.
+    pub(crate) fn tables(fns: Vec<FnDesc>, events: Vec<EvDesc>) -> &'static Tables {
+        let ns = vec![
+            NsDesc { name: "longshot", member: "longshot", parent: None, module: "longshot" },
+            NsDesc { name: "t", member: "t", parent: None, module: "longshot/t" },
+        ];
+        let modules = vec![
+            ModDesc { name: "longshot", ns: Some(0), reserved: false, js: false },
+            ModDesc { name: "longshot/t", ns: Some(1), reserved: false, js: false },
+            ModDesc { name: "longshot/later", ns: None, reserved: true, js: false },
+        ];
+        let fields = |c: ErrorClass| -> &'static [&'static str] {
+            match c {
+                ErrorClass::Permission => &["permission"],
+                ErrorClass::UnknownName => &["list", "value"],
+                _ => &[],
+            }
+        };
+        Box::leak(Box::new(Tables {
+            fns,
+            ns,
+            modules,
+            events,
+            filters: Vec::new(),
+            handles: vec![HandleDesc { name: "Thing" }],
+            consts: vec![ConstDesc { ns: 0, name: "API_VERSION", value: ConstValue::Str("0.1") }],
+            error_spec: error_spec("LongshotError", &fields),
+            error_fields: ErrorClass::ALL.iter().map(|c| fields(*c)).collect(),
+            version: "0.1",
+        }))
+    }
+
+    /// A function of namespace "t".
+    pub(crate) fn function(name: &'static str, path: &'static str, call: Thunk) -> FnDesc {
+        FnDesc {
+            path,
+            ns: Some(1),
+            name,
+            permission: None,
+            feature: None,
+            cache_frame: false,
+            is_async: false,
+            callback_arg: None,
+            subscribes: false,
+            handle: None,
+            result_handle: None,
+            method: None,
+            dispose: false,
+            json_args: 0,
+            record_args: 0,
+            call,
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn the_error_spec_lists_every_class_with_its_fields() {
+        let s = error_spec("LongshotError", &|c| if c == ErrorClass::Permission { &["permission"] } else { &[] });
+        assert!(s.starts_with("LongshotError|ArgumentError:|ContextError:|PermissionError:permission|"));
+        assert!(s.ends_with("|HostError:"));
+        assert_eq!(s.matches('|').count(), ErrorClass::ALL.len());
+    }
+}

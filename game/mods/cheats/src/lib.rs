@@ -30,12 +30,16 @@
 //! > CONTRACT, TORT OR OTHERWISE, ARISING FROM, OUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER
 //! > DEALINGS IN THE SOFTWARE.
 
+pub mod cheats;
+pub mod error;
 pub mod key;
 pub mod memory;
 pub mod parse;
 pub mod program;
 pub mod vm;
 
+pub use cheats::{BuildId, Cheat, CheatKind, CheatSource, Cheats, LoadReport, SwitchStore};
+pub use error::CheatError;
 pub use key::{SwitchKey, fnv1a32};
 pub use memory::{Buttons, Memory, Region, Unmapped};
 pub use parse::{ParsedCheat, parse};

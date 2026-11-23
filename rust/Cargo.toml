@@ -70,3 +70,11 @@ all = { level = "warn", priority = -1 }
 
 [profile.release]
 debug = "line-tables-only"
+
+# The builder players get, and what its times are measured with: the release build, optimised across crates (fat
+# LTO, one codegen unit). Slower to build than `release` (a developer's), a little faster to run. `cargo build
+# --profile dist -p longshot-build`.
+[profile.dist]
+inherits = "release"
+lto = "fat"
+codegen-units = 1

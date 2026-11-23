@@ -62,3 +62,53 @@ Ported code keeps the C's symbol, so the site and the lift do not change. The pa
 A player's build compiles no Rust: the release builds `liblongshot_rs.a` for each platform and carries it, keyed by
 these sources (`builder/crates/build-compile/src/rust.rs`). A developer's build, whose checkout has no prebuilt library,
 runs cargo every time (quick once built): mise.toml's Rust, with its Windows target (`x86_64-pc-windows-gnullvm`).
+
+## The game side in Rust
+
+Everything about Ocarina of Time rather than about the Switch lives here: the hook sites and what runs at them, the
+player features, the game's settings, mods and the whole mod API. The host (`host/`) emulates the Switch, the
+renderer (`gpu/`) draws; neither knows the game. The rules and the reasons are in [DESIGN.md](DESIGN.md); this page is
+where things are.
+
+| Path | What |
+|---|---|
+| `DESIGN.md` | The contract the code follows: crates, threads, the journal, settings, site chains, what moved where |
+| `game.h` | What the game side gives the host and the renderer (exported by `crates/longshot-game`) |
+| `sites.def` | Every hook site the host knows: its flag and slot, values, tables, outcome sites |
+| `sites/` | The site tables (`sites.toml`, `<build>/locations.toml`), read by the builder |
+| `modapi/` | The mod API's schema (`schema/*.toml`, the source of `longshot.d.ts` and the reference) and the JavaScript Longshot ships to mods |
+| `crates/guest` | Guest memory and registers: the only `unsafe` for them |
+| `crates/host-sys` | The host's side of the boundary (`host/game_host.h`), as Rust |
+| `crates/game-sites` | The hook-site runtime and the frame phases |
+| `crates/oot` | The game, typed: addresses, structs, game calls, game services, the core fixes |
+| `crates/content` | What mods add to the game's files: RomFS layers, texts, packs, patches |
+| `crates/api` | The mod API: services, permissions, the undo journal, storage, settings, the loader |
+| `crates/script` | Script mods: QuickJS-ng, budgets, TypeScript |
+| `crates/schema`, `tools/schema-gen` | The schema read, and everything made from it |
+| `crates/longshot-game` | `game.h`'s functions; wires the crates and lists the native system mods |
+| `mods/<name>` | The system mods: a Rust crate each, or TypeScript (`discord`, `mod-inspector`) |
+
+## What belongs here, and what doesn't
+
+- **Here:** code that knows the game: an address, a struct of the game's, a site, a flag's name, what a feature does
+  to the game. A player feature is a system mod when turning it off leaves the game as shipped, else core.
+- **Not here:** emulation of the console (threads, file system, input devices, audio output, the GPU replay). A
+  feature that needs something of the host goes through `host/game_host.h` (`crates/host-sys`), never past it.
+
+## Building it
+
+One Cargo workspace at the repository's root; `liblongshot_rs.a` (the crate `longshot-rs/`) is the one static library
+the game links. Players link a prebuilt one; developers build it with `cargo build -p longshot-rs`. The schema's
+outputs are written with `cargo run -p schema-gen` (`--check` compares).
+
+## Stand-ins
+
+Until the `game/` boundary pull request lands, a few pieces stand in for it, to be swapped when the port rebases:
+
+- `crates/host-sys/src/ffi.rs` mirrors what `host/game_host.h` will hold; names the host has under another name, or as
+  a `static inline`, get an out-of-line `game_host_*`. `hos_site_callee` stays the host's C thread-local (Rust cannot
+  export one): the chain reads and writes it through `game_host_site_callee`.
+- `game.h` is the Rust side's proposal for the header the boundary writes.
+- `sites.def` here is the union of `host/game/sites.def` and the mod API's sites; the builder still reads the host's
+  copy until the boundary moves it.
+- The root `Cargo.toml` leaves `builder/` out (it keeps its own workspace) until the two are joined.

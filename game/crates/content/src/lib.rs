@@ -1,3 +1,19 @@
-//! What mods add to the game's files: the RomFS layers, the text layer and MSBT, content packs, archives, patches.
+//! What mods add to the game's files: the RomFS layers over the host's index, the text layer (MSBT and the named
+//! tags), content packs, archives, patches and behaviour-tree edits.
 //!
-//! game/DESIGN.md says what this crate owns and how it fits with the others.
+//! game/DESIGN.md says what this crate owns and how it fits with the others. It reaches the host only through
+//! `host-sys`, holds no `unsafe`, and is used by `api`'s services (files, content, reload) and its loader.
+//!
+//! Every file format here is read from bytes that may come from a mod, so nothing in them is trusted: each reader
+//! checks every offset and keeps the limits the C kept, and refuses with a typed error whose message is the C's.
+//!
+//! The formats every part shares:
+//!
+//! - [`json`]: the strict JSON reader mods' files are read with, and a writer;
+//! - [`byml`]: BYML documents as a tree;
+//! - [`sarc`]: SARC archives, their members read, put and merged.
+
+mod bin;
+pub mod byml;
+pub mod json;
+pub mod sarc;

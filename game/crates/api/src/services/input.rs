@@ -1,0 +1,587 @@
+//! `longshot/input` (input.c, services_input.c): actions on a keybind setting's key or controller chord, the
+//! player's controller as the game last read it, presses held for the game, rumble, the mouse's movement captured,
+//! and the filter `input.pad.intercept`, whose draft is what the game reads until the next frame.
+//!
+//! Everything runs on the main thread at the acquire phase. With no mod holding an input permission and none of these
+//! in use, the frame's step looks at the running mods' grants and returns: the game reads its controller as it always
+//! did. An action, a capture and a press are a mod's own; its stop takes them back (the journal's live effects).
+
+use std::collections::{BTreeMap, BTreeSet};
+
+use game_sites::MainThread;
+
+use crate::bindings::{
+    ActionApi, ActionEvent, ActionOptions, EventId, FilterId, HandleType, InputApi, InputPadApi, InputPointerApi, PadButton,
+    PadButtons, PadState, PointerCaptureApi, PointerMoved, PressOptions, RumbleOptions, Stick,
+};
+use crate::call::{CallCx, ModId};
+use crate::error::{ApiError, ApiResult, ErrorClass};
+use crate::journal::LiveKey;
+use crate::script::ScriptHost;
+use crate::value::{FromValue, Handle, ToValue};
+
+use super::Services;
+use super::slots::Slots;
+
+/// Actions of all mods at once.
+pub const ACTIONS: usize = 64;
+/// Actions of one mod at once.
+pub const ACTIONS_A_MOD: usize = 16;
+/// Presses held at once, all mods together.
+pub const PRESS_RECORDS: usize = 256;
+/// `input.press` calls of one mod in one frame.
+pub const PRESSES_A_FRAME: u32 = 64;
+/// Rumbles of one mod in one second (more are dropped, not refused).
+pub const RUMBLES_A_SECOND: u32 = 10;
+
+struct Action {
+    key: String,
+    chord: u32,
+    consume: bool,
+    held: bool,
+    by_pad: bool,
+    /// Its key or chord held from while the input was not the game's: no press until let go.
+    wait_up: bool,
+    pressed_once: bool,
+    setting: String,
+    live: LiveKey,
+}
+
+struct Press {
+    owner: ModId,
+    button: oot::pad::Button,
+    until: i64,
+}
+
+#[derive(Default)]
+struct Count {
+    frame: i64,
+    presses: u32,
+    second: i64,
+    rumbles: u32,
+}
+
+/// The controller as the API reads it: buttons in `PadButton`'s order, sticks -1 to 1.
+#[derive(Debug, Clone, Copy, Default, PartialEq)]
+struct ApiPad {
+    connected: bool,
+    buttons: u32,
+    stick: [f32; 4],
+}
+
+/// The input service's state.
+pub(crate) struct InputService {
+    actions: Slots<Action>,
+    captures: Slots<LiveKey>,
+    presses: Vec<Press>,
+    counts: BTreeMap<ModId, Count>,
+    pad_watching: bool,
+    camera_watching: bool,
+    published: bool,
+    pointer_on: bool,
+    pad_frame: i64,
+    pad_now: Option<ApiPad>,
+    rumble: Option<(ModId, i64)>,
+    /// The mods with a window of their own open (the UI's), which a pointer capture needs.
+    pub(crate) windows: BTreeSet<ModId>,
+}
+
+impl Default for InputService {
+    fn default() -> Self {
+        Self {
+            actions: Slots::new(HandleType::Action, ACTIONS),
+            captures: Slots::new(HandleType::PointerCapture, ACTIONS),
+            presses: Vec::new(),
+            counts: BTreeMap::new(),
+            pad_watching: false,
+            camera_watching: false,
+            published: false,
+            pointer_on: false,
+            pad_frame: -1,
+            pad_now: None,
+            rumble: None,
+            windows: BTreeSet::new(),
+        }
+    }
+}
+
+const PAD_BUTTONS: [PadButton; 16] = [
+    PadButton::A,
+    PadButton::B,
+    PadButton::X,
+    PadButton::Y,
+    PadButton::L,
+    PadButton::R,
+    PadButton::Zl,
+    PadButton::Zr,
+    PadButton::Plus,
+    PadButton::Minus,
+    PadButton::Ls,
+    PadButton::Rs,
+    PadButton::DpadLeft,
+    PadButton::DpadUp,
+    PadButton::DpadRight,
+    PadButton::DpadDown,
+];
+
+fn button_index(b: PadButton) -> u32 {
+    PAD_BUTTONS.iter().position(|x| *x == b).map_or(0, |i| i as u32)
+}
+
+/// A chord's buttons by `PadButton`'s names (any case), joined with `+`; `None` when a name is not one.
+fn parse_chord(text: &str) -> Option<u32> {
+    let mut out = 0;
+    for part in text.split('+') {
+        let i = PAD_BUTTONS.iter().position(|b| b.name().eq_ignore_ascii_case(part))?;
+        out |= 1 << i;
+    }
+    Some(out)
+}
+
+fn buttons_record(b: u32) -> PadButtons {
+    let on = |i: u32| b >> i & 1 != 0;
+    PadButtons {
+        a: on(0),
+        b: on(1),
+        x: on(2),
+        y: on(3),
+        l: on(4),
+        r: on(5),
+        zl: on(6),
+        zr: on(7),
+        plus: on(8),
+        minus: on(9),
+        ls: on(10),
+        rs: on(11),
+        dpad_left: on(12),
+        dpad_up: on(13),
+        dpad_right: on(14),
+        dpad_down: on(15),
+    }
+}
+
+fn buttons_bits(p: &PadButtons) -> u32 {
+    let all = [
+        p.a, p.b, p.x, p.y, p.l, p.r, p.zl, p.zr, p.plus, p.minus, p.ls, p.rs, p.dpad_left, p.dpad_up, p.dpad_right, p.dpad_down,
+    ];
+    all.iter().enumerate().fold(0, |acc, (i, on)| if *on { acc | 1 << i } else { acc })
+}
+
+fn state_of(frame: i64, p: Option<ApiPad>) -> PadState {
+    let p = p.unwrap_or_default();
+    PadState {
+        frame,
+        connected: p.connected,
+        buttons: buttons_record(p.buttons),
+        left: Stick { x: f64::from(p.stick[0]), y: f64::from(p.stick[1]) },
+        right: Stick { x: f64::from(p.stick[2]), y: f64::from(p.stick[3]) },
+    }
+}
+
+fn host_pad(p: &ApiPad) -> oot::pad::Pad {
+    oot::pad::Pad { connected: i32::from(p.connected), buttons: p.buttons, stick: p.stick }
+}
+
+impl InputService {
+    /// The player's controller in this frame, read once a frame (a torn read keeps the last).
+    fn pad_read(&mut self, frame: i64) -> Option<ApiPad> {
+        if self.pad_frame != frame {
+            self.pad_frame = frame;
+            if !self.pad_watching {
+                self.pad_now = None;
+            } else {
+                match oot::pad::last() {
+                    oot::pad::PadRead::Read(p) => {
+                        self.pad_now = Some(ApiPad { connected: p.connected != 0, buttons: p.buttons & 0xffff, stick: p.stick });
+                    }
+                    oot::pad::PadRead::NotYet => self.pad_now = None,
+                    oot::pad::PadRead::Torn => {}
+                }
+            }
+        }
+        self.pad_now
+    }
+
+    /// The buttons the actions keep from the game: a consuming action's chord while the chord holds it.
+    fn consumed(&self) -> u32 {
+        self.actions.iter().filter(|(_, _, a)| a.consume && a.held && a.by_pad).fold(0, |c, (_, _, a)| c | a.chord)
+    }
+
+    /// A button's end over every mod's presses still held.
+    fn press_end(&self, button: oot::pad::Button, now: i64) -> i64 {
+        self.presses.iter().filter(|p| p.button == button && p.until > now).map(|p| p.until).max().unwrap_or(0)
+    }
+}
+
+impl Services {
+    /// A mod's window of its own opened or closed (the UI's): a pointer capture applies only while it is open.
+    pub fn set_window_open(&self, id: &ModId, open: bool) {
+        let mut i = self.input.borrow_mut();
+        if open { i.windows.insert(id.clone()) } else { i.windows.remove(id) };
+    }
+
+    fn input_settle(&mut self, filters: usize) {
+        let ids = self.running_ids();
+        let want_pad = ids.iter().any(|id| self.holds(id, "input.read") || self.holds(id, "input.write"));
+        // (the UI's world roots and placed sounds use the view too)
+        let want_camera = ids.iter().any(|id| {
+            ["state.read", "camera.write", "ui.hud", "audio"].iter().any(|p| self.holds(id, p))
+        });
+        let i = self.input.get_mut();
+        if want_pad != i.pad_watching {
+            oot::pad::watch(want_pad);
+            i.pad_watching = want_pad;
+            i.pad_frame = -1;
+            i.pad_now = None;
+        }
+        if want_camera != i.camera_watching {
+            oot::camera::watch(want_camera);
+            i.camera_watching = want_camera;
+        }
+        // (nothing of a mod's left: the game reads the controller as it always did, and its mouse look has the mouse)
+        if i.published && filters == 0 && i.consumed() == 0 {
+            oot::pad::set(None, 0);
+            i.published = false;
+        }
+        if i.pointer_on && i.captures.len() == 0 {
+            oot::pad::pointer_hold(false);
+            i.pointer_on = false;
+        }
+    }
+
+    /// The input's frame, after `update`: actions' pressed and released, the pointer's moves, then the filters on a
+    /// draft of the controller.
+    pub(crate) fn input_step(&mut self, main: &MainThread, scripts: &mut dyn ScriptHost) {
+        let filters = scripts.filter_subscribed(FilterId::InputPadIntercept as u16);
+        self.input_settle(filters);
+        self.hud_step(main);
+        let frame = self.frame_no();
+        let (live, pad) = {
+            let i = self.input.get_mut();
+            (i.actions.len() + i.captures.len(), i.pad_read(frame))
+        };
+        if live == 0 && filters == 0 {
+            return;
+        }
+        let buttons = pad.map_or(0, |p| p.buttons);
+        let taken = host_sys::input::input_taken();
+        // (Shift+F8 reloads every folder mod: an action on F8 is not held while Shift is)
+        let shift = host_sys::input::key_down("Shift") == Some(true);
+        let mut fired: Vec<(EventId, Handle)> = Vec::new();
+        for (h, owner, a) in self.input.get_mut().actions.iter_mut() {
+            let by_key = !taken
+                && !a.key.is_empty()
+                && host_sys::input::key_down(&a.key) == Some(true)
+                && !(a.key == "F8" && shift);
+            let by_pad = !taken && a.chord != 0 && buttons & a.chord == a.chord;
+            if taken {
+                a.wait_up = true;
+            } else if a.wait_up && !by_key && !by_pad {
+                a.wait_up = false;
+            }
+            a.by_pad = by_pad && !a.wait_up;
+            let held = (by_key && !a.wait_up) || a.by_pad;
+            if held == a.held {
+                continue;
+            }
+            a.held = held;
+            if held && !a.pressed_once {
+                a.pressed_once = true;
+                host_sys::log::info(&format!(
+                    "mods: {owner}: action {} pressed, its first time (by {})",
+                    a.setting,
+                    if by_key { format!("key {}", a.key) } else { "its pad chord".into() }
+                ));
+            }
+            fired.push((if held { EventId::ActionPressed } else { EventId::ActionReleased }, h));
+        }
+        for (ev, h) in fired {
+            scripts.fire_handle(main, self, ev as u16, h, &ActionEvent { frame }.to_value());
+        }
+        // (the pointer: only for a mod with an open window or the camera; the game's mouse look leaves it meanwhile)
+        let holder = self.claims.get_mut().holder("camera").map(ModId::new);
+        let capture = {
+            let i = self.input.get_mut();
+            i.captures.iter().find(|(_, o, _)| i.windows.contains(*o) || holder.as_ref() == Some(*o)).map(|(h, _, _)| h)
+        };
+        if let Some(h) = capture
+            && let Some((dx, dy)) = host_sys::input::pointer_take()
+            && (dx != 0.0 || dy != 0.0)
+        {
+            scripts.fire_handle(main, self, EventId::PointerCaptureMoved as u16, h, &PointerMoved { frame, dx, dy }.to_value());
+        }
+        {
+            let i = self.input.get_mut();
+            if capture.is_some() != i.pointer_on {
+                oot::pad::pointer_hold(capture.is_some());
+                i.pointer_on = capture.is_some();
+            }
+        }
+        // (the filters, on a draft of the player's controller; what they leave the game reads until the next frame)
+        let consume = self.input.get_mut().consumed();
+        if filters > 0
+            && let Some(p) = pad
+        {
+            let draft = state_of(frame, Some(p));
+            let out = match scripts.filter(main, self, FilterId::InputPadIntercept as u16, draft.to_value()) {
+                Some(v) => match PadState::from_value(&v, "the draft") {
+                    Ok(d) => ApiPad {
+                        connected: true,
+                        buttons: buttons_bits(&d.buttons),
+                        stick: [d.left.x as f32, d.left.y as f32, d.right.x as f32, d.right.y as f32],
+                    },
+                    Err(_) => p,
+                },
+                // (cancelled: no button, the sticks at rest, the controller still there)
+                None => ApiPad { connected: p.connected, buttons: 0, stick: [0.0; 4] },
+            };
+            // (a filter's mod stopped in this round: what it left is not the game's)
+            let still = scripts.filter_subscribed(FilterId::InputPadIntercept as u16) > 0;
+            let i = self.input.get_mut();
+            if still {
+                oot::pad::set(Some(&host_pad(&out)), consume);
+                i.published = true;
+            } else if consume != 0 || i.published {
+                oot::pad::set(None, consume);
+                i.published = consume != 0;
+            }
+        } else {
+            let i = self.input.get_mut();
+            if consume != 0 {
+                oot::pad::set(None, consume);
+                i.published = true;
+            } else if i.published {
+                oot::pad::set(None, 0);
+                i.published = false;
+            }
+        }
+    }
+
+    fn action_drop(&self, id: &ModId, h: Handle) -> Option<LiveKey> {
+        self.input.borrow_mut().actions.remove(id, h).map(|a| a.live)
+    }
+
+    fn capture_drop(&self, id: &ModId, h: Handle) -> Option<LiveKey> {
+        self.input.borrow_mut().captures.remove(id, h)
+    }
+
+    /// A stopped mod's presses taken back (each button held until the other mods' end) and its rumble ended.
+    pub(crate) fn input_gone(&self, id: &ModId) {
+        let mut i = self.input.borrow_mut();
+        i.counts.remove(id);
+        let now = host_sys::time::now_ns();
+        let mut touched = Vec::new();
+        i.presses.retain(|p| {
+            if &p.owner == id {
+                if p.until > now && !touched.contains(&p.button) {
+                    touched.push(p.button);
+                }
+                false
+            } else {
+                true
+            }
+        });
+        for b in touched {
+            oot::pad::press_set(b, i.press_end(b, now));
+        }
+        if i.rumble.as_ref().is_some_and(|(m, _)| m == id) {
+            if i.rumble.as_ref().is_some_and(|(_, until)| now < *until) {
+                host_sys::input::rumble(0.0, 0);
+            }
+            i.rumble = None;
+        }
+    }
+}
+
+impl InputApi for Services {
+    fn action(&self, cx: &mut CallCx<'_>, setting: &str, options: &ActionOptions) -> ApiResult<Handle> {
+        let main = cx.main()?;
+        let m = self.manifest_of(cx)?;
+        let id = cx.mod_id.clone();
+        let found = self.settings.borrow().keybind(&self.storage.borrow(), id.as_str(), &m, setting);
+        let (key, pad) = match found {
+            Ok(Some(kp)) => kp,
+            Ok(None) => return Err(ApiError::new(ErrorClass::UnknownName, format!("no setting {setting:?} in mod.json's \"settings\""))),
+            Err(()) => {
+                return Err(ApiError::argument(format!("the setting {setting:?} is not a keybind (its \"type\" is not \"keybind\")")));
+            }
+        };
+        let (key, pad) = (key.unwrap_or_default(), pad.unwrap_or_default());
+        let chord = if pad.is_empty() {
+            0
+        } else {
+            parse_chord(&pad).ok_or_else(|| {
+                ApiError::argument(format!(
+                    "the setting {setting:?}'s \"pad\" is {pad:?}: PadButton names joined with +, such as \"l+r\""
+                ))
+            })?
+        };
+        let consume = options.consume == Some(true);
+        if consume && !self.holds(&id, "input.write") {
+            return Err(ApiError::permission("input.write").with_field(0, "input.write"));
+        }
+        let h = {
+            let mut i = self.input.borrow_mut();
+            if i.actions.count_of(&id) >= ACTIONS_A_MOD {
+                return Err(ApiError::limit(format!("a mod may have {ACTIONS_A_MOD} actions at once")));
+            }
+            let a = Action {
+                key: key.clone(),
+                chord,
+                consume,
+                held: false,
+                by_pad: false,
+                wait_up: false,
+                pressed_once: false,
+                setting: setting.to_owned(),
+                live: LiveKey::default(),
+            };
+            i.actions.insert(&id, a).ok_or_else(|| ApiError::limit(format!("the mods have {ACTIONS} actions at once already")))?
+        };
+        match (key.is_empty(), pad.is_empty()) {
+            (false, false) => host_sys::log::info(&format!("mods: {id}: action {setting} on key {key} and pad {pad}")),
+            (false, true) => host_sys::log::info(&format!("mods: {id}: action {setting} on key {key}")),
+            (true, false) => host_sys::log::info(&format!("mods: {id}: action {setting} on pad {pad}")),
+            (true, true) => host_sys::log::info(&format!("mods: {id}: action {setting} on no key and no pad: nothing holds it")),
+        }
+        if !key.is_empty() && host_sys::input::key_down(&key).is_none() {
+            host_sys::log::warn(&format!(
+                "mod runtime: {id}: the action {setting:?}'s key {key:?} is not a key Longshot knows: only its controller buttons hold it"
+            ));
+        }
+        let owner = id.clone();
+        let live = self.live_add(main, &id, format!("the action {setting}"), move |s, _| {
+            s.action_drop(&owner, h);
+        });
+        if let Some(a) = self.input.borrow_mut().actions.get_mut(&id, h) {
+            a.live = live;
+        }
+        Ok(h)
+    }
+
+    fn press(&self, cx: &mut CallCx<'_>, button: PadButton, options: &PressOptions) -> ApiResult<()> {
+        let seconds = options.seconds.unwrap_or(0.1);
+        if !(0.01..=60.0).contains(&seconds) {
+            return Err(ApiError::argument(format!("seconds is from 0.01 to 60, given {seconds}")));
+        }
+        let frame = self.frame_no();
+        let mut i = self.input.borrow_mut();
+        let c = i.counts.entry(cx.mod_id.clone()).or_default();
+        if c.frame != frame {
+            c.frame = frame;
+            c.presses = 0;
+        }
+        c.presses += 1;
+        if c.presses > PRESSES_A_FRAME {
+            return Err(ApiError::limit(format!("a mod may press {PRESSES_A_FRAME} times a frame")));
+        }
+        let now = host_sys::time::now_ns();
+        let until = now + (seconds * 1e9) as i64;
+        i.presses.retain(|p| p.until > now);
+        if i.presses.len() >= PRESS_RECORDS {
+            return Err(ApiError::limit(format!("the mods hold {PRESS_RECORDS} presses at once already")));
+        }
+        let Some(b) = oot::pad::Button::from_index(button_index(button)) else { return Ok(()) };
+        i.presses.push(Press { owner: cx.mod_id.clone(), button: b, until });
+        oot::pad::press(b, until);
+        Ok(())
+    }
+
+    fn rumble(&self, cx: &mut CallCx<'_>, options: &RumbleOptions) -> ApiResult<()> {
+        let strength = options.strength.unwrap_or(0.5);
+        let seconds = options.seconds.unwrap_or(0.2);
+        if !(0.0..=1.0).contains(&strength) {
+            return Err(ApiError::argument(format!("strength is from 0 to 1, given {strength}")));
+        }
+        if !(0.01..=2.0).contains(&seconds) {
+            return Err(ApiError::argument(format!("seconds is from 0.01 to 2, given {seconds}")));
+        }
+        let now = host_sys::time::now_ns();
+        let mut i = self.input.borrow_mut();
+        let c = i.counts.entry(cx.mod_id.clone()).or_default();
+        if c.second != now / 1_000_000_000 {
+            c.second = now / 1_000_000_000;
+            c.rumbles = 0;
+        }
+        c.rumbles += 1;
+        if c.rumbles > RUMBLES_A_SECOND {
+            return Ok(()); // (dropped, not refused: the guide says so)
+        }
+        i.rumble = Some((cx.mod_id.clone(), now + (seconds * 1e9) as i64));
+        host_sys::input::rumble(strength, (seconds * 1000.0) as i32);
+        Ok(())
+    }
+}
+
+impl InputPadApi for Services {
+    fn state(&self, _cx: &mut CallCx<'_>) -> ApiResult<PadState> {
+        let frame = self.frame_no();
+        let p = self.input.borrow_mut().pad_read(frame);
+        Ok(state_of(frame, p))
+    }
+}
+
+impl InputPointerApi for Services {
+    fn capture(&self, cx: &mut CallCx<'_>) -> ApiResult<Handle> {
+        let main = cx.main()?;
+        let id = cx.mod_id.clone();
+        let h = {
+            let mut i = self.input.borrow_mut();
+            if i.captures.count_of(&id) > 0 {
+                return Err(ApiError::context("the mod has a pointer capture already: release it first"));
+            }
+            i.captures
+                .insert(&id, LiveKey::default())
+                .ok_or_else(|| ApiError::limit(format!("the mods have {ACTIONS} pointer captures at once already")))?
+        };
+        let owner = id.clone();
+        let live = self.live_add(main, &id, "a pointer capture".into(), move |s, _| {
+            s.capture_drop(&owner, h);
+        });
+        if let Some(k) = self.input.borrow_mut().captures.get_mut(&id, h) {
+            *k = live;
+        }
+        Ok(h)
+    }
+}
+
+impl ActionApi for Services {
+    fn held(&self, cx: &mut CallCx<'_>, this: Handle) -> ApiResult<bool> {
+        self.input.borrow().actions.get(cx.mod_id, this).map(|a| a.held).ok_or_else(|| ApiError::stale("action"))
+    }
+
+    fn release(&self, cx: &mut CallCx<'_>, this: Handle) -> ApiResult<()> {
+        if let Some(k) = self.action_drop(cx.mod_id, this) {
+            self.live_end(k);
+        }
+        Ok(())
+    }
+}
+
+impl PointerCaptureApi for Services {
+    fn release(&self, cx: &mut CallCx<'_>, this: Handle) -> ApiResult<()> {
+        if let Some(k) = self.capture_drop(cx.mod_id, this) {
+            self.live_end(k);
+        }
+        Ok(())
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn chords_read_button_names_in_any_case() {
+        assert_eq!(parse_chord("l+R"), Some(1 << 4 | 1 << 5));
+        assert_eq!(parse_chord("dpadUp"), Some(1 << 13));
+        assert_eq!(parse_chord("l+"), None);
+        assert_eq!(parse_chord("q"), None);
+    }
+
+    #[test]
+    fn buttons_round_trip_through_the_record() {
+        let b = 0b1010_0000_0000_0101;
+        assert_eq!(buttons_bits(&buttons_record(b)), b);
+    }
+}

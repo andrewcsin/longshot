@@ -9,7 +9,7 @@
 //! [`ModApi`] is what a native mod's [`ModCx`] lends: its id, its grants, its journal, and typed accessors to the
 //! services, each checked against the permissions its manifest declares exactly as the script bindings check them.
 
-use std::cell::RefCell;
+use std::cell::{Cell, RefCell};
 use std::collections::BTreeMap;
 use std::path::PathBuf;
 use std::sync::Arc;
@@ -29,10 +29,16 @@ use crate::settings::{Publish, Published, SettingValue, Settings};
 use crate::storage::{Scope, Storage, StorageConfig};
 use crate::value::Value;
 
+pub mod camera;
+mod dev;
 mod features;
+pub mod game;
+pub mod input;
 pub mod longshot;
 mod slots;
 mod store;
+pub mod time;
+pub mod writes;
 
 pub use longshot::LogLevel;
 
@@ -85,6 +91,15 @@ pub struct Services {
     manifests: RefCell<BTreeMap<ModId, Arc<ModManifest>>>,
     running: RefCell<BTreeMap<ModId, bool>>,
     log: RefCell<longshot::LogState>,
+    /// The running mods in the order they started (the load order): timers and events go in it.
+    load_order: RefCell<Vec<ModId>>,
+    frame_no: Cell<u64>,
+    game_events: RefCell<game::GameEvents>,
+    writes: RefCell<writes::Writes>,
+    timers: RefCell<time::Timers>,
+    dev: RefCell<dev::Dev>,
+    camera: RefCell<camera::CameraService>,
+    input: RefCell<input::InputService>,
 }
 
 impl Services {
@@ -106,6 +121,14 @@ impl Services {
             manifests: RefCell::new(BTreeMap::new()),
             running: RefCell::new(BTreeMap::new()),
             log: RefCell::default(),
+            load_order: RefCell::default(),
+            frame_no: Cell::new(0),
+            game_events: RefCell::default(),
+            writes: RefCell::default(),
+            timers: RefCell::default(),
+            dev: RefCell::default(),
+            camera: RefCell::default(),
+            input: RefCell::default(),
         }
     }
 
@@ -186,6 +209,9 @@ impl Services {
             settings.migrate(storage, id.as_str(), m);
         }
         self.running.get_mut().insert(id.clone(), system);
+        let order = self.load_order.get_mut();
+        order.retain(|o| o != id);
+        order.push(id.clone());
     }
 
     /// A mod stopped (its faults, a switch, its start failed): every live effect it made undone, newest first, its
@@ -199,7 +225,11 @@ impl Services {
         self.claims.get_mut().gone(id.as_str());
         self.perms.get_mut().gone(id.as_str());
         self.running.get_mut().remove(id);
+        self.load_order.get_mut().retain(|o| o != id);
         self.log.get_mut().gone(id);
+        self.writes.get_mut().gone(id);
+        self.timers.get_mut().gone(id);
+        self.input_gone(id);
     }
 
     /// At the acquire phase, before the mods' frame event: the save's moments (the journal follows them), and the
@@ -249,6 +279,23 @@ impl Services {
         let save = m.setting(key).is_some_and(|(_, s)| s.scope == Scope::Save);
         let editable = !save || (self.runs(&ModId::new(id)) && self.storage.get_mut().save_open());
         self.settings.get_mut().player_set(self.storage.get_mut(), id, &m, key, json, editable)
+    }
+
+    /// A live effect a service set up for a mod: its undo runs when the mod stops (newest first), unless the mod takes
+    /// it down itself first ([`Services::live_end`]).
+    pub(crate) fn live_add(
+        &self,
+        main: &MainThread,
+        id: &ModId,
+        what: String,
+        undo: impl FnOnce(&Services, &MainThread) + Send + 'static,
+    ) -> LiveKey {
+        self.journal.borrow_mut().live(main, id, Live { what, undo: Box::new(undo) })
+    }
+
+    /// A live effect the mod took down itself: its entry ends, its undo dropped unrun.
+    pub(crate) fn live_end(&self, key: LiveKey) {
+        drop(self.journal.borrow_mut().live_done(key));
     }
 
     /// What a native mod is given each time it is called.

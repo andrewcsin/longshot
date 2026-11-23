@@ -51,10 +51,9 @@ impl State {
     }
 }
 
-impl From<(bool, bool, bool)> for State {
-    /// `(event, loading, child)`, the C's three outs in their order.
-    fn from((event, loading, child): (bool, bool, bool)) -> Self {
-        Self { event, loading, child }
+impl From<crate::travel::Situation> for State {
+    fn from(s: crate::travel::Situation) -> Self {
+        Self { event: s.event, loading: s.loading, child: s.child }
     }
 }
 
@@ -62,7 +61,7 @@ impl From<(bool, bool, bool)> for State {
 /// the input recordings').
 #[must_use]
 pub fn state() -> Option<State> {
-    crate::travel::state().map(Into::into)
+    crate::travel::situation().map(Into::into)
 }
 
 /// The map the game is in, the last one known (`Sequence_CurrentBanc`), `None` before any (the bridge's `map`).

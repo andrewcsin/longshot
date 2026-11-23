@@ -9,10 +9,10 @@ workflows:
           requires: [lint]
           filters: >-
             pipeline.parameters.tests or pipeline.parameters.full
-      - builder-cli:
-          requires: [lint]
-          filters: pipeline.parameters.windows or pipeline.parameters.full
       - rust:
+          requires: [lint]
+          filters: pipeline.parameters.tests or pipeline.parameters.full
+      - e2e:
           requires: [lint]
           filters: pipeline.parameters.tests or pipeline.parameters.full
       - host-windows:
@@ -22,11 +22,11 @@ workflows:
       - spirv-fixtures:
           requires: [lint]
           filters: pipeline.parameters.gpu or pipeline.parameters.full
-      - linux-appimage:
+      - linux-longshot-build:
           requires: [lint, test-linux, spirv-fixtures]
           filters: pipeline.parameters.linux or pipeline.parameters.full
-      - windows-builder:
-          requires: [lint, builder-cli]
+      - windows-longshot-build:
+          requires: [lint]
           filters: pipeline.parameters.windows or pipeline.parameters.full
       - windows-vulkan:
           requires: [lint, spirv-fixtures]
@@ -51,12 +51,12 @@ workflows:
             - third-party
             - guide-screenshots
             - test-linux
-            - builder-cli
             - rust
+            - e2e
             - host-windows
             - spirv-fixtures
-            - linux-appimage
-            - windows-builder
+            - linux-longshot-build
+            - windows-longshot-build
             - windows-vulkan
             - website
             - website-preview-build

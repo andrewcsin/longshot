@@ -12,10 +12,34 @@ use serde::{Deserialize, Serialize};
 use std::collections::BTreeMap;
 use std::path::{Path, PathBuf};
 
-/// A path as compared: its real place where it exists (links and `..` resolved), else absolute; on Windows without
-/// regard to case, as its file systems take it.
+/// A path as compared: its longest part that exists at its real place (links and `..` resolved), the rest (folders a
+/// build would make) after it as given; on Windows without regard to case, as its file systems take it. (A game
+/// folder not made yet, under a link to the dump, is inside the dump.)
 fn compared(p: &Path) -> PathBuf {
-    let p = std::fs::canonicalize(p).unwrap_or_else(|_| std::path::absolute(p).unwrap_or_else(|_| p.to_path_buf()));
+    let abs = std::path::absolute(p).unwrap_or_else(|_| p.to_path_buf());
+    let mut base = abs.as_path();
+    let mut tail = Vec::new();
+    let real = loop {
+        if let Ok(r) = std::fs::canonicalize(base) {
+            break r;
+        }
+        let last = base.components().next_back().map(|c| c.as_os_str().to_os_string());
+        match (base.parent(), last) {
+            (Some(up), Some(name)) => {
+                tail.push(name);
+                base = up;
+            }
+            _ => break abs.clone(),
+        }
+    };
+    let mut p = real;
+    for name in tail.into_iter().rev() {
+        if name == ".." {
+            p.pop();
+        } else if name != "." {
+            p.push(name);
+        }
+    }
     if cfg!(windows) { PathBuf::from(p.to_string_lossy().to_lowercase()) } else { p }
 }
 
@@ -497,6 +521,20 @@ mod tests {
     use super::*;
 
     use crate::scratch;
+
+    #[test]
+    #[cfg(unix)]
+    fn a_folder_not_made_yet_under_a_link_to_the_dump_is_inside_the_dump() {
+        let d = scratch("compared");
+        std::fs::create_dir_all(d.join("dump/romfs")).unwrap();
+        std::os::unix::fs::symlink(d.join("dump"), d.join("link")).unwrap();
+        let game = GameSource::Folder { romfs: d.join("dump/romfs"), exefs: d.join("dump/exefs") };
+        let out = d.join("link/romfs/Longshot"); // (not there: the build would make it, in the dump)
+        let e = check_places(&out, &d.join("work"), &[], &game).unwrap_err();
+        assert!(matches!(e, Error::Player { code: "game_files_overlap", .. }), "{e}");
+        assert_eq!(compared(&d.join("link/a/../b")), compared(&d.join("dump")).join("b"));
+        std::fs::remove_dir_all(&d).unwrap();
+    }
 
     #[test]
     fn an_install_copies_what_changed_and_keeps_what_did_not() {

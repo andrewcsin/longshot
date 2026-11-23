@@ -1,28 +1,36 @@
-"""tools.lock: the build tools the Longshot Builders need, windows-x64 and linux-x64 (docs/dev/reference/releases.md,
-"tools.lock" and "Bumping a tool"). Python's standard library only. --system picks a system's lines (default
-windows-x64). dev.py installs a development build's tools with it (scripts/devtools/build.py), as the builders do.
+"""tools.lock: the build tools longshot-build carries, windows-x64 and linux-x64 (docs/dev/reference/releases.md,
+"tools.lock" and "Bumping a tool"). Each is made from pinned sources and releases (scripts/linux/deps.sh tools,
+scripts/windows/deps.sh), packed the same way every time, and kept in Longshot's store; the release unpacks each at its
+dest in the builder's bundle (`install`), where longshot-build takes it (build-driver's tools.rs). Python's standard
+library, and the zstd program (the one scripts/linux/deps.sh builds from its pin: $ZSTD).
+
+    tool <name> <version> <system> <sha256> <size> <dest> <prefix> <url> [<url> ...]      (a line of tools.lock)
 
     python -I scripts/tools.py check [--require [<name> ...]]
-        reads tools.lock and refuses a bad line (name, SHA-256, size, a path that leaves the install, a link that is not
-        https). --require alone: every tool each builder needs (REQUIRED), and each line's copy in Longshot's store there
-        with its size and SHA-256 (the release workflow); --require <name>...: those tools
+        reads tools.lock and refuses a bad line (name, SHA-256, size, a path that leaves the bundle, a link that is not
+        https or not a .tar.zst). --require alone: every tool each builder needs (REQUIRED), and each line's copy in
+        Longshot's store there with its size and SHA-256 (the release workflow); --require <name>...: those tools
     python -I scripts/tools.py install <folder> [--system <s>] [--cache <folder>] [--only <name> ...]
-        each tool of the system (or the ones named) unpacked into a builder install: <prefix> of the archive becomes <dest>
-    python -I scripts/tools.py mirror <name> [--system <s>] [--cache <folder>]
-        the tool's archive, fetched from its URLs, put in Longshot's store; that copy becomes its line's first URLs
-    python -I scripts/tools.py add <name> <version> <archive> --dest <folder> [--prefix <folder>] [--system <s>]
+        each tool of the system (or the ones named) unpacked at its dest under folder, its stamp in folder/.tools/<name>:
+        the release's bundle (folder: the bundle's root), or a checkout (folder: the checkout: its tools/ is then the
+        bundle's, and longshot-build --root <checkout> finds them there)
+    python -I scripts/tools.py add <name> <version> <archive> [--dest <folder>] [--prefix <folder>] [--system <s>]
+                                  [--no-upload]
         an archive Longshot made, uploaded to Longshot's store and written into tools.lock in place of the tool's line
-    python -I scripts/tools.py pack <folder> --out <zip>
-        a folder as a tool's archive under its own name, with its files' modes and its relative links (scripts/linux/
-        deps.sh tools packs the Linux tools with it). Then `add` it
-    python -I scripts/tools.py assemble cpm --add <CPM folder> --out <zip>
-    python -I scripts/tools.py assemble third-party --from <archive with tools/third_party> --out <zip>
-        a new archive from the tool's current one with what Longshot adds: packages for the CPM cache (dav1d:
-        scripts/windows/dav1d.sh), or only the prebuilt files of third_party (SDL2.dll, SDL3.dll and the rest of
-        PREBUILT_EXT's). Then `add` it
+        (dest: tools/<name>). --no-upload: the line only (a pull request's: the release uploads it, `publish`)
+    python -I scripts/tools.py missing
+        each line whose copy in Longshot's store is not there, as "<name> <system>": what the release makes and publishes
+    python -I scripts/tools.py publish <name> <archive> [--system <s>] [--check-only]
+        an archive made again from the pins put in Longshot's store, only when its SHA-256 and size are the ones the
+        tool's line names: the release workflow's, as BeanTools (PACKAGES_TOKEN_SEALED)
+    python -I scripts/tools.py pack <folder> --out <archive.tar.zst>
+        a folder as a tool's archive, its files at the top (prefix -): sorted, every time and owner fixed, each file 0755
+        when it is executable else 0644, each relative link inside it a link; zstd -19 --long=27. The same files and the
+        same zstd give the same bytes
+    python -I scripts/tools.py repack <zip> --prefix <folder> --out <archive.tar.zst>
+        an older tools.lock's zip (its <prefix>/ folder) packed as `pack` does: how the tools that were zips moved
 
 Store: RELEASE_TOKEN (your token) to upload; FORGEJO_UPLOAD_API (<server>/api/v1) uploads past Cloudflare's 100 MB limit.
-Every archive this makes is deterministic: the same files give the same bytes.
 """
 import argparse
 import io
@@ -30,7 +38,10 @@ import json
 import os
 import re
 import shutil
+import subprocess
 import sys
+import tarfile
+import tempfile
 import urllib.error
 import urllib.request
 import zipfile
@@ -46,14 +57,15 @@ SERVER = "https://git.magicbean.dev"
 # (the same files from Cloudflare's edge: git-cdn serves git.magicbean.dev's package paths from its R2 store, cached)
 CDN = "https://git-cdn.magicbean.dev"
 SYSTEMS = ("windows-x64", "linux-x64")
-# (the tools each builder needs beside longshot-build and the sources it carries: the release workflow refuses a lock
-# without one of them. Neither builder has Python: longshot-build is one program, rust/README.md)
-REQUIRED = {"windows-x64": ("llvm-mingw", "cpm", "third-party"),
-            "linux-x64": ("emsdk", "cpm", "ffmpeg", "sdl2", "sysroot")}
+# (the tools each builder needs: the release workflow refuses a lock without one of them; build-driver's tools.rs reads
+# them at <bundle>/<dest>)
+REQUIRED = {"windows-x64": ("llvm-mingw", "cpm", "sdl"),
+            "linux-x64": ("llvm", "cpm", "ffmpeg", "sdl2", "sysroot")}
 NAME = re.compile(r"^[a-z0-9][a-z0-9._-]{0,63}$")
 VERSION = re.compile(r"^[0-9A-Za-z][0-9A-Za-z._+-]{0,63}$")
-PREBUILT_EXT = (".dll", ".exe", ".lib", ".sha1")
 STAMPS = ".tools"
+EXT = ".tar.zst"
+ZSTD_ARGS = ("-19", "--long=27", "-T0", "-q")   # (-T0: zstd's output is the same with any number of threads)
 
 
 class Tool(object):
@@ -77,7 +89,7 @@ def fail(message):
 # ---- tools.lock ----
 
 def path_ok(p):
-    """a relative path with / that stays inside the folder it is under (as builder/setup/setup.c's list_name_ok)"""
+    """a relative path with / that stays inside the folder it is under"""
     parts = p.split("/")
     return bool(p) and not p.startswith("/") and "\\" not in p and ":" not in p and all(x not in ("", ".", "..") for x in parts) \
         and all(re.match(r"^[0-9A-Za-z._+-]+$", x) for x in parts)
@@ -96,7 +108,7 @@ def parse(text):
             (NAME.match(name), "name"), (VERSION.match(version), "version"), (system in SYSTEMS, "system"),
             (re.fullmatch(r"[0-9a-f]{64}", sha), "sha256"), (size.isdigit() and 0 < int(size) < (1 << 34), "size"),
             (path_ok(dest), "dest"), (prefix == "-" or path_ok(prefix), "prefix"),
-            (all(u.startswith("https://") and " " not in u for u in urls), "url")) if not ok]
+            (all(u.startswith("https://") and u.endswith(EXT) for u in urls), "url")) if not ok]
         if problems:
             fail("tools.lock line %d (%s): bad %s" % (n, name, ", ".join(problems)))
         if any(t.name == name and t.system == system for t in tools):
@@ -133,10 +145,14 @@ def write_line(tool, path=LOCK):
 
 # ---- fetching and unpacking ----
 
+def zstd():
+    return os.environ.get("ZSTD") or shutil.which("zstd") or fail("no zstd program (scripts/linux/deps.sh builds the pinned one)")
+
+
 def fetch(tool, cache=CACHE, getter=None, progress=None):
-    """The tool's archive in cache as <sha256>.zip (one cache for every version), from its first URL that gives the right
-    bytes. getter(url) -> bytes in place of the download (the tests); progress(bytes so far) while it downloads"""
-    path = os.path.join(cache, tool.sha256 + ".zip")
+    """The tool's archive in cache as <sha256>.tar.zst (one cache for every version), from its first URL that gives the
+    right bytes. getter(url) -> bytes in place of the download (the tests); progress(bytes so far) while it downloads"""
+    path = os.path.join(cache, tool.sha256 + EXT)
     opener = (lambda url, timeout: io.BytesIO(getter(url))) if getter else None
     try:
         helpers.download(tool.urls, path, tool.sha256, tool.size, opener=opener, progress=progress)
@@ -146,8 +162,7 @@ def fetch(tool, cache=CACHE, getter=None, progress=None):
 
 
 def link_ok(rel, target):
-    """A link at rel (inside the folder) to target: relative, its ".." first, and landing inside the folder (as the
-    launcher's Toolchains.Symlink)"""
+    """A link at rel (inside the folder) to target: relative, its ".." first, and landing inside the folder"""
     parts = target.split("/")
     ups = 0
     while ups < len(parts) and parts[ups] == "..":
@@ -159,8 +174,8 @@ def link_ok(rel, target):
 
 def unpack(archive, prefix, dest):
     """The archive's members under prefix ("-": all) into dest, which must not exist yet, through dest.part: nothing
-    outside dest is written and nothing half unpacked is left. A member made on Linux keeps its mode (executable or not)
-    and, when it is a link, stays a link, relative and inside dest"""
+    outside dest is written and nothing half unpacked is left. A file keeps whether it is executable, and a link stays a
+    link, relative and inside dest. Returns the files and links unpacked"""
     if os.path.exists(dest):
         fail("%s is there already" % dest)
     tmp = dest + ".part"
@@ -179,30 +194,35 @@ def unpack(archive, prefix, dest):
 
 
 def _unpack_into(archive, lead, tmp):
-    root = os.path.realpath(tmp)
     n = 0
-    with zipfile.ZipFile(archive) as z:
-        for m in z.infolist():
-            if m.is_dir() or not m.filename.startswith(lead):
-                continue
-            rel = m.filename[len(lead):]
-            out = os.path.join(tmp, *rel.split("/"))
-            if ".." in rel.split("/") or os.path.commonpath([os.path.realpath(os.path.dirname(out)), root]) != root \
-                    or os.path.lexists(out):
-                fail("%s: %s leaves the folder, or is there twice" % (archive, m.filename))
-            os.makedirs(os.path.dirname(out), exist_ok=True)
-            mode = m.external_attr >> 16
-            if (mode & 0o170000) == 0o120000:
-                target = z.read(m).decode("utf-8")
-                if not link_ok(rel, target):
-                    fail("%s: %s links outside the folder (%s)" % (archive, m.filename, target))
-                os.symlink(target, out)
-            else:
-                with z.open(m) as src, open(out, "wb") as f:
-                    shutil.copyfileobj(src, f)
-                if mode & 0o111:
-                    os.chmod(out, 0o755)
-            n += 1
+    z = subprocess.Popen([zstd(), "-dc", "--long=27", archive], stdout=subprocess.PIPE)
+    try:
+        with tarfile.open(fileobj=z.stdout, mode="r|") as t:
+            for m in t:
+                if not m.name.startswith(lead) or m.isdir():
+                    continue
+                rel = m.name[len(lead):]
+                if not path_ok(rel):
+                    fail("%s: %s leaves the folder" % (archive, m.name))
+                out = os.path.join(tmp, *rel.split("/"))
+                if os.path.lexists(out):
+                    fail("%s: %s is there twice" % (archive, m.name))
+                os.makedirs(os.path.dirname(out), exist_ok=True)
+                if m.issym():
+                    if not link_ok(rel, m.linkname):
+                        fail("%s: %s links outside the folder (%s)" % (archive, m.name, m.linkname))
+                    os.symlink(m.linkname, out)
+                elif m.isfile():
+                    with open(out, "wb") as f:
+                        shutil.copyfileobj(t.extractfile(m), f, 1 << 20)
+                    os.chmod(out, 0o755 if m.mode & 0o111 else 0o644)
+                else:
+                    fail("%s: %s is neither a file, a folder nor a link" % (archive, m.name))
+                n += 1
+    finally:
+        z.stdout.close()
+        if z.wait() != 0:
+            fail("%s: zstd could not read it" % archive)
     return n
 
 
@@ -223,14 +243,14 @@ def write_stamp(folder, tool):
 
 def install(folder, tools, cache=CACHE, getter=None):
     """Each tool's archive unpacked at its dest under folder, its stamp beside (folder/.tools/<name>). A tool there with
-    another stamp (tools.lock changed) is unpacked again; one with none is kept"""
+    another stamp (tools.lock changed), or none, is unpacked again"""
     for t in tools:
         dest = os.path.join(folder, *t.dest.split("/"))
         if os.path.isdir(dest):
-            if stamp_of(folder, t.name) in (None, t.sha256):
+            if stamp_of(folder, t.name) == t.sha256:
                 print("%-12s there already" % t.name)
                 continue
-            print("%-12s %s: tools.lock names another archive, unpacked again" % (t.name, t.version))
+            print("%-12s %s: not tools.lock's archive, unpacked again" % (t.name, t.version))
             shutil.rmtree(dest)
         n = unpack(fetch(t, cache, getter), t.prefix, dest)
         write_stamp(folder, t)
@@ -239,89 +259,92 @@ def install(folder, tools, cache=CACHE, getter=None):
 
 # ---- making archives ----
 
-def pack(folder, out):
-    """folder as an archive under its own name (the tool's prefix): each file 0755 when it is executable, else 0644, and
-    each link as a link (relative, inside the folder; anything else stops)"""
-    folder = os.path.abspath(folder)
-    top = os.path.basename(folder)
-    entries, modes = {}, {}
-    for d, dirs, names in os.walk(folder):
-        links = [n for n in dirs if os.path.islink(os.path.join(d, n))]   # (a link to a folder stays a link)
+def members(folder):
+    """(relative path, full path) of every folder, file and link under folder, sorted by path (a link to a folder is a
+    link, not walked)"""
+    out = []
+    for d, dirs, files in os.walk(folder):
+        links = [n for n in dirs if os.path.islink(os.path.join(d, n))]
         dirs[:] = [n for n in dirs if n not in links]
-        for name in names + links:
-            full = os.path.join(d, name)
-            rel = os.path.relpath(full, folder).replace(os.sep, "/")
+        for n in dirs + files + links:
+            full = os.path.join(d, n)
+            out.append((os.path.relpath(full, folder).replace(os.sep, "/"), full))
+    return sorted(out)
+
+
+def pack(folder, out):
+    """folder as a tool's archive (the module's docstring): its files at the top. Returns (SHA-256, size)"""
+    folder = os.path.abspath(folder)
+    entries = members(folder)
+    if not any(os.path.isfile(f) or os.path.islink(f) for _, f in entries):
+        fail("%s is empty" % folder)
+    tar_path = out + ".tar.part"
+    with tarfile.open(tar_path, "w", format=tarfile.GNU_FORMAT) as t:
+        for rel, full in entries:
+            info = tarfile.TarInfo(rel)
+            info.mtime, info.uid, info.gid, info.uname, info.gname = 0, 0, 0, "", ""
             if os.path.islink(full):
                 target = os.readlink(full)
                 if not link_ok(rel, target):
                     fail("%s: %s links outside the folder (%s)" % (folder, rel, target))
-                data, mode = target.encode("utf-8"), 0o120777
+                info.type, info.linkname, info.mode = tarfile.SYMTYPE, target, 0o777
+                t.addfile(info)
+            elif os.path.isdir(full):
+                info.type, info.mode = tarfile.DIRTYPE, 0o755
+                t.addfile(info)
             elif os.path.isfile(full):
-                data, mode = full, 0o100755 if os.access(full, os.X_OK) else 0o100644
+                info.size = os.path.getsize(full)
+                info.mode = 0o755 if os.access(full, os.X_OK) else 0o644
+                with open(full, "rb") as f:
+                    t.addfile(info, f)
             else:
                 fail("%s: %s is not a file" % (folder, rel))
-            entries[top + "/" + rel], modes[top + "/" + rel] = data, mode
-    if not entries:
-        fail("%s is empty" % folder)
-    sha, size = helpers.write_zip(out, entries, modes)
-    print("%s: %d files, %d bytes, sha256 %s (prefix %s)" % (out, len(entries), size, sha, top))
+    try:
+        subprocess.run([zstd(), *ZSTD_ARGS, "-f", "-o", out, tar_path], check=True)
+    finally:
+        os.remove(tar_path)
+    sha, size = sha256_file(out), os.path.getsize(out)
+    print("%s: %d entries, %d bytes, sha256 %s (prefix -)" % (out, len(entries), size, sha))
     return sha, size
 
 
-def members(archive, tool):
-    return helpers.archive_files(archive, tool.lead())
-
-
-def assemble_cpm(tool, archive, add, out):
-    """The CPM cache archive with the <package>/<version> folders of add (dav1d), when it lacks one"""
-    want = sorted((n, v) for n in os.listdir(add) if os.path.isdir(os.path.join(add, n))
-                  for v in os.listdir(os.path.join(add, n)) if os.path.isdir(os.path.join(add, n, v)))
-    if not want:
-        fail("%s: no <package>/<version> folders" % add)
-    files = members(archive, tool)
-    have = {tuple(m.split("/")[:2]) for m in files}
-    missing = [nv for nv in want if nv not in have]
-    if not missing:
-        print("the CPM archive has %s already" % ", ".join("/".join(nv) for nv in want))
-        return None
-    for name, version in missing:
-        files.update(("%s/%s/%s" % (name, version, rel), full) for rel, full in helpers.walk_files(os.path.join(add, name, version)))
-    result = helpers.write_zip(out, {"cpm/" + rel: v for rel, v in files.items()})
-    print("cpm with %s: %s" % (", ".join("/".join(nv) for nv in missing), out))
-    return result
-
-
-def assemble_third_party(source, prefix, out, tracked):
-    """The prebuilt files of a tools/third_party (rebuilt on the player's PC when their sources' stamps differ), never a
-    source file: third_party/'s sources are the repository's"""
-    files = {"third_party/" + rel: data for rel, data in helpers.archive_files(source, prefix.rstrip("/") + "/").items()
-             if rel.lower().endswith(PREBUILT_EXT) and ("third_party/" + rel) not in tracked}
-    if not files:
-        fail("%s: no prebuilt files under %s" % (source, prefix))
-    result = helpers.write_zip(out, files)
-    print("third-party: %s (%s)" % (out, ", ".join(sorted(f[len("third_party/"):] for f in files))))
-    return result
+def repack(zip_path, prefix, out):
+    """an older tools.lock zip's prefix/ folder (its modes, its relative links) packed as `pack` does"""
+    lead = prefix.rstrip("/") + "/"
+    with tempfile.TemporaryDirectory(dir=os.path.dirname(os.path.abspath(out))) as tmp:
+        with zipfile.ZipFile(zip_path) as z:
+            for m in z.infolist():
+                if m.is_dir() or not m.filename.startswith(lead):
+                    continue
+                rel = m.filename[len(lead):]
+                if not path_ok(rel):
+                    fail("%s: %s leaves the folder" % (zip_path, m.filename))
+                dest = os.path.join(tmp, *rel.split("/"))
+                os.makedirs(os.path.dirname(dest), exist_ok=True)
+                mode = m.external_attr >> 16
+                if (mode & 0o170000) == 0o120000:
+                    os.symlink(z.read(m).decode("utf-8"), dest)
+                else:
+                    with open(dest, "wb") as f:
+                        f.write(z.read(m))
+                    os.chmod(dest, 0o755 if mode & 0o111 else 0o644)
+        return pack(tmp, out)
 
 
 # ---- Longshot's store: Forgejo's generic package registry ----
-# Each archive Longshot keeps a copy of, or makes, is a file of a generic package of the MagicBeanDev organization (its
-# Packages tab): the package <name>-<system>, its version the tool's, the file <sha256>-<name>.zip. A package version's
-# files never change (Forgejo refuses a second upload of a name, HTTP 409) and nothing prunes them. Anyone downloads them
-# with no account. Each system has its own package: a tool's Windows and Linux builds have versions of their own.
+# Each archive is a file of a generic package of the MagicBeanDev organization (its Packages tab): the package
+# <name>-<system>, its version the tool's, the file <sha256>-<name>.tar.zst. A package version's files never change
+# (Forgejo refuses a second upload of a name, HTTP 409) and nothing prunes them. Anyone downloads them with no account.
 
 def store_url(tool, server=SERVER):
     """The tool's copy in Longshot's store (server: the address it is reached by)"""
-    return "%s/api/packages/%s/generic/%s-%s/%s/%s-%s.zip" % (server, OWNER, tool.name, tool.system, tool.version,
-                                                              tool.sha256, tool.name)
+    return "%s/api/packages/%s/generic/%s-%s/%s/%s-%s%s" % (server, OWNER, tool.name, tool.system, tool.version,
+                                                            tool.sha256, tool.name, EXT)
 
 
 def store_urls(tool):
-    """tools.lock's first URLs for a tool in Longshot's store: the edge's copy, then the store's own address"""
+    """tools.lock's URLs for a tool in Longshot's store: the edge's copy, then the store's own address"""
     return [store_url(tool, CDN), store_url(tool)]
-
-
-def in_store(url):
-    return url.startswith("%s/api/packages/%s/generic/" % (SERVER, OWNER))
 
 
 def exists(url, timeout=60):
@@ -347,11 +370,11 @@ def store(path, tool):
     url = store_url(tool)
     base = (os.environ.get("FORGEJO_UPLOAD_API") or "").rstrip("/")
     put = store_url(tool, base[:-len("/api/v1")] if base.endswith("/api/v1") else SERVER)
-    token = os.environ.get("RELEASE_TOKEN") or fail("RELEASE_TOKEN is needed (your token, with write access to %s's packages)" % OWNER)
+    token = os.environ.get("RELEASE_TOKEN") or fail("RELEASE_TOKEN is needed (a token with write access to %s's packages)" % OWNER)
     size = os.path.getsize(path)
     with open(path, "rb") as f:
         req = urllib.request.Request(put, data=f, method="PUT", headers={
-            "Authorization": "token " + token, "User-Agent": "longshot-tools", "Content-Type": "application/zip",
+            "Authorization": "token " + token, "User-Agent": "longshot-tools", "Content-Type": "application/zstd",
             "Content-Length": str(size)})
         try:
             with urllib.request.urlopen(req, timeout=1800):
@@ -372,24 +395,22 @@ def store(path, tool):
 
 def check(tools, require):
     """0, or 1 with what is wrong: the tools require names (all of REQUIRED when it is []), and with require given at
-    all, each line's copy in the store there as tools.lock names it (upstream fallbacks are not asked)"""
+    all, each line's copy in the store there as tools.lock names it"""
     have = {(t.name, t.system) for t in tools}
     if require == []:
         missing = ["%s (%s)" % (n, s) for s in SYSTEMS for n in REQUIRED[s] if (n, s) not in have]
     else:
         missing = [n for n in require or () if n not in {t.name for t in tools}]
     for t in tools:
-        print("%-12s %-22s %s %6d MB  %s" % (t.name, t.version, t.system, t.size >> 20, t.urls[0]))
+        print("%-12s %-36s %s %6d MB  %s" % (t.name, t.version, t.system, t.size >> 20, t.urls[0]))
     if missing:
-        print("error: tools.lock is missing: %s (a builder needs them); docs/dev/reference/releases.md, One-time setup"
+        print("error: tools.lock is missing: %s (a builder needs them); docs/dev/reference/releases.md, Bumping a tool"
               % ", ".join(missing), file=sys.stderr)
         return 1
     if require is None:
         return 0
     gone = []
     for t in tools:
-        if not any(in_store(u) for u in t.urls):
-            continue
         if t.urls[:2] != store_urls(t):
             gone.append("%s (%s): its first URLs are not %s" % (t.name, t.system, " ".join(store_urls(t))))
             continue
@@ -412,55 +433,63 @@ def main(argv=None):
     s = sub.add_parser("install")
     s.add_argument("folder")
     s.add_argument("--only", nargs="*")
-    s = sub.add_parser("mirror")
-    s.add_argument("name")
+    s.add_argument("--cache", default=CACHE)
     s = sub.add_parser("add")
     s.add_argument("name")
     s.add_argument("version")
     s.add_argument("archive")
-    s.add_argument("--dest", required=True)
+    s.add_argument("--dest")
     s.add_argument("--prefix", default="-")
+    s.add_argument("--no-upload", action="store_true")
+    sub.add_parser("missing")
+    s = sub.add_parser("publish")
+    s.add_argument("name")
+    s.add_argument("archive")
+    s.add_argument("--check-only", action="store_true")
     s = sub.add_parser("pack")
     s.add_argument("folder")
     s.add_argument("--out", required=True)
-    s = sub.add_parser("assemble")
-    s.add_argument("what", choices=("cpm", "third-party"))
-    s.add_argument("--add")
-    s.add_argument("--from", dest="source")
-    s.add_argument("--from-prefix", default="HookshotBuilder/tools/third_party")
+    s = sub.add_parser("repack")
+    s.add_argument("zip")
+    s.add_argument("--prefix", required=True)
     s.add_argument("--out", required=True)
-    for name in ("install", "mirror", "add"):
+    for name in ("install", "add", "publish"):
         sub.choices[name].add_argument("--system", choices=SYSTEMS, default="windows-x64")
-    for name in ("install", "mirror", "assemble"):
-        sub.choices[name].add_argument("--cache", default=CACHE)
     a = p.parse_args(argv)
+    if a.cmd == "pack":
+        pack(a.folder, a.out)
+        return 0
+    if a.cmd == "repack":
+        repack(a.zip, a.prefix, a.out)
+        return 0
     tools = load(a.lock)
-
     if a.cmd == "check":
         return check(tools, a.require)
     if a.cmd == "install":
         install(a.folder, [t for t in of_system(tools, a.system) if not a.only or t.name in a.only], a.cache)
-    elif a.cmd == "pack":
-        pack(a.folder, a.out)
-    elif a.cmd == "mirror":
+    elif a.cmd == "missing":
+        for t in tools:
+            if t.urls[:2] == store_urls(t) and not exists(store_url(t))[0]:
+                print(t.name, t.system)
+    elif a.cmd == "publish":
         t = named(tools, a.name, a.system)
-        store(fetch(t, a.cache), t)
-        first = store_urls(t)
-        if t.urls[:2] != first:
-            t.urls = first + [u for u in t.urls if u not in first]
-            write_line(t, a.lock)
-        print("%s: %s" % (t.name, " ".join(t.urls)))
+        sha, size = sha256_file(a.archive), os.path.getsize(a.archive)
+        if (sha, size) != (t.sha256, t.size):
+            fail("%s (%s): the archive made from its pins is %d bytes, SHA-256 %s; tools.lock names %d bytes, %s. Its "
+                 "sources or pins differ from the ones its line was made with, or it is not made the same twice"
+                 % (t.name, t.system, size, sha, t.size, t.sha256))
+        if a.check_only:
+            print("%s (%s): the archive tools.lock names" % (t.name, t.system))
+        else:
+            store(a.archive, t)
     elif a.cmd == "add":
-        t = Tool(a.name, a.version, a.system, sha256_file(a.archive), os.path.getsize(a.archive), a.dest, a.prefix, [])
-        store(a.archive, t)
+        t = Tool(a.name, a.version, a.system, sha256_file(a.archive), os.path.getsize(a.archive),
+                 a.dest or "tools/" + a.name, a.prefix, [])
+        if not a.no_upload:
+            store(a.archive, t)
         t.urls = store_urls(t)
         write_line(t, a.lock)
-        print("tools.lock: %s %s %s" % (a.name, a.version, t.sha256))
-    elif a.what == "cpm":
-        t = named(tools, "cpm")
-        assemble_cpm(t, fetch(t, a.cache), a.add or fail("--add <CPM folder>"), a.out)
-    else:
-        assemble_third_party(a.source or fail("--from <archive>"), a.from_prefix, a.out, set(helpers.git_files("third_party")))
+        print("tools.lock: %s %s %s %s" % (a.name, a.version, a.system, t.sha256))
     return 0
 
 

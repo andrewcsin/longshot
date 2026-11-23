@@ -39,6 +39,11 @@ __pycache__/
 
 # ---- Linux builds ----
 build-linux/
+
+# ---- tools.lock's build tools in a checkout (scripts/tools.py install .: longshot-build --root . takes them) ----
+/tools/
+/.tools/
+/build-tools-cache/
 *.so
 
 # ---- the lifter's cargo builds (rust/README.md) ----

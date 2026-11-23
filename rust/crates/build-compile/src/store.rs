@@ -20,7 +20,7 @@
 //! The store's clean-up ([`Store::prune`]): an object not used for a while goes, the oldest first while the store is
 //! over its size. A build marks each object it uses (its time), so one in use is never the oldest.
 
-use build_core::{Error, IoContext, Result, fsx};
+use build_core::{Error, IoContext, Result};
 use std::fs;
 use std::path::{Path, PathBuf};
 use std::time::{Duration, SystemTime};
@@ -45,10 +45,27 @@ pub struct Entry {
 const KEEP_ENTRIES: usize = 8;
 
 /// A name beside `path` that only this process writes.
+/// A name beside `path` that only this call writes: the process's id and a count, as the compile's threads may place
+/// the same object or write the same manifest at once (two units of the same source and flags).
 fn beside(path: &Path) -> PathBuf {
-    let mut n = path.file_name().map(|n| n.to_os_string()).unwrap_or_default();
-    n.push(format!(".{}.tmp", std::process::id()));
-    path.with_file_name(n)
+    static NEXT: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
+    let n = NEXT.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+    let mut name = path.file_name().map(|n| n.to_os_string()).unwrap_or_default();
+    name.push(format!(".{}.{n}.tmp", std::process::id()));
+    path.with_file_name(name)
+}
+
+/// `bytes` written whole at `path`: beside it under a name of its own, then renamed in.
+fn write_whole(path: &Path, bytes: &[u8]) -> Result<()> {
+    if let Some(dir) = path.parent() {
+        fs::create_dir_all(dir).at(dir)?;
+    }
+    let tmp = beside(path);
+    fs::write(&tmp, bytes).at(&tmp)?;
+    fs::rename(&tmp, path).map_err(|e| {
+        let _ = fs::remove_file(&tmp);
+        Error::io(path, e)
+    })
 }
 
 /// `from` placed at `to`: a hard link where it can be, else a copy, under a temporary name and renamed over whatever
@@ -121,8 +138,9 @@ impl Store {
             for (path, sha1) in &e.headers {
                 text.push_str(&format!("{sha1} {path}\n"));
             }
+            text.push_str(&format!("= {}\n", e.headers.len()));
         }
-        fsx::write_atomic(&self.manifest(base), text.as_bytes())
+        write_whole(&self.manifest(base), text.as_bytes())
     }
 
     /// The object `file` (a compile's output) put in as `key`'s.
@@ -226,12 +244,18 @@ fn touch(path: &Path) {
     }
 }
 
+/// A manifest's entries: each ends with `= <its header count>`, so an entry cut short (a PC stopped as the file was
+/// written) is no entry, never one with fewer headers that would match too much.
 fn parse_manifest(text: &str) -> Vec<Entry> {
-    let mut out: Vec<Entry> = Vec::new();
+    let (mut out, mut cur): (Vec<Entry>, Option<Entry>) = (Vec::new(), None);
     for line in text.lines() {
         if let Some(key) = line.strip_prefix("@ ") {
-            out.push(Entry { key: key.to_string(), headers: Vec::new() });
-        } else if let (Some(e), Some((sha1, path))) = (out.last_mut(), line.split_once(' ')) {
+            cur = Some(Entry { key: key.to_string(), headers: Vec::new() });
+        } else if let Some(n) = line.strip_prefix("= ") {
+            if let Some(e) = cur.take().filter(|e| n.parse::<usize>().is_ok_and(|n| n == e.headers.len())) {
+                out.push(e);
+            }
+        } else if let (Some(e), Some((sha1, path))) = (cur.as_mut(), line.split_once(' ')) {
             e.headers.push((path.to_string(), sha1.to_string()));
         }
     }
@@ -275,6 +299,11 @@ mod tests {
         s.add_entry("cd34", &e2).unwrap();
         s.add_entry("cd34", &e).unwrap();
         assert_eq!(s.entries("cd34"), [e.clone(), e2]);
+        // (an entry cut short is no entry)
+        assert_eq!(
+            parse_manifest("@ k1\nh1 <root>/a.h\n= 1\n@ k2\nh2 <root>/a.h\n"),
+            [Entry { key: "k1".into(), headers: vec![("<root>/a.h".into(), "h1".into())] }]
+        );
     }
 
     #[test]

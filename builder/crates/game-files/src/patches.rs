@@ -103,8 +103,6 @@ pub fn find_mods(root: &Path) -> Vec<(String, PathBuf)> {
 
 /// The list's name.
 pub const LIST_NAME: &str = "mods.json";
-/// The list of builds before mods.json, in the game folder: read while there is no mods.json.
-pub const OLD_LIST_NAME: &str = "longshot_mods.txt";
 /// Where the game noted it last read its list (host/mods.c note_state_file), in the game folder.
 pub const LIST_NOTE: &str = "modcache/mods_json.txt";
 /// A file of this many bytes or more is no list (host/mods_list.h MODS_LIST_MAX).
@@ -339,16 +337,6 @@ pub fn parse_list(raw: &[u8]) -> std::result::Result<Vec<(String, bool)>, String
     Ok(out)
 }
 
-/// (id, on) of longshot_mods.txt's lines, `on <name>` and `off <name>` (lines end at CR and LF).
-pub fn old_list(text: &str) -> Vec<(String, bool)> {
-    text.split(['\r', '\n'])
-        .filter_map(|line| {
-            line.strip_prefix("on ").map(|n| (n, true)).or_else(|| line.strip_prefix("off ").map(|n| (n, false)))
-        })
-        .map(|(n, on)| (format!("local/{n}"), on))
-        .collect()
-}
-
 /// A mod's name as host/mods.c sorts the mods no list names (by bytes, A to Z as a to z, nothing else changed).
 pub fn name_key(name: &str) -> Vec<u8> {
     name.bytes().map(|c| c.to_ascii_lowercase()).collect()
@@ -356,11 +344,10 @@ pub fn name_key(name: &str) -> Vec<u8> {
 
 /// (name, path, on) in the list's order: those the list names, with its switches, then the rest by name, on (an id
 /// twice: its first entry counts). With no list at `state`: the game folder's (`beside`, which the game copies to the
-/// user folder at its next start), when it is a list; else the old list. What was read goes to `log`.
+/// user folder at its next start), when it is a list. What was read goes to `log`.
 pub fn ordered(
     mods: Vec<(String, PathBuf)>,
     state: &Path,
-    old: Option<&Path>,
     beside: Option<&Path>,
     log: &mut dyn FnMut(String),
 ) -> Vec<(String, PathBuf, bool)> {
@@ -380,22 +367,14 @@ pub fn ordered(
                 state.display()
             )),
         }
-    } else {
-        if let Some(b) = beside.filter(|b| b.exists()) {
-            match read(b) {
-                Ok(n) => (named, source) = (n, Some(b.to_path_buf())),
-                Err(e) => log(format!(
-                    "exefs: {} is not a list of mods ({e}): not read, as the game does not copy it to {}",
-                    b.display(),
-                    state.display()
-                )),
-            }
-        }
-        if source.is_none()
-            && let Some(o) = old.filter(|o| o.exists())
-            && let Ok(raw) = std::fs::read(o)
-        {
-            (named, source) = (old_list(&String::from_utf8_lossy(&raw)), Some(o.to_path_buf()));
+    } else if let Some(b) = beside.filter(|b| b.exists()) {
+        match read(b) {
+            Ok(n) => (named, source) = (n, Some(b.to_path_buf())),
+            Err(e) => log(format!(
+                "exefs: {} is not a list of mods ({e}): not read, as the game does not copy it to {}",
+                b.display(),
+                state.display()
+            )),
         }
     }
     log(format!(
@@ -829,18 +808,17 @@ pub struct PatchFile {
 }
 
 /// The game folder's mods as the build reads them, by the game's rule: the list file it reads ([`list_file`]), and
-/// (name, path, on) in that list's order ([`ordered`]: the game folder's list while the user folder has none, the old
-/// list while there is no mods.json). Every line said goes to `log`.
+/// (name, path, on) in that list's order ([`ordered`]: the game folder's list while the user folder has none). Every line said goes to `log`.
 pub fn mod_order(cx: &Context, log: &mut dyn FnMut(String)) -> (PathBuf, Vec<(String, PathBuf, bool)>) {
     let listed = list_file(cx, log);
-    let (mut old, mut beside) = (Some(cx.game.join(OLD_LIST_NAME)), Some(cx.game.join(LIST_NAME)));
+    let mut beside = Some(cx.game.join(LIST_NAME));
     if cx.options_file.is_some() {
-        // (a settings file of the run's own: the game folder's lists are the player's, not read)
-        (old, beside) = (None, None);
+        // (a settings file of the run's own: the game folder's list is the player's, not read)
+        beside = None;
     } else if beside.as_ref().map(|b| std::path::absolute(b).ok()) == Some(std::path::absolute(&listed).ok()) {
         beside = None;
     }
-    let mods = ordered(find_mods(&cx.mods_root()), &listed, old.as_deref(), beside.as_deref(), log);
+    let mods = ordered(find_mods(&cx.mods_root()), &listed, beside.as_deref(), log);
     (listed, mods)
 }
 
@@ -1058,7 +1036,6 @@ mod tests {
             assert!(parse_list(format!(r#"{{"n":{bad}}}"#).as_bytes()).is_err(), "{bad}");
         }
         assert_eq!(parse_list(br#"{"mods":[{"id":"local/12345"}],"s":"9\"99 1e999"}"#).unwrap()[0].0, "local/12345");
-        assert_eq!(old_list("on a\r\noff b\nnope"), [("local/a".to_string(), true), ("local/b".to_string(), false)]);
     }
 
     #[test]
@@ -1076,7 +1053,7 @@ mod tests {
             br#"{"mods":[{"id":"local/pack/inner","enabled":false},{"id":"local/Zed"}]}"#,
         )
         .unwrap();
-        let order = ordered(found, &d.join(LIST_NAME), None, None, &mut |_| {});
+        let order = ordered(found, &d.join(LIST_NAME), None, &mut |_| {});
         let got: Vec<(&str, bool)> = order.iter().map(|o| (o.0.as_str(), o.2)).collect();
         assert_eq!(got, [("pack/inner", false), ("Zed", true), ("alpha", true), ("Beta", true)]);
         std::fs::remove_dir_all(&d).unwrap();

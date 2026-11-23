@@ -834,7 +834,7 @@ mod tests {
 
     /// The build's preparation, supervised, with a stand-in game: its first run dies inside the driver compiling one
     /// program; the second, started past it and told to leave it out, finishes. The build says the culprit, lists it
-    /// in the game's faults file, and the shaders are prepared (main's make_game.py check, #2323).
+    /// in the game's faults file, and the shaders are prepared (#2323).
     #[cfg(unix)]
     #[test]
     fn a_shader_that_kills_the_preparation_costs_that_shader_and_the_build_prepares_the_rest() {

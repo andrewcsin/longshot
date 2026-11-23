@@ -20,9 +20,8 @@ list before and after. Checked:
   tab changed, the whole order when the tab moved a mod) onto the file as it is then; a mod both changed takes the tab's;
 - the game folder's list is copied into the user folder once when that has none, as the settings are (not a file that is no
   list, not with HOS_OPTIONS_FILE), and the build reads the game folder's until then;
-- longshot_mods.txt, the list of builds before mods.json: read once into mods.json (in the user folder too), the log saying
-  so in one line, the old file renamed longshot_mods.txt.imported and never read again; the build reads it while there is
-  no mods.json, with the game's line ends, and writes and renames nothing;
+- mods.json is the only list: a longshot_mods.txt (the list of builds before mods.json) is read by neither the game nor
+  the build, and left as it is;
 - a mods.json that is not a list: every mod on, by name, in the game and in the build, and the Mods tab's note says so; the
   file is left as it is until the Mods tab changes something, and is then kept as mods.json.bad beside the new one; a file
   of 1 MB or more is not a list, on both sides;
@@ -525,44 +524,20 @@ def launcher_meanwhile(built, tmp):
     print("ok: what the launcher wrote while the game ran stays; the game writes only what the Mods tab changed")
 
 
-def migration(built, tmp):
+def old_list_not_read(built, tmp):
+    """longshot_mods.txt, the list of builds before mods.json, is read by neither the game nor the build, nor touched"""
     g = Game(built, tmp / "old", ["a", "b", "c"])
-    old, aside = g.dir / "longshot_mods.txt", g.dir / "longshot_mods.txt.imported"
-    old_text = "# Longshot's mods\noff b\non c\non gone\ncheat cheat_0badf00d on\n"
+    old = g.dir / "longshot_mods.txt"
+    old_text = "off b\non c\ncheat cheat_0badf00d on\n"
     old.write_text(old_text, encoding="utf-8")
-    user = g.top / "user-folder"
-    user.mkdir()
-    want = [("b", False), ("c", True), ("a", True)]
-    order, _ = g.build_order(user=str(user))
-    need(order == want and not (user / "mods.json").exists() and old.read_text(encoding="utf-8") == old_text and not aside.exists(),
-         "the build before the game's first start reads %r, or writes or renames something" % order)
-    start, end, log = g.run("--user", str(user), ops=["switch", "cheat_0badf00d"])
-    need(start == end == want and "switch cheat_0badf00d 1" in log, "the old file's order and switches: %r" % start)
-    told = [line for line in log.splitlines() if "longshot_mods.txt" in line]
-    need(len(told) == 1 and "mods.json" in told[0] and "longshot_mods.txt.imported" in told[0],
-         "the log does not say it in one line:\n" + log)
-    need(read(user / "mods.json") == {"mods": [entry("b", False), entry("c", True), entry("gone", True), entry("a", True)],
-                                      "cheats": {"cheat_0badf00d": True}}, "mods.json made from the old file")
-    need(not old.exists() and aside.read_text(encoding="utf-8") == old_text and not (g.dir / "mods.json").exists(),
-         "the old file is not put aside as it was")
-    start, end, log = g.run("--user", str(user))
-    need(start == want and "longshot_mods.txt" not in log, "the start after: %r" % start)
-    for told_user in (str(user), None):
-        order, _ = g.build_order(user=told_user)
-        need(order == want, "the build after the move reads %r" % order)
-    # (the player deletes mods.json to start over: the old list does not come back, in the game or in the build)
-    (user / "mods.json").unlink()
     by_name = [("a", True), ("b", True), ("c", True)]
-    start, end, log = g.run("--user", str(user))
-    order, _ = g.build_order(user=str(user))
-    need(start == order == by_name and "no list yet" in log and aside.exists(), "mods.json deleted: %r, the build %r" % (start, order))
-    # (the old file's lines end at \r and \n only, in the game and in the build)
-    g = Game(built, tmp / "old-lines", ["a", "b", "c"])
-    (g.dir / "longshot_mods.txt").write_bytes(b"off c\x0boff b\r\non a\roff gone\n")
     order, _ = g.build_order()
-    start, end, log = g.run()
-    need(order == start == by_name, "the old file's odd lines: the build %r, the game %r" % (order, start))
-    print("ok: longshot_mods.txt is read once into mods.json, said in one log line, renamed .imported and never read again")
+    start, end, log = g.run(ops=["switch", "cheat_0badf00d"])
+    need(order == start == by_name and "switch cheat_0badf00d -1" in log and "longshot_mods.txt" not in log,
+         "the old list was read: the build %r, the game %r\n%s" % (order, start, log))
+    need(old.read_text(encoding="utf-8") == old_text and not (g.dir / "longshot_mods.txt.imported").exists()
+         and not (g.dir / "mods.json").exists(), "the old list was moved, or a list written from it")
+    print("ok: longshot_mods.txt is read by neither the game nor the build, and left as it is")
 
 
 def carried(built, tmp):
@@ -573,7 +548,6 @@ def carried(built, tmp):
     mine = [("a", False), ("c", True), ("b", True)]
     start, end, log = g.run(ops=["edit", 0, 0, "edit", 2, 2])   # (by itself: a off, c up)
     need(end == mine and "copied" not in log, "by itself: %r" % end)
-    (g.dir / "longshot_mods.txt").write_text("off b\n", encoding="utf-8")   # (an old file there too: not read, the list is newer)
     said = []
     order, named = g.build_order(user=str(user), log=said.append)
     need(order == mine and not (user / "mods.json").exists() and said_ok(any(str(g.dir / "mods.json") in line for line in said)),
@@ -582,7 +556,7 @@ def carried(built, tmp):
     need(start == mine and log.count("was copied to") == 1, "the first start with --user: %r\n%s" % (start, log))
     theirs = [("a", True), ("c", True), ("b", True)]
     need(read(g.dir / "mods.json") == {"mods": [entry(n, on) for n, on in mine]} and
-         read(user / "mods.json") == {"mods": [entry(n, on) for n, on in theirs]} and (g.dir / "longshot_mods.txt").exists(),
+         read(user / "mods.json") == {"mods": [entry(n, on) for n, on in theirs]},
          "the copy does not leave the game folder's list as it is")
     start, end, log = g.run()
     need(start == mine and "copied" not in log, "by itself again, the game folder's: %r" % start)
@@ -909,14 +883,14 @@ def main():
         no_mods(built, tmp)
         unknown_kept(built, tmp)
         launcher_meanwhile(built, tmp)
-        migration(built, tmp)
+        old_list_not_read(built, tmp)
         carried(built, tmp)
         not_a_list(built, tmp)
         odd_lists(built, tmp)
         held_open(built, tmp)
         other_names(built, plain, tmp)
         both_readers(built, tmp)
-    print("PASS: mods.json: where it is, what is kept, the old file, a file that is not a list; the game and the build agree"
+    print("PASS: mods.json: where it is, what is kept, no old file read, a file that is not a list; the game and the build agree"
           if BUILDER else "PASS: mods.json, the game's half (no cargo: the build's not compared)")
 
 

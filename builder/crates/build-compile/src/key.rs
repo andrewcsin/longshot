@@ -183,8 +183,8 @@ mod tests {
 
     #[test]
     fn the_sysroot_s_place_is_not_part_of_a_key() {
-        // (the AppImage's sysroot was mounted at another /tmp/.mount_* at each start: a key holding it compiled
-        // everything again; the sysroot is named by what it is)
+        // (a sysroot mounted at another /tmp/.mount_* at each start, as an AppImage's is: a key holding its place would
+        // compile everything again; the sysroot is named by what it is)
         let key = |mount: &str| {
             let sysroot = format!("/tmp/.mount_{mount}/usr/lib/longshot/sysroot");
             let mut a = Anchors::new();

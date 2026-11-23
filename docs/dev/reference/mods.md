@@ -48,8 +48,8 @@ from a mod.
   `{ "mods": [ { "id": "local/<path under mods>", "enabled": true }, ... ], "cheats": { "<key>": true } }`. The game
   writes only what the tab changed, onto the file as it is then; keys it doesn't know and entries of mods that aren't
   there are kept. A file that isn't a list leaves every mod on for that start and is kept as `mods.json.bad` once the
-  player changes something; files of 1 MB or more are refused. A game folder's `longshot_mods.txt` is read once and
-  renamed `longshot_mods.txt.imported`. The build reads the same list by the same rules (`longshot-builder --user
+  player changes something; files of 1 MB or more are refused. It is the only list: `longshot_mods.txt`, the list of
+  builds before it, is not read. The build reads the same list by the same rules (`longshot-builder --user
   <folder>`, `HOS_OPTIONS_FILE`, or the note the game leaves in `modcache/mods_json.txt`).
 - **Lookup.** Paths are matched with `/` and lower case. Two files in one mod that differ only by case: which wins is
   not defined.

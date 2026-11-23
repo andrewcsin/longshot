@@ -226,6 +226,18 @@ struct State {
     shown_eta: u64,
 }
 
+/// The run's last event, once a reporter of this process sent it: 1 `done`, 2 `error` (0: not yet). A panic after it
+/// says no second one.
+static ENDED: std::sync::atomic::AtomicU8 = std::sync::atomic::AtomicU8::new(0);
+
+/// The run's last event, if this process sent it: `Some(true)` for `done`, `Some(false)` for `error`.
+pub fn ended() -> Option<bool> {
+    match ENDED.load(std::sync::atomic::Ordering::SeqCst) {
+        0 => None,
+        n => Some(n == 1),
+    }
+}
+
 /// The build's voice, shared by every thread.
 pub struct Reporter {
     format: Format,
@@ -257,6 +269,11 @@ impl Reporter {
 
     /// Says `event`.
     pub fn send(&self, event: Event) {
+        match event {
+            Event::Done { .. } => ENDED.store(1, std::sync::atomic::Ordering::SeqCst),
+            Event::Error { .. } => ENDED.store(2, std::sync::atomic::Ordering::SeqCst),
+            _ => {}
+        }
         // (a thread that panicked while it held the lock left no half line: the state is still good to write with)
         let mut st = self.state.lock().unwrap_or_else(|p| p.into_inner());
         if let Event::Stage { stage, .. } = &event {

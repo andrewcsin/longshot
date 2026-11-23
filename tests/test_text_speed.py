@@ -25,7 +25,7 @@ import tempfile
 from pathlib import Path
 
 sys.path.insert(0, str(Path(__file__).resolve().parent))   # (python -I leaves the check's own folder off the path)
-from menu_model_fixture import menu_text  # noqa: E402
+from menu_model_fixture import GAME_OPTION_ANSWER, game_row, menu_text  # noqa: E402
 
 RUN_ALL_ARGS = ["--cc", "{clang}", "--cargo", "{cargo}"]
 
@@ -72,8 +72,13 @@ def main():
     menu = menu_text()   # (vk_menu.cpp and its modules' rows, #1633)
     option = replay[replay.index("t.option = "):]
     option = option[:option.index("};") + 2]
-    check("id == 5 ? opts.text_speed" in option, "the host cannot see the menu's row (option 5)")
-    check('"Text speed", &opts.text_speed, 0, 3, 1' in menu, "the Insert menu has no row for it")
+    options_h = (ROOT / "game" / "options.h").read_text(encoding="utf-8")
+    check("enum { HOS_OPT_TEXT_SPEED = 5 };" in options_h and "rx_option(5, 0)" in vi, "the menu's row is not option 5")
+    check(GAME_OPTION_ANSWER in option and "id == 5 ?" not in option, "the host cannot see the menu's row (option 5)")
+    row = game_row("text_speed")   # (the game's row, game/menu/rows.c)
+    check(row is not None and (row["label"], row["option"], row["lo"], row["hi"], row["step"]) ==
+          ('"Text speed"', "HOS_OPT_TEXT_SPEED", "0", "3", "1"), "the Insert menu has no row for it")
+    check("Instant" in menu, "the Text speed row's choices are gone")
     check("hos_text_scale = text_scale(" in block(vi, "static void realtime_step("), "the scale is not set each present")
 
     step = (ROOT / "game" / "oot_text_step.c").read_text(encoding="utf-8")

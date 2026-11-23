@@ -40,7 +40,7 @@
 #include "vk_fps.h"    // (the FPS counter's levels and numbers)
 #include "vk_draw.h"   // (pipeline_cache_save: Restart now keeps what was built)
 #include "vk_texture.h"   // (the FPS counter's Dev level: texture_count, texture_bytes, texture_stats)
-#include "../../game/game.h"   // (the game's: the Debug tab's inventory items, OOT_CHEAT_ITEMS)
+#include "../../game/game.h"   // (the game's: the Debug tab's inventory items, OOT_CHEAT_ITEMS; its menu rows, GameMenuRow)
 #include "vk_progress.h"   // (StartupView, version_text: the start-up screen)
 #include "vk_imgui.h"   // (the renderer's side of the overlay: begin, fonts, logo, record)
 #include "vk_ui.h"
@@ -2373,8 +2373,11 @@ std::string changed_rows_text(std::string& pc_options) {
     pc_options.clear();
     for (const Row& r : rows) {
         const char* at = (const char*)r.value;
-        if (!r.value || !r.text || r.heading || at < (const char*)&opts || at >= (const char*)(&opts + 1)) continue;
-        const int was = report_default(r, *(const int*)((const char*)&defaults + (at - (const char*)&opts)));
+        if (!r.value || !r.text || r.heading) continue;
+        const ::GameMenuRow* game = menu_game_row(r.value);   // (a row of the game's, game/menu/: its default is its own)
+        if (!game && (at < (const char*)&opts || at >= (const char*)(&opts + 1))) continue;
+        const int was = report_default(r, game ? game->default_value
+                                               : *(const int*)((const char*)&defaults + (at - (const char*)&opts)));
         const bool depends = report_default_depends_on_pc(r);
         if (!depends && *r.value == was) continue;
         std::string& to = depends ? pc_options : out;
@@ -4363,7 +4366,8 @@ void menu_init() {
             if (r.value == &opts.upscale) env_override(r.value, std::min(std::max(atoi(e), r.lo), r.hi));
     if (const char* e = getenv("HOS_REALTIME_STEP")) env_override(&opts.realtime, !env_value_off(e));
     if (const char* e = getenv("HOS_DYNRES")) env_override(&opts.resolution, env_value_off(e) ? 1 : 0);
-    if (const char* e = getenv("HOS_SKIP_OPENING")) env_override(&opts.skip_opening, !env_value_off(e));
+    if (const char* e = getenv("HOS_SKIP_OPENING"); e && menu_game_value(HOS_OPT_SKIP_OPENING))   // (the game's row)
+        env_override(menu_game_value(HOS_OPT_SKIP_OPENING), !env_value_off(e));
     // (vk_texture.cpp reads RX_VK_ASTC_RGBA8 over the row: the row shows it, fixed (row_fixed), and the ini keeps the player's)
     if (const char* e = getenv("RX_VK_ASTC_RGBA8")) env_override(&opts.astc_rgba8, !env_value_off(e));
     // (vk_main.cpp create_device reads RX_VK_PRESENT_QUEUE over the Present queue row, an empty value not: the same here)

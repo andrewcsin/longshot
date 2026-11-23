@@ -22,7 +22,7 @@ from pathlib import Path
 import sys
 
 sys.path.insert(0, str(Path(__file__).resolve().parent))   # (python -I leaves the check's own folder off the path)
-from menu_model_fixture import menu_text  # noqa: E402
+from menu_model_fixture import GAME_OPTION_ANSWER, game_row, menu_text  # noqa: E402
 
 RUN_ALL_ARGS = ["--cc", "gcc"]
 
@@ -299,19 +299,26 @@ def check_menu():
     header = HEADER.read_text(encoding="utf-8")
     api = API.read_text(encoding="utf-8")
     replay = REPLAY.read_text(encoding="utf-8")
-    row = re.search(r'\{TAB_GAMEPLAY, "Skip title screen", &opts\.skip_title, 0, 1, 1, tx_onoff,', menu)
-    if not row:
-        raise SystemExit("vk_menu.cpp: no Gameplay row for the Skip title screen option")
-    if "int skip_title = 0;" not in header:
-        raise SystemExit("vk_menu.h: Options has no skip_title, Off by default")
+    # (the row is the game's, game/menu/rows.c: kept by its option id, Off out of the box, a restart's)
+    row = game_row("skip_title_screen")
+    if not row or (row["label"], row["tab"], row["kind"], row["option"], row["lo"], row["hi"], row.get("restart")) != (
+            '"Skip title screen"', '"gameplay"', "GAME_MENU_TOGGLE", "HOS_OPT_SKIP_TITLE", "0", "1", "1"):
+        raise SystemExit("game/menu/rows.c: no Gameplay row for the Skip title screen option")
+    if row["default_value"] != "0":
+        raise SystemExit("game/menu/rows.c: Skip title screen is not Off by default")
+    if "skip_title" in header:
+        raise SystemExit("vk_menu.h: Options keeps a skip_title of its own beside the game's row")
     if "enum { HOS_OPT_HDR_NATIVE = 40, HOS_OPT_HDR_PEAK, HOS_OPT_HDR_WHITE };" not in api:
         raise SystemExit("vk_api.h: the HDR option ids are not 40 to 42")
     if "enum { HOS_OPT_DISCORD = 43, HOS_OPT_SKIP_TITLE = 44 };" not in OPTIONS.read_text(encoding="utf-8"):
         raise SystemExit("game/options.h: HOS_OPT_SKIP_TITLE is not the next option id (44, after Discord's 43)")
-    if "if (id == HOS_OPT_SKIP_TITLE) return opts.skip_title != 0;" not in replay:
-        raise SystemExit("vk_replay.cpp: the renderer does not answer HOS_OPT_SKIP_TITLE")
-    if menu.count("HOS_OPT_SKIP_TITLE") or header.count("HOS_OPT_SKIP_TITLE"):
-        raise SystemExit("the menu should use opts.skip_title, not the host's option id")
+    rows_cpp = (ROOT / "gpu" / "vk" / "menu" / "game_rows.cpp").read_text(encoding="utf-8")
+    if GAME_OPTION_ANSWER not in replay or "row_of[id]->kind == GAME_MENU_TOGGLE ? *v != 0" not in rows_cpp:
+        raise SystemExit("vk_replay.cpp: the renderer does not answer HOS_OPT_SKIP_TITLE, 0 or 1")
+    renderer_menu = "\n".join(p.read_text(encoding="utf-8") for p in [ROOT / "gpu" / "vk" / "vk_menu.cpp"] +
+                              sorted((ROOT / "gpu" / "vk" / "menu").glob("*.cpp")))
+    if renderer_menu.count("HOS_OPT_SKIP_TITLE") or header.count("HOS_OPT_SKIP_TITLE"):
+        raise SystemExit("the renderer's menu should keep the game row's value by its id generically, naming no HOS_OPT_SKIP_TITLE")
     if "| | Skip title screen |" not in (ROOT / "docs" / "user" / "graphics-and-controls.md").read_text(encoding="utf-8"):
         raise SystemExit("docs/user/graphics-and-controls.md: the menu's Skip title screen row is not in the settings table")
 

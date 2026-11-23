@@ -52,7 +52,7 @@ about Ocarina of Time is in `game/` ([its README](../../../game/README.md)). The
   `gpu/` (bar the lift's runtime, `a64.h`).
 - [`game/game.h`](../../../game/game.h): what the game gives the host and the renderer. Its start (`game_init`), the
   frame's hooks, the input hooks, the control bridge's game commands, the Mods and Cheats pages, the performance
-  summary and the files mods replace. With [`game/options.h`](../../../game/options.h), the game's option ids, it is
+  summary, the files mods replace and the game's rows of the Insert menu. With [`game/options.h`](../../../game/options.h), the game's option ids, it is
   all `host/` and `gpu/` include of `game/`. Its names are generic (`game_*`): no file of `host/` or `gpu/` names an
   `oot_` symbol.
 
@@ -568,7 +568,8 @@ Each line below is enforced by a game-free check under `tests/` ([run the checks
 ## The Insert menu
 
 Every row of the Insert (F1) menu belongs to a feature module: one feature's rows in a file of `gpu/vk/menu/`, with the
-code that is theirs (state, texts, hints, actions), placed by the module itself. `gpu/vk/menu_model.h` is the model (no
+code that is theirs (state, texts, hints, actions), placed by the module itself. A row that changes the game, not the
+picture, is the game's: see [the game's rows](#the-games-rows). `gpu/vk/menu_model.h` is the model (no
 ImGui or Vulkan in it), `gpu/vk/menu_module.h` what a module includes, and `vk_menu.cpp` draws what the model builds. The
 build compiles every `gpu/vk/menu/*.cpp`, so a new feature is a new file. A section and its rows (`gpu/vk/menu/hdr.cpp`):
 
@@ -597,12 +598,29 @@ MENU_MODULE(hdr) {
   declared in `menu_module.h`'s "what modules ask the renderer" section.
 - **Room for 256** module rows and headings (`kModuleRowsMax`, `tests/test_menu_module_slots.py`).
 
+### The game's rows
+
+A row is the game's when it changes the game, not the picture, and is plain data: Field of view, Text speed, Text size,
+Skip title screen, Skip opening, Discord status, Ultrawide menus. It goes in `game/menu/` as a `GameMenuRow`
+([`game/game.h`](../../../game/game.h)): its key, texts, tab, kind (toggle, slider or choice), option id
+([`game/options.h`](../../../game/options.h)), range, default, choices and hints, and its place (`after` or `before` a
+key, `order`). The game's build compiles `game/menu/*.c` with the game's C, and the host hands the table to the renderer
+(`MkwVkHost`'s `game_menu_rows`).
+
+One generic module, `gpu/vk/menu/game_rows.cpp`, adds the rows to the menu in place, as any module adds its own. The
+renderer keeps their values, one int by option id. The menu loads and saves them as every row, under their keys, and the
+option callback (`vk_replay.cpp`) answers `rx_option` for their ids. A row that needs the renderer's code (a `shown`,
+`hint` or `on_change` hook, an action, ImGui) stays in `gpu/vk/menu/`, even when it is about the game: the HUD layout and
+its placement, Damage taken and Autosave (the Debug tools'), Game language.
+
+### The core's rows and the checks
+
 `vk_menu.cpp`'s own table keeps only the core's three section headings (`resolution`, `screen`, `developer`) and the
 custom rows it still draws itself (Custom output size's text field, the Controls row's bindings grid, the Debug tools'
 panel: `Custom` items in the model, `bespoke_row`); the Mods tab's lines are drawn by `draw_mods`. Checks:
 `tests/test_menu_modules.py` builds every module (no game) and fails on a missing anchor, a cycle or a doubled key; a
-check that reads rows uses `tests/menu_model_fixture.py` (`menu_text()`, `built_menu()`), and
-`tests/test_settings_table.py` compares the menu as built with the settings table in
+check that reads rows uses `tests/menu_model_fixture.py` (`menu_text()`, `built_menu()`, and `game_rows()` for the
+game's), and `tests/test_settings_table.py` compares the menu as built with the settings table in
 [graphics and controls](../../user/graphics-and-controls.md).
 
 ## Tools

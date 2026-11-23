@@ -9,7 +9,7 @@ The line is two headers, one each way. `tests/test_game_boundary.py` checks it.
 | Header | What it is | Who includes it |
 |---|---|---|
 | [`host/game_host.h`](../host/game_host.h) | What the host gives the game: guest memory and `Ctx`, calling guest code (`game_call`), the RomFS and the file readers, logging, the options (`rx_option`), input, the frame's clock, the input recordings, the button prompts | `game/` only (with the lift's runtime, `a64.h`) |
-| [`game/game.h`](game.h) | What the game gives the host and the renderer: its start (`game_init`), the frame's hooks, input hooks, the control bridge's game commands, the Mods and Cheats pages, the performance summary, the files mods replace | `host/` and `gpu/` (with [`game/options.h`](options.h), the game's option ids) |
+| [`game/game.h`](game.h) | What the game gives the host and the renderer: its start (`game_init`), the frame's hooks, input hooks, the control bridge's game commands, the Mods and Cheats pages, the performance summary, the files mods replace, the game's rows of the Insert menu | `host/` and `gpu/` (with [`game/options.h`](options.h), the game's option ids) |
 
 A file of `host/` or `gpu/` names no `oot_` or `hos_oot_` symbol: the game's hooks go by `game.h`'s generic names.
 
@@ -25,7 +25,9 @@ A file of `host/` or `gpu/` names no `oot_` or `hos_oot_` symbol: the game's hoo
   inventory, teleports, the bridge's game commands), the cheats of mods (`cheats.c`), the Discord status, the HUD's
   layout on wide screens (`hos_wide_ui.c`), the game folder's layout (`game_layout.c`).
 - **The mods' loader** (`mods.c`, `mods_list.c`): what a mod may replace, and in which order.
-- **The game's Insert menu rows** (`menu/`): rows of game features, as data the menu adds to its table.
+- **The game's Insert menu rows** (`menu/rows.c`): rows of game features (Field of view, Text speed and size, Skip
+  title screen, Skip opening, Discord status, Ultrawide menus), as data (`GameMenuRow`, `game.h`) the menu adds to its
+  table ([the game's rows](../docs/dev/reference/architecture.md#the-games-rows)).
 - **The game's Rust** (`crates/`): `guest` (the guest as Rust sees it: the context, checked guest memory, the host's
   services, the one crate with `unsafe`) and `oot` (the callbacks ported from C, safe code). They are linked into the
   game through [`longshot-rs`](../longshot-rs), the one staticlib.

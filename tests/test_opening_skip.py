@@ -18,7 +18,7 @@ import tempfile
 from pathlib import Path
 
 sys.path.insert(0, str(Path(__file__).resolve().parent))   # (python -I leaves the check's own folder off the path)
-from menu_model_fixture import menu_text  # noqa: E402
+from menu_model_fixture import GAME_OPTION_ANSWER, game_row, menu_text  # noqa: E402
 
 ROOT = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(ROOT / "tests"))
@@ -191,14 +191,17 @@ def main():
     need("HOS_OPT_SKIP_OPENING = 44" not in api + options, "Skip opening took id 44")
     need("skip_opening" not in api, "Skip opening added to MkwVkHost or MkwVkRenderer (it is an option id, not an interface change)")
 
-    need(re.search(r"int skip_opening = 0;", menu_h), "Skip opening does not default off")
-    row = re.search(r'\{TAB_GAMEPLAY, "Skip opening", &opts\.skip_opening, 0, 1, 1, tx_onoff,', menu)
-    need(row, "the Gameplay row is missing")
-    help_at = menu.index("Skip opening")
+    # (the row is the game's, game/menu/rows.c: kept by its option id, answered by it)
+    row = game_row("skip_opening")
+    need(row and (row["label"], row["tab"], row["kind"], row["option"], row["lo"], row["hi"]) ==
+         ('"Skip opening"', '"gameplay"', "GAME_MENU_TOGGLE", "HOS_OPT_SKIP_OPENING", "0", "1"), "the Gameplay row is missing")
+    need(row["default_value"] == "0", "Skip opening does not default off")
+    need("skip_opening" not in menu_h, "the renderer's options keep a Skip opening of their own")
+    help_at = menu.index('"Skip opening"')
     help_text = menu[help_at:help_at + 400]
     need("story movie and Navi waking Link" in help_text and "Deku Tree" in help_text and "title screen" in help_text,
          "the row's help does not say what is skipped and what is left")
-    need("if (id == HOS_OPT_SKIP_OPENING) return opts.skip_opening;" in replay, "the option callback does not answer it")
+    need(GAME_OPTION_ANSWER in replay, "the option callback does not answer it")
     option = replay.split("t.option =", 1)[1].split("};", 1)[0]
     need(not re.search(r"\bid\s*==\s*44\b", option), "the option callback handles id 44")
     need('getenv("HOS_SKIP_OPENING")' in menu, "a run cannot turn the row on without saving it")

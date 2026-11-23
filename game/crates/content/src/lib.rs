@@ -17,8 +17,10 @@
 //!
 //! - [`texts`]: the game's text archives with the console's wording made the PC's.
 //! - [`layers`]: the RomFS layers over the host's index: what the game's opens are served.
+//! - [`archive`]: mods' zip packages checked whole, read and unpacked once into the cache; SHA-256.
 
 mod bin;
+pub mod archive;
 pub mod byml;
 pub mod json;
 pub mod layers;

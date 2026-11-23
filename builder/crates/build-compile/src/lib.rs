@@ -209,13 +209,14 @@ mod prepare_tests {
     }
 }
 
+/// A test's own folder, in cargo's target folder (CARGO_TARGET_DIR, else the workspace root's target/, which
+/// .gitignore leaves out): never inside the checkout's tracked tree, where a VCS would take its files for sources.
 #[cfg(test)]
 pub(crate) fn testdir(name: &str) -> PathBuf {
-    let d = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../../target/test-scratch").join(format!(
-        "{name}-{}-{:?}",
-        std::process::id(),
-        std::thread::current().id()
-    ));
+    let root = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../..");
+    let target = std::env::var_os("CARGO_TARGET_DIR").map_or_else(|| root.join("target"), |t| root.join(t));
+    let d =
+        target.join("test-scratch").join(format!("{name}-{}-{:?}", std::process::id(), std::thread::current().id()));
     let _ = std::fs::remove_dir_all(&d);
     std::fs::create_dir_all(&d).unwrap();
     d

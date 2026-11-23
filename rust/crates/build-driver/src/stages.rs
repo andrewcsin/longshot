@@ -2,9 +2,9 @@
 //!
 //! - [`GameFiles`]: the read stage: the dump's checks, the exefs, the mods' ExeFS patches, the image, the romfs placed
 //!   for the game, the disk ([`crate::read::ReadStage`], over the game-files and image-build crates).
-//! - [`Assets`]: the finish's game-derived files (R4: the texts, the button prompts, the shader list, the pipeline
-//!   lists). Each is optional in the game (it shows its own without), so a failure is a warning. [`PendingAssets`]
-//!   stands in.
+//! - [`Assets`]: the finish's game-derived files (the texts, the button prompts, the shader list, the pipeline lists,
+//!   the window's icon: [`crate::assets::FinishAssets`], over the build-assets crate). Each is optional in the game
+//!   (it shows its own without), so a failure is a warning.
 //! - [`lift`] and [`compile`]: the lift (`lift::whole::run`) and the compile (`build_compile::run`), each called from
 //!   one function, as the [`Lift`] and [`Compile`] the driver is given ([`Stages::real`]; a test gives its own).
 
@@ -88,45 +88,58 @@ pub trait GameFiles: Sync {
     fn romfs(&self, game: &GameSource, out: &Path, r: &Reporter) -> Result<RomfsPlaced>;
 }
 
-/// The finish's game-derived files. Each writes into the game folder `out`, reading the game's files through the romfs
-/// as the game reads them (`out`'s index, or its linked folder).
+/// Where the finish's assets go, and what they may use.
+#[derive(Clone, Copy, Debug)]
+pub struct AssetPlaces<'a> {
+    /// The game folder: its romfs (`longshot_romfs.idx`, or a linked `romfs/` folder) read, the assets written.
+    pub out: &'a Path,
+    /// The work folder: the assets' cache (`assets/`).
+    pub work: &'a Path,
+    /// The tools' root: Kenney's fonts, `assets/`, the seed pipeline list.
+    pub root: &'a Path,
+    /// Workers a step may run.
+    pub jobs: usize,
+}
+
+/// The finish's game-derived files. Each writes into the game folder, reading the game's files through the romfs as
+/// the game reads them (its index, or its linked folder), and keeps what it made while its inputs stay the same.
 pub trait Assets: Sync {
     /// The texts that name the console, reworded for a PC in every language (`out/texts`, host/texts.c).
-    fn texts(&self, out: &Path, r: &Reporter) -> Result<()>;
+    fn texts(&self, at: &AssetPlaces<'_>, r: &Reporter) -> Result<()>;
     /// The button prompts of other controllers, the game's icon font redrawn (`out/prompts`, host/prompts.c).
-    fn prompts(&self, out: &Path, r: &Reporter) -> Result<()>;
+    fn prompts(&self, at: &AssetPlaces<'_>, r: &Reporter) -> Result<()>;
     /// Every shader of the game, for the shader preparation (`out/longshot_shaders.bin`, gpu/vk/vk_shader.cpp).
-    fn shader_list(&self, out: &Path, work: &Path, r: &Reporter) -> Result<()>;
+    fn shader_list(&self, at: &AssetPlaces<'_>, r: &Reporter) -> Result<()>;
     /// The pipeline lists shipped with the tools (`out/cache/longshot_pipelines.bin`,
     /// `out/longshot_pipeline_states_shipped.bin`): hashes and states, no game code.
-    fn pipelines(&self, root: &Path, out: &Path, r: &Reporter) -> Result<()>;
+    fn pipelines(&self, at: &AssetPlaces<'_>, r: &Reporter) -> Result<()>;
+    /// The window's icon (`out/longshot.png`, Linux): the game's own (kept by the read stage), else Longshot's.
+    fn window_icon(&self, at: &AssetPlaces<'_>, r: &Reporter) -> Result<()>;
 }
 
 fn pending(what: &str, missing: &str) -> Error {
     Error::player("stage_not_ready", format!("This builder cannot {what} yet: {missing} is not in it."))
 }
 
-/// The finish's assets until the assets crate is in this workspace.
-///
-/// TODO(R4, the assets agent's crate): `texts` is text_assets.py's port, `prompts` prompt_assets.py's (with the
-/// stamp that keeps them when nothing they are made from changed), `shader_list` shader_census.py's (made again only
-/// when the game's shader files or the census changed), `pipelines` the seed list and pipeline_states.py's merged list.
-/// Each reads the romfs through `game_files::romfs::Index::open(out/longshot_romfs.idx)` (or the linked folder).
+/// Assets that are never made (a test's stand-in): each says so, as a warning of the build.
 #[derive(Clone, Copy, Debug, Default)]
 pub struct PendingAssets;
 
 impl Assets for PendingAssets {
-    fn texts(&self, _: &Path, _: &Reporter) -> Result<()> {
+    fn texts(&self, _: &AssetPlaces<'_>, _: &Reporter) -> Result<()> {
         Err(pending("reword the game's texts", "the assets stage"))
     }
-    fn prompts(&self, _: &Path, _: &Reporter) -> Result<()> {
+    fn prompts(&self, _: &AssetPlaces<'_>, _: &Reporter) -> Result<()> {
         Err(pending("draw the button prompts", "the assets stage"))
     }
-    fn shader_list(&self, _: &Path, _: &Path, _: &Reporter) -> Result<()> {
+    fn shader_list(&self, _: &AssetPlaces<'_>, _: &Reporter) -> Result<()> {
         Err(pending("list the game's shaders", "the assets stage"))
     }
-    fn pipelines(&self, _: &Path, _: &Path, _: &Reporter) -> Result<()> {
+    fn pipelines(&self, _: &AssetPlaces<'_>, _: &Reporter) -> Result<()> {
         Err(pending("ship the pipeline lists", "the assets stage"))
+    }
+    fn window_icon(&self, _: &AssetPlaces<'_>, _: &Reporter) -> Result<()> {
+        Err(pending("make the window's icon", "the assets stage"))
     }
 }
 
@@ -229,8 +242,13 @@ pub struct Stages<'a> {
 }
 
 impl Stages<'static> {
-    /// The builder's own stages (the assets' pending until they are in).
+    /// The builder's own stages.
     pub fn real() -> Stages<'static> {
-        Stages { game: &crate::read::ReadStage, lift: &LiftStage, compile: &CompileStage, assets: &PendingAssets }
+        Stages {
+            game: &crate::read::ReadStage,
+            lift: &LiftStage,
+            compile: &CompileStage,
+            assets: &crate::assets::FinishAssets,
+        }
     }
 }

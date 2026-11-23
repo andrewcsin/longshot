@@ -1,3 +1,24 @@
-//! The mod API: the Mod trait, the value model, the generated bindings, the services, permissions, the undo journal, storage, settings.
+//! The mod API: what a mod, a script or a native system mod, can do to the game, and everything that keeps it in
+//! bounds (game/DESIGN.md).
 //!
-//! game/DESIGN.md says what this crate owns and how it fits with the others.
+//! - [`value`] and [`error`]: the value model and the error classes every call uses;
+//! - [`call`]: a call's context ([`call::CallCx`]), promises, mod ids;
+//! - [`bindings`]: generated from the schema: the types, the per-namespace traits, the function and event tables;
+//! - [`services`]: each namespace's service, and the set of them;
+//! - [`settings`]: declared settings, the game's own included;
+//! - [`mods`]: the [`mods::Mod`] trait of native system mods;
+//! - [`script`]: the loader's view of the script engine.
+
+pub mod bindings;
+pub mod call;
+pub mod error;
+pub mod mods;
+pub mod script;
+pub mod services;
+pub mod settings;
+pub mod value;
+
+pub use call::{CallCx, Context, ModId, Promise};
+pub use error::{ApiError, ApiResult, ErrorClass};
+pub use mods::{Manifest, Mod, ModCx, ModError};
+pub use value::{CallbackId, Handle, Json, Value};

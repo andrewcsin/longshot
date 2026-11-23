@@ -6,6 +6,7 @@ edition.workspace = true
 license.workspace = true
 rust-version.workspace = true
 publish = false
+build = "build.rs"
 
 [dependencies]
 guest.workspace = true
@@ -16,6 +17,14 @@ content.workspace = true
 serde.workspace = true
 serde_json.workspace = true
 thiserror.workspace = true
+
+[build-dependencies]
+schema.workspace = true
+
+[dev-dependencies]
+host-sys = { workspace = true, features = ["fake"] }
+guest = { workspace = true, features = ["fake"] }
+game-sites = { workspace = true, features = ["fake"] }
 
 [lints]
 workspace = true

@@ -1,0 +1,31 @@
+//! The bindings made from the schema (`game/modapi/schema/*.toml`) by `build.rs`, through the `schema` crate.
+//!
+//! Nothing here is written by hand: change the schema, and the next build makes this again. What it holds, which the
+//! services, the engines and the native mods build on:
+//!
+//! - `API_VERSION` and `SCHEMA_SHA256`;
+//! - `Permission` (each with `name()`, `by_name()`, `risk()`, `told()`, its `bit()` in a mod's grants, and `ALL`), `Risk`,
+//!   `Feature` (`name()`, `by_name()`, `ALL`), `Namespace` (`name()`, `module()`), `HandleType`;
+//! - one Rust `enum` per schema `[[enum]]` and one `struct` per `[[record]]`, each [`ToValue`](crate::value::ToValue)
+//!   and [`FromValue`](crate::value::FromValue) as the schema says (an enum by its names, a record by its fields,
+//!   each checked);
+//! - one trait per namespace, `<Namespace>Api` (`GameFlagsApi`), with one method per function, its arguments typed
+//!   (`string` as `&str`, `int` as `i64`, `number` as `f64`, `bool`, `bytes` as `&[u8]`, `value` as `&Json`, an enum,
+//!   a record, a `Handle`, a `CallbackId`, `Option<_>` for an optional one), returning `ApiResult<_>` of the result's
+//!   type; an asynchronous function takes the call's [`Promise`](crate::call::Promise) last and returns
+//!   `ApiResult<()>`; a handle type's methods are in `<Handle>Api` traits, the handle first;
+//! - `ApiServices`: one accessor per namespace trait, plus `granted(mod, permission)` and `has(feature)`, which the
+//!   service set (`crate::services::Services`) implements;
+//! - `FUNCTIONS`: every function's `FunctionSpec` (its path, namespace, permission, contexts, feature, since, whether
+//!   its result is kept for the frame, whether it is asynchronous, its callback argument, the handle it is a method of
+//!   and the one it returns), with a thunk that checks the context, the permission, the feature and every argument
+//!   before it calls the service, exactly as the C's generated thunks did;
+//! - `EVENTS` and `FILTERS`: every event's and filter's spec (its path, permission, phase order, scope, payload);
+//! - `MODULES`: every module a script imports, with the JavaScript Longshot ships for the ones made of it.
+//!
+//! The error classes ([`ErrorClass`](crate::error::ErrorClass)) and the contexts
+//! ([`Context`](crate::call::Context)) are written by hand; the generated code checks at compile time that the
+//! schema's lists are the same.
+#![allow(missing_docs, clippy::all, clippy::pedantic)]
+
+include!(concat!(env!("OUT_DIR"), "/bindings.rs"));

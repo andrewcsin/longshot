@@ -94,20 +94,27 @@ pub fn msbt_strings(m: &[u8]) -> Option<Vec<(String, std::ops::Range<usize>)>> {
         at = (at + 16 + size + 15) & !15;
     }
     let (lbl, (txt, txt_size)) = (lbl?, txt?);
+    // (each string's start is 4 bytes of the table: no more of them than the data holds)
     let count = u32_at(m, txt)?;
+    if count > m.len().saturating_sub(txt + 4) / 4 {
+        return None;
+    }
     let mut starts = Vec::with_capacity(count + 1);
     for i in 0..count {
         starts.push(u32_at(m, txt + 4 + 4 * i)?);
     }
     starts.push(txt_size);
     let mut out = Vec::new();
-    for slot in 0..u32_at(m, lbl)? {
+    // (a label is 5 bytes at least: slots that name the same labels again and again stop at as many as the data holds)
+    let mut most = m.len() / 5;
+    for slot in 0..u32_at(m, lbl)?.min(m.len() / 8) {
         let n = u32_at(m, lbl + 4 + 8 * slot)?;
-        let mut at = lbl + u32_at(m, lbl + 8 + 8 * slot)?;
+        let mut at = lbl.checked_add(u32_at(m, lbl + 8 + 8 * slot)?)?;
         for _ in 0..n {
+            most = most.checked_sub(1)?;
             let len = usize::from(*m.get(at)?);
             let index = u32_at(m, at + 1 + len)?;
-            if index < count {
+            if index < count && starts[index] <= starts[index + 1] {
                 let label = String::from_utf8_lossy(m.get(at + 1..at + 1 + len)?).into_owned();
                 out.push((label, txt + starts[index]..txt + starts[index + 1]));
             }
@@ -139,7 +146,7 @@ pub fn reword(data: &mut [u8], strings: &[Reword<'_>], what: &str) -> Result<Rew
         let room = msbt_strings(&data[file.range.clone()])
             .and_then(|rooms| rooms.into_iter().find(|(l, _)| l == s.label))
             .map(|(_, r)| base + r.start..base + r.end);
-        let Some(room) = room.filter(|r| r.end <= file.range.end) else {
+        let Some(room) = room.filter(|r| r.start <= r.end && r.end <= file.range.end) else {
             out.left.push((s.label.into(), "no such string".into()));
             continue;
         };
@@ -178,6 +185,12 @@ pub fn make(romfs: &dyn Romfs, out: &Path, cache: &Cache, report: &Reporter) -> 
     let mut made = Vec::new();
     let mut dictionaries = None;
     for rel in archives(romfs)? {
+        // (a name that is not a safe path on every system, a device's on Windows (CON), is no archive of the game's:
+        // its file in out would be another place. A .nup's names are checked so when it is read; a folder's are not)
+        if game_files::nup::package_parts(&rel).is_err() {
+            report.log(format!("texts: {rel:?} left out: not a safe file name"));
+            continue;
+        }
         let name = rel.rsplit('/').next().unwrap_or_default().to_string();
         let lower = name.to_lowercase();
         let target = out.join(&lower);
@@ -224,6 +237,50 @@ pub fn make(romfs: &dyn Romfs, out: &Path, cache: &Cache, report: &Reporter) -> 
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// An MSBT of `slots` label slots that each name all of `labels` empty labels, and a TXT2 of `count` strings
+    /// (its table as long as it says only when `whole`).
+    fn crafted(slots: u32, labels: u32, count: u32, whole: bool) -> Vec<u8> {
+        let mut m = b"MsgStdBn".to_vec();
+        m.extend_from_slice(&[0xFF, 0xFE, 0, 0, 0, 3, 2, 0]);
+        m.resize(0x20, 0);
+        let mut lbl = slots.to_le_bytes().to_vec();
+        let first = 4 + 8 * slots;
+        for _ in 0..slots {
+            lbl.extend_from_slice(&labels.to_le_bytes());
+            lbl.extend_from_slice(&first.to_le_bytes());
+        }
+        for _ in 0..labels {
+            lbl.extend_from_slice(&[0, 0, 0, 0, 0]); // (an empty label, string 0)
+        }
+        for (magic, body) in [(&b"LBL1"[..], lbl), (&b"TXT2"[..], {
+            let mut t = count.to_le_bytes().to_vec();
+            t.resize(if whole { 4 + 4 * count as usize } else { 8 }, 0);
+            t
+        })] {
+            m.extend_from_slice(magic);
+            m.extend_from_slice(&(body.len() as u32).to_le_bytes());
+            m.resize(m.len() + 8, 0);
+            m.extend_from_slice(&body);
+            m.resize(m.len().div_ceil(16) * 16, 0);
+        }
+        m
+    }
+
+    #[test]
+    fn a_crafted_string_table_is_refused_not_allocated() {
+        // (four billion strings stated in 8 bytes: before, a table of them was reserved at once)
+        assert_eq!(msbt_strings(&crafted(1, 1, u32::MAX, false)), None);
+    }
+
+    #[test]
+    fn labels_named_again_and_again_stop_at_what_the_data_holds() {
+        // (10,000 slots each naming the same 10,000 labels: 100 million before, each a string)
+        let started = std::time::Instant::now();
+        assert_eq!(msbt_strings(&crafted(10_000, 10_000, 1, true)), None);
+        assert!(started.elapsed() < std::time::Duration::from_secs(5));
+        assert_eq!(msbt_strings(&crafted(2, 3, 1, true)).map(|v| v.len()), Some(6), "a table that fits is read");
+    }
 
     /// An MSBT with one label `label` on a string of `text`.
     fn msbt(label: &str, text: &[u8]) -> Vec<u8> {
@@ -294,6 +351,21 @@ mod tests {
         assert!(make(&romfs, &d.join("texts"), &cache, &report).unwrap().is_empty());
         assert!(!d.join("texts").exists());
         std::fs::remove_dir_all(&d).unwrap();
+    }
+
+    #[test]
+    fn an_archive_of_an_unsafe_name_is_left_out() {
+        let pack = crate::zs::compress(&crate::sarc::tests::build(&[]));
+        let romfs = crate::romfs::tests::Memory::default()
+            .with(crate::zs::DICTIONARY_PACK, pack)
+            .with("Mals/CON.sarc.zs", b"not even an archive".to_vec());
+        let d = std::env::temp_dir().join(format!("build-assets-texts-unsafe-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&d);
+        let cache = Cache::open(&d.join("cache"));
+        let report = Reporter::to(build_core::report::Format::Text, Box::new(std::io::sink()));
+        // (before: read as an archive, and its file would have been texts/con.sarc.zs, a device on Windows)
+        assert!(make(&romfs, &d.join("texts"), &cache, &report).unwrap().is_empty());
+        let _ = std::fs::remove_dir_all(&d);
     }
 
     #[test]

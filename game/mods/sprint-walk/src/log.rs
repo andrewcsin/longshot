@@ -1,0 +1,63 @@
+//! The mod's log lines, kept from any thread until they are written.
+//!
+//! A site handler runs on a game thread and has no API to log through, and a native mod's API has no log yet: the
+//! lines wait here, at most [`LOG_KEPT`] (the oldest dropped first, counted), for whoever writes the game's log to
+//! take them ([`take`]).
+
+use std::collections::VecDeque;
+use std::sync::Mutex;
+
+/// The most lines kept.
+pub const LOG_KEPT: usize = 64;
+
+struct Lines {
+    lines: VecDeque<String>,
+    dropped: usize,
+}
+
+static LINES: Mutex<Lines> = Mutex::new(Lines { lines: VecDeque::new(), dropped: 0 });
+
+fn lines() -> std::sync::MutexGuard<'static, Lines> {
+    LINES.lock().unwrap_or_else(std::sync::PoisonError::into_inner)
+}
+
+/// A line for the log.
+pub fn say(line: String) {
+    let mut l = lines();
+    if l.lines.len() == LOG_KEPT {
+        l.lines.pop_front();
+        l.dropped += 1;
+    }
+    l.lines.push_back(line);
+}
+
+/// The lines kept, oldest first (a line saying how many were dropped before them, when some were), and none kept
+/// after.
+pub fn take() -> Vec<String> {
+    let mut l = lines();
+    let mut out = Vec::with_capacity(l.lines.len() + 1);
+    if l.dropped > 0 {
+        out.push(format!("sprint: {} log lines dropped", l.dropped));
+        l.dropped = 0;
+    }
+    out.extend(l.lines.drain(..));
+    out
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn the_oldest_lines_go_first_and_are_counted() {
+        drop(take());
+        for i in 0..LOG_KEPT + 2 {
+            say(format!("{i}"));
+        }
+        let got = take();
+        assert_eq!(got[0], "sprint: 2 log lines dropped");
+        assert_eq!(got[1], "2");
+        assert_eq!(got.len(), LOG_KEPT + 1);
+        assert!(take().is_empty());
+    }
+}

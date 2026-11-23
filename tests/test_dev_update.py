@@ -224,19 +224,24 @@ class Update(unittest.TestCase):
         self.assertEqual(self.read(EXE), "old game")
 
     def test_build_command(self):
+        """The tree's own longshot-build (`dev.py packs run`): a build from dev.py's game into a folder it did not build, an
+        update of one it did (its longshot_build.json names the game); the work folder and the log update's own"""
         tree = os.path.join(self.tmp, "tree")
-        env = mock.patch.object(build, "environment", lambda: ("py", {}))
-        files = mock.patch.object(build, "game_files", lambda c: ("R", "E"))
+        env = mock.patch.object(build, "environment", lambda: {})
+        game = mock.patch.object(build, "game_source", lambda c: "G.nup")
+        ups = mock.patch.object(build, "upscalers", lambda e: "none")
         pre = mock.patch.object(build, "windows_prebuilt", lambda t: None)
-        with env, files, pre:
-            py, e, cmd = update.build_cmd(tree, self.game, "L")   # (no game files in the folder: dev.py's)
-            self.assertEqual(cmd[:9], ["py", "-I", "nx2/make_game.py", "--romfs", "R", "--exefs", "E", "--out", self.game])
-            self.assertEqual(e["LONGSHOT_KEEP_BUILD_FILES"], "1")
-            os.makedirs(os.path.join(self.game, "romfs"))
-            os.makedirs(os.path.join(self.game, ".longshot_exefs"))
-            py, e, cmd = update.build_cmd(tree, self.game, "L")   # (the folder's own)
-            self.assertEqual(cmd[:5], ["py", "-I", "nx2/make_game.py", "--update", self.game])
+        run = [sys.executable, "-I", os.path.join(tree, "scripts", "dev.py"), "packs", "run", "--tree", tree, "--"]
+        with env, game, ups, pre:
+            e, cmd = update.build_cmd(tree, self.game, "L")   # (not longshot-build's folder: dev.py's game)
+            self.assertEqual(cmd[:len(run) + 5], run + ["build", "--game", "G.nup", "--out", self.game])
+            open(os.path.join(self.game, "longshot_build.json"), "w").close()
+            e, cmd = update.build_cmd(tree, self.game, "L")   # (the folder's own record)
+            self.assertEqual(cmd[:len(run) + 2], run + ["update", self.game])
         self.assertEqual(cmd[cmd.index("--work") + 1], update.part("work"))
+        self.assertEqual(cmd[cmd.index("--log") + 1], "L")
+        for note in (".longshot_installed.json", "longshot_build.json"):
+            self.assertIn(note, update.BACKED_UP)   # (a rollback puts the install note back with the files)
 
     def test_newer_tree_builds_with_its_own_dev_py(self):
         tree = os.path.join(self.tmp, "tree")

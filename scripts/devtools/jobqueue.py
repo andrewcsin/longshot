@@ -22,8 +22,8 @@ of the queue may carry one), first come first served within a level, and no job 
 hold up. Timed runs of one group (the name's first word) go one at a time. Inside a job (LONGSHOT_JOB set) `run` runs CMD
 directly.
 
-A job gets LONGSHOT_JOB, LONGSHOT_JOB_NAME and LONGSHOT_JOB_MODE, never an OOT_, RX_ or A64_ variable (make_game.py's
-lift key hashes those: a variable naming the job would give every build its own translation); TMPDIR moved off a RAM file
+A job gets LONGSHOT_JOB, LONGSHOT_JOB_NAME and LONGSHOT_JOB_MODE, never an OOT_, RX_ or A64_ variable (those are the
+build's and the game's switches: a variable naming the job would change what every job builds or runs); TMPDIR moved off a RAM file
 system; for the GPU modes its own NVIDIA shader cache folder (LONGSHOT_QUEUE_NV_CACHE); on Linux its own systemd scope (the
 OOM killer stops that job, not your terminal) and CPU affinity while a timed run measures. Every job also waits for memory
 (LONGSHOT_QUEUE_MIN_FREE_GB, _MAX_PRESSURE, _MAX_SWAP_GB), and a timed run for builds outside the queue. While a timed run
@@ -72,7 +72,7 @@ MEASURING = ("timing", "timing-cpu", "profile")
 # the PC's; the other CPUs' mean use (%). The swap rate is kept but judges nothing: a game holding 18 GB it can't swap
 # (MemorySwapMax=0) pushes the rest of a 32 GB PC into swap at 100 MB/s while its own stalls stay at 0.05 %)
 NOISY = {"cpu_pressure_max": 20.0, "memory_stall_max": 1.0, "io_stall_max": 10.0, "other_cpus_busy": 50.0}
-# (what an LONGSHOT_JOB variable must never be: the lift key hashes these, make_game.py lift_key)
+# (what an LONGSHOT_JOB variable must never be: the build's and the game's switches)
 LIFT_KEY_PREFIXES = ("A64_", "OOT_", "RX_")
 DEFAULTS = {
     "LONGSHOT_QUEUE_GPU_SHARED": "3",
@@ -90,7 +90,7 @@ DEFAULTS = {
     "LONGSHOT_QUEUE_SCOPE": "1",
     "LONGSHOT_QUEUE_NO_SWAP": "1",
     "LONGSHOT_QUEUE_GAMES": "longshot,longshot.exe,hookshot,lichii",
-    "LONGSHOT_QUEUE_HEAVY": "make_game.py,nx2/build.py",
+    "LONGSHOT_QUEUE_HEAVY": "longshot-build,longshot-build.exe",
     "LONGSHOT_QUEUE_TIMING_CPUS": "",
     "LONGSHOT_QUEUE_OTHER_CPUS": "",
     "LONGSHOT_QUEUE_DIR": "",
@@ -237,19 +237,16 @@ def user_playing(s):
 
 
 def heavy_procs(s, skip=()):
-    """Builds running outside the queue: a python running one of LONGSHOT_QUEUE_HEAVY's scripts, not in a job's tree"""
-    pats = [p.strip() for p in s["LONGSHOT_QUEUE_HEAVY"].split(",") if p.strip()]
+    """Builds running outside the queue: a program LONGSHOT_QUEUE_HEAVY names (longshot-build) that is not a job's"""
+    pats = {p.strip().lower() for p in s["LONGSHOT_QUEUE_HEAVY"].split(",") if p.strip()}
     skip = set(skip)
     out = []
     for pid, exe in sorted(procs.exes().items()):
-        if pid in skip or common.WINDOWS and "python" not in exe.lower():   # (Windows: the program's name first, as game_procs)
+        if pid in skip or os.path.basename(exe.replace("\\", "/")).lower() not in pats:
             continue
-        argv = procs.argv_of(pid)
-        if argv and "python" in os.path.basename(argv[0].replace("\\", "/")).lower() and \
-                any(a.replace("\\", "/").endswith(p) for a in argv[1:4] for p in pats):
-            env = procs.env_of(pid) or {}
-            if not env.get("LONGSHOT_JOB"):
-                out.append(pid)
+        env = procs.env_of(pid) or {}
+        if not env.get("LONGSHOT_JOB"):
+            out.append(pid)
     return out
 
 

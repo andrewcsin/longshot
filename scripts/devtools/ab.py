@@ -667,7 +667,7 @@ def run_one(plan, side, k, pinned):
     try:
         say("%s%d: queued (timing); %s" % (side, k, desc))
         session = longshot_bridge.start_session(
-            s["runtime"], romfs=packs.runtime_romfs(s["runtime"]),   # (a --romfs-in-place base's runtime has none)
+            s["runtime"],
             run=os.path.join(d, "game"), user=os.path.join(d, "user"), save=scene["folder"], slot=scene["slot"],
             repo_save=scene["save"], env=env, ready="present", timeout=1800, wrapper=wrapper)
         lap(clock, "start")   # (the queue's wait, the boot, to the first frame)
@@ -857,7 +857,7 @@ def cmd_ab(a):
             say("would build: dev.py base (when missing), dev.py pack, and each runtime when stale")
         else:
             hashes = {"B": checkout_commit(a.dirty)}
-            build.cmd_base(argparse.Namespace(rev=None, romfs_in_place=False))
+            build.cmd_base(argparse.Namespace(rev=None))
             build.cmd_pack(argparse.Namespace())
             rts = {"B": fresh_runtime(False), "A": fresh_runtime(True)}
             hashes["A"] = packs.read_base(build.base_for())["commit"]

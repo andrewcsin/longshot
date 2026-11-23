@@ -1,9 +1,11 @@
 """The new lifter's instruction semantics against Unicorn, instruction by instruction: random words over every integer,
 memory, system, floating-point and Advanced SIMD encoding group, each lifted as a function of its own (`longshot-lift
 words`), compiled with clang and run from random register, flag, SIMD and FP register, FPCR and memory states (floats
-rich in NaNs, infinities, zeros and subnormals; FPCR with FZ and DN at random); Unicorn (its "max" CPU: LSE, FlagM,
-CRC32, FP16, RDM, the dot product, AES, SHA) runs the same word from the same state; every general register, SP, the
-flags, the 32 V registers, FPSR.QC and the memory page must come out the same. Game-free: every word is generated.
+rich in NaNs, infinities, zeros and subnormals; FPCR with FZ and DN at random; a register offset's index with the bits
+its extend drops or sign-extends at random); Unicorn (its "max" CPU: LSE, FlagM, CRC32, FP16, RDM, the dot product,
+AES, SHA) runs the same word from the same state; every general register, SP, the flags, TPIDR_EL0, the 32 V registers,
+FPSR.QC and the memory page must come out the same, and every 4 KB page of it the word changed must be marked written
+for the GPU (the runtime's a64_dirty), unless it wrote through SP. Game-free: every word is generated.
 
 The float operations have a fast path (the host's IEEE operation) and a slow one (the exact semantics, out of line:
 rust/crates/sem/src/fpfast.rs). The functions count how often each ran (`words --count-checks`), and the check fails
@@ -11,18 +13,22 @@ unless both did: the NaN-rich and subnormal-rich lanes, with FZ at random, send 
 
     python -I tests/test_lifter_semantics.py --cargo <cargo> --cxx <clang++> [--words N] [--trials N] [--seed N]
 
-Not compared, because there the lifter follows the old lifter's host model rather than the architecture (or Unicorn
-models what the Switch does not): pointer authentication (the identity here), the exclusive monitor (the host
-runtime's), the system registers other than NZCV and TPIDR_EL0, and literal loads (they read near the code address,
-which only Unicorn maps).
+Not compared, because there the lifter follows the host model rather than the architecture (or Unicorn models what the
+Switch does not): pointer authentication and its hints (the identity here: PAC*, AUT*, XPAC*, LDRAA, LDRAB, HINT), the
+exclusive monitor (the host runtime's: LDXR, LDAXR, STXR, STLXR, LDXP, LDAXP, STXP, STLXP, CLREX), MRS and MSR of every
+system register but NZCV and TPIDR_EL0 (FPCR and FPSR, the counters, the cache and ZVA identification), literal loads
+(they read near the code address, which only Unicorn maps), and SYS of XZR (address 0, which neither maps). A word the
+lifter does not lift (undefined here, or not covered: it traps there) is not listed by `words` and so not run. The
+page marks are checked to cover the pages written; a mark of a page left unchanged (a compare and swap that failed, a
+store of the bytes already there) is not an error.
 
 Floating point follows the host model of rust/crates/sem/src/fp.rs, which differs from the architecture on purpose,
 so these are not compared: FPCR.RMode other than round to nearest (FPCR is drawn with RMode 0; FRINTX and FRINTI round
 to nearest), FPSR's cumulative exception flags (IOC, DZC, OFC, UFC, IXC, IDC: not raised; QC is compared), FPCR.AHP and
 FZ16 (drawn clear), and the FP16 forms the lifter does not cover (fused, estimates, fixed point: it traps there, and
-`words` leaves them out). FEAT_FP16's other arithmetic is compared. One difference can show and is not drawn on purpose: under FZ, a result tiny before rounding that rounds
-to the smallest normal stays that normal (the architecture flushes it to zero); the check lets that lane differ
-(min_normal_kept), and nothing else.
+`words` leaves them out); FEAT_FP16's other arithmetic is compared. One difference can show and is not drawn on
+purpose: under FZ, a result tiny before rounding that rounds to the smallest normal stays that normal (the architecture
+flushes it to zero); the check lets that lane differ (min_normal_kept), and nothing else.
 
 Unicorn 2.1 compares the byte, halfword and word forms of LDSMAX and LDSMIN unsigned (its QEMU base gives the
 operation no sign: LDSMAXH of 0xffff and 1 stores 0xffff). For those the memory they leave is the Arm ARM's, worked
@@ -55,6 +61,7 @@ FPCR_AT = 800
 FPSR_AT = 808
 FPSR_QC = 1 << 27
 FPCR_FZ, FPCR_DN = 1 << 24, 1 << 25
+DIRTY_FIRST, DIRTY_PAGES = PAGE >> 12, PAGE_SIZE >> 12   # (the window's entries in the runtime's a64_dirty)
 
 # (mask, value) of the encoding groups the words are drawn from: as tests of the decoder (rust/crates/a64/tests)
 GROUPS = [
@@ -73,6 +80,9 @@ GROUPS = [
     (0x1FE00000, 0x1A800000),   # conditional select
     (0x1F000000, 0x1B000000),   # 3 sources
     (0xFFFFF01F, 0xD503301F),   # barriers, CLREX
+    (0xFFDFFFE0, 0xD51B4200),   # MRS and MSR of NZCV (Rt at random)
+    (0xFFDFFFE0, 0xD51BD040),   # MRS and MSR of TPIDR_EL0
+    (0xFFFFFFE0, 0xD50B7420),   # DC ZVA
     (0x1E000000, 0x0E000000),   # floating point and Advanced SIMD (x111)
     (0x5F200000, 0x1E200000),   # scalar FP
     (0x5F000000, 0x1F000000),   # FP 3 sources
@@ -97,7 +107,31 @@ GROUPS = [
 ]
 # (forms whose behaviour is the host model's, not the architecture's: see the docstring)
 LEFT_OUT = ("pac", "aut", "xpac", "ldraa", "ldrab", "hint", "ldxr", "ldaxr", "stxr", "stlxr", "ldxp", "ldaxp", "stxp",
-            "stlxp", "clrex", "mrs", "msr", "sys")
+            "stlxp", "clrex")
+# (the system registers compared: the rest are the host model's)
+SYSREGS_COMPARED = ("NZCV", "TPIDR_EL0")
+
+
+def left_out(mnemonic, text):
+    """Whether the form's behaviour is the host model's (the docstring's list), so that it is not compared"""
+    if mnemonic in ("mrs", "msr"):
+        return not any(r in text.replace(",", " ").split() for r in SYSREGS_COMPARED)
+    if mnemonic == "sys" and text.endswith("xzr"):
+        return True   # (a cache operation on XZR: address 0, which neither side maps)
+    return mnemonic.startswith(LEFT_OUT)
+
+
+def index_value(rng, text):
+    """A register offset's index: small, so that the access stays in the page, with what the extend drops or
+    sign-extends set at random (the upper 32 bits of a W index; a negative index of either width)"""
+    small = rng.randrange(0, 0x40)
+    negative = rng.random() < 0.5
+    if "uxtw" in text:
+        return rng.getrandbits(32) << 32 | small
+    if "sxtw" in text:
+        low = -small & 0xFFFFFFFF if negative else small
+        return rng.getrandbits(32) << 32 | low
+    return -small & (1 << 64) - 1 if negative else small
 SPECIAL = [0, 1, 0xFFFFFFFFFFFFFFFF, 0x8000000000000000, 0x7FFFFFFFFFFFFFFF, 0x80000000, 0x7FFFFFFF, 0xFFFFFFFF]
 
 
@@ -181,6 +215,13 @@ def reg_value(rng):
     return rng.getrandbits(64)
 
 
+def changed_pages(before, after):
+    """The 4 KB pages (their indices) where two images of the window differ"""
+    if before == after:
+        return set()
+    return {k for k in range(len(before) >> 12) if before[k << 12:(k + 1) << 12] != after[k << 12:(k + 1) << 12]}
+
+
 def signed_minmax(mnemonic, word, size, x, sp, rn, page):
     """The page as the Arm ARM leaves it after LDSMAX* / LDSMIN* of `size` bytes (below 8): where Unicorn is wrong.
     None for any other instruction"""
@@ -254,6 +295,7 @@ def main():
     failures = collections.defaultdict(list)
     compared = skipped = emulator_faults = 0
     checks = ctypes.c_uint64.in_dll(lib, "lifter_fast_checks")
+    dirty = (ctypes.c_uint8 * (1 << 27)).in_dll(lib, "a64_dirty")
     slow_checks = ctypes.c_uint64.in_dll(lib, "lifter_slow_checks")
     # (fast paths run and slow paths taken, with FZ set and without)
     paths = {fz: collections.Counter() for fz in (False, True)}
@@ -261,7 +303,7 @@ def main():
     faulted = collections.Counter()
     for i, w, kind, rn, rm, size, text in rows:
         mnemonic = text.split(" ")[0]
-        if kind == "lit" or mnemonic.startswith(LEFT_OUT):
+        if kind == "lit" or left_out(mnemonic, text):
             skipped += 1
             continue
         fn = getattr(lib, "f_%08x" % (CODE + 4 * i))
@@ -278,7 +320,7 @@ def main():
                 else:
                     x[rn] = base
                 if rm is not None and rm != 31:
-                    x[rm] = rng.randrange(0, 0x40)
+                    x[rm] = index_value(rng, text)   # (rm: a register offset's index)
             nzcv = rng.getrandbits(4)
             tpidr = rng.getrandbits(64)
             v = [vreg_value(rng) for _ in range(32)]
@@ -295,6 +337,7 @@ def main():
             struct.pack_into("<QQ", ctx, FPCR_AT, fpcr, 0)
             lib.window_write(ctypes.c_uint64(PAGE), page, ctypes.c_uint64(PAGE_SIZE))
             ctypes.c_int.in_dll(lib, "trapped").value = 0
+            ctypes.memset(ctypes.addressof(dirty) + DIRTY_FIRST, 0, DIRTY_PAGES)
             checks.value = slow_checks.value = 0
             fn(ctypes.addressof(ctx))
             tally = paths[bool(fpcr & FPCR_FZ)]
@@ -308,6 +351,8 @@ def main():
             ours_nzcv = (f[0] & 1) << 3 | (f[1] & 1) << 2 | (f[2] & 1) << 1 | (f[3] & 1)
             ours_v = [lo | hi << 64 for lo, hi in (struct.unpack_from("<QQ", ctx, VREG_AT + 16 * n) for n in range(32))]
             ours_qc = struct.unpack_from("<Q", ctx, FPSR_AT)[0] & FPSR_QC
+            ours_tpidr = struct.unpack_from("<Q", ctx, TPIDR_AT)[0]
+            marked = bytes(dirty[DIRTY_FIRST:DIRTY_FIRST + DIRTY_PAGES])
             ours_page = ctypes.create_string_buffer(PAGE_SIZE)
             lib.window_read(ctypes.c_uint64(PAGE), ours_page, ctypes.c_uint64(PAGE_SIZE))
 
@@ -333,6 +378,7 @@ def main():
             their_page = bytes(uc.mem_read(PAGE, PAGE_SIZE))
             their_v = [uc.reg_read(r) for r in qregs]
             their_qc = uc.reg_read(A.UC_ARM64_REG_FPSR) & FPSR_QC
+            their_tpidr = uc.reg_read(A.UC_ARM64_REG_TPIDR_EL0)
             their_page = signed_minmax(mnemonic, w, size or 0, x, sp, rn, page) or their_page
             compared += 1
             diffs = ["x%d %#x, Unicorn %#x" % (n, ours_x[n], their_x[n]) for n in range(31) if ours_x[n] != their_x[n]]
@@ -342,11 +388,18 @@ def main():
                       if ours_v[n] != their_v[n] and not (fpcr & FPCR_FZ and min_normal_kept(ours_v[n], their_v[n]))]
             if ours_qc != their_qc:
                 diffs.append("FPSR.QC %d, Unicorn %d" % (ours_qc != 0, their_qc != 0))
+            if ours_tpidr != their_tpidr:
+                diffs.append("tpidr_el0 %#x, Unicorn %#x" % (ours_tpidr, their_tpidr))
             if ours_nzcv != their_nzcv:
                 diffs.append("nzcv %s, Unicorn %s" % (format(ours_nzcv, "04b"), format(their_nzcv, "04b")))
             if ours_page.raw != their_page:
                 at = next(k for k in range(PAGE_SIZE) if ours_page.raw[k] != their_page[k])
                 diffs.append("memory differs from %#x" % (PAGE + at))
+            elif rn != 31:
+                # (a store marks the pages it writes, for the GPU: unless through SP, whose stack the GPU never reads)
+                unmarked = sorted(changed_pages(page, ours_page.raw) - {k for k in range(DIRTY_PAGES) if marked[k]})
+                if unmarked:
+                    diffs.append("page %#x written, not marked" % (PAGE + (unmarked[0] << 12)))
             if diffs:
                 failures[mnemonic].append("%08x %s (fpcr %#x): %s" % (w, text, fpcr, "; ".join(diffs[:4])))
                 break

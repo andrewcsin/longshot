@@ -1,0 +1,38 @@
+<!--{"title": "Actor Viewer", "order": 40, "open": false}-->
+<div class="label first">The game's actor list, nearest Link first (the bridge's <code>actors</code>), and labels over them in the game (<code>labels</code>)</div>
+<div class="row">
+  <input id="av-prefix" placeholder="name prefixes: Obj_,Enemy_ (empty: all)" style="flex:1">
+  <button onclick="avList()">List</button>
+</div>
+<div class="row">
+  <button onclick="avLabels(true)">Labels on</button>
+  <button onclick="avLabels(false)">Labels off</button>
+  <select id="av-format" title="how a placed actor's hash is written"><option value="hex">hex</option><option value="dec">decimal</option><option value="both">both</option></select>
+  <span class="status" id="av-out"></span>
+</div>
+<div id="av-rows" style="max-height:22em;overflow:auto;font-size:12px"></div>
+<script>
+function avPrefixes() {
+  return document.getElementById('av-prefix').value.split(',').map(s => s.trim()).filter(Boolean);
+}
+async function avList() {
+  const out = document.getElementById('av-out'), rows = document.getElementById('av-rows');
+  const r = await panel.bridge('actors', { prefixes: avPrefixes(), limit: 200 });
+  if (!r.ok) { out.textContent = r.message || r.error || 'no game'; return; }
+  out.textContent = r.count + ' of ' + r.found + ' (' + r.walked + ' walked, ' + r.walk_us + ' us)';
+  const t = document.createElement('table');
+  const head = t.insertRow();
+  ['name', 'hash', 'hash_id', 'dist', 'state'].forEach(h => { const c = document.createElement('th'); c.textContent = h; head.appendChild(c); });
+  for (const a of r.actors) {
+    const row = t.insertRow();
+    [a.name, a.hash || '-', a.hash_id || '-', a.dist.toFixed(1) + ' m', a.going ? 'going' : String(a.state)].forEach(v => { row.insertCell().textContent = v; });
+  }
+  rows.replaceChildren(t);
+}
+async function avLabels(on) {
+  const out = document.getElementById('av-out');
+  const args = on ? { op: 'on', prefixes: avPrefixes(), format: document.getElementById('av-format').value } : { op: 'off' };
+  const r = await panel.bridge('labels', args);
+  out.textContent = r.ok ? 'labels ' + (r.labels.on ? 'on: ' + r.labels.shown + ' shown of ' + r.labels.found : 'off') : (r.message || r.error || 'no game');
+}
+</script>

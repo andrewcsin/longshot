@@ -17,8 +17,11 @@ import argparse
 import ipaddress
 import json
 import os
+import re
 import secrets
+import shutil
 import socket
+import ssl
 import subprocess
 import sys
 import threading
@@ -30,6 +33,12 @@ sys.path.insert(0, os.path.dirname(HERE))
 from longshot_bridge import Bridge, Failed, Session, list_runs, load_flag_names, murmur3, read_flags  # noqa: E402
 
 BUSY = ("another edit is waiting", "not taken", "another spawn is still being checked")
+STATIC_DIR = os.path.join(HERE, "static")
+STATIC = {"/layout.js": ("layout.js", "text/javascript; charset=utf-8"),
+          "/sw.js": ("sw.js", "text/javascript; charset=utf-8"),
+          "/manifest.webmanifest": ("manifest.webmanifest", "application/manifest+json"),
+          "/icon-192.png": ("icon-192.png", "image/png"),
+          "/icon-512.png": ("icon-512.png", "image/png")}
 CLIP_WINDOW = "Longshot"
 CTL = os.path.join(os.path.dirname(HERE), "longshot_ctl.py")
 
@@ -125,6 +134,13 @@ def write_atomic(path, value):
     tmp = path + ".tmp"
     with open(tmp, "w", encoding="utf-8") as f:
         json.dump(value, f)
+    os.replace(tmp, path)
+
+
+def write_atomic_text(path, text):
+    tmp = path + ".tmp"
+    with open(tmp, "w", encoding="utf-8", newline=chr(10)) as f:
+        f.write(text)
     os.replace(tmp, path)
 
 
@@ -256,7 +272,29 @@ class Panel:
         except (OSError, ValueError):
             return []
 
+    def steps_path(self):
+        """The steps file in use: the path written in SESSION/notes/steps-file.txt when that file names one that exists
+        (point the page at another steps file by writing the path there, no restart), else --steps"""
+        try:
+            with open(os.path.join(self.notes, "steps-file.txt"), encoding="utf-8-sig") as f:
+                p = f.read().strip().strip('"')
+            if p and os.path.isfile(p):
+                return p
+        except OSError:
+            pass
+        return self.a.steps
+
+    def steps_info(self):
+        p = self.steps_path()
+        try:
+            m = os.path.getmtime(p)
+        except OSError:
+            m = 0
+        return {"file": os.path.basename(p), "path": p, "sig": "%s|%s" % (p, m)}
+
     def extras(self):
+        """Each NAME.html is a card; its first line may be <!--{"title": "Card name", "order": 30, "open": false}--> (the
+        card's name in its header, where it sits among the extras, whether it starts open)"""
         folder = self.a.extras
         if not folder or not os.path.isdir(folder):
             return []
@@ -264,14 +302,23 @@ class Panel:
         for name in sorted(os.listdir(folder)):
             stem, ext = os.path.splitext(name)
             if ext.lower() == ".html":
-                out.append({"name": stem, "js": os.path.exists(os.path.join(folder, stem + ".js"))})
-        return out
+                meta = {}
+                try:
+                    with open(os.path.join(folder, name), encoding="utf-8-sig") as f:
+                        m = re.match(r"\s*<!--(\{.*?\})-->", f.readline())
+                    if m:
+                        meta = json.loads(m.group(1))
+                except (OSError, ValueError):
+                    pass
+                out.append({"name": stem, "js": os.path.exists(os.path.join(folder, stem + ".js")),
+                            "title": str(meta.get("title") or stem), "order": meta.get("order", 50), "open": meta.get("open", True)})
+        return sorted(out, key=lambda e: (e["order"], e["name"]))
 
     def state(self):
         places = read_json(self.a.places, [])
         if isinstance(places, list):
             places = {"places": places}
-        out = {"steps": read_json(self.a.steps, []), "places": places, "buttons": read_json(self.a.buttons, []),
+        out = {"title": self.a.title, "steps": read_json(self.steps_path(), []), "steps_info": self.steps_info(), "places": places, "buttons": read_json(self.a.buttons, []),
                "extras": self.extras(), "recent": self.recent(), "status": self.game.status(), "session": self.session,
                "messages": self.messages()}
         try:
@@ -286,14 +333,23 @@ class Panel:
         while the map's arrival event plays is accepted and ignored, so it is sent again for about 10 s"""
         target, outs = body.get("map", ""), []
         if target and self.game.status().get("map") != target:
-            r = self.game.request("teleport", to=int(target) if str(target).isdigit() else target, timeout=30)
+            r = {}
+            end = time.monotonic() + 15
+            while time.monotonic() < end:
+                r = self.game.request("teleport", to=int(target) if str(target).isdigit() else target, timeout=30)
+                if r.get("ok") or not any(k in words(r) for k in ("in progress", "event is playing")):
+                    break
+                time.sleep(1.0)
             outs.append(words(r) if not r.get("ok") else "teleport to %s" % r.get("map"))
             arrive = r.get("map") or target
             for _ in range(150 if r.get("ok") else 0):
                 g = self.game.status()
-                if g.get("map") == arrive and not g.get("loading"):
+                if g.get("map") == arrive and not g.get("loading") and not g.get("event"):
                     break
                 time.sleep(0.2)
+            if self.game.status().get("map") != arrive:
+                outs.append("not moved: Link is not in %s yet, press again" % target)
+                return outs
         for p in body.get("warps", []):
             arrived, r = False, {}
             end = time.monotonic() + 10
@@ -348,7 +404,7 @@ class Panel:
 
     def action(self, body):
         """One of a step's actions: "do", bridge requests as a button's, or "cmds", longshot_ctl.py command lines"""
-        step = next((s for s in read_json(self.a.steps, []) if s.get("id") == body.get("step")), None)
+        step = next((s for s in read_json(self.steps_path(), []) if s.get("id") == body.get("step")), None)
         found = next((a for a in (step or {}).get("actions", []) if a.get("label") == body.get("label")), None)
         if not found:
             return {"ok": False, "error": "unknown action"}
@@ -369,10 +425,10 @@ class Panel:
     def note(self, kind, body):
         st = self.game.status()
         shot = os.path.join(self.notes, "shots", stamp() + ".png")
-        r = self.game.request("shot", path=shot)
+        threading.Thread(target=lambda: self.game.request("shot", path=shot), daemon=True).start()
         entry = {"kind": kind, "step": body.get("step"), "text": body.get("text", ""), "verdict": body.get("verdict"),
                  "map": st.get("map"), "pos": st.get("pos"), "life": st.get("life"), "event": st.get("event"),
-                 "shot": shot if r.get("ok") else None}
+                 "shot": shot}
         return self.log(entry)
 
     def record(self, body):
@@ -434,6 +490,18 @@ class Panel:
             self.log({"kind": "command", "name": "flag %s = %s" % (key, body.get("value")), "step": body.get("step"),
                       "reply": words(r)})
             return r
+        if path == "/extras_file":
+            name = str(body.get("name", ""))
+            if not re.match(r"^[A-Za-z0-9_.-]{1,64}$", name) or name.startswith("."):
+                return {"ok": False, "error": "name: letters, digits, _ . - only"}
+            folder = os.path.join(self.notes, "extras")
+            os.makedirs(folder, exist_ok=True)
+            full = os.path.join(folder, name)
+            text = str(body.get("text", ""))
+            if len(text) > 4 * 1024 * 1024:
+                return {"ok": False, "error": "text over 4 MB"}
+            write_atomic_text(full, text)
+            return {"ok": True, "path": full}
         if path == "/flags/learn":
             return self.flags.learn(str(body.get("name", "")).strip())
         return None
@@ -479,11 +547,16 @@ def handler(panel):
 
         def do_GET(self):
             path, _, query = self.path.partition("?")
+            shell = STATIC.get(path)
+            if (shell or path in ("/", "/index.html")) and not self.nearby():
+                return self.send(403, "{}")
+            if shell:
+                return self.file(os.path.join(STATIC_DIR, shell[0]), shell[1])
+            if path in ("/", "/index.html"):
+                return self.file(os.path.join(HERE, "index.html"), "text/html; charset=utf-8")
             if not self.allowed(query):
                 return self.send(403, "<p>This panel needs its access key: open the address the panel printed when it "
                                       "started (it ends in ?key=...).</p>", "text/html; charset=utf-8")
-            if path in ("/", "/index.html"):
-                return self.file(os.path.join(HERE, "index.html"), "text/html; charset=utf-8")
             if path == "/state":
                 return self.send(200, json.dumps(panel.state()))
             if path == "/destinations":
@@ -530,19 +603,51 @@ def main(argv=None):
     p.add_argument("--flag-names", action="append", help="a flag names file (more than one may be given)")
     p.add_argument("--messages", help="a file of messages for the tester, one JSON object a line with text and time "
                                       "(default: the session's notes/messages.jsonl)")
+    p.add_argument("--title", default="Mod UI", help="the page's title and header")
     p.add_argument("--port", type=int, default=8765)
     p.add_argument("--lan", action="store_true", help="also listen on the local network (a phone on the same Wi-Fi), with an access key")
     p.add_argument("--key", help="with --lan: the access key (default: a new random one each start)")
+    p.add_argument("--no-key", action="store_true", help="with --lan: no access key (anyone on the local network can use it)")
+    p.add_argument("--https", action="store_true", help="serve https (a phone's browser installs the app only from a secure page): "
+                                                          "makes a self-signed certificate in the session folder with openssl, or uses --cert and --cert-key")
+    p.add_argument("--cert", help="with --https: a certificate file (PEM)")
+    p.add_argument("--cert-key", help="with --https: its private key file (PEM)")
     a = p.parse_args(argv)
     panel = Panel(a)
-    panel.key = (a.key or secrets.token_urlsafe(12)) if a.lan else None
-    print("playtest panel on http://127.0.0.1:%d/%s  session %s" % (a.port, "?key=" + panel.key if panel.key else "",
+    panel.key = (a.key or secrets.token_urlsafe(12)) if a.lan and not a.no_key else None
+    scheme = "https" if a.https else "http"
+    print("playtest panel on %s://127.0.0.1:%d/%s  session %s" % (scheme, a.port, "?key=" + panel.key if panel.key else "",
                                                                     panel.session), flush=True)
     if a.lan:
         for ip in lan_addresses():
-            print("  on the local network: http://%s:%d/?key=%s" % (ip, a.port, panel.key), flush=True)
+            print("  on the local network: %s://%s:%d/%s" % (scheme, ip, a.port, "?key=" + panel.key if panel.key else ""), flush=True)
         print("  (Windows may ask once to let Python accept connections: allow private networks only)", flush=True)
-    ThreadingHTTPServer(("0.0.0.0" if a.lan else "127.0.0.1", a.port), handler(panel)).serve_forever()
+    server = ThreadingHTTPServer(("0.0.0.0" if a.lan else "127.0.0.1", a.port), handler(panel))
+    if a.https:
+        cert, key = a.cert, a.cert_key
+        if not cert or not key:
+            cert, key = make_cert(panel.notes, lan_addresses() if a.lan else [])
+        ctx = ssl.SSLContext(ssl.PROTOCOL_TLS_SERVER)
+        ctx.load_cert_chain(cert, key)
+        server.socket = ctx.wrap_socket(server.socket, server_side=True)
+    server.serve_forever()
+
+
+def make_cert(folder, ips):
+    """A self-signed certificate for 127.0.0.1, localhost and this PC's addresses, kept in the notes folder (made with openssl,
+    which Git for Windows ships; the standard library cannot make one)"""
+    cert, key = os.path.join(folder, "panel-cert.pem"), os.path.join(folder, "panel-key.pem")
+    if os.path.isfile(cert) and os.path.isfile(key):
+        return cert, key
+    exe = shutil.which("openssl") or next((q for q in (r"C:\Program Files\Git\usr\bin\openssl.exe",) if os.path.isfile(q)), None)
+    if not exe:
+        sys.exit("--https needs openssl on the PATH (Git for Windows has one), or give --cert and --cert-key")
+    san = ",".join(["DNS:localhost", "IP:127.0.0.1"] + ["IP:" + ip for ip in ips])
+    os.makedirs(folder, exist_ok=True)
+    subprocess.check_call([exe, "req", "-x509", "-newkey", "rsa:2048", "-nodes", "-days", "825", "-subj", "/CN=Mod UI panel",
+                           "-addext", "subjectAltName=" + san, "-keyout", key, "-out", cert],
+                          stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
+    return cert, key
 
 
 def lan_addresses():

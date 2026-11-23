@@ -121,6 +121,7 @@ class PanelServer(unittest.TestCase):
         d = Path(self.tmp.name)
         (d / "extras").mkdir()
         (d / "extras" / "keys.html").write_text("<div>keys</div>", encoding="utf-8")
+        (d / "extras" / "aaa.html").write_text('<!--{"title": "First card", "order": 10, "open": false}-->\n<div>a</div>', encoding="utf-8")
         (d / "extras" / "keys.js").write_text("console.log(1)", encoding="utf-8")
         (d / "extras" / "notes.txt").write_text("not a panel", encoding="utf-8")
         (d / "steps.json").write_text(json.dumps([{"id": 7, "title": "t", "actions": [{"label": "Rich", "do": [{"cmd": "rupees", "n": 500}]}],
@@ -128,7 +129,7 @@ class PanelServer(unittest.TestCase):
         (d / "buttons.json").write_text(json.dumps([{"label": "Heal", "do": [{"cmd": "health", "n": 20}]}]), encoding="utf-8")
         a = server.argparse.Namespace(run=None, runs=None, sock="unused", session=str(d / "session"), steps=str(d / "steps.json"),
                                       places=str(d / "none.json"), buttons=str(d / "buttons.json"), extras=str(d / "extras"),
-                                      flag_names=[], port=0, messages=None)
+                                      flag_names=[], port=0, messages=None, title="Mod UI")
         self.panel = server.Panel(a)
         self.game = self.panel.game = self.panel.flags.game = FakeGame()
         self.httpd = ThreadingHTTPServer(("127.0.0.1", 0), server.handler(self.panel))
@@ -159,7 +160,9 @@ class PanelServer(unittest.TestCase):
         self.assertIn(("health", {"n": 20}), self.game.sent)
         self.assertFalse(json.loads(self.call("/button", {"label": "Nope"}))["ok"])
         state = json.loads(self.call("/state"))
-        self.assertEqual(state["extras"], [{"name": "keys", "js": True}])
+        self.assertEqual(state["extras"], [{"name": "aaa", "js": False, "title": "First card", "order": 10, "open": False},
+                                           {"name": "keys", "js": True, "title": "keys", "order": 50, "open": True}])
+        self.assertEqual(state["title"], "Mod UI")
         self.assertEqual(state["status"]["map"], "Field")
         self.assertEqual(self.call("/extras/keys.html"), "<div>keys</div>")
         with self.assertRaises(urllib.error.HTTPError):
@@ -187,15 +190,33 @@ class PanelServer(unittest.TestCase):
 
     def test_the_access_key_on_the_local_network(self):
         self.panel.key = "secret"
-        for path in ("/", "/state", "/state?key=wrong"):
+        for path in ("/state", "/state?key=wrong"):
             with self.assertRaises(urllib.error.HTTPError) as e:
                 self.call(path)
             self.assertEqual(e.exception.code, 403)
-        self.assertIn("Playtest", self.call("/?key=secret"))
+        self.assertIn("Mod UI", self.call("/?key=secret"))
         self.assertIn("status", json.loads(self.call("/state", key="secret")))
         with self.assertRaises(urllib.error.HTTPError):
             self.call("/note", {"text": "x"})
         self.assertEqual(json.loads(self.call("/note", {"text": "x"}, key="secret"))["text"], "x")
+
+    def test_the_steps_file_can_be_switched_without_a_restart(self):
+        other = Path(self.tmp.name) / "other-steps.json"
+        other.write_text(json.dumps([{"id": 1, "title": "other"}]), encoding="utf-8")
+        self.assertEqual(json.loads(self.call("/state"))["steps_info"]["file"], "steps.json")
+        notes = Path(self.tmp.name) / "session" / "notes"
+        (notes / "steps-file.txt").write_text(str(other), encoding="utf-8")
+        state = json.loads(self.call("/state"))
+        self.assertEqual((state["steps_info"]["file"], state["steps"][0]["title"]), ("other-steps.json", "other"))
+        (notes / "steps-file.txt").write_text(str(Path(self.tmp.name) / "gone.json"), encoding="utf-8")
+        self.assertEqual(json.loads(self.call("/state"))["steps_info"]["file"], "steps.json")
+
+    def test_a_card_that_fails_to_load_does_not_hide_the_others(self):
+        page = (ROOT / "scripts" / "playtest_panel" / "index.html").read_text(encoding="utf-8")
+        body = page[page.index("async function loadExtras"):]
+        body = body[:body.index("\n}\n")]
+        self.assertIn("try {", body)
+        self.assertIn("did not load", body)
 
     def test_a_note_keeps_the_place(self):
         r = json.loads(self.call("/note", {"text": "here", "step": 3}))

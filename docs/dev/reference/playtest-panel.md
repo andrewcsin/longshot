@@ -1,5 +1,6 @@
-# The playtest panel
+# The playtest panel (Mod UI)
 
+The page's title is **Mod UI**: a browser page for testing mods, not an in-game UI that a mod draws.
 A page in the browser beside the game for a person at the controls during a hands-on test of a mod or a change. It
 walks through a list of steps (what to do, what to expect, pass or fail), goes to places, hands out items, saves notes
 with Link's position and a screenshot, records short clips, and shows the game's saved flags live and lets you flip
@@ -7,7 +8,10 @@ them. Every button calls the [control bridge](control-bridge.md) at once: no scr
 and the game. It is test tooling, like the bridge: nothing in it ships to players.
 
 `scripts/playtest_panel/server.py` is the server (standard library Python, listening on 127.0.0.1 only) and
-`index.html` its page. `examples/` holds a sample of each file it reads.
+`index.html` its page; `static/` holds the files that make it installable as an app and the cards' drag layout;
+`examples/` holds a sample of each file it reads. Everything the server sends the game goes through its `Game` class:
+`Game.request(cmd, **args)` for bridge requests (and `Game.ctl` for a step's command-line actions), so the transport can
+change (to a mod's exports, for instance) without touching the cards.
 
 ## Running it
 
@@ -31,9 +35,12 @@ run and `--sock <socket>` uses a bridge socket directly.
 | `--extras DIR` | none | A folder of extra panels |
 | `--flag-names FILE` | none | A flag names file; give it more than once for several |
 | `--messages FILE` | `notes/messages.jsonl` | Messages shown at the top of the page (see the session folder) |
+| `--title TEXT` | `Mod UI` | The page's title and header |
 | `--port N` | 8765 | The port |
 | `--lan` | off | Also listen on the local network, so a phone or tablet on the same Wi-Fi can open the panel |
 | `--key KEY` | a new random key each start | With `--lan`: the access key |
+| `--no-key` | off | With `--lan`: no access key (anyone on the local network can use it) |
+| `--https` | off | Serve https, which a phone's browser needs to install the page as an app: a self-signed certificate is made with `openssl` in the session folder, or give `--cert` and `--cert-key` |
 
 ### From a phone
 
@@ -44,7 +51,17 @@ cannot use the panel; the page keeps the key after the
 first visit. Windows may ask once whether Python may accept connections on private networks. Without `--lan` the panel
 answers this PC only.
 
-The steps, places and buttons files are read again each time the page loads, so an edit shows after a reload.
+The steps, places and buttons files are read again each time the page loads, so an edit shows after a reload. To
+switch to another steps file without a restart, write its path into the session's `notes/steps-file.txt`; the Playtest
+Guide card shows which file is in use.
+
+### As an app, and moving the cards
+
+The page has a web app manifest, icons and a service worker (`static/`), so a phone's browser can add it to the home
+screen and open it as an app (installing needs https: `--https`). The service worker keeps only the page's own shell
+(the page, `layout.js`, the manifest and icons); it never caches `/state`, the flags, the extras or a POST. Each card
+can be dragged by the grip at the right of its header; the order is kept in the browser (`localStorage`, `modui.order`)
+and Reset layout puts the cards back.
 
 ## Steps
 
@@ -141,7 +158,10 @@ teaches it: when its hash is one of the game's flags, it is named from then on a
 ## Extra panels
 
 A folder given with `--extras`: each `NAME.html` in it is shown as a card below the built-in ones, and `NAME.js`, if
-there is one, is loaded after it. A card is HTML without the page around it; its inline scripts run. This is the place
+there is one, is loaded after it. A card is HTML without the page around it; its inline scripts run. Its first line may
+be `<!--{"title": "Card name", "order": 30, "open": false}-->`: the name in its header, where it sits among the extras
+(lower first, default 50) and whether it starts open. A card that fails to load shows a line saying so, and the others
+still load. This is the place
 for what belongs to one project, such as a key reference for a mod's own editor, a project's own buttons, or a view of
 its own flags. Extra panels are the user's files: keep them with your project, not in this repository.
 
@@ -156,7 +176,9 @@ A card's script can use `panel`:
 | `panel.step()` | The step shown |
 | `panel.toast(text)` | A line under Give me |
 
-`examples/extras/hello.html` is a small example: run with `--extras scripts/playtest_panel/examples/extras`.
+`examples/extras/` holds two: `hello.html`, a small example, and `actors.html`, the Actor Viewer, the game's actor
+list nearest Link first with each placed actor's hash (the bridge's `actors`) and labels over them in the game
+(`labels`). Run with `--extras scripts/playtest_panel/examples/extras`.
 
 ## Safety
 

@@ -3,7 +3,11 @@
 <head>
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1">
-<title>Playtest Panel</title>
+<title>Mod UI</title>
+<link rel="manifest" href="/manifest.webmanifest">
+<meta name="theme-color" content="#2f6f4f">
+<link rel="icon" type="image/png" href="/icon-192.png">
+<link rel="apple-touch-icon" href="/icon-192.png">
 <style>
   :root { --bg:#f6f5f2; --card:#fff; --ink:#1d1d1b; --mute:#6b6a66; --line:#dcdad4; --accent:#2f6f4f; --warn:#a2452c; --hot:#fbe7a6; --hot2:#fdf4d6; }
   @media (prefers-color-scheme: dark) { :root { --bg:#161615; --card:#201f1d; --ink:#ecebe7; --mute:#9a9893; --line:#363531; --accent:#6fbf94; --warn:#e08a6d; --hot:#5a4a12; --hot2:#3a3216; } }
@@ -12,7 +16,11 @@
   h1 { font-size:15px; margin:0 0 10px; display:flex; justify-content:space-between; align-items:baseline; gap:8px; flex-wrap:wrap; }
   h1 small { color:var(--mute); font-weight:400; font-size:12px; font-variant-numeric:tabular-nums; }
   .card { background:var(--card); border:1px solid var(--line); border-radius:8px; padding:12px; margin-bottom:10px; }
-  details.card > summary { cursor:pointer; color:var(--mute); font-size:12px; text-transform:uppercase; letter-spacing:.04em; }
+  details.card > summary { cursor:pointer; color:var(--ink); font-size:14px; font-weight:600; }
+  details.card[open] > summary { margin-bottom:8px; }
+  details.card > summary .status { font-weight:400; }
+  details.sub { margin-top:6px; }
+  details.sub > summary { cursor:pointer; color:var(--mute); font-size:12px; text-transform:uppercase; letter-spacing:.04em; }
   .step-title { font-weight:600; font-size:15px; }
   .label { color:var(--mute); font-size:12px; text-transform:uppercase; letter-spacing:.04em; margin-top:8px; }
   .label.first { margin-top:0; }
@@ -39,15 +47,24 @@
   .changes div { cursor:pointer; padding:2px 0; }
   .changes div:hover { color:var(--accent); }
   .hint { color:var(--mute); font-size:12px; }
+  #cards { display:flex; flex-direction:column; }
+  #extras { display:contents; }
+  .grip { float:right; margin:-4px -4px 0 8px; padding:4px 10px; font-size:18px; line-height:1; color:var(--mute); cursor:grab; touch-action:none; user-select:none; -webkit-user-select:none; border-radius:6px; }
+  .grip:hover, .grip:focus-visible { color:var(--accent); outline:1px solid var(--line); }
+  .card.dragging { border-color:var(--accent); box-shadow:0 4px 16px rgba(0,0,0,.25); }
+  .card.dragging .grip { cursor:grabbing; color:var(--accent); }
+  h1 button.mini { padding:2px 8px; font-size:11px; color:var(--mute); }
   @media (max-width: 600px) { body { padding:10px 10px; } button { padding:10px 12px; } .flag { padding:7px 2px; } .flag input[type=checkbox] { width:20px; height:20px; } .flags { max-height:60vh; } }
 </style>
 </head>
 <body>
-<h1>Playtest panel <small id="status">connecting…</small></h1>
+<h1><span id="paneltitle">Mod UI</span> <button class="mini" id="resetlayout" title="Put the cards back in their original order">Reset layout</button> <small id="status">connecting…</small></h1>
 
 <div class="card" id="msgcard" style="display:none;border-color:var(--accent)"></div>
 
-<div class="card" id="stepcard">
+<div id="cards">
+<details class="card" id="stepcard" data-card="guide" open>
+  <summary>Playtest Guide <span class="status" id="guidefile"></span></summary>
   <div class="row" style="margin-top:0;justify-content:space-between">
     <button onclick="move(-1)">‹ Prev</button>
     <span class="status" id="count"></span>
@@ -63,32 +80,35 @@
     <button class="fail" onclick="verdict('fail')">✗ Didn't</button>
     <button onclick="verdict('skip')">Skip</button>
   </div>
-</div>
+</details>
 
-<div class="card">
-  <div class="label first">Give me</div>
-  <div class="row" id="buttons"></div>
+<details class="card" data-card="give" open>
+  <summary>Give/Take</summary>
+  <div class="row" id="buttons" style="margin-top:0"></div>
   <div class="toast" id="toast"></div>
-</div>
+</details>
 
-<div class="card">
-  <div class="label first">Go to</div>
-  <div class="row" id="gotos"></div>
+<details class="card" data-card="goto" open>
+  <summary>Go To</summary>
+  <div class="row" id="gotos" style="margin-top:0"></div>
   <div id="places"></div>
-  <div class="label">Teleport to area</div>
-  <div class="row"><select id="dest" class="grow"></select><button onclick="teleport()">Teleport</button></div>
-  <div class="label">Warp to x y z (same area)</div>
-  <div class="row"><input id="wx" placeholder="x" size="6"><input id="wy" placeholder="y" size="6"><input id="wz" placeholder="z" size="6"><button onclick="warp()">Warp</button><button onclick="here()">Use my position</button></div>
-</div>
+  <details class="sub"><summary>Teleport to area</summary>
+    <div class="row"><select id="dest" class="grow"></select><button onclick="teleport()">Teleport</button></div>
+  </details>
+  <details class="sub"><summary>Warp to x y z (same area)</summary>
+    <div class="row"><input id="wx" placeholder="x" size="6"><input id="wy" placeholder="y" size="6"><input id="wz" placeholder="z" size="6"><button onclick="warp()">Warp</button><button onclick="here()">Use my position</button></div>
+  </details>
+</details>
 
-<div class="card">
-  <div class="label first">Note (saves your position and a screenshot)</div>
+<details class="card" data-card="notes" open>
+  <summary>Notes</summary>
+  <div class="label first">A note saves your position and a screenshot</div>
   <textarea id="note" placeholder="What you saw, what felt wrong…"></textarea>
   <div class="row"><button class="primary" onclick="note()">Add note</button><button onclick="rec(15)">Record 15 s</button><button onclick="rec(30)">Record 30 s</button></div>
-</div>
+</details>
 
-<details class="card" id="flagcard">
-  <summary>Story flags <span class="status" id="flagstat"></span></summary>
+<details class="card" id="flagcard" data-card="flags">
+  <summary>Story Flags <span class="status" id="flagstat"></span></summary>
   <div class="row">
     <input id="fq" class="grow" placeholder="search (Enter on an exact name teaches it)" oninput="drawFlags()" onkeydown="if(event.key==='Enter')learn()">
     <select id="fprefix" onchange="drawFlags()"><option value="">every prefix</option></select>
@@ -108,13 +128,16 @@
 
 <div id="extras"></div>
 
-<div class="card">
-  <div class="label first">Recent</div>
+<details class="card" data-card="recent" open>
+  <summary>Recent</summary>
   <div class="log" id="log"></div>
+</details>
 </div>
 
+<script src="/layout.js"></script>
+
 <script>
-let steps = [], i = 0, lastStatus = {}, loaded = false;
+let steps = [], i = 0, lastStatus = {}, loaded = false, stepsSig = null;
 try { i = parseInt(localStorage.getItem('step') || '0', 10) || 0; } catch (e) {}
 const $ = id => document.getElementById(id);
 let KEY = new URLSearchParams(location.search).get('key') || '';
@@ -128,6 +151,28 @@ async function post(path, body) {
   return r.json();
 }
 function cur() { return steps[i] ? steps[i].id : null; }
+function store(k, v) { try { if (v === undefined) return localStorage.getItem('modui.' + k); localStorage.setItem('modui.' + k, v); } catch (e) {} return v === undefined ? null : v; }
+function pingFrames(d) {
+  const go = () => d.querySelectorAll('iframe').forEach(f => { try { f.contentWindow.postMessage('heightPing', '*'); } catch (e) {} });
+  go(); setTimeout(go, 400);
+}
+function wireCard(d, key, open) {
+  const saved = store('card.' + key);
+  d.open = saved === null ? open : saved === '1';
+  d.addEventListener('toggle', () => { store('card.' + key, d.open ? '1' : '0'); if (d.open) pingFrames(d); });
+}
+function takeSteps(s) {
+  const info = s.steps_info || {}, keep = cur();
+  steps = s.steps || [];
+  const was = store('stepsSig');
+  if (stepsSig === null && was !== null && was !== info.sig) i = 0;
+  else if (stepsSig !== null) { const at = steps.findIndex(x => x.id === keep); i = at >= 0 ? at : 0; }
+  if (i >= steps.length) i = 0;
+  stepsSig = info.sig; store('stepsSig', info.sig);
+  const g = $('guidefile'); g.textContent = info.file ? '(' + info.file + ', ' + steps.length + ' steps)' : '';
+  g.title = info.path || '';
+  save(); show();
+}
 function show() {
   const s = steps[i];
   $('stepcard').style.display = steps.length ? '' : 'none';
@@ -171,20 +216,30 @@ function drawPlaces(pl) {
   const order = (pl.groups || []).concat(Object.keys(seen).filter(k => !(pl.groups || []).includes(k)));
   order.forEach(k => {
     if (!seen[k]) return;
-    box.appendChild(el('div', { className:'label' }, k));
+    const d = el('details', { className:'sub' });
+    d.appendChild(el('summary', {}, k + ' (' + seen[k].length + ')'));
     const r = el('div', { className:'row' }); r.style.marginTop = '3px';
     seen[k].forEach(t => r.appendChild(el('button', { onclick: () => goto(t), title: t.note || '' }, t.label)));
-    box.appendChild(r);
+    d.appendChild(r);
+    box.appendChild(d);
   });
 }
 async function loadExtras(list) {
   const box = $('extras');
   for (const x of list) {
-    const card = el('div', { className:'card', id:'extra-' + x.name });
-    card.innerHTML = await (await api('/extras/' + encodeURIComponent(x.name) + '.html')).text();
-    box.appendChild(card);
-    card.querySelectorAll('script').forEach(old => { const s = el('script'); s.textContent = old.textContent; old.replaceWith(s); });
-    if (x.js) { const s = el('script', { src: '/extras/' + encodeURIComponent(x.name) + '.js' + (KEY ? '?key=' + encodeURIComponent(KEY) : '') }); card.appendChild(s); }
+    try {
+      const card = el('details', { className:'card', id:'extra-' + x.name });
+      card.dataset.card = 'x-' + x.name;
+      card.appendChild(el('summary', {}, x.title || x.name));
+      const body = el('div');
+      body.innerHTML = await (await api('/extras/' + encodeURIComponent(x.name) + '.html')).text();
+      card.appendChild(body);
+      wireCard(card, 'x-' + x.name, x.open !== false);
+      box.appendChild(card);
+      card.querySelectorAll('script').forEach(old => { const s = el('script'); s.textContent = old.textContent; old.replaceWith(s); });
+      ModLayout.refresh();
+      if (x.js) { const s = el('script', { src: '/extras/' + encodeURIComponent(x.name) + '.js' + (KEY ? '?key=' + encodeURIComponent(KEY) : '') }); card.appendChild(s); }
+    } catch (e) { box.appendChild(el('div', { className:'card' }, 'card ' + (x.title || x.name) + ' did not load: ' + e.message)); }
   }
 }
 const statusHooks = [];
@@ -198,12 +253,16 @@ async function refresh() {
     const s = await (await api('/state')).json();
     if (!loaded) {
       loaded = true;
-      steps = s.steps || []; if (i >= steps.length) i = 0; show();
+      takeSteps(s);
+      document.querySelectorAll('details[data-card]').forEach(d => wireCard(d, d.dataset.card, d.hasAttribute('open')));
+      if (s.title) { document.title = s.title; $('paneltitle').textContent = s.title; }
       drawPlaces(s.places || {});
       const bx = $('buttons'); bx.innerHTML = '';
       (s.buttons || []).forEach(b => bx.appendChild(el('button', { onclick: () => button(b), title: b.note || '' }, b.label)));
+      ModLayout.init($('cards'));
       loadExtras(s.extras || []);
     }
+    if (loaded && s.steps_info && s.steps_info.sig !== stepsSig) takeSteps(s);
     const g = s.status || {}; lastStatus = g;
     $('status').textContent = g.map ? `${g.map} · ${(g.pos || []).map(v => v.toFixed(1)).join(', ')} · life ${g.life}/${g.max_life}` : 'game not answering' + (g.error ? ': ' + g.error : '');
     const mc = $('msgcard'), ms = (s.messages || []).slice().reverse();
@@ -305,6 +364,8 @@ async function learn() {
 function clearSeen() { F.changed = {}; F.changes = []; drawChanges(); drawFlags(); }
 $('flagcard').addEventListener('toggle', () => { if ($('flagcard').open) pollFlags(); });
 
+$('resetlayout').onclick = () => { ModLayout.reset(); toast('layout reset'); };
+if ('serviceWorker' in navigator) navigator.serviceWorker.register('/sw.js').catch(() => {});
 refresh(); setInterval(refresh, 4000); setTimeout(loadDest, 1500);
 </script>
 </body>

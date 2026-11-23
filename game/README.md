@@ -118,5 +118,24 @@ Until the `game/` boundary pull request lands, a few pieces stand in for it, to 
   is 0 and every feature that needs one stays off), `hos_input_movie_clock` (`host/input_movie.c`),
   `hos_mouse_left_held` (`host/display.c`), and `hos_note_slept`, `hos_wait_bound`, `hos_wait_on`, `hos_wake_all`
   (`host/hos_thread.c`), declared in `host/hos.h`.
+- `longshot-game/src/host.rs` declares the host calls `host-sys` does not mirror yet (`hos_zs_read`,
+  `hos_fs_save_root`, `hos_fs_save_end`, `hos_mem_region`, `hos_game_language`); `hos_game_language` is a new export of
+  `host/nn_applet.c` (the language it already worked out). They move into `host-sys` with the boundary.
+- `game_set_confined` stands in for the host's sandbox telling the game it is confined: until the host calls it, a
+  player's script mod starts only with `HOS_SANDBOX=0`.
+- The game's memory for the mod API (`longshot-game::hosts::Memory`) is `hos_mem_region` and the guest window: the
+  image is its code and, after it, data (the host's map does not tell read-only data apart); the heap's and regions'
+  extents are not listed; a read of an uncommitted page is not refused without a fault on Windows (the mod API
+  branch's `hos_mem_copy_out` is not in this tree).
+- No sound decoder is given to the audio service: WAV plays, Ogg is refused (the C's stb_vorbis is not in
+  `third_party/`). The game's sub mixes are not known as groups.
+- The renderer reads `game_post_passes` and `game_world_draws` once its effects and world layer join this tree (they
+  are on the mod API's branch); the reports come back through `game_post_report`.
+- The mod runtime is made at the first acquire phase, not in `game_init` (it belongs to the main thread); `game_shutdown`
+  writes the mods' stores but does not tell the mods (no main thread there). Workers get services of their own over
+  the same folders (their `longshot/files` sees no mod roots); the script host has no `HostHooks` yet (claims a filter
+  takes are refused, watched events are not checked by the service).
+- `game_control_mods`'s `mod_reload` is refused (hot reload is not ported); its list is made every 15 frames.
+- `NATIVE_MODS` (`longshot-game/src/lib.rs`) is empty: each system mod's `ctor` joins it as its crate lands.
 - `host_sys::sites` binds the renderer's C site callbacks in `host/oot_sites.c` (`hos_site_*`: the scene format,
   dynamic resolution, the fixed scale); they move into the renderer's C when `oot_sites.c` goes.

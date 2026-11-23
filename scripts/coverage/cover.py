@@ -20,7 +20,7 @@ exception per function, the first time it runs, and ~400 MB more committed memor
 report: how many functions ran, their share of the host code (and of the lifted C with --gen, the lifted C folder of the
 same game build, or --csize, a "name bytes" file), when they first ran (the arrival of new functions per 100 ms and per
 second: what compiling them on first use would have to keep up with), what the given hot lists cover, and covered.txt
-(the functions that ran, in first-run order with their times). Compile costs use nx2/chunks.py's model (size +
+(the functions that ran, in first-run order with their times). Compile costs use the old lifter's model (size +
 size^2/350000) over the lifted C, scaled to --compiler-s: the -O1 compiler-seconds of the whole lifted C (6,478 in
 nightly-34's first build on a Ryzen 5 5600). compare: one run's functions as a shipped list, another run played against it.
 """
@@ -268,7 +268,7 @@ def run(a):
 
 
 def model(size):
-    """nx2/chunks.py's compile-cost model of one function's C"""
+    """The old lifter's compile-cost model of one function's C"""
     return size + size * size // 350000
 
 
@@ -314,7 +314,7 @@ def report(a):
         cs = [sum(csize.get(n, 0) for n in names) for _, _, names in fns]
         c_all, c_ran = sum(cs), sum(cs[i] for i in ran)
         say("Their lifted C: %.1f of %.1f MB = %.1f%%" % (c_ran / 2**20, c_all / 2**20, 100.0 * c_ran / max(1, c_all)))
-        # (nx2/chunks.py's compile-cost model, size + size^2/350000, scaled to the whole lifted C's -O1 compiler time)
+        # (the old lifter's compile-cost model, size + size^2/350000, scaled to the whole lifted C's -O1 compiler time)
         k_all = sum(model(s) for s in cs)
         k_ran = sum(model(cs[i]) for i in ran)
         say("Their compile cost (the build's model): %.1f%% = ~%.0f of the %.0f -O1 compiler-s of the whole lifted C"

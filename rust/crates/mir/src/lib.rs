@@ -825,6 +825,31 @@ pub enum Dest {
     Tail(u64),
     /// An address that is no entry and no instruction of this function: the guest stops there.
     BadTarget(u64),
+    /// Another piece of the same split function ([`Pieces`]), entered at its entry block `entry` (an index into that
+    /// piece's [`Function::entries`]): the state goes through the context, as across a tail call.
+    Piece {
+        /// The piece, 1 on (piece 0 is the function's own symbol, which goes to piece 1).
+        piece: u32,
+        /// Which of its entry blocks.
+        entry: u32,
+    },
+}
+
+/// What a function that is one piece of a split guest function ([`Function::pieces`]) is: its symbol is
+/// `<base>.p<index>` (index 0, the guest function's own symbol, is `base` itself), and the pieces call each other.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct Pieces {
+    /// The guest function's symbol (`f_<entry>`, or its body's).
+    pub base: String,
+    /// This piece's index.
+    pub index: u32,
+}
+
+impl Pieces {
+    /// The symbol of piece `index` of the function `base`.
+    pub fn symbol(base: &str, index: u32) -> String {
+        if index == 0 { base.to_string() } else { format!("{base}.p{index}") }
+    }
 }
 
 /// An edge of the control-flow graph.
@@ -1045,6 +1070,10 @@ pub struct Function {
     symbol: Option<String>,
     /// Whether it is a wrapper around a body of another symbol (no guest code of its own: a profile counts nothing).
     pub wrapper: bool,
+    /// When it is a piece of a split function: which, of what. A piece other than 0 is internal to its module.
+    pub pieces: Option<Pieces>,
+    /// The blocks another piece may enter it at, by index ([`Dest::Piece`]'s `entry`); empty: its start alone.
+    pub entries: Vec<BlockId>,
 }
 
 impl Function {
@@ -1059,6 +1088,8 @@ impl Function {
             helpers: Vec::new(),
             symbol: None,
             wrapper: false,
+            pieces: None,
+            entries: Vec::new(),
         };
         f.start = f.add_block(entry);
         f
@@ -1093,6 +1124,16 @@ impl Function {
         };
         self.blocks.push(Block { pc, insts: Vec::new(), term: None, guest_start, guest_term });
         BlockId(self.blocks.len() as u32 - 1)
+    }
+
+    /// Says whether block `b` is a guest block's start ([`Block::guest_start`]).
+    pub fn set_guest_start(&mut self, b: BlockId, guest: bool) {
+        self.blocks[b.0 as usize].guest_start = guest;
+    }
+
+    /// How many instructions its blocks hold.
+    pub fn inst_count(&self) -> usize {
+        self.blocks.iter().map(|b| b.insts.len()).sum()
     }
 
     /// Says whether block `b`'s end is the guest's own ([`Block::guest_term`]).
@@ -1410,6 +1451,7 @@ impl Display for Edge {
             Dest::Block(b) => write!(f, "{b}")?,
             Dest::Tail(t) => write!(f, "tail f_{t:08x}")?,
             Dest::BadTarget(t) => write!(f, "bad {t:#x}")?,
+            Dest::Piece { piece, entry } => write!(f, "piece {piece} entry {entry}")?,
         }
         if self.poll { f.write_str(" (poll)") } else { Ok(()) }
     }

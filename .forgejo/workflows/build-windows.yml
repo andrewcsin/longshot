@@ -1,6 +1,7 @@
 # The Windows Longshot Builder (docs/dev/reference/releases.md): LongshotBuilder-<version>-windows-x64.zip, made without game data. It holds
-# the setup (builder/setup/setup.c, built with llvm-mingw) as LongshotBuilder.exe, the builder (dotnet publish) with Longshot's
-# sources under LongshotBuilder\tools\, tools.lock, VERSION and recomplauncher.json (scripts/builder_package.py). The build
+# the setup (builder/setup/setup.c, built with llvm-mingw) as LongshotBuilder.exe, the builder (dotnet publish) with
+# longshot-build.exe (rust/, the dist profile, scripts/longshot_build.py) and the sources it builds the game from under
+# LongshotBuilder\tools\, tools.lock, VERSION and recomplauncher.json (scripts/builder_package.py). No Python. The build
 # tools are not in it: tools.lock names them, and the setup or the launcher downloads them on the player's PC. The Windows
 # Vulkan back end is compiled too, with the same llvm-mingw: players build it on their PC, this only checks that it still
 # builds; a tag whose commit CI released already (release.yml's `checked`: its nightly)
@@ -10,7 +11,8 @@
 # zip's job checks that package's dav1d under Wine.
 # Every job runs on a Linux runner (label release): there is no Windows one (docs/dev/reference/ci.md). The setup and the
 # Vulkan back end are cross-compiled with llvm-mingw's Linux build of tools.lock's release (scripts/builder_package.py,
-# LINUX_LLVM_MINGW), the builder (command-line only) is published for win-x64 with EnableWindowsTargeting, and the files are checked as
+# LINUX_LLVM_MINGW), longshot-build.exe with the pinned Rust and that llvm-mingw (a Linux longshot-build compiles the
+# third-party objects and the back end), the builder (command-line only) is published for win-x64 with EnableWindowsTargeting, and the files are checked as
 # Windows files (their PE headers, resources and runtime) and started under Wine. What only a Windows PC can check is in
 # docs/dev/reference/releases.md, "Windows tester".
 name: Windows builder
@@ -57,7 +59,7 @@ jobs:
   package:
     name: Longshot Builder zip
     runs-on: release  # (a release's build: only the runners kept for them take it, docs/dev/reference/ci.md)
-    timeout-minutes: 30
+    timeout-minutes: 45  # (longshot-build twice from scratch, its dist profile fat LTO, besides the rest)
     steps:
       - name: Check out source
         uses: https://github.com/actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
@@ -138,9 +140,31 @@ jobs:
           --runtime win-x64 -p:EnableWindowsTargeting=true
           -p:Version="$VERSION" -p:NuGetAudit=false --output "$RUNNER_TEMP/publish"
 
-      # (the third-party code's objects a player's build links instead of compiling (nx2/third_party_objects.py): made with
-      # what a player's build compiles them with, llvm-mingw's same release and tools.lock's cpm (the Vulkan, SPIR-V and VMA
-      # headers). Found by their keys alone: a set that does not fit is not used)
+      # (the pinned Rust (scripts/renhdrum.py's RUST: rustc, cargo and each target's standard library, checked by their
+      # SHA-256) and rust/Cargo.lock's crates (checked by theirs), kept between runs; not the build's own target folder,
+      # so a release's longshot-build is compiled from the checkout)
+      - uses: https://github.com/actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        with:
+          path: |
+            ${{ runner.temp }}/longshot-build-rust
+            !${{ runner.temp }}/longshot-build-rust/target
+            !${{ runner.temp }}/longshot-build-rust/work
+          key: longshot-build-rust-${{ hashFiles('scripts/renhdrum.py') }}-${{ hashFiles('rust/Cargo.lock') }}
+      # (the builder players run, rust/README.md "longshot-build": x86_64-pc-windows-gnullvm, linked by the llvm-mingw above,
+      # its unwinder inside and Windows' own C runtime; the release's dist profile. Checked: x86-64, Windows' own DLLs only)
+      - name: longshot-build.exe
+        run: >-
+          python -I scripts/longshot_build.py build --target windows --profile dist --llvm-mingw "$LLVM_MINGW"
+          --cache "$RUNNER_TEMP/longshot-build-rust" --out "$RUNNER_TEMP/longshot-build/longshot-build.exe"
+      # (a Linux longshot-build, this runner's, for the third-party objects below: the release profile, quicker to build)
+      - name: longshot-build for this runner
+        run: >-
+          python -I scripts/longshot_build.py build --target linux --profile release
+          --cache "$RUNNER_TEMP/longshot-build-rust" --out "$RUNNER_TEMP/longshot-build/longshot-build"
+
+      # (the third-party code's objects a player's build takes instead of compiling them (build-compile's prebuilt.rs): made
+      # with what a player's build compiles them with, llvm-mingw's same release and tools.lock's cpm (the Vulkan, SPIR-V and
+      # VMA headers). Found by their keys alone: a set that does not fit is not used)
       # (tools.lock's downloads, the cpm package here and for dav1d below, kept for every run, a release's too: scripts/tools.py
       # checks a kept archive's size and SHA-256 each time it takes one, and fetches it again when they differ)
       - uses: https://github.com/actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
@@ -152,7 +176,9 @@ jobs:
           python -I scripts/tools.py install "$RUNNER_TEMP/win-tools" --system windows-x64 --only cpm --cache "$RUNNER_TEMP/tools-cache"
           W="$RUNNER_TEMP/win-tools/LongshotBuilder/tools"
           RX_TARGET=windows LONGSHOT_MINGW="$LLVM_MINGW" RX_CPM="$W/cpm" \
-            python -I -B nx2/third_party_objects.py make "$RUNNER_TEMP/third_party_objects" --jobs "$(nproc)"
+            "$RUNNER_TEMP/longshot-build/longshot-build" compile --work "$RUNNER_TEMP/third-party-work" \
+            --store "$RUNNER_TEMP/third-party-work/store" --root "$PWD" --jobs "$(nproc)" \
+            --third-party-objects "$RUNNER_TEMP/third_party_objects"
       # (renhdrum.dll, the DualSense haptics' back end (host/haptic.c): built here from third_party/renhdrum with
       # scripts/renhdrum.py's pinned Rust and the llvm-mingw above, so a player's build places it beside the game with no
       # Rust on their PC. The pinned Rust's parts are kept like the downloads above, and checked by their SHA-256 each time.
@@ -171,6 +197,7 @@ jobs:
         run: >-
           python -I scripts/builder_package.py package "$RUNNER_TEMP/package"
           --publish "$RUNNER_TEMP/publish" --setup "$RUNNER_TEMP/LongshotBuilder-Setup.exe"
+          --longshot-build "$RUNNER_TEMP/longshot-build/longshot-build.exe"
           --third-party-objects "$RUNNER_TEMP/third_party_objects" --renhdrum "$RUNNER_TEMP/renhdrum/renhdrum.dll"
       # (the release's file: the setup as LongshotBuilder.exe, the package, tools.lock, VERSION and recomplauncher.json)
       - name: The zip
@@ -195,9 +222,10 @@ jobs:
           [ -f "$RUNNER_TEMP/wine-apt.status" ] || { echo "::error::Wine's install did not end in 10 minutes"; exit 1; }
           status=$(cat "$RUNNER_TEMP/wine-apt.status")
           [ "$status" = 0 ] || { echo "::error::Wine's install failed ($status)"; exit 1; }
-      # (the setup's --play of an empty folder and the builder's --cli with no Python: each says why it stops, with no
-      # window and nothing downloaded. A sign that they load and their imports and .NET resolve, not a test of what
-      # they do. Wine's mscoree must stay on: its loader maps .NET's IL assemblies through it. Gecko is not wanted)
+      # (the setup's --play of an empty folder, the builder's --cli --version (longshot-build.exe's line) and --cli build of
+      # a game that is not there (longshot-build's error event, passed on): each says what it should, with no window and
+      # nothing downloaded. A sign that they load and their imports and .NET resolve, not a test of what they do. Wine's
+      # mscoree must stay on: its loader maps .NET's IL assemblies through it. Gecko is not wanted)
       - name: Start them under Wine
         run: |
           export WINEPREFIX="$RUNNER_TEMP/wine" WINEDEBUG=-all WINEDLLOVERRIDES="mshtml="
@@ -248,7 +276,8 @@ jobs:
         with:
           ref: ${{ inputs.ref }}
           persist-credentials: false
-      # (the headers in the CPM cache layout nx2/build.py reads, at the versions scripts/linux/deps.sh pins)
+      # (the headers in the CPM cache layout longshot-build reads (build-compile's packages.rs), at the versions
+      # scripts/linux/deps.sh pins)
       - name: Check out pinned Vulkan headers
         if: env.RELEASE_CHECKED == ''
         run: scripts/fetch_commit.sh https://github.com/KhronosGroup/Vulkan-Headers 74d8a6cb930c68ef617b202c3ff3c59d919e086b _deps/cpm/vulkanheaders/v1.4.345   # v1.4.345
@@ -273,66 +302,67 @@ jobs:
         with:
           path: ${{ runner.temp }}/llvm
           key: ${{ steps.llvm.outputs.name }}
-      # (RX_TARGET=windows: nx2/build.py builds the Windows back end on Linux, README.md "The Windows game, built on Linux")
+      # (RX_TARGET=windows: longshot-build builds the Windows back end on Linux, README.md "The Windows game, built on Linux")
       - name: llvm-mingw
         if: env.RELEASE_CHECKED == ''
         run: |
           echo "LONGSHOT_MINGW=$(python -I scripts/builder_package.py llvm-mingw "$RUNNER_TEMP/llvm" --host linux)" >> "$GITHUB_ENV"
           echo "RX_TARGET=windows" >> "$GITHUB_ENV"
-      # The back end's compiled objects (nx2/build.py's object cache, vk-work/objcache: each object under the SHA-1 of its
-      # source, its flags and the headers it can see), as the Linux AppImage workflow keeps its own: a build compiles only
-      # the files a change reaches, not all of them (about 30 s of a release's build, 160 s on a smaller runner). Read and
-      # written by every build of the back end, the nightly's and a release's too: it is a build check, which no release
-      # file carries, and the cache is the runner's own. The key also names llvm-mingw (its C and C++ library headers,
-      # which the objects' own keys leave out) and this file (the pinned header checkouts above).
-      - name: Object cache key
+      # (the pinned Rust and the crates, as the package job keeps them: a Linux longshot-build, this runner's, compiles it)
+      - if: env.RELEASE_CHECKED == ''
+        uses: https://github.com/actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        with:
+          path: |
+            ${{ runner.temp }}/longshot-build-rust
+            !${{ runner.temp }}/longshot-build-rust/target
+            !${{ runner.temp }}/longshot-build-rust/work
+          key: longshot-build-rust-${{ hashFiles('scripts/renhdrum.py') }}-${{ hashFiles('rust/Cargo.lock') }}
+      - name: longshot-build for this runner
+        if: env.RELEASE_CHECKED == ''
+        run: >-
+          python -I scripts/longshot_build.py build --target linux --profile release
+          --cache "$RUNNER_TEMP/longshot-build-rust" --out "$RUNNER_TEMP/longshot-build"
+      # The back end's compiled objects: longshot-build's object store (build-compile's store.rs: each object under the key
+      # of its compiler, its flags, its source and the headers it read), as the Linux AppImage workflow keeps its own: a
+      # build compiles only the files a change reaches, not all of them. Read and written by every build of the back end,
+      # the nightly's and a release's too: it is a build check, which no release file carries, and the cache is the
+      # runner's own. The key names llvm-mingw and this file (the pinned header checkouts above); a store past 1.5 GB starts
+      # again rather than grow without end.
+      - name: Object store key
         if: env.RELEASE_CHECKED == ''
         id: objkey
         env:
           COMPILER: ${{ steps.llvm.outputs.name }}
           PINS: ${{ hashFiles('.forgejo/workflows/build-windows.yml') }}
-          SOURCES: ${{ hashFiles('gpu/**', 'third_party/imgui/**', 'third_party/zstd/**', 'nx2/build.py') }}
+          SOURCES: ${{ hashFiles('gpu/**', 'third_party/imgui/**', 'third_party/zstd/**', 'rust/crates/build-compile/**') }}
         run: |
-          echo "prefix=windows-vk-objects-$COMPILER-${PINS:0:16}-" >> "$GITHUB_OUTPUT"
-          echo "key=windows-vk-objects-$COMPILER-${PINS:0:16}-$SOURCES" >> "$GITHUB_OUTPUT"
+          echo "prefix=windows-vk-store-$COMPILER-${PINS:0:16}-" >> "$GITHUB_OUTPUT"
+          echo "key=windows-vk-store-$COMPILER-${PINS:0:16}-$SOURCES" >> "$GITHUB_OUTPUT"
       - if: env.RELEASE_CHECKED == ''
         uses: https://github.com/actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
         with:
-          path: ${{ runner.temp }}/vk-work/objcache
+          path: ${{ runner.temp }}/vk-store
           key: ${{ steps.objkey.outputs.key }}
           restore-keys: ${{ steps.objkey.outputs.prefix }}
-      # (as scripts/linux/appimage.sh builds Linux's: the back end alone, no lift, no game)
+      # (as scripts/linux/appimage.sh's workflow builds Linux's: the back end alone (compile --only renderer), no lift, no game)
       - name: longshot_vk.dll
         if: env.RELEASE_CHECKED == ''
         env:
-          RX_VK_ONLY: '1'
           RX_RELEASE: '1'
         run: |
-          OOT_WORK="$RUNNER_TEMP/vk-work" RX_CPM="$GITHUB_WORKSPACE/_deps/cpm" \
-            python -I nx2/build.py --standalone --jobs "$(nproc)"
-          ls -l "$RUNNER_TEMP/vk-work/sa/build/longshot_vk.dll"
-      # (the object cache down to the objects this build used, as the Linux AppImage workflow prunes its own: each object
-      # in sa/build/obj names its key in <obj>.sha1. Nothing goes when no stamp is found)
-      - name: The object cache, down to this build's objects
+          RX_CPM="$GITHUB_WORKSPACE/_deps/cpm" "$RUNNER_TEMP/longshot-build" compile --only renderer --work "$RUNNER_TEMP/vk-work" \
+            --store "$RUNNER_TEMP/vk-store" --root "$PWD" --jobs "$(nproc)"
+          ls -l "$RUNNER_TEMP/vk-work/build/longshot_vk.dll"
+      - name: The object store, bounded
         if: env.RELEASE_CHECKED == ''
         run: |
-          W="$RUNNER_TEMP/vk-work"
-          shopt -s nullglob
-          stamps=("$W"/sa/build/obj/*.sha1)
-          [ "${#stamps[@]}" -gt 0 ] || { echo "no object stamps: the cache is kept as it is"; exit 0; }
-          # (one key a line: a stamp holds its key with no line end)
-          declare -A used
-          while read -r k; do used[$k]=1; done < <(awk '{ sub(/\r$/, ""); print }' "${stamps[@]}")
-          for f in "$W"/objcache/*.o; do
-            k=${f##*/}
-            [ -n "${used[${k%.o}]+x}" ] || rm -f "$f"
-          done
-          left=("$W"/objcache/*.o)
-          echo "objcache: ${#left[@]} objects, $(du -sh "$W/objcache" | cut -f1)"
+          mb=$(du -sm "$RUNNER_TEMP/vk-store" | cut -f1)
+          echo "object store: $mb MB"
+          if (( mb > 1536 )); then rm -rf "$RUNNER_TEMP/vk-store"; mkdir -p "$RUNNER_TEMP/vk-store"; echo "past 1.5 GB: the next run starts again"; fi
       - if: env.RELEASE_CHECKED == ''
         uses: https://github.com/actions/cache/save@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
         with:
-          path: ${{ runner.temp }}/vk-work/objcache
+          path: ${{ runner.temp }}/vk-store
           key: ${{ steps.objkey.outputs.key }}
       # (an artifact goes to Forgejo by its public address, ROOT_URL, behind Cloudflare, whatever address the runner has: a
       # request there can fail once, and the action does not send a block again (2026-11-13, the launcher's nightly: one
@@ -343,11 +373,11 @@ jobs:
         uses: https://data.forgejo.org/forgejo/upload-artifact@16871d9e8cfcf27ff31822cac382bbb5450f1e1e   # v4 (4.3.1 with the GHES check off; Forgejo's: GitHub's v4 and later refuse a server that is not github.com)
         with:
           name: longshot_vk-windows
-          path: ${{ runner.temp }}/vk-work/sa/build/longshot_vk.dll
+          path: ${{ runner.temp }}/vk-work/build/longshot_vk.dll
           if-no-files-found: error
       - if: env.RELEASE_CHECKED == '' && steps.upload_2.outcome == 'failure'
         uses: https://data.forgejo.org/forgejo/upload-artifact@16871d9e8cfcf27ff31822cac382bbb5450f1e1e   # v4 (4.3.1 with the GHES check off; Forgejo's: GitHub's v4 and later refuse a server that is not github.com)
         with:
           name: longshot_vk-windows
-          path: ${{ runner.temp }}/vk-work/sa/build/longshot_vk.dll
+          path: ${{ runner.temp }}/vk-work/build/longshot_vk.dll
           if-no-files-found: error

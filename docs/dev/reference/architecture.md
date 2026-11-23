@@ -1,45 +1,96 @@
 # Architecture
 
-Longshot runs the game's Switch 2 code natively on x86-64 Windows and Linux. Its AArch64 code is translated to C ahead
-of time from your own dump and compiled with clang. Horizon OS and NVN2 are implemented natively in the host, and the
+Longshot runs the game's Switch 2 code natively on x86-64 Windows and Linux. Its AArch64 code is lifted ahead of time
+from your own dump to LLVM IR and compiled with clang. Horizon OS and NVN2 are implemented natively in the host, and the
 game's GPU work is replayed on Vulkan. Nothing is emulated at run time.
 
-This page covers how the parts fit together, how a frame moves through them, how the renderer accounts for memory and
-decides per PC, and the rules the code keeps. To build and run it, see [setup](../setup.md) and [the build](build.md). For switches, see
-[switches](switches.md). For timing tools, see [profiling](profiling.md).
+This page covers how the parts fit together, how a build becomes a game folder, how a frame moves through the parts,
+how the renderer accounts for memory and decides per PC, and the rules the code keeps. To build and run it, see
+[setup](../setup.md) and [the build](build.md). For switches, see [switches](switches.md). For timing tools, see
+[profiling](profiling.md).
 
 ## The parts
 
 | Part | Where | What it is |
 |---|---|---|
-| The lifter and build | [`nx2/`](../../../nx2) | Reads the dump, lays out the image, lifts each guest function to C, and compiles and links the game |
+| The builder | [`rust/`](../../../rust) | `longshot-build`: reads the dump, lays out the image, lifts each guest function to LLVM IR through its mid IR, compiles and links the game and the renderer, writes the game folder ([the builder](builder.md)) |
 | The host | [`host/`](../../../host) | Horizon OS: threads, SVCs, memory, file system, HID, audio, display, and NVN2 (`nvn_native.c`) |
+| The hook sites | [`host/game/`](../../../host/game) | Where Longshot changes the game's functions, as data the lift reads, and the host's callbacks ([hook sites](hooks.md)) |
 | The renderer | [`gpu/vk/`](../../../gpu/vk) | The Vulkan back end: replays NVN2 command streams, translates shaders, presents, runs upscalers and frame generation |
-| Vendored code | [`third_party/`](../../../third_party), `gpu/vk/eden`, `gpu/vk/sirit` | a64-kit (NSO loader and lifter), Eden's SM86 shader recompiler, SDL, ImGui, the upscaler SDKs. Each part of `third_party/` is checked against its `PROVENANCE.md`; `gpu/vk/eden` and `gpu/vk/sirit` are adapted copies kept in the tree |
+| Vendored code | [`third_party/`](../../../third_party), `gpu/vk/eden`, `gpu/vk/sirit` | Eden's SM86 shader recompiler, SDL, ImGui, zstd, libopus, Tracy, the upscaler SDKs' headers. Each part of `third_party/` is checked against its `PROVENANCE.md`; `gpu/vk/eden` and `gpu/vk/sirit` are adapted copies kept in the tree |
 
-The lineage: mkw-recomp (Mario Kart World) supplied the lifter, runtime, NVN2 layer and Vulkan back end, and Longshot
-continues [Hookshot](https://git.magicbean.dev/MagicBeanDev/Hookshot). `nx2/`, `host/` and `gpu/` stay close to mkw-recomp so
-its fixes still apply as a patch, which is why game-specific code goes in new files where possible.
+The lineage: mkw-recomp (Mario Kart World) supplied the first lifter, runtime, NVN2 layer and Vulkan back end, and
+Longshot continues [Hookshot](https://git.magicbean.dev/MagicBeanDev/Hookshot). `host/` and `gpu/` stay close to
+mkw-recomp so its fixes still apply as a patch, which is why game-specific code goes in new files where possible.
 
 ### From dump to game folder
 
-[`nx2/make_game.py`](../../../nx2/make_game.py) runs the whole build (see [setup](../setup.md)). The stages:
+`longshot-build build` runs the whole build ([the build](build.md), [the builder](builder.md)). The stages:
 
 ```
-.nup dump ──nup.py, unpack.py──▶ exefs + romfs   (ZBIC-compressed NSOs rewritten as plain ones; third_party/zbic)
-   │  a64-kit nso.py + nso2.py (DT_RELR)
-   ▼
-modules ──image.py──▶ image in Eden's layout from 0x80000000 (rtld, main, subsdk*, sdk), imports bound; standalone.py hooks the HLE set
-   │  lift.py --standalone (a64-kit + insn.py, lift_fixes.py, poll.py, chunks.py, rtgen.py)
-   ▼
-one C function per guest function, in chunks (<work>/sa/gen)
-   │  build.py --standalone: clang -O1 (hot functions at -O2, split_hot.py), x86-64-v3 where the CPU has it, lld
-   ▼
-longshot(.exe) = lifted game + host/      longshot_vk.dll / longshot_vk.so = gpu/vk, loaded by host/rx_backend.c
+.nup ──read (game-files)──▶ exefs/ (the code modules; LZ4 and ZBIC segments decoded)      ┐
+  │                         longshot_romfs.idx in the game folder: the romfs read in place  │ on a thread of its own,
+  │                                                                                         │ beside the lift and compile
+  │  image (image-build): the modules in Eden's layout from 0x80000000 (rtld, main, subsdk*, sdk),
+  │  the mods' ExeFS patches written into main, relocated, imports bound, the HLE set hooked
+  ▼
+image/image.bin + image.json
+  │  lift (cfg, sites, edits, lift, passes, llvm): discovery; the hook sites and patches placed as mid IR edits;
+  │  each function as mid IR, simplified, written as LLVM IR; units cut by compile cost
+  ▼
+gen/: lifted_*.ll units, table.c, imports.c, image.c, rt/
+  │  compile (build-compile): clang -O1 (hot units -O2), the host against gen/rt, the renderer; objects by key; lld
+  ▼
+longshot(.exe) = lifted game + host/      longshot_vk.so / longshot_vk.dll = gpu/vk, loaded by host/rx_backend.c
+  │  finish: the files swapped in; assets from the romfs (texts, prompts, shader list, pipeline lists, icon)
+  ▼
+the game folder   ──shaders: longshot --prepare-shaders──▶ the shader store and cache/
 ```
 
-The game folder holds `bin/longshot.exe` beside its launcher. Its own files stay in the folder above `bin`. What the game
-writes at run time goes in two subfolders, which the host creates (`host/game_layout.c`, `gpu/vk/vk_paths.h`):
+Each stage is cached by exactly what makes it, and the caches outlive a builder release:
+
+| Cache | Where | Keyed by |
+|---|---|---|
+| The lift | `gen/lift.key`, the lifts' store `<store>/lifts/<key>/` | the lifter's sources, the edits' data, the image, the options, the site tables, the host sources the lift reads, `main.npdm`, the guest profile |
+| A lifted unit | `gen/units.txt` | the lifter, the IR options and its functions' keys (each function's instructions, labels, tables, edits, profile counts) |
+| An object | the object store `<store>/compile/` | the compiler's identity, the flags, the source's content, every header it read |
+| A link | `build/` | what it reads and writes |
+| An asset | the work folder | exactly the romfs files and repository assets it is made from |
+| The shader caches | the game folder's `cache/`, the shader store | the shader translator's stamp (its sources' tokens) |
+
+No path, builder version or build-wide option is in a key, so one mod, site or patch change rebuilds only what it
+changed, and a new builder release reuses the object store ([the builder](builder.md#the-compile)).
+
+### The mid IR and the hook sites
+
+The lifter does not write C and patch it. Each guest function is built as mid IR (`rust/crates/mir`): blocks of typed
+SSA values over the guest state's locations, each instruction's semantics from the Arm ARM (`crates/sem`). Every change
+Longshot makes to a function is an edit of that IR, in Rust data (`crates/edits`): each [hook site](hooks.md)'s form,
+placed by `crates/sites` from `host/game/`'s tables, the supported build's patches, and the host's entry hooks of the
+SDK's functions. The function builder writes them in as it builds the function, where it knows each instruction's
+place, so nothing matches lifted text. The passes then share page marks and remove the guest state's dead reads and
+writes, and the LLVM writer syncs the state with the context only where it must: guest memory never aliases the CPU
+state, registers are SSA values between the places that need them in memory, flags are values.
+
+### gen/, the runtime and the host
+
+gen/ is the contract between the lift and the compile ([the gen/ folder](builder.md#the-gen-folder)): the units and
+`units.txt`, the function table (`table.c`, what `a64_lookup` searches), the import stubs (`imports.c`), the boot
+constants `host/hos_main.c` reads (`image.c`), and the runtime in `gen/rt/`, copied from
+[`rust/rt`](../../../rust/rt) with the lift's config (`a64_config.h`). The host is compiled with `-I gen/rt`, so the
+lifted code and the host share one guest model: the context, guest memory, the page marks, the exclusive monitor, the
+setjmp calls, the float helpers ([the runtime](builder.md#the-runtime)).
+
+The host reads the game's romfs through one API, [`host/romfs.h`](../../../host/romfs.h), over the builder's index of
+the player's .nup (`host/romfs_index.c`) or a romfs folder ([the romfs, read in place](builder.md#the-romfs-read-in-place)).
+
+### The game folder
+
+What the build puts in it is listed in [the builder](builder.md#the-game-folder): the game and the renderer (in `bin/`
+beside the launcher of a packaged builder, its own files in the folder above), `image.bin`, `longshot_romfs.idx`, the
+assets and the build's records. It has no `romfs` folder: the game reads the .nup in place, so the .nup must stay where
+it was. What the game writes at run time goes in two subfolders, which the host creates (`host/game_layout.c`,
+`gpu/vk/vk_paths.h`):
 
 - `cache/`: the program cache (`longshot_programs.bin` and `.idx`), pipeline caches, this PC's pipeline state list
   (`longshot_pipeline_states.bin`) and `longshot_driver_faults.txt`. The caches are made for this build and GPU, so they
@@ -284,7 +335,7 @@ switch, and the header only mirrors the rule for the log and the test). Sizes th
 computed in `policy_rule`, and each site calls the rule again at its first use.
 
 The program cache's stamp covers `vk_shader.cpp`, `vk_bank.cpp`, `vk_state.h`, `eden/`, `sirit/` and `compat/`
-(`nx2/translator_files.py`). `device_policy.h` is not in the stamp, so every field `vk_shader.cpp` reads must be folded
+(`rust/crates/build-compile/src/generated/shader_stamp.rs`). `device_policy.h` is not in the stamp, so every field `vk_shader.cpp` reads must be folded
 into `translator_stamp`. The test fails if one is not.
 
 ### How switches are read

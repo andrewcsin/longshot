@@ -16,10 +16,11 @@ How each part is implemented.
 
 | Page | Covers |
 |---|---|
-| [Architecture](reference/architecture.md) | the lifter, host and renderer, the frame pipeline, memory, device policy, and the rules |
-| [The build](reference/build.md) | the build's steps, compile levels, build switches, the compiler memory gate, build times |
+| [Architecture](reference/architecture.md) | the builder, host and renderer, from dump to game folder, the caches, the frame pipeline, memory, device policy, and the rules |
+| [The build](reference/build.md) | running `longshot-build`: its commands and options, build switches, the compiler memory gate, the guest profile, build times, errors by code |
+| [The builder](reference/builder.md) | how `longshot-build` works: its crates, the lift and its mid IR, units, gen/, the compile, the stores, the runtime, its checks |
 | [Shader preparation](reference/shader-preparation.md) | what a build's `--prepare-shaders` run does, its journal, the supervisor that starts it again past a shader the driver dies or hangs in |
-| [The new lifter](../../rust/README.md) | the Rust lifter being written to replace the lift to C: its parts, its state, its checks |
+| [Builder events](reference/build-events.md) | what `longshot-build --json` tells a launcher: the events, the error codes, the exit status |
 | [Switches](reference/switches.md) | how the game reads switches, the options file, and the switches developers use |
 | [Profiling](reference/profiling.md) | the profiling mode, frame trace, Tracy's zones, draw and performance statistics, the readers |
 | [Control bridge](reference/control-bridge.md) | driving a running game from tools and tests: the protocol and `longshot_ctl.py` |

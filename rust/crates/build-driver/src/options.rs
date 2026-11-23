@@ -58,8 +58,12 @@ impl GameSource {
 pub enum Upscaler {
     /// NVIDIA DLSS: built against NVIDIA's NGX SDK (`LONGSHOT_NGX_SDK`), under NVIDIA's license.
     Dlss,
-    /// AMD FSR 4: AMD's MIT headers are in third_party/fidelityfx; AMD's runtime is the player's.
+    /// AMD FSR 4: AMD's MIT headers are in third_party/fidelityfx; AMD's runtime for Vulkan is put beside a Windows
+    /// game (crate::runtimes), a Linux one loads the player's own.
     Fsr4,
+    /// Intel XeSS: every Windows build has it (gpu/vk/vk_xess.cpp); asked for, Intel's library is put beside the game
+    /// (crate::runtimes). Nothing on Linux, which Intel publishes no library for.
+    Xess,
 }
 
 impl Upscaler {
@@ -68,6 +72,7 @@ impl Upscaler {
         match self {
             Upscaler::Dlss => "dlss",
             Upscaler::Fsr4 => "fsr4",
+            Upscaler::Xess => "xess",
         }
     }
 
@@ -79,10 +84,11 @@ impl Upscaler {
                 "none" => {}
                 "dlss" => out.push(Upscaler::Dlss),
                 "fsr" | "fsr4" => out.push(Upscaler::Fsr4),
+                "xess" => out.push(Upscaler::Xess),
                 _ => {
                     return Err(Error::player(
                         "bad_upscaler",
-                        format!("--upscaler: {name:?} is not one of dlss, fsr4 or none."),
+                        format!("--upscaler: {name:?} is not one of dlss, fsr4, xess or none."),
                     ));
                 }
             }
@@ -213,6 +219,9 @@ pub struct BuildOptions {
     pub language: Option<String>,
     /// The upscalers built in.
     pub upscalers: Vec<Upscaler>,
+    /// The vendors whose licenses the player accepted (`--accept-licenses`): their files may be downloaded
+    /// (crate::runtimes).
+    pub licenses: Vec<crate::runtimes::Vendor>,
     /// What the shader preparation builds (`None`: the folder's choice, else most).
     pub compile_shaders: Option<CompileShaders>,
     /// Prepare the shaders after the build (the built game, `--prepare-shaders`).
@@ -238,6 +247,7 @@ impl BuildOptions {
             jobs: None,
             language: None,
             upscalers: Vec::new(),
+            licenses: Vec::new(),
             compile_shaders: None,
             prepare_shaders: true,
             user: None,
@@ -275,7 +285,8 @@ mod tests {
     fn upscalers_and_levels() {
         assert_eq!(Upscaler::parse_list("fsr4, dlss,dlss").unwrap(), [Upscaler::Dlss, Upscaler::Fsr4]);
         assert_eq!(Upscaler::parse_list("none").unwrap(), []);
-        assert!(Upscaler::parse_list("xess").is_err());
+        assert_eq!(Upscaler::parse_list("xess").unwrap(), [Upscaler::Xess]);
+        assert!(Upscaler::parse_list("dlss3").is_err());
         assert_eq!(CompileShaders::parse("all").unwrap().number(), 1);
     }
 }

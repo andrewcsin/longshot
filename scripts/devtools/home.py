@@ -2,11 +2,11 @@
 Linux and Windows; Python's standard library only. docs/dev/reference/build.md, *Where dev data lives*.
 
     dev.py paths [NAME]         the development folder and what it holds; NAME (home, work or a part such as bases or
-                                stores/lifts): that path alone, for scripts
+                                store): that path alone, for scripts
     dev.py migrate [--dry-run]  move the older places into it (once per PC; --dry-run: say what would move)
 
-migrate moves ~/.cache/longshot-dev (bases/, builder/), ~/.cache/longshot-{objects,lifts,queue} and job_queue.json and
-dev_build.json of ~/.config/longshot (Windows: %LOCALAPPDATA%\\Longshot\\{dev,objects,lifts,queue} and those two files of
+migrate moves ~/.cache/longshot-dev (bases/, builder/), ~/.cache/longshot-queue and job_queue.json and
+dev_build.json of ~/.config/longshot (Windows: %LOCALAPPDATA%\\Longshot\\{dev,queue} and those two files of
 %APPDATA%\\Longshot) into the development folder (common.old_places). On one drive each is a rename; across drives a copy
 (hard links among the copied files kept, clones where the file system makes them), checked file by file before the old one
 is deleted. It leaves a link at each old place it emptied (Linux; a junction for a folder on Windows), so a session still
@@ -347,7 +347,7 @@ def add_commands(sub):
     """`dev.py paths` and `dev.py migrate`"""
     p = sub.add_parser("paths", help="this PC's development folder and what it holds",
                        description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
-    p.add_argument("name", nargs="?", help="one path alone: home, work, or a part such as bases or stores/lifts")
+    p.add_argument("name", nargs="?", help="one path alone: home, work, or a part such as bases or store")
     p.set_defaults(func=cmd_paths)
     p = sub.add_parser("migrate", help="move what older tools kept elsewhere into the development folder",
                        description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)

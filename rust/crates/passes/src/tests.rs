@@ -174,3 +174,72 @@ fn a_float_instruction_does_not_end_a_run_of_marks() {
     f.verify().unwrap();
     assert_eq!(marks(&f), [16], "{f}");
 }
+
+/// A chain of `n` blocks, each setting X0 and going to the next, the last one returning; the third goes back to the
+/// first (a loop).
+fn chain(n: u32) -> Function {
+    let mut f = Function::new(0x8000_0000);
+    let blocks: Vec<mir::BlockId> =
+        (0..n).map(|i| if i == 0 { f.start } else { f.add_block(0x8000_0000 + 4 * u64::from(i)) }).collect();
+    for (i, &b) in blocks.iter().enumerate() {
+        let k = f.push(b, Op::Const { ty: mir::Type::I64, value: i as u128 });
+        f.push(b, Op::Set(mir::Loc::X(0), k));
+        let term = match blocks.get(i + 1) {
+            Some(&next) if i == 2 => {
+                let z = f.push(b, Op::Get(mir::Loc::Flag(mir::Flag::Z)));
+                let back = mir::Edge::new(mir::Dest::Block(blocks[0]), true);
+                Term::Branch { cond: z, then: back, otherwise: mir::Edge::new(mir::Dest::Block(next), false) }
+            }
+            Some(&next) => Term::Jump(mir::Edge::new(mir::Dest::Block(next), false)),
+            None => Term::Return,
+        };
+        f.terminate(b, term);
+    }
+    f.verify().unwrap();
+    f
+}
+
+#[test]
+fn a_small_function_is_not_split() {
+    let f = chain(8);
+    assert_eq!(split(f.clone(), SplitOptions::default()), vec![f]);
+}
+
+#[test]
+fn a_split_function_is_a_trampoline_and_pieces_that_go_to_each_other() {
+    let f = chain(12);
+    let pieces = split(f, SplitOptions { over: 1, piece: 9 });
+    assert!(pieces.len() >= 3, "a trampoline and two pieces at least: {}", pieces.len());
+    let t = &pieces[0];
+    assert_eq!(t.name(), "f_80000000");
+    assert!(t.wrapper && t.block_count() == 1);
+    assert!(matches!(
+        t.block(t.start).term,
+        Some(Term::Jump(mir::Edge { to: mir::Dest::Piece { piece: 1, entry: 0 }, .. }))
+    ));
+    for (i, p) in pieces.iter().enumerate().skip(1) {
+        p.verify().unwrap_or_else(|e| panic!("{e}\n{p}"));
+        assert_eq!(p.name(), format!("f_80000000.p{i}"));
+        assert!(!p.entries.is_empty(), "every piece is entered: {p}");
+    }
+    // (every block is in one piece, and the loop's back edge, a poll, keeps its poll across a cut)
+    let blocks: usize = pieces[1..].iter().map(Function::block_count).sum();
+    assert_eq!(blocks, 12);
+    let polls = pieces[1..]
+        .iter()
+        .flat_map(|p| p.blocks().flat_map(|(_, b)| b.term.as_ref().unwrap().edges()))
+        .filter(|e| e.poll)
+        .count();
+    assert_eq!(polls, 1);
+}
+
+#[test]
+fn a_cut_goes_where_fewest_edges_cross_and_not_through_a_loop() {
+    // (the loop over the first three blocks stays in one piece: its back edge weighs more than a cut elsewhere)
+    let f = chain(12);
+    let pieces = split(f, SplitOptions { over: 1, piece: 12 });
+    let first = &pieces[1];
+    let pcs: Vec<u64> = first.blocks().map(|(_, b)| b.pc).collect();
+    assert!(pcs.contains(&0x8000_0000) && pcs.contains(&0x8000_0008), "{first}");
+    assert!(cost(&chain(12)) > 12);
+}

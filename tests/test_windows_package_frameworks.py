@@ -25,7 +25,7 @@ class WindowsPackageFrameworkTests(unittest.TestCase):
         self.checker = importlib.util.module_from_spec(spec)
         spec.loader.exec_module(self.checker)
 
-    def check_package(self, runtime_options):
+    def check_package(self, runtime_options, extra=None, build_imports=("kernel32.dll", "ntdll.dll")):
         checker = self.checker
         # Explicit fake LLVM text, not evidence that these bytes are PE files.
         def mock_llvm(*cmd):
@@ -34,6 +34,9 @@ class WindowsPackageFrameworkTests(unittest.TestCase):
                 return "\n".join("Type: " + t for t in checker.SETUP_RESOURCES)
             if tool == "mock-readobj" and option == "--coff-load-config":
                 return "DependentLoadFlags: 0x800\n"
+            if tool == "mock-objdump" and option == "-p" and path.endswith("longshot-build.exe"):
+                return ("file format pei-x86-64\nMagic 020b\nSubsystem 00000003\n" +
+                        "\n".join("DLL Name: " + n for n in build_imports))
             if tool == "mock-objdump" and option == "-p":
                 return ("file format coff-x86-64\nMagic 020b\nSubsystem 00000002\n" +
                         "\n".join("DLL Name: " + n for n in checker.SETUP_NEEDS))
@@ -52,6 +55,7 @@ class WindowsPackageFrameworkTests(unittest.TestCase):
                 {"runtimeOptions": runtime_options}).encode("utf-8")
             members["LongshotBuilder/LongshotBuilder.deps.json"] = json.dumps(
                 {"runtimeTarget": {"name": ".NETCoreApp,Version=v8.0/win-x64"}}).encode("utf-8")
+            members.update(extra or {})
             with zipfile.ZipFile(archive, "w") as z:
                 for name, data in sorted(members.items()):
                     z.writestr(zipfile.ZipInfo(name, date_time=(2020, 1, 1, 0, 0, 0)), data)
@@ -127,6 +131,21 @@ class WindowsPackageFrameworkTests(unittest.TestCase):
         self.assertEqual(status, 1, stdout + stderr)
         self.assertEqual(len(problems), 1, problems)
         self.assertIn("carries Microsoft.WindowsDesktop.App", stdout)
+
+
+    def test_the_old_builders_python_is_refused(self):
+        status, stdout, stderr, problems = self.check_package(
+            self.self_contained(), extra={"LongshotBuilder/tools/python/python.exe": b"synthetic placeholder"})
+        self.assertEqual(status, 1, stdout + stderr)
+        self.assertEqual(len(problems), 1, problems)
+        self.assertIn("has no Python", problems[0])
+
+    def test_longshot_build_imports_windows_own_alone(self):
+        status, stdout, stderr, problems = self.check_package(
+            self.self_contained(), build_imports=("kernel32.dll", "libunwind.dll"))
+        self.assertEqual(status, 1, stdout + stderr)
+        self.assertEqual(len(problems), 1, problems)
+        self.assertIn("longshot-build.exe imports libunwind.dll", problems[0])
 
 
 if __name__ == "__main__":

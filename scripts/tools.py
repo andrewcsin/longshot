@@ -1,6 +1,6 @@
 """tools.lock: the build tools the Longshot Builders need, windows-x64 and linux-x64 (docs/dev/reference/releases.md,
 "tools.lock" and "Bumping a tool"). Python's standard library only. --system picks a system's lines (default
-windows-x64). The Linux builder reads its lines with this file too (builder/linux/linux_tools.py).
+windows-x64). dev.py installs a development build's tools with it (scripts/devtools/build.py), as the builders do.
 
     python -I scripts/tools.py check [--require [<name> ...]]
         reads tools.lock and refuses a bad line (name, SHA-256, size, a path that leaves the install, a link that is not
@@ -15,12 +15,11 @@ windows-x64). The Linux builder reads its lines with this file too (builder/linu
     python -I scripts/tools.py pack <folder> --out <zip>
         a folder as a tool's archive under its own name, with its files' modes and its relative links (scripts/linux/
         deps.sh tools packs the Linux tools with it). Then `add` it
-    python -I scripts/tools.py assemble python --requirements nx2/prompt_requirements.txt --out <zip>
     python -I scripts/tools.py assemble cpm --add <CPM folder> --out <zip>
     python -I scripts/tools.py assemble third-party --from <archive with tools/third_party> --out <zip>
-        a new archive from the tool's current one with what Longshot adds: the pinned prompt packages (pip, for the
-        archive's Python and win_amd64), packages for the CPM cache (dav1d: scripts/windows/dav1d.sh), or only the prebuilt
-        files of third_party (a64emit.dll, lld-link.exe, SDL2.dll, SDL3.dll, zbic.dll). Then `add` it
+        a new archive from the tool's current one with what Longshot adds: packages for the CPM cache (dav1d:
+        scripts/windows/dav1d.sh), or only the prebuilt files of third_party (SDL2.dll, SDL3.dll and the rest of
+        PREBUILT_EXT's). Then `add` it
 
 Store: RELEASE_TOKEN (your token) to upload; FORGEJO_UPLOAD_API (<server>/api/v1) uploads past Cloudflare's 100 MB limit.
 Every archive this makes is deterministic: the same files give the same bytes.
@@ -31,7 +30,6 @@ import json
 import os
 import re
 import shutil
-import subprocess
 import sys
 import urllib.error
 import urllib.request
@@ -48,9 +46,9 @@ SERVER = "https://git.magicbean.dev"
 # (the same files from Cloudflare's edge: git-cdn serves git.magicbean.dev's package paths from its R2 store, cached)
 CDN = "https://git-cdn.magicbean.dev"
 SYSTEMS = ("windows-x64", "linux-x64")
-# (the tools each builder needs: the release workflow refuses a lock without one of them. The Linux AppImage carries its
-# Python; the rest is here, builder/linux/linux_tools.py)
-REQUIRED = {"windows-x64": ("llvm-mingw", "python", "cpm", "third-party"),
+# (the tools each builder needs beside longshot-build and the sources it carries: the release workflow refuses a lock
+# without one of them. Neither builder has Python: longshot-build is one program, rust/README.md)
+REQUIRED = {"windows-x64": ("llvm-mingw", "cpm", "third-party"),
             "linux-x64": ("emsdk", "cpm", "ffmpeg", "sdl2", "sysroot")}
 NAME = re.compile(r"^[a-z0-9][a-z0-9._-]{0,63}$")
 VERSION = re.compile(r"^[0-9A-Za-z][0-9A-Za-z._+-]{0,63}$")
@@ -274,32 +272,6 @@ def members(archive, tool):
     return helpers.archive_files(archive, tool.lead())
 
 
-def assemble_python(tool, archive, requirements, out, pip=None):
-    """The Python archive with requirements' pins (name==version) installed into Lib/site-packages, when it lacks one"""
-    with open(requirements, encoding="utf-8") as f:
-        pins = [p for p in (l.split("#")[0].strip() for l in f.read().splitlines()) if p]
-    files = members(archive, tool)
-    have = {m.split("/")[-2].lower() for m in files if "/" in m and m.split("/")[-2].endswith(".dist-info")}
-    missing = [p for p in pins if "%s-%s.dist-info" % tuple(x.strip().lower().replace("-", "_") for x in p.split("==")) not in have]
-    if not missing:
-        print("the Python archive has %s already" % ", ".join(pins))
-        return None
-    dll = [m for m in files if "/" not in m and m.lower().startswith("python3") and m[7:-4].isdigit()]
-    if len(dll) != 1:
-        fail("%s: no pythonXY.dll to give the version" % archive)
-    version = "3." + dll[0][7:-4]
-    stage = out + ".site"
-    shutil.rmtree(stage, ignore_errors=True)
-    (pip or subprocess.run)([sys.executable, "-m", "pip", "install", "--no-deps", "--only-binary", ":all:", "--no-compile",
-                             "--no-cache-dir", "--disable-pip-version-check", "-q", "--platform", "win_amd64", "--python-version",
-                             version, "--implementation", "cp", "--target", stage] + missing, check=True)
-    files.update(("Lib/site-packages/" + rel, full) for rel, full in helpers.walk_files(stage))
-    result = helpers.write_zip(out, {"python/" + rel: v for rel, v in files.items()})
-    shutil.rmtree(stage, ignore_errors=True)
-    print("python %s with %s: %s" % (version, ", ".join(missing), out))
-    return result
-
-
 def assemble_cpm(tool, archive, add, out):
     """The CPM cache archive with the <package>/<version> folders of add (dav1d), when it lacks one"""
     want = sorted((n, v) for n in os.listdir(add) if os.path.isdir(os.path.join(add, n))
@@ -452,8 +424,7 @@ def main(argv=None):
     s.add_argument("folder")
     s.add_argument("--out", required=True)
     s = sub.add_parser("assemble")
-    s.add_argument("what", choices=("python", "cpm", "third-party"))
-    s.add_argument("--requirements", default=os.path.join(ROOT, "nx2", "prompt_requirements.txt"))
+    s.add_argument("what", choices=("cpm", "third-party"))
     s.add_argument("--add")
     s.add_argument("--from", dest="source")
     s.add_argument("--from-prefix", default="HookshotBuilder/tools/third_party")
@@ -485,9 +456,6 @@ def main(argv=None):
         t.urls = store_urls(t)
         write_line(t, a.lock)
         print("tools.lock: %s %s %s" % (a.name, a.version, t.sha256))
-    elif a.what == "python":
-        t = named(tools, "python")
-        assemble_python(t, fetch(t, a.cache), a.requirements, a.out)
     elif a.what == "cpm":
         t = named(tools, "cpm")
         assemble_cpm(t, fetch(t, a.cache), a.add or fail("--add <CPM folder>"), a.out)

@@ -1,5 +1,5 @@
 #!/bin/bash
-# dav1d for the Windows game, in the CPM cache layout nx2/build.py reads: <cpm>/dav1d/<version>/{include,lib/libdav1d.a}.
+# dav1d for the Windows game, in the CPM cache layout longshot-build reads (build-compile's packages.rs): <cpm>/dav1d/<version>/{include,lib/libdav1d.a}.
 # The CPM cache's FFmpeg has no AV1 decoder, so without it OoT's AV1 movies go to Media Foundation, the software decoder of
 # Microsoft's AV1 Video Extension (a Store download where it is missing), and stutter behind their sound. With
 # it, host/dav1d_av1.c decodes them, as dav1d does on Linux. Built with llvm-mingw (the builder's own compiler: LONGSHOT_MINGW),

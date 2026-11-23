@@ -14,7 +14,7 @@ use crate::layout::{self, Stores, Work};
 use crate::options::{BuildOptions, CompileShaders, GameSource, Upscaler};
 use crate::stages::{self, LiftAsk, Stages};
 use crate::times::{self, BuildTime};
-use crate::{env, shaders};
+use crate::{env, runtimes, shaders};
 use build_compile::{Failure, Outcome, Stopped};
 use build_core::report::{Event, Reporter, Stage};
 use build_core::{Error, IoContext, Result, fsx};
@@ -112,9 +112,13 @@ fn language(o: &BuildOptions, out: &Path) -> Result<&'static str> {
     }
 }
 
-/// The compile's options for a player's build.
-pub fn compile_options(p: &Places, upscalers: &[Upscaler]) -> Result<build_compile::Options> {
+/// The compile's options for a player's build; `ngx`: the DLSS SDK the runtimes' step put together (crate::runtimes),
+/// else `LONGSHOT_NGX_SDK`'s.
+pub fn compile_options(p: &Places, upscalers: &[Upscaler], ngx: Option<&Path>) -> Result<build_compile::Options> {
     let mut c = build_compile::Options::new(&p.root, &p.work.dir);
+    if let Some(sdk) = ngx {
+        c.settings.ngx_sdk = Some(sdk.to_path_buf());
+    }
     c.gen_dir = p.work.gen_dir.clone();
     c.build_dir = p.work.build.clone();
     c.mode = build_compile::Mode::Game;
@@ -279,11 +283,24 @@ pub fn build(o: &BuildOptions, p: &Places, st: &Stages, r: &Reporter) -> Result<
         p.jobs
     ));
 
+    // ---- the upscalers' vendor files (the licenses checked before anything is read or downloaded)
+    let env_settings = build_compile::Settings::from_env();
+    let needed = runtimes::vendors(&o.upscalers, env_settings.windows, env_settings.ngx_sdk.is_some());
+    runtimes::check_accepted(&needed, &o.licenses)?;
+
     // ---- read
     r.stage(Stage::Read, "Reading your game files");
+    let fetched = runtimes::fetch(
+        &o.upscalers,
+        env_settings.windows,
+        env_settings.ngx_sdk.as_deref(),
+        &layout::cache_root(env),
+        &p.out,
+        r,
+    )?;
     let _read = st.game.read_exefs(&o.game, &p.work.exefs, &p.out, r)?;
     r.progress(0.3);
-    let compile_opts = compile_options(p, &o.upscalers)?;
+    let compile_opts = compile_options(p, &o.upscalers, fetched.ngx_sdk.as_deref())?;
     let windows = compile_opts.settings.windows;
     if windows {
         // (the game's own name, as the read stage kept it, as the name Windows shows for the exe: the compile links
@@ -370,7 +387,12 @@ pub fn build(o: &BuildOptions, p: &Places, st: &Stages, r: &Reporter) -> Result<
 
     // ---- finish
     r.stage(Stage::Finish, "Putting the game folder together");
-    let (files, exe) = finished_files(p, &compiled, windows)?;
+    let (mut files, exe) = finished_files(p, &compiled, windows)?;
+    files.extend(fetched.files.iter().cloned());
+    if !o.upscalers.contains(&Upscaler::Dlss) {
+        // (a build without DLSS: an earlier one's runtimes go, so the game does not offer what it cannot run)
+        let _ = fsx::remove_tree(&p.out.join("ngx"));
+    }
     let n = folder::install(&p.out, &files)?;
     r.log(format!("the game folder: {} files copied in, {} already there", n.copied, n.kept));
     r.progress(0.3);
@@ -410,7 +432,9 @@ pub fn build(o: &BuildOptions, p: &Places, st: &Stages, r: &Reporter) -> Result<
         &p.out.join("longshot_version.txt"),
         folder::version_text(&release, &describe, &addresses).as_bytes(),
     )?;
-    Record::new(&release, &o.game, &o.upscalers, o.user.as_deref()).write(&p.out)?;
+    let mut record = Record::new(&release, &o.game, &o.upscalers, o.user.as_deref());
+    record.licenses = o.licenses.clone();
+    record.write(&p.out)?;
     // (the store's own clean-up: objects no build used for two weeks, then the oldest past 8 GB)
     let store = build_compile::store::Store::open(&p.stores.compile());
     let (removed, freed) =
@@ -466,6 +490,7 @@ pub fn update_options(out: &Path) -> Result<BuildOptions> {
     let mut o = BuildOptions::new(rec.game, out);
     o.upscalers = rec.upscalers;
     o.user = rec.user;
+    o.licenses = rec.licenses;
     o.update = true;
     Ok(o)
 }
@@ -530,18 +555,44 @@ pub fn lift_only(
     st.lift.lift(&ask, r)
 }
 
-/// The compile alone, in work folder `work` (its lift done before), with the environment's switches.
-pub fn compile_only(p: &Places, upscalers: &[Upscaler], st: &Stages, r: &Reporter) -> Result<build_compile::Built> {
+/// The compile alone, in work folder `work` (its lift done before, but for the renderer alone, a dry run and the
+/// third-party set, which need none), with the environment's switches. `mode`: what it makes (`compile --only`,
+/// `--dry-run`, `--third-party-objects`); `None`, the game.
+pub fn compile_only(
+    p: &Places,
+    upscalers: &[Upscaler],
+    mode: Option<build_compile::Mode>,
+    st: &Stages,
+    r: &Reporter,
+) -> Result<build_compile::Built> {
     let _lock = build_core::lock::WorkLock::take(&p.work.dir)?;
     r.stage(Stage::Compile, "Compiling the game");
-    let mut c = compile_options(p, upscalers)?;
+    let mut c = compile_options(p, upscalers, None)?;
     c.settings.release = env("RX_RELEASE").as_deref() == Some("1");
+    c.mode = mode.unwrap_or(build_compile::Mode::Game);
     match st.compile.compile(&c, r)? {
         Outcome::Built(b) => Ok(b),
+        Outcome::DryRun { units, missing, prebuilt } => {
+            // (a release's check of the tools it ships: every file the compile reads, and the third-party set)
+            r.log(format!("dry run: the third-party objects: {} of {} in the tools' set", prebuilt.0, prebuilt.1));
+            if let Some(first) = missing.first() {
+                return Err(Error::player(
+                    "tools_incomplete",
+                    format!(
+                        "Longshot's tools are incomplete: {} files the compile reads are missing, {} among them.",
+                        missing.len(),
+                        first.display()
+                    ),
+                ));
+            }
+            Ok(build_compile::Built { units, ..Default::default() })
+        }
+        Outcome::ThirdPartySet { objects, .. } => {
+            Ok(build_compile::Built { units: objects, compiled: objects, ..Default::default() })
+        }
         Outcome::Failed(f) => {
             after_failure(&f, p, r);
             Err(f.error())
         }
-        other => Err(Error::format("the compile", format!("not a game build: {other:?}"))),
     }
 }

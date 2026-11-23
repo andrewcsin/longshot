@@ -7,7 +7,7 @@
 //! longshot-build image --game <...> --work <dir> [--out <folder>]     (developers: one stage at a time)
 //! longshot-build index --game <file.nup> --out <folder>
 //! longshot-build lift --work <dir>
-//! longshot-build compile --work <dir> [--upscaler ..]
+//! longshot-build compile --work <dir> [--upscaler ..] [--only renderer|game | --dry-run | --third-party-objects <dir>]
 //! longshot-build share <folder> [--out <dir>]                       (the pipeline list's zip for issue 14)
 //! ```
 //!
@@ -24,15 +24,18 @@ use std::process::ExitCode;
 
 const USAGE: &str =
     "usage: longshot-build build --game <file.nup | dump folder> --out <folder> [--work <dir>] [--store <dir>]
-                            [--root <tools>] [--jobs N] [--json] [--language <code>] [--upscaler dlss,fsr4|none]
+                            [--root <tools>] [--jobs N] [--json] [--language <code>] [--upscaler dlss,fsr4,xess|none]
                             [--compile-shaders most|all] [--no-prepare-shaders] [--user <folder>] [--log <file>]
+                            [--accept-licenses nvidia,amd,intel]
        longshot-build update <folder> [--work <dir>] [--store <dir>] [--root <tools>] [--jobs N] [--json]
                             [--upscaler ..] [--compile-shaders most|all] [--no-prepare-shaders] [--log <file>]
+                            [--accept-licenses ..]
        longshot-build check --game <file.nup | dump folder> [--json]
        longshot-build image --game <...> --work <dir> [--out <folder>] [--user <folder>] [--root <tools>] [--json]
        longshot-build index --game <file.nup | dump folder> --out <folder> [--json]
        longshot-build lift --work <dir> [--root <tools>] [--store <dir>] [--jobs N] [--json]
        longshot-build compile --work <dir> [--root <tools>] [--store <dir>] [--jobs N] [--upscaler ..] [--json]
+                              [--only renderer|game | --dry-run | --third-party-objects <dir>]
        longshot-build share <folder> [--out <dir>] [--json]
        longshot-build --version";
 
@@ -54,6 +57,14 @@ struct Args {
     upscalers: Option<Vec<Upscaler>>,
     compile_shaders: Option<CompileShaders>,
     no_prepare: bool,
+    /// `--accept-licenses`: the vendors whose licenses the player accepted (build_driver::runtimes).
+    licenses: Option<Vec<build_driver::runtimes::Vendor>>,
+    /// `compile --only renderer|game`: the renderer alone (no lift needed), or the game without the renderer.
+    only: Option<build_driver::CompileMode>,
+    /// `compile --dry-run`: what it would compile and which of its files are missing, nothing compiled.
+    dry_run: bool,
+    /// `compile --third-party-objects <dir>`: the release's third-party set, written there.
+    third_party_objects: Option<PathBuf>,
 }
 
 /// A command line it does not take: said on stderr with the usage, exit status 2.
@@ -82,6 +93,18 @@ fn parse(args: &[String]) -> std::result::Result<Args, Usage> {
             "--upscaler" => a.upscalers = Some(Upscaler::parse_list(&value()?).map_err(player)?),
             "--compile-shaders" => a.compile_shaders = Some(CompileShaders::parse(&value()?).map_err(player)?),
             "--no-prepare-shaders" => a.no_prepare = true,
+            "--accept-licenses" => {
+                a.licenses = Some(build_driver::runtimes::Vendor::parse_list(&value()?).map_err(player)?)
+            }
+            "--dry-run" if a.command == "compile" => a.dry_run = true,
+            "--only" if a.command == "compile" => {
+                a.only = Some(match value()?.as_str() {
+                    "renderer" => build_driver::CompileMode::RendererOnly,
+                    "game" => build_driver::CompileMode::GameOnly,
+                    other => return Err(Usage(format!("--only: {other:?} is not renderer or game"))),
+                })
+            }
+            "--third-party-objects" if a.command == "compile" => a.third_party_objects = Some(value()?.into()),
             other
                 if !other.starts_with("--")
                     && matches!(a.command.as_str(), "update" | "share")
@@ -172,6 +195,9 @@ fn build_options(a: &Args) -> Result<BuildOptions> {
     if let Some(u) = &a.upscalers {
         o.upscalers = u.clone(); // (an update given --upscaler changes the folder's)
     }
+    if let Some(l) = &a.licenses {
+        o.licenses = l.clone();
+    }
     (o.work, o.store, o.root, o.jobs, o.log) = (a.work.clone(), a.store.clone(), a.root.clone(), a.jobs, a.log.clone());
     o.compile_shaders = a.compile_shaders;
     o.prepare_shaders = !a.no_prepare;
@@ -237,7 +263,14 @@ fn run(a: &Args, r: &Reporter) -> Result<bool> {
         }
         "compile" => {
             let p = dev_places(a)?;
-            let b = build::compile_only(&p, a.upscalers.as_deref().unwrap_or_default(), &st, r)?;
+            let mode = match (&a.third_party_objects, a.dry_run) {
+                (Some(dir), _) => {
+                    Some(build_driver::CompileMode::ThirdPartySet(std::path::absolute(dir).unwrap_or(dir.clone())))
+                }
+                (None, true) => Some(build_driver::CompileMode::DryRun),
+                (None, false) => a.only.clone(),
+            };
+            let b = build::compile_only(&p, a.upscalers.as_deref().unwrap_or_default(), mode, &st, r)?;
             r.log(format!("compile: {} of {} units compiled now", b.compiled, b.units));
         }
         "share" => {
@@ -302,6 +335,17 @@ mod tests {
         assert!(args("build --game g.nup --out o --frobnicate").is_err());
         assert!(args("lift").is_err());
         assert!(args("dance").is_err());
+        assert!(args("compile --work w --dry-run").ok().unwrap().dry_run);
+        assert_eq!(
+            args("compile --work w --only renderer").ok().unwrap().only,
+            Some(build_driver::CompileMode::RendererOnly)
+        );
+        assert!(args("compile --work w --only lift").is_err());
+        assert!(args("build --game g --out o --dry-run").is_err(), "a compile's option only");
+        assert_eq!(
+            args("compile --work w --third-party-objects t").ok().unwrap().third_party_objects,
+            Some(PathBuf::from("t"))
+        );
         assert!(args("build --game g --out o --jobs -1").is_err());
     }
 }

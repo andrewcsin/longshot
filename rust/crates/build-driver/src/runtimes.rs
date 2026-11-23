@@ -1,0 +1,500 @@
+//! The upscalers' vendor files a build uses and the game folder gets, which Longshot never commits or ships: NVIDIA's
+//! DLSS SDK (the headers and library DLSS's build reads, and DLSS's and DLSS Frame Generation's runtimes, which go in
+//! the game folder's `ngx/`), AMD's FSR 4 runtime for Vulkan and Intel's XeSS library (Windows: beside the game). Each
+//! file comes from its vendor's GitHub repository at one pinned commit, checked against its SHA-256, and is kept in the
+//! per-user cache (`<cache>/runtimes/<sha256>-<name>`) for every later build; nothing is downloaded until the vendor's
+//! license is accepted (`--accept-licenses nvidia,amd,intel`, which a launcher passes once the player said yes to the
+//! terms [`Vendor::notice`] names). The pins are the ones the launchers show the licenses of (LongshotLauncher's
+//! SettingsStepViewModel.cs names the same commits).
+//!
+//! A developer's `LONGSHOT_NGX_SDK` is used as it is, and nothing of NVIDIA's is downloaded. FSR 4 on Linux needs no
+//! download: the player's own Vulkan FSR 4 library is loaded (gpu/vk/vk_fsr4.cpp); Intel publishes no XeSS library for
+//! Linux. A vendor DLL in the game folder that is not the pinned one (the player's own, newer) is left alone.
+
+use crate::options::Upscaler;
+use build_core::report::Reporter;
+use build_core::{Error, IoContext, Result, fsx};
+use sha2::{Digest, Sha256};
+use std::path::{Path, PathBuf};
+use std::process::Command;
+
+/// A vendor whose license a download needs.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum Vendor {
+    /// NVIDIA (DLSS).
+    Nvidia,
+    /// AMD (FSR 4).
+    Amd,
+    /// Intel (XeSS).
+    Intel,
+}
+
+/// NVIDIA's DLSS SDK, v310.9.16.
+const DLSS_REPO: (&str, &str) = ("NVIDIA/DLSS", "9981c6350dc58c0ce21f024fd65e31e851c31689");
+/// AMD's FidelityFX SDK v2.4.0: FSR 4.1.2.
+const FSR_REPO: (&str, &str) = ("GPUOpen-LibrariesAndSDKs/FidelityFX-SDK", "7539ae8b6568ad29ed78a753404351daf3b5cca7");
+/// Intel's XeSS, main after v3.0.2: libxess.dll 2.0.2.68 (third_party/xess's headers' commit).
+const XESS_REPO: (&str, &str) = ("intel/xess", "de0fb9c1c510661c571164e1418ceca8101dab69");
+
+impl Vendor {
+    /// Its name on the command line.
+    pub fn name(self) -> &'static str {
+        match self {
+            Vendor::Nvidia => "nvidia",
+            Vendor::Amd => "amd",
+            Vendor::Intel => "intel",
+        }
+    }
+
+    /// `--accept-licenses`' value: vendors' names separated by commas.
+    pub fn parse_list(text: &str) -> Result<Vec<Vendor>> {
+        let mut out = Vec::new();
+        for n in text.split(',').map(str::trim).filter(|n| !n.is_empty()) {
+            out.push(match n.to_ascii_lowercase().as_str() {
+                "nvidia" => Vendor::Nvidia,
+                "amd" => Vendor::Amd,
+                "intel" => Vendor::Intel,
+                _ => {
+                    return Err(Error::player(
+                        "bad_license",
+                        format!("--accept-licenses: {n:?} is not one of nvidia, amd or intel."),
+                    ));
+                }
+            });
+        }
+        out.dedup();
+        Ok(out)
+    }
+
+    /// The license's page at the pinned commit.
+    pub fn license_url(self) -> String {
+        let (repo, commit, path) = match self {
+            Vendor::Nvidia => (DLSS_REPO.0, DLSS_REPO.1, "LICENSE.txt"),
+            Vendor::Amd => (FSR_REPO.0, FSR_REPO.1, "Kits/FidelityFX/docs/license.md"),
+            Vendor::Intel => (XESS_REPO.0, XESS_REPO.1, "LICENSE.txt"),
+        };
+        format!("https://github.com/{repo}/blob/{commit}/{path}")
+    }
+
+    /// What the player accepts: the vendor's files, their license.
+    pub fn notice(self) -> String {
+        let what = match self {
+            Vendor::Nvidia => "NVIDIA DLSS needs NVIDIA's DLSS SDK (v310.9.16), under the NVIDIA RTX SDKs license",
+            Vendor::Amd => "AMD FSR 4 needs AMD's FSR runtime for Vulkan (FSR SDK v2.4.0), under AMD's FSR SDK license",
+            Vendor::Intel => {
+                "Intel XeSS needs Intel's XeSS library (2.0.2.68), under the Intel Simplified Software License"
+            }
+        };
+        format!(
+            "{what}: {}. The files are the vendor's, not Longshot's; they stay on this PC, in the builder's cache and the \
+             game folder. Never share a game folder built with them.",
+            self.license_url()
+        )
+    }
+}
+
+/// One file of a vendor's repository: its path there, its SHA-256, its name or path where it goes.
+#[derive(Clone, Copy, Debug)]
+struct File {
+    path: &'static str,
+    sha256: &'static str,
+    dest: &'static str,
+}
+
+const fn f(path: &'static str, sha256: &'static str, dest: &'static str) -> File {
+    File { path, sha256, dest }
+}
+
+/// What every platform's DLSS build reads: the license and the headers.
+const DLSS_COMMON: &[File] = &[
+    f("LICENSE.txt", "d4216e39ebef5f9b50a6712ebb37beeb5379862a67733a9999c651f21592aaf0", "LICENSE.txt"),
+    f(
+        "include/nvsdk_ngx_defs_dlssd.h",
+        "2e97fe1595b1334f71b51724f2cb67496e8c296a7a2eec5606da53055882e716",
+        "include/nvsdk_ngx_defs_dlssd.h",
+    ),
+    f(
+        "include/nvsdk_ngx_defs_dlssg.h",
+        "c29765ab9e0125f9d724ae9811cc2abe03738d17486ec8eee80d78a1504549e1",
+        "include/nvsdk_ngx_defs_dlssg.h",
+    ),
+    f(
+        "include/nvsdk_ngx_defs.h",
+        "ea23f33497cd274860d1c25a97644fce807dcb0037c594547203343103fad03e",
+        "include/nvsdk_ngx_defs.h",
+    ),
+    f(
+        "include/nvsdk_ngx_defs_vk.h",
+        "0a24d0861ace7d6b9362a67b7f08bea1b33ea123c5ce730b19133de8a891d031",
+        "include/nvsdk_ngx_defs_vk.h",
+    ),
+    f("include/nvsdk_ngx.h", "dc38e7467cf415379c9d12ae1b6e4a494c453ed92720fb53e92aecb523e7b848", "include/nvsdk_ngx.h"),
+    f(
+        "include/nvsdk_ngx_helpers_cuda.h",
+        "f2851a76107bdf4fbcb7b261f3c35573c312d8ecb4bc18fb02d9e2cec7705042",
+        "include/nvsdk_ngx_helpers_cuda.h",
+    ),
+    f(
+        "include/nvsdk_ngx_helpers_d3d.h",
+        "ec75224f36ed6580baaf250fa83620405ad81a1d98c2c436654a0c9cf6a6b8ba",
+        "include/nvsdk_ngx_helpers_d3d.h",
+    ),
+    f(
+        "include/nvsdk_ngx_helpers_dlssd_cuda.h",
+        "7e35cde214d905346a487b9a28c05d35e1c55b480e237fe3de69580a7e332730",
+        "include/nvsdk_ngx_helpers_dlssd_cuda.h",
+    ),
+    f(
+        "include/nvsdk_ngx_helpers_dlssd_d3d.h",
+        "6df9d02c6f47feee3afc8d12340a9f554a7ddce4ddacb1b6a13a42b26c2c6293",
+        "include/nvsdk_ngx_helpers_dlssd_d3d.h",
+    ),
+    f(
+        "include/nvsdk_ngx_helpers_dlssd.h",
+        "a25fdda925b479dfe869593aeba311ef08793da54e0391f2fe2fe756cbef5532",
+        "include/nvsdk_ngx_helpers_dlssd.h",
+    ),
+    f(
+        "include/nvsdk_ngx_helpers_dlssd_vk.h",
+        "11df8fbda532a97fe867c8ef2b40058b49b7898183710f3468e55b1eedb8f40b",
+        "include/nvsdk_ngx_helpers_dlssd_vk.h",
+    ),
+    f(
+        "include/nvsdk_ngx_helpers_dlssg_d3d.h",
+        "6335ebcb95de39a361e87fe0257d6ce0723e5d8deaa15db3b35afacf2b3f4220",
+        "include/nvsdk_ngx_helpers_dlssg_d3d.h",
+    ),
+    f(
+        "include/nvsdk_ngx_helpers_dlssg.h",
+        "6881d21419c40c78ec948b326902ece09fc112b0223144d51c4905f3fced7a1f",
+        "include/nvsdk_ngx_helpers_dlssg.h",
+    ),
+    f(
+        "include/nvsdk_ngx_helpers_dlssg_vk.h",
+        "b371d90b9f4372b9a415e68a0afbdc2f31b7b552e219a9637d848749bc965316",
+        "include/nvsdk_ngx_helpers_dlssg_vk.h",
+    ),
+    f(
+        "include/nvsdk_ngx_helpers.h",
+        "5bcbadfe7478b802cf6d3aca4dc5ddd7d0889b99726e69c63f9e9bd555f44471",
+        "include/nvsdk_ngx_helpers.h",
+    ),
+    f(
+        "include/nvsdk_ngx_helpers_vk.h",
+        "c192bff72138f12f770db48e12c1d8f712dfc81ea0e8e055ebb27d8dd1b31623",
+        "include/nvsdk_ngx_helpers_vk.h",
+    ),
+    f(
+        "include/nvsdk_ngx_loader.h",
+        "abdf5f66a692620538357d29fdf78e3e2a677ee8140b7a638962ecb766585e75",
+        "include/nvsdk_ngx_loader.h",
+    ),
+    f(
+        "include/nvsdk_ngx_params_dlssd.h",
+        "d41e3ba8f1d72583b55273092c99bf426dc4a0d46de827229e25d5b1325a370e",
+        "include/nvsdk_ngx_params_dlssd.h",
+    ),
+    f(
+        "include/nvsdk_ngx_params_dlssg.h",
+        "c24fa5aa68ffa2808c828b75cfa32843f1606f80a145f84055ac450d7e6c74ad",
+        "include/nvsdk_ngx_params_dlssg.h",
+    ),
+    f(
+        "include/nvsdk_ngx_params.h",
+        "943bc8cc5cdae03b6303016fbad3183636f2335ae27a2d18776798c3b4efabbc",
+        "include/nvsdk_ngx_params.h",
+    ),
+    f(
+        "include/nvsdk_ngx_standalone_common.h",
+        "38413c3338b0aea0202c07da95d426bfee7080a42913823fa2d9dd585b087b53",
+        "include/nvsdk_ngx_standalone_common.h",
+    ),
+    f(
+        "include/nvsdk_ngx_standalone_cuda.h",
+        "b23436ed5040051ac8e81554c9af080f2463c941435bbc3b82222e5431a09499",
+        "include/nvsdk_ngx_standalone_cuda.h",
+    ),
+    f(
+        "include/nvsdk_ngx_vk.h",
+        "2d364ce7132881eb669e9498fd570d74cba563b1fbebc82c235f8e1ad2dd8b6d",
+        "include/nvsdk_ngx_vk.h",
+    ),
+];
+
+/// DLSS's per platform: the library the build links (into `lib/`), then DLSS's runtime and DLSS Frame Generation's
+/// (into `runtime/` and the game folder's `ngx/`).
+const DLSS_LINUX: [File; 3] = [
+    f(
+        "lib/Linux_x86_64/libnvsdk_ngx.a",
+        "d3c50bb0d9624fc35e502a8e929b8fc1e2b505017ebdb84c0d5b627e11a235df",
+        "lib/libnvsdk_ngx.a",
+    ),
+    f(
+        "lib/Linux_x86_64/rel/libnvidia-ngx-dlss.so.310.9.16",
+        "30982c937afed85c96b8d313323de9a650a2eec6de1bb0f714b21750f4ce98f6",
+        "runtime/libnvidia-ngx-dlss.so.310.9.16",
+    ),
+    f(
+        "lib/Linux_x86_64/rel/libnvidia-ngx-dlssg.so.310.9.16",
+        "574839cae01c835de4d5845c36ca9cf75361f8160bd52397142c36a24e29e6f7",
+        "runtime/libnvidia-ngx-dlssg.so.310.9.16",
+    ),
+];
+const DLSS_WINDOWS: [File; 3] = [
+    // (the static NGX loader built against the static C runtime (/MT); llvm-mingw links it with vk_ngx_msvc_rt.cpp)
+    f(
+        "lib/Windows_x86_64/x64/nvsdk_ngx_s.lib",
+        "7b9a5239c1145af5f645ab472aa066f9ea79db36ac819562312aae69d65f3765",
+        "lib/nvsdk_ngx_s.lib",
+    ),
+    f(
+        "lib/Windows_x86_64/rel/nvngx_dlss.dll",
+        "d00b5b0ab29c3ca101b70c3a5ecb3a01b7ef33766a3383a28a18623083e6123e",
+        "runtime/nvngx_dlss.dll",
+    ),
+    f(
+        "lib/Windows_x86_64/rel/nvngx_dlssg.dll",
+        "8d59d49b36410dd6b62fef2503a5871d347415bd85d943fa0848563a95dd50c7",
+        "runtime/nvngx_dlssg.dll",
+    ),
+];
+
+/// AMD's FSR 4 runtime for Vulkan (Windows), beside the game.
+const FSR_FILES: &[File] = &[
+    f(
+        "Kits/FidelityFX/signedbin/amd_fidelityfx_loader_vk.dll",
+        "38a56a01fb3565c0757d9f5c1e4e69de4b65e5f2e5769b323b200dc1f142bab9",
+        "amd_fidelityfx_loader_vk.dll",
+    ),
+    f(
+        "Kits/FidelityFX/signedbin/amd_fidelityfx_upscaler_vk.dll",
+        "4a7e895af6e0b615d40a84d59eb8c2b1054ad91cdd0c739567940270d51bdab7",
+        "amd_fidelityfx_upscaler_vk.dll",
+    ),
+    f(
+        "Kits/FidelityFX/docs/license.md",
+        "32357259b965d6a8001e9e508ba60eda6034027c5923a7d226ffbaff813c2bfb",
+        "LICENSE-AMD-FSR-SDK.md",
+    ),
+];
+
+/// Intel's XeSS library (Windows), beside the game.
+const XESS_FILES: &[File] = &[
+    f("bin/libxess.dll", "251659dd84a3e84de67c886a4186e01f3eca49b00641906fe38bb6b807e5d5b7", "libxess.dll"),
+    f("LICENSE.txt", "784be42c39a4a4d03cf85d88e15e59d75828fca773ce45b8dbfffbd7eaf208df", "LICENSE-INTEL-XESS-SDK.txt"),
+    f(
+        "third-party-programs.txt",
+        "e8d8899dbfc4de0e8ca25560be9358e03c1405d7c956d20a1838c3c709b9b51c",
+        "THIRD-PARTY-INTEL-XESS-SDK.txt",
+    ),
+];
+
+/// What the upscalers asked for need: the vendors whose files are downloaded.
+pub fn vendors(upscalers: &[Upscaler], windows: bool, own_ngx_sdk: bool) -> Vec<Vendor> {
+    let mut v = Vec::new();
+    if upscalers.contains(&Upscaler::Dlss) && !own_ngx_sdk {
+        v.push(Vendor::Nvidia);
+    }
+    if windows && upscalers.contains(&Upscaler::Fsr4) {
+        v.push(Vendor::Amd);
+    }
+    if windows && upscalers.contains(&Upscaler::Xess) {
+        v.push(Vendor::Intel);
+    }
+    v
+}
+
+/// A refusal: a vendor's files are needed and its license was not accepted.
+pub fn check_accepted(needed: &[Vendor], accepted: &[Vendor]) -> Result<()> {
+    match needed.iter().find(|v| !accepted.contains(v)) {
+        None => Ok(()),
+        Some(v) => Err(Error::player(
+            "license_not_accepted",
+            format!(
+                "{} Accept the license to build with it (--accept-licenses {}), or build without it.",
+                v.notice(),
+                v.name()
+            ),
+        )),
+    }
+}
+
+/// The runtimes fetched for a build.
+#[derive(Clone, Debug, Default)]
+pub struct Fetched {
+    /// The DLSS SDK folder the compile reads (`LONGSHOT_NGX_SDK`'s place), when one was made.
+    pub ngx_sdk: Option<PathBuf>,
+    /// The files the game folder gets: (cached file, where in the game folder).
+    pub files: Vec<(PathBuf, PathBuf)>,
+    /// The game folder files of the vendors' that the player put there and are left alone.
+    pub kept: Vec<String>,
+}
+
+fn sha256_of(path: &Path) -> Option<String> {
+    let data = std::fs::read(path).ok()?;
+    Some(Sha256::digest(&data).iter().map(|b| format!("{b:02x}")).collect())
+}
+
+/// One download of `url` into `to`: curl (every Windows 10 and 11 has it, as most Linux systems), else wget.
+fn download(url: &str, to: &Path) -> std::result::Result<(), String> {
+    let curl = Command::new(if cfg!(windows) { "curl.exe" } else { "curl" })
+        .args(["-fsSL", "--retry", "3", "--connect-timeout", "60", "-o"])
+        .arg(to)
+        .arg(url)
+        .status();
+    match curl {
+        Ok(s) if s.success() => return Ok(()),
+        Ok(s) => return Err(format!("curl failed ({s})")),
+        Err(_) => {}
+    }
+    match Command::new("wget").args(["-q", "--tries=3", "--timeout=60", "-O"]).arg(to).arg(url).status() {
+        Ok(s) if s.success() => Ok(()),
+        Ok(s) => Err(format!("wget failed ({s})")),
+        Err(_) => Err("neither curl nor wget is on this PC".into()),
+    }
+}
+
+/// The file in the cache (`<dir>/<sha256>-<its name>`), downloaded and checked when it is not there.
+fn cached(dir: &Path, repo: (&str, &str), file: &File, r: &Reporter) -> Result<PathBuf> {
+    let name = file.path.rsplit('/').next().unwrap_or(file.path);
+    let at = dir.join(format!("{}-{name}", file.sha256));
+    if at.is_file() && sha256_of(&at).as_deref() == Some(file.sha256) {
+        return Ok(at);
+    }
+    std::fs::create_dir_all(dir).at(dir)?;
+    let url = format!("https://raw.githubusercontent.com/{}/{}/{}", repo.0, repo.1, file.path);
+    r.log(format!("downloading {url}"));
+    let part = at.with_extension("part");
+    let failed = |why: String| {
+        let _ = std::fs::remove_file(&part);
+        Error::player(
+            "download_failed",
+            format!(
+                "{} could not be downloaded ({why}). Check the connection and build again, or build without that \
+                 upscaler.",
+                url
+            ),
+        )
+    };
+    download(&url, &part).map_err(failed)?;
+    match sha256_of(&part) {
+        Some(s) if s == file.sha256 => {}
+        got => {
+            return Err(failed(format!("its SHA-256 is {}, not the pinned {}", got.unwrap_or_default(), file.sha256)));
+        }
+    }
+    std::fs::rename(&part, &at).at(&at)?;
+    Ok(at)
+}
+
+/// The files the upscalers need, fetched into `cache` (`<cache>/runtimes`): the DLSS SDK put together for the compile
+/// (unless the developer's `own_ngx_sdk` is used), and the game folder's files. The vendors' licenses must have been
+/// accepted ([`check_accepted`]).
+pub fn fetch(
+    upscalers: &[Upscaler],
+    windows: bool,
+    own_ngx_sdk: Option<&Path>,
+    cache: &Path,
+    out: &Path,
+    r: &Reporter,
+) -> Result<Fetched> {
+    let dir = cache.join("runtimes");
+    let mut got = Fetched::default();
+    if upscalers.contains(&Upscaler::Dlss) {
+        let platform: &[File] = if windows { &DLSS_WINDOWS } else { &DLSS_LINUX };
+        let sdk = match own_ngx_sdk {
+            Some(s) => s.to_path_buf(),
+            None => {
+                // (the SDK folder the compile reads: the cached files, linked into the layout LONGSHOT_NGX_SDK has)
+                let sdk = dir.join(format!("ngx-{}-{}", if windows { "windows" } else { "linux" }, &DLSS_REPO.1[..12]));
+                for file in DLSS_COMMON.iter().chain(platform) {
+                    let from = cached(&dir, DLSS_REPO, file, r)?;
+                    let to = sdk.join(file.dest);
+                    if sha256_of(&to).as_deref() != Some(file.sha256) {
+                        std::fs::create_dir_all(to.parent().unwrap_or(&sdk)).at(&sdk)?;
+                        fsx::remove_file(&to)?;
+                        fsx::link_or_copy(&from, &to)?;
+                    }
+                }
+                got.ngx_sdk = Some(sdk.clone());
+                sdk
+            }
+        };
+        // (DLSS's runtimes in the game folder's ngx/, where gpu/vk/vk_dlss.cpp looks first)
+        for file in &platform[1..] {
+            let from = sdk.join(file.dest);
+            if from.is_file() {
+                got.files.push((from, out.join("ngx").join(file.dest.trim_start_matches("runtime/"))));
+            }
+        }
+    }
+    for (asked, repo, files) in [(Upscaler::Fsr4, FSR_REPO, FSR_FILES), (Upscaler::Xess, XESS_REPO, XESS_FILES)] {
+        if !windows || !upscalers.contains(&asked) {
+            continue;
+        }
+        // (a DLL of the vendor's in the game folder that is not the pinned one: the player's own, maybe newer, left
+        // alone with the rest of that vendor's files)
+        let theirs: Vec<String> = files
+            .iter()
+            .filter(|f| f.dest.ends_with(".dll"))
+            .filter(|f| {
+                let p = out.join(f.dest);
+                p.is_file() && sha256_of(&p).as_deref() != Some(f.sha256)
+            })
+            .map(|f| f.dest.to_string())
+            .collect();
+        if !theirs.is_empty() {
+            got.kept.extend(theirs);
+            continue;
+        }
+        for file in files {
+            got.files.push((cached(&dir, repo, file, r)?, out.join(file.dest)));
+        }
+    }
+    for k in &got.kept {
+        r.log(format!("{k} in the game folder is not the pinned one: left as it is (delete it to get the pinned one)"));
+    }
+    Ok(got)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn each_file_is_pinned() {
+        for file in DLSS_COMMON.iter().chain(&DLSS_LINUX).chain(&DLSS_WINDOWS).chain(FSR_FILES).chain(XESS_FILES) {
+            assert_eq!(file.sha256.len(), 64, "{}", file.path);
+            assert!(file.sha256.bytes().all(|b| b.is_ascii_hexdigit() && !b.is_ascii_uppercase()), "{}", file.path);
+        }
+        for (_, c) in [DLSS_REPO, FSR_REPO, XESS_REPO] {
+            assert_eq!(c.len(), 40);
+        }
+    }
+
+    #[test]
+    fn what_needs_which_license() {
+        let all = [Upscaler::Dlss, Upscaler::Fsr4, Upscaler::Xess];
+        assert_eq!(vendors(&all, true, false), [Vendor::Nvidia, Vendor::Amd, Vendor::Intel]);
+        assert_eq!(vendors(&all, false, false), [Vendor::Nvidia], "Linux: the player's own FSR 4, no XeSS library");
+        assert_eq!(vendors(&all, false, true), [], "a developer's own NGX SDK");
+        assert!(check_accepted(&[Vendor::Nvidia], &[]).is_err());
+        assert!(check_accepted(&[Vendor::Nvidia], &[Vendor::Nvidia]).is_ok());
+        assert_eq!(Vendor::parse_list("nvidia, AMD").unwrap(), [Vendor::Nvidia, Vendor::Amd]);
+        assert!(Vendor::parse_list("acme").is_err());
+    }
+
+    #[test]
+    fn a_players_own_dll_is_left_alone() {
+        let d = std::env::temp_dir().join(format!("build-driver-runtimes-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&d);
+        std::fs::create_dir_all(&d).unwrap();
+        std::fs::write(d.join("libxess.dll"), b"the player's own").unwrap();
+        let r = Reporter::to(build_core::report::Format::Text, Box::new(std::io::sink()));
+        let got = fetch(&[Upscaler::Xess], true, None, &d.join("cache"), &d, &r).unwrap();
+        assert_eq!(got.kept, ["libxess.dll"]);
+        assert!(got.files.is_empty(), "nothing downloaded or copied");
+        let _ = std::fs::remove_dir_all(&d);
+    }
+}

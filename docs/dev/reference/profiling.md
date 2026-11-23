@@ -23,6 +23,7 @@ numbers.
 | Is switch A faster than switch B, within the noise? | [An A/B within one run](../developing.md#an-ab-within-one-run) (`HOS_AB`) |
 | Where CPU time goes by category, for a publishable report | [CPU profile](#cpu-profile) |
 | How does Longshot run on players' PCs? | [Performance statistics](#performance-statistics) |
+| How often each of the game's functions, blocks and branches runs, for the lifter to optimise by | The guest profile: an instrumented build and `HOS_GUEST_PROFILE` ([the build](build.md#the-guest-profile)) |
 
 Every profiling tool costs frame rate. Use them to find what to optimise, then measure the change without them.
 
@@ -144,7 +145,7 @@ it compiles no Tracy code: the macros in [`host/hos_tracy.h`](../../../host/hos_
 
 The client listens on 127.0.0.1 only, announces nothing, sends no machine code, and records only while a viewer or
 `tracy-capture` is connected (`TRACY_ONLY_LOCALHOST`, `TRACY_NO_BROADCAST`, `TRACY_NO_CODE_TRANSFER`,
-`TRACY_ON_DEMAND`; set in [`nx2/build.py`](../../../nx2/build.py)).
+`TRACY_ON_DEMAND`; set by the compile, `rust/crates/build-compile/src/plan.rs`).
 
 ### Build and capture
 
@@ -152,9 +153,9 @@ How to build a Tracy game and capture a run: [developing](../developing.md#tracy
 
 On Linux, Tracy's sampler runs at 10 kHz; `TRACY_SAMPLING_HZ=<n>` sets the rate, `TRACY_NO_SAMPLING=1` turns it off.
 
-On Windows, `longshot_vk.dll` links against the executable's import library (`longshot_tracy.lib` in the work folder),
-and the renderer's zones reach the capture through it. Tracy's client asks for its system libraries by
-`#pragma comment(lib, ...)` lines under `_MSC_VER`, which llvm-mingw's clang doesn't define, so `nx2/build.py` links
+On Windows, `longshot_vk.dll` links against the executable's import library (`longshot_tracy.lib` in the work folder's
+`build/`), and the renderer's zones reach the capture through it. Tracy's client asks for its system libraries by
+`#pragma comment(lib, ...)` lines under `_MSC_VER`, which llvm-mingw's clang doesn't define, so the game's link adds
 `ws2_32` and `secur32` itself ([`tests/test_tracy_win_libs.py`](../../../tests/test_tracy_win_libs.py) checks every
 library those lines ask for is linked). Sampling and context switches on Windows go through Event Tracing for Windows,
 which Tracy's manual says needs an administrator: untried; run as a user with `TRACY_NO_SAMPLING=1`.
@@ -234,7 +235,7 @@ user name, saves, logs, game files or IDs are sent.
 | Counting, summaries, sending (system curl, off the render thread) | [`gpu/vk/perf_report.cpp`](../../../gpu/vk/perf_report.cpp), [`perf_curl.cpp`](../../../gpu/vk/perf_curl.cpp) |
 | The tick | `send=1` in the game folder's `longshot_perf.ini` (`keep_sent=0` keeps no copies), written by the launcher |
 | Waiting and sent summaries | `perf_pending/` (48 at most), `perf_sent/` (each summary the relay took, as sent; the game keeps them all, `nx2/perf_report.py` keeps the last 48) |
-| Relay address | `perf_reports=` in `longshot_version.txt`, stamped from [`nx2/addresses.ini`](../../../nx2/addresses.ini) |
+| Relay address | `perf_reports=` in `longshot_version.txt`, which the build's finish stamps from [`nx2/addresses.ini`](../../../nx2/addresses.ini) <!-- TODO(main): build-driver still reads nx2/addresses.ini; update this path if the file moves --> |
 | Map, movies and Link's pose | the host's `hos_perf_info` (`MkwVkHost::perf_info`) |
 | Local stand-in sender, for checks and testing | see [Tools](#tools) |
 
@@ -258,7 +259,6 @@ or `RX_MAPS=<folder>` (the game folder on Linux, a folder of `.map` files on Win
 | `scripts/perf.py stacks` | an `HOS_SAMPLE_FILE` file (one thread) | Which functions is this thread in, inclusive and self? |
 | `scripts/perf.py threads` | a sample file | Each thread's running share; when no game thread runs, what everyone waits in; when the main thread is blocked, what runs |
 | `scripts/perf.py renderer` | a sample file | What do the renderer's threads (`mkw_vk*`) run? |
-| `scripts/perf.py hotlist` | a sample file | Which lifted functions are hottest? Writes the list for the lift's `A64_HOT_FUNCS` |
 | `scripts/perf.py chain` | an `HOS_CHAIN` file (+ a sample file of the same run) | The frame's critical path: which thread ran, waited or slept on it, and the hand-offs |
 | `scripts/perf.py cpu` | sampled run folders + Windows maps | CPU time by category, thread and function, publishable (lifted code as one row) |
 | `scripts/perf.py ab` | frame traces of `HOS_AB` runs | Is side 1 faster than side 0, with a confidence interval? |

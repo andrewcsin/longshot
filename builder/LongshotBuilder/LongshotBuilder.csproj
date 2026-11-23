@@ -1,6 +1,7 @@
 <Project Sdk="Microsoft.NET.Sdk">
 
-  <!-- The Windows builder has no window (Program.cs): its cli mode runs nx2/make_game.py for RecompLauncher, through the setup.
+  <!-- The Windows builder has no window (Program.cs): its cli mode runs tools\bin\longshot-build.exe, its events as JSON Lines, for
+       RecompLauncher, through the setup, and passes its events on.
        Players use the Longshot Launcher. A GUI-subsystem program all the same: started by the setup or RecompLauncher with
        their pipes, it opens no console window, and started by hand it shows its message in a message box -->
   <PropertyGroup>

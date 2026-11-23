@@ -244,6 +244,9 @@ impl Checker<'_> {
             {
                 return Err(format!("an edge to {to}, which does not exist"));
             }
+            if matches!(e.to, Dest::Piece { .. }) && self.f.pieces.is_none() {
+                return Err("an edge to another piece, in a function that is no piece".into());
+            }
         }
         Ok(())
     }
@@ -275,6 +278,9 @@ fn lane_of(t: Type, lane: u8, v: Value) -> Result<(), String> {
 
 pub(crate) fn verify(f: &Function) -> Result<(), VerifyError> {
     check(f, None)?;
+    if let Some(&bad) = f.entries.iter().find(|b| b.0 as usize >= f.block_count()) {
+        return Err(VerifyError { function: f.name(), block: bad, what: "an entry block that does not exist".into() });
+    }
     for (_, h) in f.helpers() {
         verify_helper(h).map_err(|e| VerifyError { function: format!("{} (helper {})", f.name(), e.function), ..e })?;
     }

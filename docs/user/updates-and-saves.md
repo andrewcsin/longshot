@@ -1,12 +1,13 @@
 # Updates and saves
 
-The Longshot Launcher keeps the game up to date: it rebuilds it from the game files the first build kept, so you don't
-need your copy of the game again, and your saves and settings stay as they are.
+The Longshot Launcher keeps the game up to date: it rebuilds it from your copy of the game where the first build found
+it, so keep your `.nup` there (the game reads its files from it too), and your saves and settings stay as they are.
 
 ## How updates work
 
 When the launcher starts, it checks for a newer version on your channel. If there is one, press **Update**: it
-downloads the new builder (only the parts that changed) and builds the game again, usually faster than the first time.
+downloads the new builder (only the parts that changed) and builds the game again: only what the new version
+changed is rebuilt, often in seconds to a few minutes.
 The launcher updates itself the same way. What changed in each version is on
 [Longshot's releases](https://git.magicbean.dev/MagicBeanDev/Longshot/releases).
 
@@ -23,7 +24,7 @@ The launcher updates itself the same way. What changed in each version is on
 | An update keeps | An update replaces |
 |---|---|
 | Your saves | The game itself (`bin`) and its files |
-| Your menu choices and controls (`longshot_options.ini`) | `image.bin` and the shader list |
+| Your menu choices and controls (`longshot_options.ini`) | `image.bin`, `longshot_romfs.idx` (where your game files are in the `.nup`) and the shader list |
 | `longshot_env.txt` | `language.txt`, written again with the game's language |
 | Your `mods` folder, and `mods.json` (their order and switches) | `texts`, the game's texts reworded for a PC |
 | | `exefs_patches.txt`, the list of the mods' code patches the build applied |
@@ -53,11 +54,18 @@ The build reads your game and never changes it.
 | What | Windows | Linux |
 |---|---|---|
 | The game | The folder you chose (`Games\Longshot` in your user folder by default) | The folder you chose (`~/Games/Longshot` by default) |
+| Your copy of the game (`.nup`) | Where you keep it: the game reads its files from it, so leave it there | The same |
 | Your saves | `%APPDATA%\Longshot\save` when the launcher starts the game; `user` in the game folder when you start it yourself ([details](saves.md#where-longshot-keeps-them)) | `~/.local/share/longshot` |
 | Your settings (`longshot_options.ini`) and mods' order (`mods.json`) | `%APPDATA%\Longshot` when the launcher starts the game (a portable launcher's `LongshotLauncher-data\user`); the game folder when you start it yourself | The game folder |
 | The shader caches and the logs | `cache` and `logs` in the game folder | `cache` and `logs` in the game folder |
-| The launcher, each version's builder and its tools, the build files | `%LOCALAPPDATA%\LongshotLauncher` (the portable launcher's `LongshotLauncher-data` beside it) | `~/.local/share/longshot/launcher` |
+| The launcher, each version's builder and its tools | `%LOCALAPPDATA%\LongshotLauncher` (the portable launcher's `LongshotLauncher-data` beside it) | `~/.local/share/longshot/launcher` |
+| The build files (about 8 GB, kept for quick updates) | `%LOCALAPPDATA%\Longshot\Build` | `~/.cache/longshot-build` |
 | NFC tags | `%LOCALAPPDATA%\Longshot\nfc` | `~/.local/share/longshot/nfc` |
+
+<!-- TODO(callers): the build files' place unless the launcher sets LONGSHOT_CACHE (a portable launcher may keep them in
+LongshotLauncher-data). -->
+
+- **Build files:** deleting them is safe; the next build then takes as long as the first.
 
 - **Caches:** `cache` (several GB, made for this version and this graphics card) can be deleted at any time; the next
   start prepares the shaders again, which takes minutes on some PCs.

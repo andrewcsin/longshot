@@ -81,6 +81,8 @@ pub struct LiftOptions {
     pub mark_each: bool,
     /// The guest state's reads and writes left as the semantics made them.
     pub no_simplify: bool,
+    /// Which functions are split into pieces for the compiler, and how ([`passes::split`]).
+    pub split: passes::SplitOptions,
     /// How big units are.
     pub sizing: Sizing,
     /// Workers lifting units side by side.
@@ -106,6 +108,7 @@ impl LiftOptions {
             codegen: llvm::Options::default(),
             mark_each: false,
             no_simplify: false,
+            split: passes::SplitOptions::default(),
             sizing: Sizing::default(),
             jobs: build_core::jobs::default_jobs(),
             store: None,
@@ -170,7 +173,7 @@ fn tables_key(k: &mut Key, tables: &Path, build_id: &str) -> Result<()> {
 
 /// The options that change every function's IR.
 fn codegen_text(o: &LiftOptions) -> String {
-    format!("{:?} mark_each={} no_simplify={}", o.codegen, o.mark_each, o.no_simplify)
+    format!("{:?} mark_each={} no_simplify={} split={:?}", o.codegen, o.mark_each, o.no_simplify, o.split)
 }
 
 /// The key of everything a lift's output is made of, read before anything is lifted.
@@ -313,6 +316,9 @@ struct Done {
     counted: Vec<profile::Counted>,
     marks: passes::MarkStats,
     simplified: passes::SimplifyStats,
+    /// The functions split, and the pieces they were split into.
+    split: usize,
+    pieces: usize,
 }
 
 /// What every worker shares.
@@ -322,13 +328,17 @@ struct Shared<'a> {
     o: &'a LiftOptions,
     instrument: bool,
     runs: &'a (dyn Fn(u64) -> llvm::Runs<'a> + Sync),
+    /// The entries of the lifted functions (with [`llvm::Options::reg_calls`], called with registers).
+    lifted: std::sync::Arc<BTreeSet<u64>>,
 }
 
 fn lift_unit(s: &Shared<'_>, unit: &Unit) -> Result<Done> {
     let mut m =
         if s.instrument { llvm::Module::instrumented(s.o.codegen, &unit.name) } else { llvm::Module::new(s.o.codegen) };
+    m.set_lifted(s.lifted.clone());
     let mut sizes = Vec::new();
     let (mut marks, mut simplified) = (passes::MarkStats::default(), passes::SimplifyStats::default());
+    let (mut split, mut pieces) = (0usize, 0usize);
     for &entry in &unit.functions {
         let mut lifted = match s.program.lift(entry) {
             Ok(l) => l,
@@ -351,7 +361,19 @@ fn lift_unit(s: &Shared<'_>, unit: &Unit) -> Result<Done> {
         }
         let before = m.size();
         let runs = (s.runs)(entry);
-        m.add_with(&lifted.body, runs);
+        let mut body = passes::split(lifted.body, s.o.split);
+        if body.len() > 1 {
+            split += 1;
+            pieces += body.len() - 1;
+            for p in &body {
+                p.verify().map_err(|e| Error::format(format!("the IR of {}", p.name()), e.to_string()))?;
+            }
+        }
+        // (a split function: its pieces first, then the trampoline of its name)
+        body.rotate_left(1);
+        for f in &body {
+            m.add_with(f, runs);
+        }
         if let Some(w) = &lifted.wrapper {
             // (the wrapper of a body: f_<entry>, in the body's unit; a profile counts the body)
             m.add_with(w, llvm::Runs { hash: runs.hash, ..llvm::Runs::default() });
@@ -379,7 +401,7 @@ fn lift_unit(s: &Shared<'_>, unit: &Unit) -> Result<Done> {
         content,
         functions,
     };
-    Ok(Done { listed, written: !same, counted, marks, simplified })
+    Ok(Done { listed, written: !same, counted, marks, simplified, split, pieces })
 }
 
 /// The hot functions of a profile: those that ran most, hottest first, until they hold `share` of everything counted
@@ -484,6 +506,15 @@ pub fn run(o: &LiftOptions, r: &Reporter) -> Result<LiftOutcome> {
     };
     let instrument = matches!(o.profiling, Profiling::Generate);
     let list: Vec<(u64, u64)> = plan.functions.iter().map(|(&e, f)| (e, f.len() as u64)).collect();
+    // (with register calls a unit's IR also depends on which of its direct callees are lifted functions: every unit
+    // again when that list changes)
+    let lifted: std::sync::Arc<BTreeSet<u64>> = std::sync::Arc::new(plan.functions.keys().copied().collect());
+    let base = if o.codegen.reg_calls {
+        let entries: String = lifted.iter().map(|e| format!("{e:x} ")).collect();
+        build_core::key::sha1_hex(format!("{base}\nlifted {entries}").as_bytes())
+    } else {
+        base
+    };
     let planned = units::plan(&list, &hot, o.sizing, &base, &key_of);
 
     // (the units the last lift wrote with these keys are kept; an instrumented lift writes every unit again, as
@@ -513,7 +544,7 @@ pub fn run(o: &LiftOptions, r: &Reporter) -> Result<LiftOutcome> {
     }
     r.log(format!("lift: {} units, {} kept from the last lift, {} to write", planned.len(), kept.len(), todo.len()));
 
-    let shared = Shared { program, previous: &previous, o, instrument, runs: &runs };
+    let shared = Shared { program, previous: &previous, o, instrument, runs: &runs, lifted };
     let next = AtomicUsize::new(0);
     let finished = AtomicUsize::new(0);
     let results: Mutex<Vec<Result<(String, Done)>>> = Mutex::new(Vec::new());
@@ -540,11 +571,14 @@ pub fn run(o: &LiftOptions, r: &Reporter) -> Result<LiftOutcome> {
     let (mut marks, mut simplified) = (passes::MarkStats::default(), passes::SimplifyStats::default());
     let mut all = kept;
     let mut units_written = 0;
+    let (mut split, mut pieces) = (0usize, 0usize);
     for done in results.into_inner().expect("a worker panicked") {
         let (name, d) = done?;
         marks += d.marks;
         simplified += d.simplified;
         units_written += usize::from(d.written);
+        split += d.split;
+        pieces += d.pieces;
         if instrument {
             map.insert(name, d.counted);
         }
@@ -596,6 +630,9 @@ pub fn run(o: &LiftOptions, r: &Reporter) -> Result<LiftOutcome> {
         largest >> 20,
         edits.functions.len()
     ));
+    if split > 0 {
+        r.log(format!("lift: {split} functions too big for the compiler split into {pieces} pieces"));
+    }
     if units_lifted > 0 {
         r.log(format!(
             "lift: page marks shared by {} groups for {} of {} stores; simplified: {} reads forwarded, {} pure ops \

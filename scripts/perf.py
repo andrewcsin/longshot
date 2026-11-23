@@ -16,7 +16,7 @@ Other recordings:
   ab        frame traces of a run with HOS_AB (an A/B within one run): each side's frame times and their difference
 
 --maps <folder>: the build's symbols, to name the frames: on Linux the game folder (its longshot and longshot_vk.so), on
-Windows a folder with longshot.map and longshot_vk.map of the same build. By default RX_MAPS, else work/sa/build (report:
+Windows a folder with longshot.map and longshot_vk.map of the same build. By default RX_MAPS, else build-linux/dev-work/build (report:
 the game folder the profile folder is in). The profiling/ package beside this file holds the readers; `<subcommand>
 --help` says more of each. The pages and files name lifted functions by their guest address: keep them on this PC (cpu
 without --guest-map makes the view that may be published).

@@ -1,24 +1,24 @@
 # Hook sites
 
 Longshot changes the game's code at **hook sites**: places in the game's functions, listed as data (what each site is,
-once, and where it is, per game build), that the lift finds by their instructions and hooks while it writes the C. They replaced the exact-text
-patches over the lifted C in `nx2/oot_patches.py` and the C that widescreen, the field of view, the shadows and the camera
-jitter wrote after instructions by address, one feature at a time: a text patch whose line the lift no longer wrote was
-silently left out, where a site that does not resolve stops the build, naming it. What is still done another way, and why,
-is [below](#what-is-still-done-another-way-and-why).
+once, and where it is, per game build), that the lift finds by their instructions and writes into the function's mid
+IR as it builds it ([the builder](builder.md#the-whole-lift)). Nothing matches lifted text: a site that does not
+resolve stops the build, naming it, where a text patch over lifted code was silently left out once the lift no longer
+wrote its line. What is done another way, and why, is [below](#what-is-done-another-way-and-why).
 
 | What | Where |
 |---|---|
 | The sites' definitions: what each is, its form and its callback's arguments, the same in every build | `host/game/sites.toml` |
 | Where each is, one file per supported game build | `host/game/sites/<build id>/locations.toml` |
-| The reader, the resolver and the emitter | `nx2/hooks.py`, called by `nx2/lift.py` in the standalone lift |
+| The reader, the resolver and the placement | `rust/crates/sites`, called by the lift (`lift::whole`) after discovery |
+| Each form as mid IR, over the host's ABI | `rust/crates/edits/src/site.rs`, written in by the function builder (`rust/crates/lift`) |
 | Each site's flag byte and callback slot, and the handlers on it | `host/game/sites.def` (the list), `host/game/sites.c`, `host/game/sites.h` |
-| The checks | `tests/test_hooks.py`, `tests/test_hooks_emit.py`, `tests/test_hook_anchors.py`, `tests/test_site_chain.py`, and each converted feature's own (`tests/test_text_speed.py`) |
+| The checks | `cargo test -p sites`, `cargo test -p edits`, `cargo test -p lift` (game-free tables and functions), and each feature's own |
 | Skip title screen's (`menu.buttonWait`, `menu.buttonWaitNoDecideAnim`: the enter of the sequence nodes that wait for a screen's button, which tell the screen's name; the title's, the file list's and the check's get A, on every user of the skip: the row, `dev.py ab`, the game's test mode) | `host/oot_autoload.c`, `host/oot_sites.c`; how they were found: the table's comment |
 
-The build id is main's 40-digit build id in lower case, as `nx2/lift.py` reads it from the image (the supported dump's is
-`e0f3ccfaf50065ae4ea01eb5aeb13b1a45da3348`, `e0f3ccfa` for short). A build with no locations file gets no hooks, as an
-unsupported build gets none of the text patches. A new game build needs only its own `locations.toml`: the definitions,
+The build id is main's 40-digit build id in lower case, as the lift reads it from the image (the supported dump's is
+`e0f3ccfaf50065ae4ea01eb5aeb13b1a45da3348`, `e0f3ccfa` for short). A build with no locations file gets no hooks, and
+none of the supported build's own patches. A new game build needs only its own `locations.toml`: the definitions,
 the host's callbacks and their contract stay as they are.
 
 ## The format
@@ -71,7 +71,7 @@ the same one.
 | `thread` | definition | `serial` or `worker`: where the site is reached. A filter needs `serial`; say `worker` when not sure | required |
 | `args` | definition; a location may repeat them | `<register>:<type>[:<name>]` for each register the site's subscribers read: `x` registers hold `ptr`, `u64`, `i64`; `w` ones `u32`, `i32`, `u16`, `i16`, `u8`, `i8`, `bool`; `s` ones `f32`; `d` ones `f64`. A build whose code holds them in other registers gives them in its location, each the same type and name, in the same order | `[]` |
 | `returns` | definition | `void`, or a type: what a filter at an entry may return in x0 or s0 | `void` |
-| `module` | definition | `main`, the game's code (the SDK's functions are hooked by symbol: `nx2/entry_hooks.py`) | `main` |
+| `module` | definition | `main`, the game's code (the SDK's functions are hooked by symbol: `rust/crates/edits/src/entry_hooks.rs`) | `main` |
 | `require` | definition | `false`: a build's locations may leave the site out (it is then not placed in that build). Every other site must be located in every supported build | `true` |
 | `function` | location | the function's name in this build, `f_` and its address | required |
 | `signature` | location | the instruction words that find the function and the site (below) | one of these three |
@@ -148,8 +148,8 @@ the matches it had without its slice, and `ordinal` past the end names how many 
 not resolve is reported with it.
 
 `in` with an `offset`, and no `point`, needs only the other site's signature: it is found with the code alone, as a
-signature is. An anchor needs the lift's functions, so it is found after discovery (`hooks.locate`), where the lift has
-every function's instructions. `python -I nx2/hooks.py check` finds it the same way from an earlier lift's image files.
+signature is. An anchor needs the lift's functions, so it is found after discovery (`sites::locate`), where the lift has
+every function's instructions.
 
 ### Fingerprints
 
@@ -179,32 +179,35 @@ tells the functions apart that a signature would have to find again.
 
 The project's rule is that no game file, and nothing made from one, leaves your PC. A table holds function names and offsets,
 and a handful of instruction words per site, most of them with their operands masked, which say which instruction is
-there (`ldrh w9, [x20, #0x48]`), as the lifted C text the text patches matched and the words the by-address modules
-checked used to. These words are not enough to run, rebuild or recover any of the game; they are what a patch has to
+there (`ldrh w9, [x20, #0x48]`). These words are not enough to run, rebuild or recover any of the game; they are what a patch has to
 name to say where it goes. Never copy more of a function into a table than the signature needs, nor data, text, assets or
 any other bytes from your dump. A `string` anchor or fingerprint names a short string of the game's, such as a screen's
 name: use one only where nothing else finds the site, and never more than the name.
 
 ### Forms
 
-| `at` | Where the hook runs | Emitted by | The function keeps |
-|---|---|---|---|
-| `entry` | first, before anything of the function; with `can_return`, `if (on && fn(c)) return;` | `Lifter.site_entry`, `hooks.install()`'s wrapper of the emit | its locals: the hook runs before they are loaded |
-| `return` | after the function returns, by any way out (each `ret`, a tail call, an indirect jump): the function is lifted as `f_1<address>` under a wrapper `f_<address>` that calls it, then the hook | `Lifter.site_return`, the same wrapper | its locals |
-| `after` | after the plain instruction at `offset` | the kit's `Lifter.after` | its registers in the context |
-| `before` | before the instruction at `offset`, of any kind, after its label: on every way into it | `Lifter.site_before`, `# (hooks)` lines of `nx2/fastfp.py`'s copy of the kit's emit | its registers in the context |
-| `replace` | in place of the plain instruction at `offset` while the site is on, the instruction itself while it is off: `if (on) fn(c); else { <the instruction> }`. A call (`bl`, `blr`) too: the hook sets x30 to the call's return address first, and the callback makes the call itself when it wants it (below) | `Lifter.site_replace`, the same lines | its registers in the context |
-| `branch` | before the conditional branch at `offset`: a non-zero answer takes the branch, else its own test runs | `Lifter.site_branch`, the same lines | its registers in the context |
-| `allow` | the conditional branch at `offset` taken only when its own test holds and the callback, asked only then, answers non-zero; while the site is off, the branch as the game has it: `if (<its test> && (!on \|\| fn(c))) <its goto>` | `Lifter.site_allow`, the same lines | its registers in the context |
-| `jump` | before the instruction at `offset` (as `before`), a non-zero answer jumps to the instruction at `to`, which is made a label | `Lifter.site_jump`, the same lines | its registers in the context, and every flag store (below) |
+| `at` | Where the hook runs | As mid IR (`edits::site::SiteCode`) |
+|---|---|---|
+| `entry` | first, before anything of the function; with `can_return`, `if (on && fn(c)) return;` | `Entry` |
+| `return` | after the function returns, by any way out (each `ret`, a tail call, an indirect jump): the function is lifted as `f_1<address>` under a wrapper `f_<address>` that calls it, then the hook | `Wrap::Return`, the wrapper |
+| `after` | after the plain instruction at `offset` | `After` |
+| `before` | before the instruction at `offset`, of any kind: on every way into it | `Before` |
+| `replace` | in place of the plain instruction at `offset` while the site is on, the instruction itself while it is off: `if (on) fn(c); else { <the instruction> }`. A call (`bl`, `blr`) too: the hook sets x30 to the call's return address first, and the callback makes the call itself when it wants it (below) | `Replace` |
+| `branch` | before the conditional branch at `offset`: a non-zero answer takes the branch, else its own test runs | `Branch` |
+| `allow` | the conditional branch at `offset` taken only when its own test holds and the callback, asked only then, answers non-zero; while the site is off, the branch as the game has it: `if (<its test> && (!on \|\| fn(c))) <its goto>` | `Allow` |
+| `jump` | before the instruction at `offset` (as `before`), a non-zero answer jumps to the instruction at `to`, which starts a block of its own | `Before`, with a goto to `to` |
 
-The callback is `int fn(Ctx *A64_NOESC c)` for every form; only `can_return`, `branch`, `allow` and `jump` read the answer.
-A text patch's usual shapes map onto these: a call first in a function is `entry`, `if (host(c)) return;` first is `entry`
-with `can_return`, C at each `return;` is `return`, a branch's condition widened (`if (host || cond) goto`) is `branch`,
-narrowed (`if (cond && host) goto`) is `allow`, `if (host) goto elsewhere;` is `jump`, a constant or an instruction's result
-swapped is `replace` (or `after`, overwriting the result), C on the fall-through of a branch or after a call is `before` the
-next instruction when nothing else jumps there (check the lifted C: no label on it), and a call wrapped by the host
-(`host(c, the callee)` in its place) is `replace` on the call.
+The callback is `int fn(Ctx *A64_NOESC c)` for every form; only `can_return`, `branch`, `allow` and `jump` read the
+answer. A callback is a host call with the context, so at the hook the guest state is synced with the context: the
+registers the callback reads are there, and what it writes is read back after it (`rust/crates/llvm/src/sync.rs`).
+Away from its hooks, a function's registers stay in machine registers.
+
+The usual shapes of a change map onto these: a call first in a function is `entry`, an early return first is `entry`
+with `can_return`, code at each return is `return`, a branch's condition widened (`if (host || cond) goto`) is `branch`,
+narrowed (`if (cond && host) goto`) is `allow`, `if (host) goto elsewhere;` is `jump`, a constant or an instruction's
+result swapped is `replace` (or `after`, overwriting the result), code on the fall-through of a branch or after a call
+is `before` the next instruction when nothing else jumps there, and a call wrapped by the host (`host(c, the callee)` in
+its place) is `replace` on the call.
 
 A replaced call: the callback is the call's wrapper ([several handlers](#several-handlers-on-one-site) wrap it in turn). It finds the callee as the guest would: for a `bl`,
 `a64_lookup(hos_site_callee)`, the function the lift calls there (past any PLT stub), which the hook stores on the thread
@@ -218,9 +221,9 @@ named, for build e0f3ccfa. A second build's table brings its own values for them
 callback reads elsewhere in the function (a register a loop's head loaded, a stack slot written at the entry) the site
 checks with `guards`, so code that moved them does not resolve.
 
-A jump's edge is not in the lift's flow analysis (which drops flag stores nothing reads), so a function with a `jump` site
-keeps every flag store (`Lifter.site_keep_flags`): the target may read flags set before the site. Its target gets a label in
-every function the code is lifted in (each must have it, or the lift stops). A `jump` is the only site before its
+A jump's edge is an edge of the function's mid IR like any other, so the passes see it: its target may read flags set
+before the site, and they are kept for it. Its target starts a block in every function the code is lifted in (each must
+have it, or the lift stops). A `jump` is the only site before its
 instruction; several `before` sites at one instruction run in the table's order, and at a branch a `before` site runs ahead of
 its `branch` or `allow`. One `branch` or `allow` per branch. A `jump` back (to an offset at or before its own) is reported as a
 loop; a `before` site after a call on an instruction other paths reach (a label) is reported with a warning.
@@ -244,7 +247,7 @@ While no handler is added, nothing changes: the hook calls the site's own callba
 load and a predicted branch. With handlers, the hook calls the site's dispatcher (`host/game/sites.c` `run`), one more
 call, and each `hos_site_next` another. A chain is published whole, so a hook that loaded the old one runs the old one,
 and a replaced chain is kept, never freed. A hook reached inside a handler's call runs its own site's chain, and the first
-chain goes on after it. Only the host changes: the lifted C is the same with or without handlers.
+chain goes on after it. Only the host changes: the lifted code is the same with or without handlers.
 `tests/test_site_chain.py` checks all of it.
 
 ### Who may change the outcome
@@ -257,19 +260,19 @@ does the work in its place), is one of two things:
 - **an engine feature's**: a `HOS_SITE_ENGINE` line in `host/game/sites.def`, its callback Longshot's own C, on from the
   start (Disable camera centering's `jump`, a moving floor's carry's `allow`, the zstd decodes' `can_return`, the heap
   retries' replaced calls); or
-- **an inline data rule** (below): the compiler's own C over a host value, no callback at all.
+- **an inline data rule** (below): the lifter's own code over a host value, no callback at all.
 
 Never a callback set at run time (a `HOS_SITE` line, off until `hos_site_set()`): nothing orders its answer with the
-game's other threads. The reader checks it (`nx2/hooks.py` `check_site`, with the engine's site names from
-`host/game/sites.def` when `load()` reads a build's table): a site with one of those forms on a worker thread that is
+game's other threads. The reader checks it (`sites::check_site`, with the engine's site names from
+`host/game/sites.def` when it reads a build's table): a site with one of those forms on a worker thread that is
 neither stops the lift, naming the site. The other forms (`entry` without `can_return`, `return`, `after`, `before`) run
 beside the game's code rather than in its place, and are not checked here; on the `serial` thread any form may be any
 site's.
 
 ### Inline data rules
 
-A data rule on a hot path should cost what the text patch did, not a call. A site with `rule` is inlined: the compiler's
-own C for that template, reading a host value, with no flag and no callback (no `HOS_SITE` line; a `HOS_VALUE` line of the
+A data rule on a hot path should cost a load and a branch, not a call. A site with `rule` is inlined: the lifter's own
+mid IR for that template (`edits::site`), reading a host value, with no flag and no callback (no `HOS_SITE` line; a `HOS_VALUE` line of the
 template's type instead). Off is a value of 0: one load and a predicted branch.
 
 | `rule` | Its `args` | Value | What it does |
@@ -278,8 +281,8 @@ template's type instead). Off is a value of 0: one load and a predicted branch.
 | `scale_f32` | `sN:f32:out` | `uint32_t`, a float's bits | `out *= value` unless the value is 0 or 1.0 |
 | `note_u64` | `xN:...:what` | `uint64_t` | `value = what`: the game tells the host something with a store, no call |
 
-A table names a template and its registers, never C. Templates are added to
-`RULES` in `nx2/hooks.py` with their first user.
+A table names a template and its registers, never code. Templates are added to `Rule` (`rust/crates/sites/src/table.rs`)
+and their lowering to `rust/crates/edits/src/site.rs` with their first user.
 
 How the host fills a rule, with no lock on the game's side (`host/game/sites.h`):
 
@@ -348,9 +351,8 @@ The reader checks these keys today; the lift stops on a `vslot` site with a note
 
 At lift time, after the lift has found the game's functions:
 
-1. **Read**: `nx2/hooks.py` reads `host/game/sites.toml` and `host/game/sites/<build id>/locations.toml` for main's build
-   id, and joins them. No locations file, or no sites: nothing is placed and the lift writes exactly what it wrote
-   without this step (parity gate 1).
+1. **Read**: `sites::load` reads `host/game/sites.toml` and `host/game/sites/<build id>/locations.toml` for main's build
+   id, and joins them. No locations file, or no sites: nothing is placed, and the functions are lifted as they are.
 2. **Resolve**: each signature is looked for in main's code as the lift translates it (after the ExeFS patch mods are
    written into it). It must be found **exactly once**; zero or several places stop the build, naming every such site and
    up to four places, and, for a signature found nowhere, its nearest misses: the places where all its words but one
@@ -362,20 +364,21 @@ At lift time, after the lift has found the game's functions:
    point must be a plain instruction of it (a branch has no "after" inside the function: pick the instruction before it
    and test the branch's condition in the callback, as text speed does with the letter count). The host must list the
    site in `host/game/sites.def`, or the game would not link.
-5. **Emit**: the hook is recorded in the table its form says ([Forms](#forms)), where the lifter's emit picks it up, never
-   by matching lifted text. A site inside a function keeps that function's registers in the context (and of any other
-   function the same code is lifted in), since the hook reads and writes them there. A point inside a loop is reported in
-   the lift's output: the hook runs each time round and needs a measurement.
+5. **Edit**: the placed site (`sites::Placed`) becomes its form's code as mid IR (`edits::site`), planned with the
+   function's other edits (`edits::plan_edits`) and written in by the function builder at the instruction it belongs
+   to, never by matching lifted text. A site whose instruction is lifted in several functions (code they share) is in
+   each. A point inside a loop is reported in the lift's output: the hook runs each time round and needs a
+   measurement.
 
 The lift prints a line per site, its function, form and point, and how it was found (`[by signature]`, `[by signature;
 point: the call to f_80733620, +1 instruction]`, `[by in physics.driveTargetOther's function; point: ...]`), then a
 summary: `hooks: 132 site(s), each found exactly once and placed (130 by signature, 2 by an anchor in the function)`.
+`gen/edits.txt` lists each function the edits change, its edits' key and what changes it.
 
-The hook itself:
+The hook itself (text speed's site) does what this C would:
 
 ```c
-{ extern volatile uint8_t hos_site_on_text_letterStep; extern int (*volatile hos_site_fn_text_letterStep)(Ctx *A64_NOESC);
-  if (hos_site_on_text_letterStep) hos_site_fn_text_letterStep(c); }   /* (nx2/hooks.py: site text.letterStep) */
+if (hos_site_on_text_letterStep) hos_site_fn_text_letterStep(c);    /* the state synced with c around the call */
 ```
 
 ### Why a build stops here
@@ -394,86 +397,79 @@ The hook itself:
 | `host/game/sites.def has no HOS_SITE line` | the host has no flag and slot for the site | add the line |
 | `vslot sites ... not implemented yet` | | take the site out for now |
 
-## Adding a site, or converting a text patch
+## Adding a site
 
-1. Find the function and the point in the lifted C (`work/sa/gen`) and the instructions there (`capstone` over
-   `work/sa/image/image.bin`, or the lifted text's labels).
+1. Find the function and the point, and the instructions there: `gen/functions.txt` in your work folder names each
+   function's unit, the unit's `.ll` holds `f_<entry>`, and `longshot-lift decode <hex word>` prints an instruction as
+   the decoder reads it (the words from `image/image.bin`). All of it is made from your dump: it stays on your PC.
 2. Write its definition in `host/game/sites.toml` (where its feature's other sites are: that order is the order of hooks at
    one instruction) and its location in the build's `locations.toml`. Find the function with a short signature. Find
    the point with an `offset` when the signature covers it, or with an [anchor](#anchors) when it is a call, a virtual
    call or a string and the signature would have to borrow words from elsewhere in the function. A site in a function
    another site already finds says `in` that site instead of repeating its words.
-3. Check it without a lift: `python -I nx2/hooks.py --signature "<words>"` (one signature's places, in
-   the image an earlier lift wrote), then `python -I nx2/hooks.py check` (every site found as the lift finds it, anchors
-   and fingerprints over the functions walked from that image, and a line per site saying how). This reads your image
-   on your PC only. The lift itself is what decides: `check` walks each function as the lift does, but does not see
-   the jump tables the lift finds only through another function's.
+3. Check it: `longshot-build lift --work <work folder>` places every site as a build does and prints a line per site
+   saying how it was found, or stops naming what did not resolve ([below](#why-a-build-stops-here)); with every other
+   function's key unchanged it lifts only the units the new site touches.
+   <!-- TODO(main): `longshot-lift sites --image <dir> --plan <file> --tables host/game` checks sites without a lift, but
+   its --plan is the old lifter's lift_plan.txt; it needs a plan from the new discovery (or none) once nx2/ is gone. -->
 4. Give the host its line in `host/game/sites.def`: `HOS_SITE_ENGINE(<ident>, "<name>", <callback>)` for an engine
    feature, on from the start; `HOS_SITE(<ident>, "<name>")` for a named hook nothing in the engine uses yet. The callback
    is `void <callback>(Ctx *A64_NOESC c)` and reads and writes the registers `args` names in `c`.
-5. After a lift, read the hooked functions: `python -I nx2/hooks.py review` writes each site's function from `work/sa/gen`
-   to `work/sa/sites-review/<site>.c`, the site's lines marked `/* >>> site <name> >>> */` (a `return` site's file has its
-   wrapper and the function under it), and `index.txt`, which names any site missing from the lifted C. It is lifted
-   code: it stays in `work/`, on your PC.
-6. Converting a text patch: the callback does what the patch's C did, and the text patch is deleted from
-   `nx2/oot_patches.py` in the same change, with its addresses (so `mentioned_addresses()` no longer keeps the function in
-   the context for it). If the patch ran after a branch, the site goes on the instruction before the branch and the
-   callback tests the branch's condition (`tests/test_text_speed.py` checks the two give the same guest context).
-7. The [parity gates](parity-gates.md) before the pull request: gate 1 (code parity: `tests/test_hooks_emit.py`, the
-   lifted C byte for byte the same with an empty table), gate 2 (speed, the `measure` skill: the build against `main`,
-   inside the 2% band), gate 3 (behaviour: a scripted run through the control bridge on a fixed save, map, position and
-   changed flags as on `main`).
+5. After a lift, read the hooked function: `gen/edits.txt` names it and what changes it, and its unit's `.ll` holds
+   it (a `return` site's wrapper `f_<entry>` and its body `f_1<entry>`). It is lifted code: it stays in your work
+   folder, on your PC.
+6. If the change ran after a branch, the site goes on the instruction before the branch and the callback tests the
+   branch's condition.
+7. The [parity gates](parity-gates.md) before the pull request: gate 2 (speed, the `measure` skill: the build against
+   `main`, inside the 2% band) and gate 3 (behaviour: a scripted run through the control bridge on a fixed save, map,
+   position and changed flags as on `main`).
 
 ## What a site costs
 
-- **At play**: a dormant site (its flag 0) costs one byte load and a branch the CPU predicts, as a hand patch's test of
-  its switch did. A subscribed one adds an indirect call with the context. An inline rule costs its value's load and a
-  branch, and its arithmetic when on: what the text patch it replaces cost, with no call. `entry` and `return` leave the
-  function's body as lifted (a `return` site adds one call, the wrapper's, which the compiler may inline); the forms
-  inside a function keep its registers in the context, as every text patch did.
-- **At build time**: the resolver reads main's code once (63 MB) and searches it once per signature with numpy, about 25 ms a
-  site (measured on a Ryzen 9 7900X: the text speed site 24 ms; the whole table checked from a lift's image in 0.4 s,
-  Python's start and numpy's import included). A slower PC takes a few times that. Forty sites would add about a second to a lift that takes minutes, against the
-  per-file and per-function text searches of `nx2/oot_patches.py` each converted feature removes.
-  An anchor is searched in its function alone; a fingerprint's calls, strings or words are one more pass over the
-  code each.
-- **The lift key** holds the definitions' and every build's locations' hash (`nx2/make_game.py` `lift_key`): a table
-  changed translates the game again, the same tables do not, and a change to `host/game/`'s C alone only compiles the
-  host again.
+- **At play**: a dormant site (its flag 0) costs one byte load and a branch the CPU predicts. A subscribed one adds an
+  indirect call with the context. An inline rule costs its value's load and a branch, and its arithmetic when on, with
+  no call. `entry` and `return` leave the function's body as lifted (a `return` site adds one call, the wrapper's, which
+  the compiler may inline); a site inside a function syncs the guest state with the context at its hook, as any call
+  out of the function does.
+- **At build time**: the resolver reads main's code once and searches it once per signature; an anchor is searched in
+  its function alone; a fingerprint's calls, strings or words are one more pass over the code each. It runs right
+  after discovery, which takes about two seconds on the game; the sites' own share is not measured apart.
+- **What builds again**: the site tables of this build are in the lift's key, and each function's edits in its own key
+  ([the builder](builder.md#the-lifts-cache)), so a table changed lifts and compiles only the units of the functions
+  whose sites changed. A change to `host/game/`'s C alone only compiles the host again.
 
 ## ExeFS patch mods
 
 A mod's ExeFS patch file ([mods](mods.md)) that writes the code a site is found by (its signature's words) or hooked at (the instruction of its
 point; a function's first for `entry` and `return`), or that makes its signature match a second place, would stop the
-build. It is refused instead, when the build collects the patch files (`nx2/exefs_patches.py` `refuse_site_clashes`, over
-`nx2/hooks.py` `patch_clashes`): its kind is `refused`, its note names the site, `exefs_patches.txt` and the Mods tab say
-so ("cannot be applied", with the note), and the other files apply. Each file is checked on its own against the code as the
-game ships it; files that stop a site only together still stop the lift, whose message says to turn the code mods off.
-`patch_clashes(build_id, code, base, [writes, ...])` is the whole check, for any code that collects patch files. It covers
-what the code alone finds: each signature's words, guards and point, and a site at an offset `in` another's function.
+build. It is refused instead, when the read stage collects the patch files (`game_files::patches::refuse_clashes`): its
+kind is `refused`, its note names the site, `exefs_patches.txt` and the Mods tab say so ("cannot be applied", with the
+note), and the other files apply. Each file is checked on its own against the code as the game ships it; files that
+stop a site only together still stop the lift, whose message says to turn the code mods off. The check covers what the
+code alone finds: each signature's words, guards and point, and a site at an offset `in` another's function.
 A point by an anchor, or a function by a fingerprint alone, is found only in the lift, which checks them there.
 
 ## Not yet
 
 - Templates that read a table: added with their first users.
-- C after a call as a form of its own (today `before` the instruction after the call, when nothing else jumps there).
+- Code after a call as a form of its own (today `before` the instruction after the call, when nothing else jumps there).
 - An operand swapped for one instruction as a form of its own (today a `replace` site whose callback does the
   instruction's work with the host's operand: `anim.loop*`, `steer.rate*`).
 - `vslot` sites.
 - A tool that proposes a new build's locations from the last build's: the fingerprints' tests are what it would match.
 
-## What is still done another way, and why
+## What is done another way, and why
 
-(This section is the old builder's, `nx2/`. The new builder, `rust/`, writes every site, the output size's edits, the
-gameplay HUD's wrapper and the SDK's entry hooks as edits of its mid IR, from Rust data with no C text:
-`rust/crates/edits`. Each does there what the old builder's C does, over the same host ABI.)
+Everything below is a mid IR edit too, written by the same function builder over the same host ABI, but as Rust data
+in `rust/crates/edits` rather than as a site of the table:
 
-- **The output size's edits** (`nx2/oot_patches.py` `OUT_EDITS`, eight places the supported build's lift requires).
-  They write guest memory from the host, return early from a function and change constants at places the table has no
-  form for yet, and one rewrites the lines around a widescreen site's hook (`wide.outSize`'s, matched as `nx2/hooks.py`
-  emits it: `WIDE_OUT_HOOK`). They stay a text patch until those forms exist; a missing one stops the lift.
-- **The gameplay HUD's wrapper** of a menu screen's update (f_802f1380, #1855, `nx2/oot_patches.py`
-  `patch_gameplay_hud_screen`). `hos_gameplay_hud_screen` calls the body itself, between code before it and after it
+- **The output size's patches** (`edits::patches`, for build e0f3ccfa only): the window's and the frame's sizes asked
+  of the host, the 3D's largest size scaled with the output, the render targets' pool and the "Graphics" heap grown with
+  the output's pixels, a native output rebuild deferred at its function's entry. They write guest memory from the
+  host, return early from a function and change constants at places the table has no form for yet. Each must be found
+  exactly once in its function, or the lift stops.
+- **The gameplay HUD's wrapper** of a menu screen's update (f_802f1380, #1855, `edits::patches`, a `Wrap`).
+  `hos_gameplay_hud_screen` calls the body itself, between code before it and after it
   that share the body's state on the host's stack (the map's scope and placement before, put back after, and a hidden
   HUD's projection zeroed and restored), every way out of the body included. No site form runs code around a whole
   function; an `entry` and a `return` site would need a stack of their own per thread for what the wrapper keeps in
@@ -481,5 +477,5 @@ gameplay HUD's wrapper and the SDK's entry hooks as edits of its mid IR, from Ru
 - **Boot and a thread's entry** (`host/hos_main.c` `call_guest_args`, `host/hos_thread.c`): they start the game's code on
   a fresh stack, before anything a `game_call` needs exists. Every other call the host makes into the game's functions
   goes through `game_call` (`host/game/game.h`), or `game_call_more` where it needs x8, its own LR or s0 and s1 back.
-- **The SDK's functions** are hooked by symbol (`nx2/entry_hooks.py`, `ENTRY_HOOK_SYM`), not by the table: they are
-  found by name in every build.
+- **The SDK's functions** are hooked by symbol (`edits::entry_hooks`, from `host/`'s `ENTRY_HOOK_SYM` lines), not by
+  the table: they are found by name in every build.

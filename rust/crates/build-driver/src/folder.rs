@@ -248,6 +248,9 @@ pub struct Record {
     pub upscalers: Vec<Upscaler>,
     /// The user folder the mods' list was read from, when one was named.
     pub user: Option<PathBuf>,
+    /// The vendors' licenses accepted for it (crate::runtimes): `update` downloads what they cover again.
+    #[serde(default)]
+    pub licenses: Vec<crate::runtimes::Vendor>,
 }
 
 impl Record {
@@ -259,6 +262,7 @@ impl Record {
             game: game.clone(),
             upscalers: upscalers.to_vec(),
             user: user.map(Path::to_path_buf),
+            licenses: Vec::new(),
         }
     }
 

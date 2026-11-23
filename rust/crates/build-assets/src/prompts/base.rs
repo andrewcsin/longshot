@@ -172,6 +172,19 @@ mod tests {
         assert_eq!(run("other"), Some(1), "the base's bytes are checked against the file's as it streams");
         std::fs::write(d.join("short"), &file[..file.len() - 1]).unwrap();
         assert_eq!(run("short"), Some(1), "a file cut short is refused");
+        // (a base whose runs touch: refused, as the builder merges them; a range across the two would be in neither)
+        let mut touching = b"HPBS".to_vec();
+        touching.extend(1u32.to_le_bytes());
+        touching.extend((file.len() as u64).to_le_bytes());
+        touching.extend(0u32.to_le_bytes());
+        touching.extend(2u32.to_le_bytes());
+        for (a, z) in [(0usize, 16usize), (16, 32)] {
+            touching.extend((a as u32).to_le_bytes());
+            touching.extend(((z - a) as u32).to_le_bytes());
+            touching.extend(&file[a..z]);
+        }
+        std::fs::write(d.join("base"), touching).unwrap();
+        assert_eq!(run("game"), Some(3), "a base whose runs touch is refused");
         std::fs::remove_dir_all(&d).unwrap();
     }
 

@@ -26,7 +26,8 @@ typedef struct {
     uint32_t nsamples;
     const uint8_t *samples; /* nsamples u64 offsets */
     uint32_t nruns;
-    const uint8_t *runs;    /* the runs, in the file's order (by offset, none touching another) */
+    const uint8_t *runs;    /* the runs, in the file's order (by offset, none touching another: a base with runs that
+                               touch is refused, as the builder never writes one) */
 } HosPromptsBase;
 
 /* bytes (malloc'd, taken: freed with the base) read as a base; 0 when they are not one (bytes freed) */

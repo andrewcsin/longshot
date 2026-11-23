@@ -46,7 +46,7 @@ static void recomp_store32(Ctx *c, uint64_t a, uint32_t v) { (void)c; memcpy(mem
 static void recomp_store64(Ctx *c, uint64_t a, uint64_t v) { (void)c; memcpy(mem + (a - BASE), &v, 8); }
 typedef void (*A64Fn)(Ctx *);
 A64Fn a64_lookup(uint64_t addr);
-/* (host/game/game.h's calls as host/game/game.c makes them, over this context: x0.. the arguments, x8 and LR as given (LR
+/* (host/game_call.h's calls as host/game_call.c makes them, over this context: x0.. the arguments, x8 and LR as given (LR
    0 otherwise), the context put back; in_call while the callee runs) */
 typedef struct { int set_x8; uint64_t x8; int set_lr; uint64_t lr; float *s0, *s1; } GameCallMore;
 static int in_call;

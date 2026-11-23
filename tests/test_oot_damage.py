@@ -1,7 +1,7 @@
 """Damage taken: real arithmetic and life-write guards without a game dump.
 
 The guards are the hook sites player.lifeHit and player.lifeWrite (before f_804bd8c0's two compare-and-swaps of an actor's
-life; host/game/sites.toml), with host/oot_sites.c's callbacks: each is compiled as the lift lowers it (tests/sitehooks.py) and, side by
+life; game/sites/sites.toml), with host/oot_sites.c's callbacks: each is compiled as the lift lowers it (tests/sitehooks.py) and, side by
 side, as the text patch it replaced had it on main (OLD_GUARD): every case gives both the same registers.
 
 Transition check: main's text-patch C kept here as the oracle shows the sites do what it did; remove it once a

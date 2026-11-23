@@ -16,7 +16,7 @@ Then broken variants (the header or the glue edited in the temporary copy), each
 look at the words after arming, the waiter not counted, a wake that wakes nobody, a wake that does not move the slot's word,
 no timeout, a wake for another job ending the wait, the core not given up, the switch not read, the wrong slot woken.
 
-And the hook sites that put the calls in (host/game/sites.toml barrier.*, host/oot_sites.c; the text patch they
+And the hook sites that put the calls in (game/sites/sites.toml barrier.*, host/oot_sites.c; the text patch they
 replaced, nx2/oot_patches.py patch_barrier_wait, is deleted): five replace sites on the sleeps and seven after sites on the
 ORs into polled words, each where the patch put its text. Each place is built with the site's hook as the lift lowers it (tests/sitehooks.py)
 and, side by side, with the patch's text there (OLD_PLACES, made-up places of the lift's form), and run over stand-ins that log every call
@@ -466,7 +466,7 @@ static void recomp_barrier(void) { note(0x2000); }
 void f_85106220(Ctx *c) { note(0x3000), note(c->x[30]); }
 static void f_80001200(Ctx *c) { note(0x4000), note(c->x[30]); }
 A64Fn a64_lookup(uint64_t a) { return a == 0x85106220ull ? f_85106220 : NULL; }
-_Thread_local uint64_t hos_site_callee;   /* (host/game/sites.c's: a replaced bl's callee, which its hook stores) */
+_Thread_local uint64_t hos_site_callee;   /* (game/sites.c's: a replaced bl's callee, which its hook stores) */
 int hos_oot_barrier_on(void) { note(0x5000); return on; }
 int hos_oot_barrier_wait(uint64_t p, uint32_t o1, uint32_t s1, uint32_t o2, uint32_t s2, uint32_t full) {
     note(0x6000), note(p), note(o1), note(s1), note(o2), note(s2), note(full);

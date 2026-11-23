@@ -27,8 +27,8 @@ void hos_tracy_start(void) {
 #endif
 #include "hos_paths.h"
 #include "oot_heart_containers.h"   /* (the Discord status's pieces of heart) */
-#include "game/game.h"    /* (game_call: the Debug tab's calls into the game) */
-#include "game/flags.h"   /* (the game's flags: Link's age, the map, the songs, the Discord status's numbers) */
+#include "game_call.h"    /* (game_call: the Debug tab's calls into the game) */
+#include "../game/flags.h"   /* (the game's flags: Link's age, the map, the songs, the Discord status's numbers) */
 #include "game_layout.h"
 #include "options_path.h"
 #include "save_dir.h"       /* (the profile's saves/: the run's save folder, refused at the start when unusable) */
@@ -1986,7 +1986,7 @@ void hos_oot_lift_player(Ctx *c, uint64_t actor) {
 
     // Link can be updated by different guest workers on successive frames.
     // (Kept with the frame phases: the Debug tab's tools and the state tap still run here, on whichever job worker updates
-    // Link, and the lock keeps two workers out of them at once. The acquire phase, host/game/phases.h, is the main thread's.)
+    // Link, and the lock keeps two workers out of them at once. The acquire phase, game/phases.h, is the main thread's.)
     static SRWLOCK cheats_lock = SRWLOCK_INIT;
     if (!TryAcquireSRWLockExclusive(&cheats_lock)) return;
     oot_update_player_cheats(c, actor, components);

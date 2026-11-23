@@ -1,4 +1,4 @@
-/* The game's flags (OoT's GameDataMgr): the one reader and writer of them in host code (host/game/flags.c).
+/* The game's flags (OoT's GameDataMgr): the one reader and writer of them in host code (game/flags.c).
 
    A flag is named by the MurmurHash3 (x86, 32 bits, seed 0) of its name ("PlayerStatus.Life" is 0x31ab5580) and kept in
    one typed container of GameDataMgr: its entry count at +8, its entries at +16, and a {u32 hash, u32 entry} table at

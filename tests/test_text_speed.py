@@ -2,12 +2,12 @@
 site that does it does exactly what the text patch it replaced did.
 
 Text speed and Text size were a text patch after the letter count's test at the head of f_80b1e140's letters' block. They
-are the hook site text.letterStep now (host/game/sites.toml),
+are the hook site text.letterStep now (game/sites/sites.toml),
 placed after the instruction that loads the count, with host/oot_text_step.c's hos_text_letter_step as the engine's
 callback. Checked here, game-free:
 
   - the site is in the supported build's table, after f_80b1e140+0x74, with the arguments the callback reads, and the host
-    gives it its slot with that callback (host/game/sites.def);
+    gives it its slot with that callback (game/sites.def);
   - the site's hook as the lift lowers it (tests/sitehooks.py), with the callback, and the patch's C, each where it ran (the patch after the count's test,
     the hook before it), leave the whole guest context and the Text size calls the same, for every count, scale and time
     tried, with other bits in the rest of v0: the patch's C is kept below as main had it;
@@ -62,8 +62,8 @@ def main():
           "text.letterStep is not after f_80b1e140+0x74 (the letter count's load)")
     check({"x19:ptr:anim", "w9:u32:letters", "s0:f32:time"} <= set(site.args), "the site does not name what the callback reads")
     check(site.shape == "data" and site.thread == "worker", "text.letterStep is not a data rule reachable off the serial thread")
-    check(host_sites().get("text_letterStep") == "text.letterStep", "host/game/sites.def has no slot for text.letterStep")
-    sites_def = (ROOT / "host" / "game" / "sites.def").read_text(encoding="utf-8")
+    check(hooks.host_sites().get("text_letterStep") == "text.letterStep", "game/sites.def has no slot for text.letterStep")
+    sites_def = (ROOT / "game" / "sites.def").read_text(encoding="utf-8")
     check('HOS_SITE_ENGINE(text_letterStep, "text.letterStep", hos_text_letter_step)' in sites_def,
           "the engine does not subscribe hos_text_letter_step to the site")
 
@@ -90,7 +90,7 @@ static void hos_oot_text_pane(Ctx *c, uint64_t anim) { (void)c; if (panes < 8) p
 static inline void a64_vset64(uint64_t *d, uint64_t v) { d[0] = v; d[1] = 0; }
 volatile float hos_text_scale = 1.0f;
 ''' + block(vi, "static float text_scale(") + "\n" + block(step, "int hos_text_letter_step(") + r'''
-/* the site's flag and slot as host/game/sites.c gives them (HOS_SITE_ENGINE: on from the start) */
+/* the site's flag and slot as game/sites.c gives them (HOS_SITE_ENGINE: on from the start) */
 volatile uint8_t hos_site_on_text_letterStep = 1;
 int (*volatile hos_site_fn_text_letterStep)(Ctx *A64_NOESC) = hos_text_letter_step;
 /* main's f_80b1e140 at the letters' block, with the text patch: the count loaded, its test, then the patch's C */

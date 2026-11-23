@@ -1,7 +1,7 @@
 """Game-free FOV hook, camera ownership, live changes and menu wiring.
 
 Compile the actual host helper with the hook site camera.lens (after the camera update's load of its vertical angle,
-host/game/sites.toml), its callback from host/oot_sites.c and its hook as the lift lowers it (tests/sitehooks.py), against
+game/sites/sites.toml), its callback from host/oot_sites.c and its hook as the lifted code runs it (tests/sitetable.py), against
 authored camera objects. No dump, lifted code or game assets are needed.
 """
 import argparse

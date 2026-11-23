@@ -22,7 +22,7 @@ a stand-in for the game's f_80522050, then checks:
   heap without calling it (nothing leaks), and the retry makes them; <gpu>,<cpu>,<objects>: each kind its own count;
   HOS_GPU_ALLOC_TEST_FILL=<n>[,<place>]: the first n heaps at the place (the object's when none is named) are emptied
   through their own tryAlloc, once each, and never the parent a build was handed;
-- the eleven places are hook sites (host/game/sites.toml, host/oot_sites.c's callbacks: nine replace sites, the two reads
+- the eleven places are hook sites (game/sites/sites.toml, host/oot_sites.c's callbacks: nine replace sites, the two reads
   before sites): built as the lift lowers them (tests/sitehooks.py) and, side by side, as the text patch they replaced had
   them (OLD_*, nx2/oot_patches.py on main), over stand-ins that log each call to the host and the game: the same calls
   with the same arguments (the heaps' holder read where each function keeps it) and the same registers, with the test
@@ -103,7 +103,7 @@ static void own_free(Ctx *c) { note(10, c->x[0], c->x[30], 0); c->x[0] = 0x4000;
 A64Fn a64_lookup(uint64_t a) {
     return a == 0x80522050ull ? f_80522050 : a == 0x80002000ull ? try_alloc : a == 0x80003000ull ? own_free : NULL;
 }
-_Thread_local uint64_t hos_site_callee;   /* (host/game/sites.c's: a replaced bl's callee, which its hook stores) */
+_Thread_local uint64_t hos_site_callee;   /* (game/sites.c's: a replaced bl's callee, which its hook stores) */
 void a64_icall(Ctx *c, uint64_t a) { a64_lookup(a)(c); }
 #define A64_ICALL(c, t) a64_icall(c, t)
 void hos_oot_gpu_alloc(Ctx *c, A64Fn game) { note(3, c->x[1], c->x[30], 0); if (!refuse) game(c); else c->x[0] = 0; }
@@ -153,7 +153,7 @@ int main(void) {
 }
 """
 
-# (host/game/game.h for the stand-in Ctx: the fixture's game_call_more calls through a64_lookup as host/game/game.c does,
+# (host/game_call.h for the stand-in Ctx: the fixture's game_call_more calls through a64_lookup as host/game_call.c does,
 # x0.. the arguments, LR as given (else 0), the whole context put back)
 GAME_H = r'''#pragma once
 #include <stdint.h>
@@ -181,7 +181,7 @@ void hos_sleep_ns(int64_t ns);
 '''
 
 FIXTURE = r'''#include "hos.h"
-#include "game/game.h"
+#include "game_call.h"
 #include <stdarg.h>
 #include <stdio.h>
 #include <stdlib.h>
@@ -207,7 +207,7 @@ void hos_sleep_ns(int64_t ns) { (void)ns; sleeps++; }
 #define NAME(i) (0x80020000ull + 0x40ull * (i))
 static uint64_t room[8], next_block = 0x80080000ull, free_after_calls[8];
 static uint64_t heap_index(uint64_t h) { return (h - H(0)) / 0x100; }
-/* (host/game/game.c's call over this context; in_call while the callee runs, and each method reached any other way, or
+/* (host/game_call.c's call over this context; in_call while the callee runs, and each method reached any other way, or
    with another LR than the failed call's, counted in outside; game_try_alloc below stands for the game's own call) */
 static int in_call, outside, direct;
 static uint64_t want_lr, free_lr;
@@ -682,8 +682,7 @@ def main():
     with tempfile.TemporaryDirectory(prefix="heap-retry-") as tmp:
         tmp = Path(tmp)
         (tmp / "hos.h").write_text(HOS_H, encoding="utf-8")
-        (tmp / "game").mkdir()
-        (tmp / "game" / "game.h").write_text(GAME_H, encoding="utf-8")
+        (tmp / "game_call.h").write_text(GAME_H, encoding="utf-8")
         (tmp / "fixture.c").write_text(FIXTURE, encoding="utf-8")
         (tmp / "oot_heap_retry.c").write_text((ROOT / "host" / "oot_heap_retry.c").read_text(encoding="utf-8"),
                                               encoding="utf-8")

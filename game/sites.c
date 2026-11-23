@@ -1,4 +1,4 @@
-/* (longshot) The hook sites' flags and callback slots, and the data rules' values and tables (host/game/sites.h has what
+/* (longshot) The hook sites' flags and callback slots, and the data rules' values and tables (game/sites.h has what
    they are; docs/dev/reference/hooks.md the whole). */
 #include "sites.h"
 #include "phases.h"
@@ -368,7 +368,7 @@ static void retire(void *table, volatile uint32_t *readers, void (*done)(void *)
     /* (past 256 waiting for their readers the old table stays allocated, and a done is not called: never let go early) */
     if (!__atomic_load_n(&reclaim_phase, __ATOMIC_RELAXED)) __atomic_store_n(&reclaim_phase, -1, __ATOMIC_RELAXED), add = 1;
     __sync_lock_release(&retire_lock);
-    /* (the phase table's own lock is not taken under ours. Order 20: the engine's range, host/game/phases.h) */
+    /* (the phase table's own lock is not taken under ours. Order 20: the engine's range, game/phases.h) */
     if (add)   /* (0 when the phase's table is full: the next retirement tries again) */
         __atomic_store_n(&reclaim_phase, game_phase_add(GAME_PHASE_ACQUIRE, 20, reclaim_at_phase, NULL), __ATOMIC_RELAXED);
 }

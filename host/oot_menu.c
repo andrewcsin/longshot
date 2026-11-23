@@ -2,7 +2,7 @@
    Key Items, Threads of Time and the Map, the options, the save files' dialogs. The mouse frees itself over them
    (display.c), points at their buttons (the focus as the pad moves it), clicks them (A), backs out (the right button:
    B) and scrolls their lists. two of the game's functions call here first: their entries are the hook sites menu.focus and menu.update
-   (host/game/sites.toml, the supported build's):
+   (game/sites/sites.toml, the supported build's):
    - f_802ed660 (in the pause menu's vtable at 0x84c0bc18), the pause menu's handler of a pane getting the focus: it
      matches the pane's name against the pages (PaItemMenu_00, PaEquipmentMenu_00, PaCollectMenu_00, PaSystemMenu_00)
      and hands the pane to the page (f_802ebd20 on the Items page: the info panel). The pause menu's page, for its tabs.
@@ -13,7 +13,7 @@
    and hands it to the focus manager (*(screen+32)+96, its vtable +48), when the manager takes the player's input.
    HOS_MENU_TRACE=1: the focus changes, the screens and what the mouse does logged. */
 #include "hos.h"
-#include "game/game.h"   /* (game_call: the game's focus setter, Key Items' refresh, the item panes' lookups) */
+#include "game_call.h"   /* (game_call: the game's focus setter, Key Items' refresh, the item panes' lookups) */
 
 /* Screen updates are the game's menu signal. Consume it at Link's update so the first update after the screens stop
    releases the sprint even when Link remains stationary. The panel frame runs on all three panel pages and in pause. */

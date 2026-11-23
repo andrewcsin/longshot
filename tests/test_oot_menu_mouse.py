@@ -54,8 +54,8 @@ void hos_log(const char *fmt, ...);
 int64_t hos_now_ns(void);
 """
 
-# (host/game/game.h for the stand-in Ctx: the fixture's game_call and game_call_more call through a64_lookup as
-# host/game/game.c does, the context put back, and mark the callee as reached through them)
+# (host/game_call.h for the stand-in Ctx: the fixture's game_call and game_call_more call through a64_lookup as
+# host/game_call.c does, the context put back, and mark the callee as reached through them)
 GAME_H = r"""
 #pragma once
 #include <stdint.h>
@@ -80,7 +80,7 @@ SHORT fake_key_state(int vk);
 
 FIXTURE = r"""
 #include "hos.h"
-#include "game/game.h"
+#include "game_call.h"
 #include "../gpu/vk/vk_api.h"
 #include <stdarg.h>
 #include <stdio.h>
@@ -144,7 +144,7 @@ int hos_input_movie_menu_take(uint64_t screen, MovieMenu *out) {
 }
 void hos_input_movie_menu_done(int met) { if (met) movie_met++; else movie_missed++; }
 int hos_input_movie_playing(void) { return movie_playing; }
-/* (host/game/game.c's call, over the stand-in context: x0.. the arguments, LR 0 unless given, the context put back; in_call
+/* (host/game_call.c's call, over the stand-in context: x0.. the arguments, LR 0 unless given, the context put back; in_call
    while the callee runs, so a setter reached any other way is counted in outside) */
 static int in_call, outside;
 int game_has(uint64_t fn) { return fn && a64_lookup(fn) != NULL; }
@@ -461,8 +461,7 @@ class OotMenuMouseTests(unittest.TestCase):
             # (and the real "../gpu/vk/compat/longshot_env.h": env_on, the switches' rule)
             (tmp / "gpu" / "vk" / "compat").mkdir()
             shutil.copy(ROOT / "gpu" / "vk" / "compat" / "longshot_env.h", tmp / "gpu" / "vk" / "compat" / "longshot_env.h")
-            (tmp / "host" / "game").mkdir()
-            (tmp / "host" / "game" / "game.h").write_text(GAME_H, encoding="utf-8")
+            (tmp / "host" / "game_call.h").write_text(GAME_H, encoding="utf-8")
             shutil.copy(ROOT / "host" / "oot_menu.c", tmp / "host" / "oot_menu.c")
             shutil.copy(ROOT / "host" / "input_movie.h", tmp / "host" / "input_movie.h")
             (tmp / "host" / "keys.h").write_text(KEYS_H, encoding="utf-8")

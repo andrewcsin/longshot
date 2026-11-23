@@ -206,8 +206,8 @@ def main():
     need("if (!oot_event_playing(c)) hos_oot_opening(c, 3);" in lift,
          "Link updating during the opening drops the skip before the flowchart finishes")
 
-    # (the three places are hook sites now: host/game/sites.toml, host/oot_sites.c; the lift places them)
-    sites = {x.name: x for x in sitecheck.load(sitecheck.BUILD)}
+    # (the three places are hook sites now: game/sites/sites.toml, host/oot_sites.c; the lift places them)
+    sites = {x.name: x for x in hooks.load("e0f3ccfaf50065ae4ea01eb5aeb13b1a45da3348")}
     calls = (ROOT / "host" / "oot_sites.c").read_text(encoding="utf-8")
     for name, function, can_return, body in (
             ("opening.request", "f_80d9a820", False, "hos_oot_opening(c, 0);\n    return 0;"),
@@ -216,7 +216,7 @@ def main():
         x = sites.get(name)
         need(x is not None and (x.at, x.function, bool(x.can_return)) == ("entry", function, can_return),
              "%s is not the entry of %s%s" % (name, function, " that can return" if can_return else ""))
-        need(sitecheck.host_sites().get(sitecheck.ident(name)) == name, "host/game/sites.def has no slot for " + name)
+        need(sitecheck.host_sites().get(sitecheck.ident(name)) == name, "game/sites.def has no slot for " + name)
         need(body in calls, "%s's callback is not hos_oot_opening as the text patch called it" % name)
     need(sites["opening.timeline"].can_return and not sites["opening.request"].can_return,
          "the timeline's hook does not return when told to, or the request's swallows the request")

@@ -1,4 +1,4 @@
-"""Widescreen and ultrawide's 23 hook sites (wide.*, ui.*: host/game/sites.toml, host/oot_wide_sites.c) do
+"""Widescreen and ultrawide's 23 hook sites (wide.*, ui.*: game/sites/sites.toml, host/oot_wide_sites.c) do
 what main's C spliced after the same instructions did (nx2/oot_wide.py, deleted with them), game-free.
 
 - Each site is at the instruction main's C went after (main offset + 0x80020000, an after site, its host slot), and its

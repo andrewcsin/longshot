@@ -31,7 +31,7 @@
    a narrower screen fitted to its width, as the menus); HOS_WIDE_UI=0 or 1, when set, stands over the row;
    HOS_WIDE_UI_LOG=<n> logs the first n changes of the plan, each root layout, and the plan's time. */
 #include "hos.h"
-#include "game/game.h"   /* (game_call: the pause menu background's pieces packed and drawn) */
+#include "game_call.h"   /* (game_call: the pause menu background's pieces packed and drawn) */
 #include "../gpu/vk/vk_api.h"
 #ifndef LONGSHOT_ENV_H   /* (env_on: the switches' one rule) */
 #include "../gpu/vk/compat/longshot_env.h"

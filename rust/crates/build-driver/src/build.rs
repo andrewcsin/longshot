@@ -401,7 +401,11 @@ pub fn build(o: &BuildOptions, p: &Places, st: &Stages, r: &Reporter) -> Result<
     }
     let release = build_compile::generated::version::release(&p.root, env("LONGSHOT_VERSION").as_deref());
     let describe = build_compile::generated::version::describe(&p.root, env("LONGSHOT_VERSION").as_deref());
-    let addresses = folder::read_addresses(&p.root.join("assets/addresses.ini"));
+    // (where the game sends reports: only from packaged tools, whose release is in their VERSION or version.txt; a
+    // checkout's build, or one named by LONGSHOT_VERSION, sends nothing on its own)
+    let packaged = ["VERSION", "version.txt"].iter().any(|f| p.root.join(f).is_file());
+    let addresses =
+        if packaged { folder::read_addresses(&p.root.join("assets/addresses.ini")) } else { Default::default() };
     fsx::write_if_changed(
         &p.out.join("longshot_version.txt"),
         folder::version_text(&release, &describe, &addresses).as_bytes(),

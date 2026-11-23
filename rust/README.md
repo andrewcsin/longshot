@@ -23,7 +23,7 @@ that need them in memory, flags are values, and the calling convention, tail cal
 | `crates/a64` | Decoder: an instruction word to a typed `Insn`; `Insn::flow()` for discovery |
 | `crates/image`, `crates/plan` | The loaded image (`image.bin`, `image.json`) and a discovery's plan: the functions, tables, stubs (also an old checkout's `lift_plan.txt`, read for parity checks) |
 | `crates/cfg` | Discovery: the functions and their control flow, the same as the old lifter's on the game (`longshot-lift discover --check`) |
-| `crates/sites` | The [hook sites](../docs/dev/reference/hooks.md): tables read, signatures resolved, each placed (`longshot-lift sites --check`) |
+| `crates/sites` | The [hook sites](../docs/dev/reference/hooks.md): tables read, signatures resolved, each placed (`longshot-lift sites`) |
 | `crates/edits` | Every change Longshot makes to the game's functions as mid IR edits, in Rust data: each site's form, the supported build's patches (the output size, the gameplay HUD's wrapper), the host's entry hooks of the SDK's functions; per function, with a content key for a cache |
 | `crates/mir` | The mid IR: a function's blocks of typed SSA values over the guest state's locations, a verifier, a text dump |
 | `crates/sem` | Each instruction's semantics, from the Arm ARM, as mid IR: every integer, memory, atomic, system, floating-point and Advanced SIMD form the game uses |

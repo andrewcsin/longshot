@@ -1722,13 +1722,6 @@ static void fiber_switch(Ctx *from, HosFiber *to) {
 #ifdef TRACY_ENABLE
     /* (the zones from here on are the fiber's, or the thread's own again: a fiber's open zones follow it to the thread
        that runs it next, and Tracy checks each one's begins and ends by itself) */
-    {
-        extern _Thread_local int hos_tracy_calls_open;
-        static volatile LONG told;
-        if (hos_tracy_calls_open && InterlockedIncrement(&told) <= 5)
-            hos_log("tracy: a fiber switch (to %s) with %d game call zones open on %s", to ? to->tracy_name : "the thread's own",
-                    hos_tracy_calls_open, t->name);
-    }
     if (to) HT_FIBER_ENTER(to->tracy_name);
     else HT_FIBER_LEAVE();
 #endif

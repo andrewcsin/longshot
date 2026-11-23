@@ -4,7 +4,7 @@
 # unpacked into its cache at the first use (build-driver's sources.rs). Built in Ubuntu 22.04, the oldest system the game
 # it builds is for (glibc 2.35: RenHDrum's library is linked here). No game data is involved.
 # Called by release.yml with the version's name, it also makes the deltas from the channel's last releases and the
-# release's manifest for this platform (scripts/longshot_builder.py fetch-bases, deltas). It carries the version, so a tag
+# release's manifest for this platform (`longshot-builder dev release files`, by the runner's own longshot-builder). It carries the version, so a tag
 # always builds it again; a tag whose commit CI released already (release.yml's `checked`) skips only the build checks
 # that ship nothing (the back end, without and with AMD FSR 4).
 name: longshot-builder (Linux)
@@ -94,7 +94,8 @@ jobs:
       # (the pinned Rust (scripts/renhdrum.py's RUST) and Cargo.lock's crates, each checked by its SHA-256, into
       # $RUNNER_TEMP/rust, which RenHDrum's build below takes too)
       # (a longshot-builder that carries nothing, the release profile: it makes the third-party objects from the checkout
-      # (--root), and builds the back end's checks)
+      # (--root), packs what the release's program carries, runs its dry run, makes the deltas and the manifest
+      # (`dev release`), and builds the back end's checks)
       - name: longshot-builder for this runner
         run: >-
           python3 -I scripts/longshot_builder.py build --target linux --profile release --cache "$RUNNER_TEMP/rust"
@@ -124,10 +125,10 @@ jobs:
           --out "$RUNNER_TEMP/renhdrum/renhdrum.so"
 
       # (what the program carries: the sources, the objects, RenHDrum's library, the tools, each part a zstd member of its
-      # own (scripts/longshot_builder.py sources); then the program, static, the dist profile, with it inside)
+      # own (`longshot-builder dev release sources`); then the program, static, the dist profile, with it inside)
       - name: longshot-builder-<version>-linux-x64
         run: |
-          python3 -I scripts/longshot_builder.py sources --out "$RUNNER_TEMP/sources.pack" --version "$TAG" \
+          "$RUNNER_TEMP/host/longshot-builder" dev release sources --out "$RUNNER_TEMP/sources.pack" --version "$TAG" \
             --third-party-objects "$RUNNER_TEMP/third_party_objects" \
             --add "third_party/renhdrum/renhdrum.so=$RUNNER_TEMP/renhdrum/renhdrum.so" --tools "$BUNDLE/tools"
           mkdir -p dist
@@ -140,13 +141,13 @@ jobs:
       # the program does not carry, or a third-party object a player's build would compile, fails here)
       - name: A player's build from the program
         run: >-
-          python3 -I scripts/longshot_builder.py dry-run "dist/longshot-builder-$TAG-linux-x64" --clean
+          "$RUNNER_TEMP/host/longshot-builder" dev release dry-run "dist/longshot-builder-$TAG-linux-x64" --clean
           --cache "$RUNNER_TEMP/player-cache" --work "$RUNNER_TEMP/dry"
 
       # (the release's stamps, the deltas from its channel's last releases and its manifest for linux-x64)
       - name: The deltas and the manifest
         run: >-
-          python3 -I scripts/longshot_builder.py release "dist/longshot-builder-$TAG-linux-x64" --version "$TAG"
+          "$RUNNER_TEMP/host/longshot-builder" dev release files "dist/longshot-builder-$TAG-linux-x64" --version "$TAG"
           --platform linux-x64 --work "$RUNNER_TEMP/release"
 
       # The Vulkan back end's object store (longshot-builder's, build-linux/vk-store: each object under the key of its

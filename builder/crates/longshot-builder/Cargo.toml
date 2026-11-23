@@ -12,6 +12,7 @@ build-assets.workspace = true
 build-core.workspace = true
 build-driver.workspace = true
 cfg.workspace = true
+crc32fast.workspace = true
 edits.workspace = true
 image.workspace = true
 lift.workspace = true
@@ -19,10 +20,9 @@ llvm.workspace = true
 mir.workspace = true
 passes.workspace = true
 profile.workspace = true
-sites.workspace = true
-
-[dev-dependencies]
+serde.workspace = true
 serde_json.workspace = true
+sites.workspace = true
 
 [lints]
 workspace = true

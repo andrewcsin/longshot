@@ -197,7 +197,7 @@ commands:
       target: {type: enum, enum: [linux, windows], default: linux}
       profile: {type: enum, enum: [dist, release], default: release}
       out: {type: string}
-      sources: {type: string, default: ""}   # (the archive it carries (scripts/longshot_builder.py sources): a release's)
+      sources: {type: string, default: ""}   # (the pack it carries (longshot-builder dev release sources): a release's)
       release: {type: boolean, default: false}   # (a release's build: no cache restored or saved)
     steps:
       - unless:
@@ -627,7 +627,7 @@ jobs:
           command: |
             set -euo pipefail
             # (a release's tag, from release.env, or git describe --long's for another run, which is on no channel:
-            # scripts/longshot_builder.py release makes no deltas for it)
+            # longshot-builder dev release files makes no deltas for it)
             release_tag=""
             if [ "<< parameters.release >>" = true ]; then release_tag=$(. ./release.env && echo "${TAG:-}"); fi
             tag=${release_tag:-$(git describe --tags --long --match 'v[0-9]*' 2>/dev/null || echo "v0.0.0-0-g$(git rev-parse --short HEAD)")}
@@ -700,13 +700,13 @@ jobs:
                 git-branch: << pipeline.git.branch >>
                 key: v2-renhdrum-rust-linux-{{ checksum "scripts/renhdrum.py" }}-{{ checksum "third_party/renhdrum/Cargo.lock" }}
                 paths: ~/renhdrum-rust-cache
-      # (what the program carries, each part a zstd member of its own (scripts/longshot_builder.py sources); then the
+      # (what the program carries, each part a zstd member of its own (longshot-builder dev release sources); then the
       # program, static, the dist profile, with it inside)
       - run:
           name: What longshot-builder-<version>-linux-x64 carries
           command: |
             set -euo pipefail
-            python3 -I scripts/longshot_builder.py sources --out /tmp/sources.pack --version "$TAG" \
+            /tmp/host/longshot-builder dev release sources --out /tmp/sources.pack --version "$TAG" \
               --third-party-objects /tmp/third_party_objects \
               --add "third_party/renhdrum/renhdrum.so=/tmp/renhdrum/renhdrum.so" --tools "$BUNDLE/tools"
             mkdir -p dist
@@ -723,7 +723,7 @@ jobs:
           name: A player's build from the program
           no_output_timeout: 20m
           command: >-
-            python3 -I scripts/longshot_builder.py dry-run "dist/longshot-builder-$TAG-linux-x64" --clean
+            /tmp/host/longshot-builder dev release dry-run "dist/longshot-builder-$TAG-linux-x64" --clean
             --cache /tmp/player-cache --work /tmp/dry
       - when:
           condition: << parameters.release >>
@@ -734,7 +734,7 @@ jobs:
                 name: The deltas and the manifest
                 no_output_timeout: 30m
                 command: >-
-                  python3 -I scripts/longshot_builder.py release "dist/longshot-builder-$TAG-linux-x64" --version "$TAG"
+                  /tmp/host/longshot-builder dev release files "dist/longshot-builder-$TAG-linux-x64" --version "$TAG"
                   --platform linux-x64 --work /tmp/release
             - persist_to_workspace:
                 root: .
@@ -829,7 +829,7 @@ jobs:
           command: |
             set -euo pipefail
             # (a release's tag, from release.env, or git describe --long's for another run, which is on no channel:
-            # scripts/longshot_builder.py release makes no deltas for it)
+            # longshot-builder dev release files makes no deltas for it)
             release_tag=""
             if [ "<< parameters.release >>" = true ]; then release_tag=$(. ./release.env && echo "${TAG:-}"); fi
             tag=${release_tag:-$(git describe --tags --long --match 'v[0-9]*' 2>/dev/null || echo "v0.0.0-0-g$(git rev-parse --short HEAD)")}
@@ -908,13 +908,13 @@ jobs:
                 git-branch: << pipeline.git.branch >>
                 key: v2-renhdrum-rust-windows-{{ checksum "scripts/renhdrum.py" }}-{{ checksum "third_party/renhdrum/Cargo.lock" }}
                 paths: ~/renhdrum-rust-cache
-      # (what the program carries, each part a zstd member of its own (scripts/longshot_builder.py sources), then the
+      # (what the program carries, each part a zstd member of its own (longshot-builder dev release sources), then the
       # program, the dist profile, with it inside; checked: x86-64, Windows' own DLLs only)
       - run:
           name: What longshot-builder-<version>-windows-x64.exe carries
           command: |
             set -euo pipefail
-            python3 -I scripts/longshot_builder.py sources --out /tmp/sources.pack --version "$TAG" \
+            /tmp/host/longshot-builder dev release sources --out /tmp/sources.pack --version "$TAG" \
               --third-party-objects /tmp/third_party_objects \
               --add "third_party/renhdrum/renhdrum.dll=/tmp/renhdrum/renhdrum.dll" --tools "$BUNDLE/tools"
             mkdir -p dist
@@ -938,9 +938,9 @@ jobs:
           no_output_timeout: 20m
           command: |
             set -euo pipefail
-            python3 -I scripts/longshot_builder.py unpack /tmp/sources.pack /tmp/carried
+            /tmp/host/longshot-builder dev release unpack /tmp/sources.pack /tmp/carried
             RX_TARGET=windows LONGSHOT_MINGW="$LLVM_MINGW" \
-              python3 -I scripts/longshot_builder.py dry-run /tmp/host/longshot-builder --root /tmp/carried --work /tmp/dry
+              /tmp/host/longshot-builder dev release dry-run /tmp/host/longshot-builder --root /tmp/carried --work /tmp/dry
       # (the program starts on Windows and unpacks what it carries into an empty cache: under Wine, its first start timed)
       - run:
           name: Its first start, under Wine
@@ -975,7 +975,7 @@ jobs:
                 command: |
                   set -euo pipefail
                   export WINEPREFIX=/tmp/wine WINEDEBUG=-all
-                  python3 -I scripts/longshot_builder.py release "dist/longshot-builder-$TAG-windows-x64.exe" --version "$TAG" \
+                  /tmp/host/longshot-builder dev release files "dist/longshot-builder-$TAG-windows-x64.exe" --version "$TAG" \
                     --platform windows-x64 --work /tmp/release \
                     --runner "$(command -v wine || command -v wine64 || echo /usr/lib/wine/wine64)"
             - persist_to_workspace:

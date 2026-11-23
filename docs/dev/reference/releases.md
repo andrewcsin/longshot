@@ -90,8 +90,8 @@ tells two builds of one version apart.
 | The version | checks `tools.lock` has every tool the packs carry and lists the lines whose copy Longshot's store lacks, then names the version: a tag is checked; a push gets the nightly name, after waiting for more merges and only when it brings something for the notes; a tag of a commit released already names that release | `longshot-builder dev tools check`, `dev tools missing` (a builder built first), `release.py check-tag`, `released-as`, `nightly-age`, `nightly-news`, `nightly-name` |
 | The missing build tools | only when a line's copy is missing: makes those tools again from their pins in Ubuntu 22.04 and checks each is the archive its line names | `scripts/linux/deps.sh tools` (`ONLY=`), `scripts/windows/deps.sh`, `longshot-builder dev tools publish --check-only` |
 | The missing build tools, uploaded | on the deploy runner: uploads them as BeanTools with the sealed `PACKAGES_TOKEN_SEALED`, then checks every line's copy is there. The `longshot-builder` jobs wait for both | `longshot-builder dev tools publish`, `dev tools check --require` |
-| longshot-builder (Linux) | builds a longshot-builder for the runner, installs `tools.lock`'s linux-x64 tools with it, builds the third-party objects and RenHDrum, packs the sources, objects and tools (`longshot_builder.py sources`), builds the static (musl) program with the pack inside, starts a player's build's dry run from it, makes the stamps, the deltas from the channel's last 5 releases and the manifest, and compiles the Vulkan back end to check it (with and without AMD FSR 4) | `build-linux.yml`: `scripts/tools.py install`, `scripts/longshot_builder.py sources`, `build`, `dry-run`, `release` (which runs `fetch-bases`, then `deltas`) |
-| longshot-builder (Windows) | the same for windows-x64, cross-built on Linux with llvm-mingw's Linux build, checked under Wine | `build-windows.yml`: `scripts/longshot_builder.py llvm-mingw`, `sources`, `build`, `dry-run`, `release` |
+| longshot-builder (Linux) | builds a longshot-builder for the runner, installs `tools.lock`'s linux-x64 tools with it, builds the third-party objects and RenHDrum, packs the sources, objects and tools (`dev release sources`), builds the static (musl) program with the pack inside, starts a player's build's dry run from it, makes the stamps, the deltas from the channel's last 5 releases and the manifest, and compiles the Vulkan back end to check it (with and without AMD FSR 4) | `build-linux.yml`: `scripts/longshot_builder.py build`, then that builder's `dev tools install`, `dev release sources`, `build --sources`, `dev release dry-run`, `dev release files` (which runs `fetch-bases`, then `deltas`) |
+| longshot-builder (Windows) | the same for windows-x64, cross-built on Linux with llvm-mingw's Linux build, checked under Wine | `build-windows.yml`: `scripts/longshot_builder.py llvm-mingw`, `build`, `check`; the runner's builder's `dev release sources`, `unpack`, `dry-run`, `files` |
 | Sign and publish | writes and signs `SHA256SUMS`, checks the signature with the key the launcher trusts, writes the notes, uploads everything to a draft and publishes it; a nightly also deletes the nightlies past the newest 20 that are 5 days old or more | `release.py sums`, `sign`, `verify`, `notes`, `publish`, `prune` |
 
 - **Drafts make a release appear at once.** Until the last step no launcher sees it; a failed run leaves a draft, which
@@ -272,7 +272,7 @@ every time, uploaded by the release's `tools-make` and `tools-publish` like the 
 it. Its cost: an LLVM build of 1.5 to 3 hours in CI on each LLVM bump. Not done yet.
 
 The release puts every tool in its `longshot-builder` (`longshot-builder dev tools install <bundle> --system <s>` unpacks each at its dest,
-`tools/<name>`; `scripts/longshot_builder.py sources --tools <bundle>/tools` packs them in), each a member of the pack of
+`tools/<name>`; `longshot-builder dev release sources --tools <bundle>/tools` packs them in), each a member of the pack of
 its own. At the first use each is unpacked once into `<cache>/tools/<name>-<hash>/` and linked into the unpacked tree as
 `tools/<name>` (build-driver's `sources.rs`), so a release with the same tool unpacks nothing of it, and its delta
 carries nothing of it. The compile takes them from there (build-driver's `tools/`; [build.md](build.md#the-build-tools)):
@@ -312,7 +312,7 @@ that runs one builds a `longshot-builder` first, which needs none of the tools t
 RenHDrum isn't a tool either. The release builds `renhdrum.dll` and `renhdrum.so` from `third_party/renhdrum`
 (`scripts/renhdrum.py build` in `build-windows.yml` and `build-linux.yml`, with a pinned Rust, its build crate by its
 `Cargo.lock` SHA-256 and libopus from `third_party/opus`) and packs them into `longshot-builder`'s tree
-(`longshot_builder.py sources --add`), where a player's build finds them. A newer RenHDrum: its `PROVENANCE.md` says how. A newer Rust:
+(`longshot-builder dev release sources --add`), where a player's build finds them. A newer RenHDrum: its `PROVENANCE.md` says how. A newer Rust:
 `RUST_VERSION` and the parts' SHA-256 in `scripts/renhdrum.py`.
 
 ## Update channels
@@ -341,7 +341,7 @@ launcher: `/download/launcher/<os>` for the best channel there is (stable, else 
 
 [RecompLauncher](https://recomplauncher.com) can install and build Longshot through `recomplauncher.json`
 (`tests/test_recomplauncher_json.py`). A release carries it in `longshot-builder-<v>-<platform>-recomplauncher.zip`, made
-by the release workflow (`scripts/longshot_builder.py recomplauncher`) from the platform's full file, which it holds byte
+by the release workflow (`longshot-builder dev release recomplauncher`, a builder its publish job builds from the checkout) from the platform's full file, which it holds byte
 for byte: `SHA256SUMS` names both, so the program is the one the Longshot Launcher checks. RecompLauncher only finds
 releases on GitHub, so a player adds the zip to it by hand.
 
@@ -426,7 +426,8 @@ What a repository needs before its first release (the organization's secret is s
 |---|---|
 | `python -I ../Tooling/scripts/release.py` | versions (`next`, `check-tag`, `nightly-name`), notes, sums and signatures (`sums`, `sign`, `verify`, `keygen`), publishing (`publish`, `prune`, `released-as`, `channels`); `--help` lists all |
 | `longshot-builder dev tools` | `tools.lock`: `check`, `install`, `add`, `missing`, `publish`, `make` (`cargo run --release -p longshot-builder -- dev tools ...`; `mise run tools` installs this system's into the checkout) |
-| `python -I scripts/longshot_builder.py` | `longshot-builder` per platform with the pinned Rust (`build`), its pack (`sources`, `unpack`, `check`), the pinned llvm-mingw, the earlier releases' files (`fetch-bases`), the deltas and the manifest (`deltas`) |
+| `python -I scripts/longshot_builder.py` | what must run before there is a builder: `longshot-builder` per platform with the pinned Rust (`build`), its headers checked (`check`), the pinned llvm-mingw that links the Windows one (`llvm-mingw`) |
+| `longshot-builder dev release` | the release's packaging, by a builder already built: the pack it carries (`sources`, `unpack`: build-driver's `sources.rs` writes and reads it), a player's build's dry run (`dry-run`), the earlier releases' files (`fetch-bases`), the deltas and the manifest (`deltas`; `files`: the stamps, `fetch-bases` and `deltas` together), RecompLauncher's zip (`recomplauncher`); `dev release --help` |
 | `scripts/linux/deps.sh`, `docker.sh` | `deps.sh tools` makes the Linux tools from their pins, `docker.sh tools` in an Ubuntu 22.04 container |
 | `scripts/windows/deps.sh` | the Windows tools, made on Linux |
 | [cliff.toml](../../../cliff.toml) | git-cliff's settings for the release notes |

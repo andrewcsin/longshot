@@ -357,7 +357,8 @@ recompiler, sirit, Dear ImGui, ReShade's FX compiler and zbic's zstd. `cargo run
 ## What a release carries
 
 A release's `longshot-builder` (`longshot-builder-<v>-linux-x64`, `longshot-builder-<v>-windows-x64.exe`) carries, packed
-inside it (`builder/crates/build-driver/src/sources.rs`; `scripts/longshot_builder.py sources` makes the pack):
+inside it (`builder/crates/build-driver/src/sources.rs`, the pack's one writer and reader; `longshot-builder dev release
+sources` makes the pack):
 
 - **the tree** it builds from: `host/`, `gpu/`, the `third_party/` and `assets/` the build reads, the release's name
   (`VERSION`), the prebuilt third-party objects (`third_party_objects/`), RenHDrum's library;

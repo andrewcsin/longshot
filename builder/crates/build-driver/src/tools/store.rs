@@ -1,5 +1,6 @@
 //! Longshot's store, the server's generic package registry (docs/dev/reference/releases.md, "tools.lock"): a tool's
-//! archive downloaded, asked after and uploaded, with curl (as the builder's other downloads: crate::runtimes).
+//! archive downloaded, asked after and uploaded, with curl (as the builder's other downloads: crate::runtimes). Also the
+//! server's release API, read the same way ([`json`], [`download_checked`]: `longshot-builder dev release fetch-bases`).
 //! Anyone downloads with no account; an upload takes a token with write access to the organization's packages
 //! (`RELEASE_TOKEN`), and goes to `FORGEJO_UPLOAD_API` (`<server>/api/v1`, past Cloudflare's 100 MB limit) when set.
 
@@ -23,6 +24,54 @@ pub fn download(url: &str, to: &Path, most: u64) -> Result<(), String> {
         .status()
         .map_err(|e| format!("curl did not start: {e}"))?;
     if s.success() { Ok(()) } else { Err(format!("{url}: curl failed ({s})")) }
+}
+
+/// `url`'s JSON (anonymous, https only), asked again up to three times in all, 10 s then 20 s apart, when the answer
+/// fails or is not JSON; the last try's error.
+pub fn json(url: &str) -> Result<serde_json::Value, String> {
+    let mut last = String::new();
+    for n in 0..3u64 {
+        if n > 0 {
+            std::thread::sleep(std::time::Duration::from_secs(10 * n));
+        }
+        let out = Command::new(curl()?)
+            .args(["-q", "--globoff", "--proto", "=https", "--proto-redir", "=https", "-fsSL", "--max-time", "120"])
+            .args(["-A", "longshot-tools", "-H", "Accept: application/json"])
+            .arg(url)
+            .output();
+        last = match out {
+            Ok(o) if o.status.success() => match serde_json::from_slice(&o.stdout) {
+                Ok(v) => return Ok(v),
+                Err(e) => format!("{url}: not JSON ({e})"),
+            },
+            Ok(o) => format!("{url}: curl failed ({})", o.status),
+            Err(e) => format!("curl did not start: {e}"),
+        };
+    }
+    Err(last)
+}
+
+/// `url` into `to` (through `to.part`, removed whatever happens), checked to be `size` bytes with this SHA-256; nothing
+/// downloaded when `to` has those bytes already.
+pub fn download_checked(url: &str, to: &Path, sha256: &str, size: u64) -> Result<(), String> {
+    if super::archive::sha256_file(to).is_ok_and(|(sha, n)| sha == sha256 && n == size) {
+        return Ok(());
+    }
+    if let Some(parent) = to.parent() {
+        std::fs::create_dir_all(parent).map_err(|e| format!("{}: {e}", parent.display()))?;
+    }
+    let mut part = to.as_os_str().to_owned();
+    part.push(".part");
+    let part = PathBuf::from(part);
+    let got = download(url, &part, size).and_then(|()| super::archive::sha256_file(&part)).and_then(|(sha, n)| {
+        if sha == sha256 && n == size {
+            std::fs::rename(&part, to).map_err(|e| format!("{}: {e}", to.display()))
+        } else {
+            Err(format!("{url}: {n} bytes, SHA-256 {sha}; {size} bytes, {sha256} wanted"))
+        }
+    });
+    let _ = std::fs::remove_file(&part);
+    got
 }
 
 /// Whether a tool's copy is in the store: `(there, size, sha256)` from the package API's list of its version's files

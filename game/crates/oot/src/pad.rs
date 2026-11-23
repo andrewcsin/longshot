@@ -140,62 +140,10 @@ pub fn pointer_hold(on: bool) {
 }
 
 /// The Windows virtual key of a key's name as a keybind gives it (`"F6"`, `"A"`, `"Num1"`, `"Space"`), `None` for a
-/// name that is none (`game_pad_key_vk`).
+/// name that is none (`game_pad_key_vk`): the host's table, [`host_sys::input::key_vk`], which its key reads use too.
 #[must_use]
 pub fn key_vk(name: &str) -> Option<u32> {
-    const NAMED: [(&str, u32); 33] = [
-        ("Backspace", 0x08),
-        ("Tab", 0x09),
-        ("Enter", 0x0D),
-        ("Shift", 0x10),
-        ("Ctrl", 0x11),
-        ("Alt", 0x12),
-        ("Space", 0x20),
-        ("PageUp", 0x21),
-        ("PageDown", 0x22),
-        ("End", 0x23),
-        ("Home", 0x24),
-        ("Left", 0x25),
-        ("Up", 0x26),
-        ("Right", 0x27),
-        ("Down", 0x28),
-        ("Delete", 0x2E),
-        ("Num*", 0x6A),
-        ("Num+", 0x6B),
-        ("Num-", 0x6D),
-        ("Num.", 0x6E),
-        ("Num/", 0x6F),
-        ("LShift", 0xA0),
-        ("RShift", 0xA1),
-        ("LCtrl", 0xA2),
-        ("RCtrl", 0xA3),
-        ("LAlt", 0xA4),
-        ("RAlt", 0xA5),
-        (";", 0xBA),
-        ("=", 0xBB),
-        (",", 0xBC),
-        ("-", 0xBD),
-        (".", 0xBE),
-        ("/", 0xBF),
-    ];
-    let b = name.as_bytes();
-    match b {
-        [] => None,
-        // (a letter or a digit: its own code)
-        [c] if c.is_ascii_uppercase() || c.is_ascii_digit() => Some(u32::from(*c)),
-        // (F1 to F24)
-        [b'F', d @ b'1'..=b'9', rest @ ..] => {
-            let n = match rest {
-                [] => u32::from(d - b'0'),
-                [e @ b'0'..=b'9'] => u32::from(d - b'0') * 10 + u32::from(e - b'0'),
-                _ => return None,
-            };
-            (1..=24).contains(&n).then_some(0x6F + n)
-        }
-        // (Num0 to Num9)
-        [b'N', b'u', b'm', d @ b'0'..=b'9'] => Some(0x60 + u32::from(d - b'0')),
-        _ => NAMED.iter().find(|(n, _)| *n == name).map(|&(_, vk)| vk),
-    }
+    host_sys::input::key_vk(name)
 }
 
 #[cfg(test)]

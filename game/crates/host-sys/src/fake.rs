@@ -13,7 +13,7 @@ use std::rc::Rc;
 
 use crate::Ctx;
 use crate::call::CallResult;
-use crate::ffi::GameHostPad;
+use crate::input::Pad;
 use crate::log::Level;
 
 /// A function of the fake game: its arguments in, its x0 (and s0, s1) out.
@@ -32,6 +32,8 @@ struct Host {
     functions: HashMap<u64, FakeFn>,
     callee: u64,
     own_sp: Option<u64>,
+    own_ctx: Option<Box<Ctx>>,
+    wakes: Vec<(u64, bool)>,
     locations: Vec<(String, u64)>,
     sys_next: u64,
     sys_fail: bool,
@@ -45,13 +47,13 @@ struct Host {
     mouse: MouseState,
     control_on: bool,
     ab: HashMap<String, i32>,
-    dirs: HashMap<i32, PathBuf>,
+    dirs: HashMap<crate::paths::Dir, PathBuf>,
     switches: HashMap<String, String>,
     renderer_options: HashMap<i32, i32>,
     options_changed: u32,
     taps: Vec<String>,
-    pad: Option<GameHostPad>,
-    published: Option<(Option<GameHostPad>, u32)>,
+    pad: Option<Pad>,
+    published: Option<(Option<Pad>, u32)>,
     keys: HashMap<String, bool>,
     input_taken: bool,
     romfs: BTreeMap<String, Vec<u8>>,
@@ -177,13 +179,48 @@ pub(crate) fn run(ctx: *mut Ctx, addr: u64) -> bool {
 }
 
 /// Makes the test's thread a guest thread whose own context has this stack pointer (`None`: no guest thread), for
-/// `call::own_thread_sp`.
+/// `call::own_thread_sp` and `call::current_ctx` (the context lives until the next `reset` or `set_own_sp`).
 pub fn set_own_sp(sp: Option<u64>) {
-    with(|h| h.own_sp = sp);
+    with(|h| {
+        h.own_sp = sp;
+        h.own_ctx = sp.map(|sp| {
+            let mut c = Box::new(Ctx::zeroed());
+            c.x[31] = sp;
+            c
+        });
+    });
 }
 
 pub(crate) fn own_sp() -> Option<u64> {
     with(|h| h.own_sp)
+}
+
+/// The test thread's own context, as `hos_ctx` gives it: null unless [`set_own_sp`] made the thread a guest thread.
+pub(crate) fn own_ctx() -> *mut Ctx {
+    with(|h| h.own_ctx.as_mut().map_or(core::ptr::null_mut(), |c| core::ptr::from_mut(&mut **c)))
+}
+
+/// The stand-in's wait on a guest word: no other thread wakes it, so `true` (as a wake) when the word does not hold
+/// `expected` already, else `false` (as a time run out). An unmapped word is no word: `false`.
+pub(crate) fn wait32(addr: u64, expected: u32, ms: Option<u32>) -> bool {
+    let _ = ms;
+    if addr % 4 != 0 {
+        return false;
+    }
+    let Some(p) = range(addr, 4) else { return false };
+    // SAFETY: range checked 4 bytes of this thread's regions; read unaligned, as a test may map at any address.
+    let now = unsafe { core::ptr::read_unaligned(p.as_ptr().cast::<u32>()) };
+    now != expected
+}
+
+pub(crate) fn wake32(addr: u64, all: bool) {
+    with(|h| h.wakes.push((addr, all)));
+}
+
+/// The wakes on guest words the code under test asked for, (address, all), oldest first.
+#[must_use]
+pub fn wakes() -> Vec<(u64, bool)> {
+    with(|h| h.wakes.clone())
 }
 
 /// Sets the build's named locations, as the lift's table would give them.
@@ -447,14 +484,14 @@ pub(crate) fn build_id() -> String {
     with(|h| h.build_id.clone())
 }
 
-/// Gives a folder of the game's (by [`crate::ffi::dir`]'s number).
-pub fn set_dir(which: i32, path: &Path) {
+/// Gives a folder of the game's.
+pub fn set_dir(which: crate::paths::Dir, path: &Path) {
     with(|h| {
         h.dirs.insert(which, path.to_owned());
     });
 }
 
-pub(crate) fn dir(which: i32) -> Option<PathBuf> {
+pub(crate) fn dir(which: crate::paths::Dir) -> Option<PathBuf> {
     with(|h| h.dirs.get(&which).cloned())
 }
 
@@ -501,21 +538,21 @@ pub fn taps() -> Vec<String> {
 }
 
 /// Sets the controller as the game last read it.
-pub fn set_pad(pad: Option<GameHostPad>) {
+pub fn set_pad(pad: Option<Pad>) {
     with(|h| h.pad = pad);
 }
 
-pub(crate) fn pad() -> Option<GameHostPad> {
+pub(crate) fn pad() -> Option<Pad> {
     with(|h| h.pad)
 }
 
-pub(crate) fn pad_publish(pad: Option<GameHostPad>, consume: u32) {
+pub(crate) fn pad_publish(pad: Option<Pad>, consume: u32) {
     with(|h| h.published = Some((pad, consume)));
 }
 
 /// What the code under test last published for the game to read.
 #[must_use]
-pub fn published_pad() -> Option<(Option<GameHostPad>, u32)> {
+pub fn published_pad() -> Option<(Option<Pad>, u32)> {
     with(|h| h.published)
 }
 
@@ -645,6 +682,39 @@ mod tests {
         assert_eq!(crate::mouse::wheel_take(), 0);
         crate::input::drag(1, -2, true);
         assert_eq!(input_events(), [InputEvent::Drag(1, -2, true)]);
+    }
+
+    #[test]
+    fn a_guest_thread_has_its_own_context() {
+        reset();
+        assert!(crate::call::current_ctx().is_null(), "no guest thread");
+        set_own_sp(Some(0x7000));
+        let c = crate::call::current_ctx();
+        assert!(!c.is_null());
+        // SAFETY: the stand-in's own context, alive until the next reset; nothing else borrows it.
+        assert_eq!(unsafe { (*c).x[31] }, 0x7000);
+        assert_eq!(crate::call::own_thread_sp(), Some(0x7000));
+    }
+
+    #[test]
+    fn a_wait_on_a_guest_word_ends_when_it_moved_and_wakes_are_noted() {
+        reset();
+        map(0x1000_0000, 16);
+        write_u32(0x1000_0004, 3);
+        assert!(crate::mem::wait32(0x1000_0004, 2, Some(1)), "the word holds 3, not 2: at once");
+        assert!(!crate::mem::wait32(0x1000_0004, 3, Some(1)), "still 3: the time runs out");
+        assert!(!crate::mem::wait32(0x1000_0006, 0, None), "not aligned: no word");
+        crate::mem::wake32(0x1000_0004, true);
+        assert_eq!(wakes(), [(0x1000_0004, true)]);
+    }
+
+    #[test]
+    fn key_names_are_the_keybind_rows() {
+        use crate::input::key_vk;
+        assert_eq!(key_vk("PageUp"), Some(0x21));
+        assert_eq!(key_vk("Page Up"), None, "no such name");
+        assert_eq!(key_vk("\\"), Some(0xDC));
+        assert_eq!(key_vk("Num0"), Some(0x60));
     }
 
     #[test]

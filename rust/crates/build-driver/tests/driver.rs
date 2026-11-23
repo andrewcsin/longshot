@@ -264,4 +264,25 @@ fn a_build_into_the_dump_or_with_its_work_folder_in_it_is_refused_before_anythin
         assert_eq!(std::fs::read(dump.join(f)).unwrap(), b"the player's", "{f}");
     }
     assert!(!game.romfs_done.load(Ordering::SeqCst));
+    assert_eq!(build_core::fsx::files_under(&dump).unwrap().len(), 2, "nothing written into the dump");
+}
+
+#[test]
+fn a_second_build_into_the_same_game_folder_from_another_work_folder_is_refused() {
+    let d = scratch("game-lock");
+    let root = tree(&d);
+    let game = FakeGame { romfs_done: AtomicBool::new(false) };
+    let compile = FakeCompile { fail: AtomicBool::new(false) };
+    let lift = build_driver::stages::LiftStage;
+    let st = Stages { game: &game, lift: &lift, compile: &compile, assets: &PendingAssets };
+    let out = d.join("Longshot");
+    let held = build_core::lock::GameLock::take(&out).unwrap(); // (the other build, in its own work folder)
+    let mut o = BuildOptions::new(GameSource::Nup(d.join("game.nup")), &out);
+    (o.root, o.work, o.store, o.prepare_shaders) = (Some(root), Some(d.join("work2")), Some(d.join("store")), false);
+    let p = Places::of(&o).unwrap();
+    let e = build::build(&o, &p, &st, &Reporter::to(Format::Json, Box::new(Buf::default()))).unwrap_err();
+    assert!(matches!(e, Error::Player { code: "game_folder_busy", .. }), "{e}");
+    let e = build::index_only(&o.game, &out, &st, &Reporter::to(Format::Json, Box::new(Buf::default()))).unwrap_err();
+    assert!(matches!(e, Error::Player { code: "game_folder_busy", .. }), "{e}");
+    drop(held);
 }

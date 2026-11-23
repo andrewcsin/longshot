@@ -254,14 +254,16 @@ impl Clock {
 pub fn build(o: &BuildOptions, p: &Places, st: &Stages, r: &Reporter) -> Result<Built> {
     let mut clock = Clock::new();
     build_core::stay_awake(); // (a build is the best part of an hour, and sleep stopped it)
-    std::fs::create_dir_all(&p.work.dir).at(&p.work.dir)?;
-    let _lock = build_core::lock::WorkLock::take(&p.work.dir)?;
+    // (before anything is made: a refused place gets no folder and no lock file)
     folder::check_places(
         &p.out,
         &p.work.dir,
         &[("work folder", &p.work.dir), ("store", &p.stores.root), ("tools folder", &p.root)],
         &o.game,
     )?;
+    std::fs::create_dir_all(&p.work.dir).at(&p.work.dir)?;
+    let _lock = build_core::lock::WorkLock::take(&p.work.dir)?;
+    let _game_lock = build_core::lock::GameLock::take(&p.out)?;
     let language = language(o, &p.out)?;
     disk_warnings(st, p, r);
     st.game.check_writable(&p.out)?;
@@ -523,8 +525,9 @@ pub fn read_only(
     st: &Stages,
     r: &Reporter,
 ) -> Result<()> {
-    let _lock = build_core::lock::WorkLock::take(&work.dir)?;
     folder::check_places(out, &work.dir, &[("work folder", &work.dir)], game)?;
+    let _lock = build_core::lock::WorkLock::take(&work.dir)?;
+    let _game_lock = build_core::lock::GameLock::take(out)?;
     r.stage(Stage::Read, "Reading your game files");
     std::fs::create_dir_all(out).at(out)?;
     st.game.read_exefs(game, &work.exefs, out, r)?;
@@ -537,6 +540,7 @@ pub fn read_only(
 /// The romfs's index alone, into the game folder `out`.
 pub fn index_only(game: &GameSource, out: &Path, st: &Stages, r: &Reporter) -> Result<()> {
     folder::check_places(out, out, &[], game)?;
+    let _game_lock = build_core::lock::GameLock::take(out)?;
     r.stage(Stage::Read, "Indexing the game's romfs");
     std::fs::create_dir_all(out).at(out)?;
     let placed = st.game.romfs(game, out, r)?;

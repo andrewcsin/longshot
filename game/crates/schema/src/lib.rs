@@ -11,6 +11,7 @@
 //!   lines, which name `game/tools/schema-gen` and `game/modapi/schema/`);
 //! - [`system_mods`] reads the script system mods' folders and hashes them as `nx2/system_mods.py` did.
 
+pub mod emit;
 pub mod error;
 pub mod model;
 pub mod paths;

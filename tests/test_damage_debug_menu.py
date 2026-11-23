@@ -1,6 +1,8 @@
 """Damage taken belongs beside Heart protection in Debug's Player group, not Developer.
 
-Compile the real Debug rows, visibility, group order and keyboard traversal without a GPU.
+Compile the real Debug rows, visibility, group order and keyboard traversal without a GPU. Damage taken is the damage
+system mod's setting (game/mods/damage): the row (gpu/vk/menu/debug_tools.cpp) shows its value, kept in the module's own int
+(menu_damage_taken_row), which the panel finds the row by; what the game does with it while the tools are off is the mod's.
 """
 import argparse
 from pathlib import Path
@@ -65,6 +67,8 @@ def main():
     source = '#include <atomic>\n#include <cassert>\n#include <cstring>\n#include <iterator>\n#include <vector>\n'
     source += menu_model_prelude(ROOT)
     source += block(header, "struct Options {") + ';\nOptions opts;\n'
+    # (Damage taken's value: gpu/vk/menu/debug_tools.cpp's own int, the damage mod's setting as the row shows it)
+    source += 'int damage_taken = 1;\nconst int* menu_damage_taken_row() { return &damage_taken; }\n'
     source += block(menu, "enum MenuTab {") + ';\n'
     source += block(menu, "struct Row {") + ';\n'
     for name in ("tx_onoff", "tx_damage_taken"):
@@ -89,8 +93,7 @@ def main():
 bool cheats_env = false;
 bool quick_debug = false;
 '''
-    for name in ("bool cheats_on(", "bool row_shown(", "int tab_row_count(", "int tab_row_to_global(",
-                 "int menu_damage_taken("):
+    for name in ("bool cheats_on(", "bool row_shown(", "int tab_row_count(", "int tab_row_to_global("):
         source += block(menu, name) + '\n'
     source += re.search(r"std::atomic<bool> transition_autosave_enabled\{[^}]+\};", menu).group() + '\n'
     for name in ("void sync_transition_autosave(", "int menu_transition_autosave("):
@@ -110,6 +113,7 @@ struct {
     Hit at(float, float) const { return hit; }
 } hits;
 void save() { ++saves; }
+void menu_game_set(const char*, int) {}   // (the game side's: the cheats mod's Debug tools setting)
 void warning_input() {
 ''' + warning + '''
 }
@@ -145,7 +149,7 @@ int main() {
     for (int env = 0; env < 2; ++env) for (int enabled = 0; enabled < 2; ++enabled) {
         cheats_env = env;
         opts.debug_tools = enabled;
-        opts.damage_taken = 3;
+        damage_taken = 3;
         for (int autosave = 0; autosave < 2; ++autosave) {
             opts.transition_autosave = autosave;
             sync_transition_autosave();
@@ -165,7 +169,7 @@ int main() {
             assert(debug_step(order[i], 1) == order[i + 1]);
             assert(debug_step(order[i + 1], -1) == order[i]);
             if (i == 3) {
-                assert(row.value == &opts.damage_taken && row.cheat == -1);
+                assert(row.value == &damage_taken && row.cheat == -1);
                 assert(row.lo == 0 && row.hi == 3 && row.step == 1);
                 assert(!row.restart && row.preset_exempt);
                 assert(!std::strcmp(row.text(1), "Normal"));
@@ -174,8 +178,7 @@ int main() {
         }
         assert(debug_step(order[n - 1], 1) == order[0]);
         assert(debug_step(order[0], -1) == order[n - 1]);
-        assert(opts.damage_taken == 3); // Hiding the tools must not reset the saved option.
-        assert(menu_damage_taken() == (env || enabled ? 3 : 1)); // Hidden means Normal for the host.
+        assert(damage_taken == 3); // Hiding the tools must not reset the setting.
     }
     assert(kDebugGroups == 3 && kDebugTools == 11);
     assert(!std::strcmp(debug_groups[0].title, "Player"));

@@ -46,7 +46,14 @@ struct Layers { int aspect = 0, level = 0, first = 0, count = 0; };
 struct VkImageBlit { Layers srcSubresource, dstSubresource; Offset srcOffsets[2], dstOffsets[2]; };
 struct Extent { uint32_t width = 0, height = 0, depth = 0; };
 struct VkImageCopy { Layers srcSubresource; Offset srcOffset; Layers dstSubresource; Offset dstOffset; Extent extent; };
+// (crt_filter: the CRT system mod's pass as the renderer reads it, menu_game_passes, set here as the test's own)
 struct { int upscale = 0, sharpness = 0, framegen = 0, crt_filter = 0; } opts;
+struct GamePasses { int crt_filter = 0, crt_lines = 0, colour_vision = 0; };
+GamePasses menu_game_passes() {
+    GamePasses p;
+    p.crt_filter = opts.crt_filter;
+    return p;
+}
 struct SpyMutex {
     bool held = false;
     void lock() { CHECK(!held); held = true; }

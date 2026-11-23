@@ -52,6 +52,10 @@ class MenuI18nTests(unittest.TestCase):
     def setUp(self):
         self.tables, self.langs = tables()
         self.menu = set(c_strings(menu_sources()))   # (vk_menu.cpp's texts and its modules', gpu/vk/menu/: #1633)
+        # (the system mods' settings, which the menu draws from the game side (gpu/vk/menu/game_rows.cpp) and translates as
+        # its own: their labels, help, choices and hints, as game/mods/*/src writes them, a Rust string's line breaks joined)
+        for path in sorted((ROOT / "game" / "mods").glob("*/src/*.rs")):
+            self.menu.update(c_strings(re.sub(r"\\\n\s*", "", path.read_text(encoding="utf-8"))))
         runtime = set()
         for name in ("fx_runtime.cpp", "fx_preset.cpp"):
             runtime.update(c_strings((VK / "reshade" / name).read_text(encoding="utf-8")))

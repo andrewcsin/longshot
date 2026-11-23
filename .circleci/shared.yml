@@ -219,6 +219,63 @@ commands:
                 git-branch: << pipeline.git.branch >>
                 key: v1-llvm-mingw-{{ checksum "/tmp/llvm-mingw-name" }}
                 paths: ~/llvm
+  longshot-build:
+    # (rust/'s longshot-build with scripts/renhdrum.py's pinned Rust and rust/Cargo.lock's crates, each checked by its
+    # SHA-256, as build-linux.yml and build-windows.yml build it; the downloads cached, never the build)
+    parameters:
+      target: {type: enum, enum: [linux, windows], default: linux}
+      profile: {type: enum, enum: [dist, release], default: release}
+      out: {type: string}
+      cache: {type: boolean, default: true}
+    steps:
+      - when:
+          condition: << parameters.cache >>
+          steps:
+            - restore_cache:
+                keys:
+                  - v1-longshot-build-rust-{{ checksum "scripts/renhdrum.py" }}-{{ checksum "rust/Cargo.lock" }}
+      - run:
+          name: longshot-build (<< parameters.target >>, << parameters.profile >>)
+          no_output_timeout: 30m
+          command: |
+            set -euo pipefail
+            if [ -d "$HOME/longshot-build-rust-cache" ]; then   # (the restored downloads: checked by their SHA-256 when used)
+              mkdir -p "$HOME/longshot-build-rust" && cp -an "$HOME/longshot-build-rust-cache/." "$HOME/longshot-build-rust/"
+            fi
+            args=(--target << parameters.target >> --profile << parameters.profile >> --cache "$HOME/longshot-build-rust"
+                  --out "<< parameters.out >>" --jobs "$(nproc)")
+            if [ "<< parameters.target >>" = windows ]; then args+=(--llvm-mingw "$LLVM_MINGW"); fi
+            python3 -I scripts/longshot_build.py build "${args[@]}"
+      - when:
+          condition: << parameters.cache >>
+          steps:
+            - run:
+                name: The pinned Rust's downloads alone, for the cache
+                command: |
+                  mkdir -p "$HOME/longshot-build-rust-cache"
+                  cp -al "$HOME"/longshot-build-rust/*.tar.xz "$HOME/longshot-build-rust/crates" \
+                    "$HOME/longshot-build-rust-cache/" 2>/dev/null || true
+            - mb/save-cache-main:
+                fork-pr: << pipeline.parameters.fork_pr >>
+                git-branch: << pipeline.git.branch >>
+                key: v1-longshot-build-rust-{{ checksum "scripts/renhdrum.py" }}-{{ checksum "rust/Cargo.lock" }}
+                paths: ~/longshot-build-rust-cache
+  rustup:
+    parameters:
+      components: {type: string, default: ""}
+    steps:
+      - run:
+          name: Rust 1.99.1 (rustup)
+          command: |
+            set -euo pipefail
+            command -v rustup > /dev/null || {
+              curl -fsSL --proto '=https' https://sh.rustup.rs | sh -s -- -y --profile minimal --default-toolchain none
+              echo 'export PATH="$HOME/.cargo/bin:$PATH"' >> "$BASH_ENV"
+              export PATH="$HOME/.cargo/bin:$PATH"
+            }
+            comps="<< parameters.components >>"
+            rustup toolchain install 1.99.1 --profile minimal ${comps:+--component "$comps"}
+            rustup default 1.99.1
   fetch-release-history:
     steps:
       - run:
@@ -350,15 +407,15 @@ jobs:
       - test-deps-linux
       - restore_cache:
           keys:
-            - v1-pip-{{ checksum "requirements.txt" }}-{{ checksum "nx2/prompt_requirements.txt" }}
+            - v2-pip-{{ checksum ".circleci/shared.yml" }}
       - restore_cache:
           keys:
-            - v1-ccache-{{ arch }}-{{ checksum "requirements.txt" }}
-            - v1-ccache-{{ arch }}-
+            - v2-ccache-{{ arch }}-{{ .Revision }}
+            - v2-ccache-{{ arch }}-
       - mb/save-cache-main:
           fork-pr: << pipeline.parameters.fork_pr >>
           git-branch: << pipeline.git.branch >>
-          key: v1-pip-{{ checksum "requirements.txt" }}-{{ checksum "nx2/prompt_requirements.txt" }}
+          key: v2-pip-{{ checksum ".circleci/shared.yml" }}
           paths: ~/.cache/pip
       - run:
           name: Game-free checks (Smarter Testing, static split)
@@ -373,7 +430,7 @@ jobs:
       - mb/save-cache-main:
           fork-pr: << pipeline.parameters.fork_pr >>
           git-branch: << pipeline.git.branch >>
-          key: v1-ccache-{{ arch }}-{{ checksum "requirements.txt" }}
+          key: v2-ccache-{{ arch }}-{{ .Revision }}
           paths: ~/ccache
 
   fork-test-linux:
@@ -387,11 +444,10 @@ jobs:
       - test-deps-linux
       - restore_cache:
           keys:
-            - v1-pip-{{ checksum "requirements.txt" }}-{{ checksum "nx2/prompt_requirements.txt" }}
+            - v2-pip-{{ checksum ".circleci/shared.yml" }}
       - restore_cache:
           keys:
-            - v1-ccache-{{ arch }}-{{ checksum "requirements.txt" }}
-            - v1-ccache-{{ arch }}-
+            - v2-ccache-{{ arch }}-
       - run:
           name: Game-free checks (fork, Smarter Testing)
           no_output_timeout: 30m
@@ -411,10 +467,7 @@ jobs:
           fork-sha: "<< pipeline.parameters.fork_sha >>"
           repo-url: "https://git.magicbean.dev/<< pipeline.git.repo_owner >>/<< pipeline.git.repo_name >>.git"
       - run:
-          name: Python for --cli delivery
-          command: apt-get update -qq && apt-get install -y --no-install-recommends python3
-      - run:
-          name: Windows Builder compile and --cli delivery
+          name: Windows Builder compile and --cli delivery (a stand-in longshot-build as the child)
           no_output_timeout: 25m
           command: |
             set -euo pipefail
@@ -423,7 +476,73 @@ jobs:
             dotnet restore tests/builder_cli/BuilderCliTests.csproj --configfile tests/builder_cli/NuGet.Config \
               -p:EnableWindowsTargeting=true
             dotnet run --project tests/builder_cli/BuilderCliTests.csproj --configuration Release --no-restore \
-              -p:EnableWindowsTargeting=true -- "$(command -v python3)"
+              -p:EnableWindowsTargeting=true
+
+  rust:
+    # (.forgejo/workflows/ci.yml rust: rustfmt's check, clippy with warnings as errors, cargo test)
+    executor: ubuntu2404-large
+    steps:
+      - mb/get-source:
+          fork-pr: << pipeline.parameters.fork_pr >>
+          fork-sha: "<< pipeline.parameters.fork_sha >>"
+          repo-url: "https://git.magicbean.dev/<< pipeline.git.repo_owner >>/<< pipeline.git.repo_name >>.git"
+      - run:
+          name: Base packages
+          command: |
+            set -euo pipefail
+            export DEBIAN_FRONTEND=noninteractive
+            apt-get update -qq
+            apt-get install -y --no-install-recommends ca-certificates curl git build-essential python3
+      - rustup:
+          components: rustfmt,clippy
+      - restore_cache:
+          keys:
+            - v1-rust-{{ checksum "rust/Cargo.lock" }}-{{ .Revision }}
+            - v1-rust-{{ checksum "rust/Cargo.lock" }}-
+      - run:
+          name: rustfmt
+          working_directory: rust
+          command: cargo fmt --all --check
+      - run:
+          name: clippy
+          working_directory: rust
+          no_output_timeout: 20m
+          command: cargo clippy --workspace --all-targets --locked -- -D warnings
+      - run:
+          name: cargo test
+          working_directory: rust
+          no_output_timeout: 30m
+          command: cargo test --workspace --locked
+      - mb/save-cache-main:
+          fork-pr: << pipeline.parameters.fork_pr >>
+          git-branch: << pipeline.git.branch >>
+          key: v1-rust-{{ checksum "rust/Cargo.lock" }}-{{ .Revision }}
+          paths: rust/target
+
+  host-windows:
+    # (.forgejo/workflows/ci.yml host-windows: every host unit build-compile plans for a Windows game, compiled
+    # -fsyntax-only with llvm-mingw against a synthetic gen/rt: scripts/check_host_compile.py)
+    executor: py312-large
+    steps:
+      - mb/get-source:
+          fork-pr: << pipeline.parameters.fork_pr >>
+          fork-sha: "<< pipeline.parameters.fork_sha >>"
+          repo-url: "https://git.magicbean.dev/<< pipeline.git.repo_owner >>/<< pipeline.git.repo_name >>.git"
+      - llvm-mingw
+      - run:
+          name: tools.lock's cpm (the headers, FFmpeg and dav1d a player's Windows build compiles with)
+          command: python3 -I scripts/tools.py install /tmp/win-tools --system windows-x64 --only cpm --cache /tmp/tools-cache
+      - rustup
+      - run:
+          name: The host's C, for Windows
+          no_output_timeout: 20m
+          environment:
+            RX_TARGET: windows
+            RX_MARCH: x86-64-v3
+          command: |
+            set -euo pipefail
+            LONGSHOT_MINGW="$LLVM_MINGW" RX_CPM=/tmp/win-tools/LongshotBuilder/tools/cpm \
+              python3 -I scripts/check_host_compile.py --work /tmp/host-windows --jobs "$(nproc)"
 
   spirv-fixtures:
     executor: ubuntu2404
@@ -491,21 +610,18 @@ jobs:
       - run:
           name: Trust checkout
           command: git config --global --add safe.directory "$PWD"
-      - unless:
-          condition: pipeline.parameters.release_dry_run == true or (pipeline.git.tag or "") != ""
-          steps:
-            - restore_cache:
-                keys:
-                  - v1-linux-deps-{{ checksum "scripts/linux/deps.sh" }}-{{ checksum "requirements.txt" }}
+      - restore_cache:
+          keys:
+            - v2-linux-deps-downloads-{{ checksum "scripts/linux/deps.sh" }}
       - run:
-          name: scripts/linux/deps.sh
+          name: scripts/linux/deps.sh (the AppImage packer)
           no_output_timeout: 45m
           command: scripts/linux/deps.sh
       - mb/save-cache-main:
           fork-pr: << pipeline.parameters.fork_pr >>
           git-branch: << pipeline.git.branch >>
-          key: v1-linux-deps-{{ checksum "scripts/linux/deps.sh" }}-{{ checksum "requirements.txt" }}
-          paths: build-linux/deps
+          key: v2-linux-deps-downloads-{{ checksum "scripts/linux/deps.sh" }}
+          paths: build-linux/deps/downloads
       - restore_cache:
           keys:
             - v1-linux-tools-{{ checksum "tools.lock" }}
@@ -517,43 +633,48 @@ jobs:
           git-branch: << pipeline.git.branch >>
           key: v1-linux-tools-{{ checksum "tools.lock" }}
           paths: build-linux/tools
+      - longshot-build:
+          target: linux
+          profile: dist
+          out: /tmp/longshot-build
       - run:
           name: AppImage
           no_output_timeout: 40m
-          command: scripts/linux/appimage.sh
+          command: LONGSHOT_BUILD_BIN=/tmp/longshot-build scripts/linux/appimage.sh
+      - restore_cache:
+          keys:
+            - v1-linux-vk-store-{{ checksum "tools.lock" }}-{{ .Revision }}
+            - v1-linux-vk-store-{{ checksum "tools.lock" }}-
       - run:
           name: longshot_vk.so (build check)
           no_output_timeout: 30m
           command: |
             set -euo pipefail
-            VKW="$PWD/build-linux/vk-work"
-            mkdir -p "$VKW"
-            rm -f "$VKW/sa/build/longshot_vk.so"
-            VK_PGO=
-            if [ -f work/longshot_vk.profdata ]; then
-              VK_PGO="$PWD/work/longshot_vk.profdata"
-            elif [ -f assets/profiles/longshot_vk.profdata.xz ]; then
-              xz -dc assets/profiles/longshot_vk.profdata.xz > "$VKW/longshot_vk.shipped.profdata"
-              VK_PGO="$VKW/longshot_vk.shipped.profdata"
-            fi
-            echo "VK_PGO=$VK_PGO" >> "$BASH_ENV"
-            D="$PWD/build-linux/deps" T="$PWD/build-linux/tools"
-            OOT_WORK="$VKW" EMSDK="$T/usr/lib/longshot/emsdk" RX_CPM="$T/usr/share/longshot/cpm" RX_MARCH=x86-64-v3 \
-              RX_VK_ONLY=1 RX_RELEASE=1 RX_VK_PGO="$VK_PGO" "$D/python/bin/python3" -I nx2/build.py --standalone --jobs "$(nproc)"
-            test -f "$VKW/sa/build/longshot_vk.so"
+            T="$PWD/build-linux/tools"
+            rm -rf build-linux/vk-work
+            EMSDK="$T/usr/lib/longshot/emsdk" RX_CPM="$T/usr/share/longshot/cpm" LONGSHOT_SYSROOT="$T/usr/lib/longshot/sysroot" \
+              RX_MARCH=x86-64-v3 RX_RELEASE=1 \
+              /tmp/longshot-build compile --only renderer --work build-linux/vk-work --root "$PWD" --store build-linux/vk-store --jobs "$(nproc)"
+            test -f build-linux/vk-work/build/longshot_vk.so
       - run:
           name: longshot_vk.so with AMD FSR 4 (build check)
           no_output_timeout: 30m
           command: |
             set -euo pipefail
-            cp -r build-linux/vk-work /tmp/vk-fsr
-            rm -f /tmp/vk-fsr/sa/build/longshot_vk.so
-            D="$PWD/build-linux/deps" T="$PWD/build-linux/tools"
-            OOT_WORK=/tmp/vk-fsr EMSDK="$T/usr/lib/longshot/emsdk" RX_CPM="$T/usr/share/longshot/cpm" RX_MARCH=x86-64-v3 \
-              RX_VK_ONLY=1 RX_RELEASE=1 RX_VK_PGO="$VK_PGO" LONGSHOT_FSR=1 "$D/python/bin/python3" -I nx2/build.py --standalone --jobs "$(nproc)" | tee /tmp/vk-fsr.log
+            T="$PWD/build-linux/tools"
+            rm -rf /tmp/vk-fsr
+            EMSDK="$T/usr/lib/longshot/emsdk" RX_CPM="$T/usr/share/longshot/cpm" LONGSHOT_SYSROOT="$T/usr/lib/longshot/sysroot" \
+              RX_MARCH=x86-64-v3 RX_RELEASE=1 \
+              /tmp/longshot-build compile --only renderer --work /tmp/vk-fsr --root "$PWD" --store build-linux/vk-store \
+              --jobs "$(nproc)" --upscaler fsr4 | tee /tmp/vk-fsr.log
             test "${PIPESTATUS[0]}" -eq 0
             grep -q "with AMD FSR 4" /tmp/vk-fsr.log
-            test -f /tmp/vk-fsr/sa/build/longshot_vk.so
+            test -f /tmp/vk-fsr/build/longshot_vk.so
+      - mb/save-cache-main:
+          fork-pr: << pipeline.parameters.fork_pr >>
+          git-branch: << pipeline.git.branch >>
+          key: v1-linux-vk-store-{{ checksum "tools.lock" }}-{{ .Revision }}
+          paths: build-linux/vk-store
       - run:
           name: check_player_build.sh
           command: scripts/linux/check_player_build.sh
@@ -622,20 +743,37 @@ jobs:
             set -euo pipefail
             dotnet publish builder/LongshotBuilder/LongshotBuilder.csproj --configuration Release --runtime win-x64 \
               -p:EnableWindowsTargeting=true -p:Version="$VERSION" -p:NuGetAudit=false --output /tmp/publish
+      - longshot-build:
+          target: windows
+          profile: dist
+          out: /tmp/longshot-build/longshot-build.exe
+      - longshot-build:
+          target: linux
+          profile: release
+          out: /tmp/longshot-build/longshot-build
       - run:
-          name: The third-party objects
+          name: The third-party objects (longshot-build compile --third-party-objects)
+          no_output_timeout: 30m
           command: |
             set -euo pipefail
             python3 -I scripts/tools.py install /tmp/win-tools --system windows-x64 --only cpm --cache /tmp/tools-cache
             W="/tmp/win-tools/LongshotBuilder/tools"
             RX_TARGET=windows LONGSHOT_MINGW="$LLVM_MINGW" RX_CPM="$W/cpm" \
-              python3 -I -B nx2/third_party_objects.py make /tmp/third_party_objects --jobs "$(nproc)"
+              /tmp/longshot-build/longshot-build compile --work /tmp/third-party-work --root "$PWD" --jobs "$(nproc)" \
+              --third-party-objects /tmp/third_party_objects
+      - run:
+          name: renhdrum.dll
+          no_output_timeout: 20m
+          command: >-
+            python3 -I scripts/renhdrum.py build --target windows --llvm-mingw "$LLVM_MINGW" --cache "$HOME/renhdrum-rust"
+            --out /tmp/renhdrum/renhdrum.dll
       - run:
           name: Package folder
           command: >-
             python3 -I scripts/builder_package.py package /tmp/package
             --publish /tmp/publish --setup /tmp/LongshotBuilder-Setup.exe
-            --third-party-objects /tmp/third_party_objects
+            --longshot-build /tmp/longshot-build/longshot-build.exe
+            --third-party-objects /tmp/third_party_objects --renhdrum /tmp/renhdrum/renhdrum.dll
       - run:
           name: The zip
           command: |
@@ -693,18 +831,32 @@ jobs:
             scripts/fetch_commit.sh https://github.com/KhronosGroup/Vulkan-Headers 74d8a6cb930c68ef617b202c3ff3c59d919e086b _deps/cpm/vulkanheaders/v1.4.345
             scripts/fetch_commit.sh https://github.com/KhronosGroup/SPIRV-Headers 04f10f650d514df88b76d25e83db360142c7b174 _deps/cpm/spirv-headers/vulkan-sdk-1.4.341.0
             scripts/fetch_commit.sh https://github.com/GPUOpen-LibrariesAndSDKs/VulkanMemoryAllocator 1d8f600fd424278486eade7ed3e877c99f0846b1 _deps/cpm/vulkanmemoryallocator/v3.3.0
+      - longshot-build:
+          target: linux
+          profile: release
+          out: /tmp/longshot-build
+      - restore_cache:
+          keys:
+            - v1-windows-vk-store-{{ checksum "/tmp/llvm-mingw-name" }}-{{ .Revision }}
+            - v1-windows-vk-store-{{ checksum "/tmp/llvm-mingw-name" }}-
       - run:
-          name: longshot_vk.dll
+          name: longshot_vk.dll (longshot-build compile --only renderer)
           no_output_timeout: 30m
           environment:
             RX_TARGET: windows
-            RX_VK_ONLY: "1"
             RX_RELEASE: "1"
           command: |
             set -euo pipefail
-            LONGSHOT_MINGW="$LLVM_MINGW" OOT_WORK=/tmp/vk-work RX_CPM="$PWD/_deps/cpm" \
-              python3 -I nx2/build.py --standalone --jobs "$(nproc)"
-            test -f /tmp/vk-work/sa/build/longshot_vk.dll
+            LONGSHOT_MINGW="$LLVM_MINGW" RX_CPM="$PWD/_deps/cpm" /tmp/longshot-build compile --only renderer --work /tmp/vk-work \
+              --store "$HOME/vk-store" --root "$PWD" --jobs "$(nproc)"
+            test -f /tmp/vk-work/build/longshot_vk.dll
+            mb=$(du -sm "$HOME/vk-store" | cut -f1)
+            if (( mb > 1536 )); then rm -rf "$HOME/vk-store"; mkdir -p "$HOME/vk-store"; echo "past 1.5 GB: the next run starts again"; fi
+      - mb/save-cache-main:
+          fork-pr: << pipeline.parameters.fork_pr >>
+          git-branch: << pipeline.git.branch >>
+          key: v1-windows-vk-store-{{ checksum "/tmp/llvm-mingw-name" }}-{{ .Revision }}
+          paths: ~/vk-store
 
   vulkan-dlss:
     executor: py312-large
@@ -727,25 +879,28 @@ jobs:
       - run:
           name: NVIDIA DLSS SDK (this run only)
           command: python3 -I scripts/fetch.py dlss --platform windows --build-only --accept-nvidia-license /tmp/ngx-sdk
+      - longshot-build:
+          target: linux
+          profile: release
+          out: /tmp/longshot-build
       - run:
           name: longshot_vk.dll with NVIDIA DLSS and AMD FSR 4
           no_output_timeout: 45m
           environment:
-            RX_VK_ONLY: "1"
             RX_RELEASE: "1"
-            LONGSHOT_FSR: "1"
           command: |
             set -euo pipefail
-            OOT_WORK=/tmp/vk-work RX_CPM="$PWD/_deps/cpm" LONGSHOT_NGX_SDK=/tmp/ngx-sdk \
-              python3 -I nx2/build.py --standalone --jobs "$(nproc)" | tee /tmp/vk-build.log
+            RX_CPM="$PWD/_deps/cpm" LONGSHOT_NGX_SDK=/tmp/ngx-sdk \
+              /tmp/longshot-build compile --only renderer --work /tmp/vk-work --store /tmp/vk-store --root "$PWD" --jobs "$(nproc)" \
+              --upscaler dlss,fsr4 | tee /tmp/vk-build.log
             test "${PIPESTATUS[0]}" -eq 0
-            grep -q "with NVIDIA DLSS" /tmp/vk-build.log
-            grep -q "with AMD FSR 4" /tmp/vk-build.log
+            grep -q "the Vulkan back end: with NVIDIA DLSS" /tmp/vk-build.log
+            grep -q "the Vulkan back end: with AMD FSR 4" /tmp/vk-build.log
       - run:
           name: Imports must stay Windows-only
           command: |
             set -euo pipefail
-            dll=/tmp/vk-work/sa/build/longshot_vk.dll
+            dll=/tmp/vk-work/build/longshot_vk.dll
             "$LONGSHOT_MINGW/bin/llvm-objdump" -p "$dll" | sed -n 's/^ *\tDLL Name: //p' | tr -d '\r' | sort -u > /tmp/imports.txt
             if grep -viE '^(kernel32|user32|gdi32|advapi32)\.dll$|^api-ms-win-crt-[a-z0-9-]+\.dll$' /tmp/imports.txt; then
               echo "unexpected DLL imports"; exit 1
@@ -938,7 +1093,11 @@ jobs:
             export LONGSHOT_VERSION="$TAG"
             scripts/linux/deps.sh
             python3 -I scripts/tools.py install build-linux/tools --system linux-x64
-            scripts/linux/appimage.sh
+            python3 -I scripts/longshot_build.py build --target linux --profile dist --cache /tmp/longshot-build-rust \
+              --out /tmp/longshot-build --jobs "$(nproc)"
+            python3 -I scripts/renhdrum.py build --target linux --linker gcc --cache /tmp/renhdrum-rust \
+              --out /tmp/renhdrum/renhdrum.so
+            LONGSHOT_BUILD_BIN=/tmp/longshot-build RENHDRUM_SO=/tmp/renhdrum/renhdrum.so scripts/linux/appimage.sh
             ls -l build-linux/*.AppImage
       - run:
           name: A player's build from the AppImage (check_player_build.sh)
@@ -1003,13 +1162,22 @@ jobs:
               -lwinhttp -lbcrypt -lcomctl32 -lshell32 -lole32 -Wl,--dependent-load-flag=0x800 -o /tmp/LongshotBuilder-Setup.exe
             dotnet publish builder/LongshotBuilder/LongshotBuilder.csproj --configuration Release --runtime win-x64 \
               -p:EnableWindowsTargeting=true -p:Version="$VERSION" -p:NuGetAudit=false --output /tmp/publish
-            # the third-party objects a player's build links instead of compiling (build-windows.yml, #629)
+            # (longshot-build.exe, the dist profile, and a Linux longshot-build for the third-party objects a player's build
+            # links instead of compiling: build-windows.yml)
+            python3 -I scripts/longshot_build.py build --target windows --profile dist --llvm-mingw "$LLVM_MINGW" \
+              --cache /tmp/longshot-build-rust --out /tmp/longshot-build/longshot-build.exe --jobs "$(nproc)"
+            python3 -I scripts/longshot_build.py build --target linux --profile release \
+              --cache /tmp/longshot-build-rust --out /tmp/longshot-build/longshot-build --jobs "$(nproc)"
             python3 -I scripts/tools.py install /tmp/win-tools --system windows-x64 --only cpm --cache /tmp/tools-cache
             W="/tmp/win-tools/LongshotBuilder/tools"
             RX_TARGET=windows LONGSHOT_MINGW="$LLVM_MINGW" RX_CPM="$W/cpm" \
-              python3 -I -B nx2/third_party_objects.py make /tmp/third_party_objects --jobs "$(nproc)"
-            python3 -I scripts/builder_package.py package /tmp/package --publish /tmp/publish --setup /tmp/LongshotBuilder-Setup.exe \
+              /tmp/longshot-build/longshot-build compile --work /tmp/third-party-work --root "$PWD" --jobs "$(nproc)" \
               --third-party-objects /tmp/third_party_objects
+            python3 -I scripts/renhdrum.py build --target windows --llvm-mingw "$LLVM_MINGW" --cache /tmp/renhdrum-rust \
+              --out /tmp/renhdrum/renhdrum.dll
+            python3 -I scripts/builder_package.py package /tmp/package --publish /tmp/publish --setup /tmp/LongshotBuilder-Setup.exe \
+              --longshot-build /tmp/longshot-build/longshot-build.exe \
+              --third-party-objects /tmp/third_party_objects --renhdrum /tmp/renhdrum/renhdrum.dll
             mkdir -p dist
             python3 -I scripts/builder_package.py zip /tmp/package "$rel_tag" --setup /tmp/LongshotBuilder-Setup.exe \
               --out "dist/LongshotBuilder-${rel_tag}-windows-x64.zip"

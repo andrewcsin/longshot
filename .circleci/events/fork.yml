@@ -18,6 +18,15 @@ workflows:
           name: fork-builder-cli
           requires: [fork-lint]
           filters: pipeline.parameters.windows or pipeline.parameters.full
+      - rust:
+          name: fork-rust
+          requires: [fork-lint]
+          filters: pipeline.parameters.tests or pipeline.parameters.full
+      - host-windows:
+          name: fork-host-windows
+          requires: [fork-lint]
+          filters: >-
+            pipeline.parameters.tests or pipeline.parameters.windows or pipeline.parameters.full
       - spirv-fixtures:
           name: fork-spirv-fixtures
           requires: [fork-lint]
@@ -44,6 +53,8 @@ workflows:
             - fork-guide-screenshots
             - fork-test-linux
             - fork-builder-cli
+            - fork-rust
+            - fork-host-windows
             - fork-spirv-fixtures
             - fork-linux-appimage
             - fork-windows-builder

@@ -12,6 +12,13 @@ workflows:
       - builder-cli:
           requires: [lint]
           filters: pipeline.parameters.windows or pipeline.parameters.full
+      - rust:
+          requires: [lint]
+          filters: pipeline.parameters.tests or pipeline.parameters.full
+      - host-windows:
+          requires: [lint]
+          filters: >-
+            pipeline.parameters.tests or pipeline.parameters.windows or pipeline.parameters.full
       - spirv-fixtures:
           requires: [lint]
           filters: pipeline.parameters.gpu or pipeline.parameters.full
@@ -45,6 +52,8 @@ workflows:
             - guide-screenshots
             - test-linux
             - builder-cli
+            - rust
+            - host-windows
             - spirv-fixtures
             - linux-appimage
             - windows-builder

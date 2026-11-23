@@ -15,7 +15,7 @@ body:
         - Longshot Launcher
         - Longshot Builder (Windows)
         - Linux AppImage
-        - Command line (nx2/make_game.py)
+        - Command line (longshot-build)
     validations:
       required: true
   - type: input

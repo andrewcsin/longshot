@@ -12,6 +12,12 @@ workflows:
       - builder-cli:
           requires: [lint]
           filters: (pipeline.git.tag or "") starts-with "v"
+      - rust:
+          requires: [lint]
+          filters: (pipeline.git.tag or "") starts-with "v"
+      - host-windows:
+          requires: [lint]
+          filters: (pipeline.git.tag or "") starts-with "v"
       - spirv-fixtures:
           requires: [lint]
           filters: (pipeline.git.tag or "") starts-with "v"
@@ -22,7 +28,7 @@ workflows:
           requires: [lint, spirv-fixtures]
           filters: (pipeline.git.tag or "") starts-with "v"
       - release-version:
-          requires: [lint, third-party, test-linux, builder-cli, spirv-fixtures, windows-builder, windows-vulkan]
+          requires: [lint, third-party, test-linux, builder-cli, rust, host-windows, spirv-fixtures, windows-builder, windows-vulkan]
           filters: (pipeline.git.tag or "") starts-with "v"
       - release-linux:
           requires: [release-version]

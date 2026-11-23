@@ -1,8 +1,10 @@
 # The checks of every pull request to main and every push to it (docs/dev/developing.md, "Run the checks"): the pull request's title, and every
 # game-free check: tests/run_all.py runs each
-# tests/test_*.py and nx2/test_*.py (all of them, even after a failure), the C++ unit tests under gpu/vk/tests and a
+# tests/test_*.py (all of them, even after a failure), the C++ unit tests under gpu/vk/tests and a
 # byte-compile of every tracked Python file, and writes a table of them to the run's summary. A check that needs a GPU,
 # the game or MSVC says so, and why, in its own file (RUN_ALL_SKIP). No game data is involved.
+# rust/'s checks (rustfmt, clippy, cargo test: the builder, longshot-build, and its lifter) and the host's C compiled for
+# Windows (scripts/check_host_compile.py, with llvm-mingw) run on every pull request and push.
 # The tests run in two parts at once (run_all.py --shard, split by tests/run_all_times.json): each part is one job, and
 # every check is in exactly one of them. The Windows Builder's checks (its compile, its --cli delivery) are in part 1, on
 # Linux with EnableWindowsTargeting. There is no Windows runner (docs/dev/reference/ci.md): what only Windows can check
@@ -87,10 +89,8 @@ jobs:
         uses: https://github.com/actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0 # v7.1.0
         with:
           python-version: '3.12'
-      # (the packages tests import: nx2/test_nup_codec.py's zstandard; tests/test_prompt_guide_lines.py's Pillow and numpy,
-      # nx2/prompt_assets.py's; the build's lz4 (tests/test_discover.py, test_walk.py, test_lift_lookups.py) and unicorn
-      # (tests/test_insn_fixed_convert.py), pinned as nx2/prompt_requirements.txt and requirements.txt have them. The runner
-      # itself needs none)
+      # (the packages tests import, pinned: unicorn (tests/test_lifter_semantics.py and the instruction checks), zstandard,
+      # Pillow, numpy and lz4 for the checks that still read those formats. The runner itself needs none)
       - name: Python packages for the tests
         run: >-
           python -m pip install --disable-pip-version-check --no-deps zstandard==0.25.0 pillow==13.0.0 numpy==2.5.4
@@ -142,7 +142,7 @@ jobs:
 
       # (the steps below all run when one before them failed, so one run shows every failure)
       # (the Windows builder, command-line only, and its --cli checks are net8.0-windows: EnableWindowsTargeting brings Windows'
-      # reference packs to Linux. The --cli checks run on Linux's .NET, with Linux's Python as the child)
+      # reference packs to Linux. The --cli checks run on Linux's .NET, with a stand-in longshot-build as the child)
       - name: Set up .NET for Windows Builder checks
         if: ${{ !cancelled() && matrix.shard == '1/2' }}
         uses: https://github.com/actions/setup-dotnet@0f4a354dd5547a28c70b7853dbd95d5b67886e73 # v6.1.0
@@ -153,7 +153,7 @@ jobs:
         run: |
           dotnet restore tests/builder_cli/BuilderCliTests.csproj --configfile tests/builder_cli/NuGet.Config -p:EnableWindowsTargeting=true
           dotnet run --project tests/builder_cli/BuilderCliTests.csproj --configuration Release --no-restore \
-            -p:EnableWindowsTargeting=true -- "$(command -v python)"
+            -p:EnableWindowsTargeting=true
       - name: Compile Windows Builder
         if: ${{ !cancelled() && matrix.shard == '1/2' }}
         run: dotnet build builder/LongshotBuilder/LongshotBuilder.csproj --configuration Debug -p:NuGetAudit=false -p:EnableWindowsTargeting=true
@@ -173,6 +173,100 @@ jobs:
         with:
           path: ${{ runner.temp }}/ccache
           key: ${{ steps.ccache.outputs.key }}
+
+  # (rust/: the builder (longshot-build) and its lifter, with mise.toml's Rust: rustfmt's check, clippy with warnings as
+  # errors, cargo test (the decoder's llvm-mc check passes without llvm-mc, saying so). cargo's downloads and the target
+  # folder are cached by Cargo.lock, read by every run and written by a push to main)
+  rust:
+    name: rust/ (rustfmt, clippy, cargo test)
+    runs-on: ubuntu-24.04
+    timeout-minutes: 30
+    defaults:
+      run:
+        working-directory: rust
+    steps:
+      - name: Check out source
+        uses: https://github.com/actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - name: Rust 1.99.1 (rustup; rustfmt and clippy)
+        run: |
+          command -v rustup > /dev/null || {
+            curl -fsSL --proto '=https' https://sh.rustup.rs | sh -s -- -y --profile minimal --default-toolchain none
+            echo "$HOME/.cargo/bin" >> "$GITHUB_PATH"
+            export PATH="$HOME/.cargo/bin:$PATH"
+          }
+          rustup toolchain install 1.99.1 --profile minimal --component rustfmt,clippy
+          rustup default 1.99.1
+      - id: cache-restore
+        uses: https://github.com/actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        with:
+          path: |
+            ~/.cargo/registry
+            rust/target
+          key: rust-${{ hashFiles('rust/Cargo.lock') }}-${{ hashFiles('rust/**/*.rs') }}
+          restore-keys: rust-${{ hashFiles('rust/Cargo.lock') }}-
+      - name: rustfmt
+        run: cargo fmt --all --check
+      - name: clippy
+        if: ${{ !cancelled() }}
+        run: cargo clippy --workspace --all-targets --locked -- -D warnings
+      - name: cargo test
+        if: ${{ !cancelled() }}
+        run: cargo test --workspace --locked
+      - if: ${{ !cancelled() && github.event_name == 'push' && steps.cache-restore.outputs.cache-hit != 'true' }}
+        uses: https://github.com/actions/cache/save@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        with:
+          path: |
+            ~/.cargo/registry
+            rust/target
+          key: rust-${{ hashFiles('rust/Cargo.lock') }}-${{ hashFiles('rust/**/*.rs') }}
+
+  # (the host's C as a player's Windows build compiles it, with llvm-mingw's Linux build of tools.lock's release: every
+  # host unit build-compile plans, with its flags, compiled -fsyntax-only against a synthetic gen/rt (the lift's runtime
+  # headers): the Windows branches of host code are compiled on every change, with no game and no Windows runner)
+  host-windows:
+    name: Host C for Windows (llvm-mingw, compile only)
+    runs-on: ubuntu-24.04
+    timeout-minutes: 20
+    steps:
+      - name: Check out source
+        uses: https://github.com/actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - name: Rust 1.99.1 (rustup)
+        run: |
+          command -v rustup > /dev/null || {
+            curl -fsSL --proto '=https' https://sh.rustup.rs | sh -s -- -y --profile minimal --default-toolchain none
+            echo "$HOME/.cargo/bin" >> "$GITHUB_PATH"
+            export PATH="$HOME/.cargo/bin:$PATH"
+          }
+          rustup toolchain install 1.99.1 --profile minimal
+          rustup default 1.99.1
+      - name: llvm-mingw version
+        id: llvm
+        run: echo "name=$(python3 -I scripts/builder_package.py llvm-mingw --name --host linux)" >> "$GITHUB_OUTPUT"
+      - uses: https://github.com/actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        with:
+          path: ${{ runner.temp }}/llvm
+          key: ${{ steps.llvm.outputs.name }}
+      - name: llvm-mingw
+        run: echo "LONGSHOT_MINGW=$(python3 -I scripts/builder_package.py llvm-mingw "$RUNNER_TEMP/llvm" --host linux)" >> "$GITHUB_ENV"
+      # (tools.lock's windows-x64 CPM cache, what a player's Windows build compiles with: the Vulkan, SPIR-V and VMA
+      # headers, FFmpeg's and dav1d's; each archive checked by its size and SHA-256)
+      - uses: https://github.com/actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        with:
+          path: ${{ runner.temp }}/tools-cache
+          key: windows-tools-downloads-${{ hashFiles('tools.lock') }}
+      - name: tools.lock's cpm
+        run: python3 -I scripts/tools.py install "$RUNNER_TEMP/win-tools" --system windows-x64 --only cpm --cache "$RUNNER_TEMP/tools-cache"
+      - name: The host's C, for Windows
+        env:
+          RX_TARGET: windows
+          RX_MARCH: x86-64-v3
+        run: >-
+          RX_CPM="$RUNNER_TEMP/win-tools/LongshotBuilder/tools/cpm" python3 -I scripts/check_host_compile.py
+          --work "$RUNNER_TEMP/host-windows" --jobs "$(nproc)"
 
   # (the focused shader recompiler fixtures, in one job: they build the same recompiler sources, through ccache with the
   # cache main's runs leave, as the Python checks' above; the direct surface atomic fixture takes the objects the global

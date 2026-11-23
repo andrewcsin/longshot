@@ -229,7 +229,13 @@ typedef struct {
 /* The passes to draw this frame. Any thread; the list stays valid until the generation changes twice */
 const GamePassList *game_post_passes(void);
 
-/* ---- the game binary's `longshot mod` commands (host/modtool's natives) ---- */
+/* ---- the game binary's own command line for mod authors (game/crates/longshot-game/src/modtool.rs) ---- */
+
+/* `longshot mod <command> ...`, `longshot --version [--json]` and `longshot --help`: the host's main calls it first,
+   with its own argc and argv (UTF-8), before anything of the game starts. The command's exit code, or -1 when the
+   command line is not the tools' (the game starts). `mod` runs the SDK's mod-tools in QuickJS (game/DESIGN.md "Node is
+   optional for mods") */
+int game_mod_tool(int argc, char **argv);
 
 /* longshot mod format: the mod at dir's JavaScript and TypeScript formatted (check 1: nothing written), its lines on the
    standard output and error: the command's exit code */

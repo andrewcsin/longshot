@@ -1,0 +1,21 @@
+{
+  // As the TypeScript examples' (assets/modding/examples/heart-log): tsc only checks (noEmit); the game compiles src/
+  // as it loads it (oxc; no erasableSyntaxOnly: enums and namespaces compile too). A system mod is checked against the checkout's own packages (no npm install): @longshot/api's longshot.d.ts
+  // is included, and @longshot/mod-tools (the tests' types) is found by its path.
+  "compilerOptions": {
+    "target": "ES2023",
+    "lib": ["ES2023"],
+    "module": "NodeNext",
+    "moduleDetection": "force",
+    "moduleResolution": "NodeNext",
+    "types": [],
+    "paths": { "@longshot/mod-tools": ["../../packages/mod-tools/lib/index.d.ts"] },
+    "strict": true,
+    "skipLibCheck": true,               // (the tools' own types name AbortSignal, which the game's ES2023 has not)
+    "noUncheckedIndexedAccess": true,
+    "isolatedModules": true,
+    "verbatimModuleSyntax": true,
+    "noEmit": true
+  },
+  "include": ["src", "test", "longshot-env.d.ts", "../../packages/api/longshot.d.ts"]
+}

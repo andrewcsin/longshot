@@ -1,0 +1,13 @@
+{
+  "id": "local/rock-guard",
+  "name": "Rock Guard",
+  "version": "0.1.0",
+  "license": "GPL-3.0-or-later",
+  "api": "0.1",
+  "runtime": "js",
+  "entry": "src/main.ts",
+  "game": { "builds": ["*"] },
+  "permissions": ["state.write", "actors.read"],
+  "multiplayer": "all",
+  "requires": ["rules.damageTaken.add", "actors.damaged"]
+}

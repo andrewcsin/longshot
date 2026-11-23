@@ -1,0 +1,12 @@
+{
+  "id": "local/save-tally",
+  "name": "Save Tally",
+  "version": "0.2.0",
+  "license": "GPL-3.0-or-later",
+  "api": "0.1",
+  "runtime": "js",
+  "entry": "src/main.ts",
+  "game": { "builds": ["*"] },
+  "permissions": ["state.read", "storage"],
+  "requires": ["game.flags", "game.update", "storage"]
+}

@@ -1,0 +1,12 @@
+{
+  "id": "local/enemy-names",
+  "name": "Enemy Names",
+  "version": "0.1.2",
+  "license": "GPL-3.0-or-later",
+  "api": "0.1",
+  "runtime": "js",
+  "entry": "src/main.tsx",
+  "game": { "builds": ["*"] },
+  "permissions": ["actors.read", "state.read", "ui.hud", "ui.settings"],
+  "requires": ["actors.list"]
+}

@@ -1,0 +1,16 @@
+{
+  "name": "sepia-photo",
+  "private": true,
+  "type": "module",
+  "scripts": {
+    "check": "longshot-mod check",
+    "test": "longshot-mod test",
+    "pack": "longshot-mod pack",
+    "shaders": "longshot-mod shaders"
+  },
+  "devDependencies": {
+    "@longshot/api": "file:../../packages/api",
+    "@longshot/mod-tools": "file:../../packages/mod-tools",
+    "typescript": "7.0.2"
+  }
+}

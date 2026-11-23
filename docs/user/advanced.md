@@ -14,9 +14,11 @@ These are in the launcher's build settings.
 - **Prepare shaders now:** off, the first start prepares them instead. A build whose preparation stopped ("the GPU driver
   stopped responding") leaves `longshot_prepare_skipped` in the game folder's `cache` folder, and the game then builds
   each shader when it is first drawn, with stutter, until you delete that file or build again.
-- **Build files:** the translated code and objects (about 4 GB) are deleted once the game is ready. To keep them, so an
-  update compiles only what changed, set `LONGSHOT_KEEP_BUILD_FILES=1` for the build; **Free up space** deletes them
-  later.
+- **Build files:** the translated code and compiled files (about 8 GB) are kept in the builder's cache folder
+  (`~/.cache/longshot-build` on Linux, `%LOCALAPPDATA%\Longshot\Build` on Windows), so an update rebuilds only what
+  changed: a new version that changes little takes seconds to build. Compiled files no build used for two weeks are
+  let go by themselves. Deleting the folder is safe: the next build then takes as long as the first.
+  <!-- TODO(callers): the launcher's Free up space button, if it stays, deletes this cache. -->
 
 ## Optional upscalers
 
@@ -27,7 +29,8 @@ whether each started, and why not.
 
 - **NVIDIA DLSS** (RTX cards): turn on **DLSS** in the launcher's build settings. It shows NVIDIA's license first; the
   build then downloads NVIDIA's SDK and puts DLSS's and DLSS Frame Generation's runtimes in the game folder's `ngx`
-  folder. An update keeps them. On Linux, NVIDIA's library loads them only from a folder whose whole path is plain
+  folder. An update keeps them. <!-- TODO(callers): longshot-build builds DLSS in from LONGSHOT_NGX_SDK but neither
+  downloads the SDK nor copies the runtimes: confirm the launcher does both. --> On Linux, NVIDIA's library loads them only from a folder whose whole path is plain
   ASCII: for a game folder such as `~/Games/Longshot-Café`, the menu says so; copy `libnvidia-ngx-dlss*.so.*` from its
   `ngx` folder into `~/.local/share/longshot/ngx`.
 - **AMD FSR 4** (Windows): turn on **FSR 4** in the launcher's build settings. It shows AMD's license first, then
@@ -66,7 +69,7 @@ launcher beside `bin` doesn't pass arguments on: start the game directly to use 
 | Argument | What it does |
 |---|---|
 | `--user <folder>` | Where the game keeps your saves, caches and temporary files. Default: `user` in the game folder on Windows, `~/.local/share/longshot` on Linux |
-| `--romfs <folder>` | The game files' folder, when it is not the game folder's `romfs` |
+| `--romfs <folder>` | A folder of the game's files (an unpacked RomFS) to read instead of your `.nup` |
 | `--prepare-shaders` | Prepare the shaders as the first start does, then exit |
 | `--compile-shaders all` or `most` | What this run's preparation builds ([build options](#build-options)) |
 
@@ -86,10 +89,15 @@ script. Each version's builder is on [Longshot's releases](https://git.magicbean
 ./Longshot-<version>-x86_64.AppImage --play ~/Games/Longshot                              # play
 ```
 
+<!-- TODO(callers): these are the old builder's options; replace them with the AppImage's and the Windows Builder's
+command lines once they run longshot-build (build --game <nup> --out <folder>, update <folder>, check --game <nup>). -->
+
 On Windows, unpack `LongshotBuilder-<version>-windows-x64.zip` and run `LongshotBuilder.exe --cli` with the same
-options. `--check` only checks your game's version; `--log <file>` saves the build's output; `--jobs <n>` (or
-`LONGSHOT_JOBS=<n>`) limits how many files compile at once, and how many CPU threads every other step of the build uses
-(translating, the button prompts, preparing the shaders), so the PC stays usable while it builds. To build from a clone of this repository, see the
+options. Inside both is `longshot-build`, the builder itself: `longshot-build build --game <your .nup> --out <game
+folder>`, `longshot-build update <game folder>`, `longshot-build check --game <your .nup>`. `--log <file>` saves the
+build's output; `--jobs <n>` (or `LONGSHOT_JOBS=<n>`) limits how many files compile at once, and how many CPU threads
+every other step of the build uses (translating, the button prompts, preparing the shaders), so the PC stays usable
+while it builds. Keep the `.nup` where it was when you built: the game reads its files from it. To build from a clone of this repository, see the
 [developer setup](../dev/setup.md).
 
 ## Linux: faster GPU memory (/dev/udmabuf)

@@ -1,11 +1,11 @@
 /* (longshot) The guest profile's counters (lifter/crates/profile): an instrumented build of the new lifter's units
-   (`longshot-lift lift --profile-generate`) counts each block's entries and each conditional branch's taken edge
+   (`longshot-builder dev lift --profile-generate`) counts each block's entries and each conditional branch's taken edge
    in one array a unit, and registers it here when the game starts (lsp_register, from the unit's constructor).
    HOS_GUEST_PROFILE=<path>: the counts that ran are written to <path> every 10 s while the game runs and when it closes
    (a run stopped from outside, as dev.py ab stops its games, keeps all but its last seconds), and every 500 ms, if
    <path>.reset exists the counters are cleared, and if <path>.dump exists they are written (each file is deleted when
    done), so a run can leave out the loading. A process whose counters are all 0 (one that runs no lifted code, such as
-   the shader preparation's) writes nothing, so it never replaces the game's counts. The text, which `longshot-lift profile` reads with the
+   the shader preparation's) writes nothing, so it never replaces the game's counts. The text, which `longshot-builder dev profile` reads with the
    units' map: "unit <name>" lines, each followed by "<index> <count>" lines of its counters that are not 0.
    Without HOS_GUEST_PROFILE, or in a build that is not instrumented, this does nothing. */
 #include <stdint.h>

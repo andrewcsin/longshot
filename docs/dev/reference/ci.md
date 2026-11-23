@@ -33,12 +33,12 @@ The checks, in `.circleci/shared.yml`:
 | `third-party` | `scripts/check_third_party.py` |
 | `guide-screenshots` | the player guide's screenshots and their source review |
 | `test-linux` | `tests/run_all.py`, in 4 parts on x86-64 |
-| `rust` | `rust/`'s checks: rustfmt, clippy with warnings as errors, `cargo test` |
-| `e2e` | the builder end to end on a synthetic game (`rust/crates/synthetic-game`): a made-up AArch64 program packed as a game, lifted, compiled, linked and run; no game data |
+| `rust` | `builder/`'s checks: rustfmt, clippy with warnings as errors, `cargo test` |
+| `e2e` | the builder end to end on a synthetic game (`builder/crates/synthetic-game`): a made-up AArch64 program packed as a game, lifted, compiled, linked and run; no game data |
 | `host-windows` | every host unit a Windows game compiles, `-fsyntax-only` with llvm-mingw (`scripts/check_host_compile.py`) |
 | `spirv-fixtures` | the shaders' SPIR-V fixtures |
-| `linux-longshot-build` | `longshot-build-<v>-linux-x64`, the static program with its pack, built in Ubuntu 22.04 |
-| `windows-longshot-build` | `longshot-build-<v>-windows-x64.exe` with its pack, cross-compiled on Linux and started under Wine |
+| `linux-longshot-builder` | `longshot-builder-<v>-linux-x64`, the static program with its pack, built in Ubuntu 22.04 |
+| `windows-longshot-builder` | `longshot-builder-<v>-windows-x64.exe` with its pack, cross-compiled on Linux and started under Wine |
 | `windows-vulkan` | the Windows Vulkan back end, cross-compiled with llvm-mingw |
 | `vulkan-dlss` | `longshot_vk.dll` compiled and linked with DLSS and FSR 4 (by hand for now) |
 | `website` | the website's build and checks |
@@ -72,7 +72,7 @@ After 14 days with no push the label is removed.
 | `third-party.yml` | Pull request, push, nightly | `scripts/check_third_party.py`, and the upstream comparison at night |
 | `guide-screenshots.yml` | Pull request, push | The guide screenshots' source review |
 | `release.yml` | Push to `main`, tag `v*` | The nightly or the stable release: makes and publishes tools.lock's archives a line lacks (`tools-make`, `tools-publish`), calls `build-linux.yml` and `build-windows.yml`, signs and publishes ([releases](releases.md)) |
-| `build-linux.yml`, `build-windows.yml` | Called by `release.yml` | `longshot-build-<v>-<p>` per platform, its deltas and manifest (`scripts/longshot_build.py`: `sources`, `build`, `dry-run`, `release`) |
+| `build-linux.yml`, `build-windows.yml` | Called by `release.yml` | `longshot-builder-<v>-<p>` per platform, its deltas and manifest (`scripts/longshot_builder.py`: `sources`, `build`, `dry-run`, `release`) |
 | `website.yml` | Push to `main` that changes the site's sources, hourly, pull request | Deploys longshot.magicbean.dev; a pull request gets a preview |
 | `vulkan-dlss.yml` | By hand | The Windows Vulkan back end built with NVIDIA's DLSS SDK and AMD FSR 4 |
 | `vulkan-fixtures.yml` | By hand | The authored Vulkan fixtures on Mesa's software driver |
@@ -86,7 +86,7 @@ started under Wine. The labels the workflows ask for, all on the image `docker:/
 |---|---|
 | `ubuntu-latest`, `ubuntu-24.04` | the checks. No secrets: a runner anyone in the team lends can carry these |
 | `quick` | jobs of a few minutes (title, description, third-party, actionlint, guide screenshots), on a runner kept for them so they never wait behind a build |
-| `release` | the release's `longshot-build` builds, on a runner that carries no other label, so CI never takes it. It needs about 50 GB of disk |
+| `release` | the release's `longshot-builder` builds, on a runner that carries no other label, so CI never takes it. It needs about 50 GB of disk |
 | `deploy` | the jobs that sign, publish or deploy: a release's version and publish, the website's deploy and preview upload. Only the server's quick runner, on the seal broker's network ([below](#secrets-only-our-runners-can-open)). A pull request's own code never runs on it |
 
 Register a runner with `forgejo-runner register --instance https://git.magicbean.dev --token <token> --labels ...` from

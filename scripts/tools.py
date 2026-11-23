@@ -1,7 +1,7 @@
-"""tools.lock: the build tools longshot-build carries, windows-x64 and linux-x64 (docs/dev/reference/releases.md,
+"""tools.lock: the build tools longshot-builder carries, windows-x64 and linux-x64 (docs/dev/reference/releases.md,
 "tools.lock" and "Bumping a tool"). Each is made from pinned sources and releases (scripts/linux/deps.sh tools,
 scripts/windows/deps.sh), packed the same way every time, and kept in Longshot's store; the release unpacks each at its
-dest in the builder's bundle (`install`), where longshot-build takes it (build-driver's tools.rs). Python's standard
+dest in the builder's bundle (`install`), where longshot-builder takes it (build-driver's tools.rs). Python's standard
 library, and the zstd program (the one scripts/linux/deps.sh builds from its pin: $ZSTD).
 
     tool <name> <version> <system> <sha256> <size> <dest> <prefix> <url> [<url> ...]      (a line of tools.lock)
@@ -14,7 +14,7 @@ library, and the zstd program (the one scripts/linux/deps.sh builds from its pin
     python -I scripts/tools.py install <folder> [--system <s>] [--cache <folder>] [--only <name> ...]
         each tool of the system (or the ones named) unpacked at its dest under folder, its stamp in folder/.tools/<name>:
         the release's bundle (folder: the bundle's root), or a checkout (folder: the checkout: its tools/ is then the
-        bundle's, and longshot-build --root <checkout> finds them there)
+        bundle's, and longshot-builder --root <checkout> finds them there)
     python -I scripts/tools.py add <name> <version> <archive> [--dest <folder>] [--prefix <folder>] [--system <s>]
                                   [--no-upload]
         an archive Longshot made, uploaded to Longshot's store and written into tools.lock in place of the tool's line

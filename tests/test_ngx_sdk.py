@@ -187,10 +187,10 @@ class LicenseTests(unittest.TestCase):
 
 
 class SameAsTheBuilder(unittest.TestCase):
-    """longshot-build fetches the same files for players (rust/crates/build-driver/src/runtimes.rs): every pin here,
+    """longshot-builder fetches the same files for players (builder/crates/build-driver/src/runtimes.rs): every pin here,
     commit and SHA-256, is one there, so a developer's build and a player's have the same vendors' files"""
     def test_the_pins_match(self):
-        rust = (ROOT / "rust" / "crates" / "build-driver" / "src" / "runtimes.rs").read_text(encoding="utf-8")
+        rust = (ROOT / "builder" / "crates" / "build-driver" / "src" / "runtimes.rs").read_text(encoding="utf-8")
         for commit in (fetch.DLSS_COMMIT, fetch.FSR_COMMIT, fetch.XESS_COMMIT):
             self.assertIn('"%s"' % commit, rust)
         pins = list(dlss.common) + [v for p in dlss.platforms.values() for v in p.values()]

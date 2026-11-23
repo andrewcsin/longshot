@@ -1,4 +1,4 @@
-"""Every host function the game's patches call (rust/crates/edits/src/patches.rs: the host functions each patch's code calls,
+"""Every host function the game's patches call (builder/crates/edits/src/patches.rs: the host functions each patch's code calls,
 written into the lifted game) is defined in host/ or gpu/vk/. #2617 took hos_disable_camera_centering out of host/mouse_native.c while the patch still called it: every
 build of main then failed at the link (undefined symbol), which no source check saw.
 python -I -B tests/test_patch_hooks_defined.py
@@ -11,10 +11,10 @@ ROOT = Path(__file__).resolve().parents[1]
 
 def main():
     # (each host function a patch calls is named there as a string: "hos_...")
-    patches = (ROOT / "rust" / "crates" / "edits" / "src" / "patches.rs").read_text(encoding="utf-8")
+    patches = (ROOT / "builder" / "crates" / "edits" / "src" / "patches.rs").read_text(encoding="utf-8")
     names = sorted(set(re.findall(r'"(hos_\w+)"', patches)))
     if not names:
-        raise SystemExit("FAIL: no hos_ function named in rust/crates/edits/src/patches.rs")
+        raise SystemExit("FAIL: no hos_ function named in builder/crates/edits/src/patches.rs")
     sources = []
     for d in ("host", "gpu/vk"):
         for p in (ROOT / d).rglob("*"):

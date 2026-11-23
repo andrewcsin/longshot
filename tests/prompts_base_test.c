@@ -1,7 +1,7 @@
 /* host/prompts_base.c, what host/prompts.c serves the prompts' game files with: a .base the builder made
-   (rust/crates/build-assets, prompts::base) read back, its bytes found where any run is, and the game's file patched as it
+   (builder/crates/build-assets, prompts::base) read back, its bytes found where any run is, and the game's file patched as it
    streams in pieces of an odd size, every run of a textures.bin written over it (a later one over an earlier), out as a
-   zstd frame of raw blocks. Built and run by rust/crates/build-assets (prompts::base, the_host_patches_the_stream), which
+   zstd frame of raw blocks. Built and run by builder/crates/build-assets (prompts::base, the_host_patches_the_stream), which
    makes the synthetic file, the runs and the base, decodes the frame and checks it, and checks a file that is not the
    base's (another game version) is refused.
 

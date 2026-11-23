@@ -646,9 +646,9 @@ int main() {
 
 
 def stamp_files(vk):
-    """The files of the shader translation's stamp, as the builder lists them (rust/crates/build-compile/src/generated/
+    """The files of the shader translation's stamp, as the builder lists them (builder/crates/build-compile/src/generated/
     shader_stamp.rs DIRS and FILES): every file of those folders of gpu/vk, and those files"""
-    rs = (ROOT / "rust" / "crates" / "build-compile" / "src" / "generated" / "shader_stamp.rs").read_text(encoding="utf-8")
+    rs = (ROOT / "builder" / "crates" / "build-compile" / "src" / "generated" / "shader_stamp.rs").read_text(encoding="utf-8")
     dirs, files = (re.findall(r'"([^"]+)"', re.search(r"^const %s: \[&str; \d+\] = \[([^\]]*)\]" % k, rs, re.M).group(1))
                    for k in ("DIRS", "FILES"))
     out = [str(Path(d) / f) for top in dirs for d, _, fs in os.walk(vk / top) for f in fs]

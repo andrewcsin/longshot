@@ -485,7 +485,7 @@ static void system_text(char *out, size_t cap) {
     if (ram) snprintf(gb, sizeof gb, "%llu GB, ", (ram + (1ull << 29)) >> 30);
     snprintf(out, cap, "%s (%ld threads), %s%s", *cpu_name ? cpu_name : "an unknown CPU", threads, gb, os);
 }
-/* What the game was built for: this PC's own CPU (rust/crates/build-compile, -march=native and LONGSHOT_NATIVE_CPU), or a CPU level */
+/* What the game was built for: this PC's own CPU (builder/crates/build-compile, -march=native and LONGSHOT_NATIVE_CPU), or a CPU level */
 #define HOS_CRASH_TEXT_(...) #__VA_ARGS__
 #define HOS_CRASH_TEXT(...) HOS_CRASH_TEXT_(__VA_ARGS__)
 static const char *built_for(void) {

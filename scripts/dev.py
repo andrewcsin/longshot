@@ -26,7 +26,7 @@ A base folder you name, without the queue: what base, pack and rt run, and what 
     dev.py packs pack DIR NAME [--tree T]
     dev.py packs rt DIR RUNTIME [PACK...]
     dev.py packs warm DIR --run "CMD with {runtime}" [--run ...]
-    dev.py packs run [--tree T] -- ARGS...       longshot-build of a checkout, built from its rust/
+    dev.py packs run [--tree T] -- ARGS...       longshot-builder of a checkout, built from its builder/
 A game folder you play, kept on the newest commit of main (scripts/devtools/update.py):
     dev.py update [--game DIR] [--check | --rollback | --gui] [--force]
                                             built from main's newest commit as soon as it lands, backed up first

@@ -1,4 +1,4 @@
-# A test run of a built game folder (-Game, default build-windows\game: `dev.py game`'s; longshot-build's layout, the
+# A test run of a built game folder (-Game, default build-windows\game: `dev.py game`'s; longshot-builder's layout, the
 # RomFS read in place from the .nup through the folder's longshot_romfs.idx, beside image.bin): the Vulkan back end
 # (the only renderer), headless unless -Window (then it never takes focus), High priority (-Priority), muted unless
 # -Sound, screenshots every -ShotEvery presents into work\runs\<name>\shots. Extra environment: -Env "A=1;B=2".

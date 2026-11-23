@@ -34,15 +34,15 @@ def defined(source):
 
 
 def main():
-    # (the builder: rust/crates/build-compile and build-driver name no wgpu-native and compile nothing of gpu/render;
+    # (the builder: builder/crates/build-compile and build-driver name no wgpu-native and compile nothing of gpu/render;
     # the Linux host leaves rx_nowgpu.c out for linux_stubs.c, the Windows one compiles it)
-    rust = ROOT / "rust" / "crates"
+    rust = ROOT / "builder" / "crates"
     build = "\n".join(p.read_text(encoding="utf-8") for crate in ("build-compile", "build-driver")
                       for p in sorted((rust / crate / "src").rglob("*.rs")))
     check("the builder still names WGPU_NATIVE, wgpu-native or WebGPU",
           not re.search(r"wgpu[_-]native|webgpu", build, re.I))   # (rx_nowgpu.c is the stand-ins)
     check("the builder compiles gpu/render", "gpu/render" not in build and 'join("render")' not in build)
-    plan = read("rust", "crates", "build-compile", "src", "plan.rs")
+    plan = read("builder", "crates", "build-compile", "src", "plan.rs")
     check("the builder leaves host/rx_nowgpu.c out of the Windows build, or compiles it on Linux",
           '&& !(linux && matches!(f, "display.c" | "mf_av1.c" | "rx_nowgpu.c"))' in plan
           and '"linux_stubs.c"' in plan)

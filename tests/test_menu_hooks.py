@@ -10,7 +10,7 @@ host/oot_sites.c's callbacks), as the text patches they replaced put each call f
 - font.glyphRender, FreeType's ft_smooth_render (f_81680c60): hos_prompts_glyph with the glyph slot (x1).
 
 Each hook goes on into the function (it only looks); menu.update's function is also the gameplay HUD's wrapper
-(rust/crates/edits/src/patches.rs, wrappers). Only the supported build has a table, so another build's lift gets none of them, as the patches were the supported build's only.
+(builder/crates/edits/src/patches.rs, wrappers). Only the supported build has a table, so another build's lift gets none of them, as the patches were the supported build's only.
 
 python -I -B tests/test_menu_hooks.py
 """
@@ -36,9 +36,9 @@ def main():
         check("return;" not in hooks.line(x), "%s's hook returns from the function" % name)
         check(call + "\n    return 0;" in callback("int %s(" % fn), "%s does not call %s" % (name, call))
         check('"%s", %s)' % (name, fn) in sites_def, "%s's slot does not name %s" % (name, fn))
-    patches = (Path(__file__).resolve().parents[1] / "rust" / "crates" / "edits" / "src" / "patches.rs").read_text(encoding="utf-8")
+    patches = (Path(__file__).resolve().parents[1] / "builder" / "crates" / "edits" / "src" / "patches.rs").read_text(encoding="utf-8")
     check('(0x802f_1380, Wrap::Host { host: "hos_gameplay_hud_screen".into() })' in patches,
-          "rust/crates/edits/src/patches.rs no longer wraps menu.update's function in the gameplay HUD's hos_gameplay_hud_screen")
+          "builder/crates/edits/src/patches.rs no longer wraps menu.update's function in the gameplay HUD's hos_gameplay_hud_screen")
     print("PASS: the menus', the text boxes' (draw, layout) and the glyphs' hooks are entry sites calling the host as the patches did")
 
 

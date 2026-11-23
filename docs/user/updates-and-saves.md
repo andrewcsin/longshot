@@ -54,12 +54,12 @@ The build reads your game and never changes it.
 | Your saves | `%APPDATA%\Longshot\save` when the launcher starts the game; `user` in the game folder when you start it yourself ([details](saves.md#where-longshot-keeps-them)) | `~/.local/share/longshot` |
 | Your settings (`longshot_options.ini`) and mods' order (`mods.json`) | `%APPDATA%\Longshot` when the launcher starts the game (a portable launcher's `LongshotLauncher-data\user`); the game folder when you start it yourself | The game folder |
 | The shader caches and the logs | `cache` and `logs` in the game folder | `cache` and `logs` in the game folder |
-| The launcher, each version's builder and its tools, and the build files (about 2 GB, kept for quick updates, in `longshot-build`) | `%LOCALAPPDATA%\LongshotLauncher` (the portable launcher's `LongshotLauncher-data` beside it) | `~/.local/share/longshot/launcher` |
+| The launcher, each version's builder and its tools, and the build files (about 2 GB, kept for quick updates, in `longshot-builder`) | `%LOCALAPPDATA%\LongshotLauncher` (the portable launcher's `LongshotLauncher-data` beside it) | `~/.local/share/longshot/launcher` |
 | NFC tags | `%LOCALAPPDATA%\Longshot\nfc` | `~/.local/share/longshot/nfc` |
 
 - **Build files:** the launcher's **Storage** page shows them and **Remove** deletes them; that is safe, and the next
-  build then takes as long as the first. A build from the command line keeps them in `%LOCALAPPDATA%\Longshot\Build`
-  (Windows) or `~/.cache/longshot-build` (Linux) instead.
+  build then takes as long as the first. A build from the command line keeps them in `%LOCALAPPDATA%\Longshot\Builder`
+  (Windows) or `~/.cache/longshot-builder` (Linux) instead.
 
 - **Caches:** `cache` (several GB, made for this version and this graphics card) can be deleted at any time; the next
   start prepares the shaders again, which takes minutes on some PCs.

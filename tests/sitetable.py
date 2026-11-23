@@ -1,6 +1,6 @@
 """The hook site tables (host/game/sites.toml, host/game/sites/<build id>/locations.toml, host/game/sites.def) as the
 checks of the host's callbacks read them, game-free and standard library only. The builder's own reader and its every
-rule of the format are rust/crates/sites (docs/dev/reference/hooks.md); here a site is only what a check needs of it: its
+rule of the format are builder/crates/sites (docs/dev/reference/hooks.md); here a site is only what a check needs of it: its
 name, form and place, and the C a fake game calls its callback with, as the lifted code does at that point.
 
     sys.path.insert(0, str(ROOT / "tests"))
@@ -14,7 +14,7 @@ REPLACE_END). A rule: the value's store or load inline, as the lifter writes it.
 
 line() and RULES are the old C contract of each form, written by hand: the Python site tests check the host's callbacks
 against it, not against the IR the Rust lifter makes. The lifter's own code for each form is checked by running it,
-in rust/crates/lift/src/tests.rs (the_hooks_behave_as_the_old_c_did, more_sites_behave_as_their_contracts_say).
+in builder/crates/lift/src/tests.rs (the_hooks_behave_as_the_old_c_did, more_sites_behave_as_their_contracts_say).
 """
 import os
 import re

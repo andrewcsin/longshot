@@ -1,4 +1,4 @@
-"""The vendor files longshot-build downloads (rust/crates/build-driver/src/runtimes.rs), read from its source: for the
+"""The vendor files longshot-builder downloads (builder/crates/build-driver/src/runtimes.rs), read from its source: for the
 checks that scripts/fetch.py, a developer's tool, fetches the same files at the same commits as a player's build, so
 the license the launchers show (they name the same commits) is the one for what is downloaded. Standard library only.
 
@@ -7,7 +7,7 @@ the license the launchers show (they name the same commits) is the one for what 
 import re
 from pathlib import Path
 
-RUNTIMES = Path(__file__).resolve().parents[1] / "rust" / "crates" / "build-driver" / "src" / "runtimes.rs"
+RUNTIMES = Path(__file__).resolve().parents[1] / "builder" / "crates" / "build-driver" / "src" / "runtimes.rs"
 
 
 def builder_pins(name):

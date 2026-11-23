@@ -1,10 +1,10 @@
-"""The new lifter's own checks (rust/, Rust): its formatting (rustfmt), its lints (clippy, warnings as errors) and
+"""The new lifter's own checks (builder/, Rust): its formatting (rustfmt), its lints (clippy, warnings as errors) and
 `cargo test` of its workspace, which includes the A64 decoder against llvm-mc word for word
-(rust/crates/a64/tests/llvm_mc.rs) and every crate's unit tests. Game-free: every word is generated.
+(builder/crates/a64/tests/llvm_mc.rs) and every crate's unit tests. Game-free: every word is generated.
 
     python -I tests/test_lifter.py --cargo <cargo> --llvm-mc <llvm-mc> [--words N]
 
---locked: the crates Cargo.lock pins, by checksum. In cargo's own target folder, rust/target/ (which .gitignore leaves
+--locked: the crates Cargo.lock pins, by checksum. In cargo's own target folder, builder/target/ (which .gitignore leaves
 out; CARGO_TARGET_DIR overrides it). --words is the random words per encoding group (the check's default 40000, about
 0.8 million words in all).
 """
@@ -16,7 +16,7 @@ import sys
 RUN_ALL_ARGS = ["--cargo", "{cargo}", "--llvm-mc", "{llvm_mc}"]
 
 ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
-LIFTER = os.path.join(ROOT, "rust")
+LIFTER = os.path.join(ROOT, "builder")
 
 
 def run(cmd, env):

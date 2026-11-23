@@ -1,4 +1,4 @@
-"""Windows paths as UTF-8: the game exe's manifest makes its code page UTF-8 (rust/crates/build-compile/src/generated/res.rs
+"""Windows paths as UTF-8: the game exe's manifest makes its code page UTF-8 (builder/crates/build-compile/src/generated/res.rs
 MANIFEST), so a game folder named
 outside the system's ANSI code page (Japanese on a Western Windows, an emoji anywhere) opens; before, the game closed at start.
 
@@ -23,7 +23,7 @@ import tempfile
 import xml.etree.ElementTree as ET
 
 ROOT = Path(__file__).resolve().parents[1]
-RES_RS = ROOT / "rust" / "crates" / "build-compile" / "src" / "generated" / "res.rs"
+RES_RS = ROOT / "builder" / "crates" / "build-compile" / "src" / "generated" / "res.rs"
 
 # (the game's own sources: not host/posix, the Linux stand-ins, nor the vendored emulator and compiler code)
 SOURCES = [ROOT / "host", ROOT / "gpu" / "vk"]
@@ -77,7 +77,7 @@ def check_manifest():
 
 
 def check_build_links_it():
-    src = (ROOT / "rust" / "crates" / "build-compile" / "src" / "lib.rs").read_text(encoding="utf-8")
+    src = (ROOT / "builder" / "crates" / "build-compile" / "src" / "lib.rs").read_text(encoding="utf-8")
     start = src.index("fn exe_resources(")
     body = src[start:src.index("\n}\n", start)]
     assert "res::manifest_res()" in body and "out.push(manifest);" in body, "exe_resources leaves the manifest out"

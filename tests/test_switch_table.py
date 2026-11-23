@@ -4,7 +4,7 @@ Every RX_, HOS_ and LONGSHOT_ name the source reads from the environment has a r
 is read nowhere: a switch added without a row, a row left behind by a deleted read and a removal that left a read all
 fail here. A read is a whole string literal "RX_...", "HOS_..." or "LONGSHOT_..." in code under gpu/ or host/ (not in a comment, not part of a
 longer string): the reads go through getenv, env_on and helpers that are handed the name, so the literal is what they
-share. A name the builder (rust/crates/build-compile) hands a C file as a macro (-DNAME="RX_...") is a read too. PREFIXES are the literals that are no switch themselves: the start of a family, matched against the names the
+share. A name the builder (builder/crates/build-compile) hands a C file as a macro (-DNAME="RX_...") is a read too. PREFIXES are the literals that are no switch themselves: the start of a family, matched against the names the
 environment holds.
 
 Then switches.h itself, compiled alone: find() on the sorted table, and report() on made-up environments (a switch set,
@@ -85,7 +85,7 @@ def literals():
                     found.setdefault(m.group(1), []).append("%s:%d" % (path.relative_to(ROOT).as_posix(), n))
     # (a name the build hands a C file as a macro is read there: -DPGO_ENV="RX_VK_PGO_FILE" for the renderer's copy of
     #  host/pgo_rt.c, whose getenv(PGO_ENV) holds no literal of its own)
-    for path in sorted((ROOT / "rust" / "crates" / "build-compile" / "src").rglob("*.rs")):
+    for path in sorted((ROOT / "builder" / "crates" / "build-compile" / "src").rglob("*.rs")):
         for n, line in enumerate(path.read_text(encoding="utf-8").splitlines(), 1):
             for m in BUILD_DEFINE.finditer(line.split("//")[0]):
                 found.setdefault(m.group(1), []).append("%s:%d" % (path.relative_to(ROOT).as_posix(), n))

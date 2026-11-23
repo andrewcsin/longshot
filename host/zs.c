@@ -4,7 +4,7 @@
    Every zstd read of the host's own goes through here: the resource size tables (host/mods.c, host/prompts.c), the
    sound archives (host/audio_source.c), the heart containers' maps (host/oot_heart_containers.c), the prompts' game
    files as they stream (hos_zs_romfs_stream), and romfs.c's zstd-stored files of the .nup (hos_zs_frame,
-   hos_zs_frame_head). zstd's decoder is third_party/zstd (BSD), built into the executable (rust/crates/build-compile)
+   hos_zs_frame_head). zstd's decoder is third_party/zstd (BSD), built into the executable (builder/crates/build-compile)
    as into the Vulkan back end. hos_zs_write writes a frame of raw blocks (prompts_base.h's writer): the game's decoder
    takes a frame made without its dictionary. */
 #ifndef HOS_ZS_ALONE   /* (tests/zs_test.c builds this file with romfs.c alone) */

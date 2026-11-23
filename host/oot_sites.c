@@ -49,7 +49,7 @@ int hos_site_menu_button_wait(Ctx *A64_NOESC c) {
    the callback's offset is of */
 int hos_oot_button_wait_sites(void) {
     /* (its table, host/game/sites.toml, has menu.buttonWait and menu.buttonWaitNoDecideAnim, and a lift
-       that cannot place a site of the table stops: rust/crates/sites resolve. So a game of this build has both) */
+       that cannot place a site of the table stops: builder/crates/sites resolve. So a game of this build has both) */
     return !strcmp(hos_main_build_id, OOT_SITES_BUILD);
 }
 

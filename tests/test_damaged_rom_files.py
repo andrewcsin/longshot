@@ -2,7 +2,7 @@
 (host/nn_fs.c OpenFile, host/oot_damaged_files.c).
 
 The 23.3 GB dumps hold three .zs textures that start with zeros instead of a zstd frame. The builder points each at a
-stand-in (rust/crates/game-files romfs.rs stand_ins), but only in a .nup's index; a romfs another tool unpacked kept them,
+stand-in (builder/crates/game-files romfs.rs stand_ins), but only in a .nup's index; a romfs another tool unpacked kept them,
 and the game asked for the model that uses the Great Fairy Fountain's floor about 15 times a second for as long as Link
 stood in Kokiri or the Market. The actual OpenFile is compiled with host/oot_damaged_files.c and a made-up romfs in a
 temporary folder (no game bytes), and checked:

@@ -4,7 +4,7 @@ work/
 gen/
 image/
 # (the lifter's crate that reads an image is source, not an image)
-!/rust/crates/image/
+!/builder/crates/image/
 exefs/
 romfs/
 *.bin
@@ -40,14 +40,14 @@ __pycache__/
 # ---- Linux builds ----
 build-linux/
 
-# ---- tools.lock's build tools in a checkout (scripts/tools.py install .: longshot-build --root . takes them) ----
+# ---- tools.lock's build tools in a checkout (scripts/tools.py install .: longshot-builder --root . takes them) ----
 /tools/
 /.tools/
 /build-tools-cache/
 *.so
 
-# ---- the lifter's cargo builds (rust/README.md) ----
-/rust/target/
+# ---- the lifter's cargo builds (builder/README.md) ----
+/builder/target/
 
 # ---- a checkout's own development builds on Windows (scripts/dev.py) ----
 build-windows/

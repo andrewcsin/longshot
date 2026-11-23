@@ -1,13 +1,13 @@
-# longshot-build for Linux (rust/README.md, "longshot-build"): longshot-build-<version>-linux-x64, one static program
-# (musl, the dist profile: scripts/longshot_build.py) that carries everything a player's PC builds the game with: the
+# longshot-builder for Linux (builder/README.md, "longshot-builder"): longshot-builder-<version>-linux-x64, one static program
+# (musl, the dist profile: scripts/longshot_builder.py) that carries everything a player's PC builds the game with: the
 # sources, the release's third-party objects, RenHDrum's library and the build tools (tools.lock's linux-x64 bundle),
 # unpacked into its cache at the first use (build-driver's sources.rs). Built in Ubuntu 22.04, the oldest system the game
 # it builds is for (glibc 2.35: RenHDrum's library is linked here). No game data is involved.
 # Called by release.yml with the version's name, it also makes the deltas from the channel's last releases and the
-# release's manifest for this platform (scripts/longshot_build.py fetch-bases, deltas). It carries the version, so a tag
+# release's manifest for this platform (scripts/longshot_builder.py fetch-bases, deltas). It carries the version, so a tag
 # always builds it again; a tag whose commit CI released already (release.yml's `checked`) skips only the build checks
 # that ship nothing (the back end, without and with AMD FSR 4).
-name: longshot-build (Linux)
+name: longshot-builder (Linux)
 on:
   # (called by the Release workflow only, with the version's name)
   workflow_call:
@@ -33,7 +33,7 @@ env:
   # (a published release of the same commit, when there is one: the back end's build checks, passed in its run, are not run again)
   RELEASE_CHECKED: ${{ inputs.checked }}
 concurrency:
-  group: longshot-build-linux-${{ inputs.tag }}
+  group: longshot-builder-linux-${{ inputs.tag }}
 
 jobs:
   linux:
@@ -46,7 +46,7 @@ jobs:
       - name: Package installs without fsync
         run: echo force-unsafe-io > /etc/dpkg/dpkg.cfg.d/force-unsafe-io
       # (git for the version, curl and xz for the downloads, zstd for the pack and the deltas (1.4.8: --patch-from), Python
-      # for the scripts, gcc for the links: RenHDrum's against this glibc, longshot-build's with musl's start files)
+      # for the scripts, gcc for the links: RenHDrum's against this glibc, longshot-builder's with musl's start files)
       - name: System packages
         env:
           DEBIAN_FRONTEND: noninteractive
@@ -92,27 +92,27 @@ jobs:
       # is fetched afresh and checked by its SHA-256, and unpacked into this run's own $RUNNER_TEMP. A cache's key is
       # anyone's to save first, and what a release ships must come from nothing a cache holds)
       # (tools.lock's linux-x64 bundle: each tool from Longshot's packages, checked by its SHA-256, unpacked at
-      # tools/<name>/ of the checkout (scripts/tools.py install), where longshot-build --root <checkout> takes them
+      # tools/<name>/ of the checkout (scripts/tools.py install), where longshot-builder --root <checkout> takes them
       # (build-driver's tools.rs))
       - name: The build tools (tools.lock, linux-x64)
         run: |
           python3 -I scripts/tools.py install "$PWD" --system linux-x64 --cache "$RUNNER_TEMP/tools-cache"
           echo "BUNDLE=$PWD" >> "$GITHUB_ENV"
 
-      # (the pinned Rust (scripts/renhdrum.py's RUST) and rust/Cargo.lock's crates, each checked by its SHA-256, into
+      # (the pinned Rust (scripts/renhdrum.py's RUST) and builder/Cargo.lock's crates, each checked by its SHA-256, into
       # $RUNNER_TEMP/rust, which RenHDrum's build below takes too)
-      # (a longshot-build that carries nothing, the release profile: it makes the third-party objects from the checkout
+      # (a longshot-builder that carries nothing, the release profile: it makes the third-party objects from the checkout
       # (--root), and builds the back end's checks)
-      - name: longshot-build for this runner
+      - name: longshot-builder for this runner
         run: >-
-          python3 -I scripts/longshot_build.py build --target linux --profile release --cache "$RUNNER_TEMP/rust"
-          --out "$RUNNER_TEMP/host/longshot-build" --jobs "$(nproc)"
+          python3 -I scripts/longshot_builder.py build --target linux --profile release --cache "$RUNNER_TEMP/rust"
+          --out "$RUNNER_TEMP/host/longshot-builder" --jobs "$(nproc)"
 
       # (the third-party code's objects a player's build takes instead of compiling them (build-compile's prebuilt.rs),
       # made with the bundle's tools, as a player's build compiles them)
       - name: The third-party objects
         run: >-
-          "$RUNNER_TEMP/host/longshot-build" compile --work "$RUNNER_TEMP/third-party-work" --root "$PWD"
+          "$RUNNER_TEMP/host/longshot-builder" compile --work "$RUNNER_TEMP/third-party-work" --root "$PWD"
           --store "$RUNNER_TEMP/third-party-work/store" --jobs "$(nproc)" --third-party-objects "$RUNNER_TEMP/third_party_objects"
 
       # (RenHDrum (host/rumble_renhdrum.c): renhdrum.so from third_party/renhdrum with scripts/renhdrum.py's pinned Rust,
@@ -123,15 +123,15 @@ jobs:
           --out "$RUNNER_TEMP/renhdrum/renhdrum.so"
 
       # (what the program carries: the sources, the objects, RenHDrum's library, the tools, each part a zstd member of its
-      # own (scripts/longshot_build.py sources); then the program, static, the dist profile, with it inside)
-      - name: longshot-build-<version>-linux-x64
+      # own (scripts/longshot_builder.py sources); then the program, static, the dist profile, with it inside)
+      - name: longshot-builder-<version>-linux-x64
         run: |
-          python3 -I scripts/longshot_build.py sources --out "$RUNNER_TEMP/sources.pack" --version "$TAG" \
+          python3 -I scripts/longshot_builder.py sources --out "$RUNNER_TEMP/sources.pack" --version "$TAG" \
             --third-party-objects "$RUNNER_TEMP/third_party_objects" \
             --add "third_party/renhdrum/renhdrum.so=$RUNNER_TEMP/renhdrum/renhdrum.so" --tools "$BUNDLE/tools"
           mkdir -p dist
-          python3 -I scripts/longshot_build.py build --target linux --profile dist --cache "$RUNNER_TEMP/rust" \
-            --sources "$RUNNER_TEMP/sources.pack" --out "dist/longshot-build-$TAG-linux-x64" --jobs "$(nproc)"
+          python3 -I scripts/longshot_builder.py build --target linux --profile dist --cache "$RUNNER_TEMP/rust" \
+            --sources "$RUNNER_TEMP/sources.pack" --out "dist/longshot-builder-$TAG-linux-x64" --jobs "$(nproc)"
           ls -l dist
 
       # (a player's build from the program itself, with no game and nothing beside it, up to where the lifted game is
@@ -139,23 +139,23 @@ jobs:
       # the program does not carry, or a third-party object a player's build would compile, fails here)
       - name: A player's build from the program
         run: >-
-          python3 -I scripts/longshot_build.py dry-run "dist/longshot-build-$TAG-linux-x64" --clean
+          python3 -I scripts/longshot_builder.py dry-run "dist/longshot-builder-$TAG-linux-x64" --clean
           --cache "$RUNNER_TEMP/player-cache" --work "$RUNNER_TEMP/dry"
 
       # (the release's stamps, the deltas from its channel's last releases and its manifest for linux-x64)
       - name: The deltas and the manifest
         run: >-
-          python3 -I scripts/longshot_build.py release "dist/longshot-build-$TAG-linux-x64" --version "$TAG"
+          python3 -I scripts/longshot_builder.py release "dist/longshot-builder-$TAG-linux-x64" --version "$TAG"
           --platform linux-x64 --work "$RUNNER_TEMP/release"
 
-      # The Vulkan back end's object store (longshot-build's, build-linux/vk-store: each object under the key of its
+      # The Vulkan back end's object store (longshot-builder's, build-linux/vk-store: each object under the key of its
       # compiler, flags, source and the headers it read): a build check compiles only the files a change reaches. Read and
       # written by every build of the back end; its keys hold the compiler and the headers, so a stale object is never taken
       - name: Object store key
         id: objkey
         env:
           COMPILER: ${{ hashFiles('tools.lock') }}
-          SOURCES: ${{ hashFiles('gpu/**', 'third_party/imgui/**', 'third_party/zstd/**', 'third_party/zbic/**', 'rust/crates/build-compile/**') }}
+          SOURCES: ${{ hashFiles('gpu/**', 'third_party/imgui/**', 'third_party/zstd/**', 'third_party/zbic/**', 'builder/crates/build-compile/**') }}
         run: |
           echo "prefix=linux-vk-store-$COMPILER-" >> "$GITHUB_OUTPUT"
           echo "key=linux-vk-store-$COMPILER-$SOURCES" >> "$GITHUB_OUTPUT"
@@ -170,14 +170,14 @@ jobs:
       - name: longshot_vk.so (build check)
         if: env.RELEASE_CHECKED == ''
         run: |
-          RX_MARCH=x86-64-v3 RX_RELEASE=1 "$RUNNER_TEMP/host/longshot-build" compile --only renderer \
+          RX_MARCH=x86-64-v3 RX_RELEASE=1 "$RUNNER_TEMP/host/longshot-builder" compile --only renderer \
             --work build-linux/vk-work --root "$PWD" --store build-linux/vk-store --jobs "$(nproc)"
           test -f build-linux/vk-work/build/longshot_vk.so
       - name: longshot_vk.so with AMD FSR 4 (build check)
         if: env.RELEASE_CHECKED == ''
         shell: bash   # (this container's default is sh, which has no PIPESTATUS)
         run: |
-          RX_MARCH=x86-64-v3 RX_RELEASE=1 "$RUNNER_TEMP/host/longshot-build" compile --only renderer \
+          RX_MARCH=x86-64-v3 RX_RELEASE=1 "$RUNNER_TEMP/host/longshot-builder" compile --only renderer \
             --work "$RUNNER_TEMP/vk-fsr" --root "$PWD" --store build-linux/vk-store --jobs "$(nproc)" --upscaler fsr4 |
             tee "$RUNNER_TEMP/vk-fsr.log"
           test "${PIPESTATUS[0]}" -eq 0
@@ -196,12 +196,12 @@ jobs:
         continue-on-error: true
         uses: https://data.forgejo.org/forgejo/upload-artifact@16871d9e8cfcf27ff31822cac382bbb5450f1e1e   # v4 (4.3.1 with the GHES check off; Forgejo's: GitHub's v4 and later refuse a server that is not github.com)
         with:
-          name: longshot-build-linux
+          name: longshot-builder-linux
           path: dist/
           if-no-files-found: error
       - if: steps.upload_1.outcome == 'failure'
         uses: https://data.forgejo.org/forgejo/upload-artifact@16871d9e8cfcf27ff31822cac382bbb5450f1e1e   # v4 (4.3.1 with the GHES check off; Forgejo's: GitHub's v4 and later refuse a server that is not github.com)
         with:
-          name: longshot-build-linux
+          name: longshot-builder-linux
           path: dist/
           if-no-files-found: error

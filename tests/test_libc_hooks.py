@@ -1,10 +1,10 @@
 """The host's memcpy, memmove, memset, memcmp, strlen and strcmp (host/nn_libc.c's ENTRY_HOOK_SYMs), which the lift calls
-at the entry of the SDK's own functions (rust/crates/edits entry_hooks.rs, with its own tests), do what the SDK's do, and
+at the entry of the SDK's own functions (builder/crates/edits entry_hooks.rs, with its own tests), do what the SDK's do, and
 mark what they write as the lifted stores do. Checked here, with no game:
 
 - The hooks the host defines, with their size gates: memset from 8 bytes, memcmp from 16, the others at any size.
 - What they do, built from host/nn_libc.c as it is (gcc, any OS) over a guest window, against a byte-at-a-time model of
-  the SDK's functions as lifted code runs them: each byte stored through the soft write watch's own mark (rust/rt/a64.h's
+  the SDK's functions as lifted code runs them: each byte stored through the soft write watch's own mark (builder/rt/a64.h's
   A64_MARK). Sizes 0 to 300 and across pages up to 12 KB, every alignment of source and destination
   mod 16, every overlap of a copy in both directions, memset's value as an int with high bits; memcmp and strcmp with the
   first difference at each place, bytes above 0x7f (an unsigned compare) and the result zero-extended in x0 as the SDK's
@@ -71,8 +71,8 @@ class Host(unittest.TestCase):
 # ---- what the hooks do -----------------------------------------------------------------------------------------------
 
 def mark_macro():
-    """rust/rt/a64.h's A64_MARK (the 64-bit window's soft write watch): what every lifted store marks"""
-    header = (ROOT / "rust" / "rt" / "a64.h").read_text(encoding="utf-8")
+    """builder/rt/a64.h's A64_MARK (the 64-bit window's soft write watch): what every lifted store marks"""
+    header = (ROOT / "builder" / "rt" / "a64.h").read_text(encoding="utf-8")
     start = header.index("extern uint8_t a64_dirty[A64_DIRTY_PAGES];")
     end = header.index("#endif", header.index("#else\n#define A64_MARK(a, n)", start)) + len("#endif")
     return header[start:end]

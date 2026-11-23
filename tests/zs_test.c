@@ -1,5 +1,5 @@
 /* host/zs.c's streamed read of a .zs file the .nup wraps in a zstd frame of its own: unwrapped as it streams (nothing of
-   it decoded whole in memory), the same bytes as the whole read. Built and run by rust/crates/game-files (romfs.rs,
+   it decoded whole in memory), the same bytes as the whole read. Built and run by builder/crates/game-files (romfs.rs,
    the_host_streams_a_wrapped_zs) with host/romfs.c and the vendored zstd decoder, on the synthetic .nup's index: one
    whose .nup frame has a window past 128 MB too, and a frame fed one byte first (its header whole only later).
 

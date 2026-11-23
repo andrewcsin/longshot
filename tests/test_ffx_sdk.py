@@ -1,5 +1,5 @@
 """scripts/fetch.py fsr (AMD's FSR runtime): its file table, the SHA-256 checks, the retries, the copy into a game folder
-and AMD's license accepted first (here, and in longshot-build: the same files), without the network.
+and AMD's license accepted first (here, and in longshot-builder: the same files), without the network.
 
 Run with: python -I tests/test_ffx_sdk.py
 """
@@ -132,7 +132,7 @@ class LicenseTests(unittest.TestCase):
 
 
 class BuilderTests(unittest.TestCase):
-    """longshot-build downloads the same files at the same commit for a player's build (runtimes.rs, which also refuses
+    """longshot-builder downloads the same files at the same commit for a player's build (runtimes.rs, which also refuses
     to download before the license is accepted, --accept-licenses, and leaves a player's own DLL alone: its own tests)"""
     def test_the_builder_pins_the_same_files(self):
         sys.path.insert(0, str(ROOT / "tests"))

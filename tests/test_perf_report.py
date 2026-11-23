@@ -1,7 +1,7 @@
 """The performance statistics (docs/dev/reference/profiling.md, Performance statistics): the game's summary (gpu/vk/perf_report.h, compiled with
 tests/test_perf_report.cpp: buckets, hitches, pacing, the JSON, a frame's cost), the wiring (on only with the tick, a
 frame added at each present, the events where they happen), and what the relay does with what the game sends. The
-launcher's side, the tick and the sending, is longshot-build's (`longshot-build perf-report`: rust/crates/build-driver/
+launcher's side, the tick and the sending, is longshot-builder's (`longshot-builder perf-report`: builder/crates/build-driver/
 src/perf.rs, its tests there):
 
   - the sizes: each biggest-case summary the C++ test writes is re-encoded the way the sender does and is no bigger
@@ -27,8 +27,8 @@ from pathlib import Path
 RUN_ALL_ARGS = ["--cxx", "{cxx}"]
 
 ROOT = Path(__file__).resolve().parents[1]
-# (the sender is longshot-build's: rust/crates/build-driver/src/perf.rs, whose tests cover it; its limit, read here)
-SENDER = (ROOT / "rust" / "crates" / "build-driver" / "src" / "perf.rs").read_text(encoding="utf-8")
+# (the sender is longshot-builder's: builder/crates/build-driver/src/perf.rs, whose tests cover it; its limit, read here)
+SENDER = (ROOT / "builder" / "crates" / "build-driver" / "src" / "perf.rs").read_text(encoding="utf-8")
 _m = re.search(r"pub const MAX_BODY: usize = (\d+) \* (\d+);", SENDER)
 MAX_BODY = int(_m.group(1)) * int(_m.group(2)) if _m else 0
 

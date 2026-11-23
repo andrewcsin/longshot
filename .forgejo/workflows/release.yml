@@ -1,5 +1,5 @@
 # Longshot's releases (docs/dev/reference/releases.md; how to make one: "Making a release" there). The same workflow as MagicBeanDev/LongshotLauncher's,
-# but for what is built: here longshot-build, one self-contained program per platform.
+# but for what is built: here longshot-builder, one self-contained program per platform.
 #
 #   a push to main       the nightly: nightly-<commits since the fork>-<commit>, a pre-release, 5 minutes after the last of a few
 #                        merges in a row (and at least once an hour while they keep coming)
@@ -12,14 +12,14 @@
 #    A tag whose commit CI has released already (for a stable, the nightly of its commit) names that release in
 #    `checked` (Tooling's scripts/release.py released-as: published, its SHA256SUMS signed by a key the launcher trusts and naming its
 #    every file; one that is not stops the run). Its run passed every check of the commit, so the build checks that ship
-#    no file are not run again. Its files are not reused: each carries its version (the VERSION in what longshot-build
+#    no file are not run again. Its files are not reused: each carries its version (the VERSION in what longshot-builder
 #    carries), and a release never ships a file that names another version.
 # 1b. tools-make, tools-publish (only when a line's copy is missing): those tools made again from their pins, checked to be
 #    the archives their lines name, and uploaded as BeanTools (PACKAGES_TOKEN_SEALED, opened only on the deploy runner).
-#    The builds take every tool from the store (tools.py install) into what longshot-build carries.
+#    The builds take every tool from the store (tools.py install) into what longshot-builder carries.
 # 2. linux, windows (build-linux.yml, build-windows.yml), per platform p (linux-x64, windows-x64):
-#    longshot-build-<v>-<p> (.exe on Windows), the deltas to it from the channel's last 5 releases,
-#    longshot-build-<from>-to-<v>-<p>.zst-patch, and its manifest, longshot-build-<v>-<p>.json (scripts/longshot_build.py).
+#    longshot-builder-<v>-<p> (.exe on Windows), the deltas to it from the channel's last 5 releases,
+#    longshot-builder-<from>-to-<v>-<p>.zst-patch, and its manifest, longshot-builder-<v>-<p>.json (scripts/longshot_builder.py).
 # 3. publish: SHA256SUMS over the files and tools.lock, SHA256SUMS.sig (the release key), the notes (git-cliff, cliff.toml),
 #    then a draft release with every file, published last: until then no launcher sees it. A nightly also prunes the
 #    nightlies past the newest 20 that are 5 days old or more. Nothing is committed back to the repository.
@@ -283,7 +283,7 @@ jobs:
           python3 -I scripts/tools.py check --require   # (now every line's copy is there)
 
   linux:
-    name: longshot-build (Linux)
+    name: longshot-builder (Linux)
     needs: [version, tools-make, tools-publish]
     # (after the missing tools are in the store, or with none missing: those two skipped. Not when either failed)
     if: >-
@@ -297,7 +297,7 @@ jobs:
       checked: ${{ needs.version.outputs.checked }}
 
   windows:
-    name: longshot-build (Windows)
+    name: longshot-builder (Windows)
     needs: [version, tools-make, tools-publish]
     # (after the missing tools are in the store, or with none missing: those two skipped. Not when either failed)
     if: >-
@@ -344,19 +344,19 @@ jobs:
       - id: artifacts
         name: The files, from Forgejo's own address
         continue-on-error: true
-        run: python3 -I "$RELEASE_PY" artifacts files --run "$GITHUB_RUN_ID" longshot-build-linux longshot-build-windows
+        run: python3 -I "$RELEASE_PY" artifacts files --run "$GITHUB_RUN_ID" longshot-builder-linux longshot-builder-windows
       # (from Forgejo's public address behind Cloudflare, as the build jobs' upload: fetched once more when it failed)
       - id: download_1
         if: steps.artifacts.outcome == 'failure'
         continue-on-error: true
         uses: https://data.forgejo.org/forgejo/download-artifact@d8d0a99033603453ad2255e58720b460a0555e1e   # v4 (4.1.4 with the GHES check off)
         with:
-          name: longshot-build-linux
+          name: longshot-builder-linux
           path: files
       - if: steps.artifacts.outcome == 'failure' && steps.download_1.outcome == 'failure'
         uses: https://data.forgejo.org/forgejo/download-artifact@d8d0a99033603453ad2255e58720b460a0555e1e   # v4 (4.1.4 with the GHES check off)
         with:
-          name: longshot-build-linux
+          name: longshot-builder-linux
           path: files
       # (from Forgejo's public address behind Cloudflare, as the build jobs' upload: fetched once more when it failed)
       - id: download_2
@@ -364,12 +364,12 @@ jobs:
         continue-on-error: true
         uses: https://data.forgejo.org/forgejo/download-artifact@d8d0a99033603453ad2255e58720b460a0555e1e   # v4 (4.1.4 with the GHES check off)
         with:
-          name: longshot-build-windows
+          name: longshot-builder-windows
           path: files
       - if: steps.artifacts.outcome == 'failure' && steps.download_2.outcome == 'failure'
         uses: https://data.forgejo.org/forgejo/download-artifact@d8d0a99033603453ad2255e58720b460a0555e1e   # v4 (4.1.4 with the GHES check off)
         with:
-          name: longshot-build-windows
+          name: longshot-builder-windows
           path: files
       - name: The files
         run: |
@@ -378,7 +378,7 @@ jobs:
           ls -l files
           for p in linux-x64 windows-x64; do
             exe=; [ "$p" = windows-x64 ] && exe=.exe
-            test -f "files/longshot-build-$TAG-$p$exe" && test -f "files/longshot-build-$TAG-$p.json"
+            test -f "files/longshot-builder-$TAG-$p$exe" && test -f "files/longshot-builder-$TAG-$p.json"
           done
       - name: SHA256SUMS, signed
         env:

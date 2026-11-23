@@ -47,32 +47,32 @@ def write(p, data=b"x"):
 def test_route():
     r = packs.route
     for f in ("gpu/vk/vk_replay.cpp", "gpu/vk/eden/shader_recompiler/ir_opt/x.cpp", "third_party/imgui/imgui.cpp",
-              "host/hos_thread.c", "gpu/render/x.h", "rust/crates/lift/src/lib.rs", "rust/Cargo.lock", "rust/rt/a64.h",
+              "host/hos_thread.c", "gpu/render/x.h", "builder/crates/lift/src/lib.rs", "builder/Cargo.lock", "builder/rt/a64.h",
               "assets/profiles/guest.profile", "assets/pipeline_states/tour.bin.xz", "assets/prompt_faces/x.png",
               "assets/longshot.ico", "assets/addresses.ini", "VERSION"):
-        check("%s (read by longshot-build) builds the game" % f, r([f]) == "game")
-    check("docs and tests build nothing", r(["docs/dev/setup.md", "tests/test_a.py", "README.md", "rust/README.md"]) is None)
+        check("%s (read by longshot-builder) builds the game" % f, r([f]) == "game")
+    check("docs and tests build nothing", r(["docs/dev/setup.md", "tests/test_a.py", "README.md", "builder/README.md"]) is None)
     check("the forge's workflows build nothing", r([".forgejo/workflows/ci.yml", ".forgejo/pull_request_template.md"]) is None)
     check("developer tools and CI's settings build nothing",
           r(["scripts/perf.py", "scripts/profiling/cpu.py", "scripts/dev.py", "scripts/devtools/packs.py", "mise.toml",
-             ".circleci/config.yml", "tools.lock", "scripts/longshot_build.py",
+             ".circleci/config.yml", "tools.lock", "scripts/longshot_builder.py",
              "assets/routes/a.route", "assets/saves/x/save.bin"]) is None)
     check("a renderer file and a host file build the game", r(["gpu/vk/vk_draw.cpp", "host/nvn_native.c"]) == "game")
 
 
 def test_built_covers_what_rust_reads():
-    """Every path of the tree that longshot-build's sources name (rust/crates' root.join("...") and "<dir>/..." strings)
+    """Every path of the tree that longshot-builder's sources name (builder/crates' root.join("...") and "<dir>/..." strings)
     is one packs.BUILT covers: a change there builds the game"""
     named = set()
-    for f in (ROOT / "rust" / "crates").rglob("*.rs"):
+    for f in (ROOT / "builder" / "crates").rglob("*.rs"):
         if "/tests/" in f.as_posix() or f.name == "tests.rs":
             continue
         text = f.read_text(encoding="utf-8", errors="replace")
         named |= set(re.findall(r'root\.join\("([^"]+)"\)', text))
     named = {n for n in named if n.split("/")[0] in ("host", "gpu", "third_party", "assets")}
-    check("rust/ names tree paths (%s)" % sorted(named)[:3], named)
+    check("builder/ names tree paths (%s)" % sorted(named)[:3], named)
     missed = sorted(n for n in named if not n.startswith(packs.BUILT) and not packs.built_paths([n + "/x.c"]))
-    check("every tree path rust/ reads is BUILT (%s)" % missed, not missed)
+    check("every tree path builder/ reads is BUILT (%s)" % missed, not missed)
 
 
 def test_clone(d):
@@ -94,16 +94,16 @@ def test_clone(d):
 def test_stamp_matches_build(d):
     """A runtime prepares again when its build's shader stamp moved: the files build-compile's generated/shader_stamp.rs
     stamps (its DIRS and FILES), or that file itself"""
-    src = (ROOT / "rust" / "crates" / "build-compile" / "src" / "generated" / "shader_stamp.rs").read_text(encoding="utf-8")
+    src = (ROOT / "builder" / "crates" / "build-compile" / "src" / "generated" / "shader_stamp.rs").read_text(encoding="utf-8")
     check("shader_stamp.rs stamps eden, sirit and compat", 'const DIRS: [&str; 3] = ["eden", "sirit", "compat"];' in src)
     check("...and vk_shader.cpp, vk_bank.cpp, vk_state.h",
           'const FILES: [&str; 3] = ["vk_shader.cpp", "vk_bank.cpp", "vk_state.h"];' in src)
     for path, prepares in (("gpu/vk/eden/shader_recompiler/ir_opt/texture_pass.cpp", True), ("gpu/vk/sirit/src/a.cpp", True),
                            ("gpu/vk/compat/longshot_env.h", True), ("gpu/vk/vk_shader.cpp", True),
                            ("gpu/vk/vk_bank.cpp", True), ("gpu/vk/vk_state.h", True),
-                           ("rust/crates/build-compile/src/generated/shader_stamp.rs", True),
+                           ("builder/crates/build-compile/src/generated/shader_stamp.rs", True),
                            ("gpu/vk/vk_api.h", False), ("gpu/vk/vk_draw.cpp", False), ("gpu/vk/vk_menu.cpp", False),
-                           ("rust/crates/lift/src/lib.rs", False)):
+                           ("builder/crates/lift/src/lib.rs", False)):
         check("%s %s the runtime prepare again" % (path, "makes" if prepares else "does not make"),
               packs.translator_changed([path]) == prepares)
     check("nothing changed: no prepare", not packs.translator_changed([]))
@@ -135,12 +135,12 @@ def test_cache_format(d):
 
 def test_stamped_objects_match_build():
     """The objects named in MODULES as holding the version are the files build-compile gives it to"""
-    src = (ROOT / "rust" / "crates" / "build-compile" / "src" / "plan.rs").read_text(encoding="utf-8")
+    src = (ROOT / "builder" / "crates" / "build-compile" / "src" / "plan.rs").read_text(encoding="utf-8")
     check("plan.rs gives version.c and vk_version.cpp the version",
           'if name == "version.c"' in src and '"vk_version.cpp" => f.push(i.version.clone())' in src)
     check("they are packs.STAMPED_SOURCES", sorted(os.path.basename(s) for s in packs.STAMPED_SOURCES) ==
           ["version.c", "vk_version.cpp"])
-    lib = (ROOT / "rust" / "crates" / "build-compile" / "src" / "lib.rs").read_text(encoding="utf-8")
+    lib = (ROOT / "builder" / "crates" / "build-compile" / "src" / "lib.rs").read_text(encoding="utf-8")
     for _, _, rsp, _ in packs.MODULES:
         check("build-compile writes %s" % rsp, 'l.out.join("%s")' % rsp in lib)
 
@@ -180,10 +180,10 @@ def test_module_changed(d):
 def test_inputs_beside_the_objects():
     lic = packs.link_inputs_changed
     check("a host source shows in the objects", not lic(["host/hos_thread.c", "docs/x.md"]))
-    check("longshot-build's own code (flags, links): both modules", lic(["rust/crates/build-compile/src/link.rs"]))
+    check("longshot-builder's own code (flags, links): both modules", lic(["builder/crates/build-compile/src/link.rs"]))
     check("a library: both modules", lic(["third_party/sdl2/SDL2.lib"]))
     check("a shader source: both modules", lic(["gpu/vk/shaders/blit.comp"]))
-    check("rust's documents do not", not lic(["rust/README.md"]))
+    check("rust's documents do not", not lic(["builder/README.md"]))
     for src in packs.STAMPED_SOURCES:
         check("%s includes nothing, so no other file reaches its object" % src,
               "#include" not in (ROOT / src).read_text(encoding="utf-8"))
@@ -233,7 +233,7 @@ def test_guards(d):
 
 
 def test_pack_folders(d):
-    """Every pack of a base builds in the same two folders (longshot-build keeps the lift there by its key; the objects
+    """Every pack of a base builds in the same two folders (longshot-builder keeps the lift there by its key; the objects
     come from the stores), never inside packs/"""
     f = packs.pack_folders(str(d))
     check("the same folders for every pack", f == packs.pack_folders(str(d)) and
@@ -294,7 +294,7 @@ def test_generated_and_runtime(d):
     write(out / packs.SEED, b"shader list")
     write(out / ".longshot_installed.json", b"{}")
     packs.clear_output(str(out), packs.PACK_KEEPS)
-    check("the output folder keeps romfs and what longshot-build checks itself (%s)" % sorted(os.listdir(out)),
+    check("the output folder keeps romfs and what longshot-builder checks itself (%s)" % sorted(os.listdir(out)),
           sorted(os.listdir(out)) == sorted(["romfs", packs.GAME, "image.bin", ".longshot_installed.json"]))
     packs.clear_output(str(out))
     check("the output folder keeps only romfs for the next build", sorted(os.listdir(out)) == ["romfs"])
@@ -453,7 +453,7 @@ def fake_base(d):
 
 
 def test_outputs_before_prepare(d):
-    """The base's outputs are what longshot-build made, recorded before the preparation: a file the preparation writes beside the
+    """The base's outputs are what longshot-builder made, recorded before the preparation: a file the preparation writes beside the
     game (here one no list names) is never an output, so no pack can delete it; the preparation gets the Compile shaders level"""
     calls = []
 
@@ -472,16 +472,16 @@ def test_outputs_before_prepare(d):
         write(game / "cache" / "longshot_pipelines.bin.predicted_keys", b"keys")
         write(game / "longshot_some_future_cache.dat", b"a file a later renderer writes")
         return packs.subprocess.CompletedProcess(argv, 0)
-    saved = packs.longshot_build, packs.changed_files, packs.head, packs.subprocess.run, packs.builder
-    packs.longshot_build, packs.changed_files, packs.head = fake_build, (lambda tree, commit: set()), (lambda tree, *a: "c" * 40)
-    packs.builder = lambda tree, keep: "longshot-build"
+    saved = packs.longshot_builder, packs.changed_files, packs.head, packs.subprocess.run, packs.builder
+    packs.longshot_builder, packs.changed_files, packs.head = fake_build, (lambda tree, commit: set()), (lambda tree, *a: "c" * 40)
+    packs.builder = lambda tree, keep: "longshot-builder"
     packs.subprocess.run = fake_run
     try:
         packs_main(["base", str(d / "b"), "--game", "g.nup", "--tree", str(ROOT)])
     finally:
-        packs.longshot_build, packs.changed_files, packs.head, packs.subprocess.run, packs.builder = saved
+        packs.longshot_builder, packs.changed_files, packs.head, packs.subprocess.run, packs.builder = saved
     outputs = json.loads((d / "b" / "base.json").read_text())["outputs"]
-    check("longshot-build builds first, from the base's game (%s)" % calls, calls and calls[0][0] == "build")
+    check("longshot-builder builds first, from the base's game (%s)" % calls, calls and calls[0][0] == "build")
     if not packs.CROSS:
         prep = [c for c in calls if c[0] == "prepare"]
         check("the preparation runs once, after the build, with the Compile shaders level (%s)" % prep,
@@ -489,11 +489,11 @@ def test_outputs_before_prepare(d):
         check("what the preparation wrote is not an output (%s)" % outputs,
               not {"cache/longshot_vk_pipelines.stamp", "cache/longshot_pipelines.bin.predicted_keys", "longshot_some_future_cache.dat"}
               & set(outputs))
-    check("what longshot-build made is (%s)" % outputs, "longshot_shaders.bin" in outputs)
+    check("what longshot-builder made is (%s)" % outputs, "longshot_shaders.bin" in outputs)
 
 
 def test_prepare_outcomes(d):
-    """A base whose preparation fails (exit 3: no usable Vulkan) is kept, base.json written with the reason, as longshot-build's
+    """A base whose preparation fails (exit 3: no usable Vulkan) is kept, base.json written with the reason, as longshot-builder's
     own preparation leaves the work to the first start; LONGSHOT_NO_PREPARE skips it by value (0 still prepares)"""
     if packs.CROSS:
         return
@@ -516,9 +516,9 @@ def test_prepare_outcomes(d):
             if kw.get("check") and code:   # (as subprocess.run does)
                 raise packs.subprocess.CalledProcessError(code, argv)
             return packs.subprocess.CompletedProcess(argv, code)
-        saved = packs.longshot_build, packs.changed_files, packs.head, packs.subprocess.run, packs.builder, os.environ.get("LONGSHOT_NO_PREPARE")
-        packs.longshot_build, packs.changed_files, packs.head = fake_build, (lambda tree, commit: set()), (lambda tree, *a: "c" * 40)
-        packs.builder = lambda tree, keep: "longshot-build"
+        saved = packs.longshot_builder, packs.changed_files, packs.head, packs.subprocess.run, packs.builder, os.environ.get("LONGSHOT_NO_PREPARE")
+        packs.longshot_builder, packs.changed_files, packs.head = fake_build, (lambda tree, commit: set()), (lambda tree, *a: "c" * 40)
+        packs.builder = lambda tree, keep: "longshot-builder"
         packs.subprocess.run = fake_run
         if env is None:
             os.environ.pop("LONGSHOT_NO_PREPARE", None)
@@ -529,7 +529,7 @@ def test_prepare_outcomes(d):
         except (packs.subprocess.CalledProcessError, OSError):
             pass
         finally:
-            packs.longshot_build, packs.changed_files, packs.head, packs.subprocess.run, packs.builder = saved[:5]
+            packs.longshot_builder, packs.changed_files, packs.head, packs.subprocess.run, packs.builder = saved[:5]
             if saved[5] is None:
                 os.environ.pop("LONGSHOT_NO_PREPARE", None)
             else:
@@ -556,14 +556,14 @@ def test_seed(d):
             write(Path(game) / m[0], b"built")
             if m[1]:
                 write(Path(work) / "build" / m[1], b"map")
-    saved = packs.longshot_build, packs.changed_files, packs.head, packs.subprocess.run, packs.builder
-    packs.longshot_build, packs.changed_files, packs.head = fake_build, (lambda tree, commit: set()), (lambda tree, *a: "c" * 40)
-    packs.builder = lambda tree, keep: "longshot-build"
+    saved = packs.longshot_builder, packs.changed_files, packs.head, packs.subprocess.run, packs.builder
+    packs.longshot_builder, packs.changed_files, packs.head = fake_build, (lambda tree, commit: set()), (lambda tree, *a: "c" * 40)
+    packs.builder = lambda tree, keep: "longshot-builder"
     packs.subprocess.run = lambda argv, **kw: packs.subprocess.CompletedProcess(argv, 0)
     try:
         packs_main(["base", str(d / "b"), "--game", "g.nup", "--tree", str(ROOT), "--seed", str(seed)])
     finally:
-        packs.longshot_build, packs.changed_files, packs.head, packs.subprocess.run, packs.builder = saved
+        packs.longshot_builder, packs.changed_files, packs.head, packs.subprocess.run, packs.builder = saved
     game = d / "b" / "game"
     for name in ("longshot_vk_pipelines.bin", "longshot_vk_pipelines_play_4.bin", "longshot_vk_pipelines.stamp"):
         check("the seed's cache/%s is copied into cache/" % name, (game / "cache" / name).exists())

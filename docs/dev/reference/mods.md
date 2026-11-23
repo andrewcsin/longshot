@@ -11,7 +11,7 @@ counts as a mod, which file wins, and what the loader does not do.
 | [`host/nn_fs.c`](../../../host/nn_fs.c) | Asks `hos_mods_romfs` for every RomFS open, and lists mod-only entries in a folder (`hos_mods_dir_extras`) |
 | [`host/prompts.c`](../../../host/prompts.c) | Merges the button prompts' entries into the last mod's own size table when no merged table is served |
 | [`host/cheats.c`](../../../host/cheats.c) | Runs the mods' Atmosphere cheats |
-| [`rust/crates/game-files/src/patches.rs`](../../../rust/crates/game-files/src/patches.rs) | Reads the mods' ExeFS patches at build time and refuses those that would stop a hook site; the image (`rust/crates/image-build`) writes them into `main` before it is relocated and lifted |
+| [`builder/crates/game-files/src/patches.rs`](../../../builder/crates/game-files/src/patches.rs) | Reads the mods' ExeFS patches at build time and refuses those that would stop a hook site; the image (`builder/crates/image-build`) writes them into `main` before it is relocated and lifted |
 | `gpu/vk/vk_menu.cpp` | The Insert menu's Mods tab (`draw_mods`, `mods_tick`), shown when there are mods |
 
 ## What a mod is
@@ -24,7 +24,7 @@ from a mod.
   compiled ahead of time: the build's read stage reads the patches of the mods that are on and writes them into `main`
   before it relocates it, the lift translates the patched code, and `exefs_patches.txt` in the game folder lists what
   was applied. A file is for the game when its build id (an IPS file's name, a pchtxt's `@nsobid`) is `main`'s. A new
-  or changed patch file, or a mod switched on or off, applies at the next build (`longshot-build update`); the Mods tab
+  or changed patch file, or a mod switched on or off, applies at the next build (`longshot-builder update`); the Mods tab
   and the log say which files wait. A patch changes only the functions it writes, so the next build lifts and compiles
   only their units ([the builder](builder.md#the-lifts-cache)). A write outside `main`'s image or into the dynamic
   linker's tables makes the whole file unsupported; bytes into a relocated word are left out and counted in the file's
@@ -49,7 +49,7 @@ from a mod.
   writes only what the tab changed, onto the file as it is then; keys it doesn't know and entries of mods that aren't
   there are kept. A file that isn't a list leaves every mod on for that start and is kept as `mods.json.bad` once the
   player changes something; files of 1 MB or more are refused. A game folder's `longshot_mods.txt` is read once and
-  renamed `longshot_mods.txt.imported`. The build reads the same list by the same rules (`longshot-build --user
+  renamed `longshot_mods.txt.imported`. The build reads the same list by the same rules (`longshot-builder --user
   <folder>`, `HOS_OPTIONS_FILE`, or the note the game leaves in `modcache/mods_json.txt`).
 - **Lookup.** Paths are matched with `/` and lower case. Two files in one mod that differ only by case: which wins is
   not defined.

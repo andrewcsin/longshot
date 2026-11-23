@@ -1,5 +1,5 @@
 """Save my pipeline list: the zip a player attaches to the "Submit your pipelines" issue (#14), made by the game's menu
-(gpu/vk/pipeline_share.h, vk_menu.cpp) and the builders' `longshot-build share` (rust/crates/build-assets/src/share.rs).
+(gpu/vk/pipeline_share.h, vk_menu.cpp) and the builders' `longshot-builder share` (builder/crates/build-assets/src/share.rs).
 Synthetic data only, no game:
 
   - the zip holds exactly longshot_pipeline_states.bin (the bytes as the game wrote them) and longshot_pipeline_report.txt, and
@@ -41,9 +41,9 @@ spec.loader.exec_module(pipeline_states)
 
 
 class Share:
-    """The builders' share (rust/crates/build-assets/src/share.rs): its constants, read from the source"""
+    """The builders' share (builder/crates/build-assets/src/share.rs): its constants, read from the source"""
     def __init__(self):
-        src = (ROOT / "rust" / "crates" / "build-assets" / "src" / "share.rs").read_text(encoding="utf-8")
+        src = (ROOT / "builder" / "crates" / "build-assets" / "src" / "share.rs").read_text(encoding="utf-8")
 
         def const(name):
             m = re.search(r"const %s: [^=]+= (.*?);\n" % name, src, re.S)

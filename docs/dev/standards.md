@@ -45,7 +45,7 @@ A switch is an environment variable the game reads ([how switches work](referenc
   stay in submission order.
 - **Two platforms.** Windows builds with llvm-mingw, Linux with clang/gcc. Keep host code portable, and paths UTF-8
   (no `CP_ACP`).
-- **The builder is Rust, with few dependencies.** The workspace in `rust/` forbids `unsafe` and asks for docs on every
+- **The builder is Rust, with few dependencies.** The workspace in `builder/` forbids `unsafe` and asks for docs on every
   public item; clippy runs with warnings as errors, and rustfmt checks the layout (`tests/test_lifter.py`). A new crate
   is named in its pull request and pinned in `Cargo.lock`. No player's build runs Python.
 - **Python runs with `-I`.** It is for the development tools and the checks. Tests use the standard library only; a
@@ -124,7 +124,7 @@ else).
 | `perf` | faster, or less memory | patch |
 | `refactor` | no effect on behaviour | patch |
 | `docs`, `test` | documentation, tests only | patch |
-| `ci`, `build` | the workflows; the build scripts, the release's `longshot-build` and its pack | patch |
+| `ci`, `build` | the workflows; the build scripts, the release's `longshot-builder` and its pack | patch |
 | `chore` | anything else | patch |
 | `revert` | undoing an earlier change, the reverted PR in the body | patch |
 
@@ -135,7 +135,7 @@ and `chore` are left out of the release notes ([releases](reference/releases.md#
 
 **A change the game runs is tested in the game on your own PC before its pull request opens**, where it matters (its
 area, your GPU, driver and OS): `forge.py pr create --tested-in-game "where it ran and what you saw"`, posted as the
-first comment. `pr create` refuses a branch that touches `gpu/`, `host/`, `rust/`, `assets/` or `third_party/` without it
+first comment. `pr create` refuses a branch that touches `gpu/`, `host/`, `builder/`, `assets/` or `third_party/` without it
 (`GAME_PATHS` in `scripts/check_pr_description.py`); `--force` skips that. A change the game doesn't run (docs, tests, a
 script) runs the way it is used.
 

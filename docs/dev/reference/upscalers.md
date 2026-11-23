@@ -34,11 +34,11 @@ instead runs on its own inputs (`vk_fsr3_inputs.cpp`), which carry the camera's 
 
 ## Vendor files
 
-`longshot-build` downloads a vendor's files only when asked (`--upscaler dlss,fsr4,xess`) and only with its license
+`longshot-builder` downloads a vendor's files only when asked (`--upscaler dlss,fsr4,xess`) and only with its license
 accepted (`--accept-licenses nvidia,amd,intel`, which a launcher passes once the player said yes; `license_not_accepted`
 otherwise). Each file comes from its vendor at one pinned release, is checked against its SHA-256, and is kept in the
-builder's cache (`<cache>/runtimes/`) for every later build (`rust/crates/build-driver/src/runtimes.rs`). The accepted
-licenses are kept in `longshot_build.json`, so `update` needs no new answer. `scripts/fetch.py` downloads the same
+builder's cache (`<cache>/runtimes/`) for every later build (`builder/crates/build-driver/src/runtimes.rs`). The accepted
+licenses are kept in `longshot_builder.json`, so `update` needs no new answer. `scripts/fetch.py` downloads the same
 files for a developer ([setup](../setup.md#upscaler-sdks-optional)). How players turn them on is in
 [advanced setup](../../user/advanced.md#optional-upscalers).
 
@@ -50,7 +50,7 @@ files for a developer ([setup](../setup.md#upscaler-sdks-optional)). How players
 
 - A vendor DLL in the game folder that is not the pinned one (a newer one put there by hand) is left alone.
 
-- `longshot-build update` keeps the folder's upscalers; `--upscaler` given to it changes them (`--upscaler none` takes
+- `longshot-builder update` keeps the folder's upscalers; `--upscaler` given to it changes them (`--upscaler none` takes
   them out).
 - On Linux AMD publishes no FSR 4 runtime (a Vulkan `amd_fidelityfx_upscaler_vk.so` put beside the game stands in),
   and there is no XeSS for Linux.

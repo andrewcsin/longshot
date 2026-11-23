@@ -22,10 +22,10 @@ workflows:
       - spirv-fixtures:
           requires: [lint]
           filters: pipeline.parameters.gpu or pipeline.parameters.full
-      - linux-longshot-build:
+      - linux-longshot-builder:
           requires: [lint, test-linux, spirv-fixtures]
           filters: pipeline.parameters.linux or pipeline.parameters.full
-      - windows-longshot-build:
+      - windows-longshot-builder:
           requires: [lint]
           filters: pipeline.parameters.windows or pipeline.parameters.full
       - windows-vulkan:
@@ -55,8 +55,8 @@ workflows:
             - e2e
             - host-windows
             - spirv-fixtures
-            - linux-longshot-build
-            - windows-longshot-build
+            - linux-longshot-builder
+            - windows-longshot-builder
             - windows-vulkan
             - website
             - website-preview-build

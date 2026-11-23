@@ -7,7 +7,7 @@ file is read. Python's standard library only.
         python -I scripts/check_host_compile.py --work <scratch folder> [--cargo cargo] [--jobs N]
 
 The commands are build-compile's (its `plan` example, `--mode dry-run --commands`: every unit, its flags, nothing
-compiled), in a work folder whose gen/ holds only the lift's runtime headers: rust/rt/ and an a64_config.h with the lift's
+compiled), in a work folder whose gen/ holds only the lift's runtime headers: builder/rt/ and an a64_config.h with the lift's
 switches at placeholder values (lift::whole::files config_h's form; their values change no branch the compiler checks).
 Each host unit is then compiled with -fsyntax-only, as many at once as --jobs.
 """
@@ -39,8 +39,8 @@ def synthetic_gen(work):
     rt = os.path.join(work, "gen", "rt")
     shutil.rmtree(os.path.join(work, "gen"), ignore_errors=True)
     os.makedirs(rt)
-    for f in os.listdir(os.path.join(ROOT, "rust", "rt")):
-        shutil.copy2(os.path.join(ROOT, "rust", "rt", f), rt)
+    for f in os.listdir(os.path.join(ROOT, "builder", "rt")):
+        shutil.copy2(os.path.join(ROOT, "builder", "rt", f), rt)
     with open(os.path.join(rt, "a64_config.h"), "w", encoding="utf-8") as f:
         f.write(CONFIG_H)
 
@@ -94,7 +94,7 @@ def main(argv=None):
     synthetic_gen(work)
     plan = subprocess.run([a.cargo, "run", "--quiet", "--locked", "-p", "build-compile", "--example", "plan", "--",
                            "--work", work, "--root", ROOT, "--mode", "dry-run", "--commands"],
-                          cwd=os.path.join(ROOT, "rust"), stdout=subprocess.PIPE, text=True)
+                          cwd=os.path.join(ROOT, "builder"), stdout=subprocess.PIPE, text=True)
     if plan.returncode:
         print("check_host_compile: the plan failed (above)", file=sys.stderr)
         return 1

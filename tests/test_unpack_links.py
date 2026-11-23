@@ -1,7 +1,7 @@
 """Game-free: the release's Python unpackers write nothing through a link they wrote. Each link alone stays inside the
 folder (`a/b -> ..`, `a/b/c -> ..`), but a member written through an earlier link (`a/b/c` lands at `a/..`, the folder's
-parent) escapes it: scripts/tools.py unpack (a tool's .tar.zst) and scripts/longshot_build.py unpack_member (a pack's
-member) refuse it, and a file over a link they made. rust/crates/build-driver/src/sources.rs has the same test.
+parent) escapes it: scripts/tools.py unpack (a tool's .tar.zst) and scripts/longshot_builder.py unpack_member (a pack's
+member) refuse it, and a file over a link they made. builder/crates/build-driver/src/sources.rs has the same test.
 
     python -I -B tests/test_unpack_links.py
 """
@@ -28,7 +28,7 @@ def load(name, path):
 
 
 tools = load("tools_under_test", ROOT / "scripts" / "tools.py")
-lb = load("longshot_build_under_test", ROOT / "scripts" / "longshot_build.py")
+lb = load("longshot_build_under_test", ROOT / "scripts" / "longshot_builder.py")
 HAVE_ZSTD = bool(shutil.which("zstd"))
 HOSTILE = [("a/b", 2, b".."), ("a/b/c", 2, b".."), ("a/b/c/escaped", 0, b"x")]
 OVER = [("a/l", 2, b"x"), ("a/l", 0, b"y")]

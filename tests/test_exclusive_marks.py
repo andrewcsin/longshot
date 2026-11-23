@@ -1,4 +1,4 @@
-"""Compile the runtime's actual exclusive monitor (rust/rt/a64_rt.c, what the lifted code calls) and check what the soft
+"""Compile the runtime's actual exclusive monitor (builder/rt/a64_rt.c, what the lifted code calls) and check what the soft
 write watch sees of LDXR/STXR and LDXP/STXP.
 
 The renderer takes a page's mark and then reads the page (gpu/render/rx_buffer.cpp), so a store must be in memory
@@ -19,7 +19,7 @@ import tempfile
 sys.path.insert(0, str(Path(__file__).resolve().parent))   # (tests/srccut.py: python -I leaves this folder off the path)
 from srccut import block   # noqa: E402
 
-RUN_ALL_ARGS = ["--cc", "clang"]   # (the compiler the build uses for the runtime, rust/crates/build-compile)
+RUN_ALL_ARGS = ["--cc", "clang"]   # (the compiler the build uses for the runtime, builder/crates/build-compile)
 
 ROOT = Path(__file__).resolve().parents[1]
 
@@ -193,7 +193,7 @@ def main():
     p = argparse.ArgumentParser(description=__doc__)
     p.add_argument("--cc", default="cc")
     a = p.parse_args()
-    rt = (ROOT / "rust/rt/a64_rt.c").read_text(encoding="utf-8")
+    rt = (ROOT / "builder/rt/a64_rt.c").read_text(encoding="utf-8")
     actual = [block(rt, marker) for marker in (
         "static uint64_t load_n(", "static int cas_n(", "uint64_t recomp_ldxr(", "uint32_t recomp_stxr(",
         "void recomp_ldxp(", "uint32_t recomp_stxp(", "void recomp_clrex(")]

@@ -17,7 +17,7 @@ Longshot's shader hashes; their notes say how. They hold the same records as any
 - **Compute programs:** a record can also name a compute program the game ran (culling, terrain, post-processing). It
   holds the hash of that one shader and nothing else, because a compute pipeline has no formats or draw state. It is
   the same on every GPU and with any settings. The tools count these as `compute` beside `graphics` and `mesh`.
-- **What it is for:** longshot-build (build-assets' `pipelines.rs`) merges every list here into the game folder's
+- **What it is for:** longshot-builder (build-assets' `pipelines.rs`) merges every list here into the game folder's
   `longshot_pipeline_states_shipped.bin`. The first start's shader preparation then builds these pipelines before the
   title screen, so the first field load doesn't wash out white while they compile. Every start also keeps the listed
   compute programs' pipelines ready, together with the ones the player's own play has run, so a program is not set up
@@ -35,7 +35,7 @@ Longshot's shader hashes; their notes say how. They hold the same records as any
 Each list has a note beside it (`<name>.md`) that says where it comes from: who, GPU and driver, build, settings and
 route, and how many pipelines it holds. `scripts/pipeline_states.py check` stops on a list without one.
 
-**The merge** (`scripts/pipeline_states.py merge`, and longshot-build at every build) takes the tour's list first, then
+**The merge** (`scripts/pipeline_states.py merge`, and longshot-builder at every build) takes the tour's list first, then
 the contributed ones in the order of their names, and keeps each pipeline once. Its output depends only on these files:
 the same files always give the same bytes. The lists are written xz-compressed with fixed settings, and the merged list
 beside the game is not compressed.
@@ -52,7 +52,7 @@ issue: **Save my pipeline list** (the game's menu, Debug tab, or the builders' l
 pipeline list*) zips the game folder's `longshot_pipeline_states.bin` with a filled-in report
 (`longshot_pipeline_report.txt`: the version, OS, GPU and driver, settings and mods), and nothing else. A maintainer then
 adds it as below, with the report's lines as `--gpu`, `--build`, `--settings` and `--route`. The zip is made by
-`gpu/vk/pipeline_share.h` in the game and `longshot-build share` (build-assets' `share.rs`) in the builder, after the same checks as
+`gpu/vk/pipeline_share.h` in the game and `longshot-builder share` (build-assets' `share.rs`) in the builder, after the same checks as
 `scripts/pipeline_states.py --check`. The list goes into the zip as the game wrote it, so the compute programs the player's
 game ran are in it, and the report's `Pipelines` line counts them. Lists from builds before the compute records hold
 none and are taken as before.

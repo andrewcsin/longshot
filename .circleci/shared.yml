@@ -146,7 +146,7 @@ commands:
           name: Package installs without fsync
           command: echo force-unsafe-io > /etc/dpkg/dpkg.cfg.d/force-unsafe-io
       # (git for the version, curl and xz for the downloads, zstd for the pack and the deltas (1.4.8: --patch-from),
-      # Python for the scripts, gcc for the links: RenHDrum's against this glibc, longshot-build's with musl's start files)
+      # Python for the scripts, gcc for the links: RenHDrum's against this glibc, longshot-builder's with musl's start files)
       - run:
           name: System packages (build-linux.yml)
           environment:
@@ -169,7 +169,7 @@ commands:
       # every run: never an unpacked folder, which nothing checks again)
       - run:
           name: llvm-mingw's name
-          command: python3 -I scripts/longshot_build.py llvm-mingw --name --host linux | tee /tmp/llvm-mingw-name
+          command: python3 -I scripts/longshot_builder.py llvm-mingw --name --host linux | tee /tmp/llvm-mingw-name
       - unless:
           condition: << parameters.release >>
           steps:
@@ -180,7 +180,7 @@ commands:
           name: llvm-mingw (tools.lock, linux host)
           command: |
             set -euo pipefail
-            echo "export LLVM_MINGW=\"$(python3 -I scripts/longshot_build.py llvm-mingw "$HOME/llvm" --host linux)\"" >> "$BASH_ENV"
+            echo "export LLVM_MINGW=\"$(python3 -I scripts/longshot_builder.py llvm-mingw "$HOME/llvm" --host linux)\"" >> "$BASH_ENV"
             echo 'export PATH="$LLVM_MINGW/bin:$PATH"' >> "$BASH_ENV"
       - unless:
           condition: << parameters.release >>
@@ -190,14 +190,14 @@ commands:
                 git-branch: << pipeline.git.branch >>
                 key: v2-llvm-mingw-archive-{{ checksum "/tmp/llvm-mingw-name" }}
                 paths: ~/llvm/.cache
-  longshot-build:
-    # (rust/'s longshot-build with scripts/renhdrum.py's pinned Rust and rust/Cargo.lock's crates, each checked by its
+  longshot-builder:
+    # (builder/'s longshot-builder with scripts/renhdrum.py's pinned Rust and builder/Cargo.lock's crates, each checked by its
     # SHA-256, as build-linux.yml and build-windows.yml build it; the downloads cached, never the build)
     parameters:
       target: {type: enum, enum: [linux, windows], default: linux}
       profile: {type: enum, enum: [dist, release], default: release}
       out: {type: string}
-      sources: {type: string, default: ""}   # (the archive it carries (scripts/longshot_build.py sources): a release's)
+      sources: {type: string, default: ""}   # (the archive it carries (scripts/longshot_builder.py sources): a release's)
       release: {type: boolean, default: false}   # (a release's build: no cache restored or saved)
     steps:
       - unless:
@@ -205,36 +205,36 @@ commands:
           steps:
             - restore_cache:
                 keys:
-                  - v1-longshot-build-rust-<< parameters.target >>-{{ checksum "scripts/renhdrum.py" }}-{{ checksum "rust/Cargo.lock" }}
+                  - v1-longshot-builder-rust-<< parameters.target >>-{{ checksum "scripts/renhdrum.py" }}-{{ checksum "builder/Cargo.lock" }}
       - run:
-          name: longshot-build (<< parameters.target >>, << parameters.profile >>)
+          name: longshot-builder (<< parameters.target >>, << parameters.profile >>)
           no_output_timeout: 30m
           command: |
             set -euo pipefail
-            mkdir -p "$HOME/longshot-build-rust/crates"
-            if [ -d "$HOME/longshot-build-rust-cache" ]; then   # (the restored downloads only, checked by their SHA-256 when used)
-              cp -n "$HOME"/longshot-build-rust-cache/*.tar.xz "$HOME/longshot-build-rust/" 2>/dev/null || true
-              cp -n "$HOME"/longshot-build-rust-cache/crates/*.crate "$HOME/longshot-build-rust/crates/" 2>/dev/null || true
+            mkdir -p "$HOME/longshot-builder-rust/crates"
+            if [ -d "$HOME/longshot-builder-rust-cache" ]; then   # (the restored downloads only, checked by their SHA-256 when used)
+              cp -n "$HOME"/longshot-builder-rust-cache/*.tar.xz "$HOME/longshot-builder-rust/" 2>/dev/null || true
+              cp -n "$HOME"/longshot-builder-rust-cache/crates/*.crate "$HOME/longshot-builder-rust/crates/" 2>/dev/null || true
             fi
-            args=(--target << parameters.target >> --profile << parameters.profile >> --cache "$HOME/longshot-build-rust"
+            args=(--target << parameters.target >> --profile << parameters.profile >> --cache "$HOME/longshot-builder-rust"
                   --out "<< parameters.out >>" --jobs "$(nproc)")
             if [ "<< parameters.target >>" = windows ]; then args+=(--llvm-mingw "$LLVM_MINGW"); fi
             if [ -n "<< parameters.sources >>" ]; then args+=(--sources "<< parameters.sources >>"); fi
-            python3 -I scripts/longshot_build.py build "${args[@]}"
+            python3 -I scripts/longshot_builder.py build "${args[@]}"
       - unless:
           condition: << parameters.release >>
           steps:
             - run:
                 name: The pinned Rust's downloads alone, for the cache
                 command: |
-                  mkdir -p "$HOME/longshot-build-rust-cache"
-                  cp -al "$HOME"/longshot-build-rust/*.tar.xz "$HOME/longshot-build-rust/crates" \
-                    "$HOME/longshot-build-rust-cache/" 2>/dev/null || true
+                  mkdir -p "$HOME/longshot-builder-rust-cache"
+                  cp -al "$HOME"/longshot-builder-rust/*.tar.xz "$HOME/longshot-builder-rust/crates" \
+                    "$HOME/longshot-builder-rust-cache/" 2>/dev/null || true
             - mb/save-cache-main:
                 fork-pr: << pipeline.parameters.fork_pr >>
                 git-branch: << pipeline.git.branch >>
-                key: v1-longshot-build-rust-<< parameters.target >>-{{ checksum "scripts/renhdrum.py" }}-{{ checksum "rust/Cargo.lock" }}
-                paths: ~/longshot-build-rust-cache
+                key: v1-longshot-builder-rust-<< parameters.target >>-{{ checksum "scripts/renhdrum.py" }}-{{ checksum "builder/Cargo.lock" }}
+                paths: ~/longshot-builder-rust-cache
   rustup:
     parameters:
       components: {type: string, default: ""}
@@ -445,31 +445,31 @@ jobs:
           components: rustfmt,clippy
       - restore_cache:
           keys:
-            - v1-rust-{{ checksum "rust/Cargo.lock" }}-{{ .Revision }}
-            - v1-rust-{{ checksum "rust/Cargo.lock" }}-
+            - v1-rust-{{ checksum "builder/Cargo.lock" }}-{{ .Revision }}
+            - v1-rust-{{ checksum "builder/Cargo.lock" }}-
       - run:
           name: rustfmt
-          working_directory: rust
+          working_directory: builder
           command: cargo fmt --all --check
       - run:
           name: clippy
-          working_directory: rust
+          working_directory: builder
           no_output_timeout: 20m
           command: cargo clippy --workspace --all-targets --locked -- -D warnings
       - run:
           name: cargo test
-          working_directory: rust
+          working_directory: builder
           no_output_timeout: 30m
           command: cargo test --workspace --locked
       - mb/save-cache-main:
           fork-pr: << pipeline.parameters.fork_pr >>
           git-branch: << pipeline.git.branch >>
-          key: v1-rust-{{ checksum "rust/Cargo.lock" }}-{{ .Revision }}
-          paths: rust/target
+          key: v1-rust-{{ checksum "builder/Cargo.lock" }}-{{ .Revision }}
+          paths: builder/target
 
   e2e:
-    # (.forgejo/workflows/ci.yml e2e: the builder end to end on a synthetic game (rust/crates/synthetic-game): a made-up
-    # AArch64 program packed as a game, lifted, compiled and linked by longshot-build's stages, and run; no game data.
+    # (.forgejo/workflows/ci.yml e2e: the builder end to end on a synthetic game (builder/crates/synthetic-game): a made-up
+    # AArch64 program packed as a game, lifted, compiled and linked by longshot-builder's stages, and run; no game data.
     # clang and lld from the distribution: an AArch64-capable clang assembles the synthetic program)
     executor: ubuntu2404
     steps:
@@ -489,17 +489,17 @@ jobs:
             fi
             clang --version
       - rustup
-      # (rust/Cargo.lock's crates and rust/target, kept apart: mb/save-cache-main takes one path)
+      # (builder/Cargo.lock's crates and builder/target, kept apart: mb/save-cache-main takes one path)
       - restore_cache:
           keys:
-            - v1-cargo-registry-e2e-{{ checksum "rust/Cargo.lock" }}
+            - v1-cargo-registry-e2e-{{ checksum "builder/Cargo.lock" }}
       - restore_cache:
           keys:
-            - v1-rust-e2e-{{ checksum "rust/Cargo.lock" }}-{{ .Revision }}
-            - v1-rust-e2e-{{ checksum "rust/Cargo.lock" }}-
+            - v1-rust-e2e-{{ checksum "builder/Cargo.lock" }}-{{ .Revision }}
+            - v1-rust-e2e-{{ checksum "builder/Cargo.lock" }}-
       - run:
           name: The synthetic game, end to end
-          working_directory: rust
+          working_directory: builder
           no_output_timeout: 20m
           environment:
             LONGSHOT_E2E: "1"
@@ -507,13 +507,13 @@ jobs:
       - mb/save-cache-main:
           fork-pr: << pipeline.parameters.fork_pr >>
           git-branch: << pipeline.git.branch >>
-          key: v1-cargo-registry-e2e-{{ checksum "rust/Cargo.lock" }}
+          key: v1-cargo-registry-e2e-{{ checksum "builder/Cargo.lock" }}
           paths: ~/.cargo/registry
       - mb/save-cache-main:
           fork-pr: << pipeline.parameters.fork_pr >>
           git-branch: << pipeline.git.branch >>
-          key: v1-rust-e2e-{{ checksum "rust/Cargo.lock" }}-{{ .Revision }}
-          paths: rust/target
+          key: v1-rust-e2e-{{ checksum "builder/Cargo.lock" }}-{{ .Revision }}
+          paths: builder/target
 
   host-windows:
     # (.forgejo/workflows/ci.yml host-windows: every host unit build-compile plans for a Windows game, compiled
@@ -591,8 +591,8 @@ jobs:
             done
             ccache --show-stats
 
-  linux-longshot-build:
-    # (.forgejo/workflows/build-linux.yml linux: longshot-build-<version>-linux-x64, one static program (musl, the dist
+  linux-longshot-builder:
+    # (.forgejo/workflows/build-linux.yml linux: longshot-builder-<version>-linux-x64, one static program (musl, the dist
     # profile) that carries the sources, the release's third-party objects, renhdrum.so and tools.lock's linux-x64 bundle,
     # built in Ubuntu 22.04, the oldest system the game it builds is for (glibc 2.35). release: true is the release's
     # (release.env's version and channel: the deltas from the channel's last releases and the manifest, the files persisted
@@ -629,14 +629,14 @@ jobs:
           command: |
             set -euo pipefail
             # (a release's tag, from release.env, or git describe --long's for another run, which is on no channel:
-            # scripts/longshot_build.py release makes no deltas for it)
+            # scripts/longshot_builder.py release makes no deltas for it)
             release_tag=""
             if [ "<< parameters.release >>" = true ]; then release_tag=$(. ./release.env && echo "${TAG:-}"); fi
             tag=${release_tag:-$(git describe --tags --long --match 'v[0-9]*' 2>/dev/null || echo "v0.0.0-0-g$(git rev-parse --short HEAD)")}
             echo "export TAG=$tag" >> "$BASH_ENV"
             echo "$tag"
       # (tools.lock's linux-x64 bundle, at tools/<name>/ of the checkout (scripts/tools.py install), where
-      # longshot-build --root <checkout> takes them (build-driver's tools.rs); the downloads kept for every run, a release's too:
+      # longshot-builder --root <checkout> takes them (build-driver's tools.rs); the downloads kept for every run, a release's too:
       # tools.py checks a kept archive's size and SHA-256 each time it takes one)
       - unless:
           condition: << parameters.release >>
@@ -659,18 +659,18 @@ jobs:
                 git-branch: << pipeline.git.branch >>
                 key: v1-linux-tools-downloads-{{ checksum "tools.lock" }}
                 paths: ~/tools-cache
-      # (a longshot-build that carries nothing, the release profile: it makes the third-party objects from the checkout
+      # (a longshot-builder that carries nothing, the release profile: it makes the third-party objects from the checkout
       # (--root), and builds the back end's checks)
-      - longshot-build:
+      - longshot-builder:
           target: linux
           release: << parameters.release >>
           profile: release
-          out: /tmp/host/longshot-build
+          out: /tmp/host/longshot-builder
       - run:
-          name: The third-party objects (longshot-build compile --third-party-objects)
+          name: The third-party objects (longshot-builder compile --third-party-objects)
           no_output_timeout: 30m
           command: >-
-            /tmp/host/longshot-build compile --work /tmp/third-party-work --root "$PWD"
+            /tmp/host/longshot-builder compile --work /tmp/third-party-work --root "$PWD"
             --store /tmp/third-party-work/store --jobs "$(nproc)" --third-party-objects /tmp/third_party_objects
       # (renhdrum.so from third_party/renhdrum with scripts/renhdrum.py's pinned Rust, linked here against glibc 2.35)
       # (only the downloads are kept, each checked by its SHA-256 when taken: never an unpacked Rust, which nothing
@@ -702,22 +702,22 @@ jobs:
                 git-branch: << pipeline.git.branch >>
                 key: v2-renhdrum-rust-linux-{{ checksum "scripts/renhdrum.py" }}-{{ checksum "third_party/renhdrum/Cargo.lock" }}
                 paths: ~/renhdrum-rust-cache
-      # (what the program carries, each part a zstd member of its own (scripts/longshot_build.py sources); then the
+      # (what the program carries, each part a zstd member of its own (scripts/longshot_builder.py sources); then the
       # program, static, the dist profile, with it inside)
       - run:
-          name: What longshot-build-<version>-linux-x64 carries
+          name: What longshot-builder-<version>-linux-x64 carries
           command: |
             set -euo pipefail
-            python3 -I scripts/longshot_build.py sources --out /tmp/sources.pack --version "$TAG" \
+            python3 -I scripts/longshot_builder.py sources --out /tmp/sources.pack --version "$TAG" \
               --third-party-objects /tmp/third_party_objects \
               --add "third_party/renhdrum/renhdrum.so=/tmp/renhdrum/renhdrum.so" --tools "$BUNDLE/tools"
             mkdir -p dist
-      - longshot-build:
+      - longshot-builder:
           target: linux
           release: << parameters.release >>
           profile: dist
           sources: /tmp/sources.pack
-          out: dist/longshot-build-$TAG-linux-x64
+          out: dist/longshot-builder-$TAG-linux-x64
       # (a player's build from the program itself, with no game and nothing beside it, up to where the lifted game is
       # needed: what it carries unpacked into an empty cache, then its compile's dry run with and without AMD FSR 4: a
       # file the program does not carry, or a third-party object a player's build would compile, fails here)
@@ -725,7 +725,7 @@ jobs:
           name: A player's build from the program
           no_output_timeout: 20m
           command: >-
-            python3 -I scripts/longshot_build.py dry-run "dist/longshot-build-$TAG-linux-x64" --clean
+            python3 -I scripts/longshot_builder.py dry-run "dist/longshot-builder-$TAG-linux-x64" --clean
             --cache /tmp/player-cache --work /tmp/dry
       - when:
           condition: << parameters.release >>
@@ -736,15 +736,15 @@ jobs:
                 name: The deltas and the manifest
                 no_output_timeout: 30m
                 command: >-
-                  python3 -I scripts/longshot_build.py release "dist/longshot-build-$TAG-linux-x64" --version "$TAG"
+                  python3 -I scripts/longshot_builder.py release "dist/longshot-builder-$TAG-linux-x64" --version "$TAG"
                   --platform linux-x64 --work /tmp/release
             - persist_to_workspace:
                 root: .
                 paths:
-                  - dist/longshot-build-*-linux-x64*
+                  - dist/longshot-builder-*-linux-x64*
             # (a commit released already passed the build checks below in its run: they ship nothing, so they stop here)
             - release-checked-skip
-      # The Vulkan back end's object store (longshot-build's, build-linux/vk-store: each object under the key of its
+      # The Vulkan back end's object store (longshot-builder's, build-linux/vk-store: each object under the key of its
       # compiler, flags, source and the headers it read): a build check compiles only the files a change reaches
       - unless:
           condition: << parameters.release >>
@@ -761,7 +761,7 @@ jobs:
           command: |
             set -euo pipefail
             rm -rf build-linux/vk-work
-            RX_MARCH=x86-64-v3 RX_RELEASE=1 /tmp/host/longshot-build compile --only renderer \
+            RX_MARCH=x86-64-v3 RX_RELEASE=1 /tmp/host/longshot-builder compile --only renderer \
               --work build-linux/vk-work --root "$PWD" --store build-linux/vk-store --jobs "$(nproc)"
             test -f build-linux/vk-work/build/longshot_vk.so
       - run:
@@ -770,7 +770,7 @@ jobs:
           command: |
             set -euo pipefail
             rm -rf /tmp/vk-fsr
-            RX_MARCH=x86-64-v3 RX_RELEASE=1 /tmp/host/longshot-build compile --only renderer \
+            RX_MARCH=x86-64-v3 RX_RELEASE=1 /tmp/host/longshot-builder compile --only renderer \
               --work /tmp/vk-fsr --root "$PWD" --store build-linux/vk-store --jobs "$(nproc)" --upscaler fsr4 |
               tee /tmp/vk-fsr.log
             test "${PIPESTATUS[0]}" -eq 0
@@ -785,8 +785,8 @@ jobs:
                 key: v1-linux-vk-store-{{ checksum "tools.lock" }}-{{ .Revision }}
                 paths: build-linux/vk-store
 
-  windows-longshot-build:
-    # (.forgejo/workflows/build-windows.yml package: longshot-build-<version>-windows-x64.exe, one program
+  windows-longshot-builder:
+    # (.forgejo/workflows/build-windows.yml package: longshot-builder-<version>-windows-x64.exe, one program
     # (x86_64-pc-windows-gnullvm, the dist profile, with llvm-mingw) that carries the sources, the release's third-party
     # objects, renhdrum.dll and tools.lock's windows-x64 bundle; cross-compiled on Linux, started under Wine. release: true
     # is the release's (release.env's version and channel: the deltas and the manifest, the files persisted for
@@ -831,14 +831,14 @@ jobs:
           command: |
             set -euo pipefail
             # (a release's tag, from release.env, or git describe --long's for another run, which is on no channel:
-            # scripts/longshot_build.py release makes no deltas for it)
+            # scripts/longshot_builder.py release makes no deltas for it)
             release_tag=""
             if [ "<< parameters.release >>" = true ]; then release_tag=$(. ./release.env && echo "${TAG:-}"); fi
             tag=${release_tag:-$(git describe --tags --long --match 'v[0-9]*' 2>/dev/null || echo "v0.0.0-0-g$(git rev-parse --short HEAD)")}
             echo "export TAG=$tag" >> "$BASH_ENV"
             echo "$tag"
       # (tools.lock's windows-x64 bundle, at tools/<name>/ of the checkout (scripts/tools.py install), where
-      # longshot-build --root <checkout> takes them (build-driver's tools.rs), each archive checked by its size and SHA-256; the
+      # longshot-builder --root <checkout> takes them (build-driver's tools.rs), each archive checked by its size and SHA-256; the
       # downloads kept for every run)
       - unless:
           condition: << parameters.release >>
@@ -861,21 +861,21 @@ jobs:
                 git-branch: << pipeline.git.branch >>
                 key: v1-windows-tools-downloads-{{ checksum "tools.lock" }}
                 paths: ~/tools-cache
-      # (a Linux longshot-build that carries nothing, this machine's: the third-party objects below and the dry run)
-      - longshot-build:
+      # (a Linux longshot-builder that carries nothing, this machine's: the third-party objects below and the dry run)
+      - longshot-builder:
           target: linux
           release: << parameters.release >>
           profile: release
-          out: /tmp/host/longshot-build
+          out: /tmp/host/longshot-builder
       # (the third-party code's objects a player's build takes instead of compiling them: made with the bundle's
       # llvm-mingw and CPM cache, what a player's build compiles them with)
       - run:
-          name: The third-party objects (longshot-build compile --third-party-objects)
+          name: The third-party objects (longshot-builder compile --third-party-objects)
           no_output_timeout: 30m
           command: |
             set -euo pipefail
             RX_TARGET=windows LONGSHOT_MINGW="$LLVM_MINGW" \
-              /tmp/host/longshot-build compile --work /tmp/third-party-work \
+              /tmp/host/longshot-builder compile --work /tmp/third-party-work \
               --store /tmp/third-party-work/store --root "$PWD" --jobs "$(nproc)" \
               --third-party-objects /tmp/third_party_objects
       # (renhdrum.dll, the DualSense haptics' back end, from third_party/renhdrum with the pinned Rust and the llvm-mingw
@@ -909,39 +909,39 @@ jobs:
                 git-branch: << pipeline.git.branch >>
                 key: v2-renhdrum-rust-windows-{{ checksum "scripts/renhdrum.py" }}-{{ checksum "third_party/renhdrum/Cargo.lock" }}
                 paths: ~/renhdrum-rust-cache
-      # (what the program carries, each part a zstd member of its own (scripts/longshot_build.py sources), then the
+      # (what the program carries, each part a zstd member of its own (scripts/longshot_builder.py sources), then the
       # program, the dist profile, with it inside; checked: x86-64, Windows' own DLLs only)
       - run:
-          name: What longshot-build-<version>-windows-x64.exe carries
+          name: What longshot-builder-<version>-windows-x64.exe carries
           command: |
             set -euo pipefail
-            python3 -I scripts/longshot_build.py sources --out /tmp/sources.pack --version "$TAG" \
+            python3 -I scripts/longshot_builder.py sources --out /tmp/sources.pack --version "$TAG" \
               --third-party-objects /tmp/third_party_objects \
               --add "third_party/renhdrum/renhdrum.dll=/tmp/renhdrum/renhdrum.dll" --tools "$BUNDLE/tools"
             mkdir -p dist
-      - longshot-build:
+      - longshot-builder:
           target: windows
           release: << parameters.release >>
           profile: dist
           sources: /tmp/sources.pack
-          out: dist/longshot-build-$TAG-windows-x64.exe
+          out: dist/longshot-builder-$TAG-windows-x64.exe
       - run:
-          name: Check longshot-build-<version>-windows-x64.exe
+          name: Check longshot-builder-<version>-windows-x64.exe
           command: |
             set -euo pipefail
-            python3 -I scripts/longshot_build.py check "dist/longshot-build-$TAG-windows-x64.exe"
+            python3 -I scripts/longshot_builder.py check "dist/longshot-builder-$TAG-windows-x64.exe"
             ls -l dist
       # (what it carries is complete: unpacked, then a player's Windows build's dry run over it, by the Linux
-      # longshot-build: a file the program does not carry, or a third-party object a player's build would compile, fails
+      # longshot-builder: a file the program does not carry, or a third-party object a player's build would compile, fails
       # here)
       - run:
           name: A player's Windows build from what it carries
           no_output_timeout: 20m
           command: |
             set -euo pipefail
-            python3 -I scripts/longshot_build.py unpack /tmp/sources.pack /tmp/carried
+            python3 -I scripts/longshot_builder.py unpack /tmp/sources.pack /tmp/carried
             RX_TARGET=windows LONGSHOT_MINGW="$LLVM_MINGW" \
-              python3 -I scripts/longshot_build.py dry-run /tmp/host/longshot-build --root /tmp/carried --work /tmp/dry
+              python3 -I scripts/longshot_builder.py dry-run /tmp/host/longshot-builder --root /tmp/carried --work /tmp/dry
       # (the program starts on Windows and unpacks what it carries into an empty cache: under Wine, its first start timed)
       - run:
           name: Its first start, under Wine
@@ -949,10 +949,10 @@ jobs:
             set -euo pipefail
             export WINEPREFIX=/tmp/wine WINEDEBUG=-all WINEDLLOVERRIDES="mshtml="
             wine="$(command -v wine || command -v wine64 || echo /usr/lib/wine/wine64)"
-            "$wine" "dist/longshot-build-$TAG-windows-x64.exe" --version | tee /tmp/version.txt
-            grep -q "^longshot-build " /tmp/version.txt
+            "$wine" "dist/longshot-builder-$TAG-windows-x64.exe" --version | tee /tmp/version.txt
+            grep -q "^longshot-builder " /tmp/version.txt
             start=$(date +%s%N)
-            LONGSHOT_CACHE='C:\longshot-cache' "$wine" "dist/longshot-build-$TAG-windows-x64.exe" sources
+            LONGSHOT_CACHE='C:\longshot-cache' "$wine" "dist/longshot-builder-$TAG-windows-x64.exe" sources
             echo "first start: $(( ($(date +%s%N) - start) / 1000000 )) ms to unpack"
       # (dav1d for the AV1 movies is the bundle's CPM cache's: its library under the test of host/dav1d_av1.c, compiled
       # with the llvm-mingw above and run under Wine)
@@ -976,13 +976,13 @@ jobs:
                 command: |
                   set -euo pipefail
                   export WINEPREFIX=/tmp/wine WINEDEBUG=-all
-                  python3 -I scripts/longshot_build.py release "dist/longshot-build-$TAG-windows-x64.exe" --version "$TAG" \
+                  python3 -I scripts/longshot_builder.py release "dist/longshot-builder-$TAG-windows-x64.exe" --version "$TAG" \
                     --platform windows-x64 --work /tmp/release \
                     --runner "$(command -v wine || command -v wine64 || echo /usr/lib/wine/wine64)"
             - persist_to_workspace:
                 root: .
                 paths:
-                  - dist/longshot-build-*-windows-x64*
+                  - dist/longshot-builder-*-windows-x64*
 
   windows-vulkan:
     executor: py312-large
@@ -1001,23 +1001,23 @@ jobs:
             scripts/fetch_commit.sh https://github.com/KhronosGroup/Vulkan-Headers 74d8a6cb930c68ef617b202c3ff3c59d919e086b _deps/cpm/vulkanheaders/v1.4.345
             scripts/fetch_commit.sh https://github.com/KhronosGroup/SPIRV-Headers 04f10f650d514df88b76d25e83db360142c7b174 _deps/cpm/spirv-headers/vulkan-sdk-1.4.341.0
             scripts/fetch_commit.sh https://github.com/GPUOpen-LibrariesAndSDKs/VulkanMemoryAllocator 1d8f600fd424278486eade7ed3e877c99f0846b1 _deps/cpm/vulkanmemoryallocator/v3.3.0
-      - longshot-build:
+      - longshot-builder:
           target: linux
           profile: release
-          out: /tmp/longshot-build
+          out: /tmp/longshot-builder
       - restore_cache:
           keys:
             - v1-windows-vk-store-{{ checksum "/tmp/llvm-mingw-name" }}-{{ .Revision }}
             - v1-windows-vk-store-{{ checksum "/tmp/llvm-mingw-name" }}-
       - run:
-          name: longshot_vk.dll (longshot-build compile --only renderer)
+          name: longshot_vk.dll (longshot-builder compile --only renderer)
           no_output_timeout: 30m
           environment:
             RX_TARGET: windows
             RX_RELEASE: "1"
           command: |
             set -euo pipefail
-            LONGSHOT_MINGW="$LLVM_MINGW" RX_CPM="$PWD/_deps/cpm" /tmp/longshot-build compile --only renderer --work /tmp/vk-work \
+            LONGSHOT_MINGW="$LLVM_MINGW" RX_CPM="$PWD/_deps/cpm" /tmp/longshot-builder compile --only renderer --work /tmp/vk-work \
               --store "$HOME/vk-store" --root "$PWD" --jobs "$(nproc)"
             test -f /tmp/vk-work/build/longshot_vk.dll
             mb=$(du -sm "$HOME/vk-store" | cut -f1)
@@ -1049,10 +1049,10 @@ jobs:
       - run:
           name: NVIDIA DLSS SDK (this run only)
           command: python3 -I scripts/fetch.py dlss --platform windows --build-only --accept-nvidia-license /tmp/ngx-sdk
-      - longshot-build:
+      - longshot-builder:
           target: linux
           profile: release
-          out: /tmp/longshot-build
+          out: /tmp/longshot-builder
       - run:
           name: longshot_vk.dll with NVIDIA DLSS and AMD FSR 4
           no_output_timeout: 45m
@@ -1061,7 +1061,7 @@ jobs:
           command: |
             set -euo pipefail
             RX_CPM="$PWD/_deps/cpm" LONGSHOT_NGX_SDK=/tmp/ngx-sdk \
-              /tmp/longshot-build compile --only renderer --work /tmp/vk-work --store /tmp/vk-store --root "$PWD" --jobs "$(nproc)" \
+              /tmp/longshot-builder compile --only renderer --work /tmp/vk-work --store /tmp/vk-store --root "$PWD" --jobs "$(nproc)" \
               --upscaler dlss,fsr4 | tee /tmp/vk-build.log
             test "${PIPESTATUS[0]}" -eq 0
             grep -q "the Vulkan back end: with NVIDIA DLSS" /tmp/vk-build.log
@@ -1252,8 +1252,8 @@ jobs:
             ls -la files/
             for p in linux-x64 windows-x64; do
               exe=; [ "$p" = windows-x64 ] && exe=.exe
-              test -f "files/longshot-build-$TAG-$p$exe" || { echo "no files/longshot-build-$TAG-$p$exe"; exit 1; }
-              test -f "files/longshot-build-$TAG-$p.json" || { echo "no files/longshot-build-$TAG-$p.json"; exit 1; }
+              test -f "files/longshot-builder-$TAG-$p$exe" || { echo "no files/longshot-builder-$TAG-$p$exe"; exit 1; }
+              test -f "files/longshot-builder-$TAG-$p.json" || { echo "no files/longshot-builder-$TAG-$p.json"; exit 1; }
             done
       - persist_to_workspace:
           root: .

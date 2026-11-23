@@ -7,7 +7,7 @@ mixed with kProgramCacheFormat. The cache's reads and the prepare's scheduling a
 files: an edit there kept nothing out before (they were in vk_shader.cpp, so every such change made every player translate the whole
 game again). A change to what a record holds raises kProgramCacheFormat instead.
 
-Checked here: the builder's stamp (rust/crates/build-compile/src/generated/shader_stamp.rs) is made of vk_shader.cpp and not of
+Checked here: the builder's stamp (builder/crates/build-compile/src/generated/shader_stamp.rs) is made of vk_shader.cpp and not of
 vk_progcache.cpp or vk_progcache.h; and in the source, that the program cache's file, index, notes and prepared stamps all come from
 program_cache_stamp, which takes translator_stamp and kProgramCacheFormat, and that the cache's reads are no longer in vk_shader.cpp.
 
@@ -35,8 +35,8 @@ def body(text, marker):
 
 def stamped():
     """(the folders, the files) under gpu/vk the builder's LONGSHOT_SHADER_STAMP is made of (shader_stamp.rs DIRS, FILES)"""
-    src = (ROOT / "rust" / "crates" / "build-compile" / "src" / "generated" / "shader_stamp.rs").read_text(encoding="utf-8")
-    if "-DLONGSHOT_SHADER_STAMP=0x{}ull" not in (ROOT / "rust" / "crates" / "build-compile" / "src" / "plan.rs").read_text(encoding="utf-8"):
+    src = (ROOT / "builder" / "crates" / "build-compile" / "src" / "generated" / "shader_stamp.rs").read_text(encoding="utf-8")
+    if "-DLONGSHOT_SHADER_STAMP=0x{}ull" not in (ROOT / "builder" / "crates" / "build-compile" / "src" / "plan.rs").read_text(encoding="utf-8"):
         raise SystemExit("FAIL: the builder's LONGSHOT_SHADER_STAMP is no longer shader_stamp.rs's: update this check")
     lists = []
     for name in ("DIRS", "FILES"):

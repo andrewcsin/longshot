@@ -1,5 +1,5 @@
 # Release tag v* workflow: the core checks and the Windows Vulkan back end pass before anything is built; each platform's
-# longshot-build is checked (its dry run, Wine) in the job that builds it, before anything is signed or published. Docs: docs/dev/reference/ci.md.
+# longshot-builder is checked (its dry run, Wine) in the job that builds it, before anything is signed or published. Docs: docs/dev/reference/ci.md.
 workflows:
   release:
     jobs:
@@ -25,18 +25,18 @@ workflows:
       - release-version:
           requires: [lint, third-party, test-linux, rust, host-windows, spirv-fixtures, windows-vulkan]
           filters: (pipeline.git.tag or "") starts-with "v"
-      - linux-longshot-build:
-          name: release-linux-longshot-build
+      - linux-longshot-builder:
+          name: release-linux-longshot-builder
           release: true
           requires: [release-version]
           filters: (pipeline.git.tag or "") starts-with "v"
-      - windows-longshot-build:
-          name: release-windows-longshot-build
+      - windows-longshot-builder:
+          name: release-windows-longshot-builder
           release: true
           requires: [release-version]
           filters: (pipeline.git.tag or "") starts-with "v"
       - release-stage:
-          requires: [release-linux-longshot-build, release-windows-longshot-build]
+          requires: [release-linux-longshot-builder, release-windows-longshot-builder]
           filters: (pipeline.git.tag or "") starts-with "v"
       - mb/release-sign:
           name: release-sign

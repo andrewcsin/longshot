@@ -32,10 +32,10 @@ def main():
     windows = os.name == "nt"
     with tempfile.TemporaryDirectory(prefix="longshot-fx-") as temp:
         tmp = Path(temp)
-        # (the preprocessor as the build adapts it: rust/crates/build-compile's reshade_preprocessor)
+        # (the preprocessor as the build adapts it: builder/crates/build-compile's reshade_preprocessor)
         adapted = tmp / "effect_preprocessor.cpp"
         subprocess.run([args.cargo, "run", "-q", "--release", "-p", "build-compile", "--example", "reshade_preprocessor",
-                        "--", str(upstream), str(adapted)], cwd=root / "rust", check=True)
+                        "--", str(upstream), str(adapted)], cwd=root / "builder", check=True)
         sources.append(adapted)
         exe = tmp / ("fx_probe.exe" if windows else "fx_probe")
         # Upstream FX uses filesystem::u8string as a std::string (/Zc:char8_t- with MSVC).

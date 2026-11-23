@@ -16,7 +16,7 @@ crates Cargo.lock names, unpacked from the cache (each checked by its Cargo.lock
 fails the check is not copied out. A Rust download whose SHA-256 is not the pinned one is refused and not kept.
 
 The release builds the DLL and the .so (.forgejo/workflows/build-windows.yml, build-linux.yml; the DLL for Windows on the
-Linux runner, --target windows) and longshot-build carries them at third_party/renhdrum/ in its tree (scripts/longshot_build.py
+Linux runner, --target windows) and longshot-builder carries them at third_party/renhdrum/ in its tree (scripts/longshot_builder.py
 sources --add), where a player's build takes them. third_party/renhdrum holds the source, with its upstream archive named.
 
     python -I -B tests/test_renhdrum.py
@@ -204,7 +204,7 @@ class Build(unittest.TestCase):
         self.cc = os.path.join(self.dir, "cc" + exe)   # (linux: the C compiler that links it)
         open(self.cc, "wb").close()
         os.chmod(self.cc, 0o755)
-        self.bin = os.path.join(self.cache, "rust", "bin")
+        self.bin = os.path.join(self.cache, "builder", "bin")
 
     def build(self, dll, target="windows"):
         calls = []
@@ -369,8 +369,8 @@ class Ships(unittest.TestCase):
             with self.subTest(wf):
                 self.assertIn("scripts/renhdrum.py build --target %s" % target, text)
                 self.assertIn('--add "third_party/renhdrum/%s=$RUNNER_TEMP/renhdrum/%s"' % (name, name), text)
-        # (a player's build takes it from there: the tree longshot-build carries, its compile)
-        build = (ROOT / "rust" / "crates" / "build-compile" / "src" / "lib.rs").read_text(encoding="utf-8")
+        # (a player's build takes it from there: the tree longshot-builder carries, its compile)
+        build = (ROOT / "builder" / "crates" / "build-compile" / "src" / "lib.rs").read_text(encoding="utf-8")
         self.assertIn('root.join("third_party/renhdrum/renhdrum.dll")', build)
         self.assertIn('root.join("third_party/renhdrum/renhdrum.so")', build)
 

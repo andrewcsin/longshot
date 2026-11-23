@@ -20,7 +20,7 @@ showing the last line written ("vertex format NVN 0xe -> vk 17"). In one log the
   The pipeline cache's save is stopped only when workers were left in the driver or it faulted, and after twice that limit (a
   fault AMD's retry recovered from counts, so a slow save there is not stopped as early); otherwise it is reported, and its lines
   end so that a builder's silence limit still applies.
-- the builder (rust/crates/build-driver/src/shaders.rs) says "the GPU driver stopped responding" for exit status 4.
+- the builder (builder/crates/build-driver/src/shaders.rs) says "the GPU driver stopped responding" for exit status 4.
 
 python -I -B tests/test_prepare_stall.py --cxx clang++
 """
@@ -442,8 +442,8 @@ def check_sources():
 
 
 def check_builder():
-    """the builder's preparation step (rust/crates/build-driver/src/shaders.rs prepare) says why for exit status 4"""
-    src = (ROOT / "rust" / "crates" / "build-driver" / "src" / "shaders.rs").read_text(encoding="utf-8")
+    """the builder's preparation step (builder/crates/build-driver/src/shaders.rs prepare) says why for exit status 4"""
+    src = (ROOT / "builder" / "crates" / "build-driver" / "src" / "shaders.rs").read_text(encoding="utf-8")
     if 'Ok(Some(4)) => not_prepared(r, "the GPU driver stopped responding")' not in src:
         raise SystemExit("the builder (build-driver shaders.rs) does not say why for exit status 4")
     print("PASS builder: exit status 4", flush=True)

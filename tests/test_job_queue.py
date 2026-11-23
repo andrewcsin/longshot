@@ -21,7 +21,7 @@ environment a job gets.
   running.
 - Windows protects a player as Linux does: a longshot.exe with no LONGSHOT_JOB is someone playing (a timed job waits,
   status names it), one under a job or preparing shaders is not, one whose memory can't be read counts as nobody's;
-  a build outside the queue is a longshot-build (LONGSHOT_QUEUE_HEAVY: a release's longshot-build-<v>-<p> too), any
+  a build outside the queue is a longshot-builder (LONGSHOT_QUEUE_HEAVY: a release's longshot-builder-<v>-<p> too), any
   case, or the cargo `dev.py packs run` marks with LONGSHOT_HEAVY, that is not a job's. Checked on a made-up
   process table on any OS (the Windows code, its process reads stood in for), and on Windows with real processes.
 - Windows: procs.proc_start sends no Ctrl+C, with common.WINDOWS patched off too, as Environment's test does (os.kill(pid,
@@ -268,12 +268,12 @@ class WindowsPlayers(unittest.TestCase):
         41: (4, "Longshot.exe", "longshot.exe --x", "LONGSHOT_JOB=fps\0PATH=C:\\x\0"),
         42: (4, "longshot.exe", "longshot.exe --prepare-shaders", "PATH=C:\\x\0"),
         43: (4, "longshot.exe", None, None),
-        50: (4, "longshot-build.exe", 'longshot-build.exe build --game g.nup --out C:\\g', "PATH=C:\\x\0"),
-        51: (4, "longshot-build.exe", "longshot-build.exe build", "LONGSHOT_JOB=b1\0"),
+        50: (4, "longshot-builder.exe", 'longshot-builder.exe build --game g.nup --out C:\\g', "PATH=C:\\x\0"),
+        51: (4, "longshot-builder.exe", "longshot-builder.exe build", "LONGSHOT_JOB=b1\0"),
         52: (4, "python.exe", "python.exe -c pass", "PATH=C:\\x\0"),
-        53: (60, "Longshot-Build.exe", "longshot-build.exe compile", "PATH=C:\\x\0"),
-        54: (4, "longshot-build-nightly-80-ab12-windows-x64.exe", "x build", "PATH=C:\\x\0"),   # (a release's name)
-        55: (4, "cargo.exe", "cargo build -p longshot-build", "LONGSHOT_HEAVY=cargo\0"),   # (dev.py packs run's)
+        53: (60, "Longshot-Builder.exe", "longshot-builder.exe compile", "PATH=C:\\x\0"),
+        54: (4, "longshot-builder-nightly-80-ab12-windows-x64.exe", "x build", "PATH=C:\\x\0"),   # (a release's name)
+        55: (4, "cargo.exe", "cargo build -p longshot-builder", "LONGSHOT_HEAVY=cargo\0"),   # (dev.py packs run's)
         56: (4, "cargo.exe", "cargo test", "PATH=C:\\x\0"),   # (anyone else's cargo: no build of ours)
         60: (4, "cmd.exe", "cmd /c x", "PATH=C:\\x\0"),
         61: (60, "notepad.exe", "notepad", "PATH=C:\\x\0"),
@@ -368,8 +368,8 @@ class WindowsPlayersReal(unittest.TestCase):
         self.assertIn(jobs, procs.tree(os.getpid()), "the test's own children are in its tree")
 
     def test_a_build_outside_the_queue(self):
-        # (a program named longshot-build.exe: Windows' own ping under that name, which runs for a minute)
-        exe = os.path.join(self.d, "longshot-build.exe")
+        # (a program named longshot-builder.exe: Windows' own ping under that name, which runs for a minute)
+        exe = os.path.join(self.d, "longshot-builder.exe")
         shutil.copyfile(os.path.join(os.environ.get("SystemRoot", r"C:\Windows"), "System32", "PING.EXE"), exe)
         p = subprocess.Popen([exe, "-n", "60", "127.0.0.1"], stdout=subprocess.DEVNULL)
         self.procs.append(p)

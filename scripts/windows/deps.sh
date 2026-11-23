@@ -9,7 +9,7 @@
 # What it makes (add.sh there holds the tools.py add lines that write their tools.lock lines):
 #   llvm-mingw/   llvm-mingw's Windows release (UCRT, x86-64 host), trimmed to what a build of the game for x86-64 uses
 #                 (trim_llvm_mingw below; tools/llvm-mingw in the builder, build-compile's toolchain.rs)
-#   cpm/          the CPM cache longshot-build reads (build-compile's packages.rs): the Linux cpm's Vulkan, SPIR-V and VMA
+#   cpm/          the CPM cache longshot-builder reads (build-compile's packages.rs): the Linux cpm's Vulkan, SPIR-V and VMA
 #                 headers (the same for both systems, from tools.lock's linux-x64 cpm), dav1d (scripts/windows/dav1d.sh)
 #                 and FFmpeg's libavcodec, libswscale, libswresample and libavutil, static and LGPL, VP8 and VP9 (AV1 is
 #                 dav1d's, host/dav1d_av1.c), cross-built here with llvm-mingw's Linux build for the GNU ABI the game

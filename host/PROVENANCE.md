@@ -3,7 +3,7 @@
 A fork of the Horizon OS layer of NotRexed's a64-kit (`hos/`, TOTKPort commit `e88744a`, 2026-10-31), the runtime
 that runs Tears of the Kingdom natively. It replaces the Nintendo SDK at the `nn::` boundary: an
 `HLE(<mangled name>)` function here stands in for that SDK function wherever the game calls it
-(the builder binds the game's calls of them to the host: rust/crates/build-driver/src/hle.rs). The rest of the SDK runs as lifted code.
+(the builder binds the game's calls of them to the host: builder/crates/build-driver/src/hle.rs). The rest of the SDK runs as lifted code.
 
 Taken unmodified except as noted:
 `hos.h`, `hos_main.c`, `hos_mem.c`, `hos_thread.c`, `hos_svc.c`, `hos_hostcall.c`, `nn_os_sync.c`, `nn_fs.c`,
@@ -30,9 +30,9 @@ mkw-recomp's changes:
   came back later as Hookshot's `host/mods.c`: the RomFS part of Skybound's loader (`NotRexed/SkyboundTotk`, MIT).
   Its list, order and switches, the resource size table's merge (`restbl.c`, `restbl.h`) and the cheat VM (`cheats.c`)
   are after valentderah/totk-pc-recomp's `runtime/mods.c`, `romfs.c`, `restbl.c` and `cheats.c` (MIT, Copyright (c) 2026
-  Valiantsin Dzerakh; its notice is in `restbl.h`), and the ExeFS patches' parse (rust/crates/game-files/src/patches.rs) after its `tools/exefs_patches.py`.
+  Valiantsin Dzerakh; its notice is in `restbl.h`), and the ExeFS patches' parse (builder/crates/game-files/src/patches.rs) after its `tools/exefs_patches.py`.
   `zs.c` reads the game's zstd files with third_party/zstd's decoder.
 
 TOTKPort's notice for the parts taken from it is `NOTICE.TOTKPort.md` here (it came with a64-kit, which the old
-builder vendored as third_party/a64-kit; its paths are TOTKPort's). The lifter's runtime (rust/rt) is after a64-kit's
+builder vendored as third_party/a64-kit; its paths are TOTKPort's). The lifter's runtime (builder/rt) is after a64-kit's
 `rt/`. A game build is GPL through the renderer's suyu and Eden code (`gpu/PROVENANCE.md`).

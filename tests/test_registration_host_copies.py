@@ -46,8 +46,8 @@ def main():
     a = p.parse_args()
     read = lambda path: (a.source / path).read_text(encoding="utf-8")
     bank, native, hos, llvm = (read(path) for path in ["gpu/vk/vk_bank.cpp", "host/nvn_native.c", "host/hos.h",
-                                                        "rust/crates/llvm/src/lib.rs"])
-    # (where guest address 0 is: the lift's choice, rust/crates/llvm's Options, written into gen/rt/a64_config.h)
+                                                        "builder/crates/llvm/src/lib.rs"])
+    # (where guest address 0 is: the lift's choice, builder/crates/llvm's Options, written into gen/rt/a64_config.h)
     base = re.findall(r"^\s*memory_base: (0x[0-9a-fA-F_]+),$", llvm, re.M)
     assert len(base) == 1, base
     constants = "\n".join([define(hos, "HOS_SYSTEM_BASE"), define(hos, "HOS_SPACE_END"), define(hos, "HOS_GUEST_SPACE"),

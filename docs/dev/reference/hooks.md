@@ -10,8 +10,8 @@ wrote its line. What is done another way, and why, is [below](#what-is-done-anot
 |---|---|
 | The sites' definitions: what each is, its form and its callback's arguments, the same in every build | `host/game/sites.toml` |
 | Where each is, one file per supported game build | `host/game/sites/<build id>/locations.toml` |
-| The reader, the resolver and the placement | `rust/crates/sites`, called by the lift (`lift::whole`) after discovery |
-| Each form as mid IR, over the host's ABI | `rust/crates/edits/src/site.rs`, written in by the function builder (`rust/crates/lift`) |
+| The reader, the resolver and the placement | `builder/crates/sites`, called by the lift (`lift::whole`) after discovery |
+| Each form as mid IR, over the host's ABI | `builder/crates/edits/src/site.rs`, written in by the function builder (`builder/crates/lift`) |
 | Each site's flag byte and callback slot, and the handlers on it | `host/game/sites.def` (the list), `host/game/sites.c`, `host/game/sites.h` |
 | The checks | `cargo test -p sites`, `cargo test -p edits`, `cargo test -p lift` (game-free tables and functions), and each feature's own |
 | Skip title screen's (`menu.buttonWait`, `menu.buttonWaitNoDecideAnim`: the enter of the sequence nodes that wait for a screen's button, which tell the screen's name; the title's, the file list's and the check's get A, on every user of the skip: the row, `dev.py ab`, the game's test mode) | `host/oot_autoload.c`, `host/oot_sites.c`; how they were found: the table's comment |
@@ -71,7 +71,7 @@ the same one.
 | `thread` | definition | `serial` or `worker`: where the site is reached. A filter needs `serial`; say `worker` when not sure | required |
 | `args` | definition; a location may repeat them | `<register>:<type>[:<name>]` for each register the site's subscribers read: `x` registers hold `ptr`, `u64`, `i64`; `w` ones `u32`, `i32`, `u16`, `i16`, `u8`, `i8`, `bool`; `s` ones `f32`; `d` ones `f64`. A build whose code holds them in other registers gives them in its location, each the same type and name, in the same order | `[]` |
 | `returns` | definition | `void`, or a type: what a filter at an entry may return in x0 or s0 | `void` |
-| `module` | definition | `main`, the game's code (the SDK's functions are hooked by symbol: `rust/crates/edits/src/entry_hooks.rs`) | `main` |
+| `module` | definition | `main`, the game's code (the SDK's functions are hooked by symbol: `builder/crates/edits/src/entry_hooks.rs`) | `main` |
 | `require` | definition | `false`: a build's locations may leave the site out (it is then not placed in that build). Every other site must be located in every supported build | `true` |
 | `function` | location | the function's name in this build, `f_` and its address | required |
 | `signature` | location | the instruction words that find the function and the site (below) | one of these three |
@@ -199,7 +199,7 @@ name: use one only where nothing else finds the site, and never more than the na
 
 The callback is `int fn(Ctx *A64_NOESC c)` for every form; only `can_return`, `branch`, `allow` and `jump` read the
 answer. A callback is a host call with the context, so at the hook the guest state is synced with the context: the
-registers the callback reads are there, and what it writes is read back after it (`rust/crates/llvm/src/sync.rs`).
+registers the callback reads are there, and what it writes is read back after it (`builder/crates/llvm/src/sync.rs`).
 Away from its hooks, a function's registers stay in machine registers.
 
 The usual shapes of a change map onto these: a call first in a function is `entry`, an early return first is `entry`
@@ -281,8 +281,8 @@ template's type instead). Off is a value of 0: one load and a predicted branch.
 | `scale_f32` | `sN:f32:out` | `uint32_t`, a float's bits | `out *= value` unless the value is 0 or 1.0 |
 | `note_u64` | `xN:...:what` | `uint64_t` | `value = what`: the game tells the host something with a store, no call |
 
-A table names a template and its registers, never code. Templates are added to `Rule` (`rust/crates/sites/src/table.rs`)
-and their lowering to `rust/crates/edits/src/site.rs` with their first user.
+A table names a template and its registers, never code. Templates are added to `Rule` (`builder/crates/sites/src/table.rs`)
+and their lowering to `builder/crates/edits/src/site.rs` with their first user.
 
 How the host fills a rule, with no lock on the game's side (`host/game/sites.h`):
 
@@ -400,16 +400,16 @@ if (hos_site_on_text_letterStep) hos_site_fn_text_letterStep(c);    /* the state
 ## Adding a site
 
 1. Find the function and the point, and the instructions there: `gen/functions.txt` in your work folder names each
-   function's unit, the unit's `.ll` holds `f_<entry>`, and `longshot-lift decode <hex word>` prints an instruction as
+   function's unit, the unit's `.ll` holds `f_<entry>`, and `longshot-builder dev decode <hex word>` prints an instruction as
    the decoder reads it (the words from `image/image.bin`). All of it is made from your dump: it stays on your PC.
 2. Write its definition in `host/game/sites.toml` (where its feature's other sites are: that order is the order of hooks at
    one instruction) and its location in the build's `locations.toml`. Find the function with a short signature. Find
    the point with an `offset` when the signature covers it, or with an [anchor](#anchors) when it is a call, a virtual
    call or a string and the signature would have to borrow words from elsewhere in the function. A site in a function
    another site already finds says `in` that site instead of repeating its words.
-3. Check it: `longshot-build lift --work <work folder>` places every site as a build does and prints a line per site
+3. Check it: `longshot-builder lift --work <work folder>` places every site as a build does and prints a line per site
    saying how it was found, or stops naming what did not resolve ([below](#why-a-build-stops-here)); with every other
-   function's key unchanged it lifts only the units the new site touches. Without a lift, `longshot-lift sites --image
+   function's key unchanged it lifts only the units the new site touches. Without a lift, `longshot-builder dev sites --image
    <work folder>/image --tables host/game` places the sites over the image's own discovery, a line each, and exits 1
    naming any that does not resolve or fit, as the lift would stop.
 4. Give the host its line in `host/game/sites.def`: `HOS_SITE_ENGINE(<ident>, "<name>", <callback>)` for an engine
@@ -461,7 +461,7 @@ A point by an anchor, or a function by a fingerprint alone, is found only in the
 ## What is done another way, and why
 
 Everything below is a mid IR edit too, written by the same function builder over the same host ABI, but as Rust data
-in `rust/crates/edits` rather than as a site of the table:
+in `builder/crates/edits` rather than as a site of the table:
 
 - **The output size's patches** (`edits::patches`, for build e0f3ccfa only): the window's and the frame's sizes asked
   of the host, the 3D's largest size scaled with the output, the render targets' pool and the "Graphics" heap grown with

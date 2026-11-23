@@ -1,5 +1,5 @@
 """scripts/linux/Dockerfile is the Linux build environment for any distribution: what the build tools are made in
-(scripts/linux/deps.sh tools, their sysroot among them) and what CI builds the Linux longshot-build in
+(scripts/linux/deps.sh tools, their sysroot among them) and what CI builds the Linux longshot-builder in
 (.forgejo/workflows/build-linux.yml). Reads both files; nothing is built.
 
 The two are kept by hand. The base system is the same, or a newer one puts a newer glibc in the sysroot and the game a

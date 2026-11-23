@@ -13,7 +13,7 @@ from tours import ROOT
 from tours.drive import Failed
 
 # ---- the renderer's play profile (--vk-profile) ----
-# An RX_VK_PGO=gen renderer (longshot-build's compile) counts its branches, and its copy of host/pgo_rt.c, reading RX_VK_PGO_FILE=<file>,
+# An RX_VK_PGO=gen renderer (longshot-builder's compile) counts its branches, and its copy of host/pgo_rt.c, reading RX_VK_PGO_FILE=<file>,
 # looks every 500 ms for <file>.reset (the counters cleared) and <file>.dump (the counters written to <file>), deleting each once
 # done. A run with --vk-profile clears them once the new game has given control of Link (the loading, the prepare and the
 # title left out) and writes them at its end, failed or not, as <dir>/<run name>.profraw with <run name>.json (where it was

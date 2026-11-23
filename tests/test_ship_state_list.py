@@ -3,7 +3,7 @@ every release path carries them. v2.0.8 to v2.0.14 shipped none (their app parts
 profile), and a new install's first field load was drawn white for seconds while its pipelines compiled in play.
 
   - the committed sources are xz files of whole lists of this build's format, and hold pipelines;
-  - scripts/longshot_build.py sources carries them in what a release's longshot-build carries (assets/pipeline_states/), and
+  - scripts/longshot_builder.py sources carries them in what a release's longshot-builder carries (assets/pipeline_states/), and
     stops when there are none.
 
 Game-free: the list holds shader hashes and draw state, and the rest is synthetic.
@@ -61,7 +61,7 @@ class ShippedList(unittest.TestCase):
         self.assertGreater(len(recs), 0)
 
     def entries(self, with_list):
-        """longshot_build.py's archive entries for a small checkout, with or without a source of the shipped list"""
+        """longshot_builder.py's archive entries for a small checkout, with or without a source of the shipped list"""
         root = self.tmp / ("repo-%d" % with_list)
         files = ["LICENSE", "host/a.c"]
         if with_list:
@@ -69,7 +69,7 @@ class ShippedList(unittest.TestCase):
         for f in files:
             (root / f).parent.mkdir(parents=True, exist_ok=True)
             (root / f).write_bytes(self.fake_list(3) if f.endswith(".xz") else b"x")
-        lb = load("longshot_build_under_test", ROOT / "scripts" / "longshot_build.py")
+        lb = load("longshot_build_under_test", ROOT / "scripts" / "longshot_builder.py")
         lb.ROOT = str(root)
         lb.tracked = lambda paths: sorted(files)
         return lb.archive_entries("v0.0.0-test")

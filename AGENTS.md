@@ -31,7 +31,7 @@ everyone. This page is what an agent does on top.
   description shows under the version in the menu (F1) and on the start-up screen, so a screenshot says which change it is. Never on a RAM file system (`/tmp` is often
   one). Test a change against the shared base (`dev.py pack`, `dev.py rt`), not a new full build; agents
   sharing a PC agree before moving the base ([share a PC](docs/dev/developing.md#share-a-pc-the-job-queue)). The
-  builder is `longshot-build` ([the build](docs/dev/reference/build.md)); keep the .nup a base was built from where it
+  builder is `longshot-builder` ([the build](docs/dev/reference/build.md)); keep the .nup a base was built from where it
   is, since its game folders read the romfs from it.
 - **A change the game runs has run in the game before its pull request opens** (its area, your GPU, driver and OS):
   `forge.py pr create --tested-in-game "..."`; `--force` only when the person you work for asks. If you can't run the

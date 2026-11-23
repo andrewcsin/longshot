@@ -14,14 +14,14 @@
 #                     runs this, whatever zstd its system has
 #   bin/nasm          the pinned nasm, first on the PATH here and in scripts/windows/deps.sh: FFmpeg's and dav1d's x86
 #                     code assembled the same everywhere, whatever nasm the system has
-# The build tools (each <name>/ here packed as tools/<name>.tar.zst; longshot-build carries them at tools/<name>):
+# The build tools (each <name>/ here packed as tools/<name>.tar.zst; longshot-builder carries them at tools/<name>):
 #   llvm/             LLVM's clang and lld for x86-64 Linux, trimmed from the LLVM release (trim_llvm below: the
 #                     compiler, the linker, clang's own headers, the builtins and profile runtimes; build-compile's
 #                     toolchain.rs): the player's PC compiles the game with them
 #   ffmpeg/           FFmpeg's libavcodec, libswscale, libswresample, libavutil, static and LGPL, with dav1d for OoT's
 #                     AV1 movies (VP8 / VP9 too) - linked into the game
 #   sdl2/             libSDL2-2.0.so.0: the window, sound and controllers, placed beside the game
-#   cpm/              Vulkan-Headers, SPIRV-Headers and VulkanMemoryAllocator, in the CPM cache layout longshot-build reads
+#   cpm/              Vulkan-Headers, SPIRV-Headers and VulkanMemoryAllocator, in the CPM cache layout longshot-builder reads
 #                     (their include/ folders and licenses go in the archive)
 #   sysroot/          this system's C library (headers, start files, the libraries to link against) and GCC's runtime
 #                     pieces: the game is compiled and linked against it, so it runs on glibc 2.35 and newer

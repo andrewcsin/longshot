@@ -1,6 +1,6 @@
 """This checkout's development builds on a PC that several agents share: one shared base per commit of main, this checkout
 as a pack over it, a runtime to play, every step through the job queue (jobqueue.py) in the build environment a player's
-build has: longshot-build (rust/README.md) and tools.lock's build tools. Linux and Windows; Python's standard library only.
+build has: longshot-builder (builder/README.md) and tools.lock's build tools. Linux and Windows; Python's standard library only.
 docs/dev/developing.md, *Test a change against a base*.
 
     dev.py base [REV]           the shared base of REV (default: where this checkout left main), built once by whoever
@@ -19,10 +19,10 @@ docs/dev/developing.md, *Test a change against a base*.
 there fills the memory, so this refuses one.
 
 The environment:
-  - longshot-build: the checkout's own, compiled with cargo (mise.toml pins Rust) into the development folder's cargo/
+  - longshot-builder: the checkout's own, compiled with cargo (mise.toml pins Rust) into the development folder's cargo/
     target folder (`dev.py packs run`); LONGSHOT_BUILD names a program to use instead
   - the build tools a player's build uses: tools.lock's lines for this system, installed once per tools.lock into the
-    development folder's tools-store/ (scripts/tools.py install), shared by every checkout, and named to longshot-build
+    development folder's tools-store/ (scripts/tools.py install), shared by every checkout, and named to longshot-builder
     by their variables (TOOL_ENV) with LONGSHOT_OWN_TOOLS=1 (a checkout carries no tools/ of its own: build-driver's
     tools.rs). A variable you set yourself wins (RX_CPM=<a CPM cache> ...)
   - DLSS: when LONGSHOT_NGX_SDK is unset, the development folder's sdk/ngx-<linux|windows> (scripts/fetch.py dlss); with
@@ -48,7 +48,7 @@ from . import common, jobqueue, packs, vcs
 ROOT = common.ROOT
 WHO = "dev.py"
 HOT_QUICK = {"RX_HOT_OPT": "O1"}   # (docs/dev/developing.md, Build quickly: the hot units' level, in their objects' keys)
-# (each tool's variable, build-driver's tools.rs TOOLS: the folder longshot-build takes it from, with LONGSHOT_OWN_TOOLS=1)
+# (each tool's variable, build-driver's tools.rs TOOLS: the folder longshot-builder takes it from, with LONGSHOT_OWN_TOOLS=1)
 TOOL_ENV = {"windows-x64": {"llvm-mingw": "LONGSHOT_MINGW", "cpm": "RX_CPM", "sdl": "LONGSHOT_SDL_DIR"},
             "linux-x64": {"llvm": "LONGSHOT_LLVM", "sysroot": "LONGSHOT_SYSROOT", "ffmpeg": "LONGSHOT_FFMPEG",
                           "sdl2": "LONGSHOT_SDL2", "cpm": "RX_CPM"}}
@@ -197,7 +197,7 @@ def game_roots():
 
 
 def game_source(c):
-    """The game, on this PC: a .nup, or a dump folder with romfs/ and exefs/ (longshot-build's --game)"""
+    """The game, on this PC: a .nup, or a dump folder with romfs/ and exefs/ (longshot-builder's --game)"""
     named = os.environ.get("LONGSHOT_DEV_GAME") or c.get("game")
     if named:
         g = os.path.expanduser(named)
@@ -245,7 +245,7 @@ def environment(quiet=False):
 
 
 def upscalers(env, fsr=False):
-    """longshot-build's --upscaler for a build in env: DLSS with an NGX SDK, FSR 4 when asked (--fsr, "fsr" in
+    """longshot-builder's --upscaler for a build in env: DLSS with an NGX SDK, FSR 4 when asked (--fsr, "fsr" in
     dev_build.json)"""
     names = (["dlss"] if env.get("LONGSHOT_NGX_SDK") else []) + (["fsr4"] if fsr or config().get("fsr") else [])
     return ",".join(names) or "none"
@@ -281,7 +281,7 @@ def base_dir(commit):
 
 
 def base_for():
-    """The nearest base in this checkout's history (made by longshot-build: an older dev.py's base has no game_source)"""
+    """The nearest base in this checkout's history (made by longshot-builder: an older dev.py's base has no game_source)"""
     mine = [(distance(b["commit"]), p) for p, b in bases() if "game_source" in b and is_ancestor(b["commit"])]
     if not mine:
         die("no base in this checkout's history: dev.py base (it builds the one where this checkout left main)")
@@ -488,7 +488,7 @@ def add_commands(sub):
     add("pack", cmd_pack, "this checkout as a pack over the nearest base in its history")
     add("rt", cmd_rt, "a game folder to run: the base with this checkout's pack").add_argument(
         "--empty", action="store_true", help="the base alone, the other half of an A/B")
-    s = add("game", cmd_game, "a whole game folder from this checkout (longshot-build)")
+    s = add("game", cmd_game, "a whole game folder from this checkout (longshot-builder)")
     speed = s.add_mutually_exclusive_group()
     speed.add_argument("--quick", action="store_true", help="-O1 hot units: faster to build, slower to run; never measure it")
     speed.add_argument("--timing", action="store_true", help="a measured build (the queue's timing-cpu mode)")

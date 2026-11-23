@@ -1,5 +1,5 @@
 # Ubuntu 22.04's build environment, on any distribution: what the Linux build tools are made in (scripts/linux/deps.sh
-# tools) and what CI builds the Linux longshot-build in (.forgejo/workflows/build-linux.yml). Ubuntu 22.04 is not a
+# tools) and what CI builds the Linux longshot-builder in (.forgejo/workflows/build-linux.yml). Ubuntu 22.04 is not a
 # preference: the sysroot tools.lock gives a player's build is this system's C library, so the game it builds runs on
 # glibc 2.35 and newer.
 #

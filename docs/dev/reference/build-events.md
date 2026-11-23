@@ -1,6 +1,6 @@
-# longshot-build's events
+# longshot-builder's events
 
-What `longshot-build` ([the builder](builder.md), [how to run it](build.md)) tells a launcher.
+What `longshot-builder` ([the builder](builder.md), [how to run it](build.md)) tells a launcher.
 With `--json`, stdout carries these events and nothing else: one JSON object a line (JSON Lines), UTF-8, each line
 written whole and flushed at once. stderr is free text for a person and carries nothing a launcher must read. Without
 `--json`, the same events are written as text (progress at most once a percent); that form is for people and may
@@ -20,10 +20,10 @@ knows and ignores a field it does not know; a change an older reader would misre
 | `eta` | `seconds` | The compile's time left, from what earlier builds took on this PC. |
 | `log` | `text` | A line of the build's log ("details"). |
 | `warning` | `code`, `text` | Something the player may want to know or fix, that does not stop the build. |
-| `check` | `ok`, `build` (main's build id, short), `text` | `longshot-build check`'s answer. |
-| `stamps` | `stamps`: `{"compiler": ..., "translator": ...}` (the SHA-256 of tools.lock's compiler, sysroot and `cpm` lines; the shader translator's stamp, the renderer's `LONGSHOT_SHADER_STAMP`) | `longshot-build stamps`'s answer: what a launcher keys a game folder's shader caches by (two builders with the same two keep each other's). A build writes both into `longshot_version.txt` (`compiler_stamp=`, `translator_stamp=`). |
-| `shared` | `zip` (its path), `pipelines` (how many it holds), `issue` (the issue's link to attach it to), `template` (the filled text to paste there) | `longshot-build share`'s answer: the pipeline list zipped. |
-| `perf_report` | `tick`, `keep_sent`, `waiting`, `kept` (copies in `perf_sent/`), `sent`, `refused` (this run's), `version`, `release`, `relay` (where summaries go, `""`: nowhere), `busy_until` (Unix seconds, or `null`) | `longshot-build perf-report <game folder> [--send \| --tick on\|off [--keep-sent on\|off]]`'s answer: the performance statistics' state after it read, sent or ticked them ([profiling](profiling.md#performance-statistics)). Exit status 0 whatever the relay said: what it could not take stays in `perf_pending/`. |
+| `check` | `ok`, `build` (main's build id, short), `text` | `longshot-builder check`'s answer. |
+| `stamps` | `stamps`: `{"compiler": ..., "translator": ...}` (the SHA-256 of tools.lock's compiler, sysroot and `cpm` lines; the shader translator's stamp, the renderer's `LONGSHOT_SHADER_STAMP`) | `longshot-builder stamps`'s answer: what a launcher keys a game folder's shader caches by (two builders with the same two keep each other's). A build writes both into `longshot_version.txt` (`compiler_stamp=`, `translator_stamp=`). |
+| `shared` | `zip` (its path), `pipelines` (how many it holds), `issue` (the issue's link to attach it to), `template` (the filled text to paste there) | `longshot-builder share`'s answer: the pipeline list zipped. |
+| `perf_report` | `tick`, `keep_sent`, `waiting`, `kept` (copies in `perf_sent/`), `sent`, `refused` (this run's), `version`, `release`, `relay` (where summaries go, `""`: nowhere), `busy_until` (Unix seconds, or `null`) | `longshot-builder perf-report <game folder> [--send \| --tick on\|off [--keep-sent on\|off]]`'s answer: the performance statistics' state after it read, sent or ticked them ([profiling](profiling.md#performance-statistics)). Exit status 0 whatever the relay said: what it could not take stays in `perf_pending/`. |
 | `error` | `code`, `text` | The build stopped. The last event of a failed run. |
 | `done` | `folder`, `seconds`, `compile_seconds`, `previous_seconds` (the last build's in this work folder, or `null`) | The build is done. The last event of a build that worked. |
 

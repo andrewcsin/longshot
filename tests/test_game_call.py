@@ -28,7 +28,7 @@ from srccut import block   # noqa: E402
 
 HOS_H = r'''#pragma once
 #include <stdint.h>
-typedef struct GuestContext {   /* (rust/rt/a64.h's, with its poll; tail: whatever follows it) */
+typedef struct GuestContext {   /* (builder/rt/a64.h's, with its poll; tail: whatever follows it) */
     uint64_t x[32];
     uint64_t pc;
     uint8_t n, z, c, v;

@@ -71,6 +71,7 @@ constexpr int VK_BACK = 8, VK_TAB = 9, VK_RETURN = 0x0d, VK_ESCAPE = 0x1b, VK_EN
 enum { HOS_PAD_SOUTH, HOS_PAD_EAST, HOS_PAD_WEST, HOS_PAD_NORTH, HOS_PAD_BACK, HOS_PAD_GUIDE, HOS_PAD_START,
        HOS_PAD_LSTICK, HOS_PAD_RSTICK, HOS_PAD_LSHOULDER, HOS_PAD_RSHOULDER, HOS_PAD_UP, HOS_PAD_DOWN, HOS_PAD_LEFT,
        HOS_PAD_RIGHT };
+@@STICK_ENUM@@
 enum { HOS_MOUSE_LEFT = 1, HOS_MOUSE_RIGHT = 2 };
 @@TEXT_ENUMS@@
 struct { int output_res, preset, ultrawide, handheld, audio_output, vsync, framegen, hdr, reflex, dlss, upscale, framegen_by, hud_layout; } opts;
@@ -177,7 +178,7 @@ void tap(int button, int count = 1) {
     }
 }
 // The host's raw pad callback and the menu's edge/repeat path, not a latched game-button word.
-uint32_t pad_raw_now = 0;
+uint32_t pad_raw_now = 0, pad_stick_dirs = 0;   // (the left stick's directions: none here)
 @@PAD_RAW@@
 void routed_tick() {
     const bool mine = true;
@@ -756,6 +757,7 @@ def main():
                     .replace("@@PREVIEW_TICK@@", block(block(menu, "void menu_tick() {"),
                                                        "if (output_preview_target.w) {"))
                     .replace("@@PAD_RAW@@", block(hid, "uint32_t hos_pad_raw("))
+                    .replace("@@STICK_ENUM@@", re.search(r"^enum \{ HOS_PAD_STICK_UP = \d+[^}]*\};", api, re.M).group(0))
                     .replace("@@GAME_KEY@@", block(hid, "static int key("))
                     .replace("@@PAD_POLL@@", pad_poll).replace("@@PAD_EDGE@@", pad_edge)
                     .replace("@@PAD_REPEAT@@", pad_repeat).replace("@@FOCUSED@@", focused), "menu", tmp)

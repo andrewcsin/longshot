@@ -5182,12 +5182,14 @@ void menu_tick() {
                            : opts.pad_menu == 3 ? (int)HOS_PAD_RPADDLE1 : -1;
         if ((menu_pad >= 0 && pad(menu_pad)) || chord_now) press[0] = true;
     }
-    {   // holding an arrow or the D-pad repeats it: after 0.35 s, 12 a second, then 30 a second after 1.5 s held
+    {   // holding an arrow or the D-pad repeats it: after 0.35 s, 12 a second, then 30 a second after 1.5 s held (the left
+        // stick's directions too: host/nn_hid.c stick_dirs)
         static int64_t held_since[5], next_repeat[5];
         const int pads[5] = {0, HOS_PAD_UP, HOS_PAD_DOWN, HOS_PAD_LEFT, HOS_PAD_RIGHT};
+        const int sticks[5] = {0, HOS_PAD_STICK_UP, HOS_PAD_STICK_DOWN, HOS_PAD_STICK_LEFT, HOS_PAD_STICK_RIGHT};
         const int64_t t = prof_now();
         for (int i = 1; i <= 4; i++) {
-            const bool down = held[i] || (open_now.load() && listening != 1 && (raw >> pads[i] & 1));
+            const bool down = held[i] || (open_now.load() && listening != 1 && ((raw >> pads[i] & 1) || (raw >> sticks[i] & 1)));
             if (!down) { held_since[i] = 0; continue; }
             if (!held_since[i]) { held_since[i] = t, next_repeat[i] = t + 350000000LL; continue; }
             if (t >= next_repeat[i] && open_now.load() && listening == 0) {
@@ -5200,6 +5202,10 @@ void menu_tick() {
     if (open_now.load() && listening != 1) {
         press[1] |= pad(HOS_PAD_UP), press[2] |= pad(HOS_PAD_DOWN), press[3] |= pad(HOS_PAD_LEFT);
         press[4] |= pad(HOS_PAD_RIGHT), press[5] |= pad(pad_back), press[7] |= pad(pad_confirm);
+        // (longshot) the left stick as the D-pad (host/nn_hid.c stick_dirs); not in a text field, whose D-pad is its own
+        if (!editing)
+            press[1] |= pad(HOS_PAD_STICK_UP), press[2] |= pad(HOS_PAD_STICK_DOWN), press[3] |= pad(HOS_PAD_STICK_LEFT),
+            press[4] |= pad(HOS_PAD_STICK_RIGHT);
         press[8] |= can_clear_control && pad(pad_paste);
     }
     std::vector<uint32_t> scripted;   // (longshot: RX_VK_MENU_SCRIPT's typing, for the text field that has the keyboard)
@@ -5464,8 +5470,10 @@ void menu_tick() {
         else if (listening) {
             if (press[5] || prof_now() > listen_end) listening = 0, changed = true;   // (Esc, or nothing for a while)
             else if (listening == 1) {
-                if (!listen_armed) listen_armed = (raw & ~(1u << HOS_PAD_GUIDE)) == 0;
-                else if (const uint32_t p = pad_press & ~(1u << HOS_PAD_GUIDE) & ~(1u << HOS_PAD_TOUCHPAD)) {
+                // (the inputs a pad can be bound to only: not the touchpad's click or the stick's directions, past HOS_PAD_N)
+                constexpr uint32_t bindable = (1u << HOS_PAD_N) - 1;
+                if (!listen_armed) listen_armed = (raw & bindable & ~(1u << HOS_PAD_GUIDE)) == 0;
+                else if (const uint32_t p = pad_press & ~(1u << HOS_PAD_GUIDE) & ~(1u << HOS_PAD_TOUCHPAD) & bindable) {
                     int bit = 0;
                     while (!(p >> bit & 1)) bit++;
                     rebind_control(csel - top_rows(), HOS_BIND_PAD, ccol, bit);

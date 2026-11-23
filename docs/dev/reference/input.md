@@ -25,6 +25,13 @@ chosen otherwise keeps its keys, and Tab and the pad's Start always pause. The g
 Keyboard row that can leave the keyboard out while a controller is connected, is
 [#152](https://git.magicbean.dev/MagicBeanDev/Longshot/pulls/152).
 
+The Insert menu reads the pads by position (`hos_pad_raw`: 1 << `HOS_PAD_*`), not as the game's buttons. The left stick
+moves it as the D-pad does: `stick_dirs` turns the stick (as the game has it, dead zone and rest applied) into four
+directions past `HOS_PAD_N` (`HOS_PAD_STICK_*`), the way it leans most once past half its travel, held until it comes back
+under 30 percent. `hos_pad_raw` adds them to the pads' bits; `pad_raw_now`, which the game's buttons come from, never has
+them, and the Controls page binds no input past `HOS_PAD_N` (the touchpad's click is the other).
+([test_menu_left_stick.py](../../../tests/test_menu_left_stick.py))
+
 ## Vibration
 
 The game sends a value per side: a low and a high band, an amplitude and a frequency each.

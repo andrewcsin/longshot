@@ -161,6 +161,9 @@ enum { HOS_PAD_ART_N = HOS_PAD_RTRIGGER + 1 };
 /* (longshot) a DualShock 4's or DualSense's touchpad click, which opens the Insert menu as F1 does (host/pad_sdl.c,
    gpu/vk/vk_menu.cpp): its own bit past HOS_PAD_N, so it is not one of the inputs the Controls page binds */
 enum { HOS_PAD_TOUCHPAD = 31 };
+/* (longshot) the left stick tilted up, down, left or right (host/nn_hid.c stick_dirs), as the Insert menu's D-pad: past
+   HOS_PAD_N in pad_raw only, so they are no input the Controls page binds and the game never sees them as buttons */
+enum { HOS_PAD_STICK_UP = 26, HOS_PAD_STICK_DOWN, HOS_PAD_STICK_LEFT, HOS_PAD_STICK_RIGHT };
 /* HOS_BIND_SPRINT_AUTO gets/sets the packed provenance of Sprint's automatic bindings (button and slot unused).
    HOS_BIND_SPRINT_BEGIN starts a layout update, finished by HOS_BIND_SPRINT_ON setting Sprint to 1 or 0.
    HOS_BIND_SPRINT_TOGGLE publishes the Controls page's toggle mode. Input reads these values and bindings together

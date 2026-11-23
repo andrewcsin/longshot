@@ -978,7 +978,8 @@ static uint64_t bound_pad_buttons(uint64_t raw) {
 static volatile LONG pad_raw_now;   /* the gamepads' inputs at the last read, 1 << HOS_PAD_* */
 static uint64_t pad_after_menu;     /* (the pads' inputs the Insert menu had, 1 << HOS_PAD_*: each waits until let go) */
 static uint64_t pad_raw_game;       /* (pads_read: the last read's inputs without the menu's Back+Start chord) */
-uint32_t hos_pad_raw(void) { return (uint32_t)pad_raw_now; }
+static volatile LONG pad_stick_dirs;   /* (the left stick's directions at the last read, 1 << HOS_PAD_STICK_*: stick_dirs) */
+uint32_t hos_pad_raw(void) { return (uint32_t)pad_raw_now | (uint32_t)pad_stick_dirs; }
 
 /* Apply the Insert menu's Stick dead zone to each stick as a pair, for XInput and SDL.
    Keep both components outside the circle so the filter does not snap toward an axis. */
@@ -1113,6 +1114,22 @@ static void xinput_read(int64_t now, uint64_t *raw, int32_t s[4]) {
 #endif
 }
 
+/* (longshot) the left stick as the Insert menu's D-pad (gpu/vk/vk_menu.cpp: Up, Down, Left, Right and their repeats): the
+   way it leans most, once past half its travel, held until it comes back under 30 percent, so a stick resting near the
+   line does not flicker. x and y as the game has them (dead zone and rest already applied, y up). The game's own menus
+   read the stick themselves; the Insert menu read the D-pad only */
+static uint32_t stick_dirs(int32_t x, int32_t y, uint32_t held) {
+    enum { ON = 16384, OFF = 9830 };
+    const int32_t ax = x < 0 ? -x : x, ay = y < 0 ? -y : y;
+    const int vertical = ay >= ax;
+    const int32_t v = vertical ? y : x;
+    const uint32_t plus = 1u << (vertical ? HOS_PAD_STICK_UP : HOS_PAD_STICK_RIGHT),
+                   minus = 1u << (vertical ? HOS_PAD_STICK_DOWN : HOS_PAD_STICK_LEFT);
+    if (v >= ON || (v > OFF && (held & plus))) return plus;
+    if (-v >= ON || (-v > OFF && (held & minus))) return minus;
+    return 0;
+}
+
 static void pads_read(uint64_t *buttons, int32_t stick[4], int *deck_builtin_input) {
     static int64_t next_read;
     static uint64_t cached_buttons;
@@ -1147,6 +1164,7 @@ static void pads_read(uint64_t *buttons, int32_t stick[4], int *deck_builtin_inp
     if (poll_xinput_env < 0) poll_xinput_env = env_on("HOS_XINPUT");
     if (!sdl_pads || poll_xinput_env) xinput_read(now, &raw, s);
     InterlockedExchange(&pad_raw_now, (LONG)raw);
+    InterlockedExchange(&pad_stick_dirs, (LONG)stick_dirs(s[0], s[1], (uint32_t)pad_stick_dirs));
     /* Back and Start together open the Insert menu (gpu/vk/vk_menu.cpp, for pads whose Home button the system
        keeps): they reach the game only one at a time */
     const uint64_t chord = 1ULL << HOS_PAD_BACK | 1ULL << HOS_PAD_START;

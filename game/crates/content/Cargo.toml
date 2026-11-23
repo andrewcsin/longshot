@@ -14,7 +14,7 @@ serde_json.workspace = true
 thiserror.workspace = true
 # (inflate for the mods' zip packages and their PNG images: miniz's own Rust port, the library the C used through
 # third_party/miniz; pure Rust)
-miniz_oxide = "0.8"
+miniz_oxide.workspace = true
 
 [dev-dependencies]
 host-sys = { workspace = true, features = ["fake"] }

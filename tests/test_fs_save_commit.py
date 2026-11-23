@@ -35,6 +35,8 @@ HOOKS = [
     "_ZN2nn2fs10RenameFileEPKcS2_",
 ]
 UID = "00000000000000000000000000000001"
+# (the RomFS's reader nn_fs.c calls, host/romfs.c over host/romfs_index.c, compiled in as the game links them)
+ROMFS = [str(ROOT / "host" / "romfs.c"), str(ROOT / "host" / "romfs_index.c")]
 ERROR = 0x2EE202
 SYMS = {
     "mount": "13MountSaveDataEPKcRKNS_7account3UidE",
@@ -128,6 +130,8 @@ int hos_mods_dir_extras(const char *r, const char *b, void (*f)(void *, const ch
 int hos_blank_cached_icon(const char *g, const char *h) { (void)g; (void)h; return 0; }
 int hos_ultrawide_redirect(const char *g, char *o, size_t n) { (void)g; (void)o; (void)n; return 0; }
 int hos_stand_in_damaged(const char *g, char *p, size_t n) { (void)g; (void)p; (void)n; return 0; }
+/* (host/romfs.c is compiled in: the folder backend, no index; a .nup's stored frames are never decoded here) */
+size_t hos_zs_frame(void *d, size_t cap, const void *s, size_t n) { (void)d; (void)cap; (void)s; (void)n; return 0; }
 #ifndef _WIN32
 BOOL __real_MoveFileExA(LPCSTR a, LPCSTR b, DWORD flags);
 /* (failure injection at the boundary; successful calls always use the real POSIX implementation) */
@@ -937,7 +941,7 @@ def main():
             subprocess.run([args.cc, "-std=gnu11", "-shared", "-O1", "-Wall", "-Wextra", "-Wno-unused-parameter",
                             "-I", str(tmp), "-I", str(ROOT / "host"),
                             "-include", str(ROOT / "gpu/vk/compat/longshot_env.h"),
-                            str(args.source.resolve()), str(tmp / "stubs.c"),
+                            str(args.source.resolve()), str(tmp / "stubs.c"), *ROMFS,
                             "-Wl,--export-all-symbols", "-o", str(libpath)], check=True)
             # The owner handle is held to process exit, as in the game.
             subprocess.run([sys.executable, "-I", "-B", str(Path(__file__).resolve()),
@@ -949,7 +953,7 @@ def main():
                  "-include", str(ROOT / "gpu/vk/compat/longshot_env.h")]
         subprocess.run([args.cc, "-std=gnu11", "-fPIC", "-O1", "-Wall", "-Wextra", "-I", str(ROOT / "host/posix"),
                         "-c", str(ROOT / "host/posix/win32_posix.c"), "-o", str(tmp / "posix.o")], check=True)
-        subprocess.run(flags + [str(args.source.resolve()), str(tmp / "stubs.c"),
+        subprocess.run(flags + [str(args.source.resolve()), str(tmp / "stubs.c"), *ROMFS,
                                str(tmp / "posix.o"), "-Wl,--wrap=MoveFileExA", "-Wl,--wrap=DeleteFileA",
                                "-Wl,--wrap=pthread_rwlock_wrlock", "-Wl,--wrap=pthread_rwlock_rdlock", "-Wl,-Bsymbolic",
                                "-lpthread", "-ldl", "-o", str(libpath)], check=True)

@@ -994,13 +994,7 @@ def main():
                    "void fixed_dues(", "ClockPlace fixed_clock(", "bool pace_feeds(", "int64_t pace_lead(",
                    "int64_t pace_delay(", "bool fixed_on_timeline(", "int64_t fifo_slot(", "int fifo_pick(",
                    "int fifo_catch_up(")) + "\n" +
-               block(replay, "int present_slots_for(", where="gpu/vk/vk_replay.cpp") + "\n")
-    if not re.search(r"int fifo_catch_up\(int made, const int64_t\* due, int64_t slot, int left, int64_t refresh, "
-                     r"int64_t now,\s*int64_t hand_due", source):
-        # (the branch before FIFO's catch-up took the hand-over's time: the game frame held to its own, as it is)
-        fixture += ("int fifo_catch_up(int made, const int64_t* due, int64_t slot, int left, int64_t refresh, "
-                    "int64_t now, int64_t) { return fifo_catch_up(made, due, slot, left, refresh, now); }\n")
-    fixture += MAIN
+               block(replay, "int present_slots_for(", where="gpu/vk/vk_replay.cpp") + MAIN)
     with tempfile.TemporaryDirectory(prefix="framegen-fixed-pace-") as tmp:
         cpp = Path(tmp) / "fixture.cpp"
         exe = Path(tmp) / "fixture"

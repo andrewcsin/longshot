@@ -91,8 +91,9 @@ struct OutSet {
     // on the render thread's hand-overs (hand_span, hand_frame: pace_feeds), and the GPU's delay its times have
     // (fg.late_ns then): for pace_delay on the display thread. lag_ns: how long after the game's thread presented its game
     // frame the render thread handed it over, -1 not known (fixed_clock), for the log; below_cap: at its hand-over because
-    // the game ran below its cap, for the log)
-    int64_t frame_ns = 0, span_ns = 0, hand_span_ns = 0, hand_frame_ns = 0, extra_ns = 0, lag_ns = -1;
+    // the game ran below its cap, for the log. hand_due_ns: its game frame's time where its hand-over puts it, when its
+    // own came before the hand-over, else 0: for FIFO's catch-up, fifo_catch_up)
+    int64_t frame_ns = 0, span_ns = 0, hand_span_ns = 0, hand_frame_ns = 0, extra_ns = 0, lag_ns = -1, hand_due_ns = 0;
     bool below_cap = false;
     uint64_t reflex_id = 0;   // (NVIDIA Reflex: the game frame it was made at, 0 none: its game frame is presented with it)
     uint64_t antilag_id = 0;  // (AMD Anti-Lag 2: the same, its game frame's present stage)
@@ -341,16 +342,22 @@ int fifo_pick(int frames, int shown, int k) {
 /// game back (RX_VK_FG_FIFO_CAP: vk_reflex.cpp fifo_min_interval_us). At most made - 1: a made frame and the game's
 /// stay, as one frame alone is not presented ahead and would leave the timeline (present_ahead_wanted); so 2x (one made
 /// frame) keeps it. No slot or refresh yet: 0. Without it the frames queue: 6x at 165 Hz held the game to 27.5 frames a
-/// second and showed each game frame 138 ms after its hand-over
-int fifo_catch_up(int made, const int64_t* due, int64_t slot, int left, int64_t refresh, int64_t now) {
+/// second and showed each game frame 138 ms after its hand-over. The game frame's time is hand_due where that is later
+/// (0: none): a set on the game's presents (fixed_clock) whose game frame was due before the render thread handed it
+/// over (its lag past the smoothed one by more than the set's lead and the GPU's delay) is held to where its hand-over
+/// puts it (framegen_record; RX_VK_FG_GAME_CLOCK=0's time). Its frames cannot be shown sooner whatever the refresh, and
+/// from a time already past no frames a refresh apart fit: all its made frames but one were left out and the game
+/// frame went late anyway (3x and 4x on 240 Hz, a present held 50 ms in the replay, hold_ms)
+int fifo_catch_up(int made, const int64_t* due, int64_t slot, int left, int64_t refresh, int64_t now, int64_t hand_due) {
     if (made < 2 || slot <= 0 || refresh <= 0) return 0;
+    const int64_t own = std::max(due[made], hand_due);
     int64_t next = slot + std::max(left, 1) * refresh;
     if (next < now - refresh / 2) next = now;   // (as fifo_slot: a line fallen behind starts again from now)
     for (int shown = made + 1; shown > 2; shown--) {
         // (the frames picked, each at its slot as fifo_slot gives them: the first at next or its own time)
         int64_t at = std::max(due[fifo_pick(made + 1, shown, 0)], next);
         for (int k = 1; k < shown; k++) at = std::max(due[fifo_pick(made + 1, shown, k)], at + refresh);
-        if (at - due[made] <= refresh) return made + 1 - shown;
+        if (at - own <= refresh) return made + 1 - shown;
     }
     return made - 1;
 }
@@ -931,7 +938,7 @@ void display_main() {
         // whole, all its frames
         if (!s.auto_timed && dev.swap_mode == VK_PRESENT_MODE_FIFO_KHR && on_line(j.set) &&
             present_ahead_wanted(true, j.set->made + 1, dev.swap_spare.load(std::memory_order_relaxed)) &&
-            (s.first = fifo_catch_up(j.set->made, j.set->due, slot, left, fifo_refresh, now_ns())))
+            (s.first = fifo_catch_up(j.set->made, j.set->due, slot, left, fifo_refresh, now_ns(), j.set->hand_due_ns)))
             s.shown -= s.first, stat.caught += s.first;
         s.step = interval / std::max(s.shown, 1);
         if (s.auto_timed) menu_note_frame(true, 0);   // (the overlay's game rate: Auto counts each game frame, given a refresh or not)
@@ -1854,6 +1861,9 @@ bool framegen_record(VkCommandBuffer cmd, VkImageView src, uint32_t sw, uint32_t
         set->lag_ns = place.lag;
         set->below_cap = place.lag < 0 && fg.clock.held;
         set->extra_ns = extra;
+        // (its game frame due before its hand-over, the place that far behind it: FIFO's catch-up holds it to where the
+        // hand-over puts it. Never at the hand-over itself, RX_VK_FG_GAME_CLOCK=0: a lead and a delay after it)
+        set->hand_due_ns = set->due[set->made] < now ? set->due[set->made] + (now - place.at) : 0;
         set->by_time = true;
     }
     const VkImageCopy c{{VK_IMAGE_ASPECT_COLOR_BIT, 0, 0, 1}, {0, 0, 0}, {VK_IMAGE_ASPECT_COLOR_BIT, 0, 0, 1}, {0, 0, 0},

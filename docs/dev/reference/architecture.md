@@ -537,6 +537,10 @@ frame rate. `tests/test_framegen_fixed_pace.py` runs the timing functions throug
      of its time. The frames left out are spread evenly over the set (6x with 3 shown: the 2nd, 4th and 6th), and their
      copies are never made.
    - At most all made frames but one are left out, so 2x keeps its made frame.
+   - A set on the game's presents whose game frame was due before the render thread handed it over (its lag past the
+     smoothed one by more than the set's lead and the GPU's delay, as with a present held in the replay) is measured
+     from where its hand-over puts that frame, as with `RX_VK_FG_GAME_CLOCK=0`. Its frames cannot be shown sooner, and
+     measured from a time already past it left all its made frames out but one.
    - The GPU's delay is still fed back against the set's first frame.
    - `RX_VK_FG_FIFO_CAP=1` (off) uses Reflex to cap the game at the multiplier's share of refresh − refresh²/3600.
      This suits G-SYNC and FreeSync displays only: on a fixed-refresh display it leaves refreshes without a new frame.

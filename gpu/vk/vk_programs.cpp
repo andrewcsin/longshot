@@ -156,7 +156,7 @@ bool ids_ready() {
         vkGetPhysicalDeviceProperties2(dev.physical, &p2);
         const std::string cache = program_cache_path();
         ids.open(cache.substr(0, cache.find_last_of("\\/") + 1) + "longshot_module_ids.bin", program_cache_stamp(),
-                 ip.shaderModuleIdentifierAlgorithmUUID);
+                 ip.shaderModuleIdentifierAlgorithmUUID, pipelines_stamp_ok);
         logf("vk: module identifiers: %zu known (longshot_module_ids.bin): a learned compute variant's pipeline is made at its "
              "program's create call without its code", ids.size());
     });
@@ -205,7 +205,7 @@ void load_work(LoadJob& job) {
                 bool whole = recs.size() == 1;
                 if (!whole && learned != index_compute_variants.end())
                     whole = std::find(learned->second.begin(), learned->second.end(), p->variant) != learned->second.end();
-                bytes += (int64_t)(d.size - p->code_words * 4);
+                bytes += (int64_t)(d.size - program_cache_code_in_record(p->code_at, p->code_words));   // (the record without its code)
                 // (by its module's identifier where a run before learned it: the pipeline from the caches with no code read
                 // and no module made. The dispatch needs no module of a program whose pipeline is there; where no cache
                 // has the pipeline, the code is read as before)
@@ -252,6 +252,8 @@ void load_work(LoadJob& job) {
                     if (n.variant != p->variant) continue;
                     if (!job.draw_waiting.load(std::memory_order_relaxed)) {
                         if (!pipe_note_at(notes_in, n.at, note.get())) { left++; continue; }
+                        // (a key of another translator's: not a pipeline of this program's to wait for, so it keeps no modules)
+                        if (!note_key_holds(*p, *note)) continue;
                         bytes += (int64_t)sizeof(PipeNote);
                         // The draw may have arrived during the disk read.
                         if (!job.draw_waiting.load(std::memory_order_relaxed)) {
@@ -362,7 +364,7 @@ std::atomic<bool> struck_last_session{false};   // (load_default.h: the session 
 void programs_load_decide(bool native_mesh) {
     struck_last_session = load_default::strike_take(load_fallback_path());
     const load_default::Choice c = load_default::choose(getenv("RX_VK_LOAD"), native_mesh, load_default::marker_there(load_fallback_path()),
-                                                        env_on("RX_VK_PROGRAM_CACHE_ZSTD"));
+                                                        env_on("RX_VK_PROGRAM_CACHE_ZSTD"), precompile_wanted());
     const bool host_v14 = (!getenv("RX_VK_LOAD") && host && host->version <= 14);
     const bool load_create = host_v14 ? false : c.create;
     load_mode.store(load_create ? 1 : 0, std::memory_order_release);
@@ -379,6 +381,7 @@ namespace {
 std::atomic<int64_t> wait_worst_ns{0}, wait_long_ns{0};
 std::atomic<bool> wait_marked{false}, wait_struck{false};
 void load_wait_note(int64_t ns) {
+    if (!precompile_wanted()) return;
     int64_t worst = wait_worst_ns.load(std::memory_order_relaxed);
     while (ns > worst && !wait_worst_ns.compare_exchange_weak(worst, ns)) {}
     if (!load_default::counts(ns / 1e6)) return;
@@ -404,6 +407,7 @@ void load_wait_note(int64_t ns) {
 }
 
 void programs_index(std::vector<NoteRef> notes, const std::unordered_set<uint64_t>& compute_keys) {
+    if (index_ready.load(std::memory_order_acquire)) return;
     const auto t0 = Clock::now();
     std::unordered_set<uint64_t> seen;
     for (const NoteRef& n : notes) {
@@ -458,7 +462,7 @@ void module_ids_on() {
 }
 
 void programs_frames_note() {
-    if (!programs_load_at_create()) return;
+    if (!programs_load_at_create() || !precompile_wanted()) return;
     // (what the loads at create calls asked of the caches and no cache had: load_work counts them)
     const long long lacked = census.load_pipes_cold.load(std::memory_order_relaxed) + census.load_computes_cold.load(std::memory_order_relaxed);
     if (!load_default::caches_lacked(lacked) || wait_marked.exchange(true)) return;

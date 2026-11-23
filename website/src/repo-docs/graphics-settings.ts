@@ -22,8 +22,10 @@ export const BADGES = [
   { test: /\bshown with NVIDIA DLSS\b/i, label: 'With NVIDIA DLSS', shown: true },
   { test: /\bshown while Frame generation is on\b/i, label: 'While Frame generation is on', shown: true },
   { test: /\bshown with a CRT filter on\b/i, label: 'With a CRT filter on', shown: true },
+  { test: /\bshown with HUD layout set to Custom and no `HOS_WIDE_UI` override\b/i, label: 'Custom HUD layout without a HOS_WIDE_UI override', shown: true },
   { test: /while HDR is on/i, label: 'While HDR is on', shown: true },
   { test: /\bwith HDR set to Native\b/i, label: 'With HDR on Native', shown: true },
+  { test: /\bwith User selected\b/i, label: 'With User selected', shown: true },
   { test: /only in builds with/i, label: 'Depends on GPU and build', shown: true },
   { test: /(?:quality )?preset (?:sets|turns) it/i, label: 'Set by quality presets', both: true },
   { test: /on the Controls page/i, label: 'On the Controls page' },
@@ -74,6 +76,14 @@ function designated(init) {
   return fields;
 }
 
+/// A field that names a module's string constant (`.help = sim_turf_about` for `constexpr char sim_turf_about[] = "...";`)
+/// as its literal; null when the field is no name, or the modules define that name other than once
+function namedString(text, field) {
+  if (!/^\w+$/.test(field)) return null;
+  const found = [...text.matchAll(new RegExp(`\\bconstexpr char ${field}\\[\\]\\s*=((?:\\s*"(?:[^"\\\\]|\\\\.)*")+)\\s*;`, 'g'))];
+  return found.length === 1 ? cString(found[0][1]) : null;
+}
+
 /// The feature modules' rows and headings (gpu/vk/menu/*.cpp, MENU_MODULE), read without evaluating C++: each chain from
 /// menu::tab or menu::page, its .heading, .section and .row calls, a row's fields and the key its place names
 /// (after/before). `section` is the chain's own section (.heading or .section before it), else null.
@@ -92,8 +102,10 @@ function readModuleRows(text) {
     const place = text.slice(initEnd, callEnd).match(/menu::(?:after|before)\("([^"]+)"\)/)?.[1] || null;
     step.lastIndex = callEnd;
     rows.push({ page, heading: false, key: cString(fields.key || '') || '', name: cString(fields.label || '') || '',
-      value: fields.value || 'nullptr', help: cString(fields.help || '') || '', restart: fields.restart === 'true',
-      moduleShown: 'shown' in fields, text: fields.text || '', hint: fields.hint || '', section, place });
+      value: fields.value || 'nullptr', help: cString(fields.help || '') || namedString(text, fields.help || '') || '',
+      restart: fields.restart === 'true', moduleShown: 'shown' in fields, kind: fields.kind, activate: fields.on_activate,
+      opens: cString(fields.opens || '') || '', text: fields.text || '',
+      hint: fields.hint || '', section, place });
   }
   return rows;
 }
@@ -251,7 +263,18 @@ export function readGraphicsSettings(page, menu) {
   for (const setting of settings) {
     const row = graphics.find(row => !row.heading && row.name === setting.name);
     if (!row) throw new Error(`table/menu graphics coverage mismatch at ${setting.name}`);
-    if (!row.value.startsWith('&opts.') && !row.textField && !row.monitorSelector) throw new Error(`table/menu graphics coverage mismatch at ${row.name}`);
+    const hudReset = row.key === 'reset_hud_placement' && row.name === 'Reset HUD placement' && row.value === 'nullptr' &&
+      row.kind === 'menu::Kind::Action' && row.activate === 'MENU_HOOK(reset_hud_placement)';
+    const reshadeAction = row.value === 'nullptr' && row.kind === 'menu::Kind::Action' &&
+      ((row.key === 'reshade_compare' && row.name === 'Compare ReShade Preset' && row.activate === 'MENU_HOOK(start_comparison)') ||
+       (row.key === 'reshade_rescan' && row.name === 'Rescan ReShade presets' && row.activate === 'MENU_HOOK(scan_presets)'));
+    const reshadeFile = row.key === 'reshade_user_pick' && row.name === 'User preset file' && row.value === '&user_pick' &&
+      row.text === 'MENU_HOOK(filename)';
+    // (gpu/vk/menu/sim_turf.cpp: the row that opens the area's simulated-turf page, whose values sim_turf_settings.ini keeps)
+    const simTurfPage = row.key === '@Simulated turf' && row.name === 'Simulated turf' && row.value === 'nullptr' &&
+      row.kind === 'menu::Kind::Page' && row.opens === 'sim_turf_settings';
+    if (!row.value.startsWith('&opts.') && !row.textField && !row.monitorSelector && !hudReset && !reshadeAction && !reshadeFile && !simTurfPage)
+      throw new Error(`table/menu graphics coverage mismatch at ${row.name}`);
     if (row.section !== groups.at(-1).section) {
       if (!titles.has(row.section) || groups.some(group => group.section === row.section)) throw new Error(`table/menu graphics order mismatch at ${row.name}`);
       groups.push({ name: titles.get(row.section), section: row.section, settings: [] });

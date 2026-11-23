@@ -1270,15 +1270,13 @@ pub fn mask_alias(name: &str) -> Option<String> {
 
 /// How many of one pouch content Link holds (the item service's count), `None` when not known.
 pub(crate) fn pouch_count(g: &mut GuestCtx<'_>, name: &str) -> Option<i32> {
-    let n = crate::items::pouch_count(g, name);
-    (n >= 0).then_some(n)
+    crate::items::pouch_count(g, name)
 }
 
 /// One pouch content added (`delta > 0`) or removed through the item service: the event's status, `None` when the
 /// pouch is not ready.
 pub(crate) fn pouch_change(g: &mut GuestCtx<'_>, name: &str, delta: i32) -> Option<i32> {
-    let n = crate::items::pouch_change(g, name, delta);
-    (n >= 0).then_some(n)
+    crate::items::pouch_change(g, name, delta)
 }
 
 /// An Inventory page item's count (`oot_item_count`): a song's learned flag (0 or 1), a mask under either spelling

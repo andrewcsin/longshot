@@ -76,6 +76,10 @@ pub trait Caller {
     /// Calls `f` with up to 8 integer arguments and what `opts` adds (a stack pointer, x8, LR): its x0, s0 and s1.
     fn call_with(&mut self, f: GameFn, opts: CallOpts, args: &[u64]) -> Result<CallResult, CallError>;
 
+    /// The thread's stack pointer now, `None` on a thread that is no guest thread: what a binding builds a frame
+    /// below (the game reads a call's records through pointers into it).
+    fn stack_pointer(&self) -> Option<u64>;
+
     /// Calls `f` with up to 8 integer arguments: its x0.
     fn call(&mut self, f: GameFn, args: &[u64]) -> Result<u64, CallError> {
         self.call_with(f, CallOpts::default(), args).map(|r| r.x0)
@@ -92,6 +96,10 @@ impl Caller for GuestCtx<'_> {
     fn call_with(&mut self, f: GameFn, opts: CallOpts, args: &[u64]) -> Result<CallResult, CallError> {
         GuestCtx::call_with(self, f, opts, args)
     }
+
+    fn stack_pointer(&self) -> Option<u64> {
+        Some(self.sp())
+    }
 }
 
 /// The calling guest thread's own context (`hos_ctx`): for code that runs on a guest thread outside a hook, such as a
@@ -102,6 +110,10 @@ pub struct OwnThread;
 impl Caller for OwnThread {
     fn call_with(&mut self, f: GameFn, opts: CallOpts, args: &[u64]) -> Result<CallResult, CallError> {
         guest::call_own_thread_with(f, opts, args)
+    }
+
+    fn stack_pointer(&self) -> Option<u64> {
+        guest::own_thread_sp()
     }
 }
 

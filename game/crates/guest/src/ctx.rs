@@ -23,6 +23,10 @@ pub enum CallError {
     /// The host refused: no such function in this build, not a guest thread, or another thread's context.
     #[error("the game's function at {0:#x} was not called (no such function, or not a guest thread)")]
     Refused(u64),
+    /// A call on the calling thread's own context from a thread that is no guest thread (a host thread, a worker):
+    /// only a guest thread runs the game's code.
+    #[error("the game's function at {0:#x} was not called: this thread is no guest thread")]
+    NotGuestThread(u64),
 }
 
 impl CallError {
@@ -32,6 +36,7 @@ impl CallError {
         match self {
             CallError::TooManyArguments(_) => 1,
             CallError::Refused(_) => 2,
+            CallError::NotGuestThread(_) => 3,
         }
     }
 }
@@ -226,14 +231,15 @@ impl<'a> GuestCtx<'a> {
     }
 }
 
-/// Calls the game's function on the calling guest thread with its own context (`hos_ctx`): for code that runs on a
-/// guest thread outside a hook (a frame phase's callback on the main thread).
+/// Calls the game's function on the calling guest thread with its own context (`hos_ctx`: the thread's, or the fiber's
+/// it runs): for code that runs on a guest thread outside a hook (a frame phase's callback on the main thread). The host
+/// calls the game only with the calling thread's own context (`game_call` refuses a null one); on a thread that is no
+/// guest thread this refuses with [`CallError::NotGuestThread`].
+///
+/// Not for a hook's code: a hook has its context as a [`GuestCtx`] (the one the lifted code handed it, which is this
+/// same context) and calls with [`GuestCtx::call`].
 pub fn call_own_thread(f: GameFn, args: &[u64]) -> Result<u64, CallError> {
-    if args.len() > 8 {
-        return Err(CallError::TooManyArguments(args.len()));
-    }
-    // SAFETY: a null context is the calling thread's own, which the host finds and puts back itself.
-    unsafe { host_sys::call::game_call(core::ptr::null_mut(), f.0, 0, args) }.ok_or(CallError::Refused(f.0))
+    call_own_thread_with(f, CallOpts::default(), args).map(|r| r.x0)
 }
 
 /// [`call_own_thread`] with what `opts` adds: x0, s0 and s1 after the call.
@@ -245,9 +251,14 @@ pub fn call_own_thread_with(
     if args.len() > 8 {
         return Err(CallError::TooManyArguments(args.len()));
     }
-    // SAFETY: a null context is the calling thread's own, which the host finds and puts back itself.
-    unsafe { host_sys::call::game_call_more(core::ptr::null_mut(), f.0, opts.sp, args, opts.x8, opts.lr) }
-        .ok_or(CallError::Refused(f.0))
+    let own = host_sys::call::current_ctx();
+    if own.is_null() {
+        return Err(CallError::NotGuestThread(f.0));
+    }
+    // SAFETY: own is the calling guest thread's own context (hos_ctx), alive while the thread is; no lifted code runs on
+    // this thread while this host code does, no other thread writes another's registers, and this function is not
+    // called from inside a hook (whose GuestCtx would borrow the same context): its contract above.
+    unsafe { host_sys::call::game_call_more(own, f.0, opts.sp, args, opts.x8, opts.lr) }.ok_or(CallError::Refused(f.0))
 }
 
 /// The calling guest thread's own stack pointer, `None` on a thread that is no guest thread: for code outside a hook
@@ -302,10 +313,22 @@ mod tests {
         let mut c = GuestCtx::new(&mut raw);
         let r = c.call_with(GameFn(0x8010_0000), CallOpts { x8: Some(0x9000_0000), ..CallOpts::default() }, &[7]);
         assert_eq!(r, Ok(host_sys::call::CallResult { x0: 7, s0: 1.5, s1: -2.0 }));
+    }
+
+    #[test]
+    fn an_own_thread_call_needs_a_guest_thread_and_its_own_context() {
+        host_sys::fake::reset();
+        host_sys::fake::add_function(0x8010_0000, |args| host_sys::call::CallResult { x0: args[0] + 1, ..Default::default() });
+        assert_eq!(call_own_thread(GameFn(0x8010_0000), &[1]), Err(CallError::NotGuestThread(0x8010_0000)), "no guest thread");
+        assert_eq!(CallError::NotGuestThread(0).code(), 3);
+        host_sys::fake::set_own_sp(Some(0x7000));
+        assert_eq!(call_own_thread(GameFn(0x8010_0000), &[1]), Ok(2));
         assert_eq!(
             call_own_thread_with(GameFn(0x8010_0004), CallOpts::default(), &[]),
-            Err(CallError::Refused(0x8010_0004))
+            Err(CallError::Refused(0x8010_0004)),
+            "no such function"
         );
+        assert_eq!(call_own_thread(GameFn(0x8010_0000), &[0; 9]), Err(CallError::TooManyArguments(9)));
     }
 
     #[test]

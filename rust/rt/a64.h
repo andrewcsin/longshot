@@ -63,8 +63,8 @@ _Static_assert(offsetof(GuestContext, vreg) == 272 && offsetof(GuestContext, fpc
 #define A64_PTR(a) (A64_MEM + (uint64_t)(a))
 
 /* The soft write watch: a store marks the 4 KB pages of its first and last byte (a release store, so a scan that
-   clears a mark has seen the data it marks). With A64_MARK_BITMAP only a store whose first byte is on a page the GPU
-   maps marks: host/mark_bitmap.c keeps that bitmap. The lifted code marks the same way (rust/crates/llvm `mark`). */
+   clears a mark has seen the data it marks). With A64_MARK_BITMAP only a store whose first or last byte is on a page the
+   GPU maps marks: host/mark_bitmap.c keeps that bitmap. The lifted code marks the same way (rust/crates/llvm `mark`). */
 extern uint8_t a64_dirty[A64_DIRTY_PAGES];
 #define A64_DIRTY_AT(a) (((uint64_t)(a) >> 12) & (A64_DIRTY_PAGES - 1))
 #if defined(A64_NO_MARKS)
@@ -72,7 +72,7 @@ extern uint8_t a64_dirty[A64_DIRTY_PAGES];
 #elif A64_MARK_BITMAP
 extern uint8_t a64_gpu_pages[A64_DIRTY_PAGES / 8];
 #define A64_GPU_PAGE(a) ((a64_gpu_pages[A64_DIRTY_AT(a) >> 3] >> (A64_DIRTY_AT(a) & 7)) & 1)
-#define A64_MARK(a, n) (A64_GPU_PAGE(a) ? \
+#define A64_MARK(a, n) ((A64_GPU_PAGE(a) | A64_GPU_PAGE((a) + (n) - 1)) ? \
                         (void)(__atomic_store_n(&a64_dirty[A64_DIRTY_AT(a)], 1, __ATOMIC_RELEASE), \
                                __atomic_store_n(&a64_dirty[A64_DIRTY_AT((a) + (n) - 1)], 1, __ATOMIC_RELEASE)) : (void)0)
 #else

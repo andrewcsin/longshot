@@ -10,7 +10,7 @@
 //! - [`Pod`]: the types a guest address may hold: plain numbers, arrays of them, guest pointers, and `#[repr(C)]`
 //!   structs without padding made with [`pod!`].
 //! - [`GuestCtx`]: the registers of the guest thread a hook site runs on, borrowed for the length of one call.
-//! - [`GameFn`] and [`GuestCtx::call`]: calling the game's own functions.
+//! - [`GameFn`], [`GuestCtx::call`], [`GuestCtx::call_with`] and [`GuestCtx::run`]: calling the game's own functions.
 //!
 //! Guest memory is shared with the lifted code on every game thread, which does not follow Rust's memory model. So
 //! every access is a volatile copy of the bytes, never a reference into the window: what is read is what the memory
@@ -22,7 +22,7 @@ mod mem;
 mod pod;
 mod ptr;
 
-pub use ctx::{CallError, GameFn, GuestCtx, call_own_thread};
+pub use ctx::{CallError, CallOpts, GameFn, GuestCtx, call_own_thread, call_own_thread_with, own_thread_sp};
 pub use host_sys::Ctx;
 pub use mem::{read_bytes, read_cstr, write_bytes};
 pub use pod::Pod;

@@ -53,3 +53,15 @@ int game_call_more(Ctx *c, uint64_t fn, uint64_t sp, int nargs, const uint64_t *
     if (take) hos_vcore_away();
     return 1;
 }
+
+int game_run(Ctx *c, uint64_t fn) {
+    const A64Fn f = fn ? a64_lookup(fn) : NULL;
+    Ctx *const own = hos_self() ? hos_ctx() : NULL;
+    /* (as game_call: only the calling thread's own context, given) */
+    if (!f || !c || !own || c != own) return 0;
+    const int take = !hos_vcore_held();
+    if (take) hos_vcore_back();
+    f(c);
+    if (take) hos_vcore_away();
+    return 1;
+}

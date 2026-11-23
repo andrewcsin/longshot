@@ -111,6 +111,11 @@ unsafe extern "C" {
         ret: *mut u64,
         more: *const GameCallMore,
     ) -> c_int;
+    /// Runs the game's function at `fn` on `c` as the lifted call would (`game.h`): with the registers as they are, and
+    /// left as it leaves them; a virtual core taken back for it when the thread gave its own up. `c` must be the calling
+    /// guest thread's own context, as for `game_call`. 1 when it ran; 0 refused (no such function, not a guest thread,
+    /// another thread's context).
+    pub fn game_run(c: *mut Ctx, fn_addr: u64) -> c_int;
     /// The calling guest thread's context (`hos_ctx`), null on a thread that is no guest thread.
     pub fn game_host_ctx() -> *mut Ctx;
     /// The thread's `hos_site_callee` (a `_Thread_local` of the host's, which Rust cannot name): what a replace

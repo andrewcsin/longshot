@@ -31,6 +31,7 @@ struct Host {
     present: i64,
     functions: HashMap<u64, FakeFn>,
     callee: u64,
+    own_sp: Option<u64>,
     dirs: HashMap<i32, PathBuf>,
     switches: HashMap<String, String>,
     renderer_options: HashMap<i32, i32>,
@@ -145,6 +146,31 @@ pub(crate) fn has_function(addr: u64) -> bool {
 pub(crate) fn call(_ctx: *mut Ctx, addr: u64, args: &[u64]) -> Option<CallResult> {
     let f = with(|h| h.functions.get(&addr).cloned())?;
     Some(f(args))
+}
+
+/// A run of a function of the fake game on a context, as `call::run_on`: its arguments are the context's x0 to x7, and
+/// its x0, s0 and s1 are written back into the context (the rest left as it was).
+pub(crate) fn run(ctx: *mut Ctx, addr: u64) -> bool {
+    let Some(f) = with(|h| h.functions.get(&addr).cloned()) else { return false };
+    // SAFETY: run_on's contract: ctx is the caller's context, borrowed by nothing else for the call. The fake function
+    // gets a copy of the arguments, so no borrow of the context is held while it runs.
+    let Some(c) = (unsafe { ctx.as_mut() }) else { return false };
+    let args: [u64; 8] = core::array::from_fn(|i| c.x[i]);
+    let r = f(&args);
+    c.x[0] = r.x0;
+    c.vreg[0] = [u64::from(r.s0.to_bits()), 0];
+    c.vreg[1] = [u64::from(r.s1.to_bits()), 0];
+    true
+}
+
+/// Makes the test's thread a guest thread whose own context has this stack pointer (`None`: no guest thread), for
+/// `call::own_thread_sp`.
+pub fn set_own_sp(sp: Option<u64>) {
+    with(|h| h.own_sp = sp);
+}
+
+pub(crate) fn own_sp() -> Option<u64> {
+    with(|h| h.own_sp)
 }
 
 pub(crate) fn site_callee() -> u64 {

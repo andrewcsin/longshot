@@ -15,10 +15,14 @@ report's reason; with the repair it is cleared. Run it with:
 import argparse
 import re
 import subprocess
+import sys
 import tempfile
 from pathlib import Path
 
-RUN_ALL_ARGS = ["--cc", "gcc"]
+sys.path.insert(0, str(Path(__file__).resolve().parent))   # (python -I leaves the check's own folder off the path)
+from compiler_command import compiler_command, parse_compiler  # noqa: E402
+
+RUN_ALL_ARGS = ["--cc", "{cc}"]
 ROOT = Path(__file__).resolve().parents[1]
 
 FIXTURE = r'''
@@ -157,8 +161,9 @@ def cut(source, pattern, what):
 
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
-    parser.add_argument("--cc", default="gcc")
+    parser.add_argument("--cc", default=None)
     args = parser.parse_args()
+    cc = parse_compiler(args.cc) if args.cc else compiler_command("CC", "gcc", "clang")
     host = (ROOT / "host/hos_main.c").read_text(encoding="utf-8")
     refresh = cut(host, r"^static void oot_inventory_refresh\(Ctx \*c, int64_t now\) \{.*?^\}", "oot_inventory_refresh")
     fix = re.search(r"^static int oot_first_night_fix\(Ctx \*c, const char \*map\) \{.*?^\}", host, re.M | re.S)
@@ -168,7 +173,7 @@ def main():
         source.write_text(body, encoding="utf-8")
         for name, flags in (("on", []), ("off", ["-DSWITCH_OFF"])):
             binary = Path(tmp) / ("test-%s.exe" % name)
-            subprocess.run([args.cc, "-std=c11", "-Wall", "-Wextra", "-Werror"] + flags + [str(source), "-o", str(binary)],
+            subprocess.run(cc + ["-std=c11", "-Wall", "-Wextra", "-Werror"] + flags + [str(source), "-o", str(binary)],
                            check=True)
             subprocess.run([str(binary)], check=True)
 

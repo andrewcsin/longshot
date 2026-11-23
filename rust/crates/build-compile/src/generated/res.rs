@@ -1,4 +1,4 @@
-//! The Windows game's resources, as `.res` files its link takes (`nx2/win_manifest.py`, `nx2/make_icon.py`): the
+//! The Windows game's resources, as `.res` files its link takes: the
 //! manifest, Longshot's icon, and the game's name when the builder read it.
 
 use build_core::res;

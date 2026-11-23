@@ -1,4 +1,4 @@
-//! What the shader caches are good for (`nx2/translator_files.py`): a stamp of the shader translator's sources,
+//! What the shader caches are good for: a stamp of the shader translator's sources,
 //! compiled into the renderer (`LONGSHOT_SHADER_STAMP`). The program cache, the prepare record and the pipeline caches
 //! are dropped whole when it changes, and every player translates every program again, so it holds the sources that can
 //! change a translated program and nothing else:

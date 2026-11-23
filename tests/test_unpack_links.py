@@ -1,7 +1,8 @@
 """Game-free: the release's Python unpackers write nothing through a link they wrote. Each link alone stays inside the
 folder (`a/b -> ..`, `a/b/c -> ..`), but a member written through an earlier link (`a/b/c` lands at `a/..`, the folder's
-parent) escapes it: scripts/tools.py unpack (a tool's .tar.zst) and scripts/longshot_builder.py unpack_member (a pack's
-member) refuse it, and a file over a link they made. builder/crates/build-driver/src/sources.rs has the same test.
+parent) escapes it: scripts/longshot_builder.py unpack_member (a pack's member) refuses it, and a file over a link it
+made. builder/crates/build-driver/src/sources.rs has the same test; a tool's .tar.zst, unpacked by longshot-builder,
+build-driver's tools/archive.rs (an_archive_s_links_never_lead_a_file_out).
 
     python -I -B tests/test_unpack_links.py
 """
@@ -27,7 +28,6 @@ def load(name, path):
     return m
 
 
-tools = load("tools_under_test", ROOT / "scripts" / "tools.py")
 lb = load("longshot_build_under_test", ROOT / "scripts" / "longshot_builder.py")
 HAVE_ZSTD = bool(shutil.which("zstd"))
 HOSTILE = [("a/b", 2, b".."), ("a/b/c", 2, b".."), ("a/b/c/escaped", 0, b"x")]
@@ -47,22 +47,6 @@ def member(entries):
     return out.getvalue()
 
 
-def archive(entries, path):
-    """A tool's .tar.zst of entries (mode 2: a link to the bytes)"""
-    raw = io.BytesIO()
-    with tarfile.open(fileobj=raw, mode="w") as t:
-        for rel, mode, data in entries:
-            info = tarfile.TarInfo(rel)
-            if mode == 2:
-                info.type, info.linkname = tarfile.SYMTYPE, data.decode()
-            else:
-                info.size = len(data)
-            t.addfile(info, None if mode == 2 else io.BytesIO(data))
-    r = subprocess.run(["zstd", "-q", "-c"], input=raw.getvalue(), capture_output=True, check=True)
-    path.write_bytes(r.stdout)
-    return str(path)
-
-
 @unittest.skipUnless(os.name == "posix", "symbolic links")
 class Links(unittest.TestCase):
     def setUp(self):
@@ -79,16 +63,6 @@ class Links(unittest.TestCase):
                 lb.unpack_member(member(entries), str(out))
         self.assertFalse(self.escaped(), "a file landed outside the folder")
         self.assertEqual(lb.unpack_member(member(FINE), str(self.dir / "fine")), 2)
-
-    @unittest.skipUnless(HAVE_ZSTD, "the zstd program")
-    def test_a_tool_archive(self):
-        for n, entries in enumerate((HOSTILE, OVER)):
-            path = archive(entries, self.dir / ("t%d.tar.zst" % n))
-            with self.subTest(entries), self.assertRaises(SystemExit):
-                tools.unpack(path, "-", str(self.dir / ("tool%d" % n)))
-            self.assertFalse((self.dir / ("tool%d.part" % n)).exists(), "nothing half unpacked is left")
-        self.assertFalse(self.escaped(), "a file landed outside the folder")
-        self.assertEqual(tools.unpack(archive(FINE, self.dir / "f.tar.zst"), "-", str(self.dir / "fine")), 2)
 
 
 if __name__ == "__main__":

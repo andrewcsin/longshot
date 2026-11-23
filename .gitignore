@@ -40,7 +40,7 @@ __pycache__/
 # ---- Linux builds ----
 build-linux/
 
-# ---- tools.lock's build tools in a checkout (scripts/tools.py install .: longshot-builder --root . takes them) ----
+# ---- tools.lock's build tools in a checkout (mise run tools: longshot-builder --root . takes them) ----
 /tools/
 /.tools/
 /build-tools-cache/

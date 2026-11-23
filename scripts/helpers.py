@@ -2,7 +2,7 @@
 (read, unpacked, written deterministically), atomic writes and subprocesses that stop with a clear message. Python's
 standard library only.
 
-tools.py, fetch.py, renhdrum.py, check_third_party.py, longshot_builder.py and shaders.py import it. python -I leaves
+fetch.py, renhdrum.py, check_third_party.py, longshot_builder.py and shaders.py import it. python -I leaves
 scripts/ off sys.path, so each puts its own folder there first. (The release tool, release.py, lives in MagicBeanDev/Tooling
 and does not import it.)
 """

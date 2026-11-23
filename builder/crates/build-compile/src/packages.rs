@@ -1,5 +1,5 @@
 //! The libraries and headers the build takes from outside the tree: the Vulkan, SPIR-V and VMA headers, FFmpeg, dav1d,
-//! NVIDIA's NGX SDK. Each from a CPM package cache (`RX_CPM`: the builder's tools/cpm, build-driver's tools.rs; then
+//! NVIDIA's NGX SDK. Each from a CPM package cache (`RX_CPM`: the builder's tools/cpm, build-driver's tools/mod.rs; then
 //! the tree's `cpm/`, older checkouts' caches), a developer's `LONGSHOT_*` variable, or the system (`/usr/local`,
 //! `/usr`, pkg-config).
 

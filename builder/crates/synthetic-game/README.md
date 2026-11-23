@@ -37,7 +37,7 @@ cargo test --release -p synthetic-game -- --ignored
 ```
 
 The end-to-end test is `#[ignore]`d by default. It needs the pinned clang able to target AArch64, and lld (the
-checkout's tools from `python -I scripts/tools.py install . --system linux-x64`; else `LONGSHOT_LLVM`, `EMSDK` or the
+checkout's tools from `mise run tools`; else `LONGSHOT_LLVM`, `EMSDK` or the
 PATH). Without them it says so and passes, unless `LONGSHOT_E2E=1` (as CI sets) makes that a failure.
 `LONGSHOT_E2E_SCRATCH` names its folder (default: cargo's, on disk beside the target). Linux only. The unit tests
 check the NSO conversion and that the one-instruction change changes the result. On a shared PC, run it through the

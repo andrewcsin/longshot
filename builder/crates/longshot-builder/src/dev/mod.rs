@@ -5,7 +5,8 @@
 //! - `lift`: the whole lift, from the image to gen/ (lift_cmd.rs, the `lift` crate's `whole`);
 //! - `profile`: a run's counts as a guest profile (profile_cmd.rs);
 //! - `words`: single instructions as functions, for the semantics check (words.rs);
-//! - `decode <hex word> ...`: each instruction word as the decoder sees it.
+//! - `decode <hex word> ...`: each instruction word as the decoder sees it;
+//! - `tools`: tools.lock, the build tools the builder carries: check, install, add, missing, publish, make (tools_cmd.rs).
 
 use std::process::ExitCode;
 
@@ -13,6 +14,7 @@ mod discover;
 mod lift_cmd;
 mod profile_cmd;
 mod sites_cmd;
+mod tools_cmd;
 mod words;
 
 const USAGE: &str = "usage: longshot-builder dev discover --image <dir>
@@ -26,7 +28,8 @@ const USAGE: &str = "usage: longshot-builder dev discover --image <dir>
                                  [--json]
        longshot-builder dev profile --map <profile_map.txt> --raw <counts> ... [--into <profile>] --out <profile>
        longshot-builder dev words --in <file> --pc <hex> --out <file.ll> --list <file>
-       longshot-builder dev decode <hex word> ...";
+       longshot-builder dev decode <hex word> ...
+       longshot-builder dev tools [--lock <file>] check|install|add|missing|publish|make ... (dev tools --help)";
 
 fn decode(words: &[String]) -> ExitCode {
     let mut ok = true;
@@ -53,6 +56,7 @@ pub fn run(args: &[String]) -> ExitCode {
         Some("words") => words::run(&args[1..]),
         Some("profile") => profile_cmd::run(&args[1..]),
         Some("decode") if args.len() > 1 => decode(&args[1..]),
+        Some("tools") => tools_cmd::run(&args[1..]),
         Some("--help" | "-h" | "help") => {
             println!("{USAGE}");
             ExitCode::SUCCESS

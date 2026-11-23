@@ -1,12 +1,17 @@
 //! The build tools a build compiles with: tools.lock's compiler, sysroot and libraries, which the builder carries in its
-//! bundle, each unpacked at its line's dest (`<root>/tools/<name>`: scripts/tools.py install, the release's bundle), and
-//! the stamps a launcher keys shader caches by (`longshot-builder stamps`).
+//! bundle, each unpacked at its line's dest (`<root>/tools/<name>`: `longshot-builder dev tools install`, the release's
+//! bundle), and the stamps a launcher keys shader caches by (`longshot-builder stamps`). The lock itself ([`lock`]), the
+//! tools' archives ([`archive`]) and Longshot's store ([`store`]): `longshot-builder dev tools`.
 //!
 //! The compile reads them as the variables of the table below ([`TOOLS`]), set to the bundle's folders: a player's PC's
 //! own `RX_CPM`, `LONGSHOT_MINGW`, ... never stand in for the builder's tools. A developer chooses their own with
 //! `LONGSHOT_OWN_TOOLS=1` (the variables, `EMSDK` and the PATH, as before: docs/dev/reference/build.md, "The build
-//! tools"); a checkout without them installed (`python -I scripts/tools.py install <checkout> --system <s>`) takes the
+//! tools"); a checkout without them installed (`longshot-builder dev tools install <checkout> --system <s>`) takes the
 //! variables too.
+
+pub mod archive;
+pub mod lock;
+pub mod store;
 
 use crate::env;
 use build_core::{Error, Result};
@@ -91,25 +96,13 @@ impl ToolVars {
     }
 }
 
-/// `tools.lock`'s `<name> <sha256>` for each line of `system` (its format: scripts/tools.py, docs/dev/reference/
-/// releases.md, "tools.lock").
-pub fn lock_lines(text: &str, system: &str) -> BTreeMap<String, String> {
-    text.lines()
-        .filter(|l| !l.starts_with('#'))
-        .map(|l| l.split_whitespace().collect::<Vec<_>>())
-        .filter(|w| w.len() >= 9 && w[0] == "tool" && w[3] == system)
-        .map(|w| (w[1].to_string(), w[4].to_string()))
-        .collect()
-}
-
 /// The compiler stamp: the SHA-256 of `<name> <sha256>\n` for each of [`compiler_tools`] in that order (two builders
 /// with the same one compile the renderer and its shaders alike); `None` when the lock lacks one of them.
-pub fn compiler_stamp(lock: &str, system: &str) -> Option<String> {
+pub fn compiler_stamp(tools: &[lock::Tool], system: &str) -> Option<String> {
     use sha2::Digest;
-    let lines = lock_lines(lock, system);
     let mut text = String::new();
     for n in compiler_tools(system) {
-        text += &format!("{n} {}\n", lines.get(*n)?);
+        text += &format!("{n} {}\n", lock::named(tools, n, system).ok()?.sha256);
     }
     Some(format!("{:x}", sha2::Sha256::digest(text.as_bytes())))
 }
@@ -118,7 +111,7 @@ pub fn compiler_stamp(lock: &str, system: &str) -> Option<String> {
 /// `<root>/tools.lock`) and the shader translator's (the renderer's `LONGSHOT_SHADER_STAMP`, of `gpu/vk`'s sources).
 pub fn stamps(root: &Path) -> Result<(String, String)> {
     let path = root.join("tools.lock");
-    let lock = std::fs::read_to_string(&path).map_err(|e| Error::io(&path, e))?;
+    let lock = lock::load(&path).map_err(|e| Error::player("tools_incomplete", e))?;
     let system = target_system(env);
     let compiler = compiler_stamp(&lock, system).ok_or_else(|| {
         Error::player("tools_incomplete", format!("{} names no compiler for {system}.", path.display()))
@@ -131,19 +124,27 @@ pub fn stamps(root: &Path) -> Result<(String, String)> {
 mod tests {
     use super::*;
 
-    const LOCK: &str = "# a comment\n\
-        tool llvm 23.1.5-x64-1 linux-x64 aaaa 5 tools/llvm - https://x/a.tar.zst\n\
-        tool sysroot 1 linux-x64 bbbb 5 tools/sysroot - https://x/b.tar.zst\n\
-        tool cpm 1 linux-x64 cccc 5 tools/cpm - https://x/c.tar.zst\n\
-        tool cpm 1 windows-x64 dddd 5 tools/cpm - https://x/d.tar.zst\n";
+    fn lock_of(c: char) -> Vec<lock::Tool> {
+        let l = |n: &str, s: &str, x: char| lock::tests::line(n, "1", s, &x.to_string().repeat(64), 5);
+        let text = [
+            "# a comment".to_string(),
+            l("llvm", "linux-x64", 'a'),
+            l("sysroot", "linux-x64", 'b'),
+            l("cpm", "linux-x64", c),
+            l("cpm", "windows-x64", 'd'),
+        ];
+        lock::parse(&text.join("\n")).unwrap()
+    }
 
     #[test]
     fn the_compiler_stamp_is_of_the_compiler_s_lines() {
         use sha2::Digest;
-        let want = format!("{:x}", sha2::Sha256::digest(b"llvm aaaa\nsysroot bbbb\ncpm cccc\n"));
-        assert_eq!(compiler_stamp(LOCK, "linux-x64"), Some(want));
-        assert_eq!(compiler_stamp(LOCK, "windows-x64"), None, "no llvm-mingw line");
-        assert_ne!(compiler_stamp(&LOCK.replace("cccc", "eeee"), "linux-x64"), compiler_stamp(LOCK, "linux-x64"));
+        let h = |c: char| c.to_string().repeat(64);
+        let want =
+            format!("{:x}", sha2::Sha256::digest(format!("llvm {}\nsysroot {}\ncpm {}\n", h('a'), h('b'), h('c'))));
+        assert_eq!(compiler_stamp(&lock_of('c'), "linux-x64"), Some(want));
+        assert_eq!(compiler_stamp(&lock_of('c'), "windows-x64"), None, "no llvm-mingw line");
+        assert_ne!(compiler_stamp(&lock_of('e'), "linux-x64"), compiler_stamp(&lock_of('c'), "linux-x64"));
     }
 
     #[test]

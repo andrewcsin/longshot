@@ -91,14 +91,6 @@ jobs:
       # (no cache in this job, which makes the release's files: every download (the tools, the pinned Rust, the crates)
       # is fetched afresh and checked by its SHA-256, and unpacked into this run's own $RUNNER_TEMP. A cache's key is
       # anyone's to save first, and what a release ships must come from nothing a cache holds)
-      # (tools.lock's linux-x64 bundle: each tool from Longshot's packages, checked by its SHA-256, unpacked at
-      # tools/<name>/ of the checkout (scripts/tools.py install), where longshot-builder --root <checkout> takes them
-      # (build-driver's tools.rs))
-      - name: The build tools (tools.lock, linux-x64)
-        run: |
-          python3 -I scripts/tools.py install "$PWD" --system linux-x64 --cache "$RUNNER_TEMP/tools-cache"
-          echo "BUNDLE=$PWD" >> "$GITHUB_ENV"
-
       # (the pinned Rust (scripts/renhdrum.py's RUST) and Cargo.lock's crates, each checked by its SHA-256, into
       # $RUNNER_TEMP/rust, which RenHDrum's build below takes too)
       # (a longshot-builder that carries nothing, the release profile: it makes the third-party objects from the checkout
@@ -107,6 +99,15 @@ jobs:
         run: >-
           python3 -I scripts/longshot_builder.py build --target linux --profile release --cache "$RUNNER_TEMP/rust"
           --out "$RUNNER_TEMP/host/longshot-builder" --jobs "$(nproc)"
+
+      # (tools.lock's linux-x64 bundle: each tool from Longshot's packages, checked by its SHA-256, unpacked at
+      # tools/<name>/ of the checkout (`longshot-builder dev tools install`, by the runner's longshot-builder above: the
+      # builder needs none of these tools to be built), where longshot-builder --root <checkout> takes them
+      # (build-driver's tools))
+      - name: The build tools (tools.lock, linux-x64)
+        run: |
+          "$RUNNER_TEMP/host/longshot-builder" dev tools install "$PWD" --system linux-x64 --cache "$RUNNER_TEMP/tools-cache"
+          echo "BUNDLE=$PWD" >> "$GITHUB_ENV"
 
       # (the third-party code's objects a player's build takes instead of compiling them (build-compile's prebuilt.rs),
       # made with the bundle's tools, as a player's build compiles them)

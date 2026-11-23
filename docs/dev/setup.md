@@ -94,7 +94,7 @@ checkout they build (`LONGSHOT_CARGO` names another cargo; `LONGSHOT_BUILD`, a r
 `scripts/renhdrum.py` pins).
 
 **The quickest way to get exactly a player's tools** is to install `tools.lock`'s build tools into the checkout:
-`python -I scripts/tools.py install . --system linux-x64` (or `windows-x64`) unpacks each at `tools/<name>`
+`mise run tools` (`cargo run --release -p longshot-builder -- dev tools install . --system linux-x64`, or `windows-x64`) unpacks each at `tools/<name>`
 (git-ignored), where a release's `longshot-builder` unpacks its own, and `longshot-builder --root .` then compiles with them as a player's
 build does ([the build tools](reference/build.md#the-build-tools)). Or `python -I scripts/dev.py env`: it installs
 them once in your development folder's `tools-store/`, shared by every checkout, and prints the environment that names
@@ -107,7 +107,7 @@ set yourself (such as `RX_CPM`) wins over it.
 1. Install Python 3 from [python.org](https://www.python.org/downloads/), not the Microsoft Store build (`python -I`
    doesn't see packages installed there), then `python -m pip install -r requirements.txt`: for the development tools
    and the checks, not the build.
-2. The build tools: `python -I scripts/tools.py install . --system windows-x64` puts `tools.lock`'s trimmed llvm-mingw
+2. The build tools: `mise run tools` (`cargo run --release -p longshot-builder -- dev tools install . --system windows-x64`) puts `tools.lock`'s trimmed llvm-mingw
    (clang, lld and the x86-64 MinGW-w64 headers and libraries), its `cpm` (the Vulkan, SPIR-V and VMA headers, FFmpeg,
    dav1d) and `sdl` (`SDL2.dll`, `SDL3.dll`) in the checkout's `tools\`, where `longshot-builder --root .` takes them. Your
    own llvm-mingw instead: `LONGSHOT_OWN_TOOLS=1` with `LONGSHOT_MINGW`, `RX_CPM` and `LONGSHOT_SDL_DIR`; without
@@ -119,8 +119,8 @@ set yourself (such as `RX_CPM`) wins over it.
 
 ### Linux
 
-The build needs clang and lld, the Vulkan, SPIR-V and VMA headers and FFmpeg: `python -I scripts/tools.py install .
---system linux-x64` puts `tools.lock`'s (the trimmed LLVM 23.1.5, the glibc 2.35 sysroot, FFmpeg with dav1d, SDL2, the
+The build needs clang and lld, the Vulkan, SPIR-V and VMA headers and FFmpeg: `mise run tools` (`cargo run --release -p longshot-builder -- dev tools install . --system
+linux-x64`) puts `tools.lock`'s (the trimmed LLVM 23.1.5, the glibc 2.35 sysroot, FFmpeg with dav1d, SDL2, the
 headers) in the checkout's `tools/`, as longshot-builder carries them. Without them, the PC's: clang from `LONGSHOT_LLVM`,
 `EMSDK` or the PATH, the headers from `RX_CPM`, else `LONGSHOT_VULKAN_HEADERS` / `LONGSHOT_SPIRV_HEADERS` /
 `LONGSHOT_VMA_HEADERS`, else `/usr/local` and `/usr`, and FFmpeg from `LONGSHOT_FFMPEG` with `lib/libavcodec.a`, else
@@ -141,7 +141,7 @@ scripts/linux/docker.sh shell  # a shell in that environment, with the checkout 
 Where SELinux is enforcing, `docker.sh` runs the container with `--security-opt label=disable`.
 
 `RX_TARGET=windows` builds the Windows game on Linux, with llvm-mingw's Linux build in `LONGSHOT_MINGW` (the checkout's
-Windows `cpm` and `sdl` from `tools.py install . --system windows-x64`: its llvm-mingw, a Windows program, is not taken).
+Windows `cpm` and `sdl` from `cargo run --release -p longshot-builder -- dev tools install . --system windows-x64`: its llvm-mingw, a Windows program, is not taken).
 
 ### Upscaler SDKs (optional)
 

@@ -10,7 +10,7 @@ library only.
                                                 [--add <path in the tree>=<file> ...] [--tool <name>=<folder> ...]
     python -I scripts/longshot_builder.py unpack <archive> <folder>
     python -I scripts/longshot_builder.py check <file>
-    python -I scripts/longshot_builder.py llvm-mingw [<folder>] [--name] [--host windows|linux]
+    python -I scripts/longshot_builder.py llvm-mingw [<folder>] [--name] [--host linux]
     python -I scripts/longshot_builder.py fetch-bases --platform <p> --channel nightly|stable --not <tag> --out <folder>
                                                     [--api <url>] [--repo <owner/name>] [--keep 5]
     python -I scripts/longshot_builder.py deltas <full file> --version <tag> --channel nightly|stable --platform <p>
@@ -25,8 +25,9 @@ change has the same bytes there, so a delta from it is small), the same files gi
 --sources` embeds it (builder/crates/longshot-builder/build.rs; the format:
 builder/crates/build-driver/src/sources.rs, which unpacks it into the player's cache at the first use). `unpack` reads one
 back, as the program would (a release's check of its archive). `llvm-mingw`: llvm-mingw unpacked into <folder>, its
-SHA-256 checked, and its folder printed (--name: only its name, a cache key); --host windows is tools.lock's, linux the
-same release's Linux build (scripts/windows/deps.sh pins it), which CI makes the Windows files with.
+SHA-256 checked, and its folder printed (--name: only its name, a cache key): the Linux build of tools.lock's release
+(scripts/windows/deps.sh pins it), which CI makes the Windows files with. (On Windows, tools.lock's own llvm-mingw:
+`longshot-builder dev tools install . --system windows-x64 --only llvm-mingw`.)
 
 The release's files, per platform (linux-x64, windows-x64): the full program, NAME % (version, platform) (.exe on
 Windows); a delta from each of the last KEEP releases of its channel, `zstd --patch-from=<that release's full file>
@@ -390,13 +391,7 @@ def cmd_unpack(a):
 
 
 def cmd_llvm_mingw(a):
-    import tools
-    if a.host == "windows":
-        t = tools.named(tools.load(), "llvm-mingw")
-        name = "llvm-mingw-" + t.version   # (tools.lock's: the archive's files at its top, no folder of its own)
-    else:
-        version, name, sha256, url = linux_llvm_mingw()
-        t = tools.Tool("llvm-mingw", version, "linux-x64", sha256, None, "-", name, [url])
+    version, name, sha256, url = linux_llvm_mingw()
     if a.name:
         print(name)
         return 0
@@ -404,18 +399,23 @@ def cmd_llvm_mingw(a):
     # (the archive, kept in <folder>/.cache, is checked by its size and SHA-256 each time; the unpacked folder is taken
     # only when its stamp names that SHA-256, written last: another pin, or an unpack cut short, unpacks it again. CI keeps
     # only .cache, never the unpacked folder, which nothing checks again)
-    archive = tools.fetch(t, os.path.join(a.folder, ".cache"))
+    # (named <sha256>.tar.zst though it is a .tar.xz, as before: CI's kept caches still match)
+    archive = os.path.join(a.folder, ".cache", sha256 + ".tar.zst")
+    try:
+        helpers.download([url], archive, sha256)
+    except (OSError, ValueError) as e:
+        fail("llvm-mingw: %s" % e)
     stamp = os.path.join(folder, ".archive-sha256")
     try:
         with open(stamp, encoding="utf-8") as f:
-            fresh = f.read().strip() != t.sha256
+            fresh = f.read().strip() != sha256
     except OSError:
         fresh = True
     if fresh:
         shutil.rmtree(folder, ignore_errors=True)
-        helpers.extract(archive, a.folder if a.host == "linux" else folder)
+        helpers.extract(archive, a.folder)
         with open(stamp, "w", encoding="utf-8") as f:
-            f.write(t.sha256 + "\n")
+            f.write(sha256 + "\n")
     print(folder)
     return 0
 
@@ -727,7 +727,7 @@ def main(argv=None):
     so.add_argument("--third-party-objects", help="longshot-builder compile --third-party-objects's folder")
     so.add_argument("--add", action="append", help="<path in the tree>=<file>: a file built for the release")
     so.add_argument("--tool", action="append", help="<name>=<folder>: a build tool it carries, at tools/<name>")
-    so.add_argument("--tools", action="append", help="a folder whose folders are the tools it carries (tools.py "
+    so.add_argument("--tools", action="append", help="a folder whose folders are the tools it carries (dev tools "
                                                      "install's <root>/tools)")
     so.set_defaults(fn=cmd_sources)
     u = s.add_parser("unpack", help="an archive's files into a folder, checked")
@@ -737,7 +737,7 @@ def main(argv=None):
     m = s.add_parser("llvm-mingw", help="llvm-mingw unpacked, its folder printed")
     m.add_argument("folder", nargs="?", default="")
     m.add_argument("--name", action="store_true")
-    m.add_argument("--host", choices=("windows", "linux"), default="windows" if os.name == "nt" else "linux")
+    m.add_argument("--host", choices=("linux",), default="linux")
     m.set_defaults(fn=cmd_llvm_mingw)
     c = s.add_parser("check", help="check a longshot-builder program's headers: x86-64, and no library a player lacks")
     c.add_argument("file")

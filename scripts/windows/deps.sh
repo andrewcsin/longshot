@@ -6,7 +6,7 @@
 #
 #   scripts/windows/deps.sh
 #
-# What it makes (add.sh there holds the tools.py add lines that write their tools.lock lines):
+# What it makes (add.sh there holds the `longshot-builder dev tools add` lines that write their tools.lock lines):
 #   llvm-mingw/   llvm-mingw's Windows release (UCRT, x86-64 host), trimmed to what a build of the game for x86-64 uses
 #                 (trim_llvm_mingw below; tools/llvm-mingw in the builder, build-compile's toolchain.rs)
 #   cpm/          the CPM cache longshot-builder reads (build-compile's packages.rs): the Linux cpm's Vulkan, SPIR-V and VMA
@@ -17,7 +17,7 @@
 #   sdl/          SDL3.dll and SDL2.dll (sdl2-compat), libsdl's own win32-x64 releases at the versions
 #                 third_party/sdl2/VERSION.txt names: put beside the game for its controllers
 #
-# The same pins, llvm-mingw, and scripts/linux/deps.sh's pinned nasm and zstd give the same archives (scripts/tools.py pack is deterministic, dav1d.sh's and
+# The same pins, llvm-mingw, and scripts/linux/deps.sh's pinned nasm and zstd give the same archives (`longshot-builder dev tools make` is deterministic, dav1d.sh's and
 # FFmpeg's objects carry no time stamps). Needs meson, ninja, nasm, make and the network.
 set -euo pipefail
 cd "$(dirname "$0")/../.."
@@ -34,6 +34,12 @@ export ZSTD=${ZSTD:-$LINUX_DEPS/zstd/zstd}
 [ -x "$ZSTD" ] && [ -x "$LINUX_DEPS/bin/nasm" ] ||
     { echo "windows/deps.sh: run scripts/linux/deps.sh first (its pinned zstd packs the archives, its nasm assembles)"; exit 1; }
 export PATH=$LINUX_DEPS/bin:$PATH
+# (longshot-builder, whose `dev tools make` packs each archive and `dev tools install` takes a tool: LONGSHOT_BUILD's
+# program, else the checkout's own through cargo (mise.toml pins Rust))
+builder() {
+    if [ -n "${LONGSHOT_BUILD:-}" ]; then "$LONGSHOT_BUILD" "$@"
+    else cargo run --release --locked -q -p longshot-builder -- "$@"; fi
+}
 
 LLVM_MINGW_VER=20261104
 LLVM_MINGW_SHA256=552191b5754c49a5a20723276a6fc56541ea1922c4c50b7b669022333fc1b40f
@@ -77,7 +83,7 @@ trim_llvm_mingw() {
 OUT=$DEPS/tools
 rm -rf "$OUT" && mkdir -p "$OUT"
 echo "# scripts/windows/deps.sh: each archive's line into tools.lock (the release uploads what its store lacks)" > "$OUT/add.sh"
-add() { echo "python3 -I scripts/tools.py add $1 $2 \"${OUT#"$PWD/"}/$1.tar.zst\" --system windows-x64 --no-upload" >> "$OUT/add.sh"; }
+add() { echo "cargo run --release --locked -q -p longshot-builder -- dev tools add $1 $2 \"${OUT#"$PWD/"}/$1.tar.zst\" --system windows-x64 --no-upload" >> "$OUT/add.sh"; }
 
 # ---- llvm-mingw ----
 if wanted llvm-mingw; then
@@ -87,7 +93,7 @@ if wanted llvm-mingw; then
     unzip -q "$DL/llvm-mingw.zip" -d "$DEPS/llvm-mingw-x"
     trim_llvm_mingw "$DEPS/llvm-mingw-x/llvm-mingw-$LLVM_MINGW_VER-ucrt-x86_64" "$DEPS/llvm-mingw"
     rm -rf "$DEPS/llvm-mingw-x"
-    python3 -I scripts/tools.py pack "$DEPS/llvm-mingw" --out "$OUT/llvm-mingw.tar.zst"
+    builder dev tools make "$DEPS/llvm-mingw" --out "$OUT/llvm-mingw.tar.zst"
     add llvm-mingw "$LLVM_MINGW_VER-x64-$LLVM_MINGW_TRIM"
 fi
 
@@ -108,7 +114,7 @@ if wanted cpm; then
         cp -a "$LINUX_DEPS/tools-stage/cpm/." "$C/"
     else
         rm -rf "$DEPS/linux-cpm"
-        python3 -I scripts/tools.py install "$DEPS/linux-cpm" --system linux-x64 --only cpm --cache "$DEPS/tools-cache"
+        builder dev tools install "$DEPS/linux-cpm" --system linux-x64 --only cpm --cache "$DEPS/tools-cache"
         cp -a "$DEPS/linux-cpm/tools/cpm/." "$C/"
     fi
     LONGSHOT_MINGW=$MINGW scripts/windows/dav1d.sh "$C"
@@ -139,7 +145,7 @@ if wanted cpm; then
     lic() { [ -s "$2" ] || "${CURL[@]}" -sS -o "$2" "$1"; }
     lic "https://raw.githubusercontent.com/FFmpeg/FFmpeg/n$FFMPEG_VER/COPYING.LGPLv2.1" "$F/FFmpeg-COPYING.LGPLv2.1"
     lic "https://raw.githubusercontent.com/FFmpeg/FFmpeg/n$FFMPEG_VER/LICENSE.md" "$F/FFmpeg-LICENSE.md"
-    python3 -I scripts/tools.py pack "$C" --out "$OUT/cpm.tar.zst"
+    builder dev tools make "$C" --out "$OUT/cpm.tar.zst"
     add cpm "ffmpeg-$FFMPEG_VER-dav1d-$DAV1D_VER-vk-$(sed -n 's/^VK_HEADERS=//p' scripts/linux/deps.sh)-mingw"
 fi
 
@@ -155,7 +161,7 @@ if wanted sdl; then
     unzip -q -o -j "$DL/sdl3-win.zip" SDL3.dll -d "$S"
     unzip -q -o -j "$DL/sdl2-compat-win.zip" SDL2.dll -d "$S"
     chmod 0644 "$S"/*.dll
-    python3 -I scripts/tools.py pack "$S" --out "$OUT/sdl.tar.zst"
+    builder dev tools make "$S" --out "$OUT/sdl.tar.zst"
     add sdl "$SDL3_VER-compat-$SDL2_COMPAT_VER"
 fi
 cat "$OUT/add.sh"

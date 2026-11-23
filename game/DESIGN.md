@@ -283,30 +283,33 @@ Each entry: what the C did, and why it was wrong. Behaviour players see is other
    presses did not match the log. Each press is now owned by the screen whose wait it is for: a press is made only for
    the screen whose wait is current, is counted against that screen, and a wait that begins after the press was asked
    for gets its own press, never the old one.
-3. **Republishing the live rule table freed it under its readers** (#2272 self-review). Publishing the same table again
-   retired it while it was still the live one. It is now a no-op.
-4. **A handler chain lost the site's callee** (#2272 self-review). A handler's own calls into the game reached other
-   replace sites, which overwrote the thread's `hos_site_callee`, so the site's own callback called the wrong function.
-   The chain now keeps the site's callee and puts it back before each handler and the callback.
-5. **The chain's cursor was the OS thread's** (#2272 self-review). A fiber that resumed on another OS thread inside a
-   handler lost its place in the chain. The cursor is now the guest context's.
-6. **A removed handler could be let go while still running** (#2272 self-review). The grace period now waits for the
-   site's readers to be seen at zero before what the handler uses is dropped.
-7. **Run-time handlers on outcome sites** (#2272 self-review) were accepted, though nothing ordered their answer with the
-   game's other threads. They are refused.
-8. **Voice Language read past the container's count as no option** (#2272 self-review). The game's own getter reads such
-   an index as entry 0; the C refused it, so the option was lost after a restart. It reads as the game does.
-9. **Skip title's hook path pressed on after the load began** (#2272 self-review). Once the check's A was taken and a
-   load began, further presses landed on the load and the spawn. They stop once the loading flag rises after the press.
 
 Further entries are added by the commit that fixes them.
+
+Ported, not fixed here: #2272's self-review fixes, which #2286's head has in C, keep their behaviour in the Rust:
+
+- **Republishing the live rule table freed it under its readers** (#2272 self-review). Publishing the same table again
+   retired it while it was still the live one. It is now a no-op.
+- **A handler chain lost the site's callee** (#2272 self-review). A handler's own calls into the game reached other
+   replace sites, which overwrote the thread's `hos_site_callee`, so the site's own callback called the wrong function.
+   The chain now keeps the site's callee and puts it back before each handler and the callback.
+- **The chain's cursor was the OS thread's** (#2272 self-review). A fiber that resumed on another OS thread inside a
+   handler lost its place in the chain. The cursor is now the guest context's.
+- **A removed handler could be let go while still running** (#2272 self-review). The grace period now waits for the
+   site's readers to be seen at zero before what the handler uses is dropped.
+- **Run-time handlers on outcome sites** (#2272 self-review) were accepted, though nothing ordered their answer with the
+   game's other threads. They are refused.
+- **Voice Language read past the container's count as no option** (#2272 self-review). The game's own getter reads such
+   an index as entry 0; the C refused it, so the option was lost after a restart. It reads as the game does.
+- **Skip title's hook path pressed on after the load began** (#2272 self-review). Once the check's A was taken and a
+   load began, further presses landed on the load and the spawn. They stop once the loading flag rises after the press.
 
 ## Where each C file went
 
 The C is replaced, not kept beside the Rust. "Ported from untested C" in a commit means its C (Phase 5 of the mod API:
 audio and audio groups, saved flags, pause-menu slots, behaviour-tree calls) never ran in the game.
 
-### The game's features (as of #2286, `6d92e2f6`, with #2272's fixes)
+### The game's features (as of #2286's head, `0fc27a42`, which has #2272's final version)
 
 | C | Rust |
 |---|---|

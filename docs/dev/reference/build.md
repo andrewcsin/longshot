@@ -119,19 +119,27 @@ empty, `0`, `false`, `off` or `no` is off.
 
 **The tools**
 
+<a id="the-build-tools"></a>The build tools are the builder's own: `tools.lock`'s compiler, sysroot and libraries, in
+its tree at `tools/<name>` (a release's `longshot-build` carries them in its pack and unpacks them at its first use; a
+checkout's come from `python -I scripts/tools.py install . --system <s>`; [releases.md](releases.md#toolslock)). Each is named to the compile by its variable below, over whatever the PC
+sets: a player's own `RX_CPM` or `LONGSHOT_MINGW` never stands in for them. The variables count only where the tree has
+no such tool (a checkout without `tools/`), or for a developer who sets `LONGSHOT_OWN_TOOLS=1` (dev.py does, with its
+`tools-store/`). The compile runs the builder's llvm without aliases: `bin/clang` (C++ with `--driver-mode=g++`) and
+`bin/ld.lld`.
+
 | Switch | What it does |
 |---|---|
-| `EMSDK=<dir>` | Where clang and lld are looked for when not on the PATH (`~/emsdk`, `C:\emsdk`) |
-| `RX_TARGET=windows`, `LONGSHOT_MINGW=<dir>` | The Windows game, with llvm-mingw's clang, headers and libraries (on Linux: the Windows game built there; its shaders are prepared on the PC that plays it) |
-| `LONGSHOT_SYSROOT=<dir>` | The root a Linux build compiles and links against (`tools.lock`'s `sysroot`, glibc 2.35) |
-| `RX_CPM=<dir>` | A CPM package cache, looked in first for the Vulkan, SPIR-V and VMA headers and FFmpeg |
+| `LONGSHOT_OWN_TOOLS=1` | The variables below, `EMSDK` and the PATH, in place of the tree's `tools/` (a developer's own tools) |
+| `LONGSHOT_LLVM=<dir>` | The Linux compiler: an LLVM release's folder, `bin/clang` and `bin/ld.lld` (`tools/llvm`) |
+| `EMSDK=<dir>` | An emsdk checkout: clang and lld in `upstream/bin` when `LONGSHOT_LLVM` names none, else the PATH (`~/emsdk`, `C:\emsdk`) |
+| `RX_TARGET=windows`, `LONGSHOT_MINGW=<dir>` | The Windows game, with llvm-mingw's clang, headers and libraries (`tools/llvm-mingw` on Windows; on Linux: the Windows game built there with llvm-mingw's Linux build, which this names; its shaders are prepared on the PC that plays it) |
+| `LONGSHOT_SYSROOT=<dir>` | The root a Linux build compiles and links against (`tools/sysroot`) |
+| `RX_CPM=<dir>` | A CPM package cache, looked in first for the Vulkan, SPIR-V and VMA headers and FFmpeg (`tools/cpm`) |
 | `LONGSHOT_VULKAN_HEADERS`, `LONGSHOT_SPIRV_HEADERS`, `LONGSHOT_VMA_HEADERS` | Each a package root or its `include/` |
-| `LONGSHOT_FFMPEG=<prefix>` | FFmpeg's static libraries (Linux; else `pkg-config`'s) |
-| `LONGSHOT_SDL2=<file>` | `libSDL2-2.0.so.0` to put beside a Linux game |
+| `LONGSHOT_FFMPEG=<prefix>` | FFmpeg's static libraries (Linux, `tools/ffmpeg`; else `pkg-config`'s) |
+| `LONGSHOT_SDL2=<file or dir>` | `libSDL2-2.0.so.0`, or its folder, to put beside a Linux game (`tools/sdl2`) |
+| `LONGSHOT_SDL_DIR=<dir>` | `SDL2.dll` and `SDL3.dll` to put beside a Windows game (`tools/sdl`; else the tree's `third_party/sdl2`) |
 | `LONGSHOT_BUILDER_EXE=<path>` | Set by a launcher: `longshot_version.txt` names the builder that made the folder |
-
-A release's `longshot-build` carries its build tools in its pack. The trimmed toolchain it will carry, and how each
-tool is handed to the compile, are still landing; until then these switches name the tools as above.
 
 **The read stage** takes `HOS_MODS` and `HOS_OPTIONS_FILE` as the game does, to find the same mods' ExeFS patches. The
 shader preparation runs the game without the builder's own environment (its `LONGSHOT_*` switches, the tools'
@@ -275,7 +283,7 @@ part; `dev.py paths <part>` prints one, for scripts.
 | Part | What | Its own variable |
 |---|---|---|
 | `bases/` | Shared bases, one per commit of main (`dev.py base`) | |
-| `builder/` | `tools.lock`'s build tools, one folder per `tools.lock` | |
+| `tools-store/` | `tools.lock`'s build tools, one folder per `tools.lock`, shared by every checkout (`dev.py` names them with `LONGSHOT_OWN_TOOLS=1`) | |
 | `store/` | The builder's stores, which every base and pack shares (`compile/`, `lifts/`): `dev.py` passes `--root <tree> --store <this folder>` | `LONGSHOT_STORE` |
 | `cargo/` | The cargo target folder `longshot-build` is compiled in, for every checkout | |
 | `queue/` | The job queue's `history.jsonl`, jobs' `tmp/`, `nvcache/` | `LONGSHOT_QUEUE_STATE` |

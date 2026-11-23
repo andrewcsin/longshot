@@ -94,48 +94,55 @@ checkout they build (`LONGSHOT_CARGO` names another cargo; `LONGSHOT_BUILD`, a r
 `cd rust && cargo build --release`. CI and the release use rustup's 1.99.1 or `scripts/longshot_build.py` (the parts
 `scripts/renhdrum.py` pins).
 
-**The quickest way to get exactly a player's tools** is `python -I scripts/dev.py env`: it installs `tools.lock`'s
-build tools once in your development folder's `builder/` (`python -I scripts/tools.py install`) and prints the
-environment that uses them, for your shell to apply. `dev.py`'s builds (`base`, `pack`, `rt`, `game`, `vk`) set that
-environment up for you ([developing](developing.md#test-a-change-against-a-base)); a variable you set yourself (such as
-`RX_CPM`) wins over it. The trimmed set of tools and the builder's own tools stage are still being built; until they
-land, the tools are `tools.lock`'s as they are.
+**The quickest way to get exactly a player's tools** is to install `tools.lock`'s build tools into the checkout:
+`python -I scripts/tools.py install . --system linux-x64` (or `windows-x64`) unpacks each at `tools/<name>`
+(git-ignored), where a release's `longshot-build` unpacks its own, and `longshot-build --root .` then compiles with them as a player's
+build does ([the build tools](reference/build.md#the-build-tools)). Or `python -I scripts/dev.py env`: it installs
+them once in your development folder's `tools-store/`, shared by every checkout, and prints the environment that names
+them (`LONGSHOT_OWN_TOOLS=1` with each tool's variable), for your shell to apply. `dev.py`'s builds (`base`, `pack`, `rt`,
+`game`, `vk`) set that environment up for you ([developing](developing.md#test-a-change-against-a-base)); a variable you
+set yourself (such as `RX_CPM`) wins over it.
 
 ### Windows
 
 1. Install Python 3 from [python.org](https://www.python.org/downloads/), not the Microsoft Store build (`python -I`
    doesn't see packages installed there), then `python -m pip install -r requirements.txt`: for the development tools
    and the checks, not the build.
-2. Get [llvm-mingw](https://github.com/mstorsjo/llvm-mingw) (the `ucrt-x86_64` build) and set `LONGSHOT_MINGW` to its
-   folder. Without it the build takes clang from the PATH or emsdk (`C:\emsdk`, or `EMSDK`), with Visual Studio's C++
+2. The build tools: `python -I scripts/tools.py install . --system windows-x64` puts `tools.lock`'s trimmed llvm-mingw
+   (clang, lld and the x86-64 MinGW-w64 headers and libraries), its `cpm` (the Vulkan, SPIR-V and VMA headers, FFmpeg,
+   dav1d) and `sdl` (`SDL2.dll`, `SDL3.dll`) in the checkout's `tools\`, where `longshot-build --root .` takes them. Your
+   own llvm-mingw instead: `LONGSHOT_OWN_TOOLS=1` with `LONGSHOT_MINGW`, `RX_CPM` and `LONGSHOT_SDL_DIR`; without
+   `LONGSHOT_MINGW` the build takes clang from the PATH or emsdk (`C:\emsdk`, or `EMSDK`), with Visual Studio's C++
    tools and the Windows SDK (the MSVC target).
-3. Take what a clone doesn't carry from `tools.lock`: `python -I scripts/dev.py env` installs its windows-x64 tools
-   (`cpm`: the Vulkan, SPIR-V and VMA headers and FFmpeg, for `RX_CPM`; `third-party`: `sdl2\SDL2.dll` and `SDL3.dll`,
-   the controllers' libraries, which nothing here builds). `renhdrum\renhdrum.dll` (RenHDrum, some controllers'
-   vibration) comes from `python -I scripts/renhdrum.py build`, with a pinned Rust it downloads. A release's
-   `longshot-build-<v>-windows-x64.exe` carries the same tools: `longshot-build sources` unpacks them and prints their
-   folders.
+3. RenHDrum (some controllers' vibration): `python -I scripts/renhdrum.py build` makes `renhdrum.dll` from
+   `third_party/renhdrum`, with a pinned Rust it downloads. The renderer's play profile is committed in
+   `assets/profiles/`: nothing else to copy.
 
 ### Linux
 
-The build needs clang, clang++ and lld, the Vulkan, SPIR-V and VMA headers (from `RX_CPM`, else
-`LONGSHOT_VULKAN_HEADERS` / `LONGSHOT_SPIRV_HEADERS` / `LONGSHOT_VMA_HEADERS`, else `/usr/local` and `/usr`) and FFmpeg
-(`LONGSHOT_FFMPEG` with `lib/libavcodec.a`, else `pkg-config`). A missing one stops the build with its code
+The build needs clang and lld, the Vulkan, SPIR-V and VMA headers and FFmpeg: `python -I scripts/tools.py install .
+--system linux-x64` puts `tools.lock`'s (the trimmed LLVM 23.1.5, the glibc 2.35 sysroot, FFmpeg with dav1d, SDL2, the
+headers) in the checkout's `tools/`, as longshot-build carries them. Without them, the PC's: clang from `LONGSHOT_LLVM`,
+`EMSDK` or the PATH, the headers from `RX_CPM`, else `LONGSHOT_VULKAN_HEADERS` / `LONGSHOT_SPIRV_HEADERS` /
+`LONGSHOT_VMA_HEADERS`, else `/usr/local` and `/usr`, and FFmpeg from `LONGSHOT_FFMPEG` with `lib/libavcodec.a`, else
+`pkg-config`. A missing one stops the build with its code
 (`compiler_missing`, `vulkan_headers_missing`, `ffmpeg_missing`; [when a build stops](reference/build.md#when-a-build-stops)).
-`dev.py env` gives you a player's: `tools.lock`'s linux-x64 tools (LLVM, the glibc 2.35 sysroot, FFmpeg with dav1d,
-SDL2, the headers). The release's Linux `longshot-build` is a static (musl) program that carries the same tools, so a
-game built with it runs on glibc 2.35 and newer with a Vulkan 1.3 driver (mesh shaders recommended). To make the Linux
-tools themselves (a maintainer's step, [bumping a tool](reference/releases.md#bumping-a-tool)):
+The release's Linux `longshot-build` is a static (musl) program that carries the same tools, so a game built with it
+runs on glibc 2.35 and newer with a Vulkan 1.3 driver (mesh shaders recommended). To make the tools themselves from
+their pins (a maintainer's step, [bumping a tool](reference/releases.md#bumping-a-tool)):
 
 ```sh
-scripts/linux/deps.sh tools    # LLVM, FFmpeg with dav1d, SDL2 and the headers, packed for tools.lock
-scripts/linux/docker.sh tools  # the same in scripts/linux/Dockerfile's Ubuntu 22.04 (DOCKER=podman for Podman)
+scripts/linux/deps.sh          # the pinned zstd the tools' archives are packed with
+scripts/linux/deps.sh tools    # also tools.lock's Linux tools from their pins, packed (build-linux/deps/tools/)
+scripts/windows/deps.sh        # the Windows tools from their pins, packed (build-windows/deps/tools/)
+scripts/linux/docker.sh tools  # the Linux tools in scripts/linux/Dockerfile's Ubuntu 22.04 (DOCKER=podman for Podman)
 scripts/linux/docker.sh shell  # a shell in that environment, with the checkout at /src
 ```
 
 Where SELinux is enforcing, `docker.sh` runs the container with `--security-opt label=disable`.
 
-`RX_TARGET=windows` builds the Windows game on Linux, with llvm-mingw's Linux build in `LONGSHOT_MINGW`.
+`RX_TARGET=windows` builds the Windows game on Linux, with llvm-mingw's Linux build in `LONGSHOT_MINGW` (the checkout's
+Windows `cpm` and `sdl` from `tools.py install . --system windows-x64`: its llvm-mingw, a Windows program, is not taken).
 
 ### Upscaler SDKs (optional)
 

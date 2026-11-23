@@ -1,0 +1,561 @@
+//! The undo journal: every change a mod made outside itself, so turning it off undoes what it did (game/DESIGN.md,
+//! "The undo journal"; assets/modding/docs/lifecycle.md, "Undoing a mod's changes").
+//!
+//! Two kinds of entry, for every mod, system mods included:
+//!
+//! - **Writes to the game's saved state** ([`Write`]): a flag with its value before and after, an item given or
+//!   taken, the game's memory (up to [`WRITE_BYTES`] a write) with its bytes before and after, and a placement's flag
+//!   that a despawn's respawn asked. They follow the game's saves: a save asked marks what was made so far, that save
+//!   written makes it saved, and a save loaded drops what was not saved (the state it describes is gone). A saved
+//!   entry stays, to be counted: the Mods tab says how many of a mod's changes are in a save and are not undone.
+//!   Undoing puts back a mod's unsaved writes, newest first, each only where the game still holds what the mod wrote
+//!   (a value the game or another mod changed since is left, and counted), at the next frame's writes. Items need
+//!   play (the pouch): out of play, their undo waits for it.
+//! - **Live effects** ([`Live`]): what a call set up and what its undo takes down entirely (a site handler, a rule, a
+//!   setting row, a post-process pass, a claim, a camera override, a pause, a timer, a spawned actor). Turning the mod
+//!   off undoes them all at once, newest first. A mod that takes one down itself (`rule.remove()`) ends its entry.
+//!
+//! Writes are bounded, [`WRITES_MAX`] every mod's together: past it the oldest are forgotten, and the mods whose
+//! writes went are marked, so their count says "at least". Everything runs on the main thread; the counts the Mods
+//! tab's thread reads are published under a lock ([`Journal::counts`]).
+
+use std::collections::{BTreeMap, BTreeSet};
+use std::sync::{Arc, Mutex};
+
+use game_sites::MainThread;
+
+use crate::call::ModId;
+
+/// Writes kept, every mod's together.
+pub const WRITES_MAX: usize = 4096;
+/// A memory write's bytes kept for its undo; a larger one is counted, not undone.
+pub const WRITE_BYTES: usize = 4096;
+
+/// A flag's kind, as the journal writes it back.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum FlagKind {
+    /// A Bool flag (0 or 1).
+    Bool,
+    /// An Int flag.
+    Int,
+}
+
+/// One write to the game's saved state.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum Write {
+    /// A flag, by its hash.
+    Flag {
+        /// The flag's hash (`game_flag_hash` of its name).
+        hash: u32,
+        /// Its kind.
+        kind: FlagKind,
+        /// Its name, for the log.
+        name: String,
+        /// Its value before the mod's write.
+        before: i64,
+        /// The value the mod wrote.
+        after: i64,
+    },
+    /// Items given to Link.
+    ItemGiven {
+        /// The item's name.
+        item: String,
+        /// How many.
+        count: u32,
+    },
+    /// Items taken from Link.
+    ItemTaken {
+        /// The item's name.
+        item: String,
+        /// How many.
+        count: u32,
+    },
+    /// The game's memory.
+    Memory {
+        /// The guest address.
+        addr: u64,
+        /// The bytes before.
+        was: Vec<u8>,
+        /// The bytes the mod wrote.
+        now: Vec<u8>,
+    },
+    /// A placement's Bool64bitKey flag (a despawn's respawn), by the placement's 64-bit id.
+    Placement {
+        /// The placement's id.
+        id: u64,
+        /// Its flag before.
+        before: bool,
+        /// The value asked.
+        after: bool,
+    },
+}
+
+/// What the journal needs of the game to undo a write: the game's half, the services' over `oot` (the tests' a
+/// scripted game).
+pub trait UndoGame {
+    /// A flag's value now, `None` when the game has none.
+    fn flag_value(&mut self, hash: u32, kind: FlagKind) -> Option<i64>;
+    /// Writes a flag: `true` when the game took it.
+    fn flag_write(&mut self, hash: u32, kind: FlagKind, value: i64) -> bool;
+    /// Whether the pouch can be read and changed now (in play).
+    fn items_ready(&mut self) -> bool;
+    /// How many of an item Link holds.
+    fn items_held(&mut self, item: &str) -> u32;
+    /// Takes items: `true` when taken.
+    fn items_take(&mut self, item: &str, count: u32) -> bool;
+    /// Gives items: `true` when given.
+    fn items_give(&mut self, item: &str, count: u32) -> bool;
+    /// A placement's flag now, `None` when the game has none.
+    fn placement_value(&mut self, id: u64) -> Option<bool>;
+    /// Writes a placement's flag through the game's own setter: `true` when asked.
+    fn placement_write(&mut self, id: u64, value: bool) -> bool;
+    /// The game's bytes now, `None` when the range is not readable.
+    fn memory_read(&mut self, addr: u64, len: usize) -> Option<Vec<u8>>;
+    /// Writes the game's bytes: `true` when written.
+    fn memory_write(&mut self, addr: u64, bytes: &[u8]) -> bool;
+}
+
+/// How an undo of one write went.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum Undone {
+    /// Put back.
+    Yes,
+    /// Left: the game no longer holds what the mod wrote.
+    Left,
+    /// Not now (items out of play): tried again at the next frame.
+    Later,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum SaveState {
+    Made,
+    Asked,
+    Saved,
+}
+
+#[derive(Debug, Clone)]
+struct WriteEntry {
+    id: ModId,
+    write: Write,
+    state: SaveState,
+    frame: u64,
+}
+
+/// A live effect's undo: given the services (to take its part down) on the main thread.
+pub type LiveUndo = Box<dyn FnOnce(&mut crate::services::Services, &MainThread) + Send>;
+
+/// A live effect, by its key: a service ends it with [`Journal::live_done`] when the mod takes it down itself.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, PartialOrd, Ord)]
+pub struct LiveKey(u64);
+
+/// A live effect.
+pub struct Live {
+    /// What it is, for the log and the inspector (`"rule rules.damageTaken"`).
+    pub what: String,
+    /// Its undo.
+    pub undo: LiveUndo,
+}
+
+/// What the Mods tab shows of a mod's writes.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+pub struct Counts {
+    /// Writes not saved yet: what turning it off undoes.
+    pub unsaved: usize,
+    /// Writes in a save: not undone.
+    pub saved: usize,
+    /// Some were forgotten (a full journal, or a write too large to keep): the counts are "at least".
+    pub partial: bool,
+}
+
+/// The journal: every mod's writes and live effects.
+#[derive(Default)]
+pub struct Journal {
+    writes: Vec<WriteEntry>,
+    live: BTreeMap<LiveKey, (ModId, Live)>,
+    next_live: u64,
+    lost: BTreeSet<ModId>,
+    undo_asked: Vec<ModId>,
+    frame: u64,
+    told_full: bool,
+    published: Arc<Mutex<BTreeMap<ModId, Counts>>>,
+}
+
+/// What [`Journal::frame`] did for one mod, for the caller's log line.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct UndoReport {
+    /// The mod.
+    pub id: ModId,
+    /// Writes put back.
+    pub undone: usize,
+    /// Writes left as the game has them now.
+    pub left: usize,
+    /// Writes that wait for play.
+    pub waiting: usize,
+}
+
+impl Journal {
+    /// An empty journal.
+    #[must_use]
+    pub fn new() -> Self {
+        Self::default()
+    }
+
+    /// The counts the Mods tab reads, from any thread.
+    #[must_use]
+    pub fn counts(&self) -> Arc<Mutex<BTreeMap<ModId, Counts>>> {
+        Arc::clone(&self.published)
+    }
+
+    /// A write a mod's call made, as it was made. A write that changed nothing is not kept; a memory write past
+    /// [`WRITE_BYTES`] is counted as forgotten.
+    pub fn write(&mut self, _main: &MainThread, id: &ModId, write: Write) {
+        let nothing = match &write {
+            Write::Flag { before, after, .. } => before == after,
+            Write::ItemGiven { count, .. } | Write::ItemTaken { count, .. } => *count == 0,
+            Write::Memory { was, now, .. } => was.is_empty() || was == now,
+            Write::Placement { id, before, after } => *id == 0 || before == after,
+        };
+        if nothing {
+            return;
+        }
+        if let Write::Memory { was, .. } = &write
+            && was.len() > WRITE_BYTES
+        {
+            self.lost.insert(id.clone());
+            self.recount();
+            return;
+        }
+        if self.writes.len() == WRITES_MAX {
+            let old = self.writes.remove(0);
+            if !self.told_full {
+                self.told_full = true;
+                host_sys::log::info(&format!("mods: the undo journal is full ({WRITES_MAX} changes): the oldest are forgotten"));
+            }
+            self.lost.insert(old.id);
+        }
+        self.writes.push(WriteEntry { id: id.clone(), write, state: SaveState::Made, frame: self.frame });
+        self.recount();
+    }
+
+    /// A live effect a mod's call set up: its key, for [`Journal::live_done`].
+    pub fn live(&mut self, _main: &MainThread, id: &ModId, live: Live) -> LiveKey {
+        self.next_live += 1;
+        let key = LiveKey(self.next_live);
+        self.live.insert(key, (id.clone(), live));
+        key
+    }
+
+    /// The mod took a live effect down itself: its entry ends, and its undo is handed back (the caller runs it if it
+    /// has not taken the effect down already).
+    pub fn live_done(&mut self, key: LiveKey) -> Option<Live> {
+        self.live.remove(&key).map(|(_, l)| l)
+    }
+
+    /// The live effects of a mod, newest first, taken out of the journal: what turning it off runs.
+    pub fn take_live(&mut self, id: &ModId) -> Vec<Live> {
+        let keys: Vec<LiveKey> = self.live.iter().rev().filter(|(_, (m, _))| m == id).map(|(k, _)| *k).collect();
+        keys.into_iter().filter_map(|k| self.live.remove(&k).map(|(_, l)| l)).collect()
+    }
+
+    /// A save was asked: what was made so far is marked.
+    pub fn save_asked(&mut self) {
+        self.mark(SaveState::Made, SaveState::Asked);
+    }
+
+    /// That save was written: what was marked is saved.
+    pub fn saved(&mut self) {
+        self.mark(SaveState::Asked, SaveState::Saved);
+        self.recount();
+    }
+
+    /// A save was loaded: every write not saved describes a state now gone, and is dropped.
+    pub fn loaded(&mut self) {
+        self.writes.retain(|e| e.state == SaveState::Saved);
+        self.undo_asked.clear();
+        self.lost.clear();
+        self.recount();
+    }
+
+    fn mark(&mut self, from: SaveState, to: SaveState) {
+        for e in &mut self.writes {
+            if e.state == from {
+                e.state = to;
+            }
+        }
+    }
+
+    /// Asks for the mod's unsaved writes to be put back at the next frame's writes: `true` when it has some.
+    pub fn undo(&mut self, id: &ModId) -> bool {
+        if self.count(id).unsaved == 0 {
+            return false;
+        }
+        if !self.undo_asked.contains(id) {
+            self.undo_asked.push(id.clone());
+        }
+        true
+    }
+
+    /// The mod's counts now.
+    #[must_use]
+    pub fn count(&self, id: &ModId) -> Counts {
+        let mut c = Counts { partial: self.lost.contains(id), ..Counts::default() };
+        for e in self.writes.iter().filter(|e| &e.id == id) {
+            if e.state == SaveState::Saved {
+                c.saved += 1;
+            } else {
+                c.unsaved += 1;
+            }
+        }
+        c
+    }
+
+    /// At the frame's writes (after the mods' own): the undos asked made. Returns what each did, for the log.
+    pub fn frame(&mut self, _main: &MainThread, frame: u64, game: &mut dyn UndoGame) -> Vec<UndoReport> {
+        self.frame = frame;
+        if self.undo_asked.is_empty() {
+            return Vec::new();
+        }
+        let mut reports = Vec::new();
+        let mut keep_asking = Vec::new();
+        let mut gone = vec![false; self.writes.len()];
+        for id in std::mem::take(&mut self.undo_asked) {
+            let mut r = UndoReport { id: id.clone(), undone: 0, left: 0, waiting: 0 };
+            // (newest first: a flag written twice goes back to its first value)
+            for (i, e) in self.writes.iter().enumerate().rev() {
+                if e.id != id || e.state == SaveState::Saved {
+                    continue;
+                }
+                match undo_one(&e.write, game) {
+                    Undone::Later => r.waiting += 1,
+                    Undone::Yes => {
+                        r.undone += 1;
+                        gone[i] = true;
+                    }
+                    Undone::Left => {
+                        r.left += 1;
+                        gone[i] = true;
+                    }
+                }
+            }
+            if r.waiting > 0 {
+                keep_asking.push(id.clone());
+            }
+            if r.undone > 0 || r.left > 0 {
+                host_sys::log::info(&format!(
+                    "mods: {}'s changes undone: {}, left as the game has them now: {}{}",
+                    r.id,
+                    r.undone,
+                    r.left,
+                    if r.waiting > 0 { " (items wait for play)" } else { "" }
+                ));
+            }
+            reports.push(r);
+        }
+        self.undo_asked = keep_asking;
+        let mut i = 0;
+        self.writes.retain(|_| {
+            let keep = !gone[i];
+            i += 1;
+            keep
+        });
+        self.recount();
+        reports
+    }
+
+    fn recount(&self) {
+        let mut all: BTreeMap<ModId, Counts> = BTreeMap::new();
+        for e in &self.writes {
+            let c = all.entry(e.id.clone()).or_default();
+            if e.state == SaveState::Saved {
+                c.saved += 1;
+            } else {
+                c.unsaved += 1;
+            }
+        }
+        for id in &self.lost {
+            all.entry(id.clone()).or_default().partial = true;
+        }
+        *self.published.lock().unwrap_or_else(std::sync::PoisonError::into_inner) = all;
+    }
+
+    /// The frame a write was made in, newest first, for the inspector (`frame` of each of the mod's writes).
+    #[must_use]
+    pub fn frames(&self, id: &ModId) -> Vec<u64> {
+        self.writes.iter().rev().filter(|e| &e.id == id).map(|e| e.frame).collect()
+    }
+}
+
+fn undo_one(w: &Write, game: &mut dyn UndoGame) -> Undone {
+    let ok = |b: bool| if b { Undone::Yes } else { Undone::Left };
+    match w {
+        Write::Flag { hash, kind, before, after, .. } => {
+            if game.flag_value(*hash, *kind) != Some(*after) {
+                return Undone::Left;
+            }
+            ok(game.flag_write(*hash, *kind, *before))
+        }
+        Write::ItemGiven { item, count } => {
+            if !game.items_ready() {
+                return Undone::Later;
+            }
+            // (fewer than it gave: used or lost since; left as it is)
+            if game.items_held(item) < *count {
+                return Undone::Left;
+            }
+            ok(game.items_take(item, *count))
+        }
+        Write::ItemTaken { item, count } => {
+            if !game.items_ready() {
+                return Undone::Later;
+            }
+            ok(game.items_give(item, *count))
+        }
+        Write::Placement { id, before, after } => {
+            if game.placement_value(*id) != Some(*after) {
+                return Undone::Left;
+            }
+            ok(game.placement_write(*id, *before))
+        }
+        Write::Memory { addr, was, now } => {
+            if game.memory_read(*addr, now.len()).as_deref() != Some(now.as_slice()) {
+                return Undone::Left;
+            }
+            ok(game.memory_write(*addr, was))
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use std::collections::HashMap;
+
+    #[derive(Default)]
+    struct Game {
+        flags: HashMap<u32, i64>,
+        pouch: HashMap<String, u32>,
+        in_play: bool,
+    }
+
+    impl UndoGame for Game {
+        fn flag_value(&mut self, hash: u32, _: FlagKind) -> Option<i64> {
+            self.flags.get(&hash).copied()
+        }
+        fn flag_write(&mut self, hash: u32, _: FlagKind, value: i64) -> bool {
+            self.flags.insert(hash, value);
+            true
+        }
+        fn items_ready(&mut self) -> bool {
+            self.in_play
+        }
+        fn items_held(&mut self, item: &str) -> u32 {
+            self.pouch.get(item).copied().unwrap_or(0)
+        }
+        fn items_take(&mut self, item: &str, count: u32) -> bool {
+            *self.pouch.entry(item.to_owned()).or_default() -= count;
+            true
+        }
+        fn items_give(&mut self, item: &str, count: u32) -> bool {
+            *self.pouch.entry(item.to_owned()).or_default() += count;
+            true
+        }
+        fn placement_value(&mut self, _: u64) -> Option<bool> {
+            None
+        }
+        fn placement_write(&mut self, _: u64, _: bool) -> bool {
+            false
+        }
+        fn memory_read(&mut self, _: u64, _: usize) -> Option<Vec<u8>> {
+            None
+        }
+        fn memory_write(&mut self, _: u64, _: &[u8]) -> bool {
+            false
+        }
+    }
+
+    fn flag(hash: u32, before: i64, after: i64) -> Write {
+        Write::Flag { hash, kind: FlagKind::Int, name: "f".into(), before, after }
+    }
+
+    #[test]
+    fn undo_puts_back_newest_first_where_the_game_still_holds_the_mods_value() {
+        host_sys::fake::reset();
+        let main = MainThread::for_tests();
+        let (a, b) = (ModId::new("a/mod"), ModId::new("b/mod"));
+        let mut j = Journal::new();
+        let mut g = Game::default();
+        j.write(&main, &a, flag(1, 0, 5));
+        j.write(&main, &a, flag(1, 5, 7));
+        j.write(&main, &a, flag(2, 0, 3));
+        g.flags.insert(1, 7);
+        g.flags.insert(2, 9); // (changed by the game since)
+        j.write(&main, &b, flag(3, 0, 1));
+        assert_eq!(j.count(&a).unsaved, 3);
+        assert!(j.undo(&a));
+        let r = j.frame(&main, 10, &mut g);
+        assert_eq!(r[0].undone, 2);
+        assert_eq!(r[0].left, 1);
+        assert_eq!(g.flags[&1], 0, "back to its first value");
+        assert_eq!(g.flags[&2], 9, "left as the game has it");
+        assert_eq!(j.count(&a).unsaved, 0);
+        assert_eq!(j.count(&b).unsaved, 1, "another mod's are kept");
+    }
+
+    #[test]
+    fn saves_keep_what_was_saved_and_a_load_drops_the_rest() {
+        let main = MainThread::for_tests();
+        let a = ModId::new("a/mod");
+        let mut j = Journal::new();
+        j.write(&main, &a, flag(1, 0, 1));
+        j.save_asked();
+        j.write(&main, &a, flag(2, 0, 1));
+        j.saved();
+        assert_eq!(j.count(&a), Counts { unsaved: 1, saved: 1, partial: false });
+        j.loaded();
+        assert_eq!(j.count(&a), Counts { unsaved: 0, saved: 1, partial: false });
+    }
+
+    #[test]
+    fn items_wait_for_play() {
+        let main = MainThread::for_tests();
+        let a = ModId::new("a/mod");
+        let mut j = Journal::new();
+        let mut g = Game::default();
+        g.pouch.insert("Bomb".into(), 5);
+        j.write(&main, &a, Write::ItemGiven { item: "Bomb".into(), count: 2 });
+        j.undo(&a);
+        assert_eq!(j.frame(&main, 1, &mut g)[0].waiting, 1);
+        g.in_play = true;
+        assert_eq!(j.frame(&main, 2, &mut g)[0].undone, 1);
+        assert_eq!(g.pouch["Bomb"], 3);
+    }
+
+    #[test]
+    fn a_full_journal_forgets_the_oldest_and_says_at_least() {
+        host_sys::fake::reset();
+        let main = MainThread::for_tests();
+        let a = ModId::new("a/mod");
+        let mut j = Journal::new();
+        for i in 0..=WRITES_MAX as u32 {
+            j.write(&main, &a, flag(i, 0, 1));
+        }
+        let c = j.count(&a);
+        assert_eq!(c.unsaved, WRITES_MAX);
+        assert!(c.partial);
+    }
+
+    #[test]
+    fn live_effects_come_back_newest_first_and_done_ones_leave() {
+        let main = MainThread::for_tests();
+        let a = ModId::new("a/mod");
+        let mut j = Journal::new();
+        let mk = |w: &str| Live { what: w.into(), undo: Box::new(|_, _| {}) };
+        j.live(&main, &a, mk("one"));
+        let two = j.live(&main, &a, mk("two"));
+        j.live(&main, &a, mk("three"));
+        assert!(j.live_done(two).is_some());
+        let order: Vec<_> = j.take_live(&a).into_iter().map(|l| l.what).collect();
+        assert_eq!(order, ["three", "one"]);
+        assert!(j.take_live(&a).is_empty());
+    }
+}

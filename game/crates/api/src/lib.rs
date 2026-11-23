@@ -12,6 +12,7 @@
 pub mod bindings;
 pub mod call;
 pub mod error;
+pub mod journal;
 pub mod mods;
 pub mod script;
 pub mod services;

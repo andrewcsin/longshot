@@ -1,0 +1,17 @@
+[package]
+name = "sysmod-colour-vision"
+description = "Colour vision, a system mod: the picture recoloured for a colour vision deficiency, a post-process pass of the renderer's"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+rust-version.workspace = true
+publish = false
+
+[lib]
+name = "sysmod_colour_vision"
+
+[dependencies]
+api.workspace = true
+
+[lints]
+workspace = true

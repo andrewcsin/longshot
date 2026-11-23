@@ -27,7 +27,7 @@ Nothing else reads that layout from a profile:
 | [`game/mods_list.c`](../../../game/mods_list.c) | Reads and writes `mods.json` (its shape: [`game/mods_list.h`](../../../game/mods_list.h)) |
 | [`host/nn_fs.c`](../../../host/nn_fs.c) | Asks `hos_mods_romfs` for every RomFS open, and lists mod-only entries in a folder (`hos_mods_dir_extras`) |
 | [`host/prompts.c`](../../../host/prompts.c) | Merges the button prompts' entries into the last mod's own size table when no merged table is served |
-| [`game/cheats.c`](../../../game/cheats.c) | Runs the mods' Atmosphere cheats |
+| [`game/mods/cheats`](../../../game/mods/cheats) | The cheats system mod: runs the mods' Atmosphere cheats |
 | [`builder/crates/game-files/src/patches.rs`](../../../builder/crates/game-files/src/patches.rs) | Reads the manifest mods' ExeFS patches at build time (build-driver's `clashes.rs` refuses those that would stop a hook site); the image (`builder/crates/image`'s `build`) writes them into `main` before it is relocated and lifted |
 | [`builder/crates/game-files/src/mod_layout.rs`](../../../builder/crates/game-files/src/mod_layout.rs) | Finds the mods left in an emulator's layout in a profile's `mods/`, for the `mod_needs_import` warning |
 | `gpu/vk/vk_menu.cpp` | The Insert menu's Mods tab (`draw_mods`, `mods_tick`), shown when there are mods |
@@ -80,7 +80,7 @@ type, and no host code runs from a mod.
 
 A path no mod supplies falls back to the game's file; a folder cannot replace a file. `HOS_FS_OVERLAY` (a test switch)
 is looked at after mods and wins over them. Last, a texture an incomplete dump damages (zeros where its zstd frame
-starts) is read as the stand-in the builder would have put there (`game/oot_damaged_files.c`), whether a mod, the
+starts) is read as the stand-in the builder would have put there (`oot::fixes::damaged_files`, `game/crates/oot`), whether a mod, the
 overlay or the game's romfs supplied it.
 
 ## Resource size table
@@ -105,7 +105,7 @@ build read, and a table that isn't the game's own makes it drop files it needs a
 table and its own icons. The prompts' copies of the textures and layouts are left out the same way when they are not the
 size of the RomFS's files.
 
-`game/texts.c` rewords one of the game's texts for PC; a mod with its own copy of that file wins.
+`content::texts` (`game/crates/content`) rewords one of the game's texts for PC; a mod with its own copy of that file wins.
 
 ## Log lines
 
@@ -117,9 +117,10 @@ switches) is <file>`, `mods: <mod>: ExeFS <file>: <state>`, `mods: resource size
 
 ## The checked example
 
-`tests/test_mods_size_table.py` builds the files below in a temporary folder, runs the real `game/mods.c` and
-`host/prompts.c` against them through a Linux file-system stand-in, and checks the results. It reads this block, so
-keep its markers. The paths are invented; this is test input, not a format Longshot reads. There is no `mods.json`, so
+The files below show the order the mods' files are served in (`content::layers`, through `hos_mods_romfs`). A test
+built them and ran the old `game/mods.c` and `host/prompts.c` against them; that C's RomFS part is the Rust now and the
+block is no longer read by a test (the layers' own tests are `game/crates/content/src/layers.rs`'s). Its markers are
+kept for one that reads it again. The paths are invented; this is test input, not a format Longshot reads. There is no `mods.json`, so
 the order is the paths'.
 
 <!-- romfs-example -->

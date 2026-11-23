@@ -19,22 +19,16 @@ A file of `host/` or `gpu/` names no `oot_` or `hos_oot_` symbol: the game's hoo
 ## What is here
 
 - **The hook sites** ([docs/dev/reference/hooks.md](../docs/dev/reference/hooks.md)): `sites/sites.toml` (what each
-  site is), `sites/<build id>/locations.toml` (where it is in a build), `sites.def` (each site's flag and slot), and
-  their C (`sites.c`, `sites.h`). The lift reads the tables; the game binary holds the slots.
-- **The game's services**: its flags (`flags.c`, GameDataMgr), the points of its frame where host code runs
-  (`phases.c`).
-- **The features**: every `oot_*.c` (sprint, Field of view's callers, the heart containers, high frame rates, the
-  game's own menus, the text, the barrier, the state tap...), the Debug tab's tools (`oot_tools.c`: the cheats,
-  inventory, teleports, the bridge's game commands), the cheats of mods (`cheats.c`), the Discord status, the HUD's
-  layout on wide screens (`hos_wide_ui.c`), the game folder's layout (`game_layout.c`).
-- **The mods' loader** (`mods.c`, `mods_list.c`): what a mod may replace, and in which order.
-- **The game's Insert menu rows** (`menu/rows.c`): rows of game features (Field of view, Text speed and size, Skip
-  title screen, Skip opening, Discord status, Ultrawide menus), as data (`GameMenuRow`, `game.h`) the menu adds to its
-  table ([the game's rows](../docs/dev/reference/architecture.md#the-games-rows)).
-- **The game's Rust** (`crates/`): `guest` (the guest as Rust sees it: a thread's registers, checked guest memory and
-  its atomics, calls into the game), `host-sys` (`host/game_host.h` bound by its own names, with thin safe wrappers),
-  `oot` (the game typed, its services and the core fixes, safe code) and the rest in the table below. They are linked
-  into the game through [`longshot-rs`](../longshot-rs), the one staticlib.
+  site is), `sites/<build id>/locations.toml` (where it is in a build) and `sites.def` (each site's flag and slot). The
+  lift reads the tables; `crates/game-sites` makes the slots the lifted code names and runs what is on them.
+- **The game side, in Rust** (`crates/`, `mods/`): the game's services, the core fixes, the system mods, the mod API and
+  the game's settings; the table below says where each is.
+- **The last of the game's C:** the Insert menu's Mods page (`mods.c`, `mods_list.c`: the mods folder's list, its order
+  and switches in mods.json, the ExeFS patches' state) and the game's static rows of the Insert menu (`menu/rows.c`,
+  `GameMenuRow`), each marked `(C)` in `game.h`. What the mods serve is the Rust's (`content::layers`).
+- **The headers:** `game.h` (what the game gives the host and the renderer), `options.h` (the game's option ids the
+  renderer still keeps), `phases.h` (the frame phases' C names) and `oot_cheat_items.h` (the Debug tab's inventory items,
+  which the renderer draws).
 
 ## What does not belong here
 
@@ -48,22 +42,24 @@ A file of `host/` or `gpu/` names no `oot_` or `hos_oot_` symbol: the game's hoo
 
 ## The Rust
 
-Ported code keeps the C's symbol while a C caller is left, so the site and the lift do not change. The pattern is
-Field of view: `game/oot_sites.c`'s `camera.lens` still calls `hos_oot_fov` (`crates/oot/src/fov.rs`, which replaced
-`oot_fov.c`), which hands the site's registers to the Field of view system mod's logic (`oot::sysmods::fov::lens`):
+The C is gone where the Rust replaced it, and the host and the renderer call the Rust through `game.h` by the names the
+C had (the hook sites' slots and tables, `game_*`, the `hos_*` the host already called). A feature on a hook site is
+written as Field of view is:
 
-- the `extern "C"` callback takes `Option<&mut Ctx>` and the site's arguments, makes a `GuestCtx` and calls a safe
-  function;
+- the site's slot is `game-sites`', made from `sites.def`; the core installs its engine callbacks at start
+  (`crates/oot/src/engine.rs`), and a system mod puts its handler on the sites its manifest names (the Field of view mod
+  on `camera.lens`, over `oot::sysmods::fov::lens`);
+- the handler takes the site's registers as a `GuestCtx` and calls safe code: no `extern "C"` of its own;
 - the guest's addresses and the fields' offsets are named constants (`oot::layout`), never numbers in feature code;
 - every access is checked (`GuestPtr::read` and `write`: not in the null page, aligned, inside the guest window) and
   copies the bytes in place through the host's range of the window; a write marks its pages, so the renderer's
   captures and the watches see it;
-- `tests/test_oot_fov_rust.py` runs the C it replaced (kept under `tests/fixtures/`) and the Rust on the same
-  made-up guest memory, case for case, and must fail on a change planted in the Rust.
+- its tests run on the stand-in host (`host-sys`'s `fake`), with made-up guest memory.
 
 A player's build compiles no Rust: the release builds `liblongshot_rs.a` for each platform and carries it, keyed by
-these sources (`builder/crates/build-compile/src/rust.rs`). A developer's build, whose checkout has no prebuilt library,
-runs cargo every time (quick once built): mise.toml's Rust, with its Windows target (`x86_64-pc-windows-gnullvm`).
+these sources (`builder/crates/build-compile/src/rust.rs`: `longshot-rs/`, `crates/`, `mods/` and what their builds
+read). A developer's build, whose checkout has no prebuilt library, runs cargo every time (quick once built): mise.toml's
+Rust, with its Windows target (`x86_64-pc-windows-gnullvm`).
 
 ## The game side in Rust
 
@@ -111,15 +107,16 @@ What stands in for something not in this tree yet, or binds what will move:
   function for answers as a host without it: the network engine (never available, every open refused), the mod
   API's controller watch, presses, rumble and pointer capture (no read, nothing applied); BC7 blocks are encoded in
   Rust (mode 6: the C's bc7enc is not in this tree).
-- `hos_site_callee` is a C thread-local the lifted code writes, defined by `game/sites.c`; the chains read and set it
-  through `hos_site_callee_get` and `_set` (`host/game_call.c`). When `game-sites` replaces `sites.c`, the definition
-  moves into the host (or the lift's runtime).
-- `host_sys::sites` binds `game/oot_sites.c`'s renderer callbacks (`hos_site_*`: the scene format, dynamic
-  resolution, the fixed scale), not `game_host.h`'s; they move into the renderer's C when `oot_sites.c` goes.
+- `hos_site_callee` is a C thread-local the lifted code writes, the host's (`host/game_call.c`); the chains read and
+  set it through `hos_site_callee_get` and `_set`.
+- `host_sys::sites` binds the host's C callbacks the core installs on sites: the zstd decodes (`host/hos_zstd.c`) and
+  the renderer's (`host/render_sites.c`: the scene format, dynamic resolution, the fixed scale), all declared in
+  `game_host.h`.
 - `game.h` is one header for both: where a function is still the C's, its line says `(C)` (the Mods page's list in
-  `mods.c`, the Insert menu's `GameMenuRow`s in `menu/rows.c`); every other function is `longshot-game`'s.
-- `sites.def` here is the union of `host/game/sites.def` and the mod API's sites; the builder still reads the host's
-  copy until the boundary moves it.
+  `mods.c`, the Insert menu's `GameMenuRow`s in `menu/rows.c`); every other function is `longshot-game`'s. The Mods
+  page's list and the mod runtime's loader each read the mods folder (two lists, one file: mods.json).
+- The mods' resource size table: `content::layers` serves a mod's own table with the button prompts' entries merged
+  in, but does not raise the entries of files mods grow nor merge several mods' tables, as `game/mods.c` did.
 - The root `Cargo.toml` leaves `builder/` out (it keeps its own workspace) until the two are joined.
 - Host functions the Rust needs that the host's C did not have, in `host/game_host.h` (or the host headers it
   re-exports): `game_run` (`host/game_call.c`, a call on a hook's context with no registers put back); a weak

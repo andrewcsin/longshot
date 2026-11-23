@@ -63,7 +63,10 @@ impl GameFiles for ReadStage {
             GameSource::Nup(p) => {
                 let n = Nup::open(p)?;
                 let t = n.pick_title(None)?;
-                let done = romfs::index(&n, t, out, &mut |_| {})?;
+                let (done, kept) = romfs::index_or_keep(&n, t, out, &mut |_| {})?;
+                if kept {
+                    r.log("romfs: the game folder's index is of this .nup, made by these rules: kept");
+                }
                 let index = romfs::Index::open(&out.join(romfs::INDEX_FILE))?;
                 checks::check_game_romfs(&checks::Romfs::Index(&index), &format!("Your .nup file {}", p.display()))?;
                 let note = out.join(checks::DAMAGED_NOTE);

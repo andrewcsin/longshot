@@ -97,7 +97,9 @@ A .nup already holds every romfs file whole, so the builder copies none of its 2
 `longshot_romfs.idx` ([format](../../../rust/crates/game-files/src/romfs.rs)): each file's name, its offset and size
 in the .nup, and whether the .nup stores it as it is (most files) or as one zstd frame (decoded when it is opened, at
 about 2 GB/s). The index names the .nup by its absolute path and identifies it by its size and its TOC's SHA-256 (in the
-.nup's header, so the check reads 128 bytes).
+.nup's header, so the check reads 128 bytes). `.longshot_romfs.json` beside it says the rules it was made by
+(`romfs::RECIPE`) and what it found: a build keeps an index of this very .nup made by these rules and reads none of the
+.nup's 186 000 file heads (6 s from a cold disk cache), so an update that changes nothing takes about 2 s.
 
 So **the .nup must stay where it was built from**. Moved, deleted or replaced, the game says `nup_moved` at its start,
 and building again from where the .nup is now writes a new index. The build reads the first bytes of each `.zs` file to

@@ -514,7 +514,7 @@ pub fn build(o: &BuildOptions, p: &Places, st: &Stages, r: &Reporter) -> Result<
             shaders::not_prepared(r, why);
         }
         None => {
-            shaders::prepare(&exe, exe.parent().unwrap_or(&p.out), level, p.jobs, r);
+            shaders::prepare_unless_kept(&exe, exe.parent().unwrap_or(&p.out), level, p.jobs, env, r);
         }
     }
     r.send(Event::Done {

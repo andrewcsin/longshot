@@ -6,7 +6,7 @@
 use crate::options::CompileShaders;
 use build_core::report::{Reporter, Stage};
 use std::io::BufRead;
-use std::path::Path;
+use std::path::{Path, PathBuf};
 use std::process::{Command, Stdio};
 use std::sync::mpsc;
 use std::time::Duration;
@@ -111,6 +111,279 @@ pub fn prepare(exe: &Path, folder: &Path, level: CompileShaders, jobs: usize, r:
     }
 }
 
+/// [`prepare`], unless the game folder's last preparation was made from the same renderer, shader list, pipeline
+/// states, level and drivers ([`Record`], [`driver_id`]): then it would only load and check what it made (13 s on this PC), and the
+/// game's first start does that check itself anyway. Whether the shaders are prepared.
+pub fn prepare_unless_kept(
+    exe: &Path,
+    folder: &Path,
+    level: CompileShaders,
+    jobs: usize,
+    get: impl Fn(&str) -> Option<String>,
+    r: &Reporter,
+) -> bool {
+    let last = Record::read(folder);
+    let now = driver_id(get).and_then(|d| Record::of(folder, level, &d, &last));
+    if let Some(now) = &now
+        && !last.key.is_empty()
+        && now.key == last.key
+    {
+        r.stage(Stage::Shaders, "Preparing the shaders");
+        r.log("shaders: prepared before from the same renderer, shader list, pipeline lists and drivers: kept");
+        r.progress(1.0);
+        return true;
+    }
+    Record::forget(folder);
+    let done = prepare(exe, folder, level, jobs, r);
+    if let (true, Some(now)) = (done, now) {
+        now.write(folder);
+    }
+    done
+}
+
+/// The record of the last preparation that got to its end, in the game folder's cache (deleted with the caches it
+/// describes): the key it was made for.
+pub const PREPARED_KEY: &str = "cache/longshot_prepared_key.txt";
+
+/// What the preparation's output is made from, in the game folder: the renderer (it does all the work: no game code
+/// runs), the shader list and the shipped pipeline states.
+pub const KEY_FILES: [&str; 3] = ["longshot_vk.so", "longshot_shaders.bin", "longshot_pipeline_states_shipped.bin"];
+
+/// The caches a preparation leaves (gpu/vk: the program cache and its record, the pipeline cache): with one of them
+/// gone, the record says nothing.
+const LEFT: [&str; 3] =
+    ["cache/longshot_prepared.bin", "cache/longshot_programs.bin", "cache/longshot_vk_pipelines.bin"];
+
+/// A preparation's record: each key file's name, size, write time (ns) and SHA-1, and the key.
+#[derive(Clone, Debug, Default, PartialEq)]
+pub struct Record {
+    /// Each key file: its name in the game folder, size, write time (ns since 1970) and SHA-1.
+    pub files: Vec<(String, u64, u128, String)>,
+    /// The key: every file's SHA-1, the level and the drivers.
+    pub key: String,
+}
+
+impl Record {
+    /// The record of a preparation of the game folder `folder` at `level` with this PC's drivers (`driver`:
+    /// [`driver_id`]), or `None` when one of its files is missing. A file's SHA-1 is taken again only when its size or
+    /// write time is not the one the last record (`last`) holds.
+    pub fn of(folder: &Path, level: CompileShaders, driver: &str, last: &Record) -> Option<Record> {
+        let mut rec = Record::default();
+        let mut k = build_core::key::Key::new();
+        k.text("level", level.name()).text("driver", driver);
+        for name in KEY_FILES {
+            let path = folder.join(name);
+            let meta = std::fs::metadata(&path).ok()?;
+            let time = meta.modified().ok()?.duration_since(std::time::UNIX_EPOCH).ok()?.as_nanos();
+            let size = meta.len();
+            let sha = match last.files.iter().find(|f| f.0 == name && f.1 == size && f.2 == time) {
+                Some(f) => f.3.clone(),
+                None => build_core::key::file_sha1(&path).ok()?,
+            };
+            k.text(name, &sha);
+            rec.files.push((name.to_string(), size, time, sha));
+        }
+        rec.key = k.hex();
+        Some(rec)
+    }
+
+    /// The record of the folder's last preparation (an empty one when there is none, or its caches are gone).
+    pub fn read(folder: &Path) -> Record {
+        if LEFT.iter().any(|f| !folder.join(f).is_file()) {
+            return Record::default();
+        }
+        let text = std::fs::read_to_string(folder.join(PREPARED_KEY)).unwrap_or_default();
+        let mut rec = Record::default();
+        for line in text.lines() {
+            match line.split(' ').collect::<Vec<_>>()[..] {
+                ["key", key] => rec.key = key.to_string(),
+                ["file", name, size, time, sha] => {
+                    if let (Ok(size), Ok(time)) = (size.parse(), time.parse()) {
+                        rec.files.push((name.to_string(), size, time, sha.to_string()));
+                    }
+                }
+                _ => {}
+            }
+        }
+        rec
+    }
+
+    /// Kept in the game folder (best effort: without it the next build prepares again).
+    pub fn write(&self, folder: &Path) {
+        let mut text: String = self.files.iter().map(|f| format!("file {} {} {} {}\n", f.0, f.1, f.2, f.3)).collect();
+        text.push_str(&format!("key {}\n", self.key));
+        let path = folder.join(PREPARED_KEY);
+        let tmp = path.with_extension("txt.new");
+        if std::fs::write(&tmp, text).is_ok() {
+            let _ = std::fs::rename(&tmp, &path);
+        }
+    }
+
+    /// The record let go before a preparation starts: one stopped half-way must not count.
+    pub fn forget(folder: &Path) {
+        let _ = std::fs::remove_file(folder.join(PREPARED_KEY));
+    }
+}
+
+/// This PC's Vulkan drivers and GPUs, as far as they decide whether the caches a preparation left are still good (a
+/// driver update or another GPU makes the driver's own cache, and with it the pipeline cache, start over), read with
+/// no Vulkan call: on Linux [`linux_drivers`], on Windows [`windows_drivers`]. `None` elsewhere: the preparation then
+/// always runs.
+pub fn driver_id(get: impl Fn(&str) -> Option<String>) -> Option<String> {
+    if cfg!(windows) {
+        Some(windows_drivers(build_core::machine_registry, &get))
+    } else if cfg!(target_os = "linux") {
+        Some(linux_drivers(&get))
+    } else {
+        None
+    }
+}
+
+/// Linux: each driver manifest of the loader's folders with its library's size and write time, NVIDIA's version, each
+/// GPU's vendor and device, and the switches that choose the manifests or move the caches.
+fn linux_drivers(get: &impl Fn(&str) -> Option<String>) -> String {
+    let mut id = String::new();
+    for var in ["VK_DRIVER_FILES", "VK_ICD_FILENAMES", "VK_ADD_DRIVER_FILES"] {
+        if let Some(v) = get(var) {
+            id.push_str(&format!("{var}={v}\n"));
+        }
+    }
+    let data_home = get("XDG_DATA_HOME").or_else(|| get("HOME").map(|h| format!("{h}/.local/share")));
+    let data_dirs = get("XDG_DATA_DIRS").unwrap_or_else(|| "/usr/local/share:/usr/share".into());
+    let dirs = ["/etc".to_string()].into_iter().chain(data_dirs.split(':').map(str::to_string)).chain(data_home);
+    let search: Vec<PathBuf> =
+        ["/usr/lib", "/usr/lib64", "/usr/lib/x86_64-linux-gnu", "/lib/x86_64-linux-gnu", "/usr/local/lib"]
+            .iter()
+            .map(PathBuf::from)
+            .collect();
+    for dir in dirs.map(|d| Path::new(&d).join("vulkan/icd.d")) {
+        let Ok(rd) = std::fs::read_dir(&dir) else { continue };
+        let mut manifests: Vec<PathBuf> = rd.flatten().map(|e| e.path()).collect();
+        manifests.sort();
+        for m in manifests {
+            id.push_str(&manifest_stamp(&m, &search));
+        }
+    }
+    if let Ok(v) = std::fs::read_to_string("/proc/driver/nvidia/version") {
+        id.push_str(v.lines().next().unwrap_or(""));
+        id.push('\n');
+    }
+    if let Ok(rd) = std::fs::read_dir("/sys/class/drm") {
+        let card =
+            |n: &str| n.strip_prefix("card").is_some_and(|d| !d.is_empty() && d.bytes().all(|b| b.is_ascii_digit()));
+        let mut gpus: Vec<String> = rd
+            .flatten()
+            .filter(|e| card(&e.file_name().to_string_lossy()))
+            .filter_map(|e| {
+                let dev = e.path().join("device");
+                let read = |f: &str| std::fs::read_to_string(dev.join(f)).map(|s| s.trim().to_string()).ok();
+                Some(format!("{}:{}", read("vendor")?, read("device")?))
+            })
+            .collect();
+        gpus.sort();
+        id.push_str(&format!("gpus {}\n", gpus.join(" ")));
+    }
+    for var in ["__GL_SHADER_DISK_CACHE_PATH", "MESA_SHADER_CACHE_DIR", "XDG_CACHE_HOME", "LONGSHOT_SHADER_STORE"] {
+        if let Some(v) = get(var) {
+            id.push_str(&format!("{var}={v}\n"));
+        }
+    }
+    id
+}
+
+/// The loader's list of drivers (each value's name a manifest's path).
+const WINDOWS_DRIVERS: &str = r"SOFTWARE\Khronos\Vulkan\Drivers";
+/// The display adapters' class: one subkey per adapter (0000, 0001, ...), with the manifest its driver names.
+const WINDOWS_ADAPTERS: &str = r"SYSTEM\CurrentControlSet\Control\Class\{4d36e968-e325-11ce-bfc1-08002be10318}";
+
+/// Windows, from HKEY_LOCAL_MACHINE (`reg`: [`build_core::machine_registry`], a test's stand-in) with no Vulkan call:
+/// the loader's driver list and each adapter's driver (its name, device, `DriverVersion` and the manifests its
+/// `VulkanDriverName` names, as NVIDIA's, AMD's and Intel's drivers register them), each manifest with its library's
+/// size and write time; then whether the drivers' shader caches are there (NVIDIA's DXCache and GLCache, AMD's
+/// VkCache) and the shader store's switch.
+fn windows_drivers(
+    reg: impl Fn(&str) -> (Vec<(String, String)>, Vec<String>),
+    get: &impl Fn(&str) -> Option<String>,
+) -> String {
+    let system = get("SystemRoot").unwrap_or_else(|| r"C:\Windows".into());
+    let search = [Path::new(&system).join("System32")];
+    let mut id = String::new();
+    let (mut listed, _) = reg(WINDOWS_DRIVERS);
+    listed.sort();
+    for (manifest, on) in listed {
+        id.push_str(&format!("listed {on} "));
+        id.push_str(&manifest_stamp(Path::new(&manifest), &search));
+    }
+    let (_, mut adapters) = reg(WINDOWS_ADAPTERS);
+    adapters.sort();
+    for a in adapters.iter().filter(|a| !a.is_empty() && a.bytes().all(|b| b.is_ascii_digit())) {
+        let (values, _) = reg(&format!(r"{WINDOWS_ADAPTERS}\{a}"));
+        let value = |k: &str| values.iter().find(|v| v.0.eq_ignore_ascii_case(k)).map(|v| v.1.as_str());
+        let Some(manifests) = value("VulkanDriverName") else { continue };
+        id.push_str(&format!(
+            "adapter {a} {} {} {}\n",
+            value("DriverDesc").unwrap_or(""),
+            value("MatchingDeviceId").unwrap_or(""),
+            value("DriverVersion").unwrap_or("")
+        ));
+        for m in manifests.lines().filter(|m| !m.is_empty()) {
+            id.push_str(&manifest_stamp(Path::new(m), &search));
+        }
+    }
+    if let Some(local) = get("LOCALAPPDATA") {
+        for (vendor, cache) in [("NVIDIA", "DXCache"), ("NVIDIA", "GLCache"), ("AMD", "VkCache")] {
+            id.push_str(&format!("{vendor}/{cache} {}\n", Path::new(&local).join(vendor).join(cache).is_dir()));
+        }
+    }
+    if let Some(v) = get("LONGSHOT_SHADER_STORE") {
+        id.push_str(&format!("LONGSHOT_SHADER_STORE={v}\n"));
+    }
+    id
+}
+
+/// A driver manifest's line: its path, size and write time, then its library's (`"library_path"`: a path with a folder
+/// in it is the manifest's folder's when relative, as the loader takes it; a bare name is looked for in `search`).
+fn manifest_stamp(manifest: &Path, search: &[PathBuf]) -> String {
+    let mut line = format!("{} {}\n", manifest.display(), file_stamp(manifest));
+    let lib = std::fs::read_to_string(manifest).ok().and_then(|t| manifest_library(&t));
+    if let Some(lib) = lib {
+        let named = Path::new(&lib);
+        let at: Vec<PathBuf> = if named.is_absolute() {
+            vec![named.to_path_buf()]
+        } else if lib.contains(['/', '\\']) {
+            // (either separator, as the loader on Windows takes them: `.\nvoglv64.dll`)
+            let rel: PathBuf = lib.split(['/', '\\']).collect();
+            vec![manifest.parent().unwrap_or(Path::new("")).join(rel)]
+        } else {
+            search.iter().map(|d| d.join(named)).collect()
+        };
+        let stamp = at.iter().map(|p| file_stamp(p)).find(|s| s != "missing").unwrap_or_else(|| "missing".into());
+        line.push_str(&format!("  {lib} {stamp}\n"));
+    }
+    line
+}
+
+/// A driver manifest's `"library_path"`.
+fn manifest_library(text: &str) -> Option<String> {
+    let v: serde_json::Value = serde_json::from_str(text).ok()?;
+    v.get("ICD")?.get("library_path")?.as_str().map(str::to_string)
+}
+
+/// A file's size and write time (ns since 1970), or "missing".
+fn file_stamp(path: &Path) -> String {
+    match std::fs::metadata(path) {
+        Ok(m) => {
+            let t = m
+                .modified()
+                .ok()
+                .and_then(|t| t.duration_since(std::time::UNIX_EPOCH).ok())
+                .map_or(0, |d| d.as_nanos());
+            format!("{} {t}", m.len())
+        }
+        Err(_) => "missing".into(),
+    }
+}
+
 /// The shaders left to the first start, said: always `false`.
 pub fn not_prepared(r: &Reporter, why: &str) -> bool {
     r.warn(
@@ -130,5 +403,98 @@ mod tests {
         assert!(skipped(false, false, |_| None).is_some());
         assert!(skipped(true, false, |k| (k == "LONGSHOT_NO_PREPARE").then(|| "1".into())).is_some());
         assert_eq!(skipped(true, false, |k| (k == "LONGSHOT_NO_PREPARE").then(|| "0".into())), None);
+    }
+
+    /// A game folder with the key files and the caches a preparation leaves.
+    fn prepared_folder(name: &str) -> PathBuf {
+        let d = crate::scratch(name);
+        std::fs::create_dir_all(d.join("cache")).unwrap();
+        for f in KEY_FILES {
+            std::fs::write(d.join(f), f.as_bytes()).unwrap();
+        }
+        for f in LEFT {
+            std::fs::write(d.join(f), b"made").unwrap();
+        }
+        d
+    }
+
+    #[test]
+    fn a_preparation_is_kept_only_while_its_inputs_and_drivers_and_caches_are_the_same() {
+        let d = prepared_folder("shaders-key");
+        let none = Record::default();
+        let first = Record::of(&d, CompileShaders::Most, "driver 1", &none).unwrap();
+        first.write(&d);
+        let read = Record::read(&d);
+        assert_eq!(read, first);
+        // (the same: the same key, the hashes taken from the record)
+        assert_eq!(Record::of(&d, CompileShaders::Most, "driver 1", &read).unwrap().key, first.key);
+        // (another level, another driver)
+        assert_ne!(Record::of(&d, CompileShaders::All, "driver 1", &read).unwrap().key, first.key);
+        assert_ne!(Record::of(&d, CompileShaders::Most, "driver 2", &read).unwrap().key, first.key);
+        // (a renderer of other bytes, though the record's size and time may be the same: written again, its time moves)
+        std::thread::sleep(std::time::Duration::from_millis(20));
+        std::fs::write(d.join("longshot_vk.so"), b"longshot_vk.sx").unwrap();
+        assert_ne!(Record::of(&d, CompileShaders::Most, "driver 1", &read).unwrap().key, first.key);
+        // (a key file missing: no key)
+        std::fs::remove_file(d.join("longshot_shaders.bin")).unwrap();
+        assert_eq!(Record::of(&d, CompileShaders::Most, "driver 1", &read), None);
+        // (a cache it made gone, or the record forgotten: nothing kept)
+        std::fs::remove_file(d.join("cache/longshot_vk_pipelines.bin")).unwrap();
+        assert_eq!(Record::read(&d), Record::default());
+        std::fs::write(d.join("cache/longshot_vk_pipelines.bin"), b"made").unwrap();
+        assert_eq!(Record::read(&d), first);
+        Record::forget(&d);
+        assert_eq!(Record::read(&d).key, "");
+    }
+
+    #[test]
+    fn windows_drivers_are_read_from_the_registry_with_their_files() {
+        let d = crate::scratch("shaders-windows");
+        let (icd, lib) = (d.join("nv-vk64.json"), d.join("nvoglv64.dll"));
+        std::fs::write(&icd, r#"{"file_format_version": "1.0.0", "ICD": {"library_path": ".\\nvoglv64.dll"}}"#)
+            .unwrap();
+        std::fs::write(&lib, b"driver").unwrap();
+        let version = std::cell::Cell::new("32.0.15.6094");
+        let icd_text = icd.display().to_string();
+        let reg = |path: &str| -> (Vec<(String, String)>, Vec<String>) {
+            match path {
+                WINDOWS_DRIVERS => (vec![(icd_text.clone(), "0".into())], vec![]),
+                WINDOWS_ADAPTERS => (vec![], vec!["0000".into(), "Configuration".into()]),
+                p if p == format!(r"{WINDOWS_ADAPTERS}\0000") => (
+                    vec![
+                        ("DriverDesc".into(), "NVIDIA GeForce RTX 3090".into()),
+                        ("DriverVersion".into(), version.get().into()),
+                        ("VulkanDriverName".into(), icd_text.clone()),
+                    ],
+                    vec![],
+                ),
+                _ => (vec![], vec![]),
+            }
+        };
+        let env = |k: &str| (k == "LOCALAPPDATA").then(|| d.display().to_string());
+        let first = windows_drivers(reg, &env);
+        assert!(first.contains("NVIDIA GeForce RTX 3090") && first.contains("32.0.15.6094"), "{first}");
+        assert!(!first.contains("missing"), "the library beside its manifest: {first}");
+        assert_eq!(windows_drivers(reg, &env), first);
+        // (a driver update: its version, or its library's bytes)
+        version.set("32.0.15.7000");
+        assert_ne!(windows_drivers(reg, &env), first);
+        version.set("32.0.15.6094");
+        std::fs::write(&lib, b"driver 2.1").unwrap();
+        let updated = windows_drivers(reg, &env);
+        assert_ne!(updated, first);
+        // (NVIDIA's shader cache made)
+        std::fs::create_dir_all(d.join("NVIDIA").join("DXCache")).unwrap();
+        assert_ne!(windows_drivers(reg, &env), updated);
+    }
+
+    #[test]
+    fn the_drivers_are_known_on_linux_and_the_cache_switches_count() {
+        let id = driver_id(|_| None);
+        assert_eq!(id.is_some(), cfg!(any(windows, target_os = "linux")));
+        if let Some(id) = id {
+            let moved = driver_id(|k| (k == "__GL_SHADER_DISK_CACHE_PATH").then(|| "/elsewhere".into())).unwrap();
+            assert_ne!(id, moved);
+        }
     }
 }

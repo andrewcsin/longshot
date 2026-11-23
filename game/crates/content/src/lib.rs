@@ -21,6 +21,7 @@
 //! - [`patch`]: typed patches (keys, rows, placements, texts, flags) read and applied to BYML documents.
 //! - [`assets`]: a mod's skins, models and animations checked and made into the game's files (BFRES, BNTX, PNG).
 //! - [`text`]: the game's message files (MSBT), a text's control tags, and texts patches applied to a text archive.
+//! - [`read`]: what content.read reads of the game's data: table rows, documents, placements and texts.
 
 mod bin;
 pub mod archive;
@@ -29,6 +30,7 @@ pub mod byml;
 pub mod json;
 pub mod layers;
 pub mod patch;
+pub mod read;
 pub mod sarc;
 pub mod text;
 pub mod texts;

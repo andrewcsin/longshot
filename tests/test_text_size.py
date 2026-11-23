@@ -1,6 +1,6 @@
 """The Insert menu's Text size scales the text of dialogue, Navi and signs, and only when the player asks for it.
 
-The hook site text.letterStep's callback (game/oot_text_step.c) calls hos_oot_text_pane (game/oot_text_size.c) from
+The hook site text.paneSize's callback (game/oot_text_step.c) calls hos_oot_text_pane (game/oot_text_size.c) from
 f_80b1e140, a LetterAnimControl's step, with the control in x19. The host scales the 2D scale of the control's pane wrapper (+0x28 x, +0x38 y) by the menu's choice, from the
 game's own value: never twice, again from the game's value whenever the game writes it, and back to it at Original.
 
@@ -134,9 +134,9 @@ def main():
     check("rx_option(HOS_OPT_TEXT_SIZE, 0)" in host, "the host does not read the menu's row")
     check('getenv("HOS_TEXT_SIZE")' in host, "no HOS_TEXT_SIZE switch")
 
-    # (the hook site text.letterStep's callback: game/oot_text_step.c; game/sites/sites.toml, tests/test_text_speed.py)
+    # (the hook site text.paneSize's callback: game/oot_text_step.c; game/sites/sites.toml, tests/test_text_speed.py)
     step = (ROOT / "game" / "oot_text_step.c").read_text(encoding="utf-8")
-    check(block(step, "int hos_text_letter_step(").count("hos_oot_text_pane(c, c->x[19]);") == 1,
+    check(block(step, "int hos_text_pane_size(").count("hos_oot_text_pane(c, c->x[19]);") == 1,
           "the letters' step does not call the text size hook with x19")
     check("void hos_oot_text_pane(Ctx *c, uint64_t anim);" in step, "the site's callback does not declare the hook")
     check("void hos_oot_text_pane(Ctx *c, uint64_t anim)" in host, "the host's hook has another signature")

@@ -1,20 +1,9 @@
 """The Insert menu's Text speed scales the letters' clock of a text pane, and only when the player asks for it; and the hook
 site that does it does exactly what the text patch it replaced did.
 
-Text speed and Text size were a text patch after the letter count's test at the head of f_80b1e140's letters' block. They
-are the hook site text.letterStep now (game/sites/sites.toml),
-placed after the instruction that loads the count, with game/oot_text_step.c's hos_text_letter_step as the engine's
-callback. Checked here, game-free:
-
-  - the site is in the supported build's table, after f_80b1e140+0x74, with the arguments the callback reads, and the host
-    gives it its slot with that callback (game/sites.def);
-  - the site's hook as the lift lowers it (tests/sitehooks.py), with the callback, and the patch's C, each where it ran (the patch after the count's test,
-    the hook before it), leave the whole guest context and the Text size calls the same, for every count, scale and time
-    tried, with other bits in the rest of v0: the patch's C is kept below as main had it;
-  - the menu reaches hos_text_scale as before.
-
-Transition check: main's text-patch C kept here as the oracle shows the sites do what it did; remove it once a
-deliberate behaviour change needs it.
+Text speed runs at text.letterStep after the pane's letter count is loaded. Text size runs at text.paneSize before the
+animation can skip advancing the letters. The fixture checks both hooks and compares the guest registers against the
+old speed patch for every count, scale and time tried.
 
 python -I -B tests/test_text_speed.py [--cc gcc]
 """
@@ -37,10 +26,11 @@ from srccut import block   # noqa: E402
 
 BUILD = "e0f3ccfaf50065ae4ea01eb5aeb13b1a45da3348"
 
-# (the text patch's C on main before the site replaced it, which followed "if ((uint32_t)c->x[9] == 0) { goto L_80b1e18c; }")
-OLD_PATCH = ("    if (hos_text_scale != 1.0f) { float _t; uint32_t _u; memcpy(&_t,c->vreg[0],4); _t *= hos_text_scale; "
-             "memcpy(&_u,&_t,4); a64_vset64(c->vreg[0],_u); }   /* (nx2/oot_patches.py: text speed) */\n"
-             "    hos_oot_text_pane(c, c->x[19]);   /* (nx2/oot_patches.py: text size; x19 the LetterAnimControl) */\n")
+# (the old speed patch, which followed "if ((uint32_t)c->x[9] == 0) { goto L_80b1e18c; }")
+OLD_SPEED_PATCH = (
+    "    if (hos_text_scale != 1.0f) { float _t; uint32_t _u; memcpy(&_t,c->vreg[0],4); _t *= hos_text_scale; "
+    "memcpy(&_u,&_t,4); a64_vset64(c->vreg[0],_u); }\n"
+)
 
 
 def check(cond, what):
@@ -66,6 +56,14 @@ def main():
     sites_def = (ROOT / "game" / "sites.def").read_text(encoding="utf-8")
     check('HOS_SITE_ENGINE(text_letterStep, "text.letterStep", hos_text_letter_step)' in sites_def,
           "the engine does not subscribe hos_text_letter_step to the site")
+
+    pane_site = sites.get("text.paneSize")
+    check(pane_site is not None, "the supported build's table has no text.paneSize")
+    check((pane_site.function, pane_site.at, pane_site.offset) == ("f_80b1e140", "before", 0x38),
+          "text.paneSize is not before the early animation branch")
+    check(pane_site.args == ("x19:ptr:anim",), "text.paneSize does not name the pane's animation control")
+    check('HOS_SITE_ENGINE(text_paneSize, "text.paneSize", hos_text_pane_size)' in sites_def,
+          "the engine does not subscribe hos_text_pane_size to the site")
 
     vi = (ROOT / "host" / "nn_vi.c").read_text(encoding="utf-8")
     replay = (ROOT / "gpu" / "vk" / "vk_replay.cpp").read_text(encoding="utf-8")
@@ -94,18 +92,22 @@ static int panes;
 static void hos_oot_text_pane(Ctx *c, uint64_t anim) { (void)c; if (panes < 8) pane_seen[panes] = anim; panes++; }
 static inline void a64_vset64(uint64_t *d, uint64_t v) { d[0] = v; d[1] = 0; }
 volatile float hos_text_scale = 1.0f;
-''' + block(vi, "static float text_scale(") + "\n" + block(step, "int hos_text_letter_step(") + r'''
+''' + block(vi, "static float text_scale(") + "\n" + block(step, "int hos_text_letter_step(") + "\n" + block(step, "int hos_text_pane_size(") + r'''
 /* the site's flag and slot as game/sites.c gives them (HOS_SITE_ENGINE: on from the start) */
 volatile uint8_t hos_site_on_text_letterStep = 1;
 int (*volatile hos_site_fn_text_letterStep)(Ctx *A64_NOESC) = hos_text_letter_step;
-/* main's f_80b1e140 at the letters' block, with the text patch: the count loaded, its test, then the patch's C */
+volatile uint8_t hos_site_on_text_paneSize = 1;
+int (*volatile hos_site_fn_text_paneSize)(Ctx *A64_NOESC) = hos_text_pane_size;
+/* The old speed patch ran after the count's test. */
 static void old_block(Ctx *c, uint16_t letters) {
     c->x[9] = letters;
     if ((uint32_t)c->x[9] == 0) { goto L_return; }
-''' + OLD_PATCH + r'''L_return:;
+''' + OLD_SPEED_PATCH + r'''L_return:;
 }
-/* the same with the site: the count loaded, then the site's hook after that instruction, then the count's test */
-static void new_block(Ctx *c, uint16_t letters) {
+/* The size hook runs before the animation can skip. The speed hook still runs after the count is loaded. */
+static void new_block(Ctx *c, uint16_t letters, int skip) {
+''' + sitehooks.line(pane_site) + r'''
+    if (skip) return;
     c->x[9] = letters;
 ''' + sitehooks.line(site) + r'''
     if ((uint32_t)c->x[9] == 0) { goto L_return; }
@@ -129,18 +131,13 @@ int main(void) {
         for (unsigned t = 0; t < sizeof times / sizeof times[0]; t++)
             for (unsigned n = 0; n < sizeof counts / sizeof counts[0]; n++, seed++) {
                 Ctx was, now;
-                uint64_t seen_was[8], seen_now[8];
-                int panes_was, panes_now;
                 hos_text_scale = scales[k];
                 start(&was, times[t], seed), panes = 0, memset(pane_seen, 0, sizeof pane_seen);
                 old_block(&was, counts[n]);
-                panes_was = panes, memcpy(seen_was, pane_seen, sizeof seen_was);
                 start(&now, times[t], seed), panes = 0, memset(pane_seen, 0, sizeof pane_seen);
-                new_block(&now, counts[n]);
-                panes_now = panes, memcpy(seen_now, pane_seen, sizeof seen_now);
+                new_block(&now, counts[n], 0);
                 CHECK(memcmp(&was, &now, sizeof was) == 0);   /* every register, flag and vector register the same */
-                CHECK(panes_was == panes_now && memcmp(seen_was, seen_now, sizeof seen_was) == 0);
-                CHECK(panes_now == (counts[n] != 0));   /* (Text size: once a step with letters, never without) */
+                CHECK(panes == 1 && pane_seen[0] == now.x[19]);
             }
     Ctx c;
     CHECK(text_scale(NULL, 0) == 1.0f && text_scale(NULL, 1) == 2.0f && text_scale(NULL, 2) == 4.0f);
@@ -148,15 +145,17 @@ int main(void) {
     CHECK(text_scale("0", 3) == 1.0f);            /* HOS_TEXT_SPEED wins over the menu */
     CHECK(text_scale("", 1) == 2.0f);
     hos_text_scale = text_scale(NULL, 0);
-    start(&c, 0.5f, 1), new_block(&c, 3);
+    start(&c, 0.5f, 1), new_block(&c, 3, 0);
     CHECK(s0(&c) == 0.5f && c.vreg[0][1] == 7 && c.vreg[0][0] >> 48 == 0xabcd);   /* Normal: the register untouched */
     hos_text_scale = text_scale(NULL, 2);
-    start(&c, 0.5f, 1), panes = 0, new_block(&c, 3);
+    start(&c, 0.5f, 1), panes = 0, new_block(&c, 3, 0);
     CHECK(s0(&c) == 2.0f && c.vreg[0][1] == 0 && c.vreg[0][0] >> 32 == 0);
     CHECK(panes == 1 && pane_seen[0] == c.x[19]);   /* the text size hook gets x19 */
-    start(&c, 0.5f, 1), panes = 0, new_block(&c, 0);
-    CHECK(s0(&c) == 0.5f && panes == 0);   /* no letters: nothing */
-    printf("PASS: the text.letterStep site does what the text patch did; text speed only scales when asked\n");
+    start(&c, 0.5f, 1), panes = 0, new_block(&c, 0, 0);
+    CHECK(s0(&c) == 0.5f && panes == 1 && pane_seen[0] == c.x[19]);   /* no letters: size only */
+    start(&c, 0.5f, 1), panes = 0, new_block(&c, 3, 1);
+    CHECK(s0(&c) == 0.5f && panes == 1 && pane_seen[0] == c.x[19]);   /* early animation branch: size only */
+    printf("PASS: text size runs before letters can be skipped, and text speed scales only when asked\n");
     return 0;
 }
 '''

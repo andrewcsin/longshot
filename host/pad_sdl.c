@@ -64,6 +64,9 @@ static struct {
     unsigned rested;   /* (longshot) the sticks' axes seen at rest since it was opened, a bit each (AX_LX ... AX_RY):
                           only those steer; and its triggers seen let go (AX_LT, AX_RT): only those press */
     signed char held[4];   /* (the way each axis was last held, -1, 0 or 1: one held the other way has passed its rest) */
+    int64_t opened_ns;        /* (longshot) when it was opened, and since when each trigger has read held without a */
+    int64_t trig_held_ns[2];  /* break (0: not held), for what the log says of its triggers once each (trigger_say) */
+    uint8_t trig_said;
     uint32_t serial;
     float bias[3], bias_t;
     int has_bias;
@@ -447,6 +450,35 @@ static void four_poll(int i, int64_t now) {
     memcpy(pads[i].four, m, sizeof m), pads[i].four_ns = now;
 }
 
+/* (longshot) What the log says of pad i's trigger t (0 left, 1 right) at its reading a, each once since the pad was
+   opened (#2327): still held 3 s after it opened (it does not count until it is let go), then let go (it counts from
+   now), and, once it counts, held 30 s without a break (a device whose trigger reads let go at first, then held). The
+   pad's name and the reading say which device holds a trigger, and how; a long pull of the player's own says the last
+   one, once. */
+enum { TRIG_SAID_HELD = 1, TRIG_SAID_COUNTS = 4, TRIG_SAID_LONG = 16 };   /* (<< t: the left's bit, then the right's) */
+static void trigger_say(int i, int t, int a, int64_t now) {
+    const char *side = t ? "right" : "left";
+    const int counts = pads[i].rested >> (AX_LT + t) & 1;
+    if (a <= 8000) pads[i].trig_held_ns[t] = 0;
+    else if (!pads[i].trig_held_ns[t]) pads[i].trig_held_ns[t] = now;
+    if (!counts && now - pads[i].opened_ns >= 3000000000LL && !(pads[i].trig_said & TRIG_SAID_HELD << t)) {
+        pads[i].trig_said |= TRIG_SAID_HELD << t;
+        hos_log("hid: \"%s\": its %s trigger has read held (%d of 32767) since it was opened, so it does not count "
+                "until it is let go", hos_sdl_pad_name(pads[i].gc), side, a);
+    }
+    if (counts && (pads[i].trig_said & TRIG_SAID_HELD << t) && !(pads[i].trig_said & TRIG_SAID_COUNTS << t)) {
+        pads[i].trig_said |= TRIG_SAID_COUNTS << t;
+        hos_log("hid: \"%s\": its %s trigger was let go (%d of 32767): it counts from now",
+                hos_sdl_pad_name(pads[i].gc), side, a);
+    }
+    if (counts && pads[i].trig_held_ns[t] && now - pads[i].trig_held_ns[t] >= 30000000000LL &&
+        !(pads[i].trig_said & TRIG_SAID_LONG << t)) {
+        pads[i].trig_said |= TRIG_SAID_LONG << t;
+        hos_log("hid: \"%s\": its %s trigger has read held (%d of 32767) for 30 s without a break",
+                hos_sdl_pad_name(pads[i].gc), side, a);
+    }
+}
+
 /* one poll: controllers plugged in or gone (each second), then every open one's buttons, sticks and rumble */
 static void pads_poll(void) {
     static int64_t next_scan = 0;
@@ -497,6 +529,9 @@ static void pads_poll(void) {
                 pads[slot].used_ns = now, pads[slot].input_sig = 0;   /* (just connected: the one about to be used) */
                 pads[slot].rested = 0;
                 memset(pads[slot].held, 0, sizeof pads[slot].held);
+                pads[slot].opened_ns = now;
+                pads[slot].trig_held_ns[0] = pads[slot].trig_held_ns[1] = 0;
+                pads[slot].trig_said = 0;
                 pads[slot].serial = ++pads_opened;
                 pads[slot].has_bias = 0;
                 pads[slot].vendor = hos_sdl_pad_vendor(gc);
@@ -604,6 +639,7 @@ static void pads_poll(void) {
                 if (a <= 8000) pads[i].rested |= 1u << (AX_LT + t);
                 pull[t] = pads[i].rested >> (AX_LT + t) & 1 ? a : 0;
                 if (pull[t] > 8000) b |= 1ULL << (t ? HOS_PAD_RTRIGGER : HOS_PAD_LTRIGGER);
+                trigger_say(i, t, a, now);
             }
             const int inv_x = rx_option(16, 0);
             const int inv_y = rx_option(17, 0);

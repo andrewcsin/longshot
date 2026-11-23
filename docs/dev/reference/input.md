@@ -59,6 +59,14 @@ closed, it would keep the player's own triggers from the game, since an input do
 real trigger rests when its pad opens, so it counts from its first pull. One held as the pad opens counts once let go. A
 DualSense's HD Haptics triggers read the same admitted value.
 
+The log names the pad and the reading, once each per pad and trigger:
+
+- `hid: "<pad>": its left trigger has read held (16384 of 32767) since it was opened, so it does not count until it is
+  let go`: still held 3 s after the pad opened;
+- `... its left trigger was let go (0 of 32767): it counts from now`: let go after that line;
+- `... its left trigger has read held (16384 of 32767) for 30 s without a break`: held 30 s once it counts. This is a
+  player's long pull, or a device that read let go as it opened and held afterwards, which the rule above lets through.
+
 ## The free pointer
 
 While the Insert menu (or, on Windows, one of the game's own menus) is open, the mouse is released and the renderer

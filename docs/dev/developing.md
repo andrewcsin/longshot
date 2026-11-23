@@ -23,8 +23,8 @@ work folder already lifted.
 
 **Never measure a fast build.** It compiles the hot code at `-O1`: no fps, frame times, build times or profiles from it.
 `dev.py` is `scripts/dev.py`: run it with `python -I scripts/dev.py ...` (`mise run dev -- ...` is the same).
-`dev.py --help` lists its commands. `longshot-builder` is `builder/target/release/longshot-builder` once built (`cd builder &&
-cargo build --release`); its commands and options are in [the build](reference/build.md).
+`dev.py --help` lists its commands. `longshot-builder` is `target/release/longshot-builder` once built (`cargo build
+--release -p longshot-builder`); its commands and options are in [the build](reference/build.md).
 
 ### What is kept between builds
 

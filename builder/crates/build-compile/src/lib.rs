@@ -211,7 +211,7 @@ mod prepare_tests {
 
 #[cfg(test)]
 pub(crate) fn testdir(name: &str) -> PathBuf {
-    let d = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../target/test-scratch").join(format!(
+    let d = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../../target/test-scratch").join(format!(
         "{name}-{}-{:?}",
         std::process::id(),
         std::thread::current().id()

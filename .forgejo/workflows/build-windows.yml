@@ -91,7 +91,7 @@ jobs:
           python -I scripts/tools.py install "$PWD" --system windows-x64 --cache "$RUNNER_TEMP/tools-cache"
           echo "BUNDLE=$PWD" >> "$GITHUB_ENV"
 
-      # (the pinned Rust (scripts/renhdrum.py's RUST: rustc, cargo and each target's standard library) and builder/Cargo.lock's
+      # (the pinned Rust (scripts/renhdrum.py's RUST: rustc, cargo and each target's standard library) and Cargo.lock's
       # crates, each checked by its SHA-256, into $RUNNER_TEMP/rust, which RenHDrum's build below takes too)
       # (a Linux longshot-builder that carries nothing, this runner's: the third-party objects below and the dry run)
       - name: longshot-builder for this runner
@@ -241,7 +241,7 @@ jobs:
           path: |
             ${{ runner.temp }}/longshot-builder-rust/*.tar.xz
             ${{ runner.temp }}/longshot-builder-rust/crates
-          key: longshot-builder-rust-downloads-${{ hashFiles('scripts/renhdrum.py', 'builder/Cargo.lock') }}
+          key: longshot-builder-rust-downloads-${{ hashFiles('scripts/renhdrum.py', 'Cargo.lock') }}
       - name: longshot-builder for this runner
         if: env.RELEASE_CHECKED == ''
         run: >-

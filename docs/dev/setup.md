@@ -90,7 +90,7 @@ The build makes two modules: the game (`longshot.exe`, `longshot` on Linux) and 
 `longshot-builder`, is Rust 1.99.1, which `mise install` puts in (pinned in `mise.toml`, with rustfmt, clippy and the musl
 target). `dev.py`'s builds and `mise run build` compile it for you into your development folder's `cargo/`, from the
 checkout they build (`LONGSHOT_CARGO` names another cargo; `LONGSHOT_BUILD`, a ready-made `longshot-builder`); by hand,
-`cd builder && cargo build --release`. CI and the release use rustup's 1.99.1 or `scripts/longshot_builder.py` (the parts
+`cargo build --release -p longshot-builder`. CI and the release use rustup's 1.99.1 or `scripts/longshot_builder.py` (the parts
 `scripts/renhdrum.py` pins).
 
 **The quickest way to get exactly a player's tools** is to install `tools.lock`'s build tools into the checkout:

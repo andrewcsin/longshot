@@ -4,7 +4,7 @@
 
     python -I tests/test_lifter.py --cargo <cargo> --llvm-mc <llvm-mc> [--words N]
 
---locked: the crates Cargo.lock pins, by checksum. In cargo's own target folder, builder/target/ (which .gitignore leaves
+--locked: the crates Cargo.lock pins, by checksum. In cargo's own target folder, target/ at the root (which .gitignore leaves
 out; CARGO_TARGET_DIR overrides it). --words is the random words per encoding group (the check's default 40000, about
 0.8 million words in all).
 """

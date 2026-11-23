@@ -243,7 +243,7 @@ def signed_minmax(mnemonic, word, size, x, sp, rn, page):
 def build(a, tmp, word_list):
     lifter = os.path.join(ROOT, "builder")
     subprocess.run([a.cargo, "build", "--locked", "--release", "-q", "-p", "longshot-builder"], cwd=lifter, check=True)
-    exe = os.path.join(os.environ.get("CARGO_TARGET_DIR", os.path.join(lifter, "target")), "release", "longshot-builder")
+    exe = os.path.join(os.environ.get("CARGO_TARGET_DIR", os.path.join(ROOT, "target")), "release", "longshot-builder")
     words_in, ll, listing = (os.path.join(tmp, n) for n in ("words.txt", "words.ll", "list.txt"))
     with open(words_in, "w") as f:
         f.write("".join("%08x\n" % w for w in word_list))

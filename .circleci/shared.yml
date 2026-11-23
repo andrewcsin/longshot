@@ -191,7 +191,7 @@ commands:
                 key: v2-llvm-mingw-archive-{{ checksum "/tmp/llvm-mingw-name" }}
                 paths: ~/llvm/.cache
   longshot-builder:
-    # (builder/'s longshot-builder with scripts/renhdrum.py's pinned Rust and builder/Cargo.lock's crates, each checked by its
+    # (builder/'s longshot-builder with scripts/renhdrum.py's pinned Rust and Cargo.lock's crates, each checked by its
     # SHA-256, as build-linux.yml and build-windows.yml build it; the downloads cached, never the build)
     parameters:
       target: {type: enum, enum: [linux, windows], default: linux}
@@ -205,7 +205,7 @@ commands:
           steps:
             - restore_cache:
                 keys:
-                  - v1-longshot-builder-rust-<< parameters.target >>-{{ checksum "scripts/renhdrum.py" }}-{{ checksum "builder/Cargo.lock" }}
+                  - v1-longshot-builder-rust-<< parameters.target >>-{{ checksum "scripts/renhdrum.py" }}-{{ checksum "Cargo.lock" }}
       - run:
           name: longshot-builder (<< parameters.target >>, << parameters.profile >>)
           no_output_timeout: 30m
@@ -233,7 +233,7 @@ commands:
             - mb/save-cache-main:
                 fork-pr: << pipeline.parameters.fork_pr >>
                 git-branch: << pipeline.git.branch >>
-                key: v1-longshot-builder-rust-<< parameters.target >>-{{ checksum "scripts/renhdrum.py" }}-{{ checksum "builder/Cargo.lock" }}
+                key: v1-longshot-builder-rust-<< parameters.target >>-{{ checksum "scripts/renhdrum.py" }}-{{ checksum "Cargo.lock" }}
                 paths: ~/longshot-builder-rust-cache
   rustup:
     parameters:
@@ -445,27 +445,24 @@ jobs:
           components: rustfmt,clippy
       - restore_cache:
           keys:
-            - v1-rust-{{ checksum "builder/Cargo.lock" }}-{{ .Revision }}
-            - v1-rust-{{ checksum "builder/Cargo.lock" }}-
+            - v1-rust-{{ checksum "Cargo.lock" }}-{{ .Revision }}
+            - v1-rust-{{ checksum "Cargo.lock" }}-
       - run:
           name: rustfmt
-          working_directory: builder
           command: cargo fmt --all --check
       - run:
           name: clippy
-          working_directory: builder
           no_output_timeout: 20m
           command: cargo clippy --workspace --all-targets --locked -- -D warnings
       - run:
           name: cargo test
-          working_directory: builder
           no_output_timeout: 30m
           command: cargo test --workspace --locked
       - mb/save-cache-main:
           fork-pr: << pipeline.parameters.fork_pr >>
           git-branch: << pipeline.git.branch >>
-          key: v1-rust-{{ checksum "builder/Cargo.lock" }}-{{ .Revision }}
-          paths: builder/target
+          key: v1-rust-{{ checksum "Cargo.lock" }}-{{ .Revision }}
+          paths: target
 
   e2e:
     # (.forgejo/workflows/ci.yml e2e: the builder end to end on a synthetic game (builder/crates/synthetic-game): a made-up
@@ -489,17 +486,16 @@ jobs:
             fi
             clang --version
       - rustup
-      # (builder/Cargo.lock's crates and builder/target, kept apart: mb/save-cache-main takes one path)
+      # (Cargo.lock's crates and target/, kept apart: mb/save-cache-main takes one path)
       - restore_cache:
           keys:
-            - v1-cargo-registry-e2e-{{ checksum "builder/Cargo.lock" }}
+            - v1-cargo-registry-e2e-{{ checksum "Cargo.lock" }}
       - restore_cache:
           keys:
-            - v1-rust-e2e-{{ checksum "builder/Cargo.lock" }}-{{ .Revision }}
-            - v1-rust-e2e-{{ checksum "builder/Cargo.lock" }}-
+            - v1-rust-e2e-{{ checksum "Cargo.lock" }}-{{ .Revision }}
+            - v1-rust-e2e-{{ checksum "Cargo.lock" }}-
       - run:
           name: The synthetic game, end to end
-          working_directory: builder
           no_output_timeout: 20m
           environment:
             LONGSHOT_E2E: "1"
@@ -507,13 +503,13 @@ jobs:
       - mb/save-cache-main:
           fork-pr: << pipeline.parameters.fork_pr >>
           git-branch: << pipeline.git.branch >>
-          key: v1-cargo-registry-e2e-{{ checksum "builder/Cargo.lock" }}
+          key: v1-cargo-registry-e2e-{{ checksum "Cargo.lock" }}
           paths: ~/.cargo/registry
       - mb/save-cache-main:
           fork-pr: << pipeline.parameters.fork_pr >>
           git-branch: << pipeline.git.branch >>
-          key: v1-rust-e2e-{{ checksum "builder/Cargo.lock" }}-{{ .Revision }}
-          paths: builder/target
+          key: v1-rust-e2e-{{ checksum "Cargo.lock" }}-{{ .Revision }}
+          paths: target
 
   host-windows:
     # (.forgejo/workflows/ci.yml host-windows: every host unit build-compile plans for a Windows game, compiled

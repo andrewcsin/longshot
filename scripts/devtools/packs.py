@@ -93,10 +93,11 @@ MODULES = ((("longshot.exe", "longshot.map", "objs.rsp", "host_version.o"),
            (("longshot", None, "objs.rsp", "host_version.o"), ("longshot_vk.so", None, "vk_objs.rsp", "vk_vk_version.o")))
 GAME, RENDERER = MODULES[0][0], MODULES[1][0]
 STAMPED_SOURCES = ("host/version.c", "gpu/vk/vk_version.cpp")
-# (what a build reads: longshot-builder's sources, the game's (host/, gpu/, third_party/), the assets it makes the game
+# (what a build reads: longshot-builder's sources and the Rust workspace's (Cargo.toml, Cargo.lock, longshot-rs/, the
+# Rust the game links), the game's (host/, gpu/, third_party/), the assets it makes the game
 # folder's files from, the files it puts in it, the release's name and the hook sites' addresses. Anything else (docs,
 # checks, CI, the website, scripts/: the developer tools) no build reads)
-BUILT = ("builder/", "host/", "gpu/", "third_party/", "assets/profiles/", "assets/pipeline_states/", "assets/prompt_faces/",
+BUILT = ("builder/", "Cargo.toml", "Cargo.lock", "longshot-rs/", "host/", "gpu/", "third_party/", "assets/profiles/", "assets/pipeline_states/", "assets/prompt_faces/",
          "assets/longshot.png", "assets/longshot.ico", "assets/addresses.ini", "VERSION")
 HEADERS = (".h", ".hpp", ".hh", ".inc", ".inl")
 SOURCES = (".c", ".cc", ".cpp") + HEADERS
@@ -206,9 +207,10 @@ def module_changed(base_build, build, rsp, stamped, stamped_may_differ):
 
 def link_inputs_changed(paths):
     """A change that reaches the modules besides their objects, which the link lists do not show: longshot-builder's own code
-    (builder/: the flags, the link's options and libraries, the resources it makes), or a file under host/, gpu/ or
+    (builder/: the flags, the link's options and libraries, the resources it makes), the Rust the game links (the
+    workspace's Cargo.toml and Cargo.lock, longshot-rs/: liblongshot_rs.a), or a file under host/, gpu/ or
     third_party/ that is not C or C++ (libraries, resources, shader sources). The pack then keeps both modules"""
-    return any(p.startswith("builder/") or (p.startswith(("host/", "gpu/", "third_party/")) and not p.endswith(SOURCES))
+    return any(p.startswith(("builder/", "longshot-rs/", "Cargo.")) or (p.startswith(("host/", "gpu/", "third_party/")) and not p.endswith(SOURCES))
                for p in built_paths(paths))
 
 

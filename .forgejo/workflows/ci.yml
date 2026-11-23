@@ -1,5 +1,5 @@
 # The light checks of every pull request to main and every push to it (docs/dev/reference/ci.md): the pull request's
-# title; builder/'s checks (rustfmt, clippy, cargo test: longshot-builder and its lifter); the builder end to end on a
+# title; the Rust workspace's checks (rustfmt, clippy, cargo test: the builder, its lifter and the game's crates); the builder end to end on a
 # synthetic game; the host's C compiled for Windows (scripts/check_host_compile.py, with llvm-mingw); actionlint; the
 # website's checks. No game data is involved. tests/run_all.py's game-free checks and the shader recompiler fixtures run
 # on CircleCI (.circleci/), not here. There is no Windows runner: what only Windows can check is in
@@ -54,14 +54,11 @@ jobs:
           print("ok: %s" % title)
           PY
 
-  # (builder/'s checks: longshot-builder, its lifter and their crates, as `mise run rust` runs them)
+  # (the Rust workspace's checks: longshot-builder, its lifter, the game's crates and longshot-rs, as `mise run rust` runs them)
   rust:
-    name: builder/ (rustfmt, clippy, cargo test)
+    name: Rust (rustfmt, clippy, cargo test)
     runs-on: ubuntu-24.04
     timeout-minutes: 30
-    defaults:
-      run:
-        working-directory: builder
     steps:
       - name: Check out source
         uses: https://github.com/actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
@@ -69,16 +66,15 @@ jobs:
           persist-credentials: false
       # (mise.toml's pinned Rust, through a checksum-pinned rustup: scripts/ci_rust.sh)
       - name: Rust (mise.toml's; rustfmt and clippy)
-        working-directory: .
         run: scripts/ci_rust.sh rustfmt,clippy
       - id: cache-restore
         uses: https://github.com/actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
         with:
           path: |
             ~/.cargo/registry
-            builder/target
-          key: rust-${{ hashFiles('builder/Cargo.lock') }}-${{ hashFiles('builder/**/*.rs') }}
-          restore-keys: rust-${{ hashFiles('builder/Cargo.lock') }}-
+            target
+          key: rust-${{ hashFiles('Cargo.lock') }}-${{ hashFiles('**/*.rs') }}
+          restore-keys: rust-${{ hashFiles('Cargo.lock') }}-
       - name: rustfmt
         run: cargo fmt --all --check
       - name: clippy
@@ -92,8 +88,8 @@ jobs:
         with:
           path: |
             ~/.cargo/registry
-            builder/target
-          key: rust-${{ hashFiles('builder/Cargo.lock') }}-${{ hashFiles('builder/**/*.rs') }}
+            target
+          key: rust-${{ hashFiles('Cargo.lock') }}-${{ hashFiles('**/*.rs') }}
 
   # (the builder end to end on a synthetic game (builder/crates/synthetic-game): a made-up AArch64 program packed as a game,
   # lifted, compiled and linked by longshot-builder's stages, and run; no game data. clang and lld from the distribution:
@@ -102,9 +98,6 @@ jobs:
     name: longshot-builder end to end (synthetic game)
     runs-on: ubuntu-24.04
     timeout-minutes: 20
-    defaults:
-      run:
-        working-directory: builder
     steps:
       - name: Check out source
         uses: https://github.com/actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
@@ -118,16 +111,15 @@ jobs:
           clang --version
       # (mise.toml's pinned Rust, through a checksum-pinned rustup: scripts/ci_rust.sh)
       - name: Rust (mise.toml's)
-        working-directory: .
         run: scripts/ci_rust.sh
       - id: cache-restore
         uses: https://github.com/actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
         with:
           path: |
             ~/.cargo/registry
-            builder/target
-          key: rust-e2e-${{ hashFiles('builder/Cargo.lock') }}-${{ hashFiles('builder/**/*.rs') }}
-          restore-keys: rust-e2e-${{ hashFiles('builder/Cargo.lock') }}-
+            target
+          key: rust-e2e-${{ hashFiles('Cargo.lock') }}-${{ hashFiles('**/*.rs') }}
+          restore-keys: rust-e2e-${{ hashFiles('Cargo.lock') }}-
       - name: The synthetic game, end to end
         env:
           LONGSHOT_E2E: '1'
@@ -137,8 +129,8 @@ jobs:
         with:
           path: |
             ~/.cargo/registry
-            builder/target
-          key: rust-e2e-${{ hashFiles('builder/Cargo.lock') }}-${{ hashFiles('builder/**/*.rs') }}
+            target
+          key: rust-e2e-${{ hashFiles('Cargo.lock') }}-${{ hashFiles('**/*.rs') }}
 
   # (the host's C as a player's Windows build compiles it, with llvm-mingw's Linux build of tools.lock's release: every
   # host unit build-compile plans, with its flags, compiled -fsyntax-only against a synthetic gen/rt (the lift's runtime
@@ -154,7 +146,6 @@ jobs:
           persist-credentials: false
       # (mise.toml's pinned Rust, through a checksum-pinned rustup: scripts/ci_rust.sh)
       - name: Rust (mise.toml's)
-        working-directory: .
         run: scripts/ci_rust.sh
       - name: llvm-mingw version
         id: llvm

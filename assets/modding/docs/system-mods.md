@@ -1,7 +1,7 @@
 # System mods
 
 A **system mod** is a script mod that ships with Longshot. It is in the repository under
-[`assets/modding/system/<name>/`](../system), and every build installs it into the game folder. A new Longshot release
+[`game/mods/<name>/`](../../../game/mods), and every build installs it into the game folder. A new Longshot release
 brings its new version. Its id is `system/<name>`. It is written against the same API as every other mod and tested
 the same way, in the fake game.
 
@@ -35,9 +35,9 @@ The first one is [`system/mod-inspector`](#the-mod-inspector), a debugger and pr
 
 The game never takes a mod's word that it is a system mod. A folder of `system_mods/` is one only when both of these hold:
 
-1. **Its name is in the build's table.** `python -I modapi/generate.py` writes
-   [`host/modapi/system_mods.h`](../../../host/modapi/system_mods.h) from the checkout's `assets/modding/system/`. The header
-   holds each system mod's name, the hash of its shipped files, and its `system` defaults. That table is compiled into
+1. **Its name is in the build's table.** The `api` crate's build script makes the table
+   (`api::system::built`, by the `schema` crate's `system_mods_rust`) from the checkout's script system mods in
+   `game/mods/`. The table holds each system mod's name, the hash of its shipped files, and its `system` defaults. That table is compiled into
    the game.
 2. **Its files hash to the table's entry.** The hash is sha256 over `<path>\n<sha256 of the file>\n` for each file,
    with the paths sorted bytewise ([`nx2/system_mods.py`](../../../nx2/system_mods.py) `tree_hash`;
@@ -159,9 +159,9 @@ permission of the caller's (`guard`), keys what it keeps by `caller()`, and limi
 - Switched off by the player, a system mod is a mod that is off: a required dependent does not load
   (`dependency-disabled`), an optional one runs and its calls are refused (`ModCallError`, `not-running`).
 - Its types are its `mod.d.ts` beside `mod.json`, written by `longshot-mod types` (committed), and
-  `modapi/generate.py` puts them into `@longshot/api`'s `longshot.d.ts`: a dependent's `"types": ["@longshot/api"]` has
+  `schema-gen` (game/tools/schema-gen) puts them into `@longshot/api`'s `longshot.d.ts`: a dependent's `"types": ["@longshot/api"]` has
   `"mod:system/<name>"` with no portal and no path. A change of its exports is a `longshot-mod types`, then
-  `python -I modapi/generate.py`.
+  `cargo run -p schema-gen`.
 - The fake game runs this checkout's system mod beside a mod that depends on it (`game.systemMod(name)`; `{ off: true }`
   switched off), as the game runs its build's ([tools.md](tools.md)).
 
@@ -204,7 +204,7 @@ between those reads but the mouse over a graph. The graphs are draw lists made f
 a command a frame and a mod at most (some 140 for a mod's, under 860 for the Frame tab's seven series), sent only when
 they changed. Sizes are virtual px (1080 high, wider on an ultrawide screen), scaled to the picture, so it reads the same
 on a 4K screen. Its source is
-[`assets/modding/system/mod-inspector/src/main.ts`](../system/mod-inspector/src/main.ts), TypeScript that the
+[`game/mods/mod-inspector/src/main.ts`](../../../game/mods/mod-inspector/src/main.ts), TypeScript that the
 game compiles as it loads it, as any mod's (the game build installs `src/` itself, with no Node), and its tests are in
 `test/`, against the fake game.
 
@@ -214,7 +214,7 @@ game compiles as it loads it, as any mod's (the game build installs `src/` itsel
 where Link is and his age over his hearts, Gold Skulltula tokens and pieces of heart ("Kakariko Village - Adult" over
 "❤️ 2.75/3 · 🕷️ 12 · 💗 2"), or the version on the title screen ("v3.0.0 RC7"). It was the engine's own C until
 2026-11-20, and says the same texts: its tests hold a table of what that C said for 270 states and 500-odd templates
-(`assets/modding/system/discord/test/golden.json`, made from the C before it was deleted, its maps made up). The place
+(`game/mods/discord/test/golden.json`, made from the C before it was deleted, its maps made up). The place
 is the name the player's game shows for it, in the game's language: the mod reads it from the player's own game with
 [`read.mapName`](content.md#reading-the-games-data) (`content.read`), once a map. A boss's room reads as the place it
 is in. A map the game names no place for, or one whose name is still being read, shows the map's own name
@@ -353,7 +353,7 @@ whose line, `0`/`1` (or `false`/`true`), was its switch before it was a mod: the
 `mods.json` entry then (once: from then on the entry is the switch, and the line is never read again). A line that says
 the default changes nothing and writes nothing; one that is not a switch is left. Safe start takes the line for that
 start alone (it writes nothing). It is system-only: the key is in the build's table (`host/modapi/system_mods.h`, its
-`legacy_switch`), made by `modapi/generate.py` from the trusted manifest, never from a player's `mod.json` (whose
+`legacy_switch`), made by `schema-gen` (game/tools/schema-gen) from the trusted manifest, never from a player's `mod.json` (whose
 `"system"` is never read). The fake game takes the line from `game.optionsFile` and keeps the switches in
 `game.switches`.
 
@@ -361,19 +361,19 @@ Why the engine and not the mod: a mod that is off does not run, so it cannot rea
 
 ## Making a system mod
 
-1. Put it in `assets/modding/system/<name>/`: `mod.json` with `"id": "system/<name>"` and its `system` object, its TypeScript in
+1. Put it in `game/mods/<name>/`: `mod.json` with `"id": "system/<name>"` and its `system` object, its TypeScript in
    `src/` with a `tsconfig.json` (the mod inspector's: checked against the checkout's own `@longshot/api`, no npm
    install), and `test/`. `src/` is what ships and what the game runs (it compiles it as it loads it): `mod.json`'s
    `entry` is `src/main.ts`. Everything is shipped but the top-level `test/`, `node_modules/`, `package.json`,
    `package-lock.json`, `tsconfig.json`, `longshot-env.d.ts` and names starting with `.`; so the trust table's hash
    covers the sources the game runs.
 2. Test it with `longshot-mod test` in its folder. The fake game trusts a mod as a system mod by its folder
-   (`assets/modding/system/<name>` of a checkout). It gives `inspect()` the numbers a test sets (`game.modStats(id, {...})`,
+   (`game/mods/<name>` of a checkout). It gives `inspect()` the numbers a test sets (`game.modStats(id, {...})`,
    a stand-in's log lines for `logs()`: `{ logs: [{ frame, level, text }] }`, and its `lastSlow`, what is left out
    worked out as the host does).
    It records what `mods.control` asked (`game.controls`) without switching anything.
    `tests/test_modapi_schema.py` runs every system mod's tests with the examples'.
-3. After a change, run `python -I modapi/generate.py` (and `longshot-mod check` for the types). Every change to a system mod's files changes its hash in
+3. After a change, run `cargo run -p schema-gen` (and `longshot-mod check` for the types). Every change to a system mod's files changes its hash in
    `host/modapi/system_mods.h`, and `--check` fails until the header is written again. The header is part of the game
    build, so testing a change in the game takes a pack (`dev.py pack`, `dev.py rt`), as any change of `host/` does.
 4. A menu row of its own is not needed: its declared settings are its page in the Mods tab.
@@ -382,7 +382,7 @@ Why the engine and not the mod: a mod that is off does not run, so it cannot rea
 
 - **Install.** `nx2/make_game.py` `ship_system_mods` copies them into `system_mods/` at every build, through
   `nx2/system_mods.py` `install`. It removes what is no longer shipped. The launcher's builds run `make_game.py`, and
-  the builder and the AppImage carry `assets/modding/system/`. A dev runtime gets them from its base, and a pack carries the
+  the builder and the AppImage carry `game/mods/`. A dev runtime gets them from its base, and a pack carries the
   changed files (`generated_changes`).
 - **Loader.** `host/modapi/system.c` scans and checks the folder. `host/modapi/loader.c` `modrt_found_system` makes the
   row: its grants, its required flag, the system-only refusal for every other row, the check again at each start, no dev
@@ -391,7 +391,7 @@ Why the engine and not the mod: a mod that is off does not run, so it cannot rea
   Safe start too (`read_system_switches`, Safe start never writing).
   The Mods tab (`gpu/vk/vk_menu.cpp` `mod_lines`) groups them under **Built in**, by their `system/` id: only the
   loader gives one.
-- **The Discord status.** All of it is `assets/modding/system/discord` (TypeScript: `src/` ships as it is, and the game compiles it); its
+- **The Discord status.** All of it is `game/mods/discord` (TypeScript: `src/` ships as it is, and the game compiles it); its
   tests, in the fake game against a fake Discord (`game.ipc`), are `test/`. The engine's part is generic:
   [`longshot/ipc`](ipc.md) (`host/modapi/net.c`, the engine `host/broker_net.c`), the `"always"` start
   (`host/modapi/system.c`), `legacyOption` (`host/modapi/settings.c` `modrt_settings_migrate`), `legacySwitch`
@@ -407,4 +407,4 @@ Why the engine and not the mod: a mod that is off does not run, so it cannot rea
   (its export called by a required and an optional dependent, `caller()`, its own permission used, the caller's refused;
   switched off). `tests/test_mods_list.py` `system_switch`: the switch from `mods.json` with and without mods and in Safe
   start, and `legacySwitch` carried once. `tests/mod_vectors/resolve.json`'s "system mods:" cases. `tests/test_mods_menu.py`: the Built in group. `tests/mod_vectors`: a
-  `system/` id refused by the manifest reader. The inspector's own tests: `assets/modding/system/mod-inspector/test/`.
+  `system/` id refused by the manifest reader. The inspector's own tests: `game/mods/mod-inspector/test/`.

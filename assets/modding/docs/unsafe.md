@@ -19,10 +19,9 @@ one of these:
 | Permission | What the game tells you | Risk |
 |---|---|---|
 | `memory.read` | Can read all of the running game's memory. Full access to the running game: only for mods you trust | unsafe |
-| `memory.write` | Can change the running game's memory directly, which can run any code on your PC, as you, with full access to your files: only for mods whose source you trust | unsafe (as `native`: see below) |
+| `memory.write` | Can change the running game's memory directly, which can run any code on your PC, as you, with full access to your files: only for mods whose source you trust | unsafe (see below) |
 | `hooks.unsafe` | Hooks the game's own code where Longshot never named a place. Full access to the running game: only for mods you trust | unsafe |
 | `romfs.read` | Can read the game's own files on this PC (never with the network) | high |
-| `native` | Runs its own compiled code on your PC, as you, with full access to your files, your network and the game: only for mods whose source you trust | unsafe ([native mods](native.md)) |
 
 What that means, plainly:
 
@@ -31,9 +30,9 @@ What that means, plainly:
   game. Keep a copy of your saves.
 - **`memory.write` is as much as running native code.** The game follows its own pointers without a check (the game's
   code was compiled for the Switch, where the hardware kept it in its memory), so a mod that writes a pointer the game
-  then uses makes the game read and write anywhere in its process, and so run any code, as you. Grant it as you would
-  `native`: only to a mod whose source you trust. Unlike `native` and a mod's hook sites, it has no code of its own to
-  accept and no build step: the prompt is the only question.
+  then uses makes the game read and write anywhere in its process, and so run any code, as you. Grant it only to a
+  mod whose source you trust. Unlike a mod's hook sites, it has no code of its own to accept: the prompt is the only
+  question.
 - **Your game data stays on your PC.** A mod that reads the game's memory or files (`memory.read`, `romfs.read`) cannot
   also hold the network, a co-op room or your Discord status (`net:...`, `net.lan`, `session`, `discord.status`): the
   game refuses such a mod before it loads.

@@ -284,7 +284,7 @@ review, not a withdrawn one) that is for your mod's `api` and fits the version y
 `longshot mod add system/discord` (one of Longshot's [system mods](system-mods.md#system-mods-as-libraries)) writes only
 `mod.json`'s entry (`"system/discord"`, `"? system/discord"` with `--optional`, a version only when you give one): it
 comes with Longshot, so nothing is fetched or locked, and its types are `@longshot/api`'s already. In the fake game a mod
-that depends on a system mod runs beside this checkout's copy of it (`assets/modding/system/<name>`), as in the game:
+that depends on a system mod runs beside this checkout's copy of it (`game/mods/<name>`), as in the game:
 `game.systemMod("discord")` is its game, `game.systemMod("discord", { off: true })` the player having switched it off
 (`game.addMod(dir, { off: true })` for any mod). `game.switches` are `mods.json`'s switches the mods start by (a system
 mod's `legacySwitch` line of `game.optionsFile` carried in once); a mod whose required dependency is off does not start

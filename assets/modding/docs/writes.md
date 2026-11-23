@@ -234,7 +234,7 @@ them in the same order, queue what passes and make it after `update` (`modrt_wri
 the update event; the fake game's `_applyWrites`). The writes themselves are `host/game/`'s: `game_flag_set_bool_queued` (`flag_set.c`, the
 game's Bool setter through `game_call`) and `game_flag_set_int` (`flags.c`), reached through
 `host/modapi/services_game.c`. To deny a flag or bound one, add an entry with its reason and run
-`python -I modapi/generate.py`; `tests/test_modrt.py` checks that each name hashes to a flag the host's source knows, so
+`cargo run -p schema-gen`; `tests/test_modrt.py` checks that each name hashes to a flag the host's source knows, so
 a misspelt entry, which would deny nothing, fails there. `player.set` takes the options record `PlayerChanges`, whose
 fields must be exactly the ranges' `field`s (the generator checks both ways); a record parameter is the generator's
 (an options record whose fields the adapter hands over by name, `LSAPI_V_FIELDS`, and the thunk checks:

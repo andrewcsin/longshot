@@ -88,4 +88,4 @@ a thread of the game's. Nothing starts until a mod connects. The engine does not
 `conn.on("data", fn)`, `conn.send(bytes)`, `conn.close()`, `conn.received`. An endpoint nobody listens at closes with
 `"failed"`; `game.ipc.unset("$XDG_RUNTIME_DIR")` makes a variable unset and `game.ipc.platform = "windows"` makes `unix:`
 the one that is `"unavailable"`; `game.ipc.attempts` lists every endpoint asked for. The Discord status's tests
-(`assets/modding/system/discord/test/`) put a fake Discord there.
+(`game/mods/discord/test/`) put a fake Discord there.

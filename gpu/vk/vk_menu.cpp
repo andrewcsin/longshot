@@ -2797,6 +2797,7 @@ void draw_options(ui::Ctx& c) {
     }
     const float rh = 40 * s, pitch = 48 * s, top = hh + 24 * s, rx0 = cx0 + 44 * s, rx1 = cx1 - 44 * s, split = rx0 + (rx1 - rx0) * 0.55f;
     if (cur_tab == TAB_DEBUG) {   // (the Debug tab: its own layout of the same rows)
+        progress_page_prepare();   // (the Progress page's files read while the tab shows: menu/progress.cpp)
         marquee_max = 0;
         draw_debug_rows(c, cx0, cx1, top, bottom, sel);
         ui::prompt_bar(c, prompt_list, prompts_n);

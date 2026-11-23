@@ -28,6 +28,8 @@ int menu_inventory_count(const char* pouch, const char** label);
 
 // (gpu/vk/menu/progress.cpp: the Debug tools' Progress page, vk_menu.cpp's page 6)
 void progress_page_enter();
+/// the Progress page's RomFS read started (once), as the Debug tab shows: done or nearly by the time the page opens
+void progress_page_prepare();
 void progress_page_draw(ui::Ctx& c);
 /// The page's input for a frame; true when it goes back to the Debug tab
 bool progress_page_input(const bool* press, bool tab_left, bool tab_right, bool mouse, const MkwVkPointer& ptr, int mx, int my,

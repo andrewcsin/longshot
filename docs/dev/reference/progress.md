@@ -7,15 +7,21 @@ the story and side quest at once, and sets the game's saved flags one by one. It
 ## Where the flags come from
 
 The game keeps its progress in GameDataMgr, each flag named by the MurmurHash3 (x86, 32 bits, seed 0) of its name. The
-page's first open starts a reader thread over the player's own RomFS, as the boss heart containers' ids are read
-(`host/oot_heart_containers.c`): nothing of the game is written in this repository.
+Debug tab shown (or the page's first open) starts a reader thread over the player's own RomFS, as the boss heart
+containers' ids are read (`host/oot_heart_containers.c`): nothing of the game is written in this repository.
+
+The read opens about 2,900 small files. Windows Defender checks a file the first time it is opened (8-10 ms, whatever its
+size), and again once new definitions arrive (often several times a day) or its cache has let the file go: one file after
+another that was 25 s at the page's first open, against 0.6 s for files already checked. The files are read and unpacked on
+8 threads (`read_many`; more gain nothing), about 4 s when none are checked yet, and used in their order on the reader's
+thread, so the result is the one a single thread gives. The log's `progress: read in N ms` line says where the time went.
 
 - **Which flags there are:** `GameData/GameDataList.<build>.byml.zs` (the `zs.zsdic` dictionary of
   `Pack/ZsDic.pack.zs`). It lists each flag's hash, kind, save file and reset type. The page keeps the kinds a slot's save
   holds (`SaveFileIndex` 0, `progress.sav`): Bool, Int, Enum and Bool64bitKey. In the game's data that is about 10,200
   Bools, 1,100 Ints, 100 Enums and 11,700 Bool64bitKeys.
 - **Their names:** the list holds hashes only. Every run of name characters in `Event/EventFlow` and `Logic` (a few
-  tens of MB, read in a fraction of a second) is hashed whole and by its parts between `.`, `[` and `]`, and matched. An
+  tens of MB) is hashed whole and by its parts between `.`, `[` and `]`, and matched. An
   Enum is also tried as `Step_` and each beginning of a run that ends before an `_`: the story's chapters are named
   `Step_SageOfForest`, their other names begin `SageOfForest_IsAfter_...`. This names about a quarter of the Bools and
   nearly half of the Enums; the rest are shown by their hash.
@@ -61,8 +67,9 @@ flag's game name and kind. The words are read from the player's own files when t
 Each line has the game's own picture of what it is beside its name: an item's (a reward, a chest's drop, a dungeon's key,
 map or compass: the pause menu's, `UI/Tex/Icon/<pouch name>`), a song's symbol (`OcarinaMelodyIcon_00..12` of the
 common UI textures, the pause menu's order), a side quest's map marker, a chest's or a boss's marker, a heart container.
-The renderer decodes them from the player's RomFS in memory, on a thread of its own when the page first asks (about half a
-second; `ui::icon`, gpu/vk/vk_imgui.cpp): each item's file, and the common UI textures streamed (244 MB unpacked: only
+The renderer decodes them from the player's RomFS in memory, on threads of their own when the page first asks (about half a
+second once Defender has checked the files; `ui::icon`, gpu/vk/vk_imgui.cpp): each item's file (on 8 threads), and the
+common UI textures streamed beside them (244 MB unpacked: only
 the table at their head and the ~30 textures named kept), each cut to its shape and made 64 pixels square in one
 texture. Nothing is written: no build step, no file in the game folder. The medallions and the Spiritual Stones are
 3D models on the pause screen, with no flat picture: their lines have none. Until the icons are made, or without the

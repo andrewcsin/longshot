@@ -649,20 +649,23 @@ std::pair<int, int> next_cell(IconAtlas& atlas, const std::string& name) {
     return atlas.at[name] = {cx, cy};
 }
 
+/// a common UI texture wanted: its name in the atlas, its entry and its bytes
+struct Want {
+    std::string name;
+    Brti t;
+    std::vector<unsigned char> bytes;
+};
+
 /// the common UI textures, streamed: the table at the head kept until whole, then only the bytes of the textures wanted
-void common_icons(const std::string& romfs, ZSTD_DDict* dict, IconAtlas& atlas) {
+/// (whole ones only; on a thread of its own, beside the items' files)
+std::vector<Want> common_icons(const std::string& romfs, ZSTD_DDict* dict) {
+    std::vector<Want> want;
     FILE* f = fopen((romfs + "UI/Layout2Archive/Common.Product.100.Nin_Ounce_NVN2.bntx.zs").c_str(), "rb");
-    if (!f) return;
+    if (!f) return want;
     ZSTD_DCtx* dc = ZSTD_createDCtx();
     ZSTD_DCtx_refDDict(dc, dict);
-    struct Want {
-        std::string name;
-        Brti t;
-        std::vector<unsigned char> bytes;
-    };
     std::vector<unsigned char> head, in(1 << 20), out(ZSTD_DStreamOutSize());
     std::vector<Brti> list;
-    std::vector<Want> want;
     bool listed = false, failed = false, finished = false;
     uint64_t at = 0, head_end = 0;
     size_t got_in;
@@ -711,11 +714,8 @@ void common_icons(const std::string& romfs, ZSTD_DDict* dict, IconAtlas& atlas) 
     }
     ZSTD_freeDCtx(dc);
     fclose(f);
-    for (Want& w : want) {
-        if (failed && at < w.t.data + w.t.size) continue;
-        const auto cell = next_cell(atlas, w.name);
-        if (!icon_cell(w.bytes.data(), w.bytes.size(), w.t, atlas, cell.first, cell.second)) atlas.at.erase(w.name);
-    }
+    if (failed) std::erase_if(want, [at](const Want& w) { return at < w.t.data + w.t.size; });
+    return want;
 }
 
 void make_icons(std::string romfs) {
@@ -738,17 +738,38 @@ void make_icons(std::string romfs) {
         if (n.size() > 8 && !n.compare(n.size() - 8, 8, ".bntx.zs") && n.find("_PouchIcon") == std::string::npos) files.push_back(e.path());
     }
     std::sort(files.begin(), files.end());
-    for (const auto& path : files) {
-        std::ifstream in(path, std::ios::binary);
-        std::vector<unsigned char> raw((std::istreambuf_iterator<char>(in)), std::istreambuf_iterator<char>()), b;
+    // (each file read and unpacked on 8 threads: Windows Defender checks a file the first time it is opened, ~8-10 ms
+    // whatever its size, host/oot_progress.c's read_many; the common textures streamed beside them; the cells made after,
+    // in the files' order)
+    std::vector<std::vector<unsigned char>> unpacked(files.size());
+    std::atomic<size_t> next{0};
+    std::vector<Want> common;
+    std::thread common_reader([&] { common = common_icons(romfs, dict); });
+    std::vector<std::thread> readers;
+    for (int k = 0; k < 8; k++)
+        readers.emplace_back([&] {
+            for (size_t i; (i = next++) < files.size();) {
+                std::ifstream in(files[i], std::ios::binary);
+                const std::vector<unsigned char> raw((std::istreambuf_iterator<char>(in)), std::istreambuf_iterator<char>());
+                if (!game_font::unzstd(raw, dict, unpacked[i])) unpacked[i].clear();
+            }
+        });
+    for (auto& t : readers) t.join();
+    for (size_t i = 0; i < files.size(); i++) {
+        const std::vector<unsigned char>& b = unpacked[i];
         std::vector<Brti> list;
-        if (!game_font::unzstd(raw, dict, b) || !bntx_list(b.data(), b.size(), list) || list.empty()) continue;
-        const std::string file = path.filename().string(), name = file.substr(0, file.size() - 8);
+        if (b.empty() || !bntx_list(b.data(), b.size(), list) || list.empty()) continue;
+        const std::string file = files[i].filename().string(), name = file.substr(0, file.size() - 8);
         const auto cell = next_cell(atlas, name);
         if (list[0].data > b.size() || !icon_cell(b.data() + list[0].data, b.size() - list[0].data, list[0], atlas, cell.first, cell.second))
             atlas.at.erase(name);
+        std::vector<unsigned char>().swap(unpacked[i]);
     }
-    common_icons(romfs, dict, atlas);
+    common_reader.join();
+    for (Want& w : common) {
+        const auto cell = next_cell(atlas, w.name);
+        if (!icon_cell(w.bytes.data(), w.bytes.size(), w.t, atlas, cell.first, cell.second)) atlas.at.erase(w.name);
+    }
     ZSTD_freeDDict(dict);
     if (atlas.at.empty()) {
         icons_state = -1;

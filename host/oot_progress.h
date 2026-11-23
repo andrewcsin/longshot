@@ -83,6 +83,9 @@ int hos_progress_state(void);
 /* The page is drawn (each frame it is: the first asks the RomFS read): while it was in the last half second the game's
    thread reads the flags' values every quarter second */
 void hos_progress_open(void);
+/* The RomFS read started, once, with no values read (the Debug tab asks it as it is shown, so the read is done or nearly
+   by the time the Progress page opens) */
+void hos_progress_read(void);
 /* A count that moves when a read of the values changed one (the page redraws then) */
 unsigned hos_progress_version(void);
 /* The catalog, once ready (never changes after): NULL before */

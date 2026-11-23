@@ -2,8 +2,9 @@
    RomFS, their values read and set on the game's thread, and the groups the page toggles (a dungeon, a part of the story,
    a side quest).
 
-   Threads: the page's first open starts a reader thread (the RomFS: GameDataList, the names in Event/EventFlow and
-   Logic, every map's chests), which publishes the catalog and the groups once. The menu's thread asks values and queues
+   Threads: the Debug tab shown (or the page's first open) starts a reader thread (the RomFS: GameDataList, the names in
+   Event/EventFlow and Logic, every map's chests; their files read on 8 threads: read_many), which publishes the catalog
+   and the groups once. The menu's thread asks values and queues
    changes; the game's thread (host/hos_main.c's debug tools, each frame: hos_oot_progress_frame) reads the values while
    the page is open and makes the changes through the game's own setters, a few dozen a frame:
 
@@ -274,8 +275,109 @@ static uint8_t *romfs_file(const char *path, size_t *n) {
     return out;
 }
 
-/* every file under folder (and its folders): its bytes to the catalog's names */
-static void name_folder(const char *folder, int depth) {
+/* ---- many RomFS files read at once ----
+   Windows Defender checks a file the first time it is opened (~8-10 ms, whatever its size), and again once new definitions
+   come or its cache has let the file go: the names' 2,700 files one after another took 25 s at a page's first open, on 8
+   threads ~4 s (1.5 ms a file; more threads gain nothing). The files are read and unpacked on READERS threads, at most
+   AHEAD before the one in use, and used in their order on the calling thread (the catalog and the groups are not shared,
+   and the order keeps the result the same as one thread's) */
+#define READERS 8
+#define AHEAD 64
+
+typedef struct {
+    char *path;
+    char *folder;   /* (the chests: the map's folder under Banc) */
+    int g;          /* (the chests: the group of that folder) */
+} RomfsEntry;
+
+typedef struct {
+    RomfsEntry *at;
+    int n, cap;
+} RomfsList;
+
+static void list_add(RomfsList *l, const char *path, const char *folder, int g) {
+    if (l->n == l->cap) {
+        const int cap = l->cap ? l->cap * 2 : 256;
+        RomfsEntry *at = realloc(l->at, (size_t)cap * sizeof *at);
+        if (!at) return;
+        l->at = at, l->cap = cap;
+    }
+    RomfsEntry *e = &l->at[l->n];
+    e->path = strdup(path), e->folder = folder ? strdup(folder) : NULL, e->g = g;
+    if (e->path && (!folder || e->folder)) l->n++;
+    else free(e->path), free(e->folder);
+}
+
+static void list_free(RomfsList *l) {
+    for (int i = 0; i < l->n; i++) free(l->at[i].path), free(l->at[i].folder);
+    free(l->at);
+    memset(l, 0, sizeof *l);
+}
+
+typedef struct {
+    const RomfsList *list;
+    uint8_t **bytes;
+    size_t *sizes;
+    uint8_t *ready;
+    int next, used;
+    SRWLOCK lk;
+    CONDITION_VARIABLE cv;
+} Readers;
+
+static DWORD WINAPI readers_work(void *arg) {
+    Readers *r = arg;
+    for (;;) {
+        AcquireSRWLockExclusive(&r->lk);
+        while (r->next < r->list->n && r->next >= r->used + AHEAD) SleepConditionVariableSRW(&r->cv, &r->lk, INFINITE, 0);
+        const int i = r->next < r->list->n ? r->next++ : -1;
+        ReleaseSRWLockExclusive(&r->lk);
+        if (i < 0) return 0;
+        size_t n = 0;
+        uint8_t *d = romfs_file(r->list->at[i].path, &n);
+        AcquireSRWLockExclusive(&r->lk);
+        r->bytes[i] = d, r->sizes[i] = n, r->ready[i] = 1;
+        ReleaseSRWLockExclusive(&r->lk);
+        WakeAllConditionVariable(&r->cv);
+    }
+}
+
+/* each file of the list, unpacked, to use (in the list's order; a file not read is skipped) */
+static void read_many(const RomfsList *list, void (*use)(const RomfsEntry *e, const uint8_t *d, size_t n)) {
+    Readers r;
+    memset(&r, 0, sizeof r);
+    r.list = list;
+    r.bytes = calloc((size_t)list->n + 1, sizeof *r.bytes);
+    r.sizes = calloc((size_t)list->n + 1, sizeof *r.sizes);
+    r.ready = calloc((size_t)list->n + 1, 1);
+    InitializeSRWLock(&r.lk);
+    InitializeConditionVariable(&r.cv);
+    HANDLE t[READERS];
+    int nt = 0;
+    for (int k = 0; r.bytes && r.sizes && r.ready && k < READERS && k < list->n; k++)
+        if ((t[nt] = CreateThread(NULL, 0, readers_work, &r, 0, NULL))) nt++;
+    for (int i = 0; i < list->n; i++) {
+        uint8_t *d;
+        size_t n;
+        if (nt) {
+            AcquireSRWLockExclusive(&r.lk);
+            while (!r.ready[i]) SleepConditionVariableSRW(&r.cv, &r.lk, INFINITE, 0);
+            d = r.bytes[i], n = r.sizes[i], r.bytes[i] = NULL, r.used = i + 1;
+            ReleaseSRWLockExclusive(&r.lk);
+            WakeAllConditionVariable(&r.cv);
+        } else {   /* (no threads: one file after another, as before) */
+            n = 0;
+            d = romfs_file(list->at[i].path, &n);
+        }
+        if (d) use(&list->at[i], d, n);
+        free(d);
+    }
+    if (nt) WaitForMultipleObjects((DWORD)nt, t, TRUE, INFINITE);
+    for (int k = 0; k < nt; k++) CloseHandle(t[k]);
+    free(r.bytes), free(r.sizes), free(r.ready);
+}
+
+/* every file under folder (and its folders, 4 deep) into the list: named only, none opened */
+static void list_folder(RomfsList *l, const char *folder, int depth) {
     char pattern[1024], path[1024];
     snprintf(pattern, sizeof pattern, "%s/*", folder);
     WIN32_FIND_DATAA fd;
@@ -285,15 +387,18 @@ static void name_folder(const char *folder, int depth) {
         if (fd.cFileName[0] == '.') continue;
         snprintf(path, sizeof path, "%s/%s", folder, fd.cFileName);
         if (fd.dwFileAttributes & FILE_ATTRIBUTE_DIRECTORY) {
-            if (depth < 4) name_folder(path, depth + 1);
+            if (depth < 4) list_folder(l, path, depth + 1);
             continue;
         }
-        size_t n = 0;
-        uint8_t *d = romfs_file(path, &n);
-        if (d) progress_catalog_name(&data.cat, d, n);
-        free(d);
+        list_add(l, path, NULL, 0);
     } while (FindNextFileA(h, &fd));
     FindClose(h);
+}
+
+/* a file's bytes to the catalog's names */
+static void use_names(const RomfsEntry *e, const uint8_t *d, size_t n) {
+    (void)e;
+    progress_catalog_name(&data.cat, d, n);
 }
 
 /* the first word of a name's parts (split at '_', '.', '[' and ']') that begins with w, as a part's start */
@@ -449,6 +554,9 @@ static void group_steps(void) {
 
 /* RSDB/Challenge's rows (a BYML array of dicts): each chapter's DependFlagName, <chapter>_IsCompleted_Exp, as a Depend
    (a row's __RowId is Work/Challenge/<chapter>.game__challenge__Challenge.gyml; its Enum is Step_<chapter>) */
+/* a map file's chests to the group of its folder (read_many) */
+static void use_chests(const RomfsEntry *e, const uint8_t *d, size_t n) { map_chests(e->g, e->folder, d, n); }
+
 static void challenge_depends(const uint8_t *d, size_t n) {
     if (n < 16 || !((d[0] == 'Y' && d[1] == 'B') || (d[0] == 'B' && d[1] == 'Y'))) return;
     Map b = {d, n, d[0] == 'B', 0, 0};
@@ -643,10 +751,14 @@ static DWORD WINAPI reader(void *arg) {
         return 0;
     }
     const unsigned long long t_list = GetTickCount64();
+    RomfsList files = {0};
     snprintf(path, sizeof path, "%s/Event/EventFlow", hos_romfs_dir);
-    name_folder(path, 0);
+    list_folder(&files, path, 0);
     snprintf(path, sizeof path, "%s/Logic", hos_romfs_dir);
-    name_folder(path, 0);
+    list_folder(&files, path, 0);
+    read_many(&files, use_names);
+    const int named_files = files.n;
+    list_free(&files);
     const unsigned long long t_names = GetTickCount64();
     /* the areas' title cards seen: IsVisitLocation.<location> for each row of RSDB/Location (its rows' names in the file:
        Work/Location/<location>.game__location__Location.gyml) */
@@ -734,13 +846,13 @@ static DWORD WINAPI reader(void *arg) {
             if (mh == INVALID_HANDLE_VALUE) continue;
             do {
                 snprintf(path, sizeof path, "%s/Banc/%s/%s", hos_romfs_dir, folder, md.cFileName);
-                uint8_t *map = romfs_file(path, &n);
-                if (map) map_chests(g, folder, map, n);
-                free(map);
+                list_add(&files, path, folder, g);
             } while (FindNextFileA(mh, &md));
             FindClose(mh);
         } while (FindNextFileA(fh, &fd));
         FindClose(fh);
+        read_many(&files, use_chests);
+        list_free(&files);
     }
     /* an overworld chest that gives a group's reward opens with it (the first that names it) */
     const Group *world = &data.groups[NGROUPS];
@@ -767,8 +879,10 @@ static DWORD WINAPI reader(void *arg) {
     ReleaseSRWLockExclusive(&lock);
     hos_log("progress: %u flags of a slot's save, %u named; %d groups; %d chests, %d of them the overworld's",
             data.cat.nflags, data.cat.named, NGROUPS, chests, world->nchests);
-    hos_log("progress: read in %llu ms (the list %llu, the names %llu, the title cards, groups and chests %llu, the rest %llu)",
-            GetTickCount64() - t0, t_list - t0, t_names - t_list, t_chests - t_names, GetTickCount64() - t_chests);
+    hos_log("progress: read in %llu ms (the list %llu, the names %llu from %d files, the title cards, groups and chests %llu, the "
+            "rest %llu; %d readers)",
+            GetTickCount64() - t0, t_list - t0, t_names - t_list, named_files, t_chests - t_names, GetTickCount64() - t_chests,
+            READERS);
     __atomic_store_n(&state, values && known && touched && before && data.owner ? 2 : -1, __ATOMIC_RELEASE);
     return 0;
 }
@@ -779,6 +893,10 @@ int hos_progress_state(void) { return __atomic_load_n(&state, __ATOMIC_ACQUIRE);
 
 void hos_progress_open(void) {
     __atomic_store_n(&drawn_at, (unsigned long long)GetTickCount64(), __ATOMIC_RELAXED);
+    hos_progress_read();
+}
+
+void hos_progress_read(void) {
     int none = 0;
     if (hos_romfs_dir && __atomic_compare_exchange_n(&state, &none, 1, 0, __ATOMIC_ACQ_REL, __ATOMIC_ACQUIRE)) {
         HANDLE t = CreateThread(NULL, 0, reader, NULL, 0, NULL);

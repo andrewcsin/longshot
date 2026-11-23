@@ -523,6 +523,8 @@ void draw_question(ui::Ctx& c, int pending) {
 
 } // namespace
 
+void progress_page_prepare() { hos_progress_read(); }
+
 void progress_page_enter() {
     hos_progress_open();
     asking = false, choice = 0, first_line = 0;
@@ -729,6 +731,7 @@ extern "C" {
 const char* progress_flag_name(const ProgressCatalog* cat, const ProgressFlag* f) { return P() ? P()->flag_name(cat, f) : ""; }
 int hos_progress_state(void) { return P() ? P()->state() : -1; }
 void hos_progress_open(void) { if (P()) P()->open(); }
+void hos_progress_read(void) { if (P() && P()->read) P()->read(); }
 unsigned hos_progress_version(void) { return P() ? P()->version() : 0; }
 const ProgressCatalog* hos_progress_catalog(void) { return P() ? P()->catalog() : nullptr; }
 int hos_progress_value(uint32_t flag, int32_t* value) { return P() ? P()->value(flag, value) : 0; }

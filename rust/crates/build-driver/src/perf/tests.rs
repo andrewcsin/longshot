@@ -72,7 +72,7 @@ impl Relay {
     }
 
     fn ns(&self) -> Vec<i64> {
-        self.seen.lock().unwrap().bodies.iter().map(|b| b["n"].as_i64().unwrap_or(-1)).collect()
+        self.seen.lock().unwrap().bodies.iter().map(|b| b["fps_cap"].as_i64().unwrap_or(-1)).collect()
     }
 }
 
@@ -105,7 +105,7 @@ fn folder(name: &str, summaries: usize) -> PathBuf {
     for n in 0..summaries {
         std::fs::write(
             f.join(PENDING).join(format!("{}-{n}.json", 1_700_000_000 + n)),
-            format!("{{\"v\":1,\"n\":{n}}}"),
+            format!("{{\"v\":2,\"fps_cap\":{n}}}"),
         )
         .unwrap();
     }
@@ -197,7 +197,8 @@ fn sent_oldest_first_with_the_version_and_kept() {
         return;
     }
     let f = folder("send", 3);
-    std::fs::write(f.join(PENDING).join("1699999999-9.json"), "{\"v\":1,\"n\":9,\"version\":\"v3.0.0\"}").unwrap();
+    std::fs::write(f.join(PENDING).join("1699999999-9.json"), "{\"v\":2,\"fps_cap\":9,\"version\":\"v3.0.0\"}")
+        .unwrap();
     let relay = Relay::new(&[], &[]);
     let s = send_to(&f, &relay, &[]);
     assert_eq!((s.sent, s.refused, s.waiting), (4, 0, 0));
@@ -271,9 +272,9 @@ fn the_caps() {
     assert_eq!((s.sent, relay.ns()[0]), (MAX_PENDING, 5), "at most 48 wait: the oldest go unsent");
     // (too big, or not a summary: dropped without asking)
     let h = folder("big", 0);
-    std::fs::write(pending(&h, "1-0.json"), format!("{{\"pad\":\"{}\"}}", "x".repeat(MAX_BODY))).unwrap();
+    std::fs::write(pending(&h, "1-0.json"), format!("{{\"v\":2,\"os\":\"{}\"}}", "x".repeat(MAX_BODY))).unwrap();
     std::fs::write(pending(&h, "1-1.json"), "[1]").unwrap();
-    std::fs::write(pending(&h, "1-2.json"), b"{\"name\":\"\xff\",\"n\":2}").unwrap();
+    std::fs::write(pending(&h, "1-2.json"), b"{\"v\":2,\"os\":\"\xff\",\"fps_cap\":2}").unwrap();
     let relay = Relay::new(&[], &[]);
     let s = send_to(&h, &relay, &[]);
     assert_eq!((s.sent, s.refused, relay.ns()), (1, 2, vec![2]), "a broken character is one field's text");
@@ -302,7 +303,7 @@ fn one_sender_at_a_time() {
         *posted.lock().unwrap() += 1;
         Answer::Sent
     };
-    let env = env_of(&[]);
+    let env = env_of(&[("LONGSHOT_PERF_URL", "https://relay.example/perf")]);
     // (a running holder with a lease: refused, nothing asked)
     std::fs::write(&lock, format!("{} {}\n", std::process::id(), now() as u64 + LEASE)).unwrap();
     let s = send_with(&f, &env, &poster, Duration::from_millis(20));
@@ -336,10 +337,95 @@ fn one_sender_at_a_time() {
     let _ = std::fs::remove_dir_all(&f);
 }
 
+/// A release's tree (its VERSION) naming `relay` in its addresses.ini.
+fn release_tree(name: &str, relay: &str) -> PathBuf {
+    let t = scratch(&format!("{name}-tree"));
+    for d in ["host", "gpu/vk", "third_party"] {
+        std::fs::create_dir_all(t.join(d)).unwrap();
+    }
+    std::fs::write(t.join("VERSION"), "v3.1.0\n").unwrap();
+    std::fs::create_dir_all(t.join("assets")).unwrap();
+    std::fs::write(t.join("assets/addresses.ini"), format!("[addresses]\nperf_reports = {relay}\n")).unwrap();
+    t
+}
+
+#[test]
+fn the_relay_is_the_builder_s_own_never_the_game_folder_s() {
+    let f = folder("relay", 1);
+    // (the game folder names one: not taken; a checkout names none: nothing is sent)
+    assert_eq!(status_with(&f, &env_of(&[]), "").relay, "");
+    let checkout = scratch("relay-checkout");
+    std::fs::create_dir_all(checkout.join("assets")).unwrap();
+    std::fs::write(checkout.join("assets/addresses.ini"), "perf_reports = https://a.example/perf\n").unwrap();
+    assert_eq!(tree_relay(Some(&checkout)), "", "a checkout's addresses send nothing");
+    let tree = release_tree("relay", "https://ours.example/perf");
+    assert_eq!(tree_relay(Some(&tree)), "https://ours.example/perf");
+    let root = tree.display().to_string();
+    assert_eq!(status(&f, &env_of(&[("LONGSHOT_ROOT", &root)])).relay, "https://ours.example/perf");
+    for d in [f, checkout, tree] {
+        let _ = std::fs::remove_dir_all(d);
+    }
+}
+
+#[test]
+fn a_file_that_is_not_a_summary_the_game_writes_is_not_sent() {
+    use serde_json::json;
+    let mut good = json!({"v": 2, "client": "Longshot", "fps_cap": 60, "memory": {"ram_used_gb": 3.5},
+        "maps": {"Kokiri": {"new": true, "frame_ms": vec![0; 13], "fine_ms": vec![0; 19], "gpu_ms": vec![0; 11],
+            "phases_ms": {"any phase": 1.5}, "shown_ms": {"sum": 1, "count": 2}}},
+        "samples": [{"map": "Kokiri", "x": 1, "frames": 3}]});
+    assert!(schema::fits(&good));
+    for bad in [
+        json!({"v": 2, "home": "/home/someone"}),
+        json!({"v": 2, "os": {"nested": 1}}),
+        json!({"v": 2, "samples": [{"map": "x", "path": "y"}]}),
+        json!({"fps_cap": 60}),
+    ] {
+        assert!(!schema::fits(&bad), "{bad}");
+    }
+    good["maps"]["Kokiri"]["frame_ms"] = json!(vec![0; 12]);
+    assert!(!schema::fits(&good), "a histogram of another bucket count");
+}
+
+#[test]
+fn the_schema_is_the_game_s() {
+    let root = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../..");
+    let report = std::fs::read_to_string(root.join("gpu/vk/perf_report.h")).unwrap();
+    let body = |start: &str| {
+        let at = report.find(start).unwrap();
+        report[at..at + report[at..].find("\n}\n").unwrap()].to_string()
+    };
+    let keys = |text: &str| -> std::collections::BTreeSet<String> {
+        // (the names the game's tables give, phase_name(p) and the like, are code there, not keys)
+        text.split("\\\"")
+            .skip(1)
+            .step_by(2)
+            .filter(|k| !k.is_empty() && !k.contains(' '))
+            .map(str::to_string)
+            .collect()
+    };
+    let summary = keys(&body("inline std::string summary_json"));
+    let mut ours: std::collections::BTreeSet<String> =
+        schema::TOP.iter().chain(&schema::MEMORY).chain(&schema::MAP).map(|k| k.to_string()).collect();
+    for (_, fixed) in schema::FIXED {
+        ours.extend(fixed.iter().map(|k| k.to_string()));
+    }
+    ours.insert("Longshot".into()); // (the client's value)
+    assert_eq!(summary, ours, "summary_json's keys");
+    let sample: std::collections::BTreeSet<String> = schema::SAMPLE.iter().map(|k| k.to_string()).collect();
+    assert_eq!(keys(&body("inline std::string sample_json")), sample);
+    let header = std::fs::read_to_string(root.join("gpu/vk/perf_report_schema.h")).unwrap();
+    for (name, (_, n)) in ["kFrameBuckets", "kFineBuckets", "kGpuBuckets"].iter().zip(schema::HISTOGRAMS) {
+        let line = header.lines().find(|l| l.contains(&format!("constexpr double {name}[]"))).unwrap();
+        assert_eq!(line.matches(',').count() + 2, n, "{name}: its bounds and +Inf");
+    }
+}
+
 #[test]
 fn the_status() {
     let f = folder("status", 3);
-    let s = status(&f, &env_of(&[]));
+    let tree = release_tree("status", "https://relay.example/perf");
+    let s = status(&f, &env_of(&[("LONGSHOT_ROOT", &tree.display().to_string())]));
     assert_eq!(
         s,
         Status {

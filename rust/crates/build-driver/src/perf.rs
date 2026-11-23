@@ -5,9 +5,11 @@
 //!   default. The game reads it at its start: off, it measures nothing and writes nothing.
 //! - On, the game writes a summary (JSON, the relay's version 1) every 5 minutes and at exit into `perf_pending/`. The
 //!   launcher sends them at its next start, in a process of its own (`perf-report <folder> --send`, left running), to
-//!   the relay `longshot_version.txt` names (`perf_reports=`, which a release's build writes from its
-//!   `assets/addresses.ini`; a developer's build writes none, and nothing is sent), oldest first, and deletes each one
-//!   the relay took or refused; one it couldn't reach stays for next time.
+//!   the relay the builder's own tree names (its `assets/addresses.ini`'s `perf_reports`, a release's alone: a
+//!   developer's checkout names none, and nothing is sent; never the game folder's `longshot_version.txt`, which
+//!   anyone who can write the folder can change), oldest first, and deletes each one the relay took or refused; one it
+//!   couldn't reach stays for next time. A file there that is not a summary as the game writes one ([`schema`]) is
+//!   dropped unsent. What is sent is the game's summary as it is, `version` and `release` filled in.
 //! - The sender fills in `version` and `release` (the release flag as the crash report has it: a release's version,
 //!   built from the release's own sources), which the game can't know.
 //! - Each summary the relay took is also kept, as it was sent, in `perf_sent/` (the 48 sent last). The launcher's
@@ -133,6 +135,12 @@ pub fn keeping_sent(folder: &Path, env: Env<'_>) -> bool {
         .unwrap_or_else(|| choices(folder).get("keep_sent").map(String::as_str) != Some("0"))
 }
 
+/// The launcher's choice of copies as the folder has it (`keep_sent=0`: off; on by default): what `--tick` keeps when
+/// `--keep-sent` is not given.
+pub fn keep_sent_choice(folder: &Path) -> bool {
+    choices(folder).get("keep_sent").map(String::as_str) != Some("0")
+}
+
 /// Deletes `sub`'s files whose names end with one of `ends`; nothing raised.
 fn remove_all(folder: &Path, sub: &str, ends: &[&str]) {
     let Ok(dir) = std::fs::read_dir(folder.join(sub)) else { return };
@@ -153,7 +161,7 @@ pub fn set_tick(folder: &Path, on: bool, keep_sent: bool) -> std::io::Result<()>
     if on {
         let tmp = folder.join(format!("{CHOICE}.tmp"));
         std::fs::write(&tmp, format!("send=1\n{}", if keep_sent { "" } else { "keep_sent=0\n" }))?;
-        std::fs::rename(&tmp, &path)?;
+        build_core::fsx::rename(&tmp, &path)?;
         if !keep_sent {
             remove_all(folder, SENT, &SENT_FILES);
         }
@@ -343,8 +351,19 @@ fn wait_of(v: &str) -> Option<u64> {
 /// One summary POSTed with curl: its answer, or [`Answer::Later`] when not reached or cut short.
 pub fn post(body: &[u8], url: &str, timeout: u64) -> Answer {
     let null = if cfg!(windows) { "NUL" } else { "/dev/null" };
-    let child = Command::new(if cfg!(windows) { "curl.exe" } else { "curl" })
-        .args(["-sS", "--proto", "=https,http", "-X", "POST", "--data-binary", "@-"])
+    let exe = std::env::current_exe().ok().and_then(|e| e.parent().map(Path::to_path_buf));
+    let Some(curl) = crate::runtimes::downloader(
+        "curl",
+        std::env::var_os("PATH"),
+        &exe.iter().map(PathBuf::as_path).collect::<Vec<_>>(),
+    ) else {
+        return Answer::Later;
+    };
+    // (http only to this PC: endpoint() lets no other through)
+    let proto = if url.starts_with("https://") { "=https" } else { "=http" };
+    let child = Command::new(curl)
+        .args(["-q", "--globoff", "-sS", "--proto", proto, "--proto-redir", "=https", "-X", "POST"])
+        .args(["--data-binary", "@-"])
         .args(["-H", "Content-Type: application/json", "-H", "User-Agent: longshot-perf-report", "-H", "Expect:"])
         .args(["--connect-timeout", &timeout.to_string(), "--max-time", &(timeout * 2).to_string()])
         .args(["--noproxy", "127.0.0.1,localhost,::1", "-o", null, "-D", "-", "-w", "\n%{http_code}\n"])
@@ -399,7 +418,7 @@ fn note_busy(folder: &Path, retry_after: Option<u64>) {
     let path = pending(folder, NEXT);
     let tmp = pending(folder, ".next.tmp");
     if std::fs::write(&tmp, format!("{} {wait}\n", (now() + wait as f64) as u64)).is_ok() {
-        let _ = std::fs::rename(&tmp, &path);
+        let _ = build_core::fsx::rename(&tmp, &path);
     }
 }
 
@@ -543,9 +562,28 @@ fn heartbeat(folder: PathBuf, stop: mpsc::Receiver<()>, beat: Duration) {
 
 // ---- sending ----
 
-/// The folder's state, sending nothing (`perf-report <folder>`).
+/// The relay the builder's own tree names: `<root>/assets/addresses.ini`'s `perf_reports` (https), a release's tree
+/// alone (its `VERSION` or `version.txt`; a checkout's names none). `root`: the tree ([`crate::layout::tree_root`]).
+pub fn tree_relay(root: Option<&Path>) -> String {
+    let Some(root) = root.filter(|r| ["VERSION", "version.txt"].iter().any(|f| r.join(f).is_file())) else {
+        return String::new();
+    };
+    crate::folder::read_addresses(&root.join("assets/addresses.ini"))
+        .remove("perf_reports")
+        .filter(|v| v.starts_with("https://") && !v.contains([' ', '\t']))
+        .unwrap_or_default()
+}
+
+/// The folder's state, sending nothing (`perf-report <folder>`): the relay the builder's tree names
+/// (`LONGSHOT_ROOT`, the pack it carries, the checkout it is in: [`tree_relay`]).
 pub fn status(folder: &Path, env: Env<'_>) -> Status {
-    let (version, release, stamped) = build_facts(folder);
+    let root = crate::layout::tree_root(None, env).ok();
+    status_with(folder, env, &tree_relay(root.as_deref()))
+}
+
+/// [`status`] with the tree's relay given.
+pub fn status_with(folder: &Path, env: Env<'_>, stamped: &str) -> Status {
+    let (version, release, _) = build_facts(folder);
     let (at, _) = busy_until(folder);
     Status {
         tick: ticked(folder),
@@ -554,7 +592,7 @@ pub fn status(folder: &Path, env: Env<'_>) -> Status {
         kept: listed(folder, SENT).len(),
         version,
         release,
-        relay: endpoint(env, &stamped),
+        relay: endpoint(env, stamped),
         busy_until: (at > now()).then_some(at as u64),
         ..Status::default()
     }
@@ -619,9 +657,9 @@ fn send_unlocked(folder: &Path, env: Env<'_>, poster: &dyn Fn(&[u8], &str, u64) 
         let summary = std::fs::read(&path)
             .ok()
             .and_then(|b| serde_json::from_str::<serde_json::Value>(&String::from_utf8_lossy(&b)).ok())
-            .filter(serde_json::Value::is_object);
+            .filter(schema::fits);
         let (result, body) = match summary {
-            None => (Answer::Refused, Vec::new()), // (unreadable: dropped)
+            None => (Answer::Refused, Vec::new()), // (unreadable, or not a summary the game writes: dropped)
             Some(mut v) => {
                 // (the game's own version, of the build that wrote it; a release only when that is this folder's)
                 let own = v.get("version").and_then(|x| x.as_str()).unwrap_or("").to_string();
@@ -696,6 +734,8 @@ fn prune_sent(folder: &Path) {
         }
     }
 }
+
+pub mod schema;
 
 #[cfg(test)]
 mod tests;

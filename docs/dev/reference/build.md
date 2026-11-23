@@ -244,7 +244,8 @@ one), from `build_times.json` in the work folder, with the giant-function split 
 texts kept. A **first build** with a cold lift took 180 s (lift 5 s, compile 164 s, finish 9 s). It compiles about
 1,000 units: the lifted game's 495 (the lift's units, [the builder](builder.md#the-units-texts)) and the host's, the
 renderer's and the third-party code's, which a release's prebuilt objects mostly spare. Its work folder then holds
-1.7 GB. An **update with nothing changed** took 10 s, nearly all of it the finish's assets. With a guest profile and its
+1.7 GB. An **update with nothing changed** takes about 2 s (the read 1 s, the finish 1 s: the romfs index and the assets kept,
+nothing copied in), with or without the .nup in the disk cache. With a guest profile and its
 never-run functions at `-O0` (`RX_COLD_OPT`), a first build took 124 s against 183 s with them at `-O1` (the compilers'
 time summed 1,858 s against 3,233 s; the executable 774 MB against 590 MB). The shader preparation comes after and is
 not in these times: about 5 minutes on an RTX 3090 with `most`.

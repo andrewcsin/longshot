@@ -380,7 +380,7 @@ const WGET: [&str; 5] = ["--no-config", "--https-only", "-q", "--tries=3", "--ti
 /// The downloader `name` the builder runs: Windows' own curl (`%SystemRoot%\System32\curl.exe`, by its full path:
 /// never one beside the program or in the folder it runs in); elsewhere the first on the PATH, its relative and empty
 /// entries skipped, and none in `avoid` (the program's folder, the game folder: a file there is not the system's).
-fn downloader(name: &str, path: Option<std::ffi::OsString>, avoid: &[&Path]) -> Option<PathBuf> {
+pub(crate) fn downloader(name: &str, path: Option<std::ffi::OsString>, avoid: &[&Path]) -> Option<PathBuf> {
     if cfg!(windows) {
         let root = std::env::var_os("SystemRoot").map(PathBuf::from)?;
         return Some(root.join("System32").join(format!("{name}.exe"))).filter(|p| p.is_file());

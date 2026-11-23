@@ -350,7 +350,8 @@ fn run(a: &Args, r: &Reporter) -> Result<bool> {
             let folder = a.folder.as_deref().unwrap_or(Path::new("."));
             let get = |k: &str| std::env::var(k).ok();
             if let Some(on) = a.tick {
-                perf::set_tick(folder, on, a.keep_sent.unwrap_or(true)).map_err(|e| Error::io(folder, e))?;
+                perf::set_tick(folder, on, a.keep_sent.unwrap_or_else(|| perf::keep_sent_choice(folder)))
+                    .map_err(|e| Error::io(folder, e))?;
             }
             let s = if a.send { perf::send(folder, &get) } else { perf::status(folder, &get) };
             r.send(Event::PerfReport {

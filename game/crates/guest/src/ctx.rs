@@ -36,6 +36,19 @@ impl CallError {
     }
 }
 
+/// What a call adds to its arguments: the stack pointer it runs with, and x8 and LR as the game's own caller gives
+/// them.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+pub struct CallOpts {
+    /// The stack pointer the function runs with (the host aligns it down to 16); 0 for the context's own.
+    pub sp: u64,
+    /// x8, AAPCS64's indirect result address (where the callee writes a returned record); `None`: x8 as the context
+    /// has it.
+    pub x8: Option<u64>,
+    /// The return address the callee sees; `None`: 0, as for a call from the host.
+    pub lr: Option<u64>,
+}
+
 /// The registers of the guest thread a hook runs on, borrowed for the length of the hook's call.
 ///
 /// A hook site's callback is handed the thread's context by the lifted code; it may read and write the registers
@@ -130,6 +143,23 @@ impl<'a> GuestCtx<'a> {
         f64::from_bits(self.raw.vreg[n][0])
     }
 
+    /// Vector register `n` whole: its low and high 64 bits.
+    #[must_use]
+    pub fn vreg(&self, n: usize) -> [u64; 2] {
+        self.raw.vreg[n]
+    }
+
+    /// Sets vector register `n` whole.
+    pub fn set_vreg(&mut self, n: usize, v: [u64; 2]) {
+        self.raw.vreg[n] = v;
+    }
+
+    /// The Z flag (the last compare found equal).
+    #[must_use]
+    pub fn z(&self) -> bool {
+        self.raw.z != 0
+    }
+
     /// Sets `s<n>`: the float's bits in the low 32 bits, the rest of the register zeroed, as an A64 scalar write.
     pub fn set_vreg_f32(&mut self, n: usize, v: f32) {
         self.raw.vreg[n] = [u64::from(v.to_bits()), 0];
@@ -159,6 +189,28 @@ impl<'a> GuestCtx<'a> {
         // host refuses as another thread's), and self's borrow keeps everything else off it for the call.
         unsafe { host_sys::call::game_call(raw, f.0, 0, args) }.ok_or(CallError::Refused(f.0))
     }
+
+    /// [`call`](Self::call) with what `opts` adds: x0, s0 and s1 after the call. Every register of this context is put
+    /// back afterwards, as for `call`.
+    pub fn call_with(&mut self, f: GameFn, opts: CallOpts, args: &[u64]) -> Result<host_sys::call::CallResult, CallError> {
+        if args.len() > 8 {
+            return Err(CallError::TooManyArguments(args.len()));
+        }
+        let raw = self.as_raw();
+        // SAFETY: as in call.
+        unsafe { host_sys::call::game_call_more(raw, f.0, opts.sp, args, opts.x8, opts.lr) }
+            .ok_or(CallError::Refused(f.0))
+    }
+
+    /// Runs the game's function on this context as the lifted call it stands in for would: with the registers as they
+    /// are now (the arguments, x8 and LR the hook set, or the site gave), and left as the function leaves them: nothing
+    /// is put back. For a replace site's callback that makes the call the lift made there (its `bl` or `blr`).
+    pub fn run(&mut self, f: GameFn) -> Result<(), CallError> {
+        let raw = self.as_raw();
+        // SAFETY: raw is the context this hook was given (from_raw's contract, or one the caller owns, which the host
+        // refuses as another thread's), and self's borrow keeps everything else off it for the call.
+        if unsafe { host_sys::call::run_on(raw, f.0) } { Ok(()) } else { Err(CallError::Refused(f.0)) }
+    }
 }
 
 /// Calls the game's function on the calling guest thread with its own context (`hos_ctx`): for code that runs on a
@@ -169,6 +221,27 @@ pub fn call_own_thread(f: GameFn, args: &[u64]) -> Result<u64, CallError> {
     }
     // SAFETY: a null context is the calling thread's own, which the host finds and puts back itself.
     unsafe { host_sys::call::game_call(core::ptr::null_mut(), f.0, 0, args) }.ok_or(CallError::Refused(f.0))
+}
+
+/// [`call_own_thread`] with what `opts` adds: x0, s0 and s1 after the call.
+pub fn call_own_thread_with(
+    f: GameFn,
+    opts: CallOpts,
+    args: &[u64],
+) -> Result<host_sys::call::CallResult, CallError> {
+    if args.len() > 8 {
+        return Err(CallError::TooManyArguments(args.len()));
+    }
+    // SAFETY: a null context is the calling thread's own, which the host finds and puts back itself.
+    unsafe { host_sys::call::game_call_more(core::ptr::null_mut(), f.0, opts.sp, args, opts.x8, opts.lr) }
+        .ok_or(CallError::Refused(f.0))
+}
+
+/// The calling guest thread's own stack pointer, `None` on a thread that is no guest thread: for code outside a hook
+/// that puts what a call reads below the stack (with [`CallOpts::sp`] under it).
+#[must_use]
+pub fn own_thread_sp() -> Option<u64> {
+    host_sys::call::own_thread_sp()
 }
 
 #[cfg(test)]
@@ -206,5 +279,54 @@ mod tests {
         assert_eq!(c.call(GameFn(0x8010_0000), &[2, 3]), Ok(5));
         assert_eq!(c.call(GameFn(0x8010_0004), &[]), Err(CallError::Refused(0x8010_0004)));
         assert_eq!(c.call(GameFn(0x8010_0000), &[0; 9]), Err(CallError::TooManyArguments(9)));
+    }
+
+    #[test]
+    fn a_call_with_options_hands_back_the_floats() {
+        host_sys::fake::reset();
+        host_sys::fake::add_function(0x8010_0000, |args| host_sys::call::CallResult { x0: args[0], s0: 1.5, s1: -2.0 });
+        let mut raw = Ctx::zeroed();
+        let mut c = GuestCtx::new(&mut raw);
+        let r = c.call_with(GameFn(0x8010_0000), CallOpts { x8: Some(0x9000_0000), ..CallOpts::default() }, &[7]);
+        assert_eq!(r, Ok(host_sys::call::CallResult { x0: 7, s0: 1.5, s1: -2.0 }));
+        assert_eq!(
+            call_own_thread_with(GameFn(0x8010_0004), CallOpts::default(), &[]),
+            Err(CallError::Refused(0x8010_0004))
+        );
+    }
+
+    #[test]
+    fn a_run_leaves_the_registers_as_the_function_left_them() {
+        host_sys::fake::reset();
+        host_sys::fake::add_function(0x8010_0000, |args| host_sys::call::CallResult {
+            x0: args[0] * args[1],
+            ..Default::default()
+        });
+        let mut raw = Ctx::zeroed();
+        raw.x[0] = 6;
+        raw.x[1] = 7;
+        raw.x[19] = 0x55;
+        let mut c = GuestCtx::new(&mut raw);
+        assert_eq!(c.run(GameFn(0x8010_0000)), Ok(()));
+        assert_eq!((c.x(0), c.x(1), c.x(19)), (42, 7, 0x55));
+        assert_eq!(c.run(GameFn(0x8010_0008)), Err(CallError::Refused(0x8010_0008)));
+    }
+
+    #[test]
+    fn the_flag_and_whole_vector_registers_read_as_set() {
+        let mut raw = Ctx::zeroed();
+        raw.z = 1;
+        let mut c = GuestCtx::new(&mut raw);
+        assert!(c.z());
+        c.set_vreg(3, [1, 2]);
+        assert_eq!(c.vreg(3), [1, 2]);
+    }
+
+    #[test]
+    fn the_own_threads_stack_pointer_is_the_hosts() {
+        host_sys::fake::reset();
+        assert_eq!(own_thread_sp(), None);
+        host_sys::fake::set_own_sp(Some(0x7000));
+        assert_eq!(own_thread_sp(), Some(0x7000));
     }
 }

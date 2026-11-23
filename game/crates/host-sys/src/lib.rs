@@ -181,6 +181,47 @@ pub mod call {
         }
     }
 
+    /// Runs the game's function at `fn_addr` on `ctx` as the lifted call would: with the context's registers as they
+    /// are (the arguments, x8 and LR the caller set), and left as the function leaves them, nothing put back. `false`
+    /// when the host refused (no such function, not a guest thread, another thread's context).
+    ///
+    /// # Safety
+    ///
+    /// `ctx` must be the calling guest thread's own context, as the lifted code handed it to the hook making the call,
+    /// and not borrowed elsewhere for the call's length: the function writes it.
+    pub unsafe fn run_on(ctx: *mut Ctx, fn_addr: u64) -> bool {
+        #[cfg(not(feature = "fake"))]
+        {
+            // SAFETY: the caller's contract for ctx.
+            unsafe { crate::ffi::game_run(ctx, fn_addr) != 0 }
+        }
+        #[cfg(feature = "fake")]
+        {
+            crate::fake::run(ctx, fn_addr)
+        }
+    }
+
+    /// The stack pointer of the calling guest thread's own context, `None` on a thread that is no guest thread: where
+    /// code outside a hook (a frame phase's callback) puts what a call it makes reads from below the stack.
+    #[must_use]
+    pub fn own_thread_sp() -> Option<u64> {
+        #[cfg(not(feature = "fake"))]
+        {
+            let c = current_ctx();
+            if c.is_null() {
+                return None;
+            }
+            // SAFETY: c is this thread's own context (the host's thread-local), alive while the thread is; no lifted code
+            // runs on this thread while this host code does, and no other thread writes another's registers. Volatile:
+            // one read of the field, no reference made.
+            Some(unsafe { core::ptr::read_volatile(&raw const (*c).x[31]) })
+        }
+        #[cfg(feature = "fake")]
+        {
+            crate::fake::own_sp()
+        }
+    }
+
     /// The calling guest thread's own context, null on a thread that is no guest thread.
     #[must_use]
     pub fn current_ctx() -> *mut Ctx {

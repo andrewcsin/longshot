@@ -8,8 +8,8 @@
 //!
 //! **The cheat rows** were never saved: the menu's table gave them no value to write (`Row::value` null), so each run
 //! began with them off. They keep that: their keys are the lines the menu's `ini_key` would give them (made from the
-//! label: they have no `.key` of their own, and none is in FROZEN), and the mod puts them back to their defaults at
-//! each start ([`per_run`]), so a value the settings service wrote is never read by the next run. Each keeps its old
+//! label: they have no `.key` of their own, and none is in FROZEN), kept for the run alone (`Store::Run`: the default at
+//! each start; [`per_run`] lists them). Each keeps its old
 //! `HOS_OPT_CHEAT_*` number for input movies recorded before.
 //!
 //! The fifth number, `HOS_OPT_CHEAT_ACTION` (34), is no row and no setting: it carries one action at a time (mark,
@@ -90,7 +90,8 @@ const fn row(
         section,
         restart: false,
         preset_exempt: true,
-        store: Store::Options,
+        // (never saved, as the menu never saved them)
+        store: Store::Run,
         legacy_id: Some(legacy_id),
         shown_if: Some(Cow::Borrowed(DEBUG_TOOLS)),
     }

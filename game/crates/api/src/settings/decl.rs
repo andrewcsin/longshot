@@ -80,6 +80,8 @@ pub enum Store {
     Profile,
     /// The mod's own storage, per save.
     Save,
+    /// Not kept: the default at every start (a Debug tab cheat row, which the menu never saved).
+    Run,
 }
 
 /// Where a setting's row goes in the menu: its tab and its section (a heading), and its place among the rows there.

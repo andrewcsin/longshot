@@ -109,7 +109,7 @@ pub fn spec_of(d: &SettingDecl) -> SettingSpec {
         SettingKind::Button => SettingType::Button,
     };
     let scope = match d.store {
-        Store::Global | Store::Options => SettingScope::Global,
+        Store::Global | Store::Options | Store::Run => SettingScope::Global,
         Store::Profile => SettingScope::Profile,
         Store::Save => SettingScope::Save,
     };
@@ -343,6 +343,27 @@ impl MenuHandle {
     }
 }
 
+/// Where a setting's value is kept.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum Kept {
+    /// The mod's settings store.
+    Mod,
+    /// The options file.
+    Options,
+    /// Memory, for the run.
+    Run,
+}
+
+impl Kept {
+    fn of(store: Store) -> Self {
+        match store {
+            Store::Options => Kept::Options,
+            Store::Run => Kept::Run,
+            Store::Global | Store::Profile | Store::Save => Kept::Mod,
+        }
+    }
+}
+
 struct Native {
     decls: Vec<SettingDecl>,
     specs: Vec<SettingSpec>,
@@ -362,6 +383,8 @@ pub struct Settings {
     published: BTreeMap<(String, String), Vec<Publisher>>,
     menu: MenuHandle,
     menu_dirty: bool,
+    /// The values of the settings kept for the run alone ([`Store::Run`]), by mod and key.
+    run: BTreeMap<(String, String), J>,
 }
 
 fn row_spec(m: &ModManifest, key: &str) -> Option<SettingSpec> {
@@ -387,6 +410,7 @@ impl Settings {
             published: BTreeMap::new(),
             menu: MenuHandle::default(),
             menu_dirty: true,
+            run: BTreeMap::new(),
         }
     }
 
@@ -415,14 +439,14 @@ impl Settings {
 
     /// A setting's value now as JSON, and whether something valid is stored: what is kept when it is still one of its
     /// values, else its default.
-    fn value_of(&self, storage: &Storage, id: &str, ver: Version, s: &SettingSpec, options: bool) -> (J, bool) {
-        let stored = if options {
-            self.options.line(&s.id).and_then(|t| line_value(s, &t))
-        } else {
-            match storage.setting_get(id, ver, s.scope, &s.id) {
+    fn value_of(&self, storage: &Storage, id: &str, ver: Version, s: &SettingSpec, kept: Kept) -> (J, bool) {
+        let stored = match kept {
+            Kept::Options => self.options.line(&s.id).and_then(|t| line_value(s, &t)),
+            Kept::Run => self.run.get(&(id.to_owned(), s.id.clone())).cloned(),
+            Kept::Mod => match storage.setting_get(id, ver, s.scope, &s.id) {
                 Ok(Some(text)) => serde_json::from_str::<J>(&text).ok().filter(|v| setting::value_ok(s, v).is_ok()),
                 _ => None,
-            }
+            },
         };
         match stored {
             Some(v) => (v, true),
@@ -431,19 +455,19 @@ impl Settings {
     }
 
     /// The value this run: a system mod's setting switch when it is set to one of its values, else [`Self::value_of`].
-    fn run_value(&self, storage: &Storage, id: &str, ver: Version, s: &SettingSpec, options: bool) -> J {
+    fn run_value(&self, storage: &Storage, id: &str, ver: Version, s: &SettingSpec, kept: Kept) -> J {
         if let Some(sw) = (self.setting_switch)(id, &s.id) {
             if let Some(v) = line_value(s, &sw) {
                 return v;
             }
             host_sys::log::warn(&format!("mods: {id}: the switch for its setting {} is not one of its values: the setting's own", s.id));
         }
-        self.value_of(storage, id, ver, s, options).0
+        self.value_of(storage, id, ver, s, kept).0
     }
 
     /// A new value (`None` or `null`: the default again), checked and kept: whether it changed.
-    fn put(&mut self, storage: &mut Storage, id: &str, ver: Version, s: &SettingSpec, options: bool, json: Option<&J>, now: bool) -> ApiResult<bool> {
-        let before = setting::json_of(s, &self.value_of(storage, id, ver, s, options).0);
+    fn put(&mut self, storage: &mut Storage, id: &str, ver: Version, s: &SettingSpec, kept: Kept, json: Option<&J>, now: bool) -> ApiResult<bool> {
+        let before = setting::json_of(s, &self.value_of(storage, id, ver, s, kept).0);
         let v = match json.filter(|v| !v.is_null()) {
             None => None,
             Some(v) => {
@@ -451,10 +475,16 @@ impl Settings {
                 Some(v.clone())
             }
         };
-        if options {
+        if kept == Kept::Options {
             let v = v.unwrap_or_else(|| s.default.clone());
             self.options.set_line(&s.id, &options_text(s, &v));
             return Ok(setting::json_of(s, &v) != before);
+        }
+        if kept == Kept::Run {
+            let v = v.unwrap_or_else(|| s.default.clone());
+            let changed = setting::json_of(s, &v) != before;
+            self.run.insert((id.to_owned(), s.id.clone()), v);
+            return Ok(changed);
         }
         let text = v.as_ref().map(|v| setting::json_of(s, v));
         match storage.setting_put(id, ver, s.scope, &s.id, text.as_deref(), now) {
@@ -513,7 +543,7 @@ impl Settings {
     /// `settings.get`: a declared setting's value now, as JSON text.
     pub fn get(&self, _main: &MainThread, storage: &Storage, id: &str, m: &ModManifest, key: &str) -> ApiResult<String> {
         let (_, s) = m.setting(key).ok_or_else(|| unknown(key))?;
-        Ok(setting::json_of(s, &self.run_value(storage, id, m.version, s, false)))
+        Ok(setting::json_of(s, &self.run_value(storage, id, m.version, s, Kept::Mod)))
     }
 
     /// `settings.set`: a declared setting changed by the mod (`null`: its default); `settings.changed` at the next
@@ -521,7 +551,7 @@ impl Settings {
     pub fn set(&mut self, _main: &MainThread, storage: &mut Storage, id: &str, m: &ModManifest, key: &str, value: &J) -> ApiResult<()> {
         let (_, s) = m.setting(key).ok_or_else(|| unknown(key))?;
         let s = s.clone();
-        if self.put(storage, id, m.version, &s, false, Some(value), false)? {
+        if self.put(storage, id, m.version, &s, Kept::Mod, Some(value), false)? {
             self.queue(id, key, Source::Mod);
         }
         Ok(())
@@ -581,7 +611,7 @@ impl Settings {
     }
 
     fn row(&self, storage: &Storage, id: &str, ver: Version, s: SettingSpec, running: bool, save_open: bool) -> SettingRow {
-        let (v, stored) = self.value_of(storage, id, ver, &s, false);
+        let (v, stored) = self.value_of(storage, id, ver, &s, Kept::Mod);
         SettingRow {
             value: setting::json_of(&s, &v),
             is_default: !stored,
@@ -593,7 +623,7 @@ impl Settings {
     /// The host's Sound volume of a mod's sounds, as a gain (the Audio tab's curve: 50% is a quarter).
     #[must_use]
     pub fn sound_volume(&self, storage: &Storage, id: &str, ver: Version) -> f64 {
-        let percent = self.value_of(storage, id, ver, &sound_volume(), false).0.as_f64().unwrap_or(100.0).clamp(0.0, 100.0);
+        let percent = self.value_of(storage, id, ver, &sound_volume(), Kept::Mod).0.as_f64().unwrap_or(100.0).clamp(0.0, 100.0);
         (percent / 100.0) * (percent / 100.0)
     }
 
@@ -604,7 +634,7 @@ impl Settings {
         if s.kind != SettingType::Keybind {
             return Err(());
         }
-        let v = self.value_of(storage, id, m.version, &s, false).0;
+        let v = self.value_of(storage, id, m.version, &s, Kept::Mod).0;
         let part = |k: &str| v.get(k).and_then(J::as_str).map(str::to_owned);
         Ok(Some((part("key"), part("pad"))))
     }
@@ -620,15 +650,15 @@ impl Settings {
     pub fn native_get(&self, _main: &MainThread, storage: &Storage, id: &str, key: &str) -> ApiResult<SettingValue> {
         let (i, n) = self.native_spec(id, key).ok_or_else(|| unknown(key))?;
         let s = &n.specs[i];
-        Ok(from_json(s, &self.run_value(storage, id, n.ver, s, n.decls[i].store == Store::Options)))
+        Ok(from_json(s, &self.run_value(storage, id, n.ver, s, Kept::of(n.decls[i].store))))
     }
 
     /// A native mod's setting set by the mod itself.
     pub fn native_set(&mut self, _main: &MainThread, storage: &mut Storage, id: &str, key: &str, value: &SettingValue) -> ApiResult<()> {
         let (i, n) = self.native_spec(id, key).ok_or_else(|| unknown(key))?;
-        let (s, ver, options) = (n.specs[i].clone(), n.ver, n.decls[i].store == Store::Options);
-        if self.put(storage, id, ver, &s, options, Some(&to_json(value)), false)? {
-            if options {
+        let (s, ver, kept) = (n.specs[i].clone(), n.ver, Kept::of(n.decls[i].store));
+        if self.put(storage, id, ver, &s, kept, Some(&to_json(value)), false)? {
+            if kept == Kept::Options {
                 host_sys::options::changed();
             }
             self.queue(id, key, Source::Mod);
@@ -650,7 +680,7 @@ impl Settings {
     fn native_get_any(&self, storage: &Storage, id: &str, key: &str) -> ApiResult<SettingValue> {
         let (i, n) = self.native_spec(id, key).ok_or_else(|| unknown(key))?;
         let s = &n.specs[i];
-        Ok(from_json(s, &self.run_value(storage, id, n.ver, s, n.decls[i].store == Store::Options)))
+        Ok(from_json(s, &self.run_value(storage, id, n.ver, s, Kept::of(n.decls[i].store))))
     }
 
     /// The native mod's settings that changed since its last frame (its `setting_changed` calls).
@@ -675,8 +705,8 @@ impl Settings {
         let edits = std::mem::take(&mut *self.menu.shared.edits.lock().unwrap_or_else(std::sync::PoisonError::into_inner));
         for (id, key, v) in edits {
             let Some((i, n)) = self.native_spec(&id, &key) else { continue };
-            let (s, ver, options) = (n.specs[i].clone(), n.ver, n.decls[i].store == Store::Options);
-            match self.put(storage, &id, ver, &s, options, Some(&to_json(&v)), true) {
+            let (s, ver, kept) = (n.specs[i].clone(), n.ver, Kept::of(n.decls[i].store));
+            match self.put(storage, &id, ver, &s, kept, Some(&to_json(&v)), true) {
                 Ok(true) => {
                     self.queue(&id, &key, Source::Player);
                     self.menu_dirty = true;
@@ -733,7 +763,7 @@ impl Settings {
         let mut rows = Vec::new();
         for (id, n) in &self.native {
             for (d, s) in n.decls.iter().zip(&n.specs) {
-                let v = self.run_value(storage, id, n.ver, s, d.store == Store::Options);
+                let v = self.run_value(storage, id, n.ver, s, Kept::of(d.store));
                 let shown = d.shown_if.as_deref().is_none_or(|other| {
                     self.native_get_any(storage, id, other).map(|v| bool::of_value(&v)).unwrap_or(true)
                 });

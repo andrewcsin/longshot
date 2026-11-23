@@ -349,6 +349,9 @@ Each entry: what the C did, and why it was wrong. Behaviour players see is other
 33. **Cheat words were read with `strtoul`**, which took `0x12`, `+1234567` and `-1234567`. A word is eight hex digits.
 34. **A cheat file that could not be read, or was over 4 MiB, was skipped silently.** It is reported.
 35. **An int argument of i64::MIN overflowed the range check.** It is refused.
+36. **`romfs::stat` took a folder for a file of size 0** (the host answers 2 for a folder; the test was `!= 0`).
+37. **`romfs::list` took an empty folder for none and a missing one for an empty one** (the host answers a count, or
+    -1 for no folder).
 
 Further entries are added by the commit that fixes them.
 

@@ -157,7 +157,10 @@ static int index_romfs(const char *host_dir, const char *rel, int depth, int mod
         }
     }
     char pat[MAX_PATH];
-    snprintf(pat, sizeof pat, "%s\\*", host_dir);
+    if ((size_t)snprintf(pat, sizeof pat, "%s\\*", host_dir) >= sizeof pat) {
+        hos_log("mods: %s: its path is too long: left out", host_dir);
+        return 0;
+    }
     WIN32_FIND_DATAA fd;
     HANDLE f = FindFirstFileA(pat, &fd);
     if (f == INVALID_HANDLE_VALUE) return 0;
@@ -165,14 +168,18 @@ static int index_romfs(const char *host_dir, const char *rel, int depth, int mod
     do {
         if (!strcmp(fd.cFileName, ".") || !strcmp(fd.cFileName, "..")) continue;
         char host[MAX_PATH], key[MAX_PATH], sub_rel[MAX_PATH];
-        snprintf(host, sizeof host, "%s\\%s", host_dir, fd.cFileName);
+        /* (a path that does not fit is left out, said: a cut one would serve another file, or none) */
+        if ((size_t)snprintf(host, sizeof host, "%s\\%s", host_dir, fd.cFileName) >= sizeof host ||
+            (size_t)snprintf(sub_rel, sizeof sub_rel, "%s%s%s", rel, *rel ? "/" : "", fd.cFileName) >= sizeof sub_rel) {
+            hos_log("mods: %s\\%s: its path is too long: left out", host_dir, fd.cFileName);
+            continue;
+        }
         /* (longshot) a link to a folder is not followed (two links back up made the walk endless); links to files are
            (mod managers place files as links) */
         if ((fd.dwFileAttributes & FILE_ATTRIBUTE_REPARSE_POINT) && (fd.dwFileAttributes & FILE_ATTRIBUTE_DIRECTORY)) {
             hos_log("mods: %s is a link to a folder: left out", host);
             continue;
         }
-        snprintf(sub_rel, sizeof sub_rel, "%s%s%s", rel, *rel ? "/" : "", fd.cFileName);
         snprintf(key, sizeof key, "%s", sub_rel);
         lower_slash(key);
         const int is_dir = (fd.dwFileAttributes & FILE_ATTRIBUTE_DIRECTORY) != 0;

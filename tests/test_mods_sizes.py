@@ -78,6 +78,18 @@ int main(int argc, char **argv) {
     hos_mods_init(NULL);
     char out[1024];
     const char *table = "System/Resource/ResourceSizeTable.Product.111.Nin_Ounce_NVN2.rsizetable.zs";
+    if (!strcmp(mode, "long")) {   /* (a mod's file whose host path passes MAX_PATH: left out, never a cut path served) */
+        static char rel[8192], served[8192];
+        char rel_file[1100];
+        snprintf(rel_file, sizeof rel_file, "%s/long_rel.txt", argv[1]);
+        FILE *rf = fopen(rel_file, "rb");
+        CHECK(rf && fgets(rel, sizeof rel, rf));
+        fclose(rf);
+        CHECK(!hos_mods_romfs(rel, served, sizeof served));
+        CHECK(hos_mods_romfs("New/D.bgyml.zs", out, sizeof out));   /* (its short one is served) */
+        printf("PASS: a mod's file whose path is too long is left out\n");
+        return 0;
+    }
     if (!strcmp(mode, "none")) {
         CHECK(!hos_mods_romfs(table, out, sizeof out) && !hos_mods_romfs("Model/A.bfres.zs", out, sizeof out));
         char cache[1100];
@@ -251,6 +263,28 @@ int hos_texts_romfs(const char *key, const char *mod, char *out, size_t cap) { (
         bare = tmp / "bare"
         put(bare / "romfs" / TABLE, raw_frame(restbl({"Model/A.bfres": 1300})))
         run("none", bare)
+        long_game = tmp / "long"
+        put(long_game / "romfs" / TABLE, raw_frame(restbl({"Model/A.bfres": 1300})))
+        put(long_game / "mods/04-long/romfs/New/D.bgyml.zs", raw_frame(bytes(700)))
+        # (a RomFS path of 4,040 bytes, 19 folders and a file: it fits MAX_PATH (4096 here), and so does its last
+        # folder's listing, but not the file's host path with the game folder before it; made folder by folder, as no
+        # one path reaches it)
+        top = long_game / "mods/04-long/romfs"
+        if len(str(top)) < 60:
+            raise SystemExit("test_mods_sizes: the scratch folder's path is too short for the long path's case")
+        fd, parts = os.open(top, os.O_RDONLY), []
+        for _ in range(19):
+            os.mkdir("d" * 200, dir_fd=fd)
+            nxt = os.open("d" * 200, os.O_RDONLY, dir_fd=fd)
+            os.close(fd)
+            fd = nxt
+            parts.append("d" * 200)
+        leaf = "f" * 212 + ".bgyml.zs"
+        with os.fdopen(os.open(leaf, os.O_WRONLY | os.O_CREAT, 0o644, dir_fd=fd), "wb") as out:
+            out.write(raw_frame(bytes(700)))
+        os.close(fd)
+        (long_game / "long_rel.txt").write_text("/".join(parts + [leaf]), encoding="utf-8")
+        run("long", long_game)
 
 
 if __name__ == "__main__":

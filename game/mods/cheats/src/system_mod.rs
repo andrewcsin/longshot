@@ -1,36 +1,481 @@
-//! How the crate becomes the system mod `system/cheats` once the API's wiring is stable. Nothing here implements
-//! `api::Mod` yet: this is the plan, kept beside the code it plugs in.
+//! The system mod `system/cheats`: the crate's cheats and Debug rows on the game, through the native-only API
+//! (`api::services::native`).
 //!
-//! **The manifest.** Id `system/cheats`, name "Cheats", the rows of [`crate::settings::settings`], and the
-//! permissions (`game/modapi/schema/api.toml`):
+//! **Its manifest.** The rows of [`crate::settings::settings`] and the permissions `memory.read` and `memory.write`
+//! (the VM reads and writes the game's memory by address), `input.read` (opcode 8's buttons: the raw pad is read while
+//! a running mod holds it) and `storage` (the cheats' switches).
 //!
-//! - `memory.read` and `memory.write` (the unsafe tier): the VM reads and writes the game's memory by address;
-//! - `input.read`: opcode 8's buttons;
-//! - a way to read the other mods' `cheats/` folders, which no permission gives today (`longshot/files` is the mod's
-//!   own folder only, `mods.inspect` lists the mods but not their files). Either a system-only permission
-//!   (`mods.cheats`, as `mods.inspect` is `system = true`) or `files` growing a read of another mod's `cheats/`.
+//! **Behind the crate's traits:**
 //!
-//! **What it needs from the API**, behind this crate's traits:
-//!
-//! - [`crate::Memory`]: reads and writes made at once, in the VM's order, so a read sees the run's own writes (the
-//!   memory service queues writes to the frame's serial point and allows 64 writes and 256 KiB a frame, which one
-//!   loop of a cheat can pass); the bases of main and the heap, and the end of main's code (`memory.regions` lists
-//!   the modules' parts, but does not say which is main's code). The writes go through the journal like any memory
-//!   write, so turning the mod off puts back what the cheats changed (the C left it changed).
-//! - [`crate::Buttons`]: the controller's buttons as `HidNpadButton` bits, 0 while the menu is open
-//!   (`input.pad.state` gives named buttons).
-//! - [`crate::CheatSource`]: the mods that were on at the start, their `cheats/` folders' file names and bytes.
-//! - [`crate::SwitchStore`]: the cheats' switches, kept as the C kept them in `mods.json` (`"cheats"`), or in the
-//!   mod's global storage under the same keys (a move to say in the release notes).
-//! - The build id of the game's code, for [`crate::BuildId`].
-//! - The Mods tab's list of cheats (name, mod, kind, note, switch) and its switch, through `game/game.h` in place of
-//!   `cheat_info` and `cheat_set`.
+//! - [`crate::Memory`]: `memory_read_now` and `memory_write_now`, made at once and in the VM's order, so a read sees
+//!   the run's own writes; `memory_bases` for main's and the heap's bases and the end of main's code.
+//! - [`crate::Buttons`]: `pad_hid`, the controller as `HidNpadButton` bits; 0 while the Insert menu is open, as the C.
+//! - [`crate::CheatSource`]: `cheat_files`, the other mods' `cheats/*.txt`, when mods were on at the start
+//!   (`mods_on_at_start`: Safe start runs none). Each file is read here, at most 4 MiB.
+//! - [`crate::SwitchStore`]: the mod's global storage, a key a cheat (`"cheat_2b566ca1"`: `true` or `false`). The C kept
+//!   them in `mods.json` (`"cheats"`); they move, so a player's switches from before start off once (release notes).
+//! - [`crate::BuildId`]: `build_id`.
 //!
 //! **Its life.**
 //!
-//! - `start`: [`crate::Cheats::load`], then log [`crate::LoadReport::log_lines`].
-//! - `frame` (the acquire phase): [`crate::Cheats::frame`]. The C ran at each frame the game presented (`nn_vi.c`);
-//!   the acquire phase runs once a game frame, which is the same count.
-//! - `setting_changed`: the cheat rows' values are read by the game side (`oot`) through `Published` values, as
-//!   the hearts, flight, camera and speed features move there; this mod only declares them.
-//! - `stop`: nothing of its own; the journal undoes the writes and the rows.
+//! - `start`: the cheat rows put back to their defaults (they hold for the run: [`crate::settings::PER_RUN`]), the
+//!   rows applied to the game's Debug knobs (`oot::debug`), the cheats found and loaded, their log lines, the Mods
+//!   tab's list published ([`crate::tab`]).
+//! - `frame` (the acquire phase, once a game frame, as the C ran at each frame the game presented): the switches the
+//!   Mods tab asked for, then the cheats that are on, from the 60th frame.
+//! - `setting_changed`: the rows applied again.
+//! - `stop`: through the journal, the Debug knobs back to the game as shipped, the cheat action closed and the Mods
+//!   tab's list emptied.
+//!
+//! **What stopping does not undo: the cheats' writes.** As the C, a cheat's writes to the game's memory stay when the
+//! mod stops; the game's next write of that memory is its own. `memory_write_now` journals each write that changed
+//! something (the journal has no merge by address), so they wait in the journal for the Mods tab's undo like a script's
+//! memory writes.
+
+use std::borrow::Cow;
+use std::cell::RefCell;
+use std::io::Read as _;
+use std::ops::Range;
+use std::path::PathBuf;
+
+use api::journal::Live;
+use api::mods::{Enabled, Manifest, Mod, ModCx, ModError};
+use api::services::native::CheatFile;
+use api::services::{ModApi, ModStorage};
+use api::settings::{SettingDecl, SettingValue};
+use api::storage::Scope;
+
+use crate::cheats::{BuildId, CheatSource, Cheats, MAX_FILE_BYTES, SwitchStore};
+use crate::error::CheatError;
+use crate::memory::{Memory, Region, Unmapped};
+use crate::settings::{self, DEBUG_TOOLS, FREE_CAMERA, HEART_PROTECTION, MOVEMENT_SPEED, NO_CLIP_FLIGHT};
+use crate::{command, tab};
+
+/// The mod's id.
+pub const ID: &str = "system/cheats";
+
+const PERMISSIONS: &[&str] = &["memory.read", "memory.write", "input.read", "storage"];
+
+/// The renderer's option that is 1 while the Insert menu is open (`rx_option(1, 0)` in the C).
+const INSERT_MENU_OPTION: i32 = 1;
+
+/// The test runs' switch that turns the Debug tools on whatever the row says (`HOS_OOT_CHEATS=1`).
+pub const CHEATS_SWITCH: &str = "HOS_OOT_CHEATS";
+/// The test runs' switch for heart protection while the row was not touched (`HOS_OOT_PROTECT_HEARTS=1`).
+pub const HEARTS_SWITCH: &str = "HOS_OOT_PROTECT_HEARTS";
+
+/// The mod's manifest.
+#[must_use]
+pub fn manifest() -> Manifest {
+    Manifest {
+        id: Cow::Borrowed(ID),
+        name: Cow::Borrowed("Cheats"),
+        version: Cow::Borrowed("1.0.0"),
+        permissions: Cow::Borrowed(PERMISSIONS),
+        sites: Cow::Borrowed(&[]),
+        settings: Cow::Owned(settings::settings()),
+        enabled: Enabled::Always,
+        required: false,
+        legacy_switch: None,
+    }
+}
+
+/// The mod, for the compile-time list of native system mods.
+#[must_use]
+pub fn ctor() -> Box<dyn Mod> {
+    Box::new(CheatsMod::new())
+}
+
+// ---- the rows on the game's Debug knobs ----
+
+/// What the rows say, read once.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+pub struct Rows {
+    /// Debug tools (or the test runs' switch).
+    pub tools: bool,
+    /// Heart protection's row.
+    pub hearts: bool,
+    /// No-clip flight's row.
+    pub flight: bool,
+    /// Free camera's row.
+    pub camera: bool,
+    /// Movement speed's choice.
+    pub speed: i64,
+}
+
+/// The Debug knobs the rows give (the C's `menu_heart_protection`, `menu_player_flight`, `menu_free_camera`,
+/// `menu_link_speed`, `hos_oot_hearts_enabled`).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct Knobs {
+    /// Link takes no damage.
+    pub hearts: bool,
+    /// Flight may be on: off puts it away (the double-tap shortcut takes off and lands while it may).
+    pub flight_allowed: bool,
+    /// The free camera.
+    pub camera: bool,
+    /// Link's speed in percent.
+    pub speed: u16,
+    /// The cheat action is taken.
+    pub actions: bool,
+}
+
+impl Knobs {
+    /// The game as shipped: what the mod's stop leaves.
+    pub const OFF: Knobs = Knobs { hearts: false, flight_allowed: false, camera: false, speed: 100, actions: false };
+
+    /// The knobs of `rows`. Heart protection, until the player touched its row this run, is the test runs' switch
+    /// (`env_hearts`), as the C's -1 ("the menu has none") read it; once touched, the row while the tools are on.
+    #[must_use]
+    pub fn of(rows: Rows, hearts_touched: bool, env_hearts: bool) -> Self {
+        Knobs {
+            hearts: if hearts_touched { rows.tools && rows.hearts } else { env_hearts },
+            flight_allowed: rows.tools && rows.flight,
+            camera: rows.tools && rows.camera,
+            speed: if rows.tools { settings::speed_percent(rows.speed) } else { 100 },
+            actions: rows.tools,
+        }
+    }
+
+    /// Sets them in the game.
+    pub fn apply(self) {
+        oot::debug::set_heart_protection(self.hearts);
+        if !self.flight_allowed {
+            oot::debug::set_flight(false);
+        }
+        oot::debug::set_free_camera(self.camera);
+        oot::debug::set_speed_percent(i32::from(self.speed));
+        command::set_open(self.actions);
+    }
+}
+
+// ---- the API behind the crate's traits ----
+
+/// The game's memory through the API: read and written at once.
+struct ApiMemory<'r, 'a> {
+    api: RefCell<&'r mut ModApi<'a>>,
+    bases: Bases,
+}
+
+/// Main's base, the end of its code, the heap's base.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+struct Bases {
+    main: u64,
+    code_end: u64,
+    heap: u64,
+}
+
+impl Memory for ApiMemory<'_, '_> {
+    fn read(&self, address: u64, buf: &mut [u8]) -> Result<(), Unmapped> {
+        self.api.borrow_mut().memory_read_now(address, buf).map_err(|_| Unmapped)
+    }
+
+    fn write(&mut self, address: u64, bytes: &[u8]) -> Result<(), Unmapped> {
+        self.api.get_mut().memory_write_now(address, bytes).map_err(|_| Unmapped)
+    }
+
+    fn region_base(&self, region: Region) -> u64 {
+        match region {
+            Region::Main => self.bases.main,
+            Region::Heap => self.bases.heap,
+        }
+    }
+
+    fn main_code(&self) -> Range<u64> {
+        self.bases.main..self.bases.code_end
+    }
+}
+
+/// The other mods' cheat files, as the API listed them.
+struct Files {
+    files: Vec<CheatFile>,
+}
+
+impl Files {
+    fn path(&self, mod_folder: &str, file: &str) -> Option<&PathBuf> {
+        self.files
+            .iter()
+            .find(|f| f.owner == mod_folder && f.path.file_name().is_some_and(|n| n.to_string_lossy() == file))
+            .map(|f| &f.path)
+    }
+}
+
+impl CheatSource for Files {
+    fn mods(&self) -> Vec<String> {
+        let mut out: Vec<String> = Vec::new();
+        for f in &self.files {
+            if !out.contains(&f.owner) {
+                out.push(f.owner.clone());
+            }
+        }
+        out
+    }
+
+    fn cheat_files(&self, mod_folder: &str) -> Option<Vec<String>> {
+        let names: Vec<String> = self
+            .files
+            .iter()
+            .filter(|f| f.owner == mod_folder)
+            .filter_map(|f| f.path.file_name().map(|n| n.to_string_lossy().into_owned()))
+            .collect();
+        (!names.is_empty()).then_some(names)
+    }
+
+    fn read(&self, mod_folder: &str, file: &str) -> Result<Vec<u8>, CheatError> {
+        let failed =
+            |why: String| CheatError::Read { mod_folder: mod_folder.to_owned(), file: file.to_owned(), why };
+        let path = self.path(mod_folder, file).ok_or_else(|| failed("it is no longer listed".into()))?;
+        let f = std::fs::File::open(path).map_err(|e| failed(e.to_string()))?;
+        let size = f.metadata().map_err(|e| failed(e.to_string()))?.len();
+        if size > MAX_FILE_BYTES as u64 {
+            return Err(CheatError::TooLarge {
+                mod_folder: mod_folder.to_owned(),
+                file: file.to_owned(),
+                size: usize::try_from(size).unwrap_or(usize::MAX),
+            });
+        }
+        let mut bytes = Vec::new();
+        // (at most one byte more than a file may be: one that grew since is refused by the load)
+        f.take(MAX_FILE_BYTES as u64 + 1).read_to_end(&mut bytes).map_err(|e| failed(e.to_string()))?;
+        Ok(bytes)
+    }
+}
+
+/// The cheats' switches in the mod's global storage.
+struct StoredSwitches<'s> {
+    storage: ModStorage<'s>,
+}
+
+impl SwitchStore for StoredSwitches<'_> {
+    fn get(&self, key: &str) -> Option<bool> {
+        let kept = self.storage.get(key).ok()??;
+        match &*kept {
+            "true" => Some(true),
+            "false" => Some(false),
+            _ => None,
+        }
+    }
+
+    fn set(&mut self, key: &str, on: bool) {
+        if let Err(e) = self.storage.set(key, if on { "true" } else { "false" }) {
+            host_sys::log::warn(&format!("cheats: the switch {key} could not be kept: {e}"));
+        }
+    }
+}
+
+/// Whether the Insert menu is open now.
+fn insert_menu_open() -> bool {
+    host_sys::options::renderer(INSERT_MENU_OPTION, 0) != 0
+}
+
+// ---- the mod ----
+
+/// The Cheats mod.
+pub struct CheatsMod {
+    manifest: Manifest,
+    cheats: Option<(Cheats, Bases)>,
+    /// Heart protection's row was set this run (by the player, a movie, the bridge).
+    hearts_touched: bool,
+    /// The start's own reset of heart protection's row: its change is not the player's.
+    hearts_reset: bool,
+    env_tools: bool,
+    env_hearts: bool,
+}
+
+impl CheatsMod {
+    fn new() -> Self {
+        CheatsMod {
+            manifest: manifest(),
+            cheats: None,
+            hearts_touched: false,
+            hearts_reset: false,
+            env_tools: false,
+            env_hearts: false,
+        }
+    }
+
+    fn rows(&self, cx: &mut ModCx<'_>) -> Rows {
+        let s = cx.settings();
+        Rows {
+            tools: self.env_tools || s.get_bool(DEBUG_TOOLS).unwrap_or(false),
+            hearts: s.get_bool(HEART_PROTECTION).unwrap_or(false),
+            flight: s.get_bool(NO_CLIP_FLIGHT).unwrap_or(false),
+            camera: s.get_bool(FREE_CAMERA).unwrap_or(false),
+            speed: match s.get(MOVEMENT_SPEED) {
+                Ok(SettingValue::Int(i)) => i,
+                _ => 0,
+            },
+        }
+    }
+
+    fn apply(&self, cx: &mut ModCx<'_>) {
+        Knobs::of(self.rows(cx), self.hearts_touched, self.env_hearts).apply();
+    }
+
+    /// The cheat rows back to their defaults: they hold for the run.
+    fn reset_rows(&mut self, cx: &mut ModCx<'_>) {
+        let decls: Vec<SettingDecl> = settings::settings().into_iter().filter(|d| settings::per_run(&d.key)).collect();
+        for d in decls {
+            let mut s = cx.settings();
+            if s.get(&d.key).is_ok_and(|v| v != d.default) {
+                if let Err(e) = s.set(&d.key, &d.default) {
+                    host_sys::log::warn(&format!("cheats: the row {} could not be put back: {e}", d.key));
+                } else if d.key == HEART_PROTECTION {
+                    self.hearts_reset = true;
+                }
+            }
+        }
+    }
+
+    /// The cheats of the mods that were on at the start.
+    fn load(cx: &mut ModCx<'_>) -> Result<Option<(Cheats, Bases)>, ModError> {
+        if !cx.api.mods_on_at_start() {
+            return Ok(None);
+        }
+        let files = Files { files: cx.api.cheat_files()? };
+        if files.files.is_empty() {
+            return Ok(None);
+        }
+        let build = match BuildId::from_hex(&cx.api.build_id()) {
+            Ok(b) => b,
+            Err(e) => {
+                host_sys::log::warn(&format!("cheats: {e}: no cheats are read"));
+                return Ok(None);
+            }
+        };
+        let bases = match cx.api.memory_bases() {
+            Ok((main, code_end, heap)) => Bases { main, code_end, heap },
+            Err(e) => {
+                host_sys::log::warn(&format!("cheats: the game's memory cannot be reached ({e}): no cheats run"));
+                return Ok(None);
+            }
+        };
+        let switches = StoredSwitches { storage: cx.storage(Scope::Global)? };
+        let (cheats, report) = Cheats::load(&files, &build, bases.code_end.saturating_sub(bases.main), &switches);
+        for line in report.log_lines(&cheats).to_string().lines() {
+            host_sys::log::info(line);
+        }
+        Ok(Some((cheats, bases)))
+    }
+
+    /// The switches the Mods tab asked for since the last frame.
+    fn switch_asked(&mut self, cx: &mut ModCx<'_>) {
+        let asked = tab::take_asked();
+        let Some((cheats, _)) = self.cheats.as_mut() else { return };
+        if asked.is_empty() {
+            return;
+        }
+        let mut switches = match cx.storage(Scope::Global) {
+            Ok(storage) => StoredSwitches { storage },
+            Err(e) => {
+                host_sys::log::warn(&format!("cheats: the switches cannot be kept ({e})"));
+                return;
+            }
+        };
+        for (i, on) in asked {
+            let Some(key) = cheats.cheats().get(i).map(|c| c.key().as_str().to_owned()) else { continue };
+            match cheats.set(&key, on, &mut switches) {
+                Ok(c) => host_sys::log::info(&format!(
+                    "cheats: {}/{} {}",
+                    c.mod_folder(),
+                    c.name(),
+                    if on { "on" } else { "off" }
+                )),
+                Err(e) => host_sys::log::info(&format!("cheats: {e}")),
+            }
+        }
+        tab::publish(cheats);
+    }
+}
+
+impl Mod for CheatsMod {
+    fn manifest(&self) -> &Manifest {
+        &self.manifest
+    }
+
+    fn start(&mut self, cx: &mut ModCx<'_>) -> Result<(), ModError> {
+        self.env_tools = oot::sysmods::switch_on_or(CHEATS_SWITCH, false);
+        self.env_hearts = oot::sysmods::switch_on_or(HEARTS_SWITCH, false);
+        self.hearts_touched = false;
+        self.reset_rows(cx);
+        // (the knobs, the action and the list back to the game as shipped whenever the mod stops, a fault included)
+        cx.journal().live(Live {
+            what: "the Debug tools' knobs and the cheats' list".into(),
+            undo: Box::new(|_, _| {
+                Knobs::OFF.apply();
+                tab::clear();
+            }),
+        });
+        self.apply(cx);
+        self.cheats = Self::load(cx)?;
+        if let Some((cheats, _)) = &self.cheats {
+            tab::publish(cheats);
+        }
+        Ok(())
+    }
+
+    fn frame(&mut self, cx: &mut ModCx<'_>) {
+        self.switch_asked(cx);
+        let Some((cheats, bases)) = self.cheats.as_mut() else { return };
+        if !cheats.any_on() {
+            return;
+        }
+        let held: u64 = if insert_menu_open() { 0 } else { cx.api.pad_hid().ok().flatten().unwrap_or(0) };
+        let mut mem = ApiMemory { api: RefCell::new(&mut cx.api), bases: *bases };
+        // (how each run ended is not logged: a cheat whose pointer is not there yet ends every frame until it is)
+        let _ = cheats.frame(&mut mem, &held);
+    }
+
+    fn setting_changed(&mut self, cx: &mut ModCx<'_>, key: &str) {
+        if key == HEART_PROTECTION {
+            if self.hearts_reset {
+                self.hearts_reset = false;
+            } else {
+                self.hearts_touched = true;
+            }
+        }
+        self.apply(cx);
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    const ON: Rows = Rows { tools: true, hearts: true, flight: true, camera: true, speed: 3 };
+
+    #[test]
+    fn the_knobs_need_the_tools() {
+        let k = Knobs::of(ON, true, false);
+        assert_eq!(k, Knobs { hearts: true, flight_allowed: true, camera: true, speed: 200, actions: true });
+        let off = Knobs::of(Rows { tools: false, ..ON }, true, false);
+        assert_eq!(off, Knobs::OFF, "the tools off put everything away");
+    }
+
+    #[test]
+    fn heart_protection_follows_the_switch_until_touched() {
+        let rows = Rows { tools: false, hearts: false, ..Rows::default() };
+        assert!(Knobs::of(rows, false, true).hearts, "the test runs' switch, the row never touched");
+        assert!(!Knobs::of(rows, true, true).hearts, "once touched, the row (with the tools)");
+        assert!(!Knobs::of(Rows { tools: true, ..rows }, false, false).hearts);
+    }
+
+    #[test]
+    fn the_manifest() {
+        let m = manifest();
+        assert_eq!(m.id, ID);
+        for p in ["memory.read", "memory.write", "input.read", "storage"] {
+            assert!(m.permissions.contains(&p), "{p}");
+        }
+        assert_eq!(m.settings.first().map(|s| s.key.as_ref()), Some(DEBUG_TOOLS));
+    }
+
+    #[test]
+    fn files_are_grouped_by_their_mod() {
+        let f = |owner: &str, name: &str| CheatFile { owner: owner.into(), path: PathBuf::from(format!("/m/{owner}/cheats/{name}")) };
+        let files = Files { files: vec![f("A", "x.txt"), f("A", "y.txt"), f("B", "x.txt")] };
+        assert_eq!(files.mods(), ["A", "B"]);
+        assert_eq!(files.cheat_files("A"), Some(vec!["x.txt".to_owned(), "y.txt".to_owned()]));
+        assert_eq!(files.cheat_files("C"), None);
+        assert_eq!(files.read("C", "x.txt").map_err(|e| e.code()), Err("cheats.read"));
+    }
+}

@@ -13,6 +13,8 @@ name = "sysmod_cheats"
 [dependencies]
 api.workspace = true
 oot.workspace = true
+# (the log and the Insert menu's option: no API reaches them for a native mod yet)
+host-sys.workspace = true
 thiserror.workspace = true
 
 [dev-dependencies]

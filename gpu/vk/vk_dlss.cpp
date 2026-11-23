@@ -35,6 +35,7 @@
 #include <winver.h>
 #else
 #include <fcntl.h>   // (wide: a folder's descriptor for NGX)
+#include <dlfcn.h>   // (optional Linux DLSS-G companion's NGX-only device callback)
 #endif
 
 #include "dlss_checks.h"
@@ -825,6 +826,10 @@ bool runtime_there(const std::vector<fs::path>& dirs, bool* loadable) {
     return there;
 }
 
+#ifndef _WIN32
+PFN_vkGetDeviceProcAddr companion_device_proc = nullptr;
+#endif
+
 /// NGX on this device, once: false when DLSS cannot run here (the reason logged)
 bool ngx_init_locked() {
     State& s = st();
@@ -865,9 +870,13 @@ bool ngx_init_locked() {
     // (for the menu: the runtime is looked for when DLSS does not run. The GPU is the reason only where NGX says the system
     // does not support it: an RTX 3080 whose NGX answered 0xbad00002 (a platform error) was told it needs an RTX GPU)
     bool loadable = false;
+    PFN_vkGetDeviceProcAddr ngx_device_proc = vkGetDeviceProcAddr;
+#ifndef _WIN32
+    if (companion_device_proc) ngx_device_proc = companion_device_proc;
+#endif
     NVSDK_NGX_Result r = NVSDK_NGX_VULKAN_Init_with_ProjectID(kProjectId, NVSDK_NGX_ENGINE_TYPE_CUSTOM,
                                                               "1.0", wdata.c_str(), dev.instance, dev.physical, dev.device,
-                                                              instance_proc(), vkGetDeviceProcAddr, &info);
+                                                              instance_proc(), ngx_device_proc, &info);
     if (NVSDK_NGX_FAILED(r)) {
         const bool runtime = runtime_there(dirs, &loadable);
         g_why = r == NVSDK_NGX_Result_FAIL_FeatureNotSupported ? DLSS_NEEDS_RTX
@@ -1796,6 +1805,17 @@ void dlss_instance_extensions(std::vector<const char*>& want, const std::vector<
 }
 
 void dlss_device_extensions(std::vector<const char*>& want, const std::vector<VkExtensionProperties>& all) {
+#ifndef _WIN32
+    // The following DLSS-G extension query can load the provider before NGX initialization.
+    if (const char* unlock = std::getenv("LONGSHOT_DLSSG_UNLOCK"); unlock && !std::strcmp(unlock, "1")) {
+        using SelectGpu = PFN_vkGetDeviceProcAddr (*)(uint32_t, uint32_t, const char*);
+        auto select_gpu = reinterpret_cast<SelectGpu>(dlsym(RTLD_DEFAULT, "longshot_dlssg_select_gpu"));
+        if (select_gpu) {
+            const auto& p = dev.props;
+            companion_device_proc = select_gpu(p.vendorID, p.deviceID, p.deviceName);
+        } else logf("vk: DLSS Frame Gen: Linux companion callback was not loaded");
+    }
+#endif
     // (NGX's: VK_NVX_binary_import and VK_NVX_image_view_handle, with push descriptors and buffer device addresses,
     // which the replay enables already: core 1.2's bufferDeviceAddress stands for VK_EXT_buffer_device_address. The NVX ones
     // are on whenever the device has them, so the Insert menu's row needs no restart)

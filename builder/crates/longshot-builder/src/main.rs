@@ -64,6 +64,7 @@ const USAGE: &str =
                             arguments in a version folder, it plays)
        longshot-builder build --profile <id | dir> [--builds-dir <dir>] [--game <file.nup | dump folder>] [--upscaler dlss,fsr4,xess|none]
                             [--language <code>] [--accept-licenses nvidia,amd,intel] [--prepare-shaders on|off]
+                            [--experimental-linux-dlssg-mfg | --no-experimental-linux-dlssg-mfg]
                             [--streamline on|off] [--compile-shaders most|all] [--jobs N]
                             (the settings given written into the profile's profile.json, then its game folder made
                             current: built, built again, its shaders prepared, or nothing when it is)
@@ -107,6 +108,7 @@ const DEV_USAGE: &str =
                             [--store <dir>] [--root <tools>] [--jobs N] [--language <code>] [--upscaler ..]
                             [--compile-shaders most|all] [--no-prepare-shaders] [--log <file>]
                             [--accept-licenses ..] [--guest-profile <file> | generate]
+                            [--experimental-linux-dlssg-mfg | --no-experimental-linux-dlssg-mfg]
                             (a game folder for no profile, as a developer's tools make one)
        longshot-builder dev runtime <dir> --game <file.nup | dump folder> [--base <game folder>] [dev build's flags]
                             (dev build --out <dir>, its files that are the base's hard links of them, its shader
@@ -156,6 +158,7 @@ struct Args {
     output: Option<output::Output>,
     language: Option<String>,
     upscalers: Option<Vec<Upscaler>>,
+    dlss_mfg: Option<bool>,
     compile_shaders: Option<CompileShaders>,
     /// `dev build --no-prepare-shaders`.
     no_prepare: bool,
@@ -285,6 +288,8 @@ fn parse(args: &[String], dev: bool) -> std::result::Result<Args, Usage> {
             "--prepare-only" if dev && cmd == "runtime" => a.prepare_only = true,
             "--prepare-shaders" if !dev && building => a.prepare_shaders = Some(on_off(value()?)?),
             "--streamline" if !dev && building => a.streamline = Some(on_off(value()?)?),
+            "--experimental-linux-dlssg-mfg" if building => a.dlss_mfg = Some(true),
+            "--no-experimental-linux-dlssg-mfg" if building => a.dlss_mfg = Some(false),
             "--accept-licenses" if building => {
                 let more = build_driver::runtimes::Vendor::parse_list(&value()?).map_err(player)?;
                 let all = a.licenses.get_or_insert_with(Vec::new);
@@ -518,6 +523,7 @@ fn dev_build_options(a: &Args) -> Result<BuildOptions> {
     }
     o.language = a.language.clone();
     o.upscalers = a.upscalers.clone().unwrap_or_default();
+    o.dlss_mfg = a.dlss_mfg.unwrap_or(false);
     o.licenses = a.licenses.clone().unwrap_or_default();
     (o.work, o.store, o.root, o.jobs, o.log) = (a.work.clone(), a.store.clone(), a.root.clone(), a.jobs, a.log.clone());
     o.compile_shaders = a.compile_shaders;
@@ -595,6 +601,10 @@ fn build_cmd(a: &Args, exe: &Path, release: Option<&str>, builder: &str) -> Exit
         Ok(held) => held,
         Err(status) => return ExitCode::from(u8::try_from(status).unwrap_or(1)),
     };
+    let mfg_change = a.dlss_mfg.is_some_and(|enabled| {
+        let folder = build_driver::play::game_folder(&version, build_driver::play::mods_stamp(&dir).as_deref());
+        build_driver::mfg::needs_change(&layout::game_folder(&folder), enabled)
+    });
     let mut checked = |stale: Option<RebuildReason>, took: std::time::Duration| {
         let said = stale.map_or("current", |s| s.why());
         r.log(format!("fast check: {said} ({:.1} ms)", took.as_secs_f64() * 1000.0));
@@ -602,6 +612,7 @@ fn build_cmd(a: &Args, exe: &Path, release: Option<&str>, builder: &str) -> Exit
     let mut build = |o: &BuildOptions, why: RebuildReason| {
         let mut o = o.clone();
         (o.jobs, o.compile_shaders) = (a.jobs, a.compile_shaders);
+        o.dlss_mfg = a.dlss_mfg.unwrap_or(o.dlss_mfg);
         let kind =
             if why == RebuildReason::NotBuilt { crash::build_report::FIRST_BUILD } else { crash::build_report::UPDATE };
         after::build_began(&o, kind);
@@ -609,7 +620,12 @@ fn build_cmd(a: &Args, exe: &Path, release: Option<&str>, builder: &str) -> Exit
         after::build_ended(&done, release, builder);
         done
     };
-    let done = build_driver::play::ensure_built(&version, &dir, &p, builder, None, &env, &mut checked, &mut build);
+    let force = mfg_change.then(|| {
+        build_driver::play::check(&version, &dir, &p, builder, env)
+            .filter(|reason| *reason != RebuildReason::Shaders)
+            .unwrap_or(RebuildReason::Profile)
+    });
+    let done = build_driver::play::ensure_built(&version, &dir, &p, builder, force, &env, &mut checked, &mut build);
     after::wait_sent();
     match done {
         Ok(Some(_)) => ExitCode::SUCCESS,
@@ -1718,6 +1734,16 @@ mod tests {
             assert_eq!(e.code(), "disk_full", "{code}");
         }
         assert_eq!(drive_error(Error::io("/g/x", std::io::Error::from_raw_os_error(2))).code(), "io");
+    }
+
+    #[test]
+    fn mfg_flags_apply_only_to_builds() {
+        assert_eq!(
+            args("dev build --game g.nup --out o --experimental-linux-dlssg-mfg").ok().unwrap().dlss_mfg,
+            Some(true)
+        );
+        assert_eq!(args("build --profile p --no-experimental-linux-dlssg-mfg").ok().unwrap().dlss_mfg, Some(false));
+        assert!(args("dev compile --work w --experimental-linux-dlssg-mfg").is_err());
     }
 
     #[test]

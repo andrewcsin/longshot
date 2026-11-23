@@ -15,7 +15,7 @@ use crate::options::{BuildOptions, CompileShaders, GameSource, Upscaler};
 use crate::stages::{self, LiftAsk, Stages};
 use crate::times::{self, BuildTime};
 use crate::tools::ToolVars;
-use crate::{env, runtimes, shaders};
+use crate::{env, mfg, runtimes, shaders};
 use build_compile::{Failure, Outcome, Stopped};
 use build_core::report::{Event, Format, Reporter, Stage};
 use build_core::{Error, IoContext, Result, fsx};
@@ -491,6 +491,14 @@ pub fn build(o: &BuildOptions, p: &Places, st: &Stages, r: &Reporter) -> Result<
     // player's Play must not stop on it)
     let mut o = o.clone();
     let o = &mut o;
+    if o.dlss_mfg {
+        if env_settings.windows {
+            return Err(Error::player("mfg_linux_only", "Experimental DLSS MFG supports Linux builds only."));
+        }
+        if !o.upscalers.contains(&Upscaler::Dlss) {
+            o.upscalers.push(Upscaler::Dlss);
+        }
+    }
     if o.update {
         let (windows, own) = (env_settings.windows, env_settings.ngx_sdk.is_some());
         let dropped: Vec<Upscaler> = o
@@ -515,6 +523,9 @@ pub fn build(o: &BuildOptions, p: &Places, st: &Stages, r: &Reporter) -> Result<
             );
         }
         o.upscalers.retain(|u| !dropped.contains(u));
+        if dropped.contains(&Upscaler::Dlss) {
+            o.dlss_mfg = false;
+        }
     }
     let o = &*o;
     let needed = runtimes::vendors(&o.upscalers, env_settings.windows, env_settings.ngx_sdk.is_some());
@@ -705,6 +716,11 @@ pub fn build(o: &BuildOptions, p: &Places, st: &Stages, r: &Reporter) -> Result<
     r.stage(Stage::Finish, "Putting the game folder together");
     let (mut files, exe) = finished_files(p, &compiled, windows)?;
     files.extend(fetched.files.iter().cloned());
+    if o.dlss_mfg {
+        let (lib, mark) = mfg::compile(&p.root, &p.work.build, &compile_opts.settings, r)?;
+        files.push((lib, p.out.join(mfg::LIBRARY)));
+        files.push((mark, p.out.join(mfg::MARK)));
+    }
     // (the assets, made beside the compile into the work folder's finish/: in with the rest, and those made no more
     // (a language no longer reworded) taken out; an older build's SDK tools (sdk/tools/) taken out too)
     let finish = p.work.finish();
@@ -735,6 +751,9 @@ pub fn build(o: &BuildOptions, p: &Places, st: &Stages, r: &Reporter) -> Result<
     if !runtimes::streamline_stays(fetched.streamline) {
         remove.extend(runtimes::streamline_files(&p.out));
     }
+    if !o.dlss_mfg {
+        remove.extend([mfg::MARK, mfg::LIBRARY].map(|name| p.out.join(name)));
+    }
     // Only the manifest can authorize removing a loose file from a previous build.
     for (_, dst) in &files {
         if let Ok(rel) = dst.strip_prefix(p.out.join("data")) {
@@ -751,6 +770,12 @@ pub fn build(o: &BuildOptions, p: &Places, st: &Stages, r: &Reporter) -> Result<
         std::fs::create_dir_all(&dir).at(&dir)?;
     }
     let n = folder::install(&p.out, &files, &fetched.pins, &remove, base)?;
+    if !o.dlss_mfg {
+        // Older Python builds did not record these files as installed.
+        for name in [mfg::MARK, mfg::LIBRARY] {
+            fsx::remove_file(&p.out.join(name))?;
+        }
+    }
     // (the swap went in: what the game folder has of the builder's that this build is not, out now, never before)
     let gone = folder::after_swap(&p.out, &romfs.remove, romfs.romfs_dir);
     if !gone.is_empty() {
@@ -898,6 +923,7 @@ pub fn build(o: &BuildOptions, p: &Places, st: &Stages, r: &Reporter) -> Result<
         r.log(format!("the note of what the builder put in the game folder could not be written ({why})"));
     }
     let mut record = Record::new(&release, &o.game, &o.upscalers);
+    record.dlss_mfg = o.dlss_mfg;
     record.stamp = o.stamp.clone();
     record.features = folder::features(&features);
     // (the mods whose code is in this build, as the game will compare them at its start)
@@ -1003,6 +1029,7 @@ pub fn update_options(out: &Path) -> Result<BuildOptions> {
     let rec = Record::read(&out)?;
     let mut o = BuildOptions::new(rec.game, &out);
     o.upscalers = rec.upscalers;
+    o.dlss_mfg = rec.dlss_mfg || out.join(mfg::MARK).is_file();
     o.update = true;
     Ok(o)
 }
@@ -1268,6 +1295,35 @@ echo '@@done shaders'
         assert_eq!((s.ngx_sdk, s.sl_sdk), (None, None));
         let mut s = build_compile::Settings::from_lookup(vars(false));
         assert!(matches!(asked_sdks(&mut s, &[Upscaler::Dlss]), Err(Error::Player { code: "dlss_sdk_missing", .. })));
+    }
+
+    #[test]
+    fn update_keeps_mfg_from_a_record_or_legacy_marker() {
+        let d = std::env::temp_dir().join(format!(
+            "longshot-mfg-update-{}-{}",
+            std::process::id(),
+            std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).unwrap().as_nanos()
+        ));
+        std::fs::create_dir_all(&d).unwrap();
+        let game = crate::GameSource::Nup(d.join("game.nup"));
+        let mut record = Record::new("test", &game, &[Upscaler::Dlss]);
+        record.dlss_mfg = true;
+        record.write(&d).unwrap();
+        assert!(update_options(&d).unwrap().dlss_mfg);
+        assert!(mfg::needs_change(&d, true));
+        std::fs::write(d.join(mfg::MARK), []).unwrap();
+        std::fs::write(d.join(mfg::LIBRARY), []).unwrap();
+        assert!(!mfg::needs_change(&d, true));
+        assert!(mfg::needs_change(&d, false));
+        record.dlss_mfg = false;
+        record.write(&d).unwrap();
+        assert!(update_options(&d).unwrap().dlss_mfg);
+        std::fs::remove_file(d.join(mfg::MARK)).unwrap();
+        assert!(!update_options(&d).unwrap().dlss_mfg);
+        assert!(mfg::needs_change(&d, false));
+        std::fs::remove_file(d.join(mfg::LIBRARY)).unwrap();
+        assert!(!mfg::needs_change(&d, false));
+        std::fs::remove_dir_all(d).unwrap();
     }
 
     #[test]

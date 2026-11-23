@@ -280,6 +280,7 @@ fn run_once(
     let mut cmd = build_core::child::command(exe);
     cmd.args(["--prepare-shaders", "--compile-shaders", level.name()]).args(extra).current_dir(folder);
     game_env(&mut cmd);
+    crate::mfg::configure_launch(&mut cmd);
     if let Some(profile) = profile {
         cmd.env(crate::play::PROFILE_VAR, profile);
     }

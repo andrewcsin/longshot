@@ -62,8 +62,12 @@ NVSDK_NGX_Result start_answer, caps_answer;
 int available, needs_driver_now;
 unsigned init_answer;
 NVSDK_NGX_Parameter block_of_ngx;
+void* device_proc_seen;
 NVSDK_NGX_Result NVSDK_NGX_VULKAN_Init_with_ProjectID(const char*, int, const char*, const wchar_t*, void*, void*, void*,
-                                                      void*, void*, NVSDK_NGX_FeatureCommonInfo*) { return start_answer; }
+                                                      void*, void* device_proc, NVSDK_NGX_FeatureCommonInfo*) {
+    device_proc_seen = device_proc;
+    return start_answer;
+}
 NVSDK_NGX_Result NVSDK_NGX_VULKAN_GetCapabilityParameters(NVSDK_NGX_Parameter** p) { return *p = &block_of_ngx, caps_answer; }
 NVSDK_NGX_Result NVSDK_NGX_VULKAN_AllocateParameters(NVSDK_NGX_Parameter** p) {
     return *p = &block_of_ngx, NVSDK_NGX_Result_Success;
@@ -78,7 +82,11 @@ State the_state;
 State& st() { return the_state; }
 struct { void *instance = nullptr, *physical = nullptr, *device = nullptr; } dev;
 void* instance_proc() { return nullptr; }
-void* vkGetDeviceProcAddr = nullptr;
+using PFN_vkGetDeviceProcAddr = void*;
+PFN_vkGetDeviceProcAddr vkGetDeviceProcAddr = &available;
+#ifndef _WIN32
+PFN_vkGetDeviceProcAddr companion_device_proc = nullptr;
+#endif
 void ngx_log() {}
 // (NGX's own lines, kept for the log of a start that failed: what ngx_init_locked sets and calls of them)
 std::mutex g_ngx_log_mu;
@@ -159,6 +167,13 @@ int main(int, char** argv) {
         need("not available: an older driver", line(), driver);
         needs_driver_now = 0, available = 1;
         need("DLSS runs", line(), "");
+        if (device_proc_seen != vkGetDeviceProcAddr) printf("FAIL: NGX did not receive the Vulkan callback\n"), bad++;
+#ifndef _WIN32
+        companion_device_proc = &needs_driver_now;
+        need("DLSS runs with the companion", line(), "");
+        if (device_proc_seen != companion_device_proc) printf("FAIL: NGX did not receive the companion callback\n"), bad++;
+        companion_device_proc = nullptr;
+#endif
     }
     // (a name that only starts as the runtime's, or a folder of its name, is not the runtime; a version after it is, on Linux)
     const auto only = [&](const std::string& name, bool folder) {

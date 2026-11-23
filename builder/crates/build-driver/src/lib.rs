@@ -29,6 +29,7 @@ pub mod game_ops;
 pub mod hle;
 pub mod layout;
 pub mod log;
+pub mod mfg;
 pub mod modhook;
 pub mod mods_watch;
 pub mod modsites;

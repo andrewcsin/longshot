@@ -719,6 +719,7 @@ pub(crate) fn open_channel(
     // control bridge's endpoint is read; the game reads no file of switches itself. Its notes on the builder's stderr,
     // which play's tee copies into the game's log)
     build_core::game_env::apply_said(cmd);
+    build_driver::mfg::configure_launch(cmd);
     let output = crate::output::chosen();
     let cfg = build_driver::channel::Config {
         profile: profile.to_path_buf(),

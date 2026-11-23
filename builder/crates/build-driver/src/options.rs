@@ -239,6 +239,8 @@ pub struct BuildOptions {
     pub language: Option<String>,
     /// The upscalers built in.
     pub upscalers: Vec<Upscaler>,
+    /// Stage the experimental Linux DLSS-G companion.
+    pub dlss_mfg: bool,
     /// The vendors whose licenses the player accepted (`--accept-licenses`): their files may be downloaded
     /// (crate::runtimes).
     pub licenses: Vec<crate::runtimes::Vendor>,
@@ -284,6 +286,7 @@ impl BuildOptions {
             jobs: None,
             language: None,
             upscalers: Vec::new(),
+            dlss_mfg: false,
             licenses: Vec::new(),
             streamline: false,
             compile_shaders: None,

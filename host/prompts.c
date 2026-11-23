@@ -571,7 +571,16 @@ static int run_cmp(const void *a, const void *b) {
 }
 
 static void add_run(Run **runs, size_t *nruns, size_t *cap, uint32_t off, uint32_t len, const uint8_t *data) {
-    if (*nruns == *cap) *runs = (Run *)realloc(*runs, (*cap *= 2) * sizeof **runs);
+    if (*nruns == *cap) {   /* (no memory for more: the run is left out, said once) */
+        const size_t more = *cap ? *cap * 2 : 64;
+        Run *grown = (Run *)realloc(*runs, more * sizeof **runs);
+        if (!grown) {
+            static int said;
+            if (!said++) hos_log("prompts: no memory for the textures' runs: some icons stay the game's");
+            return;
+        }
+        *runs = grown, *cap = more;
+    }
     (*runs)[*nruns] = (Run){off, len, (uint32_t)*nruns, data};
     (*nruns)++;
 }

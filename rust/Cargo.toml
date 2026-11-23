@@ -1,9 +1,10 @@
-# The lifter: the game's AArch64 code to LLVM IR (lifter/README.md). A workspace of its own, apart from the Python build
+# The lifter: the game's AArch64 code to LLVM IR (rust/README.md). A workspace of its own, apart from the Python build
 # that calls it (nx2/make_game.py). Its dependencies are few and pinned by checksum in Cargo.lock.
 [workspace]
 resolver = "3"
 members = [
     "crates/a64",
+    "crates/build-core",
     "crates/cfg",
     "crates/image",
     "crates/plan",
@@ -25,6 +26,7 @@ rust-version = "1.99"
 
 [workspace.dependencies]
 a64 = { path = "crates/a64" }
+build-core = { path = "crates/build-core" }
 cfg = { path = "crates/cfg" }
 image = { path = "crates/image" }
 plan = { path = "crates/plan" }
@@ -38,10 +40,13 @@ profile = { path = "crates/profile" }
 serde = { version = "1.0", features = ["derive"] }
 serde_json = "1.0"
 thiserror = "2.0"
+sha1_smol = "1.0"
+windows-sys = { version = "0.59", features = ["Win32_Foundation", "Win32_System_Power", "Win32_System_SystemInformation", "Win32_System_Threading"] }
 toml = "1.1"
 
 [workspace.lints.rust]
-unsafe_code = "forbid"
+# (deny, not forbid: build-core/src/sys.rs, the one place that calls Win32, allows it in its Windows module)
+unsafe_code = "deny"
 missing_docs = "warn"
 
 [workspace.lints.clippy]

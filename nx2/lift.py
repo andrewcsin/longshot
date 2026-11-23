@@ -42,7 +42,7 @@ import discover   # (longshot) the discovery's walks in new processes where ther
 import lift_fixes
 import entry_hooks
 import hooks   # (longshot) the game's hook sites, host/game/sites.toml: nx2/hooks.py
-import lift_plan   # (longshot) the plan the new lifter (lifter/) reads: nx2/lift_plan.py
+import lift_plan   # (longshot) the plan the new lifter (rust/) reads: nx2/lift_plan.py
 import suyu_rt_fixes
 import fpxkeep   # (longshot) NaN and infinite operands, exact-zero multiply-adds kept off the software bodies (A64_FPXKEEP)
 import chunks
@@ -237,7 +237,7 @@ def main():
         if not a.no_polls:
             poll.install()
         gen = os.path.join(out_dir, "gen")
-        if lift_plan.lifter_mode() == "mix":   # (longshot) the new lifter (lifter/) writes every function it can, this one the rest
+        if lift_plan.lifter_mode() == "mix":   # (longshot) the new lifter (rust/) writes every function it can, this one the rest
             plan_path = os.path.join(img_dir, lift_plan.PLAN) if a.plan else \
                 lift_plan.write(L, img, img_dir, oot_patches.patched_functions())
             new = lift_plan.emit_new(plan_path, img_dir, gen, polls=not a.no_polls, hot=a64_lift.hot_functions())

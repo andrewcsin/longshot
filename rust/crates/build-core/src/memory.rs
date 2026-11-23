@@ -1,0 +1,198 @@
+//! The memory gate: a big job (a compiler on a lifted unit, a prompts' texture batch) starts only when the memory free
+//! holds it (`nx2/build.py`'s `MemoryGate`).
+//!
+//! One compiler per CPU thread runs PCs out of memory (the kernel stops a compiler, or the whole build), and a count low
+//! enough for the biggest files leaves most threads idle. So a job starts when the memory free, less what the jobs
+//! running may still take on top of what they hold now, keeps its own need and a reserve
+//! (`LONGSHOT_MEM_RESERVE_GB`, 1.5 GB) free. Below a floor jobs always run: on Windows up to 4 (half the threads on
+//! smaller CPUs), as Windows pages rather than fails; on Linux one, as Linux stops what does not fit and the build
+//! compiles it again alone. With `LONGSHOT_MEM_LIMIT_GB` the player chooses: a job starts when the needs of those
+//! running and its own fit in that, whatever is free.
+
+use std::collections::HashMap;
+use std::sync::{Condvar, Mutex};
+use std::time::Duration;
+
+/// The memory free now, in MB (Linux: `MemAvailable`; Windows: the available physical memory), if it can be told.
+pub fn free_mb() -> Option<u64> {
+    crate::sys::available_memory().map(|b| b >> 20)
+}
+
+/// The memory a process and the processes it started hold now, in MB (a compiler driver that runs its compiler as a
+/// child, ccache), if it can be told.
+pub fn tree_mb(pid: u32) -> Option<u64> {
+    crate::sys::tree_resident(pid).map(|b| b >> 20)
+}
+
+/// `LONGSHOT_MEM_LIMIT_GB` in MB: `None` for unset, not a number, or not above 0 (then the memory free decides).
+pub fn limit_from(value: Option<&str>) -> Option<u64> {
+    let gb: f64 = value?.trim().parse().ok()?;
+    (gb.is_finite() && gb > 0.0).then_some((gb * 1024.0) as u64)
+}
+
+struct Lease {
+    need: u64,
+    pid: Option<u32>,
+}
+
+struct Running {
+    next: u64,
+    leases: HashMap<u64, Lease>,
+}
+
+/// The gate, shared by the workers of a step.
+pub struct Gate {
+    running: Mutex<Running>,
+    changed: Condvar,
+    reserve: u64,
+    limit: Option<u64>,
+    floor: usize,
+    free: fn() -> Option<u64>,
+    held: fn(u32) -> Option<u64>,
+}
+
+/// A job let through the gate: it leaves when this is dropped.
+pub struct Ticket<'g> {
+    gate: &'g Gate,
+    id: u64,
+}
+
+impl Ticket<'_> {
+    /// The job's process, once started: what it holds is then counted as it grows.
+    pub fn started(&self, pid: u32) {
+        let mut r = self.gate.running.lock().unwrap_or_else(|p| p.into_inner());
+        if let Some(l) = r.leases.get_mut(&self.id) {
+            l.pid = Some(pid);
+        }
+    }
+}
+
+impl Drop for Ticket<'_> {
+    fn drop(&mut self) {
+        let mut r = self.gate.running.lock().unwrap_or_else(|p| p.into_inner());
+        r.leases.remove(&self.id);
+        self.gate.changed.notify_all();
+    }
+}
+
+impl Gate {
+    /// The gate as the environment sets it (`LONGSHOT_MEM_RESERVE_GB`, `LONGSHOT_MEM_LIMIT_GB`), with this system's
+    /// floor.
+    pub fn from_env() -> Gate {
+        let reserve = std::env::var("LONGSHOT_MEM_RESERVE_GB")
+            .ok()
+            .and_then(|v| v.trim().parse::<f64>().ok())
+            .filter(|g| g.is_finite() && *g >= 0.0)
+            .unwrap_or(1.5);
+        let floor = if cfg!(windows) { (crate::jobs::cpus() / 2).clamp(1, 4) } else { 1 };
+        Gate::new((reserve * 1024.0) as u64, limit_from(std::env::var("LONGSHOT_MEM_LIMIT_GB").ok().as_deref()), floor)
+    }
+
+    /// A gate keeping `reserve` MB free, or holding the jobs' needs under `limit` MB, never below `floor` jobs.
+    pub fn new(reserve: u64, limit: Option<u64>, floor: usize) -> Gate {
+        Gate::with_probes(reserve, limit, floor, free_mb, tree_mb)
+    }
+
+    /// As [`Gate::new`], with the memory read by `free` and `held` (for tests).
+    pub fn with_probes(
+        reserve: u64,
+        limit: Option<u64>,
+        floor: usize,
+        free: fn() -> Option<u64>,
+        held: fn(u32) -> Option<u64>,
+    ) -> Gate {
+        Gate {
+            running: Mutex::new(Running { next: 0, leases: HashMap::new() }),
+            changed: Condvar::new(),
+            reserve,
+            limit,
+            floor: floor.max(1),
+            free,
+            held,
+        }
+    }
+
+    fn fits(&self, r: &Running, need: u64) -> bool {
+        if let Some(limit) = self.limit {
+            return r.leases.values().map(|l| l.need).sum::<u64>() + need <= limit;
+        }
+        let Some(free) = (self.free)() else { return true };
+        // (what the running jobs may still take, on top of what they hold now)
+        let owed: u64 = r
+            .leases
+            .values()
+            .map(|l| l.need.saturating_sub(l.pid.and_then(self.held).unwrap_or(0)))
+            .sum();
+        free.saturating_sub(owed).saturating_sub(self.reserve) >= need
+    }
+
+    /// Waits until a job that needs `need` MB fits, and lets it in.
+    pub fn enter(&self, need: u64) -> Ticket<'_> {
+        let mut r = self.running.lock().unwrap_or_else(|p| p.into_inner());
+        while r.leases.len() >= self.floor && !self.fits(&r, need) {
+            // (the memory free is read again every second: a program opened during the build makes later jobs wait)
+            r = self.changed.wait_timeout(r, Duration::from_secs(1)).unwrap_or_else(|p| p.into_inner()).0;
+        }
+        let id = r.next;
+        r.next += 1;
+        r.leases.insert(id, Lease { need, pid: None });
+        Ticket { gate: self, id }
+    }
+
+    /// How many jobs of `each` MB the memory free now is likely to hold at once, between the floor and `jobs`: the
+    /// compile's time estimate.
+    pub fn expected(&self, jobs: usize, each: u64) -> usize {
+        let room = match self.limit {
+            Some(limit) => limit,
+            None => match (self.free)() {
+                Some(free) => free.saturating_sub(self.reserve),
+                None => return jobs,
+            },
+        };
+        ((room / each.max(1)) as usize).clamp(self.floor.min(jobs), jobs.max(1))
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use std::sync::Arc;
+    use std::sync::atomic::{AtomicUsize, Ordering};
+
+    #[test]
+    fn a_limit_holds_the_needs_and_the_floor_always_runs() {
+        let gate = Gate::with_probes(0, Some(1000), 1, || None, |_| None);
+        let a = gate.enter(800); // (alone: below the floor it runs whatever it needs)
+        let inside = Arc::new(AtomicUsize::new(0));
+        std::thread::scope(|s| {
+            let (gate, flag) = (&gate, inside.clone());
+            s.spawn(move || {
+                let _b = gate.enter(400); // (800 + 400 is over 1000: it waits for a)
+                flag.store(1, Ordering::SeqCst);
+            });
+            std::thread::sleep(Duration::from_millis(200));
+            assert_eq!(inside.load(Ordering::SeqCst), 0, "the second job waited");
+            drop(a);
+        });
+        assert_eq!(inside.load(Ordering::SeqCst), 1);
+    }
+
+    #[test]
+    fn the_memory_free_less_what_the_running_still_take() {
+        // 4000 MB free, 500 kept: a job holding 100 of its 2000 still takes 1900, so 1600 is left
+        let gate = Gate::with_probes(500, None, 1, || Some(4000), |_| Some(100));
+        let first = gate.enter(2000);
+        first.started(7);
+        let r = gate.running.lock().unwrap();
+        assert!(gate.fits(&r, 1600));
+        assert!(!gate.fits(&r, 1601));
+    }
+
+    #[test]
+    fn the_variable_s_limit() {
+        assert_eq!(limit_from(Some("8")), Some(8192));
+        assert_eq!(limit_from(Some("0")), None);
+        assert_eq!(limit_from(Some("x")), None);
+        assert_eq!(limit_from(None), None);
+    }
+}

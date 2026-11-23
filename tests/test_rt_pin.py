@@ -851,6 +851,9 @@ static void guard_wired() {
     CHECK(fx::log.find("vk: RX_VK_RT_HOME (600 presents): home ") != std::string::npos, "the 600 presents' line");
     CHECK(fx::log.find("taken by others -") == std::string::npos, "a negative 'taken by others' in the log (round 3):\n%s",
           fx::log.c_str());
+    // (and shown as 0, not as the bound's size: a long present in a blocked window says 0.0 ms)
+    CHECK(fx::log.find("its core taken by others 0.0 ms at least") != std::string::npos,
+          "a blocked long present's 'taken by others' not shown as 0.0 ms (round 3):\n%s", fx::log.c_str());
     // (a count that goes backwards: free to move for the run, said)
     frames_for(1);
     fx::reset();
@@ -1368,6 +1371,8 @@ def main():
              ("top_others = others > 0 ? others : 0;", "top_others = others;"), None, None),
             ("the long present's others below zero (round 3)", None,
              ("others > 0 ? others / 1e6 : 0.0,", "others / 1e6,"), None),
+            ("the long present's others shown as the bound's size (the checker's round 3)", None,
+             ("others > 0 ? others / 1e6 : 0.0,", "(others > 0 ? others : -others) / 1e6,"), None),
             ("the half-window bar from 250 ms itself", ("return gone > kWindowNs && gone / 2 > held_ns", "return gone >= kWindowNs && gone / 2 > held_ns"),
              None, None),
             ("fact 2 by each processor alone without a wake delay (the recorder's case would hold)", None,

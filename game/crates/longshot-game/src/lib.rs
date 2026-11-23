@@ -9,6 +9,7 @@ pub mod layout;
 pub mod modtool;
 pub mod post;
 pub mod romfs;
+pub mod tables;
 
 /// Frees memory the game side handed to the host or the renderer (a JSON answer of the control bridge's).
 ///

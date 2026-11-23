@@ -243,8 +243,12 @@ fn run(a: &Args, r: &Reporter) -> Result<bool> {
         "share" => {
             // (the zip a player attaches to the "Submit your pipelines" issue; its path, then the lines to paste)
             let s = build_assets::share::make_zip(a.folder.as_deref().unwrap_or(Path::new(".")), a.out.as_deref())?;
-            r.log(format!("{}: {} pipelines", s.zip.display(), s.pipelines));
-            r.log(format!("Attach it to {} and paste:\n\n{}", build_assets::share::ISSUE_URL, s.template));
+            r.send(Event::Shared {
+                zip: s.zip.display().to_string(),
+                pipelines: s.pipelines,
+                issue: build_assets::share::ISSUE_URL.into(),
+                template: s.template,
+            });
             return Ok(true);
         }
         _ => unreachable!("parse() takes only these"),

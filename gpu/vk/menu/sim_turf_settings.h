@@ -217,7 +217,7 @@ void load_config() {
             if (!(in >> std::quoted(area) >> preset.changed >> v[0] >> v[1] >> v[2] >> v[3])) break;
             if (version == 2 && !(in >> preset.endpoint)) break;
             if (area.empty() || area.size() >= 100 || preset.changed > all_custom) continue;
-            v[0] = std::clamp(v[0], 0, max_distance - one);
+            v[0] = std::clamp(v[0], 0, version == 1 || key == "legacy_area" ? fields[0].maximum : max_distance - one);
             v[1] = std::clamp(v[1], 1, version == 1 || key == "legacy_area" ? fields[1].maximum : 200);
             v[2] = std::clamp(v[2], 0, 128);
             v[3] = std::clamp(v[3], fields[3].minimum, fields[3].maximum);
@@ -426,12 +426,10 @@ Desired desired() {
             out.fields[0] = double(out.display[0]) / 10.0;
         }
     }
-    const int before = out.display[0];
+    // The controls need an ordered range, but a legacy or installed start can
+    // lie beyond the displayed endpoint. Do not change the live field until its
+    // own row is edited.
     normalize_range(out.display[0], out.endpoint);
-    if (out.display[0] != before) {
-        out.fields[0] = double(out.display[0]) / 10.0;
-        out.edit[0] = true;
-    }
     return out;
 }
 

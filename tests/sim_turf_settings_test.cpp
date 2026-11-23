@@ -101,7 +101,8 @@ int main(int argc, char** argv) {
     write_config("version 1\n"
                  "global 1 10 20 10 10\n"
                  "area \"Market_Adult (adult)\" 2 0 300 0 0\n"
-                 "area \"LegacyRaw_Adult (adult)\" 6 0 500 4 0\n");
+                 "area \"LegacyRaw_Adult (adult)\" 7 1000 500 4 0\n"
+                 "area \"LegacyMax_Adult (adult)\" 1 2000 1 0 0\n");
     load_config();
     assert(selected_preset == custom_preset && legacy_global && multipliers[1] == 20);
 
@@ -170,16 +171,30 @@ int main(int argc, char** argv) {
     global = 0;
     mode_changed();
     load(legacy_raw, "LegacyRaw_Adult (adult)");
-    assert(values[1] == 200 && values[2] == 12);
+    assert(values[0] == 640 && values[1] == 200 && values[2] == 12);
+    assert(get<float>(legacy_raw + 0x7c) == 100.0f);
     assert(get<float>(legacy_raw + 0x68) == 500.0f && get<int>(legacy_raw + 0x70) == 4);
-    assert(legacy_presets.at("LegacyRaw_Adult (adult)").changed == 6 && !presets.contains("LegacyRaw_Adult (adult)"));
+    assert(legacy_presets.at("LegacyRaw_Adult (adult)").changed == 7 && !presets.contains("LegacyRaw_Adult (adult)"));
     values[1] = 150;
     area_changed(1);
     assert(get<float>(legacy_raw + 0x68) == 150.0f && get<int>(legacy_raw + 0x70) == 4);
-    assert(legacy_presets.at("LegacyRaw_Adult (adult)").changed == 4);
+    assert(get<float>(legacy_raw + 0x7c) == 100.0f);
+    assert(legacy_presets.at("LegacyRaw_Adult (adult)").changed == 5);
     values[2] = 36;
     area_changed(2);
     assert(get<float>(legacy_raw + 0x68) == 150.0f && get<int>(legacy_raw + 0x70) == 36);
+    assert(legacy_presets.at("LegacyRaw_Adult (adult)").changed == 1);
+    flush_config();
+    legacy_presets.clear();
+    presets.clear();
+    load_config();
+    display_values();
+    apply();
+    assert(get<float>(legacy_raw + 0x7c) == 100.0f);
+    assert(legacy_presets.at("LegacyMax_Adult (adult)").values[0] == 2000);
+    values[0] = 300;
+    area_changed(0);
+    assert(get<float>(legacy_raw + 0x7c) == 30.0f);
     assert(!legacy_presets.contains("LegacyRaw_Adult (adult)"));
 
     selected_preset = game_preset;

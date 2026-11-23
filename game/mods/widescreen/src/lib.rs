@@ -4,6 +4,7 @@
 //! menus, HUD layout and the HUD's Custom placement ([`settings`]).
 
 pub mod hud;
+pub mod names;
 pub mod picture;
 pub mod settings;
 

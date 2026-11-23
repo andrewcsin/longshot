@@ -114,12 +114,6 @@ struct Reader {
     ~Reader() {
         if (dict) ZSTD_freeDDict(dict);
     }
-    /// The RomFS of a folder
-    bool open(std::string dir) {
-        if (dir.empty()) return false;
-        if (dir.back() != '/' && dir.back() != '\\') dir += '/';
-        return open([dir](const std::string& rel, std::vector<unsigned char>& out) { return game_font::read_file(dir + rel, out); });
-    }
     /// The RomFS that `read` reads (the host's: vk_imgui.cpp)
     bool open(RomfsRead read) {
         read_file = std::move(read);

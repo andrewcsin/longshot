@@ -47,24 +47,17 @@ PFN_vkVoidFunction load(const char* name, void*) {
 }
 
 // ---- the game's own menu font, from the player's game files, in memory (vk_game_font.h) ----
-/// The game's romfs folder: the one the game runs from (--romfs, or romfs beside the executable: host/hos_main.c)
-std::string romfs_dir() {
-    if (host && host->romfs_dir)
-        if (const char* d = host->romfs_dir(); d && *d) return d;
-    return "";
-}
-/// The reader opened on the game's RomFS: the host's (romfs_read: the .nup's index or a folder), else its folder
+/// The reader opened on the game's RomFS: the host's (romfs_read: the .nup's index or a romfs folder)
 bool open_game_files(game_font::Reader& reader) {
-    if (host && host->version >= 46 && host->romfs_read)
-        return reader.open([](const std::string& rel, std::vector<unsigned char>& out) {
-            size_t n = 0;
-            uint8_t* b = host->romfs_read(rel.c_str(), &n, 256u << 20);
-            if (!b) return false;
-            out.assign(b, b + n);
-            host->romfs_free(b);
-            return !out.empty();
-        });
-    return reader.open(romfs_dir());
+    if (!host || !host->romfs_read) return false;
+    return reader.open([](const std::string& rel, std::vector<unsigned char>& out) {
+        size_t n = 0;
+        uint8_t* b = host->romfs_read(rel.c_str(), &n, 256u << 20);
+        if (!b) return false;
+        out.assign(b, b + n);
+        host->romfs_free(b);
+        return !out.empty();
+    });
 }
 ImFont* game_font(const char* name) {
     static game_font::Reader reader;

@@ -95,6 +95,13 @@ pub type JSModuleNormalizeFunc = unsafe extern "C" fn(
     name: *const c_char,
     opaque: *mut c_void,
 ) -> *mut c_char;
+pub type JSModuleNormalizeFunc2 = unsafe extern "C" fn(
+    ctx: *mut JSContext,
+    base: *const c_char,
+    name: *const c_char,
+    attributes: JSValue,
+    opaque: *mut c_void,
+) -> *mut c_char;
 pub type JSModuleLoaderFunc2 = unsafe extern "C" fn(
     ctx: *mut JSContext,
     name: *const c_char,
@@ -153,6 +160,7 @@ unsafe extern "C" {
         opaque: *mut c_void,
     );
     pub fn JS_SetDynamicImportFunc(rt: *mut JSRuntime, func: Option<JSDynamicImportFunc>, opaque: *mut c_void);
+    pub fn JS_SetModuleNormalizeFunc2(rt: *mut JSRuntime, normalize: Option<JSModuleNormalizeFunc2>);
     pub fn JS_SetCanBlock(rt: *mut JSRuntime, can_block: bool);
     pub fn JS_RunGC(rt: *mut JSRuntime);
     pub fn JS_GetGCThreshold(rt: *mut JSRuntime) -> usize;
@@ -180,6 +188,7 @@ unsafe extern "C" {
     pub fn JS_AddIntrinsicTypedArrays(ctx: *mut JSContext) -> c_int;
     pub fn JS_AddIntrinsicPromise(ctx: *mut JSContext) -> c_int;
     pub fn JS_AddIntrinsicWeakRef(ctx: *mut JSContext) -> c_int;
+    pub fn JS_AddPerformance(ctx: *mut JSContext) -> c_int;
     pub fn JS_SetClassProto(ctx: *mut JSContext, class_id: JSClassID, obj: JSValue);
     pub fn JS_GetGlobalObject(ctx: *mut JSContext) -> JSValue;
     pub fn js_malloc(ctx: *mut JSContext, size: usize) -> *mut c_void;
@@ -205,6 +214,13 @@ unsafe extern "C" {
     pub fn JS_GetArrayBuffer(ctx: *mut JSContext, psize: *mut usize, obj: JSValue) -> *mut u8;
     pub fn JS_GetUint8Array(ctx: *mut JSContext, psize: *mut usize, obj: JSValue) -> *mut u8;
     pub fn JS_NewArrayBufferCopy(ctx: *mut JSContext, buf: *const u8, len: usize) -> JSValue;
+    pub fn JS_GetTypedArrayBuffer(
+        ctx: *mut JSContext,
+        obj: JSValue,
+        pbyte_offset: *mut usize,
+        pbyte_length: *mut usize,
+        pbytes_per_element: *mut usize,
+    ) -> JSValue;
 
     // ---- objects
     pub fn JS_NewObject(ctx: *mut JSContext) -> JSValue;
@@ -297,6 +313,8 @@ unsafe extern "C" {
     pub fn JS_GetModuleNamespace(ctx: *mut JSContext, m: *mut JSModuleDef) -> JSValue;
     pub fn JS_SetModulePrivateValue(ctx: *mut JSContext, m: *mut JSModuleDef, val: JSValue) -> c_int;
     pub fn JS_GetModulePrivateValue(ctx: *mut JSContext, m: *mut JSModuleDef) -> JSValue;
+    pub fn JS_ResolveModule(ctx: *mut JSContext, obj: JSValue) -> c_int;
+    pub fn JS_GetImportMeta(ctx: *mut JSContext, m: *mut JSModuleDef) -> JSValue;
     pub fn JS_FinishDynamicImport(ctx: *mut JSContext, token: JSValue, promise: JSValue, exception: JSValue) -> c_int;
 
     // ---- Longshot's (third_party/quickjs-ng/longshot_quickjs.c): the interrupt asked at the next step, any thread

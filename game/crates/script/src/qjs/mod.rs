@@ -45,6 +45,12 @@ pub(crate) trait Hooks {
     fn rejection(&self, cx: &Context, promise: &Val, reason: &Val, handled: bool);
     /// An import's specifier, from the module `base`, as the module's name (or the exception thrown).
     fn normalize(&self, cx: &Context, base: &str, name: &str) -> JsResult<String>;
+    /// [`Hooks::normalize`] with the import's `with { ... }` attributes (undefined for none), called instead of it only
+    /// on a runtime that asked for it ([`Context::use_attribute_normalizer`]: the mod tool's); by default the same.
+    fn normalize_with(&self, cx: &Context, base: &str, name: &str, attributes: &Val) -> JsResult<String> {
+        let _ = attributes;
+        self.normalize(cx, base, name)
+    }
     /// The module of that (normalized) name, with the import's `with { ... }` attributes (undefined for none).
     fn load(&self, cx: &Context, name: &str, attributes: &Val) -> JsResult<ModuleDef>;
 }
@@ -94,6 +100,9 @@ pub(crate) enum ModuleKind {
     Members,
     /// The private value as `default` alone (a JSON module, `longshot/testing`'s run).
     Default,
+    /// The private value's own enumerable members, each an export, and nothing more (the mod tool's synthetic modules,
+    /// whose maker names `default` itself when it wants one).
+    Own,
 }
 
 struct RtInner {
@@ -129,7 +138,8 @@ impl Drop for CxInner {
     }
 }
 
-/// One interpreter: a QuickJS-ng runtime and its one context, shared by every value made in it.
+/// One interpreter: a QuickJS-ng runtime and its one context, shared by every value made in it; or, for the mod tool
+/// alone, a realm of such a runtime ([`Context::new_realm`]): another context of the same runtime.
 #[derive(Clone)]
 pub(crate) struct Context {
     inner: Rc<CxInner>,
@@ -270,19 +280,47 @@ unsafe extern "C" fn on_normalize(
     // SAFETY: the context's runtime, alive.
     let Some(h) = hooks_of(unsafe { sys::JS_GetRuntime(cx) }) else { return std::ptr::null_mut() };
     match h.normalize(&c, &text(base), &text(name)) {
-        Ok(n) => {
-            let n = cstring(&n);
-            let bytes = n.as_bytes_with_nul();
-            // SAFETY: the normalizer's result is js_malloc'd, as QuickJS frees it with js_free; the copy fits.
-            unsafe {
-                let p = sys::js_malloc(cx, bytes.len()).cast::<u8>();
-                if p.is_null() {
-                    return std::ptr::null_mut();
-                }
-                std::ptr::copy_nonoverlapping(bytes.as_ptr(), p, bytes.len());
-                p.cast()
-            }
+        // SAFETY: the callback's own context.
+        Ok(n) => unsafe { js_cstring(cx, &n) },
+        Err(Thrown) => std::ptr::null_mut(),
+    }
+}
+
+/// A normalizer's result: the name copied into memory of the context's (`js_malloc`), as QuickJS frees it with
+/// `js_free`; null when it could not be had.
+///
+/// # Safety
+/// `cx` must be a live context, on its thread.
+unsafe fn js_cstring(cx: *mut sys::JSContext, s: &str) -> *mut c_char {
+    let n = cstring(s);
+    let bytes = n.as_bytes_with_nul();
+    // SAFETY: the block is the length of the copy; the caller's contract for cx.
+    unsafe {
+        let p = sys::js_malloc(cx, bytes.len()).cast::<u8>();
+        if p.is_null() {
+            return std::ptr::null_mut();
         }
+        std::ptr::copy_nonoverlapping(bytes.as_ptr(), p, bytes.len());
+        p.cast()
+    }
+}
+
+/// The attribute-aware normalizer ([`Context::use_attribute_normalizer`]): [`Hooks::normalize_with`].
+unsafe extern "C" fn on_normalize2(
+    cx: *mut sys::JSContext,
+    base: *const c_char,
+    name: *const c_char,
+    attributes: sys::JSValue,
+    _opaque: *mut c_void,
+) -> *mut c_char {
+    // SAFETY: the callback runs inside the context.
+    let Some(c) = (unsafe { context_of(cx) }) else { return std::ptr::null_mut() };
+    // SAFETY: the context's runtime, alive.
+    let Some(h) = hooks_of(unsafe { sys::JS_GetRuntime(cx) }) else { return std::ptr::null_mut() };
+    let attributes = c.dup(attributes);
+    match h.normalize_with(&c, &text(base), &text(name), &attributes) {
+        // SAFETY: the callback's own context.
+        Ok(n) => unsafe { js_cstring(cx, &n) },
         Err(Thrown) => std::ptr::null_mut(),
     }
 }
@@ -406,6 +444,51 @@ unsafe extern "C" fn module_init_default(cx: *mut sys::JSContext, m: *mut sys::J
     if c.set_module_export(ModuleDef(m), "default", v).is_err() { -1 } else { 0 }
 }
 
+unsafe extern "C" fn module_init_own(cx: *mut sys::JSContext, m: *mut sys::JSModuleDef) -> c_int {
+    // SAFETY: as module_init_members.
+    let Some(c) = (unsafe { context_of(cx) }) else { return -1 };
+    // SAFETY: as module_init_members.
+    let obj = c.own(unsafe { sys::JS_GetModulePrivateValue(cx, m) });
+    let Ok(keys) = c.own_keys(&obj) else { return -1 };
+    for k in keys {
+        let Ok(name) = k.name else { return -1 };
+        let Ok(v) = c.get_atom(&obj, &k.atom) else { return -1 };
+        if c.set_module_export(ModuleDef(m), &name, v).is_err() {
+            return -1;
+        }
+    }
+    0
+}
+
+/// A raw context of `rt` with the intrinsics a mod has (see [`Context::new`]); null when it could not be made.
+///
+/// # Safety
+/// `rt` must be a live runtime of this module's, on its thread.
+unsafe fn context_with_intrinsics(rt: *mut sys::JSRuntime) -> *mut sys::JSContext {
+    // SAFETY: the caller's contract; on failure the context is freed here.
+    unsafe {
+        let cx = sys::JS_NewContextRaw(rt);
+        if cx.is_null() {
+            return cx;
+        }
+        let failed = sys::JS_AddIntrinsicBaseObjects(cx) != 0
+            || sys::JS_AddIntrinsicDate(cx) != 0
+            || sys::JS_AddIntrinsicEval(cx) != 0
+            || sys::JS_AddIntrinsicRegExp(cx) != 0
+            || sys::JS_AddIntrinsicJSON(cx) != 0
+            || sys::JS_AddIntrinsicProxy(cx) != 0
+            || sys::JS_AddIntrinsicMapSet(cx) != 0
+            || sys::JS_AddIntrinsicTypedArrays(cx) != 0
+            || sys::JS_AddIntrinsicPromise(cx) != 0
+            || sys::JS_AddIntrinsicWeakRef(cx) != 0;
+        if failed {
+            sys::JS_FreeContext(cx);
+            return std::ptr::null_mut();
+        }
+        cx
+    }
+}
+
 /// The interpreter's handle for the watchdog's thread: asks it to poll its interrupt at its next step.
 #[derive(Debug, Clone, Copy)]
 pub(crate) struct PollTarget(*mut sys::JSContext);
@@ -476,29 +559,12 @@ impl Context {
             return None;
         }
         rt_inner.alloc.set_handle_class(class);
-        // SAFETY: a raw context with the intrinsics a mod has; on failure the context is freed before the runtime
-        // (rt_inner drops after).
-        let cx = unsafe {
-            let cx = sys::JS_NewContextRaw(rt);
-            if cx.is_null() {
-                return None;
-            }
-            let failed = sys::JS_AddIntrinsicBaseObjects(cx) != 0
-                || sys::JS_AddIntrinsicDate(cx) != 0
-                || sys::JS_AddIntrinsicEval(cx) != 0
-                || sys::JS_AddIntrinsicRegExp(cx) != 0
-                || sys::JS_AddIntrinsicJSON(cx) != 0
-                || sys::JS_AddIntrinsicProxy(cx) != 0
-                || sys::JS_AddIntrinsicMapSet(cx) != 0
-                || sys::JS_AddIntrinsicTypedArrays(cx) != 0
-                || sys::JS_AddIntrinsicPromise(cx) != 0
-                || sys::JS_AddIntrinsicWeakRef(cx) != 0;
-            if failed {
-                sys::JS_FreeContext(cx);
-                return None;
-            }
-            cx
-        };
+        // SAFETY: a raw context with the intrinsics a mod has, of the runtime just made; on failure it is freed before
+        // the runtime (rt_inner drops after).
+        let cx = unsafe { context_with_intrinsics(rt) };
+        if cx.is_null() {
+            return None;
+        }
         let inner = Rc::new(CxInner { cx, rt: rt_inner, handle_class: class });
         // SAFETY: the opaque is the CxInner, alive while the context is (CxInner frees it, clearing this first).
         unsafe { sys::JS_SetContextOpaque(cx, Rc::as_ptr(&inner).cast_mut().cast()) };
@@ -528,6 +594,83 @@ impl Context {
     /// Whether two handles are the same interpreter.
     pub fn same(&self, other: &Context) -> bool {
         Rc::ptr_eq(&self.inner, &other.inner)
+    }
+
+    // ---- what the mod tool (crate::modtool) asks of its runtime; a mod's runtime calls none of these
+
+    /// A realm: another context of this runtime, with the same intrinsics as [`Context::new`] gives and globals of its
+    /// own. Values pass between the two freely (one runtime, one heap, one collector, one pending exception), as
+    /// between node:vm's contexts. `None` when it could not be made (out of memory).
+    pub fn new_realm(&self) -> Option<Context> {
+        let rt = self.inner.rt.rt;
+        // SAFETY: a live runtime of ours, on its thread.
+        let cx = unsafe { context_with_intrinsics(rt) };
+        if cx.is_null() {
+            return None;
+        }
+        let inner = Rc::new(CxInner { cx, rt: Rc::clone(&self.inner.rt), handle_class: self.inner.handle_class });
+        // SAFETY: the opaque is the new CxInner, alive while the context is (CxInner frees it, clearing this first).
+        unsafe { sys::JS_SetContextOpaque(cx, Rc::as_ptr(&inner).cast_mut().cast()) };
+        Some(Self { inner })
+    }
+
+    /// `import()` let through to the module loader (the runtime's hooks), as QuickJS does it by default: the mod tool's
+    /// own JavaScript imports its commands' modules as it needs them. A mod's runtime refuses it (`on_dynamic_import`).
+    pub fn allow_dynamic_import(&self) {
+        // SAFETY: a live runtime, configured on its thread.
+        unsafe { sys::JS_SetDynamicImportFunc(self.inner.rt.rt, None, std::ptr::null_mut()) }
+    }
+
+    /// The runtime's normalizer from now on is [`Hooks::normalize_with`], which sees an import's attributes.
+    pub fn use_attribute_normalizer(&self) {
+        // SAFETY: a live runtime whose loader was set at Context::new (the header asks for the order).
+        unsafe { sys::JS_SetModuleNormalizeFunc2(self.inner.rt.rt, Some(on_normalize2)) }
+    }
+
+    /// `performance` on this context's global: what the tools' JavaScript (a Node program's) uses beyond a mod's
+    /// language.
+    pub fn add_tool_intrinsics(&self) -> JsResult<()> {
+        // SAFETY: a live context, on its thread.
+        Self::status(unsafe { sys::JS_AddPerformance(self.inner.cx) })
+    }
+
+    /// A compiled module's imports loaded, all the way down (the hooks' normalize and load), without linking or running
+    /// it. On failure QuickJS frees every module of this context not resolved yet: a value the caller holds of one of
+    /// them must then be forgotten, never dropped.
+    pub fn resolve_module(&self, compiled: &Val) -> JsResult<()> {
+        // SAFETY: a value of this context, borrowed.
+        Self::status(unsafe { sys::JS_ResolveModule(self.inner.cx, compiled.v) })
+    }
+
+    /// `import.meta[name] = v` of a module of this context.
+    pub fn set_import_meta(&self, m: ModuleDef, name: &str, v: Val) -> JsResult<()> {
+        // SAFETY: a module of this context; the meta object is a new reference, owned here.
+        let meta = self.wrap(unsafe { sys::JS_GetImportMeta(self.inner.cx, m.0) })?;
+        self.define(&meta, name, v, sys::JS_PROP_C_W_E)
+    }
+
+    /// A copy of the bytes a value holds: an `ArrayBuffer` (whole) or any typed array's or `DataView`'s view of one;
+    /// `None` for any other value, `Err` when its buffer is detached.
+    pub fn view_bytes_of(&self, v: &Val) -> JsResult<Option<Vec<u8>>> {
+        if let Some(b) = self.bytes_of(v)? {
+            return Ok(Some(b));
+        }
+        if !self.is_object(v) {
+            return Ok(None);
+        }
+        let (mut off, mut len, mut per) = (0usize, 0usize, 0usize);
+        // SAFETY: a live value; on success the buffer is a new reference, owned here.
+        let ab = unsafe {
+            sys::JS_GetTypedArrayBuffer(self.inner.cx, v.v, &raw mut off, &raw mut len, &raw mut per)
+        };
+        // SAFETY: a tag test.
+        if unsafe { sys::lsq_is_exception(ab) } != 0 {
+            // (not a typed array: QuickJS threw a TypeError, which is not ours to pass on)
+            self.clear_exception();
+            return Ok(None);
+        }
+        let ab = self.own(ab);
+        Ok(self.bytes_of(&ab)?.map(|all| all.get(off..off + len).map(<[u8]>::to_vec).unwrap_or_default()))
     }
 
     // ---- the runtime's controls
@@ -1069,6 +1212,7 @@ impl Context {
         let init: sys::JSModuleInitFunc = match kind {
             ModuleKind::Members => module_init_members,
             ModuleKind::Default => module_init_default,
+            ModuleKind::Own => module_init_own,
         };
         // SAFETY: a module made in this context; its export names are NUL-terminated; the private value's ownership
         // passes to the module.
@@ -1081,7 +1225,9 @@ impl Context {
                 let e = cstring(e);
                 Self::status(sys::JS_AddModuleExport(self.inner.cx, m, e.as_ptr()))?;
             }
-            Self::status(sys::JS_AddModuleExport(self.inner.cx, m, c"default".as_ptr()))?;
+            if kind != ModuleKind::Own {
+                Self::status(sys::JS_AddModuleExport(self.inner.cx, m, c"default".as_ptr()))?;
+            }
             Self::status(sys::JS_SetModulePrivateValue(self.inner.cx, m, private.into_raw()))?;
             Ok(ModuleDef(m))
         }
@@ -1348,6 +1494,66 @@ mod tests {
         assert_eq!(c.handle_of(&h), Some(HandleData { ty: 2, id: 7, generation: 9 }));
         let o = c.new_object().unwrap();
         assert_eq!(c.handle_of(&o), None);
+    }
+
+    #[test]
+    fn a_realm_has_its_own_globals_and_shares_values() {
+        let c = cx();
+        let r = c.new_realm().expect("a realm");
+        c.eval_global("globalThis.x = 1", "<t>", true).unwrap();
+        let there = r.eval_global("typeof globalThis.x", "<r>", true).unwrap();
+        assert_eq!(c.to_text(&there).unwrap(), Ok("undefined".to_string()));
+        // (an object of the realm, read from the first context: one runtime)
+        let o = r.eval_global("({ n: 7 })", "<r>", true).unwrap();
+        let n = c.get(&o, "n").unwrap();
+        assert_eq!(c.as_int(&n), Some(7));
+        let ctor_differs = c.eval_global("Object", "<t>", true).unwrap();
+        let theirs = r.eval_global("Object", "<r>", true).unwrap();
+        assert!(!c.same_object(&ctor_differs, &theirs));
+        drop((o, n, there, ctor_differs, theirs));
+        drop(r);
+    }
+
+    #[test]
+    fn an_own_module_exports_its_members_and_no_default() {
+        struct Names;
+        impl Hooks for Names {
+            fn interrupt(&self) -> bool {
+                false
+            }
+            fn rejection(&self, _: &Context, _: &Val, _: &Val, _: bool) {}
+            fn normalize(&self, _: &Context, _: &str, name: &str) -> JsResult<String> {
+                Ok(name.to_string())
+            }
+            fn load(&self, cx: &Context, name: &str, _: &Val) -> JsResult<ModuleDef> {
+                Err(cx.throw_reference(&format!("no module {name}")))
+            }
+        }
+        let c = cx();
+        let hooks: Rc<dyn Hooks> = Rc::new(Names);
+        c.set_hooks(Rc::downgrade(&hooks));
+        let obj = c.eval_global("({ a: 1, b: 2 })", "<t>", true).unwrap();
+        c.new_module("own", ModuleKind::Own, obj, &["a".into(), "b".into()]).unwrap();
+        // (imported by a module that checks what it gets: no default, two names)
+        let src = "import * as ns from 'own'; globalThis.seen = Object.keys(ns).sort().join(',');";
+        let compiled = c.compile_module(src, "importer").unwrap();
+        let promise = c.eval_function(compiled).unwrap();
+        while c.job_pending() {
+            assert_ne!(c.run_job(), Job::Threw);
+        }
+        assert_eq!(c.promise_state(&promise), PromiseState::Fulfilled);
+        let seen = c.eval_global("globalThis.seen", "<t>", true).unwrap();
+        assert_eq!(c.to_text(&seen).unwrap(), Ok("a,b".to_string()));
+    }
+
+    #[test]
+    fn view_bytes_reads_a_typed_arrays_window() {
+        let c = cx();
+        let v = c.eval_global("new Uint16Array([1, 2, 3]).subarray(1)", "<t>", true).unwrap();
+        assert_eq!(c.view_bytes_of(&v).unwrap(), Some(vec![2, 0, 3, 0]));
+        let o = c.new_object().unwrap();
+        assert_eq!(c.view_bytes_of(&o).unwrap(), None);
+        assert!(!c.has_exception());
     }
 
     #[test]

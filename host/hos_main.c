@@ -970,6 +970,12 @@ int main(int argc, char **argv) {
 static int game_main(int argc, char **argv) {
 #endif
 #ifdef _WIN32   /* (the Windows start; Linux's main below does its own) */
+    {   /* (longshot) `longshot mod ...`, --version and --help: the game binary's mod tool (game/game.h game_mod_tool, in
+           Rust): first, so it starts nothing of the game. -1: not the tools' command line, the game starts */
+        int game_mod_tool(int argc, char **argv);
+        const int tool = game_mod_tool(argc, argv);
+        if (tool >= 0) return tool;
+    }
 #ifdef TRACY_ENABLE
     hos_tracy_start();   /* (LONGSHOT_TRACY: the profiler's client, in the game alone: host/hos_tracy.h) */
 #endif
@@ -1429,6 +1435,12 @@ static void driver_env_choose(void) {
     fprintf(stderr, "%s\n", driver_env_said);
 }
 int main(int argc, char **argv) {
+    {   /* (longshot) `longshot mod ...`, --version and --help: the game binary's mod tool (game/game.h game_mod_tool, in
+           Rust): first, so it starts nothing of the game. -1: not the tools' command line, the game starts */
+        int game_mod_tool(int argc, char **argv);
+        const int tool = game_mod_tool(argc, argv);
+        if (tool >= 0) return tool;
+    }
     hand_over(argc, argv);   /* (started by itself in a version folder: the builder's to start, host/longshot_exit.h) */
     bc_claim();   /* (the builder's channel ends kept from what the game starts, after the hand-over read them) */
 #ifdef TRACY_ENABLE

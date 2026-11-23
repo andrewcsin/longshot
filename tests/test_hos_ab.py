@@ -344,7 +344,7 @@ WIRED = {
     "HOS_COLLECT_WIDE": "host/rx_backend.c",
     # (read at each barrier sleep and each OR's wake; the game's loop looks at its masks again after a wait or a sleep alike,
     # and a wake skipped while off costs a waiter its 1 ms timeout at most)
-    "HOS_OOT_BARRIER_WAIT": "game/oot_barrier.c",
+    "HOS_OOT_BARRIER_WAIT": "game/crates/oot/src/fixes/barrier.rs",
     # (read at each nn::os::YieldThread; nothing is kept between two yields)
     "HOS_OS_YIELD": "host/hos_thread.c",
     # (the renderer's, through MkwVkHost.ab_value: read at each recording's start; each recording converts one way whole, the
@@ -406,6 +406,12 @@ def wiring_checks():
     for path in sorted((ROOT / "host").rglob("*.c")) + sorted((ROOT / "game").rglob("*.c")):
         for m in re.finditer(r'hos_ab_value\("([A-Z0-9_]+)"', path.read_text(encoding="utf-8")):
             found.setdefault(m.group(1), []).append(path.relative_to(ROOT).as_posix())
+    for top in ("game/crates", "game/mods"):   # (the game side's readers: host-sys's paths::ab_value, hos_ab_value_at)
+        for path in sorted((ROOT / top).rglob("*.rs")):
+            if path.relative_to(ROOT).as_posix().startswith("game/crates/host-sys/"):
+                continue
+            for m in re.finditer(r'\bab_value\(c"([A-Z0-9_]+)"', path.read_text(encoding="utf-8")):
+                found.setdefault(m.group(1), []).append(path.relative_to(ROOT).as_posix())
     for path in sorted((ROOT / "gpu/vk").glob("*.cpp")):   # ((longshot) the renderer's readers: through the host's table)
         text = path.read_text(encoding="utf-8")
         for m in re.finditer(r'\bab_value\("([A-Z0-9_]+)"', text):

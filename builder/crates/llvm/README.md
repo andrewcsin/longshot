@@ -7,14 +7,11 @@ compiles. It is the lift's last step on a function: `lift` adds each function of
 ## Main parts
 
 - [`src/lib.rs`](src/lib.rs): `Module` (`Module::new(Options)`, `add(&Function, Runs)`, `finish() -> String`;
-  `instrumented` for a `--profile-generate` unit and its `counted` counters; `set_source_filename`,
-  `set_summaries`); `Options` (polls, the GPU page bitmap, the memory base, callee-saved registers, `count_checks`,
-  `reg_calls`); `Runs` (a function's code hash, its profile counts, whether it never ran); `ctx`, the byte offsets of
+  `instrumented` for a `--profile-generate` unit and its `counted` counters; `set_source_filename`); `Options`
+  (polls, the GPU page bitmap, the memory base, callee-saved registers, `count_checks`); `Runs` (a function's code hash, its profile counts, whether it never ran); `ctx`, the byte offsets of
   the context's fields.
 - [`src/sync.rs`](src/sync.rs): which locations move between their slots and the context, and where (two dataflow
   passes, so a call does not spill and reload every register).
-- [`src/regs.rs`](src/regs.rs): register calls (`Options::reg_calls`): a body `f_<entry>.r` of LLVM's `preserve_none`
-  convention beside each `f_<entry>` thunk.
 
 ## Used by / uses
 

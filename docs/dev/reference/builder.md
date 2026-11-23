@@ -416,4 +416,7 @@ made from the game: no instruction words of it, no addresses beyond what a
 
 - The build tools' compiler built from the pinned LLVM source with only the targets the build needs, about half the
   size of LLVM's release trimmed ([releases](releases.md#toolslock)).
-- Guest registers passed between functions in machine registers.
+- Guest registers passed between functions in machine registers was tried (direct calls into `preserve_none`
+  bodies, spilling only what each callee's summary reads or writes) and taken out: at 1080p native with no upscaler
+  on an RTX 3090 it was 8 % slower in Kokiri Forest, 4 % slower in Hyrule Field and the same in the Market, and it
+  made the compile 20 % longer.

@@ -363,10 +363,6 @@ pub struct Session {
     build: String,
     profile: Option<profile::Profile>,
     hashes: BTreeMap<u64, u64>,
-    /// With [`llvm::Options::reg_calls`]: every lifted function's summary (each is called with registers), and each
-    /// one's direct callees.
-    summaries: Arc<std::collections::HashMap<u64, mir::Summary>>,
-    callees: std::collections::HashMap<u64, BTreeSet<u64>>,
     planned: Vec<Unit>,
     /// The whole lift's key.
     key: String,
@@ -413,44 +409,11 @@ impl Session {
             }
             _ => (None, BTreeSet::new()),
         };
-        let mut s = Session {
-            o: o.clone(),
-            image,
-            plan,
-            edits,
-            build,
-            profile,
-            hashes,
-            summaries: Arc::default(),
-            callees: Default::default(),
-            planned: Vec::new(),
-            key,
-        };
-        if o.codegen.reg_calls {
-            let t0 = Instant::now();
-            let locals = s.locals()?;
-            s.callees = locals.iter().map(|(&e, l)| (e, l.callees.clone())).collect();
-            let all = passes::summary::close(&locals);
-            let opaque = all.values().filter(|x| **x == mir::Summary::ALL).count();
-            r.log(format!(
-                "lift: register calls: {} functions summarised, {opaque} of them reading and writing everything ({:.1} s)",
-                all.len(),
-                t0.elapsed().as_secs_f64()
-            ));
-            s.summaries = Arc::new(all);
-        }
+        let mut s = Session { o: o.clone(), image, plan, edits, build, profile, hashes, planned: Vec::new(), key };
         let program = s.program();
         let key_of = |entry: u64| -> String {
             let r = s.runs(entry);
-            let mut text = format!("{}\n{}\n{} {:?}", program.inputs(entry), s.edits.key(entry), r.cold, r.counts);
-            // (with register calls its IR is also made of its own summary (its adapter's) and its direct callees')
-            if o.codegen.reg_calls {
-                let of = |e: u64| s.summaries.get(&e).map_or("context".to_string(), passes::summary::key_text);
-                text.push_str(&format!("\nsummary {}", of(entry)));
-                for &c in s.callees.get(&entry).into_iter().flatten() {
-                    text.push_str(&format!("\ncallee {c:x} {}", of(c)));
-                }
-            }
+            let text = format!("{}\n{}\n{} {:?}", program.inputs(entry), s.edits.key(entry), r.cold, r.counts);
             build_core::key::sha1_hex(text.as_bytes())
         };
         let list: Vec<(u64, u64)> = s.plan.functions.iter().map(|(&e, f)| (e, f.len() as u64)).collect();
@@ -469,36 +432,6 @@ impl Session {
         let planned = units::plan(&list, &hot, &cold, o.sizing, &base, &|e| keys[&e].clone());
         s.planned = planned;
         Ok(s)
-    }
-
-    /// Every function's own code's summary ([`passes::summary::local`]), of its IR before the passes (which only take
-    /// reads and writes away), on `o.jobs` threads.
-    fn locals(&self) -> Result<std::collections::HashMap<u64, passes::summary::Local>> {
-        let program = self.program();
-        let entries: Vec<u64> = self.plan.functions.keys().copied().collect();
-        let next = std::sync::atomic::AtomicUsize::new(0);
-        let results: std::sync::Mutex<Vec<(u64, passes::summary::Local)>> = std::sync::Mutex::new(Vec::new());
-        std::thread::scope(|scope| {
-            for _ in 0..self.o.jobs.max(1) {
-                scope.spawn(|| {
-                    let mut mine = Vec::new();
-                    loop {
-                        let i = next.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
-                        let Some(&entry) = entries.get(i) else { break };
-                        let mut l = passes::summary::Local { opaque: true, ..Default::default() };
-                        if let Ok(lifted) = program.lift(entry) {
-                            l = passes::summary::Local::default();
-                            for f in lifted.functions() {
-                                l.join(&passes::summary::local(f));
-                            }
-                        }
-                        mine.push((entry, l));
-                    }
-                    results.lock().expect("no worker panics").extend(mine);
-                });
-            }
-        });
-        Ok(results.into_inner().expect("no worker panics").into_iter().collect())
     }
 
     /// The lift's key.
@@ -533,7 +466,6 @@ impl Session {
         } else {
             llvm::Module::new(self.o.codegen)
         };
-        m.set_summaries(self.summaries.clone());
         // (its file's name inside: an object's file symbol is the same whether clang read the file or the text)
         m.set_source_filename(&format!("{}.ll", unit.name));
         let mut sizes = Vec::new();

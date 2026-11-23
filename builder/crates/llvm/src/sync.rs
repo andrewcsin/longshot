@@ -40,24 +40,7 @@ pub(crate) struct Sync {
     pub exit: Vec<Vec<Loc>>,
 }
 
-/// How the function passes guest registers in machine registers ([`crate::regs`]): whether its own body takes them so
-/// (a register body: [`crate::regs::ARGS`] come in as its arguments, [`crate::regs::RETS`] go out as its value), and
-/// which of the functions it calls directly it calls so.
-pub(crate) struct RegSync<'a> {
-    /// Its body is a register body.
-    pub body: bool,
-    /// A direct call of the function at this entry: passes registers, and leaves what its summary says it does not
-    /// write in the caller's slots (`None`: a call through the context).
-    pub target: &'a dyn Fn(u64) -> Option<mir::Summary>,
-}
-
-pub(crate) fn sync(f: &Function, callee_saved: bool, reg: &RegSync<'_>) -> Sync {
-    let mask = |locs: &[Loc]| locs.iter().fold(0u128, |acc, &l| acc | l.bit());
-    let (args, rets) = (mask(&crate::regs::ARGS), mask(&crate::regs::RETS));
-    let reg_call = |op: &Op| match *op {
-        Op::Call { target } => (reg.target)(target),
-        _ => None,
-    };
+pub(crate) fn sync(f: &Function, callee_saved: bool) -> Sync {
     let nb = f.block_count();
     let block = |b: usize| f.block(BlockId(b as u32));
     let term = |b: usize| block(b).term.as_ref().expect("a verified function");
@@ -72,18 +55,11 @@ pub(crate) fn sync(f: &Function, callee_saved: bool, reg: &RegSync<'_>) -> Sync 
     let start = f.start.0 as usize;
 
     // dirty, forwards
-    // (after a call that passes registers, what the callee neither reads nor writes stays dirty (it was not spilled),
-    // and the registers it returns and may have written are newer than the context; after any other, none is: the
-    // callee wrote the context)
-    let after_call = |op: &Op, d: u128| match reg_call(op) {
-        Some(s) => (d & !(s.reads | s.writes)) | (rets & s.writes),
-        None => 0,
-    };
-    // (one instruction's effect on the dirty set)
+    // (one instruction's effect on the dirty set: after a call none is, the callee wrote the context)
     let dirty_step = |v: Value, d: u128| -> u128 {
         match f.inst(v).op {
             Op::Set(loc, _) => d | loc.bit(),
-            ref op if op.exposes_state() => after_call(op, d),
+            ref op if op.exposes_state() => 0,
             _ => d,
         }
     };
@@ -94,8 +70,7 @@ pub(crate) fn sync(f: &Function, callee_saved: bool, reg: &RegSync<'_>) -> Sync 
     while changed {
         changed = false;
         for b in 0..nb {
-            // (the entry adds nothing dirty: its slots were just reloaded, or a register body's arguments came as the
-            // context holds them; a loop back to it does)
+            // (the entry adds nothing dirty: its slots were just reloaded; a loop back to it does)
             let din = preds[b].iter().fold(0, |acc, &p| acc | dirty_out[p]);
             let dout = dirty_through(b, din);
             if din != dirty_in[b] || dout != dirty_out[b] {
@@ -111,10 +86,6 @@ pub(crate) fn sync(f: &Function, callee_saved: bool, reg: &RegSync<'_>) -> Sync 
         let mut r = succs[b].iter().fold(0, |acc, &s| acc | read_in[s]);
         if exits[b] {
             r |= dirty_out[b];
-            // (a register body's exits read the registers they pass on: its value, a register tail call's arguments)
-            if reg.body {
-                r |= args;
-            }
         }
         r
     };
@@ -138,21 +109,14 @@ pub(crate) fn sync(f: &Function, callee_saved: bool, reg: &RegSync<'_>) -> Sync 
                 Op::Get(loc) => r |= loc.bit(),
                 Op::Set(loc, _) => r &= !loc.bit(),
                 ref op if op.exposes_state() => {
+                    // (a call reads everything and may write everything but what it keeps: the dirty slots spilled
+                    // before it, the slots read after it reloaded)
                     let keeps = if op.keeps_callee_saved() { kept } else { 0 };
-                    // (a call that passes registers: what the callee reads or writes spilled (it reads its arguments
-                    // as the context holds them, and what it does not write must be there as it was), those of its
-                    // arguments passed, and of what it writes only what it does not return reloaded; the rest stays in
-                    // the slots. Any other call reads everything and may write everything)
-                    let (touched, written, passed, returned) = match reg_call(op) {
-                        Some(s) => (s.reads | s.writes, s.writes, args & (s.reads | s.writes), rets & s.writes),
-                        None => (mir::Loc::ALL_BITS, mir::Loc::ALL_BITS, 0, 0),
-                    };
-                    let spill = dirty_at[b][i] & touched;
-                    let killed = written & !keeps;
+                    let spill = dirty_at[b][i];
                     if let Some(a) = around.as_deref_mut() {
-                        a.insert(v, (Loc::from_bits(spill), Loc::from_bits(r & killed & !returned)));
+                        a.insert(v, (Loc::from_bits(spill), Loc::from_bits(r & !keeps)));
                     }
-                    r = spill | passed | (r & !killed);
+                    r = spill | (r & keeps);
                 }
                 _ => {}
             }
@@ -177,9 +141,6 @@ pub(crate) fn sync(f: &Function, callee_saved: bool, reg: &RegSync<'_>) -> Sync 
         read_through(b, read_out(b, &read_in), Some(&mut around));
     }
     // (a piece of a split function may be entered at any of its entries: what any of them reads)
-    let mut entry = f.entries.iter().fold(read_in[start], |acc, b| acc | read_in[b.0 as usize]);
-    if reg.body {
-        entry &= !args; // (they come in as the body's arguments)
-    }
+    let entry = f.entries.iter().fold(read_in[start], |acc, b| acc | read_in[b.0 as usize]);
     Sync { entry: Loc::from_bits(entry), around, exit: (0..nb).map(|b| Loc::from_bits(dirty_out[b])).collect() }
 }

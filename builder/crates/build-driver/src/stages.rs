@@ -248,9 +248,6 @@ pub fn lift_options(ask: &LiftAsk) -> lift::whole::LiftOptions {
     o.npdm = Some(ask.npdm.clone());
     o.jobs = ask.jobs.max(1);
     o.store = ask.store.clone();
-    // (a developer's switch for an A/B, off until a game A/B proves it: direct calls pass guest registers in machine
-    // registers, llvm::regs; the lift's key holds it)
-    o.codegen.reg_calls = crate::env("LONGSHOT_LIFT_REG_CALLS").is_some_and(|v| v == "1");
     o.profiling = ask.profiling.clone();
     // (the units' texts, 5.7 GB on the game, are made as the compile needs them and not kept; LONGSHOT_KEEP_IR=1 keeps
     // them in gen/ to read or compare)

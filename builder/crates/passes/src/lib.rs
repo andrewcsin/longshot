@@ -9,7 +9,6 @@
 mod marks;
 mod simplify;
 mod split;
-pub mod summary;
 
 pub use marks::{MarkStats, share_marks};
 pub use simplify::{SimplifyStats, dead_values, dead_writes, forward, share_pure, simplify};

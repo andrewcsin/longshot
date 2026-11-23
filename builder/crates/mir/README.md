@@ -8,7 +8,7 @@ The lifter's mid IR: one guest function as blocks of typed SSA values over the g
 - [`src/lib.rs`](src/lib.rs): the IR. `Function` (its `entry`, its blocks, `push`, `terminate`, `helpers`, `written`,
   `verify`), `Block`, `Inst`, `Value`, `BlockId`; `Op` (the operations: `Get`/`Set` of a `Loc`, `Load`/`Store`, `Mark`,
   `Checked` ...), `Term` and `Edge` (how a block ends), `Type` and `Elem`, `Loc` and `Flag`, `Helper`, `Global`,
-  `Callee`, `Summary` (what a function reads and writes, for register calls). `Display` is the text dump.
+  `Callee`. `Display` is the text dump.
 - [`src/verify.rs`](src/verify.rs): `Function::verify` and `verify_pieces`, the IR's rules checked (`VerifyError`).
 - [`src/tables.rs`](src/tables.rs): the constants of the reciprocal square root estimate and of AES, worked out from
   their definitions.

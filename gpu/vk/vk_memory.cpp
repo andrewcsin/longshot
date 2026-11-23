@@ -1231,6 +1231,9 @@ uint64_t memory_pages_collected() {
 // MKW writes some of a frame's data in place right after its submit (the console's GPU has read it by then). The
 // replay records a submit later, and the mirrors were filled from guest memory as it was then: a frame's terrain
 // tiles read the next one's constants and flashed as walls. The pages are now copied as they are at the submit.
+// (longshot) the copy helpers' stop and join, with the copy helpers below (the exit's, before the static destruction):
+// at the namespace's scope, not an anonymous one, so the exit's call and the definition are the same symbol
+void copy_helpers_stop_and_join();
 namespace {
 struct Capture {
     std::vector<uint32_t> pages;     // (written since the last submit)
@@ -1499,7 +1502,14 @@ void cap_exit_note() {
     std::unique_lock lk(cap_free_mu);
     cap_shutting_down = true;
     cap_workers_done.wait(lk, [] { return cap_prewarm_busy == 0; });
+    lk.unlock();
+    copy_helpers_stop_and_join();   // (the capture's copies the helpers were working: drained and the helpers joined,
+                                     // while the captures and their synchronization are still alive)
 #endif
+}
+bool cap_exit_hook_register() {   // (the process's exit's hook, once: atexit runs it before the static destruction,
+    static const bool exit_hook = [] { return std::atexit(cap_exit_note) == 0; }();   // which frees the captures and destroys the workers' synchronization)
+    return exit_hook;
 }
 int cap_prewarm_index(uint64_t size) { return size <= (32ull << 20) ? 0 : size <= (64ull << 20) ? 1 : size <= (128ull << 20) ? 2 : size <= (192ull << 20) ? 3 : -1; }
 void cap_spare_make(uint64_t size, int index) {
@@ -1535,8 +1545,7 @@ void cap_prewarm_class(uint64_t size) {
         if (f.size >= bytes) return;
     if (cap_prewarm_class_busy[index] || cap_prewarm_busy >= 3 || cap_free.size() + cap_prewarm_busy >= 12) return;
     if (cap_free_bytes + cap_reserved_bytes + bytes > std::min<uint64_t>(cap_spare_max(), 768ull << 20)) return;
-    static const bool exit_hook = [] { return std::atexit(cap_exit_note) == 0; }();
-    if (!exit_hook) return;
+    if (!cap_exit_hook_register()) return;
     cap_reserved_bytes += bytes;
     ++cap_prewarm_busy;
     cap_prewarm_class_busy[index] = true;
@@ -2350,6 +2359,20 @@ struct CopyHelpers {
     std::condition_variable cv, done;
     std::deque<CopyPart> parts;
     bool started = false;
+    bool stop = false;   // (the process's exit: the helpers drain their queue - each part's count let go, the copies
+    std::vector<std::thread> workers;   // skipped - and stop; joined before the static destruction frees the captures and
+    ~CopyHelpers() {   // this synchronization where the atexit hook did not run)
+#ifdef _WIN32
+        // ExitProcess has already terminated the helpers, and ends the process without its static destruction.
+#else
+        {
+            std::lock_guard lk(mu);
+            stop = true;
+        }
+        cv.notify_all();
+        for (std::thread& w : workers) if (w.joinable()) w.join();
+#endif
+    }
 } copy_helpers;
 void copy_helper_main() {
     SetThreadDescription(GetCurrentThread(), L"mkw_vk capture copy");
@@ -2357,19 +2380,31 @@ void copy_helper_main() {
         CopyPart w;
         {
             std::unique_lock lk(copy_helpers.mu);
-            copy_helpers.cv.wait(lk, [] { return !copy_helpers.parts.empty(); });
+            copy_helpers.cv.wait(lk, [] { return copy_helpers.stop || !copy_helpers.parts.empty(); });
+            if (copy_helpers.stop && copy_helpers.parts.empty()) break;   // (drained: the exit's join waits for us to stop)
             w = copy_helpers.parts.front();
             copy_helpers.parts.pop_front();
         }
-        if (cap_shutting_down.load(std::memory_order_acquire)) {   // (at exit: the capture's pages and ok flags go with the
-            std::lock_guard lk(copy_helpers.mu);   // static destruction, so the copy is skipped; the count is let go so a take
-            if (--*w.left == 0) copy_helpers.done.notify_all();   // still waiting (its capture alive until then) can finish it)
+        if (copy_helpers.stop || cap_shutting_down.load(std::memory_order_acquire)) {   // (at exit: the capture's pages
+            std::lock_guard lk(copy_helpers.mu);   // and ok flags go with the static destruction, so the copy is skipped;
+            if (--*w.left == 0) copy_helpers.done.notify_all();   // the count is let go so a take still waiting (its capture alive until then) can finish it)
             continue;
         }
         copy_part(w);
         std::lock_guard lk(copy_helpers.mu);
         if (--*w.left == 0) copy_helpers.done.notify_all();
     }
+}
+/// (longshot) the process's exit (cap_exit_note, before the static destruction): the helpers' queue drained - each part
+/// let go, the copies skipped - and the helpers joined, so no helper runs where the captures and the synchronization are
+/// going (or gone).
+void copy_helpers_stop_and_join() {
+    {
+        std::lock_guard lk(copy_helpers.mu);
+        copy_helpers.stop = true;
+    }
+    copy_helpers.cv.notify_all();
+    for (std::thread& w : copy_helpers.workers) if (w.joinable()) w.join();
 }
 int capture_copy_helpers() {   // (copy_pages and copy_pairs share one pool of helpers, started by the first call that splits)
     static const int helpers = getenv("RX_VK_CAPTURE_THREADS")
@@ -2395,7 +2430,8 @@ void copy_split(CopyPart whole, int64_t n) {
         std::lock_guard lk(copy_helpers.mu);
         if (!copy_helpers.started) {
             copy_helpers.started = true;
-            for (int i = 0; i < helpers; i++) std::thread(copy_helper_main).detach();
+            cap_exit_hook_register();
+            for (int i = 0; i < helpers; i++) copy_helpers.workers.emplace_back(copy_helper_main);
         }
         for (int i = 1; i < k; i++) copy_helpers.parts.push_back(part(i));
     }
@@ -2438,7 +2474,8 @@ bool copy_split_async(CopyPart whole, int64_t n) {
         if (whole.left) *whole.left = k;   // (before the parts are queued: the helpers decrement it as they finish)
         if (!copy_helpers.started) {
             copy_helpers.started = true;
-            for (int i = 0; i < helpers; i++) std::thread(copy_helper_main).detach();
+            cap_exit_hook_register();
+            for (int i = 0; i < helpers; i++) copy_helpers.workers.emplace_back(copy_helper_main);
         }
         for (int i = 0; i < k; i++) copy_helpers.parts.push_back(part(i));
     }
@@ -2622,6 +2659,13 @@ std::unique_ptr<Capture> capture_make(bool defer) {
             CopyPart w{c->pages.data(), 0, n, (uint8_t*)c->map, c->ok.data()};
             w.stage = c->sidx.empty() ? nullptr : c->stage.get();
             w.sidx = c->sidx.empty() ? nullptr : c->sidx.data();
+            // (longshot) the gap the deferral opens, documented: a page the game rewrites between the submit and the
+            // helper's copy puts the newer - or the mixed - bytes in this capture, where the synchronous copy's were the
+            // submit's exactly. The mix is the late pages' class: their second copy at the take takes the CPU's words of
+            // later frames too, and the console has no order between the game's write and the GPU's read of a page
+            // either. The window is the helper pool's (the take waits for the copy, its pages read within a frame); a
+            // protected or copy-on-write snapshot would fault every such rewrite into the game's thread - the cost this
+            // deferral removes. RX_VK_CAPTURE_ASYNC=0: the copy at the submit, the snapshot exact.
             if (defer && capture_async_on() && replay_render_thread_on()) {   // (the take, on the render thread, waits for it)
                 c->copy_left = std::make_unique<int>(0);
                 w.left = c->copy_left.get();

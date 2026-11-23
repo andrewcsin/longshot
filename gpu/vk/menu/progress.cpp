@@ -22,7 +22,7 @@
 #include "../vk_menu_hit.h"
 #include "../vk_ui.h"
 #include "../vk_internal.h"   // (host: the page's host side, MkwVkHost's progress)
-#include "../vk_imgui.h"      // (ui::icon: the game's pictures of items, songs and markers, menu_icons.bin)
+#include "../vk_imgui.h"      // (ui::icon: the game's pictures of items, songs and markers, from its own files)
 #include "imgui.h"
 #include "../../../host/oot_progress.h"
 
@@ -346,7 +346,7 @@ std::string item_icon(const char* item) {
     return "";
 }
 
-/// a line's icon (nx2/menu_icons.py's names): an item's own (a reward, a chest's drop, a dungeon's key, map or compass), a song's
+/// a line's icon (ui::icon's names: the pouch names, Item_Melody_*, MapIcon*, Heart): an item's own (a reward, a chest's drop, a dungeon's key, map or compass), a song's
 /// symbol, a side quest's map marker, a chest or a heart container; "" none
 std::string line_icon(const ProgressCatalog* cat, const Line& l) {
     switch (l.kind) {
@@ -564,7 +564,7 @@ void progress_page_draw(ui::Ctx& c) {
     first_line = std::clamp(first_line, 0, std::max(0, (int)lines.size() - rows_shown));
     ImTextureData* any_icon = nullptr;
     float any_uv[4];
-    const bool with_icons = ui::icon("MapIconTreasure", &any_icon, any_uv);   // (the game folder has the icons: menu_icons.bin)
+    const bool with_icons = ui::icon("MapIconTreasure", &any_icon, any_uv);   // (the icons are made: ui::icon, from the game's files)
     c.d->PushClipRect(ImVec2(left - 8 * s, y - 4 * s), ImVec2(right + 8 * s, bottom), true);
     for (int i = first_line; i < (int)lines.size() && i < first_line + rows_shown; i++) {
         const Line& l = lines[i];

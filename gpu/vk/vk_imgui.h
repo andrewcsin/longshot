@@ -17,9 +17,9 @@ bool begin(uint32_t w, uint32_t h);
 const Fonts& fonts();
 /// The start-up screen's logo (assets/longshot.png), or null; its width over its height in *aspect
 ImTextureData* logo(float* aspect);
-/// One of the menu's icons (the game folder's menu_icons.bin, nx2/menu_icons.py: the game's own pictures of its items, songs and
-/// map markers, made from the player's RomFS at build time) by name: its texture and corners in it, false when there is none
-/// (no file, or no such icon). The file is read on the first ask
+/// One of the menu's icons by name (the game's own pictures of its items, songs and map markers, decoded from the player's
+/// RomFS in memory on a thread of their own at the first ask, about half a second): its texture and corners in it, false
+/// when there is none (not made yet, no game files, or no such icon)
 bool icon(const char* name, ImTextureData** tex, float uv[4]);
 /// The frame's drawing over the window's image `index` (TRANSFER_DST_OPTIMAL before and after): new glyphs and textures
 /// copied in on cmd first (no wait on the queue), then one render pass

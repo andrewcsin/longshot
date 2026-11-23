@@ -3636,17 +3636,6 @@ def main(a=None):
         print("the button prompts of other controllers were not made: the game shows its own", flush=True)
         shutil.rmtree(prompts, ignore_errors=True)
     PHASES.part("button prompts")
-    # (longshot) the Insert menu's icons (the Progress page: items, songs, map markers), from the player's own textures
-    # (nx2/menu_icons.py; made again only when they changed). Without them the page draws its lines without icons
-    icons = os.path.join(out, "menu_icons.bin")
-    if importlib.util.find_spec("texture2ddecoder") is None or importlib.util.find_spec("PIL") is None:
-        print("the menu's icons were not made (no texture2ddecoder or Pillow): the Progress page shows none", flush=True)
-    elif run(PY + [os.path.join(HERE, "menu_icons.py"), "--romfs", romfs, "--out", icons], check=False, output=sys.stderr):
-        print("the menu's icons were not made: the Progress page shows none", flush=True)
-        for stale in (icons, icons + ".stamp"):
-            with contextlib.suppress(OSError):
-                os.remove(stale)
-    PHASES.part("menu icons")
     icon = os.path.join(ROOT, "assets", "longshot.png")
     if LINUX and not game_title.write_png(out, os.path.join(out, "longshot.png")) and os.path.exists(icon):   # (the window's icon: host/posix/display_sdl.c; the game's own when its .nup had one)
         copy_writable(icon, os.path.join(out, "longshot.png"))   # (a second build overwrites the first's)

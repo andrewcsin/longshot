@@ -61,10 +61,12 @@ flag's game name and kind. The words are read from the player's own files when t
 Each line has the game's own picture of what it is beside its name: an item's (a reward, a chest's drop, a dungeon's key,
 map or compass: the pause menu's, `UI/Tex/Icon/<pouch name>`), a song's symbol (`OcarinaMelodyIcon_00..12` of the
 common UI textures, the pause menu's order), a side quest's map marker, a chest's or a boss's marker, a heart container.
-`nx2/menu_icons.py` makes them at build time from the player's RomFS into the game folder's `menu_icons.bin` (64-pixel
-cells in one image, made again only when the textures change), as the button prompts are; the renderer loads it on the
-first ask (`ui::icon`, gpu/vk/vk_imgui.cpp). The medallions and the Spiritual Stones are 3D models on the pause screen, with
-no flat picture: their lines have none. Without the file the page draws its lines without icons.
+The renderer decodes them from the player's RomFS in memory, on a thread of its own when the page first asks (about half a
+second; `ui::icon`, gpu/vk/vk_imgui.cpp): each item's file, and the common UI textures streamed (244 MB unpacked: only
+the table at their head and the ~30 textures named kept), each cut to its shape and made 64 pixels square in one
+texture. Nothing is written: no build step, no file in the game folder. The medallions and the Spiritual Stones are
+3D models on the pause screen, with no flat picture: their lines have none. Until the icons are made, or without the
+game's files, the page draws its lines without them.
 
 The story is the game's own chapters: Enum flags `Step_<chapter>` with ordered steps (`NotReady`, `Ready`, `Step01`, ...,
 `DefeatBoss`, `GoToWarpPoint`, `Complete`); the world asks whether a chapter is at or past a step (the BoolExp flags

@@ -1,0 +1,105 @@
+# Making mods for Longshot
+
+> **Script mods are a preview (API 0.x): the game loads and runs them, but few have been played with yet.** File mods
+> work today. While the API is 0.x, a new minor version may change anything in these pages.
+
+Players install mods as [using mods](../../../docs/user/using-mods.md) says. These pages are for making them.
+
+## What kind of mod
+
+| Kind | What it is | Start here |
+|---|---|---|
+| **File mod** | A folder whose `romfs` replaces or adds the game's files (textures, models, texts, sounds), as mods for emulators are made; no code, no build | [The file mod contract](../../../docs/dev/reference/mods.md), [typed patches](files.md) (changing one row or text of a game file instead of replacing it) |
+| **Texture pack** | PNG images named for the game's textures, swapped in by the renderer at any resolution | [Texture packs](textures.md) |
+| **Script mod** | TypeScript (or plain JavaScript) that reads the game and reacts to it, through the `longshot` API and with the player's permission: HUDs, trackers, timers, new rules, a photo mode | [Your first mod](getting-started.md), then [using the API](api-guide.md) |
+| **Content mod** | A script that adds to the game while it starts: items, actors, models, placements, texts | [Content](content.md) |
+| **Unsafe and native mods** | The game's memory by address, its files, hooks at places of the mod's own, and C or C++ compiled on the player's PC | [Unsafe mods](unsafe.md), [native source mods](native.md) |
+
+Most mods are script mods, often with some files of their own.
+
+## Where to start
+
+1. **[Your first mod](getting-started.md)**: a tutorial, from `longshot mod new` to a packed mod: `mod.json`, a
+   script, the game's reload, tests in the game, a HUD, a setting, lint and pack. It needs only a game the launcher
+   built: its folder has these guides, the API's types and the `longshot mod` commands ([the tools](tools.md)). No
+   Node, no checkout, no build step: the game compiles a mod's TypeScript itself. TypeScript 7, the type checker, is
+   optional.
+2. **[Using the Longshot API](api-guide.md)**: the modules, and the ideas they share: events, handles, features,
+   filters, data rules, claims, the frame's order, budgets, permissions, multiplayer.
+3. **[The example mods](examples.md)**: forty-one small mods with their tests, from
+   [`first-mod`](../examples/first-mod) (the tutorial's) and [`heart-log`](../examples/heart-log) to a
+   library and a mod that calls it, a WebSocket client, a worker, a chest randomizer, a photo mode, a new enemy, a skin,
+   and test mods that break every rule.
+
+With a coding agent: [making mods with a coding agent](agents.md). The game's own `longshot mod` commands find the
+game, make a mod in its `mods/` folder, check, lint and pack it, start the game in a Dev profile, reload the mod and
+read its log while it runs, and run its tests in the game.
+
+## Guides
+
+How to do one thing, each starting with an example:
+
+- [Mods' UI](ui.md): components in TSX, the HUD, windows, the settings page, labels over the world, slots, style.
+- [Settings](settings.md): declared in `mod.json`, drawn by the game in the Mods tab, read with `longshot/settings`.
+- [Storage](storage.md): a mod's own data in three scopes (with the mod, with the mod list, with the save slot).
+- [Input](input.md): actions the player binds, the controller, a filter on what the game reads, rumble, the mouse.
+- [Camera](camera.md): the view each frame, an override, and the pause and HUD a photo mode asks for.
+- [Actors](actors.md): the game's live actors, their handles and events, and changing them.
+- [Behaviour](behaviour.md): scripted components (a behaviour of your own for a type of actor) and behaviour trees.
+- [Items](items.md): checks, items reaching the inventory, and giving items.
+- [Rules](rules.md): data rules for damage, an actor's life and rewards, applied by the game on its own threads.
+- [Writes](writes.md): changing the game's flags and Link's values, and what a write means for a save.
+- [The game's moments](game-events.md): maps loading, saves, flags changing, the pause.
+- [Content](content.md): adding items, actors (and their components), models, placements, texts and flags.
+- [Assets](assets.md): skins (PNG images on a copied actor's model), models of your own and animations (glTF, through
+  `longshot mod anim`).
+- [Audio](audio.md): the mod's own sounds, played as they are or placed in the world.
+- [A mod's own files](data-files.md): JSON modules (`import t from "./t.json" with { type: "json" }`) and
+  `longshot/files`, its data read as text, bytes or JSON.
+- [World drawing](world.md): lines, boxes, rings and billboards inside the 3D scene.
+- [Screen effects](gfx.md): a GLSL shader over the picture.
+- [Mods working together](mods-together.md): libraries, events between mods, registries and claims.
+- [The network](net.md) and [workers](workers.md).
+- [Local IPC](ipc.md): another program's Unix socket or Windows named pipe, ones the manifest declares (system mods
+  only for now).
+- [When the player turns your mod off](lifecycle.md): what runs, and what is kept.
+
+## The tools and the details
+
+- [The author's guide](scripting.md): the TypeScript setup (no build: the game compiles `src/`), the fake game, the dev loop, the API's
+  conventions, permissions and the prompt, phases and threads, errors, and the limits.
+- [Hot reload and dev mode](dev.md): reloads while the game runs, `dev.keep`, dev mode (`longshot mod run`), source maps, timers.
+- [Testing your mod](testing.md): one test file for the fake game and the real game, the setup API (saves, teleports,
+  presses, replays, waits), and the game's test mode (`longshot --mod-tests`).
+- [The tools](tools.md): every `longshot mod` command (`check`, `lint`, `pack`, `types`, `dev`, `test --game`, `add`,
+  `publish`, `anim`, `skeleton`, `data`: your own game's names, and `new`, `run`, `reload`, `log` and the others), and the three that need Node
+  (`longshot-mod test` against the fake game, `shaders`, `sites port`).
+- [The manifest](manifest.md): every field of `mod.json`, versions, dependencies, and why a mod is off.
+- [Packages](packages.md): `.lsmod` files, and every rule the archive reader checks.
+- [System mods](system-mods.md): the mods that ship with Longshot, the mod inspector (F8), the Discord status (wholly a
+  mod, over `longshot/ipc`) and the settings that were the engine's.
+
+## Reference
+
+- [The reference](reference.md): every module, function, event and type, generated from the API's schema.
+- [Permissions](permissions.md): what each permission tells the player, and what needs it. Generated too.
+- `@longshot/api` ([`assets/modding/packages/api/longshot.d.ts`](../packages/api/longshot.d.ts)): the same API as
+  TypeScript declarations, for your editor.
+
+## Not built yet
+
+- **The mod portal** (milestone M12 of the [plan](https://git.magicbean.dev/MagicBeanDev/Longshot/wiki/Modding-API-Plan)):
+  no browsing or publishing yet. `longshot mod publish --dry-run` makes the release record it will take.
+- **Published packages**: nothing is on npm. The game's `sdk/` and `longshot mod` are the way (`longshot mod new` is
+  the project template); `@longshot/api` and `@longshot/mod-tools` are used from a Longshot checkout, for the fake game
+  and CI.
+- **Co-op** ([#68](https://git.magicbean.dev/MagicBeanDev/Longshot/pulls/68)), and with it the API for game modes in a
+  room.
+
+## For people working on Longshot
+
+[The API schema](api-schema.md) explains how the API is defined, what is generated from it, and where the next
+namespaces go. [The UI channel](ui-channel.md) is the channel between a mod's UI and the renderer.
+[The hook sites](../../../docs/dev/reference/hooks.md) are how the engine (and an unsafe mod) hooks a place in the game's code. The
+design is the wiki's [Modding API Spec](https://git.magicbean.dev/MagicBeanDev/Longshot/wiki/Modding-API-Spec), and the
+order of work its [Plan](https://git.magicbean.dev/MagicBeanDev/Longshot/wiki/Modding-API-Plan).

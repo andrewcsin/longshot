@@ -1,0 +1,20 @@
+{
+  "id": "system/mod-inspector",
+  "name": "Mod inspector",
+  "author": "Longshot",
+  "version": "0.5.1",
+  "license": "GPL-3.0-or-later",
+  "api": "0.1",
+  "runtime": "js",
+  "entry": "src/main.ts",
+  "game": { "builds": ["*"] },
+  "permissions": ["mods.inspect", "mods.control", "ui.window", "ui.hud", "input.read", "storage"],
+  "requires": ["input.action"],
+  "settings": [
+    { "id": "open", "type": "keybind", "label": "Open the inspector", "default": "F8",
+      "help": "Opens every mod's state, time, memory, faults and log over the whole screen; Esc, B or this key again closes it." },
+    { "id": "overlay", "type": "toggle", "label": "Corner line", "default": false,
+      "help": "A line in the screen's corner, always shown: the mods' script time and their faults." }
+  ],
+  "system": { "enabled": "with-mods", "required": false }
+}

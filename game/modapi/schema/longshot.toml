@@ -1,0 +1,29 @@
+# The module "longshot": the API itself. Its members always exist, so they have no feature of their own.
+
+[namespace]
+name = "longshot"
+since = "0.1"
+doc = """The API itself: which version runs, whether a feature exists, the error classes, and the types the other \
+modules share."""
+
+[[constant]]
+name = "version"
+type = "Version"
+since = "0.1"
+doc = """Which API, which Longshot and which game build are running: the same, frozen record for the whole session. \
+`api` is the API version this Longshot implements (a manifest's `api` names the one a mod was written for)."""
+
+[[function]]
+name = "has"
+since = "0.1"
+permission = "none"
+contexts = ["mod", "worker", "content"]
+doc = """Whether a feature exists in this game build: a namespace (`game.flags`), a function or an event \
+(`game.flags.get`, `game.frame`) or a record's field (`player.state.life`). A named hook can be missing on one game \
+build until its site is mapped, so one mod can support several builds. A name this API version does not have is \
+false, not an error, so a mod written for a newer API asks an older game and is told no; the types list this \
+version's names, so a typo is still caught where the mod is written."""
+params = [
+  { name = "feature", type = "feature", doc = "The feature's name (any text at run time; the types name this version's)." },
+]
+returns = { type = "bool", doc = "True when the feature exists here." }

@@ -1,0 +1,24 @@
+# The module "longshot/lifecycle": the mod's own life in the game (Modding API spec 7.6). Host: host/modapi/loader.c (the
+# Mods tab's switches applied while the game runs: modrt_switch_frame); the fake game:
+# assets/modding/packages/mod-tools/lib/fake-game.js (game.turnOff, game.turnOn). docs/modding/lifecycle.md.
+
+[namespace]
+name = "lifecycle"
+since = "0.1"
+doc = """The mod's own life in the game. A script mod is switched on and off in the Mods tab while the game runs: off \
+stops it at once (`stopping` first), on starts its entry module afresh. Storage and settings outlive every stop. See \
+[what happens when a player turns your mod off](lifecycle.md)."""
+
+[[event]]
+name = "stopping"
+since = "0.1"
+permission = "none"
+phase = "acquire"
+order = 18
+scope = "mod"
+payload = "Stopping"
+doc = """The player turned the mod off in the Mods tab while the game runs, or turned off a mod it needs: the last \
+callback of this instance, after which everything it made ends (subscriptions, timers, its UI, claims, rules, input, \
+the camera) and its interpreter is freed. Writes asked here are not made. Storage and settings stay: keep what should \
+outlive it there. Not fired when the mod stops for its faults, at a reload (`dev.reloading` is), or when the game \
+quits."""

@@ -1,0 +1,6 @@
+# node_modules from npm install. Nothing is built: the game build installs src/ (nx2/system_mods.py) and the game
+# compiles it as it loads it, with no Node. mod.d.ts (its exports' declarations, longshot-mod types) is committed:
+# modapi/generate.py includes it in @longshot/api.
+node_modules/
+# Written by longshot-mod (check, dev and types) from mod.json's "requires".
+longshot-env.d.ts

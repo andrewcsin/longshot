@@ -220,7 +220,7 @@ class SprintTests(unittest.TestCase):
         self.assertLess(read.index("binds_load();"), read.index("AcquireSRWLockShared(&input_bind_lock);"))
         self.assertLess(read.index("AcquireSRWLockShared(&input_bind_lock);"), read.index(enabled))
         self.assertLess(read.index(enabled), read.index("bound_down(HOS_KEY_SPRINT, captured)"))
-        self.assertLess(read.index("ReleaseSRWLockShared(&input_bind_lock);"), read.index("hos_oot_autoload_input();"))
+        self.assertLess(read.index("ReleaseSRWLockShared(&input_bind_lock);"), read.index("game_autoload_input();"))
         self.assertLess(read.index("input_pads[i][k] = pad_bind[i][k]"), read.index("ReleaseSRWLockShared(&input_bind_lock);"))
         self.assertLess(npad.index("read_input(&buttons, &taps, stick);"), npad.index("const int sprint_enabled = sprint_frame;"))
         self.assertIn("const int sprint_down = (sprint_enabled ? sprint_now : 0) | (sprint_enabled && synthetic_sprint ? SPRINT_KEY : 0);",

@@ -8,8 +8,7 @@
 
    HOS_TEXT_SIZE=<0..4> stands over the menu (0 Original, 1 110%, 2 125%, 3 150%, 4 175%), as HOS_TEXT_SPEED does for Text
    speed (host/nn_vi.c). */
-#include "hos.h"
-#include "../gpu/vk/vk_api.h"
+#include "game_host.h"   /* (what the host gives the game: host/game_host.h) */
 #include <stdlib.h>
 #include <string.h>
 

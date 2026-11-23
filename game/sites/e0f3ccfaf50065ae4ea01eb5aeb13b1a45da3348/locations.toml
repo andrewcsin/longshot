@@ -952,7 +952,7 @@ in = "physics.driveTargetOther"   # (its function, f_804f5030)
 # the driven body's other copy, the second; the first hands Havok a zero velocity)
 point = { from = "physics.driveTargetOther", vcall = 0x190, ordinal = 1, of = 2 }
 
-# The gameplay field of view (game/oot_fov.c): the camera update loads its vertical angle (+0x13c) and then writes the angle
+# The gameplay field of view (game/crates/oot/src/fov.rs): the camera update loads its vertical angle (+0x13c) and then writes the angle
 # and its half-angle's sine, cosine and tangent into sead's perspective projection. After that load the host scales the
 # angle, so the game builds both its rendering and its CPU culling from the chosen one.
 [[site]]

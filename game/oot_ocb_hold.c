@@ -4,9 +4,8 @@
    HOS_OCB_HOLD_MS=<ms>: a new choice is taken once it has stayed the choice that long (OCB_HOLD_DEFAULT_MS with no switch);
    0, a negative number or off: the game's own choice at every frame. Another build than the one the manager's layout
    comes from (OCB_BUILD): the game's own too. */
-#include "hos.h"
+#include "game_host.h"   /* (what the host gives the game: host/game_host.h) */
 #include "oot_ocb_hold.h"
-#include "input_movie.h"   /* (HosMovieTime: the game clock's time while an input recording is recorded or played) */
 #define WIN32_LEAN_AND_MEAN
 #include <windows.h>
 #include <stdlib.h>

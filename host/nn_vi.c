@@ -2,7 +2,7 @@
    layer, and the display's vsync event, signaled at 60 Hz by a host thread. HDR and VRR are reported unsupported,
    so the game takes its SDR path. Frames are paced at the native NVN layer's window acquire (the end of this file). */
 #include "hos.h"
-#include "../game/phases.h"   /* (GAME_PHASE_ACQUIRE: run at the window acquire, hos_vi_native_acquire) */
+#include "../game/game.h"   /* (the game's hooks: GAME_PHASE_ACQUIRE at the window acquire, hos_vi_native_acquire; the cheats each present) */
 #include "../gpu/vk/vk_api.h"   /* (HOS_OPT_HDR_*, HOS_OPT_CAMERA_SPEED: the Insert menu's HDR and Camera speed, answered by the renderer) */
 #define WIN32_LEAN_AND_MEAN
 #include <windows.h>
@@ -696,7 +696,6 @@ void hos_vi_native_presented(const int64_t phases[4]) {
     const int64_t n = InterlockedIncrement64(&presents);
     present_trace(n, now, phases);
     {   /* (hookshot) the mods' cheats that are on, once a presented frame (game/cheats.c) */
-        void hos_cheats_frame(void);
         hos_cheats_frame();
     }
     {   /* HOS_MKW_INTERVAL=<0|1|2>: the interval MKW's pacer is held at, through its own override (+0x210, any

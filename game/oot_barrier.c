@@ -5,10 +5,7 @@
 
    HOS_OOT_BARRIER_WAIT: unset or on, the waits (the default); off (0, false, off, no), the game's sleeps as before. Read
    once, through hos_oot_barrier_on, the one place the hooks ask (HOS_AB may flip it there). */
-#include "hos.h"
-#ifndef LONGSHOT_ENV_H   /* (env_on: the switches' one rule) */
-#include "../gpu/vk/compat/longshot_env.h"
-#endif
+#include "game_host.h"   /* (what the host gives the game: host/game_host.h) */
 #include <stdlib.h>
 #define WIN32_LEAN_AND_MEAN
 #include <windows.h>

@@ -103,7 +103,7 @@ struct Options {
     int transition_autosave = 1;
     int damage_taken = 1; // 0 Half, 1 Normal, 2 Double, 3 Quadruple (game/oot_damage.c)
     int input_replay_sync = 1;   // Drift correction (menu/input_recording.cpp): 0 Off, 1 every update, 2 every second, 3 every 5 s
-    int fov = 100;        // vertical gameplay field of view, 50..150% of the game's current angle (game/oot_fov.c)
+    int fov = 100;        // vertical gameplay field of view, 50..150% of the game's current angle (game/crates/oot/src/fov.rs)
     int text_size = 0;    // dialogue and signs' text size: 0 the game's, 1 110%, 2 125%, 3 150%, 4 175% (game/oot_text_size.c,
                           // the hook site text.letterStep; HOS_TEXT_SIZE)
     int camera_speed = 100;   // (longshot) the right stick's camera turn in percent of the game's, 50 to 400 (host/nn_vi.c, the hook sites camera.*Speed*: HOS_OPT_CAMERA_SPEED, 48)

@@ -15,8 +15,7 @@
 
    The game's flags are read through the flags service (game/flags.h: GameDataMgr's typed containers, every read
    bounded, the table size capped for lookups and scans alike). */
-#include "hos.h"
-#include "control.h"
+#include "game_host.h"   /* (what the host gives the game: host/game_host.h) */
 #include "flags.h"
 #include <math.h>
 #include <stdarg.h>
@@ -62,7 +61,7 @@ static uint32_t state_u32(uint64_t a) {
 
 typedef struct {
     /* 64 watched strings, each at most 63 bytes escaped to six JSON bytes, plus names, core fields and 32 changes. */
-    char text[HOS_CONTROL_OOT_JSON];
+    char text[HOS_CONTROL_GAME_JSON];
     size_t n;
 } StateLine;
 
@@ -257,14 +256,14 @@ static void state_put_changes(StateLine *l, const StateChanges *changes) {
 static SRWLOCK state_lock = SRWLOCK_INIT;
 static StateLine state_latest;
 static struct {
-    HosControlOotWatch watch;
-    uint32_t hashes[HOS_CONTROL_OOT_FLAGS];
+    HosControlGameWatch watch;
+    uint32_t hashes[HOS_CONTROL_GAME_FLAGS];
     StateChanges changes;
     uint64_t generation;
     StateLine line;
     int active, ready;
     int64_t last;
-} state_sub[HOS_CONTROL_OOT_CLIENTS];
+} state_sub[HOS_CONTROL_GAME_CLIENTS];
 
 /* state_lock protects requests and watches. The game thread reads only this deadline when no work is due. */
 static int64_t state_due = INT64_MAX, state_last = -1;
@@ -275,7 +274,7 @@ static int state_scanning;
 
 static void state_schedule(void) {   /* state_lock held */
     int64_t due = state_waiters ? state_last + 1 : INT64_MAX;
-    for (int i = 0; i < HOS_CONTROL_OOT_CLIENTS; i++) {
+    for (int i = 0; i < HOS_CONTROL_GAME_CLIENTS; i++) {
         if (!state_sub[i].active) continue;
         if (state_scanning && state_sub[i].watch.changes) due = state_last + 1;
         if (state_sub[i].ready) continue;
@@ -286,7 +285,7 @@ static void state_schedule(void) {   /* state_lock held */
     __atomic_store_n(&state_due, due, __ATOMIC_RELEASE);
 }
 
-uint64_t hos_oot_sample_ask(void) {
+uint64_t game_sample_ask(void) {
     AcquireSRWLockExclusive(&state_lock);
     if (!state_waiters) state_requested = ++state_serial;
     state_waiters++;
@@ -296,7 +295,7 @@ uint64_t hos_oot_sample_ask(void) {
     return ticket;
 }
 
-void hos_oot_sample_cancel(uint64_t ticket) {
+void game_sample_cancel(uint64_t ticket) {
     if (!ticket || __atomic_load_n(&state_published, __ATOMIC_ACQUIRE) >= ticket) return;
     AcquireSRWLockExclusive(&state_lock);
     if (state_waiters && ticket == state_requested) {
@@ -306,7 +305,7 @@ void hos_oot_sample_cancel(uint64_t ticket) {
     ReleaseSRWLockExclusive(&state_lock);
 }
 
-int hos_oot_sample(uint64_t ticket, char *out, size_t cap) {
+int game_sample(uint64_t ticket, char *out, size_t cap) {
     if (ticket && __atomic_load_n(&state_published, __ATOMIC_ACQUIRE) < ticket) return 0;
     AcquireSRWLockShared(&state_lock);
     const int have = state_latest.n != 0 && state_latest.n < cap;
@@ -315,8 +314,8 @@ int hos_oot_sample(uint64_t ticket, char *out, size_t cap) {
     return have;
 }
 
-void hos_oot_watch(int slot, const HosControlOotWatch *watch) {
-    if (slot < 0 || slot >= HOS_CONTROL_OOT_CLIENTS) return;
+void game_watch(int slot, const HosControlGameWatch *watch) {
+    if (slot < 0 || slot >= HOS_CONTROL_GAME_CLIENTS) return;
     AcquireSRWLockExclusive(&state_lock);
     memset(&state_sub[slot], 0, sizeof state_sub[slot]);
     state_sub[slot].generation = ++state_watch_serial;
@@ -334,8 +333,8 @@ void hos_oot_watch(int slot, const HosControlOotWatch *watch) {
     ReleaseSRWLockExclusive(&state_lock);
 }
 
-int hos_oot_poll(int slot, char *out, size_t cap) {
-    if (slot < 0 || slot >= HOS_CONTROL_OOT_CLIENTS) return 0;
+int game_poll(int slot, char *out, size_t cap) {
+    if (slot < 0 || slot >= HOS_CONTROL_GAME_CLIENTS) return 0;
     AcquireSRWLockExclusive(&state_lock);
     const int have = state_sub[slot].ready && state_sub[slot].line.n < cap;
     if (have) {
@@ -364,14 +363,14 @@ void hos_oot_state_tap(uint64_t actor) {
     const uint64_t requested = state_requested;
     /* Small immutable work descriptions; replacement/disconnect is checked again at publication. */
     static struct {
-        HosControlOotWatch watch;
-        uint32_t hashes[HOS_CONTROL_OOT_FLAGS];
+        HosControlGameWatch watch;
+        uint32_t hashes[HOS_CONTROL_GAME_FLAGS];
         StateChanges changes;
         uint64_t generation;
         int active, due, started;
-    } work[HOS_CONTROL_OOT_CLIENTS];
+    } work[HOS_CONTROL_GAME_CLIENTS];
     int scan = 0, watching_changes = 0;
-    for (int slot = 0; slot < HOS_CONTROL_OOT_CLIENTS; slot++) {
+    for (int slot = 0; slot < HOS_CONTROL_GAME_CLIENTS; slot++) {
         work[slot].watch = state_sub[slot].watch;
         memcpy(work[slot].hashes, state_sub[slot].hashes, sizeof work[slot].hashes);
         work[slot].changes = state_sub[slot].changes;
@@ -379,7 +378,7 @@ void hos_oot_state_tap(uint64_t actor) {
         work[slot].active = state_sub[slot].active;
         work[slot].started = state_sub[slot].last >= 0;
         work[slot].due = 0;
-        const HosControlOotWatch *w = &work[slot].watch;
+        const HosControlGameWatch *w = &work[slot].watch;
         if (!state_sub[slot].active) continue;
         watching_changes |= w->changes;
         scan |= state_scanning && w->changes;
@@ -437,8 +436,8 @@ void hos_oot_state_tap(uint64_t actor) {
         state_waiters = 0;
     }
     ReleaseSRWLockExclusive(&state_lock);
-    for (int slot = 0; slot < HOS_CONTROL_OOT_CLIENTS; slot++) {
-        const HosControlOotWatch *w = &work[slot].watch;
+    for (int slot = 0; slot < HOS_CONTROL_GAME_CLIENTS; slot++) {
+        const HosControlGameWatch *w = &work[slot].watch;
         if (!work[slot].active) continue;
         if (w->changes && work[slot].started) state_merge(&work[slot].changes, &changes);
         static StateLine sample;

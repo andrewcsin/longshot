@@ -453,9 +453,9 @@ def main():
                  "ui.paneParent": 0x8154cdd4, "ui.panePlaced": 0x8154ce64, "ui.paneSize": 0x8154ac40,
                  "ui.pictureConstants": 0x815506f4, "ui.pictureDraw": 0x81550740, "ui.layoutBuilt": 0x81545ca0},
           "the pane transform sites moved")
-    api = (ROOT / "gpu" / "vk" / "vk_api.h").read_text(encoding="utf-8")
+    api = (ROOT / "game" / "options.h").read_text(encoding="utf-8")   # (the game's option ids)
     opt = re.search(r"HOS_OPT_WIDE_MENUS = (\d+), HOS_WIDE_MENUS_EXTENDED = (\d+)", api)
-    check(opt is not None, "vk_api.h no longer names the Ultrawide menus option")
+    check(opt is not None, "game/options.h no longer names the Ultrawide menus option")
     check(opt.groups() == ("102", "3"), "the Ultrawide menus option or its Extended value moved: update FIXTURE_HEAD")
     for name in ("hos_wide_ui_parent(uint64_t parent)", "hos_wide_ui_placed(Ctx *c, uint64_t pane)",
                  "hos_wide_ui_size(Ctx *c, uint64_t pane)"):

@@ -176,9 +176,12 @@ def main():
         root_dir = Path(tmp).resolve()
         src, exe = root_dir / "heart_test.c", root_dir / "heart_test"
         src.write_text(data + HARNESS, encoding="utf-8")
+        # (host/game_host.h's part the readers use, the RomFS's: the whole of it needs the lift's runtime)
+        (root_dir / "game_host.h").write_text('#include "romfs.h"\n', encoding="utf-8")
         windows = os.name == "nt"
         extra = {"creationflags": subprocess.CREATE_NO_WINDOW | subprocess.BELOW_NORMAL_PRIORITY_CLASS} if windows else {}
-        base = [a.cc, "-std=c11", "-Wall", "-Wextra", "-Werror", "-DHEART_CONTAINERS_NO_GAME", "-I", str(HOST), "-I", str(GAME),
+        base = [a.cc, "-std=c11", "-Wall", "-Wextra", "-Werror", "-DHEART_CONTAINERS_NO_GAME", "-I", str(root_dir),
+                "-I", str(HOST), "-I", str(GAME),
                 str(src), str(GAME / "oot_heart_containers.c"), "-o", str(exe)]
         build = subprocess.run(base[:1] + ["-fsanitize=address", "-g"] + base[1:], capture_output=True, **extra)
         if build.returncode:   # (no sanitizer on this compiler: the plain build)

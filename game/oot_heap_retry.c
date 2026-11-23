@@ -32,11 +32,7 @@
    HOS_GPU_ALLOC_TEST_FAIL=<n> or <gpu>,<cpu> (a test): the first n allocations of each kind at these sites (or that many of
    the GPU memory and of the CPU buffers) are refused by the heap they name, as a full heap would, so the retry runs (with
    HOS_GPU_ALLOC_RETRY=0: the game's crash, as shipped). */
-#include "hos.h"
-#include "game_call.h"   /* (game_call_more: the heaps' methods called again) */
-#ifndef LONGSHOT_ENV_H   /* (env_on: the switches' one rule) */
-#include "../gpu/vk/compat/longshot_env.h"
-#endif
+#include "game_host.h"   /* (what the host gives the game: host/game_host.h) */
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
@@ -105,7 +101,7 @@ static void describe(Ctx *c, uint64_t heap, char *out, int n) {
     snprintf(out, n, "heap %#llx \"%s\" (%llu KB, %s KB free)", (unsigned long long)heap, name,
              (unsigned long long)(recomp_load64(c, heap + HEAP_SIZE) >> 10), kb);
 }
-static int tell(void) {   /* (the first 60 failures logged) */
+static int tell_more(void) {   /* (the first 60 failures logged) */
     static volatile long told;
     return __atomic_fetch_add(&told, 1, __ATOMIC_RELAXED) < 60;
 }
@@ -148,7 +144,7 @@ void hos_oot_gpu_alloc(Ctx *c, A64Fn game) {
     char name[64], where[160];
     guest_string(c, what, name, sizeof name);
     describe(c, heap, where, sizeof where);
-    const int say = tell();
+    const int say = tell_more();
     if (say)
         hos_log("oot: GPU memory for %s, %#llx bytes from %s, %s (lr %#llx)", name, (unsigned long long)(count * a2), where,
                 refused ? "refused by HOS_GPU_ALLOC_TEST_FAIL" : "failed", (unsigned long long)lr);
@@ -186,7 +182,7 @@ void hos_oot_heap_retry(Ctx *c, uint64_t heap, uint64_t size, uint64_t align, ui
         return;
     }
     char where[160];
-    const int say = tell();
+    const int say = tell_more();
     describe(c, heap, where, sizeof where);
     if (say) hos_log("oot: model buffer, %#llx bytes from %s, failed (lr %#llx)", (unsigned long long)size, where,
                      (unsigned long long)lr);

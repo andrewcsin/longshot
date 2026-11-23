@@ -275,6 +275,9 @@ def build_fixture(cc, tmp, host):
                                "#define HOS_WRITTEN(p, n) ((void)0)\n"
                                "static inline void *hos_guest_range(uint64_t a, uint64_t n) { (void)a; (void)n; return NULL; }\n"
                                "int hos_regions(uint64_t (*out)[2], int cap);\nint64_t hos_now_ns(void);\n")
+    # (host/game_host.h's parts mods.c and texts.c use, over the hos.h above: the whole of it needs the lift's runtime)
+    (src / "game_host.h").write_text('#include "hos.h"\n#include "romfs.h"\n#include "hos_paths.h"\n#include "options_path.h"\n'
+                                     '#include "restbl.h"\n')
     pieces = [block(posix, m) for m in POSIX_PIECES]
     pieces.insert(1, "static BOOL fail_errno(void) { last_error = error_of(errno); return FALSE; }\n"
                      "enum { H_THREAD = 0x48540001, H_EVENT, H_SEMA, H_TIMER, H_FILE, H_FIND };\n"

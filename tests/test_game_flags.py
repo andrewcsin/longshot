@@ -72,7 +72,8 @@ def main():
         tmp = Path(tmp)
         (tmp / "game").mkdir()
         (tmp / "hos.h").write_text(HOS_H, encoding="utf-8")
-        for name in ("flags.c", "flags.h"):   # (flags.c's "../hos.h" is the one above)
+        (tmp / "game_host.h").write_text('#include "hos.h"\n', encoding="utf-8")   # (flags.c's host/game_host.h: the hos.h above)
+        for name in ("flags.c", "flags.h"):   # (flags.c's "game_host.h" is the one above, found through -I)
             (tmp / "game" / name).write_text((ROOT / "game" / name).read_text(encoding="utf-8"), encoding="utf-8")
         exe = tmp / ("game_flags_test.exe" if os.name == "nt" else "game_flags_test")
         subprocess.run([a.cc, "-std=c11", "-O1", "-g", "-Wall", "-Wextra", "-Werror", "-I", str(tmp),

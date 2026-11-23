@@ -2,7 +2,7 @@
    Life is in quarter hearts. Normal preserves the game's result; Half rounds
    damage up so even a one-quarter hit still hurts. Healing is never scaled.
    The damage site supplies the full hit before the game clamps next to zero. */
-#include "../gpu/vk/vk_api.h"
+#include "game_host.h"   /* (what the host gives the game: host/game_host.h) */
 
 int rx_option(int id, int otherwise);
 int hos_oot_hearts_enabled(void);

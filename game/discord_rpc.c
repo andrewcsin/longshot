@@ -18,11 +18,7 @@
    The protocol is Discord's documented IPC (discord-rpc's rpc_connection.h): a frame is <opcode u32 LE><length u32 LE><JSON>,
    Handshake 0, Frame 1, Close 2, Ping 3, Pong 4. The handshake {"v":1,"client_id":...} is answered by a Ready frame; a
    SET_ACTIVITY frame by a frame; a Ping is echoed as a Pong. */
-#include "hos_paths.h"   /* (first: windows.h on Windows) */
-#include "options_path.h"
-#ifndef LONGSHOT_ENV_H   /* (env_on: the switches' one rule) */
-#include "../gpu/vk/compat/longshot_env.h"
-#endif
+#include "game_host.h"   /* (what the host gives the game: host/game_host.h) */
 #include <stdint.h>
 #include <stdio.h>
 #include <stdlib.h>
@@ -40,7 +36,6 @@
 #include <unistd.h>
 #endif
 
-#include "../gpu/vk/vk_api.h"
 #include "discord_activity.h"
 #include "oot_area_names.h"
 #include "oot_heart_containers.h"
@@ -50,8 +45,8 @@
 void hos_log(const char *fmt, ...);
 int rx_option(int id, int otherwise);
 const char *hos_version(void);   /* host/version.c */
-int hos_oot_current_map(char *out, size_t cap);   /* (hos_main.c: the map Link was last seen in) */
-int hos_oot_state(int *event, int *loading, int *child);
+int game_current_map(char *out, size_t cap);   /* (hos_main.c: the map Link was last seen in) */
+int game_state(int *event, int *loading, int *child);
 int hos_oot_stats(int *life, int *max_life, int *rupees, int *tokens, int *pieces);   /* (hos_main.c: -1 each when not known) */
 int64_t hos_oot_player_seen_ns(void);   /* (hos_main.c: when Link's update last ran, 0 never) */
 int64_t hos_now_ns(void);
@@ -236,9 +231,9 @@ static Ipc connect_client(const char *app_id) {
 static void activity_now(unsigned nonce, long long started, char *json, size_t cap) {
     char version[64], build[64], commit[64], release[64], map[96] = "", area[128] = "";
     discord_version_parts(hos_version(), version, build, commit, release, sizeof version);
-    const int known = hos_oot_current_map(map, sizeof map);
+    const int known = game_current_map(map, sizeof map);
     int event = 0, loading = 0, child = 1;
-    const int have_age = hos_oot_state(&event, &loading, &child);
+    const int have_age = game_state(&event, &loading, &child);
     if (known) hos_oot_area_name(map, area, sizeof area);
     /* (not in a map, the title: no location, age or map, so the template's {location|...} part is left out) */
     const int in_map = discord_in_map(known, hos_oot_player_seen_ns(), hos_now_ns());

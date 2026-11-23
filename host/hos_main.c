@@ -26,7 +26,7 @@ void hos_tracy_start(void) {
 #include "../gpu/vk/compat/longshot_env.h"
 #endif
 #include "hos_paths.h"
-#include "../game/game_layout.h"
+#include "../game/game.h"   /* (the game's hooks: its start, its folder's layout, the Discord status, the mods and cheats) */
 #include "options_path.h"
 #include "save_dir.h"       /* (the profile's saves/: the run's save folder, refused at the start when unusable) */
 #include "longshot_exit.h"
@@ -750,7 +750,6 @@ static void removed_switch_notes(void) {
         }
 }
 
-extern int hos_oot_protect_hearts;   /* (game/oot_tools.c: HOS_OOT_PROTECT_HEARTS, read at the start) */
 
 float hos_aspect_ratio = 0;   /* (the window's default shape: host/display.c) */
 /* (game/oot_wide_sites.c) read by the widescreen hook sites in the game's code; 0: the game's own 16:9 */
@@ -988,10 +987,7 @@ static int game_main(int argc, char **argv) {
 #endif
     /* (the settings file, the profile's: chosen before the Discord status and the renderer read it; Linux's main chose it already: host/options_path.c) */
     hos_options_choose();
-    {
-        const char *protect_hearts = getenv("HOS_OOT_PROTECT_HEARTS");
-        hos_oot_protect_hearts = protect_hearts && !strcmp(protect_hearts, "1");
-    }
+    game_init();   /* (the game's own start: its switches, game/game.h) */
 #ifdef _WIN32
     {   // (the whole process, not only the window's thread: the renderer asks the window's size from its own, and on a 4K screen at 150%
         // Windows answered such a thread 2560 x 1440: the picture was that size, in the corner of the window. Longshot issues 15, 18, 20)
@@ -1132,7 +1128,6 @@ static int game_main(int argc, char **argv) {
 #ifdef _WIN32
     {   /* (longshot) the Discord status (discord_rpc.c), a game run only (a --prepare-shaders run returned above). Linux starts
            it in its own main, below; on Windows it was never started: no status and no "discord:" line in any log */
-        void hos_discord_start(void);
         hos_discord_start();
     }
 #endif
@@ -1299,9 +1294,7 @@ static int game_main(int argc, char **argv) {
 #ifndef A64_MEM_ZERO
     memory_notice();
 #endif
-    void hos_mods_init(const char *image_path);
     hos_mods_init(image);   /* mods.c: <exe folder>\mods (RomFS files) */
-    void hos_cheats_init(void);
     hos_cheats_init();   /* (hookshot) cheats.c: the cheats of the mods that are on */
 
     Ctx *c = hos_boot_main_thread(hos_main_stack_size);
@@ -1468,7 +1461,6 @@ int main(int argc, char **argv) {
         return 1;
     }
     if (!prepare_shaders) {   /* (longshot) the Discord status (discord_rpc.c): only a game run */
-        void hos_discord_start(void);
         hos_discord_start();
     }
     HANDLE t = CreateThread(NULL, 64u << 20, game_thread, NULL, 0, NULL);

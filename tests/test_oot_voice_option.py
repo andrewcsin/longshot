@@ -260,14 +260,14 @@ def main():
             tmp = Path(tmp)
             (tmp / "a64.h").write_text(A64_H, encoding="utf-8")
             (tmp / "hos.h").write_text(HOS_H, encoding="utf-8")
+            (tmp / "game_host.h").write_text('#include "hos.h"\n', encoding="utf-8")   # (host/game_host.h: the hos.h above)
             (tmp / "fixture.c").write_text(FIXTURE, encoding="utf-8")
             (tmp / "code_009.c").write_text(out, encoding="utf-8")
             sources = [str(tmp / "fixture.c"), str(tmp / "code_009.c")]
-            (tmp / "oot_voice.c").write_text((ROOT / "game" / "oot_voice.c").read_text(encoding="utf-8"), encoding="utf-8")
-            (tmp / "game").mkdir()   # (the flags service the option is read through: its "../hos.h" is the one above)
-            for name in ("flags.c", "flags.h"):
+            (tmp / "game").mkdir()   # (oot_voice.c and the flags service the option is read through, beside its flags.h:
+            for name in ("oot_voice.c", "flags.c", "flags.h"):   # their "game_host.h" is the one above)
                 (tmp / "game" / name).write_text((ROOT / "game" / name).read_text(encoding="utf-8"), encoding="utf-8")
-            sources += [str(tmp / "oot_voice.c"), str(tmp / "game" / "flags.c"), "-DHOOKED"]
+            sources += [str(tmp / "game" / "oot_voice.c"), str(tmp / "game" / "flags.c"), "-DHOOKED"]
             exe = tmp / ("fixture.exe" if os.name == "nt" else "fixture")
             subprocess.run([cc, "-std=gnu11", "-O1", "-include", ENV_ON_H, "-Wall", "-Wextra", "-Werror", "-I", str(tmp)] + sources
                            + sitehooks.objects(tmp, out) + ["-o", str(exe)],

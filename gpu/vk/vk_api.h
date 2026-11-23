@@ -33,9 +33,9 @@ typedef struct MkwVkMonitor {
     int width, height;        /* desktop pixels, not DPI-scaled window coordinates */
     int flags;                /* HOS_MONITOR_* */
 } MkwVkMonitor;
-enum { HOS_OPT_CHEAT_HEARTS = 32, HOS_OPT_CHEAT_FLIGHT, HOS_OPT_CHEAT_ACTION, HOS_OPT_CHEAT_CAMERA, HOS_OPT_CHEAT_SPEED };
-/* (longshot) the Gameplay tab's Text size (game/oot_text_size.c): 0 the game's, 1 110%, 2 125%, 3 150%, 4 175% */
-enum { HOS_OPT_TEXT_SIZE = 10 };
+/* The option ids of the game's own features (Field of view, Damage taken, the cheats, the HUD's layout...) are the game's:
+   game/options.h. The ones here are the renderer's and the host's. Every id is answered by the one option callback. */
+#include "../../game/options.h"
 /* (longshot) the Motion page's rows (host/pad_sdl.c reads them, vk_replay.cpp's option answers them): Motion controls on
    or off, the horizontal's and the vertical's sensitivity in percent, each turned around, and the deadzone (0 to 2) */
 enum { HOS_OPT_GYRO = 18, HOS_OPT_GYRO_SENS_X, HOS_OPT_GYRO_INV_X, HOS_OPT_GYRO_INV_Y, HOS_OPT_GYRO_SENS_Y, HOS_OPT_GYRO_DEADZONE };
@@ -51,9 +51,7 @@ enum { HOS_OPT_VOLUME = 27, HOS_OPT_MUTE_BACKGROUND };
 enum { HOS_OPT_WALK_MODE = 49, HOS_OPT_WALK_SPEED };
 /* (longshot) the Insert menu's HDR set to Native (host/nn_vi.c QueryDisplayHdrStatus and QueryDisplayHdrPaperWhite): whether
    the game is told its display is HDR10 (the swapchain is one), and the peak and paper white it is told, in nits */
-/* (HOS_OPT_DISCORD, 43: the Insert menu's Discord status row, game/discord_rpc.c: 1 on; HOS_OPT_SKIP_TITLE, 44: its Skip
-   title screen row, game/oot_autoload.c: 1 on) */
-enum { HOS_OPT_HDR_NATIVE = 40, HOS_OPT_HDR_PEAK, HOS_OPT_HDR_WHITE, HOS_OPT_DISCORD, HOS_OPT_SKIP_TITLE };
+enum { HOS_OPT_HDR_NATIVE = 40, HOS_OPT_HDR_PEAK, HOS_OPT_HDR_WHITE };   /* (43 and 44 are the game's: game/options.h) */
 /* (HOS_OPT_DISABLE_CAMERA_CENTERING, 45: Controls' movement-follow yaw, host/mouse_native.c: 0 stock, 1 disabled) */
 enum { HOS_OPT_DISABLE_CAMERA_CENTERING = 45 };
 /* (longshot) the Insert menu's Camera speed: the right stick's camera turn in percent of the game's, 50 to 400 (host/nn_vi.c
@@ -65,13 +63,6 @@ enum { HOS_OPT_PROMPTS = 46 };
    makes the scene buffer RGBA16F only then, so Native HDR with the row on Vanilla keeps the game's R11G11B10F and the
    temporal upscalers, which take only that scene) */
 enum { HOS_OPT_HDR_TONEMAP = 47 };
-/* Gameplay's vertical field of view, percent of the game's current angle; 100 is unchanged. */
-/* Walk mode and Walk speed use 49 and 50. */
-enum { HOS_OPT_FOV = 51 };
-/* (HOS_OPT_SKIP_OPENING, 52: Gameplay's Skip opening, host/hos_main.c hos_oot_opening. Off. The new-game story movie
-   and Navi waking Link. 44 stays reserved for Skip title, 49 and 50 are Walk's, 60 is reserved for the item wheel. A new option id
-   answered by the existing option callback does not change MkwVkHost or MkwVkRenderer.) */
-enum { HOS_OPT_SKIP_OPENING = 52 };
 /* (HOS_OPT_FPS_CAP, 53: the Game frame rate cap row, host/nn_vi.c fps_refresh reads it at each present: 0 the console's 60, then
    90, 120, 144, 165, 240, 6 Uncapped; a change applies in play) */
 enum { HOS_OPT_FPS_CAP = 53 };
@@ -85,17 +76,10 @@ enum { HOS_OPT_SPRINT = 97 };
 /* (HOS_OPT_SPRINT_TOGGLE, 98: the Controls page's Toggle for Sprint, toggle_sprint=: 1, a press of Sprint's key or button
    turns it on and the next or Link's state turns it off (game/oot_sprint.c); 0, the default: Sprint while held) */
 enum { HOS_OPT_SPRINT_TOGGLE = 98 };
-/* Damage taken: 0 Half, 1 Normal (unchanged), 2 Double, 3 Quadruple. */
-enum { HOS_OPT_DAMAGE_TAKEN = 55 };
-/* (HOS_OPT_SHADOW_RES, 56: Graphics' Shadow resolution, game/oot_shadow.c: the sun's cascades as drawn, its Auto resolved
-   (gpu/vk/vk_menu.cpp menu_shadow_res), 0 the game's 1600, 1 2200, 2 3072, read each frame. The existing option callback:
-   no new member.) */
-enum { HOS_OPT_SHADOW_RES = 56 };
 /* (HOS_OPT_RENDER_THREAD, 58: whether the render thread runs on this run, 1 or 0, as the renderer resolved it once at the
    start (gpu/vk/vk_replay.cpp async_on: RX_VK_ASYNC=1, or unset and the Insert menu's Threaded rendering On, or its Auto's
    choice). host/nvn_native.c answers the game's present poll at once with it. The existing option callback: no new member.) */
 enum { HOS_OPT_RENDER_THREAD = 58 };
-enum { HOS_OPT_TRANSITION_AUTOSAVE = 59 };
 /* (HOS_OPT_MOUSE_INVERT_X, 61: Controls' Invert mouse horizontal, 1 on: the mouse's left and right swapped, as option
    8, Invert mouse vertical, swaps its up and down. host/mouse_native.c (the camera's yaw) and host/nn_hid.c (the mouse
    as the right stick) read it by its number, as they read 8. The existing option callback: no new member. 59 is the
@@ -111,21 +95,11 @@ enum { HOS_OPT_VIBRATION = 63 };
 enum { HOS_OPT_VIBRATION_STATUS = 64 };
 /* (HOS_OPT_NATIVE_ZSTD, 65: an unset HOS_NATIVE_ZSTD on this GPU, host/hos_zstd.c: 1 or 2; 0 until the device is made) */
 enum { HOS_OPT_NATIVE_ZSTD = 65 };
-/* (HOS_OPT_HUD_LAYOUT, 71: Graphics' HUD layout, game/hos_wide_ui.c reads it at each present by its number: on a screen
-   that is not 16:9, 0 the HUD's corners at the screen's edges, 1 the HUD in the middle 16:9 as before #95 (on a narrower
-   screen fitted to its width, as the menus). HOS_WIDE_UI, when set, stands over it. The existing option callback: no new
-   member. 62 to 70, 80, 88 and 90 are taken by open pull requests.) */
-enum { HOS_OPT_HUD_LAYOUT = 71, HOS_OPT_HUD_HEALTH, HOS_OPT_HUD_BUTTONS, HOS_OPT_HUD_MINIMAP };
-/* One packed placement per group: x and y in percent of the picture (signed, biased by 16), scale in percent. */
-enum { HOS_HUD_DEFAULT_PLACEMENT = 16 | (16 << 6) | (100 << 12) };
 /* (longshot) Controls' DualSense HD Haptics, 1 on (the default): a DualSense that RenHDrum plays (host/rumble_renhdrum.c)
    taps its speaker and kicks back its held L2/R2 from the game's vibration, the motors' heavy hits a little deeper; 0
    its voice coils only, as before. host/pad_sdl.c reads it by its number each poll. The existing option callback: no new
    member. 93: 62 to 70, 80, 88 and 90 are taken by open pull requests */
 enum { HOS_OPT_DS_HD_HAPTICS = 93 };
-/* (HOS_OPT_WIDE_MENUS, 102: Graphics' Ultrawide menus, game/hos_wide_ui.c reads it at each present by its number: 3 is Extended,
-   the menus at their 16:9 size with their side panes at the screen's edges. The existing option callback: no new member.) */
-enum { HOS_OPT_WIDE_MENUS = 102, HOS_WIDE_MENUS_EXTENDED = 3 };
 /* (longshot) the Controller speaker page (host/pad_speaker.c), a block of its own from 140 (the numbers below are taken by
    main or by open pull requests). HOS_OPT_PAD_SPEAKER_VOLUME, 140: its volume in percent; HOS_OPT_PAD_SPEAKER_CLASS + n,
    141 to 149: where the n-th kind of sound plays, host/audio_source.h's classes from Navi's voice (class n + 1): 0 Off,

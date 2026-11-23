@@ -73,12 +73,13 @@ def main():
         raise SystemExit("the Insert menu has no row for it")
 
     api = (ROOT / "gpu/vk/vk_api.h").read_text(encoding="utf-8")
+    options = (ROOT / "game/options.h").read_text(encoding="utf-8")   # (the game's option ids: the cheats')
     constants = block(hid, "enum { B_A") + ";\n" + block(api, "enum { HOS_SW_A") + ";\n"
     constants += block(hid, "enum { B_SPRINT") + ";\n"   # (a script's SPRINT: Sprint's key)
     constants += block(hid, "enum { SPRINT_BLOCKED") + ";\n"   # (why Sprint takes no press: game/oot_sprint.c's)
     constants += block(api, "enum { HOS_PAD_SOUTH") + ";\n"   # (Sprint's gamepad input)
     constants += block(api, "enum { HOS_KEY_MOVE_UP") + ";\n"   # (the keys-only controls, and Sprint)
-    constants += block(api, "enum { HOS_OPT_CHEAT_HEARTS") + ";\n"
+    constants += block(options, "enum { HOS_OPT_CHEAT_HEARTS") + ";\n"
     constants += block(api, "enum { HOS_OPT_HOLD_TOGGLE") + ";\n"
     constants += block(api, "enum { HOS_OPT_SPRINT = ") + ";\n"   # (the Controls tab's Sprint row: the fixture's rx_option says on)
     constants += block(api, "enum { HOS_OPT_SPRINT_TOGGLE") + ";\n"   # (Sprint's Toggle: the fixture's rx_option says off)
@@ -108,10 +109,10 @@ uint64_t hos_sprint_input(uint64_t buttons, int on, int down, int l3, int toggle
 }
 """
     cheat_spies = """
-volatile int hos_oot_live_action;
-int hos_oot_flight_shortcut_ready(void) { CHECK(!"unexpected cheat readiness query"); return 0; }
+volatile int game_live_action;
+int game_flight_shortcut_ready(void) { CHECK(!"unexpected cheat readiness query"); return 0; }
 void rx_option_set(int id, int value) { (void)id; (void)value; CHECK(!"unexpected cheat option change"); }
-void hos_oot_autoload_input(void) {}
+void game_autoload_input(void) {}
 void hos_gameplay_hud_toggle(void) { CHECK(!"unexpected HUD toggle with the shortcut unbound"); }
 """
     # (the host's own stick, for the game's menus' mouse (game/oot_menu.c): none here; the player's input time it hides

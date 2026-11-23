@@ -35,7 +35,7 @@
    at 3072 they are about as sharp as the game's own fit at 1600. Below Highest the game's fit is kept. Changing the
    size starts the fit afresh. HOS_SHADOW_STABLE=0: the game's fit at every size, as shipped; HOS_SHADOW_STABLE=1: the
    steady fit at every size. */
-#include "hos.h"
+#include "game_host.h"   /* (what the host gives the game: host/game_host.h) */
 #include <math.h>
 #include <stdlib.h>
 #include <string.h>

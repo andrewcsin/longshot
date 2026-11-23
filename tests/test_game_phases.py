@@ -47,7 +47,9 @@ def source_checks():
     check(at >= 0, "host/nn_vi.c: hos_vi_native_acquire does not run GAME_PHASE_ACQUIRE")
     for later in ("if (no_pacing || !next_frame_at) return;", "hos_sleep_ns(until - now);"):
         check(0 <= at < acquire.index(later), "host/nn_vi.c: the acquire phase runs after %r" % later)
-    check('#include "../game/phases.h"' in vi, "host/nn_vi.c does not include game/phases.h")
+    check('#include "../game/game.h"' in vi, "host/nn_vi.c does not include game/game.h")
+    game_h = (ROOT / "game" / "game.h").read_text(encoding="utf-8")
+    check('#include "phases.h"' in game_h, "game/game.h does not include game/phases.h (game_phase_run, for host/nn_vi.c)")
     native = (ROOT / "host" / "nvn_native.c").read_text(encoding="utf-8")
     texture = block(native, "NV(nvnWindowAcquireTexture) {")
     check(texture.index("hos_vcore_away()") < texture.index("hos_vi_native_acquire(") < texture.index("hos_vcore_back()"),

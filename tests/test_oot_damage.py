@@ -34,7 +34,7 @@ def main():
     parser.add_argument("--cargo")
     args = parser.parse_args()
     sitehooks.use(args.cc, args.cargo)
-    api = (ROOT / "gpu/vk/vk_api.h").read_text(encoding="utf-8")
+    api = (ROOT / "game/options.h").read_text(encoding="utf-8")   # (the game's option ids)
     menu = menu_text(ROOT)   # (vk_menu.cpp and its modules, their rows as table lines, #1633)
     options = (ROOT / "gpu/vk/vk_menu.h").read_text(encoding="utf-8")
     replay = (ROOT / "gpu/vk/vk_replay.cpp").read_text(encoding="utf-8")

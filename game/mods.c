@@ -27,12 +27,8 @@
    From Skybound's loader (NotRexed/SkyboundTotk a64-kit/hos/mods.c, MIT): its RomFS part. The list, its order and switches and
    the size table's merge after valentderah/totk-pc-recomp runtime/mods.c and romfs.c (MIT, Copyright (c) 2026 Valiantsin
    Dzerakh; the notice is in restbl.h). */
-#include "hos.h"
-#include "romfs.h"
-#include "hos_paths.h"
+#include "game_host.h"   /* (what the host gives the game: host/game_host.h) */
 #include "mods_list.h"
-#include "options_path.h"
-#include "restbl.h"
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>

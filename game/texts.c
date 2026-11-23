@@ -3,11 +3,7 @@
    build time, into the game folder's texts/, and this serves those in place of the game's romfs/Mals/<language>.Product.<n>.sarc.zs.
    A language the build made no file for keeps the game's own, and so does a mod's file for the same path (as for the button
    prompts, host/prompts.c). HOS_TEXTS=0: the game's own texts. */
-#include "hos.h"
-#include "hos_paths.h"
-#ifndef LONGSHOT_ENV_H   /* (env_value_off: the switches' one rule) */
-#include "../gpu/vk/compat/longshot_env.h"
-#endif
+#include "game_host.h"   /* (what the host gives the game: host/game_host.h) */
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>

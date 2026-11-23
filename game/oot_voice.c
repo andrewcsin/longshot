@@ -22,10 +22,7 @@
    index past the count; the service reads that as no option (the game's answer then stands).
 
    HOS_VOICE_OPTION_FOLLOW=0: the game's answer alone, as shipped. */
-#include "hos.h"
-#ifndef LONGSHOT_ENV_H   /* (env_on: the switches' one rule) */
-#include "../gpu/vk/compat/longshot_env.h"
-#endif
+#include "game_host.h"   /* (what the host gives the game: host/game_host.h) */
 #include <stdlib.h>
 #include "flags.h"
 

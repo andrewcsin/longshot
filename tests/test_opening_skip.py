@@ -164,6 +164,7 @@ def main():
     args = parser.parse_args()
     source = (ROOT / "game" / "oot_tools.c").read_text(encoding="utf-8")
     api = (ROOT / "gpu" / "vk" / "vk_api.h").read_text(encoding="utf-8")
+    options = (ROOT / "game" / "options.h").read_text(encoding="utf-8")   # (the game's option ids, which vk_api.h includes)
     menu_h = (ROOT / "gpu" / "vk" / "vk_menu.h").read_text(encoding="utf-8")
     menu = menu_text()   # (vk_menu.cpp and its modules' rows, #1633)
     replay = (ROOT / "gpu" / "vk" / "vk_replay.cpp").read_text(encoding="utf-8")
@@ -183,11 +184,11 @@ def main():
     need("HOS_OPT_SKIP_TITLE" not in fn and "44" not in fn, "the opening skip uses Skip title's id 44")
 
     # Skip title now occupies its reserved slot: check the declaration, not the obsolete reservation comment.
-    need(re.search(r"enum\s*\{\s*HOS_OPT_HDR_NATIVE\s*=\s*40\s*,\s*HOS_OPT_HDR_PEAK\s*,\s*"
-                   r"HOS_OPT_HDR_WHITE\s*,\s*HOS_OPT_DISCORD\s*,\s*HOS_OPT_SKIP_TITLE\s*\};", api),
-         "Skip title is not option id 44")
-    need(re.search(r"enum \{ HOS_OPT_SKIP_OPENING = 52 \};", api), "Skip opening is not option id 52")
-    need("HOS_OPT_SKIP_OPENING = 44" not in api, "Skip opening took id 44")
+    need(re.search(r"enum\s*\{\s*HOS_OPT_HDR_NATIVE\s*=\s*40\s*,\s*HOS_OPT_HDR_PEAK\s*,\s*HOS_OPT_HDR_WHITE\s*\};", api)
+         and re.search(r"enum\s*\{\s*HOS_OPT_DISCORD\s*=\s*43\s*,\s*HOS_OPT_SKIP_TITLE\s*=\s*44\s*\};", options),
+         "Skip title is not option id 44 (game/options.h, after gpu/vk/vk_api.h's HDR ids and Discord's 43)")
+    need(re.search(r"enum \{ HOS_OPT_SKIP_OPENING = 52 \};", options), "Skip opening is not option id 52 (game/options.h)")
+    need("HOS_OPT_SKIP_OPENING = 44" not in api + options, "Skip opening took id 44")
     need("skip_opening" not in api, "Skip opening added to MkwVkHost or MkwVkRenderer (it is an option id, not an interface change)")
 
     need(re.search(r"int skip_opening = 0;", menu_h), "Skip opening does not default off")

@@ -1,0 +1,375 @@
+//! The script system mods the build ships: their folders, the hash of their shipped files, and their manifests'
+//! `"system"` defaults, checked as generate.py's `emit_system_mods` checked them.
+//!
+//! The files and the hash are `nx2/system_mods.py`'s (`shipped_files`, `tree_hash`): the game trusts an installed
+//! system mod only when its files hash to what the build compiled in, so these must agree with the installer's.
+
+use std::path::{Path, PathBuf};
+
+use crate::error::{SchemaError, fail};
+use crate::json::{self, J};
+use crate::model::Schema;
+use crate::paths;
+use crate::sha256::Sha256;
+
+/// What a system mod's folder holds at its top that is not shipped (its tests, its tools' files, the types
+/// `longshot-mod` writes for its type check); anything hidden is left out at every level.
+const LEFT_OUT_TOP: [&str; 6] = ["test", "node_modules", "package.json", "package-lock.json", "tsconfig.json", "longshot-env.d.ts"];
+/// A shipped file's bytes, at most.
+const FILE_MAX: u64 = 4 << 20;
+
+/// When a system mod is on, by its manifest's `"system"."enabled"`: its bits.
+const SYSTEM_ENABLED: [(&str, u32); 3] = [("off", 0), ("with-mods", 1), ("always", 1 | 2)];
+/// The flag bits: on unless the player switched it off, loads with no mod of the player's too, no switch.
+pub const SYSTEM_ON: u32 = 1;
+/// See [`SYSTEM_ON`].
+pub const SYSTEM_ALWAYS: u32 = 2;
+/// See [`SYSTEM_ON`].
+pub const SYSTEM_REQUIRED: u32 = 4;
+
+/// One system mod's folder.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Folder {
+    /// The folder's name, its id's (`system/<name>`).
+    pub name: String,
+    /// The folder, relative to the repository's root (`game/mods/discord`).
+    pub rel: String,
+    /// The folder on the disk.
+    pub path: PathBuf,
+}
+
+/// The script system mods' folders of the repository at `root`, sorted by name: each folder with a `mod.json` and no
+/// `Cargo.toml` of `game/mods/`, then of `assets/modding/system/` for the names not seen yet.
+pub fn folders(root: &Path) -> Result<Vec<Folder>, SchemaError> {
+    let mut out: Vec<Folder> = Vec::new();
+    for base in paths::SYSTEM_MOD_DIRS {
+        let dir = root.join(base);
+        if !dir.is_dir() {
+            continue;
+        }
+        let mut names: Vec<String> = Vec::new();
+        for entry in std::fs::read_dir(&dir).map_err(|e| SchemaError::io(&dir, e))? {
+            let entry = entry.map_err(|e| SchemaError::io(&dir, e))?;
+            let Ok(name) = entry.file_name().into_string() else { continue };
+            names.push(name);
+        }
+        names.sort();
+        for name in names {
+            let path = dir.join(&name);
+            if !path.is_dir() || !path.join("mod.json").is_file() || path.join("Cargo.toml").exists() {
+                continue;
+            }
+            if out.iter().any(|f| f.name == name) {
+                continue;
+            }
+            if !id_name(&name) {
+                return fail(
+                    format!("{base}/{name}"),
+                    "a system mod's folder is its id's name (a-z, 0-9, . _ -)",
+                );
+            }
+            out.push(Folder { rel: format!("{base}/{name}"), name, path });
+        }
+    }
+    out.sort_by(|a, b| a.name.cmp(&b.name));
+    Ok(out)
+}
+
+/// The folders whose `mod.d.ts` `longshot.d.ts` includes (a library system mod's published declarations), sorted by
+/// name; any folder of the two places (`game/mods/` first), with no `Cargo.toml`.
+pub(crate) fn declaration_files(root: &Path) -> Result<Vec<(String, PathBuf)>, SchemaError> {
+    let mut out: Vec<(String, String, PathBuf)> = Vec::new();
+    for base in paths::SYSTEM_MOD_DIRS {
+        let dir = root.join(base);
+        if !dir.is_dir() {
+            continue;
+        }
+        for entry in std::fs::read_dir(&dir).map_err(|e| SchemaError::io(&dir, e))? {
+            let entry = entry.map_err(|e| SchemaError::io(&dir, e))?;
+            let Ok(name) = entry.file_name().into_string() else { continue };
+            let d = dir.join(&name).join("mod.d.ts");
+            if d.is_file() && !dir.join(&name).join("Cargo.toml").exists() && !out.iter().any(|(n, _, _)| *n == name) {
+                out.push((name.clone(), format!("{base}/{name}/mod.d.ts"), d));
+            }
+        }
+    }
+    out.sort_by(|a, b| a.0.cmp(&b.0));
+    Ok(out.into_iter().map(|(_, rel, path)| (rel, path)).collect())
+}
+
+/// The name part of an id: `[a-z0-9][a-z0-9._-]{0,63}`.
+fn id_name(s: &str) -> bool {
+    let b = s.as_bytes();
+    !b.is_empty()
+        && b.len() <= 64
+        && (b[0].is_ascii_lowercase() || b[0].is_ascii_digit())
+        && b[1..].iter().all(|&c| c.is_ascii_lowercase() || c.is_ascii_digit() || b"._-".contains(&c))
+}
+
+/// The files a system mod ships: paths relative to its folder (`/` between parts), sorted by their UTF-8 bytes. A
+/// link to a file is refused; a link to a folder is not followed.
+pub fn shipped_files(folder: &Path) -> Result<Vec<String>, SchemaError> {
+    let mut out = Vec::new();
+    walk(folder, "", &mut out)?;
+    out.sort();
+    Ok(out)
+}
+
+fn walk(dir: &Path, rel_top: &str, out: &mut Vec<String>) -> Result<(), SchemaError> {
+    for entry in std::fs::read_dir(dir).map_err(|e| SchemaError::io(dir, e))? {
+        let entry = entry.map_err(|e| SchemaError::io(dir, e))?;
+        let path = entry.path();
+        let Ok(name) = entry.file_name().into_string() else {
+            return fail(path.display().to_string(), "a system mod's file names are UTF-8");
+        };
+        if name.starts_with('.') || (rel_top.is_empty() && LEFT_OUT_TOP.contains(&name.as_str())) {
+            continue;
+        }
+        let ty = entry.file_type().map_err(|e| SchemaError::io(&path, e))?;
+        if ty.is_symlink() {
+            if path.is_dir() {
+                continue;
+            }
+            return fail(path.display().to_string(), "a link; a system mod ships files only");
+        }
+        if ty.is_dir() {
+            walk(&path, &format!("{rel_top}{name}/"), out)?;
+        } else {
+            out.push(format!("{rel_top}{name}"));
+        }
+    }
+    Ok(())
+}
+
+/// A shipped file's SHA-256, hex; a file past 4 MiB is refused.
+fn file_sha256(path: &Path) -> Result<String, SchemaError> {
+    let meta = std::fs::metadata(path).map_err(|e| SchemaError::io(path, e))?;
+    if meta.len() > FILE_MAX {
+        return fail(path.display().to_string(), format!("larger than the {FILE_MAX} bytes a system mod's file may be"));
+    }
+    let data = std::fs::read(path).map_err(|e| SchemaError::io(path, e))?;
+    if data.len() as u64 > FILE_MAX {
+        return fail(path.display().to_string(), format!("larger than the {FILE_MAX} bytes a system mod's file may be"));
+    }
+    Ok(crate::sha256::hex(&data))
+}
+
+/// `nx2/system_mods.py`'s `tree_hash`: SHA-256 over `"<rel>\n<sha256 of the file>\n"` for each shipped file in order.
+pub fn tree_hash(folder: &Path) -> Result<String, SchemaError> {
+    let mut h = Sha256::new();
+    for rel in shipped_files(folder)? {
+        let file = rel.split('/').fold(folder.to_path_buf(), |p, part| p.join(part));
+        h.update(format!("{rel}\n{}\n", file_sha256(&file)?).as_bytes());
+    }
+    Ok(h.hex())
+}
+
+/// One system mod as the game's table holds it.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct SystemMod {
+    /// Its folder's name.
+    pub name: String,
+    /// Its folder, relative to the repository's root.
+    pub rel: String,
+    /// Its shipped files' tree hash.
+    pub sha256: String,
+    /// [`SYSTEM_ON`], [`SYSTEM_ALWAYS`], [`SYSTEM_REQUIRED`].
+    pub flags: u32,
+    /// Its `"system"."enabled"`: `off`, `with-mods` or `always`.
+    pub enabled: String,
+    /// Whether the player cannot switch it off.
+    pub required: bool,
+    /// The `longshot_options.ini` key that was its switch before it was a mod.
+    pub legacy_switch: Option<String>,
+}
+
+/// A switch a system mod's `"system"` names: its `"offSwitch"` (no setting) or one of its `"settingSwitches"`.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Switch {
+    /// The mod's name.
+    pub name: String,
+    /// The setting it sets, none for the mod's off switch.
+    pub setting: Option<String>,
+    /// The switch (`HOS_...`).
+    pub switch: String,
+}
+
+/// Every system mod's row, the local endpoints they declare (`"ipc"`, each once, in order), and their switches.
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub struct SystemMods {
+    /// The mods, by name.
+    pub mods: Vec<SystemMod>,
+    /// Every `"ipc"` pattern, each once.
+    pub ipc: Vec<String>,
+    /// Every switch.
+    pub switches: Vec<Switch>,
+}
+
+fn switch_name(s: &str) -> bool {
+    s.strip_prefix("HOS_").is_some_and(|r| {
+        (1..=60).contains(&r.len()) && r.bytes().all(|b| b.is_ascii_uppercase() || b.is_ascii_digit() || b == b'_')
+    })
+}
+
+fn options_key(s: &str) -> bool {
+    (1..=64).contains(&s.len()) && s.bytes().all(|b| b.is_ascii_lowercase() || b.is_ascii_digit() || b == b'_')
+}
+
+/// Reads and checks every system mod of the repository: its id, its `"system"` object, its permissions (each one of
+/// the schema's, or `net:`), its `"ipc"`, and its tree hash.
+pub fn read(schema: &Schema) -> Result<SystemMods, SchemaError> {
+    let mut out = SystemMods::default();
+    for folder in folders(&schema.root)? {
+        let at = format!("{}/mod.json", folder.rel);
+        let man_path = folder.path.join("mod.json");
+        let text = std::fs::read_to_string(&man_path).map_err(|e| SchemaError::io(&man_path, e))?;
+        let man = json::parse(&text).map_err(|e| SchemaError::invalid(&at, e))?;
+        if man.get("id").and_then(J::as_str) != Some(format!("system/{}", folder.name).as_str()) {
+            return fail(at, format!("its id is \"system/{}\" (a system mod's folder is its id's name)", folder.name));
+        }
+        let empty = J::Obj(Vec::new());
+        let sysd = man.get("system").unwrap_or(&empty);
+        let allowed = ["enabled", "required", "legacySwitch", "offSwitch", "settingSwitches"];
+        let J::Obj(sys_members) = sysd else {
+            return fail(at, "\"system\" is an object of \"enabled\", \"required\", \"legacySwitch\", \"offSwitch\" and \"settingSwitches\"");
+        };
+        if sys_members.iter().any(|(k, _)| !allowed.contains(&k.as_str())) {
+            return fail(at, "\"system\" is an object of \"enabled\", \"required\", \"legacySwitch\", \"offSwitch\" and \"settingSwitches\"");
+        }
+        match sysd.get("offSwitch") {
+            None | Some(J::Null) => {}
+            Some(J::Str(off)) if switch_name(off) => {
+                out.switches.push(Switch { name: folder.name.clone(), setting: None, switch: off.clone() });
+            }
+            Some(_) => return fail(at, "\"system\".\"offSwitch\" is a switch's name (HOS_ and A-Z, 0-9, _)"),
+        }
+        let declared: Vec<(Option<&str>, Option<&str>)> = match man.get("settings") {
+            Some(J::Arr(items)) => items
+                .iter()
+                .filter(|x| matches!(x, J::Obj(_)))
+                .map(|x| (x.get("id").and_then(J::as_str), x.get("type").and_then(J::as_str)))
+                .collect(),
+            _ => Vec::new(),
+        };
+        match sysd.get("settingSwitches") {
+            None => {}
+            Some(J::Obj(sset)) => {
+                for (sid, env) in sset {
+                    let ty = declared.iter().rev().find(|(id, _)| *id == Some(sid.as_str())).and_then(|(_, t)| *t);
+                    if !matches!(ty, Some("text" | "number" | "toggle")) {
+                        return fail(
+                            at,
+                            format!("\"system\".\"settingSwitches\": \"{sid}\" is not a text, number or toggle setting of the mod"),
+                        );
+                    }
+                    let Some(env) = env.as_str().filter(|e| switch_name(e)) else {
+                        return fail(at, format!("\"system\".\"settingSwitches\".\"{sid}\" is a switch's name (HOS_ and A-Z, 0-9, _)"));
+                    };
+                    out.switches.push(Switch { name: folder.name.clone(), setting: Some(sid.clone()), switch: env.to_owned() });
+                }
+            }
+            Some(_) => return fail(at, "\"system\".\"settingSwitches\" is an object of setting ids and switches"),
+        }
+        let legacy = match sysd.get("legacySwitch") {
+            None | Some(J::Null) => None,
+            Some(J::Str(k)) if options_key(k) => Some(k.clone()),
+            Some(_) => {
+                return fail(at, "\"system\".\"legacySwitch\" is an options file key (a-z, 0-9 and _, at most 64)");
+            }
+        };
+        let enabled = match sysd.get("enabled") {
+            None => "with-mods",
+            Some(J::Str(e)) if SYSTEM_ENABLED.iter().any(|(n, _)| n == e) => e.as_str(),
+            Some(_) => {
+                let names: Vec<&str> = SYSTEM_ENABLED.iter().map(|(n, _)| *n).collect();
+                return fail(at, format!("\"system\".\"enabled\" is one of {}", names.join(", ")));
+            }
+        };
+        let required = match sysd.get("required") {
+            None => false,
+            Some(J::Bool(b)) if !(*b && enabled == "off") => *b,
+            Some(_) => return fail(at, "\"system\".\"required\" is true or false, and a required one is not \"off\""),
+        };
+        for key in ["permissions", "optionalPermissions"] {
+            if let Some(J::Arr(perms)) = man.get(key) {
+                for p in perms {
+                    let name = p.as_str().unwrap_or_default();
+                    if !schema.permissions.iter().any(|q| q.name == name) && !name.starts_with("net:") {
+                        return fail(at, format!("\"{name}\" is not a permission of API {}", schema.version));
+                    }
+                }
+            }
+        }
+        let digest = tree_hash(&folder.path)?;
+        let bits = SYSTEM_ENABLED.iter().find(|(n, _)| *n == enabled).map_or(0, |(_, b)| *b) | if required { SYSTEM_REQUIRED } else { 0 };
+        out.mods.push(SystemMod {
+            name: folder.name.clone(),
+            rel: folder.rel.clone(),
+            sha256: digest,
+            flags: bits,
+            enabled: enabled.to_owned(),
+            required,
+            legacy_switch: legacy,
+        });
+        match man.get("ipc") {
+            None => {}
+            Some(J::Arr(pats)) if pats.iter().all(|p| matches!(p, J::Str(_))) => {
+                for p in pats.iter().filter_map(J::as_str) {
+                    if !out.ipc.iter().any(|x| x == p) {
+                        out.ipc.push(p.to_owned());
+                    }
+                }
+            }
+            Some(_) => return fail(at, "\"ipc\" is a list of endpoint patterns (assets/modding/docs/ipc.md)"),
+        }
+    }
+    Ok(out)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn scratch(name: &str) -> PathBuf {
+        let base = std::env::var_os("CARGO_TARGET_TMPDIR")
+            .map_or_else(|| PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("../../../target/tmp"), PathBuf::from);
+        let dir = base.join(format!("schema-system-mods-{name}-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).unwrap();
+        dir
+    }
+
+    #[test]
+    fn shipped_files_leave_out_the_tools_and_the_hidden() {
+        let dir = scratch("files");
+        for (rel, body) in [
+            ("mod.json", "{}"),
+            ("src/main.ts", "x"),
+            ("src/.hidden", "x"),
+            ("test/a.ts", "x"),
+            ("package.json", "{}"),
+            ("src/test/b.ts", "x"),
+            ("B.txt", "x"),
+        ] {
+            let p = rel.split('/').fold(dir.clone(), |p, x| p.join(x));
+            std::fs::create_dir_all(p.parent().unwrap()).unwrap();
+            std::fs::write(p, body).unwrap();
+        }
+        assert_eq!(shipped_files(&dir).unwrap(), ["B.txt", "mod.json", "src/main.ts", "src/test/b.ts"]);
+        // (each line "<rel>\n<sha256>\n", in that order)
+        let mut want = Sha256::new();
+        for rel in ["B.txt", "mod.json", "src/main.ts", "src/test/b.ts"] {
+            let body: &[u8] = if rel == "mod.json" { b"{}" } else { b"x" };
+            want.update(format!("{rel}\n{}\n", crate::sha256::hex(body)).as_bytes());
+        }
+        assert_eq!(tree_hash(&dir).unwrap(), want.hex());
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn names_and_switches() {
+        assert!(id_name("mod-inspector") && !id_name("Mod") && !id_name(""));
+        assert!(switch_name("HOS_DISCORD") && !switch_name("HOS_") && !switch_name("hos_x"));
+        assert!(options_key("discord_rpc") && !options_key("Discord"));
+    }
+}

@@ -233,8 +233,11 @@ pub(crate) fn is_link(meta: &std::fs::Metadata) -> bool {
 /// The game folder takes new files (a folder under Program Files does only for administrators).
 pub fn check_writable(game: &Path) -> Result<()> {
     let probe = game.join(".longshot_write_check");
+    // (a file of its own: create_new follows no link left at that name, and refuses whatever is there)
+    let _ = std::fs::remove_file(&probe);
     let tried = std::fs::create_dir_all(game)
-        .and_then(|()| std::fs::write(&probe, b"ok"))
+        .and_then(|()| std::fs::OpenOptions::new().write(true).create_new(true).open(&probe))
+        .and_then(|mut f| std::io::Write::write_all(&mut f, b"ok"))
         .and_then(|()| std::fs::remove_file(&probe));
     let Err(e) = tried else { return Ok(()) };
     let protected = ["ProgramFiles", "ProgramFiles(x86)", "ProgramW6432", "SystemRoot"]

@@ -1,9 +1,351 @@
-//! The game's test mode: `longshot/testing` (its runner's module) comes with the test mode's commit.
+//! The game's test mode's runner (testing.c): a mod's own tests run in the game, by `game/modapi/testing/runner.js`
+//! over a native part of the host's.
+//!
+//! A runner is a runtime of its own (`tests:<id>`, the mod's folder its root) whose entry, made here
+//! ([`entry_source`]), imports `longshot/testing` (the runner's module alone), the API's modules the runner drives the
+//! game with, and every test file of the mod's `test/` (`*.test.ts`, `.mts`, `.tsx`, `.js` or `.mjs`: TypeScript is
+//! compiled as it loads), and runs them. Its callbacks have a mod's budgets, so a test that runs too long faults it.
+//! Its report ([`Report`]) is what `native.report` gave: the mod's results in `results.json`'s shape, and its JUnit
+//! XML.
+//!
+//! The live run (the control bridge's `mod_test`) is `QuickJsHost::start_tests` and `poll_tests`; the batch run of
+//! `--mod-tests` (its folders, its results files, its exit code) is the loader's, over the same runner.
 
-use crate::qjs::{JsResult, ModuleDef};
+use std::path::Path;
+use std::rc::Rc;
+
+use crate::qjs::sys::JS_PROP_ENUMERABLE;
+use crate::qjs::{JsResult, ModuleDef, ModuleKind, Val};
 use crate::runtime::ModState;
 
-/// `longshot/testing`, for a runner alone.
+/// The runner's JavaScript (`game/modapi/testing/runner.js`).
+const RUNNER_JS: &str = include_str!("../../../modapi/testing/runner.js");
+
+/// Test files of one mod, at most.
+pub const TEST_FILES: usize = 128;
+/// The runner's entry's name (made here, compiled in place of a file).
+pub const ENTRY_NAME: &str = "longshot-tests-entry.js";
+/// The permissions the services grant a runner (`tests:<id>`): what the setup API calls, and `mods.inspect` for the
+/// mod's log lines.
+pub const RUNNER_GRANTS: &[&str] = &[
+    "state.read",
+    "state.write",
+    "actors.read",
+    "actors.write",
+    "items.read",
+    "items.grant",
+    "input.read",
+    "input.write",
+    "camera.write",
+    "content.read",
+    "mods.inspect",
+];
+
+/// What the game gives the runner's setup (teleports and ages), through the host.
+pub trait TestHooks {
+    /// The i-th destination: its child and adult names; `None` past the last.
+    fn destination(&self, i: usize) -> Option<(Option<String>, Option<String>)> {
+        let _ = i;
+        None
+    }
+    /// A teleport to destination `index` asked: its ticket (0 refused).
+    fn teleport(&self, index: i32) -> i32 {
+        let _ = index;
+        0
+    }
+    /// Link's age set: its ticket (0 refused).
+    fn age(&self, adult: bool) -> i32 {
+        let _ = adult;
+        0
+    }
+    /// A ticket's result: its state (1 done, 0 waiting, below 0 failed), why, the map.
+    fn result(&self, ticket: i32) -> (i32, String, String) {
+        let _ = ticket;
+        (-2, String::new(), String::new())
+    }
+}
+
+/// The hooks of a game that has none.
+pub struct NoTestHooks;
+impl TestHooks for NoTestHooks {}
+
+/// A runner's report: its mod's results (results.json's shape), its JUnit XML, and the counts.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Report {
+    /// The mod's results as JSON.
+    pub json: String,
+    /// Its JUnit XML.
+    pub junit: String,
+    /// Tests passed.
+    pub passed: i32,
+    /// Tests failed.
+    pub failed: i32,
+    /// Tests skipped.
+    pub skipped: i32,
+}
+
+/// A runner's own state.
+#[derive(Default)]
+pub(crate) struct TestState {
+    /// The text a test's name holds to run (a live run's), `None` every test.
+    pub filter: Option<String>,
+    /// Its report, once it gave one (once).
+    pub report: Option<Report>,
+    /// The game's hooks.
+    pub hooks: Option<Rc<dyn TestHooks>>,
+}
+
+/// Whether a file's name is a test file's.
+#[must_use]
+pub fn is_test_file(n: &str) -> bool {
+    [".test.ts", ".test.mts", ".test.tsx", ".test.js", ".test.mjs"].iter().any(|e| n.len() > e.len() && n.ends_with(e))
+}
+
+/// The test files of `root`'s `test/` (four folders deep at most, no hidden one, no link, no `node_modules`), as paths
+/// under `root`, sorted.
+#[must_use]
+pub fn find_tests(root: &Path) -> Vec<String> {
+    fn walk(root: &Path, rel: &str, out: &mut Vec<String>, depth: usize) {
+        let Ok(rd) = std::fs::read_dir(root.join(rel)) else { return };
+        for e in rd.flatten() {
+            let Ok(name) = e.file_name().into_string() else { continue };
+            let Ok(ft) = e.file_type() else { continue };
+            if name.starts_with('.') || ft.is_symlink() || out.len() >= TEST_FILES {
+                continue;
+            }
+            let sub = format!("{rel}/{name}");
+            if ft.is_dir() && depth < 4 && name != "node_modules" {
+                walk(root, &sub, out, depth + 1);
+            } else if ft.is_file() && is_test_file(&name) {
+                out.push(sub);
+            }
+        }
+    }
+    let mut out = Vec::new();
+    walk(root, "test", &mut out, 0);
+    out.sort();
+    out
+}
+
+/// The runner's entry: `longshot/testing`'s run() over every test file, with the API's modules it drives the game with.
+#[must_use]
+pub fn entry_source(files: &[String]) -> String {
+    const MODS: [&str; 9] = ["game", "player", "input", "items", "actors", "mods", "camera", "world", "rules"];
+    let q = |s: &str| serde_json::to_string(s).unwrap_or_else(|_| "\"\"".into());
+    let mut s = String::from("import run from \"longshot/testing\";\nimport * as longshot from \"longshot\";\n");
+    for m in MODS {
+        s.push_str(&format!("import {m} from \"longshot/{m}\";\n"));
+    }
+    for (i, f) in files.iter().enumerate() {
+        s.push_str(&format!("import * as t{i} from {};\n", q(&format!("./{f}"))));
+    }
+    s.push_str("run([");
+    for (i, f) in files.iter().enumerate() {
+        s.push_str(&format!("{}[{}, t{i}]", if i > 0 { ", " } else { "" }, q(f)));
+    }
+    s.push_str("], { longshot");
+    for m in MODS {
+        s.push_str(&format!(", {m}"));
+    }
+    s.push_str(" });\n");
+    s
+}
+
+type Native = fn(&ModState, &[Val]) -> JsResult<Val>;
+
+fn native_fn(m: &ModState, native: &Val, name: &str, length: i32, f: Native) -> JsResult<()> {
+    let w = m.weak();
+    let func = m.cx.new_function(name, length, move |cx, _this, args| match w.upgrade() {
+        Some(m) => f(&m, args),
+        None => Err(cx.throw_internal("the mod is gone")),
+    })?;
+    m.cx.define(native, name, func, JS_PROP_ENUMERABLE)
+}
+
+fn hooks(m: &ModState) -> Option<Rc<dyn TestHooks>> {
+    m.testing.borrow().hooks.clone()
+}
+
+fn n_mod(m: &ModState, _: &[Val]) -> JsResult<Val> {
+    let id = m.id.as_str();
+    m.cx.string(id.strip_prefix("tests:").unwrap_or(id))
+}
+
+fn n_save(m: &ModState, _: &[Val]) -> JsResult<Val> {
+    match host_sys::paths::switch("HOS_MOD_TESTS_SAVE").filter(|s| !s.is_empty()) {
+        Some(s) => m.cx.string(&s),
+        None => Ok(m.cx.null()),
+    }
+}
+
+fn n_destinations(m: &ModState, _: &[Val]) -> JsResult<Val> {
+    let cx = &m.cx;
+    let a = cx.new_array()?;
+    if let Some(h) = hooks(m) {
+        let mut i = 0;
+        while let Some((child, adult)) = h.destination(i) {
+            let d = cx.new_array()?;
+            cx.set_index(&d, 0, match child {
+                Some(c) => cx.string(&c)?,
+                None => cx.null(),
+            })?;
+            cx.set_index(&d, 1, match adult {
+                Some(c) => cx.string(&c)?,
+                None => cx.null(),
+            })?;
+            cx.set_index(&a, u32::try_from(i).unwrap_or(u32::MAX), d)?;
+            i += 1;
+        }
+    }
+    Ok(a)
+}
+
+fn n_teleport(m: &ModState, args: &[Val]) -> JsResult<Val> {
+    let i = m.cx.to_i32(args.first().unwrap_or(&m.cx.undefined()))?;
+    Ok(m.cx.int32(hooks(m).map_or(0, |h| h.teleport(i))))
+}
+
+fn n_age(m: &ModState, args: &[Val]) -> JsResult<Val> {
+    let Some(a) = args.first() else { return Ok(m.cx.int32(0)) };
+    let adult = m.cx.to_bool(a)?;
+    Ok(m.cx.int32(hooks(m).map_or(0, |h| h.age(adult))))
+}
+
+fn n_result(m: &ModState, args: &[Val]) -> JsResult<Val> {
+    let cx = &m.cx;
+    let t = cx.to_i32(args.first().unwrap_or(&cx.undefined()))?;
+    let (r, why, map) = hooks(m).map_or((-2, String::new(), String::new()), |h| h.result(t));
+    let a = cx.new_array()?;
+    cx.set_index(&a, 0, cx.int32(r))?;
+    cx.set_index(&a, 1, cx.string(&why)?)?;
+    cx.set_index(&a, 2, cx.string(&map)?)?;
+    Ok(a)
+}
+
+fn n_faults(m: &ModState, _: &[Val]) -> JsResult<Val> {
+    let cx = &m.cx;
+    let a = cx.new_array()?;
+    cx.set_index(&a, 0, cx.uint32(m.faults_total.get()))?;
+    let last = m.last_error.borrow().clone();
+    cx.set_index(&a, 1, cx.string(&last)?)?;
+    Ok(a)
+}
+
+fn n_say(m: &ModState, args: &[Val]) -> JsResult<Val> {
+    if let Some(a) = args.first() {
+        host_sys::log::info(&m.cx.to_string_lossy(a)?);
+    }
+    Ok(m.cx.undefined())
+}
+
+fn n_filter(m: &ModState, _: &[Val]) -> JsResult<Val> {
+    let f = m.testing.borrow().filter.clone();
+    match f {
+        Some(f) => m.cx.string(&f),
+        None => Ok(m.cx.null()),
+    }
+}
+
+fn n_report(m: &ModState, args: &[Val]) -> JsResult<Val> {
+    let cx = &m.cx;
+    // (once, by the runner)
+    if args.len() < 2 || m.testing.borrow().report.is_some() {
+        return Ok(cx.undefined());
+    }
+    let n = |i: usize| -> JsResult<i32> { args.get(i).map_or(Ok(0), |a| cx.to_i32(a)) };
+    let report = Report {
+        json: cx.to_string_lossy(&args[0])?,
+        junit: cx.to_string_lossy(&args[1])?,
+        passed: n(2)?,
+        failed: n(3)?,
+        skipped: n(4)?,
+    };
+    let id = m.id.as_str();
+    let line = format!(
+        "mod tests: {}: {} passed, {} failed, {} skipped",
+        id.strip_prefix("tests:").unwrap_or(id),
+        report.passed,
+        report.failed,
+        report.skipped
+    );
+    if report.failed > 0 {
+        host_sys::log::warn(&line);
+    } else {
+        host_sys::log::info(&line);
+    }
+    m.testing.borrow_mut().report = Some(report);
+    Ok(cx.undefined())
+}
+
+/// `longshot/testing`, for a runner alone: the runner's `run` over its native part.
 pub(crate) fn module(m: &ModState) -> JsResult<ModuleDef> {
-    Err(m.cx.throw_reference("import \"longshot/testing\": the test runner's module (the game's test mode)"))
+    let cx = &m.cx;
+    if !m.tests.get() {
+        return Err(cx.throw_reference("import \"longshot/testing\": the test runner's module (the game's test mode)"));
+    }
+    let null = cx.null();
+    let native = cx.new_object_proto(&null)?;
+    let fns: [(&str, i32, Native); 10] = [
+        ("mod", 0, n_mod),
+        ("save", 0, n_save),
+        ("destinations", 0, n_destinations),
+        ("teleport", 1, n_teleport),
+        ("age", 1, n_age),
+        ("result", 1, n_result),
+        ("faults", 0, n_faults),
+        ("say", 1, n_say),
+        ("report", 5, n_report),
+        ("filter", 0, n_filter),
+    ];
+    for (name, length, f) in fns {
+        native_fn(m, &native, name, length, f)?;
+    }
+    let f = cx.eval_global(RUNNER_JS, "<longshot/testing>", true)?;
+    if !cx.is_function(&f) {
+        return Err(cx.throw_internal("longshot/testing could not be made"));
+    }
+    let lib = cx.call(&f, &cx.undefined(), &[native])?;
+    let run = cx.get(&lib, "run")?;
+    cx.new_module("longshot/testing", ModuleKind::Default, run, &[])
+}
+
+/// A live run's results in `results.json`'s shape, of one mod.
+#[must_use]
+pub fn live_results(report: &Report, filter: Option<&str>) -> String {
+    let exit = if report.failed > 0 {
+        1
+    } else if report.passed + report.skipped > 0 {
+        0
+    } else {
+        2
+    };
+    let filter = filter.map_or(String::new(), |f| format!("\"filter\":{},", serde_json::to_string(f).unwrap_or_default()));
+    format!(
+        "{{\"where\":\"game\",\"live\":true,\"passed\":{},\"failed\":{},\"skipped\":{},\"exit\":{exit},{filter}\"mods\":[{}]}}",
+        report.passed, report.failed, report.skipped, report.json
+    )
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn the_entry_imports_every_test_file_and_runs_them() {
+        let e = entry_source(&["test/a.test.ts".into(), "test/b.test.js".into()]);
+        assert!(e.starts_with("import run from \"longshot/testing\";\n"));
+        assert!(e.contains("import * as t0 from \"./test/a.test.ts\";\n"));
+        assert!(e.contains("run([\"test/a.test.ts\", t0], [\"test/b.test.js\", t1]], { longshot, game,"));
+        assert!(is_test_file("x.test.mts") && !is_test_file("x.ts") && !is_test_file(".test.ts"));
+    }
+
+    #[test]
+    fn a_live_runs_exit_is_one_on_a_failure_and_two_with_no_test() {
+        let r = Report { json: "{}".into(), junit: String::new(), passed: 1, failed: 0, skipped: 0 };
+        assert!(live_results(&r, Some("x")).contains("\"exit\":0,\"filter\":\"x\",\"mods\":[{}]"));
+        let r = Report { failed: 1, ..r };
+        assert!(live_results(&r, None).contains("\"exit\":1,\"mods\""));
+        let r = Report { passed: 0, failed: 0, ..r };
+        assert!(live_results(&r, None).contains("\"exit\":2"));
+    }
 }

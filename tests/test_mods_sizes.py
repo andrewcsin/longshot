@@ -1,6 +1,6 @@
-"""Mods that grow files load together: host/mods.c's list, order and switches, and the resource size table it merges.
+"""Mods that grow files load together: game/mods.c's list, order and switches, and the resource size table it merges.
 
-Linux only (built over host/posix/win32_posix.c's file functions). Builds host/mods.c (from its index on), host/restbl.c,
+Linux only (built over host/posix/win32_posix.c's file functions). Builds game/mods.c (from its index on), host/restbl.c,
 host/zs.c's reads and writes and zstd's decoder (third_party/zstd) into one program, makes a synthetic game folder (a
 RomFS with a synthetic RESTBL table and synthetic .zs files: no game data) and mods, and checks:
 
@@ -159,7 +159,7 @@ def main():
         print("SKIP: the posix layer's checks run on Linux")
         return
     posix = (ROOT / "host/posix/win32_posix.c").read_text(encoding="utf-8")
-    mods = (ROOT / "host/mods.c").read_text(encoding="utf-8")
+    mods = (ROOT / "game/mods.c").read_text(encoding="utf-8")
     zs = (ROOT / "host/zs.c").read_text(encoding="utf-8")
     pieces = [
         block(posix, "static DWORD error_of(int e) {"),
@@ -205,7 +205,7 @@ static DWORD last_error;
 static char game_root[1024];
 #define HOS_PATH_CAP MAX_PATH   /* (host/hos_paths.h, as on Linux: host/mods.c's path buffers) */
 const char *hos_options_file(void) { return ""; }   /* (host/options_path.c: no settings file, so mods.json is the game folder's) */
-void Sleep(DWORD ms) { usleep(ms * 1000); }   /* (host/mods.c waits before it tries a write again) */
+void Sleep(DWORD ms) { usleep(ms * 1000); }   /* (game/mods.c waits before it tries a write again) */
 const char *hos_romfs_dir;
 HosRomfsIndex *hos_romfs_index;   /* (host/romfs.c's folder backend reads the romfs above: no .nup index here) */
 void hos_log(const char *f, ...);
@@ -223,7 +223,7 @@ int hos_texts_romfs(const char *key, const char *mod, char *out, size_t cap) { (
         exe = tmp / "fixture"
         subprocess.run([a.cc, "-std=gnu11", "-O1", "-I", str(ROOT / "host/posix"), "-I", str(ROOT / "host"), "-I", str(ROOT / "game"), "-I", str(ZSTD),
                         "-DZSTD_DISABLE_ASM", "-DZSTD_LEGACY_SUPPORT=0", "-DZSTD_MULTITHREAD=0", "-Wno-unused-function",
-                        str(src), str(ROOT / "host/restbl.c"), str(ROOT / "host/mods_list.c"), str(ROOT / "host/romfs.c"),
+                        str(src), str(ROOT / "host/restbl.c"), str(ROOT / "game/mods_list.c"), str(ROOT / "host/romfs.c"),
                         str(ROOT / "host/romfs_index.c"), str(ROOT / "host/prompts_base.c")] + [str(ZSTD / f) for f in ZSTD_FILES] +
                        ["-o", str(exe)],
                        check=True)

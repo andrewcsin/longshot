@@ -23,8 +23,8 @@ Nothing else reads that layout from a profile:
 
 | Code | What it does |
 |---|---|
-| [`host/mods.c`](../../../host/mods.c) | Finds mods (`find_mods`), reads their order and switches from `mods.json` (`read_state`), indexes their files once at start (`index_romfs`), answers lookups (`hos_mods_romfs`), merges the size tables (`fit_sizes`), and gives the Mods tab its list (`hos_mod_info`, `hos_mod_edit`) |
-| [`host/mods_list.c`](../../../host/mods_list.c) | Reads and writes `mods.json` (its shape: [`host/mods_list.h`](../../../host/mods_list.h)) |
+| [`game/mods.c`](../../../game/mods.c) | Finds mods (`find_mods`), reads their order and switches from `mods.json` (`read_state`), indexes their files once at start (`index_romfs`), answers lookups (`hos_mods_romfs`), merges the size tables (`fit_sizes`), and gives the Mods tab its list (`hos_mod_info`, `hos_mod_edit`) |
+| [`game/mods_list.c`](../../../game/mods_list.c) | Reads and writes `mods.json` (its shape: [`game/mods_list.h`](../../../game/mods_list.h)) |
 | [`host/nn_fs.c`](../../../host/nn_fs.c) | Asks `hos_mods_romfs` for every RomFS open, and lists mod-only entries in a folder (`hos_mods_dir_extras`) |
 | [`host/prompts.c`](../../../host/prompts.c) | Merges the button prompts' entries into the last mod's own size table when no merged table is served |
 | [`game/cheats.c`](../../../game/cheats.c) | Runs the mods' Atmosphere cheats |
@@ -117,7 +117,7 @@ switches) is <file>`, `mods: <mod>: ExeFS <file>: <state>`, `mods: resource size
 
 ## The checked example
 
-`tests/test_mods_size_table.py` builds the files below in a temporary folder, runs the real `host/mods.c` and
+`tests/test_mods_size_table.py` builds the files below in a temporary folder, runs the real `game/mods.c` and
 `host/prompts.c` against them through a Linux file-system stand-in, and checks the results. It reads this block, so
 keep its markers. The paths are invented; this is test input, not a format Longshot reads. There is no `mods.json`, so
 the order is the paths'.

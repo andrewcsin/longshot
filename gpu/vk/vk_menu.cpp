@@ -2467,7 +2467,7 @@ void row_value_cell(ui::Ctx& c, const Row& r, ImVec2 va, ImVec2 vb, bool selecte
     }
 }
 
-// ---- the Mods tab: the mods of the mods folder (host/mods.c), in their order, each on or off, and the cheats of those
+// ---- the Mods tab: the mods of the mods folder (game/mods.c), in their order, each on or off, and the cheats of those
 // that were on at the start (game/cheats.c). Shown only when there are mods. Left and Right (or a click on a half) switch the
 // selected one; Enter picks a mod up, Up and Down move it, Enter or Esc puts it down. The order and the mods' switches apply at the
 // next start (the restart question names them); a cheat's switch at once.

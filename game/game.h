@@ -70,6 +70,36 @@ int hos_mods_file(const char *rel, char *out, size_t cap);
 int hos_mods_dir_extras(const char *rel, int all, void (*fn)(void *, const char *, int, uint64_t), void *arg);
 int hos_stand_in_damaged(const char *guest, char *path, size_t cap);
 
+/* ---- the Insert menu's rows of the game (game/menu/): plain data, which the renderer adds to its menu at the start, in
+   place, as a module of gpu/vk/menu/ adds its own (gpu/vk/menu/game_rows.cpp, through MkwVkHost's game_menu_rows). A row is
+   the game's when it changes the game, not the picture. The renderer keeps each row's value by its option id, saves it
+   under its key in longshot_options.ini and answers rx_option for it. A row that needs the renderer's code (ImGui, hooks)
+   is the renderer's, in gpu/vk/menu/. */
+enum GameMenuKind { GAME_MENU_CHOICE, GAME_MENU_TOGGLE, GAME_MENU_SLIDER };
+enum GameMenuText { GAME_MENU_TEXT_NUMBER, GAME_MENU_TEXT_PERCENT };
+typedef struct GameMenuRow {
+    const char *key;      /* its line in longshot_options.ini and its name over the control bridge: never changes */
+    const char *label;    /* (label, help, choices and hints are the menu's text ids, its English text: a row moved keeps
+                             them to the character) */
+    const char *help;
+    const char *tab;      /* the tab it is on, by its id ("graphics", "gameplay": gpu/vk/vk_menu.cpp kTabIds) */
+    int kind;             /* GAME_MENU_*: a Choice steps through its values and wraps; a Toggle is off or on; a Slider stops at its ends */
+    int option;           /* its option id (game/options.h): the value the game reads with rx_option */
+    int lo, hi, step;
+    int default_value;    /* (out of the box) */
+    const char *const *choices;   /* a Choice's names, lo first, hi - lo + 1 of them; NULL: by text */
+    const char *const *hints;     /* a line about each value, lo first, hi - lo + 1 of them (NULL for a value without); NULL none */
+    int text;             /* a value's text without choices: GAME_MENU_TEXT_NUMBER, or PERCENT ("%d%%"); a Toggle's: On, Off */
+    const char *default_text;     /* the default value's own text, over text ("100% (original)"); NULL none */
+    const char *after;    /* where it goes: right after the row (or section) of this key, or before this one; NULL none */
+    const char *before;
+    int order;            /* among the rows placed beside the same key, by this */
+    int restart;          /* a change waits for a restart */
+    int preset_exempt;    /* the Quality preset leaves it alone */
+} GameMenuRow;
+/* The game's rows (game/menu/rows.c), *count of them */
+const GameMenuRow *game_menu_rows(int *count);
+
 #ifdef __cplusplus
 }
 #endif

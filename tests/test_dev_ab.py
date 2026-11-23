@@ -122,12 +122,19 @@ class Scenes(unittest.TestCase):
                 with open(os.path.join(menu, name), encoding="utf-8") as f:
                     for m in re.finditer(r'\.row\(\{\.key = "(\w+)",\s*\.label = "([^"]+)"(.*?)\}', f.read(), re.S):
                         rows[m.group(1)] = (m.group(2), m.group(3), name)
-        for (key, value), label, field in ((ab.SKIP_TITLE, "Skip title screen", "&opts.skip_title"),
-                                           (ab.FRAMEGEN_OFF, "Frame generation", "&opts.framegen"),
-                                           (ab.VSYNC_OFF, "V-Sync", "&opts.vsync")):
+        # (and the game's rows, game/menu/*.c: their value is the one of their option id, gpu/vk/menu/game_rows.cpp)
+        game_menu = os.path.join(ROOT, "game", "menu")
+        for name in sorted(os.listdir(game_menu)):
+            if name.endswith(".c"):
+                with open(os.path.join(game_menu, name), encoding="utf-8") as f:
+                    for m in re.finditer(r'\{\.key = "(\w+)",\s*\.label = "([^"]+)"(.*?)\}', f.read(), re.S):
+                        rows[m.group(1)] = (m.group(2), m.group(3), name)
+        for (key, value), label, field in ((ab.SKIP_TITLE, "Skip title screen", ".option = HOS_OPT_SKIP_TITLE"),
+                                           (ab.FRAMEGEN_OFF, "Frame generation", ".value = &opts.framegen"),
+                                           (ab.VSYNC_OFF, "V-Sync", ".value = &opts.vsync")):
             self.assertIn(key, rows)
             self.assertEqual(rows[key][0], label)
-            self.assertRegex(rows[key][1], r'\.value\s*=\s*' + re.escape(field) + r'\s*,')
+            self.assertRegex(rows[key][1], r'\s*=\s*'.join(map(re.escape, field.split(" = "))) + r'\s*,')
         with open(os.path.join(menu, rows["vsync"][2]), encoding="utf-8") as f:
             source = f.read()
         self.assertRegex(rows["vsync"][1], r'\.text\s*=\s*\[\]\(int v\)\s*\{\s*return std::string\(tx_vsync\(v\)\);\s*$')

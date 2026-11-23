@@ -14,7 +14,7 @@ import tempfile
 from pathlib import Path
 
 sys.path.insert(0, str(Path(__file__).resolve().parent))   # (python -I leaves the check's own folder off the path)
-from menu_model_fixture import menu_text  # noqa: E402
+from menu_model_fixture import GAME_OPTION_ANSWER, game_row, menu_text  # noqa: E402
 
 RUN_ALL_ARGS = ["--cc", "gcc"]
 
@@ -126,8 +126,11 @@ def main():
 
     check("enum { HOS_OPT_TEXT_SIZE = 10 };" in api, "game/options.h: no option id for Text size")
     check(re.search(r"id == 10\b", option) is None, "option 10 is answered by another row too")
-    check("if (id == HOS_OPT_TEXT_SIZE) return opts.text_size;" in option, "the host cannot see the Text size row")
-    check('"Text size", &opts.text_size, 0, 4, 1, tx_text_size' in menu, "the Insert menu has no Text size row")
+    check(GAME_OPTION_ANSWER in option, "the host cannot see the Text size row")
+    row = game_row("text_size")   # (the game's row, game/menu/rows.c)
+    check(row is not None and (row["label"], row["option"], row["lo"], row["hi"], row["choices"]) ==
+          ('"Text size"', "HOS_OPT_TEXT_SIZE", "0", "4", "text_sizes"), "the Insert menu has no Text size row")
+    check("Original" in menu and "175%" in menu, "the Text size row's choices are gone")
     check("rx_option(HOS_OPT_TEXT_SIZE, 0)" in host, "the host does not read the menu's row")
     check('getenv("HOS_TEXT_SIZE")' in host, "no HOS_TEXT_SIZE switch")
 

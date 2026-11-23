@@ -147,6 +147,8 @@ def source(tour, a):
     keys = {"output_res", "vsync", "resolution", "frame_rate_cap", "upscaling", "dlss", "handheld_profile", "ultrawide"}
     for row in re.findall(r'\{TAB_[A-Z]+, "([^"]+)", &opts\.', menu):
         keys.add(row.lower().replace(" ", "_"))
+    # (and the game's rows, game/menu/rows.c, saved under their keys)
+    keys.update(re.findall(r'\.key = "([^"]+)"', text("game/menu/rows.c")))
     for key in tour.BASE_INI:
         if key not in keys:
             fail("%s: no Insert menu row writes it to longshot_options.ini" % key)

@@ -74,7 +74,7 @@ pub fn fingerprint(room: &[u8]) -> String {
 }
 
 fn u32_at(m: &[u8], at: usize) -> Option<usize> {
-    Some(u32::from_le_bytes(m.get(at..at + 4)?.try_into().ok()?) as usize)
+    Some(u32::from_le_bytes(m.get(at..at.checked_add(4)?)?.try_into().ok()?) as usize)
 }
 
 /// An MSBT's strings by label: each string's room (its bytes, tags and terminator, up to the next string's start).
@@ -253,11 +253,14 @@ mod tests {
         for _ in 0..labels {
             lbl.extend_from_slice(&[0, 0, 0, 0, 0]); // (an empty label, string 0)
         }
-        for (magic, body) in [(&b"LBL1"[..], lbl), (&b"TXT2"[..], {
-            let mut t = count.to_le_bytes().to_vec();
-            t.resize(if whole { 4 + 4 * count as usize } else { 8 }, 0);
-            t
-        })] {
+        for (magic, body) in [
+            (&b"LBL1"[..], lbl),
+            (&b"TXT2"[..], {
+                let mut t = count.to_le_bytes().to_vec();
+                t.resize(if whole { 4 + 4 * count as usize } else { 8 }, 0);
+                t
+            }),
+        ] {
             m.extend_from_slice(magic);
             m.extend_from_slice(&(body.len() as u32).to_le_bytes());
             m.resize(m.len() + 8, 0);

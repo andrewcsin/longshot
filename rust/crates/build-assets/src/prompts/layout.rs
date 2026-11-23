@@ -49,6 +49,11 @@ pub fn layout_copies(blarc: &[u8], name: &str) -> Vec<(usize, usize)> {
 /// A run of bytes to write over the archive.
 pub type Run = (usize, Vec<u8>);
 
+/// `runs` without those that reach past a file of `len` bytes (the host writes a run where the game's file is).
+pub fn keep_within(runs: &mut Vec<Run>, len: usize) {
+    runs.retain(|(o, v)| o.checked_add(v.len()).is_some_and(|end| end <= len));
+}
+
 /// One of `ring.bin`'s entries.
 pub struct RingEntry {
     /// The group (`HOS_SW_A..Y`).
@@ -84,7 +89,7 @@ pub fn ring_entries(blarc: &[u8]) -> Option<Vec<RingEntry>> {
     let pane = |k: usize| 0x968 + k * 0x44 - 0x28;
     let copies: Vec<usize> = layout_copies(blarc, "DoCommand_00").into_iter().map(|c| c.0).collect();
     let first = *copies.first()?;
-    let lay = blarc.get(first..first + 0x2000)?;
+    let lay = blarc.get(first..first.checked_add(0x2000)?)?;
     for (_, base, _, _) in RING_GROUPS {
         if (f32_at(lay, pane(base) + 0x2c)?, f32_at(lay, pane(base) + 0x30)?) != (320.0, 320.0) {
             return None;
@@ -112,6 +117,10 @@ pub fn ring_entries(blarc: &[u8]) -> Option<Vec<RingEntry>> {
                 out.push(RingEntry { group: sw(group) as u8, placed: sw(other) as u8, place: place as u8, runs });
             }
         }
+    }
+    // (a copy too near the archive's end to hold its panes: its runs would write past the file, so they are left out)
+    for e in &mut out {
+        keep_within(&mut e.runs, blarc.len());
     }
     Some(out)
 }
@@ -172,7 +181,7 @@ pub fn hint_panes(blarc: &[u8]) -> Option<Vec<(usize, u8, f32)>> {
             let panes = layout_panes(lay)?;
             let mut xs: Vec<(f32, u8)> = Vec::new();
             for (slot, p) in HINT_PANES.iter().enumerate() {
-                let rec = panes.iter().find(|(n, _)| n == p)?.1;
+                let rec = panes.iter().find(|(n, _)| n == p)?.1.checked_add(0x1c)? - 0x1c;
                 let x = f32_at(lay, rec + 0x1c)?;
                 if !xs.iter().any(|e| e.0 == x) {
                     xs.push((x, slot as u8));
@@ -218,6 +227,13 @@ pub fn hint_bin(widths: &[u16], panes: &[(usize, u8, f32)]) -> Vec<u8> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn runs_past_the_file_are_left_out() {
+        let mut runs: Vec<Run> = vec![(0, vec![1; 4]), (96, vec![2; 4]), (98, vec![3; 4]), (usize::MAX, vec![4])];
+        keep_within(&mut runs, 100);
+        assert_eq!(runs, [(0, vec![1; 4]), (96, vec![2; 4])]);
+    }
 
     #[test]
     fn a_hint_s_widths_past_what_fits() {

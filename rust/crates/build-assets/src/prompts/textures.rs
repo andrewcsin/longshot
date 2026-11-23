@@ -72,10 +72,9 @@ pub const KNOWN: [(&str, u32, usize, usize); 18] = [
 pub fn unknown(textures: &HashMap<String, Texture>) -> Option<String> {
     KNOWN.iter().find_map(|&(name, format, w, h)| match textures.get(name) {
         None => Some(format!("no {name}")),
-        Some(t) if (t.format, t.width, t.height) != (format, w, h) => Some(format!(
-            "{name} is {} x {} (format {:#x}), not {w} x {h} ({format:#x})",
-            t.width, t.height, t.format
-        )),
+        Some(t) if (t.format, t.width, t.height) != (format, w, h) => {
+            Some(format!("{name} is {} x {} (format {:#x}), not {w} x {h} ({format:#x})", t.width, t.height, t.format))
+        }
         Some(_) => None,
     })
 }
@@ -418,6 +417,8 @@ pub fn face_textures(layers: &[Layer], inp: &Inputs<'_>, encode: &BlockEncoder<'
         } else {
             texture::runs(t, &l.im, None, None, &enc)
         };
+        let mut runs = runs;
+        crate::prompts::layout::keep_within(&mut runs, inp.bntx.len());
         out.push((l.sw, l.pad, runs));
     }
     Ok(out)

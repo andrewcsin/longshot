@@ -11,8 +11,8 @@
 
 /// The base of `file` holding its bytes under `ranges` (offset, length) and the samples' (each `SAMPLE` bytes).
 pub fn base(file: &[u8], ranges: &[(usize, usize)], samples: &[u64]) -> Vec<u8> {
-    let mut all: Vec<(usize, usize)> = ranges.iter().map(|&(o, n)| (o, (o + n).min(file.len()))).collect();
-    all.extend(samples.iter().map(|&s| (s as usize, (s as usize + SAMPLE).min(file.len()))));
+    let mut all: Vec<(usize, usize)> = ranges.iter().map(|&(o, n)| (o, o.saturating_add(n).min(file.len()))).collect();
+    all.extend(samples.iter().map(|&s| (s as usize, (s as usize).saturating_add(SAMPLE).min(file.len()))));
     all.retain(|r| r.0 < r.1);
     all.sort_unstable();
     let mut merged: Vec<(usize, usize)> = Vec::new();
@@ -42,7 +42,7 @@ pub fn base(file: &[u8], ranges: &[(usize, usize)], samples: &[u64]) -> Vec<u8> 
 pub const SAMPLE: usize = 64;
 
 fn u64_at(d: &[u8], at: usize) -> Option<usize> {
-    Some(u64::from_le_bytes(d.get(at..at + 8)?.try_into().ok()?) as usize)
+    Some(u64::from_le_bytes(d.get(at..at.checked_add(8)?)?.try_into().ok()?) as usize)
 }
 
 /// The base of the textures (a BNTX) under `ranges`: with its header (0x38 bytes), its BRTD block's (16), and three
@@ -53,12 +53,13 @@ pub fn textures_base(bntx: &[u8], ranges: &[(usize, usize)]) -> Vec<u8> {
     r.push((0, 0x38));
     let mut samples = Vec::new();
     if let Some(brtd) = u64_at(bntx, 0x30)
-        && bntx.get(brtd..brtd + 4) == Some(b"BRTD")
+        && bntx.get(brtd..brtd.saturating_add(4)) == Some(b"BRTD")
         && let Some(size) = u64_at(bntx, brtd + 8)
     {
         r.push((brtd, 16));
-        let (data_off, data_len) = (brtd + 16, size.saturating_sub(16));
-        let hit = |at: usize| ranges.iter().any(|&(o, n)| at < o + n && o < at + SAMPLE);
+        // (the block's size as it says, within the file: a sample is in the file's bytes)
+        let (data_off, data_len) = (brtd + 16, size.saturating_sub(16).min(bntx.len().saturating_sub(brtd + 16)));
+        let hit = |at: usize| ranges.iter().any(|&(o, n)| at < o.saturating_add(n) && o < at + SAMPLE);
         for s in 1..=3 {
             let mut at = data_off + data_len / 4 * s;
             while hit(at) && at + 2 * SAMPLE < data_off + data_len {
@@ -73,7 +74,9 @@ pub fn textures_base(bntx: &[u8], ranges: &[(usize, usize)]) -> Vec<u8> {
 /// A file's runs' ranges (`textures.bin`, `ring.bin`: a magic, u32 count, then each entry's 4 bytes, u32 runs and the
 /// runs).
 pub fn run_ranges(bin: &[u8]) -> Vec<(usize, usize)> {
-    let u32_at = |at: usize| bin.get(at..at + 4).map(|b| u32::from_le_bytes(b.try_into().expect("4 bytes")) as usize);
+    let u32_at = |at: usize| {
+        bin.get(at..at.checked_add(4)?).map(|b| u32::from_le_bytes(b.try_into().expect("4 bytes")) as usize)
+    };
     let mut out = Vec::new();
     let Some(count) = u32_at(4) else { return out };
     let mut at = 8;

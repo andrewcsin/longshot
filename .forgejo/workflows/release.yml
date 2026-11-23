@@ -1,5 +1,5 @@
 # Longshot's releases (docs/dev/reference/releases.md; how to make one: "Making a release" there). The same workflow as MagicBeanDev/LongshotLauncher's,
-# but for what is built: here the two builders.
+# but for what is built: here longshot-build, one self-contained program per platform.
 #
 #   a push to main       the nightly: nightly-<commits since the fork>-<commit>, a pre-release, 5 minutes after the last of a few
 #                        merges in a row (and at least once an hour while they keep coming)
@@ -12,9 +12,11 @@
 #    A tag whose commit CI has released already (for a stable, the nightly of its commit) names that release in
 #    `checked` (Tooling's scripts/release.py released-as: published, its SHA256SUMS signed by a key the launcher trusts and naming its
 #    every file; one that is not stops the run). Its run passed every check of the commit, so the build checks that ship
-#    no file are not run again. Its files are not reused: each carries its version (the AppImage's VERSION, the zip's
-#    VERSION and builder), and a release never ships a file that names another version.
-# 2. linux, windows: Longshot-<v>-x86_64.AppImage and LongshotBuilder-<v>-windows-x64.zip (build-linux.yml, build-windows.yml).
+#    no file are not run again. Its files are not reused: each carries its version (the VERSION in what longshot-build
+#    carries), and a release never ships a file that names another version.
+# 2. linux, windows (build-linux.yml, build-windows.yml), per platform p (linux-x64, windows-x64):
+#    longshot-build-<v>-<p> (.exe on Windows), the deltas to it from the channel's last 5 releases,
+#    longshot-build-<from>-to-<v>-<p>.zst-patch, and its manifest, longshot-build-<v>-<p>.json (scripts/longshot_build.py).
 # 3. publish: SHA256SUMS over the files and tools.lock, SHA256SUMS.sig (the release key), the notes (git-cliff, cliff.toml),
 #    then a draft release with every file, published last: until then no launcher sees it. A nightly also prunes the
 #    nightlies past the newest 20 that are 5 days old or more. Nothing is committed back to the repository.
@@ -128,7 +130,7 @@ jobs:
           echo "$tag, from $ref"
 
   linux:
-    name: Linux builder
+    name: longshot-build (Linux)
     needs: version
     if: needs.version.outputs.tag != ''
     uses: ./.forgejo/workflows/build-linux.yml
@@ -138,7 +140,7 @@ jobs:
       checked: ${{ needs.version.outputs.checked }}
 
   windows:
-    name: Windows builder
+    name: longshot-build (Windows)
     needs: version
     if: needs.version.outputs.tag != ''
     uses: ./.forgejo/workflows/build-windows.yml
@@ -174,26 +176,26 @@ jobs:
           git clone -q https://git.magicbean.dev/MagicBeanDev/Tooling.git "$RUNNER_TEMP/tooling"
           git -C "$RUNNER_TEMP/tooling" checkout -q --detach "$(cat .tooling-rev)"
           echo "RELEASE_PY=$RUNNER_TEMP/tooling/scripts/release.py" >> "$GITHUB_ENV"
-      # (the builders from Forgejo's own address, RELEASE_UPLOAD_API on this runner's network, where the artifacts are on its
+      # (the programs, deltas and manifests from Forgejo's own address, RELEASE_UPLOAD_API on this runner's network, where the artifacts are on its
       # disk: through its public address behind Cloudflare, as download-artifact fetches them, they came at about 1 MB/s,
       # two of this job's three minutes (nightly-325). When that fails (no variable, an API that answers otherwise), the
       # download-artifact steps below fetch them as before)
       - id: artifacts
-        name: The builders, from Forgejo's own address
+        name: The files, from Forgejo's own address
         continue-on-error: true
-        run: python3 -I "$RELEASE_PY" artifacts files --run "$GITHUB_RUN_ID" Longshot-linux-x86_64 LongshotBuilder-windows
+        run: python3 -I "$RELEASE_PY" artifacts files --run "$GITHUB_RUN_ID" longshot-build-linux longshot-build-windows
       # (from Forgejo's public address behind Cloudflare, as the build jobs' upload: fetched once more when it failed)
       - id: download_1
         if: steps.artifacts.outcome == 'failure'
         continue-on-error: true
         uses: https://data.forgejo.org/forgejo/download-artifact@d8d0a99033603453ad2255e58720b460a0555e1e   # v4 (4.1.4 with the GHES check off)
         with:
-          name: Longshot-linux-x86_64
+          name: longshot-build-linux
           path: files
       - if: steps.artifacts.outcome == 'failure' && steps.download_1.outcome == 'failure'
         uses: https://data.forgejo.org/forgejo/download-artifact@d8d0a99033603453ad2255e58720b460a0555e1e   # v4 (4.1.4 with the GHES check off)
         with:
-          name: Longshot-linux-x86_64
+          name: longshot-build-linux
           path: files
       # (from Forgejo's public address behind Cloudflare, as the build jobs' upload: fetched once more when it failed)
       - id: download_2
@@ -201,19 +203,22 @@ jobs:
         continue-on-error: true
         uses: https://data.forgejo.org/forgejo/download-artifact@d8d0a99033603453ad2255e58720b460a0555e1e   # v4 (4.1.4 with the GHES check off)
         with:
-          name: LongshotBuilder-windows
+          name: longshot-build-windows
           path: files
       - if: steps.artifacts.outcome == 'failure' && steps.download_2.outcome == 'failure'
         uses: https://data.forgejo.org/forgejo/download-artifact@d8d0a99033603453ad2255e58720b460a0555e1e   # v4 (4.1.4 with the GHES check off)
         with:
-          name: LongshotBuilder-windows
+          name: longshot-build-windows
           path: files
       - name: The files
         run: |
           git fetch -q --tags origin
           cp tools.lock files/
           ls -l files
-          test -f "files/Longshot-$TAG-x86_64.AppImage" && test -f "files/LongshotBuilder-$TAG-windows-x64.zip"
+          for p in linux-x64 windows-x64; do
+            exe=; [ "$p" = windows-x64 ] && exe=.exe
+            test -f "files/longshot-build-$TAG-$p$exe" && test -f "files/longshot-build-$TAG-$p.json"
+          done
       - name: SHA256SUMS, signed
         env:
           SEALED: ${{ secrets.RELEASE_SIGNING_KEY_SEALED }}

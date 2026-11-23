@@ -1,17 +1,13 @@
-# The Linux Longshot Builder (docs/dev/reference/releases.md): Longshot-<version>-x86_64.AppImage, longshot-build (one static
-# program, rust/README.md: scripts/longshot_build.py, the dist profile) with Longshot's sources (scripts/linux/appimage.sh),
-# and recomplauncher.json inside. No Python is in it, and no Vulkan back end: every player's build compiles it from those
-# sources. Its build tools (the compiler, the sysroot, FFmpeg, SDL2, the Vulkan headers) are not in it either: they are
-# tools.lock's linux-x64 lines, installed here to check that the back end compiles and to check the image, and on the
-# player's PC by the launcher or the builder's first start (builder/linux/tools.sh). No game data is involved. Built in
-# Ubuntu 22.04, the oldest system the game it builds is for (glibc 2.35). The AppImage is a workflow artifact; called by
-# release.yml with the version's name, it is the release's.
-# It carries the version (its name and usr/share/longshot/VERSION, which a player's game shows in its menu and bug report:
-# build-compile's version.rs), so a tag always builds it again; a tag whose commit CI released already (release.yml's
-# `checked`) skips only the build checks that ship nothing and passed in that run (the back end, without and with AMD FSR 4).
-# Those checks, the pinned Rust and the tools' downloads take the runner's caches on every run; what the AppImage carries
-# never does.
-name: Linux AppImage
+# longshot-build for Linux (rust/README.md, "longshot-build"): longshot-build-<version>-linux-x64, one static program
+# (musl, the dist profile: scripts/longshot_build.py) that carries everything a player's PC builds the game with: the
+# sources, the release's third-party objects, RenHDrum's library and the build tools (tools.lock's linux-x64 bundle),
+# unpacked into its cache at the first use (build-driver's sources.rs). Built in Ubuntu 22.04, the oldest system the game
+# it builds is for (glibc 2.35: RenHDrum's library is linked here). No game data is involved.
+# Called by release.yml with the version's name, it also makes the deltas from the channel's last releases and the
+# release's manifest for this platform (scripts/longshot_build.py fetch-bases, deltas). It carries the version, so a tag
+# always builds it again; a tag whose commit CI released already (release.yml's `checked`) skips only the build checks
+# that ship nothing (the back end, without and with AMD FSR 4).
+name: longshot-build (Linux)
 on:
   # (no pull_request trigger for now: the Release workflow builds main's pushes and tags by calling this one; build a
   # branch by hand with Run workflow)
@@ -39,12 +35,12 @@ env:
   # (a published release of the same commit, when there is one: the back end's build checks, passed in its run, are not run again)
   RELEASE_CHECKED: ${{ inputs.checked }}
 concurrency:
-  group: linux-appimage-${{ inputs.tag || github.ref }}
+  group: longshot-build-linux-${{ inputs.tag || github.ref }}
   # (a pull request's older run is cancelled; a release's never is)
   cancel-in-progress: ${{ github.event_name == 'pull_request' }}
 
 jobs:
-  appimage:
+  linux:
     runs-on: release  # (a release's build: only the runners kept for them take it, docs/dev/reference/ci.md)
     container: ubuntu:22.04
     # (about 4 minutes with the dependencies cached; building them all, as a release does, takes longer)
@@ -53,43 +49,18 @@ jobs:
       # (dpkg without an fsync per file: this container is thrown away after the job, so an install cut short loses nothing)
       - name: Package installs without fsync
         run: echo force-unsafe-io > /etc/dpkg/dpkg.cfg.d/force-unsafe-io
+      # (git for the version, curl and xz for the downloads, zstd for the pack and the deltas (1.4.8: --patch-from), Python
+      # for the scripts, gcc for the links: RenHDrum's against this glibc, longshot-build's with musl's start files)
       - name: System packages
         env:
           DEBIAN_FRONTEND: noninteractive
         run: |
-          retry_packages() {
-            for try in 1 2 3; do
-              if "$@"; then return 0; else package_status=$?; fi
-              if [ "$try" = 3 ]; then return "$package_status"; fi
-              sleep 20
-            done
-          }
-          base_packages() {
-            apt-get update &&
-              apt-get install -y --no-install-recommends software-properties-common gpg-agent
-          }
-          toolchain_packages() {
-            # Enrollment can leave a source without its key after a network failure. Repair it before refreshing
-            # indexes that depend on that key; retrying the base refresh first would stop at NO_PUBKEY (#2266).
-            # --no-update only separates enrollment from the explicit, signed index refresh immediately afterward.
-            # (libstdc++ 13, from the toolchain PPA: C++20 <format>; linked in statically)
-            # Launchpad metadata connections can hang past the entire job's hour. Give each retry a real chance;
-            # terminate enrollment after three minutes, then kill it if termination itself stalls.
-            # The PPA from ppa.launchpad.net, not ppa.launchpadcontent.net (add-apt-repository's choice): the latter
-            # answered 503 for hours on 2026-11-23 and every nightly's appimage failed, while the former served the same
-            # archive. Plain http is safe here: apt checks the archive's signature with the key enrollment added.
-            timeout --kill-after=5s 180s add-apt-repository -y --no-update ppa:ubuntu-toolchain-r/test &&
-              sed -i 's|https://ppa\.launchpadcontent\.net/|http://ppa.launchpad.net/|g' /etc/apt/sources.list.d/*.list &&
-              apt-get update &&
-              apt-get install -y --no-install-recommends g++-13 libstdc++-13-dev &&
-              apt-get install -y --no-install-recommends git ca-certificates curl xz-utils zstd file unzip python3 \
-              build-essential gcc-12 g++-12 libstdc++-12-dev nasm meson ninja-build cmake pkg-config \
-              libx11-dev libxext-dev libxrandr-dev libxcursor-dev libxi-dev libxss-dev libxfixes-dev libxinerama-dev \
-              libxkbcommon-dev libwayland-dev wayland-protocols libdecor-0-dev libegl-dev libgles-dev libdrm-dev libgbm-dev \
-              libpulse-dev libasound2-dev libpipewire-0.3-dev libudev-dev libdbus-1-dev zlib1g-dev
-          }
-          retry_packages base_packages
-          retry_packages toolchain_packages
+          for try in 1 2 3; do
+            apt-get update && apt-get install -y --no-install-recommends git ca-certificates curl xz-utils zstd python3 \
+              build-essential && break
+            [ "$try" = 3 ] && exit 1
+            sleep 20
+          done
 
       # (Node for the actions this job uses, which are JavaScript (checkout, cache, upload-artifact: `using: node24`): the
       # runner starts them with the job container's own `node`, and ubuntu:22.04 has none (exec: "node": executable file
@@ -118,49 +89,53 @@ jobs:
       - name: Trust the checkout
         run: git config --global --add safe.directory "$GITHUB_WORKSPACE"
 
-      # (the AppImage packer and its runtime, checked by their SHA-256 on every run: only their downloads are kept)
-      - uses: https://github.com/actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
-        with:
-          path: build-linux/deps/downloads
-          key: linux-deps-downloads-${{ hashFiles('scripts/linux/deps.sh') }}
+      # (the version's name and its channel: a release's tag, or git describe --long's for another run, which is on no
+      # channel and makes no deltas)
+      - name: Version
+        run: |
+          tag=${RELEASE_TAG:-$(git describe --tags --long --match 'v[0-9]*' 2>/dev/null || echo "v0.0.0-0-g$(git rev-parse --short HEAD)")}
+          case $tag in nightly-*) channel=nightly ;; v*.*.*-*-g*) channel= ;; v*) channel=stable ;; *) channel= ;; esac
+          [ -n "$RELEASE_TAG" ] || channel=
+          echo "TAG=$tag" >> "$GITHUB_ENV"
+          echo "CHANNEL=$channel" >> "$GITHUB_ENV"
+          echo "$tag ($channel)"
 
-      - name: Dependencies (the AppImage packer)
-        run: scripts/linux/deps.sh
-
-      # (tools.lock's linux-x64 tools, from Longshot's packages, each checked by its SHA-256: what the player's builder
-      # downloads. Their downloads are kept for every run, a release's too: scripts/tools.py checks a kept archive's size and
-      # SHA-256 each time it takes one, and fetches it again when they differ. The installed tools, by tools.lock's own hash,
-      # for the runs that are not a release's)
+      # (tools.lock's linux-x64 bundle: each tool from Longshot's packages, checked by its SHA-256, unpacked at
+      # tools/<name>/ of the bundle (scripts/tools.py install). Their downloads are kept for every run, a release's too:
+      # tools.py checks a kept archive's size and SHA-256 each time it takes one)
       - uses: https://github.com/actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
         with:
           path: ${{ runner.temp }}/tools-cache
           key: linux-tools-downloads-${{ hashFiles('tools.lock') }}
-      - if: env.RELEASE_TAG == ''
-        uses: https://github.com/actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
-        with:
-          path: build-linux/tools
-          key: linux-tools-${{ hashFiles('tools.lock') }}
       - name: The build tools (tools.lock, linux-x64)
-        run: python3 -I scripts/tools.py install build-linux/tools --system linux-x64 --cache "$RUNNER_TEMP/tools-cache"
+        run: |
+          python3 -I scripts/tools.py install "$RUNNER_TEMP/bundle" --system linux-x64 --cache "$RUNNER_TEMP/tools-cache"
+          echo "BUNDLE=$RUNNER_TEMP/bundle" >> "$GITHUB_ENV"
 
-      # (longshot-build, the program the AppImage carries: rust/ with the pinned Rust and the crates rust/Cargo.lock pins,
-      # each checked by its SHA-256 (scripts/longshot_build.py), static for musl, the dist profile. The pinned Rust's parts and
-      # the crates are kept between runs and checked each time; the program is built again on every run)
+      # (the pinned Rust (scripts/renhdrum.py's RUST) and rust/Cargo.lock's crates, each checked by its SHA-256, kept between
+      # runs; the programs are built again on every run)
       - uses: https://github.com/actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
         with:
           path: |
             ${{ runner.temp }}/longshot-build-rust/*.tar.xz
             ${{ runner.temp }}/longshot-build-rust/crates
           key: longshot-build-rust-linux-${{ hashFiles('scripts/renhdrum.py', 'rust/Cargo.lock') }}
-      - name: longshot-build
-        run: |
-          python3 -I scripts/longshot_build.py build --target linux --profile dist --cache "$RUNNER_TEMP/longshot-build-rust" \
-            --out "$RUNNER_TEMP/longshot-build" --jobs "$(nproc)"
-          echo "LONGSHOT_BUILD_BIN=$RUNNER_TEMP/longshot-build" >> "$GITHUB_ENV"
+      # (a longshot-build that carries nothing, the release profile: it makes the third-party objects from the checkout
+      # (--root), and builds the back end's checks)
+      - name: longshot-build for this runner
+        run: >-
+          python3 -I scripts/longshot_build.py build --target linux --profile release --cache "$RUNNER_TEMP/longshot-build-rust"
+          --out "$RUNNER_TEMP/host/longshot-build" --jobs "$(nproc)"
 
-      # (RenHDrum (host/rumble_renhdrum.c): renhdrum.so from third_party/renhdrum, with scripts/renhdrum.py's pinned Rust,
-      # linked here, against the C library the AppImage is for. The AppImage carries it and a player's build puts it beside
-      # the game. The pinned Rust's parts are kept between runs and checked by their SHA-256 each time)
+      # (the third-party code's objects a player's build takes instead of compiling them (build-compile's prebuilt.rs),
+      # made with the bundle's tools, as a player's build compiles them)
+      - name: The third-party objects
+        run: >-
+          "$RUNNER_TEMP/host/longshot-build" compile --work "$RUNNER_TEMP/third-party-work" --root "$PWD"
+          --store "$RUNNER_TEMP/third-party-work/store" --jobs "$(nproc)" --third-party-objects "$RUNNER_TEMP/third_party_objects"
+
+      # (RenHDrum (host/rumble_renhdrum.c): renhdrum.so from third_party/renhdrum with scripts/renhdrum.py's pinned Rust,
+      # linked here against glibc 2.35; a player's build puts it beside the game)
       - uses: https://github.com/actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
         with:
           path: ${{ runner.temp }}/renhdrum-rust
@@ -169,19 +144,54 @@ jobs:
         run: >-
           python3 -I scripts/renhdrum.py build --target linux --linker gcc --cache "$RUNNER_TEMP/renhdrum-rust"
           --out "$RUNNER_TEMP/renhdrum/renhdrum.so"
-      # (the AppImage, named by the release's version: a release's tag or the nightly's name)
-      - name: AppImage
-        env:
-          LONGSHOT_VERSION: ${{ env.RELEASE_TAG }}
-          RENHDRUM_SO: ${{ runner.temp }}/renhdrum/renhdrum.so
-        run: scripts/linux/appimage.sh
+
+      # (what the program carries: the sources, the objects, RenHDrum's library, the tools, each part a zstd member of its
+      # own (scripts/longshot_build.py sources); then the program, static, the dist profile, with it inside)
+      - name: longshot-build-<version>-linux-x64
+        run: |
+          python3 -I scripts/longshot_build.py sources --out "$RUNNER_TEMP/sources.pack" --version "$TAG" \
+            --third-party-objects "$RUNNER_TEMP/third_party_objects" \
+            --add "third_party/renhdrum/renhdrum.so=$RUNNER_TEMP/renhdrum/renhdrum.so" --tools "$BUNDLE/tools"
+          mkdir -p dist
+          python3 -I scripts/longshot_build.py build --target linux --profile dist --cache "$RUNNER_TEMP/longshot-build-rust" \
+            --sources "$RUNNER_TEMP/sources.pack" --out "dist/longshot-build-$TAG-linux-x64" --jobs "$(nproc)"
+          ls -l dist
+
+      # (a player's build from the program itself, with no game and nothing beside it, up to where the lifted game is
+      # needed: what it carries unpacked into an empty cache, then its compile's dry run with and without AMD FSR 4: a file
+      # the program does not carry, or a third-party object a player's build would compile, fails here)
+      - name: A player's build from the program
+        run: |
+          bin="$PWD/dist/longshot-build-$TAG-linux-x64"
+          export LONGSHOT_CACHE="$RUNNER_TEMP/player-cache"
+          start=$(date +%s%N)
+          env -i PATH=/usr/bin:/bin HOME="$RUNNER_TEMP" LONGSHOT_CACHE="$LONGSHOT_CACHE" "$bin" sources
+          echo "first start: $(( ($(date +%s%N) - start) / 1000000 )) ms to unpack"
+          for up in none fsr4; do
+            env -i PATH=/usr/bin:/bin HOME="$RUNNER_TEMP" LONGSHOT_CACHE="$LONGSHOT_CACHE" \
+              "$bin" compile --work "$RUNNER_TEMP/dry-$up" --dry-run --upscaler "$up" | tee "$RUNNER_TEMP/dry-$up.log"
+            grep -qE "dry run: [1-9][0-9]* files to compile besides the lift's, 0 missing" "$RUNNER_TEMP/dry-$up.log"
+            grep -qE "dry run: the third-party objects: ([1-9][0-9]*) of \1 in the tools' set" "$RUNNER_TEMP/dry-$up.log"
+          done
+          grep -q "with AMD FSR 4" "$RUNNER_TEMP/dry-fsr4.log"
+          ! grep -q "with AMD FSR 4" "$RUNNER_TEMP/dry-none.log"
+
+      # (the deltas from the channel's last releases to this one, and the release's manifest for linux-x64)
+      - name: The deltas and the manifest
+        if: env.CHANNEL != ''
+        run: |
+          python3 -I scripts/longshot_build.py fetch-bases --platform linux-x64 --channel "$CHANNEL" --not "$TAG" \
+            --out "$RUNNER_TEMP/bases"
+          # (the stamps a launcher keys its shader caches by, without running the program: `longshot-build stamps`)
+          LONGSHOT_CACHE="$RUNNER_TEMP/stamps-cache" "dist/longshot-build-$TAG-linux-x64" stamps --json > "$RUNNER_TEMP/stamps.json"
+          python3 -I scripts/longshot_build.py deltas "dist/longshot-build-$TAG-linux-x64" --version "$TAG" \
+            --channel "$CHANNEL" --platform linux-x64 --bases "$RUNNER_TEMP/bases" --out dist \
+            --stamps "$RUNNER_TEMP/stamps.json"
+          ls -l dist
 
       # The Vulkan back end's object store (longshot-build's, build-linux/vk-store: each object under the key of its
-      # compiler, flags, source and the headers it read, build-compile's key.rs): a build compiles only the files a change
-      # reaches. Read and written by every build that makes the back end, the nightly's and a release's too: the back end
-      # is a build check, which no release file carries (every player's build compiles its own from the AppImage's
-      # sources), and the cache is the runner's own. Its keys hold the compiler and the headers, so a stale object is
-      # never taken; the cache's own key changes with the sources, so a new one is saved.
+      # compiler, flags, source and the headers it read): a build check compiles only the files a change reaches. Read and
+      # written by every build of the back end; its keys hold the compiler and the headers, so a stale object is never taken
       - name: Object store key
         id: objkey
         env:
@@ -196,32 +206,21 @@ jobs:
           path: build-linux/vk-store
           key: ${{ steps.objkey.outputs.key }}
           restore-keys: ${{ steps.objkey.outputs.prefix }}
-
-      # (the Vulkan back end alone (compile --only renderer: no lift, no game), compiled by longshot-build from the checkout as a
-      # player's build compiles it. A build check: the AppImage carries no built back end. RX_MARCH=x86-64-v3, not this
-      # runner's own CPU, so the store's keys stay the same from one runner to the next)
+      # (the back end alone (compile --only renderer: no lift, no game), as a player's build compiles it, without and with
+      # AMD FSR 4. RX_MARCH=x86-64-v3, not this runner's own CPU, so the store's keys stay the same between runners)
       - name: longshot_vk.so (build check)
         if: env.RELEASE_CHECKED == ''
         run: |
-          T="$PWD/build-linux/tools"
-          rm -rf build-linux/vk-work
-          EMSDK="$T/usr/lib/longshot/emsdk" RX_CPM="$T/usr/share/longshot/cpm" LONGSHOT_SYSROOT="$T/usr/lib/longshot/sysroot" \
-            RX_MARCH=x86-64-v3 RX_RELEASE=1 \
-            "$LONGSHOT_BUILD_BIN" compile --only renderer --work build-linux/vk-work --root "$PWD" --store build-linux/vk-store --jobs "$(nproc)"
+          RX_MARCH=x86-64-v3 RX_RELEASE=1 "$RUNNER_TEMP/host/longshot-build" compile --only renderer \
+            --work build-linux/vk-work --root "$PWD" --store build-linux/vk-store --jobs "$(nproc)"
           test -f build-linux/vk-work/build/longshot_vk.so
-
-      # (AMD FSR 4's Linux side, a build option (a player's build with --upscaler fsr4) (gpu/vk/vk_fsr4.cpp: dlopen, the
-      # older backend description, the unit exposure; the descriptor buffers in vk_main.cpp): built once more in a work
-      # folder of its own with the same store, where only what FSR 4 changes compiles again. The AppImage above is not changed)
       - name: longshot_vk.so with AMD FSR 4 (build check)
         if: env.RELEASE_CHECKED == ''
         shell: bash   # (this container's default is sh, which has no PIPESTATUS)
         run: |
-          T="$PWD/build-linux/tools"
-          EMSDK="$T/usr/lib/longshot/emsdk" RX_CPM="$T/usr/share/longshot/cpm" LONGSHOT_SYSROOT="$T/usr/lib/longshot/sysroot" \
-            RX_MARCH=x86-64-v3 RX_RELEASE=1 \
-            "$LONGSHOT_BUILD_BIN" compile --only renderer --work "$RUNNER_TEMP/vk-fsr" --root "$PWD" --store build-linux/vk-store \
-            --jobs "$(nproc)" --upscaler fsr4 | tee "$RUNNER_TEMP/vk-fsr.log"
+          RX_MARCH=x86-64-v3 RX_RELEASE=1 "$RUNNER_TEMP/host/longshot-build" compile --only renderer \
+            --work "$RUNNER_TEMP/vk-fsr" --root "$PWD" --store build-linux/vk-store --jobs "$(nproc)" --upscaler fsr4 |
+            tee "$RUNNER_TEMP/vk-fsr.log"
           test "${PIPESTATUS[0]}" -eq 0
           grep -q "with AMD FSR 4" "$RUNNER_TEMP/vk-fsr.log"
           test -f "$RUNNER_TEMP/vk-fsr/build/longshot_vk.so"
@@ -238,18 +237,12 @@ jobs:
         continue-on-error: true
         uses: https://data.forgejo.org/forgejo/upload-artifact@16871d9e8cfcf27ff31822cac382bbb5450f1e1e   # v4 (4.3.1 with the GHES check off; Forgejo's: GitHub's v4 and later refuse a server that is not github.com)
         with:
-          name: Longshot-linux-x86_64
-          path: build-linux/*.AppImage
+          name: longshot-build-linux
+          path: dist/
           if-no-files-found: error
       - if: steps.upload_1.outcome == 'failure'
         uses: https://data.forgejo.org/forgejo/upload-artifact@16871d9e8cfcf27ff31822cac382bbb5450f1e1e   # v4 (4.3.1 with the GHES check off; Forgejo's: GitHub's v4 and later refuse a server that is not github.com)
         with:
-          name: Longshot-linux-x86_64
-          path: build-linux/*.AppImage
+          name: longshot-build-linux
+          path: dist/
           if-no-files-found: error
-
-      # (a player's build started from the AppImage itself, with no game, up to where the lifted game is needed: a file the
-      # AppImage does not carry fails here, not in every player's build. 2026-11-10: third_party/fonts, #1567. After the upload,
-      # so a failing image can be looked at; a release needs this job to pass)
-      - name: A player's build from the AppImage
-        run: scripts/linux/check_player_build.sh

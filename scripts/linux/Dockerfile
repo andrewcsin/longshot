@@ -9,7 +9,7 @@ FROM ubuntu:22.04
 
 ENV DEBIAN_FRONTEND=noninteractive
 # (libstdc++ 13, from the toolchain PPA: C++20 <format>; linked in statically. The PPA from ppa.launchpad.net, as in
-# build-linux.yml: ppa.launchpadcontent.net answered 503 for hours on 2026-11-23; apt checks the archive's signature)
+# release.yml's tools job: ppa.launchpadcontent.net answered 503 for hours on 2026-11-23; apt checks the archive's signature)
 RUN apt-get update \
  && apt-get install -y --no-install-recommends software-properties-common gpg-agent \
  && add-apt-repository -y --no-update ppa:ubuntu-toolchain-r/test \

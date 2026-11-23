@@ -179,7 +179,11 @@ jobs:
               apt-get install -y --no-install-recommends software-properties-common gpg-agent
           }
           toolchain_packages() {
+            # (the PPA from ppa.launchpad.net, as scripts/linux/Dockerfile: ppa.launchpadcontent.net, add-apt-repository's
+            # choice, answered 503 for hours on 2026-11-23 while the former served the same archive; apt checks the
+            # archive's signature with the key enrollment added)
             timeout --kill-after=5s 180s add-apt-repository -y --no-update ppa:ubuntu-toolchain-r/test &&
+              sed -i 's|https://ppa\.launchpadcontent\.net/|http://ppa.launchpad.net/|g' /etc/apt/sources.list.d/*.list &&
               apt-get update &&
               apt-get install -y --no-install-recommends g++-13 libstdc++-13-dev &&
               apt-get install -y --no-install-recommends git ca-certificates curl xz-utils file unzip python3 \

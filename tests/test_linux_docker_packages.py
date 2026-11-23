@@ -63,5 +63,22 @@ class LinuxDockerPackages(unittest.TestCase):
         self.assertEqual(ppas(self.docker), {"ppa:ubuntu-toolchain-r/test"}, "the Dockerfile's toolchain PPA (GCC 13)")
         self.assertLessEqual(ppas(self.workflow), ppas(self.docker))
 
+    def test_ppa_from_launchpad_net(self):
+        """(main's #2373) where the toolchain PPA is added, its source is rewritten to ppa.launchpad.net:
+        ppa.launchpadcontent.net, add-apt-repository's choice, answered 503 for hours and every build that added it failed"""
+        rewrite = "sed -i 's|https://ppa\\.launchpadcontent\\.net/|http://ppa.launchpad.net/|g' /etc/apt/sources.list.d/*.list"
+        files = [DOCKERFILE, WORKFLOW] + sorted((ROOT / ".forgejo/workflows").glob("*.yml")) + [ROOT / ".circleci/shared.yml"]
+        adders = 0
+        for f in dict.fromkeys(files):
+            text = re.sub(r"\\\n", " ", f.read_text(encoding="utf-8")) if f.exists() else ""
+            for m in re.finditer(r"add-apt-repository\s+(?:-\S+\s+)*ppa:ubuntu-toolchain-r/test", text):
+                adders += 1
+                with self.subTest(file=f.relative_to(ROOT).as_posix()):
+                    after = text[m.end():]
+                    self.assertIn(rewrite, after, "the PPA's source is not rewritten")
+                    self.assertLess(after.index(rewrite), after.index("apt-get update"), "rewritten after the update")
+        self.assertGreaterEqual(adders, 2, "the Dockerfile's and the release's tools job's PPA were not found")
+
+
 if __name__ == "__main__":
     unittest.main()

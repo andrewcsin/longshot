@@ -738,7 +738,8 @@ mod tests {
                 && out.contains("root: Case/ Model/ Pack/ System/ big.bin "),
             "{out}"
         );
-        // a damaged index: an entry past the .nup's end, the names out of order: refused as romfs_index_bad
+        // a damaged index: an entry past the .nup's end, the names out of order, two entries of one frame of other
+        // sizes: refused as romfs_index_bad
         let good = std::fs::read(game.join(INDEX_FILE)).unwrap();
         let table = (0x40 + u32::from_le_bytes(good[0x38..0x3c].try_into().unwrap()) as usize).div_ceil(8) * 8;
         let mut past = good.clone();
@@ -747,7 +748,17 @@ mod tests {
         let (first, second) = (good[table..table + 32].to_vec(), good[table + 32..table + 64].to_vec());
         unsorted[table..table + 32].copy_from_slice(&second);
         unsorted[table + 32..table + 64].copy_from_slice(&first);
-        for (name, bytes) in [("past", past), ("unsorted", unsorted)] {
+        // (two zstd-stored entries at one offset, of other sizes: a read of the smaller's copy as the larger's would
+        // run past it)
+        let count = u32::from_le_bytes(good[8..12].try_into().unwrap()) as usize;
+        let zstd: Vec<usize> = (0..count).map(|k| table + 32 * k).filter(|&e| good[e + 30] == 1).collect();
+        let stored = |e: usize| u64::from_le_bytes(good[e + 16..e + 24].try_into().unwrap());
+        let (a, b) = (zstd[0], zstd[1]);
+        let (small, large) = if stored(a) <= stored(b) { (a, b) } else { (b, a) };
+        assert_ne!(good[small + 8..small + 24], good[large + 8..large + 24], "two entries of other sizes");
+        let mut shared = good.clone();
+        shared.copy_within(large..large + 8, small);
+        for (name, bytes) in [("past", past), ("unsorted", unsorted), ("shared", shared)] {
             let bad = d.join(format!("{name}.idx"));
             std::fs::write(&bad, bytes).unwrap();
             let run = std::process::Command::new(&exe).arg("bad").arg(&bad).output().unwrap();

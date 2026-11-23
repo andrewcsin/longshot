@@ -33,7 +33,7 @@ void hos_log(const char *fmt, ...);   /* (hos_thread.c) */
    opens some files again and again), the closed ones under KEEP_CLOSED bytes, the least recently used let go first */
 typedef struct Decoded {
     struct Decoded *next;
-    uint64_t offset;   /* (its frame's, in the .nup: the key) */
+    uint64_t offset, stored;   /* (its frame's place and length in the .nup, and size: the key) */
     uint8_t *data;
     uint64_t size, used;   /* (used: when it was last closed) */
     int opens;
@@ -64,10 +64,11 @@ static pthread_mutex_t decoded_lock = PTHREAD_MUTEX_INITIALIZER;
 
 /* e's file decoded, or the copy another open made; NULL when it cannot be read or decoded. Decoded outside the lock:
    two first opens at once may both decode, and the first to finish is kept */
-/* (under the lock) the copy of the frame at offset, opened once more; NULL when none */
-static Decoded *reopen(uint64_t offset) {
+/* (under the lock) the copy of e's frame, opened once more; NULL when none. Keyed by the frame's place, its length and
+   the size it holds: an index's two entries of one frame are the same file (romfs_index.c refuses others) */
+static Decoded *reopen(const HosRomfsEntry *e) {
     for (Decoded *d = decoded; d; d = d->next)
-        if (d->offset == offset) {
+        if (d->offset == e->offset && d->stored == e->stored && d->size == e->size) {
             if (!d->opens++) closed_bytes -= d->size;
             return d;
         }
@@ -76,7 +77,7 @@ static Decoded *reopen(uint64_t offset) {
 
 static Decoded *decode(const HosRomfsEntry *e) {
     LOCK();
-    Decoded *had = reopen(e->offset);
+    Decoded *had = reopen(e);
     UNLOCK();
     if (had) return had;
     uint8_t *frame = (uint8_t *)malloc(e->stored ? (size_t)e->stored : 1), *data = (uint8_t *)malloc((size_t)e->size + 1);
@@ -85,9 +86,9 @@ static Decoded *decode(const HosRomfsEntry *e) {
     free(frame);
     Decoded *mine = ok ? (Decoded *)malloc(sizeof *mine) : NULL;
     if (!mine) { free(data); return NULL; }
-    *mine = (Decoded){NULL, e->offset, data, e->size, 0, 1};
+    *mine = (Decoded){NULL, e->offset, e->stored, data, e->size, 0, 1};
     LOCK();
-    if ((had = reopen(e->offset))) {
+    if ((had = reopen(e))) {
         UNLOCK();
         free(data), free(mine);
         return had;
@@ -301,8 +302,10 @@ uint64_t hos_romfs_file_size(const HosRomfsFile *f) { return f->size; }
 
 int64_t hos_romfs_file_read(HosRomfsFile *f, uint64_t off, void *buf, uint64_t n) {
     if (off >= f->size) return 0;
-    if (f->decoded) {
+    if (f->decoded) {   /* (within the copy too, whatever the handle's size) */
+        if (off >= f->decoded->size) return 0;
         if (n > f->size - off) n = f->size - off;
+        if (n > f->decoded->size - off) n = f->decoded->size - off;
         memcpy(buf, f->decoded->data + off, (size_t)n);
         return (int64_t)n;
     }
@@ -335,7 +338,7 @@ int64_t hos_romfs_head(const char *rel, void *buf, size_t n, uint64_t *size) {
            is open or kept serves them as it is) */
         if (size) *size = e.size;
         LOCK();
-        Decoded *had = reopen(e.offset);
+        Decoded *had = reopen(&e);
         UNLOCK();
         if (had) {
             const size_t k = n < had->size ? n : (size_t)had->size;

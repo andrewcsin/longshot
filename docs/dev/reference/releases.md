@@ -274,9 +274,9 @@ folder's `longshot_version.txt`.
 A bump is a pull request that changes the tool's line (`build(windows): llvm-mingw 20261201`), made from the pins:
 
 1. Change the pin (the version and its SHA-256) in `scripts/linux/deps.sh` or `scripts/windows/deps.sh`; for a trimmed
-   toolchain whose kept files change, its `LLVM_TRIM` or `LLVM_MINGW_TRIM`. For llvm-mingw, also `LINUX_LLVM_MINGW` in
-   `scripts/longshot_build.py`, the same release's Linux build CI cross-builds with (`tests/test_windows_on_linux.py`
-   checks they match).
+   toolchain whose kept files change, its `LLVM_TRIM` or `LLVM_MINGW_TRIM`. For llvm-mingw, also
+   `LLVM_MINGW_LINUX_SHA256` there, the same release's Linux build CI cross-builds with (`scripts/longshot_build.py
+   llvm-mingw` reads both; `tests/test_windows_on_linux.py` checks tools.lock's line is that release).
 2. Make the archives: `ONLY="<tool>" scripts/linux/deps.sh tools` in Ubuntu 22.04 (`scripts/linux/docker.sh tools`), or
    `scripts/windows/deps.sh` after `scripts/linux/deps.sh`. Each writes its `tools.py add ... --no-upload` lines to
    `tools/add.sh` beside the archives: run the ones for the tools you changed.

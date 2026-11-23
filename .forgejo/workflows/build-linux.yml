@@ -9,9 +9,7 @@
 # that ship nothing (the back end, without and with AMD FSR 4).
 name: longshot-build (Linux)
 on:
-  # (no pull_request trigger for now: the Release workflow builds main's pushes and tags by calling this one; build a
-  # branch by hand with Run workflow)
-  workflow_dispatch:
+  # (called by the Release workflow only, with the version's name)
   workflow_call:
     inputs:
       tag:
@@ -30,14 +28,12 @@ on:
 permissions:
   contents: read
 env:
-  # (the version this run is for, from the Release workflow; empty on other runs)
+  # (the version this run is for, from the Release workflow)
   RELEASE_TAG: ${{ inputs.tag }}
   # (a published release of the same commit, when there is one: the back end's build checks, passed in its run, are not run again)
   RELEASE_CHECKED: ${{ inputs.checked }}
 concurrency:
-  group: longshot-build-linux-${{ inputs.tag || github.ref }}
-  # (a pull request's older run is cancelled; a release's never is)
-  cancel-in-progress: ${{ github.event_name == 'pull_request' }}
+  group: longshot-build-linux-${{ inputs.tag }}
 
 jobs:
   linux:
@@ -89,16 +85,8 @@ jobs:
       - name: Trust the checkout
         run: git config --global --add safe.directory "$GITHUB_WORKSPACE"
 
-      # (the version's name and its channel: a release's tag, or git describe --long's for another run, which is on no
-      # channel and makes no deltas)
       - name: Version
-        run: |
-          tag=${RELEASE_TAG:-$(git describe --tags --long --match 'v[0-9]*' 2>/dev/null || echo "v0.0.0-0-g$(git rev-parse --short HEAD)")}
-          case $tag in nightly-*) channel=nightly ;; v*.*.*-*-g*) channel= ;; v*) channel=stable ;; *) channel= ;; esac
-          [ -n "$RELEASE_TAG" ] || channel=
-          echo "TAG=$tag" >> "$GITHUB_ENV"
-          echo "CHANNEL=$channel" >> "$GITHUB_ENV"
-          echo "$tag ($channel)"
+        run: echo "TAG=$RELEASE_TAG" >> "$GITHUB_ENV"
 
       # (tools.lock's linux-x64 bundle: each tool from Longshot's packages, checked by its SHA-256, unpacked at
       # tools/<name>/ of the bundle (scripts/tools.py install). Their downloads are kept for every run, a release's too:
@@ -164,33 +152,15 @@ jobs:
       # needed: what it carries unpacked into an empty cache, then its compile's dry run with and without AMD FSR 4: a file
       # the program does not carry, or a third-party object a player's build would compile, fails here)
       - name: A player's build from the program
-        run: |
-          bin="$PWD/dist/longshot-build-$TAG-linux-x64"
-          export LONGSHOT_CACHE="$RUNNER_TEMP/player-cache"
-          start=$(date +%s%N)
-          env -i PATH=/usr/bin:/bin HOME="$RUNNER_TEMP" LONGSHOT_CACHE="$LONGSHOT_CACHE" "$bin" sources
-          echo "first start: $(( ($(date +%s%N) - start) / 1000000 )) ms to unpack"
-          for up in none fsr4; do
-            env -i PATH=/usr/bin:/bin HOME="$RUNNER_TEMP" LONGSHOT_CACHE="$LONGSHOT_CACHE" \
-              "$bin" compile --work "$RUNNER_TEMP/dry-$up" --dry-run --upscaler "$up" | tee "$RUNNER_TEMP/dry-$up.log"
-            grep -qE "dry run: [1-9][0-9]* files to compile besides the lift's, 0 missing" "$RUNNER_TEMP/dry-$up.log"
-            grep -qE "dry run: the third-party objects: ([1-9][0-9]*) of \1 in the tools' set" "$RUNNER_TEMP/dry-$up.log"
-          done
-          grep -q "with AMD FSR 4" "$RUNNER_TEMP/dry-fsr4.log"
-          ! grep -q "with AMD FSR 4" "$RUNNER_TEMP/dry-none.log"
+        run: >-
+          python3 -I scripts/longshot_build.py dry-run "dist/longshot-build-$TAG-linux-x64" --clean
+          --cache "$RUNNER_TEMP/player-cache" --work "$RUNNER_TEMP/dry"
 
-      # (the deltas from the channel's last releases to this one, and the release's manifest for linux-x64)
+      # (the release's stamps, the deltas from its channel's last releases and its manifest for linux-x64)
       - name: The deltas and the manifest
-        if: env.CHANNEL != ''
-        run: |
-          python3 -I scripts/longshot_build.py fetch-bases --platform linux-x64 --channel "$CHANNEL" --not "$TAG" \
-            --out "$RUNNER_TEMP/bases"
-          # (the stamps a launcher keys its shader caches by, without running the program: `longshot-build stamps`)
-          LONGSHOT_CACHE="$RUNNER_TEMP/stamps-cache" "dist/longshot-build-$TAG-linux-x64" stamps --json > "$RUNNER_TEMP/stamps.json"
-          python3 -I scripts/longshot_build.py deltas "dist/longshot-build-$TAG-linux-x64" --version "$TAG" \
-            --channel "$CHANNEL" --platform linux-x64 --bases "$RUNNER_TEMP/bases" --out dist \
-            --stamps "$RUNNER_TEMP/stamps.json"
-          ls -l dist
+        run: >-
+          python3 -I scripts/longshot_build.py release "dist/longshot-build-$TAG-linux-x64" --version "$TAG"
+          --platform linux-x64 --work "$RUNNER_TEMP/release"
 
       # The Vulkan back end's object store (longshot-build's, build-linux/vk-store: each object under the key of its
       # compiler, flags, source and the headers it read): a build check compiles only the files a change reaches. Read and

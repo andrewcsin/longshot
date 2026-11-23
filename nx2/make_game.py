@@ -2428,7 +2428,7 @@ def lifted_zero_bytes(gen):
     """The lifted C files (code_*.c) with a zero byte in them. The lift never writes one: the PC's memory or the drive changed the
     file after it was written, its size and end as they were (17 of a player's files in one build, issue 2296). The compile refuses
     such a file (nx2/build.py compile_one), but by then the build can only stop. Each is read whole (0.2-0.6 s for the game's 1.5 GB just
-    written), so translate() asks only for the translation this build made or copied: one kept from before was asked for then"""
+    written), so translate() asks only for a translation without a record of a successful check"""
     bad = []
     if not os.path.isdir(gen):
         return bad
@@ -2457,7 +2457,8 @@ def lifted_before(work, key):
             lines = f.read().split()
     except OSError:
         return False
-    if len(lines) != 2 or lines[0] != key or lines[1] != gen_print(gen):
+    if (len(lines) not in (2, 3) or (len(lines) == 3 and lines[2] != "zero-checked")
+            or lines[0] != key or lines[1] != gen_print(gen)):
         return False
     return os.path.isfile(os.path.join(image, "image.bin")) and os.path.isfile(os.path.join(gen, "a64_table.c"))
 
@@ -3285,11 +3286,14 @@ def main(a=None):
     def translate():
         nonlocal key
         for _ in range(2):
-            kept = False
+            checked = False
+            compiled_kept = False
             if lifted_before(work, key):   # (never on the second pass: its key was taken away below)
-                kept = True
+                with open(os.path.join(gen_dir, LIFT_KEY)) as f:
+                    checked = f.read().split()[-1] == "zero-checked"
                 print("the game was translated with these tools before: translating it again is skipped", flush=True)
             elif kept_before(work, key):   # (a player's update with the same tools: keep_translation, below)
+                compiled_kept = True
                 print("the game was translated with these tools before (its compiled code kept): translating it again is skipped",
                       flush=True)
                 kept_lift[:] = ["--kept-lift", os.path.join(gen_dir, KEPT_LIST)]
@@ -3344,8 +3348,12 @@ def main(a=None):
                         if share and not lifted_damaged(gen_dir):   # (for other work folders: nx2/lift_store.py)
                             _lift_store.save(lifts, share, work)
                     write_lift_key(work, key)
-            cut, zero = lifted_cut_short(gen_dir), [] if kept else lifted_zero_bytes(gen_dir)
+            cut, zero = lifted_cut_short(gen_dir), [] if checked or compiled_kept else lifted_zero_bytes(gen_dir)
             if not cut and not zero:
+                if not checked and not compiled_kept:
+                    # The key and its file fingerprint now vouch for this check, including on the next build.
+                    with open(os.path.join(gen_dir, LIFT_KEY), "a") as f:
+                        f.write("zero-checked\n")
                 break
             key_file = os.path.join(gen_dir, LIFT_KEY)
             if os.path.exists(key_file):

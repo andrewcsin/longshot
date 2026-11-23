@@ -134,6 +134,26 @@ class LiftZeroByteTests(unittest.TestCase):
         self.assertFalse(stopped)
         self.assertIn("skipped", printed)
 
+    def test_an_old_keyed_translation_is_checked(self):
+        self.build([[WHOLE]], "damaged")
+        work = self.top / "damaged"
+        (work / "sa" / "gen" / "code_001.c").write_bytes(ZERO)
+        make_game.write_lift_key(str(work), "key")   # (the two-line key an older builder wrote)
+        printed, stopped = self.build([[WHOLE]], "damaged")
+        self.assertFalse(stopped)
+        self.assertIn("zero byte", printed)
+        self.assertEqual(self.chunk("damaged"), WHOLE)
+
+        self.build([[WHOLE]], "whole")
+        make_game.write_lift_key(str(self.top / "whole"), "key")
+        with mock.patch.object(make_game, "lifted_zero_bytes", wraps=make_game.lifted_zero_bytes) as scan:
+            _, stopped = self.build([], "whole")
+            self.assertFalse(stopped)
+            self.assertEqual(scan.call_count, 1)
+            _, stopped = self.build([], "whole")
+            self.assertFalse(stopped)
+            self.assertEqual(scan.call_count, 1)
+
     def test_cut_short_still_is(self):
         printed, stopped = self.build([[CUT], [WHOLE]])
         self.assertFalse(stopped)

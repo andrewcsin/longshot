@@ -119,6 +119,10 @@ enum { HOS_OPT_PAD_SPEAKER_SYNC = 153 };
    HOS_OPT_PAD_SPEAKER_HEADPHONE_VOLUME, 155: their volume in percent. host/pad_speaker.c) */
 enum { HOS_OPT_PAD_SPEAKER_HEADPHONES = 154 };
 enum { HOS_OPT_PAD_SPEAKER_HEADPHONE_VOLUME = 155 };
+/* (longshot) not a row: rx_option_set(HOS_OPT_OPTIONS_SAVE, 1) asks the menu to write longshot_options.ini again, as a row's
+   change does, when the game side changed one of its own lines in it without the menu (a mod set a setting kept there:
+   host/game_host.c hos_options_save). Far past the rows' numbers, below the game side's 4090 and on (game/oot_cheat_items.h) */
+enum { HOS_OPT_OPTIONS_SAVE = 3999 };
 
 /* (longshot) the controls' names (host/nn_hid.c, host/pad_sdl.c, the pad_ and key_ lines of longshot_options.ini):
    the Switch's buttons in nn::hid's bit order, and a gamepad's inputs by position (the bottom face button first:

@@ -107,11 +107,12 @@ impl State {
 
     /// `path`'s content hash, read and hashed only when the record does not vouch for it.
     pub fn sha1(&self, path: &Path) -> Result<String> {
-        if let (Some(rec), _) = self.known(path) {
-            return Ok(rec.sha1);
-        }
+        let before = match self.known(path) {
+            (Some(rec), _) => return Ok(rec.sha1),
+            (None, stat) => stat,
+        };
         let bytes = std::fs::read(path).at(path)?;
-        Ok(self.remember(path, &bytes))
+        Ok(self.remember(path, &bytes, before))
     }
 
     /// `path`'s hash, `None` when it cannot be read (a header gone since: the key then differs).
@@ -119,10 +120,12 @@ impl State {
         self.sha1(path).ok()
     }
 
-    /// The record of `path` for `bytes` just read from it: its hash.
-    pub fn remember(&self, path: &Path, bytes: &[u8]) -> String {
+    /// The record of `path` for `bytes` just read from it (`before`: its stat before the read): its hash. Recorded only
+    /// when the file's stat now is the one before: a file written while it was read would be recorded with its new
+    /// stat and its old bytes' hash, and that record believed by every later build.
+    pub fn remember(&self, path: &Path, bytes: &[u8], before: Option<Stat>) -> String {
         let sha1 = sha1_smol::Sha1::from(bytes).digest().to_string();
-        if let Some(stat) = Stat::of(path) {
+        if let Some(stat) = Stat::of(path).filter(|s| before.as_ref() == Some(s)) {
             let mut s = self.lock();
             let key = path.to_string_lossy().into_owned();
             s.files.insert(key, FileRecord { stat, sha1: sha1.clone() });
@@ -182,6 +185,21 @@ impl State {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_file_written_while_it_was_read_is_not_recorded() {
+        let d = crate::testdir("state-moved");
+        let f = d.join("a.h");
+        std::fs::write(&f, b"one").unwrap();
+        let before = Stat::of(&f);
+        std::thread::sleep(std::time::Duration::from_millis(20));
+        std::fs::write(&f, b"two!").unwrap(); // (after the stat, as if during the read)
+        let s = State::load(&d);
+        s.remember(&f, b"one", before);
+        assert!(s.lock().files.is_empty(), "the new stat with the old bytes' hash was recorded");
+        s.remember(&f, b"two!", Stat::of(&f));
+        assert_eq!(s.lock().files.len(), 1);
+    }
 
     #[test]
     fn a_file_is_read_again_unless_its_record_is_older_than_the_racy_step() {

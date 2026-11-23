@@ -208,6 +208,7 @@ VmaDefragmentationContext compact_ctx = VK_NULL_HANDLE;
 VmaDefragmentationPassMoveInfo compact_pass{};
 bool compact_in_pass = false;
 bool compact_stop_after_pass = false;   // (a slow begin under pressure may still complete this pass)
+double compact_slow_begin_ms = 0, compact_slow_end_ms = 0;
 // (the reaper's, destroy_image_later: its frees and a pass take turns; a pass waits for the frees in flight)
 std::mutex reap_mu;
 std::condition_variable reap_cv;        // (the reaper's: something handed over, or a pass ended)
@@ -221,6 +222,13 @@ ImageCompactResult compact_over(uint64_t* freed_bytes, uint32_t* freed_blocks,
     VmaDefragmentationStats st{};
     vmaEndDefragmentation(vma, compact_ctx, &st);
     compact_ctx = VK_NULL_HANDLE;
+    if (compact_slow_begin_ms)
+        logf("vk: VMA compaction cutoff: vmaBeginDefragmentationPass %.2f ms, sweep reclaimed %llu bytes",
+             compact_slow_begin_ms, (unsigned long long)st.bytesFreed);
+    if (compact_slow_end_ms)
+        logf("vk: VMA compaction cutoff: vmaEndDefragmentationPass %.2f ms, sweep reclaimed %llu bytes",
+             compact_slow_end_ms, (unsigned long long)st.bytesFreed);
+    compact_slow_begin_ms = compact_slow_end_ms = 0;
     if (freed_bytes) *freed_bytes = st.bytesFreed;
     if (freed_blocks) *freed_blocks = st.deviceMemoryBlocksFreed;
     return result;
@@ -254,6 +262,7 @@ ImageCompactResult image_compact_pass(std::vector<ImageMove>& moves, uint64_t* f
     const VkResult r = vmaBeginDefragmentationPass(vma, compact_ctx, &compact_pass);
     const auto elapsed = compact_now() - start;
     const bool stalled = elapsed >= kCompactStall;
+    if (stalled) compact_slow_begin_ms = std::chrono::duration<double, std::milli>(elapsed).count();
     if (stalled)
         logf("vk: slow VMA compaction begin (%.2f ms)%s", std::chrono::duration<double, std::milli>(elapsed).count(),
              pressed && r == VK_INCOMPLETE ? ", completing this pass under pressure" : "");
@@ -292,6 +301,7 @@ ImageCompactResult image_compact_pass_end(uint64_t* freed_bytes, uint32_t* freed
         const VkResult r = vmaEndDefragmentationPass(vma, compact_ctx, &compact_pass);
         const auto elapsed = compact_now() - start;
         const bool stalled = elapsed >= kCompactStall;
+        if (stalled) compact_slow_end_ms = std::chrono::duration<double, std::milli>(elapsed).count();
         if (stalled)
             logf("vk: slow VMA compaction end (%.2f ms)", std::chrono::duration<double, std::milli>(elapsed).count());
         const bool stop = stalled || compact_stop_after_pass;

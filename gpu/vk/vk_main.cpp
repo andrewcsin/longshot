@@ -1361,8 +1361,8 @@ std::string skipped_path() { return cache_path("longshot_prepare_skipped"); }
 //   CPU is stuck on a lock, and stops at the ordinary limit on every driver),
 //   the run says where it stopped and why, leaves
 //   longshot_prepare_skipped so the game's own starts do not stop in the same place (what was not prepared is built when first
-//   drawn), and ends at once with exit status 4 (make_game.py: "the GPU driver stopped responding"). Not through exit(): that
-//   unloads the driver, which can wait on the same lock. Without this make_game.py would stop it after 15 minutes with no
+//   drawn), and ends at once with exit status 4 (longshot-build: "the GPU driver stopped responding"). Not through exit(): that
+//   unloads the driver, which can wait on the same lock. Without this longshot-build would stop it after 15 minutes with no
 //   line, and the game's first start would stop in the same place
 // - The pipeline cache's save, the last part, has no count and can take minutes on a large cache. When the run went on from a
 //   part and left workers inside the driver (prepare_left_workers), or the driver faulted, the save can wait on them for ever
@@ -1370,7 +1370,7 @@ std::string skipped_path() { return cache_path("longshot_prepare_skipped"); }
 //   (600 s), and a run that gets through it ends at once (prepare_end). Twice: a fault AMD's retry recovered from ("recovered
 //   with optimization disabled") counts as one, so on such a card every run is risky, and a save that is only slow should not be
 //   stopped at the parts' limit. Otherwise the save is only reported, and its lines stop after the parts' 300 s so that
-//   make_game.py's 15 minutes with no line (PREPARE_SILENCE) still stop a save that never ends
+//   longshot-build's 15 minutes with no line (build-driver shaders.rs SILENCE) still stop a save that never ends
 /// (where the run is, for the watchdog: under one lock, so it reads a part with its own count)
 struct PrepareSeen {
     int part = -1;
@@ -1503,7 +1503,7 @@ void prepare_watchdog() {
                     logf("vk: preparation: still writing %s (%lld s): every pipeline is made, this is the disk", what,
                          (long long)still);
                 else
-                    continue;   // (silent from here: make_game.py's 15 minutes with no line stop a save that never ends)
+                    continue;   // (silent from here: longshot-build's 15 minutes with no line stop a save that never ends)
             } else if (still >= quiet_s) {
                 if (stall_s > 0)
                     logf("vk: preparation: waiting: nothing in %s has finished for %lld s (%zu of %zu), %s. Stopped at %lld s if "

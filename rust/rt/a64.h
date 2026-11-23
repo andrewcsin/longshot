@@ -7,7 +7,7 @@
    same symbols (rust/crates/llvm/src/lib.rs `ctx` and `RUNTIME`). The host's C (host/, gpu/) includes it.
 
    After a64-kit's rt/a64.h (NotRexed, TOTKPort) with Hookshot's and Longshot's changes: its context layout, kept
-   field for field, and its 64-bit window (nx2/rtgen.py). */
+   field for field, and its 64-bit window (written into gen/rt/ by longshot-build's lift). */
 #ifndef A64_H
 #define A64_H
 #include <stdint.h>

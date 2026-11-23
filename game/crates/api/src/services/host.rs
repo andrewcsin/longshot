@@ -1,0 +1,228 @@
+//! What only the game side's top crate (`longshot-game`, over the host and the renderer) can give the services: each a
+//! trait here, set on the services once at start ([`Services::set_hosts`]). The services work without them: a part
+//! that has none reads as absent (no memory map: every range unmapped; no post sink: effects wait unpublished; no audio
+//! out: sounds load and play silently).
+
+use std::path::PathBuf;
+use std::sync::Arc;
+
+/// A part of the game's memory, as the host's map names it (`hos_mem_part`).
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
+pub enum MemPart {
+    /// Nothing the game was given in one piece.
+    Unmapped,
+    /// A module's code (r-x).
+    Code,
+    /// A module's read-only data.
+    ReadOnly,
+    /// A module's data (rw-).
+    Data,
+    /// The heap, as far as it has grown.
+    Heap,
+    /// An address region the game mapped.
+    Region,
+    /// Longshot's own objects.
+    System,
+}
+
+impl MemPart {
+    /// Its name, as a `MemoryError`'s reason says it.
+    #[must_use]
+    pub fn name(self) -> &'static str {
+        match self {
+            MemPart::Unmapped => "unmapped",
+            MemPart::Code => "code",
+            MemPart::ReadOnly => "readOnly",
+            MemPart::Data => "data",
+            MemPart::Heap => "heap",
+            MemPart::Region => "region",
+            MemPart::System => "system",
+        }
+    }
+}
+
+/// The game's memory as the host maps it (`hos_mem.c`).
+pub trait GameMemory: Send + Sync {
+    /// The one part `[addr, addr + len)` lies wholly in, or [`MemPart::Unmapped`] (across two parts too).
+    fn part(&self, addr: u64, len: u64) -> MemPart;
+    /// Every part: its start, its size and its kind.
+    fn parts(&self) -> Vec<(u64, u64, MemPart)>;
+    /// Copies the bytes at `addr` out: `false` when a page has no memory behind it now (never faults, never commits).
+    fn copy_out(&self, addr: u64, out: &mut [u8]) -> bool;
+    /// Writes the bytes at `addr`, marked for the renderer's copies as the game's own writes are: `false` when a page
+    /// has no memory behind it now.
+    fn copy_in(&self, addr: u64, data: &[u8]) -> bool;
+    /// Where the main module's image starts.
+    fn main_base(&self) -> u64;
+    /// Where the main module's code ends.
+    fn main_code_end(&self) -> u64;
+    /// Where the heap starts.
+    fn heap_base(&self) -> u64;
+}
+
+/// The files the game is served (the mods' layers over the dump's RomFS, `hos_romfs_resolve`).
+pub trait ServedFiles: Send + Sync {
+    /// The host file the game is served for a RomFS path, `None` when none.
+    fn served(&self, rel: &str) -> Option<PathBuf>;
+}
+
+/// One post-process pass, as the gfx service describes it (`game.h`'s `GamePass`).
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct PostPass {
+    /// Stable while the pass lives.
+    pub id: u64,
+    /// What it is.
+    pub kind: PostKind,
+    /// Where it runs.
+    pub point: PostPoint,
+    /// Lower first at one point.
+    pub order: i32,
+    /// Its parameters, by kind.
+    pub params: [i32; 4],
+    /// A shader's GLSL fragment source.
+    pub code: Option<String>,
+}
+
+/// A pass's kind.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
+pub enum PostKind {
+    /// The CRT filter (a system mod's).
+    Crt,
+    /// The colour-vision correction (a system mod's).
+    ColourVision,
+    /// A mod's GLSL effect.
+    Shader,
+}
+
+/// Where in the picture's making a pass runs.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
+pub enum PostPoint {
+    /// On the scene, before the upscaler.
+    BeforeUpscale,
+    /// After the upscaler.
+    AfterUpscale,
+    /// On the finished picture, the HUD included.
+    Output,
+}
+
+/// What the renderer reports of a shader pass (its compile, its GPU time).
+#[derive(Debug, Clone, PartialEq, Default)]
+pub struct PassReport {
+    /// It runs.
+    pub running: bool,
+    /// It was stopped (over its budget, a compile error), and why.
+    pub stopped: Option<String>,
+    /// It cannot run on this renderer.
+    pub unsupported: bool,
+    /// Its GPU time last frame, in milliseconds.
+    pub gpu_ms: Option<f64>,
+}
+
+/// Where the post-process passes go: `longshot-game::post` publishes them to the renderer (`game_post_passes`).
+pub trait PostSink: Send + Sync {
+    /// The passes to draw from the next frame on, in place of the last list.
+    fn publish(&self, passes: &[PostPass]);
+    /// What the renderer last reported of a shader pass, by its id (`None`: nothing yet).
+    fn report(&self, id: u64) -> Option<PassReport>;
+}
+
+/// One shape of the world layer, as the renderer draws it.
+#[derive(Debug, Clone, PartialEq)]
+pub struct WorldDraw {
+    /// Its id, stable while it lives.
+    pub id: u64,
+    /// What it is.
+    pub shape: WorldDrawShape,
+    /// Its colour, RGBA 0 to 1.
+    pub color: [f32; 4],
+    /// A line's width, in pixels.
+    pub width: f32,
+    /// Hidden behind the scene (0), faded (1) or drawn over it (2).
+    pub occlude: u8,
+    /// Not drawn past this many metres from the eye (0: no limit).
+    pub max_distance: f32,
+    /// Faded over its last this many metres.
+    pub fade: f32,
+}
+
+/// A world shape's geometry, in metres of the game's world.
+#[derive(Debug, Clone, PartialEq)]
+pub enum WorldDrawShape {
+    /// A line from a to b.
+    Line([f32; 3], [f32; 3]),
+    /// An axis-aligned box from min to max.
+    Box([f32; 3], [f32; 3]),
+    /// A circle on the ground plane.
+    Circle {
+        /// Its centre.
+        center: [f32; 3],
+        /// Its radius.
+        radius: f32,
+    },
+    /// A billboard facing the camera.
+    Billboard {
+        /// Where.
+        at: [f32; 3],
+        /// Its text.
+        text: Option<String>,
+        /// An image of the mod's (its RGBA8 pixels, width, height).
+        image: Option<(Arc<[u8]>, u32, u32)>,
+        /// Its background colour.
+        background: [f32; 4],
+        /// Its size in metres (or pixels when `pixels`).
+        size: f32,
+        /// Sized in pixels on the screen, not metres in the world.
+        pixels: bool,
+    },
+}
+
+/// Where the world layer goes: the renderer draws it in the scene.
+pub trait WorldSink: Send + Sync {
+    /// The shapes to draw from the next frame on, in place of the last list.
+    fn publish(&self, shapes: &[WorldDraw]);
+}
+
+/// The audio mix's output: the host's audio bus, which takes the mods' mixed frames (`hos_audio_bus`).
+pub trait AudioOut: Send + Sync {
+    /// The output's sample rate, in Hz.
+    fn rate(&self) -> u32;
+    /// Whether the game's sub mixes are known as groups (music, effects, voices) in this build.
+    fn groups_known(&self) -> bool;
+    /// A group's gain from now (1 is as the game plays it), faded over `fade_s` seconds.
+    fn set_group_gain(&self, group: u8, gain: f32, fade_s: f32);
+}
+
+/// Decodes a mod's sound file (WAV or Ogg Vorbis) into 32-bit float frames, interleaved stereo at `rate`, off the main
+/// thread. The decoders are the host's (the C linked stb_vorbis): `api` takes no codec crate.
+pub trait AudioDecode: Send + Sync {
+    /// The file's samples, or why not.
+    fn decode(&self, bytes: &[u8], rate: u32) -> Result<Vec<f32>, String>;
+}
+
+/// The host's parts the services use, each optional.
+#[derive(Clone, Default)]
+pub struct Hosts {
+    /// The game's memory map.
+    pub memory: Option<Arc<dyn GameMemory>>,
+    /// The files the game is served.
+    pub files: Option<Arc<dyn ServedFiles>>,
+    /// The post-process passes' sink.
+    pub post: Option<Arc<dyn PostSink>>,
+    /// The world layer's sink.
+    pub world: Option<Arc<dyn WorldSink>>,
+    /// The audio mix's output.
+    pub audio: Option<Arc<dyn AudioOut>>,
+    /// The sound decoder.
+    pub decode: Option<Arc<dyn AudioDecode>>,
+}
+
+impl super::Services {
+    /// The host's parts, given once at start by `longshot-game`.
+    pub fn set_hosts(&self, hosts: Hosts) {
+        *self.hosts.borrow_mut() = hosts;
+    }
+
+    pub(crate) fn hosts(&self) -> Hosts {
+        self.hosts.borrow().clone()
+    }
+}

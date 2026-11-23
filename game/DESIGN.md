@@ -238,6 +238,14 @@ functions reach a script through the generated tables in `api::bindings`: the en
 TypeScript is compiled with oxc 0.157.0 with the C build's options (ES2023, JSX automatic from `longshot/ui`, a source
 map), behind `script::ts::compile`, so the fake game's `oxc-transform` still gives the same bytes.
 
+## Node is optional for mods
+
+A mod's author needs the game binary and nothing else: `longshot mod` (the game exe's mod tool, which runs
+`assets/modding/packages/mod-tools/lib/game-cli.js` in QuickJS) checks, packs, formats (`mod-format`), types and runs
+a mod. Node is for type checking with `tsc`, and, until they move into the binary, for the commands that still need
+it: `longshot-mod test` against the fake game (Node's `vm` realms; QuickJS contexts can stand in), `shaders`
+(glslang) and `sites port` (a checkout's Python). A new tool goes into the binary, not into Node.
+
 ## The post-process interface
 
 The renderer draws post-process passes; the game decides which. `game/game.h`:

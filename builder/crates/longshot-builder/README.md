@@ -40,7 +40,7 @@ with. It parses the command line and hands the work to `build-driver`.
 
 Used by nothing in the workspace (it is the program); `tests/test_lifter_semantics.py` runs `dev words`. Uses
 `build-driver`, `build-core` and `build-assets` (`share`); `dev` uses `a64`, `cfg`, `edits`, `image`, `lift`, `llvm`,
-`mir`, `passes`, `plan`, `profile` and `sites`.
+`mir`, `passes`, `profile` and `sites`.
 
 ## Rules it keeps
 

@@ -8,9 +8,9 @@ rust-version.workspace = true
 
 [dependencies]
 a64.workspace = true
+cfg.workspace = true
 image.workspace = true
 mir.workspace = true
-plan.workspace = true
 sha1_smol.workspace = true
 sites.workspace = true
 thiserror.workspace = true

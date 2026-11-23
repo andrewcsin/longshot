@@ -30,8 +30,8 @@ pub use table::{
     parse_locations, parse_table,
 };
 
+use cfg::plan::Plan;
 use image::Image;
-use plan::Plan;
 use std::path::{Path, PathBuf};
 
 /// Why the sites cannot be placed: the lift stops, naming every site at fault (a hook is never placed by guess).

@@ -83,7 +83,7 @@ dependencies = [
  "build-compile",
  "build-core",
  "game-files",
- "image-build",
+ "image",
  "lift",
  "ruzstd",
  "serde",
@@ -105,7 +105,6 @@ version = "0.1.0"
 dependencies = [
  "a64",
  "image",
- "plan",
  "thiserror",
 ]
 
@@ -173,9 +172,9 @@ name = "edits"
 version = "0.1.0"
 dependencies = [
  "a64",
+ "cfg",
  "image",
  "mir",
- "plan",
  "sha1_smol",
  "sites",
  "thiserror",
@@ -218,7 +217,6 @@ dependencies = [
  "serde",
  "serde_json",
  "sha2",
- "sites",
  "windows-sys",
 ]
 
@@ -242,19 +240,11 @@ checksum = "735eaa21a6a5ffb2e84362faaeb90c05ba8e19797ca30428478cb6ea3a4921bc"
 name = "image"
 version = "0.1.0"
 dependencies = [
+ "build-core",
+ "game-files",
  "serde",
  "serde_json",
  "thiserror",
-]
-
-[[package]]
-name = "image-build"
-version = "0.1.0"
-dependencies = [
- "build-core",
- "game-files",
- "image",
- "serde_json",
 ]
 
 [[package]]
@@ -291,7 +281,6 @@ dependencies = [
  "llvm",
  "mir",
  "passes",
- "plan",
  "profile",
  "sem",
  "sites",
@@ -320,7 +309,6 @@ dependencies = [
  "llvm",
  "mir",
  "passes",
- "plan",
  "profile",
  "serde_json",
  "sites",
@@ -386,13 +374,6 @@ dependencies = [
  "a64",
  "mir",
  "sem",
-]
-
-[[package]]
-name = "plan"
-version = "0.1.0"
-dependencies = [
- "thiserror",
 ]
 
 [[package]]
@@ -531,8 +512,8 @@ name = "sites"
 version = "0.1.0"
 dependencies = [
  "a64",
+ "cfg",
  "image",
- "plan",
  "thiserror",
  "toml",
 ]

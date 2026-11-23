@@ -19,9 +19,8 @@ Each has a README: what it does, its main parts, what it uses, the rules it keep
 | Crate | What |
 |---|---|
 | [a64](crates/a64/README.md) | The decoder: an instruction word to a typed `Insn` |
-| [image](crates/image/README.md) | The game's image as the lift reads it (`image.bin`, `image.json`) |
-| [plan](crates/plan/README.md) | The lift plan: the functions, jump tables, PLT stubs and setjmp owners discovery found |
-| [cfg](crates/cfg/README.md) | Discovery: the functions and their control flow, from the image alone |
+| [image](crates/image/README.md) | The game's image: the modules laid out, patched, relocated and bound (`image.bin`, `image.json`), and read back as the lift reads it |
+| [cfg](crates/cfg/README.md) | Discovery: the functions and their control flow, from the image alone, and the lift plan it gives |
 | [sites](crates/sites/README.md) | The hook sites: the tables read, each site found once and placed |
 | [edits](crates/edits/README.md) | Every change Longshot makes to the game's functions, as mid IR edits |
 | [mir](crates/mir/README.md) | The mid IR: a function's blocks of typed SSA values over guest state |
@@ -31,7 +30,6 @@ Each has a README: what it does, its main parts, what it uses, the rules it keep
 | [profile](crates/profile/README.md) | The guest profile, keyed by the guest code |
 | [lift](crates/lift/README.md) | The function builder, and the whole lift to gen/ with its cache |
 | [game-files](crates/game-files/README.md) | The read stage: the .nup, the romfs index, the code modules, the checks, the mods' ExeFS patches |
-| [image-build](crates/image-build/README.md) | The image: the modules laid out, patched, relocated and bound |
 | [build-core](crates/build-core/README.md) | What every stage shares: the events, errors, jobs, the memory gate, files, keys, the lock |
 | [build-compile](crates/build-compile/README.md) | The compile: units, keys, the object store, the scheduler, the links |
 | [build-assets](crates/build-assets/README.md) | The finish's assets: texts, button prompts, shader list, pipeline lists, icons |
@@ -60,7 +58,6 @@ graph TD
     end
     subgraph lifter
         lift
-        image_build[image-build]
         edits
         sites
         cfg
@@ -68,7 +65,6 @@ graph TD
         passes
         llvm
         mir
-        plan
         profile
         image
         a64
@@ -80,28 +76,21 @@ graph TD
 
     build_driver --> build_assets
     build_driver --> build_compile
-    build_driver --> image_build
     build_driver --> lift
-    build_assets --> build_core
+    build_assets --> game_files
     build_compile --> build_core
-    image_build --> game_files
     game_files --> build_core
-    game_files --> sites
 
-    lift --> build_core
-    lift --> cfg
     lift --> edits
     lift --> sem
     lift --> passes
     lift --> llvm
     edits --> sites
     edits --> mir
-    sites --> a64
-    sites --> image
-    sites --> plan
+    sites --> cfg
     cfg --> a64
     cfg --> image
-    cfg --> plan
+    image --> game_files
     sem --> a64
     sem --> mir
     passes --> mir

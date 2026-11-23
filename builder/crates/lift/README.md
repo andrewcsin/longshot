@@ -1,6 +1,6 @@
 # lift
 
-The function builder and the whole lift. The function builder turns one discovered function (a `plan::Plan` entry
+The function builder and the whole lift. The function builder turns one discovered function (a `cfg::plan::Plan` entry
 and its instructions from the `image::Image`) into a `mir::Function`, its edits written in as it is built. The whole
 lift (`lift::whole`) is the build's lift stage: from the work folder's image and the tree's tables to every file of
 gen/ the compile builds, with a key that skips an unchanged lift.
@@ -24,7 +24,7 @@ gen/ the compile builds, with a key that skips an unchanged lift.
 ## Used by / uses
 
 Used by `build-driver` and `longshot-builder`. Uses `a64`, `build-core`, `cfg`, `edits`, `image`, `llvm`, `mir`, `passes`,
-`plan`, `profile`, `sem` and `sites`.
+`profile`, `sem` and `sites`.
 
 ## Rules it keeps
 

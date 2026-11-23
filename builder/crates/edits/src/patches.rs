@@ -277,7 +277,7 @@ pub fn matches(shape: Shape, word: u32, pc: u64, callee: &dyn Fn(u64) -> u64) ->
 /// The address the patch's code goes at in its function, found as its [`Find`] says, or why not.
 pub fn locate(
     p: &Patch,
-    f: &plan::Function,
+    f: &cfg::plan::Function,
     word: &dyn Fn(u64) -> Option<u32>,
     callee: &dyn Fn(u64) -> u64,
 ) -> Result<u64, EditError> {

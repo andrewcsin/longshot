@@ -3,7 +3,7 @@
 The player's game files, as the builder's read stage reads them: the .nup (a decrypted Switch 2 dump) listed,
 verified, its exefs unpacked and its romfs indexed for the game to read in place; the code modules loaded; the dump
 checked; the mods' ExeFS patches; the game's title and icon; the disk. It takes a .nup or a dump folder and gives the
-exefs, `longshot_romfs.idx` and the checks' answers to `build-driver` and `image-build`.
+exefs, `longshot_romfs.idx` and the checks' answers to `build-driver` and `image`.
 
 ## Main parts
 
@@ -16,7 +16,8 @@ exefs, `longshot_romfs.idx` and the checks' answers to `build-driver` and `image
   22.0.0 on, written from its description; the .nup's own streamed frames go through ruzstd).
 - [`src/checks.rs`](src/checks.rs): what a dump must be before a build starts, and `check`'s answer.
 - [`src/patches.rs`](src/patches.rs): the mods' IPS, IPS32 and IPSwitch patches for main: collected in `mods.json`'s
-  order, applied, and refused where they clash with a hook site (`refuse_clashes`).
+  order, and applied (one that clashes with a hook site is refused by `build-driver`'s `clashes.rs`, which reads the
+  sites' tables).
 - [`src/title.rs`](src/title.rs): the game's name and icon from its .nup; [`src/disk.rs`](src/disk.rs): free space,
   the file system, whether a folder is on a hard drive.
 - [`src/le.rs`](src/le.rs): little-endian fields read without trusting their place.
@@ -25,7 +26,7 @@ exefs, `longshot_romfs.idx` and the checks' answers to `build-driver` and `image
 
 ## Used by / uses
 
-Used by `image-build`, `build-driver` and `synthetic-game` (with `testkit`). Uses `build-core`, `sites`, lz4_flex,
+Used by `image`, `build-driver` and `synthetic-game` (with `testkit`). Uses `build-core`, lz4_flex,
 ruzstd, serde, serde_json, sha2; libc on Unix, windows-sys on Windows.
 
 ## Rules it keeps
@@ -47,7 +48,7 @@ cargo test -p game-files
 ```
 
 The .nup listed and verified, the romfs index written and read, NSO loading and its bounds, zstd and ZBIC frames
-(against frames the zstd command made, `testdata/`), the patch formats and their clashes, the checks, the title, the
+(against frames the zstd command made, `testdata/`), the patch formats, the checks, the title, the
 disk. The examples (`nup`, `mods`) are for parity checks and `tests/test_mods_list.py`.
 
 See [the romfs, read in place](../../../docs/dev/reference/builder.md#the-romfs-read-in-place),

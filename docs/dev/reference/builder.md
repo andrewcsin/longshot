@@ -15,8 +15,8 @@ and writes the game folder and its assets.
 | Crate | What |
 |---|---|
 | `crates/a64` | The decoder: an instruction word to a typed `Insn`; `Insn::flow()` for discovery |
-| `crates/image`, `crates/plan` | The loaded image (`image.bin`, `image.json`) and a discovery's plan: the functions, tables, stubs |
-| `crates/cfg` | Discovery: the functions and their control flow |
+| `crates/image` | The image: built from the code modules (laid out where Eden loads them, patched, relocated and bound) as `image.bin` and `image.json`, and read back as the lift lays it out |
+| `crates/cfg` | Discovery: the functions and their control flow, and the plan it gives (`cfg::plan`: the functions, tables, stubs) |
 | `crates/sites` | The [hook sites](hooks.md): the tables read, the signatures resolved, each site placed |
 | `crates/edits` | Every change Longshot makes to the game's functions as mid IR edits, in Rust data: each site's form, the supported build's patches (the output size, the gameplay HUD's wrapper), the host's entry hooks of the SDK's functions; per function, with a content key |
 | `crates/mir` | The mid IR: a function's blocks of typed SSA values over the guest state's locations, a verifier, a text dump |
@@ -26,7 +26,6 @@ and writes the game folder and its assets.
 | `crates/llvm` | The LLVM IR writer: the lifted code's ABI, the state synced with the context only where it must be (`sync.rs`) |
 | `crates/profile` | The [guest profile](#the-guest-profile) |
 | `crates/game-files` | The read stage: the .nup (listed, verified, its exefs unpacked, its romfs indexed for the game to read in place: `longshot_romfs.idx`, format in `src/romfs.rs`), the code modules (LZ4 and ZBIC, `src/zstd.rs`), the dump's checks, the mods' ExeFS patches, the game's title, the disk |
-| `crates/image-build` | The image: the modules laid out where Eden loads them, patched, relocated and bound |
 | `crates/build-core` | What every stage shares: errors with their codes, the events (`report.rs`), the worker count (`jobs.rs`), the memory gate (`memory.rs`), the work folder's lock, keys, file writes by rename |
 | `crates/build-compile` | The compile: every unit and its flags, keys by content, the object store, the scheduler under the memory gate, the links ([below](#the-compile)) |
 | `crates/build-assets` | The finish's assets, from the romfs (the index or a folder): the texts reworded for a PC, the button prompts (the icon font, the textures in ASTC and BC4, the ring and hint places), the shader list, the shipped pipeline lists, the window's icon and the exe's name, the pipeline list's zip for `share`; each output cached by exactly its inputs |
@@ -66,7 +65,7 @@ flowchart TD
    into one game folder), the PC kept awake, the game folder apart from the work folder, the stores and the tools
    (`game_folder_overlaps`) and writable, warnings for a hard drive (`slow_disk`) or little room (`low_disk_space`).
 2. **Read** (`read`): the exefs from the .nup (game-files), the mods' ExeFS patches (`mods.json`'s order, clashes with
-   hook sites refused), the image (image-build). Once the exefs is read, the romfs's index is written on a thread of
+   hook sites refused), the image (`image::build`). Once the exefs is read, the romfs's index is written on a thread of
    its own, beside the patches, the image, the lift and the compile: it reads the .nup, they compute. Then, on that
    thread, the assets (texts, prompts, shader list, pipeline lists, icon), into the work folder's `finish/`: nothing of
    the game folder changes before the finish.

@@ -1,4 +1,4 @@
-//! The function builder: one function of a [`plan::Plan`] (the discovery's) and its instructions from the
+//! The function builder: one function of a [`cfg::plan::Plan`] (the discovery's) and its instructions from the
 //! [`image::Image`], as a [`mir::Function`].
 //!
 //! What it decides:
@@ -23,9 +23,9 @@
 //! wrapper with it.
 
 use a64::{Flow, Insn};
+use cfg::plan::Plan;
 use edits::{Edits, FunctionEdits, Target};
 use mir::{BlockId, BlockOrigin, Dest, Edge, Function, Loc, Op, Pred, Term, Type};
-use plan::Plan;
 use std::collections::{BTreeMap, BTreeSet};
 
 /// Why a function is not lifted.
@@ -80,7 +80,7 @@ impl<'a> Program<'a> {
         Program { image, plan, edits }
     }
 
-    /// The function PLT stubs lead to from `t` ([`plan::Plan::callee`]).
+    /// The function PLT stubs lead to from `t` ([`cfg::plan::Plan::callee`]).
     pub fn callee(&self, t: u64) -> u64 {
         self.plan.callee(t)
     }
@@ -155,7 +155,7 @@ impl<'a> Program<'a> {
     }
 
     /// A PLT stub reached indirectly: X16 its GOT slot, X17 its target, as the stub leaves them, then its target.
-    fn plt_stub(&self, entry: u64, stub: &plan::Plt) -> Function {
+    fn plt_stub(&self, entry: u64, stub: &cfg::plan::Plt) -> Function {
         let mut f = Function::new(entry);
         let b = f.start;
         let slot = f.push(b, Op::Const { ty: Type::I64, value: u128::from(stub.slot) });
@@ -204,7 +204,7 @@ impl<'p, 'a> Builder<'p, 'a> {
     fn new(
         program: &'p Program<'a>,
         entry: u64,
-        func: &plan::Function,
+        func: &cfg::plan::Function,
         edits: Option<&'a FunctionEdits>,
     ) -> Builder<'p, 'a> {
         let pcs: Vec<u64> = func.pcs().collect();

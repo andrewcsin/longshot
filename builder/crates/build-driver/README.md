@@ -1,7 +1,7 @@
 # build-driver
 
 The builder's driver: a player's own dump to a game folder. `build::build` runs the stages in order, each with its
-cache: read (`game-files`, `image-build`), lift (`lift::whole`), compile (`build-compile`), finish (the game folder's
+cache: read (`game-files`, `image`), lift (`lift::whole`), compile (`build-compile`), finish (the game folder's
 files and the assets, `build-assets`) and the shader preparation. It owns the work folder, the stores and the game
 folder; `longshot-builder` is a thin command over it.
 
@@ -11,8 +11,9 @@ folder; `longshot-builder` is a thin command over it.
 - [`src/stages.rs`](src/stages.rs): `Stages`, one seam per stage (the traits `GameFiles`, `Lift`, `Compile`, `Assets`), so a test runs
   the driver with stand-ins.
 - [`src/options.rs`](src/options.rs): `BuildOptions`, `GameSource`, `Upscaler`, `CompileShaders`, `GuestProfile`.
-- [`src/read.rs`](src/read.rs): `ReadStage`, the read stage over `game-files` and `image-build`;
-  [`src/hle.rs`](src/hle.rs): the symbols the image binds to the host.
+- [`src/read.rs`](src/read.rs): `ReadStage`, the read stage over `game-files` and `image`;
+  [`src/hle.rs`](src/hle.rs): the symbols the image binds to the host; [`src/clashes.rs`](src/clashes.rs): a mod's
+  ExeFS patch that would stop a hook site refused, naming it.
 - [`src/folder.rs`](src/folder.rs): the game folder's checks, the files swapped in, `longshot_builder.json` for `update`.
 - [`src/assets.rs`](src/assets.rs): the finish's assets over `build_assets::Finish`; [`src/shaders.rs`](src/shaders.rs):
   `longshot --prepare-shaders` under the builder's progress bar.
@@ -26,7 +27,7 @@ folder; `longshot-builder` is a thin command over it.
 ## Used by / uses
 
 Used by `longshot-builder` (and `synthetic-game`'s test). Uses `build-assets`, `build-compile`, `build-core`,
-`game-files`, `image-build`, `lift`, `sites`, serde, serde_json, sha2, ruzstd and sha1_smol.
+`game-files`, `image`, `lift`, `sites`, serde, serde_json, sha2, ruzstd and sha1_smol.
 
 ## Rules it keeps
 

@@ -48,7 +48,7 @@ mkw-recomp so its fixes still apply as a patch, which is why game-specific code 
 .nup ──read (game-files)──▶ exefs/ (the code modules; LZ4 and ZBIC segments decoded)      ┐
   │                         longshot_romfs.idx in the game folder: the romfs read in place  │ on a thread of its own,
   │                                                                                         │ beside the lift and compile
-  │  image (image-build): the modules in Eden's layout from 0x80000000 (rtld, main, subsdk*, sdk),
+  │  image (image::build): the modules in Eden's layout from 0x80000000 (rtld, main, subsdk*, sdk),
   │  the mods' ExeFS patches written into main, relocated, imports bound, the HLE set hooked
   ▼
 image/image.bin + image.json

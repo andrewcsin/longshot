@@ -1,4 +1,4 @@
-//! The lift plan: what the discovery (the `cfg` crate) decided about the game's code, which the lift builds from.
+//! The lift plan: what the discovery ([`crate::discover`]) decided about the game's code, which the lift builds from.
 //!
 //! A function is an entry and every instruction reachable from it without crossing another entry (a64-kit's model):
 //! its instructions are kept as runs of consecutive addresses, its labels are the branch targets inside it.

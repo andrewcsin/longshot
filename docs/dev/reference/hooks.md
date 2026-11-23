@@ -461,7 +461,7 @@ if (hos_site_on_text_letterStep) hos_site_fn_text_letterStep(c);    /* the state
 
 A mod's ExeFS patch file ([mods](mods.md)) that writes the code a site is found by (its signature's words) or hooked at (the instruction of its
 point; a function's first for `entry` and `return`), or that makes its signature match a second place, would stop the
-build. It is refused instead, when the read stage collects the patch files (`game_files::patches::refuse_clashes`): its
+build. It is refused instead, when the read stage collects the patch files (build-driver's `clashes::refuse`): its
 kind is `refused`, its note names the site, `exefs_patches.txt` and the Mods tab say so ("cannot be applied", with the
 note), and the other files apply. Each file is checked on its own against the code as the game ships it; files that
 stop a site only together still stop the lift, whose message says to turn the code mods off. The check covers what the

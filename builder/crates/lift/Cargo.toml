@@ -15,7 +15,6 @@ image.workspace = true
 llvm.workspace = true
 mir.workspace = true
 passes.workspace = true
-plan.workspace = true
 profile.workspace = true
 sem.workspace = true
 sites.workspace = true

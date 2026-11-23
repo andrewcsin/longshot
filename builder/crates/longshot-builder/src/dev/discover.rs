@@ -57,7 +57,7 @@ fn discover(a: &Args) -> Result<(), Box<dyn std::error::Error>> {
         "discover: {} entries, {} functions, {} instructions, {} jump tables, {} PLT stubs, {} setjmp owners",
         new.entries.len(),
         new.functions.len(),
-        new.functions.values().map(plan::Function::len).sum::<usize>(),
+        new.functions.values().map(cfg::plan::Function::len).sum::<usize>(),
         new.jump_tables.len(),
         new.plt.len(),
         new.setjmp_owners.len()

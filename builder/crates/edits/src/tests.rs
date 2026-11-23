@@ -27,7 +27,7 @@ fn plan(functions: &[(u64, u64)]) -> Plan {
     let mut p = Plan::default();
     for &(entry, n) in functions {
         p.entries.insert(entry);
-        p.functions.insert(entry, plan::Function::from_pcs((0..n).map(|i| entry + 4 * i), BTreeSet::new()));
+        p.functions.insert(entry, cfg::plan::Function::from_pcs((0..n).map(|i| entry + 4 * i), BTreeSet::new()));
     }
     p
 }
@@ -119,7 +119,7 @@ fn an_edit_on_a_plt_stub_stops_the_plan() {
     // (a stub is lifted as its jump: a site's code there would never run)
     let img = image(&[ADD_X0_1, RET], "");
     let mut p = plan(&[(BASE, 2)]);
-    p.plt.insert(BASE, plan::Plt { target: BASE + 0x100, slot: BASE + 0x200 });
+    p.plt.insert(BASE, cfg::plan::Plt { target: BASE + 0x100, slot: BASE + 0x200 });
     let placement =
         Placement { sites: vec![site("t.stub", BASE, Point::Entry { can_return: false })], ..Placement::default() };
     let err = plan_edits(&Inputs { image: &img, plan: &p, placement: Some(&placement), entry_hooks: &[] }).err();

@@ -8,7 +8,7 @@ where the game would, with the real client (scripts/longshot_bridge.py Bridge) i
 profile on the tour's route: a counting renderer told apart, RX_VK_PGO_FILE's reset after control and dump at each run's end
 against a stand-in for host/pgo_rt.c's writer, the refusals when nothing counts, and merge-profile (a stand-in llvm-profdata).
 
-The tour teleports through the bridge by the destination's index and switches the age through it (host/control.c, game/oot_tools.c),
+The tour teleports through the bridge by the destination's index and switches the age through it (host/control.c, game/crates/oot's debug.rs and travel.rs),
 and gives the items through the live input file's "!cheat <action>" lines (host/nn_hid.c), whose numbers are the Insert menu's
 (game/oot_cheat_items.h): a renumbered action or a reordered teleport list must not send the tour somewhere else.
 Synthetic data only. Linux only (the bridge's Unix socket).
@@ -62,22 +62,24 @@ def text(path):
 def source(tour, a):
     """What the tour reads from the source, and what it relies on there"""
     # (the menu: vk_menu.cpp and its modules' rows, #1633)
-    tools_c, hid, menu, ctl_c = text("game/oot_tools.c"), text("host/nn_hid.c"), menu_text(), text("host/control.c")
-    # the bridge: a teleport by index is the Debug tab's OOT_TELEPORT_ACTION + index, the age switch OOT_AGE_ACTION
-    if "action = OOT_TELEPORT_ACTION + asked - 1" not in tools_c or "action = OOT_AGE_ACTION" not in tools_c:
-        fail("game/oot_tools.c no longer takes the bridge's teleport and age switch as the Debug tab's actions")
+    debug, travel = text("game/crates/oot/src/debug.rs"), text("game/crates/oot/src/travel.rs")
+    hid, menu, ctl_c = text("host/nn_hid.c"), menu_text(), text("host/control.c")
+    # the bridge: a teleport by index is the Debug tab's TELEPORT_ACTION + index, the age switch AGE_ACTION
+    if "Ask::Teleport(i) => code = Action::Teleport(i).code()," not in debug or "code = AGE_ACTION;" not in debug or \
+            "Action::Teleport(i) => TELEPORT_ACTION + i as i32," not in debug:
+        fail("game/crates/oot's debug.rs no longer takes the bridge's teleport and age switch as the Debug tab's actions")
     for cmd in ("teleport", "age", "status", "wait", "sequence", "press", "quit"):
         if '!strcmp(cmd, "%s")' % cmd not in ctl_c:
             fail("host/control.c has no %s command" % cmd)
-    # (status's game: the fields as game_state reads them, or the sampled state of game/oot_state_tap.c, whose event, loading and
-    # age are filled from game_state where the sample could not read them)
-    tap = text("game/oot_state_tap.c")
+    # (status's game: the fields as game_state reads them, or the sampled state of the state tap (game/crates/oot's
+    # state_tap.rs), whose event, loading and age are filled from game_state where the sample could not read them)
+    tap = text("game/crates/oot/src/state_tap.rs")
     if 'buf_puts(&b, ",\\"game\\":");' not in ctl_c or '"{\\"event\\":%s,\\"loading\\":%s,\\"age\\":\\"%s\\"}"' not in ctl_c or \
             'const char *keys[] = {"event", "loading", "age"};' not in ctl_c:
         fail("host/control.c's status no longer says the game's event, loading and age, which the tour waits on")
-    for field in ('",\\"event\\":%s"', '",\\"loading\\":%s"', '",\\"age\\":%s"'):
+    for field in ('l.put_str(",\\"event\\":");', 'l.put_str(",\\"loading\\":");', 'l.put_str(",\\"age\\":");'):
         if field not in tap:
-            fail("game/oot_state_tap.c's sample no longer has %s, which status's game passes on" % field)
+            fail("the state tap's sample no longer has %s, which status's game passes on" % field)
     # (the presses: HOS_INPUT_SCRIPT's units, which scripts/longshot_bridge.py turns into the bridge's frame steps, as
     # host/control.c's own script reading would)
     ctl_py = text("scripts/longshot_bridge.py")
@@ -87,9 +89,10 @@ def source(tour, a):
     if '"refused"' not in ctl_c or '"cancelled"' not in ctl_c:
         fail("host/control.c no longer replies refused or cancelled")
     # the refusals asking again cannot change are named in the game's words
-    whys = re.findall(r'teleport\.why = (?:child \? )?"([^"]+)"', tools_c)
+    refusals = travel.split("pub enum Refusal {", 1)[1].split("\n}\n", 1)[0]
+    whys = re.findall(r'#\[error\("([^"]+)"\)\]', refusals)
     if not whys:
-        fail("game/oot_tools.c's teleport refusals not found")
+        fail("game/crates/oot's travel.rs teleport refusals not found")
     for why in whys:
         permanent = any(p in why for p in drive.PERMANENT)
         transient = any(w in why for w in ("event is playing", "map is loading", "in progress", "not there yet"))
@@ -98,26 +101,26 @@ def source(tour, a):
     # the live input: "!cheat <action>", the Debug tab's actions (the inventory)
     if not re.search(r'if \(!strncmp\(line, "!cheat ", 7\)\) __atomic_store_n\(&game_live_action, atoi\(line \+ 7\)', hid):
         fail("host/nn_hid.c's live input no longer reads \"!cheat <action>\"")
-    if "cheat_action.store(1000 + teleport_choice)" not in menu or a["teleport"] != 1000:
+    if not re.search(r"(?:cheat_action\.store|menu_game_action)\(1000 \+ teleport_choice\)", menu) or a["teleport"] != 1000:
         fail("the menu's teleport action and OOT_TELEPORT_ACTION (%d) differ" % a["teleport"])
-    if "cheat_action.store(999)" not in menu or a["age"] != 999:
+    if not re.search(r"(?:cheat_action\.store|menu_game_action)\(999\)", menu) or a["age"] != 999:
         fail("the menu's age action and OOT_AGE_ACTION (%d) differ" % a["age"])
     # the teleports: one for each destination, in its order; the adult-only ones those without a child map
-    table = tools_c.split("oot_destinations[] = {", 1)[1].split("\n};", 1)[0]
-    entries = re.findall(r"\{(NULL|\"[^\"]*\"),.*?\},\s*/\* ([^*]+) \*/", table, re.S)
-    if [label for _, label in entries] != [name for name, _ in a["teleports"]]:
-        fail("the teleport names and game/oot_tools.c's destinations differ:\n%s\n%s" % (
-            [label for _, label in entries], [name for name, _ in a["teleports"]]))
-    for (child, label), (_, adult_only) in zip(entries, a["teleports"]):
-        if (child == "NULL") != adult_only:
-            fail("%s: adult only in the menu %s, no child map in the table %s" % (label, adult_only, child == "NULL"))
+    entries = [(re.search(r'"([^"]+)"', e).group(1), child) for e, (child, _) in zip(route.destinations(travel), route.bancs(travel))]
+    if [label for label, _ in entries] != [name for name, _ in a["teleports"]]:
+        fail("the teleport names and game/crates/oot's travel.rs DESTINATIONS differ:\n%s\n%s" % (
+            [label for label, _ in entries], [name for name, _ in a["teleports"]]))
+    for (label, child), (_, adult_only) in zip(entries, a["teleports"]):
+        if (child is None) != adult_only:
+            fail("%s: adult only in the menu %s, no child map in the table %s" % (label, adult_only, child is None))
     if len(a["bancs"]) != len(a["teleports"]) or any((child is None) != only for (child, _), (_, only) in zip(a["bancs"], a["teleports"])):
         fail("the destinations' maps and the teleport list differ")
     if not 0 < a["dungeons"] < len(a["teleports"]):
         fail("the teleport list's Dungeons section not found (vk_menu.cpp teleport_sections)")
-    main_time = re.search(r"action >= (\d+) && action < (\d+)\) \{\s*oot_set_time\(c, action - (\d+)\)", tools_c)
-    if not main_time or int(main_time.group(1)) != route.TIME_ACTION or int(main_time.group(2)) < route.TIME_ACTION + 23:
-        fail("game/oot_tools.c's clock action is not TIME_ACTION + hour")
+    hour = re.search(r"pub const HOUR_ACTION: i32 = (\d+);", debug)
+    if not hour or int(hour.group(1)) != route.TIME_ACTION or "(HOUR_ACTION..HOUR_ACTION + 24).contains(&code)" not in debug or \
+            "Some(Action::SetHour((code - HOUR_ACTION) as u32))" not in debug:
+        fail("game/crates/oot's debug.rs clock action is not TIME_ACTION + hour")
     # the inventory: the item list's order is the action's index; kinds 0 (unlock) and 1 (a quantity)
     names = list(a["items"])
     for must in ("Item_Bomb", "Item_Hookshot", "Item_Longshot", "Item_Arrow_Fire", "Item_DinFire", "Weapon_Range_Bow",
@@ -138,8 +141,10 @@ def source(tour, a):
         fail("the quest items (the story's flags) are given")
     # the switches the tour sets are ones the game reads, and the options its menu writes
     env_src = "".join(text(p) for p in ("host/nn_vi.c", "host/nn_hid.c", "host/pad_sdl.c", "host/nn_audio.c", "host/hos_main.c",
-                                        "game/oot_tools.c", "host/nn_applet.c", "game/discord_rpc.c", "host/display.c")) + menu + \
-        "".join(p.read_text(encoding="utf-8", errors="replace") for p in (ROOT / "gpu" / "vk").glob("*.cpp"))
+                                        "host/nn_applet.c", "host/display.c")) + menu + \
+        "".join(p.read_text(encoding="utf-8", errors="replace") for p in (ROOT / "gpu" / "vk").glob("*.cpp")) + \
+        "".join(p.read_text(encoding="utf-8", errors="replace") for top in ("game/crates", "game/mods")
+                for p in sorted((ROOT / top).rglob("*.rs")))   # (the game side's switches)
     for name in list(tour.BASE_ENV) + ["HOS_SKIP_OPENING", "HOS_CONTROL", "HOS_INPUT_LIVE", "HOS_WINDOW_SIZE", "HOS_WINDOW_NOACTIVATE",
                                        "RX_VK_SHOTS"]:
         if '"%s"' % name not in env_src and name not in ("HOS_CONTROL",):
@@ -147,8 +152,14 @@ def source(tour, a):
     keys = {"output_res", "vsync", "resolution", "frame_rate_cap", "upscaling", "dlss", "handheld_profile", "ultrawide"}
     for row in re.findall(r'\{TAB_[A-Z]+, "([^"]+)", &opts\.', menu):
         keys.add(row.lower().replace(" ", "_"))
-    # (and the game's rows, game/menu/rows.c, saved under their keys)
-    keys.update(re.findall(r'\.key = "([^"]+)"', text("game/menu/rows.c")))
+    # (and the game's settings, saved under their keys: the system mods' (game/mods/*/src: a key is a `&str` constant), and
+    # game/menu/rows.c's rows while it is there)
+    if (ROOT / "game" / "menu" / "rows.c").exists():
+        keys.update(re.findall(r'\.key = "([^"]+)"', text("game/menu/rows.c")))
+    for p in sorted((ROOT / "game" / "mods").glob("*/src/*.rs")):
+        keys.update(re.findall(r'&str = "([a-z0-9_\-]+)";', p.read_text(encoding="utf-8")))
+    for p in sorted((ROOT / "game" / "mods").glob("*/mod.json")):   # (a script system mod's settings: their ids, and its switch's key)
+        keys.update(re.findall(r'"(?:id|legacySwitch)":\s*"([a-z0-9_\-]+)"', p.read_text(encoding="utf-8")))
     for key in tour.BASE_INI:
         if key not in keys:
             fail("%s: no Insert menu row writes it to longshot_options.ini" % key)
@@ -157,7 +168,7 @@ def source(tour, a):
     # the lists the tour moves aside and reads: the notes and play's lists in the game folder's cache/ (the tour starts the game
     # itself: no LONGSHOT_SHADER_CACHE, which only longshot-builder's play sets), the shipped one beside the game (and a build
     # from before's loose ones, which the game's start moves into cache/)
-    draw, paths, layout = text("gpu/vk/vk_draw.cpp"), text("gpu/vk/vk_paths.h"), text("game/game_layout.c")
+    draw, paths, layout = text("gpu/vk/vk_draw.cpp"), text("gpu/vk/vk_paths.h"), text("game/crates/longshot-game/src/layout.rs")
     if 'return strstr(name, "_shipped") ? game_folder_path() + name : cache_path(name);' not in draw or \
             'std::string pipe_notes_path() { return cache_path("longshot_pipelines.bin"); }' not in draw or \
             'return shared.empty() ? game_sub_path("cache", name) : shared + name;' not in paths:
@@ -167,7 +178,7 @@ def source(tour, a):
     if "for (const uint64_t key : computes_read())" not in draw:
         fail("the state list no longer takes the earlier play's compute programs in (vk_draw.cpp): longshot_computes.bin need not go aside")
     for name in ("longshot_pipelines.bin", "longshot_pipeline_states.bin", "longshot_pipeline_states_v1.bin", "longshot_computes.bin"):
-        if '"%s"' % name not in layout.split("to_cache[] = {", 1)[1].split("};", 1)[0] or "cache/" + name not in tour.STATE_FILES \
+        if '"%s"' % name not in layout.split("const TO_CACHE: &[&str] = &[", 1)[1].split("];", 1)[0] or "cache/" + name not in tour.STATE_FILES \
                 or name not in tour.STATE_FILES:
             fail("%s: not put aside in cache/ and beside the game, or the game no longer moves it into cache/" % name)
     if "longshot_pipeline_states_shipped.bin" not in tour.STATE_FILES or len({tour.aside_name(n) for n in tour.STATE_FILES}) != \

@@ -21,6 +21,7 @@ knows and ignores a field it does not know; a change an older reader would misre
 | `log` | `text` | A line of the build's log ("details"). |
 | `warning` | `code`, `text` | Something the player may want to know or fix, that does not stop the build. |
 | `check` | `ok`, `build` (main's build id, short), `text` | `longshot-build check`'s answer. |
+| `stamps` | `stamps`: `{"compiler": ..., "translator": ...}` (the SHA-256 of tools.lock's compiler, sysroot and `cpm` lines; the shader translator's stamp, the renderer's `LONGSHOT_SHADER_STAMP`) | `longshot-build stamps`'s answer: what a launcher keys a game folder's shader caches by (two builders with the same two keep each other's). A build writes both into `longshot_version.txt` (`compiler_stamp=`, `translator_stamp=`). |
 | `shared` | `zip` (its path), `pipelines` (how many it holds), `issue` (the issue's link to attach it to), `template` (the filled text to paste there) | `longshot-build share`'s answer: the pipeline list zipped. |
 | `error` | `code`, `text` | The build stopped. The last event of a failed run. |
 | `done` | `folder`, `seconds`, `compile_seconds`, `previous_seconds` (the last build's in this work folder, or `null`) | The build is done. The last event of a build that worked. |

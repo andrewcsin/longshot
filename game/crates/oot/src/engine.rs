@@ -1,1 +1,279 @@
-//! The engine's own callbacks of `game/sites.def`, installed at start: the core's, in Rust or the host's C.
+//! The engine's own callbacks at the game's hook sites, installed at start: every `HOS_SITE_ENGINE` line of
+//! `game/sites.def` that belongs to the core (this was `host/oot_sites.c`).
+//!
+//! Each callback lives beside its feature (the high-fps fixes in [`crate::fixes::high_fps`], the barriers in
+//! [`crate::fixes::barrier`], the opening skip in [`crate::session`] ...); this module only lists them, and holds the
+//! few that sit over a host feature (the mouse look, the button prompts, the zstd decodes, the camera centering, the
+//! upscalers' jitter): those read their site's registers here and hand them to the host's C through `host-sys`.
+//!
+//! Outcome sites (`HOS_SITE_OUTCOME`: a branch, allow, jump, replace or can-return site on a worker thread) can only be
+//! set here, at start: nothing is set there at run time. The system mods' features on outcome sites (Voice
+//! language's `options.voiceWritten`) are installed here too, and read a published value the API sets
+//! ([`crate::sysmods`]), so a mod never owns the site. The system mods' other sites (Field of view, text speed,
+//! Damage taken, sprint, widescreen, Skip title, shadows) are not installed here: each mod handles its own through
+//! the API.
+
+use game_sites::{Handler, SiteCx, SiteId, chain};
+use guest::GuestCtx;
+
+use crate::layout::engine as layout;
+
+/// One engine callback: its site's name and what runs there.
+#[derive(Debug, Clone)]
+pub struct EngineCallback {
+    /// The site, by its name in `game/sites.def`.
+    pub site: &'static str,
+    /// What runs there.
+    pub handler: Handler,
+}
+
+const fn rust(site: &'static str, f: game_sites::SiteFn) -> EngineCallback {
+    EngineCallback { site, handler: Handler::Fn(f) }
+}
+
+/// Installs every core engine callback whose site this build has (a site of another build's tables is skipped: the
+/// lift places only this build's). Called once at start, before the game's first frame.
+pub fn install() {
+    for cb in callbacks() {
+        if let Some(site) = SiteId::by_name(cb.site) {
+            chain::install_engine(site, cb.handler);
+        }
+    }
+}
+
+/// The core's engine callbacks: the host's features first, then the game's features by module.
+#[must_use]
+pub fn callbacks() -> Vec<EngineCallback> {
+    let mut v = vec![
+        // ---- the host's features on sites (this module) ----
+        rust("camera.update", on_camera_update),
+        rust("text.boxDraw", on_text_box_draw),
+        rust("text.boxLayout", on_text_box_layout),
+        rust("font.glyphRender", on_font_glyph_render),
+        EngineCallback { site: "zstd.stream", handler: Handler::C(host_sys::sites::zstd_stream()) },
+        EngineCallback { site: "zstd.frames", handler: Handler::C(host_sys::sites::zstd_frames()) },
+        rust("camera.followYaw", on_camera_follow_yaw),
+        rust("jitter.viewRows", on_jitter_view_rows),
+        rust("jitter.viewRowX", on_jitter_view_row_x),
+        rust("jitter.viewRowY", on_jitter_view_row_y),
+    ];
+    v.extend(features());
+    v
+}
+
+/// The callbacks that live beside the game's features, from each feature's module.
+fn features() -> Vec<EngineCallback> {
+    use crate::{debug, session, sysmods, video};
+    let mut v: Vec<EngineCallback> = vec![
+        // ---- the opening skip, the save trace (crate::session) ----
+        rust("opening.request", session::on_opening_request),
+        rust("opening.timeline", session::on_opening_timeline),
+        rust("opening.skipQuery", session::on_opening_skip_query),
+        rust("save.request", session::on_save_request),
+        // ---- the camera's turn speed, the movie frames, whole frames, the ocarina's wait, loops (crate::video) ----
+        rust("camera.yawSpeed", video::on_camera_yaw_speed),
+        rust("camera.pitchSpeed", video::on_camera_pitch_speed),
+        rust("camera.yawSpeedLevel2", video::on_camera_yaw_speed_level2),
+        rust("camera.pitchSpeedLevel2", video::on_camera_pitch_speed_level2),
+        rust("movie.frameCount", video::on_movie_frame_count),
+        rust("frame.wholePickup", video::on_frame_whole_pickup),
+        rust("frame.wholeWater", video::on_frame_whole_water),
+        rust("frame.wholeTimeOfDay", video::on_frame_whole_time_of_day),
+        rust("frame.wholeScarecrowPlay", video::on_frame_whole_scarecrow_play),
+        rust("frame.wholeScarecrowRecord", video::on_frame_whole_scarecrow_record),
+        rust("frame.wholeScarecrowLast", video::on_frame_whole_scarecrow_last),
+        rust("frame.wholeFloorWeb", video::on_frame_whole_floor_web),
+        rust("ocarina.waitStart", video::on_ocarina_wait_start),
+        rust("ocarina.waitTick", video::on_ocarina_wait_tick),
+        rust("ocarina.waitMode", video::on_ocarina_wait_mode),
+        rust("ocarina.waitContext", video::on_ocarina_wait_context),
+        rust("ocarina.waitOwner", video::on_ocarina_wait_owner),
+        rust("ocarina.waitDone", video::on_ocarina_wait_done),
+        rust("ocarina.waitReset", video::on_ocarina_wait_reset),
+        rust("anim.loopStep", video::on_anim_loop_step),
+        rust("anim.loopStepOther", video::on_anim_loop_step_other),
+        rust("anim.loopPose", video::on_anim_loop_pose),
+        // ---- Link's update, flight, the free camera, Movement speed (crate::debug) ----
+        rust("player.update", debug::on_player_update),
+        rust("player.pose", debug::on_player_pose),
+        rust("player.flightRotation", debug::on_player_flight_rotation),
+        rust("camera.view", debug::on_camera_view),
+        rust("player.speedMove", debug::on_player_speed_move),
+        rust("player.speedMoveOther", debug::on_player_speed_move_other),
+        rust("player.speedSet", debug::on_player_speed_set),
+        rust("player.speedSetComponent", debug::on_player_speed_set_component),
+        // ---- the system mods' outcome sites, over their published knobs (crate::sysmods) ----
+        rust("options.voiceWritten", sysmods::voice::on_options_voice_written),
+        // ---- the renderer's features on sites: the host's C ----
+        EngineCallback { site: "render.sceneFormat", handler: Handler::C(host_sys::sites::scene_format()) },
+        EngineCallback { site: "dynres.fixedPath", handler: Handler::C(host_sys::sites::dynres_fixed_path()) },
+        EngineCallback { site: "dynres.dynamicFrame", handler: Handler::C(host_sys::sites::dynres_dynamic_frame()) },
+        EngineCallback { site: "dynres.fixedScale", handler: Handler::C(host_sys::sites::dynres_fixed_scale()) },
+        EngineCallback { site: "render.fixedScaleApply", handler: Handler::C(host_sys::sites::fixed_scale_apply()) },
+        EngineCallback { site: "render.fixedScaleFlags", handler: Handler::C(host_sys::sites::fixed_scale_flags()) },
+    ];
+    // ---- the core fixes and the menus' mouse: each module's own list ----
+    for list in [
+        crate::fixes::high_fps::ENGINE_CALLBACKS,
+        crate::fixes::barrier::ENGINE_CALLBACKS,
+        crate::fixes::heap_retry::ENGINE_CALLBACKS,
+        crate::fixes::tex_compact::ENGINE_CALLBACKS,
+        crate::fixes::ocb_hold::ENGINE_CALLBACKS,
+        crate::menus::ENGINE_CALLBACKS,
+    ] {
+        v.extend(list.iter().map(|&(site, f)| rust(site, f)));
+    }
+    v
+}
+
+// ---- the host's features ----
+
+/// `camera.update` (entry): the player camera, before its update reads anything, to the native mouse look.
+fn on_camera_update(cx: &mut SiteCx<'_, '_>) -> i32 {
+    host_sys::features::mouse_camera(cx.guest().x(layout::MOUSE_CAMERA_REG));
+    0
+}
+
+/// `text.boxDraw` (entry): the text box, before the game draws it, to the button prompts (changed while the game
+/// runs).
+fn on_text_box_draw(cx: &mut SiteCx<'_, '_>) -> i32 {
+    host_sys::features::prompts_text_draw(cx.guest().x(layout::PROMPTS_BOX_REG));
+    0
+}
+
+/// `text.boxLayout` (entry): the text box, before its layout looks at its status.
+fn on_text_box_layout(cx: &mut SiteCx<'_, '_>) -> i32 {
+    host_sys::features::prompts_text_layout(cx.guest().x(layout::PROMPTS_BOX_REG));
+    0
+}
+
+/// `font.glyphRender` (entry): FreeType's glyph slot, before `ft_smooth_render` reads it.
+fn on_font_glyph_render(cx: &mut SiteCx<'_, '_>) -> i32 {
+    host_sys::features::prompts_glyph(cx.guest().x(layout::PROMPTS_GLYPH_REG));
+    0
+}
+
+/// `camera.followYaw` (a jump before the movement path's first instruction, to the other yaw paths' join): with
+/// Disable camera centering on, x25 is its parameter base again, as the skipped path leaves it, and the path is
+/// skipped. An outcome site: the Controls row is the host's, read here.
+fn on_camera_follow_yaw(cx: &mut SiteCx<'_, '_>) -> i32 {
+    let disabled = host_sys::options::renderer(DISABLE_CAMERA_CENTERING, 0) != 0;
+    follow_yaw(cx.guest(), disabled)
+}
+
+/// The Controls tab's Disable camera centering: the renderer's option 45 (`hos_disable_camera_centering`, mouse_native.c).
+const DISABLE_CAMERA_CENTERING: i32 = 45;
+
+fn follow_yaw(g: &mut GuestCtx<'_>, disabled: bool) -> i32 {
+    if !disabled {
+        return 0;
+    }
+    let base = g.x(layout::FOLLOW_YAW_FROM_REG);
+    g.set_x(layout::FOLLOW_YAW_BASE_REG, base);
+    1
+}
+
+/// The upscalers' camera jitter added to the third lane (bytes 8 to 11) of the registers holding the projection's
+/// rows 0 (x) and 1 (y); a row not loaded at the site is `None`. The view is x28, its projection at +0x1a8.
+fn jitter_rows(g: &mut GuestCtx<'_>, rows: (Option<usize>, Option<usize>)) {
+    let projection = g.x(layout::JITTER_VIEW_REG).wrapping_add(layout::JITTER_PROJECTION);
+    let Some(j) = host_sys::features::jitter_clip(projection) else { return };
+    add_jitter(g, rows, j);
+}
+
+fn add_jitter(g: &mut GuestCtx<'_>, rows: (Option<usize>, Option<usize>), j: [f32; 2]) {
+    for (row, add) in [(rows.0, j[0]), (rows.1, j[1])] {
+        let Some(n) = row else { continue };
+        let [lo, hi] = g.vreg(n);
+        // (the third lane is the low 32 bits of the register's upper half; the fourth lane is kept)
+        let lane = f32::from_bits(hi as u32) + add;
+        let hi = (hi & 0xffff_ffff_0000_0000) | u64::from(lane.to_bits());
+        g.set_vreg(n, [lo, hi]);
+    }
+}
+
+/// `jitter.viewRows` (after `ldp q21, q22`: rows 0 and 1 are in q19 and q20).
+fn on_jitter_view_rows(cx: &mut SiteCx<'_, '_>) -> i32 {
+    jitter_rows(cx.guest(), layout::JITTER_ROWS);
+    0
+}
+
+/// `jitter.viewRowX` (after `ldr q26`: row 0).
+fn on_jitter_view_row_x(cx: &mut SiteCx<'_, '_>) -> i32 {
+    jitter_rows(cx.guest(), layout::JITTER_ROW_X);
+    0
+}
+
+/// `jitter.viewRowY` (after `ldr q6`: row 1).
+fn on_jitter_view_row_y(cx: &mut SiteCx<'_, '_>) -> i32 {
+    jitter_rows(cx.guest(), layout::JITTER_ROW_Y);
+    0
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn every_callback_names_a_site_of_the_def_once() {
+        let mut seen = std::collections::HashSet::new();
+        for cb in callbacks() {
+            assert!(SiteId::by_name(cb.site).is_some(), "{} is not in game/sites.def", cb.site);
+            assert!(seen.insert(cb.site), "{} is installed twice", cb.site);
+        }
+    }
+
+    #[test]
+    fn the_follow_yaw_skip_keeps_the_base() {
+        let mut raw = guest::Ctx::zeroed();
+        raw.x[26] = 0x8000_1000;
+        let mut g = GuestCtx::new(&mut raw);
+        assert_eq!(follow_yaw(&mut g, false), 0);
+        assert_eq!(g.x(25), 0, "off: untouched");
+        assert_eq!(follow_yaw(&mut g, true), 1);
+        assert_eq!(g.x(25), 0x8000_1000);
+    }
+
+    #[test]
+    fn the_jitter_goes_to_the_third_lane_only() {
+        let mut raw = guest::Ctx::zeroed();
+        raw.vreg[19] = [0x1111_2222_3333_4444, (0xaaaa_bbbb_u64 << 32) | u64::from(1.0f32.to_bits())];
+        raw.vreg[20] = [7, u64::from(2.0f32.to_bits())];
+        let mut g = GuestCtx::new(&mut raw);
+        add_jitter(&mut g, layout::JITTER_ROWS, [0.25, -0.5]);
+        assert_eq!(raw.vreg[19][0], 0x1111_2222_3333_4444, "lanes 0 and 1 kept");
+        assert_eq!(raw.vreg[19][1] >> 32, 0xaaaa_bbbb, "lane 3 kept");
+        assert_eq!(f32::from_bits(raw.vreg[19][1] as u32), 1.25);
+        assert_eq!(f32::from_bits(raw.vreg[20][1] as u32), 1.5);
+    }
+}
+
+#[cfg(test)]
+mod coverage {
+    use super::*;
+
+    /// Every engine site of `game/sites.def` the core does not install is a system mod's: listed here so a new
+    /// engine line is placed on purpose.
+    const SYSTEM_MODS: &[&str] = &[
+        "text.letterStep",
+        "menu.buttonWait",
+        "menu.buttonWaitNoDecideAnim",
+        "player.lifeHit",
+        "player.lifeWrite",
+        "camera.lens",
+        "shadow.cascadeSize",
+        "shadow.fitBasis",
+        "shadow.fitBox",
+        "sprint.link",
+        "sprint.stance",
+    ];
+
+    #[test]
+    fn every_outcome_site_has_its_engine_callback() {
+        let installed: Vec<&str> = callbacks().iter().map(|c| c.site).collect();
+        for site in SiteId::all().filter(|s| s.is_outcome()) {
+            assert!(installed.contains(&site.name()), "the outcome site {} has no engine callback", site.name());
+            assert!(!SYSTEM_MODS.contains(&site.name()), "a system mod cannot own the outcome site {}", site.name());
+        }
+    }
+}

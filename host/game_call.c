@@ -66,9 +66,16 @@ int game_run(Ctx *c, uint64_t fn) {
     return 1;
 }
 
-/* (a stand-in until the lift writes the build's table of named locations: none, so every location is 0 and what needs
-   one is off) */
+/* (game_host.h) the build's named locations: none until the lift writes the build's table of them, so every location
+   is 0 and what needs one is off. Weak: the lift's table, when it has one, is the definition that counts */
 __attribute__((weak)) const char *const *hos_locations_resolved(const uint64_t **at) {
     if (at) *at = NULL;
     return NULL;
 }
+
+/* (game_host.h) the replace sites' callee, the thread-local the lifted code's hooks store before the site's callback
+   (game/sites.h: defined with the sites' runtime), read and put back for the game's Rust, which cannot name a C
+   thread-local: a handler chain keeps the site's own and puts it back before each handler */
+extern _Thread_local uint64_t hos_site_callee;
+uint64_t hos_site_callee_get(void) { return hos_site_callee; }
+void hos_site_callee_set(uint64_t callee) { hos_site_callee = callee; }

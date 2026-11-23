@@ -161,7 +161,20 @@ static void vcore_case(void) {
          "also an escaped thread's, until its back");
 }
 
+/* (game_call.c's hos_site_callee_get and _set, for the game's Rust: the thread-local the lifted code's replace-site hooks
+   store, which the sites' runtime defines; here, the test's) */
+_Thread_local uint64_t hos_site_callee;
+uint64_t hos_site_callee_get(void);
+void hos_site_callee_set(uint64_t callee);
+static void callee_case(void) {
+    hos_site_callee = 0x80001234;
+    CHECK(hos_site_callee_get() == 0x80001234);   /* (what a hook stored) */
+    hos_site_callee_set(0x80005678);
+    CHECK(hos_site_callee == 0x80005678);          /* (put back by a chain) */
+}
+
 int main(void) {
+    callee_case();
     call_case();
     poll_case();
     refusal_case();

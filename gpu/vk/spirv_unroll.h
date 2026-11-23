@@ -1108,7 +1108,8 @@ inline bool dce(Module& m) {
                 const uint32_t r = fvars.count(dst) ? dst : (ptr_root.count(dst) ? ptr_root[dst] : 0);
                 if (r && dead_fvars.count(r)) { changed = true; continue; }
             }
-            if (op == kConstantComposite && in.size() >= 4 && !used.count(in[2])) {
+            // (a decorated one stays: BuiltIn WorkgroupSize is read by no instruction, and sets the local size)
+            if (op == kConstantComposite && in.size() >= 4 && !used.count(in[2]) && !ti.decorated.count(in[2])) {
                 removed_ids.insert(in[2]);
                 changed = true; continue;
             }
@@ -1363,8 +1364,10 @@ inline bool unroll_one(Module& m, std::unordered_set<uint64_t>& refused, uint32_
         std::unordered_set<uint32_t> phi_ids;
         for (const auto& p : phis) phi_ids.insert(p.id);
         bool ok = true;
+        // (a phi fed by the counter's step or by the loop's own test: neither is cloned, so a copy would name an id that
+        // no instruction defines any more)
         for (const auto& p : phis)
-            if (p.id != iv.id && (p.back == iv.back || p.init == iv.back)) ok = false;
+            if (p.id != iv.id && (p.back == iv.back || p.init == iv.back || p.back == test)) ok = false;
         for (size_t k = hi; k < mi && ok; k++) {
             uint32_t r = 0;
             ok = for_each_id(I[k], [&](uint32_t& id, bool res) { if (res) r = id; });
@@ -1518,8 +1521,26 @@ inline bool unroll_one(Module& m, std::unordered_set<uint64_t>& refused, uint32_
         std::vector<uint32_t> entries((size_t)trips), conts((size_t)trips);
         std::vector<std::vector<Ins>> copies((size_t)trips);
         std::unordered_map<uint32_t, uint32_t> prev_ren;
+        // (every result's type, for the access-chain bounds checks below)
+        std::unordered_map<uint32_t, uint32_t> id_ty = ti.id_type;
+        for (const Ins& in : I) {
+            const char* kspec = spirv_operands::of(in[0] & 0xffff);
+            if (kspec && kspec[0] == 'T' && kspec[1] == 'R' && in.size() >= 3) id_ty[in[2]] = in[1];
+        }
+        // A refusal after constants were made for this loop: their ids go back and ti forgets them, or a later loop asking
+        // for the same constant would be handed an id that no instruction defines
+        const auto refuse_made = [&] {
+            for (const Ins& c : new_consts) {
+                ti.const32.erase(c[2]);
+                ti.id_type.erase(c[2]);
+                ti.const32_by_key.erase(((uint64_t)c[1] << 32) | c[3]);
+            }
+            m.header[3] = saved_bound;
+            refused.insert(key);
+        };
 
-        for (int64_t it = 0; it < trips; it++) {
+        bool body_ac_ok = true;
+        for (int64_t it = 0; it < trips && body_ac_ok; it++) {
             std::unordered_map<uint32_t, uint32_t> ren;
             for (uint32_t id : made_order) {
                 if (id != H && id != test && id != iv.back && !phi_ids.count(id) && !skip_labels.count(id))
@@ -1548,10 +1569,16 @@ inline bool unroll_one(Module& m, std::unordered_set<uint64_t>& refused, uint32_
                 for_each_id(c, [&](uint32_t& id, bool) {
                     if (auto r = ren.find(id); r != ren.end()) id = r->second;
                 });
+                // (the counter, or a phi's start, is a constant in this copy: as an index it must be in bounds even in a
+                // branch this iteration never takes, `if (i < 2) x = arr[i];` over a 4-trip loop, or the module is invalid)
+                if ((c[0] & 0xffff) == kAccessChain)
+                    for (size_t j = 4; j < c.size() && body_ac_ok; j++)
+                        if (c[j] != I[k][j] && !detail::safe_access_chain_const(I[k], j, c[j], ti, id_ty)) body_ac_ok = false;
                 copies[(size_t)it].push_back(std::move(c));
             }
             prev_ren = std::move(ren);
         }
+        if (!body_ac_ok) { refuse_made(); continue; }
 
         std::unordered_map<uint32_t, uint32_t> exit_alias;
         for (const auto& p : phis) {
@@ -1564,11 +1591,6 @@ inline bool unroll_one(Module& m, std::unordered_set<uint64_t>& refused, uint32_
         }
         // Refuse if a live-out phi would substitute a negative or out-of-bounds constant into an outside OpAccessChain
         if (!exit_alias.empty()) {
-            std::unordered_map<uint32_t, uint32_t> id_ty = ti.id_type;
-            for (const Ins& in : I) {
-                const char* kspec = spirv_operands::of(in[0] & 0xffff);
-                if (kspec && kspec[0] == 'T' && kspec[1] == 'R' && in.size() >= 3) id_ty[in[2]] = in[1];
-            }
             bool exit_ac_ok = true;
             for (size_t k = 0; k < I.size() && exit_ac_ok; k++) {
                 if (k >= hi && k < mi) continue;
@@ -1583,11 +1605,7 @@ inline bool unroll_one(Module& m, std::unordered_set<uint64_t>& refused, uint32_
                     }
                 }
             }
-            if (!exit_ac_ok) {
-                m.header[3] = saved_bound;
-                refused.insert(key);
-                continue;
-            }
+            if (!exit_ac_ok) { refuse_made(); continue; }
         }
 
         out.push_back(I[hi]);

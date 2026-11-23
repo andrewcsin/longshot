@@ -479,6 +479,123 @@ pub mod locations {
     }
 }
 
+/// The host's own features that sit on the game's sites: the game side's callbacks read the site's registers and hand
+/// them over.
+pub mod features {
+    /// The native mouse look, given the player camera before its update.
+    pub fn mouse_camera(cam: u64) {
+        #[cfg(not(feature = "fake"))]
+        // SAFETY: a value call; the host reads the camera through its own checked guest reads.
+        unsafe {
+            crate::ffi::hos_mouse_camera(cam);
+        }
+        #[cfg(feature = "fake")]
+        let _ = cam;
+    }
+
+    /// The button prompts, given a text box before the game draws it.
+    pub fn prompts_text_draw(text_box: u64) {
+        #[cfg(not(feature = "fake"))]
+        // SAFETY: a value call, as in mouse_camera.
+        unsafe {
+            crate::ffi::hos_prompts_text_draw(text_box);
+        }
+        #[cfg(feature = "fake")]
+        let _ = text_box;
+    }
+
+    /// The button prompts, given a text box before its layout reads its status.
+    pub fn prompts_text_layout(text_box: u64) {
+        #[cfg(not(feature = "fake"))]
+        // SAFETY: a value call, as in mouse_camera.
+        unsafe {
+            crate::ffi::hos_prompts_text_layout(text_box);
+        }
+        #[cfg(feature = "fake")]
+        let _ = text_box;
+    }
+
+    /// The button prompts, given FreeType's glyph slot before it is rendered.
+    pub fn prompts_glyph(slot: u64) {
+        #[cfg(not(feature = "fake"))]
+        // SAFETY: a value call, as in mouse_camera.
+        unsafe {
+            crate::ffi::hos_prompts_glyph(slot);
+        }
+        #[cfg(feature = "fake")]
+        let _ = slot;
+    }
+
+    /// The temporal upscalers' camera jitter for the projection at guest address `projection` this frame, in clip
+    /// space; `None` when none is added.
+    #[must_use]
+    pub fn jitter_clip(projection: u64) -> Option<[f32; 2]> {
+        #[cfg(not(feature = "fake"))]
+        {
+            let mut out = [0f32; 2];
+            // SAFETY: out holds the two floats the host writes.
+            (unsafe { crate::ffi::hos_dlss_jitter_clip(projection, out.as_mut_ptr()) } != 0).then_some(out)
+        }
+        #[cfg(feature = "fake")]
+        {
+            let _ = projection;
+            None
+        }
+    }
+}
+
+/// The host's C callbacks for the game's sites (the renderer's and the zstd decodes' features), as function pointers for
+/// a site's `Handler::C`. Under the stand-in host each is a callback that does nothing (0), so tests link without the
+/// host.
+pub mod sites {
+    use core::ffi::c_int;
+
+    /// A C site callback of the host's.
+    pub type CSiteFn = unsafe extern "C" fn(*mut crate::Ctx) -> c_int;
+
+    /// The stand-in host's callback for every site: nothing done.
+    #[cfg(feature = "fake")]
+    unsafe extern "C" fn none(_: *mut crate::Ctx) -> c_int {
+        0
+    }
+
+    macro_rules! site_fns {
+        ($($(#[$m:meta])* $name:ident => $c:ident;)*) => {$(
+            $(#[$m])*
+            #[must_use]
+            pub fn $name() -> CSiteFn {
+                #[cfg(not(feature = "fake"))]
+                {
+                    crate::ffi::$c
+                }
+                #[cfg(feature = "fake")]
+                {
+                    none
+                }
+            }
+        )*};
+    }
+
+    site_fns! {
+        /// `zstd.stream`: the decode on the host's libzstd (host/hos_zstd.c).
+        zstd_stream => hos_zstd_stream;
+        /// `zstd.frames`: the whole-buffer decode (host/hos_zstd.c).
+        zstd_frames => hos_zstd_frames;
+        /// `render.sceneFormat`: the scene's format for Native HDR.
+        scene_format => hos_site_scene_format;
+        /// `dynres.fixedPath`: the fixed resolution path taken while the host holds it.
+        dynres_fixed_path => hos_site_dynres_fixed_path;
+        /// `dynres.dynamicFrame`: a dynamic path's frame counted.
+        dynres_dynamic_frame => hos_site_dynres_dynamic_frame;
+        /// `dynres.fixedScale`: the fixed path's scale.
+        dynres_fixed_scale => hos_site_dynres_fixed_scale;
+        /// `render.fixedScaleApply`: the recompute while the scale is not the chosen one.
+        fixed_scale_apply => hos_site_fixed_scale_apply;
+        /// `render.fixedScaleFlags`: the resolution object, the hardcoded scales' bits off.
+        fixed_scale_flags => hos_site_fixed_scale_flags;
+    }
+}
+
 /// The game's folders and switches.
 pub mod paths {
     use std::path::PathBuf;

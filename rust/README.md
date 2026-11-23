@@ -35,6 +35,7 @@ that need them in memory, flags are values, and the calling convention, tail cal
 | `crates/image-build` | The image (`image.bin`, `image.json`): the modules laid out where Eden loads them, patched, relocated and bound |
 | `crates/longshot-lift` | The command: `lift`, `discover`, `sites`, `profile`, `words`, `decode` |
 | `crates/build-compile` | The new builder's compile: every unit and its flags, keys by content (the compiler, the flags, the source, the headers its depfile lists), the object store, the scheduler under the memory gate, the links; it builds gen/ as below, the host with `-I gen/rt` (`cargo run -p build-compile --example plan -- --work <dir>` shows what it would compile) |
+| `crates/build-assets` | The finish's assets, from the romfs (the index or a folder, behind `Romfs`): the texts reworded for a PC, the button prompts (the icon font with every face's Kenney icons, the textures' layers and leader lines in ASTC and BC4, the ring and hint places), the shader list, the shipped pipeline lists, the window's icon and the exe's name; each output cached by exactly its inputs (`cargo run --release -p build-assets --example assets -- <step> ...` makes one) |
 | `crates/build-driver` | The driver: the stages in order with their caches, the work folder and the stores, the game folder's files (below, "longshot-build") |
 | `crates/longshot-build` | The command players' builders run (below) |
 | `rt/` | The runtime the lifted code and the host share (`a64.h`, `a64_rt.c`, `a64_fp.c`), written into gen/rt/ by the lift |

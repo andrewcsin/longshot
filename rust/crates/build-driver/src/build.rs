@@ -281,12 +281,16 @@ pub fn build(o: &BuildOptions, p: &Places, st: &Stages, r: &Reporter) -> Result<
 
     // ---- read
     r.stage(Stage::Read, "Reading your game files");
-    // TODO(title): on Windows, the game's own name (GameRead::title) as the exe's name resource,
-    // `<work>/longshot_game.res`, which the compile links beside Longshot's icon (no writer for it yet).
     let _read = st.game.read_exefs(&o.game, &p.work.exefs, &p.out, r)?;
     r.progress(0.3);
     let compile_opts = compile_options(p, &o.upscalers)?;
     let windows = compile_opts.settings.windows;
+    if windows {
+        // (the game's own name, as the read stage kept it, as the name Windows shows for the exe: the compile links
+        // `<work>/longshot_game.res` beside Longshot's icon; none, and the exe is named Longshot)
+        let (title, _) = game_files::title::kept(&p.out);
+        build_assets::title_res(&p.work.dir.join("longshot_game.res"), title.as_deref())?;
+    }
     let (lifted, compiled, romfs) = std::thread::scope(|s| -> Result<_> {
         let romfs = s.spawn(|| {
             let t = Instant::now();
@@ -383,10 +387,14 @@ pub fn build(o: &BuildOptions, p: &Places, st: &Stages, r: &Reporter) -> Result<
         }
         r.progress(0.3 + 0.15 * i as f64);
     };
-    optional(1, "the texts reworded for a PC", st.assets.texts(&p.out, r));
-    optional(2, "the other controllers' button prompts", st.assets.prompts(&p.out, r));
-    optional(3, "the shader list", st.assets.shader_list(&p.out, &p.work.dir, r));
-    optional(4, "the shipped pipeline lists", st.assets.pipelines(&p.root, &p.out, r));
+    let at = stages::AssetPlaces { out: &p.out, work: &p.work.dir, root: &p.root, jobs: p.jobs };
+    optional(1, "the texts reworded for a PC", st.assets.texts(&at, r));
+    optional(2, "the other controllers' button prompts", st.assets.prompts(&at, r));
+    optional(3, "the shader list", st.assets.shader_list(&at, r));
+    optional(4, "the shipped pipeline lists", st.assets.pipelines(&at, r));
+    if !windows {
+        optional(4, "the window's icon", st.assets.window_icon(&at, r));
+    }
     fsx::write_if_changed(&p.out.join("language.txt"), folder::language_text(language).as_bytes())?;
     if let Some(level) = o.compile_shaders {
         folder::write_compile_shaders(&p.out, level)?;

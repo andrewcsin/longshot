@@ -50,6 +50,11 @@ impl Folder {
         Ok(Folder { root: root.to_path_buf(), files })
     }
 
+    /// A romfs with no files (for the steps that read none).
+    pub fn empty() -> Folder {
+        Folder { root: PathBuf::new(), files: Vec::new() }
+    }
+
     fn path(&self, rel: &str) -> PathBuf {
         let mut p = self.root.clone();
         p.extend(rel.split('/'));

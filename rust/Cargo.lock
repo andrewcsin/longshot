@@ -75,6 +75,7 @@ dependencies = [
 name = "build-driver"
 version = "0.1.0"
 dependencies = [
+ "build-assets",
  "build-compile",
  "build-core",
  "game-files",

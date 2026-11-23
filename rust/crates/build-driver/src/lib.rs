@@ -2,7 +2,7 @@
 //!
 //! [`build::build`] runs the stages in order, each with its cache ([`build`]'s docs): the read stage
 //! ([`read::ReadStage`], over game-files and image-build), the lift (lift::whole), the compile (build_compile), the
-//! finish (the game folder's files, [`folder`]; the assets, a seam for now: [`stages::Assets`]) and the shader
+//! finish (the game folder's files, [`folder`]; the assets, [`assets`], over build-assets) and the shader
 //! preparation ([`shaders`]). Each stage is called through one seam ([`stages`]), so a test runs the driver with its
 //! own and a stage still being written is one change to bring in.
 //!
@@ -14,6 +14,7 @@
 //! Everything it says goes through build-core's [`build_core::report::Reporter`]: JSON Lines with `--json`, text for
 //! a person otherwise (docs/dev/reference/build-events.md).
 
+pub mod assets;
 pub mod build;
 pub mod folder;
 pub mod hle;

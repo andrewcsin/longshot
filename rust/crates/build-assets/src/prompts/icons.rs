@@ -27,7 +27,13 @@ impl Icons {
     /// (`kenney`). A pad input the face has no glyph for (in its cmap) has none.
     pub fn new(face: &str, game: &[u8], kenney: Option<&[u8]>) -> Result<Icons> {
         fn parse<'b>(b: &'b [u8], what: &str) -> Result<ttf_parser::Face<'b>> {
-            ttf_parser::Face::parse(b, 0).map_err(|e| Error::format(what, format!("not a font this reads ({e})")))
+            let f = ttf_parser::Face::parse(b, 0)
+                .map_err(|e| Error::format(what, format!("not a font this reads ({e})")))?;
+            // (an em of a few units makes a glyph thousands of pixels at the icons' scale)
+            if f.units_per_em() < 64 {
+                return Err(Error::format(what, format!("{} units an em: not a font this reads", f.units_per_em())));
+            }
+            Ok(f)
         }
         if face == "switch" {
             let f = parse(game, "the game's icon font")?;
@@ -80,6 +86,10 @@ impl Icons {
         // (whole pixels from the pen's origin, as a font renderer places the glyph)
         let (px0, py0) = ((x0 * scale).floor(), (-y1 * scale).floor());
         let (w, h) = (((x1 * scale).ceil() - px0) as usize + 1, ((-y0 * scale).ceil() - py0) as usize + 1);
+        // (a glyph of more than two ems is no icon: drawn, it would be a picture of any size)
+        if w > 8 * size || h > 8 * size {
+            return empty();
+        }
         let drawn = o.rasterize(scale, px0 / scale, -py0 / scale, w, h);
         let Some((bx0, by0, bx1, by1)) = drawn.bbox() else { return empty() };
         let g = drawn.crop(bx0 as i64, by0 as i64, bx1 as i64, by1 as i64);
@@ -102,4 +112,23 @@ impl Icons {
 /// How much of `m` is lit, 0 to 1 (the mean of its values over 255).
 pub fn coverage(m: &Image) -> f64 {
     m.data.iter().map(|&v| f64::from(v)).sum::<f64>() / 255.0 / m.data.len().max(1) as f64
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use ttf_parser::OutlineBuilder;
+
+    #[test]
+    fn a_glyph_far_past_its_em_draws_no_picture_of_its_size() {
+        let mut o = Outline::default();
+        o.move_to(0.0, 0.0);
+        o.line_to(1.0e9, 0.0);
+        o.line_to(1.0e9, 1.0e9);
+        o.close();
+        let icons = Icons { outlines: vec![Some(o)], upem: 1000.0 };
+        let started = std::time::Instant::now();
+        let m = icons.masks(0, 64);
+        assert!(m.icon.width == 64 && started.elapsed() < std::time::Duration::from_secs(5));
+    }
 }

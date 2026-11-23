@@ -27,6 +27,7 @@
    the size table's merge after valentderah/totk-pc-recomp runtime/mods.c and romfs.c (MIT, Copyright (c) 2026 Valiantsin
    Dzerakh; the notice is in restbl.h). */
 #include "hos.h"
+#include "romfs.h"
 #include "hos_paths.h"
 #include "mods_list.h"
 #include "options_path.h"
@@ -40,8 +41,9 @@
 
 uint8_t *hos_zs_read(const char *path, size_t *n, size_t limit);   /* zs.c */
 uint64_t hos_zs_content_size(const char *path);
+uint8_t *hos_zs_read_romfs(const char *rel, size_t *n, size_t limit);
+uint64_t hos_zs_romfs_content_size(const char *rel);
 int hos_zs_write(const char *path, const uint8_t *data, size_t n);
-extern const char *hos_romfs_dir;   /* nn_fs.c */
 
 typedef struct { char *key; char *host; char *rel; uint64_t size; int is_dir, logged, mod; } Entry;   /* key: romfs path, lower case, '/' */
 static Entry *table;
@@ -134,42 +136,15 @@ static int is_sizes(const char *key) {   /* (any version's: lower case) */
     return !strncmp(key, "system/resource/resourcesizetable.", 34) && n > 14 && !strcmp(key + n - 14, ".rsizetable.zs");
 }
 
-/* the game file a RomFS path names: 1 with its host path */
-static int game_file(const char *rel, char *out, size_t cap) {
-    if (!hos_romfs_dir) return 0;
-    snprintf(out, cap, "%s/%s", hos_romfs_dir, rel);
-    const DWORD at = GetFileAttributesA(out);
-    return at != INVALID_FILE_ATTRIBUTES && !(at & FILE_ATTRIBUTE_DIRECTORY);
+/* the game file a RomFS path names, its letters in any case (a mod may ship ui/... where the game has UI/...): 1 with
+   its spelling in the game's files (spelled) and its size (romfs.h) */
+static int game_file(const char *rel, char *spelled, size_t cap, uint64_t *size) {
+    return hos_romfs_case(rel, spelled, cap) && hos_romfs_stat(spelled, size) == 1;
 }
 
-/* a RomFS path in the game's own case: the size table's keys are CRC32s of the game's paths, and a mod may ship ui/... where
-   the game has UI/... (Windows finds the game's file either way). Each part's name as the game's folder has it; the path as it
-   is where the game has no such file, and where the file system tells the cases apart itself */
-static void game_case(const char *rel, char *out, size_t cap) {
-    snprintf(out, cap, "%s", rel);
-#ifdef _WIN32
-    if (!hos_romfs_dir) return;
-    char dir[MAX_PATH], pat[MAX_PATH];
-    snprintf(dir, sizeof dir, "%s", hos_romfs_dir);
-    for (size_t at = 0; out[at];) {
-        size_t end = at;
-        while (out[end] && out[end] != '/' && out[end] != '\\') end++;
-        const char sep = out[end];
-        out[end] = 0;
-        snprintf(pat, sizeof pat, "%s/%s", dir, out + at);
-        out[end] = sep;
-        WIN32_FIND_DATAA fd;
-        HANDLE f = FindFirstFileA(pat, &fd);
-        if (f == INVALID_HANDLE_VALUE) return;
-        FindClose(f);
-        if (strlen(fd.cFileName) == end - at) memcpy(out + at, fd.cFileName, end - at);
-        const size_t dn = strlen(dir);
-        snprintf(dir + dn, sizeof dir - dn, "/%s", fd.cFileName);
-        if (!sep) break;
-        at = end + 1;
-    }
-#endif
-}
+/* a RomFS path in the game's own case: the size table's keys are CRC32s of the game's paths. The path as it is where the
+   game has no such file */
+static void game_case(const char *rel, char *out, size_t cap) { hos_romfs_case(rel, out, cap); }
 
 /* a mod's romfs folder, recursively: rel is the path inside the RomFS so far ("" at its root) */
 static int index_romfs(const char *host_dir, const char *rel, int depth, int mod) {
@@ -212,7 +187,7 @@ static int index_romfs(const char *host_dir, const char *rel, int depth, int mod
             files += index_romfs(host, sub_rel, depth + 1, mod);
         } else {
             char game[MAX_PATH];
-            if (game_file(sub_rel, game, sizeof game)) mods[mod].replaced++;
+            if (game_file(sub_rel, game, sizeof game, NULL)) mods[mod].replaced++;
             else mods[mod].added++;
             files++;
         }
@@ -720,17 +695,15 @@ static int fit_sizes(void) {
     for (size_t i = 0; i < table_cap && !any; i++) any = table[i].key && !table[i].is_dir;
     if (!any) return 0;
     const int64_t t0 = hos_now_ns();
-    char path[MAX_PATH];
     size_t n = 0;
-    snprintf(path, sizeof path, "%s/%s", hos_romfs_dir, sizes_rel);
-    uint8_t *raw = hos_zs_read(path, &n, 64u << 20);
+    uint8_t *raw = hos_zs_read_romfs(sizes_rel, &n, 64u << 20);
     Restbl *base = raw ? restbl_parse(raw, n) : NULL;
     free(raw);
     /* (the game's own table; the button prompts' font entry raised in it as prompts.c raises it in the table it serves without
        mods (hos_prompts_font_entry, asked here, not through hos_prompts_romfs, as its first call chooses the controller's face,
        which is not known yet). Never a table the build made: another dump or game version may have made it, #1109) */
     Restbl *out = NULL;
-    if ((raw = hos_zs_read(path, &n, 64u << 20))) {
+    if ((raw = hos_zs_read_romfs(sizes_rel, &n, 64u << 20))) {
         out = restbl_parse(raw, n);
         free(raw);
     }
@@ -780,19 +753,15 @@ static int fit_sizes(void) {
         const int zs = ends_ci(e->rel, ".zs");
         const uint64_t now = zs ? hos_zs_content_size(host) : e->size;
         uint32_t entry, want;
-        if (game_file(e->rel, game, sizeof game)) {
+        uint64_t game_size = 0;
+        if (game_file(e->rel, game, sizeof game, &game_size)) {
             if (!restbl_get(base, key, &entry)) {   /* (the mod's path in another case than the game's, or no entry at all) */
                 char cased[MAX_PATH];
                 game_case(e->rel, cased, sizeof cased);
                 if (!strcmp(cased, e->rel) || !restbl_get(base, restbl_key(cased, key, sizeof key), &entry))
                     continue;   /* (the game sizes it without the table: streamed) */
             }
-            uint64_t was = 0;
-            if (zs) was = hos_zs_content_size(game);
-            else {
-                FILE *g = fopen(game, "rb");
-                if (g) fseek(g, 0, SEEK_END), was = (uint64_t)_ftelli64(g), fclose(g);
-            }
+            const uint64_t was = zs ? hos_zs_romfs_content_size(game) : game_size;
             want = restbl_grow(key, entry, was, now);
         } else {   /* (a file the game has not: an estimate, unless a mod's own table gives it) */
             uint32_t have;
@@ -823,23 +792,18 @@ static int fit_sizes(void) {
     return served;
 }
 
+/* (a folder entry: System/Resource/ResourceSizeTable.*.rsizetable.zs, its letters in any case; the first listed) */
+static void size_table_of(void *arg, const char *name, int is_dir, uint64_t size) {
+    (void)arg, (void)size;
+    if (is_dir || sizes_rel[0] || _strnicmp(name, "ResourceSizeTable.", 18) || !ends_ci(name, ".rsizetable.zs")) return;
+    snprintf(sizes_rel, sizeof sizes_rel, "System/Resource/%s", name);
+    snprintf(sizes_key, sizeof sizes_key, "%s", sizes_rel);
+    lower_slash(sizes_key);
+}
+
 /* the game's table: the one System/Resource/ResourceSizeTable.*.rsizetable.zs of the RomFS */
 static void find_sizes(void) {
-    if (!hos_romfs_dir) return;
-    char pat[MAX_PATH];
-    snprintf(pat, sizeof pat, "%s\\System\\Resource\\ResourceSizeTable.*", hos_romfs_dir);
-    WIN32_FIND_DATAA fd;
-    HANDLE f = FindFirstFileA(pat, &fd);
-    if (f == INVALID_HANDLE_VALUE) return;
-    do {
-        if (ends_ci(fd.cFileName, ".rsizetable.zs")) {
-            snprintf(sizes_rel, sizeof sizes_rel, "System/Resource/%s", fd.cFileName);
-            snprintf(sizes_key, sizeof sizes_key, "%s", sizes_rel);
-            lower_slash(sizes_key);
-            break;
-        }
-    } while (FindNextFileA(f, &fd));
-    FindClose(f);
+    hos_romfs_list("System/Resource", size_table_of, NULL);
 }
 
 static void mod_text(Mod *m);
@@ -949,8 +913,7 @@ int hos_mods_file(const char *rel, char *out, size_t cap) {
 
 /* nn_fs.c, listing a RomFS folder: fn(arg, name, is_dir, size) for each mod entry directly in it that the game's own
    folder (base_dir, a host path; may not exist) does not have. Returns how many. */
-int hos_mods_dir_extras(const char *rel, const char *base_dir, void (*fn)(void *, const char *, int, uint64_t),
-                        void *arg) {
+int hos_mods_dir_extras(const char *rel, int all, void (*fn)(void *, const char *, int, uint64_t), void *arg) {
     if (!table_n) return 0;
     char prefix[MAX_PATH];
     snprintf(prefix, sizeof prefix, "%s", rel);
@@ -967,9 +930,9 @@ int hos_mods_dir_extras(const char *rel, const char *base_dir, void (*fn)(void *
         if (!*name || strchr(name, '/')) continue;   /* (deeper) */
         const char *real = last_sep(e->host);   /* (the name as the mod spells it) */
         real = real ? real + 1 : e->host;
-        char base[MAX_PATH];
-        snprintf(base, sizeof base, "%s\\%s", base_dir, real);
-        if (GetFileAttributesA(base) != INVALID_FILE_ATTRIBUTES) continue;
+        char game[MAX_PATH], spelled[MAX_PATH];
+        snprintf(game, sizeof game, "%s/%s", rel, real);
+        if (!all && hos_romfs_case(game, spelled, sizeof spelled)) continue;   /* (the game's folder lists it already) */
         fn(arg, real, e->is_dir, e->size);
         n++;
     }

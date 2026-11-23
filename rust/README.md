@@ -31,6 +31,8 @@ that need them in memory, flags are values, and the calling convention, tail cal
 | `crates/passes` | Mid IR passes: page marks shared (`marks.rs`), the guest state's dead reads and writes removed and repeated pure ops shared (`simplify.rs`) |
 | `crates/llvm` | The LLVM IR writer, with the old lifter's ABI, the state synced with the context only where it must be (`sync.rs`) |
 | `crates/profile` | The guest profile (below) |
+| `crates/game-files` | The builder's read stage: the .nup (listed, verified, its exefs unpacked, its romfs indexed for the game to read in place: `longshot_romfs.idx`, format in `src/romfs.rs`, read by `host/romfs_index.c`), the code modules (LZ4 and ZBIC, `src/zstd.rs`), the dump's checks, the mods' ExeFS patches, the game's title, the disk |
+| `crates/image-build` | The image (`image.bin`, `image.json`): the modules laid out where Eden loads them, patched, relocated and bound |
 | `crates/longshot-lift` | The command: `lift`, `discover`, `sites`, `profile`, `words`, `decode` |
 | `crates/build-compile` | The new builder's compile: every unit and its flags, keys by content (the compiler, the flags, the source, the headers its depfile lists), the object store, the scheduler under the memory gate, the links (`cargo run -p build-compile --example plan -- --work <dir>` shows what it would compile) |
 | `rt/` | The runtime the lifted code and the host share (`a64.h`, `a64_rt.c`, `a64_fp.c`), written into gen/rt/ by the lift |

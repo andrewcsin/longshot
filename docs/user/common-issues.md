@@ -54,14 +54,13 @@ download is genuine.
 
 ### The build is very slow, or runs out of space
 
-1. **Expect about 7 minutes on a 12-core desktop for the first build, then a few minutes preparing shaders, and
+1. **Expect about 3 minutes on a 12-core desktop for the first build, then a few minutes preparing shaders, and
    longer on a slower PC.** Most of the time is compiling, which uses every CPU thread but one, so a 6-core PC can take
    twice as long or more (an estimate, not a measurement). An update that changes little takes seconds. A hard drive
    works, but builds are much slower than on an SSD.
-2. **Free about 10 GB** before the first build. The builder keeps its work (about 8 GB: the translated code and the
-   compiled files) in its cache folder, so the next update only rebuilds what changed: `~/.cache/longshot-build` on
-   Linux, `%LOCALAPPDATA%\Longshot\Build` on Windows. Deleting it is safe; the next build then takes as long as the
-   first.
+2. **Free about 5 GB** before the first build. The builder keeps its work (about 2 GB: the compiled files) in its
+   cache folder, so the next update only rebuilds what changed: `~/.cache/longshot-build` on Linux,
+   `%LOCALAPPDATA%\Longshot\Build` on Windows. Deleting it is safe; the next build then takes as long as the first.
 
 [Search build reports](https://longshot.magicbean.dev/progress/#problem-search?q=build)
 

@@ -14,7 +14,7 @@ These are in the launcher's build settings.
 - **Prepare shaders now:** off, the first start prepares them instead. A build whose preparation stopped ("the GPU driver
   stopped responding") leaves `longshot_prepare_skipped` in the game folder's `cache` folder, and the game then builds
   each shader when it is first drawn, with stutter, until you delete that file or build again.
-- **Build files:** the translated code and compiled files (about 8 GB) are kept, so an update rebuilds only what
+- **Build files:** the compiled files (about 2 GB) are kept, so an update rebuilds only what
   changed: a new version that changes little takes seconds to build. Compiled files no build used for two weeks are
   let go by themselves. The launcher keeps them in its own folder; its **Storage** page shows them and **Remove**
   deletes them. A build from the command line keeps them in `~/.cache/longshot-build` (Linux) or

@@ -236,8 +236,11 @@ folder: a **first build** of the game's 1,011 units took 7 minutes (421 s, the c
 the store, and a cold lift adds about 15 s at 6 jobs), and an **update with nothing changed** 2.2 s (read 0.8 s, lift
 0.1, compile 0.3, finish 0.9). A rebuild that compiled two changed units and linked took 10.3 s. The shader preparation comes after and is not in
 these times: about 5 minutes on an RTX 3090 with `most`. These were measured before the giant-function split and the
-compile caps (above), which cut the compile's CPU time by 16 %; a build at the default jobs (all CPU threads but one)
-has not been measured yet.
+compile caps (above), which cut the compile's CPU time by 16 %. At 23 jobs (the default here: all 24 threads but one),
+with the split, the caps and no unit texts kept, a first build with a cold lift took 180 s (lift 5 s, compile 164 s,
+finish 9 s), and its work folder holds 1.7 GB; an update with nothing changed 10 s, nearly all of it the finish's
+assets. With a guest profile and its never-run functions at `-O0` (`RX_COLD_OPT`), 124 s against 183 s with them at
+`-O1` (the compilers' time summed 1,858 s against 3,233 s; the executable 774 MB against 590 MB).
 
 These numbers are quoted in the player docs (`docs/user/`): change them together. How to measure them again:
 [developing](../developing.md#measure-the-build-time).

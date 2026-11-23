@@ -6,7 +6,7 @@ Longshot is built on your PC, from your own copy of the game, by the Longshot La
 ## 1. Check your PC
 
 Your copy of the game must be the supported version, and your PC needs a Vulkan 1.3 graphics card with 4 GB of video
-memory (12 GB and mesh shaders recommended), 16 GB of system memory (32 GB recommended) and about 10 GB free for the
+memory (12 GB and mesh shaders recommended), 16 GB of system memory (32 GB recommended) and about 5 GB free for the
 build. See the [system requirements](requirements.md).
 
 ## 2. Download the launcher
@@ -56,7 +56,7 @@ message with the [supported version](requirements.md).
 Choose where the game goes (`Games\Longshot` in your user folder on Windows, `~/Games/Longshot` on Linux, by
 default), its language and the options ([build options](advanced.md#build-options)). The launcher downloads this
 version's builder (one file, with everything it builds with inside), checks it against the release's signed
-checksums, and builds the game: about 7 minutes
+checksums, and builds the game: about 3 minutes
 on a 12-core desktop, then a few more to prepare the shaders, longer on a slower PC. Then press **Play**. The first start prepares the game's shaders, so it's
 slower than the next ones. The launcher can also add desktop and Start menu shortcuts (on Linux, an applications menu
 entry).

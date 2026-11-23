@@ -9,6 +9,7 @@
    Environment: HOS_TRACE=1 (log HLE calls), HOS_MEMORY_MB (memory the game is told it has),
                 HOS_NVN_CONTINUE=1 (go on past nvnBootstrapLoader). */
 #include "hos.h"
+#include "romfs_index.h"
 #ifdef TRACY_ENABLE
 #include "hos_tracy.h"
 #endif
@@ -2248,6 +2249,21 @@ static int game_main(int argc, char **argv) {
         fprintf(stderr, "usage: %s [image.bin] [--romfs <dir>] [--user <dir>] [--trace] [--prepare-shaders] [--compile-shaders all|most]\n",
                 argv[0]);
         return 2;
+    }
+    {   /* (longshot) The RomFS read in place from the player's .nup (romfs_index.h): the game folder has the index the
+           builder wrote beside image.bin, and no romfs folder. A .nup moved or replaced is said here, before the game starts */
+        static char index_path[MAX_PATH];
+        const char *slash = strrchr(image, SEP);
+        if (slash) snprintf(index_path, sizeof index_path, "%.*s" SEP_S "longshot_romfs.idx", (int)(slash - image), image);
+        else snprintf(index_path, sizeof index_path, "longshot_romfs.idx");
+        if (hos_romfs_dir && GetFileAttributesA(hos_romfs_dir) == INVALID_FILE_ATTRIBUTES &&
+            GetFileAttributesA(index_path) != INVALID_FILE_ATTRIBUTES) {
+            extern HosRomfsIndex *hos_romfs_index;   /* nn_fs.c */
+            char why[1536];
+            hos_romfs_index = hos_romfs_index_open(index_path, why, sizeof why);
+            if (!hos_romfs_index) hos_fatal(NULL, "%s", why);
+            hos_log("romfs: %u files read in place from %s", hos_romfs_index_count(hos_romfs_index), hos_romfs_index_nup(hos_romfs_index));
+        }
     }
     if (env_on("HOS_TRACE")) hos_trace = 1;
     if (env_on("HOS_HLE_STATS")) {

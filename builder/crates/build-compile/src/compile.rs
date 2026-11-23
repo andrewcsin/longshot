@@ -67,6 +67,9 @@ pub enum Made {
         text: String,
         /// Stopped by the system, not by an error in the source: worth a try alone.
         killed: bool,
+        /// The content key of the text it was given, when that was made now (a lifted unit's, from the lift's
+        /// session): a try again makes it again, and a text that comes out other than this one was changed by the PC.
+        made: Option<String>,
     },
 }
 
@@ -234,7 +237,7 @@ pub fn compile(u: &Unit, base: Option<&str>, keys: &Keys, ticket: Option<&Ticket
     if u.source.extension().is_some_and(|e| e == "c" || e == "cpp" || e == "h")
         && let Some(text) = zero_byte(&u.source)
     {
-        return Ok(Made::Failed { text, killed: false });
+        return Ok(Made::Failed { text, killed: false, made: None });
     }
     let made_text = match &keys.ir {
         Some(ir) if u.listed.is_some() && !u.source.is_file() => {
@@ -244,9 +247,10 @@ pub fn compile(u: &Unit, base: Option<&str>, keys: &Keys, ticket: Option<&Ticket
         _ => None,
     };
     let owned_base;
-    let base = match (&made_text, base) {
-        (Some(text), _) => {
-            owned_base = keys.base_of(u, &build_core::key::sha1_hex(text.as_bytes()));
+    let text_key = made_text.as_ref().map(|t| build_core::key::sha1_hex(t.as_bytes()));
+    let base = match (&text_key, base) {
+        (Some(text_key), _) => {
+            owned_base = keys.base_of(u, text_key);
             if let Some(k) = keys.find(&owned_base, false)
                 && take(u, &k, keys.store)?
             {
@@ -326,7 +330,7 @@ pub fn compile(u: &Unit, base: Option<&str>, keys: &Keys, ticket: Option<&Ticket
                 "\n(the compiler was stopped by the system, signal or status {sig}: out of memory?)"
             ));
         }
-        return Ok(Made::Failed { text, killed: killed.is_some() });
+        return Ok(Made::Failed { text, killed: killed.is_some(), made: text_key });
     }
     let headers = if changed_since(&u.source, started) {
         None

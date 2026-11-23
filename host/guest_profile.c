@@ -1,9 +1,11 @@
 /* (longshot) The guest profile's counters (lifter/crates/profile): an instrumented build of the new lifter's units
    (LONGSHOT_GUEST_PROFILE=gen, nx2/lift_plan.py) counts each block's entries and each conditional branch's taken edge
    in one array a unit, and registers it here when the game starts (lsp_register, from the unit's constructor).
-   HOS_GUEST_PROFILE=<path>: the counts that ran are written to <path> when the game closes, and while it runs, every
-   500 ms, if <path>.reset exists the counters are cleared, and if <path>.dump exists they are written (each file is
-   deleted when done), so a run can leave out the loading. The text, which `longshot-lift profile` reads with the
+   HOS_GUEST_PROFILE=<path>: the counts that ran are written to <path> every 10 s while the game runs and when it closes
+   (a run stopped from outside, as dev.py ab stops its games, keeps all but its last seconds), and every 500 ms, if
+   <path>.reset exists the counters are cleared, and if <path>.dump exists they are written (each file is deleted when
+   done), so a run can leave out the loading. A process whose counters are all 0 (one that runs no lifted code, such as
+   the shader preparation's) writes nothing, so it never replaces the game's counts. The text, which `longshot-lift profile` reads with the
    units' map: "unit <name>" lines, each followed by "<index> <count>" lines of its counters that are not 0.
    Without HOS_GUEST_PROFILE, or in a build that is not instrumented, this does nothing. */
 #include <stdint.h>
@@ -47,6 +49,15 @@ static void lsp_write(const char *path) {
         return;
     }
     uint64_t ran = 0;
+    for (LONG u = 0; u < lsp_units_now(); u++)
+        for (uint64_t i = 0; i < lsp_units[u].n && !ran; i++)
+            ran = lsp_units[u].counts[i] != 0;
+    if (!ran) {
+        fclose(f);
+        remove(tmp);
+        return;
+    }
+    ran = 0;
     for (LONG u = 0; u < lsp_units_now(); u++) {
         const struct lsp_unit *x = &lsp_units[u];
         fprintf(f, "unit %s\n", x->name);
@@ -87,10 +98,10 @@ static int lsp_take(const char *suffix) {
 
 static DWORD WINAPI lsp_thread(void *arg) {
     (void)arg;
-    for (;;) {
+    for (unsigned tick = 1;; tick++) {
         Sleep(500);
         if (lsp_take(".reset")) lsp_reset();
-        if (lsp_take(".dump")) lsp_write(lsp_path);
+        if (lsp_take(".dump") || tick % 20 == 0) lsp_write(lsp_path);
     }
     return 0;
 }

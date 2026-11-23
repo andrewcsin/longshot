@@ -496,6 +496,7 @@ pub fn build(o: &BuildOptions, p: &Places, st: &Stages, r: &Reporter) -> Result<
     let mut record = Record::new(&release, &o.game, &o.upscalers, o.user.as_deref());
     record.accepted = folder::Accepted::of(&o.licenses);
     record.write(&p.out)?;
+    folder::Accepted::note_here(&layout::cache_root(env), &p.out, &record.accepted);
     // (the store's own clean-up: objects no build used for two weeks, then the oldest past 8 GB)
     let store = build_compile::store::Store::open(&p.stores.compile());
     let (removed, freed) =
@@ -556,12 +557,21 @@ pub fn build(o: &BuildOptions, p: &Places, st: &Stages, r: &Reporter) -> Result<
 }
 
 /// The options of an update of game folder `out`: its record's game, upscalers and user folder.
+/// The licenses are the ones accepted on this PC for this folder ([`folder::Accepted::here`]): a record copied from
+/// elsewhere, or written by hand, accepts none.
 pub fn update_options(out: &Path) -> Result<BuildOptions> {
+    update_options_in(out, &layout::cache_root(env))
+}
+
+/// [`update_options`] with the per-user cache given (the tests).
+pub fn update_options_in(out: &Path, cache: &Path) -> Result<BuildOptions> {
     let rec = Record::read(out)?;
     let mut o = BuildOptions::new(rec.game, out);
     o.upscalers = rec.upscalers;
     o.user = rec.user;
-    o.licenses = folder::Accepted::current(&rec.accepted);
+    let here = folder::Accepted::here(cache, out);
+    let both: Vec<folder::Accepted> = rec.accepted.into_iter().filter(|a| here.contains(a)).collect();
+    o.licenses = folder::Accepted::current(&both);
     o.update = true;
     Ok(o)
 }

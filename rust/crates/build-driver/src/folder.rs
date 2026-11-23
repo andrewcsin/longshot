@@ -473,6 +473,24 @@ impl Accepted {
     pub fn of(vendors: &[crate::runtimes::Vendor]) -> Vec<Accepted> {
         vendors.iter().map(|&vendor| Accepted { vendor, pin: vendor.pin().to_string() }).collect()
     }
+
+    /// The note on this PC of what the player accepted for game folder `out`: `<cache>/licenses/<its work folder's
+    /// name>.json`, in the per-user cache, not in the game folder (whose record anyone who can write the folder, or
+    /// copy one, can change).
+    fn note(cache: &Path, out: &Path) -> PathBuf {
+        let id = crate::layout::default_work(cache, out);
+        cache.join("licenses").join(format!("{}.json", id.file_name().unwrap_or_default().to_string_lossy()))
+    }
+
+    /// What was accepted on this PC for `out` (none: no note).
+    pub fn here(cache: &Path, out: &Path) -> Vec<Accepted> {
+        std::fs::read(Self::note(cache, out)).ok().and_then(|b| serde_json::from_slice(&b).ok()).unwrap_or_default()
+    }
+
+    /// `accepted` noted on this PC for `out` (a build that cannot write it says nothing: the next update asks again).
+    pub fn note_here(cache: &Path, out: &Path, accepted: &[Accepted]) {
+        let _ = serde_json::to_vec(accepted).map(|b| fsx::write_atomic(&Self::note(cache, out), &b));
+    }
 }
 
 impl Record {
@@ -659,6 +677,26 @@ mod tests {
         let right = [(out.join("x.dll"), sha256_file(&src.join("x.dll")).unwrap())];
         let right: Vec<(PathBuf, &str)> = right.iter().map(|(p, h)| (p.clone(), h.as_str())).collect();
         assert_eq!(install(&out, &files, &right, &[]).unwrap().copied, 1);
+        std::fs::remove_dir_all(&d).unwrap();
+    }
+
+    #[test]
+    fn a_license_is_the_player_s_on_this_pc_not_the_record_s() {
+        let d = scratch("licenses-here");
+        let (cache, out) = (d.join("cache"), d.join("Longshot"));
+        std::fs::create_dir_all(&out).unwrap();
+        let mut r = Record::new("v1", &GameSource::Nup("/g/x.nup".into()), &[], None);
+        r.accepted = Accepted::of(&[crate::runtimes::Vendor::Nvidia]);
+        r.write(&out).unwrap();
+        // (a record that says so, written by hand or copied in: no license accepted)
+        assert!(crate::build::update_options_in(&out, &cache).unwrap().licenses.is_empty());
+        Accepted::note_here(&cache, &out, &r.accepted);
+        assert_eq!(crate::build::update_options_in(&out, &cache).unwrap().licenses, [crate::runtimes::Vendor::Nvidia]);
+        // (noted for this folder alone: another folder with the same record accepts none)
+        let other = d.join("Other");
+        std::fs::create_dir_all(&other).unwrap();
+        r.write(&other).unwrap();
+        assert!(crate::build::update_options_in(&other, &cache).unwrap().licenses.is_empty());
         std::fs::remove_dir_all(&d).unwrap();
     }
 

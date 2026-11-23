@@ -9,11 +9,13 @@
 //! - [`settings`]: declared settings, the game's own included;
 //! - [`loader`] and [`system`]: the mods found, listed, resolved, started and stopped; Longshot's system mods;
 //! - [`disk`]: the files, behind a trait (in memory for tests);
+//! - [`perms`] and [`claims`]: what the player granted each mod and the prompt that asks; what one mod may own;
 //! - [`mods`]: the [`mods::Mod`] trait of native system mods;
 //! - [`script`]: the loader's view of the script engine.
 
 pub mod bindings;
 pub mod call;
+pub mod claims;
 pub mod disk;
 pub mod error;
 pub mod journal;
@@ -21,6 +23,7 @@ pub mod json;
 pub mod loader;
 pub mod manifest;
 pub mod mods;
+pub mod perms;
 pub mod script;
 pub mod services;
 pub mod settings;

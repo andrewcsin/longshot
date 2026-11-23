@@ -1,13 +1,16 @@
 <Project Sdk="Microsoft.NET.Sdk">
+  <!-- The Windows Builder's cli checks (Program.cs here): the builder's own sources, with this file's Main -->
   <PropertyGroup>
     <OutputType>Exe</OutputType>
     <TargetFramework>net8.0-windows</TargetFramework>
     <ImplicitUsings>enable</ImplicitUsings>
     <Nullable>enable</Nullable>
     <TreatWarningsAsErrors>true</TreatWarningsAsErrors>
+    <StartupObject>BuilderCliTests</StartupObject>
   </PropertyGroup>
   <ItemGroup>
     <Compile Include="../../builder/LongshotBuilder/Runner.cs" Link="Runner.cs"/>
     <Compile Include="../../builder/LongshotBuilder/BuilderHome.cs" Link="BuilderHome.cs"/>
+    <Compile Include="../../builder/LongshotBuilder/Program.cs" Link="BuilderProgram.cs"/>
   </ItemGroup>
 </Project>

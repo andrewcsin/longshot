@@ -3,7 +3,7 @@
    (MagicBeanDev/LongshotLauncher) installs and updates the builder from Longshot's releases, and RecompLauncher runs this.
    The builder has no window: only --cli installs and starts it, --play starts a built game, and this file as a game folder's
    longshot.exe starts that game. Started any other way (by hand), it says to get the Longshot Launcher and does nothing else.
-   The zip holds this setup, LongshotBuilder\ (the builder and Longshot's sources), tools.lock and VERSION: the builder is
+   The zip holds this setup, LongshotBuilder\ (the builder, longshot-build and Longshot's sources), tools.lock and VERSION: the builder is
    copied into %LOCALAPPDATA%\LongshotBuilder\versions\<version>, and each tool of tools.lock (`tool <name> <version> <system>
    <sha256> <size> <dest> <prefix> <url> [<url>]`) is downloaded from the first URL that answers, checked by its SHA-256,
    and its <prefix> folder unpacked as <dest> (merged, file by file, into a <dest> the builder's zip has already: place_tool).
@@ -41,7 +41,8 @@ static wchar_t g_cmdline[2048];
 static wchar_t g_app[MAX_PATH];   /* (LongshotBuilder\ beside this setup, the builder its zip carries) */
 static HbHome g_home;
 static int g_home_ok;
-/* (RecompLauncher) --cli <make_game.py's options>: no window, the builder's lines on this process's stdout and stderr, its exit code
+/* (RecompLauncher) --cli <longshot-build's arguments>: no window, the builder's JSON Lines events on this process's stdout and
+   its text on stderr (docs/dev/reference/build-events.md), its exit code
    as ours; --play <game folder>: the game itself, waited for. */
 static int g_headless;
 static DWORD g_exit;
@@ -366,7 +367,7 @@ static void write_small(const wchar_t *path, const char *text) {
     CloseHandle(f);
 }
 
-/* The folder a tool of tools.lock unpacks into (the tools the builder ships: Python, the CPM packages, third_party,
+/* The folder a tool of tools.lock unpacks into (the tools the builder ships: the CPM packages, third_party,
    llvm-mingw), relative to a version's folder, in rel: its dest */
 static int part_folder(const Part *p, wchar_t *rel, int n) {
     swprintf(rel, n, L"%hs", p->dest);
@@ -899,7 +900,7 @@ int WINAPI wWinMain(HINSTANCE inst, HINSTANCE prev, LPWSTR cmdline, int show) {
         if (!wcsncmp(c, L"--play", 6) && (c[6] == L' ' || !c[6])) return play_folder(c + 6);
         if (!wcsncmp(c, L"--cli", 5) && (c[5] == L' ' || !c[5])) g_headless = 1, show = SW_HIDE;
     }
-    {   /* (the game folder's launcher, longshot.exe there (nx2/make_game.py copies this file): the game, bin\longshot.exe, at once) */
+    {   /* (the game folder's launcher, longshot.exe there (longshot-build copies this file: build-driver's finished_files): the game, bin\longshot.exe, at once) */
         wchar_t self[MAX_PATH];
         GetModuleFileNameW(NULL, self, MAX_PATH);
         const wchar_t *name = wcsrchr(self, L'\\');

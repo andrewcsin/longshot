@@ -3,10 +3,14 @@ using System.Reflection;
 using System.Text.Json;
 using LongshotBuilder;
 
-/// The Windows builder's --cli (builder/LongshotBuilder/Runner.cs, as Program.Cli runs it): make_game.py started with the
-/// arguments as given, the environment the builder passes on (the build workers and memory as inherited, its home, no DLSS or
-/// FSR SDK folder from the PC), and its lines and result delivered. An authored make_game.py stands in for the real one.
-static class Program
+/// The Windows builder's --cli (builder/LongshotBuilder/Runner.cs and Program.Cli): longshot-build started with the
+/// arguments as given and --json, the environment the builder passes on (the tools' compiler and packages, its home, the
+/// build workers as inherited), its events passed on unchanged on stdout and said for a person on stderr, an error event
+/// of its own when longshot-build could not say one, and its exit code. An authored shell script stands in for
+/// longshot-build (a POSIX system: CI's Linux), printing authored events: no game, no compiler, no real build.
+///
+///     dotnet run --project tests/builder_cli/BuilderCliTests.csproj -p:EnableWindowsTargeting=true
+static class BuilderCliTests
 {
     static readonly MethodInfo InfoMethod = typeof(Runner).GetMethod("Info", BindingFlags.Static | BindingFlags.NonPublic)!;
     static int checks;
@@ -19,154 +23,153 @@ static class Program
 
     static ProcessStartInfo Info(Tools tools, string[] args) => (ProcessStartInfo)InfoMethod.Invoke(null, new object?[] { tools, args })!;
 
-    static async Task<JsonElement> Delivery(ProcessStartInfo info)
-    {
-        using var child = Process.Start(info)!;
-        var output = await child.StandardOutput.ReadToEndAsync();
-        var error = await child.StandardError.ReadToEndAsync();
-        await child.WaitForExitAsync().WaitAsync(TimeSpan.FromSeconds(15));
-        Require(child.ExitCode == 0 && error.Length == 0, "The authored argument/environment child failed.");
-        using var json = JsonDocument.Parse(output.Trim().Split('\n')[0]);
-        return json.RootElement.Clone();
-    }
-
     static string? Env(ProcessStartInfo info, string key) => info.Environment.TryGetValue(key, out var v) ? v : null;
 
-    static void CheckInfo(ProcessStartInfo info, Tools tools, string[] args)
-    {
-        Require(info.FileName == tools.Python, "make_game.py must run with the tools' Python.");
-        Require(info.ArgumentList.SequenceEqual(new[] { "-I", Path.Combine(tools.Root, "nx2", "make_game.py") }.Concat(args)),
-            "The builder changed the arguments it was given.");
-        Require(info.WorkingDirectory == tools.Root && !info.UseShellExecute && info.CreateNoWindow
-            && info.RedirectStandardOutput && info.RedirectStandardError, "Runner process options changed.");
-        Require(Env(info, "PYTHONIOENCODING") == "utf-8", "make_game.py must write UTF-8.");
-        Require(Env(info, "LONGSHOT_BUILDER_EXE") == Environment.ProcessPath, "The game folder's builder= must name this program.");
-        Require(Env(info, "LONGSHOT_SETUP_BASE") == BuilderHome.Base, "The builder's home was not passed on.");
-        Require(Env(info, "LONGSHOT_NGX_SDK") == null && Env(info, "LONGSHOT_FFX_SDK") == null && Env(info, "LONGSHOT_XESS_SDK") == null,
-            "An SDK folder set on the PC must not reach the build: DLSS, FSR and XeSS only when its arguments ask.");
-        foreach (var key in new[] { "LONGSHOT_JOBS", "LONGSHOT_MEM_LIMIT_GB" })
-            Require(Env(info, key) == Environment.GetEnvironmentVariable(key), key + " must be passed on as inherited.");
-    }
+    // (authored test content, not longshot-build: its events' shapes are docs/dev/reference/build-events.md's)
+    const string Fake = """
+        #!/bin/sh
+        case " $* " in
+          *" --authored-fail "*)
+            printf '%s\n' '{"v":1,"type":"stage","stage":"read","text":"Reading your game files"}'
+            printf '%s\n' '{"v":1,"type":"error","code":"nup_missing","text":"authored reason"}'
+            exit 1 ;;
+          *" --authored-silent "*)
+            echo "authored diagnostics" >&2
+            exit 4 ;;
+        esac
+        printf '{"v":1,"type":"log","text":"args %s"}\n' "$*"
+        printf '{"v":1,"type":"log","text":"env %s|%s|%s|%s|%s"}\n' "${LONGSHOT_MINGW:-}" "${RX_CPM:-}" "${LONGSHOT_BUILDER_EXE:-}" \
+          "${LONGSHOT_SETUP_BASE:-}" "${LONGSHOT_JOBS:-unset}"
+        printf '%s\n' '{"v":1,"type":"stage","stage":"compile","text":"Compiling the game"}'
+        printf '%s\n' '{"v":1,"type":"progress","stage":"compile","fraction":0.5,"overall":0.565}'
+        printf '%s\n' '{"v":1,"type":"progress","stage":"compile","fraction":0.51,"overall":0.5655}'
+        printf '%s\n' '{"v":2,"type":"progress","overall":0.9}'
+        printf '%s\n' 'not an event'
+        printf '%s\n' '{"v":1,"type":"warning","code":"slow_disk","text":"authored warning"}'
+        printf '%s\n' '{"v":1,"type":"done","folder":"authored folder","seconds":1.0,"compile_seconds":0.5,"previous_seconds":null}'
+        """;
 
-    static async Task<(string? Failure, List<string> Lines)> Run(Tools tools, params string[] args)
+    static async Task<(int Code, string? Own, List<string> Lines, List<string> Text)> Run(Tools tools, params string[] args)
     {
-        var completed = new TaskCompletionSource<string?>(TaskCreationOptions.RunContinuationsAsynchronously);
+        var completed = new TaskCompletionSource<(int, string?)>(TaskCreationOptions.RunContinuationsAsynchronously);
         var lines = new List<string>();
+        var text = new List<string>();
         var runner = new Runner(tools, args.ToList());
         runner.Line += line => { lock (lines) lines.Add(line); };
-        runner.Finished += failure => completed.TrySetResult(failure);
+        runner.Text += line => { lock (text) text.Add(line); };
+        runner.Finished += (code, own) => completed.TrySetResult((code, own));
         runner.Start();
-        var result = await completed.Task.WaitAsync(TimeSpan.FromSeconds(15));
-        return (result, lines);
+        var (c, o) = await completed.Task.WaitAsync(TimeSpan.FromSeconds(15));
+        await Task.Delay(100);   // (stderr's last lines come on their own thread)
+        return (c, o, lines, text);
     }
 
-    static async Task EmptyParent(Tools tools)
+    /// This program again, as `--cli-child <tools root> <program> <args...>`: Program.Cli with those tools, its stdout,
+    /// stderr and exit code
+    static async Task<(int Code, string[] Out, string[] Err)> Cli(Tools tools, params string[] args)
     {
-        // Environment.SetEnvironmentVariable(key, "") may remove the variable on Windows instead of keeping it empty.
-        // Start a real parent with an explicit empty environment entry, then exercise the actual Runner.Info inheritance.
-        Require(Environment.GetEnvironmentVariable("LONGSHOT_JOBS") == "", "The empty-parent fixture did not inherit an empty entry.");
-        var info = Info(tools, new[] { "--out", "authored output" });
-        CheckInfo(info, tools, new[] { "--out", "authored output" });
-        var value = await Delivery(info);
-        Require(value.GetProperty("jobs").GetString() == "", "An inherited empty entry changed.");
+        var self = new ProcessStartInfo(Environment.ProcessPath!)
+        { UseShellExecute = false, RedirectStandardOutput = true, RedirectStandardError = true, CreateNoWindow = true };
+        if (string.Equals(Path.GetFileNameWithoutExtension(Environment.ProcessPath), "dotnet", StringComparison.OrdinalIgnoreCase))
+            self.ArgumentList.Add(Assembly.GetExecutingAssembly().Location);
+        foreach (var a in new[] { "--cli-child", tools.Root, tools.Program }.Concat(args)) self.ArgumentList.Add(a);
+        using var p = Process.Start(self)!;
+        var output = p.StandardOutput.ReadToEndAsync();
+        var error = p.StandardError.ReadToEndAsync();
+        await p.WaitForExitAsync().WaitAsync(TimeSpan.FromSeconds(30));
+        static string[] Lines(string s) => s.Replace("\r", "").Split('\n', StringSplitOptions.RemoveEmptyEntries);
+        return (p.ExitCode, Lines(await output), Lines(await error));
     }
 
-    static async Task Main(string[] args)
+    static async Task<int> Main(string[] args)
     {
-        if (args.Length is < 1 or > 2) throw new Exception("Pass the Python executable for the authored child.");
-        var emptyParent = args.Length == 2 && args[0] == "--empty-parent";
-        var python = Path.GetFullPath(args[^1]);
-        var saved = new[] { "LONGSHOT_JOBS", "LONGSHOT_MEM_LIMIT_GB", "LONGSHOT_NGX_SDK", "LONGSHOT_FFX_SDK", "LONGSHOT_XESS_SDK",
-                            "LONGSHOT_SETUP_BASE", "LONGSHOT_BUILDER_PORTABLE" }.ToDictionary(k => k, Environment.GetEnvironmentVariable);
+        if (args.Length >= 3 && args[0] == "--cli-child")
+            return (int)typeof(LongshotBuilder.Program).GetMethod("Cli", BindingFlags.Static | BindingFlags.NonPublic)!
+                .Invoke(null, new object?[] { args.Skip(3).ToList(), new Tools(args[1], args[2]) })!;
+        if (OperatingSystem.IsWindows()) throw new Exception("These checks run a POSIX shell script as longshot-build: run them on Linux.");
+        var saved = new[] { "LONGSHOT_JOBS", "LONGSHOT_SETUP_BASE", "LONGSHOT_BUILDER_PORTABLE" }.ToDictionary(k => k, Environment.GetEnvironmentVariable);
         var root = Path.Combine(Path.GetTempPath(), "longshot-builder-cli-" + Guid.NewGuid().ToString("N"));
-        Directory.CreateDirectory(Path.Combine(root, "nx2"));
+        Directory.CreateDirectory(Path.Combine(root, "bin"));
         Environment.SetEnvironmentVariable("LONGSHOT_SETUP_BASE", root);
         Environment.SetEnvironmentVariable("LONGSHOT_BUILDER_PORTABLE", null);
         try
         {
             Require(BuilderHome.Base == root && !BuilderHome.Portable, "The fixture did not use its isolated standard home.");
-            // This is authored test content, not the real pipeline, game files or a compiler invocation.
-            File.WriteAllText(Path.Combine(root, "nx2", "make_game.py"), """
-                import json, os, sys
-                keys = ('LONGSHOT_JOBS', 'LONGSHOT_MEM_LIMIT_GB', 'LONGSHOT_NGX_SDK', 'LONGSHOT_FFX_SDK', 'LONGSHOT_XESS_SDK',
-                        'LONGSHOT_SETUP_BASE')
-                print(json.dumps({'argv': sys.argv[1:], 'jobs': os.environ.get('LONGSHOT_JOBS'),
-                                  'env': {k: os.environ.get(k) for k in keys}}), flush=True)
-                if '--authored-fail' in sys.argv:
-                    print('@@error authored reason', flush=True)
-                    sys.exit(3)
-                if '--authored-silent-fail' in sys.argv:
-                    print('authored diagnostics', file=sys.stderr, flush=True)
-                    sys.exit(4)
-                print('@@done', flush=True)
-                """);
-            var tools = new Tools(root, python);
-            if (emptyParent)
-            {
-                await EmptyParent(tools);
-                Console.WriteLine("Empty inherited worker entry passed.");
-                return;
-            }
+            var program = Path.Combine(root, "bin", Tools.ProgramName);
+            File.WriteAllText(program, Fake.Replace("\r", ""));
+            File.SetUnixFileMode(program, UnixFileMode.UserRead | UnixFileMode.UserWrite | UnixFileMode.UserExecute);
+            var tools = new Tools(root, program);
 
-            var sourceArguments = new[]
-            {
-                new[] { "--nup", "authored file with spaces.nup", "--out", "authored output", "--language", "en" },
-                new[] { "--romfs", "authored romfs", "--exefs", "authored exefs", "--out", "authored output", "--language", "fr" },
-                new[] { "--update", "authored existing game" },
-                new[] { "--prepare", "--game", "authored ü, game" },
-            };
-            Environment.SetEnvironmentVariable("LONGSHOT_NGX_SDK", Path.Combine(root, "authored ngx"));
-            Environment.SetEnvironmentVariable("LONGSHOT_FFX_SDK", Path.Combine(root, "authored ffx"));
-            Environment.SetEnvironmentVariable("LONGSHOT_XESS_SDK", Path.Combine(root, "authored xess"));
-            foreach (var inherited in new string?[] { null, "4", "0", "not a number" })
+            // (the arguments: as given, --json added once; --version alone)
+            Require(Runner.Arguments(new[] { "build", "--game", "a b.nup", "--out", "o" }).SequenceEqual(
+                new[] { "build", "--game", "a b.nup", "--out", "o", "--json" }), "--json must be added after the arguments given.");
+            Require(Runner.Arguments(new[] { "update", "o", "--json" }).Count(a => a == "--json") == 1, "--json must not be added twice.");
+            Require(Runner.Arguments(new[] { "--version" }).SequenceEqual(new[] { "--version" }), "--version takes no --json.");
+            Require(Runner.Arguments(Array.Empty<string>()).Count == 0, "No arguments: longshot-build says its usage.");
+
+            // (the process: the program, the tools' folders only when there, this program and its home)
+            foreach (var inherited in new string?[] { null, "4", "0" })
             {
                 Environment.SetEnvironmentVariable("LONGSHOT_JOBS", inherited);
-                Environment.SetEnvironmentVariable("LONGSHOT_MEM_LIMIT_GB", inherited);
-                foreach (var command in sourceArguments)
-                {
-                    var info = Info(tools, command);
-                    CheckInfo(info, tools, command);
-                    Require(Environment.GetEnvironmentVariable("LONGSHOT_JOBS") == inherited, "Runner.Info changed its parent environment.");
-                }
-                var value = await Delivery(Info(tools, sourceArguments[3]));
-                Require(value.GetProperty("argv").EnumerateArray().Select(e => e.GetString()).SequenceEqual(sourceArguments[3]),
-                    "The child's arguments changed.");
-                var env = value.GetProperty("env");
-                Require(env.GetProperty("LONGSHOT_JOBS").GetString() == inherited && env.GetProperty("LONGSHOT_MEM_LIMIT_GB").GetString() == inherited,
-                    "The inherited build workers or memory did not reach the child unchanged.");
-                Require(env.GetProperty("LONGSHOT_NGX_SDK").ValueKind == JsonValueKind.Null && env.GetProperty("LONGSHOT_FFX_SDK").ValueKind == JsonValueKind.Null
-                    && env.GetProperty("LONGSHOT_XESS_SDK").ValueKind == JsonValueKind.Null,
-                    "An SDK folder set on the PC reached the child.");
-                Require(env.GetProperty("LONGSHOT_SETUP_BASE").GetString() == root, "The builder's home did not reach the child.");
+                var command = new[] { "build", "--game", "authored ü, game.nup", "--out", "authored output" };
+                var info = Info(tools, command);
+                Require(info.FileName == program, "longshot-build must run from the tools' bin.");
+                Require(info.ArgumentList.SequenceEqual(command.Append("--json")), "The builder changed the arguments it was given.");
+                Require(info.WorkingDirectory == root && !info.UseShellExecute && info.CreateNoWindow
+                    && info.RedirectStandardOutput && info.RedirectStandardError, "Runner process options changed.");
+                Require(Env(info, "LONGSHOT_BUILDER_EXE") == Environment.ProcessPath, "The game folder's builder= must name this program.");
+                Require(Env(info, "LONGSHOT_SETUP_BASE") == BuilderHome.Base, "The builder's home was not passed on.");
+                Require(Env(info, "LONGSHOT_MINGW") == null && Env(info, "RX_CPM") == null, "Tool folders the tools lack were named.");
+                Require(Env(info, "LONGSHOT_JOBS") == inherited, "LONGSHOT_JOBS must be passed on as inherited.");
             }
+            Directory.CreateDirectory(Path.Combine(root, "llvm-mingw"));
+            Directory.CreateDirectory(Path.Combine(root, "cpm"));
+            var withTools = Info(tools, new[] { "update", "o" });
+            Require(Env(withTools, "LONGSHOT_MINGW") == Path.Combine(root, "llvm-mingw") && Env(withTools, "RX_CPM") == Path.Combine(root, "cpm"),
+                "The tools' llvm-mingw and cpm must be named to longshot-build.");
 
-            // (Runner.Start: every line, in order, then how it ended; Program.Cli turns that into its exit code and "error" line)
-            var ok = await Run(tools, "--update", "authored existing game");
-            Require(ok.Failure == null && ok.Lines.Count == 2 && ok.Lines[1] == "@@done", "A build that ended well must deliver its lines and no failure.");
+            // (Runner.Start: every stdout line, in order, as it is; stderr apart; how it ended)
+            Environment.SetEnvironmentVariable("LONGSHOT_JOBS", "3");
+            var ok = await Run(tools, "update", "authored game");
+            Require(ok.Code == 0 && ok.Own == null && ok.Lines.Count == 9, "A build that ended well must deliver its lines and no failure: " + ok.Lines.Count);
+            Require(ok.Lines[0].Contains("args update authored game --json"), "longshot-build did not get the arguments with --json.");
+            Require(ok.Lines[1].Contains("env " + Path.Combine(root, "llvm-mingw") + "|" + Path.Combine(root, "cpm") + "|") && ok.Lines[1].Contains("|" + root + "|3\""),
+                "longshot-build did not get the tools, the home and the workers: " + ok.Lines[1]);
             var failed = await Run(tools, "--authored-fail");
-            Require(failed.Failure == "authored reason" && failed.Lines.Contains("@@error authored reason"),
-                "A failed build must end with its own @@error reason.");
-            var silent = await Run(tools, "--authored-silent-fail");
-            Require(silent.Failure == "The build tools stopped without saying why. See the details." && silent.Lines.Contains("authored diagnostics"),
-                "A build that stopped without @@error must say so, with its stderr among the lines.");
-            var none = await Run(new Tools(root, Path.Combine(root, "no python here")), "--version");
-            Require(none.Failure != null && none.Failure.StartsWith("The build tools could not start: "), "A missing Python must be said.");
-            Directory.CreateDirectory(Path.Combine(root, "python"));
-            var gone = await Run(new Tools(root, Path.Combine(root, "python", "python.exe")), "--version");
-            Require(gone.Failure == Tools.OwnPythonMissingText, "The package's own Python removed must say how to get it back.");
-            Directory.Delete(Path.Combine(root, "python"));
+            Require(failed.Code == 1 && failed.Own == null && failed.Lines.Last().Contains("\"nup_missing\""),
+                "A build that said its error must end with it alone.");
+            var silent = await Run(tools, "--authored-silent");
+            Require(silent.Code == 4 && silent.Own != null && Events.Read(silent.Own) is { Type: "error" } se
+                && se.Event.GetProperty("code").GetString() == "tool_failed" && silent.Text.Contains("authored diagnostics"),
+                "A build that stopped without an error event must get one of the builder's own, with its stderr kept.");
+            var none = await Run(new Tools(root, Path.Combine(root, "bin", "gone")), "update", "o");
+            Require(none.Code == 1 && none.Own != null && Events.Read(none.Own) is { Type: "error" } ne
+                && ne.Event.GetProperty("code").GetString() == "tools_incomplete"
+                && ne.Event.GetProperty("text").GetString() == Tools.ProgramMissingText,
+                "A missing longshot-build must say how to get it back, by its code.");
 
-            var self = new ProcessStartInfo(Environment.ProcessPath!) { UseShellExecute = false, RedirectStandardOutput = true, RedirectStandardError = true, CreateNoWindow = true };
-            if (string.Equals(Path.GetFileNameWithoutExtension(Environment.ProcessPath), "dotnet", StringComparison.OrdinalIgnoreCase))
-                self.ArgumentList.Add(Assembly.GetExecutingAssembly().Location);
-            self.ArgumentList.Add("--empty-parent"); self.ArgumentList.Add(python);
-            self.Environment["LONGSHOT_JOBS"] = "";
-            using var empty = Process.Start(self)!;
-            var emptyOutput = await empty.StandardOutput.ReadToEndAsync();
-            var emptyError = await empty.StandardError.ReadToEndAsync();
-            await empty.WaitForExitAsync().WaitAsync(TimeSpan.FromSeconds(15));
-            Require(empty.ExitCode == 0 && emptyError.Length == 0 && emptyOutput.Contains("Empty inherited worker entry passed."), "Empty inheritance check failed: " + emptyError);
-            Console.WriteLine($"Windows Builder --cli checks passed ({checks} assertions). Only an authored make_game.py was run.");
+            // (Program.Cli: the events on stdout unchanged, a person's text on stderr, the exit code)
+            var cli = await Cli(tools, "update", "authored game");
+            Require(cli.Code == 0 && cli.Out.Length == 9 && cli.Out[2] == """{"v":1,"type":"stage","stage":"compile","text":"Compiling the game"}""",
+                "--cli must pass longshot-build's lines on as they are: " + string.Join(" / ", cli.Out));
+            Require(cli.Err.Contains("Compiling the game") && cli.Err.Count(l => l == "56%") == 1 && !cli.Err.Contains("90%")
+                && cli.Err.Contains("warning slow_disk: authored warning") && cli.Err.Contains("done: authored folder")
+                && !cli.Err.Contains("not an event"), "--cli's text on stderr: " + string.Join(" / ", cli.Err));
+            var cliFailed = await Cli(tools, "--authored-fail");
+            Require(cliFailed.Code == 1 && cliFailed.Err.Contains("error nup_missing: authored reason")
+                && cliFailed.Out.Count(l => l.Contains("\"error\"")) == 1, "--cli must say the error by its code, once.");
+            var cliSilent = await Cli(tools, "--authored-silent");
+            Require(cliSilent.Code == 4 && Events.Read(cliSilent.Out.Last()) is { Type: "error" }
+                && cliSilent.Err.Contains("authored diagnostics") && cliSilent.Err.Any(l => l.StartsWith("error tool_failed: ")),
+                "--cli must end a silent failure with the builder's own error event and its exit code.");
+            var cliNone = await Cli(new Tools(root, Path.Combine(root, "bin", "gone")), "update", "o");
+            Require(cliNone.Code == 1 && cliNone.Out.Length == 1 && cliNone.Err.Any(l => l.StartsWith("error tools_incomplete: ")),
+                "--cli with longshot-build gone must say so as one error event.");
+            using (var own = JsonDocument.Parse(Events.Error("tool_failed", "a \"quoted\" text")))
+                Require(own.RootElement.GetProperty("v").GetInt32() == 1 && own.RootElement.GetProperty("text").GetString() == "a \"quoted\" text",
+                    "The builder's own error event must be a version 1 event.");
+            Console.WriteLine($"Windows Builder --cli checks passed ({checks} assertions). Only an authored stand-in for longshot-build was run.");
+            return 0;
         }
         finally
         {

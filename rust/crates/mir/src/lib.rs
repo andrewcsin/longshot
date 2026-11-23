@@ -716,6 +716,16 @@ pub enum Op {
         /// The callee's entry.
         target: u64,
     },
+    /// A call of a function that calls `__setjmp` (a setjmp owner, whose X30 the semantics have set): the host takes a
+    /// setjmp of its own around it (host/hos_setjmp.c), so that a guest longjmp to one of `rets`, the owner's setjmp
+    /// return addresses (the first four, the rest 0), comes back here and runs the owner's code from there. The whole
+    /// guest state is reloaded after it.
+    SetjmpCall {
+        /// The owner's entry.
+        target: u64,
+        /// Its setjmp calls' return addresses.
+        rets: [u64; 4],
+    },
     /// A call through a register (BLR), `usual`: the target it is called directly for (A64_DEVIRT), if any.
     CallIndirect {
         /// The target address (an `i64`).
@@ -802,6 +812,7 @@ impl Op {
             | Op::Clrex
             | Op::Counter
             | Op::Call { .. }
+            | Op::SetjmpCall { .. }
             | Op::Svc { .. } => Vec::new(),
             Op::Set(_, v)
             | Op::Un(_, v)
@@ -851,7 +862,7 @@ impl Op {
     /// Whether the guest state goes to the context and back across it (a call, an SVC): every location is read
     /// there, and may have changed after.
     pub fn exposes_state(&self) -> bool {
-        matches!(self, Op::Call { .. } | Op::CallIndirect { .. } | Op::Svc { .. })
+        matches!(self, Op::Call { .. } | Op::SetjmpCall { .. } | Op::CallIndirect { .. } | Op::Svc { .. })
     }
 }
 
@@ -1096,6 +1107,7 @@ impl Function {
             | Op::Fence
             | Op::Clrex
             | Op::Call { .. }
+            | Op::SetjmpCall { .. }
             | Op::CallIndirect { .. }
             | Op::Svc { .. } => None,
         }
@@ -1152,6 +1164,7 @@ impl Op {
             | Op::Clrex
             | Op::Counter
             | Op::Call { .. }
+            | Op::SetjmpCall { .. }
             | Op::CallIndirect { .. }
             | Op::Svc { .. } => false,
         }
@@ -1210,6 +1223,13 @@ impl Display for Op {
             Op::Clrex => f.write_str("clrex"),
             Op::Counter => f.write_str("counter"),
             Op::Call { target } => write!(f, "call f_{target:08x}"),
+            Op::SetjmpCall { target, rets } => {
+                write!(
+                    f,
+                    "call f_{target:08x} with setjmp ({:x}, {:x}, {:x}, {:x})",
+                    rets[0], rets[1], rets[2], rets[3]
+                )
+            }
             Op::CallIndirect { target, usual: None } => write!(f, "call [{target}]"),
             Op::CallIndirect { target, usual: Some(u) } => write!(f, "call [{target}] usually f_{u:08x}"),
             Op::Svc { imm } => write!(f, "svc {imm:#x}"),

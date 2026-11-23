@@ -361,10 +361,7 @@ test("reviewOf: the portal's table (spec 15.4)", () => {
   assert.equal(reviewOf({ permissions: ["net:*"] }, [], null).review, "person");
   assert.equal(reviewOf({ permissions: ["net:wss://a.example.org"] }, [], { permissions: [] }).review, "automatic");
   assert.equal(reviewOf({ permissions: ["state.write"] }, [], { permissions: ["state.write"] }).review, "automatic");
-  // native code (the unsafe tier's strongest step, docs/modding/native.md): its permission or its native/ folder
-  const native = reviewOf({ permissions: ["native"] }, ["native/mod.c"], { permissions: ["native"] });
-  assert.equal(native.review, "person");
-  assert.ok(native.why.some((w) => /unsafe \(native, native\/\)/.test(w)), native.why.join("\n"));
+  // a native/ folder (native C mods are gone, so such a mod is one a person looks at)
   assert.equal(reviewOf({ permissions: [] }, ["native/mod.c"], null).review, "person");
 });
 

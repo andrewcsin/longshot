@@ -37,8 +37,7 @@ const VERSION = /^(0|[1-9]\d{0,4})\.(0|[1-9]\d{0,4})\.(0|[1-9]\d{0,4})$/;
 // Permissions the source cannot be seen to use: asked for at run time, or held for the engine (lint does not warn)
 const UNSEEN = new Set(["romfs.read", "save.flags", "content.read", "content.patch", "romfs.provide", "gfx.world",
   "gfx.textures", "gfx.shader", "audio", "session", "memory.read", "memory.write", "hooks.unsafe", "exefs", "net.lan",
-  "native", "discord.status"]);   // (native: the mod's native/ code holds it, whatever its script calls; docs/modding/native.md.
-// discord.status: system/discord's exports check it, a call into another mod)
+  "discord.status"]);   // (discord.status: system/discord's exports check it, a call into another mod)
 // (as host/mod_manifest.c refuses them with "multiplayer": "local": what everyone in a room shares)
 const SHARED_WRITES = ["state.write", "items.grant", "content.add", "actors.spawn", "actors.remove"];
 

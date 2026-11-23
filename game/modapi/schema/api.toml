@@ -17,7 +17,7 @@ namespaces = ["longshot", "log", "game", "game.flags", "player", "storage", "sto
               "storage.save", "storage.save.flags", "items", "settings", "permissions", "dev", "time", "input", "input.pad",
               "input.pointer", "camera", "rules", "rules.damageTaken", "rules.damageDealt", "rules.rewards", "rules.skips",
               "rules.actorLife", "rules.prices", "rules.heals", "rules.falls", "rules.rupees", "rules.bottles", "actors",
-              "world", "gfx", "gfx.world", "memory", "romfs", "hooks", "native", "content", "content.read", "audio",
+              "world", "gfx", "gfx.world", "memory", "romfs", "hooks", "content", "content.read", "audio",
               "files", "lifecycle"]
 
 # ---- modules: what a script imports ----
@@ -136,10 +136,6 @@ by path, with a size cap. Raw game data: a mod holding it cannot hold the networ
 name = "longshot/hooks"
 doc = """The unsafe tier's hooks (spec 8.3): the mod's own sites, declared in its `sites.toml` and built into the game by \
 Rebuild for mods, heard here. Only for mods players trust (docs/modding/unsafe.md)."""
-
-[[module]]
-name = "longshot/native"
-doc = """Native source mods (spec 8.6): functions the mod's own C or C++ exports, built on the player's PC from its `native/` folder, called by name with plain values. The code runs as the player: only for mods players trust (docs/modding/native.md)."""
 
 [[module]]
 name = "longshot/content"
@@ -611,7 +607,7 @@ name = "memory.write"
 risk = "unsafe"
 told = "Can change the running game's memory directly, which can run any code on your PC, as you, with full access to your files: only for mods whose source you trust"
 since = "0.1"
-# (Worded as native's is, audit M6: it amounts to native code. The lifted game follows guest pointers into host memory
+# (Worded as the removed native mods' was, audit M6: it amounts to native code. The lifted game follows guest pointers into host memory
 # unchecked (host/hos.h: "GP alone wraps around to any host address"), so a pointer a mod writes, which the game then
 # uses, makes the game's own code read and write anywhere in the process. memory.c checks only the write itself.)
 
@@ -620,13 +616,6 @@ name = "hooks.unsafe"
 risk = "unsafe"
 told = "Hooks the game's own code where Longshot never named a place. Full access to the running game: only for mods you trust"
 since = "0.1"
-
-[[permission]]
-name = "native"
-risk = "unsafe"
-told = "Runs its own compiled code on your PC, as you, with full access to your files, your network and the game: only for mods whose source you trust"
-since = "0.1"
-host = "the build compiles the mod's native/ folder (nx2/native_mods.py) and the game loads it (host/modapi/native.c)"
 
 [[permission]]
 name = "ipc"

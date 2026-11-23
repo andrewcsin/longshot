@@ -12,6 +12,9 @@ const CACHE_TYPE: u64 = 0x8444_c004;
 const FPCR_HOST_BITS: u128 = 1 << 32;
 /// CNTPCT_EL0, read as the virtual counter is.
 const CNTPCT_EL0: SysReg = SysReg::new(3, 3, 14, 0, 1);
+/// DCZID_EL0: DC ZVA allowed (DZP clear), its block 2^BS words, BS 4: the 64 bytes DC ZVA zeroes here.
+const DCZID_EL0: SysReg = SysReg::new(3, 3, 0, 0, 7);
+const ZVA_BLOCK: u64 = 4;
 
 impl Sem<'_> {
     pub(crate) fn system(&mut self, insn: &Insn) -> Result<(), Fault> {
@@ -63,6 +66,7 @@ impl Sem<'_> {
                     SysReg::CNTVCT_EL0 | CNTPCT_EL0 => self.op(Op::Counter),
                     SysReg::CNTFRQ_EL0 => self.k64(COUNTER_FREQUENCY),
                     r if r == SysReg::new(3, 3, 0, 0, 1) => self.k64(CACHE_TYPE),
+                    DCZID_EL0 => self.k64(ZVA_BLOCK),
                     _ => return Err(Fault::Undefined),
                 };
                 self.write(rt, v, false);

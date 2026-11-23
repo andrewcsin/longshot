@@ -113,3 +113,14 @@ fn fp16_arithmetic_is_computed_in_single_precision() {
         assert!(matches!(lowered(w, what), Err(Fault::Unsupported(_))), "{what}");
     }
 }
+
+#[test]
+fn dczid_el0_says_the_block_dc_zva_zeroes() {
+    // mrs x0, dczid_el0: BS 4 (16 words, 64 bytes), DZP clear
+    let text = lowered(0xd53b_00e0, "mrs x0, DCZID_EL0").unwrap();
+    assert!(text.contains("const i64 0x4") && text.contains("set x0"), "{text}");
+    // dc zva, x1: eight 8-byte stores from the 64-byte block's start
+    let text = lowered(0xd50b_7421, "sys #3, c7, c4, #1, x1").unwrap();
+    assert_eq!(text.matches("store").count(), 8, "{text}");
+    assert!(text.contains("0xffffffffffffffc0"), "{text}");
+}

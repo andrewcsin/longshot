@@ -53,9 +53,10 @@ pub struct Context {
 }
 
 impl Context {
-    /// The game folder's, with the environment's `HOS_MODS` and `HOS_OPTIONS_FILE`.
-    pub fn from_env(game: &Path, user: Option<&Path>) -> Context {
-        let var = |k| std::env::var_os(k).filter(|v| !v.is_empty()).map(PathBuf::from);
+    /// The game folder's, the game's `HOS_MODS` and `HOS_OPTIONS_FILE` as `get` gives them (the caller's environment:
+    /// the driver reads it, this crate reads none).
+    pub fn new(game: &Path, user: Option<&Path>, get: impl Fn(&str) -> Option<String>) -> Context {
+        let var = |k| get(k).filter(|v| !v.is_empty()).map(PathBuf::from);
         Context {
             game: game.to_path_buf(),
             mods: var("HOS_MODS"),

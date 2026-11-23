@@ -136,7 +136,7 @@ pub(crate) fn read_at(file: &File, buf: &mut [u8], offset: u64) -> std::io::Resu
     Ok(done)
 }
 
-/// `buf.len()` bytes of the package from `at`, or the player told why not.
+/// `buf.len()` bytes of the package from `at`, or the player told why not (the nup example's frames).
 pub fn read_exact(nup: &Nup, buf: &mut [u8], at: u64) -> Result<()> {
     nup.read_exact_at(buf, at)
 }
@@ -544,7 +544,14 @@ impl Nup {
 
     /// The zstd frame at the record's offset, from at most `left` bytes, into `sink`. `exact`: the frame must take all
     /// of them and hold the whole file.
-    fn decode(&self, r: &Record, left: u64, sink: &mut dyn Write, exact: bool) -> std::result::Result<u64, CopyError> {
+    /// The frame of `r` (in its first `left` bytes) decoded into `sink`: the bytes it made, and the frame's length.
+    fn decode(
+        &self,
+        r: &Record,
+        left: u64,
+        sink: &mut dyn Write,
+        exact: bool,
+    ) -> std::result::Result<(u64, u64), CopyError> {
         let damaged = |what: String| CopyError::Package(Error::format(self.path.display().to_string(), what));
         let mut src = self.region(r.offset, left);
         let mut dec = ruzstd::decoding::FrameDecoder::new();
@@ -574,7 +581,7 @@ impl Nup {
         if got != r.size {
             return Err(damaged(format!("a compressed file came out as {got} bytes, {} expected", r.size)));
         }
-        Ok(got)
+        Ok((got, left - src.left()))
     }
 
     /// The file as itself into `sink`. `packed`: how it is stored, when known (else [`Nup::is_packed`] decides).
@@ -630,20 +637,10 @@ impl Nup {
         if r.codec == 1 {
             return Ok(r.stored);
         }
-        let left = r.size + (1 << 16);
-        let mut src = self.region(r.offset, left);
-        let mut dec = ruzstd::decoding::FrameDecoder::new();
-        let damaged =
-            |e: String| Error::format(self.path.display().to_string(), format!("a compressed file's frame: {e}"));
-        dec.reset(&mut src).map_err(|e| damaged(e.to_string()))?;
-        loop {
-            let finished = dec
-                .decode_blocks(&mut src, ruzstd::decoding::BlockDecodingStrategy::UptoBytes(8 << 20))
-                .map_err(|e| damaged(e.to_string()))?;
-            dec.collect_to_writer(std::io::sink()).map_err(|e| damaged(e.to_string()))?;
-            if finished {
-                return Ok(left - src.left());
-            }
+        match self.decode(r, r.size.saturating_add(1 << 16), &mut std::io::sink(), false) {
+            Ok((_, used)) => Ok(used),
+            Err(CopyError::Package(e)) => Err(e),
+            Err(CopyError::Sink(e)) => Err(Error::io(&self.path, e)),
         }
     }
 
@@ -889,17 +886,7 @@ pub fn package_parts(rel: &str) -> Result<Vec<&str>> {
     Ok(parts)
 }
 
-fn is_link(meta: &std::fs::Metadata) -> bool {
-    #[cfg(windows)]
-    {
-        use std::os::windows::fs::MetadataExt;
-        const FILE_ATTRIBUTE_REPARSE_POINT: u32 = 0x400;
-        if meta.file_attributes() & FILE_ATTRIBUTE_REPARSE_POINT != 0 {
-            return true;
-        }
-    }
-    meta.file_type().is_symlink()
-}
+use crate::checks::is_link;
 
 fn refuse_link(path: &Path) -> Result<Option<std::fs::Metadata>> {
     match std::fs::symlink_metadata(path) {

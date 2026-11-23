@@ -205,6 +205,25 @@ and 1 GB in the game folder. Keep the work folder to keep updates quick; deletin
 next build a first build. The game folder must not be inside the work folder, the stores or the tools, nor hold them
 (`game_folder_overlaps`).
 
+### What the builder trusts
+
+longshot-build trusts its own per-user cache once it unpacked it: what it carries (`<cache>/sources/`, `<cache>/tools/`)
+is checked file by file against its SHA-256 as it is unpacked, the folder renamed into place whole, and then taken as it
+is at every later build, as are the work folders, the object store and the lifts' store. So anyone who can write the
+cache can change what the next build compiles: it is the player's own folder (or the launcher's, `LONGSHOT_CACHE`), and
+nothing else should be given write access to it. The environment it runs in is trusted the same way. `--root` and
+`LONGSHOT_ROOT` build from another tree, and `LONGSHOT_OWN_TOOLS=1` from the environment's compiler. The tools'
+variables (`LONGSHOT_LLVM`, `LONGSHOT_SYSROOT`, `LONGSHOT_FFMPEG`, `LONGSHOT_SDL2`, `LONGSHOT_SDL_DIR`,
+`LONGSHOT_MINGW`, `RX_CPM`, the `LONGSHOT_*_HEADERS`) name the compiler and libraries when the tree carries none. The
+stores and the cache are `LONGSHOT_CACHE`, `LONGSHOT_STORE`, `LONGSHOT_OBJ_STORE` and `LONGSHOT_THIRD_PARTY_OBJECTS`;
+`LONGSHOT_NGX_SDK` names the DLSS SDK; `LONGSHOT_PERF_URL` is where `perf-report` sends. The build switches (`RX_*`,
+`A64_*`, `LONGSHOT_KEEP_IR`, `LONGSHOT_IR_LEVEL`, `LONGSHOT_TRACY`, `LONGSHOT_FSR`, ...: [build switches](#build-switches))
+change the code it makes. A launcher that runs longshot-build for a player should start it with none of these but
+`LONGSHOT_CACHE` (and those it sets on purpose: `LONGSHOT_JOBS`, `LONGSHOT_BUILDER_EXE`, the game folder's `builder=`
+line): every other `LONGSHOT_*`, `RX_*` and `A64_*` variable
+cleared, so nothing in the player's environment (a developer's settings left behind, or something planted there)
+redirects the build.
+
 ## The guest profile
 
 The lifter places and optimises the game's code by the guest profile, `assets/profiles/guest.profile.xz` ([the

@@ -60,13 +60,13 @@ def cut(source):
 
 
 PRELUDE = r'''
+#include "longshot_env.h"   /* (first: it brings stdlib.h in with getenv's deprecation off, for MSVC-target clang) */
 #include <stdint.h>
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
 #include <stdarg.h>
 #include <stdbool.h>
-#include "longshot_env.h"
 #define CHECK(ok) do { if (!(ok)) { fprintf(stderr, "failed line %d: %s\n", __LINE__, #ok); exit(1); } } while (0)
 typedef uintptr_t DWORD_PTR;
 typedef int BOOL;
@@ -404,8 +404,9 @@ def windows_cores(cc, tmp, source, pieces):
     probe = Path(tmp) / 'probe.c'
     probe.write_text('#include <windows.h>\nint main(void) { return 0; }\n', encoding='utf-8')
     p = subprocess.run([cc, '-c', str(probe), '-o', str(Path(tmp) / 'probe.o')], capture_output=True, text=True)
-    if p.returncode:   # (skipped only when windows.h itself is missing; any other error is a failure)
-        if re.search(r"windows\.h['\"]? (file )?not found|windows\.h: No such file", p.stderr, re.I):
+    if p.returncode:   # (skipped only when the probe's own line 1, <windows.h>, is not found; any other error is a failure)
+        first = (p.stderr.strip().splitlines() or [''])[0]
+        if re.search(r"probe\.c:1:\d+: (fatal )?error: ['\"]?windows\.h['\"]?(: No such file| file not found)", first, re.I):
             return None
         return ['windows cores: the windows.h probe failed: ' + (p.stderr.strip().splitlines() or ['?'])[0]]
     workers = block(source, 'static int worker_cores(')

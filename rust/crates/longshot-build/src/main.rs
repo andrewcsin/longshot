@@ -21,7 +21,7 @@
 //! status: 0 done (`check`: the supported build), 1 stopped (the `error` event says why; `check`: another build), 2 a
 //! command line it does not take.
 
-use build_core::report::{Event, Format, Reporter};
+use build_core::report::{Event, Format, Reporter, Stage};
 use build_core::{Error, Result};
 use build_driver::layout::{self, Stores, Work};
 use build_driver::{BuildOptions, CompileShaders, GameSource, GuestProfile, Places, Stages, Upscaler, build, env};
@@ -439,12 +439,27 @@ mod carried {
     include!(concat!(env!("OUT_DIR"), "/sources.rs"));
 }
 
+/// `--version`'s line: the release the program carries and its tree's hash, or a developer's build's crate version.
+fn version_line(pack: &[u8]) -> String {
+    match build_driver::sources::carried_release(pack) {
+        Some((release, hash)) => format!("longshot-build {release} (source {hash})"),
+        None => format!("longshot-build {} (a developer's build: no sources carried)", env!("CARGO_PKG_VERSION")),
+    }
+}
+
 fn main() -> ExitCode {
     build_driver::sources::set_embedded(carried::SOURCES);
     let args: Vec<String> = std::env::args().skip(1).collect();
-    if args.first().map(String::as_str) == Some("--version") {
-        println!("longshot-build {}", env!("CARGO_PKG_VERSION"));
-        return ExitCode::SUCCESS;
+    match args.first().map(String::as_str) {
+        Some("--version") => {
+            println!("{}", version_line(carried::SOURCES));
+            return ExitCode::SUCCESS;
+        }
+        Some("--help" | "-h" | "help") => {
+            println!("{USAGE}");
+            return ExitCode::SUCCESS;
+        }
+        _ => {}
     }
     let a = match parse(&args) {
         Ok(a) => a,
@@ -453,6 +468,13 @@ fn main() -> ExitCode {
             return ExitCode::from(2);
         }
     };
+    // (the first run of a release unpacks what it carries before anything: said, so a launcher shows it)
+    if !matches!(a.command.as_str(), "sources")
+        && build_driver::sources::unpacks_now(carried::SOURCES, &layout::cache_root(env))
+        && !carried::SOURCES.is_empty()
+    {
+        Reporter::stdout(format(&a)).stage(Stage::Tools, "Unpacking the builder's tools (once for this release)");
+    }
     if matches!(a.command.as_str(), "build" | "update") {
         return build_cmd(&a);
     }

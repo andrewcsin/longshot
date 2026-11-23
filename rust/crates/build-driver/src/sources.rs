@@ -225,6 +225,55 @@ fn place(members: &[&Member<'_>], key: &str, dir: &Path, links: &[(PathBuf, Path
     Ok((true, files))
 }
 
+/// The tree's hash: of its members' names and recorded hashes (the pack's table alone).
+fn tree_hash(all: &[Member<'_>]) -> String {
+    let mut h = Sha256::new();
+    for m in all {
+        h.update(m.name.as_bytes());
+        h.update(m.sha.as_bytes());
+    }
+    hex(&h.finalize())
+}
+
+/// Whether [`unpack`] of `pack` into `cache` would unpack its tree now (the first run of a release: seconds, minutes
+/// on a hard drive), from the pack's table alone. A pack it cannot read: true (the unpack says why).
+pub fn unpacks_now(pack: &[u8], cache: &Path) -> bool {
+    let Ok(all) = members(pack) else { return true };
+    let hash = tree_hash(&all);
+    let note = std::fs::read_to_string(cache.join("sources").join(&hash[..16]).join(COMPLETE)).unwrap_or_default();
+    note.split_whitespace().next() != Some(hash.as_str())
+}
+
+/// The release a pack carries (its tree's `VERSION`, in its `tree/files` member: a few small files, decoded alone) and
+/// its tree's hash (16 digits); `None` when it carries none.
+pub fn carried_release(pack: &[u8]) -> Option<(String, String)> {
+    let all = members(pack).ok()?;
+    let hash = tree_hash(&all)[..16].to_string();
+    let files = all.iter().find(|m| m.name == "tree/files")?;
+    if hex(&Sha256::digest(files.bytes)) != files.sha {
+        return None;
+    }
+    let mut z = ruzstd::decoding::StreamingDecoder::new(files.bytes).ok()?;
+    if read_exact(&mut z, MAGIC.len()).ok()? != MAGIC {
+        return None;
+    }
+    loop {
+        let len = u16::from_le_bytes(read_exact(&mut z, 2).ok()?.try_into().ok()?) as usize;
+        if len == 0 {
+            return None;
+        }
+        let rel = String::from_utf8(read_exact(&mut z, len).ok()?).ok()?;
+        let _mode = read_exact(&mut z, 1).ok()?;
+        let size = le_u64(&read_exact(&mut z, 8).ok()?);
+        let _sha = read_exact(&mut z, 32).ok()?;
+        // (a top-level file is small; anything larger here is not a pack of this format)
+        let bytes = read_exact(&mut z, usize::try_from(size).ok().filter(|&n| n <= 16 << 20)?).ok()?;
+        if rel == "VERSION" {
+            return Some((String::from_utf8_lossy(&bytes).trim().to_string(), hash));
+        }
+    }
+}
+
 /// `pack` unpacked into the cache: its tree into `<cache>/sources/<hash>/` with each tool at `tools/<name>/` in it,
 /// hard-linked from `<cache>/tools/<name>-<hash>/`, each folder unpacked only when it is not there already. Two
 /// builders at once each unpack into a folder of their own and the first rename wins; a stopped one leaves a folder
@@ -236,12 +285,7 @@ pub fn unpack(pack: &[u8], cache: &Path) -> Result<Unpacked> {
         return Err(bad("no tree in it"));
     }
     let tool_members: Vec<&Member<'_>> = all.iter().filter(|m| m.name.starts_with("tools/")).collect();
-    let mut h = Sha256::new();
-    for m in &all {
-        h.update(m.name.as_bytes());
-        h.update(m.sha.as_bytes());
-    }
-    let hash = hex(&h.finalize());
+    let hash = tree_hash(&all);
     let dir = cache.join("sources").join(&hash[..16]);
     let mut fresh = 0;
     let mut cached = BTreeMap::new();
@@ -538,6 +582,23 @@ mod tests {
         let there: Vec<bool> = dirs.iter().map(|d| d.is_dir()).collect();
         assert_eq!(there, [false, false, true, true], "{dirs:?}");
         assert_eq!(std::fs::read_dir(cache.join("tools")).unwrap().count(), 1 + KEEP);
+        let _ = std::fs::remove_dir_all(&cache);
+    }
+
+    #[test]
+    fn the_carried_release_is_read_from_the_pack_and_an_unpack_known_before_it_runs() {
+        let _one = serial();
+        let cache = scratch("release");
+        let p = pack(&[
+            ("tree/files", member(&[("VERSION", b"nightly-7\n"), ("README", b"r")])),
+            ("tree/host", member(&[("host/a.c", b"int a;")])),
+        ]);
+        let (release, hash) = carried_release(&p).unwrap();
+        assert_eq!((release.as_str(), hash.len()), ("nightly-7", 16));
+        assert!(carried_release(&pack(&[("tree/host", member(&[("host/a.c", b"x")]))])).is_none());
+        assert!(unpacks_now(&p, &cache));
+        let u = unpack(&p, &cache).unwrap();
+        assert!(!unpacks_now(&p, &cache) && u.hash.starts_with(&hash));
         let _ = std::fs::remove_dir_all(&cache);
     }
 

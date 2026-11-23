@@ -20,7 +20,8 @@ longshot-build update <game folder>                            # the same folder
 longshot-build check --game <file.nup>                         # the supported build? (exit 0: yes; 1: no)
 longshot-build share <game folder> [--out <dir>]               # the pipeline list zipped for the "Submit your pipelines" issue
 longshot-build sources                                         # unpack the pack it carries now, and print the folders
-longshot-build --version
+longshot-build --version                                       # the release it carries and its tree's hash
+longshot-build --help                                          # the usage (also -h, help)
 ```
 
 `--game` is a .nup, or a folder with `romfs/` and `exefs/` in it (an unpacked dump: a developer's; its romfs is

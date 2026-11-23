@@ -142,6 +142,11 @@ pub(crate) fn read_at(file: &File, buf: &mut [u8], offset: u64) -> std::io::Resu
     Ok(done)
 }
 
+/// `buf.len()` bytes of the package from `at`, or the player told why not.
+pub fn read_exact(nup: &Nup, buf: &mut [u8], at: u64) -> Result<()> {
+    nup.read_exact_at(buf, at)
+}
+
 /// Windows' errors for a read another program's lock refused: ERROR_SHARING_VIOLATION, ERROR_LOCK_VIOLATION.
 const LOCKED: [i32; 2] = [32, 33];
 
@@ -636,17 +641,6 @@ impl Nup {
             if finished {
                 return Ok(left - src.left());
             }
-        }
-    }
-
-    /// The whole content (`size` bytes) of the zstd frame at `offset`, of `stored` bytes.
-    pub(crate) fn frame_bytes(&self, offset: u64, stored: u64, size: u64) -> Result<Vec<u8>> {
-        let r = Record { name: (0, 0), size, offset, stored, hash: [0; 32], codec: 1, flags: 0, reserved: [0; 14] };
-        let mut out = Vec::with_capacity(size as usize);
-        match self.decode(&r, stored, &mut out, true) {
-            Ok(_) => Ok(out),
-            Err(CopyError::Package(e)) => Err(e),
-            Err(CopyError::Sink(e)) => Err(Error::io(&self.path, e)),
         }
     }
 

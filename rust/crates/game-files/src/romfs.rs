@@ -1,17 +1,18 @@
 //! The game's romfs read in place from the player's .nup: the index the builder writes into the game folder, in place
 //! of the 26 GB the old builder unpacked there.
 //!
-//! The game (host/romfs_index.c) and the builder's own later stages ([`Index`]) read the romfs's files through it:
-//! each file the .nup stores as it is (185,926 of OoT's 186,592, 24.3 GB) straight from the .nup at its offset; the few
-//! it keeps as zstd frames (666, 0.15 GB, none over 64 MB) are unpacked once by the builder into the game folder
-//! (`longshot_romfs_unpacked/`), so the game never reads into a frame. The build reads the first bytes of each `.zs`
-//! file (to find the damaged ones) where the old one wrote all 24 GB (more than the 23.3 GB .nup: files share data
-//! there), and the game folder holds ~150 MB where it held the romfs.
+//! The game (host/romfs.c over host/romfs_index.c) and the builder's own later stages ([`Index`]) read the romfs's
+//! files through it, from the .nup itself: a file the .nup stores as it is (most of them) at its offset; one it keeps
+//! as a zstd frame (40,588 of 186,587 in one dump, 2.75 GB of frames for 2.99 GB, none over 117 MB; none in another) is
+//! decoded when it is opened. Those frames are the .nup's own wrapping of the game's `.zs` files, nearly all raw
+//! blocks: libzstd decodes them at about 2 GB/s (the 117 MB one in 30 ms), so a game folder holds the index and
+//! nothing of the romfs. The build reads the first bytes of each `.zs` file (to find the damaged ones), where an
+//! unpack wrote 24 GB (more than the 23.3 GB .nup: files share data there).
 //!
-//! Read in place, not packed again: the .nup is already one file with every romfs file whole (some zstd-framed), so a
-//! pack would be a second 26 GB. The index names the .nup by its path and identifies it by its size and its TOC's
-//! SHA-256 (the .nup's header holds that hash, so the check reads 128 bytes): a .nup moved, deleted or replaced is
-//! said as that when the game starts, and building again (from the .nup where it now is) writes a new index.
+//! Read in place, not packed again: the .nup is already one file with every romfs file whole, so a pack would be a
+//! second 26 GB. The index names the .nup by its path and identifies it by its size and its TOC's SHA-256 (the .nup's
+//! header holds that hash, so the check reads 128 bytes): a .nup moved, deleted or replaced is said as that when the
+//! game starts, and building again (from the .nup where it now is) writes a new index.
 //!
 //! # The index (`longshot_romfs.idx`, version 1, little-endian)
 //!
@@ -27,8 +28,8 @@
 //! 0x40  the .nup's path (UTF-8, absolute), then zeros to a multiple of 8
 //! then  entries, 32 bytes each, sorted by name (byte order):
 //!         u64 offset of the data in the .nup, u64 the file's size, u64 the data's size in the .nup,
-//!         u32 name offset (in the names), u16 name length, u8 where (0: in the .nup at the offset, as it is;
-//!         1: unpacked, `longshot_romfs_unpacked/<name>` beside the index; offset and data size 0), u8 0
+//!         u32 name offset (in the names), u16 name length, u8 codec (0: the file as it is; 1: one zstd frame of
+//!         the data's size whose content is the file), u8 0
 //! then  the names: each file's path under the romfs, "/" between its parts, UTF-8, not 0-terminated
 //! ```
 //!
@@ -43,8 +44,6 @@ use std::path::{Path, PathBuf};
 
 /// The index's file in the game folder.
 pub const INDEX_FILE: &str = "longshot_romfs.idx";
-/// The folder beside the index the zstd-stored files are unpacked into.
-pub const UNPACKED_DIR: &str = "longshot_romfs_unpacked";
 const MAGIC: &[u8; 4] = b"LSRI";
 const VERSION: u32 = 1;
 const HEADER: usize = 0x40;
@@ -61,7 +60,7 @@ pub struct Entry {
     pub size: u64,
     /// The data's size in the .nup.
     pub stored: u64,
-    /// 0: in the .nup as it is; 1: a zstd frame there (in [`entries`]), unpacked beside the index (in an index).
+    /// 0: the file as it is; 1: a zstd frame of `stored` bytes whose content is the file.
     pub codec: u8,
 }
 
@@ -266,40 +265,38 @@ pub struct Indexed {
     pub stand_ins: Vec<StandIn>,
 }
 
-/// The title's romfs indexed into `game/longshot_romfs.idx` (written whole: an index is complete or not there), its
-/// zstd-stored files unpacked beside it. A damaged file with no stand-in is the caller's to refuse (the index is still
-/// written: the game reads the stand-ins it has). `progress(0..1)`.
+/// The title's romfs indexed into `game/longshot_romfs.idx` (written whole: an index is complete or not there). A
+/// damaged file with no stand-in is the caller's to refuse (the index is still written: the game reads the stand-ins it
+/// has). `progress(0..1)`.
 pub fn index(nup: &Nup, t: &Title, game: &Path, progress: &mut dyn FnMut(f64)) -> Result<Indexed> {
-    let mut list = entries(nup, t, &mut |d, n| progress(0.4 * d as f64 / n.max(1) as f64))?;
-    let bad = damaged(nup, &list, &mut |d, n| progress(0.4 + 0.4 * d as f64 / n.max(1) as f64))?;
+    let mut list = entries(nup, t, &mut |d, n| progress(0.5 * d as f64 / n.max(1) as f64))?;
+    let bad = damaged(nup, &list, &mut |d, n| progress(0.5 + 0.5 * d as f64 / n.max(1) as f64))?;
     let found = stand_ins(nup, &mut list, &bad)?;
-    let unpacked = game.join(UNPACKED_DIR);
-    let replaced: std::collections::HashSet<&str> =
-        found.iter().filter(|s| s.with.is_some()).map(|s| s.damaged.as_str()).collect();
-    let packed: Vec<usize> = (0..list.len()).filter(|&i| list[i].codec == 1).collect();
-    for (k, &i) in packed.iter().enumerate() {
-        let e = &mut list[i];
-        let mut dst = unpacked.clone();
-        dst.extend(crate::nup::package_parts(&e.name)?);
-        // (kept when it is there whole: an index made again after a builder update unpacks nothing new; a damaged
-        // file's stand-in is always written, over what an earlier index left there)
-        if replaced.contains(e.name.as_str()) || std::fs::metadata(&dst).map(|m| m.len()).ok() != Some(e.size) {
-            let bytes = nup.frame_bytes(e.offset, e.stored, e.size)?;
-            build_core::fsx::write_atomic(&dst, &bytes)?;
-        }
-        (e.offset, e.stored) = (0, 0);
-        progress(0.8 + 0.2 * (k + 1) as f64 / packed.len() as f64);
-    }
     let path = std::path::absolute(nup.path()).at(nup.path())?;
     build_core::fsx::write_atomic(&game.join(INDEX_FILE), &encode(nup, &path, &list)?)?;
     Ok(Indexed { entries: list.len(), bytes: list.iter().map(|e| e.size).sum(), stand_ins: found })
+}
+
+/// The index of another game folder (`from`) used for this one (`game`) when it reads this very .nup (its path, size
+/// and TOC hash): copied (16 MB), so a second game folder from one .nup (another version of the builder, another
+/// configuration) indexes nothing. Whether it was; an index of another .nup, or none, is left alone.
+pub fn reuse(from: &Path, game: &Path, nup: &Nup) -> Result<bool> {
+    let theirs = from.join(INDEX_FILE);
+    let Ok(other) = Index::open(&theirs) else { return Ok(false) };
+    let ours = std::path::absolute(nup.path()).at(nup.path())?;
+    if other.nup() != ours {
+        return Ok(false);
+    }
+    if std::fs::canonicalize(from).ok() != std::fs::canonicalize(game).ok() {
+        build_core::fsx::write_atomic(&game.join(INDEX_FILE), &std::fs::read(&theirs).at(&theirs)?)?;
+    }
+    Ok(true)
 }
 
 /// An index read back: the builder's later stages read the romfs through it.
 #[derive(Debug)]
 pub struct Index {
     nup: PathBuf,
-    unpacked: PathBuf,
     file: File,
     entries: Vec<Entry>,
 }
@@ -350,8 +347,7 @@ impl Index {
         if n < 0x80 || len != le64(&raw, 0x10) || head[24..56] != raw[0x18..0x38] {
             return Err(gone("is not the one the game was built from".into()));
         }
-        let unpacked = path.parent().unwrap_or(Path::new(".")).join(UNPACKED_DIR);
-        Ok(Index { nup, unpacked, file, entries })
+        Ok(Index { nup, file, entries })
     }
 
     /// The .nup it reads.
@@ -379,17 +375,22 @@ impl Index {
     /// A whole file's bytes.
     pub fn read(&self, rel: &str) -> Result<Vec<u8>> {
         let e = self.find(rel).ok_or_else(|| Error::format("romfs", format!("no file {rel}")))?;
-        if e.codec == 1 {
-            let mut p = self.unpacked.clone();
-            p.extend(e.name.split('/'));
-            return std::fs::read(&p).at(&p);
-        }
-        let mut data = vec![0u8; e.size as usize];
+        let mut data = vec![0u8; if e.codec == 1 { e.stored } else { e.size } as usize];
         let n = read_at(&self.file, &mut data, e.offset).at(&self.nup)?;
         if n != data.len() {
             return Err(Error::format(self.nup.display().to_string(), format!("{rel} is cut short")));
         }
-        Ok(data)
+        if e.codec == 0 {
+            return Ok(data);
+        }
+        let mut out = Vec::with_capacity(e.size as usize);
+        let mut dec =
+            ruzstd::decoding::StreamingDecoder::new(&data[..]).map_err(|err| Error::format(rel, err.to_string()))?;
+        std::io::Read::read_to_end(&mut dec, &mut out).map_err(|err| Error::format(rel, err.to_string()))?;
+        if out.len() as u64 != e.size {
+            return Err(Error::format(rel, "decoded to another size"));
+        }
+        Ok(out)
     }
 }
 
@@ -450,6 +451,11 @@ mod tests {
         assert_eq!(idx.read("Model/Wall_Alb.bntx.zs").unwrap(), idx.read("Model/Wall2_Alb.bntx.zs").unwrap());
         assert!(idx.is_dir("Pack") && idx.is_dir("System/Resource") && !idx.is_dir("Pac") && !idx.is_dir("big.bin"));
         assert_eq!(idx.read("System/Resource/empty.txt").unwrap().len(), 0);
+        // another game folder from the same package takes this one's index
+        let second = d.join("second");
+        std::fs::create_dir_all(&second).unwrap();
+        assert!(reuse(&d, &second, &nup).unwrap() && Index::open(&second.join(INDEX_FILE)).is_ok());
+        assert!(!reuse(&d.join("none"), &second, &nup).unwrap());
         // another package at that path: said, not read
         let mut other = sample();
         other.titles[1].3.pop();
@@ -478,18 +484,54 @@ mod tests {
         let t = nup.pick_title(None).unwrap().clone();
         let game = d.join("game");
         std::fs::create_dir_all(&game).unwrap();
-        index(&nup, &t, &game, &mut |_| {}).unwrap();
+        let made = index(&nup, &t, &game, &mut |_| {}).unwrap();
         let reference = d.join("x");
         let got = crate::nup::extract(&nup, &t, &reference, Some(Part::Romfs), &mut |_| {}).unwrap();
-        crate::checks::stand_in_folder(&reference, &reference.join("romfs"), &got.damaged).unwrap();
+        for d in &got.damaged {
+            // (what the index reads in its place: its stand-in)
+            let with = made.stand_ins.iter().find(|s| &s.damaged == d).and_then(|s| s.with.clone()).unwrap();
+            std::fs::copy(reference.join("romfs").join(&with), reference.join("romfs").join(d)).unwrap();
+        }
         let names: Vec<String> =
             Index::open(&game.join(INDEX_FILE)).unwrap().entries().iter().map(|e| e.name.clone()).collect();
         std::fs::write(d.join("list.txt"), names.join("\n") + "\n").unwrap();
-        let exe = d.join("romfs_index_test");
+        let exe = d.join("romfs_test");
+        // (the host's two files with Werror; the vendored zstd decoder as it is, without its assembly)
+        let zstd = repo.join("third_party/zstd/lib");
+        let mut objects = Vec::new();
+        for (k, src) in [
+            "common/entropy_common.c",
+            "common/error_private.c",
+            "common/fse_decompress.c",
+            "common/xxhash.c",
+            "common/zstd_common.c",
+            "decompress/huf_decompress.c",
+            "decompress/zstd_ddict.c",
+            "decompress/zstd_decompress_block.c",
+            "decompress/zstd_decompress.c",
+        ]
+        .iter()
+        .enumerate()
+        {
+            let o = d.join(format!("zstd{k}.o"));
+            let ok = std::process::Command::new(&cc)
+                .args(["-c", "-O1", "-DZSTD_DISABLE_ASM"])
+                .arg(zstd.join(src))
+                .arg("-o")
+                .arg(&o)
+                .status()
+                .unwrap();
+            assert!(ok.success(), "zstd's {src} builds");
+            objects.push(o);
+        }
         let built = std::process::Command::new(&cc)
             .args(["-std=gnu11", "-O1", "-Wall", "-Wextra", "-Werror", "-pthread"])
-            .arg(repo.join("tests/romfs_index_test.c"))
+            .arg("-I")
+            .arg(&zstd)
+            .arg(repo.join("tests/romfs_test.c"))
+            .arg(repo.join("host/romfs.c"))
             .arg(repo.join("host/romfs_index.c"))
+            .args(&objects)
             .arg("-o")
             .arg(&exe)
             .status()
@@ -504,9 +546,7 @@ mod tests {
         let out = String::from_utf8_lossy(&run.stdout);
         assert!(run.status.success(), "{out}{}", String::from_utf8_lossy(&run.stderr));
         assert!(
-            out.contains(&format!("ok {} files", names.len()))
-                && out.contains("  Pack/\n")
-                && out.contains("  big.bin\n"),
+            out.contains(&format!("ok {} files", names.len())) && out.contains("root: Model/ Pack/ System/ big.bin "),
             "{out}"
         );
         // another .nup where the index's was: refused with its code

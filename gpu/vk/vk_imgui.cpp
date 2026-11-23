@@ -53,10 +53,23 @@ std::string romfs_dir() {
         if (const char* d = host->romfs_dir(); d && *d) return d;
     return "";
 }
+/// The reader opened on the game's RomFS: the host's (romfs_read: the .nup's index or a folder), else its folder
+bool open_game_files(game_font::Reader& reader) {
+    if (host && host->version >= 46 && host->romfs_read)
+        return reader.open([](const std::string& rel, std::vector<unsigned char>& out) {
+            size_t n = 0;
+            uint8_t* b = host->romfs_read(rel.c_str(), &n, 256u << 20);
+            if (!b) return false;
+            out.assign(b, b + n);
+            host->romfs_free(b);
+            return !out.empty();
+        });
+    return reader.open(romfs_dir());
+}
 ImFont* game_font(const char* name) {
     static game_font::Reader reader;
     static bool opened = false, open = false;
-    if (!opened) opened = true, open = reader.open(romfs_dir());
+    if (!opened) opened = true, open = open_game_files(reader);
     if (!open) return nullptr;
     std::vector<unsigned char> bytes = reader.read(name);
     if (bytes.empty()) return nullptr;
@@ -162,7 +175,7 @@ void script_fonts(const char* lang) {
         std::string merged;
         static game_font::Reader reader;
         static bool opened = false, open = false;
-        if (!opened) opened = true, open = reader.open(romfs_dir());
+        if (!opened) opened = true, open = open_game_files(reader);
         for (const char* g : f.game)
             if (g && open) {
                 std::vector<unsigned char> b = reader.read_script(g);

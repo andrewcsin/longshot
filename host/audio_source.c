@@ -11,6 +11,7 @@
    when a voice starts it (checking the classes in the game). */
 #include "hos.h"
 #include "audio_source.h"
+#include "romfs.h"
 #include "zstd.h"
 #include <stdio.h>
 #include <stdlib.h>
@@ -22,81 +23,17 @@
 #include "../gpu/vk/compat/longshot_env.h"
 #endif
 
-extern const char *hos_romfs_dir;   /* nn_fs.c: the game's RomFS folder */
 
 enum { AS_MAX_FILE = 64 << 20 };   /* (an archive's size, packed or not: the largest wanted one is about 1 MB) */
 
 static AudioSourceTable as_table;
 static volatile LONG as_ready;   /* (set last: the table is only read after it) */
 
-static char *as_path(const char *suffix, const char *name) {
-    const size_t root_n = strlen(hos_romfs_dir), suffix_n = strlen(suffix), name_n = name ? strlen(name) : 0;
-    if (root_n > SIZE_MAX - suffix_n || root_n + suffix_n > SIZE_MAX - name_n - 1) return NULL;
-    const size_t n = root_n + suffix_n + name_n + 1;
-    char *path = (char *)malloc(n);
-    if (path) {
-        const int written = snprintf(path, n, "%s%s%s", hos_romfs_dir, suffix, name ? name : "");
-        if (written < 0 || (size_t)written >= n) free(path), path = NULL;
-    }
-    return path;
-}
-
-#ifdef _WIN32
-static wchar_t *as_wide(const char *path) {
-    const int n = MultiByteToWideChar(CP_UTF8, MB_ERR_INVALID_CHARS, path, -1, NULL, 0);
-    wchar_t *wide = n ? (wchar_t *)malloc((size_t)n * sizeof *wide) : NULL;
-    if (wide && !MultiByteToWideChar(CP_UTF8, MB_ERR_INVALID_CHARS, path, -1, wide, n)) free(wide), wide = NULL;
-    if (wide && n >= MAX_PATH && wcsncmp(wide, L"\\\\?\\", 4)) {
-        const DWORD needed = GetFullPathNameW(wide, 0, NULL, NULL);
-        wchar_t *full = needed ? (wchar_t *)malloc(((size_t)needed + 8) * sizeof *full) : NULL;
-        if (full) {
-            const DWORD got = GetFullPathNameW(wide, needed, full + 8, NULL);
-            if (!got || got >= needed) free(full), full = NULL;
-        }
-        free(wide);
-        if (!full) return NULL;
-        wchar_t *absolute = full + 8;
-        for (wchar_t *p = absolute; *p; p++) if (*p == L'/') *p = L'\\';
-        const int unc = absolute[0] == L'\\' && absolute[1] == L'\\';
-        wide = full;
-        if (unc) {
-            memcpy(wide, L"\\\\?\\UNC\\", 8 * sizeof *wide);
-            memmove(wide + 8, absolute + 2, (wcslen(absolute + 2) + 1) * sizeof *wide);
-        } else {
-            memcpy(wide, L"\\\\?\\", 4 * sizeof *wide);
-            memmove(wide + 4, absolute, (wcslen(absolute) + 1) * sizeof *wide);
-        }
-    }
-    return wide;
-}
-#endif
-
 const char *hos_audio_source_name(int cls) {
     static const char *const names[AUDIO_SOURCE_CLASSES] = {"none", "Navi's voice", "Navi's sounds", "targeting", "ocarina", "pick-ups",
                                                             "items", "fairies", "interface", "Stone of Agony", "low health",
                                                             "fishing", "bottles"};
     return cls >= 0 && cls < AUDIO_SOURCE_CLASSES ? names[cls] : "?";
-}
-
-static uint8_t *as_read(const char *path, size_t *n) {
-#ifdef _WIN32
-    wchar_t *wide = as_wide(path);
-    FILE *f = wide ? _wfopen(wide, L"rb") : NULL;
-    free(wide);
-#else
-    FILE *f = fopen(path, "rb");
-#endif
-    if (!f) return NULL;
-    uint8_t *b = NULL;
-    long size = 0;
-    if (!fseek(f, 0, SEEK_END) && (size = ftell(f)) > 0 && size <= AS_MAX_FILE && !fseek(f, 0, SEEK_SET) && (b = (uint8_t *)malloc((size_t)size)) &&
-        fread(b, 1, (size_t)size, f) != (size_t)size) {
-        free(b);
-        b = NULL;
-    }
-    fclose(f);
-    if (b) *n = (size_t)size;
-    return b;
 }
 
 /* One zstd frame, with the dictionary when there is one (NULL: none). The content (freed by the caller) or NULL. */
@@ -133,12 +70,27 @@ static const uint8_t *as_sarc_file(const uint8_t *b, size_t n, const char *name,
     return NULL;
 }
 
+/* The archives of Sound/Resource the table wants (their names: <archive>.bars.zs) */
+typedef struct { char **names; int n; } AsArchives;
+static void as_archive(void *arg, const char *name, int is_dir, uint64_t size) {
+    (void)size;
+    AsArchives *a = (AsArchives *)arg;
+    const size_t len = strlen(name);
+    char archive[MAX_PATH];
+    if (is_dir || len <= 8 || len >= sizeof archive || strcmp(name + len - 8, ".bars.zs")) return;
+    memcpy(archive, name, len - 8);
+    archive[len - 8] = 0;
+    if (!audio_source_wants(archive)) return;
+    char **grown = (char **)realloc(a->names, sizeof *grown * (size_t)(a->n + 1));
+    if (!grown) return;
+    a->names = grown;
+    if ((a->names[a->n] = _strdup(name))) a->n++;
+}
+
 /* The game's dictionary for its .zs files (its own copy of the bytes), or NULL */
 static ZSTD_DDict *as_dictionary(void) {
-    char *path = as_path("/Pack/ZsDic.pack.zs", NULL);
     size_t n = 0, sarc_n = 0, dict_n = 0;
-    uint8_t *packed = path ? as_read(path, &n) : NULL;
-    free(path);
+    uint8_t *packed = hos_romfs_read("Pack/ZsDic.pack.zs", &n, AS_MAX_FILE);
     uint8_t *sarc = packed ? as_unpack(packed, n, NULL, &sarc_n) : NULL;
     free(packed);
     const uint8_t *dict = sarc ? as_sarc_file(sarc, sarc_n, "zs.zsdic", &dict_n) : NULL;
@@ -155,55 +107,33 @@ static int as_on(void) {
 
 void hos_audio_source_load(void) {
     static volatile LONG started;
-    if (!as_on() || !hos_romfs_dir || InterlockedExchange(&started, 1)) return;
+    if (!as_on() || !hos_romfs_ready() || InterlockedExchange(&started, 1)) return;
     ZSTD_DDict *dict = as_dictionary();   /* (none: the archives are tried as plain frames) */
-    char *pattern = as_path("/Sound/Resource/*.bars.zs", NULL);
-    char archive[MAX_PATH];
-#ifdef _WIN32
-    wchar_t *wide = pattern ? as_wide(pattern) : NULL;
-    WIN32_FIND_DATAW fd;
-    HANDLE find = wide ? FindFirstFileW(wide, &fd) : INVALID_HANDLE_VALUE;
-    free(wide);
-#else
-    WIN32_FIND_DATAA fd;
-    HANDLE find = pattern ? FindFirstFileA(pattern, &fd) : INVALID_HANDLE_VALUE;
-#endif
-    free(pattern);
+    AsArchives found = {NULL, 0};
+    hos_romfs_list("Sound/Resource", as_archive, &found);
     int files = 0, failed = 0, per[AUDIO_SOURCE_CLASSES] = {0};
-    if (find != INVALID_HANDLE_VALUE) {
-        do {
-            char name[1024];
-#ifdef _WIN32
-            if (!WideCharToMultiByte(CP_UTF8, 0, fd.cFileName, -1, name, sizeof name, NULL, NULL)) continue;
-#else
-            snprintf(name, sizeof name, "%s", fd.cFileName);
-#endif
-            const size_t len = strlen(name);
-            if ((fd.dwFileAttributes & FILE_ATTRIBUTE_DIRECTORY) || len <= 8 || len >= sizeof archive || strcmp(name + len - 8, ".bars.zs")) continue;
-            memcpy(archive, name, len - 8);
-            archive[len - 8] = 0;
-            if (!audio_source_wants(archive)) continue;
-            char *path = as_path("/Sound/Resource/", name);
-            size_t n = 0, bars_n = 0;
-            uint8_t *packed = path ? as_read(path, &n) : NULL;
-            free(path);
-            uint8_t *bars = packed ? as_unpack(packed, n, dict, &bars_n) : NULL;
-            if (!bars && packed && dict) bars = as_unpack(packed, n, NULL, &bars_n);
-            free(packed);
-            if (!bars || audio_source_add_bars(&as_table, archive, bars, bars_n) < 0) {
-                if (failed++ < 4) hos_log("audio: %s is not read as a sound archive (%s): its sounds stay on the game's output", name,
-                                          bars ? "its table" : "not unpacked");
-            } else {
-                files++;
-            }
-            free(bars);
-#ifdef _WIN32
-        } while (FindNextFileW(find, &fd));
-#else
-        } while (FindNextFileA(find, &fd));
-#endif
-        FindClose(find);
+    for (int k = 0; k < found.n; k++) {
+        const char *name = found.names[k];
+        char archive[MAX_PATH], rel[MAX_PATH + 16];
+        const size_t len = strlen(name);
+        memcpy(archive, name, len - 8);
+        archive[len - 8] = 0;
+        snprintf(rel, sizeof rel, "Sound/Resource/%s", name);
+        size_t n = 0, bars_n = 0;
+        uint8_t *packed = hos_romfs_read(rel, &n, AS_MAX_FILE);
+        uint8_t *bars = packed ? as_unpack(packed, n, dict, &bars_n) : NULL;
+        if (!bars && packed && dict) bars = as_unpack(packed, n, NULL, &bars_n);
+        free(packed);
+        if (!bars || audio_source_add_bars(&as_table, archive, bars, bars_n) < 0) {
+            if (failed++ < 4) hos_log("audio: %s is not read as a sound archive (%s): its sounds stay on the game's output", name,
+                                      bars ? "its table" : "not unpacked");
+        } else {
+            files++;
+        }
+        free(bars);
+        free(found.names[k]);
     }
+    free(found.names);
     ZSTD_freeDDict(dict);
     for (int i = 0; i < AUDIO_SOURCE_SLOTS; i++) per[as_table.cls[i]]++;
     char line[256];
@@ -223,7 +153,7 @@ static DWORD WINAPI as_load_thread(void *unused) {
 
 void hos_audio_source_load_async(void) {
     static volatile LONG requested;
-    if (!hos_romfs_dir) return;
+    if (!hos_romfs_ready()) return;
     if (InterlockedCompareExchange(&requested, 1, 0)) return;
     HANDLE thread = CreateThread(NULL, 0, as_load_thread, NULL, 0, NULL);
     if (thread) CloseHandle(thread);

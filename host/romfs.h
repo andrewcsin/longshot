@@ -1,0 +1,45 @@
+/* (longshot) The game's RomFS as the host's own code reads it: prompts, mods, the sound sources, the heart containers,
+   the damaged-file stand-ins, the zstd dictionaries, the Vulkan back end's menu font (through rx_backend.c). One API over
+   either place a RomFS is:
+     - the player's .nup, through the builder's index (romfs_index.h), when the game folder has one and no romfs folder;
+     - a romfs folder (hos_romfs_dir: --romfs, or romfs beside the executable), as a developer's unpacked dump is.
+   Paths are the RomFS's ("Pack/ZsDic.pack.zs"), '/' or '\' between parts. A name is found as the place finds it: the
+   index exactly as the game spells it, a folder as its file system does (Windows any case, Linux exactly);
+   hos_romfs_case finds it in any case where a caller needs that (a mod's path in another case than the game's).
+   Every call may come from any thread: the index never changes once open, and a file is read at an offset.
+
+   nn_fs.c, the game's own file calls, keeps its folder path for a romfs folder (its handles, as before) and reads the
+   index through this. */
+#ifndef HOS_ROMFS_H
+#define HOS_ROMFS_H
+#include <stddef.h>
+#include <stdint.h>
+
+/* whether the game has a RomFS (an index or a folder) */
+int hos_romfs_ready(void);
+
+/* rel: 1 a file (*size its size, when size is given), 2 a folder, 0 neither */
+int hos_romfs_stat(const char *rel, uint64_t *size);
+
+/* rel's spelling in the RomFS, its letters in any case: 1 with it in out; 0 when there is no such file (out: rel) */
+int hos_romfs_case(const char *rel, char *out, size_t cap);
+
+/* a whole file: malloc'd (one byte more, for a caller's 0), *n its size; NULL when there is none, or it is larger than
+   limit, or it cannot be read */
+uint8_t *hos_romfs_read(const char *rel, size_t *n, size_t limit);
+
+/* the first n bytes (fewer when it is shorter): how many; -1 when there is no such file. *size the file's size */
+int64_t hos_romfs_head(const char *rel, void *buf, size_t n, uint64_t *size);
+
+/* a folder's entries, each once: fn(arg, name, is_dir, size); their count, or -1 when rel is no folder */
+typedef void (*HosRomfsVisit)(void *arg, const char *name, int is_dir, uint64_t size);
+int hos_romfs_list(const char *rel, HosRomfsVisit fn, void *arg);
+
+/* a file open for reads at offsets (a stream's, a handle's): NULL when there is none */
+typedef struct HosRomfsFile HosRomfsFile;
+HosRomfsFile *hos_romfs_open(const char *rel);
+uint64_t hos_romfs_file_size(const HosRomfsFile *f);
+/* up to n bytes from off: how many (0 past the end), -1 on a read error */
+int64_t hos_romfs_file_read(HosRomfsFile *f, uint64_t off, void *buf, uint64_t n);
+void hos_romfs_file_close(HosRomfsFile *f);
+#endif

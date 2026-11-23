@@ -6,6 +6,7 @@
    hos_romfs_dir and hos_user_dir are set by hos_main.c. Reads are positional (ReadFile with an offset), so any number
    of guest threads can read one file at once. Results: switchbrew "Error codes" (module 2 = fs). */
 #include "hos.h"
+#include "romfs.h"
 #include "romfs_index.h"
 #include <stdio.h>
 #include <stdlib.h>
@@ -94,10 +95,9 @@ static BOOL fs_FindNextFile(HANDLE h, WIN32_FIND_DATAA *fd) {
 
 const char *hos_romfs_dir, *hos_user_dir;
 /* (longshot) The RomFS read in place from the player's .nup (romfs_index.h), when the game folder has an index and no
-   romfs folder: hos_main.c opens it. Paths under hos_romfs_dir are then looked up in it, after the mods, the overlay and
-   the stand-ins had their say: a file found in the .nup gets a handle that reads it there (h is no host handle); a file
-   the builder unpacked is opened where it lies; a folder is listed from it. Nothing else changes: a developer's
-   unpacked romfs folder is read as before. */
+   romfs folder: hos_main.c opens it. Paths under hos_romfs_dir are then read through romfs.h, after the mods, the
+   overlay and the stand-ins had their say: a file gets a handle that reads it there (h is no host handle), a folder is
+   listed from it. A developer's romfs folder is read with the host's own handles, as the rest of this file does. */
 HosRomfsIndex *hos_romfs_index;
 
 /* (longshot) path's part under hos_romfs_dir, when the RomFS is an index and path is in it; NULL otherwise */
@@ -112,41 +112,9 @@ static const char *index_rel(const char *path) {
     return path + i;
 }
 
-/* (longshot) For the host's own readers of game files (zs.c): 1 a file of the index (*e filled), 2 a folder, 0 not
-   in it, -1 when the path is not the index's (read it as a file) */
-int hos_romfs_index_path(const char *path, HosRomfsEntry *e) {
-    const char *rel = index_rel(path);
-    return rel ? hos_romfs_index_find(hos_romfs_index, rel, e) : -1;
-}
-
-/* (longshot) The start (up to n bytes) of a RomFS file by its host path, from the index when the path is the index's:
-   the bytes read, with *size the file's; 0 for none there; -1 when the path is not the index's (read it as a file) */
-int64_t hos_romfs_index_head(const char *path, uint8_t *buf, size_t n, uint64_t *size) {
-    HosRomfsEntry e;
-    const char *rel = index_rel(path);
-    if (!rel) return -1;
-    if (hos_romfs_index_find(hos_romfs_index, rel, &e) != 1) return 0;
-    *size = e.size;
-    if (!e.unpacked) return hos_romfs_index_read(hos_romfs_index, &e, 0, buf, n);
-    char up[HOS_FS_PATH];
-    FILE *f = hos_romfs_index_unpacked_path(hos_romfs_index, rel, up, sizeof up) ? fopen(up, "rb") : NULL;
-    const size_t got = f ? fread(buf, 1, n, f) : 0;
-    if (f) fclose(f);
-    return (int64_t)got;
-}
-
-/* (longshot) A whole RomFS file by its host path, from the index when the path is the index's: malloc'd (one byte
-   more), NULL when not there or larger than limit; *handled 0 when the path is not the index's (read it as a file) */
-uint8_t *hos_romfs_index_read_all(const char *path, size_t *n, size_t limit, int *handled) {
-    uint64_t size = 0;
-    uint8_t probe;
-    *handled = hos_romfs_index_head(path, &probe, 0, &size) >= 0;
-    if (!*handled || !size || size > limit) return NULL;
-    uint8_t *b = (uint8_t *)malloc((size_t)size + 1);
-    if (b && hos_romfs_index_head(path, b, (size_t)size, &size) != (int64_t)size) free(b), b = NULL;
-    if (b) *n = (size_t)size;
-    return b;
-}
+/* (longshot) path's part under the RomFS, when the RomFS is the .nup's index (oot_damaged_files.c: then read it with
+   romfs.h); NULL otherwise */
+const char *hos_fs_romfs_rel(const char *path) { return index_rel(path); }
 
 
 #define R_PATH_NOT_FOUND 0x202          /* fs::ResultPathNotFound */
@@ -201,7 +169,7 @@ static int mount_entry(const char *name, const char *root, int writable, Save *s
 static int mount(const char *name, const char *root, int writable) { return mount_entry(name, root, writable, NULL); }
 
 int hos_mods_romfs(const char *rel, char *out, size_t cap);   /* mods.c */
-int hos_mods_dir_extras(const char *rel, const char *base_dir, void (*fn)(void *, const char *, int, uint64_t), void *arg);
+int hos_mods_dir_extras(const char *rel, int all, void (*fn)(void *, const char *, int, uint64_t), void *arg);
 
 /* (longshot) a guest path below its mount stays below it on the host: no "." or ".." part, no \\ or : (a drive or a
    Windows stream), no control characters; on Windows also no part ending in a dot or a space (Windows drops them) and
@@ -294,9 +262,9 @@ static void make_dirs(const char *path) {   /* every parent of path */
 typedef struct { char name[HOS_FS_PATH]; int is_dir; uint64_t size; } ExtraEntry;   /* (a listed folder's mod-only entries) */
 typedef struct {
     HANDLE h; int writable; HANDLE find; WIN32_FIND_DATAA fd; int find_done, is_dir; char path[HOS_FS_PATH];
-    ExtraEntry *extras; int nextras, extra_pos; char rom_dir[HOS_FS_PATH];
+    ExtraEntry *extras; int nextras, extra_pos;
     Save *save; char relative[HOS_FS_PATH]; int written;
-    int rom; HosRomfsEntry entry;   /* (longshot: a file of the .nup, read through hos_romfs_index; h is none) */
+    HosRomfsFile *rom;   /* (longshot: a file of the .nup's RomFS, read through romfs.h; h is none) */
 } Handle;
 static Handle *handles[4096];
 static SRWLOCK handle_lock = SRWLOCK_INIT;
@@ -1223,17 +1191,12 @@ HLE(_ZN2nn2fs8OpenFileEPNS0_10FileHandleEPKci) {
         RET(R_PATH_NOT_FOUND); return;
     }
     const char *in_index = !want_write && !save ? index_rel(path) : NULL;
-    HosRomfsEntry entry = {0};
-    int rom = 0;
-    if (in_index) {   /* (longshot) the RomFS in the .nup: a file of it, or one the builder unpacked */
-        if (hos_romfs_index_find(hos_romfs_index, in_index, &entry) != 1) {
-            if (away) hos_vcore_back();
-            if (hos_trace || fs_trace()) hos_log("fs: OpenFile(%s): not found", g);
-            RET(R_PATH_NOT_FOUND);
-            return;
-        }
-        rom = !entry.unpacked;
-        if (entry.unpacked) hos_romfs_index_unpacked_path(hos_romfs_index, in_index, path, sizeof path);
+    HosRomfsFile *rom = in_index ? hos_romfs_open(in_index) : NULL;   /* (longshot) the RomFS in the .nup */
+    if (in_index && !rom) {
+        if (away) hos_vcore_back();
+        if (hos_trace || fs_trace()) hos_log("fs: OpenFile(%s): not found", g);
+        RET(R_PATH_NOT_FOUND);
+        return;
     }
     HANDLE h = rom ? NULL : CreateFileA(path, GENERIC_READ | (want_write ? GENERIC_WRITE : 0), FILE_SHARE_READ | FILE_SHARE_WRITE,
                                         NULL, OPEN_EXISTING, FILE_ATTRIBUTE_NORMAL, NULL);
@@ -1246,13 +1209,13 @@ HLE(_ZN2nn2fs8OpenFileEPNS0_10FileHandleEPKci) {
     }
     Handle *fh = (Handle *)calloc(1, sizeof *fh);
     if (!fh) {
-        if (!rom && !CloseHandle(h)) hos_log("fs: OpenFile(%s): could not close host handle", g);
+        if (rom) hos_romfs_file_close(rom);
+        else if (!CloseHandle(h)) hos_log("fs: OpenFile(%s): could not close host handle", g);
         if (save) { ReleaseSRWLockExclusive(&save_lock); if (away) hos_vcore_back(); }
         RET(R_OUT_OF_MEMORY); return;
     }
     fh->h = h;
     fh->rom = rom;
-    fh->entry = entry;
     fh->writable = want_write;
     if (want_write) __atomic_add_fetch(&writes_open, 1, __ATOMIC_RELAXED);
     fh->save = save;
@@ -1332,7 +1295,7 @@ static uint64_t read_at(Ctx *c, uint64_t id, int64_t off, uint64_t buf, uint64_t
         return 0;
     }
     if (fh->rom) {   /* (longshot) from the .nup, at the file's offset: a positional read, no lock */
-        const int64_t got = hos_romfs_index_read(hos_romfs_index, &fh->entry, (uint64_t)off, GP(buf), size);
+        const int64_t got = hos_romfs_file_read(fh->rom, (uint64_t)off, GP(buf), size);
         done = got > 0 ? (uint64_t)got : 0;
     }
     if (fh->save) AcquireSRWLockShared(&save_lock);
@@ -1383,7 +1346,7 @@ HLE(_ZN2nn2fs11GetFileSizeEPlNS0_10FileHandleE) {
     const int away = hos_vcore_away();
     AcquireSRWLockShared(&file_call_lock);
     Handle *sized = get_handle(c, ARG(1));
-    if (sized->rom) sz.QuadPart = (int64_t)sized->entry.size;
+    if (sized->rom) sz.QuadPart = (int64_t)hos_romfs_file_size(sized->rom);
     else GetFileSizeEx(sized->h, &sz);
     ReleaseSRWLockShared(&file_call_lock);
     if (away) hos_vcore_back();
@@ -1432,7 +1395,7 @@ HLE(_ZN2nn2fs11SetFileSizeENS0_10FileHandleEl) { save_handle_call(c, fs_set_file
 static void fs_flush_file(Ctx *c, Handle *fh) { FlushFileBuffers(fh->h); RET(0); }
 HLE(_ZN2nn2fs9FlushFileENS0_10FileHandleE) { save_handle_call(c, fs_flush_file, 0); }
 static void fs_close_file(Ctx *c, Handle *fh) {
-    const int closed = fh->rom ? 1 : CloseHandle(fh->h);
+    const int closed = fh->rom ? (hos_romfs_file_close(fh->rom), 1) : CloseHandle(fh->h);
     if (fh->writable) __atomic_sub_fetch(&writes_open, 1, __ATOMIC_RELAXED);
     if (fh->save) {
         Save *s = fh->save;
@@ -1623,7 +1586,7 @@ static const char *rom_rel(const char *guest) {   /* the path inside the RomFS m
 static int is_mod_dir(const char *guest) {
     const char *rel = rom_rel(guest);
     int n = 0;
-    if (rel) hos_mods_dir_extras(rel, "<", count_extra, &n);   /* ("<": no such folder: every entry counts) */
+    if (rel) hos_mods_dir_extras(rel, 1, count_extra, &n);   /* (every entry counts: the game has no such folder) */
     return n > 0;
 }
 
@@ -1632,7 +1595,7 @@ HLE(_ZN2nn2fs12GetEntryTypeEPNS0_18DirectoryEntryTypeEPKc) {
     char path[HOS_FS_PATH];
     if (!host_path(gstr(ARG(1)), path, sizeof path, NULL)) { RET(R_PATH_NOT_FOUND); return; }
     hos_blank_cached_icon(gstr(ARG(1)), path);
-    const int in_index = index_rel(path) ? hos_romfs_index_find(hos_romfs_index, index_rel(path), NULL) : -1;
+    const int in_index = index_rel(path) ? hos_romfs_stat(index_rel(path), NULL) : -1;
     DWORD at = in_index < 0 ? GetFileAttributesA(path)
                : in_index == 1 ? FILE_ATTRIBUTE_NORMAL : in_index == 2 ? FILE_ATTRIBUTE_DIRECTORY : INVALID_FILE_ATTRIBUTES;
     if (at == INVALID_FILE_ATTRIBUTES && is_mod_dir(gstr(ARG(1)))) at = FILE_ATTRIBUTE_DIRECTORY;   /* (only in mods) */
@@ -1652,14 +1615,6 @@ static void add_extra(void *arg, const char *name, int is_dir, uint64_t size) {
     snprintf(e->name, sizeof e->name, "%s", name);
     e->is_dir = is_dir, e->size = size;
 }
-/* (longshot) a mod's entry in a folder of the .nup's RomFS: listed unless the .nup has it (the mods' list asks the folder,
-   which is not there: hos_mods_dir_extras) */
-static void add_mod_extra(void *arg, const char *name, int is_dir, uint64_t size) {
-    Handle *dh = (Handle *)arg;
-    char rel[HOS_FS_PATH];
-    snprintf(rel, sizeof rel, "%s/%s", dh->rom_dir, name);
-    if (!hos_romfs_index_find(hos_romfs_index, rel, NULL)) add_extra(arg, name, is_dir, size);
-}
 HLE(_ZN2nn2fs13OpenDirectoryEPNS0_15DirectoryHandleEPKci) {
     char path[HOS_FS_PATH], pat[HOS_FS_PATH];
     if (!host_path(gstr(ARG(1)), path, sizeof path, NULL)) { RET(R_PATH_NOT_FOUND); return; }
@@ -1670,13 +1625,12 @@ HLE(_ZN2nn2fs13OpenDirectoryEPNS0_15DirectoryHandleEPKci) {
     const char *in_index = index_rel(path);
     if (in_index) {   /* (longshot) a folder of the .nup's RomFS: its listing from the index, then the mods' own entries */
         dh->find = INVALID_HANDLE_VALUE, dh->find_done = 1, dh->path[0] = 0;
-        if (hos_romfs_index_list(hos_romfs_index, in_index, add_extra, dh) >= 0) dh->find = NULL;
-        snprintf(dh->rom_dir, sizeof dh->rom_dir, "%s", in_index);
+        if (hos_romfs_list(in_index, add_extra, dh) >= 0) dh->find = NULL;
     } else {
         dh->find = FindFirstFileA(pat, &dh->fd);
         if (dh->find == INVALID_HANDLE_VALUE) dh->find_done = 1;
     }
-    if (rom_rel(gstr(ARG(1)))) hos_mods_dir_extras(rom_rel(gstr(ARG(1))), path, in_index ? add_mod_extra : add_extra, dh);
+    if (rom_rel(gstr(ARG(1)))) hos_mods_dir_extras(rom_rel(gstr(ARG(1))), 0, add_extra, dh);
     if (fs_trace())
         hos_log("fs: OpenDirectory(%s, mode %d)%s, %d entries from mods", gstr(ARG(1)), (int)ARG(2),
                 dh->find == INVALID_HANDLE_VALUE ? ": not found" : "", dh->nextras);

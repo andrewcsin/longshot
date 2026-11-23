@@ -77,6 +77,16 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
             std::fs::create_dir_all(&game)?;
             let t = nup.pick_title(None)?.clone();
             let made = game_files::romfs::index(&nup, &t, &game, &mut |_| {})?;
+            // (the builder's stand-ins against the host's table for a romfs folder, host/oot_damaged_files.c: the same?)
+            let table =
+                std::fs::read_to_string(concat!(env!("CARGO_MANIFEST_DIR"), "/../../../host/oot_damaged_files.c"))?;
+            for st in &made.stand_ins {
+                let pair = format!("{{\"{}\", \"{}\"}}", st.damaged, st.with.as_deref().unwrap_or("-"));
+                println!(
+                    "stand-in: {}",
+                    if table.contains(&pair) { "the host table's" } else { "NOT the host table's" }
+                );
+            }
             println!(
                 "{} files, {:.2} GB indexed; {} damaged, {} with stand-ins",
                 made.entries,
@@ -123,6 +133,57 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
                     .or_insert(0) += 1;
             }
             println!("{} damaged: {kinds:?}", bad.len());
+        }
+        Some("bench") => {
+            // (the zstd-stored files decoded in memory: ruzstd, and this crate's decoder; the frames written to `out` for
+            // the zstd command: the 4 largest one by one, and every other one in one file of many frames)
+            let out = PathBuf::from(args.next().ok_or("a folder")?);
+            std::fs::create_dir_all(&out)?;
+            let t = nup.pick_title(None)?.clone();
+            let mut packed: Vec<(u64, usize)> = nup
+                .part(&t, Part::Romfs)
+                .into_iter()
+                .filter(|(_, i)| nup.files[*i].codec == 1)
+                .map(|(_, i)| (nup.files[i].size, i))
+                .collect();
+            packed.sort();
+            let (mut frames, mut sizes) = (Vec::new(), Vec::new());
+            for &(size, i) in &packed {
+                let r = &nup.files[i];
+                let mut b = vec![0u8; r.stored as usize];
+                game_files::nup::read_exact(&nup, &mut b, r.offset)?;
+                frames.push(b);
+                sizes.push(size);
+            }
+            let stored: usize = frames.iter().map(Vec::len).sum();
+            let total: u64 = sizes.iter().sum();
+            for (label, range) in [("4 largest", frames.len() - 4..frames.len()), ("the rest", 0..frames.len() - 4)] {
+                let t0 = std::time::Instant::now();
+                for k in range.clone() {
+                    let mut dec = ruzstd::decoding::StreamingDecoder::new(&frames[k][..])?;
+                    let mut o = Vec::with_capacity(sizes[k] as usize);
+                    std::io::Read::read_to_end(&mut dec, &mut o)?;
+                }
+                let a = t0.elapsed().as_secs_f64();
+                let t1 = std::time::Instant::now();
+                for k in range.clone() {
+                    game_files::zstd::decompress(game_files::zstd::Dialect::Zstd, &frames[k], sizes[k] as usize)?;
+                }
+                let b = t1.elapsed().as_secs_f64();
+                let bytes: u64 = range.clone().map(|k| sizes[k]).sum();
+                println!(
+                    "{label}: {} files, {:.0} MB: ruzstd {a:.2} s ({:.0} MB/s), own {b:.2} s ({:.0} MB/s)",
+                    range.len(),
+                    bytes as f64 / 1e6,
+                    bytes as f64 / 1e6 / a,
+                    bytes as f64 / 1e6 / b
+                );
+            }
+            for (n, k) in (frames.len() - 4..frames.len()).enumerate() {
+                std::fs::write(out.join(format!("large{n}.zst")), &frames[k])?;
+            }
+            std::fs::write(out.join("rest.zst"), frames[..frames.len() - 4].concat())?;
+            println!("{} frames, {:.2} GB stored for {:.2} GB", frames.len(), stored as f64 / 1e9, total as f64 / 1e9);
         }
         Some("check") => {
             let (ok, build, _) = game_files::checks::check(Some(&path), None)?;

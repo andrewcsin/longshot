@@ -36,6 +36,12 @@ void hos_guest_store(Ctx *c, uint64_t a, unsigned size, uint64_t v) {
     if (a >= BASE && a + size <= BASE + SIZE) memcpy(memory + (a - BASE), &v, size);
 }
 
+/* (the guest words for atomics, which the library holds beside the callbacks: not called by Field of view) */
+void *hos_guest_word(uint64_t a, unsigned size) { (void)a; (void)size; return NULL; }
+void hos_guest_mark(uint64_t a, unsigned size) { (void)a; (void)size; }
+int hos_guest_wait32(uint64_t a, uint32_t expected, uint32_t ms) { (void)a; (void)expected; (void)ms; return 0; }
+void hos_guest_wake32(uint64_t a, int all) { (void)a; (void)all; }
+
 void c_hos_oot_fov(Ctx *c, uint64_t camera);   /* (the fixture, renamed) */
 void hos_oot_fov(Ctx *c, uint64_t camera);     /* (the Rust) */
 

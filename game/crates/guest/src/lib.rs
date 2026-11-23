@@ -6,10 +6,16 @@
 //! readers and writers (`recomp_load*`, `recomp_store*`): a store marks its pages, as the lifted code's do, so the
 //! renderer's captures and the write watch see it. Before it, the address is checked: not null, aligned for its type,
 //! and inside the guest window. A check that fails gives `None`, as the C's tests of a pointer before it follows it did.
+//!
+//! A word other threads change at the same time (the SDK's sync objects' state) goes through [`atomic`] instead:
+//! [`GuestPtr::atomic`] gives a [`GuestAtomicU32`] or [`GuestAtomicU64`], worked on in place, every write marked.
 // (deny, not forbid, in the workspace: this crate is where the game's Rust meets the host's C and guest memory)
 #![allow(unsafe_code)]
 
+pub mod atomic;
 pub mod host;
+
+pub use atomic::{GuestAtomicU32, GuestAtomicU64};
 
 use std::marker::PhantomData;
 

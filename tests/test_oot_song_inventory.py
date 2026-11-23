@@ -48,13 +48,6 @@ static int oot_gamedata_bool(Ctx *, uint32_t hash, int *value) {
     *value = i->second;
     return 1;
 }
-static int oot_gamedata_set_bool(Ctx *, uint32_t hash, int value) {
-    const auto i = flags.find(hash);
-    if (i == flags.end() || reject_flag_write) return 0;
-    i->second = value;
-    ++flag_writes;
-    return 1;
-}
 static const char *oot_gamedata_queue_bool(Ctx *, uint32_t hash, int value) {
     if (flags.find(hash) == flags.end() || reject_flag_write) return "the game's Bool setter";
     pending_flags[hash] = value;

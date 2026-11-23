@@ -135,6 +135,12 @@ static int compare_folded(const char *a, size_t an, const char *b, size_t bn) {
 
 /* Every entry within the index and the .nup (of nup_size bytes), of a sane size, the names in strict order (a lookup
    is a binary search): what a damaged or a hand-made index would break */
+static const HosRomfsIndex *sorting;   /* (qsort has no context argument: the index being checked or folded, at open only) */
+static int by_offset(const void *a, const void *b) {
+    const uint64_t x = rd64(sorting->table + (size_t)*(const uint32_t *)a * ENTRY), y = rd64(sorting->table + (size_t)*(const uint32_t *)b * ENTRY);
+    return (x > y) - (x < y);
+}
+
 static int entries_sane(const HosRomfsIndex *ix, uint64_t nup_size) {
     const char *prev = NULL;
     size_t prev_n = 0;
@@ -152,10 +158,22 @@ static int entries_sane(const HosRomfsIndex *ix, uint64_t nup_size) {
         if (prev && compare(prev, prev_n, name, name_n) >= 0) return 0;
         prev = name, prev_n = name_n;
     }
-    return 1;
+    /* (entries at one offset are one file's: a stand-in shares its frame whole. Two of other sizes, lengths or codecs
+       there would read one's bytes as the other's) */
+    uint32_t *at = (uint32_t *)malloc(sizeof *at * (ix->count ? ix->count : 1));
+    if (!at) return 0;
+    for (uint32_t k = 0; k < ix->count; k++) at[k] = k;
+    sorting = ix;
+    qsort(at, ix->count, sizeof *at, by_offset);
+    int ok = 1;
+    for (uint32_t k = 1; ok && k < ix->count; k++) {
+        const uint8_t *a = ix->table + (size_t)at[k - 1] * ENTRY, *b = ix->table + (size_t)at[k] * ENTRY;
+        if (rd64(a + 8) && rd64(b + 8) && rd64(a) == rd64(b) && (memcmp(a + 8, b + 8, 16) || a[30] != b[30])) ok = 0;
+    }
+    free(at);
+    return ok;
 }
 
-static const HosRomfsIndex *sorting;   /* (qsort has no context argument: the index being folded, at open only) */
 static int by_folded(const void *a, const void *b) {
     size_t an, bn;
     const char *x = name_of(sorting, *(const uint32_t *)a, &an), *y = name_of(sorting, *(const uint32_t *)b, &bn);

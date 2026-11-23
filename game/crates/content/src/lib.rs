@@ -22,8 +22,10 @@
 //! - [`assets`]: a mod's skins, models and animations checked and made into the game's files (BFRES, BNTX, PNG).
 //! - [`text`]: the game's message files (MSBT), a text's control tags, and texts patches applied to a text archive.
 //! - [`read`]: what content.read reads of the game's data: table rows, documents, placements and texts.
+//! - [`ainb`]: behaviour trees (AINB) read, shown as JSON and changed in place, and a content stage's tree with its new nodes.
 
 mod bin;
+pub mod ainb;
 pub mod archive;
 pub mod assets;
 pub mod byml;

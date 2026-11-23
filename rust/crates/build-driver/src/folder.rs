@@ -351,9 +351,31 @@ pub struct Record {
     pub upscalers: Vec<Upscaler>,
     /// The user folder the mods' list was read from, when one was named.
     pub user: Option<PathBuf>,
-    /// The vendors' licenses accepted for it (crate::runtimes): `update` downloads what they cover again.
+    /// The vendors' licenses accepted for it, each for its files' pin (crate::runtimes): `update` downloads what they
+    /// cover again, and asks again for a vendor whose pin changed since.
     #[serde(default)]
-    pub licenses: Vec<crate::runtimes::Vendor>,
+    pub accepted: Vec<Accepted>,
+}
+
+/// A vendor's license accepted for the files of one pin.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct Accepted {
+    /// The vendor.
+    pub vendor: crate::runtimes::Vendor,
+    /// The pin its files came from ([`crate::runtimes::Vendor::pin`]).
+    pub pin: String,
+}
+
+impl Accepted {
+    /// The vendors accepted for their pins as this builder has them.
+    pub fn current(list: &[Accepted]) -> Vec<crate::runtimes::Vendor> {
+        list.iter().filter(|a| a.pin == a.vendor.pin()).map(|a| a.vendor).collect()
+    }
+
+    /// The vendors accepted now, for this builder's pins.
+    pub fn of(vendors: &[crate::runtimes::Vendor]) -> Vec<Accepted> {
+        vendors.iter().map(|&vendor| Accepted { vendor, pin: vendor.pin().to_string() }).collect()
+    }
 }
 
 impl Record {
@@ -365,7 +387,7 @@ impl Record {
             game: game.clone(),
             upscalers: upscalers.to_vec(),
             user: user.map(Path::to_path_buf),
-            licenses: Vec::new(),
+            accepted: Vec::new(),
         }
     }
 
@@ -502,9 +524,13 @@ mod tests {
         write_compile_shaders(&d, CompileShaders::All).unwrap();
         assert_eq!(std::fs::read_to_string(options_path(&d)).unwrap(), "fps=60\ncompile_shaders=1\n");
         assert_eq!(folder_compile_shaders(&d), Some(CompileShaders::All));
-        let r = Record::new("v1", &GameSource::Nup("/g/x.nup".into()), &[Upscaler::Fsr4], None);
+        let mut r = Record::new("v1", &GameSource::Nup("/g/x.nup".into()), &[Upscaler::Fsr4], None);
+        r.accepted = Accepted::of(&[crate::runtimes::Vendor::Amd]);
+        r.accepted.push(Accepted { vendor: crate::runtimes::Vendor::Nvidia, pin: "an earlier pin".into() });
         r.write(&d).unwrap();
         assert_eq!(Record::read(&d).unwrap(), r);
+        // (a license accepted for an earlier pin is not this pin's: asked again)
+        assert_eq!(Accepted::current(&r.accepted), [crate::runtimes::Vendor::Amd]);
         assert!(matches!(Record::read(&d.join("none")), Err(Error::Player { code: "not_built_here", .. })));
         std::fs::remove_dir_all(&d).unwrap();
     }

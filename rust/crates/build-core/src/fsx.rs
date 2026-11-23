@@ -215,6 +215,13 @@ mod tests {
     }
 
     #[test]
+    fn two_writers_never_share_a_temporary() {
+        let p = Path::new("/x/runtime.dll");
+        assert_ne!(temporary(p), temporary(p));
+        assert_eq!(temporary(p).parent(), p.parent(), "beside its place: one drive");
+    }
+
+    #[test]
     fn a_link_over_its_own_source_keeps_the_data() {
         let d = scratch("self");
         let a = d.join("a");

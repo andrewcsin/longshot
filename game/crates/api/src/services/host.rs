@@ -81,6 +81,38 @@ pub struct PostPass {
     pub params: [i32; 4],
     /// A shader's GLSL fragment source.
     pub code: Option<String>,
+    /// A shader's SPIR-V, as `longshot mod shaders` compiled it and [`PostSink::check`] took it.
+    pub spirv: Option<Arc<[u32]>>,
+    /// A shader's parameters block, laid out as [`ShaderInfo`] says.
+    pub block: Vec<u8>,
+    /// Drawn (a mod's effect switched off stays listed).
+    pub enabled: bool,
+    /// Moves on with each change of the parameters or the switch.
+    pub revision: u32,
+    /// The mod whose pass it is.
+    pub owner: String,
+}
+
+/// One parameter of a shader's block, by name.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct ShaderParam {
+    /// Its name in the GLSL.
+    pub name: String,
+    /// Its byte offset in the block.
+    pub offset: usize,
+    /// Its floats: 1 for a float, 2 to 4 for a vector.
+    pub components: usize,
+}
+
+/// What the renderer's check of a shader found (`fx_spirv_check`, `fx_spirv_source`).
+#[derive(Debug, Clone, PartialEq, Eq, Default)]
+pub struct ShaderInfo {
+    /// Its parameters.
+    pub params: Vec<ShaderParam>,
+    /// The block's bytes.
+    pub block_bytes: usize,
+    /// The GLSL source the SPIR-V keeps (glslang's `-g`), `None` when it keeps none.
+    pub source: Option<String>,
 }
 
 /// A pass's kind.
@@ -124,6 +156,9 @@ pub trait PostSink: Send + Sync {
     fn publish(&self, passes: &[PostPass]);
     /// What the renderer last reported of a shader pass, by its id (`None`: nothing yet).
     fn report(&self, id: u64) -> Option<PassReport>;
+    /// A shader's SPIR-V checked against the effects' template: its parameters and the source it keeps, or why it is
+    /// refused.
+    fn check(&self, spirv: &[u32]) -> Result<ShaderInfo, String>;
 }
 
 /// One shape of the world layer, as the renderer draws it.
@@ -199,6 +234,72 @@ pub trait AudioDecode: Send + Sync {
     fn decode(&self, bytes: &[u8], rate: u32) -> Result<Vec<f32>, String>;
 }
 
+/// One read of the game's data as the mods left it (`content.read`), named and checked by the service.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum ReadJob {
+    /// A row of a table (`RSDB/<table>`), by its key.
+    Row {
+        /// The table's name (`ActorInfo`).
+        table: String,
+        /// The row's key.
+        key: String,
+    },
+    /// A text by its label, in a language's text archive.
+    Text {
+        /// The archive's language code (`USen`), or the game's own language when `None`.
+        language: Option<String>,
+        /// The message file (`ActorMsg/Enemy.msbt`).
+        file: String,
+        /// The label.
+        label: String,
+        /// With its tags, as content.text writes them.
+        tags: bool,
+    },
+    /// An actor's name.
+    ActorName {
+        /// The language, as for a text.
+        language: Option<String>,
+        /// The actor.
+        actor: String,
+        /// With its tags.
+        tags: bool,
+    },
+    /// A map's place name.
+    MapName {
+        /// The language.
+        language: Option<String>,
+        /// The map.
+        map: String,
+        /// With its tags.
+        tags: bool,
+    },
+    /// An actor's component's values, from its pack.
+    Component {
+        /// The actor.
+        actor: String,
+        /// The component's reference (`Life`).
+        name: String,
+    },
+    /// A map's placements, filtered.
+    Placements {
+        /// The map.
+        map: String,
+        /// Only those with this parameter.
+        param: Option<String>,
+        /// Only this actor's.
+        actor: Option<String>,
+    },
+}
+
+/// What `content.read` reads with: the files the layers serve, decompressed (the host's zstd), read through
+/// `content::read`. Called on the service's reader thread.
+pub trait ContentReader: Send + Sync {
+    /// The read's answer as a structured value's JSON text (`None`: null, nothing of that name), or why it failed:
+    /// `Err((class, message))` with `class` an `ArgumentError` for a name the game has not (no table, no archive of
+    /// that language) or a `HostError` for a file that cannot be read.
+    fn read(&self, job: &ReadJob) -> Result<Option<String>, (crate::error::ErrorClass, String)>;
+}
+
 /// The host's parts the services use, each optional.
 #[derive(Clone, Default)]
 pub struct Hosts {
@@ -214,6 +315,8 @@ pub struct Hosts {
     pub audio: Option<Arc<dyn AudioOut>>,
     /// The sound decoder.
     pub decode: Option<Arc<dyn AudioDecode>>,
+    /// The reader of the game's data, for `content.read`.
+    pub reader: Option<Arc<dyn ContentReader>>,
 }
 
 impl super::Services {

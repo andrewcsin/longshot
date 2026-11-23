@@ -31,7 +31,7 @@ pub mod store;
 pub mod toolchain;
 pub mod vk_profile;
 
-pub use options::{IrSource, IrText, Mode, Options, Settings};
+pub use options::{EarlyRenderer, IrSource, IrText, Mode, Options, RendererReady, Settings};
 
 use build_core::report::{Event, Reporter, UnitResult};
 use build_core::{Error, IoContext, Result};
@@ -162,6 +162,51 @@ pub enum Outcome {
     },
     /// The compile or a link failed.
     Failed(Failure),
+}
+
+#[cfg(test)]
+mod prepare_tests {
+    use super::*;
+
+    fn unit(name: &str, module: Module, kind: plan::Kind, source: &str) -> Unit {
+        Unit {
+            name: name.into(),
+            module,
+            kind,
+            compiler: PathBuf::from("cc"),
+            source: PathBuf::from(source),
+            object: PathBuf::from(format!("{name}.o")),
+            flags: vec![],
+            extra: vec![],
+            depfile: false,
+            third_party: false,
+            listed: None,
+        }
+    }
+
+    #[test]
+    fn the_preparation_s_driver_is_the_game_without_the_lifted_game() {
+        use plan::Kind::*;
+        assert!(in_prepare(&unit("hos_main.c", Module::Game, Tree, "host/hos_main.c")));
+        assert!(in_prepare(&unit("opus", Module::Game, ThirdParty, "third_party/opus/x.c")));
+        assert!(in_prepare(&unit("a64_rt.c", Module::Game, LiftC, "work/gen/rt/a64_rt.c")));
+        assert!(!in_prepare(&unit("table.c", Module::Game, LiftC, "work/gen/table.c")));
+        for k in [LiftedIr, LiftedHotIr, LiftedColdIr] {
+            assert!(!in_prepare(&unit("lifted_1.ll", Module::Game, k, "work/gen/lifted_1.ll")));
+        }
+        assert!(!in_prepare(&unit("vk_draw.cpp", Module::Renderer, Tree, "gpu/vk/vk_draw.cpp")));
+    }
+
+    #[test]
+    fn the_names_a_link_left_undefined_become_stand_ins() {
+        let said = "ld.lld: error: undefined symbol: a64_fn_count\n>>> referenced by hos_main.c\n\
+                    ld.lld: error: undefined symbol: hos_main_base\nld.lld: error: undefined symbol: a64_fn_count\n\
+                    ld.lld: error: undefined symbol: operator new(unsigned long)\n";
+        let names = undefined_names(said);
+        assert_eq!(names, ["a64_fn_count", "hos_main_base"], "each once, C names only");
+        let c = stand_ins_c(&names);
+        assert!(c.contains("char a64_fn_count[64];") && c.contains("char hos_main_base[64];"));
+    }
 }
 
 #[cfg(test)]
@@ -356,11 +401,41 @@ pub fn run(o: &Options, r: &Reporter) -> Result<Outcome> {
     let gate = o.settings.mem_gate.then(build_core::memory::Gate::from_env);
     let compdb_dir = l.out.clone();
     let lift_dir = l.gen_dir.clone();
-    let c = compile_all(
-        units,
-        &keys,
-        &Session { jobs, gate: gate.as_ref(), reporter: r, compdb: Some((&compdb_dir, &lift_dir)) },
-    )?;
+    let cc_id = keys.compilers[&tc.cc].clone();
+    // (the renderer and the shader preparation's driver first, linked as soon as their units are, on a thread of their
+    // own while the game's units compile, the driver told then: o.early)
+    let tell = o.early.as_ref().filter(|_| p.link_game && units.iter().any(|u| u.module == Module::Renderer));
+    let wanted = |u: &Unit| u.module == Module::Renderer || in_prepare(u);
+    let c = std::thread::scope(|sc| {
+        let then = || {
+            let Some(tell) = tell else { return };
+            let (tc, l, p, cc_id) = (&tc, &l, &p, &cc_id);
+            sc.spawn(move || {
+                let t = Instant::now();
+                let module = match link_renderer(o, r, tc, l, p, cc_id, jobs) {
+                    Ok(Ok(Some(m))) => m,
+                    _ => return, // (the link after the compile says why)
+                };
+                match link_prepare(o, r, tc, l, p, cc_id, jobs) {
+                    Ok(Some(driver)) => {
+                        r.log(format!(
+                            "the renderer and the shader preparation's driver linked early ({:.1}s): the preparation starts",
+                            compile::since(t)
+                        ));
+                        tell.0.ready(&module, &driver);
+                    }
+                    Ok(None) => {}
+                    Err(e) => r.log(format!("the shader preparation's driver: {e}")),
+                }
+            });
+        };
+        let early = tell.map(|_| Early { wanted: &wanted, then: &then });
+        compile_all(
+            units,
+            &keys,
+            &Session { jobs, gate: gate.as_ref(), reporter: r, compdb: Some((&compdb_dir, &lift_dir)), early },
+        )
+    })?;
     state.save()?;
     if !c.failed.is_empty() {
         return Ok(Outcome::Failed(Failure {
@@ -383,7 +458,7 @@ pub fn run(o: &Options, r: &Reporter) -> Result<Outcome> {
     }
 
     // ---- the links
-    let linked = links(o, r, &tc, &l, &p, &keys.compilers[&tc.cc], jobs)?;
+    let linked = links(o, r, &tc, &l, &p, &cc_id, jobs)?;
     let _ = state.save();
     match linked {
         Err(mut f) => {
@@ -419,6 +494,17 @@ pub struct Session<'a> {
     pub reporter: &'a Reporter,
     /// Where to write `compile_commands.json`, and the lift's folder it leaves out.
     pub compdb: Option<(&'a Path, &'a Path)>,
+    /// Units to compile before the others, and what to do once they all are ([`Early`]).
+    pub early: Option<Early<'a>>,
+}
+
+/// Units to compile first, and what is done (in the compile's own thread: quick) once every one of them is: the
+/// renderer's and the shader preparation's driver's, for their links while the game's units compile ([`run`]).
+pub struct Early<'a> {
+    /// Whether a unit is one of them.
+    pub wanted: &'a (dyn Fn(&Unit) -> bool + Sync),
+    /// Called once, when the last of them is compiled (at once when none needs compiling); never after a failure.
+    pub then: &'a (dyn Fn() + Sync),
 }
 
 /// What [`compile_all`] made of the units.
@@ -489,8 +575,19 @@ pub fn compile_all(units: &[Unit], keys: &Keys, s: &Session) -> Result<Compiled>
         expect[i] = compile::seconds(u, size(u), state.seconds(&n));
         need[i] = compile::mem_need(u, size(u), state.peak_mb(&n));
     }
-    // (the longest first: no long one starts late and runs alone at the end)
-    work.sort_by(|&a, &b| expect[b].total_cmp(&expect[a]).then(a.cmp(&b)));
+    // (the longest first: no long one starts late and runs alone at the end; the early ones before all others, the
+    // longest of them first)
+    let early = |i: usize| s.early.as_ref().is_some_and(|e| (e.wanted)(&units[i]));
+    work.sort_by(|&a, &b| early(b).cmp(&early(a)).then(expect[b].total_cmp(&expect[a])).then(a.cmp(&b)));
+    let mut early_left = work.iter().filter(|&&i| early(i)).count();
+    let early_then = || {
+        if let Some(e) = &s.early {
+            (e.then)();
+        }
+    };
+    if early_left == 0 {
+        early_then();
+    }
     let eta_workers = s.gate.map_or(jobs, |g| g.expected(jobs, 1500));
     let mut pending: HashMap<usize, f64> = work.iter().map(|&i| (i, expect[i])).collect();
     let eta = |pending: &HashMap<usize, f64>| {
@@ -553,6 +650,12 @@ pub fn compile_all(units: &[Unit], keys: &Keys, s: &Session) -> Result<Compiled>
     schedule::run(jobs, s.gate, &work, &need, one, |i, (made, secs, peak)| match made {
         Ok(m) => {
             record(i, &m, secs, peak, false);
+            if early(i) && !matches!(m, Made::Failed { .. }) {
+                early_left -= 1;
+                if early_left == 0 {
+                    early_then();
+                }
+            }
             match m {
                 Made::Compiled(k) => {
                     key[i] = Some(k);
@@ -745,7 +848,6 @@ fn links(
     let linux = !tc.windows;
     let log = |t: &str| r.log(t);
     let objs = |m: Module| p.units.iter().filter(|u| u.module == m).map(|u| u.object.clone()).collect::<Vec<_>>();
-    let vk_objs = objs(Module::Renderer);
     // (lld's own threads: the link runs alone, after the compile, with the build's workers)
     let threads = tc.linker(&[if linux { format!("--threads={jobs}") } else { format!("/threads:{jobs}") }]);
     let host_libs: Vec<String> = if linux {
@@ -873,85 +975,229 @@ fn links(
         }
         game = Some(exe);
     }
-    let mut module = None;
-    if !vk_objs.is_empty() {
-        let vdll = l.out.join(if linux { "longshot_vk.so" } else { "longshot_vk.dll" });
-        let vrsp = l.out.join("vk_objs.rsp");
-        link::response_file(&vrsp, &vk_objs)?;
-        let mut cmd: Vec<String>;
-        if linux {
-            // (its C++ runtime inside: the game folder runs where tools.lock's sysroot is older than the system)
-            cmd = vec![tc.cxx.display().to_string()];
-            cmd.extend(tc.cxx_mode.iter().cloned());
-            cmd.extend(tc.target.iter().cloned());
-            cmd.extend(["-fuse-ld=lld".into(), "-shared".into(), "-o".into(), vdll.display().to_string()]);
-            cmd.extend(tc.linker(&[format!("-Map={}.map", vdll.display())]));
-            cmd.extend(
-                ["-Wl,-Bsymbolic", "-Wl,--gc-sections", "-static-libstdc++", "-static-libgcc"].map(String::from),
-            );
-            cmd.push(format!("@{}", vrsp.display()));
-            if let Some(sdk) = &p.ngx {
-                cmd.push(packages::ngx_library(sdk, true).display().to_string());
-            }
-            cmd.extend(["-ldl", "-lpthread", "-lm"].map(String::from));
-        } else {
-            cmd = vec![tc.cc.display().to_string()];
-            cmd.extend(tc.native_target.iter().cloned());
-            cmd.extend(tc.native_link.iter().cloned());
-            cmd.extend(["-shared".into(), "-o".into(), vdll.display().to_string()]);
-            cmd.extend(tc.linker(&[format!("/map:{}", vdll.with_extension("map").display())]));
-            cmd.extend([format!("@{}", vrsp.display()), "-luser32".into()]);
-            if s.vk_pgo == options::Pgo::Generate {
-                cmd.extend(tc.linker(&["/nodefaultlib:clang_rt.profile.lib".into()]));
-            }
-            if tc.mingw.is_some() {
-                cmd.extend(["-lc++".into(), "-lunwind".into()]);
-            }
-            if let Some(sdk) = &p.ngx {
-                // (NVIDIA's library and the registry calls it makes; with llvm-mingw not the C++ runtime it names:
-                // vk_ngx_msvc_rt.cpp has what it needs of it)
-                cmd.extend([packages::ngx_library(sdk, false).display().to_string(), "-ladvapi32".into()]);
-                if tc.mingw.is_some() {
-                    cmd.push("-Wl,-Xlink=/nodefaultlib:libcpmt".into());
-                }
-            }
-            if s.tracy {
-                cmd.push(l.out.join("longshot_tracy.lib").display().to_string());
-            }
-        }
-        cmd.extend(threads.iter().cloned());
-        let t = Instant::now();
-        let res = link::run(&cmd, &vdll, cc_id, &log)?;
-        let name = vdll.file_name().unwrap_or_default().to_string_lossy().into_owned();
-        if !res.ok {
-            let undefined = res.undefined();
-            r.log(format!("{name} link FAILED, {} undefined symbols", undefined.len()));
-            let text = if undefined.is_empty() {
-                compile::short(&res.said, 3000)
-            } else {
-                undefined.iter().take(60).cloned().collect::<Vec<_>>().join("\n")
-            };
-            r.log(text.as_str());
-            return Ok(link_failure(Stopped::RendererLink, text));
-        }
-        if linux && let Some(bad) = link::vk_unresolved(tc.nm.as_deref(), &vdll, s.tracy)? {
-            let text = format!(
-                "{name} has {} unresolved symbol(s); it would not load:\n    {}\n  a host function wants \
-                     __attribute__((weak)); one of our own globals wants an extern at namespace scope, not inside an \
-                     anonymous namespace",
-                bad.len(),
-                bad.iter().take(20).cloned().collect::<Vec<_>>().join("\n    ")
-            );
-            r.log(text.as_str());
-            // (the module stays: its record would skip the next link, so it goes too, and the check runs again)
-            let _ = std::fs::remove_file(format!("{}.linkkey", vdll.display()));
-            return Ok(link_failure(Stopped::RendererLink, text));
-        }
-        if !res.skipped {
-            let mb = std::fs::metadata(&vdll).map_or(0, |m| m.len() >> 20);
-            r.log(format!("linked {}: {mb} MB ({:.0}s)", vdll.display(), compile::since(t)));
-        }
-        module = Some(vdll);
-    }
+    let module = match link_renderer(o, r, tc, l, p, cc_id, jobs)? {
+        Ok(m) => m,
+        Err(f) => return Ok(Err(f)),
+    };
     Ok(Ok((game, module)))
+}
+
+/// The renderer's module, linked (or found as the last link left it); `None` without renderer objects.
+fn link_renderer(
+    o: &Options,
+    r: &Reporter,
+    tc: &toolchain::Toolchain,
+    l: &Layout,
+    p: &plan::Plan,
+    cc_id: &str,
+    jobs: usize,
+) -> Result<std::result::Result<Option<PathBuf>, Failure>> {
+    let s = &o.settings;
+    let linux = !tc.windows;
+    let log = |t: &str| r.log(t);
+    let vk_objs: Vec<PathBuf> =
+        p.units.iter().filter(|u| u.module == Module::Renderer).map(|u| u.object.clone()).collect();
+    if vk_objs.is_empty() {
+        return Ok(Ok(None));
+    }
+    let threads = tc.linker(&[if linux { format!("--threads={jobs}") } else { format!("/threads:{jobs}") }]);
+    let vdll = l.out.join(if linux { "longshot_vk.so" } else { "longshot_vk.dll" });
+    let vrsp = l.out.join("vk_objs.rsp");
+    link::response_file(&vrsp, &vk_objs)?;
+    let mut cmd: Vec<String>;
+    if linux {
+        // (its C++ runtime inside: the game folder runs where tools.lock's sysroot is older than the system)
+        cmd = vec![tc.cxx.display().to_string()];
+        cmd.extend(tc.cxx_mode.iter().cloned());
+        cmd.extend(tc.target.iter().cloned());
+        cmd.extend(["-fuse-ld=lld".into(), "-shared".into(), "-o".into(), vdll.display().to_string()]);
+        cmd.extend(tc.linker(&[format!("-Map={}.map", vdll.display())]));
+        cmd.extend(["-Wl,-Bsymbolic", "-Wl,--gc-sections", "-static-libstdc++", "-static-libgcc"].map(String::from));
+        cmd.push(format!("@{}", vrsp.display()));
+        if let Some(sdk) = &p.ngx {
+            cmd.push(packages::ngx_library(sdk, true).display().to_string());
+        }
+        cmd.extend(["-ldl", "-lpthread", "-lm"].map(String::from));
+    } else {
+        cmd = vec![tc.cc.display().to_string()];
+        cmd.extend(tc.native_target.iter().cloned());
+        cmd.extend(tc.native_link.iter().cloned());
+        cmd.extend(["-shared".into(), "-o".into(), vdll.display().to_string()]);
+        cmd.extend(tc.linker(&[format!("/map:{}", vdll.with_extension("map").display())]));
+        cmd.extend([format!("@{}", vrsp.display()), "-luser32".into()]);
+        if s.vk_pgo == options::Pgo::Generate {
+            cmd.extend(tc.linker(&["/nodefaultlib:clang_rt.profile.lib".into()]));
+        }
+        if tc.mingw.is_some() {
+            cmd.extend(["-lc++".into(), "-lunwind".into()]);
+        }
+        if let Some(sdk) = &p.ngx {
+            // (NVIDIA's library and the registry calls it makes; with llvm-mingw not the C++ runtime it names:
+            // vk_ngx_msvc_rt.cpp has what it needs of it)
+            cmd.extend([packages::ngx_library(sdk, false).display().to_string(), "-ladvapi32".into()]);
+            if tc.mingw.is_some() {
+                cmd.push("-Wl,-Xlink=/nodefaultlib:libcpmt".into());
+            }
+        }
+        if s.tracy {
+            cmd.push(l.out.join("longshot_tracy.lib").display().to_string());
+        }
+    }
+    cmd.extend(threads.iter().cloned());
+    let t = Instant::now();
+    let res = link::run(&cmd, &vdll, cc_id, &log)?;
+    let name = vdll.file_name().unwrap_or_default().to_string_lossy().into_owned();
+    if !res.ok {
+        let undefined = res.undefined();
+        r.log(format!("{name} link FAILED, {} undefined symbols", undefined.len()));
+        let text = if undefined.is_empty() {
+            compile::short(&res.said, 3000)
+        } else {
+            undefined.iter().take(60).cloned().collect::<Vec<_>>().join("\n")
+        };
+        r.log(text.as_str());
+        return Ok(Err(Failure { stopped: Stopped::RendererLink, units: Vec::new(), text, objects: Vec::new() }));
+    }
+    if linux && let Some(bad) = link::vk_unresolved(tc.nm.as_deref(), &vdll, s.tracy)? {
+        let text = format!(
+            "{name} has {} unresolved symbol(s); it would not load:\n    {}\n  a host function wants \
+                 __attribute__((weak)); one of our own globals wants an extern at namespace scope, not inside an \
+                 anonymous namespace",
+            bad.len(),
+            bad.iter().take(20).cloned().collect::<Vec<_>>().join("\n    ")
+        );
+        r.log(text.as_str());
+        // (the module stays: its record would skip the next link, so it goes too, and the check runs again)
+        let _ = std::fs::remove_file(format!("{}.linkkey", vdll.display()));
+        return Ok(Err(Failure { stopped: Stopped::RendererLink, units: Vec::new(), text, objects: Vec::new() }));
+    }
+    if !res.skipped {
+        let mb = std::fs::metadata(&vdll).map_or(0, |m| m.len() >> 20);
+        r.log(format!("linked {}: {mb} MB ({:.0}s)", vdll.display(), compile::since(t)));
+    }
+    Ok(Ok(Some(vdll)))
+}
+
+/// Whether a unit is in the shader preparation's driver: the game's own units but the lifted game (its units, and the
+/// lift's function table, imports and image; the lift's runtime, `gen/rt`, stays).
+pub fn in_prepare(u: &Unit) -> bool {
+    u.module == Module::Game
+        && match u.kind {
+            plan::Kind::LiftedIr | plan::Kind::LiftedHotIr | plan::Kind::LiftedColdIr => false,
+            plan::Kind::LiftC => u.source.parent().and_then(Path::file_name).is_some_and(|d| d == "rt"),
+            _ => true,
+        }
+}
+
+/// The names a link said were undefined (`undefined symbol: <name>`, lld's words), each once.
+fn undefined_names(said: &str) -> Vec<String> {
+    let mut v: Vec<String> = said
+        .lines()
+        .filter_map(|l| l.split("undefined symbol: ").nth(1))
+        .map(|n| n.trim().trim_matches(|c| c == '`' || c == '\'').to_string())
+        .filter(|n| !n.is_empty() && n.bytes().all(|b| b.is_ascii_alphanumeric() || b == b'_'))
+        .collect();
+    v.sort();
+    v.dedup();
+    v
+}
+
+/// The C of the lifted game's stand-ins: each name a zero-filled weak object (data, never code: a call to one faults
+/// at once rather than run something else).
+fn stand_ins_c(names: &[String]) -> String {
+    let mut c = String::from(
+        "/* (the builder) the lifted game's symbols the host names, for the shader preparation's driver: never reached by \
+         --prepare-shaders */\n",
+    );
+    for n in names {
+        c.push_str(&format!("__attribute__((weak, aligned(16))) char {n}[64];\n"));
+    }
+    c
+}
+
+/// The shader preparation's driver, linked: the game's executable without the lifted game ([`in_prepare`]), so
+/// `--prepare-shaders` runs the game's own code for it (it returns before the image and the OS layer) while the
+/// game's units still compile. Named as the game is, in a folder of its own (`prepare/longshot`): NVIDIA's driver files
+/// its shader cache by the program's file name (host/hos_main.c driver_cache_folder), so play finds what it made. The
+/// lifted game's symbols the host still names (its table, its boot) are stand-ins ([`stand_ins_c`]). Linux only for
+/// now (`None` elsewhere, and when it does not link, said in the log: the preparation then runs after the finish).
+pub fn link_prepare(
+    o: &Options,
+    r: &Reporter,
+    tc: &toolchain::Toolchain,
+    l: &Layout,
+    p: &plan::Plan,
+    cc_id: &str,
+    jobs: usize,
+) -> Result<Option<PathBuf>> {
+    if tc.windows || !p.link_game || o.settings.tracy {
+        return Ok(None);
+    }
+    let log = |t: &str| r.log(t);
+    let dir = l.out.join("prepare");
+    std::fs::create_dir_all(&dir).at(&dir)?;
+    let exe = dir.join("longshot");
+    let rsp = dir.join("objs.rsp");
+    let objs: Vec<PathBuf> = p.units.iter().filter(|u| in_prepare(u)).map(|u| u.object.clone()).collect();
+    let (stand_c, stand_o) = (dir.join("lifted_stand_ins.c"), dir.join("lifted_stand_ins.o"));
+    let cmd = |with_stand_ins: bool| -> Result<Vec<String>> {
+        let mut all = objs.clone();
+        if with_stand_ins {
+            all.push(stand_o.clone());
+        }
+        link::response_file(&rsp, &all)?;
+        let mut cmd = vec![tc.cc.display().to_string()];
+        cmd.extend(tc.target.iter().cloned());
+        cmd.extend(["-fuse-ld=lld".into(), "-o".into(), exe.display().to_string()]);
+        cmd.extend([
+            "-Wl,--gc-sections".into(),
+            "-Wl,--export-dynamic-symbol=hos_posix_*".into(),
+            "-Wl,--error-limit=0".into(),
+            format!("@{}", rsp.display()),
+        ]);
+        cmd.extend(p.ffmpeg_linux_libs.iter().cloned());
+        cmd.extend(["-lpthread", "-ldl", "-lm"].map(String::from));
+        cmd.extend(tc.linker(&[format!("--threads={jobs}")]));
+        Ok(cmd)
+    };
+    let t = Instant::now();
+    let mut res = link::run(&cmd(stand_o.is_file())?, &exe, cc_id, &log)?;
+    if !res.ok {
+        let names = undefined_names(&res.said);
+        if names.is_empty() {
+            r.log(format!("the shader preparation's driver did not link: {}", compile::short(&res.said, 600)));
+            return Ok(None);
+        }
+        std::fs::write(&stand_c, stand_ins_c(&names)).at(&stand_c)?;
+        let mut cc = vec![tc.cc.display().to_string()];
+        cc.extend(tc.target.iter().cloned());
+        cc.extend([
+            "-c".into(),
+            "-O2".into(),
+            stand_c.display().to_string(),
+            "-o".into(),
+            stand_o.display().to_string(),
+        ]);
+        let made = std::process::Command::new(&cc[0])
+            .args(&cc[1..])
+            .output()
+            .map_err(|e| Error::tool(&cc[0], e.to_string()))?;
+        if !made.status.success() {
+            r.log(format!(
+                "the shader preparation's driver: its stand-ins did not compile: {}",
+                String::from_utf8_lossy(&made.stderr)
+            ));
+            return Ok(None);
+        }
+        res = link::run(&cmd(true)?, &exe, cc_id, &log)?;
+        if !res.ok {
+            r.log(format!("the shader preparation's driver did not link: {}", compile::short(&res.said, 600)));
+            return Ok(None);
+        }
+        r.log(format!("the shader preparation's driver: {} of the lifted game's symbols stood in for", names.len()));
+    }
+    if !res.skipped {
+        r.log(format!("linked {} ({:.1}s)", exe.display(), compile::since(t)));
+    }
+    Ok(Some(exe))
 }

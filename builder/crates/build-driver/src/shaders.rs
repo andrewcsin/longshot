@@ -62,25 +62,40 @@ fn said(r: &Reporter, line: &str) {
 /// programs that driver is not asked for (`cache/longshot_driver_faults.txt`). Whether the shaders were prepared.
 pub fn prepare(exe: &Path, folder: &Path, level: CompileShaders, jobs: usize, r: &Reporter) -> bool {
     r.stage(Stage::Shaders, "Preparing the shaders");
-    let cache = folder.join("cache");
-    let _ = std::fs::create_dir_all(&cache);
-    let limit = crate::supervisor::entry_limit(crate::env);
-    let start = |extra: &[String]| run_once(exe, folder, level, jobs, extra, r);
-    let say = |text: String| r.log(text);
-    match crate::supervisor::supervise(start, &cache, say, limit, crate::supervisor::Policy::default()) {
-        Err(e) => not_prepared(r, &e.to_string()),
-        Ok((_, d)) if d.action == crate::supervisor::Action::Done => {
+    match supervised(exe, folder, level, jobs, &|line| said(r, line)) {
+        Ok(()) => {
             r.progress(1.0);
             true
         }
+        Err(why) => not_prepared(r, &why),
+    }
+}
+
+/// [`prepare`]'s runs under the supervisor, each line of theirs (and the supervisor's) given to `line`: `Err` says
+/// why the shaders were not prepared.
+fn supervised(
+    exe: &Path,
+    folder: &Path,
+    level: CompileShaders,
+    jobs: usize,
+    line: &dyn Fn(&str),
+) -> std::result::Result<(), String> {
+    let cache = folder.join("cache");
+    let _ = std::fs::create_dir_all(&cache);
+    let limit = crate::supervisor::entry_limit(crate::env);
+    let start = |extra: &[String]| run_once(exe, folder, level, jobs, extra, line);
+    let say = |text: String| line(&text);
+    match crate::supervisor::supervise(start, &cache, say, limit, crate::supervisor::Policy::default()) {
+        Err(e) => Err(e.to_string()),
+        Ok((_, d)) if d.action == crate::supervisor::Action::Done => Ok(()),
         // (the supervisor's own reasons: its bounds, a shader of the renderer's own)
-        Ok((_, d)) if d.why.is_some() => not_prepared(r, d.why.as_deref().unwrap_or_default()),
-        Ok((None, _)) => not_prepared(r, "the game printed nothing for 15 minutes and was stopped"),
-        Ok((Some(3), _)) => not_prepared(r, "no usable Vulkan here"),
+        Ok((_, d)) if d.why.is_some() => Err(d.why.unwrap_or_default()),
+        Ok((None, _)) => Err("the game printed nothing for 15 minutes and was stopped".into()),
+        Ok((Some(3), _)) => Err("no usable Vulkan here".into()),
         // (gpu/vk/vk_main.cpp prepare_watchdog: nothing moved for minutes, the driver stuck after a fault in it)
-        Ok((Some(4), _)) => not_prepared(r, "the GPU driver stopped responding"),
-        Ok((Some(c), _)) if c < 0 && cfg!(unix) => not_prepared(r, &format!("the game was stopped by signal {}", -c)),
-        Ok((Some(c), _)) => not_prepared(r, &format!("the game stopped with exit status {c}")),
+        Ok((Some(4), _)) => Err("the GPU driver stopped responding".into()),
+        Ok((Some(c), _)) if c < 0 && cfg!(unix) => Err(format!("the game was stopped by signal {}", -c)),
+        Ok((Some(c), _)) => Err(format!("the game stopped with exit status {c}")),
     }
 }
 
@@ -92,7 +107,7 @@ fn run_once(
     level: CompileShaders,
     jobs: usize,
     extra: &[String],
-    r: &Reporter,
+    line: &dyn Fn(&str),
 ) -> std::io::Result<Option<i32>> {
     let mut cmd = Command::new(exe);
     cmd.args(["--prepare-shaders", "--compile-shaders", level.name()]).args(extra).current_dir(folder);
@@ -120,7 +135,7 @@ fn run_once(
     drop(tx);
     loop {
         match rx.recv_timeout(SILENCE) {
-            Ok(line) => said(r, &line),
+            Ok(l) => line(&l),
             Err(mpsc::RecvTimeoutError::Disconnected) => break,
             Err(mpsc::RecvTimeoutError::Timeout) => {
                 let _ = child.kill();
@@ -135,6 +150,189 @@ fn run_once(
         return Ok(Some(-sig));
     }
     Ok(Some(status.code().unwrap_or(-1)))
+}
+
+/// The preparation started early, beside the game's compile: as soon as the renderer and the preparation's driver are
+/// linked (build_compile's [`RendererReady`](build_compile::RendererReady)) and the finish's assets are made, in a
+/// staging folder of the work folder (`<work>/prepare/`: the assets, the renderer, fetched files and the driver named
+/// as the game, `longshot`, linked in) with a memory gate's room. Its output is moved into the game folder at the
+/// shader step ([`Early::finish`]). Only for a game folder whose caches the preparation would make from nothing (a
+/// first build, or one whose caches were deleted): the staging folder has none of the folder's own, which a
+/// preparation there adds to.
+pub struct Early {
+    staging: PathBuf,
+    /// The finish's assets' folder, and the files fetched for the game folder (source, its place there).
+    finish: PathBuf,
+    out: PathBuf,
+    fetched: Vec<(PathBuf, PathBuf)>,
+    root: PathBuf,
+    level: CompileShaders,
+    jobs: usize,
+    assets: (std::sync::Mutex<Option<bool>>, std::sync::Condvar),
+    started: std::sync::Mutex<Option<std::thread::JoinHandle<Prepared>>>,
+}
+
+/// What an early preparation came to: its lines, and whether it got to its end.
+struct Prepared {
+    lines: Vec<String>,
+    result: std::result::Result<(), String>,
+    seconds: f64,
+}
+
+/// The memory a preparation takes at most (9.3 GB measured on this PC, an RTX 3090: the drivers' compilers on every
+/// CPU), asked of the memory gate before it starts.
+pub const PREPARE_MB: u64 = 9_500;
+
+impl Early {
+    /// An early preparation for game folder `out` (its assets made in `finish`), staged in `staging`, or `None` when
+    /// the preparation is not for now ([`skipped`]), is not from nothing (the folder has its program cache), the game
+    /// is Windows' (its driver is not linked early yet), or `LONGSHOT_PREPARE_EARLY=0` (after the finish, as before).
+    #[allow(clippy::too_many_arguments)]
+    pub fn new(
+        asked: bool,
+        windows: bool,
+        get: impl Fn(&str) -> Option<String>,
+        out: &Path,
+        finish: &Path,
+        staging: &Path,
+        fetched: &[(PathBuf, PathBuf)],
+        root: &Path,
+        level: CompileShaders,
+        jobs: usize,
+    ) -> Option<std::sync::Arc<Early>> {
+        let off = get("LONGSHOT_PREPARE_EARLY").is_some_and(|v| v == "0");
+        if off || windows || skipped(asked, windows, &get).is_some() || out.join("cache/longshot_programs.bin").exists()
+        {
+            return None;
+        }
+        Some(std::sync::Arc::new(Early {
+            staging: staging.to_path_buf(),
+            finish: finish.to_path_buf(),
+            out: out.to_path_buf(),
+            fetched: fetched.to_vec(),
+            root: root.to_path_buf(),
+            level,
+            jobs,
+            assets: Default::default(),
+            started: Default::default(),
+        }))
+    }
+
+    /// The finish's assets are made (`ok`: all of the ones the preparation reads), or could not be.
+    pub fn assets_made(&self, ok: bool) {
+        *self.assets.0.lock().unwrap_or_else(|e| e.into_inner()) = Some(ok);
+        self.assets.1.notify_all();
+    }
+
+    /// The staging folder made: the assets, the fetched files and the two linked files, each a hard link where it can be
+    /// (what the preparation writes, under `cache/`, copied).
+    fn stage(&self, module: &Path, driver: &Path) -> std::io::Result<()> {
+        let _ = std::fs::remove_dir_all(&self.staging);
+        std::fs::create_dir_all(&self.staging)?;
+        let link = |from: &Path, to: &Path| -> std::io::Result<()> {
+            if let Some(d) = to.parent() {
+                std::fs::create_dir_all(d)?;
+            }
+            std::fs::hard_link(from, to).or_else(|_| std::fs::copy(from, to).map(|_| ()))
+        };
+        if self.finish.is_dir() {
+            for rel in build_core::fsx::files_under(&self.finish).map_err(|e| std::io::Error::other(e.to_string()))? {
+                let (from, to) = (self.finish.join(&rel), self.staging.join(&rel));
+                if rel.starts_with("cache") {
+                    // (copied: the preparation writes there, and the finish's own copy is the assets' cache)
+                    std::fs::create_dir_all(to.parent().unwrap_or(&self.staging))?;
+                    std::fs::copy(&from, &to)?;
+                } else {
+                    link(&from, &to)?;
+                }
+            }
+        }
+        for (from, to) in &self.fetched {
+            if let Ok(rel) = to.strip_prefix(&self.out) {
+                link(from, &self.staging.join(rel))?;
+            }
+        }
+        link(module, &self.staging.join(module.file_name().unwrap_or_default()))?;
+        link(driver, &self.staging.join("longshot"))?;
+        Ok(())
+    }
+
+    /// The renderer and the driver are linked: the preparation starts on a thread of its own, once the assets are
+    /// made and the memory gate has room.
+    pub fn start(self: &std::sync::Arc<Self>, module: &Path, driver: &Path) {
+        let (me, module, driver) = (self.clone(), module.to_path_buf(), driver.to_path_buf());
+        let handle = std::thread::spawn(move || {
+            let mut lines = Vec::new();
+            let ok = {
+                let mut made = me.assets.0.lock().unwrap_or_else(|e| e.into_inner());
+                while made.is_none() {
+                    made = me.assets.1.wait(made).unwrap_or_else(|e| e.into_inner());
+                }
+                made.unwrap_or(false)
+            };
+            if !ok {
+                return Prepared { lines, result: Err("the shader list was not made".into()), seconds: 0.0 };
+            }
+            if let Err(e) = me.stage(&module, &driver) {
+                return Prepared { lines, result: Err(format!("its staging folder: {e}")), seconds: 0.0 };
+            }
+            let quiet = Reporter::to(build_core::report::Format::Text, Box::new(std::io::sink()));
+            let _ = build_assets::seed_pipelines(&me.root, &me.staging, &quiet);
+            let gate = build_core::memory::Gate::from_env();
+            let _room = gate.enter(PREPARE_MB);
+            let t = std::time::Instant::now();
+            let exe = me.staging.join("longshot");
+            let lines_m = std::sync::Mutex::new(Vec::new());
+            let result = supervised(&exe, &me.staging, me.level, me.jobs, &|l| {
+                lines_m.lock().unwrap_or_else(|e| e.into_inner()).push(l.to_string())
+            });
+            lines.extend(lines_m.into_inner().unwrap_or_else(|e| e.into_inner()));
+            Prepared { lines, result, seconds: t.elapsed().as_secs_f64() }
+        });
+        *self.started.lock().unwrap_or_else(|e| e.into_inner()) = Some(handle);
+    }
+
+    /// At the shader step: the early preparation's end waited for, its lines said, and what it made moved into the
+    /// game folder's cache. `None`: it never started (the preparation then runs now, as before); else whether the
+    /// shaders are prepared.
+    pub fn finish(&self, r: &Reporter) -> Option<bool> {
+        let handle = self.started.lock().unwrap_or_else(|e| e.into_inner()).take()?;
+        r.stage(Stage::Shaders, "Preparing the shaders");
+        let t = std::time::Instant::now();
+        let Ok(p) = handle.join() else { return Some(not_prepared(r, "its thread stopped")) };
+        for l in &p.lines {
+            if !l.starts_with("@@progress ") {
+                said(r, l);
+            }
+        }
+        r.log(format!(
+            "shaders: prepared beside the compile in {:.0} s; {:.0} s more waited for here",
+            p.seconds,
+            t.elapsed().as_secs_f64()
+        ));
+        if let Err(why) = p.result {
+            return Some(not_prepared(r, &why));
+        }
+        let (from, to) = (self.staging.join("cache"), self.out.join("cache"));
+        let moved = (|| -> std::io::Result<()> {
+            std::fs::create_dir_all(&to)?;
+            for e in std::fs::read_dir(&from)? {
+                let e = e?;
+                let dst = to.join(e.file_name());
+                if dst.is_dir() {
+                    std::fs::remove_dir_all(&dst)?;
+                }
+                std::fs::rename(e.path(), &dst)?;
+            }
+            Ok(())
+        })();
+        if let Err(e) = moved {
+            return Some(not_prepared(r, &format!("what it made could not be moved into the game folder: {e}")));
+        }
+        let _ = std::fs::remove_dir_all(&self.staging);
+        r.progress(1.0);
+        Some(true)
+    }
 }
 
 /// [`prepare`], unless the game folder's last preparation was made from the same renderer, shader list, pipeline
@@ -165,6 +363,24 @@ pub fn prepare_unless_kept(
         now.write(folder);
     }
     done
+}
+
+/// The renderer's early link told to `early` ([`Early::start`]).
+pub fn renderer_hook(early: &std::sync::Arc<Early>) -> build_compile::EarlyRenderer {
+    struct Hook(std::sync::Arc<Early>);
+    impl build_compile::RendererReady for Hook {
+        fn ready(&self, module: &Path, driver: &Path) {
+            self.0.start(module, driver);
+        }
+    }
+    build_compile::EarlyRenderer(std::sync::Arc::new(Hook(early.clone())))
+}
+
+/// The game folder's record of a preparation that got to its end ([`Record`]), for one made elsewhere ([`Early`]).
+pub fn remember(folder: &Path, level: CompileShaders, get: impl Fn(&str) -> Option<String>) {
+    if let Some(rec) = driver_id(get).and_then(|d| Record::of(folder, level, &d, &Record::default())) {
+        rec.write(folder);
+    }
 }
 
 /// The record of the last preparation that got to its end, in the game folder's cache (deleted with the caches it
@@ -471,6 +687,82 @@ mod tests {
         assert_eq!(Record::read(&d), first);
         Record::forget(&d);
         assert_eq!(Record::read(&d).key, "");
+    }
+
+    /// A game folder to be, its assets made in `finish/`, and a preparation's driver: a script that makes a program
+    /// cache and adds to the notes, as `--prepare-shaders` does, in the folder it runs in.
+    #[cfg(unix)]
+    fn early_folder(name: &str, exit: i32) -> (PathBuf, PathBuf, PathBuf, PathBuf) {
+        use std::os::unix::fs::PermissionsExt;
+        let d = crate::scratch(name);
+        let (out, finish) = (d.join("game"), d.join("work/finish"));
+        std::fs::create_dir_all(finish.join("cache")).unwrap();
+        std::fs::create_dir_all(&out).unwrap();
+        std::fs::write(finish.join("longshot_shaders.bin"), b"shaders").unwrap();
+        std::fs::write(finish.join("cache/longshot_pipelines.bin"), b"notes").unwrap();
+        let module = d.join("build/longshot_vk.so");
+        std::fs::create_dir_all(module.parent().unwrap()).unwrap();
+        std::fs::write(&module, b"renderer").unwrap();
+        let driver = d.join("build/prepare/longshot");
+        std::fs::create_dir_all(driver.parent().unwrap()).unwrap();
+        std::fs::write(
+            &driver,
+            format!(
+                "#!/bin/sh\n[ \"$(basename \"$0\")\" = longshot ] && [ -f longshot_vk.so ] && [ -f longshot_shaders.bin ] || exit 9\n\
+                 echo '@@progress 0.5'\necho made > cache/longshot_programs.bin\necho ' more' >> cache/longshot_pipelines.bin\n\
+                 echo '@@done shaders'\nexit {exit}\n"
+            ),
+        )
+        .unwrap();
+        std::fs::set_permissions(&driver, std::fs::Permissions::from_mode(0o755)).unwrap();
+        (out, finish, module, driver)
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn an_early_preparation_runs_in_its_staging_folder_and_its_caches_are_moved_into_the_game_folder() {
+        let (out, finish, module, driver) = early_folder("shaders-early", 0);
+        let staging = out.parent().unwrap().join("work/prepare");
+        let r = Reporter::to(build_core::report::Format::Text, Box::new(std::io::sink()));
+        let new = |asked: bool, windows: bool| {
+            Early::new(asked, windows, |_| None, &out, &finish, &staging, &[], &out, CompileShaders::Most, 2)
+        };
+        assert!(new(false, false).is_none(), "not asked for");
+        assert!(new(true, true).is_none(), "a Windows game");
+        let early = new(true, false).unwrap();
+        assert_eq!(early.finish(&r), None, "never started: the preparation runs at the end, as before");
+        early.start(&module, &driver);
+        early.assets_made(true);
+        assert_eq!(early.finish(&r), Some(true));
+        assert_eq!(std::fs::read(out.join("cache/longshot_programs.bin")).unwrap(), b"made\n");
+        assert_eq!(std::fs::read(out.join("cache/longshot_pipelines.bin")).unwrap(), b"notes more\n");
+        assert_eq!(
+            std::fs::read(finish.join("cache/longshot_pipelines.bin")).unwrap(),
+            b"notes",
+            "the assets' own kept"
+        );
+        assert!(!staging.exists(), "the staging folder let go");
+        // (now the folder has its program cache: a preparation there adds to it, after the finish)
+        assert!(new(true, false).is_none());
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn an_early_preparation_that_fails_or_has_no_shader_list_leaves_the_game_folder_as_it_was() {
+        let (out, finish, module, driver) = early_folder("shaders-early-fails", 1);
+        let staging = out.parent().unwrap().join("work/prepare");
+        let r = Reporter::to(build_core::report::Format::Text, Box::new(std::io::sink()));
+        let early =
+            Early::new(true, false, |_| None, &out, &finish, &staging, &[], &out, CompileShaders::Most, 2).unwrap();
+        early.start(&module, &driver);
+        early.assets_made(true);
+        assert_eq!(early.finish(&r), Some(false));
+        assert!(!out.join("cache/longshot_programs.bin").exists());
+        let early =
+            Early::new(true, false, |_| None, &out, &finish, &staging, &[], &out, CompileShaders::Most, 2).unwrap();
+        early.start(&module, &driver);
+        early.assets_made(false);
+        assert_eq!(early.finish(&r), Some(false));
     }
 
     #[test]

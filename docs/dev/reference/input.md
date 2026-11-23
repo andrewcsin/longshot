@@ -118,7 +118,7 @@ the switches, the controls and the file). It holds:
 - the mouse in the game's menus (`game/oot_menu.c`, Windows): the focus changes and Items page choices it makes by
   calling the game (its clicks and scrolls are the controller's). A replay hands a focus only to one of the screen's
   buttons then, and an item only when it is one of Key Items'; any other is counted as not met;
-- the Debug tools' actions where the game takes them (`oot_update_player_cheats`, `host/hos_main.c`): teleports, the age
+- the Debug tools' actions where the game takes them (`oot_update_player_cheats`, `game/oot_tools.c`): teleports, the age
   switch, items, Mark and Return, the hour, from the Insert menu, `HOS_INPUT_LIVE`'s `!cheat` or the control bridge;
 - the Debug tools' rows that change what the game does (heart protection, flight, the free camera, Link's speed, damage
   taken), at the start and at each change;

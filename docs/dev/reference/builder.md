@@ -210,7 +210,7 @@ store). `longshot-builder dev` with no arguments prints its usage, with the rest
    ADR targets, the HLE hooks), the functions walked, the jump tables, PLT stubs and setjmp owners. `--entries` adds
    entries, `--devirt` devirtualised calls. Two seconds on the game.
 2. **The edits** (`edits`): the sites `sites` places from `game`'s tables, the supported build's patches,
-   `host/`'s `ENTRY_HOOK_SYM` hooks, planned per function and written in as each function is built
+   `host/`'s and `game/`'s `ENTRY_HOOK_SYM` hooks, planned per function and written in as each function is built
    (`lift::Program`). Every function is lifted. An instruction that does not decode, that the semantics call
    undefined, or that they do not cover yet (the few FP16 forms left, `sem::Fault::Unsupported`) becomes a trap at its
    address: the guest stops there if it reaches it, and the build goes on. The lift's log counts the forms not
@@ -245,7 +245,7 @@ All of it is in gen/:
 - `lift.key`, written last: a key of everything the lift's files are made of: the lifter's sources (hashed into the
   program by `crates/lift/build.rs`, the edits' lowering among them), the edits' data compiled in (the patches and the
   sites' code, hashed apart, so a change of it is a lift whose functions' keys say what changed), the image's files,
-  the options, the site tables' files for this build, what of `host/`'s sources the lift reads, `main.npdm`, the
+  the options, the site tables' files for this build, what of `host/`'s and `game/`'s sources the lift reads, `main.npdm`, the
   profile. The same key, with every file there at its size: the lift is skipped (0.2 s). The lifts' store
   (`<store>/lifts/<key>/`) keeps whole lifts by key, hard-linked, for other work folders, by their last use within the
   cache's budget ([below](#the-stores-and-the-work-folder)).

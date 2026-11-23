@@ -1,5 +1,5 @@
 [package]
-name = "skip-title"
+name = "sysmod-skip-title"
 description = "Skip title screen, a system mod: a launch starts with the most recent saved game"
 version.workspace = true
 edition.workspace = true
@@ -7,8 +7,19 @@ license.workspace = true
 rust-version.workspace = true
 publish = false
 
+[lib]
+name = "sysmod_skip_title"
+
 [dependencies]
 api.workspace = true
+oot.workspace = true
+game-sites.workspace = true
+# (the clock, the log and the Insert menu's option: no API reaches them for a native mod yet)
+host-sys.workspace = true
+
+[dev-dependencies]
+# (game-free tests: the stand-in host)
+oot = { workspace = true, features = ["fake"] }
 
 [lints]
 workspace = true

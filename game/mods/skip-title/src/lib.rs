@@ -1,11 +1,267 @@
 //! Skip title screen, a system mod: a launch starts with the most recent saved game instead of the title screen
-//! (ported from `host/oot_autoload.c`, with two of its bugs fixed: game/DESIGN.md, "Fixed on the way" 1 and 2).
+//! (ported from `host/oot_autoload.c` and the `menu.buttonWait` callback of `host/oot_sites.c`, with two of its bugs
+//! fixed: game/DESIGN.md, "Fixed on the way" 1 and 2).
 //!
 //! The remake has one save the player chooses; the title screen and its file list need a press of A to carry on
 //! with it, so the mod presses A as the game waits on each, and the game loads its own save. Off, the title screen
-//! is the game's. [`machine`] decides when to press; [`told`] carries the game's waits from its sites; [`saves`]
-//! finds whether there is a save at all.
+//! is the game's. [`machine`] decides when to press; [`told`] carries the game's waits from its sites; the mod
+//! ([`SkipTitle`]) wires both to the game: the setting, the sites' handlers, the clock, the presses and the log.
+//!
+//! The C ran the machine at each controller read, on the input thread; the mod runs it at each acquire phase (once a
+//! game frame), which the machine's timings (300 ms and more) do not notice.
 
 pub mod machine;
-pub mod saves;
 pub mod told;
+
+use std::borrow::Cow;
+use std::sync::Arc;
+use std::sync::atomic::{AtomicBool, Ordering};
+
+use api::journal::{Live, LiveKey};
+use api::mods::{Enabled, Manifest, Mod, ModCx, ModError};
+use api::settings::{Section, SettingDecl, SettingKind, SettingValue, Store};
+use game_sites::{Handler, HandlerHandle, SiteCx, SiteId};
+use oot::sysmods::skip_title as game;
+
+use crate::machine::{Env, Machine, Wait};
+use crate::told::Told;
+
+/// The setting's key: the Gameplay tab's row, as `longshot_options.ini` holds it.
+pub const KEY: &str = "skip_title_screen";
+/// The row's old option number (`HOS_OPT_SKIP_TITLE`), for input movies recorded before.
+pub const LEGACY_ID: u16 = 44;
+/// The sites whose waits the skip hears.
+pub const SITES: [&str; 2] = ["menu.buttonWait", "menu.buttonWaitNoDecideAnim"];
+/// The renderer's option that is 1 while the Insert menu is open (`rx_option(1, 0)` in the C).
+const INSERT_MENU_OPTION: i32 = 1;
+/// How long a press holds A (the C's `"0:A/200"`).
+const PRESS_HOLD_NS: i64 = 200_000_000;
+
+const PERMISSIONS: &[&str] = &["state.read", "input.write", "hooks.unsafe"];
+
+/// The Gameplay tab's Skip title screen row, as `gpu/vk/menu/gameplay.cpp` had it.
+#[must_use]
+pub fn setting() -> SettingDecl {
+    SettingDecl {
+        key: Cow::Borrowed(KEY),
+        kind: SettingKind::Toggle,
+        default: SettingValue::Bool(false),
+        label: Cow::Borrowed("Skip title screen"),
+        help: Cow::Borrowed(
+            "Starts a launch with the most recent saved game: presses A on the title screen, its file list and its Yes as \
+             soon as the game waits on each. Does nothing until the game has a save. Applies after a restart.",
+        ),
+        section: Section {
+            tab: Cow::Borrowed("gameplay"),
+            heading: Cow::Borrowed(""),
+            order: 340,
+            after: None,
+            before: Some(Cow::Borrowed("bug_report")),
+        },
+        restart: true,
+        preset_exempt: true,
+        store: Store::Options,
+        legacy_id: Some(LEGACY_ID),
+        shown_if: None,
+    }
+}
+
+/// The mod's manifest.
+#[must_use]
+pub fn manifest() -> Manifest {
+    Manifest {
+        id: Cow::Borrowed("system/skip-title"),
+        name: Cow::Borrowed("Skip title screen"),
+        version: Cow::Borrowed("1.0.0"),
+        permissions: Cow::Borrowed(PERMISSIONS),
+        sites: Cow::Borrowed(&SITES),
+        settings: Cow::Owned(vec![setting()]),
+        enabled: Enabled::Always,
+        required: false,
+        legacy_switch: None,
+    }
+}
+
+/// What the sites' handlers share with the mod: the waits told, and whether the sites still read anything.
+#[derive(Debug, Default)]
+struct Shared {
+    told: Told,
+    /// The skip waits for the title (the setting on, the skip not over): the handlers read the screen's name.
+    watching: AtomicBool,
+}
+
+/// The Skip title screen mod.
+pub struct SkipTitle {
+    manifest: Manifest,
+    machine: Machine,
+    shared: Arc<Shared>,
+    /// The sites' handlers and their journal entries, while they run.
+    handlers: Vec<(HandlerHandle, LiveKey)>,
+}
+
+/// The mod, for the compile-time list of native system mods.
+#[must_use]
+pub fn ctor() -> Box<dyn Mod> {
+    Box::new(SkipTitle { manifest: manifest(), machine: Machine::new(), shared: Arc::default(), handlers: Vec::new() })
+}
+
+/// The host's clock in ms.
+fn now_ms() -> i64 {
+    host_sys::time::now_ns() / 1_000_000
+}
+
+/// `menu.buttonWait` and `menu.buttonWaitNoDecideAnim` (entry: a sequence node starts waiting for a press of a
+/// screen's button, x0 the node): while the skip waits for the title, the screen's name is read and told. The
+/// function goes on either way.
+fn on_wait(shared: &Shared, cx: &mut SiteCx<'_, '_>) -> i32 {
+    if shared.watching.load(Ordering::Acquire) {
+        let screen = game::button_wait_screen(cx.guest());
+        let which = shared.told.tell(&screen, now_ms());
+        let name: String = screen.chars().take(40).collect();
+        host_sys::log::info(&format!(
+            "skip title: the game waits for a button of {name} at frame {}{}",
+            host_sys::time::present_count(),
+            if which.is_none() { ": not pressed there" } else { "" }
+        ));
+    }
+    cx.next()
+}
+
+impl SkipTitle {
+    /// Its handlers on the two sites, each journaled so a stop takes it off.
+    fn hook(&mut self, cx: &mut ModCx<'_>) -> Result<(), ModError> {
+        for name in SITES {
+            let site = SiteId::by_name(name).ok_or_else(|| ModError::Refused(format!("there is no hook site {name}")))?;
+            let shared = Arc::clone(&self.shared);
+            let handler = Handler::Shared(Arc::new(move |cx: &mut SiteCx<'_, '_>| on_wait(&shared, cx)));
+            let handle = game_sites::chain::add(site, 0, handler).map_err(|e| ModError::Refused(e.to_string()))?;
+            let key = cx.journal().live(Live {
+                what: format!("handler {name}"),
+                undo: Box::new(move |_, _| {
+                    game_sites::chain::remove(handle);
+                }),
+            });
+            self.handlers.push((handle, key));
+        }
+        Ok(())
+    }
+
+    /// The skip is over: the sites read nothing more, and their handlers come off.
+    fn unhook(&mut self, cx: &mut ModCx<'_>) {
+        self.shared.watching.store(false, Ordering::Release);
+        for (handle, key) in self.handlers.drain(..) {
+            game_sites::chain::remove(handle);
+            drop(cx.journal().done(key));
+        }
+    }
+}
+
+/// The machine's view of the game, for one frame.
+struct GameEnv<'c, 'a> {
+    cx: &'c mut ModCx<'a>,
+}
+
+impl Env for GameEnv<'_, '_> {
+    fn setting_on(&mut self) -> bool {
+        self.cx.settings().get_bool(KEY).unwrap_or(false)
+    }
+
+    fn menu_open(&mut self) -> bool {
+        // (the Insert menu alone: a mod's window that has the input, the mod inspector opened on the title, holds the
+        // player's keys and pads, and these presses are the mod's)
+        host_sys::options::renderer(INSERT_MENU_OPTION, 0) != 0
+    }
+
+    fn player_seen(&mut self) -> bool {
+        oot::player::seen_ns().is_some_and(|seen| host_sys::time::now_ns() - seen < oot::state::PLAYER_PRESENT_NS)
+    }
+
+    fn loading(&mut self) -> bool {
+        oot::flags::GameData::current().and_then(oot::state::loading).unwrap_or(false)
+    }
+
+    fn newest_save(&mut self) -> Option<String> {
+        game::newest_save_here().map(|s| s.path.display().to_string())
+    }
+
+    fn has_wait_sites(&mut self) -> bool {
+        game::button_wait_sites()
+    }
+
+    fn frame(&mut self) -> i64 {
+        host_sys::time::present_count()
+    }
+
+    fn tap(&mut self, presses: &str) {
+        debug_assert_eq!(presses, machine::PRESS, "the machine presses A alone");
+        oot::pad::press(oot::pad::Button::A, host_sys::time::now_ns() + PRESS_HOLD_NS);
+    }
+
+    fn log(&mut self, line: &str) {
+        host_sys::log::info(line);
+    }
+}
+
+impl Mod for SkipTitle {
+    fn manifest(&self) -> &Manifest {
+        &self.manifest
+    }
+
+    fn start(&mut self, cx: &mut ModCx<'_>) -> Result<(), ModError> {
+        // (the row applies after a restart: off at the start, the sites are never hooked, and the machine ends at its
+        // first frame)
+        if cx.settings().get_bool(KEY)? {
+            self.shared.watching.store(true, Ordering::Release);
+            self.hook(cx)?;
+        }
+        Ok(())
+    }
+
+    fn frame(&mut self, cx: &mut ModCx<'_>) {
+        if self.machine.finished() {
+            return;
+        }
+        let told: Vec<Wait> = self.shared.told.take();
+        self.machine.input(now_ms(), &told, &mut GameEnv { cx: &mut *cx });
+        if self.machine.finished() {
+            self.unhook(cx);
+        }
+    }
+
+    fn stop(&mut self, _cx: &mut ModCx<'_>) {
+        // (the handlers come off with the journal; a press already made runs out within its 200 ms)
+        self.shared.watching.store(false, Ordering::Release);
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn the_row_keeps_its_key_and_number() {
+        let m = manifest();
+        assert_eq!(m.id, "system/skip-title");
+        assert_eq!(m.settings.len(), 1);
+        let s = &m.settings[0];
+        assert_eq!(s.key, "skip_title_screen");
+        assert_eq!(s.legacy_id, Some(44));
+        assert_eq!(s.store, Store::Options);
+        assert!(s.restart);
+        assert_eq!(m.sites.as_ref(), &SITES);
+        assert!(m.permissions.contains(&"hooks.unsafe"));
+    }
+
+    #[test]
+    fn a_wait_told_is_taken_once() {
+        let shared = Shared::default();
+        assert!(!shared.watching.load(Ordering::Acquire), "nothing read until the mod starts with the row on");
+        assert_eq!(shared.told.tell("SystemLoadList_00", 5), Some(1));
+        assert_eq!(shared.told.tell("Other_00", 6), None);
+        assert_eq!(
+            shared.told.take(),
+            [Wait { screen: Some(1), begun_ms: 5 }, Wait { screen: None, begun_ms: 6 }]
+        );
+        assert!(shared.told.take().is_empty());
+    }
+}

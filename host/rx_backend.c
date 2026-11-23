@@ -507,6 +507,7 @@ static const MkwVkProgress progress_api = {   /* (version 46: the Debug tab's Pr
     hos_progress_group_chapter, hos_progress_group_chests, hos_progress_group_chest, hos_progress_group_rewards,
     hos_progress_group_reward, hos_progress_group_flags, hos_progress_group_flag, hos_progress_flag_group,
     hos_progress_pending, hos_progress_keep, hos_progress_put_back, hos_progress_status,
+    hos_progress_step_text,
 };
 static const MkwVkHost vk_host = {
     MKWVK_API_VERSION, host_log, hos_guest_base, hos_guest_size, hos_gpu_ptr, nvn_gpu_guest, nvn_gpu_read,

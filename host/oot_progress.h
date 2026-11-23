@@ -105,6 +105,9 @@ const char *hos_progress_group_label(int g);
 int hos_progress_group_side(int g);
 /* none, part or done, from the values last read: -1 not known yet */
 int hos_progress_group_state(int g);
+/* a chapter's (an Enum flag's) words in the game's quest log, in the player's language: which 0 its title (step
+   ignored), 1 what has happened at its step (an index among its values), 2 what to do next there; "" none */
+const char *hos_progress_step_text(uint32_t flag, int step, int which);
 /* the group done (1) or not (0), queued for the game's thread: 1 */
 int hos_progress_group_set(int g, int done);
 /* its rows: its chapters (Enum flags), its chests (*item its drop, *where its map's folder, *matters 1 when the group

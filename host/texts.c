@@ -16,9 +16,14 @@
 
 /* mods.c: the file for a RomFS path the texts replace (key: lower case, '/'), 1 with one. mod: a mod's file for it, or NULL:
    the mod's own wins */
+/* the game's text archive as it last asked for it (its file name in romfs/Mals, lower case: the player's language), ""
+   before; the Progress page reads the quest log's words from it (host/oot_progress.c) */
+char hos_texts_mals[128];
+
 int hos_texts_romfs(const char *key, const char *mod, char *out, size_t cap) {
     static volatile LONG off = -1, logged;
     if (strncmp(key, "mals/", 5) || !key[5] || strchr(key + 5, '/')) return 0;
+    if (strlen(key + 5) < sizeof hos_texts_mals) snprintf(hos_texts_mals, sizeof hos_texts_mals, "%s", key + 5);
     if (mod) return 0;
     if (off < 0) {
         const char *const e = getenv("HOS_TEXTS");

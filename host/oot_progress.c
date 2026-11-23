@@ -69,7 +69,7 @@ typedef struct {
 static const GroupDef GROUPS[] = {
     {"Deku Tree", 0, {{"Step_Meet_DekuTree", NULL}, {"Step_Get_StoneOfForest", NULL}}, {"InsideTheDekuTree"}, {"Gohma"},
      {"Weapon_Sword_Kokiri", "Weapon_Shield_Deku", "Item_Ocarina_Fairy", "Item_Stone_Forest"}},
-    {"Hyrule Castle", 0, {{"Step_Goto_HyruleCastle", NULL}}, {"HyruleCastle"}, {0}, {"Item_ZeldaLetter", "Item_Melody_ZeldaLullaby"}},
+    {"Hyrule Castle", 0, {{"Step_Goto_HyruleCastle", NULL}, {"Step_DoorOfTime", "Step02"}}, {"HyruleCastle"}, {0}, {"Item_ZeldaLetter", "Item_Melody_ZeldaLullaby"}},
     {"Dodongo's Cavern", 0, {{"Step_Get_StoneOfFire", NULL}}, {"DodongoCavern"}, {"KingDodongo"},
      {"Item_Melody_SariaSong", "Item_Gauntlet_Goron", "Item_Stone_Fire"}},
     {"Jabu-Jabu's Belly", 0, {{"Step_Get_StoneOfWater", NULL}}, {"InsideJabuJabuBelly", "Insidejabujabu"}, {"Barinade"},
@@ -185,7 +185,19 @@ typedef struct {
     int8_t *owner;               /* (each flag's group, -1 none) */
     Depend depends[96];
     int ndepends;
+    struct ChapterText *texts;   /* (by the catalog's chapter: the quest log's words, NULL none read) */
+    /* the Three Spiritual Stones (Step_DoorOfTime) after Impa's Step02: the Goron Ruby's Step2_1 (Srep2_1_1: told of the
+       Zoras), the Zora Sapphire's Step2_2, both Step03; its flag, the stones' chapters, those steps' indexes (-1 none) */
+    int door, fire, water, step02, step21, srep211, step22, step03;
 } Data;
+
+/* a chapter's words in the game's quest log (romfs Mals/<language>: ChallengeMsg/Info_<chapter>.msbt): its title (the
+   label Name) and, for each of its values, what has happened (the label of the step's name) and what to do next
+   (<step>_NextAction); NULL where it has none */
+typedef struct ChapterText {
+    char *title;
+    char **summary, **next;   /* (by the value's index) */
+} ChapterText;
 
 static Data data;
 static int state;   /* 0 not read, 1 reading, 2 ready, -1 failed (atomic) */
@@ -471,6 +483,135 @@ static void challenge_depends(const uint8_t *d, size_t n) {
     }
 }
 
+/* ---- the quest log's words (an MSBT: its labels, LBL1, and texts, TXT2, UTF-8 or UTF-16; the tags left out) ---- */
+
+static uint32_t rd_at(const uint8_t *d, size_t n, size_t o, int bytes, int be) {
+    if (o > n || n - o < (size_t)bytes) return 0;
+    uint32_t v = 0;
+    for (int i = 0; i < bytes; i++) v |= (uint32_t)d[o + (be ? bytes - 1 - i : i)] << (8 * i);
+    return v;
+}
+
+/* text i of TXT2 (at, size) as UTF-8 without its tags, malloc'd ("" when empty), NULL when it does not fit */
+static char *msbt_text(const uint8_t *t, size_t tn, uint32_t i, int be, int utf8) {
+    const uint32_t count = rd_at(t, tn, 0, 4, be);
+    if (i >= count || 4 + 4 * (size_t)count > tn) return NULL;
+    const size_t from = rd_at(t, tn, 4 + 4 * (size_t)i, 4, be), to = i + 1 < count ? rd_at(t, tn, 8 + 4 * (size_t)i, 4, be) : tn;
+    if (from > to || to > tn) return NULL;
+    char *out = malloc((to - from) * 2 + 1);   /* (a UTF-16 unit is at most 3 bytes of UTF-8 for its 2) */
+    if (!out) return NULL;
+    size_t o = 0, j = from;
+    while (j < to) {
+        uint32_t ch = utf8 ? t[j] : rd_at(t, tn, j, 2, be);
+        if (ch == 0) break;
+        if (ch == 0x0e) {   /* (a tag: group, type, size, its data) */
+            const size_t size = rd_at(t, tn, j + (utf8 ? 5 : 6), 2, be);
+            j += (utf8 ? 7 : 8) + size;
+            continue;
+        }
+        if (ch == 0x0f) {   /* (a tag's end) */
+            j += utf8 ? 5 : 6;
+            continue;
+        }
+        if (utf8) {
+            out[o++] = (char)(ch == '\n' ? ' ' : ch);
+            j++;
+            continue;
+        }
+        j += 2;
+        if (ch >= 0xd800 && ch < 0xdc00 && j + 2 <= to) {   /* (a pair: one character past the first plane) */
+            const uint32_t lo = rd_at(t, tn, j, 2, be);
+            if (lo >= 0xdc00 && lo < 0xe000) ch = 0x10000 + ((ch - 0xd800) << 10) + (lo - 0xdc00), j += 2;
+        }
+        if (ch == '\n') ch = ' ';
+        if (ch < 0x80) out[o++] = (char)ch;
+        else if (ch < 0x800) out[o++] = (char)(0xc0 | ch >> 6), out[o++] = (char)(0x80 | (ch & 63));
+        else if (ch < 0x10000) out[o++] = (char)(0xe0 | ch >> 12), out[o++] = (char)(0x80 | (ch >> 6 & 63)), out[o++] = (char)(0x80 | (ch & 63));
+        else out[o++] = (char)(0xf0 | ch >> 18), out[o++] = (char)(0x80 | (ch >> 12 & 63)), out[o++] = (char)(0x80 | (ch >> 6 & 63)),
+             out[o++] = (char)(0x80 | (ch & 63));
+    }
+    out[o] = 0;
+    return out;
+}
+
+/* one chapter's file into its ChapterText: each label's text by the chapter's value of that name */
+static void chapter_text(ChapterText *ct, const ProgressEnum *e, const uint8_t *b, size_t n) {
+    if (n < 0x20 || memcmp(b, "MsgStdBn", 8)) return;
+    const int be = b[8] == 0xfe && b[9] == 0xff, utf8 = b[0x0c] == 0;
+    const uint32_t sections = rd_at(b, n, 0x0e, 2, be);
+    const uint8_t *lbl = NULL, *txt = NULL;
+    size_t lbl_n = 0, txt_n = 0, o = 0x20;
+    for (uint32_t s = 0; s < sections && o + 16 <= n; s++) {
+        const size_t size = rd_at(b, n, o + 4, 4, be);
+        if (size > n - o - 16) break;
+        if (!memcmp(b + o, "LBL1", 4)) lbl = b + o + 16, lbl_n = size;
+        if (!memcmp(b + o, "TXT2", 4)) txt = b + o + 16, txt_n = size;
+        o = (o + 16 + size + 15) & ~(size_t)15;
+    }
+    if (!lbl || !txt) return;
+    const uint32_t slots = rd_at(lbl, lbl_n, 0, 4, be);
+    for (uint32_t i = 0; i < slots && 4 + 8 * (size_t)(i + 1) <= lbl_n; i++) {
+        const uint32_t labels = rd_at(lbl, lbl_n, 4 + 8 * (size_t)i, 4, be);
+        size_t p = rd_at(lbl, lbl_n, 8 + 8 * (size_t)i, 4, be);
+        for (uint32_t k = 0; k < labels && p < lbl_n; k++) {
+            const size_t len = lbl[p];
+            if (p + 1 + len + 4 > lbl_n) break;
+            char label[80];
+            if (len >= sizeof label) { p += 1 + len + 4; continue; }
+            memcpy(label, lbl + p + 1, len), label[len] = 0;
+            const uint32_t index = rd_at(lbl, lbl_n, p + 1 + len, 4, be);
+            p += 1 + len + 4;
+            char **slot = NULL;
+            if (!strcmp(label, "Name")) slot = &ct->title;
+            const size_t ll = strlen(label);
+            const int next = ll > 11 && !strcmp(label + ll - 11, "_NextAction");
+            if (next) label[ll - 11] = 0;
+            const uint32_t h = progress_hash(label, strlen(label));
+            for (uint32_t j = 0; !slot && j < e->count; j++)
+                if (data.cat.values[e->first + j].hash == h) slot = next ? &ct->next[j] : &ct->summary[j];
+            if (!slot || *slot) continue;
+            *slot = msbt_text(txt, txt_n, index, be, utf8);
+        }
+    }
+}
+
+extern char hos_texts_mals[128];   /* (host/texts.c: the game's text archive, the player's language) */
+
+/* every chapter's words from the game's text archive (the one it loaded; else US English) */
+static void chapter_texts(void) {
+    char path[1024];
+    WIN32_FIND_DATAA fd;
+    if (hos_texts_mals[0]) snprintf(path, sizeof path, "%s/Mals/%s", hos_romfs_dir, hos_texts_mals);
+    else {
+        snprintf(path, sizeof path, "%s/Mals/USen.Product.*.sarc.zs", hos_romfs_dir);
+        HANDLE h = FindFirstFileA(path, &fd);
+        if (h == INVALID_HANDLE_VALUE) return;
+        snprintf(path, sizeof path, "%s/Mals/%s", hos_romfs_dir, fd.cFileName);
+        FindClose(h);
+    }
+    size_t n = 0;
+    uint8_t *arc = romfs_file(path, &n);
+    data.texts = arc ? calloc(data.cat.nchapters ? data.cat.nchapters : 1, sizeof *data.texts) : NULL;
+    int found = 0;
+    for (uint32_t c = 0; data.texts && c < data.cat.nchapters; c++) {
+        const ProgressEnum *e = &data.cat.chapters[c];
+        const char *name = progress_flag_name(&data.cat, &data.cat.flags[e->flag]);
+        if (!name || strncmp(name, "Step_", 5)) continue;
+        char file[160];
+        snprintf(file, sizeof file, "ChallengeMsg/Info_%s.msbt", name + 5);
+        size_t s, t;
+        if (!heart_sarc_find(arc, n, file, &s, &t)) continue;
+        ChapterText *ct = &data.texts[c];
+        ct->summary = calloc(e->count, sizeof *ct->summary);
+        ct->next = calloc(e->count, sizeof *ct->next);
+        if (!ct->summary || !ct->next) continue;
+        chapter_text(ct, e, arc + s, t - s);
+        found++;
+    }
+    free(arc);
+    hos_log("progress: the quest log's words for %d chapters (%s)", found, path);
+}
+
 static DWORD WINAPI reader(void *arg) {
     (void)arg;
     const unsigned long long t0 = GetTickCount64();
@@ -532,6 +673,24 @@ static DWORD WINAPI reader(void *arg) {
     data.owner = malloc(data.cat.nflags);
     if (data.owner) memset(data.owner, -1, data.cat.nflags);
     group_steps();
+    {   /* the Three Spiritual Stones' steps (stones_step) */
+        int *const at[] = {&data.step02, &data.step21, &data.srep211, &data.step22, &data.step03};
+        static const char *const names[] = {"Step02", "Step2_1", "Srep2_1_1", "Step2_2", "Step03"};
+        data.door = progress_catalog_find(&data.cat, PROGRESS_ENUM, progress_hash("Step_DoorOfTime", 15));
+        data.fire = progress_catalog_find(&data.cat, PROGRESS_ENUM, progress_hash("Step_Get_StoneOfFire", 20));
+        data.water = progress_catalog_find(&data.cat, PROGRESS_ENUM, progress_hash("Step_Get_StoneOfWater", 21));
+        for (int k = 0; k < 5; k++) *at[k] = -1;
+        if (data.door >= 0 && data.cat.flags[data.door].chapter < 0) data.door = -1;
+        if (data.fire >= 0 && data.cat.flags[data.fire].chapter < 0) data.fire = -1;
+        if (data.water >= 0 && data.cat.flags[data.water].chapter < 0) data.water = -1;
+        for (int k = 0; data.door >= 0 && k < 5; k++) {
+            const ProgressEnum *e = &data.cat.chapters[data.cat.flags[data.door].chapter];
+            const uint32_t h = progress_hash(names[k], strlen(names[k]));
+            for (uint32_t j = 0; j < e->count; j++)
+                if (data.cat.values[e->first + j].hash == h) *at[k] = (int)j;
+        }
+    }
+    chapter_texts();
     /* the chapters that wait for another (RSDB/Challenge): a group done moves them on to Ready, as the game does */
     snprintf(path, sizeof path, "%s/RSDB/Challenge.*.rstbl.byml.zs", hos_romfs_dir);
     h = FindFirstFileA(path, &fd);
@@ -753,12 +912,35 @@ static int step_of(int f) {
 
 /* where a chapter not done rests (the lock held): from, or its Ready when it is NotReady's and the chapter it waits for is
    complete (the game has moved it on) */
+static int chapter_complete(int f) { return f >= 0 && step_of(f) == (int)data.cat.chapters[data.cat.flags[f].chapter].count - 1; }
+
+/* the Three Spiritual Stones' step between Step02 and Step03 as the stones had say (s: its step now), -1 when outside them */
+static int stones_step(int s) {
+    if (data.door < 0 || data.step02 < 0 || data.step03 < 0 || s < data.step02 || s > data.step03) return -1;
+    const int fire = chapter_complete(data.fire), water = chapter_complete(data.water);
+    if (fire && water) return data.step03;
+    if (fire) return s == data.srep211 && data.srep211 >= 0 ? s : data.step21 >= 0 ? data.step21 : s;
+    if (water) return data.step22 >= 0 ? data.step22 : s;
+    return data.step02;
+}
+
 static int rest_step(int f, int from) {
+    if (f == data.door && stones_step(from) >= 0) return stones_step(from);
     for (int i = 0; from == 0 && i < data.ndepends; i++) {
         const Depend *dp = &data.depends[i];
         if (dp->flag == f && step_of(dp->on) == (int)data.cat.chapters[data.cat.flags[dp->on].chapter].count - 1) return dp->ready;
     }
     return from;
+}
+
+/* a chapter's words (which 0: its title, the step ignored; 1: what has happened at step; 2: what to do next), "" none */
+const char *hos_progress_step_text(uint32_t flag, int step, int which) {
+    if (hos_progress_state() != 2 || !data.texts || flag >= data.cat.nflags || data.cat.flags[flag].chapter < 0) return "";
+    const ChapterText *ct = &data.texts[data.cat.flags[flag].chapter];
+    const ProgressEnum *e = &data.cat.chapters[data.cat.flags[flag].chapter];
+    const char *t = which == 0 ? ct->title : step < 0 || (uint32_t)step >= e->count || !ct->summary ? NULL
+                  : which == 1 ? ct->summary[step] : ct->next[step];
+    return t ? t : "";
 }
 
 int hos_progress_group_state(int g) {
@@ -854,7 +1036,7 @@ static void plan_group(int g, int done) {
         const int f = gr->flag[k], s = step_of(f);
         int target = done ? (s > gr->to[k] ? s : gr->to[k]) : (s >= 0 && s < gr->from[k] ? s : gr->from[k]);
         const ProgressEnum *e = &data.cat.chapters[data.cat.flags[f].chapter];
-        if (!done && target == 0) target = rest_step(f, 0);
+        if (!done) target = rest_step(f, target);
         flags += want((uint32_t)f, (int32_t)data.cat.values[e->first + target].hash);
         /* the chapters that wait for this one: on to Ready when it is complete, back to NotReady from Ready when not (as
            the game's own end of a chapter does; one further on is left as it is) */
@@ -879,6 +1061,12 @@ static void plan_group(int g, int done) {
     for (int r = 0; r < 6 && GROUPS[g].rewards[r]; r++) queue(&(Change){1, 0, done, GROUPS[g].rewards[r]}), items++;
     snprintf(status, sizeof status, "%s %s: %d flags and %d items to change (the world follows after a map change)",
              GROUPS[g].label, done ? "done" : "undone", flags, items);
+    /* the Three Spiritual Stones after the stones' chapters changed (the game's: a stone's end moves it on) */
+    const int ds = data.door >= 0 ? step_of(data.door) : -1, dt = stones_step(ds);
+    if (dt >= 0 && dt != ds) {
+        const ProgressEnum *e = &data.cat.chapters[data.cat.flags[data.door].chapter];
+        flags += want((uint32_t)data.door, (int32_t)data.cat.values[e->first + dt].hash);
+    }
     hos_log("progress: %s %s: %d flags, %d items", GROUPS[g].label, done ? "done" : "undone", flags, items);
 }
 

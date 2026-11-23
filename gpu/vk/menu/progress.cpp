@@ -22,6 +22,8 @@
 #include "../vk_menu_hit.h"
 #include "../vk_ui.h"
 #include "../vk_internal.h"   // (host: the page's host side, MkwVkHost's progress)
+#include "../vk_imgui.h"      // (ui::icon: the game's pictures of items, songs and markers, menu_icons.bin)
+#include "imgui.h"
 #include "../../../host/oot_progress.h"
 
 #include <algorithm>
@@ -35,7 +37,7 @@ namespace mkwvk {
 
 namespace {
 
-enum LineKind { kHeading, kGroup, kChapter, kChest, kReward, kFlag, kOtherGroup };
+enum LineKind { kHeading, kGroup, kChapter, kChest, kReward, kFlag, kOtherGroup, kNote };   // (kNote: a chapter's next step, in words)
 struct Line {
     LineKind kind;
     int group = -1;            // (its group; for kOtherGroup, which of the two folded lists: the overworld's chests, the rest)
@@ -146,7 +148,10 @@ void build_lines() {
             if (hos_progress_group_side(g) != side) continue;
             lines.push_back({kGroup, g});
             if (!is_open(g)) continue;
-            for (int i = 0; i < hos_progress_group_chapters(g); i++) lines.push_back({kChapter, g, hos_progress_group_chapter(g, i)});
+            for (int i = 0; i < hos_progress_group_chapters(g); i++) {   // (each with what to do next under it)
+                lines.push_back({kChapter, g, hos_progress_group_chapter(g, i)});
+                lines.push_back({kNote, g, hos_progress_group_chapter(g, i)});
+            }
             chests(g);
             for (int i = 0; i < hos_progress_group_rewards(g); i++) lines.push_back({kReward, g, 0, hos_progress_group_reward(g, i)});
             std::vector<Line> flags;
@@ -231,7 +236,8 @@ void line_text(const ProgressCatalog* cat, const Line& l, std::string* name, std
         return;
     case kChapter: {
         const char* chapter = progress_flag_name(cat, &cat->flags[l.flag]);
-        *name = "Chapter: " + readable(strncmp(chapter, "Step_", 5) ? chapter : chapter + 5);
+        const char* title = hos_progress_step_text(l.flag, 0, 0);   // (the quest log's name for it)
+        *name = "Chapter: " + (*title ? std::string(title) : readable(strncmp(chapter, "Step_", 5) ? chapter : chapter + 5));
         *raw = chapter, *value = value_text(cat, l.flag);
         return;
     }
@@ -298,6 +304,90 @@ bool stepper(const ProgressCatalog* cat, const Line& l, std::string* text, bool*
     return true;
 }
 
+/// an Enum flag's value as its index among its values (*count how many), -1 not known
+int enum_at(const ProgressCatalog* cat, uint32_t f, int* count) {
+    int32_t v = 0;
+    const ProgressFlag& pf = cat->flags[f];
+    *count = 0;
+    if (pf.kind != PROGRESS_ENUM || pf.chapter < 0 || !hos_progress_value(f, &v)) return -1;
+    const ProgressEnum& e = cat->chapters[pf.chapter];
+    *count = (int)e.count;
+    for (uint32_t j = 0; j < e.count; j++)
+        if (cat->values[e.first + j].hash == (uint32_t)v) return (int)j;
+    return -1;
+}
+
+/// a step's name in words ("Step 05", "Not ready")
+std::string step_name(const ProgressCatalog* cat, uint32_t f, int at) {
+    const ProgressEnum& e = cat->chapters[cat->flags[f].chapter];
+    return at >= 0 && at < (int)e.count ? readable(cat->text + cat->values[e.first + at].name) : "?";
+}
+
+/// what a chapter's step says to do next in the game's quest log, else what has happened there ("" neither)
+std::string step_words(uint32_t f, int at) {
+    const char* next = hos_progress_step_text(f, at, 2);
+    return *next ? next : hos_progress_step_text(f, at, 1);
+}
+
+/// an item's icon by its name or the other spellings the game's icons use (Item_X as Weapon_X, Armor_Adult_X,
+/// Armor_Child_X, Armor_X, Obj_X): the name found, "" none
+std::string item_icon(const char* item) {
+    ImTextureData* t = nullptr;
+    float uv[4];
+    if (!item || !*item) return "";
+    if (ui::icon(item, &t, uv)) return item;
+    const char* rest = !strncmp(item, "Item_", 5) ? item + 5 : nullptr;
+    for (const char* pre : {"Weapon_", "Armor_Adult_", "Armor_Child_", "Armor_", "Obj_", "Item_"}) {
+        if (!rest) break;
+        const std::string n = std::string(pre) + rest;
+        if (ui::icon(n.c_str(), &t, uv)) return n;
+    }
+    if (rest && !strncmp(rest, "Gauntlet_Goron", 14) && ui::icon("Armor_Child_Gauntlet_Goron", &t, uv)) return "Armor_Child_Gauntlet_Goron";
+    return "";
+}
+
+/// a line's icon (nx2/menu_icons.py's names): an item's own (a reward, a chest's drop, a dungeon's key, map or compass), a song's
+/// symbol, a side quest's map marker, a chest or a heart container; "" none
+std::string line_icon(const ProgressCatalog* cat, const Line& l) {
+    switch (l.kind) {
+    case kGroup: {
+        static const struct { const char* label; const char* icon; } kMarks[] = {
+            {"Great Fairies", "MapIconGreatFairy"}, {"Running race", "MapIconRunningRace"}, {"Diving game", "MapIconDiving"},
+            {"Fishing", "MapIconFishing"}, {"Target shooting", "MapIconTarget"}, {"Masks", "MapIconMaskShop"},
+            {"Poe hunting", "MapIconGhostShop"}, {"Gerudo Training Ground", "MapIconTraining"}, {"Boss rush", "MapIconBoss"},
+            {"Scarecrow", "Item_Melody_Scarecrow"}, {"Ganon", "MapIconBoss"}, {"Richard (the dog)", "MapIconSkullKid"}};
+        const char* label = hos_progress_group_label(l.group);
+        for (const auto& m : kMarks)
+            if (!strcmp(label, m.label)) return m.icon;
+        for (int i = 0; i < hos_progress_group_rewards(l.group); i++) {   // (else the first of its items with a picture)
+            const std::string n = item_icon(hos_progress_group_reward(l.group, i));
+            if (!n.empty()) return n;
+        }
+        return "MapIconBoss";
+    }
+    case kReward:
+        return item_icon(l.item);
+    case kChest: {
+        const std::string n = item_icon(l.item);
+        return n.empty() ? "MapIconTreasure" : n;
+    }
+    case kFlag: {
+        const char* n = progress_flag_name(cat, &cat->flags[l.flag]);
+        if (!n || !*n) return "";
+        if (strstr(n, "HeartContainer") || strstr(n, "MaxLife")) return "Heart";
+        if (strstr(n, "BossKey")) return "Item_Dungeon_BossKey";
+        if (strstr(n, "SmallKey") || strstr(n, "KeyNum")) return "Item_Dungeon_SmallKey";
+        if (strstr(n, "Compass")) return "Item_Dungeon_Compass";
+        if (strstr(n, "DungeonMap") || strstr(n, ".Map") || strstr(n, "HasMap")) return "Item_Dungeon_Map";
+        if (strstr(n, "TreasureBox") || strstr(n, "TBox")) return "MapIconTreasure";
+        if (strstr(n, "Defeat") && strstr(n, "Boss")) return "MapIconBoss";
+        return "";
+    }
+    default:
+        return "";
+    }
+}
+
 /// a line with a switch (its value one of two, or a group's three) rather than a value to step: how many parts, 0 none
 int switch_parts(const ProgressCatalog* cat, const Line& l) {
     if (l.kind == kGroup) return 3;
@@ -342,7 +432,7 @@ void act(int i, int dir) {
 /// the next line from i in dir that is not a heading
 int step_line(int i, int dir) {
     for (int k = i + dir; k >= 0 && k < (int)lines.size(); k += dir)
-        if (lines[k].kind != kHeading) return k;
+        if (lines[k].kind != kHeading && lines[k].kind != kNote) return k;
     return i;
 }
 /// the previous or next group's line
@@ -350,6 +440,66 @@ int step_group(int i, int dir) {
     for (int k = i + dir; k >= 0 && k < (int)lines.size(); k += dir)
         if (lines[k].kind == kGroup || lines[k].kind == kOtherGroup) return k;
     return i;
+}
+
+/// the strip under the lines: what the chosen line is, in more words. A chapter: its step, what has happened there and the
+/// steps either side (the game's quest log); a group: what its switch does and where its chapters are; else the game's name
+void draw_detail(ui::Ctx& c, const ProgressCatalog* cat, const Line* l, float x0, float x1, float top, float bottom) {
+    const float s = c.s, w = x1 - x0 - 28 * s;
+    c.d->AddRectFilled(ImVec2(x0, top), ImVec2(x1, bottom), ui::alpha(ui::kCellName, 0.45f), 4 * s);
+    if (!l || !cat) return;
+    float y = top + 10 * s;
+    const float tx = x0 + 14 * s;
+    auto line = [&](ImFont* f, float px, ImU32 ink, const std::string& t) {
+        if (y + px * s > bottom - 4 * s || t.empty()) return;
+        c.d->PushClipRect(ImVec2(x0, top), ImVec2(x1, bottom - 4 * s), true);
+        y += ui::para(c, f, px * s, ImVec2(tx, y), ink, t.c_str(), w) + 4 * s;
+        c.d->PopClipRect();
+    };
+    std::string name, value, raw;
+    if (l->kind == kChapter || l->kind == kNote) {
+        int count = 0;
+        const int at = enum_at(cat, l->flag, &count);
+        line_text(cat, Line{kChapter, l->group, l->flag}, &name, &value, &raw);
+        line(c.f.strong, 15, ui::kInkBright, name + (at >= 0 ? ": " + step_name(cat, l->flag, at) + " (" + std::to_string(at + 1) +
+                                                                     " of " + std::to_string(count) + ")" : ""));
+        const char* happened = hos_progress_step_text(l->flag, at, 1);
+        line(c.f.body, 14, ui::kInk, *happened ? happened : "The game's quest log has no words for this step.");
+        std::string around;
+        if (at > 0) around += "Before, " + step_name(cat, l->flag, at - 1) + ": " + step_words(l->flag, at - 1);
+        if (at >= 0 && at + 1 < count)
+            around += std::string(around.empty() ? "" : "   ") + "After, " + step_name(cat, l->flag, at + 1) + ": " + step_words(l->flag, at + 1);
+        line(c.f.body, 13, ui::kDim, around);
+        return;
+    }
+    if (l->kind == kGroup) {
+        line(c.f.strong, 15, ui::kInkBright, hos_progress_group_label(l->group));
+        line(c.f.body, 14, ui::kInk, "Done sets its chapters to where it ends, sets its flags, opens the chests that matter and gives its "
+                                     "items; Not done undoes them. Open it to set each one by hand.");
+        std::string now;
+        for (int i = 0; i < hos_progress_group_chapters(l->group); i++) {
+            const uint32_t f = hos_progress_group_chapter(l->group, i);
+            int count = 0;
+            const int at = enum_at(cat, f, &count);
+            line_text(cat, Line{kChapter, l->group, f}, &name, &value, &raw);
+            const std::string words = at >= 0 ? step_words(f, at) : "";
+            now += std::string(now.empty() ? "Now: " : "   ") + name.substr(name.find(':') + 2) + ", " +
+                   (at >= 0 ? step_name(cat, f, at) : "?") + (words.empty() ? "" : ": " + words);
+        }
+        line(c.f.body, 13, ui::kDim, now);
+        return;
+    }
+    line_text(cat, *l, &name, &value, &raw);
+    line(c.f.strong, 15, ui::kInkBright, name);
+    if (l->kind == kChest || l->kind == kFlag) {
+        const ProgressFlag& pf = cat->flags[l->flag];
+        static const char* const kinds[] = {"On or off", "A number", "One of its values", "On or off (by a placement's id)"};
+        const char* kind = pf.kind < 4 ? kinds[pf.kind] : "";
+        line(c.f.body, 13, ui::kDim, (raw.empty() ? std::string() : "The game's name: " + raw + ".   ") + kind +
+                                         (pf.kept ? "; kept in the save" : "; not kept: the game resets it"));
+    } else if (l->kind == kReward) {
+        line(c.f.body, 13, ui::kDim, "Given or taken through the Inventory editor, as it does it (" + raw + ").");
+    }
 }
 
 /// leaving with changes: the question, over the page
@@ -407,17 +557,30 @@ void progress_page_draw(ui::Ctx& c) {
     y += 24 * s;
     // ---- the lines ----
     const ProgressCatalog* cat = hos_progress_catalog();
-    const float pitch = 30 * s, bottom = bar - 10 * s;
+    const float pitch = 30 * s, detail_h = 104 * s, bottom = bar - 18 * s - detail_h;   // (the detail strip under the lines)
     rows_shown = std::max(1, (int)((bottom - y) / pitch));
     if (choice < first_line) first_line = choice;
     if (choice >= first_line + rows_shown) first_line = choice - rows_shown + 1;
     first_line = std::clamp(first_line, 0, std::max(0, (int)lines.size() - rows_shown));
+    ImTextureData* any_icon = nullptr;
+    float any_uv[4];
+    const bool with_icons = ui::icon("MapIconTreasure", &any_icon, any_uv);   // (the game folder has the icons: menu_icons.bin)
     c.d->PushClipRect(ImVec2(left - 8 * s, y - 4 * s), ImVec2(right + 8 * s, bottom), true);
     for (int i = first_line; i < (int)lines.size() && i < first_line + rows_shown; i++) {
         const Line& l = lines[i];
         const float ry = y + (i - first_line) * pitch, my = ry + (pitch - 4 * s) * .5f;
         if (l.kind == kHeading) {
             ui::text_mid(c, c.f.heading, 18 * s, left + 2 * s, my, ui::kGoldHi, l.text);
+            continue;
+        }
+        if (l.kind == kNote) {   // (under a chapter: what its step says to do next, in the game's words)
+            int count = 0;
+            const int at = enum_at(cat, l.flag, &count);
+            const std::string words = at >= 0 ? step_words(l.flag, at) : "";
+            c.d->PushClipRect(ImVec2(left + 60 * s, ry), ImVec2(right - 8 * s, ry + pitch), true);
+            ui::text_mid(c, c.f.body, 13.5f * s, left + 62 * s, my - 3 * s, ui::kSoft,
+                         words.empty() ? "(the quest log says nothing here)" : ("Next: " + words).c_str());
+            c.d->PopClipRect();
             continue;
         }
         const bool group = l.kind == kGroup || l.kind == kOtherGroup, sel = i == choice;
@@ -430,6 +593,16 @@ void progress_page_draw(ui::Ctx& c) {
         if (group) {   // (its fold: an arrow down when open)
             ui::triangle(c, ImVec2(tx + 5 * s, my), 7 * s, is_open(l.group) ? 3 : 1, sel ? ui::kGoldHi : ui::kInk);
             tx += 20 * s;
+        }
+        if (with_icons && l.kind != kOtherGroup && l.kind != kChapter) {   // (the game's own picture of it, its place kept when it has none)
+            const float sz = pitch - 8 * s;
+            ImTextureData* tex = nullptr;
+            float uv[4];
+            const std::string n = line_icon(cat, l);
+            if (!n.empty() && ui::icon(n.c_str(), &tex, uv))
+                c.d->AddImage(tex->GetTexRef(), ImVec2(tx, my - sz * .5f), ImVec2(tx + sz, my + sz * .5f), ImVec2(uv[0], uv[1]),
+                              ImVec2(uv[2], uv[3]));
+            tx += sz + 8 * s;
         }
         // (the value at the right: a switch of two or three parts (Off/On, Not had/Have; a group's Not done, Part done,
         // Done), the chosen one filled; else its value in words)
@@ -464,6 +637,8 @@ void progress_page_draw(ui::Ctx& c) {
         hits.add(a.x, a.y, b.x, b.y, menu_hit::kListLine, i, va.x, vb.x);
     }
     c.d->PopClipRect();
+    draw_detail(c, cat, choice < (int)lines.size() ? &lines[choice] : nullptr, left - 8 * s, right + 8 * s, bottom + 8 * s,
+                bottom + 8 * s + detail_h);
     if (asking) {
         draw_question(c, pending);
         const ui::Prompt ask[] = {{ui::kConfirm, "Keep"}, {ui::kBack, "Put back"}};
@@ -579,5 +754,6 @@ int hos_progress_pending(void) { return P() ? P()->pending() : 0; }
 void hos_progress_keep(void) { if (P()) P()->keep(); }
 int hos_progress_put_back(void) { return P() ? P()->put_back() : 0; }
 const char* hos_progress_status(void) { return P() ? P()->status() : ""; }
+const char* hos_progress_step_text(uint32_t flag, int step, int which) { return P() ? P()->step_text(flag, step, which) : ""; }
 }
 #endif

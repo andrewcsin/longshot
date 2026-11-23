@@ -242,6 +242,7 @@ typedef struct MkwVkProgress {
     void (*keep)(void);
     int (*put_back)(void);
     const char *(*status)(void);
+    const char *(*step_text)(uint32_t flag, int step, int which);
 } MkwVkProgress;
 
 typedef struct MkwVkHost {

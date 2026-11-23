@@ -50,6 +50,22 @@ A line whose value steps (a chapter's step, any Enum or Int) shows it between ar
 (`Step 05 (9 of 12)`): Left and Right, or a click on either half, step it; Confirm takes a chapter to its last step, or
 from there back to its first. A chapter stepped by hand moves no other chapter (the hand-off below is a group's).
 
+A chapter is named and its steps told in the game's own words: its quest log (the challenge menu's pages,
+`ChallengeMsg/Info_<chapter>.msbt` in the text archive of the player's language, `romfs/Mals`, the one the game loaded:
+host/texts.c's `hos_texts_mals`), read with the catalog. Each step has what has happened (the label of its name, `Step05`)
+and what to do next (`Step05_NextAction`); the chapter its title (`Name`: `Step_DoorOfTime` is "Three Spiritual Stones").
+Under each chapter's line is its step's next action; the strip under the lines tells the chosen line in more words: a
+chapter's step (what has happened, and the steps before and after it), a group's switch and where its chapters are, a
+flag's game name and kind. The words are read from the player's own files when the page opens; none is in the repository.
+
+Each line has the game's own picture of what it is beside its name: an item's (a reward, a chest's drop, a dungeon's key,
+map or compass: the pause menu's, `UI/Tex/Icon/<pouch name>`), a song's symbol (`OcarinaMelodyIcon_00..12` of the
+common UI textures, the pause menu's order), a side quest's map marker, a chest's or a boss's marker, a heart container.
+`nx2/menu_icons.py` makes them at build time from the player's RomFS into the game folder's `menu_icons.bin` (64-pixel
+cells in one image, made again only when the textures change), as the button prompts are; the renderer loads it on the
+first ask (`ui::icon`, gpu/vk/vk_imgui.cpp). The medallions and the Spiritual Stones are 3D models on the pause screen, with
+no flat picture: their lines have none. Without the file the page draws its lines without icons.
+
 The story is the game's own chapters: Enum flags `Step_<chapter>` with ordered steps (`NotReady`, `Ready`, `Step01`, ...,
 `DefeatBoss`, `GoToWarpPoint`, `Complete`); the world asks whether a chapter is at or past a step (the BoolExp flags
 `<chapter>_IsAfter_<step>_Exp`). A group ends at a chapter's step: `Complete`, or one before it when the chapter holds
@@ -66,6 +82,13 @@ complete; undone, one still at `Ready` goes back to `NotReady`, and a chapter un
 while the one it waits for is complete. Without it the next chapter never starts: the Door of Time's events (Zelda's
 escape, the Ocarina of Time) wait for `Ready` and on.
 
+`Step_DoorOfTime` is the game's "Three Spiritual Stones": Ready after Hyrule Castle, Impa's talk (Step01) and Zelda's
+Lullaby (Step02) at its end, then the stones: the Goron Ruby's Step2_1 (Srep2_1_1 once told of the Zoras), the Zora
+Sapphire's Step2_2, both Step03 ("Head to Hyrule Castle"). Hyrule Castle done takes it to Step02; after any group, a
+chapter between Step02 and Step03 is set from the stones' chapters (`Get_StoneOfFire`, `Get_StoneOfWater`) complete, as
+the game's own end of each does (`stones_step`), and a group undone rests there too. Then Zelda's escape (Step04) and the
+Ocarina of Time.
+
 The Door of Time's chapter is two groups. Ocarina of Time ends at Step05: the Song of Time learnt (`Dm_MelodyGet_Time`),
 the door still shut, so playing the song at the altar opens it as the game does (the altar's event asks
 `DoorOfTime_IsAfter_Step04_Exp`; the stones are counted as they are placed, `DoorOfTime_GetStoneCount`, which the page
@@ -75,7 +98,7 @@ Master Sword (`Complete`).
 | Group | Chapter, to the step | Its flags' first word | Items it gives |
 |---|---|---|---|
 | Deku Tree | Meet_DekuTree, Get_StoneOfForest | InsideTheDekuTree, Gohma | Kokiri Sword, Deku Shield, Fairy Ocarina, Kokiri's Emerald |
-| Hyrule Castle | Goto_HyruleCastle | HyruleCastle | Zelda's Letter, Zelda's Lullaby |
+| Hyrule Castle | Goto_HyruleCastle; DoorOfTime, to Step02 | HyruleCastle | Zelda's Letter, Zelda's Lullaby |
 | Dodongo's Cavern | Get_StoneOfFire | DodongoCavern, KingDodongo | Saria's Song, Goron's Bracelet, Goron's Ruby |
 | Jabu-Jabu's Belly | Get_StoneOfWater | InsideJabuJabuBelly, Barinade | Zora's Sapphire |
 | Ocarina of Time | DoorOfTime, to Step05 | | Ocarina of Time, Song of Time |
@@ -179,6 +202,8 @@ On a save at the start of the game:
 3. An Enum stepped by hand (a chapter on the Story section) and a Bool toggled are what the next read shows.
 4. The Forest Temple undone undoes it after a map change; a group left part done (one chest of it opened by hand) says
    Part done.
-5. Each split chapter's step is where the game has that part done: the Ocarina of Time at Step05 (the song opens the door
+5. The stones move the Three Spiritual Stones: Hyrule Castle done says Step02 ("Find the two remaining Spiritual
+   Stones"), with Dodongo's Cavern Step2_1, with Jabu-Jabu too Step03; the steps' words are the quest log's.
+6. Each split chapter's step is where the game has that part done: the Ocarina of Time at Step05 (the song opens the door
    at the altar), the Ice Cavern at Step05 (Iron Boots, Serenade), the
    Bottom of the Well at GetGlassTruth, Gerudo Fortress at Step03 (the card), the child Spirit Temple at Step07_00.

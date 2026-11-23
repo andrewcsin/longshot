@@ -16,7 +16,7 @@ the `busy` sent to a client over the limit).
 | [`scripts/pipeline_tour.py`](../../../scripts/pipeline_tour.py) | The pipeline tour, another client (its parts in `scripts/tours/`); see [pipeline states](pipeline-states.md#the-pipeline-tour) |
 | `tests/test_control.py`, `tests/control_test.c` | The bridge built with a fake game, driven over the real socket or pipe |
 | `tests/test_longshot_ctl.py` | The command line and the client library against a fake bridge, including run folders, readiness and stopping |
-| `tests/test_oot_state_tap.py` | Snapshots, flag watches and changes against fake guest memory |
+| `game/crates/oot/src/state_tap.rs` (its tests) | Snapshots, flag watches and changes against fake guest memory |
 | `tests/test_control_pipe_security.py` | The Windows pipe's DACL in the source, and a Windows compile of the bridge when a compiler is present |
 
 ## Turning it on

@@ -10,6 +10,7 @@ members = [
     "crates/image",
     "crates/plan",
     "crates/sites",
+    "crates/edits",
     "crates/mir",
     "crates/sem",
     "crates/llvm",
@@ -33,6 +34,7 @@ cfg = { path = "crates/cfg" }
 image = { path = "crates/image" }
 plan = { path = "crates/plan" }
 sites = { path = "crates/sites" }
+edits = { path = "crates/edits" }
 mir = { path = "crates/mir" }
 sem = { path = "crates/sem" }
 llvm = { path = "crates/llvm" }

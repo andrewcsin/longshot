@@ -532,7 +532,7 @@ impl Traveller {
 
         // The event reads its string arguments after this request returns, so they live in memory that stays.
         if self.strings == 0 {
-            self.strings = host_sys::mem::guest_alloc(layout::STRINGS_SIZE, layout::STRINGS_ALIGN).unwrap_or(0);
+            self.strings = host_sys::mem::sys_alloc(layout::STRINGS_SIZE, layout::STRINGS_ALIGN).unwrap_or(0);
         }
         let strings = self.strings;
         if strings == 0 {

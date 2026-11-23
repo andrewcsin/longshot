@@ -183,7 +183,7 @@ pub fn read() -> Option<State> {
         loading: loading(mgr),
         event: event(),
         hours: hours(),
-        movie: host_sys::video::movie_playing(),
+        movie: crate::video::movie_playing(),
         ..State::default()
     };
     let since = crate::player::seen_ns().map(|seen| host_sys::time::now_ns() - seen);

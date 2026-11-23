@@ -380,6 +380,15 @@ pub fn movie_seen_ns() -> Option<i64> {
     Some(MOVIE_SEEN_AT.load(Ordering::Relaxed)).filter(|&t| t != 0)
 }
 
+/// A movie plays: a movie player updated within the last quarter second (`hos_movie_playing`).
+#[must_use]
+pub fn movie_playing() -> bool {
+    movie_seen_ns().is_some_and(|t| host_sys::time::now_ns() - t < MOVIE_LIVE_NS)
+}
+
+/// How long after a movie player's last update its movie counts as playing.
+pub const MOVIE_LIVE_NS: i64 = 250_000_000;
+
 /// `movie.frameCount`'s work (replace `add w8, w8, #1`): the count steps by `frames` 60ths, a 32-bit add as the game's.
 pub fn movie_count_step(g: &mut GuestCtx<'_>, frames: u32) {
     let w = g.w(8).wrapping_add(frames);

@@ -32,6 +32,7 @@ struct Host {
     functions: HashMap<u64, FakeFn>,
     callee: u64,
     own_sp: Option<u64>,
+    locations: Vec<(String, u64)>,
     dirs: HashMap<i32, PathBuf>,
     switches: HashMap<String, String>,
     renderer_options: HashMap<i32, i32>,
@@ -171,6 +172,15 @@ pub fn set_own_sp(sp: Option<u64>) {
 
 pub(crate) fn own_sp() -> Option<u64> {
     with(|h| h.own_sp)
+}
+
+/// Sets the build's named locations, as the lift's table would give them.
+pub fn set_locations(pairs: &[(&str, u64)]) {
+    with(|h| h.locations = pairs.iter().map(|&(n, a)| (n.to_owned(), a)).collect());
+}
+
+pub(crate) fn locations() -> Vec<(String, u64)> {
+    with(|h| h.locations.clone())
 }
 
 pub(crate) fn site_callee() -> u64 {

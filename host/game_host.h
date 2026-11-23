@@ -128,6 +128,12 @@ void *hos_guest_word(uint64_t a, unsigned size);                   /* an aligned
 void hos_guest_mark(uint64_t a, unsigned size);                     /* its pages marked after an atomic write */
 int hos_guest_wait32(uint64_t a, uint32_t expected, uint32_t ms);   /* sleep while the word is expected (WaitOnAddress) */
 void hos_guest_wake32(uint64_t a, int all);                         /* wake one sleeper on it, or all */
+/* ---- what the game's Rust (game/crates/host-sys) needs besides */
+/* The game build's named locations (game/crates/oot's Location): their names, NULL-terminated, and in *at their guest
+   addresses, one each; both live for the whole run. The lift's table defines it for a build whose locations.toml names
+   any; game.c's weak stand-in, for a build without that table, has none (NULL, *at NULL). */
+const char *const *hos_locations_resolved(const uint64_t **at);
+
 #ifdef __cplusplus
 }
 #endif

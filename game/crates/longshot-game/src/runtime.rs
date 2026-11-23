@@ -1,0 +1,294 @@
+//! The game side's runtime: the services, the loader and the script engine, made at the first acquire phase and run
+//! once a phase on the game's main thread (game/DESIGN.md, "Threads").
+//!
+//! `game_init` (on the host's main thread) installs the core and adds the acquire phase's callback; the runtime itself
+//! is made at that callback's first run, since everything in it belongs to the main thread: its services keep their
+//! state in `RefCell`s, its scripts in `Rc`s, and the loader's start needs the main thread's token, which only the
+//! phase makes. From then on every call into it is made under the token, one at a time.
+
+use std::path::PathBuf;
+use std::rc::Rc;
+use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::{Arc, Mutex, OnceLock, PoisonError, TryLockError};
+
+use api::bindings::Feature;
+use api::loader::{Loader, LoaderConfig};
+use api::manifest::Version;
+use api::services::host::Hosts;
+use api::services::{Services, ServicesConfig};
+use api::storage::FlushHandle;
+use api::system::SystemTable;
+use game_sites::{MainThread, Phase};
+use host_sys::paths::{self, Dir};
+use script::QuickJsHost;
+
+/// The acquire phase's order of the mod runtime: after the engine's own steps (the retired tables' reclaim is 20) and
+/// the control bridge's (40).
+pub const ORDER: i32 = 50;
+
+/// How long the game's close waits for the mods' stores to be written, at most.
+const FLUSH_NS: i64 = 2_000_000_000;
+
+/// The runtime, on the main thread.
+pub struct Runtime {
+    /// Every service.
+    pub services: Services,
+    /// The mods found, started and switched.
+    pub loader: Loader,
+    /// The script engine.
+    pub scripts: QuickJsHost,
+    /// The control bridge's jobs that need the main thread.
+    pub control: crate::control_mods::Jobs,
+    last_ns: i64,
+}
+
+/// The runtime's slot: empty until the first acquire phase.
+struct Slot(Option<Runtime>);
+
+// SAFETY: the runtime is only reached under the main thread's token (the acquire phase's run, or a game.h entry the
+// host calls there), one caller at a time through the lock: its Rc and RefCell values never see two threads at once.
+unsafe impl Send for Slot {}
+
+static RUNTIME: Mutex<Slot> = Mutex::new(Slot(None));
+/// Set once the runtime could not be made: the game runs without mods.
+static BROKEN: AtomicBool = AtomicBool::new(false);
+/// The stores' flush, for the game's close (any thread).
+static FLUSH: OnceLock<FlushHandle> = OnceLock::new();
+/// `--mod-dev` on the command line (`game_mod_tool` reads it before anything starts).
+static DEV_MODE: AtomicBool = AtomicBool::new(false);
+
+/// What the runtime is made with, worked out by `game_init` (any thread's values only).
+pub struct Start {
+    /// The host's parts the services use.
+    pub hosts: Hosts,
+    /// The game folder.
+    pub game_dir: PathBuf,
+}
+
+static START: Mutex<Option<Start>> = Mutex::new(None);
+
+/// The game was started with `--mod-dev` (dev mode: `longshot mod run` passes it).
+pub fn set_dev_mode(on: bool) {
+    DEV_MODE.store(on, Ordering::Relaxed);
+}
+
+/// Whether the game runs in dev mode (`--mod-dev`, or a test run of mods).
+#[must_use]
+pub fn dev_mode() -> bool {
+    DEV_MODE.load(Ordering::Relaxed) || paths::switch("HOS_MOD_TESTS").is_some_and(|v| !v.is_empty() && v != "0")
+}
+
+/// What the runtime will be made with, given once by `game_init`.
+pub fn prepare(start: Start) {
+    *START.lock().unwrap_or_else(PoisonError::into_inner) = Some(start);
+}
+
+/// The runtime under the token, made at the first call (the first acquire phase); `None` when it could not be made,
+/// or when it is in use further up this thread (a game.h entry called from inside the frame).
+pub fn with<R>(main: &MainThread, f: impl FnOnce(&MainThread, &mut Runtime) -> R) -> Option<R> {
+    if BROKEN.load(Ordering::Relaxed) {
+        return None;
+    }
+    let mut g = match RUNTIME.try_lock() {
+        Ok(g) => g,
+        Err(TryLockError::Poisoned(p)) => p.into_inner(),
+        Err(TryLockError::WouldBlock) => return None,
+    };
+    if g.0.is_none() {
+        let Some(start) = START.lock().unwrap_or_else(PoisonError::into_inner).take() else { return None };
+        match make(main, start) {
+            Some(rt) => g.0 = Some(rt),
+            None => {
+                BROKEN.store(true, Ordering::Relaxed);
+                return None;
+            }
+        }
+    }
+    g.0.as_mut().map(|rt| f(main, rt))
+}
+
+/// An environment switch read as on (set, not empty, not `0`).
+fn switch_on(name: &str) -> bool {
+    paths::switch(name).is_some_and(|v| !v.is_empty() && v != "0")
+}
+
+/// This Longshot's release from the host's version text (`"<release> (source <fingerprint>)"`, a `v` dropped).
+#[must_use]
+pub fn release_of(version: &str) -> Option<Version> {
+    let r = version.split(" (").next().unwrap_or("").trim();
+    Version::parse(r.strip_prefix('v').unwrap_or(r), false)
+}
+
+/// `"<major>.<minor>"` as two numbers.
+#[must_use]
+pub fn api_of(v: &str) -> (u32, u32) {
+    let mut p = v.split('.').map(|n| n.trim().parse::<u32>().unwrap_or(0));
+    (p.next().unwrap_or(0), p.next().unwrap_or(0))
+}
+
+/// The build's table of its script system mods, from the table `api`'s build script made.
+#[must_use]
+pub fn system_table() -> SystemTable {
+    use api::system::built::{SYSTEM_ALWAYS, SYSTEM_IPC, SYSTEM_MODS, SYSTEM_ON, SYSTEM_REQUIRED, SYSTEM_SWITCHES};
+    use api::system::SystemEntry;
+    let mods: Vec<SystemEntry> = SYSTEM_MODS
+        .iter()
+        .map(|m| SystemEntry {
+            name: m.name.into(),
+            sha256: m.sha256.into(),
+            on: m.flags & SYSTEM_ON != 0,
+            always: m.flags & SYSTEM_ALWAYS != 0,
+            required: m.flags & SYSTEM_REQUIRED != 0,
+            legacy_switch: m.legacy_switch.map(Into::into),
+            off_switch: SYSTEM_SWITCHES.iter().find(|s| s.name == m.name && s.setting.is_none()).map(|s| s.switch.into()),
+            setting_switches: SYSTEM_SWITCHES
+                .iter()
+                .filter(|s| s.name == m.name)
+                .filter_map(|s| s.setting.map(|set| (set.into(), s.switch.into())))
+                .collect::<Vec<_>>()
+                .into(),
+        })
+        .collect();
+    SystemTable { mods: mods.into(), ipc: SYSTEM_IPC.iter().map(|&p| p.into()).collect::<Vec<_>>().into() }
+}
+
+/// A player's script may start: the game is confined, or its sandbox was turned off on purpose (`HOS_SANDBOX=0`).
+fn confined() -> bool {
+    crate::host::confined() || paths::switch("HOS_SANDBOX").as_deref() == Some("0")
+}
+
+fn make(main: &MainThread, start: Start) -> Option<Runtime> {
+    let disk: Arc<dyn api::disk::Disk> = Arc::new(api::disk::OsDisk);
+    let options = crate::options::options();
+    let user = paths::dir(Dir::User).unwrap_or_else(|| PathBuf::from("user"));
+    let table = system_table();
+    let switches = table.clone();
+    let services = Services::new(ServicesConfig {
+        disk: Arc::clone(&disk),
+        storage_root: user.join("modstore"),
+        mods_list: paths::switch("HOS_MODS_LIST").filter(|s| !s.is_empty()),
+        save_user: Box::new(crate::host::save_user),
+        options: Arc::clone(&options) as Arc<dyn api::settings::OptionsFile>,
+        setting_switch: Box::new(move |id, setting| switches.setting_switch(id, setting)),
+    });
+    services.set_hosts(start.hosts);
+    crate::hosts::set_mixer(services.audio_mixer());
+    services.set_dev_mode(dev_mode());
+    crate::menu::set_handle(services.settings.borrow().menu());
+    let _ = FLUSH.set(services.storage.borrow().flush_handle());
+    let release = host_sys::info::version();
+    let build = host_sys::info::build_id().to_ascii_lowercase();
+    let features: Vec<String> = Feature::ALL.iter().filter(|f| services.feature(**f)).map(|f| f.name().to_owned()).collect();
+    let mods_dir = paths::dir(Dir::Mods).unwrap_or_else(|| start.game_dir.join("mods"));
+    let options_path = paths::switch("HOS_OPTIONS_FILE").filter(|s| !s.is_empty()).map(PathBuf::from);
+    let list_path = api::loader::list_path(
+        &start.game_dir,
+        options_path.as_deref(),
+        paths::switch("HOS_MODS_LIST").as_deref(),
+    );
+    let mut loader = Loader::new(LoaderConfig {
+        disk,
+        packages: Arc::new(crate::packages::ArchivePackages),
+        options,
+        game_dir: start.game_dir.clone(),
+        mods_dir,
+        list_path,
+        cache_dir: start.game_dir.join("modcache"),
+        longshot: release_of(&release),
+        api: api_of(api::bindings::API_VERSION),
+        game_build: (!build.is_empty()).then_some(build),
+        features,
+        system_table: table,
+        native: crate::NATIVE_MODS.iter().map(|&(_, ctor)| ctor).collect(),
+        safe_start: switch_on("HOS_NO_MODS"),
+        switch: paths::switch,
+        confined,
+    });
+    let worker_root = user.join("modstore");
+    let worker_services: script::worker::WorkerServices = Arc::new(move || {
+        // (a worker reaches longshot/log and longshot/files only: services of its own over the same places)
+        Box::new(Services::new(ServicesConfig {
+            disk: Arc::new(api::disk::OsDisk),
+            storage_root: worker_root.clone(),
+            mods_list: None,
+            save_user: Box::new(|| None),
+            options: Arc::new(api::settings::options::MemOptions::default()),
+            setting_switch: Box::new(|_, _| None),
+        })) as Box<dyn api::bindings::ApiServices>
+    });
+    let scripts = QuickJsHost::new(&[], Box::new(script::NoHooks), worker_services);
+    let mut rt = Runtime { services, loader, scripts, control: crate::control_mods::Jobs::default(), last_ns: 0 };
+    rt.loader.start(main, &mut rt.services);
+    host_sys::log::info(&format!(
+        "game: the mod runtime is made ({} native system mods, dev mode {})",
+        crate::NATIVE_MODS.len(),
+        if dev_mode() { "on" } else { "off" }
+    ));
+    Some(rt)
+}
+
+/// The acquire phase's step of the game side: the loader's frame (the Mods tab, starts, switches, the native mods'
+/// frames), the workers' messages, the services' frame (every event in its order), and the control bridge's jobs.
+pub fn frame(main: &MainThread, frame: u64) {
+    with(main, |main, rt| {
+        let now = host_sys::time::now_ns();
+        // (the frame's seconds as the game counts them, else the wall clock's, at most a tenth of a second)
+        let dt = oot::video::frame_seconds().map_or_else(
+            || if rt.last_ns == 0 { 0.0 } else { ((now - rt.last_ns) as f64 / 1e9).clamp(0.0, 0.1) },
+            f64::from,
+        );
+        rt.last_ns = now;
+        rt.loader.frame(main, &mut rt.services, &mut rt.scripts);
+        rt.scripts.workers(main, &mut rt.services);
+        rt.services.frame(main, Phase::Acquire, frame, dt, &mut rt.scripts);
+        let Runtime { services, loader, scripts, control, .. } = rt;
+        control.frame(main, frame, services, loader, scripts);
+    });
+}
+
+/// The game's close: the mods' stores written (any thread; the mods themselves are not told: no main thread here).
+pub fn shutdown() {
+    if let Some(f) = FLUSH.get() {
+        f.flush(FLUSH_NS, None);
+    }
+}
+
+/// The test runner's hooks over the travel bridge: teleports and ages for a live run's setup.
+pub struct TravelHooks;
+
+impl script::testing::TestHooks for TravelHooks {
+    fn destination(&self, i: usize) -> Option<(Option<String>, Option<String>)> {
+        oot::travel::destination_maps(i).map(|(c, a)| (c.map(str::to_owned), a.map(str::to_owned)))
+    }
+
+    fn teleport(&self, index: i32) -> i32 {
+        usize::try_from(index).ok().and_then(oot::travel::ask_teleport).map_or(0, |t| t.0)
+    }
+
+    fn age(&self, adult: bool) -> i32 {
+        oot::travel::ask_age(adult).0
+    }
+
+    fn result(&self, ticket: i32) -> (i32, String, String) {
+        crate::control::ticket_result(ticket)
+    }
+}
+
+/// The hooks a live test run is given.
+#[must_use]
+pub fn test_hooks() -> Rc<dyn script::testing::TestHooks> {
+    Rc::new(TravelHooks)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn the_release_and_the_api_are_read_from_their_texts() {
+        assert_eq!(release_of("0.9.3 (source abc123)"), Version::parse("0.9.3", false));
+        assert_eq!(release_of("v1.2.0 (source x)"), Version::parse("1.2.0", false));
+        assert_eq!(api_of("0.3"), (0, 3));
+        assert_eq!(api_of("bad"), (0, 0));
+    }
+}

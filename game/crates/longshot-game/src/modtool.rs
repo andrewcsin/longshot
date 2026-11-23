@@ -347,6 +347,10 @@ pub unsafe extern "C" fn game_mod_tool(argc: c_int, argv: *const *const c_char) 
             }
         })
         .collect();
+    // (the game's own start: dev mode is `--mod-dev` on its command line, which `longshot mod run` passes)
+    if args.iter().skip(1).any(|a| a == "--mod-dev") {
+        crate::runtime::set_dev_mode(true);
+    }
     tool_command(&args).unwrap_or(-1)
 }
 

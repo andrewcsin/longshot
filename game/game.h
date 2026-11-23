@@ -109,29 +109,39 @@ typedef struct GuestContext Ctx;   /* (builder/rt/a64.h's) */
 
 /* ---- start-up and the frame ---- */
 
-/* The game side made: the core's engine callbacks installed on their sites, the services made, the system mods and
-   the player's mods found (their start waits for the first frame). Once, on the host's main thread, after the RomFS
-   index is read and before the guest's first instruction. 1, or 0 when the game side cannot run (the log says why). */
+/* The game side made: the core's engine callbacks installed on their sites, the host's parts worked out, and the mod
+   runtime's step added to the acquire phase. The runtime itself (the services, the loader, the script engine) is made
+   at that step's first run, on the game's main thread, where the system mods and the player's mods are found (their
+   start waits for the next frames). Once, on the host's main thread, after the RomFS index is read and before the
+   guest's first instruction. 1, or 0 when it was made before. */
 int game_init(void);
 /* The frame phase GAME_PHASE_ACQUIRE (0): the host calls it at the window's texture acquire on the game's main thread,
-   once per game frame, with the game frame's number (game/crates/game-sites phase). */
+   once per game frame, with the game frame's number (game/crates/game-sites phase; the mod runtime runs at order 50). */
 void game_phase_run(int phase, uint64_t frame);
-/* The host is quitting: the mods stopped (each lifecycle.stopping told), their stores written. Main thread. */
+/* The host is quitting: the mods' stores written (the mods are not told: no main thread here). Any thread. */
 void game_shutdown(void);
+/* The host's sandbox confines the game (1) or not (0): a player's script mod starts only in a confined game, or with
+   HOS_SANDBOX=0. Any thread, before or after game_init; not confined until it is called. */
+void game_set_confined(int on);
 
 /* ---- input (host/nn_hid.c) ---- */
 
-/* At each read of the controller by the game, on the reading thread: the game side's presses (Skip title screen's) and
-   what the mods' filters publish, before the host hands the read to the game */
-void game_input_read(void);
-/* A line of the input channel ("!cheat <n>": the Cheats page's live action) */
+/* (Skip title's presses, the mods' input filters and Sprint go through the mod API's input service, which publishes
+   through host_sys::input: no per-read hook is needed.) */
+/* A line of the input channel ("!cheat <n>": the Cheats page's live action, which was hos_oot_live_action). Any thread */
 void game_input_line(const char *line);
-/* Whether the Debug tab's flight shortcut may act now (Link in play, not in an event) */
+/* Whether the Debug tab's flight shortcut may act now (Link in play): hos_oot_flight_shortcut_ready's other name */
 int game_flight_shortcut_ready(void);
-/* Sprint as the Controls page reads it: 1 held (or toggled on) now. The host passes what it read (key | pad | L3 bits) */
-int game_sprint_input(int held_bits, int blocked_bits);
 
-/* ---- the control bridge (host/control.c's HosControlGame takes these) ---- */
+/* ---- the control bridge (host/control.c's HosControlGame takes these) ----
+   Each is also exported under the name of the C it replaced (host/hos_main.c's travel bridge, host/oot_state_tap.c),
+   so control.c and input_movie.c call it unchanged until the boundary renames them: hos_oot_current_map,
+   hos_oot_destination, hos_oot_teleport_ask, hos_oot_teleport_result, hos_oot_teleport_cancel, hos_oot_age_ask,
+   hos_oot_state, hos_oot_sample_ask, hos_oot_sample_cancel, hos_oot_sample, hos_oot_watch, hos_oot_poll; and
+   hos_oot_stats, hos_oot_player_seen_ns, hos_oot_player_seen, hos_oot_loading, hos_oot_flight_shortcut_ready. Any
+   thread: asks are taken at Link's next update, samples made there.
+   teleport_result: 1 sent (map, *accepted), 2 Link already that age, -1 refused (why), 0 waiting, -2 replaced or
+   cancelled. sample, poll: 1, 0 none yet, -1 it does not fit. */
 
 int game_control_map(char *out, size_t cap);
 int game_control_destination(int index, const char **child, const char **adult);
@@ -143,24 +153,37 @@ int game_control_state(int *event, int *loading, int *child);
 uint64_t game_control_sample_ask(void);
 void game_control_sample_cancel(uint64_t ticket);
 int game_control_sample(uint64_t ticket, char *out, size_t cap);
-/* (watch: host/control.h's HosControlOotWatch, NULL to stop) */
+/* (watch: host/control.h's HosControlOotWatch {int64_t every; int nflags, changes; char flags[64][48];}, NULL stops) */
 void game_control_watch(int slot, const void *watch);
 int game_control_poll(int slot, char *out, size_t cap);
 /* The bridge's mod commands (docs/dev/reference/control-bridge.md#mods): one JSON request in, one JSON answer out
-   (malloc'd, freed with game_free), NULL for a command the game side does not know. Main thread, at the acquire phase */
+   (freed with game_free), NULL for a command the game side does not know. Any thread (the bridge's): the answers come
+   from what the acquire phase published, the jobs are done there over the frames.
+     {"cmd":"mods"}                                     the list: {"dev","mods":[...],"prompt"}
+     {"cmd":"mod_logs","mod":id,"lines":n}              {"mod","lines":[{level,text}]}
+     {"cmd":"mod_reload","mod":id}                      refused: hot reload is not in this build
+     {"cmd":"mod_restart"|"mod_test"|"mod_eval","mod":id,"filter"|"code":text}   {"ticket"} or {"code","why"}
+     {"cmd":"mod_job","ticket":t}                       {"state":"waiting"}, the reply with "state":"done", or {"code","why"}
+     {"cmd":"mod_drop","ticket":t}                      {} */
 char *game_control_mods(const char *request_json);
 
 /* ---- the input movie's game hooks (host/input_movie.c) ---- */
 
-/* Link's age now, "child" or "adult" ("" when not known), for a movie's header */
+/* (the movie's teleports and ages: the hos_oot_* travel functions above, under their old names) */
+/* Link's age now, "child" or "adult" ("" when not known), for a movie's header. Static text */
 const char *game_movie_age(void);
-/* A setting a movie recorded by its old number (HOS_OPT_*), set by key as the menu sets it: 1 set, 0 no such setting */
+/* A setting a movie recorded by its old number (HOS_OPT_*), set by key as the menu sets it (at the next acquire
+   phase): 1 set, 0 no such setting */
 int game_movie_setting(int legacy_id, int value);
 
 /* ---- the frame's numbers the host's own C reads (host/nn_vi.c) ---- */
 
 /* The camera's turn speed scale for this frame (Controls' Camera speed): 1 the game's own */
 float game_camera_scale(void);
+/* The game presented a frame at now_ns on the host's clock, the host pacing at cap frames a second (after its own
+   fps_refresh): realtime_step's game part (the Camera and Game speed rows read, the limiter, the engine's rate, the
+   frame's seconds). The present's thread */
+void game_presented(int64_t now_ns, uint32_t cap);
 
 /* ---- the RomFS as the game is served it: the mods' layers over the host's index (host/nn_fs.c) ---- */
 
@@ -170,11 +193,18 @@ int game_romfs_resolve(const char *rel, char *out, size_t cap);
 /* Whether the game opened key (a RomFS path's key) since its map began loading: the reload of the map after a mod's
    files changed. 1 or 0 */
 int game_romfs_opened(const char *key);
+/* (also exported as host/romfs_layers.c named them: hos_romfs_resolve, hos_romfs_file, hos_romfs_dir_extras,
+   romfs_opened) */
+/* OpenFile's host path for a game file (nn_fs.c): one of the damaged textures of an incomplete dump becomes its whole
+   stand-in: 1 with path rewritten, 0 left as it is. Any thread */
+int hos_stand_in_damaged(const char *guest, char *path, size_t cap);
 
 /* ---- audio: the mods' own sounds mixed into the game's output (host/nn_audio.c) ---- */
 
-/* frames stereo float samples at rate added into out, after the game's frame. The audio thread */
-void game_audio_mix(float *out, size_t frames, int rate);
+/* The mods' sounds mixed into the game's output: frames frames of channels interleaved 16-bit samples at 48 kHz (the
+   mods' bus goes to the first two), after the game's frame and before the player's volume. The audio thread; nothing
+   is done with no mod sound playing */
+void game_audio_mix(int16_t *pcm, size_t frames, int channels);
 
 /* ---- the menu: the game's rows (gpu/vk/vk_menu.cpp adds them in place, as MENU_MODULE did) ---- */
 
@@ -191,7 +221,8 @@ typedef struct {
     const char *const *choices;
     int nchoices;
     int restart, preset_exempt;
-    const char *shown_if;      /* shown only while that row (by key) is not 0, NULL always */
+    int shown;                 /* shown now (a row with a shown_if setting off is not) */
+    const char *mod_id;        /* the system mod whose setting it is ("system/<name>") */
 } GameMenuRow;
 /* The rows, laid out by the Game settings system mod: valid until game_menu_generation changes. Any thread */
 uint64_t game_menu_generation(void);
@@ -203,11 +234,14 @@ void game_menu_set(const char *key, int value);
 /* (into out, cap bytes; "" none) */
 void game_menu_text(const char *key, int value, char *out, size_t cap);
 void game_menu_hint(const char *key, int value, char *out, size_t cap);
-/* The options file read at start: each game key and its text as the file holds it (the renderer's ini reader hands
-   over every key it does not own), and the game's keys to write back (index i, NULL past the last) */
+/* The options file read at start: each key and its text as the file holds it (the renderer's ini reader hands over
+   every line it does not own; any thread, before game_init too). The game's keys to write back: those the game side
+   read or set (index i, NULL past the last; index 0 takes a new list), their text, and whether a key is one of them
+   (the renderer's writer leaves those out of the file's lines it keeps, so no key is written twice) */
 void game_options_load(const char *key, const char *value);
 const char *game_options_key(int i);
 void game_options_value(const char *key, char *out, size_t cap);
+int game_options_has(const char *key);
 
 /* ---- post-process passes: the renderer draws them, the game decides which (game/DESIGN.md) ---- */
 
@@ -220,6 +254,13 @@ typedef struct {
     int32_t params[4];           /* CRT: filter (1..4), lines (0..2); colour vision: mode (1..3) */
     const char *code;            /* GAME_PASS_SHADER: GLSL fragment source (UTF-8), else NULL */
     uint32_t code_len;
+    const uint32_t *spirv;       /* GAME_PASS_SHADER: its SPIR-V, checked against the effects' template, else NULL */
+    uint32_t spirv_words;
+    const uint8_t *block;        /* GAME_PASS_SHADER: its params' push constant block, else NULL */
+    uint32_t block_len;
+    int32_t enabled;             /* drawn (a mod's effect switched off stays listed) */
+    uint32_t revision;           /* moves on with each change of its params or its switch */
+    const char *owner;           /* the mod whose pass it is */
 } GamePass;
 typedef struct {
     uint64_t generation;
@@ -228,6 +269,34 @@ typedef struct {
 } GamePassList;
 /* The passes to draw this frame. Any thread; the list stays valid until the generation changes twice */
 const GamePassList *game_post_passes(void);
+enum { GAME_PASS_WAITING = 0, GAME_PASS_RUNNING = 1, GAME_PASS_STOPPED = 2, GAME_PASS_UNSUPPORTED = 3 };
+/* What the renderer makes of a shader pass: its state, its GPU time last frame (us, 0 not measured), why it stopped
+   (NULL none). The renderer's thread */
+void game_post_report(uint64_t id, int state, uint32_t gpu_us, const char *why);
+
+/* ---- the mods' world layer (gfx.world): shapes the renderer draws in the scene ---- */
+
+enum { GAME_WORLD_LINE = 1, GAME_WORLD_BOX = 2, GAME_WORLD_CIRCLE = 3, GAME_WORLD_BILLBOARD = 4 };
+typedef struct {
+    uint64_t id;                 /* stable while the shape lives */
+    uint32_t shape;              /* GAME_WORLD_* */
+    uint32_t occlude;            /* 0 hidden behind the scene, 1 faded, 2 drawn over it */
+    float a[3], b[3];            /* a line's ends, a box's corners; a circle's centre and a billboard's place in a (metres) */
+    float radius, width, size;   /* a circle's radius; a line's width (pixels); a billboard's size (metres, or pixels) */
+    float max_distance, fade;    /* not drawn past max_distance from the eye (0: no limit), faded over its last fade */
+    float color[4], background[4];
+    int32_t pixels;              /* a billboard sized in pixels on the screen */
+    const char *text;            /* a billboard's text, else NULL */
+    const uint8_t *image;        /* a billboard's RGBA8 image, image_w x image_h, else NULL */
+    uint32_t image_w, image_h;
+} GameWorldDraw;
+typedef struct {
+    uint64_t generation;
+    uint32_t count;
+    const GameWorldDraw *draws;
+} GameWorldList;
+/* The shapes to draw this frame. Any thread; the list stays valid until the generation changes twice */
+const GameWorldList *game_world_draws(void);
 
 /* ---- the game binary's own command line for mod authors (game/crates/longshot-game/src/modtool.rs) ---- */
 

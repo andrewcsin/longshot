@@ -1390,14 +1390,21 @@ impl<'m, 'f> FnWriter<'m, 'f> {
         }
     }
 
-    /// A pointer to the host global `g`: the global itself, or this thread's copy of a thread-local one.
+    /// A pointer to the host global `g`: the global itself, or this thread's copy of a thread-local one, asked anew
+    /// at each access from an accessor LLVM cannot see into (`@tls.<symbol>`, weak: any unit's copy may be the one
+    /// linked). `llvm.threadlocal.address` is a pure function of its global to LLVM, which may reuse one address across
+    /// a call; a guest thread's fiber can resume on another host thread across a call, with another copy.
     fn global_ptr(&mut self, g: &Global) -> String {
         if !g.thread_local {
             return format!("@{}", g.symbol);
         }
         self.m.intrinsics.insert("declare ptr @llvm.threadlocal.address.p0(ptr)".into());
+        let sym = &g.symbol;
+        self.m.intrinsics.insert(format!(
+            "define weak hidden ptr @tls.{sym}() noinline nounwind {{\n  %p = call ptr @llvm.threadlocal.address.p0(ptr @{sym})\n  ret ptr %p\n}}"
+        ));
         let p = self.temp();
-        self.line(format!("{p} = call ptr @llvm.threadlocal.address.p0(ptr @{})", g.symbol));
+        self.line(format!("{p} = call ptr @tls.{sym}()"));
         p
     }
 

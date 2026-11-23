@@ -340,3 +340,25 @@ fn a_mark_on_the_gpu_bitmap_asks_for_both_its_pages() {
     assert_eq!(text.matches("ptr @a64_dirty, i64").count(), 2, "one mark of two pages: {text}");
     compiles(&text);
 }
+
+#[test]
+fn a_thread_local_global_is_asked_for_at_each_access() {
+    // (two reads with a call between, where the fiber may move to another host thread: two asks of the accessor,
+    // which LLVM cannot see into)
+    let mut f = Function::new(0x8000_1000);
+    let b0 = f.start;
+    let g = mir::Global::thread_local("hos_tls_thing");
+    f.push(b0, Op::HostLoad { global: g.clone(), ty: Type::I32 });
+    f.push(b0, Op::Call { target: 0x8000_2000 });
+    f.push(b0, Op::HostLoad { global: g, ty: Type::I32 });
+    f.terminate(b0, Term::Return);
+    f.verify().unwrap();
+    let mut m = Module::new(Options::default());
+    m.add(&f);
+    let text = m.finish();
+    assert_eq!(text.matches("= call ptr @tls.hos_tls_thing()").count(), 2, "{text}");
+    assert!(text.contains("define weak hidden ptr @tls.hos_tls_thing() noinline"), "{text}");
+    let body = &text[text.find("define void @f_80001000").unwrap()..];
+    assert!(!body[..body.find("\n}").unwrap()].contains("llvm.threadlocal.address"), "{text}");
+    compiles(&text);
+}

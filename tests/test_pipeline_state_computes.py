@@ -3,7 +3,7 @@ version 2 record of kind kCompute (vk_draw.cpp StateRec2), in the same lists, wi
 
 - nx2/pipeline_states.py: the record's layout, what describe and the merge make of it (each program once, with version 1 lists
   too), the checks (a compute record that holds more than its key, a kind no build knows, more compute programs than the release's check
-  allows: it stops and says so, nothing is dropped), the tour's and a contributed source, and nx2/make_game.py shipping them beside the game;
+  allows: it stops and says so, nothing is dropped), the tour's and a contributed source (the builder ships them beside the game: rust/crates/build-assets);
 - a list someone sent (add, --check): taken only when it is exactly a list. Refused, and nothing written: one cut short, one with
   a kind no build knows or a compute record that holds more than its key, one that names more compute programs than the
   game has, one larger than a list is (as a file, or once unpacked), an xz file cut short or with more after it, a list of
@@ -140,18 +140,9 @@ def check_tool(tool, draw):
             raise SystemExit("the sources' merge: %d records, expected the tour's two and the contributed list's new program" % len(recs))
         if tool.read(os.path.join(src, tool.CONTRIB, "someone-played" + tool.EXT)) != [tool.compute_record(K2), c]:
             raise SystemExit("a contributed list keeps its own records, the tour's too (the tour's list is replaced whole)")
-        # make_game ships them beside the game, unpacked, as the game reads them
-        make_game = load("make_game_under_test", ROOT / "nx2" / "make_game.py")
-        game = os.path.join(d, "game")
-        os.makedirs(game)
-        make_game.ROOT = d
+        # (the sources where the repository keeps them: rust/crates/build-assets/src/pipelines.rs ships them beside the game)
         os.makedirs(os.path.join(d, tool.SOURCES[0]))
         os.replace(src, os.path.join(d, *tool.SOURCES))
-        with contextlib.redirect_stdout(io.StringIO()):
-            make_game.ship_state_list(game)
-        shipped = os.path.join(game, "longshot_pipeline_states_shipped.bin")
-        if tool.compute_keys(tool.read(shipped, strict=True)) != [K1, K2] or open(shipped, "rb").read(8) != tool.MAGIC2:
-            raise SystemExit("make_game did not ship the sources' compute programs beside the game")
         # more compute programs than play dispatches: the release's check stops (the game keeps a pipeline ready for each)
         # (several lists that each name fewer, or a source put there by hand: add itself refuses such a list, check_sent)
         src = os.path.join(d, *tool.SOURCES)

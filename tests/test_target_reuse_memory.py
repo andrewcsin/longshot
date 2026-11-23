@@ -500,8 +500,8 @@ class ReuseMemoryTests(unittest.TestCase):
         # be 3.0. The reaper's allocation_dedicated calls it since #1914, so the build takes no VMA without it)
         self.assertNotIn("vmaGetAllocationInfo2", info)
         if "vmaGetAllocationInfo2" in self.vma:
-            build = (ROOT / "nx2" / "build.py").read_text(encoding="utf-8")
-            self.assertIn('HEADER_NEEDS = {"vulkanmemoryallocator": "vmaGetAllocationInfo2"}', build)
+            build = (ROOT / "rust" / "crates" / "build-compile" / "src" / "packages.rs").read_text(encoding="utf-8")
+            self.assertIn('needs: Some("vmaGetAllocationInfo2")', build)   # (the builder takes no VMA without it)
         self.assertIn("vmaGetAllocationInfo(vma, allocation, &info)", info)
         self.assertIn("info.pUserData != &target_blocks_tag", info)
         image = block(self.vma, "bool create_image(const VkImageCreateInfo& ci")

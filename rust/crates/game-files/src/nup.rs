@@ -1140,6 +1140,8 @@ pub(crate) mod tests {
                     vec![
                         ("Pack/ZsDic.pack.zs".into(), zs.clone(), 1),
                         ("Pack/Other.pack.zs".into(), zs.clone(), 0),
+                        ("Case/Same.txt".into(), b"two names that differ in case only".to_vec(), 0),
+                        ("Case/same.txt".into(), b"the other one".to_vec(), 0),
                         ("Model/Wall_Alb.bntx.zs".into(), damaged, 0),
                         ("Model/Wall2_Alb.bntx.zs".into(), zs, 0),
                         ("System/Resource/empty.txt".into(), Vec::new(), 0),

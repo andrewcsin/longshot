@@ -16,11 +16,25 @@
 
 const char *hos_romfs_dir;        /* (the host's: nn_fs.c) */
 HosRomfsIndex *hos_romfs_index;
+static int whole_decodes;   /* (how often a zstd-stored file was decoded whole: once per file kept, never for a head) */
 size_t hos_zs_frame(void *dst, size_t cap, const void *src, size_t n);
 size_t hos_zs_frame(void *dst, size_t cap, const void *src, size_t n) {   /* (the host's: zs.c) */
+    __atomic_add_fetch(&whole_decodes, 1, __ATOMIC_RELAXED);
     const size_t got = ZSTD_decompress(dst, cap, src, n);
     return ZSTD_isError(got) ? (size_t)-1 : got;
 }
+size_t hos_zs_frame_head(void *dst, size_t cap, const void *src, size_t n);
+size_t hos_zs_frame_head(void *dst, size_t cap, const void *src, size_t n) {   /* (the host's: zs.c) */
+    ZSTD_DCtx *ctx = ZSTD_createDCtx();
+    ZSTD_inBuffer ib = {src, n, 0};
+    ZSTD_outBuffer ob = {dst, cap, 0};
+    size_t r = 1;
+    while (ob.pos < cap && r && ib.pos < ib.size && !ZSTD_isError(r = ZSTD_decompressStream(ctx, &ob, &ib))) {}
+    ZSTD_freeDCtx(ctx);
+    return ZSTD_isError(r) || (ob.pos < cap && r) ? (size_t)-1 : ob.pos;
+}
+void hos_log(const char *fmt, ...);
+void hos_log(const char *fmt, ...) { (void)fmt; }
 
 static char root[1024];
 static char **names;
@@ -106,9 +120,22 @@ static void pass(const char *mode) {
     if (!hos_romfs_case("pack/ZSDIC.PACK.zs", spelled, sizeof spelled) || strcmp(spelled, "Pack/ZsDic.pack.zs")) failed("case", mode);
     if (hos_romfs_case("pack/none.zs", spelled, sizeof spelled) || strcmp(spelled, "pack/none.zs")) failed("case of none", mode);
     if (hos_romfs_list("big.bin", collect, NULL) != -1) failed("list a file", mode);
+    /* a folder in any case (a mod's ui/ where the game has UI/), and of two names that differ in case only, the very one */
+    if (!hos_romfs_case("pack", spelled, sizeof spelled) || strcmp(spelled, "Pack")) failed("case of a folder", mode);
+    if (!hos_romfs_case("SYSTEM/resource", spelled, sizeof spelled) || strcmp(spelled, "System/Resource")) failed("case of a folder", mode);
+    if (!hos_romfs_case("Case/same.txt", spelled, sizeof spelled) || strcmp(spelled, "Case/same.txt")) failed("the very spelling", mode);
+    if (!hos_romfs_case("Case/Same.txt", spelled, sizeof spelled) || strcmp(spelled, "Case/Same.txt")) failed("the very spelling", mode);
+    if (!hos_romfs_ready()) failed("ready", mode);
 }
 
 int main(int argc, char **argv) {
+    char why[512];
+    if (argc == 3 && !strcmp(argv[1], "bad")) {   /* (a damaged index: refused, said as romfs_index_bad) */
+        HosRomfsIndex *ix = hos_romfs_index_open(argv[2], why, sizeof why);
+        if (ix) hos_romfs_index_close(ix);
+        printf("%s\n", ix ? "opened" : why);
+        return !ix && !strncmp(why, "romfs_index_bad:", 16) ? 0 : 1;
+    }
     if (argc != 4) return 2;
     snprintf(root, sizeof root, "%s", argv[2]);
     FILE *list = fopen(argv[3], "r");
@@ -119,10 +146,22 @@ int main(int argc, char **argv) {
         names[count++] = strdup(line);
     }
     if (list) fclose(list);
-    char why[512];
+    char beside[64];   /* (the index beside image.bin: either separator, the last one; a path that does not fit refused) */
+    if (!hos_romfs_index_beside("C:\\Games\\Oot/x\\image.bin", beside, sizeof beside) || strcmp(beside, "C:\\Games\\Oot/x\\longshot_romfs.idx") ||
+        !hos_romfs_index_beside("/g/image.bin", beside, sizeof beside) || strcmp(beside, "/g/longshot_romfs.idx") ||
+        !hos_romfs_index_beside("image.bin", beside, sizeof beside) || strcmp(beside, "longshot_romfs.idx") ||
+        hos_romfs_index_beside("/a/very/long/path/that/does/not/fit/in/sixty-four/bytes/image.bin", beside, sizeof beside))
+        failed("the index beside the image", beside);
+    hos_romfs_dir = "/no/such/romfs";   /* (the game's, beside image.bin: no folder there) */
+    if (hos_romfs_ready()) failed("ready", "no index and no folder");
     hos_romfs_index = hos_romfs_index_open(argv[1], why, sizeof why);
     if (!hos_romfs_index) { fprintf(stderr, "open: %s\n", why); return 1; }
-    hos_romfs_dir = "/no/such/romfs";   /* (the game's, beside image.bin: no folder there) */
+    /* a zstd-stored file's first bytes, from its frame's start; then opened twice: decoded once, kept between */
+    unsigned char head[8];
+    uint64_t big = 0;
+    if (hos_romfs_head("big.bin", head, sizeof head, &big) != 8 || whole_decodes) failed("a head without a whole decode", "big.bin");
+    for (int i = 0; i < 2; i++) hos_romfs_file_close(hos_romfs_open("big.bin"));
+    if (whole_decodes != 1) failed("a closed copy kept", "big.bin");
     pass("index");
     const char *folders[] = {"", "Pack", "Model", "System/Resource"};
     char *from_index[4];

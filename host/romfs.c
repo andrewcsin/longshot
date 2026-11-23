@@ -18,6 +18,9 @@ extern const char *hos_romfs_dir;        /* nn_fs.c: the romfs folder (set by ho
 extern HosRomfsIndex *hos_romfs_index;   /* nn_fs.c: the .nup's index, when the game reads it (set by hos_main.c) */
 /* one zstd frame (src, n) decoded into dst (cap bytes): the bytes it holds, or (size_t)-1 (zs.c: the host's libzstd) */
 size_t hos_zs_frame(void *dst, size_t cap, const void *src, size_t n);
+/* the first cap bytes a frame holds, from its start (src, n: enough of it for them): how many, or (size_t)-1 (zs.c) */
+size_t hos_zs_frame_head(void *dst, size_t cap, const void *src, size_t n);
+void hos_log(const char *fmt, ...);   /* (hos_thread.c) */
 
 #define CAP 1024
 #ifdef _WIN32
@@ -26,13 +29,17 @@ size_t hos_zs_frame(void *dst, size_t cap, const void *src, size_t n);
 #define SEP '/'
 #endif
 
-/* A zstd-stored file of the .nup, decoded: shared by every open of it, freed with its last close */
+/* A zstd-stored file of the .nup, decoded: shared by every open of it, and kept a while after its last close (the game
+   opens some files again and again), the closed ones under KEEP_CLOSED bytes, the least recently used let go first */
 typedef struct Decoded {
     struct Decoded *next;
     uint64_t offset;   /* (its frame's, in the .nup: the key) */
     uint8_t *data;
+    uint64_t size, used;   /* (used: when it was last closed) */
     int opens;
 } Decoded;
+#define KEEP_CLOSED (256ull << 20)
+static uint64_t closed_bytes, held_bytes, held_most, said_most, closes;
 
 struct HosRomfsFile {
     RomfsFile os;       /* (a file of the folder) */
@@ -56,37 +63,80 @@ static pthread_mutex_t decoded_lock = PTHREAD_MUTEX_INITIALIZER;
 
 /* e's file decoded, or the copy another open made; NULL when it cannot be read or decoded. Decoded outside the lock:
    two first opens at once may both decode, and the first to finish is kept */
+/* (under the lock) the copy of the frame at offset, opened once more; NULL when none */
+static Decoded *reopen(uint64_t offset) {
+    for (Decoded *d = decoded; d; d = d->next)
+        if (d->offset == offset) {
+            if (!d->opens++) closed_bytes -= d->size;
+            return d;
+        }
+    return NULL;
+}
+
 static Decoded *decode(const HosRomfsEntry *e) {
     LOCK();
-    for (Decoded *d = decoded; d; d = d->next)
-        if (d->offset == e->offset) { d->opens++; UNLOCK(); return d; }
+    Decoded *had = reopen(e->offset);
     UNLOCK();
+    if (had) return had;
     uint8_t *frame = (uint8_t *)malloc(e->stored ? (size_t)e->stored : 1), *data = (uint8_t *)malloc((size_t)e->size + 1);
     const int ok = frame && data && hos_romfs_index_read_stored(hos_romfs_index, e, frame) &&
                    hos_zs_frame(data, (size_t)e->size, frame, (size_t)e->stored) == (size_t)e->size;
     free(frame);
     Decoded *mine = ok ? (Decoded *)malloc(sizeof *mine) : NULL;
     if (!mine) { free(data); return NULL; }
-    *mine = (Decoded){NULL, e->offset, data, 1};
+    *mine = (Decoded){NULL, e->offset, data, e->size, 0, 1};
     LOCK();
-    for (Decoded *d = decoded; d; d = d->next)
-        if (d->offset == e->offset) { d->opens++; UNLOCK(); free(data); free(mine); return d; }
+    if ((had = reopen(e->offset))) {
+        UNLOCK();
+        free(data), free(mine);
+        return had;
+    }
     mine->next = decoded, decoded = mine;
+    held_bytes += e->size;
+    const uint64_t most = held_bytes > held_most ? (held_most = held_bytes) : 0;
+    const int say = most >= said_most + (64ull << 20);
+    if (say) said_most = most;
     UNLOCK();
+    if (say) hos_log("romfs: %llu MB of the .nup's zstd-stored files decoded in memory, the most so far", (unsigned long long)(most >> 20));
     return mine;
 }
 
 static void release(Decoded *d) {
+    Decoded *gone = NULL;   /* (let go of: freed outside the lock) */
     LOCK();
-    if (--d->opens) { UNLOCK(); return; }
-    for (Decoded **p = &decoded; *p; p = &(*p)->next)
-        if (*p == d) { *p = d->next; break; }
+    if (!--d->opens) {
+        d->used = ++closes;
+        closed_bytes += d->size;
+        while (closed_bytes > KEEP_CLOSED) {
+            Decoded **oldest = NULL;
+            for (Decoded **p = &decoded; *p; p = &(*p)->next)
+                if (!(*p)->opens && (!oldest || (*p)->used < (*oldest)->used)) oldest = p;
+            Decoded *o = *oldest;
+            *oldest = o->next;
+            closed_bytes -= o->size, held_bytes -= o->size;
+            o->next = gone, gone = o;
+        }
+    }
     UNLOCK();
-    free(d->data);
-    free(d);
+    while (gone) {
+        Decoded *next = gone->next;
+        free(gone->data), free(gone);
+        gone = next;
+    }
 }
 
-int hos_romfs_ready(void) { return hos_romfs_index || hos_romfs_dir; }
+/* (a folder of the system's: 1) */
+static int os_stat(const char *path, uint64_t *size);
+
+int hos_romfs_index_beside(const char *image, char *out, size_t cap) {
+    const char *slash = NULL;
+    for (const char *p = image; *p; p++)
+        if (*p == '/' || *p == '\\') slash = p;
+    const int w = snprintf(out, cap, "%.*slongshot_romfs.idx", slash ? (int)(slash - image + 1) : 0, image);
+    return w > 0 && (size_t)w < cap;
+}
+
+int hos_romfs_ready(void) { return hos_romfs_index || (hos_romfs_dir && os_stat(hos_romfs_dir, NULL) == 2); }
 
 /* the folder's path for rel: the folder, then each part of rel after the system's separator; 0 when too long */
 static int folder_path(const char *rel, char *out, size_t cap) {
@@ -204,7 +254,7 @@ int hos_romfs_case(const char *rel, char *out, size_t cap) {
         memcpy(spelled + sn, h.found, fn + 1);
         p = end;
     }
-    if (os_stat(dir, NULL) != 1 || strlen(spelled) >= cap) return 0;
+    if (!os_stat(dir, NULL) || strlen(spelled) >= cap) return 0;
     snprintf(out, cap, "%s", spelled);
     return 1;
 }
@@ -264,6 +314,27 @@ uint8_t *hos_romfs_read(const char *rel, size_t *n, size_t limit) {
 }
 
 int64_t hos_romfs_head(const char *rel, void *buf, size_t n, uint64_t *size) {
+    HosRomfsEntry e;
+    if (hos_romfs_index && hos_romfs_index_find(hos_romfs_index, rel, &e) == 1 && e.zstd) {
+        /* (a zstd-stored file: its first bytes from its frame's first blocks, not the whole file decoded; a copy that
+           is open or kept serves them as it is) */
+        if (size) *size = e.size;
+        LOCK();
+        Decoded *had = reopen(e.offset);
+        UNLOCK();
+        if (had) {
+            const size_t k = n < had->size ? n : (size_t)had->size;
+            memcpy(buf, had->data, k);
+            release(had);
+            return (int64_t)k;
+        }
+        if (n > e.size) n = (size_t)e.size;
+        uint8_t *frame = (uint8_t *)malloc(256u << 10);
+        const int64_t got = frame ? hos_romfs_index_read_frame(hos_romfs_index, &e, 0, frame, 256u << 10) : -1;
+        const size_t k = got > 0 ? hos_zs_frame_head(buf, n, frame, (size_t)got) : (size_t)-1;
+        free(frame);
+        if (k != (size_t)-1) return (int64_t)k;
+    }
     HosRomfsFile *f = hos_romfs_open(rel);
     if (!f) return -1;
     if (size) *size = f->size;

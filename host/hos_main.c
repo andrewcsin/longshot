@@ -9,6 +9,7 @@
    Environment: HOS_TRACE=1 (log HLE calls), HOS_MEMORY_MB (memory the game is told it has),
                 HOS_NVN_CONTINUE=1 (go on past nvnBootstrapLoader). */
 #include "hos.h"
+#include "romfs.h"
 #include "romfs_index.h"
 #ifdef TRACY_ENABLE
 #include "hos_tracy.h"
@@ -2252,10 +2253,9 @@ static int game_main(int argc, char **argv) {
     }
     {   /* (longshot) The RomFS read in place from the player's .nup (romfs_index.h): the game folder has the index the
            builder wrote beside image.bin, and no romfs folder. A .nup moved or replaced is said here, before the game starts */
-        static char index_path[MAX_PATH];
-        const char *slash = strrchr(image, SEP);
-        if (slash) snprintf(index_path, sizeof index_path, "%.*s" SEP_S "longshot_romfs.idx", (int)(slash - image), image);
-        else snprintf(index_path, sizeof index_path, "longshot_romfs.idx");
+        static char index_path[2048];
+        if (!hos_romfs_index_beside(image, index_path, sizeof index_path))
+            hos_fatal(NULL, "romfs_index_bad: the game folder's path is too long (%s)", image);
         if (hos_romfs_dir && GetFileAttributesA(hos_romfs_dir) == INVALID_FILE_ATTRIBUTES &&
             GetFileAttributesA(index_path) != INVALID_FILE_ATTRIBUTES) {
             extern HosRomfsIndex *hos_romfs_index;   /* nn_fs.c */

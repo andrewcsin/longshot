@@ -3,11 +3,12 @@
    26 GB: each file is read from the .nup at its offset, as it is, or (a file the .nup keeps as a zstd frame) its frame
    read whole and decoded by the caller (romfs.c, when the file is opened).
 
-   The index is read whole at open and never changes after: every lookup is a binary search over it, and every read a
-   positional read (pread, ReadFile with an offset) on the .nup's one handle, so any number of threads read at once
-   with no lock. Paths are the RomFS's, '/' or '\' between their parts (runs of them one), case as the game spells them.
+   The index is read whole at open, checked (every entry within the .nup, the names in order) and never changes after:
+   every lookup is a binary search over it, and every read a positional read on the .nup's one handle (pread; on
+   Windows an overlapped ReadFile that waits for its own), so any number of threads read at once with no lock. Paths
+   are the RomFS's, '/' or '\' between their parts (runs of them one), case as the game spells them.
 
-   Plain C with no host dependency, so tests/romfs_index_test.c builds it alone. */
+   Plain C with no host dependency, so tests/romfs_test.c builds it alone. */
 #ifndef HOS_ROMFS_INDEX_H
 #define HOS_ROMFS_INDEX_H
 #include <stddef.h>
@@ -39,13 +40,16 @@ int64_t hos_romfs_index_read(const HosRomfsIndex *ix, const HosRomfsEntry *e, ui
 
 /* a file's data as the .nup stores it: e->stored bytes into buf; 1 when read whole */
 int hos_romfs_index_read_stored(const HosRomfsIndex *ix, const HosRomfsEntry *e, void *buf);
+/* up to n bytes of it from off (the start of a zstd file's frame, for its first bytes): how many, -1 on a read error */
+int64_t hos_romfs_index_read_frame(const HosRomfsIndex *ix, const HosRomfsEntry *e, uint64_t off, void *buf, uint64_t n);
 
 /* the entries of folder rel ("" the root): fn(arg, name, is_dir, size) for each, files and folders, each once; the
    count, or -1 when rel is no folder */
 int hos_romfs_index_list(const HosRomfsIndex *ix, const char *rel, void (*fn)(void *arg, const char *name, int is_dir, uint64_t size),
                          void *arg);
 
-/* rel found in any case (ASCII letters folded, as Windows folds file names): its spelling in the index into out; 0 none */
+/* rel, a file or a folder, found in any case (ASCII letters folded, as Windows folds file names), its very spelling first:
+   its spelling in the index into out; 0 none */
 int hos_romfs_index_case(const HosRomfsIndex *ix, const char *rel, char *out, size_t cap);
 
 /* the .nup's path (UTF-8), the files */

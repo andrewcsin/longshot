@@ -109,6 +109,19 @@ size_t hos_zs_frame(void *dst, size_t cap, const void *src, size_t n) {
     return ZSTD_isError(got) ? (size_t)-1 : got;
 }
 
+/* (longshot) romfs.c: the first cap bytes a zstd-stored file of the .nup holds, from its frame's start (n bytes of it):
+   only the blocks they are in are decoded */
+size_t hos_zs_frame_head(void *dst, size_t cap, const void *src, size_t n) {
+    ZSTD_DCtx *ctx = ZSTD_createDCtx();
+    if (!ctx) return (size_t)-1;
+    ZSTD_inBuffer ib = {src, n, 0};
+    ZSTD_outBuffer ob = {dst, cap, 0};
+    size_t r = 1;
+    while (ob.pos < cap && r && ib.pos < ib.size && !ZSTD_isError(r = ZSTD_decompressStream(ctx, &ob, &ib))) {}
+    ZSTD_freeDCtx(ctx);
+    return ZSTD_isError(r) || (ob.pos < cap && r) ? (size_t)-1 : ob.pos;
+}
+
 /* (longshot) the same for a file of the game's RomFS (romfs.h): rel its path there */
 uint8_t *hos_zs_read_romfs(const char *rel, size_t *n, size_t limit) {
     size_t zn = 0;

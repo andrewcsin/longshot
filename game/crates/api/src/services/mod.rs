@@ -1,9 +1,410 @@
-//! The services: one module per namespace of the schema, each implementing its generated `<Namespace>Api` trait,
-//! and the set of them, [`Services`], which implements `bindings::ApiServices`.
+//! The services, and the set of them, [`Services`]: one value owned by the runtime on the main thread, holding every
+//! service typed (no global tables), and what each mod that runs is ([`Services::mod_starting`],
+//! [`Services::mod_stopped`]). The generated `<Namespace>Api` traits and `bindings::ApiServices` are wired over these
+//! typed methods by a later pass, as thin calls.
+//!
+//! [`ModApi`] is what a native mod's [`ModCx`] lends: its id, its grants, its journal, and typed accessors to the
+//! services, each checked against the permissions its manifest declares exactly as the script bindings check them.
+
+use std::collections::BTreeMap;
+use std::path::PathBuf;
+use std::sync::Arc;
+
+use game_sites::MainThread;
+
+use crate::call::ModId;
+use crate::claims::Claims;
+use crate::disk::Disk;
+use crate::error::{ApiError, ApiResult};
+use crate::journal::{Journal, Live, LiveKey, Write};
+use crate::manifest::ModManifest;
+use crate::mods::ModCx;
+use crate::perms::{Grants, Perms};
+use crate::settings::options::{MemOptions, OptionsFile};
+use crate::settings::{Publish, Published, SettingValue, Settings};
+use crate::storage::{Scope, Storage, StorageConfig};
+use crate::value::Value;
+
+/// What the services are made with.
+pub struct ServicesConfig {
+    /// The files.
+    pub disk: Arc<dyn Disk>,
+    /// `<user>/modstore`.
+    pub storage_root: PathBuf,
+    /// `HOS_MODS_LIST`'s path (the storage profile's), when the launcher names one.
+    pub mods_list: Option<String>,
+    /// The save folder's last part, `None` before the game mounted its saves.
+    pub save_user: Box<dyn Fn() -> Option<String> + Send + Sync>,
+    /// `longshot_options.ini`'s lines.
+    pub options: Arc<dyn OptionsFile>,
+    /// A system mod's setting set by a switch this run (the build's table's `settingSwitches`).
+    pub setting_switch: Box<dyn Fn(&str, &str) -> Option<String> + Send>,
+}
+
+/// An event a service has for the mods, at its point of the phase: its schema path, the one mod it is for (`None`:
+/// every mod subscribed), its payload.
+#[derive(Debug, Clone, PartialEq)]
+pub struct Outgoing {
+    /// The event's path (`"settings.changed"`).
+    pub path: &'static str,
+    /// The mod it is for.
+    pub to: Option<ModId>,
+    /// Its payload.
+    pub payload: Value,
+}
+
+/// An event's number in the generated table (`bindings::EVENTS`), by its path.
+#[must_use]
+pub fn event_number(path: &str) -> Option<u16> {
+    crate::bindings::EVENTS.iter().position(|e| e.path == path).and_then(|i| u16::try_from(i).ok())
+}
 
 /// Every service, with its per-mod state. Owned by the runtime, on the main thread.
-#[derive(Default)]
-pub struct Services {}
+pub struct Services {
+    /// The undo journal.
+    pub journal: Journal,
+    /// Permissions and the prompt.
+    pub perms: Perms,
+    /// Claims.
+    pub claims: Claims,
+    /// The mods' stores.
+    pub storage: Storage,
+    /// Settings.
+    pub settings: Settings,
+    manifests: BTreeMap<ModId, Arc<ModManifest>>,
+    running: BTreeMap<ModId, bool>,
+}
 
-/// The API as one mod sees it: the services, the mod's grants and its journal. A native mod's `ModCx` lends it.
-pub struct ModApi {}
+impl Services {
+    /// The services, over these places.
+    #[must_use]
+    pub fn new(cfg: ServicesConfig) -> Self {
+        let storage = Storage::new(StorageConfig {
+            disk: Arc::clone(&cfg.disk),
+            root: cfg.storage_root,
+            mods_list: cfg.mods_list,
+            save_user: cfg.save_user,
+        });
+        Services {
+            journal: Journal::new(),
+            perms: Perms::new(),
+            claims: Claims::new(),
+            storage,
+            settings: Settings::new(cfg.options, cfg.setting_switch),
+            manifests: BTreeMap::new(),
+            running: BTreeMap::new(),
+        }
+    }
+
+    /// Services for a test: the stores under `/u/modstore` of `disk`, an options file in memory.
+    #[must_use]
+    pub fn for_tests(disk: Arc<dyn Disk>) -> Self {
+        Self::new(ServicesConfig {
+            disk,
+            storage_root: "/u/modstore".into(),
+            mods_list: None,
+            save_user: Box::new(|| None),
+            options: Arc::new(MemOptions::default()),
+            setting_switch: Box::new(|_, _| None),
+        })
+    }
+
+    /// A mod's manifest, as the loader chose it (the services read its settings, save flags and permissions).
+    pub fn set_manifest(&mut self, id: &ModId, m: Option<Arc<ModManifest>>) {
+        match m {
+            Some(m) => {
+                self.manifests.insert(id.clone(), m);
+            }
+            None => {
+                self.manifests.remove(id);
+            }
+        }
+    }
+
+    /// A mod's manifest.
+    #[must_use]
+    pub fn manifest(&self, id: &str) -> Option<Arc<ModManifest>> {
+        self.manifests.get(&ModId::new(id)).cloned()
+    }
+
+    /// The mods that run now, with their manifests.
+    #[must_use]
+    pub fn running(&self) -> Vec<(String, Arc<ModManifest>)> {
+        self.running.keys().filter_map(|id| self.manifests.get(id).map(|m| (id.to_string(), Arc::clone(m)))).collect()
+    }
+
+    /// A mod starts with these grants: its storage opened (granted `storage`), its settings' store, a system mod's
+    /// settings that were the engine's taken once.
+    pub fn mod_starting(&mut self, main: &MainThread, id: &ModId, m: &Arc<ModManifest>, grants: &Grants, system: bool) {
+        self.manifests.insert(id.clone(), Arc::clone(m));
+        self.perms.started(id.as_str(), grants.clone());
+        if grants.has("storage") {
+            self.storage.attach(main, id.as_str(), m.version);
+        }
+        self.settings.attach(main, &mut self.storage, id.as_str(), m);
+        if system {
+            self.settings.migrate(&mut self.storage, id.as_str(), m);
+        }
+        self.running.insert(id.clone(), system);
+    }
+
+    /// A mod stopped (its faults, a switch, its start failed): every live effect it made undone, newest first, its
+    /// claims free, its grants and requests gone. Its writes to the saved state wait for the player's undo (the Mods
+    /// tab), as the journal keeps them.
+    pub fn mod_stopped(&mut self, main: &MainThread, id: &ModId) {
+        for live in self.journal.take_live(id) {
+            (live.undo)(self, main);
+        }
+        self.claims.gone(id.as_str());
+        self.perms.gone(id.as_str());
+        self.running.remove(id);
+    }
+
+    /// At the acquire phase, before the mods' frame event: the save's moments (the journal follows them), and the
+    /// stores' writes handed over. `on_title`: the game's state says the title screen (`None`: it cannot tell).
+    pub fn frame(&mut self, main: &MainThread, now_ns: i64, on_title: Option<bool>) {
+        self.storage.frame(main, now_ns, on_title, &mut self.journal);
+    }
+
+    /// `storage.save.loaded` (order 1, after `frame`, before `update`), when the save's data changed.
+    pub fn loaded_events(&mut self, main: &MainThread) -> Vec<Outgoing> {
+        self.storage
+            .take_loaded(main)
+            .map(|slot| Outgoing {
+                path: "storage.save.loaded",
+                to: None,
+                payload: Value::Record(vec![("slot".into(), slot.map_or(Value::Null, |s| Value::Int(i64::from(s))))]),
+            })
+            .into_iter()
+            .collect()
+    }
+
+    /// `settings.changed` (order 12) then `permissions.changed` (order 13), after `update`.
+    pub fn changed_events(&mut self, main: &MainThread) -> Vec<Outgoing> {
+        let running = self.running();
+        let mut out: Vec<Outgoing> = self
+            .settings
+            .fire(main, &mut self.storage, &running)
+            .into_iter()
+            .map(|(id, payload)| Outgoing { path: "settings.changed", to: Some(ModId::new(id)), payload })
+            .collect();
+        out.extend(
+            self.perms
+                .fire(main)
+                .into_iter()
+                .map(|(id, payload)| Outgoing { path: "permissions.changed", to: Some(ModId::new(id)), payload }),
+        );
+        out
+    }
+
+    /// The Mods tab's value of a setting of a mod's page, made on the main thread: `false` when it is not one of its
+    /// values or not editable now (a save's only while a playthrough is open and its mod runs).
+    pub fn menu_setting(&mut self, _main: &MainThread, id: &str, key: &str, json: Option<&str>) -> bool {
+        let Some(m) = self.manifest(id) else { return false };
+        let save = m.setting(key).is_some_and(|(_, s)| s.scope == Scope::Save);
+        let editable = !save || (self.running.contains_key(&ModId::new(id)) && self.storage.save_open());
+        self.settings.player_set(&mut self.storage, id, &m, key, json, editable)
+    }
+
+    /// What a native mod is given each time it is called.
+    pub fn cx<'a>(&'a mut self, main: &'a MainThread, id: &'a ModId, grants: Grants) -> ModCx<'a> {
+        ModCx { main, id, api: ModApi { services: self, main, id, grants } }
+    }
+}
+
+/// The API as one native mod sees it: its id, its grants, its journal, and the services, each checked against its
+/// declared permissions.
+pub struct ModApi<'a> {
+    services: &'a mut Services,
+    main: &'a MainThread,
+    id: &'a ModId,
+    grants: Grants,
+}
+
+impl ModApi<'_> {
+    /// The mod's id.
+    #[must_use]
+    pub fn id(&self) -> &ModId {
+        self.id
+    }
+
+    /// What it was granted (every permission its manifest lists, for a system mod).
+    #[must_use]
+    pub fn grants(&self) -> &Grants {
+        &self.grants
+    }
+
+    /// `PermissionError` unless it holds `permission`.
+    pub fn require(&self, permission: &str) -> ApiResult<()> {
+        if self.grants.has(permission) { Ok(()) } else { Err(ApiError::permission(permission)) }
+    }
+
+    /// Whether it holds `permission` now.
+    #[must_use]
+    pub fn has_permission(&self, permission: &str) -> bool {
+        self.grants.has(permission)
+    }
+
+    /// Its settings (no permission: they are its own).
+    pub fn settings(&mut self) -> ModSettings<'_> {
+        ModSettings { services: self.services, main: self.main, id: self.id }
+    }
+
+    /// Its own data in a scope (`storage`).
+    pub fn storage(&mut self, scope: Scope) -> ApiResult<ModStorage<'_>> {
+        self.require("storage")?;
+        Ok(ModStorage { storage: &mut self.services.storage, main: self.main, id: self.id, scope })
+    }
+
+    /// The claims it takes and gives back.
+    pub fn claims(&mut self) -> ModClaims<'_> {
+        ModClaims { claims: &mut self.services.claims, main: self.main, id: self.id }
+    }
+
+    /// Its entries in the undo journal: what a service records of its effects, so turning it off undoes them.
+    pub fn journal(&mut self) -> ModJournal<'_> {
+        ModJournal { journal: &mut self.services.journal, main: self.main, id: self.id }
+    }
+
+    /// The services whole, for a service module of this crate that adds its own accessor.
+    #[allow(dead_code)]
+    pub(crate) fn services(&mut self) -> &mut Services {
+        self.services
+    }
+}
+
+/// A native mod's settings.
+pub struct ModSettings<'a> {
+    services: &'a mut Services,
+    main: &'a MainThread,
+    id: &'a ModId,
+}
+
+impl ModSettings<'_> {
+    /// A setting's value now.
+    pub fn get(&self, key: &str) -> ApiResult<SettingValue> {
+        self.services.settings.native_get(self.main, &self.services.storage, self.id.as_str(), key)
+    }
+
+    /// A toggle's value now (any other's as a switch: not 0).
+    pub fn get_bool(&self, key: &str) -> ApiResult<bool> {
+        self.get(key).map(|v| bool::of_value(&v))
+    }
+
+    /// A setting changed by the mod itself (told back through `setting_changed` at its next frame).
+    pub fn set(&mut self, key: &str, value: &SettingValue) -> ApiResult<()> {
+        let s = &mut *self.services;
+        s.settings.native_set(self.main, &mut s.storage, self.id.as_str(), key, value)
+    }
+
+    /// A setting published for its site handlers on game threads.
+    pub fn published<T: Publish + Send + Sync + 'static>(&mut self, key: &str) -> ApiResult<Arc<Published<T>>> {
+        let s = &mut *self.services;
+        s.settings.published(&s.storage, self.id.as_str(), key)
+    }
+}
+
+/// A native mod's data in one scope.
+pub struct ModStorage<'a> {
+    storage: &'a mut Storage,
+    main: &'a MainThread,
+    id: &'a ModId,
+    scope: Scope,
+}
+
+impl ModStorage<'_> {
+    /// A key's value's JSON text.
+    pub fn get(&self, key: &str) -> ApiResult<Option<Arc<str>>> {
+        self.storage.get(self.main, self.id.as_str(), self.scope, key)
+    }
+
+    /// A key's value set (checked JSON text, at most a value's bytes and depth; `null` takes it out).
+    pub fn set(&mut self, key: &str, json: &str) -> ApiResult<()> {
+        let v = crate::value::Json::parse(json)?;
+        self.storage.set(self.main, self.id.as_str(), self.scope, key, v.as_str())
+    }
+
+    /// The scope's keys.
+    pub fn keys(&self) -> ApiResult<Vec<String>> {
+        self.storage.keys(self.main, self.id.as_str(), self.scope)
+    }
+}
+
+/// A native mod's claims.
+pub struct ModClaims<'a> {
+    claims: &'a mut Claims,
+    main: &'a MainThread,
+    id: &'a ModId,
+}
+
+impl ModClaims<'_> {
+    /// A claim taken (`ClaimError` naming its holder).
+    pub fn take(&mut self, claim: &str) -> ApiResult<()> {
+        self.claims.take(self.main, self.id.as_str(), claim)
+    }
+
+    /// A claim given back once.
+    pub fn release(&mut self, claim: &str) {
+        self.claims.release(self.main, self.id.as_str(), claim);
+    }
+}
+
+/// A native mod's entries in the undo journal.
+pub struct ModJournal<'a> {
+    journal: &'a mut Journal,
+    main: &'a MainThread,
+    id: &'a ModId,
+}
+
+impl ModJournal<'_> {
+    /// A write to the game's saved state, as it was made.
+    pub fn write(&mut self, w: Write) {
+        self.journal.write(self.main, self.id, w);
+    }
+
+    /// A live effect set up: its key, for [`ModJournal::done`].
+    pub fn live(&mut self, live: Live) -> LiveKey {
+        self.journal.live(self.main, self.id, live)
+    }
+
+    /// The mod took a live effect down itself: its undo handed back.
+    pub fn done(&mut self, key: LiveKey) -> Option<Live> {
+        self.journal.live_done(key)
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::disk::MemDisk;
+    use crate::manifest::{Reader, parse};
+    use std::sync::atomic::{AtomicBool, Ordering};
+
+    #[test]
+    fn a_stopped_mods_live_effects_are_undone_and_its_claims_freed() {
+        host_sys::fake::reset();
+        let main = MainThread::for_tests();
+        let mut s = Services::for_tests(Arc::new(MemDisk::new()));
+        let id = ModId::new("system/x");
+        let m = Arc::new(
+            parse(b"{\"id\":\"system/x\",\"name\":\"X\",\"version\":\"1.0.0\",\"permissions\":[\"storage\"]}", Reader::System)
+                .unwrap(),
+        );
+        let grants = Grants::from_names(["storage"]);
+        s.mod_starting(&main, &id, &m, &grants, true);
+        let undone = Arc::new(AtomicBool::new(false));
+        {
+            let mut cx = s.cx(&main, &id, grants.clone());
+            let u = Arc::clone(&undone);
+            cx.api.journal().live(Live { what: "a rule".into(), undo: Box::new(move |_, _| u.store(true, Ordering::Relaxed)) });
+            cx.api.claims().take("camera").unwrap();
+            cx.api.storage(Scope::Global).unwrap().set("k", "{\"a\":1}").unwrap();
+            assert_eq!(cx.api.storage(Scope::Global).unwrap().get("k").unwrap().as_deref(), Some("{\"a\":1}"));
+        }
+        s.mod_stopped(&main, &id);
+        assert!(undone.load(Ordering::Relaxed));
+        assert_eq!(s.claims.holder("camera"), None);
+        let mut cx = s.cx(&main, &id, Grants::default());
+        assert_eq!(cx.api.storage(Scope::Global).err().map(|e| e.class), Some(crate::error::ErrorClass::Permission));
+    }
+}

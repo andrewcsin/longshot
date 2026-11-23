@@ -63,7 +63,29 @@ pub struct ModCx<'a> {
     /// Its id.
     pub id: &'a ModId,
     /// The API, as this mod sees it (its grants, its journal).
-    pub api: &'a mut crate::services::ModApi,
+    pub api: crate::services::ModApi<'a>,
+}
+
+impl ModCx<'_> {
+    /// Its settings.
+    pub fn settings(&mut self) -> crate::services::ModSettings<'_> {
+        self.api.settings()
+    }
+
+    /// Its own data in a scope (`storage`).
+    pub fn storage(&mut self, scope: crate::storage::Scope) -> crate::error::ApiResult<crate::services::ModStorage<'_>> {
+        self.api.storage(scope)
+    }
+
+    /// The claims it takes and gives back.
+    pub fn claims(&mut self) -> crate::services::ModClaims<'_> {
+        self.api.claims()
+    }
+
+    /// Its entries in the undo journal.
+    pub fn journal(&mut self) -> crate::services::ModJournal<'_> {
+        self.api.journal()
+    }
 }
 
 /// A system mod written in Rust.

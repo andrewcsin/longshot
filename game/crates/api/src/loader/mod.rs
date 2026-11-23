@@ -1069,6 +1069,12 @@ impl Loader {
                 continue;
             }
             let id = self.rows[i].id.clone();
+            if let RowKind::NativeSystem(k) = self.rows[i].kind {
+                // (a native mod's settings: the game's own, its rows the menu's)
+                let m = (self.natives[k].ctor)();
+                let ver = Version::parse(&m.manifest().version, false).unwrap_or_default();
+                services.settings.declare_native(&id, ver, &m.manifest().settings);
+            }
             let entry = self.list.entry(&id).cloned();
             let mut granted = trust::granted(
                 entry.as_ref().and_then(|e| e.raw("granted")),
@@ -1358,6 +1364,13 @@ impl Loader {
         if std::mem::take(&mut self.switch_dirty) {
             self.switch_frame(main, services, scripts);
             self.tab_dirty = true;
+        }
+        // (the services' events at their points: the save's data, then the settings' and the permissions' changes)
+        let events = services.loaded_events(main).into_iter().chain(services.changed_events(main)).collect::<Vec<_>>();
+        for ev in events {
+            if let Some(n) = crate::services::event_number(ev.path) {
+                scripts.fire(main, services, n, &ev.payload, ev.to.as_ref());
+            }
         }
         for (id, why) in scripts.reap(main) {
             self.gone(main, services, &id, &why);

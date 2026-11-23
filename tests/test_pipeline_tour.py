@@ -409,7 +409,7 @@ def cli(tour, a):
 
 
 def list_tools(tour, states, rec):
-    """The counts and the merge, through nx2/pipeline_states.py (whatever its format); the options file; the report; --publish"""
+    """The counts and the merge, through scripts/pipeline_states.py (whatever its format); the options file; the report; --publish"""
     head = states.MAGIC + struct.pack("<I", states.SIZE)
     with tempfile.TemporaryDirectory() as d:
         one, two, out = (os.path.join(d, n) for n in ("one.bin", "two.bin", "out.bin"))
@@ -455,7 +455,7 @@ def list_tools(tour, states, rec):
             fail("the report does not say where the renderer's counters went: %s" % report)
         if "settle: on after 60 frames with no new pipeline, 600 at most" not in report:
             fail("the report does not say the settle's frames: %s" % report)
-    # --publish: the tour's source written by nx2/pipeline_states.py tour, its note from what the runs' bridges said
+    # --publish: the tour's source written by scripts/pipeline_states.py tour, its note from what the runs' bridges said
     with tempfile.TemporaryDirectory() as d:
         part = os.path.join(d, "run-child")
         os.makedirs(part)

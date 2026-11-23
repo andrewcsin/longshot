@@ -1,7 +1,7 @@
 """The performance statistics (docs/dev/reference/profiling.md, Performance statistics): the game's summary (gpu/vk/perf_report.h, compiled with
 tests/test_perf_report.cpp: buckets, hitches, pacing, the JSON, a frame's cost), the wiring (on only with the tick, a
 frame added at each present, the events where they happen), what the relay does with what the game sends, and the
-launcher's side (nx2/perf_report.py):
+launcher's side (scripts/perf_report.py):
 
   - the sizes: each biggest-case summary the C++ test writes is re-encoded the way the sender does (Python's json.dumps)
     and is no bigger than its MAX_BODY, and the sender itself sends every one of them (none refused and deleted);
@@ -38,7 +38,7 @@ from pathlib import Path
 RUN_ALL_ARGS = ["--cxx", "{cxx}"]
 
 ROOT = Path(__file__).resolve().parents[1]
-sys.path.insert(0, str(ROOT / "nx2"))
+sys.path.insert(0, str(ROOT / "scripts"))
 import addresses  # noqa: E402
 import perf_report as pr  # noqa: E402
 
@@ -274,13 +274,13 @@ def launcher_side(tmp):
     p.wait(20)
     started = (f9 / "started.txt").read_text() if (f9 / "started.txt").exists() else ""
     check(started.endswith(" %s --send" % f9) and "perf_report.py" in started,
-          "start_sending runs nx2/perf_report.py <folder> --send in a process of its own")
+          "start_sending runs scripts/perf_report.py <folder> --send in a process of its own")
     check(pr.start_sending(str(game_folder(tmp, "nothing waits", summaries=0))) is None and
           pr.start_sending(str(game_folder(tmp, "off again", tick=False))) is None,
           "nothing started when nothing waits or the tick is off")
 
     f10 = game_folder(tmp, "ticked from the launcher", tick=False)
-    script = str(ROOT / "nx2" / "perf_report.py")
+    script = str(ROOT / "scripts" / "perf_report.py")
     on = subprocess.run([sys.executable, "-I", script, str(f10), "--tick", "on"], capture_output=True, text=True)
     check(on.returncode == 0 and pr.sending(str(f10)), "--tick on: the launcher's tick, send=1 (%s)" % on.stderr.strip())
     off = subprocess.run([sys.executable, "-I", script, str(f10), "--tick", "off"], capture_output=True, text=True)
@@ -294,8 +294,8 @@ def launcher_side(tmp):
     check(got["left"] == 3 and len(list((f7 / pr.PENDING).glob("*.json"))) == 3, "not reached: everything stays")
 
     check(pr.ENDPOINT.startswith("https://") and pr.ENDPOINT.endswith("/perf"), "the relay's address from addresses.ini")
-    check(not re.search(r"[\"']https?://", (ROOT / "nx2" / "perf_report.py").read_text(encoding="utf-8")),
-          "no address in nx2/perf_report.py's code")
+    check(not re.search(r"[\"']https?://", (ROOT / "scripts" / "perf_report.py").read_text(encoding="utf-8")),
+          "no address in scripts/perf_report.py's code")
     ini = Path(tmp, "addresses.ini")
     ini.write_bytes(b"\xef\xbb\xbf" + Path(addresses.ADDRESSES).read_bytes())
     check(addresses.address("perf_reports", str(ini)) == pr.ENDPOINT, "addresses.ini with a BOM")
@@ -349,7 +349,7 @@ def sender_switches(tmp):
         doc = (ROOT / "docs" / "dev" / "reference" / "profiling.md").read_text(encoding="utf-8")
         check("at most 5" in doc and "6 a minute" in doc and "burst of 6" in doc,
               "the docs name the same two numbers (5 a start, 6 a minute burst 6): they live together")
-        src_line = next(l for l in (ROOT / "nx2" / "perf_report.py").read_text(encoding="utf-8").splitlines() if l.startswith("MAX_SENDS ="))
+        src_line = next(l for l in (ROOT / "scripts" / "perf_report.py").read_text(encoding="utf-8").splitlines() if l.startswith("MAX_SENDS ="))
         check("6 a minute" in src_line and "burst of 6" in src_line,
               "the constant's own comment names the ingress pairing (%s)" % src_line.strip())
         with Env(LONGSHOT_PERF_MAX_SENDS="3"):
@@ -646,7 +646,7 @@ def sender_switches(tmp):
         f = game_folder(tmp, "no copies", summaries=2)
         (f / pr.SENT).mkdir()
         (f / pr.SENT / "1600000000-0.json").write_text("{}")
-        script = str(ROOT / "nx2" / "perf_report.py")
+        script = str(ROOT / "scripts" / "perf_report.py")
         off = subprocess.run([sys.executable, "-I", script, str(f), "--tick", "on", "--keep-sent", "off"],
                              capture_output=True, text=True)
         check(off.returncode == 0 and (f / pr.CHOICE).read_text() == "send=1\nkeep_sent=0\n"

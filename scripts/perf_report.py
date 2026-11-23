@@ -19,9 +19,9 @@ the game left in the game folder's perf_pending/.
     (only 400, 413, 415, 422) keeps the summary for the next start. The switches: docs/dev/reference/profiling.md,
     "Performance statistics".
 
-python -I nx2/perf_report.py <game folder>            what would be sent, sends nothing
-python -I nx2/perf_report.py <game folder> --send     sends it (what the launchers start: start_sending)
-python -I nx2/perf_report.py <game folder> --tick on|off [--keep-sent on|off]
+python -I scripts/perf_report.py <game folder>            what would be sent, sends nothing
+python -I scripts/perf_report.py <game folder> --send     sends it (what the launchers start: start_sending)
+python -I scripts/perf_report.py <game folder> --tick on|off [--keep-sent on|off]
                                                       the launcher's tick (set_sending): off deletes what waits
 """
 import email.utils

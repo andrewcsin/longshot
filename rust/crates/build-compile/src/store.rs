@@ -20,7 +20,7 @@
 //! The store's clean-up ([`Store::prune`]): an object not used for a while goes, the oldest first while the store is
 //! over its size. A build marks each object it uses (its time), so one in use is never the oldest.
 
-use build_core::{Error, IoContext, Result};
+use build_core::Result;
 use std::fs;
 use std::path::{Path, PathBuf};
 use std::time::{Duration, SystemTime};
@@ -44,45 +44,16 @@ pub struct Entry {
 /// forth, two branches) finds each; more are rarely of use.
 const KEEP_ENTRIES: usize = 8;
 
-/// A name beside `path` that only this process writes.
-/// A name beside `path` that only this call writes: the process's id and a count, as the compile's threads may place
-/// the same object or write the same manifest at once (two units of the same source and flags).
-fn beside(path: &Path) -> PathBuf {
-    static NEXT: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
-    let n = NEXT.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
-    let mut name = path.file_name().map(|n| n.to_os_string()).unwrap_or_default();
-    name.push(format!(".{}.{n}.tmp", std::process::id()));
-    path.with_file_name(name)
-}
-
-/// `bytes` written whole at `path`: beside it under a name of its own, then renamed in.
+/// `bytes` written whole at `path` (beside it under a name of this call's own, then renamed in: the compile's threads
+/// may write the same manifest at once).
 fn write_whole(path: &Path, bytes: &[u8]) -> Result<()> {
-    if let Some(dir) = path.parent() {
-        fs::create_dir_all(dir).at(dir)?;
-    }
-    let tmp = beside(path);
-    fs::write(&tmp, bytes).at(&tmp)?;
-    fs::rename(&tmp, path).map_err(|e| {
-        let _ = fs::remove_file(&tmp);
-        Error::io(path, e)
-    })
+    build_core::fsx::write_replace(path, bytes)
 }
 
 /// `from` placed at `to`: a hard link where it can be, else a copy, under a temporary name and renamed over whatever
 /// `to` was (the old file's other links keep their bytes).
 pub fn place(from: &Path, to: &Path) -> Result<()> {
-    if let Some(dir) = to.parent() {
-        fs::create_dir_all(dir).at(dir)?;
-    }
-    let tmp = beside(to);
-    let _ = fs::remove_file(&tmp);
-    if fs::hard_link(from, &tmp).is_err() {
-        fs::copy(from, &tmp).at(&tmp)?;
-    }
-    fs::rename(&tmp, to).map_err(|e| {
-        let _ = fs::remove_file(&tmp);
-        Error::io(to, e)
-    })
+    build_core::fsx::link_or_copy(from, to).map(|_| ())
 }
 
 /// The store's layout version: its folder under the store's root, so a later layout starts a store beside this one

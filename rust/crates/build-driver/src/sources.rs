@@ -215,7 +215,7 @@ fn place(members: &[&Member<'_>], key: &str, dir: &Path, links: &[(PathBuf, Path
         }
         fsx::remove_tree(dir)?;
     }
-    if let Err(e) = std::fs::rename(&part, dir) {
+    if let Err(e) = fsx::rename(&part, dir) {
         let _ = fsx::remove_tree(&part);
         if complete(dir).is_none() {
             return Err(Error::io(dir, e));

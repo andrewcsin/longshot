@@ -27,10 +27,10 @@ DLSS shares few pipelines with one at 360p. Players send theirs with the Insert 
 tab), or `longshot-build share <game folder>`, which zips it for the "Submit your pipelines" issue.
 
 Refresh the tour's list before each release, and after a change to the shader translation or to the state a pipeline is
-made from. When the record format changes (version 2 records, `HKSTATE2`, today), convert or re-record every source.
-
-<!-- TODO(main): `nx2/pipeline_states.py add` and `check` above, and its MAGIC2/SIZE2, were the old builder's; say where
-the contributor's add and the release check live now (nothing in rust/ adds a list). -->
+made from. When the record format changes (`MAGIC2` and `SIZE2` in `nx2/pipeline_states.py` for the current version 2
+records, `HKSTATE2`; `MAGIC` and `SIZE` are version 1's), convert or re-record every source, and change the build's
+merge (`pipelines.rs`) with it. `nx2/pipeline_states.py` is a developer tool, not part of the build: `add` and `check`
+above, and the pipeline tour, run it.
 
 ## The pipeline tour
 

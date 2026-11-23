@@ -30,8 +30,9 @@ The game reads its files from the `.nup` you built it from, where it was then. M
 (another copy of the game), it can't start.
 
 1. **Put the `.nup` back** where it was, on the same drive (plug the drive in, if it is an external one).
-2. **Or build again** from the `.nup` where it is now, into the same game folder. Little is rebuilt: mostly the index
-   of your game files is written again. <!-- TODO(callers): how the launcher offers this (its error for nup_moved). -->
+2. **Or build again** from the `.nup` where it is now: the launcher checks your `.nup` before **Play**, and when it is
+   gone it offers **Pick the .nup again**, then builds the same game folder from the one you pick. Little is rebuilt:
+   mostly the index of your game files is written again.
 
 ### "Your antivirus removed part of the build tools"
 

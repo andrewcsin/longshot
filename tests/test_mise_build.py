@@ -26,7 +26,7 @@ class MiseBuildTest(unittest.TestCase):
         build = t["build"]
         self.assertEqual(build["shell"], "bash -c")
         self.assertEqual(build["run"], "python3 -I scripts/dev.py packs run --")
-        self.assertIn("longshot-build", build["description"])
+        self.assertIn("longshot-builder", build["description"])
         self.assertIn("packs run -- compile", t["build-dev"]["run"])
         self.assertIn("never measured", t["build-dev"]["description"])
         self.assertEqual(t["dev"]["run"], 'python3 -I scripts/dev.py "$@"')

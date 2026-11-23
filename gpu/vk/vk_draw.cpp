@@ -2218,7 +2218,7 @@ uint64_t program_wm_sig(const Program& p) {
 // pipeline the game asks for is noted in longshot_pipelines.bin, by what built it; a release build, before the game starts,
 // makes every kept program ready and builds every noted pipeline on all the CPUs (the driver's own cache, longshot_vk_pipelines.bin,
 // makes that quick), so that nothing is built during play. RX_VK_PRECOMPILE=1: in any build; =0: off. A build with
-// RX_RELEASE=1 (rust/crates/build-compile) has it on. The notes are written in every build ----
+// RX_RELEASE=1 (builder/crates/build-compile) has it on. The notes are written in every build ----
 std::mutex note_mu;
 FILE* note_file = nullptr;
 std::unordered_set<uint64_t> noted;   // (a pipeline once in the file, however many runs meet it)
@@ -2523,7 +2523,7 @@ void compute_variant_note(uint64_t key, uint64_t variant) {
 // longshot_pipeline_states.bin beside the executable. Unlike longshot_pipelines.bin it is good for any build of the back end: when
 // the shaders are prepared for a new one (prepare_run), every pipeline in it is noted for the precompile, its program translated
 // first when the seed's are not that one, so that a new release, or a new install with a list from someone else's play
-// (longshot_pipeline_states_shipped.bin, longshot-build: merged from assets/pipeline_states/), builds them before the game and not in
+// (longshot_pipeline_states_shipped.bin, longshot-builder: merged from assets/pipeline_states/), builds them before the game and not in
 // play. Only hashes, formats and state: the stages themselves come from the player's own game (longshot_shaders.bin).
 // Version 2 (HKSTATE2) holds what the game asked for, not what this GPU made of it: the targets' NVN formats (version 1 had the
 // Vulkan formats this device chose: decoded ASTC, widened formats), the draw's own topology and whether it was a mesh draw (not the
@@ -11181,7 +11181,7 @@ void prepare_background() {
 /// vertex formats) looked like a hang (Discord 2026-11-10, "stuck on preparing shaders"); the Builder's bar moved, the log did not
 /// (longshot) The pipeline cache written while a warm builds, every kWarmSaveEvery, not only at its end. A preparation on a cold
 /// driver cache is hours of compiles (AMD: nightly-622's, 80 minutes in and going, with no longshot_vk_pipelines.bin written yet),
-/// and one killed, crashed, or stopped before its end (longshot-build's silence timeout, the player closing it) kept none of them: the
+/// and one killed, crashed, or stopped before its end (longshot-builder's silence timeout, the player closing it) kept none of them: the
 /// file was written once, after the last build. Now what was built up to the last save is in the file, and the next start's warm
 /// finds it in the cache. warm_save_due: whether a save is due at `now` (the first call only sets the next one); warm_save_tick: a
 /// background save when one is (pipeline_cache_save(false): its own thread, the builds go on, nothing written when nothing new)
@@ -11930,8 +11930,8 @@ bool predict_pending() {
     fclose(f);
     return true;
 }
-// (longshot) Compile shaders, longshot-build's and the launcher's choice (compile_shaders= in the game folder's
-// longshot_options.ini, where longshot-build writes it: the build's, not the player's settings in the user folder, vk_paths.h
+// (longshot) Compile shaders, longshot-builder's and the launcher's choice (compile_shaders= in the game folder's
+// longshot_options.ini, where longshot-builder writes it: the build's, not the player's settings in the user folder, vk_paths.h
 // options_path; 0 Most, the default; 1 All; any other number is Most). All builds the predicted pipelines too: about 50,000 for the driver's own cache, over 40 % more time (a full preparation on an RTX
 // 3090 with 24 threads: 415 and 413 s against 292 s without them), for pipelines play almost never draws ("vk: predicted
 // pipelines met in play"). RX_VK_COMPILE_SHADERS=all or most over the file (the game's --compile-shaders sets it, host/hos_main.c).

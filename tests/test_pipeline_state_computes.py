@@ -3,7 +3,7 @@ version 2 record of kind kCompute (vk_draw.cpp StateRec2), in the same lists, wi
 
 - scripts/pipeline_states.py: the record's layout, what describe and the merge make of it (each program once, with version 1 lists
   too), the checks (a compute record that holds more than its key, a kind no build knows, more compute programs than the release's check
-  allows: it stops and says so, nothing is dropped), the tour's and a contributed source (the builder ships them beside the game: rust/crates/build-assets);
+  allows: it stops and says so, nothing is dropped), the tour's and a contributed source (the builder ships them beside the game: builder/crates/build-assets);
 - a list someone sent (add, --check): taken only when it is exactly a list. Refused, and nothing written: one cut short, one with
   a kind no build knows or a compute record that holds more than its key, one that names more compute programs than the
   game has, one larger than a list is (as a file, or once unpacked), an xz file cut short or with more after it, a list of
@@ -140,7 +140,7 @@ def check_tool(tool, draw):
             raise SystemExit("the sources' merge: %d records, expected the tour's two and the contributed list's new program" % len(recs))
         if tool.read(os.path.join(src, tool.CONTRIB, "someone-played" + tool.EXT)) != [tool.compute_record(K2), c]:
             raise SystemExit("a contributed list keeps its own records, the tour's too (the tour's list is replaced whole)")
-        # (the sources where the repository keeps them: rust/crates/build-assets/src/pipelines.rs ships them beside the game)
+        # (the sources where the repository keeps them: builder/crates/build-assets/src/pipelines.rs ships them beside the game)
         os.makedirs(os.path.join(d, tool.SOURCES[0]))
         os.replace(src, os.path.join(d, *tool.SOURCES))
         # more compute programs than play dispatches: the release's check stops (the game keeps a pipeline ready for each)

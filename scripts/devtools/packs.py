@@ -1,19 +1,19 @@
 """A development build as a base and small packs over it, in a base folder you name, without the job queue (`dev.py
 packs`): build the game once, then build only what a change touches and run it from a copy of that base. For development
-and A/B tests only: it runs longshot-build (rust/README.md) as players' builders do, built from the checkout's own rust/
+and A/B tests only: it runs longshot-builder (builder/README.md) as players' builders do, built from the checkout's own builder/
 (docs/dev/developing.md, *Test a change against a base*). `dev.py base`, `pack` and `rt` (build.py) run these on the PC's
 shared bases through the queue; the Test Farm runs them on its own.
 
     dev.py packs base DIR --game G [--tree T] [--seed GAME] [--upscaler LIST]
         Build the checkout T (default this one; a commit: no uncommitted or untracked sources) into DIR/game with
-        longshot-build, its work folder DIR/work. G is the game: a .nup (read in place: the game folder holds its romfs's
-        index) or a dump folder with romfs/ and exefs/. --upscaler: longshot-build's (dlss, fsr4), which every pack of the
+        longshot-builder, its work folder DIR/work. G is the game: a .nup (read in place: the game folder holds its romfs's
+        index) or a dump folder with romfs/ and exefs/. --upscaler: longshot-builder's (dlss, fsr4), which every pack of the
         base is built with too. --seed copies the caches of an earlier game folder first, as a player's update keeps them:
         they are stamped by the shader translator, so the preparation redoes only what changed.
     dev.py packs pack DIR NAME [--tree T]
         Build a change (a checkout whose history holds the base's commit; committed, uncommitted and untracked files all
         count) into DIR/packs/NAME: a change no build reads (docs, checks, developer tools: built_paths) builds nothing;
-        anything else is longshot-build's build of T in one work folder every pack of the base shares (DIR/pack-work), with
+        anything else is longshot-builder's build of T in one work folder every pack of the base shares (DIR/pack-work), with
         the stores every base and pack on this PC share, so only the units and objects the change reaches are lifted and
         compiled. The pack keeps a module when an object it is linked from differs from the base's (module_changed), and
         every other file of the game folder that differs.
@@ -24,16 +24,16 @@ shared bases through the queue; the Test Farm runs them on its own.
         refreshed in place: only the files that differ are replaced, the ones no longer wanted removed, and its caches,
         logs, saves and settings kept.
     dev.py packs run [--tree T] -- ARGS...
-        longshot-build of the checkout T (default this one) with ARGS: its build, update, lift or compile with T as its
+        longshot-builder of the checkout T (default this one) with ARGS: its build, update, lift or compile with T as its
         --root and the PC's stores as its --store, and a build, lift or compile in the development folder's work/, unless
         ARGS name others (what `dev.py game`, `vk` and `mise run build` run).
     dev.py packs warm DIR --run "CMD with {runtime}" [--run ...]
         Play a runtime with no pack once per command (split as a POSIX shell would), copy the caches play made or grew
         into the base's game folder and delete the runtime: every later runtime starts warm for those scenes.
 
-longshot-build: LONGSHOT_BUILD names a program to use for every build; else each build compiles the tree's own (cargo
-build --release -p longshot-build in its rust/, with the development folder's cargo target folder) and keeps a copy beside
-what it built (DIR/longshot-build, DIR/packs/NAME/longshot-build). A pack's modules come from the same base as the rest of
+longshot-builder: LONGSHOT_BUILD names a program to use for every build; else each build compiles the tree's own (cargo
+build --release -p longshot-builder in its builder/, with the development folder's cargo target folder) and keeps a copy beside
+what it built (DIR/longshot-builder, DIR/packs/NAME/longshot-builder). A pack's modules come from the same base as the rest of
 the runtime, so the game and the renderer always match (MKWVK_API_VERSION). Two packs that bring the same file are refused:
 build one pack of both branches. base, pack, rt and warm hold DIR/dev_packs.busy while they run, so a second job on a base
 is refused. base.json, pack.json and a runtime's dev_packs.json are read by the Test Farm too.
@@ -88,10 +88,10 @@ MODULES = ((("longshot.exe", "longshot.map", "objs.rsp", "host_version.o"),
            (("longshot", None, "objs.rsp", "host_version.o"), ("longshot_vk.so", None, "vk_objs.rsp", "vk_vk_version.o")))
 GAME, RENDERER = MODULES[0][0], MODULES[1][0]
 STAMPED_SOURCES = ("host/version.c", "gpu/vk/vk_version.cpp")
-# (what a build reads: longshot-build's sources, the game's (host/, gpu/, third_party/), the assets it makes the game
+# (what a build reads: longshot-builder's sources, the game's (host/, gpu/, third_party/), the assets it makes the game
 # folder's files from, the files it puts in it, the release's name and the hook sites' addresses. Anything else (docs,
 # checks, CI, the website, scripts/: the developer tools) no build reads)
-BUILT = ("rust/", "host/", "gpu/", "third_party/", "assets/profiles/", "assets/pipeline_states/", "assets/prompt_faces/",
+BUILT = ("builder/", "host/", "gpu/", "third_party/", "assets/profiles/", "assets/pipeline_states/", "assets/prompt_faces/",
          "assets/longshot.png", "assets/longshot.ico", "assets/addresses.ini", "VERSION")
 HEADERS = (".h", ".hpp", ".hh", ".inc", ".inl")
 SOURCES = (".c", ".cc", ".cpp") + HEADERS
@@ -99,7 +99,7 @@ SOURCES = (".c", ".cc", ".cpp") + HEADERS
 # generated/shader_stamp.rs, every file of these folders and these files, and that file itself)
 STAMP_DIRS = ("gpu/vk/eden/", "gpu/vk/sirit/", "gpu/vk/compat/")
 STAMP_FILES = ("gpu/vk/vk_shader.cpp", "gpu/vk/vk_bank.cpp", "gpu/vk/vk_state.h",
-               "rust/crates/build-compile/src/generated/shader_stamp.rs")
+               "builder/crates/build-compile/src/generated/shader_stamp.rs")
 # (what the game writes beside itself while it runs, never a build's output: settings, logs and reports, and the markers of a
 # skipped preparation and of a slow load (vk_main.cpp, vk_draw.cpp); not seeded either)
 WRITTEN_IN_PLAY = ("longshot_options.ini", "longshot_log.txt", "longshot_log.1.txt", "longshot_driver_faults.txt",
@@ -107,9 +107,9 @@ WRITTEN_IN_PLAY = ("longshot_options.ini", "longshot_log.txt", "longshot_log.1.t
                    "longshot_pipelines.bin.built.warming", "longshot_prepare_skipped", "longshot_load_start.txt",
                    "longshot_load_start.txt.waited", "longshot_pipeline_report.txt", "longshot_frames.csv",
                    "longshot_damaged_files.txt")
-# (longshot-build's own notes in a game folder: what it copied there, and what `update` builds the folder again from.
+# (longshot-builder's own notes in a game folder: what it copied there, and what `update` builds the folder again from.
 # Never a pack's change: another folder's notes name another folder's files)
-BUILDER_NOTES = (".longshot_installed.json", "longshot_build.json")
+BUILDER_NOTES = (".longshot_installed.json", "longshot_builder.json")
 UPSCALERS = ("dlss", "fsr4")
 
 
@@ -150,7 +150,7 @@ def built_paths(paths):
 
 
 def route(paths):
-    """How a change is built: None (nothing a module or the game folder is made from) or "game" (longshot-build)"""
+    """How a change is built: None (nothing a module or the game folder is made from) or "game" (longshot-builder)"""
     return "game" if built_paths(paths) else None
 
 
@@ -200,10 +200,10 @@ def module_changed(base_build, build, rsp, stamped, stamped_may_differ):
 
 
 def link_inputs_changed(paths):
-    """A change that reaches the modules besides their objects, which the link lists do not show: longshot-build's own code
-    (rust/: the flags, the link's options and libraries, the resources it makes), or a file under host/, gpu/ or
+    """A change that reaches the modules besides their objects, which the link lists do not show: longshot-builder's own code
+    (builder/: the flags, the link's options and libraries, the resources it makes), or a file under host/, gpu/ or
     third_party/ that is not C or C++ (libraries, resources, shader sources). The pack then keeps both modules"""
-    return any(p.startswith("rust/") or (p.startswith(("host/", "gpu/", "third_party/")) and not p.endswith(SOURCES))
+    return any(p.startswith("builder/") or (p.startswith(("host/", "gpu/", "third_party/")) and not p.endswith(SOURCES))
                for p in built_paths(paths))
 
 
@@ -246,7 +246,7 @@ def generated_changes(base_game, game, base_outputs=None):
 def clear_output(game, keep=()):
     """A game folder that will hold only the next build's output: everything but romfs (a dump's hard links) and the
     top-level files named in keep goes, so a file an earlier pack's build made and this one does not is not taken for this
-    change's. keep: what longshot-build checks itself, by its install note (the modules, image.bin: not copied again when
+    change's. keep: what longshot-builder checks itself, by its install note (the modules, image.bin: not copied again when
     they are the new ones' bytes) and the romfs's index"""
     for name in os.listdir(game) if os.path.isdir(game) else ():
         p = os.path.join(game, name)
@@ -262,7 +262,7 @@ PACK_KEEPS = (GAME, RENDERER, "image.bin", "longshot_romfs.idx", ".longshot_inst
 
 
 def store():
-    """The stores every base and pack on this PC shares (longshot-build's --store: compile/ and lifts/), unless
+    """The stores every base and pack on this PC shares (longshot-builder's --store: compile/ and lifts/), unless
     LONGSHOT_STORE names another: a new base compiles and lifts only what no earlier one did. In the development folder,
     beside the bases; on another drive than the bases its objects are copied instead of linked, so set LONGSHOT_STORE to a
     folder on theirs"""
@@ -270,16 +270,16 @@ def store():
 
 
 def cargo():
-    """cargo, to build longshot-build with: LONGSHOT_CARGO, else the PATH's (mise.toml pins Rust)"""
+    """cargo, to build longshot-builder with: LONGSHOT_CARGO, else the PATH's (mise.toml pins Rust)"""
     c = os.environ.get("LONGSHOT_CARGO") or shutil.which("cargo")
     if not c:
-        sys.exit("no cargo to build longshot-build with: `mise install` (mise.toml pins Rust), or set LONGSHOT_CARGO, or "
-                 "LONGSHOT_BUILD to a longshot-build program")
+        sys.exit("no cargo to build longshot-builder with: `mise install` (mise.toml pins Rust), or set LONGSHOT_CARGO, or "
+                 "LONGSHOT_BUILD to a longshot-builder program")
     return c
 
 
 def builder(tree, keep):
-    """longshot-build for the checkout tree: LONGSHOT_BUILD's program, else the tree's own, compiled (cargo build --release,
+    """longshot-builder for the checkout tree: LONGSHOT_BUILD's program, else the tree's own, compiled (cargo build --release,
     the development folder's cargo target folder: every checkout shares the crates' builds) and copied to keep, where it
     stays while it builds (another checkout's compile replaces the target folder's)"""
     named = os.environ.get("LONGSHOT_BUILD")
@@ -290,10 +290,10 @@ def builder(tree, keep):
     target = common.dev_path("cargo")
     # (one checkout at a time builds in the shared target folder and copies its program out: another's build between the
     # two would replace the program before it is copied. LONGSHOT_HEAVY marks the cargo for the job queue: a build)
-    with common.Lock(target + ".lock", waiting="dev.py: another checkout builds longshot-build: waiting for it"):
-        run([cargo(), "build", "--release", "--locked", "-p", "longshot-build"], os.path.join(tree, "rust"),
+    with common.Lock(target + ".lock", waiting="dev.py: another checkout builds longshot-builder: waiting for it"):
+        run([cargo(), "build", "--release", "--locked", "-p", "longshot-builder"], os.path.join(tree, "builder"),
             {"CARGO_TARGET_DIR": target, "LONGSHOT_HEAVY": "cargo"})
-        built = os.path.join(target, "release", "longshot-build" + (".exe" if os.name == "nt" else ""))
+        built = os.path.join(target, "release", "longshot-builder" + (".exe" if os.name == "nt" else ""))
         os.makedirs(os.path.dirname(keep), exist_ok=True)
         shutil.copy2(built, keep + ".new")
         os.replace(keep + ".new", keep)
@@ -306,7 +306,7 @@ def run(cmd, cwd, env=None):
 
 
 def game_env():
-    """The environment the game runs in when a build tool starts it, as longshot-build's (build-driver shaders::game_env):
+    """The environment the game runs in when a build tool starts it, as longshot-builder's (build-driver shaders::game_env):
     without the tools' and the build's variables, the shader store's switch kept"""
     drop = ("LONGSHOT_", "PYTHON", "APPDIR", "APPIMAGE", "ARGV0", "OWD")
     return {k: v for k, v in os.environ.items()
@@ -331,9 +331,9 @@ PREPARE_FAILED = {3: "no usable Vulkan here", 4: "the GPU driver stopped respond
 
 
 def prepare(game, required=True):
-    """The game's own preparation in a game folder, as longshot-build runs it (the game's environment, without the build's
+    """The game's own preparation in a game folder, as longshot-builder runs it (the game's environment, without the build's
     switches); nothing on a Windows game built on Linux, which prepares at its first start. required: a failure stops (a
-    runtime); otherwise (a base) it leaves the work to the first start, as longshot-build's own preparation does. Returns
+    runtime); otherwise (a base) it leaves the work to the first start, as longshot-builder's own preparation does. Returns
     why the shaders were not prepared now, or None"""
     if CROSS:
         why = "a Windows game built on Linux"
@@ -355,8 +355,8 @@ def prepare(game, required=True):
     return None
 
 
-def longshot_build(program, tree, b, work, game):
-    """longshot-build's build of tree into game, in work, with the base's game and upscalers, the shaders left to prepare"""
+def longshot_builder(program, tree, b, work, game):
+    """longshot-builder's build of tree into game, in work, with the base's game and upscalers, the shaders left to prepare"""
     upscalers = b.get("upscalers") or []
     run([program, "build", "--game", b["game_source"], "--out", game, "--work", work, "--store", store(), "--root", tree,
          "--language", b.get("language", "en-US"), "--upscaler", ",".join(upscalers) or "none", "--no-prepare-shaders"],
@@ -376,7 +376,7 @@ def write_base(d, b):
 
 def pack_folders(d):
     """Where a base's packs are built: one work folder and one game folder, the same for every pack (one pack builds at a
-    time). longshot-build keeps the lift there by its key, and takes the objects from the stores"""
+    time). longshot-builder keeps the lift there by its key, and takes the objects from the stores"""
     return {"game_work": os.path.join(d, "pack-work"), "game_out": os.path.join(d, "pack-out")}
 
 
@@ -449,12 +449,12 @@ def cmd_base(a):
     b = {"commit": head(tree), "work": work, "game": game, "game_source": os.path.abspath(a.game), "upscalers": upscalers,
          "seeded_from": a.seed}
     t = time.time()
-    program = builder(tree, os.path.join(d, "longshot-build" + (".exe" if os.name == "nt" else "")))
+    program = builder(tree, os.path.join(d, "longshot-builder" + (".exe" if os.name == "nt" else "")))
     # (built without preparing; the outputs are recorded then, before the preparation, so nothing it writes beside the game
     # (caches, markers, files the renderer adds later) is ever taken for a build's output)
-    longshot_build(program, tree, b, work, game)
+    longshot_builder(program, tree, b, work, game)
     b["outputs"] = build_outputs(game)
-    if os.environ.get("LONGSHOT_NO_PREPARE", "0") != "0":   # (as longshot-build reads it: set and not 0)
+    if os.environ.get("LONGSHOT_NO_PREPARE", "0") != "0":   # (as longshot-builder reads it: set and not 0)
         b["not_prepared"] = "LONGSHOT_NO_PREPARE is set"
         print("the shaders were not prepared now (LONGSHOT_NO_PREPARE is set): the game prepares them at its first start", flush=True)
     else:   # (a failure keeps the compiled base, its reason in base.json)
@@ -490,9 +490,9 @@ def cmd_pack(a):
     t, w, files, extra, gone = time.time(), pack_folders(d), {}, [], []
     whole = link_inputs_changed(changed) or bool(switched)
     if how:
-        program = builder(tree, os.path.join(pack, "longshot-build" + (".exe" if os.name == "nt" else "")))
+        program = builder(tree, os.path.join(pack, "longshot-builder" + (".exe" if os.name == "nt" else "")))
         clear_output(w["game_out"], PACK_KEEPS)
-        longshot_build(program, tree, b, w["game_work"], w["game_out"])
+        longshot_builder(program, tree, b, w["game_work"], w["game_out"])
         built = os.path.join(w["game_work"], "build")
         for mod, mp, rsp, stamped in MODULES:
             source = STAMPED_SOURCES[[m[0] for m in MODULES].index(mod)]
@@ -798,7 +798,7 @@ def add_commands(sub):
     s.add_argument("--game", required=True, help="the game: a .nup, or a dump folder with romfs/ and exefs/")
     s.add_argument("--tree", default=ROOT)
     s.add_argument("--seed", help="an earlier game folder whose caches the base starts from")
-    s.add_argument("--upscaler", default="", help="longshot-build's --upscaler for the base and its packs (dlss,fsr4)")
+    s.add_argument("--upscaler", default="", help="longshot-builder's --upscaler for the base and its packs (dlss,fsr4)")
     s = ps.add_parser("pack", help="a change built into a pack over the base")
     s.add_argument("dir")
     s.add_argument("name")
@@ -807,7 +807,7 @@ def add_commands(sub):
     s.add_argument("dir")
     s.add_argument("runtime")
     s.add_argument("packs", nargs="*")
-    s = ps.add_parser("run", help="longshot-build of a checkout (built from its rust/), with the arguments after --")
+    s = ps.add_parser("run", help="longshot-builder of a checkout (built from its builder/), with the arguments after --")
     s.add_argument("--tree", default=ROOT)
     s.set_defaults(takes_command=True)
     s = ps.add_parser("warm", help="play a runtime with no pack and keep the caches it grew in the base")
@@ -816,18 +816,18 @@ def add_commands(sub):
     ap.set_defaults(func=command)
 
 
-RUNS_IN_TREE = ("build", "update", "lift", "compile")   # (longshot-build's commands that take --root and --store)
+RUNS_IN_TREE = ("build", "update", "lift", "compile")   # (longshot-builder's commands that take --root and --store)
 
 
 def cmd_run(a):
-    """`dev.py packs run [--tree T] -- ARGS`: longshot-build of the checkout T with ARGS (its --root the checkout, its
+    """`dev.py packs run [--tree T] -- ARGS`: longshot-builder of the checkout T with ARGS (its --root the checkout, its
     --store the PC's stores, unless ARGS name them), its exit status; the program kept in T's build-<system>/"""
     tree = os.path.abspath(a.tree)
     args = list(a.command)
     if not args:
-        sys.exit("dev.py packs run: longshot-build's arguments after --")
+        sys.exit("dev.py packs run: longshot-builder's arguments after --")
     own = os.path.join(tree, "build-windows" if os.name == "nt" else "build-linux",
-                       "longshot-build" + (".exe" if os.name == "nt" else ""))
+                       "longshot-builder" + (".exe" if os.name == "nt" else ""))
     program = builder(tree, own)
     if args[0] in RUNS_IN_TREE:
         args += (["--root", tree] if "--root" not in args else []) + (["--store", store()] if "--store" not in args else [])

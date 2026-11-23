@@ -1,6 +1,6 @@
 """Game-free checks that Longshot's Windows files are made on the Linux runner (docs/dev/reference/ci.md: there is no Windows
 one): no workflow asks for a Windows runner, which would queue forever and hold a release; the Linux llvm-mingw that compiles
-them is tools.lock's release; the Windows longshot-build's job checks what it made and the bundle's dav1d (no dav1d is
+them is tools.lock's release; the Windows longshot-builder's job checks what it made and the bundle's dav1d (no dav1d is
 built in CI); and a tag whose commit CI released already skips only the checks that ship no file.
 
 Run with: python -I tests/test_windows_on_linux.py
@@ -31,7 +31,7 @@ class WindowsOnLinuxTests(unittest.TestCase):
                 self.assertIsNone(re.search(r"^\s*-?\s*os:\s*windows", text, re.I | re.M))
 
     def test_linux_llvm_mingw_is_tools_lock_release(self):
-        package = module("longshot_build_under_test", ROOT / "scripts" / "longshot_build.py")
+        package = module("longshot_build_under_test", ROOT / "scripts" / "longshot_builder.py")
         tools = module("tools_under_test", ROOT / "scripts" / "tools.py")
         windows = tools.named(tools.load(), "llvm-mingw")
         version, prefix, sha256, url = package.linux_llvm_mingw()
@@ -42,15 +42,15 @@ class WindowsOnLinuxTests(unittest.TestCase):
 
     def test_the_windows_job(self):
         wf = (WORKFLOWS / "build-windows.yml").read_text(encoding="utf-8")
-        self.assertIn("scripts/longshot_build.py build --target windows --profile dist", wf)
-        self.assertIn('scripts/longshot_build.py check "dist/longshot-build-$TAG-windows-x64.exe"', wf)
-        self.assertIn('"dist/longshot-build-$TAG-windows-x64.exe" sources', wf)   # (started under Wine)
+        self.assertIn("scripts/longshot_builder.py build --target windows --profile dist", wf)
+        self.assertIn('scripts/longshot_builder.py check "dist/longshot-builder-$TAG-windows-x64.exe"', wf)
+        self.assertIn('"dist/longshot-builder-$TAG-windows-x64.exe" sources', wf)   # (started under Wine)
         for name in ("build-windows.yml", "vulkan-dlss.yml"):
             text = (WORKFLOWS / name).read_text(encoding="utf-8")
             with self.subTest(name):
                 self.assertNotIn("NUMBER_OF_PROCESSORS", text)   # (Windows' own variable)
                 # (each command that runs it, not a comment naming it)
-                for line in re.findall(r"^(?![ \t]*#).*longshot_build\.py llvm-mingw.*", text, re.M):
+                for line in re.findall(r"^(?![ \t]*#).*longshot_builder\.py llvm-mingw.*", text, re.M):
                     self.assertIn("--host linux", line)
 
     def test_dav1d_is_the_bundles(self):

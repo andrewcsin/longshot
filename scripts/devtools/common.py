@@ -47,8 +47,8 @@ def dev_home():
 LAYOUT = (
     ("bases", "the shared bases, one per commit of main (`dev.py base`)"),
     ("builder", "tools.lock's build tools, one folder per tools.lock, and their downloads"),
-    ("store", "longshot-build's stores every base and pack shares: compile/ (the objects), lifts/ (LONGSHOT_STORE)"),
-    ("cargo", "the cargo target folder longshot-build is compiled in, for every checkout (`dev.py packs run`)"),
+    ("store", "longshot-builder's stores every base and pack shares: compile/ (the objects), lifts/ (LONGSHOT_STORE)"),
+    ("cargo", "the cargo target folder longshot-builder is compiled in, for every checkout (`dev.py packs run`)"),
     ("queue", "the job queue's history.jsonl, jobs' tmp/ and NVIDIA shader cache nvcache/ (LONGSHOT_QUEUE_STATE)"),
     ("config", "dev_build.json and job_queue.json: your settings for dev.py's builds and the queue"),
     ("work", "`mise run build`'s work folder (work-windows: the Windows game built on Linux)"),

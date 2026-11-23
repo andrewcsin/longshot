@@ -81,7 +81,7 @@ static inline DWORD hos_game_path_a(char *buf, DWORD size) {
 #endif
 
 /* (longshot) The window's title: the game's own name, "The Legend of Zelda: Ocarina of Time (Longshot)", the first line of
-   longshot_title.txt in the game folder (UTF-8), which the builder writes from the game's .nup (rust/crates/game-files/src/title.rs); fallback
+   longshot_title.txt in the game folder (UTF-8), which the builder writes from the game's .nup (builder/crates/game-files/src/title.rs); fallback
    when the folder has none (a build from an unpacked dump, a development build). Read once */
 #include <stdio.h>
 static inline const char *hos_game_title(const char *fallback) {

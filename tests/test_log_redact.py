@@ -1,5 +1,5 @@
 """The saved logs without the player's user name (host/log_redact.c, gpu/vk/compat/longshot_redact.h, and the builder's
-log: rust/crates/build-driver/src/redact.rs).
+log: builder/crates/build-driver/src/redact.rs).
 
 - the shared rule: the home folder as a whole is ~ (%USERPROFILE% on Windows), the user's name as a folder of any path <user>,
   and the rest of each path stays: names with spaces, an apostrophe, letters outside ASCII; another drive's Users folder;
@@ -10,7 +10,7 @@ log: rust/crates/build-driver/src/redact.rs).
 - a log file once its run has ended (hos_log_redact_file): rewritten in place, only when it is the run named, left alone
   when already clean, longer and shorter lines both;
 - the Insert menu's Bug report: the same output, line for line;
-- the builder's log (longshot-build's build.log and --log file): the same output, line for line, and this PC's home folder
+- the builder's log (longshot-builder's build.log and --log file): the same output, line for line, and this PC's home folder
   and name from the environment (build-driver's redact example, run with cargo; skipped without it);
 - the places that call it (source checks): hos_vlog and hos_fatal, the start's rotation, the crash watch, the crash window and
   the Bug report sharing the one implementation.
@@ -181,9 +181,9 @@ def menu_checks(cxx, exe, tmp):
 
 def builder_checks(cargo, exe):
     """the builder's log (build-driver's rule, through its redact example): the same output as the shared rule, line for line"""
-    subprocess.run([cargo, "build", "-q", "--release", "-p", "build-driver", "--example", "redact"], cwd=ROOT / "rust",
+    subprocess.run([cargo, "build", "-q", "--release", "-p", "build-driver", "--example", "redact"], cwd=ROOT / "builder",
                    check=True, timeout=1800)
-    example = ROOT / "rust" / "target" / "release" / "examples" / ("redact.exe" if os.name == "nt" else "redact")
+    example = ROOT / "builder" / "target" / "release" / "examples" / ("redact.exe" if os.name == "nt" else "redact")
 
     def rust(args, text, env=None):   # (run directly: its environment is the case's, which cargo's own lookup may not take)
         r = subprocess.run([str(example), *args], input=text.encode("utf-8"), capture_output=True, env=env, timeout=60)

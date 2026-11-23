@@ -1,7 +1,7 @@
 # The hook sites' definitions: what each site is and the contract of its callback (its form, shape, thread, arguments
 # and answer), the same in every game build. Where each is in a build is that build's
 # host/game/sites/<build id>/locations.toml; the host's flag and slot for each, a HOS_SITE line of host/game/sites.def.
-# Read by the lifter (rust/crates/sites) when the game is lifted; the format, how to add a site and what one costs:
+# Read by the lifter (builder/crates/sites) when the game is lifted; the format, how to add a site and what one costs:
 # docs/dev/reference/hooks.md. A site's place in this file is the order of several hooks at one instruction.
 format = 2
 

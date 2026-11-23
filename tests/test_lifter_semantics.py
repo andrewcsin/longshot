@@ -1,6 +1,6 @@
 """The new lifter's instruction semantics against Unicorn, instruction by instruction: random words over every integer,
-memory, system, floating-point and Advanced SIMD encoding group, each lifted as a function of its own (`longshot-lift
-words`), compiled with clang and run from random register, flag, SIMD and FP register, FPCR and memory states (floats
+memory, system, floating-point and Advanced SIMD encoding group, each lifted as a function of its own (`longshot-builder
+dev words`), compiled with clang and run from random register, flag, SIMD and FP register, FPCR and memory states (floats
 rich in NaNs, infinities, zeros and subnormals; FPCR with FZ and DN at random; a register offset's index with the bits
 its extend drops or sign-extends at random); Unicorn (its "max" CPU: LSE, FlagM, CRC32, FP16, RDM, the dot product,
 AES, SHA) runs the same word from the same state; every general register, SP, the flags, TPIDR_EL0, the 32 V registers,
@@ -8,7 +8,7 @@ FPSR.QC and the memory page must come out the same, and every 4 KB page of it th
 for the GPU (the runtime's a64_dirty), unless it wrote through SP. Game-free: every word is generated.
 
 The float operations have a fast path (the host's IEEE operation) and a slow one (the exact semantics, out of line:
-rust/crates/sem/src/fpfast.rs). The functions count how often each ran (`words --count-checks`), and the check fails
+builder/crates/sem/src/fpfast.rs). The functions count how often each ran (`words --count-checks`), and the check fails
 unless both did: the NaN-rich and subnormal-rich lanes, with FZ at random, send many runs down the slow path.
 
     python -I tests/test_lifter_semantics.py --cargo <cargo> --cxx <clang++> [--words N] [--trials N] [--seed N]
@@ -22,7 +22,7 @@ lifter does not lift (undefined here, or not covered: it traps there) is not lis
 page marks are checked to cover the pages written; a mark of a page left unchanged (a compare and swap that failed, a
 store of the bytes already there) is not an error.
 
-Floating point follows the host model of rust/crates/sem/src/fp.rs, which differs from the architecture on purpose,
+Floating point follows the host model of builder/crates/sem/src/fp.rs, which differs from the architecture on purpose,
 so these are not compared: FPCR.RMode other than round to nearest (FPCR is drawn with RMode 0; FRINTX and FRINTI round
 to nearest), FPSR's cumulative exception flags (IOC, DZC, OFC, UFC, IXC, IDC: not raised; QC is compared), FPCR.AHP and
 FZ16 (drawn clear), and the FP16 forms the lifter does not cover (fused, estimates, fixed point: it traps there, and
@@ -63,7 +63,7 @@ FPSR_QC = 1 << 27
 FPCR_FZ, FPCR_DN = 1 << 24, 1 << 25
 DIRTY_FIRST, DIRTY_PAGES = PAGE >> 12, PAGE_SIZE >> 12   # (the window's entries in the runtime's a64_dirty)
 
-# (mask, value) of the encoding groups the words are drawn from: as tests of the decoder (rust/crates/a64/tests)
+# (mask, value) of the encoding groups the words are drawn from: as tests of the decoder (builder/crates/a64/tests)
 GROUPS = [
     (0x1E000000, 0x10000000),   # data processing, immediate
     (0x0E000000, 0x0A000000),   # data processing, register
@@ -241,13 +241,13 @@ def signed_minmax(mnemonic, word, size, x, sp, rn, page):
 
 
 def build(a, tmp, word_list):
-    lifter = os.path.join(ROOT, "rust")
-    subprocess.run([a.cargo, "build", "--locked", "--release", "-q", "-p", "longshot-lift"], cwd=lifter, check=True)
-    exe = os.path.join(os.environ.get("CARGO_TARGET_DIR", os.path.join(lifter, "target")), "release", "longshot-lift")
+    lifter = os.path.join(ROOT, "builder")
+    subprocess.run([a.cargo, "build", "--locked", "--release", "-q", "-p", "longshot-builder"], cwd=lifter, check=True)
+    exe = os.path.join(os.environ.get("CARGO_TARGET_DIR", os.path.join(lifter, "target")), "release", "longshot-builder")
     words_in, ll, listing = (os.path.join(tmp, n) for n in ("words.txt", "words.ll", "list.txt"))
     with open(words_in, "w") as f:
         f.write("".join("%08x\n" % w for w in word_list))
-    subprocess.run([exe, "words", "--in", words_in, "--pc", "%x" % CODE, "--out", ll, "--list", listing,
+    subprocess.run([exe, "dev", "words", "--in", words_in, "--pc", "%x" % CODE, "--out", ll, "--list", listing,
                     "--count-checks"], check=True)
     so = os.path.join(tmp, "words.so")
     rt = os.path.join(ROOT, "tests", "lifter_semantics_rt.c")

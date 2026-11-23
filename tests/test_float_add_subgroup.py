@@ -264,7 +264,7 @@ def main():
         cpp.write_text(fixture, encoding="utf-8")
         flags = []
         if os.name == "nt" and "clang" in Path(args.cxx).name.lower():
-            # (the targets the builder gives clang, rust/crates/build-compile/src/toolchain.rs: llvm-mingw's when
+            # (the targets the builder gives clang, builder/crates/build-compile/src/toolchain.rs: llvm-mingw's when
             # LONGSHOT_MINGW names it, else the MSVC target)
             if os.environ.get("LONGSHOT_MINGW"):
                 flags = ["--target=x86_64-w64-mingw32", "-fms-extensions", "-D_CRT_SECURE_NO_WARNINGS", "-fuse-ld=lld",

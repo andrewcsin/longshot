@@ -17,8 +17,8 @@ These are in the launcher's build settings.
 - **Build files:** the compiled files (about 2 GB) are kept, so an update rebuilds only what
   changed: a new version that changes little takes seconds to build. Compiled files no build used for two weeks are
   let go by themselves. The launcher keeps them in its own folder; its **Storage** page shows them and **Remove**
-  deletes them. A build from the command line keeps them in `~/.cache/longshot-build` (Linux) or
-  `%LOCALAPPDATA%\Longshot\Build` (Windows), or `LONGSHOT_CACHE`. Deleting them is safe: the next build then takes as
+  deletes them. A build from the command line keeps them in `~/.cache/longshot-builder` (Linux) or
+  `%LOCALAPPDATA%\Longshot\Builder` (Windows), or `LONGSHOT_CACHE`. Deleting them is safe: the next build then takes as
   long as the first.
 
 ## Optional upscalers
@@ -81,18 +81,18 @@ cd ~/Games/Longshot
 
 ## The builder from the command line
 
-Build through the launcher. Its builder is one file per version, `longshot-build`, which also runs on its own from the
-command line, over SSH or in a script: each version's (`longshot-build-<version>-linux-x64`,
-`longshot-build-<version>-windows-x64.exe`) is on [Longshot's releases](https://git.magicbean.dev/MagicBeanDev/Longshot/releases).
+Build through the launcher. Its builder is one file per version, `longshot-builder`, which also runs on its own from the
+command line, over SSH or in a script: each version's (`longshot-builder-<version>-linux-x64`,
+`longshot-builder-<version>-windows-x64.exe`) is on [Longshot's releases](https://git.magicbean.dev/MagicBeanDev/Longshot/releases).
 It needs nothing else: what it builds with is inside, unpacked into its cache the first time (about 2 s).
 
 ```sh
-./longshot-build-<version>-linux-x64 build --game ~/your-game.nup --out ~/Games/Longshot   # build
-./longshot-build-<version>-linux-x64 update ~/Games/Longshot                              # build again with this version
-./longshot-build-<version>-linux-x64 check --game ~/your-game.nup                         # only check your game's version
+./longshot-builder-<version>-linux-x64 build --game ~/your-game.nup --out ~/Games/Longshot   # build
+./longshot-builder-<version>-linux-x64 update ~/Games/Longshot                              # build again with this version
+./longshot-builder-<version>-linux-x64 check --game ~/your-game.nup                         # only check your game's version
 ```
 
-On Windows, run `longshot-build-<version>-windows-x64.exe` with the same arguments ([all its
+On Windows, run `longshot-builder-<version>-windows-x64.exe` with the same arguments ([all its
 options](../dev/reference/build.md#build-a-game-folder)). An upscaler's
 files need its maker's license: `--upscaler dlss,fsr4,xess --accept-licenses nvidia,amd,intel`. `--log <file>` saves the
 build's output; `--jobs <n>` (or `LONGSHOT_JOBS=<n>`) limits how many files compile at once, and how many CPU threads

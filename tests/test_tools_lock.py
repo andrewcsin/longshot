@@ -63,7 +63,7 @@ class Lock(Quiet):
             self.assertEqual((t.dest, t.prefix), ("tools/" + t.name, "-"), t.name)
             self.assertEqual(t.urls, tools.store_urls(t), t.name)
             self.assertTrue(t.urls[0].startswith(tools.CDN + "/api/packages/"), t.name)
-        # (no emsdk, no third-party, no Python: llvm, the SDL DLLs from libsdl's releases, longshot-build in Rust)
+        # (no emsdk, no third-party, no Python: llvm, the SDL DLLs from libsdl's releases, longshot-builder in Rust)
         names = {t.name for t in lock}
         self.assertFalse(names & {"emsdk", "third-party", "python"})
         self.assertNotIn("profile", names)   # (play profiles are committed in assets/profiles/, not tools)

@@ -90,8 +90,8 @@ DEFAULTS = {
     "LONGSHOT_QUEUE_SCOPE": "1",
     "LONGSHOT_QUEUE_NO_SWAP": "1",
     "LONGSHOT_QUEUE_GAMES": "longshot,longshot.exe,hookshot,lichii",
-    # (program names, * a wildcard: a release's longshot-build-<version>-<platform> too)
-    "LONGSHOT_QUEUE_HEAVY": "longshot-build,longshot-build.exe,longshot-build-*",
+    # (program names, * a wildcard: a release's longshot-builder-<version>-<platform> too)
+    "LONGSHOT_QUEUE_HEAVY": "longshot-builder,longshot-builder.exe,longshot-builder-*",
     "LONGSHOT_QUEUE_TIMING_CPUS": "",
     "LONGSHOT_QUEUE_OTHER_CPUS": "",
     "LONGSHOT_QUEUE_DIR": "",
@@ -238,8 +238,8 @@ def user_playing(s):
 
 
 def heavy_procs(s, skip=()):
-    """Builds running outside the queue, not a job's: a program LONGSHOT_QUEUE_HEAVY names (longshot-build, a release's
-    longshot-build-<version>-<platform>), or the cargo `dev.py packs run` builds longshot-build with (LONGSHOT_HEAVY in
+    """Builds running outside the queue, not a job's: a program LONGSHOT_QUEUE_HEAVY names (longshot-builder, a release's
+    longshot-builder-<version>-<platform>), or the cargo `dev.py packs run` builds longshot-builder with (LONGSHOT_HEAVY in
     its environment)"""
     import fnmatch
     pats = [p.strip().lower() for p in s["LONGSHOT_QUEUE_HEAVY"].split(",") if p.strip()]

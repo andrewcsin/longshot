@@ -94,7 +94,7 @@ class Linux(OnSystem):
         self.assertEqual(db.builder_dir(), os.path.join(common.dev_home(), "tools-store", lock_key("linux-x64")))
 
     def test_toolchain_env(self):
-        """tools.lock's linux-x64 tools as the variables longshot-build reads with LONGSHOT_OWN_TOOLS=1 (build-driver's
+        """tools.lock's linux-x64 tools as the variables longshot-builder reads with LONGSHOT_OWN_TOOLS=1 (build-driver's
         tools.rs TOOLS)"""
         dirs = db.tool_dirs()
         for d in dirs.values():
@@ -104,7 +104,7 @@ class Linux(OnSystem):
         inst.assert_called_once()
         self.assertEqual(env, {"LONGSHOT_OWN_TOOLS": "1", "LONGSHOT_LLVM": dirs["llvm"], "LONGSHOT_SYSROOT": dirs["sysroot"],
                                "LONGSHOT_FFMPEG": dirs["ffmpeg"], "LONGSHOT_SDL2": dirs["sdl2"], "RX_CPM": dirs["cpm"]})
-        with open(os.path.join(ROOT, "rust", "crates", "build-driver", "src", "tools.rs"), encoding="utf-8") as f:
+        with open(os.path.join(ROOT, "builder", "crates", "build-driver", "src", "tools.rs"), encoding="utf-8") as f:
             rs = f.read()
         for name, var in db.TOOL_ENV["linux-x64"].items():
             self.assertIn('("linux-x64", "%s", "%s")' % (name, var), rs)
@@ -145,7 +145,7 @@ class Linux(OnSystem):
         self.assertEqual(db.shell_line("A", "b c'd"), "export A='b c'\"'\"'d'")
 
     def test_vk_keeps_the_exported_jobs(self):
-        """An exported LONGSHOT_JOBS goes through environment() to the build's environment (longshot-build reads it there),
+        """An exported LONGSHOT_JOBS goes through environment() to the build's environment (longshot-builder reads it there),
         while the queue's own LONGSHOT_JOB and LONGSHOT_JOB_* are dropped: a job that kept an outer job's LONGSHOT_JOB would
         take itself for that job"""
         ran = []
@@ -202,7 +202,7 @@ class Windows(OnSystem):
         # (every tool the Windows builder carries has its variable, as build-driver's tools.rs names it)
         self.assertEqual(sorted(db.TOOL_ENV["windows-x64"]), sorted(tools.REQUIRED["windows-x64"]))
         self.assertNotIn("python", tools.REQUIRED["windows-x64"])
-        with open(os.path.join(ROOT, "rust", "crates", "build-driver", "src", "tools.rs"), encoding="utf-8") as f:
+        with open(os.path.join(ROOT, "builder", "crates", "build-driver", "src", "tools.rs"), encoding="utf-8") as f:
             rs = f.read()
         for name, var in db.TOOL_ENV["windows-x64"].items():
             self.assertIn('("windows-x64", "%s", "%s")' % (name, var), rs)
@@ -220,7 +220,7 @@ class Windows(OnSystem):
     def test_ngx_and_shell(self):
         ngx, lib = db.ngx_sdk()
         self.assertEqual(ngx, os.path.join(common.dev_home(), "sdk", "ngx-windows"))
-        with open(os.path.join(ROOT, "rust", "crates", "build-compile", "src", "packages.rs"), encoding="utf-8") as f:
+        with open(os.path.join(ROOT, "builder", "crates", "build-compile", "src", "packages.rs"), encoding="utf-8") as f:
             self.assertIn('"%s"' % lib, f.read())
         self.assertEqual(db.shell_line("A", r"C:\x y\it's"), r"$env:A = 'C:\x y\it''s'")
 
@@ -281,7 +281,7 @@ class Both(unittest.TestCase):
             pass
 
     def test_vk_is_the_renderer_alone(self):
-        """`dev.py vk`: longshot-build's compile of the renderer alone (--only renderer), through `dev.py packs run`, in the
+        """`dev.py vk`: longshot-builder's compile of the renderer alone (--only renderer), through `dev.py packs run`, in the
         queue's light mode"""
         ran = []
 

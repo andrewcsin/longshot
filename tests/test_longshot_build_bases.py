@@ -1,4 +1,4 @@
-"""Game-free: scripts/longshot_build.py fetch-bases, the earlier releases a release's deltas start from. One release whose
+"""Game-free: scripts/longshot_builder.py fetch-bases, the earlier releases a release's deltas start from. One release whose
 manifest cannot be read, is not JSON, names no full file or another one, or whose full file does not download is left
 out and the next taken; a release list that cannot be read leaves no bases (the release has no deltas), never a failed
 release. No network: the answers are stand-ins.
@@ -15,7 +15,7 @@ import unittest
 from unittest import mock
 
 ROOT = Path(__file__).resolve().parents[1]
-spec = importlib.util.spec_from_file_location("longshot_build_under_test", ROOT / "scripts" / "longshot_build.py")
+spec = importlib.util.spec_from_file_location("longshot_build_under_test", ROOT / "scripts" / "longshot_builder.py")
 lb = importlib.util.module_from_spec(spec)
 spec.loader.exec_module(lb)
 

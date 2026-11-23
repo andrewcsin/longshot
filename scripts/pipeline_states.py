@@ -7,7 +7,7 @@ The repository keeps the list a release ships as separate sources in assets/pipe
     contrib/<name>.bin.xz       one per contributed list, added to and never edited by anyone else
     <source>.md                 beside each: where it comes from (who, GPU and driver, build, settings, route)
 
-longshot-build merges them (rust/crates/build-assets/src/pipelines.rs: the tour's first, then the contributed ones by name; each pipeline once) into the game folder's
+longshot-builder merges them (builder/crates/build-assets/src/pipelines.rs: the tour's first, then the contributed ones by name; each pipeline once) into the game folder's
 longshot_pipeline_states_shipped.bin, whose pipelines the first start's shader preparation builds before the title. The same
 sources always merge into the same bytes.
 

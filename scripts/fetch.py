@@ -11,7 +11,7 @@ is accepted (its flag, or a typed yes when asked; nothing is downloaded without 
         loads (runtime/: DLSS's and DLSS Frame Generation's; without the latter beside DLSS's, NGX takes the driver's own,
         which may be older). The NGX core comes with NVIDIA's driver (libnvidia-ngx.so; _nvngx.dll, which is loaded from the
         driver's folder and is never to be put beside the game).
-          --game: the runtimes copied into <game folder>/ngx too, where the game looks first (longshot-build does the same
+          --game: the runtimes copied into <game folder>/ngx too, where the game looks first (longshot-builder does the same
                   for the folder it builds with DLSS)
           --runtime-dir: the runtimes copied into that folder instead (Linux: $XDG_DATA_HOME/longshot/ngx; Windows:
                   %LOCALAPPDATA%\\Longshot\\ngx. RX_VK_DLSS_DIR names another when the game runs)
@@ -28,12 +28,12 @@ is accepted (its flag, or a typed yes when asked; nothing is downloaded without 
         (third_party/xess/PROVENANCE.md), with LICENSE-INTEL-XESS-SDK.txt and THIRD-PARTY-INTEL-XESS-SDK.txt. Windows only:
         Intel publishes no XeSS library for Linux
     fsr and xess --game: the files copied into <game folder> too, where the game looks after RX_VK_FSR_DIR / RX_VK_XESS_DIR
-        and beside the executable (longshot-build's --upscaler fsr4 / xess do the same for the folder they build). A
+        and beside the executable (longshot-builder's --upscaler fsr4 / xess do the same for the folder they build). A
         player's own DLL there that is not the pinned one is left alone.
 
 The vendors' files are theirs, under their own licenses, fetched beside them. AMD's and Intel's ask for no acceptance step;
 one is asked all the same, as for NVIDIA's: one rule for all three, and nobody gets the files without having seen the terms.
-Players' builds fetch the same files themselves: longshot-build (rust/crates/build-driver/src/runtimes.rs, --upscaler and
+Players' builds fetch the same files themselves: longshot-builder (builder/crates/build-driver/src/runtimes.rs, --upscaler and
 --accept-licenses), with the same pins, which tests/test_ngx_sdk.py keeps the same as these. This is the developers' and
 CI's way to the files (an SDK folder for LONGSHOT_NGX_SDK, CI's DLSS link check). The tests load it as a module.
 """
@@ -175,7 +175,7 @@ class Dlss(Sdk):
 
     def default_folder(self, platform=None):
         """sdk/ngx-linux or sdk/ngx-windows in the development folder: dev.py's builds take the one for their system
-        (longshot-build keeps its own, in its cache's runtimes/)"""
+        (longshot-builder keeps its own, in its cache's runtimes/)"""
         return dev_sdk("ngx-" + (platform or host_platform()))
 
 

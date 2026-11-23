@@ -1,7 +1,7 @@
 """The pipeline state list: the back end's records (gpu/vk/vk_draw.cpp StateRec, StateRec2) and the tools that merge and ship the lists agree.
 
 A list made by one build is read by another (that is its point): its record size and magic are a file format. scripts/pipeline_states.py
-merges lists, each pipeline once, and the builder (rust/crates/build-assets/src/pipelines.rs) merges the sources in
+merges lists, each pipeline once, and the builder (builder/crates/build-assets/src/pipelines.rs) merges the sources in
 assets/pipeline_states/ beside the game: both read the back end's sizes and magics. Synthetic data only.
 python -I -B tests/test_pipeline_states.py [--headers <Vulkan headers>]
 """
@@ -113,7 +113,7 @@ def main():
         magic = re.search(r"%s\[8\] = \{([^}]*)\}" % name, draw).group(1)
         if "".join(re.findall(r"'(.)'", magic)).encode() != want:
             raise SystemExit("the back end's magic %s and the tool's differ" % name)
-    rust = (ROOT / "rust" / "crates" / "build-assets" / "src" / "pipelines.rs").read_text(encoding="utf-8")
+    rust = (ROOT / "builder" / "crates" / "build-assets" / "src" / "pipelines.rs").read_text(encoding="utf-8")
     for const in ('MAGIC1: &[u8; 8] = b"%s"' % tool.MAGIC.decode(), 'MAGIC2: &[u8; 8] = b"%s"' % tool.MAGIC2.decode(),
                   "SIZE1: usize = %d;" % tool.SIZE, "SIZE2: usize = %d;" % tool.SIZE2):
         if "pub const " + const not in rust:

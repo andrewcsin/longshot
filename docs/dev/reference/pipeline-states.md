@@ -12,7 +12,7 @@ The sources are in `assets/pipeline_states/`:
 - `contrib/<name>.bin.xz`, one per contributed list.
 
 Each has a `<name>.md` note (who, GPU, driver, build, settings, route). The build's finish merges them into the game
-folder's `longshot_pipeline_states_shipped.bin` at every build (`rust/crates/build-assets/src/pipelines.rs`). A record holds shader hashes, formats and draw state,
+folder's `longshot_pipeline_states_shipped.bin` at every build (`builder/crates/build-assets/src/pipelines.rs`). A record holds shader hashes, formats and draw state,
 never game code.
 
 A game run writes `longshot_pipeline_states.bin` into the game folder's `cache/`. To add it as a list:
@@ -24,7 +24,7 @@ python -I scripts/pipeline_states.py check      # every source and the merge, as
 
 `add` keeps only pipelines no other contributed list has. A list depends on its settings: one recorded at 1440p with
 DLSS shares few pipelines with one at 360p. Players send theirs with the Insert menu's **Save my pipeline list** (Debug
-tab), or `longshot-build share <game folder>`, which zips it for the "Submit your pipelines" issue.
+tab), or `longshot-builder share <game folder>`, which zips it for the "Submit your pipelines" issue.
 
 Refresh the tour's list before each release, and after a change to the shader translation or to the state a pipeline is
 made from. When the record format changes (`MAGIC2` and `SIZE2` in `scripts/pipeline_states.py` for the current version 2

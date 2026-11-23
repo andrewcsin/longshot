@@ -15,10 +15,10 @@ workflows:
           requires: [lint]
       - spirv-fixtures:
           requires: [lint]
-      - linux-longshot-build:
+      - linux-longshot-builder:
           requires: [lint, test-linux, spirv-fixtures]
           filters: pipeline.parameters.linux or pipeline.parameters.full
-      - windows-longshot-build:
+      - windows-longshot-builder:
           requires: [lint]
           filters: pipeline.parameters.windows or pipeline.parameters.full
       - windows-vulkan:
@@ -40,19 +40,19 @@ workflows:
             - e2e
             - host-windows
             - spirv-fixtures
-            - linux-longshot-build
-            - windows-longshot-build
+            - linux-longshot-builder
+            - windows-longshot-builder
             - windows-vulkan
-      - linux-longshot-build:
-          name: release-linux-longshot-build
+      - linux-longshot-builder:
+          name: release-linux-longshot-builder
           release: true
           requires: [release-version]
-      - windows-longshot-build:
-          name: release-windows-longshot-build
+      - windows-longshot-builder:
+          name: release-windows-longshot-builder
           release: true
           requires: [release-version]
       - release-stage:
-          requires: [release-linux-longshot-build, release-windows-longshot-build]
+          requires: [release-linux-longshot-builder, release-windows-longshot-builder]
       - mb/release-sign:
           name: release-sign
           context: release-signing
@@ -77,8 +77,8 @@ workflows:
             - e2e
             - host-windows
             - spirv-fixtures
-            - linux-longshot-build
-            - windows-longshot-build
+            - linux-longshot-builder
+            - windows-longshot-builder
             - windows-vulkan
             - website
             - website-deploy

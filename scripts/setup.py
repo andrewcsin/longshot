@@ -7,7 +7,7 @@ Safe to run again: each step does only what is missing, then a summary says what
       is left alone
     - the pre-commit and commit-msg hooks (pre-commit install)
     - Claude Code's magicbean plugin, when Claude Code is installed: the commands to install it when it is missing
-    - Rust, which a build compiles longshot-build with (dev.py installs the build tools tools.lock names itself)
+    - Rust, which a build compiles longshot-builder with (dev.py installs the build tools tools.lock names itself)
 
 It never signs in and never reads or writes a token: sign in yourself, `python -I ../Tooling/scripts/forge.py login`.
 Standard library only.
@@ -107,11 +107,11 @@ def plugin(done, todo):
                     "      /plugin install %s" % (PLUGIN, TOOLING_URL, PLUGIN))
 
 
-RUST = "1.99"   # (mise.toml's, rust/README.md's: longshot-build and the lifter)
+RUST = "1.99"   # (mise.toml's, builder/README.md's: longshot-builder and the lifter)
 
 
 def toolchain(done, todo):
-    """What a game build needs here: Rust, to compile longshot-build (dev.py does, and installs tools.lock's build tools
+    """What a game build needs here: Rust, to compile longshot-builder (dev.py does, and installs tools.lock's build tools
     itself, the ones players' builders use)"""
     cargo = shutil.which("cargo")
     if not cargo:
@@ -120,7 +120,7 @@ def toolchain(done, todo):
     code, out = run([cargo, "--version"], timeout=60)
     version = out.split()[1] if code == 0 and len(out.split()) > 1 else "?"
     if version.startswith(RUST + "."):
-        done.append("Rust: cargo %s (longshot-build; dev.py installs tools.lock's build tools)" % version)
+        done.append("Rust: cargo %s (longshot-builder; dev.py installs tools.lock's build tools)" % version)
     else:
         todo.append("Rust: cargo %s, not %s: `mise install` (mise.toml pins it) (%s)" % (version, RUST, SETUP_DOC))
 

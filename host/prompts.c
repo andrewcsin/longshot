@@ -1,13 +1,13 @@
 /* (longshot) The button prompts of the controller in use: the game's button-icon font (Font2/Scalable/External.*.bfotf, every
    icon in a text: dialogue, the control hints, menus) made from prompts/External.bfotf in the game folder, which
-   rust/crates/build-assets/src/prompts draws with every controller face's icons at build time, and served from the game folder's cache/prompts/
+   builder/crates/build-assets/src/prompts draws with every controller face's icons at build time, and served from the game folder's cache/prompts/
    (made again whenever the face or the controls change, so a cache: host/game_layout.c), with each Switch button's icon pointed
    at the face's icon of the pad input bound to it (host/nn_hid.c's controls, the menu's Layout preset and Controls page). So the
    icons say which button to press on this pad, custom controls too.
 
    The face: longshot_options.ini's button_prompts (the menu's Button prompts row): 0 Auto, from the first controller's type and name
    (SDL; with none, and none through XInput, the keyboard's), else 1 Switch, 2 Xbox, 3 PlayStation 4, 4 PlayStation 5, 5 Steam
-   Deck, 6 Keyboard. The keyboard face (rust/crates/build-assets/src/prompts/keys.rs) points each Switch button at the icon of the first key bound to it,
+   Deck, 6 Keyboard. The keyboard face (builder/crates/build-assets/src/prompts/keys.rs) points each Switch button at the icon of the first key bound to it,
    the sticks at the keys that move (the Controls page's: stick_shows) and the mouse that turns the camera, and keeps the
    Switch's textures and the Talk ring's places. The game reads the font once, at its start; a new face or new controls are
    written where it keeps it, and its texts drawn again (the live part, below).
@@ -65,9 +65,9 @@ int rx_option(int id, int otherwise);   /* rx_backend.c: the Insert menu's rows 
 #define LAYOUTS_ROMFS "UI/Layout2Archive/Common.Product.100.Nin_Ounce_NVN2.blarc.zs"
 #define MAGIC 0x18029a7fu
 #define PAD_BASE 0xF700
-#define FACE_CODES 32   /* (each face's code points: its pad icons, then at STATIC_AT its d-pad icons; rust/crates/build-assets/src/prompts) */
+#define FACE_CODES 32   /* (each face's code points: its pad icons, then at STATIC_AT its d-pad icons; builder/crates/build-assets/src/prompts) */
 #define STATIC_AT 24
-/* the keyboard face (rust/crates/build-assets/src/prompts/keys.rs): each key's icon at KEY_BASE + its key code; a text's code for a Switch button on a key,
+/* the keyboard face (builder/crates/build-assets/src/prompts/keys.rs): each key's icon at KEY_BASE + its key code; a text's code for a Switch button on a key,
    given out as they come (key_slot); the sticks' icons in a text, the keyboard's and the game's own (stick_code's order) */
 #define KEY_BASE (PAD_BASE + FACE_CODES * HOS_PROMPT_N)
 #define SLOT_BASE 0xEEC0
@@ -79,22 +79,22 @@ int rx_option(int id, int otherwise);   /* rx_backend.c: the Insert menu's rows 
 #define BUTTON_BINDS (2 * HOS_SW_N)
 #define BINDS (BUTTON_BINDS + 4)
 static const char *const faces[HOS_PROMPT_N] = {"switch", "xbox", "ps4", "ps5", "steamdeck", "keyboard"};
-/* the Switch buttons' code points in the font, in HOS_SW_* order (rust/crates/build-assets/src/prompts SWITCH) */
+/* the Switch buttons' code points in the font, in HOS_SW_* order (builder/crates/build-assets/src/prompts SWITCH) */
 static const uint16_t switch_code[HOS_SW_N] = {0xE040, 0xE041, 0xE042, 0xE043, 0xE056, 0xE057, 0xE044, 0xE045,
                                                0xE046, 0xE047, 0xE04B, 0xE04C, 0xE062, 0xE060, 0xE063, 0xE061};
-/* the pad input whose icon an unbound Switch button shows (rust/crates/build-assets/src/prompts DEFAULT: host/nn_hid.c's default controls) */
+/* the pad input whose icon an unbound Switch button shows (builder/crates/build-assets/src/prompts DEFAULT: host/nn_hid.c's default controls) */
 static const unsigned char switch_pad[HOS_SW_N] = {
     HOS_PAD_EAST, HOS_PAD_SOUTH, HOS_PAD_NORTH, HOS_PAD_WEST, HOS_PAD_LSTICK, HOS_PAD_RSTICK, HOS_PAD_LSHOULDER,
     HOS_PAD_RSHOULDER, HOS_PAD_LTRIGGER, HOS_PAD_RTRIGGER, HOS_PAD_START, HOS_PAD_BACK, HOS_PAD_LEFT, HOS_PAD_UP,
     HOS_PAD_RIGHT, HOS_PAD_DOWN};
-/* the d-pad icons that follow the face, not the controls (rust/crates/build-assets/src/prompts STATIC) */
+/* the d-pad icons that follow the face, not the controls (builder/crates/build-assets/src/prompts STATIC) */
 static const uint16_t static_code[3] = {0xE049, 0xE064, 0xE065};
-/* the sticks' icons the keyboard face shows as keys (rust/crates/build-assets/src/prompts/keys.rs STICKS): L down, up, left-right, right, left, up-down,
+/* the sticks' icons the keyboard face shows as keys (builder/crates/build-assets/src/prompts/keys.rs STICKS): L down, up, left-right, right, left, up-down,
    any way; R the same; R's four ways */
 static const uint16_t stick_code[15] = {0xE050, 0xE052, 0xE054, 0xE058, 0xE05A, 0xE05C, 0xE05E, 0xE051, 0xE053, 0xE055,
                                         0xE059, 0xE05B, 0xE05D, 0xE05F, 0xE068};
 /* the ways each of L's icons means (a bit each, in HOS_KEY_MOVE_*'s order: up, down, left, right), and the keys the build drew
-   on the icons of more than one way (rust/crates/build-assets/src/prompts/keys.rs MOVE: host/nn_hid.c's default movement keys) */
+   on the icons of more than one way (builder/crates/build-assets/src/prompts/keys.rs MOVE: host/nn_hid.c's default movement keys) */
 static const unsigned char stick_ways[7] = {2, 1, 12, 8, 4, 3, 15};
 static const unsigned char move_default[4] = {0x57, 0x53, 0x41, 0x44};
 
@@ -341,7 +341,7 @@ static uint8_t *read_all(const char *path, const char *magic, long *n) {   /* (t
     return t;
 }
 
-/* the resource size table, decompressed (rust/crates/build-assets/src/prompts size_table): "RESTBL", u32 version, u32 name field's size, u32
+/* the resource size table, decompressed (builder/crates/build-assets/src/prompts size_table): "RESTBL", u32 version, u32 name field's size, u32
    hashed entries, u32 named entries; each hashed one u32 CRC-32 of a file's path and u32 size, by CRC; each named one (a path
    whose CRC-32 another path has too) the path in the name field and u32 size, by name. 1 when t (n bytes) is one */
 static int restbl_head(const uint8_t *t, size_t n, uint32_t *name, uint32_t *hashed, uint32_t *named) {
@@ -417,7 +417,7 @@ static int game_table(const char *key, char *out, size_t cap) {
 
 /* mods.c, own_sizes: the entry the prompts' font (prompts/External.bfotf, every face's) needs in a size table whose entry for
    the game's font is `entry`: its size with the allowance the game's entry gives the RomFS's font (decompressed) over its
-   size (rust/crates/build-assets/src/prompts's font is the game's own redrawn, so it is read as the game reads its own). `entry` when that
+   size (builder/crates/build-assets/src/prompts's font is the game's own redrawn, so it is read as the game reads its own). `entry` when that
    fits; 0 when the game folder has no prompts' font or the RomFS no font of its own (then no font is served) */
 uint32_t hos_prompts_font_entry(uint32_t entry) {
     char dir[MAX_PATH], path[MAX_PATH];
@@ -586,7 +586,7 @@ static void add_run(Run **runs, size_t *nruns, size_t *cap, uint32_t off, uint32
 }
 
 /* cache/prompts/Common.bntx.zs: the game's textures (the RomFS's, as they stream) with the blocks of
-   prompts/<face>/textures.bin that this pad's controls choose (rust/crates/build-assets/src/prompts, build-assets: "HPTX", u32 count;
+   prompts/<face>/textures.bin that this pad's controls choose (builder/crates/build-assets/src/prompts, build-assets: "HPTX", u32 count;
    each: u8 Switch button (0xff: always), u8 pad input, u16, u32 runs; each run: u32 offset, u32 length, the bytes; a later
    entry over an earlier). Written again only when the face, the controls or the blocks changed (cache/prompts/Common.key) */
 /* out: the game's file (rel in the RomFS; base: what the build kept of it) with the runs written over it (a later one over
@@ -1054,7 +1054,7 @@ static uint8_t *font_bound(const char *dir, int face, long *n, uint32_t *key, in
 
 /* the texts' icons after a change while the game runs. The game keeps each code's glyph drawn (by the code, whatever the font
    says now), so a text's Switch button codes are rewritten to codes of their own for the face and the pad input
-   (rust/crates/build-assets/src/prompts BIND_BASE: never drawn before with another icon; in UTF-8 three bytes, as the game's), as the game
+   (builder/crates/build-assets/src/prompts BIND_BASE: never drawn before with another icon; in UTF-8 three bytes, as the game's), as the game
    lays the box out or updates it to draw it (the hook sites text.boxLayout and text.boxDraw; box: the text box pane, its text at +0xf0 in UTF-8, often
    the layout's own, its length in bytes at +0x124), and the box laid out and drawn anew (its status, at +8: 0x20000 laid
    out, 0x100000 drawn, as the word after it allows). Until a change, the texts as the game has them: the font served for
@@ -1333,7 +1333,7 @@ int hos_prompts_face(void) {
     return setup_state >= 2 && setup(dir, sizeof dir, &face) ? face : -1;
 }
 
-/* the Talk ring's place for each of A B X Y (0 east, 1 south, 2 north, 3 west: rust/crates/build-assets/src/prompts RING_PLACES): where its pad
+/* the Talk ring's place for each of A B X Y (0 east, 1 south, 2 north, 3 west: builder/crates/build-assets/src/prompts RING_PLACES): where its pad
    input is among the face buttons, else its own place on the Switch when free, else the first one free */
 static void ring_places(const int *bind, int place[4]) {
     static const int of_pad[4] = {1, 0, 3, 2};   /* (HOS_PAD_SOUTH, EAST, WEST, NORTH) */
@@ -1354,9 +1354,9 @@ static void ring_places(const int *bind, int place[4]) {
 }
 
 /* cache/prompts/Common.blarc.zs: the game's layouts (prompts/Common.blarc) with
-   - the Talk ring's A B X Y where their pad inputs are (prompts/ring.bin, rust/crates/build-assets/src/prompts: "HPRG", u32 count; each: u8
+   - the Talk ring's A B X Y where their pad inputs are (prompts/ring.bin, builder/crates/build-assets/src/prompts: "HPRG", u32 count; each: u8
      group, u8 Switch button placed, u8 place, u8, u32 runs, the runs);
-   - the ocarina hint's icons moved apart for the wide ones bound (prompts/<face>/hint.bin, rust/crates/build-assets/src/prompts HINTS: "HPHN",
+   - the ocarina hint's icons moved apart for the wide ones bound (prompts/<face>/hint.bin, builder/crates/build-assets/src/prompts HINTS: "HPHN",
      u32 count of pad inputs, each one's icon's extra width (f32), u32 panes; each: u32 offset, u8 slot, 3 bytes, f32 x): each
      icon the one before's extra further on, the last one where it is;
    the game's own bytes when both are as the game has them (served all the same: a change while it runs is written where

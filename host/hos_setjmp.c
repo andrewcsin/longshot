@@ -239,7 +239,7 @@ void hos_setjmp_return(Ctx *c, uint64_t target) {
     }
 }
 
-/* ...and every indirect jump's (rust/rt/a64_rt.c a64_ijump_hook): the setjmp return addresses are entries too
+/* ...and every indirect jump's (builder/rt/a64_rt.c a64_ijump_hook): the setjmp return addresses are entries too
    (the callers run them, recomp_sj_target), so the longjmp's BR finds a function there and never missed: it called
    the owner's code inside longjmp's own frame, which returned into longjmp's caller (0x8168215c, the UDF after OoT's
    BL longjmp: the text box thread's "branch to a non-function") */

@@ -1,6 +1,6 @@
 """Game-free: the button prompts' font patch at run time (host/prompts.c cmap4_glyph, cmap4_bind) on a cmap made the way the
-build makes it (rust/crates/build-assets/src/font/mod.rs cmap4, every face's icons; the prompts' constants read from
-rust/crates/build-assets/src/prompts/): a bound Switch button's code point gets the face's icon of its
+build makes it (builder/crates/build-assets/src/font/mod.rs cmap4, every face's icons; the prompts' constants read from
+builder/crates/build-assets/src/prompts/): a bound Switch button's code point gets the face's icon of its
 pad input, an unbound one the face's icon of its default's, the d-pad icons the face's, and the faces' icons stay. And a
 text's codes after a change while the game runs (host/prompts.c text_code): a Switch button's, by the game or rewritten
 before, the code of the face's icon of its pad input now (build-assets' BIND_BASE), the d-pad's the face's. The
@@ -26,11 +26,11 @@ from pathlib import Path
 RUN_ALL_ARGS = ["--cc", "gcc"]
 
 ROOT = Path(__file__).resolve().parents[1]
-PROMPTS = ROOT / "rust" / "crates" / "build-assets" / "src" / "prompts"
+PROMPTS = ROOT / "builder" / "crates" / "build-assets" / "src" / "prompts"
 
 
 class Prompts:
-    """The button prompts' constants as the builder has them (rust/crates/build-assets/src/prompts/), read from its source"""
+    """The button prompts' constants as the builder has them (builder/crates/build-assets/src/prompts/), read from its source"""
     def __init__(self):
         faces, keys, glyphs = ((PROMPTS / f).read_text(encoding="utf-8") for f in ("faces.rs", "keys.rs", "glyphs.rs"))
 

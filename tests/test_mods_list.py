@@ -1,5 +1,5 @@
 """mods.json, the one list of which mods are on and in which order: the game (host/mods.c, host/mods_list.c) and the build
-(rust/crates/game-files patches.rs, through its mods example: run with cargo, the build's half skipped without it) read
+(builder/crates/game-files patches.rs, through its mods example: run with cargo, the build's half skipped without it) read
 one file by one rule. No game: made-up game folders with empty mods and authored texts.
 
 host/mods.c, host/mods_list.c and host/options_path.c are built as the game builds them (Windows with its own headers and
@@ -61,9 +61,9 @@ LIST_MAX = 1 << int(re.search(r"MODS_LIST_MAX = 1 << (\d+)", (ROOT / "host" / "m
 
 
 def manifest_res(path):
-    """The game's manifest as the .res the builder links into the exe (rust/crates/build-compile/src/generated/res.rs:
+    """The game's manifest as the .res the builder links into the exe (builder/crates/build-compile/src/generated/res.rs:
     its MANIFEST, as RT_MANIFEST 1 after a .res's empty first entry)"""
-    rs = (ROOT / "rust" / "crates" / "build-compile" / "src" / "generated" / "res.rs").read_text(encoding="utf-8")
+    rs = (ROOT / "builder" / "crates" / "build-compile" / "src" / "generated" / "res.rs").read_text(encoding="utf-8")
     manifest = re.search(r'pub const MANIFEST: &str = r#"(.*?)"#;', rs, re.S).group(1).encode("utf-8")
 
     def entry(kind, name, data, flags, language):
@@ -296,7 +296,7 @@ class Game:
         return lists["start"], lists["end"], out
 
     def build_order(self, user=None, log=None, **env):
-        """What a build of this game folder reads (rust/crates/game-files patches.rs mod_order, through its mods example):
+        """What a build of this game folder reads (builder/crates/game-files patches.rs mod_order, through its mods example):
         [(name, on)] and the file it names; SKIP for both without cargo"""
         if BUILDER is None:
             return SKIP, SKIP
@@ -318,7 +318,7 @@ class Builder:
 
     def run(self, args, env=None):
         r = subprocess.run([self.cargo, "run", "-q", "--release", "-p", "game-files", "--example", "mods", "--", *args],
-                           cwd=ROOT / "rust", env=env, capture_output=True, timeout=1800)
+                           cwd=ROOT / "builder", env=env, capture_output=True, timeout=1800)
         need(r.returncode == 0, "the mods example failed: %s" % r.stderr.decode("utf-8", "replace"))
         return r.stdout.decode("utf-8")
 

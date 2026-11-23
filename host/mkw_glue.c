@@ -1005,7 +1005,7 @@ void hos_gpu_queue_submit(int channel_fd, const uint64_t *entries, uint32_t n, i
 /* The loop-header interrupt polls (the lift's A64_POLL): the virtual cores (HOS_VCORES) ask a thread holding a core a
    waiter should have to give it up there, so guest code with no nn::os call or SVC in it (a long job) is preempted
    as Horizon would preempt it. */
-/* (rust/rt/a64.h) the loop-header poll: the lifted code has cleared c->poll and calls this with no argument, so that the
+/* (builder/rt/a64.h) the loop-header poll: the lifted code has cleared c->poll and calls this with no argument, so that the
    compiler keeps guest registers in host registers across the loop header (a call handed the context could change any
    of it). The thread's context is the running one's (hos_ctx: a fiber's while it runs one), which is where the kick
    (hos_thread.c) set the flag; nothing here reads it */

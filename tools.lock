@@ -1,6 +1,6 @@
-# The build tools longshot-build carries, which are not in the repository: linux-x64 for the Linux builder, windows-x64
+# The build tools longshot-builder carries, which are not in the repository: linux-x64 for the Linux builder, windows-x64
 # for the Windows one. The release unpacks each at its dest under the builder's bundle (scripts/tools.py install), where
-# longshot-build takes it (build-driver's tools.rs): nothing is downloaded on a player's PC. A developer installs them
+# longshot-builder takes it (build-driver's tools.rs): nothing is downloaded on a player's PC. A developer installs them
 # into a checkout the same way (python -I scripts/tools.py install . --system <s>: tools/<name>), or dev.py does into its
 # tools-store/. A change is a pull request that edits this file (docs/dev/reference/releases.md, "Bumping a tool").
 #

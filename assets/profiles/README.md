@@ -13,12 +13,12 @@ since (a game update, an ExeFS patch) takes none of its counts. Every build lift
 functions in `lifted_hot_*` units at `-O2`, the ones it never saw run in `lifted_cold_*` units at `-O0`. Its text is
 `longshot-guest-profile 1 build <the game's main module's build id>`, then `f <entry> <code hash> <entries>`,
 `b <block> <count>` and `t <block> <taken count>` lines: addresses, hashes and counts only (each line checked against
-that form when committed). xz -9e: 2.8 MB, 13.8 MB of text; the lift and `longshot-lift profile --into` read it as it
+that form when committed). xz -9e: 2.8 MB, 13.8 MB of text; the lift and `longshot-builder dev profile --into` read it as it
 is. How to record it again: docs/dev/reference/build.md, "Record the guest profile".
 
 Recorded: 71,741 of the game's 294,518 functions ran in at least one of:
 
-1. 2026-11-23, the new builder (`longshot-build build --guest-profile generate`, #2286 at 851ee3f6), NVIDIA GeForce
+1. 2026-11-23, the new builder (`longshot-builder build --guest-profile generate`, #2286 at 851ee3f6), NVIDIA GeForce
    RTX 3090, Linux, Ryzen 9 7900X, headless: the six scenes of the old hot list, dev.py ab's hyrule-field,
    hyrule-field-adult, market, kakariko, deku-tree and fire-temple, each from the Kokiri start save, the counters
    cleared once in play, then the teleport and 90 s in the scene. 43,333 functions ran.
@@ -34,8 +34,8 @@ Recorded: 71,741 of the game's 294,518 functions ran in at least one of:
 ## longshot_vk.profdata.xz: the renderer's
 
 The Vulkan back end's play profile (`RX_VK_PGO`; docs/dev/developing.md, "Record the renderer's play profile"),
-compressed with xz. longshot-build unpacks it into the work folder (`longshot_vk.shipped.profdata`) and builds the
-renderer's own files with it, unless `RX_VK_PGO` says otherwise (rust/crates/build-compile/src/vk_profile.rs). A
+compressed with xz. longshot-builder unpacks it into the work folder (`longshot_vk.shipped.profdata`) and builds the
+renderer's own files with it, unless `RX_VK_PGO` says otherwise (builder/crates/build-compile/src/vk_profile.rs). A
 compiler that can't read it builds the renderer without it.
 
 One profile for every build for now. It ages rather than breaks: a function changed since the recording is compiled as

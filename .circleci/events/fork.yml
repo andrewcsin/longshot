@@ -31,12 +31,12 @@ workflows:
           name: fork-spirv-fixtures
           requires: [fork-lint]
           filters: pipeline.parameters.gpu or pipeline.parameters.full
-      - linux-longshot-build:
-          name: fork-linux-longshot-build
+      - linux-longshot-builder:
+          name: fork-linux-longshot-builder
           requires: [fork-lint, fork-test-linux, fork-spirv-fixtures]
           filters: pipeline.parameters.linux or pipeline.parameters.full
-      - windows-longshot-build:
-          name: fork-windows-longshot-build
+      - windows-longshot-builder:
+          name: fork-windows-longshot-builder
           requires: [fork-lint]
           filters: pipeline.parameters.windows or pipeline.parameters.full
       - windows-vulkan:
@@ -56,8 +56,8 @@ workflows:
             - fork-e2e
             - fork-host-windows
             - fork-spirv-fixtures
-            - fork-linux-longshot-build
-            - fork-windows-longshot-build
+            - fork-linux-longshot-builder
+            - fork-windows-longshot-builder
             - fork-windows-vulkan
       - mb/fork-report:
           repo: "<< pipeline.git.repo_owner >>/<< pipeline.git.repo_name >>"

@@ -50,9 +50,9 @@ def main():
         raise SystemExit("FAIL: the Linux main does not call driver_cache_folder")
     if main_fn.index("driver_cache_folder();") > main_fn.index("hos_display_init()"):
         raise SystemExit("FAIL: driver_cache_folder runs after the window (SDL) may have loaded Vulkan")
-    link = (ROOT / "rust" / "crates" / "build-compile" / "src" / "lib.rs").read_text(encoding="utf-8")
+    link = (ROOT / "builder" / "crates" / "build-compile" / "src" / "lib.rs").read_text(encoding="utf-8")
     if 'l.out.join(if linux { "longshot" } else { "longshot.exe" })' not in link:
-        raise SystemExit("FAIL: the Linux game is no longer named longshot (rust/crates/build-compile/src/lib.rs): NVIDIA's "
+        raise SystemExit("FAIL: the Linux game is no longer named longshot (builder/crates/build-compile/src/lib.rs): NVIDIA's "
                          "cache is filed by that name")
 
     cxx = shutil.which(args.cxx)

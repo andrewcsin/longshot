@@ -23,9 +23,9 @@ An update:
   2. backs up the folder's build files (the game, the renderer, image.bin, longshot_env.txt, longshot_options.ini, the
      texts...) into update/backups/, the last three kept; saves and mods are not touched by a build;
   3. builds that tree into the folder with its own dev.py when it has this command (so its own tools.lock and builder),
-     through the job queue, with its own longshot-build (`dev.py packs run`) in the player's build environment, sharing
+     through the job queue, with its own longshot-builder (`dev.py packs run`) in the player's build environment, sharing
      the development folder's stores: only the units and objects that changed are lifted and compiled. A folder
-     longshot-build made is built again from the game its longshot_build.json names (longshot-build update); another
+     longshot-builder made is built again from the game its longshot_builder.json names (longshot-builder update); another
      from the game dev.py finds (LONGSHOT_DEV_GAME, dev_build.json's "game", the newest .nup in ~/Games);
   4. on failure, or when stopped, puts the backup back (a stopped update is put back by the next `dev.py update` command);
      on success writes the commit into the folder (.longshot_dev_update; the picks into .longshot_dev_update_picks, the
@@ -64,9 +64,9 @@ GAME_EXE = "longshot.exe" if common.WINDOWS else "longshot"
 BACKED_UP = (GAME_EXE, "longshot_vk.dll" if common.WINDOWS else "longshot_vk.so", "image.bin", "longshot_env.txt",
              "longshot_options.ini", "language.txt", "exefs_patches.txt", "longshot_pipeline_states_shipped.bin", MARK,
              PICKS, OPEN,
-             # (longshot-build's notes: what it installed, which a rollback must put back with the files, or the next build
+             # (longshot-builder's notes: what it installed, which a rollback must put back with the files, or the next build
              # takes the folder's old files for the new ones; and what `update` builds the folder from)
-             ".longshot_installed.json", "longshot_build.json", "longshot_version.txt")
+             ".longshot_installed.json", "longshot_builder.json", "longshot_version.txt")
 BACKED_UP_DIRS = ("texts",)
 PR_NUMBER = re.compile(r"\(#(\d+)\)\s*$")
 PICKER = ["-c", "user.name=dev.py update", "-c", "user.email=dev-update@localhost"]   # (the picks' committer: local only)
@@ -434,10 +434,10 @@ def open_folder(path):
 
 # ---- the build ----
 def build_cmd(tree, game, log):
-    """(env, the command) of the folder's build: `dev.py packs run` of the tree, longshot-build's update of a folder it
-    built (its longshot_build.json names the game), else its build from the game dev.py finds"""
+    """(env, the command) of the folder's build: `dev.py packs run` of the tree, longshot-builder's update of a folder it
+    built (its longshot_builder.json names the game), else its build from the game dev.py finds"""
     env = build.environment()
-    if os.path.isfile(os.path.join(game, "longshot_build.json")):
+    if os.path.isfile(os.path.join(game, "longshot_builder.json")):
         args = ["update", game]
     else:
         args = ["build", "--game", build.game_source(build.config()), "--out", game, "--language", "en-US",

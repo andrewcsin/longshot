@@ -8,6 +8,6 @@ void hos_options_choose(int argc, char **argv);
 /* The file's path: "" before hos_options_choose or when none could be chosen (no file: every setting at its default) */
 const char *hos_options_file(void);
 /* The file's path into the log ("options: the settings file is <path>"), and the game folder's longshot_options.ini, a build's
-   from before, copied into the user folder once: when the user folder has none and it holds a setting (not only longshot-build's
+   from before, copied into the user folder once: when the user folder has none and it holds a setting (not only longshot-builder's
    compile_shaders=). Once the log is open and the user folder made */
 void hos_options_carry(void);

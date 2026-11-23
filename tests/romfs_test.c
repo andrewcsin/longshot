@@ -2,7 +2,7 @@
    zstd-stored files decoded at open with third_party/zstd) and a romfs folder. Against a romfs unpacked from the same
    .nup: every file found, of its size, read whole and in pieces from four threads at once, equal to the unpacked one;
    the two backends' folder listings the same; paths spelled as the game spells them; any case where it is asked for.
-   Built with host/zs.c as it is (HOS_ZS_ALONE: its decoders, as the game's) and run by rust/crates/game-files
+   Built with host/zs.c as it is (HOS_ZS_ALONE: its decoders, as the game's) and run by builder/crates/game-files
    (romfs.rs, the_host_s_reader), which makes the synthetic .nup, its index and
    the unpacked romfs, and checks that a .nup that is not the index's is refused.
 

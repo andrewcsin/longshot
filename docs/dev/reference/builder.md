@@ -1,12 +1,12 @@
 # The builder
 
-How `longshot-build` turns a player's own dump into a game folder: its parts, the lift and its mid IR, the units, the
+How `longshot-builder` turns a player's own dump into a game folder: its parts, the lift and its mid IR, the units, the
 gen/ folder, the runtime, the guest profile and the caches. How to run it, its switches, its times and its errors are in
 [the build](build.md); what a launcher reads from it is in [its events](build-events.md).
 
-The builder is one Rust workspace, [`rust/`](../../../rust), and one command, `longshot-build`. A release ships it as
+The builder is one Rust workspace, [`builder/`](../../../builder), and one command, `longshot-builder`. A release ships it as
 one self-contained file per platform, which carries everything it builds with ([below](#what-a-release-carries)).
-Players build through the Longshot Launcher, which runs `longshot-build build --json`; no player needs Python. It reads the .nup, lays out the game's image, lifts every guest function to LLVM IR through a typed SSA
+Players build through the Longshot Launcher, which runs `longshot-builder build --json`; no player needs Python. It reads the .nup, lays out the game's image, lifts every guest function to LLVM IR through a typed SSA
 mid IR (where its analyses and the [hook sites](hooks.md) live), compiles that IR and the host with the pinned clang,
 and writes the game folder and its assets.
 
@@ -31,9 +31,8 @@ and writes the game folder and its assets.
 | `crates/build-compile` | The compile: every unit and its flags, keys by content, the object store, the scheduler under the memory gate, the links ([below](#the-compile)) |
 | `crates/build-assets` | The finish's assets, from the romfs (the index or a folder): the texts reworded for a PC, the button prompts (the icon font, the textures in ASTC and BC4, the ring and hint places), the shader list, the shipped pipeline lists, the window's icon and the exe's name, the pipeline list's zip for `share`; each output cached by exactly its inputs |
 | `crates/build-driver` | The driver: the stages in order with their caches, the work folder and the stores, the game folder's files ([below](#a-build)) |
-| `crates/longshot-build` | The command the launcher runs; a release's carries the pack (`build.rs` embeds the file `LONGSHOT_SOURCES` names) |
+| `crates/longshot-builder` | The command the launcher runs; a release's carries the pack (`build.rs` embeds the file `LONGSHOT_SOURCES` names). `longshot-builder dev`, the lifter's own commands for developers: `lift`, `discover`, `sites`, `profile`, `words`, `decode` |
 | `crates/synthetic-game` | The builder end to end on a synthetic game: a small AArch64 program of its own (`game/main.S`) packed as a .nup, built through every stage, run with a test host, and built again after a one-instruction change ([below](#building-and-checking-the-builder)) |
-| `crates/longshot-lift` | The lifter's own command, for developers: `lift`, `discover`, `sites`, `profile`, `words`, `decode` |
 | `rt/` | The runtime the lifted code and the host share (`a64.h`, `a64_rt.c`, `a64_fp.c`), written into gen/rt/ by the lift ([below](#the-runtime)) |
 
 The dependencies are few (serde, serde_json, thiserror, toml) and pinned by checksum in `Cargo.lock`. A new one is
@@ -43,8 +42,8 @@ named in its pull request.
 
 `build_driver::build::build`, in order:
 
-1. **Before anything is read**: the work folder held (`longshot-build.lock`: one build at a time, `work_folder_busy`
-   otherwise) and the game folder too (`.longshot-build.lock` in it, `game_folder_busy`: two work folders building
+1. **Before anything is read**: the work folder held (`longshot-builder.lock`: one build at a time, `work_folder_busy`
+   otherwise) and the game folder too (`.longshot-builder.lock` in it, `game_folder_busy`: two work folders building
    into one game folder), the PC kept awake, the game folder apart from the work folder, the stores and the tools
    (`game_folder_overlaps`) and writable, warnings for a hard drive (`slow_disk`) or little room (`low_disk_space`).
 2. **Read** (`read`): the exefs from the .nup (game-files), the mods' ExeFS patches (`mods.json`'s order, clashes with
@@ -66,7 +65,7 @@ named in its pull request.
    the folder holds the old build or the new one. The builder's own files it no longer makes (an upscaler not asked
    for any more, a language not reworded) are taken out in the same swap. A file still as the last finish put it, with
    the same bytes, is not copied again (`.longshot_installed.json`). An asset that could not be made is an
-   `asset_not_made` warning (the game does without). Then the seed pipeline list, `language.txt`, `longshot_version.txt`, `exefs_patches.txt` and `longshot_build.json`,
+   `asset_not_made` warning (the game does without). Then the seed pipeline list, `language.txt`, `longshot_version.txt`, `exefs_patches.txt` and `longshot_builder.json`,
    what `update` builds the folder again from. The object store's clean-up, the times (`build_times.json`).
 6. **Shaders** (`shaders`): the built game run with `--prepare-shaders` (`build_driver::shaders`), in the game's own
    environment. It never fails a build: a PC whose Vulkan can't, a run silent for 15 minutes, `--no-prepare-shaders`,
@@ -88,7 +87,7 @@ puts each such `.old` back where its file is missing, removes the other `.old` a
 running game holds is removed at the PC's restart) and copies in every file whose bytes are not the new build's, so it
 leaves the folder whole.
 
-`longshot-build update <game folder>` is the same build from the folder's `longshot_build.json`: its game, its
+`longshot-builder update <game folder>` is the same build from the folder's `longshot_builder.json`: its game, its
 upscalers and its user folder; its language is kept. A folder this builder did not build is refused (`not_built_here`).
 
 ### The game folder
@@ -105,8 +104,8 @@ upscalers and its user folder; its language is kept. A folder this builder did n
 | `language.txt`, `longshot_options.ini` | The game's language; the shader preparation's level (`compile_shaders=`) when `--compile-shaders` was given |
 | `longshot_version.txt` | The release (`version=`), the sources' fingerprint (`source=`), the report addresses |
 | `exefs_patches.txt` | The mods' ExeFS patches applied, and those refused (the Mods tab reads it) |
-| `longshot_build.json`, `.longshot_installed.json` | What `update` rebuilds from; what the last finish copied in (each file's SHA-1 and stat: a file the builder put there and nobody changed is its own to replace or remove) |
-| `.longshot-build.lock`, `.longshot_romfs.json` | One build at a time into this folder; the rules and the .nup the romfs index was made by |
+| `longshot_builder.json`, `.longshot_installed.json` | What `update` rebuilds from; what the last finish copied in (each file's SHA-1 and stat: a file the builder put there and nobody changed is its own to replace or remove) |
+| `.longshot-builder.lock`, `.longshot_romfs.json` | One build at a time into this folder; the rules and the .nup the romfs index was made by |
 | `licenses/` | The licences of the vendored code the game folder carries |
 
 There is no `romfs` folder: the game reads its romfs from the .nup. A game folder built from an unpacked dump (a
@@ -116,7 +115,7 @@ developer's) has its `romfs` hard-linked in instead, and no index. What the game
 ### The romfs, read in place
 
 A .nup already holds every romfs file whole, so the builder copies none of its 26 GB. It writes
-`longshot_romfs.idx` ([format](../../../rust/crates/game-files/src/romfs.rs)): each file's name, its offset and size
+`longshot_romfs.idx` ([format](../../../builder/crates/game-files/src/romfs.rs)): each file's name, its offset and size
 in the .nup, and whether the .nup stores it as it is (most files) or as one zstd frame (decoded when it is opened, at
 about 2 GB/s). The index names the .nup by its absolute path and identifies it by its size and its TOC's SHA-256 (in the
 .nup's header, so the check reads 128 bytes). `.longshot_romfs.json` beside it says the rules it was made by
@@ -143,14 +142,14 @@ blocks, nothing decoded whole; a `.zs` file the .nup keeps in a frame of its own
 ## The whole lift
 
 `lift::whole::run(&LiftOptions, &Reporter)` takes the game's image (`image.bin`, `image.json`) and the tree's tables
-and writes gen/. The driver calls it; so does `longshot-lift lift`:
+and writes gen/. The driver calls it; so does `longshot-builder dev lift`:
 
 ```
-longshot-lift lift --work <dir> --repo <checkout> --exefs <dir>/exefs    # <dir>/image read, <dir>/gen written
+longshot-builder dev lift --work <dir> --repo <checkout> --exefs <dir>/exefs    # <dir>/image read, <dir>/gen written
 ```
 
-`longshot-build lift --work <dir>` is the same lift as a build runs it (the tree's tables and profile, the lifts'
-store). `longshot-lift` with no arguments prints its usage, with the rest: `--profile-generate`, `--profile`, the IR's switches
+`longshot-builder lift --work <dir>` is the same lift as a build runs it (the tree's tables and profile, the lifts'
+store). `longshot-builder dev` with no arguments prints its usage, with the rest: `--profile-generate`, `--profile`, the IR's switches
 (`--no-polls`, `--no-mark-bitmap`, `--sync-all-at-calls`, `--mark-each`, `--no-simplify`), `--unit-cost`, `--force`.
 
 1. **Discovery** (`cfg`): the entries from the image alone (the modules' symbols, relocations, unwind tables, BL and
@@ -195,7 +194,7 @@ making a text, and an `update` with nothing changed makes none.
 
 On the game: gen/ is 26 MB instead of 5.7 GB. A first build at 23 jobs on all 24 threads of this PC took 180 s
 without the texts and 173 s with them written (one build each, within the runs' noise: the texts are made in the
-compile's workers instead of before it). `LONGSHOT_KEEP_IR=1`, `longshot-lift lift` and an instrumented lift write
+compile's workers instead of before it). `LONGSHOT_KEEP_IR=1`, `longshot-builder dev lift` and an instrumented lift write
 the texts as before.
 
 On the game, a whole lift is 76 s on one core (about 5.7 GB of IR in 495 units, the lifted game's: a first build compiles about 1,000 with the host's, the renderer's and the third-party ones, [the build](build.md#build-times); 6 s with every unit kept), and lifting
@@ -222,7 +221,7 @@ and only when its bytes change.
 
 | File | What | Built |
 |---|---|---|
-| `lifted_<entry>.ll`, `lifted_hot_<entry>.ll`, `lifted_cold_<entry>.ll` | (`LONGSHOT_KEEP_IR=1`, `longshot-lift lift`, an instrumented lift) The lifted functions, LLVM IR, `f_<entry>(ptr)` each; else not written, [made as the compile needs them](#the-units-texts) | each one object; hot ones at the hot code's level, cold ones at the cold code's |
+| `lifted_<entry>.ll`, `lifted_hot_<entry>.ll`, `lifted_cold_<entry>.ll` | (`LONGSHOT_KEEP_IR=1`, `longshot-builder dev lift`, an instrumented lift) The lifted functions, LLVM IR, `f_<entry>(ptr)` each; else not written, [made as the compile needs them](#the-units-texts) | each one object; hot ones at the hot code's level, cold ones at the cold code's |
 | `units.txt` | A line per unit, most costly first: `<file> <compile cost> <bytes> <key> <content sha1> <functions>` (the cost in bytes of IR, a function's size plus its square over 1.4 MB; `-` for the content key of a unit whose text is not made yet, its cost and size estimated) | read by the compile: its order, and the start of each object's key |
 | `table.c` | `a64_fn_count`, `a64_fn_addr[]`, `a64_fn_ptr[]`: every function and hooked address, ascending (what `a64_lookup` searches); each hooked address's `f_<address>`, a tail call of its host function | one object |
 | `imports.c` | A stub for each hooked symbol `host/` does not define (it logs its first call and returns 0), and each NVN function routed to `nvn2_dispatch` | one object |
@@ -231,7 +230,7 @@ and only when its bytes change.
 | `rt/a64_rt.c`, `rt/a64_fp.c` | The runtime ([below](#the-runtime)) | an object each, at `-O2` |
 | `functions.txt` | `<entry> <instructions> <unit>` a function | none: for tools (profiles, Tracy) |
 | `edits.txt` | `<entry> <edits' key> <what changes it>` a function the edits change | none: what the lift did |
-| `profile_map.txt` | (`--profile-generate` only) what each unit's counters count | read by `longshot-lift profile` |
+| `profile_map.txt` | (`--profile-generate` only) what each unit's counters count | read by `longshot-builder dev profile` |
 | `lift.key` | The lift's key and counts | none |
 
 gen/ is made from the game: like everything in the work folder, it stays on the PC.
@@ -272,8 +271,8 @@ recompiler, sirit, Dear ImGui, ReShade's FX compiler and zbic's zstd. `cargo run
 
 ## What a release carries
 
-A release's `longshot-build` (`longshot-build-<v>-linux-x64`, `longshot-build-<v>-windows-x64.exe`) carries, packed
-inside it (`rust/crates/build-driver/src/sources.rs`; `scripts/longshot_build.py sources` makes the pack):
+A release's `longshot-builder` (`longshot-builder-<v>-linux-x64`, `longshot-builder-<v>-windows-x64.exe`) carries, packed
+inside it (`builder/crates/build-driver/src/sources.rs`; `scripts/longshot_builder.py sources` makes the pack):
 
 - **the tree** it builds from: `host/`, `gpu/`, the `third_party/` and `assets/` the build reads, the release's name
   (`VERSION`), the prebuilt third-party objects (`third_party_objects/`), RenHDrum's library;
@@ -284,24 +283,24 @@ or most of whose sources did not change has the same bytes there, and a delta fr
 760 KB for a one-file change). At the first use the tree is unpacked into `<cache>/sources/<the members' hash>/`, each
 file checked against its SHA-256 and the folder renamed into place once whole; each tool once into
 `<cache>/tools/<name>-<hash>/`, linked from there, so a release with the same tool unpacks nothing of it. That takes
-about 2 s. `longshot-build sources` unpacks it now and prints the folders (a launcher can do it ahead of the first
+about 2 s. `longshot-builder sources` unpacks it now and prints the folders (a launcher can do it ahead of the first
 build).
 
 The tree a build uses is, in order: `--root`, `LONGSHOT_ROOT`, the pack the program carries, else the checkout the
-program is in (a developer's build, under `rust/target/`, carries no pack). A program with none of them stops with
+program is in (a developer's build, under `builder/target/`, carries no pack). A program with none of them stops with
 `tools_incomplete`.
 
 ## The stores and the work folder
 
 ```
-<cache>/                       LONGSHOT_CACHE, else %LOCALAPPDATA%\Longshot\Build, else $XDG_CACHE_HOME/longshot-build or ~/.cache/longshot-build
-  sources/<hash>/              the tree a release's longshot-build carries, unpacked (above)
+<cache>/                       LONGSHOT_CACHE, else %LOCALAPPDATA%\Longshot\Builder, else $XDG_CACHE_HOME/longshot-builder or ~/.cache/longshot-builder
+  sources/<hash>/              the tree a release's longshot-builder carries, unpacked (above)
   tools/<name>-<hash>/         its build tools, unpacked; each folder here and in sources/ marked used (.used) by each
                                build; one no release used for a week goes, the last two kept
   runtimes/                    the upscalers' downloaded runtimes
   work/<folder name>-<hash>/   a game folder's work folder (--work names another); <hash>: of the game folder's absolute path
-    longshot-build.lock        one build at a time
-    game_folder.txt            the game folder it builds: a work folder whose game folder is gone (no longshot_build.json,
+    longshot-builder.lock        one build at a time
+    game_folder.txt            the game folder it builds: a work folder whose game folder is gone (no longshot_builder.json,
                                its parent there) and that no build used for a day is removed after a build
     finish/                    the assets as made, laid out as the game folder (the finish puts them in)
     exefs/                     the game's code modules as read (every build reads them again)
@@ -343,7 +342,7 @@ another clang made them stale, and they said only hot or not of a function.
 
 - **Keyed by the guest code**: a function by its entry and a hash of its instruction words, a block by its first
   instruction's address. A function whose words changed (a game update, an ExeFS patch) no longer matches and its
-  counts are left out, never put on other code. Runs add up (`longshot-lift profile --into`). The file holds addresses,
+  counts are left out, never put on other code. Runs add up (`longshot-builder dev profile --into`). The file holds addresses,
   hashes and counts only, nothing of the game's code, so it can be committed.
 - **Where it is**: `assets/profiles/guest.profile.xz`, xz-compressed, read as it is (`profile::Profile::load` takes
   either) and keyed by its bytes. The driver uses it when it is there; without it every function is built at the
@@ -386,7 +385,7 @@ branch weighted unlikely) the exact semantics run instead, in a helper written o
 Rust 1.99.1, as `scripts/renhdrum.py` pins it.
 
 ```
-cd rust && cargo build --release                                         # target/release/longshot-build, longshot-lift
+cd builder && cargo build --release                                         # target/release/longshot-builder
 python -I tests/test_lifter.py --cargo cargo --llvm-mc llvm-mc          # (tests/run_all.py runs both where their
 python -I tests/test_lifter_semantics.py --cargo cargo --cxx clang++    #  tools are found)
 ```
@@ -404,12 +403,12 @@ python -I tests/test_lifter_semantics.py --cargo cargo --cxx clang++    #  tools
   program (`game/main.S`: integer, float and memory work, indirect calls, an `svc`, a call into the host that reads the
   RomFS) as an NSO in a .nup with a small RomFS; the builder's read stage (taking the test's build id:
   `read::read_exefs_of`), the real lift and compile (the game module alone, a test host with the real `host/romfs.c`
-  and `rust/rt`); the program run and its result checked; then one instruction changed and the build again, which
+  and `builder/rt`); the program run and its result checked; then one instruction changed and the build again, which
   must compile only that unit. Linux only.
 - Each crate's own tests (`cargo test -p <crate>`) need no game: the read stage's run on .nup files they make, the
   driver's on stand-in stages (`Stages`), the compile's on small trees.
 
-Every word is generated: no check reads the game. Like everything in this repository, nothing in `rust/` holds or is
+Every word is generated: no check reads the game. Like everything in this repository, nothing in `builder/` holds or is
 made from the game: no instruction words of it, no addresses beyond what a
 [site table](hooks.md#what-a-table-may-hold) may hold.
 

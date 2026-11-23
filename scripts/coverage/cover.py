@@ -50,8 +50,8 @@ COMPILER_S = 6478.0   # (the lifted C's -O1 compiler-seconds: nightly-34's first
 # ---- the toolchain ------------------------------------------------------------------------------------------------------
 def tool_dirs():
     local = os.environ.get("LOCALAPPDATA", "")
-    # (what a release's longshot-build unpacked into its cache: build-driver's sources.rs)
-    cache = os.environ.get("LONGSHOT_CACHE") or os.path.join(local, "Longshot", "Build")
+    # (what a release's longshot-builder unpacked into its cache: build-driver's sources.rs)
+    cache = os.environ.get("LONGSHOT_CACHE") or os.path.join(local, "Longshot", "Builder")
     return sorted(glob.glob(os.path.join(cache, "sources", "*", "tools", "llvm-mingw", "bin")),
                   key=os.path.getmtime, reverse=True)
 
@@ -66,7 +66,7 @@ def tool(name, given=None):
     p = shutil.which(name)
     if p:
         return p
-    sys.exit("cover: no %s found (longshot-build's unpacked tools, or on the PATH)" % name)
+    sys.exit("cover: no %s found (longshot-builder's unpacked tools, or on the PATH)" % name)
 
 
 def image_base(exe):

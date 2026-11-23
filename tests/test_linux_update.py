@@ -1,7 +1,7 @@
 """The Linux build's sysroot (scripts/linux/deps.sh), packed as tools.lock's archive (scripts/tools.py pack and unpack):
 its system libraries' aliases carried as their bytes, its one relative link kept. (The game folder's launcher and bin/
-went with the old builder: longshot-build puts the game in the folder itself; the sysroot's place is named by what it is
-in the object keys, rust/crates/build-compile/src/key.rs.)
+went with the old builder: longshot-builder puts the game in the folder itself; the sysroot's place is named by what it is
+in the object keys, builder/crates/build-compile/src/key.rs.)
 
 python -I -B tests/test_linux_update.py
 """

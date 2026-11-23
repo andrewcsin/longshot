@@ -131,7 +131,7 @@ int main(int real_argc, char **real_argv) {
         } else {
             why = (shellpipe ? "a pipe the player chose (game | tee) is an external stderr: no file, stderr still the pipe"
                              : steamtty ? "Steam's markers in a developer's own terminal session (stdin a tty): stream, no surprise file"
-                                        : "the builder's --prepare-shaders step under Steam's markers: its merged stdout/stderr pipe is read line by line by longshot-build: no file, stderr still the pipe");
+                                        : "the builder's --prepare-shaders step under Steam's markers: its merged stdout/stderr pipe is read line by line by longshot-builder: no file, stderr still the pipe");
             CHECK(!f);
             CHECK(fstat(2, &st) == 0 && S_ISFIFO(st.st_mode));
             printf("PASS: %s\n", shellpipe ? "a shell-piped stderr is left exactly as the player made it"

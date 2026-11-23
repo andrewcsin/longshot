@@ -20,7 +20,7 @@
    raised in it, host/prompts.c) is served with every enabled mod's own table merged in (an entry larger than the game's wins)
    and the entry of every file a mod serves raised to what its size needs: two mods that each grow files load together. Written to
    modcache/rsizetable.zs in the game folder at each start that needs it (merge_sizes).
-   (hookshot) ExeFS patches are applied when the game is built (rust/crates/game-files/src/patches.rs: the code is compiled ahead of time from
+   (hookshot) ExeFS patches are applied when the game is built (builder/crates/game-files/src/patches.rs: the code is compiled ahead of time from
    the patched instructions, their data writes are in image.bin). The build lists what it applied in exefs_patches.txt in the
    game folder; a patch file the list does not have with the same contents waits for the next build, and the menu says so.
    From Skybound's loader (NotRexed/SkyboundTotk a64-kit/hos/mods.c, MIT): its RomFS part. The list, its order and switches and
@@ -347,7 +347,7 @@ static void carry_state(const char *game_dir) {
 }
 
 /* A mod's id in mods.json: "local/" and its path under the mods folder, until mods have manifests. The game's file names
-   are UTF-8 (on Windows by the exe's manifest: rust/crates/build-compile/src/generated/res.rs), which is what the file holds. 0 (out "") for a name
+   are UTF-8 (on Windows by the exe's manifest: builder/crates/build-compile/src/generated/res.rs), which is what the file holds. 0 (out "") for a name
    that is not (bytes of a Linux folder's name; a name outside ASCII on a Windows from before the manifest's code page):
    that mod is never named in the file, so it is on and after the named ones. An id is the folder's name exactly as the disk
    has it: compared byte for byte, here and in the build, on every system */
@@ -357,7 +357,7 @@ static int mod_id(const char *name, char *out, size_t cap) {
     return 0;
 }
 
-/* The build (rust/crates/game-files/src/patches.rs list_file) is given the game folder only, so a list that is not there is named there:
+/* The build (builder/crates/game-files/src/patches.rs list_file) is given the game folder only, so a list that is not there is named there:
    modcache/mods_json.txt holds its path, and is taken away when the list is beside the game or not there at all. With or
    without mods, once the list exists: a build may come after mods are added. A run with a settings file of its own (HOS_OPTIONS_FILE: a test, a script) leaves the note
    as it is, as it leaves the player's settings */
@@ -606,7 +606,7 @@ static uint64_t state_key(void) {
     return h;
 }
 
-/* ---- ExeFS patches: what the build applied (exefs_patches.txt, rust/crates/game-files/src/patches.rs) against the files there now */
+/* ---- ExeFS patches: what the build applied (exefs_patches.txt, builder/crates/game-files/src/patches.rs) against the files there now */
 static uint32_t fnv32_file(const char *path, int *ok) {
     FILE *f = fopen(path, "rb");
     uint32_t h = 0x811C9DC5u;

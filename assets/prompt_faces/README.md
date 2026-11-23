@@ -1,7 +1,7 @@
 # Button-prompt faces: reworking their images
 
 Every image a face shows in the game is made at the build, from the user's RomFS and Kenney's Input Prompts
-(`third_party/kenney_input`), by longshot-build (`rust/crates/build-assets/src/prompts/`). Nothing from the game is kept in git. To change an image, either change
+(`third_party/kenney_input`), by longshot-builder (`builder/crates/build-assets/src/prompts/`). Nothing from the game is kept in git. To change an image, either change
 what it is made from, or draw it by hand and put it here.
 
 ## What is made, and from what
@@ -26,7 +26,7 @@ Switch buttons: `a b x y ls rs l r zl zr plus minus left up right down`.
 
 ## Drawing one by hand
 
-1. Write out what the build makes (and the game's own textures, to draw over), from rust/ (your own romfs, a folder of
+1. Write out what the build makes (and the game's own textures, to draw over), from builder/ (your own romfs, a folder of
    its files; not in the repository):
 
        PROMPTS_DUMP=<png folder> cargo run --release -p build-assets --example assets -- prompts .. <romfs> <out folder>

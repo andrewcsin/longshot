@@ -3,7 +3,7 @@
    The game fails each model that uses one and asks for it again: the Great Fairy Fountain's floor is in the Hyrule
    Field preload, which then never finishes, and its 10.8 MiB model is decoded about 15 times a second while Link is
    in Kokiri or the Market (~1.3 cores on the Steam Deck). The builder's RomFS index points each at its stand-in
-   (rust/crates/game-files/src/romfs.rs, the same choice); a romfs folder (a developer's unpacked dump) keeps them. So
+   (builder/crates/game-files/src/romfs.rs, the same choice); a romfs folder (a developer's unpacked dump) keeps them. So
    the host reads the same stand-in in their place, from the folder too, and writes nothing to the player's files. */
 #include "hos.h"
 #include "romfs.h"
@@ -16,7 +16,7 @@ HANDLE hos_fs_open_read(const char *path);   /* nn_fs.c */
 const char *hos_fs_romfs_rel(const char *path);
 int hos_fs_resolve_read(const char *guest, char *path, size_t cap);
 
-/* Each damaged texture and the stand-in rust/crates/game-files (romfs.rs stand_ins) picks for it in the game's Tex folder (the same kind
+/* Each damaged texture and the stand-in builder/crates/game-files (romfs.rs stand_ins) picks for it in the game's Tex folder (the same kind
    of texture by the end of its name, then the longest common start): the builder's choice, so a game folder looks
    the same whichever fixed it. tests/test_damaged_rom_files.py holds the two to each other */
 static const struct { const char *damaged, *stand_in; } stand_ins[] = {
@@ -26,7 +26,7 @@ static const struct { const char *damaged, *stand_in; } stand_ins[] = {
 };
 #define STAND_INS (sizeof stand_ins / sizeof *stand_ins)
 
-/* 1: the file starts as zstd data (a frame, or a skippable frame: rust/crates/game-files zstd::starts_as_zstd); 0: it does not; -1: it could not
+/* 1: the file starts as zstd data (a frame, or a skippable frame: builder/crates/game-files zstd::starts_as_zstd); 0: it does not; -1: it could not
    be read, and is left to the open that follows */
 static int starts_as_zstd(const char *path) {
     unsigned char b[4];

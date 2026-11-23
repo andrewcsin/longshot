@@ -10,7 +10,7 @@
    - else beside the game, as before: a game started by itself (RecompLauncher, which sets its rows in that file and updates in
      place, a shortcut, the tools) keeps its folder's.
    Chosen with no side effect, before anything reads it. The build's own choice stays in the game folder's file: compile_shaders=,
-   which longshot-build writes there (gpu/vk/vk_draw.cpp compile_all). A game folder's file from before is copied once into the
+   which longshot-builder writes there (gpu/vk/vk_draw.cpp compile_all). A game folder's file from before is copied once into the
    user folder when that has none (hos_options_carry), whole or not at all (host/hos_atomic_file.h): a kill in the copy leaves no
    file there, and the next start copies again. */
 #include "hos_paths.h"   /* (first: windows.h, host/posix's on Linux) */
@@ -107,7 +107,7 @@ void hos_options_choose(int argc, char **argv) {
 
 const char *hos_options_file(void) { return file; }
 
-/* Whether the file at path has a setting of the player's: a key=value line other than compile_shaders= (longshot-build writes
+/* Whether the file at path has a setting of the player's: a key=value line other than compile_shaders= (longshot-builder writes
    that one into a new folder before the game has started) */
 static int has_settings(const char *path) {
     FILE *f = fopen(path, "r");
@@ -127,7 +127,7 @@ void hos_options_carry(void) {
     if (done) return;
     done = 1;
     const char *own = getenv("HOS_OPTIONS_FILE");
-    /* (where it is, for a report: longshot-build share reads it from this line) */
+    /* (where it is, for a report: longshot-builder share reads it from this line) */
     hos_log("options: the settings file is %s", file[0] ? file : "none (every setting at its default, nothing saved)");
     if ((own && own[0]) || !file[0] || GetFileAttributesA(file) != INVALID_FILE_ATTRIBUTES) return;
     char from[MAX_PATH];

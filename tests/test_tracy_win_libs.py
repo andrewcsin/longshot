@@ -4,7 +4,7 @@ The client asks for its libraries with `#pragma comment(lib, ...)` (ws2_32, adva
 but dbghelp's are under _MSC_VER, which the clang of llvm-mingw does not define: there nothing reads them, and a library
 missing from the link line is an undefined symbol at the link (GetUserNameExA, without secur32). So every library the
 pragmas in third_party/tracy/public name must be on the Windows link of the executable: in host_libs, or in the libraries
-the builder (rust/crates/build-compile/src/lib.rs) adds in a Tracy build. Text only: no compiler, no Tracy build, no game.
+the builder (builder/crates/build-compile/src/lib.rs) adds in a Tracy build. Text only: no compiler, no Tracy build, no game.
 
     python -I -B tests/test_tracy_win_libs.py
 """
@@ -33,8 +33,8 @@ def pragma_libs():
 
 def linked_libs():
     """The -l libraries of the executable's Windows link: host_libs' Windows half and the Tracy build's ones
-    (rust/crates/build-compile/src/lib.rs)"""
-    where = "rust/crates/build-compile/src/lib.rs"
+    (builder/crates/build-compile/src/lib.rs)"""
+    where = "builder/crates/build-compile/src/lib.rs"
     src = (ROOT / where).read_text(encoding="utf-8")
     host = between(src, "let host_libs: Vec<String> = if linux {", "let mut game = None;", where=where)
     windows = host.split("} else {", 1)[1]
@@ -53,7 +53,7 @@ def main():
     missing = sorted(l for l in asked if l not in host | tracy)
     for l in missing:
         print("FAIL: %s (asked for by %s) is not on the Windows link of the executable: neither in host_libs nor "
-              "in a Tracy build (rust/crates/build-compile/src/lib.rs)" % (l, ", ".join(asked[l])))
+              "in a Tracy build (builder/crates/build-compile/src/lib.rs)" % (l, ", ".join(asked[l])))
     if missing:
         sys.exit(1)
     print("OK: the %d libraries Tracy's pragmas ask for are linked (%s)" % (len(asked), ", ".join(sorted(asked))))

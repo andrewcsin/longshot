@@ -1,5 +1,5 @@
 # The light checks of every pull request to main and every push to it (docs/dev/reference/ci.md): the pull request's
-# title; rust/'s checks (rustfmt, clippy, cargo test: longshot-build and its lifter); the builder end to end on a
+# title; builder/'s checks (rustfmt, clippy, cargo test: longshot-builder and its lifter); the builder end to end on a
 # synthetic game; the host's C compiled for Windows (scripts/check_host_compile.py, with llvm-mingw); actionlint; the
 # website's checks. No game data is involved. tests/run_all.py's game-free checks and the shader recompiler fixtures run
 # on CircleCI (.circleci/), not here. There is no Windows runner: what only Windows can check is in
@@ -54,14 +54,14 @@ jobs:
           print("ok: %s" % title)
           PY
 
-  # (rust/'s checks: longshot-build, its lifter and their crates, as `mise run rust` runs them)
+  # (builder/'s checks: longshot-builder, its lifter and their crates, as `mise run rust` runs them)
   rust:
-    name: rust/ (rustfmt, clippy, cargo test)
+    name: builder/ (rustfmt, clippy, cargo test)
     runs-on: ubuntu-24.04
     timeout-minutes: 30
     defaults:
       run:
-        working-directory: rust
+        working-directory: builder
     steps:
       - name: Check out source
         uses: https://github.com/actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
@@ -76,9 +76,9 @@ jobs:
         with:
           path: |
             ~/.cargo/registry
-            rust/target
-          key: rust-${{ hashFiles('rust/Cargo.lock') }}-${{ hashFiles('rust/**/*.rs') }}
-          restore-keys: rust-${{ hashFiles('rust/Cargo.lock') }}-
+            builder/target
+          key: rust-${{ hashFiles('builder/Cargo.lock') }}-${{ hashFiles('builder/**/*.rs') }}
+          restore-keys: rust-${{ hashFiles('builder/Cargo.lock') }}-
       - name: rustfmt
         run: cargo fmt --all --check
       - name: clippy
@@ -92,19 +92,19 @@ jobs:
         with:
           path: |
             ~/.cargo/registry
-            rust/target
-          key: rust-${{ hashFiles('rust/Cargo.lock') }}-${{ hashFiles('rust/**/*.rs') }}
+            builder/target
+          key: rust-${{ hashFiles('builder/Cargo.lock') }}-${{ hashFiles('builder/**/*.rs') }}
 
-  # (the builder end to end on a synthetic game (rust/crates/synthetic-game): a made-up AArch64 program packed as a game,
-  # lifted, compiled and linked by longshot-build's stages, and run; no game data. clang and lld from the distribution:
+  # (the builder end to end on a synthetic game (builder/crates/synthetic-game): a made-up AArch64 program packed as a game,
+  # lifted, compiled and linked by longshot-builder's stages, and run; no game data. clang and lld from the distribution:
   # an AArch64-capable clang assembles the synthetic program)
   e2e:
-    name: longshot-build end to end (synthetic game)
+    name: longshot-builder end to end (synthetic game)
     runs-on: ubuntu-24.04
     timeout-minutes: 20
     defaults:
       run:
-        working-directory: rust
+        working-directory: builder
     steps:
       - name: Check out source
         uses: https://github.com/actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
@@ -125,9 +125,9 @@ jobs:
         with:
           path: |
             ~/.cargo/registry
-            rust/target
-          key: rust-e2e-${{ hashFiles('rust/Cargo.lock') }}-${{ hashFiles('rust/**/*.rs') }}
-          restore-keys: rust-e2e-${{ hashFiles('rust/Cargo.lock') }}-
+            builder/target
+          key: rust-e2e-${{ hashFiles('builder/Cargo.lock') }}-${{ hashFiles('builder/**/*.rs') }}
+          restore-keys: rust-e2e-${{ hashFiles('builder/Cargo.lock') }}-
       - name: The synthetic game, end to end
         env:
           LONGSHOT_E2E: '1'
@@ -137,8 +137,8 @@ jobs:
         with:
           path: |
             ~/.cargo/registry
-            rust/target
-          key: rust-e2e-${{ hashFiles('rust/Cargo.lock') }}-${{ hashFiles('rust/**/*.rs') }}
+            builder/target
+          key: rust-e2e-${{ hashFiles('builder/Cargo.lock') }}-${{ hashFiles('builder/**/*.rs') }}
 
   # (the host's C as a player's Windows build compiles it, with llvm-mingw's Linux build of tools.lock's release: every
   # host unit build-compile plans, with its flags, compiled -fsyntax-only against a synthetic gen/rt (the lift's runtime
@@ -158,7 +158,7 @@ jobs:
         run: scripts/ci_rust.sh
       - name: llvm-mingw version
         id: llvm
-        run: echo "name=$(python3 -I scripts/longshot_build.py llvm-mingw --name --host linux)" >> "$GITHUB_OUTPUT"
+        run: echo "name=$(python3 -I scripts/longshot_builder.py llvm-mingw --name --host linux)" >> "$GITHUB_OUTPUT"
       # (the downloads only, llvm-mingw's archive and tools.lock's, each checked by its size and SHA-256 when taken: read by
       # every run, written only by a push to main)
       - uses: https://github.com/actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
@@ -170,7 +170,7 @@ jobs:
           path: ${{ runner.temp }}/tools-cache
           key: windows-tools-downloads-${{ hashFiles('tools.lock') }}
       - name: llvm-mingw
-        run: echo "LONGSHOT_MINGW=$(python3 -I scripts/longshot_build.py llvm-mingw "$RUNNER_TEMP/llvm" --host linux)" >> "$GITHUB_ENV"
+        run: echo "LONGSHOT_MINGW=$(python3 -I scripts/longshot_builder.py llvm-mingw "$RUNNER_TEMP/llvm" --host linux)" >> "$GITHUB_ENV"
       # (tools.lock's windows-x64 CPM cache, what a player's Windows build compiles with: the Vulkan, SPIR-V and VMA
       # headers, FFmpeg's and dav1d's)
       - name: tools.lock's cpm

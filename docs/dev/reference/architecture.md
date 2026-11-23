@@ -13,7 +13,7 @@ how the renderer accounts for memory and decides per PC, and the rules the code 
 
 | Part | Where | What it is |
 |---|---|---|
-| The builder | [`rust/`](../../../rust) | `longshot-build`: reads the dump, lays out the image, lifts each guest function to LLVM IR through its mid IR, compiles and links the game and the renderer, writes the game folder ([the builder](builder.md)) |
+| The builder | [`builder/`](../../../builder) | `longshot-builder`: reads the dump, lays out the image, lifts each guest function to LLVM IR through its mid IR, compiles and links the game and the renderer, writes the game folder ([the builder](builder.md)) |
 | The host | [`host/`](../../../host) | Horizon OS: threads, SVCs, memory, file system, HID, audio, display, and NVN2 (`nvn_native.c`) |
 | The hook sites | [`host/game/`](../../../host/game) | Where Longshot changes the game's functions, as data the lift reads, and the host's callbacks ([hook sites](hooks.md)) |
 | The renderer | [`gpu/vk/`](../../../gpu/vk) | The Vulkan back end: replays NVN2 command streams, translates shaders, presents, runs upscalers and frame generation |
@@ -25,7 +25,7 @@ mkw-recomp so its fixes still apply as a patch, which is why game-specific code 
 
 ### From dump to game folder
 
-`longshot-build build` runs the whole build ([the build](build.md), [the builder](builder.md)). The stages:
+`longshot-builder build` runs the whole build ([the build](build.md), [the builder](builder.md)). The stages:
 
 ```
 .nup ──read (game-files)──▶ exefs/ (the code modules; LZ4 and ZBIC segments decoded)      ┐
@@ -63,7 +63,7 @@ changed, and a new builder release reuses the object store ([the builder](builde
 
 ### The mid IR and the hook sites
 
-The lifter does not write C and patch it. Each guest function is built as mid IR (`rust/crates/mir`): blocks of typed
+The lifter does not write C and patch it. Each guest function is built as mid IR (`builder/crates/mir`): blocks of typed
 SSA values over the guest state's locations, each instruction's semantics from the Arm ARM (`crates/sem`). Every change
 Longshot makes to a function is an edit of that IR, in Rust data (`crates/edits`): each [hook site](hooks.md)'s form,
 placed by `crates/sites` from `host/game/`'s tables, the supported build's patches, and the host's entry hooks of the
@@ -77,7 +77,7 @@ state, registers are SSA values between the places that need them in memory, fla
 gen/ is the contract between the lift and the compile ([the gen/ folder](builder.md#the-gen-folder)): the units and
 `units.txt`, the function table (`table.c`, what `a64_lookup` searches), the import stubs (`imports.c`), the boot
 constants `host/hos_main.c` reads (`image.c`), and the runtime in `gen/rt/`, copied from
-[`rust/rt`](../../../rust/rt) with the lift's config (`a64_config.h`). The host is compiled with `-I gen/rt`, so the
+[`builder/rt`](../../../builder/rt) with the lift's config (`a64_config.h`). The host is compiled with `-I gen/rt`, so the
 lifted code and the host share one guest model: the context, guest memory, the page marks, the exclusive monitor, the
 setjmp calls, the float helpers ([the runtime](builder.md#the-runtime)).
 
@@ -106,7 +106,7 @@ nearly all of it (99.6% of programs between a stable and a nightly), so a furthe
 instead of about 8 GB. The cache file's head names the store, and a cache of a store that is gone starts over. Deleting
 the store while no game runs is safe: each game folder prepares again. A store made again is new files put in the old
 ones' place, never the old ones cut short, so a game still reading them keeps them (Linux), and while one has them open
-they are not replaced (Windows). `longshot-build` and the launcher keep `LONGSHOT_SHADER_STORE` for the game they start (the
+they are not replaced (Windows). `longshot-builder` and the launcher keep `LONGSHOT_SHADER_STORE` for the game they start (the
 shaders' preparation at the build, the launcher's Play), so the shaders are prepared in the store the game plays with.
 
 ### The host
@@ -335,7 +335,7 @@ switch, and the header only mirrors the rule for the log and the test). Sizes th
 computed in `policy_rule`, and each site calls the rule again at its first use.
 
 The program cache's stamp covers `vk_shader.cpp`, `vk_bank.cpp`, `vk_state.h`, `eden/`, `sirit/` and `compat/`
-(`rust/crates/build-compile/src/generated/shader_stamp.rs`). `device_policy.h` is not in the stamp, so every field `vk_shader.cpp` reads must be folded
+(`builder/crates/build-compile/src/generated/shader_stamp.rs`). `device_policy.h` is not in the stamp, so every field `vk_shader.cpp` reads must be folded
 into `translator_stamp`. The test fails if one is not.
 
 ### How switches are read

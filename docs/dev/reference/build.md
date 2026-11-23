@@ -1,27 +1,27 @@
 # The build
 
-How to run `longshot-build`: its commands and options, the switches it reads, the compiler memory gate, the guest
+How to run `longshot-builder`: its commands and options, the switches it reads, the compiler memory gate, the guest
 profile, how long a build takes, and what each error means. How the builder works inside (the lift, the units, gen/,
 the caches' keys) is in [the builder](builder.md); what a launcher reads from it is in [its events](build-events.md). To
 set up a PC, see [setup](../setup.md); for quick builds against a base, see [developing](../developing.md#build-quickly).
 
 ## Build a game folder
 
-A release's `longshot-build` is one self-contained file per platform (`longshot-build-<v>-linux-x64`,
-`longshot-build-<v>-windows-x64.exe`): the sources, assets, prebuilt objects and build tools are packed inside and
+A release's `longshot-builder` is one self-contained file per platform (`longshot-builder-<v>-linux-x64`,
+`longshot-builder-<v>-windows-x64.exe`): the sources, assets, prebuilt objects and build tools are packed inside and
 unpacked into its cache at the first use ([what a release carries](builder.md#what-a-release-carries)). A developer's
-is `rust/target/release/longshot-build` once built (`cd rust && cargo build --release`) and builds from the checkout it
+is `builder/target/release/longshot-builder` once built (`cd builder && cargo build --release`) and builds from the checkout it
 is in. The tree it builds from (`host/`, `gpu/vk/`, `third_party/`, `assets/`) is, in order: `--root`,
 `LONGSHOT_ROOT`, the pack it carries, the checkout above the program.
 
 ```sh
-longshot-build build --game <file.nup> --out <game folder>     # a first build
-longshot-build update <game folder>                            # the same folder again, from what it was built from
-longshot-build check --game <file.nup>                         # the supported build? (exit 0: yes; 1: no)
-longshot-build share <game folder> [--out <dir>]               # the pipeline list zipped for the "Submit your pipelines" issue
-longshot-build sources                                         # unpack the pack it carries now, and print the folders
-longshot-build --version                                       # the release it carries and its tree's hash
-longshot-build --help                                          # the usage (also -h, help)
+longshot-builder build --game <file.nup> --out <game folder>     # a first build
+longshot-builder update <game folder>                            # the same folder again, from what it was built from
+longshot-builder check --game <file.nup>                         # the supported build? (exit 0: yes; 1: no)
+longshot-builder share <game folder> [--out <dir>]               # the pipeline list zipped for the "Submit your pipelines" issue
+longshot-builder sources                                         # unpack the pack it carries now, and print the folders
+longshot-builder --version                                       # the release it carries and its tree's hash
+longshot-builder --help                                          # the usage (also -h, help)
 ```
 
 `--game` is a .nup, or a folder with `romfs/` and `exefs/` in it (an unpacked dump: a developer's; its romfs is
@@ -38,7 +38,7 @@ in place: **keep the .nup where it was**, or the game stops with `nup_moved` and
 | `--json` | [Events](build-events.md) as JSON Lines on stdout, and nothing else there. Without it, the same as text for a person |
 | `--language <code>` | The game's language (`en-US`, `en-GB`, `fr`, `fr-CA`, `de`, `it`, `es`, `es-419`, `pt-BR`, `nl`, `pl`, `ru`, `ja`, `ko`, `zh-Hans`, `zh-Hant`). Default: the folder's, else the system's (`LC_ALL`, `LC_MESSAGES`, `LANG`, `LANGUAGE`), else `en-US`. `update` keeps the folder's |
 | `--upscaler dlss,fsr4,xess\|none` | Upscalers built in and their vendors' runtimes put in the game folder ([below](#the-upscalers-runtimes)). `update` keeps the folder's unless given |
-| `--accept-licenses nvidia,amd,intel` | The vendors' licenses the player accepted: a runtime is downloaded only with its vendor's (`license_not_accepted` otherwise). Noted for `update` on this PC (`<cache>/licenses/`, by the game folder) and in `longshot_build.json`; an update takes a license only when both say so and its pin is the builder's, so a record copied or edited accepts nothing. The launcher passes it on `update` too |
+| `--accept-licenses nvidia,amd,intel` | The vendors' licenses the player accepted: a runtime is downloaded only with its vendor's (`license_not_accepted` otherwise). Noted for `update` on this PC (`<cache>/licenses/`, by the game folder) and in `longshot_builder.json`; an update takes a license only when both say so and its pin is the builder's, so a record copied or edited accepts nothing. The launcher passes it on `update` too |
 | `--compile-shaders most\|all` | What the shader preparation builds, written to `longshot_options.ini` (`compile_shaders=`): `most` (default), or `all`, the predicted pipelines too (about 40 % more time) |
 | `--no-prepare-shaders` | Leave the shader preparation to the game's first start |
 | `--user <folder>` | The user folder the game is started with: its `mods.json` says which mods' ExeFS patches go in |
@@ -48,7 +48,7 @@ in place: **keep the .nup where it was**, or the game stops with `nup_moved` and
 Exit status: 0 done, 1 stopped (the `error` event says why), 2 a command line it does not take (said on stderr with the
 usage).
 
-An update trusts the game folder's `longshot_build.json` for its game files, upscalers and user folder: they are
+An update trusts the game folder's `longshot_builder.json` for its game files, upscalers and user folder: they are
 checked as a build's are (the places apart: `game_folder_overlaps`, `game_files_overlap`; the game files read and
 checked again), and the licenses are this PC's note's, not the record's.
 
@@ -58,15 +58,15 @@ For developers, to run and time a stage alone. Each takes `--json`.
 
 | Command | What it does |
 |---|---|
-| `longshot-build image --game <...> --work <dir> [--out <folder>] [--user <folder>]` | The read stage: `<dir>/exefs/` and `<dir>/image/` (the mods read from `--out`'s, default `<dir>/folder`) |
-| `longshot-build index --game <file.nup> --out <folder>` | The romfs's index alone, into `<folder>` |
-| `longshot-build lift --work <dir> [--store <dir>] [--jobs N]` | The lift, from `<dir>/image/` to `<dir>/gen/`, with the tree's tables and guest profile |
-| `longshot-build compile --work <dir> [--store <dir>] [--jobs N] [--upscaler ..]` | The compile of `<dir>/gen/` and the tree into `<dir>/build/`, with the environment's switches (a release build only with `RX_RELEASE=1`) |
+| `longshot-builder image --game <...> --work <dir> [--out <folder>] [--user <folder>]` | The read stage: `<dir>/exefs/` and `<dir>/image/` (the mods read from `--out`'s, default `<dir>/folder`) |
+| `longshot-builder index --game <file.nup> --out <folder>` | The romfs's index alone, into `<folder>` |
+| `longshot-builder lift --work <dir> [--store <dir>] [--jobs N]` | The lift, from `<dir>/image/` to `<dir>/gen/`, with the tree's tables and guest profile |
+| `longshot-builder compile --work <dir> [--store <dir>] [--jobs N] [--upscaler ..]` | The compile of `<dir>/gen/` and the tree into `<dir>/build/`, with the environment's switches (a release build only with `RX_RELEASE=1`) |
 | `... compile --only renderer\|game` | The renderer alone (no lift needed: `dev.py vk`), or the game without the renderer |
 | `... compile --dry-run` | What it would compile, and which files it reads are missing; nothing compiled |
 | `... compile --third-party-objects <dir>` | The release's prebuilt third-party set, written to `<dir>`; no game needed |
 
-The lifter has its own command for its parts, `longshot-lift` (`lift`, `discover`, `sites`, `profile`, `words`,
+The lifter has its own commands for its parts, `longshot-builder dev` (`lift`, `discover`, `sites`, `profile`, `words`,
 `decode`; [the builder](builder.md#the-whole-lift)).
 
 ## What builds again
@@ -99,7 +99,7 @@ empty, `0`, `false`, `off` or `no` is off.
 
 | Switch | What it does |
 |---|---|
-| `LONGSHOT_CACHE=<dir>` | The per-user cache: the work folders and, by default, the stores. Default: `%LOCALAPPDATA%\Longshot\Build` on Windows, `$XDG_CACHE_HOME/longshot-build` (else `~/.cache/longshot-build`) elsewhere |
+| `LONGSHOT_CACHE=<dir>` | The per-user cache: the work folders and, by default, the stores. Default: `%LOCALAPPDATA%\Longshot\Builder` on Windows, `$XDG_CACHE_HOME/longshot-builder` (else `~/.cache/longshot-builder`) elsewhere |
 | `LONGSHOT_STORE=<dir>` | The stores' folder (`--store` wins) |
 | `LONGSHOT_ROOT=<dir>` | The tree to build from (`--root` wins) |
 | `LONGSHOT_JOBS=<n>` | Workers (`--jobs` wins); `0` or empty: one per CPU thread but one. Not a whole number: `bad_jobs` |
@@ -127,7 +127,7 @@ empty, `0`, `false`, `off` or `no` is off.
 **The tools**
 
 <a id="the-build-tools"></a>The build tools are the builder's own: `tools.lock`'s compiler, sysroot and libraries, in
-its tree at `tools/<name>` (a release's `longshot-build` carries them in its pack and unpacks them at its first use; a
+its tree at `tools/<name>` (a release's `longshot-builder` carries them in its pack and unpacks them at its first use; a
 checkout's come from `python -I scripts/tools.py install . --system <s>`; [releases.md](releases.md#toolslock)). Each is named to the compile by its variable below, over whatever the PC
 sets: a player's own `RX_CPM` or `LONGSHOT_MINGW` never stands in for them. The variables count only where the tree has
 no such tool (a checkout without `tools/`), or for a developer who sets `LONGSHOT_OWN_TOOLS=1` (dev.py does, with its
@@ -155,14 +155,14 @@ libraries on the search path), but with `LONGSHOT_SHADER_STORE`, so it prepares 
 **The lift** keeps no unit's text by default: the compile has each made as it needs it ([the
 builder](builder.md#the-units-texts)). `LONGSHOT_KEEP_IR=1` writes them to gen/ (5.7 GB), to read or compare them.
 It takes `LONGSHOT_LIFT_REG_CALLS=1`: direct calls pass guest registers in machine registers (off by
-default; `longshot-lift lift --reg-calls`). A function of more than 60,000 mid IR instructions is split into pieces of
-about 20,000 for the compiler (`longshot-lift lift --split-over N --split-piece N`; `0`: no split), and lifted units are
+default; `longshot-builder dev lift --reg-calls`). A function of more than 60,000 mid IR instructions is split into pieces of
+about 20,000 for the compiler (`longshot-builder dev lift --split-over N --split-piece N`; `0`: no split), and lifted units are
 compiled with two caps on LLVM's slowest passes (`-mllvm -cgpp-huge-func=1000 -grow-region-complexity-budget=1000`).
 On this PC they took the compile's CPU time from 2,172 s to 1,821 s, and the longest unit from 171.5 s to 13.4 s.
 
 ## The upscalers' runtimes
 
-The builder downloads the vendors' files a build asks for itself (`rust/crates/build-driver/src/runtimes.rs`), each
+The builder downloads the vendors' files a build asks for itself (`builder/crates/build-driver/src/runtimes.rs`), each
 from its vendor at one pinned release, checked against its SHA-256, and kept in `<cache>/runtimes/` for every later
 build. Nothing is downloaded without its vendor's license in `--accept-licenses`.
 
@@ -194,13 +194,13 @@ instead, so the CPUs stay busy while a big one waits for room.
 The work folders and the stores are in the per-user cache, apart from the game folder and the tools:
 
 ```
-<cache>/work/<game folder's name>-<hash>/    exefs/, image/, gen/, build/, build_times.json, build.log, longshot-build.lock
+<cache>/work/<game folder's name>-<hash>/    exefs/, image/, gen/, build/, build_times.json, build.log, longshot-builder.lock
 <cache>/store/compile/                       the object store
 <cache>/store/lifts/<key>/                   whole lifts
 <cache>/runtimes/                            the upscalers' downloaded runtimes, by SHA-256
 ```
 
-A launcher sets `LONGSHOT_CACHE` to a folder of its own (the Longshot Launcher: `longshot-build` in its build files
+A launcher sets `LONGSHOT_CACHE` to a folder of its own (the Longshot Launcher: `longshot-builder` in its build files
 folder), so its Storage page covers the builder's files too.
 
 The layout and what each holds: [the builder](builder.md#the-stores-and-the-work-folder). A first build writes about
@@ -212,7 +212,7 @@ next build a first build. The game folder must not be inside the work folder, th
 
 ### What the builder trusts
 
-longshot-build trusts its own per-user cache once it unpacked it: what it carries (`<cache>/sources/`, `<cache>/tools/`)
+longshot-builder trusts its own per-user cache once it unpacked it: what it carries (`<cache>/sources/`, `<cache>/tools/`)
 is checked file by file against its SHA-256 as it is unpacked, the folder renamed into place whole, and then taken as it
 is at every later build, as are the work folders, the object store and the lifts' store. So anyone who can write the
 cache can change what the next build compiles: it is the player's own folder (or the launcher's, `LONGSHOT_CACHE`), and
@@ -223,7 +223,7 @@ variables (`LONGSHOT_LLVM`, `LONGSHOT_SYSROOT`, `LONGSHOT_FFMPEG`, `LONGSHOT_SDL
 stores and the cache are `LONGSHOT_CACHE`, `LONGSHOT_STORE`, `LONGSHOT_OBJ_STORE` and `LONGSHOT_THIRD_PARTY_OBJECTS`;
 `LONGSHOT_NGX_SDK` names the DLSS SDK; `LONGSHOT_PERF_URL` is where `perf-report` sends. The build switches (`RX_*`,
 `A64_*`, `LONGSHOT_KEEP_IR`, `LONGSHOT_IR_LEVEL`, `LONGSHOT_TRACY`, `LONGSHOT_FSR`, ...: [build switches](#build-switches))
-change the code it makes. A launcher that runs longshot-build for a player should start it with none of these but
+change the code it makes. A launcher that runs longshot-builder for a player should start it with none of these but
 `LONGSHOT_CACHE` (and those it sets on purpose: `LONGSHOT_JOBS`, `LONGSHOT_BUILDER_EXE`, the game folder's `builder=`
 line): every other `LONGSHOT_*`, `RX_*` and `A64_*` variable
 cleared, so nothing in the player's environment (a developer's settings left behind, or something planted there)
@@ -237,19 +237,19 @@ It replaces the hot list and the hot pieces' clang profile. It holds addresses, 
 game's code, so it is committed, xz-compressed (2.8 MB; 13.8 MB of text), and read as it is.
 
 Every build uses it: branch weights and entry counts in the IR; the functions that ran most in `lifted_hot_*` units at
-`-O2` (`RX_HOT_OPT`); the functions it saw never run in `lifted_cold_*` units at `-O0` (`RX_COLD_OPT`; `longshot-lift
-lift --cold-unit-cost 0` keeps them in the regular units). A function whose code changed since the recording (a game
+`-O2` (`RX_HOT_OPT`); the functions it saw never run in `lifted_cold_*` units at `-O0` (`RX_COLD_OPT`; `longshot-builder
+dev lift --cold-unit-cost 0` keeps them in the regular units). A function whose code changed since the recording (a game
 update, an ExeFS patch) takes none of its counts: it is built as without a profile. `--guest-profile <file>` builds
 with another profile, `--guest-profile generate` an instrumented game to record one.
 
 ### Record the guest profile
 
-1. Build an instrumented game folder: `longshot-build build --game <file.nup> --out <folder> --work <work>
+1. Build an instrumented game folder: `longshot-builder build --game <file.nup> --out <folder> --work <work>
    --guest-profile generate` (its own folder and work folder: every unit counts its blocks and branches, and
    `<work>/gen/profile_map.txt` says what each counter counts).
 2. Play the scenes the profile should cover with that folder's game and `HOS_GUEST_PROFILE=<raw>` set: `host/guest_profile.c` writes the counts every 10 s and at exit. Create
    `<raw>.reset` to clear the counters (after the loading), `<raw>.dump` to write them now.
-3. Make the profile, adding to the committed one (read compressed as it is), and compress it: `longshot-lift profile
+3. Make the profile, adding to the committed one (read compressed as it is), and compress it: `longshot-builder dev profile
    --map <work>/gen/profile_map.txt --raw <raw> --into assets/profiles/guest.profile.xz --out guest.profile`, then
    `xz -9e -c guest.profile > assets/profiles/guest.profile.xz`. Several `--raw` files add up. The counts of the
    same code add up; a function whose code changed keeps the new runs' alone. Leaving `--into` out starts afresh.
@@ -278,7 +278,7 @@ not in these times: about 5 minutes on an RTX 3090 with `most`.
 
 A first build needs **about 5 GB free**: the work folder ends at 1.7 GB, the game folder about 0.6 GB (and the romfs's
 index, 16 MB), a release's
-longshot-build unpacks what it carries into its cache (about 0.6 GB: the sources and the build tools), and the builder
+longshot-builder unpacks what it carries into its cache (about 0.6 GB: the sources and the build tools), and the builder
 warns (`low_disk_space`) below 3 GB free for a first build ([where things are](#where-things-are)). This is the one
 place the number is worked out: the player docs ([requirements](../../user/requirements.md)) link here.
 
@@ -302,8 +302,8 @@ the build log, `build.log` in the work folder.
 | `game_folder_not_writable`, `game_folder_link`, `game_folder_overlaps` | The game folder can't be written, has a link in it, or is inside the builder's own folders | Choose a folder of your own |
 | `game_running`, `stage_failed` | The new files could not replace the old (the game is running from there) or could not be written; the old game is untouched | Close the game, free room, build again |
 | `disk_full`, `drive_error` | No room, or the drive could not read its own files | Free room; repair the drive (`chkdsk <drive> /f` on Windows) |
-| `not_built_here` | `update` of a folder this builder did not build (no `longshot_build.json`) | `build` into it once |
-| `tools_incomplete`, `stage_not_ready` | The program carries no pack (a developer's build) and is not in a checkout, or a build tool is missing | `--root <checkout>`, or a release's `longshot-build` |
+| `not_built_here` | `update` of a folder this builder did not build (no `longshot_builder.json`) | `build` into it once |
+| `tools_incomplete`, `stage_not_ready` | The program carries no pack (a developer's build) and is not in a checkout, or a build tool is missing | `--root <checkout>`, or a release's `longshot-builder` |
 | `tool_failed` | A tool the build ran failed | Read `build.log` |
 | `license_not_accepted`, `bad_license` | An upscaler's vendor files are needed without its license in `--accept-licenses`, or a name there is not `nvidia`, `amd` or `intel` | Accept the license, or build without that upscaler |
 | `download_failed` | A vendor's runtime could not be downloaded, or its SHA-256 did not match | Check the connection and build again |
@@ -333,7 +333,7 @@ part; `dev.py paths <part>` prints one, for scripts.
 | `bases/` | Shared bases, one per commit of main (`dev.py base`) | |
 | `tools-store/` | `tools.lock`'s build tools, one folder per `tools.lock`, shared by every checkout (`dev.py` names them with `LONGSHOT_OWN_TOOLS=1`) | |
 | `store/` | The builder's stores, which every base and pack shares (`compile/`, `lifts/`): `dev.py` passes `--root <tree> --store <this folder>` | `LONGSHOT_STORE` |
-| `cargo/` | The cargo target folder `longshot-build` is compiled in, for every checkout | |
+| `cargo/` | The cargo target folder `longshot-builder` is compiled in, for every checkout | |
 | `queue/` | The job queue's `history.jsonl`, jobs' `tmp/`, `nvcache/` | `LONGSHOT_QUEUE_STATE` |
 | `config/` | `dev_build.json`, `job_queue.json` | |
 | `work/` | `mise run build`'s work folder (`work-windows/`: `RX_TARGET=windows`) | `--work` |
@@ -342,7 +342,7 @@ part; `dev.py paths <part>` prints one, for scripts.
 | `update/` | `dev.py update`'s worktree `tree/`, `work/`, the game folder's `backups/`, `history.md` | |
 | `tools/` | glslang (`mise run setup`) and Tracy's capture tools (`mise run tracy-tools`) | |
 
-`mise run build -- <longshot-build args>` is `dev.py packs run -- <args>`: it compiles this checkout's `longshot-build`
+`mise run build -- <longshot-builder args>` is `dev.py packs run -- <args>`: it compiles this checkout's `longshot-builder`
 (into `cargo/`, or takes `LONGSHOT_BUILD`, a ready-made one), and runs it with the tree, the store and `work/` as its
 `--work` unless you give one. `mise run build-dev` is `packs run -- compile`.
 
@@ -356,7 +356,7 @@ Test Farm sets its stores and `HOME` itself.
 
 | Tool | Purpose |
 |---|---|
-| `longshot-build` | A game folder from your dump, and each stage alone |
-| `longshot-lift` | The lifter's parts: discovery, the sites, the whole lift, the guest profile, single words |
+| `longshot-builder` | A game folder from your dump, and each stage alone |
+| `longshot-builder dev` | The lifter's parts: discovery, the sites, the whole lift, the guest profile, single words |
 | `cargo run -p build-compile --example plan -- --work <dir>` | What the compile would build, and with which flags |
 | `cargo run --release -p build-assets --example assets -- <step> ...` | One asset step alone |

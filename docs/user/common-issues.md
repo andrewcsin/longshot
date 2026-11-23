@@ -59,8 +59,8 @@ download is genuine.
    twice as long or more (an estimate, not a measurement). An update that changes little takes seconds. A hard drive
    works, but builds are much slower than on an SSD.
 2. **Free about 5 GB** before the first build ([requirements](requirements.md)). The builder keeps its work (about 2 GB: the compiled files) in its
-   cache folder, so the next update only rebuilds what changed: `~/.cache/longshot-build` on Linux,
-   `%LOCALAPPDATA%\Longshot\Build` on Windows. Deleting it is safe; the next build then takes as long as the first.
+   cache folder, so the next update only rebuilds what changed: `~/.cache/longshot-builder` on Linux,
+   `%LOCALAPPDATA%\Longshot\Builder` on Windows. Deleting it is safe; the next build then takes as long as the first.
 
 [Search build reports](https://longshot.magicbean.dev/progress/#problem-search?q=build)
 

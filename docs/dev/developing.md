@@ -14,16 +14,16 @@ fine.
 |---|---|---|
 | Against a base | `dev.py pack` ([below](#test-a-change-against-a-base)) | Any change you want to run in the game |
 | Renderer only | `dev.py vk` | A change under `gpu/vk/` that the game isn't built from |
-| Again, in place | `longshot-build update <game folder>` | Your own game folder after a change: only the units and files the change touched compile |
+| Again, in place | `longshot-builder update <game folder>` | Your own game folder after a change: only the units and files the change touched compile |
 | Fast | `dev.py game --quick`, or `RX_HOT_OPT=O1` | Checking that something works: a start, a menu, a log, a screenshot |
-| Default | `mise run build -- <longshot-build args>`, `dev.py game`, `longshot-build build` | Anything you measure, and every release |
+| Default | `mise run build -- <longshot-builder args>`, `dev.py game`, `longshot-builder build` | Anything you measure, and every release |
 
-`dev.py vk` is `longshot-build compile --only renderer`; `mise run build-dev` is `longshot-build compile` alone, over a
+`dev.py vk` is `longshot-builder compile --only renderer`; `mise run build-dev` is `longshot-builder compile` alone, over a
 work folder already lifted.
 
 **Never measure a fast build.** It compiles the hot code at `-O1`: no fps, frame times, build times or profiles from it.
 `dev.py` is `scripts/dev.py`: run it with `python -I scripts/dev.py ...` (`mise run dev -- ...` is the same).
-`dev.py --help` lists its commands. `longshot-build` is `rust/target/release/longshot-build` once built (`cd rust &&
+`dev.py --help` lists its commands. `longshot-builder` is `builder/target/release/longshot-builder` once built (`cd builder &&
 cargo build --release`); its commands and options are in [the build](reference/build.md).
 
 ### What is kept between builds
@@ -43,7 +43,7 @@ Each stage is cached by exactly what makes it, and no key holds a path, the buil
 
 - **An object** is keyed by its compiler, flags, source and the headers it read, so a header edit compiles only the
   files that include it. `host/version.c` and `gpu/vk/vk_version.cpp` carry the version and a fingerprint of `host/`,
-  `gpu/` and `rust/crates/`, so they compile again whenever any of those changes.
+  `gpu/` and `builder/crates/`, so they compile again whenever any of those changes.
 - **The lift** keeps every unit whose functions' keys are unchanged. A hook site, a patch or an ExeFS patch lifts the
   units of the functions it changes; a change to the lifter lifts every unit, and only the units whose text changed
   are written, so only those compile.
@@ -60,7 +60,7 @@ Build switches, the compile levels and the compiler memory gate: [the build](ref
 
 A full build of a new game folder takes a while, much of it the shader preparation
 ([build times](reference/build.md#build-times)). A **base** is the game built once; a **pack** is a change built as only
-what differs from it; a **runtime** is a game folder to run, a copy of the base with packs over it. `longshot-build`
+what differs from it; a **runtime** is a game folder to run, a copy of the base with packs over it. `longshot-builder`
 runs as it is, so what players build is unchanged. `dev.py` keeps one shared base per commit of `main`,
 builds this checkout as a pack over the nearest one, and puts each step through the [job
 queue](#share-a-pc-the-job-queue):
@@ -80,7 +80,7 @@ python -I scripts/dev.py bases            # the bases, their packs, when each wa
 | `rt [--empty]` | A game folder to run: the base's files copied (copy-on-write clones on btrfs or XFS), its romfs index with them, so it reads the same .nup; the pack over it. Run again, it refreshes the runtime in place: only files that differ are replaced, and its caches, logs, saves and settings stay |
 | `bases` | The shared bases, their packs and when each was last used |
 | `game [--quick \| --timing] [--fsr]` | A whole game folder, `build-linux/game/` (`--quick`: `-O1` hot code; `--timing`: a measured build) |
-| `vk` | The renderer alone (`longshot-build compile --only renderer`), its exports checked |
+| `vk` | The renderer alone (`longshot-builder compile --only renderer`), its exports checked |
 | `env` | The build environment as shell lines, for a build of your own |
 | `update ...` | A game folder of yours kept on main ([below](#keep-a-game-on-main)) |
 
@@ -93,7 +93,7 @@ python -I scripts/dev.py packs pack ../base-main my-fix [--tree <the change's ch
 python -I scripts/dev.py packs rt   ../base-main ../rt-main                   # no pack: main, the other side of an A/B
 python -I scripts/dev.py packs rt   ../base-main ../rt-my-fix my-fix
 python -I scripts/dev.py packs warm ../base-main --run "<command that plays {runtime}>"
-python -I scripts/dev.py packs run [--tree <checkout>] -- <longshot-build args>  # that checkout's longshot-build, with the tree and the store
+python -I scripts/dev.py packs run [--tree <checkout>] -- <longshot-builder args>  # that checkout's longshot-builder, with the tree and the store
 ```
 
 - `--game` is a .nup, or a dump folder with `romfs/` and `exefs/`. A pack is built in one work folder the base keeps,
@@ -133,8 +133,8 @@ python -I scripts/dev.py update --gui               # all of it in a window: mer
   environment, through the [job queue](#share-a-pc-the-job-queue), sharing the stores
   ([what is kept between builds](#what-is-kept-between-builds)): only the units and files the new commits changed
   compile.
-- **The game files:** a folder with a `longshot_build.json` is built again from the .nup it names
-  (`longshot-build update`); any other folder is built from the game `dev.py` finds (`LONGSHOT_DEV_GAME`, else
+- **The game files:** a folder with a `longshot_builder.json` is built again from the .nup it names
+  (`longshot-builder update`); any other folder is built from the game `dev.py` finds (`LONGSHOT_DEV_GAME`, else
   `"game"` in `dev_build.json`, below).
 - **What it keeps:** saves, mods, `longshot_options.ini` and `longshot_env.txt`, as a launcher update does. Before each
   build it backs up the folder's build files into `update/backups/` (the last three); a failed or stopped build is put
@@ -171,7 +171,7 @@ screen, so a screenshot or a stream says which change it is (default: the job's 
 
 | Mode | For | Runs beside |
 |---|---|---|
-| `build` | `longshot-build`, `dev.py packs base` / `pack`, the test suites (`mise run test`, `tests/run_all.py`) and any compile-and-run check | 2 at once; never a timed run |
+| `build` | `longshot-builder`, `dev.py packs base` / `pack`, the test suites (`mise run test`, `tests/run_all.py`) and any compile-and-run check | 2 at once; never a timed run |
 | `light` | Small game-free work: a copy, one quick check, `dev.py vk` | 4 at once; never a timed run |
 | `shared` | A game run that is not a number: screenshots, logs, checks | 3 at once, each with its own game and data folder |
 | `gpu` | The game alone on the GPU, not a measurement | Builds |
@@ -192,8 +192,8 @@ screen, so a screenshot or a stream says which change it is (default: the job's 
   lives](reference/build.md#where-dev-data-lives)). Agents sharing a PC agree before moving it.
 - `dev.py`'s builds take the game from `LONGSHOT_DEV_GAME`, else `"game"` in `config/dev_build.json` in the
   development folder, else the newest .nup up to two folders under `~/Games`; a dump folder with `romfs/` and
-  `exefs/` works too. They build with the checkout's own `longshot-build` (compiled into the development folder's
-  `cargo/`; `LONGSHOT_CARGO` names the cargo, `LONGSHOT_BUILD` a ready-made `longshot-build`), pass it `--root <tree>
+  `exefs/` works too. They build with the checkout's own `longshot-builder` (compiled into the development folder's
+  `cargo/`; `LONGSHOT_CARGO` names the cargo, `LONGSHOT_BUILD` a ready-made `longshot-builder`), pass it `--root <tree>
   --store <dev folder>/store` (`LONGSHOT_STORE` moves it), and take `tools.lock`'s build tools; a variable you set
   yourself, such as `RX_CPM`, wins. DLSS goes in when an NGX SDK is found, FSR 4 with `--fsr`. The queue's settings
   are `config/job_queue.json`.
@@ -241,9 +241,9 @@ need your dump read your work folder, on your PC only:
 
 | Command | What it checks |
 |---|---|
-| `longshot-build lift --work <dir>` | The whole lift: it stops on any instruction the semantics do not cover, and on any hook site that does not resolve |
-| `longshot-lift discover --image <dir>/image` | Discovery alone: the functions, tables and stubs it finds, and its time |
-| `longshot-lift sites --image <dir>/image --tables host/game` | The hook sites placed over the image's discovery, without a lift |
+| `longshot-builder lift --work <dir>` | The whole lift: it stops on any instruction the semantics do not cover, and on any hook site that does not resolve |
+| `longshot-builder dev discover --image <dir>/image` | Discovery alone: the functions, tables and stubs it finds, and its time |
+| `longshot-builder dev sites --image <dir>/image --tables host/game` | The hook sites placed over the image's discovery, without a lift |
 | `python -I scripts/lower_test.py <folder>` | Shader programs that failed to translate (from `RX_VK_DUMP_FAILED`): a renderer tool, not the build's |
 
 The parity gates 3 to 5 (behaviour, saves, nothing started), which a refactor of how Longshot changes the game's code
@@ -498,16 +498,16 @@ A change to the lifter, the compile flags, the shader preparation or `tools.lock
 
 1. Use fresh folders so nothing is reused: an empty `LONGSHOT_CACHE` (the unpacked sources and tools, the work
    folder, the stores), a new game folder, and an empty `__GL_SHADER_DISK_CACHE_PATH`.
-2. Download the release's (or your build's) `longshot-build-<v>-<platform>` and `SHA256SUMS`, and check them
+2. Download the release's (or your build's) `longshot-builder-<v>-<platform>` and `SHA256SUMS`, and check them
    (`python -I ../Tooling/scripts/release.py verify SHA256SUMS --files .`, Tooling's release tool, with
-   `SHA256SUMS.sig` beside it). A build of your own: `python -I scripts/longshot_build.py sources` and `build
+   `SHA256SUMS.sig` beside it). A build of your own: `python -I scripts/longshot_builder.py sources` and `build
    --sources` ([releases](reference/releases.md#tools)).
-3. Run `longshot-build-<v>-<platform> build --game <your .nup> --out <new folder> --language en-US --compile-shaders
+3. Run `longshot-builder-<v>-<platform> build --game <your .nup> --out <new folder> --language en-US --compile-shaders
    most --json`, keeping the events. Its first step unpacks what it carries (about 2 s), in the `read` stage's time.
 4. Read the times: each stage from its `stage` event to the next, the whole build and the compile from the `done`
    event (`seconds`, `compile_seconds`), the shader preparation from the `shaders` stage to the end. The work
    folder's `build_times.json` keeps each build's stages, and `build/compile_state.json` each unit's compile time.
-5. Then the incremental cases: `longshot-build update <folder>` with nothing changed, and after a one-function change
+5. Then the incremental cases: `longshot-builder update <folder>` with nothing changed, and after a one-function change
    (one hook site's table entry), each with its `compile_plan` event's `changed` count.
 
 For a change, do the same with `main` and the change on the same PC (`dev.py game --timing` through the queue's
@@ -619,7 +619,7 @@ The same steps for people and agents. Forge commands are Tooling's `forge.py`
 
 | Tool | What it does |
 |---|---|
-| `longshot-build`, `longshot-lift` | The builder, and the lifter's own parts ([the build](reference/build.md)) |
+| `longshot-builder`, `longshot-builder dev` | The builder, and the lifter's own parts ([the build](reference/build.md)) |
 | `scripts/dev.py base`, `pack`, `rt`, `bases`, `game`, `vk`, `env` | Shared bases, packs, runtimes and builds through the queue; `env` prints a player's build environment |
 | `scripts/dev.py ab` | A switch or this checkout's change against main in the game, written up ([measure a change](#measure-a-change)) |
 | `scripts/dev.py queue` | The PC's job queue: `run`, `status`, `history`, `cancel` |

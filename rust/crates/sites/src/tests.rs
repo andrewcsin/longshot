@@ -66,7 +66,7 @@ impl Fx {
             .iter()
             .zip(words)
             .filter_map(|(&pc, &w)| match InsnKind::of(w, pc) {
-                InsnKind::B(t) | InsnKind::Bcond(t) | InsnKind::Cbz(t) | InsnKind::Tbz(t) => Some(t),
+                InsnKind::B(t) | InsnKind::BCond(t) | InsnKind::Cbz(t) | InsnKind::Tbz(t) => Some(t),
                 _ => None,
             })
             .filter(|t| pcs.contains(t))

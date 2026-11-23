@@ -3,7 +3,7 @@
 //! the unwind-covered functions, the host's functions (the image's hooks), the `.eh_frame_hdr` starts and the symbol
 //! names.
 
-use crate::classify::sx;
+use crate::classify::{adr, adrp, bl_target};
 use crate::module::{self, ModuleInfo, RelocKind};
 use crate::walk::Inputs;
 use image::Image;
@@ -55,10 +55,8 @@ pub fn candidates(image: &Image, modules: &[ModuleInfo]) -> BTreeSet<u64> {
         }
         // BL targets (not ADR / ADRP+ADD targets: most are jump-table bases, which would cut functions in two)
         for pc in m.text.clone().step_by(4) {
-            if let Some(w) = image.word(pc)
-                && w & 0xfc00_0000 == 0x9400_0000
-            {
-                e.insert(pc.wrapping_add((4 * sx(w & 0x03ff_ffff, 26)) as u64));
+            if let Some(t) = image.word(pc).and_then(|w| bl_target(w, pc)) {
+                e.insert(t);
             }
         }
         for slot in &m.init_array {
@@ -96,13 +94,11 @@ pub fn code_address_refs(image: &Image, spans: &[Range<u64>]) -> BTreeSet<u64> {
     for text in texts {
         let words: Vec<u32> = text.clone().step_by(4).map(|pc| image.word(pc).unwrap_or(0)).collect();
         let pc_of = |i: usize| text.start + 4 * i as u64;
-        let imm_of = |w: u32| sx(((w >> 5) & 0x7ffff) << 2 | ((w >> 29) & 3), 21);
         for (i, &w) in words.iter().enumerate() {
             let pc = pc_of(i);
-            if w & 0x9f00_0000 == 0x1000_0000 {
-                found.insert(pc.wrapping_add(imm_of(w) as u64));
-            } else if w & 0x9f00_0000 == 0x9000_0000 {
-                let page = (pc & !0xfff).wrapping_add((imm_of(w) << 12) as u64);
+            if let Some(t) = adr(w, pc) {
+                found.insert(t);
+            } else if let Some(page) = adrp(w, pc) {
                 for y in words.iter().skip(i + 1).take(4) {
                     if y & 0xffc0_0000 == 0x9100_0000 && (y >> 5) & 31 == w & 31 {
                         found.insert(page.wrapping_add(u64::from((y >> 10) & 0xfff)));

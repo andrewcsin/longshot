@@ -129,7 +129,7 @@ pub struct Placement {
 fn successors(f: &crate::code::Function<'_>, lift: &Lift<'_>, pc: u64) -> Vec<u64> {
     let next = match f.kind(pc) {
         Some(InsnKind::B(t)) => vec![t],
-        Some(InsnKind::Bcond(t) | InsnKind::Cbz(t) | InsnKind::Tbz(t)) => vec![pc + 4, t],
+        Some(InsnKind::BCond(t) | InsnKind::Cbz(t) | InsnKind::Tbz(t)) => vec![pc + 4, t],
         Some(InsnKind::Br(_)) => lift.jump_table(pc).to_vec(),
         Some(InsnKind::Ret | InsnKind::Trap) | None => Vec::new(),
         Some(_) => vec![pc + 4],

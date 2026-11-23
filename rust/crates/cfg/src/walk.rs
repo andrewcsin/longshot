@@ -6,7 +6,7 @@
 //! tables found so far in its function's unwind range. So the order is fixed: entries in address order, each
 //! function's instructions in its walk's order.
 
-use crate::classify::{Kind, adrp_page};
+use crate::classify::{Kind, adrp};
 use image::Image;
 use std::collections::{BTreeMap, BTreeSet, HashMap, HashSet};
 use std::rc::Rc;
@@ -211,7 +211,7 @@ impl<'a> Discovery<'a> {
         {
             return None;
         }
-        let slot = adrp_page(w0, e).wrapping_add(u64::from((w1 >> 10) & 0xfff) * 8);
+        let slot = adrp(w0, e)?.wrapping_add(u64::from((w1 >> 10) & 0xfff) * 8);
         let target = self.image.u64(slot)?;
         self.entries.contains(&target).then_some(plan::Plt { target, slot })
     }

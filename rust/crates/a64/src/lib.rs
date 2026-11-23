@@ -17,11 +17,13 @@
 
 mod bitmask;
 mod decode;
+mod kind;
 pub mod print;
 mod simd;
 
 pub use bitmask::decode_bit_masks;
 pub use decode::decode;
+pub use kind::Kind;
 pub use simd::*;
 
 /// A general register number, 0 to 31. What 31 means (SP or the zero register) is the instruction's: each field says.
@@ -574,6 +576,77 @@ impl Insn {
             | Insn::Smc { .. }
             | Insn::Dcps { .. } => Flow::Trap,
             _ => Flow::Next,
+        }
+    }
+
+    /// Whether it may write X`x` (`x` 31: SP, where the form's register 31 is SP; a form's XZR is no write): a
+    /// destination, a load's Rt (and a pair's Rt2), a store-exclusive's status, CAS's Rs, an address's writeback,
+    /// and BL's and BLR's X30.
+    pub fn writes(&self, x: u8) -> bool {
+        let rd = |r: Reg| r.0 == x && x != 31; // (31 is XZR)
+        let sp_or = |r: Reg| r.0 == x; // (31 is SP)
+        let back = |a: &Addr| matches!(a, Addr::PreIndex { rn, .. } | Addr::PostIndex { rn, .. } if rn.0 == x);
+        match self {
+            Insn::Adr { rd: d, .. } => rd(*d),
+            Insn::AddSubImm { setflags, rd: d, .. } | Insn::AddSubExt { setflags, rd: d, .. } => {
+                if *setflags {
+                    rd(*d)
+                } else {
+                    sp_or(*d)
+                }
+            }
+            Insn::LogicalImm { op, rd: d, .. } => {
+                if *op == LogicOp::Ands {
+                    rd(*d)
+                } else {
+                    sp_or(*d)
+                }
+            }
+            Insn::MoveWide { rd: d, .. }
+            | Insn::Bitfield { rd: d, .. }
+            | Insn::Extr { rd: d, .. }
+            | Insn::LogicalReg { rd: d, .. }
+            | Insn::AddSubReg { rd: d, .. }
+            | Insn::AddSubCarry { rd: d, .. }
+            | Insn::CondSelect { rd: d, .. }
+            | Insn::DataProc1 { rd: d, .. }
+            | Insn::DataProc2 { rd: d, .. }
+            | Insn::Crc32 { rd: d, .. }
+            | Insn::Pac { rd: d, .. }
+            | Insn::Xpac { rd: d, .. }
+            | Insn::DataProc3 { rd: d, .. }
+            | Insn::FpToInt { rd: d, .. }
+            | Insn::SimdMovToGen { rd: d, .. } => rd(*d),
+            Insn::B { link: true, .. } | Insn::BranchReg { op: BranchRegOp::Blr, .. } => x == 30,
+            Insn::Sys { l: true, rt, .. } | Insn::Mrs { rt, .. } => rd(*rt),
+            Insn::LoadStore { kind, rt, addr, .. } => {
+                back(addr) || (matches!(kind, LsKind::Load | LsKind::LoadSigned { .. }) && rd(*rt))
+            }
+            Insn::Pair { kind, rt, rt2, addr, .. } => {
+                back(addr) || (matches!(kind, PairKind::Load | PairKind::LoadSignedWord) && (rd(*rt) || rd(*rt2)))
+            }
+            Insn::Exclusive { load, rs, rt, rt2, .. } => {
+                if *load {
+                    rd(*rt) || rt2.is_some_and(rd)
+                } else {
+                    rd(*rs)
+                }
+            }
+            Insn::Ordered { load: true, rt, .. } | Insn::Ldapr { rt, .. } | Insn::Atomic { rt, .. } => rd(*rt),
+            Insn::Cas { pair, rs, .. } => rd(*rs) || (*pair && x != 31 && rs.0 + 1 == x),
+            Insn::LdrPac { writeback, rt, rn, .. } => rd(*rt) || (*writeback && rn.0 == x),
+            Insn::FmovGen { to_general: true, gpr, .. } => rd(*gpr),
+            Insn::SimdLdSt { rn, post: Some(_), .. } => rn.0 == x,
+            _ => false,
+        }
+    }
+
+    /// ADR's or ADRP's address (ADRP's: its page plus the offset), for the instruction at `pc`.
+    pub fn adr_target(&self, pc: u64) -> Option<u64> {
+        match *self {
+            Insn::Adr { page: true, imm, .. } => Some((pc & !0xfff).wrapping_add_signed(imm)),
+            Insn::Adr { page: false, imm, .. } => Some(pc.wrapping_add_signed(imm)),
+            _ => None,
         }
     }
 }

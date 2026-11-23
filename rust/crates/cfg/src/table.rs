@@ -6,7 +6,7 @@
 //! address may be set before the window (found through the code's predecessors, or the function's one assignment),
 //! the bound may be on a copy of the index, or there may be none (entries read until one leaves the function).
 
-use crate::classify::{Kind, add_imm, adr_target, adrp_page, is_add_imm, is_adr, is_adrp, reads_rt_only, sx, writes};
+use crate::classify::{Kind, add_imm, adr, adrp, pair_offset, writes};
 use crate::walk::{Discovery, Preds};
 use std::collections::{BTreeSet, HashMap, HashSet};
 use std::rc::Rc;
@@ -217,12 +217,11 @@ impl Discovery<'_> {
                 bounds.regs.remove(&d);
             }
             // the values
-            if is_adrp(w) {
-                r.0.insert(d, Some(Val::Const(adrp_page(w, pc))));
-            } else if is_adr(w) {
-                r.0.insert(d, Some(Val::Const(adr_target(w, pc))));
-            } else if is_add_imm(w) {
-                let imm = add_imm(w);
+            if let Some(page) = adrp(w, pc) {
+                r.0.insert(d, Some(Val::Const(page)));
+            } else if let Some(t) = adr(w, pc) {
+                r.0.insert(d, Some(Val::Const(t)));
+            } else if let Some(imm) = add_imm(w) {
                 match r.or_reg(n) {
                     Some(Val::Const(c)) => {
                         r.0.insert(d, Some(Val::Const(c.wrapping_add(imm))));
@@ -313,6 +312,9 @@ impl Discovery<'_> {
             // (a table address made of a load or a sum: never seen)
             _ => return None,
         };
+        // (no compare bounds the index in the window: what the index is made of may, as `and w12, w24, #1; orr w12,
+        // w12, w17` with w17 a one-bit field)
+        let count = count.or_else(|| self.index_bound(br_pc, *index, 0));
         let count = count.filter(|&c| 0 < c && c <= 4096);
         let read = |table: u64, limit: u64, strict: bool| -> Option<Vec<u64>> {
             let mut out = Vec::new();
@@ -422,11 +424,11 @@ impl Discovery<'_> {
                             todo.push(p);
                             continue;
                         }
-                        if is_adrp(w) {
-                            found.insert(adrp_page(w, p));
-                        } else if is_add_imm(w) {
+                        if let Some(page) = adrp(w, p) {
+                            found.insert(page);
+                        } else if let Some(imm) = add_imm(w) {
                             if let Some(v) = self.hoisted_constant(p, (w >> 5) & 31, 64) {
-                                found.insert(v.wrapping_add(add_imm(w)));
+                                found.insert(v.wrapping_add(imm));
                             }
                         } else if w & 0xffe0_ffe0 == 0xaa00_03e0 {
                             found.extend(self.reaching(p, Loc::Reg((w >> 16) & 31), limit, depth + 1));
@@ -434,7 +436,7 @@ impl Discovery<'_> {
                             let slot = i64::from((w >> 10) & 0xfff) * 8;
                             found.extend(self.reaching(p, Loc::Slot(slot), limit, depth + 1));
                         } else if w & 0xffc0_03e0 == 0xa940_03e0 {
-                            let off = sx((w >> 15) & 0x7f, 7) * 8 + if w & 31 != x { 8 } else { 0 };
+                            let off = pair_offset(w).unwrap_or(0) + if w & 31 != x { 8 } else { 0 };
                             found.extend(self.reaching(p, Loc::Slot(off), limit, depth + 1));
                         }
                     }
@@ -444,7 +446,7 @@ impl Discovery<'_> {
                             continue;
                         }
                         if w & 0xffc0_03e0 == 0xa900_03e0 {
-                            let off = sx((w >> 15) & 0x7f, 7) * 8;
+                            let off = pair_offset(w).unwrap_or(0);
                             if x == off || x == off + 8 {
                                 let r = if x == off { w & 31 } else { (w >> 10) & 31 };
                                 found.extend(self.reaching(p, Loc::Reg(r), limit, depth + 1));
@@ -466,6 +468,48 @@ impl Discovery<'_> {
         found
     }
 
+    /// A power of two the value in `reg` is below at `before`, from what last wrote it (scanning back in address order,
+    /// as [`Self::hoisted_constant`]): an AND with a low mask, an unsigned bitfield extract or insert, an ORR of two
+    /// such values, a move of one.
+    fn index_bound(&self, before: u64, reg: u32, depth: u32) -> Option<u64> {
+        use a64::{BitfieldOp, Insn, LogicOp, Shift};
+        if depth > 8 {
+            return None;
+        }
+        let mut pc = before.checked_sub(4)?;
+        for _ in 0..256 {
+            if !self.image.in_code(pc) {
+                return None;
+            }
+            let w = self.word(pc);
+            if writes(w, reg) {
+                let bits = |n: u32| (n <= 12).then(|| 1u64 << n);
+                return match a64::decode(w)? {
+                    Insn::LogicalImm { op: LogicOp::And | LogicOp::Ands, imm, .. }
+                        if imm < 4096 && (imm + 1).is_power_of_two() =>
+                    {
+                        Some(imm + 1)
+                    }
+                    Insn::Bitfield { op: BitfieldOp::Ubfm, sf, immr, imms, .. } => {
+                        let (immr, imms, size) = (u32::from(immr), u32::from(imms), if sf { 64 } else { 32 });
+                        bits(if imms >= immr { imms - immr + 1 } else { size - immr + imms + 1 })
+                    }
+                    Insn::LogicalReg { op: LogicOp::Orr, rn, rm, shift: Shift::Lsl, amount: 0, .. } => {
+                        let rm = self.index_bound(pc, u32::from(rm.0), depth + 1)?;
+                        if rn.0 == 31 {
+                            Some(rm)
+                        } else {
+                            Some(rm.max(self.index_bound(pc, u32::from(rn.0), depth + 1)?))
+                        }
+                    }
+                    _ => None,
+                };
+            }
+            pc = pc.checked_sub(4)?;
+        }
+        None
+    }
+
     /// The constant ADRP (+ ADD) last wrote to `reg` before `before`, scanning back in address order (which stands
     /// for "earlier", as LLVM lays out a loop-invariant table address).
     fn hoisted_constant(&self, before: u64, reg: u32, scan: u32) -> Option<u64> {
@@ -475,12 +519,16 @@ impl Discovery<'_> {
                 return None;
             }
             let w = self.word(pc);
-            if w & 31 == reg && !reads_rt_only(w) {
-                if is_adrp(w) {
-                    return Some(adrp_page(w, pc));
+            if writes(w, reg) {
+                if let Some(page) = adrp(w, pc) {
+                    return Some(page);
                 }
-                if is_add_imm(w) {
-                    return self.hoisted_constant(pc, (w >> 5) & 31, 64).map(|v| v.wrapping_add(add_imm(w)));
+                // (a register move: the constant the source holds there)
+                if w & 0xffe0_ffe0 == 0xaa00_03e0 {
+                    return self.hoisted_constant(pc, (w >> 16) & 31, scan);
+                }
+                if let Some(imm) = add_imm(w) {
+                    return self.hoisted_constant(pc, (w >> 5) & 31, 64).map(|v| v.wrapping_add(imm));
                 }
                 return None;
             }
@@ -503,21 +551,21 @@ impl Discovery<'_> {
             let Some(w) = self.image.word(pc) else { continue };
             let in_code = self.image.in_code(pc);
             let d = w & 31;
-            if is_adrp(w) {
-                all_pages.insert(d, adrp_page(w, pc));
+            if let Some(page) = adrp(w, pc) {
+                all_pages.insert(d, page);
                 if in_code {
-                    code_pages.insert(d, adrp_page(w, pc));
+                    code_pages.insert(d, page);
                 }
-            } else if is_add_imm(w) {
+            } else if let Some(imm) = add_imm(w) {
                 let n = (w >> 5) & 31;
                 if d == reg {
-                    adds.extend(all_pages.get(&n).map(|p: &u64| p.wrapping_add(add_imm(w))));
+                    adds.extend(all_pages.get(&n).map(|p: &u64| p.wrapping_add(imm)));
                     if in_code {
-                        code_refs.extend(code_pages.get(&n).map(|p: &u64| p.wrapping_add(add_imm(w))));
+                        code_refs.extend(code_pages.get(&n).map(|p: &u64| p.wrapping_add(imm)));
                     }
                 }
-            } else if is_adr(w) && d == reg && in_code {
-                code_refs.insert(adr_target(w, pc));
+            } else if let Some(t) = adr(w, pc).filter(|_| d == reg && in_code) {
+                code_refs.insert(t);
             }
         }
         if adds.len() == 1 {
@@ -540,11 +588,8 @@ impl Discovery<'_> {
         let mut targets = Vec::new();
         for pc in (lo..hi).step_by(4) {
             let Some(w) = self.image.word(pc) else { continue };
-            if w & 0x9f00_001f == 0x1000_0000 | reg {
-                let t = adr_target(w, pc);
-                if lo <= t && t < hi && self.image.in_code(t) {
-                    targets.push(t);
-                }
+            if let Some(t) = adr(w, pc).filter(|&t| w & 31 == reg && lo <= t && t < hi && self.image.in_code(t)) {
+                targets.push(t);
             }
         }
         if targets.is_empty() {
@@ -561,10 +606,10 @@ fn entry_value(bytes: &[u8], signed: bool) -> u64 {
     raw[..bytes.len()].copy_from_slice(bytes);
     let v = u64::from_le_bytes(raw);
     let bits = 8 * bytes.len() as u32;
-    if signed && bits < 64 { (sx64(v, bits)) as u64 } else { v }
-}
-
-fn sx64(v: u64, bits: u32) -> i64 {
-    let shift = 64 - bits;
-    ((v << shift) as i64) >> shift
+    match (signed, bits) {
+        (true, 8) => v as u8 as i8 as u64,
+        (true, 16) => v as u16 as i16 as u64,
+        (true, 32) => v as u32 as i32 as u64,
+        _ => v,
+    }
 }

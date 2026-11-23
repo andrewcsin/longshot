@@ -131,10 +131,21 @@ size_t hos_zs_frame(void *dst, size_t cap, const void *src, size_t n) {
     return ZSTD_isError(got) ? (size_t)-1 : got;
 }
 
+/* A decoder for streaming: a frame's window may be up to 2 GB (zstd's streaming decoder refuses one over 128 MB by
+   default; the .nup's largest zstd-stored file is 117 MB, and a larger one would be refused) */
+static ZSTD_DCtx *stream_ctx(void) {
+    ZSTD_DCtx *ctx = ZSTD_createDCtx();
+    if (ctx && ZSTD_isError(ZSTD_DCtx_setParameter(ctx, ZSTD_d_windowLogMax, 31))) {
+        ZSTD_freeDCtx(ctx);
+        return NULL;
+    }
+    return ctx;
+}
+
 /* (longshot) romfs.c: the first cap bytes a zstd-stored file of the .nup holds, from its frame's start (n bytes of it):
    only the blocks they are in are decoded */
 size_t hos_zs_frame_head(void *dst, size_t cap, const void *src, size_t n) {
-    ZSTD_DCtx *ctx = ZSTD_createDCtx();
+    ZSTD_DCtx *ctx = stream_ctx();
     if (!ctx) return (size_t)-1;
     ZSTD_inBuffer ib = {src, n, 0};
     ZSTD_outBuffer ob = {dst, cap, 0};
@@ -160,14 +171,28 @@ typedef struct {
     int ok;
     int (*fn)(void *arg, const uint8_t *piece, size_t n);
     void *arg;
+    uint8_t head[ZSTD_FRAMEHEADERSIZE_MAX];   /* (the frame's first bytes, until its header is whole) */
+    size_t have;
 } ZsStream;
 
 static void zs_feed(ZsStream *z, const uint8_t *p, size_t n) {
-    if (z->ok && !z->ctx) {   /* (the first bytes: the frame's header says its dictionary) */
-        const unsigned id = ZSTD_getDictID_fromFrame(p, n);
-        const ZSTD_DDict *dict = id ? hos_zs_dict(id) : NULL;
-        z->ctx = !id || dict ? ZSTD_createDCtx() : NULL;
+    if (z->ok && !z->ctx) {   /* (the first bytes, kept until the frame's header is whole: it says the dictionary) */
+        if (!n) {   /* (the end, the header never whole) */
+            z->ok = 0;
+            return;
+        }
+        const size_t k = n < sizeof z->head - z->have ? n : sizeof z->head - z->have;
+        memcpy(z->head + z->have, p, k);
+        z->have += k, p += k, n -= k;
+        ZSTD_frameHeader fh;
+        const size_t need = ZSTD_getFrameHeader(&fh, z->head, z->have);
+        if (ZSTD_isError(need)) z->ok = 0;
+        if (ZSTD_isError(need) || need) return;   /* (need: more bytes to come first) */
+        const ZSTD_DDict *dict = fh.dictID ? hos_zs_dict(fh.dictID) : NULL;
+        z->ctx = !fh.dictID || dict ? stream_ctx() : NULL;
         z->ok = z->ctx && (!dict || !ZSTD_isError(ZSTD_DCtx_refDDict(z->ctx, dict)));
+        zs_feed(z, z->head, z->have);   /* (the header's bytes first, then the rest of this piece) */
+        if (!n) return;
     }
     ZSTD_inBuffer ib = {p, n, 0};
     while (z->ok && (ib.pos < ib.size || (!n && z->last))) {
@@ -188,9 +213,9 @@ int hos_zs_romfs_stream(const char *rel, int (*fn)(void *arg, const uint8_t *pie
     if (!f) return 0;
     const uint64_t size = hos_romfs_file_size(f);
     const size_t in_cap = 1u << 20;
-    ZsStream z = {NULL, (uint8_t *)malloc(ZSTD_DStreamOutSize()), ZSTD_DStreamOutSize(), 1, 1, fn, arg};
+    ZsStream z = {NULL, (uint8_t *)malloc(ZSTD_DStreamOutSize()), ZSTD_DStreamOutSize(), 1, 1, fn, arg, {0}, 0};
     /* (the .nup's own frame round it, when it has one: unwrapped first) */
-    ZSTD_DCtx *outer = framed ? ZSTD_createDCtx() : NULL;
+    ZSTD_DCtx *outer = framed ? stream_ctx() : NULL;
     uint8_t *in = (uint8_t *)malloc(in_cap), *mid = framed ? (uint8_t *)malloc(ZSTD_DStreamOutSize()) : NULL;
     z.ok = z.out && in && (!framed || (outer && mid));
     size_t outer_last = framed;

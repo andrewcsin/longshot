@@ -1131,6 +1131,13 @@ pub(crate) mod tests {
                         ("Pack/ZsDic.pack.zs".into(), zs.clone(), 1),
                         ("Pack/Other.pack.zs".into(), zs.clone(), 0),
                         ("Pack/Wrapped.zs".into(), zstd_frame(crate::testdata::text()), 1),
+                        // (its .nup frame's content, 354 KB, more than a streamed piece: decoded as a stream)
+                        (
+                            "Pack/WideWrapped.zs".into(),
+                            crate::testkit::raw_frame(&crate::testdata::text().repeat(3), 17),
+                            2,
+                        ),
+                        ("Pack/Wide.bin".into(), crate::testdata::text().to_vec(), 2),
                         ("Case/Same.txt".into(), b"two names that differ in case only".to_vec(), 0),
                         ("Case/same.txt".into(), b"the other one".to_vec(), 0),
                         ("Model/Wall_Alb.bntx.zs".into(), damaged, 0),

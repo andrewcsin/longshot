@@ -186,7 +186,8 @@ impl FromValue for i64 {
             Value::Number(n) if n.fract() == 0.0 && n.abs() <= INT_MAX as f64 => *n as i64,
             other => return Err(wrong(what, "a whole number", other)),
         };
-        if i.abs() > INT_MAX {
+        // (a range check, not `abs`: i64::MIN has no absolute value)
+        if !(-INT_MAX..=INT_MAX).contains(&i) {
             return Err(ApiError::argument(format!("{what} is out of the range a whole number holds")));
         }
         Ok(i)

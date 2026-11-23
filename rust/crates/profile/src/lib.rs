@@ -188,8 +188,22 @@ impl Profile {
     }
 }
 
+/// The xz format's first bytes.
+const XZ_MAGIC: &[u8] = b"\xFD7zXZ\x00";
+
+/// A profile's or a map's text, from its file as it is or xz-compressed (the committed profile,
+/// `assets/profiles/guest.profile.xz`: told by its first bytes, whatever its name).
 fn read(path: &Path) -> Result<String, Error> {
-    std::fs::read_to_string(path).map_err(|source| Error::Io { path: path.display().to_string(), source })
+    let io = |source| Error::Io { path: path.display().to_string(), source };
+    let bytes = std::fs::read(path).map_err(io)?;
+    let bytes = if bytes.starts_with(XZ_MAGIC) {
+        let mut out = Vec::new();
+        lzma_rs::xz_decompress(&mut &bytes[..], &mut out).map_err(|e| io(std::io::Error::other(e.to_string())))?;
+        out
+    } else {
+        bytes
+    };
+    String::from_utf8(bytes).map_err(|e| io(std::io::Error::new(std::io::ErrorKind::InvalidData, e.to_string())))
 }
 
 /// What one counter of an instrumented build counts.

@@ -1,9 +1,35 @@
 # Play profiles
 
 Profiles the build compiles with, committed so every build of a checkout uses the same ones: the release's builders,
-a player's own build (with DLSS or FSR 4 too), and a developer's. Names of Longshot's own functions, a hash of each
-one's shape and how often its branches ran: no game code or data. (The lifted game code's hot list that was here is
-replaced by the guest profile, rust/README.md "The guest profile".)
+a player's own build (with DLSS or FSR 4 too), and a developer's. No game code or data: the renderer's holds names of
+Longshot's own functions, a hash of each one's shape and how often its branches ran; the guest profile holds guest
+addresses, a 64-bit hash of each function's instruction words, and counts.
+
+## guest.profile.xz: the lifted game code's
+
+The guest profile (docs/dev/reference/builder.md, "The guest profile"): how often each of the game's functions, blocks
+and conditional branches ran, keyed by the function's entry and its code's hash, so a function whose code changed
+since (a game update, an ExeFS patch) takes none of its counts. Every build lifts with it: branch weights, the hottest
+functions in `lifted_hot_*` units at `-O2`, the ones it never saw run in `lifted_cold_*` units at `-O0`. Its text is
+`longshot-guest-profile 1 build <the game's main module's build id>`, then `f <entry> <code hash> <entries>`,
+`b <block> <count>` and `t <block> <taken count>` lines: addresses, hashes and counts only (each line checked against
+that form when committed). xz -9e: 2.8 MB, 13.8 MB of text; the lift and `longshot-lift profile --into` read it as it
+is. How to record it again: docs/dev/reference/build.md, "Record the guest profile".
+
+Recorded: 71,741 of the game's 294,518 functions ran in at least one of:
+
+1. 2026-11-23, the new builder (`longshot-build build --guest-profile generate`, #2286 at 851ee3f6), NVIDIA GeForce
+   RTX 3090, Linux, Ryzen 9 7900X, headless: the six scenes of the old hot list, dev.py ab's hyrule-field,
+   hyrule-field-adult, market, kakariko, deku-tree and fire-temple, each from the Kokiri start save, the counters
+   cleared once in play, then the teleport and 90 s in the scene. 43,333 functions ran.
+2. 2026-11-22, the same PC, an earlier build of the new lifter: the same six scenes, boot and loading included. 71,601
+   functions ran; every one still matches this build's code.
+
+- Measured with it: a first build 124 s against 183 s with the never-run functions at `-O1` (all 24 threads); in ten
+  areas, seven of them not in the recording, fps, 1 % lows and the game's CPU time a frame the same within 1 %.
+- Not yet: a Windows recording, the areas past the six scenes. A new area can spend a few % of its work in functions
+  the six scenes never ran (4 % for the Deku Tree, against the other five); they run at `-O0` until a recording
+  covers them.
 
 ## longshot_vk.profdata.xz: the renderer's
 

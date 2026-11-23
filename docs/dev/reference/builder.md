@@ -311,8 +311,9 @@ another clang made them stale, and they said only hot or not of a function.
   instruction's address. A function whose words changed (a game update, an ExeFS patch) no longer matches and its
   counts are left out, never put on other code. Runs add up (`longshot-lift profile --into`). The file holds addresses,
   hashes and counts only, nothing of the game's code, so it can be committed.
-- **Where it is**: `assets/profiles/guest.profile`. The driver uses it when it is there; without it every function is
-  built at the lifted units' level.
+- **Where it is**: `assets/profiles/guest.profile.xz`, xz-compressed, read as it is (`profile::Profile::load` takes
+  either) and keyed by its bytes. The driver uses it when it is there; without it every function is built at the
+  lifted units' level.
 - **Used**: branch weights and entry counts in the IR, so any clang reads them; the functions that never ran marked
   `cold` (laid out apart from the code that runs); the hottest, those that hold 95 % of the counted runs (at most
   4,000), in `lifted_hot_*.ll` units built at `RX_HOT_OPT`; the functions it saw never run in `lifted_cold_*.ll` units
@@ -378,4 +379,3 @@ made from the game: no instruction words of it, no addresses beyond what a
 ## Still to come
 
 - Guest registers passed between functions in machine registers.
-- A guest profile recorded over the scenes the hot list covered, committed as `assets/profiles/guest.profile`.

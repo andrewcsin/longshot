@@ -200,10 +200,10 @@ pub fn system_language(get: impl Fn(&str) -> Option<String>) -> Option<&'static 
     closest_language(&name)
 }
 
-/// Which guest profile the lift uses (rust/README.md, "The guest profile").
+/// Which guest profile the lift uses (docs/dev/reference/builder.md, "The guest profile").
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
 pub enum GuestProfile {
-    /// The one the tree ships (`assets/profiles/guest.profile`), if it ships one: what players build with.
+    /// The one the tree ships (`assets/profiles/guest.profile.xz`), if it ships one: what players build with.
     #[default]
     Shipped,
     /// This file instead (a developer's).

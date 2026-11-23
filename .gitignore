@@ -4,7 +4,7 @@ work/
 gen/
 image/
 # (the lifter's crate that reads an image is source, not an image)
-!/lifter/crates/image/
+!/rust/crates/image/
 exefs/
 romfs/
 *.bin
@@ -41,8 +41,8 @@ __pycache__/
 build-linux/
 *.so
 
-# ---- the lifter's cargo builds (lifter/README.md) ----
-/lifter/target/
+# ---- the lifter's cargo builds (rust/README.md) ----
+/rust/target/
 
 # ---- a checkout's own development builds on Windows (scripts/dev.py) ----
 build-windows/

@@ -1,11 +1,11 @@
-"""The lift plan: what a64-kit's discovery and nx2's passes decided, written for the new lifter (lifter/README.md).
+"""The lift plan: what a64-kit's discovery and nx2's passes decided, written for the new lifter (rust/README.md).
 
-The new lifter (lifter/crates/longshot-lift) writes LLVM IR for the functions the old lifter found, under the same names
+The new lifter (rust/crates/longshot-lift) writes LLVM IR for the functions the old lifter found, under the same names
 (f_<entry>, void (Ctx *)), so that the objects of the two link together function by function (LONGSHOT_LIFTER, nx2/
 build.py). It reads this plan for the functions, and the image (sa/image/image.bin) for their instructions. Its own
 discovery is checked against the plan's (`longshot-lift discover --check`).
 
-The plan is a text file, one record a line, numbers in hex (the format the lifter parses: lifter/crates/plan):
+The plan is a text file, one record a line, numbers in hex (the format the lifter parses: rust/crates/plan):
 
     longshot-lift-plan 1
     image <image.bin's path> <its base>
@@ -33,7 +33,7 @@ LIFTED = "lifted.txt"   # (the entries the new lifter wrote, in the lifted C's f
 
 
 def lifter_mode():
-    """LONGSHOT_LIFTER: "old" (the default: a64-kit's lifter writes every function), or "mix" (the new lifter, lifter/, writes
+    """LONGSHOT_LIFTER: "old" (the default: a64-kit's lifter writes every function), or "mix" (the new lifter, rust/, writes
     every function it can, the old one the rest, and the build links both)"""
     mode = os.environ.get("LONGSHOT_LIFTER", "old").strip().lower() or "old"
     if mode not in ("old", "mix"):
@@ -42,24 +42,24 @@ def lifter_mode():
 
 
 def lifter_exe():
-    """The new lifter's command: LONGSHOT_LIFT, else lifter/'s release build, which cargo brings up to date first when this
+    """The new lifter's command: LONGSHOT_LIFT, else rust/'s release build, which cargo brings up to date first when this
     PC has it (the lift key holds the lifter's sources, so the command must be the one they make)"""
     if os.environ.get("LONGSHOT_LIFT"):
         return os.environ["LONGSHOT_LIFT"]
-    exe = os.path.join(ROOT, "lifter", "target", "release", "longshot-lift" + (".exe" if os.name == "nt" else ""))
+    exe = os.path.join(ROOT, "rust", "target", "release", "longshot-lift" + (".exe" if os.name == "nt" else ""))
     cargo = shutil.which("cargo")
     if cargo:
         subprocess.run([cargo, "build", "--release", "--locked", "-q", "-p", "longshot-lift"],
-                       cwd=os.path.join(ROOT, "lifter"), check=True)
+                       cwd=os.path.join(ROOT, "rust"), check=True)
     if not os.path.isfile(exe):
-        raise SystemExit("LONGSHOT_LIFTER=mix: the new lifter is not built (%s): `cargo build --release` in lifter/, or "
+        raise SystemExit("LONGSHOT_LIFTER=mix: the new lifter is not built (%s): `cargo build --release` in rust/, or "
                          "LONGSHOT_LIFT=<its path>" % exe)
     return exe
 
 
 def lifter_sources():
     """(nx2/make_game.py lift_key, with LONGSHOT_LIFTER=mix) the new lifter's files: its sources, manifests and lock"""
-    base = os.path.join(ROOT, "lifter")
+    base = os.path.join(ROOT, "rust")
     out = []
     for d, dirs, files in os.walk(base):
         dirs[:] = sorted(x for x in dirs if x != "target")

@@ -43,7 +43,7 @@ only when the [parity gates](../docs/dev/reference/parity-gates.md) pass against
 | Variable | What |
 |---|---|
 | `LONGSHOT_LIFTER=mix` | The new lifter writes every function it can (`gen/lifted_*.ll`), the old one the rest; `nx2/build.py` compiles both and the game links them. `old`, or unset: the old lifter alone |
-| `LONGSHOT_LIFT=<path>` | The `longshot-lift` to run; else `lifter/target/release/`'s, which the lift builds first with cargo where it is found |
+| `LONGSHOT_LIFT=<path>` | The `longshot-lift` to run; else `rust/target/release/`'s, which the lift builds first with cargo where it is found |
 | `LONGSHOT_GUEST_PROFILE=gen` | (with `mix`) every unit counts its blocks and branches, for a guest profile |
 | `LONGSHOT_GUEST_PROFILE=<file>` | (with `mix`) the guest profile the units are built by |
 | `HOS_GUEST_PROFILE=<file>` | (playing an instrumented build) where `host/guest_profile.c` writes the counts: at exit, and when `<file>.dump` appears (`<file>.reset` clears them) |
@@ -113,6 +113,6 @@ python -I tests/test_lifter_semantics.py --cargo cargo --cxx clang++    #  tools
   integer, memory and system group, each lifted as a function of its own (through the passes too), compiled and run
   from random registers, flags and memory, all compared after. Its docstring lists what it leaves out and why.
 
-Every word is generated: no check reads the game. Like everything in this repository, nothing in `lifter/` holds or is
+Every word is generated: no check reads the game. Like everything in this repository, nothing in `rust/` holds or is
 made from the game: no instruction words of it, no addresses beyond what a
 [site table](../docs/dev/reference/hooks.md#what-a-table-may-hold) may hold.

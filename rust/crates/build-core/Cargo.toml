@@ -1,0 +1,17 @@
+[package]
+name = "build-core"
+description = "What every stage of the builder shares: the progress protocol, errors a player reads, jobs and memory, files, keys, the work folder's lock"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+rust-version.workspace = true
+
+[dependencies]
+sha1_smol.workspace = true
+thiserror.workspace = true
+
+[target.'cfg(windows)'.dependencies]
+windows-sys.workspace = true
+
+[lints]
+workspace = true

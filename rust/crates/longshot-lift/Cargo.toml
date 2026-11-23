@@ -1,6 +1,6 @@
 [package]
 name = "longshot-lift"
-description = "The lifter's command: the game's AArch64 code to LLVM IR (lifter/README.md)"
+description = "The lifter's command: the game's AArch64 code to LLVM IR (rust/README.md)"
 version.workspace = true
 edition.workspace = true
 license.workspace = true

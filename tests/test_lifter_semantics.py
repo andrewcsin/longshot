@@ -6,7 +6,7 @@ CRC32, FP16, RDM, the dot product, AES, SHA) runs the same word from the same st
 flags, the 32 V registers, FPSR.QC and the memory page must come out the same. Game-free: every word is generated.
 
 The float operations have a fast path (the host's IEEE operation) and a slow one (the exact semantics, out of line:
-lifter/crates/sem/src/fpfast.rs). The functions count how often each ran (`words --count-checks`), and the check fails
+rust/crates/sem/src/fpfast.rs). The functions count how often each ran (`words --count-checks`), and the check fails
 unless both did: the NaN-rich and subnormal-rich lanes, with FZ at random, send many runs down the slow path.
 
     python -I tests/test_lifter_semantics.py --cargo <cargo> --cxx <clang++> [--words N] [--trials N] [--seed N]
@@ -16,7 +16,7 @@ models what the Switch does not): pointer authentication (the identity here), th
 runtime's), the system registers other than NZCV and TPIDR_EL0, and literal loads (they read near the code address,
 which only Unicorn maps).
 
-Floating point follows the old lifter's host model (lifter/crates/sem/src/fp.rs), which differs from the architecture
+Floating point follows the old lifter's host model (rust/crates/sem/src/fp.rs), which differs from the architecture
 on purpose, so these are not compared: FPCR.RMode other than round to nearest (FPCR is drawn with RMode 0; FRINTX and
 FRINTI round to nearest), FPSR's cumulative exception flags (IOC, DZC, OFC, UFC, IXC, IDC: not raised; QC is
 compared), FPCR.AHP and FZ16, and the half-precision arithmetic (FEAT_FP16's: not lifted, its functions stay with the
@@ -56,7 +56,7 @@ FPSR_AT = 808
 FPSR_QC = 1 << 27
 FPCR_FZ, FPCR_DN = 1 << 24, 1 << 25
 
-# (mask, value) of the encoding groups the words are drawn from: as tests of the decoder (lifter/crates/a64/tests)
+# (mask, value) of the encoding groups the words are drawn from: as tests of the decoder (rust/crates/a64/tests)
 GROUPS = [
     (0x1E000000, 0x10000000),   # data processing, immediate
     (0x0E000000, 0x0A000000),   # data processing, register
@@ -200,7 +200,7 @@ def signed_minmax(mnemonic, word, size, x, sp, rn, page):
 
 
 def build(a, tmp, word_list):
-    lifter = os.path.join(ROOT, "lifter")
+    lifter = os.path.join(ROOT, "rust")
     subprocess.run([a.cargo, "build", "--locked", "--release", "-q", "-p", "longshot-lift"], cwd=lifter, check=True)
     exe = os.path.join(os.environ.get("CARGO_TARGET_DIR", os.path.join(lifter, "target")), "release", "longshot-lift")
     words_in, ll, listing = (os.path.join(tmp, n) for n in ("words.txt", "words.ll", "list.txt"))

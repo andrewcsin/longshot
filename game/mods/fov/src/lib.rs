@@ -12,7 +12,6 @@
 //! The setting is read on the game's threads through a published value; the handler is the journal's, so turning the
 //! mod off takes it off the site and the camera keeps the game's angle.
 
-pub mod hook;
 pub mod settings;
 
 use std::borrow::Cow;
@@ -21,8 +20,6 @@ use std::sync::Arc;
 use api::mods::{Enabled, Manifest, Mod, ModCx, ModError};
 use api::settings::Published;
 use guest::GuestCtx;
-
-pub use hook::HookError;
 
 /// The mod's id.
 pub const ID: &str = "system/fov";
@@ -76,16 +73,17 @@ impl Mod for FovMod {
 
     fn start(&mut self, cx: &mut ModCx<'_>) -> Result<(), ModError> {
         let row: Arc<Published<i64>> = cx.settings().published(settings::FIELD_OF_VIEW)?;
-        hook::add(
-            cx,
+        cx.api.site_handler(
             LENS,
+            0,
             Arc::new(move |site: &mut game_sites::SiteCx<'_, '_>| {
                 // (in place of the core's callback, which does the same at 100 %: a mod's camera hears the angle
                 // once, and its override applies, either way; an after site, so the answer is not read)
                 lens(site.guest(), row.get());
                 0
             }),
-        )
+        )?;
+        Ok(())
     }
 }
 

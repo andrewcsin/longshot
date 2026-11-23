@@ -52,7 +52,8 @@ pub fn settings() -> Vec<SettingDecl> {
         preset_exempt: true,
         store: Store::Options,
         legacy_id: Some(DAMAGE_TAKEN_LEGACY),
-        shown_if: None,
+        // (shown while the Cheats mod's Debug tools are on, as the C gated it)
+        shown_if: Some(Cow::Borrowed("system/cheats:debug_tools")),
     }]
 }
 

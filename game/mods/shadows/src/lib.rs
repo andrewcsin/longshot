@@ -20,11 +20,9 @@ use std::sync::atomic::{AtomicU8, Ordering};
 use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
 
 use api::error::ApiResult;
-use api::journal::Live;
 use api::mods::{Enabled, Manifest, Mod, ModCx, ModError};
 use api::settings::{Section, SettingDecl, SettingKind, SettingValue, Store};
-use game_sites::chain::{self, Handler, SiteCx};
-use game_sites::SiteId;
+use game_sites::SiteCx;
 use guest::GuestCtx;
 use oot::layout::sysmods::shadows as layout;
 use oot::sysmods::shadows::{self as game, FitMode, ShadowRes, SteadyFit};
@@ -285,10 +283,6 @@ impl Default for Shared {
     }
 }
 
-/// A line for the log. Stand-in: a native mod has no log of its own through the API yet (`ModApi` lacks
-/// `longshot/log`'s call); the fit's lines (a new map size, the square's side) are dropped here until it has.
-fn log(_line: &str) {}
-
 /// Shadows.
 #[derive(Debug)]
 pub struct Shadows {
@@ -315,21 +309,14 @@ impl Shadows {
     }
 
     fn handle(&self, cx: &mut ModCx<'_>, site: &str, run: fn(&Shared, &mut GuestCtx<'_>)) -> Result<(), ModError> {
-        let id = SiteId::by_name(site).ok_or_else(|| ModError::Refused(format!("game/sites.def has no site {site}")))?;
         let shared = Arc::clone(&self.shared);
         let f = move |scx: &mut SiteCx<'_, '_>| -> i32 {
             let answer = scx.next();
             run(&shared, scx.guest());
             answer
         };
-        let handle =
-            chain::add(id, 0, Handler::Shared(Arc::new(f))).map_err(|e| ModError::Refused(format!("{site}: {e}")))?;
-        cx.journal().live(Live {
-            what: format!("a handler at {site}"),
-            undo: Box::new(move |_, _| {
-                chain::remove(handle);
-            }),
-        });
+        // (kept on until the mod stops: the journal takes it off)
+        let _on = cx.api.site_handler(site, 0, Arc::new(f))?;
         Ok(())
     }
 }
@@ -373,9 +360,9 @@ impl Mod for Shadows {
         Ok(())
     }
 
-    fn frame(&mut self, _cx: &mut ModCx<'_>) {
+    fn frame(&mut self, cx: &mut ModCx<'_>) {
         for line in self.shared.take_notes() {
-            log(&line);
+            cx.api.log(api::services::LogLevel::Info, &line);
         }
     }
 
@@ -401,7 +388,7 @@ mod tests {
     use api::disk::MemDisk;
     use api::perms::Grants;
     use api::services::Services;
-    use game_sites::MainThread;
+    use game_sites::{MainThread, SiteId};
     use host_sys::fake;
 
     use super::*;

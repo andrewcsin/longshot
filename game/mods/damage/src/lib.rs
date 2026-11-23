@@ -12,7 +12,6 @@
 //! The setting is read on the game's threads through a published value; the handlers are the journal's, so turning
 //! the mod off takes them off both sites and Link takes the game's own damage.
 
-pub mod hook;
 pub mod settings;
 
 use std::borrow::Cow;
@@ -23,10 +22,24 @@ use api::settings::Published;
 use guest::GuestCtx;
 use oot::sysmods::damage::{life_hit, life_written};
 
-pub use hook::HookError;
-
 /// The mod's id.
 pub const ID: &str = "system/damage";
+/// The mod that owns the Debug tools row.
+pub const DEBUG_TOOLS_MOD: &str = "system/cheats";
+/// The Debug tools row's key.
+pub const DEBUG_TOOLS: &str = "debug_tools";
+
+/// The row's value as the handlers read it: Normal (1) while the Debug tools are off.
+struct Gated {
+    row: Arc<Published<i64>>,
+    tools: Option<Arc<Published<bool>>>,
+}
+
+impl Gated {
+    fn get(&self) -> i64 {
+        if self.tools.as_ref().is_some_and(|t| t.get()) { self.row.get() } else { settings::NORMAL }
+    }
+}
 /// The site of a hit: the life write with the whole hit in hand.
 pub const LIFE_HIT: &str = "player.lifeHit";
 /// The site of the other life write.
@@ -84,10 +97,14 @@ impl Mod for DamageMod {
 
     fn start(&mut self, cx: &mut ModCx<'_>) -> Result<(), ModError> {
         let row: Arc<Published<i64>> = cx.settings().published(settings::DAMAGE_TAKEN)?;
+        // (Damage taken works while the Debug tools are on, as the C had it: Normal otherwise, or when the Cheats mod,
+        // which owns that row, is not there)
+        let tools: Option<Arc<Published<bool>>> = cx.settings().published_of(DEBUG_TOOLS_MOD, DEBUG_TOOLS).ok();
+        let row = Arc::new(Gated { row, tools });
         let hit_row = Arc::clone(&row);
-        hook::add(
-            cx,
+        cx.api.site_handler(
             LIFE_HIT,
+            0,
             Arc::new(move |site: &mut game_sites::SiteCx<'_, '_>| {
                 on_life_hit(site.guest(), hit_row.get());
                 // (the site's answer is not read: the rest of the chain runs on the life as changed here)
@@ -95,14 +112,15 @@ impl Mod for DamageMod {
             }),
         )?;
         // (if this one fails, the journal still takes the first off at the stop)
-        hook::add(
-            cx,
+        cx.api.site_handler(
             LIFE_WRITE,
+            0,
             Arc::new(move |site: &mut game_sites::SiteCx<'_, '_>| {
                 on_life_write(site.guest(), row.get());
                 site.next()
             }),
-        )
+        )?;
+        Ok(())
     }
 }
 

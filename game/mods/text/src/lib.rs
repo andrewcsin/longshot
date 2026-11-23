@@ -11,7 +11,6 @@
 //! The settings are read on the game's threads through published values; the handler is the journal's, so turning
 //! the mod off takes it off the site and the game steps its text as shipped.
 
-pub mod hook;
 pub mod settings;
 
 use std::borrow::Cow;
@@ -21,8 +20,6 @@ use api::mods::{Enabled, Manifest, Mod, ModCx, ModError};
 use api::settings::Published;
 use guest::GuestCtx;
 use oot::sysmods::text::{PaneSizes, TextSize, letter_step};
-
-pub use hook::HookError;
 
 /// The mod's id.
 pub const ID: &str = "system/text";
@@ -81,15 +78,16 @@ impl Mod for TextMod {
         let speed: Arc<Published<i64>> = cx.settings().published(settings::TEXT_SPEED)?;
         let size: Arc<Published<i64>> = cx.settings().published(settings::TEXT_SIZE)?;
         let panes = Mutex::new(PaneSizes::new());
-        hook::add(
-            cx,
+        cx.api.site_handler(
             LETTER_STEP,
+            0,
             Arc::new(move |site: &mut game_sites::SiteCx<'_, '_>| {
                 step(site.guest(), speed.get(), size.get(), &panes);
                 // (an after site: the answer is not read; the rest of the chain runs as it would without the mod)
                 site.next()
             }),
-        )
+        )?;
+        Ok(())
     }
 }
 

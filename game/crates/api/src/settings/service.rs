@@ -385,7 +385,12 @@ pub struct Settings {
     menu_dirty: bool,
     /// The values of the settings kept for the run alone ([`Store::Run`]), by mod and key.
     run: BTreeMap<(String, String), J>,
+    /// The game's rows' layout a system mod gives (Game settings), applied to the rows before the menu sees them.
+    layout: Option<MenuLayout>,
 }
+
+/// A system mod's layout of the game's rows: each row's section set ([`MenuRow::section`]).
+pub type MenuLayout = fn(&mut [MenuRow]) -> usize;
 
 fn row_spec(m: &ModManifest, key: &str) -> Option<SettingSpec> {
     match key {
@@ -411,7 +416,14 @@ impl Settings {
             menu: MenuHandle::default(),
             menu_dirty: true,
             run: BTreeMap::new(),
+            layout: None,
         }
+    }
+
+    /// The layout of the game's rows (a system mod's, `None` to take it off): the menu gets the rows again.
+    pub fn set_layout(&mut self, layout: Option<MenuLayout>) {
+        self.layout = layout;
+        self.menu_dirty = true;
     }
 
     /// The menu's handle (its thread's).
@@ -783,6 +795,9 @@ impl Settings {
                     shown,
                 });
             }
+        }
+        if let Some(lay_out) = self.layout {
+            lay_out(&mut rows);
         }
         *self.menu.shared.rows.lock().unwrap_or_else(std::sync::PoisonError::into_inner) = Arc::new(rows);
     }

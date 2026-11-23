@@ -262,8 +262,8 @@ impl Default for GameSettings {
     }
 }
 
-/// The mod's manifest. While it runs, `longshot-game` lays the game's rows out with [`lay_out`] before it hands them to
-/// the renderer; turned off, each row goes where its own mod's declaration says (the same places, today).
+/// The mod's manifest. While it runs, the settings service lays the game's rows out with [`lay_out`] (given through
+/// `ModApi::menu_layout`) before the menu gets them; turned off, each row goes where its own mod's declaration says (the same places, today).
 #[must_use]
 pub fn manifest() -> Manifest {
     Manifest {
@@ -284,7 +284,9 @@ impl Mod for GameSettings {
         &self.manifest
     }
 
-    fn start(&mut self, _cx: &mut ModCx<'_>) -> Result<(), ModError> {
+    fn start(&mut self, cx: &mut ModCx<'_>) -> Result<(), ModError> {
+        // (taken off by the journal when the mod stops: each row goes back to its own mod's place)
+        cx.api.menu_layout(lay_out)?;
         Ok(())
     }
 }

@@ -75,8 +75,8 @@ pub fn eta(pending: &[f64], workers: usize) -> f64 {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use std::sync::Mutex;
-    use std::time::Instant;
+    use std::sync::atomic::{AtomicBool, Ordering};
+    use std::sync::{Condvar, Mutex};
 
     #[test]
     fn every_job_runs_once_and_no_more_than_the_workers_at_once() {
@@ -111,29 +111,44 @@ mod tests {
 
     #[test]
     fn a_job_too_big_for_now_lets_smaller_ones_by_and_starts_when_there_is_room() {
-        // (1000 MB in all: job 0 holds 700, job 1 needs 600 and waits, jobs 2 and 3 of 100 fit beside job 0)
+        // (1000 MB in all: job 0 holds 700, job 1 needs 600 and waits, jobs 2 and 3 of 100 fit beside job 0. Job 0
+        // holds on until both small ones have started, so what happens follows from the gate alone, not from timing.)
         let gate = Gate::with_probes(0, Some(1000), 1, || None, |_| None);
-        let start = Instant::now();
         let started = Mutex::new(Vec::new());
+        let small_in = (Mutex::new(0usize), Condvar::new());
+        let first_done = AtomicBool::new(false);
         run(
             4,
             Some(&gate),
             &[0, 1, 2, 3],
             &[700, 600, 100, 100],
             |j, _| {
-                started.lock().unwrap().push((j, start.elapsed()));
-                std::thread::sleep(Duration::from_millis(if j == 0 { 150 } else { 10 }));
+                started.lock().unwrap().push((j, first_done.load(Ordering::SeqCst)));
+                match j {
+                    0 => {
+                        let (n, cv) = &small_in;
+                        let guard = n.lock().unwrap();
+                        // (bounded: a scheduler that never starts them fails the checks below, not by hanging)
+                        drop(cv.wait_timeout_while(guard, Duration::from_secs(30), |n| *n < 2).unwrap());
+                        first_done.store(true, Ordering::SeqCst);
+                    }
+                    2 | 3 => {
+                        *small_in.0.lock().unwrap() += 1;
+                        small_in.1.notify_all();
+                    }
+                    _ => {}
+                }
             },
             |_, _| true,
         );
         let s = started.lock().unwrap();
-        let order: Vec<usize> = s.iter().map(|x| x.0).collect();
-        // (2 and 3 start together, on two workers: either may note its start first)
-        assert!(
-            order == [0, 2, 3, 1] || order == [0, 3, 2, 1],
-            "the small ones went by the big one waiting: {order:?}"
-        );
-        assert!(s[3].1 >= Duration::from_millis(140), "job 1 started once job 0 left");
+        // (each job says it started from its own thread, so the order they say it in is not the order they were let
+        // in: what the gate decides is who started while job 0 held its room, and who only after)
+        let before: Vec<usize> = s.iter().filter(|x| !x.1).map(|x| x.0).collect();
+        let after: Vec<usize> = s.iter().filter(|x| x.1).map(|x| x.0).collect();
+        assert_eq!(before.len(), 3, "jobs 0, 2 and 3 ran together: {s:?}");
+        assert!(before.contains(&2) && before.contains(&3), "the small ones went by the big one waiting: {s:?}");
+        assert_eq!(after, [1], "job 1 started once job 0 left: {s:?}");
     }
 
     #[test]

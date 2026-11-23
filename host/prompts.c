@@ -25,8 +25,9 @@
    or be another dump than the one the build read, and the game served a table that is not its own drops files it needs at
    the start (#1109: a crash reading guest 0x1030, the game's system object never made). Without a table of the name the game
    opens, or without a font entry in it, the game's table is its own and the font the game's. The game files the prompts
-   change (the textures, the layouts) are left the game's too when the build's copy is not the size of the RomFS's
-   (same_as_game). */
+   change (the textures, the layouts) are read from the RomFS as they stream (prompts_base.h); the build keeps only what
+   is needed of them besides (prompts/Common.bntx.base, Common.blarc.base: the game's bytes under every run), and they
+   are left the game's when those were made from another game version (game_base). */
 #include "hos.h"
 #include "romfs.h"
 #include "hos_paths.h"
@@ -41,9 +42,11 @@
 #include "zstd.h"   /* (third_party/zstd: a mod's size table) */
 #include "hd_rumble.h"   /* (hd_rumble_kind: SDL's types of the Switch's controllers) */
 #include "restbl.h"   /* (the game's size table, its font entry raised: own_sizes) */
+#include "prompts_base.h"   /* (the textures' and the layouts' game bytes: the .base files, the patch as it streams) */
 
 uint8_t *hos_zs_read_romfs(const char *rel, size_t *n, size_t limit);   /* zs.c */
 uint64_t hos_zs_romfs_content_size(const char *rel);
+int hos_zs_romfs_stream(const char *rel, int (*fn)(void *arg, const uint8_t *piece, size_t n), void *arg);
 int hos_zs_write(const char *path, const uint8_t *data, size_t n);
 int hos_binding(int set, int button, int slot);   /* nn_hid.c */
 int hos_sdl_pads(uint64_t *buttons, int32_t stick[4], int *deck_builtin_input);   /* pad_sdl.c */
@@ -607,14 +610,10 @@ static uint64_t fnv(uint64_t h, const void *p, size_t n) {
     return h;
 }
 
-typedef struct { uint32_t off, len, idx; const uint8_t *data; } Run;   /* (idx: its place in textures.bin) */
+typedef HosPatchRun Run;   /* (idx: its place in textures.bin) */
 static int run_cmp(const void *a, const void *b) {
     const Run *x = (const Run *)a, *y = (const Run *)b;
     return x->off != y->off ? (x->off < y->off ? -1 : 1) : (x->idx > y->idx) - (x->idx < y->idx);
-}
-static int run_order(const void *a, const void *b) {
-    const uint32_t x = (*(const Run *const *)a)->idx, y = (*(const Run *const *)b)->idx;
-    return (x > y) - (x < y);
 }
 
 static void add_run(Run **runs, size_t *nruns, size_t *cap, uint32_t off, uint32_t len, const uint8_t *data) {
@@ -623,15 +622,16 @@ static void add_run(Run **runs, size_t *nruns, size_t *cap, uint32_t off, uint32
     (*nruns)++;
 }
 
-/* cache/prompts/Common.bntx.zs: the game's textures (prompts/Common.bntx) with the blocks of prompts/<face>/textures.bin that this
-   pad's controls choose (nx2/prompt_assets.py: "HPTX", u32 count; each: u8 Switch button (0xff: always), u8 pad input, u16,
-   u32 runs; each run: u32 offset, u32 length, the bytes; a later entry over an earlier). Written again only when the face, the
-   controls or the blocks changed (cache/prompts/Common.key) */
-/* out: the game's file (game) with the runs written over it (a later one over an earlier where they meet), as raw zstd blocks;
-   written again only when its key (keypath: the hash h of what chose the runs) changed. Written beside it first (out.tmp), and
-   moved over it with the key removed until then: a failed write leaves the last good file and its key, a stop between the
-   steps leaves no key (written again at the next start) */
-static int write_patched(const char *game, const char *out, const char *keypath, uint64_t h, Run *runs, size_t nruns) {
+/* cache/prompts/Common.bntx.zs: the game's textures (the RomFS's, as they stream) with the blocks of
+   prompts/<face>/textures.bin that this pad's controls choose (nx2/prompt_assets.py, build-assets: "HPTX", u32 count;
+   each: u8 Switch button (0xff: always), u8 pad input, u16, u32 runs; each run: u32 offset, u32 length, the bytes; a later
+   entry over an earlier). Written again only when the face, the controls or the blocks changed (cache/prompts/Common.key) */
+/* out: the game's file (rel in the RomFS; base: what the build kept of it) with the runs written over it (a later one over
+   an earlier where they meet), as raw zstd blocks; written again only when its key (keypath: the hash h of what chose the
+   runs) changed. Written beside it first (out.tmp), and moved over it with the key removed until then: a failed write
+   leaves the last good file and its key, a stop between the steps leaves no key (written again at the next start) */
+static int write_patched(const char *rel, const HosPromptsBase *base, const char *out, const char *keypath, uint64_t h,
+                         Run *runs, size_t nruns) {
     qsort(runs, nruns, sizeof *runs, run_cmp);
     char keyline[32] = "", want[32];
     FILE *f;
@@ -641,44 +641,15 @@ static int write_patched(const char *game, const char *out, const char *keypath,
     }
     snprintf(want, sizeof want, "%016llx", (unsigned long long)h);
     int ok = !strcmp(keyline, want) && GetFileAttributesA(out) != INVALID_FILE_ATTRIBUTES;
-    if (!ok) {   /* the game's file through, the chosen runs written over it, out as raw zstd blocks */
+    if (!ok) {   /* the game's file as it streams out of the RomFS, the chosen runs written over it, out as raw zstd blocks */
         char tmp[MAX_PATH + 8];
         snprintf(tmp, sizeof tmp, "%s.tmp", out);
-        FILE *in = fopen(game, "rb"), *o = fopen(tmp, "wb");
-        uint8_t *chunk = (uint8_t *)malloc(131072);
-        ok = in && o && chunk;
-        if (ok) {
-            fseek(in, 0, SEEK_END);
-            const uint64_t n = (uint64_t)ftell(in);
-            fseek(in, 0, SEEK_SET);
-            uint8_t head[10];
-            zstd_head(head, n);
-            ok = n < 0xFFFFFFFFull && fwrite(head, 1, 10, o) == 10;
-            size_t first = 0;   /* (the first run that may reach this chunk) */
-            const Run **here = (const Run **)malloc((nruns ? nruns : 1) * sizeof *here);
-            ok = ok && here;
-            for (uint64_t pos = 0; ok && pos < n;) {
-                const size_t k = n - pos < 131072 ? (size_t)(n - pos) : 131072;
-                ok = fread(chunk, 1, k, in) == k;
-                while (first < nruns && runs[first].off + runs[first].len <= pos) first++;
-                size_t nh = 0;   /* (the runs in this chunk, written in their order: a later one over an earlier) */
-                for (size_t r = first; r < nruns && runs[r].off < pos + k; r++)
-                    if (runs[r].off + runs[r].len > pos) here[nh++] = &runs[r];
-                qsort(here, nh, sizeof *here, run_order);
-                for (size_t i = 0; i < nh; i++) {
-                    const Run *r = here[i];
-                    const uint64_t a = r->off > pos ? r->off : pos;
-                    const uint64_t z = r->off + r->len < pos + k ? r->off + r->len : pos + k;
-                    memcpy(chunk + (a - pos), r->data + (a - r->off), (size_t)(z - a));
-                }
-                ok = ok && zstd_block(o, chunk, k, pos + k == n);
-                pos += k;
-            }
-            free(here);
-        }
-        if (in) fclose(in);
+        FILE *o = fopen(tmp, "wb");
+        HosPatch *patch = o ? hos_patch_begin(o, base, runs, nruns) : NULL;
+        ok = patch && hos_zs_romfs_stream(rel, hos_patch_feed, patch);
+        if (patch) ok &= hos_patch_end(patch);
         if (o) ok &= fclose(o) == 0;
-        free(chunk);
+        if (!ok) hos_log("prompts: %s did not stream as the build kept it: the game's own", rel);
         ok = ok && (GetFileAttributesA(keypath) == INVALID_FILE_ATTRIBUTES || DeleteFileA(keypath)) &&
              MoveFileExA(tmp, out, MOVEFILE_REPLACE_EXISTING);
         if (!ok) DeleteFileA(tmp);
@@ -721,28 +692,33 @@ static const int *texture_bind(int face, const int *bind, int *own) {
     return own;
 }
 
-static void live_textures_start(const char *bntx, const Run *runs, size_t nruns);
+static void live_textures_start(const HosPromptsBase *base, const Run *runs, size_t nruns);
 static void part_served(int p, int face, const int *bind);
 enum { PART_TEXTURES, PART_LAYOUTS, PART_FONT, PARTS };
 
-/* 1 when the build's copy of a game file (prompts/<copy>) is the size of the RomFS's (rel, decompressed), so made from these
-   game files; else the game's own file is served: the RomFS is another dump or game version than the one the build read */
-static int same_as_game(const char *dir, const char *copy, const char *rel) {
+/* what the build kept of a game file (prompts/<name>.base, prompts_base.h) into b, read once: 1 when it is there and made
+   from the RomFS's file (rel, its size unpacked the same; its bytes are checked as it streams); else the game's own file
+   is served: the RomFS is another dump or game version than the one the build read */
+static int game_base(const char *dir, const char *name, const char *rel, HosPromptsBase *b) {
+    if (b->bytes) return 1;
     char path[MAX_PATH];
-    snprintf(path, sizeof path, "%sprompts/%s", dir, copy);
-    FILE *f = fopen(path, "rb");
-    long n = -1;
-    if (f) {
-        if (!fseek(f, 0, SEEK_END)) n = ftell(f);
-        fclose(f);
+    snprintf(path, sizeof path, "%sprompts/%s.base", dir, name);
+    long n = 0;
+    uint8_t *bytes = read_all(path, "HPBS", &n);
+    if (!bytes) return 0;
+    if (!hos_prompts_base_parse(b, bytes, (size_t)n)) {
+        hos_log("prompts: %s is not a base this reads: the game's own %s", path, rel);
+        return 0;
     }
-    uint64_t game = 0;
-    game = hos_zs_romfs_content_size(rel);
-    if (n > 0 && (uint64_t)n == game) return 1;
-    hos_log("prompts: prompts/%s (%ld bytes) is not made from this game's %s (%llu bytes): the game's own", copy, n, rel,
-            (unsigned long long)game);
+    const uint64_t game = hos_zs_romfs_content_size(rel);
+    if (b->size == game) return 1;
+    hos_log("prompts: prompts/%s.base (%llu bytes) is not made from this game's %s (%llu bytes): the game's own", name,
+            (unsigned long long)b->size, rel, (unsigned long long)game);
+    hos_prompts_base_free(b);
     return 0;
 }
+
+static HosPromptsBase tex_base, lay_base;   /* (read once; the live part reads them while the game runs) */
 
 static int build_textures(char *out, size_t cap) {
     char dir[MAX_PATH], path[MAX_PATH];
@@ -752,7 +728,7 @@ static int build_textures(char *out, size_t cap) {
     long tn;
     uint8_t *t = read_all(path, "HPTX", &tn);
     if (!t) return 0;   /* (built without the textures: the game's) */
-    if (!same_as_game(dir, "Common.bntx", TEXTURES_ROMFS)) {
+    if (!game_base(dir, "Common.bntx", TEXTURES_ROMFS, &tex_base)) {
         free(t);
         return 0;
     }
@@ -761,14 +737,12 @@ static int build_textures(char *out, size_t cap) {
     uint64_t h = fnv(fnv(fnv(0xcbf29ce484222325ull, &face, sizeof face), bind, BUTTON_BINDS * sizeof *bind), t, (size_t)tn);
     size_t nruns;
     Run *runs = texture_runs(t, tn, texture_bind(face, bind, own), &nruns);
-    snprintf(path, sizeof path, "%sprompts/Common.bntx", dir);
-    live_textures_start(path, runs, nruns);   /* (before write_patched sorts them: the ranges only) */
+    live_textures_start(&tex_base, runs, nruns);   /* (before write_patched sorts them: the ranges only) */
     char keypath[MAX_PATH], made[MAX_PATH];
     const int have = made_dir(made, sizeof made);
     snprintf(out, cap, "%sCommon.bntx.zs", made);
-    snprintf(path, sizeof path, "%sprompts/Common.bntx", dir);
     snprintf(keypath, sizeof keypath, "%sCommon.key", made);
-    const int ok = have && write_patched(path, out, keypath, h, runs, nruns);
+    const int ok = have && write_patched(TEXTURES_ROMFS, &tex_base, out, keypath, h, runs, nruns);
     hos_log("prompts: %s textures, %zu runs for this pad's controls%s", faces[face], nruns,
             ok ? "" : ": could not be written");
     if (ok) part_served(PART_TEXTURES, face, bind);
@@ -790,7 +764,7 @@ static int build_textures(char *out, size_t cap) {
    A change puts the game's own bytes back where the runs written before fall, then writes the runs the new face and controls
    choose (as the start: texture_runs, layout_runs). Only within what was found: the rest waits for the next start. */
 typedef struct {
-    char path[MAX_PATH];        /* the game's file the runs go over (prompts/Common.bntx, prompts/Common.blarc) */
+    const HosPromptsBase *src; /* the game's bytes under the runs (the textures', the layouts' .base) */
     volatile uint64_t base;     /* the guest address of the file's offset 0 once seen, 0 before */
     uint64_t lo, hi;            /* the guest range runs may be written in */
     uint32_t (*ranges)[2];      /* the runs written: (offset, length), the game's own bytes back first */
@@ -809,23 +783,16 @@ static void keep_ranges(Live *l, const Run *runs, size_t nruns) {
    written; how many were outside l's range, or (guarded) over bytes the game changed: not written. Guarded, every run is
    looked at before any is written (a later one over an earlier finds the file's bytes), and only those written are kept */
 static size_t put_runs(Live *l, const Run *runs, size_t nruns, size_t *written, size_t *put_back) {
-    FILE *f = fopen(l->path, "rb");
     uint8_t *chunk = (uint8_t *)malloc(131072);
     uint8_t *ok = (uint8_t *)calloc(nruns ? nruns : 1, 1);
     size_t outside = 0;
     *written = *put_back = 0;
     const uint64_t base = l->base;   /* (once: 0 when the game let the memory go, nothing written then) */
-    if (!base) nruns = 0;
-    for (size_t r = 0; base && f && chunk && r < l->nranges; r++) {
+    if (!base || !l->src) nruns = 0;
+    for (size_t r = 0; base && l->src && r < l->nranges; r++) {
         const uint64_t off = l->ranges[r][0], len = l->ranges[r][1], a = base + off;
         uint8_t *q = a >= l->lo && a + len <= l->hi ? (uint8_t *)hos_guest_range(a, len) : NULL;
-        if (!q) continue;
-        for (uint64_t k = 0; k < len;) {
-            const size_t n = len - k < 131072 ? (size_t)(len - k) : 131072;
-            if (fseek(f, (long)(off + k), SEEK_SET) || fread(chunk, 1, n, f) != n) break;
-            memcpy(q + k, chunk, n);
-            k += n;
-        }
+        if (!q || !hos_prompts_base_at(l->src, off, q, len)) continue;
         HOS_WRITTEN(q, (size_t)len);
         (*put_back)++;
     }
@@ -835,8 +802,7 @@ static size_t put_runs(Live *l, const Run *runs, size_t nruns, size_t *written, 
         ok[r] = q != NULL;
         for (uint64_t k = 0; ok[r] && l->guarded && k < len;) {
             const size_t n = len - k < 131072 ? (size_t)(len - k) : 131072;
-            ok[r] = f && chunk && !fseek(f, (long)(runs[r].off + k), SEEK_SET) && fread(chunk, 1, n, f) == n &&
-                    !memcmp(q + k, chunk, n);
+            ok[r] = chunk && hos_prompts_base_at(l->src, runs[r].off + k, chunk, n) && !memcmp(q + k, chunk, n);
             k += n;
         }
     }
@@ -855,7 +821,6 @@ static size_t put_runs(Live *l, const Run *runs, size_t nruns, size_t *written, 
         HOS_WRITTEN(q, runs[r].len);
         (*written)++;
     }
-    if (f) fclose(f);
     free(chunk);
     keep_ranges(l, runs, nruns);
     size_t kept = 0;   /* (the ones written: the next change puts the game's bytes back there) */
@@ -901,34 +866,30 @@ static void part_served(int p, int face, const int *bind) {   /* (its file writt
     live_start(face, bind);
 }
 
-/* (build_textures) the file's texture data, with bytes to know its pool by, and the ranges of the start's runs */
-static void live_textures_start(const char *bntx, const Run *runs, size_t nruns) {
-    FILE *f = fopen(bntx, "rb");
+/* (build_textures) the file's texture data, with bytes to know its pool by (the samples the build chose: no run of any
+   face writes them), and the ranges of the start's runs */
+static void live_textures_start(const HosPromptsBase *base, const Run *runs, size_t nruns) {
     uint8_t h[0x38], blk[16];
-    if (!f) return;
-    int ok = fread(h, 1, sizeof h, f) == sizeof h && !memcmp(h, "BNTX", 4);
+    int ok = hos_prompts_base_at(base, 0, h, sizeof h) && !memcmp(h, "BNTX", 4);
     uint64_t brtd = 0;
     if (ok) memcpy(&brtd, h + 0x30, 8);   /* (the NX block's pointer to the BRTD block, as the file has it: an offset) */
-    ok = ok && !fseek(f, (long)brtd, SEEK_SET) && fread(blk, 1, 16, f) == 16 && !memcmp(blk, "BRTD", 4);
+    ok = ok && hos_prompts_base_at(base, brtd, blk, 16) && !memcmp(blk, "BRTD", 4) && base->nsamples >= SAMPLES;
     if (ok) {
         uint64_t size;
         memcpy(&size, blk + 8, 8);
         tex.data_off = brtd + 16;
         tex.data_len = size > 16 ? size - 16 : 0;
-        for (int s = 0; s < SAMPLES && ok; s++) {   /* (a quarter, a half, three quarters in; past any run there) */
-            uint64_t at = tex.data_off + tex.data_len / 4 * (s + 1);
-            while (in_runs(at, SAMPLE_LEN, runs, nruns) && at + 2 * SAMPLE_LEN < tex.data_off + tex.data_len) at += 4096;
-            tex.sample[s] = at;
-            ok = !fseek(f, (long)at, SEEK_SET) && fread(tex.want[s], 1, SAMPLE_LEN, f) == SAMPLE_LEN;
+        for (int s = 0; s < SAMPLES && ok; s++) {
+            tex.sample[s] = hos_prompts_base_sample(base, (uint32_t)s);
+            ok = !in_runs(tex.sample[s], SAMPLE_LEN, runs, nruns) && hos_prompts_base_at(base, tex.sample[s], tex.want[s], SAMPLE_LEN);
         }
     }
-    fclose(f);
     if (!ok || !tex.data_len) {
         tex.data_len = 0;
-        hos_log("prompts: %s is not a texture file known: the textures change at the next start", bntx);
+        hos_log("prompts: the textures are not a texture file known: they change at the next start");
         return;
     }
-    snprintf(tex.l.path, sizeof tex.l.path, "%s", bntx);
+    tex.l.src = base;
     keep_ranges(&tex.l, runs, nruns);
     free(tex.served);
     tex.served = (uint32_t (*)[2])malloc((nruns ? nruns : 1) * sizeof *tex.served);
@@ -1438,35 +1399,30 @@ static void ring_places(const int *bind, int place[4]) {
    the game's own bytes when both are as the game has them (served all the same: a change while it runs is written where
    the game keeps it, find_layouts) */
 static int build_layouts(char *out, size_t cap) {
-    char dir[MAX_PATH], path[MAX_PATH];
+    char dir[MAX_PATH];
     int face;
     if (!setup(dir, sizeof dir, &face)) return 0;
     int bind[BINDS];
     current_binds(bind);
     Layout o;
     if (!layout_runs(dir, face, bind, &o)) return 0;
-    if (!same_as_game(dir, "Common.blarc", LAYOUTS_ROMFS)) {
+    if (!game_base(dir, "Common.blarc", LAYOUTS_ROMFS, &lay_base)) {
         layout_free(&o);
         return 0;
     }
     char keypath[MAX_PATH], made[MAX_PATH];
     const int have = made_dir(made, sizeof made);
     snprintf(out, cap, "%sCommon.blarc.zs", made);
-    snprintf(path, sizeof path, "%sprompts/Common.blarc", dir);
     snprintf(keypath, sizeof keypath, "%sCommon.blarc.key", made);
-    FILE *f = fopen(path, "rb");
-    long n = 0;
-    const int headed = f && fread(lay_head, 1, sizeof lay_head, f) == sizeof lay_head && !in_runs(0, sizeof lay_head, o.runs, o.n) &&
-                       !fseek(f, 0, SEEK_END) && (n = ftell(f)) > 0;
-    if (f) fclose(f);
-    const int ok = have && write_patched(path, out, keypath, o.h, o.runs, o.n);
+    const int headed = hos_prompts_base_at(&lay_base, 0, lay_head, sizeof lay_head) && !in_runs(0, sizeof lay_head, o.runs, o.n);
+    const int ok = have && write_patched(LAYOUTS_ROMFS, &lay_base, out, keypath, o.h, o.runs, o.n);
     hos_log("prompts: the Talk ring's A B X Y at places %d %d %d %d, the ocarina hint %s%s", o.place[0], o.place[1],
             o.place[2], o.place[3], o.spread ? "spread" : "as is", ok ? "" : ": could not be written");
     if (ok) part_served(PART_LAYOUTS, face, bind);
     if (ok && headed) {   /* (for find_layouts: the file, and the runs served) */
-        snprintf(lay.path, sizeof lay.path, "%s", path);
+        lay.src = &lay_base;
         lay.guarded = 1;
-        lay_n = (uint64_t)n;
+        lay_n = lay_base.size;
         lay_start = o;
     } else {
         layout_free(&o);
@@ -1478,7 +1434,7 @@ static int build_layouts(char *out, size_t cap) {
 static int layout_runs(const char *dir, int face, const int *bind, Layout *o) {
     char path[MAX_PATH];
     memset(o, 0, sizeof *o);
-    snprintf(path, sizeof path, "%sprompts/Common.blarc", dir);
+    snprintf(path, sizeof path, "%sprompts/Common.blarc.base", dir);
     if (GetFileAttributesA(path) == INVALID_FILE_ATTRIBUTES) return 0;
     int pads[HOS_SW_N];   /* (the keyboard face: no pad input, the Switch's places) */
     for (int b = 0; b < HOS_SW_N; b++) pads[b] = face == HOS_PROMPT_KEYBOARD ? -1 : bind[b];

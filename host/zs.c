@@ -117,6 +117,54 @@ uint8_t *hos_zs_read_romfs(const char *rel, size_t *n, size_t limit) {
     return d;
 }
 
+/* (longshot) a .zs file of the game's RomFS unpacked as it streams: fn(arg, piece, n) for each piece in order, the
+   compressed file read a MB at a time (host/prompts.c: the textures' 244 MB, never whole in memory). 1 when the whole
+   frame came and fn took every piece; 0 when there is no such file, it is not a frame this reads, or fn stopped */
+int hos_zs_romfs_stream(const char *rel, int (*fn)(void *arg, const uint8_t *piece, size_t n), void *arg) {
+    HosRomfsFile *f = hos_romfs_open(rel);
+    if (!f) return 0;
+    const uint64_t size = hos_romfs_file_size(f);
+    uint8_t head[18];
+    const int64_t got = hos_romfs_file_read(f, 0, head, sizeof head);
+    const unsigned id = got > 0 ? ZSTD_getDictID_fromFrame(head, (size_t)got) : 0;
+    const ZSTD_DDict *dict = NULL;
+    if (id) {
+        static volatile LONG once;
+        if (InterlockedCompareExchange(&once, 1, 0) == 0) read_dicts();
+        for (int i = 0; i < ndicts; i++)
+            if (dicts[i].id == id) dict = dicts[i].dict;
+    }
+    ZSTD_DCtx *ctx = got > 0 && (!id || dict) ? ZSTD_createDCtx() : NULL;
+    const size_t in_cap = 1u << 20, out_cap = ZSTD_DStreamOutSize();
+    uint8_t *in = (uint8_t *)malloc(in_cap), *out = (uint8_t *)malloc(out_cap);
+    int ok = ctx && in && out && (!dict || !ZSTD_isError(ZSTD_DCtx_refDDict(ctx, dict)));
+    size_t last = 1;   /* (0 once the frame ended) */
+    for (uint64_t at = 0; ok && at < size;) {
+        const int64_t n = hos_romfs_file_read(f, at, in, in_cap);
+        if (n <= 0) {
+            ok = 0;
+            break;
+        }
+        at += (uint64_t)n;
+        ZSTD_inBuffer ib = {in, (size_t)n, 0};
+        while (ok && ib.pos < ib.size) {
+            ZSTD_outBuffer ob = {out, out_cap, 0};
+            last = ZSTD_decompressStream(ctx, &ob, &ib);
+            ok = !ZSTD_isError(last) && (!ob.pos || fn(arg, out, ob.pos));
+        }
+    }
+    while (ok && last) {   /* (what is left of the output once the input is all in) */
+        ZSTD_inBuffer ib = {in, 0, 0};
+        ZSTD_outBuffer ob = {out, out_cap, 0};
+        last = ZSTD_decompressStream(ctx, &ob, &ib);
+        ok = !ZSTD_isError(last) && ob.pos && fn(arg, out, ob.pos);
+    }
+    if (ctx) ZSTD_freeDCtx(ctx);
+    free(in), free(out);
+    hos_romfs_file_close(f);
+    return ok && !last;
+}
+
 static uint64_t content_size(const uint8_t *head, size_t got, uint64_t size) {
     const unsigned long long c = ZSTD_getFrameContentSize(head, got);
     return c == ZSTD_CONTENTSIZE_ERROR ? size : c == ZSTD_CONTENTSIZE_UNKNOWN ? size * 4 : c;

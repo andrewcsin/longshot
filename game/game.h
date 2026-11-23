@@ -69,6 +69,12 @@ void hos_wide_ui_tick(void);
    frame's seconds). The present's thread */
 void game_presented(int64_t now_ns, uint32_t cap);
 float game_camera_scale(void);              /* (host/nn_vi.c) the camera's turn speed scale this frame: 1 the game's own */
+/* (host/hos_thread.c, each GetSystemTick) the clock was read by the guest code returning to lr, with x19 as it left it:
+   the game side finds its graphics module there (its frame-end clock read), for the real-time step. Any game thread */
+void game_clock_read(uint64_t lr, uint64_t x19);
+/* (host/nn_vi.c fps_refresh) when a movie player last updated, on the host's clock (ns; 0 none yet): a movie plays for a
+   quarter second after it, and the host paces it. Any thread */
+int64_t game_movie_seen_ns(void);
 
 /* ---- input (host/nn_hid.c) */
 extern volatile int game_live_action;       /* (test runs) the live input file's "!cheat <action>", taken at the next frame */
@@ -82,6 +88,13 @@ uint64_t hos_sprint_input(uint64_t buttons, int on, int down, int l3, int toggle
    share of the way while he walks, else at its edge */
 int game_walk_read(int down, int readable);
 void game_walk_stick(int x, int y, int walking, int32_t out[2]);
+/* The ocarina's note wait, for the note controls: 0 none, 1 for the note buttons (the note controls play the notes), 2
+   another way (the game's own). game_note_wait_poll is the controller read's (once a read): a button wait nobody ticked
+   for half a second is over there, and a change is logged. game_note_kind: the last wait's input kind (2, the song
+   lesson: the note controls add to its own buttons, never replace them). Any thread */
+int game_note_wait(void);
+int game_note_wait_poll(void);
+int game_note_kind(void);
 
 /* ---- the control bridge's game commands (host/control.c) and the input recordings' (host/input_movie.c). Any thread:
    asks are taken at Link's next update, samples made there.
@@ -114,6 +127,9 @@ const char *game_movie_age(void);
 /* A setting a movie recorded by its old number (HOS_OPT_*), set by key as the menu sets it (at the next acquire
    phase): 1 set, 0 no such setting */
 int game_movie_setting(int legacy_id, int value);
+/* That setting's value now by its old number, for a recording: 1 with *value (as game_setting_get reads it), 0 no such
+   setting */
+int game_movie_setting_value(int legacy_id, int *value);
 
 /* ---- the renderer's table (host/rx_backend.c's MkwVkHost): the Insert menu's Mods and Cheats pages, the performance summary */
 int hos_mod_info(int i, const char **name, const char **detail, const char **note, int *enabled);   /* (C, game/mods.c) */

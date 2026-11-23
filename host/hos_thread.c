@@ -5,6 +5,7 @@
    there. TPIDRRO_EL0 (thread-local region): 0x200 bytes; the SDK's nn::os keeps the current ThreadType* at
    +0x1F8, so lifted SDK code that reads it inline finds the same thread the HLE knows. */
 #include "hos.h"
+#include "../game/game.h"   /* (game_clock_read: the game side's look at who reads the clock) */
 #include "hos_crash_record.h"
 #include "hos_report_prefixes.h"
 #include "log_redact.h"
@@ -1687,7 +1688,6 @@ HLE(_ZN2nn2os11GetTlsValueENS0_7TlsSlotE) { RET((uint32_t)ARG(0) < HOS_TLS_SLOTS
 HLE(_ZN2nn2os11SetTlsValueENS0_7TlsSlotEm) { if ((uint32_t)ARG(0) < HOS_TLS_SLOTS) cur->tls_slots[(uint32_t)ARG(0)] = ARG(1); }
 
 /* ---- ticks ------------------------------------------------------------------------------------------------- */
-volatile uint64_t hos_gfx_module;
 /* HOS_TICK_LOG=1 (diagnostic): who reads the clock, by caller (LR), every 5 s */
 static void tick_log(uint64_t lr) {
     static CRITICAL_SECTION cs; static volatile LONG once; static uint64_t lrs[512]; static uint32_t counts[512]; static int64_t next;
@@ -1715,9 +1715,8 @@ HLE(_ZN2nn2os13GetSystemTickEv) {
     static int on = -1;
     if (on < 0) on = env_on("HOS_TICK_LOG");
     if (on) tick_log(c->x[30]);
-    /* (longshot) The graphics module: x19 at its frame-end clock read (main+0x346c770 is after the bl), for nn_vi.c's
-       real-time step */
-    if (c->x[30] == 0x8348c770) hos_gfx_module = c->x[19];
+    /* (longshot) the game side looks for its graphics module's frame-end clock read (for its real-time step) by the caller */
+    game_clock_read(c->x[30], c->x[19]);
     RET(hos_ticks());
 }
 HLE(_ZN2nn2os22GetSystemTickFrequencyEv) { RET(HOS_TICK_HZ); }

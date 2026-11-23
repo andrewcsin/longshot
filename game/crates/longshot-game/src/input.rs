@@ -15,7 +15,43 @@ pub extern "C" fn game_flight_shortcut_ready() -> c_int {
     c_int::from(oot::debug::flight_shortcut_ready())
 }
 
-// ---- the frame (host/nn_vi.c) ----
+/// The ocarina's note wait as the game's sites left it, for the note controls (`host/nn_hid.c`): 0 none, 1 for the
+/// note buttons, 2 another way (the game's own). Any thread.
+#[unsafe(no_mangle)]
+pub extern "C" fn game_note_wait() -> c_int {
+    c_int::from(oot::video::note_wait() as u8)
+}
+
+/// As [`game_note_wait`], read once a controller read (`oc_notes`): a wait for the buttons that nobody ticked for half
+/// a second is over, and a change of the wait is logged. The input thread.
+#[unsafe(no_mangle)]
+pub extern "C" fn game_note_wait_poll() -> c_int {
+    c_int::from(oot::video::note_wait_poll() as u8)
+}
+
+/// The input kind of the last note wait that began (2: the song lesson, whose own note buttons the note controls add
+/// to, never replace). Any thread.
+#[unsafe(no_mangle)]
+pub extern "C" fn game_note_kind() -> c_int {
+    oot::video::note_kind()
+}
+
+// ---- the frame (host/nn_vi.c, host/hos_thread.c) ----
+
+/// The host's `GetSystemTick` was called (`host/hos_thread.c`), returning to `lr` with `x19` as the caller left it:
+/// the game side finds its graphics module at that module's frame-end clock read, for the real-time step. Any game
+/// thread.
+#[unsafe(no_mangle)]
+pub extern "C" fn game_clock_read(lr: u64, x19: u64) {
+    oot::video::clock_read(lr, x19);
+}
+
+/// When a movie player last updated, on the host's clock in nanoseconds (0: none yet): the host's movie pacing
+/// (`host/nn_vi.c`'s `fps_refresh`) counts a movie as playing for a quarter second after it. Any thread.
+#[unsafe(no_mangle)]
+pub extern "C" fn game_movie_seen_ns() -> i64 {
+    oot::video::movie_seen_ns().unwrap_or(0)
+}
 
 /// The camera's turn speed scale for this frame (Controls' Camera speed): 1 the game's own.
 #[unsafe(no_mangle)]
@@ -59,6 +95,23 @@ fn legacy_keys() -> &'static BTreeMap<u16, String> {
         }
         m
     })
+}
+
+/// A setting's value now by its old number (`HOS_OPT_*`), for an input movie's recording of it: 1 with `*value` (as
+/// `game_setting_get` reads it), 0 no such setting.
+///
+/// # Safety
+///
+/// `value` null or writable for one `int`.
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn game_movie_setting_value(legacy_id: c_int, value: *mut c_int) -> c_int {
+    let Some(key) = u16::try_from(legacy_id).ok().and_then(|n| legacy_keys().get(&n)) else { return 0 };
+    let Some(v) = crate::menu::get(key) else { return 0 };
+    if !value.is_null() {
+        // SAFETY: the caller's contract: one int.
+        unsafe { *value = v };
+    }
+    1
 }
 
 /// A setting a movie recorded by its old number (`HOS_OPT_*`), set by key as the menu sets it (at the next acquire

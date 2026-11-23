@@ -53,7 +53,6 @@ extern volatile int hos_fps_timing;
 extern volatile int hos_scene_rgba16f;
 extern volatile uint32_t hos_fixed_scale_bits;
 extern volatile uint64_t hos_res_module;
-extern volatile float hos_text_scale;
 extern volatile float hos_camera_scale;   /* the Insert menu's Camera speed, 1.0 as shipped */
 extern volatile int hos_fixed_resolution, hos_dynres_runs;
 extern volatile uint64_t hos_wide_out, hos_wide_scene;   /* (host/hos_main.c: the wide screen's picture sizes) */
@@ -62,11 +61,6 @@ extern volatile uint32_t hos_wide_keep_mask;
 #ifndef __cplusplus
 extern _Thread_local int64_t hos_slept_ns[2];   /* the FPS counter's Breakdown: the guest's sleeps (host/hos_thread.c) */
 #endif
-uint32_t hos_frame_whole(uint64_t at, uint32_t amount_bits);
-uint32_t hos_frame_whole_times(uint64_t at, uint32_t amount_bits, uint32_t times);
-uint32_t hos_loop_step(uint64_t at, uint32_t step_bits, uint32_t start_bits, uint32_t end_bits);
-uint32_t hos_loop_pose(uint32_t time_bits, uint32_t start_bits, uint32_t end_bits);
-uint32_t hos_movie_frames(uint64_t player);
 void hos_movie_stats(int64_t out[5]);   /* (host/nn_video.c) */
 int hos_camera_trace_enabled(void);
 const char *hos_version(void);          /* (host/version.c) */
@@ -74,7 +68,6 @@ const char *hos_version(void);          /* (host/version.c) */
 /* ---- input (host/nn_hid.c, host/display.c, host/mouse_native.c) */
 extern volatile uint64_t hos_hid_buttons;
 extern volatile int hos_oc_wait, hos_oc_last_kind;   /* the ocarina's note controls */
-extern volatile unsigned hos_oc_beat;
 void hos_hid_tap(const char *presses);
 void hos_hid_stick(int lx, int ly, int rx, int ry, int hold_ms);
 void hos_hid_drag(int dx, int dy, int right);

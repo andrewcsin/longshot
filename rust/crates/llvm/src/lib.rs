@@ -43,6 +43,8 @@ pub mod ctx {
     pub const FPSR: u64 = 808;
     /// `poll`, a `uint32_t`.
     pub const POLL: u64 = 856;
+    /// `piece`, a `uint32_t`: which entry block the next piece of a split function starts at.
+    pub const PIECE: u64 = 860;
     /// `sizeof(Ctx)`.
     pub const SIZE: u64 = 864;
 }
@@ -548,7 +550,8 @@ impl<'m, 'f> FnWriter<'m, 'f> {
             Some(c) => format!(" !prof {}", self.m.node(format!("!{{!\"function_entry_count\", i64 {}}}", c.entries))),
             None => String::new(),
         };
-        let _ = writeln!(self.out, "define void @{name}(ptr noalias nocapture %c) {attrs}{prof} {{");
+        let linkage = if self.f.pieces.as_ref().is_some_and(|p| p.index > 0) { "internal " } else { "" };
+        let _ = writeln!(self.out, "define {linkage}void @{name}(ptr noalias nocapture %c) {attrs}{prof} {{");
         self.label("entry");
         for loc in self.used.clone() {
             self.line(format!("{} = alloca {}", loc_name(loc), llvm_type(loc.ty())));
@@ -560,7 +563,17 @@ impl<'m, 'f> FnWriter<'m, 'f> {
         self.line(format!("%mem = inttoptr i64 {base} to ptr"));
         let entry = self.sync.entry.clone();
         self.reload(&entry);
-        self.line(format!("br label %b{}", self.f.start.0));
+        if self.f.entries.is_empty() {
+            self.line(format!("br label %b{}", self.f.start.0));
+        } else {
+            // (a piece entered by another: the entry block it names)
+            let p = self.ctx_ptr(ctx::PIECE);
+            let k = self.temp();
+            self.line(format!("{k} = load i32, ptr {p}, align 4"));
+            let arms: String =
+                self.f.entries.iter().enumerate().map(|(i, b)| format!(" i32 {i}, label %b{}", b.0)).collect();
+            self.line(format!("switch i32 {k}, label %b{} [{arms} ]", self.f.start.0));
+        }
         for (id, block) in self.f.blocks() {
             self.cur = id.0 as usize;
             self.label(&format!("b{}", id.0));
@@ -580,7 +593,11 @@ impl<'m, 'f> FnWriter<'m, 'f> {
         self.out.push_str("}\n\n");
         if self.m.unit.is_some() && !self.f.wrapper {
             let counters = std::mem::take(&mut self.counters);
-            self.m.counted.push(profile::Counted { entry: self.f.entry, hash: self.runs.hash, counters });
+            // (the pieces of a split function count as the function: their counters one list)
+            match self.m.counted.last_mut() {
+                Some(last) if self.f.pieces.is_some() && last.entry == self.f.entry => last.counters.extend(counters),
+                _ => self.m.counted.push(profile::Counted { entry: self.f.entry, hash: self.runs.hash, counters }),
+            }
         }
         self.out
     }
@@ -1209,7 +1226,7 @@ impl<'m, 'f> FnWriter<'m, 'f> {
     /// cache when its first slot holds it, else `slow` (a64_icall_site or a64_ijump_site), which fills it.
     fn site_call(&mut self, target: &str, slow: &'static str) {
         self.sites += 1;
-        let site = format!("@s.{:08x}.{}", self.f.entry, self.sites);
+        let site = format!("@s.{}.{}", self.f.name(), self.sites);
         let _ = writeln!(self.m.globals, "{site} = internal global [2 x i64] zeroinitializer, align 8");
         self.m.runtime.insert(slow);
         self.m.runtime.insert("a64_lookup");
@@ -1307,6 +1324,14 @@ impl<'m, 'f> FnWriter<'m, 'f> {
                 self.line("ret void");
             }
             Dest::BadTarget(t) => self.trap(t, 0),
+            Dest::Piece { piece, entry } => {
+                let base = self.f.pieces.as_ref().expect("a piece's edge, in a piece (verified)").base.clone();
+                self.spill_exit();
+                let p = self.ctx_ptr(ctx::PIECE);
+                self.line(format!("store i32 {entry}, ptr {p}, align 4"));
+                self.line(format!("musttail call void @{}(ptr %c)", mir::Pieces::symbol(&base, piece)));
+                self.line("ret void");
+            }
         }
     }
 

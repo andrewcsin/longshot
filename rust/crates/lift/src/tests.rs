@@ -630,3 +630,92 @@ fn the_hooks_behave_as_the_old_c_did() {
     let _ = std::fs::remove_dir_all(&dir);
     assert!(ran.status.success(), "{}", String::from_utf8_lossy(&ran.stdout));
 }
+
+// ---- a function split into pieces behaves as the whole function ----
+
+/// The C harness of [`a_split_function_runs_as_the_whole_one`]: the whole function and its split copies run from the
+/// same registers, and every register and flag compared after.
+const SPLIT_HARNESS: &str = r#"
+#include <stdint.h>
+#include <stdio.h>
+#include <string.h>
+typedef struct { uint64_t x[32], pc; uint8_t nzcv[4]; int halted; uint64_t v[32][2]; uint8_t rest[856 - 784]; uint32_t poll, piece; } Ctx;
+uint8_t a64_dirty[4096];
+void a64_poll_cur(void) {}
+void f_80000000(Ctx *);
+SPLITS
+int main(void) {
+    int bad = 0;
+    for (unsigned k = 0; k < sizeof splits / sizeof *splits; k++)
+        for (uint64_t x0 = 0; x0 < 9; x0++)
+            for (uint64_t x1 = 0; x1 < 3; x1++) {
+                Ctx a, b; memset(&a, 0, sizeof a); a.x[0] = x0; a.x[1] = x1; a.x[3] = 100; b = a;
+                f_80000000(&a); splits[k](&b); a.piece = b.piece = 0;
+                if (memcmp(&a, &b, sizeof a)) { printf("FAIL split %u x0=%llu x1=%llu\n", k, (unsigned long long)x0, (unsigned long long)x1); bad = 1; }
+            }
+    return bad;
+}
+"#;
+
+#[test]
+fn a_split_function_runs_as_the_whole_one() {
+    // (cbz x0 to the end; a loop of three blocks: add x1, x1, #1; tbz x1, #0 over an add x3, x3, #1; subs x0, x0, #1;
+    // b.ne back; then add x2, x2, x1; ret)
+    let words = [0xb400_00c0, 0x9100_0421, 0x3600_0041, 0x9100_0463, 0xf100_0400, 0x54ff_ff81, 0x8b01_0042, RET];
+    let img = image(&words);
+    let p = plan(&[(BASE, 8)]);
+    let mut whole = Program::new(&img, &p, &NONE).lift(BASE).unwrap().body;
+    passes::simplify(&mut whole);
+    // (cut at every size from a block a piece to a few: pieces entered at one block and at several)
+    let opts = llvm::Options { polls: true, mark_bitmap: false, dirty_pages: 4096, ..llvm::Options::default() };
+    let mut m = llvm::Module::new(opts);
+    m.add(&whole);
+    let (mut names, mut multi, mut most) = (Vec::new(), false, 0);
+    for size in 1..=12 {
+        let mut copy = whole.clone();
+        copy.set_symbol(format!("t_split{size}"));
+        let pieces = passes::split(copy, passes::SplitOptions { over: 1, piece: size });
+        for f in &pieces {
+            f.verify().unwrap_or_else(|e| panic!("{e}\n{f}"));
+            m.add(f);
+        }
+        multi |= pieces.iter().any(|f| f.entries.len() > 1);
+        most = most.max(pieces.len());
+        names.push(format!("t_split{size}"));
+    }
+    assert!(
+        most >= 6 && multi,
+        "a piece a block ({most} functions at most), and a piece entered at two blocks ({multi})"
+    );
+    let text = m.finish();
+    assert!(text.contains("define internal void @t_split1.p1(") && text.contains("musttail call void @t_split1.p"));
+    let decls: String = names.iter().map(|n| format!("void {n}(Ctx *);\n")).collect();
+    let table = format!("{decls}static void (*const splits[])(Ctx *) = {{{}}};", names.join(", "));
+    let harness = SPLIT_HARNESS.replace("SPLITS", &table);
+    let Some(clang) = ["clang", "clang-23"]
+        .into_iter()
+        .find(|c| std::process::Command::new(c).arg("--version").output().is_ok_and(|o| o.status.success()))
+    else {
+        return;
+    };
+    if !(cfg!(target_arch = "x86_64") && cfg!(target_os = "linux")) {
+        return;
+    }
+    let dir = std::env::temp_dir().join(format!("longshot-lift-split-{}", std::process::id()));
+    std::fs::create_dir_all(&dir).unwrap();
+    std::fs::write(dir.join("f.ll"), text).unwrap();
+    std::fs::write(dir.join("h.c"), harness).unwrap();
+    let exe = dir.join("t");
+    let built = std::process::Command::new(clang)
+        .args(["-O1", "-Wno-override-module"])
+        .arg(dir.join("h.c"))
+        .arg(dir.join("f.ll"))
+        .arg("-o")
+        .arg(&exe)
+        .output()
+        .unwrap();
+    assert!(built.status.success(), "{}", String::from_utf8_lossy(&built.stderr));
+    let ran = std::process::Command::new(&exe).output().unwrap();
+    let _ = std::fs::remove_dir_all(&dir);
+    assert!(ran.status.success(), "{}", String::from_utf8_lossy(&ran.stdout));
+}

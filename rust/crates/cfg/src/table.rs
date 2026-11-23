@@ -1,6 +1,6 @@
-//! Jump tables: what a BR's register holds, found by running the straight-line code before it symbolically (a64-kit's
-//! `jump_table` and the searches it calls), with nx2/lift_fixes.py's fixes 1 to 3 (an ADR table address, a table
-//! register reused between the load and the BR, the window ended at an authenticated return).
+//! Jump tables: what a BR's register holds, found by running the straight-line code before it symbolically, and the
+//! searches that finds the table address with (an ADR table address too, a table register reused between the load and
+//! the BR, the window ended at an authenticated return).
 //!
 //! LLVM's AArch64 tables: the target is `base + (entry << k)`, the entry loaded from a constant table. The table's
 //! address may be set before the window (found through the code's predecessors, or the function's one assignment),
@@ -27,39 +27,43 @@ enum Val {
 }
 
 /// The window's registers. A register is absent (not written in the window: its value from before), known, or
-/// unknown (written with something the window does not follow): the kit's dict with its explicit `None`.
+/// unknown (written with something the window does not follow).
 #[derive(Default)]
 struct Regs(HashMap<u32, Option<Val>>);
 
 impl Regs {
-    /// What `n` holds, absent counted as its value from before the window (the kit's `R.get(n, ("reg", n))`).
+    /// What `n` holds, absent counted as its value from before the window.
     fn or_reg(&self, n: u32) -> Option<Val> {
         match self.0.get(&n) {
             None => Some(Val::Reg(n)),
             Some(v) => v.clone(),
         }
     }
-    /// What `n` holds, absent counted as unknown (the kit's `R.get(n)`).
+    /// What `n` holds, absent counted as unknown.
     fn known(&self, n: u32) -> Option<Val> {
         self.0.get(&n).cloned().flatten()
     }
 }
 
-/// The window's index bounds: registers whose value can index this many entries, and the last compare.
+/// The window's index bounds: registers whose value can index this many entries and the last compare, both of the
+/// current block; and the general bound, the window's last compare and the count the first B.HI or B.HS after it
+/// gives, which a block's end does not forget.
 #[derive(Default)]
 struct Bounds {
     regs: HashMap<u32, u64>,
     cmp: Option<(u32, u64)>,
+    general: Option<Bound>,
 }
 
 impl Bounds {
-    fn clear(&mut self) {
+    /// A block ends: what it bounded is forgotten (the general bound is not).
+    fn end_block(&mut self) {
         self.regs.clear();
         self.cmp = None;
     }
 }
 
-/// The general bound the window saw: a compare's immediate, and the count a B.HI or B.HS after it gives.
+/// A compare's immediate, and the count a B.HI or B.HS after it gives.
 struct Bound {
     imm: u64,
     count: Option<u64>,
@@ -78,7 +82,7 @@ fn is_bhi_bhs(w: u32) -> bool {
 fn ends_block(w: u32) -> bool {
     w & 0xfc00_0000 == 0x1400_0000 || matches!(w & 0xffff_fc1f, 0xd65f_0000 | 0xd61f_0000)
 }
-/// RETAA, RETAB, BRAAZ, BRABZ, BRAA, BRAB (nx2/lift_fixes.py, 3).
+/// RETAA, RETAB, BRAAZ, BRABZ, BRAA, BRAB.
 fn auth_end(w: u32) -> bool {
     w == 0xd65f_0bff || w == 0xd65f_0fff || w & 0xffff_f81f == 0xd61f_081f || w & 0xffff_f800 == 0xd71f_0800
 }
@@ -88,7 +92,7 @@ fn is_ldr_reg(w: u32) -> bool {
 }
 
 /// Where a search for a hoisted table register starts: at the table's load, when the window writes the register again
-/// after it (nx2/lift_fixes.py, 2), else at the BR.
+/// after it, else at the BR.
 #[derive(Clone, Copy)]
 struct SearchFrom {
     br_pc: u64,
@@ -119,8 +123,8 @@ impl Discovery<'_> {
         self.image.word(pc).unwrap_or(0)
     }
 
-    /// The targets of the BR at `br_pc` through register `reg`, if they can be found (nx2/lift_fixes.py's
-    /// `jump_table`: the window cut at an authenticated return, the table register searched for at its load).
+    /// The targets of the BR at `br_pc` through register `reg`, if they can be found (the window cut at an
+    /// authenticated return, the table register searched for at its load).
     pub(crate) fn jump_table(&mut self, br_pc: u64, reg: u32) -> Option<Vec<u64>> {
         let mut window = WINDOW;
         for k in 1..=WINDOW {
@@ -140,7 +144,7 @@ impl Discovery<'_> {
     }
 
     /// (pc, base register) of the last register-offset integer load in the window, if the window writes its base
-    /// register again after it (nx2/lift_fixes.py's `table_load`).
+    /// register again after it.
     fn table_load(&self, br_pc: u64, window: u64) -> Option<(u64, u32)> {
         for k in 1..window {
             let pc = br_pc.checked_sub(4 * k)?;
@@ -170,32 +174,33 @@ impl Discovery<'_> {
         }
     }
 
-    /// a64-kit's `jump_table` over a window of `window` instructions before the BR.
+    /// The table of the BR at `br_pc` from a window of `window` instructions before it.
     fn window_table(&mut self, br_pc: u64, reg: u32, window: u64, from: SearchFrom) -> Option<Vec<u64>> {
         let mut r = Regs::default();
         let mut bounds = Bounds::default();
-        let mut bound: Option<Bound> = None;
         let start = br_pc.saturating_sub(4 * window);
         for pc in (start..br_pc).step_by(4) {
-            if !self.image.in_code(pc) {
-                r.0.clear();
-                bounds.clear();
-                continue;
-            }
             let w = self.word(pc);
-            if ends_block(w) {
+            if !self.image.in_code(pc) || ends_block(w) {
                 r.0.clear();
-                bounds.clear();
+                bounds.end_block();
                 continue;
             }
             let (d, n, m) = (w & 31, (w >> 5) & 31, (w >> 16) & 31);
             // the index bounds, beside the values
-            if is_cmp_imm(w) || is_ccmp_imm(w) {
-                let imm = if is_cmp_imm(w) { (w >> 10) & 0xfff } else { (w >> 16) & 31 };
-                bounds.cmp = Some((n, u64::from(imm)));
-            } else if is_bhi_bhs(w) && bounds.cmp.is_some() {
-                let (reg_c, imm) = bounds.cmp.expect("checked");
-                bounds.regs.insert(reg_c, if w & 15 == 8 { imm + 1 } else { imm });
+            let compare = is_cmp_imm(w) || is_ccmp_imm(w);
+            let count_of = |imm: u64| if w & 15 == 8 { imm + 1 } else { imm };
+            if compare {
+                let imm = u64::from(if is_cmp_imm(w) { (w >> 10) & 0xfff } else { (w >> 16) & 31 });
+                bounds.cmp = Some((n, imm));
+                bounds.general = Some(Bound { imm, count: None });
+            } else if is_bhi_bhs(w) {
+                if let Some((reg_c, imm)) = bounds.cmp {
+                    bounds.regs.insert(reg_c, count_of(imm));
+                }
+                if let Some(b) = bounds.general.as_mut().filter(|b| b.count.is_none()) {
+                    b.count = Some(count_of(b.imm));
+                }
             } else if w & 0x7f80_0000 == 0x1200_0000 && (w >> 16) & 63 == 0 {
                 let (imms, nbit) = ((w >> 10) & 63, (w >> 22) & 1);
                 if (nbit != 0 || w >> 31 == 0) && imms < 31 {
@@ -234,7 +239,8 @@ impl Discovery<'_> {
                     }
                 }
             } else if is_ldr_reg(w) {
-                let (size, opc, s) = (w >> 30, (w >> 22) & 3, (w >> 12) & 1);
+                // (the S bit, the index's shift, is not needed: the entry size gives it)
+                let (size, opc) = (w >> 30, (w >> 22) & 3);
                 let base = r.or_reg(n);
                 let v = match base {
                     Some(base) if opc != 0 => {
@@ -242,19 +248,13 @@ impl Discovery<'_> {
                     }
                     _ => None,
                 };
-                let _ = s; // (the S bit: the kit records the shift, then never reads it)
                 r.0.insert(d, v);
             } else if w & 0xff20_0000 == 0x8b00_0000 && (w >> 22) & 3 == 0 {
                 r.0.insert(d, Some(Val::Add(r.known(n).map(Box::new), r.known(m).map(Box::new), (w >> 10) & 63)));
             } else if w & 0xffe0_0000 == 0x8b20_0000 {
                 r.0.insert(d, Some(Val::Add(r.known(n).map(Box::new), r.known(m).map(Box::new), (w >> 10) & 7)));
-            } else if is_cmp_imm(w) {
-                bound = Some(Bound { imm: u64::from((w >> 10) & 0xfff), count: None });
-            } else if is_ccmp_imm(w) {
-                bound = Some(Bound { imm: u64::from((w >> 16) & 31), count: None });
-            } else if is_bhi_bhs(w) && bound.as_ref().is_some_and(|b| b.count.is_none()) {
-                let b = bound.as_mut().expect("checked");
-                b.count = Some(if w & 15 == 8 { b.imm + 1 } else { b.imm });
+            } else if compare || is_bhi_bhs(w) {
+                // (the bounds above; a compare's or a branch's register is no value)
             } else if writes(w, d) {
                 r.0.insert(d, None);
             }
@@ -287,10 +287,8 @@ impl Discovery<'_> {
             return None;
         };
         let (base, size, signed) = (*base, *size, *signed);
-        if let Some(&count) = bounds.regs.get(index) {
-            // a bound on the very register that indexes the table wins
-            bound = Some(Bound { imm: 0, count: Some(count) });
-        }
+        // (a bound on the very register that indexes the table wins)
+        let count = bounds.regs.get(index).copied().or(bounds.general.and_then(|b| b.count));
         let tables: BTreeSet<u64> = match **table {
             Val::Reg(t) | Val::RegOff(t, _) => {
                 // The table address was set before the window: every ADRP(+ADD) constant reaching the BR through
@@ -312,10 +310,10 @@ impl Discovery<'_> {
                 found
             }
             Val::Const(c) => BTreeSet::from([c]),
-            // (the kit stops with an exception here: a table address made of a load or a sum; never seen)
+            // (a table address made of a load or a sum: never seen)
             _ => return None,
         };
-        let count = bound.and_then(|b| b.count).filter(|&c| 0 < c && c <= 4096);
+        let count = count.filter(|&c| 0 < c && c <= 4096);
         let read = |table: u64, limit: u64, strict: bool| -> Option<Vec<u64>> {
             let mut out = Vec::new();
             for i in 0..limit {
@@ -349,7 +347,7 @@ impl Discovery<'_> {
                     read(table, if size == 1 { 256 } else { 1024 }, false).unwrap_or_default()
                 }
             };
-            // (the kit's `targets += [t for t in got if t not in targets]`: repeats within one table stay)
+            // (a table's targets that an earlier table had are left out; repeats within one table stay)
             let before: HashSet<u64> = targets.iter().copied().collect();
             targets.extend(got.into_iter().filter(|t| !before.contains(t)));
         }
@@ -390,13 +388,12 @@ impl Discovery<'_> {
         p
     }
 
-    /// Every ADRP (+ ADD) constant reaching `at` in register `reg` along the function's code, sorted (the kit's
-    /// `reaching_constants`).
+    /// Every ADRP (+ ADD) constant reaching `at` in register `reg` along the function's code, sorted.
     fn reaching_constants(&mut self, at: u64, reg: u32) -> Vec<u64> {
         self.reaching(at, Loc::Reg(reg), 50_000, 0).into_iter().collect()
     }
 
-    /// The kit's `_reaching`: walk back from `at` until each path writes `loc`. A value copied (MOV), or spilled to a
+    /// Walk back from `at` until each path writes `loc`. A value copied (MOV), or spilled to a
     /// stack slot and reloaded, is followed to where it was set; a call clobbering a caller-saved register, or any
     /// other write, ends its path with nothing.
     fn reaching(&mut self, at: u64, loc: Loc, limit: usize, depth: u32) -> BTreeSet<u64> {
@@ -469,8 +466,8 @@ impl Discovery<'_> {
         found
     }
 
-    /// The constant ADRP (+ ADD) last wrote to `reg` before `before`, scanning back in address order (the kit's
-    /// `hoisted_constant`: address order stands for "earlier", as LLVM lays out a loop-invariant table address).
+    /// The constant ADRP (+ ADD) last wrote to `reg` before `before`, scanning back in address order (which stands
+    /// for "earlier", as LLVM lays out a loop-invariant table address).
     fn hoisted_constant(&self, before: u64, reg: u32, scan: u32) -> Option<u64> {
         let mut pc = before.checked_sub(4)?;
         for _ in 0..scan {
@@ -492,56 +489,49 @@ impl Discovery<'_> {
         None
     }
 
-    /// The one ADRP(+ADD) constant the function ever assigns to `reg` (the kit's `function_constant`), else the one
-    /// ADRP(+ADD) or ADR constant (nx2/lift_fixes.py, 1).
+    /// The one ADRP(+ADD) constant the function ever assigns to `reg`, else the one
+    /// ADRP(+ADD) or ADR constant: the first reads every word of the extent, the second only its code, so each keeps
+    /// its own ADRP pages.
     fn function_constant(&mut self, br_pc: u64, reg: u32) -> Option<u64> {
         let (lo, hi) = self.function_extent(br_pc);
         if hi - lo > MAX_EXTENT {
             return None;
         }
-        let mut page: HashMap<u32, u64> = HashMap::new();
-        let mut found = BTreeSet::new();
+        let (mut all_pages, mut code_pages) = (HashMap::new(), HashMap::new());
+        let (mut adds, mut code_refs) = (BTreeSet::new(), BTreeSet::new());
         for pc in (lo..hi).step_by(4) {
             let Some(w) = self.image.word(pc) else { continue };
+            let in_code = self.image.in_code(pc);
             let d = w & 31;
             if is_adrp(w) {
-                page.insert(d, adrp_page(w, pc));
-            } else if is_add_imm(w)
-                && let Some(&p) = page.get(&((w >> 5) & 31))
-                && d == reg
-            {
-                found.insert(p.wrapping_add(add_imm(w)));
-            }
-        }
-        if found.len() == 1 {
-            return found.pop_first();
-        }
-        let (mut page, mut found) = (HashMap::new(), BTreeSet::new());
-        for pc in (lo..hi).step_by(4) {
-            if !self.image.in_code(pc) {
-                continue;
-            }
-            let w = self.word(pc);
-            let d = w & 31;
-            if is_adrp(w) {
-                page.insert(d, adrp_page(w, pc));
-            } else if is_add_imm(w) && page.contains_key(&((w >> 5) & 31)) {
-                if d == reg {
-                    found.insert(page[&((w >> 5) & 31)].wrapping_add(add_imm(w)));
+                all_pages.insert(d, adrp_page(w, pc));
+                if in_code {
+                    code_pages.insert(d, adrp_page(w, pc));
                 }
-            } else if is_adr(w) && d == reg {
-                found.insert(adr_target(w, pc));
+            } else if is_add_imm(w) {
+                let n = (w >> 5) & 31;
+                if d == reg {
+                    adds.extend(all_pages.get(&n).map(|p: &u64| p.wrapping_add(add_imm(w))));
+                    if in_code {
+                        code_refs.extend(code_pages.get(&n).map(|p: &u64| p.wrapping_add(add_imm(w))));
+                    }
+                }
+            } else if is_adr(w) && d == reg && in_code {
+                code_refs.insert(adr_target(w, pc));
             }
         }
-        if found.len() == 1 {
+        if adds.len() == 1 {
+            return adds.pop_first();
+        }
+        if code_refs.len() == 1 {
             self.stats.bump("jt_adr_table");
-            return found.pop_first();
+            return code_refs.pop_first();
         }
         None
     }
 
     /// Every `adr xreg, label` into the same function: the candidates of a BR whose value the window could not pin
-    /// down (the kit's `adr_targets`; the switch keeps a default case for any it misses).
+    /// down (the switch keeps a default case for any it misses).
     fn adr_targets(&mut self, br_pc: u64, reg: u32) -> Option<Vec<u64>> {
         let (lo, hi) = self.function_extent(br_pc);
         if hi - lo > MAX_EXTENT {

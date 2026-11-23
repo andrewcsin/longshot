@@ -198,6 +198,8 @@ void hos_thread_join(HosThread *t);
 void hos_thread_destroy(HosThread *t);
 void hos_thread_set_name(HosThread *t, const char *name);
 void hos_thread_pin(void *h, const char *name);   /* HOS_PIN: host CPU affinity by thread name */
+void hos_lend_affinity(void *h, uint64_t may, uint64_t reserved);   /* (hos_thread_pin's mask for a game thread: HOS_RESERVE_LEND) */
+int hos_reserved_lend(int op, int64_t *paced);   /* HOS_RESERVE_LEND: MkwVkHost reserved_lend (host/hos_thread.c) */
 int hos_game_cores(void);   /* totk_cores.c: HOS_GAME_CORES, or 0 */
 const char *hos_thread_name(HosThread *t);
 int hos_thread_serial(const HosThread *t);   /* one of the frame's serial threads (game thread, Presentation Thread) */

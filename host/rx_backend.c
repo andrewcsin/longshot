@@ -523,6 +523,7 @@ static const MkwVkHost vk_host = {
 #endif
     host_romfs_read, host_romfs_free,   /* (version 46, longshot: the RomFS through host/romfs.h; 47: its only way) */
     game_menu_rows,   /* (version 48, longshot: the game's Insert menu rows, game/menu/) */
+    hos_reserved_lend,   /* (version 49, longshot: HOS_RESERVE_LEND, host/hos_thread.c) */
 };
 
 static const MkwVkRenderer *vk;   /* the Vulkan back end, when it was chosen and started */

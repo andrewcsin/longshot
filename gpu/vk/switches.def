@@ -200,6 +200,7 @@ SW(HOS_REALTIME_STEP, player, bool, "the menu's real-time step row", "Overrides 
 SW(HOS_REALTIME_WINDOW, tune, int, "5", "How many frames (1-5) are averaged for the real-time game step.")
 SW(HOS_RESERVE_CORE, hw, bool, "one core kept for the replay with 8+ logical processors; none on cache-split CPUs (Windows)", "0 reserves no core for the replay; 1 keeps one even on cache-split CPUs.")
 SW(HOS_RESERVE_CORE_MASK, tune, string, "unset: HOS_RESERVE_CORE's rule picks the core", "Gives the reserved cores for the replay as a hex mask, over the automatic choice.")
+SW(HOS_RESERVE_LEND, attempt, bool, "off: the reserved core is kept from the game's threads for the whole run", "=1 lends it to the game's threads while the render thread is idle over 40 % of two windows of 300 presents and takes it back below 30 % of one of 120 (not while the frames are paced), on CPUs of one kind with a core reserved and fewer than 8 whole cores the game may use; elsewhere it does nothing and the log says why. Needs the render thread.")
 SW(HOS_RESTART_OF, diag, int, "unset: no earlier run to wait for", "The process id of the run that restarted this one: the start waits up to 10 s for it to exit before moving the log.")
 SW(HOS_RES_LOG, diag, bool, "off", "Logs the 3D's resolution scale and the game's dynamic-resolution fields every 300 presents.")
 SW(HOS_RES_SCALE, player, float, "the menu's Resolution scale", "The fixed-resolution path's 3D scale, over the Insert menu's Resolution row.")

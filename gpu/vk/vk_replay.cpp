@@ -45,6 +45,7 @@
 #include "vk_framegen.h"
 #include "vk_dlss.h"   // (longshot: dlss_fg_idle)
 #include "vk_fps.h"
+#include "rt_lend.h"   // (HOS_RESERVE_LEND: when the render thread lends the reserved core)
 #include "perf_report.h"
 #include "vk_menu.h"
 #include "reshade/fx_runtime.h"
@@ -7274,6 +7275,49 @@ void bh_shown(const std::chrono::steady_clock::time_point& handed) {   // (a pre
 }
 int64_t bh_now() { return std::chrono::duration_cast<std::chrono::nanoseconds>(std::chrono::steady_clock::now().time_since_epoch()).count(); }
 void fo_log(double frames);   // (frame overlap, below: the GPU between recordings and what comes after a frame's last reads)
+// (longshot) HOS_RESERVE_LEND=1: the render thread lends the host's reserved core to the game's threads while its own idle share
+// is high, and takes it back when it falls (the rule: rt_lend.h; the masks: host/hos_thread.c hos_reserved_lend). Counted on the
+// render thread only, at its jobs and its presents; nothing at all when the host says the rule does not apply here
+std::atomic<bool> reserved_lent{false};   // (the reserved core is the game's threads' now. #2240's RX_VK_RT_HOME=1 is to do as unset while it is)
+struct {
+    int on = -1;   // (-1 not asked yet, 0 the rule does not apply, 1 counting)
+    rt_lend::State st;
+    rt_lend::Window w;
+    int64_t first = 0, last = 0, paced0 = 0, lends = 0, takebacks = 0;
+} lend_w;
+void lend_job(int64_t ns) {
+    if (lend_w.on > 0) lend_w.w.job_ns += ns;
+}
+void lend_present() {
+    auto& L = lend_w;
+    if (!L.on) return;
+    const int64_t now = bh_now();
+    if (L.on < 0) {
+        L.on = host->reserved_lend && host->reserved_lend(-1, &L.paced0) ? 1 : 0;
+        L.first = L.last = now;
+        return;
+    }
+    L.w.longest_ns = std::max(L.w.longest_ns, now - L.last);
+    L.last = now;
+    if (++L.w.presents < rt_lend::window_presents(L.st)) return;
+    int64_t paced = L.paced0;
+    host->reserved_lend(-1, &paced);
+    L.w.span_ns = now - L.first, L.w.paced_ns = paced - L.paced0;
+    const bool was_lent = L.st.lent;
+    const rt_lend::Verdict v = rt_lend::decide(L.st, L.w);
+    if (v != rt_lend::kNone) {
+        host->reserved_lend(v == rt_lend::kLend ? 1 : 0, nullptr);
+        reserved_lent.store(v == rt_lend::kLend, std::memory_order_release);
+        (v == rt_lend::kLend ? L.lends : L.takebacks)++;
+        logf("vk: HOS_RESERVE_LEND: the reserved core %s: the render thread idle %.0f %% of the last %d presents (its jobs %.2f "
+             "ms a frame of %.2f; the game paced %.2f ms a frame, the longest present %.1f ms)%s",
+             v == rt_lend::kLend ? "lent to the game's threads" : "taken back", 100.0 * rt_lend::idle_share(L.w), L.w.presents,
+             L.w.job_ns / 1e6 / L.w.presents, L.w.span_ns / 1e6 / L.w.presents, L.w.paced_ns / 1e6 / L.w.presents,
+             L.w.longest_ns / 1e6, was_lent && L.w.paced_ns > rt_lend::kPacedShare * L.w.span_ns ? " (the frames are paced)" : "");
+    }
+    L.w = {};
+    L.first = now, L.paced0 = paced;
+}
 void bh_log() {
     static int64_t last = bh_now();
     const int64_t now = bh_now();
@@ -7302,6 +7346,10 @@ void bh_log() {
          (long long)bh_st.tex_exact.exchange(0), (long long)bh_st.rb_exact.exchange(0), bh_st.lag_ns.exchange(0) / 1e6 / frames,
          bh_st.lag_max.exchange(0) / 1e6);
     bh_st.held = 0;
+    if (lend_w.on > 0)
+        logf("vk: HOS_RESERVE_LEND (600 presents): the reserved core %s now; lent %lld times, taken back %lld times so far",
+             lend_w.st.lent ? "lent to the game's threads" : "kept for the render thread", (long long)lend_w.lends,
+             (long long)lend_w.takebacks);
     fo_log(frames);
 }
 int presents_ahead() {   // (RX_VK_PRESENTS_AHEAD=<n>: how many presents the game may hand over ahead of the replay; 1)
@@ -7617,6 +7665,8 @@ void replay_thread_main() {
         bh_shown(held_present.queued);
         update_blocked();
         bh_st.job_ns[1] += bh_now() - t0;
+        lend_job(bh_now() - t0);
+        lend_present();
         if (presents % 3600 == 0) log_order_stats();
         if (presents % 600 == 0) bh_log();
         std::lock_guard lk(q_mu);
@@ -7736,8 +7786,12 @@ void replay_thread_main() {
         }
         update_blocked();
         if (j.kind == JOB_PRESENT && !deferred && presents % 3600 == 0) log_order_stats();
-        bh_st.job_ns[j.kind == JOB_SUBMIT ? 0 : j.kind == JOB_PRESENT ? 1 : 2] +=
-            std::chrono::duration_cast<std::chrono::nanoseconds>(std::chrono::steady_clock::now() - t_start).count();
+        {
+            const int64_t job = std::chrono::duration_cast<std::chrono::nanoseconds>(std::chrono::steady_clock::now() - t_start).count();
+            bh_st.job_ns[j.kind == JOB_SUBMIT ? 0 : j.kind == JOB_PRESENT ? 1 : 2] += job;
+            lend_job(job);
+            if (j.kind == JOB_PRESENT && !deferred) lend_present();
+        }
         if (j.kind == JOB_PRESENT && !deferred && presents % 600 == 0) bh_log();
         if (present_held && !deferred && !cpu_wait_unmet()) held_present_run(false);
         // (RX_VK_GPU_TIMELINE: the job, handed over, begun and done; S a submit (its value, its command buffers), P a present)

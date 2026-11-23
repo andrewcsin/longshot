@@ -152,6 +152,9 @@ The barrier bookkeeping is the recording thread's own (`vk_work.h`: `work_epoch`
 
 - **The render thread** is pinned to the core the host keeps from the game's threads (`host/hos_thread.c`, on machines
   with 8 or more logical processors; on a hybrid CPU the last core of the fastest kind; `HOS_RESERVE_CORE=0`: none).
+  `HOS_RESERVE_LEND=1` (an experiment, off by default; the rule in `gpu/vk/rt_lend.h`, the masks in `host/hos_thread.c`
+  `hos_reserved_lend`) lends that core to the game's threads while the render thread is mostly idle, on CPUs of one kind
+  with fewer than 8 whole cores; the render thread's own mask does not change.
 - **The presenter** is not pinned: it spends its time waiting on a fence.
 
 ## The presenter thread

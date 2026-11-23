@@ -267,6 +267,9 @@ void hos_vi_native_acquire(int active) {
     if (until > now) {
         extern volatile int64_t hos_acquire_slept_ns;   /* (host/hos_thread.c: the FPS counter's Breakdown, its pacing) */
         extern volatile int hos_fps_timing;
+        extern volatile int hos_lend_pacing;   /* (host/hos_thread.c: HOS_RESERVE_LEND's measure of the game's pacing) */
+        extern volatile int64_t hos_lend_paced_ns;
+        if (hos_lend_pacing) InterlockedAdd64(&hos_lend_paced_ns, until - now);
         hos_sleep_ns(until - now);
         if (hos_fps_timing) InterlockedAdd64(&hos_acquire_slept_ns, hos_now_ns() - now);
     }

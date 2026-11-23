@@ -1155,7 +1155,7 @@ void hos_thread_pin(void *h, const char *name) {
         GetProcessAffinityMask(GetCurrentProcess(), &proc, &sys);
         uint64_t may = (uint64_t)proc;
         if (cache && (may & cache)) may &= cache;
-        if (may & ~reserved) SetThreadAffinityMask(h, (DWORD_PTR)(may & ~reserved));
+        hos_lend_affinity(h, may, reserved);   /* (may & ~reserved; may while HOS_RESERVE_LEND has the core lent) */
     }
     static NameSpec pins[24], prios[24];
     static int npins = -1, nprios;
@@ -1179,6 +1179,188 @@ void hos_thread_pin(void *h, const char *name) {
            cores and the frame waited (Kokiri, RX 6600 + 5600G: 17-20 fps; lowest: 21-28). HOS_OCB_NORMAL=1: as before) */
         SetThreadPriority(h, THREAD_PRIORITY_LOWEST);
     }
+}
+
+/* (longshot) HOS_RESERVE_LEND=1 (an experiment, off unless set): the reserved core lent to the game's threads while the render
+   thread does not need it. From 8 logical processors one whole core is kept from the game's threads for the render thread
+   (hos_reserved_cpus). On a CPU with few cores that is a large share of the game's: Lost Woods held to 4 cores of 2 (a 5700X3D's
+   0xff, 2026-11-23, 3 pairs) 64.59 fps with the core kept, 70.14 with HOS_RESERVE_CORE=0, the render thread idle 57-59 % of the
+   frame; on 6 cores of 2, 75.99 against 78.99. Where the render thread holds the frame the core pays (Hyrule Field on 4 cores:
+   78.04 kept, 75.64 without). So the render thread decides from its own idle share (gpu/vk/rt_lend.h) and asks the host
+   through MkwVkHost reserved_lend; the host gives each live game thread the mask hos_thread_pin would give it with no core
+   reserved, or takes it back to today's, and a thread placed meanwhile gets the state's mask.
+   The rule applies only where a core is reserved, the cores the game may use (inside the process's mask and the cache cores,
+   whole) are fewer than 8, and they are all of one kind (EfficiencyClass and the logical processors a core has; a hybrid CPU
+   declines); not with HOS_RESERVE_CORE_MASK or HOS_PIN_BY_CORE, which place the threads themselves. A thread HOS_PIN places
+   is never moved. Else nothing changes, and one log line at the start says why.
+   (the choice: the cores' logical processor masks and classes, n of them; proc, cache and reserved as hos_thread_pin has them;
+   the processors the game's threads may use while lent, 0 when it declines. tests/test_reserved_lend.py) */
+static uint64_t lend_rule_cpus(const uint64_t *masks, const unsigned char *classes, int n, uint64_t proc, uint64_t cache,
+                               uint64_t reserved, int *cores, const char **why) {
+    uint64_t may = proc;
+    if (cache && (may & cache)) may &= cache;
+    int width = 0, kind = -1;
+    *cores = 0;
+    *why = NULL;
+    for (int i = 0; i < n; i++) {
+        if (!masks[i]) continue;
+        if (kind < 0) kind = classes[i], width = __builtin_popcountll(masks[i]);
+        else if (classes[i] != kind || __builtin_popcountll(masks[i]) != width) {
+            *cores = 0;
+            *why = "the CPU has cores of more than one kind";
+            return 0;
+        }
+        if (!(masks[i] & ~may)) (*cores)++;
+    }
+    if (!reserved) *why = "no core is reserved";
+    else if (!(may & ~reserved)) *why = "no processor is left for the game's threads";
+    else if (*cores >= 8) *why = "8 or more whole cores";
+    return *why ? 0 : may;
+}
+/* (the cores' masks and classes, as hos_reserved_cpus reads them: Windows the calling thread's group's, EfficiencyClass; Linux
+   the cores win32_posix.c makes from sysfs, class 1 for those in /sys/devices/cpu_core/cpus; 0 and *why when they cannot be
+   read or the masks cannot hold them all) */
+static int lend_cores(uint64_t *masks, unsigned char *classes, int max, const char **why) {
+    int n = 0;
+    *why = "the cores could not be read";
+#if defined(_WIN32)
+    GROUP_AFFINITY ga;
+    const WORD group = GetThreadGroupAffinity(GetCurrentThread(), &ga) ? ga.Group : 0;
+    DWORD len = 0;
+    if (GetLogicalProcessorInformationEx(RelationProcessorCore, NULL, &len) || GetLastError() != ERROR_INSUFFICIENT_BUFFER)
+        return 0;
+    char *buf = (char *)malloc(len);
+    if (buf && GetLogicalProcessorInformationEx(RelationProcessorCore, (SYSTEM_LOGICAL_PROCESSOR_INFORMATION_EX *)buf, &len))
+        for (DWORD at = 0; at < len && n < max;) {
+            const SYSTEM_LOGICAL_PROCESSOR_INFORMATION_EX *e = (const SYSTEM_LOGICAL_PROCESSOR_INFORMATION_EX *)(buf + at);
+            if (!e->Size) break;
+            if (e->Relationship == RelationProcessorCore && e->Processor.GroupCount) {
+                if (e->Processor.GroupCount > 1 || e->Processor.GroupMask[0].Group != group) {
+                    *why = "more than one processor group";
+                    n = 0;
+                    break;
+                }
+                masks[n] = (uint64_t)e->Processor.GroupMask[0].Mask;
+                classes[n] = e->Processor.EfficiencyClass;
+                n++;
+            }
+            at += e->Size;
+        }
+    free(buf);
+#elif !defined(__EMSCRIPTEN__)
+    DWORD_PTR proc = 0, sys = 0;
+    GetProcessAffinityMask(GetCurrentProcess(), &proc, &sys);
+    if (!~(uint64_t)sys) {   /* (64 or more: the masks hold the first 64 only) */
+        *why = "64 or more logical processors";
+        return 0;
+    }
+    SYSTEM_LOGICAL_PROCESSOR_INFORMATION info[64];
+    DWORD len = sizeof info;
+    if (!GetLogicalProcessorInformation(info, &len)) return 0;
+    char line[256] = {0};
+    uint64_t fast = 0;
+    FILE *f = fopen("/sys/devices/cpu_core/cpus", "r");
+    if (f) {
+        if (fgets(line, sizeof line, f)) fast = parse_cpu_list(line);
+        fclose(f);
+    }
+    for (DWORD i = 0; i < len / sizeof info[0] && n < max; i++)
+        if (info[i].Relationship == RelationProcessorCore) {
+            masks[n] = (uint64_t)info[i].ProcessorMask;
+            classes[n] = (masks[n] & fast) != 0;
+            n++;
+        }
+#else
+    (void)masks, (void)classes, (void)max;
+#endif
+    return n;
+}
+static SRWLOCK lend_lock = SRWLOCK_INIT;   /* (the state, its masks, and every placement while the rule applies: one at a time) */
+static int lend_state = -1;                /* (-1 not worked out yet, 0 off or declined, 1 the rule applies) */
+static int lend_lent;                      /* (the reserved core is the game's threads' now; under lend_lock) */
+static uint64_t lend_may, lend_kept;       /* (a game thread's mask lent and kept) */
+volatile int hos_lend_pacing;              /* (host/nn_vi.c counts its frame-pacing sleeps into hos_lend_paced_ns while set) */
+volatile int64_t hos_lend_paced_ns;
+/* (whether a thread of that name is HOS_PIN's: the walk leaves it where HOS_PIN put it; under lend_lock) */
+static int lend_pinned(const char *name) {
+    static NameSpec pins[24];
+    static int npins = -1;
+    if (npins < 0) npins = parse_name_specs(getenv("HOS_PIN"), pins, 24, 16);
+    const NameSpec *p = match_name_spec(pins, npins, name);
+    return p && p->value;
+}
+static int lend_applies(void) {
+    const int s = __atomic_load_n(&lend_state, __ATOMIC_ACQUIRE);
+    if (s >= 0) return s;
+    AcquireSRWLockExclusive(&lend_lock);
+    if (lend_state < 0) {
+        int on = 0;
+        if (env_on("HOS_RESERVE_LEND")) {
+            const uint64_t reserved = hos_reserved_cpus();
+#if defined(_WIN32)
+            const uint64_t cache = hos_cache_cpus();
+#else
+            const uint64_t cache = 0;
+#endif
+            uint64_t masks[64];
+            unsigned char classes[64];
+            const char *why = NULL;
+            int cores = 0;
+            const int n = lend_cores(masks, classes, 64, &why);
+            const uint64_t proc = process_cpus();
+            uint64_t may = n ? lend_rule_cpus(masks, classes, n, proc, cache, reserved, &cores, &why) : 0;
+            if (may && getenv("HOS_RESERVE_CORE_MASK")) may = 0, why = "HOS_RESERVE_CORE_MASK gives the reserved core";
+            if (may && env_on("HOS_PIN_BY_CORE")) may = 0, why = "HOS_PIN_BY_CORE places every game thread";
+            if (may) {
+                lend_may = may, lend_kept = may & ~reserved, on = 1;
+                hos_lend_pacing = 1;
+                hos_log("threads: HOS_RESERVE_LEND=1: the reserved core %#llx is lent to the game's threads while the render thread "
+                        "idles (%d whole cores the game may use; their threads on %#llx lent, %#llx kept)",
+                        (unsigned long long)reserved, cores, (unsigned long long)lend_may, (unsigned long long)lend_kept);
+            } else {
+                hos_log("threads: HOS_RESERVE_LEND=1 does nothing here: %s (%d cores read, %d whole cores the game may use, the "
+                        "reserved core %#llx)", why, n, cores, (unsigned long long)reserved);
+            }
+        }
+        __atomic_store_n(&lend_state, on, __ATOMIC_RELEASE);
+    }
+    ReleaseSRWLockExclusive(&lend_lock);
+    return lend_state;
+}
+/* (hos_thread_pin: a game thread's mask, may & ~reserved as before; with the rule on, the state's, under lend_lock, so that a
+   thread placed while the walk below runs ends with the state the walk left) */
+void hos_lend_affinity(void *h, uint64_t may, uint64_t reserved) {
+    if (!lend_applies()) {
+        if (may & ~reserved) SetThreadAffinityMask(h, (DWORD_PTR)(may & ~reserved));
+        return;
+    }
+    AcquireSRWLockExclusive(&lend_lock);
+    const uint64_t m = lend_lent ? may : may & ~reserved;
+    if (m) SetThreadAffinityMask(h, (DWORD_PTR)m);
+    ReleaseSRWLockExclusive(&lend_lock);
+}
+/* (MkwVkHost reserved_lend, the render thread's: op 1 lend the reserved core, 0 take it back, -1 only ask. *paced: the game's
+   frame-pacing sleeps so far, ns (host/nn_vi.c). Returns 1 when the rule applies, 0 when not (the renderer then stops asking).
+   The walk sets every thread of the table with a handle, under threads_lock, which hos_thread_destroy takes exclusively to take
+   a thread out before it closes the handle: no handle the walk uses is closed under it. A thread that has ended but is not
+   destroyed yet keeps its handle: Windows refuses the call; win32_posix.c's checks the thread's end under the thread's lock) */
+int hos_reserved_lend(int op, int64_t *paced) {
+    if (paced) *paced = __atomic_load_n(&hos_lend_paced_ns, __ATOMIC_RELAXED);
+    if (!lend_applies()) return 0;
+    if (op < 0) return 1;
+    AcquireSRWLockExclusive(&lend_lock);
+    if (lend_lent != (op != 0)) {
+        lend_lent = op != 0;
+        const uint64_t m = lend_lent ? lend_may : lend_kept;
+        AcquireSRWLockShared(&threads_lock);
+        for (int i = 0; i < nthreads; i++) {
+            HANDLE h = __atomic_load_n(&threads[i]->handle, __ATOMIC_ACQUIRE);
+            if (h && !lend_pinned(threads[i]->name)) SetThreadAffinityMask(h, (DWORD_PTR)m);
+        }
+        ReleaseSRWLockShared(&threads_lock);
+    }
+    ReleaseSRWLockExclusive(&lend_lock);
+    return 1;
 }
 
 /* ---- time ------------------------------------------------------------------------------------------------ */

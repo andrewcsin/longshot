@@ -360,10 +360,17 @@ DWORD_PTR SetThreadAffinityMask(HANDLE h, DWORD_PTR mask) {
     if (!t || !mask) { last_error = ERROR_INVALID_PARAMETER; return 0; }
     cpu_set_t old, want;
     CPU_ZERO(&old);
-    pthread_getaffinity_np(t->th, sizeof old, &old);
     CPU_ZERO(&want);
     for (int i = 0; i < 64; i++) if (mask >> i & 1) CPU_SET(i, &want);
     pthread_mutex_lock(&t->mu);   /* (with thread_entry's reset to the process's affinity: whichever comes first, this one stays) */
+    /* (longshot) a thread that has ended (thread_done, under mu) is refused, as Windows refuses one: its detached pthread_t may
+       name another thread by now (HOS_RESERVE_LEND's walk sets every listed game thread's mask, host/hos_thread.c) */
+    if (t->done) {
+        pthread_mutex_unlock(&t->mu);
+        last_error = ERROR_INVALID_PARAMETER;
+        return 0;
+    }
+    pthread_getaffinity_np(t->th, sizeof old, &old);
     const int failed = pthread_setaffinity_np(t->th, sizeof want, &want);
     if (!failed) t->pinned = 1;
     pthread_mutex_unlock(&t->mu);

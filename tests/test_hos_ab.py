@@ -371,18 +371,19 @@ def wiring_checks():
         if f"nvn_present_with_generation(t, crop, {generation});" not in block(backend, f"void {entry}("):
             fail("host/rx_backend.c: " + entry + " does not use the shared present dispatch")
     table = re.sub(r"/\*.*?\*/", "", block(backend, "static const MkwVkHost vk_host = {"), flags=re.S)
-    names = [v.strip() for v in table.split(",") if re.fullmatch(r"\w+", v.strip())]
+    table = re.sub(r"^\s*#.*$", "", table, flags=re.M)   # (#ifdef/#else/#endif lines share commas with entries)
+    names = [v.strip() for v in table.split(",") if re.fullmatch(r"\w+", v.strip()) and v.strip() != "NULL"]
     if "hos_ab_frame" not in names or names[names.index("hos_ab_frame") + 1:] != [
             "hos_mod_info", "hos_mod_edit", "hos_mods_changed", "hos_cheat_info", "hos_cheat_set",
             "host_ab_value", "nvn_output_preview_request", "host_input_record", "host_input_play", "host_input_status",
             "hos_input_recording_at", "hos_reset_binding", "hos_rebind_control", "hos_binding_is_default",
-            "hos_keyboard_counts"]:
+            "host_vulkan_loader_proc", "hos_keyboard_counts"]:
         fail("host/rx_backend.c: vk_host does not have hos_ab_frame (MkwVkHost.ab_frame, version 34) right before the "
              "Mods tab's functions, and host_ab_value (ab_value, version 36) after them")
     if "static int host_ab_value(const char *name, int normal) { return hos_ab_value(name, normal); }" not in backend:
         fail("host/rx_backend.c: host_ab_value is not hos_ab_value")
     api = (ROOT / "gpu/vk/vk_api.h").read_text(encoding="utf-8")
-    if int(re.search(r"#define MKWVK_API_VERSION (\d+)", api).group(1)) < 45 or \
+    if int(re.search(r"#define MKWVK_API_VERSION (\d+)", api).group(1)) < 46 or \
             not re.search(r"int \(\*ab_frame\)\(int64_t from_ns, int64_t to_ns\);\n    /\* \(version 35: .*?\*/\n"
                           r"    int \(\*mod_info\)\(", api, re.S) or \
             ("int (*ab_value)(const char *name, int normal);\n"

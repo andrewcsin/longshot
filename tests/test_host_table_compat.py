@@ -54,7 +54,7 @@ def check(given_headers=None, given_cxx=None):
     assert 'offsetof(MkwVkHost, ab_frame)' in block, \
         'the ladder does not bound a host before ab_frame'
     assert 'offsetof(MkwVkHost, keyboard_counts)' in block and 'sizeof(MkwVkHost)' in block, \
-        'the ladder does not stop before keyboard_counts, the last version 45 field'
+        'the ladder does not stop before keyboard_counts, the last version 46 field'
 
     hdr = vk_headers(given_headers)
     assert hdr, 'not found here: vulkan_headers'
@@ -75,7 +75,7 @@ static int probe(unsigned v) {{
     unsigned char *raw = new unsigned char[sizeof(MkwVkHost)];
     memset(raw, 0, sizeof(MkwVkHost));
     MkwVkHost *h = (MkwVkHost *)raw;
-    size_t upto = (v >= 45) ? sizeof(MkwVkHost)
+    size_t upto = (v >= 46) ? sizeof(MkwVkHost)
                 : (v >= 36) ? offsetof(MkwVkHost, keyboard_counts)
                 : (v >= 35) ? (offsetof(MkwVkHost, cheat_set) + sizeof(h->cheat_set))
                 : (v == 34) ? (offsetof(MkwVkHost, ab_frame) + sizeof(h->ab_frame))
@@ -83,14 +83,14 @@ static int probe(unsigned v) {{
     h->version = v;
     memset(raw + upto, 0xA5, sizeof(MkwVkHost) - upto);   /* what a shorter host never wrote */
     if (v >= 34) h->ab_frame = real_policy_ab;
-    if (v >= 45) h->keyboard_counts = real_policy_one;
+    if (v >= 46) h->keyboard_counts = real_policy_one;
 
     MkwVkHost copy;
     memset(&copy, 0, sizeof copy);
     {block}
     const size_t bytes = std::min(sizeof(MkwVkHost), copy_size);
     memcpy(&copy, h, bytes);
-    if (v < 45 && copy.keyboard_counts) {{
+    if (v < 46 && copy.keyboard_counts) {{
         std::printf("VERSION %u: keyboard_counts is NOT null after the copy\\n", v);
         return 1;
     }}
@@ -98,7 +98,7 @@ static int probe(unsigned v) {{
         std::printf("VERSION %u: the copy lost a callback the host has\\n", v);
         return 1;
     }}
-    if (v >= 45 && copy.keyboard_counts != real_policy_one) {{
+    if (v >= 46 && copy.keyboard_counts != real_policy_one) {{
         std::printf("VERSION %u: its own callback did not survive the copy\\n", v);
         return 1;
     }}
@@ -107,7 +107,7 @@ static int probe(unsigned v) {{
 }}
 
 int main() {{
-    for (unsigned v = 14; v <= 45; v++)
+    for (unsigned v = 14; v <= 46; v++)
         if (probe(v)) return 1;
     std::printf("ok\\n");
     return 0;

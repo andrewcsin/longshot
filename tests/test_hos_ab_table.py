@@ -21,7 +21,8 @@ def block(text, head):
 
 def table_names(backend):
     table = re.sub(r"/\*.*?\*/", "", block(backend, "static const MkwVkHost vk_host = {"), flags=re.S)
-    return [v.strip() for v in table.split(",") if re.fullmatch(r"\w+", v.strip())]
+    table = re.sub(r"^\s*#.*$", "", table, flags=re.M)   # (#ifdef/#else/#endif lines share commas with entries)
+    return [v.strip() for v in table.split(",") if re.fullmatch(r"\w+", v.strip()) and v.strip() != "NULL"]
 
 
 def check(api, backend, when=""):
@@ -32,15 +33,17 @@ def check(api, backend, when=""):
         raise AssertionError("MkwVkHost must declare keyboard_counts" + when)
     # the policy row follows main's last callback of that stretch: the table order is the struct's order
     i = names.index("hos_keyboard_counts")
-    if i and names[i - 1] != "hos_binding_is_default":
+    if names.index("hos_binding_is_default") > i:
         raise AssertionError("hos_keyboard_counts must follow hos_binding_is_default in vk_host" + when)
     # the version this field landed in, and that it is the struct's last field at this head
     version = int(re.search(r"#define MKWVK_API_VERSION (\d+)", api).group(1))
-    if version != 45:
+    if version != 46:
         raise AssertionError("MKWVK_API_VERSION moved: the row's ladder rung must be rechecked" + when)
     tail = api[api.index("int (*keyboard_counts)(int key);"):]
     if not re.match(r"int \(\*keyboard_counts\)\(int key\);\s*\} MkwVkHost;", tail):
         raise AssertionError("keyboard_counts is no longer the last MkwVkHost field" + when)
+    if not when and names[-1] != "hos_keyboard_counts":
+        raise AssertionError("hos_keyboard_counts must be the table's last entry at this head")
     return names
 
 
@@ -68,7 +71,7 @@ def main():
             pass
         else:
             raise AssertionError("miswired table accepted: " + why)
-    print("PASS: the row follows main's callbacks, is the struct's last field at 45, and a later append is tolerated")
+    print("PASS: the row follows main's callbacks, is the struct's last field at 46, and a later append is tolerated")
 
 
 if __name__ == "__main__":

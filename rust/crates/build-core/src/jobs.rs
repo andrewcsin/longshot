@@ -17,7 +17,7 @@ pub fn requested(value: Option<&str>) -> Result<Option<usize>> {
     match v.parse::<i64>() {
         Ok(0) => Ok(None),
         Ok(n) if n > 0 => Ok(Some(n as usize)),
-        _ => Err(Error::player(BAD_COUNT)),
+        _ => Err(Error::player("bad_jobs", BAD_COUNT)),
     }
 }
 

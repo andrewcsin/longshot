@@ -1,23 +1,42 @@
-//! The lines the builder apps read on stdout.
+//! What the build tells whoever runs it: a launcher, or a person at a terminal.
 //!
-//! Two dialects, as `nx2/make_game.py`'s docstring defines them:
+//! A build is a stream of [`Event`]s. With `--json` each is one JSON object on its own line of stdout (JSON Lines),
+//! versioned by its `"v"` field ([`VERSION`]); a launcher reads those and nothing else. Without it, the same events are
+//! written as plain text for a person, progress at most once a percent. Every line is written whole and flushed at once,
+//! from any thread: a [`Reporter`] is shared by every worker of the build.
 //!
-//! - the builder apps' (LongshotBuilder, the Linux builder, the Launcher): `@@stage <id> <text>`, `@@progress <0..1>`,
-//!   `@@plan <changed> <total>`, `@@file <name> <seconds> <new|cached|again|failed>`, `@@eta <seconds>`,
-//!   `@@times <total> <compile> <previous|-1>`, `@@check <ok|bad> <text>`, `@@done <folder>`, `@@error <text>`;
-//! - RecompLauncher's, with `--prepare`: `progress <0..1> <text>` (each stage's own progress scaled into its share of
-//!   the whole, [`Stage::span`]), `error <text>` and `check <ok|bad> <text>`; nothing else.
+//! The events, as JSON (`stage` is one of `read`, `lift`, `compile`, `finish`):
 //!
-//! Every other line on stdout is the log, which the apps show under "Show details". A [`Reporter`] is shared by every
-//! thread of the build: each line is written whole and flushed at once.
+//! ```text
+//! {"v":1,"type":"stage","stage":"lift","text":"Translating the game to PC code"}
+//! {"v":1,"type":"progress","stage":"lift","fraction":0.42,"overall":0.196}
+//! {"v":1,"type":"compile_plan","changed":12,"total":148}
+//! {"v":1,"type":"unit","name":"lifted_003.ll","seconds":41.2,"result":"compiled"}   (or "cached", "retried", "failed")
+//! {"v":1,"type":"eta","seconds":310}
+//! {"v":1,"type":"log","text":"..."}
+//! {"v":1,"type":"warning","code":"slow_disk","text":"..."}
+//! {"v":1,"type":"check","ok":true,"build":"e0f3ccfa","text":"..."}
+//! {"v":1,"type":"error","code":"disk_full","text":"..."}
+//! {"v":1,"type":"done","folder":"...","seconds":812.0,"compile_seconds":530.4,"previous_seconds":790.1}
+//! ```
+//!
+//! `overall` places a stage's progress in the whole build by its usual share of the time ([`Stage::span`]), so a
+//! launcher can show one bar. An error's and a warning's `code` is stable (the launcher may show its own words for
+//! it); `text` is the builder's sentence for the player.
 
+use serde::Serialize;
 use std::io::Write;
 use std::sync::Mutex;
 
-/// A step of the build, as the apps show it.
-#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
+/// The events' format version: the `"v"` of every JSON line. A change that a reader of an older version would
+/// misread raises it.
+pub const VERSION: u32 = 1;
+
+/// A step of the build.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, Serialize)]
+#[serde(rename_all = "snake_case")]
 pub enum Stage {
-    /// Reading the game files (unpack, check, the image).
+    /// Reading the game files (unpack, checks, the image).
     Read,
     /// Lifting the game's code.
     Lift,
@@ -28,18 +47,8 @@ pub enum Stage {
 }
 
 impl Stage {
-    /// The id the protocol names it by.
-    pub fn id(self) -> &'static str {
-        match self {
-            Stage::Read => "read",
-            Stage::Lift => "lift",
-            Stage::Compile => "compile",
-            Stage::Finish => "finish",
-        }
-    }
-
-    /// The share of the whole build it takes, for RecompLauncher's single progress bar (`STAGE_SPAN`, measured:
-    /// docs/dev/reference/build.md, "Build times").
+    /// The share of the whole build it usually takes, from 0 to 1 (measured: docs/dev/reference/build.md, "Build
+    /// times").
     pub fn span(self) -> (f64, f64) {
         match self {
             Stage::Read => (0.0, 0.15),
@@ -50,71 +59,159 @@ impl Stage {
     }
 }
 
-/// How a file of the compile came out.
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub enum FileState {
+/// How a unit of the compile came out.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize)]
+#[serde(rename_all = "snake_case")]
+pub enum UnitResult {
     /// Compiled now.
-    New,
+    Compiled,
     /// Its object came from the cache.
     Cached,
     /// Compiled again, alone, after it failed among others (out of memory).
-    Again,
+    Retried,
     /// It did not compile.
     Failed,
 }
 
-impl FileState {
-    fn word(self) -> &'static str {
-        match self {
-            FileState::New => "new",
-            FileState::Cached => "cached",
-            FileState::Again => "again",
-            FileState::Failed => "failed",
-        }
-    }
+/// One thing the build says.
+#[derive(Clone, Debug, PartialEq, Serialize)]
+#[serde(tag = "type", rename_all = "snake_case")]
+pub enum Event {
+    /// A step begins.
+    Stage {
+        /// Which.
+        stage: Stage,
+        /// What it does, for the player.
+        text: String,
+    },
+    /// How far the current step is.
+    Progress {
+        /// The step.
+        stage: Stage,
+        /// Its own progress, 0 to 1.
+        fraction: f64,
+        /// The whole build's, 0 to 1.
+        overall: f64,
+    },
+    /// What the compile will do.
+    CompilePlan {
+        /// The units it compiles.
+        changed: usize,
+        /// All the units (the others come from the cache).
+        total: usize,
+    },
+    /// A unit of the compile done.
+    Unit {
+        /// Its file's name.
+        name: String,
+        /// How long it took.
+        seconds: f64,
+        /// How it came out.
+        result: UnitResult,
+    },
+    /// The compile's time left.
+    Eta {
+        /// Seconds.
+        seconds: u64,
+    },
+    /// A line of the build's log (shown under "details").
+    Log {
+        /// The line.
+        text: String,
+    },
+    /// Something the player may want to know or fix, that does not stop the build.
+    Warning {
+        /// Stable id.
+        code: &'static str,
+        /// The sentence.
+        text: String,
+    },
+    /// A game check's answer (`longshot-build check`).
+    Check {
+        /// Whether this game is the version the builder supports.
+        ok: bool,
+        /// Its main module's build id, short.
+        build: String,
+        /// The sentence.
+        text: String,
+    },
+    /// The build stopped.
+    Error {
+        /// Stable id (see [`crate::Error::code`]).
+        code: &'static str,
+        /// The sentence for the player.
+        text: String,
+    },
+    /// The build is done.
+    Done {
+        /// The game folder.
+        folder: String,
+        /// How long the build took.
+        seconds: f64,
+        /// How long its compile took.
+        compile_seconds: f64,
+        /// How long the last build in this work folder took, if there was one.
+        previous_seconds: Option<f64>,
+    },
 }
 
-/// Which dialect the reporter speaks.
+/// How the events are written.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub enum Dialect {
-    /// The builder apps' `@@` lines.
-    Builder,
-    /// RecompLauncher's `--prepare` lines.
-    Prepare,
+pub enum Format {
+    /// JSON Lines, for a launcher (`--json`).
+    Json,
+    /// Text, for a person.
+    Text,
 }
 
 struct State {
     out: Box<dyn Write + Send>,
     stage: Option<Stage>,
-    text: String,
+    shown_percent: i64,
 }
 
-/// The build's voice on stdout, shared by every thread.
+/// The build's voice, shared by every thread.
 pub struct Reporter {
-    dialect: Dialect,
+    format: Format,
     state: Mutex<State>,
+}
+
+#[derive(Serialize)]
+struct Line<'a> {
+    v: u32,
+    #[serde(flatten)]
+    event: &'a Event,
 }
 
 impl Reporter {
     /// A reporter writing to stdout.
-    pub fn stdout(dialect: Dialect) -> Reporter {
-        Reporter::to(dialect, Box::new(std::io::stdout()))
+    pub fn stdout(format: Format) -> Reporter {
+        Reporter::to(format, Box::new(std::io::stdout()))
     }
 
-    /// A reporter writing to `out` (a test's buffer).
-    pub fn to(dialect: Dialect, out: Box<dyn Write + Send>) -> Reporter {
-        Reporter { dialect, state: Mutex::new(State { out, stage: None, text: String::new() }) }
+    /// A reporter writing to `out` (a test's buffer, a log file).
+    pub fn to(format: Format, out: Box<dyn Write + Send>) -> Reporter {
+        Reporter { format, state: Mutex::new(State { out, stage: None, shown_percent: -1 }) }
     }
 
-    /// Which dialect it speaks.
-    pub fn dialect(&self) -> Dialect {
-        self.dialect
+    /// How it writes.
+    pub fn format(&self) -> Format {
+        self.format
     }
 
-    fn emit(&self, f: impl FnOnce(&mut State) -> Option<String>) {
+    /// Says `event`.
+    pub fn send(&self, event: Event) {
         // (a thread that panicked while it held the lock left no half line: the state is still good to write with)
         let mut st = self.state.lock().unwrap_or_else(|p| p.into_inner());
-        if let Some(line) = f(&mut st) {
+        if let Event::Stage { stage, .. } = &event {
+            st.stage = Some(*stage);
+            st.shown_percent = -1;
+        }
+        let line = match self.format {
+            Format::Json => serde_json::to_string(&Line { v: VERSION, event: &event }).ok(),
+            Format::Text => text_line(&event, &mut st.shown_percent),
+        };
+        if let Some(line) = line {
             let _ = writeln!(st.out, "{line}");
             let _ = st.out.flush();
         }
@@ -122,91 +219,55 @@ impl Reporter {
 
     /// A step begins.
     pub fn stage(&self, stage: Stage, text: &str) {
-        let dialect = self.dialect;
-        self.emit(|st| {
-            st.stage = Some(stage);
-            st.text = text.to_string();
-            Some(match dialect {
-                Dialect::Builder => format!("@@stage {} {text}", stage.id()),
-                Dialect::Prepare => format!("progress {:.3} {text}", stage.span().0),
-            })
-        });
+        self.send(Event::Stage { stage, text: text.to_string() });
     }
 
     /// How far the current step is, from 0 to 1.
     pub fn progress(&self, fraction: f64) {
-        let f = fraction.clamp(0.0, 1.0);
-        let dialect = self.dialect;
-        self.emit(|st| match dialect {
-            Dialect::Builder => Some(format!("@@progress {f:.3}")),
-            Dialect::Prepare => {
-                let (lo, hi) = st.stage.map_or((0.0, 1.0), Stage::span);
-                Some(format!("progress {:.3} {}", lo + (hi - lo) * f, st.text))
-            }
-        });
-    }
-
-    /// How many files the compile builds, of all of them.
-    pub fn plan(&self, changed: usize, total: usize) {
-        self.builder_only(format!("@@plan {changed} {total}"));
-    }
-
-    /// One file of the compile done.
-    pub fn file(&self, name: &str, seconds: f64, state: FileState) {
-        self.builder_only(format!("@@file {name} {seconds:.1} {}", state.word()));
-    }
-
-    /// The compile's time left, in seconds.
-    pub fn eta(&self, seconds: u64) {
-        self.builder_only(format!("@@eta {seconds}"));
-    }
-
-    /// The build is done: its time, its compile's, and the last build's (if there was one).
-    pub fn times(&self, total: f64, compile: f64, previous: Option<f64>) {
-        let previous = previous.map_or("-1".to_string(), |p| format!("{p:.0}"));
-        self.builder_only(format!("@@times {total:.0} {compile:.0} {previous}"));
-    }
-
-    /// `--check`'s answer.
-    pub fn check(&self, ok: bool, text: &str) {
-        let word = if ok { "ok" } else { "bad" };
-        let line = match self.dialect {
-            Dialect::Builder => format!("@@check {word} {text}"),
-            Dialect::Prepare => format!("check {word} {text}"),
-        };
-        self.emit(|_| Some(line));
-    }
-
-    /// The build is done, its game folder `folder`.
-    pub fn done(&self, folder: &str) {
-        let line = match self.dialect {
-            Dialect::Builder => format!("@@done {folder}"),
-            Dialect::Prepare => "progress 1.000 Done".to_string(),
-        };
-        self.emit(|_| Some(line));
-    }
-
-    /// The build stopped: the sentence the player reads.
-    pub fn error(&self, text: &str) {
-        // (one line: the apps read the error from a single line)
-        let text = text.replace(['\r', '\n'], " ");
-        let line = match self.dialect {
-            Dialect::Builder => format!("@@error {text}"),
-            Dialect::Prepare => format!("error {text}"),
-        };
-        self.emit(|_| Some(line));
+        let fraction = fraction.clamp(0.0, 1.0);
+        let stage = self.state.lock().unwrap_or_else(|p| p.into_inner()).stage.unwrap_or(Stage::Read);
+        let (lo, hi) = stage.span();
+        self.send(Event::Progress { stage, fraction, overall: lo + (hi - lo) * fraction });
     }
 
     /// A line of the log.
-    pub fn log(&self, text: &str) {
-        self.emit(|_| Some(text.to_string()));
+    pub fn log(&self, text: impl Into<String>) {
+        self.send(Event::Log { text: text.into() });
     }
 
-    fn builder_only(&self, line: String) {
-        if self.dialect == Dialect::Builder {
-            self.emit(|_| Some(line));
-        }
+    /// A warning.
+    pub fn warn(&self, code: &'static str, text: impl Into<String>) {
+        self.send(Event::Warning { code, text: text.into() });
     }
+
+    /// The build stopped on `error`.
+    pub fn error(&self, error: &crate::Error) {
+        self.send(Event::Error { code: error.code(), text: error.to_string() });
+    }
+}
+
+fn text_line(event: &Event, shown_percent: &mut i64) -> Option<String> {
+    Some(match event {
+        Event::Stage { text, .. } => format!("== {text}"),
+        Event::Progress { fraction, .. } => {
+            let p = (fraction * 100.0).floor() as i64;
+            if p == *shown_percent {
+                return None;
+            }
+            *shown_percent = p;
+            format!("   {p}%")
+        }
+        Event::CompilePlan { changed, total } => format!("compile: {changed} of {total} units to build"),
+        Event::Unit { name, seconds, result } => format!("  {name:<28} {seconds:7.1} s  {result:?}"),
+        Event::Eta { seconds } => format!("compile: about {} min left", seconds.div_ceil(60)),
+        Event::Log { text } => text.clone(),
+        Event::Warning { text, .. } => format!("warning: {text}"),
+        Event::Check { ok, build, text } => {
+            format!("{} (build {build}): {text}", if *ok { "supported" } else { "not supported" })
+        }
+        Event::Error { text, .. } => format!("error: {text}"),
+        Event::Done { folder, seconds, .. } => format!("done in {:.0} min: {folder}", seconds / 60.0),
+    })
 }
 
 #[cfg(test)]
@@ -227,51 +288,36 @@ mod tests {
         }
     }
 
-    fn lines(dialect: Dialect, f: impl FnOnce(&Reporter)) -> Vec<String> {
+    fn lines(format: Format, f: impl FnOnce(&Reporter)) -> Vec<String> {
         let buf = Buf::default();
-        let r = Reporter::to(dialect, Box::new(buf.clone()));
+        let r = Reporter::to(format, Box::new(buf.clone()));
         f(&r);
         String::from_utf8(buf.0.lock().unwrap().clone()).unwrap().lines().map(str::to_string).collect()
     }
 
-    fn run(r: &Reporter) {
-        r.stage(Stage::Compile, "Compiling");
-        r.progress(0.5);
-        r.plan(3, 10);
-        r.file("code_000.c", 12.34, FileState::Cached);
-        r.eta(40);
-        r.times(100.4, 60.6, None);
-        r.done("/games/x");
-    }
-
     #[test]
-    fn the_builder_apps_lines() {
-        assert_eq!(
-            lines(Dialect::Builder, run),
-            [
-                "@@stage compile Compiling",
-                "@@progress 0.500",
-                "@@plan 3 10",
-                "@@file code_000.c 12.3 cached",
-                "@@eta 40",
-                "@@times 100 61 -1",
-                "@@done /games/x"
-            ]
-        );
-    }
-
-    #[test]
-    fn recomp_launcher_s_lines_scale_each_stage_into_its_share() {
+    fn json_lines_with_the_version_and_the_overall_progress() {
+        let l = lines(Format::Json, |r| {
+            r.stage(Stage::Compile, "Compiling");
+            r.progress(0.5);
+            r.send(Event::Unit { name: "lifted_000.ll".into(), seconds: 1.25, result: UnitResult::Cached });
+            r.error(&crate::Error::player("disk_full", "No room."));
+        });
+        assert_eq!(l[0], r#"{"v":1,"type":"stage","stage":"compile","text":"Compiling"}"#);
         // (compile spans 0.26 to 0.87: half of it is 0.565)
-        assert_eq!(
-            lines(Dialect::Prepare, run),
-            ["progress 0.260 Compiling", "progress 0.565 Compiling", "progress 1.000 Done"]
-        );
+        assert_eq!(l[1], r#"{"v":1,"type":"progress","stage":"compile","fraction":0.5,"overall":0.565}"#);
+        assert_eq!(l[2], r#"{"v":1,"type":"unit","name":"lifted_000.ll","seconds":1.25,"result":"cached"}"#);
+        assert_eq!(l[3], r#"{"v":1,"type":"error","code":"disk_full","text":"No room."}"#);
     }
 
     #[test]
-    fn an_error_is_one_line() {
-        assert_eq!(lines(Dialect::Builder, |r| r.error("No room.\nFree some space.")), ["@@error No room. Free some space."]);
-        assert_eq!(lines(Dialect::Prepare, |r| r.check(false, "Build 1234.")), ["check bad Build 1234."]);
+    fn text_for_a_person_says_each_percent_once() {
+        let l = lines(Format::Text, |r| {
+            r.stage(Stage::Lift, "Translating");
+            for i in 0..=20 {
+                r.progress(f64::from(i) / 1000.0);
+            }
+        });
+        assert_eq!(l, ["== Translating", "   0%", "   1%", "   2%"]);
     }
 }

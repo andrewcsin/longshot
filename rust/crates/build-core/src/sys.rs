@@ -60,7 +60,8 @@ mod imp {
     };
 
     pub(super) fn available_memory() -> Option<u64> {
-        let mut m = MEMORYSTATUSEX { dwLength: std::mem::size_of::<MEMORYSTATUSEX>() as u32, ..unsafe { std::mem::zeroed() } };
+        let mut m =
+            MEMORYSTATUSEX { dwLength: std::mem::size_of::<MEMORYSTATUSEX>() as u32, ..unsafe { std::mem::zeroed() } };
         // SAFETY: `m` is a MEMORYSTATUSEX of this size, owned here, as the call requires.
         (unsafe { GlobalMemoryStatusEx(&mut m) } != 0).then_some(m.ullAvailPhys)
     }

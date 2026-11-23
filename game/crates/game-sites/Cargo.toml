@@ -6,11 +6,25 @@ edition.workspace = true
 license.workspace = true
 rust-version.workspace = true
 publish = false
+build = "build.rs"
 
 [dependencies]
 guest.workspace = true
 host-sys.workspace = true
 thiserror.workspace = true
+
+[build-dependencies]
+toml.workspace = true
+
+[features]
+# Game-free tests of the crates above: the host's values as variables of this crate, a MainThread token for tests.
+fake = ["guest/fake", "host-sys/fake", "test-support"]
+# MainThread::for_tests(), for other crates' tests.
+test-support = []
+
+[dev-dependencies]
+host-sys = { workspace = true, features = ["fake"] }
+guest = { workspace = true, features = ["fake"] }
 
 [lints]
 workspace = true

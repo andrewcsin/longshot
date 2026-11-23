@@ -52,7 +52,7 @@ runtime is `game-sites`, since the builder has a crate `sites` already: the tabl
 Dependencies point one way:
 
 ```
-host-sys  <-  guest  <-  oot, game-sites
+host-sys  <-  guest  <-  game-sites  <-  oot
 host-sys  <-  content
 oot, game-sites, content  <-  api  <-  script
 api (and guest, for a site handler's registers)  <-  game/mods/*
@@ -119,6 +119,8 @@ the table. The lift and its key do not change.
 - **Outcome sites** (`HOS_SITE_OUTCOME`: a branch, allow, jump, replace or can-return site on a worker thread) take no
   handler and no callback at run time: `add` and `set` refuse them with `SiteError::Outcome`. Their engine callback
   alone answers, since nothing would order a run-time answer with the game's other threads.
+- **A system mod on an outcome site** sets a data rule through the API; the site's engine callback, installed at start
+  by the core, applies it. The mod never owns the site, so turning it off is a change of the rule, which is ordered.
 - **Removing a handler** returns at once; a hook already in the chain on another thread may still run it. The removal
   hands back a `Retired` guard: what the handler uses is let go only once the site's readers have been seen at zero
   after the removal (the grace period), at the next reclaim (the acquire phase).

@@ -1,35 +1,43 @@
-/* (longshot) The hook sites the host gives a flag byte and a callback slot: one line per site of the game's site tables
-   (game/sites/sites.toml), included by game/sites.h and game/sites.c with the macros defined there.
+/* The hook sites the host gives a flag byte and a callback slot: one line per site of the game's site tables
+   (game/sites/sites.toml). Read by game/crates/game-sites/build.rs, which makes each site's two symbols the lifted code
+   names, its dispatcher and its entry in the table, and by builder/crates/sites, which checks every table against it.
 
-     HOS_SITE(<ident>, "<name>")                   a named site nothing in the engine subscribes to: off until hos_site_set()
-     HOS_SITE_ENGINE(<ident>, "<name>", <fn>)      a site the engine's own feature uses: on from the start, calling fn
-                                                   (int fn(Ctx *A64_NOESC c): its answer read by can_return and branch sites)
+     HOS_SITE(<ident>, "<name>")                   a site: off until something runs there (game_sites::Sites)
+     HOS_SITE_ENGINE(<ident>, "<name>", <fn>)      a site a feature of the game side owns; fn names the feature's callback
+                                                   (for the reader: game-sites installs owners at start, game/DESIGN.md)
      HOS_VALUE(<ident>, "<name>", <type>, <sym>)   a value a data rule reads (rule sites' `value`): the C variable sym,
-                                                   volatile, defined by the feature that owns it; hos_value_set writes it
-     HOS_TABLE(<ident>, "<name>", <sym>)           a table a data rule reads: const void *volatile sym; hos_table_publish
+                                                   volatile, defined by the host's feature that owns it
+     HOS_TABLE(<ident>, "<name>", <sym>)           a table a data rule reads: const void *volatile sym, defined by
+                                                   game-sites, published whole (game_sites::Tables)
      HOS_SITE_OUTCOME(<ident>, "<name>")           a site above that changes the game's outcome on a worker thread (branch,
-                                                   allow, jump, replace, can_return): no callback set at run time
-                                                   (hos_site_add and hos_site_set refuse it); the lift stops when these
+                                                   allow, jump, replace, can_return): its engine callback alone, installed
+                                                   at start; nothing is set there at run time. The lift stops when these
                                                    lines are not exactly the table's such sites
 
-   <ident> is the site's name with each dot an underscore (builder/crates/sites ident); the lifted code names hos_site_on_<ident> and
-   hos_site_fn_<ident>, so a site in a table with no line here would not link: the lift stops first, naming it
-   (builder/crates/sites apply), and builder/crates/sites/tests/repository.rs checks every table against this list. A line for a site no table has (another
-   game build's) costs a byte and a pointer. docs/dev/reference/hooks.md has the rest. */
+   <ident> is the site's name with each dot an underscore (builder/crates/sites ident); the lifted code names
+   hos_site_on_<ident> and hos_site_fn_<ident>, so a site in a table with no line here would not link: the lift stops
+   first, naming it. A line for a site no table has (another game build's) costs a byte and a pointer.
+   docs/dev/reference/hooks.md has the rest. */
 
-/* The Insert menu's Text speed and Text size: game/oot_text_step.c */
+/* The Insert menu's Text speed and Text size: game/oot_text_size.c */
 HOS_SITE_ENGINE(text_letterStep, "text.letterStep", hos_text_letter_step)
+/* The mods' texts (game.textShown): host/game/texts.c, on while a mod filters them (game_texts_watch) */
+HOS_SITE(text_opened, "text.opened")
+HOS_SITE(text_set, "text.set")
 
 /* Skip opening: game/oot_sites.c over host/hos_main.c's hos_oot_opening */
 HOS_SITE_ENGINE(opening_request, "opening.request", hos_site_opening_request)
 HOS_SITE_ENGINE(opening_timeline, "opening.timeline", hos_site_opening_timeline)
 HOS_SITE_ENGINE(opening_skipQuery, "opening.skipQuery", hos_site_opening_skip_query)
+/* ... and the mods' skipped events (rules.skips): a table host/game/skips.c publishes, read by the same three callbacks */
+HOS_TABLE(events_skips, "events.skips", hos_event_skips_table)
 
 /* Skip title screen: game/oot_sites.c over game/oot_autoload.c's hos_oot_autoload_wait (the screen a button wait is on) */
 HOS_SITE_ENGINE(menu_buttonWait, "menu.buttonWait", hos_site_menu_button_wait)
 HOS_SITE_ENGINE(menu_buttonWaitNoDecideAnim, "menu.buttonWaitNoDecideAnim", hos_site_menu_button_wait)
 
-/* The save requests' trace and Transition autosave: game/oot_sites.c over host/hos_main.c's hos_oot_trace_save */
+/* The save requests' trace and Transition autosave, and the mods' saveWriting (host/game/watch.c): game/oot_sites.c over
+   host/hos_main.c's hos_oot_trace_save */
 HOS_SITE_ENGINE(save_request, "save.request", hos_site_save_request)
 
 /* Camera speed: game/oot_sites.c, hos_camera_scale (host/nn_vi.c) at each turn-speed function's return */
@@ -90,6 +98,9 @@ HOS_SITE_ENGINE(texture_compactAsk, "texture.compactAsk", hos_site_tex_compact_a
 /* The physics solver's steps above 60 fps: game/oot_sites.c over game/oot_high_fps.c */
 HOS_SITE_ENGINE(physics_solverSteps, "physics.solverSteps", hos_site_solver_steps)
 HOS_SITE_ENGINE(physics_solverStepsOther, "physics.solverStepsOther", hos_site_solver_steps)
+/* The mods' rays (world.ray): host/game/rays.c, on while a ray waits (game_rays_ask) */
+HOS_SITE(physics_stepped, "physics.stepped")
+HOS_SITE(physics_steppedOther, "physics.steppedOther")
 
 /* The sound job at 60 Hz and the music manager's time and flags above 60 fps: game/oot_sites.c over game/oot_high_fps.c */
 HOS_SITE_ENGINE(sound_job, "sound.job", hos_site_sound_job)
@@ -188,7 +199,7 @@ HOS_SITE_ENGINE(render_fixedScaleFlags, "render.fixedScaleFlags", hos_site_fixed
    game/oot_ocb_hold.c's hos_oot_ocb_pick */
 HOS_SITE_ENGINE(preload_choice, "preload.choice", hos_site_preload_choice)
 
-/* The gameplay field of view, the sun's shadow size and steady sun shadows: game/oot_sites.c over game/crates/oot/src/fov.rs,
+/* The gameplay field of view, the sun's shadow size and steady sun shadows: game/oot_sites.c over game/oot_fov.c,
    game/oot_shadow.c and game/oot_shadow_fit.c */
 HOS_SITE_ENGINE(camera_lens, "camera.lens", hos_site_camera_lens)
 HOS_SITE_ENGINE(shadow_cascadeSize, "shadow.cascadeSize", hos_site_shadow_cascade_size)
@@ -208,7 +219,7 @@ HOS_SITE_ENGINE(sprint_stance, "sprint.stance", hos_site_sprint_stance)
 HOS_SITE_ENGINE(jump_takeoffSpeed, "jump.takeoffSpeed", hos_site_jump_takeoff_speed)
 HOS_SITE_ENGINE(jump_takeoffVelocity, "jump.takeoffVelocity", hos_site_jump_takeoff_velocity)
 
-/* Widescreen and ultrawide: game/oot_wide_sites.c over host/hos_main.c's and game/hos_wide_ui.c's values */
+/* Widescreen and ultrawide: game/oot_wide_sites.c over host/hos_main.c's and host/hos_wide_ui.c's values */
 HOS_SITE_ENGINE(wide_outSize, "wide.outSize", hos_site_wide_out_size)
 HOS_SITE_ENGINE(wide_outSizeOther, "wide.outSizeOther", hos_site_wide_out_size)
 HOS_SITE_ENGINE(wide_sceneSize, "wide.sceneSize", hos_site_wide_scene_size)
@@ -237,8 +248,56 @@ HOS_SITE_ENGINE(ui_layoutBuilt, "ui.layoutBuilt", hos_site_ui_layout_built)
 HOS_VALUE(frame_seconds, "frame.seconds", uint32_t, hos_frame_seconds_bits)
 HOS_VALUE(frame_stepObject, "frame.stepObject", uint64_t, hos_step_probe)
 
-/* The sites that change the game's outcome on a worker thread: their engine feature's callback alone (builder/crates/sites
-   check_site and apply; docs/dev/reference/hooks.md, who may change the outcome) */
+/* Items: host/game/items.c, on while something watches the items (game_items_watch): the pouch's add and its answer, and
+   the save's load */
+HOS_SITE(items_pouchAdd, "items.pouchAdd")
+HOS_SITE(items_pouchAdded, "items.pouchAdded")
+HOS_SITE(save_load, "save.load")
+
+/* The mods' damage rules: one table host/game/rules.c publishes (rules.lifeHit reads it inline) */
+HOS_TABLE(rules_life, "rules.life", hos_rules_life_table)
+/* ... and the actor-life rules (rules.actorLife): the other table host/game/rules.c publishes (rules.lifeInitMax and
+   rules.lifeInit read it inline) */
+HOS_TABLE(rules_spawn, "rules.spawn", hos_rules_spawn_table)
+/* ... and the scale rules (rules.heals, rules.falls, rules.rupees): one table a kind (rules.heal, rules.fall and
+   rules.rupees read theirs inline) */
+HOS_TABLE(rules_heals, "rules.heals", hos_rules_heals_table)
+HOS_TABLE(rules_falls, "rules.falls", hos_rules_falls_table)
+HOS_TABLE(rules_rupees, "rules.rupees", hos_rules_rupees_table)
+
+/* The actors: host/game/actors.c, on while something watches the actors (game_actors_watch); and the mods' writes to
+   actors, one table host/game/actors.c publishes while a write is pending (actors.write reads it inline) */
+HOS_SITE(actors_update, "actors.update")
+HOS_TABLE(actors_writes, "actors.writes", hos_actor_writes_table)
+
+/* The mods' attachments (actors.attach): one table host/game/attach.c publishes while a bind or a clear is asked
+   (actors.bind reads it inline, at the entry of an actor's frame) */
+HOS_TABLE(actors_binds, "actors.binds", hos_actor_binds_table)
+
+/* The mods' answers to behaviour-tree queries (actors.answer): a table a query, host/game/queries.c publishes while a
+   mod answers it (each query's site reads its own inline, at the query's store of its answer) */
+HOS_TABLE(actors_answers_isDead, "actors.answers.isDead", hos_query_dead_table)
+HOS_TABLE(actors_answers_isThrown, "actors.answers.isThrown", hos_query_thrown_table)
+HOS_TABLE(actors_answers_isPutAway, "actors.answers.isPutAway", hos_query_put_table)
+
+/* The mods' lit bombs (actors.light): one table host/game/actors.c publishes for a few frames after a light
+   (actors.light reads it inline, at QueryShootableGetState's answer) */
+HOS_TABLE(actors_lights, "actors.lights", hos_actor_lights_table)
+
+/* The mods' rewards (what a placement gives): one table host/game/rewards.c publishes (rewards.drop and
+   rewards.dropOther read it inline) */
+HOS_TABLE(rewards_drop, "rewards.drop", hos_rewards_drop_table)
+/* ... and what events give (rules.rewards' gifts): the other table host/game/rewards.c publishes (rewards.gift reads it
+   inline, in OneShotAddOrRemovePouchContent) */
+HOS_TABLE(rewards_gift, "rewards.gift", hos_rewards_gift_table)
+/* ... and what shops ask (rules.prices): a third table host/game/rewards.c publishes (rules.price and rules.priceOther
+   read it inline, after the shop offers' price reader) */
+HOS_TABLE(rules_prices, "rules.prices", hos_rules_prices_table)
+/* ... and what bottles are filled with (rules.bottles): rules.bottle reads it inline, in OneShotPushToEmptyBottle */
+HOS_TABLE(rules_bottles, "rules.bottles", hos_rules_bottles_table)
+
+/* The sites that change the game's outcome on a worker thread: their engine feature's callback alone (nx2/hooks.py
+   check_site; docs/dev/reference/hooks.md, who may change the outcome) */
 HOS_SITE_OUTCOME(opening_timeline, "opening.timeline")
 HOS_SITE_OUTCOME(opening_skipQuery, "opening.skipQuery")
 HOS_SITE_OUTCOME(save_request, "save.request")

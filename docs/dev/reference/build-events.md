@@ -1,6 +1,6 @@
 # longshot-build's events
 
-What `longshot-build` (the new builder, [rust/README.md](../../../rust/README.md#longshot-build)) tells a launcher.
+What `longshot-build` ([the builder](builder.md), [how to run it](build.md)) tells a launcher.
 With `--json`, stdout carries these events and nothing else: one JSON object a line (JSON Lines), UTF-8, each line
 written whole and flushed at once. stderr is free text for a person and carries nothing a launcher must read. Without
 `--json`, the same events are written as text (progress at most once a percent); that form is for people and may
@@ -52,9 +52,9 @@ Errors a player can act on, by where they come from:
 | Where | Codes |
 |---|---|
 | The command line, the tools | `bad_jobs`, `bad_language`, `bad_upscaler`, `bad_compile_shaders`, `tools_incomplete`, `stage_not_ready` |
-| The game files | `game_not_found`, `game_folder_incomplete`, `nup_missing`, `not_a_nup`, `nup_incomplete`, `nup_moved`, `not_a_module`, `unsupported_build`, `romfs_incomplete`, `dump_has_links`, `dump_unreadable`, and the game-files crate's others |
+| The game files | `game_not_found`, `game_folder_incomplete`, `no_game_files`, `nup_missing`, `not_a_nup`, `nup_incomplete`, `nup_unreadable`, `nup_locked`, `nup_drive_error`, `nup_unsafe_path`, `nup_path_not_unicode`, `no_such_title`, `nup_moved`, `not_a_module`, `unsupported_build`, `romfs_incomplete`, `dump_damaged`, `dump_has_links`, `dump_unreadable`, `exefs_patch_past_main` |
 | The folders | `work_folder_busy`, `game_folder_not_writable`, `game_folder_overlaps`, `game_folder_link`, `not_built_here` (`update` of a folder this builder did not build), `stage_failed`, `game_running`, `disk_full`, `drive_error` |
-| The lift and the compile | `image_missing`, `lift_missing`, `compile_failed`, `link_failed`, `renderer_link_failed`, `ffmpeg_missing`, `vulkan_headers_missing`, `dlss_sdk_missing` |
+| The lift and the compile | `image_missing`, `lift_missing`, `compiler_missing`, `cpu_unknown`, `compile_failed`, `link_failed`, `renderer_link_failed`, `ffmpeg_missing`, `vulkan_headers_missing`, `dlss_sdk_missing` |
 
 Warnings: `slow_disk`, `low_disk_space`, `asset_not_made` (the game shows its own text, prompts or shaders without it),
 `shaders_not_prepared` (the game prepares them at its first start), `old_romfs`, `romfs_copied`, `no_npdm`.

@@ -4,6 +4,7 @@
 resolver = "3"
 members = [
     "crates/a64",
+    "crates/build-assets",
     "crates/build-core",
     "crates/build-compile",
     "crates/build-driver",
@@ -32,6 +33,7 @@ rust-version = "1.99"
 
 [workspace.dependencies]
 a64 = { path = "crates/a64" }
+build-assets = { path = "crates/build-assets" }
 build-core = { path = "crates/build-core" }
 build-compile = { path = "crates/build-compile" }
 build-driver = { path = "crates/build-driver" }
@@ -59,6 +61,12 @@ ruzstd = "=0.8.3"
 lz4_flex = { version = "=0.14.0", default-features = false, features = ["std", "safe-decode", "checked-decode"] }
 sha2 = "=0.10.9"
 libc = "=0.2.191"
+# (build-assets: the button prompts' fonts and pictures, the pipeline lists' xz, the icon's JPEG, all pure Rust)
+ab_glyph_rasterizer = "=0.1.10"
+lzma-rs = "=0.3.0"
+png = "=0.18.1"
+ttf-parser = { version = "=0.25.1", default-features = false, features = ["std", "glyph-names"] }
+zune-jpeg = "=0.5.15"
 
 [workspace.lints.rust]
 # (deny, not forbid: build-core/src/sys.rs, the one place that calls Win32, allows it in its Windows module)

@@ -6,6 +6,7 @@ use std::sync::atomic::Ordering;
 
 use api::journal::Live;
 use api::mods::Enabled;
+use api::services::LogLevel;
 use api::settings::{Publish, SettingValue};
 use api::{Manifest, Mod, ModCx, ModError};
 use game_sites::{Handler, SiteFn, SiteId, chain};
@@ -103,6 +104,13 @@ fn setting_i64(cx: &mut ModCx<'_>, key: &str, otherwise: i64) -> i64 {
     cx.settings().get(key).map_or(otherwise, |v: SettingValue| i64::of_value(&v))
 }
 
+/// The lines the present, the sites and the toggle kept, written to the game's log under the mod's id.
+fn write_log(cx: &mut ModCx<'_>) {
+    for line in log::take() {
+        cx.api.log(LogLevel::Info, &line);
+    }
+}
+
 /// Publishes the rows' values to the presenting thread.
 fn publish_rows(cx: &mut ModCx<'_>) {
     let layout = setting_i64(cx, HUD_LAYOUT, 0);
@@ -138,21 +146,27 @@ impl Mod for Widescreen {
         Ok(())
     }
 
+    fn frame(&mut self, cx: &mut ModCx<'_>) {
+        write_log(cx);
+    }
+
     fn setting_changed(&mut self, cx: &mut ModCx<'_>, key: &str) {
         if key == RESET_HUD_PLACEMENT {
             // (Reset HUD placement: the three groups back at their places and sizes)
             for (k, v) in settings::reset_values() {
-                if let Err(e) = cx.settings().set(k, &v) {
-                    log::say(format!("wide ui: Reset HUD placement could not set {k}: {e}"));
+                let set = cx.settings().set(k, &v);
+                if let Err(e) = set {
+                    cx.api.log(LogLevel::Warn, &format!("wide ui: Reset HUD placement could not set {k}: {e}"));
                 }
             }
         }
         publish_rows(cx);
     }
 
-    fn stop(&mut self, _cx: &mut ModCx<'_>) {
+    fn stop(&mut self, cx: &mut ModCx<'_>) {
         // (the journal takes the handlers off and puts the panes back after this; the present stops planning now)
         RUNNING.store(false, Ordering::Release);
+        write_log(cx);
     }
 }
 

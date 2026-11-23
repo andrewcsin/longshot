@@ -1,8 +1,8 @@
 //! The mod's log lines, kept from any thread until they are written.
 //!
-//! A site handler runs on a game thread and has no API to log through, and a native mod's API has no log yet: the
-//! lines wait here, at most [`LOG_KEPT`] (the oldest dropped first, counted), for whoever writes the game's log to
-//! take them ([`take`]).
+//! A site handler (and the host's reads and present) runs on a thread with no API to log through: the lines wait here,
+//! at most [`LOG_KEPT`] (the oldest dropped first, counted), until the mod's frame takes them ([`take`]) and writes
+//! them through its API's log (`ModApi::log`, under the mod's id).
 
 use std::collections::VecDeque;
 use std::sync::Mutex;

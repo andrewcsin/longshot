@@ -154,8 +154,8 @@ pub struct LiftAsk {
     pub root: PathBuf,
     /// `main.npdm` (the boot constants).
     pub npdm: PathBuf,
-    /// The guest profile, when the tree ships one.
-    pub profile: Option<PathBuf>,
+    /// What the lift does with the guest profile.
+    pub profiling: lift::whole::Profiling,
     /// Workers.
     pub jobs: usize,
     /// The lifts' store.
@@ -190,6 +190,19 @@ pub trait Compile: Sync {
 /// The guest profile the tree ships, if it does (assets/profiles/; addresses and counts, no game code).
 pub const GUEST_PROFILE: &str = "assets/profiles/guest.profile";
 
+/// What the lift does with the guest profile `g` asks for: the tree's (when it ships one) or a file's counts used (its
+/// hottest functions, 95 % of the counted runs and at most 4,000, in hot units), or counters written in.
+pub fn profiling(root: &Path, g: &crate::GuestProfile) -> lift::whole::Profiling {
+    let used = |path: PathBuf| lift::whole::Profiling::Use { path, share: 0.95, max: 4000 };
+    match g {
+        crate::GuestProfile::Shipped => {
+            Some(root.join(GUEST_PROFILE)).filter(|f| f.is_file()).map_or(lift::whole::Profiling::Off, used)
+        }
+        crate::GuestProfile::File(f) => used(f.clone()),
+        crate::GuestProfile::Generate => lift::whole::Profiling::Generate,
+    }
+}
+
 /// The lift (`lift::whole::run`): the one place the driver calls it.
 pub fn lift(ask: &LiftAsk, r: &Reporter) -> Result<Lifted> {
     let mut o = lift::whole::LiftOptions::new(&ask.image, &ask.gen_dir);
@@ -201,9 +214,7 @@ pub fn lift(ask: &LiftAsk, r: &Reporter) -> Result<Lifted> {
     // (a developer's switch for an A/B, off until a game A/B proves it: direct calls pass guest registers in machine
     // registers, llvm::regs; the lift's key holds it)
     o.codegen.reg_calls = crate::env("LONGSHOT_LIFT_REG_CALLS").is_some_and(|v| v == "1");
-    if let Some(p) = &ask.profile {
-        o.profiling = lift::whole::Profiling::Use { path: p.clone(), share: 0.95, max: 4000 };
-    }
+    o.profiling = ask.profiling.clone();
     let out = lift::whole::run(&o, r)?;
     let reused = !matches!(out.how, lift::whole::How::Lifted);
     Ok(Lifted { units: (out.units.len(), out.units_lifted), key: out.key, reused, edited: out.edited })

@@ -42,6 +42,7 @@ in place: **keep the .nup where it was**, or the game stops with `nup_moved` and
 | `--no-prepare-shaders` | Leave the shader preparation to the game's first start |
 | `--user <folder>` | The user folder the game is started with: its `mods.json` says which mods' ExeFS patches go in |
 | `--log <file>` | A second copy of the log, beside the work folder's `build.log` |
+| `--guest-profile <file>\|generate` | (developers; `build` only) Lift with this [guest profile](#the-guest-profile) instead of the tree's, or `generate`: an instrumented build to record one. An `update` lifts with the tree's again |
 
 Exit status: 0 done, 1 stopped (the `error` event says why), 2 a command line it does not take (said on stderr with the
 usage).
@@ -208,21 +209,21 @@ addresses, hashes and counts, nothing of the game's code, so it is committed.
 
 ### Record the guest profile
 
-1. Build a game folder as usual: `longshot-build build --game <file.nup> --out <folder> --work <work>`.
-2. Lift it instrumented and compile it: `longshot-lift lift --work <work> --repo . --exefs <work>/exefs
-   --profile-generate`, then `longshot-build compile --work <work>`.
-3. Put `<work>/build/longshot` (`longshot.exe`) over the folder's game, and play the scenes the profile should cover
-   with `HOS_GUEST_PROFILE=<raw>` set: `host/guest_profile.c` writes the counts every 10 s and at exit. Create
+1. Build an instrumented game folder: `longshot-build build --game <file.nup> --out <folder> --work <work>
+   --guest-profile generate` (its own folder and work folder: every unit counts its blocks and branches, and
+   `<work>/gen/profile_map.txt` says what each counter counts).
+2. Play the scenes the profile should cover with that folder's game and `HOS_GUEST_PROFILE=<raw>` set: `host/guest_profile.c` writes the counts every 10 s and at exit. Create
    `<raw>.reset` to clear the counters (after the loading), `<raw>.dump` to write them now.
-4. Make the profile, adding to the committed one: `longshot-lift profile --map <work>/gen/profile_map.txt --raw <raw>
+3. Make the profile, adding to the committed one: `longshot-lift profile --map <work>/gen/profile_map.txt --raw <raw>
    --into assets/profiles/guest.profile --out assets/profiles/guest.profile`. Several `--raw` files add up.
-5. Build again: the profile is in the lift's key, so the next build lifts and compiles the game with it.
+4. Build again: the profile is in the lift's key, so the next build lifts and compiles the game with it.
 
 A profile changes the game's code layout and levels: measure it like any perf change (the
 [measure skill](../../../.claude/skills/measure/SKILL.md)), on this PC and another GPU.
 
-No guest profile is committed yet, so every function is built at the lifted units' level. These steps are written
-from the code and have not been run end to end.
+`--guest-profile <file>` builds with a profile not committed yet, to measure it first. No guest profile is committed
+yet, so every function is built at the lifted units' level. These steps were run on the game for the six scenes of the
+old hot list (`dev.py ab`'s hyrule-field, hyrule-field-adult, market, kakariko, deku-tree, fire-temple).
 
 ## Build times
 

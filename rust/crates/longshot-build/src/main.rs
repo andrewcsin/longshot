@@ -23,7 +23,7 @@
 use build_core::report::{Event, Format, Reporter};
 use build_core::{Error, Result};
 use build_driver::layout::{self, Stores, Work};
-use build_driver::{BuildOptions, CompileShaders, GameSource, Places, Stages, Upscaler, build, env};
+use build_driver::{BuildOptions, CompileShaders, GameSource, GuestProfile, Places, Stages, Upscaler, build, env};
 use std::path::{Path, PathBuf};
 use std::process::ExitCode;
 
@@ -32,6 +32,7 @@ const USAGE: &str =
                             [--root <tools>] [--jobs N] [--json] [--language <code>] [--upscaler dlss,fsr4,xess|none]
                             [--compile-shaders most|all] [--no-prepare-shaders] [--user <folder>] [--log <file>]
                             [--accept-licenses nvidia,amd,intel]
+                            [--guest-profile <file> | generate]
        longshot-build update <folder> [--work <dir>] [--store <dir>] [--root <tools>] [--jobs N] [--json]
                             [--upscaler ..] [--compile-shaders most|all] [--no-prepare-shaders] [--log <file>]
                             [--accept-licenses ..]
@@ -72,6 +73,7 @@ struct Args {
     dry_run: bool,
     /// `compile --third-party-objects <dir>`: the release's third-party set, written there.
     third_party_objects: Option<PathBuf>,
+    guest_profile: Option<GuestProfile>,
 }
 
 /// A command line it does not take: said on stderr with the usage, exit status 2.
@@ -112,6 +114,7 @@ fn parse(args: &[String]) -> std::result::Result<Args, Usage> {
                 })
             }
             "--third-party-objects" if a.command == "compile" => a.third_party_objects = Some(value()?.into()),
+            "--guest-profile" if a.command == "build" => a.guest_profile = Some(GuestProfile::parse(&value()?)),
             other
                 if !other.starts_with("--")
                     && matches!(a.command.as_str(), "update" | "share")
@@ -210,6 +213,7 @@ fn build_options(a: &Args) -> Result<BuildOptions> {
     (o.work, o.store, o.root, o.jobs, o.log) = (a.work.clone(), a.store.clone(), a.root.clone(), a.jobs, a.log.clone());
     o.compile_shaders = a.compile_shaders;
     o.prepare_shaders = !a.no_prepare;
+    o.guest_profile = a.guest_profile.clone().unwrap_or_default();
     Ok(o)
 }
 
@@ -390,5 +394,9 @@ mod tests {
             Some(PathBuf::from("t"))
         );
         assert!(args("build --game g --out o --jobs -1").is_err());
+        let g = |s: &str| args(s).ok().unwrap().guest_profile;
+        assert_eq!(g("build --game g --out o --guest-profile generate"), Some(GuestProfile::Generate));
+        assert_eq!(g("build --game g --out o --guest-profile p.txt"), Some(GuestProfile::File("p.txt".into())));
+        assert!(args("update /games/L --guest-profile generate").is_err(), "a build's alone");
     }
 }

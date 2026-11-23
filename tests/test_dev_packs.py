@@ -669,6 +669,62 @@ def test_busy_folders_above_hidden(d):
     check("a folder inside is still made", (base / "new").is_dir())
 
 
+def test_env_upscalers():
+    """(the Test Farm's upscaler builds, main's #2402) with no --upscaler, a base builds with the upscalers the environment
+    names: DLSS by LONGSHOT_NGX_SDK, FSR 4 by LONGSHOT_FSR, XeSS by LONGSHOT_XESS_SDK; a vendor's runtime fetched under its
+    license (LONGSHOT_FFX_SDK, LONGSHOT_XESS_SDK) is that license accepted, for longshot-builder to fetch its own"""
+    e = packs.env_upscalers
+    check("nothing asked: none", e({}) == ([], []))
+    check("LONGSHOT_FSR=0 is off", e({"LONGSHOT_FSR": "0"}) == ([], []))
+    check("FSR 4", e({"LONGSHOT_FSR": "1"}) == (["fsr4"], []))
+    check("FSR 4 with AMD's fetched runtime", e({"LONGSHOT_FSR": "1", "LONGSHOT_FFX_SDK": "/sdk/ffx"}) == (["fsr4"], ["amd"]))
+    check("AMD's runtime without FSR 4: nothing", e({"LONGSHOT_FFX_SDK": "/sdk/ffx"}) == ([], []))
+    check("Intel's XeSS library", e({"LONGSHOT_XESS_SDK": "/sdk/xess"}) == (["xess"], ["intel"]))
+    check("DLSS by the developer's own SDK, no license", e({"LONGSHOT_NGX_SDK": "/sdk/ngx"}) == (["dlss"], []))
+    ups, lic = e({"LONGSHOT_NGX_SDK": "n", "LONGSHOT_FSR": "1", "LONGSHOT_FFX_SDK": "f", "LONGSHOT_XESS_SDK": "x"})
+    check("each a longshot-builder upscaler (%s)" % ups, set(ups) <= set(packs.UPSCALERS) and len(ups) == 3)
+    main_rs = (ROOT / "builder" / "crates" / "longshot-builder" / "src" / "main.rs").read_text(encoding="utf-8")
+    check("--upscaler and --accept-licenses are longshot-builder's", "dlss,fsr4,xess" in main_rs and "nvidia,amd,intel" in main_rs)
+    check("each license a vendor it takes", set(lic) <= {"nvidia", "amd", "intel"})
+    # (a base: the environment's when --upscaler names none, its licenses passed to every build of it; --upscaler wins)
+    for given, env, want, want_lic in (("", {"LONGSHOT_FSR": "1", "LONGSHOT_XESS_SDK": "x"}, ["fsr4", "xess"], ["intel"]),
+                                       ("dlss", {"LONGSHOT_FSR": "1"}, ["dlss"], [])):
+        argv = []
+
+        def fake_build(program, tree, b, work, game):
+            argv.append(b)
+            for m in packs.MODULES:
+                write(Path(game) / m[0], b"built")
+        saved = (packs.longshot_builder, packs.changed_files, packs.head, packs.builder, dict(os.environ))
+        packs.longshot_builder, packs.changed_files, packs.head = fake_build, (lambda tree, commit: set()), (lambda tree, *a: "c" * 40)
+        packs.builder = lambda tree, keep: "longshot-builder"
+        for k in ("LONGSHOT_NGX_SDK", "LONGSHOT_FSR", "LONGSHOT_FFX_SDK", "LONGSHOT_XESS_SDK"):
+            os.environ.pop(k, None)
+        os.environ.update(env, LONGSHOT_NO_PREPARE="1")
+        try:
+            with tempfile.TemporaryDirectory(prefix="dev-packs-ups-") as t:
+                packs_main(["base", str(Path(t) / "b"), "--game", "g.nup", "--tree", str(ROOT)] +
+                           (["--upscaler", given] if given else []))
+        finally:
+            packs.longshot_builder, packs.changed_files, packs.head, packs.builder = saved[:4]
+            os.environ.clear()
+            os.environ.update(saved[4])
+        b = argv[0]
+        check("--upscaler %r with %s: %s, licenses %s" % (given, env, b.get("upscalers"), b.get("licenses")),
+              b.get("upscalers") == want and b.get("licenses") == want_lic)
+    # (the command longshot-builder is given)
+    seen = []
+    saved = packs.run, packs.store
+    packs.run, packs.store = (lambda cmd, cwd, env=None, events=False: seen.append(cmd)), (lambda: "store")
+    try:
+        packs.longshot_builder("lb", ".", {"game_source": "g.nup", "upscalers": ["fsr4"], "licenses": ["amd"]}, "w", "o")
+    finally:
+        packs.run, packs.store = saved
+    cmd = seen[0]
+    check("the build is given the base's upscalers and licenses (%s)" % cmd,
+          cmd[cmd.index("--upscaler") + 1] == "fsr4" and cmd[cmd.index("--accept-licenses") + 1] == "amd")
+
+
 def test_json(d):
     """`dev.py packs --json` (or LONGSHOT_BUILD_JSON=1): longshot-builder is run with --json and its event lines reach stdout
     as it wrote them, this script's own lines going to stderr; without it, the text output is as it was"""
@@ -710,6 +766,7 @@ def argparse_namespace(**kw):
 
 
 def main():
+    test_env_upscalers()
     test_route()
     test_built_covers_what_rust_reads()
     test_stamped_objects_match_build()

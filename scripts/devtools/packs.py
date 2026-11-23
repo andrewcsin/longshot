@@ -7,9 +7,10 @@ shared bases through the queue; the Test Farm runs them on its own.
     dev.py packs base DIR --game G [--tree T] [--seed GAME] [--upscaler LIST]
         Build the checkout T (default this one; a commit: no uncommitted or untracked sources) into DIR/game with
         longshot-builder, its work folder DIR/work. G is the game: a .nup (read in place: the game folder holds its romfs's
-        index) or a dump folder with romfs/ and exefs/. --upscaler: longshot-builder's (dlss, fsr4), which every pack of the
-        base is built with too. --seed copies the caches of an earlier game folder first, as a player's update keeps them:
-        they are stamped by the shader translator, so the preparation redoes only what changed.
+        index) or a dump folder with romfs/ and exefs/. --upscaler: longshot-builder's (dlss, fsr4, xess; with none given,
+        the ones the environment names, as the Test Farm sets them: env_upscalers), which every pack of the base is built
+        with too. --seed copies the caches of an earlier game folder first, as a player's update keeps them: they are
+        stamped by the shader translator, so the preparation redoes only what changed.
     dev.py packs pack DIR NAME [--tree T]
         Build a change (a checkout whose history holds the base's commit; committed, uncommitted and untracked files all
         count) into DIR/packs/NAME: a change no build reads (docs, checks, developer tools: built_paths) builds nothing;
@@ -114,7 +115,7 @@ WRITTEN_IN_PLAY = ("longshot_options.ini", "longshot_log.txt", "longshot_log.1.t
 # (longshot-builder's own notes in a game folder: what it copied there, and what `update` builds the folder again from.
 # Never a pack's change: another folder's notes name another folder's files)
 BUILDER_NOTES = (".longshot_installed.json", "longshot_builder.json")
-UPSCALERS = ("dlss", "fsr4")
+UPSCALERS = ("dlss", "fsr4", "xess")
 
 
 def translator_changed(changed):
@@ -390,11 +391,34 @@ def prepare(game, program, required=True):
     return why
 
 
+def env_upscalers(environ):
+    """The upscalers a base is built with when --upscaler names none, from the environment (the Test Farm builds with them
+    when a tester accepted the vendor's license), and the licenses that acceptance stands for:
+    - LONGSHOT_NGX_SDK: NVIDIA DLSS (dlss), with the developer's own SDK, which needs no license here;
+    - LONGSHOT_FSR=1: AMD FSR 4 (fsr4); with LONGSHOT_FFX_SDK (AMD's runtime fetched under its license by scripts/fetch.py),
+      AMD's license accepted, so longshot-builder puts the runtime in the game folder;
+    - LONGSHOT_XESS_SDK: Intel's XeSS library (xess), Intel's license accepted the same way.
+    Returns (upscalers, licenses), longshot-builder's names"""
+    upscalers, licenses = [], []
+    if environ.get("LONGSHOT_NGX_SDK"):
+        upscalers.append("dlss")
+    if environ.get("LONGSHOT_FSR", "0") not in ("", "0"):
+        upscalers.append("fsr4")
+        if environ.get("LONGSHOT_FFX_SDK"):
+            licenses.append("amd")
+    if environ.get("LONGSHOT_XESS_SDK"):
+        upscalers.append("xess")
+        licenses.append("intel")
+    return upscalers, licenses
+
+
 def longshot_builder(program, tree, b, work, game):
     """longshot-builder's build of tree into game, in work, with the base's game and upscalers, the shaders left to prepare"""
     upscalers = b.get("upscalers") or []
+    licenses = b.get("licenses") or []
     run([program, "build", "--game", b["game_source"], "--out", game, "--work", work, "--store", store(), "--root", tree,
          "--language", b.get("language", "en-US"), "--upscaler", ",".join(upscalers) or "none", "--no-prepare-shaders"]
+        + (["--accept-licenses", ",".join(licenses)] if licenses else [])
         + (["--json"] if JSON else []), tree, events=True)
 
 
@@ -469,6 +493,10 @@ def cmd_base(a):
     dirty = [p for p in changed_files(tree, head(tree)) if route([p])]
     if dirty:
         sys.exit("%s has uncommitted or untracked sources (%s): a base is a commit" % (tree, ", ".join(sorted(dirty)[:5])))
+    licenses = []
+    if not (a.upscaler or "").strip():   # (none named: the environment's, the Test Farm's way)
+        upscalers, licenses = env_upscalers(os.environ)
+        a.upscaler = ",".join(upscalers)
     upscalers = sorted({{"fsr": "fsr4"}.get(u, u) for u in (a.upscaler or "").lower().replace(" ", "").split(",")}
                        - {"", "none"})
     bad = [u for u in upscalers if u not in UPSCALERS]
@@ -482,6 +510,7 @@ def cmd_base(a):
                 os.makedirs(dst_cache, exist_ok=True)
                 shutil.copy2(os.path.join(src_cache, c), os.path.join(dst_cache, c))
     b = {"commit": head(tree), "work": work, "game": game, "game_source": os.path.abspath(a.game), "upscalers": upscalers,
+         "licenses": licenses,
          "seeded_from": a.seed}
     t = time.time()
     program = builder(tree, os.path.join(d, "longshot-builder" + (".exe" if os.name == "nt" else "")))
@@ -836,7 +865,8 @@ def add_commands(sub):
     s.add_argument("--game", required=True, help="the game: a .nup, or a dump folder with romfs/ and exefs/")
     s.add_argument("--tree", default=ROOT)
     s.add_argument("--seed", help="an earlier game folder whose caches the base starts from")
-    s.add_argument("--upscaler", default="", help="longshot-builder's --upscaler for the base and its packs (dlss,fsr4)")
+    s.add_argument("--upscaler", default="", help="longshot-builder's --upscaler for the base and its packs (dlss,fsr4,xess); "
+                   "default: the environment's (LONGSHOT_NGX_SDK, LONGSHOT_FSR, LONGSHOT_XESS_SDK)")
     s = ps.add_parser("pack", help="a change built into a pack over the base")
     s.add_argument("dir")
     s.add_argument("name")

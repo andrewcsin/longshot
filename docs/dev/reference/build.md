@@ -109,6 +109,7 @@ empty, `0`, `false`, `off` or `no` is off.
 |---|---|
 | `LONGSHOT_IR_LEVEL=<level>` | The lifted units' level (`O1`) |
 | `RX_HOT_OPT=<level>` | The guest profile's hot units' level (`O2`; `O1` for a fast build, never measured) |
+| `RX_COLD_OPT=<level>` | The level of the units of the functions the guest profile saw never run (`O0`; `O1` builds them as the rest) |
 | `RX_A64_RT_O2=0` | The lift's runtime (`gen/rt`) at the lifted units' level instead of `-O2` |
 | `RX_MARCH=<level>` | The game's CPU level. Default: this PC's CPU (`-march=native`); `cpu_unknown` when clang cannot say what that is |
 | `RX_VK_PGO=gen\|<file>` | The renderer counts branches for a profile, or builds with this one. Default: `assets/profiles/longshot_vk.profdata.xz` ([recording one](../developing.md#record-the-renderers-play-profile)) |

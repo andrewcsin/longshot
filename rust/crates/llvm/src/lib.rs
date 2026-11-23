@@ -132,7 +132,8 @@ pub struct Runs<'p> {
     pub hash: u64,
     /// Its counts, when a profile has them for this code.
     pub counts: Option<&'p profile::Function>,
-    /// Whether the profile says it never ran (it is then `cold`: laid out apart from the code that runs; not built small, as a profile of some scenes does not see everything that runs).
+    /// Whether the profile says it never ran (it is then `cold`: laid out apart from the code that runs; the lift puts
+    /// it in a cold unit, which the compile builds at its own level).
     pub cold: bool,
 }
 

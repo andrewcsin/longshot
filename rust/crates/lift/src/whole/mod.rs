@@ -426,7 +426,8 @@ impl Session {
             build_core::key::sha1_hex(text.as_bytes())
         };
         let list: Vec<(u64, u64)> = s.plan.functions.iter().map(|(&e, f)| (e, f.len() as u64)).collect();
-        let planned = units::plan(&list, &hot, o.sizing, &base, &key_of);
+        let cold: BTreeSet<u64> = list.iter().map(|&(e, _)| e).filter(|&e| s.runs(e).cold).collect();
+        let planned = units::plan(&list, &hot, &cold, o.sizing, &base, &key_of);
         s.planned = planned;
         Ok(s)
     }

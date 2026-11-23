@@ -19,6 +19,18 @@ script.workspace = true
 serde_json.workspace = true
 thiserror.workspace = true
 # (the native system mods: each sysmod_<name> crate goes here as it joins NATIVE_MODS, src/lib.rs)
+sysmod-area-names.workspace = true
+sysmod-cheats.workspace = true
+sysmod-colour-vision.workspace = true
+sysmod-crt.workspace = true
+sysmod-damage.workspace = true
+sysmod-fov.workspace = true
+sysmod-game-settings.workspace = true
+sysmod-heart-containers.workspace = true
+sysmod-shadows.workspace = true
+sysmod-skip-title.workspace = true
+sysmod-text.workspace = true
+sysmod-voice-language.workspace = true
 
 [dev-dependencies]
 host-sys = { workspace = true, features = ["fake"] }

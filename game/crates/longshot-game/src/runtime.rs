@@ -216,7 +216,7 @@ fn make(main: &MainThread, start: Start) -> Option<Runtime> {
             setting_switch: Box::new(|_, _| None),
         })) as Box<dyn api::bindings::ApiServices>
     });
-    let scripts = QuickJsHost::new(&[], Box::new(script::NoHooks), worker_services);
+    let scripts = QuickJsHost::new(script::NATIVES, Box::new(script::ServiceHooks), worker_services);
     let mut rt = Runtime { services, loader, scripts, control: crate::control_mods::Jobs::default(), last_ns: 0 };
     rt.loader.start(main, &mut rt.services);
     host_sys::log::info(&format!(

@@ -47,7 +47,7 @@ def main():
         link_flags = ["-pthread"]
         if os.name == "nt" and "mingw" in args.cxx.lower():
             link_flags += ["-static"]
-        libraries = ["-ldl"] if os.name != "nt" else []
+        libraries = ["-ldl"] if os.name != "nt" else ["-lshell32"]
         subprocess.run(
             [args.cxx, "-std=c++20", "-O2", "-Wall", "-Wextra", "-Werror", "-Wno-missing-field-initializers",
              "-I", str(args.headers), "-I", str(ROOT / "gpu/vk"), "-I", str(ROOT / "tests"),

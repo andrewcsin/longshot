@@ -31,6 +31,7 @@
 #ifdef _WIN32
 #define WIN32_LEAN_AND_MEAN
 #include <windows.h>
+#include <shellapi.h>
 #else
 #include <dlfcn.h>
 #endif
@@ -91,10 +92,19 @@ struct Vector {
     uint64_t sum[2];
 };
 
+#ifdef _WIN32
+std::vector<Vector> load_vectors(const wchar_t* path) {
+    FILE* f = _wfopen(path, L"rb");
+#else
 std::vector<Vector> load_vectors(const char* path) {
     FILE* f = std::fopen(path, "rb");
+#endif
     if (!f) {
+#ifdef _WIN32
+        std::perror("opening vector file");
+#else
         std::perror(path);
+#endif
         std::exit(2);
     }
     std::vector<uint8_t> v;
@@ -1002,7 +1012,7 @@ int run_gpu(const std::vector<Vector>& vectors, const char* device, bool print_t
 }  // namespace
 
 int main(int argc, char** argv) {
-    const char* vectors_path = nullptr;
+    int vectors_arg = 0;
     const char* device = nullptr;
     bool gpu = false, table = false;
     for (int i = 1; i < argc; ++i) {
@@ -1010,16 +1020,28 @@ int main(int argc, char** argv) {
         else if (!std::strcmp(argv[i], "--device") && i + 1 < argc) gpu = true, device = argv[++i];
         else if (!std::strcmp(argv[i], "--cpu-only")) gpu = false;
         else if (!std::strcmp(argv[i], "--table")) table = true;
-        else if (!vectors_path) vectors_path = argv[i];
+        else if (!vectors_arg) vectors_arg = i;
         else {
             std::fprintf(stderr, "usage: %s vectors.vec [--cpu-only | --gpu [--device NAME_SUBSTRING]] [--table]\n", argv[0]);
             return 2;
         }
     }
-    if (!vectors_path) {
+    if (!vectors_arg) {
         std::fprintf(stderr, "usage: %s vectors.vec [--cpu-only | --gpu [--device NAME_SUBSTRING]] [--table]\n", argv[0]);
         return 2;
     }
-    const std::vector<Vector> vectors = load_vectors(vectors_path);
+#ifdef _WIN32
+    int wide_argc = 0;
+    wchar_t** wide_argv = CommandLineToArgvW(GetCommandLineW(), &wide_argc);
+    if (!wide_argv || wide_argc != argc) {
+        std::fprintf(stderr, "FAIL: could not read Windows command line arguments\n");
+        if (wide_argv) LocalFree(wide_argv);
+        return 2;
+    }
+    const std::vector<Vector> vectors = load_vectors(wide_argv[vectors_arg]);
+    LocalFree(wide_argv);
+#else
+    const std::vector<Vector> vectors = load_vectors(argv[vectors_arg]);
+#endif
     return gpu ? run_gpu(vectors, device, table) : run_cpu_only(vectors);
 }

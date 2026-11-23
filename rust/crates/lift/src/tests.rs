@@ -93,7 +93,7 @@ fn an_uncovered_instruction_stops_the_guest_there() {
 
 // ---- the edits: each form on synthetic functions, verified, through the passes, and compiled by clang where found ----
 
-use sites::{Arg, ArgType, Hook, Placed, Placement, Point, RegClass, Rule, Shape, Thread};
+use sites::{Arg, ArgType, Hook, Placed, Placement, Point, RegClass, Rule};
 
 const BLR_X8: u32 = 0xd63f_0100; // blr x8
 
@@ -106,11 +106,7 @@ fn site(name: &str, entry: u64, point: Point, hook: Hook, args: Vec<Arg>) -> Pla
         point,
         hook,
         args,
-        shape: Shape::Event,
-        thread: Thread::Serial,
         holders: if point.pc().is_some() { vec![entry] } else { Vec::new() },
-        in_loop: false,
-        how: "signature".into(),
     }
 }
 

@@ -1,7 +1,7 @@
 //! The edits' planning on synthetic images and placements (nothing of the game's).
 
 use super::*;
-use sites::{Hook, Placed, Placement, Point, Shape, Thread};
+use sites::{Hook, Placed, Placement, Point};
 
 const BASE: u64 = 0x8000_0000;
 const ADD_X0_1: u32 = 0x9100_0400;
@@ -40,11 +40,7 @@ fn site(name: &str, entry: u64, point: Point) -> Placed {
         point,
         hook: Hook::Callback,
         args: Vec::new(),
-        shape: Shape::Event,
-        thread: Thread::Serial,
         holders: if point.pc().is_some() { vec![entry] } else { Vec::new() },
-        in_loop: false,
-        how: "signature".into(),
     }
 }
 
@@ -119,6 +115,18 @@ fn two_replacements_of_one_instruction_stop_the_plan() {
 }
 
 #[test]
+fn an_edit_on_a_plt_stub_stops_the_plan() {
+    // (a stub is lifted as its jump: a site's code there would never run)
+    let img = image(&[ADD_X0_1, RET], "");
+    let mut p = plan(&[(BASE, 2)]);
+    p.plt.insert(BASE, plan::Plt { target: BASE + 0x100, slot: BASE + 0x200 });
+    let placement =
+        Placement { sites: vec![site("t.stub", BASE, Point::Entry { can_return: false })], ..Placement::default() };
+    let err = plan_edits(&Inputs { image: &img, plan: &p, placement: Some(&placement), entry_hooks: &[] }).err();
+    assert!(matches!(&err, Some(EditError::Clash { why, .. }) if why.contains("PLT stub")), "{err:?}");
+}
+
+#[test]
 fn return_sites_share_one_wrapper_in_order() {
     let img = image(&[ADD_X0_1, RET], "");
     let p = plan(&[(BASE, 2)]);
@@ -143,4 +151,39 @@ fn the_patches_are_for_their_build_alone() {
     let placement = Placement::default();
     let err = plan_edits(&Inputs { image: &img, plan: &p, placement: Some(&placement), entry_hooks: &[] }).err();
     assert!(matches!(err, Some(EditError::Patch { .. })), "{err:?}");
+}
+
+#[test]
+fn every_patch_shape_is_what_the_decoder_prints_for_its_instruction() {
+    // (Shape::Asm compares the decoder's text: each shape's instruction, assembled here, must print as it does, so a
+    // change to the printer fails here rather than finding no patch in the game)
+    let words: &[(&str, u32)] = &[
+        ("mov x8, #2560", 0xd281_4008),
+        ("movk x8, #1440, lsl #32", 0xf2c0_b408),
+        ("stur x8, [x21, #20]", 0xf801_42a8),
+        ("add x21, x0, #724", 0x910b_5015),
+        ("orr x20, xzr, x1", 0xaa01_03f4),
+        ("ldp w24, w25, [x0, #0]", 0x2940_6418),
+        ("ldrb w8, [x19, #1565]", 0x3958_7668),
+        ("blr x8", 0xd63f_0100),
+        ("mov w8, #1156579328", 0x52a8_9e08),
+        ("str w8, [x19, #3668]", 0xb90e_5668),
+        ("mov w8, #1149698048", 0x52a8_90e8),
+    ];
+    let shapes: Vec<&str> = patches::patches()
+        .iter()
+        .filter_map(|p| p.find.as_ref())
+        .flat_map(|f| f.shapes.iter())
+        .filter_map(|s| match s {
+            patches::Shape::Asm(t) => Some(*t),
+            patches::Shape::Bl(_) => None,
+        })
+        .collect();
+    assert!(!shapes.is_empty());
+    for s in shapes {
+        let &(_, w) = words.iter().find(|(t, _)| *t == s).unwrap_or_else(|| panic!("no word here for the shape {s:?}"));
+        let printed = a64::decode(w).expect("an instruction").to_string();
+        assert_eq!(printed, s, "the decoder prints {w:#010x} as {printed:?}");
+        assert!(patches::matches(patches::Shape::Asm(s), w, 0, &|t| t), "{s}");
+    }
 }

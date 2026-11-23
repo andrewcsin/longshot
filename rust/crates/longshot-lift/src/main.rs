@@ -1,6 +1,6 @@
 //! `longshot-lift`: the lifter's command (rust/README.md).
 //!
-//! - `discover`: the image's functions, compared with the old lifter's plan (discover.rs);
+//! - `discover`: the image's functions, their counts and the time they take (discover.rs);
 //! - `sites`: the build's hook sites, read, resolved and placed over the image's own discovery (sites_cmd.rs);
 //! - `lift`: the whole lift, from the image to gen/ (lift_cmd.rs, the `lift` crate's `whole`);
 //! - `profile`: a run's counts as a guest profile (profile_cmd.rs);
@@ -15,7 +15,7 @@ mod profile_cmd;
 mod sites_cmd;
 mod words;
 
-const USAGE: &str = "usage: longshot-lift discover --image <dir> [--plan <file>] [--check] [--plan-inputs]
+const USAGE: &str = "usage: longshot-lift discover --image <dir>
        longshot-lift sites --image <dir> --tables <host/game>
        longshot-lift lift (--work <dir> | --image <dir> --gen <dir>) [--repo <dir> | --host <dir> --tables <dir>]
                           [--exefs <dir> | --npdm <file>] [--entries <file>] [--devirt <file>]
@@ -23,7 +23,7 @@ const USAGE: &str = "usage: longshot-lift discover --image <dir> [--plan <file>]
                           [--no-polls] [--no-mark-bitmap] [--sync-all-at-calls] [--reg-calls] [--mark-each] [--no-simplify]
                           [--split-over N] [--split-piece N] [--unit-cost N] [--hot-unit-cost N] [--cold-unit-cost N]
                           [--jobs N] [--store <dir>] [--force]
-                          [--json] [--check-plan <lift_plan.txt>]
+                          [--json]
        longshot-lift profile --map <profile_map.txt> --raw <counts> ... [--into <profile>] --out <profile>
        longshot-lift words --in <file> --pc <hex> --out <file.ll> --list <file>
        longshot-lift decode <hex word> ...

@@ -145,6 +145,7 @@ FROZEN = {   # (a key: the value its row saves, as players' files hold them)
     "mute_in_background": "&opts.mute_background",
     "nfc_tag": "&nfc_choice",
     "nvidia_reflex": "&opts.reflex",
+    "intel_xell": "&opts.xell",
     "output_device": "&output_pick",
     "output_res": "&opts.output_res",
     "pause_in_background": "&opts.pause_background",   # (2026-11-28)

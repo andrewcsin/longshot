@@ -14,8 +14,14 @@ python -I -B tests/test_plus_binding.py [--cc gcc]
 """
 import argparse
 import subprocess
+import sys
 import tempfile
 from pathlib import Path
+
+sys.path.insert(0, str(Path(__file__).resolve().parent))   # (python -I leaves the check's own folder off the path)
+from compiler_command import compiler_command, parse_compiler  # noqa: E402
+
+RUN_ALL_ARGS = ["--cc", "{cc}"]
 
 ROOT = Path(__file__).resolve().parents[1]
 
@@ -130,8 +136,11 @@ CHOSEN = "options_version=6\npad_a=1\npad_b=0\npad_plus=6\nkey_plus=13,9\n"
 
 def main():
     p = argparse.ArgumentParser(description=__doc__)
-    p.add_argument("--cc", default="gcc")
+    p.add_argument("--cc")
     a = p.parse_args()
+    cc = parse_compiler(a.cc) if a.cc else compiler_command("CC", "gcc", "clang")
+    if not cc or not cc[0]:
+        raise SystemExit("missing C compiler (set CC or install gcc or clang)")
     hid = (ROOT / "host" / "nn_hid.c").read_text(encoding="utf-8")
     code = [block(hid, "static int kmap_down("),
             between(hid, "static const char *const bind_names[HOS_KEY_N]", "void hos_bind(int set, int button, int slot, int code) {"),
@@ -143,7 +152,7 @@ def main():
         c = tmp / "fixture.c"
         exe = tmp / "fixture"
         c.write_text(source, encoding="utf-8")
-        build = subprocess.run([a.cc, "-std=gnu11", "-Wall", "-Wno-unused-function", "-I", str(ROOT / "gpu" / "vk"),
+        build = subprocess.run(cc + ["-std=gnu11", "-Wall", "-Wno-unused-function", "-I", str(ROOT / "gpu" / "vk"),
                                 "-I", str(ROOT / "gpu"), str(c), "-o", str(exe)], text=True, capture_output=True)
         if build.returncode:
             raise SystemExit("the fixture does not compile:\n" + build.stderr)

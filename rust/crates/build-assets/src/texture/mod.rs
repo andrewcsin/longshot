@@ -47,22 +47,40 @@ impl Texture {
         (self.blocks().0 * self.block_bytes()).div_ceil(64)
     }
 
+    /// Whether its every block is within a file of `len` bytes: its last block is its furthest (the GOBs' stripe,
+    /// then column, then the place in a GOB each grow with x and y).
+    pub fn within(&self, len: usize) -> bool {
+        let (bw, bh) = self.blocks();
+        bw > 0
+            && bh > 0
+            && bw <= MOST_SIDE
+            && bh <= MOST_SIDE
+            && self
+                .data
+                .checked_add(gob_offset((bw - 1) * self.block_bytes(), bh - 1, self.gobs, self.pitch()))
+                .and_then(|at| at.checked_add(self.block_bytes()))
+                .is_some_and(|end| end <= len)
+    }
+
     /// Where block (x, y) is in the file.
     pub fn block_at(&self, x: usize, y: usize) -> usize {
         self.data + gob_offset(x * self.block_bytes(), y, self.gobs, self.pitch())
     }
 }
 
+/// The widest and highest texture this reads.
+pub const MOST_SIDE: usize = 4096;
+
 fn u16_at(b: &[u8], at: usize) -> Option<usize> {
-    Some(usize::from(u16::from_le_bytes(b.get(at..at + 2)?.try_into().ok()?)))
+    Some(usize::from(u16::from_le_bytes(b.get(at..at.checked_add(2)?)?.try_into().ok()?)))
 }
 
 fn u32_at(b: &[u8], at: usize) -> Option<u32> {
-    Some(u32::from_le_bytes(b.get(at..at + 4)?.try_into().ok()?))
+    Some(u32::from_le_bytes(b.get(at..at.checked_add(4)?)?.try_into().ok()?))
 }
 
 fn u64_at(b: &[u8], at: usize) -> Option<usize> {
-    Some(u64::from_le_bytes(b.get(at..at + 8)?.try_into().ok()?) as usize)
+    Some(u64::from_le_bytes(b.get(at..at.checked_add(8)?)?.try_into().ok()?) as usize)
 }
 
 /// The textures of a Switch 2 BNTX (platform "Ounc"), by name.
@@ -70,18 +88,26 @@ pub fn bntx_textures(b: &[u8]) -> Result<Vec<(String, Texture)>> {
     let bad = || Error::format("Common.bntx", "not a texture archive this reads");
     let count = u32_at(b, 0x24).ok_or_else(bad)? as usize;
     let info = u64_at(b, 0x28).ok_or_else(bad)?;
+    let at = |base: usize, off: usize| base.checked_add(off).ok_or_else(bad);
     let mut out = Vec::with_capacity(count.min(1 << 16));
     for i in 0..count {
-        let p = u64_at(b, info + 8 * i).ok_or_else(bad)?;
-        let no = u64_at(b, p + 0x60).ok_or_else(bad)?;
+        let p = u64_at(b, at(info, 8usize.checked_mul(i).ok_or_else(bad)?)?).ok_or_else(bad)?;
+        let no = u64_at(b, at(p, 0x60)?).ok_or_else(bad)?;
         let nl = u16_at(b, no).ok_or_else(bad)?;
-        let name = String::from_utf8_lossy(b.get(no + 2..no + 2 + nl).ok_or_else(bad)?).into_owned();
-        let format = u32_at(b, p + 0x1C).ok_or_else(bad)?;
-        let (w, h) = (u32_at(b, p + 0x24).ok_or_else(bad)? as usize, u32_at(b, p + 0x28).ok_or_else(bad)? as usize);
-        let bh = u32_at(b, p + 0x34).ok_or_else(bad)?;
-        let mips = u64_at(b, p + 0x70).ok_or_else(bad)?;
+        let name = String::from_utf8_lossy(b.get(at(no, 2)?..at(no, 2 + nl)?).ok_or_else(bad)?).into_owned();
+        let format = u32_at(b, at(p, 0x1C)?).ok_or_else(bad)?;
+        let (w, h) =
+            (u32_at(b, at(p, 0x24)?).ok_or_else(bad)? as usize, u32_at(b, at(p, 0x28)?).ok_or_else(bad)? as usize);
+        let bh = u32_at(b, at(p, 0x34)?).ok_or_else(bad)?;
+        let mips = u64_at(b, at(p, 0x70)?).ok_or_else(bad)?;
         let data = u64_at(b, mips).ok_or_else(bad)?;
-        out.push((name, Texture { format, width: w, height: h, gobs: 1 << bh.min(5), data }));
+        let t = Texture { format, width: w, height: h, gobs: 1 << bh.min(5), data };
+        // (a texture this reads is no larger than 4096 x 4096, its last block in the data: another is left out, and
+        // when the prompts draw on it, they find it missing (textures::unknown). The game's own has larger ones)
+        if !(1..=MOST_SIDE).contains(&w) || !(1..=MOST_SIDE).contains(&h) || !t.within(b.len()) {
+            continue;
+        }
+        out.push((name, t));
     }
     Ok(out)
 }
@@ -143,8 +169,10 @@ pub fn decode(b: &[u8], t: &Texture) -> Result<Image> {
     for by in 0..bh {
         for bx in 0..bw {
             let at = t.block_at(bx, by);
-            let block =
-                b.get(at..at + bpe).ok_or_else(|| Error::format("Common.bntx", "a texture past the file's end"))?;
+            let block = at
+                .checked_add(bpe)
+                .and_then(|end| b.get(at..end))
+                .ok_or_else(|| Error::format("Common.bntx", "a texture past the file's end"))?;
             if t.astc() {
                 let texels = astc::decode_block(block.try_into().expect("16 bytes"), 4, 4, false);
                 for (k, px) in texels.iter().enumerate() {
@@ -242,6 +270,36 @@ mod tests {
         assert!(v.iter().zip(&back).all(|(a, b)| (i32::from(*a) - i32::from(*b)).abs() <= 19));
         let flat = [77u8; 16];
         assert_eq!(bc4_decode(&bc4_encode(&flat)), flat);
+    }
+
+    /// A BNTX of one texture "T": its format, size and data offset.
+    fn bntx_of(format: u32, w: u32, h: u32, data: u64, len: usize) -> Vec<u8> {
+        let mut b = vec![0u8; len.max(0x200)];
+        b[0x24..0x28].copy_from_slice(&1u32.to_le_bytes());
+        b[0x28..0x30].copy_from_slice(&0x40u64.to_le_bytes()); // (the info table)
+        b[0x40..0x48].copy_from_slice(&0x80u64.to_le_bytes()); // (texture 0's record)
+        let p = 0x80;
+        b[p + 0x60..p + 0x68].copy_from_slice(&0x180u64.to_le_bytes()); // (its name)
+        b[0x180..0x183].copy_from_slice(&[1, 0, b'T']);
+        b[p + 0x1C..p + 0x20].copy_from_slice(&format.to_le_bytes());
+        b[p + 0x24..p + 0x28].copy_from_slice(&w.to_le_bytes());
+        b[p + 0x28..p + 0x2C].copy_from_slice(&h.to_le_bytes());
+        b[p + 0x70..p + 0x78].copy_from_slice(&0x190u64.to_le_bytes()); // (its mips' table)
+        b[0x190..0x198].copy_from_slice(&data.to_le_bytes());
+        b
+    }
+
+    #[test]
+    fn a_texture_that_says_a_size_past_its_file_is_refused() {
+        // (a billion pixels a side, data past the end, data at u64::MAX: before, read as they said; now left out)
+        assert!(bntx_textures(&bntx_of(0x2D06, 1_000_000_000, 4, 0x200, 0x200)).unwrap().is_empty());
+        assert!(bntx_textures(&bntx_of(0x2D06, 64, 64, 0x200, 0x200)).unwrap().is_empty());
+        assert!(bntx_textures(&bntx_of(0x2D06, 64, 64, u64::MAX, 0x200)).unwrap().is_empty());
+        // (one that fits: 64 x 64 ASTC 4x4 is 4 KB of blocks, rounded to whole GOBs)
+        let fits = bntx_of(0x2D06, 64, 64, 0x200, 0x200 + 64 * 1024);
+        let t = bntx_textures(&fits).unwrap();
+        assert_eq!((t[0].0.as_str(), t[0].1.width), ("T", 64));
+        assert!(decode(&fits, &t[0].1).is_ok());
     }
 
     #[test]

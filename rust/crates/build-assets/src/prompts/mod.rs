@@ -302,7 +302,25 @@ pub fn make(
     let mut bntx: Option<Vec<u8>> = None;
     if !todo.is_empty() {
         let b = dicts()?.read(romfs, textures::TEXTURES)?;
-        let textures: HashMap<String, Texture> = texture::bntx_textures(&b)?.into_iter().collect();
+        // (an archive this does not read, or whose textures are not the known ones: the game's own icons stay)
+        let read = texture::bntx_textures(&b).map(|t| t.into_iter().collect::<HashMap<String, Texture>>());
+        let why = match &read {
+            Err(e) => Some(e.to_string()),
+            Ok(t) => textures::unknown(t),
+        };
+        if let Some(why) = why {
+            report.warn(
+                "prompts_textures",
+                format!("The button prompts keep the game's own icons: its textures are not the ones known ({why})."),
+            );
+            for (face, _, _) in &todo {
+                fsx::remove_file(&out.join(face).join("textures.bin"))?;
+            }
+            cache.forget("prompts.bntx")?;
+            fsx::remove_file(&out.join("Common.bntx.base"))?;
+            return Ok(done);
+        }
+        let textures = read.unwrap_or_default();
         let next = AtomicUsize::new(0);
         let results: Vec<Mutex<Option<Result<()>>>> = todo.iter().map(|_| Mutex::new(None)).collect();
         std::thread::scope(|s| {

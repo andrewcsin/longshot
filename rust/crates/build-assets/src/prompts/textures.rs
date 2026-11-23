@@ -43,6 +43,43 @@ const PICTURE_SHADOW: &str = "ControllerSh_Pro1";
 /// The face buttons' discs in the game's picture (centre, radius), by the pad input there.
 const PICTURE_BUTTONS: [(&str, (i64, i64, i64)); 4] =
     [("east", (869, 227, 31)), ("south", (800, 286, 31)), ("north", (800, 168, 31)), ("west", (732, 227, 31))];
+/// The textures drawn on, as the game has them: (name, format, width, height). The pictures' places (the buttons'
+/// discs, the guides' lines) are this size's; a texture of another (another game version, a mod's in its place) is
+/// not drawn on ([`unknown`]).
+pub const KNOWN: [(&str, u32, usize, usize); 18] = [
+    ("KeyTexFontA_00", 0x1d01, 64, 64),
+    ("KeyTexFontB_00", 0x1d01, 64, 64),
+    ("KeyTexFontX_00", 0x1d01, 64, 64),
+    ("KeyTexFontY_00", 0x1d01, 64, 64),
+    ("Controller_Pro", 0x2d06, 1160, 680),
+    ("Controller_Pro1", 0x2d06, 1160, 680),
+    ("ControllerGuide_Pro_00", 0x1d01, 1555, 1511),
+    ("ControllerGuide_Pro_01", 0x1d01, 1555, 1511),
+    ("ControllerGuide_Pro_02", 0x1d01, 1555, 1511),
+    ("ControllerGuide_Pro_03", 0x1d01, 1555, 1511),
+    ("ControllerGuide_Pro_04", 0x1d01, 1555, 1511),
+    ("ControllerSh_Pro1", 0x1d01, 440, 580),
+    ("OcarinaButtonA_00", 0x2d06, 93, 93),
+    ("OcarinaButtonB_00", 0x2d06, 93, 93),
+    ("OcarinaButtonL_00", 0x2d06, 93, 93),
+    ("OcarinaButtonR_00", 0x2d06, 93, 93),
+    ("OcarinaButtonX_00", 0x2d06, 93, 93),
+    ("OcarinaButtonY_00", 0x2d06, 93, 93),
+];
+
+/// The first texture of [`KNOWN`] the archive has not as it is known (missing, or of another format or size), said;
+/// `None` when every one is.
+pub fn unknown(textures: &HashMap<String, Texture>) -> Option<String> {
+    KNOWN.iter().find_map(|&(name, format, w, h)| match textures.get(name) {
+        None => Some(format!("no {name}")),
+        Some(t) if (t.format, t.width, t.height) != (format, w, h) => Some(format!(
+            "{name} is {} x {} (format {:#x}), not {w} x {h} ({format:#x})",
+            t.width, t.height, t.format
+        )),
+        Some(_) => None,
+    })
+}
+
 /// A Switch button number that means "always".
 const ALWAYS: u8 = 0xFF;
 
@@ -395,4 +432,22 @@ pub fn textures_bin(entries: &[Entry]) -> Vec<u8> {
         super::layout::put_runs(&mut out, runs);
     }
     out
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn textures_of_another_size_are_not_drawn_on() {
+        let mut t: HashMap<String, Texture> = KNOWN
+            .iter()
+            .map(|&(n, format, width, height)| (n.to_string(), Texture { format, width, height, gobs: 1, data: 0 }))
+            .collect();
+        assert_eq!(unknown(&t), None);
+        t.get_mut("Controller_Pro").unwrap().width = 800; // (smaller than the buttons' discs at x 869)
+        assert!(unknown(&t).unwrap().contains("Controller_Pro is 800 x 680"));
+        t.remove("KeyTexFontA_00");
+        assert_eq!(unknown(&t).unwrap(), "no KeyTexFontA_00");
+    }
 }

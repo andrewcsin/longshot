@@ -59,6 +59,8 @@ volatile float hos_text_scale, hos_camera_scale;
 volatile uint32_t hos_frame_seconds_bits, hos_fixed_scale_bits;
 volatile int64_t hos_acquire_slept_ns;
 volatile int hos_fps_timing;
+volatile int64_t hos_lend_paced_ns;   // (HOS_RESERVE_LEND's count of the pacing sleeps, host/hos_thread.c)
+volatile int hos_lend_pacing;
 void InterlockedAdd64(volatile int64_t*, int64_t) {}
 
 enum TickerStop { FirstSleep };

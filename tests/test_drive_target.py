@@ -30,7 +30,13 @@ the body update; a stand-in physics moves the body by the measured share of the 
 - host/hos_main.c's Link update calls hos_oot_note_link on every update, before the cheats' lock and under no condition
   (the wiring the game needs; the fixture calls it itself);
 - the update without the hooks (or with their flags off) compiled the same way fails the 120 fps check (the bug, shown
-  without the fix).
+  without the fix);
+- each site is its copy's load of the body into the register its callback hands on (ldr x23 or x24, [x20, #0xf0]), then
+  the target's reads the fixture models (ldp s2, s1, [x20, #0x3c]; ldr s0, [x20, #0x44]), in whole words, its hook after
+  the load, found by its signature alone (jump.takeoffVelocity is found from physics.driveTargetOther's place). That the
+  resolver finds each exactly once in made-up code with the path's two copies at their offsets, and stops naming the site
+  when its copy changes or a third copy appears, is builder/crates/sites/tests/repository.rs
+  (the_drive_target_sites_are_each_found_once_at_their_copy).
 No game files or lifted function body are used.
 
 python -I -B tests/test_drive_target.py [--cc gcc]
@@ -46,7 +52,49 @@ RUN_ALL_ARGS = ["--cc", "gcc"]
 ROOT = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(ROOT / "tests"))   # (python -I leaves the check's own folder off the path)
 from srccut import between, block  # noqa: E402
-from sitecheck import site, callback, hooks, slot  # noqa: E402
+from sitecheck import BUILD, site, callback, hooks, slot  # noqa: E402
+
+
+def ldr_x(rt, rn, imm):
+    """ldr x<rt>, [x<rn>, #imm]"""
+    return 0xf9400000 | (imm // 8) << 10 | rn << 5 | rt
+
+
+def ldp_s(rt, rt2, rn, imm):
+    """ldp s<rt>, s<rt2>, [x<rn>, #imm]"""
+    return 0x2d400000 | (imm // 4) << 15 | rt2 << 10 | rn << 5 | rt
+
+
+def ldr_s(rt, rn, imm):
+    """ldr s<rt>, [x<rn>, #imm]"""
+    return 0xbd400000 | (imm // 4) << 10 | rn << 5 | rt
+
+
+def copy(reg):
+    """(one copy of the path as the fixture's READ has it: the body's load from the controller +240 into reg, the target's
+    reads at +60 and +68)"""
+    return (ldr_x(reg, 20, 240), ldp_s(2, 1, 20, 60), ldr_s(0, 20, 68))
+
+
+def placed(sites):
+    """each site is its copy's body load, then the target's reads, as the fixture models them (the resolver's finding
+    each exactly once: builder/crates/sites/tests/repository.rs)"""
+    for x, reg, fn in zip(sites, (23, 24), ("hos_site_drive_target", "hos_site_drive_target_other")):
+        if x.signature != tuple((w, 0xffffffff) for w in copy(reg)) or x.signature_offset != x.offset:
+            raise SystemExit("FAIL: %s is not after ldr x%d, [x20, #0xf0] before the target's reads (ldp s2, s1, [x20, #0x3c]; "
+                             "ldr s0, [x20, #0x44]), in whole words: the fixture's READ no longer models it" % (x.name, reg))
+        if x.args != ("x20:ptr:controller", "x%d:ptr:body" % reg):
+            raise SystemExit("FAIL: %s's arguments are not x20 (the controller) and x%d (the body): %r" % (x.name, reg, x.args))
+        if "hos_oot_drive_target(c->x[20], c->x[%d], OOT_TIME_SLOT);" % reg not in callback("int %s(" % fn):
+            raise SystemExit("FAIL: %s does not hand hos_oot_drive_target x20 and x%d" % (fn, reg))
+        if x.point is not None or x.fingerprint is not None or x.guards or x.inside is not None:
+            raise SystemExit("FAIL: %s is found by more than its signature (jump.takeoffVelocity is found from "
+                             "physics.driveTargetOther's place, which the resolver gives without the lift)" % x.name)
+    velocity = {s.name: s for s in hooks.load(BUILD)}["jump.takeoffVelocity"]
+    if velocity.inside != sites[1].name or velocity.point is None or velocity.point.start != sites[1].name:
+        raise SystemExit("FAIL: jump.takeoffVelocity is no longer found from physics.driveTargetOther: this check's reason "
+                         "for keeping that site's signature alone is gone")
+    print("PASS: each site is its copy's body load before the target's reads, in whole words, found by its signature alone")
 
 # (the body update as the lift writes it: the game's gate to the path, then both copies of the body's load and the target's
 # reads; the stand-in keeps the target it read in c->read)
@@ -341,6 +389,7 @@ def main():
     args = parser.parse_args()
     sites = (site("physics.driveTarget", "f_804f5030", "after", 0x1b4),
              site("physics.driveTargetOther", "f_804f5030", "after", 0xe6c))
+    placed(sites)
     text = (ROOT / "host" / "oot_high_fps.c").read_text(encoding="utf-8")
     host = between(text, "static volatile uint64_t link_body;", "/* The time f_81b3aa48 loads from the cloth's step context")
     callbacks = "\n" + callback("int hos_site_drive_target(") + "\n" + callback("int hos_site_drive_target_other(") + "\n"

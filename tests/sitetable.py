@@ -73,7 +73,7 @@ def parse_signature(text):
 class Anchor:
     """A site's point found by what is there (docs/dev/reference/hooks.md#anchors): kind (words, call, vcall or string),
     words and at (words), target (call, vcall, string), start and end (from and to: a site's name, or an Anchor), ordinal,
-    shift"""
+    of (with ordinal: how many matches the slice must hold), shift"""
     KINDS = ("words", "call", "vcall", "string")
 
     def __init__(self, raw):
@@ -82,11 +82,12 @@ class Anchor:
         self.at = raw.get("at", 0)
         self.target = None if self.kind == "words" else raw[self.kind]
         self.start, self.end = (raw.get(k) if not isinstance(raw.get(k), dict) else Anchor(raw[k]) for k in ("from", "to"))
-        self.ordinal, self.shift = raw.get("ordinal"), raw.get("shift", 0)
+        self.ordinal, self.of, self.shift = raw.get("ordinal"), raw.get("of"), raw.get("shift", 0)
 
     def describe(self):
         return "%s %r%s%s" % (self.kind, self.words if self.kind == "words" else self.target,
-                              "" if self.ordinal is None else " (number %d)" % self.ordinal,
+                              "" if self.ordinal is None else " (number %d%s)" % (
+                                  self.ordinal, "" if self.of is None else " of %d" % self.of),
                               ", %+d instructions" % self.shift if self.shift else "")
 
 

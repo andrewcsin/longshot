@@ -56,7 +56,7 @@ uint32_t game_flag_hash(const char *s, size_t n) {
 
 uint64_t game_flags_mgr(void) { return flag_u64(flag_u64(GAME_FLAGS_SLOT)); }
 
-uint64_t game_flag_entry(uint64_t mgr, int kind, uint32_t hash) {
+static uint64_t entry_of(uint64_t mgr, int kind, uint32_t hash, int past_count_first) {
     if (!mgr || kind < 0 || kind >= GAME_FLAG_KINDS) return 0;
     const uint64_t box = mgr + game_flag_layout[kind].at, entries = flag_u64(box + 16), table = flag_u64(box + 24);
     const uint32_t count = flag_u32(box + 8), size = flag_u32(box + 36);
@@ -64,14 +64,16 @@ uint64_t game_flag_entry(uint64_t mgr, int kind, uint32_t hash) {
     for (uint32_t probe = 0, slot = hash % size; probe < size; probe++, slot = slot + 1 == size ? 0 : slot + 1) {
         uint32_t pair[2];
         if (!flag_peek(table + slot * 8ULL, pair, sizeof pair) || !pair[0]) return 0;
-        if (pair[0] == hash) return pair[1] < count ? entries + (uint64_t)pair[1] * game_flag_layout[kind].stride : 0;
+        if (pair[0] != hash) continue;
+        if (pair[1] < count) return entries + (uint64_t)pair[1] * game_flag_layout[kind].stride;
+        return past_count_first && count ? entries : 0;
     }
     return 0;
 }
 
-int game_flag_number(uint64_t mgr, int kind, uint32_t hash, int64_t *v) {
-    if (kind == GAME_FLAG_FLOAT || kind == GAME_FLAG_TEXT) return 0;
-    const uint64_t e = game_flag_entry(mgr, kind, hash);
+uint64_t game_flag_entry(uint64_t mgr, int kind, uint32_t hash) { return entry_of(mgr, kind, hash, 0); }
+
+static int number_at(uint64_t e, int kind, int64_t *v) {
     if (!e) return 0;
     const uint64_t at = e + game_flag_layout[kind].value;
     uint8_t b;
@@ -80,6 +82,16 @@ int game_flag_number(uint64_t mgr, int kind, uint32_t hash, int64_t *v) {
     if (!flag_peek(at, &u, 4)) return 0;
     *v = kind == GAME_FLAG_INT ? (int64_t)(int32_t)u : (int64_t)u;
     return 1;
+}
+
+int game_flag_number(uint64_t mgr, int kind, uint32_t hash, int64_t *v) {
+    if (kind == GAME_FLAG_FLOAT || kind == GAME_FLAG_TEXT) return 0;
+    return number_at(entry_of(mgr, kind, hash, 0), kind, v);
+}
+
+int game_flag_number_as_game(uint64_t mgr, int kind, uint32_t hash, int64_t *v) {
+    if (kind == GAME_FLAG_FLOAT || kind == GAME_FLAG_TEXT) return 0;
+    return number_at(entry_of(mgr, kind, hash, 1), kind, v);
 }
 
 int game_flag_bool(uint64_t mgr, uint32_t hash, int *value) {

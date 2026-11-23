@@ -54,7 +54,7 @@ signature = "79409289 34000009/ff00001f 37100008/fff8001f"   # (ldrh w9, [x20, #
 ```
 
 That is the shape of the supported build's first site, the Insert menu's Text speed and Text size (`host/oot_text_step.c`),
-with made-up words and registers in place of the table's. The order of
+with a made-up signature in place of the table's. The order of
 the definitions is the order of several hooks at one instruction. The locations may come in any order, but are kept in
 the same one.
 
@@ -118,12 +118,13 @@ ReVanced's instruction filters do the same for Java bytecode.
 name = "jump.takeoffVelocity"
 function = "f_804f5030"
 in = "physics.driveTargetOther"   # (the function that site is found in)
-point = { from = "physics.driveTargetOther", vcall = 0x190, ordinal = 1 }
+point = { from = "physics.driveTargetOther", vcall = 0x190, ordinal = 1, of = 2 }
 ```
 
-That is the set-velocity call through the world's vtable slot `0x190`, the second after `physics.driveTargetOther`'s
-point. (The first of the two hands Havok a zero velocity. The same pair comes earlier in the function too, after
-`physics.driveTarget`.)
+That is the set-velocity call through the world's vtable slot `0x190`, the second of the two after
+`physics.driveTargetOther`'s point (`of = 2`: a third, or one gone, stops the lift). (The first of the two hands Havok
+a zero velocity. The same call is written twice more in the function, before `physics.driveTarget`'s point and between
+the two sites, at +0x920.)
 
 `point` is one of:
 
@@ -140,6 +141,7 @@ and may add:
 |---|---|
 | `from`, `to` | the slice: only matches after `from` and before `to`. Each is another site's name (its point, which must be in the same function) or an anchor of its own (with no `from` or `to`), found in the whole function |
 | `ordinal` | the match to take, from 0, in address order inside the slice. Without it, there must be exactly one |
+| `of` | with `ordinal`: how many matches the slice must hold. Another count stops the lift (`3 matches in f_..., not the 2 it expects`), so a match added before the point, or one gone, cannot move it unnoticed |
 | `shift` | whole instructions from the match to the point, after it (negative: before it): `shift = 1` is the instruction after a call |
 
 An anchor found other than once stops the lift with the places it found (`found 4 times in f_... (+0x4, +0xc, ...)`), or
@@ -172,7 +174,7 @@ At least one of `calls`, `strings` or `words` is given: those are searched in th
 places first, and the functions those places are in are tested against the rest. More than 256 places for that one is a
 fault (too general). More than one function passing stops the lift, naming them; none stops it with the nearest misses:
 each function that failed, and the tests it failed. Beside a `signature`, a fingerprint is a check: both must find the
-same function. No site of the supported build's needs one yet. A fingerprint is for the first second build, where it
+same function. No site of the supported build's needs one yet. A fingerprint is for a second build, where it
 tells the functions apart that a signature would have to find again.
 
 ### What a table may hold
@@ -216,8 +218,8 @@ before the callback (`host/game/sites.h`), so the callback names no address of t
 held), or call it and then change what it returned. A `bl` to a function the lift does not call plainly (no entry, or a
 setjmp owner, whose call takes a host setjmp) cannot be replaced: the lift stops.
 
-A callback that names an address of the game's, a global's slot (the time object's, the cloth's clock) or a function, belongs to the one build whose table names its site: `host/oot_sites.c` keeps those in one block,
-named, for build e0f3ccfa. A second build's table brings its own values for them before it can reuse the callbacks. What a
+A callback that names an address of the game's, a global's slot (the time object's, the cloth's clock) or a function, belongs to the one build whose table names its site: `host/oot_sites.c` and `host/oot_wide_sites.c` keep those in
+one block each, named, for build e0f3ccfa. A second build's table brings its own values for them before it can reuse the callbacks. What a
 callback reads elsewhere in the function (a register a loop's head loaded, a stack slot written at the entry) the site
 checks with `guards`, so code that moved them does not resolve.
 
@@ -240,14 +242,20 @@ where a replacement would shut every other out:
   of a call (a `replace` site on a `bl`, whose own callback makes the call) or of a return value does its work before
   and after `hos_site_next`, and a condition (`allow`) is `return ok(c) && hos_site_next(c);`. A handler that does not
   call `hos_site_next` stops the chain there;
-- `hos_site_remove(handle)` takes one off (`hos_site_add` returns the handle, or 0 for no such site, or one past
-  `HOS_SITE_HANDLERS`, 8). With none left, the site's own callback is in its slot itself again.
+- `hos_site_remove(handle)` takes one off (`hos_site_add` returns the handle, or 0 for no such site, no handler, a
+  site that changes the outcome on a worker thread ([below](#who-may-change-the-outcome)), or a site that already
+  holds `HOS_SITE_HANDLERS`, 8). With none left, the site's own callback is in its slot itself again.
+  A hook already in the site's chain on another thread may still run the removed handler; `hos_site_remove_then(handle,
+  done, user)` calls `done(user)` once no hook is in the chain (the site's reader count seen at 0 after the removal, as
+  a rule's table is freed), at the acquire phase's reclaim: where what the handler used may go.
 
 While no handler is added, nothing changes: the hook calls the site's own callback, and a dormant site costs its flag's
 load and a predicted branch. With handlers, the hook calls the site's dispatcher (`host/game/sites.c` `run`), one more
-call, and each `hos_site_next` another. A chain is published whole, so a hook that loaded the old one runs the old one,
-and a replaced chain is kept, never freed. A hook reached inside a handler's call runs its own site's chain, and the first
-chain goes on after it. Only the host changes: the lifted code is the same with or without handlers.
+call, and each `hos_site_next` another, and the dispatcher counts the hooks in it. A chain is published whole, so a hook
+that loaded the old one runs the old one, and a replaced chain is kept, never freed. A hook reached inside a handler's
+call runs its own site's chain, and the first chain goes on after it. The place in a chain is the guest context's, not
+the OS thread's (a fiber resumed on another thread goes on with it), and the chain keeps the replace site's callee across
+a handler's own calls into the game. Only the host changes: the lifted code is the same with or without handlers.
 `tests/test_site_chain.py` checks all of it.
 
 ### Who may change the outcome
@@ -265,9 +273,12 @@ does the work in its place), is one of two things:
 Never a callback set at run time (a `HOS_SITE` line, off until `hos_site_set()`): nothing orders its answer with the
 game's other threads. The reader checks it (`sites::check_site`, with the engine's site names from
 `host/game/sites.def` when it reads a build's table): a site with one of those forms on a worker thread that is
-neither stops the lift, naming the site. The other forms (`entry` without `can_return`, `return`, `after`, `before`) run
-beside the game's code rather than in its place, and are not checked here; on the `serial` thread any form may be any
-site's.
+neither stops the lift, naming the site. Each such site has a `HOS_SITE_OUTCOME(<ident>, "<name>")` line in
+`host/game/sites.def` too (the lift stops when those lines are not exactly the table's such sites: `sites::apply`), and
+the host refuses it a handler or a callback at run time (`hos_site_add`, `hos_site_set` answer 0). The other forms
+(`entry` without `can_return`, `return`, `after`, `before`) leave the game's own instructions and branches in place
+(their callbacks may still change the registers the game reads next), and are not checked here; on the `serial` thread
+any form may be any site's.
 
 ### Inline data rules
 
@@ -334,15 +345,20 @@ A virtual method's slot in a vtable, hooked at run time by a host thunk in the s
 per build, not a signature:
 
 ```toml
+# host/game/sites.toml
 [[site]]
 name = "actor.update"
 kind = "vslot"
 doc = "..."
-vtable = 0x80100000     # (the vtable's guest address in this build: 8-aligned; made up here)
-slot = 5                # (the method's index in it)
 shape = "event"         # (events and data rules only: the hook runs on the caller's thread)
 thread = "worker"
 args = ["x0:ptr:actor"]
+
+# host/game/sites/<build id>/locations.toml
+[[site]]
+name = "actor.update"
+vtable = 0x80100000     # (the vtable's guest address in this build: 8-aligned; made up here)
+slot = 5                # (the method's index in it)
 ```
 
 The reader checks these keys today; the lift stops on a `vslot` site with a note that it is not implemented yet.
@@ -387,7 +403,7 @@ if (hos_site_on_text_letterStep) hos_site_fn_text_letterStep(c);    /* the state
 |---|---|---|
 | `<site>: not found` | this game's code differs at the site: another game version, or several ExeFS patch mods together (one alone is refused before the lift, below) | turn the code mods off; for a new game version, find the site again (below). The nearest misses say which word moved |
 | `<site>: found N times` | the signature is not specific enough in this build | add a word, or unmask a field |
-| `its point, ...: found N times in f_...` / `not found in f_...` / `no number N` | the anchor matches other than once in its function | an `ordinal`, a slice (`from`, `to`), or more `words` |
+| `its point, ...: found N times in f_...` / `not found in f_...` / `no number N` / `not the N it expects` | the anchor matches other than once in its function, or other than `of` times | an `ordinal`, a slice (`from`, `to`), or more `words`; for `of`, check the function again |
 | `the fingerprint matches N functions` / `no function passes the fingerprint; nearest: ...` | the fingerprint's tests do not tell one function apart | another test (a call, a string), or the failed test fixed |
 | `it names <site>, which does not resolve` | the site waits on another that stops | that one first |
 | `its signature finds f_..., the table names f_...` | the signature (or `in`, or the fingerprint) found a unique place, but in another function | the signature is wrong for this build |
@@ -413,8 +429,10 @@ if (hos_site_on_text_letterStep) hos_site_fn_text_letterStep(c);    /* the state
    <work folder>/image --tables host/game` places the sites over the image's own discovery, a line each, and exits 1
    naming any that does not resolve or fit, as the lift would stop.
 4. Give the host its line in `host/game/sites.def`: `HOS_SITE_ENGINE(<ident>, "<name>", <callback>)` for an engine
-   feature, on from the start; `HOS_SITE(<ident>, "<name>")` for a named hook nothing in the engine uses yet. The callback
-   is `void <callback>(Ctx *A64_NOESC c)` and reads and writes the registers `args` names in `c`.
+   feature, on from the start; `HOS_SITE(<ident>, "<name>")` for a named hook nothing in the engine uses yet; and
+   `HOS_SITE_OUTCOME(<ident>, "<name>")` as well for a site that changes the outcome on a worker thread. The callback
+   is `int <callback>(Ctx *A64_NOESC c)` (`HosSiteFn`), reads and writes the registers `args` names in `c`, and returns
+   the site's answer (0 where its form takes none).
 5. After a lift, read the hooked function: `gen/edits.txt` names it and what changes it, and its unit's `.ll` holds
    it (a `return` site's wrapper `f_<entry>` and its body `f_1<entry>`). It is lifted code: it stays in your work
    folder, on your PC.
@@ -434,7 +452,8 @@ if (hos_site_on_text_letterStep) hos_site_fn_text_letterStep(c);    /* the state
 - **At build time**: the resolver reads main's code once and searches it once per signature; an anchor is searched in
   its function alone; a fingerprint's calls, strings or words are one more pass over the code each. It runs right
   after discovery, which takes about two seconds on the game; the sites' own share is not measured apart.
-- **What builds again**: the site tables of this build are in the lift's key, and each function's edits in its own key
+- **What builds again**: the site tables of this build and the host's list (`host/game/sites.def`, whose `HOS_VALUE`
+  symbols the lift writes and whose lines it checks) are in the lift's key, and each function's edits in its own key
   ([the builder](builder.md#the-lifts-cache)), so a table changed lifts and compiles only the units of the functions
   whose sites changed. A change to `host/game/`'s C alone only compiles the host again.
 
@@ -468,7 +487,7 @@ in `builder/crates/edits` rather than as a site of the table:
   the output's pixels, a native output rebuild deferred at its function's entry. They write guest memory from the
   host, return early from a function and change constants at places the table has no form for yet. Each must be found
   exactly once in its function, or the lift stops.
-- **The gameplay HUD's wrapper** of a menu screen's update (f_802f1380, #1855, `edits::patches`, a `Wrap`).
+- **The gameplay HUD's wrapper** of a menu screen's update (f_802f1380, [#1855](https://git.magicbean.dev/MagicBeanDev/Longshot/pulls/1855), `edits::patches`, a `Wrap`).
   `hos_gameplay_hud_screen` calls the body itself, between code before it and after it
   that share the body's state on the host's stack (the map's scope and placement before, put back after, and a hidden
   HUD's projection zeroed and restored), every way out of the body included. No site form runs code around a whole

@@ -1,18 +1,15 @@
 # The parity gates
 
-The Modding API rebuilds how Longshot's own features hook the game (the hook compiler, game services and frame phases,
-the file layers, save profiles). Each of those pieces lands as a refactor first: the game must play exactly as before.
-The parity gates are how a pull request proves it. They are section 16 of the
-[Modding API Spec](https://git.magicbean.dev/MagicBeanDev/Longshot/wiki/Modding-API-Spec#16-parity-gates-vanilla-runs-like-vanilla),
-milestone M1 of the [plan](https://git.magicbean.dev/MagicBeanDev/Longshot/wiki/Modding-API-Plan#m1-the-gates-track-b-section-16).
+A refactor of how Longshot changes the game's code ([the hook sites](hooks.md), game services and frame phases) must
+leave the game playing exactly as before. The parity gates are how a pull request proves it.
 
 | Gate | What | How |
 |---|---|---|
-| 1, code | the lifted functions identical with a site table present and empty | the lift's units with an empty table against none: `gen/edits.txt` lists no function, and each unit's `units.txt` hash is the same. No game-free check does this yet: it is a comparison on your own lift |
+| 1, code | the lift's files identical with a site table present and empty | `builder/crates/lift` `a_site_table_with_no_sites_lifts_the_same_files` (game-free, a made-up image); on your own lift, an empty table against none: `gen/edits.txt` lists no function, and each unit's `units.txt` hash is the same |
 | 2, speed | a no-mods build within the 2% neutral band of `main` | the [measure skill](../../../.claude/skills/measure/SKILL.md) |
 | 3, behaviour | a scripted run on a fixed save plays the same: map, position, changed flags | `scripts/parity_gates.py` |
 | 4, saves | that run's save files are the same | `scripts/parity_gates.py` |
-| 5, nothing started | with no mods: no script runtime, no merged-file cache, no broker | `scripts/parity_gates.py` |
+| 5, nothing started | with no mods: none loaded, no `modcache`, no reserved log line, thread or process | `scripts/parity_gates.py` |
 
 This page is gates 3 to 5. They need your own game, and they run the game: they are local checks like the in-game
 runs in [Run the game for a test](../developing.md#run-the-game-for-a-test), not game-free ones. The game-free
@@ -20,10 +17,9 @@ checks of the script itself are `tests/test_parity_gates.py`.
 
 ## When they are required
 
-- **Every pull request that changes the core's path for a game with no mods**: the hook compiler and every feature
-  moved onto it (M2), game services and frame phases, and the Debug tab, the control bridge and the state tap moved
-  onto them (M3), the virtual file system and the merged-file cache (M5), save profiles (M6), and any piece of the
-  script runtime, the loader or the broker that is reached with no mods on (M4, M8). Gates 2 to 5, and gate 1 from M2.
+- **Every pull request that changes how the game's code is changed, for a game with no mods**: the hook sites and every
+  feature moved onto them, game services and frame phases, and the Debug tab, the control bridge and the state tap
+  moved onto them. Gates 1 to 5.
 - **A refactor that claims "no change in behaviour"** in `host/` code that runs in play (`oot_*.c`, `hos_main.c`'s
   game hooks, `nn_fs.c`, `nn_hid.c`) should run gates 3 and 4 too; it is the cheapest way to back the claim.
 - Not for a renderer-only change: the gates compare what the game does, and a renderer change cannot move Link.
@@ -79,7 +75,7 @@ game), `compare RUN_A RUN_B [--a-again RUN_A2] [--noise noise.json]`, `noise RUN
 `nothing-started RUN`, and `plan` (the scenario and the checks, no game). `--dry-run` on `ab` or `run` prints the
 queue commands and the switches, and starts nothing.
 
-**The gates' own check.** The plan's M1 is done when the gates pass on `main` against itself and fail on a build made
+**The gates' own check.** The gates are trusted once they pass on `main` against itself and fail on a build made
 different on purpose. `--b-env` gives B alone a switch, which needs no build:
 
 ```
@@ -160,7 +156,7 @@ noise's scenario against A's) or from runs that did not all finish, and the nois
 inconclusive. Where the nondeterminism comes from, so far as the source tells:
 
 - **When a press starts.** The bridge starts an input at the first controller read after its request; the game reads
-  the controller from a job worker at times (the plan's spike S1), so a walk can start a frame earlier or later
+  the controller from a job worker at times (as the logs show), so a walk can start a frame earlier or later
   relative to the game's own clocks. The presses of one step are frame-exact relative to each other.
 - **The title.** Getting from the title into the save takes A presses, about one every 45 frames, which race the
   game's start ([#659](https://git.magicbean.dev/MagicBeanDev/Longshot/issues/659)): one can land in the first frames of control. With `HOS_OOT_BOOT_SAVE` ([#1577](https://git.magicbean.dev/MagicBeanDev/Longshot/pulls/1577),
@@ -206,36 +202,32 @@ file on one side only fails.
   so the run waits until the folder's listing is the same three times a second apart before it copies the files and
   ends the game.
 
-The spec's gate 4 also asks that the default profile's save loads in the emulators the docs name. That is a check by
+Gate 4 does not check that the default profile's save loads in the emulators the docs name. That is a check by
 hand, with `scripts/longshot_saves.py export` ([saves](saves.md)), when a change touches what is saved; the
 script does not do it.
 
 ## Gate 5: nothing started
 
-With no mods, the game starts nothing of the mod system. Gate 5 reads one run's log, its folders and, at its end, the
-game's threads and child processes (`/proc`). It is a contract for the pieces still to come: each of them says when
-it starts, in these words, and the gate holds them to it.
+With no mods, the game loads none and makes nothing for them. Gate 5 reads one run's log, its folders and, at its end,
+the game's threads and child processes (`/proc`).
 
 | What | Rule |
 |---|---|
 | the mods loader | the log has `mods: none in <folder>` (`host/mods.c` `hos_mods_init`; the run's `HOS_MODS` is an empty folder). A line for a mod found (`mods: N mods from`, `mods: <path> <- <file>`, `mods: <mod>: N RomFS files`) makes the run not one with no mods: inconclusive |
-| the script runtime (M4) | every line of it begins `script runtime:` (`started <id> <version>`, `<id> did not start`, its faults and budgets: `host/modapi/loader.c`, `runtime.c`); with no mods the loader is never called, adds nothing to the acquire phase and logs nothing. No such line |
-| the mod system's folder | `modcache` in the game folder: the merged size table and the list's note (`host/mods.c`, with mods only), a package's unpacked files (`modcache/packages/<sha256>`, M4, when a package mod starts) and the merged-file cache (M5, which logs `modcache: ...` when it writes); no such line, and no such folder in the game folder, the run's user folder or its working folder |
-| texture packs (M10) | every line begins `texture packs:` (`host/texture_packs.c`; the renderer's `vk: texture packs: ...`); with no mods the host reads no index and no game file for them, and the renderer's `pack_on()` asks the host once and logs nothing. No such line, and no `modcache/texture_index.txt` |
-| the broker (M8) | logs `broker: started ...`, and is a process named `longshot-broker`; no such line or child process |
-| the mod system's threads | are named `lsmod-<what>` (15 characters at most, Linux's limit for a thread's name); none among the game's threads. The script runtime (M4) makes none: scripts run on the game's main thread at the acquire phase. Texture packs' decode thread is `lsmod-texdec`, made only when a pack is on (`gpu/vk/vk_texture.cpp` `pack_on`) |
+| the mods' folder | `modcache` (`host/mods.c`'s merged size table and the list's note, with mods only): no `modcache: ` log line, and no such folder in the game folder, the run's user folder or its working folder |
+| reserved names | a log line beginning with one of `RESERVED_LOG`'s names, a thread named `lsmod-<what>` (`RESERVED_THREADS`) or a child process of `RESERVED_PROCESSES`' names: none. Nothing in the game uses them yet; they are held for parts to come, whose pull requests say when they start in these words |
 
-`mod runtime:` and `merged files:` are reserved too (`texture packs:` is in use). A child process of another name is listed and does not fail
-the gate. Threads and children that could not be read (a kernel without `/proc/<pid>/task/<tid>/children`, say) fail
-it: the gate does not pass on what it did not see. When a piece lands, its pull request uses these names (or changes them here and in the script's
-`RESERVED_LOG`, `CACHE_NAMES`, `RESERVED_THREADS` and `RESERVED_PROCESSES` together), and adds a positive line to
-`REQUIRED_LOG` if it has one to give with no mods ("script runtime: none to start"), so the gate sees the check was
-made rather than only that nothing was said.
+A child process of another name is listed and does not fail the gate. Threads and children that could not be read (a
+kernel without `/proc/<pid>/task/<tid>/children`, say) fail it: the gate does not pass on what it did not see. A pull
+request that starts using a reserved name changes it here and in the script's `RESERVED_LOG`, `CACHE_NAMES`,
+`RESERVED_THREADS` and `RESERVED_PROCESSES` together, and adds a positive line to `REQUIRED_LOG` if it has one to give
+with no mods, so the gate sees the check was made rather than only that nothing was said.
 
 ## Calibrating: the first runs
 
-The tolerances above are reasoned, not measured: no run of the gates has been made yet. The first runs settle them,
-on one PC, with nothing else changed:
+The tolerances above are reasoned, not measured: the first runs (on one PC, at the 60 cap) passed `main` against
+itself and failed the build made different on purpose, but their noise is not yet in the script. The first runs on a
+PC settle it, with nothing else changed:
 
 1. `ab --a main=<rt-base> --b same=<rt-base>`: main against itself, three runs. It must pass. Read `noise.json`: the
    positions' spread at each checkpoint, the flags that differed, and any byte ranges of `progress.sav`, `account.sav`
@@ -255,6 +247,6 @@ on one PC, with nothing else changed:
 - The scenario covers the start of the game: two maps, walks, two teleports. It cannot see a change in a place the
   run does not go; a core change that touches one system (an item, a cutscene) is better proven with a scenario that
   reaches it, added as another step (`SCENARIO_VERSION` goes up, and runs of different versions are not compared).
-- The control bridge's guest memory commands run at the controller read, which logs show on job workers mid-frame
-  (the plan's spike S1). The gates never use them (`HOS_CONTROL_MEM` stays unset): they read the game only through
+- The control bridge's guest memory commands run at the controller read, which logs show on job workers mid-frame.
+  The gates never use them (`HOS_CONTROL_MEM` stays unset): they read the game only through
   the state tap's samples, taken in Link's update.

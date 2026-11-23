@@ -47,7 +47,7 @@ void hos_oot_voice_option(Ctx *c, A64Fn game) {
     static uint32_t seen;   /* (the option's value at the update before; the updates run one at a time, on the game's module workers) */
     static int known;
     int64_t option;
-    if (!game_flag_number(mgr, GAME_FLAG_ENUM, VOICE_OPTION, &option)) return;
+    if (!game_flag_number_as_game(mgr, GAME_FLAG_ENUM, VOICE_OPTION, &option)) return;   /* (past the count: entry 0) */
     const uint32_t value = (uint32_t)option;
     if (known && value != seen && !(c->x[0] & 1)) {
         static int logged;

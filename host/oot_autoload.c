@@ -10,17 +10,23 @@
    test's script do, and they stop as soon as the player is running (host/hos_main.c: the lifted player's movement) or after
    120 s. When they come:
 
-   - The hook path (the supported build): the game says when it waits. Its title sequence (Sequence/NormalTitle.module.ainb)
-     waits for a button of Title_00, whose Pa_Button_00 is the way on to the saves when there is one (ConfirmationLoad.module);
-     that module's LoadList.module waits on SystemLoadList_00 (the save the list opens on, the newest), and LoadCheck.module on
-     SystemSaveLoad_00 (Pa_CheckButton_00, Yes, ends in TitleToMainWithLoadSave.module, the game's own load of that save).
+   - The hook path (the supported build): the game says when it waits. Its title sequence waits for a button of the title
+     screen (Title_00), whose first button is the way on to the saves when there is one; then the file list waits
+     (SystemLoadList_00, open on the newest save), and then its check (SystemSaveLoad_00), whose Yes ends in the game's own
+     load of that save.
      Each wait is a sequence node, and the sites menu.buttonWait and menu.buttonWaitNoDecideAnim (host/game/sites.toml,
      host/oot_sites.c) tell its screen as it begins. On those three screens alone A is pressed, 300 ms after the wait
      begins (its screen's opening), again every 600 ms for the first 4 and every 2 s after, until the next wait begins; a
-     wait on any other screen gets nothing, and a screen waiting a 4th time (a press that leads back) ends the presses. The
-     game still chooses: the press is the player's, on what the game shows.
-   - The timed path (another build, whose table does not have the sites, or a run where no wait was told by 45 s): A from
-     20 s after the game's first controller read (the intro and title), every 2 s, blind to what the game shows.
+     wait on any other screen gets nothing, and a screen waiting a 4th time (a press that leads back) ends the presses.
+     Once the check has had its A and a load begins after it (Sequence_IsLoadingBanc, host/hos_main.c hos_oot_loading:
+     seen down since the press, then up once the A is released), no more: the press was taken, and more would land on
+     the load and the spawn. A flag already up at the press tells nothing of it (it can be: kokiri-start's run), so the
+     presses go on. The game still chooses: the press is the
+     player's, on what the game shows.
+   - The timed path: on another build, whose table does not have the sites, A from 20 s after the game's first controller
+     read (the intro and title), every 2 s, blind to what the game shows. On the supported build, when no wait on those
+     three screens was told by 45 s (none at all, or only others'), the same every 2 s from then, until one is told: then
+     the hook path again.
 
    Each path is logged, and each wait and press with the frame it came at (hos_present_count), so a log tells the time to
    play of either. */
@@ -44,6 +50,7 @@ extern void hos_log(const char *fmt, ...);
 extern int64_t hos_now_ns(void);   /* (host/hos_main.c) */
 extern int rx_option(int id, int otherwise);   /* (host/rx_backend.c) */
 extern int hos_oot_player_seen(void);   /* (host/hos_main.c) */
+extern int hos_oot_loading(void);       /* (host/hos_main.c: the game is loading a map) */
 extern void hos_hid_tap(const char *presses);   /* (host/nn_hid.c) */
 extern int hos_oot_button_wait_sites(void);   /* (host/oot_sites.c: this build has menu.buttonWait's two sites) */
 extern volatile int64_t hos_present_count;   /* (host/display.c: the game's presents, the log's frame) */
@@ -55,6 +62,8 @@ enum { kFirstMs = 20000, kEveryMs = 2000, kGiveUpMs = 120000 };
    kHookGraceMs after the first controller read, the timed path; a screen that waits more than kBeginsMost times, no more
    presses: a press that leads back to it is not repeated) */
 enum { kSettleMs = 300, kAgainMs = 600, kPressesPerWait = 4, kHookGraceMs = 45000, kBeginsMost = 3 };
+/* (a press's A, "0:A/200": held 200 ms from the read after the tap, which is under a frame later; released by then) */
+enum { kReleasedMs = 250 };
 
 static uint64_t file_time(const char *path) {
     struct stat st;
@@ -193,6 +202,12 @@ static const char *const press_on[] = {"Title_00", "SystemLoadList_00", "SystemS
 enum { kScreens = sizeof press_on / sizeof press_on[0] };
 
 static int started, active, hooked;
+static int blind;          /* (the hook path's fallback: no wait on press_on's screens told by kHookGraceMs, the clock's presses) */
+static int pressable;      /* (a wait on one of press_on's screens has been told) */
+static int checked;        /* (the last screen's wait has had its A) */
+static int down_since;     /* (the loading flag seen down since that A's press, or as it was pressed) */
+static int64_t released_ms;   /* (when that A is released) */
+static int done_pressing;  /* (and a load began after it: no more presses) */
 static int64_t start_ms, next_ms;
 static char save_path[MAX_PATH];
 static uint32_t wait_seen;   /* (the input thread's: the last wait it took, its screen, when it began, its presses, and how
@@ -203,14 +218,16 @@ static int64_t wait_begun_ms;
 /* (the game's threads, at the sites, to the input thread: the latest wait's screen (its index in press_on, -1 another) and
    when it began, under a sequence count: a site takes it from even to odd with a compare-and-swap (one site at a time, the
    others wait their turn), writes both, and stores it even again; the input thread copies both between two equal even
-   counts, so a screen is never paired with another wait's time, and the waits told so far are the count / 2.
-   tests/test_skip_title_race.py. finished: the run's skip is over, so the sites read nothing more) */
+   counts, so a screen is never paired with another wait's time, and the waits told so far are the count / 2. finished:
+   the run's skip is over, so the sites read nothing more) */
 static volatile int told_screen, finished;
 static volatile int64_t told_ms;
 static uint32_t told_seq;   /* (atomics only) */
 
 void hos_oot_autoload_reset(void) {
     started = active = hooked = 0;
+    blind = pressable = checked = down_since = done_pressing = 0;
+    released_ms = 0;
     start_ms = next_ms = 0;
     save_path[0] = 0;
     wait_seen = 0, wait_screen = -1, wait_presses = 0, wait_begun_ms = 0;
@@ -266,19 +283,43 @@ static void hook_input(int64_t now) {
             finish();
             return;
         }
+        if (screen >= 0) {
+            pressable = 1;
+            if (blind) {
+                blind = 0;
+                hos_log("skip title: the game waits on %s at frame %lld: pressing as it waits again", press_on[screen], frame());
+            }
+        }
     }
-    if (!wait_seen) {
+    if (done_pressing) return;
+    if (checked) {   /* (the check's A taken: a load that begins after its press, seen once the A is released) */
+        if (!hos_oot_loading())
+            down_since = 1;
+        else if (down_since && now >= released_ms) {
+            done_pressing = 1;
+            hos_log("skip title: the game is loading at frame %lld, after the check's A: no more presses", frame());
+            return;
+        }
+    }
+    if (!pressable && !blind) {
         if (now - start_ms < kHookGraceMs) return;
-        hooked = 0;
+        blind = 1;
         next_ms = now;
-        hos_log("skip title: the game told no button wait in %.0f s: pressing A every %.0f s", kHookGraceMs / 1000.0,
-                kEveryMs / 1000.0);
+        hos_log("skip title: the game told no button wait on the title, its list or its check in %.0f s: pressing A every %.0f s "
+                "until it does", kHookGraceMs / 1000.0, kEveryMs / 1000.0);
+    }
+    if (blind) {
+        if (now < next_ms) return;
+        hos_hid_tap("0:A/200");
+        next_ms = now + kEveryMs;
         return;
     }
     if (wait_screen < 0 || now < wait_begun_ms + kSettleMs || now < next_ms) return;
     hos_hid_tap("0:A/200");
     if (!wait_presses) hos_log("skip title: A on %s at frame %lld", press_on[wait_screen], frame());
     wait_presses++;
+    if (wait_screen == kScreens - 1)   /* (the flag down as it is pressed counts: a load after it is the press's) */
+        checked = 1, down_since = !hos_oot_loading(), released_ms = now + kReleasedMs;
     next_ms = now + (wait_presses < kPressesPerWait ? kAgainMs : kEveryMs);
 }
 

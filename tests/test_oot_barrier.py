@@ -22,7 +22,8 @@ ORs into polled words, each where the patch put its text. Each place is built wi
 and, side by side, with the patch's text there (OLD_PLACES, made-up places of the lift's form), and run over stand-ins that log every call
 (the switch on or off, the wait answering yes or no): the same calls with the same arguments in the same order, and the
 same registers and memory. A wait told the wrong word, or a wake told the wrong block, is caught (the side-by-side run of
-a broken callback must fail).
+a broken callback must fail). Each sleep site has guards elsewhere in its function (the loop head's loads and the masks'
+slot its wait is told), so a build that moved them does not resolve.
 
 python -I -B tests/test_oot_barrier.py [--cc gcc]
 """
@@ -511,6 +512,12 @@ def side_by_side(callbacks_text=None):
         if x.at == "replace":
             call = lifted.split("\n")[0]
             check(call.endswith(SLEEP_CALL), "%s's place is not the sleep's call" % x.name)
+            # (the words and registers the wait is told come from the loop's head and the stack, elsewhere in the function:
+            # its guards are what keep a build that moved them from resolving; the side-by-side runs cannot see them)
+            check(len(x.guards) >= 3 and all(off != x.signature_offset and any(m == 0xffffffff for _, m in words)
+                                             for off, words in x.guards),
+                  "%s's guards do not hold the loop head's loads and the masks' slot (at least three, apart from its "
+                  "signature, each with a whole word)" % x.name)
             pc = int(call.split("0x")[1].split("ULL")[0], 16) - 4
             check(pc == int(x.function[2:], 16) + x.offset, "%s is not at the call whose return address the patch named" % x.name)
             hook = (hooks.call_replaced(hooks.line(x), pc, 0x85106220) + "\n" + call + "\n" + hooks.REPLACE_END + "\n"

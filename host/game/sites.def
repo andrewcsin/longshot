@@ -7,13 +7,17 @@
      HOS_VALUE(<ident>, "<name>", <type>, <sym>)   a value a data rule reads (rule sites' `value`): the C variable sym,
                                                    volatile, defined by the feature that owns it; hos_value_set writes it
      HOS_TABLE(<ident>, "<name>", <sym>)           a table a data rule reads: const void *volatile sym; hos_table_publish
+     HOS_SITE_OUTCOME(<ident>, "<name>")           a site above that changes the game's outcome on a worker thread (branch,
+                                                   allow, jump, replace, can_return): no callback set at run time
+                                                   (hos_site_add and hos_site_set refuse it); the lift stops when these
+                                                   lines are not exactly the table's such sites
 
    <ident> is the site's name with each dot an underscore (builder/crates/sites ident); the lifted code names hos_site_on_<ident> and
    hos_site_fn_<ident>, so a site in a table with no line here would not link: the lift stops first, naming it
    (builder/crates/sites apply), and builder/crates/sites/tests/repository.rs checks every table against this list. A line for a site no table has (another
    game build's) costs a byte and a pointer. docs/dev/reference/hooks.md has the rest. */
 
-/* The Insert menu's Text speed and Text size: host/oot_text_size.c */
+/* The Insert menu's Text speed and Text size: host/oot_text_step.c */
 HOS_SITE_ENGINE(text_letterStep, "text.letterStep", hos_text_letter_step)
 
 /* Skip opening: host/oot_sites.c over host/hos_main.c's hos_oot_opening */
@@ -225,3 +229,45 @@ HOS_SITE_ENGINE(ui_layoutBuilt, "ui.layoutBuilt", hos_site_ui_layout_built)
 /* The frame's real time at the step divides (inline rules: host/nn_vi.c owns both values) */
 HOS_VALUE(frame_seconds, "frame.seconds", uint32_t, hos_frame_seconds_bits)
 HOS_VALUE(frame_stepObject, "frame.stepObject", uint64_t, hos_step_probe)
+
+/* The sites that change the game's outcome on a worker thread: their engine feature's callback alone (builder/crates/sites
+   check_site and apply; docs/dev/reference/hooks.md, who may change the outcome) */
+HOS_SITE_OUTCOME(opening_timeline, "opening.timeline")
+HOS_SITE_OUTCOME(opening_skipQuery, "opening.skipQuery")
+HOS_SITE_OUTCOME(save_request, "save.request")
+HOS_SITE_OUTCOME(zstd_stream, "zstd.stream")
+HOS_SITE_OUTCOME(zstd_frames, "zstd.frames")
+HOS_SITE_OUTCOME(cloth_solve, "cloth.solve")
+HOS_SITE_OUTCOME(movie_frameCount, "movie.frameCount")
+HOS_SITE_OUTCOME(render_sceneFormat, "render.sceneFormat")
+HOS_SITE_OUTCOME(horse_jumpStep, "horse.jumpStep")
+HOS_SITE_OUTCOME(texture_compactAsk, "texture.compactAsk")
+HOS_SITE_OUTCOME(sound_job, "sound.job")
+HOS_SITE_OUTCOME(frame_wholePickup, "frame.wholePickup")
+HOS_SITE_OUTCOME(frame_wholeWater, "frame.wholeWater")
+HOS_SITE_OUTCOME(frame_wholeTimeOfDay, "frame.wholeTimeOfDay")
+HOS_SITE_OUTCOME(frame_wholeScarecrowPlay, "frame.wholeScarecrowPlay")
+HOS_SITE_OUTCOME(frame_wholeScarecrowRecord, "frame.wholeScarecrowRecord")
+HOS_SITE_OUTCOME(frame_wholeScarecrowLast, "frame.wholeScarecrowLast")
+HOS_SITE_OUTCOME(frame_wholeFloorWeb, "frame.wholeFloorWeb")
+HOS_SITE_OUTCOME(camera_followYaw, "camera.followYaw")
+HOS_SITE_OUTCOME(physics_floorCarry, "physics.floorCarry")
+HOS_SITE_OUTCOME(physics_floorCarryOther, "physics.floorCarryOther")
+HOS_SITE_OUTCOME(physics_floorCarryThird, "physics.floorCarryThird")
+HOS_SITE_OUTCOME(options_voiceWritten, "options.voiceWritten")
+HOS_SITE_OUTCOME(heap_gpuAlloc, "heap.gpuAlloc")
+HOS_SITE_OUTCOME(heap_gpuAllocOther, "heap.gpuAllocOther")
+HOS_SITE_OUTCOME(heap_cpuAlloc, "heap.cpuAlloc")
+HOS_SITE_OUTCOME(heap_cpuAllocOther, "heap.cpuAllocOther")
+HOS_SITE_OUTCOME(anim_loopStep, "anim.loopStep")
+HOS_SITE_OUTCOME(anim_loopStepOther, "anim.loopStepOther")
+HOS_SITE_OUTCOME(anim_loopPose, "anim.loopPose")
+HOS_SITE_OUTCOME(steer_rateLower, "steer.rateLower")
+HOS_SITE_OUTCOME(steer_rateUpper, "steer.rateUpper")
+HOS_SITE_OUTCOME(barrier_sleepClaim, "barrier.sleepClaim")
+HOS_SITE_OUTCOME(barrier_sleepGather, "barrier.sleepGather")
+HOS_SITE_OUTCOME(barrier_sleepDone, "barrier.sleepDone")
+HOS_SITE_OUTCOME(barrier_sleepOther, "barrier.sleepOther")
+HOS_SITE_OUTCOME(barrier_sleepThird, "barrier.sleepThird")
+HOS_SITE_OUTCOME(dynres_fixedPath, "dynres.fixedPath")
+HOS_SITE_OUTCOME(dynres_fixedScale, "dynres.fixedScale")

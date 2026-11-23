@@ -1,5 +1,5 @@
-"""The parity gates 3, 4 and 5 of the Modding API (the spec's section 16, the plan's M1; docs/dev/reference/parity-gates.md): a change to
-the game's core is proven to change nothing a player could see by playing one fixed scripted run on two builds and comparing.
+"""The parity gates 3, 4 and 5 (docs/dev/reference/parity-gates.md): a refactor of how Longshot changes the game's code is
+proven to change nothing a player could see by playing one fixed scripted run on two builds and comparing.
 
     python -I scripts/parity_gates.py ab --a main=GAME_A --b branch=GAME_B [--out DIR] [--no-aa] [--save NAME] [--boot-save]
                                          [--env NAME=VALUE ...] [--b-env NAME=VALUE ...] [--dry-run]
@@ -143,7 +143,7 @@ EXACT = ("map", "age", "life", "max_life", "rupees")
 SPREAD = ("pos", "facing", "camera")
 # Within a tolerance, by the checkpoint's kind: metres for the position, degrees for Link's facing and the camera's yaw. A
 # spawn is a fixed point; a walk can start a frame apart (the bridge starts a press at the first controller read after the
-# request, and the game reads the controller from a job worker at times: the plan's S1), about 0.1 m at a run. The camera
+# request, and the game reads the controller from a job worker at times), about 0.1 m at a run. The camera
 # follows Link on its own and turns with the right stick. Widened to NOISE_FACTOR times what two runs of one build differed
 # by (compare --noise), never narrowed, and never past CEILING: two runs of one build further apart than that are a gate that
 # cannot see a change of that size, and fail.
@@ -163,19 +163,15 @@ MAX_NOISY_SAVE_BYTES = 64     # (a save file's bytes that differed between two r
 
 # ---- gate 5: nothing started (docs/dev/reference/parity-gates.md#gate-5-nothing-started) ----
 
-# With no mods the game starts nothing of the mod system. What a run shows of it:
+# With no mods the game loads none and makes nothing for them. What a run shows of it:
 #   - the log says the mods loader looked and found none: host/mods.c hos_mods_init's "mods: none in <HOS_MODS>" (the run's
 #     HOS_MODS is an empty folder of its own) is REQUIRED, and its lines for mods found are MODS_LOADED;
-#   - every later piece of the mod system says in the log when it starts, with a line that begins with one of RESERVED_LOG's
-#     names ("script runtime: started ...", host/modapi/loader.c; "modcache: wrote ...", "broker: started ...", "texture packs: ..."
-#     of host/texture_packs.c and the renderer's "vk: texture packs: ..."), and none
-#     may appear;
-#   - the mod system's folder is modcache in the game folder (CACHE_NAMES: host/mods.c's size table and list note, the
-#     unpacked packages of host/modapi/loader.c, the merged-file cache): none in the game folder, the run's user folder or
-#     its working folder;
-#   - the mod system's threads are named lsmod-<what> (15 characters at most, Linux's limit) and its broker process
-#     longshot-broker (RESERVED_THREADS, RESERVED_PROCESSES): neither among the game's threads or children at the run's end,
-#     which must both be read.
+#   - no log line begins with one of RESERVED_LOG's names: "modcache: ", and names nothing in the game uses yet, held for
+#     parts to come, whose pull requests say when they start in these words;
+#   - the mods' folder is modcache in the game folder (CACHE_NAMES: host/mods.c's size table and list note, with mods only):
+#     none in the game folder, the run's user folder or its working folder;
+#   - no thread named lsmod-<what> (15 characters at most, Linux's limit) and no child process of RESERVED_PROCESSES' names
+#     (both held as above) among the game's threads or children at the run's end, which must both be read.
 REQUIRED_LOG = (("the mods loader found no mods", re.compile(r"\bmods: none in ")),)
 MODS_LOADED = re.compile(r"\bmods: (\d+ mods from |.+ <- |.+: \d+ RomFS files)")
 RESERVED_LOG = re.compile(r"(?:^|\] |: )(script runtime|mod runtime|modcache|merged files|broker|texture packs): ", re.I)
@@ -591,9 +587,9 @@ def inner_command(game, out, name, save, watch_from, boot_save, env):
 
 
 def queue_command(name, inner):
-    """One run as a job of the PC's queue, in --mode shared"""
+    """One run as a job of the PC's queue, in --mode shared, with what it is for the game's version line (AGENTS.md)"""
     return [sys.executable, "-I", "-B", os.path.join(ROOT, "scripts", "dev.py"), "queue", "run", "parity-" + name,
-            "--mode", "shared", "--"] + inner
+            "--mode", "shared", "--desc", "parity gates run " + name, "--"] + inner
 
 
 def run(args):
@@ -1087,8 +1083,16 @@ def make_noise(runs):
         sa, _ = run_saves(first, first_dir)
         sb, _ = run_saves(other, other_dir)
         for rel in sorted(set(sa or {}) & set(sb or {})):
-            if len(sa[rel]) == len(sb[rel]) and sa[rel] != sb[rel]:
-                noise["saves"].setdefault(rel, []).extend(diff_ranges(sa[rel], sb[rel]))
+            da, db, skip = sa[rel], sb[rel], []
+            if rel.endswith("caption.sav"):   # (its date and picture: left out as compare_saves leaves them out)
+                ma, mb = caption_mask(da), caption_mask(db)
+                if ma and mb and ma[:-1] == mb[:-1]:
+                    cut = module("longshot_saves").CAPTION_JPEG_LEN
+                    da, db, skip = da[:cut], db[:cut], ma[:-1]
+            if len(da) == len(db) and da != db:
+                ranges = [r for r in diff_ranges(da, db) if not inside(r, skip)]
+                if ranges:
+                    noise["saves"].setdefault(rel, []).extend(ranges)
     noise["flags"] = sorted(flags)
     return noise
 

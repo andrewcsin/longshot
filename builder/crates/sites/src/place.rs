@@ -309,6 +309,13 @@ pub fn place(sites: &[Site], lift: &Lift<'_>, found: &Found, host: &HostList) ->
                 Point::Jump { pc, to: target }
             }
             Form::After => {
+                if replaced.contains(&pc) {
+                    bad.push(format!(
+                        "  {}: {here} is replaced by another site, or has C after it (Lifter.after): one or the other",
+                        s.name
+                    ));
+                    continue;
+                }
                 after.insert(pc);
                 Point::After { pc }
             }

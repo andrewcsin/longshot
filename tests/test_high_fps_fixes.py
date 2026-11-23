@@ -46,7 +46,7 @@ from pathlib import Path
 ROOT = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(ROOT / "tests"))   # (python -I leaves the check's own folder off the path)
 from srccut import block  # noqa: E402
-from sitecheck import site, callback, hooks, slot  # noqa: E402
+from sitecheck import site, callback, engine_fn, hooks, slot  # noqa: E402
 
 FIXTURE = r"""
 #include "oot_high_fps.h"
@@ -598,6 +598,8 @@ class HighFpsTests(unittest.TestCase):
         if not compiler:
             self.skipTest("no C compiler")
         for x in sites:   # (the second site's flag and slot under the first's names: the same callback)
+            self.assertEqual(engine_fn(x), "hos_site_solver_steps", "%s's host/game/sites.def line calls another callback"
+                             % x.name)
             line = hooks.line(x).replace(x.ident, "physics_solverSteps")
             code = (SOLVER_SIDE.replace("@CALLBACK@", callback("int hos_site_solver_steps("))
                     .replace("@HOOKED@", CUT + line + "\n" + STORE).replace("@PATCHED@", CUT + OLD_SOLVER + STORE))

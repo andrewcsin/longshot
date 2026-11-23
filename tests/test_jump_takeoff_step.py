@@ -28,14 +28,14 @@ update, 0.2 ms after f_80b97d10 as in the game, and the update after it, a frame
   update more than 50 ms after it, no takeoff, and HOS_FPS_TAKEOFF=0 are left as the game has them;
 - without the hooks, with only jump.takeoffSpeed's, and with both sites' flags off, the build fails the 94 fps check (the bug,
   and the speed alone does nothing);
-- the sites are at those places (their signatures and the velocity site's guard cover the store and the call).
+- the sites are at those places (the speed site's signature ends with the store; the velocity site, with no words of its
+  own, is the second of the two set-velocity calls through the world's vtable slot 0x190 after physics.driveTargetOther's
+  point: a third, or one gone, stops the lift).
 No game files or lifted function body are used.
 
 python -I -B tests/test_jump_takeoff_step.py [--cc gcc]
 """
 import argparse
-import contextlib
-import io
 import os
 import subprocess
 import sys
@@ -266,7 +266,8 @@ def main():
     # after its other copy; the lift finds it, and tests/test_hooks.py checks how an anchor is found)
     assert velocity.inside == "physics.driveTargetOther" and velocity.signature is None and not velocity.guards
     p = velocity.point
-    assert (p.kind, p.target, p.start, p.end, p.ordinal, p.shift) == ("vcall", 0x190, "physics.driveTargetOther", None, 1, 0), \
+    assert (p.kind, p.target, p.start, p.end, p.ordinal, p.of, p.shift) == ("vcall", 0x190, "physics.driveTargetOther", None, 1, 2,
+                                                                           0), \
         "jump.takeoffVelocity is not before the set-velocity call: " + p.describe()
     text = (ROOT / "host" / "oot_high_fps.c").read_text(encoding="utf-8")
     host = between(text, "/* A jump's takeoff speed (host/oot_high_fps.h oot_takeoff_rest_speed)", "static volatile uint64_t link_body;")

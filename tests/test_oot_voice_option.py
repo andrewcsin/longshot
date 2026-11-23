@@ -14,7 +14,7 @@ entries) and stand-ins for the game's "was it written" and for the branch that r
 - option.sav read: the option's value replaced and not listed is applied, once (this fails without the fix);
 - a write from the Options screen is applied once, as before; another flag's write applies nothing;
 - another question through the hook (another flag's hash) gets the game's answer alone; a GameDataMgr without the option or
-  not made yet: the game's answer alone;
+  not made yet: the game's answer alone; the option's entry index past the count reads entry 0, as the game does;
 - HOS_VOICE_OPTION_FOLLOW=0: the game's answer alone, as shipped (the saved choice is not applied);
 - the site is the update's call alone (another caller of f_80a9d1c0 is left), in the supported build's table.
 
@@ -215,6 +215,12 @@ int main(int argc, char **argv) {
     store64(HOLDER, MGR), update();
     CHECK(applies == 5 && applied == JAPANESE);
     puts("PASS: another flag's question gets the game's answer; no option or no GameDataMgr: the game's answer alone");
+    /* the option's entry index past the count: entry 0 read, as the game reads it (and main did), so its change is seen */
+    store32(TABLE + 8 * 2 + 4, 9), update();
+    CHECK_WHY(applies == 6, "an option index past the entries' count is not read as entry 0, as the game reads it");
+    store32(TABLE + 8 * 2 + 4, 3), update();
+    CHECK(applies == 7 && applied == JAPANESE);
+    puts("PASS: an index past the count reads entry 0, as the game does");
 #endif
     return 0;
 }

@@ -552,6 +552,57 @@ impl Helper {
     }
 }
 
+/// A global of the host's that the IR reads or writes by its symbol: a hook site's flag byte or callback slot, a data
+/// rule's value, the replaced call's callee (host/game/sites.h).
+#[derive(Clone, Debug, PartialEq, Eq, Hash, PartialOrd, Ord)]
+pub struct Global {
+    /// Its C name.
+    pub symbol: String,
+    /// Whether it is `_Thread_local` (one per host thread).
+    pub thread_local: bool,
+}
+
+impl Global {
+    /// The process-wide global `symbol`.
+    pub fn new(symbol: impl Into<String>) -> Global {
+        Global { symbol: symbol.into(), thread_local: false }
+    }
+
+    /// The thread-local global `symbol`.
+    pub fn thread_local(symbol: impl Into<String>) -> Global {
+        Global { symbol: symbol.into(), thread_local: true }
+    }
+}
+
+/// The host function an [`Op::HostCall`] calls.
+#[derive(Clone, Debug, PartialEq, Eq, Hash)]
+pub enum Callee {
+    /// The function of this C name.
+    Named(String),
+    /// The function whose address a global holds (a site's callback slot): read once, volatile, and called.
+    Slot(Global),
+}
+
+impl Display for Callee {
+    fn fmt(&self, f: &mut Formatter<'_>) -> fmt::Result {
+        match self {
+            Callee::Named(n) => f.write_str(n),
+            Callee::Slot(g) => write!(f, "[{}]", g.symbol),
+        }
+    }
+}
+
+/// One argument of an [`Op::HostCall`].
+#[derive(Clone, Debug, PartialEq, Eq, Hash)]
+pub enum HostArg {
+    /// The guest context (`Ctx *`): the guest state goes to it before the call and comes back after.
+    Ctx,
+    /// A value of the function's (an integer or a float).
+    Value(Value),
+    /// The address of a function of this C name (a `void (*)(Ctx *)`, as `A64Fn`).
+    Function(String),
+}
+
 /// An instruction.
 #[derive(Clone, Debug, PartialEq, Eq, Hash)]
 pub enum Op {
@@ -738,6 +789,31 @@ pub enum Op {
         /// The call's number.
         imm: u16,
     },
+    /// A volatile load of a host global: an integer of `ty`.
+    HostLoad {
+        /// The global.
+        global: Global,
+        /// What it reads.
+        ty: Type,
+    },
+    /// A volatile store of an integer to a host global.
+    HostStore {
+        /// The global.
+        global: Global,
+        /// What it writes.
+        value: Value,
+    },
+    /// A call of a host function by the C ABI: its value of `ret`, or none. With [`HostArg::Ctx`] among its arguments
+    /// the guest state goes to the context before it and comes back after, as across an SVC (the host may read and
+    /// write any location); without, it reads and writes no guest state.
+    HostCall {
+        /// What it calls.
+        callee: Callee,
+        /// Its arguments, in order.
+        args: Vec<HostArg>,
+        /// What it returns, if anything (an integer or a float).
+        ret: Option<Type>,
+    },
 }
 
 /// Where an edge goes.
@@ -813,7 +889,16 @@ impl Op {
             | Op::Counter
             | Op::Call { .. }
             | Op::SetjmpCall { .. }
-            | Op::Svc { .. } => Vec::new(),
+            | Op::Svc { .. }
+            | Op::HostLoad { .. } => Vec::new(),
+            Op::HostCall { args, .. } => args
+                .iter_mut()
+                .filter_map(|a| match a {
+                    HostArg::Value(v) => Some(v),
+                    HostArg::Ctx | HostArg::Function(_) => None,
+                })
+                .collect(),
+            Op::HostStore { value: v, .. } => vec![v],
             Op::Set(_, v)
             | Op::Un(_, v)
             | Op::Cast(_, _, v)
@@ -862,7 +947,18 @@ impl Op {
     /// Whether the guest state goes to the context and back across it (a call, an SVC): every location is read
     /// there, and may have changed after.
     pub fn exposes_state(&self) -> bool {
-        matches!(self, Op::Call { .. } | Op::SetjmpCall { .. } | Op::CallIndirect { .. } | Op::Svc { .. })
+        match self {
+            Op::Call { .. } | Op::SetjmpCall { .. } | Op::CallIndirect { .. } | Op::Svc { .. } => true,
+            Op::HostCall { args, .. } => args.contains(&HostArg::Ctx),
+            _ => false,
+        }
+    }
+
+    /// Whether, across it, the calling convention's callee-saved registers (X19 to X29, SP) keep their values: a plain
+    /// guest call's. A host call or an SVC may write any location, and a setjmp owner's call may come back by a
+    /// longjmp, so every location is read again after those.
+    pub fn keeps_callee_saved(&self) -> bool {
+        matches!(self, Op::Call { .. } | Op::CallIndirect { .. })
     }
 }
 
@@ -913,6 +1009,23 @@ pub struct Block {
     pub insts: Vec<Value>,
     /// How it ends (`None` while it is being built).
     pub term: Option<Term>,
+    /// Whether control enters it as a guest block's start (at `pc`): a profile counts its entries. A block an edit
+    /// made (a hook's call, the code after it) is not one.
+    pub guest_start: bool,
+    /// Whether its conditional branch, if it ends in one, is the guest's own (of the guest block at `pc`): a profile
+    /// counts it taken. An edit's test (a hook's flag, its answer) is not.
+    pub guest_term: bool,
+}
+
+/// What made a block, for [`Function::add_block_of`].
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum BlockOrigin {
+    /// A guest block's start.
+    Guest,
+    /// The rest of a guest block after an edit split it: its end is the guest block's.
+    Rest,
+    /// An edit's own code.
+    Edit,
 }
 
 /// A guest function.
@@ -928,6 +1041,10 @@ pub struct Function {
     pure: HashMap<(BlockId, Op), Value>,
     /// The helpers its [`Op::Checked`]s call.
     helpers: Vec<Helper>,
+    /// Its symbol when it is not `f_<entry>` (a function's body under a wrapper of that name).
+    symbol: Option<String>,
+    /// Whether it is a wrapper around a body of another symbol (no guest code of its own: a profile counts nothing).
+    pub wrapper: bool,
 }
 
 impl Function {
@@ -940,20 +1057,47 @@ impl Function {
             blocks: Vec::new(),
             pure: HashMap::new(),
             helpers: Vec::new(),
+            symbol: None,
+            wrapper: false,
         };
         f.start = f.add_block(entry);
         f
     }
 
-    /// Its name: `f_<entry>`, as the old lifter's.
+    /// Its name: `f_<entry>`, or the symbol it was given ([`Function::set_symbol`]).
     pub fn name(&self) -> String {
-        format!("f_{:08x}", self.entry)
+        self.symbol.clone().unwrap_or_else(|| format!("f_{:08x}", self.entry))
     }
 
-    /// A new, empty block starting at `pc`.
+    /// Its symbol when it is not `f_<entry>`.
+    pub fn symbol(&self) -> Option<&str> {
+        self.symbol.as_deref()
+    }
+
+    /// Names it `symbol` in place of `f_<entry>` (a body under a wrapper that has the guest function's name).
+    pub fn set_symbol(&mut self, symbol: impl Into<String>) {
+        self.symbol = Some(symbol.into());
+    }
+
+    /// A new, empty block starting at `pc` (a guest block's start).
     pub fn add_block(&mut self, pc: u64) -> BlockId {
-        self.blocks.push(Block { pc, insts: Vec::new(), term: None });
+        self.add_block_of(pc, BlockOrigin::Guest)
+    }
+
+    /// A new, empty block of the guest block at `pc`, made by `origin`.
+    pub fn add_block_of(&mut self, pc: u64, origin: BlockOrigin) -> BlockId {
+        let (guest_start, guest_term) = match origin {
+            BlockOrigin::Guest => (true, true),
+            BlockOrigin::Rest => (false, true),
+            BlockOrigin::Edit => (false, false),
+        };
+        self.blocks.push(Block { pc, insts: Vec::new(), term: None, guest_start, guest_term });
         BlockId(self.blocks.len() as u32 - 1)
+    }
+
+    /// Says whether block `b`'s end is the guest's own ([`Block::guest_term`]).
+    pub fn set_guest_term(&mut self, b: BlockId, guest: bool) {
+        self.blocks[b.0 as usize].guest_term = guest;
     }
 
     /// The block `b`.
@@ -1099,6 +1243,8 @@ impl Function {
             Op::CmpXchg { expected, .. } => of(expected),
             Op::Cmp(_, a, _) => of(a).map(|t| t.with_elem(Type::I1)),
             Op::Ldxr { .. } | Op::Counter => Some(Type::I64),
+            Op::HostLoad { ty, .. } => Some(*ty),
+            Op::HostCall { ret, .. } => *ret,
             Op::Ldxp { .. } => Some(Type::I128),
             Op::Stxr { .. } | Op::Stxp { .. } => Some(Type::I32),
             Op::Set(..)
@@ -1109,7 +1255,8 @@ impl Function {
             | Op::Call { .. }
             | Op::SetjmpCall { .. }
             | Op::CallIndirect { .. }
-            | Op::Svc { .. } => None,
+            | Op::Svc { .. }
+            | Op::HostStore { .. } => None,
         }
     }
 
@@ -1166,7 +1313,10 @@ impl Op {
             | Op::Call { .. }
             | Op::SetjmpCall { .. }
             | Op::CallIndirect { .. }
-            | Op::Svc { .. } => false,
+            | Op::Svc { .. }
+            | Op::HostLoad { .. }
+            | Op::HostStore { .. }
+            | Op::HostCall { .. } => false,
         }
     }
 }
@@ -1233,6 +1383,19 @@ impl Display for Op {
             Op::CallIndirect { target, usual: None } => write!(f, "call [{target}]"),
             Op::CallIndirect { target, usual: Some(u) } => write!(f, "call [{target}] usually f_{u:08x}"),
             Op::Svc { imm } => write!(f, "svc {imm:#x}"),
+            Op::HostLoad { global, ty } => write!(f, "host load {ty} @{}", global.symbol),
+            Op::HostStore { global, value } => write!(f, "host store @{}, {value}", global.symbol),
+            Op::HostCall { callee, args, .. } => {
+                let args: Vec<String> = args
+                    .iter()
+                    .map(|a| match a {
+                        HostArg::Ctx => "ctx".to_string(),
+                        HostArg::Value(v) => v.to_string(),
+                        HostArg::Function(n) => format!("@{n}"),
+                    })
+                    .collect();
+                write!(f, "host call {callee}({})", args.join(", "))
+            }
         }
     }
 }

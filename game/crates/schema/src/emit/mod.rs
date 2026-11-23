@@ -18,6 +18,7 @@ mod dts;
 mod markdown;
 mod rust;
 mod schema_json;
+mod system;
 
 use std::path::Path;
 
@@ -25,6 +26,7 @@ pub use dts::dts;
 pub use markdown::{guide, guide_blocks, permissions, reference};
 pub use rust::rust;
 pub use schema_json::schema_json;
+pub use system::system_mods_rust;
 
 use crate::error::{SchemaError, fail};
 use crate::model::Schema;

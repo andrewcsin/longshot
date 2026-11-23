@@ -186,6 +186,26 @@ fn after_failure(f: &Failure, p: &Places, r: &Reporter) {
     }
 }
 
+/// The finish's assets, each with what it is and how its making came out (optional in the game: a failure is a
+/// warning at the finish).
+fn make_assets(
+    st: &Stages,
+    at: &stages::AssetPlaces<'_>,
+    windows: bool,
+    r: &Reporter,
+) -> Vec<(&'static str, Result<()>)> {
+    let mut made = vec![
+        ("the texts reworded for a PC", st.assets.texts(at, r)),
+        ("the other controllers' button prompts", st.assets.prompts(at, r)),
+        ("the shader list", st.assets.shader_list(at, r)),
+        ("the shipped pipeline lists", st.assets.pipelines(at, r)),
+    ];
+    if !windows {
+        made.push(("the window's icon", st.assets.window_icon(at, r)));
+    }
+    made
+}
+
 /// The game folder's new files from the build: (source, destination), and the game's executable's place.
 fn finished_files(
     p: &Places,
@@ -304,11 +324,20 @@ pub fn build(o: &BuildOptions, p: &Places, st: &Stages, r: &Reporter) -> Result<
         let (title, _) = game_files::title::kept(&p.out);
         build_assets::title_res(&p.work.dir.join("longshot_game.res"), title.as_deref())?;
     }
-    let (lifted, compiled, romfs) = std::thread::scope(|s| -> Result<_> {
+    let (lifted, compiled, romfs, made) = std::thread::scope(|s| -> Result<_> {
+        // (the romfs's index, then the finish's assets from it (texts, prompts, shader list, pipeline lists, icon):
+        // they need nothing of the lift or the compile, so they are made beside them, on a quarter of the workers,
+        // instead of after the compile)
         let romfs = s.spawn(|| {
             let t = Instant::now();
             let placed = st.game.romfs(&o.game, &p.out, r);
-            (placed, t.elapsed().as_secs_f64())
+            let secs = t.elapsed().as_secs_f64();
+            let made = placed.is_ok().then(|| {
+                let at =
+                    stages::AssetPlaces { out: &p.out, work: &p.work.dir, root: &p.root, jobs: (p.jobs / 4).max(1) };
+                make_assets(st, &at, windows, r)
+            });
+            (placed, secs, made)
         });
         let rest = (|| -> Result<_> {
             let tables = p.root.join("host").join("game");
@@ -356,7 +385,7 @@ pub fn build(o: &BuildOptions, p: &Places, st: &Stages, r: &Reporter) -> Result<
             clock.done("compile");
             Ok((patches, lifted, compiled))
         })();
-        let (placed, romfs_seconds) =
+        let (placed, romfs_seconds, made) =
             romfs.join().map_err(|_| Error::format("the romfs's index", "its thread panicked"))?;
         let (patches, lifted, compiled) = rest?;
         let placed = placed?;
@@ -370,7 +399,7 @@ pub fn build(o: &BuildOptions, p: &Places, st: &Stages, r: &Reporter) -> Result<
                 format!("; {} damaged files stood in for", placed.stood_in.len())
             }
         ));
-        Ok(((patches, lifted), compiled, placed))
+        Ok(((patches, lifted), compiled, placed, made.unwrap_or_default()))
     })?;
     let ((patches, lifted), compiled, _romfs) = (lifted, compiled, romfs);
     r.log(format!(
@@ -407,13 +436,8 @@ pub fn build(o: &BuildOptions, p: &Places, st: &Stages, r: &Reporter) -> Result<
         }
         r.progress(0.3 + 0.15 * i as f64);
     };
-    let at = stages::AssetPlaces { out: &p.out, work: &p.work.dir, root: &p.root, jobs: p.jobs };
-    optional(1, "the texts reworded for a PC", st.assets.texts(&at, r));
-    optional(2, "the other controllers' button prompts", st.assets.prompts(&at, r));
-    optional(3, "the shader list", st.assets.shader_list(&at, r));
-    optional(4, "the shipped pipeline lists", st.assets.pipelines(&at, r));
-    if !windows {
-        optional(4, "the window's icon", st.assets.window_icon(&at, r));
+    for (i, (what, result)) in made.into_iter().enumerate() {
+        optional(i + 1, what, result);
     }
     fsx::write_if_changed(&p.out.join("language.txt"), folder::language_text(language).as_bytes())?;
     if let Some(level) = o.compile_shaders {

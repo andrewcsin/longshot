@@ -16,10 +16,24 @@
 
 pub mod faces;
 pub mod glyphs;
+pub mod guides;
+pub mod icons;
 pub mod keys;
 pub mod layout;
+pub mod textures;
 
-use build_core::{Error, Result};
+use crate::cache::Cache;
+use crate::romfs::Romfs;
+use crate::texture::{self, Texture};
+use crate::zs::{self, Dictionaries};
+use build_core::key::Key;
+use build_core::report::Reporter;
+use build_core::{Error, IoContext, Result, fsx};
+use std::cell::{OnceCell, RefCell};
+use std::collections::{BTreeMap, HashMap};
+use std::path::{Path, PathBuf};
+use std::sync::Mutex;
+use std::sync::atomic::{AtomicUsize, Ordering};
 
 /// The game's icon font, under the romfs.
 pub const FONT: &str = "Font2/Scalable/External.Nin_Ounce_NVN2.bfotf.zs";
@@ -55,6 +69,323 @@ pub fn wrap(key: u32, otf: &[u8]) -> Vec<u8> {
         out.extend_from_slice(&(u32::from_le_bytes(*w) ^ key).to_le_bytes());
     }
     out
+}
+
+/// The recipes' versions: raised when the same inputs would make another output ([`crate::cache`]).
+const FONT_RECIPE: &str = "prompts font 1";
+const TEXTURES_RECIPE: &str = "prompts textures 1";
+const LAYOUT_RECIPE: &str = "prompts layouts 1";
+
+/// Where the prompts' own inputs are (the repository's, not the game's).
+#[derive(Clone, Debug)]
+pub struct Sources {
+    /// Kenney's Input Prompts fonts (`third_party/kenney_input`).
+    pub kenney: PathBuf,
+    /// Kenney's keyboard font's folder (`third_party/kenney_input_keyboard`).
+    pub kenney_keyboard: PathBuf,
+    /// The hand-made pictures, a folder a face (`<faces>/<face>/<layer>.png`).
+    pub faces: PathBuf,
+}
+
+impl Sources {
+    /// The places in a checkout (or a packaged builder's tools) at `root`. The hand-made pictures are in
+    /// `assets/prompt_faces/`, or where the old builder keeps them (`nx2/prompt_faces/`) until they move there.
+    pub fn in_checkout(root: &Path) -> Sources {
+        let faces = root.join("assets/prompt_faces");
+        Sources {
+            kenney: root.join("third_party/kenney_input"),
+            kenney_keyboard: root.join("third_party/kenney_input_keyboard"),
+            faces: if faces.is_dir() { faces } else { root.join("nx2/prompt_faces") },
+        }
+    }
+}
+
+/// What to make.
+#[derive(Clone, Debug)]
+pub struct Options {
+    /// The faces, in `HOS_PROMPT_*` order (default: all of them).
+    pub faces: Vec<&'static str>,
+    /// Whether to make the textures (else the game keeps the Switch's icons in them).
+    pub textures: bool,
+    /// A folder to write every face's layers into as PNG (and the game's textures they go into), to rework one by hand.
+    pub dump: Option<PathBuf>,
+    /// Workers for the faces' textures.
+    pub jobs: usize,
+}
+
+impl Default for Options {
+    fn default() -> Options {
+        Options { faces: faces::all_faces(), textures: true, dump: None, jobs: 1 }
+    }
+}
+
+/// What [`make`] did: the outputs made now, and those kept.
+#[derive(Debug, Default)]
+pub struct Made {
+    /// Made now.
+    pub made: Vec<String>,
+    /// Kept from an earlier build (their inputs the same).
+    pub kept: Vec<String>,
+}
+
+fn kenney_fonts(sources: &Sources, cache: &Cache, key: &mut Key) -> Result<BTreeMap<String, Vec<u8>>> {
+    let mut out = BTreeMap::new();
+    for dir in [&sources.kenney, &sources.kenney_keyboard] {
+        let Ok(entries) = std::fs::read_dir(dir) else { continue };
+        let mut paths: Vec<PathBuf> = entries
+            .filter_map(|e| e.ok().map(|e| e.path()))
+            .filter(|p| p.extension().is_some_and(|x| x == "otf"))
+            .collect();
+        paths.sort();
+        for p in paths {
+            let name = p.file_name().map(|n| n.to_string_lossy().into_owned()).unwrap_or_default();
+            cache.key_file(key, &name, &p)?;
+            out.insert(name, std::fs::read(&p).at(&p)?);
+        }
+    }
+    Ok(out)
+}
+
+/// The button prompts in `out` (the game folder's `prompts/`), each output kept while what it is made from stays.
+/// Files of an earlier build the game no longer reads are left alone; `host/prompts.c`'s own files beside them too.
+pub fn make(
+    romfs: &dyn Romfs,
+    sources: &Sources,
+    out: &Path,
+    cache: &Cache,
+    o: &Options,
+    report: &Reporter,
+) -> Result<Made> {
+    let mut done = Made::default();
+    let names = &o.faces;
+    if names.first() != Some(&"switch") || names.iter().zip(faces::all_faces()).any(|(a, b)| *a != b) {
+        return Err(Error::format(
+            "prompts",
+            "the faces must be the Switch, then the others in their order, then the keyboard",
+        ));
+    }
+    let dicts = OnceCell::new();
+    let dicts = || -> Result<&Dictionaries> {
+        if dicts.get().is_none() {
+            let _ = dicts.set(Dictionaries::load(romfs)?);
+        }
+        Ok(dicts.get().expect("just set"))
+    };
+    let romfs_key = |key: &mut Key, rel: &str| -> Result<()> {
+        cache.key_romfs(key, romfs, rel)?;
+        cache.key_romfs(key, romfs, zs::DICTIONARY_PACK)
+    };
+    let fresh = |stamp: &str, key: &Key, done: &mut Made| {
+        let f = o.dump.is_none() && cache.fresh(stamp, key);
+        if f {
+            done.kept.push(stamp.to_string());
+        }
+        f
+    };
+    // (the font and each face's icons' advances, which the hints need)
+    let mut font_key = Key::new();
+    font_key.text("recipe", FONT_RECIPE).text("faces", &names.join(","));
+    romfs_key(&mut font_key, FONT)?;
+    if romfs.has(keys::LABEL_FONT) {
+        cache.key_romfs(&mut font_key, romfs, keys::LABEL_FONT)?;
+    }
+    let kenney = kenney_fonts(sources, cache, &mut font_key)?;
+    let font_path = out.join("External.bfotf");
+    let widths_path = cache.dir().join("prompts-widths.json");
+    let game_font = unwrap(&dicts()?.read(romfs, FONT)?)?;
+    let widths: Vec<Vec<u16>> = match fresh("prompts.font", &font_key, &mut done)
+        .then(|| std::fs::read(&widths_path).ok().and_then(|b| serde_json::from_slice(&b).ok()))
+        .flatten()
+    {
+        Some(w) => w,
+        None => {
+            cache.forget("prompts.font")?;
+            let label = if romfs.has(keys::LABEL_FONT) {
+                Some(unwrap(&dicts()?.read(romfs, keys::LABEL_FONT)?)?.1)
+            } else {
+                None
+            };
+            let made = glyphs::faces_font(
+                &glyphs::Fonts { game: &game_font.1, label: label.as_deref(), kenney: &kenney },
+                names,
+            )?;
+            fsx::write_atomic(&font_path, &wrap(game_font.0, &made.font))?;
+            let json = serde_json::to_vec(&made.widths).map_err(|e| Error::format("prompts", e.to_string()))?;
+            fsx::write_atomic(&widths_path, &json)?;
+            cache.record("prompts.font", &font_key, &[font_path.clone(), widths_path.clone()])?;
+            done.made.push("prompts.font".into());
+            made.widths
+        }
+    };
+    // (the layouts: the ring and the hints)
+    let mut lay_key = Key::new();
+    lay_key.text("recipe", LAYOUT_RECIPE);
+    romfs_key(&mut lay_key, layout::LAYOUTS)?;
+    let mut hint_key = lay_key.clone();
+    hint_key.text("font", &font_key.hex());
+    let blarc_path = out.join("Common.blarc");
+    let ring_path = out.join("ring.bin");
+    let hint_paths: Vec<PathBuf> = names.iter().map(|f| out.join(f).join("hint.bin")).collect();
+    if !(fresh("prompts.layouts", &hint_key, &mut done)) {
+        cache.forget("prompts.layouts")?;
+        let blarc = dicts()?.read(romfs, layout::LAYOUTS)?;
+        let hint = layout::hint_panes(&blarc);
+        let ring = layout::ring_entries(&blarc);
+        let mut outputs = Vec::new();
+        if ring.is_some() || hint.is_some() {
+            fsx::write_atomic(&blarc_path, &blarc)?;
+            outputs.push(blarc_path.clone());
+        }
+        match &ring {
+            Some(r) => {
+                fsx::write_atomic(&ring_path, &layout::ring_bin(r))?;
+                outputs.push(ring_path.clone());
+            }
+            None => {
+                fsx::remove_file(&ring_path)?;
+                report
+                    .warn("prompts_ring", "The Talk ring keeps the Switch's places: its layout is not the one known.");
+            }
+        }
+        for (path, w) in hint_paths.iter().zip(&widths) {
+            match &hint {
+                Some(panes) => {
+                    fsx::write_atomic(path, &layout::hint_bin(w, panes))?;
+                    outputs.push(path.clone());
+                }
+                None => fsx::remove_file(path)?,
+            }
+        }
+        if hint.is_none() {
+            report
+                .warn("prompts_hint", "The ocarina's hint keeps the game's spacing: its layout is not the one known.");
+        }
+        cache.record("prompts.layouts", &hint_key, &outputs)?;
+        done.made.push("prompts.layouts".into());
+    }
+    if !o.textures {
+        return Ok(done);
+    }
+    // (the textures: the archive unpacked, then each face's blocks, each kept by its own inputs)
+    let mut bntx_key = Key::new();
+    bntx_key.text("recipe", TEXTURES_RECIPE);
+    romfs_key(&mut bntx_key, textures::TEXTURES)?;
+    let bntx_path = out.join("Common.bntx");
+    let mut bntx_bytes: Option<Vec<u8>> = None;
+    if !fresh("prompts.bntx", &bntx_key, &mut done) {
+        cache.forget("prompts.bntx")?;
+        let b = dicts()?.read(romfs, textures::TEXTURES)?;
+        fsx::write_atomic(&bntx_path, &b)?;
+        cache.record("prompts.bntx", &bntx_key, std::slice::from_ref(&bntx_path))?;
+        done.made.push("prompts.bntx".into());
+        bntx_bytes = Some(b);
+    }
+    // (the keyboard's: the Switch's textures, host/prompts.c)
+    let drawn: Vec<&str> = names.iter().copied().filter(|f| *f != "keyboard").collect();
+    let mut todo = Vec::new();
+    for &face in &drawn {
+        let mut key = bntx_key.clone();
+        key.text("face", face);
+        romfs_key(&mut key, FONT)?;
+        if let Some(f) = faces::face(face) {
+            key.text("kenney", &kenney.get(f.font).map(|b| build_core::key::sha1_hex(b)).unwrap_or_default());
+        }
+        cache.key_tree(&mut key, "hand", &sources.faces.join(face), ".png")?;
+        let stamp = format!("prompts.textures.{face}");
+        if !fresh(&stamp, &key, &mut done) {
+            cache.forget(&stamp)?;
+            todo.push((face, key, stamp));
+        }
+    }
+    if todo.is_empty() {
+        return Ok(done);
+    }
+    let bntx = match bntx_bytes {
+        Some(b) => b,
+        None => std::fs::read(&bntx_path).at(&bntx_path)?,
+    };
+    let textures: HashMap<String, Texture> = texture::bntx_textures(&bntx)?.into_iter().collect();
+    let next = AtomicUsize::new(0);
+    let results: Vec<Mutex<Option<Result<()>>>> = todo.iter().map(|_| Mutex::new(None)).collect();
+    std::thread::scope(|s| {
+        for _ in 0..o.jobs.clamp(1, todo.len()) {
+            s.spawn(|| {
+                loop {
+                    let i = next.fetch_add(1, Ordering::SeqCst);
+                    let Some((face, _, _)) = todo.get(i) else { break };
+                    let r = face_file(
+                        face,
+                        &bntx,
+                        &textures,
+                        &game_font.1,
+                        &kenney,
+                        sources,
+                        out,
+                        o.dump.as_deref(),
+                        report,
+                    );
+                    *results[i].lock().unwrap_or_else(|p| p.into_inner()) = Some(r);
+                }
+            });
+        }
+    });
+    for ((face, key, stamp), r) in todo.iter().zip(results) {
+        r.into_inner().unwrap_or_else(|p| p.into_inner()).unwrap_or(Ok(()))?;
+        cache.record(stamp, key, &[out.join(face).join("textures.bin")])?;
+        done.made.push(stamp.clone());
+    }
+    Ok(done)
+}
+
+/// Blocks encoded, by their format and texels.
+type BlockMemo = HashMap<(u32, Vec<[u8; 4]>), Vec<u8>>;
+
+/// One face's `textures.bin` (and its layers in `dump`).
+#[allow(clippy::too_many_arguments)]
+fn face_file(
+    face: &str,
+    bntx: &[u8],
+    textures: &HashMap<String, Texture>,
+    game_font: &[u8],
+    kenney: &BTreeMap<String, Vec<u8>>,
+    sources: &Sources,
+    out: &Path,
+    dump: Option<&Path>,
+    report: &Reporter,
+) -> Result<()> {
+    let hand = sources.faces.join(face);
+    let inp = textures::Inputs {
+        bntx,
+        textures,
+        game_font,
+        kenney: faces::face(face).and_then(|f| kenney.get(f.font)).map(Vec::as_slice),
+        hand: hand.is_dir().then_some(hand.as_path()),
+    };
+    let layers = textures::face_layers(face, &inp, &mut |l| report.log(l))?;
+    // (a block met again, in another layer or another texture of the same format, is encoded once)
+    let seen: RefCell<BlockMemo> = RefCell::new(HashMap::new());
+    let encode = |t: &Texture, texels: &[[u8; 4]], srgb: bool| -> Vec<u8> {
+        let k = (t.format, texels.to_vec());
+        if let Some(b) = seen.borrow().get(&k) {
+            return b.clone();
+        }
+        let b = texture::encode_for(t, texels, srgb);
+        seen.borrow_mut().insert(k, b.clone());
+        b
+    };
+    let entries = textures::face_textures(&layers, &inp, &encode)?;
+    fsx::write_atomic(&out.join(face).join("textures.bin"), &textures::textures_bin(&entries))?;
+    if let Some(d) = dump {
+        for l in &layers {
+            fsx::write_atomic(&d.join(face).join(&l.name), &l.im.png())?;
+            let game = d.join("game").join(format!("{}.png", l.texture));
+            if !game.exists() {
+                fsx::write_atomic(&game, &texture::decode(bntx, &textures[l.texture])?.png())?;
+            }
+        }
+    }
+    report.log(format!("prompts: {face}"));
+    Ok(())
 }
 
 #[cfg(test)]

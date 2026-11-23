@@ -4,8 +4,8 @@
 //! cargo run --release -p build-assets --example assets -- <step> <romfs> <out folder> [work folder]
 //! ```
 //!
-//! `step`: `texts`, `pipelines <sources folder>`, `census`, or `finish <repository>` (all of them, as the driver runs
-//! them). The work folder (the cache) defaults to `<out folder>/.work`.
+//! `step`: `texts`, `pipelines <sources folder>`, `census`, `prompts <repository>` (`PROMPTS_DUMP=<folder>`: every
+//! face's layers as PNG too), or `finish <repository>` (all of them, as the driver runs them). The work folder (the cache) defaults to `<out folder>/.work`.
 
 use build_core::report::{Format, Reporter, Stage};
 use std::path::PathBuf;
@@ -13,9 +13,9 @@ use std::time::Instant;
 
 fn main() {
     let args: Vec<String> = std::env::args().skip(1).collect();
-    let usage = "assets <texts | pipelines <sources> | census | finish <repository>> <romfs> <out> [work]";
+    let usage = "assets <texts | pipelines <sources> | census | prompts <repository> | finish <repository>> <romfs> <out> [work]";
     let (step, rest) = args.split_first().expect(usage);
-    let (extra, rest) = if matches!(step.as_str(), "pipelines" | "finish") {
+    let (extra, rest) = if matches!(step.as_str(), "pipelines" | "finish" | "prompts") {
         let (e, r) = rest.split_first().expect(usage);
         (Some(PathBuf::from(e)), r)
     } else {
@@ -41,6 +41,16 @@ fn main() {
                 }
                 Ok(format!("{} programs from {} stages", c.programs.len(), c.stages.len()))
             }),
+        "prompts" => {
+            let sources = build_assets::prompts::Sources::in_checkout(&extra.expect(usage));
+            let options = build_assets::prompts::Options {
+                jobs: build_core::jobs::chosen(None, std::env::var("LONGSHOT_JOBS").ok().as_deref()).unwrap_or(1),
+                dump: std::env::var_os("PROMPTS_DUMP").map(PathBuf::from),
+                ..Default::default()
+            };
+            build_assets::prompts::make(&romfs, &sources, &out.join("prompts"), &cache, &options, &report)
+                .map(|m| format!("made {:?}, kept {:?}", m.made, m.kept))
+        }
         _ => panic!("{usage}"),
     };
     match result {

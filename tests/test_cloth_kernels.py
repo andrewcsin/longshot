@@ -1,9 +1,16 @@
 """The cloth kernels (host/cloth_*.cpp, HOS_NATIVE_CLOTH): what can be held to them without the game.
 
-- FRSQRTE: the three exported copies of the kernels' reciprocal square root estimate against the Arm pseudocode's
-  RecipSqrtEstimate (written here in Python) on every table entry (the exponent's parity and the fraction's top 8 bits)
-  at the lowest, middle and highest exponents, with random low fraction bits.
-- Each of the five kernels, vector (SSE4.1 where the compiler targets it) and scalar, on the same random cloth (grids,
+- FRSQRTE: three copies of the kernels' reciprocal square root estimate (cloth_common.hpp's and two kernels' exports)
+  against the Arm pseudocode's RecipSqrtEstimate (written here in Python) on every table entry (the exponent's parity and
+  the fraction's top 8 bits) at the lowest, middle and highest exponents, with random low fraction bits.
+- The bending and anchor passes (whole functions, kernels written from a spec: no scalar twin, no why function): on the
+  same random cloths, their interfaces: the bending pass's records done and its reason, every changed slot within the
+  range it reports, and the call split in two (the second part on what the first left) the same bytes and flags as
+  whole; the anchor pass in a guest memory of its own read through its range resolver, done whole (every changed slot
+  among the records' and within the range reported) or declined (a negative count, vertices not mapped: the reason
+  given, nothing written). Their bytes go into the builds' digest. Their exactness against the game's routine is held
+  offline in an Arm emulator (the kits' check.py), outside this repository.
+- Each of the three other kernels, vector (SSE4.1 where the compiler targets it) and scalar, on the same random cloth (grids,
   folded and stretched; records sharing particles so each sees what the one before wrote; FZ on and off): the same records
   done, the same particle bytes, the same registers left (the Last structs), the same FPSR bits and slot range. Edge
   values (NaN, infinity, subnormal, huge) put into a record or a particle: both stop at the same record and write nothing
@@ -58,6 +65,7 @@ FIXTURE = r'''
 #include "cloth_bend_link.h"
 #include "cloth_link.h"
 #include "cloth_tether.h"
+#include "cloth_common.hpp"
 #include "cloth_wlane.hpp"
 #if defined(__clang__)
 #pragma clang fp contract(off)
@@ -310,6 +318,7 @@ static void t_bend_link(void) {
     WHY_EACH(ClothBendLink, cloth_link_81c7d2e0_why, cloth_link_81c7d2e0_scalar, 20);
 }
 
+static long bend_records, bend_done, bend_split, anchor_calls, anchor_declined, anchor_records;
 static void t_bend(void) {
     const int side = side_of(), edge = rnd() % 4 == 0;
     sheet(side, 0.05f + unit() * 2.0f);
@@ -327,22 +336,48 @@ static void t_bend(void) {
     if (harsh) harsh_data(rec, 32 * (size_t)n, side * side);
     ab();
     float k = harsh && rnd() % 8 == 0 ? bf(harsh_value()) : unit();
-    ClothBend a, b;
-    memset(&a, 0, sizeof a), memset(&b, 0, sizeof b);
-    a.pos = posA, a.pdata = pdata, a.rec = rec, a.k = (const uint8_t *)&k, a.n = n, a.fz = (int)(rnd() & 1), a.fpsr_in = fpsr_in();
-    a.v0[0] = a.v0[1] = fb(unit() * 0.1f), a.v1[0] = a.v1[1] = fb(1.0f), a.v2[0] = a.v2[1] = 0;
-    if (harsh && rnd() % 8 == 0) (rnd() & 1 ? a.v0 : rnd() & 1 ? a.v1 : a.v2)[rnd() & 1] = harsh_value();
-    b = a, b.pos = posB;
-    const ClothBend t = a;
-    cloth_bend_81c7f880(&a), cloth_bend_81c7f880_scalar(&b);
-    CHECK(a.done == b.done && a.fpsr == b.fpsr && !memcmp(posA, posB, SLOTS));
-    if (a.done) CHECK(a.slot_lo == b.slot_lo && a.slot_hi == b.slot_hi);
-    if (a.done == n) CHECK(!memcmp(&a.last, &b.last, sizeof a.last));
-    if (a.done < n) { ClothWhy w; CHECK(cloth_bend_81c7f880_why(&a, a.done, &w) == 1); }
-    dig(&a.done, 4), dig(&a.fpsr, 4), dig(posA, 16 * side * side);
-    WHY_EACH(ClothBend, cloth_bend_81c7f880_why, cloth_bend_81c7f880_scalar, 32);
+    ClothBendPass a, b;
+    memset(&a, 0, sizeof a);
+    a.slots = posA, a.particles = pdata, a.records = rec, a.scale = (const uint8_t *)&k, a.n = n, a.fz = (int)(rnd() & 1);
+    a.fpsr_in = fpsr_in();
+    a.threshold[0] = a.threshold[1] = fb(unit() * 0.1f), a.numerator[0] = a.numerator[1] = fb(1.0f);
+    if (harsh && rnd() % 8 == 0) (rnd() & 1 ? a.threshold : rnd() & 1 ? a.numerator : a.alt_stiffness)[rnd() & 1] = harsh_value();
+    b = a, b.slots = posB;
+    cloth_bend_pass(&a);
+    /* (the interface: a count of records done, a reason when it stopped, every changed slot in the range reported) */
+    CHECK(a.done <= n && (a.done == n) == (a.why == CLOTH_BEND_ALL));
+    CHECK(a.why == CLOTH_BEND_ALL || a.why == CLOTH_BEND_CLASS || a.why == CLOTH_BEND_STEP || (a.why == CLOTH_BEND_ENTRY && !a.done));
+    for (int s = 0; s < side * side; s++)
+        if (memcmp(posA + 16 * s, pos0 + 16 * s, 16)) CHECK(a.done && (uint32_t)s >= a.slot_lo && (uint32_t)s <= a.slot_hi);
+    /* the same call in two parts (records [0, h), then [h, done) on what the first left): the same bytes and flags, as
+       the hook's lifted rest relies on (nothing but memory carried from one record to the next) */
+    if (a.done >= 2) {
+        const uint32_t h = 1 + rnd() % (a.done - 1);
+        b.n = h;
+        cloth_bend_pass(&b);
+        CHECK(b.done == h);
+        ClothBendPass c2 = b;
+        c2.records = rec + 32 * (size_t)h, c2.n = a.done - h, c2.done = 0, c2.fpsr = 0;
+        cloth_bend_pass(&c2);
+        CHECK(c2.done == a.done - h && !memcmp(posA, posB, SLOTS) && (a.fpsr_in | a.fpsr) == (a.fpsr_in | b.fpsr | c2.fpsr));
+        bend_split++;
+    }
+    const uint32_t raised = a.done ? a.fpsr_in | a.fpsr : a.fpsr_in;
+    dig(&a.done, 4), dig(&raised, 4), dig(&a.why, 4), dig(posA, 16 * side * side);
+    bend_records += n, bend_done += a.done;
 }
 
+/* the anchor kernel's guest memory: an arena at GB (the constraint, the factor, the scale, the skin, the records, the
+   constants, the slots' whole 1 MB reach, the vertices' whole reach) and the page of the constants' cell */
+#define GB 0x10000000ull
+enum { AR_OBJ = 0x0, AR_X4 = 0x100, AR_SCALE = 0x200, AR_SKIN = 0x300, AR_REC = 0x1000, AR_CONST = 0x8000, AR_SLOTS = 0x100000,
+       AR_VERTS = 0x200000, AR_TOP = 0x400000 };
+static uint8_t *arena, cpage[0x1000];
+static void *grange(uint64_t a, uint64_t n) {
+    const uint64_t page = CLOTH_ANCHOR_CONSTANTS_CELL & ~0xfffull;
+    if (a >= page && a - page < sizeof cpage) return n <= sizeof cpage - (a - page) ? cpage + (a - page) : NULL;
+    return a >= GB && a - GB < AR_TOP && n <= AR_TOP - (a - GB) ? arena + (a - GB) : NULL;
+}
 static void t_anchor(void) {
     const int side = side_of(), edge = rnd() % 4 == 0, s20 = (int)(rnd() & 1), scaled = (int)(rnd() & 1);
     sheet(side, 0.05f + unit() * 2.0f);
@@ -365,44 +400,74 @@ static void t_anchor(void) {
     if (edge) edge_into(rec + (s20 ? 20 : 16) * (rnd() % n) + 4, 1);
     if (harsh) harsh_data(rec, (s20 ? 20 : 16) * (size_t)n, side * side);
     if (harsh && rnd() % 4 == 0) harsh_into(verts, stride * (size_t)n, 1);
-    ab();
-    ClothAnchor a, b;
-    memset(&a, 0, sizeof a), memset(&b, 0, sizeof b);
-    a.pos = posA, a.rec = rec, a.anchor = verts, a.stride = stride, a.n = n, a.size = s20 ? 20 : 16, a.scaled = scaled;
-    for (int q = 0; q < 16; q++) a.m[q] = fb(m[q]);
-    for (int q = 0; q < 4; q++) a.eps[q] = 0x34800000u;   /* (a small value: the hook reads it) */
-    a.v2[0] = a.v2[1] = 0, a.s0 = fb(0.25f + unit()), a.sel = scaled ? fb(0.5f + unit()) : 0, a.fz = (int)(rnd() & 1);
-    a.fpsr_in = fpsr_in();
-    if (wgarb && rnd() % 2) {   /* (lane 3 of the skin's matrix and of eps: no longer held to the class either) */
-        for (int q = 3; q < 16; q += 4) if (rnd() % 2) a.m[q] = wgarb_value();
-        if (rnd() % 2) a.eps[3] = wgarb_value();
+    /* the call in a guest memory of its own (the kernel reads everything through the range resolver) */
+    const uint32_t size = s20 ? 20 : 16;
+    memset(arena, 0, AR_TOP), memset(cpage, 0, sizeof cpage);
+    memcpy(arena + AR_SLOTS, pos0, 16 * (size_t)n), memcpy(arena + AR_REC, rec, size * (size_t)n);
+    memcpy(arena + AR_VERTS, verts, stride * (size_t)n);
+    const uint64_t cst = GB + AR_CONST;
+    memcpy(cpage + (CLOTH_ANCHOR_CONSTANTS_CELL & 0xfff), &cst, 8);
+    uint32_t mm[16], eps[4] = {0x34800000u, 0x34800000u, 0x34800000u, 0x34800000u};   /* (a small value, read from memory) */
+    for (int q = 0; q < 16; q++) mm[q] = fb(m[q]);
+    uint32_t s0 = fb(0.25f + unit()), sx = fb(0.5f + unit());
+    if (wgarb && rnd() % 2) {   /* (lane 3 of the skin's matrix and of eps: not held to the class either) */
+        for (int q = 3; q < 16; q += 4) if (rnd() % 2) mm[q] = wgarb_value();
+        if (rnd() % 2) eps[3] = wgarb_value();
     }
     if (harsh && rnd() % 8 == 0) {
         const uint32_t v = harsh_value();
-        switch (rnd() % 4) { case 0: a.m[rnd() % 16] = v; break; case 1: a.eps[rnd() % 4] = v; break; case 2: a.s0 = v; break; default: a.sel = v; }
+        switch (rnd() % 4) { case 0: mm[rnd() % 16] = v; break; case 1: eps[rnd() % 4] = v; break; case 2: s0 = v; break; default: sx = v; }
     }
-    b = a, b.pos = posB;
-    const ClothAnchor t = a;
-    cloth_anchor_81c7bd00(&a), cloth_anchor_81c7bd00_scalar(&b);
-    CHECK(a.done == b.done && a.fpsr == b.fpsr && !memcmp(posA, posB, SLOTS));
-    if (a.done) CHECK(a.slot_lo == b.slot_lo && a.slot_hi == b.slot_hi);
-    if (a.done == n) CHECK(!memcmp(&a.last, &b.last, sizeof a.last));
-    if (!edge && !harsh) CHECK(a.done == n);
-    if (a.done < n) { ClothWhy w; CHECK(cloth_anchor_81c7bd00_why(&a, a.done, &w) == 1); }
-    dig(&a.done, 4), dig(&a.fpsr, 4), dig(posA, 16 * n);
-    WHY_EACH(ClothAnchor, cloth_anchor_81c7bd00_why, cloth_anchor_81c7bd00_scalar, t.size);
+    const uint64_t recs = GB + AR_REC, nn = n;
+    memcpy(arena + AR_OBJ + (s20 ? 0x38 : 0x28), &recs, 8), memcpy(arena + AR_OBJ + (s20 ? 0x40 : 0x30), &nn, 4);
+    const uint32_t one = fb(1.0f);
+    memcpy(arena + AR_OBJ + 0x6c, &one, 4), memcpy(arena + AR_X4, &s0, 4);
+    const uint64_t vb = GB + AR_VERTS;
+    memcpy(arena + AR_SKIN + 0x18, &vb, 8), arena[AR_SKIN + 0x24] = (uint8_t)stride, memcpy(arena + AR_SKIN + 0x90, mm, 64);
+    memcpy(arena + AR_CONST + 0x270, eps, 16);
+    memcpy(arena + AR_SCALE + 0x18, &sx, 4), memcpy(arena + AR_SCALE + 0x1c, &one, 4), memcpy(arena + AR_SCALE + 0x20, &one, 4);
+    ClothAnchorCall call = {GB + AR_OBJ, GB + AR_SLOTS, GB + AR_SKIN, GB + AR_X4, scaled ? GB + AR_SCALE : 0, (int)(rnd() & 1),
+                            fpsr_in(), grange};
+    const int bad = rnd() % 16 == 0 ? 1 + (int)(rnd() % 2) : 0;   /* (1: a negative count; 2: the vertices not mapped) */
+    if (bad == 1) { const int32_t neg = -1 - (int32_t)(rnd() % 100); memcpy(arena + AR_OBJ + (s20 ? 0x40 : 0x30), &neg, 4); }
+    if (bad == 2) { const uint64_t far = GB + AR_TOP - 8; memcpy(arena + AR_SKIN + 0x18, &far, 8); }
+    memcpy(posB, arena + AR_SLOTS, SLOTS);
+    static uint8_t named[0x10000];   /* (the slots the records name: the only ones the routine writes) */
+    memset(named, 0, sizeof named);
+    for (uint32_t i = 0; i < n; i++) { uint16_t p; memcpy(&p, arena + AR_REC + size * i, 2); named[p] = 1; }
+    ClothAnchorResult r;
+    memset(&r, 0, sizeof r);
+    const int done = cloth_anchor_81c7bd00(&call, &r);
+    anchor_calls++;
+    if (!done) {   /* declined: nothing written, a reason */
+        anchor_declined++;
+        CHECK(!memcmp(posB, arena + AR_SLOTS, SLOTS) && r.why > CLOTH_ANCHOR_DONE && r.why <= CLOTH_ANCHOR_OTHER);
+        CHECK(bad || harsh);
+        if (bad == 1) CHECK(r.why == CLOTH_ANCHOR_COUNT);
+        if (bad == 2) CHECK(r.why == CLOTH_ANCHOR_RANGE);
+        dig(&r.why, 4);
+        return;
+    }
+    CHECK(!bad && r.why == CLOTH_ANCHOR_DONE && r.records == n);
+    for (uint32_t s = 0; s < 0x10000u; s++)
+        if (memcmp(posB + 16 * s, arena + AR_SLOTS + 16 * s, 16)) CHECK(named[s] && s >= r.slot_lo && s <= r.slot_hi);
+    anchor_records += n;
+    const uint32_t raised = call.fpsr | r.fpsr;
+    dig(&raised, 4), dig(&r.records, 4);
+    for (uint32_t s = 0; s < 0x10000u; s++)
+        if (named[s]) dig(arena + AR_SLOTS + 16 * s, 16);
 }
 
 int main(int argc, char **argv) {
     pos0 = (uint8_t *)calloc(1, SLOTS), posA = (uint8_t *)calloc(1, SLOTS), posB = (uint8_t *)calloc(1, SLOTS);
-    pdata = (uint8_t *)calloc(1, SLOTS), verts = (uint8_t *)calloc(1, 64 * SLOTS / 16);
-    if (!pos0 || !posA || !posB || !pdata || !verts) return 2;
+    pdata = (uint8_t *)calloc(1, SLOTS), verts = (uint8_t *)calloc(1, 64 * SLOTS / 16), arena = (uint8_t *)calloc(1, AR_TOP);
+    if (!pos0 || !posA || !posB || !pdata || !verts || !arena) return 2;
     if (argc > 1 && !strcmp(argv[1], "rsqrte")) {   /* every (parity, top 8 bits) at a few exponents, random low bits */
         static const uint32_t ex[] = {1, 2, 3, 63, 64, 126, 127, 128, 200, 253, 254};
         for (unsigned e = 0; e < sizeof ex / sizeof ex[0]; e++)
             for (uint32_t t = 0; t < 256; t++) {
                 const uint32_t u = (ex[e] << 23) | (t << 15) | (rnd() & 0x7fff);
-                printf("%08x %08x %08x %08x\n", u, cloth_frsqrte32(u), cloth_link_frsqrte32(u), cloth_link_81c86720_frsqrte(u));
+                printf("%08x %08x %08x %08x\n", u, kc::frsqrte_bits(u), cloth_link_frsqrte32(u), cloth_link_81c86720_frsqrte(u));
             }
         return 0;
     }
@@ -418,7 +483,8 @@ int main(int argc, char **argv) {
     printf("why %ld %ld %ld", why_records, why_declined, plain_declined);
     for (int c = 0; c < CW_COUNT; c++) if (why_cls[c]) printf(" %s=%ld", cloth_why_class_name(c), why_cls[c]);
     printf("\n");
-    printf("simd %d %d %d %d\n", cloth_bend_has_simd(), cloth_link_81c86720_has_simd(), cloth_link_81c7d2e0_has_simd(), trials);
+    printf("simd %d %d %d\n", cloth_link_81c86720_has_simd(), cloth_link_81c7d2e0_has_simd(), trials);
+    printf("whole %ld %ld %ld %ld %ld %ld\n", bend_records, bend_done, bend_split, anchor_calls, anchor_declined, anchor_records);
     printf("digest %016llx\n", (unsigned long long)digest);
     return 0;
 }
@@ -483,16 +549,20 @@ def main():
                     want = frsqrte_single(int(u, 16))
                     if not int(e1, 16) == int(e2, 16) == int(e3, 16) == want:
                         raise SystemExit("FAIL: FRSQRTE of %s: kernels %s %s %s, the Arm pseudocode %08x" % (u, e1, e2, e3, want))
-                print("PASS: FRSQRTE: the kernels' three copies give the Arm pseudocode's estimate on %d inputs (every table "
-                      "entry at 11 exponents)" % len(rows))
+                print("PASS: FRSQRTE: three copies (cloth_common.hpp's, the link and bend link kernels' exports) give the Arm "
+                      "pseudocode's estimate on %d inputs (every table entry at 11 exponents)" % len(rows))
             r = subprocess.run([str(exe), str(a.trials)], capture_output=True, text=True)
             if r.returncode:
                 raise SystemExit("FAIL (%s):\n%s%s" % (name, r.stdout, r.stderr))
             simd = [line for line in r.stdout.splitlines() if line.startswith("simd")][0]
             why = [line for line in r.stdout.splitlines() if line.startswith("why ")][0].split(" ", 4)
             digests[name] = [line for line in r.stdout.splitlines() if line.startswith("digest")][0]
+            whole = [line for line in r.stdout.splitlines() if line.startswith("whole ")][0].split()[1:]
             print("PASS: %s (%s): vector and scalar kernels the same on %d trials of each, the link and tether models too"
                   % (name, "vector kernels" if simd.split()[1] == "1" else "scalar only", a.trials))
+            print("PASS: %s: the bending pass (%s records, %s done; %s calls split in two the same as whole) and the anchor "
+                  "pass (%s calls, %s declined: a negative count or vertices not mapped, nothing written; %s records) keep "
+                  "their interfaces: the slots changed within the range reported, the reasons given" % ((name,) + tuple(whole)))
             print("PASS: %s: the why functions (HOS_CLOTH_DECLINES) answer as the scalar kernels, record by record: %s records, "
                   "%s declined (%s in the plain trials; %s)" % (name, why[1], why[2], why[3], why[4] if len(why) > 4 else ""))
         if len(set(digests.values())) != 1:

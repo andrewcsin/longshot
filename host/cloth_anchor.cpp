@@ -1,302 +1,616 @@
-/* Native kernel for f_81c7bd00, the skinned-anchor distance pass (see cloth_anchor.h).
-
-   One record, as the game's loop body does it (V1 at 0x81c7bd60; the other three loops differ only where marked):
-     p = u16 [rec], a = u16 [rec+2], rad = f32 [rec+4] (20-byte records: st = f32 [rec+0x10])
-     V = 16 bytes at anchor + stride*a (lanes x, y, z used)
-     T0 = c0*V.x, T1 = c1*V.y, T2 = c2*V.z (4 lanes each), W = ((c3 + T0) + T1) + T2
-     P = slot p, D = eps + (P - W), SQ = D*D, L = (SQ0 + SQ1) + SQ2 (two identical lanes)
-     r = L > 0x007fffff ? FRSQRTE, x*x, FRSQRTS, x*step : 0
-     scaled: rad' = sel * rad (sel = the scale's x, or +0 where it is negative), else rad' = rad
-     k = s0 (16-byte records) or s0 * st (20-byte records)
-     e = (rad' - L*r) * k, c_j = FMIN(e, v2_j), DELTA = (D*r) * (c0, c1, c0, c1), slot p = P + DELTA
-   Every float operation of a record (all lanes, the unused lane 3 too) must have operands in the class (zero or
-   magnitude in [2^-63, 2^63)), checked on the inputs and on every result used again; FMIN's operands need only be
-   non-NaN, non-subnormal (e is a product of class values: normal or zero; v2 is checked at entry). Flags: none but IXC,
-   and IDC per record under FZ (the compare with the subnormal constant flushes it).
-   Lane 3 (w) feeds no other lane (read: SQ's lane 3 is summed into nothing; V's lane 3 is no operand; vx, vy, vz, r and
-   cc's lane 1 (lanes 2/3 repeat cc's 0/1) come from lanes 0-2): its operands are P.w, the columns' and eps's lane 3 and
-   those scalars. The class is held on lanes 0-2 and the scalars; where a lane 3 value (the five constants included)
-   leaves it the record is still done, lane 3 as the Arm computes it (cloth_wlane.hpp: the vector's own lane with its NaNs
-   made the default NaN where that is proven, else w_lane), its flags reported in `fpsr` unless the guest FPSR has them
-   already. */
+/* Anchor pass host kernel. Fast path: SSE on records whose operands stay in the
+   exactness class (lane w included, or lane w by the fast NaN rule). Anything
+   else is one scalar record with Arm ops. A call is declined only when a range
+   is unmapped, a count is negative, or scratch for a rare undo cannot be made. */
 #include "cloth_anchor.h"
 #include "cloth_common.hpp"
 #include "cloth_wlane.hpp"
 
-using namespace kc;
+#include <xmmintrin.h>
+#include <emmintrin.h>
+#include <cstdint>
+#include <cstring>
+#include <cstdlib>
+
+#if defined(__clang__)
+#pragma clang fp contract(off)
+#elif defined(__GNUC__)
+#pragma GCC optimize("fp-contract=off")
+#endif
+
+#if KC_SIMD
+#include <smmintrin.h>
+#endif
 
 namespace {
 
-inline void begin(ClothAnchor *a) {
-    a->done = 0;
-    a->fpsr = 0;
-    a->slot_lo = 0xffffffffu;
-    a->slot_hi = 0;
-}
+struct Mx {
+    unsigned v;
+    Mx() : v(_mm_getcsr()) {}
+    ~Mx() { _mm_setcsr(v); }
+};
 
-bool entry_ok(const ClothAnchor *a) {
-    for (int q = 0; q < 16; q++) if ((q & 3) != 3 && !in_r_bits(a->m[q])) return false;
-    for (int q = 0; q < 3; q++) if (!in_r_bits(a->eps[q])) return false;
-    if (!plain_bits(a->v2[0]) || !plain_bits(a->v2[1])) return false;
-    if (!in_r_bits(a->s0)) return false;
-    if (a->scaled && !in_r_bits(a->sel)) return false;
+struct Undo {
+    uint8_t *dst;
+    uint8_t b[16];
+};
+
+thread_local Undo *g_undo = nullptr;
+thread_local uint32_t g_cap = 0;
+
+bool ensure_undo(uint32_t n) {
+    if (n <= g_cap) return true;
+    uint32_t c = g_cap ? g_cap : 64u;
+    while (c < n) c *= 2u;
+    void *p = realloc(g_undo, (size_t)c * sizeof(Undo));
+    if (!p) return false;
+    g_undo = (Undo *)p;
+    g_cap = c;
     return true;
 }
 
-/* lane 3's constants: the four columns' (c0.w, c1.w, c2.w, c3.w) and eps's */
-struct WConst {
-    uint32_t c[4], eps;
-    bool in_class, canon, fz_safe;   /* (all five in the class; every NaN among them the default NaN; none flushable) */
-    explicit WConst(const ClothAnchor *a) {
-        for (int j = 0; j < 4; j++) c[j] = a->m[4 * j + 3];
-        eps = a->eps[3];
-        in_class = in_r_bits(eps), canon = cw::canon_in(eps), fz_safe = cw::fz_safe(eps);
-        for (int j = 0; j < 4; j++)
-            in_class &= in_r_bits(c[j]), canon &= cw::canon_in(c[j]), fz_safe &= cw::fz_safe(c[j]);
+void undo_all(uint32_t n) {
+    while (n) {
+        n--;
+        memcpy(g_undo[n].dst, g_undo[n].b, 16);
     }
-};
-/* lane 3 of a record (the w lane: the game computes it and its flags count, so it is computed too), the same
-   operations as the other lanes, in the game's order: the stored P.w and DELTA.w (v4 / v3 and v5 / v4) */
-struct AnchorW { uint32_t p2, delta; };
-inline AnchorW w_lane(const WConst &k, uint32_t vx, uint32_t vy, uint32_t vz, uint32_t p, uint32_t r, uint32_t cc1, uint32_t fz,
-                      uint32_t &fl) {
-    using namespace cw;
-    const uint32_t t0 = arm_mul(k.c[0], vx, fz, fl), t1 = arm_mul(k.c[1], vy, fz, fl), t2 = arm_mul(k.c[2], vz, fz, fl);
-    const uint32_t W = arm_add(arm_add(arm_add(k.c[3], t0, fz, fl), t1, fz, fl), t2, fz, fl);
-    const uint32_t d = arm_add(k.eps, arm_sub(p, W, fz, fl), fz, fl);
-    (void)arm_mul(d, d, fz, fl);
-    const uint32_t delta = arm_mul(arm_mul(d, r, fz, fl), cc1, fz, fl);
-    return {arm_add(p, delta, fz, fl), delta};
 }
 
-/* ---- scalar: one lane at a time, in the game's float order ------------------------------------------------------- */
-template <bool S20, bool SCALED>
-void run_scalar(ClothAnchor *a) {
-    float M[16], EPS[4];
-    for (int q = 0; q < 16; q++) M[q] = bf(a->m[q]);
-    for (int q = 0; q < 4; q++) EPS[q] = bf(a->eps[q]);
-    const float v2[2] = {bf(a->v2[0]), bf(a->v2[1])}, s0 = bf(a->s0), sel = bf(a->sel);
-    const uint32_t fzflag = a->fz ? 0x80u : 0u;
-    const uint32_t size = S20 ? 20u : 16u;
-    const WConst wk(a);
-    for (uint32_t i = 0; i < a->n; i++) {
-        const uint8_t *r = a->rec + (size_t)size * i;
-        const uint32_t p = ld16(r), av = ld16(r + 2);
-        const float rad = ld1(r + 4), st = S20 ? ld1(r + 16) : 0.0f;
-        const uint8_t *ap = a->anchor + (size_t)a->stride * av;
-        const float vx = ld1(ap), vy = ld1(ap + 4), vz = ld1(ap + 8);
-        uint8_t *pp = a->pos + 16 * (size_t)p;
-        float P[4];
-        memcpy(P, pp, 16);
-        unsigned bad = 0, badw = !wk.in_class;
-#define CK(x) (bad |= !in_r(x))
-#define CKQ(x, q) ((q) < 3 ? bad |= !in_r(x) : badw |= !in_r(x))   /* (lane 3: done the Arm's way when out of the class) */
-        CK(vx), CK(vy), CK(vz), CK(rad);
-        if (S20) CK(st);
-        float D[4], sq[4];
-        for (int q = 0; q < 4; q++) {
-            const float t0 = M[q] * vx, t1 = M[4 + q] * vy, t2 = M[8 + q] * vz;
-            const float w1 = M[12 + q] + t0, w2 = w1 + t1, W = w2 + t2;
-            const float d1 = P[q] - W;
-            D[q] = EPS[q] + d1;
-            sq[q] = D[q] * D[q];   /* (lane 3: computed, used by nothing) */
-            CKQ(P[q], q), CKQ(t0, q), CKQ(t1, q), CKQ(t2, q), CKQ(w1, q), CKQ(w2, q), CKQ(W, q), CKQ(d1, q), CKQ(D[q], q);
-        }
-        const float L01 = sq[0] + sq[1], L = L01 + sq[2];
-        CK(sq[0]), CK(sq[1]), CK(sq[2]), CK(L01), CK(L);
-        const float rr = rsq_step(L, bad);
-        CK(rr);
-        const float radp = SCALED ? sel * rad : rad;
-        const float len = L * rr;
-        CK(radp), CK(len);
-        float DD[4];
-        for (int q = 0; q < 4; q++) DD[q] = D[q] * rr, CKQ(DD[q], q);
-        const float e = radp - len;
-        const float k = S20 ? s0 * st : s0;
-        CK(e), CK(k);
-        const float ek = e * k;   /* (a product of two class values: normal or zero; only an FMIN operand) */
-        const float c0 = fmin_arm(ek, v2[0]), c1 = fmin_arm(ek, v2[1]);
-        CK(c0), CK(c1);
-        const float cc[4] = {c0, c1, c0, c1};
-        float delta[4], P2[4];
-        for (int q = 0; q < 4; q++) delta[q] = DD[q] * cc[q], CKQ(delta[q], q), P2[q] = P[q] + delta[q];
-#undef CK
-#undef CKQ
-        if (bad) return;
-        if (badw) {
-            uint32_t fl = 0;
-            const AnchorW w = w_lane(wk, fb(vx), fb(vy), fb(vz), fb(P[3]), fb(rr), fb(c1), a->fz ? 1u : 0u, fl);
-            P2[3] = bf(w.p2), delta[3] = bf(w.delta);
-            a->fpsr |= fl & ~a->fpsr_in;
-        }
-        memcpy(pp, P2, 16);
-        a->fpsr |= fzflag;
-        note_slot(a->slot_lo, a->slot_hi, p);
-        a->done = i + 1;
-        if (i + 1 == a->n) {
-            ClothAnchorLast *z = &a->last;
-            z->p = p;
-            for (int q = 0; q < 4; q++) z->P2[q] = fb(P2[q]), z->delta[q] = fb(delta[q]), z->cc[q] = fb(cc[q]);
-            z->r = fb(rr), z->rad = fb(rad), z->radp = fb(radp), z->k = fb(k);
-        }
+void save_undo(uint32_t &n, uint8_t *dst) {
+    memcpy(g_undo[n].b, dst, 16);
+    g_undo[n].dst = dst;
+    n++;
+}
+
+int decline(ClothAnchorResult *res, int why) {
+    res->why = why;
+    res->fpsr = 0;
+    res->records = 0;
+    res->slot_lo = 1;
+    res->slot_hi = 0;
+    return 0;
+}
+
+int finish(ClothAnchorResult *res, uint32_t fl, uint32_t nrec, uint32_t lo, uint32_t hi) {
+    res->fpsr = fl;
+    res->records = nrec;
+    if (lo > hi) {
+        res->slot_lo = 1;
+        res->slot_hi = 0;
+    } else {
+        res->slot_lo = lo;
+        res->slot_hi = hi;
     }
+    res->why = CLOTH_ANCHOR_DONE;
+    return 1;
+}
+
+void *map(ClothAnchorRange range, uint64_t addr, uint64_t len) {
+    if (!len) return nullptr;
+    return range(addr, len);
+}
+
+bool overlap(uint64_t a, uint64_t an, uint64_t b, uint64_t bn) {
+    if (!an || !bn) return false;
+    return a < b + bn && b < a + an;
+}
+
+/* quiet compare: 1 greater, -1 less, 0 equal, 2 unordered */
+int qcmp(uint32_t a, uint32_t b, uint32_t fz, uint32_t &fl) {
+    cw::flush_in(a, fz, fl);
+    cw::flush_in(b, fz, fl);
+    const bool na = (a & 0x7fffffffu) > 0x7f800000u;
+    const bool nb = (b & 0x7fffffffu) > 0x7f800000u;
+    if (na || nb) {
+        if (na && !(a & 0x00400000u)) fl |= cw::IOC;
+        if (nb && !(b & 0x00400000u)) fl |= cw::IOC;
+        return 2;
+    }
+    const float fa = cw::f32(a), fb = cw::f32(b);
+    if (fa > fb) return 1;
+    if (fa < fb) return -1;
+    return 0;
+}
+
+bool qlt_zero(uint32_t a_orig, uint32_t fz, uint32_t &fl) {
+    uint32_t a = a_orig;
+    cw::flush_in(a, fz, fl);
+    if ((a & 0x7fffffffu) > 0x7f800000u) {
+        if (!(a & 0x00400000u)) fl |= cw::IOC;
+        return false;
+    }
+    return (a & 0x80000000u) && (a & 0x7fffffffu);
+}
+
+uint32_t fused_step(uint32_t L, uint32_t x, uint32_t fz, uint32_t &fl) {
+    cw::flush_in(L, fz, fl);
+    cw::flush_in(x, fz, fl);
+    const uint32_t mL = L & 0x7fffffffu, mx = x & 0x7fffffffu;
+    if (mL > 0x7f800000u || mx > 0x7f800000u) return cw::nans(L, x, fl);
+    const bool Linf = mL == 0x7f800000u, xinf = mx == 0x7f800000u;
+    const bool Lz = mL == 0, xz = mx == 0;
+    if ((Linf && xz) || (Lz && xinf)) return 0x3fc00000u;
+    if (Linf || xinf) return 0xff800000u;
+    const double prod = (double)cw::f32(L) * (double)cw::f32(x);
+    const double s = (3.0 - prod) * 0.5;
+    if (s == 0.0) return 0u;
+    return cw::round_from(s, s < 0.0 ? 0x80000000u : 0u, fz, fl);
+}
+
+uint32_t compute_r(uint32_t L, uint32_t fz, uint32_t &fl) {
+    const int c = qcmp(L, 0x007fffffu, fz, fl);
+    if (!(c == 1 || c == 2)) return 0u;
+    const uint32_t mag = L & 0x7fffffffu;
+    if (mag > 0x7f800000u || mag == 0x7f800000u) {
+        uint32_t e;
+        if (mag > 0x7f800000u) {
+            if (!(L & 0x00400000u)) {
+                fl |= cw::IOC;
+                e = L | 0x00400000u;
+            } else {
+                e = L;
+            }
+        } else if (L & 0x80000000u) {
+            fl |= cw::IOC;
+            e = cw::DEFAULT_NAN;
+        } else {
+            e = 0u;
+        }
+        const uint32_t x = cw::arm_mul(e, e, fz, fl);
+        const uint32_t s = fused_step(L, x, fz, fl);
+        return cw::arm_mul(e, s, fz, fl);
+    }
+    if (kc::in_r_bits(L) && !(L & 0x80000000u)) {
+        unsigned bad = 0;
+        const float r = kc::rsq_step(cw::f32(L), bad);
+        if (!bad) return cw::u32(r);
+    }
+    const uint32_t e = kc::frsqrte_bits(L);
+    const uint32_t x = cw::arm_mul(e, e, fz, fl);
+    const uint32_t s = fused_step(L, x, fz, fl);
+    return cw::arm_mul(e, s, fz, fl);
+}
+
+void scalar_record(const uint8_t *c0p, const uint8_t *c1p, const uint8_t *c2p, const uint8_t *c3p,
+                   const uint32_t eps[4], uint32_t lim0, uint32_t lim1, uint32_t kf, bool scaled, bool longrec,
+                   const uint8_t *sx_p, const uint8_t *vp, const uint8_t *rec, uint8_t *slot, uint32_t fz,
+                   uint32_t &fl, uint32_t &lo, uint32_t &hi) {
+    uint32_t c0[4], c1[4], c2[4], c3[4], V[4], P[4];
+    memcpy(c0, c0p, 16);
+    memcpy(c1, c1p, 16);
+    memcpy(c2, c2p, 16);
+    memcpy(c3, c3p, 16);
+    memcpy(V, vp, 16);
+    memcpy(P, slot, 16);
+    uint16_t pi;
+    memcpy(&pi, rec, 2);
+    uint32_t radius, stiff = 0;
+    memcpy(&radius, rec + 4, 4);
+    if (longrec) memcpy(&stiff, rec + 16, 4);
+
+    uint32_t T0[4], T1[4], T2[4], D[4], Q[4];
+    for (int i = 0; i < 4; i++) {
+        T0[i] = cw::arm_mul(c0[i], V[0], fz, fl);
+        T1[i] = cw::arm_mul(c1[i], V[1], fz, fl);
+        T2[i] = cw::arm_mul(c2[i], V[2], fz, fl);
+    }
+    for (int i = 0; i < 4; i++) {
+        const uint32_t s0 = cw::arm_add(c3[i], T0[i], fz, fl);
+        const uint32_t s1 = cw::arm_add(s0, T1[i], fz, fl);
+        const uint32_t W = cw::arm_add(s1, T2[i], fz, fl);
+        const uint32_t DW = cw::arm_sub(P[i], W, fz, fl);
+        D[i] = cw::arm_add(eps[i], DW, fz, fl);
+        Q[i] = cw::arm_mul(D[i], D[i], fz, fl);
+    }
+    const uint32_t L = cw::arm_add(cw::arm_add(Q[0], Q[1], fz, fl), Q[2], fz, fl);
+    const uint32_t r = compute_r(L, fz, fl);
+    const uint32_t len = cw::arm_mul(L, r, fz, fl);
+    const uint32_t k = longrec ? cw::arm_mul(kf, stiff, fz, fl) : kf;
+    uint32_t rp = radius;
+    if (scaled) {
+        uint32_t sx;
+        memcpy(&sx, sx_p, 4);
+        const uint32_t sel = qlt_zero(sx, fz, fl) ? 0u : sx;
+        rp = cw::arm_mul(sel, radius, fz, fl);
+    }
+    const uint32_t e = cw::arm_sub(rp, len, fz, fl);
+    const uint32_t g = cw::arm_mul(e, k, fz, fl);
+    const uint32_t c0s = cw::arm_fmin(g, lim0, fz, fl);
+    const uint32_t c1s = cw::arm_fmin(g, lim1, fz, fl);
+    const uint32_t coef[4] = {c0s, c1s, c0s, c1s};
+    uint32_t Pp[4];
+    for (int i = 0; i < 4; i++) {
+        const uint32_t DD = cw::arm_mul(D[i], r, fz, fl);
+        const uint32_t DEL = cw::arm_mul(DD, coef[i], fz, fl);
+        Pp[i] = cw::arm_add(P[i], DEL, fz, fl);
+    }
+    memcpy(slot, Pp, 16);
+    kc::note_slot(lo, hi, pi);
 }
 
 #if KC_SIMD
-/* ---- SSE4.1: the same operands in each IEEE operation, the checks packed ------------------------------------------ */
-template <bool S20, bool SCALED>
-void run_simd(ClothAnchor *a) {
-    const __m128 C0 = ld4u(a->m), C1 = ld4u(a->m + 4), C2 = ld4u(a->m + 8), C3 = ld4u(a->m + 12), EPS = ld4u(a->eps);
-    const __m128 V2 = _mm_castsi128_ps(_mm_setr_epi32((int)a->v2[0], (int)a->v2[1], (int)a->v2[0], (int)a->v2[1]));
-    const float s0 = bf(a->s0), sel = bf(a->sel);
-    const uint32_t fzflag = a->fz ? 0x80u : 0u, fz = a->fz ? 1u : 0u;
-    const uint32_t size = S20 ? 20u : 16u, n = a->n, stride = a->stride;
-    uint8_t *const pos = a->pos;
-    const uint8_t *const anchor = a->anchor;
-    uint32_t lo = a->slot_lo, hi = a->slot_hi, wfl = 0;
-    const WConst wk(a);
-    const bool fastw = (a->fpsr_in & cw::FAST_FLAGS) == cw::FAST_FLAGS && wk.canon && (!fz || wk.fz_safe);
-    for (uint32_t i = 0; i < n; i++) {
-        const uint8_t *r = a->rec + (size_t)size * i;
-        const uint32_t p = ld16(r), av = ld16(r + 2);
-        const float rad = ld1(r + 4), st = S20 ? ld1(r + 16) : 0.0f;
-        const __m128 V = ld4(anchor + (size_t)stride * av);
-        uint8_t *pp = pos + 16 * (size_t)p;
-        const __m128 P = ld4(pp);
-        Checks k, v;   /* (k: the scalars, every lane; v: the 4-lane values, lane 3 apart) */
-        k.reset(), v.reset();
-        unsigned bad = 0;
-        k.add(_mm_blend_ps(V, _mm_setzero_ps(), 8)), v.add(P);
-        const __m128 T0 = _mm_mul_ps(C0, KC_SPLAT(V, 0)), T1 = _mm_mul_ps(C1, KC_SPLAT(V, 1)), T2 = _mm_mul_ps(C2, KC_SPLAT(V, 2));
-        const __m128 W1 = _mm_add_ps(C3, T0), W2 = _mm_add_ps(W1, T1), W = _mm_add_ps(W2, T2);
-        const __m128 D1 = _mm_sub_ps(P, W), D = _mm_add_ps(EPS, D1);
-        const __m128 SQ = _mm_mul_ps(D, D);
-        v.add(T0), v.add(T1), v.add(T2), v.add(W1), v.add(W2), v.add(W), v.add(D1), v.add(D);
-        v.add(_mm_blend_ps(SQ, _mm_setzero_ps(), 8));
-        const float L01 = lane0(SQ) + lane1(SQ), L = L01 + lane2(SQ);
-        const float rr = rsq_step(L, bad);
-        const float radp = SCALED ? sel * rad : rad;
-        const float len = L * rr;
-        const float e = radp - len;
-        const float kk = S20 ? s0 * st : s0;
-        k.add(_mm_setr_ps(L01, L, rr, radp)), k.add(_mm_setr_ps(len, e, kk, S20 ? st : rad));
-        if (S20) k.add(_mm_set_ss(rad));
-        const float ek = e * kk;
-        const __m128 CC = fmin_arm4(_mm_set1_ps(ek), V2);
-        const __m128 DD = _mm_mul_ps(D, _mm_set1_ps(rr));
-        __m128 DELTA = _mm_mul_ps(DD, CC);
-        __m128 P2 = _mm_add_ps(P, DELTA);
-        k.add(CC), v.add(DD), v.add(DELTA);
-        const int mv = v.mask();
-        if (bad || !k.ok() || (mv & 0x0fff) != 0x0fff) break;
-        if (__builtin_expect(mv != 0xffff || !wk.in_class, 0)) {   /* lane 3 out of the class (cloth_wlane.hpp) */
-            const uint32_t p3 = cw::lane3(P);
-            if (fastw && cw::canon_in(p3) && (!fz || (cw::fz_safe_min3(v.mn) && cw::fz_safe(cw::lane3(P2))))) {
-                P2 = cw::w_canon(P2), DELTA = cw::w_canon(DELTA);
-            } else {
-                const AnchorW w = w_lane(wk, (uint32_t)_mm_extract_ps(V, 0), (uint32_t)_mm_extract_ps(V, 1),
-                                         (uint32_t)_mm_extract_ps(V, 2), p3, fb(rr), (uint32_t)_mm_extract_ps(CC, 1), fz, wfl);
-                P2 = cw::with3(P2, w.p2), DELTA = cw::with3(DELTA, w.delta);
-            }
-        }
-        st4(pp, P2);
-        if (p < lo) lo = p;
-        if (p > hi) hi = p;
-        a->done = i + 1;
-        if (i + 1 == n) {
-            ClothAnchorLast *z = &a->last;
-            z->p = p;
-            st4u(z->P2, P2), st4u(z->delta, DELTA), st4u(z->cc, CC);
-            z->r = fb(rr), z->rad = fb(rad), z->radp = fb(radp), z->k = fb(kk);
-        }
-    }
-    a->slot_lo = lo, a->slot_hi = hi;
-    if (a->done) a->fpsr |= fzflag;
-    a->fpsr |= wfl & ~a->fpsr_in;
+
+inline bool xyz_in_r(__m128 v) {
+    const uint32_t x = (uint32_t)_mm_extract_ps(v, 0);
+    const uint32_t y = (uint32_t)_mm_extract_ps(v, 1);
+    const uint32_t z = (uint32_t)_mm_extract_ps(v, 2);
+    return kc::in_r_bits(x) && kc::in_r_bits(y) && kc::in_r_bits(z);
 }
+
+inline bool all_in_r(__m128 v) { return xyz_in_r(v) && kc::in_r_bits(cw::lane3(v)); }
+
+inline __m128 xyz_of(__m128 v) { return _mm_blend_ps(v, _mm_setzero_ps(), 8); }
+
+/* Mode 0: every column lane is in class and the guest status does not already hold the fast-w flags,
+   so lane w is proved with the class (no canonical-NaN store). Mode 1: lane w is the fast NaN path
+   for the whole call. Mode 2: it can go either way per record. */
+template <bool Scaled, bool Long, int Mode>
+__attribute__((always_inline)) bool simd_record(bool fz_on, __m128 c0, __m128 c1, __m128 c2, __m128 c3, __m128 eps,
+                                                __m128 lims, float kf, uint32_t sx_bits, const uint8_t *vp,
+                                                const uint8_t *rec, uint8_t *slot, uint32_t &lo, uint32_t &hi) {
+    uint16_t pi;
+    memcpy(&pi, rec, 2);
+    const __m128 V = kc::ld4(vp);
+    const __m128 P = kc::ld4(slot);
+    bool fast = Mode == 1;
+    if (Mode == 1) {
+        const uint32_t Pw = cw::lane3(P);
+        if (!cw::canon_in(Pw) || (fz_on && !cw::fz_safe(Pw))) return false;
+    } else if (Mode == 2) {
+        const uint32_t Pw = cw::lane3(P);
+        const bool pw_class = kc::in_r_bits(Pw);
+        /* cols are in class in mode 2 only when the caller picked it; wposs is true there. */
+        fast = !pw_class;
+        if (fast && (!cw::canon_in(Pw) || (fz_on && !cw::fz_safe(Pw)))) return false;
+    }
+
+    const float radius = kc::ld1(rec + 4);
+    float rp = radius;
+    float k = kf;
+    float stiff = 0.f;
+    if (Long) {
+        stiff = kc::ld1(rec + 16);
+        k = kf * stiff;
+    }
+    if (Scaled) {
+        const float sx = cw::f32(sx_bits);
+        const float sel = ((sx_bits & 0x80000000u) && (sx_bits & 0x7fffffffu)) ? 0.f : sx;
+        rp = sel * radius;
+    }
+
+    const __m128 T0 = _mm_mul_ps(c0, KC_SPLAT(V, 0));
+    const __m128 T1 = _mm_mul_ps(c1, KC_SPLAT(V, 1));
+    const __m128 T2 = _mm_mul_ps(c2, KC_SPLAT(V, 2));
+    const __m128 W = _mm_add_ps(_mm_add_ps(_mm_add_ps(c3, T0), T1), T2);
+    const __m128 D = _mm_add_ps(eps, _mm_sub_ps(P, W));
+    const __m128 Q = _mm_mul_ps(D, D);
+    const float L = _mm_cvtss_f32(_mm_add_ss(_mm_add_ss(Q, _mm_shuffle_ps(Q, Q, 1)), _mm_movehl_ps(Q, Q)));
+    if (!kc::in_r(L)) return false;
+
+    unsigned bad = 0;
+    float r = 0.f;
+    if (L > 0.f) {
+        r = kc::rsq_step(L, bad);
+        if (bad) return false;
+    }
+    const float len = L * r;
+    const float e = rp - len;
+    const float g = e * k;
+    const __m128 coef = kc::fmin_arm4(_mm_set1_ps(g), lims);
+    const __m128 DELTA = _mm_mul_ps(_mm_mul_ps(D, _mm_set1_ps(r)), coef);
+    __m128 Pp = _mm_add_ps(P, DELTA);
+
+    kc::Checks ck;
+    ck.reset();
+    ck.add(xyz_of(V));
+    ck.add(xyz_of(P));
+    ck.add(xyz_of(D));
+    ck.add(xyz_of(DELTA));
+    ck.add(xyz_of(Pp));
+    if (!fast) ck.add(_mm_movehl_ps(_mm_unpackhi_ps(DELTA, Pp), _mm_unpackhi_ps(P, D)));
+    if (ck.mask() != 0xffff) return false;
+    if (!kc::in_r(radius) || !kc::in_r(len) || !kc::in_r(e) || !kc::in_r(g)) return false;
+    if (Scaled && !kc::in_r(rp)) return false;
+    if (Long && (!kc::in_r(stiff) || !kc::in_r(k))) return false;
+    if (fast) {
+        if (fz_on) {
+            if (!cw::fz_safe(cw::lane3(D)) || !cw::fz_safe(cw::lane3(DELTA)) || !cw::fz_safe(cw::lane3(Pp))) return false;
+        }
+        Pp = cw::w_canon(Pp);
+    }
+    kc::st4(slot, Pp);
+    kc::note_slot(lo, hi, pi);
+    return true;
+}
+
+template <bool Scaled, bool Long, int Mode>
+__attribute__((noinline, flatten)) int32_t fast_span(bool fz_on, __m128 c0, __m128 c1, __m128 c2, __m128 c3, __m128 eps,
+                                                     float lim0, float lim1, float kf, uint32_t sx_bits,
+                                                     const uint8_t *list, uint32_t rsize, const uint8_t *vspan,
+                                                     uint8_t *sspan, uint32_t stride, uint32_t min_a, uint32_t min_p,
+                                                     int32_t begin, int32_t n, uint32_t &lo, uint32_t &hi) {
+    const __m128 lims = _mm_blend_ps(_mm_set1_ps(lim0), _mm_set1_ps(lim1), 0xA);
+    for (int32_t i = begin; i < n; i++) {
+        const uint8_t *rec = list + (size_t)i * rsize;
+        uint16_t p, a;
+        memcpy(&p, rec, 2);
+        memcpy(&a, rec + 2, 2);
+        const uint8_t *vp = vspan + (uint64_t)stride * ((uint32_t)a - min_a);
+        uint8_t *sp = sspan + ((size_t)p - min_p) * 16u;
+        if (!simd_record<Scaled, Long, Mode>(fz_on, c0, c1, c2, c3, eps, lims, kf, sx_bits, vp, rec, sp, lo, hi))
+            return i;
+    }
+    return n;
+}
+
+template <bool Scaled, bool Long>
+int32_t dispatch_span(bool wposs, bool cols_class, bool fz_on, __m128 c0, __m128 c1, __m128 c2, __m128 c3, __m128 eps,
+                      float lim0, float lim1, float kf, uint32_t sx_bits, const uint8_t *list, uint32_t rsize,
+                      const uint8_t *vspan, uint8_t *sspan, uint32_t stride, uint32_t min_a, uint32_t min_p,
+                      int32_t begin, int32_t n, uint32_t &lo, uint32_t &hi) {
+    if (cols_class && !wposs)
+        return fast_span<Scaled, Long, 0>(fz_on, c0, c1, c2, c3, eps, lim0, lim1, kf, sx_bits, list, rsize, vspan,
+                                          sspan, stride, min_a, min_p, begin, n, lo, hi);
+    if (!cols_class && wposs)
+        return fast_span<Scaled, Long, 1>(fz_on, c0, c1, c2, c3, eps, lim0, lim1, kf, sx_bits, list, rsize, vspan,
+                                          sspan, stride, min_a, min_p, begin, n, lo, hi);
+    return fast_span<Scaled, Long, 2>(fz_on, c0, c1, c2, c3, eps, lim0, lim1, kf, sx_bits, list, rsize, vspan, sspan,
+                                      stride, min_a, min_p, begin, n, lo, hi);
+}
+
 #endif
 
 }  // namespace
 
-extern "C" int cloth_anchor_81c7bd00_entry_ok(const ClothAnchor *a) { return entry_ok(a); }
+extern "C" int cloth_anchor_81c7bd00(const ClothAnchorCall *call, ClothAnchorResult *res) {
+    Mx mxcsr;
+    uint32_t fl = 0;
+    const uint32_t fz = call->fz ? 1u : 0u;
+    ClothAnchorRange range = call->range;
 
-extern "C" void cloth_anchor_81c7bd00_scalar(ClothAnchor *a) {
-    begin(a);
-#if defined(FLT_EVAL_METHOD) && FLT_EVAL_METHOD != 0
-    return;   /* (x87-style excess precision: nothing proven) */
-#endif
-    if (!entry_ok(a) || (a->size != 16 && a->size != 20)) return;
-    if (a->size == 20) a->scaled ? run_scalar<true, true>(a) : run_scalar<true, false>(a);
-    else a->scaled ? run_scalar<false, true>(a) : run_scalar<false, false>(a);
-}
+    void *pstr = map(range, call->constraint + 0x6c, 4);
+    void *pfac = map(range, call->factor, 8);
+    if (!pstr || !pfac) return decline(res, CLOTH_ANCHOR_RANGE);
+    uint32_t strength, factor;
+    memcpy(&strength, pstr, 4);
+    memcpy(&factor, pfac, 4);
+    const uint32_t kf_bits = cw::arm_mul(strength, factor, fz, fl);
 
-extern "C" void cloth_anchor_81c7bd00(ClothAnchor *a) {
-#if KC_SIMD
-    begin(a);
-    if (!entry_ok(a) || (a->size != 16 && a->size != 20)) return;
-    if (a->size == 20) a->scaled ? run_simd<true, true>(a) : run_simd<true, false>(a);
-    else a->scaled ? run_simd<false, true>(a) : run_simd<false, false>(a);
-#else
-    cloth_anchor_81c7bd00_scalar(a);
-#endif
-}
-
-/* ---- HOS_CLOTH_DECLINES: record i's first failing check (cloth_why.h) ------------------------------------------------ */
-/* entry_ok, then run_scalar's record (both lists, scaled or not), its checks named, in its order and with its
-   arithmetic; nothing is written. P is the particle's slot, V the anchor vertex, c0..c3 the skin matrix's columns. */
-extern "C" int cloth_anchor_81c7bd00_why(const ClothAnchor *a, uint32_t i, ClothWhy *out) {
-    ClothWhyFirst W(out);
-    static const char *const MN[4] = {"matrix c0 [x3+0x90]", "matrix c1 [x3+0xa0]", "matrix c2 [x3+0xb0]", "matrix c3 [x3+0xc0]"};
-    for (int q = 0; q < 16; q++) W.r(bf(a->m[q]), MN[q >> 2], q & 3);
-    for (int q = 0; q < 4; q++) W.r(bf(a->eps[q]), "eps table+0x270", q);
-    W.plain(bf(a->v2[0]), "v2 table+0x50", 0), W.plain(bf(a->v2[1]), "v2 table+0x50", 1);
-    W.r(bf(a->s0), "s0 = [x0+0x6c]*[x4]");
-    if (a->scaled) W.r(bf(a->sel), "sel = scale x");
-    if (!W.hit && a->size != 16 && a->size != 20) W.set("record size", -1, CW_ORDER, a->size);
-    if (W.hit || i >= a->n) return W.hit;
-    const bool s20 = a->size == 20, scaled = a->scaled != 0;
-    const float v2[2] = {bf(a->v2[0]), bf(a->v2[1])}, s0 = bf(a->s0), sel = bf(a->sel);
-    float M[16], EPS[4];
-    for (int q = 0; q < 16; q++) M[q] = bf(a->m[q]);
-    for (int q = 0; q < 4; q++) EPS[q] = bf(a->eps[q]);
-    const uint8_t *r = a->rec + (size_t)a->size * i;
-    const uint32_t p = ld16(r), av = ld16(r + 2);
-    const float rad = ld1(r + 4), st = s20 ? ld1(r + 16) : 0.0f;
-    const uint8_t *ap = a->anchor + (size_t)a->stride * av;
-    const float vx = ld1(ap), vy = ld1(ap + 4), vz = ld1(ap + 8);
-    float P[4];
-    memcpy(P, a->pos + 16 * (size_t)p, 16);
-    W.r(vx, "V", 0), W.r(vy, "V", 1), W.r(vz, "V", 2), W.r(rad, "radius");
-    if (s20) W.r(st, "stiffness");
-    float D[4], sq[4];
-    for (int q = 0; q < 4; q++) {
-        const float t0 = M[q] * vx, t1 = M[4 + q] * vy, t2 = M[8 + q] * vz;
-        const float w1 = M[12 + q] + t0, w2 = w1 + t1, Wv = w2 + t2;
-        const float d1 = P[q] - Wv;
-        D[q] = EPS[q] + d1;
-        sq[q] = D[q] * D[q];
-        W.r(P[q], "P", q), W.r(t0, "c0*V.x", q), W.r(t1, "c1*V.y", q), W.r(t2, "c2*V.z", q), W.r(w1, "c3 + c0*V.x", q);
-        W.r(w2, "c3 + c0*V.x + c1*V.y", q), W.r(Wv, "W (the skinned vertex)", q), W.r(d1, "P - W", q);
-        W.r(D[q], "D = eps + (P - W)", q);
+    bool scaled = false;
+    const uint8_t *scale_p = nullptr;
+    uint32_t sx0 = 0, sy0 = 0, sz0 = 0;
+    if (call->scale) {
+        void *ps = map(range, call->scale + 0x18, 12);
+        if (!ps) return decline(res, CLOTH_ANCHOR_RANGE);
+        scale_p = (const uint8_t *)ps;
+        memcpy(&sx0, scale_p, 4);
+        memcpy(&sy0, scale_p + 4, 4);
+        memcpy(&sz0, scale_p + 8, 4);
+        scaled = true;
+        const uint32_t one = 0x3f800000u;
+        if (qcmp(sx0, one, fz, fl) == 0 && qcmp(sy0, one, fz, fl) == 0 && qcmp(sz0, one, fz, fl) == 0) scaled = false;
     }
-    const float L01 = sq[0] + sq[1], L = L01 + sq[2];
-    W.r(sq[0], "D^2", 0), W.r(sq[1], "D^2", 1), W.r(sq[2], "D^2", 2), W.r(L01, "D^2 partial sum"), W.r(L, "L = |D|^2");
-    unsigned bad = 0;
-    const float rr = rsq_step(L, bad);
-    W.flag(bad != 0, CW_RSQRTS, "L*e (rsqrt step)", -1, L);
-    W.r(rr, "r = rsqrt(L)");
-    const float radp = scaled ? sel * rad : rad;
-    const float len = L * rr;
-    W.r(radp, "radius'"), W.r(len, "len = L*r");
-    float DD[4];
-    for (int q = 0; q < 4; q++) DD[q] = D[q] * rr, W.r(DD[q], "D*r", q);
-    const float e = radp - len;
-    const float k = s20 ? s0 * st : s0;
-    W.r(e, "radius' - len"), W.r(k, s20 ? "k = s0*stiffness" : "k = s0");
-    const float ek = e * k;
-    const float c0 = fmin_arm(ek, v2[0]), c1 = fmin_arm(ek, v2[1]);
-    W.r(c0, "c = FMIN((radius' - len)*k, v2)", 0), W.r(c1, "c = FMIN((radius' - len)*k, v2)", 1);
-    const float cc[4] = {c0, c1, c0, c1};
-    for (int q = 0; q < 4; q++) W.r(DD[q] * cc[q], "D*r*c", q);
-    return W.hit;
+
+    void *psc = map(range, call->constraint + 0x30, 4);
+    if (!psc) return decline(res, CLOTH_ANCHOR_RANGE);
+    int32_t nshort;
+    memcpy(&nshort, psc, 4);
+
+    bool longrec = false;
+    int32_t n = 0;
+    uint64_t list_ga = 0;
+    if (nshort != 0) {
+        if (nshort < 0) return decline(res, CLOTH_ANCHOR_COUNT);
+        void *pla = map(range, call->constraint + 0x28, 8);
+        if (!pla) return decline(res, CLOTH_ANCHOR_RANGE);
+        memcpy(&list_ga, pla, 8);
+        n = nshort;
+        longrec = false;
+    } else {
+        void *plc = map(range, call->constraint + 0x40, 4);
+        if (!plc) return decline(res, CLOTH_ANCHOR_RANGE);
+        int32_t nlong;
+        memcpy(&nlong, plc, 4);
+        if (nlong < 0) return decline(res, CLOTH_ANCHOR_COUNT);
+        if (nlong == 0) return finish(res, fl, 0, 1, 0);
+        void *pla = map(range, call->constraint + 0x38, 8);
+        if (!pla) return decline(res, CLOTH_ANCHOR_RANGE);
+        memcpy(&list_ga, pla, 8);
+        n = nlong;
+        longrec = true;
+    }
+
+    const uint32_t rsize = longrec ? 20u : 16u;
+    void *plist = map(range, list_ga, (uint64_t)n * rsize);
+    if (!plist) return decline(res, CLOTH_ANCHOR_RANGE);
+    const uint8_t *list = (const uint8_t *)plist;
+
+    void *pcell = map(range, CLOTH_ANCHOR_CONSTANTS_CELL, 8);
+    if (!pcell) return decline(res, CLOTH_ANCHOR_RANGE);
+    uint64_t cbase;
+    memcpy(&cbase, pcell, 8);
+    void *plim = map(range, cbase + 0x50, 8);
+    void *peps = map(range, cbase + 0x270, 16);
+    if (!plim || !peps) return decline(res, CLOTH_ANCHOR_RANGE);
+    uint32_t lim0, lim1;
+    memcpy(&lim0, plim, 4);
+    memcpy(&lim1, (const uint8_t *)plim + 4, 4);
+    uint32_t eps_u[4];
+    memcpy(eps_u, peps, 16);
+
+    void *pvb = map(range, call->skin + 0x18, 8);
+    void *pst = map(range, call->skin + 0x24, 1);
+    void *pcol = map(range, call->skin + 0x90, 0x40);
+    if (!pvb || !pst || !pcol) return decline(res, CLOTH_ANCHOR_RANGE);
+    const uint8_t *vbase_p = (const uint8_t *)pvb;
+    const uint8_t *stride_p = (const uint8_t *)pst;
+    const uint8_t *col = (const uint8_t *)pcol;
+
+    uint16_t min_p = 0xffff, max_p = 0, min_a = 0xffff, max_a = 0;
+    for (int32_t i = 0; i < n; i++) {
+        uint16_t p, a;
+        memcpy(&p, list + (size_t)i * rsize, 2);
+        memcpy(&a, list + (size_t)i * rsize + 2, 2);
+        if (p < min_p) min_p = p;
+        if (p > max_p) max_p = p;
+        if (a < min_a) min_a = a;
+        if (a > max_a) max_a = a;
+    }
+
+    uint64_t vb0;
+    memcpy(&vb0, vbase_p, 8);
+    const uint8_t stride0 = *stride_p;
+    const uint64_t slot_ga = call->slots + (uint64_t)min_p * 16u;
+    const uint64_t slot_len = (uint64_t)(max_p - min_p + 1u) * 16u;
+    const uint64_t vert_ga = vb0 + (uint64_t)stride0 * min_a;
+    const uint64_t vert_len = (vb0 + (uint64_t)stride0 * max_a + 16u) - vert_ga;
+    const uint64_t list_len = (uint64_t)n * rsize;
+
+    const bool live_rec = overlap(slot_ga, slot_len, list_ga, list_len);
+    bool live_skin = overlap(slot_ga, slot_len, call->skin + 0x18, 8) || overlap(slot_ga, slot_len, call->skin + 0x24, 1) ||
+                     overlap(slot_ga, slot_len, call->skin + 0x90, 0x40);
+    if (scaled && overlap(slot_ga, slot_len, call->scale + 0x18, 4)) live_skin = true;
+    uint8_t *sspan = nullptr;
+    const uint8_t *vspan = nullptr;
+    bool span_ok = !live_rec;
+    if (span_ok) {
+        sspan = (uint8_t *)map(range, slot_ga, slot_len);
+        vspan = (const uint8_t *)map(range, vert_ga, vert_len);
+        if (!sspan || !vspan) span_ok = false;
+    }
+    /* Vertex bytes are loaded per record, so an overlap with slots stays correct
+       as long as both spans are mapped. A live record can change p or a, so the
+       span no longer covers the call. */
+    const bool fastmap = span_ok && !live_skin;
+    const bool need_undo = !fastmap;
+    if (need_undo && !ensure_undo((uint32_t)n)) return decline(res, CLOTH_ANCHOR_LIMIT);
+
+    if (fz && n >= 1) fl |= cw::IDC;
+
+    const float kf = cw::f32(kf_bits);
+    const float lim0f = cw::f32(lim0);
+    const float lim1f = cw::f32(lim1);
+
+#if KC_SIMD
+    __m128 c0h = kc::ld4(col);
+    __m128 c1h = kc::ld4(col + 0x10);
+    __m128 c2h = kc::ld4(col + 0x20);
+    __m128 c3h = kc::ld4(col + 0x30);
+    __m128 epsh = kc::ld4((const uint8_t *)eps_u);
+    bool allow = xyz_in_r(c0h) && xyz_in_r(c1h) && xyz_in_r(c2h) && xyz_in_r(c3h) && xyz_in_r(epsh);
+    allow = allow && kc::in_r(kf) && kc::in_r(lim0f) && kc::in_r(lim1f);
+    const bool cols_class = all_in_r(c0h) && all_in_r(c1h) && all_in_r(c2h) && all_in_r(c3h) && all_in_r(epsh);
+    bool wposs = (call->fpsr & cw::FAST_FLAGS) == cw::FAST_FLAGS;
+    if (wposs) {
+        const uint32_t ws[5] = {cw::lane3(c0h), cw::lane3(c1h), cw::lane3(c2h), cw::lane3(c3h), cw::lane3(epsh)};
+        for (uint32_t w : ws) {
+            if (!cw::canon_in(w) || (fz && !cw::fz_safe(w))) wposs = false;
+        }
+    }
+    if (allow && !cols_class && !wposs) allow = false;
+    if (scaled && allow && !kc::in_r_bits(sx0)) allow = false;
+    /* Aliased calls re-read through the scalar path; the span is only safe when fastmap. */
+    if (!fastmap) allow = false;
+    const bool hoist = allow;
+#else
+    const bool allow = false;
+    const bool hoist = false;
+    const bool wposs = false;
+    const bool cols_class = true;
+#endif
+
+    uint32_t lo = 0xffffffffu, hi = 0;
+    uint32_t undo_n = 0;
+
+#if KC_SIMD
+    if (allow) {
+        const bool fz_on = fz != 0;
+        int32_t i = 0;
+        while (i < n) {
+            int32_t k;
+            if (!scaled && !longrec)
+                k = dispatch_span<false, false>(wposs, cols_class, fz_on, c0h, c1h, c2h, c3h, epsh, lim0f, lim1f, kf, sx0,
+                                            list, rsize, vspan, sspan, stride0, min_a, min_p, i, n, lo, hi);
+            else if (!scaled && longrec)
+                k = dispatch_span<false, true>(wposs, cols_class, fz_on, c0h, c1h, c2h, c3h, epsh, lim0f, lim1f, kf, sx0,
+                                           list, rsize, vspan, sspan, stride0, min_a, min_p, i, n, lo, hi);
+            else if (scaled && !longrec)
+                k = dispatch_span<true, false>(wposs, cols_class, fz_on, c0h, c1h, c2h, c3h, epsh, lim0f, lim1f, kf, sx0,
+                                           list, rsize, vspan, sspan, stride0, min_a, min_p, i, n, lo, hi);
+            else
+                k = dispatch_span<true, true>(wposs, cols_class, fz_on, c0h, c1h, c2h, c3h, epsh, lim0f, lim1f, kf, sx0, list,
+                                         rsize, vspan, sspan, stride0, min_a, min_p, i, n, lo, hi);
+            if (k >= n) break;
+            const uint8_t *rec = list + (size_t)k * rsize;
+            uint16_t p, a;
+            memcpy(&p, rec, 2);
+            memcpy(&a, rec + 2, 2);
+            const uint8_t *vp = vspan + (uint64_t)stride0 * ((uint32_t)a - min_a);
+            uint8_t *sp = sspan + ((size_t)p - min_p) * 16u;
+            scalar_record(col, col + 0x10, col + 0x20, col + 0x30, eps_u, lim0, lim1, kf_bits, scaled, longrec, scale_p,
+                          vp, rec, sp, fz, fl, lo, hi);
+            i = k + 1;
+        }
+        return finish(res, fl, (uint32_t)n, lo, hi);
+    }
+#else
+    (void)wposs;
+    (void)cols_class;
+    (void)allow;
+    (void)kf;
+    (void)lim0f;
+    (void)lim1f;
+#endif
+
+    for (int32_t i = 0; i < n; i++) {
+        const uint8_t *rec = list + (size_t)i * rsize;
+        uint16_t p, a;
+        memcpy(&p, rec, 2);
+        memcpy(&a, rec + 2, 2);
+
+        const uint8_t *c0p = col;
+        const uint8_t *c1p = col + 0x10;
+        const uint8_t *c2p = col + 0x20;
+        const uint8_t *c3p = col + 0x30;
+        uint64_t vb;
+        uint8_t stride;
+        if (hoist) {
+            vb = vb0;
+            stride = stride0;
+        } else {
+            memcpy(&vb, vbase_p, 8);
+            stride = *stride_p;
+        }
+
+        const uint8_t *vp = nullptr;
+        uint8_t *sp = nullptr;
+        if (fastmap) {
+            vp = vspan + (uint64_t)stride * (uint64_t)(a - min_a);
+            sp = sspan + (size_t)(p - min_p) * 16u;
+        } else {
+            const uint64_t vga = vb + (uint64_t)stride * a;
+            const uint64_t sga = call->slots + (uint64_t)p * 16u;
+            /* Prefer the already mapped span when this index still lies inside it. */
+            if (sspan && p >= min_p && p <= max_p && !live_rec) {
+                sp = sspan + (size_t)(p - min_p) * 16u;
+            } else {
+                sp = (uint8_t *)map(range, sga, 16);
+            }
+            if (vspan && !live_skin && !live_rec && a >= min_a && a <= max_a && vb == vb0 && stride == stride0) {
+                vp = vspan + (uint64_t)stride * (uint64_t)(a - min_a);
+            } else {
+                vp = (const uint8_t *)map(range, vga, 16);
+            }
+            if (!vp || !sp) {
+                undo_all(undo_n);
+                return decline(res, CLOTH_ANCHOR_RANGE);
+            }
+        }
+
+        if (need_undo) save_undo(undo_n, sp);
+        scalar_record(c0p, c1p, c2p, c3p, eps_u, lim0, lim1, kf_bits, scaled, longrec, scale_p, vp, rec, sp, fz, fl, lo,
+                      hi);
+    }
+
+    return finish(res, fl, (uint32_t)n, lo, hi);
 }

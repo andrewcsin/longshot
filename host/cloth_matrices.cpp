@@ -1,237 +1,319 @@
-/* Native kernel for f_81cdff40, "Prepare Matrices" (see cloth_matrices.h).
-
-   One entry's 54 nodes (the rest loop's order: 0x81ce1920..0x81ce1a04): 0-3 the entry's columns c0..c3, 4-7 the bone's
-   B0..B3, 8-11 M0..M3, then (n_a * n_b[l]: FMUL Vd.4S, Va.4S, Vb.S[l]; n_a + n_b: FADD Vd.4S, Va.4S, Vb.4S, operands in
-   that order) as PM_DEF; the outputs O0..O3 are nodes 21, 31, 41, 53. In the block's entries 0..14 node 51 is n50 + n11
-   (the operands the other way round), elsewhere n11 + n50.
-
-   Exactness, per entry (each way the Arm's bits; the flags the gate's IXC and, for A, the ones it computes):
-   R  every input lane that is an operand (c_j lanes 0..2: the columns' lane 3 is never one; B and M whole) and every sum
-      (all lanes) is zero or of magnitude in [2^-63, 2^63). Then every product has operands in that class (inputs, or the
-      sums T_j), so it is zero or in [2^-126, 2^126): never subnormal, infinite or NaN, rounded once as IEEE does; every sum
-      has plain operands (inputs in the class, products as above, sums in the class) and a result in the class, so it was
-      not tiny before rounding and did not overflow: IEEE's bits, nothing flushed (FZ), no flag but IXC.
-   W  the guest FPSR already holds IOC, OFC and UFC, every input lane that is an operand is the default NaN if it is a NaN,
-      and under FZ no node lane (inputs that are operands, every product and sum) is a nonzero of magnitude at most 2^-126:
-      cloth_wlane.hpp's fast way for every lane; the computed nodes' NaNs made the default NaN.
-   A  otherwise the entry lane by lane by the Arm's operations (cloth_wlane.hpp), with their flags.
-
-   The exit state (the tables below, read from the routine's instructions by nx2/cloth_gen.py): the block spills every value
-   it computes and leaves its 0xbe0-byte frame and v0-v7, v16-v31 holding nodes of its last 16 entries (or M's columns);
-   the rest loop leaves v0-v7, v16-v21 holding its last entry's nodes. */
+/* Prepare Matrices host kernel. SPEC.md formulas, operand order and evaluation order.
+   Fast path: SSE mul/add when every operand input and every sum is a plain value
+   (SPEC.md 5). Otherwise the Arm lane rules in cloth_wlane.hpp. */
 #include "cloth_matrices.h"
-#include "cloth_common.hpp"
 #include "cloth_wlane.hpp"
-
-using namespace kc;
-
-namespace {
-enum { NODES = 54, SWAPPED = 51 };
-/* nodes 12..53: {0 mul / 1 add, a, b, lane} */
-constexpr uint8_t PM_DEF[NODES][4] = {
-    {}, {}, {}, {}, {}, {}, {}, {}, {}, {}, {}, {},
-    {0, 4, 0, 0}, {0, 5, 0, 1}, {1, 12, 13, 0}, {0, 6, 0, 2}, {1, 14, 15, 0},
-    {0, 8, 16, 0}, {0, 9, 16, 1}, {1, 17, 18, 0}, {0, 10, 16, 2}, {1, 19, 20, 0},
-    {0, 6, 1, 2}, {0, 4, 1, 0}, {0, 5, 1, 1}, {1, 23, 24, 0}, {1, 22, 25, 0},
-    {0, 10, 26, 2}, {0, 8, 26, 0}, {0, 9, 26, 1}, {1, 28, 29, 0}, {1, 27, 30, 0},
-    {0, 6, 2, 2}, {0, 4, 2, 0}, {0, 5, 2, 1}, {1, 33, 34, 0}, {1, 32, 35, 0},
-    {0, 10, 36, 2}, {0, 8, 36, 0}, {0, 9, 36, 1}, {1, 38, 39, 0}, {1, 37, 40, 0},
-    {0, 6, 3, 2}, {0, 5, 3, 1}, {0, 4, 3, 0}, {1, 7, 44, 0}, {1, 43, 45, 0}, {1, 42, 46, 0},
-    {0, 10, 47, 2}, {0, 9, 47, 1}, {0, 8, 47, 0}, {1, 11, 50, 0}, {1, 49, 51, 0}, {1, 48, 52, 0},
-};
-constexpr int OUT_NODE[4] = {21, 31, 41, 53};
-
-/* where the block leaves each value: {entry 0..15, node}, entry 16: M's column; {255, 255}: the register not written. The
-   tables the build reads from the routine's instructions in the game's image (nx2/cloth_gen.py: cloth/cloth_pm_tables.h in
-   the lifted code's folder, not in the source tree: PM_BLOCK_REG, PM_BLOCK_STACK, PM_REST_REG). A build that made none
-   (cloth/cloth_gen.h: CLOTH_GEN_PM 0) has the hook decline every call (host/oot_cloth.c): the routine runs lifted. */
-#include "cloth/cloth_gen.h"
-#if CLOTH_GEN_PM
-#include "cloth/cloth_pm_tables.h"
+#include <emmintrin.h>
+#include <string.h>
+#if defined(__SSE4_1__)
+#include <smmintrin.h>
+#define MX_SIMD 1
 #else
-const uint8_t PM_BLOCK_REG[32][2] = {};
-const uint16_t PM_BLOCK_STACK[1][3] = {};
-const uint8_t PM_REST_REG[32][2] = {};
+#define MX_SIMD 0
 #endif
 
-typedef uint32_t Lanes[4];
+#if defined(__clang__)
+#pragma clang fp contract(off)
+#elif defined(__GNUC__)
+/* cloth_wlane.hpp's optimize pragma can drop -O2 for the rest of this file. */
+#pragma GCC reset_options
+#endif
 
-/* one entry's inputs (nodes 0..7) loaded, M's (8..11) copied */
-inline void load_entry(const ClothPm *a, size_t i, const Lanes M[4], Lanes *nd) {
-    const uint8_t *c = a->in + 64 * i;
-    uint16_t k;
-    memcpy(&k, a->idx + 2 * i, 2);
-    const uint8_t *b = a->bones + 64 * (size_t)k;
-    memcpy(nd[0], c, 64), memcpy(nd[4], b, 64), memcpy(nd[8], M, 64);
-}
+#if defined(__GNUC__)
+#define MX_INLINE __attribute__((always_inline)) inline
+#define MX_COLD __attribute__((cold, noinline))
+#else
+#define MX_INLINE inline
+#define MX_COLD
+#endif
 
-/* nodes 12..53 by the Arm's operations (A) */
-inline void entry_arm(Lanes *nd, bool swap, uint32_t fz, uint32_t &fl) {
-    for (int k = 12; k < NODES; k++) {
-        const uint8_t *d = PM_DEF[k];
-        if (!d[0]) {
-            const uint32_t s = nd[d[2]][d[3]];
-            for (int q = 0; q < 4; q++) nd[k][q] = cw::arm_mul(nd[d[1]][q], s, fz, fl);
-        } else if (k == SWAPPED && swap) {
-            for (int q = 0; q < 4; q++) nd[k][q] = cw::arm_add(nd[d[2]][q], nd[d[1]][q], fz, fl);
-        } else {
-            for (int q = 0; q < 4; q++) nd[k][q] = cw::arm_add(nd[d[1]][q], nd[d[2]][q], fz, fl);
-        }
-    }
-}
-
-/* the exit state from the last block's nodes (blocks > 0) and the last rest entry's (rest > 0) */
-inline void exit_state(ClothPm *a, const Lanes M[4], Lanes (*blk)[NODES], const Lanes *rst) {
-    a->set = 0;
-    if (a->blocks) {
-        for (int r = 0; r < 32; r++) {
-            const uint8_t e = PM_BLOCK_REG[r][0], n = PM_BLOCK_REG[r][1];
-            if (e == 255) continue;
-            memcpy(a->reg[r], e == 16 ? M[n] : blk[e][n], 16), a->set |= 1u << r;
-        }
-        for (const auto &s : PM_BLOCK_STACK) memcpy(a->frame + s[0], s[1] == 16 ? M[s[2]] : blk[s[1]][s[2]], 16);
-    }
-    if (a->rest) {
-        for (int r = 0; r < 32; r++) {
-            const uint8_t e = PM_REST_REG[r][0], n = PM_REST_REG[r][1];
-            if (e == 255) continue;
-            memcpy(a->reg[r], e == 16 ? M[n] : rst[n], 16), a->set |= 1u << r;
-        }
-    }
-}
-}  // namespace
-
-extern "C" void cloth_pm_81cdff40_scalar(ClothPm *a) {
-    const uint32_t fz = a->fz ? 1u : 0u;
-    uint32_t fl = 0;
-    Lanes M[4];
-    memcpy(M, a->m, 64);
-    static_assert(sizeof(Lanes) == 16, "");
-    Lanes blk[16][NODES], rst[NODES];
-    a->slow = a->wway = 0;
-    const size_t n = 16 * (size_t)a->blocks + a->rest;
-    for (size_t i = 0; i < n; i++) {
-        const bool in_block = i < 16 * (size_t)a->blocks, last_block = in_block && i >= 16 * ((size_t)a->blocks - 1);
-        Lanes *nd = last_block ? blk[i & 15] : rst;
-        load_entry(a, i, M, nd);
-        entry_arm(nd, in_block && (i & 15) != 15, fz, fl);
-        for (int j = 0; j < 4; j++) memcpy(a->out + 64 * i + 16 * j, nd[OUT_NODE[j]], 16);
-        a->slow++;
-    }
-    exit_state(a, M, blk, rst);
-    a->fpsr = fl & ~a->fpsr_in & ~(uint32_t)cw::IXC;
-}
-
-#if KC_SIMD
 namespace {
-/* the values' accumulators (cloth_verlet.cpp's): |bits| max, |bits| - 1 min, a NaN read that is not the default NaN */
-struct Acc {
-    __m128i mx, mn, odd;
-    inline void reset() { mx = _mm_setzero_si128(), mn = _mm_set1_epi32(-1), odd = _mm_setzero_si128(); }
-    inline void val(__m128 v) {
+
+struct Col {
+    uint32_t u[4];
+};
+
+MX_INLINE __m128 ld(const uint8_t *p) {
+    return _mm_loadu_ps(reinterpret_cast<const float *>(p));
+}
+MX_INLINE void st(uint8_t *p, __m128 v) {
+    _mm_storeu_ps(reinterpret_cast<float *>(p), v);
+}
+template <int I>
+MX_INLINE __m128 spl(__m128 v) {
+    return _mm_shuffle_ps(v, v, _MM_SHUFFLE(I, I, I, I));
+}
+/* Lane 3 of C is never an operand. Zero it so the class test ignores it. */
+MX_INLINE __m128 z3(__m128 v) {
+    return _mm_and_ps(v, _mm_castsi128_ps(_mm_set_epi32(0, -1, -1, -1)));
+}
+MX_INLINE uint32_t load_u16(const uint8_t *p) {
+    uint16_t u;
+    memcpy(&u, p, 2);
+    return u;
+}
+MX_INLINE Col load_col(const uint8_t *p) {
+    Col c;
+    memcpy(&c, p, 16);
+    return c;
+}
+MX_INLINE void store_col(uint8_t *p, const Col &c) { memcpy(p, &c, 16); }
+
+MX_INLINE Col vadd(Col a, Col b, uint32_t fz, uint32_t &fl) {
+    Col r;
+    for (int i = 0; i < 4; i++) r.u[i] = cw::arm_add(a.u[i], b.u[i], fz, fl);
+    return r;
+}
+MX_INLINE Col vmul(Col a, uint32_t s, uint32_t fz, uint32_t &fl) {
+    Col r;
+    for (int i = 0; i < 4; i++) r.u[i] = cw::arm_mul(a.u[i], s, fz, fl);
+    return r;
+}
+
+/* Plain class: zero, or magnitude bits in [0x20000000, 0x5effffff]. */
+struct ClassAcc {
+#if MX_SIMD
+    __m128i mx, mn;
+    MX_INLINE void reset() {
+        mx = _mm_setzero_si128();
+        mn = _mm_set1_epi32(-1);
+    }
+    MX_INLINE void add(__m128 v) {
         const __m128i a = _mm_and_si128(_mm_castps_si128(v), _mm_set1_epi32(0x7fffffff));
         mx = _mm_max_epu32(mx, a);
         mn = _mm_min_epu32(mn, _mm_sub_epi32(a, _mm_set1_epi32(1)));
     }
-    inline void in(__m128 v) {
-        const __m128i b = _mm_castps_si128(v), a = _mm_and_si128(b, _mm_set1_epi32(0x7fffffff));
-        mx = _mm_max_epu32(mx, a);
-        mn = _mm_min_epu32(mn, _mm_sub_epi32(a, _mm_set1_epi32(1)));
-        odd = _mm_or_si128(odd, _mm_andnot_si128(_mm_cmpeq_epi32(b, _mm_set1_epi32((int)cw::DEFAULT_NAN)),
-                                                 _mm_cmpgt_epi32(a, _mm_set1_epi32(0x7f800000))));
+    MX_INLINE bool ok() const {
+        const __m128i hi = _mm_set1_epi32(0x5effffff);
+        const __m128i lo = _mm_set1_epi32(0x1fffffff);
+        const __m128i e = _mm_and_si128(_mm_cmpeq_epi32(_mm_max_epu32(mx, hi), hi),
+                                        _mm_cmpeq_epi32(_mm_min_epu32(mn, lo), lo));
+        return _mm_movemask_epi8(e) == 0xffff;
     }
-    inline void merge(const Acc &o) { mx = _mm_max_epu32(mx, o.mx), mn = _mm_min_epu32(mn, o.mn), odd = _mm_or_si128(odd, o.odd); }
-    inline bool r() const {
-        const __m128i hi = _mm_set1_epi32(0x5effffff), lo = _mm_set1_epi32(0x1fffffff);
-        return _mm_movemask_epi8(_mm_and_si128(_mm_cmpeq_epi32(_mm_max_epu32(mx, hi), hi),
-                                               _mm_cmpeq_epi32(_mm_min_epu32(mn, lo), lo))) == 0xffff;
+#else
+    int bad;
+    MX_INLINE void reset() { bad = 0; }
+    MX_INLINE void add(__m128 v) {
+        alignas(16) float f[4];
+        _mm_store_ps(f, v);
+        for (int i = 0; i < 4; i++) {
+            uint32_t a;
+            memcpy(&a, &f[i], 4);
+            a &= 0x7fffffffu;
+            bad |= !(a == 0u || (a - 0x20000000u) < 0x3f000000u);
+        }
     }
-    inline bool w(bool fz) const {
-        if (!_mm_testz_si128(odd, odd)) return false;
-        if (!fz) return true;
-        const __m128i t = _mm_set1_epi32(0x00800000);
-        return _mm_movemask_epi8(_mm_cmpeq_epi32(_mm_max_epu32(mn, t), mn)) == 0xffff;
-    }
+    MX_INLINE bool ok() const { return bad == 0; }
+#endif
+    MX_INLINE void add3(__m128 v) { add(z3(v)); }
 };
-inline __m128 c012(__m128 v) { return _mm_blend_ps(v, _mm_setzero_ps(), 8); }   /* lane 3 zeroed: not an operand */
 
-/* one entry on the vector path: nd[0..11] given, 12..53 computed; R's checks on the sums into k */
-inline void entry_sse(__m128 *nd, Acc &k) {
-#define PM_MUL(n, a, b, l) nd[n] = _mm_mul_ps(nd[a], KC_SPLAT(nd[b], l))
-#define PM_ADD(n, a, b) (nd[n] = _mm_add_ps(nd[a], nd[b]), k.val(nd[n]))
-    PM_MUL(12, 4, 0, 0), PM_MUL(13, 5, 0, 1), PM_ADD(14, 12, 13), PM_MUL(15, 6, 0, 2), PM_ADD(16, 14, 15);
-    PM_MUL(17, 8, 16, 0), PM_MUL(18, 9, 16, 1), PM_ADD(19, 17, 18), PM_MUL(20, 10, 16, 2), PM_ADD(21, 19, 20);
-    PM_MUL(22, 6, 1, 2), PM_MUL(23, 4, 1, 0), PM_MUL(24, 5, 1, 1), PM_ADD(25, 23, 24), PM_ADD(26, 22, 25);
-    PM_MUL(27, 10, 26, 2), PM_MUL(28, 8, 26, 0), PM_MUL(29, 9, 26, 1), PM_ADD(30, 28, 29), PM_ADD(31, 27, 30);
-    PM_MUL(32, 6, 2, 2), PM_MUL(33, 4, 2, 0), PM_MUL(34, 5, 2, 1), PM_ADD(35, 33, 34), PM_ADD(36, 32, 35);
-    PM_MUL(37, 10, 36, 2), PM_MUL(38, 8, 36, 0), PM_MUL(39, 9, 36, 1), PM_ADD(40, 38, 39), PM_ADD(41, 37, 40);
-    PM_MUL(42, 6, 3, 2), PM_MUL(43, 5, 3, 1), PM_MUL(44, 4, 3, 0), PM_ADD(45, 7, 44), PM_ADD(46, 43, 45), PM_ADD(47, 42, 46);
-    PM_MUL(48, 10, 47, 2), PM_MUL(49, 9, 47, 1), PM_MUL(50, 8, 47, 0), PM_ADD(51, 11, 50), PM_ADD(52, 49, 51), PM_ADD(53, 48, 52);
-#undef PM_MUL
-#undef PM_ADD
+MX_INLINE bool model_plain(const uint8_t *m) {
+    ClassAcc ch;
+    ch.reset();
+    ch.add(ld(m));
+    ch.add(ld(m + 16));
+    ch.add(ld(m + 32));
+    ch.add(ld(m + 48));
+    return ch.ok();
 }
 
-/* W's check over an entry whose R failed: its operand inputs (c lanes 0..2, B; M's in `cst`) and every computed node */
-inline bool entry_w(const __m128 *nd, const Acc &cst, bool fz) {
-    Acc k;
-    k.reset();
-    for (int j = 0; j < 4; j++) k.in(c012(nd[j])), k.in(nd[4 + j]);
-    for (int n = 12; n < NODES; n++) k.val(nd[n]);
-    k.merge(cst);
-    return k.w(fz);
+/* One entry, Arm lane rules. part receives U0,U1,U2,S,V (16 bytes each) when non-null.
+   p_first selects S = P + M3; otherwise S = M3 + P. */
+MX_COLD void scalar_at(uint32_t i, const uint8_t *bones, const uint8_t *index, const uint8_t *in,
+                       uint8_t *out, const uint8_t *model, uint32_t fz, uint32_t &fl, bool p_first,
+                       uint8_t *part) {
+    const uint8_t *Bp = bones + ((size_t)load_u16(index + (i << 1)) << 6);
+    const uint8_t *Cp = in + ((size_t)i << 6);
+    uint8_t *Op = out + ((size_t)i << 6);
+    const Col B0 = load_col(Bp), B1 = load_col(Bp + 16), B2 = load_col(Bp + 32), B3 = load_col(Bp + 48);
+    const Col C0 = load_col(Cp), C1 = load_col(Cp + 16), C2 = load_col(Cp + 32), C3 = load_col(Cp + 48);
+    const Col M0 = load_col(model), M1 = load_col(model + 16), M2 = load_col(model + 32), M3 = load_col(model + 48);
+
+    const Col t0 = vadd(vadd(vmul(B0, C0.u[0], fz, fl), vmul(B1, C0.u[1], fz, fl), fz, fl),
+                        vmul(B2, C0.u[2], fz, fl), fz, fl);
+    const Col t1 = vadd(vmul(B2, C1.u[2], fz, fl),
+                        vadd(vmul(B0, C1.u[0], fz, fl), vmul(B1, C1.u[1], fz, fl), fz, fl), fz, fl);
+    const Col t2 = vadd(vmul(B2, C2.u[2], fz, fl),
+                        vadd(vmul(B0, C2.u[0], fz, fl), vmul(B1, C2.u[1], fz, fl), fz, fl), fz, fl);
+    const Col t3 = vadd(vmul(B2, C3.u[2], fz, fl),
+                        vadd(vmul(B1, C3.u[1], fz, fl), vadd(B3, vmul(B0, C3.u[0], fz, fl), fz, fl), fz, fl),
+                        fz, fl);
+
+    const Col u0 = vadd(vmul(M0, t0.u[0], fz, fl), vmul(M1, t0.u[1], fz, fl), fz, fl);
+    const Col o0 = vadd(u0, vmul(M2, t0.u[2], fz, fl), fz, fl);
+    const Col u1 = vadd(vmul(M0, t1.u[0], fz, fl), vmul(M1, t1.u[1], fz, fl), fz, fl);
+    const Col o1 = vadd(vmul(M2, t1.u[2], fz, fl), u1, fz, fl);
+    const Col u2 = vadd(vmul(M0, t2.u[0], fz, fl), vmul(M1, t2.u[1], fz, fl), fz, fl);
+    const Col o2 = vadd(vmul(M2, t2.u[2], fz, fl), u2, fz, fl);
+    const Col P = vmul(M0, t3.u[0], fz, fl);
+    const Col S = p_first ? vadd(P, M3, fz, fl) : vadd(M3, P, fz, fl);
+    const Col V = vadd(vmul(M1, t3.u[1], fz, fl), S, fz, fl);
+    const Col o3 = vadd(vmul(M2, t3.u[2], fz, fl), V, fz, fl);
+
+    store_col(Op, o0);
+    store_col(Op + 16, o1);
+    store_col(Op + 32, o2);
+    store_col(Op + 48, o3);
+    if (part) {
+        store_col(part + 0, u0);
+        store_col(part + 16, u1);
+        store_col(part + 32, u2);
+        store_col(part + 48, S);
+        store_col(part + 64, V);
+    }
 }
+
+/* SSE entry. PFirst is the S order (true: P + M3). Save writes U0,U1,U2,S,V to part.
+   Returns false without storing when the plain-value class does not hold. */
+template <bool PFirst, bool Save>
+MX_INLINE bool sse_at(uint32_t i, const uint8_t *bones, const uint8_t *index, const uint8_t *in, uint8_t *out,
+                      __m128 M0, __m128 M1, __m128 M2, __m128 M3, uint8_t *part) {
+    const uint8_t *B = bones + ((size_t)load_u16(index + (i << 1)) << 6);
+    const uint8_t *C = in + ((size_t)i << 6);
+    const __m128 B0 = ld(B), B1 = ld(B + 16), B2 = ld(B + 32), B3 = ld(B + 48);
+    const __m128 C0 = ld(C), C1 = ld(C + 16), C2 = ld(C + 32), C3 = ld(C + 48);
+
+    ClassAcc ch;
+    ch.reset();
+    ch.add(B0);
+    ch.add(B1);
+    ch.add(B2);
+    ch.add(B3);
+    ch.add3(C0);
+    ch.add3(C1);
+    ch.add3(C2);
+    ch.add3(C3);
+
+    const __m128 b0c00 = _mm_mul_ps(B0, spl<0>(C0));
+    const __m128 b1c01 = _mm_mul_ps(B1, spl<1>(C0));
+    const __m128 s0 = _mm_add_ps(b0c00, b1c01);
+    ch.add(s0);
+    const __m128 T0 = _mm_add_ps(s0, _mm_mul_ps(B2, spl<2>(C0)));
+    ch.add(T0);
+
+    const __m128 s1 = _mm_add_ps(_mm_mul_ps(B0, spl<0>(C1)), _mm_mul_ps(B1, spl<1>(C1)));
+    ch.add(s1);
+    const __m128 T1 = _mm_add_ps(_mm_mul_ps(B2, spl<2>(C1)), s1);
+    ch.add(T1);
+
+    const __m128 s2 = _mm_add_ps(_mm_mul_ps(B0, spl<0>(C2)), _mm_mul_ps(B1, spl<1>(C2)));
+    ch.add(s2);
+    const __m128 T2 = _mm_add_ps(_mm_mul_ps(B2, spl<2>(C2)), s2);
+    ch.add(T2);
+
+    const __m128 s3 = _mm_add_ps(B3, _mm_mul_ps(B0, spl<0>(C3)));
+    ch.add(s3);
+    const __m128 s4 = _mm_add_ps(_mm_mul_ps(B1, spl<1>(C3)), s3);
+    ch.add(s4);
+    const __m128 T3 = _mm_add_ps(_mm_mul_ps(B2, spl<2>(C3)), s4);
+    ch.add(T3);
+
+    const __m128 U0 = _mm_add_ps(_mm_mul_ps(M0, spl<0>(T0)), _mm_mul_ps(M1, spl<1>(T0)));
+    ch.add(U0);
+    const __m128 O0 = _mm_add_ps(U0, _mm_mul_ps(M2, spl<2>(T0)));
+    ch.add(O0);
+
+    const __m128 U1 = _mm_add_ps(_mm_mul_ps(M0, spl<0>(T1)), _mm_mul_ps(M1, spl<1>(T1)));
+    ch.add(U1);
+    const __m128 O1 = _mm_add_ps(_mm_mul_ps(M2, spl<2>(T1)), U1);
+    ch.add(O1);
+
+    const __m128 U2 = _mm_add_ps(_mm_mul_ps(M0, spl<0>(T2)), _mm_mul_ps(M1, spl<1>(T2)));
+    ch.add(U2);
+    const __m128 O2 = _mm_add_ps(_mm_mul_ps(M2, spl<2>(T2)), U2);
+    ch.add(O2);
+
+    const __m128 P = _mm_mul_ps(M0, spl<0>(T3));
+    __m128 S;
+    if constexpr (PFirst) S = _mm_add_ps(P, M3);
+    else S = _mm_add_ps(M3, P);
+    ch.add(S);
+    const __m128 V = _mm_add_ps(_mm_mul_ps(M1, spl<1>(T3)), S);
+    ch.add(V);
+    const __m128 O3 = _mm_add_ps(_mm_mul_ps(M2, spl<2>(T3)), V);
+    ch.add(O3);
+
+    if (!ch.ok()) return false;
+    uint8_t *O = out + ((size_t)i << 6);
+    st(O, O0);
+    st(O + 16, O1);
+    st(O + 32, O2);
+    st(O + 48, O3);
+    if constexpr (Save) {
+        st(part + 0, U0);
+        st(part + 16, U1);
+        st(part + 32, U2);
+        st(part + 48, S);
+        st(part + 64, V);
+    }
+    return true;
+}
+
+MX_INLINE void left_group(uint8_t *left, const uint8_t *out, uint32_t e) {
+    static const uint8_t pos[7] = {1, 12, 0, 11, 10, 9, 8};
+    for (int k = 0; k < 7; k++) memcpy(left + 16 * k, out + ((size_t)(e + pos[k]) << 6) + 48, 16);
+}
+
+MX_INLINE void left_tail(uint8_t *left, const uint8_t *out, uint32_t last, const uint8_t *model, const uint8_t *part) {
+    memcpy(left + 0, out + ((size_t)last << 6) + 16, 16);
+    memcpy(left + 16, part + 32, 16);
+    memcpy(left + 32, part + 64, 16);
+    memcpy(left + 48, part + 0, 16);
+    memcpy(left + 64, model + 32, 16);
+    memcpy(left + 80, part + 16, 16);
+    memcpy(left + 96, part + 48, 16);
+}
+
 }  // namespace
 
-extern "C" void cloth_pm_81cdff40(ClothPm *a) {
-    const bool fz = a->fz != 0, wflags = (a->fpsr_in & cw::FAST_FLAGS) == cw::FAST_FLAGS;
+extern "C" uint32_t cloth_matrices_81cdff40(const ClothMatricesArgs *a) {
+    const unsigned csr = _mm_getcsr();
+    const uint32_t G = (a->count_word >> 4) & 0xffffu;
+    const uint32_t R = a->count_word & 15u;
+    const uint32_t N = (G << 4) + R;
+    const uint32_t grouped = G << 4;
+    const uint32_t fz = a->fz ? 1u : 0u;
     uint32_t fl = 0;
-    Lanes M[4];
-    memcpy(M, a->m, 64);
-    Lanes blk[16][NODES], rst[NODES];
-    a->slow = a->wway = 0;
-    __m128 nd[NODES];
-    Acc cst;   /* (M, the call's: every lane an operand) */
-    cst.reset();
-    for (int j = 0; j < 4; j++) nd[8 + j] = ld4(a->m + 16 * j), cst.in(nd[8 + j]);
-    const bool m_r = cst.r();
-    const size_t n = 16 * (size_t)a->blocks + a->rest;
-    for (size_t i = 0; i < n; i++) {
-        const bool in_block = i < 16 * (size_t)a->blocks, last_block = in_block && i >= 16 * ((size_t)a->blocks - 1);
-        const bool keep = last_block || i + 1 == n;
-        const uint8_t *c = a->in + 64 * i;
-        uint16_t bi;
-        memcpy(&bi, a->idx + 2 * i, 2);
-        const uint8_t *b = a->bones + 64 * (size_t)bi;
-        Acc k;
-        k.reset();
-        for (int j = 0; j < 4; j++) {
-            nd[j] = ld4(c + 16 * j), nd[4 + j] = ld4(b + 16 * j);
-            k.in(c012(nd[j])), k.in(nd[4 + j]);
+    const uint8_t *bones = a->bones;
+    const uint8_t *index = a->index;
+    const uint8_t *in = a->in;
+    uint8_t *out = a->out;
+    const uint8_t *model = a->model;
+    alignas(16) uint8_t part[80];
+
+    if (model_plain(model)) {
+        const __m128 M0 = ld(model), M1 = ld(model + 16), M2 = ld(model + 32), M3 = ld(model + 48);
+        for (uint32_t g = 0; g < G; g++) {
+            const uint32_t b = g << 4;
+            for (uint32_t p = 0; p < 15; p++) {
+                if (!sse_at<true, false>(b + p, bones, index, in, out, M0, M1, M2, M3, nullptr))
+                    scalar_at(b + p, bones, index, in, out, model, fz, fl, true, nullptr);
+            }
+            if (!sse_at<false, false>(b + 15, bones, index, in, out, M0, M1, M2, M3, nullptr))
+                scalar_at(b + 15, bones, index, in, out, model, fz, fl, false, nullptr);
         }
-        entry_sse(nd, k);
-        Lanes *keep_to = last_block ? blk[i & 15] : rst;
-        if (m_r && k.r()) {   /* R */
-            for (int j = 0; j < 4; j++) st4(a->out + 64 * i + 16 * j, nd[OUT_NODE[j]]);
-            if (keep)
-                for (int q = 0; q < NODES; q++) st4u(keep_to[q], nd[q]);
-        } else if (wflags && entry_w(nd, cst, fz)) {   /* W: the computed nodes' NaNs made the default NaN */
-            for (int q = 12; q < NODES; q++) nd[q] = cw::w_canon(nd[q]);
-            for (int j = 0; j < 4; j++) st4(a->out + 64 * i + 16 * j, nd[OUT_NODE[j]]);
-            if (keep)
-                for (int q = 0; q < NODES; q++) st4u(keep_to[q], nd[q]);
-            a->wway++;
-        } else {   /* A */
-            Lanes *t = keep_to, tmp[NODES];
-            if (!keep) t = tmp;
-            load_entry(a, i, M, t);
-            entry_arm(t, in_block && (i & 15) != 15, fz ? 1u : 0u, fl);
-            for (int j = 0; j < 4; j++) memcpy(a->out + 64 * i + 16 * j, t[OUT_NODE[j]], 16);
-            a->slow++;
+        if (R) {
+            for (uint32_t i = grouped; i + 1 < N; i++) {
+                if (!sse_at<false, false>(i, bones, index, in, out, M0, M1, M2, M3, nullptr))
+                    scalar_at(i, bones, index, in, out, model, fz, fl, false, nullptr);
+            }
+            if (!sse_at<false, true>(N - 1, bones, index, in, out, M0, M1, M2, M3, part))
+                scalar_at(N - 1, bones, index, in, out, model, fz, fl, false, part);
+            left_tail(a->left, out, N - 1, model, part);
+        } else {
+            left_group(a->left, out, (G - 1u) << 4);
         }
+    } else {
+        for (uint32_t i = 0; i < N; i++) {
+            const bool pf = (i < grouped) && ((i & 15u) != 15u);
+            uint8_t *pp = (R && i + 1u == N) ? part : nullptr;
+            scalar_at(i, bones, index, in, out, model, fz, fl, pf, pp);
+        }
+        if (R) left_tail(a->left, out, N - 1, model, part);
+        else left_group(a->left, out, (G - 1u) << 4);
     }
-    exit_state(a, M, blk, rst);
-    a->fpsr = fl & ~a->fpsr_in & ~(uint32_t)cw::IXC;
+
+    _mm_setcsr(csr);
+    return fl;
 }
-#else
-extern "C" void cloth_pm_81cdff40(ClothPm *a) { cloth_pm_81cdff40_scalar(a); }
-#endif

@@ -1,30 +1,32 @@
 """HOS_NATIVE_CLOTH's step 8: Prepare Matrices (f_81cdff40, host/cloth_matrices.cpp), _integrateTask's Verlet loop
-(f_81c66a60, host/cloth_verlet.cpp), their hooks in host/oot_cloth.c, and HOS_CLOTH_COUNTS. Prepare Matrices' exit
-tables are made from the game's image (nx2/cloth_gen.py, as a build makes them: tests/cloth_tables.py says where the image
-is looked for); without an image the test says SKIP.
+(f_81c66a60, host/cloth_verlet.cpp), their hooks in host/oot_cloth.c, and HOS_CLOTH_COUNTS.
 
-- The kernels, vector (SSE4.1 where the compiler targets it) and lane by lane (the Arm's operations of cloth_wlane.hpp), on
-  random calls (lane 3 plain, the game's (the default NaN, normal and huge values) or garbage; odd values anywhere: NaNs
-  quiet and signalling with payloads, infinities, subnormals, the edges of the classes; values near 2^-126; FZ on and off;
-  the guest FPSR with and without IOC/OFC/UFC; every split of a call into four-wide passes / blocks of 16 and a rest): the
-  same bytes written, registers, the block's frame and flags. Against a plain model written here (IEEE float operations in
-  the routine's operand order) where the kernel took the plain way. By hand: a NaN with a payload propagates the Arm's way
-  in the Verlet loop; the default NaN of lane 3 under FZ with FPSR 0x9f takes the fast way and stays the default NaN;
-  Prepare Matrices' add whose operands the block has the other way round (M_3 + M_0 * T_3[0], the block's entries 0..14)
-  gives the other NaN than the rest loop's in the output. Built four ways (this CPU, x86-64-v2, x86-64 = lane by lane only,
-  -ffp-contract=on): one digest.
+- The kernels on random calls (lane 3 plain, the game's (the default NaN, normal and huge values) or garbage; odd values
+  anywhere: NaNs quiet and signalling with payloads, infinities, subnormals, the edges of the classes; values near 2^-126;
+  FZ on and off; the guest FPSR with and without IOC/OFC/UFC; every split of a call into four-wide passes / groups of 16
+  and a rest): the Verlet loop's vector (SSE4.1 where the compiler targets it) and lane by lane (the Arm's operations of
+  cloth_wlane.hpp) the same bytes written, registers and flags; Prepare Matrices' nothing written past its output and its
+  seven values, those values by meaning (the stored columns or the model's they are, by both cases of the count). Against
+  a plain model written here (IEEE float operations in the routine's operand order) where the kernel took the plain way
+  (Prepare Matrices: on its plain calls). By hand: a NaN with a payload propagates the Arm's way in the Verlet loop; the
+  default NaN of lane 3 under FZ with FPSR 0x9f takes the fast way and stays the default NaN; Prepare Matrices' add whose
+  operands a group has the other way round (M_3 + M_0 * T_3[0], a group's entries 0..14) gives the other NaN than an entry
+  after the groups in the output. Built four ways (this CPU, x86-64-v2, x86-64 = lane by lane only, -ffp-contract=on):
+  one digest.
 - The hooks (host/oot_cloth.c as it is, over a guest window at 64 GB and again just below 2^39: the game's heap and its
   stacks; a call there declined for its address fails the test):
   - off (0 or off): both answer 0 and write nothing; the lifted routine is not called;
   - on (unset or 1): the Verlet loop answered with the kernel's bytes and the registers it leaves (x8-x12, the v registers, NZCV for each
     rest, FPSR), its pages marked; an empty count: the registers alone; the arrays over each other or over what the loop
     reads, another float mode, memory past the window: declined, untouched. Prepare Matrices answered whole: the output,
-    the saves and the block's frame below sp, q8-q15 with their upper halves zeroed, x2/x3/x5 advanced, x8-x12, NZCV; no
-    entries: the saves alone; the output over an entry, the frame over M, another float mode, bones past the window:
-    declined, untouched;
-  - check: the lifted code runs (stood in for by the answer itself, or by a wrong one) and stays; the host's copies (two
-    regions each) are compared with it: an exact one counts as compared, a byte off is a MISMATCH; the "oot: cloth" lines
-    name all nine pieces, each line under the logger's 1023 characters;
+    FPSR and the seven values it leaves for the caller in v3-v7, v16, v17 (all 128 bits), no other register and nothing
+    below sp; no entries: nothing; the output over an entry or the routine's stack, that stack over M, another float mode,
+    bones past the window: declined, untouched;
+  - check: the lifted code runs (stood in for by the answer itself, or by a wrong one) and stays; the host's copies are
+    compared with it (Prepare Matrices: what a caller can see: the output, FPSR, the callee-saved registers and the seven
+    values): an exact one counts as compared, a byte, a value left or a callee-saved register off is a MISMATCH, a
+    scratch register or the stack below sp is not looked at; the "oot: cloth" lines name all the pieces, each line under
+    the logger's 1023 characters;
   - HOS_CLOTH_COUNTS=1: hos_cloth_cnt's counts (calls by mode, records, records with a contact, contact sets, tail
     particles; Object Space Deform's loops) in an "oot: cloth counts" table after the 10 s line and at the end; unset,
     nothing is counted or logged.
@@ -177,8 +179,22 @@ static void verlet_model(void) {
 
 /* ---- Prepare Matrices ---- */
 enum { PN = 70, NB = 24 };
-static uint8_t pm_m[64], bones[64 * NB], pidx[2 * PN], pin[64 * PN], pout[2][64 * PN];
-static long pways[3];
+static uint8_t pm_m[64], bones[64 * NB], pidx[2 * PN], pin[64 * PN], pout[64 * PN + 64], pleft[16 * CLOTH_MX_LEFT + 16];
+static long pentries, pleft_groups, pleft_tails;
+/* the values left for the caller, by meaning (cloth_matrices.h; the routine's spec, section 6): with no entry after the
+   groups, the last group's stored column 3 of its entries 1, 12, 0, 11, 10, 9, 8; else the last entry's column 1 first
+   and the model's column 2 as read fifth */
+static void pm_left_check(uint32_t blocks, uint32_t rest) {
+    const uint32_t n = 16 * blocks + rest;
+    if (!rest) {
+        static const int at[CLOTH_MX_LEFT] = {1, 12, 0, 11, 10, 9, 8};
+        for (int k = 0; k < CLOTH_MX_LEFT; k++) CHECK(!memcmp(pleft + 16 * k, pout + 64 * (16 * (blocks - 1) + at[k]) + 48, 16));
+        pleft_groups++;
+    } else {
+        CHECK(!memcmp(pleft, pout + 64 * (n - 1) + 16, 16) && !memcmp(pleft + 64, pm_m + 32, 16));
+        pleft_tails++;
+    }
+}
 static void matrix(uint8_t *p, int wm) {
     for (int j = 0; j < 4; j++)
         for (int q = 0; q < 4; q++)
@@ -204,22 +220,19 @@ static void pm_trial(int plain) {
             default: spoil(pin, 16 * n);
             }
         }
-    ClothPm *a = (ClothPm *)calloc(1, sizeof(ClothPm)), *b = (ClothPm *)calloc(1, sizeof(ClothPm));
-    a->m = pm_m, a->bones = bones, a->idx = pidx, a->in = pin, a->blocks = blocks, a->rest = rest;
-    a->fz = (int)(rnd() & 1), a->fpsr_in = plain ? 0x10u : fpsr_in();
-    *b = *a;
-    a->out = pout[0], b->out = pout[1];
-    memset(pout, 0x5a, sizeof pout);
-    cloth_pm_81cdff40(a);
-    cloth_pm_81cdff40_scalar(b);
-    CHECK(!memcmp(pout[0], pout[1], sizeof pout[0]));
-    CHECK(a->set == b->set && a->fpsr == b->fpsr && b->slow == n);
-    if (blocks) CHECK(!memcmp(a->frame, b->frame, CLOTH_PM_FRAME));
-    for (int r = 0; r < 32; r++)
-        if (a->set >> r & 1) CHECK(!memcmp(a->reg[r], b->reg[r], 16));
-    CHECK(!(a->set & 0xff00u));   /* (v8-v15: the epilogue's) */
-    pways[0] += n - a->slow - a->wway, pways[1] += a->wway, pways[2] += a->slow;
-    if (plain && !a->slow && !a->wway)   /* the plain model: IEEE in the routine's operand order (the rest loop's) */
+    if (!n) return;   /* (the hook never calls the kernel with no entry) */
+    ClothMatricesArgs a;
+    memset(&a, 0, sizeof a);
+    a.model = pm_m, a.bones = bones, a.index = pidx, a.in = pin, a.out = pout, a.left = pleft;
+    a.count_word = (blocks << 4 | rest) | (rnd() & 0xfff00000u);   /* (bits 20 and up: not the count's) */
+    a.fz = (int)(rnd() & 1), a.fpsr_in = plain ? 0x10u : fpsr_in();
+    memset(pout, 0x5a, sizeof pout), memset(pleft, 0xa5, sizeof pleft);
+    const uint32_t fl = cloth_matrices_81cdff40(&a);
+    for (size_t i = 64 * n; i < sizeof pout; i++) CHECK(pout[i] == 0x5a);   /* (nothing past the last entry) */
+    for (size_t i = 16 * CLOTH_MX_LEFT; i < sizeof pleft; i++) CHECK(pleft[i] == 0xa5);
+    pm_left_check(blocks, rest);
+    pentries += n;
+    if (plain)   /* the plain model: IEEE in the routine's operand order (the rest loop's) */
         for (uint32_t i = 0; i < n; i++) {
             uint16_t k;
             memcpy(&k, pidx + 2 * i, 2);
@@ -237,12 +250,11 @@ static void pm_trial(int plain) {
                 for (int q = 0; q < 4; q++) {
                     if (j < 3) O[j][q] = (M[0][q] * T[j][0] + M[1][q] * T[j][1]) + M[2][q] * T[j][2];
                     else O[j][q] = M[2][q] * T[3][2] + (M[1][q] * T[3][1] + (M[3][q] + M[0][q] * T[3][0]));
-                    CHECK(get(pout[0] + 64 * i + 16 * j + 4 * q) == fb(O[j][q]));
+                    CHECK(get(pout + 64 * i + 16 * j + 4 * q) == fb(O[j][q]));
                 }
         }
-    dig(pout[0], 64 * n), dig(a->reg, sizeof a->reg), dig(&a->set, 4), dig(&a->fpsr, 4);
-    if (blocks) dig(a->frame, CLOTH_PM_FRAME);
-    free(a), free(b);
+    const uint32_t raised = a.fpsr_in | fl;   /* (bits already set may be reported or not) */
+    dig(pout, 64 * n), dig(pleft, 16 * CLOTH_MX_LEFT), dig(&raised, 4);
 }
 
 static void by_hand(void) {
@@ -268,11 +280,11 @@ static void by_hand(void) {
         CHECK(a.wway == 1 && a.slow == 0);
 #endif
     }
-    /* Prepare Matrices: M3 + M0 * T3[0] with a NaN in each (B0 lane 0 a NaN B, M3 lane 2 a NaN A): the block's entries
-       0..14 add them the other way round (O3 lane 2 is NaN B), its entry 15 and the rest loop as written (NaN A) */
+    /* Prepare Matrices: M3 + M0 * T3[0] with a NaN in each (B0 lane 0 a NaN B, M3 lane 2 a NaN A): a group's entries
+       0..14 add them the other way round (O3 lane 2 is NaN B), its entry 15 and an entry after the groups as written
+       (NaN A); the seven values left: the last entry's (one after the group) */
     {
-        static uint8_t m[64], bn[64], in[64 * 17], out[64 * 17];
-        static ClothPm a;
+        static uint8_t m[64], bn[64], in[64 * 17], out[64 * 17], left[16 * CLOTH_MX_LEFT];
         for (int j = 0; j < 4; j++)
             for (int q = 0; q < 4; q++) put(m + 16 * j + 4 * q, fb(j == q ? 1.0f : 0.0f)), put(bn + 16 * j + 4 * q, fb(j == q ? 1.0f : 0.0f));
         put(m + 48 + 8, 0x7fc0000au);   /* M3 lane 2: NaN A */
@@ -282,18 +294,12 @@ static void by_hand(void) {
                 for (int q = 0; q < 4; q++) put(in + 64 * i + 16 * j + 4 * q, fb(j == q ? 1.0f : 0.5f));
         uint8_t idx[34];
         memset(idx, 0, sizeof idx);
+        ClothMatricesArgs a;
         memset(&a, 0, sizeof a);
-        a.m = m, a.bones = bn, a.idx = idx, a.in = in, a.out = out, a.blocks = 1, a.rest = 1, a.fpsr_in = 0x10;
-        cloth_pm_81cdff40(&a);
-        CHECK(a.slow == 17);
+        a.model = m, a.bones = bn, a.index = idx, a.in = in, a.out = out, a.count_word = 0x11, a.fpsr_in = 0x10, a.left = left;
+        cloth_matrices_81cdff40(&a);
         for (int i = 0; i < 17; i++) CHECK(get(out + 64 * i + 48 + 8) == (i < 15 ? 0x7fc0000bu : 0x7fc0000au));
-        ClothPm *s = (ClothPm *)calloc(1, sizeof(ClothPm));
-        *s = a;
-        static uint8_t out2[64 * 17];
-        s->out = out2;
-        cloth_pm_81cdff40_scalar(s);
-        CHECK(!memcmp(out, out2, sizeof out) && !memcmp(s->frame, a.frame, CLOTH_PM_FRAME));
-        free(s);
+        CHECK(!memcmp(left, out + 64 * 16 + 16, 16) && !memcmp(left + 64, m + 32, 16));
     }
 }
 
@@ -308,7 +314,7 @@ int main(int argc, char **argv) {
 #else
            0,
 #endif
-           vways[0], vways[1], vways[2], pways[0], pways[1], pways[2]);
+           vways[0], vways[1], vways[2], pentries, pleft_groups, pleft_tails);
     return 0;
 }
 '''
@@ -496,46 +502,37 @@ static void run_on(void) {
     }
     puts("PASS: on: the Verlet loop: arrays over each other or over what it reads, another float mode, FPSR.IXC clear, memory "
          "past the window: declined, untouched");
-    for (int pass = 0; pass < 2; pass++) {   /* Prepare Matrices: 2 blocks and 5; then no entries */
+    /* Prepare Matrices: 2 groups and 5 after them; 2 groups and none (the other case of the values left); no entries */
+    for (int pass = 0; pass < 3; pass++) {
         setup();
         Ctx c, w;
-        pm_ctx(&c, pass ? 0 : PN);
+        const uint32_t w4 = pass == 0 ? PN : pass == 1 ? 16 * PBLK : 0;
+        pm_ctx(&c, w4);
         w = c;
         memcpy(copy, window, WINDOW);
-        ClothPm *a = (ClothPm *)calloc(1, sizeof(ClothPm));
-        if (!pass) {
-            a->m = copy + PM_M, a->bones = copy + PM_B, a->idx = copy + PM_I, a->in = copy + PM_IN, a->out = copy + PM_OUT;
-            a->blocks = PBLK, a->rest = PREST, a->fz = 1, a->fpsr_in = 0x9f;
-            cloth_pm_81cdff40_scalar(a);
-            memcpy(copy + PSP - 0x50 - CLOTH_PM_FRAME, a->frame, CLOTH_PM_FRAME);
-            for (int r = 0; r < 32; r++)
-                if (a->set >> r & 1) memcpy(w.vreg[r], a->reg[r], 16);
+        if (w4) {   /* the kernel on a copy: the output, FPSR, and its seven values in v3-v7, v16, v17 (all 128 bits) */
+            uint8_t left[16 * CLOTH_MX_LEFT];
+            ClothMatricesArgs a;
+            memset(&a, 0, sizeof a);
+            a.model = copy + PM_M, a.bones = copy + PM_B, a.index = copy + PM_I, a.in = copy + PM_IN, a.out = copy + PM_OUT;
+            a.count_word = (uint32_t)c.x[4], a.fz = 1, a.fpsr_in = 0x9f, a.left = left;
+            w.fpsr |= cloth_matrices_81cdff40(&a);
+            static const int at[CLOTH_MX_LEFT] = {3, 4, 5, 6, 7, 16, 17};
+            for (int k = 0; k < CLOTH_MX_LEFT; k++) memcpy(w.vreg[at[k]], left + 16 * k, 16);
         }
-        uint8_t *sv = copy + PSP - 0x50;
-        for (int k = 0; k < 8; k++) memcpy(sv + 8 * k, &c.vreg[15 - k][0], 8);
-        memcpy(sv + 0x40, &c.x[29], 8);
-        for (int r = 8; r < 16; r++) w.vreg[r][1] = 0;
-        if (!pass) {
-            uint16_t k15, kl;
-            memcpy(&k15, copy + PM_I + 2 * 31, 2), memcpy(&kl, copy + PM_I + 2 * (PN - 1), 2);
-            w.x[2] = G(PM_I) + 0x20 * PBLK + 2 * PREST, w.x[3] = G(PM_IN) + 0x400 * PBLK, w.x[5] = G(PM_OUT) + 64 * PN;
-            w.x[8] = 0, w.x[9] = G(PM_IN) + 0x400 * PBLK + 0x40 * (PREST + 1), w.x[10] = G(PM_B) + 64ull * kl;
-            w.x[11] = G(PM_IN) + 0x400 * (PBLK - 1), w.x[12] = G(PM_B) + 64ull * k15;
-            w.n = 0, w.z = 1, w.c = 1, w.v = 0;
-            w.fpsr |= a->fpsr;
-        } else {
-            w.x[8] = 0, w.n = 0, w.z = 1, w.c = 0, w.v = 0;
-        }
-        free(a);
         CHECK(hos_cloth_81cdff40(&c, lifted_none) == 1 && !lifted_calls);
         CHECK(!memcmp(&c, &w, sizeof c));
-        CHECK(!memcmp(copy, window, WINDOW));
-        if (!pass) CHECK(marks[PM_OUT >> 12] && marks[(PSP - 0x100) >> 12]);
+        CHECK(!memcmp(copy, window, WINDOW));   /* (the output alone: nothing below sp) */
+        if (w4) CHECK(marks[PM_OUT >> 12] && !marks[(PSP - 0x100) >> 12]);
+        /* the values left, by meaning: the model's column 2 in v7 (entries after the groups); the last group's entry 1's
+           column 3 in v3 (none after them) */
+        if (pass == 0) CHECK(!memcmp(c.vreg[7], window + PM_M + 32, 16));
+        if (pass == 1) CHECK(!memcmp(c.vreg[3], window + PM_OUT + 64 * (16 * (PBLK - 1) + 1) + 48, 16));
     }
-    puts("PASS: on: Prepare Matrices answered whole (the output, the saves and the block's frame below sp, q8-q15's upper halves "
-         "zero, x2/x3/x5, x8-x12, v registers, NZCV, FPSR), its pages marked; no entries: the saves alone");
-    static const struct { const char *what; int k; } pno[] = {{"the output over an entry", 0}, {"the frame over M", 1},
-        {"another float mode (AH)", 2}, {"bones past the window", 3}, {"the output over the frame", 4}};
+    puts("PASS: on: Prepare Matrices answered whole (the output, FPSR and the seven values it leaves in v3-v7, v16, v17, by "
+         "both cases of the count; no other register, nothing below sp), its pages marked; no entries: nothing at all");
+    static const struct { const char *what; int k; } pno[] = {{"the output over an entry", 0}, {"the routine's stack over M", 1},
+        {"another float mode (AH)", 2}, {"bones past the window", 3}, {"the output over the routine's stack", 4}};
     for (unsigned i = 0; i < sizeof pno / sizeof pno[0]; i++) {
         setup();
         Ctx c;
@@ -552,16 +549,22 @@ static void run_on(void) {
             exit(1);
         }
     }
-    puts("PASS: on: Prepare Matrices: the output over an entry or the frame, the frame over M, another float mode, bones past "
-         "the window: declined, untouched");
+    puts("PASS: on: Prepare Matrices: the output over an entry or the routine's stack, that stack over M, another float mode, "
+         "bones past the window: declined, untouched");
 }
 
-/* check mode's stand-ins for the lifted code: the answer itself (an exact lift) or with a byte off */
+/* check mode's stand-ins for the lifted code: the answer itself (an exact lift), or with 1 a byte of the output off, 2 a
+   value left for the caller off (v16's upper half), 3 a callee-saved register off (d8), 4 a scratch register off (v20),
+   5 a byte below sp off (the routine's scratch): 1-3 are MISMATCHES, 4 and 5 are not looked at */
 static int pm_bad;
 static void pm_lifted(Ctx *c) {
     uint64_t n;
     CHECK(pm_answer(c, NULL, &n) == 1);
-    if (pm_bad) window[PSP - 0x50 - 0x20] ^= 1;   /* (a byte of the block's frame) */
+    if (pm_bad == 1) window[PM_OUT + 64 * 3 + 5] ^= 1;
+    if (pm_bad == 2) c->vreg[16][1] ^= 1;
+    if (pm_bad == 3) c->vreg[8][0] ^= 1;
+    if (pm_bad == 4) c->vreg[20][0] ^= 1;
+    if (pm_bad == 5) window[PSP - 0x50 - 0x20] ^= 1;
     lifted_calls++;
 }
 static void run_check(void) {
@@ -578,22 +581,24 @@ static void run_check(void) {
         cloth_flush();
         CHECK(cloth_total[K_VERLET][S_CHECKED] == 1 + bad && cloth_total[K_VERLET][S_MISMATCH] == bad);
     }
-    for (int bad = 0; bad < 2; bad++) {
+    for (int bad = 0; bad <= 5; bad++) {
         setup();
         Ctx c;
-        pm_ctx(&c, PN);
+        pm_ctx(&c, bad == 2 ? 16 * PBLK : PN);   /* (both cases of the values left) */
         pm_bad = bad, lifted_calls = 0;
         CHECK(hos_cloth_81cdff40(&c, pm_lifted) == 1 && lifted_calls == 1);
         cloth_flush();
-        CHECK(cloth_total[K_PM][S_CHECKED] == 1 + bad && cloth_total[K_PM][S_MISMATCH] == bad);
+        CHECK(cloth_total[K_PM][S_CHECKED] == 1 + bad && cloth_total[K_PM][S_MISMATCH] == (bad > 3 ? 3 : bad));
     }
+    pm_bad = 0;
     CHECK(logged_first == 1);
-    puts("PASS: check: the Verlet loop's and Prepare Matrices' copies (two regions each) compared with the lifted code: an "
-         "exact one passes, a byte off (a previous position, the block's frame) is a MISMATCH");
+    puts("PASS: check: the Verlet loop's copies (two regions) and Prepare Matrices' (the output, FPSR, the callee-saved registers "
+         "and the seven values it leaves) compared with the lifted code: an exact one passes, a byte, a value left or a "
+         "callee-saved register off is a MISMATCH; a scratch register or the stack below sp is not looked at");
     now_ns += CLOTH_LOG_NS * 2;
     cloth_flush();
     for (int k = 0; k < K_COUNT; k++) CHECK(strstr(all_lines, cloth_name[k]));
-    CHECK(logged_lines >= 2 && !long_line && strstr(all_lines, "verlet f_81c66a60: calls 2") && strstr(all_lines, "pm f_81cdff40: calls 2"));
+    CHECK(logged_lines >= 2 && !long_line && strstr(all_lines, "verlet f_81c66a60: calls 2") && strstr(all_lines, "pm f_81cdff40: calls 6"));
     puts("PASS: check: the oot: cloth lines name every piece with its counts, each under 1023 characters");
 }
 
@@ -674,8 +679,9 @@ def kernels(cxx, tmp, trials):
         out = dict(line.split(" ", 1) for line in r.stdout.splitlines() if " " in line)
         digests[name] = out["digest"]
         v, p = out["verlet"].split(), out["pm"].split()
-        print("PASS: %s (%s): Prepare Matrices' and the Verlet loop's kernels, vector and lane by lane, the same on %d trials "
-              "(Verlet particles plain / fast way / lane by lane %s / %s / %s, Prepare Matrices entries %s / %s / %s); the plain "
+        print("PASS: %s (%s): the Verlet loop's kernel, vector and lane by lane, the same on %d trials (particles plain / fast "
+              "way / lane by lane %s / %s / %s); Prepare Matrices' kernel on the same trials (%s entries; the seven values left "
+              "by meaning: %s calls ending in a group, %s with entries after the groups; nothing written past them); the plain "
               "models the same; the cases by hand" % (name, "vector kernels" if out["simd"] == "1" else "lane by lane only",
                                                       trials, v[0], v[1], v[2], p[0], p[1], p[2]))
     if len(set(digests.values())) != 1:
@@ -726,10 +732,7 @@ def main():
         print("SKIP: no C or C++ compiler")
         return
     with tempfile.TemporaryDirectory(prefix="cloth-step8-") as tmp:
-        made, why = cloth_tables.make(tmp)
-        if not made:   # (Prepare Matrices' exit state runs on tables made from the game's image, and no test carries them)
-            print("SKIP: %s" % why)
-            return
+        cloth_tables.make(tmp)   # (oot_cloth.c includes cloth/cloth_gen.h; made or not, these two pieces do not use it)
         kernels(cxx, Path(tmp), a.trials)
         hooks(cc, cxx, Path(tmp))
 

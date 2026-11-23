@@ -1,6 +1,6 @@
 """(longshot) HOS_NATIVE_CLOTH's tables, made at build time from the game's image: nothing made from the game is in the source tree.
 
-Two pieces of host/ run on tables read from the routines' instructions, and those tables are the game's dataflow, so the
+One piece of host/ runs on tables read from the routines' instructions, and those tables are the game's dataflow, so the
 build makes them from the image the player's own lift wrote (<work>/sa/image/image.bin, the ExeFS patches applied), into
 the lifted code's folder (<gen>/cloth/, which host/ includes as "cloth/..."):
 
@@ -8,9 +8,7 @@ the lifted code's folder (<gen>/cloth/, which host/ includes as "cloth/..."):
       stores and its whole exit state, for the capsule collidable's f_81b8c000 and the sphere collidable's f_81c1a240,
       mode 0: per-particle forms (PF), record-level nodes (RL), where each value goes (LOC), the stores (ST), per table its
       ranges (TAB), the record's own branches (CTRL); as tables and as straight-line C++ (a statement a node).
-  cloth_pm_tables.h   (host/cloth_matrices.cpp) where Prepare Matrices (f_81cdff40) leaves each value: its unrolled
-      block's v registers and its 0xbe0-byte frame, its rest loop's v registers.
-  cloth_gen.h   what was made: CLOTH_GEN_LASTREC, CLOTH_GEN_PM (1 or 0) and CLOTH_GEN_WHY.
+  cloth_gen.h   what was made: CLOTH_GEN_LASTREC (1 or 0) and CLOTH_GEN_WHY.
 
 Checks before a piece is used (each failing one turns that piece off: its hooks decline and the lifted code runs; the
 build prints why and goes on):
@@ -20,9 +18,6 @@ build prints why and goes on):
     header's table, then group 0's for m0 over it, then group 1's, ...: checked node for node (every location the full
     path writes, its value, the stores in order) against the full path's own symbolic run, for every set with one or two
     groups in contact (1,411) and 2,000 random sets of three or four;
-  - Prepare Matrices: the block's 16 entries and the rest loop compute the very graph host/cloth_matrices.cpp's kernel
-    computes (PM_DEF, OUT_NODE; the block's entries 0..14 with node 51's operands the other way round), and every value
-    the block and the rest loop leave is a node of one entry;
   - the made files are the ones the native code was proven exact on offline (their SHA-256 below: a digest says nothing
     of the game, it only names the files; another version of the game, a mod's patch to these routines or another
     capstone that reads them otherwise gives other files, and those were never proven).
@@ -51,12 +46,11 @@ import cloth_sym as S  # noqa: E402
 BASE = 0x80000000   # (the image's first byte at 0x80000000: the lift's layout without ASLR, as every guest address here)
 SUB = "cloth"       # (<gen>/cloth: a folder of its own, so the lift's fingerprint of <gen> and the game code's header key
 #                     (build.py: every <gen>/*.h) do not see these files)
-FILES = ("cloth_gen.h", "cloth_lastrec_tables.h", "cloth_lastrec_code.inc", "cloth_pm_tables.h")
+FILES = ("cloth_gen.h", "cloth_lastrec_tables.h", "cloth_lastrec_code.inc")
 STAMP = "cloth_gen.stamp"
 # the files the native code was proven exact on (the bodies after each file's first comment): see the module's text
 PROVEN = {
     "lastrec": "ebef5e390b5a25e5bfaaef65e73c83539e7f8bfcca99934041d83dd1356e2793",
-    "pm": "73b45baa7f5a97e482dcefe230de076a87f373830456d6a08aff460e7939a996",
 }
 ANY = False   # (--any, offline only: files that are not the proven ones are written too, for a new proof; a build never sets it)
 
@@ -855,264 +849,21 @@ def prove_one(img, name, combos=2000):
     return prove(M, build_tables(M), combos)
 
 
-# ==== Prepare Matrices (f_81cdff40) ========================================================================================
-PM_BLOCK = (0x81cdff80, 0x81ce18fc)   # the unrolled block of 16 entries (its b.ne excluded)
-PM_REST = (0x81ce1920, 0x81ce1a04)    # the rest loop, an entry an iteration (its b.ne excluded)
-PM_FRAME = 0xbe0
-
-
-def pm_run(img, lo, hi, N, entry_of, rest):
-    """execute [lo, hi) of f_81cdff40: (v registers at the end, the frame, the stores, the v registers written, the integer
-    state). Knows only the instructions the two loops use; anything else stops it"""
-    V = {9: N('M', 0)} if not rest else {}
-    X = {'x0': ('x0', 0), 'x3': ('x3', 0), 'x5': ('x5', 0), 'x2': ('x2', 0), 'x9': ('x9', 0)}
-    if not rest:
-        X['x8'] = ('blk', 0)
-    Sf, stores, written = {}, [], set()
-    q = lambda s: int(s[1:])   # noqa: E731
-
-    def mem(op):
-        m = re.match(r'\[(\w+)(?:, #(-?0x[0-9a-f]+|-?\d+))?\](!)?$', op.strip())
-        check(m, op)
-        return m.group(1), int(m.group(2), 0) if m.group(2) else 0
-
-    for i in img.disasm(lo, (hi - lo) // 4):
-        mn, ops = i.mnemonic, [o.strip() for o in re.split(r',\s*(?![^\[]*\])', i.op_str)]
-        if mn in ('prfm', 'nop'):
-            continue
-        if mn == 'fmul':
-            m = re.match(r'v(\d+)\.s\[(\d)\]$', ops[2])
-            check(ops[0].endswith('.4s') and ops[1].endswith('.4s') and m, str(i))
-            d, a, b, lane = int(ops[0][1:-3]), int(ops[1][1:-3]), int(m.group(1)), int(m.group(2))
-            V[d] = N('mul', V[a], V[b], lane)
-            written.add(d)
-            continue
-        if mn == 'fadd':
-            check(all(o.endswith('.4s') for o in ops), str(i))
-            d, a, b = (int(o[1:-3]) for o in ops)
-            V[d] = N('add', V[a], V[b])
-            written.add(d)
-            continue
-        if mn == 'mov' and ops[0].endswith('.16b'):
-            d, a = int(ops[0][1:-4]), int(ops[1][1:-4])
-            V[d] = V[a]
-            written.add(d)
-            continue
-        if mn == 'mov':
-            X[ops[0]] = X[ops[1]]
-            continue
-        if mn == 'add':
-            if len(ops) == 4:
-                check(ops[3] == 'lsl #6' and ops[1] == 'x1', str(i))
-                X[ops[0]] = ('bone', X[ops[2].replace('w', 'x')])
-            elif ops[2].startswith('#'):
-                b, o = X[ops[1]]
-                X[ops[0]] = (b, o + int(ops[2][1:], 0))
-            else:   # x10 = x5 + x8, x11 = x3 + x8 (the block's offset)
-                check(X[ops[2]] == ('blk', 0) and X[ops[1]][1] == 0, str(i))
-                X[ops[0]] = (X[ops[1]][0] + '+blk', 0)
-            continue
-        if mn == 'ldrh':
-            base, off = mem(ops[1])
-            if len(ops) == 3:   # ldrh w10, [x2], #2 (post-index)
-                check(ops[2] == '#2' and X[base] == ('x2', 0), str(i))
-                X[ops[0].replace('w', 'x')] = ('idx', 'r')
-                continue
-            check(X[base][0] == 'x2' and off % 2 == 0, str(i))
-            X[ops[0].replace('w', 'x')] = ('idx', (X[base][1] + off) // 2)
-            continue
-        if mn in ('ldr', 'str', 'ldp', 'stp'):
-            regs = [ops[0]] if mn in ('ldr', 'str') else ops[:2]
-            base, off = mem(ops[-1])
-            check(all(r.startswith('q') for r in regs), str(i))
-            for k, r in enumerate(regs):
-                o = off + 16 * k
-                if base == 'sp':
-                    if mn.startswith('st'):
-                        Sf[o] = V[q(r)]
-                    else:
-                        V[q(r)] = Sf[o]
-                        written.add(q(r))
-                    continue
-                b = X[base]
-                if mn.startswith('st'):
-                    check(b[0] in ('x5+blk', 'x5'), str(i))
-                    stores.append((b[0], b[1] + o, V[q(r)]))
-                    continue
-                if b[0] == 'x0':
-                    V[q(r)] = N('M', (b[1] + o) // 16)
-                elif b[0] in ('x3+blk', 'x9'):
-                    e, j = entry_of(b, o)
-                    V[q(r)] = N('in', e, j)
-                elif b[0] == 'bone':
-                    V[q(r)] = N('B', b[1][1], o // 16)
-                else:
-                    raise S.Unknown('a load from %r at %#x' % (b, i.address))
-                written.add(q(r))
-            continue
-        if mn in ('cmp', 'subs'):
-            continue
-        raise S.Unknown('%s %s at %#x' % (mn, i.op_str, i.address))
-    return V, Sf, stores, written, X
-
-
-def pm_canon(N, n):
-    """a node's key with the add operands' order and the entry left out"""
-    d = N.defs[n]
-    if d[0] in ('in', 'B'):
-        return (d[0], d[2])
-    if d[0] == 'M':
-        return d
-    if d[0] == 'mul':
-        return ('mul', pm_canon(N, d[1]), pm_canon(N, d[2]), d[3])
-    return ('add',) + tuple(sorted((pm_canon(N, d[1]), pm_canon(N, d[2])), key=repr))
-
-
-def pm_entries(N, n, acc):
-    d = N.defs[n]
-    if d[0] in ('in', 'B'):
-        acc.add(d[1])
-    elif d[0] in ('mul', 'add'):
-        pm_entries(N, d[1], acc), pm_entries(N, d[2], acc)
-    return acc
-
-
-def kernel_pm_def(host):
-    """host/cloth_matrices.cpp's PM_DEF (nodes 12..53: {0 mul / 1 add, a, b, lane}), OUT_NODE and SWAPPED: the graph its kernel
-    computes, which the image's routine must compute"""
-    t = open(os.path.join(host, "cloth_matrices.cpp"), encoding="utf-8").read()
-    m = re.search(r'PM_DEF\[NODES\]\[4\] = \{(.*?)\n\};', t, re.S)
-    rows = [tuple(int(x) for x in r.split(',')) if r.strip() else () for r in re.findall(r'\{([^{}]*)\}', m.group(1))]
-    out = tuple(int(x) for x in re.search(r'OUT_NODE\[4\] = \{([^}]*)\}', t).group(1).split(','))
-    sw = int(re.search(r'SWAPPED = (\d+)', t).group(1))
-    return rows, out, sw
-
-
-def pm(img, host):
-    """f_81cdff40's exit tables (the text of cloth_pm_tables.h's body), after checking the routine against the kernel"""
-    N = S.Nodes()
-    Vr, Sr, st_r, wr, Xr = pm_run(img, PM_REST[0], PM_REST[1], N, lambda b, o: ('r', (b[1] + o + 0x40) // 16), True)
-    check(not Sr and len(st_r) == 4, 'the rest loop: not four column stores')
-    rest_out = {o // 16: n for _, o, n in st_r}
-    check(sorted(rest_out) == [0, 1, 2, 3], 'the rest loop: its stores are not the four columns')
-    keys, defs = [], []
-
-    def add_key(k, d):
-        if k not in keys:
-            keys.append(k)
-            defs.append(d)
-    for kind in ('in', 'B', 'M'):
-        for j in range(4):
-            add_key((kind, j), (kind, j))
-    rid = {}
-
-    def walk_rest(n):
-        d = N.defs[n]
-        if d[0] in ('mul', 'add'):
-            walk_rest(d[1]), walk_rest(d[2])
-            kd = (d[0], keys.index(pm_canon(N, d[1])), keys.index(pm_canon(N, d[2]))) + ((d[3],) if d[0] == 'mul' else ())
-            add_key(pm_canon(N, n), kd)
-        rid[n] = keys.index(pm_canon(N, n))
-    for j in range(4):
-        walk_rest(rest_out[j])
-    outs_id = [keys.index(pm_canon(N, rest_out[j])) for j in range(4)]
-    # the kernel's graph: the rest loop's must be it, node for node (operand order and lanes included)
-    kdef, kout, kswap = kernel_pm_def(host)
-    mine = [()] * 12 + [(0 if d[0] == 'mul' else 1, d[1], d[2], d[3] if d[0] == 'mul' else 0) for d in defs[12:]]
-    check([tuple(d) for d in defs[:12]] == [(k, j) for k in ('in', 'B', 'M') for j in range(4)], 'the inputs')
-    check(len(mine) == len(kdef) and mine == [tuple(r) for r in kdef], 'the rest loop does not compute host/cloth_matrices.cpp\'s PM_DEF')
-    check(tuple(outs_id) == kout, 'the outputs are not OUT_NODE')
-    Vb, Sb, st_b, wb, Xb = pm_run(img, PM_BLOCK[0], PM_BLOCK[1], N, lambda b, o: ((b[1] + o) // 64, ((b[1] + o) % 64) // 16), False)
-    outs = {}
-    for b, o, n in st_b:
-        outs[(o // 64, (o % 64) // 16)] = n
-    check(sorted(outs) == [(e, j) for e in range(16) for j in range(4)], 'the block: not 16 entries of four columns')
-    swaps, ent = {}, {}
-
-    def walk_blk(n, e):
-        d = N.defs[n]
-        if d[0] == 'M':
-            return
-        check(pm_entries(N, n, set()) == {e}, 'the block: a value of two entries')
-        k = pm_canon(N, n)
-        check(k in keys, 'entry %d: a node the rest loop does not have' % e)
-        i = keys.index(k)
-        ent.setdefault(n, set()).add((e, i))
-        if d[0] in ('mul', 'add'):
-            walk_blk(d[1], e), walk_blk(d[2], e)
-            a, b = keys.index(pm_canon(N, d[1])), keys.index(pm_canon(N, d[2]))
-            if d[0] == 'add' and (a, b) != defs[i][1:3]:
-                check((b, a) == defs[i][1:3], 'entry %d: an add of other operands' % e)
-                swaps.setdefault(e, set()).add(i)
-            elif d[0] == 'mul':
-                check((a, b, d[3]) == defs[i][1:4], 'entry %d: a product of other operands' % e)
-    for e in range(16):
-        for j in range(4):
-            check(keys.index(pm_canon(N, outs[(e, j)])) == outs_id[j], 'entry %d column %d: not the rest loop\'s value' % (e, j))
-            walk_blk(outs[(e, j)], e)
-    check(swaps == {e: {kswap} for e in range(15)}, 'the block\'s adds with their operands the other way round are not node '
-          '%d of entries 0..14 (the kernel\'s SWAPPED): %r' % (kswap, swaps))
-    check(9 not in wb, 'the block writes v9 (M0, read once before it)')
-
-    def where(n):
-        if N.defs[n][0] == 'M':
-            return (16, N.defs[n][1])
-        w = ent.get(n)
-        return sorted(w)[0] if w and len(w) == 1 else None
-    regs = {r: where(Vb[r]) for r in sorted(Vb) if r not in range(8, 16)}
-    stack = {o: where(n) for o, n in sorted(Sb.items())}
-    check(all(w is not None for w in list(regs.values()) + list(stack.values())), 'a value the block leaves that is no node of one entry')
-    check(stack and min(stack) >= 0 and max(stack) + 16 <= PM_FRAME and all(o % 16 == 0 for o in stack), 'the block\'s frame')
-    rregs = {r: ((16, N.defs[Vr[r]][1]) if N.defs[Vr[r]][0] == 'M' else (0, rid[Vr[r]])) for r in sorted(wr)}
-    return pm_text(regs, stack, rregs)
-
-
-def wrap(items, end, width=124, indent='    '):
-    """items comma-separated in lines of at most `width` characters (the last item followed by `end`)"""
-    lines, cur = [], indent
-    for k, it in enumerate(items):
-        piece = it + (',' if k + 1 < len(items) else end)
-        if cur != indent and len(cur) + 1 + len(piece) > width:
-            lines.append(cur.rstrip())
-            cur = indent
-        cur += ('' if cur == indent else ' ') + piece
-    lines.append(cur)
-    return lines
-
-
-def pm_text(regs, stack, rregs):
-    code = lambda w: '{%d, %d}' % w if w is not None else '{255, 255}'   # noqa: E731
-    out = ['const uint8_t PM_BLOCK_REG[32][2] = {']
-    out += wrap([code(regs.get(r)) for r in range(32)], '};')
-    out.append('/* the block\'s frame: {offset from its sp, entry, node} */')
-    out.append('const uint16_t PM_BLOCK_STACK[%d][3] = {' % len(stack))
-    items = ['{%#x, %d, %d}' % ((o,) + w) for o, w in sorted(stack.items())]
-    for k in range(0, len(items), 8):
-        out.append('    ' + ', '.join(items[k:k + 8]) + ',')
-    out.append('};')
-    out.append('/* where the rest loop leaves each value: {0, node} of its last entry, {16, column} M\'s */')
-    out.append('const uint8_t PM_REST_REG[32][2] = {')
-    out += wrap([code(rregs.get(r)) for r in range(32)], '};')
-    return '\n'.join(out) + '\n'
-
-
 # ==== the files ============================================================================================================
 HEAD = "/* (longshot) made at build time by nx2/cloth_gen.py from the game's image (%s): not in the source tree. %s */\n"
 LASTREC_DESC = "The tables host/cloth_lastrec.h describes"
 CODE_DESC = "The tables of cloth_lastrec_tables.h as straight-line code (a statement a node, no dispatch), included by cloth_lastrec.cpp"
-PM_DESC = ("Where Prepare Matrices' block leaves each value: {entry 0..15, node}, entry 16: M's column; {255, 255}: the "
-           "register not written (host/cloth_matrices.cpp)")
 
 
 def body_digest(text):
     return hashlib.sha256(text.encode()).hexdigest()
 
 
-def make(img, host, out, image_name, do_prove=True, say=print):
-    """write the four files into out; returns (lastrec on, pm on, why)"""
+def make(img, out, image_name, do_prove=True, say=print):
+    """write the three files into out; returns (lastrec on, why)"""
     t0 = time.time()
     why = []
-    lr = pmt = None
+    lr = None
     try:
         tables, code, stats = lastrec(img)
         d = body_digest(tables + code)
@@ -1133,30 +884,19 @@ def make(img, host, out, image_name, do_prove=True, say=print):
         if bad:
             why.append("the last records' tables: the composition proof failed for %s" % ", ".join(bad))
             lr = None
-    try:
-        t1 = time.time()
-        pmt = pm(img, host)
-        d = body_digest(pmt)
-        if d != PROVEN["pm"] and not ANY:
-            raise S.Unknown('the made tables are not the ones proven exact (sha256 %s..., proven %s...)' % (d[:12], PROVEN["pm"][:12]))
-        say("cloth_gen: Prepare Matrices: the routine computes the kernel's graph; its exit tables made (%.1fs)" % (time.time() - t1))
-    except Exception as e:   # (whatever stops the reader: that piece is not made, the build goes on)
-        why.append("Prepare Matrices' tables (f_81cdff40): %s" % (e or type(e).__name__))
-        pmt = None
-    write_files(out, image_name, lr, pmt, why)
-    return bool(lr), bool(pmt), why
+    write_files(out, image_name, lr, why)
+    return bool(lr), why
 
 
-def write_files(out, image_name, lr, pmt, why):
+def write_files(out, image_name, lr, why):
     os.makedirs(out, exist_ok=True)
     w = "; ".join(why)
     files = {
         "cloth_gen.h": HEAD % (image_name, "What was made: a piece that is 0 runs lifted (its hooks decline).") +
-        "#define CLOTH_GEN_LASTREC %d\n#define CLOTH_GEN_PM %d\n#define CLOTH_GEN_WHY \"%s\"\n" % (
-            bool(lr), bool(pmt), w.replace("\\", "\\\\").replace('"', "'")),
+        "#define CLOTH_GEN_LASTREC %d\n#define CLOTH_GEN_WHY \"%s\"\n" % (
+            bool(lr), w.replace("\\", "\\\\").replace('"', "'")),
         "cloth_lastrec_tables.h": HEAD % (image_name, LASTREC_DESC + ".") + (lr[0] if lr else "/* (not made: %s) */\n" % w),
         "cloth_lastrec_code.inc": HEAD % (image_name, CODE_DESC + ".") + (lr[1] if lr else "/* (not made) */\n"),
-        "cloth_pm_tables.h": HEAD % (image_name, PM_DESC + ".") + (pmt if pmt else "/* (not made) */\n"),
     }
     for name, text in files.items():
         p = os.path.join(out, name)
@@ -1203,9 +943,9 @@ def load_image(path):
     return img
 
 
-def stamp_key(image_path, host):
+def stamp_key(image_path):
     h = hashlib.sha256()
-    for f in (os.path.abspath(__file__), os.path.join(HERE, "cloth_sym.py"), os.path.join(host, "cloth_matrices.cpp")):
+    for f in (os.path.abspath(__file__), os.path.join(HERE, "cloth_sym.py")):
         with open(f, "rb") as fh:
             h.update(fh.read())
     h.update(("capstone %s python %d.%d\n" % (getattr(S.capstone, "__version__", "none"), sys.version_info[0], sys.version_info[1])).encode())
@@ -1215,15 +955,15 @@ def stamp_key(image_path, host):
     return h.hexdigest()
 
 
-def build_step(gen, image_path, host, say=print):
+def build_step(gen, image_path, say=print):
     """(nx2/build.py) the files into <gen>/cloth: made again when the image, this script or capstone changed, else kept"""
     out = os.path.join(gen, SUB)
     t0 = time.time()
     if not image_path or not os.path.exists(image_path):
-        write_files(out, "none", None, None, ["no image (%s)" % (image_path or "none")])
-        say("cloth_gen: no game image: HOS_NATIVE_CLOTH's last records and Prepare Matrices run lifted")
+        write_files(out, "none", None, ["no image (%s)" % (image_path or "none")])
+        say("cloth_gen: no game image: HOS_NATIVE_CLOTH's last records run lifted")
         return out
-    key = stamp_key(image_path, host)
+    key = stamp_key(image_path)
     st = os.path.join(out, STAMP)
     try:
         with open(st, encoding="utf-8") as f:
@@ -1236,11 +976,11 @@ def build_step(gen, image_path, host, say=print):
     with contextlib.suppress(OSError):
         os.remove(st)
     try:
-        lr, pmt, why = make(load_image(image_path), host, out, os.path.basename(image_path), True, say)
+        lr, why = make(load_image(image_path), out, os.path.basename(image_path), True, say)
     except Exception as e:   # (the image unreadable, a folder not writable ...: the pieces run lifted, the build goes on)
-        lr, pmt, why = False, False, ["%s: %s" % (type(e).__name__, e)]
-        write_files(out, os.path.basename(image_path), None, None, why)
-    what = "last records %s, Prepare Matrices %s" % ("on" if lr else "OFF", "on" if pmt else "OFF")
+        lr, why = False, ["%s: %s" % (type(e).__name__, e)]
+        write_files(out, os.path.basename(image_path), None, why)
+    what = "last records %s" % ("on" if lr else "OFF")
     for w in why:
         say("cloth_gen: WARNING: %s: that piece runs lifted" % w)
     with open(st, "w", encoding="utf-8") as f:
@@ -1253,7 +993,6 @@ def main():
     p = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
     p.add_argument("--image", required=True)
     p.add_argument("--out")
-    p.add_argument("--host", default=os.path.join(HERE, "..", "host"))
     p.add_argument("--no-prove", action="store_true")
     p.add_argument("--prove-one", choices=("capsule", "sphere"), help=argparse.SUPPRESS)
     p.add_argument("--digests", action="store_true", help="print the made files' digests (for PROVEN)")
@@ -1268,12 +1007,12 @@ def main():
         return 0
     if a.digests:
         tables, code, _ = lastrec(img)
-        print("lastrec %s\npm %s" % (body_digest(tables + code), body_digest(pm(img, a.host))))
+        print("lastrec %s" % body_digest(tables + code))
         return 0
-    lr, pmt, why = make(img, a.host, a.out, os.path.basename(a.image), not a.no_prove)
+    lr, why = make(img, a.out, os.path.basename(a.image), not a.no_prove)
     for w in why:
         print("cloth_gen: WARNING: %s" % w)
-    return 0 if lr and pmt else 1
+    return 0 if lr else 1
 
 
 if __name__ == "__main__":

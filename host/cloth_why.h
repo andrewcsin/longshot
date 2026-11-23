@@ -1,7 +1,9 @@
 /* (longshot) HOS_CLOTH_DECLINES: why a cloth kernel (host/cloth_*.cpp) does not take a record, for host/oot_cloth.c's
    counts and its capture of the calls it declined. Diagnostics only: nothing here decides what runs natively.
 
-   Each kernel has a function cloth_<pass>_why(struct, i, &why) that runs record i (on the memory as it is now: the
+   (The three whole-function kernels, the bending pass, the anchor pass and Prepare Matrices, have none: host/oot_cloth.c
+   names the reason their interfaces give, CW_KERNEL or a whole call's.)
+   Each other kernel has a function cloth_<pass>_why(struct, i, &why) that runs record i (on the memory as it is now: the
    records before it already stored) through the scalar kernel's own checks, in the scalar kernel's order and with the
    same arithmetic, and names the first value that fails: which operand or intermediate (`what`, as the kernel's comments
    name it), its lane, the rule it broke and how (`cls`), and its bits. It writes nothing. It returns 1 when a check fails
@@ -29,12 +31,14 @@ enum {
     CW_ORDER,                /* not a value: a record the kernel cannot take for another reason (`what` says which) */
     CW_CALL,                 /* host/oot_cloth.c: the whole call (gate, memory, overlap, count; `what` says which) */
     CW_UNEXPLAINED,          /* host/oot_cloth.c: the kernel stopped but its why function found nothing (a fault) */
+    CW_KERNEL,               /* host/oot_cloth.c: a whole-function kernel's own reason for stopping (it names no value;
+                                `what` says which reason) */
     CW_COUNT
 };
 
 /* the rules a value is held to (the bounds are on the bits without the sign; zero passes every rule) */
 enum {
-    CR_R,       /* zero or [2^-63, 2^63): 0x20000000 .. 0x5effffff (cloth_bend.cpp, cloth_common.hpp) */
+    CR_R,       /* zero or [2^-63, 2^63): 0x20000000 .. 0x5effffff (cloth_common.hpp) */
     CR_F,       /* zero or [2^-125, FLT_MAX]: 0x01000000 .. 0x7f7fffff (cloth_link.cpp okf) */
     CR_P,       /* zero or [2^-74, FLT_MAX]: 0x1a800000 .. 0x7f7fffff (cloth_link.cpp okp) */
     CR_PLAIN    /* not NaN, not a nonzero subnormal (a value only compared, an FMIN operand) */
@@ -73,7 +77,7 @@ static inline int cloth_why_class(uint32_t u, int rule) {
 static inline const char *cloth_why_class_name(int cls) {
     static const char *const names[CW_COUNT] = {"in the class", "+0", "-0", "+subnormal", "-subnormal", "tiny", "huge",
                                                 "inf", "NaN", "under 2^-74", "product to 0", "L*e range", "order", "call",
-                                                "unexplained"};
+                                                "unexplained", "(kernel)"};
     return cls >= 0 && cls < CW_COUNT ? names[cls] : "?";
 }
 

@@ -9,7 +9,10 @@
 
 pub mod cache;
 pub mod census;
+pub mod font;
+pub mod icon;
 pub mod pipelines;
+pub mod prompts;
 pub mod raster;
 pub mod romfs;
 pub mod sarc;

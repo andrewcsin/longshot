@@ -25,11 +25,13 @@ in the lane routes: 2 lanes treated as 4, the NaN order, IOC, FSUB's infinite b,
 The lane routes' quick route (A64_FPXKEEP_QUICK=1) is a second a64_fpx.h, a second driver in each build: the lanes run
 and a quick run (1M random ops of each form weighted to quiet NaNs of any payload, in either operand or both, signalling
 NaNs, infinities, subnormals, zeros and the range edges, half under the cloth's state FZ + FPSR 0x9f; then 1M ops of each
-4-lane form in the cloth's shape, every one of which must take the quick route) against the bodies, and the digests of
+4-lane form in the cloth's shape, every one of which must take the quick route; then products at the smallest normal's
+edge that round up to it) against the bodies, and the digests of
 every result and FPSR equal to the build without it (the current route) on the same ops. The header with the switch
 unset or 0 is the one without it, to the byte; with A64_FPXKEEP=0 it is main's. Broken quick routes that must fail: the
 second operand's NaN first, a signalling NaN taken as quiet, a flushed subnormal beside a NaN taken (its IDC dropped), a
-failing non-NaN lane accepted, a tiny result kept, a product's zero without a zero operand kept, 2 lanes treated as 4.
+failing non-NaN lane accepted, a tiny result kept, a product rounded up to the smallest normal kept, a product's zero
+without a zero operand kept, 2 lanes treated as 4.
 
     python -I -B tests/test_fpxkeep.py [--cc clang] [--cxx clang++] [--random 2000000] [--lanes 1000000]
                                        [--quick 1000000] [--no-faults]
@@ -93,6 +95,8 @@ QUICK_FAULTS = (
     ("quick route: a failing non-NaN lane accepted", "if (~_mm_movemask_ps(keep) & kl) return 0;", "if (0) return 0;"),
     ("quick route: an infinite result kept", "_mm_cmpeq_ps(_mm_sub_ps(r, r), z)", "_mm_cmpeq_ps(r, r)"),
     ("quick route: a tiny result kept", "_mm_cmplt_ps(_mm_set1_ps(0x1p-126f),", "_mm_cmplt_ps(z,"),
+    ("quick route: a product rounded up to the smallest normal kept", "_mm_cmplt_ps(_mm_set1_ps(0x1p-126f),",
+     "_mm_cmple_ps(_mm_set1_ps(0x1p-126f),"),
     ("quick route: a product's zero without a zero operand kept",
      "op == 2 ? _mm_and_ps(zr, _mm_or_ps(_mm_cmpeq_ps(fa, z), _mm_cmpeq_ps(fb, z))) : zr", "zr"),
     ("quick route: 2 lanes treated as 4", "const int four = k == 4,", "const int four = 1,"),

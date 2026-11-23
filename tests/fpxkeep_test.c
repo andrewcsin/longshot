@@ -23,7 +23,9 @@
                                     b, in both: both NaN orders), signalling NaNs, infinities, subnormals, zeros, values
                                     near the smallest and largest normal; half under the cloth's state (FZ, FPSR 0x9f);
                                     then n ops of each 4-lane form in the cloth's shape (a quiet NaN in lane 3, ordinary
-                                    values in lanes 0-2, FZ, FPSR 0x9f), each of which must take the quick route
+                                    values in lanes 0-2, FZ, FPSR 0x9f), each of which must take the quick route; then
+                                    n/4 FMUL and FMUL by element at the smallest normal's edge beside a quiet NaN (an
+                                    exact product just below 2^-126 that rounds up to it), FZ on and off, FPSR 0x10/0x9f
    lanes and quick also print a digest of every result and FPSR, which tests/test_fpxkeep.py compares between the build
    with the quick route and the one without.
    The rules' results are counted inside the generated code (A64_FPXK_PROBE, empty in the real build): every rule must
@@ -383,6 +385,20 @@ static void run_quick(long n) {
             if (op < 3 && rbelow(2)) { x[3] = b[3]; y[3] = a[3]; }   /* (the NaN in either operand; by element: in a) */
             if (lane_op(op, 4, 1u << 24, 0x9f, x, y) != 1) cloth_missed++;
         }
+    }
+    for (long i = 0; i < n / 4; i++) {   /* products at the smallest normal's edge, beside a quiet NaN: an exact product just
+                                            below 2^-126 that rounds up to it is tiny before rounding (UFC, or a zero under FZ) */
+        const uint32_t b0 = mkf(r32() & 1, 117 + rbelow(10), r32());   /* (2^-10 .. 1: the quotient below is normal) */
+        float fb, fq;
+        memcpy(&fb, &b0, 4);
+        fq = 0x1p-126f / fb;
+        uint32_t q, a[4], b[4];
+        memcpy(&q, &fq, 4);
+        for (int j = 0; j < 3; j++) { a[j] = ((q & 0x7fffffffu) + rbelow(5) - 2) | ((r32() & 1) << 31); b[j] = b0; }
+        a[3] = qnan32(); b[3] = b0;
+        const uint64_t cr = rbelow(2) ? 1u << 24 : 0, sr = rbelow(2) ? 0x10 : 0x9f;
+        lane_op(2, 4, cr, sr, a, b);
+        lane_op(3, 4, cr, sr, a, b);
     }
 }
 

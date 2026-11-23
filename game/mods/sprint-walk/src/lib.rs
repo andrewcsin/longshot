@@ -3,3 +3,6 @@
 //! walk, #1633). Its rows are the Controls tab's Sprint, Walk mode and Walk speed ([`settings`]).
 
 pub mod settings;
+pub mod machine;
+
+pub use machine::{Blocked, InputRead, Said, Sprint, Why};

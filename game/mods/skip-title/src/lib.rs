@@ -17,10 +17,10 @@ use std::borrow::Cow;
 use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, Ordering};
 
-use api::journal::{Live, LiveKey};
 use api::mods::{Enabled, Manifest, Mod, ModCx, ModError};
 use api::settings::{Section, SettingDecl, SettingKind, SettingValue, Store};
-use game_sites::{Handler, HandlerHandle, SiteCx, SiteId};
+use api::services::native::SiteHandler;
+use game_sites::{SiteCx, SiteId};
 use oot::sysmods::skip_title as game;
 
 use crate::machine::{Env, Machine, Wait};
@@ -96,7 +96,7 @@ pub struct SkipTitle {
     machine: Machine,
     shared: Arc<Shared>,
     /// The sites' handlers and their journal entries, while they run.
-    handlers: Vec<(HandlerHandle, LiveKey)>,
+    handlers: Vec<SiteHandler>,
 }
 
 /// The mod, for the compile-time list of native system mods.
@@ -131,17 +131,9 @@ impl SkipTitle {
     /// Its handlers on the two sites, each journaled so a stop takes it off.
     fn hook(&mut self, cx: &mut ModCx<'_>) -> Result<(), ModError> {
         for name in SITES {
-            let site = SiteId::by_name(name).ok_or_else(|| ModError::Refused(format!("there is no hook site {name}")))?;
             let shared = Arc::clone(&self.shared);
-            let handler = Handler::Shared(Arc::new(move |cx: &mut SiteCx<'_, '_>| on_wait(&shared, cx)));
-            let handle = game_sites::chain::add(site, 0, handler).map_err(|e| ModError::Refused(e.to_string()))?;
-            let key = cx.journal().live(Live {
-                what: format!("handler {name}"),
-                undo: Box::new(move |_, _| {
-                    game_sites::chain::remove(handle);
-                }),
-            });
-            self.handlers.push((handle, key));
+            let handler = cx.api.site_handler(name, 0, Arc::new(move |cx: &mut SiteCx<'_, '_>| on_wait(&shared, cx)))?;
+            self.handlers.push(handler);
         }
         Ok(())
     }
@@ -149,9 +141,8 @@ impl SkipTitle {
     /// The skip is over: the sites read nothing more, and their handlers come off.
     fn unhook(&mut self, cx: &mut ModCx<'_>) {
         self.shared.watching.store(false, Ordering::Release);
-        for (handle, key) in self.handlers.drain(..) {
-            game_sites::chain::remove(handle);
-            drop(cx.journal().done(key));
+        for handler in self.handlers.drain(..) {
+            cx.api.site_handler_remove(handler);
         }
     }
 }

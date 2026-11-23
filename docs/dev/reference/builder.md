@@ -332,8 +332,11 @@ checks too (CAS's and CASP's Rt2).
 The float and vector semantics (`crates/sem/src/fp.rs`, `simd.rs`) are the Arm ARM's, built from IEEE arithmetic
 rounded to nearest, in LLVM vector types, under this model: round to nearest (FPCR.RMode is not read), FPCR.FZ and
 FPCR.DN read at each instruction, Arm's NaNs (made explicitly: the host's are not), FPSR.QC set by the saturating
-operations and the other cumulative flags not raised. Half-precision values are converted and moved, not computed with
-(the game does no FP16 arithmetic). The differences from the architecture this leaves are listed in
+operations and the other cumulative flags not raised. FEAT_FP16's arithmetic on halves is computed through single
+precision and rounded back, which is exact for an add, subtract, multiply, divide or square root (a single's 24 bits are
+at least twice a half's 11 plus 2); its fused forms (FMADD, FMLA, FRECPS ...), estimates and fixed-point conversions
+are not covered, and stop the guest where it reaches one, as an undefined instruction does (the build goes on).
+FPCR.AHP and FZ16 are not modelled. The differences from the architecture this leaves are listed in
 `tests/test_lifter_semantics.py`, which checks every form against Unicorn.
 
 Each arithmetic operation, square root, rounding, min/max, conversion and FRECPS/FRSQRTS has a fast path

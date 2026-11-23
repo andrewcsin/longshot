@@ -16,11 +16,11 @@ models what the Switch does not): pointer authentication (the identity here), th
 runtime's), the system registers other than NZCV and TPIDR_EL0, and literal loads (they read near the code address,
 which only Unicorn maps).
 
-Floating point follows the old lifter's host model (rust/crates/sem/src/fp.rs), which differs from the architecture
-on purpose, so these are not compared: FPCR.RMode other than round to nearest (FPCR is drawn with RMode 0; FRINTX and
-FRINTI round to nearest), FPSR's cumulative exception flags (IOC, DZC, OFC, UFC, IXC, IDC: not raised; QC is
-compared), FPCR.AHP and FZ16, and the half-precision arithmetic (FEAT_FP16's: not lifted, its functions stay with the
-old lifter). One difference can show and is not drawn on purpose: under FZ, a result tiny before rounding that rounds
+Floating point follows the host model of rust/crates/sem/src/fp.rs, which differs from the architecture on purpose,
+so these are not compared: FPCR.RMode other than round to nearest (FPCR is drawn with RMode 0; FRINTX and FRINTI round
+to nearest), FPSR's cumulative exception flags (IOC, DZC, OFC, UFC, IXC, IDC: not raised; QC is compared), FPCR.AHP and
+FZ16 (drawn clear), and the FP16 forms the lifter does not cover (fused, estimates, fixed point: it traps there, and
+`words` leaves them out). FEAT_FP16's other arithmetic is compared. One difference can show and is not drawn on purpose: under FZ, a result tiny before rounding that rounds
 to the smallest normal stays that normal (the architecture flushes it to zero); the check lets that lane differ
 (min_normal_kept), and nothing else.
 

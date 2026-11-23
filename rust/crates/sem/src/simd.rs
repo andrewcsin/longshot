@@ -2,7 +2,7 @@
 //! one element). Integer saturation sets FPSR.QC, as the architecture does.
 
 use crate::fpfast::Fast;
-use crate::fpscalar::{HALF, rounding};
+use crate::fpscalar::{float_elem, rounding};
 use crate::vreg::{int_type, shape_float, shape_int, vector_of};
 use crate::{Fault, Sem};
 use a64::{
@@ -52,15 +52,10 @@ impl Sem<'_> {
             Insn::Simd2 { op, shape, rd, rn } => self.simd2(op, shape, rd, rn),
             Insn::SimdAcross { op, arr, rd, rn } => self.across(op, arr, rd, rn),
             Insn::SimdPairwise { op, size, rd, rn } => {
-                if size.0 == 1 {
-                    return Err(Fault::Unsupported(HALF));
-                }
                 let elem = if op == PairwiseOp::Addp {
                     Elem::I64
-                } else if size.0 == 2 {
-                    Elem::F32
                 } else {
-                    Elem::F64
+                    Elem::of(float_elem(size.bytes() * 8, true)?).expect("a float element")
                 };
                 let ty = Type::Vec(2, elem);
                 let v = self.vread(rn, ty);
@@ -423,9 +418,7 @@ impl Sem<'_> {
         use Simd3Op::*;
         let fp = op.is_fp();
         if fp {
-            if shape.size().0 == 1 {
-                return Err(Fault::Unsupported(HALF));
-            }
+            float_elem(shape.size().bytes() * 8, !matches!(op, Fmla | Fmls | Frecps | Frsqrts))?;
             return self.simd3_fp(op, shape, rd, rn, rm);
         }
         if matches!(op, Sdot | Udot) {
@@ -896,9 +889,7 @@ impl Sem<'_> {
                 if op == Fabs { self.fabs(x) } else { self.fneg(x) }
             }
             Frint(_) | FcvtInt { .. } | Scvtf | Ucvtf | Frecpe | Frsqrte | Frecpx | Fcmp0(_) | Fsqrt => {
-                if e == 16 {
-                    return Err(Fault::Unsupported(HALF));
-                }
+                float_elem(e, !matches!(op, Frecpe | Frsqrte | Frecpx))?;
                 let env = self.fp_env();
                 let fty = shape_float(shape);
                 match op {
@@ -1181,19 +1172,17 @@ impl Sem<'_> {
     fn across(&mut self, op: AcrossOp, arr: Arr, rd: VReg, rn: VReg) -> Result<(), Fault> {
         use AcrossOp::*;
         if matches!(op, Fmaxnmv | Fminnmv | Fmaxv | Fminv) {
-            if arr.size.0 == 1 {
-                return Err(Fault::Unsupported(HALF));
-            }
-            let ty = vector_of(arr, Type::F32);
+            let ty = vector_of(arr, float_elem(arr.size.bytes() * 8, true)?);
             let x = self.vread(rn, ty);
             let max = matches!(op, Fmaxnmv | Fmaxv);
             let nm = matches!(op, Fmaxnmv | Fminnmv);
-            // (the Arm ARM's Reduce: the lower half's result with the upper half's, recursively)
-            let e: Vec<Value> = (0..4).map(|i| self.op(Op::Extract(x, i))).collect();
-            let lo = self.fp(Fast::MinMax { max, nm }, &[e[0], e[1]]);
-            let hi = self.fp(Fast::MinMax { max, nm }, &[e[2], e[3]]);
-            let r = self.fp(Fast::MinMax { max, nm }, &[lo, hi]);
-            self.vwrite(rd, r);
+            // (the Arm ARM's Reduce: the lower half's result with the upper half's, recursively, so pairs of
+            // neighbours first)
+            let mut e: Vec<Value> = (0..ty.lanes() as u8).map(|i| self.op(Op::Extract(x, i))).collect();
+            while e.len() > 1 {
+                e = e.chunks(2).map(|p| self.fp(Fast::MinMax { max, nm }, &[p[0], p[1]])).collect();
+            }
+            self.vwrite(rd, e[0]);
             return Ok(());
         }
         let ty = vector_of(arr, int_type(arr.size));
@@ -1246,9 +1235,7 @@ impl Sem<'_> {
             return Ok(());
         }
         if matches!(op, Scvtf | Ucvtf | Fcvtzs | Fcvtzu) {
-            if e == 16 {
-                return Err(Fault::Unsupported(HALF));
-            }
+            float_elem(e, false)?;
             let fty = shape_float(shape);
             let r = if matches!(op, Scvtf | Ucvtf) {
                 let x = self.vread(rn, ty);
@@ -1344,9 +1331,7 @@ impl Sem<'_> {
         }
         let fp = matches!(op, Fmla | Fmls | Fmul | Fmulx);
         if fp {
-            if shape.size().0 == 1 {
-                return Err(Fault::Unsupported(HALF));
-            }
+            float_elem(shape.size().bytes() * 8, matches!(op, Fmul | Fmulx))?;
             let ty = shape_float(shape);
             let x = self.vlane(rm, ty.elem(), index);
             let m = if ty.is_vector() { self.op(Op::Splat(ty, x)) } else { x };

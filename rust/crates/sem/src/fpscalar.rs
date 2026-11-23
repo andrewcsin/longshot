@@ -4,11 +4,21 @@ use crate::fp::Env;
 use crate::fpfast::Fast;
 use crate::vreg::float_type;
 use crate::{Fault, Sem};
-use a64::{FmovPart, Fp1Op, Fp2Op, Fp3Op, FpType, Insn, Round};
+use a64::{FmovPart, Fp1Op, Fp2Op, Fp3Op, Insn, Round};
 use mir::{FBinOp, FPred, FUnOp, Type, UnOp, Value};
 
-/// Why a half-precision form is left to the old lifter.
-pub(crate) const HALF: &str = "half-precision arithmetic (FEAT_FP16; the game converts and moves halves only)";
+/// Why an FP16 form is not covered: a fused multiply-add or step, an estimate, or a fixed-point conversion of halves
+/// (each would need more than a single's exact result: the guest stops there).
+pub(crate) const HALF: &str = "an FP16 fused, estimate or fixed-point form";
+
+/// The float type of elements of `bits` bits (16, 32 or 64), unless they are halves and the form is not covered for
+/// them (`half` false): the one gate of the FP16 forms left out.
+pub(crate) fn float_elem(bits: u32, half: bool) -> Result<Type, Fault> {
+    match bits {
+        16 if !half => Err(Fault::Unsupported(HALF)),
+        _ => Ok(Type::float(bits).expect("16, 32 or 64 bits")),
+    }
+}
 
 /// The rounding of an explicit-rounding form as a [`FUnOp`] (`None`: towards zero, the conversions' own). FRINTX and
 /// FRINTI round as FPCR says, which here is to nearest.
@@ -26,9 +36,6 @@ impl Sem<'_> {
     pub(crate) fn scalar_fp(&mut self, insn: &Insn) -> Result<(), Fault> {
         match *insn {
             Insn::Fp1 { op, ty, rd, rn } => {
-                if ty == FpType::H && !matches!(op, Fp1Op::Mov | Fp1Op::Abs | Fp1Op::Neg) {
-                    return Err(Fault::Unsupported(HALF));
-                }
                 let t = float_type(ty);
                 let x = self.vread(rn, t);
                 let r = match op {
@@ -49,7 +56,7 @@ impl Sem<'_> {
                 self.vwrite(rd, r);
             }
             Insn::Fp2 { op, ty, rd, rn, rm } => {
-                let t = self.float_of(ty)?;
+                let t = float_type(ty);
                 let (a, b) = (self.vread(rn, t), self.vread(rm, t));
                 let r = match op {
                     Fp2Op::Mul => self.fp(Fast::Arith(FBinOp::Mul), &[a, b]),
@@ -68,7 +75,7 @@ impl Sem<'_> {
                 self.vwrite(rd, r);
             }
             Insn::Fp3 { op, ty, rd, rn, rm, ra } => {
-                let t = self.float_of(ty)?;
+                let t = float_elem(ty.bits(), false)?;
                 let (n, m, a) = (self.vread(rn, t), self.vread(rm, t), self.vread(ra, t));
                 let (a, n) = match op {
                     Fp3Op::Madd => (a, n),
@@ -80,7 +87,7 @@ impl Sem<'_> {
                 self.vwrite(rd, r);
             }
             Insn::FpCmp { ty, rn, rm, .. } => {
-                let t = self.float_of(ty)?;
+                let t = float_type(ty);
                 let env = self.fp_env();
                 let a = self.vread(rn, t);
                 let b = match rm {
@@ -91,7 +98,7 @@ impl Sem<'_> {
                 self.set_nzcv(flags[0], flags[1], flags[2], flags[3]);
             }
             Insn::FpCondCmp { ty, rn, rm, nzcv, cond, .. } => {
-                let t = self.float_of(ty)?;
+                let t = float_type(ty);
                 let env = self.fp_env();
                 let holds = self.cond(cond);
                 let (a, b) = (self.vread(rn, t), self.vread(rm, t));
@@ -116,14 +123,14 @@ impl Sem<'_> {
                 self.vwrite(rd, k);
             }
             Insn::FpToInt { ty, sf, round, unsigned, fbits, rd, rn } => {
-                let t = self.float_of(ty)?;
+                let t = float_elem(ty.bits(), fbits == 0)?;
                 let x = self.vread(rn, t);
                 let to = if sf { Type::I64 } else { Type::I32 };
                 let r = self.fp(Fast::ToInt { fbits: u32::from(fbits), round: rounding(round), to, unsigned }, &[x]);
                 self.write(rd, r, false);
             }
             Insn::IntToFp { ty, sf, unsigned, fbits, rd, rn } => {
-                let t = self.float_of(ty)?;
+                let t = float_elem(ty.bits(), fbits == 0)?;
                 let x = self.read(rn, sf, false);
                 let r = self.inttof(x, u32::from(fbits), t, unsigned);
                 self.vwrite(rd, r);
@@ -157,11 +164,6 @@ impl Sem<'_> {
             _ => unreachable!("not a scalar floating-point instruction: {insn}"),
         }
         Ok(())
-    }
-
-    /// The float type of a single or double form (a half-precision one is not covered).
-    pub(crate) fn float_of(&self, ty: FpType) -> Result<Type, Fault> {
-        if ty == FpType::H { Err(Fault::Unsupported(HALF)) } else { Ok(float_type(ty)) }
     }
 
     /// FPCompare's flags (N, Z, C, V): less 1000, equal 0110, greater 0010, unordered 0011.

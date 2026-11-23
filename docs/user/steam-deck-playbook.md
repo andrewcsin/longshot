@@ -31,7 +31,7 @@ any PC is [getting started](getting-started.md).
    waits for its build tools to download and asks for your game file: press **Next** once both are ready, leave the
    settings page as it stands (its defaults suit a Deck), and press the last button, **Build** with the version on
    it. The compile starts.
-4. Leave it running, plugged in, with the display timeout off: the Deck's CPU takes well over the ~10 minutes a
+4. Leave it running, plugged in, with the display timeout off: the Deck's CPU takes well over the ~3 minutes a
    12-core desktop needs, so budget an evening. The launcher finishes by itself; you don't sit and watch it, and it
    says what it did, or what went wrong, when it's done.
 

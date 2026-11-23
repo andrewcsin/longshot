@@ -41,12 +41,12 @@ The checks, in `.circleci/shared.yml`:
 | `windows-longshot-build` | `longshot-build-<v>-windows-x64.exe` with its pack, cross-compiled on Linux and started under Wine |
 | `windows-vulkan` | the Windows Vulkan back end, cross-compiled with llvm-mingw |
 | `vulkan-dlss` | `longshot_vk.dll` compiled and linked with DLSS and FSR 4 (by hand for now) |
+| `website` | the website's build and checks |
 
 What CircleCI does not do yet: make and publish tools.lock's archives (Forgejo's `tools-make` and `tools-publish`,
 which need `PACKAGES_TOKEN_SEALED` and the deploy runner's `seal.key`). Its release only checks that every line's
 archive is published (`release-version`); until those jobs are ported, a tools bump is released by Forgejo's
 `release.yml` first.
-| `website` | the website's build and checks |
 
 `mapping.conf` turns on areas by path (`tests`, `gpu`, `linux`, `windows`, `website`, or `full` for everything);
 `lint`, `third-party`, `guide-screenshots` and `website` (the site's checks) always run, and a docs-only change runs

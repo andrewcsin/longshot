@@ -55,7 +55,8 @@ from a mod.
   not defined.
 - **Links.** Inside a mod, links to folders (including a linked `romfs`) are not followed; links to files are. Finding
   the mods does not check for links: a mod folder, or a folder above it, that is a link is followed.
-- **Limits.** At most 32 folder levels inside a `romfs`; paths are bounded by `MAX_PATH`.
+- **Limits.** At most 32 folder levels inside a `romfs`; a RomFS path is bounded by `HOS_ROMFS_PATH` (1024 bytes,
+  `host/romfs.h`), and a mod's file whose host path does not fit `MAX_PATH` is left out, with a log line.
 - **Once.** Mods are indexed at start. A change, on the tab or on disk, applies at the next start.
 
 A path no mod supplies falls back to the game's file; a folder cannot replace a file. `HOS_FS_OVERLAY` (a test switch)

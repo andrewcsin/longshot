@@ -951,7 +951,7 @@ jobs:
             "$wine" "dist/longshot-builder-$TAG-windows-x64.exe" --version | tee /tmp/version.txt
             grep -q "^longshot-builder " /tmp/version.txt
             start=$(date +%s%N)
-            LONGSHOT_CACHE='C:\longshot-cache' "$wine" "dist/longshot-builder-$TAG-windows-x64.exe" sources
+            "$wine" "dist/longshot-builder-$TAG-windows-x64.exe" sources --cache 'C:\longshot-cache'
             echo "first start: $(( ($(date +%s%N) - start) / 1000000 )) ms to unpack"
       # (dav1d for the AV1 movies is the bundle's CPM cache's: its library under the test of host/dav1d_av1.c, compiled
       # with the llvm-mingw above and run under Wine)
@@ -1059,9 +1059,9 @@ jobs:
             RX_RELEASE: "1"
           command: |
             set -euo pipefail
-            RX_CPM="$PWD/_deps/cpm" LONGSHOT_NGX_SDK=/tmp/ngx-sdk \
+            RX_CPM="$PWD/_deps/cpm" \
               /tmp/longshot-builder compile --only renderer --work /tmp/vk-work --store /tmp/vk-store --root "$PWD" --jobs "$(nproc)" \
-              --upscaler dlss,fsr4 | tee /tmp/vk-build.log
+              --upscaler dlss,fsr4 --ngx-sdk /tmp/ngx-sdk | tee /tmp/vk-build.log
             test "${PIPESTATUS[0]}" -eq 0
             grep -q "the Vulkan back end: with NVIDIA DLSS" /tmp/vk-build.log
             grep -q "the Vulkan back end: with AMD FSR 4" /tmp/vk-build.log

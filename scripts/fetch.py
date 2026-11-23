@@ -16,7 +16,7 @@ is accepted (its flag, or a typed yes when asked; nothing is downloaded without 
           --runtime-dir: the runtimes copied into that folder instead (Linux: $XDG_DATA_HOME/longshot/ngx; Windows:
                   %LOCALAPPDATA%\\Longshot\\ngx. RX_VK_DLSS_DIR names another when the game runs)
           --build-only: only what the build reads, not the runtimes (CI's link check)
-        Then build with LONGSHOT_NGX_SDK=<sdk folder>.
+        Then build with longshot-builder --ngx-sdk <sdk folder> (dev.py: LONGSHOT_NGX_SDK=<sdk folder>).
     python -I scripts/fetch.py fsr [--accept-amd-license] [--game <game folder>] [<folder>]
         AMD's FSR runtime for Vulkan (FSR SDK 2.4: FSR 4.1.2), for AMD FSR 4 (gpu/vk/vk_fsr4.cpp), into <folder> (default
         sdk/ffx in the development folder): amd_fidelityfx_loader_vk.dll, amd_fidelityfx_upscaler_vk.dll and
@@ -363,7 +363,7 @@ def main(argv=None):
         for target in ([os.path.join(a.game, "ngx")] if a.game else []) + ([a.runtime_dir] if a.runtime_dir else []):
             say("ngx-sdk: the DLSS runtime in %s" % sdk.install_runtime(folder, a.platform, target))
             say("ngx-sdk: DLSS Frame Generation's in %s" % os.path.join(target, sdk.runtime_name(a.platform, "framegen")))
-        say("ngx-sdk: build with LONGSHOT_NGX_SDK=%s" % folder)
+        say("ngx-sdk: build with --ngx-sdk %s (dev.py: LONGSHOT_NGX_SDK)" % folder)
     else:
         say("%s: %s's %s in %s" % (sdk.tag, sdk.vendor, "FSR runtime" if sdk is FSR else "XeSS library", folder))
         if a.game:

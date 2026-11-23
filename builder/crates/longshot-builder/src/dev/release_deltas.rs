@@ -393,8 +393,8 @@ pub fn files(f: &Files<'_>, net: &Net<'_>, say: &mut dyn FnMut(String)) -> Resul
         None => Command::new(&full),
     };
     let ran = cmd
-        .args(["stamps", "--json"])
-        .env("LONGSHOT_CACHE", work.join("stamps-cache"))
+        .args(["stamps", "--json", "--cache"])
+        .arg(work.join("stamps-cache"))
         .stdout(file)
         .status()
         .map_err(|e| format!("{} did not start: {e}", full.display()))?;

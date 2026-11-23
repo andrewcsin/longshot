@@ -50,7 +50,9 @@ const USAGE: &str =
        longshot-builder sources [--json]
        longshot-builder perf-report <game folder> [--send | --tick on|off [--keep-sent on|off]] [--json]
        longshot-builder stamps [--root <tools>] [--json]
-       longshot-builder --version";
+       longshot-builder --version
+Every command also takes --cache <folder> (the per-user cache), --ngx-sdk <folder> (NVIDIA's NGX SDK, for DLSS) and
+--builder-exe <file> (the builder longshot_version.txt names: a launcher's)";
 
 /// The command line, read.
 #[derive(Debug, Default)]
@@ -87,7 +89,14 @@ struct Args {
     tick: Option<bool>,
     /// `perf-report --tick on --keep-sent on|off`.
     keep_sent: Option<bool>,
+    /// The settings once given only as variables (docs/dev/reference/build.md, "Build switches"), by variable:
+    /// `--cache` (LONGSHOT_CACHE), `--ngx-sdk` (LONGSHOT_NGX_SDK), `--builder-exe` (LONGSHOT_BUILDER_EXE).
+    flags: Vec<(&'static str, String)>,
 }
+
+/// The command-line settings that were variables, each by the variable it replaces (read for one more release).
+const FLAG_VARS: [(&str, &str); 3] =
+    [("--cache", "LONGSHOT_CACHE"), ("--ngx-sdk", "LONGSHOT_NGX_SDK"), ("--builder-exe", "LONGSHOT_BUILDER_EXE")];
 
 /// A command line it does not take: said on stderr with the usage, exit status 2.
 struct Usage(String);
@@ -111,6 +120,10 @@ fn parse(args: &[String]) -> std::result::Result<Args, Usage> {
                     .map_err(|_| Usage("--jobs: 1 or more, or 0 for automatic".into()))?
             }
             "--json" => a.json = true,
+            flag if FLAG_VARS.iter().any(|(f, _)| *f == flag) => {
+                let var = FLAG_VARS.iter().find(|(f, _)| *f == flag).map(|(_, v)| *v).unwrap_or_default();
+                a.flags.push((var, value()?));
+            }
             "--progress-lines" => a.progress_lines = true,
             "--language" => a.language = Some(value()?),
             // (given more than once, as RecompLauncher's ticks each add theirs: all of them)
@@ -511,6 +524,9 @@ fn main() -> ExitCode {
             return ExitCode::from(2);
         }
     };
+    for (var, value) in &a.flags {
+        build_driver::set_flag(var, value);
+    }
     // (the first run of a release unpacks what it carries before anything: said, so a launcher shows it)
     if !matches!(a.command.as_str(), "sources")
         && build_driver::sources::unpacks_now(carried::SOURCES, &layout::cache_root(env))
@@ -563,6 +579,16 @@ mod tests {
             Some(PathBuf::from("t"))
         );
         assert!(args("build --game g --out o --jobs -1").is_err());
+        let f = args("build --game g --out o --cache c --ngx-sdk n --builder-exe b").ok().unwrap().flags;
+        assert_eq!(
+            f,
+            [
+                ("LONGSHOT_CACHE", "c".to_string()),
+                ("LONGSHOT_NGX_SDK", "n".into()),
+                ("LONGSHOT_BUILDER_EXE", "b".into())
+            ]
+        );
+        assert!(args("build --game g --out o --cache").is_err(), "a value");
         let g = |s: &str| args(s).ok().unwrap().guest_profile;
         assert_eq!(g("build --game g --out o --guest-profile generate"), Some(GuestProfile::Generate));
         assert_eq!(g("build --game g --out o --guest-profile p.txt"), Some(GuestProfile::File("p.txt".into())));

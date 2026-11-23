@@ -194,7 +194,7 @@ Players build through the [Longshot Launcher](https://longshot.magicbean.dev/dow
 yourself, take its file for your platform from [the releases](https://git.magicbean.dev/MagicBeanDev/Longshot/releases)
 (`longshot-builder-<v>-linux-x64`, `longshot-builder-<v>-windows-x64.exe`), check it against `SHA256SUMS`, and run it as
 above; it needs nothing else, and unpacks what it carries into its cache at the first use (about 2 s).
-`LONGSHOT_CACHE` on an external SSD keeps that, the work folders and the stores there.
+`--cache` (or `LONGSHOT_CACHE`) on an external SSD keeps that, the work folders and the stores there.
 
 ## Repository layout
 

@@ -501,7 +501,7 @@ without breaking what the other value built.
 A change to the lifter, the compile flags, the shader preparation or `tools.lock` measures the players' build time
 ([standards](standards.md#performance-and-build-changes)); so does each stable, on its nightly. From a clean build:
 
-1. Use fresh folders so nothing is reused: an empty `LONGSHOT_CACHE` (the unpacked sources and tools, the work
+1. Use fresh folders so nothing is reused: an empty `--cache` (the unpacked sources and tools, the work
    folder, the stores), a new game folder, and an empty `__GL_SHADER_DISK_CACHE_PATH`.
 2. Download the release's (or your build's) `longshot-builder-<v>-<platform>` and `SHA256SUMS`, and check them
    (`python -I ../Tooling/scripts/release.py verify SHA256SUMS --files .`, Tooling's release tool, with

@@ -39,9 +39,20 @@ pub use build_compile::Mode as CompileMode;
 pub use options::{BuildOptions, CompileShaders, GameSource, GuestProfile, Upscaler};
 pub use stages::Stages;
 
-/// An environment variable, `None` when unset or not Unicode (the one place the driver reads the environment).
+static FLAGS: std::sync::Mutex<std::collections::BTreeMap<String, String>> =
+    std::sync::Mutex::new(std::collections::BTreeMap::new());
+
+/// A build setting given on the command line (`--cache`, `--ngx-sdk`, `--builder-exe`), by the variable it once was
+/// only: [`env`] answers it over the environment's (docs/dev/reference/build.md, "Build switches").
+pub fn set_flag(name: &str, value: &str) {
+    FLAGS.lock().unwrap_or_else(|p| p.into_inner()).insert(name.to_string(), value.to_string());
+}
+
+/// An environment variable, `None` when unset or not Unicode (the one place the driver reads the environment); a
+/// command line's setting of the same name ([`set_flag`]) wins.
 pub fn env(name: &str) -> Option<String> {
-    std::env::var(name).ok()
+    let flag = FLAGS.lock().unwrap_or_else(|p| p.into_inner()).get(name).cloned();
+    flag.or_else(|| std::env::var(name).ok())
 }
 
 /// A test's own empty folder (`<temp>/build-driver-<name>-<pid>`).

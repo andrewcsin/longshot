@@ -10,10 +10,10 @@ use std::path::PathBuf;
 pub enum Mode {
     /// The game: its executable and the renderer's module.
     Game,
-    /// The game alone, the renderer neither compiled nor linked (`RX_GAME_ONLY`: a development pack whose change
-    /// cannot reach the renderer; never a player's build).
+    /// The game alone, the renderer neither compiled nor linked (`compile --only game`: a development pack whose
+    /// change cannot reach the renderer; never a player's build).
     GameOnly,
-    /// The renderer alone, no lift needed (`RX_VK_ONLY`).
+    /// The renderer alone, no lift needed (`compile --only renderer`).
     RendererOnly,
     /// Everything up to the compile, without the lift's files (no game here): what would be compiled, and which files
     /// it reads are missing. Nothing is compiled (CI's check of a player's tree).
@@ -272,13 +272,7 @@ impl Options {
     /// at `root`, with the environment's switches.
     pub fn new(root: impl Into<PathBuf>, work: impl Into<PathBuf>) -> Options {
         let settings = Settings::from_env();
-        let mode = if on(std::env::var("RX_VK_ONLY").ok().as_deref()) {
-            Mode::RendererOnly
-        } else if on(std::env::var("RX_GAME_ONLY").ok().as_deref()) {
-            Mode::GameOnly
-        } else {
-            Mode::Game
-        };
+        let mode = Mode::Game;
         let work: PathBuf = work.into();
         Options {
             root: root.into(),

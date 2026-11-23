@@ -379,7 +379,7 @@ program is in (a developer's build, under `target/`, carries no pack). A program
 ## The stores and the work folder
 
 ```
-<cache>/                       LONGSHOT_CACHE, else %LOCALAPPDATA%\Longshot\Builder, else $XDG_CACHE_HOME/longshot-builder or ~/.cache/longshot-builder
+<cache>/                       --cache (LONGSHOT_CACHE), else %LOCALAPPDATA%\Longshot\Builder, else $XDG_CACHE_HOME/longshot-builder or ~/.cache/longshot-builder
   sources/<hash>/              the tree a release's longshot-builder carries, unpacked (above)
   tools/<name>-<hash>/         its build tools, unpacked; each folder here and in sources/ marked used (.used) by each
                                build; one no release used for a week goes, the last two kept

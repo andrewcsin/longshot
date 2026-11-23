@@ -405,7 +405,8 @@ def windows_cores(cc, tmp, source, pieces):
     probe.write_text('#include <windows.h>\nint main(void) { return 0; }\n', encoding='utf-8')
     p = subprocess.run([cc, '-c', str(probe), '-o', str(Path(tmp) / 'probe.o')], capture_output=True, text=True)
     if p.returncode:   # (skipped only when the probe's own line 1, <windows.h>, is not found; any other error is a failure)
-        first = (p.stderr.strip().splitlines() or [''])[0]
+        plain = re.sub(r'\x1b\[[0-9;]*[A-Za-z]', '', p.stderr)   # (a wrapper's -fdiagnostics-color=always)
+        first = (plain.strip().splitlines() or [''])[0]
         if re.search(r"probe\.c:1:\d+: (fatal )?error: ['\"]?windows\.h['\"]?(: No such file| file not found)", first, re.I):
             return None
         return ['windows cores: the windows.h probe failed: ' + (p.stderr.strip().splitlines() or ['?'])[0]]

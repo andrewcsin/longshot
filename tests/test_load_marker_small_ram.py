@@ -17,7 +17,7 @@ import tempfile
 from pathlib import Path
 
 sys.path.insert(0, str(Path(__file__).resolve().parent))
-from srccut import block
+from srccut import block, between
 
 RUN_ALL_ARGS = ["--cxx", "{cxx}"]
 
@@ -27,11 +27,13 @@ ROOT = Path(__file__).resolve().parents[1]
 # a current one, so the version rule plays no part)
 PRELUDE = r"""
 #include "load_default.h"
+#include <algorithm>
 #include <atomic>
 #include <cstdarg>
 #include <cstdint>
 #include <cstdio>
 #include <cstdlib>
+#include <mutex>
 #include <string>
 
 static std::string g_marker;
@@ -55,6 +57,9 @@ static HostStub g_host{99};
 static HostStub* host = &g_host;
 std::atomic<int> load_mode{-1};
 std::atomic<bool> struck_last_session{false};
+bool precompile_wanted() { return true; }
+bool programs_load_at_create() { return true; }
+struct { std::atomic<long long> load_pipes_cold{0}, load_computes_cold{0}; } census;
 """
 
 MAIN = r"""
@@ -72,6 +77,7 @@ static bool start_with(const char* marker, uint32_t ram_mb, const char* env) {
 int main(int argc, char** argv) {
     if (argc != 2) return 2;
     g_marker = std::string(argv[1]) + "/longshot_load_start.txt";
+    unsetenv_portable("RX_VK_PROGRAM_CACHE_ZSTD");
     CHECK(start_with(nullptr, 16279, nullptr), "no marker: not create");
     // the bug: a settings change's marker on a 16 GB PC took every later start to start mode
     CHECK(start_with("lacked", 16279, nullptr),
@@ -90,6 +96,19 @@ int main(int argc, char** argv) {
     CHECK(!start_with("lacked", 16279, "start"), "RX_VK_LOAD=start lost to the RAM rule");
     CHECK(g_log.find("not followed") == std::string::npos, "RX_VK_LOAD=start, yet the marker logged as not followed");
     CHECK(start_with("waits", 16384, "create"), "RX_VK_LOAD=create lost to the waits' marker");
+    // Both writers use the real file: waits must win regardless of their order.
+    std::remove(g_marker.c_str());
+    census.load_pipes_cold = 501;
+    programs_frames_note();
+    CHECK(load_default::marker_kind(g_marker) == load_default::Marker::kLacked, "lacked marker not written");
+    load_wait_note(3000LL * 1000000LL);
+    CHECK(load_default::marker_kind(g_marker) == load_default::Marker::kWaits, "waits did not replace lacked");
+    CHECK(load_default::marker_counts(load_default::marker_kind(g_marker), 16384), "waits not followed on 16 GB");
+    std::remove(g_marker.c_str());
+    wait_marked = false; lacked_marked = false; wait_long_ns = 0; wait_worst_ns = 0;
+    load_wait_note(3000LL * 1000000LL);
+    programs_frames_note();
+    CHECK(load_default::marker_kind(g_marker) == load_default::Marker::kWaits, "lacked replaced waits");
     std::remove(g_marker.c_str());
     std::printf("load marker on small RAM: ok\n");
     return 0;
@@ -114,13 +133,15 @@ def main():
     args = parser.parse_args()
     progs = (ROOT / "gpu/vk/vk_programs.cpp").read_text(encoding="utf-8")
     decide = block(progs, "void programs_load_decide(bool native_mesh) {")
+    state = between(progs, "std::atomic<int64_t> wait_worst_ns", "void load_wait_note(int64_t ns) {")
+    wait = block(progs, "void load_wait_note(int64_t ns) {")
     # (the lacked marker's log line says what the next start does on this PC's RAM, not start mode on every PC)
     note = block(progs, "void programs_frames_note() {")
     if "marker_counts(load_default::Marker::kLacked, ram_total_mb())" not in note:
         raise SystemExit("programs_frames_note tells every PC its next start loads every listed program before the title")
     with tempfile.TemporaryDirectory(prefix="load-marker-ram-") as tmp:
         src = Path(tmp) / "decide.cpp"
-        src.write_text(PRELUDE + PORTABLE_ENV + decide + "\n" + MAIN, encoding="utf-8")
+        src.write_text(PRELUDE + PORTABLE_ENV + decide + "\n" + state + wait + "\n" + note + "\n" + MAIN, encoding="utf-8")
         exe = Path(tmp) / "decide"
         subprocess.run([args.cxx, "-std=c++20", "-Wall", "-Wextra", "-Werror", "-Wno-unused-function",
                         "-D_CRT_SECURE_NO_WARNINGS", "-I", str(ROOT / "gpu/vk"), str(src), "-o", str(exe)], check=True)

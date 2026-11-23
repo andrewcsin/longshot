@@ -402,7 +402,10 @@ namespace {
 /// install loads before the title again (longshot_load_start.txt; a preparation removes it). Over kStrikeMs for the first
 /// time only leaves a strike for the next session to find. Loads at create are for PCs where a first use hardly ever meets one
 std::atomic<int64_t> wait_worst_ns{0}, wait_long_ns{0};
-std::atomic<bool> wait_marked{false}, wait_struck{false};
+std::atomic<bool> wait_struck{false};
+// (the two writers share a file: a waits verdict must win even if they arrive together)
+std::mutex marker_mu;
+bool wait_marked = false, lacked_marked = false;
 void load_wait_note(int64_t ns) {
     if (!precompile_wanted()) return;
     int64_t worst = wait_worst_ns.load(std::memory_order_relaxed);
@@ -420,7 +423,9 @@ void load_wait_note(int64_t ns) {
              wrote ? "" : "; the strike did not write");
         return;
     }
-    if (wait_marked.exchange(true)) return;
+    std::lock_guard lk(marker_mu);
+    if (wait_marked) return;
+    wait_marked = true;
     const bool wrote = load_default::marker_write(load_fallback_path(), worst_ms, long_ms);
     logf("vk: first uses waited for loads for %.0f ms in this session (the longest %.0f ms; waits over %.0f ms counted): over "
          "%.0f ms%s, so the next start loads every listed program before the title again%s", long_ms, worst_ms,
@@ -488,7 +493,10 @@ void programs_frames_note() {
     if (!programs_load_at_create() || !precompile_wanted()) return;
     // (what the loads at create calls asked of the caches and no cache had: load_work counts them)
     const long long lacked = census.load_pipes_cold.load(std::memory_order_relaxed) + census.load_computes_cold.load(std::memory_order_relaxed);
-    if (!load_default::caches_lacked(lacked) || wait_marked.exchange(true)) return;
+    if (!load_default::caches_lacked(lacked)) return;
+    std::lock_guard lk(marker_mu);
+    if (lacked_marked || wait_marked) return;
+    lacked_marked = true;
     const bool wrote = load_default::marker_write_lacked(load_fallback_path(), lacked);
     // (what the marker does next: not followed on this PC's RAM, programs_load_decide)
     const bool followed = load_default::marker_counts(load_default::Marker::kLacked, ram_total_mb());

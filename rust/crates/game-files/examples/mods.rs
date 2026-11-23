@@ -1,0 +1,49 @@
+//! How a build reads a game folder's mods, for tests/test_mods_list.py to compare with the game's own reading:
+//!
+//! ```text
+//! cargo run -p game-files --example mods -- order <game folder> [--user <folder>]   (HOS_MODS, HOS_OPTIONS_FILE read)
+//! cargo run -p game-files --example mods -- parse <file> ...
+//! ```
+//!
+//! `order` prints one JSON object: `{"list": <the list file>, "mods": [[name, on], ...], "log": [lines]}`. `parse`
+//! prints a line of JSON for each file: `{"mods": [[id, on], ...]}`, or `{"error": why}` when it is not a list.
+
+use game_files::patches::{Context, mod_order, parse_list};
+use std::path::{Path, PathBuf};
+use std::process::ExitCode;
+
+fn main() -> ExitCode {
+    let args: Vec<String> = std::env::args().skip(1).collect();
+    match args.first().map(String::as_str) {
+        Some("order") if args.len() >= 2 => {
+            let user = match &args[2..] {
+                [] => None,
+                [flag, u] if flag == "--user" => Some(PathBuf::from(u)),
+                _ => return usage(),
+            };
+            let cx = Context::from_env(Path::new(&args[1]), user.as_deref());
+            let mut log = Vec::new();
+            let (list, mods) = mod_order(&cx, &mut |l| log.push(l));
+            let mods: Vec<(String, bool)> = mods.into_iter().map(|(n, _, on)| (n, on)).collect();
+            let out = serde_json::json!({"list": list.display().to_string(), "mods": mods, "log": log});
+            println!("{out}");
+            ExitCode::SUCCESS
+        }
+        Some("parse") => {
+            for f in &args[1..] {
+                let line = match std::fs::read(f).map_err(|e| e.to_string()).and_then(|raw| parse_list(&raw)) {
+                    Ok(mods) => serde_json::json!({ "mods": mods }),
+                    Err(why) => serde_json::json!({ "error": why }),
+                };
+                println!("{line}");
+            }
+            ExitCode::SUCCESS
+        }
+        _ => usage(),
+    }
+}
+
+fn usage() -> ExitCode {
+    eprintln!("usage: mods order <game folder> [--user <folder>] | mods parse <file> ...");
+    ExitCode::from(2)
+}

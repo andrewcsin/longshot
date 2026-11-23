@@ -210,6 +210,74 @@ impl<'de> Deserialize<'de> for Json {
 }
 
 /// What the game's parser refuses that serde's takes: a NUL in a string, arrays and objects nested past the limit.
+/// Whether `s` is a JSON number, by the grammar alone (RFC 8259: `-?(0|[1-9][0-9]*)(\.[0-9]+)?([eE][+-]?[0-9]+)?`).
+fn json_number(s: &[u8]) -> bool {
+    let digits = |s: &[u8], at: usize| at + s[at..].iter().take_while(|c| c.is_ascii_digit()).count();
+    let mut i = usize::from(s.first() == Some(&b'-'));
+    match s.get(i) {
+        Some(b'0') => i += 1,
+        Some(b'1'..=b'9') => i = digits(s, i),
+        _ => return false,
+    }
+    if s.get(i) == Some(&b'.') {
+        let j = digits(s, i + 1);
+        if j == i + 1 {
+            return false;
+        }
+        i = j;
+    }
+    if matches!(s.get(i), Some(b'e' | b'E')) {
+        i += 1;
+        if matches!(s.get(i), Some(b'+' | b'-')) {
+            i += 1;
+        }
+        let j = digits(s, i);
+        if j == i {
+            return false;
+        }
+        i = j;
+    }
+    i == s.len()
+}
+
+/// `text` with every number outside a string that the grammar takes written `0`: the game takes a number of any size
+/// (host/mods_list.c keeps its digits), serde_json refuses one past f64's range, and a list's numbers say nothing of
+/// its mods. What the grammar refuses is left as it is, for the parse to refuse.
+fn numbers_as_zero(text: &str) -> std::borrow::Cow<'_, str> {
+    let b = text.as_bytes();
+    let number_byte = |c: u8| c.is_ascii_digit() || matches!(c, b'-' | b'+' | b'.' | b'e' | b'E');
+    let (mut out, mut last, mut i, mut in_string) = (String::new(), 0, 0, false);
+    while i < b.len() {
+        let c = b[i];
+        if in_string {
+            match c {
+                b'\\' => i += 1,
+                b'"' => in_string = false,
+                _ => {}
+            }
+            i += 1;
+        } else if c == b'"' {
+            in_string = true;
+            i += 1;
+        } else if c == b'-' || c.is_ascii_digit() {
+            let end = i + b[i..].iter().take_while(|&&c| number_byte(c)).count();
+            if json_number(&b[i..end]) && end - i > 1 {
+                out.push_str(&text[last..i]);
+                out.push('0');
+                last = end;
+            }
+            i = end;
+        } else {
+            i += 1;
+        }
+    }
+    if last == 0 {
+        return std::borrow::Cow::Borrowed(text);
+    }
+    out.push_str(&text[last..]);
+    std::borrow::Cow::Owned(out)
+}
+
 fn strict(v: &Json, depth: usize) -> std::result::Result<(), String> {
     match v {
         Json::Str(s) if s.contains('\0') => Err("a NUL in a string".into()),
@@ -233,7 +301,8 @@ pub fn parse_list(raw: &[u8]) -> std::result::Result<Vec<(String, bool)>, String
     }
     let text = std::str::from_utf8(raw).map_err(|_| "it is not UTF-8".to_string())?;
     let text = text.strip_prefix('\u{feff}').unwrap_or(text);
-    let mut de = serde_json::Deserializer::from_str(text);
+    let text = numbers_as_zero(text);
+    let mut de = serde_json::Deserializer::from_str(&text);
     // (serde_json stops past 128 levels itself; the game's limit is checked below)
     let top = Json::deserialize(&mut de).map_err(|e| e.to_string())?;
     de.end().map_err(|e| e.to_string())?;
@@ -723,6 +792,22 @@ pub struct PatchFile {
     pub writes: Vec<(u64, u8)>,
 }
 
+/// The game folder's mods as the build reads them, by the game's rule: the list file it reads ([`list_file`]), and
+/// (name, path, on) in that list's order ([`ordered`]: the game folder's list while the user folder has none, the old
+/// list while there is no mods.json). Every line said goes to `log`.
+pub fn mod_order(cx: &Context, log: &mut dyn FnMut(String)) -> (PathBuf, Vec<(String, PathBuf, bool)>) {
+    let listed = list_file(cx, log);
+    let (mut old, mut beside) = (Some(cx.game.join(OLD_LIST_NAME)), Some(cx.game.join(LIST_NAME)));
+    if cx.options_file.is_some() {
+        // (a settings file of the run's own: the game folder's lists are the player's, not read)
+        (old, beside) = (None, None);
+    } else if beside.as_ref().map(|b| std::path::absolute(b).ok()) == Some(std::path::absolute(&listed).ok()) {
+        beside = None;
+    }
+    let mods = ordered(find_mods(&cx.mods_root()), &listed, old.as_deref(), beside.as_deref(), log);
+    (listed, mods)
+}
+
 /// The patch files of the mods, each classified, in the list's order. `tables`: the hook sites' tables, for the clash
 /// check. Every line said goes to `log`.
 pub fn collect(
@@ -732,15 +817,7 @@ pub fn collect(
     log: &mut dyn FnMut(String),
 ) -> Result<Vec<PatchFile>> {
     let mut said = Vec::new();
-    let listed = list_file(cx, &mut |l| said.push(l));
-    let (mut old, mut beside) = (Some(cx.game.join(OLD_LIST_NAME)), Some(cx.game.join(LIST_NAME)));
-    if cx.options_file.is_some() {
-        // (a settings file of the run's own: the game folder's lists are the player's, not read)
-        (old, beside) = (None, None);
-    } else if beside.as_ref().map(|b| std::path::absolute(b).ok()) == Some(std::path::absolute(&listed).ok()) {
-        beside = None;
-    }
-    let mods = ordered(find_mods(&cx.mods_root()), &listed, old.as_deref(), beside.as_deref(), &mut |l| said.push(l));
+    let (_, mods) = mod_order(cx, &mut |l| said.push(l));
     let files: Vec<(String, PathBuf, bool, String)> = mods
         .into_iter()
         .flat_map(|(n, p, on)| patch_files(&p).into_iter().map(move |f| (n.clone(), p.clone(), on, f)))
@@ -1048,6 +1125,14 @@ mod tests {
         }
         let deep = format!("{{\"x\":{}{}}}", "[".repeat(70), "]".repeat(70));
         assert!(parse_list(deep.as_bytes()).is_err());
+        // (a number of any size is a number, as in the game; the grammar's refusals stay refused, in a string or not)
+        let big =
+            format!(r#"{{"n":[{}, 1e999, -0.5E+3],"mods":[{{"id":"local/a","enabled":false}}]}}"#, "9".repeat(5000));
+        assert_eq!(parse_list(big.as_bytes()).unwrap(), [("local/a".to_string(), false)]);
+        for bad in ["01", "1.", ".5", "+1", "1e", "-", "1-2", "0x10"] {
+            assert!(parse_list(format!(r#"{{"n":{bad}}}"#).as_bytes()).is_err(), "{bad}");
+        }
+        assert_eq!(parse_list(br#"{"mods":[{"id":"local/12345"}],"s":"9\"99 1e999"}"#).unwrap()[0].0, "local/12345");
         assert_eq!(old_list("on a\r\noff b\nnope"), [("local/a".to_string(), true), ("local/b".to_string(), false)]);
     }
 

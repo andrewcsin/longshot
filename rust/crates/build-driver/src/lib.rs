@@ -22,6 +22,7 @@ pub mod layout;
 pub mod log;
 pub mod options;
 pub mod read;
+pub mod redact;
 pub mod shaders;
 pub mod stages;
 pub mod times;

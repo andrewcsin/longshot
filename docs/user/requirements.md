@@ -17,7 +17,7 @@ performance depends on the resolution and settings you choose.
 | **Mesh shaders** | Not required: without them, Longshot draws through a slower compute fallback. | **Strongly recommended:** NVIDIA RTX 20 series and newer, or AMD RX 6000 series and newer. |
 | **Video memory (VRAM)** | **4 GB**, with the in-game Minimum (4GB) quality preset. | **12 GB or more.** |
 | **System memory (RAM)** | **16 GB.** See the memory note below. | **32 GB or more.** |
-| **Storage** | **About 5 GB free** for the build (the builder keeps about 2 GB of it for quick updates), besides your game copy. A hard drive works, but builds are much slower. | **An SSD with about 5 GB free.** |
+| **Storage** | **About 5 GB free** for the build (the builder keeps about 2 GB of it for quick updates; [how it adds up](../dev/reference/build.md#disk-space)), besides your game copy. A hard drive works, but builds are much slower. | **An SSD with about 5 GB free.** |
 
 **Memory:** recent runs used roughly 13 to 19 GiB for the game alone, depending on the build, the driver and the scene,
 so even a 16 GB PC can need swap. Leave room for the desktop and other programs. Swap can prevent an out-of-memory exit,

@@ -231,18 +231,24 @@ old hot list (`dev.py ab`'s hyrule-field, hyrule-field-adult, market, kakariko, 
 
 ## Build times
 
-Measured on a Ryzen 9 7900X (12 cores, 30 GB), NVMe SSD, Linux, `--jobs 6`, from `build_times.json` in the work
-folder: a **first build** of the game's 1,011 units took 7 minutes (421 s, the compile 419 s of it; its lift came from
-the store, and a cold lift adds about 15 s at 6 jobs), and an **update with nothing changed** 2.2 s (read 0.8 s, lift
-0.1, compile 0.3, finish 0.9). A rebuild that compiled two changed units and linked took 10.3 s. The shader preparation comes after and is not in
-these times: about 5 minutes on an RTX 3090 with `most`. These were measured before the giant-function split and the
-compile caps (above), which cut the compile's CPU time by 16 %. At 23 jobs (the default here: all 24 threads but one),
-with the split, the caps and no unit texts kept, a first build with a cold lift took 180 s (lift 5 s, compile 164 s,
-finish 9 s), and its work folder holds 1.7 GB; an update with nothing changed 10 s, nearly all of it the finish's
-assets. With a guest profile and its never-run functions at `-O0` (`RX_COLD_OPT`), 124 s against 183 s with them at
-`-O1` (the compilers' time summed 1,858 s against 3,233 s; the executable 774 MB against 590 MB).
+Measured on a Ryzen 9 7900X (12 cores, 24 threads, 30 GB), NVMe SSD, Linux, at the default jobs (23: every thread but
+one), from `build_times.json` in the work folder, with the giant-function split and the compile caps (above) and no unit
+texts kept. A **first build** with a cold lift took 180 s (lift 5 s, compile 164 s, finish 9 s). It compiles about
+1,000 units: the lifted game's 495 (the lift's units, [the builder](builder.md#the-units-texts)) and the host's, the
+renderer's and the third-party code's, which a release's prebuilt objects mostly spare. Its work folder then holds
+1.7 GB. An **update with nothing changed** took 10 s, nearly all of it the finish's assets. With a guest profile and its
+never-run functions at `-O0` (`RX_COLD_OPT`), a first build took 124 s against 183 s with them at `-O1` (the compilers'
+time summed 1,858 s against 3,233 s; the executable 774 MB against 590 MB). The shader preparation comes after and is
+not in these times: about 5 minutes on an RTX 3090 with `most`.
 
-These numbers are quoted in the player docs (`docs/user/`): change them together. How to measure them again:
+### Disk space
+
+A first build needs **about 5 GB free**: the work folder ends at 1.7 GB, the game folder about 1 GB, a release's
+longshot-build unpacks what it carries into its cache (about 0.6 GB: the sources and the build tools), and the builder
+warns (`low_disk_space`) below 3 GB free for a first build ([where things are](#where-things-are)). This is the one
+place the number is worked out: the player docs ([requirements](../../user/requirements.md)) link here.
+
+The player docs (`docs/user/`) quote the disk space ([above](#disk-space)) and link here: change them together. How to measure them again:
 [developing](../developing.md#measure-the-build-time).
 
 ## When a build stops

@@ -41,6 +41,11 @@ The checks, in `.circleci/shared.yml`:
 | `windows-longshot-build` | `longshot-build-<v>-windows-x64.exe` with its pack, cross-compiled on Linux and started under Wine |
 | `windows-vulkan` | the Windows Vulkan back end, cross-compiled with llvm-mingw |
 | `vulkan-dlss` | `longshot_vk.dll` compiled and linked with DLSS and FSR 4 (by hand for now) |
+
+What CircleCI does not do yet: make and publish tools.lock's archives (Forgejo's `tools-make` and `tools-publish`,
+which need `PACKAGES_TOKEN_SEALED` and the deploy runner's `seal.key`). Its release only checks that every line's
+archive is published (`release-version`); until those jobs are ported, a tools bump is released by Forgejo's
+`release.yml` first.
 | `website` | the website's build and checks |
 
 `mapping.conf` turns on areas by path (`tests`, `gpu`, `linux`, `windows`, `website`, or `full` for everything);
@@ -62,11 +67,12 @@ After 14 days with no push the label is removed.
 
 | Workflow | When | What it does |
 |---|---|---|
-| `ci.yml` | Pull request, push to `main` | The pull request's title, actionlint, the website's checks (`scripts/website_check.sh`) and `tests/run_all.py` in two parts |
+| `ci.yml` | Pull request, push to `main` | The pull request's title; `rust`: rustfmt, clippy and `cargo test`; `e2e`: the synthetic game end to end; `host-windows`: the host's C for Windows with llvm-mingw; actionlint; the website's checks (`scripts/website_check.sh`). `tests/run_all.py` and the SPIR-V fixtures run on CircleCI only |
 | `pr-description.yml` | Pull request | The description against the template (`scripts/check_pr_description.py`) |
 | `third-party.yml` | Pull request, push, nightly | `scripts/check_third_party.py`, and the upstream comparison at night |
 | `guide-screenshots.yml` | Pull request, push | The guide screenshots' source review |
-| `release.yml` | Push to `main`, tag `v*` | The nightly or the stable release: calls `build-linux.yml` and `build-windows.yml`, signs and publishes ([releases](releases.md)) |
+| `release.yml` | Push to `main`, tag `v*` | The nightly or the stable release: makes and publishes tools.lock's archives a line lacks (`tools-make`, `tools-publish`), calls `build-linux.yml` and `build-windows.yml`, signs and publishes ([releases](releases.md)) |
+| `build-linux.yml`, `build-windows.yml` | Called by `release.yml` | `longshot-build-<v>-<p>` per platform, its deltas and manifest (`scripts/longshot_build.py`: `sources`, `build`, `dry-run`, `release`) |
 | `website.yml` | Push to `main` that changes the site's sources, hourly, pull request | Deploys longshot.magicbean.dev; a pull request gets a preview |
 | `vulkan-dlss.yml` | By hand | The Windows Vulkan back end built with NVIDIA's DLSS SDK and AMD FSR 4 |
 | `vulkan-fixtures.yml` | By hand | The authored Vulkan fixtures on Mesa's software driver |
@@ -117,6 +123,7 @@ rests on main and the `v*` tags being protected: whoever may push to main or pus
 | Secret (organization) | Sealed | Used by |
 |---|---|---|
 | `RELEASE_SIGNING_KEY_SEALED` | the release key's private PEM, `release.pem` | `release.yml` publish ([signing](releases.md#signing)) |
+| `PACKAGES_TOKEN_SEALED` | a Forgejo token with `write:package` alone | `release.yml` tools-publish: the build tools' archives uploaded as BeanTools ([releases](releases.md#one-time-setup)) |
 | `CLOUDFLARE_API_TOKEN_SEALED` | the Cloudflare token | `website.yml`, deploy and preview |
 | `PREVIEW_COMMENT_TOKEN_SEALED` | optional, a Forgejo token with `write:issue` | `website.yml`, the preview's comment on a fork's PR |
 

@@ -89,8 +89,8 @@ tells two builds of one version apart.
 | The version | checks `tools.lock` has every tool the packs carry and lists the lines whose copy Longshot's store lacks, then names the version: a tag is checked; a push gets the nightly name, after waiting for more merges and only when it brings something for the notes; a tag of a commit released already names that release | `tools.py check`, `tools.py missing`, `release.py check-tag`, `released-as`, `nightly-age`, `nightly-news`, `nightly-name` |
 | The missing build tools | only when a line's copy is missing: makes those tools again from their pins in Ubuntu 22.04 and checks each is the archive its line names | `scripts/linux/deps.sh tools` (`ONLY=`), `scripts/windows/deps.sh`, `tools.py publish --check-only` |
 | The missing build tools, uploaded | on the deploy runner: uploads them as BeanTools with the sealed `PACKAGES_TOKEN_SEALED`, then checks every line's copy is there. The `longshot-build` jobs wait for both | `tools.py publish`, `tools.py check --require` |
-| longshot-build (Linux) | installs `tools.lock`'s linux-x64 tools, builds the third-party objects and RenHDrum, packs the sources, objects and tools (`longshot_build.py sources`), builds the static (musl) program with the pack inside, starts a player's build from it, makes the deltas from the channel's last 5 releases and the manifest, and compiles the Vulkan back end to check it (with and without AMD FSR 4) | `build-linux.yml`: `scripts/tools.py install`, `scripts/longshot_build.py sources`, `build`, `fetch-bases`, `deltas` |
-| longshot-build (Windows) | the same for windows-x64, cross-built on Linux with llvm-mingw's Linux build, checked under Wine | `build-windows.yml`: `scripts/longshot_build.py llvm-mingw`, `sources`, `build`, `deltas` |
+| longshot-build (Linux) | installs `tools.lock`'s linux-x64 tools, builds the third-party objects and RenHDrum, packs the sources, objects and tools (`longshot_build.py sources`), builds the static (musl) program with the pack inside, starts a player's build's dry run from it, makes the stamps, the deltas from the channel's last 5 releases and the manifest, and compiles the Vulkan back end to check it (with and without AMD FSR 4) | `build-linux.yml`: `scripts/tools.py install`, `scripts/longshot_build.py sources`, `build`, `dry-run`, `release` (which runs `fetch-bases`, then `deltas`) |
+| longshot-build (Windows) | the same for windows-x64, cross-built on Linux with llvm-mingw's Linux build, checked under Wine | `build-windows.yml`: `scripts/longshot_build.py llvm-mingw`, `sources`, `build`, `dry-run`, `release` |
 | Sign and publish | writes and signs `SHA256SUMS`, checks the signature with the key the launcher trusts, writes the notes, uploads everything to a draft and publishes it; a nightly also deletes the nightlies past the newest 20 that are 5 days old or more | `release.py sums`, `sign`, `verify`, `notes`, `publish`, `prune` |
 
 - **Drafts make a release appear at once.** Until the last step no launcher sees it; a failed run leaves a draft, which
@@ -256,6 +256,14 @@ Each archive is made from pinned sources and releases, and comes out the same ev
 `tools.py pack`: sorted, every time and owner fixed, zstd 1.5.7 at `-19 --long=27`. `deps.sh` builds that zstd and the
 nasm FFmpeg and dav1d are assembled with (2.16.03) from their pins, so a PC's own changes nothing.
 The sysroot is the build system's files of the day: it is never made the same twice, so a new one is uploaded by hand.
+
+**The compiler is LLVM's own release, trimmed.** Linux's `llvm` is 96.3 MB compressed and 407 MB unpacked: its
+`clang-23` is LLVM's static build, which carries every LLVM target. A clang and lld of our own, built from the pinned
+LLVM source with only the targets the build needs (X86, plus AArch64 for the synthetic-game test) as LLVM's single
+multi-call driver, would be about half that: an estimated 40-50 MB compressed and 170-190 MB unpacked. It is planned
+as a script, a `custom-llvm` mode of `scripts/linux/deps.sh` and `scripts/windows/deps.sh` that builds it the same
+every time, uploaded by the release's `tools-make` and `tools-publish` like the other tools, `tools.lock` then naming
+it. Its cost: an LLVM build of 1.5 to 3 hours in CI on each LLVM bump. Not done yet.
 
 The release puts every tool in its `longshot-build` (`tools.py install <bundle> --system <s>` unpacks each at its dest,
 `tools/<name>`; `scripts/longshot_build.py sources --tools <bundle>/tools` packs them in), each a member of the pack of

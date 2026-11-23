@@ -54,7 +54,7 @@ keeps it up to date. Download the launcher, not the builder: the files on
 
 **You need** your own copy of the game (program `0400486024DEC000`, update v131072, build `e0f3ccfa`), 64-bit Windows
 10/11 or Linux, a Vulkan 1.3 graphics card with 4 GB of video memory (mesh shaders and 12 GB recommended), 16 GB of RAM
-and about 10 GB free for the build. The game reads its files from your copy of the game where it is, so keep it there.
+and about 5 GB free for the build ([requirements](docs/user/requirements.md)). The game reads its files from your copy of the game where it is, so keep it there.
 The [system requirements](docs/user/requirements.md) have the details.
 
 The player guide, also at [longshot.magicbean.dev](https://longshot.magicbean.dev/):

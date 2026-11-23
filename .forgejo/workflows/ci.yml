@@ -54,6 +54,7 @@ jobs:
           print("ok: %s" % title)
           PY
 
+  # (rust/'s checks: longshot-build, its lifter and their crates, as `mise run rust` runs them)
   rust:
     name: rust/ (rustfmt, clippy, cargo test)
     runs-on: ubuntu-24.04

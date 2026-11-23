@@ -168,7 +168,7 @@ without the texts and 173 s with them written (one build each, within the runs' 
 compile's workers instead of before it). `LONGSHOT_KEEP_IR=1`, `longshot-lift lift` and an instrumented lift write
 the texts as before.
 
-On the game, a whole lift is 76 s on one core (about 5.7 GB of IR in 495 units; 6 s with every unit kept), and lifting
+On the game, a whole lift is 76 s on one core (about 5.7 GB of IR in 495 units, the lifted game's: a first build compiles about 1,000 with the host's, the renderer's and the third-party ones, [the build](build.md#build-times); 6 s with every unit kept), and lifting
 it twice gives the same bytes. One instruction of one function changed (as an ExeFS patch does): one unit lifted and
 written again, 11 MB. One site's table entry changed: the one unit of its function. A lowering detail changed in the IR
 writer: every unit lifted, only the units whose text changed written.
@@ -377,5 +377,7 @@ made from the game: no instruction words of it, no addresses beyond what a
 
 ## Still to come
 
+- The build tools' compiler built from the pinned LLVM source with only the targets the build needs, about half the
+  size of LLVM's release trimmed ([releases](releases.md#toolslock)).
 - Guest registers passed between functions in machine registers.
 - A guest profile recorded over the scenes the hot list covered, committed as `assets/profiles/guest.profile`.

@@ -907,6 +907,84 @@ static void check_table_loads(Stage stage, int mode, const char* name) {
     std::printf("PASS: %s\n", name);
 }
 
+// (#1285, as Lichii #1203) RADV before Mesa 26.2.5 (!45092) emitted an invalid SET_SH_REG packet (reg_count == 0) when a native
+// mesh shader did not read gl_NumWorkGroups. Native Stage::Mesh must declare BuiltIn NumWorkgroups in OpEntryPoint, load it and
+// feed it into OpSetMeshOutputsEXT's primitive count; the compute mesh fallback must not emit it. CI validates every module written
+static void check_mesh_num_workgroups(bool fallback, const char* name) {
+    ObjectPool<IR::Inst> inst_pool;
+    IR::Block block{inst_pool};
+    IR::Program program;
+    program.stage = Stage::Mesh;
+    program.workgroup_size = {32, 1, 1};
+    program.output_vertices = 3;
+    program.mesh.max_vertices = 3;
+    program.mesh.max_primitives = 1;
+    program.mesh.payload_words = 1;
+    program.blocks.push_back(&block);
+    program.post_order_blocks.push_back(&block);
+    IR::AbstractSyntaxNode node{};
+    node.type = IR::AbstractSyntaxNode::Type::Block;
+    node.data.block = &block;
+    program.syntax_list.push_back(node);
+    program.syntax_list.push_back({.type = IR::AbstractSyntaxNode::Type::Return});
+    IR::IREmitter ir{block};
+    ir.Prologue();
+    ir.Epilogue();
+    TestEnvironment env{Stage::Mesh};
+    Optimization::CollectShaderInfoPass(env, program);
+    Profile profile{};
+    profile.supported_spirv = 0x00010600;
+    profile.support_int64 = true;
+    profile.unified_descriptor_binding = true;
+    profile.support_descriptor_aliasing = true;
+    profile.min_ssbo_alignment = 16;
+    RuntimeInfo runtime_info{};
+    runtime_info.mesh_fallback = fallback;
+    Backend::Bindings bindings{};
+    const auto module = inspect(save_module(name, EmitSPIRV(profile, runtime_info, program, bindings)));
+
+    u32 num_wg_var = 0;
+    bool in_entry_point = false;
+    u32 load_id = 0, extract_id = 0, cmp_id = 0, select_id = 0;
+    u32 mesh_outputs_prim_count = 0;
+    for (const auto& inst : module.instructions) {
+        if (inst.op == spv::Op::OpDecorate && inst.words.size() >= 3 &&
+            inst.words[1] == spv::DecorationBuiltIn && inst.words[2] == spv::BuiltInNumWorkgroups)
+            num_wg_var = inst.words[0];
+    }
+    if (fallback) {
+        if (num_wg_var != 0) fail("compute mesh fallback must not declare BuiltIn NumWorkgroups");
+        std::printf("PASS: %s\n", name);
+        return;
+    }
+    if (num_wg_var == 0) fail("native Stage::Mesh did not declare BuiltIn NumWorkgroups");
+    for (const auto& inst : module.instructions) {
+        if (inst.op == spv::Op::OpEntryPoint) {
+            for (size_t i = 2; i < inst.words.size(); i++)
+                if (inst.words[i] == num_wg_var) in_entry_point = true;
+        }
+        if (inst.op == spv::Op::OpLoad && inst.words.size() >= 3 && inst.words[2] == num_wg_var)
+            load_id = inst.words[1];
+        if (inst.op == spv::Op::OpCompositeExtract && inst.words.size() >= 4 &&
+            load_id && inst.words[2] == load_id && inst.words[3] == 0)
+            extract_id = inst.words[1];
+        if (inst.op == spv::Op::OpINotEqual && inst.words.size() >= 4 &&
+            extract_id && (inst.words[2] == extract_id || inst.words[3] == extract_id))
+            cmp_id = inst.words[1];
+        if (inst.op == spv::Op::OpSelect && inst.words.size() >= 5 &&
+            cmp_id && inst.words[2] == cmp_id)
+            select_id = inst.words[1];
+        if (inst.op == spv::Op::OpSetMeshOutputsEXT && inst.words.size() >= 2)
+            mesh_outputs_prim_count = inst.words[1];
+    }
+    if (!in_entry_point) fail("BuiltIn NumWorkgroups is missing from OpEntryPoint interfaces");
+    if (!load_id || !extract_id || !cmp_id || !select_id)
+        fail("BuiltIn NumWorkgroups is not loaded and tested in MeshEpilogue");
+    if (mesh_outputs_prim_count != select_id)
+        fail("OpSetMeshOutputsEXT primitive count does not depend on NumWorkgroups");
+    std::printf("PASS: %s\n", name);
+}
+
 int main(int argc, char** argv) {
     if (argc == 3 && std::string(argv[1]) == "--cas-loops") {
         output_dir = argv[2];
@@ -953,4 +1031,6 @@ int main(int argc, char** argv) {
                                        std::pair{Stage::Compute, "compute"}})
         for (int mode = 0; mode <= 2; mode++)
             check_table_loads(stage, mode, (std::string("table-loads-") + label + "-" + std::to_string(mode)).c_str());
+    check_mesh_num_workgroups(false, "mesh-num-workgroups-native");
+    check_mesh_num_workgroups(true, "mesh-num-workgroups-fallback");
 }

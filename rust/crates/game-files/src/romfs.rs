@@ -79,9 +79,13 @@ pub struct StandIn {
 pub const MOST_STAND_INS: usize = 100;
 
 /// A title's romfs as entries: each file's extent in the .nup, and how it is stored. A file kept as an unmarked frame
-/// (older dumpers) is decoded once here to find its frame's end. `progress(done, total)`.
+/// (older dumpers) is decoded once here to find its frame's end. Every name is a safe path (the assets write files by
+/// them, the game opens them): a package with any other is refused. `progress(done, total)`.
 pub fn entries(nup: &Nup, t: &Title, progress: &mut dyn FnMut(usize, usize)) -> Result<Vec<Entry>> {
     let mut files = nup.part(t, Part::Romfs);
+    for (name, _) in &files {
+        crate::nup::package_parts(name)?;
+    }
     // (probed in the .nup's order: each file's first bytes, read one after the other, not all over the disk)
     files.sort_by_key(|(_, i)| nup.files[*i].offset);
     let mut out = Vec::with_capacity(files.len());
@@ -324,6 +328,9 @@ impl Index {
             let (no, nl) = (le32(e, 24) as usize, u16::from_le_bytes([e[28], e[29]]) as usize);
             let name =
                 raw.get(names_at + no..names_at + no + nl).and_then(|n| std::str::from_utf8(n).ok()).ok_or_else(bad)?;
+            if crate::nup::package_parts(name).is_err() {
+                return Err(bad());
+            }
             entries.push(Entry {
                 name: name.into(),
                 offset: le64(e, 0),
@@ -437,6 +444,23 @@ mod tests {
             rank_stand_ins("Wall_Alb.bntx.zs", 10, &listing, &|n| n == "Wallx_Alb.bntx.zs"),
             ["Wall2_Alb.bntx.zs"]
         );
+    }
+
+    #[test]
+    fn a_romfs_name_that_is_no_safe_path_refuses_the_package() {
+        let d = scratch("romfs-unsafe");
+        let p = d.join("game.nup");
+        for bad in ["../outside.zs", "Pack/con.txt", "a:b"] {
+            let mut s = sample();
+            s.titles[1].3.push((bad.to_string(), b"x".to_vec(), 0));
+            std::fs::write(&p, s.build()).unwrap();
+            let Ok(nup) = Nup::open(&p) else { continue }; // (refused at open is as good)
+            let t = nup.pick_title(None).unwrap().clone();
+            let e = entries(&nup, &t, &mut |_, _| {});
+            assert!(matches!(e, Err(Error::Player { code: "nup_unsafe_path", .. })), "{bad}: {e:?}");
+            assert!(index(&nup, &t, &d, &mut |_| {}).is_err());
+        }
+        std::fs::remove_dir_all(&d).unwrap();
     }
 
     #[test]

@@ -10,7 +10,7 @@ under a 60 fps one, the test is 1/dt times the frame's step (the time object's, 
 it would be at 60 fps.
 
 An authored update for each module (the game's test and its branch, as the lift writes them, and stand-ins for the two paths)
-is built with the allow site's hook around its branch as nx2/fastfp.py's emit makes it and, side by side, with the text
+is built with the allow site's hook around its branch as the lifted code runs it and, side by side, with the text
 patch's branch it replaced (OLD, as main had it), each compiled with hos_oot_floor_carry_slow cut from host/oot_high_fps.c
 (guest memory, the time objects and the switches as stand-ins):
 - at 101, 120, 144, 240 and 1000 fps the floor's full velocity carries the character (a tenth before the fix);
@@ -34,7 +34,7 @@ RUN_ALL_ARGS = ["--cc", "gcc"]
 ROOT = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(ROOT / "tests"))   # (python -I leaves the check's own folder off the path)
 from srccut import block  # noqa: E402
-from sitecheck import site, callback, gone, hooks, slot  # noqa: E402
+from sitecheck import site, callback, hooks, slot  # noqa: E402
 
 # (the three modules and their sites: the game's test of the physics time object's 1/dt (+40) against 100, then its branch to
 # the tenth)
@@ -62,7 +62,7 @@ UPDATES = "".join(module(name, label) for name, label in MODULES)
 
 
 def allowed(x, label):
-    """the branch with the allow site around it, as nx2/fastfp.py's emit makes it: the branch's own if, its test and block
+    """the branch with the allow site around it, as the lifted code runs it: the branch's own if, its test and block
     kept inside the site's"""
     cond, then = (BRANCH % label)[3:].rstrip("\n").split(" { ", 1)
     return hooks.line(x).replace(hooks.COND, cond).replace(hooks.THEN, "{ " + then) + "\n"
@@ -173,7 +173,6 @@ def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--cc", default="gcc")
     args = parser.parse_args()
-    gone("80159dc0", "8015d490", "838baa40", "hos_oot_floor_carry_slow")
     text = (ROOT / "host" / "oot_high_fps.c").read_text(encoding="utf-8")
     host = block(text, "int hos_oot_floor_carry_slow(uint32_t inv_dt_bits, uint64_t slot) {")
     old = UPDATES

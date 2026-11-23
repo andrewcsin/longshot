@@ -1,7 +1,7 @@
 """The eight-note Scarecrow melody keeps its recorded rhythm across frame-rate caps.
 
 Exercise the real whole-frame hook sites (frame.wholeScarecrowPlay, frame.wholeScarecrowRecord and
-frame.wholeScarecrowLast, replace sites on the cuts, as nx2/hooks.py emits them with host/oot_sites.c's
+frame.wholeScarecrowLast, replace sites on the cuts, as the lifted code runs them (tests/sitetable.py) with host/oot_sites.c's
 callbacks) on small authored C functions with the two conversion shapes, then compile them with the
 real fraction helper; and the same with the text patch's lines they replaced, side by side. Record note
 holds/gaps at 60, 120 and 240 updates per second and play every recording at each

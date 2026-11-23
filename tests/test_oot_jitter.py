@@ -2,7 +2,7 @@
 jitter.viewRowY (host/game/sites.toml) are after the loads of a view's projection where the game fills the
 views' uniform buffers, and their callbacks (host/oot_sites.c) add the jitter to the loaded registers only (the third
 lane: P[0][2], P[1][2]), never to the game's memory, where the shadow cascades' fit and culling would see it too (#841:
-shadows flickered). The callbacks and the hooks as nx2/hooks.py emits them are built with gcc against a stand-in context and
+shadows flickered). The callbacks and the hooks as the lifted code runs them (tests/sitetable.py) are built with gcc against a stand-in context and
 run. No game or GPU needed.
 
 python -I -B tests/test_oot_jitter.py [--cc gcc]
@@ -43,7 +43,6 @@ class SiteTests(unittest.TestCase):
         text = (ROOT / "host" / "oot_sites.c").read_text(encoding="utf-8")
         self.assertIn("hos_dlss_jitter_clip(c->x[28] + 0x1a8, j)", text)
         self.assertNotIn("recomp_store", callback("static void jitter_rows("))   # (the game's memory is left alone)
-        self.assertFalse((ROOT / "nx2" / "oot_jitter.py").exists(), "nx2/oot_jitter.py, the old install, is back")
 
     def test_registers_get_the_jitter_in_their_third_lane(self):
         """Each snippet, built and run: the named registers' lane 2 (bytes 8..11) moves by the jitter's x or y, the rest of

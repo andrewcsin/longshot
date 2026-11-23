@@ -7,7 +7,7 @@ f_802cfca0 advances the clock of each animation entry (time +4, start +16, end +
 f_80944aa0 writes the time into the list the skeletons read, wrapped into the range kept beside it (+4, +8).
 
 This compiles the production hook sites (anim.loop*: replace sites on the two multiplies and the store, whose callbacks do the
-instruction's work with the host's step or time, as nx2/hooks.py emits them with host/oot_sites.c's callbacks) in authored
+instruction's work with the host's step or time, as the lifted code runs them (tests/sitetable.py) with host/oot_sites.c's callbacks) in authored
 updates cut the way the lifted ones are, with host/loop_step.h's functions the callbacks reach; and, side by side, the text
 patch's lines they replaced (OLD_*, as main had them). The same checks run on the updates without the hooks (and with them
 off): they must fail there, or the test checks nothing. And each of the three places is run alone, hooked and as the patch
@@ -26,7 +26,7 @@ RUN_ALL_ARGS = ["--cc", "gcc"]
 
 ROOT = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(Path(__file__).resolve().parent))   # (python -I leaves this folder off the path)
-from sitecheck import site, callback, gone, hooks, slot  # noqa: E402
+from sitecheck import site, callback, hooks, slot  # noqa: E402
 
 HEADER = ROOT / "host" / "loop_step.h"
 
@@ -336,7 +336,6 @@ def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--cc", default="gcc")
     args = parser.parse_args()
-    gone("802cfca0", "80944aa0", "hos_loop_")
     with tempfile.TemporaryDirectory(prefix="loop-step-") as directory:
         directory = Path(directory)
         for what, (clock, pose) in (("the hooks", hooked_updates()), ("the text patch", old_updates())):

@@ -3,7 +3,7 @@
 The hook site render.sceneFormat (host/game/sites.toml, a replace site on f_80672260's mov w9, #0x1a; host/oot_sites.c)
 makes the R11G11B10F choice (26) RGBA16F (44) while hos_scene_rgba16f is set, which host/nn_vi.c sets from the tone mapper row
 (HOS_OPT_HDR_TONEMAP: Native HDR with PsychoV35) at each present. Only the supported build has a table. The pick is built with
-the hook as nx2/hooks.py emits it and, side by side, with the text patch it replaced (as main had it): the same formats for
+the hook as the lifted code runs it (tests/sitetable.py) and, side by side, with the text patch it replaced (as main had it): the same formats for
 every flag and setting. The lifted text here is made up in the lift's shape, not the game's.
 
 python -I -B tests/test_scene_format.py [--cc gcc]
@@ -19,7 +19,7 @@ RUN_ALL_ARGS = ["--cc", "gcc"]
 ROOT = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(Path(__file__).resolve().parent))   # (tests/srccut.py: python -I leaves this folder off the path)
 from srccut import block   # noqa: E402
-from sitecheck import site, callback, gone, hooks   # noqa: E402
+from sitecheck import site, callback, hooks   # noqa: E402
 
 MOV = "    c->x[9] = 0x1aULL;\n    c->x[9] &= 0xFFFFFFFFULL;\n"   # (mov w9, #0x1a as the lift writes it)
 PICK = '''    { uint64_t _r = c->x[9] & 0x8ULL; _r &= 0xFFFFFFFFULL; c->x[9] = _r; }
@@ -41,7 +41,6 @@ def check(cond, what):
 def site_checks():
     x = site("render.sceneFormat", "f_80672260", "replace", 0xec)
     check("w9:u32:format" in x.args, "the site does not name w9")
-    gone("80672260", "hos_scene_rgba16f")
     return x
 
 

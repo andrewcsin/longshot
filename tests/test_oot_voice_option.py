@@ -5,8 +5,8 @@ only when GameDataMgr lists OptionData.VoiceLanguage among the flags written sin
 read after that first update and replaces the option's value without listing it, so a choice saved in an earlier session
 showed on the game's Options screen and was never applied: Japanese chosen, English voices.
 
-The update's check, in text shaped as the lift writes it, with the site's hook in place of its call as nx2/hooks.py and the
-emit make it (a replace site on the call: x30 set, then host/oot_sites.c's callback, which calls the game's function through
+The update's check, in text shaped as the lift writes it, with the site's hook in place of its call as the lifted code
+runs it (a replace site on the call: x30 set, then host/oot_sites.c's callback, which calls the game's function through
 a64_lookup), and side by side with the text patch's call it replaced (OLD, as main had it), is compiled with host/oot_voice.c and host/game/flags.c as they are, over a guest memory of its own with a made-up GameDataMgr (the enum table and its
 entries) and stand-ins for the game's "was it written" and for the branch that reads the option and applies it. Then:
 
@@ -34,7 +34,7 @@ ROOT = Path(__file__).resolve().parents[1]
 # (env_on, the switches' rule, before the code cut out of the sources: gpu/vk/compat/longshot_env.h)
 ENV_ON_H = str(ROOT / "gpu" / "vk" / "compat" / "longshot_env.h")
 sys.path.insert(0, str(Path(__file__).resolve().parent))   # (python -I leaves this folder off the path)
-from sitecheck import site, callback, gone, hooks, slot  # noqa: E402
+from sitecheck import site, callback, hooks, slot  # noqa: E402
 
 CALL = "c->x[30] = 0x80a9ca9cULL; f_80a9d1c0(c);"   # (the bl as the lift writes it; OLD the text patch's on main)
 OLD = "c->x[30] = 0x80a9ca9cULL; hos_oot_voice_option(c, f_80a9d1c0);   /* (nx2/oot_patches.py: host/oot_voice.c) */"
@@ -236,7 +236,6 @@ def main():
     p.add_argument("--cc", default="gcc")
     a = p.parse_args()
 
-    gone("80a9ca30", "80a9d1c0", "hos_oot_voice_option")
     cc = shutil.which(a.cc) or shutil.which("gcc") or shutil.which("clang")
     if not cc:
         print("SKIP: no C compiler")

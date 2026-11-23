@@ -21,8 +21,8 @@ sys.path.insert(0, str(Path(__file__).resolve().parent))   # (python -I leaves t
 from menu_model_fixture import menu_text  # noqa: E402
 
 ROOT = Path(__file__).resolve().parents[1]
-sys.path.insert(0, str(ROOT / "nx2"))
-import hooks  # noqa: E402
+sys.path.insert(0, str(ROOT / "tests"))
+import sitetable as hooks  # noqa: E402
 
 
 def block(text, marker):
@@ -206,7 +206,7 @@ def main():
     need("if (!oot_event_playing(c)) hos_oot_opening(c, 3);" in lift,
          "Link updating during the opening drops the skip before the flowchart finishes")
 
-    # (the three places are hook sites now: host/game/sites.toml, host/oot_sites.c; nx2/hooks.py emits them)
+    # (the three places are hook sites now: host/game/sites.toml, host/oot_sites.c; the lift places them)
     sites = {x.name: x for x in hooks.load("e0f3ccfaf50065ae4ea01eb5aeb13b1a45da3348")}
     calls = (ROOT / "host" / "oot_sites.c").read_text(encoding="utf-8")
     for name, function, can_return, body in (
@@ -230,8 +230,6 @@ def main():
     need("hos_oot_autoload_watching()" in wait and "HOS_OPT_SKIP_OPENING" not in wait and "hos_oot_opening" not in wait,
          "the button waits' callback is not Skip title screen's alone")
     need("buttonWait" not in fn, "Skip opening reads the title's button waits")
-    old = (ROOT / "nx2" / "oot_patches.py").read_text(encoding="utf-8")
-    need(not any(a in old for a in ("80d9a820", "83b5bfb0", "80de6cb0")), "nx2/oot_patches.py still edits an opening function")
 
     cc = args.cc or shutil.which("gcc") or shutil.which("clang") or shutil.which("cc")
     if cc:

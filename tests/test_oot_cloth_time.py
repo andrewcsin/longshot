@@ -10,7 +10,7 @@ float f_83b6ea90 writes at 0x84d61fc8) while that step is over 1; at 60 fps and 
 number, infinite or over 8, the game's time stays. HOS_FPS_CLOTH=0 (or off, false, no) keeps the game's.
 
 The setup is lifted as the game has it (the lines of f_81b3aa48 that make the frame data, and a stand-in for the operator's own
-count), with the site's hook after the time's load as nx2/hooks.py emits it, compiled with stand-ins for guest memory, the repository's switch rule (gpu/vk/compat/
+count), with the site's hook after the time's load as the lifted code runs it (tests/sitetable.py), compiled with stand-ins for guest memory, the repository's switch rule (gpu/vk/compat/
 longshot_env.h) and the host's hos_oot_cloth_seconds (cut from host/oot_high_fps.c), and run with the context's 60th at frame
 steps from 0.06 (1000 fps) to 4.0 (15 fps, the longest the host gives) and the bad ones, with instance scales of 1 and 2, each
 setup twice from the same context, for HOS_FPS_CLOTH unset, 1, yes, 0 and off. Each frame data must cover the frame's time over
@@ -32,7 +32,7 @@ from pathlib import Path
 ROOT = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(ROOT / "tests"))   # (python -I leaves the check's own folder off the path)
 from srccut import block  # noqa: E402
-from sitecheck import site, callback, gone, hooks, slot  # noqa: E402
+from sitecheck import site, callback, hooks, slot  # noqa: E402
 
 LOAD = "    { { uint64_t _v=recomp_load64(c,(c->x[22]+8ULL)); a64_vset64(c->vreg[0],_v); } }\n"   # (ldr d0, [x22, #8])
 # (the text patch's load on main)
@@ -237,7 +237,6 @@ class ClothTimeTests(unittest.TestCase):
 
     def test_site(self):
         self.assertIn("s0:f32:seconds", site("cloth.time", "f_81b3aa48", "after", 0x220).args)
-        gone("81b3aa48", "hos_oot_cloth_seconds")
 
 
 if __name__ == "__main__":

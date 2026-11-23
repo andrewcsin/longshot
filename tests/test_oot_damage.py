@@ -1,7 +1,7 @@
 """Damage taken: real arithmetic and life-write guards without a game dump.
 
 The guards are the hook sites player.lifeHit and player.lifeWrite (before f_804bd8c0's two compare-and-swaps of an actor's
-life; host/game/sites.toml), with host/oot_sites.c's callbacks: each is compiled as nx2/hooks.py emits it and, side by
+life; host/game/sites.toml), with host/oot_sites.c's callbacks: each is compiled as the lifted code runs it (tests/sitetable.py) and, side by
 side, as the text patch it replaced had it on main (OLD_GUARD): every case gives both the same registers."""
 import argparse
 from pathlib import Path
@@ -14,7 +14,7 @@ ROOT = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(ROOT / "tests"))
 from menu_model_fixture import menu_text  # noqa: E402
 sys.path.insert(0, str(Path(__file__).resolve().parent))   # (python -I leaves this folder off the path)
-from sitecheck import site, callback, gone, hooks  # noqa: E402
+from sitecheck import site, callback, hooks  # noqa: E402
 
 # (the text patch's guard on main, before each compare-and-swap: {hit} x9 at the first, the difference at the second)
 OLD_GUARD = ("    if ((uint32_t)c->x[12] < (uint32_t)c->x[11] &&\n"
@@ -41,7 +41,6 @@ def main():
     assert "int menu_damage_taken() { return cheats_on() ? opts.damage_taken : 1; }" in menu
     hit = site("player.lifeHit", "f_804bd8c0", "before", 0x438)
     write = site("player.lifeWrite", "f_804bd8c0", "before", 0x610)
-    gone("804bd8c0", "hos_oot_damage")
     # (each guard as the lift emits it, and the patch's, cut into functions of their own)
     new = [hooks.line(hit), hooks.line(write)]
     old = [OLD_GUARD.replace("{hit}", "(uint32_t)c->x[9]"), OLD_GUARD.replace("{hit}", "(uint32_t)c->x[11] - (uint32_t)c->x[12]")]

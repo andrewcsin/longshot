@@ -2,7 +2,7 @@
 
 The two bounds' multiplies are the replace sites steer.rateLower and steer.rateUpper
 (host/game/sites.toml, host/oot_sites.c). An authored update with the two
-multiplies is built with the sites' hooks as nx2/hooks.py emits them and, side by
+multiplies is built with the sites' hooks as the lifted code runs them (tests/sitetable.py) and, side by
 side, with the text patch's arithmetic they replaced (OLD_ANCHOR, as main had it),
 then compiled and its saved rate checked. Both signs, rate-limited and
 target-limited turns, and the unchanged step >= 1 path are covered. No game files
@@ -23,7 +23,7 @@ RUN_ALL_ARGS = ["--cc", "gcc"]
 
 ROOT = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(Path(__file__).resolve().parent))   # (python -I leaves this folder off the path)
-from sitecheck import site, callback, gone, hooks, slot  # noqa: E402
+from sitecheck import site, callback, hooks, slot  # noqa: E402
 
 ANCHOR = """    {uint64_t _a=0,_b=0,_z,_v;memcpy(&_a,c->vreg[0],4);memcpy(&_b,c->vreg[1],4);_z=(_a^_b)&0x80000000ULL;
     _v=a64_fpx_mul32_fma32(c,_a,_b,_z);
@@ -152,7 +152,6 @@ def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--cc", default="gcc")
     args = parser.parse_args()
-    gone("8263e8e0", "a64_fpx_div32_div32")
     with tempfile.TemporaryDirectory(prefix="saved-turn-rate-") as directory:
         source, binary = Path(directory) / "fixture.c", Path(directory) / "fixture.exe"
         command = [args.cc, "-std=c11", "-Wall", "-Wextra", "-Werror", "-Wno-unused-function", str(source), "-o", str(binary)]

@@ -12,11 +12,11 @@ the first phase 0 too and after a phase 0 that held the job.
 Solver: the game cuts frame step * n + 0.001 to its solver steps (n a 60 fps frame: 8 at 60 fps, 3 or 4 at 120 as the step
 wanders; with n = 4, 0 above 240). With the frames' own time and a step under 1 it is rounded up (10% leeway for the frame time's
 jitter) and at least 1, never under the game's; a step of 1 or more, or no frame time (a cap of 60), keeps the game's count. The
-two places are after sites on the cut (fcvtzs w1, s0); each is built as nx2/hooks.py emits it and, side by side, with the text
+two places are after sites on the cut (fcvtzs w1, s0); each is built as the lifted code runs it (tests/sitetable.py) and, side by side, with the text
 patch's line it replaced (OLD_SOLVER): the same registers for every input.
 
 Music manager: its update (f_83373400, game::Bgm) runs inside the gated job but reads the step (+16) and the seconds (+24) from the
-game's time object itself. Lifted as the game has it, with the site music.time's hook after its two loads as nx2/hooks.py emits
+game's time object itself. Lifted as the game has it, with the site music.time's hook after its two loads as the lifted code runs
 it, and called on the frames the gate runs it, its clock
 keeps the real one: at 120 and 240 fps a whole step and that step's seconds each run (handed the frame's own, it ran at 0.5 and
 0.25 of real time); at 60 fps, on a slow frame, and at a cap of 60 it reads the game's own values.
@@ -46,7 +46,7 @@ from pathlib import Path
 ROOT = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(ROOT / "tests"))   # (python -I leaves the check's own folder off the path)
 from srccut import block  # noqa: E402
-from sitecheck import site, callback, gone, hooks, slot  # noqa: E402
+from sitecheck import site, callback, hooks, slot  # noqa: E402
 
 FIXTURE = r"""
 #include "oot_high_fps.h"
@@ -167,7 +167,7 @@ FLAG_SITES = (("music.changeFlags", 0x280), ("music.changeFlags1", 0x3c0), ("mus
 
 
 def after(text, line, *sites):
-    """text with each site's hook, as nx2/hooks.py emits it, after the next place of line (one site a place, in order)"""
+    """text with each site's hook, as the lifted code runs it (tests/sitetable.py), after the next place of line (one site a place, in order)"""
     at = 0
     for x in sites:
         at = text.index(line, at) + len(line)
@@ -513,7 +513,6 @@ class HighFpsTests(unittest.TestCase):
             self.skipTest("no C compiler")
         gate, step = sound_sites()
         update, time, flags = music_sites()
-        gone("80435300", "83373400", "hos_oot_sound_", "hos_oot_bgm_")
         job_new = hooks.splice_entry(after(SOUND_HEAD + SOUND_BODY, STEP_LOAD, step), 0x80435300, hooks.line(gate))
         job_old = (SOUND_HEAD + OLD_GATE + SOUND_BODY.replace(STEP_LOAD, OLD_STEP_LOAD)).replace("f_80435300", "old_80435300")
         bgm = "void f_83373400(Ctx *__restrict A64_NOESC c) {\n" + BGM_LOADS + (FLAGS_READ + "    seen(c);\n") * 4 + "}\n"
@@ -595,7 +594,6 @@ class HighFpsTests(unittest.TestCase):
     def test_solver_sites(self):
         sites = [site("physics.solverSteps", "f_838ceb80", "after", 0x74),
                  site("physics.solverStepsOther", "f_838cfc10", "after", 0x110)]
-        gone("838ceb80", "838cfc10", "hos_oot_solver_steps")
         compiler = shutil.which("gcc") or shutil.which("clang")
         if not compiler:
             self.skipTest("no C compiler")

@@ -1,7 +1,7 @@
 """Game-free Shadow resolution hook: the site, the sun's object only, raise-only, live changes, menu wiring.
 
 Compile the actual host helper (host/oot_shadow.c) with the hook site shadow.cascadeSize's callback (host/oot_sites.c) and
-its hook as nx2/hooks.py emits it, against an authored shadow object.
+its hook as the lifted code runs it (tests/sitetable.py), against an authored shadow object.
 No dump, lifted code or game assets are needed.
 
     python -I -B tests/test_oot_shadow.py
@@ -35,7 +35,6 @@ class InstallTests(unittest.TestCase):
         self.assertEqual([w for w, _ in x.signature], list(WORDS))
         self.assertTrue(all(m == 0xffffffff for _, m in x.signature))
         self.assertIn("hos_oot_shadow(c, c->x[19]);\n    return 0;", hooked(x, "int hos_site_shadow_cascade_size(")[0])
-        self.assertFalse((ROOT / "nx2" / "oot_shadow.py").exists(), "nx2/oot_shadow.py, the old install, is back")
 
     def test_site_is_the_rounding_into_w23(self):
         # and w23, w8, #0xfffffff8: the rounded size the hook raises, read by every later use of it

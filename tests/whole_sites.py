@@ -6,7 +6,7 @@ tests/sitecheck.py only.
     from whole_sites import hook_whole, old_whole, SITES, cut
 
 hook_whole(text): text (a lifted file: '#include "a64.h"' and functions) with each site's cut, in its function, wrapped in the
-replace site's hook as nx2/hooks.py emits it, and the callbacks (cut from host/oot_sites.c), their flags (on) and slots after the
+replace site's hook as the lifted code runs it (tests/sitetable.py), and the callbacks (cut from host/oot_sites.c), their flags (on) and slots after the
 include: (the text, how many cuts were hooked). A function the text does not have is left out; a cut not found exactly once in
 its function (with the lines around it the site's signature stands for) is left as it is. old_whole(text): the same with the
 text patch's line in place of each cut, as nx2/oot_patches.py patch_whole_frames made it on main, for a side-by-side check.

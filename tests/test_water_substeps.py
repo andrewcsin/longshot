@@ -8,7 +8,7 @@ The substeps are carried instead: at 108 fps with 4 substeps a frame, every fram
 the console runs at 60.
 
 The check takes the lifted lines of the site (the substeps' load, the cut, the multiply and its store) with the replace
-site's hook on the cut as nx2/hooks.py emits it (host/oot_sites.c's callback), and, side by side, with the text patch's line it
+site's hook on the cut as the lifted code runs it (tests/sitetable.py) (host/oot_sites.c's callback), and, side by side, with the text patch's line it
 replaced, and compiles each with host/nn_vi.c's own entry points cut out of it, over frames at 108 and 144 fps, a cap of 60
 and 30 fps. (A lift is translated again whenever the site table changes: no lift patched by an earlier build is met.) Needs a
 C compiler (gcc or clang).
@@ -23,7 +23,6 @@ import unittest
 from pathlib import Path
 
 ROOT = Path(__file__).resolve().parents[1]
-sys.path.insert(0, str(ROOT / "nx2"))
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 from srccut import block  # noqa: E402
 from whole_sites import hook_whole, old_whole  # noqa: E402

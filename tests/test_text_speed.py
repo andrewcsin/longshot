@@ -1,16 +1,14 @@
 """The Insert menu's Text speed scales the letters' clock of a text pane, and only when the player asks for it; and the hook
 site that does it does exactly what the text patch it replaced did.
 
-Text speed and Text size were a text patch (nx2/oot_patches.py patch_text_speed) after the letter count's test at the head
-of f_80b1e140's letters' block. They are the hook site text.letterStep now (host/game/sites.toml, nx2/hooks.py),
+Text speed and Text size were a text patch after the letter count's test at the head of f_80b1e140's letters' block. They
+are the hook site text.letterStep now (host/game/sites.toml),
 placed after the instruction that loads the count, with host/oot_text_step.c's hos_text_letter_step as the engine's
 callback. Checked here, game-free:
 
   - the site is in the supported build's table, after f_80b1e140+0x74, with the arguments the callback reads, and the host
     gives it its slot with that callback (host/game/sites.def);
-  - nx2/oot_patches.py no longer edits f_80b1e140 (no address of it left there: the function keeps its context through the
-    site instead, nx2/guest_locals.py keep_spliced);
-  - the hook nx2/hooks.py emits, with the callback, and the patch's C, each where it ran (the patch after the count's test,
+  - the site's hook as the lifted code runs it (tests/sitetable.py), with the callback, and the patch's C, each where it ran (the patch after the count's test,
     the hook before it), leave the whole guest context and the Text size calls the same, for every count, scale and time
     tried, with other bits in the rest of v0: the patch's C is kept below as main had it;
   - the menu reaches hos_text_scale as before.
@@ -29,10 +27,8 @@ from menu_model_fixture import menu_text  # noqa: E402
 RUN_ALL_ARGS = ["--cc", "gcc"]
 
 ROOT = Path(__file__).resolve().parents[1]
-sys.path.insert(0, str(ROOT / "nx2"))
-import hooks  # noqa: E402
-import oot_patches  # noqa: E402
 sys.path.insert(0, str(Path(__file__).resolve().parent))   # (tests/srccut.py: python -I leaves this folder off the path)
+import sitetable as hooks  # noqa: E402
 from srccut import block   # noqa: E402
 
 BUILD = "e0f3ccfaf50065ae4ea01eb5aeb13b1a45da3348"
@@ -64,12 +60,6 @@ def main():
     sites_def = (ROOT / "host" / "game" / "sites.def").read_text(encoding="utf-8")
     check('HOS_SITE_ENGINE(text_letterStep, "text.letterStep", hos_text_letter_step)' in sites_def,
           "the engine does not subscribe hos_text_letter_step to the site")
-
-    source = (ROOT / "nx2" / "oot_patches.py").read_text(encoding="utf-8")
-    check("80b1e1" not in source and not hasattr(oot_patches, "patch_text_speed"),
-          "nx2/oot_patches.py still edits f_80b1e140: the text patch was to go with the site")
-    check(not any(0x80b1e140 <= x < 0x80b1e800 for x in oot_patches.mentioned_addresses()),
-          "nx2/oot_patches.py still names an address of f_80b1e140")
 
     vi = (ROOT / "host" / "nn_vi.c").read_text(encoding="utf-8")
     replay = (ROOT / "gpu" / "vk" / "vk_replay.cpp").read_text(encoding="utf-8")
@@ -103,10 +93,10 @@ static void old_block(Ctx *c, uint16_t letters) {
     if ((uint32_t)c->x[9] == 0) { goto L_return; }
 ''' + OLD_PATCH + r'''L_return:;
 }
-/* the same with the site: the count loaded, then the hook nx2/hooks.py emits after that instruction, then the count's test */
+/* the same with the site: the count loaded, then the site's hook after that instruction, then the count's test */
 static void new_block(Ctx *c, uint16_t letters) {
     c->x[9] = letters;
-''' + hooks.line(hooks.Site(name="text.letterStep")) + r'''
+''' + hooks.line(hooks.Site({"name": "text.letterStep"})) + r'''
     if ((uint32_t)c->x[9] == 0) { goto L_return; }
 L_return:;
 }

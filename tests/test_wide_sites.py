@@ -4,15 +4,13 @@ what main's C spliced after the same instructions did (nx2/oot_wide.py, deleted 
 - Each site is at the instruction main's C went after (main offset + 0x80020000, an after site, its host slot), and its
   signature holds that instruction's word as main checked it.
 - Differential: main's after-texts, kept below verbatim as nx2/oot_wide.py at a2dc5385 wrote them (wide.movie's as
-  d2c9f7cc, #2358, left it: movies at 16:9 on narrower pictures too) (MAIN_SITES), and each site's hook as nx2/hooks.py
-  emits it with its callback (host/oot_wide_sites.c, compiled whole) run on the same contexts: thousands of each, every
-  register and lane drawn from pools that reach every branch (16:9 and near it, the UI projection's 2/3840 and 2/2160,
-  the save picture's 0, 0, 543, 306, the kept screens' vtables, ratios of 0, 16:9, 21:9, 32:9, 4:3, 16:10 and -1, scales
-  0, 1 and others, the flags on and off), with guest memory and the host's values drawn the same way. The whole context,
-  guest memory, the host's values and the log of the host functions they call (with their arguments, in order) must be
-  the same after each.
-- The output size's edit of the picture's size (nx2/oot_patches.py OUT_EDITS) looks for wide.outSize's hook line as
-  nx2/hooks.py emits it (WIDE_OUT_HOOK).
+  d2c9f7cc, #2358, left it: movies at 16:9 on narrower pictures too) (MAIN_SITES), and each site's hook as the lifted
+  code runs it (tests/sitetable.py) with its callback (host/oot_wide_sites.c, compiled whole) run on the same contexts:
+  thousands of each, every register and lane drawn from pools that reach every branch (16:9 and near it, the UI
+  projection's 2/3840 and 2/2160, the save picture's 0, 0, 543, 306, the kept screens' vtables, ratios of 0, 16:9, 21:9,
+  32:9, 4:3, 16:10 and -1, scales 0, 1 and others, the flags on and off), with guest memory and the host's values drawn the
+  same way. The whole context, guest memory, the host's values and the log of the host functions they call (with their
+  arguments, in order) must be the same after each.
 No game files, image or lifted code are used.
 
 python -I -B tests/test_wide_sites.py [--cc gcc]
@@ -28,9 +26,7 @@ from pathlib import Path
 RUN_ALL_ARGS = ["--cc", "gcc"]
 ROOT = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(ROOT / "tests"))   # (python -I leaves the check's own folder off the path)
-sys.path.insert(0, str(ROOT / "nx2"))
 from sitecheck import BUILD, check, hooks, site, slot  # noqa: E402
-import oot_patches  # noqa: E402
 
 MAIN = 0x80020000
 # (main's after-texts, nx2/oot_wide.py at a2dc5385 (wide.movie's at d2c9f7cc, #2358), verbatim: the site that replaced it,
@@ -241,11 +237,6 @@ def main():
               "%s's signature does not hold main's word %08x at its instruction" % (name, word))
         sites.append(x)
     check(len({MAIN + off for _, off, _, _ in MAIN_SITES}) == len(MAIN_SITES), "two sites at one instruction")
-    check(not (ROOT / "nx2" / "oot_wide.py").exists(), "nx2/oot_wide.py is still there")
-    out = {s.name: s for s in sites}["wide.outSize"]
-    check(oot_patches.WIDE_OUT_HOOK == hooks.line(out), "nx2/oot_patches.py's WIDE_OUT_HOOK is not wide.outSize's hook line")
-    check(sum(oot_patches.WIDE_OUT_HOOK in find for find, _ in oot_patches.OUT_EDITS) == 1,
-          "the output size's edit of the picture's size does not look for wide.outSize's hook line")
     host = (ROOT / "host" / "oot_wide_sites.c").read_text(encoding="utf-8")
     host = re.sub(r"^#include.*$", "", host, flags=re.M)
     keep = re.findall(r"#define WIDE_KEEP_\w+ (0x[0-9a-f]+ULL)", host)

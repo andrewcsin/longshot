@@ -2,12 +2,12 @@
 
 The engine's rate is a whole number of display intervals, 60 at most, and it puts 60 back over a higher one: with only the
 rate raised, every frame above 60 fps still stepped 1/60 s. The engine's two step divides are hook sites with inline data
-rules (frame.stepDivide, frame.globalStepDivide: host/game/sites.toml, nx2/hooks.py's mul_f32), which put base * the
+rules (frame.stepDivide, frame.globalStepDivide: host/game/sites.toml, the rule mul_f32), which put base * the
 host's measured frame time (hos_frame_seconds_bits, sites.def's frame.seconds) in place of the quotient, and
 host/nn_vi.c realtime_step publishes it while the cap is above 60 and the hook is in the build (frame.stepProbe's note_u64
 sets hos_step_probe); Uncapped (frame_rate_cap=6) is a cap of 1000, whose frames step by their own time down to
 1 ms, so the game keeps real time past 240 fps. The row applies in play (HOS_OPT_FPS_CAP): a cap brought down gives the game
-back its own limiter, rate and step. At a cap of 60 the bits stay 0 and the lifted code runs as shipped. The rule's C, as nx2/hooks.py emits it, runs here after a divide
+back its own limiter, rate and step. At a cap of 60 the bits stay 0 and the lifted code runs as shipped. The rule's C, as the lifted code runs it (tests/sitetable.py), runs here after a divide
 as the lift writes it, and against the text patch it replaced (kept below as main had it).
 
 python -I -B tests/test_frame_rate_cap_step.py [--cc gcc]
@@ -26,8 +26,8 @@ from menu_model_fixture import menu_text  # noqa: E402
 RUN_ALL_ARGS = ["--cc", "gcc"]
 
 ROOT = Path(__file__).resolve().parents[1]
-sys.path.insert(0, str(ROOT / "nx2"))
-import hooks  # noqa: E402
+sys.path.insert(0, str(ROOT / "tests"))
+import sitetable as hooks  # noqa: E402
 
 # (env_on, the switches' rule, before the code cut out of the sources: gpu/vk/compat/longshot_env.h)
 ENV_ON_H = str(Path(__file__).resolve().parents[1] / "gpu" / "vk" / "compat" / "longshot_env.h")
@@ -95,7 +95,7 @@ static uint64_t a64_fpx_div32_div32(void *c, uint64_t a, uint64_t b) {
     (void)c; memcpy(&x, &a, 4); memcpy(&y, &b, 4); x /= y; memcpy(&w, &x, 4);
     return w;
 }
-/* (the lifted divide, fdiv s8, s1, s0, then the site's rule as nx2/hooks.py emits it: base / nominal, or base * the frame's
+/* (the lifted divide, fdiv s8, s1, s0, then the site's rule as the lifted code runs it (tests/sitetable.py): base / nominal, or base * the frame's
    seconds; and the text patch's divide on main, which must give the same) */
 static float lifted_step(float base, float nominal) {
     struct { uint64_t x[32]; uint64_t vreg[32][2]; } ctx, *c = &ctx;
@@ -246,9 +246,6 @@ def main():
           "host/game/sites.def does not give the rules host/nn_vi.c's values")
     rule = hooks.line(sites["frame.stepDivide"], values)
     check("hos_site_" not in rule and "hos_frame_seconds_bits" in rule, "the step's rule is not inline, or reads another value")
-    old = (ROOT / "nx2" / "oot_patches.py").read_text(encoding="utf-8")
-    check("void f_80706be0" not in old and "void f_83b6ea90" not in old and "hos_frame_seconds_bits; if" not in old,
-          "nx2/oot_patches.py still edits a step divide")
 
     # (the menu's row: Uncapped is its 6, after the six caps, so a saved 0 to 5 means what it did)
     menu = menu_text()   # (vk_menu.cpp and its modules' rows, #1633)

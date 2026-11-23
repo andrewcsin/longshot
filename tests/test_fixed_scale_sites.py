@@ -21,7 +21,7 @@ from pathlib import Path
 RUN_ALL_ARGS = ["--cc", "gcc"]
 
 sys.path.insert(0, str(Path(__file__).resolve().parent))   # (python -I leaves this folder off the path)
-from sitecheck import check, site, callback, gone, hooks, slot  # noqa: E402
+from sitecheck import check, site, callback, hooks, slot  # noqa: E402
 
 # (a made-up block in the lift's form, from the label of the update of +0xe2c to the test of the flags: w8 ORed into +0xe2c
 # through a scratch register, a line of filler, then the flags' load into x8, the registers the callbacks read; APPLY and FLAGS
@@ -106,7 +106,6 @@ def main():
     a = p.parse_args()
     apply = site("render.fixedScaleApply", "f_831f3200", "before", 0xcfc)
     flags = site("render.fixedScaleFlags", "f_831f3200", "after", 0xd08)
-    gone("831f3efc", "831f3f08", "hos_res_module", "hos_fixed_scale_bits")
     callbacks = (callback("int hos_site_fixed_scale_apply(") + "\n" + callback("int hos_site_fixed_scale_flags(") + "\n"
                  + slot(apply) + slot(flags))
     hooked = hooks.line(apply) + "\n" + LOAD_E2C + REST_E2C + LOAD_E20 + hooks.line(flags) + "\n"

@@ -23,16 +23,14 @@ not an in-use unit: the game's own choice at that update, counted, and nothing o
 The switch's value: not set or empty is the default, a whole number its milliseconds, 0, a negative whole number or "off" 0
 (the game's own), anything else the default; the host reads it once.
 
-The site (it replaced nx2/oot_patches.py's text patch patch_ocb_hold, the last edit inside a function there): before the
+The site (it replaced a text patch, the last edit inside a function): before the
 update's test of its choice (tbnz w21, #31 at f_832b9880+0x548, after its label, on every way in, as the patch was), an
 engine site on from the start; its callback puts the host's choice in x21 from the manager in x19, the patch's own call, in
 the update shaped as the lift writes it with the site's hook (the function keeps its registers in the context), compiled with
-a stand-in for the rule; the text patch and its addresses are gone from nx2/oot_patches.py.
+a stand-in for the rule.
 
 python -I -B tests/test_ocb_hold.py
 """
-import contextlib
-import io
 import shutil
 import subprocess
 import sys
@@ -41,10 +39,8 @@ import unittest
 from pathlib import Path
 
 ROOT = Path(__file__).resolve().parents[1]
-sys.path.insert(0, str(ROOT / "nx2"))
-import oot_patches  # noqa: E402
 sys.path.insert(0, str(Path(__file__).resolve().parent))   # (python -I leaves this folder off the path)
-from sitecheck import site, callback, gone, slot  # noqa: E402
+from sitecheck import BUILD, hooks, site, callback, slot  # noqa: E402
 
 FIXTURE = r"""
 #include "oot_ocb_hold.h"
@@ -415,7 +411,7 @@ int main(void) {
 }
 """
 
-# (the update as the lift writes it around its choice with the site's hook, nx2/hooks.py line(): the registers in the
+# (the update as the lift writes it around its choice with the site's hook, tests/sitetable.py line(): the registers in the
 # context. pick() stands for host/oot_ocb_hold.c's rule: the held unit 7 while the game chose another)
 LIFTED = r'''
 #include <stdint.h>
@@ -477,19 +473,12 @@ class OcbHoldTests(unittest.TestCase):
         self.assertEqual((x.thread, x.signature_offset), ("worker", 0x548))
         self.assertIn("x19:ptr:manager", x.args)
         self.assertIn("w21:u32:unit", x.args)
-        gone("832b9880", "832b9dc8", "832b9e0c", "hos_oot_ocb_pick", "patch_ocb_hold")
-        # (a text patch inside a function no longer: the per-file pass changes nothing)
-        text = '#include "a64.h"\nvoid f_832b9880(Ctx *__restrict A64_NOESC c) {\nL_80001000:;\n' \
-               'if (((c->x[21] >> 31) & 1)) { goto L_80001100; }\n}\n'
-        self.assertEqual(oot_patches.patch_file(text, "code_039.c", False)[0], text)
 
     def test_callback_in_the_update(self):
         compiler = shutil.which("gcc") or shutil.which("clang")
         if not compiler:
             self.skipTest("no C compiler")
         x = site("preload.choice", "f_832b9880", "before", 0x548)
-        sys.path.insert(0, str(ROOT / "nx2"))
-        import hooks
         hook = hooks.line(x).replace("extern volatile uint8_t hos_site_on_preload_choice; extern int (*volatile "
                                      "hos_site_fn_preload_choice)(Ctx *A64_NOESC);", "")
         src = LIFTED % {"callback": callback("int hos_site_preload_choice("), "slot": slot(x), "hook": hook}
@@ -506,22 +495,11 @@ class OcbHoldTests(unittest.TestCase):
 
     def test_supported_build_only(self):
         # (the host's reading of the manager is the supported build's: the site is in that build's table alone, so another
-        # build's lift has no hook there; the per-file text pass adds the host's call in neither kind of lift, and its
-        # report says nothing of the choice, found or not)
+        # build's lift has no hook there)
         tables = sorted((ROOT / "host" / "game" / "sites").glob("*/locations.toml"))
         self.assertTrue(tables)
         having = [t.parent.name for t in tables if 'name = "preload.choice"' in t.read_text(encoding="utf-8")]
-        self.assertEqual(having, [oot_patches.LIFE_BUILD_ID])
-        text = '#include "a64.h"\nvoid f_832b9880(Ctx *__restrict A64_NOESC c) {\nL_80001000:;\n' \
-               'if (((c->x[21] >> 31) & 1)) { goto L_80001100; }\n}\n'
-        for supported in (False, True):
-            out, counts, lines = oot_patches.patch_file(text, "code_037.c", supported)
-            self.assertNotIn("hos_oot_ocb_pick", out)
-            self.assertEqual(counts["preload choice"], 0)
-            said = io.StringIO()
-            with contextlib.redirect_stdout(said):
-                oot_patches.report(["code_037.c"], [counts], supported)
-            self.assertNotIn("preload manager's choice", said.getvalue())
+        self.assertEqual(having, [BUILD])
 
     def test_host_calls_the_rule(self):
         host = (ROOT / "host" / "oot_ocb_hold.c").read_text(encoding="utf-8")
@@ -531,7 +509,7 @@ class OcbHoldTests(unittest.TestCase):
                        "strcmp(hos_main_build_id, OCB_BUILD) != 0", "if (!hold_read) {"):
             self.assertIn(needle, host)
         # (the build the layout comes from is the one the patches are made for)
-        self.assertIn('#define OCB_BUILD "%s"' % oot_patches.LIFE_BUILD_ID, host)
+        self.assertIn('#define OCB_BUILD "%s"' % BUILD, host)
         # (the switch read once, whatever its value: no "not read yet" value it could also take)
         self.assertNotIn("hold_ns < 0", host)
 

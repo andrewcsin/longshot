@@ -1,12 +1,12 @@
 """Widescreen's hook sites for the checks that compile them (tests/test_wide_sites.py, test_hud_layout.py, test_wide_ui.py,
-test_oot_wide_bubble.py, test_oot_wide_save_picture.py, test_oot_camera_clearance.py). Standard library and nx2/hooks.py only.
+test_oot_wide_bubble.py, test_oot_wide_save_picture.py, test_oot_camera_clearance.py). Standard library and tests/sitetable.py only.
 
     sys.path.insert(0, str(Path(__file__).resolve().parent))   # (python -I leaves the check's own folder off the path)
     from widesites import hook
 
 hook(name, *helpers): (the C to put at file scope: host/oot_wide_sites.c's preamble (the build's addresses, its constants and
-declarations), the static helpers named, the site's callback and its flag (on) and slot; the site's hook as nx2/hooks.py
-emits it at its instruction, to put where the instruction's C ends). A missing site or callback stops with
+declarations), the static helpers named, the site's callback and its flag (on) and slot; the site's hook as the lifted code
+runs it at its instruction, to put where the instruction's C ends). A missing site or callback stops with
 SystemExit("FAIL: ...").
 """
 import re

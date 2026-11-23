@@ -8,7 +8,7 @@ the fence while her body went over it. The site horse.jumpStep (host/game/sites.
 the whole frame's (the time object's step).
 
 An authored update with the step test, its branch and a stand-in for the slow-motion branch is built with the branch site's hook
-as nx2/hooks.py emits it (its callback cut from host/oot_sites.c) and, side by side, with the text patch it replaced (OLD_SKIP,
+as the lifted code runs it (tests/sitetable.py) (its callback cut from host/oot_sites.c) and, side by side, with the text patch it replaced (OLD_SKIP,
 as main had it), each compiled with hos_oot_horse_whole_step cut from host/oot_high_fps.c (guest memory, the time object and
 the switches as stand-ins) and run frame by frame, carrying the blend frames from one frame to the next as the game does:
 - at 70, 120, 144 and 240 fps, with jitter between the horse's step and the frame's, the blend frames stay the game's own (they
@@ -32,7 +32,7 @@ RUN_ALL_ARGS = ["--cc", "gcc"]
 ROOT = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(ROOT / "tests"))   # (python -I leaves the check's own folder off the path)
 from srccut import block  # noqa: E402
-from sitecheck import site, callback, gone, hooks  # noqa: E402
+from sitecheck import site, callback, hooks  # noqa: E402
 
 HEAD = "void f_82c59eb0(Ctx *__restrict A64_NOESC c) {\n"
 # (a step test in the lift's form, the scratch register and the label made up, its flag setting cut short to the stand-in's;
@@ -149,7 +149,6 @@ def main():
     parser.add_argument("--cc", default="gcc")
     args = parser.parse_args()
     x = site("horse.jumpStep", "f_82c59eb0", "branch", 0xf70)
-    gone("82c59eb0", "hos_oot_horse_whole_step")
     text = (ROOT / "host" / "oot_high_fps.c").read_text(encoding="utf-8")
     host = block(text, "int hos_oot_horse_whole_step(uint32_t step_bits, uint64_t slot) {")
     slot = ("\n" + callback("int hos_site_horse_jump_step(") + "\nstatic volatile uint8_t hos_site_on_horse_jumpStep = %d;\n"

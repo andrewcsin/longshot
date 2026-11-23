@@ -20,7 +20,7 @@ from pathlib import Path
 RUN_ALL_ARGS = []
 
 sys.path.insert(0, str(Path(__file__).resolve().parent))   # (python -I leaves this folder off the path)
-from sitecheck import site, callback, gone, hooks, slot  # noqa: E402
+from sitecheck import site, callback, hooks, slot  # noqa: E402
 
 OLD = ("    if (hos_disable_camera_centering()) { c->x[25] = c->x[26]; goto L_80001100; }"
        "   /* (nx2/oot_patches.py: disable camera centering) */\n")
@@ -82,7 +82,6 @@ class CameraCenteringSiteTests(unittest.TestCase):
         x = site("camera.followYaw", "f_80644c80", "jump", 0x2590)
         self.assertEqual(x.to, 0xe58)
         self.assertIn("x26:ptr:base", x.args)
-        gone("8064720c", "80645ad8", "hos_disable_camera_centering")
 
     def test_as_the_text_patch(self):
         compiler = shutil.which("gcc") or shutil.which("clang")

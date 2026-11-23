@@ -10,7 +10,7 @@ which nothing else jumps to; host/game/sites.toml, host/oot_sites.c) pass the fl
 sound job has run again, a set flag is the same note.
 
 An authored update for each playback (the call's lift text, the game's branch on its result, a stand-in for going on a note)
-is built with the sites' hooks after the calls as nx2/hooks.py emits them and, side by side, with the text patch's lines they
+is built with the sites' hooks after the calls as the lifted code runs them (tests/sitetable.py) and, side by side, with the text patch's lines they
 replaced (OLD, as main had them), each compiled with host/oot_high_fps.c whole (guest memory, its lock and the switches as stand-ins)
 and a stand-in sound engine that sets the flag for one run at each note of a six-note melody (Zelda's Lullaby's spacing, as
 the game played it at 60 fps). Frames run as the game runs them: the sound job's phases through the host's gate, then both
@@ -39,7 +39,7 @@ RUN_ALL_ARGS = ["--cc", "gcc"]
 
 ROOT = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(Path(__file__).resolve().parent))   # (python -I leaves this folder off the path)
-from sitecheck import site, callback, gone, hooks, slot  # noqa: E402
+from sitecheck import site, callback, hooks, slot  # noqa: E402
 
 OLD = "    c->x[0] = hos_oot_song_cue(%d, c->x[0]);   /* (nx2/oot_patches.py: the note flag once a note above 60 fps) */\n"
 
@@ -244,7 +244,6 @@ def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--cc", default="gcc")
     args = parser.parse_args()
-    gone("832b2af0", "832b2dc0", "hos_oot_song_cue")
     old = LIFTED.replace(PLAYED_CALL, PLAYED_CALL + OLD % 0, 1).replace(OTHER_CALL, OTHER_CALL + OLD % 1, 1)
     with tempfile.TemporaryDirectory(prefix="song-note-cue-") as directory:
         for what, update in (("the hooks", hooked()), ("the text patch", old)):

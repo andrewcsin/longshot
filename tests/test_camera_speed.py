@@ -21,8 +21,8 @@ from menu_model_fixture import menu_text  # noqa: E402
 RUN_ALL_ARGS = ["--cc", "gcc"]
 
 ROOT = Path(__file__).resolve().parents[1]
-sys.path.insert(0, str(ROOT / "nx2"))
-import hooks  # noqa: E402
+sys.path.insert(0, str(ROOT / "tests"))
+import sitetable as hooks  # noqa: E402
 sys.path.insert(0, str(Path(__file__).resolve().parent))   # (tests/srccut.py: python -I leaves this folder off the path)
 from srccut import block   # noqa: E402
 
@@ -40,7 +40,7 @@ def check(cond, what):
 
 
 def site_checks():
-    """the four functions' returns are hook sites with the engine's callback; nx2/oot_patches.py no longer edits them"""
+    """the four functions' returns are hook sites with the engine's callback"""
     sites = {x.name: x for x in hooks.load(BUILD)}
     for name, function in SITES:
         x = sites.get(name)
@@ -49,9 +49,6 @@ def site_checks():
         check(hooks.host_sites().get(hooks.ident(name)) == name, "host/game/sites.def has no slot for " + name)
     sites_def = (ROOT / "host" / "game" / "sites.def").read_text(encoding="utf-8")
     check(sites_def.count(", hos_site_camera_turn_speed)") == 4, "the four sites do not all call hos_site_camera_turn_speed")
-    old = (ROOT / "nx2" / "oot_patches.py").read_text(encoding="utf-8")
-    check(not any(f[2:] in old for _, f in SITES) and "hos_camera_scale" not in old,
-          "nx2/oot_patches.py still edits a turn-speed function")
 
 
 def source_checks():

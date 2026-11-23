@@ -159,8 +159,9 @@ pub struct LiftOutcome {
     pub seconds: f64,
 }
 
-/// The key of the lifter itself: a hash of the sources of the crates that shape the lifted code and of the runtime
-/// (build.rs), and the compiler that built them.
+/// The key of the lifter itself: a hash of the sources of the crates that shape the lifted code and of the runtime, of
+/// the compiler that built them (`rustc -V`) and of the Cargo.lock entries of the registry crates they are built with
+/// (build.rs).
 const LIFTER: &str = env!("LIFTER_SOURCES");
 
 /// The key of the edits' data compiled into the lifter (the patches, the sites' placement and code: build.rs). A change

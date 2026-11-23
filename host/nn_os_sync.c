@@ -1155,21 +1155,19 @@ HLE(_ZN2nn2os23StartPeriodicTimerEventEPNS0_14TimerEventTypeENS_8TimeSpanES3_) {
     WakeAllConditionVariable(&t->cv);   /* (a first wait that beat this start sleeps on the cv) */
     poke_multiwait(t);
 }
-/* Consume a timer a wait found due, as WaitTimerEvent, TryWaitTimerEvent and WaitAny's scan do: a periodic one moves on
+/* Under t->lk, consume a timer a wait found due: a periodic one moves on
    past the wait by a whole number of periods, the missed ones skipped, as a hardware timer would. One step, not a loop:
    WaitAny's scan calls this under mw_lock, where a catch-up loop over a long-overdue timer holds every WaitAny up. A
    one-shot timer (period 0) is left due. The rule for what a wait consumes there is the unimplemented half of TimerEvent's
    clear mode: InitializeTimerEvent stores t->autoclear and nothing reads it, for any path, so Horizon's rule is missing
    here rather than one-shot specific; no SDK evidence here says what it is, and the single-timer paths report it due
    again too, so this is left for that change. */
-static void timer_consumed(Obj *t) {
-    AcquireSRWLockExclusive(&t->lk);
+static void timer_consumed_locked(Obj *t) {
     if (t->period_ns > 0) {
         const int64_t now = hos_now_ns(), period = t->period_ns;
         if (t->due_ns && t->due_ns <= now)
             t->due_ns += ((now - t->due_ns) / period + 1) * period;   /* (every whole period that passed, in one step) */
     }
-    ReleaseSRWLockExclusive(&t->lk);
 }
 HLE(_ZN2nn2os14WaitTimerEventEPNS0_14TimerEventTypeE) {
     Obj *t = obj(ARG(0), K_TIMER);
@@ -1179,7 +1177,9 @@ HLE(_ZN2nn2os14WaitTimerEventEPNS0_14TimerEventTypeE) {
     ReleaseSRWLockExclusive(&t->lk);
     /* (chrispository, PR 55: a first wait before the start blocks until it, as on Horizon) */
     hos_sleep_ns(due - hos_now_ns());
-    timer_consumed(t);
+    AcquireSRWLockExclusive(&t->lk);
+    timer_consumed_locked(t);
+    ReleaseSRWLockExclusive(&t->lk);
 }
 
 /* ---- semaphores (normal and light) ------------------------------------------------------------------------ */
@@ -1441,10 +1441,18 @@ static void holder(Ctx *c, int what) {
 }
 /* Ready now? Consumes an auto-clear event's signal, as the kernel does when a wait is satisfied by it. */
 /* (under mw_lock: lookups without the vcore checkpoint, obj_nockpt) */
-static int holder_ready(Obj *h) {
+static int holder_ready(Obj *h, int64_t *wake) {
     switch (h->sem_max) {
     case H_EVENT: return event_peek(obj_nockpt(h->event, K_EVENT));
-    case H_TIMER: { Obj *t = obj_nockpt(h->event, K_TIMER); return t->due_ns && hos_now_ns() >= t->due_ns; }
+    case H_TIMER: {
+        Obj *t = obj_nockpt(h->event, K_TIMER);
+        AcquireSRWLockExclusive(&t->lk);
+        const int ready = t->due_ns && hos_now_ns() >= t->due_ns;
+        if (ready) timer_consumed_locked(t);
+        else if (t->due_ns && t->due_ns < *wake) *wake = t->due_ns;
+        ReleaseSRWLockExclusive(&t->lk);
+        return ready;
+    }
     case H_THREAD: return 0;   /* thread exit is not tracked as an object yet */
     case H_SEMA: { Obj *s = obj_nockpt(h->event, K_SEMA); return __atomic_load_n(&s->sem, __ATOMIC_ACQUIRE) > 0; }
     case H_QUEUE_NOT_EMPTY: { Obj *q = obj_nockpt(h->event, K_QUEUE); return __atomic_load_n(&q->qlen, __ATOMIC_ACQUIRE) > 0; }
@@ -1514,12 +1522,8 @@ static uint64_t wait_any(uint64_t multiwait, int64_t timeout_ns) {
     for (;;) {
         int64_t wake = deadline ? deadline : INT64_MAX;
         for (int i = 0; i < mw->nlinks && !found; i++) {
-            if (holder_ready(mw->links[i])) {
+            if (holder_ready(mw->links[i], &wake)) {
                 found = mw->links[i]->key, found_watch = holder_watch(mw->links[i]);
-                if (mw->links[i]->sem_max == H_TIMER) timer_consumed(obj_nockpt(mw->links[i]->event, K_TIMER));
-            } else if (mw->links[i]->sem_max == H_TIMER) {
-                const int64_t due = obj_nockpt(mw->links[i]->event, K_TIMER)->due_ns;
-                if (due && due < wake) wake = due;
             }
         }
         if (found) break;
@@ -1601,7 +1605,7 @@ HLE(_ZN2nn2os17TryWaitTimerEventEPNS0_14TimerEventTypeE) {
     int64_t now = hos_now_ns();
     AcquireSRWLockExclusive(&t->lk);
     int ready = t->due_ns && now >= t->due_ns;
-    /* (the same one step as timer_consumed, inline to keep this check and its consume under the one lock acquisition) */
+    /* (the same one step as timer_consumed_locked, using the time from this check) */
     if (ready && t->period_ns > 0) t->due_ns += ((now - t->due_ns) / t->period_ns + 1) * t->period_ns;
     ReleaseSRWLockExclusive(&t->lk);
     RET(ready);

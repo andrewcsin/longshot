@@ -278,10 +278,77 @@ def fixture(source):
         defines.append("#define %s %s" % (alias, marker.group(1)))
     parts.append(block(source, "static int event_peek(Obj *e) {"))
     parts.append(block(source, "static int event_wait(Obj *e, int64_t timeout_ns, int try_only) {"))
-    parts += [block(source, "static void timer_consumed("),
+    parts += [block(source, "static void timer_consumed_locked("),
               block(source, "static int holder_ready("), block(source, "static uint64_t wait_any(")]
     enum = re.search(r"enum \{ H_EVENT[^}]*\};", source).group(0)
     return HARNESS.replace("HOLDER_ENUM", enum).replace("FUNCTIONS", "\n".join(parts + defines))
+
+
+# Real host locks and two simultaneous waiters: only one may consume a periodic expiry. The fixed clock keeps the next
+# period from arriving during the race, and repeating it exercises both possible winners.
+CONCURRENT = r"""
+#include <stdint.h>
+#include <limits.h>
+#include <mutex>
+#include <thread>
+#include <atomic>
+#include <stdio.h>
+typedef long LONG;
+typedef unsigned long DWORD;
+typedef std::mutex SRWLOCK;
+typedef int CONDITION_VARIABLE;
+static void AcquireSRWLockExclusive(SRWLOCK *l) { l->lock(); }
+static void ReleaseSRWLockExclusive(SRWLOCK *l) { l->unlock(); }
+static LONG InterlockedIncrement(volatile LONG *p) { return ++*p; }
+static LONG InterlockedDecrement(volatile LONG *p) { return --*p; }
+struct Obj { uint64_t key, event; int sem_max, sem, qlen, qcap; int64_t due_ns, period_ns; SRWLOCK lk; Obj **links; int nlinks; };
+enum { K_EVENT, K_TIMER, K_SEMA, K_QUEUE, K_MULTIWAIT };
+HOLDER_ENUM
+static Obj timer, holder_obj, multiwait;
+static Obj *obj(uint64_t key, int kind) { (void)key; return kind == K_MULTIWAIT ? &multiwait : &timer; }
+static Obj *obj_nockpt(uint64_t key, int kind) { return obj(key, kind); }
+static int event_peek(Obj *) { return 0; }
+static int64_t hos_now_ns() { return 1000; }
+static SRWLOCK mw_lock;
+static CONDITION_VARIABLE mw_cv;
+static volatile LONG mw_waiting;
+static int hos_cv_sleep(CONDITION_VARIABLE *, SRWLOCK *, DWORD) { return 0; }
+static int hos_chain_on;
+enum { HOS_CHAIN_WAIT, HOS_CHAIN_WOKE };
+static void hos_chain_note(int, uint64_t, int) {}
+struct Ctx { uint64_t x[1], result; };
+#define ARG(i) (c->x[i])
+#define RET(v) do { c->result = (v); return; } while (0)
+#define HLE(name) static void name(Ctx *c)
+FUNCTIONS
+int main() {
+    Obj *links[] = { &holder_obj };
+    holder_obj.key = 2; holder_obj.event = 1; holder_obj.sem_max = H_TIMER;
+    multiwait.links = links; multiwait.nlinks = 1;
+    for (int i = 0; i < 2000; i++) {
+        timer.due_ns = 999; timer.period_ns = 1000000;
+        std::atomic<int> ready{0}; std::atomic<bool> go{false};
+        uint64_t any = 0; Ctx c = {{1}, 0};
+        std::thread a([&] { ++ready; while (!go.load()) {} any = wait_any(3, 0); });
+        std::thread b([&] { ++ready; while (!go.load()) {} TRY_TIMER(&c); });
+        while (ready.load() != 2) {}
+        go.store(true); a.join(); b.join();
+        if ((any != 0) + (c.result != 0) != 1 || timer.due_ns != 1000999) {
+            puts("FAIL: concurrent waits did not consume exactly one expiry"); return 1;
+        }
+    }
+    puts("ok: concurrent timer waits consume one expiry");
+}
+"""
+
+
+def concurrent_fixture(source):
+    marker = re.search(r"HLE\((_ZN2nn2os\d+TryWaitTimerEventE\w*)\)", source)
+    parts = [block(source, "static void timer_consumed_locked("), block(source, "static int holder_ready("),
+             block(source, "static uint64_t holder_watch("), block(source, "static uint64_t wait_any("),
+             block(source, marker.group(0)), "#define TRY_TIMER " + marker.group(1)]
+    enum = re.search(r"enum \{ H_EVENT[^}]*\};", source).group(0)
+    return CONCURRENT.replace("HOLDER_ENUM", enum).replace("FUNCTIONS", "\n".join(parts))
 
 
 def main():
@@ -449,6 +516,10 @@ def main():
             print(mode + ":", result.stdout.strip())
             if result.returncode:
                 raise SystemExit("FAIL: " + mode)
+        (folder / "concurrent.cpp").write_text(concurrent_fixture(source), encoding="utf-8")
+        subprocess.run([compiler, "-std=c++17", "-O1", "-pthread", str(folder / "concurrent.cpp"), "-o", str(exe)],
+                       check=True, timeout=120)
+        subprocess.run([str(exe)], check=True, timeout=30)
     print("PASS: WaitAny woken only for watched addresses (HOS_MW_WAKE=all: every change); link, unlink, unlink all and move all"
           " keep the counts by address; a re-initialized watched event still wakes; finalize-before-unlink resurrects nothing;"
           " no watched-target lookups or lookups under the extracted paths' mw_lock; a periodic timer holder is reported by"

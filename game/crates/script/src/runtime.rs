@@ -69,6 +69,8 @@ pub(crate) struct Shared {
     pub natives: &'static [crate::natives::NativeSpec],
     /// The services' hooks.
     pub hooks: Box<dyn HostHooks>,
+    /// The TypeScript compiler (its cache, the system mods' modules compiled ahead).
+    pub ts: Arc<crate::ts::Compiler>,
     /// The API's services, lent for the length of one host call (`fire`, `settle`, `start`...).
     pub services: LentMut<dyn ApiServices>,
     /// The main thread's token, lent with them (none on a worker's thread).
@@ -97,6 +99,7 @@ impl Shared {
             tables,
             natives,
             hooks,
+            ts: Arc::new(crate::ts::Compiler::for_game()),
             services: LentMut::default(),
             main: LentRef::default(),
             frame: Cell::new(0),
@@ -223,6 +226,8 @@ pub(crate) struct ModState {
     pub make_error: RefCell<Option<Val>>,
     /// The adapter's state: the API's objects, subscriptions, promises, caches.
     pub bind: RefCell<crate::bind::BindState>,
+    /// Its modules' source maps.
+    pub srcmaps: RefCell<crate::sourcemap::SourceMaps>,
     /// A mod's test runner (`longshot/testing` is its module alone).
     pub tests: Cell<bool>,
     // (last: the context goes after every value above)
@@ -281,6 +286,7 @@ impl ModState {
             display: RefCell::new(None),
             make_error: RefCell::new(None),
             bind: RefCell::new(crate::bind::BindState::default()),
+            srcmaps: RefCell::new(crate::sourcemap::SourceMaps::default()),
             tests: Cell::new(false),
             cx,
         });
@@ -408,7 +414,13 @@ impl ModState {
             let at = st
                 .as_deref()
                 .and_then(|st| st.find("at ").map(|i| &st[i..]))
-                .map(|a| a.split('\n').next().unwrap_or("").to_string());
+                .map(|a| {
+                    let line = a.split('\n').next().unwrap_or("");
+                    self.srcmaps
+                        .borrow_mut()
+                        .map_text(&self.root, &self.label, line, 480)
+                        .unwrap_or_else(|| line.to_string())
+                });
             out = format!(
                 "{}: {}{}",
                 n.as_deref().unwrap_or("Error"),
@@ -1090,7 +1102,8 @@ mod tests {
     }
 
     fn with_entry(src: &str) -> (Rc<ModState>, Result<(), String>) {
-        let dir = std::env::temp_dir().join(format!("script-rt-{}-{}", std::process::id(), src.len()));
+        // (no file is read: the entry is a made source; the folder need not exist)
+        let dir = std::path::PathBuf::from("/nonexistent/longshot-script-test");
         let m = runtime(&dir);
         m.made.borrow_mut().push(MadeSource { name: "/main.js".into(), src: src.into() });
         let r = m.run_entry("main.js", ENTRY_NS);

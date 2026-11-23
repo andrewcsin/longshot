@@ -11,6 +11,8 @@
 //! - [`watchdog`]: the one thread that has a runtime whose call is past its budget look at its deadline;
 //! - [`heap`]: a mod's heap counter, which its interpreter and its workers' charge;
 //! - [`files`]: a mod's own files as its runtime reads them;
+//! - [`ts`]: TypeScript compiled with oxc (an ordinary dependency, called from Rust), and its cache;
+//!   [`sourcemap`]: a fault's stack line named by the module's map;
 //! - `qjs`: QuickJS-ng (`third_party/quickjs-ng`, compiled by `build.rs` with the shim `shim/qjs_shim.c`) behind a safe
 //!   layer; the only module with `unsafe`, each block with its `SAFETY:` line. The allow is on that module alone, so the
 //!   compiler holds every other module to the workspace's `unsafe_code = "deny"`.
@@ -27,6 +29,8 @@ pub mod natives;
 #[allow(unsafe_code)]
 pub(crate) mod qjs;
 pub mod runtime;
+pub(crate) mod sha256;
+pub mod sourcemap;
 pub(crate) mod testing;
 pub mod ts;
 pub mod watchdog;

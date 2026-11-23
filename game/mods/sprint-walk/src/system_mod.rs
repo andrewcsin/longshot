@@ -6,6 +6,7 @@ use std::sync::atomic::Ordering;
 
 use api::journal::Live;
 use api::mods::Enabled;
+use api::services::LogLevel;
 use api::settings::{Publish, SettingValue};
 use api::{Manifest, Mod, ModCx, ModError};
 use game_sites::{Handler, SiteFn, SiteId, chain};
@@ -105,6 +106,13 @@ fn setting_i64(cx: &mut ModCx<'_>, key: &str, otherwise: i64) -> i64 {
     cx.settings().get(key).map_or(otherwise, |v: SettingValue| i64::of_value(&v))
 }
 
+/// The lines the reads and the handlers kept, written to the game's log under the mod's id.
+fn write_log(cx: &mut ModCx<'_>) {
+    for line in log::take() {
+        cx.api.log(LogLevel::Info, &line);
+    }
+}
+
 /// Publishes the walk rows' values to the keyboard's thread.
 fn publish_rows(cx: &mut ModCx<'_>) {
     let mode = setting_i64(cx, WALK_MODE, 0);
@@ -139,15 +147,20 @@ impl Mod for SprintWalk {
         Ok(())
     }
 
+    fn frame(&mut self, cx: &mut ModCx<'_>) {
+        write_log(cx);
+    }
+
     fn setting_changed(&mut self, cx: &mut ModCx<'_>, key: &str) {
         if key == WALK_MODE || key == WALK_SPEED {
             publish_rows(cx);
         }
     }
 
-    fn stop(&mut self, _cx: &mut ModCx<'_>) {
+    fn stop(&mut self, cx: &mut ModCx<'_>) {
         // (the journal takes the handlers off and resets the sprint after this; the reads stop counting at once)
         RUNNING.store(false, Ordering::Release);
+        write_log(cx);
     }
 }
 

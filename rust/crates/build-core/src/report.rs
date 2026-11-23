@@ -38,6 +38,9 @@ pub const VERSION: u32 = 1;
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, Serialize)]
 #[serde(rename_all = "snake_case")]
 pub enum Stage {
+    /// The first run of a release: the tools and sources it carries unpacked into the per-user cache (seconds, a
+    /// minute on a hard drive), before anything else. Outside the build's bar.
+    Tools,
     /// Reading the game files (unpack, checks, the image).
     Read,
     /// Lifting the game's code.
@@ -56,6 +59,7 @@ impl Stage {
     /// times").
     pub fn span(self) -> (f64, f64) {
         match self {
+            Stage::Tools => (0.0, 0.0),
             Stage::Read => (0.0, 0.15),
             Stage::Lift => (0.15, 0.26),
             Stage::Compile => (0.26, 0.87),

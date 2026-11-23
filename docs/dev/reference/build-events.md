@@ -27,7 +27,10 @@ knows and ignores a field it does not know; a change an older reader would misre
 | `error` | `code`, `text` | The build stopped. The last event of a failed run. |
 | `done` | `folder`, `seconds`, `compile_seconds`, `previous_seconds` (the last build's in this work folder, or `null`) | The build is done. The last event of a build that worked. |
 
-`stage` is one of `read`, `lift`, `compile`, `finish`, `shaders`. `overall` places a step's progress in the whole
+`stage` is one of `tools`, `read`, `lift`, `compile`, `finish`, `shaders`. `tools` comes first, and only on a
+release's first run (any command but `sources`): the tools and sources the program carries unpacked into the
+per-user cache, seconds on an SSD and a minute or so on a hard drive, with no `progress`; its `overall` is 0.
+`overall` places a step's progress in the whole
 build by its usual share of the time (read 0 to 0.15, lift to 0.26, compile to 0.87, finish to 1), so one bar can show
 it; `shaders`, the built game preparing its shaders after the build's times, keeps `overall` at 1 and has its own
 `fraction`.

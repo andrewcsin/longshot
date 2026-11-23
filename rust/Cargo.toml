@@ -89,3 +89,5 @@ debug = "line-tables-only"
 inherits = "release"
 lto = "fat"
 codegen-units = 1
+# (the line tables are most of the program's size: gone; the symbols stay, so a panic's backtrace names functions)
+strip = "debuginfo"

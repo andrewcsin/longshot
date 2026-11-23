@@ -333,6 +333,8 @@ struct Made {
     /// The functions split, and the pieces they were split into.
     split: usize,
     pieces: usize,
+    /// How many times each form lowering does not do is in its code ([`crate::Lifted::unsupported`])
+    unsupported: BTreeMap<&'static str, usize>,
 }
 
 impl Made {
@@ -525,6 +527,7 @@ impl Session {
         let mut sizes = Vec::new();
         let (mut marks, mut simplified) = (passes::MarkStats::default(), passes::SimplifyStats::default());
         let (mut split, mut pieces) = (0usize, 0usize);
+        let mut unsupported: BTreeMap<&'static str, usize> = BTreeMap::new();
         for &entry in &unit.functions {
             let mut lifted = match program.lift(entry) {
                 Ok(l) => l,
@@ -533,6 +536,9 @@ impl Session {
                     return Err(Error::format(format!("f_{entry:08x}"), format!("an edit at {pc:#x}: {what}")));
                 }
             };
+            for &form in &lifted.unsupported {
+                *unsupported.entry(form).or_default() += 1;
+            }
             for f in lifted.functions_mut() {
                 if !self.o.mark_each {
                     marks += passes::share_marks(f);
@@ -568,7 +574,7 @@ impl Session {
         let counted = m.counted().to_vec();
         let functions = m.len();
         let text = m.finish();
-        Ok(Made { text, sizes, functions, counted, marks, simplified, split, pieces })
+        Ok(Made { text, sizes, functions, counted, marks, simplified, split, pieces, unsupported })
     }
 
     /// The text of the unit whose file is `name` (`lifted_*.ll`), made now, and its line in `units.txt`.
@@ -666,6 +672,7 @@ struct Done {
     /// The functions split, and the pieces they were split into.
     split: usize,
     pieces: usize,
+    unsupported: BTreeMap<&'static str, usize>,
 }
 
 /// One unit lifted and its file written (unless the file there has its text already).
@@ -680,8 +687,8 @@ fn write_unit(s: &Session, previous: &BTreeMap<String, Listed>, unit: &Unit) -> 
     if !same {
         fsx::write_atomic(&path, made.text.as_bytes())?;
     }
-    let Made { counted, marks, simplified, split, pieces, .. } = made;
-    Ok(Done { listed, written: !same, counted, marks, simplified, split, pieces })
+    let Made { counted, marks, simplified, split, pieces, unsupported, .. } = made;
+    Ok(Done { listed, written: !same, counted, marks, simplified, split, pieces, unsupported })
 }
 
 /// The hot functions of a profile: those that ran most, hottest first, until they hold `share` of everything counted
@@ -818,8 +825,12 @@ pub fn run_with(o: &LiftOptions, r: &Reporter) -> Result<(LiftOutcome, Option<Ar
     let mut all = kept;
     let mut units_written = 0;
     let (mut split, mut pieces) = (0usize, 0usize);
+    let mut unsupported: BTreeMap<&'static str, usize> = BTreeMap::new();
     for done in results.into_inner().expect("a worker panicked") {
         let (name, d) = done?;
+        for (form, n) in &d.unsupported {
+            *unsupported.entry(form).or_default() += n;
+        }
         marks += d.marks;
         simplified += d.simplified;
         units_written += usize::from(d.written);
@@ -879,6 +890,14 @@ pub fn run_with(o: &LiftOptions, r: &Reporter) -> Result<(LiftOutcome, Option<Ar
     ));
     if split > 0 {
         r.log(format!("lift: {split} functions too big for the compiler split into {pieces} pieces"));
+    }
+    if !unsupported.is_empty() {
+        // (each a trap in the lifted code: the guest stops there if it runs it)
+        let forms: Vec<String> = unsupported.iter().map(|(form, n)| format!("{n} {form}")).collect();
+        r.log(format!(
+            "lift: instructions lowering does not do, each a trap where it is (in the units lifted now): {}",
+            forms.join(", ")
+        ));
     }
     if units_lifted > 0 {
         r.log(format!(

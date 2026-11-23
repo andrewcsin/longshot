@@ -87,8 +87,10 @@ fn an_uncovered_instruction_stops_the_guest_there() {
     // (the build goes on: the word traps at its address when the guest reaches it)
     let img = image(&[FMADD_H, RET]);
     let p = plan(&[(BASE, 2)]);
-    let f = Program::new(&img, &p, &NONE).lift(BASE).unwrap().body;
-    assert_eq!(terms(&f), vec![format!("trap {BASE:#x} {FMADD_H:08x}")], "{f}");
+    let l = Program::new(&img, &p, &NONE).lift(BASE).unwrap();
+    assert_eq!(terms(&l.body), vec![format!("trap {BASE:#x} {FMADD_H:08x}")], "{}", l.body);
+    // (and it is counted, for the lift's summary: a gap in the coverage shows in the build's log)
+    assert_eq!(l.unsupported.len(), 1, "{:?}", l.unsupported);
 }
 
 // ---- the edits: each form on synthetic functions, verified, through the passes, and compiled by clang where found ----

@@ -1,0 +1,623 @@
+//! Declared settings (spec 11.5; `assets/modding/docs/settings.md` has every rule for authors, and the launcher keeps
+//! the same: `tests/mod_vectors/manifest.json`): what a setting is, the values it takes, and its values' JSON forms.
+//!
+//! A script mod's settings come from its `mod.json` ([`read`]); a native mod's from its
+//! [`SettingDecl`](crate::settings::SettingDecl)s, made into the same [`SettingSpec`] by the settings service. The
+//! checks and the JSON forms are the same for both.
+
+use serde_json::Value as J;
+
+use crate::json;
+
+/// Settings one mod declares, at most.
+pub const SETTINGS_MAX: usize = 64;
+/// The most bytes of a setting's id.
+pub const ID_MAX: usize = 64;
+/// The most bytes of a label, and of each choice's option.
+pub const LABEL_MAX: usize = 128;
+/// The most bytes of a help text.
+pub const HELP_MAX: usize = 1024;
+/// A choice's options, at most.
+pub const OPTIONS_MAX: usize = 64;
+/// The most bytes of a slider's or a number's unit.
+pub const UNIT_MAX: usize = 16;
+/// A text's `maxLength`, at most.
+pub const TEXT_MAX: usize = 4096;
+/// A text's `maxLength` when it gives none.
+pub const TEXT_DEFAULT: usize = 256;
+/// The most bytes of a key's or a button's name.
+pub const KEY_MAX: usize = 32;
+/// A slider's steps from its min to its max, at most (the menu moves it a step a press).
+pub const STEPS_MAX: f64 = 10_000.0;
+
+/// Where a setting's value is kept: the mod's storage scopes, in storage's order.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, PartialOrd, Ord)]
+pub enum SettingScope {
+    /// One value for the PC.
+    Global,
+    /// One value per mod list (the default).
+    Profile,
+    /// One value per save, following the game's save slot.
+    Save,
+}
+
+impl SettingScope {
+    /// Its name in `mod.json`.
+    #[must_use]
+    pub fn name(self) -> &'static str {
+        match self {
+            SettingScope::Global => "global",
+            SettingScope::Profile => "profile",
+            SettingScope::Save => "save",
+        }
+    }
+
+    /// The scope of that name.
+    #[must_use]
+    pub fn by_name(s: &str) -> Option<Self> {
+        [SettingScope::Global, SettingScope::Profile, SettingScope::Save].into_iter().find(|c| c.name() == s)
+    }
+}
+
+/// What a setting holds, with what each type has of its own.
+#[derive(Debug, Clone, PartialEq)]
+pub enum SettingType {
+    /// `true` or `false`.
+    Toggle,
+    /// One of a list, by index.
+    Choice {
+        /// The options' labels.
+        options: Vec<String>,
+    },
+    /// A number from `min` to `max`, on a step from `min`.
+    Slider {
+        /// Its lowest.
+        min: f64,
+        /// Its highest.
+        max: f64,
+        /// Its step (1 when not given).
+        step: f64,
+        /// Its unit, `None` for none.
+        unit: Option<String>,
+    },
+    /// A finite number, within its bounds when it has them (and on a step from `min`, or 0, when it has a step).
+    Number {
+        /// Its lowest, when it has one.
+        min: Option<f64>,
+        /// Its highest, when it has one.
+        max: Option<f64>,
+        /// Its step (0: any).
+        step: f64,
+        /// Its unit, `None` for none.
+        unit: Option<String>,
+    },
+    /// Text of at most `max_length` bytes with no control character.
+    Text {
+        /// Its most bytes of UTF-8.
+        max_length: usize,
+        /// Shown as dots, never logged.
+        secret: bool,
+    },
+    /// A key and a controller button: `{"key": name or null, "pad": name or null}`.
+    Keybind,
+    /// `"#rrggbb"`.
+    Color,
+    /// A button of a native mod's: no value (`null`), an action when pressed.
+    Button,
+}
+
+impl SettingType {
+    /// Its name in `mod.json`.
+    #[must_use]
+    pub fn name(&self) -> &'static str {
+        match self {
+            SettingType::Toggle => "toggle",
+            SettingType::Choice { .. } => "choice",
+            SettingType::Slider { .. } => "slider",
+            SettingType::Number { .. } => "number",
+            SettingType::Text { .. } => "text",
+            SettingType::Keybind => "keybind",
+            SettingType::Color => "color",
+            SettingType::Button => "button",
+        }
+    }
+}
+
+/// One declared setting.
+#[derive(Debug, Clone, PartialEq)]
+pub struct SettingSpec {
+    /// Its id: a lower-case letter, then letters, digits and `_` (a property name in every language the API has); for a
+    /// native mod's, its key in the options file.
+    pub id: String,
+    /// Its row's label.
+    pub label: String,
+    /// Its row's help, `None` for none.
+    pub help: Option<String>,
+    /// What it holds.
+    pub kind: SettingType,
+    /// Where its value is kept ("profile" when not given).
+    pub scope: SettingScope,
+    /// A change takes effect at the next start.
+    pub restart: bool,
+    /// Its default, in its canonical JSON form ([`json_of`] of it).
+    pub default: J,
+    /// (system mods only) the `longshot_options.ini` key whose line was this setting before it was a mod's, taken once
+    /// as its first value.
+    pub legacy_option: Option<String>,
+}
+
+impl SettingSpec {
+    /// Its default as JSON text: what `get` gives while nothing is stored.
+    #[must_use]
+    pub fn default_json(&self) -> String {
+        json_of(self, &self.default)
+    }
+
+    /// Whether it is a secret text (its value never logged).
+    #[must_use]
+    pub fn secret(&self) -> bool {
+        matches!(self.kind, SettingType::Text { secret: true, .. })
+    }
+}
+
+/// The names a keybind's key may have (the menu's keybind rows' and `longshot/ui`'s Keybind's): A to Z, 0 to 9, F1 to
+/// F24, Num0 to Num9, and the named ones.
+#[must_use]
+pub fn key_ok(k: &str) -> bool {
+    const NAMED: [&str; 38] = [
+        "Backspace", "Tab", "Enter", "Shift", "Ctrl", "Alt", "Space", "PageUp", "PageDown", "End", "Home", "Left", "Up",
+        "Right", "Down", "Delete", "Num*", "Num+", "Num-", "Num.", "Num/", "LShift", "RShift", "LCtrl", "RCtrl", "LAlt",
+        "RAlt", ";", "=", ",", "-", ".", "/", "`", "[", "\\", "]", "'",
+    ];
+    let b = k.as_bytes();
+    if b.len() == 1 && (b[0].is_ascii_uppercase() || b[0].is_ascii_digit()) {
+        return true;
+    }
+    if b.len() == 4 && k.starts_with("Num") && b[3].is_ascii_digit() {
+        return true;
+    }
+    if (b.len() == 2 || b.len() == 3) && b[0] == b'F' && b[1].is_ascii_digit() && b[1] != b'0' {
+        let f = if b.len() == 2 {
+            u32::from(b[1] - b'0')
+        } else if b[2].is_ascii_digit() {
+            u32::from(b[1] - b'0') * 10 + u32::from(b[2] - b'0')
+        } else {
+            0
+        };
+        return (1..=24).contains(&f);
+    }
+    NAMED.contains(&k)
+}
+
+/// The names a controller button may have, by the Switch's own labels.
+#[must_use]
+pub fn pad_ok(p: &str) -> bool {
+    const NAMES: [&str; 16] =
+        ["A", "B", "X", "Y", "L", "R", "ZL", "ZR", "Plus", "Minus", "Up", "Down", "Left", "Right", "LStick", "RStick"];
+    NAMES.contains(&p)
+}
+
+fn color_ok(c: &str) -> bool {
+    c.len() == 7 && c.starts_with('#') && c[1..].bytes().all(|b| b.is_ascii_hexdigit())
+}
+
+/// `v` on a step of `step` from `from`, within a millionth of a step (decimal steps such as 0.1 are not exact in binary).
+fn on_step(v: f64, from: f64, step: f64) -> bool {
+    let k = (v - from) / step;
+    if !(k < 1e15 && k > -1e15) {
+        return false; // (past where a double holds every step)
+    }
+    let r = (k.abs() + 0.5).trunc().copysign(k);
+    (k - r).abs() < 1e-6
+}
+
+fn whole_in(v: &J, lo: f64, hi: f64) -> bool {
+    v.as_f64().is_some_and(|n| n >= lo && n <= hi && n.fract() == 0.0)
+}
+
+fn finite(v: &J) -> bool {
+    v.as_f64().is_some_and(f64::is_finite)
+}
+
+/// Text of at most `max` bytes with no control character (the empty text too).
+fn setting_text_ok(s: &str, max: usize) -> bool {
+    s.len() <= max && !s.bytes().any(|c| c < 0x20 || c == 0x7f)
+}
+
+/// Text of 1 to `max` bytes with no control character.
+pub(crate) fn text_ok(s: &str, max: usize) -> bool {
+    !s.is_empty() && setting_text_ok(s, max)
+}
+
+/// Whether `v` is one of `s`'s values; why not when it is not.
+pub fn value_ok(s: &SettingSpec, v: &J) -> Result<(), String> {
+    let g = |x: f64| json::printf_g(x, 6);
+    match &s.kind {
+        SettingType::Toggle => v.as_bool().map(|_| ()).ok_or_else(|| "a toggle is true or false".into()),
+        SettingType::Choice { options } => {
+            let n = options.len();
+            if whole_in(v, 0.0, n as f64 - 1.0) {
+                Ok(())
+            } else {
+                Err(format!("a choice is the index of one of its {n} options, 0 to {}", n as i64 - 1))
+            }
+        }
+        SettingType::Slider { min, max, step, .. } => {
+            let Some(n) = v.as_f64().filter(|n| n >= min && n <= max) else {
+                return Err(format!("a number from {} to {}", g(*min), g(*max)));
+            };
+            if !on_step(n, *min, *step) {
+                return Err(format!("{} is not on a step of {} from {}", g(n), g(*step), g(*min)));
+            }
+            Ok(())
+        }
+        SettingType::Number { min, max, step, .. } => {
+            let Some(n) = v.as_f64() else { return Err("a number".into()) };
+            if min.is_some_and(|lo| n < lo) || max.is_some_and(|hi| n > hi) {
+                return Err(match (min, max) {
+                    (Some(lo), Some(hi)) => format!("a number from {} to {}", g(*lo), g(*hi)),
+                    (Some(lo), None) => format!("a number of at least {}", g(*lo)),
+                    (None, Some(hi)) => format!("a number of at most {}", g(*hi)),
+                    (None, None) => unreachable!("a bound was passed"),
+                });
+            }
+            let from = min.unwrap_or(0.0);
+            if *step > 0.0 && !on_step(n, from, *step) {
+                return Err(format!("{} is not on a step of {} from {}", g(n), g(*step), g(from)));
+            }
+            Ok(())
+        }
+        SettingType::Text { max_length, .. } => match v.as_str() {
+            None => Err("a text is a string".into()),
+            Some(t) if !setting_text_ok(t, *max_length) => {
+                Err(format!("a text of at most {max_length} bytes, with no control character (no line break)"))
+            }
+            Some(_) => Ok(()),
+        },
+        SettingType::Keybind => {
+            let Some(o) = v.as_object() else {
+                return Err("a keybind is {\"key\": a key's name or null, \"pad\": a button's name or null}".into());
+            };
+            for (k, f) in o {
+                let key = k == "key";
+                if !key && k != "pad" {
+                    let k: String = k.chars().take(32).collect();
+                    return Err(format!("a keybind has \"key\" and \"pad\", not \"{k}\""));
+                }
+                if f.is_null() {
+                    continue;
+                }
+                let ok = f.as_str().is_some_and(|n| if key { key_ok(n) } else { pad_ok(n) });
+                if !ok {
+                    return Err(if key {
+                        "\"key\" is a key's name, such as \"F6\", \"K\" or \"Space\", or null".into()
+                    } else {
+                        "\"pad\" is a button's name, such as \"L\", \"ZR\" or \"Minus\", or null".into()
+                    });
+                }
+            }
+            Ok(())
+        }
+        SettingType::Color => {
+            if v.as_str().is_some_and(color_ok) {
+                Ok(())
+            } else {
+                Err("a color is \"#rrggbb\"".into())
+            }
+        }
+        SettingType::Button => {
+            if v.is_null() {
+                Ok(())
+            } else {
+                Err("a button has no value".into())
+            }
+        }
+    }
+}
+
+/// A value of `s` (one [`value_ok`] took) as the JSON text a setting's value is kept as: numbers as the C wrote them,
+/// a colour in lower case, a keybind as `{"key":..,"pad":..}`.
+#[must_use]
+pub fn json_of(s: &SettingSpec, v: &J) -> String {
+    match &s.kind {
+        SettingType::Toggle => if v.as_bool() == Some(true) { "true" } else { "false" }.into(),
+        SettingType::Choice { .. } | SettingType::Slider { .. } | SettingType::Number { .. } => {
+            json::number(v.as_f64().unwrap_or(0.0))
+        }
+        SettingType::Text { .. } => json::string(v.as_str().unwrap_or("")),
+        SettingType::Color => json::string(&v.as_str().unwrap_or("#ffffff").to_ascii_lowercase()),
+        SettingType::Keybind => {
+            let part = |k: &str| v.get(k).and_then(J::as_str).map_or_else(|| "null".to_owned(), json::string);
+            format!("{{\"key\":{},\"pad\":{}}}", part("key"), part("pad"))
+        }
+        SettingType::Button => "null".into(),
+    }
+}
+
+/// A setting's id as `mod.json` may give it.
+fn id_ok(s: &str) -> bool {
+    let b = s.as_bytes();
+    !b.is_empty()
+        && b.len() <= ID_MAX
+        && b[0].is_ascii_lowercase()
+        && b[1..].iter().all(|&c| c.is_ascii_alphanumeric() || c == b'_')
+}
+
+/// One entry of `"settings"` read and checked as `settings.md` says; why not (the field at fault is `"settings"`).
+/// `system`: Longshot's own system mod's manifest, which alone may name a `legacyOption`.
+pub fn read(x: &J, system: bool) -> Result<SettingSpec, String> {
+    let Some(obj) = x.as_object() else { return Err("an entry that is not an object".into()) };
+    let id = match obj.get("id").and_then(J::as_str) {
+        None => return Err("a setting without an \"id\" (a string)".into()),
+        Some(id) if !id_ok(id) => {
+            let id: String = id.chars().take(80).collect();
+            return Err(format!(
+                "\"{id}\" is not a setting's id (a lower-case letter, then letters, digits and _, at most {ID_MAX})"
+            ));
+        }
+        Some(id) => id.to_owned(),
+    };
+    let what = format!("\"{id}\"");
+    let bad = |m: String| Err(format!("{what}: {m}"));
+    let ty = obj.get("type").and_then(J::as_str).unwrap_or("");
+    if !["toggle", "choice", "slider", "number", "text", "keybind", "color"].contains(&ty) {
+        return bad("\"type\" is one of toggle, choice, slider, number, text, keybind, color".into());
+    }
+    let label = match obj.get("label").and_then(J::as_str) {
+        Some(l) if text_ok(l, LABEL_MAX) => l.to_owned(),
+        _ => return bad(format!("\"label\" is text of 1 to {LABEL_MAX} bytes, with no control character")),
+    };
+    let help = match obj.get("help") {
+        None => None,
+        Some(h) => match h.as_str() {
+            Some(h) if text_ok(h, HELP_MAX) => Some(h.to_owned()),
+            _ => return bad(format!("\"help\" is text of 1 to {HELP_MAX} bytes, with no control character")),
+        },
+    };
+    let scope = match obj.get("scope") {
+        None => SettingScope::Profile,
+        Some(s) => match s.as_str().and_then(SettingScope::by_name) {
+            Some(s) => s,
+            None => return bad("\"scope\" is \"global\", \"profile\" or \"save\"".into()),
+        },
+    };
+    let restart = match obj.get("restart") {
+        None => false,
+        Some(r) => match r.as_bool() {
+            Some(r) => r,
+            None => return bad("\"restart\" is true or false".into()),
+        },
+    };
+    let secret = match obj.get("secret") {
+        None => false,
+        Some(r) => match r.as_bool() {
+            None => return bad("\"secret\" is true or false".into()),
+            Some(_) if ty != "text" => return bad("\"secret\" is for a text".into()),
+            Some(r) => r,
+        },
+    };
+    let legacy_option = match obj.get("legacyOption") {
+        None => None,
+        Some(_) if !system => return bad("\"legacyOption\" is for Longshot's own built-in mods".into()),
+        Some(l) => {
+            let key = l.as_str().filter(|k| {
+                !k.is_empty() && k.len() <= 64 && k.bytes().all(|c| c.is_ascii_lowercase() || c.is_ascii_digit() || c == b'_')
+            });
+            let Some(key) = key else {
+                return bad("\"legacyOption\" is an options file key (a-z, 0-9 and _, at most 64)".into());
+            };
+            if !["toggle", "text", "number"].contains(&ty) {
+                return bad("\"legacyOption\" is for a toggle, a text or a number".into());
+            }
+            Some(key.to_owned())
+        }
+    };
+    // (a field of another type's is refused, so a mistyped setting is found here and not by a player)
+    let own: [(&str, &[&str]); 6] = [
+        ("options", &["choice"]),
+        ("min", &["slider", "number"]),
+        ("max", &["slider", "number"]),
+        ("step", &["slider", "number"]),
+        ("unit", &["slider", "number"]),
+        ("maxLength", &["text"]),
+    ];
+    for (field, types) in own {
+        if obj.contains_key(field) && !types.contains(&ty) {
+            return bad(format!("\"{field}\" is not a field of a {ty}"));
+        }
+    }
+    let unit = match obj.get("unit") {
+        None => None,
+        Some(u) => match u.as_str() {
+            Some(u) if text_ok(u, UNIT_MAX) => Some(u.to_owned()),
+            _ => return bad(format!("\"unit\" is text of 1 to {UNIT_MAX} bytes")),
+        },
+    };
+    let def = obj.get("default");
+    let mut spec =
+        SettingSpec { id, label, help, kind: SettingType::Toggle, scope, restart, default: J::Bool(false), legacy_option };
+    match ty {
+        "toggle" => {
+            let d = match def {
+                None => false,
+                Some(d) => match d.as_bool() {
+                    Some(d) => d,
+                    None => return bad("its default is true or false".into()),
+                },
+            };
+            spec.default = J::Bool(d);
+        }
+        "choice" => {
+            let list = obj.get("options").and_then(J::as_array).filter(|l| (1..=OPTIONS_MAX).contains(&l.len()));
+            let Some(list) = list else { return bad(format!("\"options\" is a list of 1 to {OPTIONS_MAX} labels")) };
+            let mut options = Vec::with_capacity(list.len());
+            for o in list {
+                match o.as_str() {
+                    Some(o) if text_ok(o, LABEL_MAX) => options.push(o.to_owned()),
+                    _ => return bad(format!("an option is text of 1 to {LABEL_MAX} bytes, with no control character")),
+                }
+            }
+            if let Some(twice) = super::twice(options.iter().map(String::as_str)) {
+                let twice: String = twice.chars().take(80).collect();
+                return bad(format!("the option \"{twice}\" twice"));
+            }
+            let n = options.len();
+            if let Some(d) = def
+                && !whole_in(d, 0.0, n as f64 - 1.0)
+            {
+                return bad(format!("its default is an option's index, 0 to {}", n - 1));
+            }
+            spec.default = J::from(def.and_then(J::as_f64).unwrap_or(0.0));
+            spec.kind = SettingType::Choice { options };
+        }
+        "slider" | "number" => {
+            let (lo, hi, step) = (obj.get("min"), obj.get("max"), obj.get("step"));
+            if [lo, hi, step].into_iter().flatten().any(|v| !finite(v)) {
+                return bad("\"min\", \"max\" and \"step\" are numbers".into());
+            }
+            let slider = ty == "slider";
+            if slider && (lo.is_none() || hi.is_none()) {
+                return bad("a slider has \"min\" and \"max\"".into());
+            }
+            let min = lo.and_then(J::as_f64);
+            let max = hi.and_then(J::as_f64);
+            if let (Some(a), Some(b)) = (min, max)
+                && !(a < b || (!slider && a == b))
+            {
+                return bad("\"min\" is less than \"max\"".into());
+            }
+            let step = step.and_then(J::as_f64);
+            if step.is_some_and(|s| s <= 0.0) {
+                return bad("\"step\" is more than 0".into());
+            }
+            let step = step.unwrap_or(if slider { 1.0 } else { 0.0 });
+            if slider && (max.unwrap_or(0.0) - min.unwrap_or(0.0)) / step > STEPS_MAX {
+                return bad(format!("more than {} steps from \"min\" to \"max\"", STEPS_MAX as i64));
+            }
+            if def.is_some_and(|d| !finite(d)) {
+                return bad("its default is a number".into());
+            }
+            spec.kind = if slider {
+                SettingType::Slider { min: min.unwrap_or(0.0), max: max.unwrap_or(0.0), step, unit }
+            } else {
+                SettingType::Number { min, max, step, unit }
+            };
+            let d = def.and_then(J::as_f64).unwrap_or_else(|| min.unwrap_or(0.0));
+            spec.default = J::from(d);
+            if let Err(why) = value_ok(&spec, &spec.default) {
+                let none = if def.is_some() { "" } else { " (none given: min, or 0)" };
+                return bad(format!("its default{none} is not one of its values: {why}"));
+            }
+        }
+        "text" => {
+            let max_length = match obj.get("maxLength") {
+                None => TEXT_DEFAULT,
+                Some(m) if whole_in(m, 1.0, TEXT_MAX as f64) => m.as_f64().unwrap_or(0.0) as usize,
+                Some(_) => return bad(format!("\"maxLength\" is 1 to {TEXT_MAX} (bytes)")),
+            };
+            let d = match def {
+                None => String::new(),
+                Some(d) => match d.as_str() {
+                    Some(d) if setting_text_ok(d, max_length) => d.to_owned(),
+                    _ => {
+                        return bad(format!("its default is text of at most {max_length} bytes, with no control character"));
+                    }
+                },
+            };
+            spec.kind = SettingType::Text { max_length, secret };
+            spec.default = J::String(d);
+        }
+        "keybind" => {
+            spec.kind = SettingType::Keybind;
+            let (key, pad) = match def {
+                None => (None, None),
+                Some(J::String(k)) => {
+                    // ("F6": the key alone)
+                    if !key_ok(k) {
+                        let k: String = k.chars().take(32).collect();
+                        return bad(format!("its default \"{k}\" is not a key's name"));
+                    }
+                    (Some(k.clone()), None)
+                }
+                Some(d) => {
+                    if let Err(why) = value_ok(&spec, d) {
+                        return bad(format!("its default: {why}"));
+                    }
+                    let s = |k: &str| d.get(k).and_then(J::as_str).map(str::to_owned);
+                    (s("key"), s("pad"))
+                }
+            };
+            spec.default = keybind(key.as_deref(), pad.as_deref());
+        }
+        _ => {
+            // color
+            spec.kind = SettingType::Color;
+            let d = match def {
+                None => "#ffffff".to_owned(),
+                Some(d) => match d.as_str() {
+                    Some(c) if color_ok(c) => c.to_ascii_lowercase(),
+                    _ => return bad("its default is \"#rrggbb\"".into()),
+                },
+            };
+            spec.default = J::String(d);
+        }
+    }
+    Ok(spec)
+}
+
+/// A keybind's value: `{"key": key or null, "pad": pad or null}`.
+#[must_use]
+pub fn keybind(key: Option<&str>, pad: Option<&str>) -> J {
+    let mut m = serde_json::Map::new();
+    m.insert("key".into(), key.map_or(J::Null, |k| J::String(k.to_owned())));
+    m.insert("pad".into(), pad.map_or(J::Null, |p| J::String(p.to_owned())));
+    J::Object(m)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use serde_json::json;
+
+    fn spec(x: J) -> Result<SettingSpec, String> {
+        read(&x, false)
+    }
+
+    #[test]
+    fn defaults_and_their_json() {
+        let s = spec(json!({"id": "speed", "type": "slider", "label": "Speed", "min": 0, "max": 10, "step": 0.5})).unwrap();
+        assert_eq!(s.default_json(), "0");
+        assert!(value_ok(&s, &json!(2.5)).is_ok());
+        assert!(value_ok(&s, &json!(2.4)).is_err());
+        let c = spec(json!({"id": "tint", "type": "color", "label": "Tint", "default": "#ABCDEF"})).unwrap();
+        assert_eq!(c.default_json(), "\"#abcdef\"");
+        let k = spec(json!({"id": "go", "type": "keybind", "label": "Go", "default": "F6"})).unwrap();
+        assert_eq!(k.default_json(), "{\"key\":\"F6\",\"pad\":null}");
+        let t = spec(json!({"id": "name", "type": "text", "label": "Name", "default": "a\"b"})).unwrap();
+        assert_eq!(t.default_json(), "\"a\\\"b\"");
+        let n = spec(json!({"id": "n", "type": "number", "label": "N", "min": 1})).unwrap();
+        assert_eq!(n.default_json(), "1", "min when no default is given");
+    }
+
+    #[test]
+    fn refusals_name_the_setting() {
+        let e = spec(json!({"id": "n", "type": "number", "label": "N", "min": 1, "max": 2, "default": 3})).unwrap_err();
+        assert!(e.starts_with("\"n\": its default is not one of its values"), "{e}");
+        assert!(spec(json!({"id": "t", "type": "toggle", "label": "T", "secret": true})).is_err());
+        assert!(spec(json!({"id": "t", "type": "toggle", "label": "T", "options": []})).is_err());
+        assert!(spec(json!({"id": "t", "type": "toggle", "label": "T", "legacyOption": "x"})).is_err());
+        assert!(read(&json!({"id": "t", "type": "toggle", "label": "T", "legacyOption": "x"}), true).is_ok());
+        assert!(spec(json!({"id": "s", "type": "slider", "label": "S", "min": 0, "max": 100_000})).is_err());
+    }
+
+    #[test]
+    fn key_and_pad_names() {
+        for k in ["A", "7", "F1", "F24", "Num5", "Space", "\\"] {
+            assert!(key_ok(k), "{k}");
+        }
+        for k in ["F0", "F25", "a", "Num", "Esc"] {
+            assert!(!key_ok(k), "{k}");
+        }
+        assert!(pad_ok("ZR") && !pad_ok("Home"));
+    }
+}

@@ -2,6 +2,7 @@
 //! bounds (game/DESIGN.md).
 //!
 //! - [`value`] and [`error`]: the value model and the error classes every call uses;
+//! - [`json`] and [`manifest`]: the mods' JSON files read strictly, and `mod.json` checked;
 //! - [`call`]: a call's context ([`call::CallCx`]), promises, mod ids;
 //! - [`bindings`]: generated from the schema: the types, the per-namespace traits, the function and event tables;
 //! - [`services`]: each namespace's service, and the set of them;
@@ -13,6 +14,8 @@ pub mod bindings;
 pub mod call;
 pub mod error;
 pub mod journal;
+pub mod json;
+pub mod manifest;
 pub mod mods;
 pub mod script;
 pub mod services;

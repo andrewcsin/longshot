@@ -48,8 +48,9 @@ class SysrootTests(unittest.TestCase):
             tools = importlib.util.module_from_spec(spec)
             spec.loader.exec_module(tools)
             with contextlib.redirect_stdout(io.StringIO()):
-                tools.pack(str(source), str(root / "sysroot.zip"))
-            tools.unpack(str(root / "sysroot.zip"), "sysroot", str(root / "tool"))
+                tools.pack(str(source), str(root / "sysroot.tar.zst"))
+            # (a tool's archive holds its files at the top: tools.py's docstring, prefix "-")
+            tools.unpack(str(root / "sysroot.tar.zst"), "-", str(root / "tool"))
             self.assertEqual(os.readlink(root / "tool" / "lib"), "usr/lib")   # (the one link: relative, as packed)
             self.assertEqual((root / "tool" / "lib" / "x86_64-linux-gnu" / alias.name).read_bytes(), real.read_bytes())
             self.assertEqual(os.readlink(alias), str(real))

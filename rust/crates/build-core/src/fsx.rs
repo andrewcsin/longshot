@@ -89,6 +89,21 @@ pub fn write_atomic(path: &Path, bytes: &[u8]) -> Result<()> {
     })
 }
 
+/// `bytes` written to `path` whole, as [`write_atomic`] but not flushed to the disk first: for many small files a
+/// cache can lose (the object store's manifests), where a flush each would cost seconds.
+pub fn write_replace(path: &Path, bytes: &[u8]) -> Result<()> {
+    parent_made(path)?;
+    let tmp = temporary(path);
+    if let Err(e) = fs::write(&tmp, bytes) {
+        let _ = fs::remove_file(&tmp);
+        return Err(crate::Error::io(path, e));
+    }
+    rename(&tmp, path).map_err(|e| {
+        let _ = fs::remove_file(&tmp);
+        crate::Error::io(path, e)
+    })
+}
+
 /// `bytes` written to `path` only if it holds something else (or nothing): whether it was written.
 pub fn write_if_changed(path: &Path, bytes: &[u8]) -> Result<bool> {
     match fs::read(path) {

@@ -7,14 +7,19 @@ pub type Result<T, E = Error> = std::result::Result<T, E>;
 
 /// Why a build stopped.
 ///
-/// A [`Error::Player`] is said to the player as it is (the builder app shows it, `@@error <text>`): a sentence that says
-/// what happened and what to do, as `make_game.py`'s `fail()` texts do. The other kinds are the builder's own failures;
-/// the driver says them with the cause, and asks for the log.
+/// A [`Error::Player`] is said to the player as it is: a sentence that says what happened and what to do, with a
+/// stable `code` a launcher may show its own words for (the `error` event, [`crate::report`]). The other kinds are the
+/// builder's own failures; the driver says them with their cause, and asks for the log.
 #[derive(Debug, thiserror::Error)]
 pub enum Error {
     /// A reason the player can act on, in their words: a file missing, the wrong game version, a full disk.
-    #[error("{0}")]
-    Player(String),
+    #[error("{text}")]
+    Player {
+        /// Stable id, snake_case (`disk_full`, `wrong_game_version`, `work_folder_busy`).
+        code: &'static str,
+        /// The sentence.
+        text: String,
+    },
     /// A file or folder could not be read or written.
     #[error("{}: {source}", path.display())]
     Io {
@@ -43,9 +48,19 @@ pub enum Error {
 }
 
 impl Error {
-    /// A reason for the player.
-    pub fn player(text: impl Into<String>) -> Error {
-        Error::Player(text.into())
+    /// A reason for the player, with its stable `code`.
+    pub fn player(code: &'static str, text: impl Into<String>) -> Error {
+        Error::Player { code, text: text.into() }
+    }
+
+    /// Its stable id: a player error's own code, else the kind (`io`, `tool_failed`, `bad_data`).
+    pub fn code(&self) -> &'static str {
+        match self {
+            Error::Player { code, .. } => code,
+            Error::Io { .. } => "io",
+            Error::Tool { .. } => "tool_failed",
+            Error::Format { .. } => "bad_data",
+        }
     }
 
     /// An I/O error on `path`.

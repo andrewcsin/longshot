@@ -4,9 +4,8 @@
 //! files, lift the game's code, compile, finish. Each stage is a crate of its own; this one holds what they have in
 //! common, so that they say the same things the same way:
 //!
-//! - [`report`]: the lines the builder apps read on stdout (`@@stage`, `@@progress`, ..., or RecompLauncher's
-//!   `progress`/`error`/`check` with `--prepare`), from any thread;
-//! - [`Error`]: what stops a build, as the sentence a player reads, or as a plain error with its cause;
+//! - [`report`]: the build's events, as JSON Lines for a launcher (`--json`) or text for a person, from any thread;
+//! - [`Error`]: what stops a build: the sentence a player reads with a stable code, or a plain error with its cause;
 //! - [`jobs`] and [`memory`]: how many workers a step may run, and the gate that starts a big one only when the memory
 //!   free holds it;
 //! - [`fsx`]: the file operations a build needs to be safe against a stopped run, a full disk or an antivirus (atomic

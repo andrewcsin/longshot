@@ -1,4 +1,4 @@
-//! One build at a time in a work folder (`make_game.py`'s `lock_work`).
+//! One build at a time in a work folder.
 //!
 //! Two builds in one folder share its lift, its object cache and its lists: the second finds the lift done and
 //! compiles again every object the first has not cached yet, and one can delete or cut short the other's files. So the
@@ -27,10 +27,13 @@ impl WorkLock {
         let file = OpenOptions::new().create(true).append(true).open(&path).at(&path)?;
         match file.try_lock() {
             Ok(()) => Ok(WorkLock { _file: file }),
-            Err(TryLockError::WouldBlock) => Err(Error::player(format!(
-                "Another build is using the work folder {}. Wait for it to end (or stop it), then build again.",
-                work.display()
-            ))),
+            Err(TryLockError::WouldBlock) => Err(Error::player(
+                "work_folder_busy",
+                format!(
+                    "Another build is using the work folder {}. Wait for it to end (or stop it), then build again.",
+                    work.display()
+                ),
+            )),
             Err(TryLockError::Error(e)) => Err(Error::io(&path, e)),
         }
     }
@@ -44,7 +47,7 @@ mod tests {
     fn a_second_build_is_refused_until_the_first_lets_go() {
         let d = std::env::temp_dir().join(format!("build-core-lock-{}", std::process::id()));
         let first = WorkLock::take(&d).unwrap();
-        assert!(matches!(WorkLock::take(&d), Err(Error::Player(_))));
+        assert!(matches!(WorkLock::take(&d), Err(Error::Player { code: "work_folder_busy", .. })));
         drop(first);
         drop(WorkLock::take(&d).unwrap());
         let _ = std::fs::remove_dir_all(&d);

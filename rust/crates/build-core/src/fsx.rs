@@ -5,8 +5,8 @@
 //! "cut short" checks exist because of that). A file that is the same as before is not touched ([`write_if_changed`]),
 //! so its date stays and nothing that depends on it is rebuilt.
 
-use crate::error::IoContext;
 use crate::Result;
+use crate::error::IoContext;
 use std::fs;
 use std::io::Write;
 use std::path::{Path, PathBuf};

@@ -118,11 +118,7 @@ impl Gate {
         }
         let Some(free) = (self.free)() else { return true };
         // (what the running jobs may still take, on top of what they hold now)
-        let owed: u64 = r
-            .leases
-            .values()
-            .map(|l| l.need.saturating_sub(l.pid.and_then(self.held).unwrap_or(0)))
-            .sum();
+        let owed: u64 = r.leases.values().map(|l| l.need.saturating_sub(l.pid.and_then(self.held).unwrap_or(0))).sum();
         free.saturating_sub(owed).saturating_sub(self.reserve) >= need
     }
 

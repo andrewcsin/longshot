@@ -537,7 +537,8 @@ fn plan_host(
 }
 
 /// The renderer's own files: `gpu/vk/*.cpp` (bar the NGX runtime shim), its Insert menu's modules, Eden's
-/// recompiler and sirit, suyu's texture decoders.
+/// recompiler and sirit, and the CPU texture decoders (`gpu/vk/texdecode`: ported code, its PROVENANCE.md). suyu's
+/// sources (`gpu/third_party/suyu`) are not compiled: only its headers are read.
 pub fn vk_sources(gpu: &Path) -> Vec<PathBuf> {
     let vk = gpu.join("vk");
     let mut out = Vec::new();
@@ -553,8 +554,7 @@ pub fn vk_sources(gpu: &Path) -> Vec<PathBuf> {
     }
     out.extend(sorted_files(&vk, |f| f.ends_with(".cpp") && f != NGX_MSVC_RT));
     out.extend(sorted_files(&vk.join("menu"), |f| f.ends_with(".cpp")));
-    let textures = gpu.join("third_party/suyu/video_core/textures");
-    out.extend(["decoders.cpp", "astc.cpp"].iter().map(|f| textures.join(f)));
+    out.extend(sorted_files(&vk.join("texdecode"), |f| f.ends_with(".cpp")));
     out.sort();
     out
 }
@@ -702,7 +702,7 @@ fn plan_renderer(i: &Inputs, p: &mut Plan, tracy_flags: &[String], _dirs: &[Path
         let rel = src.strip_prefix(&vk).map(|r| r.to_string_lossy().replace('\\', "/"));
         let (name, lib) = match &rel {
             Ok(r) => (r.trim_end_matches(".cpp").replace('/', "_"), r.starts_with("eden/") || r.starts_with("sirit/")),
-            Err(_) => (format!("suyu_{}", file_name(&src).trim_end_matches(".cpp")), false),
+            Err(_) => (file_name(&src).trim_end_matches(".cpp").to_string(), false),
         };
         let base = file_name(&src);
         if lib {
@@ -900,5 +900,62 @@ mod tests {
         assert_eq!(u[0].1, Listed { sha1: "s2".into(), bytes: 10, cost: 5 });
         std::fs::write(d.join("units.txt"), "../x.ll 1 1 k s 1\n").unwrap();
         assert!(lifted_units(&d).is_err());
+    }
+
+    #[test]
+    fn the_renderer_compiles_the_cpu_texture_decoders_and_none_of_suyu_s_sources() {
+        // (main's #2307: the CPU decoders are texdecode's, compiled as the renderer's own files with its profile, and
+        // suyu's decoders.cpp and astc.cpp leave the build)
+        let gpu = crate::testdir("vk-sources");
+        for f in [
+            "vk/vk_draw.cpp",
+            "vk/vk_ngx_msvc_rt.cpp",
+            "vk/menu/threads.cpp",
+            "vk/texdecode/astc.cpp",
+            "vk/texdecode/block_linear.cpp",
+            "vk/texdecode/texdecode.h",
+            "vk/eden/a/b.cpp",
+            "vk/sirit/src/c.cpp",
+            "third_party/suyu/video_core/textures/decoders.cpp",
+            "third_party/suyu/video_core/textures/astc.cpp",
+        ] {
+            let p = gpu.join(f);
+            std::fs::create_dir_all(p.parent().unwrap()).unwrap();
+            std::fs::write(p, "").unwrap();
+        }
+        let got: Vec<String> = vk_sources(&gpu)
+            .iter()
+            .map(|p| p.strip_prefix(&gpu).unwrap().to_string_lossy().replace('\\', "/"))
+            .collect();
+        assert_eq!(
+            got,
+            [
+                "vk/eden/a/b.cpp",
+                "vk/menu/threads.cpp",
+                "vk/sirit/src/c.cpp",
+                "vk/texdecode/astc.cpp",
+                "vk/texdecode/block_linear.cpp",
+                "vk/vk_draw.cpp"
+            ]
+        );
+        // (the checkout's own: every texdecode source in it, none of suyu's, no two units of one object)
+        let real = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../../gpu");
+        let list = vk_sources(&real);
+        for f in sorted_files(&real.join("vk/texdecode"), |f| f.ends_with(".cpp")) {
+            assert!(list.contains(&f), "{} is not compiled", f.display());
+        }
+        assert!(
+            list.iter().any(|f| f.ends_with("texdecode/astc.cpp"))
+                && list.iter().any(|f| f.ends_with("texdecode/block_linear.cpp"))
+        );
+        assert!(!list.iter().any(|f| f.starts_with(real.join("third_party"))), "a gpu/third_party source is compiled");
+        let mut objects: Vec<String> = list
+            .iter()
+            .map(|f| f.strip_prefix(real.join("vk")).unwrap().to_string_lossy().replace(['/', '\\'], "_"))
+            .collect();
+        let n = objects.len();
+        objects.sort();
+        objects.dedup();
+        assert_eq!(objects.len(), n, "two sources make one object");
     }
 }

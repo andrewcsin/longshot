@@ -90,7 +90,7 @@ The build makes two modules: the game (`longshot.exe`, `longshot` on Linux) and 
 `longshot-builder`, is Rust 1.99.1, which `mise install` puts in (pinned in `mise.toml`, with rustfmt, clippy and the musl
 target). `dev.py`'s builds and `mise run build` compile it for you into your development folder's `cargo/`, from the
 checkout they build (`LONGSHOT_CARGO` names another cargo; `LONGSHOT_BUILD`, a ready-made `longshot-builder`); by hand,
-`cargo build --release -p longshot-builder`. CI and the release use rustup's 1.99.1 or `scripts/longshot_builder.py` (the parts
+`cargo build --release -p longshot-builder`. CI and the release use rustup's 1.99.1 or `scripts/longshot_builder.py build` (the parts
 `scripts/renhdrum.py` pins).
 
 **The quickest way to get exactly a player's tools** is to install `tools.lock`'s build tools into the checkout:
@@ -207,7 +207,7 @@ above; it needs nothing else, and unpacks what it carries into its cache at the 
 | `host/game/sites/` | One folder per supported game build, `<build id>/locations.toml`: where each hook site is in that build, which the lift finds and hooks ([hooks.md](reference/hooks.md)). Function names, offsets and a few masked instruction words; no other game data. In `host/` because every `longshot-builder` carries it: a pull request built with a nightly's tools gets its own tables |
 | `gpu/vk/` | The Vulkan renderer, with Eden's shader recompiler and sirit ([architecture](reference/architecture.md)) |
 | `gpu/render/`, `gpu/third_party/` | The op stream the host records and the renderer replays; suyu's headers, kept whole (none of its sources is compiled) |
-| `scripts/` | Development builds, test runs, profile readers, release tooling (`longshot_builder.py`: the release's `longshot-builder`, its pack and deltas); `scripts/linux/` (the Linux build tools) |
+| `scripts/` | Development builds, test runs, profile readers, release tooling (`longshot_builder.py`: the release's `longshot-builder` built with the pinned Rust; its pack and deltas are `longshot-builder dev release`); `scripts/linux/` (the Linux build tools) |
 | `tests/` | The game-free checks ([developing](developing.md#run-the-checks)) |
 | `third_party/` | Unmodified upstream code, each part with its `PROVENANCE.md` |
 | `assets/` | Shipped data: the guest profile and the renderer's profile (`profiles/`), pipeline state lists (`pipeline_states/`), scrubbed saves (`saves/`) |

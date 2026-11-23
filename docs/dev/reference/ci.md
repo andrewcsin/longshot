@@ -72,7 +72,7 @@ After 14 days with no push the label is removed.
 | `third-party.yml` | Pull request, push, nightly | `scripts/check_third_party.py`, and the upstream comparison at night |
 | `guide-screenshots.yml` | Pull request, push | The guide screenshots' source review |
 | `release.yml` | Push to `main`, tag `v*` | The nightly or the stable release: makes and publishes tools.lock's archives a line lacks (`tools-make`, `tools-publish`), calls `build-linux.yml` and `build-windows.yml`, signs and publishes ([releases](releases.md)) |
-| `build-linux.yml`, `build-windows.yml` | Called by `release.yml` | `longshot-builder-<v>-<p>` per platform, its deltas and manifest (`scripts/longshot_builder.py`: `sources`, `build`, `dry-run`, `release`) |
+| `build-linux.yml`, `build-windows.yml` | Called by `release.yml` | `longshot-builder-<v>-<p>` per platform, its deltas and manifest (`scripts/longshot_builder.py build`; then the runner's longshot-builder's `dev release`: `sources`, `dry-run`, `files`) |
 | `website.yml` | Push to `main` that changes the site's sources, hourly, pull request | Deploys longshot.magicbean.dev; a pull request gets a preview |
 | `vulkan-dlss.yml` | By hand | The Windows Vulkan back end built with NVIDIA's DLSS SDK and AMD FSR 4 |
 | `vulkan-fixtures.yml` | By hand | The authored Vulkan fixtures on Mesa's software driver |

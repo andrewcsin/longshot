@@ -303,6 +303,7 @@ dependencies = [
  "build-core",
  "build-driver",
  "cfg",
+ "crc32fast",
  "edits",
  "image",
  "lift",
@@ -310,6 +311,7 @@ dependencies = [
  "mir",
  "passes",
  "profile",
+ "serde",
  "serde_json",
  "sites",
 ]

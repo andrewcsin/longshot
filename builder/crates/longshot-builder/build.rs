@@ -1,5 +1,5 @@
-//! The sources a release carries (crate build_driver::sources): the archive `LONGSHOT_SOURCES` names, made by
-//! `scripts/longshot_builder.py sources`, embedded in the program; none when it is unset (a developer's build).
+//! The sources a release carries (crate build_driver::sources): the pack `LONGSHOT_SOURCES` names, made by
+//! `longshot-builder dev release sources`, embedded in the program; none when it is unset (a developer's build).
 
 use std::path::PathBuf;
 

@@ -1,13 +1,13 @@
 //! What a release's longshot-builder carries: everything a player's PC builds the game with. The sources the compile
 //! reads (host/, gpu/, the third-party code and assets the build reads, the release's name), the prebuilt third-party
-//! objects, and the build tools, embedded in the program as one pack (`scripts/longshot_builder.py sources` makes it;
-//! the longshot-builder crate's build.rs embeds the file `LONGSHOT_SOURCES` names). A developer's build carries none and
+//! objects, and the build tools, embedded in the program as one pack (`longshot-builder dev release sources` makes it,
+//! with [`write`] here; the longshot-builder crate's build.rs embeds the file `LONGSHOT_SOURCES` names). A developer's build carries none and
 //! builds from a checkout (`--root`, `LONGSHOT_ROOT`, or the checkout the program is in).
 //!
 //! The pack is made of members, each a zstd frame of its own, so that a release whose tools (or most of whose sources)
 //! did not change has the same bytes for those members, and a delta from the last release (`zstd --patch-from`) is
 //! small:
-//! - `tree/<part>`: the build's tree.
+//! - `tree/<part>`: the build's tree ([`TREE`] as tracked, but [`LEFT_OUT`]; its parts by [`group`]).
 //! - `tools/<name>`: a build tool, at `tools/<name>/` in the tree ([`tool_dir`]). Each is unpacked once into
 //!   `<cache>/tools/<name>-<its hash>/` and hard-linked from there into the tree, so the next release that carries the
 //!   same tool unpacks nothing of it.
@@ -28,6 +28,10 @@
 //!              the bytes; Unix only), u64 size (LE), 32 bytes SHA-256, the bytes; then u16 0,
 //!              u64 the number of files (LE)
 //! ```
+//!
+//! This file is the format's one writer ([`write`], [`tree_entries`], [`tool_entries`]) and its one reader ([`unpack`],
+//! [`unpack_into`]). The writer compresses each member with the zstd program at [`MEMBER_ZSTD`] (one thread, the
+//! frame's checksum), so the same files give the same bytes, and a release's members that did not change keep theirs.
 
 use build_core::{Error, IoContext, Result, fsx};
 use sha2::{Digest, Sha256};
@@ -481,60 +485,360 @@ fn write_files(m: &Member<'_>, dir: &Path) -> Result<u64> {
     }
 }
 
+// ---- the writer (`longshot-builder dev release sources`, `unpack`): the one that makes what the reader above reads ----
+
+/// The tree a player's build reads, as tracked: the game's sources, the third-party code it compiles and the licences
+/// the game folder gets, the assets the finish makes its files from.
+pub const TREE: [&str; 11] = [
+    "host",
+    "gpu",
+    "third_party",
+    "assets/profiles",
+    "assets/pipeline_states",
+    "assets/prompt_faces",
+    "assets/longshot.png",
+    "assets/longshot.ico",
+    "assets/addresses.ini",
+    "LICENSE",
+    "tools.lock",
+];
+/// What of [`TREE`] a player's build never reads: the third-party code only developers build (Tracy's client,
+/// FidelityFX SDK's shader sources) and RenHDrum's Rust sources (its built library comes as a file added: `--add`).
+pub const LEFT_OUT: [&str; 7] = [
+    "third_party/a64-kit/",
+    "third_party/tracy/",
+    "third_party/fidelityfx-sdk/",
+    "third_party/renhdrum/src/",
+    "third_party/renhdrum/vendor/",
+    "third_party/renhdrum/Cargo.",
+    "third_party/renhdrum/build.rs",
+];
+/// The zstd program's arguments for a member: one thread and its checksum, so the same files give the same bytes.
+pub const MEMBER_ZSTD: [&str; 5] = ["-19", "-T1", "-q", "-c", "--check"];
+
+/// A member's file: its bytes from a file or given.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum Body {
+    /// The file at this path (read when the member is made).
+    File(PathBuf),
+    /// These bytes (a link's: its target).
+    Bytes(Vec<u8>),
+}
+
+/// One file of a member: its path in the member, its mode (0 plain, 1 executable, 2 a link) and its bytes.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct Entry {
+    /// Relative, `/` separated.
+    pub path: String,
+    /// 0 plain, 1 executable, 2 a relative symbolic link (its bytes the target).
+    pub mode: u8,
+    /// Its bytes.
+    pub body: Body,
+}
+
+/// The files of the checkout at `root` tracked under `paths`, relative with `/`, sorted: jj's in a jj checkout (its
+/// working copy as the last jj command saw it: `jj status` first takes in what changed since), else git's.
+pub fn tracked(root: &Path, paths: &[&str]) -> std::result::Result<Vec<String>, String> {
+    use std::process::Command;
+    if root.join(".jj").is_dir() {
+        let out = Command::new("jj")
+            .args(["file", "list", "--ignore-working-copy", "-r", "@"])
+            .args(paths)
+            .current_dir(root)
+            .output();
+        if let Some(out) = out.ok().filter(|o| o.status.success()) {
+            let mut files: Vec<String> = String::from_utf8_lossy(&out.stdout)
+                .lines()
+                .map(|l| l.trim().replace('\\', "/"))
+                .filter(|l| !l.is_empty())
+                .collect();
+            files.sort();
+            return Ok(files);
+        }
+    }
+    let out = Command::new("git")
+        .args(["ls-files", "-z", "--"])
+        .args(paths)
+        .current_dir(root)
+        .output()
+        .map_err(|e| format!("git did not start: {e}"))?;
+    if !out.status.success() {
+        return Err(format!("git ls-files failed: {}", String::from_utf8_lossy(&out.stderr).trim()));
+    }
+    let mut files: Vec<String> =
+        String::from_utf8_lossy(&out.stdout).split('\0').filter(|f| !f.is_empty()).map(str::to_string).collect();
+    files.sort();
+    Ok(files)
+}
+
+/// Every file under `folder` (links to files followed, a link to a folder not walked): (relative path with `/`, path).
+fn files_under(folder: &Path) -> std::result::Result<Vec<(String, PathBuf)>, String> {
+    Ok(crate::tools::archive::entries(folder)?.into_iter().filter(|(_, p)| p.is_file()).collect())
+}
+
+fn executable_file(p: &Path) -> bool {
+    std::fs::metadata(p).is_ok_and(|m| crate::tools::archive::executable(&m))
+}
+
+/// The tree's files, sorted: `tracked` (the checkout's tracked files under [`TREE`], at `root`) but [`LEFT_OUT`],
+/// `VERSION` (the release's name), the third-party objects at `third_party_objects/` (`longshot-builder compile
+/// --third-party-objects`'s folder, its `set.json` in it) and each of `add` (`<path in the tree>=<file>`, over a tracked
+/// file of that path). A tree with no pipeline state list is refused: a release ships them.
+pub fn tree_entries(
+    root: &Path,
+    tracked: &[String],
+    version: &str,
+    objects: Option<&Path>,
+    add: &[String],
+) -> std::result::Result<Vec<Entry>, String> {
+    let mut all: BTreeMap<String, Entry> = BTreeMap::new();
+    let mut put = |path: String, mode: u8, body: Body| {
+        all.insert(path.clone(), Entry { path, mode, body });
+    };
+    for rel in tracked {
+        let full = root.join(rel);
+        if LEFT_OUT.iter().any(|l| rel.starts_with(l)) || !full.is_file() {
+            continue;
+        }
+        put(rel.clone(), u8::from(executable_file(&full)), Body::File(full));
+    }
+    put("VERSION".into(), 0, Body::Bytes(format!("{version}\n").into_bytes()));
+    if let Some(objects) = objects {
+        if !objects.join("set.json").is_file() {
+            return Err(format!(
+                "{} has no set.json (longshot-builder compile --third-party-objects makes it)",
+                objects.display()
+            ));
+        }
+        for (rel, full) in files_under(objects)? {
+            put(format!("third_party_objects/{rel}"), 0, Body::File(full));
+        }
+    }
+    for spec in add {
+        let (rel, file) = spec.split_once('=').unwrap_or((spec, ""));
+        let file = Path::new(file);
+        if rel.is_empty() || !file.is_file() {
+            return Err(format!("--add {spec}: not <path in the tree>=<file>"));
+        }
+        put(rel.replace('\\', "/"), u8::from(executable_file(file)), Body::File(file.to_path_buf()));
+    }
+    if !all.keys().any(|r| r.starts_with("assets/pipeline_states/") && r.ends_with(".bin.xz")) {
+        return Err("assets/pipeline_states/ holds no pipeline state list: a release ships them".into());
+    }
+    Ok(all.into_values().collect())
+}
+
+/// A tool's folder as a member's files, sorted: its files, and its relative links kept as links (mode 2); a link
+/// leading out of the folder is refused.
+pub fn tool_entries(folder: &Path) -> std::result::Result<Vec<Entry>, String> {
+    let mut out = Vec::new();
+    for (rel, full) in crate::tools::archive::entries(folder)? {
+        let meta = std::fs::symlink_metadata(&full).map_err(|e| format!("{}: {e}", full.display()))?;
+        if meta.file_type().is_symlink() {
+            let target = std::fs::read_link(&full).map_err(|e| format!("{}: {e}", full.display()))?;
+            let target = target.to_string_lossy().into_owned();
+            if !link_inside(&rel, &target) {
+                return Err(format!("{}: {rel} links outside the tool ({target})", folder.display()));
+            }
+            out.push(Entry { path: rel, mode: 2, body: Body::Bytes(target.into_bytes()) });
+        } else if meta.is_file() {
+            out.push(Entry {
+                path: rel,
+                mode: u8::from(crate::tools::archive::executable(&meta)),
+                body: Body::File(full),
+            });
+        }
+    }
+    out.sort_by(|a, b| a.path.cmp(&b.path));
+    Ok(out)
+}
+
+/// The tree member a file goes in: `tree/<its top folder>` (`third_party/<name>`, `assets/<name>` and `gpu/<name>` each
+/// apart: a change compresses again only its own part), `tree/files` for the top-level files.
+pub fn group(rel: &str) -> String {
+    let parts: Vec<&str> = rel.split('/').collect();
+    match parts.as_slice() {
+        [_] => "tree/files".into(),
+        [top @ ("third_party" | "assets" | "gpu"), name, _, ..] => format!("tree/{top}-{name}"),
+        [top, ..] => format!("tree/{top}"),
+        [] => "tree/files".into(),
+    }
+}
+
+/// A member's bytes before compression: [`MAGIC`], its files, the end (the format above).
+pub fn member_bytes(entries: &[Entry]) -> std::result::Result<Vec<u8>, String> {
+    let mut out = MAGIC.to_vec();
+    for e in entries {
+        let read;
+        let data: &[u8] = match &e.body {
+            Body::Bytes(b) => b,
+            Body::File(p) => {
+                read = std::fs::read(p).map_err(|err| format!("{}: {err}", p.display()))?;
+                &read
+            }
+        };
+        let name = e.path.as_bytes();
+        let len = u16::try_from(name.len()).map_err(|_| format!("{}: a path too long", e.path))?;
+        out.extend(len.to_le_bytes());
+        out.extend(name);
+        out.push(e.mode);
+        out.extend((data.len() as u64).to_le_bytes());
+        out.extend(Sha256::digest(data));
+        out.extend(data);
+    }
+    out.extend(0u16.to_le_bytes());
+    out.extend((entries.len() as u64).to_le_bytes());
+    Ok(out)
+}
+
+/// `(name, compressed bytes)` as the pack: its table, then the members' bytes in that order.
+pub fn pack_bytes(members: &[(String, Vec<u8>)]) -> Vec<u8> {
+    let mut head = PACK_MAGIC.to_vec();
+    head.extend((members.len() as u32).to_le_bytes());
+    let mut off = head.len() + members.iter().map(|(n, _)| 2 + n.len() + 48).sum::<usize>();
+    for (name, data) in members {
+        head.extend((name.len() as u16).to_le_bytes());
+        head.extend(name.as_bytes());
+        head.extend((off as u64).to_le_bytes());
+        head.extend((data.len() as u64).to_le_bytes());
+        head.extend(Sha256::digest(data));
+        off += data.len();
+    }
+    for (_, data) in members {
+        head.extend(data);
+    }
+    head
+}
+
+/// `raw` as one zstd frame, by the zstd program at [`MEMBER_ZSTD`] (the same bytes each time: one thread).
+pub fn compress(raw: &[u8]) -> std::result::Result<Vec<u8>, String> {
+    use std::process::{Command, Stdio};
+    let mut child = Command::new(crate::tools::archive::zstd()?)
+        .args(MEMBER_ZSTD)
+        .stdin(Stdio::piped())
+        .stdout(Stdio::piped())
+        .stderr(Stdio::piped())
+        .spawn()
+        .map_err(|e| format!("zstd did not start: {e}"))?;
+    let mut stdin = child.stdin.take().ok_or("zstd's input")?;
+    let (fed, out) = std::thread::scope(|s| {
+        let feed = s.spawn(move || stdin.write_all(raw));
+        let out = child.wait_with_output();
+        (feed.join(), out)
+    });
+    let out = out.map_err(|e| format!("zstd: {e}"))?;
+    if !out.status.success() {
+        let err = String::from_utf8_lossy(&out.stderr);
+        return Err(format!("zstd failed: {}", &err[err.len().saturating_sub(300)..]));
+    }
+    fed.map_err(|_| "zstd's input".to_string())?.map_err(|e| format!("zstd's input: {e}"))?;
+    Ok(out.stdout)
+}
+
+/// A member's compressor: its raw bytes to one zstd frame ([`compress`] for a release).
+pub type Compressor<'a> = &'a dyn Fn(&[u8]) -> std::result::Result<Vec<u8>, String>;
+
+/// What [`write`] made.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct Written {
+    /// Its members.
+    pub members: usize,
+    /// The files in them.
+    pub files: usize,
+    /// The members' bytes before compression.
+    pub raw: u64,
+    /// The pack's bytes.
+    pub size: u64,
+    /// The pack's SHA-256.
+    pub sha256: String,
+}
+
+/// The pack of `tree` (each [`group`] a member, by name) and `tools` (`(name, folder)`, each a member `tools/<name>`,
+/// in that order), compressed by `zstd` ([`compress`] for a release), written to `out` through `out.new`.
+pub fn write(
+    out: &Path,
+    tree: &[Entry],
+    tools: &[(String, PathBuf)],
+    zstd: Compressor<'_>,
+) -> std::result::Result<Written, String> {
+    let mut groups: BTreeMap<String, Vec<Entry>> = BTreeMap::new();
+    for e in tree {
+        groups.entry(group(&e.path)).or_default().push(e.clone());
+    }
+    let (mut members, mut raw_size, mut files) = (Vec::new(), 0u64, tree.len());
+    for (name, entries) in &groups {
+        let raw = member_bytes(entries)?;
+        raw_size += raw.len() as u64;
+        members.push((name.clone(), zstd(&raw)?));
+    }
+    for (name, folder) in tools {
+        let entries = tool_entries(folder)?;
+        let raw = member_bytes(&entries)?;
+        raw_size += raw.len() as u64;
+        files += entries.len();
+        members.push((format!("tools/{name}"), zstd(&raw)?));
+    }
+    let data = pack_bytes(&members);
+    if let Some(parent) = std::path::absolute(out).ok().as_deref().and_then(Path::parent) {
+        std::fs::create_dir_all(parent).map_err(|e| format!("{}: {e}", parent.display()))?;
+    }
+    let mut new = out.as_os_str().to_owned();
+    new.push(".new");
+    std::fs::write(&new, &data).map_err(|e| format!("{}: {e}", out.display()))?;
+    std::fs::rename(&new, out).map_err(|e| format!("{}: {e}", out.display()))?;
+    Ok(Written {
+        members: members.len(),
+        files,
+        raw: raw_size,
+        size: data.len() as u64,
+        sha256: hex(&Sha256::digest(&data)),
+    })
+}
+
+/// A pack's tree written into `folder` and each tool into `folder/tools/<name>`, every member's and file's SHA-256
+/// checked (as a release's program unpacks it, into a plain folder: a release's check of what it carries); the tree's
+/// files.
+pub fn unpack_into(pack: &[u8], folder: &Path) -> Result<u64> {
+    let mut n = 0;
+    for m in members(pack)? {
+        if hex(&Sha256::digest(m.bytes)) != m.sha {
+            return Err(bad(format!("{} is damaged", m.name)));
+        }
+        match m.name.strip_prefix("tools/") {
+            Some(tool) => {
+                write_files(&m, &folder.join("tools").join(tool))?;
+            }
+            None => n += write_files(&m, folder)?,
+        }
+    }
+    Ok(n)
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
 
-    /// A member of `files`, as scripts/longshot_builder.py writes one (its zstd level aside).
+    /// A member of `files`, as [`write`] makes one (ruzstd's fastest level for the zstd program's: the reader takes any).
     fn member(files: &[(&str, &[u8])]) -> Vec<u8> {
-        let mut raw = MAGIC.to_vec();
-        for (p, data) in files {
-            raw.extend((p.len() as u16).to_le_bytes());
-            raw.extend(p.as_bytes());
-            raw.push(0);
-            raw.extend((data.len() as u64).to_le_bytes());
-            raw.extend(Sha256::digest(data));
-            raw.extend(*data);
-        }
-        raw.extend(0u16.to_le_bytes());
-        raw.extend((files.len() as u64).to_le_bytes());
-        ruzstd::encoding::compress_to_vec(&raw[..], ruzstd::encoding::CompressionLevel::Fastest)
+        let modes: Vec<(&str, u8, &[u8])> = files.iter().map(|(p, d)| (*p, 0, *d)).collect();
+        member_modes(&modes)
     }
 
     /// A member of `(path, mode, bytes)` entries (mode 2: a link, its bytes the target).
-    #[cfg(unix)]
     fn member_modes(files: &[(&str, u8, &[u8])]) -> Vec<u8> {
-        let mut raw = MAGIC.to_vec();
-        for (p, mode, data) in files {
-            raw.extend((p.len() as u16).to_le_bytes());
-            raw.extend(p.as_bytes());
-            raw.push(*mode);
-            raw.extend((data.len() as u64).to_le_bytes());
-            raw.extend(Sha256::digest(data));
-            raw.extend(*data);
-        }
-        raw.extend(0u16.to_le_bytes());
-        raw.extend((files.len() as u64).to_le_bytes());
-        ruzstd::encoding::compress_to_vec(&raw[..], ruzstd::encoding::CompressionLevel::Fastest)
+        let entries: Vec<Entry> = files
+            .iter()
+            .map(|(p, mode, d)| Entry { path: p.to_string(), mode: *mode, body: Body::Bytes(d.to_vec()) })
+            .collect();
+        fast_zstd(&member_bytes(&entries).unwrap()).unwrap()
+    }
+
+    fn fast_zstd(raw: &[u8]) -> std::result::Result<Vec<u8>, String> {
+        Ok(ruzstd::encoding::compress_to_vec(raw, ruzstd::encoding::CompressionLevel::Fastest))
     }
 
     fn pack(members: &[(&str, Vec<u8>)]) -> Vec<u8> {
-        let mut head = PACK_MAGIC.to_vec();
-        head.extend((members.len() as u32).to_le_bytes());
-        let size: usize = members.iter().map(|(n, _)| 2 + n.len() + 48).sum();
-        let mut off = head.len() + size;
-        let mut body: Vec<u8> = Vec::new();
-        for (n, bytes) in members {
-            head.extend((n.len() as u16).to_le_bytes());
-            head.extend(n.as_bytes());
-            head.extend((off as u64).to_le_bytes());
-            head.extend((bytes.len() as u64).to_le_bytes());
-            head.extend(Sha256::digest(bytes));
-            off += bytes.len();
-            body.extend(bytes);
-        }
-        head.extend(body);
-        head
+        pack_bytes(&members.iter().map(|(n, b)| (n.to_string(), b.clone())).collect::<Vec<_>>())
     }
 
     /// One unpack at a time among the tests: each sets the process's tool table ([`tool_dir`]).
@@ -685,5 +989,125 @@ mod tests {
             std::fs::read_dir(cache.join("sources")).map(|d| d.flatten().collect()).unwrap_or_default();
         assert!(leftovers.is_empty(), "nothing half unpacked is left: {leftovers:?}");
         let _ = std::fs::remove_dir_all(&cache);
+    }
+
+    /// A small checkout: two tracked sources, one left out, a pipeline state list when `list`.
+    fn checkout(d: &Path, list: bool) -> Vec<String> {
+        let mut files = vec!["LICENSE", "host/a.c", "third_party/tracy/t.c", "gpu/vk/x/y.cpp"];
+        if list {
+            files.push("assets/pipeline_states/contrib/someone.bin.xz");
+        }
+        for f in &files {
+            std::fs::create_dir_all(d.join(f).parent().unwrap()).unwrap();
+            std::fs::write(d.join(f), f.as_bytes()).unwrap();
+        }
+        files.iter().map(|f| f.to_string()).collect()
+    }
+
+    #[test]
+    fn the_tree_carries_the_pipeline_state_lists_and_its_version() {
+        let d = scratch("tree-entries");
+        let tracked = checkout(&d, false);
+        let e = tree_entries(&d, &tracked, "v0.0.0-test", None, &[]).unwrap_err();
+        assert!(e.contains("no pipeline state list"), "{e}");
+        let tracked = checkout(&d, true);
+        let names: Vec<String> =
+            tree_entries(&d, &tracked, "v0.0.0-test", None, &[]).unwrap().into_iter().map(|e| e.path).collect();
+        assert!(names.contains(&"assets/pipeline_states/contrib/someone.bin.xz".to_string()));
+        assert!(names.contains(&"VERSION".to_string()) && names.contains(&"host/a.c".to_string()));
+        assert!(!names.iter().any(|n| n.starts_with("third_party/tracy/")), "left out");
+        let mut sorted = names.clone();
+        sorted.sort();
+        assert_eq!(names, sorted);
+        assert!(tree_entries(&d, &tracked, "v", Some(&d.join("no-objects")), &[]).is_err(), "no set.json");
+        assert!(tree_entries(&d, &tracked, "v", None, &["host/b.c".into()]).is_err(), "not <path>=<file>");
+        let _ = std::fs::remove_dir_all(&d);
+    }
+
+    #[test]
+    fn the_members_are_grouped_by_top_folder() {
+        assert_eq!(group("VERSION"), "tree/files");
+        assert_eq!(group("host/a.c"), "tree/host");
+        assert_eq!(group("third_party/imgui/a.h"), "tree/third_party-imgui");
+        assert_eq!(group("third_party/LICENSE"), "tree/third_party");
+        assert_eq!(group("gpu/vk/x.cpp"), "tree/gpu-vk");
+        assert_eq!(group("assets/longshot.png"), "tree/assets");
+        assert_eq!(group("third_party_objects/set.json"), "tree/third_party_objects");
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn what_the_writer_writes_the_reader_reads_the_same_each_time() {
+        use std::os::unix::fs::PermissionsExt;
+        let d = scratch("writer");
+        let tracked = checkout(&d, true);
+        std::fs::create_dir_all(d.join("objects/linux")).unwrap();
+        std::fs::write(d.join("objects/set.json"), b"{}").unwrap();
+        std::fs::write(d.join("objects/linux/a.o"), b"obj").unwrap();
+        std::fs::write(d.join("renhdrum.so"), b"lib").unwrap();
+        let tool = d.join("bundle/clang");
+        std::fs::create_dir_all(tool.join("usr/lib")).unwrap();
+        std::fs::write(tool.join("usr/lib/a.so"), b"a").unwrap();
+        std::fs::write(tool.join("clang"), b"#!clang").unwrap();
+        std::fs::set_permissions(tool.join("clang"), std::fs::Permissions::from_mode(0o755)).unwrap();
+        std::os::unix::fs::symlink("usr/lib", tool.join("lib")).unwrap();
+        let add = ["third_party/renhdrum/renhdrum.so=".to_string() + &d.join("renhdrum.so").display().to_string()];
+        let tree = tree_entries(&d, &tracked, "nightly-7", Some(&d.join("objects")), &add).unwrap();
+        let tools = [("clang".to_string(), tool.clone())];
+        let out = d.join("out/sources.pack");
+        let w = write(&out, &tree, &tools, &fast_zstd).unwrap();
+        let first = std::fs::read(&out).unwrap();
+        assert_eq!((w.size, w.files), (first.len() as u64, tree.len() + 3));
+        assert_eq!(write(&out, &tree, &tools, &fast_zstd).unwrap(), w, "the same files, the same bytes");
+        assert_eq!(std::fs::read(&out).unwrap(), first);
+        assert_eq!(carried_release(&first).unwrap().0, "nightly-7");
+        let into = d.join("carried");
+        assert_eq!(unpack_into(&first, &into).unwrap(), tree.len() as u64);
+        assert_eq!(std::fs::read(into.join("host/a.c")).unwrap(), b"host/a.c");
+        assert_eq!(std::fs::read(into.join("third_party_objects/linux/a.o")).unwrap(), b"obj");
+        assert_eq!(std::fs::read(into.join("third_party/renhdrum/renhdrum.so")).unwrap(), b"lib");
+        assert_eq!(std::fs::read(into.join("VERSION")).unwrap(), b"nightly-7\n");
+        let clang = into.join("tools/clang");
+        assert_eq!(std::fs::metadata(clang.join("clang")).unwrap().permissions().mode() & 0o777, 0o755);
+        assert_eq!(std::fs::read_link(clang.join("lib")).unwrap(), Path::new("usr/lib"));
+        assert!(unpack_into(&first, &into).is_err(), "nothing written over what is there");
+        // (and the cache's unpack, a player's, reads the same pack)
+        let _one = serial();
+        let u = unpack(&first, &d.join("cache")).unwrap();
+        assert_eq!(u.files, tree.len() as u64);
+        assert_eq!(std::fs::read(u.tools["clang"].join("clang")).unwrap(), b"#!clang");
+        // (a tool whose link leads out of it is refused)
+        std::os::unix::fs::symlink("../../etc", tool.join("out")).unwrap();
+        assert!(tool_entries(&tool).unwrap_err().contains("links outside the tool"));
+        let _ = std::fs::remove_dir_all(&d);
+    }
+
+    #[test]
+    fn the_zstd_program_gives_the_same_frame_each_time() {
+        if crate::tools::archive::zstd().is_err() {
+            eprintln!("no zstd program: skipped");
+            return;
+        }
+        let raw = member_bytes(&[Entry { path: "a".into(), mode: 0, body: Body::Bytes(vec![7; 100_000]) }]).unwrap();
+        let one = compress(&raw).unwrap();
+        assert_eq!(compress(&raw).unwrap(), one);
+        let mut back = Vec::new();
+        ruzstd::decoding::StreamingDecoder::new(&one[..]).unwrap().read_to_end(&mut back).unwrap();
+        assert_eq!(back, raw);
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn a_plain_unpack_writes_nothing_through_a_link() {
+        // (tests/test_unpack_links.py's, which checked the Python unpacker this replaces)
+        let d = scratch("plain-links");
+        let hostile = member_modes(&[("a/b", 2, b".."), ("a/b/c", 2, b".."), ("a/b/c/escaped", 0, b"x")]);
+        assert!(unpack_into(&pack(&[("tree/x", hostile)]), &d.join("h")).is_err());
+        assert!(!d.join("escaped").exists() && !d.parent().unwrap().join("escaped").exists());
+        let over = member_modes(&[("a/l", 2, b"x"), ("a/l", 0, b"y")]);
+        assert!(unpack_into(&pack(&[("tree/x", over)]), &d.join("o")).is_err());
+        let fine = member_modes(&[("usr/lib/a.so", 0, b"a"), ("lib", 2, b"usr/lib")]);
+        assert_eq!(unpack_into(&pack(&[("tree/x", fine)]), &d.join("f")).unwrap(), 2);
+        let _ = std::fs::remove_dir_all(&d);
     }
 }

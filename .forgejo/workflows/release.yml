@@ -21,8 +21,10 @@
 #    the lock is read is the builder, and it needs none of the tools to be built.
 # 2. linux, windows (build-linux.yml, build-windows.yml), per platform p (linux-x64, windows-x64):
 #    longshot-builder-<v>-<p> (.exe on Windows), the deltas to it from the channel's last 5 releases,
-#    longshot-builder-<from>-to-<v>-<p>.zst-patch, and its manifest, longshot-builder-<v>-<p>.json (scripts/longshot_builder.py).
-# 3. publish: RecompLauncher's longshot-builder-<v>-<p>-recomplauncher.zip (the program and recomplauncher.json), SHA256SUMS
+#    longshot-builder-<from>-to-<v>-<p>.zst-patch, and its manifest, longshot-builder-<v>-<p>.json (`longshot-builder dev
+#    release`, run by each job's own Linux longshot-builder).
+# 3. publish: RecompLauncher's longshot-builder-<v>-<p>-recomplauncher.zip (the program and recomplauncher.json: `longshot-builder
+#    dev release recomplauncher`, by a longshot-builder built in the job from the checkout, never one the builds made), SHA256SUMS
 #    over the files and tools.lock, SHA256SUMS.sig (the release key), the notes (git-cliff, cliff.toml),
 #    then a draft release with every file, published last: until then no launcher sees it. A nightly also prunes the
 #    nightlies past the newest 20 that are 5 days old or more. Nothing is committed back to the repository.
@@ -396,6 +398,12 @@ jobs:
         with:
           name: longshot-builder-windows
           path: files
+      # (the builder that zips RecompLauncher's files, mise.toml's Rust: scripts/ci_rust.sh. Built here from the checkout:
+      # this runner runs no program another runner built)
+      - name: longshot-builder for the zips
+        run: |
+          scripts/ci_rust.sh
+          cargo build --locked -q -p longshot-builder
       - name: The files
         run: |
           git fetch -q --tags origin
@@ -405,7 +413,7 @@ jobs:
             exe=; [ "$p" = windows-x64 ] && exe=.exe
             test -f "files/longshot-builder-$TAG-$p$exe" && test -f "files/longshot-builder-$TAG-$p.json"
             # (RecompLauncher's release file: the same program and recomplauncher.json; SHA256SUMS below names it too)
-            python3 -I scripts/longshot_builder.py recomplauncher "files/longshot-builder-$TAG-$p$exe" --out files
+            target/debug/longshot-builder dev release recomplauncher "files/longshot-builder-$TAG-$p$exe" --out files
           done
       - name: SHA256SUMS, signed
         env:

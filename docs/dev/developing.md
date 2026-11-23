@@ -505,8 +505,8 @@ A change to the lifter, the compile flags, the shader preparation or `tools.lock
    folder, the stores), a new game folder, and an empty `__GL_SHADER_DISK_CACHE_PATH`.
 2. Download the release's (or your build's) `longshot-builder-<v>-<platform>` and `SHA256SUMS`, and check them
    (`python -I ../Tooling/scripts/release.py verify SHA256SUMS --files .`, Tooling's release tool, with
-   `SHA256SUMS.sig` beside it). A build of your own: `python -I scripts/longshot_builder.py sources` and `build
-   --sources` ([releases](reference/releases.md#tools)).
+   `SHA256SUMS.sig` beside it). A build of your own: `longshot-builder dev release sources`, then `python -I
+   scripts/longshot_builder.py build --sources` ([releases](reference/releases.md#tools)).
 3. Run `longshot-builder-<v>-<platform> build --game <your .nup> --out <new folder> --language en-US --compile-shaders
    most --json`, keeping the events. Its first step unpacks what it carries (about 2 s), in the `read` stage's time.
 4. Read the times: each stage from its `stage` event to the next, the whole build and the compile from the `done`

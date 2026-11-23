@@ -17,9 +17,10 @@ with. It parses the command line and hands the work to `build-driver`.
   longshot-builder sources | perf-report | stamps
   longshot-builder dev discover | sites | lift | profile | words | decode ...   (the lifter's own, for developers)
   longshot-builder dev tools check | install | add | missing | publish | make  (tools.lock: developers, CI, the release)
+  longshot-builder dev release sources | unpack | dry-run | fetch-bases | deltas | files | recomplauncher   (the release's)
   ```
 
-- [`build.rs`](build.rs): embeds the pack the file `LONGSHOT_SOURCES` names (made by `scripts/longshot_builder.py
+- [`build.rs`](build.rs): embeds the pack the file `LONGSHOT_SOURCES` names (made by `longshot-builder dev release
   sources`); a developer's build, with it unset, carries none and builds from `--root` or its checkout.
 - [`src/dev/`](src/dev): `longshot-builder dev`, the lifter and its parts run alone, over a work folder's image, without
   the rest of a build (players never run it; `longshot-builder lift --work <dir>` is the lift as a build runs it). It is
@@ -38,13 +39,21 @@ with. It parses the command line and hands the work to `build-driver`.
     each word as a function of its own, for `tests/test_lifter_semantics.py`;
   - [`tools_cmd.rs`](src/dev/tools_cmd.rs): `tools`: `tools.lock`, the build tools the builder carries (over build-driver's
     `tools::{lock, archive, store}`): `check [--require]`, `install <folder> --system <s>`, `add`, `missing`, `publish`,
-    `make <folder> --out <archive>` (docs/dev/reference/releases.md, "tools.lock").
+    `make <folder> --out <archive>` (docs/dev/reference/releases.md, "tools.lock");
+  - [`release_cmd.rs`](src/dev/release_cmd.rs): `release`, a release's packaging, run in CI by a builder built first:
+    `sources` (the pack it carries, by build-driver's `sources` writer: the same files give the same bytes), `unpack`
+    (a pack into a plain folder, checked), `dry-run <program>` (a player's build's dry run, with and without AMD FSR 4,
+    checked), `recomplauncher <full file>` (RecompLauncher's zip, stored, the same files giving the same bytes);
+  - [`release_deltas.rs`](src/dev/release_deltas.rs): `fetch-bases` (the channel's last 5 releases' full files, from
+    the release API by curl, each checked against its manifest), `deltas` (`zstd --patch-from` from each, checked to
+    give the full file back, and the manifest), `files` (a release's stamps, bases, deltas and manifest together).
 
 ## Used by / uses
 
-Used by nothing in the workspace (it is the program); `tests/test_lifter_semantics.py` runs `dev words`. Uses
-`build-driver`, `build-core` and `build-assets` (`share`); `dev` uses `a64`, `cfg`, `edits`, `image`, `lift`, `llvm`,
-`mir`, `passes`, `profile` and `sites`.
+Used by nothing in the workspace (it is the program); `tests/test_lifter_semantics.py` runs `dev words`; CI's release
+jobs run `dev tools` and `dev release`. Uses `build-driver`, `build-core` and `build-assets` (`share`); `dev` uses `a64`,
+`cfg`, `edits`, `image`, `lift`, `llvm`, `mir`, `passes`, `profile` and `sites`, and `dev release` serde_json (the
+manifest) and crc32fast (the zip).
 
 ## Rules it keeps
 

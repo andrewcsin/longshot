@@ -18,10 +18,11 @@ folder; `longshot-builder` is a thin command over it.
 - [`src/assets.rs`](src/assets.rs): the finish's assets over `build_assets::Finish`; [`src/shaders.rs`](src/shaders.rs):
   `longshot --prepare-shaders` under the builder's progress bar.
 - [`src/layout.rs`](src/layout.rs): the per-user cache, a work folder per game folder, the shared stores.
-- [`src/sources.rs`](src/sources.rs): the tree and tools a release carries, unpacked at first use;
+- [`src/sources.rs`](src/sources.rs): the tree and tools a release carries: the pack's one writer (`write`,
+  `tree_entries`, `tool_entries`, by `longshot-builder dev release sources`) and its reader, unpacked at first use;
   [`src/tools/`](src/tools/mod.rs): the build tools and the stamps (`longshot-builder stamps`); `tools.lock` read and
   checked (`lock.rs`, its one reader), the tools' archives made and unpacked the same every time (`archive.rs`), Longshot's
-  store (`store.rs`), for `longshot-builder dev tools`;
+  store and the release API read with curl (`store.rs`), for `longshot-builder dev tools` and `dev release`;
   [`src/runtimes.rs`](src/runtimes.rs): the upscalers' vendor runtimes, pinned by SHA-256.
 - [`src/log.rs`](src/log.rs), [`src/redact.rs`](src/redact.rs): the run log, without the player's home folder and
   name; [`src/times.rs`](src/times.rs): `build_times.json`; [`src/perf.rs`](src/perf.rs): `longshot-builder perf-report`.

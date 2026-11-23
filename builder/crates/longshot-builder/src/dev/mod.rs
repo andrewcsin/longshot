@@ -6,13 +6,17 @@
 //! - `profile`: a run's counts as a guest profile (profile_cmd.rs);
 //! - `words`: single instructions as functions, for the semantics check (words.rs);
 //! - `decode <hex word> ...`: each instruction word as the decoder sees it;
-//! - `tools`: tools.lock, the build tools the builder carries: check, install, add, missing, publish, make (tools_cmd.rs).
+//! - `tools`: tools.lock, the build tools the builder carries: check, install, add, missing, publish, make (tools_cmd.rs);
+//! - `release`: a release's packaging: the pack it carries (sources, unpack), its dry run, the earlier releases' files,
+//!   the deltas and the manifest (fetch-bases, deltas, files), RecompLauncher's zip (release_cmd.rs, release_deltas.rs).
 
 use std::process::ExitCode;
 
 mod discover;
 mod lift_cmd;
 mod profile_cmd;
+mod release_cmd;
+mod release_deltas;
 mod sites_cmd;
 mod tools_cmd;
 mod words;
@@ -29,7 +33,8 @@ const USAGE: &str = "usage: longshot-builder dev discover --image <dir>
        longshot-builder dev profile --map <profile_map.txt> --raw <counts> ... [--into <profile>] --out <profile>
        longshot-builder dev words --in <file> --pc <hex> --out <file.ll> --list <file>
        longshot-builder dev decode <hex word> ...
-       longshot-builder dev tools [--lock <file>] check|install|add|missing|publish|make ... (dev tools --help)";
+       longshot-builder dev tools [--lock <file>] check|install|add|missing|publish|make ... (dev tools --help)
+       longshot-builder dev release sources|unpack|dry-run|fetch-bases|deltas|files|recomplauncher ... (dev release --help)";
 
 fn decode(words: &[String]) -> ExitCode {
     let mut ok = true;
@@ -57,6 +62,7 @@ pub fn run(args: &[String]) -> ExitCode {
         Some("profile") => profile_cmd::run(&args[1..]),
         Some("decode") if args.len() > 1 => decode(&args[1..]),
         Some("tools") => tools_cmd::run(&args[1..]),
+        Some("release") => release_cmd::run(&args[1..]),
         Some("--help" | "-h" | "help") => {
             println!("{USAGE}");
             ExitCode::SUCCESS

@@ -3,8 +3,9 @@ every release path carries them. v2.0.8 to v2.0.14 shipped none (their app parts
 profile), and a new install's first field load was drawn white for seconds while its pipelines compiled in play.
 
   - the committed sources are xz files of whole lists of this build's format, and hold pipelines;
-  - scripts/longshot_builder.py sources carries them in what a release's longshot-builder carries (assets/pipeline_states/), and
-    stops when there are none.
+  - `longshot-builder dev release sources` carries them in what a release's longshot-builder carries
+    (assets/pipeline_states/), and stops when there are none (build-driver's sources.rs:
+    the_tree_carries_the_pipeline_state_lists_and_its_version).
 
 Game-free: the list holds shader hashes and draw state, and the rest is synthetic.
     python -I -B tests/test_ship_state_list.py
@@ -60,26 +61,12 @@ class ShippedList(unittest.TestCase):
         recs = self.tool.check_sources(str(self.src))
         self.assertGreater(len(recs), 0)
 
-    def entries(self, with_list):
-        """longshot_builder.py's archive entries for a small checkout, with or without a source of the shipped list"""
-        root = self.tmp / ("repo-%d" % with_list)
-        files = ["LICENSE", "host/a.c"]
-        if with_list:
-            files.append("assets/pipeline_states/contrib/someone.bin.xz")
-        for f in files:
-            (root / f).parent.mkdir(parents=True, exist_ok=True)
-            (root / f).write_bytes(self.fake_list(3) if f.endswith(".xz") else b"x")
-        lb = load("longshot_build_under_test", ROOT / "scripts" / "longshot_builder.py")
-        lb.ROOT = str(root)
-        lb.tracked = lambda paths: sorted(files)
-        return lb.archive_entries("v0.0.0-test")
-
     def test_the_program_carries_it(self):
-        names = [rel for rel, _, _ in self.entries(True)]
-        self.assertIn("assets/pipeline_states/contrib/someone.bin.xz", names)
-        self.assertIn("VERSION", names)
-        with self.assertRaises(SystemExit):
-            self.entries(False)
+        rust = (ROOT / "builder" / "crates" / "build-driver" / "src" / "sources.rs").read_text(encoding="utf-8")
+        tree = rust[rust.index("pub const TREE"):rust.index("pub const LEFT_OUT")]
+        self.assertIn('"assets/pipeline_states"', tree)
+        self.assertIn("holds no pipeline state list: a release ships them", rust)
+        self.assertIn("fn the_tree_carries_the_pipeline_state_lists_and_its_version()", rust)
 
 
 if __name__ == "__main__":

@@ -136,7 +136,7 @@ fn headers(name: &str, mode: u32, size: u64, kind: u8, link: &str) -> Vec<u8> {
 
 /// What a folder holds, for [`pack`]: (relative path, full path), every folder, file and link, sorted by path (a link to
 /// a folder is a link, not walked).
-fn entries(folder: &Path) -> Result<Vec<(String, PathBuf)>, String> {
+pub(crate) fn entries(folder: &Path) -> Result<Vec<(String, PathBuf)>, String> {
     fn walk(dir: &Path, rel: &str, out: &mut Vec<(String, PathBuf)>) -> Result<(), String> {
         let read = std::fs::read_dir(dir).map_err(|e| format!("{}: {e}", dir.display()))?;
         for e in read {
@@ -159,13 +159,13 @@ fn entries(folder: &Path) -> Result<Vec<(String, PathBuf)>, String> {
 }
 
 #[cfg(unix)]
-fn executable(m: &std::fs::Metadata) -> bool {
+pub(crate) fn executable(m: &std::fs::Metadata) -> bool {
     use std::os::unix::fs::PermissionsExt;
     m.permissions().mode() & 0o100 != 0
 }
 
 #[cfg(not(unix))]
-fn executable(_: &std::fs::Metadata) -> bool {
+pub(crate) fn executable(_: &std::fs::Metadata) -> bool {
     true // (as Python's os.access(X_OK) on Windows: any file)
 }
 

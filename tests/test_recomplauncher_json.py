@@ -129,32 +129,19 @@ class RecompLauncherJsonTests(unittest.TestCase):
         self.assertIn('pub const RECORD_FILE: &str = "longshot_builder.json";', folder)
 
     def test_the_release_zip_carries_it(self):
-        # (scripts/longshot_builder.py recomplauncher: the release's program as longshot-builder, and this file as it is,
-        # beside it, where RecompLauncher reads it; the release workflow makes one a platform, and SHA256SUMS names it)
-        import importlib.util, tempfile, zipfile
-        spec = importlib.util.spec_from_file_location("longshot_builder_rl", ROOT / "scripts" / "longshot_builder.py")
-        lb = importlib.util.module_from_spec(spec)
-        spec.loader.exec_module(lb)
-        with tempfile.TemporaryDirectory() as tmp:
-            for platform, exe in (("linux-x64", ""), ("windows-x64", ".exe")):
-                full = Path(tmp) / ("longshot-builder-v3.2.0-%s%s" % (platform, exe))
-                full.write_bytes(b"the program " + platform.encode())
-                import contextlib, io
-                with contextlib.redirect_stdout(io.StringIO()):
-                    lb.main(["recomplauncher", str(full)])
-                out = Path(tmp) / ("longshot-builder-v3.2.0-%s-recomplauncher.zip" % platform)
-                first = out.read_bytes()
-                with contextlib.redirect_stdout(io.StringIO()):
-                    lb.main(["recomplauncher", str(full)])
-                self.assertEqual(out.read_bytes(), first, "the same files make the same zip")
-                with zipfile.ZipFile(out) as z:
-                    self.assertEqual(sorted(z.namelist()), sorted(["longshot-builder" + exe, "recomplauncher.json"]))
-                    self.assertEqual(z.read("longshot-builder" + exe), full.read_bytes())
-                    self.assertEqual(z.read("recomplauncher.json"), (ROOT / "recomplauncher.json").read_bytes())
-                    self.assertEqual(z.getinfo("longshot-builder" + exe).external_attr >> 16 & 0o777, 0o755)
+        # (longshot-builder dev release recomplauncher: the release's program as longshot-builder, and this file as it is,
+        # beside it, where RecompLauncher reads it; the release workflow makes one a platform, and SHA256SUMS names it.
+        # The zip's contents are checked by release_cmd.rs's the_recomplauncher_zip_carries_the_program_and_recomplauncher_json)
+        rust = (ROOT / "builder" / "crates" / "longshot-builder" / "src" / "dev" / "release_cmd.rs").read_text(encoding="utf-8")
+        self.assertIn('.join("recomplauncher.json")', rust)
+        self.assertIn('const RECOMPLAUNCHER: &str = "longshot-builder-{v}-{p}-recomplauncher.zip";', rust)
+        self.assertIn('[(exe, &program, 0o755), ("recomplauncher.json", &json, 0o644)]', rust)
         workflow = (ROOT / ".forgejo" / "workflows" / "release.yml").read_text(encoding="utf-8")
-        self.assertIn('longshot_builder.py recomplauncher "files/longshot-builder-$TAG-$p$exe" --out files', workflow)
-        self.assertLess(workflow.index("longshot_builder.py recomplauncher"), workflow.index("sums files/*"))
+        self.assertIn('dev release recomplauncher "files/longshot-builder-$TAG-$p$exe" --out files', workflow)
+        self.assertLess(workflow.index("dev release recomplauncher"), workflow.index("sums files/*"))
+        # (the builder that runs it is built in the same job, before it)
+        publish = workflow[workflow.index("\n  publish:"):]
+        self.assertLess(publish.index("cargo build --locked -q -p longshot-builder"), publish.index("dev release recomplauncher"))
 
     def test_the_copy_is_the_input_game(self):
         # (RecompLauncher's named input game: the .nup or the extracted folder, refused when its build ID isn't the one

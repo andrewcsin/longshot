@@ -86,7 +86,8 @@ jobs:
 
       # (the pinned Rust (scripts/renhdrum.py's RUST: rustc, cargo and each target's standard library) and Cargo.lock's
       # crates, each checked by its SHA-256, into $RUNNER_TEMP/rust, which RenHDrum's build below takes too)
-      # (a Linux longshot-builder that carries nothing, this runner's: the third-party objects below and the dry run)
+      # (a Linux longshot-builder that carries nothing, this runner's: the third-party objects below, the pack, the dry run,
+      # the deltas and the manifest (`dev release`))
       - name: longshot-builder for this runner
         run: >-
           python -I scripts/longshot_builder.py build --target linux --profile release
@@ -115,12 +116,12 @@ jobs:
           python -I scripts/renhdrum.py build --target windows --llvm-mingw "$LLVM_MINGW" --cache "$RUNNER_TEMP/rust"
           --out "$RUNNER_TEMP/renhdrum/renhdrum.dll"
 
-      # (what the program carries, each part a zstd member of its own (scripts/longshot_builder.py sources), then the program,
+      # (what the program carries, each part a zstd member of its own (`longshot-builder dev release sources`), then the program,
       # the dist profile, with it inside; checked: x86-64, Windows' own DLLs only)
       - name: longshot-builder-<version>-windows-x64.exe
         run: |
           command -v zstd > /dev/null || { sudo apt-get update && sudo apt-get install -y --no-install-recommends zstd; }
-          python -I scripts/longshot_builder.py sources --out "$RUNNER_TEMP/sources.pack" --version "$TAG" \
+          "$RUNNER_TEMP/host/longshot-builder" dev release sources --out "$RUNNER_TEMP/sources.pack" --version "$TAG" \
             --third-party-objects "$RUNNER_TEMP/third_party_objects" \
             --add "third_party/renhdrum/renhdrum.dll=$RUNNER_TEMP/renhdrum/renhdrum.dll" --tools "$BUNDLE/tools"
           mkdir -p dist
@@ -134,9 +135,9 @@ jobs:
       # a file the program does not carry, or a third-party object a player's build would compile, fails here)
       - name: A player's Windows build from what it carries
         run: |
-          python -I scripts/longshot_builder.py unpack "$RUNNER_TEMP/sources.pack" "$RUNNER_TEMP/carried"
+          "$RUNNER_TEMP/host/longshot-builder" dev release unpack "$RUNNER_TEMP/sources.pack" "$RUNNER_TEMP/carried"
           RX_TARGET=windows LONGSHOT_MINGW="$LLVM_MINGW" \
-            python -I scripts/longshot_builder.py dry-run "$RUNNER_TEMP/host/longshot-builder" --root "$RUNNER_TEMP/carried" \
+            "$RUNNER_TEMP/host/longshot-builder" dev release dry-run "$RUNNER_TEMP/host/longshot-builder" --root "$RUNNER_TEMP/carried" \
             --work "$RUNNER_TEMP/dry"
 
       # (the background install the Wine step started: its log, then its status; one that never ends stops here in 10 minutes)
@@ -172,7 +173,7 @@ jobs:
       - name: The deltas and the manifest
         run: |
           export WINEPREFIX="$RUNNER_TEMP/wine" WINEDEBUG=-all
-          python -I scripts/longshot_builder.py release "dist/longshot-builder-$TAG-windows-x64.exe" --version "$TAG" \
+          "$RUNNER_TEMP/host/longshot-builder" dev release files "dist/longshot-builder-$TAG-windows-x64.exe" --version "$TAG" \
             --platform windows-x64 --work "$RUNNER_TEMP/release" \
             --runner "$(command -v wine || command -v wine64 || echo /usr/lib/wine/wine64)"
 

@@ -121,9 +121,10 @@ def differing(a, b):
 
 
 def wired_switches(root=common.ROOT):
-    """The switches HOS_AB can flip within a run: those whose reader calls hos_ab_value("NAME", ...) (host/hos_ab.c)"""
+    """The switches HOS_AB can flip within a run: those whose reader calls hos_ab_value("NAME", ...) (host/hos_ab.c), in
+    host/, gpu/ or the game's code (game/)"""
     names = set()
-    for top in ("host", "gpu"):
+    for top in ("host", "game", "gpu"):
         for d, _, files in os.walk(os.path.join(root, top)):
             for f in files:
                 if f.endswith((".c", ".cpp", ".h")):

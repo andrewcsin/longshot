@@ -87,7 +87,7 @@ def main():
     args = parser.parse_args()
     sitehooks.use(args.cc, args.cargo)
     tools = (ROOT / "game/oot_tools.c").read_text(encoding="utf-8")
-    api = (ROOT / "gpu/vk/vk_api.h").read_text(encoding="utf-8")
+    api = (ROOT / "game/options.h").read_text(encoding="utf-8")   # (the game's option ids)
     hook = re.search(r"^int hos_oot_trace_save\(Ctx \*c\) \{.*?^\}", tools, re.M | re.S).group()
     option = re.search(r"enum \{ HOS_OPT_TRANSITION_AUTOSAVE = \d+ \};", api).group()
     x = sitecheck.site("save.request", "f_80bc72d0", "entry", can_return=True)

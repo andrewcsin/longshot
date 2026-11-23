@@ -344,25 +344,25 @@ const char *hos_version(void) { return "test-1"; }
    adult's Field_A), 1 Market; one asked is taken at the frame after, and its load keeps Link from his updates 15 frames) */
 static char cur_map[64];
 static int tp_pending = -1, tp_until = -1, child_now = 1, tp_cancels;
-int hos_oot_current_map(char *out, size_t cap) {
+int game_current_map(char *out, size_t cap) {
     if (!cur_map[0]) return 0;
     snprintf(out, cap, "%s", cur_map);
     return 1;
 }
-int hos_oot_state(int *event, int *loading, int *child) {
+int game_state(int *event, int *loading, int *child) {
     if (!cur_map[0]) return 0;
     *event = 0, *loading = tp_until > game_fr, *child = child_now;
     return 1;
 }
-int hos_oot_destination(int index, const char **child, const char **adult) {
+int game_destination(int index, const char **child, const char **adult) {
     static const char *const c[] = {"Field", "Market"}, *const a[] = {"Field_A", "Market_A"};
     if (index < 0 || index > 1) return 0;
     *child = c[index], *adult = a[index];
     return 1;
 }
-int hos_oot_teleport_ask(int index) { tp_pending = index; return 1; }
-int hos_oot_age_ask(int adult) { child_now = !adult; return 1; }
-void hos_oot_teleport_cancel(int ticket) { (void)ticket; tp_cancels++; }
+int game_teleport_ask(int index) { tp_pending = index; return 1; }
+int game_age_ask(int adult) { child_now = !adult; return 1; }
+void game_teleport_cancel(int ticket) { (void)ticket; tp_cancels++; }
 int64_t hos_now_ns(void) { return (int64_t)game_fr * 16666667; }
 const char *hos_user_dir = ".";
 #ifndef _WIN32
@@ -461,7 +461,7 @@ int main(int argc, char **argv) {
         game_clock((double)fr * clock_step);
         if (tp_pending >= 0) {   /* (a teleport asked at the update before: its map, and its load) */
             const char *child, *adult;
-            hos_oot_destination(tp_pending, &child, &adult);
+            game_destination(tp_pending, &child, &adult);
             snprintf(cur_map, sizeof cur_map, "%s", child_now ? child : adult);
             tp_until = fr + 15, tp_pending = -1;
             printf("TELEPORT %d %s\n", fr, cur_map);
@@ -715,11 +715,11 @@ def glue(cc, tmp):
     for decl in ("extern volatile LONG64 hos_present_count;", "extern volatile uint32_t hos_frame_seconds_bits;",
                  "extern volatile uint64_t hos_step_probe;",
                  "int rx_option(int id, int otherwise);", "const char *hos_version(void);",
-                 "int hos_oot_current_map(char *out, size_t cap);", "extern const char *hos_user_dir;",
-                 "int hos_oot_state(int *event, int *loading, int *child);",
-                 "int hos_oot_destination(int index, const char **child, const char **adult);",
-                 "int hos_oot_teleport_ask(int index);", "int hos_oot_age_ask(int adult);",
-                 "void hos_oot_teleport_cancel(int ticket);"):
+                 "int game_current_map(char *out, size_t cap);", "extern const char *hos_user_dir;",
+                 "int game_state(int *event, int *loading, int *child);",
+                 "int game_destination(int index, const char **child, const char **adult);",
+                 "int game_teleport_ask(int index);", "int game_age_ask(int adult);",
+                 "void game_teleport_cancel(int ticket);"):
         body = body.replace(decl, "")
     (tmp / "glue.c").write_text(GLUE_HEAD + body + GLUE_MAIN, encoding="utf-8")
     exe = tmp / ("glue.exe" if os.name == "nt" else "glue")

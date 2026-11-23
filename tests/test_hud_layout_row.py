@@ -10,7 +10,7 @@ Checked: game/hos_wide_ui.c compiled whole (tests/test_wide_ui.py's stand-ins, t
 HUD's panes at 21:9 and at 4:3 with the row at Middle 16:9 as HOS_WIDE_UI=0 places them, and with the row at Screen's
 edges as before; HOS_WIDE_UI over the row either way; the row changed during play moves the HUD at once. And the wiring (the row fixed while
 HOS_WIDE_UI holds it):
-the row on the Graphics tab, saved as hud_layout, 0 by default; option 71 (HOS_OPT_HUD_LAYOUT, gpu/vk/vk_api.h) answers
+the row on the Graphics tab, saved as hud_layout, 0 by default; option 71 (HOS_OPT_HUD_LAYOUT, game/options.h) answers
 it; docs/user/graphics-and-controls.md (the settings table) and docs/dev/reference/switches.md (the options file) say what
 it does.
 
@@ -123,7 +123,7 @@ def placing_checks(cc):
 
 def wiring_checks():
     failed = []
-    api = (ROOT / "gpu" / "vk" / "vk_api.h").read_text(encoding="utf-8")
+    api = (ROOT / "game" / "options.h").read_text(encoding="utf-8")   # (the game's option ids)
     from menu_model_fixture import menu_text
     menu = menu_text(ROOT)   # (vk_menu.cpp and its modules' rows: the row is gpu/vk/menu/widescreen.cpp's)
     menu_h = (ROOT / "gpu" / "vk" / "vk_menu.h").read_text(encoding="utf-8")
@@ -132,7 +132,7 @@ def wiring_checks():
     settings = (ROOT / "docs" / "user" / "graphics-and-controls.md").read_text(encoding="utf-8")
     dev = (ROOT / "docs" / "dev" / "reference" / "switches.md").read_text(encoding="utf-8")
     for ok, what in (
-            (re.search(r"HOS_OPT_HUD_LAYOUT = 71\b", api), "gpu/vk/vk_api.h names option 71 HOS_OPT_HUD_LAYOUT"),
+            (re.search(r"HOS_OPT_HUD_LAYOUT = 71\b", api), "game/options.h names option 71 HOS_OPT_HUD_LAYOUT"),
             (re.search(r'\{TAB_GRAPHICS, "HUD layout", &opts\.hud_layout, 0, 2, 1,', menu),
              "the Graphics tab has the HUD layout row, 0 to 2"),
             (re.search(r"int hud_layout = 0;", menu_h), "opts.hud_layout is 0 (Screen's edges) by default"),

@@ -5,8 +5,7 @@
    in Kokiri or the Market (~1.3 cores on the Steam Deck). The builder's RomFS index points each at its stand-in
    (builder/crates/game-files/src/romfs.rs, the same choice); a romfs folder (a developer's unpacked dump) keeps them. So
    the host reads the same stand-in in their place, from the folder too, and writes nothing to the player's files. */
-#include "hos.h"
-#include "romfs.h"
+#include "game_host.h"   /* (what the host gives the game: host/game_host.h) */
 #include <stdio.h>
 #include <string.h>
 #define WIN32_LEAN_AND_MEAN

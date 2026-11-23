@@ -254,8 +254,8 @@ static HosControlGame game = {
     .mem_write = fake_mem_write, .save_root = fake_save_root, .log = fake_log, .quit = fake_quit,
     .renderer = fake_renderer, .version = "test", .map = fake_map, .destination = fake_destination,
     .teleport = fake_teleport, .teleport_result = fake_teleport_result, .teleport_cancel = fake_teleport_cancel,
-    .age = fake_age, .oot_state = fake_state, .oot_sample_ask = fake_sample_ask,
-    .oot_sample_cancel = fake_sample_cancel, .oot_sample = fake_sample, .picture = fake_picture};
+    .age = fake_age, .game_state = fake_state, .game_sample_ask = fake_sample_ask,
+    .game_sample_cancel = fake_sample_cancel, .game_sample = fake_sample, .picture = fake_picture};
 
 static void *game_thread(void *unused) {
     (void)unused;

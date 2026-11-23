@@ -89,7 +89,9 @@ def main():
         tmp = Path(tmp)
         (tmp / "main.c").write_text(MAIN)
         built = tmp / "layout"
-        inc = ["-std=gnu11", "-I", str(ROOT / "host" / "posix"), "-I", str(ROOT / "host"), "-I", str(ROOT / "game")]
+        # (host/game_host.h's part game_layout.c uses, the game folder's paths: the whole of it needs the lift's runtime)
+        (tmp / "game_host.h").write_text('#include "hos_paths.h"\n')
+        inc = ["-std=gnu11", "-I", str(tmp), "-I", str(ROOT / "host" / "posix"), "-I", str(ROOT / "host"), "-I", str(ROOT / "game")]
         layout_o = tmp / "game_layout.o"   # (no warning in it; the shim is built as the game builds it)
         subprocess.run([a.cc, *inc, "-Wall", "-Wextra", "-Werror", "-c", str(ROOT / "game" / "game_layout.c"), "-o", str(layout_o)],
                        check=True)

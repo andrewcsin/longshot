@@ -18,7 +18,7 @@
 
    From valentderah/totk-pc-recomp runtime/cheats.c (MIT; the notice is in host/restbl.h), Copyright (c) 2026 Valiantsin
    Dzerakh: the VM, the opcodes' lengths and the file's parse. */
-#include "hos.h"
+#include "game_host.h"   /* (what the host gives the game: host/game_host.h) */
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>

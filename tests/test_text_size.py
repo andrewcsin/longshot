@@ -120,11 +120,11 @@ def main():
     host = (ROOT / "game" / "oot_text_size.c").read_text(encoding="utf-8")
     replay = (ROOT / "gpu" / "vk" / "vk_replay.cpp").read_text(encoding="utf-8")
     menu = menu_text()   # (vk_menu.cpp and its modules' rows, #1633)
-    api = (ROOT / "gpu" / "vk" / "vk_api.h").read_text(encoding="utf-8")
+    api = (ROOT / "game" / "options.h").read_text(encoding="utf-8")   # (the game's option ids)
     option = replay[replay.index("t.option = "):]
     option = option[:option.index("};") + 2]
 
-    check("enum { HOS_OPT_TEXT_SIZE = 10 };" in api, "no option id for Text size")
+    check("enum { HOS_OPT_TEXT_SIZE = 10 };" in api, "game/options.h: no option id for Text size")
     check(re.search(r"id == 10\b", option) is None, "option 10 is answered by another row too")
     check("if (id == HOS_OPT_TEXT_SIZE) return opts.text_size;" in option, "the host cannot see the Text size row")
     check('"Text size", &opts.text_size, 0, 4, 1, tx_text_size' in menu, "the Insert menu has no Text size row")

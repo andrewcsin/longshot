@@ -12,7 +12,7 @@
    stay where the build put them (image.bin, romfs, longshot_shaders.bin, the shipped pipeline list, prompts/<face>/, texts/, language.txt),
    and so do the settings (longshot_options.ini; in the user folder when --user names one: host/options_path.c),
    longshot_env.txt and the saves (user/). */
-#include "hos_paths.h"   /* (first: windows.h, host/posix's on Linux) */
+#include "game_host.h"   /* (what the host gives the game: host/game_host.h) */
 #include <stdio.h>
 #include <string.h>
 #include "game_layout.h"

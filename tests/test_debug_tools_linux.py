@@ -2,7 +2,8 @@
 compiled on Linux as well as Windows. They were inside `#ifdef _WIN32`, although everything they call exists on Linux
 too (host/posix provides the Windows calls they use), so a Linux build had the Insert menu's cheats without their code.
 
-The check follows game/oot_tools.c's and host/hos_main.c's preprocessor conditions to each tool's definition and
+The check follows game/oot_tools.c's and host/hos_main.c's preprocessor conditions to each tool's definition (and to the
+switch's read, in game/oot_tools.c's game_init, and hos_main.c's call of it) and
 evaluates them twice: with _WIN32 defined, and with __linux__ defined instead. Conditions on other macros count as true.
 
 python -I -B tests/test_debug_tools_linux.py
@@ -12,18 +13,20 @@ from pathlib import Path
 
 ROOT = Path(__file__).resolve().parents[1]
 
-# The debug tools' definitions (game/oot_tools.c), and the line that reads the hearts switch (host/hos_main.c).
+# The debug tools' definitions (game/oot_tools.c), the line that reads the hearts switch (game/oot_tools.c game_init),
+# and host/hos_main.c's call of game_init.
 TOOLS = [
     ("game/oot_tools.c", r"static int oot_pouch_change\("),
     ("game/oot_tools.c", r"static void oot_update_player_cheats\("),
-    ("game/oot_tools.c", r"int hos_oot_flight_shortcut_ready\(void\) \{"),
+    ("game/oot_tools.c", r"int game_flight_shortcut_ready\(void\) \{"),
     ("game/oot_tools.c", r"static void oot_write_flight_rotation\("),
     ("game/oot_tools.c", r"void hos_oot_flight_rotation\("),
     ("game/oot_tools.c", r"void hos_oot_flight_pose\("),
     ("game/oot_tools.c", r"void hos_oot_lift_player\("),
     ("game/oot_tools.c", r"static void oot_build_free_view\("),
     ("game/oot_tools.c", r"void hos_oot_free_view\("),
-    ("host/hos_main.c", r'getenv\("HOS_OOT_PROTECT_HEARTS"\)'),
+    ("game/oot_tools.c", r'getenv\("HOS_OOT_PROTECT_HEARTS"\)'),
+    ("host/hos_main.c", r"\bgame_init\(\);"),
 ]
 
 

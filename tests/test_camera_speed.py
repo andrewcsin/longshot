@@ -59,11 +59,15 @@ def source_checks():
           "the scale is not set from the menu's row at each present (100% without the renderer's menu)")
     replay = (ROOT / "gpu" / "vk" / "vk_replay.cpp").read_text(encoding="utf-8")
     api = (ROOT / "gpu" / "vk" / "vk_api.h").read_text(encoding="utf-8")
+    api += (ROOT / "game" / "options.h").read_text(encoding="utf-8")   # (the game's ids: one space with vk_api.h's)
     value = {}   # (every HOS_OPT_* enum)
     for first, start, rest in re.findall(r"enum \{ (HOS_OPT_\w+) = (\d+)(?:, ([^}]*))? \}", api):
-        names = [first] + [n.strip() for n in (rest or "").split(",") if n.strip()]
-        value.update({n: int(start) + i for i, n in enumerate(names)})
-    check("HOS_OPT_CAMERA_SPEED" in value, "vk_api.h has no HOS_OPT_CAMERA_SPEED")
+        at = int(start) - 1
+        for n in [first + " = " + start] + [n.strip() for n in (rest or "").split(",") if n.strip()]:
+            name, _, given = n.partition("=")   # (a later name's own value: game/options.h's HOS_OPT_SKIP_TITLE = 44)
+            at = int(given) if given.strip() else at + 1
+            value[name.strip()] = at
+    check("HOS_OPT_CAMERA_SPEED" in value, "gpu/vk/vk_api.h has no HOS_OPT_CAMERA_SPEED")
     table = block(replay, "t.option = [](int id) -> int {")
     ids = [int(n) if n.isdigit() else value[n] for n in re.findall(r"\bid == (\w+)", table)]
     check(len(ids) == len(set(ids)), "vk_replay.cpp: an option id is read twice: %s" % sorted(ids))

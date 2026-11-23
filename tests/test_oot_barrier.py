@@ -597,6 +597,7 @@ def main():
         (d / "oot_barrier.h").write_text(h, encoding="utf-8", newline="\n")
         (d / "oot_barrier.c").write_text(g, encoding="utf-8", newline="\n")
         (d / "hos.h").write_text(STUB_HOS, encoding="utf-8", newline="\n")
+        (d / "game_host.h").write_text('#include "hos.h"\n', encoding="utf-8", newline="\n")   # (host/game_host.h: the stub hos.h)
         (d / "fixture.c").write_text(FIXTURE, encoding="utf-8", newline="\n")
         exe = d / "fixture.exe"
         extra = [] if os.name == "nt" else ["-I", str(ROOT / "host" / "posix"), "-pthread"]

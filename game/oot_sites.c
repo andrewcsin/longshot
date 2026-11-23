@@ -1,7 +1,7 @@
 /* (longshot) The engine's callbacks at the game's hook sites (game/sites/sites.toml, game/sites.def), where the
    feature itself lives in another file: each is what the old builder's text patch it replaced put at that place,
    with the answer the site's form reads (docs/dev/reference/hooks.md). */
-#include "hos.h"
+#include "game_host.h"   /* (what the host gives the game: host/game_host.h) */
 #include "sites.h"
 #include <string.h>
 
@@ -686,7 +686,7 @@ int hos_site_jump_takeoff_velocity(Ctx *A64_NOESC c) {
     return 0;
 }
 
-void hos_oot_fov(Ctx *c, uint64_t camera);           /* (game/oot_fov.c: the gameplay field of view) */
+void hos_oot_fov(Ctx *c, uint64_t camera);           /* (game/crates/oot/src/fov.rs: the gameplay field of view, in Rust) */
 void hos_oot_shadow(Ctx *c, uint64_t shadow);        /* (game/oot_shadow.c: the sun's shadow resolution) */
 void hos_shadow_fit_basis(Ctx *c, uint64_t cascade); /* (game/oot_shadow_fit.c: steady sun shadows) */
 int hos_shadow_fit_box(Ctx *c, uint64_t cascade, float b[4]);

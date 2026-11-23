@@ -63,6 +63,7 @@ def manifest_res(path):
 
 HOS_H = ("#pragma once\n#include <stddef.h>\n#include <stdint.h>\nvoid hos_log(const char *f, ...);\n"
          "int64_t hos_now_ns(void);\n")
+GAME_HOST_H = '#include "hos.h"\n#include "romfs.h"\n#include "hos_paths.h"\n#include "options_path.h"\n#include "restbl.h"\n'
 
 MAIN = r'''
 #include <stdarg.h>
@@ -220,7 +221,7 @@ def need(ok, what):
 
 
 def build(cc, tmp):
-    """The program: game/mods.c (beside a hos.h of the test's), mods_list.c, options_path.c, restbl.c and romfs.c (its
+    """The program: game/mods.c (beside a hos.h and a game_host.h of the test's), mods_list.c, options_path.c, restbl.c and romfs.c (its
     folder backend, with no RomFS: romfs_index.c beside it, never opened) as they are. On
     Windows (the program, the same without the game's manifest: its file names in the system's code page, as on a Windows
     from before the manifest's); elsewhere (the program, None)"""
@@ -228,6 +229,8 @@ def build(cc, tmp):
     src.mkdir()
     (src / "mods.c").write_bytes((ROOT / "game" / "mods.c").read_bytes())
     (src / "hos.h").write_text(HOS_H)
+    # (host/game_host.h's parts mods.c uses, over the hos.h above: the whole of it needs the lift's runtime)
+    (src / "game_host.h").write_text(GAME_HOST_H)
     (tmp / "main.c").write_text(MAIN)
     host, game = ROOT / "host", ROOT / "game"
     inc = (["-std=gnu11"] + ([] if WINDOWS else ["-D_GNU_SOURCE", "-I", str(host / "posix")]) + ["-I", str(host)]

@@ -25,7 +25,7 @@
      lr 0x814f2438 under 0x8044f3c0 and 0x8044f088 (the second buffer), write guest 0x190 with lr 0x80443240, write guest
      0 with lr 0x80443e30.
    Each is tried again in the heap's parents up to the root, the first with room (the GPU memory then in the game's
-   default heap). Only these call sites are changed (the hook sites heap.*: host/game/sites.toml, host/oot_sites.c):
+   default heap). Only these call sites are changed (the hook sites heap.*: game/sites/sites.toml, game/oot_sites.c):
    f_80522050's other callers (some 30) are as shipped, and so is the other way f_8044f420 gets that object (f_8005eca0 at
    0x8044f798, taken when the pointer it tests first is null).
 
@@ -74,11 +74,7 @@
    left out: the 0x238-byte object's, 0x8044f66c) are filled first, every free block of theirs taken and kept, so the
    heap itself refuses that allocation and whatever the build asks of it afterwards: the state issue 2437's heap was
    in. */
-#include "hos.h"
-#include "game_call.h"   /* (game_call_more: the heaps' methods called again) */
-#ifndef LONGSHOT_ENV_H   /* (env_on: the switches' one rule) */
-#include "../gpu/vk/compat/longshot_env.h"
-#endif
+#include "game_host.h"
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
@@ -91,7 +87,7 @@ static int retry_on(void) {
 static int rest_on(void) {
     return env_on_or("HOS_GPU_ALLOC_REST", 1);
 }
-/* Set before game threads start, after the environment file has been read (host/hos_main.c): the CPU sites ask
+/* Set before game threads start, from game_init after the environment file has been read: the CPU sites ask
    hos_oot_heap_refuse only while it is set */
 int hos_oot_heap_test_enabled;
 void hos_oot_heap_test_init(void) {
@@ -160,7 +156,7 @@ static void describe(Ctx *c, uint64_t heap, char *out, int n) {
     snprintf(out, n, "heap %#llx \"%s\" (%llu KB, %s KB free)", (unsigned long long)heap, name,
              (unsigned long long)(recomp_load64(c, heap + HEAP_SIZE) >> 10), kb);
 }
-static int tell(void) {   /* (the first 60 failures logged) */
+static int tell_more(void) {   /* (the first 60 failures logged) */
     static volatile long told;
     return __atomic_fetch_add(&told, 1, __ATOMIC_RELAXED) < 60;
 }
@@ -223,7 +219,7 @@ void hos_oot_gpu_alloc(Ctx *c, A64Fn game) {
     char name[64], where[160];
     guest_string(c, what, name, sizeof name);
     describe(c, heap, where, sizeof where);
-    const int say = tell();
+    const int say = tell_more();
     if (say)
         hos_log("oot: GPU memory for %s, %#llx bytes from %s, %s (lr %#llx)", name, (unsigned long long)(count * a2), where,
                 refused ? "refused by HOS_GPU_ALLOC_TEST_FAIL" : "failed", (unsigned long long)lr);

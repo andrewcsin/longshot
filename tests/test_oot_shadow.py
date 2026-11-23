@@ -44,7 +44,7 @@ class InstallTests(unittest.TestCase):
 
     def test_lift_and_menu_wiring(self):
         menu = (ROOT / "gpu/vk/vk_menu.cpp").read_text(encoding="utf-8")
-        api = (ROOT / "gpu/vk/vk_api.h").read_text(encoding="utf-8")
+        api = (ROOT / "game/options.h").read_text(encoding="utf-8")   # (the game's option ids)
         options = (ROOT / "gpu/vk/vk_menu.h").read_text(encoding="utf-8")
         replay = (ROOT / "gpu/vk/vk_replay.cpp").read_text(encoding="utf-8")
         self.assertIn("HOS_OPT_SHADOW_RES = 56", api)

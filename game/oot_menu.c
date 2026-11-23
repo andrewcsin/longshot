@@ -12,8 +12,7 @@
    entry in the screen's list (+136 the head, +144 the first, +156 the entry's offset from its node; entry+24 the button)
    and hands it to the focus manager (*(screen+32)+96, its vtable +48), when the manager takes the player's input.
    HOS_MENU_TRACE=1: the focus changes, the screens and what the mouse does logged. */
-#include "hos.h"
-#include "game_call.h"   /* (game_call: the game's focus setter, Key Items' refresh, the item panes' lookups) */
+#include "game_host.h"   /* (what the host gives the game: host/game_host.h) */
 
 /* Screen updates are the game's menu signal. Consume it at Link's update so the first update after the screens stop
    releases the sprint even when Link remains stationary. The panel frame runs on all three panel pages and in pause. */
@@ -28,17 +27,12 @@ static void sprint_menu_tick(uint64_t screen) {
         vt == 0x84c07798ULL || vt == 0x84c04a18ULL)
         __atomic_store_n(&sprint_menu_seen, 1, __ATOMIC_RELAXED);
 }
-#ifndef LONGSHOT_ENV_H   /* (env_on: the switches' one rule) */
-#include "../gpu/vk/compat/longshot_env.h"
-#endif
 #if defined(_WIN32)
 #include <windows.h>
 #include <ctype.h>
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
-#include "../gpu/vk/vk_api.h"   /* (HOS_MOUSE_*) */
-#include "input_movie.h"         /* (MovieMenu: an input recording's menu choices, host/input_movie.c) */
 void hos_input_movie_menu(int kind, uint64_t screen, uint64_t button, const char *key);
 int hos_input_movie_menu_take(uint64_t screen, MovieMenu *out);
 void hos_input_movie_menu_done(int met);

@@ -188,7 +188,7 @@ HOS_SITE_ENGINE(render_fixedScaleFlags, "render.fixedScaleFlags", hos_site_fixed
    game/oot_ocb_hold.c's hos_oot_ocb_pick */
 HOS_SITE_ENGINE(preload_choice, "preload.choice", hos_site_preload_choice)
 
-/* The gameplay field of view, the sun's shadow size and steady sun shadows: game/oot_sites.c over game/oot_fov.c,
+/* The gameplay field of view, the sun's shadow size and steady sun shadows: game/oot_sites.c over game/crates/oot/src/fov.rs,
    game/oot_shadow.c and game/oot_shadow_fit.c */
 HOS_SITE_ENGINE(camera_lens, "camera.lens", hos_site_camera_lens)
 HOS_SITE_ENGINE(shadow_cascadeSize, "shadow.cascadeSize", hos_site_shadow_cascade_size)

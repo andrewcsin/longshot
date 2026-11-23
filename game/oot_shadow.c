@@ -5,8 +5,7 @@
    largest of that level's entries; 3072 is its highest level's. Only the sun's shadow object is changed. The size is raised, never lowered, so a
    frame where the game asks for more keeps the game's. Nothing is written to the game's memory: Game's gives the
    game's size again from the next frame. */
-#include "hos.h"
-#include "../gpu/vk/vk_api.h"
+#include "game_host.h"   /* (what the host gives the game: host/game_host.h) */
 
 int rx_option(int id, int otherwise);
 

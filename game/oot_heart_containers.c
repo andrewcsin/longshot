@@ -14,7 +14,7 @@
    Pack/ZsDic.pack.zs (host/zs.c finds it by the frame's dictionary id), a BYML inside. Checked on a save at the Water Temple: five containers taken (Deku Tree to Fire), 9 hearts and 1 piece held,
    so 5 found, the pieces its map marks plus one it does not. */
 #include "oot_heart_containers.h"
-#include "romfs.h"
+#include "game_host.h"   /* (what the host gives the game: host/game_host.h) */
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>

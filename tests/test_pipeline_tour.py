@@ -69,8 +69,8 @@ def source(tour, a):
     for cmd in ("teleport", "age", "status", "wait", "sequence", "press", "quit"):
         if '!strcmp(cmd, "%s")' % cmd not in ctl_c:
             fail("host/control.c has no %s command" % cmd)
-    # (status's game: the fields as oot_state reads them, or the sampled state of game/oot_state_tap.c, whose event, loading and
-    # age are filled from oot_state where the sample could not read them)
+    # (status's game: the fields as game_state reads them, or the sampled state of game/oot_state_tap.c, whose event, loading and
+    # age are filled from game_state where the sample could not read them)
     tap = text("game/oot_state_tap.c")
     if 'buf_puts(&b, ",\\"game\\":");' not in ctl_c or '"{\\"event\\":%s,\\"loading\\":%s,\\"age\\":\\"%s\\"}"' not in ctl_c or \
             'const char *keys[] = {"event", "loading", "age"};' not in ctl_c:
@@ -96,7 +96,7 @@ def source(tour, a):
         if permanent == transient:
             fail("a teleport refusal neither asked again nor given up on, or both: %r" % why)
     # the live input: "!cheat <action>", the Debug tab's actions (the inventory)
-    if not re.search(r'if \(!strncmp\(line, "!cheat ", 7\)\) __atomic_store_n\(&hos_oot_live_action, atoi\(line \+ 7\)', hid):
+    if not re.search(r'if \(!strncmp\(line, "!cheat ", 7\)\) __atomic_store_n\(&game_live_action, atoi\(line \+ 7\)', hid):
         fail("host/nn_hid.c's live input no longer reads \"!cheat <action>\"")
     if "cheat_action.store(1000 + teleport_choice)" not in menu or a["teleport"] != 1000:
         fail("the menu's teleport action and OOT_TELEPORT_ACTION (%d) differ" % a["teleport"])

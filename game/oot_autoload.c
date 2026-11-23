@@ -31,7 +31,7 @@
    Each path is logged, and each wait and press with the frame it came at (hos_present_count), so a log tells the time to
    play of either. */
 #include "oot_autoload.h"
-#include "../gpu/vk/vk_api.h"   /* (HOS_OPT_SKIP_TITLE) */
+#include "game_host.h"   /* (what the host gives the game: host/game_host.h) */
 #include <string.h>
 #include <sys/stat.h>
 #ifdef _WIN32
@@ -323,7 +323,7 @@ static void hook_input(int64_t now) {
     next_ms = now + (wait_presses < kPressesPerWait ? kAgainMs : kEveryMs);
 }
 
-void hos_oot_autoload_input(void) {
+void game_autoload_input(void) {
     const int64_t now = hos_now_ns() / 1000000;
     if (!started) {
         started = 1;

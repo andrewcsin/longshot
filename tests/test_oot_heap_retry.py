@@ -683,6 +683,7 @@ def main():
         tmp = Path(tmp)
         (tmp / "hos.h").write_text(HOS_H, encoding="utf-8")
         (tmp / "game_call.h").write_text(GAME_H, encoding="utf-8")
+        (tmp / "game_host.h").write_text('#include "hos.h"\n#include "game_call.h"\n', encoding="utf-8")   # (host/game_host.h: the two above)
         (tmp / "fixture.c").write_text(FIXTURE, encoding="utf-8")
         (tmp / "oot_heap_retry.c").write_text((ROOT / "game" / "oot_heap_retry.c").read_text(encoding="utf-8"),
                                               encoding="utf-8")

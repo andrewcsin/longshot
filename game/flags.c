@@ -7,7 +7,7 @@
    oot_voice.c walked the Enum container a third way: f_8022d9c0 reads the Bool entries as this does (+24 entries, +16
    their count, +32 the table, +44 its size, the value at +22), and the String64 getter hands back the entry's text pointer
    (+0x68), which this reads. tests/test_game_flags.py checks the reads on a synthetic GameDataMgr. */
-#include "hos.h"   /* (the host's: -I host) */
+#include "game_host.h"   /* (what the host gives the game: host/game_host.h) */
 #include "flags.h"
 #include <math.h>
 #include <string.h>

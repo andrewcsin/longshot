@@ -199,7 +199,7 @@ class ClothTimeTests(unittest.TestCase):
             (tmp / "cloth.c").write_text(program, encoding="utf-8")
             binary = tmp / "cloth.exe"
             build = subprocess.run([compiler(), "-std=gnu11", "-Wall", "-Wno-unused-function", "-O1", "-I",
-                                    str(ROOT / "host"), str(tmp / "cloth.c"), *sitehooks.objects(tmp, program), "-o",
+                                    str(ROOT / "host"), "-I", str(ROOT / "game"), str(tmp / "cloth.c"), *sitehooks.objects(tmp, program), "-o",
                                     str(binary), "-lm"],
                                    text=True, capture_output=True)
             self.assertEqual(build.returncode, 0, build.stderr)

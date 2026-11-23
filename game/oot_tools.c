@@ -2,14 +2,8 @@
    the free camera, speed), its inventory and teleports and the age, the control bridge's game commands (stats, state, the
    map, the destinations, teleport and age requests), the opening's skip, the save trace, Link's place for the
    performance summary, and the map line. The host and the renderer call them by name; they go through game/game.h. */
-#include "hos.h"
-#ifndef LONGSHOT_ENV_H   /* (env_on: the switches' one rule) */
-#include "../gpu/vk/compat/longshot_env.h"
-#endif
-#include "hos_paths.h"
-#include "game_call.h"    /* (game_call: the Debug tab's calls into the game) */
+#include "game_host.h"   /* (what the host gives the game: host/game_host.h) */
 #include "flags.h"   /* (the game's flags: Link's age, the map, the songs) */
-#include "../gpu/vk/vk_api.h"
 #include "oot_cheat_items.h"
 #include "oot_teleport_check.h"   /* (the teleport's follow-up: a dropped request sent again) */
 #include <math.h>
@@ -67,6 +61,15 @@ void hos_perf_tracking(int enabled) {
 }
 
 int hos_oot_protect_hearts;
+
+/* The game's own start (game.h), where host/hos_main.c read it before: HOS_OOT_PROTECT_HEARTS=1, Infinite hearts on unless
+   the Debug tab says otherwise (hos_oot_hearts_enabled) */
+void game_init(void) {
+    void hos_oot_heap_test_init(void);
+    hos_oot_heap_test_init();
+    const char *protect_hearts = getenv("HOS_OOT_PROTECT_HEARTS");
+    hos_oot_protect_hearts = protect_hearts && !strcmp(protect_hearts, "1");
+}
 /* Trace the request before the save manager queues it. */
 int hos_oot_trace_save(Ctx *c) {
     int rx_option(int id, int otherwise);
@@ -88,7 +91,7 @@ int hos_oot_trace_save(Ctx *c) {
     return 0;
 }
 
-volatile int hos_oot_live_action;   /* (test runs) the live input file's "!cheat <action>": host/nn_hid.c */
+volatile int game_live_action;   /* (test runs) the live input file's "!cheat <action>": host/nn_hid.c */
 
 int hos_oot_hearts_enabled(void) {
     int rx_option(int id, int otherwise);
@@ -711,7 +714,7 @@ int hos_oot_stats(int *life, int *max_life, int *rupees, int *tokens, int *piece
     return have;
 }
 /* (with the map) whether an event (a cutscene, a map change's) is playing, a map is loading, Link is the child: 0 before any */
-int hos_oot_state(int *event, int *loading, int *child) {
+int game_state(int *event, int *loading, int *child) {
     AcquireSRWLockShared(&oot_map_lock);
     const int f = oot_flags;
     ReleaseSRWLockShared(&oot_map_lock);
@@ -719,14 +722,14 @@ int hos_oot_state(int *event, int *loading, int *child) {
     *event = f & 1, *loading = (f >> 1) & 1, *child = (f >> 2) & 1;
     return 1;
 }
-int hos_oot_current_map(char *out, size_t cap) {
+int game_current_map(char *out, size_t cap) {
     AcquireSRWLockShared(&oot_map_lock);
     const int have = oot_map[0] != 0;
     if (have) snprintf(out, cap, "%s", oot_map);
     ReleaseSRWLockShared(&oot_map_lock);
     return have;
 }
-int hos_oot_destination(int index, const char **child, const char **adult) {
+int game_destination(int index, const char **child, const char **adult) {
     if (index < 0 || index >= (int)(sizeof oot_destinations / sizeof oot_destinations[0])) return 0;
     *child = oot_destinations[index].child_banc, *adult = oot_destinations[index].adult_banc;
     return 1;
@@ -742,7 +745,7 @@ static struct {
                                             already; accepted: the event manager's answer */
     char why[96], map[80];
 } oot_bridge_tp;
-int hos_oot_teleport_ask(int index) {
+int game_teleport_ask(int index) {
     if (index < 0 || index >= (int)(sizeof oot_destinations / sizeof oot_destinations[0])) return 0;
     AcquireSRWLockExclusive(&oot_map_lock);
     const int ticket = ++oot_bridge_tp.ticket;
@@ -753,7 +756,7 @@ int hos_oot_teleport_ask(int index) {
 /* The bridge's age switch to the adult (1) or the child (0): the Debug tab's Switch age (oot_toggle_age), asked and taken as
    a teleport is, with the same tickets, result and cancel. The age wanted goes with it and is checked when it is taken (the
    bridge's sample of Link's age can be old): already that age, nothing is done (result 2) */
-int hos_oot_age_ask(int adult) {
+int game_age_ask(int adult) {
     AcquireSRWLockExclusive(&oot_map_lock);
     const int ticket = ++oot_bridge_tp.ticket;
     __atomic_store_n(&oot_bridge_tp.asked, OOT_BRIDGE_AGE | (adult ? 1 : 0), __ATOMIC_RELAXED);
@@ -763,7 +766,7 @@ int hos_oot_age_ask(int adult) {
 /* 1 sent (map: the map it goes to; accepted: whether the game's event manager took the request), -1 refused (why: the
    reason), 2 (the age switch) Link was that age already, nothing done, 0 not taken yet (or being taken), -2 replaced by a
    later ask or cancelled */
-int hos_oot_teleport_result(int ticket, char *why, size_t why_cap, char *map, size_t map_cap, int *accepted) {
+int game_teleport_result(int ticket, char *why, size_t why_cap, char *map, size_t map_cap, int *accepted) {
     AcquireSRWLockShared(&oot_map_lock);
     int r = -2;
     if (oot_bridge_tp.done_ticket == ticket) {
@@ -774,7 +777,7 @@ int hos_oot_teleport_result(int ticket, char *why, size_t why_cap, char *map, si
     ReleaseSRWLockShared(&oot_map_lock);
     return r;
 }
-void hos_oot_teleport_cancel(int ticket) {   /* (the bridge gave up waiting: not taken later behind its back) */
+void game_teleport_cancel(int ticket) {   /* (the bridge gave up waiting: not taken later behind its back) */
     AcquireSRWLockExclusive(&oot_map_lock);
     if (oot_bridge_tp.ticket == ticket) __atomic_store_n(&oot_bridge_tp.asked, 0, __ATOMIC_RELAXED);
     ReleaseSRWLockExclusive(&oot_map_lock);
@@ -942,7 +945,7 @@ static void oot_update_player_cheats(Ctx *c, uint64_t actor, uint64_t components
     if (marked_actor != actor || now - last_player_tick > 2000000000LL) marked_controller = 0;
     last_player_tick = now;
     int action = rx_option(HOS_OPT_CHEAT_ACTION, 0);
-    if (!action) action = __atomic_exchange_n(&hos_oot_live_action, 0, __ATOMIC_RELAXED);
+    if (!action) action = __atomic_exchange_n(&game_live_action, 0, __ATOMIC_RELAXED);
     int bridge_ticket = 0;   /* (the control bridge's teleport or age switch, host/control.c: what came of it is kept for its reply) */
     int bridge_adult = -1;   /* (the bridge's age switch: the age wanted, 1 the adult) */
     if (!action) {
@@ -1104,7 +1107,7 @@ int hos_oot_player_seen(void) {
 #endif
 }
 
-int hos_oot_flight_shortcut_ready(void) {
+int game_flight_shortcut_ready(void) {
     return hos_oot_player_seen();
 }
 

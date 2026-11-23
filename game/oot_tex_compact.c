@@ -3,9 +3,8 @@
    has why and the rule.
    HOS_TEX_COMPACT_MS=<ms>: at least that long between two rounds (1000 with no switch); 0: at every frame, as the game has
    it; off: never. */
-#include "hos.h"
+#include "game_host.h"   /* (what the host gives the game: host/game_host.h) */
 #include "oot_tex_compact.h"
-#include "input_movie.h"   /* (HosMovieTime: the game clock's time while an input recording is recorded or played) */
 #define WIN32_LEAN_AND_MEAN
 #include <windows.h>
 #include <stdlib.h>

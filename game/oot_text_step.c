@@ -14,7 +14,7 @@
    This is what the old builder's text patch did at the head of the letters' block, the same C on the same registers: the
    patch ran right after the letter count's test, the site runs right before it, and this tests the count itself (the test
    reads only w9, which nothing here writes). docs/dev/reference/hooks.md. */
-#include "hos.h"
+#include "game_host.h"   /* (what the host gives the game: host/game_host.h) */
 #include "sites.h"
 #include <string.h>
 

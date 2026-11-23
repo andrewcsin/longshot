@@ -24,7 +24,7 @@
 
    Link's state: the id at [[[[Link +0x18] +0x270] +0x188] +0x1c0] +0x28 (+0x4c when that reads 0x11a, a state that wraps
    another), the same field the movement update compares with 1 (Walk) at 0x804ced50 before the game starts a sprint. */
-#include "hos.h"
+#include "game_host.h"   /* (what the host gives the game: host/game_host.h) */
 #include <stdint.h>
 #include <string.h>
 

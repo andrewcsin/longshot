@@ -7,13 +7,12 @@
    body);
    game/oot_high_fps.h has why and the logic.
    HOS_FPS_LOG (on, by the switches' rule: =0 is off): what they do, every 600 calls. */
-#include "hos.h"
+#include "game_host.h"   /* (what the host gives the game: host/game_host.h) */
 #include "oot_high_fps.h"
 #define WIN32_LEAN_AND_MEAN
 #include <windows.h>
 #include <stdlib.h>
 
-#include "../gpu/vk/compat/longshot_env.h" /* (env_on: the switches' one rule) */
 
 extern volatile uint32_t hos_frame_seconds_bits;   /* (host/nn_vi.c: the frame's seconds, 0 at a cap of 60) */
 extern volatile uint64_t hos_step_probe;           /* (host/nn_vi.c: f_80706be0's object, its +0xd58 the game clock in 60ths) */

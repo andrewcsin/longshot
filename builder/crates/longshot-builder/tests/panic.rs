@@ -2,6 +2,10 @@
 //! build panics on a worker thread, its message naming the home folder); in the log files too, and both redacted; after
 //! the run's `done`, the panic says nothing more on stdout.
 
+// (the panic-test command is a debug build's alone: a release one, `cargo test --release` as tests/test_lifter.py runs the
+// workspace's tests, has no command to panic with)
+#![cfg(debug_assertions)]
+
 use std::path::Path;
 
 fn run(home: &Path, log: &Path, after_done: bool) -> (Option<i32>, String) {

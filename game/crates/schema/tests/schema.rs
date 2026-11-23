@@ -402,6 +402,42 @@ fn the_guides_blocks_are_filled_and_the_rest_kept() {
     assert!(emit::guide(&s, "no blocks").is_err());
 }
 
+#[test]
+fn a_thunk_checks_the_context_the_permission_the_feature_and_each_argument() {
+    let s = Repo::new("rust").load().unwrap();
+    let r = emit::rust(&s);
+    assert!(r.contains("pub const SCHEMA_SHA256: &str = \""));
+    assert!(r.contains(
+        "    fn flag(&self, cx: &mut crate::call::CallCx<'_>, name: &str) -> crate::error::ApiResult<i64>;\n"
+    ));
+    assert!(r.contains(
+        "    fn near(&self, cx: &mut crate::call::CallCx<'_>, at: &Vec3) -> crate::error::ApiResult<bool>;\n"
+    ));
+    assert!(r.contains("    fn has(&self, cx: &mut crate::call::CallCx<'_>, feature: Option<Feature>) -> crate::error::ApiResult<bool>;\n"));
+    let thunk = r.split("fn call_game_flag(").nth(1).unwrap().split("\n}\n").next().unwrap();
+    assert!(thunk.contains("    rt::enter(svc, cx, \"game.flag\", 1, Some(Permission::StateRead), Some(Feature::GameFlag))?;\n"));
+    assert!(thunk.contains("    if args.len() != 1 {\n        return Err(rt::count(\"game.flag\", \"1 argument\", args.len()));\n    }\n"));
+    assert!(thunk.contains(
+        "    let a0 = rt::arg(rt::string(&args[0]), \"argument 1 (name) of game.flag\", \"a string\", &args[0])?;\n"
+    ));
+    assert!(thunk.contains("    let r = svc.game().flag(cx, a0).map_err(|e| rt::unknown(e, \"flags\", a0))?;\n"));
+    assert!(thunk.contains("    if !(rt::int_ok(*(&r))) {\n        return Err(rt::bad_result(\"game.flag\"));\n    }\n"));
+    assert!(thunk.contains("    Ok(crate::value::Value::Int(*(&r)))"));
+    let near = r.split("fn call_game_near(").nth(1).unwrap().split("\n}\n").next().unwrap();
+    assert!(near.contains("    let a0 = <Vec3 as crate::value::FromValue>::from_value(&args[0], \"argument 1 (at) of game.near\")?;\n"));
+    assert!(near.contains("    let r = svc.game().near(cx, &a0)?;\n"));
+    // (a plain record needs every field; an unknown one is refused)
+    assert!(r.contains("needs every field of Vec3 (x, y, z)"));
+    assert!(r.contains("that Vec3 does not have in API 0.1"));
+    // (the has() of the module longshot runs anywhere and needs no feature)
+    assert!(r.contains("    rt::enter(svc, cx, \"has\", 7, None, None)?;\n"));
+    // (the api's error classes and contexts are checked against the schema's)
+    assert!(r.contains("const _: () = assert!(crate::error::ErrorClass::Argument as u16 == 1);\n"));
+    assert!(r.contains("        crate::call::Context::Worker => 2,\n"));
+    assert!(r.contains("    fn game(&self) -> &dyn GameApi;\n"));
+    assert!(r.contains("EventSpec { id: EventId::GameFrame, path: \"game.frame\", namespace: Some(Namespace::Game),"));
+}
+
 /// The repository's root, three folders above this crate.
 fn repository() -> PathBuf {
     Path::new(env!("CARGO_MANIFEST_DIR")).join("../../..")
@@ -416,5 +452,7 @@ fn the_repositorys_schema_loads_and_makes_every_output() {
     assert!(s.function("permissions.request").is_some_and(|f| f.is_async));
     assert!(s.handles.iter().any(|h| h.name == "Actor" && !h.methods.is_empty()));
     assert!(!s.permissions.iter().any(|p| p.name == "native"));
+    let r = emit::rust(&s);
+    assert!(r.contains("pub trait GameFlagsApi {"));
     assert!(emit::dts(&s).unwrap().contains("declare module \"longshot/game\" {"));
 }

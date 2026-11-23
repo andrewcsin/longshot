@@ -12,6 +12,9 @@
 //! - [`watchdog`]: the one thread that has a runtime whose call is past its budget look at its deadline;
 //! - [`heap`]: a mod's heap counter, which its interpreter and its workers' charge;
 //! - [`files`]: a mod's own files as its runtime reads them;
+//! - [`modtool`]: `longshot mod <command>`, the game binary's mod tool: mod-tools' JavaScript in QuickJS-ng, its
+//!   natives and realms (`longshot mod test` runs the fake game here; `modtool/sys.rs` holds its few system calls, each
+//!   `unsafe` block with its `SAFETY:` line);
 //! - [`ts`]: TypeScript compiled with oxc (an ordinary dependency, called from Rust), and its cache;
 //!   [`sourcemap`]: a fault's stack line named by the module's map;
 //! - `qjs`: QuickJS-ng (`third_party/quickjs-ng`, compiled by `build.rs` with the shim `shim/qjs_shim.c`) behind a safe
@@ -27,6 +30,7 @@ pub mod files;
 pub mod heap;
 pub mod host;
 pub mod limits;
+pub mod modtool;
 pub mod modules;
 pub mod natives;
 #[allow(unsafe_code)]

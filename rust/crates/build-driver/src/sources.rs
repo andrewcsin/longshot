@@ -14,8 +14,11 @@
 //!
 //! The tree is `<cache>/sources/<the members' hash>/`, the build's root ([`crate::layout::tree_root`]).
 //!
-//! Each folder is unpacked once, every file checked against its SHA-256, into a folder of its own, put in place whole
-//! (a rename) once it is complete, its [`COMPLETE`] note written last.
+//! Each folder is unpacked once, its members' and every file's SHA-256 checked, into a folder of its own, put in place
+//! whole (a rename) once it is complete, its [`COMPLETE`] note written last. A command that finds its folders there
+//! reads the pack's table alone (the tree's hash is of the members' recorded hashes): nothing of the pack's hundreds
+//! of MB is hashed again. Each use marks its folders ([`USED`]); a folder no release used for a while goes, the last
+//! [`KEEP`] kept.
 //!
 //! ```text
 //! the pack:    PACK_MAGIC, u32 members (LE), then for each: u16 name length, name, u64 offset, u64 length (from the
@@ -39,6 +42,12 @@ pub const PACK_MAGIC: &[u8; 8] = b"LSPAK02\n";
 pub const MAGIC: &[u8; 8] = b"LSSRC01\n";
 /// In an unpacked folder: written last, the hash it was unpacked from and its files.
 pub const COMPLETE: &str = ".complete";
+/// In an unpacked folder: touched by each use (its time is the folder's last use).
+pub const USED: &str = ".used";
+/// How many trees and copies of each tool are kept besides the ones in use.
+pub const KEEP: usize = 2;
+/// How long a folder no release uses is kept anyway (a build of another release may be using it).
+pub const UNUSED_FOR: std::time::Duration = std::time::Duration::from_secs(7 * 86_400);
 
 static EMBEDDED: OnceLock<&'static [u8]> = OnceLock::new();
 static TOOLS: Mutex<BTreeMap<String, PathBuf>> = Mutex::new(BTreeMap::new());
@@ -132,7 +141,7 @@ struct Member<'a> {
     sha: String,
 }
 
-/// The pack's members, each checked against its SHA-256.
+/// The pack's members, from its table (their bytes are checked when they are unpacked: [`place`]).
 fn members(pack: &[u8]) -> Result<Vec<Member<'_>>> {
     let short = || bad("the pack ends early");
     if pack.get(..8) != Some(&PACK_MAGIC[..]) {
@@ -153,9 +162,6 @@ fn members(pack: &[u8]) -> Result<Vec<Member<'_>>> {
         let want = hex(&head[16..48]);
         at += 48;
         let bytes = pack.get(off..off.checked_add(n).ok_or_else(short)?).ok_or_else(short)?;
-        if hex(&Sha256::digest(bytes)) != want {
-            return Err(bad(format!("{name} is damaged")));
-        }
         let ok = name.strip_prefix("tree/").or_else(|| name.strip_prefix("tools/")).is_some_and(path_ok);
         if !ok {
             return Err(bad(format!("a member named {name:?}")));
@@ -175,6 +181,11 @@ fn place(members: &[&Member<'_>], key: &str, dir: &Path, links: &[(PathBuf, Path
     };
     if let Some(n) = complete(dir) {
         return Ok((false, n));
+    }
+    for m in members {
+        if hex(&Sha256::digest(m.bytes)) != m.sha {
+            return Err(bad(format!("{} is damaged", m.name)));
+        }
     }
     let parent = dir.parent().unwrap_or(dir);
     std::fs::create_dir_all(parent).at(parent)?;
@@ -260,7 +271,55 @@ pub fn unpack(pack: &[u8], cache: &Path) -> Result<Unpacked> {
     let (fresh_tree, files) = place(&tree, &hash, &dir, &links)?;
     fresh += usize::from(fresh_tree);
     *TOOLS.lock().unwrap_or_else(|p| p.into_inner()) = tools.clone();
+    // (this release's folders marked used, and the others no release used for a while let go)
+    let mut current = vec![dir.clone()];
+    for m in &tool_members {
+        current.push(cache.join("tools").join(format!("{}-{}", &m.name["tools/".len()..], &m.sha[..16])));
+    }
+    for d in &current {
+        let _ = std::fs::write(d.join(USED), b"");
+    }
+    prune(&cache.join("sources"), &current, |_| String::new());
+    // (each tool's copies apart: `<name>-<hash>`)
+    prune(&cache.join("tools"), &current, |n| n.rsplit_once('-').map_or(n, |x| x.0).to_string());
     Ok(Unpacked { dir, hash, files, tools, fresh })
+}
+
+/// When a folder of the cache was last used: its [`USED`] mark's time, else its [`COMPLETE`] note's.
+fn last_used(d: &Path) -> Option<std::time::SystemTime> {
+    [USED, COMPLETE].iter().find_map(|f| std::fs::metadata(d.join(f)).and_then(|m| m.modified()).ok())
+}
+
+/// The folders under `parent` beside `current` let go when no use is recent: within each group (`group` of a folder's
+/// name) the [`KEEP`] used last stay, and any used within [`UNUSED_FOR`]. A half unpacked folder (`.part-`) a day old
+/// goes too (a stopped unpack's). Nothing here stops a build.
+fn prune(parent: &Path, current: &[PathBuf], group: impl Fn(&str) -> String) {
+    let now = std::time::SystemTime::now();
+    let age = |t: Option<std::time::SystemTime>| t.and_then(|t| now.duration_since(t).ok()).unwrap_or_default();
+    let Ok(entries) = std::fs::read_dir(parent) else { return };
+    let mut groups: BTreeMap<String, Vec<(std::time::Duration, PathBuf)>> = BTreeMap::new();
+    for e in entries.flatten() {
+        let (path, name) = (e.path(), e.file_name().to_string_lossy().into_owned());
+        if current.contains(&path) || !path.is_dir() {
+            continue;
+        }
+        if name.contains(".part-") {
+            let made = std::fs::metadata(&path).and_then(|m| m.modified()).ok();
+            if age(made) > std::time::Duration::from_secs(86_400) {
+                let _ = fsx::remove_tree(&path);
+            }
+            continue;
+        }
+        groups.entry(group(&name)).or_default().push((age(last_used(&path)), path));
+    }
+    for list in groups.values_mut() {
+        list.sort();
+        for (a, path) in list.iter().skip(KEEP) {
+            if *a > UNUSED_FOR {
+                let _ = fsx::remove_tree(path);
+            }
+        }
+    }
 }
 
 /// `from`'s files under `to`: hard links (a copy where the drive refuses one), its symbolic links as links.
@@ -398,6 +457,12 @@ mod tests {
         head
     }
 
+    /// One unpack at a time among the tests: each sets the process's tool table ([`tool_dir`]).
+    fn serial() -> std::sync::MutexGuard<'static, ()> {
+        static ONE: Mutex<()> = Mutex::new(());
+        ONE.lock().unwrap_or_else(|p| p.into_inner())
+    }
+
     fn scratch(name: &str) -> PathBuf {
         let d = std::env::temp_dir().join(format!("build-driver-sources-{name}-{}", std::process::id()));
         let _ = std::fs::remove_dir_all(&d);
@@ -406,6 +471,7 @@ mod tests {
 
     #[test]
     fn unpacked_once_and_tools_kept_across_releases() {
+        let _one = serial();
         let cache = scratch("once");
         let tool = member(&[("bin/clang", b"#!clang")]);
         let one = pack(&[
@@ -439,6 +505,49 @@ mod tests {
     }
 
     #[test]
+    fn a_pack_unpacked_before_is_not_hashed_again() {
+        let _one = serial();
+        let cache = scratch("unhashed");
+        let mut one = pack(&[("tree/host", member(&[("host/a.c", b"int a;")]))]);
+        assert_eq!(unpack(&one, &cache).unwrap().fresh, 1);
+        // (a member's bytes changed after the table: only an unpack reads them)
+        let last = one.len() - 3;
+        one[last] ^= 0xff;
+        assert_eq!(unpack(&one, &cache).unwrap().fresh, 0, "the folder there: the pack's table alone read");
+        let _ = std::fs::remove_dir_all(&cache);
+        assert!(unpack(&one, &cache).is_err(), "unpacked anew: its bytes checked");
+        let _ = std::fs::remove_dir_all(&cache);
+    }
+
+    #[test]
+    fn the_folders_no_release_used_for_a_while_go_and_the_last_ones_stay() {
+        let _one = serial();
+        let cache = scratch("prune");
+        let old = |n: u8, days: u64| {
+            let p = pack(&[("tree/host", member(&[("host/a.c", &[n])])), ("tools/clang", member(&[("bin/c", &[n])]))]);
+            let u = unpack(&p, &cache).unwrap();
+            let when = std::time::SystemTime::now() - std::time::Duration::from_secs(days * 86_400);
+            let tools = std::fs::read_dir(cache.join("tools")).unwrap().flatten().map(|e| e.path());
+            for d in tools.chain([u.dir.clone()]) {
+                std::fs::File::options().write(true).open(d.join(USED)).unwrap().set_modified(when).unwrap();
+            }
+            u.dir
+        };
+        let dirs: Vec<PathBuf> = (0..4).map(|n| old(n, 30 - u64::from(n))).collect();
+        // (a fifth release now: of the four before, the two used last stay, the two oldest go)
+        let now = unpack(
+            &pack(&[("tree/host", member(&[("host/a.c", b"5")])), ("tools/clang", member(&[("bin/c", b"5")]))]),
+            &cache,
+        )
+        .unwrap();
+        assert!(now.dir.is_dir());
+        let there: Vec<bool> = dirs.iter().map(|d| d.is_dir()).collect();
+        assert_eq!(there, [false, false, true, true], "{dirs:?}");
+        assert_eq!(std::fs::read_dir(cache.join("tools")).unwrap().count(), 1 + KEEP);
+        let _ = std::fs::remove_dir_all(&cache);
+    }
+
+    #[test]
     fn links_stay_inside() {
         assert!(link_inside("lib", "usr/lib"));
         assert!(link_inside("a/b/c", "../../x"));
@@ -449,6 +558,7 @@ mod tests {
 
     #[test]
     fn a_damaged_or_hostile_pack_is_refused() {
+        let _one = serial();
         let cache = scratch("bad");
         assert!(unpack(&pack(&[("tree/x", member(&[("../escape", b"x")]))]), &cache).is_err());
         assert!(!cache.join("escape").exists());

@@ -112,8 +112,9 @@ jobs:
           python3 -I scripts/tools.py install "$RUNNER_TEMP/bundle" --system linux-x64 --cache "$RUNNER_TEMP/tools-cache"
           echo "BUNDLE=$RUNNER_TEMP/bundle" >> "$GITHUB_ENV"
 
-      # (the pinned Rust (scripts/renhdrum.py's RUST) and rust/Cargo.lock's crates, each checked by its SHA-256, kept between
-      # runs; the programs are built again on every run)
+      # (the pinned Rust's downloads (scripts/renhdrum.py's RUST) and rust/Cargo.lock's crates, kept between runs and checked
+      # by their SHA-256 each time they are taken; never an unpacked Rust, which nothing checks again. The programs are built
+      # again on every run)
       - uses: https://github.com/actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
         with:
           path: |
@@ -138,8 +139,10 @@ jobs:
       # linked here against glibc 2.35; a player's build puts it beside the game)
       - uses: https://github.com/actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
         with:
-          path: ${{ runner.temp }}/renhdrum-rust
-          key: renhdrum-rust-linux-${{ hashFiles('scripts/renhdrum.py') }}
+          path: |
+            ${{ runner.temp }}/renhdrum-rust/*.tar.xz
+            ${{ runner.temp }}/renhdrum-rust/crates
+          key: renhdrum-rust-linux-downloads-${{ hashFiles('scripts/renhdrum.py', 'third_party/renhdrum/Cargo.lock') }}
       - name: renhdrum.so
         run: >-
           python3 -I scripts/renhdrum.py build --target linux --linker gcc --cache "$RUNNER_TEMP/renhdrum-rust"

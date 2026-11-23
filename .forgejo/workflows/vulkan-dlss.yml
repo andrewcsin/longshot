@@ -59,10 +59,9 @@ jobs:
       - uses: https://github.com/actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
         with:
           path: |
-            ${{ runner.temp }}/longshot-build-rust
-            !${{ runner.temp }}/longshot-build-rust/target
-            !${{ runner.temp }}/longshot-build-rust/work
-          key: longshot-build-rust-${{ hashFiles('scripts/renhdrum.py') }}-${{ hashFiles('rust/Cargo.lock') }}
+            ${{ runner.temp }}/longshot-build-rust/*.tar.xz
+            ${{ runner.temp }}/longshot-build-rust/crates
+          key: longshot-build-rust-downloads-${{ hashFiles('scripts/renhdrum.py', 'rust/Cargo.lock') }}
       - name: longshot-build for this runner
         run: >-
           python -I scripts/longshot_build.py build --target linux --profile release

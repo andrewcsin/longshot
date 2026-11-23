@@ -117,15 +117,15 @@ jobs:
           python -I scripts/tools.py install "$RUNNER_TEMP/bundle" --system windows-x64 --cache "$RUNNER_TEMP/tools-cache"
           echo "BUNDLE=$RUNNER_TEMP/bundle" >> "$GITHUB_ENV"
 
-      # (the pinned Rust (scripts/renhdrum.py's RUST: rustc, cargo and each target's standard library) and rust/Cargo.lock's
-      # crates, each checked by its SHA-256, kept between runs; the programs are built again on every run)
+      # (the pinned Rust's downloads (scripts/renhdrum.py's RUST: rustc, cargo and each target's standard library) and
+      # rust/Cargo.lock's crates, kept between runs and checked by their SHA-256 each time they are taken; never an unpacked
+      # Rust, which nothing checks again. The programs are built again on every run)
       - uses: https://github.com/actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
         with:
           path: |
-            ${{ runner.temp }}/longshot-build-rust
-            !${{ runner.temp }}/longshot-build-rust/target
-            !${{ runner.temp }}/longshot-build-rust/work
-          key: longshot-build-rust-${{ hashFiles('scripts/renhdrum.py') }}-${{ hashFiles('rust/Cargo.lock') }}
+            ${{ runner.temp }}/longshot-build-rust/*.tar.xz
+            ${{ runner.temp }}/longshot-build-rust/crates
+          key: longshot-build-rust-downloads-${{ hashFiles('scripts/renhdrum.py', 'rust/Cargo.lock') }}
       # (a Linux longshot-build that carries nothing, this runner's: the third-party objects below and the dry run)
       - name: longshot-build for this runner
         run: >-
@@ -144,8 +144,10 @@ jobs:
       # llvm-mingw above. --target windows: this runner is Linux)
       - uses: https://github.com/actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
         with:
-          path: ${{ runner.temp }}/renhdrum-rust
-          key: renhdrum-rust-${{ hashFiles('scripts/renhdrum.py') }}
+          path: |
+            ${{ runner.temp }}/renhdrum-rust/*.tar.xz
+            ${{ runner.temp }}/renhdrum-rust/crates
+          key: renhdrum-rust-downloads-${{ hashFiles('scripts/renhdrum.py', 'third_party/renhdrum/Cargo.lock') }}
       - name: renhdrum.dll
         run: >-
           python -I scripts/renhdrum.py build --target windows --llvm-mingw "$LLVM_MINGW" --cache "$RUNNER_TEMP/renhdrum-rust"
@@ -288,10 +290,9 @@ jobs:
         uses: https://github.com/actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
         with:
           path: |
-            ${{ runner.temp }}/longshot-build-rust
-            !${{ runner.temp }}/longshot-build-rust/target
-            !${{ runner.temp }}/longshot-build-rust/work
-          key: longshot-build-rust-${{ hashFiles('scripts/renhdrum.py') }}-${{ hashFiles('rust/Cargo.lock') }}
+            ${{ runner.temp }}/longshot-build-rust/*.tar.xz
+            ${{ runner.temp }}/longshot-build-rust/crates
+          key: longshot-build-rust-downloads-${{ hashFiles('scripts/renhdrum.py', 'rust/Cargo.lock') }}
       - name: longshot-build for this runner
         if: env.RELEASE_CHECKED == ''
         run: >-

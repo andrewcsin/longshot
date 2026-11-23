@@ -668,20 +668,25 @@ jobs:
             /tmp/host/longshot-build compile --work /tmp/third-party-work --root "$PWD"
             --store /tmp/third-party-work/store --jobs "$(nproc)" --third-party-objects /tmp/third_party_objects
       # (renhdrum.so from third_party/renhdrum with scripts/renhdrum.py's pinned Rust, linked here against glibc 2.35)
+      # (only the downloads are kept, each checked by its SHA-256 when taken: never an unpacked Rust, which nothing
+      # checks again)
       - restore_cache:
           keys:
-            - v1-renhdrum-rust-linux-{{ checksum "scripts/renhdrum.py" }}
+            - v2-renhdrum-rust-linux-{{ checksum "scripts/renhdrum.py" }}-{{ checksum "third_party/renhdrum/Cargo.lock" }}
       - run:
           name: renhdrum.so
           no_output_timeout: 20m
-          command: >-
-            python3 -I scripts/renhdrum.py build --target linux --linker gcc --cache "$HOME/renhdrum-rust"
-            --out /tmp/renhdrum/renhdrum.so
+          command: |
+            mkdir -p "$HOME/renhdrum-rust"
+            [ -d "$HOME/renhdrum-rust-cache" ] && cp -an "$HOME/renhdrum-rust-cache/." "$HOME/renhdrum-rust/"
+            python3 -I scripts/renhdrum.py build --target linux --linker gcc --cache "$HOME/renhdrum-rust" --out /tmp/renhdrum/renhdrum.so
+            mkdir -p "$HOME/renhdrum-rust-cache"
+            cp -al "$HOME"/renhdrum-rust/*.tar.xz "$HOME/renhdrum-rust/crates" "$HOME/renhdrum-rust-cache/" 2>/dev/null || true
       - mb/save-cache-main:
           fork-pr: << pipeline.parameters.fork_pr >>
           git-branch: << pipeline.git.branch >>
-          key: v1-renhdrum-rust-linux-{{ checksum "scripts/renhdrum.py" }}
-          paths: ~/renhdrum-rust
+          key: v2-renhdrum-rust-linux-{{ checksum "scripts/renhdrum.py" }}-{{ checksum "third_party/renhdrum/Cargo.lock" }}
+          paths: ~/renhdrum-rust-cache
       # (what the program carries, each part a zstd member of its own (scripts/longshot_build.py sources); then the
       # program, static, the dist profile, with it inside)
       - run:
@@ -881,20 +886,25 @@ jobs:
               --third-party-objects /tmp/third_party_objects
       # (renhdrum.dll, the DualSense haptics' back end, from third_party/renhdrum with the pinned Rust and the llvm-mingw
       # above. --target windows: this machine is Linux)
+      # (only the downloads are kept, each checked by its SHA-256 when taken: never an unpacked Rust, which nothing
+      # checks again)
       - restore_cache:
           keys:
-            - v1-renhdrum-rust-windows-{{ checksum "scripts/renhdrum.py" }}
+            - v2-renhdrum-rust-windows-{{ checksum "scripts/renhdrum.py" }}-{{ checksum "third_party/renhdrum/Cargo.lock" }}
       - run:
           name: renhdrum.dll
           no_output_timeout: 20m
-          command: >-
-            python3 -I scripts/renhdrum.py build --target windows --llvm-mingw "$LLVM_MINGW" --cache "$HOME/renhdrum-rust"
-            --out /tmp/renhdrum/renhdrum.dll
+          command: |
+            mkdir -p "$HOME/renhdrum-rust"
+            [ -d "$HOME/renhdrum-rust-cache" ] && cp -an "$HOME/renhdrum-rust-cache/." "$HOME/renhdrum-rust/"
+            python3 -I scripts/renhdrum.py build --target windows --llvm-mingw "$LLVM_MINGW" --cache "$HOME/renhdrum-rust" --out /tmp/renhdrum/renhdrum.dll
+            mkdir -p "$HOME/renhdrum-rust-cache"
+            cp -al "$HOME"/renhdrum-rust/*.tar.xz "$HOME/renhdrum-rust/crates" "$HOME/renhdrum-rust-cache/" 2>/dev/null || true
       - mb/save-cache-main:
           fork-pr: << pipeline.parameters.fork_pr >>
           git-branch: << pipeline.git.branch >>
-          key: v1-renhdrum-rust-windows-{{ checksum "scripts/renhdrum.py" }}
-          paths: ~/renhdrum-rust
+          key: v2-renhdrum-rust-windows-{{ checksum "scripts/renhdrum.py" }}-{{ checksum "third_party/renhdrum/Cargo.lock" }}
+          paths: ~/renhdrum-rust-cache
       # (what the program carries, each part a zstd member of its own (scripts/longshot_build.py sources), then the
       # program, the dist profile, with it inside; checked: x86-64, Windows' own DLLs only)
       - run:

@@ -1,0 +1,27 @@
+[package]
+name = "sysmod-game-settings"
+description = "Game settings, a system mod: where the game's own settings go in the Insert menu (tabs, sections, order)"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+rust-version.workspace = true
+publish = false
+
+[lib]
+name = "sysmod_game_settings"
+
+[dependencies]
+api.workspace = true
+
+[dev-dependencies]
+# (the system mods of the same change, to check their rows are declared where the layout puts them)
+sysmod-crt = { path = "../crt" }
+sysmod-colour-vision = { path = "../colour-vision" }
+sysmod-shadows = { path = "../shadows" }
+# (the shadows mod links the host's crates: their fakes, so the test binary needs no host)
+host-sys = { workspace = true, features = ["fake"] }
+guest = { workspace = true, features = ["fake"] }
+game-sites = { workspace = true, features = ["fake"] }
+
+[lints]
+workspace = true

@@ -72,8 +72,8 @@ MEASURING = ("timing", "timing-cpu", "profile")
 # the PC's; the other CPUs' mean use (%). The swap rate is kept but judges nothing: a game holding 18 GB it can't swap
 # (MemorySwapMax=0) pushes the rest of a 32 GB PC into swap at 100 MB/s while its own stalls stay at 0.05 %)
 NOISY = {"cpu_pressure_max": 20.0, "memory_stall_max": 1.0, "io_stall_max": 10.0, "other_cpus_busy": 50.0}
-# (what an LONGSHOT_JOB variable must never be: the build's and the game's switches)
-LIFT_KEY_PREFIXES = ("A64_", "OOT_", "RX_")
+# (what a job's own variables must never start with: the build's and the game's switches)
+BUILD_SWITCH_PREFIXES = ("A64_", "OOT_", "RX_")
 DEFAULTS = {
     "LONGSHOT_QUEUE_GPU_SHARED": "3",
     "LONGSHOT_QUEUE_BUILD_SLOTS": "2",
@@ -90,7 +90,8 @@ DEFAULTS = {
     "LONGSHOT_QUEUE_SCOPE": "1",
     "LONGSHOT_QUEUE_NO_SWAP": "1",
     "LONGSHOT_QUEUE_GAMES": "longshot,longshot.exe,hookshot,lichii",
-    "LONGSHOT_QUEUE_HEAVY": "longshot-build,longshot-build.exe",
+    # (program names, * a wildcard: a release's longshot-build-<version>-<platform> too)
+    "LONGSHOT_QUEUE_HEAVY": "longshot-build,longshot-build.exe,longshot-build-*",
     "LONGSHOT_QUEUE_TIMING_CPUS": "",
     "LONGSHOT_QUEUE_OTHER_CPUS": "",
     "LONGSHOT_QUEUE_DIR": "",
@@ -237,16 +238,24 @@ def user_playing(s):
 
 
 def heavy_procs(s, skip=()):
-    """Builds running outside the queue: a program LONGSHOT_QUEUE_HEAVY names (longshot-build) that is not a job's"""
-    pats = {p.strip().lower() for p in s["LONGSHOT_QUEUE_HEAVY"].split(",") if p.strip()}
+    """Builds running outside the queue, not a job's: a program LONGSHOT_QUEUE_HEAVY names (longshot-build, a release's
+    longshot-build-<version>-<platform>), or the cargo `dev.py packs run` builds longshot-build with (LONGSHOT_HEAVY in
+    its environment)"""
+    import fnmatch
+    pats = [p.strip().lower() for p in s["LONGSHOT_QUEUE_HEAVY"].split(",") if p.strip()]
     skip = set(skip)
     out = []
     for pid, exe in sorted(procs.exes().items()):
-        if pid in skip or os.path.basename(exe.replace("\\", "/")).lower() not in pats:
+        if pid in skip:
+            continue
+        name = os.path.basename(exe.replace("\\", "/")).lower()
+        named = any(fnmatch.fnmatchcase(name, p) for p in pats)
+        if not named and name not in ("cargo", "cargo.exe"):
             continue
         env = procs.env_of(pid) or {}
-        if not env.get("LONGSHOT_JOB"):
-            out.append(pid)
+        if env.get("LONGSHOT_JOB") or (not named and not env.get("LONGSHOT_HEAVY")):
+            continue
+        out.append(pid)
     return out
 
 

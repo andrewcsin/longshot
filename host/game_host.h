@@ -15,7 +15,10 @@
    - the widescreen picture's size (hos_wide_size.h);
    - the input recording's clock and its menu choices (input_movie.h), the control bridge's watches (control.h);
    - and, declared below, the host's functions and values the game's code declared one by one where it used them:
-     the options' changes, the frame's clock, input, the recordings, files, the zstd streams and the button prompts.
+     the options' changes, the frame's clock, input, the recordings, files, the zstd streams and the button prompts;
+   - and what the game's Rust needs besides (game/crates/host-sys binds this header by its names): guest memory as
+     ranges, words and marks (host/game_guest.c), the replace sites' callee, the thread's CPU time, the game's folders,
+     switches, whole-file writes, the options file's write, keys (host/game_call.c, host/hos_thread.c, host/game_host.c).
    The hook sites' flags and slots (game/sites.h) and the frame's phases (game/phases.h) are the game's own. */
 #ifndef LONGSHOT_GAME_HOST_H
 #define LONGSHOT_GAME_HOST_H
@@ -84,7 +87,7 @@ void hos_mouse_game_menu_gone(void);
 int hos_mouse_game_pointer(int *x, int *y, int *w, int *h, uint32_t *pressed, int *wheel);
 int hos_mouse_wheel_take(void);
 int hos_disable_camera_centering(void);
-void hos_mouse_camera(uint64_t cam);   /* the native mouse look, at the player camera's update */
+void hos_mouse_camera(uint64_t cam);   /* (host/mouse_native.c) the native mouse look, given the player camera before its update */
 
 /* ---- the input recordings (host/input_movie.c) */
 void hos_input_movie_menu(int kind, uint64_t screen, uint64_t button, const char *key);

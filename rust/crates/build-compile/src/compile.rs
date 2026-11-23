@@ -1,0 +1,365 @@
+//! One unit: its key worked out, its object found in the store, or compiled.
+
+use crate::key::{self, Anchors};
+use crate::plan::{Kind, Unit};
+use crate::prebuilt::Prebuilt;
+use crate::state::State;
+use crate::store::{self, Entry, Store};
+use build_core::memory::Ticket;
+use build_core::{Error, IoContext, Result};
+use std::collections::HashMap;
+use std::io::Read;
+use std::path::{Path, PathBuf};
+use std::process::{Command, Stdio};
+use std::sync::Mutex;
+use std::time::{Duration, Instant};
+
+/// The prerequisites of a make-style depfile (clang's `-MD`): the target and its `:` left out, line continuations
+/// joined, `\ ` a space in a name, `$$` a `$`, `\#` a `#`. Clang writes `/` on Windows too.
+pub fn depfile_paths(text: &str) -> Vec<String> {
+    let text = text.replace("\\\r\n", " ").replace("\\\n", " ");
+    let bytes = text.as_bytes();
+    // (the target's colon: one followed by white space or the end, so a Windows drive's C: is not it)
+    let Some(colon) =
+        (0..bytes.len()).find(|&i| bytes[i] == b':' && bytes.get(i + 1).is_none_or(|b| b.is_ascii_whitespace()))
+    else {
+        return Vec::new();
+    };
+    let body: Vec<char> = text[colon + 1..].chars().collect();
+    let (mut out, mut cur, mut i) = (Vec::new(), String::new(), 0);
+    while i < body.len() {
+        let c = body[i];
+        if c == '\\' && matches!(body.get(i + 1), Some(' ' | '#')) {
+            cur.push(body[i + 1]);
+            i += 2;
+        } else if c == '$' && body.get(i + 1) == Some(&'$') {
+            cur.push('$');
+            i += 2;
+        } else if c.is_whitespace() {
+            if !cur.is_empty() {
+                out.push(std::mem::take(&mut cur));
+            }
+            i += 1;
+        } else {
+            cur.push(c);
+            i += 1;
+        }
+    }
+    if !cur.is_empty() {
+        out.push(cur);
+    }
+    out
+}
+
+/// How a unit's compile came out.
+#[derive(Debug)]
+pub enum Made {
+    /// Compiled, its object stored by this key.
+    Compiled(String),
+    /// Compiled, but its key could not be worked out (a header gone meanwhile): the object is used, not stored.
+    Unstored,
+    /// It did not compile: what the compiler said, and whether the system stopped it (out of memory, most likely).
+    Failed {
+        /// The compiler's last words.
+        text: String,
+        /// Stopped by the system, not by an error in the source: worth a try alone.
+        killed: bool,
+    },
+}
+
+/// What a compile needs to find and store objects: shared by the workers.
+pub struct Keys<'a> {
+    /// The folders keys name.
+    pub anchors: Anchors,
+    /// The last build's record.
+    pub state: &'a State,
+    /// The store.
+    pub store: &'a Store,
+    /// The release's prebuilt set, if one is used.
+    pub prebuilt: Option<&'a Prebuilt>,
+    /// Each compiler's identity.
+    pub compilers: HashMap<PathBuf, String>,
+    headers: Mutex<HashMap<String, Option<String>>>,
+}
+
+impl<'a> Keys<'a> {
+    /// The keys' context.
+    pub fn new(
+        anchors: Anchors,
+        state: &'a State,
+        store: &'a Store,
+        prebuilt: Option<&'a Prebuilt>,
+        compilers: HashMap<PathBuf, String>,
+    ) -> Keys<'a> {
+        Keys { anchors, state, store, prebuilt, compilers, headers: Mutex::new(HashMap::new()) }
+    }
+
+    /// A unit's base key.
+    pub fn base(&self, u: &Unit) -> Result<String> {
+        let sha1 = match &u.kept {
+            Some(k) if !u.source.exists() => k.sha1.clone(),
+            _ => self.state.sha1(&u.source)?,
+        };
+        let cc = self.compilers.get(&u.compiler).map_or("?", String::as_str);
+        Ok(key::base(cc, &key::normal_flags(&u.flags, &self.anchors), &sha1, &u.extra))
+    }
+
+    /// A named header's hash now (`None`: gone), once a build.
+    pub fn header(&self, named: &str) -> Option<String> {
+        if let Some(h) = self.headers.lock().unwrap_or_else(|p| p.into_inner()).get(named) {
+            return h.clone();
+        }
+        let h = self.state.sha1_if_there(&self.anchors.resolve(named));
+        self.headers.lock().unwrap_or_else(|p| p.into_inner()).insert(named.to_string(), h.clone());
+        h
+    }
+
+    /// The object key a base has now in the store, or in the prebuilt set (then copied into the store, checked).
+    pub fn find(&self, base: &str, third_party: bool) -> Option<String> {
+        if let Some(k) = store::lookup(&self.store.entries(base), |h| self.header(h))
+            && self.store.has(&k)
+        {
+            return Some(k);
+        }
+        let set = self.prebuilt.filter(|_| third_party)?;
+        set.take(base, self.store, |h| self.header(h))
+    }
+}
+
+/// `<obj>`'s stamp: the key its object was made or taken by.
+pub fn stamp_of(obj: &Path) -> PathBuf {
+    let mut n = obj.as_os_str().to_os_string();
+    n.push(".key");
+    PathBuf::from(n)
+}
+
+/// Whether `<obj>` is the object of `key` already.
+pub fn up_to_date(obj: &Path, key: &str) -> bool {
+    obj.is_file() && std::fs::read_to_string(stamp_of(obj)).is_ok_and(|s| s == key)
+}
+
+/// The object of `key` placed at the unit's object from the store, stamped.
+pub fn take(u: &Unit, key: &str, store: &Store) -> Result<bool> {
+    if !store.fetch(key, &u.object)? {
+        return Ok(false);
+    }
+    build_core::fsx::write_atomic(&stamp_of(&u.object), key.as_bytes())?;
+    Ok(true)
+}
+
+/// A zero byte in a source: the lift and the tree never write one into C, so the drive or the memory changed the file
+/// after it was written (a player's 26 MB chunk had one where a "(" belonged, and the compiler said only "extraneous
+/// ')' before ';'"). Said in one line with "error:", where the compiler's message would be.
+fn zero_byte(src: &Path) -> Option<String> {
+    let data = std::fs::read(src).ok()?;
+    let at = data.iter().position(|&b| b == 0)?;
+    let line = data[..at].iter().filter(|&&b| b == b'\n').count() + 1;
+    let col = at - data[..at].iter().rposition(|&b| b == b'\n').map_or(0, |i| i + 1) + 1;
+    Some(format!(
+        "{}:{line}:{col}: error: this file has a zero byte, which the build never writes: the drive or the PC's memory \
+         changed it after it was written. Build again: the file is made again. If this keeps happening, check the drive \
+         for errors and test the memory",
+        src.display()
+    ))
+}
+
+/// The command a unit compiles with (without its depfile's flags: what `compile_commands.json` names).
+pub fn command(u: &Unit) -> Vec<String> {
+    let mut c = vec![u.compiler.display().to_string()];
+    c.extend(u.flags.iter().cloned());
+    if u.depfile {
+        c.push("-MD".into());
+    }
+    c.extend(["-c".into(), u.source.display().to_string(), "-o".into(), u.object.display().to_string()]);
+    c
+}
+
+/// The last `n` bytes of `text`, cut at a character.
+fn tail(text: &str, n: usize) -> String {
+    let mut start = text.len().saturating_sub(n);
+    while !text.is_char_boundary(start) {
+        start += 1;
+    }
+    text[start..].to_string()
+}
+
+#[cfg(unix)]
+fn signal_of(s: &std::process::ExitStatus) -> Option<i32> {
+    std::os::unix::process::ExitStatusExt::signal(s)
+}
+
+#[cfg(not(unix))]
+fn signal_of(s: &std::process::ExitStatus) -> Option<i32> {
+    // (Windows: STATUS_NO_MEMORY, STATUS_COMMITMENT_LIMIT; a process ended from outside exits 1, which says nothing)
+    s.code().filter(|&c| c as u32 == 0xC000_0017 || c as u32 == 0xC000_012D)
+}
+
+/// Compiles a unit (its base given), inside the gate's `ticket`: the object stored and placed, or why not. `peak`
+/// gets the most memory the compiler was seen to hold (MB).
+pub fn compile(u: &Unit, base: &str, keys: &Keys, ticket: Option<&Ticket<'_>>, peak: &mut u64) -> Result<Made> {
+    if u.source.extension().is_some_and(|e| e == "c" || e == "cpp" || e == "h")
+        && let Some(text) = zero_byte(&u.source)
+    {
+        return Ok(Made::Failed { text, killed: false });
+    }
+    if let Some(dir) = u.object.parent() {
+        std::fs::create_dir_all(dir).at(dir)?;
+    }
+    // (the compiler writes beside the object, under a name of its own; the object takes its place whole)
+    let tmp = u.object.with_extension(format!("o.{}.out", std::process::id()));
+    let dep = u.object.with_extension("d");
+    let _ = std::fs::remove_file(&dep);
+    let mut cmd = Command::new(&u.compiler);
+    cmd.args(&u.flags);
+    if u.depfile {
+        cmd.arg("-MD").arg("-MF").arg(&dep);
+    }
+    cmd.arg("-c").arg(&u.source).arg("-o").arg(&tmp).stdin(Stdio::null()).stdout(Stdio::piped()).stderr(Stdio::piped());
+    let mut child = cmd.spawn().map_err(|e| Error::tool(u.compiler.display().to_string(), e.to_string()))?;
+    if let Some(t) = ticket {
+        t.started(child.id());
+    }
+    let pipe = |r: Option<Box<dyn Read + Send>>| {
+        std::thread::spawn(move || {
+            let mut s = Vec::new();
+            if let Some(mut r) = r {
+                let _ = r.read_to_end(&mut s);
+            }
+            String::from_utf8_lossy(&s).into_owned()
+        })
+    };
+    let out = pipe(child.stdout.take().map(|s| Box::new(s) as Box<dyn Read + Send>));
+    let err = pipe(child.stderr.take().map(|s| Box::new(s) as Box<dyn Read + Send>));
+    let pid = child.id();
+    let status = loop {
+        if let Some(s) = child.try_wait().map_err(|e| Error::tool(u.compiler.display().to_string(), e.to_string()))? {
+            break s;
+        }
+        *peak = (*peak).max(build_core::memory::tree_mb(pid).unwrap_or(0));
+        std::thread::sleep(Duration::from_millis(200));
+    };
+    let (out, err) = (out.join().unwrap_or_default(), err.join().unwrap_or_default());
+    if !status.success() {
+        let _ = std::fs::remove_file(&tmp);
+        let said = if !err.is_empty() { err } else { out };
+        let killed = signal_of(&status);
+        let mut text = if said.is_empty() {
+            format!("Compiler exited with status {} without diagnostics.", status.code().unwrap_or(-1))
+        } else {
+            tail(&said, 4000)
+        };
+        if let Some(sig) = killed {
+            text.push_str(&format!(
+                "\n(the compiler was stopped by the system, signal or status {sig}: out of memory?)"
+            ));
+        }
+        return Ok(Made::Failed { text, killed: killed.is_some() });
+    }
+    let headers = if u.depfile { depfile_headers(&dep, &u.source, keys) } else { Some(Vec::new()) };
+    let made = match headers {
+        Some(headers) => {
+            let k = key::object(base, &headers);
+            keys.store.put(&k, &tmp)?;
+            keys.store.add_entry(base, &Entry { key: k.clone(), headers })?;
+            Made::Compiled(k)
+        }
+        None => Made::Unstored,
+    };
+    std::fs::rename(&tmp, &u.object).map_err(|e| {
+        let _ = std::fs::remove_file(&tmp);
+        Error::io(&u.object, e)
+    })?;
+    match &made {
+        Made::Compiled(k) => build_core::fsx::write_atomic(&stamp_of(&u.object), k.as_bytes())?,
+        _ => build_core::fsx::remove_file(&stamp_of(&u.object))?,
+    }
+    Ok(made)
+}
+
+/// The headers a compile read, named and hashed, from its depfile (the source itself left out, each once); `None` when
+/// the depfile is missing or a header cannot be read now.
+fn depfile_headers(dep: &Path, source: &Path, keys: &Keys) -> Option<Vec<(String, String)>> {
+    let text = std::fs::read_to_string(dep).ok()?;
+    let src = key::path_text(&std::path::absolute(source).unwrap_or_else(|_| source.to_path_buf()));
+    let mut seen = std::collections::HashSet::new();
+    let mut out = Vec::new();
+    for p in depfile_paths(&text) {
+        let abs = std::path::absolute(&p).unwrap_or_else(|_| PathBuf::from(&p));
+        if key::path_text(&abs) == src {
+            continue;
+        }
+        let named = keys.anchors.name(&abs.to_string_lossy());
+        if seen.insert(named.clone()) {
+            let h = keys.header(&named)?;
+            out.push((named, h));
+        }
+    }
+    Some(out)
+}
+
+/// The memory a unit's compile takes at its peak, in MB, a little over: what it was seen to take last time, else an
+/// estimate measured on a cold build (clang 23, x86-64): a lifted chunk 0.4 GB + 50 MB per MB of C + 250 MB per MB of
+/// its largest function; a hot piece 1.5 GB whatever its size (-O2, the profile, inlining); a new lifter's unit
+/// 0.4 GB + 16 MB per MB of IR; C++ 1 GB; other C 0.4 GB.
+pub fn mem_need(u: &Unit, size: u64, largest: Option<u64>, measured: Option<u64>) -> u64 {
+    if let Some(m) = measured {
+        return m + m / 8 + 64;
+    }
+    let mb = |b: u64| b as f64 / (1u64 << 20) as f64;
+    match u.kind {
+        Kind::LiftedHotC => 1500,
+        Kind::LiftedC => (400.0 + 50.0 * mb(size) + 250.0 * mb(largest.unwrap_or(size))) as u64,
+        Kind::LiftedIr | Kind::LiftedHotIr => (400.0 + 16.0 * mb(size)) as u64,
+        _ if u.source.extension().is_some_and(|e| e == "cpp") => 1000,
+        _ => 400,
+    }
+}
+
+/// A unit's expected compile time, in seconds: what it took last time, else the rates a full build on the
+/// development PC showed (per MB: 23.5 s for a hot piece, 3.4 s + 1 for a chunk by the lift's cost estimate where it
+/// gave one; a new lifter's unit, about four times the text of the same functions' C, 1 s; 1.3 s for the rest).
+pub fn seconds(u: &Unit, size: u64, cost: Option<u64>, measured: Option<f64>) -> f64 {
+    if let Some(s) = measured {
+        return s.max(0.05);
+    }
+    let mb = |b: u64| b as f64 / (1u64 << 20) as f64;
+    match u.kind {
+        Kind::LiftedHotC => 23.5 * mb(size),
+        Kind::LiftedC => 3.4 * mb(cost.unwrap_or(size)) + 1.0,
+        Kind::LiftedIr | Kind::LiftedHotIr => mb(size) + 1.0,
+        _ => 1.3,
+    }
+}
+
+/// The last `n` bytes of a failure's text, for the log.
+pub fn short(text: &str, n: usize) -> String {
+    tail(text, n)
+}
+
+/// How long since `t`, in seconds.
+pub fn since(t: Instant) -> f64 {
+    t.elapsed().as_secs_f64()
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn a_depfile_s_prerequisites() {
+        let d = "obj/a.o: src/a.c \\\n  /usr/include/stdio.h my\\ file.h \\\r\n  cost$$.h C:/x/y.h\n";
+        assert_eq!(depfile_paths(d), ["src/a.c", "/usr/include/stdio.h", "my file.h", "cost$.h", "C:/x/y.h"]);
+        assert_eq!(depfile_paths("C:/obj/a.o: C:/src/a.c\n"), ["C:/src/a.c"]);
+        assert!(depfile_paths("no colon").is_empty());
+    }
+
+    #[test]
+    fn a_zero_byte_is_named_where_it_is() {
+        let d = crate::testdir("zero");
+        let f = d.join("a.c");
+        std::fs::write(&f, b"int a;\nint \0b;\n").unwrap();
+        assert!(zero_byte(&f).unwrap().contains("a.c:2:5: error: this file has a zero byte"));
+        std::fs::write(&f, b"int a;\n").unwrap();
+        assert!(zero_byte(&f).is_none());
+    }
+}

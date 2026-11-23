@@ -5,6 +5,7 @@ resolver = "3"
 members = [
     "crates/a64",
     "crates/build-core",
+    "crates/build-compile",
     "crates/cfg",
     "crates/image",
     "crates/plan",
@@ -27,6 +28,7 @@ rust-version = "1.99"
 [workspace.dependencies]
 a64 = { path = "crates/a64" }
 build-core = { path = "crates/build-core" }
+build-compile = { path = "crates/build-compile" }
 cfg = { path = "crates/cfg" }
 image = { path = "crates/image" }
 plan = { path = "crates/plan" }
@@ -39,6 +41,7 @@ passes = { path = "crates/passes" }
 profile = { path = "crates/profile" }
 serde = { version = "1.0", features = ["derive"] }
 serde_json = "1.0"
+miniz_oxide = "0.8"
 thiserror = "2.0"
 sha1_smol = "1.0"
 windows-sys = { version = "0.59", features = ["Win32_Foundation", "Win32_System_Power", "Win32_System_SystemInformation", "Win32_System_Threading"] }

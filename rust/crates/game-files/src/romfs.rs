@@ -468,6 +468,92 @@ mod tests {
 
     /// host/romfs_index.c, built with the C compiler on the PATH (`cc`, or `CC`), reads the same bytes as the folder an
     /// extraction makes, from four threads (tests/romfs_index_test.c). Left out where there is no compiler.
+    /// `sources` (from the repository) built into `exe` with `-Werror`, with the vendored zstd decoder as it is (no
+    /// assembly): whether it built.
+    #[cfg(unix)]
+    fn build_c(cc: &str, repo: &Path, d: &Path, exe: &Path, sources: &[&str], defines: &[&str]) -> bool {
+        let zstd = repo.join("third_party/zstd/lib");
+        let mut objects = Vec::new();
+        for (k, src) in [
+            "common/entropy_common.c",
+            "common/error_private.c",
+            "common/fse_decompress.c",
+            "common/xxhash.c",
+            "common/zstd_common.c",
+            "decompress/huf_decompress.c",
+            "decompress/zstd_ddict.c",
+            "decompress/zstd_decompress_block.c",
+            "decompress/zstd_decompress.c",
+        ]
+        .iter()
+        .enumerate()
+        {
+            let o = d.join(format!("zstd{k}.o"));
+            if !o.exists() {
+                let ok = std::process::Command::new(cc)
+                    .args(["-c", "-O1", "-DZSTD_DISABLE_ASM"])
+                    .arg(zstd.join(src))
+                    .arg("-o")
+                    .arg(&o)
+                    .status()
+                    .is_ok_and(|s| s.success());
+                if !ok {
+                    return false;
+                }
+            }
+            objects.push(o);
+        }
+        std::process::Command::new(cc)
+            .args(["-std=gnu11", "-O1", "-Wall", "-Wextra", "-Werror", "-pthread"])
+            .args(defines)
+            .arg("-I")
+            .arg(&zstd)
+            .arg("-I")
+            .arg(repo.join("host/posix"))
+            .args(sources.iter().map(|s| repo.join(s)))
+            .args(&objects)
+            .arg("-o")
+            .arg(exe)
+            .status()
+            .is_ok_and(|s| s.success())
+    }
+
+    /// host/zs.c streams a .zs file the .nup wraps in a frame of its own without decoding it whole
+    /// (tests/zs_test.c). Left out where there is no compiler.
+    #[cfg(unix)]
+    #[test]
+    fn the_host_streams_a_wrapped_zs() {
+        let cc = std::env::var("CC").unwrap_or_else(|_| "cc".into());
+        if std::process::Command::new(&cc).arg("--version").output().is_err() {
+            eprintln!("the_host_streams_a_wrapped_zs: no C compiler ({cc}): left out");
+            return;
+        }
+        let repo = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../..");
+        let d = scratch("romfs-zs");
+        let p = d.join("game.nup");
+        std::fs::write(&p, sample().build()).unwrap();
+        let nup = Nup::open(&p).unwrap();
+        let t = nup.pick_title(None).unwrap().clone();
+        index(&nup, &t, &d, &mut |_| {}).unwrap();
+        let exe = d.join("zs_test");
+        assert!(build_c(
+            &cc,
+            &repo,
+            &d,
+            &exe,
+            &["tests/zs_test.c", "host/zs.c", "host/romfs.c", "host/romfs_index.c", "host/prompts_base.c"],
+            &["-DHOS_ZS_ALONE"]
+        ));
+        let run = std::process::Command::new(&exe).arg(d.join(INDEX_FILE)).output().unwrap();
+        assert!(
+            run.status.success(),
+            "{}{}",
+            String::from_utf8_lossy(&run.stdout),
+            String::from_utf8_lossy(&run.stderr)
+        );
+        std::fs::remove_dir_all(&d).unwrap();
+    }
+
     #[cfg(unix)]
     #[test]
     fn the_host_s_reader() {
@@ -496,47 +582,10 @@ mod tests {
             Index::open(&game.join(INDEX_FILE)).unwrap().entries().iter().map(|e| e.name.clone()).collect();
         std::fs::write(d.join("list.txt"), names.join("\n") + "\n").unwrap();
         let exe = d.join("romfs_test");
-        // (the host's two files with Werror; the vendored zstd decoder as it is, without its assembly)
-        let zstd = repo.join("third_party/zstd/lib");
-        let mut objects = Vec::new();
-        for (k, src) in [
-            "common/entropy_common.c",
-            "common/error_private.c",
-            "common/fse_decompress.c",
-            "common/xxhash.c",
-            "common/zstd_common.c",
-            "decompress/huf_decompress.c",
-            "decompress/zstd_ddict.c",
-            "decompress/zstd_decompress_block.c",
-            "decompress/zstd_decompress.c",
-        ]
-        .iter()
-        .enumerate()
-        {
-            let o = d.join(format!("zstd{k}.o"));
-            let ok = std::process::Command::new(&cc)
-                .args(["-c", "-O1", "-DZSTD_DISABLE_ASM"])
-                .arg(zstd.join(src))
-                .arg("-o")
-                .arg(&o)
-                .status()
-                .unwrap();
-            assert!(ok.success(), "zstd's {src} builds");
-            objects.push(o);
-        }
-        let built = std::process::Command::new(&cc)
-            .args(["-std=gnu11", "-O1", "-Wall", "-Wextra", "-Werror", "-pthread"])
-            .arg("-I")
-            .arg(&zstd)
-            .arg(repo.join("tests/romfs_test.c"))
-            .arg(repo.join("host/romfs.c"))
-            .arg(repo.join("host/romfs_index.c"))
-            .args(&objects)
-            .arg("-o")
-            .arg(&exe)
-            .status()
-            .unwrap();
-        assert!(built.success(), "the C reader builds");
+        assert!(
+            build_c(&cc, &repo, &d, &exe, &["tests/romfs_test.c", "host/romfs.c", "host/romfs_index.c"], &[]),
+            "the C reader builds"
+        );
         let run = std::process::Command::new(&exe)
             .arg(game.join(INDEX_FILE))
             .arg(reference.join("romfs"))
@@ -546,7 +595,8 @@ mod tests {
         let out = String::from_utf8_lossy(&run.stdout);
         assert!(run.status.success(), "{out}{}", String::from_utf8_lossy(&run.stderr));
         assert!(
-            out.contains(&format!("ok {} files", names.len())) && out.contains("root: Case/ Model/ Pack/ System/ big.bin "),
+            out.contains(&format!("ok {} files", names.len()))
+                && out.contains("root: Case/ Model/ Pack/ System/ big.bin "),
             "{out}"
         );
         // a damaged index: an entry past the .nup's end, the names out of order: refused as romfs_index_bad

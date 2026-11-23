@@ -14,6 +14,9 @@
 #include <stddef.h>
 #include <stdint.h>
 
+/* the bytes of zstd-stored files decoded in memory now, open or kept */
+uint64_t hos_romfs_decoded_bytes(void);
+
 /* the index's path beside image (UTF-8, either separator): 0 when it does not fit in cap */
 int hos_romfs_index_beside(const char *image, char *out, size_t cap);
 
@@ -41,6 +44,9 @@ int hos_romfs_list(const char *rel, HosRomfsVisit fn, void *arg);
 /* a file open for reads at offsets (a stream's, a handle's): NULL when there is none */
 typedef struct HosRomfsFile HosRomfsFile;
 HosRomfsFile *hos_romfs_open(const char *rel);
+/* the same, but a file the .nup keeps as a zstd frame is not decoded: its reads are the frame's (*framed 1), for a caller
+   that streams it (zs.c, a .zs file of hundreds of MB the .nup wraps in a frame of its own) */
+HosRomfsFile *hos_romfs_open_stored(const char *rel, int *framed);
 uint64_t hos_romfs_file_size(const HosRomfsFile *f);
 /* up to n bytes from off: how many (0 past the end), -1 on a read error */
 int64_t hos_romfs_file_read(HosRomfsFile *f, uint64_t off, void *buf, uint64_t n);

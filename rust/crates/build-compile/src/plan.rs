@@ -361,7 +361,7 @@ pub fn plan(i: &Inputs) -> Result<Plan> {
             u.third_party = true;
             p.units.push(u);
         }
-        // (zstd's decoder: host/prompts.c reads a mod's size table with it, host/hos_zstd.c the game's streams)
+        // (zstd's decoder: host/zs.c reads every zstd frame of the host's own with it, host/hos_zstd.c the game's streams)
         let mut zf = [tc.target.clone(), tp_cpu.clone()].concat();
         zf.extend(s(&["-O2", "-g0", "-DNDEBUG", "-Wno-everything", "-DZSTD_DISABLE_ASM", "-DZSTD_LEGACY_SUPPORT=0"]));
         zf.push("-DZSTD_MULTITHREAD=0".into());
@@ -454,9 +454,10 @@ fn zstd_units(l: &Layout, cc: &Path, flags: &[String]) -> Vec<Unit> {
         .collect()
 }
 
-/// The host files that use zstd's decoder: a mod's size table, the game's streams, the mods' packs, the sound
-/// archives, the heart containers' ids.
-const ZSTD_HOST: [&str; 5] = ["prompts.c", "hos_zstd.c", "zs.c", "audio_source.c", "oot_heart_containers.c"];
+/// The host files that use zstd's decoder: the game's streams (hos_zstd.c) and every other read of a zstd frame
+/// (zs.c: the RomFS's .zs files with the game's dictionaries, the mods' size tables, the sound archives, the heart
+/// containers' maps, the prompts).
+const ZSTD_HOST: [&str; 2] = ["hos_zstd.c", "zs.c"];
 
 fn plan_host(
     i: &Inputs,

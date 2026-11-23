@@ -5,8 +5,14 @@
    zstd's decoder is third_party/zstd (BSD), built into the executable (rust/crates/build-compile) as into the Vulkan back end.
    hos_zs_write writes a frame of raw blocks, as host/prompts.c does: the game's decoder takes a frame made without its
    dictionary. */
+#ifndef HOS_ZS_ALONE   /* (tests/zs_test.c builds this file with romfs.c alone) */
 #include "hos.h"
+#else
+#include <stdint.h>
+void hos_log(const char *fmt, ...);
+#endif
 #include "romfs.h"
+#include "prompts_base.h"
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
@@ -17,8 +23,8 @@
 
 
 typedef struct { unsigned id; ZSTD_DDict *dict; } Dict;
-static Dict dicts[8];
-static int ndicts, dicts_read;
+static Dict dicts[16];
+static int ndicts;
 
 static uint8_t *read_file(const char *path, size_t *n) {
     FILE *f = fopen(path, "rb");
@@ -57,7 +63,6 @@ static uint8_t *decode(const uint8_t *z, size_t zn, size_t *n, size_t limit, con
    after the header: "SFAT", u16 header size, u16 node count, u32 hash key, nodes of {u32 hash, u32 attributes, u32 start,
    u32 end}; then SFNT and the names) */
 static void read_dicts(void) {
-    dicts_read = 1;
     const char *path = "Pack/ZsDic.pack.zs";
     if (!hos_romfs_ready()) return;
     size_t zn = 0, n = 0;
@@ -86,14 +91,29 @@ static void read_dicts(void) {
     hos_log("zs: %d dictionaries", ndicts);
 }
 
+/* The game's dictionary of this id, the dictionaries read the first time one is asked for; NULL none. Every caller waits
+   for that first read to end (a second one found none while the first was still reading) */
+static const ZSTD_DDict *hos_zs_dict(unsigned id) {
+    static SRWLOCK lock = SRWLOCK_INIT;
+    static int read;   /* (1 once read_dicts ended: published with release, seen with acquire) */
+    if (!__atomic_load_n(&read, __ATOMIC_ACQUIRE)) {
+        AcquireSRWLockExclusive(&lock);
+        if (!read) {
+            read_dicts();
+            __atomic_store_n(&read, 1, __ATOMIC_RELEASE);
+        }
+        ReleaseSRWLockExclusive(&lock);
+    }
+    for (int i = 0; i < ndicts; i++)
+        if (dicts[i].id == id) return dicts[i].dict;
+    return NULL;
+}
+
 uint8_t *hos_zs_decode(const uint8_t *z, size_t zn, size_t *n, size_t limit) {
     const unsigned id = ZSTD_getDictID_fromFrame(z, zn);
     if (!id) return decode(z, zn, n, limit, NULL);
-    static volatile LONG once;
-    if (InterlockedCompareExchange(&once, 1, 0) == 0) read_dicts();
-    for (int i = 0; i < ndicts; i++)
-        if (dicts[i].id == id) return decode(z, zn, n, limit, dicts[i].dict);
-    return NULL;
+    const ZSTD_DDict *dict = hos_zs_dict(id);
+    return dict ? decode(z, zn, n, limit, dict) : NULL;
 }
 
 uint8_t *hos_zs_read(const char *path, size_t *n, size_t limit) {
@@ -130,52 +150,81 @@ uint8_t *hos_zs_read_romfs(const char *rel, size_t *n, size_t limit) {
     return d;
 }
 
-/* (longshot) a .zs file of the game's RomFS unpacked as it streams: fn(arg, piece, n) for each piece in order, the
-   compressed file read a MB at a time (host/prompts.c: the textures' 244 MB, never whole in memory). 1 when the whole
-   frame came and fn took every piece; 0 when there is no such file, it is not a frame this reads, or fn stopped */
+/* (the decoder of a .zs file as its bytes come: its dictionary by the id in its first bytes) */
+typedef struct {
+    ZSTD_DCtx *ctx;
+    uint8_t *out;
+    size_t out_cap, last;   /* (last: 0 once its frame ended) */
+    int ok;
+    int (*fn)(void *arg, const uint8_t *piece, size_t n);
+    void *arg;
+} ZsStream;
+
+static void zs_feed(ZsStream *z, const uint8_t *p, size_t n) {
+    if (z->ok && !z->ctx) {   /* (the first bytes: the frame's header says its dictionary) */
+        const unsigned id = ZSTD_getDictID_fromFrame(p, n);
+        const ZSTD_DDict *dict = id ? hos_zs_dict(id) : NULL;
+        z->ctx = !id || dict ? ZSTD_createDCtx() : NULL;
+        z->ok = z->ctx && (!dict || !ZSTD_isError(ZSTD_DCtx_refDDict(z->ctx, dict)));
+    }
+    ZSTD_inBuffer ib = {p, n, 0};
+    while (z->ok && (ib.pos < ib.size || (!n && z->last))) {
+        ZSTD_outBuffer ob = {z->out, z->out_cap, 0};
+        z->last = ZSTD_decompressStream(z->ctx, &ob, &ib);
+        z->ok = !ZSTD_isError(z->last) && (!ob.pos || z->fn(z->arg, z->out, ob.pos));
+        if (!n && !ob.pos) break;   /* (the end: nothing more came out) */
+    }
+}
+
+/* (longshot) a .zs file of the game's RomFS unpacked as it streams: fn(arg, piece, n) for each piece in order, the file
+   read a MB at a time (host/prompts.c: the textures' 244 MB, never whole in memory), and one the .nup keeps in a zstd
+   frame of its own unwrapped as it streams too. 1 when the whole frame came and fn took every piece; 0 when there is
+   no such file, it is not a frame this reads, or fn stopped */
 int hos_zs_romfs_stream(const char *rel, int (*fn)(void *arg, const uint8_t *piece, size_t n), void *arg) {
-    HosRomfsFile *f = hos_romfs_open(rel);
+    int framed = 0;
+    HosRomfsFile *f = hos_romfs_open_stored(rel, &framed);
     if (!f) return 0;
     const uint64_t size = hos_romfs_file_size(f);
-    uint8_t head[18];
-    const int64_t got = hos_romfs_file_read(f, 0, head, sizeof head);
-    const unsigned id = got > 0 ? ZSTD_getDictID_fromFrame(head, (size_t)got) : 0;
-    const ZSTD_DDict *dict = NULL;
-    if (id) {
-        static volatile LONG once;
-        if (InterlockedCompareExchange(&once, 1, 0) == 0) read_dicts();
-        for (int i = 0; i < ndicts; i++)
-            if (dicts[i].id == id) dict = dicts[i].dict;
-    }
-    ZSTD_DCtx *ctx = got > 0 && (!id || dict) ? ZSTD_createDCtx() : NULL;
-    const size_t in_cap = 1u << 20, out_cap = ZSTD_DStreamOutSize();
-    uint8_t *in = (uint8_t *)malloc(in_cap), *out = (uint8_t *)malloc(out_cap);
-    int ok = ctx && in && out && (!dict || !ZSTD_isError(ZSTD_DCtx_refDDict(ctx, dict)));
-    size_t last = 1;   /* (0 once the frame ended) */
-    for (uint64_t at = 0; ok && at < size;) {
+    const size_t in_cap = 1u << 20;
+    ZsStream z = {NULL, (uint8_t *)malloc(ZSTD_DStreamOutSize()), ZSTD_DStreamOutSize(), 1, 1, fn, arg};
+    /* (the .nup's own frame round it, when it has one: unwrapped first) */
+    ZSTD_DCtx *outer = framed ? ZSTD_createDCtx() : NULL;
+    uint8_t *in = (uint8_t *)malloc(in_cap), *mid = framed ? (uint8_t *)malloc(ZSTD_DStreamOutSize()) : NULL;
+    z.ok = z.out && in && (!framed || (outer && mid));
+    size_t outer_last = framed;
+    for (uint64_t at = 0; z.ok && at < size;) {
         const int64_t n = hos_romfs_file_read(f, at, in, in_cap);
         if (n <= 0) {
-            ok = 0;
+            z.ok = 0;
             break;
         }
         at += (uint64_t)n;
+        if (!framed) {
+            zs_feed(&z, in, (size_t)n);
+            continue;
+        }
         ZSTD_inBuffer ib = {in, (size_t)n, 0};
-        while (ok && ib.pos < ib.size) {
-            ZSTD_outBuffer ob = {out, out_cap, 0};
-            last = ZSTD_decompressStream(ctx, &ob, &ib);
-            ok = !ZSTD_isError(last) && (!ob.pos || fn(arg, out, ob.pos));
+        while (z.ok && ib.pos < ib.size) {
+            ZSTD_outBuffer ob = {mid, ZSTD_DStreamOutSize(), 0};
+            outer_last = ZSTD_decompressStream(outer, &ob, &ib);
+            if (ZSTD_isError(outer_last)) z.ok = 0;
+            else if (ob.pos) zs_feed(&z, mid, ob.pos);
         }
     }
-    while (ok && last) {   /* (what is left of the output once the input is all in) */
+    while (z.ok && outer_last) {   /* (what the .nup's frame still holds once its input is all in) */
         ZSTD_inBuffer ib = {in, 0, 0};
-        ZSTD_outBuffer ob = {out, out_cap, 0};
-        last = ZSTD_decompressStream(ctx, &ob, &ib);
-        ok = !ZSTD_isError(last) && ob.pos && fn(arg, out, ob.pos);
+        ZSTD_outBuffer ob = {mid, ZSTD_DStreamOutSize(), 0};
+        outer_last = ZSTD_decompressStream(outer, &ob, &ib);
+        if (ZSTD_isError(outer_last) || !ob.pos) z.ok = 0;
+        else zs_feed(&z, mid, ob.pos);
     }
-    if (ctx) ZSTD_freeDCtx(ctx);
-    free(in), free(out);
+    if (z.ok && z.last) zs_feed(&z, in, 0);   /* (what the file's frame still holds) */
+    const int ok = z.ok && !z.last;
+    if (z.ctx) ZSTD_freeDCtx(z.ctx);
+    if (outer) ZSTD_freeDCtx(outer);
+    free(in), free(mid), free(z.out);
     hos_romfs_file_close(f);
-    return ok && !last;
+    return ok;
 }
 
 static uint64_t content_size(const uint8_t *head, size_t got, uint64_t size) {
@@ -205,21 +254,17 @@ uint64_t hos_zs_content_size(const char *path) {
     return c == ZSTD_CONTENTSIZE_ERROR ? (uint64_t)size : c == ZSTD_CONTENTSIZE_UNKNOWN ? (uint64_t)size * 4 : c;
 }
 
-/* data as a zstd frame of raw blocks of 128 KB: the 4-byte content size, a window of 128 KB (raw blocks never look back) */
+/* data as a zstd frame of raw blocks of 128 KB (prompts_base.h's writer), written beside path and moved over it */
 int hos_zs_write(const char *path, const uint8_t *data, size_t n) {
     char tmp[MAX_PATH];
     snprintf(tmp, sizeof tmp, "%s.new", path);
     FILE *f = fopen(tmp, "wb");
     if (!f) return 0;
-    const uint8_t head[10] = {0x28, 0xB5, 0x2F, 0xFD, 0x80, 7 << 3, (uint8_t)n, (uint8_t)(n >> 8), (uint8_t)(n >> 16),
-                              (uint8_t)(n >> 24)};
-    int ok = fwrite(head, 1, 10, f) == 10;
+    int ok = hos_zs_raw_head(f, n);
     size_t at = 0;
     do {
         const size_t k = n - at < 131072 ? n - at : 131072;
-        const uint32_t bh = (uint32_t)(k << 3) | (at + k == n ? 1u : 0u);
-        const uint8_t b3[3] = {(uint8_t)bh, (uint8_t)(bh >> 8), (uint8_t)(bh >> 16)};
-        ok &= fwrite(b3, 1, 3, f) == 3 && fwrite(data + at, 1, k, f) == k;
+        ok = ok && hos_zs_raw_block(f, data + at, k, at + k == n);
         at += k;
     } while (at < n);
     ok &= fclose(f) == 0;

@@ -94,6 +94,7 @@ int64_t hos_now_ns(void) { return 0; }
 const char *hos_romfs_dir;   /* (no game RomFS: no size table to merge; host/romfs.c's folder backend, with no folder) */
 HosRomfsIndex *hos_romfs_index;   /* (no .nup's index either) */
 size_t hos_zs_frame(void *dst, size_t cap, const void *src, size_t n) { (void)dst; (void)cap; (void)src; (void)n; return 0; }
+size_t hos_zs_frame_head(void *dst, size_t cap, const void *src, size_t n) { (void)dst; (void)cap; (void)src; (void)n; return 0; }
 uint8_t *hos_zs_read_romfs(const char *rel, size_t *n, size_t limit) { (void)rel; (void)n; (void)limit; return NULL; }
 uint64_t hos_zs_romfs_content_size(const char *rel) { (void)rel; return 0; }
 uint8_t *hos_zs_read(const char *path, size_t *n, size_t limit) { (void)path; (void)n; (void)limit; return NULL; }

@@ -67,6 +67,22 @@ int hos_prompts_base_at(const HosPromptsBase *b, uint64_t off, void *dst, uint64
 
 enum { BLOCK = 131072 };
 
+int hos_zs_raw_head(FILE *out, uint64_t n) {
+    if (n >= 0xFFFFFFFFull) return 0;
+    uint8_t head[10];
+    wr32(head, 0xFD2FB528u);
+    head[4] = 0x80;     /* (FCS 4 bytes, not single segment, no checksum, no dictionary) */
+    head[5] = 7 << 3;   /* (window 2^(10+7)) */
+    wr32(head + 6, (uint32_t)n);
+    return fwrite(head, 1, 10, out) == 10;
+}
+
+int hos_zs_raw_block(FILE *out, const uint8_t *data, size_t k, int last) {
+    const uint32_t bh = (uint32_t)(k << 3) | (last ? 1u : 0u);
+    const uint8_t b3[3] = {(uint8_t)bh, (uint8_t)(bh >> 8), (uint8_t)(bh >> 16)};
+    return fwrite(b3, 1, 3, out) == 3 && fwrite(data, 1, k, out) == k;
+}
+
 struct HosPatch {
     FILE *out;
     const HosPromptsBase *base;
@@ -87,12 +103,7 @@ HosPatch *hos_patch_begin(FILE *out, const HosPromptsBase *base, const HosPatchR
     *p = (HosPatch){out, base, runs, nruns, 0, base->runs, base->nruns, NULL, NULL, 0, 0, 1};
     p->here = (const HosPatchRun **)malloc((nruns ? nruns : 1) * sizeof *p->here);
     p->chunk = (uint8_t *)malloc(BLOCK);
-    uint8_t head[10];
-    wr32(head, 0xFD2FB528u);
-    head[4] = 0x80;     /* (FCS 4 bytes, not single segment, no checksum, no dictionary) */
-    head[5] = 7 << 3;   /* (window 2^(10+7)) */
-    wr32(head + 6, (uint32_t)base->size);
-    if (!p->here || !p->chunk || base->size >= 0xFFFFFFFFull || fwrite(head, 1, 10, out) != 10) {
+    if (!p->here || !p->chunk || !hos_zs_raw_head(out, base->size)) {
         free(p->here), free(p->chunk), free(p);
         return NULL;
     }
@@ -127,9 +138,7 @@ static int flush(HosPatch *p, size_t k) {
         const uint64_t z = (uint64_t)r->off + r->len < end ? (uint64_t)r->off + r->len : end;
         memcpy(p->chunk + (a - pos), r->data + (a - r->off), (size_t)(z - a));
     }
-    const uint32_t bh = (uint32_t)(k << 3) | (end == p->base->size ? 1u : 0u);
-    const uint8_t b3[3] = {(uint8_t)bh, (uint8_t)(bh >> 8), (uint8_t)(bh >> 16)};
-    if (fwrite(b3, 1, 3, p->out) != 3 || fwrite(p->chunk, 1, k, p->out) != k) return 0;
+    if (!hos_zs_raw_block(p->out, p->chunk, k, end == p->base->size)) return 0;
     p->pos = end;
     p->have = 0;
     return 1;

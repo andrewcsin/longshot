@@ -64,6 +64,7 @@ import disk as _disk
 import object_store as _object_store
 import lift_store as _lift_store
 import build_jobs as _build_jobs
+import game_hero
 import game_title
 import log_redact as _log_redact
 # (longshot) RX_TARGET=windows on Linux: the Windows game, with llvm-mingw's Linux release (LONGSHOT_MINGW, or llvm-mingw
@@ -3173,6 +3174,7 @@ def main(a=None):
         shutil.copytree(exefs, kept)
     check_supported_build(exefs)
     game_name(out, work, None if a.update else a.nup)
+    game_hero.hero(out, romfs, None if a.update else a.nup)
 
     # (made once on the development PC: lists of addresses and counts, no game code)
     # (longshot_vk.profdata: the renderer's own profile, counts over Longshot's own code)

@@ -31,14 +31,15 @@ A system mod is either native (a Rust crate implementing `api::Mod`) or a script
 
 ## The crates
 
-One Cargo workspace at the repository's root. One staticlib, `longshot-rs`; everything else is an `rlib`.
+One Cargo workspace at the repository's root. One staticlib, `longshot-rs`; everything else is an `rlib`. (The hook-site
+runtime is `game-sites`, since the builder has a crate `sites` already: the tables' reader.)
 
 | Crate | Path | Owns | `unsafe` |
 |---|---|---|---|
 | `guest` | `game/crates/guest` | `GuestCtx` (a guest thread's registers, borrowed for one call), `GuestPtr<T>` (a checked guest address of a `Pod` type), `GuestAddr`, vector registers. The only crate that touches guest memory. | yes, each block with `// SAFETY:` |
 | `host-sys` | `game/crates/host-sys` | The FFI to `host/game_host.h`: raw `extern "C"` declarations, the `Ctx` layout, and thin safe wrappers (log, options by key, clock, input, RomFS, net, audio). Swapped for the real header when the base lands. | yes, FFI only |
 | `oot` | `game/crates/oot` | The game itself, typed: named addresses and field offsets, `#[repr(C)]` mirrors of the game's structs, `game_call` bindings, and the game services the API reads through (flags, actors, items, camera, pad, player, state, texts, pause, spawn, attach, rays, rewards, watch). Also the core fixes. No raw offset outside `oot::layout`. | no |
-| `sites` | `game/crates/sites` | The hook-site runtime: each site's flag and slot (exported to the lifted code), handler chains, data-rule values and tables, outcome sites, retiring and reclaiming, the frame phases and the `MainThread` token. | yes: exports read by the lifted code |
+| `game-sites` | `game/crates/game-sites` | The hook-site runtime: each site's flag and slot (exported to the lifted code), handler chains, data-rule values and tables, outcome sites, retiring and reclaiming, the frame phases and the `MainThread` token. | yes: exports read by the lifted code |
 | `api` | `game/crates/api` | The mod API: the `Mod` trait, the value model, the bindings generated from the schema, every service, permissions, the undo journal, storage, settings, events, claims, the mod registry and loader. | no |
 | `content` | `game/crates/content` | What mods add to the game's files: the RomFS layers over the host's index, the text layer (MSBT and the named tags), content packs, archives, patches, behaviour-tree edits. | no |
 | `script` | `game/crates/script` | Script mods: the `Engine` trait, QuickJS-ng behind our own small FFI (`third_party/quickjs-ng`, compiled by the crate's `build.rs`), budgets and faults, the TypeScript compiler (oxc), source maps, workers. | yes: the QuickJS FFI |
@@ -51,9 +52,9 @@ One Cargo workspace at the repository's root. One staticlib, `longshot-rs`; ever
 Dependencies point one way:
 
 ```
-host-sys  <-  guest  <-  oot, sites
+host-sys  <-  guest  <-  oot, game-sites
 host-sys  <-  content
-oot, sites, content  <-  api  <-  script
+oot, game-sites, content  <-  api  <-  script
 api (and guest, for a site handler's registers)  <-  game/mods/*
 everything  <-  longshot-game  <-  longshot-rs
 schema: a build dependency of api, the library of schema-gen
@@ -61,7 +62,7 @@ schema: a build dependency of api, the library of schema-gen
 
 The loader in `api` starts script mods through a trait of its own (`api::script::ScriptHost`), which `script`
 implements, so `api` does not depend on the interpreter. A system mod depends on `api` (and `guest`) alone; never on
-`oot`, `sites`, `content` or `host-sys`.
+`oot`, `game-sites`, `content` or `host-sys`.
 
 **Libraries.** serde, serde_json, thiserror and toml, as the builder. Also:
 
@@ -88,7 +89,7 @@ has a `// SAFETY:` line. The profile that links into the game has `panic = "abor
 | host threads (the decoder, workers, net, the TypeScript compile at start-up) | what a service hands them | channels and `Arc`s only |
 | the renderer's threads (the menu) | reading published snapshots, setting a setting | `api::settings::Published`, atomics |
 
-`sites::MainThread` is a zero-sized token that is neither `Send` nor `Sync`. Only the frame phase creates one, on the
+`game_sites::MainThread` is a zero-sized token that is neither `Send` nor `Sync`. Only the frame phase creates one, on the
 main thread, for the length of the phase; tests make one with `MainThread::for_tests()` (feature `test-support`).
 Every service method that needs the main thread takes `&MainThread` (or a `ModCx`, which holds it), so calling one from
 a site handler or a host thread does not compile. State that the main thread owns lives in a `MainCell<T>`, which is
@@ -101,7 +102,7 @@ game thread.
 ## Site chains
 
 `game/sites.def` lists every site the host knows, as today (`HOS_SITE`, `HOS_SITE_ENGINE`, `HOS_VALUE`, `HOS_TABLE`,
-`HOS_SITE_OUTCOME`, `HOS_MODSITE`). `sites`' `build.rs` reads it and generates, for each site, the two symbols the
+`HOS_SITE_OUTCOME`, `HOS_MODSITE`). `game-sites`' `build.rs` reads it and generates, for each site, the two symbols the
 lifted code names (`hos_site_on_<ident>`, a byte, and `hos_site_fn_<ident>`, the slot), its dispatcher, and its entry in
 the table. The lift and its key do not change.
 
@@ -309,8 +310,8 @@ audio and audio groups, saved flags, pause-menu slots, behaviour-tree calls) nev
 |---|---|
 | `host/game/game.c`, `game.h` | `oot::call` (`game_call` through `host-sys`) |
 | `host/game/flags.c`, `flags.h`, `flag_set.c` | `oot::flags` |
-| `host/game/phases.c`, `phases.h` | `sites::phase` |
-| `host/game/sites.c`, `sites.h`, `sites_forms.h`, `modsites.c/h` | `sites` (`sites.def` stays the list, at `game/sites.def`) |
+| `host/game/phases.c`, `phases.h` | `game_sites::phase` |
+| `host/game/sites.c`, `sites.h`, `sites_forms.h`, `modsites.c/h` | `game-sites` (`sites.def` stays the list, at `game/sites.def`) |
 | `host/game/{actors,attach,camera,items,locations,pad,pause,player,queries,rays,rewards,rules,skips,songs,spawn,state,texts,watch}.c` | `oot::{actors,attach,camera,items,locations,pad,pause,player,queries,rays,rewards,rules,skips,songs,spawn,state,texts,watch}` |
 | `host/oot_sites.c` | each callback beside its feature; the registrations in `oot::engine` |
 | `host/oot_heap_retry.c` | `oot::fixes::heap_retry` (core) |

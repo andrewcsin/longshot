@@ -1,0 +1,228 @@
+//! The C declarations of `host/game_host.h`, as the game side calls them.
+//!
+//! **A stand-in.** The header does not exist yet: the `game/` boundary pull request writes it. These are what it will
+//! hold for the game side's Rust, by the names and shapes below; a function the host has today under another name (or
+//! as a `static inline`, which Rust cannot call) gets an out-of-line `game_host_*` there. When the header lands, this
+//! file is checked against it (or generated from it) and nothing else in the game side changes.
+//!
+//! Every function here may be called from any thread unless its comment says otherwise. None of them unwinds.
+
+use core::ffi::{c_char, c_double, c_int, c_void};
+
+use crate::ctx::Ctx;
+
+/// `GameCallMore` of `game.h`: what a call made as the game's own code makes it adds (x8, LR, the float results).
+#[repr(C)]
+#[derive(Debug)]
+pub struct GameCallMore {
+    /// Whether `x8` is given.
+    pub set_x8: c_int,
+    /// AAPCS64's indirect result: the address the callee writes a returned record to.
+    pub x8: u64,
+    /// Whether `lr` is given.
+    pub set_lr: c_int,
+    /// The return address the callee sees.
+    pub lr: u64,
+    /// Not null: the callee's s0 (the low 32 bits of v0) after the call.
+    pub s0: *mut f32,
+    /// Not null: the callee's s1 after the call.
+    pub s1: *mut f32,
+}
+
+/// The controller as the game reads it, `GameHostPad` (`ModRtPad` of the mod API's C).
+#[repr(C)]
+#[derive(Debug, Clone, Copy, Default, PartialEq)]
+pub struct GameHostPad {
+    /// 1 when a controller is connected.
+    pub connected: c_int,
+    /// The buttons held, one bit each by the API's button order (`a` = bit 0 ... `dpadDown` = bit 15).
+    pub buttons: u32,
+    /// Left x, left y, right x, right y, each -1 to 1.
+    pub stick: [f32; 4],
+}
+
+/// A folder of the game's, for [`game_host_dir`].
+pub mod dir {
+    /// The RomFS folder the game is served from (`hos_romfs_dir`), when it is a folder.
+    pub const ROMFS: i32 = 0;
+    /// The saves' folder (`hos_user_dir`).
+    pub const USER: i32 = 1;
+    /// The game folder (where the executable is).
+    pub const GAME: i32 = 2;
+    /// The player's mods folder.
+    pub const MODS: i32 = 3;
+    /// The game folder's `cache/`.
+    pub const CACHE: i32 = 4;
+    /// The installed system mods, `system_mods/`.
+    pub const SYSTEM_MODS: i32 = 5;
+}
+
+/// A file of the host's RomFS index, opened (`HosRomfsFile`).
+#[repr(C)]
+pub struct HosRomfsFile {
+    _opaque: [u8; 0],
+}
+
+/// What `hos_romfs_list` calls for each entry of a folder.
+pub type HosRomfsVisit = unsafe extern "C" fn(arg: *mut c_void, name: *const c_char, is_dir: c_int, size: u64);
+
+/// What `game_host_net_poll` hands back: one event of a connection of the network engine.
+#[repr(C)]
+#[derive(Debug)]
+pub struct GameHostNetEvent {
+    /// The connection's handle.
+    pub link: u64,
+    /// What happened: 1 opened, 2 a message, 3 closed, 4 failed, 5 an HTTP answer.
+    pub kind: c_int,
+    /// An HTTP answer's status, a close's code.
+    pub status: c_int,
+    /// A message's or an answer's bytes (the engine's; freed with `game_host_net_event_free`).
+    pub data: *const u8,
+    /// Their length.
+    pub len: usize,
+    /// 1 when a message is text.
+    pub text: c_int,
+}
+
+unsafe extern "C" {
+    // ---- guest memory ----
+
+    /// `hos_guest_range` out of line: a host pointer to the `n` guest bytes at `a`, or null when any of them is
+    /// outside the guest window (or the range wraps).
+    pub fn game_host_guest_range(a: u64, n: u64) -> *mut c_void;
+    /// What `recomp_store*` does after a store: the soft write watch's marks on the pages of the range's first and
+    /// last byte (`A64_MARK`), so the renderer and the watches see a write the game side made.
+    pub fn game_host_mark(a: u64, n: u64);
+
+    // ---- calling guest code ----
+
+    /// 1 when this build has a game function at `fn`.
+    pub fn game_has(fn_addr: u64) -> c_int;
+    /// Calls the game's function at `fn` (`game.h`'s rules: a guest thread only, its own context or null for the
+    /// calling thread's, up to 8 arguments). 1 when it ran.
+    pub fn game_call(c: *mut Ctx, fn_addr: u64, sp: u64, nargs: c_int, args: *const u64, ret: *mut u64) -> c_int;
+    /// `game_call` with what `more` adds.
+    pub fn game_call_more(
+        c: *mut Ctx,
+        fn_addr: u64,
+        sp: u64,
+        nargs: c_int,
+        args: *const u64,
+        ret: *mut u64,
+        more: *const GameCallMore,
+    ) -> c_int;
+    /// The calling guest thread's context (`hos_ctx`), null on a thread that is no guest thread.
+    pub fn game_host_ctx() -> *mut Ctx;
+    /// The thread's `hos_site_callee` (a `_Thread_local` of the host's, which Rust cannot name): what a replace
+    /// site's hook stored before its callback.
+    pub fn game_host_site_callee() -> u64;
+    /// Sets the thread's `hos_site_callee`.
+    pub fn game_host_set_site_callee(callee: u64);
+
+    // ---- the log, the clock, the build ----
+
+    /// `hos_log_at`: one line of the log at a level (`HOS_LOG_ERROR` 0 ... `HOS_LOG_TRACE` 4), printf-style.
+    pub fn hos_log_at(level: c_int, fmt: *const c_char, ...);
+    /// The host's monotonic clock in nanoseconds.
+    pub fn hos_now_ns() -> i64;
+    /// The calling thread's CPU time in nanoseconds (Linux `CLOCK_THREAD_CPUTIME_ID`, Windows
+    /// `QueryThreadCycleTime` scaled), the wall clock where neither is had.
+    pub fn game_host_thread_cpu_ns() -> i64;
+    /// The calling thread's major page faults so far, or -1 where they are not counted (Windows).
+    pub fn game_host_major_faults() -> i64;
+    /// The game's presents so far (`hos_present_count`): the log's frame number.
+    pub fn game_host_present_count() -> i64;
+    /// `"<release> (source <fingerprint>)"`.
+    pub fn hos_version() -> *const c_char;
+    /// The game's main build id, in hex (`hos_main_build_id`).
+    pub fn game_host_build_id() -> *const c_char;
+    /// A folder of the game's ([`dir`]), UTF-8, or null when this run has none.
+    pub fn game_host_dir(which: c_int) -> *const c_char;
+    /// An environment switch's value (UTF-8), or null when it is not set. Switches have a row in
+    /// `gpu/vk/switches.def`.
+    pub fn game_host_switch(name: *const c_char) -> *const c_char;
+
+    // ---- options ----
+
+    /// The host's or the renderer's option of that id (`rx_option`): the renderer's own rows, which stay numbered.
+    pub fn rx_option(id: c_int, otherwise: c_int) -> c_int;
+    /// The options file should be written again: a setting kept in it changed without the menu (a mod set it).
+    pub fn game_host_options_changed();
+
+    // ---- input ----
+
+    /// Presses for the game, as the input movie's text writes them (`"0:A/200"`): `hos_hid_tap`.
+    pub fn hos_hid_tap(presses: *const c_char);
+    /// Starts (1) or stops (0) recording what the player holds each time the game reads the controller.
+    pub fn game_host_pad_watch(on: c_int);
+    /// The player's controller as the game last read it, before any mod: 1; 0 not read since watching; -1 torn.
+    pub fn game_host_pad_read(out: *mut GameHostPad) -> c_int;
+    /// What the game reads until the next call: `pad` when `replace`, the buttons in `consume` taken away.
+    pub fn game_host_pad_publish(replace: c_int, pad: *const GameHostPad, consume: u32);
+    /// A button held for the game until `until_ns`: added to what it had (`exact` 0), or exactly then (1; 0 not held).
+    pub fn game_host_pad_press(button: c_int, until_ns: i64, exact: c_int);
+    /// Whether a key, by a keybind's name (`"F6"`, `"A"`, `"Space"`), is down for the game's window: 1, 0, or -1 an
+    /// unknown name.
+    pub fn game_host_key_down(name: *const c_char) -> c_int;
+    /// Whether the player's input is not the game's now (the Insert menu, a mod's window, the window not in front).
+    pub fn game_host_input_taken() -> c_int;
+    /// A rumble: strength 0 to 1 (before the player's Vibration setting), for `ms`; 0 ends one.
+    pub fn game_host_rumble(strength: c_double, ms: c_int);
+    /// The mouse's movement since the last call, taken from the game's mouse look: 1 when it is captured.
+    pub fn game_host_pointer_take(dx: *mut c_double, dy: *mut c_double) -> c_int;
+    /// A mod's pointer capture holds the mouse (1), or gives it back to the mouse look (0).
+    pub fn game_host_pointer_hold(on: c_int);
+
+    // ---- the RomFS the host indexes ----
+
+    /// 1 once the host's RomFS index is read.
+    pub fn hos_romfs_ready() -> c_int;
+    /// A file's size: 1, or 0 when there is none.
+    pub fn hos_romfs_stat(rel: *const c_char, size: *mut u64) -> c_int;
+    /// A file read whole, at most `limit` bytes (malloc'd, freed with `game_host_free`); null when none or larger.
+    pub fn hos_romfs_read(rel: *const c_char, n: *mut usize, limit: usize) -> *mut u8;
+    /// The entries of a folder, each given to `fn`: 1, or 0 when there is no such folder.
+    pub fn hos_romfs_list(rel: *const c_char, visit: HosRomfsVisit, arg: *mut c_void) -> c_int;
+    /// Opens a file for reading in parts, null when none.
+    pub fn hos_romfs_open(rel: *const c_char) -> *mut HosRomfsFile;
+    /// A file's size.
+    pub fn hos_romfs_file_size(f: *const HosRomfsFile) -> u64;
+    /// `n` bytes at `off` into `buf`: how many, or -1.
+    pub fn hos_romfs_file_read(f: *mut HosRomfsFile, off: u64, buf: *mut c_void, n: u64) -> i64;
+    /// Closes it.
+    pub fn hos_romfs_file_close(f: *mut HosRomfsFile);
+    /// Frees what the host allocated for the game side (`free`).
+    pub fn game_host_free(p: *mut c_void);
+
+    // ---- files ----
+
+    /// `hos_atomic_write`: `<path>.hosnew` written, flushed and moved over `path`. 1, or 0.
+    pub fn game_host_atomic_write(path: *const c_char, data: *const c_void, size: usize) -> c_int;
+
+    // ---- the network engine (the broker's, or a thread of the game's) ----
+
+    /// 1 when the network engine runs.
+    pub fn game_host_net_available() -> c_int;
+    /// Opens a WebSocket (`kind` 1) or an HTTPS request (2) to `url` for `owner` (a mod's id), with `headers` as
+    /// JSON and `body`; a handle > 0, or 0 refused (why in `why`).
+    pub fn game_host_net_open(
+        owner: *const c_char,
+        kind: c_int,
+        url: *const c_char,
+        headers: *const c_char,
+        body: *const u8,
+        body_len: usize,
+        why: *mut c_char,
+        why_cap: usize,
+    ) -> u64;
+    /// Opens a local endpoint (`ipc`: a Unix socket or a Windows pipe, one the system mods declare): a handle, or 0.
+    pub fn game_host_ipc_open(owner: *const c_char, endpoint: *const c_char, why: *mut c_char, why_cap: usize) -> u64;
+    /// Sends on a connection: 1, or 0 when it is gone or its queue is full.
+    pub fn game_host_net_send(link: u64, data: *const u8, len: usize, text: c_int) -> c_int;
+    /// Closes a connection (its close event still comes).
+    pub fn game_host_net_close(link: u64);
+    /// The next event of any connection: 1 with it in `out`, 0 none.
+    pub fn game_host_net_poll(out: *mut GameHostNetEvent) -> c_int;
+    /// Frees an event's data.
+    pub fn game_host_net_event_free(ev: *mut GameHostNetEvent);
+}

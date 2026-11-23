@@ -1,0 +1,21 @@
+[package]
+name = "api"
+description = "The mod API: the Mod trait, the value model, the generated bindings, the services, permissions, the undo journal, storage, settings"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+rust-version.workspace = true
+publish = false
+
+[dependencies]
+guest.workspace = true
+host-sys.workspace = true
+oot.workspace = true
+game-sites.workspace = true
+content.workspace = true
+serde.workspace = true
+serde_json.workspace = true
+thiserror.workspace = true
+
+[lints]
+workspace = true

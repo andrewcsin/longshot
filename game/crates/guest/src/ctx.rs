@@ -1,0 +1,210 @@
+//! A guest thread's registers, and calls into the game.
+
+use host_sys::Ctx;
+
+/// A function of the game, by its guest address in this build.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
+pub struct GameFn(pub u64);
+
+impl GameFn {
+    /// Whether this build has a function there (another game build may not).
+    #[must_use]
+    pub fn exists(self) -> bool {
+        host_sys::call::has(self.0)
+    }
+}
+
+/// Why a call into the game was not made.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, thiserror::Error)]
+pub enum CallError {
+    /// More than 8 integer arguments: the call convention passes only 8 in registers.
+    #[error("a game call takes at most 8 arguments, not {0}")]
+    TooManyArguments(usize),
+    /// The host refused: no such function in this build, not a guest thread, or another thread's context.
+    #[error("the game's function at {0:#x} was not called (no such function, or not a guest thread)")]
+    Refused(u64),
+}
+
+impl CallError {
+    /// A stable number for the error.
+    #[must_use]
+    pub fn code(&self) -> u32 {
+        match self {
+            CallError::TooManyArguments(_) => 1,
+            CallError::Refused(_) => 2,
+        }
+    }
+}
+
+/// The registers of the guest thread a hook runs on, borrowed for the length of the hook's call.
+///
+/// A hook site's callback is handed the thread's context by the lifted code; it may read and write the registers
+/// its site's table entry names. This wraps it so that reads and writes are by register number, and a vector
+/// register's float is written as the A64 instruction would (the rest of the register zeroed).
+pub struct GuestCtx<'a> {
+    raw: &'a mut Ctx,
+}
+
+impl<'a> GuestCtx<'a> {
+    /// Wraps a context the caller owns (a test's, or the stand-in host's).
+    #[must_use]
+    pub fn new(raw: &'a mut Ctx) -> Self {
+        Self { raw }
+    }
+
+    /// Wraps the context the lifted code handed a hook, `None` for null.
+    ///
+    /// # Safety
+    ///
+    /// `c` must be null or the context the lifted code passed to the `extern "C"` function now running on this
+    /// thread, which nothing else reads or writes until that function returns; the borrow must not outlive it.
+    #[must_use]
+    pub unsafe fn from_raw(c: *mut Ctx) -> Option<Self> {
+        // SAFETY: the caller's contract: c is null or this call's context, ours alone for 'a.
+        unsafe { c.as_mut() }.map(|raw| Self { raw })
+    }
+
+    /// The raw context, for the host's functions that take it (a call into the game).
+    #[must_use]
+    pub fn as_raw(&mut self) -> *mut Ctx {
+        core::ptr::from_mut(self.raw)
+    }
+
+    /// X register `n` (0 to 30; 31 is SP).
+    ///
+    /// # Panics
+    ///
+    /// When `n` is above 31: a register number is a constant of the caller's.
+    #[must_use]
+    pub fn x(&self, n: usize) -> u64 {
+        self.raw.x[n]
+    }
+
+    /// Sets X register `n`.
+    ///
+    /// # Panics
+    ///
+    /// When `n` is above 31.
+    pub fn set_x(&mut self, n: usize, v: u64) {
+        self.raw.x[n] = v;
+    }
+
+    /// W register `n`: the low 32 bits of X register `n`.
+    #[must_use]
+    pub fn w(&self, n: usize) -> u32 {
+        self.raw.x[n] as u32
+    }
+
+    /// Sets W register `n` (the upper 32 bits of X register `n` zeroed, as a W write does).
+    pub fn set_w(&mut self, n: usize, v: u32) {
+        self.raw.x[n] = u64::from(v);
+    }
+
+    /// The stack pointer.
+    #[must_use]
+    pub fn sp(&self) -> u64 {
+        self.raw.x[31]
+    }
+
+    /// The link register (X30).
+    #[must_use]
+    pub fn lr(&self) -> u64 {
+        self.raw.x[30]
+    }
+
+    /// The low 64 bits of vector register `n`.
+    #[must_use]
+    pub fn vreg_u64(&self, n: usize) -> u64 {
+        self.raw.vreg[n][0]
+    }
+
+    /// The float in the low 32 bits of vector register `n` (`s<n>`).
+    #[must_use]
+    pub fn vreg_f32(&self, n: usize) -> f32 {
+        f32::from_bits(self.raw.vreg[n][0] as u32)
+    }
+
+    /// The double in the low 64 bits of vector register `n` (`d<n>`).
+    #[must_use]
+    pub fn vreg_f64(&self, n: usize) -> f64 {
+        f64::from_bits(self.raw.vreg[n][0])
+    }
+
+    /// Sets `s<n>`: the float's bits in the low 32 bits, the rest of the register zeroed, as an A64 scalar write.
+    pub fn set_vreg_f32(&mut self, n: usize, v: f32) {
+        self.raw.vreg[n] = [u64::from(v.to_bits()), 0];
+    }
+
+    /// Sets `d<n>`, the rest of the register zeroed.
+    pub fn set_vreg_f64(&mut self, n: usize, v: f64) {
+        self.raw.vreg[n] = [v.to_bits(), 0];
+    }
+
+    /// Sets the low 64 bits of vector register `n`, the rest zeroed.
+    pub fn set_vreg_u64(&mut self, n: usize, v: u64) {
+        self.raw.vreg[n] = [v, 0];
+    }
+
+    /// Calls the game's function on this thread, with up to 8 integer arguments: its x0.
+    ///
+    /// The host saves and puts back every register of this context around the call, and takes a virtual core back
+    /// for it when the thread gave its own up (see `game.h`). A hook that holds a host lock the game's threads also
+    /// take must not call.
+    pub fn call(&mut self, f: GameFn, args: &[u64]) -> Result<u64, CallError> {
+        if args.len() > 8 {
+            return Err(CallError::TooManyArguments(args.len()));
+        }
+        let raw = self.as_raw();
+        // SAFETY: raw is the context this hook was given (from_raw's contract, or a context the caller owns, which the
+        // host refuses as another thread's), and self's borrow keeps everything else off it for the call.
+        unsafe { host_sys::call::game_call(raw, f.0, 0, args) }.ok_or(CallError::Refused(f.0))
+    }
+}
+
+/// Calls the game's function on the calling guest thread with its own context (`hos_ctx`): for code that runs on a
+/// guest thread outside a hook (a frame phase's callback on the main thread).
+pub fn call_own_thread(f: GameFn, args: &[u64]) -> Result<u64, CallError> {
+    if args.len() > 8 {
+        return Err(CallError::TooManyArguments(args.len()));
+    }
+    // SAFETY: a null context is the calling thread's own, which the host finds and puts back itself.
+    unsafe { host_sys::call::game_call(core::ptr::null_mut(), f.0, 0, args) }.ok_or(CallError::Refused(f.0))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn a_float_write_zeroes_the_rest_of_the_register() {
+        let mut raw = Ctx::zeroed();
+        raw.vreg[0] = [u64::MAX, u64::MAX];
+        let mut c = GuestCtx::new(&mut raw);
+        c.set_vreg_f32(0, 1.5);
+        assert_eq!(c.vreg_f32(0), 1.5);
+        assert_eq!(raw.vreg[0], [u64::from(1.5f32.to_bits()), 0]);
+    }
+
+    #[test]
+    fn a_w_write_zeroes_the_upper_half() {
+        let mut raw = Ctx::zeroed();
+        raw.x[3] = u64::MAX;
+        let mut c = GuestCtx::new(&mut raw);
+        c.set_w(3, 5);
+        assert_eq!(c.x(3), 5);
+    }
+
+    #[test]
+    fn a_call_reaches_the_fake_game() {
+        host_sys::fake::reset();
+        host_sys::fake::add_function(0x8010_0000, |args| host_sys::call::CallResult {
+            x0: args[0] + args[1],
+            ..Default::default()
+        });
+        let mut raw = Ctx::zeroed();
+        let mut c = GuestCtx::new(&mut raw);
+        assert_eq!(c.call(GameFn(0x8010_0000), &[2, 3]), Ok(5));
+        assert_eq!(c.call(GameFn(0x8010_0004), &[]), Err(CallError::Refused(0x8010_0004)));
+        assert_eq!(c.call(GameFn(0x8010_0000), &[0; 9]), Err(CallError::TooManyArguments(9)));
+    }
+}

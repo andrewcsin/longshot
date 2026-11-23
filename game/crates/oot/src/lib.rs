@@ -1,8 +1,3 @@
-//! Ocarina of Time's code in Rust: the hook sites' callbacks (game/sites/sites.toml, game/sites.def), each in place of
-//! the C it replaced, under the same symbol, so the site and the lift do not change. Safe code only: guest memory and the
-//! host through the `guest` crate.
+//! The game itself, typed: its addresses and fields, its structs, calls into it, the game services and the core fixes.
 //!
-//! - [`fov`]: Field of view (the site `camera.lens`, `hos_oot_fov`), the first one: it was host/oot_fov.c.
-
-pub mod fov;
-pub mod options;
+//! game/DESIGN.md says what this crate owns and how it fits with the others.

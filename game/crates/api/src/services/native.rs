@@ -145,6 +145,21 @@ impl ModApi<'_> {
         self.services.live_end(handler.key);
     }
 
+    /// The layout of the game's rows in the Insert menu, while the mod runs (a system mod's only: Game settings).
+    pub fn menu_layout(&mut self, layout: crate::settings::MenuLayout) -> ApiResult<()> {
+        self.system_only("the menu's layout")?;
+        self.services.settings.borrow_mut().set_layout(Some(layout));
+        self.services.journal.borrow_mut().live(
+            self.main,
+            self.id,
+            Live {
+                what: "the menu's layout".into(),
+                undo: Box::new(|s, _| s.settings.borrow_mut().set_layout(None)),
+            },
+        );
+        Ok(())
+    }
+
     /// A line in the game's log, under the mod's id.
     pub fn log(&self, level: LogLevel, text: &str) {
         let line = format!("{}: {text}", self.id);

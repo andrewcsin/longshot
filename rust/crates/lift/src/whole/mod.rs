@@ -427,7 +427,18 @@ impl Session {
         };
         let list: Vec<(u64, u64)> = s.plan.functions.iter().map(|(&e, f)| (e, f.len() as u64)).collect();
         let cold: BTreeSet<u64> = list.iter().map(|&(e, _)| e).filter(|&e| s.runs(e).cold).collect();
-        let planned = units::plan(&list, &hot, &cold, o.sizing, &base, &key_of);
+        // (each function's key on the lift's workers: what its lift reads, written out and hashed, for all 294,518
+        // functions of the game, was most of an unchanged-unit lift's time on one thread)
+        let entries: Vec<u64> = list.iter().map(|&(e, _)| e).collect();
+        let per = entries.len().div_ceil(o.jobs.max(1)).max(1);
+        let keys: BTreeMap<u64, String> = std::thread::scope(|sc| {
+            let parts: Vec<_> = entries
+                .chunks(per)
+                .map(|c| sc.spawn(|| c.iter().map(|&e| (e, key_of(e))).collect::<Vec<_>>()))
+                .collect();
+            parts.into_iter().flat_map(|h| h.join().expect("a key worker panicked")).collect()
+        });
+        let planned = units::plan(&list, &hot, &cold, o.sizing, &base, &|e| keys[&e].clone());
         s.planned = planned;
         Ok(s)
     }
@@ -729,12 +740,13 @@ pub fn run_with(o: &LiftOptions, r: &Reporter) -> Result<(LiftOutcome, Option<Ar
     let names: BTreeSet<String> =
         if keep_text { planned.iter().map(|u| format!("{}.ll", u.name)).collect() } else { BTreeSet::new() };
     remove_unit_files(&o.gen_dir, &names)?;
+    let pending = kept.iter().filter(|l| l.is_pending()).count();
     r.log(format!(
-        "lift: {} units, {} kept from the last lift, {} to write{}",
+        "lift: {} units, {} kept from the last lift, {}{}",
         planned.len(),
-        kept.len(),
-        todo.len(),
-        if keep_text { "" } else { " (the texts are made as the compile needs them, not kept)" }
+        kept.len() - pending,
+        if keep_text { format!("{} to write", todo.len()) } else { format!("{pending} new") },
+        if keep_text { "" } else { " (their texts are made as the compile needs them, not kept)" }
     ));
 
     let next = AtomicUsize::new(0);

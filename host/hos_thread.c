@@ -1519,6 +1519,46 @@ static int present_poll(Ctx *c, int64_t ns) {
 volatile int hos_fps_timing;
 volatile int64_t hos_poll_slept_ns, hos_acquire_slept_ns;
 _Thread_local int64_t hos_slept_ns[2];
+/* (the game side's sched::note_slept: a guest sleep of the calling thread that the host did not make, a job barrier's wait) */
+void hos_note_slept(int64_t ns) {
+    if (hos_fps_timing && ns > 0) hos_slept_ns[1] += ns;
+}
+
+/* (the game side's sync: a wait on a 32-bit word until another thread changes it and wakes it, at most ms; what
+   host/oot_barrier.c bound for itself) Windows: WaitOnAddress from kernelbase.dll, without linking Synchronization.lib, as
+   gpu/vk/vk_replay.cpp's recorder waits; none there on an old system (hos_wait_bound 0). Elsewhere: host/posix's, a futex */
+#ifdef _WIN32
+typedef BOOL(WINAPI *HosWaitFn)(volatile VOID *, PVOID, SIZE_T, DWORD);
+typedef VOID(WINAPI *HosWakeFn)(PVOID);
+static HosWaitFn hos_wait_fn;
+static HosWakeFn hos_wake_fn;
+int hos_wait_bound(void) {
+    static volatile LONG state;   /* (0 not looked up, 1 found, 2 none) */
+    LONG s = InterlockedCompareExchange(&state, 0, 0);
+    if (!s) {
+        const HMODULE k = GetModuleHandleA("kernelbase.dll");
+        HosWaitFn w = k ? (HosWaitFn)(void *)GetProcAddress(k, "WaitOnAddress") : NULL;
+        HosWakeFn a = k ? (HosWakeFn)(void *)GetProcAddress(k, "WakeByAddressAll") : NULL;
+        if (w && a) hos_wait_fn = w, hos_wake_fn = a;
+        s = w && a ? 1 : 2;
+        InterlockedExchange(&state, s);
+    }
+    return s == 1;
+}
+void hos_wait_on(volatile uint32_t *word, uint32_t expected, uint32_t ms) {
+    if (hos_wait_bound()) hos_wait_fn((volatile VOID *)word, &expected, 4, (DWORD)ms);
+}
+void hos_wake_all(volatile uint32_t *word) {
+    if (hos_wait_bound()) hos_wake_fn((PVOID)word);
+}
+#else
+int hos_wait_bound(void) { return 1; }
+void hos_wait_on(volatile uint32_t *word, uint32_t expected, uint32_t ms) {
+    WaitOnAddress((volatile void *)word, &expected, 4, (DWORD)ms);
+}
+void hos_wake_all(volatile uint32_t *word) { WakeByAddressAll((void *)word); }
+#endif
+
 static void slept_since(uint64_t lr, int64_t t0) {
     if (!t0) return;
     const int64_t d = hos_now_ns() - t0;

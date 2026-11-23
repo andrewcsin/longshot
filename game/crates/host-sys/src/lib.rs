@@ -693,6 +693,27 @@ pub mod paths {
         }
     }
 
+    /// A switch's value under the A/B within a run (`HOS_AB`): `normal` (the switch as read) unless the A/B names this
+    /// switch and its side 1 runs now. One relaxed load when no A/B runs. `name` is the switch's name, a literal: the
+    /// host keeps it by its address.
+    #[must_use]
+    pub fn ab_value(name: &'static core::ffi::CStr, normal: i32) -> i32 {
+        #[cfg(not(feature = "fake"))]
+        {
+            // SAFETY: an atomic read of the host's int (hos_ab_value's own load).
+            let side = unsafe { crate::ffi::hos_ab_side_now.load(core::sync::atomic::Ordering::Relaxed) };
+            if side < 0 {
+                return normal;
+            }
+            // SAFETY: name is a NUL-terminated string that lives for the whole run.
+            unsafe { crate::ffi::hos_ab_value_at(name.as_ptr(), normal, side) }
+        }
+        #[cfg(feature = "fake")]
+        {
+            crate::fake::ab_value(name, normal)
+        }
+    }
+
     /// An environment switch's value (`gpu/vk/switches.def`), `None` when it is not set.
     #[must_use]
     pub fn switch(name: &str) -> Option<String> {
@@ -706,6 +727,128 @@ pub mod paths {
         {
             crate::fake::switch(name)
         }
+    }
+}
+
+/// The control bridge (host/control.c): the developer's and the tests' commands and watches.
+pub mod control {
+    /// Whether the control bridge runs (with it off, what feeds it does nothing).
+    #[must_use]
+    pub fn on() -> bool {
+        #[cfg(not(feature = "fake"))]
+        {
+            // SAFETY: the host's int flag, read atomically.
+            unsafe { crate::ffi::hos_control_on.load(core::sync::atomic::Ordering::Relaxed) != 0 }
+        }
+        #[cfg(feature = "fake")]
+        {
+            crate::fake::control_on()
+        }
+    }
+}
+
+/// Waits on a word another thread changes (WaitOnAddress, a futex).
+pub mod sync {
+    use core::sync::atomic::AtomicU32;
+
+    /// Whether this system has the wait (an old Windows may not: then [`wait_on`] and [`wake_all`] do nothing).
+    #[must_use]
+    pub fn available() -> bool {
+        #[cfg(not(feature = "fake"))]
+        {
+            // SAFETY: a value call.
+            unsafe { crate::ffi::hos_wait_bound() != 0 }
+        }
+        #[cfg(feature = "fake")]
+        {
+            true
+        }
+    }
+
+    /// Waits while `word` holds `expected`, until a [`wake_all`] on it or `ms` milliseconds (it may also return early).
+    pub fn wait_on(word: &AtomicU32, expected: u32, ms: u32) {
+        #[cfg(not(feature = "fake"))]
+        // SAFETY: word is a live atomic for the call; the host only reads it (and waits on its address).
+        unsafe {
+            crate::ffi::hos_wait_on(word.as_ptr(), expected, ms);
+        }
+        #[cfg(feature = "fake")]
+        let _ = (word, expected, ms);
+    }
+
+    /// Wakes every [`wait_on`] on `word`.
+    pub fn wake_all(word: &AtomicU32) {
+        #[cfg(not(feature = "fake"))]
+        // SAFETY: the address of a live atomic; the host does not write it.
+        unsafe {
+            crate::ffi::hos_wake_all(word.as_ptr());
+        }
+        #[cfg(feature = "fake")]
+        let _ = word;
+    }
+}
+
+/// The guest threads' virtual cores and the scheduling trace.
+pub mod sched {
+    /// An event of the scheduling trace (`HOS_CHAIN`, host/hos.h's `HOS_CHAIN_*`).
+    #[derive(Debug, Clone, Copy, PartialEq, Eq)]
+    pub enum Chain {
+        /// A wait that blocks begins.
+        Wait = 1,
+        /// It ends.
+        Woke = 2,
+        /// A signal that can end one.
+        Signal = 3,
+    }
+
+    /// The calling guest thread gives its virtual core up for a block, so another thread runs meanwhile: `true` when it
+    /// held one, and then takes it back with [`vcore_back`] after the block.
+    #[must_use]
+    pub fn vcore_away() -> bool {
+        #[cfg(not(feature = "fake"))]
+        {
+            // SAFETY: a call on the calling thread's own state.
+            unsafe { crate::ffi::hos_vcore_away() != 0 }
+        }
+        #[cfg(feature = "fake")]
+        {
+            false
+        }
+    }
+
+    /// The calling guest thread takes a virtual core back after [`vcore_away`] said it gave one up (this may wait).
+    pub fn vcore_back() {
+        #[cfg(not(feature = "fake"))]
+        // SAFETY: a call on the calling thread's own state.
+        unsafe {
+            crate::ffi::hos_vcore_back();
+        }
+    }
+
+    /// An event of the scheduling trace, by its key (the word or block waited on); nothing unless `HOS_CHAIN` records.
+    pub fn chain(kind: Chain, key: u64) {
+        #[cfg(not(feature = "fake"))]
+        {
+            // SAFETY: the host's int flag, read atomically.
+            if unsafe { crate::ffi::hos_chain_on.load(core::sync::atomic::Ordering::Relaxed) } != 0 {
+                // SAFETY: a value call.
+                unsafe { crate::ffi::hos_chain_note(kind as i32, key, 0) };
+            }
+        }
+        #[cfg(feature = "fake")]
+        let _ = (kind, key);
+    }
+
+    /// A sleep of the calling guest thread the host did not make (the game side's own wait), for the FPS counter's
+    /// Breakdown of where the frame's time went.
+    pub fn note_slept(ns: i64) {
+        #[cfg(not(feature = "fake"))]
+        // SAFETY: a value call on the calling thread's counter.
+        unsafe {
+            crate::ffi::hos_note_slept(ns);
+        }
+        #[cfg(feature = "fake")]
+        let _ = ns;
     }
 }
 

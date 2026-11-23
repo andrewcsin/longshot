@@ -198,6 +198,35 @@ unsafe extern "C" {
     /// host/oot_sites.c: `render.fixedScaleFlags`, the resolution object for the host, the hardcoded scales' bits off.
     pub fn hos_site_fixed_scale_flags(c: *mut Ctx) -> c_int;
 
+    // ---- waits, virtual cores and the scheduling trace (host/hos_thread.c, host/hos_chain.c) ----
+
+    /// 1 when this system has a wait on a word (WaitOnAddress).
+    pub fn hos_wait_bound() -> c_int;
+    /// Waits while `*word` is `expected`, until a wake or `ms` milliseconds.
+    pub fn hos_wait_on(word: *const u32, expected: u32, ms: u32);
+    /// Wakes every waiter on `word`.
+    pub fn hos_wake_all(word: *const u32);
+    /// The calling guest thread gives its virtual core up for a block: 1 when it held one (then [`hos_vcore_back`]).
+    pub fn hos_vcore_away() -> c_int;
+    /// The calling guest thread takes a virtual core back after a block.
+    pub fn hos_vcore_back();
+    /// Whether `HOS_CHAIN` records (an `int` the host writes: atomic here, read relaxed as its `volatile` reads are) (a diagnostic trace of the guest threads' blocks and wake-ups).
+    pub static hos_chain_on: core::sync::atomic::AtomicI32;
+    /// One event of that trace: `kind` (`HOS_CHAIN_*`), its key, the LR (0: the calling context's).
+    pub fn hos_chain_note(kind: c_int, key: u64, lr: u64);
+    /// A guest sleep the host did not make itself, for the FPS counter's Breakdown.
+    pub fn hos_note_slept(ns: i64);
+
+    // ---- the A/B within a run (host/hos_ab.c) and the control bridge (host/control.c) ----
+
+    /// The A/B's side now: -1 none (or its warm-up), 0 the switches' normal values, 1 the A/B's.
+    pub static hos_ab_side_now: core::sync::atomic::AtomicI32;
+    /// A switch's value on `side`: `normal` unless the A/B names the switch and `side` is 1. `name` is looked up by its
+    /// address, so it must be a string that lives as long as the run.
+    pub fn hos_ab_value_at(name: *const c_char, normal: c_int, side: c_int) -> c_int;
+    /// 1 once the control bridge runs.
+    pub static hos_control_on: core::sync::atomic::AtomicI32;
+
     // ---- the log, the clock, the build ----
 
     /// `hos_log_at`: one line of the log at a level (`HOS_LOG_ERROR` 0 ... `HOS_LOG_TRACE` 4), printf-style.

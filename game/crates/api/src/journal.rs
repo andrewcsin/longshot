@@ -226,6 +226,21 @@ impl Journal {
             self.recount();
             return;
         }
+        // (the same mod writing the same bytes again before a save took them: one entry, its first "before" kept,
+        // so a write made every frame, a cheat's, does not fill the journal)
+        if let Write::Memory { addr, was, now } = &write
+            && let Some(e) = self.writes.iter_mut().rev().find(|e| {
+                e.id == *id
+                    && e.state == SaveState::Made
+                    && matches!(&e.write, Write::Memory { addr: a, was: w, .. } if a == addr && w.len() == was.len())
+            })
+        {
+            if let Write::Memory { now: kept, .. } = &mut e.write {
+                kept.clone_from(now);
+            }
+            e.frame = self.frame;
+            return;
+        }
         if self.writes.len() == WRITES_MAX {
             let old = self.writes.remove(0);
             if !self.told_full {
@@ -500,6 +515,19 @@ mod tests {
         assert_eq!(g.flags[&2], 9, "left as the game has it");
         assert_eq!(j.count(&a).unsaved, 0);
         assert_eq!(j.count(&b).unsaved, 1, "another mod's are kept");
+    }
+
+    #[test]
+    fn a_write_made_again_to_the_same_bytes_is_one_entry() {
+        let main = MainThread::for_tests();
+        let a = ModId::new("system/cheats");
+        let mut j = Journal::new();
+        for v in 1..=200u8 {
+            j.write(&main, &a, Write::Memory { addr: 0x1000, was: vec![v - 1], now: vec![v] });
+        }
+        assert_eq!(j.count(&a).unsaved, 1, "one entry for the 200 writes");
+        j.write(&main, &a, Write::Memory { addr: 0x1001, was: vec![0], now: vec![1] });
+        assert_eq!(j.count(&a).unsaved, 2, "another address is another entry");
     }
 
     #[test]

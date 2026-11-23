@@ -397,7 +397,7 @@ udev rules, the `steam-devices` package on most distributions). A third-party pa
 weak rumble or none gets the plain motor rumble with `HOS_HD_RUMBLE=0` in `longshot_env.txt`.
 
 **DualSense haptics:** a DualSense on a USB cable plays the game's own fine vibration on its voice coils, through
-RenHDrum, which the Longshot Builder puts beside the game. Without it, the pad gets its motors. With **DualSense HD
+RenHDrum, which the build puts beside the game. Without it, the pad gets its motors. With **DualSense HD
 Haptics** on (the default) its speaker taps and its triggers kick back too; turn it off for the voice coils alone.
 
 **The supported console's Pro Controller over USB (Windows):** the game reads it itself, with its motion sensor and

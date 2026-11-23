@@ -31,8 +31,8 @@ for what to set.
 **Drivers:** an up-to-date graphics driver with Vulkan 1.3. On Linux, Mesa or NVIDIA's driver; Ubuntu 22.04, Debian 12,
 Fedora, Arch and SteamOS all work.
 
-**Download:** an internet connection. The launcher installs the builder, which brings its own compiler and tools: there
-is nothing else to install.
+**Download:** an internet connection. The launcher installs the builder, one file that brings its own compiler and tools
+(an update downloads only what changed): there is nothing else to install.
 
 **We do not host, store, or distribute game files.** You need your own supported copy, and Longshot builds it on your
 PC. Next: [install Longshot](getting-started.md).

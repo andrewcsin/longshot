@@ -30,10 +30,10 @@ pub fn skipped(asked: bool, windows_game: bool, get: impl Fn(&str) -> Option<Str
     None
 }
 
-/// The environment the game runs in when the builder starts it: without what the AppImage and the tools put there
-/// (their libraries first on the search path, Python's settings, the build's switches), so it loads its own SDL and
-/// the system's Vulkan, as when the player starts it. The shader store's switch stays: prepared in one store and
-/// played with another, the game folder's cache would start over.
+/// The environment the game runs in when the builder starts it: without what the launcher (an AppImage's own
+/// variables) and the tools put there (their libraries first on the search path, Python's settings, the build's
+/// switches), so it loads its own SDL and the system's Vulkan, as when the player starts it. The shader store's
+/// switch stays: prepared in one store and played with another, the game folder's cache would start over.
 pub fn game_env(cmd: &mut Command) {
     const DROP: [&str; 6] = ["LONGSHOT_", "PYTHON", "APPDIR", "APPIMAGE", "ARGV0", "OWD"];
     for (k, _) in std::env::vars_os() {

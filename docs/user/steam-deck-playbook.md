@@ -54,7 +54,7 @@ own command line ([what that is](advanced.md#the-builder-from-the-command-line),
 `RX_MARCH=x86-64-v3` in front of it:
 
 ```sh
-RX_MARCH=x86-64-v3 ./Longshot-<version>-x86_64.AppImage --cli build --game ~/your-game.nup --out ~/Games/Longshot
+RX_MARCH=x86-64-v3 ./longshot-build-<version>-linux-x64 build --game ~/your-game.nup --out ~/Games/Longshot
 ```
 
 

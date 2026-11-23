@@ -101,8 +101,8 @@ pub fn ffmpeg_windows(dirs: &[PathBuf]) -> Option<PathBuf> {
     })
 }
 
-/// (Linux) FFmpeg's compile and link flags: `LONGSHOT_FFMPEG`'s static libraries (the AppImage's, with dav1d for the
-/// AV1 movies), else the system's through pkg-config. `Err`: the prerequisites missing, as sentences.
+/// (Linux) FFmpeg's compile and link flags: `LONGSHOT_FFMPEG`'s static libraries (tools.lock's `ffmpeg`, with dav1d
+/// for the AV1 movies), else the system's through pkg-config. `Err`: the prerequisites missing, as sentences.
 pub fn ffmpeg_linux(s: &Settings) -> Result<(Vec<String>, Vec<String>), Vec<String>> {
     if let Some(pre) = s.ffmpeg.as_ref().filter(|p| p.join("lib").join("libavcodec.a").exists()) {
         let mut missing = Vec::new();

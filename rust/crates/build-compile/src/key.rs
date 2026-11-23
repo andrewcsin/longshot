@@ -28,7 +28,7 @@ use std::process::Command;
 pub const SCHEME: &str = "build-compile 1";
 
 /// The folders a path is named by in keys and manifests, so the same file elsewhere (another work folder, the
-/// AppImage's mount, the builder's tools unpacked in another folder) has the same name.
+/// tree a release unpacks into another cache, the builder's tools unpacked in another folder) has the same name.
 #[derive(Clone, Debug, Default)]
 pub struct Anchors {
     /// (name, folder), the longest folder first.

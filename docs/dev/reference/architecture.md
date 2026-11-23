@@ -86,8 +86,8 @@ the player's .nup (`host/romfs_index.c`) or a romfs folder ([the romfs, read in 
 
 ### The game folder
 
-What the build puts in it is listed in [the builder](builder.md#the-game-folder): the game and the renderer (in `bin/`
-beside the launcher of a packaged builder, its own files in the folder above), `image.bin`, `longshot_romfs.idx`, the
+What the build puts in it is listed in [the builder](builder.md#the-game-folder): the game and the renderer (a folder an
+older builder made has them in `bin/`, which the host still reads), `image.bin`, `longshot_romfs.idx`, the
 assets and the build's records. It has no `romfs` folder: the game reads the .nup in place, so the .nup must stay where
 it was. What the game writes at run time goes in two subfolders, which the host creates (`host/game_layout.c`,
 `gpu/vk/vk_paths.h`):
@@ -106,8 +106,8 @@ nearly all of it (99.6% of programs between a stable and a nightly), so a furthe
 instead of about 8 GB. The cache file's head names the store, and a cache of a store that is gone starts over. Deleting
 the store while no game runs is safe: each game folder prepares again. A store made again is new files put in the old
 ones' place, never the old ones cut short, so a game still reading them keeps them (Linux), and while one has them open
-they are not replaced (Windows). The builders keep `LONGSHOT_SHADER_STORE` for the game they start (the shaders' preparation
-at the build, the AppImage's Play), so the shaders are prepared in the store the game plays with.
+they are not replaced (Windows). `longshot-build` and the launcher keep `LONGSHOT_SHADER_STORE` for the game they start (the
+shaders' preparation at the build, the launcher's Play), so the shaders are prepared in the store the game plays with.
 
 ### The host
 

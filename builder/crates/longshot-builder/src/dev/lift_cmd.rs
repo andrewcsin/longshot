@@ -7,7 +7,7 @@
 //!   `main.npdm`, for the boot constants;
 //! - `--entries <file>` (more entries, hex a line), `--devirt <file>` (`<blr> <target>` a line);
 //! - the guest profile: `--profile-generate`, or `--profile <file>` [`--hot-share F`] [`--hot-max N`];
-//! - the IR: `--no-polls`, `--no-mark-bitmap`, `--sync-all-at-calls`, `--reg-calls` (direct calls pass guest registers in machine registers: llvm::regs), `--mark-each`, `--no-simplify`; `--split-over
+//! - the IR: `--no-polls`, `--no-mark-bitmap`, `--sync-all-at-calls`, `--mark-each`, `--no-simplify`; `--split-over
 //!   N` (a function of more mid IR instructions is split into pieces for the compiler; 0: none) and `--split-piece N`
 //!   (about how many a piece holds);
 //! - `--unit-cost N` (a unit's budget, `--hot-unit-cost N` a hot one's, `--cold-unit-cost N` a cold one's, 0: no cold
@@ -59,7 +59,6 @@ fn parse(args: &[String]) -> Result<Args, String> {
             "--no-polls" => o.codegen.polls = false,
             "--no-mark-bitmap" => o.codegen.mark_bitmap = false,
             "--sync-all-at-calls" => o.codegen.callee_saved = false,
-            "--reg-calls" => o.codegen.reg_calls = true,
             "--mark-each" => o.mark_each = true,
             "--no-simplify" => o.no_simplify = true,
             "--split-over" => o.split.over = number(value("a number")?)? as usize,

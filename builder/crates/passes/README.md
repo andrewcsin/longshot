@@ -16,8 +16,6 @@ In the order the lifter runs them:
   `dead_values` (`SimplifyStats`).
 - [`src/split.rs`](src/split.rs): `split`: a function too big for the compiler cut at block boundaries into pieces,
   each a function of its own, an edge between pieces going the way a tail call does (`SplitOptions`, `cost`).
-- [`src/summary.rs`](src/summary.rs): what a function reads and writes of the guest state (`local`, then `close`
-  through its direct calls), for the writer's register calls (`llvm::regs`).
 
 ## Used by / uses
 
@@ -26,8 +24,7 @@ Used by `lift` and `longshot-builder`. Uses `mir`; its tests use `a64` and `sem`
 ## Rules it keeps
 
 - **A pass changes no behaviour.** Forwarding stops at a call or SVC; a call through the context or an exit to the
-  host reads and writes everything; a write read in another block lives. A summary may hold a few more locations
-  than the least, never fewer.
+  host reads and writes everything; a write read in another block lives.
 - A split is exact because a value lives in its own block (the mid IR's rule): only guest state crosses a cut, and a
   cut goes where the fewest edges cross, never through a loop.
 - The lifter's IR switches turn passes off for comparison (`longshot-builder dev lift --no-simplify`, `--mark-each`).

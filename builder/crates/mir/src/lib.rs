@@ -269,9 +269,6 @@ impl Loc {
         1 << i
     }
 
-    /// Every location's bit.
-    pub const ALL_BITS: u128 = (1 << 72) - 1;
-
     /// The locations of a set of bits, in [`Loc::all`]'s order.
     pub fn from_bits(set: u128) -> Vec<Loc> {
         Loc::all().filter(|l| set & l.bit() != 0).collect()
@@ -301,22 +298,6 @@ impl Display for Loc {
             Loc::V(n) => write!(f, "v{n}"),
         }
     }
-}
-
-/// What a lifted function does to the guest state, through every function it calls: the locations it may read
-/// before writing them, and those it may write ([`Loc::bit`] sets). A function that reaches the host, an SVC or an
-/// indirect call or jump reads and writes [`Loc::ALL_BITS`].
-#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Hash)]
-pub struct Summary {
-    /// May be read before it is written.
-    pub reads: u128,
-    /// May be written.
-    pub writes: u128,
-}
-
-impl Summary {
-    /// Everything read and written.
-    pub const ALL: Summary = Summary { reads: Loc::ALL_BITS, writes: Loc::ALL_BITS };
 }
 
 /// A two-operand integer operation, as LLVM defines it: a division by zero or a shift by the width or more is not

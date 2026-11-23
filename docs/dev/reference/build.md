@@ -154,8 +154,7 @@ libraries on the search path), but with `LONGSHOT_SHADER_STORE`, so it prepares 
 
 **The lift** keeps no unit's text by default: the compile has each made as it needs it ([the
 builder](builder.md#the-units-texts)). `LONGSHOT_KEEP_IR=1` writes them to gen/ (5.7 GB), to read or compare them.
-It takes `LONGSHOT_LIFT_REG_CALLS=1`: direct calls pass guest registers in machine registers (off by
-default; `longshot-builder dev lift --reg-calls`). A function of more than 60,000 mid IR instructions is split into pieces of
+A function of more than 60,000 mid IR instructions is split into pieces of
 about 20,000 for the compiler (`longshot-builder dev lift --split-over N --split-piece N`; `0`: no split), and lifted units are
 compiled with two caps on LLVM's slowest passes (`-mllvm -cgpp-huge-func=1000 -grow-region-complexity-budget=1000`).
 On this PC they took the compile's CPU time from 2,172 s to 1,821 s, and the longest unit from 171.5 s to 13.4 s.

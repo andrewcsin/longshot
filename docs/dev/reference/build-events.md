@@ -27,7 +27,10 @@ knows and ignores a field it does not know; a change an older reader would misre
 | `error` | `code`, `text` | The build stopped. The last event of a failed run. |
 | `done` | `folder`, `seconds`, `compile_seconds`, `previous_seconds` (the last build's in this work folder, or `null`) | The build is done. The last event of a build that worked. |
 
-`stage` is one of `read`, `lift`, `compile`, `finish`, `shaders`. `overall` places a step's progress in the whole
+`stage` is one of `tools`, `read`, `lift`, `compile`, `finish`, `shaders`. `tools` comes first, and only on a
+release's first run (any command but `sources`): the tools and sources the program carries unpacked into the
+per-user cache, seconds on an SSD and a minute or so on a hard drive, with no `progress`; its `overall` is 0.
+`overall` places a step's progress in the whole
 build by its usual share of the time (read 0 to 0.15, lift to 0.26, compile to 0.87, finish to 1), so one bar can show
 it; `shaders`, the built game preparing its shaders after the build's times, keeps `overall` at 1 and has its own
 `fraction`.
@@ -46,20 +49,19 @@ it; `shaders`, the built game preparing its shaders after the build's times, kee
 ## Codes
 
 A `code` is stable: a launcher may show its own words for it, and `text` is the builder's sentence for the player.
-The builder's own failures (not the player's to fix) have the codes `io`, `tool_failed` and `bad_data`, and their
-text asks for the build log (`build.log` in the work folder).
-
-Errors a player can act on, by where they come from:
+The builder's own failures (not the player's to fix) ask for the build log (`build.log` in the work folder). Every
+code the builder can say is in this table, and only those (`build-driver/tests/codes.rs` checks it both ways).
 
 | Where | Codes |
 |---|---|
+| The builder's own failures | `io`, `tool_failed`, `bad_data`, `internal_error` (the builder stopped on a bug of its own: the text names the log) |
 | The command line, the tools | `bad_jobs`, `bad_language`, `bad_upscaler`, `bad_compile_shaders`, `tools_incomplete`, `stage_not_ready` |
-| The game files | `game_not_found`, `game_folder_incomplete`, `no_game_files`, `nup_missing`, `not_a_nup`, `nup_incomplete`, `nup_unreadable`, `nup_locked`, `nup_drive_error`, `nup_unsafe_path`, `nup_path_not_unicode`, `no_such_title`, `nup_moved`, `not_a_module`, `unsupported_build`, `romfs_incomplete`, `dump_damaged`, `dump_has_links`, `dump_unreadable`, `exefs_patch_past_main` |
-| The folders | `work_folder_busy`, `game_folder_not_writable`, `game_folder_overlaps`, `game_folder_link`, `not_built_here` (`update` of a folder this builder did not build), `stage_failed`, `game_running`, `disk_full`, `drive_error` |
+| The game files | `game_not_found`, `game_folder_incomplete`, `no_game_files`, `no_romfs`, `nup_missing`, `not_a_nup`, `nup_incomplete`, `nup_unreadable`, `nup_locked`, `nup_drive_error`, `nup_unsafe_path`, `nup_path_not_unicode`, `no_such_title`, `nup_moved`, `not_a_module`, `unsupported_build`, `romfs_incomplete`, `dump_damaged`, `dump_has_links`, `dump_unreadable`, `extraction_link` |
+| The folders | `work_folder_busy`, `game_folder_busy` (another build is writing the same game folder), `game_folder_not_writable`, `game_folder_overlaps`, `game_files_overlap` (the game or work folder is the game files' or inside them, or they are inside it), `not_built_here` (an update of a folder this builder did not build), `stage_failed`, `game_running`, `disk_full`, `drive_error` |
+| The upscalers' vendor files | `license_not_accepted` (a vendor's license not accepted for its files' pin: an update asks again after the builder moves to a new pin), `bad_license`, `download_failed` |
 | The lift and the compile | `image_missing`, `lift_missing`, `compiler_missing`, `cpu_unknown`, `compile_failed`, `link_failed`, `renderer_link_failed`, `ffmpeg_missing`, `vulkan_headers_missing`, `dlss_sdk_missing` |
-
-Warnings: `slow_disk`, `low_disk_space`, `asset_not_made` (the game shows its own text, prompts or shaders without it),
-`shaders_not_prepared` (the game prepares them at its first start), `old_romfs`, `romfs_copied`, `no_npdm`.
+| `share` | `pipelines_not_shared` |
+| Warnings | `slow_disk`, `low_disk_space`, `asset_not_made` (the game shows its own text, prompts or shaders without it), `shaders_not_prepared` (the game prepares them at its first start), `romfs_copied`, `no_npdm`, `prompts_ring`, `prompts_hint`, `prompt_picture_missing`, `prompt_picture_size`, `prompts_textures` (a texture the prompts draw on is not the size or format the builder knows: the game keeps its own icons) |
 
 ## Exit status
 

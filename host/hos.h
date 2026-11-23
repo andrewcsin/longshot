@@ -186,6 +186,8 @@ extern uint64_t hos_heap_size, hos_heap_used, hos_total_memory, hos_program_size
 typedef struct HosThread HosThread;
 HosThread *hos_self(void);
 Ctx *hos_ctx(void);
+/* hos_setjmp.c: the setjmp slots of a context that ends (a thread destroyed, a fiber finalized or set up again) let go */
+void hos_setjmp_forget(const Ctx *c);
 uint64_t hos_thread_guest(HosThread *t);                   /* its nn::os::ThreadType in guest memory */
 uint64_t hos_thread_id(HosThread *t);
 HosThread *hos_thread_of(uint64_t guest_thread_type);      /* NULL if unknown */

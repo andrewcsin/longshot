@@ -1,0 +1,83 @@
+   Compiling proc-macro2 v1.0.107
+   Compiling quote v1.0.47
+   Compiling unicode-ident v1.0.27
+   Compiling thiserror v2.0.21
+   Compiling serde_core v1.0.229
+   Compiling zmij v1.0.23
+   Compiling serde v1.0.229
+   Compiling serde_json v1.0.154
+    Checking itoa v1.0.19
+    Checking memchr v2.8.3
+    Checking a64 v0.1.0 (/home/charles/Projects/Longshot-integ/rust/crates/a64)
+   Compiling windows_x86_64_gnu v0.52.6
+    Checking sha1_smol v1.0.1
+    Checking winnow v1.0.5
+    Checking toml_writer v1.2.0+spec-1.1.0
+    Checking crc-catalog v2.5.0
+    Checking windows-targets v0.52.6
+    Checking byteorder v1.5.0
+    Checking windows-sys v0.59.0
+    Checking crc v3.4.0
+   Compiling version_check v0.9.5
+    Checking typenum v1.20.1
+    Checking toml_parser v1.1.6+spec-1.1.0
+    Checking lzma-rs v0.3.0
+   Compiling generic-array v0.14.7
+    Checking cfg-if v1.0.5
+    Checking simd-adler32 v0.3.10
+    Checking adler2 v2.0.1
+    Checking twox-hash v2.1.5
+    Checking cpufeatures v0.2.17
+   Compiling game-files v0.1.0 (/home/charles/Projects/Longshot-integ/rust/crates/game-files)
+   Compiling syn v3.0.10
+    Checking ruzstd v0.8.3
+    Checking lz4_flex v0.14.0
+    Checking miniz_oxide v0.8.9
+   Compiling crc32fast v1.5.5
+    Checking miniz_oxide v0.9.1
+   Compiling lift v0.1.0 (/home/charles/Projects/Longshot-integ/rust/crates/lift)
+    Checking fdeflate v0.3.7
+    Checking zune-core v0.5.3
+    Checking bitflags v2.13.2
+    Checking block-buffer v0.10.4
+    Checking crypto-common v0.1.7
+    Checking flate2 v1.1.11
+    Checking digest v0.10.7
+    Checking ttf-parser v0.25.1
+    Checking zune-jpeg v0.5.15
+    Checking toml_datetime v1.1.3+spec-1.1.0
+    Checking serde_spanned v1.1.3
+    Checking sha2 v0.10.9
+    Checking toml v1.2.2+spec-1.1.0
+    Checking png v0.18.1
+    Checking ab_glyph_rasterizer v0.1.10
+   Compiling longshot-build v0.1.0 (/home/charles/Projects/Longshot-integ/rust/crates/longshot-build)
+    Checking synthetic-game v0.1.0 (/home/charles/Projects/Longshot-integ/rust/crates/synthetic-game)
+   Compiling thiserror-impl v2.0.21
+   Compiling serde_derive v1.0.229
+    Checking plan v0.1.0 (/home/charles/Projects/Longshot-integ/rust/crates/plan)
+    Checking mir v0.1.0 (/home/charles/Projects/Longshot-integ/rust/crates/mir)
+    Checking profile v0.1.0 (/home/charles/Projects/Longshot-integ/rust/crates/profile)
+    Checking sem v0.1.0 (/home/charles/Projects/Longshot-integ/rust/crates/sem)
+    Checking passes v0.1.0 (/home/charles/Projects/Longshot-integ/rust/crates/passes)
+    Checking llvm v0.1.0 (/home/charles/Projects/Longshot-integ/rust/crates/llvm)
+    Checking image v0.1.0 (/home/charles/Projects/Longshot-integ/rust/crates/image)
+    Checking build-core v0.1.0 (/home/charles/Projects/Longshot-integ/rust/crates/build-core)
+    Checking sites v0.1.0 (/home/charles/Projects/Longshot-integ/rust/crates/sites)
+    Checking cfg v0.1.0 (/home/charles/Projects/Longshot-integ/rust/crates/cfg)
+    Checking build-compile v0.1.0 (/home/charles/Projects/Longshot-integ/rust/crates/build-compile)
+    Checking edits v0.1.0 (/home/charles/Projects/Longshot-integ/rust/crates/edits)
+    Checking longshot-lift v0.1.0 (/home/charles/Projects/Longshot-integ/rust/crates/longshot-lift)
+    Checking build-assets v0.1.0 (/home/charles/Projects/Longshot-integ/rust/crates/build-assets)
+    Checking image-build v0.1.0 (/home/charles/Projects/Longshot-integ/rust/crates/image-build)
+    Checking build-driver v0.1.0 (/home/charles/Projects/Longshot-integ/rust/crates/build-driver)
+error: function `member_modes` is never used
+   --> crates/build-driver/src/sources.rs:505:8
+    |
+505 |     fn member_modes(files: &[(&str, u8, &[u8])]) -> Vec<u8> {
+    |        ^^^^^^^^^^^^
+    |
+    = note: `-D dead-code` implied by `-D warnings`
+    = help: to override `-D warnings` add `#[expect(dead_code)]` or `#[allow(dead_code)]`
+
+error: could not compile `build-driver` (lib test) due to 1 previous error

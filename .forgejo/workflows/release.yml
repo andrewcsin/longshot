@@ -71,7 +71,8 @@ jobs:
       - name: The tools
         id: tools
         run: |
-          # (every tool the Windows and the Linux builder carry is in tools.lock: before any build. A line whose copy
+          # (every tool the Windows and the Linux builder carry is in tools.lock, every line's first URLs Longshot's store's
+          # (tools.py check refuses any other): before any build. A line whose copy
           # Longshot's store lacks yet (a pull request's new tool, `tools.py add ... --no-upload`) is made and uploaded by
           # tools-make and tools-publish below, before the builders, which unpack every tool into the builder they ship)
           if ! python3 -I scripts/tools.py check; then
@@ -80,7 +81,13 @@ jobs:
           fi
           missing=$(python3 -I scripts/tools.py missing | tr '\n' ' ')
           echo "missing=$missing" >> "$GITHUB_OUTPUT"
-          [[ -z $missing ]] || echo "::notice::not in Longshot's store yet, made and uploaded by this run: $missing"
+          if [[ -z $missing ]]; then
+            # (nothing to make: every line's copy in the store now, its size and SHA-256 the line's. With some missing,
+            # tools-publish runs the same check once it uploaded them, before any build)
+            python3 -I scripts/tools.py check --require
+          else
+            echo "::notice::not in Longshot's store yet, made and uploaded by this run: $missing"
+          fi
       - id: name
         env:
           RELEASE_TOKEN: ${{ forgejo.token }}
@@ -379,7 +386,9 @@ jobs:
         run: |
           python3 -I "$RELEASE_PY" sums files/* --out files/SHA256SUMS
           umask 077
-          # (the key is sealed: only the seal broker's seal.key opens it, for main and v* tags, scripts/ci_secret.sh)
+          # (the key is sealed: only the seal broker's seal.key opens it, for main and v* tags, scripts/ci_secret.sh. Removed
+          # however the step ends: a failed signing leaves no key on the runner)
+          trap 'rm -f "$RUNNER_TEMP/key.pem"' EXIT
           printf '%s' "$SEALED" | scripts/ci_secret.sh unseal > "$RUNNER_TEMP/key.pem"
           python3 -I "$RELEASE_PY" sign files/SHA256SUMS --key "$RUNNER_TEMP/key.pem" --out files/SHA256SUMS.sig
           rm -f "$RUNNER_TEMP/key.pem"

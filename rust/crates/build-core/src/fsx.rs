@@ -75,7 +75,8 @@ pub fn write_atomic(path: &Path, bytes: &[u8]) -> Result<()> {
     parent_made(path)?;
     let tmp = temporary(path);
     let written = (|| {
-        let mut f = fs::File::create(&tmp)?;
+        // (create_new: a name of this call's own, never a link someone left at it followed)
+        let mut f = fs::OpenOptions::new().write(true).create_new(true).open(&tmp)?;
         f.write_all(bytes)?;
         f.sync_all()
     })();
@@ -94,7 +95,8 @@ pub fn write_atomic(path: &Path, bytes: &[u8]) -> Result<()> {
 pub fn write_replace(path: &Path, bytes: &[u8]) -> Result<()> {
     parent_made(path)?;
     let tmp = temporary(path);
-    if let Err(e) = fs::write(&tmp, bytes) {
+    let written = fs::OpenOptions::new().write(true).create_new(true).open(&tmp).and_then(|mut f| f.write_all(bytes));
+    if let Err(e) = written {
         let _ = fs::remove_file(&tmp);
         return Err(crate::Error::io(path, e));
     }
@@ -125,6 +127,19 @@ pub fn remove_file(path: &Path) -> Result<()> {
     match fs::remove_file(path) {
         Err(e) if e.kind() != std::io::ErrorKind::NotFound => Err(crate::Error::io(path, e)),
         _ => Ok(()),
+    }
+}
+
+/// `path` removed, or (Windows: a file a running program holds, an old exe) marked to be removed when the PC
+/// restarts; whether it is gone now. Nothing there: gone.
+pub fn remove_or_later(path: &Path) -> bool {
+    match fs::remove_file(path) {
+        Ok(()) => true,
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => true,
+        Err(_) => {
+            crate::sys::delete_at_restart(path);
+            false
+        }
     }
 }
 
@@ -226,6 +241,29 @@ mod tests {
         assert!(!write_if_changed(&p, b"one").unwrap());
         assert!(write_if_changed(&p, b"two").unwrap());
         assert_eq!(files_under(&d).unwrap(), [PathBuf::from("a/b.txt")]);
+        fs::remove_dir_all(&d).unwrap();
+    }
+
+    #[test]
+    #[cfg(unix)]
+    fn a_link_at_the_temporary_s_name_is_not_written_through() {
+        let d = std::env::temp_dir().join(format!("build-core-fsx-tmp-link-{}", std::process::id()));
+        let _ = fs::remove_dir_all(&d);
+        fs::create_dir_all(&d).unwrap();
+        let victim = d.join("victim");
+        fs::write(&victim, b"theirs").unwrap();
+        // (the next temporary's name, guessed and made a link to another file)
+        let at = d.join("f");
+        let next = temporary(&at);
+        let name = next.file_name().unwrap().to_string_lossy().into_owned();
+        let n: u64 = name.trim_end_matches(".tmp").rsplit('-').next().unwrap().parse().unwrap();
+        // (the next few names: other tests take some of the count meanwhile)
+        for k in n + 1..n + 64 {
+            std::os::unix::fs::symlink(&victim, d.join(format!("f.{}-{k}.tmp", std::process::id()))).unwrap();
+        }
+        let _ = write_atomic(&at, b"ours");
+        let _ = write_replace(&at, b"ours");
+        assert_eq!(fs::read(&victim).unwrap(), b"theirs", "written through a link");
         fs::remove_dir_all(&d).unwrap();
     }
 

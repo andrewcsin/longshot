@@ -329,10 +329,11 @@ impl Nup {
             .and_then(|v| v.checked_add(nf.checked_mul(80)?))
             .ok_or("tables too large")?;
         let strings_end = soff.checked_add(ssz).ok_or("strings too large")?;
-        if nt == 0 || tables_end > soff || (soff - tables_end) % 4 != 0 || 0x80 + strings_end > self.len {
+        let meta_end = strings_end.checked_add(0x80).ok_or("strings too large")?;
+        if nt == 0 || tables_end > soff || (soff - tables_end) % 4 != 0 || meta_end > self.len {
             return Err("the title, directory, file, child and string tables exceed the file".into());
         }
-        let mut meta = vec![0u8; usize::try_from(0x80 + strings_end).map_err(|_| "tables too large")?];
+        let mut meta = vec![0u8; usize::try_from(meta_end).map_err(|_| "tables too large")?];
         self.read_exact_at(&mut meta, 0).map_err(|e| e.to_string())?;
         let (dirs_at, files_at) = (0xb0 + 0x40 * nt as usize, 0xb0 + 0x40 * nt as usize + 24 * nd as usize);
         let (kids_at, strings_at) = (files_at + 80 * nf as usize, 0x80 + soff as usize);
@@ -398,6 +399,17 @@ impl Nup {
         }
         if self.kids.iter().any(|&k| k as usize >= nd + nf) {
             return Err("a child is outside the directory and file tables".into());
+        }
+        // (each directory and file the child of one directory at most: a subtree shared by two parents is walked, and
+        // its paths listed, once for each, so a few shared levels make the listing exponential; stopped at the first
+        // second parent, so this costs at most one count per entry)
+        let mut parent = vec![false; nd + nf];
+        for &[_, _, first, count] in &self.dirs {
+            for &k in &self.kids[first as usize..first as usize + count as usize] {
+                if std::mem::replace(&mut parent[k as usize], true) {
+                    return Err("a directory or file is the child of two directories".into());
+                }
+            }
         }
         let (mut reached_dirs, mut reached_files) = (vec![false; nd], vec![false; nf]);
         for t in &self.titles {
@@ -465,7 +477,7 @@ impl Nup {
         while let Some((node, prefix)) = pending.pop() {
             if node < nd {
                 let [_, _, first, count] = self.dirs[node];
-                for &k in self.kids[first as usize..(first + count) as usize].iter().rev() {
+                for &k in self.kids[first as usize..first as usize + count as usize].iter().rev() {
                     let k = k as usize;
                     let path = if k < nd {
                         let [no, nl, _, _] = self.dirs[k];
@@ -617,6 +629,13 @@ impl Nup {
     /// A whole file's bytes.
     pub fn read(&self, index: usize) -> Result<Vec<u8>> {
         let r = &self.files[index];
+        // (whole in memory: a code module's most, no file of the package the builder reads whole is larger)
+        if r.size > crate::nso::MAX_MODULE as u64 {
+            return Err(Error::format(
+                self.path.display().to_string(),
+                format!("{} says it is {} bytes: larger than any file the builder reads whole", self.name(r), r.size),
+            ));
+        }
         // (a record's size reserved only up to 64 MB: the bytes decoded say how much more it needs)
         let mut out = Vec::with_capacity(r.size.min(64 << 20) as usize);
         match self.copy(r, self.name(r), &mut out, None) {
@@ -833,7 +852,7 @@ fn verify_toc(nup: &Nup) -> std::result::Result<(), String> {
     if nup.declared_size != nup.len
         || off != 0x80
         || size < 0x30
-        || off + size > nup.data_offset
+        || off.checked_add(size).is_none_or(|end| end > nup.data_offset)
         || nup.data_offset > nup.len
         || !nup.data_offset.is_multiple_of(16)
     {
@@ -1183,6 +1202,45 @@ pub(crate) mod tests {
         // the update's rtld is no module: taken from the base
         assert_eq!(heal(&nup, &t, &out).unwrap(), [("rtld".to_string(), 0)]);
         assert_eq!(std::fs::read(out.join("exefs/rtld")).unwrap(), b"NSO0rtld");
+        std::fs::remove_dir_all(&d).unwrap();
+    }
+
+    #[test]
+    fn a_directory_or_file_with_two_parents_is_refused_at_open() {
+        let d = scratch("nup-two-parents");
+        let p = d.join("game.nup");
+        let good = sample().build();
+        let (nt, nd) = (le32(&good, 0x84) as usize, le64(&good, 0x88) as usize);
+        let dir = |i: usize| 0xb0 + 0x40 * nt + 24 * i;
+        // (a directory with children, and another made to list the same ones too)
+        let (a, b) = {
+            let with: Vec<usize> = (0..nd).filter(|&i| le32(&good, dir(i) + 12) > 0).collect();
+            (with[0], (0..nd).find(|&i| i != with[0]).unwrap())
+        };
+        let mut bytes = good.clone();
+        let range = good[dir(a) + 8..dir(a) + 16].to_vec();
+        bytes[dir(b) + 8..dir(b) + 16].copy_from_slice(&range);
+        std::fs::write(&p, &bytes).unwrap();
+        let e = Nup::open(&p).unwrap_err().to_string();
+        assert!(e.contains("child of two directories"), "{e}");
+        std::fs::remove_dir_all(&d).unwrap();
+    }
+
+    #[test]
+    fn a_record_larger_than_a_module_is_not_read_whole() {
+        let d = scratch("nup-read-cap");
+        let p = d.join("game.nup");
+        let good = sample().build();
+        let (nt, nd, nf) = (le32(&good, 0x84) as usize, le64(&good, 0x88) as usize, le64(&good, 0x90) as usize);
+        let i = (0..nf).find(|i| good[0xb0 + 0x40 * nt + 24 * nd + 80 * i + 64] == 1).expect("a packed record");
+        let at = 0xb0 + 0x40 * nt + 24 * nd + 80 * i;
+        let mut bytes = good.clone();
+        bytes[at + 8..at + 16].copy_from_slice(&(crate::nso::MAX_MODULE as u64 + 1).to_le_bytes());
+        std::fs::write(&p, &bytes).unwrap();
+        let nup = Nup::open(&p).unwrap();
+        // (refused before anything is decoded or reserved: said as that, not as a frame gone wrong)
+        let e = nup.read(i).unwrap_err().to_string();
+        assert!(e.contains("larger than any file the builder reads whole"), "{e}");
         std::fs::remove_dir_all(&d).unwrap();
     }
 

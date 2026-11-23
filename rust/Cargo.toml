@@ -56,7 +56,7 @@ serde_json = "1.0"
 miniz_oxide = "0.8"
 thiserror = "2.0"
 sha1_smol = "1.0"
-windows-sys = { version = "0.59", features = ["Win32_Foundation", "Win32_System_Power", "Win32_System_SystemInformation", "Win32_System_Threading"] }
+windows-sys = { version = "0.59", features = ["Win32_Foundation", "Win32_System_Power", "Win32_System_Registry", "Win32_System_SystemInformation", "Win32_System_Threading"] }
 toml = "1.1"
 ruzstd = "=0.8.3"
 lz4_flex = { version = "=0.14.0", default-features = false, features = ["std", "safe-decode", "checked-decode"] }
@@ -72,7 +72,7 @@ ttf-parser = { version = "=0.25.1", default-features = false, features = ["std",
 zune-jpeg = "=0.5.15"
 
 [workspace.lints.rust]
-# (deny, not forbid: build-core/src/sys.rs, the one place that calls Win32, allows it in its Windows module)
+# (deny, not forbid: build-core/src/sys.rs's Windows module (Win32) and game-files/src/disk.rs's statvfs allow it)
 unsafe_code = "deny"
 missing_docs = "warn"
 
@@ -81,6 +81,9 @@ all = { level = "warn", priority = -1 }
 
 [profile.release]
 debug = "line-tables-only"
+# (an arithmetic overflow on what a .nup or a game folder says stops the build with internal_error, never wraps into
+# a wrong size or place; dist inherits it)
+overflow-checks = true
 
 # The builder players get, and what its times are measured with: the release build, optimised across crates (fat
 # LTO, one codegen unit). Slower to build than `release` (a developer's), a little faster to run. `cargo build
@@ -89,3 +92,5 @@ debug = "line-tables-only"
 inherits = "release"
 lto = "fat"
 codegen-units = 1
+# (the line tables are most of the program's size: gone; the symbols stay, so a panic's backtrace names functions)
+strip = "debuginfo"

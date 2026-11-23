@@ -20,7 +20,8 @@ longshot-build update <game folder>                            # the same folder
 longshot-build check --game <file.nup>                         # the supported build? (exit 0: yes; 1: no)
 longshot-build share <game folder> [--out <dir>]               # the pipeline list zipped for the "Submit your pipelines" issue
 longshot-build sources                                         # unpack the pack it carries now, and print the folders
-longshot-build --version
+longshot-build --version                                       # the release it carries and its tree's hash
+longshot-build --help                                          # the usage (also -h, help)
 ```
 
 `--game` is a .nup, or a folder with `romfs/` and `exefs/` in it (an unpacked dump: a developer's; its romfs is
@@ -37,7 +38,7 @@ in place: **keep the .nup where it was**, or the game stops with `nup_moved` and
 | `--json` | [Events](build-events.md) as JSON Lines on stdout, and nothing else there. Without it, the same as text for a person |
 | `--language <code>` | The game's language (`en-US`, `en-GB`, `fr`, `fr-CA`, `de`, `it`, `es`, `es-419`, `pt-BR`, `nl`, `pl`, `ru`, `ja`, `ko`, `zh-Hans`, `zh-Hant`). Default: the folder's, else the system's (`LC_ALL`, `LC_MESSAGES`, `LANG`, `LANGUAGE`), else `en-US`. `update` keeps the folder's |
 | `--upscaler dlss,fsr4,xess\|none` | Upscalers built in and their vendors' runtimes put in the game folder ([below](#the-upscalers-runtimes)). `update` keeps the folder's unless given |
-| `--accept-licenses nvidia,amd,intel` | The vendors' licenses the player accepted: a runtime is downloaded only with its vendor's (`license_not_accepted` otherwise). Kept in `longshot_build.json` for `update` |
+| `--accept-licenses nvidia,amd,intel` | The vendors' licenses the player accepted: a runtime is downloaded only with its vendor's (`license_not_accepted` otherwise). Noted for `update` on this PC (`<cache>/licenses/`, by the game folder) and in `longshot_build.json`; an update takes a license only when both say so and its pin is the builder's, so a record copied or edited accepts nothing. The launcher passes it on `update` too |
 | `--compile-shaders most\|all` | What the shader preparation builds, written to `longshot_options.ini` (`compile_shaders=`): `most` (default), or `all`, the predicted pipelines too (about 40 % more time) |
 | `--no-prepare-shaders` | Leave the shader preparation to the game's first start |
 | `--user <folder>` | The user folder the game is started with: its `mods.json` says which mods' ExeFS patches go in |
@@ -46,6 +47,10 @@ in place: **keep the .nup where it was**, or the game stops with `nup_moved` and
 
 Exit status: 0 done, 1 stopped (the `error` event says why), 2 a command line it does not take (said on stderr with the
 usage).
+
+An update trusts the game folder's `longshot_build.json` for its game files, upscalers and user folder: they are
+checked as a build's are (the places apart: `game_folder_overlaps`, `game_files_overlap`; the game files read and
+checked again), and the licenses are this PC's note's, not the record's.
 
 ### One stage at a time
 
@@ -205,6 +210,25 @@ and 1 GB in the game folder. Keep the work folder to keep updates quick; deletin
 next build a first build. The game folder must not be inside the work folder, the stores or the tools, nor hold them
 (`game_folder_overlaps`).
 
+### What the builder trusts
+
+longshot-build trusts its own per-user cache once it unpacked it: what it carries (`<cache>/sources/`, `<cache>/tools/`)
+is checked file by file against its SHA-256 as it is unpacked, the folder renamed into place whole, and then taken as it
+is at every later build, as are the work folders, the object store and the lifts' store. So anyone who can write the
+cache can change what the next build compiles: it is the player's own folder (or the launcher's, `LONGSHOT_CACHE`), and
+nothing else should be given write access to it. The environment it runs in is trusted the same way. `--root` and
+`LONGSHOT_ROOT` build from another tree, and `LONGSHOT_OWN_TOOLS=1` from the environment's compiler. The tools'
+variables (`LONGSHOT_LLVM`, `LONGSHOT_SYSROOT`, `LONGSHOT_FFMPEG`, `LONGSHOT_SDL2`, `LONGSHOT_SDL_DIR`,
+`LONGSHOT_MINGW`, `RX_CPM`, the `LONGSHOT_*_HEADERS`) name the compiler and libraries when the tree carries none. The
+stores and the cache are `LONGSHOT_CACHE`, `LONGSHOT_STORE`, `LONGSHOT_OBJ_STORE` and `LONGSHOT_THIRD_PARTY_OBJECTS`;
+`LONGSHOT_NGX_SDK` names the DLSS SDK; `LONGSHOT_PERF_URL` is where `perf-report` sends. The build switches (`RX_*`,
+`A64_*`, `LONGSHOT_KEEP_IR`, `LONGSHOT_IR_LEVEL`, `LONGSHOT_TRACY`, `LONGSHOT_FSR`, ...: [build switches](#build-switches))
+change the code it makes. A launcher that runs longshot-build for a player should start it with none of these but
+`LONGSHOT_CACHE` (and those it sets on purpose: `LONGSHOT_JOBS`, `LONGSHOT_BUILDER_EXE`, the game folder's `builder=`
+line): every other `LONGSHOT_*`, `RX_*` and `A64_*` variable
+cleared, so nothing in the player's environment (a developer's settings left behind, or something planted there)
+redirects the build.
+
 ## The guest profile
 
 The lifter places and optimises the game's code by the guest profile, `assets/profiles/guest.profile.xz` ([the
@@ -244,7 +268,8 @@ one), from `build_times.json` in the work folder, with the giant-function split 
 texts kept. A **first build** with a cold lift took 180 s (lift 5 s, compile 164 s, finish 9 s). It compiles about
 1,000 units: the lifted game's 495 (the lift's units, [the builder](builder.md#the-units-texts)) and the host's, the
 renderer's and the third-party code's, which a release's prebuilt objects mostly spare. Its work folder then holds
-1.7 GB. An **update with nothing changed** took 10 s, nearly all of it the finish's assets. With a guest profile and its
+1.7 GB. An **update with nothing changed** takes about 2 s (the read 1 s, the finish 1 s: the romfs index and the assets kept,
+nothing copied in), with or without the .nup in the disk cache. With a guest profile and its
 never-run functions at `-O0` (`RX_COLD_OPT`), a first build took 124 s against 183 s with them at `-O1` (the compilers'
 time summed 1,858 s against 3,233 s; the executable 774 MB against 590 MB). The shader preparation comes after and is
 not in these times: about 5 minutes on an RTX 3090 with `most`.

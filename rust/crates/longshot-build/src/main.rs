@@ -21,7 +21,7 @@
 //! status: 0 done (`check`: the supported build), 1 stopped (the `error` event says why; `check`: another build), 2 a
 //! command line it does not take.
 
-use build_core::report::{Event, Format, Reporter};
+use build_core::report::{Event, Format, Reporter, Stage};
 use build_core::{Error, Result};
 use build_driver::layout::{self, Stores, Work};
 use build_driver::{BuildOptions, CompileShaders, GameSource, GuestProfile, Places, Stages, Upscaler, build, env};
@@ -251,7 +251,7 @@ fn build_cmd(a: &Args) -> ExitCode {
         }
     };
     let log = p.work.log();
-    on_panic(format(a), Some(&log));
+    on_panic(format(a), [Some(log.clone()), o.log.clone()].into_iter().flatten().collect());
     let mut files: Vec<&Path> = vec![&log];
     if let Some(l) = &o.log {
         files.push(l);
@@ -350,7 +350,8 @@ fn run(a: &Args, r: &Reporter) -> Result<bool> {
             let folder = a.folder.as_deref().unwrap_or(Path::new("."));
             let get = |k: &str| std::env::var(k).ok();
             if let Some(on) = a.tick {
-                perf::set_tick(folder, on, a.keep_sent.unwrap_or(true)).map_err(|e| Error::io(folder, e))?;
+                perf::set_tick(folder, on, a.keep_sent.unwrap_or_else(|| perf::keep_sent_choice(folder)))
+                    .map_err(|e| Error::io(folder, e))?;
             }
             let s = if a.send { perf::send(folder, &get) } else { perf::status(folder, &get) };
             r.send(Event::PerfReport {
@@ -374,8 +375,13 @@ fn run(a: &Args, r: &Reporter) -> Result<bool> {
         }
         #[cfg(debug_assertions)]
         "panic-test" => {
-            // (a test's: a panic on a worker, as a bug in a stage would be)
-            let _ = std::thread::spawn(|| panic!("a test's panic")).join();
+            // (a test's: a panic on a worker, as a bug in a stage would be, naming the home folder; with --game, after
+            // the run's `done`)
+            let home = std::env::var("HOME").or_else(|_| std::env::var("USERPROFILE")).unwrap_or_default();
+            if a.game.is_some() {
+                r.send(Event::Done { folder: ".".into(), seconds: 0.0, compile_seconds: 0.0, previous_seconds: None });
+            }
+            let _ = std::thread::spawn(move || panic!("a test's panic in {home}/x")).join();
             unreachable!("the hook ends the process")
         }
         _ => unreachable!("parse() takes only these"),
@@ -384,18 +390,20 @@ fn run(a: &Args, r: &Reporter) -> Result<bool> {
     Ok(true)
 }
 
-/// How a panic is said: the output's format and the run log's place, once a build knows them.
-static SAID: std::sync::Mutex<Option<(Format, Option<PathBuf>)>> = std::sync::Mutex::new(None);
+/// How a panic is said: the output's format and the run's log files, once a build knows them.
+static SAID: std::sync::Mutex<Option<(Format, Vec<PathBuf>)>> = std::sync::Mutex::new(None);
 
 /// A bug's panic, anywhere in the program, said as an `error` event (`internal_error`, with where the log is) on
-/// stdout and in the log, and the process ended with status 1: a launcher reading the events sees the build stop
-/// with a reason, not a stream that ends.
-fn on_panic(format: Format, log: Option<&Path>) {
-    *SAID.lock().unwrap_or_else(|p| p.into_inner()) = Some((format, log.map(Path::to_path_buf)));
+/// stdout and in every log file (the work folder's, `--log`'s), redacted as the logs are, and the process ended with
+/// status 1: a launcher reading the events sees the build stop with a reason, not a stream that ends. After the run's
+/// last event (`done` or `error`) the panic goes to the logs alone, and the status stays the one that event said.
+fn on_panic(format: Format, logs: Vec<PathBuf>) {
+    *SAID.lock().unwrap_or_else(|p| p.into_inner()) = Some((format, logs));
     static HOOK: std::sync::Once = std::sync::Once::new();
     HOOK.call_once(|| {
         std::panic::set_hook(Box::new(|info| {
-            let (format, log) = SAID.lock().unwrap_or_else(|p| p.into_inner()).clone().unwrap_or((Format::Text, None));
+            let (format, logs) =
+                SAID.lock().unwrap_or_else(|p| p.into_inner()).clone().unwrap_or((Format::Text, vec![]));
             let what = info
                 .payload()
                 .downcast_ref::<&str>()
@@ -406,16 +414,22 @@ fn on_panic(format: Format, log: Option<&Path>) {
             let text = format!(
                 "The builder stopped on an internal error ({what}{place}). Please send the build log{} to the \
                  Longshot issues page.",
-                log.as_ref().map(|l| format!(" ({})", l.display())).unwrap_or_default()
+                logs.first().map(|l| format!(" ({})", l.display())).unwrap_or_default()
             );
-            let event = Event::Error { code: "internal_error", text };
-            Reporter::stdout(format).send(event.clone());
-            if let Some(l) = &log
-                && let Ok(f) = std::fs::OpenOptions::new().append(true).create(true).open(l)
-            {
-                Reporter::to(format, Box::new(f)).send(event);
+            let who = build_driver::redact::Who::here();
+            let ended = build_core::report::ended();
+            let event = Event::Error { code: "internal_error", text: build_driver::log::for_log(&who, &text) };
+            if ended.is_none() {
+                Reporter::stdout(format).send(event.clone());
             }
-            std::process::exit(1);
+            for l in &logs {
+                if let Ok(f) = std::fs::OpenOptions::new().append(true).create(true).open(l) {
+                    // (a reporter of its own: its lines redacted again on the way, as the Tee's are)
+                    let tee = build_driver::log::Tee::append(Box::new(std::io::sink()), f);
+                    Reporter::to(format, Box::new(tee)).send(event.clone());
+                }
+            }
+            std::process::exit(if ended == Some(true) { 0 } else { 1 });
         }));
     });
 }
@@ -425,12 +439,27 @@ mod carried {
     include!(concat!(env!("OUT_DIR"), "/sources.rs"));
 }
 
+/// `--version`'s line: the release the program carries and its tree's hash, or a developer's build's crate version.
+fn version_line(pack: &[u8]) -> String {
+    match build_driver::sources::carried_release(pack) {
+        Some((release, hash)) => format!("longshot-build {release} (source {hash})"),
+        None => format!("longshot-build {} (a developer's build: no sources carried)", env!("CARGO_PKG_VERSION")),
+    }
+}
+
 fn main() -> ExitCode {
     build_driver::sources::set_embedded(carried::SOURCES);
     let args: Vec<String> = std::env::args().skip(1).collect();
-    if args.first().map(String::as_str) == Some("--version") {
-        println!("longshot-build {}", env!("CARGO_PKG_VERSION"));
-        return ExitCode::SUCCESS;
+    match args.first().map(String::as_str) {
+        Some("--version") => {
+            println!("{}", version_line(carried::SOURCES));
+            return ExitCode::SUCCESS;
+        }
+        Some("--help" | "-h" | "help") => {
+            println!("{USAGE}");
+            return ExitCode::SUCCESS;
+        }
+        _ => {}
     }
     let a = match parse(&args) {
         Ok(a) => a,
@@ -439,10 +468,17 @@ fn main() -> ExitCode {
             return ExitCode::from(2);
         }
     };
+    // (the first run of a release unpacks what it carries before anything: said, so a launcher shows it)
+    if !matches!(a.command.as_str(), "sources")
+        && build_driver::sources::unpacks_now(carried::SOURCES, &layout::cache_root(env))
+        && !carried::SOURCES.is_empty()
+    {
+        Reporter::stdout(format(&a)).stage(Stage::Tools, "Unpacking the builder's tools (once for this release)");
+    }
     if matches!(a.command.as_str(), "build" | "update") {
         return build_cmd(&a);
     }
-    on_panic(format(&a), None);
+    on_panic(format(&a), a.log.iter().cloned().collect());
     let r = Reporter::stdout(format(&a));
     match run(&a, &r) {
         Ok(true) => ExitCode::SUCCESS,

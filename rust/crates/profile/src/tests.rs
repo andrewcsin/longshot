@@ -40,6 +40,18 @@ fn never_ran_only_on_the_build_it_was_recorded_on() {
 }
 
 #[test]
+fn a_function_entered_in_its_middle_ran() {
+    // (no entry count, but a block that ran: jumped into, not called)
+    let mut p = sample();
+    let mut f = Function { hash: 0x77, ..Function::default() };
+    f.blocks.insert(0x8000_2010, 5);
+    p.functions.insert(0x8000_2000, f);
+    assert!(!p.never_ran("abcd", 0x8000_2000, 0x77));
+    p.functions.insert(0x8000_3000, Function { hash: 0x88, ..Function::default() });
+    assert!(p.never_ran("abcd", 0x8000_3000, 0x88), "a record with no counts at all did not run");
+}
+
+#[test]
 fn raw_counts_become_a_profile_by_the_map() {
     let map = Map::parse(
         "build abcd\nu lifted_000\nf 80000000 0000000000001234\nb 80000000 0\nb 80000010 1\nt 80000000 2\n\

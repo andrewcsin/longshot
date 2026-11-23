@@ -34,6 +34,11 @@ fn program() -> Image {
 
 /// The program with the word at `pc` replaced by `word` (pc 0: none replaced).
 fn program_with(pc: u64, word: u32) -> Image {
+    program_with_words(&[(pc, word)])
+}
+
+/// The program with each (pc, word) of `changes` in place of its word.
+fn program_with_words(changes: &[(u64, u32)]) -> Image {
     let mut words: [(u64, u32); 18] = [
         (0x1000, 0x7100_081f),
         (0x1004, 0x5400_0168),
@@ -54,8 +59,10 @@ fn program_with(pc: u64, word: u32) -> Image {
         (0x1058, 0x9104_2210),
         (0x105c, 0xd61f_0220),
     ];
-    if let Some(slot) = words.iter_mut().find(|(at, _)| *at == pc) {
-        slot.1 = word;
+    for &(pc, word) in changes {
+        if let Some(slot) = words.iter_mut().find(|(at, _)| *at == pc) {
+            slot.1 = word;
+        }
     }
     let mut mem = vec![0u8; 0x200];
     for (pc, w) in words {
@@ -148,4 +155,56 @@ fn an_index_masked_to_two_bits_bounds_its_table_at_four() {
     let p = d.plan("image.bin".as_ref());
     assert_eq!(p.jump_tables[&0x101c], vec![0x1020, 0x1024, 0x1028, 0x1020]);
     assert_eq!(d.stats.counts.get("jt_bounded"), Some(&1));
+}
+
+/// The table read with no bound: until an entry leaves the code (the GOT slot's first byte, 0x40, at the eighth)
+const UNBOUNDED: [u64; 8] = [0x1020, 0x1024, 0x1028, 0x1020, 0x1020, 0x1020, 0x1020, 0x1020];
+
+#[test]
+fn a_mask_the_table_s_block_can_be_reached_without_bounds_nothing() {
+    // `cbnz w1, 1008; and w0, w0, #1` in the compare's place: the load's block is reached from the CBNZ too, with w0
+    // unmasked, so the AND bounds nothing (not 2 entries)
+    let img = program_with_words(&[(0x1000, 0x3500_0041), (0x1004, 0x1200_0000)]);
+    let mut d = Discovery::new(&img, inputs());
+    d.run();
+    let p = d.plan("image.bin".as_ref());
+    assert_eq!(p.jump_tables[&0x101c], UNBOUNDED);
+}
+
+#[test]
+fn a_mask_every_way_into_the_table_s_block_comes_through_bounds_it() {
+    // `and w0, w0, #3; cbz w1, 1008`, the load's block reached two ways (the CBZ and its fall-through), both from the
+    // AND: four entries
+    let img = program_with_words(&[
+        (0x1000, 0x1200_0400),
+        (0x1004, 0x3400_0021),
+        (0x1008, 0x9000_0001),
+        (0x100c, 0x9104_0021),
+        (0x1010, 0x3860_4822),
+        (0x1014, 0x1000_0063),
+        (0x1018, 0x8b02_0863),
+    ]);
+    let mut d = Discovery::new(&img, inputs());
+    d.run();
+    let p = d.plan("image.bin".as_ref());
+    assert_eq!(p.jump_tables[&0x101c], vec![0x1020, 0x1024, 0x1028, 0x1020]);
+}
+
+#[test]
+fn a_mask_after_the_table_s_load_bounds_nothing() {
+    // `ldrb w2, [x1, w0, uxtw]; adr x3, 1020; and w0, w5, #3; add x3, x3, x2, lsl #2; nop; br x3`: w0 is masked after
+    // the load used it, so the AND says nothing of the index (not 4 entries)
+    let img = program_with_words(&[
+        (0x1000, 0x9000_0001),
+        (0x1004, 0x9104_0021),
+        (0x1008, 0x3860_4822),
+        (0x100c, 0x1000_00a3),
+        (0x1010, 0x1200_04a0),
+        (0x1014, 0x8b02_0863),
+        (0x1018, 0xd503_201f),
+    ]);
+    let mut d = Discovery::new(&img, inputs());
+    d.run();
+    let p = d.plan("image.bin".as_ref());
+    assert_eq!(p.jump_tables[&0x101c], UNBOUNDED);
 }

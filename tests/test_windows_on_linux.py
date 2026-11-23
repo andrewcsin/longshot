@@ -60,7 +60,7 @@ class WindowsOnLinuxTests(unittest.TestCase):
         self.assertNotIn("run: scripts/windows/dav1d.sh", wf)
         self.assertNotIn("meson", wf)
         package = wf[wf.index("\n  package:"):wf.index("\n  vulkan:")]
-        self.assertIn('scripts/tools.py install "$RUNNER_TEMP/bundle" --system windows-x64', package)
+        self.assertIn('scripts/tools.py install "$PWD" --system windows-x64', package)
         self.assertRegex(package, r"tests/test_dav1d_av1\.py --cross \"\$LLVM_MINGW/bin/x86_64-w64-mingw32-clang\" \\\n\s+--run ")
         self.assertLess(package.index("Wine, installed"), package.index("test_dav1d_av1.py"))
         self.assertTrue((ROOT / "scripts" / "windows" / "dav1d.sh").is_file())

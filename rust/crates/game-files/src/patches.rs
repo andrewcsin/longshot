@@ -1069,11 +1069,9 @@ pub fn apply(main: &mut Nso, files: &[PatchFile]) -> Result<Applied> {
     let mut cave_end = 0u64;
     for f in files.iter().filter(|f| f.kind.applies()) {
         for &(off, b) in &f.writes {
+            // (parse_ips and parse_pchtxt keep every write inside main's image: one past it is the builder's bug)
             let slot = main.image.get_mut(off as usize).ok_or_else(|| {
-                Error::player(
-                    "exefs_patch_past_main",
-                    format!("The mod {}'s {} writes past main's image: turn it off.", f.mod_name, f.file),
-                )
+                Error::format(format!("{}'s {}", f.mod_name, f.file), format!("a write at {off:#x}, past main's image"))
             })?;
             *slot = b;
             done.bytes += 1;

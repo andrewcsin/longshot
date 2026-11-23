@@ -7,15 +7,39 @@
 //! more where an antivirus reads each new exe.
 
 use crate::options::{CompileShaders, GameSource, LANGUAGES, Upscaler};
-use build_core::{Error, IoContext, Result, fsx};
+use build_core::{Error, Result, fsx};
 use serde::{Deserialize, Serialize};
 use std::collections::BTreeMap;
 use std::path::{Path, PathBuf};
 
-/// A path as compared: its real place where it exists (links and `..` resolved), else absolute; on Windows without
-/// regard to case, as its file systems take it.
+/// A path as compared: its longest part that exists at its real place (links and `..` resolved), the rest (folders a
+/// build would make) after it as given; on Windows without regard to case, as its file systems take it. (A game
+/// folder not made yet, under a link to the dump, is inside the dump.)
 fn compared(p: &Path) -> PathBuf {
-    let p = std::fs::canonicalize(p).unwrap_or_else(|_| std::path::absolute(p).unwrap_or_else(|_| p.to_path_buf()));
+    let abs = std::path::absolute(p).unwrap_or_else(|_| p.to_path_buf());
+    let mut base = abs.as_path();
+    let mut tail = Vec::new();
+    let real = loop {
+        if let Ok(r) = std::fs::canonicalize(base) {
+            break r;
+        }
+        let last = base.components().next_back().map(|c| c.as_os_str().to_os_string());
+        match (base.parent(), last) {
+            (Some(up), Some(name)) => {
+                tail.push(name);
+                base = up;
+            }
+            _ => break abs.clone(),
+        }
+    };
+    let mut p = real;
+    for name in tail.into_iter().rev() {
+        if name == ".." {
+            p.pop();
+        } else if name != "." {
+            p.push(name);
+        }
+    }
     if cfg!(windows) { PathBuf::from(p.to_string_lossy().to_lowercase()) } else { p }
 }
 
@@ -101,6 +125,56 @@ fn with_suffix(p: &Path, suffix: &str) -> PathBuf {
     PathBuf::from(s)
 }
 
+fn read_note(out: &Path) -> BTreeMap<String, Installed> {
+    std::fs::read(out.join(INSTALLED_NOTE)).ok().and_then(|b| serde_json::from_slice(&b).ok()).unwrap_or_default()
+}
+
+fn write_note(out: &Path, note: &BTreeMap<String, Installed>) -> std::result::Result<(), String> {
+    let bytes = serde_json::to_vec(note).map_err(|e| e.to_string())?;
+    fsx::write_atomic(&out.join(INSTALLED_NOTE), &bytes).map_err(|e| e.to_string())
+}
+
+/// Whether the file at `dst` in the game folder is one the builder put there and nobody changed since (the installed
+/// note's stat): such a file is the builder's to replace or remove; any other is the player's own, left alone.
+pub fn ours(out: &Path, dst: &Path) -> bool {
+    owned(&read_note(out), out, dst)
+}
+
+fn owned(note: &BTreeMap<String, Installed>, out: &Path, dst: &Path) -> bool {
+    note.get(&rel_name(out, dst)).is_some_and(|h| Some(h.stat) == stat_of(dst))
+}
+
+/// [`ours`] of each of `dsts`, the note read once.
+pub fn ours_of(out: &Path, dsts: impl Iterator<Item = PathBuf>) -> Vec<(PathBuf, bool)> {
+    let note = read_note(out);
+    dsts.map(|d| {
+        let o = owned(&note, out, &d);
+        (d, o)
+    })
+    .collect()
+}
+
+/// The names the installed note holds (what the builder put in the game folder).
+pub fn installed(out: &Path) -> Vec<String> {
+    read_note(out).into_keys().collect()
+}
+
+/// What a swap that stopped part way (the builder stopped, the PC lost power) left beside `dst`, made whole: a
+/// `<dst>.old` whose `dst` is missing put back (the swap had moved it aside and not put the new one in yet); any other
+/// `.old` removed (on Windows, one a running game holds: removed at the PC's restart, or by the next build); a
+/// `<dst>.new` (staged, never swapped in) removed.
+fn sweep(dst: &Path) {
+    let (old, new) = (with_suffix(dst, ".old"), with_suffix(dst, ".new"));
+    if old.symlink_metadata().is_ok() {
+        if dst.symlink_metadata().is_err() {
+            let _ = fsx::rename(&old, dst);
+        } else {
+            fsx::remove_or_later(&old);
+        }
+    }
+    let _ = std::fs::remove_file(&new);
+}
+
 /// What [`install`] did.
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
 pub struct InstallCount {
@@ -108,70 +182,76 @@ pub struct InstallCount {
     pub copied: usize,
     /// Files already there as they would be.
     pub kept: usize,
+    /// The files of `remove` the builder had put there, removed (by name).
+    pub removed: Vec<String>,
+    /// Why the installed note could not be written, if it could not (the next finish copies every file again, and
+    /// takes no vendor file there for its own).
+    pub note_unwritten: Option<String>,
 }
 
-fn read_note(out: &Path) -> BTreeMap<String, Installed> {
-    std::fs::read(out.join(INSTALLED_NOTE)).ok().and_then(|b| serde_json::from_slice(&b).ok()).unwrap_or_default()
+fn sha256_file(path: &Path) -> Option<String> {
+    use sha2::Digest;
+    let mut h = sha2::Sha256::new();
+    std::io::copy(&mut std::fs::File::open(path).ok()?, &mut h).ok()?;
+    Some(build_core::key::to_hex(&h.finalize()))
 }
 
-fn write_note(out: &Path, note: &BTreeMap<String, Installed>) {
-    // (not written: the next finish copies them all again, and takes no file there for its own)
-    let _ = serde_json::to_vec(note).map(|b| fsx::write_atomic(&out.join(INSTALLED_NOTE), &b));
+fn locked(dst: &Path, e: &std::io::Error) -> Error {
+    Error::player(
+        "game_running",
+        format!(
+            "Could not replace or remove {} ({e}). Close any running copy of Longshot from this folder, then build \
+             again. The game folder is as it was before this build.",
+            dst.display()
+        ),
+    )
 }
 
-/// Whether the file at `dst` in the game folder is one the builder put there and nobody changed since (the installed
-/// note's stat): such a file is the builder's to replace or remove; any other is the player's own, left alone.
-pub fn ours(out: &Path, dst: &Path) -> bool {
-    read_note(out).get(&rel_name(out, dst)).is_some_and(|h| Some(h.stat) == stat_of(dst))
-}
-
-/// The files of `dsts` the builder put in the game folder (and that are as it left them) removed, with their notes;
-/// the player's own stay. The names removed.
-pub fn uninstall(out: &Path, dsts: &[PathBuf]) -> Result<Vec<String>> {
+/// `files` (source, destination in `out`) put in the game folder and the builder's own files of `remove` taken out,
+/// all whole: the changed files staged as `<dst>.new`, then swapped in together, each old file (and each one to
+/// remove) moved aside first (`<dst>.old`) and put back if a later step fails, so the folder holds the old build or
+/// the new one; the note of what was installed written after. First, what a swap stopped part way left is made
+/// whole ([`sweep`]). A file of `remove` that is not the builder's (the player's own) stays. A destination of `pins`
+/// (a vendor's file) is checked on its staged copy, the bytes swapped in, against its SHA-256.
+pub fn install(
+    out: &Path,
+    files: &[(PathBuf, PathBuf)],
+    pins: &[(PathBuf, &str)],
+    remove: &[PathBuf],
+) -> Result<InstallCount> {
     let mut note = read_note(out);
-    let mut gone = Vec::new();
-    for dst in dsts {
-        let rel = rel_name(out, dst);
-        if note.get(&rel).is_some_and(|h| Some(h.stat) == stat_of(dst)) {
-            fsx::remove_file(dst)?;
-            note.remove(&rel);
-            gone.push(rel);
-            if let Some(dir) = dst.parent().filter(|d| *d != out) {
-                let _ = std::fs::remove_dir(dir); // (its folder too, once empty: ngx/)
-            }
-        }
+    for rel in note.keys() {
+        sweep(&out.join(rel));
     }
-    if !gone.is_empty() {
-        write_note(out, &note);
+    for dst in files.iter().map(|f| &f.1).chain(remove) {
+        sweep(dst);
     }
-    Ok(gone)
-}
-
-/// `files` (source, destination in `out`) put in the game folder whole: the changed ones staged as `<dst>.new`, then
-/// swapped in together, each old file moved aside first (`<dst>.old`) and put back if a later swap fails, so the folder
-/// holds the old build or the new one, never half of each; the note of what was installed written after.
-pub fn install(out: &Path, files: &[(PathBuf, PathBuf)]) -> Result<InstallCount> {
-    let mut note = read_note(out);
-    let mut staged = Vec::new();
+    let mut staged: Vec<(PathBuf, Option<PathBuf>, String)> = Vec::new();
     let mut count = InstallCount::default();
+    let unstage = |staged: &[(PathBuf, Option<PathBuf>, String)]| {
+        for n in staged.iter().filter_map(|s| s.1.as_ref()) {
+            let _ = std::fs::remove_file(n);
+        }
+    };
     for (src, dst) in files {
         let sha1 = build_core::key::file_sha1(src)?;
         let had = note.get(&rel_name(out, dst));
         // (the destination itself is never read: on a cold cache that read took longer than the copy)
         if had.is_some_and(|h| h.sha1 == sha1 && Some(h.stat) == stat_of(dst)) {
-            let _ = std::fs::remove_file(with_suffix(dst, ".new")); // (an earlier build's, stopped before its swap)
             count.kept += 1;
             continue;
         }
         let new = with_suffix(dst, ".new");
-        if let Some(dir) = new.parent() {
-            std::fs::create_dir_all(dir).at(dir)?;
-        }
-        let _ = std::fs::remove_file(&new);
-        if let Err(e) = std::fs::copy(src, &new) {
-            for (_, n, _) in &staged {
-                let _ = std::fs::remove_file(n);
-            }
+        // (a file of its own: create_new refuses whatever is at that name, a link put there among them)
+        let copied = new.parent().map_or(Ok(()), std::fs::create_dir_all).and_then(|()| {
+            let mut to = std::fs::OpenOptions::new().write(true).create_new(true).open(&new)?;
+            let mut from = std::fs::File::open(src)?;
+            std::io::copy(&mut from, &mut to)?;
+            // (the source's permissions as fs::copy kept them: the game's executable stays executable)
+            to.set_permissions(from.metadata()?.permissions())
+        });
+        if let Err(e) = copied {
+            unstage(&staged);
             let _ = std::fs::remove_file(&new);
             return Err(Error::player(
                 "stage_failed",
@@ -182,14 +262,27 @@ pub fn install(out: &Path, files: &[(PathBuf, PathBuf)]) -> Result<InstallCount>
                 ),
             ));
         }
-        staged.push((dst.clone(), new, sha1));
+        if let Some((_, want)) = pins.iter().find(|(p, _)| p == dst) {
+            let got = sha256_file(&new);
+            if got.as_deref() != Some(*want) {
+                unstage(&staged);
+                let _ = std::fs::remove_file(&new);
+                return Err(Error::format(
+                    new.display().to_string(),
+                    format!("a vendor's file copied in as {}, not its pinned SHA-256 {want}", got.unwrap_or_default()),
+                ));
+            }
+        }
+        staged.push((dst.clone(), Some(new), sha1));
     }
-    // (each swap: the old file aside, the new one in; undone in reverse on the first that fails)
-    let mut swapped: Vec<(&PathBuf, Option<PathBuf>)> = Vec::new();
+    for dst in remove.iter().filter(|d| owned(&note, out, d)) {
+        staged.push((dst.clone(), None, String::new()));
+    }
+    // (each step: the old file aside, the new one in (none: a removal); undone in reverse on the first that fails)
+    let mut done: Vec<(&PathBuf, Option<PathBuf>, bool)> = Vec::new();
     let mut failed = None;
     for (dst, new, _) in &staged {
         let old = with_suffix(dst, ".old");
-        let _ = std::fs::remove_file(&old);
         let aside = match dst.symlink_metadata() {
             Ok(_) => match fsx::rename(dst, &old) {
                 Ok(()) => Some(old),
@@ -200,9 +293,13 @@ pub fn install(out: &Path, files: &[(PathBuf, PathBuf)]) -> Result<InstallCount>
             },
             Err(_) => None,
         };
+        let Some(new) = new else {
+            done.push((dst, aside, false));
+            continue;
+        };
         // (Linux: a running copy keeps its own file; Windows: a running exe can be moved aside, not written over)
         match fsx::rename(new, dst) {
-            Ok(()) => swapped.push((dst, aside)),
+            Ok(()) => done.push((dst, aside, true)),
             Err(e) => {
                 if let Some(old) = aside {
                     let _ = fsx::rename(&old, dst);
@@ -213,40 +310,38 @@ pub fn install(out: &Path, files: &[(PathBuf, PathBuf)]) -> Result<InstallCount>
         }
     }
     if let Some((dst, e)) = failed {
-        for (d, aside) in swapped.into_iter().rev() {
-            match aside {
-                Some(old) => {
-                    let _ = fsx::rename(&old, d);
-                }
-                None => {
-                    let _ = std::fs::remove_file(d);
-                }
+        for (d, aside, placed) in done.into_iter().rev() {
+            if placed {
+                let _ = std::fs::remove_file(d);
+            }
+            if let Some(old) = aside {
+                let _ = fsx::rename(&old, d);
             }
         }
-        for (_, n, _) in &staged {
-            let _ = std::fs::remove_file(n);
-        }
-        return Err(Error::player(
-            "game_running",
-            format!(
-                "Could not replace {} ({e}). Close any running copy of Longshot from this folder, then build again. \
-                 The game folder is as it was before this build.",
-                dst.display()
-            ),
-        ));
+        unstage(&staged);
+        return Err(locked(dst, &e));
     }
-    for (_, aside) in &swapped {
+    for (_, aside, _) in &done {
         if let Some(old) = aside {
-            let _ = std::fs::remove_file(old); // (a running exe's old file: gone when it ends, or at the next build)
+            fsx::remove_or_later(old); // (a running exe's old file: gone when the PC restarts, or at the next build)
         }
     }
-    for (dst, _, sha1) in staged {
+    for (dst, new, sha1) in staged {
+        let rel = rel_name(out, &dst);
+        if new.is_none() {
+            note.remove(&rel);
+            if let Some(dir) = dst.parent().filter(|d| *d != out) {
+                let _ = std::fs::remove_dir(dir); // (its folder too, once empty: ngx/)
+            }
+            count.removed.push(rel);
+            continue;
+        }
         if let Some(stat) = stat_of(&dst) {
-            note.insert(rel_name(out, &dst), Installed { sha1, stat });
+            note.insert(rel, Installed { sha1, stat });
         }
         count.copied += 1;
     }
-    write_note(out, &note);
+    count.note_unwritten = write_note(out, &note).err();
     Ok(count)
 }
 
@@ -381,6 +476,24 @@ impl Accepted {
     pub fn of(vendors: &[crate::runtimes::Vendor]) -> Vec<Accepted> {
         vendors.iter().map(|&vendor| Accepted { vendor, pin: vendor.pin().to_string() }).collect()
     }
+
+    /// The note on this PC of what the player accepted for game folder `out`: `<cache>/licenses/<its work folder's
+    /// name>.json`, in the per-user cache, not in the game folder (whose record anyone who can write the folder, or
+    /// copy one, can change).
+    fn note(cache: &Path, out: &Path) -> PathBuf {
+        let id = crate::layout::default_work(cache, out);
+        cache.join("licenses").join(format!("{}.json", id.file_name().unwrap_or_default().to_string_lossy()))
+    }
+
+    /// What was accepted on this PC for `out` (none: no note).
+    pub fn here(cache: &Path, out: &Path) -> Vec<Accepted> {
+        std::fs::read(Self::note(cache, out)).ok().and_then(|b| serde_json::from_slice(&b).ok()).unwrap_or_default()
+    }
+
+    /// `accepted` noted on this PC for `out` (a build that cannot write it says nothing: the next update asks again).
+    pub fn note_here(cache: &Path, out: &Path, accepted: &[Accepted]) {
+        let _ = serde_json::to_vec(accepted).map(|b| fsx::write_atomic(&Self::note(cache, out), &b));
+    }
 }
 
 impl Record {
@@ -431,6 +544,20 @@ mod tests {
     use crate::scratch;
 
     #[test]
+    #[cfg(unix)]
+    fn a_folder_not_made_yet_under_a_link_to_the_dump_is_inside_the_dump() {
+        let d = scratch("compared");
+        std::fs::create_dir_all(d.join("dump/romfs")).unwrap();
+        std::os::unix::fs::symlink(d.join("dump"), d.join("link")).unwrap();
+        let game = GameSource::Folder { romfs: d.join("dump/romfs"), exefs: d.join("dump/exefs") };
+        let out = d.join("link/romfs/Longshot"); // (not there: the build would make it, in the dump)
+        let e = check_places(&out, &d.join("work"), &[], &game).unwrap_err();
+        assert!(matches!(e, Error::Player { code: "game_files_overlap", .. }), "{e}");
+        assert_eq!(compared(&d.join("link/a/../b")), compared(&d.join("dump")).join("b"));
+        std::fs::remove_dir_all(&d).unwrap();
+    }
+
+    #[test]
     fn an_install_copies_what_changed_and_keeps_what_did_not() {
         let d = scratch("install");
         let (src, out) = (d.join("src"), d.join("out"));
@@ -438,15 +565,16 @@ mod tests {
         std::fs::write(src.join("a"), b"one").unwrap();
         std::fs::write(src.join("b"), b"two").unwrap();
         let files = vec![(src.join("a"), out.join("a")), (src.join("b"), out.join("bin/b"))];
-        assert_eq!(install(&out, &files).unwrap(), InstallCount { copied: 2, kept: 0 });
+        let count = |c: InstallCount| (c.copied, c.kept);
+        assert_eq!(count(install(&out, &files, &[], &[]).unwrap()), (2, 0));
         assert_eq!(std::fs::read(out.join("bin/b")).unwrap(), b"two");
-        assert_eq!(install(&out, &files).unwrap(), InstallCount { copied: 0, kept: 2 });
+        assert_eq!(count(install(&out, &files, &[], &[]).unwrap()), (0, 2));
         std::fs::write(src.join("a"), b"three").unwrap();
-        assert_eq!(install(&out, &files).unwrap(), InstallCount { copied: 1, kept: 1 });
+        assert_eq!(count(install(&out, &files, &[], &[]).unwrap()), (1, 1));
         assert_eq!(std::fs::read(out.join("a")).unwrap(), b"three");
         // (a file changed in the folder since is copied again)
         std::fs::write(out.join("bin/b"), b"twO").unwrap();
-        assert_eq!(install(&out, &files).unwrap().copied, 1);
+        assert_eq!(install(&out, &files, &[], &[]).unwrap().copied, 1);
         assert_eq!(std::fs::read(out.join("bin/b")).unwrap(), b"two");
         assert!(!out.join("a.new").exists());
         std::fs::remove_dir_all(&d).unwrap();
@@ -461,14 +589,14 @@ mod tests {
             std::fs::write(src.join(n), t).unwrap();
         }
         let files = vec![(src.join("a"), out.join("a")), (src.join("b"), out.join("b"))];
-        install(&out, &files).unwrap();
+        install(&out, &files, &[], &[]).unwrap();
         std::fs::write(src.join("a"), "new a").unwrap();
         std::fs::write(src.join("b"), "new b").unwrap();
         // (b cannot be moved aside, as a file held open on Windows: a folder in its place, and one where it would go)
         std::fs::remove_file(out.join("b")).unwrap();
         std::fs::create_dir_all(out.join("b/held")).unwrap();
         std::fs::create_dir_all(out.join("b.old/held")).unwrap();
-        assert!(matches!(install(&out, &files), Err(Error::Player { code: "game_running", .. })));
+        assert!(matches!(install(&out, &files, &[], &[]), Err(Error::Player { code: "game_running", .. })));
         assert_eq!(std::fs::read_to_string(out.join("a")).unwrap(), "old a", "the first swap was undone");
         let left: Vec<PathBuf> = fsx::files_under(&out).unwrap();
         assert!(
@@ -485,15 +613,93 @@ mod tests {
         std::fs::create_dir_all(&src).unwrap();
         std::fs::write(src.join("lib.dll"), "pinned 1").unwrap();
         let ngx = out.join("ngx/x.dll");
-        install(&out, &[(src.join("lib.dll"), out.join("lib.dll")), (src.join("lib.dll"), ngx.clone())]).unwrap();
+        install(&out, &[(src.join("lib.dll"), out.join("lib.dll")), (src.join("lib.dll"), ngx.clone())], &[], &[])
+            .unwrap();
         assert!(ours(&out, &out.join("lib.dll")));
         std::fs::write(out.join("theirs.dll"), "the player's").unwrap();
         assert!(!ours(&out, &out.join("theirs.dll")));
         std::fs::write(out.join("lib.dll"), "the player's newer").unwrap();
         assert!(!ours(&out, &out.join("lib.dll")), "changed since: the player's");
-        let gone = uninstall(&out, &[out.join("lib.dll"), out.join("theirs.dll"), ngx.clone()]).unwrap();
-        assert_eq!(gone, ["ngx/x.dll"]);
+        let gone = install(&out, &[], &[], &[out.join("lib.dll"), out.join("theirs.dll"), ngx.clone()]).unwrap();
+        assert_eq!(gone.removed, ["ngx/x.dll"]);
         assert!(out.join("lib.dll").is_file() && out.join("theirs.dll").is_file() && !out.join("ngx").exists());
+        std::fs::remove_dir_all(&d).unwrap();
+    }
+
+    #[test]
+    fn a_removal_is_undone_with_the_rest_when_a_swap_fails() {
+        let d = scratch("remove-undone");
+        let (src, out) = (d.join("src"), d.join("out"));
+        std::fs::create_dir_all(&src).unwrap();
+        std::fs::write(src.join("dll"), "a vendor's").unwrap();
+        std::fs::write(src.join("exe"), "old exe").unwrap();
+        install(&out, &[(src.join("dll"), out.join("ngx/x.dll")), (src.join("exe"), out.join("exe"))], &[], &[])
+            .unwrap();
+        // (DLSS no longer asked for, and the new exe cannot go in: the DLL is back as it was)
+        std::fs::write(src.join("exe"), "new exe").unwrap();
+        std::fs::remove_file(out.join("exe")).unwrap();
+        std::fs::create_dir_all(out.join("exe/held")).unwrap();
+        std::fs::create_dir_all(out.join("exe.old/held")).unwrap();
+        let e = install(&out, &[(src.join("exe"), out.join("exe"))], &[], &[out.join("ngx/x.dll")]);
+        assert!(matches!(e, Err(Error::Player { code: "game_running", .. })), "{e:?}");
+        assert_eq!(std::fs::read_to_string(out.join("ngx/x.dll")).unwrap(), "a vendor's");
+        assert!(ours(&out, &out.join("ngx/x.dll")));
+        std::fs::remove_dir_all(&d).unwrap();
+    }
+
+    #[test]
+    fn what_a_stopped_swap_left_is_made_whole_first() {
+        let d = scratch("sweep");
+        let (src, out) = (d.join("src"), d.join("out"));
+        std::fs::create_dir_all(&src).unwrap();
+        for (n, t) in [("a", "a1"), ("b", "b1")] {
+            std::fs::write(src.join(n), t).unwrap();
+        }
+        let files = vec![(src.join("a"), out.join("a")), (src.join("b"), out.join("b"))];
+        install(&out, &files, &[], &[]).unwrap();
+        // (stopped between moving b aside and putting its new one in; a's new one staged and never swapped)
+        std::fs::rename(out.join("b"), out.join("b.old")).unwrap();
+        std::fs::write(out.join("a.new"), "a2").unwrap();
+        let c = install(&out, &files, &[], &[]).unwrap();
+        assert_eq!((c.copied, c.kept), (0, 2), "b is back as it was");
+        assert_eq!(std::fs::read_to_string(out.join("b")).unwrap(), "b1");
+        assert!(!out.join("a.new").exists() && !out.join("b.old").exists());
+        std::fs::remove_dir_all(&d).unwrap();
+    }
+
+    #[test]
+    fn a_vendor_file_whose_copy_is_not_its_pin_is_not_swapped_in() {
+        let d = scratch("pins");
+        let (src, out) = (d.join("src"), d.join("out"));
+        std::fs::create_dir_all(&src).unwrap();
+        std::fs::write(src.join("x.dll"), "bytes").unwrap();
+        let files = [(src.join("x.dll"), out.join("x.dll"))];
+        let wrong = [(out.join("x.dll"), "00")];
+        assert!(install(&out, &files, &wrong, &[]).is_err());
+        assert!(!out.join("x.dll").exists() && !out.join("x.dll.new").exists());
+        let right = [(out.join("x.dll"), sha256_file(&src.join("x.dll")).unwrap())];
+        let right: Vec<(PathBuf, &str)> = right.iter().map(|(p, h)| (p.clone(), h.as_str())).collect();
+        assert_eq!(install(&out, &files, &right, &[]).unwrap().copied, 1);
+        std::fs::remove_dir_all(&d).unwrap();
+    }
+
+    #[test]
+    fn a_license_is_the_player_s_on_this_pc_not_the_record_s() {
+        let d = scratch("licenses-here");
+        let (cache, out) = (d.join("cache"), d.join("Longshot"));
+        std::fs::create_dir_all(&out).unwrap();
+        let mut r = Record::new("v1", &GameSource::Nup("/g/x.nup".into()), &[], None);
+        r.accepted = Accepted::of(&[crate::runtimes::Vendor::Nvidia]);
+        r.write(&out).unwrap();
+        // (a record that says so, written by hand or copied in: no license accepted)
+        assert!(crate::build::update_options_in(&out, &cache).unwrap().licenses.is_empty());
+        Accepted::note_here(&cache, &out, &r.accepted);
+        assert_eq!(crate::build::update_options_in(&out, &cache).unwrap().licenses, [crate::runtimes::Vendor::Nvidia]);
+        // (noted for this folder alone: another folder with the same record accepts none)
+        let other = d.join("Other");
+        std::fs::create_dir_all(&other).unwrap();
+        r.write(&other).unwrap();
+        assert!(crate::build::update_options_in(&other, &cache).unwrap().licenses.is_empty());
         std::fs::remove_dir_all(&d).unwrap();
     }
 

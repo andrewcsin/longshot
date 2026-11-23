@@ -40,7 +40,12 @@ static LONG lsp_units_now(void) {
     return n < LSP_UNITS ? n : LSP_UNITS;
 }
 
-static void lsp_write(const char *path) {
+/* (one write or reset at a time: the timer thread's and the one at exit wrote the same .tmp at once; the last at exit,
+   after which the thread writes nothing) */
+static SRWLOCK lsp_lock = SRWLOCK_INIT;
+static int lsp_closed;
+
+static void lsp_write_locked(const char *path) {
     char tmp[1024];
     snprintf(tmp, sizeof tmp, "%s.tmp", path);
     FILE *f = fopen(tmp, "wb");
@@ -78,9 +83,19 @@ static void lsp_write(const char *path) {
                 (long)lsp_units_now(), path);
 }
 
+/* the counters to path; last: the write at exit, the last one */
+static void lsp_write(const char *path, int last) {
+    AcquireSRWLockExclusive(&lsp_lock);
+    if (!lsp_closed) lsp_write_locked(path);
+    if (last) lsp_closed = 1;
+    ReleaseSRWLockExclusive(&lsp_lock);
+}
+
 static void lsp_reset(void) {
+    AcquireSRWLockExclusive(&lsp_lock);
     for (LONG u = 0; u < lsp_units_now(); u++)
         memset(lsp_units[u].counts, 0, lsp_units[u].n * sizeof(uint64_t));
+    ReleaseSRWLockExclusive(&lsp_lock);
     fprintf(stderr, "guest profile: counters cleared\n");
 }
 
@@ -101,13 +116,13 @@ static DWORD WINAPI lsp_thread(void *arg) {
     for (unsigned tick = 1;; tick++) {
         Sleep(500);
         if (lsp_take(".reset")) lsp_reset();
-        if (lsp_take(".dump") || tick % 20 == 0) lsp_write(lsp_path);
+        if (lsp_take(".dump") || tick % 20 == 0) lsp_write(lsp_path, 0);
     }
     return 0;
 }
 
 static void lsp_at_exit(void) {
-    if (lsp_path && lsp_units_now() > 0) lsp_write(lsp_path);
+    if (lsp_path && lsp_units_now() > 0) lsp_write(lsp_path, 1);
 }
 
 __attribute__((constructor)) static void lsp_start(void) {

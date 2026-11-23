@@ -21,7 +21,7 @@ fn main() -> ExitCode {
                 [flag, u] if flag == "--user" => Some(PathBuf::from(u)),
                 _ => return usage(),
             };
-            let cx = Context::from_env(Path::new(&args[1]), user.as_deref());
+            let cx = Context::new(Path::new(&args[1]), user.as_deref(), |k| std::env::var(k).ok());
             let mut log = Vec::new();
             let (list, mods) = mod_order(&cx, &mut |l| log.push(l));
             let mods: Vec<(String, bool)> = mods.into_iter().map(|(n, _, on)| (n, on)).collect();

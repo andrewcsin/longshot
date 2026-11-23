@@ -4,7 +4,7 @@ min_version = "2026.11.3"
 # and the PC's job queue; test and lint before you push.
 
 [tasks.setup]
-description = "Once per clone, safe to repeat: ../Tooling, git hooks, Python requirements, (Linux) the checks' tools; says what is missing"
+description = "Once per clone, safe to repeat: ../Tooling, git hooks, (Linux) the checks' tools and Python packages, Rust; says what is missing"
 shell = "bash -c"
 depends = ["test-deps"]
 run = "python3 -I scripts/setup.py"
@@ -48,7 +48,7 @@ if [ ! -x "$tool_dir/bin/glslangValidator" ]; then
 fi
 echo "test-deps: glslang in $tool_dir/bin (on PATH, the shader checks use it)"
 python3 -m pip install --disable-pip-version-check --no-deps \
-  zstandard==0.25.0 pillow==13.0.0 numpy==2.5.4 lz4==4.4.5 unicorn==2.1.4
+  zstandard==0.25.0 pillow==13.0.0 numpy==2.5.4 unicorn==2.1.4
 """
 
 [tasks.build]

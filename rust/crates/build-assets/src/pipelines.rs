@@ -40,7 +40,7 @@ pub const SIZE2: usize = 552;
 pub const KIND_AT: usize = SIZE2 - 8;
 /// The kind of a compute program's record.
 pub const COMPUTE: u32 = 1;
-/// The compute programs a shipped list may name (`nx2/pipeline_states.py` has the measurements behind it).
+/// The compute programs a shipped list may name (`scripts/pipeline_states.py` has the measurements behind it).
 pub const COMPUTE_MOST: usize = 3584;
 /// The compute programs one list someone sent may name: twice the game's.
 pub const SENT_COMPUTE_MOST: usize = 8192;

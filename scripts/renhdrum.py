@@ -267,18 +267,26 @@ def unpack_component(archive, name, prefix):
 
 def toolchain(cache, target):
     """The pinned Rust for target (a RUST_STD key), unpacked once under cache (a folder named by the parts' hashes): its
-    bin/ folder"""
+    bin/ folder. Its .complete note names every part's SHA-256 and is written last, so a folder another pin or a stopped
+    unpack left is made again. An unpacked folder is trusted as this machine made it: CI keeps only the downloads, which
+    fetch() checks by their SHA-256 each time, never an unpacked Rust (a restored one would run unchecked)"""
     parts = RUST[host()] + [RUST_STD[target]] + ([RUST_STD[host()]] if host() != target else [])
     key = hashlib.sha256("".join(h for _, h in parts).encode()).hexdigest()[:16]
     prefix = os.path.join(cache, "rust-%s-%s" % (RUST_VERSION, key))
     done = os.path.join(prefix, ".complete")
-    if not os.path.isfile(done):
+    note = "".join("%s %s\n" % (n, h) for n, h in parts)
+    try:
+        with open(done, encoding="utf-8") as f:
+            complete = f.read() == note
+    except OSError:
+        complete = False
+    if not complete:
         shutil.rmtree(prefix, ignore_errors=True)
         os.makedirs(prefix)
         for name, want in parts:
             unpack_component(fetch(name, want, cache), name, prefix)
-        with open(done, "w") as f:
-            f.write("\n".join(n for n, _ in parts) + "\n")
+        with open(done, "w", encoding="utf-8") as f:
+            f.write(note)
     return os.path.join(prefix, "bin")
 
 

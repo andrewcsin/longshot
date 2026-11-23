@@ -10,6 +10,7 @@
 //! longshot-build compile --work <dir> [--upscaler ..] [--only renderer|game | --dry-run | --third-party-objects <dir>]
 //! longshot-build share <folder> [--out <dir>]                       (the pipeline list's zip for issue 14)
 //! longshot-build sources                                            (the sources it carries, unpacked: their folder)
+//! longshot-build perf-report <folder> [--send | --tick on|off [--keep-sent on|off]]  (the performance statistics)
 //! longshot-build stamps [--root <tools>]                            (what a launcher keys shader caches by)
 //! ```
 //!
@@ -44,6 +45,7 @@ const USAGE: &str =
                               [--only renderer|game | --dry-run | --third-party-objects <dir>]
        longshot-build share <folder> [--out <dir>] [--json]
        longshot-build sources [--json]
+       longshot-build perf-report <game folder> [--send | --tick on|off [--keep-sent on|off]] [--json]
        longshot-build stamps [--root <tools>] [--json]
        longshot-build --version";
 
@@ -74,6 +76,12 @@ struct Args {
     /// `compile --third-party-objects <dir>`: the release's third-party set, written there.
     third_party_objects: Option<PathBuf>,
     guest_profile: Option<GuestProfile>,
+    /// `perf-report --send`: the waiting summaries sent.
+    send: bool,
+    /// `perf-report --tick on|off`.
+    tick: Option<bool>,
+    /// `perf-report --tick on --keep-sent on|off`.
+    keep_sent: Option<bool>,
 }
 
 /// A command line it does not take: said on stderr with the usage, exit status 2.
@@ -115,9 +123,18 @@ fn parse(args: &[String]) -> std::result::Result<Args, Usage> {
             }
             "--third-party-objects" if a.command == "compile" => a.third_party_objects = Some(value()?.into()),
             "--guest-profile" if a.command == "build" => a.guest_profile = Some(GuestProfile::parse(&value()?)),
+            "--send" if a.command == "perf-report" => a.send = true,
+            "--tick" | "--keep-sent" if a.command == "perf-report" => {
+                let on = match value()?.as_str() {
+                    "on" => true,
+                    "off" => false,
+                    other => return Err(Usage(format!("{arg}: {other:?} is not on or off"))),
+                };
+                if arg == "--tick" { a.tick = Some(on) } else { a.keep_sent = Some(on) }
+            }
             other
                 if !other.starts_with("--")
-                    && matches!(a.command.as_str(), "update" | "share")
+                    && matches!(a.command.as_str(), "update" | "share" | "perf-report")
                     && a.folder.is_none() =>
             {
                 a.folder = Some(other.into())
@@ -130,12 +147,19 @@ fn parse(args: &[String]) -> std::result::Result<Args, Usage> {
     let missing = match a.command.as_str() {
         "build" => need(&a.game, "--game").or_else(|| need(&a.out, "--out")),
         "update" | "share" => need(&a.folder, "a game folder"),
+        "perf-report" if a.send && a.tick.is_some() => Some(Usage("perf-report: --send or --tick, not both".into())),
+        "perf-report" if a.keep_sent.is_some() && a.tick.is_none() => {
+            Some(Usage("perf-report: --keep-sent goes with --tick".into()))
+        }
+        "perf-report" => need(&a.folder, "a game folder"),
         "check" => need(&a.game, "--game"),
         "image" => need(&a.game, "--game").or_else(|| need(&a.work, "--work")),
         "index" => need(&a.game, "--game").or_else(|| need(&a.out, "--out")),
         "lift" | "compile" => need(&a.work, "--work"),
         "sources" => None,
         "stamps" => None,
+        #[cfg(debug_assertions)]
+        "panic-test" => None,
         "" => Some(Usage("a command is needed".into())),
         other => Some(Usage(format!("unknown command {other:?}"))),
     };
@@ -227,6 +251,7 @@ fn build_cmd(a: &Args) -> ExitCode {
         }
     };
     let log = p.work.log();
+    on_panic(format(a), Some(&log));
     let mut files: Vec<&Path> = vec![&log];
     if let Some(l) = &o.log {
         files.push(l);
@@ -320,15 +345,79 @@ fn run(a: &Args, r: &Reporter) -> Result<bool> {
             });
             return Ok(true);
         }
+        "perf-report" => {
+            use build_driver::perf;
+            let folder = a.folder.as_deref().unwrap_or(Path::new("."));
+            let get = |k: &str| std::env::var(k).ok();
+            if let Some(on) = a.tick {
+                perf::set_tick(folder, on, a.keep_sent.unwrap_or(true)).map_err(|e| Error::io(folder, e))?;
+            }
+            let s = if a.send { perf::send(folder, &get) } else { perf::status(folder, &get) };
+            r.send(Event::PerfReport {
+                tick: s.tick,
+                keep_sent: s.keep_sent,
+                waiting: s.waiting,
+                kept: s.kept,
+                sent: s.sent,
+                refused: s.refused,
+                version: s.version,
+                release: s.release,
+                relay: s.relay,
+                busy_until: s.busy_until,
+            });
+            return Ok(true);
+        }
         "stamps" => {
             let (compiler, translator) = build_driver::tools::stamps(&layout::tree_root(a.root.as_deref(), env)?)?;
             r.send(Event::Stamps { stamps: build_core::report::Stamps { compiler, translator } });
             return Ok(true);
         }
+        #[cfg(debug_assertions)]
+        "panic-test" => {
+            // (a test's: a panic on a worker, as a bug in a stage would be)
+            let _ = std::thread::spawn(|| panic!("a test's panic")).join();
+            unreachable!("the hook ends the process")
+        }
         _ => unreachable!("parse() takes only these"),
     }
     r.log(format!("{} took {:.1} s", a.command, t.elapsed().as_secs_f64()));
     Ok(true)
+}
+
+/// How a panic is said: the output's format and the run log's place, once a build knows them.
+static SAID: std::sync::Mutex<Option<(Format, Option<PathBuf>)>> = std::sync::Mutex::new(None);
+
+/// A bug's panic, anywhere in the program, said as an `error` event (`internal_error`, with where the log is) on
+/// stdout and in the log, and the process ended with status 1: a launcher reading the events sees the build stop
+/// with a reason, not a stream that ends.
+fn on_panic(format: Format, log: Option<&Path>) {
+    *SAID.lock().unwrap_or_else(|p| p.into_inner()) = Some((format, log.map(Path::to_path_buf)));
+    static HOOK: std::sync::Once = std::sync::Once::new();
+    HOOK.call_once(|| {
+        std::panic::set_hook(Box::new(|info| {
+            let (format, log) = SAID.lock().unwrap_or_else(|p| p.into_inner()).clone().unwrap_or((Format::Text, None));
+            let what = info
+                .payload()
+                .downcast_ref::<&str>()
+                .map(|s| s.to_string())
+                .or_else(|| info.payload().downcast_ref::<String>().cloned())
+                .unwrap_or_default();
+            let place = info.location().map(|l| format!(" at {}:{}", l.file(), l.line())).unwrap_or_default();
+            let text = format!(
+                "The builder stopped on an internal error ({what}{place}). Please send the build log{} to the \
+                 Longshot issues page.",
+                log.as_ref().map(|l| format!(" ({})", l.display())).unwrap_or_default()
+            );
+            let event = Event::Error { code: "internal_error", text };
+            Reporter::stdout(format).send(event.clone());
+            if let Some(l) = &log
+                && let Ok(f) = std::fs::OpenOptions::new().append(true).create(true).open(l)
+            {
+                Reporter::to(format, Box::new(f)).send(event);
+            }
+            std::process::exit(1);
+        }));
+    });
 }
 
 /// The sources this program carries (build.rs: `LONGSHOT_SOURCES`).
@@ -353,6 +442,7 @@ fn main() -> ExitCode {
     if matches!(a.command.as_str(), "build" | "update") {
         return build_cmd(&a);
     }
+    on_panic(format(&a), None);
     let r = Reporter::stdout(format(&a));
     match run(&a, &r) {
         Ok(true) => ExitCode::SUCCESS,

@@ -7,7 +7,7 @@ Longshot is built on your PC, from your own copy of the game, by the Longshot La
 
 Your copy of the game must be the supported version, and your PC needs a Vulkan 1.3 graphics card with 4 GB of video
 memory (12 GB and mesh shaders recommended), 16 GB of system memory (32 GB recommended) and about 5 GB free for the
-build. See the [system requirements](requirements.md).
+build ([system requirements](requirements.md)).
 
 ## 2. Download the launcher
 

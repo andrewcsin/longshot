@@ -38,7 +38,14 @@ struct Lease {
 struct Running {
     next: u64,
     leases: HashMap<u64, Lease>,
+    /// The first choice that did not fit, by its need, and since when it waits.
+    head: Option<(u64, std::time::Instant)>,
 }
+
+/// How long the first choice of [`Gate::enter_first`] waits while smaller jobs go by it: past that, none does, so the
+/// jobs running end and its room comes (else the longest job of a compile could wait to the end, the small ones
+/// always taking the room as it came free).
+pub const PATIENCE: Duration = Duration::from_secs(10);
 
 /// The gate, shared by the workers of a step.
 pub struct Gate {
@@ -49,6 +56,7 @@ pub struct Gate {
     floor: usize,
     free: fn() -> Option<u64>,
     held: fn(u32) -> Option<u64>,
+    patience: Duration,
 }
 
 /// A job let through the gate: it leaves when this is dropped.
@@ -102,14 +110,21 @@ impl Gate {
         held: fn(u32) -> Option<u64>,
     ) -> Gate {
         Gate {
-            running: Mutex::new(Running { next: 0, leases: HashMap::new() }),
+            running: Mutex::new(Running { next: 0, leases: HashMap::new(), head: None }),
             changed: Condvar::new(),
             reserve,
             limit,
             floor: floor.max(1),
             free,
             held,
+            patience: PATIENCE,
         }
+    }
+
+    /// This gate with another patience for its first choice ([`PATIENCE`]).
+    pub fn with_patience(mut self, patience: Duration) -> Gate {
+        self.patience = patience;
+        self
     }
 
     /// The MB a new job may take now; `None`: no bound (the memory free cannot be told).
@@ -147,17 +162,32 @@ impl Gate {
 
     /// Without waiting: the first of `needs` (MB each, in the caller's order of preference) that fits now, let in, with
     /// its index; `None` when none does. The memory free is read once for all of them, so a scheduler can look past a
-    /// job too big for now to the next one that fits (the compile: the longest first, the CPUs kept busy meanwhile).
+    /// job too big for now to the next one that fits (the compile: the longest first, the CPUs kept busy meanwhile);
+    /// but only for [`PATIENCE`]: once the first choice has waited that long, nothing else goes by it.
     pub fn enter_first(&self, needs: &[u64]) -> Option<(usize, Ticket<'_>)> {
         let mut r = self.running.lock().unwrap_or_else(|p| p.into_inner());
-        let first = if r.leases.len() < self.floor {
-            (!needs.is_empty()).then_some(0)
-        } else {
-            match self.room(&r) {
-                None => (!needs.is_empty()).then_some(0),
-                Some(room) => needs.iter().position(|&n| n <= room),
+        let head = *needs.first()?;
+        let room = if r.leases.len() < self.floor { None } else { self.room(&r) };
+        let first = match room {
+            Some(room) if head > room => {
+                let since = match r.head {
+                    Some((n, t)) if n == head => t,
+                    _ => {
+                        let now = std::time::Instant::now();
+                        r.head = Some((head, now));
+                        now
+                    }
+                };
+                if since.elapsed() >= self.patience {
+                    return None;
+                }
+                needs.iter().position(|&n| n <= room)?
             }
-        }?;
+            _ => 0,
+        };
+        if first == 0 {
+            r.head = None;
+        }
         Some((first, self.admit(&mut r, needs[first])))
     }
 
@@ -227,6 +257,21 @@ mod tests {
         assert_eq!(limit_from(Some("0")), None);
         assert_eq!(limit_from(Some("x")), None);
         assert_eq!(limit_from(None), None);
+    }
+
+    #[test]
+    fn a_first_choice_that_waited_its_patience_is_gone_by_no_more() {
+        let gate = Gate::with_probes(0, Some(1000), 1, || None, |_| None).with_patience(Duration::from_millis(50));
+        let (_, a) = gate.enter_first(&[600]).unwrap();
+        // (800 does not fit beside 600: 100s go by it, until it has waited its patience)
+        let (i, b) = gate.enter_first(&[800, 100]).unwrap();
+        assert_eq!(i, 1);
+        drop(b);
+        std::thread::sleep(Duration::from_millis(60));
+        assert!(gate.enter_first(&[800, 100]).is_none(), "past its patience, the 100 waits too");
+        drop(a);
+        let (i, _c) = gate.enter_first(&[800, 100]).unwrap();
+        assert_eq!(i, 0, "the room came: the first choice goes in");
     }
 
     #[test]

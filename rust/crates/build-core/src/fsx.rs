@@ -19,11 +19,55 @@ fn parent_made(path: &Path) -> Result<()> {
     }
 }
 
-/// The temporary name `path` is written to before it takes its place: beside it, so the rename stays on one drive.
-fn temporary(path: &Path) -> PathBuf {
+/// The temporary name `path` is written to before it takes its place: beside it, so the rename stays on one drive;
+/// this process's and this call's own, so two writers (two builds, two threads) never share one.
+pub fn temporary(path: &Path) -> PathBuf {
+    static NEXT: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
+    let n = NEXT.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
     let mut name = path.file_name().map(|n| n.to_os_string()).unwrap_or_default();
-    name.push(format!(".{}.tmp", std::process::id()));
+    name.push(format!(".{}-{n}.tmp", std::process::id()));
     path.with_file_name(name)
+}
+
+/// Whether `a` and `b` are one file (the same file id: a hard link of it, or the same path by another spelling).
+pub fn same_file(a: &Path, b: &Path) -> bool {
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::MetadataExt;
+        match (fs::metadata(a), fs::metadata(b)) {
+            (Ok(x), Ok(y)) => x.dev() == y.dev() && x.ino() == y.ino(),
+            _ => false,
+        }
+    }
+    #[cfg(not(unix))]
+    {
+        // (std tells no file id on Windows: the same path, however spelled)
+        matches!((fs::canonicalize(a), fs::canonicalize(b)), (Ok(x), Ok(y)) if x == y)
+    }
+}
+
+/// `from` renamed to `to` (over it, if it is there). On Windows an antivirus or the search indexer opening a file
+/// just written refuses its rename for a moment (access denied, a sharing violation): tried again for about two
+/// seconds, backing off, before the error is said.
+pub fn rename(from: &Path, to: &Path) -> std::io::Result<()> {
+    let mut wait = std::time::Duration::from_millis(10);
+    let mut tries = 0;
+    loop {
+        match fs::rename(from, to) {
+            Err(e) if cfg!(windows) && tries < 8 && transient(&e) => {
+                std::thread::sleep(wait);
+                wait *= 2;
+                tries += 1;
+            }
+            done => return done,
+        }
+    }
+}
+
+/// An error a Windows rename gives while another program has the file open for a moment: ERROR_ACCESS_DENIED (5),
+/// ERROR_SHARING_VIOLATION (32), ERROR_LOCK_VIOLATION (33).
+fn transient(e: &std::io::Error) -> bool {
+    matches!(e.raw_os_error(), Some(5 | 32 | 33))
 }
 
 /// `bytes` written to `path` whole: to a temporary file beside it, flushed to the disk, then renamed over it.
@@ -39,7 +83,22 @@ pub fn write_atomic(path: &Path, bytes: &[u8]) -> Result<()> {
         let _ = fs::remove_file(&tmp);
         return Err(crate::Error::io(path, e));
     }
-    fs::rename(&tmp, path).map_err(|e| {
+    rename(&tmp, path).map_err(|e| {
+        let _ = fs::remove_file(&tmp);
+        crate::Error::io(path, e)
+    })
+}
+
+/// `bytes` written to `path` whole, as [`write_atomic`] but not flushed to the disk first: for many small files a
+/// cache can lose (the object store's manifests), where a flush each would cost seconds.
+pub fn write_replace(path: &Path, bytes: &[u8]) -> Result<()> {
+    parent_made(path)?;
+    let tmp = temporary(path);
+    if let Err(e) = fs::write(&tmp, bytes) {
+        let _ = fs::remove_file(&tmp);
+        return Err(crate::Error::io(path, e));
+    }
+    rename(&tmp, path).map_err(|e| {
         let _ = fs::remove_file(&tmp);
         crate::Error::io(path, e)
     })
@@ -79,14 +138,30 @@ pub enum Placed {
 }
 
 /// `from` hard-linked at `to`, or copied where a link is refused (another drive, a file system without links, a
-/// sandbox): the romfs in a game folder is linked to the unpacked one, not copied (26 GB).
+/// sandbox): the romfs in a game folder is linked to the unpacked one, not copied (26 GB). Made beside `to` and
+/// renamed over it, so `to` is never removed first: when it is `from` itself (or a link of it) nothing is done, and
+/// the source's data is never lost however the two paths are spelled.
 pub fn link_or_copy(from: &Path, to: &Path) -> Result<Placed> {
     parent_made(to)?;
-    remove_file(to)?;
-    match fs::hard_link(from, to) {
-        Ok(()) => Ok(Placed::Linked),
-        Err(_) => fs::copy(from, to).at(to).map(|_| Placed::Copied),
+    if same_file(from, to) {
+        return Ok(Placed::Linked);
     }
+    let tmp = temporary(to);
+    let how = match fs::hard_link(from, &tmp) {
+        Ok(()) => Placed::Linked,
+        Err(_) => {
+            if let Err(e) = fs::copy(from, &tmp) {
+                let _ = fs::remove_file(&tmp);
+                return Err(crate::Error::io(to, e));
+            }
+            Placed::Copied
+        }
+    };
+    rename(&tmp, to).map_err(|e| {
+        let _ = fs::remove_file(&tmp);
+        crate::Error::io(to, e)
+    })?;
+    Ok(how)
 }
 
 /// Every file under `dir`, relative to it, sorted (a stable order: what the caches and the lists are made from).
@@ -151,6 +226,35 @@ mod tests {
         assert!(!write_if_changed(&p, b"one").unwrap());
         assert!(write_if_changed(&p, b"two").unwrap());
         assert_eq!(files_under(&d).unwrap(), [PathBuf::from("a/b.txt")]);
+        fs::remove_dir_all(&d).unwrap();
+    }
+
+    #[test]
+    fn two_writers_never_share_a_temporary() {
+        let p = Path::new("/x/runtime.dll");
+        assert_ne!(temporary(p), temporary(p));
+        assert_eq!(temporary(p).parent(), p.parent(), "beside its place: one drive");
+    }
+
+    #[test]
+    fn a_link_over_its_own_source_keeps_the_data() {
+        let d = scratch("self");
+        let a = d.join("a");
+        write_atomic(&a, b"data").unwrap();
+        assert_eq!(link_or_copy(&a, &a).unwrap(), Placed::Linked);
+        assert_eq!(fs::read(&a).unwrap(), b"data", "linking a file over itself lost it");
+        let spelled = d.join("x/../a");
+        fs::create_dir_all(d.join("x")).unwrap();
+        link_or_copy(&a, &spelled).unwrap();
+        assert_eq!(fs::read(&a).unwrap(), b"data");
+        let b = d.join("b");
+        link_or_copy(&a, &b).unwrap();
+        link_or_copy(&a, &b).unwrap(); // (already a link of it)
+        assert_eq!(fs::read(&b).unwrap(), b"data");
+        write_atomic(&d.join("c"), b"other").unwrap();
+        link_or_copy(&d.join("c"), &b).unwrap(); // (replaced whole)
+        assert_eq!((fs::read(&b).unwrap(), fs::read(&a).unwrap()), (b"other".to_vec(), b"data".to_vec()));
+        assert_eq!(files_under(&d).unwrap().len(), 3, "no temporary left");
         fs::remove_dir_all(&d).unwrap();
     }
 

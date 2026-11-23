@@ -116,13 +116,7 @@ pub struct Nup {
     strings: Vec<u8>,
 }
 
-fn le64(b: &[u8], at: usize) -> u64 {
-    u64::from_le_bytes(b[at..at + 8].try_into().unwrap_or_default())
-}
-
-fn le32(b: &[u8], at: usize) -> u32 {
-    u32::from_le_bytes(b[at..at + 4].try_into().unwrap_or_default())
-}
+use crate::le::{le32, le64};
 
 /// `buf.len()` bytes of `file` from `offset` (fewer at its end), without moving a cursor: any thread may read.
 pub(crate) fn read_at(file: &File, buf: &mut [u8], offset: u64) -> std::io::Result<usize> {
@@ -142,7 +136,7 @@ pub(crate) fn read_at(file: &File, buf: &mut [u8], offset: u64) -> std::io::Resu
     Ok(done)
 }
 
-/// `buf.len()` bytes of the package from `at`, or the player told why not.
+/// `buf.len()` bytes of the package from `at`, or the player told why not (the nup example's frames).
 pub fn read_exact(nup: &Nup, buf: &mut [u8], at: u64) -> Result<()> {
     nup.read_exact_at(buf, at)
 }
@@ -394,6 +388,14 @@ impl Nup {
         if self.files.iter().any(|r| self.name_of(r.name.0, r.name.1).is_none()) {
             return Err("a file's name is outside the string table".into());
         }
+        // (each file's data inside the package: as it is (codec 0, its size), or its frame (codec 1, its stored
+        // size); an extent that wraps or ends past the file would read nothing, or past the end, as if whole)
+        for r in &self.files {
+            let extent = if r.codec == 1 { r.stored } else { r.size };
+            if r.size > 0 && r.offset.checked_add(extent).is_none_or(|end| end > self.len) {
+                return Err(format!("the data of {} is outside the package", self.name(r)));
+            }
+        }
         if self.kids.iter().any(|&k| k as usize >= nd + nf) {
             return Err("a child is outside the directory and file tables".into());
         }
@@ -421,7 +423,7 @@ impl Nup {
                 active[d] = true;
                 pending.push((d as u32, true));
                 let [_, _, first, count] = self.dirs[d];
-                for &k in &self.kids[first as usize..(first + count) as usize] {
+                for &k in &self.kids[first as usize..first as usize + count as usize] {
                     if (k as usize) < nd {
                         pending.push((k, false));
                     } else {
@@ -542,7 +544,14 @@ impl Nup {
 
     /// The zstd frame at the record's offset, from at most `left` bytes, into `sink`. `exact`: the frame must take all
     /// of them and hold the whole file.
-    fn decode(&self, r: &Record, left: u64, sink: &mut dyn Write, exact: bool) -> std::result::Result<u64, CopyError> {
+    /// The frame of `r` (in its first `left` bytes) decoded into `sink`: the bytes it made, and the frame's length.
+    fn decode(
+        &self,
+        r: &Record,
+        left: u64,
+        sink: &mut dyn Write,
+        exact: bool,
+    ) -> std::result::Result<(u64, u64), CopyError> {
         let damaged = |what: String| CopyError::Package(Error::format(self.path.display().to_string(), what));
         let mut src = self.region(r.offset, left);
         let mut dec = ruzstd::decoding::FrameDecoder::new();
@@ -572,7 +581,7 @@ impl Nup {
         if got != r.size {
             return Err(damaged(format!("a compressed file came out as {got} bytes, {} expected", r.size)));
         }
-        Ok(got)
+        Ok((got, left - src.left()))
     }
 
     /// The file as itself into `sink`. `packed`: how it is stored, when known (else [`Nup::is_packed`] decides).
@@ -590,12 +599,12 @@ impl Nup {
         };
         if packed {
             // (marked extents must not read into the next member; an unmarked frame is read until it ends)
-            let left = if r.codec == 1 { r.stored } else { r.size + (1 << 16) };
+            let left = if r.codec == 1 { r.stored } else { r.size.saturating_add(1 << 16) };
             return self.decode(r, left, sink, exact).map(|_| ());
         }
-        let mut buf = vec![0u8; (8 << 20).min(r.size as usize)];
+        let mut buf = vec![0u8; (8 << 20).min(r.size) as usize];
         let mut at = r.offset;
-        let end = r.offset + r.size;
+        let end = r.offset.saturating_add(r.size); // (inside the package: Nup::open checked every extent)
         while at < end {
             let n = buf.len().min((end - at) as usize);
             self.read_exact_at(&mut buf[..n], at)?;
@@ -608,7 +617,8 @@ impl Nup {
     /// A whole file's bytes.
     pub fn read(&self, index: usize) -> Result<Vec<u8>> {
         let r = &self.files[index];
-        let mut out = Vec::with_capacity(r.size as usize);
+        // (a record's size reserved only up to 64 MB: the bytes decoded say how much more it needs)
+        let mut out = Vec::with_capacity(r.size.min(64 << 20) as usize);
         match self.copy(r, self.name(r), &mut out, None) {
             Ok(()) => Ok(out),
             Err(CopyError::Package(e)) => Err(e),
@@ -627,20 +637,10 @@ impl Nup {
         if r.codec == 1 {
             return Ok(r.stored);
         }
-        let left = r.size + (1 << 16);
-        let mut src = self.region(r.offset, left);
-        let mut dec = ruzstd::decoding::FrameDecoder::new();
-        let damaged =
-            |e: String| Error::format(self.path.display().to_string(), format!("a compressed file's frame: {e}"));
-        dec.reset(&mut src).map_err(|e| damaged(e.to_string()))?;
-        loop {
-            let finished = dec
-                .decode_blocks(&mut src, ruzstd::decoding::BlockDecodingStrategy::UptoBytes(8 << 20))
-                .map_err(|e| damaged(e.to_string()))?;
-            dec.collect_to_writer(std::io::sink()).map_err(|e| damaged(e.to_string()))?;
-            if finished {
-                return Ok(left - src.left());
-            }
+        match self.decode(r, r.size.saturating_add(1 << 16), &mut std::io::sink(), false) {
+            Ok((_, used)) => Ok(used),
+            Err(CopyError::Package(e)) => Err(e),
+            Err(CopyError::Sink(e)) => Err(Error::io(&self.path, e)),
         }
     }
 
@@ -666,11 +666,11 @@ impl Nup {
     pub fn head(&self, index: usize, n: usize) -> Result<Vec<u8>> {
         let r = &self.files[index];
         if r.codec == 0 && !self.is_packed(r, self.name(r))? {
-            let mut b = vec![0u8; n.min(r.size as usize)];
+            let mut b = vec![0u8; (n as u64).min(r.size) as usize];
             self.read_exact_at(&mut b, r.offset)?;
             return Ok(b);
         }
-        let stored = if r.codec == 1 { r.stored } else { r.size + (1 << 16) };
+        let stored = if r.codec == 1 { r.stored } else { r.size.saturating_add(1 << 16) };
         self.frame_head(r.offset, stored, n)
     }
 }
@@ -886,17 +886,7 @@ pub fn package_parts(rel: &str) -> Result<Vec<&str>> {
     Ok(parts)
 }
 
-fn is_link(meta: &std::fs::Metadata) -> bool {
-    #[cfg(windows)]
-    {
-        use std::os::windows::fs::MetadataExt;
-        const FILE_ATTRIBUTE_REPARSE_POINT: u32 = 0x400;
-        if meta.file_attributes() & FILE_ATTRIBUTE_REPARSE_POINT != 0 {
-            return true;
-        }
-    }
-    meta.file_type().is_symlink()
-}
+use crate::checks::is_link;
 
 fn refuse_link(path: &Path) -> Result<Option<std::fs::Metadata>> {
     match std::fs::symlink_metadata(path) {
@@ -1186,6 +1176,35 @@ pub(crate) mod tests {
         // the update's rtld is no module: taken from the base
         assert_eq!(heal(&nup, &t, &out).unwrap(), [("rtld".to_string(), 0)]);
         assert_eq!(std::fs::read(out.join("exefs/rtld")).unwrap(), b"NSO0rtld");
+        std::fs::remove_dir_all(&d).unwrap();
+    }
+
+    #[test]
+    fn a_record_s_extent_outside_the_package_is_refused_at_open() {
+        let d = scratch("nup-extent");
+        let p = d.join("game.nup");
+        let good = sample().build();
+        let (nt, nd, nf) = (le32(&good, 0x84) as usize, le64(&good, 0x88) as usize, le64(&good, 0x90) as usize);
+        let mut tried = 0;
+        for i in 0..nf {
+            let at = 0xb0 + 0x40 * nt + 24 * nd + 80 * i;
+            let (size, codec) = (le64(&good, at + 8), good[at + 64]);
+            if size == 0 {
+                continue; // (no data: no extent)
+            }
+            let mut cases = vec![(16, u64::MAX - 4), (16, good.len() as u64)];
+            if codec == 0 {
+                cases.push((8, u64::MAX)); // (a stored file's size is its extent)
+            }
+            for (field, v) in cases {
+                let mut bytes = good.clone();
+                bytes[at + field..at + field + 8].copy_from_slice(&v.to_le_bytes());
+                std::fs::write(&p, &bytes).unwrap();
+                assert!(Nup::open(&p).is_err(), "record {i}: field {field} = {v:#x} opened");
+                tried += 1;
+            }
+        }
+        assert!(tried > 6);
         std::fs::remove_dir_all(&d).unwrap();
     }
 

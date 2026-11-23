@@ -34,11 +34,10 @@ class WindowsOnLinuxTests(unittest.TestCase):
         package = module("longshot_build_under_test", ROOT / "scripts" / "longshot_build.py")
         tools = module("tools_under_test", ROOT / "scripts" / "tools.py")
         windows = tools.named(tools.load(), "llvm-mingw")
-        version, prefix, sha256, size, url = package.LINUX_LLVM_MINGW
-        self.assertEqual(version, windows.version)
+        version, prefix, sha256, url = package.linux_llvm_mingw()
+        self.assertTrue(windows.version.startswith(version + "-"), (windows.version, version))
         self.assertEqual(prefix, "llvm-mingw-%s-ucrt-ubuntu-22.04-x86_64" % version)
         self.assertRegex(sha256, r"^[0-9a-f]{64}$")
-        self.assertGreater(size, 0)
         self.assertEqual(url, "https://github.com/mstorsjo/llvm-mingw/releases/download/%s/%s.tar.xz" % (version, prefix))
 
     def test_the_windows_job(self):

@@ -9,7 +9,10 @@
 //!
 //! A developer's `LONGSHOT_NGX_SDK` is used as it is, and nothing of NVIDIA's is downloaded. FSR 4 on Linux needs no
 //! download: the player's own Vulkan FSR 4 library is loaded (gpu/vk/vk_fsr4.cpp); Intel publishes no XeSS library for
-//! Linux. A vendor DLL in the game folder that is not the pinned one (the player's own, newer) is left alone.
+//! Linux. A vendor file in the game folder that the builder did not put there (the installed note says which it did,
+//! crate::folder) is the player's own, maybe newer: it is left alone with the rest of that vendor's files. One the
+//! builder put there under an earlier pin is replaced by this pin's, and goes when a build no longer asks for its
+//! upscaler.
 
 use crate::options::Upscaler;
 use build_core::report::Reporter;
@@ -65,6 +68,15 @@ impl Vendor {
         }
         out.dedup();
         Ok(out)
+    }
+
+    /// The pinned commit its files come from: a license accepted for one pin is asked again for the next.
+    pub fn pin(self) -> &'static str {
+        match self {
+            Vendor::Nvidia => DLSS_REPO.1,
+            Vendor::Amd => FSR_REPO.1,
+            Vendor::Intel => XESS_REPO.1,
+        }
     }
 
     /// The license's page at the pinned commit.
@@ -331,23 +343,29 @@ pub struct Fetched {
     pub kept: Vec<String>,
 }
 
+/// A file's SHA-256, streamed (the DLSS runtime is 60 MB), as hex.
 fn sha256_of(path: &Path) -> Option<String> {
-    let data = std::fs::read(path).ok()?;
-    Some(Sha256::digest(&data).iter().map(|b| format!("{b:02x}")).collect())
+    let mut f = std::fs::File::open(path).ok()?;
+    let mut h = Sha256::new();
+    std::io::copy(&mut f, &mut h).ok()?;
+    Some(build_core::key::to_hex(&h.finalize()))
 }
+
+/// curl's options: a few retries, and a download that stalls (under 1 KB/s for a minute) given up, not waited on
+/// for ever.
+const CURL: [&str; 9] =
+    ["-fsSL", "--retry", "3", "--connect-timeout", "60", "--speed-limit", "1024", "--speed-time", "60"];
 
 /// One download of `url` into `to`: curl (every Windows 10 and 11 has it, as most Linux systems), else wget.
 fn download(url: &str, to: &Path) -> std::result::Result<(), String> {
-    let curl = Command::new(if cfg!(windows) { "curl.exe" } else { "curl" })
-        .args(["-fsSL", "--retry", "3", "--connect-timeout", "60", "-o"])
-        .arg(to)
-        .arg(url)
-        .status();
+    let curl =
+        Command::new(if cfg!(windows) { "curl.exe" } else { "curl" }).args(CURL).arg("-o").arg(to).arg(url).status();
     match curl {
         Ok(s) if s.success() => return Ok(()),
         Ok(s) => return Err(format!("curl failed ({s})")),
         Err(_) => {}
     }
+    // (--timeout bounds each read too: a stalled download ends)
     match Command::new("wget").args(["-q", "--tries=3", "--timeout=60", "-O"]).arg(to).arg(url).status() {
         Ok(s) if s.success() => Ok(()),
         Ok(s) => Err(format!("wget failed ({s})")),
@@ -365,7 +383,8 @@ fn cached(dir: &Path, repo: (&str, &str), file: &File, r: &Reporter) -> Result<P
     std::fs::create_dir_all(dir).at(dir)?;
     let url = format!("https://raw.githubusercontent.com/{}/{}/{}", repo.0, repo.1, file.path);
     r.log(format!("downloading {url}"));
-    let part = at.with_extension("part");
+    // (a name of this call's own: two builds downloading the same file never write one file)
+    let part = fsx::temporary(&at);
     let failed = |why: String| {
         let _ = std::fs::remove_file(&part);
         Error::player(
@@ -384,8 +403,43 @@ fn cached(dir: &Path, repo: (&str, &str), file: &File, r: &Reporter) -> Result<P
             return Err(failed(format!("its SHA-256 is {}, not the pinned {}", got.unwrap_or_default(), file.sha256)));
         }
     }
-    std::fs::rename(&part, &at).at(&at)?;
+    fsx::rename(&part, &at).at(&at)?;
     Ok(at)
+}
+
+/// Where a DLSS runtime goes in the game folder.
+fn dlss_dest(f: &File) -> PathBuf {
+    Path::new("ngx").join(f.dest.trim_start_matches("runtime/"))
+}
+
+/// The files of `dsts` in the game folder that are the player's own: there, and not put there by the builder.
+fn players(out: &Path, dsts: impl Iterator<Item = PathBuf>) -> Vec<String> {
+    dsts.filter(|d| d.is_file() && !crate::folder::ours(out, d))
+        .map(|d| d.strip_prefix(out).unwrap_or(&d).to_string_lossy().replace('\\', "/"))
+        .collect()
+}
+
+/// A vendor's files for the game folder taken, unless one of them is the player's (then all are left as they are).
+fn take_or_keep(out: &Path, files: Vec<(PathBuf, PathBuf)>, got: &mut Fetched) {
+    let theirs = players(out, files.iter().map(|f| f.1.clone()));
+    if theirs.is_empty() {
+        got.files.extend(files);
+    } else {
+        got.kept.extend(theirs);
+    }
+}
+
+/// Every place in the game folder the builder puts a vendor's file for `upscaler` (on this platform).
+pub fn game_folder_files(upscaler: Upscaler, windows: bool, out: &Path) -> Vec<PathBuf> {
+    match upscaler {
+        Upscaler::Dlss => {
+            let platform: &[File] = if windows { &DLSS_WINDOWS } else { &DLSS_LINUX };
+            platform[1..].iter().map(|f| out.join(dlss_dest(f))).collect()
+        }
+        Upscaler::Fsr4 if windows => FSR_FILES.iter().map(|f| out.join(f.dest)).collect(),
+        Upscaler::Xess if windows => XESS_FILES.iter().map(|f| out.join(f.dest)).collect(),
+        _ => Vec::new(),
+    }
 }
 
 /// The files the upscalers need, fetched into `cache` (`<cache>/runtimes`): the DLSS SDK put together for the compile
@@ -412,8 +466,6 @@ pub fn fetch(
                     let from = cached(&dir, DLSS_REPO, file, r)?;
                     let to = sdk.join(file.dest);
                     if sha256_of(&to).as_deref() != Some(file.sha256) {
-                        std::fs::create_dir_all(to.parent().unwrap_or(&sdk)).at(&sdk)?;
-                        fsx::remove_file(&to)?;
                         fsx::link_or_copy(&from, &to)?;
                     }
                 }
@@ -422,28 +474,18 @@ pub fn fetch(
             }
         };
         // (DLSS's runtimes in the game folder's ngx/, where gpu/vk/vk_dlss.cpp looks first)
-        for file in &platform[1..] {
-            let from = sdk.join(file.dest);
-            if from.is_file() {
-                got.files.push((from, out.join("ngx").join(file.dest.trim_start_matches("runtime/"))));
-            }
-        }
+        let placed: Vec<(PathBuf, PathBuf)> = platform[1..]
+            .iter()
+            .map(|f| (sdk.join(f.dest), out.join(dlss_dest(f))))
+            .filter(|(f, _)| f.is_file())
+            .collect();
+        take_or_keep(out, placed, &mut got);
     }
     for (asked, repo, files) in [(Upscaler::Fsr4, FSR_REPO, FSR_FILES), (Upscaler::Xess, XESS_REPO, XESS_FILES)] {
         if !windows || !upscalers.contains(&asked) {
             continue;
         }
-        // (a DLL of the vendor's in the game folder that is not the pinned one: the player's own, maybe newer, left
-        // alone with the rest of that vendor's files)
-        let theirs: Vec<String> = files
-            .iter()
-            .filter(|f| f.dest.ends_with(".dll"))
-            .filter(|f| {
-                let p = out.join(f.dest);
-                p.is_file() && sha256_of(&p).as_deref() != Some(f.sha256)
-            })
-            .map(|f| f.dest.to_string())
-            .collect();
+        let theirs = players(out, files.iter().map(|f| out.join(f.dest)));
         if !theirs.is_empty() {
             got.kept.extend(theirs);
             continue;
@@ -486,10 +528,42 @@ mod tests {
     }
 
     #[test]
-    fn a_players_own_dll_is_left_alone() {
-        let d = std::env::temp_dir().join(format!("build-driver-runtimes-{}", std::process::id()));
+    fn the_builder_s_own_dll_of_an_earlier_pin_is_replaced_and_the_player_s_kept() {
+        let d = crate::scratch("runtimes-pin");
+        let (src, out) = (d.join("src"), d.join("out"));
+        std::fs::create_dir_all(&src).unwrap();
+        let r = Reporter::to(build_core::report::Format::Text, Box::new(std::io::sink()));
+        // (each XeSS file installed by the builder under an earlier pin: other bytes than this pin's)
+        let dsts = game_folder_files(Upscaler::Xess, true, &out);
+        let files: Vec<(PathBuf, PathBuf)> = dsts
+            .iter()
+            .map(|dst| {
+                let f = src.join(dst.file_name().unwrap());
+                std::fs::write(&f, b"an earlier pin's").unwrap();
+                (f, dst.clone())
+            })
+            .collect();
+        crate::folder::install(&out, &files).unwrap();
+        // (cached already, so nothing is downloaded: the test sees which files the build would install)
+        let cache = d.join("cache");
+        for file in XESS_FILES {
+            let name = file.path.rsplit('/').next().unwrap();
+            let at = cache.join("runtimes").join(format!("{}-{name}", file.sha256));
+            std::fs::create_dir_all(at.parent().unwrap()).unwrap();
+            std::fs::write(&at, b"x").unwrap();
+        }
+        let theirs = players(&out, dsts.iter().cloned());
+        assert!(theirs.is_empty(), "the builder's own earlier files are not the player's: {theirs:?}");
+        std::fs::write(&dsts[0], b"the player's own").unwrap();
+        assert_eq!(players(&out, dsts.iter().cloned()).len(), 1);
+        let got = fetch(&[Upscaler::Xess], true, None, &cache, &out, &r);
+        assert!(got.is_ok_and(|g| g.files.is_empty() && g.kept.len() == 1));
         let _ = std::fs::remove_dir_all(&d);
-        std::fs::create_dir_all(&d).unwrap();
+    }
+
+    #[test]
+    fn a_players_own_dll_is_left_alone() {
+        let d = crate::scratch("runtimes");
         std::fs::write(d.join("libxess.dll"), b"the player's own").unwrap();
         let r = Reporter::to(build_core::report::Format::Text, Box::new(std::io::sink()));
         let got = fetch(&[Upscaler::Xess], true, None, &d.join("cache"), &d, &r).unwrap();

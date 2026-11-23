@@ -83,7 +83,7 @@ mod tests {
 
     #[test]
     fn whole_lines_without_the_home_folder() {
-        let d = std::env::temp_dir().join(format!("build-driver-log-{}", std::process::id()));
+        let d = crate::scratch("log");
         let f = d.join("build.log");
         let mut t = Tee::new(Box::new(std::io::sink()), &[&f]);
         t.who = Who { home: "/home/player".into(), user: "player".into(), folder: String::new(), windows: false };

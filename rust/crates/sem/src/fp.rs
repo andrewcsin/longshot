@@ -2,7 +2,7 @@
 //! built from IEEE arithmetic rounded to nearest. Every helper takes floats of any shape (a scalar or a vector of H, S
 //! or D) and works lane by lane.
 //!
-//! **The model** (the old lifter's, which the game runs under):
+//! **The model** (the host's, which the game runs under):
 //! - rounding is to nearest, ties to even: FPCR.RMode is not read (the explicit roundings of FRINT* and FCVT*, and
 //!   FCVTXN's round to odd, are the instructions' own);
 //! - FPCR.FZ is read at each instruction: single and double operands that are subnormal count as zeros of their sign,
@@ -14,8 +14,10 @@
 //!   where x86 makes a negative one);
 //! - the cumulative exception flags of FPSR (IOC, DZC, OFC, UFC, IXC, IDC) are not raised; QC, the saturation flag,
 //!   is (the saturating integer operations');
-//! - FPCR.AHP, FZ16 and the half-precision arithmetic (FEAT_FP16's) are not modelled: half-precision values are only
-//!   converted, moved and compared bitwise, which is all the game does with them.
+//! - FEAT_FP16's arithmetic on halves (add, subtract, multiply, divide, square root, roundings, min and max, compares,
+//!   conversions) is computed through single precision, which is exact ([`Sem::host_bin`]); its fused forms (FMADD,
+//!   FMLA, FRECPS ...), estimates (FRECPE, FRSQRTE, FRECPX) and fixed-point conversions are not covered (the guest stops
+//!   at them); FPCR.AHP and FZ16 are not modelled (halves are IEEE and never flushed).
 
 use crate::Sem;
 use mir::{BinOp, FBinOp, FPred, FUnOp, Loc, Op, Pred, Type, UnOp, Value};
@@ -251,11 +253,43 @@ impl Sem<'_> {
         self.floats_of(ty, out)
     }
 
+    /// `a op b`, the host's IEEE operation, of floats of any shape. Halves go through single precision and back, as
+    /// FEAT_FP16's arithmetic is written here: that is exact, since a single (24 bits) holds a half's (11 bits) sum,
+    /// difference, product, quotient or square root rounded once with room enough (24 ≥ 2 × 11 + 2) that rounding it
+    /// again to a half gives the half's own correctly rounded result, and a single has the range of every such result
+    /// of halves, subnormal ones included. (Maximum and minimum are exact anyway.)
+    pub(crate) fn host_bin(&mut self, op: FBinOp, a: Value, b: Value) -> Value {
+        let ty = self.ty(a);
+        match single_of_half(ty) {
+            None => self.op(Op::FBin(op, a, b)),
+            Some(wide) => {
+                let wa = self.op(Op::FCast(mir::FCast::Ext, wide, a));
+                let wb = self.op(Op::FCast(mir::FCast::Ext, wide, b));
+                let r = self.op(Op::FBin(op, wa, wb));
+                self.op(Op::FCast(mir::FCast::Trunc, ty, r))
+            }
+        }
+    }
+
+    /// `op x`, the host's, of floats of any shape (halves through single precision, exact as in [`Sem::host_bin`]; a
+    /// rounding to an integral value is exact in any format).
+    pub(crate) fn host_un(&mut self, op: FUnOp, x: Value) -> Value {
+        let ty = self.ty(x);
+        match single_of_half(ty) {
+            None => self.op(Op::FUn(op, x)),
+            Some(wide) => {
+                let w = self.op(Op::FCast(mir::FCast::Ext, wide, x));
+                let r = self.op(Op::FUn(op, w));
+                self.op(Op::FCast(mir::FCast::Trunc, ty, r))
+            }
+        }
+    }
+
     /// FPAdd, FPSub, FPMul, FPDiv: the operands flushed, the result's NaN Arm's, the result flushed.
     pub(crate) fn farith(&mut self, env: Env, op: FBinOp, a: Value, b: Value) -> Value {
         let a = self.flush(env, a);
         let b = self.flush(env, b);
-        let r = self.op(Op::FBin(op, a, b));
+        let r = self.host_bin(op, a, b);
         let r = self.nan_fix(env, r, &[a, b]);
         self.flush(env, r)
     }
@@ -264,7 +298,7 @@ impl Sem<'_> {
     pub(crate) fn fmulx(&mut self, env: Env, a: Value, b: Value) -> Value {
         let a = self.flush(env, a);
         let b = self.flush(env, b);
-        let r = self.op(Op::FBin(FBinOp::Mul, a, b));
+        let r = self.host_bin(FBinOp::Mul, a, b);
         let r = self.nan_fix(env, r, &[a, b]);
         let r = self.flush(env, r);
         let special = self.inf_times_zero(a, b);
@@ -282,7 +316,7 @@ impl Sem<'_> {
     }
 
     /// Whether `a` × `b` is infinity times zero, lane by lane.
-    fn inf_times_zero(&mut self, a: Value, b: Value) -> Value {
+    pub(crate) fn inf_times_zero(&mut self, a: Value, b: Value) -> Value {
         let (ia, ib) = (self.is_inf(a), self.is_inf(b));
         let (za, zb) = (self.is_fzero(a), self.is_fzero(b));
         let x = self.bin(BinOp::And, ia, zb);
@@ -342,7 +376,7 @@ impl Sem<'_> {
     /// FPSqrt.
     pub(crate) fn fsqrt(&mut self, env: Env, x: Value) -> Value {
         let x = self.flush(env, x);
-        let r = self.op(Op::FUn(FUnOp::Sqrt, x));
+        let r = self.host_un(FUnOp::Sqrt, x);
         let r = self.nan_fix(env, r, &[x]);
         self.flush(env, r)
     }
@@ -350,7 +384,7 @@ impl Sem<'_> {
     /// FPRoundInt with an explicit rounding (`op`: RoundEven, Round, Floor, Ceil or Trunc).
     pub(crate) fn frint(&mut self, env: Env, op: FUnOp, x: Value) -> Value {
         let x = self.flush(env, x);
-        let r = self.op(Op::FUn(op, x));
+        let r = self.host_un(op, x);
         self.nan_fix(env, r, &[x])
     }
 
@@ -436,7 +470,7 @@ impl Sem<'_> {
             x = self.op(Op::FBin(FBinOp::Mul, x, scale));
         }
         if let Some(r) = round {
-            x = self.op(Op::FUn(r, x));
+            x = self.host_un(r, x);
         }
         let cast = if unsigned { mir::FCast::ToUnsigned } else { mir::FCast::ToSigned };
         self.op(Op::FCast(cast, to, x))
@@ -457,4 +491,9 @@ impl Sem<'_> {
         }
         r
     }
+}
+
+/// The single-precision shape `ty`'s halves are computed in (`None`: `ty` is no half).
+fn single_of_half(ty: Type) -> Option<Type> {
+    (ty.elem() == Type::F16).then(|| ty.with_elem(Type::F32))
 }

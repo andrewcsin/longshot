@@ -43,23 +43,32 @@ fn is_word(s: &str) -> bool {
     !s.is_empty() && s.chars().all(|c| c.is_ascii_alphanumeric() || c == '_')
 }
 
+/// A site's line: `HOS_SITE(ident, "name")` or `HOS_SITE_ENGINE(ident, "name", ...)`: its identifier, its name, and
+/// whether the engine's.
+fn site_line(line: &str) -> Option<(&str, &str, bool)> {
+    let (a, engine) = match call(line, "HOS_SITE_ENGINE") {
+        Some(a) => (a, true),
+        None => (call(line, "HOS_SITE")?, false),
+    };
+    let [ident, name, ..] = a[..] else { return None };
+    let name = quoted(name).filter(|_| is_word(ident))?;
+    Some((ident, name, engine))
+}
+
 impl HostList {
+    /// Every site's line in `text`, in order (an identifier named twice is twice here): its identifier and its name.
+    pub fn site_lines(text: &str) -> Vec<(String, String)> {
+        text.lines().filter_map(site_line).map(|(i, n, _)| (i.into(), n.into())).collect()
+    }
+
     /// The list in `text` (the lines that do not start with one of its macros are left out, as its comments).
     pub fn parse(text: &str) -> HostList {
         let mut out = HostList::default();
         for line in text.lines() {
-            if let Some(a) = call(line, "HOS_SITE_ENGINE") {
-                if let [ident, name, ..] = &a[..]
-                    && let Some(name) = quoted(name).filter(|_| is_word(ident))
-                {
-                    out.sites.insert((*ident).into(), name.into());
+            if let Some((ident, name, engine)) = site_line(line) {
+                out.sites.insert(ident.into(), name.into());
+                if engine {
                     out.engine.insert(name.into());
-                }
-            } else if let Some(a) = call(line, "HOS_SITE") {
-                if let [ident, name, ..] = &a[..]
-                    && let Some(name) = quoted(name).filter(|_| is_word(ident))
-                {
-                    out.sites.insert((*ident).into(), name.into());
                 }
             } else if let Some(a) = call(line, "HOS_VALUE")
                 && let [ident, name, ctype, symbol] = &a[..]

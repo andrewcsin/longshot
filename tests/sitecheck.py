@@ -52,11 +52,9 @@ def callback(marker, source="host/oot_sites.c"):
 
 
 def engine_fn(x):
-    import re
-    text = (ROOT / "host" / "game" / "sites.def").read_text(encoding="utf-8")
-    m = re.search(r'^HOS_SITE_ENGINE\(%s,\s*"[^"]+",\s*(\w+)\)' % x.ident, text, re.M)
-    check(m is not None, "host/game/sites.def has no HOS_SITE_ENGINE line for %s" % x.name)
-    return m.group(1)
+    fn = hooks.engine_callback(x.ident)
+    check(fn is not None, "host/game/sites.def has no HOS_SITE_ENGINE line for %s" % x.name)
+    return fn
 
 
 def slot(x, on=1):

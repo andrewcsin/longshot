@@ -6,7 +6,7 @@ use crate::nso;
 use crate::nup::{Nup, Part};
 use crate::romfs::{self, Index};
 use build_core::{Error, IoContext, Result};
-use std::path::{Path, PathBuf};
+use std::path::Path;
 
 /// The build of the game the patches, the site tables and the profiles were made for (main's build id, its start).
 pub const SUPPORTED_BUILD: &str = "e0f3ccfa";
@@ -28,7 +28,7 @@ pub fn check_modules(exefs: &Path) -> Result<()> {
                 format!(
                     "The file {name} in this dump is not a game module (it starts {}). Try another dump of the game, or send \
                      this message to the Longshot developers.",
-                    head[..n].iter().map(|b| format!("{b:02x}")).collect::<String>()
+                    build_core::key::to_hex(&head[..n])
                 ),
             ));
         }
@@ -94,7 +94,7 @@ pub fn check(nup: Option<&Path>, exefs: Option<&Path>) -> Result<(bool, String, 
             if head.len() < 0x60 || head[..4] != *b"NSO0" {
                 return Err(Error::player("not_a_module", "The .nup's exefs/main is not a game executable."));
             }
-            head[0x40..0x60].iter().map(|b| format!("{b:02x}")).collect::<String>()
+            build_core::key::to_hex(&head[0x40..0x60])
         }
         (None, Some(e)) => main_build_id(e)?,
         (None, None) => return Err(Error::player("no_game_files", "Choose your .nup, or the dump's exefs folder.")),
@@ -217,37 +217,17 @@ pub fn refuse_dump_links(folder: &Path) -> Result<()> {
     Ok(())
 }
 
-fn is_link(meta: &std::fs::Metadata) -> bool {
+/// A link: a symbolic link, or on Windows any reparse point (a junction too).
+pub(crate) fn is_link(meta: &std::fs::Metadata) -> bool {
     #[cfg(windows)]
     {
         use std::os::windows::fs::MetadataExt;
-        if meta.file_attributes() & 0x400 != 0 {
+        const FILE_ATTRIBUTE_REPARSE_POINT: u32 = 0x400;
+        if meta.file_attributes() & FILE_ATTRIBUTE_REPARSE_POINT != 0 {
             return true;
         }
     }
     meta.file_type().is_symlink()
-}
-
-/// Paths the build writes in the game folder are plain paths inside it: no link or reparse point anywhere on the way,
-/// so a write cannot reach a file outside.
-pub fn check_cache_paths(game: &Path, paths: &[PathBuf]) -> Result<()> {
-    let root = std::fs::canonicalize(game).at(game)?;
-    for path in paths {
-        let linked = std::fs::symlink_metadata(path).is_ok_and(|m| is_link(&m));
-        let parent = path.parent().and_then(|p| std::fs::canonicalize(crate::disk::existing_parent(p)).ok());
-        let inside = parent.is_some_and(|p| p.starts_with(&root));
-        if linked || !inside {
-            return Err(Error::player(
-                "game_folder_link",
-                format!(
-                    "The path {} is not a normal path inside the game folder (links and reparse points are not supported). \
-                     Choose a different game folder.",
-                    path.display()
-                ),
-            ));
-        }
-    }
-    Ok(())
 }
 
 /// The game folder takes new files (a folder under Program Files does only for administrators).
@@ -381,11 +361,6 @@ mod tests {
         refuse_dump_links(&d.join("dump")).unwrap();
         std::os::unix::fs::symlink("/etc/hostname", d.join("dump/a/x")).unwrap();
         assert_eq!(refuse_dump_links(&d.join("dump")).unwrap_err().code(), "dump_has_links");
-        std::fs::create_dir_all(d.join("game")).unwrap();
-        check_cache_paths(&d.join("game"), &[d.join("game/romfs")]).unwrap();
-        std::os::unix::fs::symlink(&d, d.join("game/out")).unwrap();
-        assert_eq!(check_cache_paths(&d.join("game"), &[d.join("game/out")]).unwrap_err().code(), "game_folder_link");
-        assert!(check_cache_paths(&d.join("game"), &[d.join("elsewhere")]).is_err());
         std::fs::remove_dir_all(&d).unwrap();
     }
 }

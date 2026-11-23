@@ -1,9 +1,8 @@
 //! The float operations' fast paths: the host's IEEE operation inline, and the exact semantics (fp.rs) out of line.
 //!
 //! **Why it is exact.** The lifted code runs on x86-64 under the host's default MXCSR: round to nearest, DAZ and FTZ
-//! clear, every exception masked (the old lifter's FPX1 host contract, which nothing in the host changes outside the
-//! old fast-float regions, which put it back). There, an IEEE operation's result is the Arm ARM's for the same
-//! operands under this model (fp.rs) except
+//! clear, every exception masked (nothing in the host changes it; host/hos_setjmp.c saves and restores it as it is).
+//! There, an IEEE operation's result is the Arm ARM's for the same operands under this model (fp.rs) except
 //! - where it is a NaN: Arm's NaN is chosen from the operands (or is the default NaN, under DN or for an invalid
 //!   operation), the host's is not; every NaN operand makes a NaN result, so testing the result covers them;
 //! - under FPCR.FZ, where an operand or the result is subnormal (FZ flushes single and double precision only).
@@ -150,16 +149,16 @@ impl Sem<'_> {
     /// `kind`'s fast value: the host's operation, the exact one's wherever [`Sem::fp`]'s check passes.
     fn quick(&mut self, kind: Fast, ops: &[Value]) -> Value {
         match kind {
-            Fast::Arith(op) => self.op(Op::FBin(op, ops[0], ops[1])),
-            Fast::MulX => self.op(Op::FBin(FBinOp::Mul, ops[0], ops[1])),
+            Fast::Arith(op) => self.host_bin(op, ops[0], ops[1]),
+            Fast::MulX => self.host_bin(FBinOp::Mul, ops[0], ops[1]),
             Fast::MulAdd => self.op(Op::Fma(ops[1], ops[2], ops[0])),
             Fast::MinMax { max, .. } => {
                 // (without NaNs FPMaxNum is FPMax, and FPMax is IEEE's maximum: −0 below +0)
                 let op = if max { FBinOp::Maximum } else { FBinOp::Minimum };
-                self.op(Op::FBin(op, ops[0], ops[1]))
+                self.host_bin(op, ops[0], ops[1])
             }
-            Fast::Sqrt => self.op(Op::FUn(FUnOp::Sqrt, ops[0])),
-            Fast::Rint(op) => self.op(Op::FUn(op, ops[0])),
+            Fast::Sqrt => self.host_un(FUnOp::Sqrt, ops[0]),
+            Fast::Rint(op) => self.host_un(op, ops[0]),
             Fast::Convert(to) => self.fcast_float(ops[0], to),
             Fast::ToInt { fbits, round, to, unsigned } => self.ftoint_core(ops[0], fbits, round, to, unsigned),
             Fast::Step { rsqrt } => {

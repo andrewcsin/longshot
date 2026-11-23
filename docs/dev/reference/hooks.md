@@ -86,7 +86,7 @@ the same one.
 The reader joins each definition with its location and checks the whole before anything is placed. It stops the lift on
 the first fault, naming the files, the site and the rule: a location of a site with no definition, a required site the
 build does not locate, a definition's key in a location (or a location's in the definitions), and other arguments than
-the definition's. Unknown keys are faults, so a misspelt key is not silently left out. (`hooks.parse_table` reads a table
+the definition's. Unknown keys are faults, so a misspelt key is not silently left out. (`sites::parse_table` reads a table
 with both in one file, `format = 1`, as the checks write them.)
 
 ### Signatures

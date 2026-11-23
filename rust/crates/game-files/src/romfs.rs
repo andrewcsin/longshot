@@ -36,6 +36,7 @@
 //! Folders are not listed: a folder is the common start of the names under it (sorted, they are together). An
 //! incomplete dump's damaged files point at their stand-ins' data ([`stand_ins`]).
 
+use crate::le::{le32, le64};
 use crate::nup::{Nup, Part, Title, read_at};
 use crate::zstd::starts_as_zstd;
 use build_core::{Error, IoContext, Result};
@@ -65,7 +66,7 @@ pub struct Entry {
 }
 
 /// An incomplete dump's damaged file and what is read in its place.
-#[derive(Clone, Debug, PartialEq, Eq)]
+#[derive(Clone, Debug, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
 pub struct StandIn {
     /// The damaged file (under the romfs).
     pub damaged: String,
@@ -78,9 +79,13 @@ pub struct StandIn {
 pub const MOST_STAND_INS: usize = 100;
 
 /// A title's romfs as entries: each file's extent in the .nup, and how it is stored. A file kept as an unmarked frame
-/// (older dumpers) is decoded once here to find its frame's end. `progress(done, total)`.
+/// (older dumpers) is decoded once here to find its frame's end. Every name is a safe path (the assets write files by
+/// them, the game opens them): a package with any other is refused. `progress(done, total)`.
 pub fn entries(nup: &Nup, t: &Title, progress: &mut dyn FnMut(usize, usize)) -> Result<Vec<Entry>> {
     let mut files = nup.part(t, Part::Romfs);
+    for (name, _) in &files {
+        crate::nup::package_parts(name)?;
+    }
     // (probed in the .nup's order: each file's first bytes, read one after the other, not all over the disk)
     files.sort_by_key(|(_, i)| nup.files[*i].offset);
     let mut out = Vec::with_capacity(files.len());
@@ -255,7 +260,7 @@ pub fn encode(nup: &Nup, nup_path: &Path, entries: &[Entry]) -> Result<Vec<u8>> 
 }
 
 /// What [`index`] made.
-#[derive(Clone, Debug, PartialEq, Eq)]
+#[derive(Clone, Debug, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
 pub struct Indexed {
     /// The files.
     pub entries: usize,
@@ -277,6 +282,42 @@ pub fn index(nup: &Nup, t: &Title, game: &Path, progress: &mut dyn FnMut(f64)) -
     Ok(Indexed { entries: list.len(), bytes: list.iter().map(|e| e.size).sum(), stand_ins: found })
 }
 
+/// Beside the index: what [`index`] made it with ([`RECIPE`]) and found ([`Indexed`]), written after the index and
+/// removed before it is written again, so an index with its note is one [`index_or_keep`] may keep.
+pub const INDEX_NOTE: &str = ".longshot_romfs.json";
+
+/// The rules an index is made by: [`VERSION`] (raised by hand for a change of format) and the hash of the sources that
+/// decide what it holds (game-files' build.rs: romfs.rs, nup.rs, zstd.rs, le.rs), so an index made by other code is
+/// made again.
+pub const RECIPE: &str = concat!("romfs index 1, sources ", env!("ROMFS_SOURCES"));
+
+#[derive(serde::Serialize, serde::Deserialize)]
+struct Note {
+    recipe: String,
+    made: Indexed,
+}
+
+/// The game folder's index kept when it was made by these rules from this very .nup (its path, size and TOC hash:
+/// [`Index::open`]), else made again ([`index`]); what it holds, and whether it was kept. A build reads the .nup's
+/// 186 000 file heads to make one: 6 s from a cold disk cache, for an update that changes nothing.
+pub fn index_or_keep(nup: &Nup, t: &Title, game: &Path, progress: &mut dyn FnMut(f64)) -> Result<(Indexed, bool)> {
+    let kept = (|| {
+        let note: Note = serde_json::from_slice(&std::fs::read(game.join(INDEX_NOTE)).ok()?).ok()?;
+        let idx = Index::open(&game.join(INDEX_FILE)).ok()?;
+        let ours = std::path::absolute(nup.path()).ok()?;
+        (note.recipe == RECIPE && idx.nup() == ours && idx.entries().len() == note.made.entries).then_some(note.made)
+    })();
+    if let Some(made) = kept {
+        return Ok((made, true));
+    }
+    build_core::fsx::remove_file(&game.join(INDEX_NOTE))?;
+    let made = index(nup, t, game, progress)?;
+    let note = serde_json::to_vec(&Note { recipe: RECIPE.into(), made: made.clone() })
+        .map_err(|e| Error::format(INDEX_NOTE, e.to_string()))?;
+    build_core::fsx::write_atomic(&game.join(INDEX_NOTE), &note)?;
+    Ok((made, false))
+}
+
 /// The index of another game folder (`from`) used for this one (`game`) when it reads this very .nup (its path, size
 /// and TOC hash): copied (16 MB), so a second game folder from one .nup (another version of the builder, another
 /// configuration) indexes nothing. Whether it was; an index of another .nup, or none, is left alone.
@@ -288,7 +329,11 @@ pub fn reuse(from: &Path, game: &Path, nup: &Nup) -> Result<bool> {
         return Ok(false);
     }
     if std::fs::canonicalize(from).ok() != std::fs::canonicalize(game).ok() {
+        build_core::fsx::remove_file(&game.join(INDEX_NOTE))?;
         build_core::fsx::write_atomic(&game.join(INDEX_FILE), &std::fs::read(&theirs).at(&theirs)?)?;
+        if let Ok(note) = std::fs::read(from.join(INDEX_NOTE)) {
+            build_core::fsx::write_atomic(&game.join(INDEX_NOTE), &note)?;
+        }
     }
     Ok(true)
 }
@@ -323,6 +368,9 @@ impl Index {
             let (no, nl) = (le32(e, 24) as usize, u16::from_le_bytes([e[28], e[29]]) as usize);
             let name =
                 raw.get(names_at + no..names_at + no + nl).and_then(|n| std::str::from_utf8(n).ok()).ok_or_else(bad)?;
+            if crate::nup::package_parts(name).is_err() {
+                return Err(bad());
+            }
             entries.push(Entry {
                 name: name.into(),
                 offset: le64(e, 0),
@@ -346,6 +394,19 @@ impl Index {
         let len = file.metadata().at(&nup)?.len();
         if n < 0x80 || len != le64(&raw, 0x10) || head[24..56] != raw[0x18..0x38] {
             return Err(gone("is not the one the game was built from".into()));
+        }
+        // (every entry's data inside the .nup: an index cut or changed on the disk reads no further)
+        if entries.iter().any(|e| {
+            let extent = if e.codec == 1 {
+                e.stored
+            } else if e.offset == 0 {
+                0
+            } else {
+                e.size
+            };
+            e.offset.checked_add(extent).is_none_or(|end| end > len)
+        }) {
+            return Err(bad());
         }
         Ok(Index { nup, file, entries })
     }
@@ -383,7 +444,7 @@ impl Index {
         if e.codec == 0 {
             return Ok(data);
         }
-        let mut out = Vec::with_capacity(e.size as usize);
+        let mut out = Vec::with_capacity(e.size.min(64 << 20) as usize);
         let mut dec =
             ruzstd::decoding::StreamingDecoder::new(&data[..]).map_err(|err| Error::format(rel, err.to_string()))?;
         std::io::Read::read_to_end(&mut dec, &mut out).map_err(|err| Error::format(rel, err.to_string()))?;
@@ -392,14 +453,6 @@ impl Index {
         }
         Ok(out)
     }
-}
-
-fn le32(b: &[u8], at: usize) -> u32 {
-    u32::from_le_bytes(b[at..at + 4].try_into().unwrap_or_default())
-}
-
-fn le64(b: &[u8], at: usize) -> u64 {
-    u64::from_le_bytes(b[at..at + 8].try_into().unwrap_or_default())
 }
 
 #[cfg(test)]
@@ -431,6 +484,79 @@ mod tests {
             rank_stand_ins("Wall_Alb.bntx.zs", 10, &listing, &|n| n == "Wallx_Alb.bntx.zs"),
             ["Wall2_Alb.bntx.zs"]
         );
+    }
+
+    #[test]
+    fn a_romfs_name_that_is_no_safe_path_refuses_the_package() {
+        let d = scratch("romfs-unsafe");
+        let p = d.join("game.nup");
+        for bad in ["../outside.zs", "Pack/con.txt", "a:b"] {
+            let mut s = sample();
+            s.titles[1].3.push((bad.to_string(), b"x".to_vec(), 0));
+            std::fs::write(&p, s.build()).unwrap();
+            let Ok(nup) = Nup::open(&p) else { continue }; // (refused at open is as good)
+            let t = nup.pick_title(None).unwrap().clone();
+            let e = entries(&nup, &t, &mut |_, _| {});
+            assert!(matches!(e, Err(Error::Player { code: "nup_unsafe_path", .. })), "{bad}: {e:?}");
+            assert!(index(&nup, &t, &d, &mut |_| {}).is_err());
+        }
+        std::fs::remove_dir_all(&d).unwrap();
+    }
+
+    mod recipe_hash {
+        include!(concat!(env!("CARGO_MANIFEST_DIR"), "/recipe_hash.rs"));
+    }
+
+    #[test]
+    fn the_recipe_is_of_the_sources_that_make_an_index_and_changes_with_them() {
+        let src = Path::new(env!("CARGO_MANIFEST_DIR")).join("src");
+        let now = recipe_hash::hash(&src);
+        assert!(RECIPE.ends_with(&now), "the recipe is the hash of these files: {RECIPE}");
+        assert!(RECIPE.contains(&format!("romfs index {VERSION},")), "and the index's format version");
+        // (each file a part of it: one byte changed in a copy, another hash)
+        let d = scratch("romfs-recipe");
+        for f in recipe_hash::FILES {
+            std::fs::copy(src.join(f), d.join(f)).unwrap();
+        }
+        assert_eq!(recipe_hash::hash(&d), now);
+        for f in recipe_hash::FILES {
+            let mut bytes = std::fs::read(src.join(f)).unwrap();
+            bytes.push(b'\n');
+            std::fs::write(d.join(f), &bytes).unwrap();
+            assert_ne!(recipe_hash::hash(&d), now, "{f} changed, the recipe did not");
+            std::fs::copy(src.join(f), d.join(f)).unwrap();
+        }
+        std::fs::remove_dir_all(&d).unwrap();
+    }
+
+    #[test]
+    fn an_index_made_from_this_nup_by_these_rules_is_kept() {
+        let d = scratch("romfs-keep");
+        let p = d.join("game.nup");
+        std::fs::write(&p, sample().build()).unwrap();
+        let nup = Nup::open(&p).unwrap();
+        let t = nup.pick_title(None).unwrap().clone();
+        let (made, kept) = index_or_keep(&nup, &t, &d, &mut |_| {}).unwrap();
+        assert!(!kept);
+        let mut read = false;
+        let (again, kept) = index_or_keep(&nup, &t, &d, &mut |_| read = true).unwrap();
+        assert!(kept && !read && again == made, "the same .nup: nothing read again");
+        // (a note of other rules: made again)
+        let note = std::fs::read_to_string(d.join(INDEX_NOTE)).unwrap();
+        std::fs::write(d.join(INDEX_NOTE), note.replace(RECIPE, "romfs index 1, sources 0")).unwrap();
+        assert!(!index_or_keep(&nup, &t, &d, &mut |_| {}).unwrap().1);
+        // (another package at that path: made again from it)
+        let mut other = sample();
+        other.titles[1].3.pop();
+        std::fs::write(&p, other.build()).unwrap();
+        let nup = Nup::open(&p).unwrap();
+        let t = nup.pick_title(None).unwrap().clone();
+        let (fresh, kept) = index_or_keep(&nup, &t, &d, &mut |_| {}).unwrap();
+        assert!(!kept && fresh.entries + 1 == made.entries);
+        // (no note, as an index written by a builder before this one: made again)
+        std::fs::remove_file(d.join(INDEX_NOTE)).unwrap();
+        assert!(!index_or_keep(&nup, &t, &d, &mut |_| {}).unwrap().1);
+        std::fs::remove_dir_all(&d).unwrap();
     }
 
     #[test]

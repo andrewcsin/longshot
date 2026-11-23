@@ -27,10 +27,9 @@ build`, `work/` in your development folder (`~/.local/share/longshot-dev`, `%LOC
    |---|---|
    | Tooling | Clones [MagicBeanDev/Tooling](https://git.magicbean.dev/MagicBeanDev/Tooling) beside the checkout as `../Tooling`, or updates it with `git pull --ff-only`. A jj repository or a detached HEAD there is left alone |
    | Hooks | Installs the pre-commit and commit-msg hooks |
-   | Python | Installs `requirements.txt` into mise's Python |
-   | Checks' tools | On Linux, fetches the pinned Vulkan and SPIR-V headers and glslang that the game-free checks use |
+   | Checks' tools | On Linux, fetches the pinned Vulkan and SPIR-V headers and glslang that the game-free checks use, and installs their pinned Python packages into mise's Python (the same pins as `requirements.txt`) |
    | Claude Code | If `claude` is installed and the `magicbean` plugin isn't, prints the two commands to install it |
-   | Compiler | Checks what a build needs on this OS (Linux: the build's own prerequisite check; Windows: llvm-mingw and the headers) and says how to get what is missing ([section 3](#3-set-up-the-compiler)) |
+   | Rust | Checks that `cargo` is mise.toml's pinned Rust, which compiles longshot-build; the build tools themselves are tools.lock's, which `dev.py` installs at the first build ([section 3](#3-set-up-the-compiler)) |
 
 4. **Sign in** once, from this checkout: `python -I ../Tooling/scripts/forge.py login`. Click **Sign in with Discord**
    and approve. The one sign-in covers git on every repository (the remote `forge` points at Longshot), the team chat
@@ -167,8 +166,8 @@ MagicBeanDev/LongshotLauncher).
 ## 4. Build a game folder from your dump
 
 You need your own dump of the supported version: program `0400486024DEC000`, update v131072, build `e0f3ccfa`. Other
-versions don't work, and the build reads the dump where it lies without changing it. A first build needs about 10 GB
-free (the work folder about 9, the game folder 1); build on an SSD if you can (a hard drive works, much slower, and the
+versions don't work, and the build reads the dump where it lies without changing it. A first build needs about 5 GB
+free ([the build's disk space](reference/build.md#disk-space)); build on an SSD if you can (a hard drive works, much slower, and the
 build warns). The game folder reads its romfs from the .nup: keep the .nup where it is. For memory at run time, see
 the [requirements](../user/requirements.md).
 

@@ -12,21 +12,57 @@ use serde::{Deserialize, Serialize};
 use std::collections::BTreeMap;
 use std::path::{Path, PathBuf};
 
-/// The game folder is not one of the builder's own folders, nor holds them: a clean-up of one would take the other.
-pub fn check_apart(out: &Path, others: &[(&str, &Path)]) -> Result<()> {
-    let abs = |p: &Path| std::path::absolute(p).unwrap_or_else(|_| p.to_path_buf());
-    let o = abs(out);
-    for (what, dir) in others {
-        let d = abs(dir);
-        if o.starts_with(&d) || d.starts_with(&o) {
+/// A path as compared: its real place where it exists (links and `..` resolved), else absolute; on Windows without
+/// regard to case, as its file systems take it.
+fn compared(p: &Path) -> PathBuf {
+    let p = std::fs::canonicalize(p).unwrap_or_else(|_| std::path::absolute(p).unwrap_or_else(|_| p.to_path_buf()));
+    if cfg!(windows) { PathBuf::from(p.to_string_lossy().to_lowercase()) } else { p }
+}
+
+fn overlap(a: &Path, b: &Path) -> bool {
+    let (a, b) = (compared(a), compared(b));
+    a.starts_with(&b) || b.starts_with(&a)
+}
+
+/// Where a build writes is apart from what it must not touch: the game folder `out` from the builder's own folders
+/// (`builder`: the work folder, the store, the tools: a clean-up of one would take the other), and both `out` and
+/// the work folder from the player's game files (a dump's folders, either way round: linking its romfs into a game
+/// folder inside it, or making the work folder's exefs again in it, would delete the dump's own files; the .nup
+/// inside either).
+pub fn check_places(out: &Path, work: &Path, builder: &[(&str, &Path)], game: &GameSource) -> Result<()> {
+    for (what, dir) in builder {
+        if overlap(out, dir) {
             return Err(Error::player(
                 "game_folder_overlaps",
                 format!(
                     "The game folder {} and the builder's {what} {} are one inside the other. Choose another game folder.",
-                    o.display(),
-                    d.display()
+                    out.display(),
+                    dir.display()
                 ),
             ));
+        }
+    }
+    let theirs: Vec<&Path> = match game {
+        GameSource::Nup(n) => vec![n.as_path()],
+        GameSource::Folder { romfs, exefs } => vec![romfs.as_path(), exefs.as_path()],
+    };
+    for (what, ours) in [("game folder", out), ("work folder", work)] {
+        for t in &theirs {
+            let clash = match game {
+                GameSource::Nup(_) => compared(t).starts_with(compared(ours)),
+                GameSource::Folder { .. } => overlap(ours, t),
+            };
+            if clash {
+                return Err(Error::player(
+                    "game_files_overlap",
+                    format!(
+                        "Your game files {} and the {what} {} are one inside the other: the build would write over \
+                         them. Choose a {what} apart from your game files.",
+                        t.display(),
+                        ours.display()
+                    ),
+                ));
+            }
         }
     }
     Ok(())
@@ -55,21 +91,6 @@ fn stat_of(path: &Path) -> Option<(u64, u128, u64)> {
     Some((m.len(), t, id))
 }
 
-fn file_sha1(path: &Path) -> Result<String> {
-    use std::io::Read;
-    let mut f = std::fs::File::open(path).at(path)?;
-    let mut h = sha1_smol::Sha1::new();
-    let mut buf = vec![0u8; 1 << 20];
-    loop {
-        let n = f.read(&mut buf).at(path)?;
-        if n == 0 {
-            break;
-        }
-        h.update(&buf[..n]);
-    }
-    Ok(h.digest().to_string())
-}
-
 fn rel_name(out: &Path, dst: &Path) -> String {
     dst.strip_prefix(out).unwrap_or(dst).to_string_lossy().replace('\\', "/")
 }
@@ -89,16 +110,52 @@ pub struct InstallCount {
     pub kept: usize,
 }
 
+fn read_note(out: &Path) -> BTreeMap<String, Installed> {
+    std::fs::read(out.join(INSTALLED_NOTE)).ok().and_then(|b| serde_json::from_slice(&b).ok()).unwrap_or_default()
+}
+
+fn write_note(out: &Path, note: &BTreeMap<String, Installed>) {
+    // (not written: the next finish copies them all again, and takes no file there for its own)
+    let _ = serde_json::to_vec(note).map(|b| fsx::write_atomic(&out.join(INSTALLED_NOTE), &b));
+}
+
+/// Whether the file at `dst` in the game folder is one the builder put there and nobody changed since (the installed
+/// note's stat): such a file is the builder's to replace or remove; any other is the player's own, left alone.
+pub fn ours(out: &Path, dst: &Path) -> bool {
+    read_note(out).get(&rel_name(out, dst)).is_some_and(|h| Some(h.stat) == stat_of(dst))
+}
+
+/// The files of `dsts` the builder put in the game folder (and that are as it left them) removed, with their notes;
+/// the player's own stay. The names removed.
+pub fn uninstall(out: &Path, dsts: &[PathBuf]) -> Result<Vec<String>> {
+    let mut note = read_note(out);
+    let mut gone = Vec::new();
+    for dst in dsts {
+        let rel = rel_name(out, dst);
+        if note.get(&rel).is_some_and(|h| Some(h.stat) == stat_of(dst)) {
+            fsx::remove_file(dst)?;
+            note.remove(&rel);
+            gone.push(rel);
+            if let Some(dir) = dst.parent().filter(|d| *d != out) {
+                let _ = std::fs::remove_dir(dir); // (its folder too, once empty: ngx/)
+            }
+        }
+    }
+    if !gone.is_empty() {
+        write_note(out, &note);
+    }
+    Ok(gone)
+}
+
 /// `files` (source, destination in `out`) put in the game folder whole: the changed ones staged as `<dst>.new`, then
-/// swapped in together; the note of what was installed written after. Nothing is replaced unless every file staged.
+/// swapped in together, each old file moved aside first (`<dst>.old`) and put back if a later swap fails, so the folder
+/// holds the old build or the new one, never half of each; the note of what was installed written after.
 pub fn install(out: &Path, files: &[(PathBuf, PathBuf)]) -> Result<InstallCount> {
-    let note_path = out.join(INSTALLED_NOTE);
-    let mut note: BTreeMap<String, Installed> =
-        std::fs::read(&note_path).ok().and_then(|b| serde_json::from_slice(&b).ok()).unwrap_or_default();
+    let mut note = read_note(out);
     let mut staged = Vec::new();
     let mut count = InstallCount::default();
     for (src, dst) in files {
-        let sha1 = file_sha1(src)?;
+        let sha1 = build_core::key::file_sha1(src)?;
         let had = note.get(&rel_name(out, dst));
         // (the destination itself is never read: on a cold cache that read took longer than the copy)
         if had.is_some_and(|h| h.sha1 == sha1 && Some(h.stat) == stat_of(dst)) {
@@ -111,30 +168,77 @@ pub fn install(out: &Path, files: &[(PathBuf, PathBuf)]) -> Result<InstallCount>
             std::fs::create_dir_all(dir).at(dir)?;
         }
         let _ = std::fs::remove_file(&new);
-        std::fs::copy(src, &new).map_err(|e| {
-            Error::player(
+        if let Err(e) = std::fs::copy(src, &new) {
+            for (_, n, _) in &staged {
+                let _ = std::fs::remove_file(n);
+            }
+            let _ = std::fs::remove_file(&new);
+            return Err(Error::player(
                 "stage_failed",
                 format!(
                     "Could not put the new build at {} ({e}). Check that the game folder is writable and has room, then \
                      build again. Nothing of the game there was replaced.",
                     new.display()
                 ),
-            )
-        })?;
+            ));
+        }
         staged.push((dst.clone(), new, sha1));
     }
+    // (each swap: the old file aside, the new one in; undone in reverse on the first that fails)
+    let mut swapped: Vec<(&PathBuf, Option<PathBuf>)> = Vec::new();
+    let mut failed = None;
     for (dst, new, _) in &staged {
-        // (Linux: a running copy keeps its own file; Windows: a running exe cannot be replaced)
-        std::fs::rename(new, dst).map_err(|e| {
-            Error::player(
-                "game_running",
-                format!(
-                    "Could not replace {} ({e}). Close any running copy of Longshot from this folder, then build \
-                     again. The new files wait beside the old ones as .new.",
-                    dst.display()
-                ),
-            )
-        })?;
+        let old = with_suffix(dst, ".old");
+        let _ = std::fs::remove_file(&old);
+        let aside = match dst.symlink_metadata() {
+            Ok(_) => match fsx::rename(dst, &old) {
+                Ok(()) => Some(old),
+                Err(e) => {
+                    failed = Some((dst, e));
+                    break;
+                }
+            },
+            Err(_) => None,
+        };
+        // (Linux: a running copy keeps its own file; Windows: a running exe can be moved aside, not written over)
+        match fsx::rename(new, dst) {
+            Ok(()) => swapped.push((dst, aside)),
+            Err(e) => {
+                if let Some(old) = aside {
+                    let _ = fsx::rename(&old, dst);
+                }
+                failed = Some((dst, e));
+                break;
+            }
+        }
+    }
+    if let Some((dst, e)) = failed {
+        for (d, aside) in swapped.into_iter().rev() {
+            match aside {
+                Some(old) => {
+                    let _ = fsx::rename(&old, d);
+                }
+                None => {
+                    let _ = std::fs::remove_file(d);
+                }
+            }
+        }
+        for (_, n, _) in &staged {
+            let _ = std::fs::remove_file(n);
+        }
+        return Err(Error::player(
+            "game_running",
+            format!(
+                "Could not replace {} ({e}). Close any running copy of Longshot from this folder, then build again. \
+                 The game folder is as it was before this build.",
+                dst.display()
+            ),
+        ));
+    }
+    for (_, aside) in &swapped {
+        if let Some(old) = aside {
+            let _ = std::fs::remove_file(old); // (a running exe's old file: gone when it ends, or at the next build)
+        }
     }
     for (dst, _, sha1) in staged {
         if let Some(stat) = stat_of(&dst) {
@@ -142,8 +246,7 @@ pub fn install(out: &Path, files: &[(PathBuf, PathBuf)]) -> Result<InstallCount>
         }
         count.copied += 1;
     }
-    // (not written: the next finish copies them all again, as before)
-    let _ = serde_json::to_vec(&note).map(|b| fsx::write_atomic(&note_path, &b));
+    write_note(out, &note);
     Ok(count)
 }
 
@@ -203,9 +306,14 @@ pub fn write_compile_shaders(out: &Path, level: CompileShaders) -> Result<()> {
 /// `longshot_version.txt`: which release these tools are (`version=`) and their sources' fingerprint (`source=`, the
 /// game's first log line's: the crash report calls a build a release only when the two match a release's), and where
 /// the game sends what the player agreed to send (the tree's addresses).
-pub fn version_text(release: &str, describe: &str, addresses: &BTreeMap<String, String>) -> String {
+pub fn version_text(
+    release: &str,
+    describe: &str,
+    builder: Option<&str>,
+    addresses: &BTreeMap<String, String>,
+) -> String {
     let mut s = format!("version={release}\nsource={describe}\n");
-    if let Ok(exe) = std::env::var("LONGSHOT_BUILDER_EXE") {
+    if let Some(exe) = builder {
         s.push_str(&format!("builder={exe}\n"));
     }
     for key in ["crash_reports", "perf_reports"] {
@@ -248,9 +356,31 @@ pub struct Record {
     pub upscalers: Vec<Upscaler>,
     /// The user folder the mods' list was read from, when one was named.
     pub user: Option<PathBuf>,
-    /// The vendors' licenses accepted for it (crate::runtimes): `update` downloads what they cover again.
+    /// The vendors' licenses accepted for it, each for its files' pin (crate::runtimes): `update` downloads what they
+    /// cover again, and asks again for a vendor whose pin changed since.
     #[serde(default)]
-    pub licenses: Vec<crate::runtimes::Vendor>,
+    pub accepted: Vec<Accepted>,
+}
+
+/// A vendor's license accepted for the files of one pin.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct Accepted {
+    /// The vendor.
+    pub vendor: crate::runtimes::Vendor,
+    /// The pin its files came from ([`crate::runtimes::Vendor::pin`]).
+    pub pin: String,
+}
+
+impl Accepted {
+    /// The vendors accepted for their pins as this builder has them.
+    pub fn current(list: &[Accepted]) -> Vec<crate::runtimes::Vendor> {
+        list.iter().filter(|a| a.pin == a.vendor.pin()).map(|a| a.vendor).collect()
+    }
+
+    /// The vendors accepted now, for this builder's pins.
+    pub fn of(vendors: &[crate::runtimes::Vendor]) -> Vec<Accepted> {
+        vendors.iter().map(|&vendor| Accepted { vendor, pin: vendor.pin().to_string() }).collect()
+    }
 }
 
 impl Record {
@@ -262,7 +392,7 @@ impl Record {
             game: game.clone(),
             upscalers: upscalers.to_vec(),
             user: user.map(Path::to_path_buf),
-            licenses: Vec::new(),
+            accepted: Vec::new(),
         }
     }
 
@@ -294,33 +424,11 @@ impl Record {
     }
 }
 
-/// What an older builder left in a game folder that this one does not use (its marks, its copy of the exefs, its
-/// unpack's staging folder): the names removed. Its unpacked romfs goes with the romfs's placing (crate::read).
-pub fn old_builder_leftovers(out: &Path) -> Result<Vec<String>> {
-    let mut gone = Vec::new();
-    for name in [".longshot_romfs", ".longshot_romfs_heads", ".longshot_romfs_checked", ".longshot_exefs", ".game"] {
-        let p = out.join(name);
-        if p.is_dir() {
-            fsx::remove_tree(&p)?;
-            gone.push(name.to_string());
-        } else if p.is_file() {
-            fsx::remove_file(&p)?;
-            gone.push(name.to_string());
-        }
-    }
-    Ok(gone)
-}
-
 #[cfg(test)]
 mod tests {
     use super::*;
 
-    fn scratch(name: &str) -> PathBuf {
-        let d = std::env::temp_dir().join(format!("build-driver-folder-{name}-{}", std::process::id()));
-        let _ = std::fs::remove_dir_all(&d);
-        std::fs::create_dir_all(&d).unwrap();
-        d
-    }
+    use crate::scratch;
 
     #[test]
     fn an_install_copies_what_changed_and_keeps_what_did_not() {
@@ -345,6 +453,51 @@ mod tests {
     }
 
     #[test]
+    fn a_swap_that_fails_half_way_leaves_the_old_build() {
+        let d = scratch("rollback");
+        let (src, out) = (d.join("src"), d.join("out"));
+        std::fs::create_dir_all(&src).unwrap();
+        for (n, t) in [("a", "old a"), ("b", "old b")] {
+            std::fs::write(src.join(n), t).unwrap();
+        }
+        let files = vec![(src.join("a"), out.join("a")), (src.join("b"), out.join("b"))];
+        install(&out, &files).unwrap();
+        std::fs::write(src.join("a"), "new a").unwrap();
+        std::fs::write(src.join("b"), "new b").unwrap();
+        // (b cannot be moved aside, as a file held open on Windows: a folder in its place, and one where it would go)
+        std::fs::remove_file(out.join("b")).unwrap();
+        std::fs::create_dir_all(out.join("b/held")).unwrap();
+        std::fs::create_dir_all(out.join("b.old/held")).unwrap();
+        assert!(matches!(install(&out, &files), Err(Error::Player { code: "game_running", .. })));
+        assert_eq!(std::fs::read_to_string(out.join("a")).unwrap(), "old a", "the first swap was undone");
+        let left: Vec<PathBuf> = fsx::files_under(&out).unwrap();
+        assert!(
+            left.iter().all(|f| !f.to_string_lossy().ends_with(".new") && !f.to_string_lossy().ends_with(".old")),
+            "{left:?}"
+        );
+        std::fs::remove_dir_all(&d).unwrap();
+    }
+
+    #[test]
+    fn only_what_the_builder_put_there_is_its_to_replace_or_remove() {
+        let d = scratch("ours");
+        let (src, out) = (d.join("src"), d.join("out"));
+        std::fs::create_dir_all(&src).unwrap();
+        std::fs::write(src.join("lib.dll"), "pinned 1").unwrap();
+        let ngx = out.join("ngx/x.dll");
+        install(&out, &[(src.join("lib.dll"), out.join("lib.dll")), (src.join("lib.dll"), ngx.clone())]).unwrap();
+        assert!(ours(&out, &out.join("lib.dll")));
+        std::fs::write(out.join("theirs.dll"), "the player's").unwrap();
+        assert!(!ours(&out, &out.join("theirs.dll")));
+        std::fs::write(out.join("lib.dll"), "the player's newer").unwrap();
+        assert!(!ours(&out, &out.join("lib.dll")), "changed since: the player's");
+        let gone = uninstall(&out, &[out.join("lib.dll"), out.join("theirs.dll"), ngx.clone()]).unwrap();
+        assert_eq!(gone, ["ngx/x.dll"]);
+        assert!(out.join("lib.dll").is_file() && out.join("theirs.dll").is_file() && !out.join("ngx").exists());
+        std::fs::remove_dir_all(&d).unwrap();
+    }
+
+    #[test]
     fn the_folder_s_choices_read_back() {
         let d = scratch("choices");
         std::fs::write(d.join("language.txt"), language_text("de")).unwrap();
@@ -354,23 +507,41 @@ mod tests {
         write_compile_shaders(&d, CompileShaders::All).unwrap();
         assert_eq!(std::fs::read_to_string(options_path(&d)).unwrap(), "fps=60\ncompile_shaders=1\n");
         assert_eq!(folder_compile_shaders(&d), Some(CompileShaders::All));
-        let r = Record::new("v1", &GameSource::Nup("/g/x.nup".into()), &[Upscaler::Fsr4], None);
+        let mut r = Record::new("v1", &GameSource::Nup("/g/x.nup".into()), &[Upscaler::Fsr4], None);
+        r.accepted = Accepted::of(&[crate::runtimes::Vendor::Amd]);
+        r.accepted.push(Accepted { vendor: crate::runtimes::Vendor::Nvidia, pin: "an earlier pin".into() });
         r.write(&d).unwrap();
         assert_eq!(Record::read(&d).unwrap(), r);
+        // (a license accepted for an earlier pin is not this pin's: asked again)
+        assert_eq!(Accepted::current(&r.accepted), [crate::runtimes::Vendor::Amd]);
         assert!(matches!(Record::read(&d.join("none")), Err(Error::Player { code: "not_built_here", .. })));
         std::fs::remove_dir_all(&d).unwrap();
     }
 
     #[test]
-    fn apart_and_leftovers() {
+    fn the_places_are_apart_from_the_builder_s_and_the_game_s() {
         let d = scratch("apart");
-        assert!(check_apart(&d.join("game"), &[("work folder", &d.join("work"))]).is_ok());
-        assert!(check_apart(&d.join("work/game"), &[("work folder", &d.join("work"))]).is_err());
-        assert!(check_apart(&d, &[("store", &d.join("store"))]).is_err());
-        std::fs::write(d.join(".longshot_romfs"), b"unpacked by this builder: x.nup 1\n").unwrap();
-        std::fs::create_dir_all(d.join(".longshot_exefs")).unwrap();
-        assert_eq!(old_builder_leftovers(&d).unwrap(), [".longshot_romfs", ".longshot_exefs"]);
-        assert!(old_builder_leftovers(&d).unwrap().is_empty());
+        let nup = GameSource::Nup(d.join("dl/g.nup"));
+        let (game, work) = (d.join("game"), d.join("work"));
+        assert!(check_places(&game, &work, &[("work folder", &work)], &nup).is_ok());
+        assert!(check_places(&work.join("game"), &work, &[("work folder", &work)], &nup).is_err());
+        assert!(check_places(&d, &work, &[("store", &d.join("store"))], &nup).is_err());
+        // (a .nup beside the game folder is fine; inside the game folder or the work folder it is not)
+        assert!(check_places(&d.join("dl/Longshot"), &work, &[], &nup).is_ok());
+        assert!(check_places(&d.join("dl"), &work, &[], &nup).is_err());
+        assert!(check_places(&game, &d.join("dl"), &[], &nup).is_err());
+        // (a dump: either way round, the game folder or the work folder)
+        let dump = d.join("dump");
+        let folder = GameSource::Folder { romfs: dump.join("romfs"), exefs: dump.join("exefs") };
+        assert!(check_places(&game, &work, &[], &folder).is_ok());
+        for (out, w) in [(&dump, &work), (&dump.join("romfs/x"), &work), (&game, &dump.join("exefs")), (&d, &work)] {
+            assert!(
+                matches!(check_places(out, w, &[], &folder), Err(Error::Player { code: "game_files_overlap", .. })),
+                "{} {}",
+                out.display(),
+                w.display()
+            );
+        }
         std::fs::remove_dir_all(&d).unwrap();
     }
 }

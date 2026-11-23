@@ -35,7 +35,7 @@ import zipfile
 RUN_ALL_ARGS = ["--cxx", "{cxx}"]
 
 ROOT = Path(__file__).resolve().parents[1]
-spec = importlib.util.spec_from_file_location("pipeline_states", ROOT / "nx2" / "pipeline_states.py")
+spec = importlib.util.spec_from_file_location("pipeline_states", ROOT / "scripts" / "pipeline_states.py")
 pipeline_states = importlib.util.module_from_spec(spec)
 spec.loader.exec_module(pipeline_states)
 
@@ -128,7 +128,7 @@ def check_cxx(cxx, tmp):
     fields = run("fields").stdout.splitlines()
     assert fields[:-3] == list(share.FIELDS), "the C++ template's fields are not the builder's: %s" % fields
     assert fields[-3:] == [share.ISSUE_URL, share.LIST, share.REPORT], fields[-3:]
-    # the checks of a list someone sent (nx2/pipeline_states.py --check): its count, or -1 refused
+    # the checks of a list someone sent (scripts/pipeline_states.py --check): its count, or -1 refused
     cases = {"good": (v2_list(4), 4), "v1": (pipeline_states.MAGIC + struct.pack("<I", pipeline_states.SIZE) +
              record(0, pipeline_states.SIZE), 1), "not a list": (b"HKSTATE2" + struct.pack("<I", 528) + bytes(528), -1),
              "cut short": (v2_list(2)[:-1], -1), "empty": (v2_list(0), -1), "tiny": (b"HKS", -1)}

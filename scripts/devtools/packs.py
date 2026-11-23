@@ -92,7 +92,7 @@ STAMPED_SOURCES = ("host/version.c", "gpu/vk/vk_version.cpp")
 # folder's files from, the files it puts in it, the release's name and the hook sites' addresses. Anything else (docs,
 # checks, CI, the website, scripts/: the developer tools) no build reads)
 BUILT = ("rust/", "host/", "gpu/", "third_party/", "assets/profiles/", "assets/pipeline_states/", "assets/prompt_faces/",
-         "assets/longshot.png", "assets/longshot.ico", "assets/addresses.ini", "nx2/addresses.ini", "VERSION")
+         "assets/longshot.png", "assets/longshot.ico", "assets/addresses.ini", "VERSION")
 HEADERS = (".h", ".hpp", ".hh", ".inc", ".inl")
 SOURCES = (".c", ".cc", ".cpp") + HEADERS
 # (the shader translator's stamp, which the renderer carries and its caches are checked against: build-compile's
@@ -288,19 +288,21 @@ def builder(tree, keep):
             sys.exit("LONGSHOT_BUILD names %s, which is not there" % named)
         return named
     target = common.dev_path("cargo")
-    run([cargo(), "build", "--release", "--locked", "-p", "longshot-build"], os.path.join(tree, "rust"),
-        {"CARGO_TARGET_DIR": target})
-    built = os.path.join(target, "release", "longshot-build" + (".exe" if os.name == "nt" else ""))
-    os.makedirs(os.path.dirname(keep), exist_ok=True)
-    shutil.copy2(built, keep + ".new")
-    os.replace(keep + ".new", keep)
+    # (one checkout at a time builds in the shared target folder and copies its program out: another's build between the
+    # two would replace the program before it is copied. LONGSHOT_HEAVY marks the cargo for the job queue: a build)
+    with common.Lock(target + ".lock", waiting="dev.py: another checkout builds longshot-build: waiting for it"):
+        run([cargo(), "build", "--release", "--locked", "-p", "longshot-build"], os.path.join(tree, "rust"),
+            {"CARGO_TARGET_DIR": target, "LONGSHOT_HEAVY": "cargo"})
+        built = os.path.join(target, "release", "longshot-build" + (".exe" if os.name == "nt" else ""))
+        os.makedirs(os.path.dirname(keep), exist_ok=True)
+        shutil.copy2(built, keep + ".new")
+        os.replace(keep + ".new", keep)
     return keep
 
 
-def run(cmd, cwd, env=None, drop=()):
+def run(cmd, cwd, env=None):
     print("+ " + " ".join(cmd), flush=True)
-    full = {k: v for k, v in os.environ.items() if k not in drop}
-    subprocess.run(cmd, cwd=cwd, check=True, env=dict(full, **(env or {})))
+    subprocess.run(cmd, cwd=cwd, check=True, env=dict(os.environ, **(env or {})))
 
 
 def game_env():
@@ -358,7 +360,7 @@ def longshot_build(program, tree, b, work, game):
     upscalers = b.get("upscalers") or []
     run([program, "build", "--game", b["game_source"], "--out", game, "--work", work, "--store", store(), "--root", tree,
          "--language", b.get("language", "en-US"), "--upscaler", ",".join(upscalers) or "none", "--no-prepare-shaders"],
-        tree, drop=("LONGSHOT_TOOLS",))   # (a packaged builder's variable: its game folders have the game in bin/)
+        tree)
 
 
 def read_base(d):
@@ -367,9 +369,6 @@ def read_base(d):
 
 
 def write_base(d, b):
-    if not all(os.path.isfile(os.path.join(b["game"], m[0])) for m in MODULES):   # (a packaged builder's layout: game/bin/)
-        sys.exit("%s has no %s and %s beside each other: a base is a plain game folder (not a launcher's, with bin/)" %
-                 (b["game"], GAME, RENDERER))
     b["modules"] = {m[0]: sha(os.path.join(b["game"], m[0])) for m in MODULES}
     with open(os.path.join(d, "base.json"), "w", encoding="utf-8") as f:
         json.dump(b, f, indent=1)
@@ -836,9 +835,14 @@ def cmd_run(a):
     # per-user cache, unless --work names one)
     if args[0] in ("build", "lift", "compile") and not any(x == "--work" or x.startswith("--work=") for x in args):
         args += ["--work", common.dev_path("work")]
+    # (a build, an update, a lift or a compile gets the build's environment, as dev.py base/pack/rt give theirs: the
+    # tools' variables, the NGX SDK, dev_build.json's "env" and the store; `mise run build` and `build-dev` come here)
+    env = os.environ
+    if args[0] in RUNS_IN_TREE:
+        from . import build
+        env = build.environment(quiet=True)
     print("+ " + " ".join([program] + args), flush=True)
-    return subprocess.run([program] + args, cwd=tree,
-                          env={k: v for k, v in os.environ.items() if k != "LONGSHOT_TOOLS"}).returncode
+    return subprocess.run([program] + args, cwd=tree, env=env).returncode
 
 
 def command(a):

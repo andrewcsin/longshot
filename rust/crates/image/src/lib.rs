@@ -1,6 +1,6 @@
-//! The game's image as the lift lays it out (nx2/image.py): every module at the address Eden loads it to, from the
-//! image's base up, written by the Python side as `image.bin` (the memory) and `image.json` (its modules, segments,
-//! exports and HLE hooks).
+//! The game's image as the lift lays it out: every module at the address Eden loads it to, from the image's base up,
+//! written by crate `image-build` as `image.bin` (the memory) and `image.json` (its modules, segments, exports and HLE
+//! hooks).
 //!
 //! Instructions are read from here. Code is a module's `.text`: an address is code when it is 4-aligned and inside one.
 
@@ -28,7 +28,7 @@ pub enum Error {
         /// Why.
         source: serde_json::Error,
     },
-    /// The metadata and the memory disagree.
+    /// The metadata and the memory disagree, or an address range runs past 2^64.
     #[error("{0}")]
     Layout(String),
 }
@@ -45,9 +45,9 @@ pub struct Segment {
 }
 
 impl Segment {
-    /// The addresses it covers.
+    /// The addresses it covers (an image's segments end below 2^64: [`Image::new`] checks).
     pub fn range(&self) -> Range<u64> {
-        self.addr..self.addr + self.size
+        self.addr..self.addr.saturating_add(self.size)
     }
 }
 
@@ -136,14 +136,23 @@ impl Image {
                 meta.end
             )));
         }
-        let inits = meta.modules.iter().map(|m| m.init).collect();
-        let modules = meta.modules.into_iter().map(|m| m.module).collect();
+        let mut metas = meta.modules;
+        metas.sort_by_key(|m| m.module.base);
+        let inits = metas.iter().map(|m| m.init).collect();
+        let modules = metas.into_iter().map(|m| m.module).collect();
         Ok(Image::new(meta.base, mem, modules)?.with_tables(meta.hooks, meta.exports, inits))
     }
 
-    /// An image of `mem` from `base`, with these modules (each module's `.text` within the memory).
-    pub fn new(base: u64, mem: Vec<u8>, modules: Vec<Module>) -> Result<Image, Error> {
-        let end = base + mem.len() as u64;
+    /// An image of `mem` from `base`, with these modules (each module's `.text` within the memory), kept in address
+    /// order.
+    pub fn new(base: u64, mem: Vec<u8>, mut modules: Vec<Module>) -> Result<Image, Error> {
+        let end = base
+            .checked_add(mem.len() as u64)
+            .ok_or_else(|| Error::Layout(format!("{} bytes from {base:#x} run past 2^64", mem.len())))?;
+        if let Some(s) = modules.iter().flat_map(|m| &m.segments).find(|s| s.addr.checked_add(s.size).is_none()) {
+            return Err(Error::Layout(format!("{}: {:#x} bytes from {:#x} run past 2^64", s.name, s.size, s.addr)));
+        }
+        modules.sort_by_key(|m| m.base);
         let mut code: Vec<Range<u64>> = modules.iter().filter_map(Module::text).collect();
         code.sort_by_key(|r| r.start);
         if let Some(bad) = code.iter().find(|r| r.start < base || r.end > end) {
@@ -157,7 +166,7 @@ impl Image {
     }
 
     /// This image with the metadata's tables: the host's functions at guest addresses, the exported symbols, and each
-    /// module's DT_INIT (an absolute address, 0 for none), in module order.
+    /// module's DT_INIT (an absolute address, 0 for none), in module (address) order.
     pub fn with_tables(mut self, hooks: Vec<Hook>, exports: BTreeMap<String, u64>, mut inits: Vec<u64>) -> Image {
         inits.resize(self.modules.len(), 0);
         self.hooks = hooks;
@@ -166,7 +175,7 @@ impl Image {
         self
     }
 
-    /// Each module's DT_INIT, an absolute address (0 for none), in module order.
+    /// Each module's DT_INIT, an absolute address (0 for none), in module (address) order.
     pub fn inits(&self) -> &[u64] {
         &self.inits
     }
@@ -280,5 +289,26 @@ mod tests {
             segments: vec![Segment { name: ".text".into(), addr: 0x10, size: 0x10 }],
         };
         assert!(matches!(Image::new(0, vec![0; 0x18], vec![module]), Err(Error::Layout(_))));
+    }
+
+    fn module(name: &str, base: u64, text: (u64, u64)) -> Module {
+        let segments = vec![Segment { name: ".text".into(), addr: text.0, size: text.1 }];
+        Module { name: name.into(), base, size: text.1, build_id: String::new(), segments }
+    }
+
+    #[test]
+    fn modules_are_in_address_order() {
+        let img =
+            Image::new(0x1000, vec![0; 0x40], vec![module("b", 0x1020, (0x1020, 8)), module("a", 0x1000, (0x1000, 8))])
+                .unwrap();
+        let names: Vec<&str> = img.modules().iter().map(|m| m.name.as_str()).collect();
+        assert_eq!(names, ["a", "b"]);
+    }
+
+    #[test]
+    fn ranges_past_the_address_space_are_refused() {
+        assert!(matches!(Image::new(u64::MAX - 4, vec![0; 0x10], Vec::new()), Err(Error::Layout(_))));
+        let wraps = module("m", 0, (u64::MAX - 4, 0x10));
+        assert!(matches!(Image::new(0, vec![0; 0x10], vec![wraps]), Err(Error::Layout(_))));
     }
 }

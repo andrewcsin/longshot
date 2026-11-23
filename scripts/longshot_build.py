@@ -26,7 +26,7 @@ change has the same bytes there, so a delta from it is small), the same files gi
 rust/crates/build-driver/src/sources.rs, which unpacks it into the player's cache at the first use). `unpack` reads one
 back, as the program would (a release's check of its archive). `llvm-mingw`: llvm-mingw unpacked into <folder>, its
 SHA-256 checked, and its folder printed (--name: only its name, a cache key); --host windows is tools.lock's, linux the
-same release's Linux build (LINUX_LLVM_MINGW), which CI makes the Windows files with.
+same release's Linux build (scripts/windows/deps.sh pins it), which CI makes the Windows files with.
 
 The release's files, per platform (linux-x64, windows-x64): the full program, NAME % (version, platform) (.exe on
 Windows); a delta from each of the last KEEP releases of its channel, `zstd --patch-from=<that release's full file>
@@ -63,8 +63,10 @@ import io
 import os
 import shutil
 import struct
+import re
 import subprocess
 import sys
+import time
 
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))   # (python -I leaves the script's folder off the path)
 import helpers  # noqa: E402
@@ -95,13 +97,21 @@ LEFT_OUT = ("third_party/a64-kit/", "third_party/tracy/", "third_party/fidelityf
 MAGIC = b"LSSRC01\n"        # (a member: rust/crates/build-driver/src/sources.rs)
 PACK_MAGIC = b"LSPAK02\n"   # (the pack of members)
 ZSTD_LEVEL = 19
-# llvm-mingw's Linux build, the same release as tools.lock's (tests/test_windows_on_linux.py keeps the two the same): CI
-# has no Windows runner, so the Windows longshot-build, the Windows renderer and dav1d are compiled on Linux with it.
-# (version, folder in the archive, SHA-256, size, URL), as a tools.lock line has them
-LINUX_LLVM_MINGW = ("20261104", "llvm-mingw-20261104-ucrt-ubuntu-22.04-x86_64",
-                    "919380403de87dca3c581c2053230cd298af5e891286628ba0613b7fed370926", 84104244,
-                    "https://github.com/mstorsjo/llvm-mingw/releases/download/20261104/"
-                    "llvm-mingw-20261104-ucrt-ubuntu-22.04-x86_64.tar.xz")
+# llvm-mingw's Linux build, the same release as tools.lock's (its pin is scripts/windows/deps.sh's LLVM_MINGW_VER and
+# LLVM_MINGW_LINUX_SHA256, written there only): CI has no Windows runner, so the Windows longshot-build, the Windows
+# renderer and dav1d are compiled on Linux with it.
+
+
+def linux_llvm_mingw():
+    """(version, folder in the archive, SHA-256, URL) of llvm-mingw's Linux build, as scripts/windows/deps.sh pins it"""
+    with open(os.path.join(ROOT, "scripts", "windows", "deps.sh"), encoding="utf-8") as f:
+        pins = dict(re.findall(r"^(LLVM_MINGW_VER|LLVM_MINGW_LINUX_SHA256)=([0-9a-f]+)$", f.read(), re.M))
+    if len(pins) != 2:
+        fail("scripts/windows/deps.sh pins no LLVM_MINGW_VER and LLVM_MINGW_LINUX_SHA256")
+    version = pins["LLVM_MINGW_VER"]
+    prefix = "llvm-mingw-%s-ucrt-ubuntu-22.04-x86_64" % version
+    url = "https://github.com/mstorsjo/llvm-mingw/releases/download/%s/%s.tar.xz" % (version, prefix)
+    return version, prefix, pins["LLVM_MINGW_LINUX_SHA256"], url
 
 
 def fail(message):
@@ -162,20 +172,18 @@ def tracked(paths):
     return sorted(helpers.git_files(*paths, root=ROOT))
 
 
+def zstd_program():
+    """The zstd program (1.4.5 or later: --patch-from), which makes the pack's members, reads them back and makes the
+    deltas"""
+    return shutil.which("zstd") or fail("no zstd program (zstd 1.4.5 or later): install it")
+
+
 def compress(raw):
-    """raw as one zstd frame at ZSTD_LEVEL, with its checksum, the same bytes each time: the zstandard package's, else the
-    zstd program's"""
-    try:
-        import zstandard
-    except ImportError:
-        zstd = shutil.which("zstd")
-        if not zstd:
-            fail("no zstd: pip install zstandard, or install the zstd program")
-        r = subprocess.run([zstd, "-%d" % ZSTD_LEVEL, "-T1", "-q", "-c", "--check"], input=raw, capture_output=True)
-        if r.returncode:
-            fail("zstd failed: %s" % r.stderr.decode(errors="replace")[-300:])
-        return r.stdout
-    return zstandard.ZstdCompressor(level=ZSTD_LEVEL, write_checksum=True, threads=0).compress(raw)
+    """raw as one zstd frame at ZSTD_LEVEL, with its checksum, the same bytes each time (one thread)"""
+    r = subprocess.run([zstd_program(), "-%d" % ZSTD_LEVEL, "-T1", "-q", "-c", "--check"], input=raw, capture_output=True)
+    if r.returncode:
+        fail("zstd failed: %s" % r.stderr.decode(errors="replace")[-300:])
+    return r.stdout
 
 
 def archive_entries(version, objects=None, extra=()):
@@ -305,14 +313,10 @@ def cmd_sources(a):
 
 
 def decompress(data):
-    try:
-        import zstandard
-        return zstandard.ZstdDecompressor().stream_reader(io.BytesIO(data)).read()
-    except ImportError:
-        r = subprocess.run([shutil.which("zstd") or "zstd", "-d", "-q", "-c"], input=data, capture_output=True)
-        if r.returncode:
-            fail("zstd -d failed")
-        return r.stdout
+    r = subprocess.run([zstd_program(), "-d", "-q", "-c"], input=data, capture_output=True)
+    if r.returncode:
+        fail("zstd -d failed: %s" % r.stderr.decode(errors="replace")[-300:])
+    return r.stdout
 
 
 def unpack_member(raw, folder):
@@ -385,16 +389,29 @@ def cmd_llvm_mingw(a):
     import tools
     if a.host == "windows":
         t = tools.named(tools.load(), "llvm-mingw")
+        name = "llvm-mingw-" + t.version   # (tools.lock's: the archive's files at its top, no folder of its own)
     else:
-        version, prefix, sha256, size, url = LINUX_LLVM_MINGW
-        t = tools.Tool("llvm-mingw", version, "linux-x64", sha256, size, "-", prefix, [url])
+        version, name, sha256, url = linux_llvm_mingw()
+        t = tools.Tool("llvm-mingw", version, "linux-x64", sha256, None, "-", name, [url])
     if a.name:
-        print(t.prefix)
+        print(name)
         return 0
-    folder = os.path.join(a.folder, t.prefix)
-    clang = os.path.join(folder, "bin", "clang.exe" if a.host == "windows" else "clang")
-    if not os.path.isfile(clang):
-        helpers.extract(tools.fetch(t, os.path.join(a.folder, ".cache")), a.folder)   # (its size and SHA-256 checked)
+    folder = os.path.join(a.folder, name)
+    # (the archive, kept in <folder>/.cache, is checked by its size and SHA-256 each time; the unpacked folder is taken
+    # only when its stamp names that SHA-256, written last: another pin, or an unpack cut short, unpacks it again. CI keeps
+    # only .cache, never the unpacked folder, which nothing checks again)
+    archive = tools.fetch(t, os.path.join(a.folder, ".cache"))
+    stamp = os.path.join(folder, ".archive-sha256")
+    try:
+        with open(stamp, encoding="utf-8") as f:
+            fresh = f.read().strip() != t.sha256
+    except OSError:
+        fresh = True
+    if fresh:
+        shutil.rmtree(folder, ignore_errors=True)
+        helpers.extract(archive, a.folder if a.host == "linux" else folder)
+        with open(stamp, "w", encoding="utf-8") as f:
+            f.write(t.sha256 + "\n")
     print(folder)
     return 0
 
@@ -403,41 +420,59 @@ def full_name(version, platform):
     return NAME % (version, platform) + PLATFORMS[platform]
 
 
-def sha256_of(path):
-    return helpers.sha256_file(path)
-
-
 def channel_of(tag):
     return "nightly" if tag.startswith("nightly-") else "stable" if tag.startswith("v") else None
 
 
-def cmd_fetch_bases(a):
-    """The last --keep releases of the channel (but --not) that published this platform's full file, into --out"""
+def read_json(url, tries=3, wait=10):
+    """url's JSON, asked again up to tries times when the answer fails (OSError) or is not JSON (ValueError), which the
+    last try raises"""
     import json
+    import time
     import urllib.request
+    for n in range(tries):
+        try:
+            with urllib.request.urlopen(url, timeout=120) as r:
+                return json.load(r)
+        except (OSError, ValueError):
+            if n == tries - 1:
+                raise
+            time.sleep(wait * (n + 1))
+
+
+def cmd_fetch_bases(a):
+    """The last --keep releases of the channel (but --not) that published this platform's full file, into --out. A
+    release whose manifest or full file cannot be had or checked is left out, and the next one taken; a release list
+    that cannot be read leaves the bases found so far (none: the release has no deltas, and launchers take its full file)"""
     os.makedirs(a.out, exist_ok=True)
     got, page = [], 1
     while len(got) < a.keep and page < 20:
         url = "%s/repos/%s/releases?draft=false&limit=50&page=%d" % (a.api, a.repo, page)
-        with urllib.request.urlopen(url, timeout=120) as r:
-            releases = json.load(r)
-        if not releases:
+        try:
+            releases = read_json(url)
+        except (OSError, ValueError) as e:
+            print("longshot_build: the release list (page %d) could not be read: %s" % (page, e), flush=True)
+            break
+        if not isinstance(releases, list) or not releases:
             break
         for rel in releases:
-            tag = rel.get("tag_name", "")
-            if tag == a.not_ or channel_of(tag) != a.channel or len(got) >= a.keep:
+            if len(got) >= a.keep:
+                break
+            tag = rel.get("tag_name", "") if isinstance(rel, dict) else ""
+            if tag == a.not_ or channel_of(tag) != a.channel:
                 continue
-            assets = {x["name"]: x["browser_download_url"] for x in rel.get("assets", [])}
+            assets = {x.get("name"): x.get("browser_download_url") for x in rel.get("assets") or [] if isinstance(x, dict)}
             full, manifest = full_name(tag, a.platform), MANIFEST % (tag, a.platform)
-            if full not in assets or manifest not in assets:
+            if not assets.get(full) or not assets.get(manifest):
                 continue   # (a release from before longshot-build shipped alone)
-            with urllib.request.urlopen(assets[manifest], timeout=120) as r:
-                want = json.load(r)["full"]
             dst = os.path.join(a.out, full)
             try:
-                helpers.download([assets[full]], dst, want["sha256"], want["size"])
-            except (OSError, ValueError) as e:
-                print("longshot_build: %s left out: %s" % (tag, e), flush=True)
+                want = read_json(assets[manifest])["full"]
+                if want["name"] != full:
+                    raise ValueError("its manifest names %s" % want["name"])
+                helpers.download([assets[full]], dst, want["sha256"], int(want["size"]), tries=3)
+            except (OSError, ValueError, KeyError, TypeError) as e:
+                print("longshot_build: %s left out: %s" % (tag, e or type(e).__name__), flush=True)
                 continue
             got.append(tag)
             print("longshot_build: base %s" % tag, flush=True)
@@ -450,8 +485,7 @@ def cmd_deltas(a):
     """A delta from each base in --bases (named as the release named its full file) to the full file, and the
     manifest"""
     import json
-    import re
-    zstd = shutil.which("zstd") or fail("no zstd program (zstd 1.4.5 or later) for the deltas")
+    zstd = zstd_program()
     full = os.path.abspath(a.full)
     os.makedirs(a.out, exist_ok=True)
     name = full_name(a.version, a.platform)
@@ -471,11 +505,11 @@ def cmd_deltas(a):
             fail("zstd --patch-from %s failed" % base)
         back = delta + ".check"
         r = subprocess.run([zstd, "-q", "-f", "-d", "--long=%d" % LONG, "--patch-from=" + path, delta, "-o", back])
-        if r.returncode or sha256_of(back) != sha256_of(full):
+        if r.returncode or helpers.sha256_file(back) != helpers.sha256_file(full):
             fail("the delta from %s does not give the full file back" % frm)
         os.remove(back)
-        deltas.append({"from": frm, "from_sha256": sha256_of(path), "name": os.path.basename(delta),
-                       "size": os.path.getsize(delta), "sha256": sha256_of(delta), "long": LONG})
+        deltas.append({"from": frm, "from_sha256": helpers.sha256_file(path), "name": os.path.basename(delta),
+                       "size": os.path.getsize(delta), "sha256": helpers.sha256_file(delta), "long": LONG})
         print("longshot_build: delta from %s: %d KB" % (frm, os.path.getsize(delta) >> 10), flush=True)
     stamps = {}
     if a.stamps:
@@ -491,7 +525,7 @@ def cmd_deltas(a):
             fail("%s holds no stamps" % a.stamps)
         stamps = found[-1]
     manifest = {"v": 1, "version": a.version, "channel": a.channel, "platform": a.platform,
-                "full": {"name": name, "size": os.path.getsize(full), "sha256": sha256_of(full)},
+                "full": {"name": name, "size": os.path.getsize(full), "sha256": helpers.sha256_file(full)},
                 "deltas": sorted(deltas, key=lambda d: d["from"]), "stamps": stamps}
     out = os.path.join(a.out, MANIFEST % (a.version, a.platform))
     with open(out, "w", encoding="utf-8", newline="\n") as f:
@@ -499,6 +533,67 @@ def cmd_deltas(a):
         f.write("\n")
     print("longshot_build: %s: the full file and %d deltas" % (out, len(deltas)))
     return 0
+
+
+def cmd_dry_run(a):
+    """A player's build's dry run over a tree, with and without AMD FSR 4: every file it compiles there, no unit
+    missing, and every third-party object taken from the tools' set (a file the release does not carry, or an object a
+    player's build would compile, fails here). program: a release's longshot-build (its own tree, from an empty cache:
+    --clean, nothing of this environment but PATH and HOME), or one that carries nothing with --root"""
+    env = dict(os.environ)
+    if a.clean:
+        env = {"PATH": "/usr/bin:/bin", "HOME": os.environ.get("HOME", "/tmp")}
+    if a.cache:
+        env["LONGSHOT_CACHE"] = os.path.abspath(a.cache)
+    if a.clean and a.root is None:
+        start = time.monotonic()
+        r = subprocess.run([a.program, "sources"], env=env)
+        if r.returncode:
+            fail("%s sources failed" % a.program)
+        print("longshot_build: first start: %.1f s to unpack" % (time.monotonic() - start), flush=True)
+    logs = {}
+    for up in ("none", "fsr4"):
+        cmd = [a.program, "compile", "--work", os.path.join(a.work, "dry-" + up), "--dry-run", "--upscaler", up]
+        cmd += ["--root", a.root] if a.root else []
+        r = subprocess.run(cmd, env=env, capture_output=True, text=True)
+        sys.stdout.write(r.stdout)
+        sys.stderr.write(r.stderr)
+        if r.returncode:
+            fail("the dry run (%s) failed" % up)
+        logs[up] = r.stdout
+        if not re.search(r"dry run: [1-9][0-9]* files to compile besides the lift's, 0 missing", r.stdout):
+            fail("the dry run (%s): files missing, or none to compile" % up)
+        m = re.search(r"dry run: the third-party objects: ([0-9]+) of ([0-9]+) in the tools' set", r.stdout)
+        if not m or m.group(1) != m.group(2) or m.group(1) == "0":
+            fail("the dry run (%s): a third-party object a player's build would compile" % up)
+    if "with AMD FSR 4" not in logs["fsr4"] or "with AMD FSR 4" in logs["none"]:
+        fail("the dry run: AMD FSR 4 not where it is asked for, or where it is not")
+    print("longshot_build: the dry runs passed")
+    return 0
+
+
+def cmd_release(a):
+    """A release's files beside its full file, for its channel (nightly-* tags: nightly; vX.Y.Z: stable; anything else
+    is on none, and makes none): the stamps (`longshot-build stamps`, run with --runner, e.g. wine), the deltas from the
+    channel's last KEEP releases (fetch-bases) and the manifest (deltas)"""
+    channel = channel_of(a.version)
+    if channel is None or not re.fullmatch(r"nightly-.+|v[0-9]+\.[0-9]+\.[0-9]+", a.version):
+        print("longshot_build: %s is on no channel: no deltas, no manifest" % a.version)
+        return 0
+    out = os.path.dirname(os.path.abspath(a.full))
+    work = os.path.abspath(a.work)
+    bases = os.path.join(work, "bases")
+    cmd_fetch_bases(argparse.Namespace(platform=a.platform, channel=channel, not_=a.version, out=bases, api=a.api,
+                                       repo=a.repo, keep=KEEP))
+    stamps = os.path.join(work, "stamps.json")
+    env = dict(os.environ, LONGSHOT_CACHE=os.path.join(work, "stamps-cache"))
+    with open(stamps, "w", encoding="utf-8") as f:
+        r = subprocess.run(([a.runner] if a.runner else []) + [os.path.abspath(a.full), "stamps", "--json"], stdout=f,
+                           env=env)
+    if r.returncode:
+        fail("longshot-build stamps failed")
+    return cmd_deltas(argparse.Namespace(full=a.full, version=a.version, channel=channel, platform=a.platform,
+                                         bases=bases, out=out, stamps=stamps))
 
 
 def cmd_build(a):
@@ -624,6 +719,22 @@ def main(argv=None):
     d.add_argument("--out", required=True)
     d.add_argument("--stamps", help="a JSON file: `longshot-build stamps`' answer")
     d.set_defaults(fn=cmd_deltas)
+    dr = s.add_parser("dry-run", help="a player's build's dry run over a tree, with and without AMD FSR 4, checked")
+    dr.add_argument("program", help="longshot-build")
+    dr.add_argument("--root", help="the tree (default: what the program carries)")
+    dr.add_argument("--work", required=True, help="a folder for the dry runs' work folders")
+    dr.add_argument("--cache", help="its LONGSHOT_CACHE")
+    dr.add_argument("--clean", action="store_true", help="nothing of this environment but PATH and HOME (a release's)")
+    dr.set_defaults(fn=cmd_dry_run)
+    rl = s.add_parser("release", help="a release's stamps, deltas and manifest beside its full file")
+    rl.add_argument("full", help="the full file, named as the release names it (dist/longshot-build-<v>-<p>[.exe])")
+    rl.add_argument("--version", required=True)
+    rl.add_argument("--platform", choices=sorted(PLATFORMS), required=True)
+    rl.add_argument("--work", required=True, help="a folder for the bases and the stamps")
+    rl.add_argument("--runner", help="what runs the full file (wine for Windows' on Linux)")
+    rl.add_argument("--api", default=API)
+    rl.add_argument("--repo", default=REPO)
+    rl.set_defaults(fn=cmd_release)
     a = p.parse_args(argv)
     return a.fn(a)
 

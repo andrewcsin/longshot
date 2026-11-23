@@ -29,13 +29,13 @@ file), else to the console it was started from.
 | `check` | mod.json, the modules compiled with the game's compiler and linked as the game links them, the mod's images and glTF files, and the types | the game; `tsc` 7 for the types (optional) |
 | `lint`, `pack` | [lint](#lint): what the game, the launcher and the portal would say; [pack](scripting.md#the-dev-loop): the `.lsmod` | the game |
 | [`dev`](#dev) | Each change checked, and the running game asked to reload it; its log lines | the game |
+| `test` | The mod's tests against the fake game, run in the game's own engine (QuickJS) and compiler ([testing](testing.md)) | the game |
 | `test --game` | The mod's tests in the game's test mode ([testing](testing.md)) | the game |
 | [`types`](#types), [`add`](#add), [`publish --dry-run`](#publish), [`anim`, `skeleton`](#anim-and-skeleton) | Types from mod.json and your game's files, dependencies, a release record, animations | the game; `tsc` for a library's `mod.d.ts` |
-| `test` (no `--game`) | The tests against the fake game | **Node** |
 | [`shaders`](#shaders-and-sites-port-node) | A screen effect's `.glsl` compiled with glslang | **Node**, glslang |
 | [`sites port`](#sites-port) | An unsafe mod's hook sites found in another build | **Node**, a checkout's Python |
 
-The three Node ones say so when the game is asked for them, and where to get Node: they run with `longshot-mod`, the
+The two Node ones say so when the game is asked for them, and where to get Node: they run with `longshot-mod`, the
 npm package's wrapper of the same tools, from a Longshot checkout ([below](#from-a-checkout-longshot-mod-on-node)).
 
 **`tsc`** (TypeScript 7) is the type checker only, and optional: `check` and `dev` take the mod's own (its
@@ -69,9 +69,16 @@ compiler (...)`, `using typescript 7.0.2 from the mod's node_modules (...)`.
 - [`allow <id>`](#allow): for a person at a terminal, with the game closed.
 - [`data [--json] [--out FILE] [--lists LIST,...] [--language CODE]`](#data): your own game's names, the reference
   the launcher's docs show as their Game data page.
-- `check`, `lint`, `pack [--out FILE]`, `types [--game DIR]`, `dev`, `test --game [DIR] [--save NAME] [--window]`,
-  `test --live [--filter TEXT] [--timeout S]`, `add`, `publish [--dry-run]`, `anim`, `skeleton --model NAME [--game
-  DIR]`: below; each takes the mod's folder (default: here). `skeleton`'s and `test`'s game is this one unless given.
+- `check`, `lint`, `pack [--out FILE]`, `types [--game DIR]`, `dev`, `test [--filter TEXT] [--echo]`, `test --game
+  [DIR] [--save NAME] [--window]`, `test --live [--filter TEXT] [--timeout S]`, `add`, `publish [--dry-run]`, `anim`,
+  `skeleton --model NAME [--game DIR]`: below; each takes the mod's folder (default: here). `skeleton`'s and `test
+  --game`'s game is this one unless given.
+
+`test` with no `--game` runs the mod's tests ([testing](testing.md)) against the fake game inside the game's exe: the
+mod in a realm of its own of the game's QuickJS, the engine the game runs it on, its TypeScript and the TypeScript tests
+compiled with the game's own compiler, so a test that passes here ran on the same engine as in the game. The tests'
+`assert` is mod-tools' (`lib/assert.js`: `node:assert/strict`'s `ok`, `equal`, `notEqual`, `deepEqual`, `notDeepEqual`,
+`throws`, `rejects`, `match` and the rest, the same in Node).
 
 `longshot --version [--json]` and `longshot --help` answer too, before anything of the game starts. What `longshot mod`
 runs on is listed in [the mod tool's reference](https://git.magicbean.dev/MagicBeanDev/Longshot/src/branch/main/docs/dev/reference/modtool.md).
@@ -79,8 +86,8 @@ runs on is listed in [the mod tool's reference](https://git.magicbean.dev/MagicB
 ## What the tools run on your PC
 
 **`check` and `dev` compile the mod's modules and run its `tsc`, and the fake game's `test` runs the mod's code on your
-PC, as `npm test` does.** `test` against the fake game runs the mod and its test files in Node, with your rights: the
-fake game is not a sandbox, and a test file can do anything a program of yours can (read your files, use the network,
+PC, as `npm test` does.** `test` against the fake game runs the mod and its test files in the game's tool (or in Node),
+with your rights: the fake game is not a sandbox, and a test file can do anything a program of yours can (read your files, use the network,
 start programs). `check` and `dev` link the mod's modules without running them, but run the `tsc` in its
 `node_modules`. `test --game` runs the mod and its tests in the game, with the permissions its manifest lists (never an
 unsafe one you did not grant: [testing](testing.md#what-a-test-run-grants)). So run them only on mods you trust, as you
@@ -456,17 +463,18 @@ The same commands run on Node 22 or later (26 is the one to use: [mise](https://
 the mod's folder), as `longshot-mod`, the `bin` of `@longshot/mod-tools` in a Longshot checkout
 (`assets/modding/packages/mod-tools`; nothing is on npm: a mod's `package.json` names it as
 `"file:../Longshot/modapi/packages/mod-tools"`, [getting started](getting-started.md#without-a-game-or-in-ci-the-tools-from-a-checkout)).
-That is where `test` against the fake game, `shaders` and `sites port` run, and how a CI job with no game runs the
-rest.
+That is where `shaders` and `sites port` run, and how a CI job with no game runs the rest (`test` against the fake
+game too: in Node, the same fake game on Node's engine).
 
 `longshot-mod` is a thin wrapper: it hands the game's commands to the game the mod belongs to, that game's own
 `longshot mod` (found by `--game` of `dev`, `test` and the game's own commands, `LONGSHOT_GAME`, the mods folder the mod
 is in, `.longshot-mod.json`, the launcher's default build), so they run as that game runs them, and warns when that
 game's mods API is not the mod's `api`. `where`, `doctor`, `new`, `run`, `attach`, `status`, `reload`, `restart`,
 `log`, `eval`, `shot`, `press`, `stick`, `sequence`, `teleport`, `wait`, `raw`, `allow` and `stop` go to the game
-whenever one is found. `check`, `lint`, `pack`, `types`, `dev`, `test --game`, `test --live`, `add`, `publish`, `anim`
-and `skeleton` run in Node instead in a checkout, with `LONGSHOT_MOD_NODE=1`, or with no game found. The fake game
-compiles with `oxc-transform`, the npm build of the game's compiler at the game's version, which `@longshot/mod-tools` depends on;
+whenever one is found. `check`, `lint`, `pack`, `types`, `dev`, `test` (against the fake game, `--game`, `--live`),
+`add`, `publish`, `anim` and `skeleton` run in Node instead in a checkout, with `LONGSHOT_MOD_NODE=1`, or with no game
+found; `test` against the fake game also when the game found is older than its fake game (its tools have no
+`lib/vm.js`). In Node the fake game compiles with `oxc-transform`, the npm build of the game's compiler at the game's version, which `@longshot/mod-tools` depends on;
 else the mod's own `node_modules/oxc-transform`, else `LONGSHOT_OXC_TRANSFORM` (a folder that holds
 `node_modules/oxc-transform`, or the package's folder itself). The two hosts give the same output, exit codes, files
 and package bytes for every example (`tests/test_modtool_parity.py`); only the line naming the compiler differs.
@@ -477,5 +485,7 @@ These commands are checked game-free (`tests/test_mod_tools.py`, `tests/test_mod
 `tests/test_modtool_cli.py`, `tests/test_modtool_parity.py`, `tests/test_control_mods.py`). In the game, one run should
 confirm that `longshot mod dev` in a mod's folder makes the game `longshot mod run` started reload it at each change
 (and not at a change that does not link), and start again at a change of `mod.json`'s permissions; that its log lines
-reach the terminal; that `longshot mod test --game` runs the mod's tests in the game's test mode and prints its results;
+reach the terminal; that `longshot mod test` runs each example's tests against the fake game in the game's QuickJS with
+the same results as in Node; that `longshot mod test --game` runs the mod's tests in the game's test mode and prints
+its results;
 and that `restart`, `test --live` and, in a game `run --eval` started, `eval` answer as above.

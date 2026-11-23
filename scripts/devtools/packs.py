@@ -288,12 +288,15 @@ def builder(tree, keep):
             sys.exit("LONGSHOT_BUILD names %s, which is not there" % named)
         return named
     target = common.dev_path("cargo")
-    run([cargo(), "build", "--release", "--locked", "-p", "longshot-build"], os.path.join(tree, "rust"),
-        {"CARGO_TARGET_DIR": target})
-    built = os.path.join(target, "release", "longshot-build" + (".exe" if os.name == "nt" else ""))
-    os.makedirs(os.path.dirname(keep), exist_ok=True)
-    shutil.copy2(built, keep + ".new")
-    os.replace(keep + ".new", keep)
+    # (one checkout at a time builds in the shared target folder and copies its program out: another's build between the
+    # two would replace the program before it is copied. LONGSHOT_HEAVY marks the cargo for the job queue: a build)
+    with common.Lock(target + ".lock", waiting="dev.py: another checkout builds longshot-build: waiting for it"):
+        run([cargo(), "build", "--release", "--locked", "-p", "longshot-build"], os.path.join(tree, "rust"),
+            {"CARGO_TARGET_DIR": target, "LONGSHOT_HEAVY": "cargo"})
+        built = os.path.join(target, "release", "longshot-build" + (".exe" if os.name == "nt" else ""))
+        os.makedirs(os.path.dirname(keep), exist_ok=True)
+        shutil.copy2(built, keep + ".new")
+        os.replace(keep + ".new", keep)
     return keep
 
 

@@ -4242,7 +4242,7 @@ void menu_init() {
             char* eq = strchr(line, '=');
             if (!eq) continue;
             *eq = 0;
-            // (a file with only the builders' Compile shaders in it, compile_shaders=, which make_game.py writes into a new
+            // (a file with only the builder's Compile shaders in it, compile_shaders=, which longshot-build writes into a new
             // folder before the game ever started: still a first start, so Auto (this PC) chooses as it would with no file)
             has_options |= strcmp(line, "compile_shaders") != 0;
             for (Row& r : rows) {

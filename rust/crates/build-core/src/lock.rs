@@ -11,7 +11,7 @@ use std::fs::{File, OpenOptions, TryLockError};
 use std::path::Path;
 
 /// The lock's file in the work folder.
-pub const FILE: &str = "make_game.lock";
+pub const FILE: &str = "longshot-build.lock";
 
 /// A work folder held by this build, until this is dropped (or the process ends).
 #[derive(Debug)]

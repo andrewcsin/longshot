@@ -128,7 +128,11 @@ mod tests {
         );
         let s = started.lock().unwrap();
         let order: Vec<usize> = s.iter().map(|x| x.0).collect();
-        assert_eq!(order, [0, 2, 3, 1], "the small ones went by the big one waiting");
+        // (2 and 3 start together, on two workers: either may note its start first)
+        assert!(
+            order == [0, 2, 3, 1] || order == [0, 3, 2, 1],
+            "the small ones went by the big one waiting: {order:?}"
+        );
         assert!(s[3].1 >= Duration::from_millis(140), "job 1 started once job 0 left");
     }
 

@@ -472,6 +472,11 @@ pub fn compile_all(units: &[Unit], keys: &Keys, s: &Session) -> Result<Compiled>
     r.send(Event::Eta { seconds: eta(&pending) });
     r.log(format!("{} units, {} to compile, {jobs} jobs", units.len(), work.len()));
     let t_compile = Instant::now();
+    // (the progress by each unit's share of the expected time, not by the count: the longest go first, and the many
+    // small ones are a tenth of the time)
+    let total_expected: f64 = work.iter().map(|&i| expect[i]).sum::<f64>().max(1e-9);
+    let mut done_expected = 0.0;
+    r.progress(0.0);
     let mut failed: Vec<(usize, String, bool)> = Vec::new();
     let mut fatal: Option<Error> = None;
     let mut seconds_by = (0.0, 0.0);
@@ -503,6 +508,10 @@ pub fn compile_all(units: &[Unit], keys: &Keys, s: &Session) -> Result<Compiled>
             _ => UnitResult::Compiled,
         };
         r.send(Event::Unit { name: u.name.clone(), seconds: secs, result });
+        if result != UnitResult::Failed {
+            done_expected += expect[i];
+            r.progress(done_expected / total_expected);
+        }
         if result != UnitResult::Failed {
             r.log(format!(
                 "  {:<24} {mb:>4} MB  {secs:>6.0}s  ({:.0}s){}",

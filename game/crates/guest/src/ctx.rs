@@ -160,6 +160,19 @@ impl<'a> GuestCtx<'a> {
         self.raw.z != 0
     }
 
+    /// `addend + a * b` rounded once, single precision, each a float's bits, exactly as the lifted code computes it
+    /// under this thread's FPCR: for a hook that replaces an `fmul` or `fmadd`.
+    #[must_use]
+    pub fn fpe_fma32(&self, a: u32, b: u32, addend: u32) -> u32 {
+        host_sys::fpe::fma32(&*self.raw, a, b, addend)
+    }
+
+    /// `a / b`, single precision, as [`fpe_fma32`](Self::fpe_fma32): for a hook that replaces an `fdiv`.
+    #[must_use]
+    pub fn fpe_div32(&self, a: u32, b: u32) -> u32 {
+        host_sys::fpe::div32(&*self.raw, a, b)
+    }
+
     /// Sets `s<n>`: the float's bits in the low 32 bits, the rest of the register zeroed, as an A64 scalar write.
     pub fn set_vreg_f32(&mut self, n: usize, v: f32) {
         self.raw.vreg[n] = [u64::from(v.to_bits()), 0];
@@ -320,6 +333,14 @@ mod tests {
         assert!(c.z());
         c.set_vreg(3, [1, 2]);
         assert_eq!(c.vreg(3), [1, 2]);
+    }
+
+    #[test]
+    fn exact_float_helpers_compute() {
+        let mut raw = Ctx::zeroed();
+        let c = GuestCtx::new(&mut raw);
+        assert_eq!(f32::from_bits(c.fpe_fma32(2f32.to_bits(), 3f32.to_bits(), 1f32.to_bits())), 7.0);
+        assert_eq!(f32::from_bits(c.fpe_div32(3f32.to_bits(), 2f32.to_bits())), 1.5);
     }
 
     #[test]

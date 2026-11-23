@@ -124,6 +124,14 @@ unsafe extern "C" {
     /// Sets the thread's `hos_site_callee`.
     pub fn game_host_set_site_callee(callee: u64);
 
+    // ---- the runtime's exact float helpers (builder/rt/a64_fp.c) ----
+
+    /// `addend + a * b` rounded once, single precision, as the lifted code computes it (FPCR's FZ and DN read from `c`,
+    /// Arm's NaNs): bits in (the low 32 of each), bits out. Reads only `c`'s FPCR.
+    pub fn recomp_fpe_fma32(c: *mut Ctx, a: u64, b: u64, addend: u64) -> u64;
+    /// `a / b`, single precision, as `recomp_fpe_fma32`.
+    pub fn recomp_fpe_div32(c: *mut Ctx, a: u64, b: u64) -> u64;
+
     // ---- the log, the clock, the build ----
 
     /// `hos_log_at`: one line of the log at a level (`HOS_LOG_ERROR` 0 ... `HOS_LOG_TRACE` 4), printf-style.

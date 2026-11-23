@@ -22,7 +22,7 @@ Most mods switch **while the game runs**:
 
 These still take effect at the **next start**, and the Mods tab says "Takes effect when you restart":
 
-- **code**: ExeFS patches or code modules (`exefs/`), [native code](native.md) and a mod's own hook sites
+- **code**: ExeFS patches or code modules (`exefs/`), a mod's own hook sites
   (`sites.toml`). The game's code is translated ahead of time with them in it; a mod's patches that the build made a
   switch are chosen once, before any of the game's code runs, and what they wrote into the game's data cannot be taken
   back while it runs (`host/mod_switch.c`). Turning a native mod off stops its callbacks at once; its library stays

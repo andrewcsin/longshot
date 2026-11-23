@@ -110,7 +110,6 @@ ignored**, so a tool can keep its own data in the file. Everything else is check
 | `settings` | array of objects | no | `[]` | Declared settings, at most 64: each an object with an `id`, a `type` (`toggle`, `choice`, `slider`, `number`, `text`, `keybind`, `color`), a `label` and its type's fields, checked as [the settings guide](settings.md#declaring-them) says. One that breaks a rule refuses the manifest, naming the setting |
 | `saveFlags` | array of objects | no | `[]` | The mod's own save flags, at most 256: each an `id` (1 to 64 of letters, digits, `.`, `_`, `-`), a `kind` (`switch` or `counter`), and for a counter `min` and `max` (whole numbers of 32 bits; 0 and 2147483647 when not given); `default` within them. Needs `storage`. Kept with the save slot in `storage.save` and read with `save.flags` ([storage.md](storage.md#save-flags)). One that breaks a rule refuses the manifest (field `saveFlags`) |
 | `defaultLanguage` | string | no | none | Which of the mod's languages fills in the others, a code like `"USen"` (two capitals, two lower-case letters) |
-| `native` | object | no | none | A native source mod's sources in its `native/` folder ([Native source mods](native.md)): `entry`, the source that holds `LSN_MOD_MAIN` (a `.c`, `.cc`, `.cpp` or `.cxx` path inside `native/`), and `std` (`c11`, `c17`, `c23`, `c++17`, `c++20`, `c++23`; default `c17`), the entry's language. Read by the build (`nx2/native_mods.py`), which also needs the permission `native`; the game's reader ignores it |
 | `sites` | array | no | none | Kept for the spec's inline form of a mod's own sites; not read yet. A mod's own hook sites are its `sites.toml` beside `mod.json`, with the permission `hooks.unsafe` ([Unsafe mods](unsafe.md)) |
 | `replaces` | string or array of strings | no | none | Ids this mod used to have (after a rename or a transfer), so settings and saves carry over. Not its own id |
 
@@ -216,7 +215,6 @@ risk ([the permission table](permissions.md)); `host/mod_manifest.c` takes those
 | `romfs.read`, `save.flags` | read the game's files / change the save's format |
 | `net:*`, `net.lan`, `romfs.provide` | any server / your home network / game files made at run time |
 | `memory.read`, `memory.write`, `hooks.unsafe`, `exefs` | full access to the running game: **unsafe** |
-| `native` | its own C or C++ in `native/`, compiled by the player's build, runs as the player: full access to the PC, **unsafe** ([Native source mods](native.md)) |
 | `mods.inspect`, `mods.control`, `ipc` | [system mods only](system-mods.md#system-only-permissions): a manifest may name them, and the loader keeps every other mod that does off |
 
 An unknown permission refuses the manifest (`ui.windows` too: the `ui.` ones are the three above): a mod never silently

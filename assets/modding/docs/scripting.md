@@ -915,7 +915,7 @@ Link's values ([writes](writes.md)), [items](items.md), [input](input.md) and th
 [rules](rules.md), [actors](actors.md) (writes, spawning, attaching, answers) and [scripted components](behaviour.md),
 [content](content.md), [sounds](audio.md), [screen effects](gfx.md) and [world drawing](world.md),
 [mods working together](mods-together.md), [the network](net.md), [workers](workers.md), [local IPC](ipc.md) for
-system mods, and the [unsafe tier](unsafe.md) and [native mods](native.md). Still to come: the rest of items (the whole
+system mods, and the [unsafe tier](unsafe.md). Still to come: the rest of items (the whole
 inventory: [the items guide](items.md) has what is here), and multiplayer with co-op
 ([#68](https://git.magicbean.dev/MagicBeanDev/Longshot/pulls/68)). Later and additive: `once()`, and filters on more
 events (the actors' have them). How the API is put together, for people working on Longshot itself, is in

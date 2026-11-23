@@ -13,7 +13,7 @@ Players install mods as [using mods](../../../docs/user/using-mods.md) says. The
 | **Texture pack** | PNG images named for the game's textures, swapped in by the renderer at any resolution | [Texture packs](textures.md) |
 | **Script mod** | TypeScript (or plain JavaScript) that reads the game and reacts to it, through the `longshot` API and with the player's permission: HUDs, trackers, timers, new rules, a photo mode | [Your first mod](getting-started.md), then [using the API](api-guide.md) |
 | **Content mod** | A script that adds to the game while it starts: items, actors, models, placements, texts | [Content](content.md) |
-| **Unsafe and native mods** | The game's memory by address, its files, hooks at places of the mod's own, and C or C++ compiled on the player's PC | [Unsafe mods](unsafe.md), [native source mods](native.md) |
+| **Unsafe mods** | The game's memory by address, its files, and hooks at places of the mod's own | [Unsafe mods](unsafe.md) |
 
 Most mods are script mods, often with some files of their own.
 

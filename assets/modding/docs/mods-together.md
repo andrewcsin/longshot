@@ -120,10 +120,10 @@ if (!r.shown) log.info(`not in the status: ${r.reason}`);
   system mod's export can do what the system mod holds (Discord's local socket, `ipc`), and the calling mod gets none of
   it. `caller()` is the player's mod; a system mod that guards an export (`guard`) checks the caller's own permissions.
 - **Its types are in `@longshot/api`.** Each library system mod's published declarations (its `mod.d.ts`, which
-  `longshot-mod types` writes) are part of `@longshot/api`'s `longshot.d.ts` (written by `modapi/generate.py`), so
+  `longshot-mod types` writes) are part of `@longshot/api`'s `longshot.d.ts` (written by `schema-gen` (game/tools/schema-gen)), so
   `"types": ["@longshot/api"]` in `tsconfig.json` is all a dependent needs, with no portal and no path to a checkout or a
   game folder. `longshot-mod add system/discord` (with `--optional`) writes the `mod.json` entry and nothing else.
-- **Testing it.** The fake game runs this checkout's system mod (`assets/modding/system/<name>`) beside a mod that depends on it,
+- **Testing it.** The fake game runs this checkout's system mod (`game/mods/<name>`) beside a mod that depends on it,
   as the game runs the one its build ships: `game.systemMod("discord")` is its game (its log, its settings), and
   `game.systemMod("discord", { off: true })` the player having switched it off. See the
   [discord-status example](../examples/discord-status).
@@ -234,7 +234,7 @@ and its tests (`game.addMod(folder)`, and `game.fakeMod(id, { exports })` to sta
 ## For contributors
 
 The module is JavaScript Longshot ships, `modapi/together/runtime.js` (one source for `longshot/mods`, `longshot/net`,
-`longshot/ipc` and `longshot/worker`), made into `host/modapi/together_js.h` by `modapi/generate.py` and evaluated in a mod's runtime
+`longshot/ipc` and `longshot/worker`), made into `host/modapi/together_js.h` by `schema-gen` (game/tools/schema-gen) and evaluated in a mod's runtime
 at its first import of one of them (`host/modapi/ui_module.c`). It is a thin layer: every check is the host's, in C.
 
 | File | What it holds |

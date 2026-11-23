@@ -37,9 +37,9 @@ fake game with `longshot-mod test`.
 ## Layout
 
 ```
-modapi/                                  the modding API's definition, apart from the game's host and the build
+game/modapi/                             the modding API's definition, apart from the game's host and the build
   schema/*.toml                          the one source of truth
-  generate.py                            the generator: python -I modapi/generate.py [--check]
+  (the generator is game/tools/schema-gen: cargo run -p schema-gen [-- --check])
   ui/runtime.js                          longshot/ui and its jsx-runtime: the reconciler, in JavaScript (ui.md)
   ui/longshot-ui.d.ts                    their types, by hand, included in longshot.d.ts
   behaviour/runtime.js, *.d.ts           longshot/behaviour (scripted components), in JavaScript (behaviour.md)
@@ -63,7 +63,6 @@ assets/modding/                          what the build ships of it (in assets/,
                                          all TypeScript (src/, .tsx for a UI; test/*.test.ts; no dist/)
   templates/new-mod/                     the mod `longshot mod new` writes
 host/modapi/longshot_api.h               the host's bindings (generated)
-host/modapi/native/longshot_native.h     the C interface of native mods (native.md): the host's and the mods' one copy
 host/modapi/modrt.h                      the loader, as host/mods.c sees it
 host/modapi/runtime.c                    one QuickJS-ng runtime per mod: its heap, budgets and faults
 host/modapi/sourcemap.c                  a mod's source maps, read at its first stack line that needs one: a fault's and a
@@ -134,7 +133,7 @@ Why these names:
 ## Generated files
 
 Generated files are committed, like the SPIR-V headers in `gpu/vk/shaders/`: each names the schema's SHA-256 (over
-every `modapi/schema/*.toml`, LF line endings) in its first lines, and `python -I modapi/generate.py --check` (run by
+every `modapi/schema/*.toml`, LF line endings) in its first lines, and `cargo run -p schema-gen --check` (run by
 `tests/test_modapi_schema.py`) fails when one differs from what the schema makes now. Never edit one: change the
 schema and run the generator.
 
@@ -150,7 +149,7 @@ schema and run the generator.
 | `host/modapi/together_js.h`, `assets/modding/packages/mod-tools/lib/together-runtime.js` | `modapi/together/runtime.js` the same way (`modtogether_js_source`) |
 | `host/modapi/behaviour_js.h`, `assets/modding/packages/mod-tools/lib/behaviour-runtime.js` | `modapi/behaviour/runtime.js` the same way (`modbehaviour_js_source`) |
 | `host/modapi/testing_js.h`, `assets/modding/packages/mod-tools/lib/testing-runtime.js` | `modapi/testing/runner.js`, the game's test runner, the same way (`modtesting_js_source`) |
-| `host/modapi/system_mods.h` | The system mods the build ships (`assets/modding/system/<name>/`): each one's name, the hash of its files and its manifest's `system` defaults, and the local endpoints they declare (`modrt_system_ipc`). Made from `assets/modding/system/`, not from the schema; a library system mod's `mod.d.ts` goes into `longshot.d.ts` |
+| `host/modapi/system_mods.h` | The system mods the build ships (`game/mods/<name>/`): each one's name, the hash of its files and its manifest's `system` defaults, and the local endpoints they declare (`modrt_system_ipc`). Made from `game/mods/`, not from the schema; a library system mod's `mod.d.ts` goes into `longshot.d.ts` |
 | `assets/modding/packages/mod-tools/lib/ui-runtime.js` | The same source, for the fake game, with a line naming where it comes from |
 
 The generator also checks that both packages' `version` is the API's `major.minor`.
@@ -739,7 +738,7 @@ which permission each member needs from `lib/schema.json`'s namespaces (`lib/sca
    parent), or add members to an existing file. A new module is a `[[module]]` in `api.toml` (drop `reserved` from one
    that was kept for it). New permissions go to `api.toml` with their first user. A function that will grow takes a
    trailing options record now.
-2. `python -I modapi/generate.py`.
+2. `cargo run -p schema-gen`.
 3. Add the fakes to `assets/modding/packages/mod-tools/lib/services.js` (a function's, an event's payload, a record constant's
    value; and fake state with its setter in `fake-game.js`).
 4. Write the host's `lsapi_impl_*`: in `host/modapi/services.c` when the host has it itself, in
@@ -773,7 +772,7 @@ which permission each member needs from `lib/schema.json`'s namespaces (`lib/sca
 | 9.7 | `session` | `session` | M9 | |
 | 10 | `gfx` (`longshot/gfx`), later `world`, `capture` | `gfx.shader`, later `gfx.world` | M10 | **In** for screen effects ([gfx.md](gfx.md)): `gfx.effect(options)` takes one structured `value` (its TypeScript type `EffectOptions` written by hand with `ts`, as a record cannot hold a `value` field), checked by the host; the `Effect` handle's `set` takes the params as a `value` too. The world layer **in** (`gfx.world`, under its own `gfx.world`: [world.md](world.md)); models later |
 | 9 | `world` (`ray`) | `state.read` | | A Promise of the first hit on the scenery (no options yet: other layers wait for a run), cast by the game's physics step after the frame that asked it (at most 64 a frame a mod; null after 4 frames uncast). Preview: no build answers it yet (`has("world.ray")` is false), as `modapi/schema/world.toml` says |
-| 8.6 | `native` (`call`) and native source mods | none (the mod is marked unsafe) | M11 | **In** ([native.md](native.md)): C built with the game from the mod's `native/`, called from its script |
+| 8.6 | `native` (`call`) and native source mods | none (the mod is marked unsafe) | M11 | **Removed**: native C mods are gone; Longshot's own native code is Rust system mods (game/DESIGN.md) |
 | | `behaviour` (`longshot/behaviour`: JavaScript) | `actors.read` | the actor kit | **In** ([behaviour.md](behaviour.md)): scripted components on actor types |
 | 8.3, 12.4 | `memory`, `romfs`, `hooks` | `memory.read`, `memory.write`, `romfs.read`, `hooks.unsafe` | M11 | **In** ([unsafe.md](unsafe.md)): `bytes` results and parameters; `hooks.listen` by the site's name in the mod's own `sites.toml` (not a namespace a site: a mod's sites are its own, and are known at the build, not to the schema) |
 

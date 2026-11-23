@@ -2,7 +2,7 @@
 //! built from IEEE arithmetic rounded to nearest. Every helper takes floats of any shape (a scalar or a vector of H, S
 //! or D) and works lane by lane.
 //!
-//! **The model** (the old lifter's, which the game runs under):
+//! **The model** (the host's, which the game runs under):
 //! - rounding is to nearest, ties to even: FPCR.RMode is not read (the explicit roundings of FRINT* and FCVT*, and
 //!   FCVTXN's round to odd, are the instructions' own);
 //! - FPCR.FZ is read at each instruction: single and double operands that are subnormal count as zeros of their sign,
@@ -316,7 +316,7 @@ impl Sem<'_> {
     }
 
     /// Whether `a` × `b` is infinity times zero, lane by lane.
-    fn inf_times_zero(&mut self, a: Value, b: Value) -> Value {
+    pub(crate) fn inf_times_zero(&mut self, a: Value, b: Value) -> Value {
         let (ia, ib) = (self.is_inf(a), self.is_inf(b));
         let (za, zb) = (self.is_fzero(a), self.is_fzero(b));
         let x = self.bin(BinOp::And, ia, zb);

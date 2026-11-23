@@ -51,7 +51,7 @@ impl Sem<'_> {
                 }
             }
             Insn::Ordered { load, size, rt, rn, .. } => {
-                // (LDAR, LDLAR, STLR, STLLR: sequentially consistent, as the old lifter; a release store marks, SP or not)
+                // (LDAR, LDLAR, STLR, STLLR: sequentially consistent; a release store marks, SP or not)
                 let at = self.xsp(rn);
                 let ty = access_type(size);
                 if load {
@@ -142,18 +142,13 @@ impl Sem<'_> {
     /// A register-offset access's index: Rm extended to 64 bits and shifted (ExtendReg).
     fn index(&mut self, rm: Reg, extend: Extend, amount: u32) -> Value {
         let x = self.x(rm);
-        let v = match extend {
-            Extend::Uxtw => self.zext(x, Type::I32),
-            Extend::Sxtw => self.zext(x, Type::I32),
-            _ => x,
-        };
+        let v = if matches!(extend, Extend::Uxtw | Extend::Sxtw) { self.zext(x, Type::I32) } else { x };
         let v = self.resize(v, Type::I64, extend == Extend::Sxtw);
         self.shl_k(v, amount)
     }
 
     pub(crate) fn store(&mut self, at: Value, value: Value, bytes: u32, stack: bool) {
-        let space = if stack { Space::Stack } else { Space::Guest };
-        self.op(Op::Store { addr: at, value, space, order: None });
+        self.op(Op::Store { addr: at, value, space: space(stack), order: None });
         if !stack {
             self.op(Op::Mark { addr: at, bytes });
         }
@@ -204,14 +199,16 @@ impl Sem<'_> {
         let step = self.k64(u64::from(bytes));
         let second = self.bin(BinOp::Add, a.at, step);
         match kind {
-            PairKind::Store => {
-                let v1 = self.read(rt, size.0 == 3, false);
-                let v2 = self.read(rt2, size.0 == 3, false);
-                let space = if a.stack { Space::Stack } else { Space::Guest };
-                self.op(Op::Store { addr: a.at, value: v1, space, order: None });
-                self.op(Op::Store { addr: second, value: v2, space, order: None });
+            PairKind::Store | PairKind::StoreFp => {
+                let (v1, v2) = if kind == PairKind::Store {
+                    (self.read(rt, size.0 == 3, false), self.read(rt2, size.0 == 3, false))
+                } else {
+                    (self.vread(VReg(rt.0), ty), self.vread(VReg(rt2.0), ty))
+                };
+                self.op(Op::Store { addr: a.at, value: v1, space: space(a.stack), order: None });
+                self.op(Op::Store { addr: second, value: v2, space: space(a.stack), order: None });
                 if !a.stack {
-                    // (a pair marks once, for its whole span, as the old lifter)
+                    // (a pair marks once, for its whole span)
                     self.op(Op::Mark { addr: a.at, bytes: 2 * bytes });
                 }
             }
@@ -226,16 +223,6 @@ impl Sem<'_> {
                 self.write(rt, v1, false);
                 self.write(rt2, v2, false);
             }
-            PairKind::StoreFp => {
-                let v1 = self.vread(VReg(rt.0), ty);
-                let v2 = self.vread(VReg(rt2.0), ty);
-                let space = if a.stack { Space::Stack } else { Space::Guest };
-                self.op(Op::Store { addr: a.at, value: v1, space, order: None });
-                self.op(Op::Store { addr: second, value: v2, space, order: None });
-                if !a.stack {
-                    self.op(Op::Mark { addr: a.at, bytes: 2 * bytes });
-                }
-            }
             PairKind::LoadFp => {
                 let v1 = self.op(Op::Load { ty, addr: a.at, order: None });
                 let v2 = self.op(Op::Load { ty, addr: second, order: None });
@@ -247,7 +234,7 @@ impl Sem<'_> {
         Ok(())
     }
 
-    /// CAS and CASP: sequentially consistent; the page marked whether it swapped or not (the old lifter's).
+    /// CAS and CASP: sequentially consistent; the page marked whether it swapped or not.
     fn cas(&mut self, pair: bool, size: Size, rs: Reg, rt: Reg, rn: Reg) {
         let at = self.xsp(rn);
         let next = |r: Reg| Reg(r.0 + 1);
@@ -283,4 +270,9 @@ impl Sem<'_> {
         self.write(rs, lo, false);
         self.write(next(rs), hi, false);
     }
+}
+
+/// The space of a store through SP (`stack`: one the GPU never reads, so that it marks no page) or any other base.
+pub(crate) fn space(stack: bool) -> Space {
+    if stack { Space::Stack } else { Space::Guest }
 }

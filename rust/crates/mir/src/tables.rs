@@ -1,7 +1,8 @@
-//! The constants of the Arm ARM's estimate functions and of AES, worked out from their definitions.
+//! The constants of the Arm ARM's reciprocal square root estimate and of AES, worked out from their definitions (the
+//! reciprocal estimate needs no table: sem computes it, one division).
 
 /// The AES S-box (FIPS 197): each byte's inverse in GF(2^8) (0 for 0), through the affine map.
-pub fn aes_sbox() -> [u8; 256] {
+pub(crate) fn aes_sbox() -> [u8; 256] {
     let mul = |mut a: u8, mut b: u8| {
         let mut p = 0u8;
         while b != 0 {
@@ -27,17 +28,9 @@ pub fn aes_sbox() -> [u8; 256] {
     sbox
 }
 
-/// RecipEstimate (the Arm ARM's): for `a` of 256 to 511 (an operand in [0.5, 1) in units of 1/512), the estimate of its
-/// reciprocal, 256 to 511 (in [1, 2) in units of 1/256).
-pub fn recip_estimate(a: u32) -> u32 {
-    let a = a * 2 + 1;
-    let b = (1 << 19) / a;
-    b.div_ceil(2)
-}
-
 /// RecipSqrtEstimate (the Arm ARM's): for `a` of 128 to 511 (an operand in [0.25, 1) in units of 1/512), the estimate
 /// of its reciprocal square root, 256 to 511.
-pub fn recip_sqrt_estimate(a: u32) -> u32 {
+pub(crate) fn recip_sqrt_estimate(a: u32) -> u32 {
     let a = if a < 256 { a * 2 + 1 } else { ((a >> 1) << 1 | 1) * 2 };
     let mut b = 512u64;
     while u64::from(a) * (b + 1) * (b + 1) < 1 << 28 {
@@ -54,7 +47,6 @@ mod tests {
     fn known_values() {
         let s = aes_sbox();
         assert_eq!((s[0x00], s[0x01], s[0x53], s[0xff]), (0x63, 0x7c, 0xed, 0x16));
-        assert_eq!(recip_estimate(256), 511);
         assert!((128..512).all(|a| (256..512).contains(&recip_sqrt_estimate(a))));
     }
 }

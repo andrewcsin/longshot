@@ -12,7 +12,7 @@
 //!
 //! **Control.** A block ends in a [`Term`]: a jump or branch to a block of this function, a tail call of another
 //! function, a return, an indirect jump, a switch over a recovered jump table, or a trap. An [`Edge`] that goes back
-//! (to an address at or below the branch's) polls for an interrupt first, as the old lifter's back edges do.
+//! (to an address at or below the branch's) polls for an interrupt first, so that a loop never keeps its core.
 //!
 //! **Fast paths.** A computation that is cheap in the common case and long in the rare one (a float operation: the
 //! host's IEEE op, unless a NaN or a flushed subnormal is involved) is an [`Op::Checked`]: its fast value, computed
@@ -24,7 +24,6 @@ use std::fmt::{self, Display, Formatter};
 
 mod tables;
 mod verify;
-pub use tables::{aes_sbox, recip_estimate, recip_sqrt_estimate};
 pub use verify::VerifyError;
 
 /// A vector's element type.

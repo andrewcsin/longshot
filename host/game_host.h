@@ -120,14 +120,19 @@ int hos_mem_mapped(uint64_t addr, uint64_t n);
 /* ---- main's image (gen/image.c, the lift's; hos.h has its build id) */
 extern const uint64_t hos_main_base, hos_main_size, hos_main_code_end;
 
-/* ---- guest memory for the game's Rust (host/game_guest.c: game/crates/guest calls these, a64.h's are inline) */
+/* ---- guest memory for the game's Rust (host/game_guest.c, host/hos_thread.c: game/crates/host-sys binds these, a64.h's
+   are inline) */
 uint64_t hos_guest_end(void);                                       /* the guest window's end: an address below it is in it */
 uint64_t hos_guest_load(Ctx *c, uint64_t a, unsigned size);         /* 1, 2, 4 or 8 bytes, as recomp_load* */
 void hos_guest_store(Ctx *c, uint64_t a, unsigned size, uint64_t v);   /* as recomp_store*: its pages marked */
+void *hos_guest_bytes(uint64_t a, uint64_t n);                      /* the n bytes' host address, NULL unless all in the window */
 void *hos_guest_word(uint64_t a, unsigned size);                   /* an aligned 4- or 8-byte word's host address, or NULL */
-void hos_guest_mark(uint64_t a, unsigned size);                     /* its pages marked after an atomic write */
-int hos_guest_wait32(uint64_t a, uint32_t expected, uint32_t ms);   /* sleep while the word is expected (WaitOnAddress) */
-void hos_guest_wake32(uint64_t a, int all);                         /* wake one sleeper on it, or all */
+void hos_guest_mark(uint64_t a, unsigned size);                     /* every page of the range marked, after the Rust wrote it */
+/* sleep while the guest word at a is expected, at most ms (UINT32_MAX: no limit): 1 woken or changed, 0 the time ran out
+   (or no wait on this system, or no word); and wake one sleeper on it, or all. On the same WaitOnAddress as hos_wait_on */
+int hos_guest_wait32(uint64_t a, uint32_t expected, uint32_t ms);
+void hos_guest_wake32(uint64_t a, int all);
+void hos_free(void *p);   /* frees what the host allocated and handed the game (hos_romfs_read's, hos_zs_read_romfs's) */
 /* ---- what the game's Rust (game/crates/host-sys) needs besides */
 /* The game build's named locations (game/crates/oot's Location): their names, NULL-terminated, and in *at their guest
    addresses, one each; both live for the whole run. The lift's table defines it for a build whose locations.toml names

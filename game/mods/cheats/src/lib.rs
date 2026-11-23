@@ -31,7 +31,13 @@
 //! > DEALINGS IN THE SOFTWARE.
 
 pub mod key;
+pub mod memory;
 pub mod parse;
+pub mod program;
+pub mod vm;
 
 pub use key::{SwitchKey, fnv1a32};
+pub use memory::{Buttons, Memory, Region, Unmapped};
 pub use parse::{ParsedCheat, parse};
+pub use program::{Program, Unsupported};
+pub use vm::{OPS_PER_RUN, RunEnd, Vm};

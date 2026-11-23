@@ -47,6 +47,8 @@ static char *fake_getenv(const char *name) {
 #define hos_log(...) ((void)0)
 int hos_ini_option(const char *key, int other) { ++ini_reads; return !strcmp(key,"frame_rate_cap") ? chosen : other; }
 int rx_option(int id, int other) { return id == HOS_OPT_FPS_CAP ? chosen : id == 0 ? !per_frame : other; }
+static int64_t movie_seen;   /* (game/game.h game_movie_seen_ns: a movie player's last update, the game side's) */
+int64_t game_movie_seen_ns(void) { return movie_seen; }
 SELECTION
 static int present_interval;
 INTERVAL
@@ -69,7 +71,7 @@ int main(int argc, char **argv) {
     }
     /* Movies must not defeat an explicit 30 cap. The upstream 60-only assist
        still boosts to 240 and expires, with no extra environment/ini reads. */
-    movie_seen_at = (uint64_t)now;
+    movie_seen = now;
     if (!override) chosen = -1;
     fps_refresh();
     const int row = override ? expected : 30;

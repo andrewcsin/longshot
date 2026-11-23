@@ -196,6 +196,20 @@ mod tests {
     }
 
     #[test]
+    fn the_sysroot_s_place_is_not_part_of_a_key() {
+        // (the AppImage's sysroot was mounted at another /tmp/.mount_* at each start: a key holding it compiled
+        // everything again; the sysroot is named by what it is)
+        let key = |mount: &str| {
+            let sysroot = format!("/tmp/.mount_{mount}/usr/lib/longshot/sysroot");
+            let mut a = Anchors::new();
+            a.add("sysroot", Path::new(&sysroot));
+            normal_flags(&s(&[&format!("--sysroot={sysroot}"), "-O2"]), &a)
+        };
+        assert_eq!(key("aaa"), key("bbb"));
+        assert_eq!(key("aaa"), "--sysroot=<sysroot>\0-O2");
+    }
+
+    #[test]
     fn every_part_moves_the_key() {
         let b = base("cc1", "-O2", "abc", &[]);
         assert_ne!(b, base("cc2", "-O2", "abc", &[]));

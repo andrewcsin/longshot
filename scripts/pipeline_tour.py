@@ -50,7 +50,7 @@ of Link the counters are cleared (<file>.reset: the loading, the prepare and the
 they are written (<file>.dump) and moved to <dir>/<run name>.profraw, with <run name>.json saying where they were recorded. A
 renderer that takes neither request fails the run rather than leaving nothing. The pipeline lists are made as without it (the
 counting renderer is slower, its pipelines the same). merge-profile then merges <dir>/*.profraw with the toolchain's
-llvm-profdata into work/longshot_vk.profdata (what nx2/make_game.py builds with); --publish also writes
+llvm-profdata into work/longshot_vk.profdata (a build takes it with RX_VK_PGO=<that file>); --publish also writes
 assets/profiles/longshot_vk.profdata.xz (xz -9e) and the note for assets/profiles/README.md (<dir>/README-note.md).
 
 compare: two lists' pipelines against each other (either may be a tour's merged <out>/<name>.bin, a run's states.bin or a
@@ -772,7 +772,7 @@ def parser():
                    "or tour.bin.xz) has that this tour's lacks, and the other way round (compare)")
     mp = sub.add_parser("merge-profile", help="the --vk-profile counters merged into the renderer's play profile")
     mp.add_argument("dir", help="the --vk-profile folder (its *.profraw)")
-    mp.add_argument("--out", help="the merged profile (default work/longshot_vk.profdata, which nx2/make_game.py builds with)")
+    mp.add_argument("--out", help="the merged profile (default work/longshot_vk.profdata, which RX_VK_PGO=<file> builds with)")
     mp.add_argument("--publish", action="store_true", help="also write assets/profiles/longshot_vk.profdata.xz (xz -9e) and "
                     "the note for assets/profiles/README.md")
     mp.add_argument("--llvm-profdata", metavar="PATH", help="this llvm-profdata, not the toolchain's (the compiler's that "

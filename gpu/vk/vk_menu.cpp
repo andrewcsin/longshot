@@ -1945,6 +1945,22 @@ float title_banner(ui::Ctx& c, const char* title, const char* right) {
     if (right) ui::text_mid_right(c, c.f.body, 17 * s, c.w - c.safe, hh * 0.5f + s, ui::kBannerInk, right);
     return hh;
 }
+void page_scroll_bar(ui::Ctx& c, float x, float top, float bottom, int n, int shown, float first) {
+    scroll_bar(c, x, top, bottom, n, shown, first);
+}
+namespace {
+TextField page_search_field;   // (a page's search: the Progress page's, menu/progress.cpp)
+}
+const char* page_search_text() { return page_search_field.text; }
+bool page_search_typing() { return editing == &page_search_field; }
+int page_search_caret() { return page_search_field.caret; }
+void page_search_start() {
+    if (!editing) page_search_field.max = 40, edit_start(page_search_field, nullptr);
+}
+void page_search_clear() {
+    if (editing == &page_search_field) edit_end(false);
+    text_set(page_search_field, "");
+}
 namespace {
 /// Keep translated microphone explanations readable in the available help area. Other help keeps its normal size.
 float mic_help_font_size(ui::Ctx& c, const char* help, float width, float height) {

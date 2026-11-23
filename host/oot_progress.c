@@ -65,6 +65,7 @@ typedef struct {
     const char *areas[3];      /* its maps' folders in romfs Banc, also its flags' first word (ForestTemple_..., DungeonInfo.ForestTemple.) */
     const char *words[3];      /* other first words of a name's parts that are its (a boss's) */
     const char *rewards[6];    /* what Link has after it that no chest of its gives (the inventory editor's names) */
+    const char *shown[3];      /* first words of names shown with it but never set by its switch (a boss rush's records) */
 } GroupDef;
 
 static const GroupDef GROUPS[] = {
@@ -74,7 +75,7 @@ static const GroupDef GROUPS[] = {
     {"Dodongo's Cavern", 0, {{"Step_Get_StoneOfFire", NULL}}, {"DodongoCavern"}, {"KingDodongo"},
      {"Item_Melody_SariaSong", "Item_Gauntlet_Goron", "Item_Stone_Fire"}},
     {"Jabu-Jabu's Belly", 0, {{"Step_Get_StoneOfWater", NULL}}, {"InsideJabuJabuBelly", "Insidejabujabu"}, {"Barinade"},
-     {"Item_Stone_Water"}},
+     {"Item_Stone_Water"}, {"InsidejaubjabuBelly"}},   /* (the game's own spelling, for its lift's switches) */
     /* (DoorOfTime's Step05: the Song of Time learnt (Dm_MelodyGet_Time), the door shut; the altar's event asks
        DoorOfTime_IsAfter_Step04_Exp and opens it (Dm_TimeTemple_0010, Step06), the Master Sword ends it) */
     {"Ocarina of Time", 0, {{"Step_DoorOfTime", "Step05"}}, {0}, {0}, {"Item_Ocarina_Time", "Item_Melody_TimeSong"}},
@@ -115,7 +116,7 @@ static const GroupDef GROUPS[] = {
     {"Diving game", 1, {{"Step_MiniGame_Diving", NULL}}, {0}, {0}, {0}},
     {"Fishing", 1, {{"Step_MiniGame_Fishing", NULL}}, {0}, {0}, {0}},
     {"Target shooting", 1, {{"Step_MiniGame_HitTarget", NULL}}, {0}, {0}, {0}},
-    {"Boss rush", 1, {{"Step_SubEvent_AllBossBattle", NULL}}, {0}, {0}, {0}},
+    {"Boss rush", 1, {{"Step_SubEvent_AllBossBattle", NULL}}, {0}, {0}, {0}, {"DreamWorld", "DreamBossStage", "Npc_Dream"}},
 };
 #define NGROUPS (int)(sizeof GROUPS / sizeof GROUPS[0])
 
@@ -170,6 +171,8 @@ typedef struct {
     int nchests;
     uint32_t *opens;    /* the overworld's chests that give one of its rewards (the Kokiri Sword's): opened with it */
     int nopens;
+    uint32_t *shown;    /* its other named flags (where Link is, a room's switches, a fight, its records): listed, left as they are */
+    int nshown;
 } Group;
 
 /* a chapter that waits for another to be complete (RSDB/Challenge's DependFlagName, <chapter>_IsCompleted_Exp): the game
@@ -554,6 +557,18 @@ static void group_steps(void) {
 
 /* RSDB/Challenge's rows (a BYML array of dicts): each chapter's DependFlagName, <chapter>_IsCompleted_Exp, as a Depend
    (a row's __RowId is Work/Challenge/<chapter>.game__challenge__Challenge.gyml; its Enum is Step_<chapter>) */
+/* the group whose maps' folder or shown words a name begins with (its rooms' state, a boss rush's records), -1 none */
+static int shown_group(const char *name) {
+    for (int g = 0; g < NGROUPS; g++)
+        for (int k = 0; k < 6; k++) {
+            const char *w = k < 3 ? GROUPS[g].areas[k] : GROUPS[g].shown[k - 3];
+            if (!w) continue;
+            const size_t n = strlen(w);
+            if (!strncmp(name, w, n) && (name[n] == '_' || name[n] == '.' || !name[n])) return g;
+        }
+    return -1;
+}
+
 /* a map file's chests to the group of its folder (read_many) */
 static void use_chests(const RomfsEntry *e, const uint8_t *d, size_t n) { map_chests(e->g, e->folder, d, n); }
 
@@ -868,6 +883,21 @@ static DWORD WINAPI reader(void *arg) {
             break;
         }
     }
+    /* the rest of each group's named flags (no switch sets them: a talk's stay in the lists) */
+    int shown = 0;
+    for (uint32_t f = 0; data.owner && f < data.cat.nflags; f++) {
+        const ProgressFlag *pf = &data.cat.flags[f];
+        if (!pf->name || pf->kind == PROGRESS_BOOL64 || data.owner[f] >= 0) continue;
+        const char *name = progress_flag_name(&data.cat, pf);
+        if (!strncmp(name, "HaveTalked", 10) || !strncmp(name, "IsVisitLocation.", 16)) continue;
+        const int g = shown_group(name);
+        if (g < 0) continue;
+        Group *gr = &data.groups[g];
+        uint32_t *l = realloc(gr->shown, (size_t)(gr->nshown + 1) * sizeof *l);
+        if (!l) continue;
+        gr->shown = l, l[gr->nshown++] = f, data.owner[f] = (int8_t)g, shown++;
+    }
+    hos_log("progress: %d flags shown with their groups, left as they are (rooms, fights, records)", shown);
     const unsigned long long t_chests = GetTickCount64();
     int chests = 0;
     for (int g = 0; g <= NGROUPS; g++) chests += data.groups[g].nchests;
@@ -1017,6 +1047,8 @@ int hos_progress_group_rewards(int g) {
 const char *hos_progress_group_reward(int g, int i) { return GROUPS[g].rewards[i]; }
 int hos_progress_group_flags(int g) { return grp(g) ? grp(g)->nflags : 0; }
 uint32_t hos_progress_group_flag(int g, int i) { return data.groups[g].flags[i]; }
+int hos_progress_group_shown(int g) { return grp(g) ? grp(g)->nshown : 0; }
+uint32_t hos_progress_group_shown_flag(int g, int i) { return data.groups[g].shown[i]; }
 int hos_progress_flag_group(uint32_t flag) { return hos_progress_state() == 2 && flag < data.cat.nflags ? data.owner[flag] : -1; }
 
 /* an Enum flag's value as its index among its values (the lock held): -1 not known */

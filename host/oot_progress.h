@@ -124,6 +124,10 @@ int hos_progress_group_rewards(int g);
 const char *hos_progress_group_reward(int g, int i);
 int hos_progress_group_flags(int g);
 uint32_t hos_progress_group_flag(int g, int i);
+/* A group's other named flags (where Link is in its maps, a room's switches, a fight, a boss rush's records): listed with it,
+   set only by hand, never by its switch */
+int hos_progress_group_shown(int g);
+uint32_t hos_progress_group_shown_flag(int g, int i);
 /* A flag's group (the count for an overworld chest), -1 none */
 int hos_progress_flag_group(uint32_t flag);
 

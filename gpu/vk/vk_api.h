@@ -247,6 +247,8 @@ typedef struct MkwVkProgress {
     const char *(*status)(void);
     const char *(*step_text)(uint32_t flag, int step, int which);
     void (*read)(void);
+    int (*group_shown)(int g);
+    uint32_t (*group_shown_flag)(int g, int i);
 } MkwVkProgress;
 
 typedef struct MkwVkHost {

@@ -23,6 +23,16 @@ void segments_cell(ui::Ctx& c, ImVec2 a, ImVec2 b, const char* const* labels, in
 void choice_cell(ui::Ctx& c, ImVec2 a, ImVec2 b, const std::string& value, bool sel, bool left, bool right, bool fixed = false,
                  float text_px = 18);
 
+/// The scroll bar at x, beside a list of n lines of which shown fit, the first shown at `first` (none when all fit)
+void page_scroll_bar(ui::Ctx& c, float x, float top, float bottom, int n, int shown, float first);
+/// A page's search field (the menu's text field: typed into while it has the keyboard, Enter keeps the text, Esc puts it
+/// back as it was): its text ("" none), whether it has the keyboard now, the keyboard given to it, its text cleared
+const char* page_search_text();
+bool page_search_typing();
+int page_search_caret();   // (where it types, in characters)
+void page_search_start();
+void page_search_clear();
+
 /// One of the Inventory editor's items by its pouch name: how many Link has (-1 not known), *label its name in the editor
 int menu_inventory_count(const char* pouch, const char** label);
 

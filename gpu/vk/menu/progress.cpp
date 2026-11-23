@@ -6,6 +6,11 @@
 // and takes its input, for vk_menu.cpp's page 6 (progress_page_draw, progress_page_input). What it asks of vk_menu.cpp
 // (the banner, the column, the mouse's map, the Inventory editor's counts) is menu_page.h's.
 //
+// The first line searches: Confirm (or a click) gives it the keyboard, and the lines are then the ones whose words or game
+// name hold every word typed, from every group and list as if all were open; Back clears it. A scroll bar beside the lines
+// says where they are. Everything else (the flags no group takes) is in lists by kind (categories: places, people, Navi's
+// hints, ...), and a group lists last the flags of its maps its switch leaves as they are (rooms, fights, records).
+//
 // Up and Down a line, Q and E the previous or next group; on a group, Confirm does it all (or undoes it, when done) and
 // Right and Left open and fold it; on a line, Confirm turns it over and Left and Right step an Int or an Enum (a chapter's
 // step). Each group has a switch at its right (Not done, Part done, Done) and each line of two values one (Off, On; Not
@@ -37,7 +42,8 @@ namespace mkwvk {
 
 namespace {
 
-enum LineKind { kHeading, kGroup, kChapter, kChest, kReward, kFlag, kOtherGroup, kNote };   // (kNote: a chapter's next step, in words)
+enum LineKind { kHeading, kGroup, kChapter, kChest, kReward, kFlag, kOtherGroup, kNote, kSearch, kSubhead };
+// (kNote: a chapter's next step, in words; kSearch: the search line, the first; kSubhead: a small heading inside a list)
 struct Line {
     LineKind kind;
     int group = -1;            // (its group; for kOtherGroup, which of the two folded lists: the overworld's chests, the rest)
@@ -46,6 +52,7 @@ struct Line {
     const char* where = nullptr;   // (a chest's map)
     bool matters = false;          // (a chest its group opens)
     const char* text = nullptr;    // (a heading's)
+    bool left = false;             // (a group's flag its switch leaves as it is: hos_progress_group_shown)
 };
 std::vector<Line> lines;
 struct Cell {
@@ -97,6 +104,116 @@ std::string readable(const char* raw) {
     return words;
 }
 
+/// Everything else's lists after the overworld's chests and the title cards: the named flags no group takes, by the first
+/// words of their names (the places by their area, in the order they come in the game). The last takes the rest
+struct Category {
+    const char* label;
+    const char* const* words;   // (names that begin with one of these; nullptr: the places, kPlaces)
+};
+const char* const kItemWords[] = {"IsGet", "Get_", "Item_", "Found", "MagicBean", "LookedMask", "CanEquippedWithMask",
+                                  "GatheringTokenGold", nullptr};
+const char* const kPeopleWords[] = {"Npc_", "NPC_", "IsNpc", "IsMalonAppear", "Pierre", "Askpierre", "Bonooru", "AskBonooru",
+                                    "BlowingOcarinaForBonooru", "HappyMaskSaleMan", "GuidePoe", "ScrubBusiness", "Animal", "Hylia_",
+                                    nullptr};
+const char* const kCutsceneWords[] = {"HavePlayedEvent.", "Dm_", "DmF_", nullptr};
+const char* const kNaviWords[] = {"Navi", "HavePlayedNaviBalloon", nullptr};
+const char* const kGameWords[] = {"MiniGame", "Minigame", "HorseRace", nullptr};
+const char* const kReadWords[] = {"HaveRead", "Diary", nullptr};
+const char* const kObjectWords[] = {"Gimmick", "Appear", "IsAppear", "Enemy", "GossipStone", "WarpPoint", "DungeonWarp", "Unlocked",
+                                    "IsTreasureBoxOpen", nullptr};
+const char* const kStateWords[] = {"UI_", "UI.", "Area_", "Sequence", "PlayerStatus", "Disable", nullptr};
+const char* const kTalkWords[] = {"HaveTalked", nullptr};
+const char* const kNoWords[] = {nullptr};
+const Category kCategories[] = {{"Places", nullptr},
+                                {"Items and rewards found", kItemWords},
+                                {"People", kPeopleWords},
+                                {"Cutscenes seen", kCutsceneWords},
+                                {"Navi's hints", kNaviWords},
+                                {"Mini-games", kGameWords},
+                                {"Signs and notes read", kReadWords},
+                                {"Objects, enemies and switches", kObjectWords},
+                                {"Game state", kStateWords},
+                                {"Conversations", kTalkWords},
+                                {"Other flags", kNoWords}};
+constexpr int kNCategories = (int)(sizeof kCategories / sizeof kCategories[0]);
+/// the places' first words (the game's spellings, its mistakes too) and their names, in the order they come in the game
+const struct {
+    const char* word;
+    const char* place;
+} kPlaces[] = {{"KokiriForest", "Kokiri Forest"}, {"LostWood", "Lost Woods"}, {"Lostwood", "Lost Woods"},
+               {"SacredForestMeadow", "Sacred Forest Meadow"}, {"HyruleField", "Hyrule Field"}, {"HrlField", "Hyrule Field"},
+               {"Market", "Hyrule Market"}, {"HappyMaskShop", "Hyrule Market"}, {"HyruleCastle", "Hyrule Castle"},
+               {"LonLonRanch", "Lon Lon Ranch"}, {"KakarikoVillage", "Kakariko Village"}, {"GraveYard", "Graveyard"},
+               {"UnderTheGrave", "Graveyard"}, {"RoyalFamilyTomb", "Graveyard"}, {"MountainTrail", "Death Mountain Trail"},
+               {"DeathMountain", "Death Mountain Trail"}, {"GoronCity", "Goron City"}, {"GoronLargePot", "Goron City"},
+               {"DarniaDoor", "Goron City"}, {"DeathMountainCrater", "Death Mountain Crater"},
+               {"DeathMtCrater", "Death Mountain Crater"}, {"ZoraRiver", "Zora's River"}, {"Zorariver", "Zora's River"},
+               {"ZoraDomain", "Zora's Domain"}, {"LakeHylia", "Lake Hylia"}, {"GerudoValley", "Gerudo Valley"},
+               {"GerudoFortress", "Gerudo's Fortress"}, {"HountedWasteland", "Haunted Wasteland"},
+               {"DesertColossus", "Desert Colossus"}, {"DessertClossus", "Desert Colossus"}, {"HidingHole", "Grottos"},
+               {"InsideTheRoom", "Indoors"}};
+constexpr int kNPlaces = (int)(sizeof kPlaces / sizeof kPlaces[0]);
+
+/// a name's place in kPlaces (its first word, then '_' or '.'), -1 none
+int place_of(const char* name) {
+    for (int i = 0; i < kNPlaces; i++) {
+        const size_t n = strlen(kPlaces[i].word);
+        if (!strncmp(name, kPlaces[i].word, n) && (name[n] == '_' || name[n] == '.' || !name[n])) return i;
+    }
+    return -1;
+}
+/// a name's list in kCategories
+int category_of(const char* name) {
+    if (place_of(name) >= 0) return 0;
+    for (int k = 1; k < kNCategories - 1; k++)
+        for (const char* const* w = kCategories[k].words; *w; w++)
+            if (!strncmp(name, *w, strlen(*w))) return k;
+    return kNCategories - 1;
+}
+/// each flag's list (-1: not in one: a group's, unnamed, a Bool64, a title card), its place, and each list's count: made
+/// once, the catalog never changes
+std::vector<signed char> flag_list, flag_place;
+int list_count[kNCategories];
+void sort_flags(const ProgressCatalog* cat) {
+    if (flag_list.size() == cat->nflags) return;
+    flag_list.assign(cat->nflags, -1), flag_place.assign(cat->nflags, -1);
+    std::fill(list_count, list_count + kNCategories, 0);
+    for (uint32_t f = 0; f < cat->nflags; f++) {
+        if (!cat->flags[f].name || cat->flags[f].kind == PROGRESS_BOOL64 || hos_progress_flag_group(f) >= 0) continue;
+        const char* n = progress_flag_name(cat, &cat->flags[f]);
+        if (!strncmp(n, "IsVisitLocation.", 16)) continue;
+        const int k = category_of(n);
+        flag_list[f] = (signed char)k, flag_place[f] = (signed char)place_of(n), list_count[k]++;
+    }
+}
+
+/// the search's words, lower case
+std::vector<std::string> search_words(const char* q) {
+    std::vector<std::string> out;
+    std::string w;
+    for (const char* p = q;; p++) {
+        if (!*p || *p == ' ') {
+            if (!w.empty()) out.push_back(w), w.clear();
+            if (!*p) break;
+        } else {
+            w += (char)tolower((unsigned char)*p);
+        }
+    }
+    return out;
+}
+/// every word in the text (lower case)
+bool has_words(const std::vector<std::string>& words, std::string text) {
+    for (char& ch : text) ch = (char)tolower((unsigned char)ch);
+    for (const std::string& w : words)
+        if (text.find(w) == std::string::npos) return false;
+    return true;
+}
+std::string found_words;   // (the search the found lines are for)
+std::vector<Line> found;   // (its lines, made once a search: build_lines)
+int found_count = 0;       // (its lines that matched, the groups and headings around them not counted)
+
+void line_text(const ProgressCatalog* cat, const Line& l, std::string* name, std::string* value, std::string* raw);
+
 /// where a flag falls in its chapter: the step its name says (Step01, Step07_00: 100 a step, then the part), -1 none
 int step_of(const char* name) {
     const char* p = strstr(name, "Step");
@@ -116,7 +233,17 @@ void build_lines() {
     const int n = hos_progress_groups();
     const ProgressCatalog* cat = hos_progress_catalog();
     if (!cat || !n) return;
-    if ((int)open_groups.size() != n + 3) open_groups.assign(n + 3, 0);
+    if ((int)open_groups.size() != n + 2 + kNCategories) open_groups.assign(n + 2 + kNCategories, 0);
+    sort_flags(cat);
+    const std::vector<std::string> words = search_words(page_search_text());
+    if (!words.empty() && found_words == page_search_text()) {   // (the same search: its lines as found)
+        lines = found;
+        choice = std::clamp(choice, 0, std::max(0, (int)lines.size() - 1));
+        return;
+    }
+    const bool all = !words.empty();   // (a search: every group and list open, then the lines it finds)
+    auto opened = [&](int k) { return all || is_open(k); };
+    lines.push_back({kSearch});
     auto name_of = [&](uint32_t f) { return progress_flag_name(cat, &cat->flags[f]); };
     auto by_step = [&](const Line& x, const Line& y) {   // (no step after the steps, then by name)
         const int sx = step_of(name_of(x.flag)), sy = step_of(name_of(y.flag));
@@ -147,7 +274,7 @@ void build_lines() {
         for (int g = 0; g < n; g++) {
             if (hos_progress_group_side(g) != side) continue;
             lines.push_back({kGroup, g});
-            if (!is_open(g)) continue;
+            if (!opened(g)) continue;
             for (int i = 0; i < hos_progress_group_chapters(g); i++) {   // (each with what to do next under it)
                 lines.push_back({kChapter, g, hos_progress_group_chapter(g, i)});
                 lines.push_back({kNote, g, hos_progress_group_chapter(g, i)});
@@ -158,23 +285,83 @@ void build_lines() {
             for (int i = 0; i < hos_progress_group_flags(g); i++) flags.push_back({kFlag, g, hos_progress_group_flag(g, i)});
             std::stable_sort(flags.begin(), flags.end(), by_step);
             lines.insert(lines.end(), flags.begin(), flags.end());
+            std::vector<Line> shown;   // (the rest of its maps' flags: listed, left as they are)
+            for (int i = 0; i < hos_progress_group_shown(g); i++) {
+                Line l{kFlag, g, hos_progress_group_shown_flag(g, i)};
+                l.left = true;
+                shown.push_back(l);
+            }
+            if (!shown.empty()) {
+                std::stable_sort(shown.begin(), shown.end(), by_name);
+                lines.push_back({kSubhead, g, 0, nullptr, nullptr, false, "Left as they are by its switch: rooms, fights, records"});
+                lines.insert(lines.end(), shown.begin(), shown.end());
+            }
         }
     }
     lines.push_back({kHeading, -1, 0, nullptr, nullptr, false, "Everything else"});
     lines.push_back({kOtherGroup, n});
-    if (is_open(n)) chests(n);
+    if (opened(n)) chests(n);
     auto visit = [&](uint32_t f) { return !strncmp(name_of(f), "IsVisitLocation.", 16); };
-    auto listed = [&](int k, auto take) {
-        lines.push_back({kOtherGroup, k});
-        if (!is_open(k)) return;
+    lines.push_back({kOtherGroup, n + 1});   // (the areas' title cards seen, the overworld's: a dungeon's is its group's)
+    if (opened(n + 1)) {
         std::vector<Line> out;
         for (uint32_t f = 0; f < cat->nflags; f++)
-            if (cat->flags[f].name && hos_progress_flag_group(f) < 0 && take(f)) out.push_back({kFlag, -1, f});
+            if (cat->flags[f].name && hos_progress_flag_group(f) < 0 && visit(f)) out.push_back({kFlag, -1, f});
         std::stable_sort(out.begin(), out.end(), by_name);
         lines.insert(lines.end(), out.begin(), out.end());
-    };
-    listed(n + 1, visit);   // (the areas' title cards seen, the overworld's: a dungeon's is its group's)
-    listed(n + 2, [&](uint32_t f) { return cat->flags[f].kind != PROGRESS_BOOL64 && !visit(f); });   // (every other named flag)
+    }
+    for (int k = 0; k < kNCategories; k++) {   // (every other named flag, in its list: sort_flags)
+        if (!list_count[k]) continue;
+        lines.push_back({kOtherGroup, n + 2 + k});
+        if (!opened(n + 2 + k)) continue;
+        std::vector<Line> out;
+        for (uint32_t f = 0; f < cat->nflags; f++)
+            if (flag_list[f] == k) out.push_back({kFlag, -1, f});
+        if (k == 0) {   // (the places in the game's order, each under its name)
+            std::stable_sort(out.begin(), out.end(), [&](const Line& x, const Line& y) {
+                const char *px = kPlaces[flag_place[x.flag]].place, *py = kPlaces[flag_place[y.flag]].place;
+                int ix = 0, iy = 0;
+                while (strcmp(kPlaces[ix].place, px)) ix++;
+                while (strcmp(kPlaces[iy].place, py)) iy++;
+                return ix != iy ? ix < iy : strcmp(name_of(x.flag), name_of(y.flag)) < 0;
+            });
+            const char* at = nullptr;
+            for (const Line& l : out) {
+                const char* place = kPlaces[flag_place[l.flag]].place;
+                if (!at || strcmp(at, place)) lines.push_back({kSubhead, -1, 0, nullptr, nullptr, false, at = place});
+                lines.push_back(l);
+            }
+            continue;
+        }
+        std::stable_sort(out.begin(), out.end(), by_name);
+        lines.insert(lines.end(), out.begin(), out.end());
+    }
+    if (all) {   // (the search: the lines that hold every word, under their group and heading; made once a search)
+        std::vector<Line> kept;
+        kept.push_back(lines[0]);
+        int heading = -1, group = -1, count = 0;
+        bool heading_in = false, group_in = false;
+        for (size_t i = 1; i < lines.size(); i++) {
+            const Line& l = lines[i];
+            if (l.kind == kHeading) {
+                heading = (int)i, heading_in = false, group = -1;
+                continue;
+            }
+            if (l.kind == kSubhead || l.kind == kNote) continue;
+            std::string name, value, raw;
+            line_text(cat, l, &name, &value, &raw);
+            const bool hit = has_words(words, name + " " + raw);
+            const bool is_group = l.kind == kGroup || l.kind == kOtherGroup;
+            if (is_group) group = (int)i, group_in = false;
+            if (!hit) continue;
+            if (!heading_in && heading >= 0) kept.push_back(lines[heading]), heading_in = true;
+            if (!is_group && !group_in && group >= 0) kept.push_back(lines[group]), group_in = true;
+            if (is_group) group_in = true;
+            kept.push_back(l), count++;
+            if (l.kind == kChapter && i + 1 < lines.size() && lines[i + 1].kind == kNote) kept.push_back(lines[i + 1]);
+        }
+        found = lines = kept, found_words = page_search_text(), found_count = count;
+    }
     choice = std::clamp(choice, 0, std::max(0, (int)lines.size() - 1));
 }
 
@@ -230,9 +417,15 @@ void line_text(const ProgressCatalog* cat, const Line& l, std::string* name, std
         *value = s == PROGRESS_GROUP_DONE ? "Done" : s == PROGRESS_GROUP_PART ? "Part done" : s == PROGRESS_GROUP_NONE ? "Not done" : "…";
         return;
     }
-    case kOtherGroup:
-        *name = l.group == hos_progress_groups() ? "Overworld chests" : l.group == hos_progress_groups() + 1 ? "Areas visited (title cards)" : "Other flags";
+    case kOtherGroup: {
+        const int k = l.group - hos_progress_groups() - 2;
+        *name = l.group == hos_progress_groups() ? "Overworld chests" : l.group == hos_progress_groups() + 1 ? "Areas visited (title cards)"
+              : k >= 0 && k < kNCategories ? std::string(kCategories[k].label) + "  (" + std::to_string(list_count[k]) + ")" : "Other flags";
         *value = "";
+        return;
+    }
+    case kSearch:
+        *name = "Search", *value = page_search_text();
         return;
     case kChapter: {
         const char* chapter = progress_flag_name(cat, &cat->flags[l.flag]);
@@ -414,6 +607,9 @@ void act(int i, int dir) {
     case kOtherGroup:
         open_groups[l.group] = dir ? dir > 0 : !open_groups[l.group];
         return;
+    case kSearch:
+        if (!dir) page_search_start();
+        return;
     case kReward: {
         const int have = menu_inventory_count(l.item, nullptr);
         if (have >= 0 && (dir == 0 || (dir > 0) != (have > 0))) hos_progress_item(l.item, have == 0);
@@ -432,7 +628,7 @@ void act(int i, int dir) {
 /// the next line from i in dir that is not a heading
 int step_line(int i, int dir) {
     for (int k = i + dir; k >= 0 && k < (int)lines.size(); k += dir)
-        if (lines[k].kind != kHeading && lines[k].kind != kNote) return k;
+        if (lines[k].kind != kHeading && lines[k].kind != kNote && lines[k].kind != kSubhead) return k;
     return i;
 }
 /// the previous or next group's line
@@ -489,8 +685,20 @@ void draw_detail(ui::Ctx& c, const ProgressCatalog* cat, const Line* l, float x0
         line(c.f.body, 13, ui::kDim, now);
         return;
     }
+    if (l->kind == kSearch) {
+        line(c.f.strong, 15, ui::kInkBright, "Search");
+        line(c.f.body, 14, ui::kInk, "Type part of a name: a group, a chapter, an item, a flag's words or the game's own name. The lines "
+                                     "shown are the ones that hold every word typed, from every group and list.");
+        line(c.f.body, 13, ui::kDim, page_search_typing() ? "Enter keeps the search, Esc puts it back as it was."
+                                                          : "Confirm types; Back clears the search.");
+        return;
+    }
     line_text(cat, *l, &name, &value, &raw);
     line(c.f.strong, 15, ui::kInkBright, name);
+    if (l->kind == kFlag && l->left)
+        line(c.f.body, 14, ui::kInk, std::string("Part of ") + hos_progress_group_label(l->group) +
+                                         "'s maps; its switch leaves this as it is (where Link is, a room's switches, a fight, a record). "
+                                         "Set it here by hand.");
     if (l->kind == kChest || l->kind == kFlag) {
         const ProgressFlag& pf = cat->flags[l->flag];
         static const char* const kinds[] = {"On or off", "A number", "One of its values", "On or off (by a placement's id)"};
@@ -575,6 +783,41 @@ void progress_page_draw(ui::Ctx& c) {
             ui::text_mid(c, c.f.heading, 18 * s, left + 2 * s, my, ui::kGoldHi, l.text);
             continue;
         }
+        if (l.kind == kSubhead) {   // (a small heading inside a list: a place, a group's flags left as they are)
+            ui::text_mid(c, c.f.strong, 13.5f * s, left + 34 * s, my, ui::kDim, l.text);
+            continue;
+        }
+        if (l.kind == kSearch) {   // (the search: what was typed, the caret while it has the keyboard, how many found)
+            const bool sel = i == choice, typing = page_search_typing();
+            const char* q = page_search_text();
+            const ImVec2 a(left, ry), b(right, ry + pitch - 4 * s);
+            c.d->AddRectFilled(a, b, sel || typing ? ui::kCellNameSel : ui::kCellName, 3 * s);
+            float tx = a.x + 10 * s;
+            tx += ui::text_mid(c, c.f.strong, 15 * s, tx, my, sel ? ui::kInkBright : ui::kInk, "Search") + 16 * s;
+            const ImVec2 f0(tx - 6 * s, a.y + 3 * s), f1(b.x - 140 * s, b.y - 3 * s);
+            c.d->AddRectFilled(f0, f1, ui::rgba(0, 0, 0, typing ? 150 : 90), 3 * s);
+            c.d->PushClipRect(f0, f1, true);
+            if (*q || typing) {
+                ui::text_mid(c, c.f.body, 15 * s, tx, my, ui::kInkBright, q);
+                if (typing) {
+                    const std::string before(q, (size_t)std::clamp(page_search_caret(), 0, (int)strlen(q)));
+                    const float cx = tx + (before.empty() ? 0 : ui::size_of(c.f.body, 15 * s, before.c_str()).x);
+                    c.d->AddRectFilled(ImVec2(cx, my - 9 * s), ImVec2(cx + 2 * s, my + 9 * s), ui::kGoldHi);
+                }
+            } else {
+                ui::text_mid(c, c.f.body, 15 * s, tx, my, ui::kDim, "a name or part of one: Confirm to type");
+            }
+            c.d->PopClipRect();
+            if (*q) {
+                const std::string n = found_count == 1 ? "1 found" : std::to_string(found_count) + " found";
+                ui::text_mid_right(c, c.f.strong, 14 * s, b.x - 10 * s, my, found_count ? ui::kSoft : ui::kGoldHi, n.c_str());
+            }
+            if (sel) ui::glow(c, a, b);
+            if ((int)cells.size() < (int)lines.size()) cells.resize(lines.size());
+            cells[i] = {};
+            hits.add(a.x, a.y, b.x, b.y, menu_hit::kListLine, i, b.x, b.x);
+            continue;
+        }
         if (l.kind == kNote) {   // (under a chapter: what its step says to do next, in the game's words)
             int count = 0;
             const int at = enum_at(cat, l.flag, &count);
@@ -639,6 +882,7 @@ void progress_page_draw(ui::Ctx& c) {
         hits.add(a.x, a.y, b.x, b.y, menu_hit::kListLine, i, va.x, vb.x);
     }
     c.d->PopClipRect();
+    page_scroll_bar(c, right + 16 * s, y, y + rows_shown * pitch - 4 * s, (int)lines.size(), rows_shown, (float)first_line);
     draw_detail(c, cat, choice < (int)lines.size() ? &lines[choice] : nullptr, left - 8 * s, right + 8 * s, bottom + 8 * s,
                 bottom + 8 * s + detail_h);
     if (asking) {
@@ -647,7 +891,18 @@ void progress_page_draw(ui::Ctx& c) {
         ui::prompt_bar(c, ask, 2);
         return;
     }
+    if (page_search_typing()) {   // (the search has the keyboard: the menu's text field takes the keys)
+        const ui::Prompt typing[] = {{ui::kConfirm, "Done"}, {ui::kBack, "Put back"}};
+        ui::prompt_bar(c, typing, 2);
+        return;
+    }
     const Line* l = choice < (int)lines.size() ? &lines[choice] : nullptr;
+    if (l && l->kind == kSearch) {
+        const ui::Prompt search[] = {{ui::kUpDown, "Move"}, {ui::kConfirm, "Type"},
+                                     {ui::kBack, *page_search_text() ? "Clear search" : "Back"}};
+        ui::prompt_bar(c, search, 3);
+        return;
+    }
     const bool on_group = l && (l->kind == kGroup || l->kind == kOtherGroup);
     std::string step;
     bool step_back = false, step_on = false;
@@ -657,7 +912,8 @@ void progress_page_draw(ui::Ctx& c) {
                         : l->kind == kOtherGroup ? "Open" : is_int ? "" : steps ? (step_on ? "To the last step" : "To the first step")
                         : "Toggle";
     ui::Prompt prompts[5] = {{ui::kUpDown, "Move"}, {ui::kLeftRight, on_group ? "Fold" : steps ? "Step" : "Change"},
-                             {ui::kTabs, "Group"}, {ui::kConfirm, confirm}, {ui::kBack, "Back"}};
+                             {ui::kTabs, "Group"}, {ui::kConfirm, confirm},
+                             {ui::kBack, *page_search_text() ? "Clear search" : "Back"}};
     if (!*confirm) prompts[3] = prompts[4];   // (an Int: Confirm does nothing)
     ui::prompt_bar(c, prompts, *confirm ? 5 : 4);
 }
@@ -690,6 +946,8 @@ bool progress_page_input(const bool* press, bool tab_left, bool tab_right, bool 
                 } else {
                     act(hit.index, part ? 1 : -1);
                 }
+            } else if (l.kind == kSearch) {   // (the search line: the keyboard to it)
+                page_search_start();
             } else if (l.kind == kGroup || l.kind == kOtherGroup) {   // (the name folds and opens it)
                 open_groups[l.group] = !open_groups[l.group];
             } else if (hit.side && (l.kind == kChapter || l.kind == kChest || l.kind == kFlag)) {   // (a value that steps: its halves)
@@ -701,6 +959,11 @@ bool progress_page_input(const bool* press, bool tab_left, bool tab_right, bool 
         }
         if (ptr.pressed & HOS_MOUSE_RIGHT) back = true;
         if (ptr.wheel) choice = std::clamp(choice - ptr.wheel * 3, 0, std::max(0, (int)lines.size() - 1)), changed = true;
+    }
+    if (back && *page_search_text()) {   // (a search shown: Back clears it first)
+        page_search_clear();
+        choice = 0, changed = true;
+        return false;
     }
     if (back) {   // (back: the page, which asks first when there are changes)
         if (hos_progress_pending()) {
@@ -752,6 +1015,8 @@ int hos_progress_group_rewards(int g) { return P() ? P()->group_rewards(g) : 0; 
 const char* hos_progress_group_reward(int g, int i) { return P() ? P()->group_reward(g, i) : ""; }
 int hos_progress_group_flags(int g) { return P() ? P()->group_flags(g) : 0; }
 uint32_t hos_progress_group_flag(int g, int i) { return P() ? P()->group_flag(g, i) : 0; }
+int hos_progress_group_shown(int g) { return P() && P()->group_shown ? P()->group_shown(g) : 0; }
+uint32_t hos_progress_group_shown_flag(int g, int i) { return P() && P()->group_shown_flag ? P()->group_shown_flag(g, i) : 0; }
 int hos_progress_flag_group(uint32_t flag) { return P() ? P()->flag_group(flag) : -1; }
 int hos_progress_pending(void) { return P() ? P()->pending() : 0; }
 void hos_progress_keep(void) { if (P()) P()->keep(); }

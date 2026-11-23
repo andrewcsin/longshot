@@ -46,11 +46,27 @@ thread, so the result is the one a single thread gives. The log's `progress: rea
 
 ## The groups
 
-The page is a list of groups that fold: the story's parts, then the side quests, then the overworld's chests and every
-other named flag (and, folded the same way, the overworld's chests and the areas visited). A group's switch (Confirm on its line, or a click on its value) does all of it, or undoes it when it is
+The page is a list of groups that fold: the story's parts, then the side quests, then Everything else: the overworld's
+chests, the areas visited, and every other named flag in lists by kind (below). A group's switch (Confirm on its line, or a click on its value) does all of it, or undoes it when it is
 done; open (Right, or a click on its name), it lists its chapters' steps, its chests, the items it gives and its flags,
 each set by hand, so a group can be left part done. Its line says **Done**, **Part done** or **Not done** from the values
 read (its chapters' steps, its flags and the chests it opens; not its items).
+
+A group lists last, under "Left as they are by its switch", the other named flags of its maps (their names begin with its
+maps' folder, or with its `shown` words): where Link is, a room's switches, a fight, a boss rush's records. Its switch never
+sets them (the flags above that its words leave out); they are there to find and set by hand. The Boss rush's are
+`DreamWorld`, `DreamBossStage` and `Npc_Dream`; Jabu-Jabu's Belly's lift is the game's own spelling, `InsidejaubjabuBelly`.
+
+Everything else's lists (`kCategories` in `gpu/vk/menu/progress.cpp`, by the first words of a name; the counts in the game's
+data at the time of writing, ~1,580 flags in all): **Places** (~330, each under its area in the order the game comes to
+them, the game's misspellings too: `Lostwood`, `HountedWasteland`, `DessertClossus`), Items and rewards found, People
+(`Npc_...`), Cutscenes seen (`HavePlayedEvent.`), Navi's hints, Mini-games, Signs and notes read, Objects, enemies and
+switches, Game state, Conversations (`HaveTalked...`, ~410), and Other flags (~100: side quests' steps no group has).
+
+The first line searches. Confirm (or a click) gives it the keyboard (the menu's text field: Enter keeps the search, Esc
+puts it back), and the lines are then the ones whose words or game name hold every word typed, from every group and list
+as if all were open, each under its group and heading; the line says how many were found. Back clears a search before it
+leaves the page. A scroll bar beside the lines says where they are in the whole.
 
 A line whose value steps (a chapter's step, any Enum or Int) shows it between arrows with where it is among its steps
 (`Step 05 (9 of 12)`): Left and Right, or a click on either half, step it; Confirm takes a chapter to its last step, or
@@ -143,7 +159,7 @@ name's parts begins with one of its other words (a boss's); else the last group 
 Gold Skulltulas are collectibles, not the story's: no group takes a flag whose name says one (`HeartPiece`,
 `Skulltula_Gold`, `Token_Gold`, ...) or a chest that gives one. Nor one whose name says where Link is or a fight going
 on (`InBattle`, `PlayerPos`, `IsIn`, `AreaCheck`, `WasReset`, `FightBegain`, ...): on a finished save those are off.
-Nor a talk had (`HaveTalked...`: a conversation's, not progress); talks stay in Other flags.
+Nor a talk had (`HaveTalked...`: a conversation's, not progress); talks are in the Conversations list.
 
 Done, a group's:
 

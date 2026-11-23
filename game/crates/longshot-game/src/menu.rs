@@ -1,0 +1,362 @@
+//! The Insert menu's game rows (`game.h`'s `game_menu_*`): every setting of the native system mods, as the settings
+//! service publishes them (`api::settings::MenuHandle`), laid out by their sections; the renderer draws them in place
+//! by key and sets them as the player does. The rows' data is the settings' own: their keys are the options file's
+//! lines (`tests/test_menu_ini_keys.py`'s FROZEN), never changed here.
+//!
+//! The C list is made again from the service's snapshot when that changes (a value, a row shown or hidden), under a
+//! new generation; the list before it is kept alongside, so a pointer the renderer holds stays valid until the
+//! generation has changed twice. Any thread: the snapshot is an `Arc` swapped whole, and a set is queued for the next
+//! acquire phase.
+
+use core::ffi::{c_char, c_int};
+use std::ffi::CString;
+use std::sync::atomic::{AtomicU64, Ordering};
+use std::sync::{Arc, Mutex, OnceLock, PoisonError};
+
+use api::settings::{MenuHandle, MenuRow, SettingKind, SettingValue};
+
+use crate::options::{c_str, put_text};
+
+/// `GAME_ROW_*` of `game.h`.
+pub mod kind {
+    /// On or off.
+    pub const TOGGLE: i32 = 0;
+    /// A whole number in a range.
+    pub const SLIDER: i32 = 1;
+    /// One of a list.
+    pub const CHOICE: i32 = 2;
+    /// An action.
+    pub const BUTTON: i32 = 3;
+    /// Text (a colour too, `#rrggbb`).
+    pub const TEXT: i32 = 4;
+    /// A key and controller buttons.
+    pub const KEYBIND: i32 = 5;
+    /// A heading.
+    pub const HEADING: i32 = 6;
+}
+
+/// `GameMenuRow` of `game.h`.
+#[repr(C)]
+#[derive(Debug)]
+pub struct GameMenuRow {
+    key: *const c_char,
+    label: *const c_char,
+    help: *const c_char,
+    tab: *const c_char,
+    heading: *const c_char,
+    after: *const c_char,
+    before: *const c_char,
+    order: c_int,
+    kind: c_int,
+    lo: c_int,
+    hi: c_int,
+    step: c_int,
+    choices: *const *const c_char,
+    nchoices: c_int,
+    restart: c_int,
+    preset_exempt: c_int,
+    shown: c_int,
+    mod_id: *const c_char,
+}
+
+/// One list made for the C, and the memory its pointers point into.
+struct Built {
+    generation: u64,
+    from: Arc<Vec<MenuRow>>,
+    rows: Vec<GameMenuRow>,
+    _texts: Vec<CString>,
+    _choices: Vec<Vec<*const c_char>>,
+}
+
+// SAFETY: a built list is never written after it is made; its pointers point into its own Vecs, which live as long as it.
+unsafe impl Send for Built {}
+// SAFETY: as Send: read-only once made.
+unsafe impl Sync for Built {}
+
+struct Lists {
+    current: Arc<Built>,
+    before: Option<Arc<Built>>,
+}
+
+static HANDLE: OnceLock<MenuHandle> = OnceLock::new();
+static LISTS: Mutex<Option<Lists>> = Mutex::new(None);
+static GENERATION: AtomicU64 = AtomicU64::new(0);
+
+/// The settings service's menu handle, given once at start (`game_init`).
+pub fn set_handle(h: MenuHandle) {
+    let _ = HANDLE.set(h);
+}
+
+fn snapshot() -> Arc<Vec<MenuRow>> {
+    HANDLE.get().map_or_else(|| Arc::new(Vec::new()), MenuHandle::rows)
+}
+
+/// A row's kind as the C names it, and its range (`lo`, `hi`, `step`).
+fn kind_of(k: &SettingKind) -> (i32, i32, i32, i32) {
+    let int = |v: i64| i32::try_from(v).unwrap_or(if v < 0 { i32::MIN } else { i32::MAX });
+    #[allow(clippy::cast_possible_truncation)]
+    let round = |v: f64| int(v.round() as i64);
+    match k {
+        SettingKind::Toggle => (kind::TOGGLE, 0, 1, 1),
+        SettingKind::Choice { choices, .. } => (kind::CHOICE, 0, int(choices.len() as i64 - 1).max(0), 1),
+        SettingKind::Slider { lo, hi, step } => (kind::SLIDER, int(*lo), int(*hi), int(*step).max(1)),
+        SettingKind::Number { lo, hi, step } => (kind::SLIDER, round(*lo), round(*hi), round(*step).max(1)),
+        SettingKind::Text { .. } | SettingKind::Color => (kind::TEXT, 0, 0, 0),
+        SettingKind::Keybind => (kind::KEYBIND, 0, 0, 0),
+        SettingKind::Button => (kind::BUTTON, 0, 0, 0),
+    }
+}
+
+fn build(generation: u64, from: Arc<Vec<MenuRow>>) -> Arc<Built> {
+    let mut texts: Vec<CString> = Vec::new();
+    let mut choices: Vec<Vec<*const c_char>> = Vec::new();
+    // (a CString's buffer does not move when the Vec holding it grows: the pointer taken here stays valid)
+    let mut text = |s: &str| -> *const c_char {
+        let c = CString::new(s.replace('\0', "")).unwrap_or_default();
+        let p = c.as_ptr();
+        texts.push(c);
+        p
+    };
+    let mut rows = Vec::with_capacity(from.len());
+    for r in from.iter() {
+        let (k, lo, hi, step) = kind_of(&r.kind);
+        let (choice_ptrs, n) = match &r.kind {
+            SettingKind::Choice { choices: c, .. } => {
+                let v: Vec<*const c_char> = c.iter().map(|s| text(s)).collect();
+                let n = c_int::try_from(v.len()).unwrap_or(0);
+                (v, n)
+            }
+            _ => (Vec::new(), 0),
+        };
+        let after = r.section.after.as_deref().map_or(core::ptr::null(), &mut text);
+        let before = r.section.before.as_deref().map_or(core::ptr::null(), &mut text);
+        rows.push(GameMenuRow {
+            key: text(&r.key),
+            label: text(&r.label),
+            help: text(&r.help),
+            tab: text(&r.section.tab),
+            heading: text(&r.section.heading),
+            after,
+            before,
+            order: r.section.order,
+            kind: k,
+            lo,
+            hi,
+            step,
+            // (the Vec's buffer is moved into `choices` below, not reallocated: the pointer stays valid)
+            choices: if choice_ptrs.is_empty() { core::ptr::null() } else { choice_ptrs.as_ptr() },
+            nchoices: n,
+            restart: c_int::from(r.restart),
+            preset_exempt: c_int::from(r.preset_exempt),
+            shown: c_int::from(r.shown),
+            mod_id: text(&r.mod_id),
+        });
+        choices.push(choice_ptrs);
+    }
+    Arc::new(Built { generation, from, rows, _texts: texts, _choices: choices })
+}
+
+/// The list for the service's snapshot now, made again when the snapshot changed.
+fn current() -> Arc<Built> {
+    let snap = snapshot();
+    let mut g = LISTS.lock().unwrap_or_else(PoisonError::into_inner);
+    if let Some(l) = g.as_ref()
+        && Arc::ptr_eq(&l.current.from, &snap)
+    {
+        return Arc::clone(&l.current);
+    }
+    let generation = GENERATION.fetch_add(1, Ordering::AcqRel) + 1;
+    let new = build(generation, snap);
+    let before = g.take().map(|l| l.current);
+    *g = Some(Lists { current: Arc::clone(&new), before });
+    new
+}
+
+fn row_of<'a>(snap: &'a [MenuRow], key: &str) -> Option<&'a MenuRow> {
+    snap.iter().find(|r| r.key == key)
+}
+
+/// A value as the C's int reads it: a toggle 0 or 1, a choice's index, a slider's value; 0 for the rest.
+#[must_use]
+pub fn int_of(v: &SettingValue) -> i32 {
+    match v {
+        SettingValue::Bool(b) => i32::from(*b),
+        SettingValue::Int(i) => i32::try_from(*i).unwrap_or(0),
+        #[allow(clippy::cast_possible_truncation)]
+        SettingValue::Number(n) => n.round() as i32,
+        _ => 0,
+    }
+}
+
+/// The C's int for a row of this kind, as the value the settings take; `None` for a kind an int cannot set.
+#[must_use]
+pub fn value_of(k: &SettingKind, v: i32) -> Option<SettingValue> {
+    match k {
+        SettingKind::Toggle => Some(SettingValue::Bool(v != 0)),
+        SettingKind::Choice { .. } | SettingKind::Slider { .. } => Some(SettingValue::Int(i64::from(v))),
+        SettingKind::Number { .. } => Some(SettingValue::Number(f64::from(v))),
+        SettingKind::Button => Some(SettingValue::None),
+        SettingKind::Text { .. } | SettingKind::Color | SettingKind::Keybind => None,
+    }
+}
+
+/// Sets the game's setting `key` from the C's int (the menu, an input movie): `false` for no such row, or a kind an
+/// int cannot set. Made at the next acquire phase.
+pub fn set(key: &str, v: i32) -> bool {
+    let Some(h) = HANDLE.get() else { return false };
+    let snap = h.rows();
+    let Some(r) = row_of(&snap, key) else { return false };
+    let Some(value) = value_of(&r.kind, v) else { return false };
+    h.set(&r.mod_id, key, value);
+    true
+}
+
+/// The rows' generation: it moves on when the rows change (a value, a row shown or hidden). Any thread.
+#[unsafe(no_mangle)]
+pub extern "C" fn game_menu_generation() -> u64 {
+    current().generation
+}
+
+/// How many rows.
+#[unsafe(no_mangle)]
+pub extern "C" fn game_menu_row_count() -> c_int {
+    c_int::try_from(current().rows.len()).unwrap_or(c_int::MAX)
+}
+
+/// Row `i`, NULL past the last; valid until the generation has changed twice.
+#[unsafe(no_mangle)]
+pub extern "C" fn game_menu_row(i: c_int) -> *const GameMenuRow {
+    let built = current();
+    // (the list is held by LISTS until two generations later: the pointer outlives this Arc)
+    usize::try_from(i).ok().and_then(|i| built.rows.get(i)).map_or(core::ptr::null(), core::ptr::from_ref)
+}
+
+/// A row's value now as an int (a toggle 0 or 1, a choice's index, a slider's value); 0 for no such row.
+///
+/// # Safety
+///
+/// `key` null or NUL-terminated.
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn game_menu_get(key: *const c_char) -> c_int {
+    // SAFETY: the caller's contract.
+    let Some(key) = (unsafe { c_str(key) }) else { return 0 };
+    row_of(&snapshot(), key).map_or(0, |r| int_of(&r.value))
+}
+
+/// Sets a row as the player does (the menu's thread); made at the next acquire phase.
+///
+/// # Safety
+///
+/// `key` null or NUL-terminated.
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn game_menu_set(key: *const c_char, value: c_int) {
+    // SAFETY: the caller's contract.
+    if let Some(key) = unsafe { c_str(key) } {
+        set(key, value);
+    }
+}
+
+/// The text a row shows for `value`: a toggle's On or Off, a choice's label, a number (with its unit when it is the
+/// value now); for a text, a colour or a keybind, its value now.
+fn text_of(r: &MenuRow, value: i32) -> String {
+    match &r.kind {
+        SettingKind::Toggle => if value != 0 { "On" } else { "Off" }.to_owned(),
+        SettingKind::Choice { choices, .. } => {
+            usize::try_from(value).ok().and_then(|i| choices.get(i)).map_or_else(String::new, |c| (*c).to_owned())
+        }
+        SettingKind::Slider { .. } | SettingKind::Number { .. } if int_of(&r.value) != value => value.to_string(),
+        _ => r.text.clone(),
+    }
+}
+
+/// A row's text for `value`, into `out` of `cap` bytes (`""` for no such row).
+///
+/// # Safety
+///
+/// `key` null or NUL-terminated; `out` writable for `cap` bytes.
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn game_menu_text(key: *const c_char, value: c_int, out: *mut c_char, cap: usize) {
+    // SAFETY: the caller's contract.
+    let text = unsafe { c_str(key) }.and_then(|k| row_of(&snapshot(), k).map(|r| text_of(r, value))).unwrap_or_default();
+    // SAFETY: the caller's contract.
+    unsafe { put_text(&text, out, cap) };
+}
+
+/// A row's hint for `value` (a choice's line of help under the row), into `out` (`""` for none).
+///
+/// # Safety
+///
+/// As `game_menu_text`.
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn game_menu_hint(key: *const c_char, value: c_int, out: *mut c_char, cap: usize) {
+    // SAFETY: the caller's contract.
+    let hint = unsafe { c_str(key) }
+        .and_then(|k| {
+            let snap = snapshot();
+            let r = row_of(&snap, k)?;
+            let SettingKind::Choice { hints, .. } = &r.kind else { return None };
+            usize::try_from(value).ok().and_then(|i| hints.get(i)).map(|h| (*h).to_owned())
+        })
+        .unwrap_or_default();
+    // SAFETY: the caller's contract.
+    unsafe { put_text(&hint, out, cap) };
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use api::settings::Section;
+
+    fn row(key: &str, kind: SettingKind, value: SettingValue) -> MenuRow {
+        MenuRow {
+            mod_id: "system/test".into(),
+            key: key.into(),
+            label: key.into(),
+            help: String::new(),
+            kind,
+            section: Section { tab: "gameplay".into(), heading: "".into(), order: 0, after: None, before: None },
+            restart: false,
+            preset_exempt: false,
+            value,
+            text: "50%".into(),
+            shown: true,
+        }
+    }
+
+    #[test]
+    fn values_go_to_ints_and_back_by_kind() {
+        assert_eq!(value_of(&SettingKind::Toggle, 3), Some(SettingValue::Bool(true)));
+        assert_eq!(value_of(&SettingKind::Slider { lo: 0, hi: 10, step: 1 }, 4), Some(SettingValue::Int(4)));
+        assert_eq!(value_of(&SettingKind::Keybind, 1), None);
+        assert_eq!(int_of(&SettingValue::Bool(true)), 1);
+        assert_eq!(int_of(&SettingValue::Number(2.6)), 3);
+    }
+
+    #[test]
+    fn a_row_shows_its_value_as_text() {
+        let choices: &'static [&'static str] = &["Off", "Low", "High"];
+        let c = row("shadows", SettingKind::Choice { choices: choices.into(), hints: (&[] as &[&str]).into() }, SettingValue::Int(1));
+        assert_eq!(text_of(&c, 2), "High");
+        assert_eq!(text_of(&c, 9), "");
+        let s = row("walk_speed", SettingKind::Slider { lo: 0, hi: 100, step: 5 }, SettingValue::Int(50));
+        assert_eq!(text_of(&s, 50), "50%", "the value now: the service's text, its unit in it");
+        assert_eq!(text_of(&s, 40), "40");
+    }
+
+    #[test]
+    fn the_list_points_into_itself() {
+        let choices: &'static [&'static str] = &["A", "B"];
+        let rows = Arc::new(vec![
+            row("sprint", SettingKind::Toggle, SettingValue::Bool(true)),
+            row("pick", SettingKind::Choice { choices: choices.into(), hints: (&[] as &[&str]).into() }, SettingValue::Int(0)),
+        ]);
+        let b = build(1, rows);
+        assert_eq!(b.rows.len(), 2);
+        assert_eq!(b.rows[1].nchoices, 2);
+        // SAFETY: test: the built list owns what its pointers point at.
+        let second = unsafe { core::ffi::CStr::from_ptr(*b.rows[1].choices.add(1)) };
+        assert_eq!(second.to_str().unwrap(), "B");
+        // SAFETY: as above.
+        assert_eq!(unsafe { core::ffi::CStr::from_ptr(b.rows[0].key) }.to_str().unwrap(), "sprint");
+    }
+}

@@ -12,8 +12,11 @@
 //!   every engine callback of `game/sites.def` that belongs to the core.
 //! - [`sysmods`]: the typed game access the system mods are written with, and the published values their outcome
 //!   sites read.
+//! - [`fov`] and [`options`]: the C site's `hos_oot_fov` (over [`sysmods::fov`]) and the option ids it reads, until the
+//!   C site runtime is replaced.
 //!
-//! There is no `unsafe` here: guest memory is the `guest` crate's, the host is `host-sys`'s.
+//! There is no `unsafe` here: guest memory is the `guest` crate's, the host is `host-sys`'s. (One `no_mangle`, the C
+//! site's `hos_oot_fov` in [`fov`], allowed on that item alone.)
 
 pub mod call;
 pub mod layout;
@@ -50,3 +53,6 @@ pub mod video;
 pub mod engine;
 pub mod fixes;
 pub mod sysmods;
+
+pub mod fov;
+pub mod options;

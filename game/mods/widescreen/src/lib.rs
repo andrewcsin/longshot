@@ -4,4 +4,7 @@
 //! menus, HUD layout and the HUD's Custom placement ([`settings`]).
 
 pub mod hud;
+pub mod picture;
 pub mod settings;
+
+pub use picture::{Picture, set_picture};

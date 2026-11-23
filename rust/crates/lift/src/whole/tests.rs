@@ -1,0 +1,229 @@
+//! The whole lift on a small synthetic image (instructions assembled here, none from the game): its files, each C
+//! file and unit compiled by clang where there is one, and the cache's hits and misses.
+
+use super::*;
+use build_core::report::Format;
+use std::process::Command;
+
+const BASE: u64 = 0x8000_0000;
+const F0: u64 = BASE + 0x10;
+const F1: u64 = BASE + 0x20;
+const HOOK: u64 = BASE + 0x30;
+
+/// A scratch folder of its own for a test.
+fn scratch(name: &str) -> PathBuf {
+    let d = std::env::temp_dir().join(format!("longshot-lift-whole-{name}-{}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&d);
+    std::fs::create_dir_all(&d).unwrap();
+    d
+}
+
+fn put(mem: &mut [u8], at: u64, bytes: &[u8]) {
+    let at = (at - BASE) as usize;
+    mem[at..at + bytes.len()].copy_from_slice(bytes);
+}
+
+/// An image folder: one module, `main`, its MOD0 at 0x200 with an empty dynamic section; code from 0x10: f0 calls
+/// f1, f1 calls the hooked address; three hooks (a host function, an NVN function, an import to stub).
+fn image_dir(dir: &Path) -> PathBuf {
+    let mut mem = vec![0u8; 0x1000];
+    put(&mut mem, BASE + 4, &0x200u32.to_le_bytes());
+    let code: [(u64, u32); 8] = [
+        (F0, 0x9400_0004),       // bl f1
+        (F0 + 4, 0x9100_0400),   // add x0, x0, #1
+        (F0 + 8, 0xd65f_03c0),   // ret
+        (F1, 0x9100_0400),       // add x0, x0, #1
+        (F1 + 4, 0x9400_0003),   // bl HOOK
+        (F1 + 8, 0xd65f_03c0),   // ret
+        (HOOK, 0xd65f_03c0),     // (the hooked address: not lifted)
+        (HOOK + 4, 0xd65f_03c0), // (another)
+    ];
+    for (pc, w) in code {
+        put(&mut mem, pc, &w.to_le_bytes());
+    }
+    put(&mut mem, BASE + 0x200, b"MOD0");
+    put(&mut mem, BASE + 0x204, &0x20i32.to_le_bytes()); // (the dynamic section at 0x220: a DT_NULL)
+    let image = dir.join("image");
+    std::fs::create_dir_all(&image).unwrap();
+    std::fs::write(image.join("image.bin"), &mem).unwrap();
+    let json = format!(
+        r#"{{"base": {BASE}, "end": {}, "modules": [{{"name": "main", "base": {BASE}, "size": 4096,
+            "build_id": "00ff", "init": {}, "segments": [{{"name": ".text", "addr": {}, "size": 256}},
+            {{"name": ".rodata", "addr": {}, "size": 256}}]}}],
+            "hooks": [{{"addr": {HOOK}, "c": "imp_hosted", "sym": "hosted"}},
+                      {{"addr": {}, "c": "imp_nvnFoo", "sym": "nvnFoo"}},
+                      {{"addr": {}, "c": "imp__ZN2nn3svc3BarEv", "sym": "_ZN2nn3svc3BarEv"}}],
+            "exports": {{"nnMain": {F0}}}}}"#,
+        BASE + 0x1000,
+        F0,
+        BASE + 0x10,
+        BASE + 0x200,
+        HOOK + 4,
+        HOOK + 8,
+    );
+    std::fs::write(image.join("image.json"), json).unwrap();
+    let host = dir.join("host");
+    std::fs::create_dir_all(&host).unwrap();
+    std::fs::write(host.join("a.c"), "void imp_hosted(Ctx *c) { }\n").unwrap();
+    let mut npdm = vec![0u8; 0x80];
+    npdm[..4].copy_from_slice(b"META");
+    npdm[0xE] = 44;
+    npdm[0x1C..0x20].copy_from_slice(&0x10_0000u32.to_le_bytes());
+    std::fs::write(dir.join("main.npdm"), npdm).unwrap();
+    image
+}
+
+fn options(dir: &Path) -> LiftOptions {
+    let mut o = LiftOptions::new(image_dir(dir), dir.join("gen"));
+    o.host = Some(dir.join("host"));
+    o.npdm = Some(dir.join("main.npdm"));
+    o.sizing = Sizing { budget: 1, hot_budget: 1 }; // (a unit per function)
+    o.jobs = 2;
+    o
+}
+
+fn quiet() -> Reporter {
+    Reporter::to(Format::Text, Box::new(std::io::sink()))
+}
+
+/// clang, where this PC has it.
+fn clang() -> Option<String> {
+    let cc = std::env::var("CC").unwrap_or_else(|_| "clang".into());
+    Command::new(&cc).arg("--version").output().ok().filter(|o| o.status.success()).map(|_| cc)
+}
+
+fn compiles(cc: &str, file: &Path, include: &Path) {
+    let out = file.with_extension("o");
+    let r = Command::new(cc)
+        .args(["-c", "-O1", "-Wall", "-Werror", "-Wno-unused-command-line-argument", "-Wno-override-module", "-mcx16"])
+        .arg("-I")
+        .arg(include)
+        .arg(file)
+        .arg("-o")
+        .arg(&out)
+        .output()
+        .unwrap();
+    assert!(r.status.success(), "{}: {}", file.display(), String::from_utf8_lossy(&r.stderr));
+}
+
+#[test]
+fn writes_every_file_and_they_compile() {
+    let dir = scratch("files");
+    let o = options(&dir);
+    let out = run(&o, &quiet()).unwrap();
+    assert_eq!(out.how, How::Lifted);
+    assert_eq!(out.functions, 2);
+    assert!(out.complete(), "{:?}", out.held);
+    assert_eq!(out.units.len(), 2);
+    let gen_dir = &o.gen_dir;
+    for f in ["table.c", "imports.c", "image.c", "functions.txt", UNITS_FILE, KEY_FILE, "rt/a64.h", "rt/a64_rt.c"] {
+        assert!(gen_dir.join(f).is_file(), "{f}");
+    }
+    let table = std::fs::read_to_string(gen_dir.join("table.c")).unwrap();
+    assert!(table.contains("const uint32_t a64_fn_count = 5;"), "{table}");
+    assert!(table.contains(&format!("void f_{HOOK:08x}(Ctx *A64_NOESC c) {{ TAILCALL(imp_hosted); }}")));
+    let imports = std::fs::read_to_string(gen_dir.join("imports.c")).unwrap();
+    assert!(imports.contains("nvn2_dispatch(c, \"nvnFoo\", k)") && imports.contains("\"_ZN2nn3svc3BarEv\", &seen"));
+    assert!(!imports.contains("imp_hosted"));
+    let image_c = std::fs::read_to_string(gen_dir.join("image.c")).unwrap();
+    assert!(image_c.contains(&format!("hos_module_init[] = {{{F0:#x}ULL}}")) && image_c.contains("priority = 44"));
+    let functions = std::fs::read_to_string(gen_dir.join("functions.txt")).unwrap();
+    assert_eq!(functions, format!("{F0:08x} 3 lifted_{F0:08x}.ll\n{F1:08x} 3 lifted_{F1:08x}.ll\n"));
+    if let Some(cc) = clang() {
+        let rt = gen_dir.join("rt");
+        for f in ["table.c", "imports.c", "image.c", "rt/a64_rt.c", "rt/a64_fp.c"] {
+            compiles(&cc, &gen_dir.join(f), &rt);
+        }
+        for u in &out.units {
+            compiles(&cc, &gen_dir.join(format!("{}.ll", u.name)), &rt);
+        }
+    }
+}
+
+#[test]
+fn an_unchanged_lift_is_skipped_and_a_change_rewrites_its_units() {
+    let dir = scratch("cache");
+    let mut o = options(&dir);
+    assert_eq!(run(&o, &quiet()).unwrap().how, How::Lifted);
+    let again = run(&o, &quiet()).unwrap();
+    assert_eq!(again.how, How::Unchanged);
+    assert_eq!(again.units.len(), 2);
+
+    // (an edit in f1: its unit alone is lifted again, f1 held for the edits crate)
+    o.patched.insert(F1 + 4);
+    let edited = run(&o, &quiet()).unwrap();
+    assert_eq!(edited.how, How::Lifted);
+    assert_eq!(edited.units_lifted, 1);
+    assert_eq!(edited.held.get(&F1).map(String::as_str), Some("text_patch"));
+    let held = std::fs::read_to_string(o.gen_dir.join(HELD_FILE)).unwrap();
+    assert_eq!(held, format!("{F1:08x} lifted_{F1:08x} text_patch\n"));
+
+    // (a unit file damaged or removed is written again)
+    o.patched.clear();
+    run(&o, &quiet()).unwrap();
+    std::fs::remove_file(o.gen_dir.join(format!("lifted_{F0:08x}.ll"))).unwrap();
+    let repaired = run(&o, &quiet()).unwrap();
+    assert_eq!((repaired.how, repaired.units_lifted), (How::Lifted, 1));
+    assert!(repaired.complete());
+
+    // (a unit lifted again to the same text: its file is left as it was, its time too)
+    let unit = o.gen_dir.join(format!("lifted_{F1:08x}.ll"));
+    let before = std::fs::metadata(&unit).unwrap().modified().unwrap();
+    let list = std::fs::read_to_string(o.gen_dir.join(UNITS_FILE)).unwrap();
+    let key = units::parse_list(&list)[&format!("lifted_{F1:08x}")].key.clone();
+    std::fs::write(o.gen_dir.join(UNITS_FILE), list.replace(&key, "stale")).unwrap();
+    o.force = true;
+    let same = run(&o, &quiet()).unwrap();
+    o.force = false;
+    assert_eq!((same.units_lifted, same.units_written), (1, 0));
+    assert_eq!(std::fs::metadata(&unit).unwrap().modified().unwrap(), before);
+
+    // (an instruction of f1 changed, as an ExeFS patch does: f1's unit alone)
+    let bin = o.image.join("image.bin");
+    let mut mem = std::fs::read(&bin).unwrap();
+    put(&mut mem, F1, &0x9100_0800u32.to_le_bytes()); // add x0, x0, #2
+    std::fs::write(&bin, mem).unwrap();
+    let patched = run(&o, &quiet()).unwrap();
+    assert_eq!((patched.units_lifted, patched.units_written), (1, 1));
+
+    // (another codegen option: every unit)
+    o.codegen.polls = false;
+    assert_eq!(run(&o, &quiet()).unwrap().units_lifted, 2);
+}
+
+#[test]
+fn the_store_gives_a_lift_to_another_folder() {
+    let dir = scratch("store");
+    let mut o = options(&dir);
+    o.store = Some(dir.join("store"));
+    let first = run(&o, &quiet()).unwrap();
+    o.gen_dir = dir.join("gen2");
+    let second = run(&o, &quiet()).unwrap();
+    assert_eq!(second.how, How::Restored);
+    assert_eq!(second.key, first.key);
+    for u in &first.units {
+        let a = std::fs::read(dir.join("gen").join(format!("{}.ll", u.name))).unwrap();
+        assert_eq!(a, std::fs::read(o.gen_dir.join(format!("{}.ll", u.name))).unwrap());
+    }
+    assert_eq!(run(&o, &quiet()).unwrap().how, How::Unchanged);
+}
+
+#[test]
+fn a_call_of_a_setjmp_owner_takes_a_host_setjmp() {
+    let dir = scratch("setjmp");
+    let o = options(&dir);
+    let image = image::Image::load(&o.image).unwrap();
+    let mut plan = discover(&o, &image).unwrap();
+    plan.setjmp_owners.insert(F1, vec![F1 + 8]);
+    let f = Program::new(&image, &plan).lift(F0).unwrap();
+    assert!(f.to_string().contains(&format!("with setjmp ({:x}, 0, 0, 0)", F1 + 8)), "{f}");
+    let mut m = llvm::Module::new(llvm::Options::default());
+    m.add(&f);
+    let text = m.finish();
+    assert!(text.contains("call i32 @recomp_sj_setjmp(ptr") && text.contains("returns_twice"), "{text}");
+    if let Some(cc) = clang() {
+        let path = dir.join("setjmp.ll");
+        std::fs::write(&path, text).unwrap();
+        compiles(&cc, &path, &dir);
+    }
+}

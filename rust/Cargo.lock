@@ -68,10 +68,16 @@ name = "lift"
 version = "0.1.0"
 dependencies = [
  "a64",
+ "build-core",
+ "cfg",
  "image",
+ "llvm",
  "mir",
+ "passes",
  "plan",
+ "profile",
  "sem",
+ "sites",
 ]
 
 [[package]]
@@ -87,6 +93,7 @@ name = "longshot-lift"
 version = "0.1.0"
 dependencies = [
  "a64",
+ "build-core",
  "cfg",
  "image",
  "lift",

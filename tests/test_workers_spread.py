@@ -10,8 +10,9 @@ and every other thread what it had, HOS_PIN still wins, and the choice is logged
 (both processors of a core, the reserved core included, a processor outside the process's mask, a hybrid CPU accepted, a
 core of another size accepted, as many cores as workers accepted, the switch not read, every thread taken for a worker)
 must fail. Where the compiler has windows.h, worker_cores' Windows branch is run too, over a fake
-GetLogicalProcessorInformationEx: the cores and classes it hands the choice, and more than one processor group declined
-(broken variants: the group not compared, the class not passed, the calling thread's group not read).
+GetLogicalProcessorInformationEx that writes core records as Windows does (48 bytes on x64): the cores, masks above bit 31
+and classes it hands the choice, and more than one processor group declined (broken variants: the group not compared, the
+class not passed or made 0/1, the calling thread's group not read, a walk by the struct's size, masks cut to 32 bits).
 
 python -I -B tests/test_workers_spread.py [--cc gcc]
 """
@@ -274,7 +275,9 @@ def run_all(exe, quiet):
 # function is cut and compiled over a fake GetLogicalProcessorInformationEx and GetThreadGroupAffinity, with pick_worker_cpus
 # and workers_spread_cpus, so the topology it hands the choice and the "more than one processor group" decline are behaviour)
 WIN_PRELUDE = r'''
+#define _CRT_SECURE_NO_WARNINGS 1   /* (MSVC-target clang: getenv's deprecation, before any CRT header) */
 #include <windows.h>
+#include <stddef.h>
 #include <stdint.h>
 #include <stdio.h>
 #include <stdlib.h>
@@ -299,7 +302,11 @@ static BOOL fake_GetThreadGroupAffinity(HANDLE h, PGROUP_AFFINITY ga) {
 static BOOL fake_GetLogicalProcessorInformationEx(LOGICAL_PROCESSOR_RELATIONSHIP rel, PSYSTEM_LOGICAL_PROCESSOR_INFORMATION_EX buf,
                                                   PDWORD len) {
     CHECK(rel == RelationProcessorCore);
-    const DWORD one = (DWORD)sizeof(SYSTEM_LOGICAL_PROCESSOR_INFORMATION_EX), need = (DWORD)t_n * one;
+    /* (a core's record as Windows writes it: one GROUP_AFFINITY, 48 bytes on x64, shorter than the struct's 80, so a walk
+       by sizeof instead of Size lands inside the next record) */
+    const DWORD one = (DWORD)(offsetof(SYSTEM_LOGICAL_PROCESSOR_INFORMATION_EX, Processor) +
+                              offsetof(PROCESSOR_RELATIONSHIP, GroupMask) + sizeof(GROUP_AFFINITY));
+    const DWORD need = (DWORD)t_n * one;
     if (!buf || *len < need) { *len = need; SetLastError(ERROR_INSUFFICIENT_BUFFER); return FALSE; }
     memset(buf, 0, need);
     for (int i = 0; i < t_n; i++) {
@@ -343,9 +350,16 @@ int main(void) {
     t_group = 0; t_n = 0; add(8, 2, 0, 0, 0);
     CHECK(worker_cores(masks, classes, 64, &why) == 8);
     for (int i = 0; i < 8; i++) CHECK(masks[i] == 3ull << (2 * i) && classes[i] == 0);
-    /* the classes are passed (an i7-12700K: 8 P-cores of class 1, 4 E-cores of class 0) */
+    CHECK(sizeof(SYSTEM_LOGICAL_PROCESSOR_INFORMATION_EX) != offsetof(SYSTEM_LOGICAL_PROCESSOR_INFORMATION_EX, Processor) +
+          offsetof(PROCESSOR_RELATIONSHIP, GroupMask) + sizeof(GROUP_AFFINITY));   /* (the stride check above means something) */
+    /* the classes are passed as they are (an i7-12700K: 8 P-cores of class 1, 4 E-cores of class 0; then a third class) */
     t_n = 0; add(8, 2, 0, 0, 1); add(4, 1, 16, 0, 0);
     CHECK(worker_cores(masks, classes, 64, &why) == 12 && classes[0] == 1 && classes[11] == 0 && masks[11] == 1ull << 19);
+    t_n = 0; add(2, 2, 0, 0, 2); add(2, 2, 4, 0, 1); add(2, 2, 8, 0, 0);
+    CHECK(worker_cores(masks, classes, 64, &why) == 6 && classes[0] == 2 && classes[2] == 1 && classes[4] == 0);
+    /* one group of 48 logical processors (a 24-core with SMT): the masks above bit 31 kept */
+    t_n = 0; add(24, 2, 0, 0, 0);
+    CHECK(worker_cores(masks, classes, 64, &why) == 24 && masks[16] == 3ull << 32 && masks[23] == 3ull << 46);
     /* more than one processor group (a 64-core Threadripper with SMT: two groups of 64): none, and why */
     t_n = 0; add(32, 2, 0, 0, 0); add(32, 2, 0, 1, 0);
     CHECK(worker_cores(masks, classes, 64, &why) == 0 && strstr(why, "processor group"));
@@ -356,8 +370,8 @@ int main(void) {
     CHECK(worker_cores(masks, classes, 64, &why) == 8);
     /* no more than max cores are written */
     t_group = 0; t_n = 0; add(40, 1, 0, 0, 0);
-    masks[32] = 0xABCD;
-    CHECK(worker_cores(masks, classes, 32, &why) == 32 && masks[32] == 0xABCD);
+    masks[32] = 0xABCD, classes[32] = 0xAB;
+    CHECK(worker_cores(masks, classes, 32, &why) == 32 && masks[32] == 0xABCD && classes[32] == 0xAB);
     /* the switch through the real reader: this PC's set, logged; two groups: declined with the reason in the log */
     t_n = 0; add(8, 2, 0, 0, 0);
     g_proc = 0xFFFF;
@@ -376,6 +390,10 @@ int main(void) {
 WIN_BROKEN = [
     ('the processor group not compared', 'e->Processor.GroupMask[0].Group != group', '((void)group, 0)'),
     ('the class not passed', 'classes[n] = e->Processor.EfficiencyClass;', 'classes[n] = 0;'),
+    ('the class made 0 or 1', 'classes[n] = e->Processor.EfficiencyClass;', 'classes[n] = !!e->Processor.EfficiencyClass;'),
+    ('a walk by the struct\'s size', 'at += e->Size;', 'at += sizeof *e;'),
+    ('the masks cut to 32 bits', 'masks[n] = (uint64_t)e->Processor.GroupMask[0].Mask;',
+     'masks[n] = (uint32_t)e->Processor.GroupMask[0].Mask;'),
     ('the calling thread\'s group not read', 'GetThreadGroupAffinity(GetCurrentThread(), &ga) ? ga.Group : 0',
      '((void)&ga, 0)'),
 ]
@@ -385,8 +403,11 @@ def windows_cores(cc, tmp, source, pieces):
     """worker_cores' Windows branch, run; None when this compiler has no windows.h (the Linux runner), else failures"""
     probe = Path(tmp) / 'probe.c'
     probe.write_text('#include <windows.h>\nint main(void) { return 0; }\n', encoding='utf-8')
-    if subprocess.run([cc, '-c', str(probe), '-o', str(Path(tmp) / 'probe.o')], capture_output=True).returncode:
-        return None
+    p = subprocess.run([cc, '-c', str(probe), '-o', str(Path(tmp) / 'probe.o')], capture_output=True, text=True)
+    if p.returncode:   # (skipped only when windows.h itself is missing; any other error is a failure)
+        if re.search(r"windows\.h['\"]? (file )?not found|windows\.h: No such file", p.stderr, re.I):
+            return None
+        return ['windows cores: the windows.h probe failed: ' + (p.stderr.strip().splitlines() or ['?'])[0]]
     workers = block(source, 'static int worker_cores(')
     define = re.search(r'#define HOS_JOB_WORKERS \d+[^\n]*', source).group(0)
     spread = block(source, 'static uint64_t workers_spread_cpus(')

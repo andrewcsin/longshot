@@ -1,14 +1,11 @@
 //! The lifter's own key (`LIFTER_SOURCES`): a hash of the sources of every crate that shapes the lifted code (the
-//! decoder, the semantics, the mid IR, the passes, the IR writer, the profile, this crate, the edits' lowering) and the runtime written
+//! decoder, the discovery, the semantics, the mid IR, the passes, the IR writer, the profile, this crate, the edits' lowering) and the runtime written
 //! beside it, so a lift's cache is new exactly when the lifter is; and `EDITS_SOURCES`, a hash of the edits and sites crates (the
 //! patches, the sites' placement and code), which the whole lift's key holds. Tests are left out: they change no output.
 
 use std::path::{Path, PathBuf};
 
-const CRATES: &[&str] = &["a64", "sem", "mir", "passes", "llvm", "profile", "plan", "image", "lift"];
-/// Single files of other crates: the edits' translation into mid IR (code.rs: statements and wrappers). (What the edits are, each site's code and each
-/// patch's, is in each function's own key, FunctionEdits::key: one patch changed is not a new lifter.)
-const FILES: &[&str] = &["edits/src/code.rs"];
+include!("key_crates.rs");
 
 fn files(dir: &Path, out: &mut Vec<PathBuf>) {
     let Ok(entries) = std::fs::read_dir(dir) else { return };
@@ -50,6 +47,7 @@ fn hash(crates: &Path, all: Vec<PathBuf>) -> String {
 }
 
 fn main() {
+    println!("cargo:rerun-if-changed=key_crates.rs");
     let here = PathBuf::from(std::env::var("CARGO_MANIFEST_DIR").expect("cargo sets it"));
     let crates = here.parent().expect("crates/").to_path_buf();
     let mut dirs: Vec<PathBuf> = CRATES.iter().map(|c| crates.join(c).join("src")).collect();

@@ -1450,6 +1450,7 @@ impl Loader {
 
     fn start_native(&mut self, main: &MainThread, services: &mut Services, k: usize, id: &ModId) -> Result<(), String> {
         let mut instance = (self.natives[k].ctor)();
+        services.set_native_sites(id, &instance.manifest().sites);
         let grants = services.perms.borrow().running_grants(id.as_str());
         let r = {
             let mut cx = services.cx(main, id, grants);

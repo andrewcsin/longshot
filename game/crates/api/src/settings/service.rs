@@ -764,8 +764,10 @@ impl Settings {
         for (id, n) in &self.native {
             for (d, s) in n.decls.iter().zip(&n.specs) {
                 let v = self.run_value(storage, id, n.ver, s, Kept::of(d.store));
+                // (`key`: the mod's own setting; `system/<mod>:key`: another system mod's)
                 let shown = d.shown_if.as_deref().is_none_or(|other| {
-                    self.native_get_any(storage, id, other).map(|v| bool::of_value(&v)).unwrap_or(true)
+                    let (owner, key) = other.split_once(':').unwrap_or((id.as_str(), other));
+                    self.native_get_any(storage, owner, key).map(|v| bool::of_value(&v)).unwrap_or(true)
                 });
                 rows.push(MenuRow {
                     mod_id: id.clone(),

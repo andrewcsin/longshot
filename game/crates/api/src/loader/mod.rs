@@ -1335,6 +1335,9 @@ impl Loader {
     /// The loader's steps of the acquire phase: the Mods tab's edits, the permission prompt's answers, one mod's start,
     /// the native mods' frames, the switches, the mods that stopped reaped, and the tab's snapshot.
     pub fn frame(&mut self, main: &MainThread, services: &mut Services, scripts: &mut dyn ScriptHost) {
+        if services.start.borrow().is_none() {
+            services.set_start(&self.cfg.mods_dir, !self.cfg.safe_start);
+        }
         for e in self.tab.take_edits() {
             self.edit(main, services, e);
             self.edits_done += 1;

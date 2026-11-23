@@ -38,6 +38,7 @@ mod dev;
 mod features;
 pub mod files;
 mod frame;
+pub mod native;
 pub mod game;
 pub mod gfx;
 pub mod hooks;
@@ -124,6 +125,7 @@ pub struct Services {
     files: RefCell<files::FilesService>,
     content: RefCell<content::ContentService>,
     audio: RefCell<audio::AudioService>,
+    pub(crate) start: RefCell<Option<native::StartInfo>>,
     disk: Arc<dyn Disk>,
 }
 
@@ -166,6 +168,7 @@ impl Services {
             files: RefCell::default(),
             content: RefCell::default(),
             audio: RefCell::default(),
+            start: RefCell::default(),
             disk: Arc::clone(&cfg.disk),
         }
     }

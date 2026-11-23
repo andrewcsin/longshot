@@ -80,9 +80,10 @@ impl Mod for FovMod {
             cx,
             LENS,
             Arc::new(move |site: &mut game_sites::SiteCx<'_, '_>| {
+                // (in place of the core's callback, which does the same at 100 %: a mod's camera hears the angle
+                // once, and its override applies, either way; an after site, so the answer is not read)
                 lens(site.guest(), row.get());
-                // (an after site: the answer is not read; the rest of the chain runs as it would without the mod)
-                site.next()
+                0
             }),
         )
     }

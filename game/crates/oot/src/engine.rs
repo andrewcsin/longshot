@@ -11,7 +11,8 @@
 //! language's `options.voiceWritten`) are installed here too, and read a published value the API sets
 //! ([`crate::sysmods`]), so a mod never owns the site. The system mods' other sites (Field of view, text speed,
 //! Damage taken, sprint, widescreen, Skip title, shadows) are not installed here: each mod handles its own through
-//! the API.
+//! the API. `camera.lens` has both: the core's callback serves the mods' cameras, and the Field of view mod's handler
+//! takes its place while it runs.
 
 use game_sites::{Handler, SiteCx, SiteId, chain};
 use guest::GuestCtx;
@@ -53,6 +54,12 @@ pub fn callbacks() -> Vec<EngineCallback> {
         EngineCallback { site: "zstd.stream", handler: Handler::C(host_sys::sites::zstd_stream()) },
         EngineCallback { site: "zstd.frames", handler: Handler::C(host_sys::sites::zstd_frames()) },
         rust("camera.followYaw", on_camera_follow_yaw),
+        // (the mods' cameras' field of view, at the game's own angle: the Field of view mod takes this site's place
+        // while it runs, scaling first)
+        rust("camera.lens", on_camera_lens),
+        // (heart protection, the Debug tab's, whichever mod set it: the Damage taken mod's handler scales before it)
+        rust("player.lifeHit", on_life_hit),
+        rust("player.lifeWrite", on_life_write),
         rust("jitter.viewRows", on_jitter_view_rows),
         rust("jitter.viewRowX", on_jitter_view_row_x),
         rust("jitter.viewRowY", on_jitter_view_row_y),
@@ -131,6 +138,30 @@ fn features() -> Vec<EngineCallback> {
 /// `camera.update` (entry): the player camera, before its update reads anything, to the native mouse look.
 fn on_camera_update(cx: &mut SiteCx<'_, '_>) -> i32 {
     host_sys::features::mouse_camera(cx.guest().x(layout::MOUSE_CAMERA_REG));
+    0
+}
+
+/// `camera.lens`: a mod's camera hears the gameplay view's angle, and a mod's override with a field of view takes
+/// its place (the Field of view mod's scaling is 100 % here).
+fn on_camera_lens(cx: &mut SiteCx<'_, '_>) -> i32 {
+    crate::sysmods::fov::lens(cx.guest(), 100);
+    0
+}
+
+/// `player.lifeHit`: heart protection keeps Link's life (the game's damage otherwise; Damage taken scales it in its
+/// own handler, before this one).
+fn on_life_hit(cx: &mut SiteCx<'_, '_>) -> i32 {
+    if crate::debug::hearts_protected() {
+        crate::sysmods::damage::life_hit(cx.guest(), crate::sysmods::damage::DamageScale::Normal, true);
+    }
+    0
+}
+
+/// `player.lifeWrite`: as [`on_life_hit`], at the game's other life write.
+fn on_life_write(cx: &mut SiteCx<'_, '_>) -> i32 {
+    if crate::debug::hearts_protected() {
+        crate::sysmods::damage::life_written(cx.guest(), crate::sysmods::damage::DamageScale::Normal, true);
+    }
     0
 }
 
@@ -258,9 +289,6 @@ mod coverage {
         "text.letterStep",
         "menu.buttonWait",
         "menu.buttonWaitNoDecideAnim",
-        "player.lifeHit",
-        "player.lifeWrite",
-        "camera.lens",
         "shadow.cascadeSize",
         "shadow.fitBasis",
         "shadow.fitBox",

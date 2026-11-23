@@ -61,7 +61,9 @@ first round starts from the snapshot and each later one from what the round befo
 starts from frame N; use it to watch something that accumulates.
 
 **Round 1 is a warm-up, by rule.** Rounds 2 and later came out equal to within 0.00001 (the mean absolute RGB difference,
-0 to 1) in every one of six plays of a Kokiri Forest trace, with no change to how they are drawn. Round 1 differs from
+0 to 1) in every play of the final build, of Kokiri Forest, the market and the AMD GPU, and in all but one of the earlier
+plays made with the upload fix: the first play on a fresh runtime (a cold pipeline cache, 9,800 pipelines made during it)
+drew rounds 2 and 3 with the whole frame 0.027 different from the rest, which no later play did. Round 1 differs from
 them, by 0.0047 to 0.044 (0.00003 once), and the player says so at the start (`round 1 is the warm-up`): compare pictures from
 round 2 (`scripts/trace_compare.py --from-round 2` is its default). What was found: every round draws the same 773 draws
 with none left out, so it is not skipped draws; the player prints `play: round N: D draws, L left out, P pipelines made`

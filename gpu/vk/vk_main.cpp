@@ -1999,6 +1999,7 @@ void mkwvk_close_asked(void) {
     // after a quit, and must not count as a crash either)
     crash_markers::close();
     programs_census_log("close");
+    texture_cache_close();    // (the disk cache's counts at close; its writer stopped after the file it is writing)
     perf_report_final(-1);    // (the performance summary's last: ExitProcess is _exit on Linux, so no atexit runs there)
     descriptor_arrays_log("close");   // (the indexed descriptor arrays of the programs translated or read: vk_programs.cpp)
     module_ids_flush();

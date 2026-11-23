@@ -44,7 +44,10 @@ writes at run time goes in two subfolders, which the host creates (`host/game_la
 - `cache/`: the program cache (`longshot_programs.bin` and `.idx`), pipeline caches, this PC's pipeline state list
   (`longshot_pipeline_states.bin`) and `longshot_driver_faults.txt`. The caches are made for this build and GPU, so they
   can be deleted. Deleting the driver faults file sends the programs that crashed the driver's compiler to it again, and
-  deleting the state list loses the pipelines this PC's play recorded.
+  deleting the state list loses the pipelines this PC's play recorded. `cache/textures/` is the disk texture cache
+  (`gpu/vk/tex_cache.h`, off by default): decoded ASTC textures' final images (BC3, BC7 or RGBA8), one file a
+  texture, under a folder named by the texture shaders' stamp, so a build with other shaders starts its own and the old
+  one's files go at a later start. They are made from the game's files: like the rest of `cache/`, they never leave the PC.
 - `logs/`: logs and traces.
 
 The programs' SPIR-V is not in `longshot_programs.bin` but in the player's **shader store** (`gpu/vk/spirv_pack.h`):

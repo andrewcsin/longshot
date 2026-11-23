@@ -20,7 +20,8 @@
 # 2. linux, windows (build-linux.yml, build-windows.yml), per platform p (linux-x64, windows-x64):
 #    longshot-builder-<v>-<p> (.exe on Windows), the deltas to it from the channel's last 5 releases,
 #    longshot-builder-<from>-to-<v>-<p>.zst-patch, and its manifest, longshot-builder-<v>-<p>.json (scripts/longshot_builder.py).
-# 3. publish: SHA256SUMS over the files and tools.lock, SHA256SUMS.sig (the release key), the notes (git-cliff, cliff.toml),
+# 3. publish: RecompLauncher's longshot-builder-<v>-<p>-recomplauncher.zip (the program and recomplauncher.json), SHA256SUMS
+#    over the files and tools.lock, SHA256SUMS.sig (the release key), the notes (git-cliff, cliff.toml),
 #    then a draft release with every file, published last: until then no launcher sees it. A nightly also prunes the
 #    nightlies past the newest 20 that are 5 days old or more. Nothing is committed back to the repository.
 #
@@ -383,6 +384,8 @@ jobs:
           for p in linux-x64 windows-x64; do
             exe=; [ "$p" = windows-x64 ] && exe=.exe
             test -f "files/longshot-builder-$TAG-$p$exe" && test -f "files/longshot-builder-$TAG-$p.json"
+            # (RecompLauncher's release file: the same program and recomplauncher.json; SHA256SUMS below names it too)
+            python3 -I scripts/longshot_builder.py recomplauncher "files/longshot-builder-$TAG-$p$exe" --out files
           done
       - name: SHA256SUMS, signed
         env:

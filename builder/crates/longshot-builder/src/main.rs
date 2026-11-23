@@ -35,10 +35,10 @@ const USAGE: &str =
                             [--root <tools>] [--jobs N] [--json] [--language <code>] [--upscaler dlss,fsr4,xess|none]
                             [--compile-shaders most|all] [--no-prepare-shaders] [--user <folder>] [--log <file>]
                             [--accept-licenses nvidia,amd,intel]
-                            [--guest-profile <file> | generate]
+                            [--guest-profile <file> | generate] [--progress-lines]
        longshot-builder update <folder> [--work <dir>] [--store <dir>] [--root <tools>] [--jobs N] [--json]
                             [--upscaler ..] [--compile-shaders most|all] [--no-prepare-shaders] [--log <file>]
-                            [--accept-licenses ..]
+                            [--accept-licenses ..] [--progress-lines]
        longshot-builder check --game <file.nup | dump folder> [--json]
        longshot-builder image --game <...> --work <dir> [--out <folder>] [--user <folder>] [--root <tools>] [--json]
        longshot-builder index --game <file.nup | dump folder> --out <folder> [--json]
@@ -66,6 +66,8 @@ struct Args {
     log: Option<PathBuf>,
     jobs: Option<usize>,
     json: bool,
+    /// `--progress-lines`: RecompLauncher's lines (recomplauncher.json's prepare), not text.
+    progress_lines: bool,
     language: Option<String>,
     upscalers: Option<Vec<Upscaler>>,
     compile_shaders: Option<CompileShaders>,
@@ -109,12 +111,28 @@ fn parse(args: &[String]) -> std::result::Result<Args, Usage> {
                     .map_err(|_| Usage("--jobs: 1 or more, or 0 for automatic".into()))?
             }
             "--json" => a.json = true,
+            "--progress-lines" => a.progress_lines = true,
             "--language" => a.language = Some(value()?),
-            "--upscaler" => a.upscalers = Some(Upscaler::parse_list(&value()?).map_err(player)?),
+            // (given more than once, as RecompLauncher's ticks each add theirs: all of them)
+            "--upscaler" => {
+                let more = Upscaler::parse_list(&value()?).map_err(player)?;
+                let all = a.upscalers.get_or_insert_with(Vec::new);
+                for u in more {
+                    if !all.contains(&u) {
+                        all.push(u);
+                    }
+                }
+            }
             "--compile-shaders" => a.compile_shaders = Some(CompileShaders::parse(&value()?).map_err(player)?),
             "--no-prepare-shaders" => a.no_prepare = true,
             "--accept-licenses" => {
-                a.licenses = Some(build_driver::runtimes::Vendor::parse_list(&value()?).map_err(player)?)
+                let more = build_driver::runtimes::Vendor::parse_list(&value()?).map_err(player)?;
+                let all = a.licenses.get_or_insert_with(Vec::new);
+                for v in more {
+                    if !all.contains(&v) {
+                        all.push(v);
+                    }
+                }
             }
             "--dry-run" if a.command == "compile" => a.dry_run = true,
             "--only" if a.command == "compile" => {
@@ -217,7 +235,11 @@ fn say_error(r: &Reporter, e: Error, log: Option<&Path>) {
 }
 
 fn format(a: &Args) -> Format {
-    if a.json { Format::Json } else { Format::Text }
+    match (a.json, a.progress_lines) {
+        (true, _) => Format::Json,
+        (false, true) => Format::Lines,
+        (false, false) => Format::Text,
+    }
 }
 
 /// The options of a build or an update.
@@ -545,5 +567,38 @@ mod tests {
         assert_eq!(g("build --game g --out o --guest-profile generate"), Some(GuestProfile::Generate));
         assert_eq!(g("build --game g --out o --guest-profile p.txt"), Some(GuestProfile::File("p.txt".into())));
         assert!(args("update /games/L --guest-profile generate").is_err(), "a build's alone");
+        let a = args(
+            "build --game g --out o --upscaler dlss --accept-licenses nvidia --upscaler xess --accept-licenses intel",
+        )
+        .ok()
+        .unwrap();
+        assert_eq!(a.upscalers, Some(vec![Upscaler::Dlss, Upscaler::Xess]), "each --upscaler adds its own");
+        assert_eq!(a.licenses.map(|l| l.len()), Some(2));
+    }
+
+    /// recomplauncher.json's prepare (RecompLauncher's build step) is a command line this program takes, with every
+    /// tick of its options at once, and says RecompLauncher's progress lines.
+    #[test]
+    fn recomplauncher_s_build_step_is_a_command_line_it_takes() {
+        let path = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../../recomplauncher.json");
+        let m: serde_json::Value = serde_json::from_str(&std::fs::read_to_string(path).unwrap()).unwrap();
+        let fill = |v: &serde_json::Value| -> Vec<String> {
+            v.as_array()
+                .unwrap()
+                .iter()
+                .map(|a| a.as_str().unwrap().replace("{input:game}", "/g/Game.nup").replace("{install}", "/i"))
+                .collect()
+        };
+        let mut line = fill(&m["prepare"]["args"]);
+        for o in m["prepare"]["options"].as_array().unwrap() {
+            line.extend(fill(&o["args"]));
+        }
+        let a = parse(&line).ok().unwrap_or_else(|| panic!("{line:?} is not taken"));
+        assert_eq!((a.command.as_str(), a.out.as_deref()), ("build", Some(Path::new("/i/Longshot"))));
+        assert_eq!(format(&a), Format::Lines);
+        assert_eq!(a.upscalers.map(|u| u.len()), Some(m["prepare"]["options"].as_array().unwrap().len()));
+        let programs: Vec<&str> =
+            m["prepare"]["program"].as_array().unwrap().iter().map(|p| p.as_str().unwrap()).collect();
+        assert_eq!(programs, ["longshot-builder", "longshot-builder.exe"], "the names the release's zip holds it by");
     }
 }

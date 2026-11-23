@@ -221,6 +221,9 @@ pub enum Format {
     Json,
     /// Text, for a person.
     Text,
+    /// RecompLauncher's lines (`--progress-lines`, recomplauncher.json's prepare): `progress <0..1> <the step>` and
+    /// `error <text>`, the only lines it reads; every other event as text, for the log.
+    Lines,
 }
 
 struct State {
@@ -228,6 +231,8 @@ struct State {
     stage: Option<Stage>,
     shown_percent: i64,
     shown_eta: u64,
+    /// The step's sentence ([`Format::Lines`] says it with each progress line).
+    stage_text: String,
 }
 
 /// The run's last event, once a reporter of this process sent it: 1 `done`, 2 `error` (0: not yet). A panic after it
@@ -263,7 +268,16 @@ impl Reporter {
 
     /// A reporter writing to `out` (a test's buffer, a log file).
     pub fn to(format: Format, out: Box<dyn Write + Send>) -> Reporter {
-        Reporter { format, state: Mutex::new(State { out, stage: None, shown_percent: -1, shown_eta: u64::MAX }) }
+        Reporter {
+            format,
+            state: Mutex::new(State {
+                out,
+                stage: None,
+                shown_percent: -1,
+                shown_eta: u64::MAX,
+                stage_text: String::new(),
+            }),
+        }
     }
 
     /// How it writes.
@@ -280,15 +294,23 @@ impl Reporter {
         }
         // (a thread that panicked while it held the lock left no half line: the state is still good to write with)
         let mut st = self.state.lock().unwrap_or_else(|p| p.into_inner());
-        if let Event::Stage { stage, .. } = &event {
+        if let Event::Stage { stage, text } = &event {
             st.stage = Some(*stage);
             st.shown_percent = -1;
+            st.stage_text = text.clone();
         }
         let line = match self.format {
             Format::Json => serde_json::to_string(&Line { v: VERSION, event: &event }).ok(),
             Format::Text => {
                 let st = &mut *st;
                 text_line(&event, &mut st.shown_percent, &mut st.shown_eta)
+            }
+            Format::Lines => {
+                let st = &mut *st;
+                match launcher_line(&event, &st.stage_text, &mut st.shown_percent) {
+                    Some(line) => line,
+                    None => text_line(&event, &mut -1, &mut st.shown_eta),
+                }
             }
         };
         if let Some(line) = line {
@@ -324,6 +346,27 @@ impl Reporter {
     pub fn error(&self, error: &crate::Error) {
         self.send(Event::Error { code: error.code(), text: error.to_string() });
     }
+}
+
+/// An event as RecompLauncher's line: `Some(line)`, `Some(None)` for a progress it has said already (nothing), or
+/// `None` for an event it does not read (said as text, for the log). The whole run is one bar: the build to 0.9 of
+/// it, the shader preparation (whose `overall` stays at 1) the rest; a line for each tenth of a percent.
+fn launcher_line(event: &Event, stage_text: &str, shown: &mut i64) -> Option<Option<String>> {
+    let (at, text) = match event {
+        Event::Stage { stage: Stage::Shaders, text } => (0.9, text.as_str()),
+        Event::Stage { stage, text } => (stage.span().0 * 0.9, text.as_str()),
+        Event::Progress { stage: Stage::Shaders, fraction, .. } => (0.9 + 0.1 * fraction, stage_text),
+        Event::Progress { overall, .. } => (overall * 0.9, stage_text),
+        Event::Done { .. } => return Some(Some("progress 1.000 Done".to_string())),
+        Event::Error { text, .. } => return Some(Some(format!("error {}", text.replace('\n', " ")))),
+        _ => return None,
+    };
+    let permille = (at * 1000.0).floor() as i64;
+    if permille == *shown && matches!(event, Event::Progress { .. }) {
+        return Some(None);
+    }
+    *shown = permille;
+    Some(Some(format!("progress {:.3} {text}", at.clamp(0.0, 1.0))))
 }
 
 fn text_line(event: &Event, shown_percent: &mut i64, shown_eta: &mut u64) -> Option<String> {
@@ -418,6 +461,33 @@ mod tests {
             r.send(Event::Shared { zip: "a.zip".into(), pipelines: 3, issue: "i".into(), template: "t\nu".into() });
         });
         assert_eq!(l, [r#"{"v":1,"type":"shared","zip":"a.zip","pipelines":3,"issue":"i","template":"t\nu"}"#]);
+    }
+
+    #[test]
+    fn recomplauncher_s_lines_say_progress_and_errors_and_the_rest_as_text() {
+        // (recomplauncher.json's prepare: RecompLauncher reads `progress <0..1> <text>` and `error <text>` on stdout)
+        let l = lines(Format::Lines, |r| {
+            r.stage(Stage::Compile, "Compiling the game");
+            r.progress(0.5);
+            r.progress(0.5001); // (the same tenth of a percent: nothing)
+            r.log("a line of the log");
+            r.stage(Stage::Shaders, "Preparing the shaders");
+            r.progress(0.5);
+            r.send(Event::Done { folder: "f".into(), seconds: 1.0, compile_seconds: 0.0, previous_seconds: None });
+            r.error(&crate::Error::player("disk_full", "No room.\nAt all."));
+        });
+        assert_eq!(
+            l,
+            [
+                "progress 0.234 Compiling the game",
+                "progress 0.508 Compiling the game",
+                "a line of the log",
+                "progress 0.900 Preparing the shaders",
+                "progress 0.950 Preparing the shaders",
+                "progress 1.000 Done",
+                "error No room. At all."
+            ]
+        );
     }
 
     #[test]

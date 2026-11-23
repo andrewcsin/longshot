@@ -22,6 +22,7 @@ One Forgejo release of MagicBeanDev/Longshot: a tag, a page with the notes, and 
 | `longshot-builder-<v>-linux-x64`, `longshot-builder-<v>-windows-x64.exe` | the builder, one self-contained program per platform (about 162 MB and 99 MB): the sources it builds the game from (`host/`, `gpu/`, the `third_party/` and assets the build reads, `VERSION`), the prebuilt third-party objects and the build tools, packed inside ([what it carries](builder.md#what-a-release-carries)) |
 | `longshot-builder-<from>-to-<v>-<platform>.zst-patch` | a delta to it from each of the channel's last 5 releases: `zstd --patch-from=<that release's file> --long=30`, about 760 KB for a one-file change |
 | `longshot-builder-<v>-<platform>.json` | the manifest: the full file's name, size and SHA-256, and each delta's, with the file it applies to |
+| `longshot-builder-<v>-<platform>-recomplauncher.zip` | for [RecompLauncher](#recomplauncher): the same program (as `longshot-builder`, `.exe` on Windows) and `recomplauncher.json`, stored |
 | `SHA256SUMS`, `SHA256SUMS.sig` | each file's SHA-256 (`sha256sum` format), and its signature by the release key |
 
 A release carries no game and no Vulkan back end: the player's own build compiles the back end from the sources for
@@ -334,6 +335,34 @@ launcher: `/download/launcher/<os>` for the best channel there is (stable, else 
 `/download/launcher/<channel>` for a channel's release page, `/download/launcher/<channel>/<os>` for its file.
 `<channel>` is `stable` or `nightly` (an old `rc` link goes to `stable`); `<os>` is `windows`, `windows-portable` or
 `linux`. There are no links to `longshot-builder`'s files: only the launcher downloads them.
+
+## RecompLauncher
+
+[RecompLauncher](https://recomplauncher.com) can install and build Longshot through `recomplauncher.json`
+(`tests/test_recomplauncher_json.py`). A release carries it in `longshot-builder-<v>-<platform>-recomplauncher.zip`, made
+by the release workflow (`scripts/longshot_builder.py recomplauncher`) from the platform's full file, which it holds byte
+for byte: `SHA256SUMS` names both, so the program is the one the Longshot Launcher checks. RecompLauncher only finds
+releases on GitHub, so a player adds the zip to it by hand.
+
+- **The game files** are its input `game`: the .nup (or a dump's folder), checked by its build ID. The game reads the
+  .nup where it is, so it must stay there; nothing of it is copied, and there is no `keeps_copy`.
+- **The build** (`prepare`) is `longshot-builder build --game <copy> --out <install>/Longshot --progress-lines`:
+  RecompLauncher reads `progress <0..1> <the step>` and `error <text>` lines on stdout (`--progress-lines`, build-core's
+  `Format::Lines`; the build to 0.9 of the bar, the shader preparation the rest), and every other line is the log's.
+  The work folder and the stores are longshot-builder's own per-user cache (`~/.cache/longshot-builder`, or
+  `LONGSHOT_CACHE`), shared with every other game folder on the PC. A build of a folder it built before keeps what did
+  not change, as `update` does. The ticks add `--upscaler dlss` with `--accept-licenses nvidia`, and `--upscaler xess`
+  with `--accept-licenses intel` on Windows: longshot-builder fetches those files itself. The build is finished when
+  the folder has its record, `longshot_builder.json` (`done`).
+- **Play** (`start`) starts the game the build made: `Longshot/longshot` (`longshot.exe` on Windows) in the install.
+- **Saves** are the save folders only, `<user>/save` and the mouse sensitivity, on both systems, never the whole data
+  folder: on Linux, `~/.local/share/longshot` also holds the NFC tags, NVIDIA's files and the save backups.
+- RecompLauncher builds the game again whenever the release it installed changes, so the file ships as it is, with
+  nothing stamped per release. It needs RecompLauncher 0.90 Beta 68 or newer (an input's `check`).
+
+What its format cannot say: where the program comes from (RecompLauncher installs the zip it was given: there is no
+download of a release's program by its checksum, nor a delta), and a structured event stream (it reads the lines above,
+not `--json`'s events).
 
 ## One-time setup
 

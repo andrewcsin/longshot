@@ -600,6 +600,40 @@ def cmd_release(a):
                                          bases=bases, out=out, stamps=stamps))
 
 
+RECOMPLAUNCHER = "longshot-builder-%s-%s-recomplauncher.zip"   # (version, platform)
+
+
+def recomplauncher_zip(full, out):
+    """RecompLauncher's release file for a platform: the full file as longshot-builder (.exe on Windows), the name
+    recomplauncher.json's prepare runs, and recomplauncher.json beside it, where RecompLauncher reads it. Stored, not
+    compressed (the program is compressed inside already), with fixed times and modes, so the same files make the same
+    zip; the program in it is the full file byte for byte, which SHA256SUMS names too"""
+    import zipfile
+    exe = "longshot-builder.exe" if full.endswith(".exe") else "longshot-builder"
+    with open(os.path.join(ROOT, "recomplauncher.json"), "rb") as f:
+        manifest = f.read()
+    with open(full, "rb") as f:
+        program = f.read()
+    with zipfile.ZipFile(out + ".new", "w", zipfile.ZIP_STORED) as z:
+        for name, data, mode in ((exe, program, 0o755), ("recomplauncher.json", manifest, 0o644)):
+            info = zipfile.ZipInfo(name, date_time=(2026, 1, 1, 0, 0, 0))
+            info.external_attr = (0o100000 | mode) << 16
+            info.create_system = 3
+            z.writestr(info, data)
+    os.replace(out + ".new", out)
+    return out
+
+
+def cmd_recomplauncher(a):
+    m = re.fullmatch(r"longshot-builder-(.+)-(%s)(\.exe)?" % "|".join(map(re.escape, sorted(PLATFORMS))),
+                     os.path.basename(a.full))
+    if not m:
+        fail("%s is not named as a release's full file (longshot-builder-<v>-<p>[.exe])" % a.full)
+    out = os.path.join(a.out or os.path.dirname(os.path.abspath(a.full)), RECOMPLAUNCHER % (m.group(1), m.group(2)))
+    print(recomplauncher_zip(a.full, out))
+    return 0
+
+
 def cmd_build(a):
     target = a.target or renhdrum.host()
     triple = TARGETS[target]
@@ -743,6 +777,10 @@ def main(argv=None):
     rl.add_argument("--api", default=API)
     rl.add_argument("--repo", default=REPO)
     rl.set_defaults(fn=cmd_release)
+    rc = s.add_parser("recomplauncher", help="RecompLauncher's release file: the full file and recomplauncher.json, zipped")
+    rc.add_argument("full", help="the full file (dist/longshot-builder-<v>-<p>[.exe])")
+    rc.add_argument("--out", help="the folder (default: the full file's)")
+    rc.set_defaults(fn=cmd_recomplauncher)
     a = p.parse_args(argv)
     return a.fn(a)
 

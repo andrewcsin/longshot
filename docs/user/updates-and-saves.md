@@ -43,6 +43,10 @@ The launcher builds from one of two channels:
 Any launcher can build from either channel. To go back to a released version, build one from the **Stable** channel.
 When you report a problem, say the exact version: it's on the launcher's home page, and on the first line of
 `longshot_log.txt`. [The release guide](../dev/reference/releases.md#versions) explains the numbers.
+
+Each version also ships a file for [RecompLauncher](https://recomplauncher.com)
+(`longshot-builder-<version>-<system>-recomplauncher.zip`). It only finds releases on GitHub, so for now add a downloaded
+one to it by hand. The game reads your `.nup` where it is: keep it there.
 ## Where the files go
 
 The build reads your game and never changes it.

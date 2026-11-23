@@ -24,7 +24,9 @@ class NoLookup(unittest.TestCase):
 
     def test_the_standalone_builders_are_gone(self):
         # (a release ships longshot-builder alone: no AppImage, no Windows builder or setup)
-        for gone in ("builder", "scripts/linux/appimage.sh", "scripts/builder_package.py", "recomplauncher.json"):
+        # (recomplauncher.json stays: longshot-builder's own, for RecompLauncher's release zip)
+        for gone in ("builder/LongshotBuilder", "builder/setup", "builder/linux", "scripts/linux/appimage.sh",
+                     "scripts/builder_package.py"):
             self.assertFalse((ROOT / gone).exists(), gone)
 
 

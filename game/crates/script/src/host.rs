@@ -112,19 +112,8 @@ impl QuickJsHost {
         self.find(id).map(|m| m.inspect_numbers())
     }
 
-    /// How many live subscriptions a filter has, all mods together.
-    #[must_use]
-    pub fn filter_subscribed(&self, filter: usize) -> usize {
-        self.running.iter().map(|m| bind::filter_subscribed(m, filter)).sum()
-    }
-
     fn feature_on(&self, services: &Services, f: Option<api::bindings::Feature>) -> bool {
         f.is_none_or(|f| services.has(f))
-    }
-
-    /// An event of one handle (an `Action`'s `pressed`): only that handle's subscribers, mod by mod in load order.
-    pub fn fire_handle(&mut self, main: &MainThread, services: &mut Services, event: u16, handle: Handle, payload: &Value) {
-        self.fire_one(main, services, usize::from(event), Some(handle), payload, None);
     }
 
     fn fire_one(
@@ -155,7 +144,7 @@ impl QuickJsHost {
     /// A filter's round: each mod's subscribers in load order (each mod's in the order it subscribed), then the
     /// exclusive one (the claim's holder's); each sees what the one before left. The draft as the last left it, or
     /// `None` when one cancelled.
-    pub fn filter(&mut self, main: &MainThread, services: &mut Services, filter: usize, draft: Value) -> Option<Value> {
+    fn filter_round(&mut self, main: &MainThread, services: &Services, filter: usize, draft: Value) -> Option<Value> {
         let t = self.shared.tables;
         let fd = t.filters.get(filter)?;
         if !self.feature_on(services, fd.feature) {
@@ -201,45 +190,6 @@ impl QuickJsHost {
             true
         });
         go_on.then_some(draft)
-    }
-
-    /// A kept callback of a mod's (a timer's) called now with `args`: `true` when it was called, `false` when it is
-    /// gone.
-    pub fn callback(&mut self, main: &MainThread, services: &mut Services, id: &ModId, cb: CallbackId, args: &[Value], at: &str) -> bool {
-        let Some(m) = self.find(id).cloned() else { return false };
-        self.lend(main, services, || bind::callback_fire(&m, cb.0, args, at))
-    }
-
-    /// Whether a mod's callback is still kept.
-    #[must_use]
-    pub fn callback_live(&self, id: &ModId, cb: CallbackId) -> bool {
-        self.find(id).is_some_and(|m| bind::callback_live(m, cb.0))
-    }
-
-    /// A mod's kept callback let go: never called again.
-    pub fn release_callback(&mut self, id: &ModId, cb: CallbackId) {
-        if let Some(m) = self.find(id).cloned() {
-            bind::slot_free(&m, cb.0);
-        }
-    }
-
-    /// What arrives for a mod (another mod's event, a registry's change, a socket's message) delivered to the
-    /// together source's `onDeliver` function: `kind` and the values, made the script's.
-    pub fn deliver(&mut self, main: &MainThread, services: &mut Services, id: &ModId, kind: &str, args: &[Value]) {
-        let Some(m) = self.find(id).cloned() else { return };
-        self.lend(main, services, || {
-            let mut js = Vec::with_capacity(args.len());
-            for a in args {
-                match bind::values::to_js(&m, a, false) {
-                    Ok(v) => js.push(v),
-                    Err(_) => {
-                        m.cx.clear_exception();
-                        return;
-                    }
-                }
-            }
-            bind::deliver(&m, kind, &js);
-        });
     }
 
     /// The together step of the acquire phase: what every running mod's workers posted, and their faults, delivered.
@@ -487,6 +437,63 @@ impl ScriptHost for QuickJsHost {
         }
         self.running = keep;
         gone
+    }
+
+    fn fire_handle(&mut self, main: &MainThread, services: &mut Services, event: u16, handle: Handle, payload: &Value) {
+        self.fire_one(main, services, usize::from(event), Some(handle), payload, None);
+    }
+
+    fn filter(&mut self, main: &MainThread, services: &mut Services, filter: u16, draft: Value) -> Option<Value> {
+        self.filter_round(main, services, usize::from(filter), draft)
+    }
+
+    fn filter_subscribed(&self, filter: u16) -> usize {
+        self.running.iter().map(|m| bind::filter_subscribed(m, usize::from(filter))).sum()
+    }
+
+    fn subscriptions(&self, event: u16) -> Vec<(ModId, Option<Value>)> {
+        self.running.iter().flat_map(|m| bind::subscriptions(m, usize::from(event))).collect()
+    }
+
+    fn call_kept(
+        &mut self,
+        main: &MainThread,
+        services: &mut Services,
+        id: &ModId,
+        cb: CallbackId,
+        args: &[Value],
+        at: &str,
+    ) -> Option<Value> {
+        let m = self.find(id).cloned()?;
+        self.lend(main, services, || bind::callback_call(&m, cb.0, args, at))
+    }
+
+    fn callback_live(&self, id: &ModId, cb: CallbackId) -> bool {
+        self.find(id).is_some_and(|m| bind::callback_live(m, cb.0))
+    }
+
+    fn release_callback(&mut self, id: &ModId, cb: CallbackId) {
+        if let Some(m) = self.find(id).cloned() {
+            bind::slot_free(&m, cb.0);
+        }
+    }
+
+    fn deliver(&mut self, main: &MainThread, services: &mut Services, id: &ModId, kind: &str, args: &[Value]) {
+        let Some(m) = self.find(id).cloned() else { return };
+        self.lend(main, services, || {
+            m.cx.update_stack_top();
+            let mut js = Vec::with_capacity(args.len());
+            for a in args {
+                match bind::values::to_js(&m, a, false) {
+                    Ok(v) => js.push(v),
+                    Err(_) => {
+                        m.cx.clear_exception();
+                        return;
+                    }
+                }
+            }
+            bind::deliver(&m, kind, &js);
+        });
     }
 }
 

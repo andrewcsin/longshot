@@ -392,9 +392,13 @@ pub fn build(o: &BuildOptions, p: &Places, st: &Stages, r: &Reporter) -> Result<
     r.stage(Stage::Finish, "Putting the game folder together");
     let (mut files, exe) = finished_files(p, &compiled, windows)?;
     files.extend(fetched.files.iter().cloned());
-    if !o.upscalers.contains(&Upscaler::Dlss) {
-        // (a build without DLSS: an earlier one's runtimes go, so the game does not offer what it cannot run)
-        let _ = fsx::remove_tree(&p.out.join("ngx"));
+    // (an upscaler no longer asked for: the vendor's files the builder put there go, so the game does not offer what
+    // was not built in; the player's own stay)
+    for u in [Upscaler::Dlss, Upscaler::Fsr4, Upscaler::Xess].into_iter().filter(|u| !o.upscalers.contains(u)) {
+        let gone = folder::uninstall(&p.out, &runtimes::game_folder_files(u, windows, &p.out))?;
+        if !gone.is_empty() {
+            r.log(format!("{} not built in: {} removed", u.name(), gone.join(", ")));
+        }
     }
     let n = folder::install(&p.out, &files)?;
     r.log(format!("the game folder: {} files copied in, {} already there", n.copied, n.kept));

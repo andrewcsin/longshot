@@ -20,7 +20,7 @@
 //! same name earlier in the include path). The include path itself is in the flags.
 
 use build_core::key::Key;
-use build_core::{IoContext, Result};
+use build_core::Result;
 use std::path::{Path, PathBuf};
 use std::process::Command;
 
@@ -136,21 +136,7 @@ pub fn object(base: &str, headers: &[(String, String)]) -> String {
     k.hex()
 }
 
-/// SHA-1 of a file's bytes, streamed (a compiler is a hundred MB and more).
-pub fn file_sha1(path: &Path) -> Result<String> {
-    use std::io::Read;
-    let mut f = std::fs::File::open(path).at(path)?;
-    let mut h = sha1_smol::Sha1::new();
-    let mut buf = vec![0u8; 1 << 20];
-    loop {
-        let n = f.read(&mut buf).at(path)?;
-        if n == 0 {
-            break;
-        }
-        h.update(&buf[..n]);
-    }
-    Ok(h.digest().to_string())
-}
+pub use build_core::key::file_sha1;
 
 /// A compiler's identity: its version line and the bytes of its driver and of the program the driver runs to compile
 /// (`-###`'s first command: llvm-mingw's `clang.exe` is a small driver that runs `clang-<n>.exe`), not where they

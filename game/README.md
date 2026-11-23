@@ -112,3 +112,11 @@ Until the `game/` boundary pull request lands, a few pieces stand in for it, to 
 - `sites.def` here is the union of `host/game/sites.def` and the mod API's sites; the builder still reads the host's
   copy until the boundary moves it.
 - The root `Cargo.toml` leaves `builder/` out (it keeps its own workspace) until the two are joined.
+- Host functions the Rust needs that the host's C did not have, written in C as small stand-ins until the boundary
+  owns them: `game_run` (`host/game/game.c`, a call on a hook's context with no registers put back), a weak
+  `hos_locations_resolved` returning NULL (the lift writes no table of named locations yet, so every `oot` location
+  is 0 and every feature that needs one stays off), `hos_input_movie_clock` (`host/input_movie.c`),
+  `hos_mouse_left_held` (`host/display.c`), and `hos_note_slept`, `hos_wait_bound`, `hos_wait_on`, `hos_wake_all`
+  (`host/hos_thread.c`), declared in `host/hos.h`.
+- `host_sys::sites` binds the renderer's C site callbacks in `host/oot_sites.c` (`hos_site_*`: the scene format,
+  dynamic resolution, the fixed scale); they move into the renderer's C when `oot_sites.c` goes.

@@ -1,6 +1,6 @@
 # Where each hook site is in build e0f3ccfaf50065ae4ea01eb5aeb13b1a45da3348 (Ocarina of Time, update v131072: the
 # supported dump). What each site is, its form and its callback's arguments, is its definition in host/game/sites.toml;
-# this file says only where it is. Read by nx2/hooks.py when the game is lifted (docs/dev/reference/hooks.md).
+# this file says only where it is. Read by the lifter (rust/crates/sites) when the game is lifted (docs/dev/reference/hooks.md).
 #
 # What this file holds of the game: function names, offsets and a few masked instruction words per site, as few as find
 # the site exactly once. No other byte of the game (docs/dev/reference/hooks.md, "What a table may hold").

@@ -1,4 +1,4 @@
-/* (longshot) LONGSHOT_TRACY: the text of the zones in the lifted game code (nx2/tracy_funcs.py, docs/dev/reference/profiling.md, Tracy):
+/* (longshot) LONGSHOT_TRACY: the text of the zones in the lifted game code (docs/dev/reference/profiling.md, Tracy):
    a listed function's zone says who called it and what object it ran on; a dispatch point's zone (an indirect call of a
    function listed with `calls`) says which function it called, f_<target>, and on what object.
 
@@ -11,7 +11,7 @@
      - else its vtable's address, which is the same for every object of one class.
    These names are read from the game: they stay in the capture, on this PC.
 
-   Only this build compiles the file (nx2/build.py leaves it out without LONGSHOT_TRACY), and nothing here runs unless a
+   Only this build compiles the file (rust/crates/build-compile leaves it out without LONGSHOT_TRACY), and nothing here runs unless a
    capture is being taken (the callers test the zone). Read only: guest memory is looked at, never written, and only where
    hos_mem_region says it is mapped. */
 #ifdef TRACY_ENABLE
@@ -101,7 +101,7 @@ static void closed(TracyCZoneCtx z, const char *kind) {
             (unsigned long long)(top >= 0 && top < HT_OPEN ? ht_open[top].lr : 0));
 }
 
-/* a listed function's zone (the wrappers nx2/tracy_funcs.py generates) */
+/* a listed function's zone (the wrappers the old builder's lift generated; the Rust lifter writes none yet) */
 TracyCZoneCtx hos_tracy_fn_begin(const struct ___tracy_source_location_data *loc, Ctx *c, uint64_t addr) {
     TracyCZoneCtx z = ___tracy_emit_zone_begin(loc, hos_tracy_started && (hos_tracy_game_on & 1) ? 1 : 0);
     if (z.active) {
@@ -114,7 +114,7 @@ void hos_tracy_fn_end(TracyCZoneCtx *z) {
     if (z->active) closed(*z, "function");
     ___tracy_emit_zone_end(*z);
 }
-/* a dispatch point's indirect call (the header nx2/tracy_funcs.py compiles its chunk with): the zone around it */
+/* a dispatch point's indirect call (the old builder's lift called it; the Rust lifter writes none yet): the zone around it */
 /* (the lifted chunk sees nothing of Tracy, so the zone goes to it and back as 16 bytes of its own, HtCallZone in the
    generated header: Tracy's context has another layout with TRACY_ON_DEMAND than without, and a chunk that held it
    as the smaller one lost each zone's end, which is what stopped the first captures: "Invalid order of zone begin and

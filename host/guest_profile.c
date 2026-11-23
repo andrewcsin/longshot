@@ -1,5 +1,5 @@
 /* (longshot) The guest profile's counters (lifter/crates/profile): an instrumented build of the new lifter's units
-   (LONGSHOT_GUEST_PROFILE=gen, nx2/lift_plan.py) counts each block's entries and each conditional branch's taken edge
+   (`longshot-lift lift --profile-generate`) counts each block's entries and each conditional branch's taken edge
    in one array a unit, and registers it here when the game starts (lsp_register, from the unit's constructor).
    HOS_GUEST_PROFILE=<path>: the counts that ran are written to <path> every 10 s while the game runs and when it closes
    (a run stopped from outside, as dev.py ab stops its games, keeps all but its last seconds), and every 500 ms, if

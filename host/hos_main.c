@@ -32,7 +32,7 @@
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
-const char *hos_version(void);   /* (host/version.c: the one file nx2/build.py gives the version to) */
+const char *hos_version(void);   /* (host/version.c: the one file rust/crates/build-compile gives the version to) */
 #ifndef LONGSHOT_VERSION   /* (a test that cuts a piece of this file out may give its own) */
 #define LONGSHOT_VERSION hos_version()
 #endif
@@ -144,7 +144,7 @@ static void ws_floor(void) {
 
 int hos_game_is_mkw(void) { return !strcmp(hos_main_build_id, "d00e4f399e411d0613aa8d26b1c02fef"); }
 
-/* gen/hos_image.c (build.py lift) */
+/* gen/image.c (the lift) */
 extern const uint64_t hos_main_stack_size;
 extern const int hos_main_priority, hos_main_core, hos_module_count;
 extern const uint64_t hos_module_init[];
@@ -2017,7 +2017,7 @@ static void driver_env_log(void) {
 __declspec(dllexport) unsigned long NvOptimusEnablement = 1;
 __declspec(dllexport) int AmdPowerXpressRequestHighPerformance = 1;
 
-/* (longshot) The game's paths are UTF-8 char strings through Windows' A functions and fopen: its manifest (nx2/win_manifest.py)
+/* (longshot) The game's paths are UTF-8 char strings through Windows' A functions and fopen: its manifest (rust/crates/build-compile/src/generated/res.rs)
    makes the process's code page UTF-8, from Windows 10 1903 on. Before that, or with the manifest missing, those take the system's
    ANSI code page, and a folder name it cannot spell (Japanese on a Western Windows, an emoji) comes back as "?": nothing opens and
    the game closed with no window and no log. The exe's own path through GetModuleFileNameA must name the exe (a name past MAX_PATH
@@ -2105,7 +2105,7 @@ static int game_main(int argc, char **argv) {
         HANDLE err = GetStdHandle(STD_ERROR_HANDLE);
         const DWORD err_kind = (!err || err == INVALID_HANDLE_VALUE) ? FILE_TYPE_UNKNOWN : GetFileType(err);
         /* Steam markers say the process came from Steam, not that its stderr is Steam's log pipe: the launcher's build
-           steps (nx2/make_game.py's run: stdout=PIPE, stderr merged into it, its lines read for @@progress and its
+           steps (longshot-build's run: stdout=PIPE, stderr merged into it, its lines read for @@progress and its
            silence accounted) keep Steam's markers through game_env's filter, and their stderr is a pipe the builder
            reads. A --prepare-shaders run is that builder subprocess, never a played game: its pipe stays the
            builder's, the log gate does not fire for it. (An icon start under UNKNOWN still writes its log as always;

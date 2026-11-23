@@ -2,7 +2,7 @@
    with none. The dictionaries are the members of Pack/ZsDic.pack.zs (a SARC archive in a zstd frame of its own, made
    without one), read from the RomFS once, the first time a frame asks for one (its dictionary id). host/mods.c reads the
    resource size tables with it (the game's and the mods'); nothing else does, so a game without mods never loads them.
-   zstd's decoder is third_party/zstd (BSD), built into the executable (nx2/build.py) as into the Vulkan back end.
+   zstd's decoder is third_party/zstd (BSD), built into the executable (rust/crates/build-compile) as into the Vulkan back end.
    hos_zs_write writes a frame of raw blocks, as host/prompts.c does: the game's decoder takes a frame made without its
    dictionary. */
 #include "hos.h"

@@ -50,7 +50,8 @@ class WindowsOnLinuxTests(unittest.TestCase):
             text = (WORKFLOWS / name).read_text(encoding="utf-8")
             with self.subTest(name):
                 self.assertNotIn("NUMBER_OF_PROCESSORS", text)   # (Windows' own variable)
-                for line in re.findall(r".*longshot_build\.py llvm-mingw.*", text):
+                # (each command that runs it, not a comment naming it)
+                for line in re.findall(r"^(?![ \t]*#).*longshot_build\.py llvm-mingw.*", text, re.M):
                     self.assertIn("--host linux", line)
 
     def test_dav1d_is_the_bundles(self):

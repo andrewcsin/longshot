@@ -45,12 +45,13 @@ class MiseBuildTest(unittest.TestCase):
                          "a new task is one more thing to learn: fold it into one of these, or hide a helper")
 
     def test_rust_is_pinned(self):
-        """mise.toml's Rust is the one rust/README.md and scripts/renhdrum.py (the release's pinned Rust) name"""
+        """mise.toml's Rust is the one docs/dev/reference/builder.md and scripts/renhdrum.py (the release's pinned Rust) name"""
         with (ROOT / "mise.toml").open("rb") as f:
             rust = tomllib.load(f)["tools"]["rust"]
         renhdrum = (ROOT / "scripts" / "renhdrum.py").read_text(encoding="utf-8")
         self.assertIn('RUST_VERSION = "%s"' % rust["version"], renhdrum)
-        self.assertIn("Rust %s" % rust["version"], (ROOT / "rust" / "README.md").read_text(encoding="utf-8"))
+        builder = (ROOT / "docs" / "dev" / "reference" / "builder.md").read_text(encoding="utf-8")
+        self.assertIn("Rust %s, as `scripts/renhdrum.py` pins it" % rust["version"], builder)
         self.assertIn("clippy", rust["components"])
 
     def test_windows_tooling_and_graceful_launcher(self):

@@ -1,0 +1,22 @@
+[package]
+name = "sysmod-heart-containers"
+description = "Heart containers, a system mod: the boss heart containers Link took, for the pieces of heart he found"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+rust-version.workspace = true
+publish = false
+
+[lib]
+name = "sysmod_heart_containers"
+
+[dependencies]
+api.workspace = true
+oot.workspace = true
+
+[dev-dependencies]
+# (game-free tests: the stand-in host)
+oot = { workspace = true, features = ["fake"] }
+
+[lints]
+workspace = true

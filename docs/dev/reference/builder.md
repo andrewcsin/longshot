@@ -99,6 +99,15 @@ flowchart TD
    library's size and time, whether NVIDIA's and AMD's shader cache folders are there, `LONGSHOT_SHADER_STORE`. A
    change to the game's code alone keeps it; so does a driver cache emptied by hand, which the game's first start
    finds and builds again itself.
+   When the game folder's caches are made from nothing (a first build, or its `cache/` deleted; Linux), the
+   preparation starts beside the compile instead (`shaders::Early`): the renderer's units and the preparation's
+   driver's go first, both are linked as soon as they are compiled, and once the finish's assets are made the driver
+   runs in `<work>/prepare/` (the assets, the renderer and the fetched files linked in) after the memory gate has room
+   for it (9.5 GB). The driver is the game's executable without the lifted game (`build_compile::link_prepare`: the
+   host and the lift's runtime, the lifted game's few symbols the host names stood in for), named `longshot` as the
+   game is, since NVIDIA's driver files its shader cache by the program's name; `--prepare-shaders` returns before the
+   image and the OS layer, so it runs the game's own code for this. Its `cache/` is moved into the game folder's at
+   this step. `LONGSHOT_PREPARE_EARLY=0`: after the finish, as before.
 
 A build stopped in the swap itself (the PC lost power: the swap takes milliseconds) can leave some files of each
 build, a `<name>.old` whose `<name>` is missing, or a `<name>.new` never swapped in. The next build's finish first
@@ -489,6 +498,13 @@ made from the game: no instruction words of it, no addresses beyond what a
 
 ## Still to come
 
+- A driver shader cache folder of Longshot's own (`__GL_SHADER_DISK_CACHE_PATH`, `MESA_SHADER_CACHE_DIR`, set by the
+  game when no one else did), shared by the preparation and play: not done, since on Linux NVIDIA files its cache by
+  the program's name (both are `longshot`) and play was measured to find all 38,021 pipelines the preparation built
+  (3.9 s to load them, against 188 s to build them); it would cost every player one rebuild. Only if Mesa (RADV) is
+  measured to miss what the preparation made. The preparation's `.built` marker likewise waits for RADV's first-play
+  numbers.
+- The early preparation on Windows (its driver linked with lld-link's stand-ins).
 - The build tools' compiler built from the pinned LLVM source with only the targets the build needs, about half the
   size of LLVM's release trimmed ([releases](releases.md#toolslock)).
 - Guest registers passed between functions in machine registers was tried (direct calls into `preserve_none`

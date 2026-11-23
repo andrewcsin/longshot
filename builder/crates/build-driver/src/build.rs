@@ -328,6 +328,22 @@ pub fn build(o: &BuildOptions, p: &Places, st: &Stages, r: &Reporter) -> Result<
         let (title, _) = game_files::title::kept(&p.out);
         build_assets::title_res(&p.work.dir.join("longshot_game.res"), title.as_deref())?;
     }
+    // (the shaders prepared beside the compile, from the renderer's early link, when the folder's caches are made
+    // from nothing: shaders.rs Early)
+    let level = o.compile_shaders.or_else(|| folder::folder_compile_shaders(&p.out)).unwrap_or(CompileShaders::Most);
+    let early = shaders::Early::new(
+        o.prepare_shaders,
+        windows,
+        env,
+        &p.out,
+        &p.work.finish(),
+        &p.work.dir.join("prepare"),
+        &fetched.files,
+        &p.root,
+        level,
+        p.jobs,
+    );
+    compile_opts.early = early.as_ref().map(shaders::renderer_hook);
     let (lifted, compiled, romfs, made) = std::thread::scope(|s| -> Result<_> {
         // (the romfs's index, then the finish's assets from it (texts, prompts, shader list, pipeline lists, icon):
         // they need nothing of the lift or the compile, so they are made beside them, on a quarter of the workers,
@@ -346,6 +362,10 @@ pub fn build(o: &BuildOptions, p: &Places, st: &Stages, r: &Reporter) -> Result<
                 };
                 make_assets(st, &at, windows, r)
             });
+            if let Some(e) = &early {
+                let read = ["the shader list", "the shipped pipeline lists"];
+                e.assets_made(made.as_ref().is_some_and(|m| m.iter().all(|(w, x)| x.is_ok() || !read.contains(w))));
+            }
             (placed, secs, made)
         });
         let rest = (|| -> Result<_> {
@@ -538,14 +558,17 @@ pub fn build(o: &BuildOptions, p: &Places, st: &Stages, r: &Reporter) -> Result<
     ));
 
     // ---- the shaders (after the times: they stay comparable, without a GPU's minutes that can be switched off)
-    let level = o.compile_shaders.or_else(|| folder::folder_compile_shaders(&p.out)).unwrap_or(CompileShaders::Most);
     match shaders::skipped(o.prepare_shaders, windows, env) {
         Some(why) => {
             shaders::not_prepared(r, why);
         }
-        None => {
-            shaders::prepare_unless_kept(&exe, exe.parent().unwrap_or(&p.out), level, p.jobs, env, r);
-        }
+        None => match early.as_ref().and_then(|e| e.finish(r)) {
+            Some(true) => shaders::remember(&p.out, level, env),
+            Some(false) => {}
+            None => {
+                shaders::prepare_unless_kept(&exe, exe.parent().unwrap_or(&p.out), level, p.jobs, env, r);
+            }
+        },
     }
     r.send(Event::Done {
         folder: p.out.display().to_string(),

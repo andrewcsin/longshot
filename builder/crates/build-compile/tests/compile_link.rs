@@ -59,7 +59,8 @@ fn build(cc: &Path, src: &Path, work: &Path, store: &Path) -> (Vec<serde_json::V
     let keys = Keys::new(anchors, &state, &store, None, compilers);
     let buf = Buf::default();
     let r = Reporter::to(Format::Json, Box::new(buf.clone()));
-    let c = compile_all(&units, &keys, &Session { jobs: 1, gate: None, reporter: &r, compdb: None }).unwrap();
+    let c =
+        compile_all(&units, &keys, &Session { jobs: 1, gate: None, reporter: &r, compdb: None, early: None }).unwrap();
     assert!(c.failed.is_empty(), "{:?}", c.failed);
     state.save().unwrap();
     let exe = work.join("prog");
@@ -188,7 +189,7 @@ fn a_lifted_unit_s_text_made_on_demand_compiles_to_its_file_s_object_and_is_kept
     let mut keys = Keys::new(Anchors::new(), &state, &store, None, compilers);
     keys.ir = Some(build_compile::IrSource(made.clone()));
     let r = Reporter::to(Format::Json, Box::new(Buf::default()));
-    let session = Session { jobs: 1, gate: None, reporter: &r, compdb: None };
+    let session = Session { jobs: 1, gate: None, reporter: &r, compdb: None, early: None };
 
     // (no file, its content key not known yet: its text made and compiled from standard input)
     let c = compile_all(&[unit("-", "a.o")], &keys, &session).unwrap();
@@ -261,7 +262,7 @@ fn a_lifted_text_the_pc_changed_is_made_again_and_compiled() {
         keys.ir = Some(build_compile::IrSource(Arc::new(Turns(Mutex::new(texts)))));
         let buf = Buf::default();
         let r = Reporter::to(Format::Json, Box::new(buf.clone()));
-        let session = Session { jobs: 1, gate: None, reporter: &r, compdb: None };
+        let session = Session { jobs: 1, gate: None, reporter: &r, compdb: None, early: None };
         let c = compile_all(&[unit], &keys, &session).unwrap();
         let said = String::from_utf8(buf.0.lock().unwrap().clone()).unwrap();
         assert_eq!(c.failed.is_empty(), compiles, "{case}: {c:?}");
@@ -278,4 +279,56 @@ fn a_lifted_text_the_pc_changed_is_made_again_and_compiled() {
             assert_eq!(e.contains("this PC's memory, its processor or the drive"), changed, "{case}: {e}");
         }
     }
+}
+
+#[test]
+fn the_early_units_compile_first_and_what_waits_on_them_is_told_once_before_the_others_end() {
+    let Some(cc) = clang() else { return };
+    let d = Path::new(env!("CARGO_TARGET_TMPDIR")).join("compile_early");
+    let _ = std::fs::remove_dir_all(&d);
+    let (src, work) = (d.join("src"), d.join("work"));
+    let obj = work.join("obj");
+    std::fs::create_dir_all(&src).unwrap();
+    std::fs::create_dir_all(&obj).unwrap();
+    // (the late one the longest by its size: without the early ones first it would go first)
+    std::fs::write(src.join("late.c"), format!("int late(void) {{ return 1; }}\n{}", "/* padding */\n".repeat(20_000)))
+        .unwrap();
+    std::fs::write(src.join("early.c"), "int early(void) { return 2; }\n").unwrap();
+    let unit = |name: &str, module: Module| Unit {
+        name: name.to_string(),
+        module,
+        kind: Kind::Tree,
+        compiler: cc.clone(),
+        source: src.join(name),
+        object: obj.join(name.replace(".c", ".o")),
+        flags: vec!["-O1".into(), "-g0".into()],
+        extra: vec![],
+        depfile: true,
+        third_party: false,
+        listed: None,
+    };
+    let units = vec![unit("late.c", Module::Game), unit("early.c", Module::Renderer)];
+    let state = State::load(&work);
+    let store = Store::open(&d.join("store"));
+    let mut anchors = Anchors::new();
+    anchors.add("root", &src);
+    anchors.add("work", &work);
+    let mut compilers = HashMap::new();
+    compilers.insert(cc.clone(), state.compiler(&cc, || key::compiler_identity(&cc)).unwrap());
+    let keys = Keys::new(anchors, &state, &store, None, compilers);
+    let r = Reporter::to(Format::Json, Box::new(Buf::default()));
+    let told = Mutex::new(Vec::new());
+    let wanted = |u: &Unit| u.module == Module::Renderer;
+    let then = || told.lock().unwrap().push((obj.join("early.o").is_file(), obj.join("late.o").is_file()));
+    let early = Some(build_compile::Early { wanted: &wanted, then: &then });
+    let c = compile_all(&units, &keys, &Session { jobs: 1, gate: None, reporter: &r, compdb: None, early }).unwrap();
+    assert!(c.failed.is_empty(), "{:?}", c.failed);
+    assert_eq!(*told.lock().unwrap(), [(true, false)], "told once, the early object made and the late one not yet");
+
+    // (nothing left to compile of them: told at once)
+    let told2 = Mutex::new(0);
+    let then2 = || *told2.lock().unwrap() += 1;
+    let early = Some(build_compile::Early { wanted: &wanted, then: &then2 });
+    compile_all(&units, &keys, &Session { jobs: 1, gate: None, reporter: &r, compdb: None, early }).unwrap();
+    assert_eq!(*told2.lock().unwrap(), 1);
 }

@@ -110,6 +110,7 @@ empty, `0`, `false`, `off` or `no` is off.
 | `LONGSHOT_MEM_LIMIT_GB=<n>` | Memory the compilers may reserve together, whatever is free now |
 | `LONGSHOT_MEM_RESERVE_GB=<n>` | Memory the gate keeps free (1.5) |
 | `LONGSHOT_NO_PREPARE=1` | Leave the shader preparation to the game's first start (as `--no-prepare-shaders`). A preparation that dies or hangs inside the GPU driver's compiler is started again without that shader: [shader preparation](shader-preparation.md) |
+| `LONGSHOT_PREPARE_EARLY=0` | Prepare the shaders after the finish, not beside the compile (a first build's) |
 
 **The compile**
 

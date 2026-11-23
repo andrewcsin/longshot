@@ -229,6 +229,26 @@ pub struct Options {
     /// Where a lifted unit's text comes from when its file is not in gen/ (the lift keeps no texts by default):
     /// made as the compile needs it, and given to the compiler on its standard input.
     pub ir_text: Option<IrSource>,
+    /// Told as soon as the renderer and the shader preparation's driver are linked, while the game's units still
+    /// compile (their units go first): the driver starts the preparation then.
+    pub early: Option<EarlyRenderer>,
+}
+
+/// What is told the renderer is ready before the game is: its module and the preparation's driver (lib.rs
+/// `link_prepare`).
+pub trait RendererReady: Send + Sync {
+    /// The renderer's module and the preparation's driver, both linked.
+    fn ready(&self, module: &std::path::Path, driver: &std::path::Path);
+}
+
+/// A [`RendererReady`], shared.
+#[derive(Clone)]
+pub struct EarlyRenderer(pub std::sync::Arc<dyn RendererReady>);
+
+impl std::fmt::Debug for EarlyRenderer {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.write_str("EarlyRenderer")
+    }
 }
 
 /// What makes a lifted unit's text on demand (the lift's `lift::whole::Texts`, through the driver).
@@ -270,6 +290,7 @@ impl Options {
             store: None,
             settings,
             ir_text: None,
+            early: None,
         }
     }
 

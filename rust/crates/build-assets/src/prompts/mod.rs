@@ -90,14 +90,13 @@ pub struct Sources {
 }
 
 impl Sources {
-    /// The places in a checkout (or a packaged builder's tools) at `root`. The hand-made pictures are in
-    /// `assets/prompt_faces/`, or where the old builder keeps them (`nx2/prompt_faces/`) until they move there.
+    /// The places in a checkout (or a packaged builder's tools) at `root`: the hand-made pictures in
+    /// `assets/prompt_faces/`.
     pub fn in_checkout(root: &Path) -> Sources {
-        let faces = root.join("assets/prompt_faces");
         Sources {
             kenney: root.join("third_party/kenney_input"),
             kenney_keyboard: root.join("third_party/kenney_input_keyboard"),
-            faces: if faces.is_dir() { faces } else { root.join("nx2/prompt_faces") },
+            faces: root.join("assets/prompt_faces"),
         }
     }
 }

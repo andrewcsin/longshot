@@ -19,8 +19,8 @@ controls when it serves the file. The Talk ring's buttons and the ocarina hint's
 <out>/Common.blarc) the same way: <out>/ring.bin and <face>/hint.bin say what to write over them for the controls.
 
 Each face's images (the notes, the letters, the controller picture drawn by nx2/prompt_draw.py, the leader lines) are made as
-layers first: --dump <dir> writes them as PNG, and a PNG of the same name in nx2/prompt_faces/<face>/ takes a layer's place, to
-rework one by hand (nx2/prompt_faces/README.md).
+layers first: --dump <dir> writes them as PNG, and a PNG of the same name in assets/prompt_faces/<face>/ takes a layer's place, to
+rework one by hand (assets/prompt_faces/README.md).
 
 The font is larger than the game's, and the game drops a file larger than its entry in the resource size table: the game
 (host/prompts.c own_sizes) serves the table it opens as the RomFS's own with the font's entry raised to fit it, made at each
@@ -263,7 +263,7 @@ def faces_font(otf, faces, label_otf=None):
 #     "HPTX", u32 count, then count times: u8 Switch button (HOS_SW_*), u8 pad input (HOS_PAD_*), u16 0, u32 runs,
 #     runs times: u32 offset in the file, u32 length, the bytes
 # Each face's images are made first, as layers (face_layers), then encoded: --dump writes the layers as PNG, and a PNG of the same
-# name in nx2/prompt_faces/<face>/ takes a layer's place (prompt_faces.override). A layer's name: the texture's, then for a Switch
+# name in assets/prompt_faces/<face>/ takes a layer's place (prompt_faces.override). A layer's name: the texture's, then for a Switch
 # button's image on a pad input ".<pad input>" (the notes, the letters; the leader lines ".<Switch button>.<pad input>": only the
 # line, drawn over the texture's lines that stay), ".png".
 TEXTURES = "UI/Layout2Archive/Common.Product.100.Nin_Ounce_NVN2.bntx.zs"
@@ -286,7 +286,7 @@ PICTURE_BUTTONS = {"east": (869, 227, 31), "south": (800, 286, 31), "north": (80
 GUIDES = ("ControllerGuide_Pro_00", "ControllerGuide_Pro_01")
 # (longshot) the page's other leader line textures: a face may give any of the five by hand, and a hand-given one is
 # written whole, with no line drawn over it; 02 to 04 (ZR, the d-pad, L and R) over the game's labels' bars, kept from the
-# game's (nx2/prompt_faces/README.md)
+# game's (assets/prompt_faces/README.md)
 HAND_GUIDES = tuple(f"ControllerGuide_Pro_0{i}" for i in range(5))
 GUIDE_SCALE, GUIDE_AT, BARS = 1.1136, (131.3, 462.6), (147, 1407)
 GUIDE_LINES = [(0, 0, 333, "zl"), (1, 0, 561, "minus"), (0, 0, 667, "lstick"), (0, 1, 558, "plus"), (0, 1, 713, "a"),
@@ -437,7 +437,7 @@ class Layer:
 
 
 def face_layers(b, tex, face, otf):
-    """this face's images, as layers (in textures.bin's order), each a hand-made one if nx2/prompt_faces/<face>/ has it"""
+    """this face's images, as layers (in textures.bin's order), each a hand-made one if assets/prompt_faces/<face>/ has it"""
     from PIL import Image, ImageDraw
     import prompt_draw
     icons = Icons(face, otf)
@@ -474,7 +474,7 @@ def face_layers(b, tex, face, otf):
         hand = override(face, PICTURES[0] + ".png")
         lines = [n for n in HAND_GUIDES if n not in GUIDES and override(face, n + ".png")]
         if lines and not hand:   # (lines drawn for a picture that isn't there: they would point at the drawn one's places)
-            raise SystemExit(f"prompts: nx2/prompt_faces/{face}/ gives {lines[0]}.png but not the {PICTURES[0]}.png it was "
+            raise SystemExit(f"prompts: assets/prompt_faces/{face}/ gives {lines[0]}.png but not the {PICTURES[0]}.png it was "
                              "drawn for")
         own = Image.open(hand).convert("RGBA") if hand else prompt_draw.picture(
             face, decode(b, tex[PICTURES[0]]).convert("RGBA"), Icons("switch", otf))
@@ -500,7 +500,7 @@ def face_layers(b, tex, face, otf):
 
 
 def hand_layers(face, layers):
-    """layers with each image nx2/prompt_faces/<face>/ has by its name in place of the made one (of the same size, or the
+    """layers with each image assets/prompt_faces/<face>/ has by its name in place of the made one (of the same size, or the
     build stops); not ControllerGuide_Pro_02 to 04, which guide_layers_of has already put over the game's labels' bars"""
     from PIL import Image
     for layer in layers:
@@ -828,7 +828,7 @@ def picture_layers(b, tex, im):
     part squeezed into ControllerSh_Pro1 and blurred, fitted on the game's). The game's tint is no straight line of the grey:
     its black outlines turn a brown lighter than the #333333 body, which turns almost black (a line fitted through the pair
     crushed the outlines, lit the body and dimmed the buttons). A picture with colours of its own gives its tinted copy by
-    hand too (nx2/prompt_faces/README.md)"""
+    hand too (assets/prompt_faces/README.md)"""
     import numpy as np
     from PIL import Image, ImageFilter
     plain, tinted = (np.asarray(decode(b, tex[n]).convert("RGBA")).astype(float) for n in (PICTURES[0], PICTURE_TINT))
@@ -1097,7 +1097,7 @@ def prompt_key(a):
         if n in os.environ:
             switches[n] = [os.environ[n], prompt_tree(os.environ[n], ".json")]
     return {"source": source, "builder": builder_release(), "font": fonts, "table": tables, "game assets": game,
-            "overrides": prompt_tree(os.path.join(HERE, "prompt_faces"), ".png"), "packages": prompt_packages(),
+            "overrides": prompt_tree(os.path.join(HERE, "..", "assets", "prompt_faces"), ".png"), "packages": prompt_packages(),
             "switch": switches, "parameters": [a.faces, a.no_textures, a.dump],
             "Python/platform": [sys.version, sys.platform, platform.machine(), sys.byteorder]}
 
@@ -1409,7 +1409,7 @@ def main():
     ap.add_argument("--out", required=True)
     ap.add_argument("--faces", default=",".join(ALL_FACES))
     ap.add_argument("--no-textures", action="store_true")
-    ap.add_argument("--dump", help="also write every face's images as PNG into <dir>/<face>/ (the names nx2/prompt_faces/<face>/ "
+    ap.add_argument("--dump", help="also write every face's images as PNG into <dir>/<face>/ (the names assets/prompt_faces/<face>/ "
                     "takes in their place), and the game's textures they go into into <dir>/game/")
     ap.add_argument("--incremental", action="store_true", help="keep complete, unchanged output (make_game.py's builds)")
     a = ap.parse_args()

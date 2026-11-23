@@ -3,8 +3,8 @@
 To add a face: an entry in FACES below, its HOS_PROMPT_* in gpu/vk/vk_api.h (in this order, after the Switch), its name in
 host/prompts.c's faces[], and the Insert menu's names for it (gpu/vk/vk_menu.cpp tx_prompts, pad_name;
 tests/test_prompt_font_bind.py checks the order). To change one: its entry. To rework a texture by hand: nx2/prompt_assets.py --dump <dir> writes
-every image the build makes, as PNG, under the names it looks for in nx2/prompt_faces/<face>/: a PNG put there takes that image's
-place (nx2/prompt_faces/README.md).
+every image the build makes, as PNG, under the names it looks for in assets/prompt_faces/<face>/: a PNG put there takes that image's
+place (assets/prompt_faces/README.md).
 
 Each face:
   font     Kenney's Input Prompts font its icons come from (third_party/kenney_input)
@@ -24,7 +24,7 @@ Each face:
 """
 import os
 
-OVERRIDES = os.path.join(os.path.dirname(os.path.abspath(__file__)), "prompt_faces")
+OVERRIDES = os.path.join(os.path.dirname(os.path.abspath(__file__)), "..", "assets", "prompt_faces")
 
 # the d-pad's arms, the same names in each of Kenney's fonts (the outlined pad with the arm meant filled in)
 _DPAD = {"up": "dpad_up_outline", "down": "dpad_down_outline", "left": "dpad_left_outline", "right": "dpad_right_outline"}
@@ -45,16 +45,16 @@ def _parts(axis, sticks, dpad, face, small, home, shoulders, **boxes):
 
 SWITCH_PARTS = _parts(1159, ((348, 227, 48), (683, 348, 48)), (455, 348, 45, 17),
                       ((800, 168), (731, 227), (869, 227), (800, 286), 32), (477, 161, 19), (631, 227, 21), ((375, 39), (290, 60)))
-# the PlayStation faces' picture, drawn by hand (nx2/prompt_faces/ps4/ and ps5/Controller_Pro.png, the same DualSense): its
+# the PlayStation faces' picture, drawn by hand (assets/prompt_faces/ps4/ and ps5/Controller_Pro.png, the same DualSense): its
 # parts, and the lines it gives for the game's other textures (ControllerGuide_Pro_02 to 04) were drawn to them
 _DUALSENSE = _parts(1158, ((442, 334, 44), (716, 334, 44)), (312, 213, 45, 21), ((848, 146), (786, 213), (910, 213), (848, 279), 27),
                     (379, 115, 11), (579, 327, 26), ((340, 49), (265, 68)), touchpad=(413, 57, 751, 240), mute=(559, 376, 599, 388))
-# the Xbox face's picture, drawn by hand (nx2/prompt_faces/xbox/Controller_Pro.png, an Xbox One pad): its parts, and its lines
+# the Xbox face's picture, drawn by hand (assets/prompt_faces/xbox/Controller_Pro.png, an Xbox One pad): its parts, and its lines
 # for ControllerGuide_Pro_02 to 04 were drawn to them; a bumper's end is under its trigger's, as the Menu line leaves no other
 # way to RB without a crossing
 _XBOX = _parts(1158, ((357, 202, 44), (695, 335, 44)), (462, 346, 41, 17), ((805, 146), (746, 205), (865, 206), (805, 260), 28),
                (516, 203, 18), (581, 116, 31), ((425, 39), (385, 69)))
-# the Steam Deck face's picture, drawn by hand (nx2/prompt_faces/steamdeck/Controller_Pro.png): its parts, and its lines
+# the Steam Deck face's picture, drawn by hand (assets/prompt_faces/steamdeck/Controller_Pro.png): its parts, and its lines
 # for ControllerGuide_Pro_02 to 04 were drawn to them (L2/R2 sit inward of View/Menu so their lines don't cross View/Menu)
 _STEAMDECK = _parts(1162, ((287, 241, 35), (874, 241, 35)), (206, 228, 20, 9),
                     ((955, 200), (930, 225), (981, 225), (955, 250), 12), (255, 196, 8), (303, 409, 10),

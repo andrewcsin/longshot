@@ -33,7 +33,7 @@ Switch buttons: `a b x y ls rs l r zl zr plus minus left up right down`.
    `/tmp/prompts-png/<face>/` has each image under the name above, `/tmp/prompts-png/game/` the game's texture each goes into.
 
 2. Edit the image (keep its size and its mode: RGBA for the notes and the controller, greyscale for the letters, the
-   lines and the shadow), and save it as `nx2/prompt_faces/<face>/<the same name>`.
+   lines and the shadow), and save it as `assets/prompt_faces/<face>/<the same name>`.
 
 3. Build the game (or only the prompts, as in step 1 without `--dump`, into `<game folder>/prompts`): your image takes the
    place of the made one. A controller picture of yours also makes the tinted copy and the shadow, unless you give those too.
@@ -42,7 +42,7 @@ Switch buttons: `a b x y ls rs l r zl zr plus minus left up right down`.
 
 An image of the wrong size stops the build with its name. A leader line of yours is written only where it has any of
 itself: draw it on black, the lines that stay are kept under it. `ControllerGuide_Pro_0<2 3 4>.png` of yours is written
-whole over the game's, with the game's labels' bars kept under it: draw only the lines (`nx2/prompt_faces/ps5/`'s,
+whole over the game's, with the game's labels' bars kept under it: draw only the lines (`assets/prompt_faces/ps5/`'s,
 `xbox/`'s and `steamdeck/`'s were drawn with the router's `guide_line` and `guide_frame` to the face's `parts`, from
 the game's rows: ZR 333, L and R 446, the d-pad 1016).
 

@@ -14,7 +14,15 @@ use ruzstd::decoding::{BlockDecodingStrategy, Dictionary, FrameDecoder};
 pub const DICTIONARY_PACK: &str = "Pack/ZsDic.pack.zs";
 
 /// The largest file this reads unpacked (the biggest of the game's is 244 MB).
-const MOST: usize = 1 << 31;
+const MOST: usize = 512 << 20;
+/// The most reserved at once for a frame's stated size: a header may state any size, so no more than 64 times the
+/// frame's own bytes, nor 256 MB (what is larger grows as it unpacks).
+const RESERVE_MOST: usize = 256 << 20;
+
+/// What to reserve for a frame that states `stated` bytes, `frame` bytes of it in hand.
+fn reserve_for(stated: usize, frame: usize) -> usize {
+    stated.min(MOST).min(frame.saturating_mul(64)).min(RESERVE_MOST)
+}
 
 /// zstd's frame magic.
 pub const MAGIC: [u8; 4] = [0x28, 0xB5, 0x2F, 0xFD];
@@ -87,12 +95,12 @@ impl Decoder {
             self.inner.init(&mut input).map_err(|e| bad(&e))?;
             // (the stated size, when there is one: one allocation, not a buffer grown a piece at a time)
             let stated = usize::try_from(self.inner.content_size()).unwrap_or(MOST).min(MOST);
-            out.reserve(stated);
+            out.reserve(reserve_for(stated, data.len()));
             loop {
                 self.inner.decode_blocks(&mut input, BlockDecodingStrategy::UptoBytes(4 << 20)).map_err(|e| bad(&e))?;
                 self.inner.collect_to_writer(&mut out).map_err(|e| bad(&e))?;
                 if out.len() > MOST {
-                    return Err(Error::format(what, "unpacks to more than 2 GB"));
+                    return Err(Error::format(what, "unpacks to more than 512 MB"));
                 }
                 if self.inner.is_finished() {
                     break;
@@ -138,6 +146,15 @@ fn with_content_size(frame: &[u8], size: u64) -> Vec<u8> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_frame_that_states_a_huge_size_reserves_what_its_bytes_can_hold() {
+        // (a frame of 20 bytes stating 2 GB: before, 2 GB were reserved at once)
+        assert_eq!(reserve_for(2 << 30, 20), 20 * 64);
+        assert_eq!(reserve_for(1000, 20), 1000);
+        assert_eq!(reserve_for(400 << 20, 100 << 20), RESERVE_MOST);
+        assert_eq!(reserve_for(usize::MAX, usize::MAX), RESERVE_MOST);
+    }
 
     #[test]
     fn a_frame_states_its_size_and_reads_back() {

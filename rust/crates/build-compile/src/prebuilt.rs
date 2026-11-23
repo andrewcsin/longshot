@@ -79,7 +79,7 @@ impl Prebuilt {
         }
         let from = self.store.object(&key);
         let data = std::fs::read(&from).ok()?;
-        // (a copy, checked: the AppImage's tree is read-only, and a damaged file is compiled instead)
+        // (a copy, checked: a release's unpacked tree is shared, and a damaged file is compiled instead)
         if data.len() as u64 != held.size || sha1_smol::Sha1::from(&data).digest().to_string() != held.sha1 {
             return None;
         }

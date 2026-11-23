@@ -153,7 +153,7 @@ pub fn ico_of(images: &[(u32, Vec<u8>)]) -> Vec<u8> {
     out
 }
 
-/// An `.ico`'s images when they are PNGs (as [`ico_of`] writes them, and `builder/setup/longshot.ico` has them):
+/// An `.ico`'s images when they are PNGs (as [`ico_of`] writes them, and `assets/longshot.ico` has them):
 /// (size in pixels, PNG bytes).
 pub fn ico_images(data: &[u8]) -> Result<Vec<(u32, Vec<u8>)>> {
     let bad = |d: &str| Error::format("icon", d);

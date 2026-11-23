@@ -9,7 +9,11 @@
 //! longshot-build lift --work <dir>
 //! longshot-build compile --work <dir> [--upscaler ..] [--only renderer|game | --dry-run | --third-party-objects <dir>]
 //! longshot-build share <folder> [--out <dir>]                       (the pipeline list's zip for issue 14)
+//! longshot-build sources                                            (the sources it carries, unpacked: their folder)
 //! ```
+//!
+//! A release's program carries the sources it builds the game from (build_driver::sources), unpacked into its cache at
+//! the first use; `--root <checkout>` (or `LONGSHOT_ROOT`) builds from a checkout instead, as a developer's must.
 //!
 //! With `--json`, versioned JSON Lines events on stdout (build-core's report); without it, text for a person. Exit
 //! status: 0 done (`check`: the supported build), 1 stopped (the `error` event says why; `check`: another build), 2 a
@@ -37,6 +41,7 @@ const USAGE: &str =
        longshot-build compile --work <dir> [--root <tools>] [--store <dir>] [--jobs N] [--upscaler ..] [--json]
                               [--only renderer|game | --dry-run | --third-party-objects <dir>]
        longshot-build share <folder> [--out <dir>] [--json]
+       longshot-build sources [--json]
        longshot-build --version";
 
 /// The command line, read.
@@ -124,6 +129,7 @@ fn parse(args: &[String]) -> std::result::Result<Args, Usage> {
         "image" => need(&a.game, "--game").or_else(|| need(&a.work, "--work")),
         "index" => need(&a.game, "--game").or_else(|| need(&a.out, "--out")),
         "lift" | "compile" => need(&a.work, "--work"),
+        "sources" => None,
         "" => Some(Usage("a command is needed".into())),
         other => Some(Usage(format!("unknown command {other:?}"))),
     };
@@ -273,6 +279,29 @@ fn run(a: &Args, r: &Reporter) -> Result<bool> {
             let b = build::compile_only(&p, a.upscalers.as_deref().unwrap_or_default(), mode, &st, r)?;
             r.log(format!("compile: {} of {} units compiled now", b.compiled, b.units));
         }
+        "sources" => {
+            // (the sources this program carries, unpacked now if they are not yet: a launcher can do it ahead of the
+            // first build, and a release's check reads the folder)
+            let carried = build_driver::sources::embedded();
+            if carried.is_empty() {
+                return Err(Error::player(
+                    "tools_incomplete",
+                    "This longshot-build carries no sources (a developer's build): it builds from --root <checkout>.",
+                ));
+            }
+            let u = build_driver::sources::unpack(carried, &layout::cache_root(env))?;
+            r.log(format!(
+                "sources: {} ({} files, {} MB carried, tree {}, {} folders unpacked now)",
+                u.dir.display(),
+                u.files,
+                carried.len() >> 20,
+                &u.hash[..16],
+                u.fresh
+            ));
+            for (name, dir) in &u.tools {
+                r.log(format!("tool {name}: {}", dir.display()));
+            }
+        }
         "share" => {
             // (the zip a player attaches to the "Submit your pipelines" issue; its path, then the lines to paste)
             let s = build_assets::share::make_zip(a.folder.as_deref().unwrap_or(Path::new(".")), a.out.as_deref())?;
@@ -290,7 +319,13 @@ fn run(a: &Args, r: &Reporter) -> Result<bool> {
     Ok(true)
 }
 
+/// The sources this program carries (build.rs: `LONGSHOT_SOURCES`).
+mod carried {
+    include!(concat!(env!("OUT_DIR"), "/sources.rs"));
+}
+
 fn main() -> ExitCode {
+    build_driver::sources::set_embedded(carried::SOURCES);
     let args: Vec<String> = std::env::args().skip(1).collect();
     if args.first().map(String::as_str) == Some("--version") {
         println!("longshot-build {}", env!("CARGO_PKG_VERSION"));

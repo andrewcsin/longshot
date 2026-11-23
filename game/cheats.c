@@ -1,5 +1,5 @@
 /* (hookshot) Cheats of the mods' Atmosphere cheat files: <mod>/cheats/<build id>.txt of each mod that was on at the start
-   (host/mods.c), the build id the first 8 bytes of the game code's build id in hex (E0F3CCFAF50065AE.txt for 1.1.1), as
+   (game/mods.c), the build id the first 8 bytes of the game code's build id in hex (E0F3CCFAF50065AE.txt for 1.1.1), as
    Atmosphere and the emulators name it; the file name's case does not matter. Each cheat is switched in the Insert menu's
    Mods tab; its switch is kept in mods.json ("cheats": { "<key>": true }), the key "cheat_" and the FNV-1a 32 of
    "<mod folder name>/<cheat name>" (a repeated name "#2", "#3" ...), so two mods' cheats of one name keep their own

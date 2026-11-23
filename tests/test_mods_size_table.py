@@ -1,12 +1,12 @@
-"""Game-free: a mod's resource size table and the button prompts' (host/prompts.c, host/mods.c). The game reads one size
+"""Game-free: a mod's resource size table and the button prompts' (host/prompts.c, game/mods.c). The game reads one size
 table, and the prompts' fonts are larger than the game's: before, a mod that shipped its own table won and the prompts
 switched their font off (the Switch's icons in every text while a randomizer seed was loaded). Now the mod's table is served
 with the prompts' entries merged into it. On made-up tables, no game data:
 
 - merge_restbl, cut out of host/prompts.c: the mod's entries with the prompts' larger ones and those it lacks, hashed and
   named, sorted as the game's; tables it cannot merge refused (not a RESTBL, a wrong length, other name fields, out of order);
-- (Linux: host/posix's file calls) host/mods.c and host/prompts.c as they are, over real folders, with zstd's decoder: what the
-  game is served for the size table, the font and a mod's file with no mod, a mod with a table (host/mods.c's merge: the
+- (Linux: host/posix's file calls) game/mods.c and host/prompts.c as they are, over real folders, with zstd's decoder: what the
+  game is served for the size table, the font and a mod's file with no mod, a mod with a table (game/mods.c's merge: the
   game's own table, the font's entry raised, with the mod's merged in, modcache/rsizetable.zs), a mod with two versions'
   tables (only the game's table name's entries merged, whether the font or table is opened first), a mod without one that
   grows a file (its entry raised), two mods with tables (both merged), a mod table that cannot be merged (served as it is, the
@@ -260,15 +260,17 @@ def documented_example_checks(exe, tmp):
 
 
 def build_fixture(cc, tmp, host):
-    """mods.c, prompts.c, prompts_base.c, texts.c, zs.c and restbl.c as they are (from host), over host/posix's file calls, into one program
+    """mods.c, prompts.c, prompts_base.c, texts.c, zs.c and restbl.c as they are (from host and game), over host/posix's file calls, into one program
     (tmp/fixture) that opens each RomFS path it is given as the game would: `open <path>: <file served>`, or (the game's).
     tests/test_prompts_size_table.py builds it too"""
     posix = (ROOT / "host/posix/win32_posix.c").read_text(encoding="utf-8")
     src = tmp / "src"
     src.mkdir(parents=True)
-    for f in ("mods.c", "mods_list.c", "prompts.c", "texts.c", "zs.c"):   # (beside a hos.h of the test's: hos_log, and what the live prompts read: none
-                                                   # here; texts.c: mods.c asks it for a path no mod and no prompt has)
-        (src / f).write_bytes((host / f).read_bytes())
+    game = host.parent / "game"   # (the game's side, beside host/: mods.c, mods_list.c, texts.c)
+    for f, d in (("mods.c", game), ("mods_list.c", game), ("prompts.c", host), ("texts.c", game), ("zs.c", host)):
+        # (beside a hos.h of the test's: hos_log, and what the live prompts read: none here; texts.c: mods.c asks it for a
+        # path no mod and no prompt has)
+        (src / f).write_bytes((d / f).read_bytes())
     (src / "hos.h").write_text("#pragma once\n#include <stddef.h>\n#include <stdint.h>\nvoid hos_log(const char *f, ...);\n"
                                "#define HOS_WRITTEN(p, n) ((void)0)\n"
                                "static inline void *hos_guest_range(uint64_t a, uint64_t n) { (void)a; (void)n; return NULL; }\n"
@@ -347,7 +349,7 @@ int main(int argc, char **argv) {
 def routing_checks(cc, tmp, zstandard, host):
     """mods.c and prompts.c as they are, over folders: what the game is served"""
     exe = build_fixture(cc, tmp, host)
-    MERGED = "game/modcache/rsizetable.zs"   # (host/mods.c's merged table: the game's, the font's entry raised, the mods')
+    MERGED = "game/modcache/rsizetable.zs"   # (game/mods.c's merged table: the game's, the font's entry raised, the mods')
 
     documented_example_checks(exe, tmp / "documented-example")
 

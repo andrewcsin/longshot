@@ -454,7 +454,7 @@ static int host_take_text(int focus, uint32_t *out, int max) {
     return n;
 }
 
-/* (hookshot) the Mods tab: host/mods.c, game/cheats.c */
+/* (hookshot) the Mods tab: game/mods.c, game/cheats.c */
 int hos_mod_info(int i, const char **name, const char **detail, const char **note, int *enabled);
 void hos_mod_edit(int i, int op);
 uint64_t hos_mods_changed(void);

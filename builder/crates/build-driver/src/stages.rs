@@ -40,7 +40,7 @@ pub struct GameRead {
 pub struct Patches {
     /// The patch files, as the image stage reads them back (game-files' `patches::to_json`).
     pub files: Vec<u8>,
-    /// The list the game folder keeps (`exefs_patches.txt`: host/mods.c says which mods wait for a build).
+    /// The list the game folder keeps (`exefs_patches.txt`: game/mods.c says which mods wait for a build).
     pub list: String,
     /// How many files apply (code or data); 0: the image is the game's own.
     pub applied: usize,

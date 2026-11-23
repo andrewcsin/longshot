@@ -40,11 +40,13 @@ extern _Thread_local uint64_t hos_site_callee;
 #define HOS_SITE_ENGINE(id, name, fn) HOS_SITE(id, name) int fn(Ctx *A64_NOESC c);
 #define HOS_VALUE(id, name, type, symbol) extern volatile type symbol;
 #define HOS_TABLE(id, name, symbol) extern const void *volatile symbol; extern volatile uint32_t hos_table_readers_##id;
+#define HOS_SITE_OUTCOME(id, name)
 #include "sites.def"
 #undef HOS_SITE
 #undef HOS_SITE_ENGINE
 #undef HOS_VALUE
 #undef HOS_TABLE
+#undef HOS_SITE_OUTCOME
 
 /* A callback that does nothing and answers 0: an unsubscribed site's slot, so a hook that read the flag just before it was
    cleared calls this, never a null pointer */
@@ -73,13 +75,21 @@ HosSiteFn hos_site_get(const char *name);
    more call. Any thread, at any time: a chain is published whole (a hook that loaded the old one runs the old one), and a
    replaced chain is kept, never freed, a few dozen bytes per change.
 
-   hos_site_add returns a handle (> 0) for hos_site_remove, or 0 when the host has no such site, fn is NULL, or the site
-   has HOS_SITE_HANDLERS handlers already. hos_site_remove returns 1 when it removed one. */
+   hos_site_add returns a handle (> 0) for hos_site_remove, or 0 when the host has no such site, fn is NULL, the site
+   changes the game's outcome on a worker thread (a HOS_SITE_OUTCOME line: its engine feature's callback alone), or the
+   site has HOS_SITE_HANDLERS handlers already. hos_site_remove returns 1 when it removed one; a hook on another thread already
+   in the site's chain may still run the handler after that. hos_site_remove_then does the same and, once no hook is in
+   the site's chain (its readers seen at 0 after the removal, as a rule's table is freed), calls done(user) at the next
+   reclaim (hos_tables_reclaim, at the acquire phase): where what the handler uses may go. Past 256 waiting, done is not
+   called (never early). A handler's own calls into the game reach other sites, whose hooks set hos_site_callee: the chain
+   keeps the site's own and puts it back before each handler and the site's callback. */
 #define HOS_SITE_HANDLERS 8
 int hos_site_add(const char *name, HosSiteFn fn, int priority);
 int hos_site_remove(int handle);
-/* (in a handler added with hos_site_add: the rest of the site's chain, then its own callback; 0 past the end. Anywhere
-   else: 0) */
+int hos_site_remove_then(int handle, void (*done)(void *user), void *user);
+/* (in a handler added with hos_site_add: the rest of the site's chain, then its own callback; 0 past the end. With a
+   context no handler runs for: 0. The chain's place is the guest context's, so a handler whose fiber resumed on another
+   OS thread goes on with it there) */
 int hos_site_next(Ctx *A64_NOESC c);
 
 /* The sites the host knows, in host/game/sites.def's order: their count, and each one's name (NULL past the end) */

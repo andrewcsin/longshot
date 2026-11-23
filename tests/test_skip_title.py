@@ -4,8 +4,9 @@ The row (gpu/vk/vk_menu.cpp) is Off by default and saves as skip_title_screen; t
 (gpu/vk/vk_api.h) with it. host/oot_autoload.c finds the newest progress.sav under user/save/<profile>/slot_* and taps A
 through the title only while the option is on, a save exists, the Insert menu is closed, the player is not yet running,
 and 120 s have not passed. On the supported build (the sites menu.buttonWait and menu.buttonWaitNoDecideAnim) it presses
-only as the game waits for a button of Title_00, SystemLoadList_00 or SystemSaveLoad_00; on a build without them, or when
-no wait is told by 45 s, every 2 s from 20 s. The host is compiled and run against a temporary save tree whose slots have
+only as the game waits for a button of Title_00, SystemLoadList_00 or SystemSaveLoad_00, and no more once the game has
+begun the load after the last one's press; on a build without them, every 2 s from 20 s, and when no wait on those screens
+is told by 45 s, every 2 s from then, until one is. The host is compiled and run against a temporary save tree whose slots have
 known mtimes, and with fakes for the clock, the option, the player, the sites and the tap it sends; the sites' callback is
 cut out of host/oot_sites.c and run over made-up guest memory.
 
@@ -51,6 +52,8 @@ int rx_option(int id, int otherwise) {
     return otherwise;
 }
 int hos_oot_player_seen(void) { return player; }
+static int loading;   /* (the game's Sequence_IsLoadingBanc: host/hos_main.c hos_oot_loading) */
+int hos_oot_loading(void) { return loading; }
 static int sites;   /* (whether the build has the menu.buttonWait sites: host/oot_sites.c) */
 int hos_oot_button_wait_sites(void) { return sites; }
 volatile int64_t hos_present_count;
@@ -214,6 +217,75 @@ int main(int argc, char **argv) {
     CHECK(taps == 1 && tap_at[0] == 45000);
     at(47000), hos_oot_autoload_input();
     CHECK(taps == 2);
+    /* and a wait told after it: the hook path again, 300 ms after the wait, not the clock's 2 s */
+    at(48000), hos_oot_autoload_wait("Title_00");
+    at(48299), hos_oot_autoload_input();
+    CHECK(taps == 2);
+    at(48300), hos_oot_autoload_input();
+    CHECK(taps == 3 && tap_at[2] == 48300);
+    at(48899), hos_oot_autoload_input();
+    CHECK(taps == 3);
+    at(48900), hos_oot_autoload_input();
+    CHECK(taps == 4 && tap_at[3] == 48900);   /* (the wait's 600 ms, not the fallback's 2 s from 47000) */
+
+    /* the fallback too when every wait told so far was on a screen it does not press on */
+    hos_oot_autoload_reset(), taps = 0;
+    at(0), hos_oot_autoload_input();
+    at(1000), hos_oot_autoload_wait("ConfirmationNewGame_00");
+    at(44999), hos_oot_autoload_input();
+    CHECK(taps == 0);
+    at(45000), hos_oot_autoload_input();
+    CHECK(taps == 1 && tap_at[0] == 45000);
+
+    /* the game took the check's A and the load began: no more presses (they would land on the load and the spawn) */
+    hos_oot_autoload_reset(), taps = 0, loading = 1;
+    at(0), hos_oot_autoload_input();
+    at(1000), hos_oot_autoload_wait("Title_00");
+    at(1300), hos_oot_autoload_input();
+    CHECK(taps == 1);   /* (a load before the check's press stops nothing: the title may load too) */
+    loading = 0;
+    at(2000), hos_oot_autoload_wait("SystemSaveLoad_00");
+    at(2300), hos_oot_autoload_input();
+    CHECK(taps == 2);
+    at(2900), hos_oot_autoload_input();
+    CHECK(taps == 3);   /* (not loading yet: the press may not have been taken, so again) */
+    loading = 1, at(3500), hos_oot_autoload_input();
+    at(9000), hos_oot_autoload_input();
+    CHECK(taps == 3);
+    CHECK(hos_oot_autoload_watching());   /* (still waiting for the player, to log the load) */
+    loading = 0, player = 1, at(12000), hos_oot_autoload_input();
+    CHECK(!hos_oot_autoload_watching());
+    player = 0;
+
+    /* the loading flag already up when the check waits (kokiri-start's run): the check's A comes 300 ms after its wait and
+       is held 200 ms, and the game may not take it; a flag up before the press tells nothing of it, so the A comes again,
+       and only a load that begins after the press (the flag seen down since, then up once the A is released) ends them */
+    hos_oot_autoload_reset(), taps = 0, loading = 1, player = 0;
+    at(0), hos_oot_autoload_input();
+    at(1000), hos_oot_autoload_wait("SystemSaveLoad_00");
+    at(1299), hos_oot_autoload_input();
+    CHECK(taps == 0);
+    at(1300), hos_oot_autoload_input();
+    CHECK(taps == 1);
+    at(1316), hos_oot_autoload_input();   /* (the next reads, the A not delivered yet, then held) */
+    at(1500), hos_oot_autoload_input();
+    at(1900), hos_oot_autoload_input();
+    CHECK(taps == 2);   /* (the flag was up before the A: again, 600 ms on) */
+    loading = 0, at(2200), hos_oot_autoload_input();   /* (down after the A: the game took it) */
+    loading = 1, at(2400), hos_oot_autoload_input();   /* (and up: the load it began) */
+    at(9000), hos_oot_autoload_input();
+    CHECK(taps == 2);
+    /* a load that begins while the A is still held: the presses end once it is released, not before */
+    hos_oot_autoload_reset(), taps = 0, loading = 0;
+    at(0), hos_oot_autoload_input();
+    at(1000), hos_oot_autoload_wait("SystemSaveLoad_00");
+    at(1300), hos_oot_autoload_input();
+    CHECK(taps == 1);
+    at(1316), hos_oot_autoload_input();   /* (down after the press) */
+    loading = 1, at(1400), hos_oot_autoload_input();
+    at(1600), hos_oot_autoload_input();
+    at(9000), hos_oot_autoload_input();
+    CHECK(taps == 1);
 
     return failures ? 1 : 0;
 }

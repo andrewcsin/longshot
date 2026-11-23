@@ -329,6 +329,11 @@ fn each_rule_of_points_ins_and_fingerprints() {
             vec!["no from or to of its own"],
         ),
         (s(&[("signature", SIG_F), ("point", "{ vcall = 8, ordinal = -1 }")]), vec!["ordinal"]),
+        (s(&[("signature", SIG_F), ("point", "{ vcall = 8, of = 2 }")]), vec!["of is for an ordinal"]),
+        (
+            s(&[("signature", SIG_F), ("point", "{ vcall = 8, ordinal = 2, of = 2 }")]),
+            vec!["of: how many matches", "more than the ordinal"],
+        ),
         (s(&[("signature", SIG_F), ("point", "{ vcall = 8, shift = 1.5 }")]), vec!["shift"]),
         (s(&[("signature", SIG_F), ("point", "{ vcall = 8, from = \"x.y\" }")]), vec!["names the site x.y"]),
         (

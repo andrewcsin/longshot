@@ -293,6 +293,10 @@ fn words_shift_and_ordinal() {
         &fx,
     );
     fails("{ words = \"d503201f\", ordinal = 4 }", &["4 matches", "no number 4"], &fx);
+    // (of: the matches counted, so one more or one fewer moves no point unnoticed)
+    assert_eq!(point("{ words = \"d503201f\", ordinal = 2, of = 4 }", &[], &fx, &sp), Ok(0x1c));
+    fails("{ words = \"d503201f\", ordinal = 2, of = 3 }", &["4 matches in f_80001000", "not the 3 it expects"], &fx);
+    fails("{ words = \"d503201f\", ordinal = 2, of = 5 }", &["4 matches in f_80001000", "not the 5 it expects"], &fx);
     fails("{ words = \"12345678\" }", &["not found in f_80001000"], &fx);
     fails("{ words = \"d65f03c0\", shift = 1 }", &["not an instruction"], &fx);
 }
@@ -395,7 +399,7 @@ fn the_shape_of_jump_takeoff_velocity() {
         "test.takeoff",
         F,
         "before",
-        &[("in", "\"test.drive\""), ("point", "{ from = \"test.drive\", vcall = 0x190, ordinal = 1 }")],
+        &[("in", "\"test.drive\""), ("point", "{ from = \"test.drive\", vcall = 0x190, ordinal = 1, of = 2 }")],
     );
     let (s, found) = locate_all(&[drive, &takeoff], &fx, &sp).unwrap();
     let at = &found["test.takeoff"];
@@ -403,10 +407,24 @@ fn the_shape_of_jump_takeoff_velocity() {
     assert_eq!(at.addr, F);
     assert!(
         at.how.as_deref().unwrap_or_default().contains(
-            "in test.drive's function; point: number 1 of the call through vtable slot 0x190 after test.drive"
+            "in test.drive's function; point: number 1 of 2 of the call through vtable slot 0x190 after test.drive"
         ),
         "{:?}",
         at.how
+    );
+    // (a third copy after the other site: the second is no longer surely the one, so the lift stops naming it)
+    let mut more = f[..f.len() - 1].to_vec();
+    more.extend(call);
+    more.push(RET);
+    let more_fx = Fx::new().func(F, &more);
+    let more_sp = space(&more_fx, &[], &[]);
+    let e = locate_all(&[drive, &takeoff], &more_fx, &more_sp).unwrap_err().to_string();
+    assert!(
+        e.contains(
+            "test.takeoff: its point, number 1 of 2 of the call through vtable slot 0x190 after test.drive: 3 matches in \
+             f_80001000"
+        ),
+        "{e}"
     );
     let image = fx.image();
     let p = place(&s, &Lift::new(&image, &fx.plan), &found, &HostList::default()).unwrap();
@@ -702,6 +720,16 @@ fn what_a_replaced_call_allow_and_jump_refuse() {
         let e = placed(&pair, &Fx::new().func(F, &body), &found_at(&[("t.a", F), ("t.b", F)])).unwrap_err().to_string();
         assert!(e.contains("one per branch"), "{e}");
     }
+    for (first, second) in [("after", "replace"), ("replace", "after")] {
+        // (C after an instruction the other replaces: either order)
+        let pair = [
+            site(&[("name", Some("\"t.a\"")), ("at", Some(&format!("\"{first}\""))), ("offset", Some("0x8"))]),
+            site(&[("name", Some("\"t.b\"")), ("at", Some(&format!("\"{second}\""))), ("offset", Some("0x8"))]),
+        ];
+        let pair: Vec<&str> = pair.iter().map(String::as_str).collect();
+        let e = placed(&pair, &Fx::new().func(F, &body), &found_at(&[("t.a", F), ("t.b", F)])).unwrap_err().to_string();
+        assert!(e.contains("one or the other"), "{first} then {second}: {e}");
+    }
     let other = Fx::new().func(F, &body).body(0x8000_1100, &[F + 8, F + 0x18]); // (no f+0x14 there)
     let e = placed(&[&site(&[("at", Some("\"jump\"")), ("to", Some("0x14"))])], &other, &found_at(&[("test.step", F)]))
         .unwrap_err()
@@ -805,6 +833,41 @@ fn apply_resolves_and_places_and_checks_the_host() {
     let t = TempTables::new("apply-bad-table", &defs2, &locs2, "");
     let e = apply(&Tables::new(&t.0), &image, &fx.plan).unwrap_err().to_string();
     assert!(e.contains("serial"), "a table that does not read stops the lift as well: {e}");
+}
+
+#[test]
+fn the_outcome_lines_are_the_worker_sites_that_change_the_outcome() {
+    // (a branch site on a worker thread: an engine feature's, and the host's HOS_SITE_OUTCOME lines must name exactly it,
+    // so the host refuses it a callback set at run time)
+    let fx = Fx::new().func(F, &straight(F, 6));
+    let image = fx.image();
+    let (defs, locs) = split(&table(&[&site(&[("at", Some("\"branch\""))])]));
+    let engine = "HOS_SITE_ENGINE(test_step, \"test.step\", fn)\n";
+    for (i, (host, stops)) in [
+        (engine.to_string(), true),
+        (format!("{engine}HOS_SITE_OUTCOME(test_step, \"test.step\")\n"), false),
+        (
+            format!(
+                "{engine}HOS_SITE_OUTCOME(test_step, \"test.step\")\nHOS_SITE_OUTCOME(test_other, \"test.other\")\n"
+            ),
+            true,
+        ),
+    ]
+    .into_iter()
+    .enumerate()
+    {
+        let t = TempTables::new(&format!("outcome-{i}"), &defs, &locs, &host);
+        // (past this check the made-up code has no conditional branch there: what stops it then is not this rule)
+        let said = apply(&Tables::new(&t.0), &image, &fx.plan).err().map(|e| e.to_string()).unwrap_or_default();
+        assert_eq!(said.contains("HOS_SITE_OUTCOME"), stops, "{host}: {said}");
+    }
+    // (who may change a worker thread's outcome: the engine sites of the list apply's tables hold)
+    let t = TempTables::new("outcome-plain", &defs, &locs, "HOS_SITE(test_step, \"test.step\")\n");
+    let e = apply(&Tables::new(&t.0), &image, &fx.plan).unwrap_err().to_string();
+    assert!(e.contains("changes the game's outcome"), "{e}");
+    let t = TempTables::new("outcome-engine", &defs, &locs, engine);
+    let e = apply(&Tables::new(&t.0), &image, &fx.plan).err().map(|e| e.to_string()).unwrap_or_default();
+    assert!(!e.contains("changes the game's outcome on a worker thread: such a site"), "{e}");
 }
 
 #[test]

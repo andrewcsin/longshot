@@ -1675,6 +1675,13 @@ int64_t hos_oot_player_seen_ns(void) {
 #endif
 }
 
+/* (host/oot_autoload.c) whether the game is loading a map: GameDataMgr's Sequence_IsLoadingBanc; 0 before GameDataMgr is made
+   or without the flag. Any thread: one byte of the game's, read */
+int hos_oot_loading(void) {
+    int loading = 0;
+    return game_flag_bool(game_flags_mgr(), 0xef2b60c2u, &loading) && loading;   /* Sequence_IsLoadingBanc */
+}
+
 int hos_oot_player_seen(void) {
 #if defined(_WIN32) || defined(__linux__)   /* (the debug tools: host/posix has what they call) */
     const int64_t seen = __atomic_load_n(&flight_player_seen, __ATOMIC_RELAXED);

@@ -27,6 +27,9 @@ uint64_t game_flags_mgr(void);
 uint64_t game_flag_entry(uint64_t mgr, int kind, uint32_t hash);
 /* a Bool, Int, Enum or UInt flag into *v (an Int signed, the others unsigned; a Bool's byte as it is): 0 when none */
 int game_flag_number(uint64_t mgr, int kind, uint32_t hash, int64_t *v);
+/* the same, but an entry index past the container's count read as entry 0, as the game's own getters read it (the Voice
+   Language option, host/oot_voice.c, which main read that way); game_flag_number refuses such an index */
+int game_flag_number_as_game(uint64_t mgr, int kind, uint32_t hash, int64_t *v);
 /* a Bool flag into *value (its low bit): 0 when none */
 int game_flag_bool(uint64_t mgr, uint32_t hash, int *value);
 /* a Float flag into *f, 0 when none or not a finite number */

@@ -185,6 +185,12 @@ fn an_unchanged_lift_is_skipped_and_a_change_rewrites_its_units() {
     assert_eq!((moved.units_lifted, moved.units_written), (1, 1));
     let unit = std::fs::read_to_string(o.gen_dir.join(format!("lifted_{F1:08x}.ll"))).unwrap();
     assert!(unit.contains(&format!("define void @f_1{F1:08x}(")), "the body under its wrapper: {unit}");
+    // (the host's list changed, its sites' tables not: the lift writes its HOS_VALUE symbols and checks its lines, so
+    // the key holds it and the build lifts again)
+    let t = o.tables.clone().unwrap();
+    assert_eq!(run(&o, &quiet()).unwrap().how, How::Unchanged);
+    std::fs::write(t.join("sites.def"), "HOS_SITE(t_one, \"t.one\")\nHOS_SITE(t_two, \"t.two\")\n").unwrap();
+    assert_eq!(run(&o, &quiet()).unwrap().how, How::Lifted, "host/game/sites.def changed, the same key");
 
     // (a unit file damaged or removed is written again)
     o.tables = None;
@@ -278,6 +284,49 @@ fn the_store_gives_a_lift_to_another_folder() {
         assert_eq!(a, std::fs::read(o.gen_dir.join(format!("{}.ll", u.name))).unwrap());
     }
     assert_eq!(run(&o, &quiet()).unwrap().how, How::Unchanged);
+}
+
+#[test]
+fn a_site_table_with_no_sites_lifts_the_same_files() {
+    // (parity gate 1's game-free half, docs/dev/reference/parity-gates.md: the files written with a site table present
+    // and empty are byte for byte the files written with none, the key's file aside, and no function is edited)
+    let dir = scratch("gate1");
+    let bare = options(&dir.join("bare"));
+    run(&bare, &quiet()).unwrap();
+    let mut empty = options(&dir.join("empty"));
+    let t = dir.join("tables");
+    std::fs::create_dir_all(t.join("sites").join(BUILD)).unwrap();
+    std::fs::write(t.join("sites.toml"), "format = 2\n").unwrap();
+    std::fs::write(t.join("sites").join(BUILD).join("locations.toml"), format!("format = 2\nbuild = \"{BUILD}\"\n"))
+        .unwrap();
+    std::fs::write(t.join("sites.def"), "").unwrap();
+    empty.tables = Some(t);
+    let out = run(&empty, &quiet()).unwrap();
+    assert_eq!(out.edited, 0);
+    let files = |dir: &Path| -> BTreeMap<String, Vec<u8>> {
+        let mut all = BTreeMap::new();
+        let mut todo = vec![dir.to_path_buf()];
+        while let Some(d) = todo.pop() {
+            for e in std::fs::read_dir(&d).unwrap() {
+                let p = e.unwrap().path();
+                if p.is_dir() {
+                    todo.push(p);
+                } else {
+                    let rel = p.strip_prefix(dir).unwrap().to_string_lossy().replace('\\', "/");
+                    if rel != KEY_FILE {
+                        all.insert(rel, std::fs::read(&p).unwrap());
+                    }
+                }
+            }
+        }
+        all
+    };
+    let (a, b) = (files(&bare.gen_dir), files(&empty.gen_dir));
+    assert_eq!(a.keys().collect::<Vec<_>>(), b.keys().collect::<Vec<_>>(), "other files");
+    for (name, bytes) in &a {
+        assert!(&b[name] == bytes, "{name} differs with an empty site table");
+    }
+    let _ = std::fs::remove_dir_all(&dir);
 }
 
 #[test]

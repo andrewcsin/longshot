@@ -70,7 +70,7 @@ const LOC_KEYS: &[&str] = &[
     "args",
 ];
 const VSLOT_LOC_KEYS: &[&str] = &["name", "function", "vtable", "slot", "args"];
-const ANCHOR_KEYS: &[&str] = &["words", "call", "vcall", "string", "at", "from", "to", "ordinal", "shift"];
+const ANCHOR_KEYS: &[&str] = &["words", "call", "vcall", "string", "at", "from", "to", "ordinal", "of", "shift"];
 const FINGERPRINT_KEYS: &[&str] = &["calls", "strings", "words", "size", "blocks"];
 const MODULES: &[&str] = &["main"];
 
@@ -436,7 +436,8 @@ pub enum End {
 }
 
 /// A point found inside its function by what is there (docs/dev/reference/hooks.md#anchors): its matches after `start`
-/// and before `end`, the `ordinal`-th in address order (else the only one), moved by `shift` instructions.
+/// and before `end`, the `ordinal`-th in address order (else the only one; with `of`, of exactly that many), moved by
+/// `shift` instructions.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct Anchor {
     /// What it matches.
@@ -447,6 +448,8 @@ pub struct Anchor {
     pub end: Option<End>,
     /// Which match, from 0.
     pub ordinal: Option<usize>,
+    /// With `ordinal`: how many matches the slice must hold (another count stops the lift).
+    pub of: Option<usize>,
     /// Whole instructions after (negative: before) the match.
     pub shift: i64,
 }
@@ -463,7 +466,8 @@ impl Anchor {
             AnchorKind::String(s) => format!("the reference to the string {}", py_str(s)),
         };
         if let Some(n) = self.ordinal {
-            what = format!("number {n} of {what}");
+            let of = self.of.map(|m| format!("{m} of ")).unwrap_or_default();
+            what = format!("number {n} of {of}{what}");
         }
         for (word, end) in [("after", &self.start), ("before", &self.end)] {
             match end {
@@ -632,6 +636,14 @@ impl Site {
             Kind::Code(c) => Some(c),
             Kind::Vslot { .. } => None,
         }
+    }
+
+    /// Whether it changes the game's outcome on a worker thread with a callback (a code site of an outcome form, or
+    /// `can_return`, with no inline rule): the host's `HOS_SITE_OUTCOME` lines list exactly these, and the host refuses
+    /// them a callback set at run time (docs/dev/reference/hooks.md, who may change the outcome).
+    pub fn decides_on_worker(&self) -> bool {
+        self.thread == Thread::Worker
+            && self.code().is_some_and(|c| c.rule.is_none() && (c.form.changes_outcome() || c.can_return))
     }
 }
 
@@ -992,7 +1004,7 @@ fn guards(v: Option<&Value>) -> Result<Vec<Guard>, String> {
 
 fn anchor(v: &Value, name: &str, inner: bool) -> Result<Anchor, String> {
     let raw = v.as_table().ok_or(
-        "a table: {words = \"...\"} or {call = \"...\"}, {vcall = <slot>}, {string = \"...\"}, with from, to, ordinal, shift",
+        "a table: {words = \"...\"} or {call = \"...\"}, {vcall = <slot>}, {string = \"...\"}, with from, to, ordinal, of, shift",
     )?;
     let known: BTreeSet<&str> = ANCHOR_KEYS.iter().copied().collect();
     let mut unknown = unknown_keys(raw, &known);
@@ -1050,12 +1062,23 @@ fn anchor(v: &Value, name: &str, inner: bool) -> Result<Anchor, String> {
         None => None,
         v => Some(whole(v, "ordinal (which match, from 0, in address order)", 1, 0)? as usize),
     };
+    let of = match raw.get("of") {
+        None => None,
+        v => {
+            let Some(n) = ordinal else { return Err("of is for an ordinal: how many matches it counts from".into()) };
+            let m = whole(v, "of: how many matches the ordinal counts from", 1, 1)? as usize;
+            if m <= n {
+                return Err(format!("of: how many matches the ordinal counts from, more than the ordinal ({n})"));
+            }
+            Some(m)
+        }
+    };
     let shift = match raw.get("shift") {
         None => 0,
         Some(Value::Integer(n)) => *n,
         Some(_) => return Err("shift: whole instructions after (negative: before) the match".into()),
     };
-    Ok(Anchor { kind, start, end, ordinal, shift })
+    Ok(Anchor { kind, start, end, ordinal, of, shift })
 }
 
 fn fingerprint(v: &Value) -> Result<Fingerprint, String> {

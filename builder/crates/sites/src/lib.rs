@@ -9,7 +9,8 @@
 //!   and what its hook does, for the mid IR to turn into an edit.
 //!
 //! [`apply`] does all of it for an image and a plan, and checks the host's list (`host/game/sites.def`) for every
-//! site's slot and every rule's value. Nothing here matches lifted text.
+//! site's slot, every rule's value, and its `HOS_SITE_OUTCOME` lines against the sites that change the outcome on a
+//! worker thread. Nothing here matches lifted text.
 
 mod code;
 mod host;
@@ -175,6 +176,23 @@ pub fn apply(tables: &Tables, image: &Image, plan: &Plan) -> Result<Option<(Vec<
         return Err(ResolveError::Host(format!(
             "host/game/sites.def has no HOS_VALUE line of the rule's type for {}: the game would not link",
             wrong.join(", ")
+        )));
+    }
+    // (the host refuses run-time callbacks on the sites its HOS_SITE_OUTCOME lines name: one missing would take one)
+    let decides: std::collections::BTreeMap<String, String> =
+        sites.iter().filter(|s| s.decides_on_worker()).map(|s| (s.ident(), s.name.clone())).collect();
+    if host.outcome != decides {
+        let not_in = |a: &std::collections::BTreeMap<String, String>,
+                      b: &std::collections::BTreeMap<String, String>| {
+            let mut n: Vec<&str> = a.iter().filter(|(i, n)| b.get(*i) != Some(n)).map(|(_, n)| n.as_str()).collect();
+            n.sort_unstable();
+            if n.is_empty() { "none".to_string() } else { n.join(", ") }
+        };
+        return Err(ResolveError::Host(format!(
+            "host/game/sites.def's HOS_SITE_OUTCOME lines are not the table's sites that change the game's outcome on a \
+             worker thread: missing {}; not such a site {}",
+            not_in(&decides, &host.outcome),
+            not_in(&host.outcome, &decides)
         )));
     }
     let later: Vec<&str> = sites.iter().filter(|s| s.code().is_none()).map(|s| s.name.as_str()).collect();

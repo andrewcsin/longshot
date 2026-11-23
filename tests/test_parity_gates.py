@@ -316,6 +316,9 @@ class NothingStarted(unittest.TestCase):
     def test_a_run_with_mods_is_not_the_gates(self):
         verdict, _ = self.check(NONE.replace("none in", "2 mods from") + "[hos main] mods: a: 3 RomFS files\n")
         self.assertIn(verdict, ("fail", "inconclusive"))
+        # (the loader's none there as well: a mod's line alone makes the run not one with no mods)
+        for line in ("[hos main] mods: a: 3 RomFS files", "[hos main] mods: 2 mods from /m", "[hos io] mods: x.bin <- a.bin"):
+            self.assertEqual(self.check(NONE + line + "\n")[0], "inconclusive", line)
 
     def test_reserved_lines(self):
         for line in ("[hos main] script runtime: started for 0 mods", "[hos io] modcache: wrote 3 files",
@@ -362,6 +365,23 @@ class Noise(unittest.TestCase):
         self.assertEqual(noise["saves"]["slot_01/progress.sav"], [[200, 201]])
         self.assertEqual(len(noise["exact"]), 1)
         self.assertEqual(noise["unfinished"], [])
+
+    def test_caption_date_and_picture_are_not_noise(self):
+        """two runs of one build write captions of other dates and pictures of one length: gate 4 leaves those out, so the
+        noise does too (counted, a picture's bytes would pass the cap and make every gate 4 inconclusive)"""
+        tmp = tempfile.mkdtemp()
+        self.addCleanup(shutil.rmtree, tmp)
+        jpeg = saves.grey_jpeg(64, 32)
+        other = bytearray(jpeg)
+        for i in range(len(other) // 2, len(other) // 2 + 100):
+            other[i] ^= 0x55
+        runs = [make_run(tmp, "a%d" % i, [point("walk", "moved", pos=[1.0, 0.0, 2.0])],
+                         {"slot_01/caption.sav": caption(pic, second=s)})
+                for i, (pic, s) in enumerate(((jpeg, 7), (bytes(other), 9)))]
+        noise = pg.make_noise(runs)
+        self.assertNotIn("slot_01/caption.sav", noise["saves"])
+        self.assertEqual([x for x in pg.noise_problems(noise, pg.read_json(os.path.join(runs[0], "result.json")))
+                          if x[0] == "inconclusive"], [])
 
 
 class Runs(unittest.TestCase):
@@ -497,7 +517,7 @@ class Queue(unittest.TestCase):
         self.addCleanup(shutil.rmtree, tmp)
         code, out, _ = self.call(["run", "--game", tmp, "--out", tmp, "--name", "a", "--dry-run"], {})
         self.assertEqual(code, 0)
-        self.assertIn("dev.py queue run parity-a --mode shared --", out)
+        self.assertIn("dev.py queue run parity-a --mode shared --desc parity gates run a --", out)
 
     def test_ab_puts_every_run_through_the_queue(self):
         tmp = tempfile.mkdtemp()

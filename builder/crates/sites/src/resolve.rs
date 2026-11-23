@@ -306,6 +306,14 @@ impl Locator<'_> {
             format!("{}{}", some.join(", "), if pcs.len() > 4 { " ..." } else { "" })
         };
         let what = format!("{}{}", if inner { "an end of its slice, " } else { "its point, " }, a.describe());
+        if let Some(m) = a.of.filter(|&m| m != kept.len()) {
+            return Err(Stop::Bad(format!(
+                "{what}: {} match{} in f_{e:08x}{}, not the {m} it expects",
+                kept.len(),
+                if kept.len() == 1 { "" } else { "es" },
+                if kept.is_empty() { String::new() } else { format!(" ({})", where_(&kept)) }
+            )));
+        }
         let pc = match a.ordinal {
             Some(n) if n >= kept.len() => {
                 return Err(Stop::Bad(format!(

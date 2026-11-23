@@ -155,10 +155,16 @@ The barrier bookkeeping is the recording thread's own (`vk_work.h`: `work_epoch`
   On Windows that core is only its ideal processor, and it may run on every core of the fastest kind (#838: kept to the
   core alone, another program's priority-15 thread held it off for 30-40 ms at a time). `RX_VK_RT_HOME=1` (an
   experiment, off by default; `rt_place` and `rt_home_frame` in `gpu/vk/vk_replay.cpp`, the rule in `gpu/vk/rt_pin.h`)
-  keeps it to the core and lets it move for a while when it was held off: between two presents 20-250 ms apart it lost
-  `RX_VK_RT_HOME_MS` (4) off the CPU outside its own waits, and every logical processor of its core it could run on (the
-  ones Windows has not parked) was taken by other threads together for at least as long (a lower bound from their idle
-  counts). Blocked in the driver, on a lock or on the recorder thread, a processor of its core is idle or runs what it
+  keeps it to the core and lets it move for a while when it was held off: between two of its samples (at presents about
+  20 ms apart, and at every present for 10 s after a window that lost the time or after going home) it lost
+  `RX_VK_RT_HOME_MS` (4) off the CPU outside its own waits (for a job, a recording slot, and at the present its fence,
+  the presenter, the image and its fence), and every logical processor of its core it could run on (the ones Windows has
+  not parked) was taken by other threads together for at least as long (a lower bound from their idle counts). Between
+  two samples more than 250 ms apart (a load, a compile, or a hold that long) each of the two must also be at least half
+  the time between them: a hitch where it ran or blocked does not move it, a program holding its core for 300 ms at a
+  time does. Only those waits are its own: a block elsewhere of over 250 ms (the recorder, a lock, a shader worker, the
+  GPU) with both processors of its core busy with other threads meanwhile can move it for one stay, the free placement
+  unset gives. Blocked in the driver, on a lock or on the recorder thread, a processor of its core is idle or runs what it
   waits for, which is not a hold. A job handed over while it sat in its job wait (`job_wait`) and that it started late
   counts as lost from the moment it could go (stamped under `q_mu` by the thread that let it go), not as waiting: a hold
   that starts while it waits for work is still a hold. Going home takes the readings, so the first stretch there is

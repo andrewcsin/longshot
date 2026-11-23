@@ -57,7 +57,8 @@ bool fps_render_thread_on() { return rt_running.load(std::memory_order_relaxed);
 void fps_rt_wait_sum() { rt_wait_sum = on_render_thread; }
 int64_t fps_rt_waited() { return rt_waited; }
 int64_t fps_rt_waited(int kind) { return kind >= 0 && kind < fs::kRtParts ? rt_waited_kind[kind] : 0; }
-FpsRtWait::FpsRtWait(int k) : kind(k), t0(0), lane(on_render_thread && fps_breakdown_on()) {
+FpsRtWait::FpsRtWait(int k)
+    : kind(k), t0(0), lane(k > fs::kRtWork && k < fs::kRtParts && on_render_thread && fps_breakdown_on()) {   // (kind -1: never)
     if (lane || rt_wait_sum) t0 = fps_clock();
 }
 FpsRtWait::~FpsRtWait() {

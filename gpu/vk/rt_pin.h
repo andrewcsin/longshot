@@ -10,12 +10,13 @@
 // (8 cores, SMT on) kept to its core it made 10-13 % more frames in Hyrule Field (11-19, base 1055077d).
 //
 // RX_VK_RT_HOME=1 keeps it home and widens it to the free placement while something else holds it off the core. At a
-// present's end, at least kSampleNs after the one before (Guard::sample), two facts over the time since then (a window of
-// kWindowNs at most) that both have to hold:
+// present's end, at least kSampleNs after the one before (at every present for kFineNs, below; Guard::sample), two facts
+// over the time since then (the window) that both have to hold, each for at least RX_VK_RT_HOME_MS (4), and when the
+// window is longer than kWindowNs for at least half of it too:
 //   1. the render thread lost time: the time gone by less its own CPU time (QueryThreadCycleTime) and its own waits
-//      (FpsRtWait) is at least RX_VK_RT_HOME_MS (4), and
+//      (FpsRtWait: for a job, a recording slot, and at the present its fence, the presenter, the image and its fence), and
 //   2. every logical processor of its core it could have run on was taken by other threads, together and outside its own
-//      waits, for at least RX_VK_RT_HOME_MS: a lower bound from the processors' busy times (the time gone by less their
+//      waits: a lower bound from the processors' busy times (the time gone by less their
 //      idle time, QueryIdleProcessorCycleTimeEx): busy - cpu - (n - 1) x gone - waits over the core's n processors that
 //      are not parked (GetSystemCpuSetInformation, read only when fact 1 holds; parked counts only for a processor idle
 //      the whole window). Fact 2 then implies fact 1 in exact counts: fact 1 is what keeps the parked read rare.
@@ -28,11 +29,16 @@
 // For kFineNs after a window that lost the time, and after going home from a hold, every present is a sample: a window of
 // a normal frame and the held one would add the normal frame's idle sibling to the bound and hide the hold (step 3 of
 // 11-21's job: 35 ms stalls let through after going home).
-// A window longer than kWindowNs (no present for that long: a load) is not judged. A hold widens it for a stay (kStayNs,
-// 2 s), then it goes home; a hold within kQuietNs (a minute) at home doubles the next stay, up to kStayMaxNs (30 s); a
-// minute at home with none takes it back to 2 s. Nothing latches: a PC with #838's stalls is wide nearly always, a false
-// hold costs its stay. Widening and going home are each one affinity call. Elsewhere than on Windows the thread is kept to
-// the core whatever the switch says, as before.
+// A window longer than kWindowNs (no present for that long) is a load, a compile, or a hold as long as itself: there each
+// fact must cover half the window, so a hitch where the thread ran (fact 1) or blocked with a processor of its core free or
+// running what it waited for (fact 2) does not widen it, and the small losses of a long window do not add up to a hold;
+// another program holding the core 300 ms at a time does (BeanBot's review of #2240). The waits are only those marked
+// (FpsRtWait): a block of its elsewhere over 250 ms (the recorder, a lock, a shader worker, the GPU) with both processors
+// of its core busy with other threads meanwhile can widen it for one stay, which is the free placement unset gives.
+// A hold widens it for a stay (kStayNs, 2 s), then it goes home; a hold within kQuietNs (a minute) at home doubles the
+// next stay, up to kStayMaxNs (30 s); a minute at home with none takes it back to 2 s. Nothing latches: a PC with #838's
+// stalls is wide nearly always, a false hold costs its stay. Widening and going home are each one affinity call.
+// Elsewhere than on Windows the thread is kept to the core whatever the switch says, as before.
 #pragma once
 
 #include <cstdint>
@@ -71,8 +77,8 @@ constexpr Mode mode(const char* v, bool* known = nullptr) {
     return Mode::Free;
 }
 
-/// RX_VK_RT_HOME_MS: ms off the CPU over which a job was held, 1-1000; kHeldMs when unset or out of that range (*known false
-/// for a value set but not used)
+/// RX_VK_RT_HOME_MS: ms off the CPU over which a job was held, 1-1000 (a hold of more than kWindowNs is judged in its own
+/// longer window: Guard::need); kHeldMs when unset or out of that range (*known false for a value set but not used)
 constexpr int kHeldMs = 4;
 constexpr int held_ms(const char* v, bool* known = nullptr) {
     if (known) *known = true;
@@ -128,7 +134,7 @@ struct Guard {
     static constexpr int64_t kSampleNs = 20 * kMs;       // (between samples at least: the idle counts cost ~15 us a read)
     static constexpr int64_t kFineNs = 10'000 * kMs;     // (a sample at every present this long after a window that lost the
                                                          // time and after going home: the held frame judged alone)
-    static constexpr int64_t kWindowNs = 250 * kMs;      // (a longer window is not judged)
+    static constexpr int64_t kWindowNs = 250 * kMs;      // (in a longer window each fact must cover half of it: need)
     static constexpr int64_t kStayNs = 2'000 * kMs;      // (free to move this long after a hold, at first)
     static constexpr int64_t kStayMaxNs = 30'000 * kMs;  // (doubled up to this)
     static constexpr int64_t kQuietNs = 60'000 * kMs;    // (this long at home with no hold: back to kStayNs)
@@ -143,11 +149,14 @@ struct Guard {
     int64_t t_last = 0;
     // (what the log says)
     uint64_t holds = 0, blocked = 0;   // (holds; windows that lost the time with a processor of its core not taken: not holds)
+    uint64_t long_holds = 0;           // (holds in windows longer than kWindowNs)
     int64_t home_ns = 0, wide_ns = 0;
     int64_t hold_span = 0, hold_lost = 0, hold_others = 0, hold_stay = 0;   // (the last hold's window and stay)
-    int64_t top_lost = 0, top_others = 0;   // (the window that lost the most since clear_top)
+    int64_t top_lost = 0, top_others = 0;   // (the window of kWindowNs or less that lost the most since clear_top)
 
     void clear_top() { top_lost = top_others = 0, blocked = 0; }
+    /// (what each fact must reach in a window of gone: RX_VK_RT_HOME_MS, and over kWindowNs half the window if that is more)
+    int64_t need(int64_t gone) const { return gone > kWindowNs && gone / 2 > held_ns ? gone / 2 : held_ns; }
     /// (the time home and wide; at every present)
     void account(int64_t now) {
         if (started) (wide ? wide_ns : home_ns) += now - t_last;
@@ -166,14 +175,14 @@ struct Guard {
         account(now);
         if (wide) return Act::None;
         if (now - home_since >= kQuietNs) stay = kStayNs;
-        if (gone > kWindowNs) return Act::None;   // (no present for longer: a load or a hitch, not judged)
-        if (lost > top_lost) top_lost = lost, top_others = others;
-        if (lost < held_ns) return Act::None;   // (fact 1: it did not lose the time)
-        if (others < held_ns) {   // (fact 2: a processor of its core was free or ran what it waited for: it blocked)
+        const int64_t at_least = need(gone);
+        if (gone <= kWindowNs && lost > top_lost) top_lost = lost, top_others = others;
+        if (lost < at_least) return Act::None;   // (fact 1: it did not lose the time)
+        if (others < at_least) {   // (fact 2: a processor of its core was free or ran what it waited for: it blocked)
             blocked++;
             return Act::None;
         }
-        holds++;
+        holds++, long_holds += gone > kWindowNs;
         hold_span = gone, hold_lost = lost, hold_others = others, hold_stay = stay;
         wide = true, until = now + stay;
         stay = stay * 2 < kStayMaxNs ? stay * 2 : kStayMaxNs;

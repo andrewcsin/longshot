@@ -18,7 +18,10 @@ refuse it). Unset: the base's mask, ideal processor and log lines, exactly, also
 
 The guard: rt_pin::Guard with a fake clock (lost 35 ms with its core taken by others 35 ms: a hold; lost 180 ms with the core
 idle, a load's blocking: none; lost 25 ms with one processor taken (the recorder): none; lost 3 ms: none; the core taken
-while nothing was lost: none; a window over 250 ms: not judged;
+while nothing was lost: none; a window over 250 ms judged with each fact over half of it (a compile where it ran, a load
+where it blocked, a second of small losses, a second lost with the core taken only 300 ms: none; another program holding
+its core 300 ms at a time, again and again: a hold each time it is home, the stays doubling; RX_VK_RT_HOME_MS=1000 reached
+by a 1 s hold, not by 999 ms);
 small losses in two windows are not summed; stays 2, 4, 8, 16, 30, 30 s for holds 20 s apart at home, back to 2 s after a
 minute at home), and through the real bh_shown, rt_home_frame and rt_place with a fake clock, cycle count, waits and the
 processors' idle counts and parked processors: widening and going home are one affinity call each, never one a present;
@@ -35,9 +38,15 @@ behind a running job), a present 8 ms at the frame gate behind its submit, a wai
 counted; the gate's deadline: from the deadline, never from before the thread slept; the stamp once, by each of the three
 places that let a job go. And going home takes the readings: after a return home, a 45 ms frame with a 35 ms hold is a hold
 at once (the count 1 -> 2 at the first of them); the lines for presents over 40 ms after the one before.
+Round 2 (BeanBot's review of #2240): windows over 250 ms are judged, each fact over half the window; through rt_home_frame,
+long windows where it compiled, blocked or lost a little at a time are no hold, and 300 ms holds again and again widen it
+at each return home, with the stays 2, 4, 8, 16 s; in a long window a short wake delay does not let each processor's
+own busy time stand in for the core taken together (sol's review of round 2); the present's fence wait (FpsRtWait of kind
+-1) is summed in the waits and not in the counter's render lane.
 
 Broken variants that must fail: fact 2 left out (11-20's rule); the stay latched after three holds; the stay not doubled;
-no 30 s cap; no reset after a quiet minute; a window over 250 ms judged; unset made 1; the placement pinning outside the
+no 30 s cap; no reset after a quiet minute; a window over 250 ms not judged (v3: 300 ms holds missed), judged by
+RX_VK_RT_HOME_MS alone (its small losses add up), needing all of itself, or each fact's half-window bar left out; unset made 1; the placement pinning outside the
 process's affinity; an efficiency core kept; rt_home_frame setting the affinity at every present; others taken from the
 time alone (no idle counts); fact 2 as the processors' sum (the recorder's case); fact 2 not taking its waits out; a
 processor parked when read taken as parked the whole window; parked processors not taken out; the waits not taken out; a
@@ -412,7 +421,11 @@ static void guard_rule() {
               "lost 25 ms while one processor of its core ran the recorder it waited for (the core not all taken): no hold");
         CHECK(S(23, 3, 20) == Act::None, "lost 3 ms: no hold");
         CHECK(S(23, 0, 40) == Act::None, "its core busy by others while it lost nothing: no hold");
-        CHECK(S(400, 350, 400) == Act::None, "a window over 250 ms (no present: a load) is not judged");
+        CHECK(S(1500, 100, 1500) == Act::None, "a 1.5 s window where it ran 1.4 s (a compile), its core busy: no hold");
+        CHECK(S(800, 750, 0) == Act::None, "an 800 ms window lost blocked, its core idle (a load): no hold");
+        CHECK(S(2000, 100, 1500) == Act::None, "a 2 s window with 100 ms lost a little at a time: no hold (half of it needed)");
+        CHECK(S(1000, 900, 300) == Act::None, "a 1 s window lost, its core taken only 300 ms: no hold (half of it needed)");
+        CHECK(S(1000, 300, 900) == Act::None, "a 1 s window, its core taken, but only 300 ms lost: no hold (half of it needed)");
         CHECK(S(24, 2.5, 5) == Act::None && S(24, 2.5, 5) == Act::None, "small losses in two windows are not summed");
         CHECK(g.holds == 0 && !g.wide, "nothing counted yet");
         CHECK(S(40, 35, 35) == Act::Widen, "lost 35 ms with others on its core 35 ms: a hold");
@@ -441,6 +454,48 @@ static void guard_rule() {
         CHECK(S(40, 35, 35) == Act::Widen && g.hold_stay == 2 * s, "a minute at home with no hold: 2 s again (%lld s)",
               (long long)(g.hold_stay / s));
         CHECK(g.home_ns > 0 && g.wide_ns >= 2 * s + 4 * s + 8 * s + 16 * s + 30 * s + 30 * s + 30 * s, "the time home and wide");
+        CHECK(g.long_holds == 0, "no hold in a long window so far");
+    }
+    {
+        // (BeanBot's review of #2240: another program holds both processors of its core 300 ms at a time, again and again;
+        // each held present comes over 250 ms after the one before. Each time it is home: a hold, the stays doubling)
+        Guard g;
+        int64_t t = 100 * s;
+        auto S = [&](double gone, double lost, double others) {
+            t += (int64_t)(gone * ms);
+            return g.sample(t, (int64_t)(gone * ms), (int64_t)(lost * ms), (int64_t)(others * ms));
+        };
+        const int64_t want[] = {2, 4, 8, 16, 30};
+        for (int64_t w : want) {
+            for (int i = 0; i < 20; i++) CHECK(S(11.5, 0.3, -9) == Act::None, "normal windows");
+            CHECK(S(311.5, 300.3, 300) == Act::Widen && g.hold_stay == w * s,
+                  "held 300 ms in a 311.5 ms window: a hold, %lld s (expected %lld s)", (long long)(g.hold_stay / s), (long long)w);
+            CHECK(g.hold_span == (int64_t)(311.5 * ms), "the hold's window");
+            for (int i = 0; i < 3; i++) CHECK(S(311.5, 300.3, 300) == Act::None, "held again while wide: nothing");
+            t = g.until;
+            CHECK(g.tick(t) == Act::Home, "home after the stay");
+        }
+        CHECK(g.holds == 5 && g.long_holds == 5, "five holds, each in a long window (%llu, %llu)", (unsigned long long)g.holds,
+              (unsigned long long)g.long_holds);
+        CHECK(S(260, 250, 250) == Act::Widen, "held 250 ms in a 260 ms window (just over 250 ms): a hold");
+        t = g.until;
+        CHECK(g.tick(t) == Act::Home, "home");
+        t += 61 * s;
+        CHECK(S(250, 35, 35) == Act::Widen, "held 35 ms in a window of exactly 250 ms: RX_VK_RT_HOME_MS's bar, a hold");
+    }
+    {
+        // (RX_VK_RT_HOME_MS at the top of its range, 1000: reached by a 1 s hold in its own window, not by 999 ms, never in a
+        // window of 250 ms or less)
+        Guard g;
+        g.held_ns = 1000 * ms;
+        CHECK(g.need(250 * ms) == 1000 * ms && g.need(1500 * ms) == 1000 * ms && g.need(3000 * ms) == 1500 * ms, "need");
+        CHECK(g.sample(100 * s, 250 * ms, 240 * ms, 250 * ms) == Act::None, "1000 ms: nothing in a 250 ms window");
+        CHECK(g.sample(101 * s, 1100 * ms, 999 * ms, 1100 * ms) == Act::None, "999 ms lost with 1000 ms: not held");
+        CHECK(g.sample(102 * s, 1100 * ms, 1000 * ms, 999 * ms) == Act::None, "the core taken 999 ms with 1000 ms: not held");
+        CHECK(g.sample(103 * s, 1100 * ms, 1000 * ms, 1000 * ms) == Act::Widen, "a 1 s hold with RX_VK_RT_HOME_MS=1000: held");
+        Guard h;
+        h.held_ns = 250 * ms;
+        CHECK(h.need(250 * ms) == 250 * ms && h.need(251 * ms) == 250 * ms && h.need(600 * ms) == 300 * ms, "need at 250 ms");
     }
     {
         Guard g;
@@ -458,6 +513,8 @@ static void guard_rule() {
     CHECK(mode("auto", &known) == Mode::Free && !known, "auto (the 11-19 branch's): not understood, free");
     CHECK(mode("1", &known) == Mode::Home && known, "known");
     CHECK(held_ms(nullptr) == 4 && held_ms("") == 4 && held_ms("10") == 10 && held_ms(" 7 ") == 7, "RX_VK_RT_HOME_MS");
+    CHECK(held_ms("1", &known) == 1 && known && held_ms("1000", &known) == 1000 && known && held_ms("250", &known) == 250 && known,
+          "RX_VK_RT_HOME_MS at its range's ends");
     CHECK(held_ms("0", &known) == 4 && !known && held_ms("1001", &known) == 4 && !known && held_ms("x", &known) == 4 && !known &&
           held_ms("5ms", &known) == 4 && !known && held_ms("99999999999", &known) == 4 && !known, "RX_VK_RT_HOME_MS out of range");
 }
@@ -744,7 +801,13 @@ static void guard_wired() {
     CHECK(fx::cpuset_calls == 0, "the parked processors read only when it lost the time: %d reads", fx::cpuset_calls);
     frame(200, 20, 0, 5, 0);      // (a load's blocking: lost 180 ms, its core nearly idle)
     frames_for(0.1);
-    frame(400, 50, 0, 400, 350);  // (no present for 400 ms: not judged)
+    frame(1500, 1400, 0, 1500, 50);   // (no present for 1.5 s: it compiled 1.4 s of it, its core busy: not lost)
+    frames_for(0.1);
+    frame(800, 50, 0, 100, 0);        // (no present for 800 ms: blocked, its core nearly idle)
+    frames_for(0.1);
+    frame(2000, 1700, 200, 2000, 300);   // (2 s: 100 ms lost a little at a time, the core taken together 100 ms: under half)
+    frames_for(0.1);
+    frame(1000, 50, 0, 1000, 300);    // (1 s lost, the core taken 300 ms: under half)
     frames_for(0.1);
     frame(40, 8, 30, 40, 0);      // (30 ms in its own wait, others on its core meanwhile)
     frames_for(0.1);
@@ -760,7 +823,7 @@ static void guard_wired() {
     frame(45, 8, 2, 10, 35);      // (14 parked when read, but it ran others 10 ms in the window: not parked for it)
     fx::parked = 0;
     frames_for(0.1);
-    CHECK(fx::aff_calls == 0, "%d affinity calls over 30 s of normal frames, a load's block, a gap, a wait, a busy core, the "
+    CHECK(fx::aff_calls == 0, "%d affinity calls over 30 s of normal frames, a load's block, long windows, a wait, a busy core, the "
           "recorder's wait, a taken core in its wait, a processor parked late", fx::aff_calls);
     CHECK(fx::cpuset_calls >= 2, "the parked processors read when it lost the time");
     frame(45, 8, 2, 45, 35);      // (held 35 ms: both its core's processors taken by others)
@@ -890,6 +953,14 @@ static void guard_wired() {
     frame_job(40, 5, 30, 5, 20, 20);      // (a 5 ms wake; both processors taken 20 ms, inside its 25 ms of waiting for work)
     CHECK(fx::aff_calls == 0, "a 5 ms wake, its core taken only while it waited for work: no hold (%d calls)", fx::aff_calls);
     fine();
+    frame_job(400, 20, 5, 5, 260, 260);   // (400 ms: 375 ms blocked, a 5 ms wake; each processor busy 260 ms, together 120)
+    CHECK(fx::aff_calls == 0, "a 400 ms window with a 5 ms wake, each processor busy but together only 120 ms: no hold (%d calls)",
+          fx::aff_calls);
+    fine();
+    frame_job(400, 20, 230, 225, 260, 260);   // (400 ms: a 225 ms wake, each processor busy 260 ms with others)
+    CHECK(fx::aff_calls == 1 && fx::aff_mask == 0xffff, "a 400 ms window with a 225 ms wake, each processor taken: a hold (%d calls)",
+          fx::aff_calls);
+    fine();
     frame_job(62.1, 11.4, 21.5, 5, 35, 35);   // (as 11-22's step 3, but a 5 ms wake: the threshold is RX_VK_RT_HOME_MS, no more)
     CHECK(fx::aff_calls == 1 && fx::aff_mask == 0xffff, "a 5 ms wake in a long window with waits, its core taken: a hold (%d calls)",
           fx::aff_calls);
@@ -945,6 +1016,29 @@ static void guard_wired() {
     frame(11.5, 9.0, 2.2, 1.5, 0);
     CHECK(mkwvk::rt_home.guard.holds == before_move + 1 && fx::aff_mask == 0xffff,
           "held 35 ms by the move home: a hold at the first present there (%llu holds)", (unsigned long long)mkwvk::rt_home.guard.holds);
+    // (round 2, BeanBot's review of #2240: another program holds both processors of its core 300 ms at a time, again and
+    // again, so each held present comes over 250 ms after the one before: a hold each time it is home, the stays doubling)
+    arm();
+    frames_for(1.2);
+    frames_for(1);
+    fx::reset();
+    for (int stay : {2, 4, 8, 16}) {
+        frames_for(0.5);
+        const int calls = fx::aff_calls;
+        frame(311.5, 9.0, 2.2, 311.5, 300);   // (held 300 ms: both processors taken by others)
+        CHECK(fx::aff_calls == calls + 1 && fx::aff_mask == 0xffff && mkwvk::rt_home.guard.hold_stay == stay * 1000000000ll,
+              "held 300 ms at home: one call, wide for %d s (%d calls, %lld)", stay, fx::aff_calls - calls,
+              (long long)mkwvk::rt_home.guard.hold_stay);
+        frame(311.5, 9.0, 2.2, 311.5, 300);   // (held again while wide: nothing)
+        CHECK(fx::aff_calls == calls + 1, "held again while wide: no call");
+        until_home();
+    }
+    CHECK(mkwvk::rt_home.guard.holds == 4 && mkwvk::rt_home.guard.long_holds == 4, "four holds in long windows (%llu, %llu)",
+          (unsigned long long)mkwvk::rt_home.guard.holds, (unsigned long long)mkwvk::rt_home.guard.long_holds);
+    CHECK(fx::log.find("its core taken by others 297.8 ms at least (over 250 ms: each 155.") != std::string::npos &&
+          fx::log.find(" ms): held, free to move") != std::string::npos, "the long held present's line:\n%s", fx::log.c_str());
+    CHECK(fx::log.find("held off its core (hold 4): in 311.5 ms it lost 300.3 ms") != std::string::npos, "the 4th hold's line:\n%s",
+          fx::log.c_str());
     std::printf("guard wired: ok\n");
 }
 #endif
@@ -962,11 +1056,13 @@ int main() {
 }
 '''
 
-ANCHOR_FACT2 = "if (others < held_ns) {"
+ANCHOR_FACT2 = "if (others < at_least) {"
 ANCHOR_HOME = "if (!wide || now - until < 0) return Act::None;"
 ANCHOR_STAY = "stay = stay * 2 < kStayMaxNs ? stay * 2 : kStayMaxNs;"
 ANCHOR_QUIET = "if (now - home_since >= kQuietNs) stay = kStayNs;"
-ANCHOR_GAP = "if (gone > kWindowNs) return Act::None;"
+ANCHOR_NEED = "const int64_t at_least = need(gone);"
+ANCHOR_NEED_RULE = "return gone > kWindowNs && gone / 2 > held_ns ? gone / 2 : held_ns;"
+ANCHOR_FACT1 = "if (lost < at_least) return Act::None;"
 ANCHOR_UNSET = "if (!v) return Mode::Free;"
 ANCHOR_INSIDE = "if (!proc || (reserved & ~proc)) return {wide, wide_ideal, wide, kOutsideProcess};"
 ANCHOR_FASTEST = "if (reserved & ~fastest) return {wide, wide_ideal, wide, kNotFastest};"
@@ -1013,7 +1109,8 @@ enum RenderPart { kRtWork, kRtGpu, kRtIdle, kRtParts };
 namespace fs = fps_stats;
 static int64_t now_ns = 1000;
 static bool breakdown = false;
-static int64_t fps_clock() { return now_ns; }
+static int clock_reads = 0;
+static int64_t fps_clock() { clock_reads++; return now_ns; }
 static bool fps_breakdown_on() { return breakdown; }
 @DECL@;
 std::atomic<int64_t> rt_wait[fs::kRtParts];
@@ -1034,6 +1131,11 @@ int main() {
     fps_render_thread();
     wait_ms(fs::kRtIdle, 5);
     CHECK(fps_rt_waited() == 0, "the render thread, the sum not asked for: nothing summed");
+    breakdown = true;
+    const int reads = clock_reads;
+    wait_ms(-1, 1);   // (the guard's own kind, the Breakdown on, the guard's sum off: nothing timed)
+    CHECK(clock_reads == reads && rt_wait[fs::kRtWork].load() == 0, "kind -1 with the guard's sum off: no clock read");
+    breakdown = false;
     fps_rt_wait_sum();
     wait_ms(fs::kRtIdle, 5);
     CHECK(fps_rt_waited() == 5000000 && rt_wait[fs::kRtIdle].load() == 0, "asked, the Breakdown off: 5 ms summed, the lane untouched");
@@ -1042,10 +1144,14 @@ int main() {
     CHECK(fps_rt_waited() == 8000000 && rt_wait[fs::kRtGpu].load() == 3000000, "the Breakdown on: summed and the lane's too");
     CHECK(fps_rt_waited(fs::kRtIdle) == 5000000 && fps_rt_waited(fs::kRtGpu) == 3000000 && fps_rt_waited(fs::kRtWork) == 0,
           "by kind: 5 ms for jobs, 3 ms for slots");
+    wait_ms(-1, 4);   // (the present's fence: the guard's wait alone)
+    CHECK(fps_rt_waited() == 12000000 && fps_rt_waited(fs::kRtIdle) == 5000000 && fps_rt_waited(fs::kRtGpu) == 3000000 &&
+          rt_wait[fs::kRtWork].load() == 0 && rt_wait[fs::kRtGpu].load() == 3000000 && rt_wait[fs::kRtIdle].load() == 0,
+          "kind -1: summed in all, not by kind, not in the lane");
     int64_t other = -1;
     std::thread t([&] { fps_rt_wait_sum(); wait_ms(fs::kRtIdle, 7); other = fps_rt_waited(); });
     t.join();
-    CHECK(other == 0 && fps_rt_waited() == 8000000, "another thread: nothing summed there, the render thread's sum unchanged");
+    CHECK(other == 0 && fps_rt_waited() == 12000000, "another thread: nothing summed there, the render thread's sum unchanged");
     if (failures) return 1;
     std::printf("the render thread's waits summed: ok\n");
     return 0;
@@ -1167,6 +1273,26 @@ def check_source():
          and frame.index(ANCHOR_ACT) < frame.index("SetThreadAffinityMask"), "rt_home_frame sets the affinity once, after the guard's act")
     fps = (ROOT / "gpu/vk/vk_fps.cpp").read_text(encoding="utf-8")
     need("rt_waited += ns" in block(fps, "FpsRtWait::~FpsRtWait() {"), "FpsRtWait no longer sums the render thread's waits for the guard")
+    fence = "    if (FpsRtWait rt_fence(-1); vkWaitForFences(dev.device, 1, &f.done, VK_TRUE, UINT64_MAX) == VK_ERROR_DEVICE_LOST) device_lost();"
+    need(replay.count(fence) == 1 and replay.count("FpsRtWait rt_fence(") == 1,
+         "the present's fence wait is not inside its own FpsRtWait(-1) scope (the guard would take a long one for lost time)")
+    # (the present path's other marked waits: the blocking acquire, the presenter's drain and hand-off, the acquired image's
+    # fence; each before its wait, in the function that waits)
+    acq = ("    if (!was_held) { FpsRtWait rt_acquire(-1); res = vkAcquireNextImageKHR(dev.device, dev.swapchain, acquire_timeout, "
+           "VK_NULL_HANDLE, acquire_fence, &index); }")
+    present = block(replay, "void present_image_with_trial(VkImage src, uint32_t sw, uint32_t sh, const int crop[4], VkImageView view, "
+                            "bool source_srgb, bool allow_scale, OutputTrialSource trial) {")
+    need(present.count(acq) == 1 and replay.count("FpsRtWait rt_acquire(") == 1 and present.count("vkAcquireNextImageKHR(") == 1,
+         "the present's blocking vkAcquireNextImageKHR is not inside its own FpsRtWait(-1) scope, in the one statement "
+         "(acquire_ahead's acquire, with no timeout, does not wait)")
+    pw = block(replay, "bool presenter_wait_idle(")
+    need(pw.count("FpsRtWait rt_presenter(-1);") == 1 and "    if (!presenter.busy) return true;\n    FpsRtWait rt_presenter(-1);" in pw,
+         "presenter_wait_idle's waits are not inside its own FpsRtWait(-1) scope, opened at the function's level before them")
+    imf = block(replay, "static bool image_free(")
+    need(imf.count("FpsRtWait rt_image(-1);") == 1
+         and re.search(r"\n        FpsRtWait rt_image\(-1\);[^\n]*\n        r = vkWaitForFences\(dev\.device, 1, &acquire_fence, "
+                       r"VK_TRUE, timeout_ns\);", imf),
+         "image_free's fence wait is not inside its own FpsRtWait(-1) scope, the statement right before it")
     docs = (ROOT / "docs/dev/reference/threads.md").read_text(encoding="utf-8")
     need("`RX_VK_RT_HOME=1`" in docs, "docs/dev/reference/threads.md does not say RX_VK_RT_HOME=1")
     sw = (ROOT / "gpu/vk/switches.def").read_text(encoding="utf-8")
@@ -1199,7 +1325,14 @@ def main():
             ("the stay not doubled", (ANCHOR_STAY, "stay = kStayNs;"), None, None),
             ("no 30 s cap", (ANCHOR_STAY, "stay = stay * 2;"), None, None),
             ("no reset after a quiet minute", (ANCHOR_QUIET, ""), None, None),
-            ("a window over 250 ms judged", (ANCHOR_GAP, ""), None, None),
+            ("a window over 250 ms not judged (v3: 300 ms holds missed)",
+             (ANCHOR_NEED, "if (gone > kWindowNs) return Act::None;\n        const int64_t at_least = need(gone);"), None, None),
+            ("a window over 250 ms judged by RX_VK_RT_HOME_MS alone (its small losses add up)", (ANCHOR_NEED_RULE, "return held_ns;"),
+             None, None),
+            ("a window over 250 ms needing all of itself", (ANCHOR_NEED_RULE, "return gone > kWindowNs && gone > held_ns ? gone : held_ns;"),
+             None, None),
+            ("fact 1 without the half-window bar", (ANCHOR_FACT1, "if (lost < held_ns) return Act::None;"), None, None),
+            ("fact 2 without the half-window bar", ("if (others < at_least) {", "if (others < held_ns) {"), None, None),
             ("unset made 1", (ANCHOR_UNSET, "if (!v) return Mode::Home;"), None, None),
             ("the placement pinning outside the process's affinity", (ANCHOR_INSIDE, ""), None, None),
             ("an efficiency core kept", (ANCHOR_FASTEST, ""), None, None),
@@ -1217,13 +1350,17 @@ def main():
             ("a failed affinity call ignored", None, (ANCHOR_FAILED, "(void)why;"), None),
             ("bh_shown no longer calling the guard", None, None, (ANCHOR_BH, "}")),
             ("fact 2 by the overlap alone with a wake delay (11-22's step 3 miss)", None,
-             ("if (woke >= g.held_ns) others = std::max(others, (int64_t)((least - dc) * h.ns_per_tsc) - waited);", "(void)least;"), None),
+             ("if (woke >= g.need(gone)) others = std::max(others, (int64_t)((least - dc) * h.ns_per_tsc) - waited);", "(void)least;"), None),
+            ("fact 2 by each processor alone in a long window with a short wake (sol's r2-1)", None,
+             ("if (woke >= g.need(gone)) others = std::max(", "if (woke >= g.held_ns) others = std::max("), None),
+            ("the half-window bar from 250 ms itself", ("return gone > kWindowNs && gone / 2 > held_ns", "return gone >= kWindowNs && gone / 2 > held_ns"),
+             None, None),
             ("fact 2 by each processor alone without a wake delay (the recorder's case would hold)", None,
-             ("if (woke >= g.held_ns) others = std::max(", "if (true) others = std::max("), None),
+             ("if (woke >= g.need(gone)) others = std::max(", "if (true) others = std::max("), None),
             ("fact 2 by each processor alone with any wake at all", None,
-             ("if (woke >= g.held_ns) others = std::max(", "if (woke > 0) others = std::max("), None),
+             ("if (woke >= g.need(gone)) others = std::max(", "if (woke > 0) others = std::max("), None),
             ("fact 2 by each processor alone only with a wake of 2.5 x RX_VK_RT_HOME_MS", None,
-             ("if (woke >= g.held_ns) others = std::max(", "if (woke >= g.held_ns * 5 / 2) others = std::max("), None),
+             ("if (woke >= g.need(gone)) others = std::max(", "if (woke >= g.need(gone) * 5 / 2) others = std::max("), None),
             ("fact 2 by one processor of the core, not the least busy", None,
              ("least = std::min(least, dt - (double)(idle[i] - h.idle0[i]));", "least = i == 14 ? dt - (double)(idle[i] - h.idle0[i]) : least;"), None),
             ("fact 2 by the processors' sum with a wake delay", None,
@@ -1260,6 +1397,9 @@ def main():
         for n, (what, anchor, new) in enumerate([
                 ("fps_rt_wait_sum doing nothing", WAIT_SUM, "void fps_rt_wait_sum() {}"),
                 ("FpsRtWait not summing", WAIT_ADD, ""),
+                ("FpsRtWait of kind -1 timed for the counter's lane (clock reads with the guard off)",
+                 "lane(k > fs::kRtWork && k < fs::kRtParts && on_render_thread && fps_breakdown_on())",
+                 "lane(on_render_thread && fps_breakdown_on())"),
                 ("FpsRtWait not timed with the Breakdown off", WAIT_T0, "if (lane) t0 = fps_clock();"),
                 ("the waits by kind not summed", WAIT_KIND, "")]):
             ok, out = run_wait(args.cxx, tmp / ("wait_broken%d" % n), decl, tls, funcs.replace(anchor, new))

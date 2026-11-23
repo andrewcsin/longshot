@@ -6232,6 +6232,7 @@ static bool image_free(uint64_t timeout_ns) {
     VkResult r;
     {
         const gpu_wait_stats::Exclude pacing;   // (the display's pace, not the GPU's work: not counted as a GPU wait)
+        FpsRtWait rt_image(-1);   // (on the render thread, for RX_VK_RT_HOME=1's guard: its own wait, as the present's fence)
         r = vkWaitForFences(dev.device, 1, &acquire_fence, VK_TRUE, timeout_ns);
     }
     if (r == VK_ERROR_DEVICE_LOST) device_lost();
@@ -6426,7 +6427,10 @@ void present_image_with_trial(VkImage src, uint32_t sw, uint32_t sh, const int c
     // before; with the presenter off or idle, nothing)
     present_thread_drain();
     const int64_t fence_t0 = fps_breakdown_on() ? fps_clock() : 0;   // (the FPS counter's Breakdown: this frame slot's last copy)
-    const VkResult copy_ready = vkWaitForFences(dev.device, 1, &f.done, VK_TRUE, UINT64_MAX);
+    // (rt_fence, for RX_VK_RT_HOME=1's guard: the wait is its own, not time lost; kind -1 sums it in the waits alone, not in
+    // the counter's render lane, which has it as the GPU wait from fps_wait below. A hold that starts in it is not seen, as
+    // in a recording slot's wait. In a lambda, so that its scope is the wait alone)
+    const VkResult copy_ready = [&] { FpsRtWait rt_fence(-1); return vkWaitForFences(dev.device, 1, &f.done, VK_TRUE, UINT64_MAX); }();
     if (copy_ready == VK_ERROR_DEVICE_LOST) device_lost();
     if (copy_ready != VK_SUCCESS) return;
     if (f.retired_acquire) {
@@ -6456,7 +6460,9 @@ void present_image_with_trial(VkImage src, uint32_t sw, uint32_t sh, const int c
     VkResult res = VK_SUCCESS;
     const bool image_count = acquire_ahead_counted();   // (image_waits: RX_VK_ACQUIRE_AHEAD set only, the default costs nothing)
     const int64_t image_t0 = image_count ? fps_clock() : 0;
-    if (!was_held) res = vkAcquireNextImageKHR(dev.device, dev.swapchain, acquire_timeout, acquire_semaphore, acquire_fence, &index);
+    // (rt_acquire: on the render thread, for RX_VK_RT_HOME=1's guard, an acquire that waits for an image is its own wait, as
+    // the present's fence)
+    if (!was_held) { FpsRtWait rt_acquire(-1); res = vkAcquireNextImageKHR(dev.device, dev.swapchain, acquire_timeout, acquire_semaphore, acquire_fence, &index); }
     if (res == VK_ERROR_DEVICE_LOST) device_lost();
     if (acquire_t0) fps_wait(fps_stats::kPace, fps_clock() - acquire_t0);
     if (res == VK_ERROR_SURFACE_LOST_KHR) {
@@ -7050,6 +7056,7 @@ bool present_thread_on() {
 /// (the present itself, vsync)
 bool presenter_wait_idle(std::unique_lock<std::mutex>& lk, int limit_ms = 0) {
     if (!presenter.busy) return true;
+    FpsRtWait rt_presenter(-1);   // (on the render thread, for RX_VK_RT_HOME=1's guard: its own wait, as the present's fence)
     const int64_t t0 = fps_breakdown_on() ? fps_clock() : 0;
     const auto idle = [] { return !presenter.busy; };
     if (limit_ms) {
@@ -7846,24 +7853,28 @@ void rt_home_frame() {
                 least = std::min(least, dt - (double)(idle[i] - h.idle0[i]));
             }
             int64_t others = (int64_t)((busy - dc - (double)(__builtin_popcountll(use) - 1) * dt) * h.ns_per_tsc) - waited;
-            // (a window with a wake delay of RX_VK_RT_HOME_MS or more: the thread was ready and did not run for that long, so
+            // (a window with a wake delay of RX_VK_RT_HOME_MS or more (half the window over 250 ms: Guard::need): the thread
+            // was ready and did not run for that long, so
             // what is left to show is that it was not Windows being slow with its core free: every processor of the core
             // busy with others that long, each alone (less its CPU time and its other waits, as above). The overlap over the
             // whole window cannot show a hold in a long window with waits of its own: 11-22's step 3, a 62 ms window with 33 ms
             // of wake delay, 16.5 ms of waits and the core taken 35 ms gave -7.2 ms)
-            if (woke >= g.held_ns) others = std::max(others, (int64_t)((least - dc) * h.ns_per_tsc) - waited);
+            if (woke >= g.need(gone)) others = std::max(others, (int64_t)((least - dc) * h.ns_per_tsc) - waited);
             if (cpu > gone + 1000000 && h.odd++ == 0)   // (more time on the CPU than gone by: the clocks disagree)
                 logf("vk: RX_VK_RT_HOME: %.2f ms on the CPU in %.2f ms (the TSC at %.4f ns)", cpu / 1e6, gone / 1e6, h.ns_per_tsc);
             act = g.sample(now, gone, lost, others);
             if (lost >= g.held_ns) h.fine_until = now + rt_pin::Guard::kFineNs;
+            char bar[64] = "";   // (over 250 ms each fact's bar: Guard::need)
+            if (gone > rt_pin::Guard::kWindowNs) std::snprintf(bar, sizeof bar, " (over 250 ms: each %.1f ms)", g.need(gone) / 1e6);
             if (since > kLongNs && h.long_n < kLongLines)   // (said once the guard's affinity call, if any, is made: below)
                 std::snprintf(long_line, sizeof long_line, "vk: RX_VK_RT_HOME: a present %.1f ms after the one before (%u of %u): in "
                      "the window of %.1f ms it ran %.1f ms, waited for jobs %.1f ms (woke %.1f ms late in them) and for recording slots "
-                     "%.1f ms (%.1f ms in all); lost %.1f ms, its core taken by others %.1f ms at least: %s", since / 1e6, ++h.long_n,
+                     "%.1f ms (%.1f ms in all); lost %.1f ms, its core taken by others %.1f ms at least%s: %s", since / 1e6, ++h.long_n,
                      kLongLines, gone / 1e6, cpu / 1e6, (fps_rt_waited(fps_stats::kRtIdle) - h.wi0) / 1e6, woke / 1e6,
                      (fps_rt_waited(fps_stats::kRtGpu) - h.wg0) / 1e6, (fps_rt_waited() - h.w0) / 1e6, lost / 1e6, others / 1e6,
-                     act == rt_pin::Guard::Act::Widen ? "held" : gone > rt_pin::Guard::kWindowNs ? "not judged (over 250 ms)"
-                     : lost < g.held_ns ? "not lost" : others < g.held_ns ? "blocked, not held" : "no hold");
+                     bar,
+                     act == rt_pin::Guard::Act::Widen ? "held" : lost < g.need(gone) ? "not lost"
+                     : others < g.need(gone) ? "blocked, not held" : "no hold");
         } else
             g.account(now);
         rt_home_keep(h, now, c, idle, tsc);
@@ -7894,11 +7905,12 @@ void rt_home_frame() {
     if (long_line[0]) logf("%s%s", long_line, act == rt_pin::Guard::Act::Widen ? ", free to move" : "");
     if (++h.presents % 600 == 0) {
         logf("vk: RX_VK_RT_HOME (600 presents): home %.1f s, wide %.1f s, holds %llu; the most lost in a window %.1f ms (its "
-             "core taken by others %.1f ms), %llu windows lost %d ms with a processor of its core not taken (blocked, not held), "
-             "the longest wake from a job wait %.2f ms; in all home %.1f s, wide %.1f s, %llu holds", (g.home_ns - h.home_log) / 1e9,
-             (g.wide_ns - h.wide_log) / 1e9, (unsigned long long)(g.holds - h.holds_log), g.top_lost / 1e6, g.top_others / 1e6,
-             (unsigned long long)g.blocked, (int)(g.held_ns / 1000000), rt_woke_max / 1e6, g.home_ns / 1e9, g.wide_ns / 1e9,
-             (unsigned long long)g.holds);
+             "core taken by others %.1f ms; windows of 250 ms or less), %llu windows lost %d ms (over 250 ms, and half the window) "
+             "with a processor of its core not taken (blocked, not held), "
+             "the longest wake from a job wait %.2f ms; in all home %.1f s, wide %.1f s, %llu holds (%llu in windows over 250 ms)",
+             (g.home_ns - h.home_log) / 1e9, (g.wide_ns - h.wide_log) / 1e9, (unsigned long long)(g.holds - h.holds_log),
+             g.top_lost / 1e6, g.top_others / 1e6, (unsigned long long)g.blocked, (int)(g.held_ns / 1000000), rt_woke_max / 1e6,
+             g.home_ns / 1e9, g.wide_ns / 1e9, (unsigned long long)g.holds, (unsigned long long)g.long_holds);
         h.home_log = g.home_ns, h.wide_log = g.wide_ns, h.holds_log = g.holds;
         rt_woke_max = 0, h.long_n = 0;
         g.clear_top();

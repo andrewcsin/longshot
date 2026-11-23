@@ -13,8 +13,9 @@ callbacks, the player features, the game's settings, mods and the whole mod API.
 - `game/game.h`: what the game gives the host and the renderer (start-up, frame and input hooks, the control bridge's
   game commands, the sites' slots, the menu rows, the post-process passes).
 
-Until the `game/` boundary pull request lands, `game_host.h` does not exist yet. The crate `host-sys` stands in for it:
-a hand-written mirror of what the header will hold, so every host call already goes through one place.
+Both headers are #2411's (`game-boundary`). The crate `host-sys` binds `host/game_host.h` and the host headers it
+re-exports, under their real names, so every host call goes through one place; what the Rust needs that the header
+lacked was added to `game_host.h` with its C in the host, one small commit each.
 
 ## Core and system mods
 
@@ -380,50 +381,46 @@ Ported, not fixed here: #2272's self-review fixes, which #2286's head has in C, 
 The C is replaced, not kept beside the Rust. "Ported from untested C" in a commit means its C (Phase 5 of the mod API:
 audio and audio groups, saved flags, pause-menu slots, behaviour-tree calls) never ran in the game.
 
-### The game's features (as of #2286's head, `0fc27a42`, which has #2272's final version)
+### The game's features (as #2411, `game-boundary` at `f79e6c57`, moved them)
 
-| C | Rust |
+#2411 moved the game's C out of `host/` into `game/`, behind `game/game.h` and `host/game_host.h`, and gave the host's
+hooks generic names (`hos_oot_state` is `game_state`). The Rust exports those names where it takes a function over.
+
+| C (#2411's path) | Rust |
 |---|---|
-| `host/game/game.c`, `game.h` | `oot::call` (`game_call` through `host-sys`) |
-| `host/game/flags.c`, `flags.h`, `flag_set.c` | `oot::flags` |
-| `host/game/phases.c`, `phases.h` | `game_sites::phase` |
-| `host/game/sites.c`, `sites.h`, `sites_forms.h`, `modsites.c/h` | `game-sites` (`sites.def` stays the list, at `game/sites.def`) |
-| `host/game/{actors,attach,camera,items,locations,pad,pause,player,queries,rays,rewards,rules,skips,songs,spawn,state,texts,watch}.c` | `oot::{actors,attach,camera,items,locations,pad,pause,player,queries,rays,rewards,rules,skips,songs,spawn,state,texts,watch}` |
-| `host/oot_sites.c` | each callback beside its feature; the registrations in `oot::engine` |
-| `host/oot_heap_retry.c` | `oot::fixes::heap_retry` (core) |
-| `host/oot_barrier.c/h` | `oot::fixes::barrier` (core) |
-| `host/oot_high_fps.c/h` | `oot::fixes::high_fps` (core) |
-| `host/oot_damaged_files.c` | `oot::fixes::damaged_files` (core) |
-| `host/oot_tex_compact.c/h` | `oot::fixes::tex_compact` (core) |
-| `host/oot_ocb_hold.c/h` | `oot::fixes::ocb_hold` (core; its switch is a setting) |
-| `host/oot_state_tap.c` | `oot::state_tap` (core) |
-| `host/oot_teleport_check.h`, the teleports, map lock, destinations and pouch counts of `hos_main.c` | `oot::travel`, `oot::player` |
-| `host/oot_menu.c` | `oot::menus` (the menus' mouse; core) |
-| `host/oot_wide_sites.c`, `hos_wide_ui.c`, `hos_wide_size.h`, `hos_main.c`'s picture at the start | `mods/widescreen`; the host's entries in `longshot-game::sysmods` (`hos_wide_ui_tick`, `hos_gameplay_hud_toggle`, `hos_gameplay_hud_screen`, `game_wide_picture`) |
-| `host/oot_text_step.c`, `oot_text_size.c` | `mods/text` |
-| `host/oot_fov.c` | `mods/fov` |
-| `host/oot_damage.c` | `mods/damage` |
-| `host/oot_sprint.c`, the walk rows, `nn_hid.c`'s Walk key (`walk_held`, `walk_percent`, `move_keys_stick`) | `mods/sprint-walk`; the host's entries in `longshot-game::sysmods` (`hos_sprint_input`, `game_walk_read`, `game_walk_stick`) |
-| `host/oot_autoload.c` | `mods/skip-title` |
-| `host/cheats.c`, the cheat rows | `mods/cheats` |
-| `host/oot_heart_containers.c/h` | `mods/heart-containers` |
-| `host/oot_shadow.c`, `oot_shadow_fit.c` | `mods/shadows` |
-| `host/oot_voice.c` | `mods/voice-language` |
-| `host/oot_area_names.c/h` | `mods/area-names` |
-| `host/discord_activity.c/h`, `discord_rpc.c` | the `discord` script system mod (`game/mods/discord`), which already did this over `longshot/ipc` |
-| `host/texts.c` | `content::texts` (the console's wording made the PC's) |
-| `host/game_layout.c/h` | `longshot-game::layout` |
-| `host/hos_tracy_game.c` | not at `6d92e2f6`; its zones go through `host-sys::trace` when it lands |
-| the game parts of `hos_main.c` (the travel bridge: `hos_oot_destination`, `_teleport_ask`, `_teleport_result`, `_teleport_cancel`, `_age_ask`, `_state`, `_current_map`, `_stats`, `_player_seen_ns`, `_player_seen`, `_loading`, `_flight_shortcut_ready`, `hos_oot_live_action`), `oot_state_tap.c`'s bridge (`hos_oot_sample_ask`, `_sample_cancel`, `_sample`, `_watch`, `_poll`) | `longshot-game::control` (`game.h`'s names, #2411's: `game_destination`, `game_teleport_ask`, `_result`, `_cancel`, `game_age_ask`, `game_state`, `game_current_map`, `game_sample_ask`, `_cancel`, `game_sample`, `game_watch`, `game_poll`) over `oot::{travel,bridge,session,debug}`; `_stats`, `_player_seen*` and `_loading` had only C callers that went (the Discord status, Skip title), `_flight_shortcut_ready` is `game_flight_shortcut_ready` (`longshot-game::input`), `hos_oot_live_action` is `game_live_action` (`longshot-game::cheats`) |
-| the game parts of `nn_hid.c` (`!cheat`), `nn_vi.c` (`realtime_step`'s game part, `hos_camera_scale`), `input_movie.c` (the header's age, the recorded options) | `longshot-game::cheats` (`game_live_action`, taken at the acquire phase), `longshot-game::input` (`game_presented`, `game_camera_scale`, `game_movie_age`, `game_movie_setting`) |
-| `host/oot_damaged_files.c`'s `hos_stand_in_damaged` | `longshot-game::romfs` (same name) over `oot::fixes::damaged_files` |
-| #2411's `game/mods.c` RomFS part (`hos_mods_romfs`, `hos_mods_file`, `hos_mods_dir_extras`) | `longshot-game::romfs` (the same names) over `content::layers` |
-| #2411's `game/cheats.c` Mods tab part (`hos_cheat_info`, `hos_cheat_set`) | `longshot-game::cheats` (the same names) over `mods/cheats`' list |
-| #2411's `game/oot_tools.c` performance summary (`hos_perf_info`, `hos_perf_tracking`) | `longshot-game::perf` (the same names) over `oot::travel` |
-| the game's start in `hos_main.c` (`hos_mods_init`'s mod runtime) and the mods' frame phases (`loader.c` `on_frame`/`on_update`, `native.c`, `mods.c`'s `menu_phase`) | `longshot-game::runtime` (`game_init`, one acquire step at order 50: the loader's frame, the workers, `Services::frame`, the control jobs) |
-| `longshot_options.ini`'s lines not the renderer's (`vk_menu.cpp`'s `others`) | `longshot-game::options` (`game_options_load`, `_key`, `_value`, `_has`) |
-| the Mods tab's settings rows (`hos_mod_setting*`) for the game's own settings | `longshot-game::menu` (`game_setting_*` over `api::settings::MenuHandle`) |
-| `gpu/vk/menu/{sprint,walk,widescreen,gameplay,language,discord}.cpp`, the cheat and debug rows of `debug_tools.cpp`, `camera.cpp`'s game rows | each system mod's settings; laid out by `mods/game-settings` |
+| `host/game_call.c`, `game_call.h` (the host's: they stay) | `guest::call`, `oot::call`, through `host-sys` |
+| `game/flags.c`, `flags.h` | `oot::flags` |
+| `game/phases.c`, `phases.h` | `game_sites::phase` |
+| `game/sites.c`, `sites.h`, `sites.def` (`game/sites/` the tables) | `game-sites` (`sites.def` stays the list) |
+| the mod API's `host/game/{actors,attach,camera,items,locations,pad,pause,player,queries,rays,rewards,rules,skips,songs,spawn,state,texts,watch}.c` (never in #2411: Phase 5's tip) | `oot::{actors,attach,camera,items,locations,pad,pause,player,queries,rays,rewards,rules,skips,songs,spawn,state,texts,watch}` |
+| `game/oot_sites.c` | each callback beside its feature; the registrations in `oot::engine` |
+| `game/oot_heap_retry.c` | `oot::fixes::heap_retry` (core) |
+| `game/oot_barrier.c/h` | `oot::fixes::barrier` (core) |
+| `game/oot_high_fps.c/h` | `oot::fixes::high_fps` (core) |
+| `game/oot_damaged_files.c` | `oot::fixes::damaged_files` (core), exported as `hos_stand_in_damaged` |
+| `game/oot_tex_compact.c/h` | `oot::fixes::tex_compact` (core) |
+| `game/oot_ocb_hold.c/h` | `oot::fixes::ocb_hold` (core; its switch is a setting) |
+| `game/oot_state_tap.c` | `oot::state_tap` (core), exported as `game_sample_*`, `game_watch`, `game_poll` |
+| `game/oot_tools.c` (hos_main.c's game half: the Debug tab's tools, the bridge's game commands, the opening's skip, the save trace, Link's pose), `game/oot_teleport_check.h`, `game/oot_cheat_items.h` | `oot::{travel,session,debug,player}`, `longshot-game::{control,input,cheats}`, `mods/cheats` |
+| `game/oot_menu.c` | `oot::menus` (the menus' mouse; core) |
+| `game/oot_wide_sites.c`, `game/hos_wide_ui.c` (`host/hos_wide_size.h` stays the host's) | `mods/widescreen` |
+| `game/oot_text_step.c`, `oot_text_size.c` | `mods/text` |
+| #2411's `oot::fov` (`game/crates/oot/src/fov.rs`, which replaced `oot_fov.c`) | `mods/fov` over `oot::sysmods::fov`; `hos_oot_fov` kept for the C site until `game-sites` takes the sites over |
+| `game/oot_damage.c` | `mods/damage` |
+| `game/oot_sprint.c`, the walk rows | `mods/sprint-walk` |
+| `game/oot_autoload.c` | `mods/skip-title` |
+| `game/cheats.c`, the cheat rows | `mods/cheats` (its list through `hos_cheat_info`/`hos_cheat_set`'s successors) |
+| `game/oot_heart_containers.c/h` | `mods/heart-containers` |
+| `game/oot_shadow.c`, `oot_shadow_fit.c` | `mods/shadows` |
+| `game/oot_voice.c` | `mods/voice-language` |
+| `game/oot_area_names.c/h` | `mods/area-names` |
+| `game/discord_activity.c/h`, `discord_rpc.c` | the `discord` script system mod (`game/mods/discord`), which already did this over `longshot/ipc` |
+| `game/texts.c` | `content::texts` (the console's wording made the PC's) |
+| `game/game_layout.c/h` | `longshot-game::layout` |
+| `game/mods.c`, `mods_list.c/h` | `api::loader`, `longshot-game::romfs` (`hos_mods_romfs`, `hos_mods_file`, `hos_mods_dir_extras`) |
+| `game/menu/rows.c` (the game's static rows) | each system mod's settings through `MenuHandle`, laid out by `mods/game-settings` |
+| the game parts of `host/nn_hid.c`, `nn_vi.c`, `control.c`, `input_movie.c` | `longshot-game::{input,runtime,control}` through `game.h` |
+| `gpu/vk/menu/{sprint,walk,widescreen,discord}.cpp`, the cheat and debug rows of `debug_tools.cpp`, `camera.cpp`'s game rows | each system mod's settings; laid out by `mods/game-settings` |
 | `gpu/vk/menu/{crt,colour_vision}.cpp` | `mods/crt`, `mods/colour-vision` (settings and a post-process pass); the C++ passes stay |
 
 ### The mod API (Phase 5's tip, `2596a0e3`)

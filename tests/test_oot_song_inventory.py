@@ -145,7 +145,7 @@ def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--cxx", default="c++")
     args = parser.parse_args()
-    source = (ROOT / "host/hos_main.c").read_text(encoding="utf-8")
+    source = (ROOT / "game/oot_tools.c").read_text(encoding="utf-8")
     helpers = [function(source, "static uint32_t oot_song_flag(")]
     helpers += [function(source, signature) for signature in (
         "static const char *oot_gamedata_queue_bool(Ctx *c, uint32_t hash, int value) {",

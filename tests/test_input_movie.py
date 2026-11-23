@@ -576,7 +576,7 @@ def check(ok, message):
 
 def wiring():
     hid = (ROOT / "host" / "nn_hid.c").read_text(encoding="utf-8")
-    main_c = (ROOT / "host" / "hos_main.c").read_text(encoding="utf-8")
+    tools_c = (ROOT / "game" / "oot_tools.c").read_text(encoding="utf-8")
     mouse = (ROOT / "host" / "mouse_native.c").read_text(encoding="utf-8")
     menu = (ROOT / "game" / "oot_menu.c").read_text(encoding="utf-8")
     table = (ROOT / "gpu" / "vk" / "switches.def").read_text(encoding="utf-8")
@@ -640,12 +640,12 @@ def wiring():
     check("hos_input_movie_menu(1, screen, button, NULL);" in block(menu, "static int set_focus(Ctx *c, uint64_t screen, uint64_t button) {") and
           "hos_input_movie_menu(2, screen, 0, key);" in block(menu, "static int set_item_key(Ctx *c, uint64_t screen, const char *key) {"),
           "the menu mouse's choices are not recorded")
-    lift = block(main_c, "void hos_oot_lift_player(Ctx *c, uint64_t actor) {")
+    lift = block(tools_c, "void hos_oot_lift_player(Ctx *c, uint64_t actor) {")
     check(0 <= lift.find("if (hos_input_movie_active()) {") < lift.find("recomp_load32(c, actor + 0x31c"),
           "Link's position is read for a recording with none")
     check("if (hos_input_movie_link(pos, to) && !oot_put_link(c, components, to))" in lift and
-          "game_call_more(c, 0x806d2530ULL, arg, 2, (const uint64_t[]){controller, arg}, NULL, &lr);" in block(main_c, "static int oot_put_link(") and
-          "a64_lookup" not in block(main_c, "static int oot_put_link("),
+          "game_call_more(c, 0x806d2530ULL, arg, 2, (const uint64_t[]){controller, arg}, NULL, &lr);" in block(tools_c, "static int oot_put_link(") and
+          "a64_lookup" not in block(tools_c, "static int oot_put_link("),
           "HOS_INPUT_SNAP does not put Link back through his controller")
     took, call, gave = (lift.find("TryAcquireSRWLockExclusive(&cheats_lock)"), lift.find("hos_input_movie_link(pos, to)"),
                         lift.rfind("ReleaseSRWLockExclusive(&cheats_lock)"))
@@ -659,7 +659,7 @@ def wiring():
         check("SW(%s," % name in table, "no switch row for " + name)
     # (the Debug tools: the action the game takes goes through the recording before it is taken, and is recorded after; a
     # bridge's teleport a playback does not take is answered)
-    cheats = block(main_c, "static void oot_update_player_cheats(Ctx *c, uint64_t actor, uint64_t components) {")
+    cheats = block(tools_c, "static void oot_update_player_cheats(Ctx *c, uint64_t actor, uint64_t components) {")
     take, ask = cheats.find("action = hos_input_movie_action(live, &dropped);"), cheats.find("oot_bridge_teleport_take(&bridge_ticket)")
     acted, taken = cheats.find("oot_teleport(c, actor, (unsigned)(action - OOT_TELEPORT_ACTION))"), cheats.find("hos_input_movie_action_taken(taken);")
     check(0 <= ask < take < acted < taken, "the Debug tools' action does not go through the recording before it is taken, or "

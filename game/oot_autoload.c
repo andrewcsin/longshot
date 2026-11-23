@@ -18,7 +18,7 @@
      game/oot_sites.c) tell its screen as it begins. On those three screens alone A is pressed, 300 ms after the wait
      begins (its screen's opening), again every 600 ms for the first 4 and every 2 s after, until the next wait begins; a
      wait on any other screen gets nothing, and a screen waiting a 4th time (a press that leads back) ends the presses.
-     Once the check has had its A and a load begins after it (Sequence_IsLoadingBanc, host/hos_main.c hos_oot_loading:
+     Once the check has had its A and a load begins after it (Sequence_IsLoadingBanc, game/oot_tools.c hos_oot_loading:
      seen down since the press, then up once the A is released), no more: the press was taken, and more would land on
      the load and the spawn. A flag already up at the press tells nothing of it (it can be: kokiri-start's run), so the
      presses go on. The game still chooses: the press is the
@@ -50,7 +50,7 @@ extern void hos_log(const char *fmt, ...);
 extern int64_t hos_now_ns(void);   /* (host/hos_main.c) */
 extern int rx_option(int id, int otherwise);   /* (host/rx_backend.c) */
 extern int hos_oot_player_seen(void);   /* (host/hos_main.c) */
-extern int hos_oot_loading(void);       /* (host/hos_main.c: the game is loading a map) */
+extern int hos_oot_loading(void);       /* (game/oot_tools.c: the game is loading a map) */
 extern void hos_hid_tap(const char *presses);   /* (host/nn_hid.c) */
 extern int hos_oot_button_wait_sites(void);   /* (game/oot_sites.c: this build has menu.buttonWait's two sites) */
 extern volatile int64_t hos_present_count;   /* (host/display.c: the game's presents, the log's frame) */

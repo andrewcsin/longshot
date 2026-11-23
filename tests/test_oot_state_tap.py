@@ -543,12 +543,13 @@ def block(text, head):
 
 def wiring(root, tap, mutation):
     main_c = (root / "host" / "hos_main.c").read_text(encoding="utf-8")
+    tools_c = (root / "game" / "oot_tools.c").read_text(encoding="utf-8")
     sites = (root / "game" / "oot_sites.c").read_text(encoding="utf-8")
     table = (root / "game" / "sites" / "sites.toml").read_text(encoding="utf-8")   # (the sites' definitions)
     control = (root / "host" / "control.c").read_text(encoding="utf-8")
     docs = (root / "docs" / "dev" / "developing.md").read_text(encoding="utf-8")
     protocol = (root / "docs" / "dev" / "reference" / "control-bridge.md").read_text(encoding="utf-8")
-    lift = block(main_c, "void hos_oot_lift_player(Ctx *c, uint64_t actor) {")
+    lift = block(tools_c, "void hos_oot_lift_player(Ctx *c, uint64_t actor) {")
     if mutation == "hook":
         lift = lift.replace("hos_oot_state_tap(actor);", "")
     took, call, gave = (lift.find("TryAcquireSRWLockExclusive(&cheats_lock)"), lift.find("hos_oot_state_tap(actor);"),
@@ -567,14 +568,15 @@ def wiring(root, tap, mutation):
     defs = dict(re.findall(r"#define (STATE_\w+) (0x[0-9a-fA-F]+)", tap))
     flags_h = (root / "game" / "flags.h").read_text(encoding="utf-8")
     check(re.search(r"#define GAME_FLAGS_SLOT 0x84c9e180ULL\b", flags_h) is not None, "GameDataMgr's slot is not the flags service's")
-    check("0x84c9e180" not in tap and "0x84c9e180" not in main_c, "a copy of GameDataMgr's slot outside game/")
-    check(re.search(r"#define OOT_EVENTMGR_SLOT %sULL\b" % defs["STATE_EVENTMGR_SLOT"], main_c) is not None,
-          "EventMgr's slot differs from hos_main.c's")
-    check("recomp_load64(c, %sULL)" % defs["STATE_CAMERAS_SLOT"] in block(main_c, "static uint64_t oot_gameplay_view("),
+    check("0x84c9e180" not in tap and "0x84c9e180" not in main_c and "0x84c9e180" not in tools_c,
+          "a copy of GameDataMgr's slot outside game/flags.h")
+    check(re.search(r"#define OOT_EVENTMGR_SLOT %sULL\b" % defs["STATE_EVENTMGR_SLOT"], tools_c) is not None,
+          "EventMgr's slot differs from game/oot_tools.c's")
+    check("recomp_load64(c, %sULL)" % defs["STATE_CAMERAS_SLOT"] in block(tools_c, "static uint64_t oot_gameplay_view("),
           "the camera manager's slot differs from oot_gameplay_view's")
-    check("recomp_load64(c, view) != %sULL" % defs["STATE_VIEW_VTABLE"] in main_c,
+    check("recomp_load64(c, view) != %sULL" % defs["STATE_VIEW_VTABLE"] in tools_c,
           "the view's vtable differs from hos_oot_free_view's")
-    check(int(defs["STATE_LINK_POS"], 16) == 796 and "actor + 796" in main_c, "Link's position differs from the mark's")
+    check(int(defs["STATE_LINK_POS"], 16) == 796 and "actor + 796" in tools_c, "Link's position differs from the mark's")
     named = {"STATE_MAP": "Sequence_CurrentBanc", "STATE_LOADING": "Sequence_IsLoadingBanc", "STATE_CHILD": "Sequence_IsChildhood",
              "STATE_ROT": "Player_Rot_For_Map", "STATE_LIFE": "PlayerStatus.Life", "STATE_MAX_LIFE": "PlayerStatus.MaxLife",
              "STATE_RUPEES": "PlayerStatus.CurrentRupee"}
@@ -582,7 +584,7 @@ def wiring(root, tap, mutation):
         value = int(defs[macro], 16)
         check(value == murmur(name), "%s is not the hash of %s" % (macro, name))
         if name.startswith("Sequence_"):
-            check("0x%08xu" % value in main_c, "hos_main.c has another hash for " + name)
+            check("0x%08xu" % value in tools_c, "game/oot_tools.c has another hash for " + name)
 
 
 CORE_FIELDS = ("t", "frame", "map", "pos", "facing", "camera", "event", "loading", "age", "life", "max_life",

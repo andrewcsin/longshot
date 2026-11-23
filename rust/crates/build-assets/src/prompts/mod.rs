@@ -6,14 +6,16 @@
 //!
 //! - `External.bfotf`: one font with every face's icons ([`glyphs`]);
 //! - `<face>/hint.bin`: the ocarina hint's spacing for the face's icons ([`hint`]);
-//! - `Common.bntx`, `<face>/textures.bin`: the game's texture archive unpacked, and the blocks to write over it for
-//!   each Switch button on each pad input ([`textures`]);
-//! - `Common.blarc`, `ring.bin`: the game's layout archive unpacked, and where the Talk ring puts each button
-//!   ([`ring`]).
+//! - `<face>/textures.bin`: the blocks to write over the game's texture archive for each Switch button on each pad
+//!   input ([`textures`]), and `Common.bntx.base`: the game's bytes under them ([`base`]; the host reads the archive
+//!   itself from the romfs);
+//! - `ring.bin`: where the Talk ring puts each button ([`layout`]), and `Common.blarc.base`: the layouts' bytes under
+//!   it and the hints'.
 //!
 //! A `.bfotf` is an OpenType font behind an 8-byte header and XORed by little-endian words: the header is the magic
 //! `0x18029a7f` and the font's size (big-endian), each XORed with the same key as the font.
 
+pub mod base;
 pub mod faces;
 pub mod glyphs;
 pub mod guides;
@@ -74,7 +76,7 @@ pub fn wrap(key: u32, otf: &[u8]) -> Vec<u8> {
 /// The recipes' versions: raised when the same inputs would make another output ([`crate::cache`]).
 const FONT_RECIPE: &str = "prompts font 1";
 const TEXTURES_RECIPE: &str = "prompts textures 1";
-const LAYOUT_RECIPE: &str = "prompts layouts 1";
+const LAYOUT_RECIPE: &str = "prompts layouts 2";
 
 /// Where the prompts' own inputs are (the repository's, not the game's).
 #[derive(Clone, Debug)]
@@ -223,7 +225,10 @@ pub fn make(
     romfs_key(&mut lay_key, layout::LAYOUTS)?;
     let mut hint_key = lay_key.clone();
     hint_key.text("font", &font_key.hex());
-    let blarc_path = out.join("Common.blarc");
+    let blarc_path = out.join("Common.blarc.base");
+    // (an earlier layout's copies of the game's files: the host reads them from the romfs now)
+    fsx::remove_file(&out.join("Common.blarc"))?;
+    fsx::remove_file(&out.join("Common.bntx"))?;
     let ring_path = out.join("ring.bin");
     let hint_paths: Vec<PathBuf> = names.iter().map(|f| out.join(f).join("hint.bin")).collect();
     if !(fresh("prompts.layouts", &hint_key, &mut done)) {
@@ -233,8 +238,16 @@ pub fn make(
         let ring = layout::ring_entries(&blarc);
         let mut outputs = Vec::new();
         if ring.is_some() || hint.is_some() {
-            fsx::write_atomic(&blarc_path, &blarc)?;
+            // (the game's bytes under the ring's runs and the hint's panes, and the first 32 the host finds it by)
+            let mut ranges = vec![(0, 32)];
+            for e in ring.iter().flatten() {
+                ranges.extend(e.runs.iter().map(|(o, d)| (*o, d.len())));
+            }
+            ranges.extend(hint.iter().flatten().map(|(at, _, _)| (*at, 4)));
+            fsx::write_atomic(&blarc_path, &base::base(&blarc, &ranges, &[]))?;
             outputs.push(blarc_path.clone());
+        } else {
+            fsx::remove_file(&blarc_path)?;
         }
         match &ring {
             Some(r) => {
@@ -266,20 +279,10 @@ pub fn make(
     if !o.textures {
         return Ok(done);
     }
-    // (the textures: the archive unpacked, then each face's blocks, each kept by its own inputs)
+    // (the textures: each face's blocks, each kept by its own inputs; then what the host keeps of the game's file)
     let mut bntx_key = Key::new();
     bntx_key.text("recipe", TEXTURES_RECIPE);
     romfs_key(&mut bntx_key, textures::TEXTURES)?;
-    let bntx_path = out.join("Common.bntx");
-    let mut bntx_bytes: Option<Vec<u8>> = None;
-    if !fresh("prompts.bntx", &bntx_key, &mut done) {
-        cache.forget("prompts.bntx")?;
-        let b = dicts()?.read(romfs, textures::TEXTURES)?;
-        fsx::write_atomic(&bntx_path, &b)?;
-        cache.record("prompts.bntx", &bntx_key, std::slice::from_ref(&bntx_path))?;
-        done.made.push("prompts.bntx".into());
-        bntx_bytes = Some(b);
-    }
     // (the keyboard's: the Switch's textures, host/prompts.c)
     let drawn: Vec<&str> = names.iter().copied().filter(|f| *f != "keyboard").collect();
     let mut todo = Vec::new();
@@ -297,42 +300,63 @@ pub fn make(
             todo.push((face, key, stamp));
         }
     }
-    if todo.is_empty() {
-        return Ok(done);
-    }
-    let bntx = match bntx_bytes {
-        Some(b) => b,
-        None => std::fs::read(&bntx_path).at(&bntx_path)?,
-    };
-    let textures: HashMap<String, Texture> = texture::bntx_textures(&bntx)?.into_iter().collect();
-    let next = AtomicUsize::new(0);
-    let results: Vec<Mutex<Option<Result<()>>>> = todo.iter().map(|_| Mutex::new(None)).collect();
-    std::thread::scope(|s| {
-        for _ in 0..o.jobs.clamp(1, todo.len()) {
-            s.spawn(|| {
-                loop {
-                    let i = next.fetch_add(1, Ordering::SeqCst);
-                    let Some((face, _, _)) = todo.get(i) else { break };
-                    let r = face_file(
-                        face,
-                        &bntx,
-                        &textures,
-                        &game_font.1,
-                        &kenney,
-                        sources,
-                        out,
-                        o.dump.as_deref(),
-                        report,
-                    );
-                    *results[i].lock().unwrap_or_else(|p| p.into_inner()) = Some(r);
-                }
-            });
+    let mut bntx: Option<Vec<u8>> = None;
+    if !todo.is_empty() {
+        let b = dicts()?.read(romfs, textures::TEXTURES)?;
+        let textures: HashMap<String, Texture> = texture::bntx_textures(&b)?.into_iter().collect();
+        let next = AtomicUsize::new(0);
+        let results: Vec<Mutex<Option<Result<()>>>> = todo.iter().map(|_| Mutex::new(None)).collect();
+        std::thread::scope(|s| {
+            for _ in 0..o.jobs.clamp(1, todo.len()) {
+                s.spawn(|| {
+                    loop {
+                        let i = next.fetch_add(1, Ordering::SeqCst);
+                        let Some((face, _, _)) = todo.get(i) else { break };
+                        let r = face_file(
+                            face,
+                            &b,
+                            &textures,
+                            &game_font.1,
+                            &kenney,
+                            sources,
+                            out,
+                            o.dump.as_deref(),
+                            report,
+                        );
+                        *results[i].lock().unwrap_or_else(|p| p.into_inner()) = Some(r);
+                    }
+                });
+            }
+        });
+        for ((face, key, stamp), r) in todo.iter().zip(results) {
+            r.into_inner().unwrap_or_else(|p| p.into_inner()).unwrap_or(Ok(()))?;
+            cache.record(stamp, key, &[out.join(face).join("textures.bin")])?;
+            done.made.push(stamp.clone());
         }
-    });
-    for ((face, key, stamp), r) in todo.iter().zip(results) {
-        r.into_inner().unwrap_or_else(|p| p.into_inner()).unwrap_or(Ok(()))?;
-        cache.record(stamp, key, &[out.join(face).join("textures.bin")])?;
-        done.made.push(stamp.clone());
+        bntx = Some(b);
+    }
+    // (the game's bytes under every face's runs: kept while the faces' textures and the game's file are the same)
+    let bins: Vec<PathBuf> = drawn.iter().map(|f| out.join(f).join("textures.bin")).collect();
+    let mut base_key = bntx_key.clone();
+    for p in &bins {
+        cache.key_maybe_file(&mut base_key, &p.to_string_lossy(), p)?;
+    }
+    let base_path = out.join("Common.bntx.base");
+    if !fresh("prompts.bntx", &base_key, &mut done) {
+        cache.forget("prompts.bntx")?;
+        let b = match bntx {
+            Some(b) => b,
+            None => dicts()?.read(romfs, textures::TEXTURES)?,
+        };
+        let mut ranges = Vec::new();
+        for p in &bins {
+            if let Ok(bin) = std::fs::read(p) {
+                ranges.extend(base::run_ranges(&bin));
+            }
+        }
+        fsx::write_atomic(&base_path, &base::textures_base(&b, &ranges))?;
+        cache.record("prompts.bntx", &base_key, std::slice::from_ref(&base_path))?;
+        done.made.push("prompts.bntx".into());
     }
     Ok(done)
 }

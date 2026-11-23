@@ -207,9 +207,16 @@ next build a first build. The game folder must not be inside the work folder, th
 
 ## The guest profile
 
-The lifter places and optimises the game's code by the guest profile, `assets/profiles/guest.profile` ([the
-builder](builder.md#the-guest-profile)). It replaces the hot list and the hot pieces' clang profile. It holds
-addresses, hashes and counts, nothing of the game's code, so it is committed.
+The lifter places and optimises the game's code by the guest profile, `assets/profiles/guest.profile.xz` ([the
+builder](builder.md#the-guest-profile); what it was recorded on: [assets/profiles](../../../assets/profiles/README.md)).
+It replaces the hot list and the hot pieces' clang profile. It holds addresses, hashes and counts, nothing of the
+game's code, so it is committed, xz-compressed (2.8 MB; 13.8 MB of text), and read as it is.
+
+Every build uses it: branch weights and entry counts in the IR; the functions that ran most in `lifted_hot_*` units at
+`-O2` (`RX_HOT_OPT`); the functions it saw never run in `lifted_cold_*` units at `-O0` (`RX_COLD_OPT`; `longshot-lift
+lift --cold-unit-cost 0` keeps them in the regular units). A function whose code changed since the recording (a game
+update, an ExeFS patch) takes none of its counts: it is built as without a profile. `--guest-profile <file>` builds
+with another profile, `--guest-profile generate` an instrumented game to record one.
 
 ### Record the guest profile
 
@@ -218,16 +225,17 @@ addresses, hashes and counts, nothing of the game's code, so it is committed.
    `<work>/gen/profile_map.txt` says what each counter counts).
 2. Play the scenes the profile should cover with that folder's game and `HOS_GUEST_PROFILE=<raw>` set: `host/guest_profile.c` writes the counts every 10 s and at exit. Create
    `<raw>.reset` to clear the counters (after the loading), `<raw>.dump` to write them now.
-3. Make the profile, adding to the committed one: `longshot-lift profile --map <work>/gen/profile_map.txt --raw <raw>
-   --into assets/profiles/guest.profile --out assets/profiles/guest.profile`. Several `--raw` files add up.
-4. Build again: the profile is in the lift's key, so the next build lifts and compiles the game with it.
+3. Make the profile, adding to the committed one (read compressed as it is), and compress it: `longshot-lift profile
+   --map <work>/gen/profile_map.txt --raw <raw> --into assets/profiles/guest.profile.xz --out guest.profile`, then
+   `xz -9e -c guest.profile > assets/profiles/guest.profile.xz`. Several `--raw` files add up. The counts of the
+   same code add up; a function whose code changed keeps the new runs' alone. Leaving `--into` out starts afresh.
+4. Build again: the profile is in the lift's key, so the next build lifts and compiles the game with it. Note what it
+   was recorded on in assets/profiles/README.md.
 
 A profile changes the game's code layout and levels: measure it like any perf change (the
 [measure skill](../../../.claude/skills/measure/SKILL.md)), on this PC and another GPU.
 
-`--guest-profile <file>` builds with a profile not committed yet, to measure it first. No guest profile is committed
-yet, so every function is built at the lifted units' level. These steps were run on the game for the six scenes of the
-old hot list (`dev.py ab`'s hyrule-field, hyrule-field-adult, market, kakariko, deku-tree, fire-temple).
+`--guest-profile <file>` builds with a profile not committed yet, to measure it first.
 
 ## Build times
 

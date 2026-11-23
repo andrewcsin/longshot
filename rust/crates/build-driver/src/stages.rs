@@ -222,7 +222,7 @@ pub trait Compile: Sync {
 }
 
 /// The guest profile the tree ships, if it does (assets/profiles/; addresses and counts, no game code).
-pub const GUEST_PROFILE: &str = "assets/profiles/guest.profile";
+pub const GUEST_PROFILE: &str = "assets/profiles/guest.profile.xz";
 
 /// What the lift does with the guest profile `g` asks for: the tree's (when it ships one) or a file's counts used (its
 /// hottest functions, 95 % of the counted runs and at most 4,000, in hot units), or counters written in.

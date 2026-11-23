@@ -16,6 +16,18 @@ import game_hero
 FFMPEG = game_hero.ffmpeg() or ""   # (empty here means every decode check below skips)
 
 
+def png_full(w, h, val=128):
+    """a whole flat PNG of w x h at one grey: brand() decodes it for real, unlike png() above
+    (whose IHDR is all the shape checks read)"""
+    import zlib
+    def chunk(tag, data):
+        c = struct.pack(">I", len(data)) + tag + data
+        return c + struct.pack(">I", zlib.crc32(tag + data) & 0xffffffff)
+    ihdr = struct.pack(">IIBBBBB", w, h, 8, 0, 0, 0, 0)
+    raw = zlib.compress(b"".join(b"\x00" + bytes([val]) * w for _ in range(h)), 6)
+    return b"\x89PNG\r\n\x1a\n" + chunk(b"IHDR", ihdr) + chunk(b"IDAT", raw) + chunk(b"IEND", b"")
+
+
 def png(w, h):
     """a minimal but real PNG of w x h: valid IHDR/IDAT/IEND, what hero_ok reads"""
     import zlib
@@ -116,7 +128,16 @@ class GuardChecks(unittest.TestCase):
 
 @unittest.skipUnless(FFMPEG, "needs ffmpeg on this PC")
 class DecodeChecks(unittest.TestCase):
-    """the real pipeline: a movie this ffmpeg decodes, out of a made-up romfs, to a whole hero"""
+    """the real pipeline: a movie this ffmpeg decodes, out of a made-up romfs, to a whole hero.
+    The hero lands with the mark on it, and the mark needs the same Pillow the game's icon step
+    needs (nx2/make_icon.py): a Python without it gets no hero by design, so these skip without
+    it and MarkChecks below says so out loud."""
+
+    @classmethod
+    def setUpClass(cls):
+        import importlib.util
+        if importlib.util.find_spec("PIL") is None:
+            raise unittest.SkipTest("the hero lands marked: no Pillow, no hero (see MarkChecks)")
 
     def setUp(self):
         self.dir = tempfile.TemporaryDirectory()
@@ -165,6 +186,67 @@ class DecodeChecks(unittest.TestCase):
         first = open(os.path.join(self.out, game_hero.HERO_FILE), "rb").read()
         self.assertTrue(game_hero.make(self.out, self.romfs, self.tid))
         self.assertEqual(open(os.path.join(self.out, game_hero.HERO_FILE), "rb").read(), first)
+
+
+
+PIL_OK = __import__("importlib.util", fromlist=["util"]).find_spec("PIL") is not None
+
+
+@unittest.skipUnless(PIL_OK, "the mark step is the icon step's Pillow: nx2/make_icon.py needs it too")
+class MarkChecks(unittest.TestCase):
+    """the mark over the still: it lands at the recipe's box, touches nothing else, and every
+    fault leaves no hero at all rather than a bare game frame on the tile"""
+
+    def setUp(self):
+        self.dir = tempfile.TemporaryDirectory()
+        self.part = os.path.join(self.dir.name, "part.png")
+        with open(self.part, "wb") as f:
+            f.write(png_full(1920, 620))
+
+    def tearDown(self):
+        self.dir.cleanup()
+
+    def test_the_mark_lands_at_its_box_and_nowhere_else(self):
+        self.assertTrue(game_hero.brand(self.part))
+        from PIL import Image
+        after = Image.open(self.part)
+        self.assertEqual(after.size, (game_hero.HERO_W, game_hero.HERO_H))
+        self.assertEqual(after.mode, "RGB", "a capsule is a flat picture: no alpha channel")
+        x, y, bw, bh = game_hero.draw_mark(Image.new("RGBA", (game_hero.HERO_W, game_hero.HERO_H)))
+        self.assertLessEqual(y + bh, game_hero.MARK_SAFE_BOTTOM,
+                             "the mark's foot stays inside the band Steam paints clean")
+        self.assertLessEqual(x + bw, game_hero.HERO_W // 2, "the mark stays in the hero's left half")
+        pixels = after.convert("RGB").load()
+        inside = sum(1 for j in range(y, y + bh, 7) for i in range(x, x + bw, 7)
+                     if pixels[i, j] != (128, 128, 128))
+        self.assertGreater(inside, 300, "the box really carries a mark")
+        outside = 0
+        for j in range(0, game_hero.HERO_H, 13):
+            for i in range(0, game_hero.HERO_W, 13):
+                if not (x - 4 <= i <= x + bw + 4 and y - 4 <= j <= y + bh + 4) \
+                        and pixels[i, j] != (128, 128, 128):
+                    outside += 1
+        self.assertEqual(outside, 0, "every still pixel away from the mark box is left as it was")
+
+    def test_wrong_shape_is_no_hero(self):
+        with open(self.part, "wb") as f:
+            f.write(png_full(1920, 1080))
+        self.assertFalse(game_hero.brand(self.part))
+
+    def test_missing_inputs_are_no_hero(self):
+        keep = (game_hero.GLYPH_PNG, game_hero.WORD_FONT)
+        try:
+            game_hero.GLYPH_PNG = os.path.join(self.dir.name, "no-such-glyph.png")
+            self.assertFalse(game_hero.brand(self.part))
+        finally:
+            game_hero.GLYPH_PNG, game_hero.WORD_FONT = keep
+
+    def test_a_marked_hero_survives_the_shape_check_both_ends_read(self):
+        self.assertTrue(game_hero.brand(self.part))
+        with open(self.part, "rb") as f:
+            self.assertTrue(game_hero.hero_ok(f.read()),
+                            "the launcher's header check (SteamShortcuts.GameHero) reads what we wrote")
+
 
 
 if __name__ == "__main__":

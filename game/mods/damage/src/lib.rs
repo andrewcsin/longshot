@@ -102,7 +102,7 @@ impl Mod for DamageMod {
         let tools: Option<Arc<Published<bool>>> = cx.settings().published_of(DEBUG_TOOLS_MOD, DEBUG_TOOLS).ok();
         let row = Arc::new(Gated { row, tools });
         let hit_row = Arc::clone(&row);
-        cx.api.site_handler(
+        let _on = cx.api.site_handler(
             LIFE_HIT,
             0,
             Arc::new(move |site: &mut game_sites::SiteCx<'_, '_>| {
@@ -112,7 +112,7 @@ impl Mod for DamageMod {
             }),
         )?;
         // (if this one fails, the journal still takes the first off at the stop)
-        cx.api.site_handler(
+        let _on = cx.api.site_handler(
             LIFE_WRITE,
             0,
             Arc::new(move |site: &mut game_sites::SiteCx<'_, '_>| {

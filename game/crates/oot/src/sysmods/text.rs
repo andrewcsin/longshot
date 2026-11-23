@@ -138,6 +138,18 @@ impl PaneSizes {
         Some(f.value(now, s))
     }
 
+    /// Every field still holding the value written last given the game's own value back (the mod stops: no pane
+    /// stays scaled until the game writes it again); nothing remembered after.
+    pub fn restore(&mut self) {
+        for f in &self.kept {
+            if f.addr != 0 && f.written != f.game && crate::mem::read::<u32>(f.addr, 0) == Some(f.written) {
+                // (a write the window refuses leaves the scaled value: the game's own next write replaces it)
+                let _ = crate::mem::write::<u32>(f.addr, 0, f.game);
+            }
+        }
+        *self = Self::new();
+    }
+
     /// Text size on a LetterAnimControl's pane (`hos_oot_text_pane`): its wrapper's two scale fields made the game's
     /// own value times `size`'s scale. Nothing for a pane not set up yet.
     pub fn scale_pane(&mut self, anim: u64, size: TextSize) {
@@ -217,6 +229,16 @@ mod tests {
         assert!((scale_x() - 0.75).abs() < 1e-6, "the game wrote its own again");
         p.scale_pane(ANIM, TextSize::Original);
         assert!((scale_x() - 0.6).abs() < 1e-6, "Original gives the game's back");
+    }
+
+    #[test]
+    fn restore_gives_the_games_values_back() {
+        setup();
+        let mut p = PaneSizes::new();
+        p.scale_pane(ANIM, TextSize::Large);
+        assert!((scale_x() - 1.0).abs() < 1e-6);
+        p.restore();
+        assert!((scale_x() - 0.8).abs() < 1e-6, "the game's own again");
     }
 
     #[test]

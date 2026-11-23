@@ -77,8 +77,14 @@ impl Mod for TextMod {
     fn start(&mut self, cx: &mut ModCx<'_>) -> Result<(), ModError> {
         let speed: Arc<Published<i64>> = cx.settings().published(settings::TEXT_SPEED)?;
         let size: Arc<Published<i64>> = cx.settings().published(settings::TEXT_SIZE)?;
-        let panes = Mutex::new(PaneSizes::new());
-        cx.api.site_handler(
+        let panes = Arc::new(Mutex::new(PaneSizes::new()));
+        // (recorded before the handler, so undone after it: the panes still scaled get the game's values back)
+        let kept = Arc::clone(&panes);
+        cx.journal().live(api::journal::Live {
+            what: "the text panes' sizes".into(),
+            undo: Box::new(move |_, _| kept.lock().unwrap_or_else(std::sync::PoisonError::into_inner).restore()),
+        });
+        let _on = cx.api.site_handler(
             LETTER_STEP,
             0,
             Arc::new(move |site: &mut game_sites::SiteCx<'_, '_>| {

@@ -8,6 +8,7 @@
 //! longshot-build index --game <file.nup> --out <folder>
 //! longshot-build lift --work <dir>
 //! longshot-build compile --work <dir> [--upscaler ..]
+//! longshot-build share <folder> [--out <dir>]                       (the pipeline list's zip for issue 14)
 //! ```
 //!
 //! With `--json`, versioned JSON Lines events on stdout (build-core's report); without it, text for a person. Exit
@@ -32,6 +33,7 @@ const USAGE: &str =
        longshot-build index --game <file.nup | dump folder> --out <folder> [--json]
        longshot-build lift --work <dir> [--root <tools>] [--store <dir>] [--jobs N] [--json]
        longshot-build compile --work <dir> [--root <tools>] [--store <dir>] [--jobs N] [--upscaler ..] [--json]
+       longshot-build share <folder> [--out <dir>] [--json]
        longshot-build --version";
 
 /// The command line, read.
@@ -80,7 +82,11 @@ fn parse(args: &[String]) -> std::result::Result<Args, Usage> {
             "--upscaler" => a.upscalers = Some(Upscaler::parse_list(&value()?).map_err(player)?),
             "--compile-shaders" => a.compile_shaders = Some(CompileShaders::parse(&value()?).map_err(player)?),
             "--no-prepare-shaders" => a.no_prepare = true,
-            other if !other.starts_with("--") && a.command == "update" && a.folder.is_none() => {
+            other
+                if !other.starts_with("--")
+                    && matches!(a.command.as_str(), "update" | "share")
+                    && a.folder.is_none() =>
+            {
                 a.folder = Some(other.into())
             }
             other => return Err(Usage(format!("unknown argument {other:?}"))),
@@ -90,7 +96,7 @@ fn parse(args: &[String]) -> std::result::Result<Args, Usage> {
         |what: &Option<PathBuf>, name: &str| what.is_none().then(|| Usage(format!("{} needs {name}", a.command)));
     let missing = match a.command.as_str() {
         "build" => need(&a.game, "--game").or_else(|| need(&a.out, "--out")),
-        "update" => need(&a.folder, "a game folder"),
+        "update" | "share" => need(&a.folder, "a game folder"),
         "check" => need(&a.game, "--game"),
         "image" => need(&a.game, "--game").or_else(|| need(&a.work, "--work")),
         "index" => need(&a.game, "--game").or_else(|| need(&a.out, "--out")),
@@ -233,6 +239,13 @@ fn run(a: &Args, r: &Reporter) -> Result<bool> {
             let p = dev_places(a)?;
             let b = build::compile_only(&p, a.upscalers.as_deref().unwrap_or_default(), &st, r)?;
             r.log(format!("compile: {} of {} units compiled now", b.compiled, b.units));
+        }
+        "share" => {
+            // (the zip a player attaches to the "Submit your pipelines" issue; its path, then the lines to paste)
+            let s = build_assets::share::make_zip(a.folder.as_deref().unwrap_or(Path::new(".")), a.out.as_deref())?;
+            r.log(format!("{}: {} pipelines", s.zip.display(), s.pipelines));
+            r.log(format!("Attach it to {} and paste:\n\n{}", build_assets::share::ISSUE_URL, s.template));
+            return Ok(true);
         }
         _ => unreachable!("parse() takes only these"),
     }

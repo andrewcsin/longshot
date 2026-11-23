@@ -39,6 +39,8 @@ version = "0.1.0"
 dependencies = [
  "ab_glyph_rasterizer",
  "build-core",
+ "crc32fast",
+ "flate2",
  "lzma-rs",
  "png",
  "ruzstd",
@@ -302,6 +304,7 @@ dependencies = [
 name = "longshot-build"
 version = "0.1.0"
 dependencies = [
+ "build-assets",
  "build-core",
  "build-driver",
  "serde_json",

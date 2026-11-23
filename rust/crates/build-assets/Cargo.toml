@@ -9,6 +9,8 @@ rust-version.workspace = true
 [dependencies]
 ab_glyph_rasterizer.workspace = true
 build-core.workspace = true
+crc32fast.workspace = true
+flate2.workspace = true
 lzma-rs.workspace = true
 png.workspace = true
 ruzstd.workspace = true

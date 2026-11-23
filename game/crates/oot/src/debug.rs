@@ -484,7 +484,7 @@ impl Tools {
             let desired = if host_sys::input::input_taken() || free_camera() {
                 [0.0; 3]
             } else {
-                steer(host_sys::input::flight_axes(), key_axis("Page Up", "Page Down"), camera_right())
+                steer(host_sys::input::flight_axes(), key_axis("PageUp", "PageDown"), camera_right())
             };
             step_flight(f, desired, dt);
         }
@@ -829,7 +829,7 @@ impl FreeCamera {
             let fast = host_sys::input::key_down("Ctrl").unwrap_or(false);
             let step = dt * if fast { 30.0 } else { 8.0 };
             let (right, forward) = (axis(0), axis(16));
-            let keys = key_axis("Page Up", "Page Down");
+            let keys = key_axis("PageUp", "PageDown");
             self.eye[1] += step * f64::from(if keys != 0 { keys } else { height });
             for i in 0..3 {
                 self.eye[i] += step * (right * axes[0][i] - forward * axes[2][i]);

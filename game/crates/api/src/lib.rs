@@ -10,6 +10,7 @@
 //! - [`loader`] and [`system`]: the mods found, listed, resolved, started and stopped; Longshot's system mods;
 //! - [`disk`]: the files, behind a trait (in memory for tests);
 //! - [`perms`] and [`claims`]: what the player granted each mod and the prompt that asks; what one mod may own;
+//! - [`storage`]: each mod's own data in three scopes, and the save's moments;
 //! - [`mods`]: the [`mods::Mod`] trait of native system mods;
 //! - [`script`]: the loader's view of the script engine.
 
@@ -27,6 +28,7 @@ pub mod perms;
 pub mod script;
 pub mod services;
 pub mod settings;
+pub mod storage;
 pub mod system;
 pub mod value;
 

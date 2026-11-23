@@ -1,6 +1,6 @@
 """Game-free: the System page's leader-line textures a face gives by hand (nx2/prompt_assets.py guide_layers_of and
 hand_layers). ControllerGuide_Pro_02 to 04 (ZR, the d-pad's frame and line, L and R) are the game's own, drawn for the Switch
-Pro Controller; a face whose picture differs gives them in nx2/prompt_faces/<face>/, lines only, so nothing of the game's is
+Pro Controller; a face whose picture differs gives them in assets/prompt_faces/<face>/, lines only, so nothing of the game's is
 in git. The build writes each over the game's whole: the game's labels' bars kept under the lines given, the game's own lines
 covered. Taking the hand-made images in place of the made ones afterwards (hand_layers) must leave those three as they are:
 put back raw, the bars of the labels on that texture were gone.
@@ -45,7 +45,7 @@ def main():
     for face in FACES:
         hand = {n: P.override(face, n + ".png") for n in names}
         check(all(hand[n] for n in names[2:]) and not any(hand[n] for n in P.GUIDES),
-              f"nx2/prompt_faces/{face}/ no longer gives 02 to 04 (and not 00 and 01) by hand: this checks those")
+              f"assets/prompt_faces/{face}/ no longer gives 02 to 04 (and not 00 and 01) by hand: this checks those")
         layers = P.hand_layers(face, P.guide_layers_of(b"", {n: n for n in names}, face))
         for n in names[2:]:
             mine = [layer for layer in layers if layer.texture == n]

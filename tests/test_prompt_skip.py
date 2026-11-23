@@ -414,7 +414,7 @@ class PromptSkipTests(unittest.TestCase):
                 self.assertEqual(self.calls, before + 1, str(path))
 
     def test_override_added_changed_and_removed(self):
-        path = self.here / "prompt_faces" / "xbox" / "Controller_Pro.png"
+        path = self.root / "assets" / "prompt_faces" / "xbox" / "Controller_Pro.png"
         self.build()
         for value in (b"first authored override", b"second authored override", None):
             before = self.calls

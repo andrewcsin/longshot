@@ -19,7 +19,8 @@
    - and what the game's Rust needs besides (game/crates/host-sys binds this header by its names): guest memory as
      ranges, words and marks (host/game_guest.c), the replace sites' callee, the thread's CPU time, the game's folders,
      switches, whole-file writes, the options file's write, keys (host/game_call.c, host/hos_thread.c, host/game_host.c).
-   The hook sites' flags and slots (game/sites.h) and the frame's phases (game/phases.h) are the game's own. */
+   The hook sites' flags and slots and the frame's phases (game/phases.h) are the game's own (game/crates/game-sites);
+   the replace sites' callee is the host's thread-local, which the lifted code writes (host/game_call.c). */
 #ifndef LONGSHOT_GAME_HOST_H
 #define LONGSHOT_GAME_HOST_H
 
@@ -142,8 +143,8 @@ void hos_free(void *p);   /* frees what the host allocated and handed the game (
    addresses, one each; both live for the whole run. The lift's table defines it for a build whose locations.toml names
    any; host/game_call.c's weak stand-in, for a build without that table, has none (NULL, *at NULL). */
 const char *const *hos_locations_resolved(const uint64_t **at);
-/* The calling thread's hos_site_callee (game/sites.h: what a replace site's hook stored before its callback), read and
-   set: a C thread-local the Rust cannot name. */
+/* The calling thread's hos_site_callee (host/game_call.c: what a replace site's hook stored before its callback), read
+   and set: a C thread-local the Rust cannot name. */
 uint64_t hos_site_callee_get(void);
 void hos_site_callee_set(uint64_t callee);
 /* (host/hos_thread.c) The calling thread's CPU time in ns (Windows: in the scheduler's ticks; the wall clock where the

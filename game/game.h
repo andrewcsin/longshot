@@ -167,8 +167,9 @@ float game_camera_scale(void);
 /* The host path of the top layer's copy of rel when a mod's layer has one: 1 (out filled), 0 the base's (the host's
    own index serves it). Any thread; never blocks on a rebuild */
 int game_romfs_resolve(const char *rel, char *out, size_t cap);
-/* A file the game opened since its map began loading (for the reload of the map after a mod's files changed) */
-void game_romfs_opened(const char *rel);
+/* Whether the game opened key (a RomFS path's key) since its map began loading: the reload of the map after a mod's
+   files changed. 1 or 0 */
+int game_romfs_opened(const char *key);
 
 /* ---- audio: the mods' own sounds mixed into the game's output (host/nn_audio.c) ---- */
 

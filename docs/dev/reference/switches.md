@@ -5,7 +5,7 @@ few `LONGSHOT_` names. Every one has a row in [`gpu/vk/switches.def`](../../../g
 does with it unset and what setting it does. That file is the full reference; this page explains how switches are read and
 lists the ones developers use.
 
-Build switches (read by `make_game.py` and `build.py`, not the game) are in [the build](build.md#build-switches). Profiling
+Build switches (read by `longshot-build`, not the game) are in [the build](build.md#build-switches). Profiling
 switches are in [profiling](profiling.md). When to add a switch and how to choose its default is in
 [standards](../standards.md#switches).
 
@@ -39,7 +39,7 @@ stands in for a menu row overrides it for that run only; the options file keeps 
 ### On and off
 
 An on/off switch is **off** when it is unset, empty, `0`, `false`, `off` or `no` (any case), and on for anything else
-(`env_on` in `gpu/vk/compat/longshot_env.h`; `kit.env_on` in Python). A switch that is on by default (`HOS_AUDIO=0`,
+(`env_on` in `gpu/vk/compat/longshot_env.h`; `build_compile::options::on` in the builder). A switch that is on by default (`HOS_AUDIO=0`,
 `HOS_VCORES=0`) is turned off by the same words (`env_on_or`). Some older `gpu/vk` switches are still read as numbers, where
 only `0` is off. A switch that takes a number or a list reads its value as its row says.
 
@@ -77,8 +77,8 @@ The rules (when, which default, when to remove) are in [standards](../standards.
 
 **Switches the shader translator reads** are part of the program cache's stamp (`translator_stamp` in
 `gpu/vk/vk_shader.cpp`; `tests/test_program_stamp_knobs.py`), so changing one translates every program again. The stamp
-also covers the translator's sources (`nx2/translator_files.py`: `gpu/vk/{eden,sirit,compat}/`, `vk_shader.cpp`,
-`vk_bank.cpp`, `vk_state.h`). A code change there makes every player translate every program at their next start, so code
+also covers the translator's sources (`rust/crates/build-compile/src/generated/shader_stamp.rs`:
+`gpu/vk/{eden,sirit,compat}/`, `vk_shader.cpp`, `vk_bank.cpp`, `vk_state.h`, C and C++ by their tokens). A code change there makes every player translate every program at their next start, so code
 the translator doesn't read belongs elsewhere.
 
 ## The options file
@@ -91,7 +91,7 @@ the translator doesn't read belongs elsewhere.
 3. else beside the game.
 
 The log's `options: the settings file is <path>` says which. Only `compile_shaders=`, the build's choice, stays in the game
-folder's own file, where `make_game.py` writes it.
+folder's own file, where `longshot-build --compile-shaders` writes it.
 
 `gpu/vk/vk_menu.cpp` (`save`) writes the whole file at every change:
 

@@ -31,9 +31,12 @@ use crate::value::Value;
 
 pub mod actors;
 pub mod camera;
+pub mod content;
 mod dev;
 mod features;
+pub mod files;
 pub mod game;
+pub mod gfx;
 pub mod hooks;
 pub mod host;
 pub mod input;
@@ -114,6 +117,9 @@ pub struct Services {
     memory: RefCell<memory::MemoryService>,
     hooks: RefCell<hooks::HooksService>,
     hosts: RefCell<host::Hosts>,
+    gfx: RefCell<gfx::GfxService>,
+    files: RefCell<files::FilesService>,
+    content: RefCell<content::ContentService>,
     disk: Arc<dyn Disk>,
 }
 
@@ -152,6 +158,9 @@ impl Services {
             memory: RefCell::default(),
             hooks: RefCell::default(),
             hosts: RefCell::default(),
+            gfx: RefCell::default(),
+            files: RefCell::default(),
+            content: RefCell::default(),
             disk: Arc::clone(&cfg.disk),
         }
     }

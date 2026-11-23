@@ -1526,12 +1526,18 @@ void hos_note_slept(int64_t ns) {
 
 /* (the game side's sync: a wait on a 32-bit word until another thread changes it and wakes it, at most ms; what
    host/oot_barrier.c bound for itself) Windows: WaitOnAddress from kernelbase.dll, without linking Synchronization.lib, as
-   gpu/vk/vk_replay.cpp's recorder waits; none there on an old system (hos_wait_bound 0). Elsewhere: host/posix's, a futex */
+   gpu/vk/vk_replay.cpp's recorder waits; none there on an old system (hos_wait_bound 0: every wait returns at once).
+   Elsewhere: host/posix's, a futex. Two kinds of word: one in host memory (hos_wait_on, hos_wake_all: the job barriers'
+   own slots, game/crates/oot's fixes::barrier) and one in the guest window (hos_guest_wait32, hos_guest_wake32: the
+   SDK's sync words, game/crates/guest's GuestPtr<u32>::wait); both on the same bound functions. */
+static uint32_t *guest_word32(uint64_t a) {   /* (the aligned 32-bit word at guest address a, NULL outside the window) */
+    return a % 4 ? NULL : (uint32_t *)hos_guest_range(a, 4);
+}
 #ifdef _WIN32
 typedef BOOL(WINAPI *HosWaitFn)(volatile VOID *, PVOID, SIZE_T, DWORD);
 typedef VOID(WINAPI *HosWakeFn)(PVOID);
 static HosWaitFn hos_wait_fn;
-static HosWakeFn hos_wake_fn;
+static HosWakeFn hos_wake_fn, hos_wake_one_fn;
 int hos_wait_bound(void) {
     static volatile LONG state;   /* (0 not looked up, 1 found, 2 none) */
     LONG s = InterlockedCompareExchange(&state, 0, 0);
@@ -1539,25 +1545,40 @@ int hos_wait_bound(void) {
         const HMODULE k = GetModuleHandleA("kernelbase.dll");
         HosWaitFn w = k ? (HosWaitFn)(void *)GetProcAddress(k, "WaitOnAddress") : NULL;
         HosWakeFn a = k ? (HosWakeFn)(void *)GetProcAddress(k, "WakeByAddressAll") : NULL;
-        if (w && a) hos_wait_fn = w, hos_wake_fn = a;
-        s = w && a ? 1 : 2;
+        HosWakeFn o = k ? (HosWakeFn)(void *)GetProcAddress(k, "WakeByAddressSingle") : NULL;
+        if (w && a && o) hos_wait_fn = w, hos_wake_fn = a, hos_wake_one_fn = o;
+        s = w && a && o ? 1 : 2;
         InterlockedExchange(&state, s);
     }
     return s == 1;
 }
-void hos_wait_on(volatile uint32_t *word, uint32_t expected, uint32_t ms) {
-    if (hos_wait_bound()) hos_wait_fn((volatile VOID *)word, &expected, 4, (DWORD)ms);
+/* (1 when woken or the word was not expected, 0 when the time ran out or there is no wait) */
+static int wait_word(volatile uint32_t *word, uint32_t expected, uint32_t ms) {
+    return hos_wait_bound() && hos_wait_fn((volatile VOID *)word, &expected, 4, ms == UINT32_MAX ? INFINITE : (DWORD)ms);
 }
-void hos_wake_all(volatile uint32_t *word) {
-    if (hos_wait_bound()) hos_wake_fn((PVOID)word);
+static void wake_word(volatile uint32_t *word, int all) {
+    if (hos_wait_bound()) (all ? hos_wake_fn : hos_wake_one_fn)((PVOID)word);
 }
 #else
 int hos_wait_bound(void) { return 1; }
-void hos_wait_on(volatile uint32_t *word, uint32_t expected, uint32_t ms) {
-    WaitOnAddress((volatile void *)word, &expected, 4, (DWORD)ms);
+/* (host/posix's futex on the word itself: the kernel compares it, no plain read here, and a wake reaches one sleeper
+   or all of them) */
+static int wait_word(volatile uint32_t *word, uint32_t expected, uint32_t ms) {
+    return hos_posix_wait_atomic32(word, expected, ms == UINT32_MAX ? INFINITE : (DWORD)ms);
 }
-void hos_wake_all(volatile uint32_t *word) { WakeByAddressAll((void *)word); }
+static void wake_word(volatile uint32_t *word, int all) { hos_posix_wake_atomic32(word, all); }
 #endif
+void hos_wait_on(volatile uint32_t *word, uint32_t expected, uint32_t ms) { (void)wait_word(word, expected, ms); }
+void hos_wake_all(volatile uint32_t *word) { wake_word(word, 1); }
+/* (game_host.h) the same on a word of the guest window: 0 at once for an address that is no aligned word of it */
+int hos_guest_wait32(uint64_t a, uint32_t expected, uint32_t ms) {
+    uint32_t *const w = guest_word32(a);
+    return w ? wait_word(w, expected, ms) : 0;
+}
+void hos_guest_wake32(uint64_t a, int all) {
+    uint32_t *const w = guest_word32(a);
+    if (w) wake_word(w, all);
+}
 
 static void slept_since(uint64_t lr, int64_t t0) {
     if (!t0) return;

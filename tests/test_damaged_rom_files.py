@@ -178,7 +178,12 @@ static int open_and_read(const char *rel, char *out, size_t cap) {
     if (c.x[0] || !opened) return 0;
     static char whole[1 << 16];
     DWORD n = 0;
-    ReadFile(opened->h, whole, sizeof whole, &n, NULL);
+    if (opened->rom) {   /* (a file of the RomFS: read through romfs.h, as nn_fs.c's read_at does) */
+        const int64_t got = hos_romfs_file_read(opened->rom, 0, whole, sizeof whole);
+        n = got > 0 ? (DWORD)got : 0;
+    } else {
+        ReadFile(opened->h, whole, sizeof whole, &n, NULL);
+    }
     /* (its first 4 bytes, a |, and its last 24, as text: a zero as 0, the frame's magic as dots) */
     size_t at = 0;
     for (size_t i = 0; i < n && at + 1 < cap; i++) {
@@ -189,7 +194,8 @@ static int open_and_read(const char *rel, char *out, size_t cap) {
         out[at++] = b < 32 || b > 126 ? (b ? '.' : '0') : (char)b;
     }
     out[at] = 0;
-    CloseHandle(opened->h);
+    if (opened->rom) hos_romfs_file_close(opened->rom);
+    else CloseHandle(opened->h);
     free(opened);
     return 1;
 }
@@ -264,7 +270,7 @@ def main():
 
     src = (ROOT / "host" / "nn_fs.c").read_text(encoding="utf-8")
     helpers = "\n".join(block(src, marker) for marker in (
-        "static const char *index_rel(const char *path) {",
+        "static const char *romfs_rel(const char *path) {",
         "const char *hos_fs_romfs_rel(const char *path) {",
         "HANDLE hos_fs_open_read(const char *path) {",
         "static void fs_overlay_path(const char *guest, char *path, size_t cap) {",

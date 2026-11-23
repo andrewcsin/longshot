@@ -132,6 +132,7 @@ int hos_ultrawide_redirect(const char *g, char *o, size_t n) { (void)g; (void)o;
 int hos_stand_in_damaged(const char *g, char *p, size_t n) { (void)g; (void)p; (void)n; return 0; }
 /* (host/romfs.c is compiled in: the folder backend, no index; a .nup's stored frames are never decoded here) */
 size_t hos_zs_frame(void *d, size_t cap, const void *s, size_t n) { (void)d; (void)cap; (void)s; (void)n; return 0; }
+size_t hos_zs_frame_head(void *d, size_t cap, const void *s, size_t n) { (void)d; (void)cap; (void)s; (void)n; return 0; }
 #ifndef _WIN32
 BOOL __real_MoveFileExA(LPCSTR a, LPCSTR b, DWORD flags);
 /* (failure injection at the boundary; successful calls always use the real POSIX implementation) */

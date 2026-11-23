@@ -6,6 +6,7 @@
    Paths are the RomFS's ("Pack/ZsDic.pack.zs"), '/' or '\' between parts. A name is found as the place finds it: the
    index exactly as the game spells it, a folder as its file system does (Windows any case, Linux exactly);
    hos_romfs_case finds it in any case where a caller needs that (a mod's path in another case than the game's).
+   nn_fs.c, the game's own file calls, reads the RomFS through this too, whichever place it is in.
    Every call may come from any thread: the index never changes once open, and a file is read at an offset. A file the
    .nup keeps as a zstd frame is decoded at its open, one copy for every open of it, kept a while after (256 MB of
    closed ones at most); its first bytes alone (hos_romfs_head) come from its frame's first blocks. */

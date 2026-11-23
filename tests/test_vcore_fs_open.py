@@ -210,8 +210,8 @@ def main():
     actual = block(src, "HLE(_ZN2nn2fs8OpenFileEPNS0_10FileHandleEPKci) {")
     if "fs_open_file(c)" in actual:
         actual = block(src, "static void fs_open_file(Ctx *c) {") + "\n" + actual
-    # (index_rel: a path's part under the RomFS when the RomFS is the .nup's index)
-    actual = block(src, "static const char *index_rel(const char *path) {") + "\n" + actual
+    # (romfs_rel: a path's part under the RomFS)
+    actual = block(src, "static const char *romfs_rel(const char *path) {") + "\n" + actual
     fixture = HARNESS.replace("@OPEN@", actual)
     compiler = shutil.which(args.cxx)
     if not compiler:

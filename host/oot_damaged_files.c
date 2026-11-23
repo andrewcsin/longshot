@@ -31,7 +31,7 @@ static const struct { const char *damaged, *stand_in; } stand_ins[] = {
 static int starts_as_zstd(const char *path) {
     unsigned char b[4];
     DWORD got = 0;
-    const char *rel = hos_fs_romfs_rel(path);   /* (the game's file in the .nup: romfs.h) */
+    const char *rel = hos_fs_romfs_rel(path);   /* (the game's file in the RomFS: romfs.h) */
     if (rel) {
         const int64_t n = hos_romfs_head(rel, b, sizeof b, NULL);
         if (n < 0) return -1;

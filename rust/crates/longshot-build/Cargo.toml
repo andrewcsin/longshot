@@ -7,6 +7,7 @@ license.workspace = true
 rust-version.workspace = true
 
 [dependencies]
+build-assets.workspace = true
 build-core.workspace = true
 build-driver.workspace = true
 

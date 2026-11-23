@@ -58,6 +58,7 @@ longshot-build image --game <...> --work <dir> [--out <folder>]   # one stage at
 longshot-build index --game <file.nup> --out <folder>
 longshot-build lift --work <dir>
 longshot-build compile --work <dir> [--upscaler ..]
+longshot-build share <game folder> [--out <dir>]   # the pipeline list zipped for the "Submit your pipelines" issue
 ```
 
 With `--json` it writes versioned JSON Lines events on stdout and nothing else there

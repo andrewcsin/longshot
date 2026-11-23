@@ -63,6 +63,8 @@ sha2 = "=0.10.9"
 libc = "=0.2.191"
 # (build-assets: the button prompts' fonts and pictures, the pipeline lists' xz, the icon's JPEG, all pure Rust)
 ab_glyph_rasterizer = "=0.1.10"
+crc32fast = "=1.5.5"
+flate2 = "=1.1.11"
 lzma-rs = "=0.3.0"
 png = "=0.18.1"
 ttf-parser = { version = "=0.25.1", default-features = false, features = ["std", "glyph-names"] }

@@ -7,7 +7,8 @@
 //! - [`census`]: every shader program of the game, for the first start's precompile (`longshot_shaders.bin`);
 //! - [`pipelines`]: the pipeline lists a release ships (`longshot_pipeline_states_shipped.bin`,
 //!   `cache/longshot_pipelines.bin`);
-//! - [`icon`]: the window's icon (`longshot.png`) and the name Windows shows for the exe (a `.res`).
+//! - [`icon`]: the window's icon (`longshot.png`) and the name Windows shows for the exe (a `.res`);
+//! - [`share`]: the player's pipeline list zipped for the "Submit your pipelines" issue (`longshot-build share`).
 //!
 //! Each output is cached by exactly what it is made from ([`cache`]): one changed text archive remakes that language,
 //! one face's hand-drawn picture that face's textures. [`Finish`] is what the driver calls; the modules are the
@@ -23,6 +24,7 @@ pub mod prompts;
 pub mod raster;
 pub mod romfs;
 pub mod sarc;
+pub mod share;
 pub mod texts;
 pub mod texture;
 pub mod zs;

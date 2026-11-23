@@ -568,12 +568,14 @@ def header_entries(roots, paths):
 
 
 def deps_digest(roots, entries):
-    """The digest an object's key holds for the headers its compile read: each one's name and content, in entries' order (a
-    header gone since counts as gone, so the key changes and the file is compiled again). One function for a depfile's paths
-    and for the list written beside an object, so the same headers give the same digest in another builder folder"""
+    """The digest an object's key holds for the headers its compile read: each one's name and content, in the path order
+    renderer_deps hashed a depfile's (sorted absolute paths: the order main used before the list existed, so an object
+    keyed by a depfile keeps its key). A header gone since counts as gone, so the key changes and the file is compiled
+    again. One function for a depfile's paths and for the list written beside an object, so the same headers give the same
+    digest in another builder folder"""
     h = hashlib.sha1(b"depfile 1\0", usedforsecurity=False)
-    for i, rel in entries:
-        path = os.path.normcase(os.path.join(roots[i], *rel.split("/")))
+    paths = sorted({os.path.normcase(os.path.abspath(os.path.join(roots[i], *rel.split("/")))) for i, rel in entries})
+    for path in paths:
         if path not in _HEADER_DIGESTS:
             try:
                 with open(path, "rb") as f:

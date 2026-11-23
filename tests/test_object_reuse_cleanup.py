@@ -6,7 +6,11 @@ beside the object (build.py DEPS_STAMP), so the next update plans the key the st
 update that plans the blob finds no object at all ("object store: 0 objects from it") and compiles every one of them again.
 
 Authored work folder, headers and objects: no compiler, no game. Run with: python -I -B tests/test_object_reuse_cleanup.py
+
+A second check holds a two-root depfile's digest to main's sorted absolute-path order (a host file that reads a gpu/ header,
+as host/display.c does), so the roots' order cannot move the key of an object a build keyed before the lists existed.
 """
+import hashlib
 import importlib.util
 import os
 from pathlib import Path
@@ -36,6 +40,27 @@ _spec.loader.exec_module(make_game)
 LIFT = "0123456789abcdef" * 4   # (the lift key the authored work folder was built with)
 BLOB = b"every header under the folders"
 FLAGS = ["-O2", "-mcx16", "-mllvm", "-rotation-max-header-size=0"]
+
+
+def main_renderer_deps(blob, roots, obj):
+    """renderer_deps as main hashed a depfile before this change (a2dc5385:nx2/build.py:544-566): the headers under roots,
+    each read as it is now, hashed in sorted absolute-path order. The reference the new digest must reproduce, encoded from
+    main's rule rather than a constant, so it follows an edited header and another builder folder too"""
+    try:
+        with open(build.depfile_of(obj), encoding="utf-8", errors="replace") as f:
+            paths = build.depfile_paths(f.read())
+    except OSError:
+        return blob
+    tops = [os.path.normcase(os.path.abspath(r)) + os.sep for r in roots]
+    picked = sorted({os.path.normcase(os.path.abspath(p)) for p in paths if p.endswith(build.HEADER_EXTS)
+                     and os.path.normcase(os.path.abspath(p)).startswith(tuple(tops))})
+    if not picked:
+        return blob
+    h = hashlib.sha1(b"depfile 1\0", usedforsecurity=False)
+    for path in picked:
+        with open(path, "rb") as f:
+            h.update(os.path.basename(path).encode() + hashlib.sha1(f.read(), usedforsecurity=False).digest())
+    return build.DEPFILE_DEPS + h.hexdigest().encode()
 
 
 class WorkFolder:
@@ -97,6 +122,68 @@ class WorkFolder:
         if kept is None:
             raise AssertionError("the authored work folder was not kept: the check would pass for the wrong reason")
         return kept
+
+
+class TwoRootDepfileDigest(unittest.TestCase):
+    """A host file that reads headers under host/ and gpu/ (host/display.c:21,23,27). Main sorted absolute paths, so
+    gpu/... hashed before host/...; the new list names the roots (HOST, gen, rt64, GPU), the other way round. The digest
+    must stay main's, and the roots' order must not leak into it"""
+
+    def setUp(self):
+        self.temporary = tempfile.TemporaryDirectory(prefix="longshot-two-root-")
+        self.addCleanup(self.temporary.cleanup)
+        checkout = Path(self.temporary.name) / "checkout"
+        self.host = checkout / "host"
+        self.gpu = checkout / "gpu"
+        self.vk = self.gpu / "vk"
+        self.gen = Path(self.temporary.name) / "work" / "gen"
+        self.rt64 = checkout / "third_party" / "rt64"
+        for folder in (self.host, self.vk, self.gen, self.rt64):
+            folder.mkdir(parents=True, exist_ok=True)
+        self.host_header = self.host / "display.h"
+        self.gpu_header = self.vk / "vk_api.h"
+        self.host_header.write_text("/* authored host header */\n#define HOST_ONE 1\n", encoding="utf-8")
+        self.gpu_header.write_text("/* authored gpu header */\n#define GPU_ONE 1\n", encoding="utf-8")
+        self.src = self.host / "display.c"
+        self.src.write_text('#include "../gpu/vk/vk_api.h"\nint host_one(void) { return HOST_ONE + GPU_ONE; }\n',
+                            encoding="utf-8")
+        self.obj = Path(self.temporary.name) / "work" / "sa" / "build" / "obj" / "host_display.o"
+        self.obj.parent.mkdir(parents=True, exist_ok=True)
+        self.obj.write_bytes(b"\x7fELF authored host object")
+        self.roots = (self.host, self.gen, self.rt64, self.gpu)   # host_roots' first four (nx2/build.py:1983)
+        self.depfile = Path(build.depfile_of(str(self.obj)))
+        self.depfile.write_text("%s: %s %s %s\n" % (self.obj, self.src, self.host_header, self.gpu_header),
+                                encoding="utf-8")
+
+    def deps(self, roots=None):
+        """The digest the plan gets from the depfile, as a fresh build reads it"""
+        build._HEADER_DIGESTS.clear()
+        return build.renderer_deps(BLOB, self.roots if roots is None else roots, str(self.obj))
+
+    def test_the_digest_is_the_one_main_hashed(self):
+        """Main's rule is main_renderer_deps: sorted absolute paths, so gpu/vk/vk_api.h comes before host/display.h even
+        though the roots name host first. The list route must reproduce those bytes for the same content"""
+        self.assertEqual(main_renderer_deps(BLOB, self.roots, str(self.obj)), self.deps(),
+                         "a two-root depfile's digest moved: gpu headers now hash after host headers")
+
+    def test_the_roots_order_cannot_leak_into_the_digest(self):
+        """The leak was deps_digest's (root, path) order. The same headers and roots, listed the other way round, must give
+        main's digest; so must the depfile's prerequisites in another order"""
+        self.assertEqual(self.deps(), self.deps((self.gpu, self.rt64, self.gen, self.host)),
+                         "the roots' order leaked into the digest: the (root, path) order is back")
+        self.depfile.write_text("%s: %s %s %s\n" % (self.obj, self.src, self.gpu_header, self.host_header),
+                                encoding="utf-8")
+        self.assertEqual(main_renderer_deps(BLOB, self.roots, str(self.obj)), self.deps(),
+                         "the depfile's prerequisite order leaked into the digest")
+
+    def test_an_unchanged_depfile_is_not_stale_for_the_plan(self):
+        """A build with main's digest stamped this object. The next plan of the same, unchanged depfile must ask for that
+        key and link the object, not compile it again"""
+        key = build.object_key(str(self.src), FLAGS, main_renderer_deps(BLOB, self.roots, str(self.obj)))
+        Path(str(self.obj) + ".sha1").write_text(key, encoding="utf-8")
+        work, keys = build.plan_jobs([("clang", str(self.src), str(self.obj), FLAGS, self.deps())])
+        self.assertEqual([], work, "an unchanged depfile was stale: the object keyed by main's digest was compiled again")
+        self.assertEqual(key, keys[(str(self.src), str(self.obj))], "the plan asks for a key the last build did not stamp")
 
 
 class ReuseAfterCleanup(unittest.TestCase):

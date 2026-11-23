@@ -73,7 +73,7 @@ impl Mod for FovMod {
 
     fn start(&mut self, cx: &mut ModCx<'_>) -> Result<(), ModError> {
         let row: Arc<Published<i64>> = cx.settings().published(settings::FIELD_OF_VIEW)?;
-        cx.api.site_handler(
+        let _on = cx.api.site_handler(
             LENS,
             0,
             Arc::new(move |site: &mut game_sites::SiteCx<'_, '_>| {

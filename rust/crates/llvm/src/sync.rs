@@ -30,25 +30,21 @@ use std::collections::HashMap;
 /// The locations as bits of a `u128`.
 #[derive(Clone)]
 pub(crate) struct LocBits {
-    index: HashMap<Loc, u32>,
     all: Vec<Loc>,
 }
 
 impl LocBits {
     pub(crate) fn new() -> LocBits {
-        let all: Vec<Loc> = Loc::all().collect();
-        assert!(all.len() <= 128, "the locations fit a u128");
-        let index = all.iter().enumerate().map(|(i, &l)| (l, i as u32)).collect();
-        LocBits { index, all }
+        LocBits { all: Loc::all().collect() }
     }
 
     fn bit(&self, l: Loc) -> u128 {
-        1 << self.index[&l]
+        l.bit()
     }
 
     /// The locations of a set, in [`Loc::all`]'s order.
     pub(crate) fn locs(&self, set: u128) -> Vec<Loc> {
-        self.all.iter().enumerate().filter(|&(i, _)| set & (1 << i) != 0).map(|(_, &l)| l).collect()
+        self.all.iter().copied().filter(|l| set & l.bit() != 0).collect()
     }
 }
 
@@ -71,15 +67,19 @@ pub(crate) struct Sync {
 pub(crate) struct RegSync<'a> {
     /// Its body is a register body.
     pub body: bool,
-    /// Whether a direct call of the function at this entry passes registers.
-    pub target: &'a dyn Fn(u64) -> bool,
+    /// A direct call of the function at this entry: passes registers, and leaves what its summary says it does not
+    /// write in the caller's slots (`None`: a call through the context).
+    pub target: &'a dyn Fn(u64) -> Option<mir::Summary>,
 }
 
 pub(crate) fn sync(f: &Function, callee_saved: bool, reg: &RegSync<'_>) -> Sync {
     let bits = LocBits::new();
     let mask = |locs: &[Loc]| locs.iter().fold(0u128, |acc, &l| acc | bits.bit(l));
     let (args, rets) = (mask(&crate::regs::ARGS), mask(&crate::regs::RETS));
-    let reg_call = |op: &Op| matches!(*op, Op::Call { target } if (reg.target)(target));
+    let reg_call = |op: &Op| match *op {
+        Op::Call { target } => (reg.target)(target),
+        _ => None,
+    };
     let nb = f.block_count();
     let block = |b: usize| f.block(BlockId(b as u32));
     let term = |b: usize| block(b).term.as_ref().expect("a verified function");
@@ -105,14 +105,18 @@ pub(crate) fn sync(f: &Function, callee_saved: bool, reg: &RegSync<'_>) -> Sync 
     let start = f.start.0 as usize;
 
     // dirty, forwards
-    // (after a call that passes registers, the registers it returns are newer than the context; after any other, none
-    // is: the callee wrote the context)
-    let after_call = |op: &Op| if reg_call(op) { rets } else { 0 };
+    // (after a call that passes registers, what the callee neither reads nor writes stays dirty (it was not spilled),
+    // and the registers it returns and may have written are newer than the context; after any other, none is: the
+    // callee wrote the context)
+    let after_call = |op: &Op, d: u128| match reg_call(op) {
+        Some(s) => (d & !(s.reads | s.writes)) | (rets & s.writes),
+        None => 0,
+    };
     let dirty_through = |b: usize, mut d: u128| -> u128 {
         for &v in &block(b).insts {
             match f.inst(v).op {
                 Op::Set(loc, _) => d |= bits.bit(loc),
-                ref op if op.exposes_state() => d = after_call(op),
+                ref op if op.exposes_state() => d = after_call(op, d),
                 _ => {}
             }
         }
@@ -156,7 +160,7 @@ pub(crate) fn sync(f: &Function, callee_saved: bool, reg: &RegSync<'_>) -> Sync 
             out.push(d);
             match f.inst(v).op {
                 Op::Set(loc, _) => d |= bits.bit(loc),
-                ref op if op.exposes_state() => d = after_call(op),
+                ref op if op.exposes_state() => d = after_call(op, d),
                 _ => {}
             }
         }
@@ -174,14 +178,20 @@ pub(crate) fn sync(f: &Function, callee_saved: bool, reg: &RegSync<'_>) -> Sync 
                 Op::Set(loc, _) => r &= !bits.bit(loc),
                 ref op if op.exposes_state() => {
                     let keeps = if op.keeps_callee_saved() { kept } else { 0 };
-                    // (a call that passes registers: the context as any call's (the callee's arguments come as it holds
-                    // them), its arguments read, and what it returns not reloaded)
-                    let spill = dirty_at[b][i];
-                    let (passed, returned) = if reg_call(op) { (args, rets) } else { (0, 0) };
+                    // (a call that passes registers: what the callee reads or writes spilled (it reads its arguments
+                    // as the context holds them, and what it does not write must be there as it was), those of its
+                    // arguments passed, and of what it writes only what it does not return reloaded; the rest stays in
+                    // the slots. Any other call reads everything and may write everything)
+                    let (touched, written, passed, returned) = match reg_call(op) {
+                        Some(s) => (s.reads | s.writes, s.writes, args & (s.reads | s.writes), rets & s.writes),
+                        None => (mir::Loc::ALL_BITS, mir::Loc::ALL_BITS, 0, 0),
+                    };
+                    let spill = dirty_at[b][i] & touched;
+                    let killed = written & !keeps;
                     if let Some(a) = around.as_deref_mut() {
-                        a.insert(v, (bits.locs(spill), bits.locs(r & !keeps & !returned)));
+                        a.insert(v, (bits.locs(spill), bits.locs(r & killed & !returned)));
                     }
-                    r = spill | passed | (r & keeps);
+                    r = spill | passed | (r & !killed);
                 }
                 _ => {}
             }

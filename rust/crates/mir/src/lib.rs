@@ -254,6 +254,24 @@ impl Loc {
         }
     }
 
+    /// Its bit in a set of locations ([`Loc::all`]'s order: 72 bits of a `u128`).
+    pub fn bit(self) -> u128 {
+        let i = match self {
+            Loc::X(n) => u32::from(n),
+            Loc::Sp => 31,
+            Loc::Flag(f) => 32 + f as u32,
+            Loc::Tpidr => 36,
+            Loc::TpidrRo => 37,
+            Loc::Fpcr => 38,
+            Loc::Fpsr => 39,
+            Loc::V(n) => 40 + u32::from(n),
+        };
+        1 << i
+    }
+
+    /// Every location's bit.
+    pub const ALL_BITS: u128 = (1 << 72) - 1;
+
     /// Every location, in a fixed order (a writer's slots).
     pub fn all() -> impl Iterator<Item = Loc> {
         (0..31u8)
@@ -278,6 +296,22 @@ impl Display for Loc {
             Loc::V(n) => write!(f, "v{n}"),
         }
     }
+}
+
+/// What a lifted function does to the guest state, through every function it calls: the locations it may read
+/// before writing them, and those it may write ([`Loc::bit`] sets). A function that reaches the host, an SVC or an
+/// indirect call or jump reads and writes [`Loc::ALL_BITS`].
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Hash)]
+pub struct Summary {
+    /// May be read before it is written.
+    pub reads: u128,
+    /// May be written.
+    pub writes: u128,
+}
+
+impl Summary {
+    /// Everything read and written.
+    pub const ALL: Summary = Summary { reads: Loc::ALL_BITS, writes: Loc::ALL_BITS };
 }
 
 /// A two-operand integer operation, as LLVM defines it: a division by zero or a shift by the width or more is not

@@ -740,7 +740,7 @@ uint8_t a64_dirty[4096];
 void a64_poll_cur(void) {}
 void *a64_lookup(uint64_t t) { (void)t; return 0; }
 void f_80000000(Ctx *); void f_8000003c(Ctx *); void f_80000048(Ctx *); void f_80000060(Ctx *);
-void f_80000068(Ctx *); void f_8000007c(Ctx *); void f_80000094(Ctx *);
+void f_80000068(Ctx *); void f_8000007c(Ctx *); void f_80000094(Ctx *); void f_800000ac(Ctx *);
 /* host: x5 = x0 & 1, x6 = f1 (called by the blr when x5 is set), x12 += x3, and f1 called back through its context
    entry */
 void f_800000a0(Ctx *c) { c->x[5] = c->x[0] & 1; c->x[6] = 0x8000003c; c->x[12] += c->x[3]; f_8000003c(c); }
@@ -762,6 +762,7 @@ static void call(Ctx *c, uint64_t t) {
     case 0x80000048: f_80000048(c); break; case 0x80000060: f_80000060(c); break;
     case 0x80000068: f_80000068(c); break; case 0x8000007c: f_8000007c(c); break;
     case 0x80000094: f_80000094(c); break; case 0x800000a0: f_800000a0(c); break;
+    case 0x800000ac: f_800000ac(c); break;
     default: printf("no function at %llx\n", (unsigned long long)t);
     }
 }
@@ -773,7 +774,7 @@ static void show(const char *what, const Ctx *c) {
     printf(" nzcv %x%x%x%x\n", c->nzcv[0], c->nzcv[1], c->nzcv[2], c->nzcv[3]);
 }
 int main(void) {
-    static const uint64_t fs[] = {0x80000000, 0x8000003c, 0x80000048, 0x80000060, 0x80000068, 0x8000007c};
+    static const uint64_t fs[] = {0x80000000, 0x8000003c, 0x80000048, 0x80000060, 0x80000068, 0x8000007c, 0x800000ac};
     for (unsigned f = 0; f < sizeof fs / sizeof *fs; f++)
         for (uint64_t x0 = 0; x0 < 6; x0++)
             for (uint64_t x1 = 0; x1 < 3; x1++) {
@@ -838,34 +839,87 @@ fn calls_in_registers_leave_the_state_the_context_s_calls_do() {
         RET, // resume
         RET,
         RET,
-        RET, // host, host2, longj (the host's)
+        RET,         // host, host2, longj (the host's)
+        0xd280_0122, // f5: mov x2, #9; bl f1 (which writes x2); b host2
+        0x97ff_ffe3,
+        0x17ff_fffc,
     ];
     let img = image(&words);
-    let lifted_fns = [(0x00, 15), (0x3c, 3), (0x48, 6), (0x60, 2), (0x68, 5), (0x7c, 6), (0x94, 3)];
+    let lifted_fns = [(0x00, 15), (0x3c, 3), (0x48, 6), (0x60, 2), (0x68, 5), (0x7c, 6), (0x94, 3), (0xac, 3)];
     let mut p = plan(&lifted_fns.map(|(o, n)| (BASE + o, n)));
     for host in [0xa0, 0xa4, 0xa8] {
         p.entries.insert(BASE + host);
     }
     p.setjmp_owners.insert(BASE + 0x68, vec![BASE + 0x94]);
-    let module = |reg_calls: bool| {
+    // (the summaries as lift::whole makes them: of each function's IR before the passes, through its callees)
+    let locals: std::collections::HashMap<u64, passes::summary::Local> = lifted_fns
+        .iter()
+        .map(|&(o, _)| {
+            let l = Program::new(&img, &p, &NONE).lift(BASE + o).unwrap();
+            let mut s = passes::summary::Local::default();
+            for f in l.functions() {
+                s.join(&passes::summary::local(f));
+            }
+            (BASE + o, s)
+        })
+        .collect();
+    let summaries = passes::summary::close(&locals);
+    // (f1 reads x0, x1 and x2 and writes x0 and x2; f2 adds x1, x21, x30, sp and x7 through f1; the others reach the
+    // host)
+    let bits = |l: &[mir::Loc]| l.iter().fold(0u128, |a, l| a | l.bit());
+    use mir::Loc::{Sp, X};
+    assert_eq!(
+        summaries[&(BASE + 0x3c)],
+        mir::Summary { reads: bits(&[X(0), X(1), X(2)]), writes: bits(&[X(0), X(2)]) }
+    );
+    assert_eq!(
+        summaries[&(BASE + 0x48)],
+        mir::Summary {
+            reads: bits(&[X(0), X(1), X(2), X(30), Sp]),
+            writes: bits(&[X(0), X(1), X(2), X(7), X(21), X(30)])
+        }
+    );
+    for o in [0x00, 0x60, 0x68, 0x7c, 0xac] {
+        assert_eq!(summaries[&(BASE + o)], mir::Summary::ALL, "{o:#x}");
+    }
+    let summaries = std::sync::Arc::new(summaries);
+    // (split: every function cut a block a piece, so callers come into pieces through adapters)
+    let module = |reg_calls: bool, split: bool| {
         let opts =
             llvm::Options { polls: true, mark_bitmap: false, dirty_pages: 4096, reg_calls, ..llvm::Options::default() };
         let mut m = llvm::Module::new(opts);
-        m.set_lifted(std::sync::Arc::new(lifted_fns.iter().map(|&(o, _)| BASE + o).collect()));
+        m.set_summaries(summaries.clone());
         for &(o, _) in &lifted_fns {
             let mut l = Program::new(&img, &p, &NONE).lift(BASE + o).unwrap();
             for g in l.functions_mut() {
                 passes::simplify(g);
                 g.verify().unwrap();
             }
-            for g in l.functions() {
+            let mut body = if split {
+                passes::split(l.body.clone(), passes::SplitOptions { over: 1, piece: 1 })
+            } else {
+                vec![l.body.clone()]
+            };
+            body.rotate_left(1);
+            for g in &body {
+                g.verify().unwrap();
                 m.add(g);
+            }
+            if let Some(w) = &l.wrapper {
+                m.add(w);
             }
         }
         // (the harness's setjmp is the C library's own: a function returning twice can't be wrapped)
         m.finish().replace("@recomp_sj_setjmp(", "@_setjmp(")
     };
-    let (plain, regs) = (module(false), module(true));
+    let (plain, regs, split) = (module(false, false), module(true, false), module(true, true));
+    // (f0 and f4 have several blocks: their pieces are entered through their trampolines' adapters)
+    let pieces: Vec<&str> = split.lines().filter(|l| l.starts_with("define") && l.contains(".p")).collect();
+    assert!(
+        !pieces.is_empty(),
+        "f0 and f4 split: {}",
+        split.lines().filter(|l| l.starts_with("define")).collect::<Vec<_>>().join("\n")
+    );
     assert!(!plain.contains("preserve_nonecc"));
     for want in [
         "define preserve_nonecc { i64, i64 } @f_80000000.r(",
@@ -889,7 +943,7 @@ fn calls_in_registers_leave_the_state_the_context_s_calls_do() {
     std::fs::create_dir_all(&dir).unwrap();
     std::fs::write(dir.join("h.c"), REG_HARNESS).unwrap();
     let mut outs = Vec::new();
-    for (name, text) in [("plain", &plain), ("regs", &regs)] {
+    for (name, text) in [("plain", &plain), ("regs", &regs), ("split", &split)] {
         let ll = dir.join(format!("{name}.ll"));
         std::fs::write(&ll, text).unwrap();
         let exe = dir.join(name);
@@ -910,7 +964,7 @@ fn calls_in_registers_leave_the_state_the_context_s_calls_do() {
     }
     let _ = std::fs::remove_dir_all(&dir);
     let (first, want) = &outs[0];
-    assert_eq!(want.lines().count(), 6 * 6 * 3 + 1, "{want}");
+    assert_eq!(want.lines().count(), 7 * 6 * 3 + 1, "{want}");
     assert!(!want.contains("longjmps 0\n"), "a run longjmps to the owner");
     assert!(want.contains(" 7777 "), "the runs' link register");
     for (name, got) in &outs[1..] {

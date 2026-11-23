@@ -14,6 +14,7 @@
 //!   layout, `longshot mod`.
 #![allow(unsafe_code)]
 
+pub mod cheats;
 pub mod control;
 pub mod control_mods;
 pub mod host;

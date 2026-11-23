@@ -1,7 +1,8 @@
-"""Windows paths as UTF-8: the game exe's manifest makes its code page UTF-8 (nx2/win_manifest.py), so a game folder named
+"""Windows paths as UTF-8: the game exe's manifest makes its code page UTF-8 (rust/crates/build-compile/src/generated/res.rs
+MANIFEST), so a game folder named
 outside the system's ANSI code page (Japanese on a Western Windows, an emoji anywhere) opens; before, the game closed at start.
 
-Everywhere: the manifest resource's bytes, that nx2/build.py links it into longshot.exe, that host/hos_main.c checks at start,
+Everywhere: the manifest, that the builder links it into longshot.exe (build-compile's exe_resources), that host/hos_main.c checks at start,
 and that host/ and gpu/vk convert no text with the ANSI code page (CP_ACP and the like: UTF-8 is the one code page of the game's
 char strings). With a compiler for Windows: tests/utf8_paths_test.c (host/hos_main.c's narrow_paths_ok pasted in) built with the
 manifest, and once without it. On Windows both run from a folder named "ゲーム Zélda 🎮": with the manifest the A functions,
@@ -18,13 +19,11 @@ import re
 import shutil
 import struct
 import subprocess
-import sys
 import tempfile
 import xml.etree.ElementTree as ET
 
 ROOT = Path(__file__).resolve().parents[1]
-sys.path.insert(0, str(ROOT / "nx2"))
-import win_manifest
+RES_RS = ROOT / "rust" / "crates" / "build-compile" / "src" / "generated" / "res.rs"
 
 # (the game's own sources: not host/posix, the Linux stand-ins, nor the vendored emulator and compiler code)
 SOURCES = [ROOT / "host", ROOT / "gpu" / "vk"]
@@ -45,8 +44,27 @@ def resources(data):
     return out
 
 
+def manifest_text():
+    """The builder's manifest (res.rs MANIFEST)"""
+    src = RES_RS.read_text(encoding="utf-8")
+    m = re.search(r'pub const MANIFEST: &str = r#"(.*?)"#;', src, re.S)
+    assert m, "res.rs has no MANIFEST: update this check"
+    return m.group(1).encode("utf-8")
+
+
+def manifest_res():
+    """The manifest's .res as the builder writes it (res.rs manifest_res: the empty entry, then RT_MANIFEST 1)"""
+    def entry(kind, name, data, flags, language):
+        return (struct.pack("<IIHHHHIHHII", len(data), 32, 0xFFFF, kind, 0xFFFF, name, 0, flags, language, 0, 0) + data +
+                bytes(-len(data) & 3))
+    return entry(0, 0, b"", 0, 0) + entry(24, 1, manifest_text(), 0x1030, 0x0409)
+
+
 def check_manifest():
-    entries = resources(win_manifest.res_bytes())
+    src = RES_RS.read_text(encoding="utf-8")
+    assert "[res::start(0), res::entry(res::RT_MANIFEST, 1, MANIFEST.as_bytes(), 0x1030, res::US_ENGLISH)]" in src, \
+        "res.rs manifest_res is no longer the empty entry and RT_MANIFEST 1: update this check"
+    entries = resources(manifest_res())
     assert entries[0][:2] == (0, 0) and not entries[0][3], "a .res starts with an empty entry"
     assert [(k, n) for k, n, _, _ in entries[1:]] == [(24, 1)], "one RT_MANIFEST, resource 1 (what the loader reads for an exe)"
     root = ET.fromstring(entries[1][3])
@@ -59,10 +77,11 @@ def check_manifest():
 
 
 def check_build_links_it():
-    src = (ROOT / "nx2" / "build.py").read_text(encoding="utf-8")
-    start = src.index('exe = os.path.join(out, "longshot.exe")')
-    link = src[start:src.index("capture_output=True", start)]
-    assert "win_manifest.write(" in link, "nx2/build.py links longshot.exe without nx2/win_manifest.py's resource"
+    src = (ROOT / "rust" / "crates" / "build-compile" / "src" / "lib.rs").read_text(encoding="utf-8")
+    start = src.index("fn exe_resources(")
+    body = src[start:src.index("\n}\n", start)]
+    assert "res::manifest_res()" in body and "out.push(manifest);" in body, "exe_resources leaves the manifest out"
+    assert "cmd.extend(exe_resources(o, l)?" in src, "the builder links longshot.exe without exe_resources"
 
 
 def check_start_up():
@@ -130,7 +149,8 @@ def check_probe(cc_arg):
         run_dir.mkdir()
         source = build / "probe.c"
         source.write_text(template.replace("/* ACTUAL_NARROW_PATHS_OK */", narrow_paths_ok_source()), encoding="utf-8")
-        res = win_manifest.write(str(build / "longshot_manifest.res"))
+        res = str(build / "longshot_manifest.res")
+        Path(res).write_bytes(manifest_res())
         target = [] if os.name == "nt" or "mingw32" in os.path.basename(cc) else ["--target=x86_64-w64-mingw32"]
         flags = target + ["-std=c11", "-O0", "-Wall", "-Wextra", "-Werror", "-D_CRT_SECURE_NO_WARNINGS", "-fuse-ld=lld",
                           "-include", str(ROOT / "gpu" / "vk" / "compat" / "longshot_env.h")]   # (env_on: narrow_paths_ok's)

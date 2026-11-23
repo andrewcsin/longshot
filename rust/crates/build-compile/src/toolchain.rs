@@ -224,13 +224,23 @@ impl Toolchain {
 /// the work folder's tools: the folder to give clang's `-B`.
 fn lld_link(s: &Settings, work: &Path) -> Result<PathBuf> {
     let dir = work.join("tools");
-    let path = dir.join("lld-link.exe");
-    if !path.exists() {
-        let lld = need(find("lld", s), s)?;
-        std::fs::create_dir_all(&dir).map_err(|e| Error::io(&dir, e))?;
-        std::fs::copy(&lld, &path).map_err(|e| Error::io(&path, e))?;
-    }
+    let lld = need(find("lld", s), s)?;
+    place_lld_link(&lld, &dir)?;
     Ok(dir)
+}
+
+/// `lld` as `<dir>/lld-link.exe`, checked against it every build (its SHA-1): a copy that is not lld's bytes (another
+/// tools release, or a file put there) is placed again, never run.
+fn place_lld_link(lld: &Path, dir: &Path) -> Result<()> {
+    let path = dir.join("lld-link.exe");
+    // (a hard link of lld is lld: nothing to hash)
+    if path.is_file()
+        && (build_core::fsx::same_file(&path, lld) || crate::key::file_sha1(&path)? == crate::key::file_sha1(lld)?)
+    {
+        return Ok(());
+    }
+    build_core::fsx::link_or_copy(lld, &path)?;
+    Ok(())
 }
 
 /// The CPU flags (`build.py`'s `CPU` and `THIRD_PARTY_CPU`). x86-64-v3 or better builds for this PC's own CPU
@@ -297,6 +307,23 @@ fn cpu_flags(cc: &Path, target: &[String], s: &Settings, log: &dyn Fn(&str)) -> 
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn lld_link_is_lld_s_bytes_every_build() {
+        let d = std::env::temp_dir().join(format!("build-compile-lld-link-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&d);
+        std::fs::create_dir_all(&d).unwrap();
+        let lld = d.join("lld");
+        std::fs::write(&lld, b"lld 1").unwrap();
+        place_lld_link(&lld, &d.join("tools")).unwrap();
+        // (a file put at its name, or the tools moved on: lld's bytes again; a new file, as one written in place
+        // through a hard link would be lld itself)
+        std::fs::remove_file(d.join("tools/lld-link.exe")).unwrap();
+        std::fs::write(d.join("tools/lld-link.exe"), b"something else").unwrap();
+        place_lld_link(&lld, &d.join("tools")).unwrap();
+        assert_eq!(std::fs::read(d.join("tools/lld-link.exe")).unwrap(), b"lld 1");
+        std::fs::remove_dir_all(&d).unwrap();
+    }
 
     #[test]
     fn native_s_name_is_the_cpu_and_the_features_hash() {

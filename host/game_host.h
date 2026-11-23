@@ -161,6 +161,10 @@ int hos_write_whole(const char *path, const void *data, size_t size);
 /* (host/game_host.c) longshot_options.ini written again by the Insert menu's writer, the game side's lines with it: one of
    them changed without the menu */
 void hos_options_save(void);
+/* (host/game_host.c) Whether the player's input is not the game's now (the Insert menu open, another window in front); and
+   whether the key of a Windows key code (VK_*, 1 to 255) is down for the game now: never while the input is not its */
+int hos_input_taken(void);
+int hos_key_down(int vk);
 
 #ifdef __cplusplus
 }

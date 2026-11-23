@@ -1,12 +1,12 @@
 //! The RomFS as the game is served it: the host's file system asks the mods' layers (`content::layers`) before its
-//! own index. These keep the C names the host's `nn_fs.c` and `romfs.c` call (they were `host/romfs_layers.c`'s), so
-//! the host needs no change; `game.h`'s `game_romfs_resolve` and `game_romfs_opened` are the same under the
-//! boundary's names. Also the damaged files' stand-ins (`hos_stand_in_damaged`, `nn_fs.c`'s OpenFile).
+//! own index, through `game.h`'s `hos_mods_romfs`, `hos_mods_file` and `hos_mods_dir_extras` (#2411's names, which
+//! were `game/mods.c`'s: `host/nn_fs.c` and `host/prompts.c` call them). Also the damaged files' stand-ins
+//! (`hos_stand_in_damaged`, `nn_fs.c`'s OpenFile).
 
 use core::ffi::{CStr, c_char, c_int, c_void};
 use std::path::Path;
 
-use content::layers::LAYERS;
+use content::layers::{DirExtra, LAYERS};
 
 /// A path the C handed over, `None` for null or text that is not UTF-8 (no RomFS path is).
 ///
@@ -40,14 +40,16 @@ unsafe fn put(path: &Path, out: *mut c_char, cap: usize) -> bool {
     true
 }
 
-/// The host path of the top layer's copy of `rel` (what the game opens), when a mod's layer has one: 1 with it in
-/// `out`, 0 the base's. Any thread; never blocks on a rebuild. Notes the open, for the reload of the map.
+/// The host file the mods serve for the RomFS path `rel` (`"UI/x.zs"`: no mount, no leading slash; what the game
+/// opens): 1 with it in `out`, 0 the game's own. The top layer's copy, the size table with the button prompts' entries
+/// merged in, or for a path no mod has the prompts' and the PC texts' own files. Any thread; never blocks on a
+/// rebuild. Notes the open, for the reload of the map.
 ///
 /// # Safety
 ///
 /// `rel` must be null or NUL-terminated; `out` writable for `cap` bytes.
 #[unsafe(no_mangle)]
-pub unsafe extern "C" fn hos_romfs_resolve(rel: *const c_char, out: *mut c_char, cap: usize) -> c_int {
+pub unsafe extern "C" fn hos_mods_romfs(rel: *const c_char, out: *mut c_char, cap: usize) -> c_int {
     // SAFETY: the caller's contract.
     let Some(rel) = (unsafe { arg(rel) }) else { return 0 };
     match LAYERS.resolve(rel) {
@@ -57,24 +59,14 @@ pub unsafe extern "C" fn hos_romfs_resolve(rel: *const c_char, out: *mut c_char,
     }
 }
 
-/// `game.h`'s name for [`hos_romfs_resolve`].
+/// A mod's own file for this exact RomFS path, before the button prompts' replacements (what `host/prompts.c` builds
+/// on), without noting an open: 1, or 0.
 ///
 /// # Safety
 ///
-/// As `hos_romfs_resolve`.
+/// As `hos_mods_romfs`.
 #[unsafe(no_mangle)]
-pub unsafe extern "C" fn game_romfs_resolve(rel: *const c_char, out: *mut c_char, cap: usize) -> c_int {
-    // SAFETY: the same contract.
-    unsafe { hos_romfs_resolve(rel, out, cap) }
-}
-
-/// The host file a mod's layer serves for `rel` whole (a made file, a mod's own), without noting an open: 1, or 0.
-///
-/// # Safety
-///
-/// As `hos_romfs_resolve`.
-#[unsafe(no_mangle)]
-pub unsafe extern "C" fn hos_romfs_file(rel: *const c_char, out: *mut c_char, cap: usize) -> c_int {
+pub unsafe extern "C" fn hos_mods_file(rel: *const c_char, out: *mut c_char, cap: usize) -> c_int {
     // SAFETY: the caller's contract.
     let Some(rel) = (unsafe { arg(rel) }) else { return 0 };
     match LAYERS.file(rel) {
@@ -84,55 +76,38 @@ pub unsafe extern "C" fn hos_romfs_file(rel: *const c_char, out: *mut c_char, ca
     }
 }
 
-/// What the host's folder listing calls for each entry the layers add.
+/// What the host's folder listing calls for each entry the mods add: `fn(arg, name, is_dir, size)`.
 pub type DirVisit = unsafe extern "C" fn(arg: *mut c_void, name: *const c_char, is_dir: c_int, size: u64);
 
-/// The entries the mods' layers add to the folder `rel` that the base folder `base_dir` (null: none) does not
-/// have, each given to `visit`: how many.
+/// The entries of `extras` that the game's own folder does not list (`game`: its entries' names; a name is the same
+/// in any case, as the host's `hos_romfs_case` finds it).
+#[must_use]
+pub fn not_in_game(extras: Vec<DirExtra>, game: &[String]) -> Vec<DirExtra> {
+    extras.into_iter().filter(|e| !game.iter().any(|g| g.eq_ignore_ascii_case(&e.name))).collect()
+}
+
+/// Each entry the mods' layers have directly in the RomFS folder `rel`, given to `visit` by the name its mod spells it:
+/// every one (`all` 1, a folder only mods have), or only those the game's own folder does not list (`all` 0). How
+/// many.
 ///
 /// # Safety
 ///
-/// `rel` and `base_dir` null or NUL-terminated; `visit` callable with `arg` for the call's length.
+/// `rel` null or NUL-terminated; `visit` callable with `arg_ptr` for the call's length.
 #[unsafe(no_mangle)]
-pub unsafe extern "C" fn hos_romfs_dir_extras(
-    rel: *const c_char,
-    base_dir: *const c_char,
-    visit: Option<DirVisit>,
-    arg_ptr: *mut c_void,
-) -> c_int {
+pub unsafe extern "C" fn hos_mods_dir_extras(rel: *const c_char, all: c_int, visit: Option<DirVisit>, arg_ptr: *mut c_void) -> c_int {
     // SAFETY: the caller's contract.
     let (Some(rel), Some(visit)) = ((unsafe { arg(rel) }), visit) else { return 0 };
-    // SAFETY: the caller's contract.
-    let base = unsafe { arg(base_dir) }.map(Path::new);
-    let extras = LAYERS.dir_extras(rel, base);
+    let mut extras = LAYERS.dir_extras(rel, None);
+    if all == 0 && !extras.is_empty() {
+        let game: Vec<String> = host_sys::romfs::list(rel).unwrap_or_default().into_iter().map(|e| e.name).collect();
+        extras = not_in_game(extras, &game);
+    }
     for e in &extras {
         let Ok(name) = std::ffi::CString::new(e.name.as_str()) else { continue };
         // SAFETY: the caller's contract; name lives for the call.
         unsafe { visit(arg_ptr, name.as_ptr(), c_int::from(e.is_dir), e.size) };
     }
     c_int::try_from(extras.len()).unwrap_or(c_int::MAX)
-}
-
-/// Whether the game opened `key` since its map began loading (the reload of the map): 1 or 0.
-///
-/// # Safety
-///
-/// `key` null or NUL-terminated.
-#[unsafe(no_mangle)]
-pub unsafe extern "C" fn romfs_opened(key: *const c_char) -> c_int {
-    // SAFETY: the caller's contract.
-    (unsafe { arg(key) }).map_or(0, |k| c_int::from(LAYERS.opened(k)))
-}
-
-/// `game.h`'s name for [`romfs_opened`].
-///
-/// # Safety
-///
-/// As `romfs_opened`.
-#[unsafe(no_mangle)]
-pub unsafe extern "C" fn game_romfs_opened(key: *const c_char) -> c_int {
-    // SAFETY: the same contract.
-    unsafe { romfs_opened(key) }
 }
 
 // ---- the damaged files (host/nn_fs.c) ----
@@ -157,5 +132,21 @@ pub unsafe extern "C" fn hos_stand_in_damaged(guest: *const c_char, path: *mut c
             1
         }
         _ => 0,
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn extra(name: &str) -> DirExtra {
+        DirExtra { name: name.into(), is_dir: false, size: 1 }
+    }
+
+    #[test]
+    fn an_entry_the_games_folder_lists_in_any_case_is_not_added() {
+        let got = not_in_game(vec![extra("Model.bfres"), extra("new.zs")], &["model.BFRES".to_owned()]);
+        assert_eq!(got.len(), 1);
+        assert_eq!(got[0].name, "new.zs");
     }
 }

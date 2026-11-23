@@ -3,7 +3,8 @@
 //! stand-in, so the crate's tests link without the host.
 //!
 //! To move into `host-sys` (and `host/game_host.h`) when the boundary lands: `hos_zs_read`, `hos_fs_save_root`,
-//! `hos_fs_save_end`, `hos_mem_region`, `hos_game_language`.
+//! `hos_fs_save_end`, `hos_mem_region`, `hos_game_language`, `hos_movie_stats` (which `game_host.h` declares already),
+//! `hos_wide_keep_mask` (the same).
 
 use core::ffi::{c_char, c_int};
 use std::path::Path;
@@ -26,6 +27,11 @@ mod ffi {
         pub fn hos_mem_region(addr: u64, size: u64) -> c_int;
         /// host/nn_applet.c: the game's language as the player chose it (`"en-US"`, `"fr"` ...).
         pub fn hos_game_language() -> *const c_char;
+        /// host/nn_video.c: every movie's totals this session, for the performance summary (five numbers).
+        pub fn hos_movie_stats(out: *mut i64);
+        /// host/hos_main.c: the screens kept whole, as the renderer's Ultrawide menus row (or `HOS_WIDE_KEEP`) set it
+        /// at this present (`host_wide_menus`, before `hos_wide_ui_tick`). A C `volatile uint32_t`.
+        pub static hos_wide_keep_mask: u32;
     }
 }
 
@@ -146,6 +152,52 @@ pub fn game_language() -> String {
     #[cfg(test)]
     {
         "en-US".into()
+    }
+}
+
+/// Every movie's totals this session, for the performance summary (`hos_movie_stats`); zeros in tests.
+#[must_use]
+pub fn movie_stats() -> [i64; 5] {
+    #[cfg(not(test))]
+    {
+        let mut out = [0i64; 5];
+        // SAFETY: a buffer of the five numbers the host writes.
+        unsafe { ffi::hos_movie_stats(out.as_mut_ptr()) };
+        out
+    }
+    #[cfg(test)]
+    {
+        [0; 5]
+    }
+}
+
+/// `"<release> (source <fingerprint>)"`, the host's static text (`hos_version`); a static stand-in in tests.
+#[must_use]
+pub fn version_text() -> *const c_char {
+    #[cfg(not(test))]
+    {
+        // SAFETY: a plain call; the host returns its static string.
+        unsafe { host_sys::ffi::hos_version() }
+    }
+    #[cfg(test)]
+    {
+        c"0.0.0 (source test)".as_ptr()
+    }
+}
+
+/// The screens the renderer keeps whole at this present (`hos_wide_keep_mask`, bits as the widescreen mod's
+/// `KEEP_*`); all five in tests.
+#[must_use]
+pub fn wide_keep_mask() -> u32 {
+    #[cfg(not(test))]
+    {
+        // SAFETY: the host's word, written by the presenting thread (this one) before the tick; read as the C's
+        // volatile is.
+        unsafe { core::ptr::read_volatile(&raw const ffi::hos_wide_keep_mask) }
+    }
+    #[cfg(test)]
+    {
+        0x1f
     }
 }
 

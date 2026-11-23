@@ -1,7 +1,9 @@
-//! The Insert menu's game rows (`game.h`'s `game_menu_*`): every setting of the native system mods, as the settings
-//! service publishes them (`api::settings::MenuHandle`), laid out by their sections; the renderer draws them in place
-//! by key and sets them as the player does. The rows' data is the settings' own: their keys are the options file's
-//! lines (`tests/test_menu_ini_keys.py`'s FROZEN), never changed here.
+//! The game's settings as the Insert menu shows them (`game.h`'s `GameSettingRow` and `game_setting*`): every setting
+//! of the native system mods, as the settings service publishes them (`api::settings::MenuHandle`), laid out by their
+//! sections; the renderer draws them in place by key and sets them as the player does. The rows' data is the
+//! settings' own: their keys are the options file's lines (`tests/test_menu_ini_keys.py`'s FROZEN), never changed
+//! here. (They are not #2411's `GameMenuRow`s, `game/menu/rows.c`'s static data: a setting is its mod's, declared by
+//! it and gone with it, so the two kinds of row have names of their own.)
 //!
 //! The C list is made again from the service's snapshot when that changes (a value, a row shown or hidden), under a
 //! new generation; the list before it is kept alongside, so a pointer the renderer holds stays valid until the
@@ -17,7 +19,7 @@ use api::settings::{MenuHandle, MenuRow, SettingKind, SettingValue};
 
 use crate::options::{c_str, put_text};
 
-/// `GAME_ROW_*` of `game.h`.
+/// `GAME_SETTING_*` of `game.h`.
 pub mod kind {
     /// On or off.
     pub const TOGGLE: i32 = 0;
@@ -35,10 +37,10 @@ pub mod kind {
     pub const HEADING: i32 = 6;
 }
 
-/// `GameMenuRow` of `game.h`.
+/// `GameSettingRow` of `game.h`.
 #[repr(C)]
 #[derive(Debug)]
-pub struct GameMenuRow {
+pub struct GameSettingRow {
     key: *const c_char,
     label: *const c_char,
     help: *const c_char,
@@ -63,7 +65,7 @@ pub struct GameMenuRow {
 struct Built {
     generation: u64,
     from: Arc<Vec<MenuRow>>,
-    rows: Vec<GameMenuRow>,
+    rows: Vec<GameSettingRow>,
     _texts: Vec<CString>,
     _choices: Vec<Vec<*const c_char>>,
 }
@@ -130,7 +132,7 @@ fn build(generation: u64, from: Arc<Vec<MenuRow>>) -> Arc<Built> {
         };
         let after = r.section.after.as_deref().map_or(core::ptr::null(), &mut text);
         let before = r.section.before.as_deref().map_or(core::ptr::null(), &mut text);
-        rows.push(GameMenuRow {
+        rows.push(GameSettingRow {
             key: text(&r.key),
             label: text(&r.label),
             help: text(&r.help),
@@ -213,19 +215,19 @@ pub fn set(key: &str, v: i32) -> bool {
 
 /// The rows' generation: it moves on when the rows change (a value, a row shown or hidden). Any thread.
 #[unsafe(no_mangle)]
-pub extern "C" fn game_menu_generation() -> u64 {
+pub extern "C" fn game_settings_generation() -> u64 {
     current().generation
 }
 
 /// How many rows.
 #[unsafe(no_mangle)]
-pub extern "C" fn game_menu_row_count() -> c_int {
+pub extern "C" fn game_setting_count() -> c_int {
     c_int::try_from(current().rows.len()).unwrap_or(c_int::MAX)
 }
 
 /// Row `i`, NULL past the last; valid until the generation has changed twice.
 #[unsafe(no_mangle)]
-pub extern "C" fn game_menu_row(i: c_int) -> *const GameMenuRow {
+pub extern "C" fn game_setting_row(i: c_int) -> *const GameSettingRow {
     let built = current();
     // (the list is held by LISTS until two generations later: the pointer outlives this Arc)
     usize::try_from(i).ok().and_then(|i| built.rows.get(i)).map_or(core::ptr::null(), core::ptr::from_ref)
@@ -237,7 +239,7 @@ pub extern "C" fn game_menu_row(i: c_int) -> *const GameMenuRow {
 ///
 /// `key` null or NUL-terminated.
 #[unsafe(no_mangle)]
-pub unsafe extern "C" fn game_menu_get(key: *const c_char) -> c_int {
+pub unsafe extern "C" fn game_setting_get(key: *const c_char) -> c_int {
     // SAFETY: the caller's contract.
     let Some(key) = (unsafe { c_str(key) }) else { return 0 };
     row_of(&snapshot(), key).map_or(0, |r| int_of(&r.value))
@@ -249,7 +251,7 @@ pub unsafe extern "C" fn game_menu_get(key: *const c_char) -> c_int {
 ///
 /// `key` null or NUL-terminated.
 #[unsafe(no_mangle)]
-pub unsafe extern "C" fn game_menu_set(key: *const c_char, value: c_int) {
+pub unsafe extern "C" fn game_setting_set(key: *const c_char, value: c_int) {
     // SAFETY: the caller's contract.
     if let Some(key) = unsafe { c_str(key) } {
         set(key, value);
@@ -275,7 +277,7 @@ fn text_of(r: &MenuRow, value: i32) -> String {
 ///
 /// `key` null or NUL-terminated; `out` writable for `cap` bytes.
 #[unsafe(no_mangle)]
-pub unsafe extern "C" fn game_menu_text(key: *const c_char, value: c_int, out: *mut c_char, cap: usize) {
+pub unsafe extern "C" fn game_setting_text(key: *const c_char, value: c_int, out: *mut c_char, cap: usize) {
     // SAFETY: the caller's contract.
     let text = unsafe { c_str(key) }.and_then(|k| row_of(&snapshot(), k).map(|r| text_of(r, value))).unwrap_or_default();
     // SAFETY: the caller's contract.
@@ -286,9 +288,9 @@ pub unsafe extern "C" fn game_menu_text(key: *const c_char, value: c_int, out: *
 ///
 /// # Safety
 ///
-/// As `game_menu_text`.
+/// As `game_setting_text`.
 #[unsafe(no_mangle)]
-pub unsafe extern "C" fn game_menu_hint(key: *const c_char, value: c_int, out: *mut c_char, cap: usize) {
+pub unsafe extern "C" fn game_setting_hint(key: *const c_char, value: c_int, out: *mut c_char, cap: usize) {
     // SAFETY: the caller's contract.
     let hint = unsafe { c_str(key) }
         .and_then(|k| {

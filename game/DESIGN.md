@@ -280,11 +280,12 @@ Each entry: what the C did, and why it was wrong. Behaviour players see is other
 1. **Skip title's give-up clock ran while the Insert menu held the skip.** The 120 s limit counted wall time from the
    start, so a menu left open on the title for more than 120 s made the skip give up as soon as the menu closed. The
    clock now counts only time the skip is not held: it stops while the menu holds it and goes on after.
-2. **Skip title's fallback press could be taken by the wrong screen.** The timed fallback pressed A on a clock blind to
-   which screen waited, so the file list (`SystemLoadList_00`) could take a press before its own timed one, and the
-   presses did not match the log. Each press is now owned by the screen whose wait it is for: a press is made only for
-   the screen whose wait is current, is counted against that screen, and a wait that begins after the press was asked
-   for gets its own press, never the old one.
+2. **Skip title's fallback press could be taken by the wrong screen.** A press tapped just before a screen opened (the
+   fallback's blind A every 2 s, or a repeat) could be taken by that new screen, the file list (`SystemLoadList_00`),
+   which the C then pressed again on its own timer: the list moved on before its own press, and the presses no longer
+   matched the log. A wait that begins within 550 ms of one of the skip's presses (its A held 250 ms, plus the 300 ms
+   settle) now counts that press as its own, logged so, and is pressed again only as a repeat of it: each screen gets
+   exactly its own press.
 
 Further entries are added by the commit that fixes them.
 

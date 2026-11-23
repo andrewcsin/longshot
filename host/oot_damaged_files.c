@@ -26,7 +26,7 @@ static const struct { const char *damaged, *stand_in; } stand_ins[] = {
 };
 #define STAND_INS (sizeof stand_ins / sizeof *stand_ins)
 
-/* 1: the file starts as zstd data (a frame, or a skippable frame: nup.py zstd_start); 0: it does not; -1: it could not
+/* 1: the file starts as zstd data (a frame, or a skippable frame: rust/crates/game-files zstd::starts_as_zstd); 0: it does not; -1: it could not
    be read, and is left to the open that follows */
 static int starts_as_zstd(const char *path) {
     unsigned char b[4];

@@ -1,0 +1,23 @@
+[package]
+name = "sysmod-voice-language"
+description = "Voice language, a system mod: the game's saved Voice Language option applied after a restart"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+rust-version.workspace = true
+publish = false
+
+[lib]
+name = "sysmod_voice_language"
+
+[dependencies]
+api.workspace = true
+oot.workspace = true
+
+[dev-dependencies]
+game-sites = { workspace = true, features = ["fake"] }
+host-sys = { workspace = true, features = ["fake"] }
+guest = { workspace = true, features = ["fake"] }
+
+[lints]
+workspace = true

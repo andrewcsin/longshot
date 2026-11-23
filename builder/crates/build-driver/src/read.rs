@@ -79,7 +79,8 @@ impl GameFiles for ReadStage {
                     fsx::write_atomic(&note, checks::damaged_note(&done.stand_ins).as_bytes())?;
                     checks::unresolved(&done.stand_ins)?;
                 }
-                // (a romfs folder in the game folder is read before the index: the links of a build from a dump goes)
+                // (the game reads a romfs folder beside it before the index (host/hos_main.c): the links a build from a
+                // dump folder made there go, as that build removes the index)
                 if out.join("romfs").is_dir() {
                     r.log("the game folder's romfs folder, a dump's linked by a build before, removed: the .nup's is read");
                     fsx::remove_tree(&out.join("romfs"))?;

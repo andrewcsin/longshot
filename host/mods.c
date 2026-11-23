@@ -10,9 +10,8 @@
    id "local/<name>" and "enabled", in the list's order, and "cheats" for the cheats' switches). A mod the file does not name
    goes after the named ones, by name, and is on: with no file the order is the folders' names. When two mods have the same
    file, the one lower in the list wins (with no file: the one whose name sorts last, as before). A change in the menu
-   applies at the next start (what the game reads is indexed at the start). longshot_mods.txt in the game folder, the
-   file of builds before mods.json, is read once when there is no mods.json yet and then put aside (read_state); the
-   game folder's mods.json is copied into the user folder once, as the settings are (carry_state).
+   applies at the next start (what the game reads is indexed at the start). The game folder's mods.json is copied into the
+   user folder once, as the settings are (carry_state).
    Every mod file is indexed once at the start (no disk lookups per open); nn_fs.c asks hos_mods_romfs for each rom:
    path and lists a folder's mod-only entries with the game's own (hos_mods_dir_extras). HOS_FS_OVERLAY (nn_fs.c) is
    looked at after this, so a test overlay wins over mods.
@@ -256,7 +255,6 @@ typedef struct { char *name; int enabled; } Synced;
 static Synced *synced;   /* the Mods tab's order and switches when the list was last read or written: what differs is this run's change */
 static int nsynced;
 static int list_bad, unsaved;           /* mods.json is not a list; the last change could not be written: the Mods tab says so (mod_text) */
-static char old_state_path[MAX_PATH];   /* longshot_mods.txt in the game folder: the list of builds before mods.json */
 static char state_game_dir[MAX_PATH];   /* the game folder state_file was given: note_state_file's, after a write too */
 static char state_note[MAX_PATH];       /* modcache/mods_json.txt: where the list is, for the build (note_state_file) */
 
@@ -314,7 +312,6 @@ static void state_file(const char *game_dir) {
     const char *options = hos_options_file(), *sep = options[0] ? last_sep(options) : NULL;
     const int n = sep ? snprintf(state_path, sizeof state_path, "%.*smods.json", (int)(sep + 1 - options), options) : -1;
     if (n < 0 || n >= (int)sizeof state_path) snprintf(state_path, sizeof state_path, "%smods.json", game_dir);
-    snprintf(old_state_path, sizeof old_state_path, "%slongshot_mods.txt", game_dir);
     snprintf(state_note, sizeof state_note, "%smodcache/mods_json.txt", game_dir);
     snprintf(state_game_dir, sizeof state_game_dir, "%s", game_dir);
 }
@@ -386,23 +383,6 @@ static void note_state_file(const char *game_dir) {
         hos_log("mods: cannot write %s: a build of the game that is not told the user folder does not find %s", state_note, state_path);
 }
 
-/* longshot_mods.txt as a list: one line a mod, "on <name>" or "off <name>", and "cheat <key> on|off" */
-static void read_old_state(char *text) {
-    for (char *line = text; line && *line;) {
-        char *end = strpbrk(line, "\r\n"), *next = end ? end + strspn(end, "\r\n") : NULL;
-        if (end) *end = 0;
-        const int on = !strncmp(line, "on ", 3), off = !strncmp(line, "off ", 4);
-        char id[MAX_PATH + 8], key[64], sw[8];
-        if ((on || off) && mod_id(line + (on ? 3 : 4), id, sizeof id)) {
-            ModsListMod *grown = (ModsListMod *)realloc(list.mods, sizeof *grown * (size_t)(list.nmods + 1));
-            if (grown) list.mods = grown, grown[list.nmods++] = (ModsListMod){_strdup(id), on, NULL, 0};
-        } else if (!strncmp(line, "cheat ", 6) && sscanf(line + 6, "%63s %7s", key, sw) == 2 && mods_list_utf8(key)) {
-            mods_list_cheat_set(&list, key, !strcmp(sw, "on"));
-        }
-        line = next;
-    }
-}
-
 /* The Mods tab's order and switches as the list has them now: from here on, what differs is a change of this run */
 static void sync_tab(void) {
     for (int i = 0; i < nsynced; i++) free(synced[i].name);
@@ -436,8 +416,6 @@ static void list_note(Mod *m) {
     if (n && m->note[n - 1] == ' ') m->note[n - 1] = 0;
 }
 
-static int write_state(void);
-
 /* the list in the file's order (the named first, the rest by name, on), the switches as it says */
 static void read_state(void) {
     qsort(mods, (size_t)nmods, sizeof *mods, mod_cmp);
@@ -445,8 +423,6 @@ static void read_state(void) {
     size_t len = 0;
     const char *why = "";
     char *text = there ? read_bytes(state_path, MODS_LIST_MAX, &len, &why) : NULL;
-    const char *own = getenv("HOS_OPTIONS_FILE");   /* (a run with a settings file of its own leaves the game folder's old list alone) */
-    int old = 0;
     if (text && mods_list_parse(&list, text, len, &why)) {
         hos_log("mods: the list (the order and the switches) is %s", state_path);
     } else if (there) {
@@ -454,9 +430,6 @@ static void read_state(void) {
         list_bad = 1;
         hos_log("mods: %s is not a list of mods (%s): every mod is on, in the order of the folders' names, until the Mods tab "
                 "changes something, which keeps this file as mods.json.bad and writes a new one", state_path, why);
-    } else if (!(own && own[0]) && (text = read_text(old_state_path)) != NULL) {   /* (the list of a build before mods.json, once) */
-        read_old_state(text);
-        old = 1;
     } else {
         hos_log("mods: no list yet (%s): every mod is on, in the order of the folders' names", state_path);
     }
@@ -482,14 +455,6 @@ static void read_state(void) {
         }
     free(ids);
     sync_tab();
-    if (old && write_state()) {   /* (read once: the old file is put aside, so nothing brings its list back) */
-        char aside[MAX_PATH + 16];
-        snprintf(aside, sizeof aside, "%s.imported", old_state_path);
-        const int moved = MoveFileExA(old_state_path, aside, MOVEFILE_REPLACE_EXISTING);
-        hos_log("mods: the order and the switches of %s are in %s now, where they are kept from here on; the old file %s", old_state_path,
-                state_path, moved ? "is kept as longshot_mods.txt.imported and never read again"
-                                  : "could not be renamed, and is read again only if mods.json goes missing");
-    }
 }
 
 /* One mod's entry as it is written: its entry in the file with what else that holds, or a new one; the switch the tab's

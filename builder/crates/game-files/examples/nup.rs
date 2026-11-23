@@ -1,4 +1,4 @@
-//! A .nup listed, verified, its exefs extracted or its romfs indexed (parity checks against the old builder's).
+//! A .nup listed, verified, its exefs extracted or its romfs indexed (a developer's look at one, its counts and sizes).
 //!
 //! ```text
 //! cargo run --release --example nup -- <file.nup>                                   list the titles

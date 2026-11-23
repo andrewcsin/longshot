@@ -49,7 +49,7 @@ cargo test -p game-files
 
 The .nup listed and verified, the romfs index written and read, NSO loading and its bounds, zstd and ZBIC frames
 (against frames the zstd command made, `testdata/`), the patch formats, the checks, the title, the
-disk. The examples (`nup`, `mods`) are for parity checks and `tests/test_mods_list.py`.
+disk. The examples: `nup`, a .nup listed, verified, extracted or indexed by hand; `mods`, for `tests/test_mods_list.py`.
 
 See [the romfs, read in place](../../../docs/dev/reference/builder.md#the-romfs-read-in-place),
 [a build](../../../docs/dev/reference/builder.md#a-build) (step 2, read), [ExeFS patch mods](../../../docs/dev/reference/hooks.md#exefs-patch-mods)

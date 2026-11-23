@@ -30,6 +30,10 @@ use crate::told::Told;
 pub const KEY: &str = "skip_title_screen";
 /// The row's old option number (`HOS_OPT_SKIP_TITLE`), for input movies recorded before.
 pub const LEGACY_ID: u16 = 44;
+/// Skip opening's key (the Insert menu's row; `HOS_OPT_SKIP_OPENING` was its number).
+pub const OPENING_KEY: &str = "skip_opening";
+/// Skip opening's old option number, for input movies.
+pub const OPENING_LEGACY_ID: u16 = 52;
 /// The sites whose waits the skip hears.
 pub const SITES: [&str; 2] = ["menu.buttonWait", "menu.buttonWaitNoDecideAnim"];
 /// The renderer's option that is 1 while the Insert menu is open (`rx_option(1, 0)` in the C).
@@ -38,6 +42,43 @@ const INSERT_MENU_OPTION: i32 = 1;
 const PRESS_HOLD_NS: i64 = 200_000_000;
 
 const PERMISSIONS: &[&str] = &["state.read", "input.write", "hooks.unsafe"];
+
+/// The Gameplay tab's Skip opening row, as `game/menu/rows.c` had it: the knob `oot::session` reads at the opening's
+/// sites.
+#[must_use]
+pub fn opening_setting() -> SettingDecl {
+    SettingDecl {
+        key: Cow::Borrowed(OPENING_KEY),
+        kind: SettingKind::Toggle,
+        default: SettingValue::Bool(false),
+        label: Cow::Borrowed("Skip opening"),
+        help: Cow::Borrowed(
+            "Skips the new-game opening (the story movie and Navi waking Link) and leaves later cutscenes, the Deku Tree \
+             meeting, and the title screen alone.",
+        ),
+        section: Section {
+            tab: Cow::Borrowed("gameplay"),
+            heading: Cow::Borrowed(""),
+            order: 600,
+            after: None,
+            before: Some(Cow::Borrowed("bug_report")),
+        },
+        restart: false,
+        preset_exempt: true,
+        store: Store::Options,
+        legacy_id: Some(OPENING_LEGACY_ID),
+        shown_if: None,
+    }
+}
+
+/// Skip opening's value this run: `HOS_SKIP_OPENING` when it is set (a test run's), else the row's.
+fn opening_on(cx: &mut ModCx<'_>) -> bool {
+    match host_sys::paths::switch("HOS_SKIP_OPENING").as_deref() {
+        Some("1" | "on" | "true" | "yes") => true,
+        Some("0" | "off" | "false" | "no") => false,
+        _ => cx.settings().get_bool(OPENING_KEY).unwrap_or(false),
+    }
+}
 
 /// The Gameplay tab's Skip title screen row, as `gpu/vk/menu/gameplay.cpp` had it.
 #[must_use]
@@ -75,7 +116,7 @@ pub fn manifest() -> Manifest {
         version: Cow::Borrowed("1.0.0"),
         permissions: Cow::Borrowed(PERMISSIONS),
         sites: Cow::Borrowed(&SITES),
-        settings: Cow::Owned(vec![setting()]),
+        settings: Cow::Owned(vec![setting(), opening_setting()]),
         enabled: Enabled::Always,
         required: false,
         legacy_switch: None,
@@ -199,6 +240,13 @@ impl Mod for SkipTitle {
     }
 
     fn start(&mut self, cx: &mut ModCx<'_>) -> Result<(), ModError> {
+        // (Skip opening: oot::session's knob, read by the core's opening sites; the game's opening again when the mod
+        // stops)
+        oot::session::set_skip_opening(opening_on(cx));
+        cx.journal().live(api::journal::Live {
+            what: "Skip opening".into(),
+            undo: Box::new(|_, _| oot::session::set_skip_opening(false)),
+        });
         // (the row applies after a restart: off at the start, the sites are never hooked, and the machine ends at its
         // first frame)
         if cx.settings().get_bool(KEY)? {
@@ -216,6 +264,12 @@ impl Mod for SkipTitle {
         self.machine.input(now_ms(), &told, &mut GameEnv { cx: &mut *cx });
         if self.machine.finished() {
             self.unhook(cx);
+        }
+    }
+
+    fn setting_changed(&mut self, cx: &mut ModCx<'_>, key: &str) {
+        if key == OPENING_KEY {
+            oot::session::set_skip_opening(opening_on(cx));
         }
     }
 

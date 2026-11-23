@@ -3,17 +3,21 @@ the copy helpers at the submit and the take of the capture waits for them, so th
 memcpy while it submits. The fixture cuts capture_make and the copy machinery out of the real source, fills a window of
 guest memory, and checks what the submit leaves behind: when the config defers (RX_VK_CAPTURE_ASYNC on, the render thread
 on, helpers and 128+ pages) the copied/slots lists are empty right after the submit and the take's wait builds them;
-otherwise the copy is done on the submitting thread, as before. Every run checks the copied pages' bytes against the
-guest's. On main (the synchronous capture_make) the default run fails: the submit ran the copy to completion. The broken
-variant (the defer forced off in the generated fixture) must fail on the fix too. From the source: the take waits for
-the copy before the late pass runs (it notes the pages it finds late only at the take in the copy's sidx, which the
-in-flight copy is reading).
+otherwise the copy is done on the submitting thread, as before. While the copy is held, the fixture rewrites a scatter
+of the pages (the game keeps writing during an async copy: the gap the deferral opens), and every run checks the copied
+pages' bytes: the rewritten ones, each byte the submit's or the write's value (the mix of both frames in one page is
+the documented late pages' class: checked per byte, not prevented); the others, the guest's exactly. On main (the
+synchronous capture_make) the default run fails: the submit ran the copy to completion. The broken variant (the defer
+forced off in the generated fixture) must fail on the fix too. From the source: the take waits for the copy before the
+late pass runs (it notes the pages it finds late only at the take in the copy's sidx, which the in-flight copy is
+reading).
 
 python -I -B tests/test_capture_async_copy.py [--cxx g++]
 
-Still to test: the fixture's guest is static (the real game keeps writing during an async copy - the design's premise,
-checked in game); guarded_copy's failure path (Windows' fault in the copy) is not modeled; the capture buffer is ordinary
-RAM, not a GPU buffer.
+Still to test: the gap write's mixed pages, when the helper's copy of a page meets the write's (the check above lets
+the submit's or the write's value per byte, never a third one; the mix itself is not reproduced on demand);
+guarded_copy's failure path (Windows' fault in the copy) is not modeled; the capture buffer is ordinary RAM, not a GPU
+buffer.
 """
 import argparse
 import os
@@ -171,6 +175,7 @@ void cap_buf_free(VkBuffer, VmaAllocation, void* map, uint64_t, bool = false) { 
 bool stage_get(Capture&, size_t) { return true; }
 void stage_put(Capture&) {}
 void logf(const char*, ...) {}
+bool cap_exit_hook_register() { return true; }   // (the process's exit's hook: the fixture does not run the process's exit)
 @CPART@
 @CHELP@
 @CHMAIN@
@@ -195,12 +200,14 @@ int main() {
     for (int64_t i = 0; i < n; i++) g_pages[(size_t)i] = (uint32_t)i;
     cap_ranges.push_back({0, (uint64_t)n * 4096});
     const bool deferred = fixture_async_on() && replay_render_thread_on() && capture_copy_helpers() > 0 && n >= 128;
+    std::vector<uint32_t> rewritten;   // (the pages the fixture rewrites while the copy is held: the gap write, below)
     @MAKE_CALL@
     CHECKF((bool)c, "capture_make returned nothing");
     if (deferred) {
         CHECKF(c->copied.empty() && c->nbytes == 0,
                "the submit ran the capture's copy to completion on the submitting thread (the jump stutters)");
         @DEFERRED_EXTRA@
+        @GAP_WRITE@
         @TAKE@
     } else {
         CHECKF(c->copied.size() == (size_t)n && c->nbytes == (size_t)n * 4096,
@@ -212,17 +219,26 @@ int main() {
     uint8_t* m = (uint8_t*)c->map;
     CHECKF(m, "the capture has no buffer");
     size_t bad = 0;
-    for (size_t i = 0; i < c->copied.size(); i++)
-        if (c->slots[i] >= (uint32_t)n ||
-            std::memcmp(m + (size_t)c->slots[i] * 4096, g_guest + (size_t)c->copied[i] * 4096, 4096) != 0)
-            bad++;
-    CHECKF(bad == 0, "%zu of the copied pages hold bytes that are not the guest's", bad);
+    for (size_t i = 0; i < c->copied.size(); i++) {
+        const uint32_t pg = c->copied[i];
+        if (c->slots[i] >= (uint32_t)n) { bad++; continue; }
+        const uint8_t* p = m + (size_t)c->slots[i] * 4096;
+        const uint8_t* g = g_guest + (size_t)pg * 4096;
+        if (std::find(rewritten.begin(), rewritten.end(), pg) != rewritten.end()) {
+            // (rewritten while the copy was held: each byte is the submit's or the write's value, never a third one -
+            // the mix of both frames in one page is the documented late pages' class, checked per byte, not prevented)
+            for (int j = 0; j < 4096; j++)
+                if (p[j] != g[j] && p[j] != (uint8_t)(g[j] + 255)) bad++;
+        } else if (std::memcmp(p, g, 4096) != 0) bad++;
+    }
+    CHECKF(bad == 0, "%zu of the captured bytes hold neither the submit's nor the write's value", bad);
     std::free(g_guest);
     std::printf("PASS: %s\n", deferred
                 ? "the submit left the capture's copy to the helpers and the take waited for it"
                 : "the capture's copy ran synchronously on the submitting thread");
     std::fflush(stdout);
-    // (the helpers are detached and wait on copy_helpers' condition variable for good: _Exit skips their destruction)
+    // (the process's exit hook (cap_exit_note) stops and joins the helpers, which the fixture does not run: _Exit skips
+    // copy_helpers' destruction, which would wait for them)
     std::_Exit(0);
 }
 '''
@@ -235,13 +251,24 @@ int main() {
         "@DEFERRED_EXTRA@": 'CHECKF(c->copy_pending, "the submit left the copy neither pending nor done");' if fixed else "",
         "@SYNC_EXTRA@": 'CHECKF(!c->copy_pending, "the synchronous copy is still pending");' if fixed else "",
         "@TAKE@": "capture_copy_wait(*c);" if fixed else "",
+        # (the game keeps writing while the copy is held: the gap the deferral opens - a page the game rewrites in it
+        # holds the newer - or the mixed - bytes in the capture; the check above lets the submit's or the write's value
+        # per byte, never a third one. The window is the helper pool's: the take waits for the copy)
+        "@GAP_WRITE@": '''
+        const int nrew = 16;
+        for (int64_t r = 0; r < nrew; r++) {
+            const uint32_t pg = (uint32_t)(r * (n / nrew));
+            rewritten.push_back(pg);
+            for (int64_t j = 0; j < 4096; j++) g_guest[(size_t)pg * 4096 + j] = (uint8_t)(pg * 7 + j * 13 + 1);
+        }''' if fixed else "",
     }
     for key, value in fill.items():
         fixture = fixture.replace(key, value)
     if leftover := re.findall(r"@\w+@", fixture):
         raise SystemExit("the fixture still has unfilled slots: " + ", ".join(sorted(set(leftover))))
-    # (a hermetic env: no HOS_/RX_VK_ name from the test's own environment, the helpers' number said per run)
-    base_env = {k: v for k, v in os.environ.items() if not k.startswith(("HOS_", "RX_VK_"))}
+    # (a hermetic env: no HOS_/RX_VK_/FIX_ name from the test's own environment - a FIX_RENDER_THREAD=0 or a FIX_PAGES in
+    # it would steer a run's config, its explicit values set per run only - the helpers' number said per run)
+    base_env = {k: v for k, v in os.environ.items() if not k.startswith(("HOS_", "RX_VK_", "FIX_"))}
     runs = [
         ("the submit, the default config", {}),
         ("RX_VK_CAPTURE_ASYNC=0", {"RX_VK_CAPTURE_ASYNC": "0"}),
@@ -251,9 +278,8 @@ int main() {
     ]
     failures = []
     with tempfile.TemporaryDirectory(prefix="capture-async-copy-") as tmp:
-        suffix = ".exe" if os.name == "nt" else ""
-        cpp = Path(tmp) / ("fixture.cpp" + suffix)
-        exe = Path(tmp) / ("fixture" + suffix)
+        cpp = Path(tmp) / "fixture.cpp"   # (the source's name ends in .cpp on every platform: a .exe would be a linker
+        exe = Path(tmp) / ("fixture.exe" if os.name == "nt" else "fixture")   # input to the compiler, the .exe the executable's name only)
         cpp.write_text(fixture, encoding="utf-8")
         # (_CRT_SECURE_NO_WARNINGS: the MSVC CRT's getenv deprecation, as the game's own Windows build passes)
         subprocess.run([a.cxx, "-std=c++20", "-O2", "-pthread", "-Wall", "-Wextra", "-Werror", "-D_CRT_SECURE_NO_WARNINGS",
@@ -273,8 +299,8 @@ int main() {
             needle = "if (defer && capture_async_on() && replay_render_thread_on())"
             if fixture.count(needle) != 1:
                 raise SystemExit("the broken variant: the defer condition is not unique in the fixture")
-            bcpp = Path(tmp) / ("fixture_broken.cpp" + suffix)
-            bexe = Path(tmp) / ("fixture_broken" + suffix)
+            bcpp = Path(tmp) / "fixture_broken.cpp"
+            bexe = Path(tmp) / ("fixture_broken.exe" if os.name == "nt" else "fixture_broken")
             bcpp.write_text(fixture.replace(needle, "if (defer && false && capture_async_on() && replay_render_thread_on())"),
                             encoding="utf-8")
             subprocess.run([a.cxx, "-std=c++20", "-O2", "-pthread", "-Wall", "-Wextra", "-Werror", "-D_CRT_SECURE_NO_WARNINGS",

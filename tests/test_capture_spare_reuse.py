@@ -126,6 +126,8 @@ static void destroy_buffer_later(VkBuffer b, VmaAllocation a) { destroy_buffer(b
 static bool env_on(const char*) { return false; }
 static unsigned cap_usage() { return 1; }
 static void logf(const char*, ...) {}
+static bool cap_exit_hook_register() { return true; }   // (the process's exit's hook: not run in this test)
+static void copy_helpers_stop_and_join() {}   // (the copy helpers are not started in this test)
 static bool create_buffer_cached(uint64_t, unsigned, VkBuffer& b, VmaAllocation& a, void** m, bool) {
     std::unique_lock lk(gate);
     entered = true;

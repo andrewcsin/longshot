@@ -4,7 +4,10 @@ take_capture's texture shadow copies its pages on the helpers (copy_pairs), and 
 (copy_pages), possibly from another thread at the same time. Each call must return with every one of its own copies
 made, whatever the other caller has queued, and none may wait forever. A caller runs its own parts no helper has taken:
 with every helper busy on another caller's copies, copy_pairs (pools_mu and shadow_mu held) still returns. The shadow pass itself is checked by its shape:
-the pages copied now keep their slots and are copied through copy_pairs, the others written are erased.
+the pages copied now keep their slots and are copied through copy_pairs, the others written are erased. At the end the
+process's exit runs as cap_exit_note runs it: the helpers' queue is drained (the copies skipped, each part's count let
+go, so a take still waiting for its copy finishes) and the helpers are joined, while the captures and the synchronization
+are still alive - the static destruction that would free them runs only after.
 
 python -I -B tests/test_capture_copy_helpers.py [--cxx g++]
 """
@@ -49,6 +52,7 @@ def main():
              block(source, "void copy_helper_main()"),
              block(source, "int capture_copy_helpers()"),
              block(source, "void copy_split(CopyPart whole"),
+             block(source, "void copy_helpers_stop_and_join() {"),
              block(source, "void copy_pages(const uint32_t* pages"),
              block(source, "void copy_pairs(const CopyPair* pairs")]
     fixture = r'''#include <algorithm>
@@ -68,7 +72,8 @@ constexpr uint64_t kPageShift = 12;
 static std::vector<uint8_t> guest(4096 * 4096);   // (16 MB of "guest memory")
 struct Host { void* guest_base() { return guest.data(); } uint64_t guest_size() { return guest.size(); } } host_obj, *host = &host_obj;
 static std::atomic<bool> hold_guest{false};   // (copy_pages' guest copies wait while it is set: the helpers kept busy)
-static std::atomic<bool> cap_shutting_down{false};   // (set at the process's exit: the fixture exits at once)
+static std::atomic<bool> cap_shutting_down{false};   // (in the game, set at the process's exit; the fixture's exit goes through copy_helpers.stop)
+static bool cap_exit_hook_register() { return true; }   // (the process's exit's hook: the fixture does not run the process's exit)
 static std::atomic<int> held{0};
 static bool guarded_copy(void* dst, const void* src, size_t n) {
     if (hold_guest.load()) {
@@ -131,12 +136,35 @@ int main() {
         held_caller.join();
         for (size_t i = 0; i < pages.size(); i++) CHECK(ok[i] && std::memcmp(out.data() + i * 4096, guest.data() + i * 4096, 4096) == 0);
     }
+    {   // (the process's exit (cap_exit_note): a take still waiting for its copy when the exit starts, and parts the
+        int left = 3;   // helpers had not taken yet: the exit drains the queue - the copies skipped, each part's count
+        std::vector<uint32_t> pages(3000);   // let go - and joins the helpers, while the captures and the synchronization
+        std::vector<uint8_t> out(pages.size() * 4096), ok(pages.size());
+        for (size_t i = 0; i < pages.size(); i++) pages[i] = (uint32_t)i;
+        CopyPart w{pages.data(), 0, 3, out.data(), ok.data()};
+        w.left = &left;
+        {
+            std::lock_guard lk(copy_helpers.mu);
+            for (int i = 0; i < 3; i++) {
+                CopyPart q = w;
+                q.i0 = i, q.i1 = i + 1;
+                copy_helpers.parts.push_back(q);
+            }
+        }
+        std::thread waiter([&] {
+            std::unique_lock lk(copy_helpers.mu);
+            copy_helpers.done.wait(lk, [&] { return left == 0; });
+        });
+        copy_helpers_stop_and_join();   // (cap_exit_note's, as the atexit hook runs it)
+        CHECK(left == 0);
+        waiter.join();
+    }
     std::printf("PASS: copy_pairs and copy_pages share the helpers; each call returns with its own copies made, "
-                "its own parts run by itself when the helpers are busy\n");
+                "its own parts run by itself when the helpers are busy; the exit drains their queue and joins them\n");
     std::fflush(stdout);
-    // (the helpers are detached and wait on copy_helpers' condition variable for good: running its destructor at exit would
-    // wait for them, as the game never does)
-    std::_Exit(0);
+    // (the helpers are stopped and joined above, as the process's exit does (cap_exit_note): no helper runs anymore, so
+    // the plain return and its destructors are safe)
+    return 0;
 }
 '''
     with tempfile.TemporaryDirectory(prefix="capture-copy-helpers-") as tmp:

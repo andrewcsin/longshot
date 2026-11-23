@@ -211,3 +211,71 @@ fn a_lifted_unit_s_text_made_on_demand_compiles_to_its_file_s_object_and_is_kept
     assert_eq!((pending.compiled, made.0.lock().unwrap().len()), (0, 2));
     assert_eq!(pending.keys, c.keys);
 }
+
+/// A lifted unit's texts in turn: the first asked for, then the next, the last one from then on.
+struct Turns(Mutex<Vec<String>>);
+
+impl build_compile::IrText for Turns {
+    fn text(&self, _name: &str) -> build_core::Result<String> {
+        let mut t = self.0.lock().unwrap();
+        Ok(if t.len() > 1 { t.remove(0) } else { t[0].clone() })
+    }
+}
+
+/// A lifted unit whose text the PC changed (players' builds stopped on one-character typos in the lift's output: main's
+/// #2305): made again, it comes out right and compiles in the same build, and the build says what happened. Changed
+/// twice, the build stops saying it is the PC; the same refused text twice is the compiler's error, as before.
+#[test]
+fn a_lifted_text_the_pc_changed_is_made_again_and_compiled() {
+    let Some(cc) = clang() else { return };
+    let right = "source_filename = \"lifted_80000000.ll\"\ndefine i32 @f_80000000(i32 %a) {\n  %b = add i32 %a, 1\n  ret i32 %b\n}\n";
+    let typo = |w: &str| right.replace("add i32", w);
+    for (case, texts, compiles, changed) in [
+        ("changed once", vec![typo("add i33"), right.to_string()], true, true),
+        ("changed twice", vec![typo("add i33"), typo("add i34")], false, true),
+        ("the same twice", vec![typo("add i33")], false, false),
+    ] {
+        let d = Path::new(env!("CARGO_TARGET_TMPDIR")).join(format!("ir_changed_{}", case.replace(' ', "_")));
+        let _ = std::fs::remove_dir_all(&d);
+        let (gen_dir, obj) = (d.join("gen"), d.join("obj"));
+        std::fs::create_dir_all(&gen_dir).unwrap();
+        std::fs::create_dir_all(&obj).unwrap();
+        let unit = Unit {
+            name: "lifted_80000000.ll".into(),
+            module: Module::Game,
+            kind: Kind::LiftedIr,
+            compiler: cc.clone(),
+            source: gen_dir.join("lifted_80000000.ll"),
+            object: obj.join("a.o"),
+            flags: vec!["-O1".into(), "-g0".into(), "-Wno-override-module".into()],
+            extra: vec![],
+            depfile: false,
+            third_party: false,
+            listed: Some(build_compile::plan::Listed { sha1: "-".into(), bytes: right.len() as u64, cost: 1 }),
+        };
+        let state = State::load(&d);
+        let store = Store::open(&d.join("store"));
+        let mut compilers = HashMap::new();
+        compilers.insert(cc.clone(), state.compiler(&cc, || key::compiler_identity(&cc)).unwrap());
+        let mut keys = Keys::new(Anchors::new(), &state, &store, None, compilers);
+        keys.ir = Some(build_compile::IrSource(Arc::new(Turns(Mutex::new(texts)))));
+        let buf = Buf::default();
+        let r = Reporter::to(Format::Json, Box::new(buf.clone()));
+        let session = Session { jobs: 1, gate: None, reporter: &r, compdb: None };
+        let c = compile_all(&[unit], &keys, &session).unwrap();
+        let said = String::from_utf8(buf.0.lock().unwrap().clone()).unwrap();
+        assert_eq!(c.failed.is_empty(), compiles, "{case}: {c:?}");
+        assert_eq!(said.contains("\"translation_damaged\""), compiles && changed, "{case}: {said}");
+        if !compiles {
+            assert_eq!(c.failed[0].changed_by_pc, changed, "{case}");
+            let failure = build_compile::Failure {
+                stopped: build_compile::Stopped::Compile,
+                units: c.failed.clone(),
+                objects: vec![],
+                text: String::new(),
+            };
+            let e = failure.error().to_string();
+            assert_eq!(e.contains("this PC's memory, its processor or the drive"), changed, "{case}: {e}");
+        }
+    }
+}

@@ -258,6 +258,13 @@ standard input (`-x ir -`), in the compile's worker under the memory gate. The t
 the units made are noted in `units.txt` with their content keys: the next build knows every object's key without
 making a text, and an `update` with nothing changed makes none.
 
+A unit whose text the compiler refused (a compile error, not a compiler the system stopped) has its text made again and
+is tried once more, alone. The lift makes the same text from the same inputs, byte for byte, so a text that comes out
+different was changed by the PC's memory or processor: it compiles now, and the build says so (`translation_damaged`,
+with what to check). Refused again with another text again, the build stops saying the PC changes what it makes;
+refused again with the same text, with the compiler's error, as before (players' builds stopped on one-character
+typos in the lift's output: `uint65_t`, an undeclared `x`).
+
 On the game: gen/ is 26 MB instead of 5.7 GB. A first build at 23 jobs on all 24 threads of this PC took 180 s
 without the texts and 173 s with them written (one build each, within the runs' noise: the texts are made in the
 compile's workers instead of before it). `LONGSHOT_KEEP_IR=1`, `longshot-builder dev lift` and an instrumented lift write

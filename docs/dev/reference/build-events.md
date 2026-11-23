@@ -97,7 +97,7 @@ code the builder can say is in this table, and only those (`build-driver/tests/c
 | The upscalers' vendor files | `license_not_accepted` (a vendor's license not accepted for its files' pin: an update asks again after the builder moves to a new pin), `bad_license`, `download_failed` |
 | The lift and the compile | `image_missing`, `lift_missing`, `compiler_missing`, `cpu_unknown`, `compile_failed`, `link_failed`, `renderer_link_failed`, `ffmpeg_missing`, `vulkan_headers_missing`, `dlss_sdk_missing` |
 | `share` | `pipelines_not_shared` |
-| Warnings | `slow_disk`, `low_disk_space`, `asset_not_made` (the game shows its own text, prompts or shaders without it), `shaders_not_prepared` (the game prepares them at its first start), `romfs_copied`, `no_npdm`, `prompts_ring`, `prompts_hint`, `prompt_picture_missing`, `prompt_picture_size`, `prompts_textures` (a texture the prompts draw on is not the size or format the builder knows: the game keeps its own icons) |
+| Warnings | `slow_disk`, `low_disk_space`, `asset_not_made` (the game shows its own text, prompts or shaders without it), `shaders_not_prepared` (the game prepares them at its first start), `translation_damaged` (a lifted unit's text came out different when made again, so the PC changed it; compiled again), `romfs_copied`, `no_npdm`, `prompts_ring`, `prompts_hint`, `prompt_picture_missing`, `prompt_picture_size`, `prompts_textures` (a texture the prompts draw on is not the size or format the builder knows: the game keeps its own icons) |
 
 ## Exit status
 

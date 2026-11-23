@@ -50,6 +50,9 @@ pub struct FailedUnit {
     pub from_lift: bool,
     /// The compiler's last words.
     pub text: String,
+    /// Its text, made again from the same lift, came out different and was refused again: the PC's memory, its
+    /// processor or the drive changed it (the lift makes the same text from the same inputs, byte for byte).
+    pub changed_by_pc: bool,
 }
 
 /// Where a build that did not finish stopped.
@@ -80,6 +83,17 @@ impl Failure {
     /// The error the player reads.
     pub fn error(&self) -> Error {
         match self.stopped {
+            Stopped::Compile if !self.units.is_empty() && self.units.iter().all(|u| u.changed_by_pc) => Error::player(
+                "compile_failed",
+                format!(
+                    "The translated game came out damaged twice: {} file(s) ({}) were different each time they were made \
+                     from the same translation, which never happens on its own, so this PC's memory, its processor or the \
+                     drive changes what the build makes. Turn off any memory or processor overclock (XMP, EXPO), test the \
+                     memory, check the drive for errors, then build again.",
+                    self.units.len(),
+                    self.units.iter().map(|u| u.name.as_str()).collect::<Vec<_>>().join(", ")
+                ),
+            ),
             Stopped::Compile => Error::player(
                 "compile_failed",
                 format!(
@@ -491,7 +505,7 @@ pub fn compile_all(units: &[Unit], keys: &Keys, s: &Session) -> Result<Compiled>
     let total_expected: f64 = work.iter().map(|&i| expect[i]).sum::<f64>().max(1e-9);
     let mut done_expected = 0.0;
     r.progress(0.0);
-    let mut failed: Vec<(usize, String, bool)> = Vec::new();
+    let mut failed: Vec<(usize, String, bool, Option<String>)> = Vec::new();
     let mut fatal: Option<Error> = None;
     let mut seconds_by = (0.0, 0.0);
     let mut compiled = 0usize;
@@ -546,14 +560,14 @@ pub fn compile_all(units: &[Unit], keys: &Keys, s: &Session) -> Result<Compiled>
                 }
                 Made::Stored(k) => key[i] = Some(k),
                 Made::Unstored => compiled += 1,
-                Made::Failed { text, killed } => {
+                Made::Failed { text, killed, made } => {
                     r.log(format!(
                         "not compiled: {} ({secs:.0}s){}:\n{}",
                         units[i].name,
-                        if killed || !cfg!(unix) { ", tried again alone at the end" } else { "" },
+                        if killed || !cfg!(unix) || made.is_some() { ", tried again alone at the end" } else { "" },
                         compile::short(&text, 1500)
                     ));
-                    failed.push((i, text, killed));
+                    failed.push((i, text, killed, made));
                     return true;
                 }
             }
@@ -574,18 +588,37 @@ pub fn compile_all(units: &[Unit], keys: &Keys, s: &Session) -> Result<Compiled>
     // failed compile again one at a time, with all the memory, before the build gives up)
     let mut still = Vec::new();
     let mut retried = 0;
-    for (i, text, killed) in std::mem::take(&mut failed) {
+    let mut changed = Vec::new(); // (lifted units whose text came out different when made again)
+    for (i, text, killed, first) in std::mem::take(&mut failed) {
         // (a compile error is said once: only a compiler the system stopped is worth a try alone. Windows does not
-        // always tell an out-of-memory end from another, so there every failure is tried again)
-        if !killed && cfg!(unix) {
+        // always tell an out-of-memory end from another, so there every failure is tried again. A lifted unit whose
+        // text was made now is tried again too: its text is made again, and the lift makes the same text from the
+        // same inputs, so one that comes out different was changed by the PC's memory or processor, and compiles
+        // now (players' builds stopped on one-character typos in the lift's output: main's #2305))
+        if !killed && cfg!(unix) && first.is_none() {
             r.send(Event::Unit { name: units[i].name.clone(), seconds: 0.0, result: UnitResult::Failed });
             r.log(format!("FAILED {}:\n{text}", units[i].name));
-            still.push(FailedUnit { name: units[i].name.clone(), from_lift: units[i].kind.from_lift(), text });
+            still.push(FailedUnit {
+                name: units[i].name.clone(),
+                from_lift: units[i].kind.from_lift(),
+                text,
+                changed_by_pc: false,
+            });
             continue;
         }
         let (made, secs, peak) = one(i, None);
         let made = made?;
         record(i, &made, secs, peak, true);
+        // (made again and other than the first: the first was the PC's. A refused text that compiles when made again
+        // (a compile error, not a compiler the system stopped) was another text too)
+        let differed = first.is_some()
+            && match &made {
+                Made::Failed { made: again, .. } => again.is_some() && *again != first,
+                _ => !killed,
+            };
+        if differed && !matches!(made, Made::Failed { .. }) {
+            changed.push(units[i].name.clone());
+        }
         match made {
             Made::Compiled(k) => {
                 key[i] = Some(k);
@@ -595,12 +628,30 @@ pub fn compile_all(units: &[Unit], keys: &Keys, s: &Session) -> Result<Compiled>
             Made::Unstored => retried += 1,
             Made::Failed { text, .. } => {
                 r.log(format!("FAILED {} ({secs:.0}s, alone too):\n{text}", units[i].name));
-                still.push(FailedUnit { name: units[i].name.clone(), from_lift: units[i].kind.from_lift(), text });
+                still.push(FailedUnit {
+                    name: units[i].name.clone(),
+                    from_lift: units[i].kind.from_lift(),
+                    text,
+                    changed_by_pc: differed,
+                });
                 continue;
             }
         }
         pending.remove(&i);
         r.send(Event::Eta { seconds: eta(&pending) });
+    }
+    if !changed.is_empty() {
+        r.warn(
+            "translation_damaged",
+            format!(
+                "{} translated file(s) ({}) came out different when made again from the same translation, which never \
+                 happens on its own: this PC's memory, its processor or the drive changed what the build made. They were \
+                 compiled again. If this keeps happening, turn off any memory or processor overclock (XMP, EXPO), test \
+                 the memory and check the drive for errors.",
+                changed.len(),
+                changed.join(", ")
+            ),
+        );
     }
     r.log(format!("compiled in {:.0}s, {} failed", compile::since(t_compile), still.len()));
     r.log(format!(

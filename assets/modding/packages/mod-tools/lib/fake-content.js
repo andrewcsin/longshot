@@ -14,7 +14,7 @@
 
 import fs from "node:fs";
 import path from "node:path";
-import vm from "node:vm";
+import vm from "./vm.js";   // (node:vm in Node, the game's realms under the game: lib/host.js)
 import { fileURLToPath, pathToFileURL } from "node:url";
 import { ApiError, services } from "./services.js";
 import { compileFile, isTypeScript, isTypeScriptMod, loadCompiler, resolveSourceImport } from "./compile.js";

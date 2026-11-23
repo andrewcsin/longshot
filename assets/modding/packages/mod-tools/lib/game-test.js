@@ -14,7 +14,7 @@
 
 import fs from "node:fs";
 import path from "node:path";
-import vm from "node:vm";
+import vm from "./vm.js";   // (node:vm in Node, the game's realms under the game: lib/host.js)
 import { fileURLToPath } from "node:url";
 import { FakeGame, readManifest } from "./fake-game.js";
 import { events as eventPayloads } from "./services.js";

@@ -2,7 +2,7 @@
 // (lib/fake-files.js, which the commands run under the game exe import too, has the game's rules without node:vm).
 
 import path from "node:path";
-import vm from "node:vm";
+import vm from "./vm.js";   // (node:vm in Node, the game's realms under the game: lib/host.js)
 import { pathToFileURL } from "node:url";
 import { loadFile, parseJson, pathProblem, textOf } from "./fake-files.js";
 

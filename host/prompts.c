@@ -397,14 +397,14 @@ static uint8_t *merge_restbl(const uint8_t *a, size_t an, const uint8_t *b, size
 
 /* the RomFS's size table (System/Resource/ResourceSizeTable.*.rsizetable.zs) whose path in lower case is key; with key NULL,
    the one whose name sorts first (the game has opened none yet: the font asked first). Its RomFS path into out; 0 none */
-typedef struct { const char *key; char name[MAX_PATH]; } TableHunt;
+typedef struct { const char *key; char name[HOS_ROMFS_PATH]; } TableHunt;
 static void table_of(void *arg, const char *name, int is_dir, uint64_t size) {
     (void)size;
     TableHunt *h = (TableHunt *)arg;
     const size_t n = strlen(name);
-    char low[MAX_PATH];
+    char low[HOS_ROMFS_PATH];
     if (is_dir || n < 32 || (size_t)snprintf(low, sizeof low, "system/resource/%s", name) >= sizeof low) return;
-    for (char *p = low; *p; p++) *p = (char)tolower((unsigned char)*p);
+    for (char *p = low; *p; p++) *p = (char)hos_romfs_fold((unsigned char)*p);
     if (strncmp(low + 16, "resourcesizetable.", 18) || strcmp(low + strlen(low) - 14, ".rsizetable.zs")) return;
     if (h->key ? !strcmp(low, h->key) : !h->name[0] || strcmp(name, h->name) < 0) snprintf(h->name, sizeof h->name, "%s", name);
 }
@@ -1465,7 +1465,7 @@ static int build(char *out, size_t cap) {
     if (opened_table[0]) {
         snprintf(table, sizeof table, "%s", opened_table);
     } else if (game_table(NULL, table, sizeof table)) {
-        for (char *p = table; *p; p++) *p = (char)tolower((unsigned char)*p);
+        for (char *p = table; *p; p++) *p = (char)hos_romfs_fold((unsigned char)*p);
     } else {
         hos_log("prompts: the game's files have no resource size table: the game's own icons in texts");
         return 0;

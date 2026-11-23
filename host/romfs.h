@@ -15,6 +15,11 @@
 #include <stddef.h>
 #include <stdint.h>
 
+/* The longest RomFS path the host's RomFS code takes, its 0 included (the game's longest is far shorter) */
+#define HOS_ROMFS_PATH 1024
+/* c's letter folded to lower case, ASCII only: how a RomFS path matches in any case (Windows' file names fold so) */
+static inline int hos_romfs_fold(int c) { return c >= 'A' && c <= 'Z' ? c + 32 : c; }
+
 /* the bytes of zstd-stored files decoded in memory now, open or kept */
 uint64_t hos_romfs_decoded_bytes(void);
 

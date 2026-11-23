@@ -22,7 +22,7 @@ size_t hos_zs_frame(void *dst, size_t cap, const void *src, size_t n);
 size_t hos_zs_frame_head(void *dst, size_t cap, const void *src, size_t n);
 void hos_log(const char *fmt, ...);   /* (hos_thread.c) */
 
-#define CAP 1024
+#define CAP HOS_ROMFS_PATH
 #ifdef _WIN32
 #define SEP '\\'
 #else
@@ -227,7 +227,7 @@ int hos_romfs_stat(const char *rel, uint64_t *size) {
 /* ---- any case, in a folder: each part the folder's own entry of that name, its letters folded (ASCII) */
 static int same_folded(const char *a, const char *b, size_t n) {
     for (size_t i = 0; i < n; i++) {
-        const int x = a[i] >= 'A' && a[i] <= 'Z' ? a[i] + 32 : a[i], y = b[i] >= 'A' && b[i] <= 'Z' ? b[i] + 32 : b[i];
+        const int x = hos_romfs_fold((unsigned char)a[i]), y = hos_romfs_fold((unsigned char)b[i]);
         if (x != y || !a[i]) return 0;
     }
     return !a[n];

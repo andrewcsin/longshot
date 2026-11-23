@@ -55,7 +55,7 @@ static uint64_t hash_str(const char *s) {
     return h;
 }
 static void lower_slash(char *s) {
-    for (; *s; s++) *s = *s == '\\' ? '/' : (char)tolower((unsigned char)*s);
+    for (; *s; s++) *s = *s == '\\' ? '/' : (char)hos_romfs_fold((unsigned char)*s);
 }
 static const char *last_sep(const char *s) {   /* (a host path: '\' on Windows, '/' from host/posix) */
     const char *b = strrchr(s, '\\'), *f = strrchr(s, '/');
@@ -126,8 +126,8 @@ static void put(const char *key, const char *host, const char *rel, uint64_t siz
 typedef struct { char *host, *key; int mod, other; } Shipped;
 static Shipped *shipped;
 static int nshipped;
-static char sizes_rel[MAX_PATH];   /* the game's table, its RomFS path ("System/Resource/ResourceSizeTable...zs"), "" none */
-static char sizes_key[MAX_PATH];   /* the same, lower case */
+static char sizes_rel[HOS_ROMFS_PATH];   /* the game's table, its RomFS path ("System/Resource/ResourceSizeTable...zs"), "" none */
+static char sizes_key[HOS_ROMFS_PATH];   /* the same, lower case */
 static char sizes_served[MAX_PATH];   /* the table served in the game's place: the merged one, or a mod's as it is (merge_failed) */
 static int sizes_merged;              /* sizes_served is the merged table */
 static char sizes_fallback[MAX_PATH]; /* no merge: the last enabled mod's own table for this version, served as host/prompts.c makes it */
@@ -930,7 +930,7 @@ int hos_mods_dir_extras(const char *rel, int all, void (*fn)(void *, const char 
         if (!*name || strchr(name, '/')) continue;   /* (deeper) */
         const char *real = last_sep(e->host);   /* (the name as the mod spells it) */
         real = real ? real + 1 : e->host;
-        char game[MAX_PATH], spelled[MAX_PATH];
+        char game[HOS_ROMFS_PATH], spelled[HOS_ROMFS_PATH];
         snprintf(game, sizeof game, "%s/%s", rel, real);
         if (!all && hos_romfs_case(game, spelled, sizeof spelled)) continue;   /* (the game's folder lists it already) */
         fn(arg, real, e->is_dir, e->size);

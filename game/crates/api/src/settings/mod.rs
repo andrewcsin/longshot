@@ -2,5 +2,6 @@
 //! (game/DESIGN.md, "Settings").
 
 pub mod decl;
+pub mod options;
 
 pub use decl::{Section, SettingDecl, SettingKind, SettingValue, Store};

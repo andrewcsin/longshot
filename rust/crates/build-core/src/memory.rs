@@ -112,27 +112,64 @@ impl Gate {
         }
     }
 
-    fn fits(&self, r: &Running, need: u64) -> bool {
+    /// The MB a new job may take now; `None`: no bound (the memory free cannot be told).
+    fn room(&self, r: &Running) -> Option<u64> {
         if let Some(limit) = self.limit {
-            return r.leases.values().map(|l| l.need).sum::<u64>() + need <= limit;
+            return Some(limit.saturating_sub(r.leases.values().map(|l| l.need).sum::<u64>()));
         }
-        let Some(free) = (self.free)() else { return true };
+        let free = (self.free)()?;
         // (what the running jobs may still take, on top of what they hold now)
         let owed: u64 = r.leases.values().map(|l| l.need.saturating_sub(l.pid.and_then(self.held).unwrap_or(0))).sum();
-        free.saturating_sub(owed).saturating_sub(self.reserve) >= need
+        Some(free.saturating_sub(owed).saturating_sub(self.reserve))
+    }
+
+    #[cfg(test)]
+    fn fits(&self, r: &Running, need: u64) -> bool {
+        self.room(r).is_none_or(|room| room >= need)
+    }
+
+    fn admit(&self, r: &mut Running, need: u64) -> Ticket<'_> {
+        let id = r.next;
+        r.next += 1;
+        r.leases.insert(id, Lease { need, pid: None });
+        Ticket { gate: self, id }
     }
 
     /// Waits until a job that needs `need` MB fits, and lets it in.
     pub fn enter(&self, need: u64) -> Ticket<'_> {
         let mut r = self.running.lock().unwrap_or_else(|p| p.into_inner());
-        while r.leases.len() >= self.floor && !self.fits(&r, need) {
+        while r.leases.len() >= self.floor && self.room(&r).is_some_and(|room| room < need) {
             // (the memory free is read again every second: a program opened during the build makes later jobs wait)
             r = self.changed.wait_timeout(r, Duration::from_secs(1)).unwrap_or_else(|p| p.into_inner()).0;
         }
-        let id = r.next;
-        r.next += 1;
-        r.leases.insert(id, Lease { need, pid: None });
-        Ticket { gate: self, id }
+        self.admit(&mut r, need)
+    }
+
+    /// Without waiting: the first of `needs` (MB each, in the caller's order of preference) that fits now, let in, with
+    /// its index; `None` when none does. The memory free is read once for all of them, so a scheduler can look past a
+    /// job too big for now to the next one that fits (the compile: the longest first, the CPUs kept busy meanwhile).
+    pub fn enter_first(&self, needs: &[u64]) -> Option<(usize, Ticket<'_>)> {
+        let mut r = self.running.lock().unwrap_or_else(|p| p.into_inner());
+        let first = if r.leases.len() < self.floor {
+            (!needs.is_empty()).then_some(0)
+        } else {
+            match self.room(&r) {
+                None => (!needs.is_empty()).then_some(0),
+                Some(room) => needs.iter().position(|&n| n <= room),
+            }
+        }?;
+        Some((first, self.admit(&mut r, needs[first])))
+    }
+
+    /// Waits until a job leaves the gate, or `timeout` passes (the memory free may have changed meanwhile).
+    pub fn wait(&self, timeout: Duration) {
+        let r = self.running.lock().unwrap_or_else(|p| p.into_inner());
+        let _ = self.changed.wait_timeout(r, timeout);
+    }
+
+    /// How many jobs are inside now.
+    pub fn inside(&self) -> usize {
+        self.running.lock().unwrap_or_else(|p| p.into_inner()).leases.len()
     }
 
     /// How many jobs of `each` MB the memory free now is likely to hold at once, between the floor and `jobs`: the
@@ -190,5 +227,18 @@ mod tests {
         assert_eq!(limit_from(Some("0")), None);
         assert_eq!(limit_from(Some("x")), None);
         assert_eq!(limit_from(None), None);
+    }
+
+    #[test]
+    fn the_first_that_fits_is_let_in_past_a_bigger_one() {
+        let gate = Gate::with_probes(0, Some(1000), 1, || None, |_| None);
+        let (i, a) = gate.enter_first(&[900, 100]).unwrap(); // (below the floor: the first, whatever it needs)
+        assert_eq!(i, 0);
+        let (i, b) = gate.enter_first(&[900, 100]).unwrap(); // (900 + 900 is over 1000: 100 fits)
+        assert_eq!(i, 1);
+        assert!(gate.enter_first(&[900, 200]).is_none());
+        assert_eq!(gate.inside(), 2);
+        drop((a, b));
+        assert_eq!(gate.inside(), 0);
     }
 }

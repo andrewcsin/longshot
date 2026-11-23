@@ -138,6 +138,39 @@ unsafe extern "C" {
     /// each, both alive for the whole run; null (and `*at` null) for a build without the table.
     pub fn hos_locations_resolved(at: *mut *const u64) -> *const *const c_char;
 
+    // ---- the host's features on the game's sites ----
+
+    /// host/mouse_native.c: the native mouse look, given the player camera before its update.
+    pub fn hos_mouse_camera(cam: u64);
+    /// host/prompts.c: the button prompts, given a text box before the game draws it.
+    pub fn hos_prompts_text_draw(text_box: u64);
+    /// host/prompts.c: the same, given a text box before its layout reads its status.
+    pub fn hos_prompts_text_layout(text_box: u64);
+    /// host/prompts.c: the same, given FreeType's glyph slot before it is rendered.
+    pub fn hos_prompts_glyph(slot: u64);
+    /// host/rx_backend.c: the temporal upscalers' camera jitter for the projection at guest address `projection`, in
+    /// clip space: 1 with it in `out` (two floats), 0 when none is added this frame.
+    pub fn hos_dlss_jitter_clip(projection: u64, out: *mut f32) -> c_int;
+
+    // ---- the host's C site callbacks (a site's `Handler::C`): 1 when it made the call or took the branch, 0 not ----
+
+    /// host/hos_zstd.c: `zstd.stream`'s decode on the host's libzstd (x0 its result when it did the call).
+    pub fn hos_zstd_stream(c: *mut Ctx) -> c_int;
+    /// host/hos_zstd.c: `zstd.frames`' whole-buffer decode.
+    pub fn hos_zstd_frames(c: *mut Ctx) -> c_int;
+    /// host/oot_sites.c: `render.sceneFormat`, RGBA16F in place of R11G11B10F while Native HDR asks for it.
+    pub fn hos_site_scene_format(c: *mut Ctx) -> c_int;
+    /// host/oot_sites.c: `dynres.fixedPath`, the branch to the fixed path taken while the host holds it.
+    pub fn hos_site_dynres_fixed_path(c: *mut Ctx) -> c_int;
+    /// host/oot_sites.c: `dynres.dynamicFrame`, a frame of the dynamic path counted.
+    pub fn hos_site_dynres_dynamic_frame(c: *mut Ctx) -> c_int;
+    /// host/oot_sites.c: `dynres.fixedScale`, the fixed path's scale.
+    pub fn hos_site_dynres_fixed_scale(c: *mut Ctx) -> c_int;
+    /// host/oot_sites.c: `render.fixedScaleApply`, a recompute asked for while the 3D's scale is not the chosen one.
+    pub fn hos_site_fixed_scale_apply(c: *mut Ctx) -> c_int;
+    /// host/oot_sites.c: `render.fixedScaleFlags`, the resolution object for the host, the hardcoded scales' bits off.
+    pub fn hos_site_fixed_scale_flags(c: *mut Ctx) -> c_int;
+
     // ---- the log, the clock, the build ----
 
     /// `hos_log_at`: one line of the log at a level (`HOS_LOG_ERROR` 0 ... `HOS_LOG_TRACE` 4), printf-style.

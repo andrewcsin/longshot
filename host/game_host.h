@@ -133,11 +133,15 @@ void hos_guest_mark(uint64_t a, unsigned size);                     /* every pag
 int hos_guest_wait32(uint64_t a, uint32_t expected, uint32_t ms);
 void hos_guest_wake32(uint64_t a, int all);
 void hos_free(void *p);   /* frees what the host allocated and handed the game (hos_romfs_read's, hos_zs_read_romfs's) */
-/* ---- what the game's Rust (game/crates/host-sys) needs besides */
+/* ---- what the game's Rust (game/crates/host-sys) needs besides (host/game_call.c) */
 /* The game build's named locations (game/crates/oot's Location): their names, NULL-terminated, and in *at their guest
    addresses, one each; both live for the whole run. The lift's table defines it for a build whose locations.toml names
-   any; game.c's weak stand-in, for a build without that table, has none (NULL, *at NULL). */
+   any; host/game_call.c's weak stand-in, for a build without that table, has none (NULL, *at NULL). */
 const char *const *hos_locations_resolved(const uint64_t **at);
+/* The calling thread's hos_site_callee (game/sites.h: what a replace site's hook stored before its callback), read and
+   set: a C thread-local the Rust cannot name. */
+uint64_t hos_site_callee_get(void);
+void hos_site_callee_set(uint64_t callee);
 
 #ifdef __cplusplus
 }

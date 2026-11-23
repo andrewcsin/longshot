@@ -156,7 +156,7 @@ jobs:
           "$wine" "dist/longshot-builder-$TAG-windows-x64.exe" --version | tee "$RUNNER_TEMP/version.txt"
           grep -q "^longshot-builder " "$RUNNER_TEMP/version.txt"
           start=$(date +%s%N)
-          LONGSHOT_CACHE='C:\longshot-cache' "$wine" "dist/longshot-builder-$TAG-windows-x64.exe" sources
+          "$wine" "dist/longshot-builder-$TAG-windows-x64.exe" sources --cache 'C:\longshot-cache'
           echo "first start: $(( ($(date +%s%N) - start) / 1000000 )) ms to unpack"
       # (dav1d for the AV1 movies is the bundle's CPM cache's: its library under the test of host/dav1d_av1.c, compiled with
       # the llvm-mingw above and run under Wine)

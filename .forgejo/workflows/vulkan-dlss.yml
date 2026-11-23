@@ -73,9 +73,9 @@ jobs:
         env:
           RX_RELEASE: '1'
         run: |
-          RX_CPM="$GITHUB_WORKSPACE/_deps/cpm" LONGSHOT_NGX_SDK="$RUNNER_TEMP/ngx-sdk" \
+          RX_CPM="$GITHUB_WORKSPACE/_deps/cpm" \
             "$RUNNER_TEMP/longshot-builder" compile --only renderer --work "$RUNNER_TEMP/vk-work" --store "$RUNNER_TEMP/vk-store" --root "$PWD" \
-            --jobs "$(nproc)" --upscaler dlss,fsr4 | tee "$RUNNER_TEMP/vk-build.log"
+            --jobs "$(nproc)" --upscaler dlss,fsr4 --ngx-sdk "$RUNNER_TEMP/ngx-sdk" | tee "$RUNNER_TEMP/vk-build.log"
           test "${PIPESTATUS[0]}" -eq 0
           grep -q "the Vulkan back end: with NVIDIA DLSS" "$RUNNER_TEMP/vk-build.log"
           grep -q "the Vulkan back end: with AMD FSR 4" "$RUNNER_TEMP/vk-build.log"

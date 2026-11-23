@@ -230,15 +230,17 @@ fn dry_run_cmd(a: &Args) -> Result<(), String> {
             c.env_clear().env("PATH", "/usr/bin:/bin");
             c.env("HOME", std::env::var_os("HOME").unwrap_or_else(|| "/tmp".into()));
         }
-        if let Some(cache) = a.one("--cache") {
-            c.env("LONGSHOT_CACHE", std::path::absolute(cache).unwrap_or_else(|_| cache.into()));
-        }
     };
+    // (the cache the program runs with: its --cache, after the command)
+    let cache: Vec<std::ffi::OsString> = a
+        .one("--cache")
+        .map(|c| vec!["--cache".into(), std::path::absolute(c).unwrap_or_else(|_| c.into()).into_os_string()])
+        .unwrap_or_default();
     if a.clean && root.is_none() {
         let start = std::time::Instant::now();
         let mut c = Command::new(program);
         setup(&mut c);
-        let s = c.arg("sources").status().map_err(|e| format!("{program} did not start: {e}"))?;
+        let s = c.arg("sources").args(&cache).status().map_err(|e| format!("{program} did not start: {e}"))?;
         if !s.success() {
             return Err(format!("{program} sources failed"));
         }
@@ -249,7 +251,7 @@ fn dry_run_cmd(a: &Args) -> Result<(), String> {
         let mut c = Command::new(program);
         setup(&mut c);
         c.arg("compile").arg("--work").arg(work.join(format!("dry-{up}")));
-        c.args(["--dry-run", "--upscaler", up]);
+        c.args(["--dry-run", "--upscaler", up]).args(&cache);
         if let Some(r) = root {
             c.args(["--root", r]);
         }

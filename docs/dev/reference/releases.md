@@ -351,7 +351,7 @@ releases on GitHub, so a player adds the zip to it by hand.
   RecompLauncher reads `progress <0..1> <the step>` and `error <text>` lines on stdout (`--progress-lines`, build-core's
   `Format::Lines`; the build to 0.9 of the bar, the shader preparation the rest), and every other line is the log's.
   The work folder and the stores are longshot-builder's own per-user cache (`~/.cache/longshot-builder`, or
-  `LONGSHOT_CACHE`), shared with every other game folder on the PC. A build of a folder it built before keeps what did
+  `--cache`), shared with every other game folder on the PC. A build of a folder it built before keeps what did
   not change, as `update` does. The ticks add `--upscaler dlss` with `--accept-licenses nvidia`, and `--upscaler xess`
   with `--accept-licenses intel` on Windows: longshot-builder fetches those files itself. The build is finished when
   the folder has its record, `longshot_builder.json` (`done`).

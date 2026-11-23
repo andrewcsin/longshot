@@ -99,11 +99,17 @@ Everything is cached by exactly what makes it ([the builder](builder.md#the-lift
 Read by the builder, not the game, so they are not in `switches.def`. An on/off switch follows the game's rule: unset,
 empty, `0`, `false`, `off` or `no` is off.
 
+A setting a launcher or a player gives is a command-line flag: `--cache <dir>`, `--ngx-sdk <dir>` and `--builder-exe
+<path>` (every command takes them), beside `--store`, `--root`, `--jobs`, `--language`, `--upscaler`, ... above. Their
+variables, `LONGSHOT_CACHE`, `LONGSHOT_NGX_SDK` and `LONGSHOT_BUILDER_EXE`, are still read for one release (a launcher
+of before sets them) and then go; a flag wins over its variable. Every other variable here is a developer's or a
+test's override: the launcher sets none of them.
+
 **Where and how much**
 
 | Switch | What it does |
 |---|---|
-| `LONGSHOT_CACHE=<dir>` | The per-user cache: the work folders and, by default, the stores. Default: `%LOCALAPPDATA%\Longshot\Builder` on Windows, `$XDG_CACHE_HOME/longshot-builder` (else `~/.cache/longshot-builder`) elsewhere |
+| `--cache <dir>` (`LONGSHOT_CACHE`, for one release) | The per-user cache: the work folders and, by default, the stores. Default: `%LOCALAPPDATA%\Longshot\Builder` on Windows, `$XDG_CACHE_HOME/longshot-builder` (else `~/.cache/longshot-builder`) elsewhere |
 | `LONGSHOT_STORE=<dir>` | The stores' folder (`--store` wins) |
 | `LONGSHOT_ROOT=<dir>` | The tree to build from (`--root` wins) |
 | `LONGSHOT_JOBS=<n>` | Workers (`--jobs` wins); `0` or empty: one per CPU thread but one. Not a whole number: `bad_jobs` |
@@ -126,7 +132,7 @@ empty, `0`, `false`, `off` or `no` is off.
 | `RX_RELEASE=1` | A release build: no console window, shaders prepared before the title. `build` and `update` always are; `compile` only with it |
 | `LONGSHOT_THIRD_PARTY_OBJECTS=<dir>\|0` | The prebuilt third-party objects. Default: the tools' `third_party_objects/`; `0`: compile them |
 | `LONGSHOT_TRACY=1`, `LONGSHOT_TRACY_FIBERS=1` | A Tracy build ([profiling](profiling.md#tracy)); the game's fibers told to Tracy |
-| `LONGSHOT_NGX_SDK=<dir>` | NVIDIA's NGX SDK for `--upscaler dlss`, in place of the one the builder downloads; ignored by a build that did not ask for DLSS |
+| `--ngx-sdk <dir>` (`LONGSHOT_NGX_SDK`, for one release) | NVIDIA's NGX SDK for `--upscaler dlss`, in place of the one the builder downloads; ignored by a build that did not ask for DLSS |
 | `LONGSHOT_VERSION=<name>` | The release's name. Default: a `VERSION` or `version.txt` file at the root, else `git describe` of the version tags |
 
 **The tools**
@@ -151,7 +157,7 @@ no such tool (a checkout without `tools/`), or for a developer who sets `LONGSHO
 | `LONGSHOT_FFMPEG=<prefix>` | FFmpeg's static libraries (Linux, `tools/ffmpeg`; else `pkg-config`'s) |
 | `LONGSHOT_SDL2=<file or dir>` | `libSDL2-2.0.so.0`, or its folder, to put beside a Linux game (`tools/sdl2`) |
 | `LONGSHOT_SDL_DIR=<dir>` | `SDL2.dll` and `SDL3.dll` to put beside a Windows game (`tools/sdl`; else the tree's `third_party/sdl2`) |
-| `LONGSHOT_BUILDER_EXE=<path>` | Set by a launcher: `longshot_version.txt` names the builder that made the folder |
+| `--builder-exe <path>` (`LONGSHOT_BUILDER_EXE`, for one release) | Given by a launcher: `longshot_version.txt` names the builder that made the folder |
 
 **The read stage** takes `HOS_MODS` and `HOS_OPTIONS_FILE` as the game does, to find the same mods' ExeFS patches. The
 shader preparation runs the game without the builder's own environment (its `LONGSHOT_*` switches, the tools'
@@ -204,7 +210,7 @@ The work folders and the stores are in the per-user cache, apart from the game f
 <cache>/runtimes/                            the upscalers' downloaded runtimes, by SHA-256
 ```
 
-A launcher sets `LONGSHOT_CACHE` to a folder of its own (the Longshot Launcher: `longshot-builder` in its build files
+A launcher gives `--cache` a folder of its own (the Longshot Launcher: `longshot-builder` in its build files
 folder), so its Storage page covers the builder's files too.
 
 The layout and what each holds: [the builder](builder.md#the-stores-and-the-work-folder). A first build writes about
@@ -219,17 +225,16 @@ next build a first build. The game folder must not be inside the work folder, th
 longshot-builder trusts its own per-user cache once it unpacked it: what it carries (`<cache>/sources/`, `<cache>/tools/`)
 is checked file by file against its SHA-256 as it is unpacked, the folder renamed into place whole, and then taken as it
 is at every later build, as are the work folders, the object store and the lifts' store. So anyone who can write the
-cache can change what the next build compiles: it is the player's own folder (or the launcher's, `LONGSHOT_CACHE`), and
+cache can change what the next build compiles: it is the player's own folder (or the launcher's, `--cache`), and
 nothing else should be given write access to it. The environment it runs in is trusted the same way. `--root` and
 `LONGSHOT_ROOT` build from another tree, and `LONGSHOT_OWN_TOOLS=1` from the environment's compiler. The tools'
 variables (`LONGSHOT_LLVM`, `LONGSHOT_SYSROOT`, `LONGSHOT_FFMPEG`, `LONGSHOT_SDL2`, `LONGSHOT_SDL_DIR`,
 `LONGSHOT_MINGW`, `RX_CPM`, the `LONGSHOT_*_HEADERS`) name the compiler and libraries when the tree carries none. The
-stores and the cache are `LONGSHOT_CACHE`, `LONGSHOT_STORE`, `LONGSHOT_OBJ_STORE` and `LONGSHOT_THIRD_PARTY_OBJECTS`;
-`LONGSHOT_NGX_SDK` names the DLSS SDK; `LONGSHOT_PERF_URL` is where `perf-report` sends. The build switches (`RX_*`,
+stores and the cache are `--cache` (`LONGSHOT_CACHE`), `LONGSHOT_STORE`, `LONGSHOT_OBJ_STORE` and `LONGSHOT_THIRD_PARTY_OBJECTS`;
+`--ngx-sdk` (`LONGSHOT_NGX_SDK`) names the DLSS SDK; `LONGSHOT_PERF_URL` is where `perf-report` sends. The build switches (`RX_*`,
 `A64_*`, `LONGSHOT_KEEP_IR`, `LONGSHOT_IR_LEVEL`, `LONGSHOT_TRACY`, `LONGSHOT_FSR`, ...: [build switches](#build-switches))
-change the code it makes. A launcher that runs longshot-builder for a player should start it with none of these but
-`LONGSHOT_CACHE` (and those it sets on purpose: `LONGSHOT_JOBS`, `LONGSHOT_BUILDER_EXE`, the game folder's `builder=`
-line): every other `LONGSHOT_*`, `RX_*` and `A64_*` variable
+change the code it makes. A launcher that runs longshot-builder for a player should start it with none of these, its settings given as
+flags (`--cache`, `--ngx-sdk`, `--builder-exe`, the game folder's `builder=` line; `--jobs`): every other `LONGSHOT_*`, `RX_*` and `A64_*` variable
 cleared, so nothing in the player's environment (a developer's settings left behind, or something planted there)
 redirects the build.
 

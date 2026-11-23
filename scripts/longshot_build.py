@@ -423,33 +423,55 @@ def channel_of(tag):
     return "nightly" if tag.startswith("nightly-") else "stable" if tag.startswith("v") else None
 
 
-def cmd_fetch_bases(a):
-    """The last --keep releases of the channel (but --not) that published this platform's full file, into --out"""
+def read_json(url, tries=3, wait=10):
+    """url's JSON, asked again up to tries times when the answer fails (OSError) or is not JSON (ValueError), which the
+    last try raises"""
     import json
+    import time
     import urllib.request
+    for n in range(tries):
+        try:
+            with urllib.request.urlopen(url, timeout=120) as r:
+                return json.load(r)
+        except (OSError, ValueError):
+            if n == tries - 1:
+                raise
+            time.sleep(wait * (n + 1))
+
+
+def cmd_fetch_bases(a):
+    """The last --keep releases of the channel (but --not) that published this platform's full file, into --out. A
+    release whose manifest or full file cannot be had or checked is left out, and the next one taken; a release list
+    that cannot be read leaves the bases found so far (none: the release has no deltas, and launchers take its full file)"""
     os.makedirs(a.out, exist_ok=True)
     got, page = [], 1
     while len(got) < a.keep and page < 20:
         url = "%s/repos/%s/releases?draft=false&limit=50&page=%d" % (a.api, a.repo, page)
-        with urllib.request.urlopen(url, timeout=120) as r:
-            releases = json.load(r)
-        if not releases:
+        try:
+            releases = read_json(url)
+        except (OSError, ValueError) as e:
+            print("longshot_build: the release list (page %d) could not be read: %s" % (page, e), flush=True)
+            break
+        if not isinstance(releases, list) or not releases:
             break
         for rel in releases:
-            tag = rel.get("tag_name", "")
-            if tag == a.not_ or channel_of(tag) != a.channel or len(got) >= a.keep:
+            if len(got) >= a.keep:
+                break
+            tag = rel.get("tag_name", "") if isinstance(rel, dict) else ""
+            if tag == a.not_ or channel_of(tag) != a.channel:
                 continue
-            assets = {x["name"]: x["browser_download_url"] for x in rel.get("assets", [])}
+            assets = {x.get("name"): x.get("browser_download_url") for x in rel.get("assets") or [] if isinstance(x, dict)}
             full, manifest = full_name(tag, a.platform), MANIFEST % (tag, a.platform)
-            if full not in assets or manifest not in assets:
+            if not assets.get(full) or not assets.get(manifest):
                 continue   # (a release from before longshot-build shipped alone)
-            with urllib.request.urlopen(assets[manifest], timeout=120) as r:
-                want = json.load(r)["full"]
             dst = os.path.join(a.out, full)
             try:
-                helpers.download([assets[full]], dst, want["sha256"], want["size"])
-            except (OSError, ValueError) as e:
-                print("longshot_build: %s left out: %s" % (tag, e), flush=True)
+                want = read_json(assets[manifest])["full"]
+                if want["name"] != full:
+                    raise ValueError("its manifest names %s" % want["name"])
+                helpers.download([assets[full]], dst, want["sha256"], int(want["size"]), tries=3)
+            except (OSError, ValueError, KeyError, TypeError) as e:
+                print("longshot_build: %s left out: %s" % (tag, e or type(e).__name__), flush=True)
                 continue
             got.append(tag)
             print("longshot_build: base %s" % tag, flush=True)

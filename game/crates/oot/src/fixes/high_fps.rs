@@ -1125,11 +1125,11 @@ pub(crate) fn on_song_note_cue_other(cx: &mut SiteCx<'_, '_>) -> i32 {
 /// the operands'), both through the runtime's exact helpers the lift's own fall back to, so the value and FPSR are the
 /// Arm ones.
 fn steer_rate(g: &mut GuestCtx<'_>, (d, m): (usize, usize)) {
-    let a = u64::from(low32(g, layout::STEER_RATE_VREG));
-    let b = u64::from(low32(g, m));
+    let a = low32(g, layout::STEER_RATE_VREG);
+    let b = low32(g, m);
     let z = (a ^ b) & 0x8000_0000;
     let v = if steer_divides(low32(g, layout::STEER_STEP_VREG)) { g.fpe_div32(a, b) } else { g.fpe_fma32(a, b, z) };
-    g.set_vreg(d, [v, 0]);
+    g.set_vreg(d, [u64::from(v), 0]);
 }
 
 /// steer.rateLower (replace `fmul s1, s0, s1`).

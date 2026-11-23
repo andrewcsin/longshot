@@ -1,25 +1,29 @@
 """ASTC upload chunk flushes submit asynchronously via per-slot upload_pool command buffers without stalling
 Presentation_Thread on vkWaitForFences mid-frame.
 
-python -I -B tests/test_async_astc_upload_chunks.py [--cxx clang++] [--source <repo>]
+python -I -B tests/test_async_astc_upload_chunks.py [--cxx <compiler>] [--source <repo>]
 
 Cuts replay_flush_upload() out of gpu/vk/vk_replay.cpp into a Vulkan spy harness and verifies:
   1. 14 consecutive chunk flushes (e.g., 1365x1365x90 ASTC array) perform 14 separate submits with VK_NULL_HANDLE
      fence, 0 vkWaitForFences calls, 0 mid-frame vkResetCommandPool calls, and advance both r->upload and cur.
   2. Resetting the slot (upload_idx = 0) reuses the cached upload_bufs with 0 new vkAllocateCommandBuffers calls.
   3. Reaching kMaxAsyncUploadChunks (64) falls back cleanly to the bounded-sync fence-wait + pool-reset path.
-  4. gpu/vk/vk_texture.cpp updates up_cmd = cmd right after replay_flush_upload(cmd).
+  4. Non-DEVICE_LOST vkBeginCommandBuffer and vkResetCommandPool errors abort via replay_fatal on both async and
+     pool-reset paths, while VK_ERROR_DEVICE_LOST invokes device_lost().
+  5. gpu/vk/vk_texture.cpp updates up_cmd = cmd right after replay_flush_upload(cmd).
 """
 from __future__ import annotations
 
 import argparse
 import os
+import shutil
 import subprocess
 import sys
 import tempfile
 from pathlib import Path
 
 sys.path.insert(0, str(Path(__file__).resolve().parent))
+from compiler_command import parse_compiler  # noqa: E402
 from srccut import block  # noqa: E402
 
 RUN_ALL_ARGS = ["--cxx", "{cxx}"]
@@ -30,6 +34,7 @@ HARNESS = r"""
 #include <cstdint>
 #include <cstdio>
 #include <cstdlib>
+#include <cstring>
 #include <mutex>
 #include <vector>
 
@@ -101,7 +106,14 @@ static int g_gprof_rebinds = 0;
 static VkCommandBuffer g_gprof_upload_cb = VK_NULL_HANDLE;
 static VkResult g_next_end_res = VK_SUCCESS;
 static VkResult g_next_submit_res = VK_SUCCESS;
+static VkResult g_next_begin_res = VK_SUCCESS;
+static VkResult g_next_reset_res = VK_SUCCESS;
+static int g_device_lost_calls = 0;
+static int g_replay_fatal_calls = 0;
 static uintptr_t g_cb_seq = 0x1000;
+
+struct DeviceLostTrap {};
+struct ReplayFatalTrap { const char* why; };
 
 void gprof_rebind_upload(int, VkCommandBuffer upload) {
     g_gprof_rebinds++;
@@ -111,7 +123,8 @@ void full_barrier(VkCommandBuffer, const char* = nullptr) {}
 void queue_flush_locked() {}
 void* reflex_submit_id(void*) { return nullptr; }
 bool memory_sparse_wait(VkSemaphoreSubmitInfo*) { return false; }
-void device_lost() { std::fprintf(stderr, "FAIL: unexpected device_lost\n"); std::exit(1); }
+[[noreturn]] void device_lost() { g_device_lost_calls++; throw DeviceLostTrap{}; }
+[[noreturn]] void replay_fatal(const char* why) { g_replay_fatal_calls++; throw ReplayFatalTrap{why}; }
 template <typename... Args> void logf(const char*, Args...) {}
 
 VkResult vkEndCommandBuffer(VkCommandBuffer) {
@@ -119,7 +132,12 @@ VkResult vkEndCommandBuffer(VkCommandBuffer) {
     g_next_end_res = VK_SUCCESS;
     return r;
 }
-VkResult vkBeginCommandBuffer(VkCommandBuffer, const VkCommandBufferBeginInfo*) { g_begins++; return VK_SUCCESS; }
+VkResult vkBeginCommandBuffer(VkCommandBuffer, const VkCommandBufferBeginInfo*) {
+    g_begins++;
+    VkResult r = g_next_begin_res;
+    g_next_begin_res = VK_SUCCESS;
+    return r;
+}
 VkResult vkAllocateCommandBuffers(VkDevice, const VkCommandBufferAllocateInfo*, VkCommandBuffer* out) {
     g_allocs++;
     *out = reinterpret_cast<VkCommandBuffer>(g_cb_seq += 0x10);
@@ -138,7 +156,9 @@ VkResult vkResetFences(VkDevice, uint32_t, const VkFence*) { return VK_SUCCESS; 
 VkResult vkResetCommandPool(VkDevice, VkCommandPool, uint32_t) {
     g_resets++;
     g_last_reset_seq = ++g_event_seq;
-    return VK_SUCCESS;
+    VkResult r = g_next_reset_res;
+    g_next_reset_res = VK_SUCCESS;
+    return r;
 }
 VkResult vkQueueWaitIdle(VkQueue) {
     g_queue_idles++;
@@ -174,6 +194,7 @@ int main() {
     CHECK(g_waits == 0);
     CHECK(g_resets == 0);
     CHECK(g_allocs == 14);
+    CHECK(g_begins == 14);
     CHECK(r.upload_bufs.size() == 15);
 
     // 2. Slot reuse: reset index to 0 and flush 14 chunks again -> 0 new allocations, 0 waits.
@@ -223,16 +244,147 @@ int main() {
     CHECK(g_last_queue_idle_seq < g_last_reset_seq);
     CHECK(r.upload_idx == 0);
 
+    // 6. Async next CB path: non-DEVICE_LOST vkBeginCommandBuffer failure must abort via replay_fatal (never return true).
+    {
+        bool caught_fatal = false;
+        const char* fatal_why = nullptr;
+        int prev_lost = g_device_lost_calls;
+        int prev_fatal = g_replay_fatal_calls;
+        g_next_begin_res = -1; // VK_ERROR_OUT_OF_HOST_MEMORY
+        try {
+            (void)replay_flush_upload(cmd);
+            CHECK(false);
+        } catch (const ReplayFatalTrap& t) {
+            caught_fatal = true;
+            fatal_why = t.why;
+        }
+        CHECK(caught_fatal && fatal_why && std::strstr(fatal_why, "vkBeginCommandBuffer") != nullptr);
+        CHECK(g_replay_fatal_calls == prev_fatal + 1);
+        CHECK(g_device_lost_calls == prev_lost);
+    }
+
+    // 7. Async next CB path: VK_ERROR_DEVICE_LOST on vkBeginCommandBuffer must invoke device_lost().
+    {
+        bool caught_lost = false;
+        int prev_lost = g_device_lost_calls;
+        int prev_fatal = g_replay_fatal_calls;
+        g_next_begin_res = VK_ERROR_DEVICE_LOST;
+        try {
+            (void)replay_flush_upload(cmd);
+            CHECK(false);
+        } catch (const DeviceLostTrap&) {
+            caught_lost = true;
+        }
+        CHECK(caught_lost);
+        CHECK(g_device_lost_calls == prev_lost + 1);
+        CHECK(g_replay_fatal_calls == prev_fatal);
+    }
+
+    // 8. Pool-reset fallback path: non-DEVICE_LOST vkBeginCommandBuffer failure must abort via replay_fatal.
+    {
+        bool caught_fatal = false;
+        const char* fatal_why = nullptr;
+        int prev_lost = g_device_lost_calls;
+        int prev_fatal = g_replay_fatal_calls;
+        g_next_submit_res = -1; // force pool-reset fallback path
+        g_next_begin_res = -1;  // VK_ERROR_OUT_OF_HOST_MEMORY on fallback vkBeginCommandBuffer
+        try {
+            (void)replay_flush_upload(cmd);
+            CHECK(false);
+        } catch (const ReplayFatalTrap& t) {
+            caught_fatal = true;
+            fatal_why = t.why;
+        }
+        CHECK(caught_fatal && fatal_why && std::strstr(fatal_why, "vkBeginCommandBuffer") != nullptr);
+        CHECK(g_replay_fatal_calls == prev_fatal + 1);
+        CHECK(g_device_lost_calls == prev_lost);
+    }
+
+    // 9. Pool-reset fallback path: VK_ERROR_DEVICE_LOST on vkBeginCommandBuffer must invoke device_lost().
+    {
+        bool caught_lost = false;
+        int prev_lost = g_device_lost_calls;
+        int prev_fatal = g_replay_fatal_calls;
+        g_next_submit_res = -1; // force pool-reset fallback path
+        g_next_begin_res = VK_ERROR_DEVICE_LOST;
+        try {
+            (void)replay_flush_upload(cmd);
+            CHECK(false);
+        } catch (const DeviceLostTrap&) {
+            caught_lost = true;
+        }
+        CHECK(caught_lost);
+        CHECK(g_device_lost_calls == prev_lost + 1);
+        CHECK(g_replay_fatal_calls == prev_fatal);
+    }
+
+    // 10. Pool-reset fallback path: non-DEVICE_LOST vkResetCommandPool failure must abort via replay_fatal.
+    {
+        bool caught_fatal = false;
+        const char* fatal_why = nullptr;
+        int prev_lost = g_device_lost_calls;
+        int prev_fatal = g_replay_fatal_calls;
+        g_next_submit_res = -1; // force pool-reset fallback path
+        g_next_reset_res = -1;  // VK_ERROR_OUT_OF_HOST_MEMORY on vkResetCommandPool
+        try {
+            (void)replay_flush_upload(cmd);
+            CHECK(false);
+        } catch (const ReplayFatalTrap& t) {
+            caught_fatal = true;
+            fatal_why = t.why;
+        }
+        CHECK(caught_fatal && fatal_why && std::strstr(fatal_why, "vkResetCommandPool") != nullptr);
+        CHECK(g_replay_fatal_calls == prev_fatal + 1);
+        CHECK(g_device_lost_calls == prev_lost);
+    }
+
+    // 11. Pool-reset fallback path: VK_ERROR_DEVICE_LOST on vkResetCommandPool must invoke device_lost().
+    {
+        bool caught_lost = false;
+        int prev_lost = g_device_lost_calls;
+        int prev_fatal = g_replay_fatal_calls;
+        g_next_submit_res = -1; // force pool-reset fallback path
+        g_next_reset_res = VK_ERROR_DEVICE_LOST;
+        try {
+            (void)replay_flush_upload(cmd);
+            CHECK(false);
+        } catch (const DeviceLostTrap&) {
+            caught_lost = true;
+        }
+        CHECK(caught_lost);
+        CHECK(g_device_lost_calls == prev_lost + 1);
+        CHECK(g_replay_fatal_calls == prev_fatal);
+    }
+
     std::puts("PASS: replay_flush_upload submits ASTC chunks asynchronously without mid-frame vkWaitForFences");
 }
 """
 
 
+def detect_cxx() -> str:
+    env_cxx = os.environ.get("CXX", "").strip()
+    if env_cxx:
+        return env_cxx
+    if os.name == "nt":
+        mingw = os.environ.get("LONGSHOT_MINGW", "").strip()
+        if mingw:
+            cand = Path(mingw) / "bin" / "clang++.exe"
+            if cand.is_file():
+                return str(cand)
+    for name in ("clang++", "g++", "c++"):
+        found = shutil.which(name)
+        if found:
+            return found
+    return "clang++"
+
+
 def main() -> None:
     parser = argparse.ArgumentParser(description=__doc__)
-    parser.add_argument("--cxx", default="clang++")
+    parser.add_argument("--cxx", default=None)
     parser.add_argument("--source", type=Path, default=ROOT)
     args = parser.parse_args()
+    cxx = args.cxx or detect_cxx()
+    cxx_cmd = parse_compiler(cxx) or [cxx]
 
     replay = (args.source / "gpu" / "vk" / "vk_replay.cpp").read_text(encoding="utf-8")
     tex = (args.source / "gpu" / "vk" / "vk_texture.cpp").read_text(encoding="utf-8")
@@ -252,10 +404,13 @@ def main() -> None:
     with tempfile.TemporaryDirectory(prefix="async-astc-chunks-") as folder:
         src = Path(folder) / "async_astc_chunks.cpp"
         src.write_text(HARNESS.replace("@FLUSH_FN@", flush_fn), encoding="utf-8")
-        exe = Path(folder) / "async_astc_chunks.exe"
-        subprocess.run([args.cxx, "-std=c++20", str(src), "-o", str(exe)], check=True)
+        exe = Path(folder) / ("async_astc_chunks.exe" if os.name == "nt" else "async_astc_chunks")
+        subprocess.run([*cxx_cmd, "-std=c++20", "-Wall", "-Wextra", "-Werror", "-Wno-missing-field-initializers",
+                        str(src), "-o", str(exe)], check=True)
         env = os.environ.copy()
-        env["PATH"] = str(Path(args.cxx).resolve().parent) + os.pathsep + env.get("PATH", "")
+        extra_paths = [str(Path(shutil.which(tok) or tok).resolve().parent) for tok in cxx_cmd if tok and not tok.startswith("-")]
+        if extra_paths:
+            env["PATH"] = os.pathsep.join(extra_paths) + os.pathsep + env.get("PATH", "")
         subprocess.run([str(exe)], check=True, env=env)
 
 

@@ -8207,7 +8207,12 @@ bool replay_flush_upload(VkCommandBuffer& cur) {
             gprof_rebind_upload(r->slot, r->upload);
             VkCommandBufferBeginInfo bi{VK_STRUCTURE_TYPE_COMMAND_BUFFER_BEGIN_INFO};
             bi.flags = VK_COMMAND_BUFFER_USAGE_ONE_TIME_SUBMIT_BIT;
-            if (vkBeginCommandBuffer(r->upload, &bi) == VK_ERROR_DEVICE_LOST) device_lost();
+            const VkResult begin_res = vkBeginCommandBuffer(r->upload, &bi);
+            if (begin_res != VK_SUCCESS) {
+                logf("vk: upload chunk begin failed (%d)", (int)begin_res);
+                if (begin_res == VK_ERROR_DEVICE_LOST) device_lost();
+                replay_fatal("upload chunk vkBeginCommandBuffer failed");
+            }
             return true;
         } else {
             FpsRtWait rt_wait(fps_stats::kRtGpu);
@@ -8226,14 +8231,24 @@ bool replay_flush_upload(VkCommandBuffer& cur) {
         std::lock_guard lk(dev.present_mu);
         vkQueueWaitIdle(dev.queue);
     }
-    if (vkResetCommandPool(dev.device, r->upload_pool, 0) == VK_ERROR_DEVICE_LOST) device_lost();
+    const VkResult reset_res = vkResetCommandPool(dev.device, r->upload_pool, 0);
+    if (reset_res != VK_SUCCESS) {
+        logf("vk: upload chunk pool reset failed (%d)", (int)reset_res);
+        if (reset_res == VK_ERROR_DEVICE_LOST) device_lost();
+        replay_fatal("upload chunk vkResetCommandPool failed");
+    }
     r->upload_idx = 0;
     if (!r->upload_bufs.empty()) r->upload = r->upload_bufs[0];
     cur = r->upload;
     gprof_rebind_upload(r->slot, r->upload);
     VkCommandBufferBeginInfo bi{VK_STRUCTURE_TYPE_COMMAND_BUFFER_BEGIN_INFO};
     bi.flags = VK_COMMAND_BUFFER_USAGE_ONE_TIME_SUBMIT_BIT;
-    if (vkBeginCommandBuffer(r->upload, &bi) == VK_ERROR_DEVICE_LOST) device_lost();
+    const VkResult begin_res = vkBeginCommandBuffer(r->upload, &bi);
+    if (begin_res != VK_SUCCESS) {
+        logf("vk: upload chunk begin failed (%d)", (int)begin_res);
+        if (begin_res == VK_ERROR_DEVICE_LOST) device_lost();
+        replay_fatal("upload chunk vkBeginCommandBuffer failed");
+    }
     return true;
 }
 

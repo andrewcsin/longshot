@@ -4,6 +4,7 @@
 //! game/DESIGN.md says what this crate owns and how it fits with the others ("The script engine", "Threads").
 //!
 //! - [`engine`]: the [`Engine`] and [`Runtime`] traits, the boundary between the API and an interpreter;
+//! - [`host`]: [`QuickJsHost`], the engine as the loader drives it (`api::script::ScriptHost`);
 //! - [`runtime`]: QuickJS-ng's runtime of one mod, its budgets and faults ([`QuickJs`], [`QjsRuntime`]);
 //! - `bind`: the adapter between a script and the API's generated tables (values, calls, events, filters, promises,
 //!   the prelude); [`modules`]: what a script imports; [`natives`]: the native parts of Longshot's own JavaScript;
@@ -23,6 +24,7 @@ pub mod engine;
 pub mod error;
 pub mod files;
 pub mod heap;
+pub mod host;
 pub mod limits;
 pub mod modules;
 pub mod natives;
@@ -37,5 +39,6 @@ pub mod watchdog;
 pub mod worker;
 
 pub use engine::{Deadline, Engine, EngineError, Fault, FaultKind, HeapStats, InterruptHandle, Limits, Runtime, RuntimeHost};
+pub use host::QuickJsHost;
 pub use natives::{NativeGroup, NativeSpec};
 pub use runtime::{HostHooks, InspectNumbers, ModStats, NoHooks, QjsRuntime, QuickJs};

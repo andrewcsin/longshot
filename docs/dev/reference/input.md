@@ -49,6 +49,16 @@ build` makes it; `nx2/build.py` copies it beside the game from `third_party/renh
    inversion), to the output only. Inverting before it would let a settings change
    look like movement and permanently admit a phantom axis.
 
+## Triggers
+
+An SDL controller's trigger presses ZL or ZR past 8000 of 32767, and only once it has been seen let go (at 8000 or
+below) since the pad was opened, each trigger on its own. A device whose trigger axes read held for good (#2327: a USB
+receiver with its full-range axes at about 16384) would otherwise hold ZL and ZR from every pad. It would also keep the
+Controls page from listening for a binding, since that waits for every input to be let go. And once the Insert menu
+closed, it would keep the player's own triggers from the game, since an input down at the close waits to be let go. A
+real trigger rests when its pad opens, so it counts from its first pull. One held as the pad opens counts once let go. A
+DualSense's HD Haptics triggers read the same admitted value.
+
 ## The free pointer
 
 While the Insert menu (or, on Windows, one of the game's own menus) is open, the mouse is released and the renderer
@@ -196,6 +206,7 @@ Scripted input for test runs (`HOS_INPUT_SCRIPT`, `HOS_INPUT_LIVE`) is in [devel
 | Check | Covers |
 |---|---|
 | `tests/test_stick_rest.py`, `tests/test_stick_inversion_rest.py`, `tests/test_stick_dead_zone.py` | Rest detection, inversion and dead zones |
+| `tests/test_trigger_rest.py` | A trigger presses only once seen let go; one held for good never does |
 | `tests/test_display_pointer.py` | Pointer sampling and consumption on both hosts, DPI ratios, concurrent samples |
 | `tests/test_menu_hit.py`, `tests/test_game_menu_mouse_buttons.py` | Menu hit regions and the game-menu mailbox |
 | `tests/test_steam_pads.py` | Steam's ignore list |

@@ -61,7 +61,8 @@ static struct {
     int motion, motion_on;
     int64_t motion_retry_ns, used_ns;
     uint64_t input_sig;
-    unsigned rested;   /* (longshot) the sticks' axes seen at rest since it was opened, a bit each: only those steer */
+    unsigned rested;   /* (longshot) the sticks' axes seen at rest since it was opened, a bit each (AX_LX ... AX_RY):
+                          only those steer; and its triggers seen let go (AX_LT, AX_RT): only those press */
     signed char held[4];   /* (the way each axis was last held, -1, 0 or 1: one held the other way has passed its rest) */
     uint32_t serial;
     float bias[3], bias_t;
@@ -591,8 +592,19 @@ static void pads_poll(void) {
             /* (longshot) a DualShock 4's or DualSense's touchpad click: it opens the Insert menu as F1 does (vk_menu.cpp).
                SDL numbers it 20, past the buttons above; an SDL without it answers 0 */
             if (hos_sdl_pad_button(gc, BTN_TOUCHPAD)) b |= 1ULL << HOS_PAD_TOUCHPAD;
-            if (hos_sdl_pad_axis(gc, AX_LT) > 8000) b |= 1ULL << HOS_PAD_LTRIGGER;
-            if (hos_sdl_pad_axis(gc, AX_RT) > 8000) b |= 1ULL << HOS_PAD_RTRIGGER;
+            /* (longshot) A trigger presses once it has been seen let go since the pad was opened, as a stick
+               steers once seen at rest (below). A device whose trigger axes read held for good (#2327: a ShanWan
+               USB receiver, 2563:0575, at about 16384) held ZL and ZR from every pad, kept the Controls page from
+               listening for a binding (it waits for every input to be let go) and, once the Insert menu closed,
+               kept the player's own triggers from the game (nn_hid.c: an input down at the close waits to be let
+               go). A real trigger rests at the start. */
+            int pull[2];   /* (each trigger's axis, 0 until it has been seen let go: HD Haptics' triggers below too) */
+            for (int t = 0; t < 2; t++) {
+                const int a = hos_sdl_pad_axis(gc, AX_LT + t);
+                if (a <= 8000) pads[i].rested |= 1u << (AX_LT + t);
+                pull[t] = pads[i].rested >> (AX_LT + t) & 1 ? a : 0;
+                if (pull[t] > 8000) b |= 1ULL << (t ? HOS_PAD_RTRIGGER : HOS_PAD_LTRIGGER);
+            }
             const int inv_x = rx_option(16, 0);
             const int inv_y = rx_option(17, 0);
             const int z = rx_option(11, 0);   /* (the menu's Stick dead zone) */
@@ -637,7 +649,7 @@ static void pads_poll(void) {
             if (pads[i].vib == VIB_HD && hd_poll(i, side, now)) continue;   /* (refused: its motors, and chosen again) */
             if (pads[i].vib == VIB_RH_DS_USB || pads[i].vib == VIB_RH_DS_BT) {   /* (their own threads play) */
                 /* (HD Haptics' triggers: how far each is pulled, 0 to 255, and whether another button is held) */
-                const int lt = hos_sdl_pad_axis(gc, AX_LT), rt = hos_sdl_pad_axis(gc, AX_RT);
+                const int lt = pull[0], rt = pull[1];
                 rh_ds_triggers(gc, now, lt > 0 ? lt * 255 / 32767 : 0, rt > 0 ? rt * 255 / 32767 : 0,
                                (sig & 0xFFFFFFFFULL) != 0);
                 continue;

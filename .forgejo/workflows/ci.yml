@@ -141,22 +141,6 @@ jobs:
           echo "$tool_dir/bin" >> "$GITHUB_PATH"
 
       # (the steps below all run when one before them failed, so one run shows every failure)
-      # (the Windows builder, command-line only, and its --cli checks are net8.0-windows: EnableWindowsTargeting brings Windows'
-      # reference packs to Linux. The --cli checks run on Linux's .NET, with a stand-in longshot-build as the child)
-      - name: Set up .NET for Windows Builder checks
-        if: ${{ !cancelled() && matrix.shard == '1/2' }}
-        uses: https://github.com/actions/setup-dotnet@0f4a354dd5547a28c70b7853dbd95d5b67886e73 # v6.1.0
-        with:
-          dotnet-version: '8.0.x'
-      - name: Check Windows Builder --cli delivery
-        if: ${{ !cancelled() && matrix.shard == '1/2' }}
-        run: |
-          dotnet restore tests/builder_cli/BuilderCliTests.csproj --configfile tests/builder_cli/NuGet.Config -p:EnableWindowsTargeting=true
-          dotnet run --project tests/builder_cli/BuilderCliTests.csproj --configuration Release --no-restore \
-            -p:EnableWindowsTargeting=true
-      - name: Compile Windows Builder
-        if: ${{ !cancelled() && matrix.shard == '1/2' }}
-        run: dotnet build builder/LongshotBuilder/LongshotBuilder.csproj --configuration Debug -p:NuGetAudit=false -p:EnableWindowsTargeting=true
       # (--strict: a check whose compiler, headers or package is missing here fails instead of being skipped)
       - name: Every test
         if: ${{ !cancelled() }}
@@ -222,6 +206,56 @@ jobs:
             rust/target
           key: rust-${{ hashFiles('rust/Cargo.lock') }}-${{ hashFiles('rust/**/*.rs') }}
 
+  # (the builder end to end on a synthetic game (rust/crates/synthetic-game): a made-up AArch64 program packed as a game,
+  # lifted, compiled and linked by longshot-build's stages, and run; no game data. clang and lld from the distribution:
+  # an AArch64-capable clang assembles the synthetic program)
+  e2e:
+    name: longshot-build end to end (synthetic game)
+    runs-on: ubuntu-24.04
+    timeout-minutes: 20
+    defaults:
+      run:
+        working-directory: rust
+    steps:
+      - name: Check out source
+        uses: https://github.com/actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - name: clang and lld
+        run: |
+          if ! command -v clang > /dev/null || ! command -v ld.lld > /dev/null; then
+            sudo apt-get update && sudo apt-get install -y --no-install-recommends clang lld
+          fi
+          clang --version
+      - name: Rust 1.99.1 (rustup)
+        run: |
+          command -v rustup > /dev/null || {
+            curl -fsSL --proto '=https' https://sh.rustup.rs | sh -s -- -y --profile minimal --default-toolchain none
+            echo "$HOME/.cargo/bin" >> "$GITHUB_PATH"
+            export PATH="$HOME/.cargo/bin:$PATH"
+          }
+          rustup toolchain install 1.99.1 --profile minimal
+          rustup default 1.99.1
+      - id: cache-restore
+        uses: https://github.com/actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        with:
+          path: |
+            ~/.cargo/registry
+            rust/target
+          key: rust-e2e-${{ hashFiles('rust/Cargo.lock') }}-${{ hashFiles('rust/**/*.rs') }}
+          restore-keys: rust-e2e-${{ hashFiles('rust/Cargo.lock') }}-
+      - name: The synthetic game, end to end
+        env:
+          LONGSHOT_E2E: '1'
+        run: cargo test --locked --release -p synthetic-game -- --ignored --nocapture
+      - if: ${{ !cancelled() && github.event_name == 'push' && steps.cache-restore.outputs.cache-hit != 'true' }}
+        uses: https://github.com/actions/cache/save@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        with:
+          path: |
+            ~/.cargo/registry
+            rust/target
+          key: rust-e2e-${{ hashFiles('rust/Cargo.lock') }}-${{ hashFiles('rust/**/*.rs') }}
+
   # (the host's C as a player's Windows build compiles it, with llvm-mingw's Linux build of tools.lock's release: every
   # host unit build-compile plans, with its flags, compiled -fsyntax-only against a synthetic gen/rt (the lift's runtime
   # headers): the Windows branches of host code are compiled on every change, with no game and no Windows runner)
@@ -245,13 +279,13 @@ jobs:
           rustup default 1.99.1
       - name: llvm-mingw version
         id: llvm
-        run: echo "name=$(python3 -I scripts/builder_package.py llvm-mingw --name --host linux)" >> "$GITHUB_OUTPUT"
+        run: echo "name=$(python3 -I scripts/longshot_build.py llvm-mingw --name --host linux)" >> "$GITHUB_OUTPUT"
       - uses: https://github.com/actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
         with:
           path: ${{ runner.temp }}/llvm
           key: ${{ steps.llvm.outputs.name }}
       - name: llvm-mingw
-        run: echo "LONGSHOT_MINGW=$(python3 -I scripts/builder_package.py llvm-mingw "$RUNNER_TEMP/llvm" --host linux)" >> "$GITHUB_ENV"
+        run: echo "LONGSHOT_MINGW=$(python3 -I scripts/longshot_build.py llvm-mingw "$RUNNER_TEMP/llvm" --host linux)" >> "$GITHUB_ENV"
       # (tools.lock's windows-x64 CPM cache, what a player's Windows build compiles with: the Vulkan, SPIR-V and VMA
       # headers, FFmpeg's and dav1d's; each archive checked by its size and SHA-256)
       - uses: https://github.com/actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
@@ -265,7 +299,7 @@ jobs:
           RX_TARGET: windows
           RX_MARCH: x86-64-v3
         run: >-
-          RX_CPM="$RUNNER_TEMP/win-tools/LongshotBuilder/tools/cpm" python3 -I scripts/check_host_compile.py
+          RX_CPM="$RUNNER_TEMP/win-tools/tools/cpm" python3 -I scripts/check_host_compile.py
           --work "$RUNNER_TEMP/host-windows" --jobs "$(nproc)"
 
   # (the focused shader recompiler fixtures, in one job: they build the same recompiler sources, through ccache with the

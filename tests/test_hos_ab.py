@@ -396,8 +396,8 @@ def wiring_checks():
         fail("gpu/vk/vk_api.h: MkwVkHost does not have ab_frame at version 34 right before the Mods tab's functions, and "
              "ab_value (version 36) before the output preview callback")
     replay = (ROOT / "gpu/vk/vk_replay.cpp").read_text(encoding="utf-8")
-    if "host->version >= 34 && host->ab_frame ? host->ab_frame(l_at, at) : -1" not in replay:
-        fail("gpu/vk/vk_replay.cpp: the frame trace does not ask the host for ab_side (only from a version 34 host)")
+    if "host->ab_frame ? host->ab_frame(l_at, at) : -1" not in replay:
+        fail("gpu/vk/vk_replay.cpp: the frame trace does not ask the host for ab_side")
     finish = block((ROOT / "host/hos_relaunch.c").read_text(encoding="utf-8"), "void hos_close_finish(void) {")
     if not 0 <= finish.index("hos_ab_end();") < finish.index("hos_log_flush();"):
         fail("host/hos_relaunch.c: hos_close_finish does not log the A/B's sums before the log's flush")
@@ -410,8 +410,8 @@ def wiring_checks():
         text = path.read_text(encoding="utf-8")
         for m in re.finditer(r'\bab_value\("([A-Z0-9_]+)"', text):
             found.setdefault(m.group(1), []).append(path.relative_to(ROOT).as_posix())
-            if "host->version >= 36 && host->ab_value" not in text:
-                fail("%s: ab_value is asked of a host older than version 36" % path.relative_to(ROOT).as_posix())
+            if "host && host->ab_value" not in text:
+                fail("%s: ab_value is asked of no host" % path.relative_to(ROOT).as_posix())
     if {k: v for k, v in found.items()} != {k: [v] for k, v in WIRED.items()}:
         fail("the switches wired to hos_ab_value are %r, not %r (a switch whose value sets something up once may not be)"
              % (found, WIRED))

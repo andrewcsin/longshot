@@ -134,7 +134,7 @@ shaders' preparation at the build, the launcher's Play), so the shaders are prep
 - `gpu/vk` is the only renderer. Without a usable Vulkan nothing is drawn, and the log says "no renderer".
 - The interface between the host and the renderer is `MkwVkHost` / `MkwVkRenderer` in
   [`gpu/vk/vk_api.h`](../../../gpu/vk/vk_api.h). Any change to it bumps `MKWVK_API_VERSION`, and both binaries are rebuilt
-  together.
+  together: the renderer takes a host of its own version only, so its code never checks a host's version.
 - The host publishes small samples that the renderer reads, such as the pointer (`MkwVkPointer`,
   `host/display_pointer.h`) and the frame's jitter (`MkwVkJitter`). Each sits behind a short lock of its own. The
   renderer never calls the window system for them, and no window call runs while one of those locks is held.

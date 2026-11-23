@@ -1,0 +1,17 @@
+[package]
+name = "sysmod-crt"
+description = "CRT filter, a system mod: the finished picture shown through a CRT filter, a post-process pass of the renderer's"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+rust-version.workspace = true
+publish = false
+
+[lib]
+name = "sysmod_crt"
+
+[dependencies]
+api.workspace = true
+
+[lints]
+workspace = true

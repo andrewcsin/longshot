@@ -210,3 +210,31 @@ fn writes_vectors() {
     assert!(text.contains("@lifter.aes_sbox = private unnamed_addr constant [256 x i8] c\"\\63\\7C"), "{text}");
     assert!(text.contains(&format!("getelementptr inbounds i8, ptr %c, i64 {}\n", ctx::VREG + 32)), "{text}");
 }
+
+#[test]
+fn a_call_gives_back_the_callee_saved_registers() {
+    // x19 and x0 read after a call, nothing before it: x0 is the callee's to change, x19 is not (sync.rs)
+    let mut f = Function::new(0x8000_1000);
+    let b = f.start;
+    f.push(b, Op::Call { target: 0x8000_2000 });
+    let x19 = f.push(b, Op::Get(Loc::X(19)));
+    let x0 = f.push(b, Op::Get(Loc::X(0)));
+    let s = f.push(b, Op::Bin(BinOp::Add, x19, x0));
+    f.push(b, Op::Set(Loc::X(1), s));
+    f.terminate(b, Term::Return);
+    let field =
+        |text: &str, offset: u64| text.matches(&format!("getelementptr inbounds i8, ptr %c, i64 {offset}\n")).count();
+    let mut m = Module::new(Options::default());
+    m.add(&f);
+    let text = m.finish();
+    let entry = text.split("call void @f_80002000").next().unwrap();
+    assert_eq!(field(entry, 19 * 8), 1, "x19 read before the call, at entry:\n{text}");
+    assert_eq!(field(&text, 19 * 8), 1, "and not again after it:\n{text}");
+    assert_eq!(field(entry, 0), 0, "x0 not read before the call:\n{text}");
+    assert_eq!(field(&text, 0), 1, "x0 read after it:\n{text}");
+    let mut all = Module::new(Options { callee_saved: false, ..Options::default() });
+    all.add(&f);
+    let text = all.finish();
+    assert_eq!(field(&text, 19 * 8), 1, "without the rule, x19 is read after the call alone:\n{text}");
+    assert_eq!(field(text.split("call void @f_80002000").next().unwrap(), 19 * 8), 0);
+}

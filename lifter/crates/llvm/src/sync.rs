@@ -13,6 +13,11 @@
 //!
 //! A spill reads only slots that are dirty, and a dirty slot was written, or reloaded because a later spill reads
 //! it: no spill reads a slot that holds nothing.
+//!
+//! A guest call (BL, BLR) keeps the calling convention's callee-saved registers, X19 to X29 and SP, as the old lifter
+//! does (its sync after a call reloads X0 to X18 and X30 alone): their slots still hold their values after the call,
+//! so they are not reloaded; one that is read after the call must hold its value before it instead. An SVC keeps
+//! nothing (the host may write any register). `Options::callee_saved` off syncs every location at a call.
 
 use mir::{BlockId, Dest, Function, Loc, Op, Value};
 use std::collections::HashMap;
@@ -55,7 +60,7 @@ pub(crate) struct Sync {
     pub exit: Vec<Vec<Loc>>,
 }
 
-pub(crate) fn sync(f: &Function) -> Sync {
+pub(crate) fn sync(f: &Function, callee_saved: bool) -> Sync {
     let bits = LocBits::new();
     let nb = f.block_count();
     let block = |b: usize| f.block(BlockId(b as u32));
@@ -132,6 +137,9 @@ pub(crate) fn sync(f: &Function) -> Sync {
         out
     };
     let dirty_at: Vec<Vec<u128>> = (0..nb).map(dirty_before).collect();
+    // (what a guest call gives back as it was)
+    let kept =
+        if callee_saved { (19..=29).map(|n| bits.bit(Loc::X(n))).fold(bits.bit(Loc::Sp), |acc, b| acc | b) } else { 0 };
     let read_through = |b: usize, mut r: u128, around: Option<&mut Around>| -> u128 {
         let mut around = around;
         for (i, &v) in block(b).insts.iter().enumerate().rev() {
@@ -140,10 +148,11 @@ pub(crate) fn sync(f: &Function) -> Sync {
                 Op::Set(loc, _) => r &= !bits.bit(loc),
                 ref op if op.exposes_state() => {
                     let spill = dirty_at[b][i];
+                    let keeps = if matches!(op, Op::Call { .. } | Op::CallIndirect { .. }) { kept } else { 0 };
                     if let Some(a) = around.as_deref_mut() {
-                        a.insert(v, (bits.locs(spill), bits.locs(r)));
+                        a.insert(v, (bits.locs(spill), bits.locs(r & !keeps)));
                     }
-                    r = spill;
+                    r = spill | (r & keeps);
                 }
                 _ => {}
             }

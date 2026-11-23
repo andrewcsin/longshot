@@ -176,6 +176,34 @@ int main() {
         Run b = run({{0.57, 0.0055}, {0.57, 0.0055}, {0.57, 0.0055}});
         CHECK(b.v.empty());
     }
+    {   // (the checker, round 4; sol r4) the quiet is the whole 20 s: lent, taken back by a 0.5 s window, then two
+        // qualifying kept windows of 9.375 and 9.625 s (19.0 s): no lend yet; a 19 s quiet would make three changes in 19.5 s
+        State st;
+        std::vector<double> at;
+        double t = 0;
+        auto one = [&](double span_s, double idle) {
+            Window w;
+            w.presents = window_presents(st);
+            w.span_ns = (int64_t)(span_s * 1e9);
+            w.job_ns = (int64_t)((1 - idle) * w.span_ns);
+            w.longest_ns = (int64_t)(span_s * 1e9 / w.presents * 1.5);
+            t += span_s;
+            if (decide(st, w) != kNone) at.push_back(t);
+        };
+        one(4.0, 0.57), one(4.0, 0.57);   // (lent)
+        one(0.5, 0.10);                   // (taken back: 120 presents in 0.5 s, idle 10 %)
+        one(9.375, 0.57), one(9.625, 0.57);
+        CHECK(at.size() == 2 && st.lent == false);
+        one(9.0, 0.57);                   // (now 28 s after: lent)
+        CHECK(at.size() == 3 && st.lent);
+        for (size_t i = 2; i < at.size(); i++) CHECK(at[i] - at[i - 2] >= 20.0);
+    }
+    // (the checker, round 4) removing the high count's reset on a lend changes no outcome only while a qualifying kept window
+    // (kLendPresents at kMinPresentsPerSecond or more) is shorter than the quiet and a lend takes two windows (impl.md round 4,
+    // section 4; a lockstep fuzz of 10 M windows found no difference, and 237 runs in 50,000 differ with kLendWindows = 3):
+    // pinned here, so a change of either constant fails this check rather than leaving that broken variant undetectable
+    static_assert(kLendWindows == 2 && (double)kLendPresents / kMinPresentsPerSecond * 1e9 < (double)kQuietNs,
+                  "the reset-on-lend equivalence (impl.md round 4) no longer holds: add a case that fails without the reset");
     std::puts("PASS decide");
 }
 '''
@@ -413,6 +441,8 @@ DECIDE_BROKEN = [
     ('the quiet counted from the start, not from the take-back', '        s.since_back_ns = 0;\n        return kTakeBack;\n    }\n    if',
      '        return kTakeBack;\n    }\n    if'),
     ('a 0.3 % pacing veto', 'constexpr double kLendPacedShare = 0.005;', 'constexpr double kLendPacedShare = 0.003;'),
+    ('a 19 s quiet (sol r4: three changes in 19.5 s)', 'constexpr int64_t kQuietNs = 20000000000;',
+     'constexpr int64_t kQuietNs = 19000000000;'),
     ('no pacing veto on the lend (round 1: flaps at the 60 cap)',
      ' || (double)w.paced_ns > kLendPacedShare * (double)w.span_ns', ''),
     ('pacing over 10 % takes a lent core back (round 2: flaps just under a cap)',

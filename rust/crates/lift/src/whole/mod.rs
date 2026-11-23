@@ -493,6 +493,8 @@ impl Session {
                 for p in &body {
                     p.verify().map_err(|e| Error::format(format!("the IR of {}", p.name()), e.to_string()))?;
                 }
+                mir::verify_pieces(&body)
+                    .map_err(|e| Error::format(format!("the pieces of {}", e.function), e.to_string()))?;
             }
             // (a split function: its pieces first, then the trampoline of its name)
             body.rotate_left(1);

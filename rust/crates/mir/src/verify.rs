@@ -78,11 +78,24 @@ impl Checker<'_> {
                 }
             }
             Set(loc, x) => self.of(b, pos, *x, loc.ty(), &format!("the value set to {loc},"))?,
-            Bin(_, x, y) | Cmp(_, x, y) => {
+            Bin(op, x, y) => {
                 let t = self.same(b, pos, *x, *y)?;
                 int(t, v)?;
+                if matches!(op, BinOp::Shl | BinOp::LShr | BinOp::AShr)
+                    && let Some(k) = self.constant(*y)
+                    && k >= u128::from(t.elem().bits())
+                {
+                    return Err(format!("{v}: a shift of {t} by {k}, not below its width"));
+                }
             }
-            Un(_, x) => int(self.operand(b, pos, *x)?, v)?,
+            Cmp(_, x, y) => int(self.same(b, pos, *x, *y)?, v)?,
+            Un(op, x) => {
+                let t = self.operand(b, pos, *x)?;
+                int(t, v)?;
+                if *op == UnOp::ByteSwap && (t.elem().bits() < 16 || t.elem().bits() % 16 != 0) {
+                    return Err(format!("{v}: a byte swap of {t} (whole halfwords only)"));
+                }
+            }
             Select(c, x, y) => {
                 let t = self.same(b, pos, *x, *y)?;
                 let ct = self.operand(b, pos, *c)?;
@@ -174,29 +187,45 @@ impl Checker<'_> {
                     return Err(format!("{v}: a table index of {t}"));
                 }
             }
-            Load { addr, .. } | Mark { addr, .. } | Ldxr { addr, .. } | Ldxp { addr, .. } => {
-                self.of(b, pos, *addr, i64, "the address")?
-            }
-            Store { addr, value, .. } => {
+            Load { addr, ty, order } => {
                 self.of(b, pos, *addr, i64, "the address")?;
-                self.operand(b, pos, *value)?;
+                accessed(*ty, order.is_some(), v)?;
+            }
+            Mark { addr, bytes } => {
+                self.of(b, pos, *addr, i64, "the address")?;
+                if *bytes == 0 {
+                    return Err(format!("{v}: a mark of no bytes"));
+                }
+            }
+            Ldxr { addr, bytes } | Ldxp { addr, bytes } => {
+                self.of(b, pos, *addr, i64, "the address")?;
+                exclusive_size(*bytes, matches!(op, Ldxp { .. }), v)?;
+            }
+            Store { addr, value, order, .. } => {
+                self.of(b, pos, *addr, i64, "the address")?;
+                accessed(self.operand(b, pos, *value)?, order.is_some(), v)?;
             }
             AtomicRmw { addr, value, .. } => {
                 self.of(b, pos, *addr, i64, "the address")?;
-                self.operand(b, pos, *value)?;
+                accessed(self.operand(b, pos, *value)?, true, v)?;
             }
             CmpXchg { addr, expected, new } => {
                 self.of(b, pos, *addr, i64, "the address")?;
-                self.same(b, pos, *expected, *new)?;
+                let t = self.same(b, pos, *expected, *new)?;
+                if t != Type::I128 {
+                    accessed(t, true, v)?;
+                }
             }
-            Stxr { addr, value, .. } => {
+            Stxr { addr, value, bytes } => {
                 self.of(b, pos, *addr, i64, "the address")?;
                 self.of(b, pos, *value, i64, "the value")?;
+                exclusive_size(*bytes, false, v)?;
             }
-            Stxp { addr, lo, hi, .. } => {
+            Stxp { addr, lo, hi, bytes } => {
                 self.of(b, pos, *addr, i64, "the address")?;
                 self.of(b, pos, *lo, i64, "the low half")?;
                 self.of(b, pos, *hi, i64, "the high half")?;
+                exclusive_size(*bytes, true, v)?;
             }
             CallIndirect { target, .. } => self.of(b, pos, *target, i64, "the target")?,
             Param { index, ty } => match self.params {
@@ -230,12 +259,26 @@ impl Checker<'_> {
         Ok(())
     }
 
+    /// The value of `v` when it is a constant, or a vector of one constant.
+    fn constant(&self, v: Value) -> Option<u128> {
+        match self.f.inst(v).op {
+            Op::Const { value, .. } => Some(value),
+            Op::Splat(_, x) => self.constant(x),
+            _ => None,
+        }
+    }
+
     fn term(&self, b: BlockId, end: usize, term: &Term) -> Result<(), String> {
         match term {
             Term::Branch { cond, .. } => self.of(b, end, *cond, Type::I1, "the condition")?,
-            Term::Switch { value, .. } | Term::IndirectJump(value) => {
-                self.of(b, end, *value, Type::I64, "the target")?
+            Term::Switch { value, cases } => {
+                self.of(b, end, *value, Type::I64, "the target")?;
+                let mut seen = std::collections::HashSet::new();
+                if let Some((a, _)) = cases.iter().find(|(a, _)| !seen.insert(*a)) {
+                    return Err(format!("a switch with two cases of {a:#x}"));
+                }
             }
+            Term::IndirectJump(value) => self.of(b, end, *value, Type::I64, "the target")?,
             Term::Jump(_) | Term::Return | Term::Trap { .. } => {}
         }
         for e in term.edges() {
@@ -244,11 +287,37 @@ impl Checker<'_> {
             {
                 return Err(format!("an edge to {to}, which does not exist"));
             }
-            if matches!(e.to, Dest::Piece { .. }) && self.f.pieces.is_none() {
-                return Err("an edge to another piece, in a function that is no piece".into());
+            if let Dest::Piece { piece, .. } = e.to {
+                let Some(own) = &self.f.pieces else {
+                    return Err("an edge to another piece, in a function that is no piece".into());
+                };
+                if piece == 0 || piece == own.index {
+                    return Err(format!("an edge to piece {piece}, from piece {} (pieces 1 on, another)", own.index));
+                }
             }
         }
         Ok(())
+    }
+}
+
+/// `t` must be what a load or store moves: anything but flags; a scalar integer of 8 to 64 bits when it is atomic.
+fn accessed(t: Type, atomic: bool, v: Value) -> Result<(), String> {
+    if t.elem() == Type::I1 {
+        return Err(format!("{v}: an access of {t}"));
+    }
+    if atomic && !matches!(t, Type::I8 | Type::I16 | Type::I32 | Type::I64) {
+        return Err(format!("{v}: an atomic access of {t} (scalar integers of 8 to 64 bits)"));
+    }
+    Ok(())
+}
+
+/// An exclusive access's size: 1, 2, 4 or 8 bytes, or each half of a pair (`pair`) 4 or 8.
+fn exclusive_size(bytes: u32, pair: bool, v: Value) -> Result<(), String> {
+    let ok = if pair { matches!(bytes, 4 | 8) } else { matches!(bytes, 1 | 2 | 4 | 8) };
+    if ok {
+        Ok(())
+    } else {
+        Err(format!("{v}: an exclusive access of {bytes} bytes{}", if pair { " each" } else { "" }))
     }
 }
 
@@ -274,6 +343,27 @@ fn float(t: Type, v: Value) -> Result<(), String> {
 /// `lane` must be an element of the vector type `t`.
 fn lane_of(t: Type, lane: u8, v: Value) -> Result<(), String> {
     if t.is_vector() && u32::from(lane) < t.lanes() { Ok(()) } else { Err(format!("{v}: lane {lane} of {t}")) }
+}
+
+/// The pieces of one split function, `pieces[i]` piece `i`, each verified: their edges to each other must name a piece
+/// and one of its entry blocks.
+pub(crate) fn verify_pieces(pieces: &[Function]) -> Result<(), VerifyError> {
+    for f in pieces {
+        for (id, b) in f.blocks() {
+            for e in b.term.iter().flat_map(Term::edges) {
+                let Dest::Piece { piece, entry } = e.to else { continue };
+                let entries = pieces.get(piece as usize).map(|p| p.entries.len().max(1));
+                if entries.is_none_or(|n| entry as usize >= n) {
+                    return Err(VerifyError {
+                        function: f.name(),
+                        block: id,
+                        what: format!("an edge to entry {entry} of piece {piece}, of {} pieces", pieces.len()),
+                    });
+                }
+            }
+        }
+    }
+    Ok(())
 }
 
 pub(crate) fn verify(f: &Function) -> Result<(), VerifyError> {
@@ -387,6 +477,137 @@ mod tests {
         f.push(f.start, Op::Bin(BinOp::Add, x, x));
         f.terminate(f.start, Term::Return);
         assert!(f.verify().unwrap_err().what.contains("an integer operation"));
+    }
+
+    /// The error of a function of the ops `make` appends to its start, then a return.
+    fn fault(make: impl FnOnce(&mut Function, BlockId)) -> String {
+        let mut f = Function::new(0x1000);
+        let b = f.start;
+        make(&mut f, b);
+        if !f.is_terminated(b) {
+            f.terminate(b, Term::Return);
+        }
+        f.verify().expect_err("a malformed function").what
+    }
+
+    #[test]
+    fn catches_what_llvm_would_refuse_or_make_poison_of() {
+        let k = |f: &mut Function, b, ty, value| f.push(b, Op::Const { ty, value });
+        // a shift by its width, scalar or splat
+        assert!(
+            fault(|f, b| {
+                let x = k(f, b, Type::I32, 1);
+                let n = k(f, b, Type::I32, 32);
+                f.push(b, Op::Bin(BinOp::Shl, x, n));
+            })
+            .contains("not below its width")
+        );
+        assert!(
+            fault(|f, b| {
+                let x = f.push(b, Op::Get(Loc::V(0)));
+                let n = k(f, b, Type::I64, 64);
+                let n = f.push(b, Op::Splat(V128, n));
+                f.push(b, Op::Bin(BinOp::LShr, x, n));
+            })
+            .contains("not below its width")
+        );
+        // atomics of what is no scalar integer of 8 to 64 bits (CmpXchg: or of 128)
+        assert!(
+            fault(|f, b| {
+                let a = f.push(b, Op::Get(Loc::X(0)));
+                let v = f.push(b, Op::Get(Loc::V(0)));
+                f.push(b, Op::AtomicRmw { op: Rmw::Max, addr: a, value: v, order: Order::SeqCst });
+            })
+            .contains("an atomic access")
+        );
+        assert!(
+            fault(|f, b| {
+                let a = f.push(b, Op::Get(Loc::X(0)));
+                let x = k(f, b, Type::I32, 0);
+                let x = f.push(b, Op::Bitcast(Type::F32, x));
+                f.push(b, Op::CmpXchg { addr: a, expected: x, new: x });
+            })
+            .contains("an atomic access")
+        );
+        // a load or store of flags
+        assert!(
+            fault(|f, b| {
+                let a = f.push(b, Op::Get(Loc::X(0)));
+                f.push(b, Op::Load { ty: Type::I1, addr: a, order: None });
+            })
+            .contains("an access of i1")
+        );
+        assert!(
+            fault(|f, b| {
+                let a = f.push(b, Op::Get(Loc::X(0)));
+                let c = f.push(b, Op::Get(Loc::Flag(Flag::C)));
+                f.push(b, Op::Store { addr: a, value: c, space: Space::Guest, order: None });
+            })
+            .contains("an access of i1")
+        );
+        // exclusives of no size the monitor has, a mark of nothing
+        assert!(
+            fault(|f, b| {
+                let a = f.push(b, Op::Get(Loc::X(0)));
+                f.push(b, Op::Ldxr { addr: a, bytes: 3 });
+            })
+            .contains("an exclusive access of 3 bytes")
+        );
+        assert!(
+            fault(|f, b| {
+                let a = f.push(b, Op::Get(Loc::X(0)));
+                f.push(b, Op::Stxp { addr: a, bytes: 2, lo: a, hi: a });
+            })
+            .contains("2 bytes each")
+        );
+        assert!(
+            fault(|f, b| {
+                let a = f.push(b, Op::Get(Loc::X(0)));
+                f.push(b, Op::Mark { addr: a, bytes: 0 });
+            })
+            .contains("a mark of no bytes")
+        );
+        // a byte swap of a byte
+        assert!(
+            fault(|f, b| {
+                let x = k(f, b, Type::I8, 1);
+                f.push(b, Op::Un(UnOp::ByteSwap, x));
+            })
+            .contains("a byte swap")
+        );
+        // a switch with one address twice
+        assert!(
+            fault(|f, b| {
+                let x = f.push(b, Op::Get(Loc::X(0)));
+                let to = Edge::new(Dest::BadTarget(0x2000), false);
+                f.terminate(b, Term::Switch { value: x, cases: vec![(0x2000, to), (0x2000, to)] });
+            })
+            .contains("two cases of 0x2000")
+        );
+        // a piece's edge to itself or to piece 0
+        for piece in [0, 1] {
+            let what = fault(|f, b| {
+                f.pieces = Some(Pieces { base: "f_1000".into(), index: 1 });
+                f.terminate(b, Term::Jump(Edge::new(Dest::Piece { piece, entry: 0 }, false)));
+            });
+            assert!(what.contains(&format!("an edge to piece {piece}")), "{what}");
+        }
+    }
+
+    #[test]
+    fn pieces_name_pieces_and_entries_there_are() {
+        let piece = |index: u32, to: u32, entry: u32| {
+            let mut f = Function::new(0x1000);
+            f.pieces = Some(Pieces { base: "f_1000".into(), index });
+            f.terminate(f.start, Term::Jump(Edge::new(Dest::Piece { piece: to, entry }, false)));
+            f.verify().unwrap();
+            f
+        };
+        verify_pieces(&[piece(0, 1, 0), piece(1, 2, 0), piece(2, 1, 0)]).unwrap();
+        let e = verify_pieces(&[piece(0, 1, 0), piece(1, 3, 0)]).unwrap_err();
+        assert!(e.what.contains("piece 3, of 2 pieces"), "{e}");
+        let e = verify_pieces(&[piece(0, 1, 0), piece(1, 2, 0), piece(2, 1, 1)]); // (piece 1 has its start alone)
+        assert!(e.is_err());
     }
 
     /// A helper returning its first parameter, of `ty`, with `extra` in its body.

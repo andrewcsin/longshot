@@ -1310,6 +1310,12 @@ impl Function {
     }
 }
 
+/// Checks the pieces of one split function together (`pieces[i]` is piece `i`, each verified on its own): every edge
+/// from one to another names a piece there is and one of its entry blocks.
+pub fn verify_pieces(pieces: &[Function]) -> Result<(), VerifyError> {
+    verify::verify_pieces(pieces)
+}
+
 impl Op {
     /// Whether its value is a function of its operands alone: it reads no state and has no effect (constants, the
     /// arithmetic, the casts, the lane operations, the table lookups).

@@ -123,7 +123,7 @@ fn a_mod_without_its_grant_waits_and_the_prompt_asks() {
     assert!(r.why.starts_with("it waits for the player to grant: storage."), "{}", r.why);
     let prompt = l.tab().snapshot(false).prompt.clone().expect("the game asks");
     assert_eq!(prompt.mod_id, "a/hud");
-    services.perms.answer(prompt.serial, true);
+    services.perms.borrow().answer(prompt.serial, true);
     let mut s = Scripts::default();
     l.frame(&main, &mut services, &mut s);
     l.frame(&main, &mut services, &mut s);

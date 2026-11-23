@@ -1073,7 +1073,7 @@ impl Loader {
                 // (a native mod's settings: the game's own, its rows the menu's)
                 let m = (self.natives[k].ctor)();
                 let ver = Version::parse(&m.manifest().version, false).unwrap_or_default();
-                services.settings.declare_native(&id, ver, &m.manifest().settings);
+                services.settings.get_mut().declare_native(&id, ver, &m.manifest().settings);
             }
             let entry = self.list.entry(&id).cloned();
             let mut granted = trust::granted(
@@ -1092,7 +1092,7 @@ impl Loader {
             }
             let r = &mut self.rows[i];
             r.had_granted = granted.is_some();
-            services.perms.listed(&id, granted.as_deref(), r.system);
+            services.perms.get_mut().listed(&id, granted.as_deref(), r.system);
             let path = r.path.clone();
             if matches!(r.kind, RowKind::Manifest { package: false })
                 && [path.join("romfs"), path.join("patches")].iter().any(|p| self.cfg.disk.kind(p) == Some(EntryKind::Dir))
@@ -1187,7 +1187,7 @@ impl Loader {
             self.rows[i].set(State::Cannot, why);
             return false;
         }
-        let have = services.perms.granted(&r.id);
+        let have = services.perms.borrow().granted(&r.id);
         let mut unknown = Vec::new();
         let mut missing = Vec::new();
         let mut listed = Vec::new();
@@ -1249,8 +1249,8 @@ impl Loader {
             let r = &self.rows[i];
             warn(&format!("mods: {} {}: not started: {}", r.id, m.version, r.why));
             if r.state == State::Waits {
-                let missing: Vec<String> = m.permissions.iter().filter(|p| !services.perms.granted(&r.id).has(p)).cloned().collect();
-                services.perms.prompt_start(&m, missing, r.had_granted);
+                let missing: Vec<String> = m.permissions.iter().filter(|p| !services.perms.borrow().granted(&r.id).has(p)).cloned().collect();
+                services.perms.get_mut().prompt_start(&m, missing, r.had_granted);
             }
             return false;
         }
@@ -1277,7 +1277,7 @@ impl Loader {
                     return true;
                 }
                 self.rows[i].set(State::Pending, "");
-                services.claims.declare(&self.rows[i].id, &m.claims);
+                services.claims.get_mut().declare(&self.rows[i].id, &m.claims);
                 self.want_start = true;
                 log(&format!("mods: {} {}: starts at the first frame", self.rows[i].id, m.version));
                 true
@@ -1340,7 +1340,7 @@ impl Loader {
             self.edits_done += 1;
             self.tab_dirty = true;
         }
-        let answers = services.perms.frame(main);
+        let answers = services.perms.get_mut().frame(main);
         for (id, json) in answers.saves {
             self.grants_save(&id, &json);
         }
@@ -1396,11 +1396,11 @@ impl Loader {
         // (its grants as they are now: a start after the player took one back or granted one in the Mods tab)
         if !self.can_start(services, i) {
             if self.rows[i].state == State::Waits {
-                let missing: Vec<String> = m.permissions.iter().filter(|p| !services.perms.granted(id.as_str()).has(p)).cloned().collect();
-                services.perms.prompt_start(&m, missing, true);
+                let missing: Vec<String> = m.permissions.iter().filter(|p| !services.perms.borrow().granted(id.as_str()).has(p)).cloned().collect();
+                services.perms.get_mut().prompt_start(&m, missing, true);
             }
             warn(&format!("mods: {id}: not started: {}", self.rows[i].why));
-            services.claims.undeclare(id.as_str());
+            services.claims.get_mut().undeclare(id.as_str());
             return true;
         }
         let system = self.rows[i].system;
@@ -1408,7 +1408,7 @@ impl Loader {
             let why = "the game is not confined (its sandbox could not confine it, or was not asked to: the log's sandbox lines say which), and a mod's script runs only in a confined game, or with HOS_SANDBOX=0";
             warn(&format!("mods: {id}: its script is not started: {why}"));
             self.rows[i].set(State::Cannot, why);
-            services.claims.undeclare(id.as_str());
+            services.claims.get_mut().undeclare(id.as_str());
             return true;
         }
         if matches!(self.rows[i].kind, RowKind::ScriptSystem)
@@ -1417,7 +1417,7 @@ impl Loader {
             // (its files checked again at each start: one changed since the game started is not run as Longshot's own)
             host_sys::log::error(&format!("script runtime: the built-in mod {id} did not start: {e}"));
             self.rows[i].set(State::Failed, e.to_string());
-            services.claims.undeclare(id.as_str());
+            services.claims.get_mut().undeclare(id.as_str());
             return true;
         }
         let grants = self.rows[i].start_grants.clone();
@@ -1446,7 +1446,7 @@ impl Loader {
 
     fn start_native(&mut self, main: &MainThread, services: &mut Services, k: usize, id: &ModId) -> Result<(), String> {
         let mut instance = (self.natives[k].ctor)();
-        let grants = services.perms.running_grants(id.as_str());
+        let grants = services.perms.borrow().running_grants(id.as_str());
         let r = {
             let mut cx = services.cx(main, id, grants);
             instance.start(&mut cx)
@@ -1467,8 +1467,8 @@ impl Loader {
                 continue;
             }
             let id = ModId::new(self.rows[i].id.as_str());
-            let changed = services.settings.take_native_changes(&id);
-            let grants = services.perms.running_grants(id.as_str());
+            let changed = services.settings.get_mut().take_native_changes(&id);
+            let grants = services.perms.borrow().running_grants(id.as_str());
             if let Some(inst) = self.natives[k].instance.as_mut() {
                 let mut cx = services.cx(main, &id, grants);
                 for key in changed {
@@ -1482,7 +1482,7 @@ impl Loader {
     /// A mod that stopped (its faults, a switch, its stop): what it made undone, its row's state as why.
     fn gone(&mut self, main: &MainThread, services: &mut Services, id: &ModId, why: &str) {
         services.mod_stopped(main, id);
-        services.claims.undeclare(id.as_str());
+        services.claims.get_mut().undeclare(id.as_str());
         let Some(i) = self.row(id.as_str()) else { return };
         let r = &mut self.rows[i];
         r.running = false;
@@ -1503,7 +1503,7 @@ impl Loader {
         let RowKind::NativeSystem(k) = self.rows[i].kind else { return };
         let id = ModId::new(self.rows[i].id.as_str());
         if let Some(mut inst) = self.natives[k].instance.take() {
-            let grants = services.perms.running_grants(id.as_str());
+            let grants = services.perms.borrow().running_grants(id.as_str());
             let mut cx = services.cx(main, &id, grants);
             inst.stop(&mut cx);
         }
@@ -1618,9 +1618,9 @@ impl Loader {
             } else {
                 let on = self.rows[i].switch_on;
                 if self.rows[i].state == State::Waits {
-                    services.perms.withdraw(id.as_str());
+                    services.perms.get_mut().withdraw(id.as_str());
                 }
-                services.claims.undeclare(id.as_str());
+                services.claims.get_mut().undeclare(id.as_str());
                 if on {
                     let w = self.rows[i].off_why.clone();
                     self.rows[i].set(State::NotLoaded, w);
@@ -1755,7 +1755,7 @@ impl Loader {
                 }
             }
             Edit::Permission { id, name, on } => {
-                if let Some(save) = services.perms.switch(&id, &name, on, self.row(&id).is_some_and(|i| self.rows[i].system)) {
+                if let Some(save) = services.perms.get_mut().switch(&id, &name, on, self.row(&id).is_some_and(|i| self.rows[i].system)) {
                     self.grants_save(&id, &save);
                 }
             }
@@ -1787,7 +1787,7 @@ impl Loader {
         if op == 1 && !r.enabled && r.is_manifest() && !r.system
             && let Some(m) = self.manifest(&r.id)
             && m.runtime.is_some()
-            && services.perms.prompt_enable(&m)
+            && services.perms.get_mut().prompt_enable(&m)
         {
             log(&format!("mods: {}: the game asks for its permissions before it is switched on", r.id));
             return;
@@ -1933,7 +1933,7 @@ impl Loader {
             State::Off => String::new(),
             State::Content => self.files_note(r).into(),
             State::Running => {
-                let claims = services.claims.note(&r.id);
+                let claims = services.claims.borrow().note(&r.id);
                 if claims.is_empty() { "Running.".into() } else { format!("Running. {claims}") }
             }
             State::Failed => format!("Did not start: {}.", r.why),
@@ -1970,7 +1970,7 @@ impl Loader {
     /// The Mods tab's snapshot built and published for the menu's thread.
     fn publish(&mut self, services: &Services) {
         let rows = (0..self.rows.len()).map(|i| tab::row_of(self, i, services)).collect();
-        self.tab.publish(TabSnapshot { rows, edits: self.edits_done, prompt: services.perms.prompt_view(|id| self.manifest(id)) });
+        self.tab.publish(TabSnapshot { rows, edits: self.edits_done, prompt: services.perms.borrow().prompt_view(|id| self.manifest(id)) });
         self.tab_dirty = false;
     }
 

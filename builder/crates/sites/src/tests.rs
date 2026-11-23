@@ -768,7 +768,7 @@ struct TempTables(std::path::PathBuf);
 impl TempTables {
     fn new(name: &str, defs: &str, locs: &str, host: &str) -> TempTables {
         let root =
-            std::path::PathBuf::from(concat!(env!("CARGO_MANIFEST_DIR"), "/../../target/sites-tests")).join(name);
+            std::path::PathBuf::from(concat!(env!("CARGO_MANIFEST_DIR"), "/../../../target/sites-tests")).join(name);
         let game = root.join("host").join("game");
         let build = game.join("sites").join(crate::table::tests::BUILD);
         std::fs::create_dir_all(&build).unwrap();
@@ -907,7 +907,7 @@ fn a_vslot_site_is_not_placed_yet() {
 #[test]
 fn no_table_places_nothing() {
     let fx = Fx::new().func(F, &straight(F, 4));
-    let root = std::path::PathBuf::from(concat!(env!("CARGO_MANIFEST_DIR"), "/../../target/sites-tests"))
+    let root = std::path::PathBuf::from(concat!(env!("CARGO_MANIFEST_DIR"), "/../../../target/sites-tests"))
         .join("none")
         .join("host")
         .join("game");

@@ -47,7 +47,7 @@ def write(p, data=b"x"):
 def test_route():
     r = packs.route
     for f in ("gpu/vk/vk_replay.cpp", "gpu/vk/eden/shader_recompiler/ir_opt/x.cpp", "third_party/imgui/imgui.cpp",
-              "host/hos_thread.c", "gpu/render/x.h", "builder/crates/lift/src/lib.rs", "builder/Cargo.lock", "builder/rt/a64.h",
+              "host/hos_thread.c", "gpu/render/x.h", "builder/crates/lift/src/lib.rs", "Cargo.lock", "Cargo.toml", "longshot-rs/src/lib.rs", "builder/rt/a64.h",
               "assets/profiles/guest.profile", "assets/pipeline_states/tour.bin.xz", "assets/prompt_faces/x.png",
               "assets/longshot.ico", "assets/addresses.ini", "VERSION"):
         check("%s (read by longshot-builder) builds the game" % f, r([f]) == "game")

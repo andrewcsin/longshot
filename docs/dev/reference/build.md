@@ -10,7 +10,7 @@ set up a PC, see [setup](../setup.md); for quick builds against a base, see [dev
 A release's `longshot-builder` is one self-contained file per platform (`longshot-builder-<v>-linux-x64`,
 `longshot-builder-<v>-windows-x64.exe`): the sources, assets, prebuilt objects and build tools are packed inside and
 unpacked into its cache at the first use ([what a release carries](builder.md#what-a-release-carries)). A developer's
-is `builder/target/release/longshot-builder` once built (`cd builder && cargo build --release`) and builds from the checkout it
+is `target/release/longshot-builder` once built (`cargo build --release -p longshot-builder`) and builds from the checkout it
 is in. The tree it builds from (`host/`, `gpu/vk/`, `third_party/`, `assets/`) is, in order: `--root`,
 `LONGSHOT_ROOT`, the pack it carries, the checkout above the program.
 

@@ -7,7 +7,7 @@ how to run it, its switches, its times and its errors in [docs/dev/reference/bui
 what it tells a launcher in [docs/dev/reference/build-events.md](../docs/dev/reference/build-events.md).
 
 ```
-cargo build --release                  # target/release/longshot-builder
+cargo build --release -p longshot-builder   # target/release/longshot-builder (the workspace is the root's: Cargo.toml)
 ```
 
 Its checks: [building and checking the builder](../docs/dev/reference/builder.md#building-and-checking-the-builder).

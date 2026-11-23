@@ -369,7 +369,7 @@ about 2 s. `longshot-builder sources` unpacks it now and prints the folders (a l
 build).
 
 The tree a build uses is, in order: `--root`, `LONGSHOT_ROOT`, the pack the program carries, else the checkout the
-program is in (a developer's build, under `builder/target/`, carries no pack). A program with none of them stops with
+program is in (a developer's build, under `target/`, carries no pack). A program with none of them stops with
 `tools_incomplete`.
 
 ## The stores and the work folder
@@ -467,7 +467,7 @@ branch weighted unlikely) the exact semantics run instead, in a helper written o
 Rust 1.99.1, as `scripts/renhdrum.py` pins it.
 
 ```
-cd builder && cargo build --release                                         # target/release/longshot-builder
+cargo build --release -p longshot-builder                                   # target/release/longshot-builder
 python -I tests/test_lifter.py --cargo cargo --llvm-mc llvm-mc          # (tests/run_all.py runs both where their
 python -I tests/test_lifter_semantics.py --cargo cargo --cxx clang++    #  tools are found)
 ```

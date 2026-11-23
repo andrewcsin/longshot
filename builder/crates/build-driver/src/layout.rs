@@ -190,7 +190,7 @@ pub fn is_tree(dir: &Path) -> bool {
 
 /// The builder's tree: `given`, else `LONGSHOT_ROOT`, else the sources the program carries, unpacked into the cache
 /// (a release's: crate::sources), else the first folder at or above the program's own that is one (a checkout's
-/// program is under `builder/target/<profile>/`).
+/// program is under `target/<profile>/`).
 pub fn tree_root(given: Option<&Path>, get: impl Fn(&str) -> Option<String>) -> Result<PathBuf> {
     let named = given
         .map(Path::to_path_buf)

@@ -1,6 +1,6 @@
 """longshot-builder, the builder players' builders run (builder/README.md, "longshot-builder"), built from builder/ as one program
 per system with the pinned Rust (scripts/renhdrum.py's RUST: each part's SHA-256 checked, kept in --cache) and the
-crates builder/Cargo.lock pins (each checked by its SHA-256; nothing else is asked of the network). Python's standard
+crates Cargo.lock pins (each checked by its SHA-256; nothing else is asked of the network). Python's standard
 library only.
 
     python -I scripts/longshot_builder.py build [--target linux|windows] [--profile dist|release] [--llvm-mingw <folder>]
@@ -43,7 +43,7 @@ against "full"'s SHA-256; else it downloads the full file. `fetch-bases` gets th
 release pages (newest first, the same channel: nightly-* tags for nightly, vX.Y.Z for stable), each checked against
 the manifest it was published with.
 
-`build` compiles the longshot-builder package with builder/Cargo.toml's profile (dist, the release's: fat LTO, one codegen
+`build` compiles the longshot-builder package with Cargo.toml's profile (dist, the release's: fat LTO, one codegen
 unit; release, a developer's quicker one):
 - linux (the default elsewhere): x86_64-unknown-linux-musl, static, so it runs on any Linux system whatever its C
   library (any distribution's, the Steam Deck's); linked by --linker (default cc), with Rust's own musl start files;
@@ -73,7 +73,7 @@ import helpers  # noqa: E402
 import renhdrum  # noqa: E402
 from helpers import ROOT  # noqa: E402
 
-RUST_DIR = os.path.join(ROOT, "builder")
+RUST_DIR = os.path.join(ROOT, "builder")   # (the builder's crates; the Cargo workspace and its Cargo.lock are the root's)
 TARGETS = {"linux": "x86_64-unknown-linux-musl", "windows": "x86_64-pc-windows-gnullvm"}
 STD = {"linux": "linux-musl", "windows": "windows"}   # (renhdrum.RUST_STD's keys)
 NAMES = {"linux": "longshot-builder", "windows": "longshot-builder.exe"}
@@ -659,7 +659,7 @@ def cmd_build(a):
     shutil.rmtree(os.path.join(work, "cargo-home"), ignore_errors=True)
     shutil.rmtree(os.path.join(work, "crates"), ignore_errors=True)
     home = os.path.join(work, "cargo-home")
-    renhdrum.vendor_crates(cache, os.path.join(work, "crates"), lock=os.path.join(RUST_DIR, "Cargo.lock"))
+    renhdrum.vendor_crates(cache, os.path.join(work, "crates"), lock=os.path.join(ROOT, "Cargo.lock"))
     os.makedirs(home)
     with open(os.path.join(home, "config.toml"), "w", encoding="utf-8") as f:
         f.write('[source.crates-io]\nreplace-with = "pinned"\n\n[source.pinned]\ndirectory = "%s"\n'
@@ -688,7 +688,7 @@ def cmd_build(a):
     cmd = [os.path.join(bin_dir, "cargo" + exe), "build", "--profile", a.profile, "--locked", "--offline",
            "-p", "longshot-builder", "--target", triple] + (["--jobs", str(a.jobs)] if a.jobs else [])
     print("longshot_builder: %s (Rust %s, linker %s)" % (" ".join(cmd[1:]), renhdrum.RUST_VERSION, linker), flush=True)
-    if subprocess.run(cmd, cwd=RUST_DIR, env=env).returncode:
+    if subprocess.run(cmd, cwd=ROOT, env=env).returncode:
         fail("cargo build failed")
     built = os.path.join(work, "target", triple, a.profile, NAMES[target])
     if not os.path.isfile(built):
@@ -711,7 +711,7 @@ def main(argv=None):
     s = p.add_subparsers(dest="what", required=True)
     b = s.add_parser("build", help="build longshot-builder from builder/ with the pinned Rust")
     b.add_argument("--target", choices=sorted(TARGETS), help="linux or windows (default: this system's)")
-    b.add_argument("--profile", choices=PROFILES, default="dist", help="builder/Cargo.toml's profile (default: dist)")
+    b.add_argument("--profile", choices=PROFILES, default="dist", help="Cargo.toml's profile (default: dist)")
     b.add_argument("--llvm-mingw", help="windows: llvm-mingw's folder (default: LONGSHOT_MINGW)")
     b.add_argument("--linker", help="linux: the C compiler that links it (default: cc)")
     b.add_argument("--cache", help="where the pinned Rust's and the crates' downloads are kept (default: "

@@ -47,7 +47,7 @@ build-linux/
 *.so
 
 # ---- the lifter's cargo builds (builder/README.md) ----
-/builder/target/
+/target/
 
 # ---- a checkout's own development builds on Windows (scripts/dev.py) ----
 build-windows/

@@ -624,7 +624,7 @@ fn infill(grid: &[u32], ws: u32, wt: u32, bw: u32, bh: u32) -> Vec<u32> {
             let w11 = (fs * ft + 8) >> 4;
             let w10 = ft - w11;
             let w01 = fs - w11;
-            let w00 = 16 - fs - ft + w11;
+            let w00 = 16 + w11 - fs - ft; // (16 - fs - ft went below 0 before w11 was added: the same value, in order)
             let v = at(js, jt) * w00 + at(js + 1, jt) * w01 + at(js, jt + 1) * w10 + at(js + 1, jt + 1) * w11;
             out.push((v + 8) >> 4);
         }

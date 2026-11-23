@@ -5,6 +5,8 @@ resolver = "3"
 members = [
     "crates/a64",
     "crates/build-core",
+    "crates/game-files",
+    "crates/image-build",
     "crates/cfg",
     "crates/image",
     "crates/plan",
@@ -27,6 +29,8 @@ rust-version = "1.99"
 [workspace.dependencies]
 a64 = { path = "crates/a64" }
 build-core = { path = "crates/build-core" }
+game-files = { path = "crates/game-files" }
+image-build = { path = "crates/image-build" }
 cfg = { path = "crates/cfg" }
 image = { path = "crates/image" }
 plan = { path = "crates/plan" }
@@ -43,6 +47,10 @@ thiserror = "2.0"
 sha1_smol = "1.0"
 windows-sys = { version = "0.59", features = ["Win32_Foundation", "Win32_System_Power", "Win32_System_SystemInformation", "Win32_System_Threading"] }
 toml = "1.1"
+ruzstd = "=0.8.3"
+lz4_flex = { version = "=0.14.0", default-features = false, features = ["std", "safe-decode", "checked-decode"] }
+sha2 = "=0.10.9"
+libc = "=0.2.191"
 
 [workspace.lints.rust]
 # (deny, not forbid: build-core/src/sys.rs, the one place that calls Win32, allows it in its Windows module)

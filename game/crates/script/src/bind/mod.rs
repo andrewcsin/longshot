@@ -18,7 +18,7 @@ use api::bindings::ApiServices;
 use api::call::{CallCx, CallHost, Promise};
 use api::error::{ApiError, ApiResult, ErrorClass};
 use api::value::{Handle, Json};
-use api::{CallbackId, Context as Place, Value};
+use api::{CallbackId, Context as Place, ModId, Value};
 use host_sys::time::now_ns;
 
 use crate::error::{EngineError, FaultKind};
@@ -201,12 +201,12 @@ pub(crate) fn throw_api(m: &ModState, what: &str, e: &ApiError) -> Thrown {
 
 fn granted(m: &ModState, p: Option<api::bindings::Permission>) -> bool {
     let Some(p) = p else { return true };
-    m.shared.services.take(|s| s.is_some_and(|s| s.granted(&m.id, p)))
+    m.shared.services.with(|s| s.is_some_and(|s| s.granted(&m.id, p)))
 }
 
 fn has(m: &ModState, f: Option<api::bindings::Feature>) -> bool {
     let Some(f) = f else { return true };
-    m.shared.services.take(|s| s.is_some_and(|s| s.has(f)))
+    m.shared.services.with(|s| s.is_some_and(|s| s.has(f)))
 }
 
 fn sub_enter(
@@ -289,8 +289,31 @@ pub(crate) fn slot_free(m: &ModState, id: u32) {
         claim
     };
     if let Some(c) = claim {
-        m.shared.hooks.claim_release(&m.id, c);
+        claim_release(m, c);
     }
+}
+
+/// One take of a filter's claim, through the services (`Err`: its holder, or why not). Outside a host call (no
+/// services lent) it is refused.
+fn claim_take(m: &ModState, claim: &str) -> Result<(), String> {
+    m.shared.full.with(|s| {
+        m.shared.main.with(|main| match (s, main) {
+            (Some(s), Some(main)) => m.shared.hooks.claim_take(s, main, &m.id, claim),
+            _ => Err("no mod: the game's services are not reachable here".into()),
+        })
+    })
+}
+
+/// One take of a filter's claim given back. Outside a host call (a runtime ended) nothing is: the services free every
+/// claim of a mod that stops.
+fn claim_release(m: &ModState, claim: &str) {
+    m.shared.full.with(|s| {
+        m.shared.main.with(|main| {
+            if let (Some(s), Some(main)) = (s, main) {
+                m.shared.hooks.claim_release(s, main, &m.id, claim);
+            }
+        });
+    });
 }
 
 /// The function of a live callback, `None` when it is gone (or the mod stopped).
@@ -442,10 +465,13 @@ fn api_on(m: &ModState, ei: usize, args: &[Val]) -> JsResult<Val> {
             return Err(throw_error(m, ErrorClass::Argument, &msg, &[]));
         }
         // (the service's own refusal: a name too long, one this build's flags lack, one flag more than it watches)
-        let refused = m.shared.services.take(|s| match (s, &matcher) {
-            (Some(s), Some(f)) => m.shared.hooks.watch_refused(s, &m.id, ei, f).err(),
-            _ => None,
-        });
+        let refused = match &matcher {
+            Some(f) => {
+                let watched = watched_now(m, ei);
+                m.shared.full.with(|s| s.and_then(|s| m.shared.hooks.watch_refused(s, &m.id, ev.path, f, &watched).err()))
+            }
+            None => None,
+        };
         if let Some(e) = refused {
             return Err(throw_api(m, &what, &e));
         }
@@ -505,7 +531,7 @@ fn api_filter(m: &ModState, fi: usize, args: &[Val]) -> JsResult<Val> {
         return Err(arg_err(format!("{what}: no filter here may be exclusive")));
     }
     if let Some(claim) = f.claim.filter(|_| exclusive) {
-        if let Err(holder) = m.shared.hooks.claim_take(&m.id, claim) {
+        if let Err(holder) = claim_take(m, claim) {
             let msg = format!("{what}: the claim \"{claim}\" is {holder}'s: another mod's filter takes the controller");
             return Err(throw_error(m, ErrorClass::Claim, &msg, &[Some(claim.to_string()), Some(holder)]));
         }
@@ -515,7 +541,7 @@ fn api_filter(m: &ModState, fi: usize, args: &[Val]) -> JsResult<Val> {
     let r = subscribe(m, &what, sub);
     if r.is_err() && exclusive {
         if let Some(c) = f.claim {
-            m.shared.hooks.claim_release(&m.id, c);
+            claim_release(m, c);
         }
     }
     r
@@ -527,6 +553,21 @@ pub(crate) fn filter_subscribed(m: &ModState, fi: usize) -> usize {
         return 0;
     }
     m.bind.borrow().subs.iter().filter(|s| s.kind == SubKind::Filter(fi) && s.func.is_some()).count()
+}
+
+/// A mod's live subscriptions to event `ei`, each with the filter it gave (`None`: none), in the order it subscribed.
+pub(crate) fn subscriptions(m: &ModState, ei: usize) -> Vec<(ModId, Option<Value>)> {
+    if m.stopped.get() {
+        return Vec::new();
+    }
+    let b = m.bind.borrow();
+    b.subs.iter().filter(|s| s.kind == SubKind::Event(ei) && s.func.is_some()).map(|s| (m.id.clone(), s.matcher.clone())).collect()
+}
+
+/// Every mod's live subscription to event `ei` on this thread (the mods' runtimes, the one asking among them): what a
+/// watched event's service counts.
+fn watched_now(m: &ModState, ei: usize) -> Vec<(ModId, Option<Value>)> {
+    m.shared.mods().iter().flat_map(|o| subscriptions(o, ei)).collect()
 }
 
 // ---- firing
@@ -801,12 +842,15 @@ fn run_thunk(m: &ModState, thunk: Thunk, vals: &[Value]) -> (ApiResult<Value>, u
     run_with(m, |svc, cx| thunk(svc, cx, vals))
 }
 
-/// A call of the services, as [`run_thunk`] makes one: with a `CallCx` of this mod and its place.
+/// A call of the services, as [`run_thunk`] makes one: with a `CallCx` of this mod and its place. A callback a
+/// service calls now (`CallHost::call_now`) may call the API again: the services are shared (`&self`, each service's
+/// state in a cell of its own, never borrowed across a call back into a script), and what the outer call holds of the
+/// adapter's is put back after it ([`CallFrame`]).
 fn run_with(m: &ModState, call: impl FnOnce(&dyn ApiServices, &mut CallCx<'_>) -> ApiResult<Value>) -> (ApiResult<Value>, u64) {
-    m.shared.services.take(|svc| {
+    m.shared.services.with(|svc| {
         let Some(svc) = svc else {
-            // (a callback a service calls now, inside its call: the API is that call's until it returns)
-            return (Err(ApiError::context("the API cannot be called from a callback the API is calling now")), 0);
+            // (code run outside any host call: nothing the engine does runs a script so, but say it rather than fail)
+            return (Err(ApiError::host("the API is not reachable here: no call of the game's is under way")), 0);
         };
         let mut host = CallHostImpl { m };
         m.shared.main.with(|main| {

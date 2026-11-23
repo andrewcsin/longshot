@@ -28,7 +28,7 @@ use crate::limits::{
 };
 use crate::qjs::sys::JS_PROP_ENUMERABLE;
 use crate::qjs::{Detached, JsResult, Thrown, Val};
-use crate::runtime::{ModState, NoHooks, Shared};
+use crate::runtime::{ModState, ServiceHooks, Shared};
 use crate::watchdog::InterruptHandle;
 
 /// What a worker's runtime calls the API with (`longshot/log`, `longshot/files`): made on its pool thread for each
@@ -208,7 +208,7 @@ impl Pool {
         id: i32,
     ) -> (Option<Detached<WorkerRt>>, Option<(String, bool)>) {
         let Some(Detached(mut wr)) = rt else {
-            let shared = Shared::new(self.tables, self.natives, Box::new(NoHooks), Arc::default());
+            let shared = Shared::new(self.tables, self.natives, Box::new(ServiceHooks), Arc::default());
             *shared.pool.borrow_mut() = Some(Arc::clone(self));
             shared.worker.set(Some((owner, id)));
             let host = RuntimeHost {
@@ -220,7 +220,7 @@ impl Pool {
                 heap: Some(Arc::clone(&spec.heap)),
             };
             let mut services = (self.services)();
-            let made = shared.services.lend(&mut *services, || {
+            let made = shared.services.lend(&*services, || {
                 let m = crate::runtime::make(host, &Limits::default(), &shared).map_err(|e| e.to_string())?;
                 // (its runtime is the worker's before its entry runs: its mod may stop it meanwhile)
                 {
@@ -251,7 +251,7 @@ impl Pool {
         let Some(msg) = msg else { return (Some(Detached(wr)), None) };
         let m = Rc::clone(&wr.state);
         let faults = m.faults_total.get();
-        m.shared.services.lend(&mut *wr.services, || {
+        m.shared.services.lend(&*wr.services, || {
             m.cx.update_stack_top();
             match m.cx.parse_json(&msg, "<message>") {
                 Ok(v) => bind::deliver(&m, "parent-message", &[v]),

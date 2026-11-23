@@ -18,6 +18,7 @@ use std::sync::Arc;
 
 use api::bindings::ApiServices;
 use api::call::Settlements;
+use api::services::Services;
 use api::{Context as Place, ModId};
 use game_sites::MainThread;
 use host_sys::time::{now_ns, thread_cpu_ns};
@@ -29,7 +30,7 @@ use crate::limits::{
     DESCRIBE_NS, ENTRY_NS, HEAP_LIMIT, MOD_FRAME_FAULT_NS, MOD_FRAME_WARN_NS, OVERRUN_STOP_NS,
     REJECTIONS_KEPT, STRAY_POLLS, WALL_FACTOR, WALL_MIN_NS, WARN_EVERY_NS,
 };
-use crate::qjs::lend::{LentMut, LentRef};
+use crate::qjs::lend::LentRef;
 use crate::qjs::{Context, Hooks, Job, JsResult, ModuleDef, PromiseState, Thrown, Val};
 use crate::watchdog::{self, InterruptHandle, Watch};
 
@@ -37,29 +38,44 @@ use crate::watchdog::{self, InterruptHandle, Watch};
 /// inspector's service sets (`modinspect_log`).
 pub type InspectLog = Box<dyn Fn(&ModId, host_sys::log::Level, &str)>;
 
-/// What the services lend the engine beyond the thunks: claims a filter takes, and a watched event's refusal. The
-/// host is made with one (`QuickJsHost::new`); every method has a default for a host with neither.
+/// What the engine asks of the services beyond the thunks: a filter's claim, and a watched event's refusal. The host
+/// is made with one (`QuickJsHost::new`); every method has a default that asks the services themselves
+/// ([`ServiceHooks`]), so a host overrides only what it answers otherwise (a test, a build without one of them).
 pub trait HostHooks {
     /// Takes `claim` for mod `id` (an exclusive filter's): `Err` with the holder's id (or why there is no room).
-    fn claim_take(&self, id: &ModId, claim: &str) -> Result<(), String> {
-        let _ = (id, claim);
-        Err("no mod: claims are not kept in this build".into())
+    fn claim_take(&self, services: &Services, main: &MainThread, id: &ModId, claim: &str) -> Result<(), String> {
+        services.claims.borrow_mut().take(main, id.as_str(), claim).map_err(|e| {
+            // (a ClaimError names its holder as its first field; anything else says why)
+            let [holder, _] = e.fields;
+            holder.unwrap_or(e.message)
+        })
     }
     /// Gives one take of `claim` back.
-    fn claim_release(&self, id: &ModId, claim: &str) {
-        let _ = (id, claim);
+    fn claim_release(&self, services: &Services, main: &MainThread, id: &ModId, claim: &str) {
+        services.claims.borrow_mut().release(main, id.as_str(), claim);
     }
-    /// `on()` of a watched event (`filter_required`) with its filter: the service's own refusal, if any (game.flagChanged:
-    /// a name too long, one this build lacks, one flag more than the game watches).
-    fn watch_refused(&self, services: &mut dyn ApiServices, id: &ModId, event: usize, filter: &api::Value) -> api::ApiResult<()> {
-        let _ = (services, id, event, filter);
-        Ok(())
+    /// `on()` of a watched event (`filter_required`, by its path) with its filter: the service's own refusal, if any
+    /// (`game.flagChanged`: a name too long, one this build lacks, one flag more than the game watches). `watched`:
+    /// every running mod's live subscription to the event with its filter, the one asked for not among them.
+    fn watch_refused(
+        &self,
+        services: &Services,
+        id: &ModId,
+        event: &str,
+        filter: &api::Value,
+        watched: &[(ModId, Option<api::Value>)],
+    ) -> api::ApiResult<()> {
+        let _ = id;
+        match event {
+            "game.flagChanged" => services.flag_watch_refused(filter, watched),
+            _ => Ok(()),
+        }
     }
 }
 
-/// The hooks of a host that has none.
-pub struct NoHooks;
-impl HostHooks for NoHooks {}
+/// The hooks that ask the services for everything: the game's.
+pub struct ServiceHooks;
+impl HostHooks for ServiceHooks {}
 
 /// What every runtime of one thread shares.
 pub(crate) struct Shared {
@@ -71,8 +87,12 @@ pub(crate) struct Shared {
     pub hooks: Box<dyn HostHooks>,
     /// The TypeScript compiler (its cache, the system mods' modules compiled ahead).
     pub ts: Arc<crate::ts::Compiler>,
-    /// The API's services, lent for the length of one host call (`fire`, `settle`, `start`...).
-    pub services: LentMut<dyn ApiServices>,
+    /// The API's services as the thunks reach them, lent for the length of one host call (`fire`, `settle`,
+    /// `start`...): the game's set on the main thread, a worker's own on its pool thread.
+    pub services: LentRef<dyn ApiServices>,
+    /// The game's set of services itself, lent with them on the main thread only (none on a worker's thread): what
+    /// the native members and the hooks reach.
+    pub full: LentRef<Services>,
     /// The main thread's token, lent with them (none on a worker's thread).
     pub main: LentRef<MainThread>,
     /// The game frame `frame_begin` was last given: what the per-frame caches and a record's `frame` say.
@@ -89,6 +109,9 @@ pub(crate) struct Shared {
     pub pool: RefCell<Option<Arc<crate::worker::Pool>>>,
     /// A worker's thread: which worker it is (its mod's runtime instance, its id).
     pub worker: Cell<Option<(u64, i32)>>,
+    /// The mods' runtimes made on this thread (not the workers'), kept weakly: what a watched event's check counts
+    /// across mods.
+    mods: RefCell<Vec<Weak<ModState>>>,
 }
 
 impl Shared {
@@ -104,7 +127,8 @@ impl Shared {
             natives,
             hooks,
             ts: Arc::new(crate::ts::Compiler::for_game()),
-            services: LentMut::default(),
+            services: LentRef::default(),
+            full: LentRef::default(),
             main: LentRef::default(),
             frame: Cell::new(0),
             fire_round: Cell::new(0),
@@ -113,7 +137,15 @@ impl Shared {
             inspect_log: RefCell::new(None),
             pool: RefCell::new(None),
             worker: Cell::new(None),
+            mods: RefCell::new(Vec::new()),
         })
+    }
+
+    /// The mods' runtimes of this thread that have not stopped (the ones ended let go of).
+    pub fn mods(&self) -> Vec<Rc<ModState>> {
+        let mut all = self.mods.borrow_mut();
+        all.retain(|w| w.upgrade().is_some_and(|m| !m.stopped.get()));
+        all.iter().filter_map(Weak::upgrade).collect()
     }
 }
 
@@ -1025,7 +1057,12 @@ pub(crate) fn make(host: RuntimeHost, limits: &crate::engine::Limits, shared: &R
     let r = crate::bind::setup(&m);
     m.deadline_off();
     match r {
-        Ok(()) => Ok(m),
+        Ok(()) => {
+            if !m.is_worker() {
+                shared.mods.borrow_mut().push(Rc::downgrade(&m));
+            }
+            Ok(m)
+        }
         Err(e) => {
             m.destroy();
             Err(e)
@@ -1116,7 +1153,7 @@ mod tests {
         let shared = Shared::new(
             crate::bind::tables::fake::tables(Vec::new(), Vec::new()),
             &[],
-            Box::new(NoHooks),
+            Box::new(ServiceHooks),
             Arc::new(Settlements::default()),
         );
         let host = RuntimeHost::for_mod(ModId::new("me/test"), dir.to_path_buf(), false);
@@ -1171,6 +1208,24 @@ mod tests {
         let (m, r) = with_entry("Promise.reject(new Error('late'));");
         assert!(r.unwrap_err().starts_with("a promise was rejected and nothing handled it: Error: late"));
         m.destroy();
+    }
+
+    #[test]
+    fn the_service_hooks_take_claims_and_refuse_watches_through_the_services() {
+        host_sys::fake::reset();
+        let main = MainThread::for_tests();
+        let s = Services::for_tests(Arc::new(api::disk::MemDisk::new()));
+        let (a, b) = (ModId::new("me/a"), ModId::new("me/b"));
+        let h = ServiceHooks;
+        assert_eq!(h.claim_take(&s, &main, &a, "input.pad"), Ok(()));
+        assert_eq!(h.claim_take(&s, &main, &b, "input.pad"), Err("me/a".to_string()));
+        h.claim_release(&s, &main, &a, "input.pad");
+        assert_eq!(h.claim_take(&s, &main, &b, "input.pad"), Ok(()));
+        // (game.flagChanged is the service's to check; an event it does not watch is not)
+        let empty = api::Value::Record(vec![("flag".into(), api::Value::String(String::new()))]);
+        let r = h.watch_refused(&s, &a, "game.flagChanged", &empty, &[]);
+        assert_eq!(r.map_err(|e| e.class), Err(api::ErrorClass::Argument));
+        assert!(h.watch_refused(&s, &a, "game.mapLoaded", &empty, &[]).is_ok());
     }
 
     #[test]

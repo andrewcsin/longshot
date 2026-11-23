@@ -44,6 +44,19 @@ dependencies = [
 ]
 
 [[package]]
+name = "edits"
+version = "0.1.0"
+dependencies = [
+ "a64",
+ "image",
+ "mir",
+ "plan",
+ "sha1_smol",
+ "sites",
+ "thiserror",
+]
+
+[[package]]
 name = "equivalent"
 version = "1.0.3"
 source = "registry+https://github.com/rust-lang/crates.io-index"

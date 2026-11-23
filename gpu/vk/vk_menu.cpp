@@ -4316,6 +4316,8 @@ void menu_init() {
     // (vk_main.cpp create_device reads RX_VK_PRESENT_QUEUE over the Present queue row, an empty value not: the same here)
     if (const char* e = getenv("RX_VK_PRESENT_QUEUE"); e && *e) env_override(&opts.present_queue, !env_value_off(e));
     if (const char* e = getenv("RX_VK_NO_INTEL_SERIAL")) env_override(&opts.intel_compiles, env_value_off(e) ? 2 : 1);
+    // (vk_programs.cpp programs_load_decide reads RX_VK_LOAD over the Shader loading row: the row shows it, fixed)
+    if (const char* e = getenv("RX_VK_LOAD")) env_override(&opts.shader_loading, !strcmp(e, "start") ? 1 : 0);
     if (const char* e = getenv("RX_VK_COMPUTE_QUICK_FIRST")) env_override(&opts.intel_quick, !env_value_off(e));
     if (const char* e = getenv("HOS_OUTPUT_RES")) {
         player_custom_output = custom_output;   // (parse_output replaces the player's own size with the environment's)

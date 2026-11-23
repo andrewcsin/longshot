@@ -48,7 +48,9 @@ def check_source():
     for other in ("pskip", "pwait", "left_out", "pending_skips"):
         if other in note:
             raise SystemExit("the safety net counts draws left out again, which a healthy session has in either mode: " + other)
-    if "load_default::choose(getenv(\"RX_VK_LOAD\")" not in progs or "load_default::waits_verdict(" not in progs or \
+    # (RX_VK_LOAD, else the Shader loading row, else choose()'s default: load_default::asked)
+    if "load_default::asked(getenv(\"RX_VK_LOAD\"), opts.shader_loading, dev.facts.ram, precompile_wanted())" not in progs or \
+            "load_default::choose(asked," not in progs or "load_default::waits_verdict(" not in progs or \
             "load_default::counts(" not in progs or "load_default::strike_take(load_fallback_path())" not in progs:
         raise SystemExit("vk_programs.cpp does not use load_default.h's rule")
     draw = (ROOT / "gpu/vk/vk_draw.cpp").read_text(encoding="utf-8")

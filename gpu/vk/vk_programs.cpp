@@ -31,6 +31,7 @@
 #include "module_ids.h"
 #include "load_default.h"
 #include "vk_programs.h"
+#include "vk_menu.h"   // (opts.shader_loading: the Shader loading row)
 #include "descriptor_array_census.h"
 
 namespace mkwvk {
@@ -378,22 +379,33 @@ uint32_t ram_total_mb() {
 
 void programs_load_decide(bool native_mesh) {
     struck_last_session = load_default::strike_take(load_fallback_path());
+    // (RX_VK_LOAD, else the Shader loading row's Before the title where the RAM and the shader preparation allow it: load_default.h asked)
+    const char* asked = load_default::asked(getenv("RX_VK_LOAD"), opts.shader_loading, dev.facts.ram, precompile_wanted());
     // (a marker left by loads that found listed pipelines in no cache is not followed where RAM cannot hold start: load_default.h)
     const load_default::Marker kind = load_default::marker_kind(load_fallback_path());
     const uint32_t ram_mb = ram_total_mb();
     const bool marker = load_default::marker_counts(kind, ram_mb);
-    if (kind != load_default::Marker::kNone && !marker && !getenv("RX_VK_LOAD"))
+    if (kind != load_default::Marker::kNone && !marker && !asked)
         logf("vk: longshot_load_start.txt (listed pipelines in no cache) not followed: %u MB of RAM, %u MB or less: every "
              "listed program before the title would not fit (RX_VK_LOAD=start: before the title all the same)", ram_mb,
              load_default::kStartRamMb);
-    const load_default::Choice c = load_default::choose(getenv("RX_VK_LOAD"), native_mesh, marker,
+    const load_default::Choice c = load_default::choose(asked, native_mesh, marker,
                                                         env_on("RX_VK_PROGRAM_CACHE_ZSTD"), precompile_wanted());
-    const bool host_v14 = (!getenv("RX_VK_LOAD") && host && host->version <= 14);
+    const bool host_v14 = (!asked && host && host->version <= 14);
     const bool load_create = host_v14 ? false : c.create;
     load_mode.store(load_create ? 1 : 0, std::memory_order_release);
-    logf("vk: programs are loaded %s: %s (RX_VK_LOAD=create or start says which)",
+    // (the row's choice says so: choose() names RX_VK_LOAD for any value asked)
+    const bool by_row = asked && !getenv("RX_VK_LOAD") && !std::strncmp(c.why, "RX_VK_LOAD=", 11);
+    logf("vk: programs are loaded %s: %s (RX_VK_LOAD or the Shader loading row says which)",
          load_create ? "when the game makes them (create)" : "before the title (start)",
-         host_v14 ? "executable host has version <= 14 (load-on-create requires host >= 21)" : c.why);
+         host_v14 ? "executable host has version <= 14 (load-on-create requires host >= 21)"
+         : by_row ? "the Shader loading row: Before the title" : c.why);
+    if (opts.shader_loading == 1 && !getenv("RX_VK_LOAD") && !load_default::start_allowed(dev.facts.ram))
+        logf("vk: the Shader loading row's Before the title is left aside: %.1f GB of RAM, it needs 32 GB",
+             dev.facts.ram / 1073741824.0);
+    else if (opts.shader_loading == 1 && !getenv("RX_VK_LOAD") && !precompile_wanted())
+        logf("vk: the Shader loading row's Before the title is left aside: the shader preparation does not run "
+             "(RX_VK_PRECOMPILE=0, or a build that is not a release), and start loads the programs inside it");
 }
 bool programs_load_at_create() { return load_mode.load(std::memory_order_acquire) == 1; }
 namespace {

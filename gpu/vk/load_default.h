@@ -21,6 +21,21 @@ struct Choice {
 /// net below. compressed: the compressed program cache is in use
 /// prepared: the shader preparation runs (RX_VK_PRECOMPILE). start loads the listed programs inside it, so without it start
 /// loads nothing before the title and every program is read at its first draw: the marker is left aside there
+/// Before the title holds about 10 GB more RAM than at create calls (measured 2026-11-23 on an RTX 4070 SUPER with mesh shaders,
+/// Castle Town: 22.6 against 12.4 GB in use, 31.3 against 19.9 GB private; 1 GB more video memory). The Shader loading row offers
+/// it from 32 GB of RAM: a PC sold with 32 GB reports a little less (the part the hardware keeps), so from 28 GB
+constexpr unsigned long long kStartRamMin = 28ull << 30;
+inline bool start_allowed(unsigned long long ram) { return ram >= kStartRamMin; }
+/// What is asked for, as RX_VK_LOAD's value or null: RX_VK_LOAD itself, else the Shader loading row (opts.shader_loading: 1
+/// Before the title, start, only with start_allowed's RAM and where the shader preparation runs; 0 When needed, nothing asked:
+/// choose()'s default and its safety net). prepared: as choose()'s: start loads the listed programs inside the preparation, so
+/// without it (RX_VK_PRECOMPILE=0, a build that is not a release) the row's start would load nothing before the title
+inline const char* asked(const char* env, int row, unsigned long long ram, bool prepared = true) {
+    if (env) return env;
+    if (row == 1 && start_allowed(ram) && prepared) return "start";
+    return nullptr;
+}
+
 inline Choice choose(const char* env, bool native_mesh, bool marker, bool compressed = false, bool prepared = true) {
     // (the compressed program cache, RX_VK_PROGRAM_CACHE_ZSTD: a record is only read whole, unpacked. The loads at a create call
     // read records by their parts' places and have not been run on it: start, whatever RX_VK_LOAD says)

@@ -7,6 +7,8 @@
 int main(int argc, char** argv) {
     CHECK(argc == 2);
     using load_default::choose;
+    using load_default::asked;
+    using load_default::start_allowed;
     // the switch always wins, whatever the GPU and the marker
     for (int mesh = 0; mesh < 2; mesh++)
         for (int marker = 0; marker < 2; marker++) {
@@ -23,6 +25,18 @@ int main(int argc, char** argv) {
     // the default: create wherever no marker is there, with mesh shaders or through the compute fallback (a start there kept
     // 32,645 pipelines and every fallback program before the title, and left a 16 GB PC near its commit limit: issues 869
     // and 933); anything else the switch says is not a choice
+    // (the Shader loading row: RX_VK_LOAD first; Before the title (1) only from 28 GB of RAM, a "32 GB" PC; When needed (0) asks
+    // nothing, choose()'s default and its safety net)
+    constexpr unsigned long long gb = 1ull << 30;
+    CHECK(!std::strcmp(asked("create", 1, 64 * gb), "create") && !std::strcmp(asked("start", 0, 8 * gb), "start"));
+    CHECK(!std::strcmp(asked(nullptr, 1, 32 * gb), "start") && !std::strcmp(asked(nullptr, 1, 31 * gb + gb / 2), "start"));
+    CHECK(!asked(nullptr, 1, 16 * gb) && !asked(nullptr, 1, 24 * gb) && !asked(nullptr, 1, 0));
+    CHECK(!asked(nullptr, 0, 64 * gb) && !asked(nullptr, 2, 64 * gb));
+    CHECK(start_allowed(28 * gb) && !start_allowed(28 * gb - 1));
+    // (without the shader preparation (RX_VK_PRECOMPILE=0, a build that is not a release) start would load nothing before the
+    // title: the row asks nothing there, whatever the RAM; RX_VK_LOAD still says what it says)
+    CHECK(!asked(nullptr, 1, 64 * gb, false) && !std::strcmp(asked(nullptr, 1, 64 * gb, true), "start"));
+    CHECK(!std::strcmp(asked("start", 1, 64 * gb, false), "start"));
     CHECK(choose(nullptr, true, false).create);
     CHECK(choose(nullptr, false, false).create);
     CHECK(!choose(nullptr, true, true).create);

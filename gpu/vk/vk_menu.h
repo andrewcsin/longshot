@@ -141,6 +141,9 @@ struct Options {
     int intel_compiles = 0;   // (longshot) Intel's shader compiler on Windows: 0 Auto (side by side where it was measured,
                               // intel_compiles.h, else one thread at a time), 1 side by side, 2 one at a time (vk_internal.h
                               // IntelDriverGate; RX_VK_NO_INTEL_SERIAL over it). Read once, at the start
+    int shader_loading = 0;   // (longshot) when kept shader programs are loaded: 0 When needed (load_default.h's choice, its
+                              // safety net included), 1 Before the title (start, from 32 GB of RAM); read once, at the start
+                              // (vk_programs.cpp programs_load_decide); RX_VK_LOAD holds it for the run
     int intel_quick = 1;   // (longshot) Intel's one-at-a-time compute builds: a dispatch's pipeline first without the optimizer,
                            // the optimized one bound once made (vk_draw.cpp compute_optimize; RX_VK_COMPUTE_QUICK_FIRST over it)
     int preset = 0;       // quality preset: 0 Custom, 1 Minimum (4GB), 2 Low (6GB), 3 Balanced (8GB), 4 High (12GB), 5 Ultra (16GB+),

@@ -23,6 +23,7 @@ FROZEN = {   # (a key: the value its row saves, as players' files hold them)
     "amd_anti-lag_2": "&opts.antilag",
     "anisotropic_filtering": "&opts.anisotropy",
     "astc_as_rgba8": "&opts.astc_rgba8",
+    "shader_loading": "&opts.shader_loading",
     "audio_output": "&opts.audio_output",
     "autosave:": "&opts.transition_autosave",
     "button_prompts": "&opts.prompts",

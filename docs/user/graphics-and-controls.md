@@ -122,6 +122,7 @@ after a restart, only on some GPUs or builds, only while HDR is on, or set for y
 | | Simulated turf | Opens the area's six-row simulated-turf page: Use global multipliers; Fade start; Turf density; Minimum blades; Far power; Reset current area. With global multipliers on, the four value rows become multipliers of each area's installed profile. Fade start and Minimum blades can both be 0 for no simulated turf. Changes apply at once and save per area in `sim_turf_settings.ini`. | Each area's installed profile |
 | | Shadow resolution | Auto (for the card's memory), Game's (1600), High (2200), Highest (3072): the sun's shadow maps, applies at once; Highest also keeps the nearest shadows from shimmering as much | Auto |
 | | GPU device | Auto, or each graphics card by name (after a restart) | Auto |
+| | Shader loading | When needed, Before the title (only for PCs with 32 GB of RAM or more; after a restart) | When needed |
 | Audio | Volume | 0 to 100%, in steps of 5 | 100% |
 | | Mute in background | Off, On | Off |
 | | Output device | Default or a named Windows playback device; applies live | Default |
@@ -261,6 +262,13 @@ helper asks you to.
   `RX_VK_GRASS_DISTANCE=<n>` (1 to 8) overrides the row for one run.
 - **GPU device** matters on a PC with more than one graphics card: Auto prefers a dedicated one. The card you choose is
   remembered as that card, not its place in the list.
+- **Shader loading:** When needed loads each of the game's shader programs from the shader cache the first time the game
+  makes it, which takes the least memory; if play waits too long for them, the game loads them all before the title from
+  the next start by itself. Before the title loads every program the shader lists name before the title: a longer start
+  and about 10 GB more RAM and 1 GB more video memory (measured on an RTX 4070 SUPER); a program the lists do not name yet
+  can still be loaded the first time the game makes it. It is only for PCs with 32 GB of RAM or more, works where the
+  shader preparation runs at the start (not with `RX_VK_PRECOMPILE=0`), and applies after a restart; where it cannot
+  apply, the row shows When needed and keeps a saved Before the title for a PC where it can. Saved as `shader_loading`; `RX_VK_LOAD=create` or `start` overrides the row for one run.
 - **Threaded rendering:** On draws the picture on threads of its own (a render thread and a recorder thread) while the
   game goes on to its next frame, for a higher frame rate on a processor with cores to spare; it can still show
   flashes. Auto counts the processor's cores for the game: both threads with 4 or more, Off with fewer or where it is

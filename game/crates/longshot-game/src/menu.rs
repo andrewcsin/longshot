@@ -90,7 +90,67 @@ pub fn set_handle(h: MenuHandle) {
 }
 
 fn snapshot() -> Arc<Vec<MenuRow>> {
-    HANDLE.get().map_or_else(|| Arc::new(Vec::new()), MenuHandle::rows)
+    let rows = HANDLE.get().map_or_else(|| Arc::new(Vec::new()), MenuHandle::rows);
+    // (before the mod runtime's first publish: the renderer builds its menu once, at its first use, which may come
+    // before the first acquire phase; the native mods' rows are known from their manifests)
+    if rows.is_empty() { startup_rows() } else { rows }
+}
+
+/// The native system mods' rows as their manifests declare them, each with the options file's value (else its
+/// default), laid out as Game settings lays them out: what the menu shows until the settings service publishes.
+fn startup_rows() -> Arc<Vec<MenuRow>> {
+    static ROWS: OnceLock<Arc<Vec<MenuRow>>> = OnceLock::new();
+    Arc::clone(ROWS.get_or_init(|| {
+        let options = crate::options::options();
+        let mut rows: Vec<MenuRow> = Vec::new();
+        for (_, ctor) in crate::NATIVE_MODS {
+            let m = ctor();
+            let man = m.manifest();
+            for d in man.settings.iter() {
+                let stored = if d.store == api::settings::Store::Options {
+                    api::settings::OptionsFile::line(&*options, &d.key).and_then(|t| line_of(&d.kind, &t))
+                } else {
+                    None
+                };
+                rows.push(MenuRow {
+                    mod_id: man.id.to_string(),
+                    key: d.key.to_string(),
+                    label: d.label.to_string(),
+                    help: d.help.to_string(),
+                    kind: d.kind.clone(),
+                    section: d.section.clone(),
+                    restart: d.restart,
+                    preset_exempt: d.preset_exempt,
+                    value: stored.unwrap_or_else(|| d.default.clone()),
+                    text: String::new(),
+                    shown: true,
+                });
+            }
+        }
+        // (a row shown only while another is on: by that row's value now)
+        let on: Vec<(String, bool)> = rows.iter().map(|r| (format!("{}:{}", r.mod_id, r.key), int_of(&r.value) != 0)).collect();
+        for (r, d) in rows.iter_mut().zip(crate::NATIVE_MODS.iter().flat_map(|(_, c)| c().manifest().settings.to_vec())) {
+            if let Some(other) = d.shown_if.as_deref() {
+                let full = if other.contains(':') { other.to_owned() } else { format!("{}:{other}", r.mod_id) };
+                r.shown = on.iter().find(|(k, _)| *k == full).is_none_or(|(_, v)| *v);
+            }
+        }
+        sysmod_game_settings::lay_out(&mut rows);
+        Arc::new(rows)
+    }))
+}
+
+/// An options file line's text as a value of `kind` (a toggle's `1`/`0`, a choice's or a slider's number).
+fn line_of(kind: &SettingKind, text: &str) -> Option<SettingValue> {
+    let t = text.trim();
+    match kind {
+        SettingKind::Toggle => match t {
+            "1" | "true" | "on" => Some(SettingValue::Bool(true)),
+            "0" | "false" | "off" => Some(SettingValue::Bool(false)),
+            _ => None,
+        },
+        _ => t.parse::<i64>().ok().map(SettingValue::Int),
+    }
 }
 
 /// A row's kind as the C names it, and its range (`lo`, `hi`, `step`).

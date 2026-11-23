@@ -5,9 +5,10 @@ OS, and a first build from your own dump. The daily loop after that is in [devel
 
 **No game files are in this repository, and nothing built from your dump leaves your PC**: not a game folder, a base,
 a pack, a cache or a profile ([the rule with no exceptions](../../CONTRIBUTING.md#the-rule-with-no-exceptions)).
-Everything a build makes from the dump goes to its `--out` folder and its work folder: with `mise run build`, `work/` in
-your development folder (`~/.local/share/longshot-dev`, `%LOCALAPPDATA%\longshot-dev` on Windows; [where dev data
-lives](reference/build.md#where-dev-data-lives)), or the checkout's git-ignored `work/` with `--work work`.
+Everything a build makes from the dump goes to its `--out` folder, its work folder and the stores: with `mise run
+build`, `work/` in your development folder (`~/.local/share/longshot-dev`, `%LOCALAPPDATA%\longshot-dev` on Windows;
+[where dev data lives](reference/build.md#where-dev-data-lives)); with `longshot-build` alone, the per-user cache
+(`~/.cache/longshot-build`, `%LOCALAPPDATA%\Longshot\Build`), or `--work`.
 
 ## 1. Get the code and set it up
 
@@ -37,8 +38,10 @@ lives](reference/build.md#where-dev-data-lives)), or the checkout's git-ignored 
 5. **Set up pushing:** `python -I ../Tooling/scripts/forge.py fork` makes your fork and the remote `forge-fork`
    (`pr create` does it too if you haven't).
 
-`mise tasks` lists the tasks: `setup`, `build`, `build-dev`, `dev`, `test`, `lint`, `tracy-tools` (and `ci:smoke`, CI's). Run any Python script from the checkout root with `python -I` (or
-`mise exec -- python -I ...` for the pinned interpreter).
+`mise tasks` lists the tasks: `setup`, `build`, `dev`, `test`, `lint`, `tracy-tools` (and `ci:smoke`, CI's). Run any
+Python script from the checkout root with `python -I` (or `mise exec -- python -I ...` for the pinned interpreter).
+Python is for the development tools and the checks only: the builder is Rust, and no player needs Python.
+<!-- TODO(dev.py): mise.toml's build-dev task (nx2/build.py) goes with the old builder; confirm the task list. -->
 
 ## 2. Get the team's tooling
 
@@ -84,21 +87,25 @@ themselves in this checkout.
 ## 3. Set up the compiler
 
 The build makes two modules: the game (`longshot.exe`, `longshot` on Linux) and the Vulkan renderer (`longshot_vk.dll`,
-`longshot_vk.so`). Every build compiles the renderer, so its headers and clang++ are always needed.
+`longshot_vk.so`). Every build compiles the renderer, so its headers and clang++ are always needed. The builder itself,
+`longshot-build`, is Rust: build it once with Rust 1.99.1 (`cd rust && cargo build --release`), and again after a
+change under `rust/`. <!-- TODO(main): how a developer gets the pinned Rust (rustup, mise, or the copy
+scripts/renhdrum.py downloads). -->
 
 **The quickest way to get exactly a player's tools** is `python -I scripts/dev.py env`: it installs
 `tools.lock`'s build tools once in your development folder's `builder/` and prints the environment that uses them, for
-your shell to apply. On Linux it needs a Python with the build's packages: run `scripts/linux/deps.sh` once first (or
-set `LONGSHOT_DEV_PYTHON`). `dev.py`'s builds (`base`, `pack`, `rt`, `game`, `vk`) set the environment up
-for you ([developing](developing.md#test-a-change-against-a-base)).
+your shell to apply. `dev.py`'s builds (`base`, `pack`, `rt`, `game`, `vk`) set the environment up for you
+([developing](developing.md#test-a-change-against-a-base)). <!-- TODO(dev.py): whether env still needs
+scripts/linux/deps.sh's Python (LONGSHOT_DEV_PYTHON) once the build has no Python. -->
 
 ### Windows
 
 1. Install Python 3 from [python.org](https://www.python.org/downloads/), not the Microsoft Store build (`python -I`
-   doesn't see packages installed there), then `python -m pip install -r requirements.txt`.
+   doesn't see packages installed there), then `python -m pip install -r requirements.txt`: for the development tools
+   and the checks, not the build.
 2. Get [llvm-mingw](https://github.com/mstorsjo/llvm-mingw) (the `ucrt-x86_64` build) and set `LONGSHOT_MINGW` to its
-   folder. Without it the build takes an `llvm-mingw\` folder at the checkout's root, else falls back to emsdk's clang
-   at `C:\emsdk` (or `EMSDK`) with Visual Studio's C++ tools and the Windows SDK; `LONGSHOT_MSVC=1` forces that route.
+   folder. Without it the build takes clang from the PATH or emsdk (`C:\emsdk`, or `EMSDK`), with Visual Studio's C++
+   tools and the Windows SDK (the MSVC target).
 3. Copy what a clone doesn't carry from the Builder's `tools` folder. Run the newest
    [release's](https://git.magicbean.dev/MagicBeanDev/Longshot/releases) Windows Builder once; the folder is
    `%LOCALAPPDATA%\LongshotBuilder\versions\<version>\LongshotBuilder\tools`.
@@ -106,21 +113,21 @@ for you ([developing](developing.md#test-a-change-against-a-base)).
    | From `tools` | To | Why |
    |---|---|---|
    | `cpm` | anywhere; `RX_CPM` points at it | Vulkan, SPIR-V and VMA headers and FFmpeg. Without it the build stops, unless `LONGSHOT_*_HEADERS` are set |
-   | `third_party` | `third_party\` | `sdl2\SDL2.dll` and `SDL3.dll` (the controllers), which nothing here builds; `renhdrum\renhdrum.dll` (RenHDrum, some controllers' vibration; `python -I scripts/renhdrum.py build` also makes it from `third_party/renhdrum`, with a pinned Rust it downloads); `a64emit`, `zbic` and `lld-link` are built from source when missing |
-   | `work\hot_order.txt`, `work\longshot_pieces.prof` | `work\` | the hot code's link order and its profile (without them the game builds but runs slower) |
+   | `third_party` | `third_party\` | `sdl2\SDL2.dll` and `SDL3.dll` (the controllers), which nothing here builds; `renhdrum\renhdrum.dll` (RenHDrum, some controllers' vibration; `python -I scripts/renhdrum.py build` also makes it from `third_party/renhdrum`, with a pinned Rust it downloads) |
 
-   Don't copy the rest of its `work`: the hot list and the renderer's profile are committed in `assets/profiles/`, and a
-   copied `work\hot_funcs.txt` or `work\longshot_vk.profdata` overrides the committed one, however stale.
+   The guest profile and the renderer's profile are committed in `assets/profiles/`: copy nothing of the tools' `work`.
+   <!-- TODO(callers): the Windows tools folder's layout once the builder ships longshot-build. -->
 
 ### Linux
 
 The build needs clang, clang++ and lld, the Vulkan, SPIR-V and VMA headers (from `RX_CPM`, else
 `LONGSHOT_VULKAN_HEADERS` / `LONGSHOT_SPIRV_HEADERS` / `LONGSHOT_VMA_HEADERS`, else `/usr/local` and `/usr`) and FFmpeg
-(`LONGSHOT_FFMPEG` with `lib/libavcodec.a`, else `pkg-config`). `make_game.py` checks every prerequisite before it reads
-the dump and lists everything missing in one error. To get the environment the AppImage is built in:
+(`LONGSHOT_FFMPEG` with `lib/libavcodec.a`, else `pkg-config`). A missing one stops the build with its code
+(`compiler_missing`, `vulkan_headers_missing`, `ffmpeg_missing`; [when a build stops](reference/build.md#when-a-build-stops)).
+To get the environment the AppImage is built in:
 
 ```sh
-scripts/linux/deps.sh          # the AppImage's Python (with the build's packages), appimagetool and runtime
+scripts/linux/deps.sh          # appimagetool and the AppImage's runtime
 scripts/linux/deps.sh tools    # also LLVM, FFmpeg with dav1d, SDL2 and the headers, packed for tools.lock
 scripts/linux/appimage.sh      # the AppImage, in build-linux/
 scripts/linux/docker.sh        # both, in scripts/linux/Dockerfile's Ubuntu 22.04 (DOCKER=podman for Podman)
@@ -141,7 +148,7 @@ checks every file's SHA-256, and asks you to accept the vendor's license first (
 | Command | Gives you |
 |---|---|
 | `python -I scripts/fetch.py dlss [--platform linux\|windows]` | NVIDIA's DLSS SDK, in your development folder's `sdk/ngx-<platform>`, where `dev.py`'s builds take it; for other builds, `LONGSHOT_NGX_SDK=<sdk folder>` |
-| `python -I scripts/fetch.py fsr [--game <game folder>]` | AMD's FSR 4 runtime (Windows); build with `--fsr` |
+| `python -I scripts/fetch.py fsr [--game <game folder>]` | AMD's FSR 4 runtime (Windows); build with `--upscaler fsr4` |
 | `python -I scripts/fetch.py xess [--game <game folder>]` | Intel's `libxess.dll` (Windows) |
 
 Each takes another folder as its last argument.
@@ -154,23 +161,24 @@ MagicBeanDev/LongshotLauncher).
 ## 4. Build a game folder from your dump
 
 You need your own dump of the supported version: program `0400486024DEC000`, update v131072, build `e0f3ccfa`. Other
-versions don't work, and the build reads the dump where it lies without changing it. A build needs about 60 GB free;
-build on an SSD if you can (a hard drive works, much slower, and `make_game.py` warns). For memory at run time, see the
-[requirements](../user/requirements.md).
-
-`mise run build` installs `requirements.txt` into mise's Python, then runs `nx2/make_game.py` with your arguments:
+versions don't work, and the build reads the dump where it lies without changing it. A first build needs about 10 GB
+free (the work folder about 9, the game folder 1); build on an SSD if you can (a hard drive works, much slower, and the
+build warns). The game folder reads its romfs from the .nup: keep the .nup where it is. For memory at run time, see
+the [requirements](../user/requirements.md).
 
 ```sh
-mise run build --nup "path/game.nup" --out build --language en-US      # from a .nup
-mise run build --romfs <romfs> --exefs <exefs> --out <game folder>     # from extracted folders
-mise run build --check --nup "path/game.nup"                           # check the game and version only
+longshot-build build --game "path/game.nup" --out <game folder> --language en-US    # from a .nup
+longshot-build build --game <folder with romfs/ and exefs/> --out <game folder>     # from an unpacked dump
+longshot-build check --game "path/game.nup"                                         # check the game and version only
+longshot-build update <game folder>                                                 # build the folder again
 ```
 
-Useful options (`--help` lists all): `--work <folder>` (the work folder, one per dump; `--work work` keeps the lifted
-C and objects in the checkout), `--jobs N`, `--compile-shaders most|all`, `--no-prepare-shaders`,
-`--update <game folder>`, `--fsr`, and `--romfs-from <folder>` (hard-link the game files of another folder unpacked
-from the same `.nup`). How long a first build takes: [build times](reference/build.md#build-times). The built game's own
-arguments are in [advanced setup](../user/advanced.md#start-the-game-from-the-command-line).
+`mise run build ...` runs the same with your development folder's `work/` as the work folder. <!-- TODO(dev.py):
+mise.toml's build task still runs nx2/make_game.py; make it run longshot-build (with --work "$(dev.py paths work)"). -->
+Useful options: `--work <folder>`, `--jobs N`, `--compile-shaders most|all`, `--no-prepare-shaders`, `--upscaler
+dlss,fsr4`; all of them, the switches and the errors are in [the build](reference/build.md). How long a first build
+takes: [build times](reference/build.md#build-times). The built game's own arguments are in [advanced
+setup](../user/advanced.md#start-the-game-from-the-command-line).
 
 Once you have one build, don't build whole game folders to try a change: build it
 [against a base](developing.md#test-a-change-against-a-base).
@@ -184,6 +192,8 @@ To keep a Builder on an external SSD, unpack the release zip into a writable fol
 .\LongshotBuilder.exe --portable --cli --nup "E:\your-game.nup"
 ```
 
+<!-- TODO(callers): the Windows Builder's --cli options once it runs longshot-build (--nup may become --game). -->
+
 It creates a marked `LongshotBuilder-data` folder beside itself (the installed Builder, tools, build files). Keep it and
 its `.longshot-portable` marker. Later `--cli` runs find it without the flag, even after the drive letter changes.
 Child processes get `LONGSHOT_SETUP_BASE` and `LONGSHOT_BUILDER_PORTABLE=1`. A portable update needs room for both
@@ -193,7 +203,7 @@ versions.
 
 | Path | What |
 |---|---|
-| `nx2/` | The lift pipeline and `make_game.py`, which the launcher and the builders run ([build](reference/build.md)) |
+| `rust/` | The builder: `longshot-build`, which the launcher and the builders run, and `longshot-lift` ([the builder](reference/builder.md), [the build](reference/build.md)); `rust/rt/`, the runtime the lifted code and the host share |
 | `host/` | The Horizon OS runtime and the native NVN2 layer (`nvn_native.c`); `host/posix/` has the Win32 calls on Linux |
 | `host/game/` | The game services, frame phases and hook sites: `game_call` (`game.h`), the one way host code calls the game's functions, taking a virtual core back for a thread that gave its own up; the game's flags (`flags.h`), the one reader of GameDataMgr; the frame phases (`phases.h`), host callbacks run in order on the main thread at the window acquire, once a frame in every state; and the hook sites' flags and callbacks (`sites.h`, `sites.def`, [hooks.md](reference/hooks.md)) |
 | `host/game/sites.toml` | The hook sites' definitions: what each is and its callback's contract, the same in every game build ([hooks.md](reference/hooks.md)) |
@@ -204,5 +214,5 @@ versions.
 | `scripts/` | Development builds, test runs, profile readers, release tooling; `scripts/linux/` (dependencies, AppImage) |
 | `tests/` | The game-free checks ([developing](developing.md#run-the-checks)) |
 | `third_party/` | Unmodified upstream code, each part with its `PROVENANCE.md` |
-| `assets/` | Shipped data: the hot list and renderer profile (`profiles/`), pipeline state lists (`pipeline_states/`), scrubbed saves (`saves/`) |
+| `assets/` | Shipped data: the guest profile and the renderer's profile (`profiles/`), pipeline state lists (`pipeline_states/`), scrubbed saves (`saves/`) |
 | `docs/dev/` | These pages; `docs/user/` is the player docs the website publishes |

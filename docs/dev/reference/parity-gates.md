@@ -8,7 +8,7 @@ milestone M1 of the [plan](https://git.magicbean.dev/MagicBeanDev/Longshot/wiki/
 
 | Gate | What | How |
 |---|---|---|
-| 1, code | the lifted fixture functions identical with a site table present and empty | `nx2/test_leaf.py`, once the hook compiler's site table exists (M2) |
+| 1, code | the lifted functions identical with a site table present and empty | the lift's units with an empty table against none: `gen/edits.txt` lists no function, and each unit's `units.txt` hash is the same <!-- TODO(main): no game-free test does gate 1 for the new lifter yet (it was nx2/test_leaf.py and tests/test_hooks_emit.py) --> |
 | 2, speed | a no-mods build within the 2% neutral band of `main` | the [measure skill](../../../.claude/skills/measure/SKILL.md) |
 | 3, behaviour | a scripted run on a fixed save plays the same: map, position, changed flags | `scripts/parity_gates.py` |
 | 4, saves | that run's save files are the same | `scripts/parity_gates.py` |

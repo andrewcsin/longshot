@@ -40,8 +40,11 @@ A crash record that no helper showed (`bug-reports/shown.txt` lists those shown)
 (`longshot --crash-show <record> <game folder> <log> <options>`).
 
 **Report automatically** is offered only for a crash record (not an unclean end), only when `longshot_version.txt` has
-`crash_reports=`, and only until sent. `nx2/make_game.py` writes it, and `source=`, only in a
-build from packaged tools; a build from a checkout has no Report automatically.
+`crash_reports=`, and only until sent. The build's finish writes it with `version=` and `source=`
+(`build_driver::folder::version_text`), from the tree's `nx2/addresses.ini` when its address is `https://`.
+<!-- TODO(main): the old builder wrote crash_reports= only in a build from packaged tools, so a checkout's build had no
+Report automatically; longshot-build writes it whenever addresses.ini has it (checkouts too). Decide which is meant,
+and update the nx2/addresses.ini path here and in the table above if the file moves. -->
 
 Posting uses the system's `curl`: `--disable` (ignores `.curlrc`), `--proto =https`, no redirects, 10 s to connect and
 25 s in all. On Linux it runs without the game's `LD_LIBRARY_PATH` and `LD_PRELOAD`.

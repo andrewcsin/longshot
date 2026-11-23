@@ -25,8 +25,8 @@
 
 <p align="center">This website is our Git hosting, similar to GitHub.</p>
 
-Longshot is a static recompilation tool. It translates a supported console game's code to C and compiles it into a
-native Windows or Linux program, with the graphics rebuilt on Vulkan and the console's system software reimplemented.
+Longshot is a static recompilation tool. It translates a supported console game's code to LLVM IR and compiles it into
+a native Windows or Linux program, with the graphics rebuilt on Vulkan and the console's system software reimplemented.
 All of this happens **on your PC, from your own copy of the game**.
 
 Longshot is a continuation of [Hookshot](https://github.com/NotRexed/Hookshot). The top maintainers have moved to this
@@ -54,7 +54,8 @@ keeps it up to date. Download the launcher, not the builder: the files on
 
 **You need** your own copy of the game (program `0400486024DEC000`, update v131072, build `e0f3ccfa`), 64-bit Windows
 10/11 or Linux, a Vulkan 1.3 graphics card with 4 GB of video memory (mesh shaders and 12 GB recommended), 16 GB of RAM
-and about 60 GB free while building. The [system requirements](docs/user/requirements.md) have the details.
+and about 10 GB free for the build. The game reads its files from your copy of the game where it is, so keep it there.
+The [system requirements](docs/user/requirements.md) have the details.
 
 The player guide, also at [longshot.magicbean.dev](https://longshot.magicbean.dev/):
 
@@ -116,7 +117,9 @@ are Longshot's.
 
 It includes code from Eden and suyu, which are under the GPL too. Third-party parts under other licenses that
 work with the GPL (Sirit, the Vulkan Memory Allocator, SDL, Opus, Dear ImGui, zstd, the Libertinus fonts, zbic and the
-a64-kit tools) keep their own notices in their folders.
+a64-kit tools) keep their own notices in their folders. <!-- TODO(main): with third_party/a64-kit deleted, its
+PROVENANCE.md and NOTICE.TOTKPort.md go too, while rust/rt is adapted from a64-kit's rt/: give rust/rt the notice it
+needs, and fix this sentence and CONTRIBUTING.md's list to match. -->
 
 Longshot is an unofficial fan project, not affiliated with or endorsed by Nintendo. The Legend of Zelda and Ocarina of
 Time are trademarks of Nintendo.

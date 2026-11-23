@@ -85,6 +85,14 @@ class Linux(OnSystem):
         self.assertEqual(db.renderer_name(), "longshot_vk.so")
         self.assertEqual(db.game_roots(), [os.path.expanduser("~/Games")])
 
+    def test_an_older_linux_base_gets_emsdk(self):
+        import tools_store
+        found = {"emsdk": "/e", "sysroot": "/r", "ffmpeg": "/f", "sdl2": "/s", "cpm": "/c"}
+        with mock.patch.object(tools_store, "ensure", return_value=(found, None)):
+            env, _ = db.build_tools(os.path.join(self.tmp, "base-src"))
+        self.assertEqual(env["EMSDK"], "/e")
+        self.assertNotIn("LONGSHOT_LLVM", env)
+
     def test_tools_lock_linux_lines(self):
         self.assertEqual(db.system(), "linux-x64")
         # (one store for every checkout, as a player's build keeps its tools: scripts/tools_store.py)
@@ -187,6 +195,29 @@ class Windows(OnSystem):
         with open(os.path.join(ROOT, "nx2", "build.py"), encoding="utf-8") as f:
             self.assertIn('"libnvsdk_ngx.a" if linux else "%s"' % lib, f.read())
         self.assertEqual(db.shell_line("A", r"C:\x y\it's"), r"$env:A = 'C:\x y\it''s'")
+
+    def test_a_base_is_built_with_its_own_tools(self):
+        # (an older revision's tools.lock: its third-party tool's SDL DLLs go into its third_party, its Python is its own)
+        import tools_store
+        tree = os.path.join(self.tmp, "base-src")
+        third = os.path.join(self.tmp, "store", "third-party", "sdl2")
+        os.makedirs(third)
+        for n in ("SDL2.dll", "SDL3.dll"):
+            with open(os.path.join(third, n), "wb") as f:
+                f.write(b"MZ " + n.encode())
+        found = {"llvm-mingw": "/m", "cpm": "/c", "python": "/py", "third-party": os.path.dirname(third)}
+        with mock.patch.object(tools_store, "ensure", return_value=(found, None)) as ensure:
+            env, py = db.build_tools(tree)
+        self.assertEqual(ensure.call_args[0][1], tree)
+        self.assertEqual((env, py), ({"LONGSHOT_MINGW": "/m", "RX_CPM": "/c"}, "/py"))
+        with open(os.path.join(tree, "third_party", "sdl2", "SDL3.dll"), "rb") as f:
+            self.assertEqual(f.read(), b"MZ SDL3.dll")
+
+    def test_the_visual_studio_route_gets_no_mingw(self):
+        import tools_store
+        found = {"llvm-mingw": "/m", "cpm": "/c", "sdl": "/s"}
+        self.assertNotIn("LONGSHOT_MINGW", tools_store.environment(found, "windows-x64", {"LONGSHOT_MSVC": "1"}))
+        self.assertEqual(tools_store.environment(found, "windows-x64", {})["LONGSHOT_MINGW"], "/m")
 
     def test_sdl_from_the_tools(self):
         # (SDL2.dll and SDL3.dll go beside the game from tools.lock's sdl, LONGSHOT_SDL_DIR: nothing is copied into the tree)

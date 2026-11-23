@@ -171,24 +171,58 @@ def tools_store_dir():
     return common.dev_path("tools-store")
 
 
-def build_tools():
-    """({variable: path} of tools.lock's tools for this system, and on Windows the Windows builder's Python's folder):
-    found in the store or installed into it (downloaded on first use, checked by size and SHA-256), as a player's build
-    does (nx2/make_game.py's tools stage). None of the PC's own (RX_CPM, LONGSHOT_MINGW...) stands in for them"""
+# (an older revision's tools.lock, which `dev.py base` builds that revision with: the tools its build reads by another
+# variable than tools_store.VARIABLES gives. emsdk: the Linux LLVM before it was tools.lock's llvm, read through EMSDK)
+OLDER_VARIABLES = {"linux-x64": {"emsdk": "EMSDK"}, "windows-x64": {}}
+# (and on Windows the SDL DLLs, which a revision from before tools.lock's sdl took from its own third_party/sdl2 alone:
+# from its third-party tool, as the old windows_prebuilt copied them. git ignores *.dll, so the base sees no change)
+OLDER_SDL = ("sdl2/SDL2.dll", "sdl2/SDL3.dll")
+
+
+def build_tools(tree=ROOT):
+    """({variable: path} of the tree's tools.lock's tools for this system, and on Windows the Windows builder's Python's
+    folder): found in the store or installed into it (downloaded on first use, checked by size and SHA-256), as a player's
+    build does (nx2/make_game.py's tools stage). None of the PC's own (RX_CPM, LONGSHOT_MINGW...) stands in for them. tree:
+    another revision's checkout (a base) is built with its own tools.lock's tools, given as that revision reads them"""
     import tools
     import tools_store
-    env = {k: v for k, v in os.environ.items() if k not in {var for var, _ in tools_store.VARIABLES[system()].values()}}
+    sys_ = system()
+    given = {var for var, _ in tools_store.VARIABLES[sys_].values()} | set(OLDER_VARIABLES[sys_].values())
+    env = {k: v for k, v in os.environ.items() if k not in given}
     env["LONGSHOT_TOOLS_STORE"] = tools_store_dir()
-    found, error = tools_store.ensure(True, ROOT, env, system(), tools_store.text_say())
+    found, error = tools_store.ensure(True, tree, env, sys_, tools_store.text_say())
     if error:
         die(error)
+    out_env = tools_store.environment(found, sys_, os.environ)
+    for name, var in OLDER_VARIABLES[sys_].items():
+        if found.get(name):
+            out_env[var] = found[name]
+    if found.get("third-party"):
+        older_sdl(found["third-party"], tree)
     py_dir = None
-    if common.WINDOWS:   # (the Windows builder's Python, which its zip carries: builder/windows/python.lock)
-        py = tools.named(tools.load(tools.PACKAGE_LOCK), "python")
-        if not tools_store._stored(py, tools_store_dir()):
-            tools_store.install([py], env, system(), tools_store.text_say())
-        py_dir = tools_store._stored(py, tools_store_dir())
-    return tools_store.environment(found, system()), py_dir
+    if common.WINDOWS:   # (the Windows builder's Python, which its zip carries: builder/windows/python.lock; an older
+        # revision's tools.lock names its own)
+        py_dir = found.get("python")
+        if not py_dir:
+            py = tools.named(tools.load(tools.PACKAGE_LOCK), "python")
+            if not tools_store._stored(py, tools_store_dir()):
+                tools_store.install([py], env, sys_, tools_store.text_say())
+            py_dir = tools_store._stored(py, tools_store_dir())
+    return out_env, py_dir
+
+
+def older_sdl(third_party, tree):
+    """(Windows, a revision before tools.lock's sdl) SDL2.dll and SDL3.dll from its third-party tool into its third_party"""
+    for rel in OLDER_SDL:
+        a, b = os.path.join(third_party, *rel.split("/")), os.path.join(tree, "third_party", *rel.split("/"))
+        if not os.path.isfile(a):
+            say("the build tools have no third_party/%s: the game folder goes without it" % rel)
+            continue
+        if os.path.isfile(b) and os.path.getsize(b) == os.path.getsize(a):
+            continue
+        os.makedirs(os.path.dirname(b), exist_ok=True)
+        shutil.copyfile(a, b + ".new")
+        os.replace(b + ".new", b)
 
 
 def game_roots():
@@ -224,15 +258,15 @@ def ngx_sdk():
     return common.dev_path("sdk/ngx-linux"), "libnvsdk_ngx.a"
 
 
-def environment(quiet=False):
-    """(python, env): the build's environment"""
+def environment(quiet=False, tree=ROOT):
+    """(python, env): the build's environment, for the tree's revision (a base's checkout: its own tools)"""
     c = config()
     if common.WINDOWS:
-        tc, py_dir = build_tools()
+        tc, py_dir = build_tools(tree)
         py = find_python(c, py_dir)
     else:
         py = find_python(c)
-        tc, _ = build_tools()
+        tc, _ = build_tools(tree)
     env = jobqueue.without_queue_vars(os.environ)
     env.update(tc)
     ngx, ngx_lib = ngx_sdk()
@@ -333,7 +367,6 @@ def cmd_base(a):
         say("the base of %s is there: %s" % (short(commit), d))
         touch(d)
         return 0
-    py, env = environment()
     romfs, exefs = game_files(config())
     with base_lock(d):
         if os.path.isfile(os.path.join(d, "base.json")):   # (built by whoever held the lock before)
@@ -348,6 +381,7 @@ def cmd_base(a):
         else:
             out(["git", "worktree", "add", "--detach", src, commit])
         try:
+            py, env = environment(tree=src)   # (that revision's own tools, as it reads them)
             # (the shader caches of the newest base: the preparation then redoes only what changed)
             seed = [g for g in (os.path.join(p, "game") for p, _ in sorted(bases(), key=lambda x: -os.path.getmtime(x[0])))
                     if os.path.isdir(g)][:1]

@@ -102,6 +102,8 @@ class Offline(unittest.TestCase):
         setup = (ROOT / "builder" / "setup" / "setup.c").read_text(encoding="utf-8")
         for gone in ("WinHttp", "reuse_part", "g_bundled", "tar.exe", "parts.txt"):
             self.assertNotIn(gone, setup)
+        # (an offline zip over the online one of the same version: copied again, as the installed one lacks its tools)
+        self.assertIn("!builder_ready(exe) || !carries_all(g_app, install)", setup)
 
     def test_the_linux_appimage_holds_every_tool_at_its_dest(self):
         appimage = (ROOT / "scripts" / "linux" / "appimage.sh").read_text(encoding="utf-8")

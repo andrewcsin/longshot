@@ -191,11 +191,15 @@ def ensure(do_install=True, root=ROOT, environ=os.environ, system=SYSTEM, say=No
     return found, ("Missing build tools: %s" % ", ".join(still)) if still else None
 
 
-def environment(found, system=SYSTEM):
-    """{variable: path} for the tools found ({tool name: folder})"""
+def environment(found, system=SYSTEM, environ=None):
+    """{variable: path} for the tools found ({tool name: folder}). With LONGSHOT_MSVC=1 in environ (Windows' Visual Studio
+    route, nx2/make_game.py bundled_mingw) llvm-mingw's LONGSHOT_MINGW is left out, or it would choose MinGW all the same"""
     env = {}
+    msvc = system == "windows-x64" and (environ or {}).get("LONGSHOT_MSVC") == "1"
     for name, folder in found.items():
         var, file = VARIABLES[system].get(name, (None, ""))
+        if msvc and var == "LONGSHOT_MINGW":
+            continue
         if var and folder:
             env[var] = os.path.join(folder, file) if file else folder
     return env
@@ -204,7 +208,7 @@ def environment(found, system=SYSTEM):
 def apply(environ=os.environ, root=ROOT, system=SYSTEM, say=None, getter=None):
     """ensure, then the variables set in environ for this process and what it starts. Returns the error text or None"""
     found, error = ensure(True, root, environ, system, say, getter)
-    environ.update(environment({n: f for n, f in found.items() if f}, system))
+    environ.update(environment({n: f for n, f in found.items() if f}, system, environ))
     return error
 
 

@@ -321,6 +321,27 @@ static int builder_ready(const wchar_t *exe) {
     return 1;
 }
 
+/* (whether the installed version has every tool this zip carries, by its stamp in tools\.tools\: an offline zip unpacked
+   where the online zip of the same version was installed first is copied again, or its tools would be downloaded) */
+static int carries_all(const wchar_t *from_app, const wchar_t *installed) {
+    wchar_t pat[MAX_PATH], a[MAX_PATH], b[MAX_PATH];
+    if (_snwprintf(pat, MAX_PATH, L"%ls\\tools\\.tools\\*", from_app) < 0) return 0;
+    WIN32_FIND_DATAW fd;
+    HANDLE h = FindFirstFileW(pat, &fd);
+    if (h == INVALID_HANDLE_VALUE) return 1;   /* (none carried) */
+    int ok = 1;
+    do {
+        if (fd.dwFileAttributes & FILE_ATTRIBUTE_DIRECTORY) continue;
+        char want[256], have[256];
+        if (_snwprintf(a, MAX_PATH, L"%ls\\tools\\.tools\\%ls", from_app, fd.cFileName) < 0 ||
+            _snwprintf(b, MAX_PATH, L"%ls\\LongshotBuilder\\tools\\.tools\\%ls", installed, fd.cFileName) < 0) { ok = 0; break; }
+        read_small(a, want, sizeof want), read_small(b, have, sizeof have);
+        if (!want[0] || strcmp(want, have)) { ok = 0; break; }
+    } while (FindNextFileW(h, &fd));
+    FindClose(h);
+    return ok;
+}
+
 #define LAUNCHER_DOWNLOAD L"https://longshot.magicbean.dev/download"
 
 static DWORD WINAPI work(LPVOID unused) {
@@ -360,7 +381,7 @@ static DWORD WINAPI work(LPVOID unused) {
     home_path(exe, L"%ls\\%ls", install, wrun);
     for (wchar_t *q = exe; *q; q++) if (*q == L'/') *q = L'\\';
 
-    if (GetFileAttributesW(marker) == INVALID_FILE_ATTRIBUTES || !builder_ready(exe)) {
+    if (GetFileAttributesW(marker) == INVALID_FILE_ATTRIBUTES || !builder_ready(exe) || !carries_all(g_app, install)) {
         /* (unpacked into <tag>.part and renamed once complete: a setup stopped half way never leaves a version that looks installed) */
         home_path(install, L"%ls\\%ls.part", versions, wtag);
         rmtree(install);

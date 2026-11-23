@@ -529,6 +529,9 @@ impl Session {
             let mut lifted = match program.lift(entry) {
                 Ok(l) => l,
                 Err(Skip::NoFunction) => unreachable!("a discovered function"),
+                Err(Skip::Edit { pc, what }) => {
+                    return Err(Error::format(format!("f_{entry:08x}"), format!("an edit at {pc:#x}: {what}")));
+                }
             };
             for f in lifted.functions_mut() {
                 if !self.o.mark_each {

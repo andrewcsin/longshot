@@ -372,6 +372,19 @@ fn a_jump_site_goes_to_its_target_which_starts_a_block() {
 }
 
 #[test]
+fn code_after_an_instruction_that_ends_its_block_stops_the_lift() {
+    // (after code on a ret would never run: an edit with one is refused, not dropped)
+    let img = image(&[ADD_X0_1, RET]);
+    let p = plan(&[(BASE, 2)]);
+    let mut e = Edits::new();
+    e.entry(BASE).or_default().after.insert(BASE + 4, vec![Stmt::Set(mir::Loc::X(1), edits::Expr::k64(1))]);
+    match Program::new(&img, &p, &e).lift(BASE) {
+        Err(Skip::Edit { pc, .. }) => assert_eq!(pc, BASE + 4),
+        other => panic!("refused, not {other:?}"),
+    }
+}
+
+#[test]
 fn whether_an_edit_s_goto_target_is_an_entry_is_in_the_function_s_inputs() {
     // (the jump site's target, +0x10, past the function's own instructions: whether it is an entry decides its edge,
     // so the function's key changes with it though none of its own instructions goes there)

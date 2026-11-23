@@ -1,12 +1,13 @@
 //! What the resolver reads of the game: a module's code and image (where signatures, strings and calls are searched),
-//! and the lift's functions (a [`plan::Plan`]: the old lifter's, or the new discovery's) over the image's words.
+//! and the lift's functions (the discovery's [`plan::Plan`]) over the image's words.
 
 use image::Image;
 use plan::Plan;
 use std::collections::{BTreeMap, BTreeSet};
 
-/// An instruction's kind as a64-kit's lifter classifies it (a64_lift.classify), which is what the site forms check:
-/// the PAuth branches (BRAA, RETAA ...) are plain instructions to it, as they are to the lifted code's translator.
+/// An instruction's kind as the lifted code treats it, which is what the site forms check: the decoder's
+/// ([`a64::Insn::flow`]), so a PAuth branch (BRAA, BLRAA, RETAA ...) is the branch it is, and a word that does not
+/// decode traps, as it does in the lifted code.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum InsnKind {
     /// B: to the target.
@@ -19,15 +20,15 @@ pub enum InsnKind {
     Cbz(u64),
     /// TBZ, TBNZ: to the target or on.
     Tbz(u64),
-    /// BR of the register.
+    /// BR (or BRAA ...) of the register.
     Br(u8),
-    /// BLR of the register.
+    /// BLR (or BLRAA ...) of the register.
     Blr(u8),
-    /// RET.
+    /// RET (or RETAA ...), ERET, DRPS.
     Ret,
     /// SVC.
     Svc,
-    /// BRK or HLT.
+    /// BRK, HLT, UDF, HVC, SMC, DCPS, or a word that does not decode.
     Trap,
     /// ISB.
     Isb,
@@ -37,45 +38,32 @@ pub enum InsnKind {
     Op,
 }
 
-fn sx(v: u32, bits: u32) -> i64 {
-    let shift = 64 - bits;
-    ((u64::from(v) << shift) as i64) >> shift
-}
-
 impl InsnKind {
     /// The kind of the word `w` at `pc`.
     pub fn of(w: u32, pc: u64) -> InsnKind {
-        let to = |imm: i64| pc.wrapping_add_signed(4 * imm);
-        if w & 0x7c00_0000 == 0x1400_0000 {
-            let t = to(sx(w & 0x03ff_ffff, 26));
-            return if w & 0x8000_0000 != 0 { InsnKind::Bl(t) } else { InsnKind::B(t) };
-        }
-        if w & 0xff00_0010 == 0x5400_0000 {
-            return InsnKind::Bcond(to(sx((w >> 5) & 0x7ffff, 19)));
-        }
-        if w & 0x7e00_0000 == 0x3400_0000 {
-            return InsnKind::Cbz(to(sx((w >> 5) & 0x7ffff, 19)));
-        }
-        if w & 0x7e00_0000 == 0x3600_0000 {
-            return InsnKind::Tbz(to(sx((w >> 5) & 0x3fff, 14)));
-        }
-        let reg = ((w >> 5) & 31) as u8;
-        match w & 0xffff_fc1f {
-            0xd61f_0000 => return InsnKind::Br(reg),
-            0xd63f_0000 => return InsnKind::Blr(reg),
-            0xd65f_0000 => return InsnKind::Ret,
-            _ => {}
-        }
-        match w & 0xffe0_001f {
-            0xd400_0001 => InsnKind::Svc,
-            0xd420_0000 | 0xd440_0000 => InsnKind::Trap,
-            _ if w & 0xffff_f0ff == 0xd503_30df => InsnKind::Isb,
-            _ if w & 0xffff_ffe0 == 0xd50b_7520 => InsnKind::Ic,
-            _ => InsnKind::Op,
+        use a64::{Barrier, BranchRegOp, Insn};
+        let to = |offset: i64| pc.wrapping_add_signed(offset);
+        let Some(insn) = a64::decode(w) else { return InsnKind::Trap };
+        match insn {
+            Insn::B { link: true, offset } => InsnKind::Bl(to(offset)),
+            Insn::B { link: false, offset } => InsnKind::B(to(offset)),
+            Insn::BCond { offset, .. } => InsnKind::Bcond(to(offset)),
+            Insn::Cbz { offset, .. } => InsnKind::Cbz(to(offset)),
+            Insn::Tbz { offset, .. } => InsnKind::Tbz(to(offset)),
+            Insn::BranchReg { op: BranchRegOp::Br, rn, .. } => InsnKind::Br(rn.0),
+            Insn::BranchReg { op: BranchRegOp::Blr, rn, .. } => InsnKind::Blr(rn.0),
+            Insn::BranchReg { .. } => InsnKind::Ret,
+            Insn::Barrier { op: Barrier::Isb, .. } => InsnKind::Isb,
+            Insn::Sys { l: false, op1: 3, crn: 7, crm: 5, op2: 1, .. } => InsnKind::Ic,
+            i => match i.flow() {
+                a64::Flow::Svc => InsnKind::Svc,
+                a64::Flow::Trap => InsnKind::Trap,
+                _ => InsnKind::Op,
+            },
         }
     }
 
-    /// Its name, as the kit's kinds are named (the forms' messages).
+    /// Its name (the forms' messages).
     pub fn name(self) -> &'static str {
         match self {
             InsnKind::B(_) => "b",
@@ -254,7 +242,9 @@ mod tests {
         assert_eq!(InsnKind::of(0xb747_ff05, pc), InsnKind::Tbz(pc - 32));
         assert_eq!(InsnKind::of(0xd63f_0100, pc), InsnKind::Blr(8));
         assert_eq!(InsnKind::of(0xd65f_03c0, pc), InsnKind::Ret);
-        assert_eq!(InsnKind::of(0xd65f_0bff, pc), InsnKind::Op, "retaa is a plain instruction to the kit");
+        assert_eq!(InsnKind::of(0xd65f_0bff, pc), InsnKind::Ret, "retaa returns, as the lifted code's does");
+        assert_eq!(InsnKind::of(0xd71f_0a11, pc), InsnKind::Br(16), "braa x16, x17 jumps through x16");
+        assert_eq!(InsnKind::of(0x0000_0000, pc), InsnKind::Trap, "udf traps");
         assert_eq!(InsnKind::of(0xd420_0020, pc), InsnKind::Trap);
         assert_eq!(InsnKind::of(0xd400_1001, pc), InsnKind::Svc);
     }

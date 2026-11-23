@@ -33,6 +33,13 @@ use std::collections::{BTreeMap, BTreeSet};
 pub enum Skip {
     /// The plan has no function at this entry.
     NoFunction,
+    /// An edit that cannot go where it is (code after an instruction that ends its block).
+    Edit {
+        /// The instruction's address.
+        pc: u64,
+        /// What is wrong.
+        what: &'static str,
+    },
 }
 
 /// A lifted function: its body, and the wrapper of its name when it has one (the body is then named for the wrapper
@@ -333,9 +340,12 @@ impl<'p, 'a> Builder<'p, 'a> {
         } else {
             self.instruction(b, pc)?;
         }
-        if let Some(code) = ed.after.get(&pc)
-            && !self.f.is_terminated(b)
-        {
+        if let Some(code) = ed.after.get(&pc) {
+            // (code after an instruction that ends its block (a branch, a return, a trap) would never run: the
+            // placement refuses such sites, and an edit that has one anyway stops the lift)
+            if self.f.is_terminated(b) {
+                return Err(Skip::Edit { pc, what: "code after an instruction that ends its block" });
+            }
             match edits::emit(self, b, code)? {
                 Some(next) => b = next,
                 None => return Ok(b),

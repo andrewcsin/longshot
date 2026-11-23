@@ -41,6 +41,7 @@ members = [
     "game/tools/schema-gen",
     # (the native system mods: one crate each, game/mods/<name>; the TypeScript ones beside them are no crates)
     "game/mods/area-names",
+    "game/mods/cheats",
     "game/mods/skip-title",
 ]
 # (third_party/renhdrum is a crate of its own, built apart: scripts/renhdrum.py)

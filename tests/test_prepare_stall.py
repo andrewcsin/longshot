@@ -27,6 +27,7 @@ python -I -B tests/test_prepare_stall.py --cxx clang++
 import argparse
 import os
 from pathlib import Path
+import re
 import shutil
 import subprocess
 import tempfile
@@ -444,7 +445,8 @@ def check_sources():
 def check_builder():
     """the builder's preparation step (builder/crates/build-driver/src/shaders.rs prepare) says why for exit status 4"""
     src = (ROOT / "builder" / "crates" / "build-driver" / "src" / "shaders.rs").read_text(encoding="utf-8")
-    if 'Ok(Some(4)) => not_prepared(r, "the GPU driver stopped responding")' not in src:
+    # (the supervised preparation's outcome, (exit status, decision): its arm for status 4 names the driver)
+    if not re.search(r'Ok\(\(?Some\(4\)(?:, _\))?\) => [^\n]*"the GPU driver stopped responding"', src):
         raise SystemExit("the builder (build-driver shaders.rs) does not say why for exit status 4")
     print("PASS builder: exit status 4", flush=True)
 

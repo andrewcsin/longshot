@@ -66,6 +66,15 @@ named in its pull request.
    environment. It never fails a build: a PC whose Vulkan can't, a run silent for 15 minutes, `--no-prepare-shaders`,
    `LONGSHOT_NO_PREPARE`, or a Windows game built on Linux leave the work to the game's first start
    (`shaders_not_prepared`). The build's times are taken before this step, so they stay comparable.
+   It runs only when its key changed (`cache/longshot_prepared_key.txt`, written when a preparation gets to its end): the
+   SHA-1s of `longshot_vk.so`, `longshot_shaders.bin` and `longshot_pipeline_states_shipped.bin` (taken again only for
+   a file whose size or write time moved), the Compile shaders level, and the drivers, read with no Vulkan call. On
+   Linux: each Vulkan driver manifest and its library's size and time, NVIDIA's version, the GPUs' vendor and device,
+   the switches that move the caches. On Windows, from the registry: the loader's driver list and each display
+   adapter's driver (name, device, `DriverVersion`, the manifests its `VulkanDriverName` names), each manifest with its
+   library's size and time, whether NVIDIA's and AMD's shader cache folders are there, `LONGSHOT_SHADER_STORE`. A
+   change to the game's code alone keeps it; so does a driver cache emptied by hand, which the game's first start
+   finds and builds again itself.
 
 `longshot-build update <game folder>` is the same build from the folder's `longshot_build.json`: its game, its
 upscalers and its user folder; its language is kept. A folder this builder did not build is refused (`not_built_here`).

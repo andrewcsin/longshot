@@ -79,7 +79,7 @@ fn options(dir: &Path) -> LiftOptions {
     let mut o = LiftOptions::new(image_dir(dir), dir.join("gen"));
     o.host = Some(dir.join("host"));
     o.npdm = Some(dir.join("main.npdm"));
-    o.sizing = Sizing { budget: 1, hot_budget: 1 }; // (a unit per function)
+    o.sizing = Sizing { budget: 1, hot_budget: 1, cold_budget: 1 }; // (a unit per function)
     o.jobs = 2;
     o
 }

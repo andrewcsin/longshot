@@ -360,7 +360,7 @@ fn depfile_headers(dep: &Path, source: &Path, keys: &Keys) -> Option<Vec<(String
 
 /// The memory a unit's compile takes at its peak, in MB, a little over: what it was seen to take last time, else an
 /// estimate measured on a cold build (clang 23, x86-64): a lifted unit 0.4 GB + 16 MB per MB of IR (a hot one 0.4 GB
-/// more: -O2 inlines); C++ 1 GB; other C 0.4 GB.
+/// more: -O2 inlines; a cold one at -O0 0.3 GB + 8 MB per MB); C++ 1 GB; other C 0.4 GB.
 pub fn mem_need(u: &Unit, size: u64, measured: Option<u64>) -> u64 {
     if let Some(m) = measured {
         return m + m / 8 + 64;
@@ -369,6 +369,7 @@ pub fn mem_need(u: &Unit, size: u64, measured: Option<u64>) -> u64 {
     match u.kind {
         Kind::LiftedIr => (400.0 + 16.0 * mb(size)) as u64,
         Kind::LiftedHotIr => (800.0 + 16.0 * mb(size)) as u64,
+        Kind::LiftedColdIr => (300.0 + 8.0 * mb(size)) as u64,
         _ if u.source.extension().is_some_and(|e| e == "cpp") => 1000,
         _ => 400,
     }
@@ -376,7 +377,7 @@ pub fn mem_need(u: &Unit, size: u64, measured: Option<u64>) -> u64 {
 
 /// A unit's expected compile time, in seconds: what it took last time, else the rates a full build on the
 /// development PC showed: a lifted unit 1 s per MB of its compile cost (`units.txt`'s, which grows with its largest
-/// functions), plus 1; 1.3 s for the rest.
+/// functions), plus 1 (a cold one at -O0 a fifth of that, plus 0.5); 1.3 s for the rest.
 pub fn seconds(u: &Unit, size: u64, measured: Option<f64>) -> f64 {
     if let Some(s) = measured {
         return s.max(0.05);
@@ -384,6 +385,7 @@ pub fn seconds(u: &Unit, size: u64, measured: Option<f64>) -> f64 {
     let mb = |b: u64| b as f64 / (1u64 << 20) as f64;
     match u.kind {
         Kind::LiftedIr | Kind::LiftedHotIr => mb(u.listed.as_ref().map_or(size, |l| l.cost.max(size))) + 1.0,
+        Kind::LiftedColdIr => mb(u.listed.as_ref().map_or(size, |l| l.cost.max(size))) / 5.0 + 0.5,
         _ => 1.3,
     }
 }

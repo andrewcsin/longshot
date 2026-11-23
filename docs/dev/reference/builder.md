@@ -175,7 +175,9 @@ writer: every unit lifted, only the units whose text changed written.
 
 ## Units
 
-Functions go into units in address order, the profile's hot ones into `lifted_hot_*` units of their own. A unit holds
+Functions go into units in address order, the profile's hot ones into `lifted_hot_*` units of their own, and the
+ones it saw never run into `lifted_cold_*` units of their own (`--cold-unit-cost`, 240,000: built at `-O0`, a fifth of
+the time, they can be three times larger; `0` keeps them in the regular units). A unit holds
 about `--unit-cost` (80,000) of estimated compile cost, a hot one `--hot-unit-cost` (20,000): a function costs its
 instructions plus their square over 4,096, as LLVM's passes over one big function grow faster than its size. Where a
 unit ends depends on the functions around it only: past half its budget, before a function whose entry's hash ends in
@@ -190,7 +192,7 @@ and only when its bytes change.
 
 | File | What | Built |
 |---|---|---|
-| `lifted_<entry>.ll`, `lifted_hot_<entry>.ll` | (`LONGSHOT_KEEP_IR=1`, `longshot-lift lift`, an instrumented lift) The lifted functions, LLVM IR, `f_<entry>(ptr)` each; else not written, [made as the compile needs them](#the-units-texts) | each one object; hot ones at the hot code's level |
+| `lifted_<entry>.ll`, `lifted_hot_<entry>.ll`, `lifted_cold_<entry>.ll` | (`LONGSHOT_KEEP_IR=1`, `longshot-lift lift`, an instrumented lift) The lifted functions, LLVM IR, `f_<entry>(ptr)` each; else not written, [made as the compile needs them](#the-units-texts) | each one object; hot ones at the hot code's level, cold ones at the cold code's |
 | `units.txt` | A line per unit, most costly first: `<file> <compile cost> <bytes> <key> <content sha1> <functions>` (the cost in bytes of IR, a function's size plus its square over 1.4 MB; `-` for the content key of a unit whose text is not made yet, its cost and size estimated) | read by the compile: its order, and the start of each object's key |
 | `table.c` | `a64_fn_count`, `a64_fn_addr[]`, `a64_fn_ptr[]`: every function and hooked address, ascending (what `a64_lookup` searches); each hooked address's `f_<address>`, a tail call of its host function | one object |
 | `imports.c` | A stub for each hooked symbol `host/` does not define (it logs its first call and returns 0), and each NVN function routed to `nvn2_dispatch` | one object |
@@ -211,7 +213,8 @@ client in a Tracy build), and the renderer, `longshot_vk.so` / `longshot_vk.dll`
 recompiler, sirit, Dear ImGui, ReShade's FX compiler and zbic's zstd. `cargo run -p build-compile --example plan --
 --work <dir>` prints every unit it would compile and its flags.
 
-- **Levels**: lifted units at `-O1` (`LONGSHOT_IR_LEVEL`), hot units at `-O2` (`RX_HOT_OPT`), the runtime at `-O2`
+- **Levels**: lifted units at `-O1` (`LONGSHOT_IR_LEVEL`), hot units at `-O2` (`RX_HOT_OPT`), cold units (functions
+  the guest profile saw never run) at `-O0` (`RX_COLD_OPT`), the runtime at `-O2`
   (`RX_A64_RT_O2=0`: at the lifted units' level). The renderer is built with its play profile,
   `assets/profiles/longshot_vk.profdata.xz` (`RX_VK_PGO` overrides it).
 - **CPU level**: the game at `-march=native` (`RX_MARCH` sets another); the third-party code at x86-64-v3 on every CPU
@@ -312,7 +315,8 @@ another clang made them stale, and they said only hot or not of a function.
   built at the lifted units' level.
 - **Used**: branch weights and entry counts in the IR, so any clang reads them; the functions that never ran marked
   `cold` (laid out apart from the code that runs); the hottest, those that hold 95 % of the counted runs (at most
-  4,000), in `lifted_hot_*.ll` units built at `RX_HOT_OPT`. The profile is in the lift's key: a new profile lifts again.
+  4,000), in `lifted_hot_*.ll` units built at `RX_HOT_OPT`; the functions it saw never run in `lifted_cold_*.ll` units
+  built at `RX_COLD_OPT` (`-O0`). The profile is in the lift's key: a new profile lifts again.
 - **Recorded**: [the build](build.md#record-the-guest-profile).
 
 ## What it decodes

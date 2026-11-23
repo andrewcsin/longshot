@@ -32,6 +32,8 @@ pub enum Kind {
     LiftedIr,
     /// A hot lifted unit (`lifted_hot_*.ll`), at the hot code's level.
     LiftedHotIr,
+    /// A cold lifted unit (`lifted_cold_*.ll`: functions the guest profile saw never run), at the cold code's level.
+    LiftedColdIr,
     /// The lift's C: the function table, the import stubs, the boot constants, its runtime (`gen/rt`).
     LiftC,
     /// A source of the tree (host/, gpu/vk's own files).
@@ -45,7 +47,7 @@ pub enum Kind {
 impl Kind {
     /// Whether the lift wrote it (a failure there may be the lift's: the driver lifts again).
     pub fn from_lift(self) -> bool {
-        matches!(self, Kind::LiftedIr | Kind::LiftedHotIr | Kind::LiftC)
+        matches!(self, Kind::LiftedIr | Kind::LiftedHotIr | Kind::LiftedColdIr | Kind::LiftC)
     }
 }
 
@@ -227,6 +229,7 @@ pub fn plan(i: &Inputs) -> Result<Plan> {
     let base = [tc.target.clone(), tc.cpu.clone()].concat();
     let ir_fl = ir_unit_flags(&base, st.ir_level);
     let ir_hot_fl = relevel(&ir_fl, st.ir_level, st.hot_level);
+    let ir_cold_fl = relevel(&ir_fl, st.ir_level, st.cold_level);
     // (the lift's C: against gen/rt alone, the lift's choices in its a64_config.h, none on the command line)
     let mut lift_fl = base.clone();
     lift_fl.push(inc(&l.rt));
@@ -236,17 +239,24 @@ pub fn plan(i: &Inputs) -> Result<Plan> {
 
     if with_lift && matches!(o.mode, Mode::Game | Mode::GameOnly) {
         for (name, listed) in lifted_units(gen_dir)? {
-            let hot = name.starts_with("lifted_hot_");
             let stem = name.trim_end_matches(".ll").to_string();
+            // (the guest profile's hottest: their branch weights and entry counts are in the IR itself; the ones it
+            // saw never run built cheaply, -O0: a fifth of -O1's compile, half again the code)
+            let (kind, flags) = if name.starts_with("lifted_hot_") {
+                (Kind::LiftedHotIr, &ir_hot_fl)
+            } else if name.starts_with("lifted_cold_") {
+                (Kind::LiftedColdIr, &ir_cold_fl)
+            } else {
+                (Kind::LiftedIr, &ir_fl)
+            };
             let mut u = unit(
                 name.clone(),
                 Module::Game,
-                if hot { Kind::LiftedHotIr } else { Kind::LiftedIr },
+                kind,
                 &tc.cc,
                 gen_dir.join(&name),
                 &format!("{stem}.o"),
-                // (the guest profile's hottest: their branch weights and entry counts are in the IR itself)
-                if hot { ir_hot_fl.clone() } else { ir_fl.clone() },
+                flags.clone(),
             );
             u.depfile = false;
             u.listed = Some(listed);

@@ -10,7 +10,8 @@
 //! - the IR: `--no-polls`, `--no-mark-bitmap`, `--sync-all-at-calls`, `--reg-calls` (direct calls pass guest registers in machine registers: llvm::regs), `--mark-each`, `--no-simplify`; `--split-over
 //!   N` (a function of more mid IR instructions is split into pieces for the compiler; 0: none) and `--split-piece N`
 //!   (about how many a piece holds);
-//! - `--unit-cost N` (a unit's budget, `--hot-unit-cost N` a hot one's), `--jobs N`, `--store <dir>`, `--force`;
+//! - `--unit-cost N` (a unit's budget, `--hot-unit-cost N` a hot one's, `--cold-unit-cost N` a cold one's, 0: no cold
+//!   units), `--jobs N`, `--store <dir>`, `--force`;
 //! - `--json`: the events as JSON Lines;
 //! - `--check-plan <lift_plan.txt>`: compare the discovery with an old checkout's plan, and
 //!   stop (a parity check: nothing is written).
@@ -68,6 +69,7 @@ fn parse(args: &[String]) -> Result<Args, String> {
             "--split-piece" => o.split.piece = number(value("a number")?)?.max(1) as usize,
             "--unit-cost" => o.sizing.budget = number(value("a number")?)?.max(1),
             "--hot-unit-cost" => o.sizing.hot_budget = number(value("a number")?)?.max(1),
+            "--cold-unit-cost" => o.sizing.cold_budget = number(value("a number")?)?,
             "--jobs" => o.jobs = number(value("a number")?)?.max(1) as usize,
             "--store" => o.store = Some(value("a folder")?.into()),
             "--force" => o.force = true,

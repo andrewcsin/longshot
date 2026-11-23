@@ -1,7 +1,8 @@
 //! The lifted functions' units: which functions go in which `.ll` file, and the files written, in parallel.
 //!
 //! **Cut by cost, at stable places.** Functions go into units in address order, the profile's hot ones into units of
-//! their own (`lifted_hot_*`, built at the hot code's level). A unit holds about [`Sizing::budget`] of estimated compile
+//! their own (`lifted_hot_*`, built at the hot code's level), and the ones it saw never run into units of their own too
+//! (`lifted_cold_*`, built at the cold code's level, cheaply: [`Sizing::cold_budget`]). A unit holds about [`Sizing::budget`] of estimated compile
 //! cost ([`cost`]: a function's instructions, plus their square over [`QUAD`], as LLVM's passes over one big function
 //! grow faster than its size), so no unit compiles alone for minutes at the end of a build. Where a unit ends is
 //! decided by the functions around it, not by a running count from the start: past half its budget, a unit ends
@@ -41,19 +42,22 @@ pub struct Sizing {
     pub budget: u64,
     /// A hot unit's (built at a higher level: smaller).
     pub hot_budget: u64,
+    /// A cold unit's (built at a lower level: larger); 0: the functions that never ran stay in the regular units.
+    pub cold_budget: u64,
 }
 
 impl Default for Sizing {
-    /// About 25 MB of IR a regular unit, a quarter of that a hot one.
+    /// About 25 MB of IR a regular unit, a quarter of that a hot one, three times that a cold one (-O0 compiles the
+    /// game's lifted IR in a fifth of -O1's time).
     fn default() -> Sizing {
-        Sizing { budget: 80_000, hot_budget: 20_000 }
+        Sizing { budget: 80_000, hot_budget: 20_000, cold_budget: 240_000 }
     }
 }
 
 /// One unit, planned.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct Unit {
-    /// Its file's name without `.ll`: `lifted_<first entry>` or `lifted_hot_<first entry>`.
+    /// Its file's name without `.ll`: `lifted_<first entry>`, `lifted_hot_<first entry>` or `lifted_cold_<first entry>`.
     pub name: String,
     /// Its functions' entries, ascending.
     pub functions: Vec<u64>,
@@ -90,20 +94,34 @@ fn cut(prefix: &str, functions: &[(u64, u64)], budget: u64) -> Vec<(String, Vec<
     out
 }
 
-/// The units of these functions (entry and instruction count, ascending), `hot` ones apart, each keyed from `base` and
-/// its functions' keys (`key_of`: a function's inputs, its edits and its profile counts).
+/// The units of these functions (entry and instruction count, ascending), `hot` ones apart and `cold` ones apart (when
+/// [`Sizing::cold_budget`] is not 0; a function in both is hot), each keyed from `base` and its functions' keys
+/// (`key_of`: a function's inputs, its edits and its profile counts).
 pub fn plan(
     functions: &[(u64, u64)],
     hot: &BTreeSet<u64>,
+    cold: &BTreeSet<u64>,
     sizing: Sizing,
     base: &str,
     key_of: &dyn Fn(u64) -> String,
 ) -> Vec<Unit> {
-    type Costed = Vec<(u64, u64)>;
-    let (hots, regular): (Costed, Costed) =
-        functions.iter().map(|&(e, n)| (e, cost(n))).partition(|(e, _)| hot.contains(e));
+    let (mut regular, mut hots, mut colds) = (Vec::new(), Vec::new(), Vec::new());
+    for &(e, n) in functions {
+        let list = if hot.contains(&e) {
+            &mut hots
+        } else if sizing.cold_budget > 0 && cold.contains(&e) {
+            &mut colds
+        } else {
+            &mut regular
+        };
+        list.push((e, cost(n)));
+    }
     let mut units = Vec::new();
-    for (prefix, list, budget) in [("lifted", &regular, sizing.budget), ("lifted_hot", &hots, sizing.hot_budget)] {
+    for (prefix, list, budget) in [
+        ("lifted", &regular, sizing.budget),
+        ("lifted_hot", &hots, sizing.hot_budget),
+        ("lifted_cold", &colds, sizing.cold_budget),
+    ] {
         for (name, functions, cost) in cut(prefix, list, budget.max(1)) {
             let mut k = Key::new();
             k.text("base", base).text("unit", &name);
@@ -201,7 +219,8 @@ mod tests {
     #[test]
     fn units_stay_within_budget_and_cover_everything() {
         let f = funcs(5000);
-        let units = plan(&f, &BTreeSet::new(), Sizing { budget: 2000, hot_budget: 500 }, "b", &|_| String::new());
+        let sizing = Sizing { budget: 2000, hot_budget: 500, cold_budget: 0 };
+        let units = plan(&f, &BTreeSet::new(), &BTreeSet::new(), sizing, "b", &|_| String::new());
         let all: Vec<u64> = units.iter().flat_map(|u| u.functions.clone()).collect();
         assert_eq!(all, f.iter().map(|x| x.0).collect::<Vec<_>>());
         assert!(units.iter().all(|u| u.cost <= 2000));
@@ -210,12 +229,12 @@ mod tests {
 
     #[test]
     fn a_change_moves_only_nearby_boundaries() {
-        let sizing = Sizing { budget: 2000, hot_budget: 500 };
+        let sizing = Sizing { budget: 2000, hot_budget: 500, cold_budget: 0 };
         let none = |_: u64| String::new();
-        let a = plan(&funcs(5000), &BTreeSet::new(), sizing, "b", &none);
+        let a = plan(&funcs(5000), &BTreeSet::new(), &BTreeSet::new(), sizing, "b", &none);
         let mut grown = funcs(5000);
         grown[2500].1 = 900; // (one function much bigger)
-        let b = plan(&grown, &BTreeSet::new(), sizing, "b", &none);
+        let b = plan(&grown, &BTreeSet::new(), &BTreeSet::new(), sizing, "b", &none);
         let same = a.iter().filter(|u| b.contains(u)).count();
         assert!(same + 4 >= a.len(), "{same} of {} units kept", a.len());
     }
@@ -224,9 +243,27 @@ mod tests {
     fn hot_functions_have_units_of_their_own() {
         let f = funcs(100);
         let hot: BTreeSet<u64> = f.iter().step_by(10).map(|x| x.0).collect();
-        let units = plan(&f, &hot, Sizing::default(), "b", &|_| String::new());
+        let units = plan(&f, &hot, &BTreeSet::new(), Sizing::default(), "b", &|_| String::new());
         let hot_units: Vec<&Unit> = units.iter().filter(|u| u.name.starts_with("lifted_hot_")).collect();
         assert_eq!(hot_units.iter().map(|u| u.functions.len()).sum::<usize>(), hot.len());
+    }
+
+    #[test]
+    fn never_run_functions_have_units_of_their_own_unless_asked_not_to() {
+        let f = funcs(100);
+        let hot: BTreeSet<u64> = f.iter().step_by(10).map(|x| x.0).collect();
+        // (every third one never ran; a function both hot and cold, as no profile says, is hot)
+        let cold: BTreeSet<u64> = f.iter().step_by(3).map(|x| x.0).collect();
+        let none = |_: u64| String::new();
+        let units = plan(&f, &hot, &cold, Sizing::default(), "b", &none);
+        let of = |prefix: &str| -> BTreeSet<u64> {
+            units.iter().filter(|u| u.name.starts_with(prefix)).flat_map(|u| u.functions.clone()).collect()
+        };
+        assert_eq!(of("lifted_hot_"), hot);
+        assert_eq!(of("lifted_cold_"), cold.difference(&hot).copied().collect());
+        assert_eq!(units.iter().map(|u| u.functions.len()).sum::<usize>(), f.len());
+        let off = Sizing { cold_budget: 0, ..Sizing::default() };
+        assert!(plan(&f, &hot, &cold, off, "b", &none).iter().all(|u| !u.name.starts_with("lifted_cold_")));
     }
 
     #[test]

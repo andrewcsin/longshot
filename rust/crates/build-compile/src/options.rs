@@ -124,6 +124,8 @@ pub struct Settings {
     pub a64_rt_o2: bool,
     /// The lifted units' level (`LONGSHOT_IR_LEVEL`, O1).
     pub ir_level: Level,
+    /// `RX_COLD_OPT`: the level of the units of the functions the guest profile saw never run (`lifted_cold_*`, O0).
+    pub cold_level: Level,
     /// `LONGSHOT_MEM_GATE=0`: compilers start by the job count alone.
     pub mem_gate: bool,
     /// `LONGSHOT_OBJ_STORE`: one object store for every work folder; else the work folder's own.
@@ -193,6 +195,7 @@ impl Settings {
                 Some("" | "0" | "false" | "off" | "no")
             ),
             ir_level: level("LONGSHOT_IR_LEVEL", Level::O1),
+            cold_level: level("RX_COLD_OPT", Level::O0),
             mem_gate: get("LONGSHOT_MEM_GATE").as_deref() != Some("0"),
             obj_store: path(get("LONGSHOT_OBJ_STORE")).filter(|p| p.as_os_str() != "0"),
             third_party_objects,
@@ -290,15 +293,16 @@ mod tests {
     fn the_switches_read_as_build_py_reads_them() {
         let s = settings(&[]);
         assert!(s.a64_rt_o2 && s.mem_gate);
-        assert_eq!((s.hot_level, s.ir_level), (Level::O2, Level::O1));
+        assert_eq!((s.hot_level, s.ir_level, s.cold_level), (Level::O2, Level::O1, Level::O0));
         let s = settings(&[
+            ("RX_COLD_OPT", "O1"),
             ("RX_HOT_OPT", "O1"),
             ("RX_VK_PGO", "/p.profdata"),
             ("RX_A64_RT_O2", ""),
             ("LONGSHOT_IR_LEVEL", "-O2"),
             ("LONGSHOT_THIRD_PARTY_OBJECTS", "0"),
         ]);
-        assert_eq!((s.hot_level, s.ir_level), (Level::O1, Level::O2));
+        assert_eq!((s.hot_level, s.ir_level, s.cold_level), (Level::O1, Level::O2, Level::O1));
         assert_eq!(s.vk_pgo, Pgo::Use("/p.profdata".into()));
         assert!(!s.a64_rt_o2, "RX_A64_RT_O2 set but empty is off");
         assert_eq!(s.third_party_objects, Some(None));

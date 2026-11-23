@@ -7,7 +7,7 @@
 format = 2
 build = "e0f3ccfaf50065ae4ea01eb5aeb13b1a45da3348"
 
-# The Insert menu's Text speed and Text size (host/oot_text_step.c hos_text_letter_step). f_80b1e140 steps a text pane's
+# The Insert menu's Text speed and Text size (game/oot_text_step.c hos_text_letter_step). f_80b1e140 steps a text pane's
 # letter animation (a LetterAnimControl, x19); after it loads the pane's letter count (ldrh w9, [x19, #0x6e]) it goes on to
 # the letters' block only when there are letters, with the step's time in s0.
 [[site]]
@@ -17,7 +17,7 @@ offset = 0x74                      # (ldrh w9, [x19, #0x6e]; then cbz w9 to the 
 signature_offset = 0x74
 signature = "7940de69 34000009/ff00001f 37200008/fff8001f"   # (ldrh w9, [x19, #0x6e]; cbz w9, *; tbnz w8, #4, *)
 
-# Skip opening (host/hos_main.c hos_oot_opening, through host/oot_sites.c): the request of a sequence's one-shot event, the
+# Skip opening (host/hos_main.c hos_oot_opening, through game/oot_sites.c): the request of a sequence's one-shot event, the
 # start of an event's timeline and the skip query of the latest event.
 [[site]]
 name = "opening.request"
@@ -37,7 +37,7 @@ function = "f_80de6cb0"
 signature_offset = 0x14
 signature = "9108d908 910023e1"
 
-# Skip title screen (host/oot_autoload.c, through host/oot_sites.c hos_site_menu_button_wait): the sequence nodes that wait for
+# Skip title screen (game/oot_autoload.c, through game/oot_sites.c hos_site_menu_button_wait): the sequence nodes that wait for
 # a press of a screen's button begin. f_832e8ad0 is SeqExecuteWaitScreenButtonInput's enter (its vtable's slot 23, after the
 # name at slot 13): it reads the node's ScreenName input ([[x0 + 0xe8] & ~3], a const char *), finds that screen and hooks
 # the node's listener (x0 + 0x20) to the screen's button decision, or ends the node failed when there is no such screen.
@@ -70,7 +70,7 @@ function = "f_80bc72d0"
 signature_offset = 0x4
 signature = "37100008/fff8001f b9415808"
 
-# Camera speed (the Insert menu's Camera speed, host/nn_vi.c hos_camera_scale, through host/oot_sites.c): the player
+# Camera speed (the Insert menu's Camera speed, host/nn_vi.c hos_camera_scale, through game/oot_sites.c): the player
 # camera's update (f_80644c80) turns the camera by the speeds these return in s0. Each site is the function's return.
 [[site]]
 name = "camera.yawSpeed"
@@ -96,7 +96,7 @@ function = "f_82ea2220"
 signature_offset = 0x20
 signature = "52800041 94000000/fc000000 bd400008"
 
-# Native mouse look (host/mouse_native.c hos_mouse_camera, through host/oot_sites.c): the player camera's update, f_80644c80
+# Native mouse look (host/mouse_native.c hos_mouse_camera, through game/oot_sites.c): the player camera's update, f_80644c80
 # (a virtual method, the camera in x0), hands its camera to the host before anything else, once a frame; with the menu's
 # Mouse camera on, the mouse's motion turns the camera's yaw (+0x1a4) and pitch (+0x18c) there, before it reads its input.
 [[site]]
@@ -105,7 +105,7 @@ function = "f_80644c80"
 signature_offset = 0x30
 signature = "9102c3fd f9400408 aa0103f4 aa0003f3 f9400508"   # (add x29, sp, #0xb0; ldr x8, [x0, #8]; mov x20, x1; mov x19, x0; ...)
 
-# The game's menus' mouse (host/oot_menu.c hos_oot_menu_focus and hos_oot_menu_tick, through host/oot_sites.c): a menu
+# The game's menus' mouse (game/oot_menu.c hos_oot_menu_focus and hos_oot_menu_tick, through game/oot_sites.c): a menu
 # screen's handler of a pane getting the focus (f_802ed660, the pause menu's vtable's), and every menu screen's update
 # (f_802f1380, each frame before its UI controller at +56 runs the buttons' requests).
 [[site]]
@@ -120,7 +120,7 @@ function = "f_802f1380"
 signature_offset = 0x24
 signature = "a9074ff4 d121c3ff"   # (stp x20, x19, [sp, #0x70]; sub sp, sp, #0x870)
 
-# The button prompts changed while the game runs (host/prompts.c, through host/oot_sites.c): a text box's draw (f_8152b670,
+# The button prompts changed while the game runs (host/prompts.c, through game/oot_sites.c): a text box's draw (f_8152b670,
 # each time the game shows it) and its layout (f_8152aec0: laid out again when its status at +8 has bit 0x20000) have the
 # box's codes for the prompts rewritten and the box marked to be laid out again; FreeType's ft_smooth_render (f_81680c60, x1
 # the glyph slot) tells where the game keeps the prompts' font.
@@ -143,7 +143,7 @@ signature_offset = 0x34
 signature = "aa0103f4 b9001fbf"   # (mov x20, x1; str wzr, [x29, #0x1c])
 
 # The game's zstd decodes on the host's libzstd (host/hos_zstd.c, HOS_NATIVE_ZSTD and HOS_NATIVE_ZSTD_FRAMES, through
-# host/oot_sites.c): the stream decode of one chunk (f_80115c80, the game's wrapper of zstd's buffer-less streaming API: x0 the
+# game/oot_sites.c): the stream decode of one chunk (f_80115c80, the game's wrapper of zstd's buffer-less streaming API: x0 the
 # stream object, x1 and x2 the chunk, x3 the DDict or 0) and the resource loaders' whole-buffer decode (f_8010b380, zstd's
 # decompressMultiFrame inlined: x0 the context, x1 and x2 the output and its room, x3 and x4 the frames, x5 and x6 a raw
 # dictionary, x7 the DDict or 0). A callback that did the call answers 1, x0 the result, and the function returns.
@@ -159,8 +159,8 @@ function = "f_8010b380"
 signature_offset = 0x20
 signature = "d11a43ff f9005be2"   # (sub sp, sp, #0x690; str x2, [sp, #0xb0])
 
-# Above 60 fps with HOS_FPS_CLOTH_60=1, Havok cloth solved at most 60 times a second (host/oot_high_fps.c
-# hos_oot_cloth_solve, through host/oot_sites.c): the cloth's solve job, f_81b47080 (run by the job runner f_8016b620 once a
+# Above 60 fps with HOS_FPS_CLOTH_60=1, Havok cloth solved at most 60 times a second (game/oot_high_fps.c
+# hos_oot_cloth_solve, through game/oot_sites.c): the cloth's solve job, f_81b47080 (run by the job runner f_8016b620 once a
 # frame for each cloth near the camera). A held frame returns at once with the job's own result, 0, before it saves anything.
 [[site]]
 name = "cloth.solve"
@@ -168,7 +168,7 @@ function = "f_81b47080"
 signature_offset = 0x28
 signature = "d107c3ff aa0103fb"   # (sub sp, sp, #0x1f0; mov x27, x1)
 
-# A movie's frame count above a 60 cap (issue 1742; host/nn_vi.c hos_movie_frames, through host/oot_sites.c). The game's movie
+# A movie's frame count above a 60 cap (issue 1742; host/nn_vi.c hos_movie_frames, through game/oot_sites.c). The game's movie
 # player counts its updates while a movie plays (f_83b7c710: one more at +760 of the player, x20, each update), and a
 # cutscene that shows a movie places its narration, its rumble and its end by that count. The count grows by the frames'
 # time instead (1 an update as shipped while the host gives no frame time). The same three instructions are in the player's
@@ -181,7 +181,7 @@ signature_offset = 0xb4
 signature = "b942fa88 11000508 b902fa88 14000000/fc000000"   # (ldr w8, [x20, #0x2f8]; add w8, w8, #1; str w8, [x20, #0x2f8]; b *)
 
 # Scene format (host/nn_vi.c hos_scene_rgba16f, the Insert menu's HDR set to Native with the PsychoV35 tone mapper, through
-# host/oot_sites.c). f_80672260 picks the format of the scene buffer the game tone maps into (main+0x652340: RGBA16F, 44,
+# game/oot_sites.c). f_80672260 picks the format of the scene buffer the game tone maps into (main+0x652340: RGBA16F, 44,
 # under two of its flags, else R11G11B10F, 26: csel w9, w10, w9, ne) and makes the buffer again when the one it has differs
 # (+440). R11G11B10F has no sign and 6 bits of mantissa, so the native HDR banded; with the switch on both choices are
 # RGBA16F (RenoDX's zelda-oot-oz patch of main+0x65234C, github.com/clshortfuse/renodx, MIT).
@@ -192,7 +192,7 @@ offset = 0xec
 signature_offset = 0xe0
 signature = "5280058a 2a490ee9 7100013f 52800349 1a891149"   # (mov w10, #0x2c; orr w9, w23, w9, lsr #3; cmp w9, #0; mov w9, #0x1a; csel w9, w10, w9, ne)
 
-# The Debug tab's Damage taken and heart protection (host/oot_damage.c hos_oot_damage, through host/oot_sites.c): an
+# The Debug tab's Damage taken and heart protection (game/oot_damage.c hos_oot_damage, through game/oot_sites.c): an
 # actor's life (x19 the actor) is written by one of two compare-and-swaps of f_804bd8c0 (cas w11, w12, [x13]: the life
 # loaded, w11, and the new life, w12). Before each, a write that lowers the player's own life (x13 its life field, the
 # pointer at +0x1c10 plus 8) takes the host's new life instead. The first is the damage, x9 still the whole hit before the
@@ -212,7 +212,7 @@ signature_offset = 0x608
 signature = "0b0a016c 2a0a03eb 88ab7dac 6b0a017f"   # (add w12, w11, w10; mov w11, w10; cas w11, w12, [x13]; cmp w11, w10)
 
 # Link's update and the Debug tab's flight (host/hos_main.c hos_oot_lift_player, hos_oot_flight_pose and
-# hos_oot_flight_rotation, through host/oot_sites.c). f_82c415e0, an actor's movement update (x19 the actor), tests its flag
+# hos_oot_flight_rotation, through game/oot_sites.c). f_82c415e0, an actor's movement update (x19 the actor), tests its flag
 # byte at +0x6a5 (tbnz w8, #1) before it moves the body: hos_oot_lift_player sees Link there (the state tap, the player
 # service, the flight's lift); its pose matrix (x25) is written at +0x198, where its two paths meet, and the flight's
 # rotation goes over it. f_806d2530 hands a controller's transform (x0, the matrix x1) to its virtual method at +0x94.
@@ -237,7 +237,7 @@ offset = 0x94
 signature_offset = 0x88
 signature = "f9412908 bd002fe1 bd003fe0 d63f0100"   # (ldr x8, [x8, #0x250]; str s1, [sp, #0x2c]; str s0, [sp, #0x3c]; blr x8)
 
-# The Debug tab's free camera (host/hos_main.c hos_oot_free_view, through host/oot_sites.c): the head of f_804e48c0's loop
+# The Debug tab's free camera (host/hos_main.c hos_oot_free_view, through game/oot_sites.c): the head of f_804e48c0's loop
 # over a camera's views (x20 the view), each time round.
 [[site]]
 name = "camera.view"
@@ -246,7 +246,7 @@ offset = 0x7a8
 signature_offset = 0x7a4
 signature = "2d060283 f9401268 b4000008/ff00001f"   # (stp s3, s0, [x20, #0x30]; ldr x8, [x19, #0x20]; cbz x8, *)
 
-# The Debug tab's Movement speed (host/hos_main.c hos_oot_cct_speed, through host/oot_sites.c): a character controller's
+# The Debug tab's Movement speed (host/hos_main.c hos_oot_cct_speed, through game/oot_sites.c): a character controller's
 # forward speed (s0), on its way to *(controller+40)+472, which the physics step moves the body by with its collisions; the host
 # scales Link's while the row is above 1x. Four places set it, each after the controller is in x0: f_809552f0, the move Link's
 # own walk, run and swim go through (the speed in metres a frame), at its two inlined calls of the setter; the setter itself,
@@ -278,7 +278,7 @@ function = "f_80964bf0"
 offset = 0x0
 signature = "f9400400 f9400008 f9403901 90000008/9f00001f"   # (ldr x0, [x0, #8]; ldr x8, [x0]; ldr x1, [x8, #0x70]; adrp x8, *)
 
-# A horse's jump blend above 60 fps (host/oot_high_fps.c hos_oot_horse_whole_step, through host/oot_sites.c). A horse's jump
+# A horse's jump blend above 60 fps (game/oot_high_fps.c hos_oot_horse_whole_step, through game/oot_sites.c). A horse's jump
 # state machine, f_82c59eb0 (s10 its step): while the horse gets ready to jump it sets the blend frames into its JumpReady
 # animation each frame, and with a step under 1 (slow motion at 60 fps) it takes them from last frame's plus the step. Above
 # 60 fps every step is under 1, and Epona galloped through fences while her body went over them. The branch past the
@@ -290,8 +290,8 @@ offset = 0xf70
 signature_offset = 0xf64
 signature = "f85d83a8 1e2e1009 1e292140 54000005/ff00001f"   # (ldur x8, [x29, #-0x28]; fmov s9, #1.0; fcmp s10, s9; b.pl *)
 
-# The texture data heap's compaction asked for once in a while (host/oot_tex_compact.h, HOS_TEX_COMPACT_MS, through
-# host/oot_sites.c). The texture data manager's per-frame step, f_80797240: with no round asked for (+776) and its flag bit 1
+# The texture data heap's compaction asked for once in a while (game/oot_tex_compact.h, HOS_TEX_COMPACT_MS, through
+# game/oot_sites.c). The texture data manager's per-frame step, f_80797240: with no round asked for (+776) and its flag bit 1
 # set (+960, set once at its setup) it asks the Compaction thread for one (+776 = 1). The test of bit 1 (tbz w8, #1 past the
 # ask) also asks the host whether it may ask now.
 [[site]]
@@ -301,8 +301,8 @@ offset = 0x38
 signature_offset = 0x34
 signature = "394f0268 36080008/fff8001f 910c2268"   # (ldrb w8, [x19, #0x3c0]; tbz w8, #1, *; add x8, x19, #0x308)
 
-# The physics solver's step count above 60 fps (issue 1798; host/oot_high_fps.c hos_oot_solver_steps, through
-# host/oot_sites.c): f_838ceb80 and f_838cfc10 (the same code in both) cut frame step * steps a frame + 0.001 (s0; s1 the steps
+# The physics solver's step count above 60 fps (issue 1798; game/oot_high_fps.c hos_oot_solver_steps, through
+# game/oot_sites.c): f_838ceb80 and f_838cfc10 (the same code in both) cut frame step * steps a frame + 0.001 (s0; s1 the steps
 # a frame) to the solver's step count (fcvtzs w1, s0) and store it at +712 of the solver (x0). With the frames' own time the
 # host rounds it up instead, at least 1, so Link stays on moving platforms.
 [[site]]
@@ -319,8 +319,8 @@ offset = 0x110
 signature_offset = 0xfc
 signature = "bd403a60 bd440d02 f9400008 5e21d821 1f010800 1e380001 b902c801"   # (ldr s0, [x19, #0x38]; ...; fcvtzs w1, s0; str w1, [x0, #0x2c8])
 
-# Above a Frame rate cap of 60, the sound job at 60 Hz and the music manager's time and flags (host/oot_high_fps.h has why
-# and the logic, host/oot_high_fps.c the host's side, through host/oot_sites.c; at a cap of 60 the host hands back what the
+# Above a Frame rate cap of 60, the sound job at 60 Hz and the music manager's time and flags (game/oot_high_fps.h has why
+# and the logic, game/oot_high_fps.c the host's side, through game/oot_sites.c; at a cap of 60 the host hands back what the
 # game computed). After zortos293/Lichii PR #1289 (auz466), which does the same as a code patch for the emulator.
 # - The sound manager's job, f_80435300 (its phase in w2; phase 0 loads the game step, [[slot]]+0x10, the slot the pointer to
 #   the time object at 0x84c9e890, and hands it to the sound engine): its entry asks the gate whether to run now (60 Hz above
@@ -384,7 +384,7 @@ offset = 0x64c
 signature_offset = 0x64c
 signature = "39626348 36300008/fff8001f"   # (ldrb w8, [x26, #0x898]; tbz w8, #6, *)
 
-# Link's driven body's target above 60 fps (issue 1494; host/oot_high_fps.c hos_oot_drive_target, through host/oot_sites.c).
+# Link's driven body's target above 60 fps (issue 1494; game/oot_high_fps.c hos_oot_drive_target, through game/oot_sites.c).
 # A rigid body's update before the physics step, f_804f5030, on its path for a body driven to a target (x20 the controller): the
 # game sets the target (+0x3c) to the body's position plus this frame's move and asks for (target - position) / dt. Above
 # 60 fps Havok's solve delivers only part of it, the next target starts from where the body ended up, and Link's pull-up onto a
@@ -404,8 +404,8 @@ offset = 0xe6c
 signature_offset = 0xe6c
 signature = "f9407a98 2d478682 bd404680"   # (ldr x24, [x20, #0xf0]; ldp s2, s1, [x20, #0x3c]; ldr s0, [x20, #0x44])
 
-# Below 60 fps, Havok cloth (Link's cap, romfs Phive/Cloth; host/oot_high_fps.c hos_oot_cloth_seconds, through
-# host/oot_sites.c): the simulate operator's per-frame setup, f_81b3aa48, loads its step context's time (x22 + 8, ldr d0) and
+# Below 60 fps, Havok cloth (Link's cap, romfs Phive/Cloth; game/oot_high_fps.c hos_oot_cloth_seconds, through
+# game/oot_sites.c): the simulate operator's per-frame setup, f_81b3aa48, loads its step context's time (x22 + 8, ldr d0) and
 # stores it with a substep's (+44, +48 of its frame data). The time is a 60th whatever the frame, so the cloth ran slow (0.3 of
 # the clock at 18 fps). The host multiplies it by the game's frame step while that is over 1 (the float f_83b6ea90 writes at
 # 0x84d61fc8).
@@ -417,7 +417,7 @@ signature_offset = 0x220
 signature = "fd4006c0 bd417ea1 1e211800"   # (ldr d0, [x22, #8]; ldr s1, [x21, #0x17c]; fdiv s0, s0, s1)
 
 # Counters that add the frame step, or the step times a whole number, cut to whole frames (host/frame_whole.h, host/nn_vi.c
-# hos_frame_whole, through host/oot_sites.c). At 60 fps the step is 1; under a Frame rate cap above 60 it is the frame's own
+# hos_frame_whole, through game/oot_sites.c). At 60 fps the step is 1; under a Frame rate cap above 60 it is the frame's own
 # time, under 1 (0.42 at 144 fps), and the cut is 0 every frame. Each site replaces its cut (fcvtzs or fcvtzu) with the host's
 # whole frames, the fractions carried per counter while the frames' own time is the step; otherwise cut as the game does:
 # - f_80a87e50, the pick-up indicator above Link's head (a rupee, a Deku Stick): the count it shows (+864) moves toward the
@@ -481,7 +481,7 @@ offset = 0x50
 signature_offset = 0x4c
 signature = "1e201900 1e380016 bd4b8a60"   # (fdiv s0, s8, s0; fcvtzs w22, s0; ldr s0, [x19, #0xb88])
 
-# The Controls row Disable camera centering (host/mouse_native.c hos_disable_camera_centering, through host/oot_sites.c). The
+# The Controls row Disable camera centering (host/mouse_native.c hos_disable_camera_centering, through game/oot_sites.c). The
 # player camera's update, f_80644c80, in its state 3: after the authored heading override (b.ne at +0x258c), the block at
 # +0x2590 derives a heading from Link's movement and eases the yaw (+0x1a4) toward it. With the row on, only that movement path
 # is skipped: x25 restored to its parameter base (x26) as that path does, and the other yaw paths joined at +0xe58. State 4's
@@ -494,7 +494,7 @@ to = 0xe58
 signature_offset = 0x258c
 signature = "54000001/ff00001f aa1703e0 94000000/fc000000 39400008 aa1a03f9"   # (b.ne *; mov x0, x23; bl *; ldrb w8, [x0]; mov x25, x26)
 
-# A moving floor's carry above 60 fps (issue 439; host/oot_high_fps.c hos_oot_floor_carry_slow, through host/oot_sites.c).
+# A moving floor's carry above 60 fps (issue 439; game/oot_high_fps.c hos_oot_floor_carry_slow, through game/oot_sites.c).
 # Three characters' update modules (f_80159dc0, f_8015d490, f_838baa40) carry a character that stands on a moving floor by the
 # floor's velocity, but first test the physics time object's 1/dt (its +40, s0) against 100 and, above it (a frame under 10 ms:
 # at 60 fps, time slowed below 0.6), carry it by a tenth of it (b.gt to that branch). Above 100 fps every frame is under 10 ms,
@@ -521,7 +521,7 @@ offset = 0x1ec
 signature_offset = 0x1dc
 signature = "bd402900 52a85908 1e270101 1e212000 5400000c/ff00001f 39424b28 37080008/fff8001f f9400680"   # (ldr s0, [x8, #0x28]; ...; b.gt *; ldrb w8, [x25, #0x92]; tbnz w8, #1, *; ldr x0, [x20, #8])
 
-# The Voice Language option kept after a restart (issue 430; host/oot_voice.c hos_oot_voice_option, through host/oot_sites.c).
+# The Voice Language option kept after a restart (issue 430; game/oot_voice.c hos_oot_voice_option, through game/oot_sites.c).
 # The voice resource's update (f_80a9ca30) asks GameDataMgr whether the option was written (bl f_80a9d1c0: x0 the manager, x1
 # the option's hash; bit 0 of x0 the answer) and applies it only then; option.sav's value replaces the option without a write,
 # so a saved choice was never applied. The call is the host's wrapper's, which calls the game's and also says yes when the
@@ -533,8 +533,8 @@ offset = 0x68
 signature_offset = 0x60
 signature = "72b45b96 f9400280 94000000/fc000000 37000000/fff8001f"   # (movk w22, #0xa2dc, lsl #16; ldr x0, [x20]; bl *; tbnz w0, #0, *)
 
-# The OptimizeChangeBank thread's allocations tried again when their heap is full (issue 1697; host/oot_heap_retry.c, through
-# host/oot_sites.c; from TomShafford/Hookshot 55d68e8cd6 and 65c1998222). f_804566e0 makes a model's material block: two calls of
+# The OptimizeChangeBank thread's allocations tried again when their heap is full (issue 1697; game/oot_heap_retry.c, through
+# game/oot_sites.c; from TomShafford/Hookshot 55d68e8cd6 and 65c1998222). f_804566e0 makes a model's material block: two calls of
 # f_80522050, its GPU memory (x1 the request), and two tryAllocs (blr x8: x0 the heap, x1 the size, x2 the alignment) of CPU
 # buffers at its MatBlock's +200 and +168. A full heap's null went on and the game crashed writing through it. Each call is the
 # host's: the GPU memory through hos_oot_gpu_alloc (the game's call, then the heap's parents), a CPU buffer the game's tryAlloc
@@ -567,7 +567,7 @@ offset = 0x6c0
 signature_offset = 0x6b4
 signature = "52800114 aa1603e1 f9401908 d63f0100"   # (mov w20, #8; mov x1, x22; ldr x8, [x8, #0x30]; blr x8)
 
-# A song's playback after the ocarina above 60 fps (host/oot_high_fps.c hos_oot_song_cue, through host/oot_sites.c). The
+# A song's playback after the ocarina above 60 fps (game/oot_high_fps.c hos_oot_song_cue, through game/oot_sites.c). The
 # ocarina's state machine f_8019bad0 runs f_832b2af0 in state 5 (the song just played) and f_832b2dc0 in state 6 (its other
 # melody playback): each update while the melody plays it calls f_832b7b50, whether the note flag the sound engine sets for one
 # of its runs at each of the melody's notes is set (x0 bit 0), and goes on to the next note when it is. Above 60 fps the sound
@@ -588,7 +588,7 @@ signature_offset = 0x10c
 signature = "91008100 94000000/fc000000 36000000/fff8001f b94286d4"   # (add x0, x8, #0x20; bl *; tbz w0, #0, *; ldr w20, [x22, #0x284])
 
 # The ocarina's note controls (host/nn_hid.c: the five notes swapped for the host's own controls while the game waits for notes;
-# through host/oot_sites.c). The note-wait action (ExecuteWaitOcarinaInputCommon: its start f_828a9190, its tick f_828a9280)
+# through game/oot_sites.c). The note-wait action (ExecuteWaitOcarinaInputCommon: its start f_828a9190, its tick f_828a9280)
 # tells the host: the start decides from the input kind (1 and 3 the field ocarina, 2 a song lesson, 7 the Lost Woods skull
 # kids' songs, 10 the scarecrow's recording, 11 its recall: the note buttons; 13 a dialogue's, which stays the game's), every
 # running tick re-arms it (the input resets between note windows end one wait without ending the action) and stamps the beat;
@@ -644,7 +644,7 @@ signature_offset = 0x15c
 signature = "52800061 94000000/fc000000 90000008/9f00001f 91208908"   # (mov w1, #3; bl *; adrp x8, *; add x8, x8, #0x822)
 
 # A looping animation one frame long (the frozen Zoras under the ice in adult Zora's Domain: start 0, end 1) is one pose (issue
-# 988; host/loop_step.h through host/nn_vi.c's hos_loop_step and hos_loop_pose and host/oot_sites.c). Under a Frame rate cap
+# 988; host/loop_step.h through host/nn_vi.c's hos_loop_step and hos_loop_pose and game/oot_sites.c). Under a Frame rate cap
 # above 60 the step is the frame's own time, the phase moved by it each frame, and each frame drew another phase. The time a
 # skeleton is drawn at comes from two places:
 # - f_802cfca0 advances the clock of each animation entry ([x20]: flags +0, time +4, speed +12, start +16, end +20). Its two
@@ -676,7 +676,7 @@ offset = 0x3b0
 signature_offset = 0x3a4
 signature = "2d408ac1 a94102c8 d63f0100 bd0002c0"   # (ldp s1, s2, [x22, #4]; ldp x8, x0, [x22, #0x10]; blr x8; str s0, [x22])
 
-# The saved steering rate above 60 fps (issue 312; host/oot_sites.c). f_8263e8e0, the steering update: after applying a turn
+# The saved steering rate above 60 fps (issue 312; game/oot_sites.c). f_8263e8e0, the steering update: after applying a turn
 # it clamps the saved rate (+36) to the turn's magnitude times the step (s8). The turn was already scaled by the step, so a
 # rate-limited update keeps rate * step squared: above 60 fps Gohma can keep circling the ceiling without reaching her next
 # point. For 0 < step < 1 both bounds are divided by the step instead (the turn back to a rate); at a step of 1 or more, and
@@ -696,8 +696,8 @@ offset = 0x23c
 signature_offset = 0x230
 signature = "1e2abc00 6d432beb 1e210801 1e280800 6d4423e9"
 
-# The game's job barriers waiting for their work (host/oot_barrier.h has the protocol and why; host/oot_barrier.c, through
-# host/oot_sites.c; HOS_OOT_BARRIER_WAIT, on by default). Three parallel-for jobs (f_800998a0, f_800738e0, f_8007e200) are run
+# The game's job barriers waiting for their work (game/oot_barrier.h has the protocol and why; game/oot_barrier.c, through
+# game/oot_sites.c; HOS_OOT_BARRIER_WAIT, on by default). Three parallel-for jobs (f_800998a0, f_800738e0, f_8007e200) are run
 # by several threads over one job block P: every pass over the job's items takes an item by an atomic OR (ldset) into a claim
 # mask in P and, the item done, ORs it into a done mask; a thread with nothing to take sleeps (bl to SleepThread's stub, which
 # the lift calls as f_85106220, of the tick frequency / 50000: 20 us) and goes back to its loop until the masks it polls are
@@ -832,7 +832,7 @@ signature_offset = 0x300
 signature = "91088348 1ad522e9 d5033bbf b8293108"   # (add x8, x26, #0x220; lsl w9, w23, w21; dmb ish; ldset w9, w8, [x8])
 
 # Dynamic resolution (Lichii's "Max Resolution" patch, main+0x805BD0; host/nn_vi.c hos_fixed_resolution, hos_dynres_runs and
-# hos_fixed_scale_bits, through host/oot_sites.c). f_80825aa0 tests the engine's config flag at +0x94 (tbz w8, #0): clear,
+# hos_fixed_scale_bits, through game/oot_sites.c). f_80825aa0 tests the engine's config flag at +0x94 (tbz w8, #0): clear,
 # the fixed path; set, the path that follows the GPU-time controller, which made a new set of render targets at each size.
 [[site]]
 name = "dynres.fixedPath"
@@ -856,7 +856,7 @@ signature_offset = 0x978
 signature = "d2c00028 9a888128 52a7f009"   # (mov x8, #0x100000000; csel x8, x9, x8, hi; mov w9, #0x3f800000)
 
 # The fixed path's scale (hos_fixed_scale_bits: the Insert menu's Resolution) reaching the 3D, in the caller f_831f3200 (x20 its
-# object; host/oot_sites.c over host/nn_vi.c). It recomputes the 3D's scale (+0xe5c = scale * +0xe58 / +0xe50) only while +0xe2c
+# object; game/oot_sites.c over host/nn_vi.c). It recomputes the 3D's scale (+0xe5c = scale * +0xe58 / +0xe50) only while +0xe2c
 # bit 3 is set (w8 ORed into it at +0xd00). The dynamic path sets it on a level change; the fixed path's flag 1 calls
 # f_831f41d0, whose bit 3 the apply block clears in the same frame, before any recompute. So the fixed path kept the dynamic
 # path's last scale (0.75 docked: 1536x864 at every setting). On the fixed path the recompute is also asked for while the 3D's
@@ -901,7 +901,7 @@ signature_offset = 0x64
 signature = "5e21d800 1e201820 bd000100"   # (scvtf s0, s0; fdiv s0, s1, s0; str s0, [x8])
 
 # The neighbouring map the OptimizeChangeBank thread preloads, kept while the game's choice only flickers
-# (host/oot_ocb_hold.h has why; host/oot_ocb_hold.c the rule and HOS_OCB_HOLD_MS). f_832b9880 is the preload manager's
+# (game/oot_ocb_hold.h has why; game/oot_ocb_hold.c the rule and HOS_OCB_HOLD_MS). f_832b9880 is the preload manager's
 # update: at +0x548 the unit it chose is in w21 (bit 31: none) and the manager in x19; from there it asks for that unit and
 # lets the others go. The site runs on every way into that instruction (after its label, as the text patch it replaced
 # did), and its callback puts the host's choice in x21 before the game tests it.
@@ -912,7 +912,7 @@ offset = 0x548
 signature_offset = 0x548
 signature = "37f80015/fff8001f 52802508 710042bf aa1303e0"   # (tbnz w21, #31, *; mov w8, #0x128; cmp w21, #0x10; mov x0, x19)
 
-# Sprint (host/oot_sprint.c): two places load Link's input flags, whose bit 4 is the dash input, the game's own run after a
+# Sprint (game/oot_sprint.c): two places load Link's input flags, whose bit 4 is the dash input, the game's own run after a
 # roll. Link's movement update (f_804caa80) loads them into x10 for the sprint's start and keep tests; his stance and camera
 # update (f_80c225d0) loads their low byte into x8. Link is in x19 at both. The callbacks OR the bit in while Sprint runs,
 # after each load, where the text patch they replaced put its call.
@@ -930,7 +930,7 @@ offset = 0x596c
 signature_offset = 0x5968
 signature = "f9402a68 39400108 37200008/fff8001f"   # (ldr x8, [x19, #0x50]; ldrb w8, [x8]; tbnz w8, #4, *)
 
-# A jump's takeoff above 60 fps (HOS_FPS_TAKEOFF, host/oot_high_fps.h oot_takeoff_rest_speed). f_80b97d10 writes a jump's
+# A jump's takeoff above 60 fps (HOS_FPS_TAKEOFF, game/oot_high_fps.h oot_takeoff_rest_speed). f_80b97d10 writes a jump's
 # takeoff speed (sqrt(2 g h) - g dt / 2 along the character's up) to the vector in x19; after its last store the host keeps
 # it (hos_oot_jump_speed). f_804f5030 hands Havok a body's velocity with the world's set-velocity call (its vtable +0x190:
 # x2 the linear velocity, x19 the body's object); before that call the host gives a body handed the takeoff's speed the rest
@@ -952,7 +952,7 @@ in = "physics.driveTargetOther"   # (its function, f_804f5030)
 # the driven body's other copy, the second; the first hands Havok a zero velocity)
 point = { from = "physics.driveTargetOther", vcall = 0x190, ordinal = 1, of = 2 }
 
-# The gameplay field of view (host/oot_fov.c): the camera update loads its vertical angle (+0x13c) and then writes the angle
+# The gameplay field of view (game/oot_fov.c): the camera update loads its vertical angle (+0x13c) and then writes the angle
 # and its half-angle's sine, cosine and tangent into sead's perspective projection. After that load the host scales the
 # angle, so the game builds both its rendering and its CPU culling from the chosen one.
 [[site]]
@@ -962,7 +962,7 @@ offset = 0xa38
 signature_offset = 0xa38
 signature = "bd413e60 1e210808 bd00a280"   # (ldr s0, [x19, #0x13c]; fmul s8, s0, s1; str s0, [x20, #0xa0])
 
-# The sun's shadow map size (host/oot_shadow.c): each frame the cascade function picks a size from the shadow object's table
+# The sun's shadow map size (game/oot_shadow.c): each frame the cascade function picks a size from the shadow object's table
 # by quality level, rounds it up to a multiple of 8 (w23) and stores it as the cascades' width and height (+0xe0). After the
 # rounding, before the size is packed and stored, the host raises it to the Shadow resolution row's.
 [[site]]
@@ -972,7 +972,7 @@ offset = 0x680
 signature_offset = 0x680
 signature = "121d7117 d343fee8 aa1703e9 b35d7109 f9007269"   # (and w23, w8, #~7; lsr x8, x23, #3; mov x9, x23; bfi x9, x8, #35, #29; str x9, [x19, #0xe0])
 
-# Steady sun shadows near Link (host/oot_shadow_fit.c): the game refits its sun cascades each frame (f_80733120, once per
+# Steady sun shadows near Link (game/oot_shadow_fit.c): the game refits its sun cascades each frame (f_80733120, once per
 # cascade): it builds a light basis that follows the camera (the call at +0x68), then the tightest box around the cascade's
 # slice in it (f_80733be0). After the basis is built (x19 the cascade) the host gives cascade 0 a world-fixed basis; in the box
 # fit, where its two modes meet (the other mode, w24 == 2, branches to +0x121c, loads w9 and comes back to the ldp), once the
@@ -1023,7 +1023,7 @@ offset = 0xa7c
 signature_offset = 0xa7c
 signature = "3dc00126 91072389"   # (ldr q6, [x9]; add x9, x28, #0x1c8)
 
-# Widescreen and ultrawide (host/oot_wide_sites.c): C after a few of the game's instructions, each reading host values that
+# Widescreen and ultrawide (game/oot_wide_sites.c): C after a few of the game's instructions, each reading host values that
 # stay 0 for a 16:9 window. The sites and what each does come from NX2navi's recomp/patches-v111.txt, credited to Ivan0xFF
 # (MIT); the HUD's layout sites from NotRexed/Hookshot#2843; the save picture's is Longshot's own. Each is an after site at
 # the instruction the C used to be spliced after (Lifter.after), its word part of the signature.

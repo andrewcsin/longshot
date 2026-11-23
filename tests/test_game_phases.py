@@ -67,7 +67,7 @@ def main():
     windows = os.name == "nt"
     with tempfile.TemporaryDirectory(prefix="game-phases-") as tmp:
         exe = Path(tmp, "game_phases_test.exe" if windows else "game_phases_test")
-        subprocess.run([a.cc, "-std=c11", "-O1", "-g", "-Wall", "-Wextra", "-Werror", "-D_GNU_SOURCE", "-I", str(ROOT / "host"),
+        subprocess.run([a.cc, "-std=c11", "-O1", "-g", "-Wall", "-Wextra", "-Werror", "-D_GNU_SOURCE", "-I", str(ROOT / "host"), "-I", str(ROOT / "game"),
                         "-I", str(ROOT), str(ROOT / "tests" / "game_phases_test.c"), str(ROOT / "game" / "phases.c"), "-o", str(exe)] +
                        ([] if windows else ["-lpthread"]), check=True)
         r = subprocess.run([str(exe)], capture_output=True, text=True, timeout=120)

@@ -1,4 +1,4 @@
-"""Compile the save picture's hook site (wide.savePicture, host/oot_wide_sites.c; issue 952) around authored registers.
+"""Compile the save picture's hook site (wide.savePicture, game/oot_wide_sites.c; issue 952) around authored registers.
 
 The pause menu draws the whole picture into the save's 543 x 306 JPEG through the game's viewport helper. Past 16:9 the
 patch widens that one SetViewport, centred, so the middle 16:9 of the picture fills the texture; narrower than 16:9 (4:3,

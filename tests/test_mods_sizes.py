@@ -214,14 +214,14 @@ static int64_t hos_now_ns(void) { return 0; }
 static DWORD hos_game_path_a(char *buf, DWORD size) { return (DWORD)snprintf(buf, size, "%shookshot", game_root); }
 int hos_prompts_romfs(const char *key, const char *mod, char *out, size_t cap) { (void)key; (void)mod; (void)out; (void)cap; return 0; }
 uint32_t hos_prompts_font_entry(uint32_t entry) { (void)entry; return 0; }   /* (prompts.c: no prompts' font) */
-int hos_texts_romfs(const char *key, const char *mod, char *out, size_t cap) { (void)key; (void)mod; (void)out; (void)cap; return 0; }   /* (host/texts.c: no texts of the build's here) */
+int hos_texts_romfs(const char *key, const char *mod, char *out, size_t cap) { (void)key; (void)mod; (void)out; (void)cap; return 0; }   /* (game/texts.c: no texts of the build's here) */
 ''' + "\n".join(pieces) + FIXTURE_MAIN
     with tempfile.TemporaryDirectory(prefix="mods-sizes-") as tmp:
         tmp = Path(tmp)
         src = tmp / "fixture.c"
         src.write_text(fixture, encoding="utf-8")
         exe = tmp / "fixture"
-        subprocess.run([a.cc, "-std=gnu11", "-O1", "-I", str(ROOT / "host/posix"), "-I", str(ROOT / "host"), "-I", str(ZSTD),
+        subprocess.run([a.cc, "-std=gnu11", "-O1", "-I", str(ROOT / "host/posix"), "-I", str(ROOT / "host"), "-I", str(ROOT / "game"), "-I", str(ZSTD),
                         "-DZSTD_DISABLE_ASM", "-DZSTD_LEGACY_SUPPORT=0", "-DZSTD_MULTITHREAD=0", "-Wno-unused-function",
                         str(src), str(ROOT / "host/restbl.c"), str(ROOT / "host/mods_list.c"), str(ROOT / "host/romfs.c"),
                         str(ROOT / "host/romfs_index.c"), str(ROOT / "host/prompts_base.c")] + [str(ZSTD / f) for f in ZSTD_FILES] +

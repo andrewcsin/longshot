@@ -1,4 +1,4 @@
-"""The Debug tab's inventory editor's items (gpu/vk/oot_cheat_items.h, read by gpu/vk/vk_menu.cpp and host/hos_main.c):
+"""The Debug tab's inventory editor's items (game/oot_cheat_items.h, read by gpu/vk/vk_menu.cpp and host/hos_main.c):
 no two rows share a label or a pouch name, and the probe list names no spelling twice. The Hookshot and the Longshot are
 two items of the game, each with its own row: the project's rename to Longshot once made the Hookshot's row a second
 Longshot (Item_Hookshot and Weapon_Range_Hookshot gone), so the Debug tab could not give the Hookshot.

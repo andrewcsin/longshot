@@ -10,7 +10,7 @@ is only what a check needs of it: its name, form and place. Its hook as the lift
 load(build): the build's sites (definitions joined with its locations, in the definitions' order), None for a build
 with no table; host_sites(), engine_sites(), engine_callback(ident), host_values(): game/sites.def's lines.
 site(name, function, at, offset=None, can_return=False): the supported build's site of that name, at that place and of
-that form, with its host slot (game/sites.def); the Site. callback(marker, source="host/oot_sites.c"): the C of a
+that form, with its host slot (game/sites.def); the Site. callback(marker, source="game/oot_sites.c"): the C of a
 callback of that host file, from its marker to its closing brace, after the file's block of the build's address names.
 slot(x, on=1): C defining the site's flag (on or off) and its slot, holding the engine's callback game/sites.def
 names for it (a fixture defines or cuts the callback before it); engine_fn(x): that callback's name. hooked(x, marker):
@@ -203,22 +203,22 @@ def site(name, function, at="entry", offset=None, can_return=False):
     check(offset is None or x.offset == offset, "%s is not at %s+%#x" % (name, function, offset or 0))
     check(bool(x.can_return) == bool(can_return), "%s %s return from the function" % (name, "cannot" if can_return else "can"))
     if not x.rule:
-        check(hooks.host_sites().get(x.ident) == name, "game/sites.def has no HOS_SITE line for %s" % name)
+        check(host_sites().get(x.ident) == name, "game/sites.def has no HOS_SITE line for %s" % name)
     return x
 
 
 ADDRESSES = ("/* ---- build e0f3ccfa's addresses", "/* ---- end of the build's addresses")
 
 
-def callback(marker, source="host/oot_sites.c"):
+def callback(marker, source="game/oot_sites.c"):
     """the callback's C, after the build's address names it may use (each cut repeats them: a macro defined the same twice is
-    one). source: the host file it is in (host/oot_wide_sites.c for widescreen's)"""
+    one). source: the host file it is in (game/oot_wide_sites.c for widescreen's)"""
     text = (ROOT / source).read_text(encoding="utf-8")
     return between(text, *ADDRESSES) + block(text, marker)
 
 
 def engine_fn(x):
-    fn = hooks.engine_callback(x.ident)
+    fn = engine_callback(x.ident)
     check(fn is not None, "game/sites.def has no HOS_SITE_ENGINE line for %s" % x.name)
     return fn
 
@@ -229,7 +229,7 @@ def slot(x, on=1):
 
 
 def hooked(x, marker):
-    """(the C a fixture puts at file scope before the hooked code: the site's callback, cut from host/oot_sites.c at marker,
+    """(the C a fixture puts at file scope before the hooked code: the site's callback, cut from game/oot_sites.c at marker,
     and its flag (on) and slot; the hook's line at the site, as the lifted code runs it: sitehooks.line)"""
     return ("#ifndef A64_NOESC\n#define A64_NOESC\n#endif\n" + callback(marker) + "\n" + slot(x), sitehooks.line(x))
 
@@ -293,7 +293,7 @@ int main(void) {
 
 def looks(cc, sites, stubs):
     """[(on, off)] for each (x, marker) of sites, each a Looked: the site's hook (sitehooks.line), as the lift lowers it,
-    first in a function that then goes on, its callback cut from host/oot_sites.c at marker (each marker once) and the
+    first in a function that then goes on, its callback cut from game/oot_sites.c at marker (each marker once) and the
     stubs (C defining what the callbacks call; each adds one to calls and records its arguments in got, a uint64_t[8],
     the context as (uint64_t)(uintptr_t)c), run over registers x[r] = REG + r with the site's flag on, then off"""
     markers, defs, fns, runs = [], "", "", ""

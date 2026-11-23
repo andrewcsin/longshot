@@ -1,7 +1,7 @@
 /* (longshot) What the Discord status says (discord_activity.h).
 
    Discord shows the application's name in bold ("Playing Longshot": the Discord application of discord_app_id=, its
-   name and its art; host/discord_rpc.c), and under it the status's two lines. Those are the player's to write in
+   name and its art; game/discord_rpc.c), and under it the status's two lines. Those are the player's to write in
    longshot_options.ini (the menu's saves keep these lines):
      discord_text=        the two lines, a template (discord_activity.h); default:
                             {location|{location} - {age}{break}{hearts|❤️ {hearts}/{max_hearts} · }

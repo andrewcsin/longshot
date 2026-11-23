@@ -578,7 +578,7 @@ def wiring():
     hid = (ROOT / "host" / "nn_hid.c").read_text(encoding="utf-8")
     main_c = (ROOT / "host" / "hos_main.c").read_text(encoding="utf-8")
     mouse = (ROOT / "host" / "mouse_native.c").read_text(encoding="utf-8")
-    menu = (ROOT / "host" / "oot_menu.c").read_text(encoding="utf-8")
+    menu = (ROOT / "game" / "oot_menu.c").read_text(encoding="utf-8")
     table = (ROOT / "gpu" / "vk" / "switches.def").read_text(encoding="utf-8")
     npad = block(hid, "static void npad_states(Ctx *c) {")
     begin, merge = npad.find("const int played = connected && hos_input_movie_begin(&given);"), npad.find("read_input(&buttons, &taps, stick);")
@@ -650,7 +650,7 @@ def wiring():
     took, call, gave = (lift.find("TryAcquireSRWLockExclusive(&cheats_lock)"), lift.find("hos_input_movie_link(pos, to)"),
                         lift.rfind("ReleaseSRWLockExclusive(&cheats_lock)"))
     check(0 <= took < call < gave, "Link's update does not give the recording his position under the cheats' lock")
-    check("actor + 0x31c" in lift and "#define STATE_LINK_POS 0x31c" in (ROOT / "host" / "oot_state_tap.c").read_text(encoding="utf-8"),
+    check("actor + 0x31c" in lift and "#define STATE_LINK_POS 0x31c" in (ROOT / "game" / "oot_state_tap.c").read_text(encoding="utf-8"),
           "the recording's position is not the state tap's")
     close = block((ROOT / "host" / "hos_relaunch.c").read_text(encoding="utf-8"), "void hos_close_finish(void) {")
     check("hos_input_movie_close();" in close, "the game's close work does not end the recording (ExitProcess runs no atexit)")
@@ -723,7 +723,7 @@ def glue(cc, tmp):
         body = body.replace(decl, "")
     (tmp / "glue.c").write_text(GLUE_HEAD + body + GLUE_MAIN, encoding="utf-8")
     exe = tmp / ("glue.exe" if os.name == "nt" else "glue")
-    compile_c(cc, tmp / "glue.c", exe, ["-I", str(ROOT / "host")])
+    compile_c(cc, tmp / "glue.c", exe, ["-I", str(ROOT / "host"), "-I", str(ROOT / "game")])
     rec = tmp / "run.jsonl"
 
     # neither switch set (a player's game): the one decision takes the lock once, then no hook takes it or reads the guest
@@ -1058,7 +1058,7 @@ def main():
         tmp = Path(d)
         (tmp / "t.c").write_text(HEADER_FIXTURE, encoding="utf-8")
         exe = tmp / ("t.exe" if os.name == "nt" else "t")
-        compile_c(cc, tmp / "t.c", exe, ["-I", str(ROOT / "host")])
+        compile_c(cc, tmp / "t.c", exe, ["-I", str(ROOT / "host"), "-I", str(ROOT / "game")])
         r = subprocess.run([str(exe)], text=True, capture_output=True, timeout=60)
         check(r.returncode == 0, "format fixture:\n" + r.stdout + r.stderr)
         print("PASS: format")

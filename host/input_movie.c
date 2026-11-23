@@ -1,7 +1,7 @@
 /* (longshot, issue 1113) Input recordings for repeatable test runs and benchmarks: the glue of host/input_movie.h (what a
    recording is, and the format) to the switches, the menu and bridge controls, the file and the log. The places that call
    here are the ones where input reaches the game: host/nn_hid.c (each read of controller No.1, and of the motion sensors),
-   host/mouse_native.c (the native mouse camera, in the player camera's update), host/oot_menu.c (the mouse in the game's
+   host/mouse_native.c (the native mouse camera, in the player camera's update), game/oot_menu.c (the mouse in the game's
    menus), host/hos_main.c (Link's update: the marks, the anchors and the Debug tools' actions) and host/rx_backend.c
    (rx_option: the Debug tools' rows a replay answers).
 
@@ -1109,7 +1109,7 @@ void hos_input_play_stop(void) {
     ReleaseSRWLockExclusive(&movie_lock);
 }
 
-/* The host's clock for its own decisions by time (host/oot_ocb_hold.c, host/oot_tex_compact.c): wall_ns with nothing
+/* The host's clock for its own decisions by time (game/oot_ocb_hold.c, game/oot_tex_compact.c): wall_ns with nothing
    recorded or played; while a recording is recorded or played (or one is wanted from the start), the game clock's time, so
    the decision falls on the same game frame in a replay as in the recording. t is the caller's, under its lock */
 int64_t hos_input_movie_time(HosMovieTime *t, int64_t wall_ns) {

@@ -3,7 +3,7 @@ site that does it does exactly what the text patch it replaced did.
 
 Text speed and Text size were a text patch after the letter count's test at the head of f_80b1e140's letters' block. They
 are the hook site text.letterStep now (game/sites/sites.toml),
-placed after the instruction that loads the count, with host/oot_text_step.c's hos_text_letter_step as the engine's
+placed after the instruction that loads the count, with game/oot_text_step.c's hos_text_letter_step as the engine's
 callback. Checked here, game-free:
 
   - the site is in the supported build's table, after f_80b1e140+0x74, with the arguments the callback reads, and the host
@@ -76,7 +76,7 @@ def main():
     check('"Text speed", &opts.text_speed, 0, 3, 1' in menu, "the Insert menu has no row for it")
     check("hos_text_scale = text_scale(" in block(vi, "static void realtime_step("), "the scale is not set each present")
 
-    step = (ROOT / "host" / "oot_text_step.c").read_text(encoding="utf-8")
+    step = (ROOT / "game" / "oot_text_step.c").read_text(encoding="utf-8")
     fixture = r'''#include <stdint.h>
 #include <stdio.h>
 #include <stdlib.h>

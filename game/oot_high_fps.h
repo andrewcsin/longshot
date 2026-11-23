@@ -1,6 +1,6 @@
 /* (longshot) Places in the game that need whole 60 fps frames, under a Frame rate cap above 60, where the frame step is the
    frame's own time (host/nn_vi.c, hos_frame_seconds_bits: 0.5 at 120 fps). Hook sites (game/sites/sites.toml)
-   hook them; host/oot_high_fps.c
+   hook them; game/oot_high_fps.c
    holds the state. At a cap of 60 (no frame time given: timed 0) both return what the game computed, so nothing changes.
 
    The sound manager's job (f_80435300, its phase in w2): phase 0 hands the game step to the sound engine, whose fade and delay
@@ -23,7 +23,7 @@
    music's name changed, bit 1 its distance volume, bits 2 and 6 two more, 6 running a count down) and syncs a property for each
    bit set. Held to 60 Hz it saw only the frames it ran: at 120 fps the end of a fight was lost half the time, and the battle
    music played on until the next fight or a reload (or stayed at a lower volume). On a frame the gate holds the job, it ORs
-   the byte, as the update would have read it then, into a latch (host/oot_high_fps.c); the update's next run reads its flags
+   the byte, as the update would have read it then, into a latch (game/oot_high_fps.c); the update's next run reads its flags
    with them. Two settings of one bit within one held stretch are handled once.
 
    The physics world's solver steps: the game sets them each update to (int)(frame step * the steps of a 60 fps frame + 0.001)

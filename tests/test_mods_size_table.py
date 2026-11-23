@@ -336,7 +336,7 @@ int main(int argc, char **argv) {
 ''', encoding="utf-8")
     exe = tmp / "fixture"
     subprocess.run([cc, "-std=gnu11", "-D_GNU_SOURCE", "-DZSTD_DISABLE_ASM", "-DZSTD_LEGACY_SUPPORT=0", "-DZSTD_MULTITHREAD=0",
-                    "-I", str(ROOT / "host"), "-I", str(ROOT / "host/posix"), "-I", str(ZSTD),
+                    "-I", str(ROOT / "host"), "-I", str(ROOT / "game"), "-I", str(ROOT / "host/posix"), "-I", str(ZSTD),
                     "-include", str(ROOT / "gpu/vk/compat/longshot_env.h"),   # (texts.c is a copy: its own path to it is gone)
                     str(src / "mods.c"),
                     str(src / "mods_list.c"), str(src / "prompts.c"), str(src / "texts.c"), str(src / "zs.c"), str(ROOT / "host/restbl.c"), str(ROOT / "host/prompts_base.c"), str(ROOT / "host/romfs.c"), str(ROOT / "host/romfs_index.c"), str(tmp / "posix.c"), str(tmp / "main.c"),
@@ -437,7 +437,7 @@ def routing_checks(cc, tmp, zstandard, host):
     served, content, log = case("own-font", {"seed": {TABLE: frame(MOD_B), FONT: b"a mod's own font"}})
     check(served == {TABLE: MERGED, FONT: mod_file.replace(TABLE, FONT) % "seed"}
           and content == merged(MOD_B, OURS), "a mod with its own font: %s" % served)
-    # the texts' PC wording (host/texts.c): the build's file for a language it reworded and the game's own for one it did not;
+    # the texts' PC wording (game/texts.c): the build's file for a language it reworded and the game's own for one it did not;
     # a mod's own text file before ours; HOS_TEXTS=0
     text, other = "Mals/USen.Product.110.sarc.zs", "Mals/JPja.Product.110.sarc.zs"
 

@@ -1,5 +1,5 @@
 """The pipeline tour's route: the Debug tab's action numbers as the source has them (host/hos_main.c,
-gpu/vk/oot_cheat_items.h, gpu/vk/vk_menu.cpp), the stops each part visits and the presses made there."""
+game/oot_cheat_items.h, gpu/vk/vk_menu.cpp), the stops each part visits and the presses made there."""
 import os
 import re
 
@@ -30,7 +30,7 @@ def bancs(main):
 def actions(root_read=read):
     """The action numbers and the lists they index: {age, item, bancs, teleports: [(name, adult_only)], dungeons,
     items: {pouch name: (index, kind)}}"""
-    main, items_h, menu = root_read("host/hos_main.c"), root_read("gpu/vk/oot_cheat_items.h"), root_read("gpu/vk/vk_menu.cpp")
+    main, items_h, menu = root_read("host/hos_main.c"), root_read("game/oot_cheat_items.h"), root_read("gpu/vk/vk_menu.cpp")
     names = re.search(r"teleport_names\[\]\s*=\s*\{(.*?)\};", menu, re.S)
     notes = re.search(r"teleport_notes\[\]\s*=\s*\{(.*?)\};", menu, re.S)
     if not names or not notes:

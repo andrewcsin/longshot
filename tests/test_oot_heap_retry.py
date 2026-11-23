@@ -1,8 +1,8 @@
-"""The OptimizeChangeBank thread's allocations are tried again when their heap is full (host/oot_heap_retry.c, the hook sites heap.*).
+"""The OptimizeChangeBank thread's allocations are tried again when their heap is full (game/oot_heap_retry.c, the hook sites heap.*).
 
 Issue 1697 (thread OptimizeChangeBanc writes guest 0x8 a few frames after loading a save) and TomShafford/Hookshot's crash at
 backflip + attack: a model's CPU buffer (a heap's tryAlloc) or GPU memory (f_80522050) came back null from a full heap and the
-game wrote through it. Builds host/oot_heap_retry.c, as it is, over a guest memory of its own with made-up sead heaps (name,
+game wrote through it. Builds game/oot_heap_retry.c, as it is, over a guest memory of its own with made-up sead heaps (name,
 size, parent, a vtable with tryAlloc and getFreeSize) and a stand-in for the game's f_80522050, then checks:
 
 - an allocation that succeeds is the game's alone: one call, nothing logged, nothing changed;
@@ -11,7 +11,7 @@ size, parent, a vtable with tryAlloc and getFreeSize) and a stand-in for the gam
 - the CPU buffer is tried in each parent with room, returned in x0, the other registers and the flags as they were;
 - HOS_GPU_ALLOC_RETRY=0: the game's call alone, as shipped; HOS_GPU_ALLOC_TEST_FAIL=<n>: the first n refused by the named
   heap without calling it (nothing leaks), and the retry makes them;
-- the four calls are replace sites (game/sites/sites.toml, host/oot_sites.c's callbacks): built as the lift lowers them (tests/sitehooks.py) and,
+- the four calls are replace sites (game/sites/sites.toml, game/oot_sites.c's callbacks): built as the lift lowers them (tests/sitehooks.py) and,
   side by side, as the text patch they replaced had them (OLD_*, on main), over stand-ins that log each call to the host and the
   game: the same calls with the same arguments and the same registers, for a refusal or not and a null or not (x30 aside where
   the patch made no call under HOS_GPU_ALLOC_TEST_FAIL: the hook's x30 is the return address, as a call leaves it).
@@ -41,9 +41,9 @@ import sitehooks  # noqa: E402
 
 # (the four calls as the lift writes them, and as the text patch had them on main)
 GPU_CALL = "c->x[30] = %#xULL; f_80522050(c);"
-OLD_GPU = "c->x[30] = %#xULL; hos_oot_gpu_alloc(c, f_80522050);   /* (nx2/oot_patches.py: host/oot_heap_retry.c) */"
+OLD_GPU = "c->x[30] = %#xULL; hos_oot_gpu_alloc(c, f_80522050);   /* (nx2/oot_patches.py: game/oot_heap_retry.c) */"
 CPU_CALL = "{ uint64_t _t = c->x[8]; c->x[30] = %#xULL; A64_ICALL(c, _t); }\n"
-OLD_CPU = ("{ const uint64_t _hh = c->x[0], _hn = c->x[1], _ha = c->x[2];   /* (nx2/oot_patches.py: host/oot_heap_retry.c) */\n"
+OLD_CPU = ("{ const uint64_t _hh = c->x[0], _hn = c->x[1], _ha = c->x[2];   /* (nx2/oot_patches.py: game/oot_heap_retry.c) */\n"
            "  if (hos_oot_heap_refuse()) c->x[0] = 0;\n"
            "  else { uint64_t _t = c->x[8]; c->x[30] = %#xULL; A64_ICALL(c, _t); }\n"
            "  if (!c->x[0]) hos_oot_heap_retry(c, _hh, _hn, _ha, %#xULL); }\n")
@@ -387,7 +387,7 @@ def main():
         (tmp / "hos.h").write_text(HOS_H, encoding="utf-8")
         (tmp / "game_call.h").write_text(GAME_H, encoding="utf-8")
         (tmp / "fixture.c").write_text(FIXTURE, encoding="utf-8")
-        (tmp / "oot_heap_retry.c").write_text((ROOT / "host" / "oot_heap_retry.c").read_text(encoding="utf-8"),
+        (tmp / "oot_heap_retry.c").write_text((ROOT / "game" / "oot_heap_retry.c").read_text(encoding="utf-8"),
                                               encoding="utf-8")
         exe = tmp / ("fixture.exe" if os.name == "nt" else "fixture")
         subprocess.run([cc, "-std=gnu11", "-O1", "-include", ENV_ON_H, "-Wall", "-Wextra", "-Werror", "-I", str(tmp), str(tmp / "fixture.c"),

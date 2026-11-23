@@ -2,7 +2,7 @@
 https://github.com/NotRexed/Hookshot/pull/2843) moves a HUD layout's side panes out
 to a wider screen's edges, and only while the picture is not 16:9.
 
-The hook sites ui.* (host/oot_wide_sites.c) call host/hos_wide_ui.c from f_8154cab0, where the game makes a pane's final transform: the parent it is
+The hook sites ui.* (game/oot_wide_sites.c) call game/hos_wide_ui.c from f_8154cab0, where the game makes a pane's final transform: the parent it is
 made from, then the transform stored (the translation at +0x4c). A pane at one side of the 3840-wide canvas whose ancestors
 were not moved has its x moved out by the screen's extra half width; its children keep the move they were made with; a
 pane spanning the canvas is drawn the screen's width instead; the HUD's gauges move by name, a pointer placed from the world
@@ -439,7 +439,7 @@ def main():
     a = p.parse_args()
     sitehooks.use(a.cc, a.cargo)
 
-    host = (ROOT / "host" / "hos_wide_ui.c").read_text(encoding="utf-8")
+    host = (ROOT / "game" / "hos_wide_ui.c").read_text(encoding="utf-8")
     backend = (ROOT / "host" / "rx_backend.c").read_text(encoding="utf-8")
 
     check("hos_wide_ui_tick();" in backend, "the host does not plan the HUD each present")
@@ -465,7 +465,7 @@ def main():
     for decl in ("extern volatile float hos_wide_ratio;\n",):
         check(decl in body, "the host file no longer declares " + decl.strip())
         body = body.replace(decl, "", 1)
-    defs, line = hook("ui.paneDirty")   # (the force site, its callback from host/oot_wide_sites.c, as the lift lowers it)
+    defs, line = hook("ui.paneDirty")   # (the force site, its callback from game/oot_wide_sites.c, as the lift lowers it)
     src = FIXTURE_HEAD + body + "#define A64_NOESC\n" + defs + FIXTURE_MAIN.replace("FORCE_SITE", line)
     with tempfile.TemporaryDirectory(prefix="wide-ui-") as tmp:
         c = Path(tmp) / "fixture.c"

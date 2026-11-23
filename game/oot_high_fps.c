@@ -3,9 +3,9 @@
    Frame rate cap above 60, the cloth's time below 60 fps and its solves above 60: the lifted f_80435300, f_83373400,
    f_838ceb80, f_838cfc10, f_82c59eb0, f_80159dc0, f_8015d490, f_838baa40, f_81b3aa48, f_81b47080, f_832b2af0, f_832b2dc0,
    f_804f5030 and f_80b97d10 call these
-   (hook sites, game/sites/sites.toml through host/oot_sites.c; host/hos_main.c gives Link's
+   (hook sites, game/sites/sites.toml through game/oot_sites.c; host/hos_main.c gives Link's
    body);
-   host/oot_high_fps.h has why and the logic.
+   game/oot_high_fps.h has why and the logic.
    HOS_FPS_LOG (on, by the switches' rule: =0 is off): what they do, every 600 calls. */
 #include "hos.h"
 #include "oot_high_fps.h"
@@ -162,7 +162,7 @@ int hos_oot_floor_carry_slow(uint32_t inv_dt_bits, uint64_t slot) {
     return slow;
 }
 
-/* A jump's takeoff speed (host/oot_high_fps.h oot_takeoff_rest_speed): f_80b97d10's end hands the velocity it wrote (vec: x, y,
+/* A jump's takeoff speed (game/oot_high_fps.h oot_takeoff_rest_speed): f_80b97d10's end hands the velocity it wrote (vec: x, y,
    z); its vertical part, when (host time) and which takeoff it is are kept for the bodies' velocities in the next 50 ms */
 static volatile uint32_t jump_bits;
 static volatile int64_t jump_ns;       /* (0: none waiting) */

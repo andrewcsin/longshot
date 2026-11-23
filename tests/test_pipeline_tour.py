@@ -10,7 +10,7 @@ against a stand-in for host/pgo_rt.c's writer, the refusals when nothing counts,
 
 The tour teleports through the bridge by the destination's index and switches the age through it (host/control.c, host/hos_main.c),
 and gives the items through the live input file's "!cheat <action>" lines (host/nn_hid.c), whose numbers are the Insert menu's
-(gpu/vk/oot_cheat_items.h): a renumbered action or a reordered teleport list must not send the tour somewhere else.
+(game/oot_cheat_items.h): a renumbered action or a reordered teleport list must not send the tour somewhere else.
 Synthetic data only. Linux only (the bridge's Unix socket).
 
 python -I -B tests/test_pipeline_tour.py
@@ -69,15 +69,15 @@ def source(tour, a):
     for cmd in ("teleport", "age", "status", "wait", "sequence", "press", "quit"):
         if '!strcmp(cmd, "%s")' % cmd not in ctl_c:
             fail("host/control.c has no %s command" % cmd)
-    # (status's game: the fields as oot_state reads them, or the sampled state of host/oot_state_tap.c, whose event, loading and
+    # (status's game: the fields as oot_state reads them, or the sampled state of game/oot_state_tap.c, whose event, loading and
     # age are filled from oot_state where the sample could not read them)
-    tap = text("host/oot_state_tap.c")
+    tap = text("game/oot_state_tap.c")
     if 'buf_puts(&b, ",\\"game\\":");' not in ctl_c or '"{\\"event\\":%s,\\"loading\\":%s,\\"age\\":\\"%s\\"}"' not in ctl_c or \
             'const char *keys[] = {"event", "loading", "age"};' not in ctl_c:
         fail("host/control.c's status no longer says the game's event, loading and age, which the tour waits on")
     for field in ('",\\"event\\":%s"', '",\\"loading\\":%s"', '",\\"age\\":%s"'):
         if field not in tap:
-            fail("host/oot_state_tap.c's sample no longer has %s, which status's game passes on" % field)
+            fail("game/oot_state_tap.c's sample no longer has %s, which status's game passes on" % field)
     # (the presses: HOS_INPUT_SCRIPT's units, which scripts/longshot_bridge.py turns into the bridge's frame steps, as
     # host/control.c's own script reading would)
     ctl_py = text("scripts/longshot_bridge.py")
@@ -128,7 +128,7 @@ def source(tour, a):
             a["items"]["Item_Hookshot"][1] != 0 or a["items"]["Item_Hookshot"][0] + 1 != a["items"]["Item_Longshot"][0]:
         fail("the inventory's indices or kinds are read wrong: %s" % list(a["items"].items())[:16])
     unlock = route.items_unlock(a)
-    count = len(re.findall(r'OOT_ITEM\("', text("gpu/vk/oot_cheat_items.h")))
+    count = len(re.findall(r'OOT_ITEM\("', text("game/oot_cheat_items.h")))
     by_index = {i: name for name, (i, _) in a["items"].items()}
     for n in unlock:
         item, op = divmod(n - a["item"], 256)
@@ -138,7 +138,7 @@ def source(tour, a):
         fail("the quest items (the story's flags) are given")
     # the switches the tour sets are ones the game reads, and the options its menu writes
     env_src = "".join(text(p) for p in ("host/nn_vi.c", "host/nn_hid.c", "host/pad_sdl.c", "host/nn_audio.c", "host/hos_main.c",
-                                        "host/nn_applet.c", "host/discord_rpc.c", "host/display.c")) + menu + \
+                                        "host/nn_applet.c", "game/discord_rpc.c", "host/display.c")) + menu + \
         "".join(p.read_text(encoding="utf-8", errors="replace") for p in (ROOT / "gpu" / "vk").glob("*.cpp"))
     for name in list(tour.BASE_ENV) + ["HOS_SKIP_OPENING", "HOS_CONTROL", "HOS_INPUT_LIVE", "HOS_WINDOW_SIZE", "HOS_WINDOW_NOACTIVATE",
                                        "RX_VK_SHOTS"]:
@@ -155,7 +155,7 @@ def source(tour, a):
     # the lists the tour moves aside and reads: the notes and play's lists in the game folder's cache/ (the tour starts the game
     # itself: no LONGSHOT_SHADER_CACHE, which only longshot-builder's play sets), the shipped one beside the game (and a build
     # from before's loose ones, which the game's start moves into cache/)
-    draw, paths, layout = text("gpu/vk/vk_draw.cpp"), text("gpu/vk/vk_paths.h"), text("host/game_layout.c")
+    draw, paths, layout = text("gpu/vk/vk_draw.cpp"), text("gpu/vk/vk_paths.h"), text("game/game_layout.c")
     if 'return strstr(name, "_shipped") ? game_folder_path() + name : cache_path(name);' not in draw or \
             'std::string pipe_notes_path() { return cache_path("longshot_pipelines.bin"); }' not in draw or \
             'return shared.empty() ? game_sub_path("cache", name) : shared + name;' not in paths:

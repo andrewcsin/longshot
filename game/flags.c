@@ -1,8 +1,8 @@
 /* The game's flags (flags.h): GameDataMgr's typed containers, read from guest memory with every access bounded.
 
    The one reader of them: the Debug tab's tools and the map line (host/hos_main.c), the control bridge's samples and
-   their changes scan (host/oot_state_tap.c), the boss heart containers (host/oot_heart_containers.c) and the Voice
-   Language option (host/oot_voice.c) all come here. Before, hos_main.c called the game's own getters (f_8022d9c0 for a
+   their changes scan (game/oot_state_tap.c), the boss heart containers (game/oot_heart_containers.c) and the Voice
+   Language option (game/oot_voice.c) all come here. Before, hos_main.c called the game's own getters (f_8022d9c0 for a
    Bool, f_80cd0ea0 for a String64) from Link's update, with a second copy of the layout for its writes, and
    oot_voice.c walked the Enum container a third way: f_8022d9c0 reads the Bool entries as this does (+24 entries, +16
    their count, +32 the table, +44 its size, the value at +22), and the String64 getter hands back the entry's text pointer

@@ -1,14 +1,14 @@
 """The Insert menu's Skip title screen row, and the host that carries it out.
 
 The row (gpu/vk/vk_menu.cpp) is Off by default and saves as skip_title_screen; the renderer answers HOS_OPT_SKIP_TITLE
-(gpu/vk/vk_api.h) with it. host/oot_autoload.c finds the newest progress.sav under user/save/<profile>/slot_* and taps A
+(gpu/vk/vk_api.h) with it. game/oot_autoload.c finds the newest progress.sav under user/save/<profile>/slot_* and taps A
 through the title only while the option is on, a save exists, the Insert menu is closed, the player is not yet running,
 and 120 s have not passed. On the supported build (the sites menu.buttonWait and menu.buttonWaitNoDecideAnim) it presses
 only as the game waits for a button of Title_00, SystemLoadList_00 or SystemSaveLoad_00, and no more once the game has
 begun the load after the last one's press; on a build without them, every 2 s from 20 s, and when no wait on those screens
 is told by 45 s, every 2 s from then, until one is. The host is compiled and run against a temporary save tree whose slots have
 known mtimes, and with fakes for the clock, the option, the player, the sites and the tap it sends; the sites' callback is
-cut out of host/oot_sites.c and run over made-up guest memory.
+cut out of game/oot_sites.c and run over made-up guest memory.
 
     python -I -B tests/test_skip_title.py [--cc gcc]
 """
@@ -31,7 +31,7 @@ MENU = ROOT / "gpu" / "vk" / "vk_menu.cpp"
 HEADER = ROOT / "gpu" / "vk" / "vk_menu.h"
 REPLAY = ROOT / "gpu" / "vk" / "vk_replay.cpp"
 API = ROOT / "gpu" / "vk" / "vk_api.h"
-AUTOLOAD = ROOT / "host" / "oot_autoload.c"
+AUTOLOAD = ROOT / "game" / "oot_autoload.c"
 
 HARNESS = r"""
 #include <stdint.h>
@@ -53,9 +53,7 @@ int rx_option(int id, int otherwise) {
     return otherwise;
 }
 int hos_oot_player_seen(void) { return player; }
-static int loading;   /* (the game's Sequence_IsLoadingBanc: host/hos_main.c hos_oot_loading) */
-int hos_oot_loading(void) { return loading; }
-static int sites;   /* (whether the build has the menu.buttonWait sites: host/oot_sites.c) */
+static int sites;   /* (whether the build has the menu.buttonWait sites: game/oot_sites.c) */
 int hos_oot_button_wait_sites(void) { return sites; }
 volatile int64_t hos_present_count;
 void hos_hid_tap(const char *presses) {
@@ -316,7 +314,7 @@ def check_menu():
 BUILD = "e0f3ccfaf50065ae4ea01eb5aeb13b1a45da3348"
 SITES = (("menu.buttonWait", "f_832e8ad0"), ("menu.buttonWaitNoDecideAnim", "f_832e8d70"))
 
-# The sites' callback (host/oot_sites.c), cut out and run over a made-up guest memory: the node's ScreenName input at +0xe8 (a
+# The sites' callback (game/oot_sites.c), cut out and run over a made-up guest memory: the node's ScreenName input at +0xe8 (a
 # tagged pointer to the name's pointer), read only while Skip title waits for the title
 CALLBACK = r"""
 #include <stdint.h>
@@ -381,7 +379,7 @@ def check_sites(cc, tmp, extra):
             raise SystemExit("game/sites.def: %s is not an engine site calling hos_site_menu_button_wait" % name)
         if not x.guards or x.guards[0][0] != 0x24:
             raise SystemExit("%s: the ScreenName loads the callback repeats are not its guard" % name)
-    sites_c = (ROOT / "host" / "oot_sites.c").read_text(encoding="utf-8")
+    sites_c = (ROOT / "game" / "oot_sites.c").read_text(encoding="utf-8")
     fn = block(sites_c, "int hos_site_menu_button_wait(Ctx *A64_NOESC c) {")
     if "return 0;" not in fn or "return 1" in fn:
         raise SystemExit("hos_site_menu_button_wait answers: the sites only look")
@@ -389,7 +387,7 @@ def check_sites(cc, tmp, extra):
     if "OOT_SITES_BUILD" not in known or "menu.buttonWaitNoDecideAnim" not in known:
         raise SystemExit("hos_oot_button_wait_sites does not ask for this build and both sites")
     if '#define OOT_SITES_BUILD "%s"' % BUILD not in sites_c:
-        raise SystemExit("host/oot_sites.c: the callback's offset is not named as build e0f3ccfa's")
+        raise SystemExit("game/oot_sites.c: the callback's offset is not named as build e0f3ccfa's")
     autoload = AUTOLOAD.read_text(encoding="utf-8")
     entry = block(autoload, "void hos_oot_autoload_input(void) {")
     if "hooked = hos_oot_button_wait_sites();" not in entry or "skip_title_on()" not in entry:
@@ -428,7 +426,7 @@ def main():
         flags = subprocess.CREATE_NO_WINDOW | subprocess.BELOW_NORMAL_PRIORITY_CLASS if windows else 0
         extra = {"creationflags": flags} if windows else {}
         build = subprocess.run([a.cc, "-std=c11", "-Wall", "-Wextra", "-Werror", "-D_CRT_SECURE_NO_WARNINGS",
-                                "-I", str(ROOT / "host"), "-I", str(ROOT / "gpu" / "vk"),
+                                "-I", str(ROOT / "host"), "-I", str(ROOT / "game"), "-I", str(ROOT / "gpu" / "vk"),
                                 str(src), str(AUTOLOAD), "-o", str(exe)], **extra)
         if build.returncode:
             raise SystemExit("the host did not compile: see the compiler's output above")

@@ -14,7 +14,7 @@ wrote its line. What is done another way, and why, is [below](#what-is-done-anot
 | Each form as mid IR, over the host's ABI | `builder/crates/edits/src/site.rs`, written in by the function builder (`builder/crates/lift`) |
 | Each site's flag byte and callback slot, and the handlers on it | `game/sites.def` (the list), `game/sites.c`, `game/sites.h` |
 | The checks | `cargo test -p sites`, `cargo test -p edits`, `cargo test -p lift` (game-free tables and functions), and each feature's own: its callback run behind its hook as the lift lowers it (`tests/sitehooks.py`, `longshot-builder dev site-hooks`: [the builder](builder.md#building-and-checking-the-builder)) |
-| Skip title screen's (`menu.buttonWait`, `menu.buttonWaitNoDecideAnim`: the enter of the sequence nodes that wait for a screen's button, which tell the screen's name; the title's, the file list's and the check's get A, on every user of the skip: the row, `dev.py ab`, the game's test mode) | `host/oot_autoload.c`, `host/oot_sites.c`; how they were found: the table's comment |
+| Skip title screen's (`menu.buttonWait`, `menu.buttonWaitNoDecideAnim`: the enter of the sequence nodes that wait for a screen's button, which tell the screen's name; the title's, the file list's and the check's get A, on every user of the skip: the row, `dev.py ab`, the game's test mode) | `game/oot_autoload.c`, `game/oot_sites.c`; how they were found: the table's comment |
 
 The build id is main's 40-digit build id in lower case, as the lift reads it from the image (the supported dump's is
 `e0f3ccfaf50065ae4ea01eb5aeb13b1a45da3348`, `e0f3ccfa` for short). A build with no locations file gets no hooks, and
@@ -53,7 +53,7 @@ signature_offset = 0x74
 signature = "79409289 34000009/ff00001f 37100008/fff8001f"   # (ldrh w9, [x20, #0x48]; cbz w9, *; tbnz w8, #2, *)
 ```
 
-That is the shape of the supported build's first site, the Insert menu's Text speed and Text size (`host/oot_text_step.c`),
+That is the shape of the supported build's first site, the Insert menu's Text speed and Text size (`game/oot_text_step.c`),
 with a made-up signature in place of the table's. The order of
 the definitions is the order of several hooks at one instruction. The locations may come in any order, but are kept in
 the same one.
@@ -223,7 +223,7 @@ before the callback (`game/sites.h`), so the callback names no address of this b
 held), or call it and then change what it returned. A `bl` to a function the lift does not call plainly (no entry, or a
 setjmp owner, whose call takes a host setjmp) cannot be replaced: the lift stops.
 
-A callback that names an address of the game's, a global's slot (the time object's, the cloth's clock) or a function, belongs to the one build whose table names its site: `host/oot_sites.c` and `host/oot_wide_sites.c` keep those in
+A callback that names an address of the game's, a global's slot (the time object's, the cloth's clock) or a function, belongs to the one build whose table names its site: `game/oot_sites.c` and `game/oot_wide_sites.c` keep those in
 one block each, named, for build e0f3ccfa. A second build's table brings its own values for them before it can reuse the callbacks. What a
 callback reads elsewhere in the function (a register a loop's head loaded, a stack slot written at the entry) the site
 checks with `guards`, so code that moved them does not resolve.

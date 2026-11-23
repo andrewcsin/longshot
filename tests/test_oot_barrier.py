@@ -1,4 +1,4 @@
-"""The game's job barriers waiting for their work (host/oot_barrier.h, host/oot_barrier.c; HOS_OOT_BARRIER_WAIT), game-free.
+"""The game's job barriers waiting for their work (game/oot_barrier.h, game/oot_barrier.c; HOS_OOT_BARRIER_WAIT), game-free.
 
 Three of OoT's parallel-for jobs sleep 20 us and look again while the masks they poll are not full; with the switch the sleep
 is a wait that ends when a polled mask word moves, and the thread that ORs into such a word wakes the waiters after the OR.
@@ -16,7 +16,7 @@ Then broken variants (the header or the glue edited in the temporary copy), each
 look at the words after arming, the waiter not counted, a wake that wakes nobody, a wake that does not move the slot's word,
 no timeout, a wake for another job ending the wait, the core not given up, the switch not read, the wrong slot woken.
 
-And the hook sites that put the calls in (game/sites/sites.toml barrier.*, host/oot_sites.c; the text patch they
+And the hook sites that put the calls in (game/sites/sites.toml barrier.*, game/oot_sites.c; the text patch they
 replaced, nx2/oot_patches.py patch_barrier_wait, is deleted): five replace sites on the sleeps and seven after sites on the
 ORs into polled words, each where the patch put its text. Each place is built with the site's hook as the lift lowers it (tests/sitehooks.py)
 and, side by side, with the patch's text there (OLD_PLACES, made-up places of the lift's form), and run over stand-ins that log every call
@@ -508,7 +508,7 @@ int main(void) {
 
 def side_by_side(callbacks_text=None):
     """the C of the side-by-side run: each place hooked (the sites' hooks around or after the lifted text) and as the patch
-    made it, the callbacks (host/oot_sites.c's, or callbacks_text) and the sites' slots ahead"""
+    made it, the callbacks (game/oot_sites.c's, or callbacks_text) and the sites' slots ahead"""
     sites = [site(name, function, at, offset) for name, function, at, offset in PLACE_SITES]
     functions, hooked_names, patched_names, fns = [], [], [], []
     for k, (x, lifted, (function, old)) in enumerate(zip(sites, LIFTED_PLACES, OLD_PLACES)):
@@ -576,7 +576,7 @@ def sites_checks(cc, tmp):
             fns.append(fn)
     good = "".join(callback("int %s(" % fn) + "\n" for fn in fns)
     for i, (old, new, what) in enumerate(BROKEN_CALLBACKS):
-        check(good.count(old) == 1, "host/oot_sites.c no longer has the text broken callback %d changes: %r" % (i, old))
+        check(good.count(old) == 1, "game/oot_sites.c no longer has the text broken callback %d changes: %r" % (i, old))
         r = run_side(cc, tmp, side_by_side(good.replace(old, new, 1)), "broken-cb-%d" % i)
         check(r.returncode != 0 and "FAIL" in r.stdout, "broken callback %d (%s) passed the side-by-side run" % (i, what))
 
@@ -587,8 +587,8 @@ def main():
     p.add_argument("--cargo")
     a = p.parse_args()
     sitehooks.use(a.cc, a.cargo)
-    header = (ROOT / "host" / "oot_barrier.h").read_text(encoding="utf-8")
-    glue = (ROOT / "host" / "oot_barrier.c").read_text(encoding="utf-8")
+    header = (ROOT / "game" / "oot_barrier.h").read_text(encoding="utf-8")
+    glue = (ROOT / "game" / "oot_barrier.c").read_text(encoding="utf-8")
     env = {k: v for k, v in os.environ.items() if not k.startswith("HOS_")}
 
     def build(tmp, name, h=header, g=glue):

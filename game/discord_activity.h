@@ -1,5 +1,5 @@
 /* (longshot) What the Discord status says (discord_activity.c): the player's settings, the template filled in, the
-   activity's JSON. No I/O and no game state: host/discord_rpc.c reads the settings and the game's place and sends it. */
+   activity's JSON. No I/O and no game state: game/discord_rpc.c reads the settings and the game's place and sends it. */
 #pragma once
 #include <stddef.h>
 #include <stdint.h>
@@ -9,7 +9,7 @@
      {location}  the place Link is (Kakariko Village), empty when he is not in a map (the title)
      {age}       Child or Adult, {map} the game's own name for the map: both empty when not in a map
      {hearts} 2.75, {max_hearts} 3: Link's hearts (quarters as .25 .5 .75); {rupees} 120; {skulltulas} the Gold Skulltula
-                 tokens; {heart_pieces} the pieces of heart he has found (host/oot_heart_containers.c): all empty when not in a map
+                 tokens; {heart_pieces} the pieces of heart he has found (game/oot_heart_containers.c): all empty when not in a map
      {version} v3.0.0, {build} RC7, {commit} 25-g7a029028, {release} v3.0.0-rc.7-25-g7a029028: Longshot's version
      {break}     the end of the status's first line: what follows is its second, smaller line
      {name|text} text (itself a template) when name is not empty, else nothing

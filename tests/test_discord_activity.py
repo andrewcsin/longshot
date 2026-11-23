@@ -1,14 +1,14 @@
 """The Discord status's text: the place Link is and his age, over the version; the version alone on the title; the
 player's template.
 
-host/oot_area_names.c names each of the game's maps (the 80 of the supported build, by their names alone: no game file)
-in English, and spells out one it does not know. host/discord_activity.c reads the discord_text=, discord_image= and
+game/oot_area_names.c names each of the game's maps (the 80 of the supported build, by their names alone: no game file)
+in English, and spells out one it does not know. game/discord_activity.c reads the discord_text=, discord_image= and
 discord_image_text= lines of the options file and fills the status's template: its fields ({location}, {age}, {map},
 {version}, {build}, {commit}, {release}), {break} between its two lines, {name|text} only when name is not empty
 (nesting), {{ }} braces; what an empty part leaves ("[]", spaces, a dash) taken off; a line cut to Discord's 128 bytes at
 a whole letter and left out under 2. Longshot's version in parts, from git describe's forms. The activity's JSON is
 parsed here (quotes, backslashes and control characters in the player's text). The in-map rule: a known map and Link
-seen within 90 s. host/discord_rpc.c is checked in its source for using them and for sending a change within 15 s.
+seen within 90 s. game/discord_rpc.c is checked in its source for using them and for sending a change within 15 s.
 
     python -I -B tests/test_discord_activity.py [--cc gcc]
 """
@@ -207,7 +207,7 @@ def check_source():
                         ("hos_oot_stats(", "Link's hearts, rupees and tokens"),
                         ("sent_at + 15000", "a change sent within 15 s, not more often")):
         if token not in rpc:
-            raise SystemExit(f"host/discord_rpc.c: {what} is gone ({token})")
+            raise SystemExit(f"game/discord_rpc.c: {what} is gone ({token})")
     main = (HOST / "hos_main.c").read_text(encoding="utf-8")
     if "Item_Token_Gold" not in main or "int hos_oot_stats(" not in main:
         raise SystemExit("host/hos_main.c: the Gold Skulltula tokens or hos_oot_stats are gone")

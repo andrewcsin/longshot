@@ -29,7 +29,7 @@
    last stored. The box holds the game's own, so every caster and receiver the game's fit covered is still
    covered. The other cascades and every other light keep the game's fit.
 
-   Only on Shadow resolution Highest (a map of 3072 texels or more, host/oot_shadow.c): the square holds the slice
+   Only on Shadow resolution Highest (a map of 3072 texels or more, game/oot_shadow.c): the square holds the slice
    whichever way the camera turns, so it is larger than the game's box standing still, and on the game's 1600 texels
    thin shadows such as chains are visibly softer standing still at 32:9 (2.4 cm a texel against about 2.0 x 1.1 cm);
    at 3072 they are about as sharp as the game's own fit at 1600. Below Highest the game's fit is kept. Changing the

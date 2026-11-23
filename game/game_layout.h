@@ -1,4 +1,4 @@
-/* The game folder's cache/ and logs/ (host/game_layout.c): made at the start, and what a build from before left loose beside
+/* The game folder's cache/ and logs/ (game/game_layout.c): made at the start, and what a build from before left loose beside
    the game moved into them once. Paths are UTF-8. */
 #pragma once
 /* Makes cache/, cache/prompts and logs/ in the game folder and moves the loose caches and logs of a build from before into them.

@@ -8,7 +8,7 @@ now take only spans that lie in the window:
   long as the voice played, so the host's memory went into the sound. Checked here by running wb_in_guest itself;
 - nn::os::GenerateRandomBytes, nn::hid's GetNpadStates (at most 16 states) and GetSixAxisSensorStates, the socket Poll
   stand-in, OutputDebugString and nn::diag's log lines (into the log), and the event-name and item-key copies in
-  host/hos_main.c and host/oot_menu.c: their text checked to use hos_guest_range on the whole span.
+  host/hos_main.c and game/oot_menu.c: their text checked to use hos_guest_range on the whole span.
 - the NVN proc names the game asks for (nvnDeviceGetProcAddress, nvnBootstrapLoader): read by guest_name only inside
   guest memory and up to 255 characters, run here.
 

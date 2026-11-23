@@ -269,7 +269,7 @@ def main():
         game = str(game_path) + os.sep
         sep = "\\" if windows else "/"
         home_as = "%USERPROFILE%" if windows else "~"
-        (game_path / "logs").mkdir()   # (the game folder's logs/: host/game_layout.c)
+        (game_path / "logs").mkdir()   # (the game folder's logs/: game/game_layout.c)
         now_log = game_path / "logs" / "longshot_log.txt"
         now_log.write_text(
             "[hos host] longshot " + VERSION + "\n"

@@ -66,7 +66,7 @@ pub struct Entry {
 }
 
 /// An incomplete dump's damaged file and what is read in its place.
-#[derive(Clone, Debug, PartialEq, Eq)]
+#[derive(Clone, Debug, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
 pub struct StandIn {
     /// The damaged file (under the romfs).
     pub damaged: String,
@@ -260,7 +260,7 @@ pub fn encode(nup: &Nup, nup_path: &Path, entries: &[Entry]) -> Result<Vec<u8>> 
 }
 
 /// What [`index`] made.
-#[derive(Clone, Debug, PartialEq, Eq)]
+#[derive(Clone, Debug, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
 pub struct Indexed {
     /// The files.
     pub entries: usize,
@@ -282,6 +282,41 @@ pub fn index(nup: &Nup, t: &Title, game: &Path, progress: &mut dyn FnMut(f64)) -
     Ok(Indexed { entries: list.len(), bytes: list.iter().map(|e| e.size).sum(), stand_ins: found })
 }
 
+/// Beside the index: what [`index`] made it with ([`RECIPE`]) and found ([`Indexed`]), written after the index and
+/// removed before it is written again, so an index with its note is one [`index_or_keep`] may keep.
+pub const INDEX_NOTE: &str = ".longshot_romfs.json";
+
+/// The rules an index is made by: changed with any change to what [`index`] writes (the entries, the stand-ins), so an
+/// index made by other rules is made again.
+pub const RECIPE: &str = "romfs index 1: entries in the .nup, stand-ins by kind, name and size";
+
+#[derive(serde::Serialize, serde::Deserialize)]
+struct Note {
+    recipe: String,
+    made: Indexed,
+}
+
+/// The game folder's index kept when it was made by these rules from this very .nup (its path, size and TOC hash:
+/// [`Index::open`]), else made again ([`index`]); what it holds, and whether it was kept. A build reads the .nup's
+/// 186 000 file heads to make one: 6 s from a cold disk cache, for an update that changes nothing.
+pub fn index_or_keep(nup: &Nup, t: &Title, game: &Path, progress: &mut dyn FnMut(f64)) -> Result<(Indexed, bool)> {
+    let kept = (|| {
+        let note: Note = serde_json::from_slice(&std::fs::read(game.join(INDEX_NOTE)).ok()?).ok()?;
+        let idx = Index::open(&game.join(INDEX_FILE)).ok()?;
+        let ours = std::path::absolute(nup.path()).ok()?;
+        (note.recipe == RECIPE && idx.nup() == ours && idx.entries().len() == note.made.entries).then_some(note.made)
+    })();
+    if let Some(made) = kept {
+        return Ok((made, true));
+    }
+    build_core::fsx::remove_file(&game.join(INDEX_NOTE))?;
+    let made = index(nup, t, game, progress)?;
+    let note = serde_json::to_vec(&Note { recipe: RECIPE.into(), made: made.clone() })
+        .map_err(|e| Error::format(INDEX_NOTE, e.to_string()))?;
+    build_core::fsx::write_atomic(&game.join(INDEX_NOTE), &note)?;
+    Ok((made, false))
+}
+
 /// The index of another game folder (`from`) used for this one (`game`) when it reads this very .nup (its path, size
 /// and TOC hash): copied (16 MB), so a second game folder from one .nup (another version of the builder, another
 /// configuration) indexes nothing. Whether it was; an index of another .nup, or none, is left alone.
@@ -293,7 +328,11 @@ pub fn reuse(from: &Path, game: &Path, nup: &Nup) -> Result<bool> {
         return Ok(false);
     }
     if std::fs::canonicalize(from).ok() != std::fs::canonicalize(game).ok() {
+        build_core::fsx::remove_file(&game.join(INDEX_NOTE))?;
         build_core::fsx::write_atomic(&game.join(INDEX_FILE), &std::fs::read(&theirs).at(&theirs)?)?;
+        if let Ok(note) = std::fs::read(from.join(INDEX_NOTE)) {
+            build_core::fsx::write_atomic(&game.join(INDEX_NOTE), &note)?;
+        }
     }
     Ok(true)
 }
@@ -460,6 +499,36 @@ mod tests {
             assert!(matches!(e, Err(Error::Player { code: "nup_unsafe_path", .. })), "{bad}: {e:?}");
             assert!(index(&nup, &t, &d, &mut |_| {}).is_err());
         }
+        std::fs::remove_dir_all(&d).unwrap();
+    }
+
+    #[test]
+    fn an_index_made_from_this_nup_by_these_rules_is_kept() {
+        let d = scratch("romfs-keep");
+        let p = d.join("game.nup");
+        std::fs::write(&p, sample().build()).unwrap();
+        let nup = Nup::open(&p).unwrap();
+        let t = nup.pick_title(None).unwrap().clone();
+        let (made, kept) = index_or_keep(&nup, &t, &d, &mut |_| {}).unwrap();
+        assert!(!kept);
+        let mut read = false;
+        let (again, kept) = index_or_keep(&nup, &t, &d, &mut |_| read = true).unwrap();
+        assert!(kept && !read && again == made, "the same .nup: nothing read again");
+        // (a note of other rules: made again)
+        let note = std::fs::read_to_string(d.join(INDEX_NOTE)).unwrap();
+        std::fs::write(d.join(INDEX_NOTE), note.replace(RECIPE, "romfs index 0")).unwrap();
+        assert!(!index_or_keep(&nup, &t, &d, &mut |_| {}).unwrap().1);
+        // (another package at that path: made again from it)
+        let mut other = sample();
+        other.titles[1].3.pop();
+        std::fs::write(&p, other.build()).unwrap();
+        let nup = Nup::open(&p).unwrap();
+        let t = nup.pick_title(None).unwrap().clone();
+        let (fresh, kept) = index_or_keep(&nup, &t, &d, &mut |_| {}).unwrap();
+        assert!(!kept && fresh.entries + 1 == made.entries);
+        // (no note, as an index written by a builder before this one: made again)
+        std::fs::remove_file(d.join(INDEX_NOTE)).unwrap();
+        assert!(!index_or_keep(&nup, &t, &d, &mut |_| {}).unwrap().1);
         std::fs::remove_dir_all(&d).unwrap();
     }
 

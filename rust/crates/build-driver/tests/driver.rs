@@ -237,3 +237,52 @@ fn the_default_places() {
         Err(Error::Player { code: "game_folder_incomplete", .. })
     ));
 }
+
+#[test]
+fn a_build_into_the_dump_or_with_its_work_folder_in_it_is_refused_before_anything_is_touched() {
+    let d = scratch("dump-overlap");
+    let root = tree(&d);
+    let dump = d.join("dump");
+    for f in ["romfs/System/Resource/a", "exefs/main"] {
+        std::fs::create_dir_all(dump.join(f).parent().unwrap()).unwrap();
+        std::fs::write(dump.join(f), b"the player's").unwrap();
+    }
+    let game = FakeGame { romfs_done: AtomicBool::new(false) };
+    let compile = FakeCompile { fail: AtomicBool::new(false) };
+    let lift = build_driver::stages::LiftStage;
+    let st = Stages { game: &game, lift: &lift, compile: &compile, assets: &PendingAssets };
+    let r = Reporter::to(Format::Json, Box::new(Buf::default()));
+    let source = GameSource::from_path(&dump).unwrap();
+    for (out, work) in [(dump.clone(), d.join("work")), (d.join("Longshot"), dump.clone())] {
+        let mut o = BuildOptions::new(source.clone(), &out);
+        (o.root, o.work, o.store, o.prepare_shaders) = (Some(root.clone()), Some(work), Some(d.join("store")), false);
+        let p = Places::of(&o).unwrap();
+        let e = build::build(&o, &p, &st, &r).unwrap_err();
+        assert!(matches!(e, Error::Player { code: "game_files_overlap", .. }), "{e}");
+    }
+    for f in ["romfs/System/Resource/a", "exefs/main"] {
+        assert_eq!(std::fs::read(dump.join(f)).unwrap(), b"the player's", "{f}");
+    }
+    assert!(!game.romfs_done.load(Ordering::SeqCst));
+    assert_eq!(build_core::fsx::files_under(&dump).unwrap().len(), 2, "nothing written into the dump");
+}
+
+#[test]
+fn a_second_build_into_the_same_game_folder_from_another_work_folder_is_refused() {
+    let d = scratch("game-lock");
+    let root = tree(&d);
+    let game = FakeGame { romfs_done: AtomicBool::new(false) };
+    let compile = FakeCompile { fail: AtomicBool::new(false) };
+    let lift = build_driver::stages::LiftStage;
+    let st = Stages { game: &game, lift: &lift, compile: &compile, assets: &PendingAssets };
+    let out = d.join("Longshot");
+    let held = build_core::lock::GameLock::take(&out).unwrap(); // (the other build, in its own work folder)
+    let mut o = BuildOptions::new(GameSource::Nup(d.join("game.nup")), &out);
+    (o.root, o.work, o.store, o.prepare_shaders) = (Some(root), Some(d.join("work2")), Some(d.join("store")), false);
+    let p = Places::of(&o).unwrap();
+    let e = build::build(&o, &p, &st, &Reporter::to(Format::Json, Box::new(Buf::default()))).unwrap_err();
+    assert!(matches!(e, Error::Player { code: "game_folder_busy", .. }), "{e}");
+    let e = build::index_only(&o.game, &out, &st, &Reporter::to(Format::Json, Box::new(Buf::default()))).unwrap_err();
+    assert!(matches!(e, Error::Player { code: "game_folder_busy", .. }), "{e}");
+    drop(held);
+}

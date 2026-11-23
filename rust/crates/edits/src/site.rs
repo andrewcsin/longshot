@@ -25,13 +25,14 @@ pub enum SiteCode {
     Allow(u64, Cond),
 }
 
-/// The site's flag byte: whether its callback is on.
-fn on(ident: &str) -> Cond {
-    Cond::test(Pred::Ne, Expr::Global(Global::new(format!("hos_site_on_{ident}")), Type::I8), Expr::k8(0))
+/// The site's flag byte tested: whether its callback is on (`on`), or off.
+fn flag(ident: &str, on: bool) -> Cond {
+    let pred = if on { Pred::Ne } else { Pred::Eq };
+    Cond::test(pred, Expr::Global(Global::new(format!("hos_site_on_{ident}")), Type::I8), Expr::k8(0))
 }
 
-fn off(ident: &str) -> Cond {
-    Cond::test(Pred::Eq, Expr::Global(Global::new(format!("hos_site_on_{ident}")), Type::I8), Expr::k8(0))
+fn on(ident: &str) -> Cond {
+    flag(ident, true)
 }
 
 fn slot(ident: &str) -> Callee {
@@ -113,7 +114,7 @@ pub fn code(p: &Placed, call_at: impl Fn(u64) -> bool) -> SiteCode {
         Point::Before { pc } => SiteCode::Before(pc, tell(i)),
         Point::Jump { pc, to } => SiteCode::Before(pc, when_yes(i, Stmt::Goto(Target::Pc(to)))),
         Point::Branch { pc } => SiteCode::Branch(pc, when_yes(i, Stmt::Goto(Target::Taken))),
-        Point::Allow { pc } => SiteCode::Allow(pc, off(i).or(says_yes(i))),
+        Point::Allow { pc } => SiteCode::Allow(pc, flag(i, false).or(says_yes(i))),
         Point::Replace { pc, callee } => SiteCode::Replace(pc, replace(i, pc, callee, call_at(pc))),
     }
 }

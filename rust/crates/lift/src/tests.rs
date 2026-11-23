@@ -43,7 +43,7 @@ const RET: u32 = 0xd65f_03c0;
 const B_BACK_4: u32 = 0x17ff_ffff; // b #-4
 const B_FWD_8: u32 = 0x1400_0002; // b #8
 const BL_FWD_8: u32 = 0x9400_0002; // bl #8
-const FADD_H: u32 = 0x1ee2_2820; // fadd h0, h1, h2 (half-precision arithmetic: not covered)
+const FMADD_H: u32 = 0x1fc2_0c20; // fmadd h0, h1, h2, h3 (a half-precision fused multiply-add: not covered)
 
 fn terms(f: &Function) -> Vec<String> {
     f.blocks().map(|(_, b)| b.term.as_ref().unwrap().to_string()).collect()
@@ -83,15 +83,17 @@ fn another_entry_is_a_tail_call_and_a_call_needs_an_entry() {
 }
 
 #[test]
-fn an_uncovered_instruction_leaves_the_function_to_the_old_lifter() {
-    let img = image(&[FADD_H, RET]);
+fn an_uncovered_instruction_stops_the_guest_there() {
+    // (the build goes on: the word traps at its address when the guest reaches it)
+    let img = image(&[FMADD_H, RET]);
     let p = plan(&[(BASE, 2)]);
-    assert!(matches!(Program::new(&img, &p, &NONE).lift(BASE), Err(Skip::Unsupported { pc: BASE, .. })));
+    let f = Program::new(&img, &p, &NONE).lift(BASE).unwrap().body;
+    assert_eq!(terms(&f), vec![format!("trap {BASE:#x} {FMADD_H:08x}")], "{f}");
 }
 
 // ---- the edits: each form on synthetic functions, verified, through the passes, and compiled by clang where found ----
 
-use sites::{Arg, ArgType, Hook, Placed, Placement, Point, RegClass, Rule, Shape, Thread};
+use sites::{Arg, ArgType, Hook, Placed, Placement, Point, RegClass, Rule};
 
 const BLR_X8: u32 = 0xd63f_0100; // blr x8
 
@@ -104,11 +106,7 @@ fn site(name: &str, entry: u64, point: Point, hook: Hook, args: Vec<Arg>) -> Pla
         point,
         hook,
         args,
-        shape: Shape::Event,
-        thread: Thread::Serial,
         holders: if point.pc().is_some() { vec![entry] } else { Vec::new() },
-        in_loop: false,
-        how: "signature".into(),
     }
 }
 
@@ -133,20 +131,27 @@ fn lifted(img: &Image, p: &Plan, e: &Edits, entry: u64) -> Lifted {
     }
     let mut m = llvm::Module::new(llvm::Options::default());
     for f in l.functions() {
-        m.add(f);
+        m.add(f, llvm::Runs::default());
     }
     compiles(&m.finish());
     l
 }
 
-/// Where clang is found, that it compiles `text` at -O2.
-fn compiles(text: &str) {
-    let Some(clang) = ["clang", "clang-23"]
+/// The clang the tests compile and run with; a test fails without one, unless `LONGSHOT_NO_CLANG=1` says to pass over
+/// what needs it.
+fn clang() -> Option<&'static str> {
+    let found = ["clang", "clang-23"]
         .into_iter()
-        .find(|c| std::process::Command::new(c).arg("--version").output().is_ok_and(|o| o.status.success()))
-    else {
-        return;
-    };
+        .find(|c| std::process::Command::new(c).arg("--version").output().is_ok_and(|o| o.status.success()));
+    if found.is_none() && std::env::var("LONGSHOT_NO_CLANG").as_deref() != Ok("1") {
+        panic!("no clang to compile the lifted IR with (LONGSHOT_NO_CLANG=1 passes over these checks)");
+    }
+    found
+}
+
+/// That clang compiles `text` at -O2.
+fn compiles(text: &str) {
+    let Some(clang) = clang() else { return };
     // (a folder of each call's own: tests run at once)
     static NEXT: std::sync::atomic::AtomicUsize = std::sync::atomic::AtomicUsize::new(0);
     let n = NEXT.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
@@ -363,6 +368,37 @@ fn a_jump_site_goes_to_its_target_which_starts_a_block() {
 }
 
 #[test]
+fn code_after_an_instruction_that_ends_its_block_stops_the_lift() {
+    // (after code on a ret would never run: an edit with one is refused, not dropped)
+    let img = image(&[ADD_X0_1, RET]);
+    let p = plan(&[(BASE, 2)]);
+    let mut e = Edits::new();
+    e.entry(BASE).or_default().after.insert(BASE + 4, vec![Stmt::Set(mir::Loc::X(1), edits::Expr::k64(1))]);
+    match Program::new(&img, &p, &e).lift(BASE) {
+        Err(Skip::Edit { pc, .. }) => assert_eq!(pc, BASE + 4),
+        other => panic!("refused, not {other:?}"),
+    }
+}
+
+#[test]
+fn whether_an_edit_s_goto_target_is_an_entry_is_in_the_function_s_inputs() {
+    // (the jump site's target, +0x10, past the function's own instructions: whether it is an entry decides its edge,
+    // so the function's key changes with it though none of its own instructions goes there)
+    let img = image(&[ADD_X0_1, ADD_X0_1, RET, RET, RET]);
+    let p = plan(&[(BASE, 3)]);
+    let e = edits_of(
+        &img,
+        &p,
+        vec![site("t.skip", BASE, Point::Jump { pc: BASE + 4, to: BASE + 0x10 }, Hook::Callback, vec![])],
+        &[(BASE, BASE + 0x10)],
+    );
+    let mut q = p.clone();
+    q.entries.insert(BASE + 0x10);
+    let (before, after) = (Program::new(&img, &p, &e).inputs(BASE), Program::new(&img, &q, &e).inputs(BASE));
+    assert_ne!(before, after, "the target's entry status");
+}
+
+#[test]
 fn the_rules_are_inline_with_their_value_read_once() {
     let img = image(&[ADD_X0_1, ADD_X0_1, ADD_X0_1, RET]);
     let p = plan(&[(BASE, 4)]);
@@ -561,12 +597,7 @@ int main(void) {
 
 #[test]
 fn the_hooks_behave_as_the_old_c_did() {
-    let Some(clang) = ["clang", "clang-23"]
-        .into_iter()
-        .find(|c| std::process::Command::new(c).arg("--version").output().is_ok_and(|o| o.status.success()))
-    else {
-        return;
-    };
+    let Some(clang) = clang() else { return };
     if !(cfg!(target_arch = "x86_64") && cfg!(target_os = "linux")) {
         return;
     }
@@ -612,7 +643,7 @@ fn the_hooks_behave_as_the_old_c_did() {
             g.verify().unwrap();
         }
         for g in l.functions() {
-            m.add(g);
+            m.add(g, llvm::Runs::default());
         }
     }
     let dir = std::env::temp_dir().join(format!("longshot-lift-run-{}", std::process::id()));
@@ -672,7 +703,7 @@ fn a_split_function_runs_as_the_whole_one() {
     // (cut at every size from a block a piece to a few: pieces entered at one block and at several)
     let opts = llvm::Options { polls: true, mark_bitmap: false, dirty_pages: 4096, ..llvm::Options::default() };
     let mut m = llvm::Module::new(opts);
-    m.add(&whole);
+    m.add(&whole, llvm::Runs::default());
     let (mut names, mut multi, mut most) = (Vec::new(), false, 0);
     for size in 1..=12 {
         let mut copy = whole.clone();
@@ -680,7 +711,7 @@ fn a_split_function_runs_as_the_whole_one() {
         let pieces = passes::split(copy, passes::SplitOptions { over: 1, piece: size });
         for f in &pieces {
             f.verify().unwrap_or_else(|e| panic!("{e}\n{f}"));
-            m.add(f);
+            m.add(f, llvm::Runs::default());
         }
         multi |= pieces.iter().any(|f| f.entries.len() > 1);
         most = most.max(pieces.len());
@@ -695,12 +726,7 @@ fn a_split_function_runs_as_the_whole_one() {
     let decls: String = names.iter().map(|n| format!("void {n}(Ctx *);\n")).collect();
     let table = format!("{decls}static void (*const splits[])(Ctx *) = {{{}}};", names.join(", "));
     let harness = SPLIT_HARNESS.replace("SPLITS", &table);
-    let Some(clang) = ["clang", "clang-23"]
-        .into_iter()
-        .find(|c| std::process::Command::new(c).arg("--version").output().is_ok_and(|o| o.status.success()))
-    else {
-        return;
-    };
+    let Some(clang) = clang() else { return };
     if !(cfg!(target_arch = "x86_64") && cfg!(target_os = "linux")) {
         return;
     }
@@ -738,7 +764,7 @@ uint8_t a64_dirty[4096];
 void a64_poll_cur(void) {}
 void *a64_lookup(uint64_t t) { (void)t; return 0; }
 void f_80000000(Ctx *); void f_8000003c(Ctx *); void f_80000048(Ctx *); void f_80000060(Ctx *);
-void f_80000068(Ctx *); void f_8000007c(Ctx *); void f_80000094(Ctx *);
+void f_80000068(Ctx *); void f_8000007c(Ctx *); void f_80000094(Ctx *); void f_800000ac(Ctx *);
 /* host: x5 = x0 & 1, x6 = f1 (called by the blr when x5 is set), x12 += x3, and f1 called back through its context
    entry */
 void f_800000a0(Ctx *c) { c->x[5] = c->x[0] & 1; c->x[6] = 0x8000003c; c->x[12] += c->x[3]; f_8000003c(c); }
@@ -760,6 +786,7 @@ static void call(Ctx *c, uint64_t t) {
     case 0x80000048: f_80000048(c); break; case 0x80000060: f_80000060(c); break;
     case 0x80000068: f_80000068(c); break; case 0x8000007c: f_8000007c(c); break;
     case 0x80000094: f_80000094(c); break; case 0x800000a0: f_800000a0(c); break;
+    case 0x800000ac: f_800000ac(c); break;
     default: printf("no function at %llx\n", (unsigned long long)t);
     }
 }
@@ -771,7 +798,7 @@ static void show(const char *what, const Ctx *c) {
     printf(" nzcv %x%x%x%x\n", c->nzcv[0], c->nzcv[1], c->nzcv[2], c->nzcv[3]);
 }
 int main(void) {
-    static const uint64_t fs[] = {0x80000000, 0x8000003c, 0x80000048, 0x80000060, 0x80000068, 0x8000007c};
+    static const uint64_t fs[] = {0x80000000, 0x8000003c, 0x80000048, 0x80000060, 0x80000068, 0x8000007c, 0x800000ac};
     for (unsigned f = 0; f < sizeof fs / sizeof *fs; f++)
         for (uint64_t x0 = 0; x0 < 6; x0++)
             for (uint64_t x1 = 0; x1 < 3; x1++) {
@@ -836,34 +863,87 @@ fn calls_in_registers_leave_the_state_the_context_s_calls_do() {
         RET, // resume
         RET,
         RET,
-        RET, // host, host2, longj (the host's)
+        RET,         // host, host2, longj (the host's)
+        0xd280_0122, // f5: mov x2, #9; bl f1 (which writes x2); b host2
+        0x97ff_ffe3,
+        0x17ff_fffc,
     ];
     let img = image(&words);
-    let lifted_fns = [(0x00, 15), (0x3c, 3), (0x48, 6), (0x60, 2), (0x68, 5), (0x7c, 6), (0x94, 3)];
+    let lifted_fns = [(0x00, 15), (0x3c, 3), (0x48, 6), (0x60, 2), (0x68, 5), (0x7c, 6), (0x94, 3), (0xac, 3)];
     let mut p = plan(&lifted_fns.map(|(o, n)| (BASE + o, n)));
     for host in [0xa0, 0xa4, 0xa8] {
         p.entries.insert(BASE + host);
     }
     p.setjmp_owners.insert(BASE + 0x68, vec![BASE + 0x94]);
-    let module = |reg_calls: bool| {
+    // (the summaries as lift::whole makes them: of each function's IR before the passes, through its callees)
+    let locals: std::collections::HashMap<u64, passes::summary::Local> = lifted_fns
+        .iter()
+        .map(|&(o, _)| {
+            let l = Program::new(&img, &p, &NONE).lift(BASE + o).unwrap();
+            let mut s = passes::summary::Local::default();
+            for f in l.functions() {
+                s.join(&passes::summary::local(f));
+            }
+            (BASE + o, s)
+        })
+        .collect();
+    let summaries = passes::summary::close(&locals);
+    // (f1 reads x0, x1 and x2 and writes x0 and x2; f2 adds x1, x21, x30, sp and x7 through f1; the others reach the
+    // host)
+    let bits = |l: &[mir::Loc]| l.iter().fold(0u128, |a, l| a | l.bit());
+    use mir::Loc::{Sp, X};
+    assert_eq!(
+        summaries[&(BASE + 0x3c)],
+        mir::Summary { reads: bits(&[X(0), X(1), X(2)]), writes: bits(&[X(0), X(2)]) }
+    );
+    assert_eq!(
+        summaries[&(BASE + 0x48)],
+        mir::Summary {
+            reads: bits(&[X(0), X(1), X(2), X(30), Sp]),
+            writes: bits(&[X(0), X(1), X(2), X(7), X(21), X(30)])
+        }
+    );
+    for o in [0x00, 0x60, 0x68, 0x7c, 0xac] {
+        assert_eq!(summaries[&(BASE + o)], mir::Summary::ALL, "{o:#x}");
+    }
+    let summaries = std::sync::Arc::new(summaries);
+    // (split: every function cut a block a piece, so callers come into pieces through adapters)
+    let module = |reg_calls: bool, split: bool| {
         let opts =
             llvm::Options { polls: true, mark_bitmap: false, dirty_pages: 4096, reg_calls, ..llvm::Options::default() };
         let mut m = llvm::Module::new(opts);
-        m.set_lifted(std::sync::Arc::new(lifted_fns.iter().map(|&(o, _)| BASE + o).collect()));
+        m.set_summaries(summaries.clone());
         for &(o, _) in &lifted_fns {
             let mut l = Program::new(&img, &p, &NONE).lift(BASE + o).unwrap();
             for g in l.functions_mut() {
                 passes::simplify(g);
                 g.verify().unwrap();
             }
-            for g in l.functions() {
-                m.add(g);
+            let mut body = if split {
+                passes::split(l.body.clone(), passes::SplitOptions { over: 1, piece: 1 })
+            } else {
+                vec![l.body.clone()]
+            };
+            body.rotate_left(1);
+            for g in &body {
+                g.verify().unwrap();
+                m.add(g, llvm::Runs::default());
+            }
+            if let Some(w) = &l.wrapper {
+                m.add(w, llvm::Runs::default());
             }
         }
         // (the harness's setjmp is the C library's own: a function returning twice can't be wrapped)
         m.finish().replace("@recomp_sj_setjmp(", "@_setjmp(")
     };
-    let (plain, regs) = (module(false), module(true));
+    let (plain, regs, split) = (module(false, false), module(true, false), module(true, true));
+    // (f0 and f4 have several blocks: their pieces are entered through their trampolines' adapters)
+    let pieces: Vec<&str> = split.lines().filter(|l| l.starts_with("define") && l.contains(".p")).collect();
+    assert!(
+        !pieces.is_empty(),
+        "f0 and f4 split: {}",
+        split.lines().filter(|l| l.starts_with("define")).collect::<Vec<_>>().join("\n")
+    );
     assert!(!plain.contains("preserve_nonecc"));
     for want in [
         "define preserve_nonecc { i64, i64 } @f_80000000.r(",
@@ -874,12 +954,7 @@ fn calls_in_registers_leave_the_state_the_context_s_calls_do() {
     ] {
         assert!(regs.contains(want), "{want} in\n{regs}");
     }
-    let Some(clang) = ["clang", "clang-23"]
-        .into_iter()
-        .find(|c| std::process::Command::new(c).arg("--version").output().is_ok_and(|o| o.status.success()))
-    else {
-        return;
-    };
+    let Some(clang) = clang() else { return };
     if !(cfg!(target_arch = "x86_64") && cfg!(target_os = "linux")) {
         return;
     }
@@ -887,7 +962,7 @@ fn calls_in_registers_leave_the_state_the_context_s_calls_do() {
     std::fs::create_dir_all(&dir).unwrap();
     std::fs::write(dir.join("h.c"), REG_HARNESS).unwrap();
     let mut outs = Vec::new();
-    for (name, text) in [("plain", &plain), ("regs", &regs)] {
+    for (name, text) in [("plain", &plain), ("regs", &regs), ("split", &split)] {
         let ll = dir.join(format!("{name}.ll"));
         std::fs::write(&ll, text).unwrap();
         let exe = dir.join(name);
@@ -908,7 +983,7 @@ fn calls_in_registers_leave_the_state_the_context_s_calls_do() {
     }
     let _ = std::fs::remove_dir_all(&dir);
     let (first, want) = &outs[0];
-    assert_eq!(want.lines().count(), 6 * 6 * 3 + 1, "{want}");
+    assert_eq!(want.lines().count(), 7 * 6 * 3 + 1, "{want}");
     assert!(!want.contains("longjmps 0\n"), "a run longjmps to the owner");
     assert!(want.contains(" 7777 "), "the runs' link register");
     for (name, got) in &outs[1..] {
@@ -916,5 +991,197 @@ fn calls_in_registers_leave_the_state_the_context_s_calls_do() {
         for (a, b) in want.lines().zip(got.lines()) {
             assert_eq!(a, b, "{name} against {first}");
         }
+    }
+}
+
+// ---- more sites' contracts, run: the rules' gates and values, a replaced call while on, the entry hook's size
+// boundary, two sites at one instruction, a callback's flags ----
+
+/// The C harness of [`more_sites_behave_as_their_contracts_say`].
+const MORE_HARNESS: &str = r#"
+#include <stdint.h>
+#include <stdio.h>
+#include <string.h>
+typedef struct { uint64_t x[32], pc; uint8_t nzcv[4]; int halted; uint64_t v[32][2]; uint8_t rest[864 - 784]; } Ctx;
+uint8_t a64_dirty[4096];
+static int answer, calls, hook_calls;
+static char order[8];
+static uint64_t seen_callee, seen_lr;
+volatile uint32_t hos_scale;
+volatile uint64_t hos_note;
+_Thread_local uint64_t hos_site_callee;
+void f_80000000(Ctx *); void f_80000008(Ctx *); void f_80000010(Ctx *); void f_80000018(Ctx *);
+void f_80000020(Ctx *); void f_80000028(Ctx *); void f_80000034(Ctx *);
+/* the replaced bl's callback: what it is told, then the call itself, as a callback makes it */
+static int cb_call(Ctx *c) { calls++; seen_callee = hos_site_callee; seen_lr = c->x[30]; f_80000020(c); return 0; }
+static int cb_pre(Ctx *c) { (void)c; strcat(order, "p"); return 0; }
+static int cb_take(Ctx *c) { (void)c; strcat(order, "t"); return answer; }
+static int cb_flags(Ctx *c) { calls++; c->nzcv[1] = 1; return 0; }   /* (Z set: the b.eq after it is taken) */
+int entry_sym_memset(Ctx *c) { (void)c; hook_calls++; return 1; }
+#define SITE(id, fn) volatile uint8_t hos_site_on_##id; int (*volatile hos_site_fn_##id)(Ctx *) = fn;
+SITE(t_call, cb_call) SITE(t_pre, cb_pre) SITE(t_take, cb_take) SITE(t_flags, cb_flags)
+static int bad;
+#define CHECK(what, cond) do { if (!(cond)) { printf("FAIL %s\n", what); bad = 1; } } while (0)
+static Ctx run(void (*f)(Ctx *), uint64_t x0, uint64_t x2, int on, int yes) {
+    Ctx c; memset(&c, 0, sizeof c); c.x[0] = x0; c.x[2] = x2; calls = hook_calls = 0; answer = yes; order[0] = 0;
+    seen_callee = seen_lr = ~0ull;
+    hos_site_on_t_call = hos_site_on_t_pre = hos_site_on_t_take = hos_site_on_t_flags = on;
+    f(&c); return c;
+}
+int main(void) {
+    /* scale_f32 after the add: s0 *= value, unless the value is 0 or 1.0, when V0 keeps all of its 16 bytes */
+    {
+        Ctx c; memset(&c, 0, sizeof c); float three = 3.0f, two = 2.0f, one = 1.0f, out; uint32_t k;
+        memcpy(&c.v[0][0], &three, 4); c.v[0][1] = 7; memcpy(&k, &two, 4); hos_scale = k;
+        f_80000000(&c); memcpy(&out, &c.v[0][0], 4);
+        CHECK("scale on", out == 6.0f && c.v[0][1] == 0);
+        memset(&c, 0, sizeof c); memcpy(&c.v[0][0], &three, 4); c.v[0][1] = 7; memcpy(&k, &one, 4); hos_scale = k;
+        f_80000000(&c); memcpy(&out, &c.v[0][0], 4);
+        CHECK("scale 1.0 is off", out == 3.0f && c.v[0][1] == 7);
+        memset(&c, 0, sizeof c); memcpy(&c.v[0][0], &three, 4); c.v[0][1] = 7; hos_scale = 0;
+        f_80000000(&c);
+        CHECK("scale 0 is off", c.v[0][1] == 7);
+    }
+    /* note_u64 after the add: the value noted is x0 after it */
+    { Ctx c = run(f_80000008, 5, 0, 1, 0); CHECK("note", hos_note == 6 && c.x[0] == 6); }
+    /* a replaced bl, on: x30 its return address, hos_site_callee the function it calls, and the callback's call runs */
+    { Ctx c = run(f_80000010, 5, 0, 1, 0);
+      CHECK("replaced bl on", calls == 1 && seen_callee == 0x80000020 && seen_lr == 0x80000014 && c.x[0] == 15); }
+    { Ctx c = run(f_80000010, 5, 0, 0, 0); CHECK("replaced bl off", calls == 0 && c.x[0] == 15); }
+    /* memset's entry hook from 8 bytes: 7 runs the function, exactly 8 asks the host (which answers: done) */
+    { Ctx c = run(f_80000018, 5, 7, 1, 0); CHECK("entry hook under its size", hook_calls == 0 && c.x[0] == 6); }
+    { Ctx c = run(f_80000018, 5, 8, 1, 0); CHECK("entry hook at its size", hook_calls == 1 && c.x[0] == 5); }
+    /* a before site and a branch site at one cbz: the before's first, then the branch's */
+    { Ctx c = run(f_80000028, 5, 0, 1, 1); CHECK("before then branch, taken", !strcmp(order, "pt") && c.x[0] == 5); }
+    { Ctx c = run(f_80000028, 5, 0, 1, 0); CHECK("before then branch, not", !strcmp(order, "pt") && c.x[0] == 6); }
+    /* a callback that sets Z before a b.eq: the branch reads it */
+    { Ctx c = run(f_80000034, 5, 0, 1, 0); CHECK("callback's flags read", calls == 1 && c.x[0] == 5); }
+    { Ctx c = run(f_80000034, 5, 0, 0, 0); CHECK("callback off", calls == 0 && c.x[0] == 6); }
+    return bad;
+}
+"#;
+
+#[test]
+fn more_sites_behave_as_their_contracts_say() {
+    let Some(clang) = clang() else { return };
+    if !(cfg!(target_arch = "x86_64") && cfg!(target_os = "linux")) {
+        return;
+    }
+    const ADD_X0_10: u32 = 0x9100_2800; // add x0, x0, #10
+    const BL_FWD_16: u32 = 0x9400_0004; // bl #16
+    const BEQ_8: u32 = 0x5400_0040; // b.eq #8
+    let words = [
+        ADD_X0_1, RET, // 0x00: scale_f32 after the add
+        ADD_X0_1, RET, // 0x08: note_u64 after the add
+        BL_FWD_16, RET, // 0x10: a replaced bl of 0x20
+        ADD_X0_1, RET, // 0x18: memset's entry hook
+        ADD_X0_10, RET, // 0x20: what the bl calls
+        CBZ_X0_8, ADD_X0_1, RET, // 0x28: a before and a branch site at the cbz
+        BEQ_8, ADD_X0_1, RET, // 0x34: a callback setting Z before the b.eq
+    ];
+    let img = image(&words);
+    let fs = [(0x00, 2), (0x08, 2), (0x10, 2), (0x18, 2), (0x20, 2), (0x28, 3), (0x34, 3)];
+    let p = plan(&fs.map(|(o, n)| (BASE + o, n)));
+    let scale = Hook::Rule { rule: Rule::ScaleF32, value: "scale".into(), symbol: "hos_scale".into() };
+    let note = Hook::Rule { rule: Rule::NoteU64, value: "note".into(), symbol: "hos_note".into() };
+    let mut e = edits_of(
+        &img,
+        &p,
+        vec![
+            site("t.scale", BASE, Point::After { pc: BASE }, scale, vec![arg(RegClass::S, 0, ArgType::F32, "out")]),
+            site(
+                "t.note",
+                BASE + 8,
+                Point::After { pc: BASE + 8 },
+                note,
+                vec![arg(RegClass::X, 0, ArgType::U64, "what")],
+            ),
+            site(
+                "t.call",
+                BASE + 0x10,
+                Point::Replace { pc: BASE + 0x10, callee: Some(BASE + 0x20) },
+                Hook::Callback,
+                vec![],
+            ),
+            site("t.pre", BASE + 0x28, Point::Before { pc: BASE + 0x28 }, Hook::Callback, vec![]),
+            site("t.take", BASE + 0x28, Point::Branch { pc: BASE + 0x28 }, Hook::Callback, vec![]),
+            site("t.flags", BASE + 0x34, Point::Before { pc: BASE + 0x34 }, Hook::Callback, vec![]),
+        ],
+        &[],
+    );
+    let hook = edits::entry_hooks::EntryHook { symbol: "memset".into(), least: 8 };
+    e.entry(BASE + 0x18).or_default().entry = edits::entry_hooks::code(&hook);
+    let opts = llvm::Options { polls: false, mark_bitmap: false, dirty_pages: 4096, ..llvm::Options::default() };
+    let mut m = llvm::Module::new(opts);
+    for &(o, _) in &fs {
+        let mut l = Program::new(&img, &p, &e).lift(BASE + o).unwrap();
+        for g in l.functions_mut() {
+            passes::simplify(g);
+            g.verify().unwrap();
+        }
+        for g in l.functions() {
+            m.add(g, llvm::Runs::default());
+        }
+    }
+    let dir = std::env::temp_dir().join(format!("longshot-lift-more-sites-{}", std::process::id()));
+    std::fs::create_dir_all(&dir).unwrap();
+    std::fs::write(dir.join("f.ll"), m.finish()).unwrap();
+    std::fs::write(dir.join("h.c"), MORE_HARNESS).unwrap();
+    let exe = dir.join("t");
+    let built = std::process::Command::new(clang)
+        .args(["-O1", "-Wno-override-module"])
+        .arg(dir.join("h.c"))
+        .arg(dir.join("f.ll"))
+        .arg("-o")
+        .arg(&exe)
+        .output()
+        .unwrap();
+    assert!(built.status.success(), "{}", String::from_utf8_lossy(&built.stderr));
+    let ran = std::process::Command::new(&exe).output().unwrap();
+    let _ = std::fs::remove_dir_all(&dir);
+    assert!(ran.status.success(), "{}", String::from_utf8_lossy(&ran.stdout));
+}
+
+// ---- the lifter's key covers every crate that shapes the lifted code ----
+
+mod key_crates {
+    include!(concat!(env!("CARGO_MANIFEST_DIR"), "/key_crates.rs"));
+
+    /// The workspace's path crates a crate's Cargo.toml depends on (its [dependencies], not dev or build).
+    fn deps(crates: &std::path::Path, name: &str) -> Vec<String> {
+        let text = std::fs::read_to_string(crates.join(name).join("Cargo.toml")).unwrap();
+        let mut out = Vec::new();
+        let mut in_deps = false;
+        for line in text.lines().map(str::trim) {
+            if line.starts_with('[') {
+                in_deps = line == "[dependencies]";
+                continue;
+            }
+            let Some(dep) = line.split(['.', '=', ' ']).next().filter(|d| in_deps && !d.is_empty()) else { continue };
+            if crates.join(dep).join("Cargo.toml").is_file() {
+                out.push(dep.to_string());
+            }
+        }
+        out
+    }
+
+    #[test]
+    fn every_workspace_crate_lift_depends_on_is_in_the_lifter_s_key_or_says_why_not() {
+        let crates = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("..");
+        let (mut seen, mut todo) = (std::collections::BTreeSet::new(), vec!["lift".to_string()]);
+        while let Some(c) = todo.pop() {
+            if seen.insert(c.clone()) {
+                todo.extend(deps(&crates, &c));
+            }
+        }
+        assert!(seen.contains("cfg") && seen.contains("a64"), "the closure is read: {seen:?}");
+        // (a crate under an exempt one is still checked: sites' and edits' own dependencies shape code too)
+        let missing: Vec<&String> =
+            seen.iter().filter(|c| !CRATES.contains(&c.as_str()) && !NOT_IN_KEY.iter().any(|(n, _)| n == c)).collect();
+        assert!(
+            missing.is_empty(),
+            "lift depends on {missing:?}: add them to key_crates.rs's CRATES (or NOT_IN_KEY, why)"
+        );
+        let _ = FILES;
     }
 }

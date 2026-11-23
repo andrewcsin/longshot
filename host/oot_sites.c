@@ -6,8 +6,8 @@
 #include <string.h>
 
 /* ---- build e0f3ccfa's addresses the callbacks read (docs/dev/reference/hooks.md: a callback naming an address belongs to that build) */
-#define OOT_TIME_SLOT (g_module_base + 0x80435000ULL + (int64_t)75927552 + 2192)   /* (the time object's pointer: 0x84c9e890) */
-#define OOT_CLOTH_CLOCK (g_module_base + 0x84d61fc8ULL)   /* (the cloth's clock word) */
+#define OOT_TIME_SLOT (0x80435000ULL + (int64_t)75927552 + 2192)   /* (the time object's pointer: 0x84c9e890) */
+#define OOT_CLOTH_CLOCK (0x84d61fc8ULL)   /* (the cloth's clock word) */
 #define OOT_SITES_BUILD "e0f3ccfaf50065ae4ea01eb5aeb13b1a45da3348"   /* (the build these values are of) */
 #define OOT_BUTTON_WAIT_SCREEN 0xe8   /* (a screen button wait node's ScreenName input: [[node + 0xe8] & ~3] its name) */
 /* ---- end of the build's addresses */

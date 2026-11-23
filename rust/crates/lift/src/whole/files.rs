@@ -23,7 +23,7 @@ pub fn config_h(o: &llvm::Options) -> String {
          #define A64_HOST_BASE {:#x}ULL   /* where guest address 0 is */\n\
          #define A64_DIRTY_PAGES {:#x}ULL   /* the page marks' table: a byte per 4 KB page */\n\
          #define A64_WRITE_TRACK 1   /* (stores mark their pages: always) */\n\
-         #define A64_MARK_BITMAP {}   /* only stores whose first byte is on a GPU page mark */\n\
+         #define A64_MARK_BITMAP {}   /* only stores whose first or last byte is on a GPU page mark */\n\
          #define A64_POLLING {}   /* back edges poll for an interrupt */\n\
          #endif\n",
         o.memory_base,

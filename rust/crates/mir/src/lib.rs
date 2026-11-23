@@ -12,7 +12,7 @@
 //!
 //! **Control.** A block ends in a [`Term`]: a jump or branch to a block of this function, a tail call of another
 //! function, a return, an indirect jump, a switch over a recovered jump table, or a trap. An [`Edge`] that goes back
-//! (to an address at or below the branch's) polls for an interrupt first, as the old lifter's back edges do.
+//! (to an address at or below the branch's) polls for an interrupt first, so that a loop never keeps its core.
 //!
 //! **Fast paths.** A computation that is cheap in the common case and long in the rare one (a float operation: the
 //! host's IEEE op, unless a NaN or a flushed subnormal is involved) is an [`Op::Checked`]: its fast value, computed
@@ -24,7 +24,6 @@ use std::fmt::{self, Display, Formatter};
 
 mod tables;
 mod verify;
-pub use tables::{aes_sbox, recip_estimate, recip_sqrt_estimate};
 pub use verify::VerifyError;
 
 /// A vector's element type.
@@ -255,6 +254,29 @@ impl Loc {
         }
     }
 
+    /// Its bit in a set of locations ([`Loc::all`]'s order: 72 bits of a `u128`).
+    pub fn bit(self) -> u128 {
+        let i = match self {
+            Loc::X(n) => u32::from(n),
+            Loc::Sp => 31,
+            Loc::Flag(f) => 32 + f as u32,
+            Loc::Tpidr => 36,
+            Loc::TpidrRo => 37,
+            Loc::Fpcr => 38,
+            Loc::Fpsr => 39,
+            Loc::V(n) => 40 + u32::from(n),
+        };
+        1 << i
+    }
+
+    /// Every location's bit.
+    pub const ALL_BITS: u128 = (1 << 72) - 1;
+
+    /// The locations of a set of bits, in [`Loc::all`]'s order.
+    pub fn from_bits(set: u128) -> Vec<Loc> {
+        Loc::all().filter(|l| set & l.bit() != 0).collect()
+    }
+
     /// Every location, in a fixed order (a writer's slots).
     pub fn all() -> impl Iterator<Item = Loc> {
         (0..31u8)
@@ -279,6 +301,22 @@ impl Display for Loc {
             Loc::V(n) => write!(f, "v{n}"),
         }
     }
+}
+
+/// What a lifted function does to the guest state, through every function it calls: the locations it may read
+/// before writing them, and those it may write ([`Loc::bit`] sets). A function that reaches the host, an SVC or an
+/// indirect call or jump reads and writes [`Loc::ALL_BITS`].
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Hash)]
+pub struct Summary {
+    /// May be read before it is written.
+    pub reads: u128,
+    /// May be written.
+    pub writes: u128,
+}
+
+impl Summary {
+    /// Everything read and written.
+    pub const ALL: Summary = Summary { reads: Loc::ALL_BITS, writes: Loc::ALL_BITS };
 }
 
 /// A two-operand integer operation, as LLVM defines it: a division by zero or a shift by the width or more is not
@@ -593,6 +631,11 @@ impl Display for Callee {
 }
 
 /// One argument of an [`Op::HostCall`].
+///
+/// The contract: a host call given [`HostArg::Ctx`] syncs the guest state (it goes to the context before the call and
+/// comes back after); one without it syncs nothing, the state staying in the lifted function's slots, so its callee
+/// must neither read nor write the guest's registers nor run guest code (host/game/game.c's game_call refuses a call
+/// with no context, and a callee that needs to call the game is declared with the context).
 #[derive(Clone, Debug, PartialEq, Eq, Hash)]
 pub enum HostArg {
     /// The guest context (`Ctx *`): the guest state goes to it before the call and comes back after.
@@ -1151,6 +1194,25 @@ impl Function {
         self.blocks.iter().enumerate().map(|(i, b)| (BlockId(i as u32), b))
     }
 
+    /// Each block's successors in the function, by index (its edges to its own blocks; a tail call, a piece's edge
+    /// or a trap goes out of it).
+    pub fn succs(&self) -> Vec<Vec<usize>> {
+        self.blocks()
+            .map(|(_, b)| {
+                b.term
+                    .as_ref()
+                    .expect("a finished function")
+                    .edges()
+                    .iter()
+                    .filter_map(|e| match e.to {
+                        Dest::Block(t) => Some(t.0 as usize),
+                        _ => None,
+                    })
+                    .collect()
+            })
+            .collect()
+    }
+
     /// How many blocks it has.
     pub fn block_count(&self) -> usize {
         self.blocks.len()
@@ -1308,6 +1370,12 @@ impl Function {
     pub fn verify(&self) -> Result<(), VerifyError> {
         verify::verify(self)
     }
+}
+
+/// Checks the pieces of one split function together (`pieces[i]` is piece `i`, each verified on its own): every edge
+/// from one to another names a piece there is and one of its entry blocks.
+pub fn verify_pieces(pieces: &[Function]) -> Result<(), VerifyError> {
+    verify::verify_pieces(pieces)
 }
 
 impl Op {

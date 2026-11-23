@@ -7,14 +7,12 @@
 # this only checks that it still builds; a tag whose commit CI released already (release.yml's `checked`) skips that
 # check, which ships nothing.
 # Every job runs on a Linux runner (label release): there is no Windows one (docs/dev/reference/ci.md). Everything is
-# cross-compiled with llvm-mingw's Linux build of tools.lock's release (scripts/longshot_build.py llvm-mingw, LINUX_LLVM_MINGW);
+# cross-compiled with llvm-mingw's Linux build of tools.lock's release (scripts/longshot_build.py llvm-mingw, pinned in scripts/windows/deps.sh);
 # a Linux longshot-build makes the third-party objects and the back end; the program is started under Wine.
 name: longshot-build (Windows)
 
 on:
-  # (no pull_request trigger for now: the Release workflow builds main's pushes and tags by calling this one; build a
-  # branch by hand with Run workflow)
-  workflow_dispatch:
+  # (called by the Release workflow only, with the version's name)
   workflow_call:
     inputs:
       tag:
@@ -35,15 +33,14 @@ permissions:
   contents: read
 
 env:
-  # (the version this run is for, from the Release workflow; empty on other runs)
+  # (the version this run is for, from the Release workflow)
   RELEASE_TAG: ${{ inputs.tag }}
   # (a published release of the same commit, when there is one: the Vulkan back end, checked in its run, is not built again)
   RELEASE_CHECKED: ${{ inputs.checked }}
 
 concurrency:
   # (a fixed name: when called, github.workflow is the caller's)
-  group: build-windows-${{ inputs.tag || github.ref }}
-  cancel-in-progress: ${{ github.event_name == 'pull_request' }}
+  group: build-windows-${{ inputs.tag }}
 
 defaults:
   run:
@@ -78,33 +75,17 @@ jobs:
       - name: llvm-mingw version
         id: llvm
         run: echo "name=$(python -I scripts/longshot_build.py llvm-mingw --name --host linux)" >> "$GITHUB_OUTPUT"
-      # (a release unpacks llvm-mingw from its checked download, not from an unpacked folder a cache holds: its archive is
-      # kept, and its size and SHA-256 checked before it is taken. Other runs keep the unpacked folder)
-      - if: env.RELEASE_TAG == ''
-        uses: https://github.com/actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
-        with:
-          path: ${{ runner.temp }}/llvm
-          key: ${{ steps.llvm.outputs.name }}
-      - if: env.RELEASE_TAG != ''
-        uses: https://github.com/actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+      # (only llvm-mingw's archive is kept, checked by its size and SHA-256 each time it is taken, and unpacked on every
+      # run: never an unpacked folder from a cache, which nothing checks again)
+      - uses: https://github.com/actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
         with:
           path: ${{ runner.temp }}/llvm/.cache
           key: ${{ steps.llvm.outputs.name }}-archive
       - name: llvm-mingw
         run: echo "LLVM_MINGW=$(python -I scripts/longshot_build.py llvm-mingw "$RUNNER_TEMP/llvm" --host linux)" >> "$GITHUB_ENV"
 
-      # (the version's name and its channel: a release's tag, or git describe --long's for another run, which is on no
-      # channel and makes no deltas)
       - name: Version
-        run: |
-          tag=${RELEASE_TAG:-$(git describe --tags --long --match 'v[0-9]*' 2>/dev/null || echo "v0.0.0-0-g$(git rev-parse --short HEAD)")}
-          channel=
-          if [[ -n $RELEASE_TAG ]]; then
-            case $tag in nightly-*) channel=nightly ;; v*) channel=stable ;; esac
-          fi
-          echo "TAG=$tag" >> "$GITHUB_ENV"
-          echo "CHANNEL=$channel" >> "$GITHUB_ENV"
-          echo "$tag ($channel)"
+        run: echo "TAG=$RELEASE_TAG" >> "$GITHUB_ENV"
 
       # (tools.lock's windows-x64 bundle, at tools/<name>/ of the bundle (scripts/tools.py install), each archive checked by
       # its size and SHA-256; the downloads kept for every run)
@@ -117,15 +98,15 @@ jobs:
           python -I scripts/tools.py install "$RUNNER_TEMP/bundle" --system windows-x64 --cache "$RUNNER_TEMP/tools-cache"
           echo "BUNDLE=$RUNNER_TEMP/bundle" >> "$GITHUB_ENV"
 
-      # (the pinned Rust (scripts/renhdrum.py's RUST: rustc, cargo and each target's standard library) and rust/Cargo.lock's
-      # crates, each checked by its SHA-256, kept between runs; the programs are built again on every run)
+      # (the pinned Rust's downloads (scripts/renhdrum.py's RUST: rustc, cargo and each target's standard library) and
+      # rust/Cargo.lock's crates, kept between runs and checked by their SHA-256 each time they are taken; never an unpacked
+      # Rust, which nothing checks again. The programs are built again on every run)
       - uses: https://github.com/actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
         with:
           path: |
-            ${{ runner.temp }}/longshot-build-rust
-            !${{ runner.temp }}/longshot-build-rust/target
-            !${{ runner.temp }}/longshot-build-rust/work
-          key: longshot-build-rust-${{ hashFiles('scripts/renhdrum.py') }}-${{ hashFiles('rust/Cargo.lock') }}
+            ${{ runner.temp }}/longshot-build-rust/*.tar.xz
+            ${{ runner.temp }}/longshot-build-rust/crates
+          key: longshot-build-rust-downloads-${{ hashFiles('scripts/renhdrum.py', 'rust/Cargo.lock') }}
       # (a Linux longshot-build that carries nothing, this runner's: the third-party objects below and the dry run)
       - name: longshot-build for this runner
         run: >-
@@ -144,8 +125,10 @@ jobs:
       # llvm-mingw above. --target windows: this runner is Linux)
       - uses: https://github.com/actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
         with:
-          path: ${{ runner.temp }}/renhdrum-rust
-          key: renhdrum-rust-${{ hashFiles('scripts/renhdrum.py') }}
+          path: |
+            ${{ runner.temp }}/renhdrum-rust/*.tar.xz
+            ${{ runner.temp }}/renhdrum-rust/crates
+          key: renhdrum-rust-downloads-${{ hashFiles('scripts/renhdrum.py', 'third_party/renhdrum/Cargo.lock') }}
       - name: renhdrum.dll
         run: >-
           python -I scripts/renhdrum.py build --target windows --llvm-mingw "$LLVM_MINGW" --cache "$RUNNER_TEMP/renhdrum-rust"
@@ -155,7 +138,7 @@ jobs:
       # the dist profile, with it inside; checked: x86-64, Windows' own DLLs only)
       - name: longshot-build-<version>-windows-x64.exe
         run: |
-          pip install --disable-pip-version-check -q zstandard==0.25.0
+          command -v zstd > /dev/null || { sudo apt-get update && sudo apt-get install -y --no-install-recommends zstd; }
           python -I scripts/longshot_build.py sources --out "$RUNNER_TEMP/sources.pack" --version "$TAG" \
             --third-party-objects "$RUNNER_TEMP/third_party_objects" \
             --add "third_party/renhdrum/renhdrum.dll=$RUNNER_TEMP/renhdrum/renhdrum.dll" --tools "$BUNDLE/tools"
@@ -171,15 +154,9 @@ jobs:
       - name: A player's Windows build from what it carries
         run: |
           python -I scripts/longshot_build.py unpack "$RUNNER_TEMP/sources.pack" "$RUNNER_TEMP/carried"
-          for up in none fsr4; do
-            RX_TARGET=windows LONGSHOT_MINGW="$RUNNER_TEMP/carried/tools/llvm-mingw" RX_CPM="$RUNNER_TEMP/carried/tools/cpm" \
-              "$RUNNER_TEMP/host/longshot-build" compile --work "$RUNNER_TEMP/dry-$up" --root "$RUNNER_TEMP/carried" \
-              --dry-run --upscaler "$up" | tee "$RUNNER_TEMP/dry-$up.log"
-            test "${PIPESTATUS[0]}" -eq 0
-            grep -qE "dry run: [1-9][0-9]* files to compile besides the lift's, 0 missing" "$RUNNER_TEMP/dry-$up.log"
-            grep -qE "dry run: the third-party objects: ([1-9][0-9]*) of \1 in the tools' set" "$RUNNER_TEMP/dry-$up.log"
-          done
-          grep -q "with AMD FSR 4" "$RUNNER_TEMP/dry-fsr4.log"
+          RX_TARGET=windows LONGSHOT_MINGW="$RUNNER_TEMP/carried/tools/llvm-mingw" RX_CPM="$RUNNER_TEMP/carried/tools/cpm" \
+            python -I scripts/longshot_build.py dry-run "$RUNNER_TEMP/host/longshot-build" --root "$RUNNER_TEMP/carried" \
+            --work "$RUNNER_TEMP/dry"
 
       # (the background install the Wine step started: its log, then its status; one that never ends stops here in 10 minutes)
       - name: Wine, installed
@@ -209,20 +186,14 @@ jobs:
           python -I -B tests/test_dav1d_av1.py --cross "$LLVM_MINGW/bin/x86_64-w64-mingw32-clang" \
             --run "$(command -v wine || command -v wine64 || echo /usr/lib/wine/wine64)" --dav1d "${dav1d[0]}"
 
-      # (the deltas from the channel's last releases to this one, and the release's manifest for windows-x64)
+      # (the release's stamps (the program run under Wine), the deltas from its channel's last releases and its manifest
+      # for windows-x64)
       - name: The deltas and the manifest
-        if: env.CHANNEL != ''
         run: |
-          python -I scripts/longshot_build.py fetch-bases --platform windows-x64 --channel "$CHANNEL" --not "$TAG" \
-            --out "$RUNNER_TEMP/bases"
-          # (the stamps a launcher keys its shader caches by, without running the program: `longshot-build stamps`)
           export WINEPREFIX="$RUNNER_TEMP/wine" WINEDEBUG=-all
-          wine="$(command -v wine || command -v wine64 || echo /usr/lib/wine/wine64)"
-          LONGSHOT_CACHE="$RUNNER_TEMP/stamps-cache" "$wine" "dist/longshot-build-$TAG-windows-x64.exe" stamps --json > "$RUNNER_TEMP/stamps.json"
-          python -I scripts/longshot_build.py deltas "dist/longshot-build-$TAG-windows-x64.exe" --version "$TAG" \
-            --channel "$CHANNEL" --platform windows-x64 --bases "$RUNNER_TEMP/bases" --out dist \
-            --stamps "$RUNNER_TEMP/stamps.json"
-          ls -l dist
+          python -I scripts/longshot_build.py release "dist/longshot-build-$TAG-windows-x64.exe" --version "$TAG" \
+            --platform windows-x64 --work "$RUNNER_TEMP/release" \
+            --runner "$(command -v wine || command -v wine64 || echo /usr/lib/wine/wine64)"
 
       # (an artifact goes to Forgejo by its public address, ROOT_URL, behind Cloudflare: a request there can fail once, and
       # the action does not send a block again. Sent once more when it failed: Forgejo takes the same name again)
@@ -275,8 +246,8 @@ jobs:
       - if: env.RELEASE_CHECKED == ''
         uses: https://github.com/actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
         with:
-          path: ${{ runner.temp }}/llvm
-          key: ${{ steps.llvm.outputs.name }}
+          path: ${{ runner.temp }}/llvm/.cache
+          key: ${{ steps.llvm.outputs.name }}-archive
       # (RX_TARGET=windows: longshot-build builds the Windows back end on Linux, README.md "The Windows game, built on Linux")
       - name: llvm-mingw
         if: env.RELEASE_CHECKED == ''
@@ -288,10 +259,9 @@ jobs:
         uses: https://github.com/actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
         with:
           path: |
-            ${{ runner.temp }}/longshot-build-rust
-            !${{ runner.temp }}/longshot-build-rust/target
-            !${{ runner.temp }}/longshot-build-rust/work
-          key: longshot-build-rust-${{ hashFiles('scripts/renhdrum.py') }}-${{ hashFiles('rust/Cargo.lock') }}
+            ${{ runner.temp }}/longshot-build-rust/*.tar.xz
+            ${{ runner.temp }}/longshot-build-rust/crates
+          key: longshot-build-rust-downloads-${{ hashFiles('scripts/renhdrum.py', 'rust/Cargo.lock') }}
       - name: longshot-build for this runner
         if: env.RELEASE_CHECKED == ''
         run: >-

@@ -1,4 +1,4 @@
-//! What each module says of itself, read from the image (a64-kit's tools/nso.py and nx2/nso2.py): its MOD0 header, its
+//! What each module says of itself, read from the image: its MOD0 header, its
 //! ELF dynamic section, and through them its symbols, relocations, init array and `.eh_frame_hdr` table.
 //!
 //! The image holds every module as loaded and relocated. None of what is read here is relocated (the dynamic section,
@@ -89,7 +89,7 @@ pub struct ModuleInfo {
     pub init_fini: Vec<u64>,
     /// Its dynamic symbols, in table order.
     pub symbols: Vec<Symbol>,
-    /// Its relocations: RELA, then JMPREL, then RELR (as nso.py and nso2.py list them).
+    /// Its relocations: RELA, then JMPREL, then RELR.
     pub relocs: Vec<Reloc>,
     /// DT_INIT_ARRAY's slots, as module offsets.
     pub init_array: Vec<u64>,
@@ -168,7 +168,7 @@ pub fn read(image: &Image, module: &Module) -> Result<ModuleInfo, Error> {
     let rel = |k: u64| -> Result<u64, Error> { Ok(mod0.wrapping_add(v.i32(mod0 + 4 + 4 * k, "MOD0")? as i64 as u64)) };
     let (dynamic, eh_start, eh_end) = (rel(0)?, rel(3)?, rel(4)?);
 
-    // The dynamic section: the first value of each tag counts (nso.py's d()).
+    // The dynamic section: the first value of each tag counts.
     let mut dt: Vec<(i64, u64)> = Vec::new();
     let mut off = dynamic;
     loop {
@@ -214,7 +214,7 @@ pub fn read(image: &Image, module: &Module) -> Result<ModuleInfo, Error> {
     }
     let (relr, relr_size) = (d(DT_RELR), d(DT_RELRSZ));
     if relr != 0 && relr_size != 0 {
-        // (nso2.py) an even entry is an address; an odd one a bitmap of the 63 words from the cursor
+        // (RELR) an even entry is an address; an odd one a bitmap of the 63 words from the cursor
         let mut cursor = 0u64;
         for at in (relr..relr + relr_size).step_by(8) {
             let e = v.u64(at, "the RELR table")?;
@@ -254,7 +254,7 @@ pub fn read(image: &Image, module: &Module) -> Result<ModuleInfo, Error> {
     })
 }
 
-/// The function starts of `.eh_frame_hdr`'s binary-search table (datarel sdata4 entries), as nso.py reads them: none
+/// The function starts of `.eh_frame_hdr`'s binary-search table (datarel sdata4 entries), none
 /// unless the header is version 1 with those encodings.
 fn eh_frame_hdr_table(v: &View<'_>, s: u64, e: u64) -> Result<Vec<u64>, Error> {
     if e <= s {
@@ -269,9 +269,9 @@ fn eh_frame_hdr_table(v: &View<'_>, s: u64, e: u64) -> Result<Vec<u64>, Error> {
     (0..count).map(|i| Ok(s.wrapping_add(v.i32(s + 12 + 8 * i, ".eh_frame_hdr")? as i64 as u64))).collect()
 }
 
-/// The (start, end) of every function `.eh_frame_hdr` has an FDE for, absolute, sorted (nx2/adr_entries.py's
-/// fde_spans): the FDE's pc_begin must agree with the table, or it is skipped. Its header checks are only the table's
-/// (version 1, the table and count encodings), as fde_spans makes them.
+/// The (start, end) of every function `.eh_frame_hdr` has an FDE for, absolute, sorted: the FDE's pc_begin must agree
+/// with the table, or it is skipped. Its header checks are only the table's (version 1, the table and count
+/// encodings).
 pub fn fde_spans(image: &Image, info: &ModuleInfo) -> Vec<Range<u64>> {
     let v = View { image, base: info.base, name: &info.name };
     let (s, e) = (info.eh_frame_hdr.start, info.eh_frame_hdr.end);

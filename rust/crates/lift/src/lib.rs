@@ -1,19 +1,18 @@
 //! The function builder: one function of a [`plan::Plan`] (the discovery's) and its instructions from the
 //! [`image::Image`], as a [`mir::Function`].
 //!
-//! It decides what the old lifter's emit_function decided (third_party/a64-kit/lift/a64_lift.py), as control flow
-//! instead of C text:
+//! What it decides:
 //! - a block starts at the entry, at every branch target inside the function, after every conditional branch, and
 //!   where code resumes after an instruction that does not fall through;
 //! - control reaching an address of the function that is no other function's entry (or is its own) goes to that
-//!   block, polling first when it goes back (to an address at or below the branch's: nx2/poll.py's back edges);
+//!   block, polling first when it goes back (to an address at or below the branch's: a back edge);
 //!   reaching another entry is a tail call of it (through any PLT stubs: the function they jump to); reaching
 //!   anything else stops the guest there;
 //! - BL and BLR write X30 first (BLR reads its target before), and call; RET returns; a BR with a recovered table is a
 //!   switch over it, any other BR an indirect jump; SVC calls the host and goes on;
-//! - an instruction that does not decode, or that the semantics call undefined, stops the guest, as the old lifter's
-//!   untranslated words do.
-//!
+//! - an instruction that does not decode, that the semantics call undefined, or that they do not cover yet (the
+//!   few FP16 forms left: [`sem::Fault::Unsupported`]), stops the guest there: a trap at its address, so a word
+//!   discovery reaches by mistake never fails the build.
 //!
 //! **Edits** ([`edits::FunctionEdits`]: the hook sites, the game's patches, the entry hooks) are written in as the
 //! function is built, where the builder knows each guest instruction's place: code before an instruction goes at the
@@ -22,8 +21,6 @@
 //! branch's own test and an allow site's after it, the entry's code in a block of its own that only the call enters. A
 //! function with a wrapper ([`edits::Wrap`]) is lifted as its body, under the wrapper's symbol's body name, and the
 //! wrapper with it.
-//!
-//! A function with an instruction the semantics do not cover yet is [`Skip`]ped.
 
 use a64::{Flow, Insn};
 use edits::{Edits, FunctionEdits, Target};
@@ -34,15 +31,15 @@ use std::collections::{BTreeMap, BTreeSet};
 /// Why a function is not lifted.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum Skip {
-    /// An instruction of it has no semantics here yet.
-    Unsupported {
-        /// The instruction's address.
-        pc: u64,
-        /// Which form.
-        what: &'static str,
-    },
     /// The plan has no function at this entry.
     NoFunction,
+    /// An edit that cannot go where it is (code after an instruction that ends its block).
+    Edit {
+        /// The instruction's address.
+        pc: u64,
+        /// What is wrong.
+        what: &'static str,
+    },
 }
 
 /// A lifted function: its body, and the wrapper of its name when it has one (the body is then named for the wrapper
@@ -80,15 +77,9 @@ impl<'a> Program<'a> {
         Program { image, plan, edits }
     }
 
-    /// The function PLT stubs lead to from `t` (a64_lift's callee: at most four stubs deep).
-    pub fn callee(&self, mut t: u64) -> u64 {
-        for _ in 0..4 {
-            match self.plan.plt.get(&t) {
-                Some(stub) => t = stub.target,
-                None => break,
-            }
-        }
-        t
+    /// The function PLT stubs lead to from `t` ([`plan::Plan::callee`]).
+    pub fn callee(&self, t: u64) -> u64 {
+        self.plan.callee(t)
     }
 
     /// The function at `entry` as mid IR, with its edits, or why it is not lifted.
@@ -107,8 +98,9 @@ impl<'a> Program<'a> {
     }
 
     /// Everything [`Program::lift`] reads to build the function at `entry`, written out: its instructions' addresses
-    /// and words, its labels, its jump tables and devirtualised calls, and of each address its code may go to (a
-    /// branch's, a call's, a table's target, the next instruction) whether that is an entry, the function a call there
+    /// and words, its labels, its jump tables and devirtualised calls, and of each address its code or its edits' code
+    /// may go to (a branch's, a call's, a table's target, the next instruction, an edit's goto or label) whether that
+    /// is an entry, the function a call there
     /// reaches through the PLT, and that function's setjmp return addresses; a PLT stub's record. Two functions with
     /// the same text lift to the same IR, so a function's key is this text's hash, and a change elsewhere in the
     /// program (another function's code, an entry far away) leaves it as it was.
@@ -142,6 +134,10 @@ impl<'a> Program<'a> {
                 }
                 _ => {}
             }
+        }
+        // (and where its edits' code goes, and its labels: an entry there is a tail call)
+        if let Some(e) = self.edits.get(&entry) {
+            targets.extend(e.targets());
         }
         for t in targets {
             let entry = self.plan.entries.contains(&t);
@@ -344,9 +340,12 @@ impl<'p, 'a> Builder<'p, 'a> {
         } else {
             self.instruction(b, pc)?;
         }
-        if let Some(code) = ed.after.get(&pc)
-            && !self.f.is_terminated(b)
-        {
+        if let Some(code) = ed.after.get(&pc) {
+            // (code after an instruction that ends its block (a branch, a return, a trap) would never run: the
+            // placement refuses such sites, and an edit that has one anyway stops the lift)
+            if self.f.is_terminated(b) {
+                return Err(Skip::Edit { pc, what: "code after an instruction that ends its block" });
+            }
             match edits::emit(self, b, code)? {
                 Some(next) => b = next,
                 None => return Ok(b),
@@ -365,8 +364,7 @@ impl<'p, 'a> Builder<'p, 'a> {
         match insn.flow() {
             Flow::Next => match sem::lower(&mut self.f, b, pc, &insn) {
                 Ok(()) => {}
-                Err(sem::Fault::Undefined) => self.f.terminate(b, Term::Trap { pc, word }),
-                Err(sem::Fault::Unsupported(what)) => return Err(Skip::Unsupported { pc, what }),
+                Err(sem::Fault::Undefined | sem::Fault::Unsupported(_)) => self.f.terminate(b, Term::Trap { pc, word }),
             },
             Flow::Jump { offset } => {
                 let e = self.transfer(pc, pc.wrapping_add(offset as u64));

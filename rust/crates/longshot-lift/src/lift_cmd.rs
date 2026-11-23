@@ -12,9 +12,7 @@
 //!   (about how many a piece holds);
 //! - `--unit-cost N` (a unit's budget, `--hot-unit-cost N` a hot one's, `--cold-unit-cost N` a cold one's, 0: no cold
 //!   units), `--jobs N`, `--store <dir>`, `--force`;
-//! - `--json`: the events as JSON Lines;
-//! - `--check-plan <lift_plan.txt>`: compare the discovery with an old checkout's plan, and
-//!   stop (a parity check: nothing is written).
+//! - `--json`: the events as JSON Lines.
 //!
 //! gen/edits.txt lists each function the edits change, its edits' key and what changes it.
 
@@ -26,14 +24,13 @@ use std::process::ExitCode;
 struct Args {
     o: LiftOptions,
     json: bool,
-    check_plan: Option<PathBuf>,
 }
 
 fn parse(args: &[String]) -> Result<Args, String> {
     let mut o = LiftOptions::new(PathBuf::new(), PathBuf::new());
     let (mut work, mut repo, mut exefs) = (None::<PathBuf>, None::<PathBuf>, None::<PathBuf>);
     let (mut share, mut max, mut profile, mut generate) = (0.95, 4000, None::<PathBuf>, false);
-    let (mut json, mut check_plan) = (false, None);
+    let mut json = false;
     let mut it = args.iter();
     while let Some(arg) = it.next() {
         let mut value = |what: &str| it.next().cloned().ok_or(format!("{arg} needs {what}"));
@@ -74,7 +71,6 @@ fn parse(args: &[String]) -> Result<Args, String> {
             "--store" => o.store = Some(value("a folder")?.into()),
             "--force" => o.force = true,
             "--json" => json = true,
-            "--check-plan" => check_plan = Some(value("a file")?.into()),
             other => return Err(format!("unknown argument {other:?}")),
         }
     }
@@ -93,7 +89,7 @@ fn parse(args: &[String]) -> Result<Args, String> {
     if let Some(e) = exefs {
         o.npdm.get_or_insert_with(|| e.join("main.npdm"));
     }
-    if o.image.as_os_str().is_empty() || (o.gen_dir.as_os_str().is_empty() && check_plan.is_none()) {
+    if o.image.as_os_str().is_empty() || o.gen_dir.as_os_str().is_empty() {
         return Err("--work, or --image and --gen, are needed".into());
     }
     o.profiling = match (generate, profile) {
@@ -102,22 +98,7 @@ fn parse(args: &[String]) -> Result<Args, String> {
         (false, Some(path)) => Profiling::Use { path, share, max },
         (false, None) => Profiling::Off,
     };
-    Ok(Args { o, json, check_plan })
-}
-
-/// The parity check: this checkout's discovery against an older checkout's lift plan.
-fn check_plan(o: &LiftOptions, path: &std::path::Path) -> Result<bool, String> {
-    let image = image::Image::load(&o.image).map_err(|e| e.to_string())?;
-    let old = plan::Plan::load(path).map_err(|e| e.to_string())?;
-    let new = whole::discover(o, &image).map_err(|e| e.to_string())?;
-    let diff = plan::compare(&old, &new);
-    let same = diff.is_empty() && old.hooks == new.hooks;
-    if same {
-        println!("check: the discovery is the plan's ({} functions)", new.functions.len());
-    } else {
-        print!("check: the discovery differs from the plan (first: the plan's; second: this one's):\n{diff}");
-    }
-    Ok(same)
+    Ok(Args { o, json })
 }
 
 /// The command; `args` are those after `lift`.
@@ -129,16 +110,6 @@ pub fn run(args: &[String]) -> ExitCode {
             return ExitCode::from(2);
         }
     };
-    if let Some(p) = &a.check_plan {
-        return match check_plan(&a.o, p) {
-            Ok(true) => ExitCode::SUCCESS,
-            Ok(false) => ExitCode::FAILURE,
-            Err(e) => {
-                eprintln!("longshot-lift lift: {e}");
-                ExitCode::from(2)
-            }
-        };
-    }
     let r = Reporter::stdout(if a.json { Format::Json } else { Format::Text });
     match whole::run(&a.o, &r) {
         Ok(_) => ExitCode::SUCCESS,

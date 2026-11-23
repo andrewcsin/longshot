@@ -103,7 +103,7 @@ commands:
           command: |
             set -euo pipefail
             python3 -m pip install --disable-pip-version-check --break-system-packages --no-deps \
-              zstandard==0.25.0 pillow==13.0.0 numpy==2.5.4 lz4==4.4.5 unicorn==2.1.4
+              zstandard==0.25.0 pillow==13.0.0 numpy==2.5.4 unicorn==2.1.4
       - run:
           name: Pinned glslang 16.6.0 (x86_64 release tarball)
           command: |
@@ -165,24 +165,31 @@ commands:
         type: boolean
         default: true
     steps:
+      # (only the archive is kept (~/llvm/.cache), checked by its size and SHA-256 each time it is taken, and unpacked on
+      # every run: never an unpacked folder, which nothing checks again)
+      - run:
+          name: llvm-mingw's name
+          command: python3 -I scripts/longshot_build.py llvm-mingw --name --host linux | tee /tmp/llvm-mingw-name
+      - when:
+          condition: << parameters.cache >>
+          steps:
+            - restore_cache:
+                keys:
+                  - v2-llvm-mingw-archive-{{ checksum "/tmp/llvm-mingw-name" }}
       - run:
           name: llvm-mingw (tools.lock, linux host)
           command: |
             set -euo pipefail
             echo "export LLVM_MINGW=\"$(python3 -I scripts/longshot_build.py llvm-mingw "$HOME/llvm" --host linux)\"" >> "$BASH_ENV"
             echo 'export PATH="$LLVM_MINGW/bin:$PATH"' >> "$BASH_ENV"
-            python3 -I scripts/longshot_build.py llvm-mingw --name --host linux | tee /tmp/llvm-mingw-name
       - when:
           condition: << parameters.cache >>
           steps:
-            - restore_cache:
-                keys:
-                  - v1-llvm-mingw-{{ checksum "/tmp/llvm-mingw-name" }}
             - mb/save-cache-main:
                 fork-pr: << pipeline.parameters.fork_pr >>
                 git-branch: << pipeline.git.branch >>
-                key: v1-llvm-mingw-{{ checksum "/tmp/llvm-mingw-name" }}
-                paths: ~/llvm
+                key: v2-llvm-mingw-archive-{{ checksum "/tmp/llvm-mingw-name" }}
+                paths: ~/llvm/.cache
   longshot-build:
     # (rust/'s longshot-build with scripts/renhdrum.py's pinned Rust and rust/Cargo.lock's crates, each checked by its
     # SHA-256, as build-linux.yml and build-windows.yml build it; the downloads cached, never the build)
@@ -230,18 +237,10 @@ commands:
     parameters:
       components: {type: string, default: ""}
     steps:
+      # (mise.toml's pinned Rust, through a checksum-pinned rustup: scripts/ci_rust.sh, as Forgejo's ci.yml)
       - run:
-          name: Rust 1.99.1 (rustup)
-          command: |
-            set -euo pipefail
-            command -v rustup > /dev/null || {
-              curl -fsSL --proto '=https' https://sh.rustup.rs | sh -s -- -y --profile minimal --default-toolchain none
-              echo 'export PATH="$HOME/.cargo/bin:$PATH"' >> "$BASH_ENV"
-              export PATH="$HOME/.cargo/bin:$PATH"
-            }
-            comps="<< parameters.components >>"
-            rustup toolchain install 1.99.1 --profile minimal ${comps:+--component "$comps"}
-            rustup default 1.99.1
+          name: Rust (mise.toml's)
+          command: scripts/ci_rust.sh "<< parameters.components >>"
   fetch-release-history:
     steps:
       - run:
@@ -627,17 +626,13 @@ jobs:
           name: Version (build-linux.yml)
           command: |
             set -euo pipefail
-            # (a release's tag, from release.env, or git describe --long's for another run, which is on no channel)
+            # (a release's tag, from release.env, or git describe --long's for another run, which is on no channel:
+            # scripts/longshot_build.py release makes no deltas for it)
             release_tag=""
             if [ "<< parameters.release >>" = true ]; then release_tag=$(. ./release.env && echo "${TAG:-}"); fi
             tag=${release_tag:-$(git describe --tags --long --match 'v[0-9]*' 2>/dev/null || echo "v0.0.0-0-g$(git rev-parse --short HEAD)")}
-            case $tag in nightly-*) channel=nightly ;; v*.*.*-*-g*) channel= ;; v*) channel=stable ;; *) channel= ;; esac
-            [ -n "$release_tag" ] || channel=
-            {
-              echo "export TAG=$tag"
-              echo "export CHANNEL=$channel"
-            } >> "$BASH_ENV"
-            echo "$tag ($channel)"
+            echo "export TAG=$tag" >> "$BASH_ENV"
+            echo "$tag"
       # (tools.lock's linux-x64 bundle, at tools/<name>/ of the bundle (scripts/tools.py install); the downloads kept for
       # every run, a release's too: tools.py checks a kept archive's size and SHA-256 each time it takes one)
       - restore_cache:
@@ -668,20 +663,25 @@ jobs:
             /tmp/host/longshot-build compile --work /tmp/third-party-work --root "$PWD"
             --store /tmp/third-party-work/store --jobs "$(nproc)" --third-party-objects /tmp/third_party_objects
       # (renhdrum.so from third_party/renhdrum with scripts/renhdrum.py's pinned Rust, linked here against glibc 2.35)
+      # (only the downloads are kept, each checked by its SHA-256 when taken: never an unpacked Rust, which nothing
+      # checks again)
       - restore_cache:
           keys:
-            - v1-renhdrum-rust-linux-{{ checksum "scripts/renhdrum.py" }}
+            - v2-renhdrum-rust-linux-{{ checksum "scripts/renhdrum.py" }}-{{ checksum "third_party/renhdrum/Cargo.lock" }}
       - run:
           name: renhdrum.so
           no_output_timeout: 20m
-          command: >-
-            python3 -I scripts/renhdrum.py build --target linux --linker gcc --cache "$HOME/renhdrum-rust"
-            --out /tmp/renhdrum/renhdrum.so
+          command: |
+            mkdir -p "$HOME/renhdrum-rust"
+            [ -d "$HOME/renhdrum-rust-cache" ] && cp -an "$HOME/renhdrum-rust-cache/." "$HOME/renhdrum-rust/"
+            python3 -I scripts/renhdrum.py build --target linux --linker gcc --cache "$HOME/renhdrum-rust" --out /tmp/renhdrum/renhdrum.so
+            mkdir -p "$HOME/renhdrum-rust-cache"
+            cp -al "$HOME"/renhdrum-rust/*.tar.xz "$HOME/renhdrum-rust/crates" "$HOME/renhdrum-rust-cache/" 2>/dev/null || true
       - mb/save-cache-main:
           fork-pr: << pipeline.parameters.fork_pr >>
           git-branch: << pipeline.git.branch >>
-          key: v1-renhdrum-rust-linux-{{ checksum "scripts/renhdrum.py" }}
-          paths: ~/renhdrum-rust
+          key: v2-renhdrum-rust-linux-{{ checksum "scripts/renhdrum.py" }}-{{ checksum "third_party/renhdrum/Cargo.lock" }}
+          paths: ~/renhdrum-rust-cache
       # (what the program carries, each part a zstd member of its own (scripts/longshot_build.py sources); then the
       # program, static, the dist profile, with it inside)
       - run:
@@ -703,39 +703,20 @@ jobs:
       - run:
           name: A player's build from the program
           no_output_timeout: 20m
-          command: |
-            set -euo pipefail
-            ls -l dist
-            bin="$PWD/dist/longshot-build-$TAG-linux-x64"
-            export LONGSHOT_CACHE=/tmp/player-cache
-            start=$(date +%s%N)
-            env -i PATH=/usr/bin:/bin HOME=/tmp LONGSHOT_CACHE="$LONGSHOT_CACHE" "$bin" sources
-            echo "first start: $(( ($(date +%s%N) - start) / 1000000 )) ms to unpack"
-            for up in none fsr4; do
-              env -i PATH=/usr/bin:/bin HOME=/tmp LONGSHOT_CACHE="$LONGSHOT_CACHE" \
-                "$bin" compile --work "/tmp/dry-$up" --dry-run --upscaler "$up" | tee "/tmp/dry-$up.log"
-              grep -qE "dry run: [1-9][0-9]* files to compile besides the lift's, 0 missing" "/tmp/dry-$up.log"
-              grep -qE "dry run: the third-party objects: ([1-9][0-9]*) of \1 in the tools' set" "/tmp/dry-$up.log"
-            done
-            grep -q "with AMD FSR 4" /tmp/dry-fsr4.log
-            ! grep -q "with AMD FSR 4" /tmp/dry-none.log
+          command: >-
+            python3 -I scripts/longshot_build.py dry-run "dist/longshot-build-$TAG-linux-x64" --clean
+            --cache /tmp/player-cache --work /tmp/dry
       - when:
           condition: << parameters.release >>
           steps:
             # (the deltas from the channel's last releases to this one, and the release's manifest for linux-x64)
+            # (the release's stamps, the deltas from its channel's last releases and its manifest for linux-x64)
             - run:
                 name: The deltas and the manifest
                 no_output_timeout: 30m
-                command: |
-                  set -euo pipefail
-                  if [ -z "${CHANNEL:-}" ]; then echo "on no channel: no deltas"; exit 0; fi
-                  python3 -I scripts/longshot_build.py fetch-bases --platform linux-x64 --channel "$CHANNEL" --not "$TAG" \
-                    --out /tmp/bases
-                  # (the stamps a launcher keys its shader caches by, without running the program: `longshot-build stamps`)
-                  LONGSHOT_CACHE=/tmp/stamps-cache "dist/longshot-build-$TAG-linux-x64" stamps --json > /tmp/stamps.json
-                  python3 -I scripts/longshot_build.py deltas "dist/longshot-build-$TAG-linux-x64" --version "$TAG" \
-                    --channel "$CHANNEL" --platform linux-x64 --bases /tmp/bases --out dist --stamps /tmp/stamps.json
-                  ls -l dist
+                command: >-
+                  python3 -I scripts/longshot_build.py release "dist/longshot-build-$TAG-linux-x64" --version "$TAG"
+                  --platform linux-x64 --work /tmp/release
             - persist_to_workspace:
                 root: .
                 paths:
@@ -804,16 +785,12 @@ jobs:
                 command: |
                   . release.env
                   if [ -z "${TAG:-}" ]; then circleci-agent step halt; fi
-      # (a venv first on PATH: zstandard for scripts/longshot_build.py sources, which python3 -I still sees there)
       - run:
-          name: Python 3.12 and zstandard (build-windows.yml)
+          name: Python 3 and zstd (build-windows.yml)
           command: |
             set -euo pipefail
             sudo apt-get update -qq
-            sudo apt-get install -y --no-install-recommends python3 python3-venv ca-certificates curl
-            python3 -m venv "$HOME/venv"
-            "$HOME/venv/bin/python" -m pip install --disable-pip-version-check -q zstandard==0.25.0
-            echo 'export PATH="$HOME/venv/bin:$PATH"' >> "$BASH_ENV"
+            sudo apt-get install -y --no-install-recommends python3 ca-certificates curl zstd
       # (Wine starts the program and the dav1d test)
       - run:
           name: Wine
@@ -833,19 +810,13 @@ jobs:
           name: Version (build-windows.yml)
           command: |
             set -euo pipefail
-            # (a release's tag, from release.env, or git describe --long's for another run, which is on no channel)
+            # (a release's tag, from release.env, or git describe --long's for another run, which is on no channel:
+            # scripts/longshot_build.py release makes no deltas for it)
             release_tag=""
             if [ "<< parameters.release >>" = true ]; then release_tag=$(. ./release.env && echo "${TAG:-}"); fi
             tag=${release_tag:-$(git describe --tags --long --match 'v[0-9]*' 2>/dev/null || echo "v0.0.0-0-g$(git rev-parse --short HEAD)")}
-            channel=
-            if [ -n "$release_tag" ]; then
-              case $tag in nightly-*) channel=nightly ;; v*) channel=stable ;; esac
-            fi
-            {
-              echo "export TAG=$tag"
-              echo "export CHANNEL=$channel"
-            } >> "$BASH_ENV"
-            echo "$tag ($channel)"
+            echo "export TAG=$tag" >> "$BASH_ENV"
+            echo "$tag"
       # (tools.lock's windows-x64 bundle, at tools/<name>/ of the bundle (scripts/tools.py install), each archive checked
       # by its size and SHA-256; the downloads kept for every run)
       - restore_cache:
@@ -881,20 +852,25 @@ jobs:
               --third-party-objects /tmp/third_party_objects
       # (renhdrum.dll, the DualSense haptics' back end, from third_party/renhdrum with the pinned Rust and the llvm-mingw
       # above. --target windows: this machine is Linux)
+      # (only the downloads are kept, each checked by its SHA-256 when taken: never an unpacked Rust, which nothing
+      # checks again)
       - restore_cache:
           keys:
-            - v1-renhdrum-rust-windows-{{ checksum "scripts/renhdrum.py" }}
+            - v2-renhdrum-rust-windows-{{ checksum "scripts/renhdrum.py" }}-{{ checksum "third_party/renhdrum/Cargo.lock" }}
       - run:
           name: renhdrum.dll
           no_output_timeout: 20m
-          command: >-
-            python3 -I scripts/renhdrum.py build --target windows --llvm-mingw "$LLVM_MINGW" --cache "$HOME/renhdrum-rust"
-            --out /tmp/renhdrum/renhdrum.dll
+          command: |
+            mkdir -p "$HOME/renhdrum-rust"
+            [ -d "$HOME/renhdrum-rust-cache" ] && cp -an "$HOME/renhdrum-rust-cache/." "$HOME/renhdrum-rust/"
+            python3 -I scripts/renhdrum.py build --target windows --llvm-mingw "$LLVM_MINGW" --cache "$HOME/renhdrum-rust" --out /tmp/renhdrum/renhdrum.dll
+            mkdir -p "$HOME/renhdrum-rust-cache"
+            cp -al "$HOME"/renhdrum-rust/*.tar.xz "$HOME/renhdrum-rust/crates" "$HOME/renhdrum-rust-cache/" 2>/dev/null || true
       - mb/save-cache-main:
           fork-pr: << pipeline.parameters.fork_pr >>
           git-branch: << pipeline.git.branch >>
-          key: v1-renhdrum-rust-windows-{{ checksum "scripts/renhdrum.py" }}
-          paths: ~/renhdrum-rust
+          key: v2-renhdrum-rust-windows-{{ checksum "scripts/renhdrum.py" }}-{{ checksum "third_party/renhdrum/Cargo.lock" }}
+          paths: ~/renhdrum-rust-cache
       # (what the program carries, each part a zstd member of its own (scripts/longshot_build.py sources), then the
       # program, the dist profile, with it inside; checked: x86-64, Windows' own DLLs only)
       - run:
@@ -925,15 +901,8 @@ jobs:
           command: |
             set -euo pipefail
             python3 -I scripts/longshot_build.py unpack /tmp/sources.pack /tmp/carried
-            for up in none fsr4; do
-              RX_TARGET=windows LONGSHOT_MINGW=/tmp/carried/tools/llvm-mingw RX_CPM=/tmp/carried/tools/cpm \
-                /tmp/host/longshot-build compile --work "/tmp/dry-$up" --root /tmp/carried \
-                --dry-run --upscaler "$up" | tee "/tmp/dry-$up.log"
-              test "${PIPESTATUS[0]}" -eq 0
-              grep -qE "dry run: [1-9][0-9]* files to compile besides the lift's, 0 missing" "/tmp/dry-$up.log"
-              grep -qE "dry run: the third-party objects: ([1-9][0-9]*) of \1 in the tools' set" "/tmp/dry-$up.log"
-            done
-            grep -q "with AMD FSR 4" /tmp/dry-fsr4.log
+            RX_TARGET=windows LONGSHOT_MINGW=/tmp/carried/tools/llvm-mingw RX_CPM=/tmp/carried/tools/cpm \
+              python3 -I scripts/longshot_build.py dry-run /tmp/host/longshot-build --root /tmp/carried --work /tmp/dry
       # (the program starts on Windows and unpacks what it carries into an empty cache: under Wine, its first start timed)
       - run:
           name: Its first start, under Wine
@@ -960,22 +929,17 @@ jobs:
       - when:
           condition: << parameters.release >>
           steps:
-            # (the deltas from the channel's last releases to this one, and the release's manifest for windows-x64)
+            # (the release's stamps (the program run under Wine), the deltas from its channel's last releases and its
+            # manifest for windows-x64)
             - run:
                 name: The deltas and the manifest
                 no_output_timeout: 30m
                 command: |
                   set -euo pipefail
-                  if [ -z "${CHANNEL:-}" ]; then echo "on no channel: no deltas"; exit 0; fi
-                  python3 -I scripts/longshot_build.py fetch-bases --platform windows-x64 --channel "$CHANNEL" --not "$TAG" \
-                    --out /tmp/bases
-                  # (the stamps a launcher keys its shader caches by, without running the program: `longshot-build stamps`)
                   export WINEPREFIX=/tmp/wine WINEDEBUG=-all
-                  wine="$(command -v wine || command -v wine64 || echo /usr/lib/wine/wine64)"
-                  LONGSHOT_CACHE=/tmp/stamps-cache "$wine" "dist/longshot-build-$TAG-windows-x64.exe" stamps --json > /tmp/stamps.json
-                  python3 -I scripts/longshot_build.py deltas "dist/longshot-build-$TAG-windows-x64.exe" --version "$TAG" \
-                    --channel "$CHANNEL" --platform windows-x64 --bases /tmp/bases --out dist --stamps /tmp/stamps.json
-                  ls -l dist
+                  python3 -I scripts/longshot_build.py release "dist/longshot-build-$TAG-windows-x64.exe" --version "$TAG" \
+                    --platform windows-x64 --work /tmp/release \
+                    --runner "$(command -v wine || command -v wine64 || echo /usr/lib/wine/wine64)"
             - persist_to_workspace:
                 root: .
                 paths:

@@ -69,7 +69,7 @@ def test_built_covers_what_rust_reads():
             continue
         text = f.read_text(encoding="utf-8", errors="replace")
         named |= set(re.findall(r'root\.join\("([^"]+)"\)', text))
-    named = {n for n in named if n.split("/")[0] in ("host", "gpu", "third_party", "assets", "nx2")}
+    named = {n for n in named if n.split("/")[0] in ("host", "gpu", "third_party", "assets")}
     check("rust/ names tree paths (%s)" % sorted(named)[:3], named)
     missed = sorted(n for n in named if not n.startswith(packs.BUILT) and not packs.built_paths([n + "/x.c"]))
     check("every tree path rust/ reads is BUILT (%s)" % missed, not missed)
@@ -225,9 +225,6 @@ def test_guards(d):
         _winapi.CreateJunction(target, str(link))
     refused("a base whose game folder is its packs' output folder through a link",
             lambda: packs.check_folders(str(d / "b3"), {"work": str(d / "w"), "game": str(link)}), "where its packs are built")
-    write(d / "launcher" / "bin" / packs.GAME, b"g")
-    refused("a launcher's game folder (modules in bin/)",
-            lambda: packs.write_base(str(d / "b4"), {"commit": "c" * 40, "game": str(d / "launcher")}), "plain game folder")
     refused("a runtime inside the base's game folder", ["rt", str(base), str(base / "game" / "runtime")], "folder of its own")
     check("...and nothing written there", not (base / "game" / "runtime").exists())
     for name in ("../game", "..", "a/b", str(d)):

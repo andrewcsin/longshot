@@ -9,7 +9,7 @@ placeholder files only.
 - no --user (RecompLauncher, a shortcut, the tools): beside the game, as before, whatever the working folder;
 - chosen once;
 - the copy: the game folder's file (a build's from before) into the user folder when that has none, and the log says where the
-  file is. Not a file with only make_game.py's compile_shaders=, not over a file there, not with HOS_OPTIONS_FILE, not when the
+  file is. Not a file with only the builder's compile_shaders=, not over a file there, not with HOS_OPTIONS_FILE, not when the
   file is the game folder's; a user folder that cannot be written keeps the game folder's for the run, and the log names the
   error that stopped the copy. The copy is whole or not there: a process killed at each step of it leaves no file, or the whole
   one, and the next start copies again;
@@ -173,7 +173,7 @@ def main():
         assert "copied" not in out and str(g / "longshot_options.ini") in out, out
 
         g = game_folder("e")
-        (g / "longshot_options.ini").write_text("compile_shaders=1\n")   # (make_game.py's, a new folder: not the player's)
+        (g / "longshot_options.ini").write_text("compile_shaders=1\n")   # (the builder's, a new folder: not the player's)
         user = tmp / "e" / "user-folder"
         got, out = run(g, "--user", str(user), carry=True)
         assert not (user / "longshot_options.ini").exists() and "copied" not in out, out

@@ -137,3 +137,15 @@ fn an_unbounded_table_reads_until_a_target_leaves_the_function() {
     assert_eq!(p.jump_tables[&0x101c], expected);
     assert_eq!(d.stats.counts.get("jt_unbounded"), Some(&1));
 }
+
+#[test]
+fn an_index_masked_to_two_bits_bounds_its_table_at_four() {
+    // `and w0, w0, #3` in the compare's place: no compare bounds the index, but what made it does, so four entries are
+    // read (0, 1, 2 and the first of the five 0s), not until a target leaves the function
+    let img = program_with(0x1000, 0x1200_0400);
+    let mut d = Discovery::new(&img, inputs());
+    d.run();
+    let p = d.plan("image.bin".as_ref());
+    assert_eq!(p.jump_tables[&0x101c], vec![0x1020, 0x1024, 0x1028, 0x1020]);
+    assert_eq!(d.stats.counts.get("jt_bounded"), Some(&1));
+}

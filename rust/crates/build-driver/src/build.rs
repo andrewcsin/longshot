@@ -80,7 +80,7 @@ fn disk_warnings(st: &Stages, p: &Places, r: &Reporter) {
         );
     }
     // (a first build writes the objects and the executable, ~2 GB, and with LONGSHOT_KEEP_IR=1 the lift's texts, ~6 GB;
-    // a rebuild writes what changed; the game folder takes the game, ~0.6 GB, and the romfs's unpacked files, ~0.2 GB)
+    // a rebuild writes what changed; the game folder takes the game, ~0.6 GB, and the romfs's index, 16 MB)
     let first = !p.work.gen_dir.join("units.txt").is_file();
     let texts = if env("LONGSHOT_KEEP_IR").as_deref() == Some("1") { 6 * GB } else { 0 };
     for (dir, need) in [(work, if first { 3 * GB + texts } else { 2 * GB }), (out, GB)] {
@@ -186,6 +186,26 @@ fn after_failure(f: &Failure, p: &Places, r: &Reporter) {
     }
 }
 
+/// The finish's assets, each with what it is and how its making came out (optional in the game: a failure is a
+/// warning at the finish).
+fn make_assets(
+    st: &Stages,
+    at: &stages::AssetPlaces<'_>,
+    windows: bool,
+    r: &Reporter,
+) -> Vec<(&'static str, Result<()>)> {
+    let mut made = vec![
+        ("the texts reworded for a PC", st.assets.texts(at, r)),
+        ("the other controllers' button prompts", st.assets.prompts(at, r)),
+        ("the shader list", st.assets.shader_list(at, r)),
+        ("the shipped pipeline lists", st.assets.pipelines(at, r)),
+    ];
+    if !windows {
+        made.push(("the window's icon", st.assets.window_icon(at, r)));
+    }
+    made
+}
+
 /// The game folder's new files from the build: (source, destination), and the game's executable's place.
 fn finished_files(
     p: &Places,
@@ -254,16 +274,20 @@ impl Clock {
 pub fn build(o: &BuildOptions, p: &Places, st: &Stages, r: &Reporter) -> Result<Built> {
     let mut clock = Clock::new();
     build_core::stay_awake(); // (a build is the best part of an hour, and sleep stopped it)
+    // (before anything is made: a refused place gets no folder and no lock file)
+    folder::check_places(
+        &p.out,
+        &p.work.dir,
+        &[("work folder", &p.work.dir), ("store", &p.stores.root), ("tools folder", &p.root)],
+        &o.game,
+    )?;
     std::fs::create_dir_all(&p.work.dir).at(&p.work.dir)?;
     let _lock = build_core::lock::WorkLock::take(&p.work.dir)?;
-    folder::check_apart(&p.out, &[("work folder", &p.work.dir), ("store", &p.stores.root), ("tools folder", &p.root)])?;
+    let _game_lock = build_core::lock::GameLock::take(&p.out)?;
+    fsx::write_if_changed(&p.work.dir.join(layout::GAME_NOTE), p.out.display().to_string().as_bytes())?;
     let language = language(o, &p.out)?;
     disk_warnings(st, p, r);
     st.game.check_writable(&p.out)?;
-    let gone = folder::old_builder_leftovers(&p.out)?;
-    if !gone.is_empty() {
-        r.log(format!("an older builder's files, not used now, removed from the game folder: {}", gone.join(", ")));
-    }
     r.log(format!(
         "building {} into {} (work {}, store {}, {} workers)",
         match &o.game {
@@ -304,11 +328,20 @@ pub fn build(o: &BuildOptions, p: &Places, st: &Stages, r: &Reporter) -> Result<
         let (title, _) = game_files::title::kept(&p.out);
         build_assets::title_res(&p.work.dir.join("longshot_game.res"), title.as_deref())?;
     }
-    let (lifted, compiled, romfs) = std::thread::scope(|s| -> Result<_> {
+    let (lifted, compiled, romfs, made) = std::thread::scope(|s| -> Result<_> {
+        // (the romfs's index, then the finish's assets from it (texts, prompts, shader list, pipeline lists, icon):
+        // they need nothing of the lift or the compile, so they are made beside them, on a quarter of the workers,
+        // instead of after the compile)
         let romfs = s.spawn(|| {
             let t = Instant::now();
             let placed = st.game.romfs(&o.game, &p.out, r);
-            (placed, t.elapsed().as_secs_f64())
+            let secs = t.elapsed().as_secs_f64();
+            let made = placed.is_ok().then(|| {
+                let at =
+                    stages::AssetPlaces { out: &p.out, work: &p.work.dir, root: &p.root, jobs: (p.jobs / 4).max(1) };
+                make_assets(st, &at, windows, r)
+            });
+            (placed, secs, made)
         });
         let rest = (|| -> Result<_> {
             let tables = p.root.join("host").join("game");
@@ -356,7 +389,7 @@ pub fn build(o: &BuildOptions, p: &Places, st: &Stages, r: &Reporter) -> Result<
             clock.done("compile");
             Ok((patches, lifted, compiled))
         })();
-        let (placed, romfs_seconds) =
+        let (placed, romfs_seconds, made) =
             romfs.join().map_err(|_| Error::format("the romfs's index", "its thread panicked"))?;
         let (patches, lifted, compiled) = rest?;
         let placed = placed?;
@@ -370,7 +403,7 @@ pub fn build(o: &BuildOptions, p: &Places, st: &Stages, r: &Reporter) -> Result<
                 format!("; {} damaged files stood in for", placed.stood_in.len())
             }
         ));
-        Ok(((patches, lifted), compiled, placed))
+        Ok(((patches, lifted), compiled, placed, made.unwrap_or_default()))
     })?;
     let ((patches, lifted), compiled, _romfs) = (lifted, compiled, romfs);
     r.log(format!(
@@ -387,9 +420,13 @@ pub fn build(o: &BuildOptions, p: &Places, st: &Stages, r: &Reporter) -> Result<
     r.stage(Stage::Finish, "Putting the game folder together");
     let (mut files, exe) = finished_files(p, &compiled, windows)?;
     files.extend(fetched.files.iter().cloned());
-    if !o.upscalers.contains(&Upscaler::Dlss) {
-        // (a build without DLSS: an earlier one's runtimes go, so the game does not offer what it cannot run)
-        let _ = fsx::remove_tree(&p.out.join("ngx"));
+    // (an upscaler no longer asked for: the vendor's files the builder put there go, so the game does not offer what
+    // was not built in; the player's own stay)
+    for u in [Upscaler::Dlss, Upscaler::Fsr4, Upscaler::Xess].into_iter().filter(|u| !o.upscalers.contains(u)) {
+        let gone = folder::uninstall(&p.out, &runtimes::game_folder_files(u, windows, &p.out))?;
+        if !gone.is_empty() {
+            r.log(format!("{} not built in: {} removed", u.name(), gone.join(", ")));
+        }
     }
     let n = folder::install(&p.out, &files)?;
     r.log(format!("the game folder: {} files copied in, {} already there", n.copied, n.kept));
@@ -407,13 +444,8 @@ pub fn build(o: &BuildOptions, p: &Places, st: &Stages, r: &Reporter) -> Result<
         }
         r.progress(0.3 + 0.15 * i as f64);
     };
-    let at = stages::AssetPlaces { out: &p.out, work: &p.work.dir, root: &p.root, jobs: p.jobs };
-    optional(1, "the texts reworded for a PC", st.assets.texts(&at, r));
-    optional(2, "the other controllers' button prompts", st.assets.prompts(&at, r));
-    optional(3, "the shader list", st.assets.shader_list(&at, r));
-    optional(4, "the shipped pipeline lists", st.assets.pipelines(&at, r));
-    if !windows {
-        optional(4, "the window's icon", st.assets.window_icon(&at, r));
+    for (i, (what, result)) in made.into_iter().enumerate() {
+        optional(i + 1, what, result);
     }
     fsx::write_if_changed(&p.out.join("language.txt"), folder::language_text(language).as_bytes())?;
     if let Some(level) = o.compile_shaders {
@@ -427,13 +459,13 @@ pub fn build(o: &BuildOptions, p: &Places, st: &Stages, r: &Reporter) -> Result<
     let addresses =
         if packaged { folder::read_addresses(&p.root.join("assets/addresses.ini")) } else { Default::default() };
     // (and the stamps a launcher keys the game folder's shader caches by: `longshot-build stamps`)
-    let mut version = folder::version_text(&release, &describe, &addresses);
+    let mut version = folder::version_text(&release, &describe, env("LONGSHOT_BUILDER_EXE").as_deref(), &addresses);
     if let Ok((compiler, translator)) = crate::tools::stamps(&p.root) {
         version.push_str(&format!("compiler_stamp={compiler}\ntranslator_stamp={translator}\n"));
     }
     fsx::write_if_changed(&p.out.join("longshot_version.txt"), version.as_bytes())?;
     let mut record = Record::new(&release, &o.game, &o.upscalers, o.user.as_deref());
-    record.licenses = o.licenses.clone();
+    record.accepted = folder::Accepted::of(&o.licenses);
     record.write(&p.out)?;
     // (the store's own clean-up: objects no build used for two weeks, then the oldest past 8 GB)
     let store = build_compile::store::Store::open(&p.stores.compile());
@@ -457,6 +489,16 @@ pub fn build(o: &BuildOptions, p: &Places, st: &Stages, r: &Reporter) -> Result<
             stages: clock.stages.clone(),
         },
     );
+    // (a work folder of the cache's own: those beside it; one named with --work is the developer's to keep)
+    let works = layout::cache_root(env).join("work");
+    let gone = if p.work.dir.parent() == Some(works.as_path()) {
+        layout::prune_work(&works, &p.work.dir, folder::RECORD_FILE)
+    } else {
+        Vec::new()
+    };
+    if !gone.is_empty() {
+        r.log(format!("work folders of game folders that are gone, let go: {}", gone.join(", ")));
+    }
     let stages_text: Vec<String> = clock.stages.iter().map(|(k, v)| format!("{k} {}", times::clock(*v))).collect();
     r.log(format!(
         "the build took {} ({}){}",
@@ -490,7 +532,7 @@ pub fn update_options(out: &Path) -> Result<BuildOptions> {
     let mut o = BuildOptions::new(rec.game, out);
     o.upscalers = rec.upscalers;
     o.user = rec.user;
-    o.licenses = rec.licenses;
+    o.licenses = folder::Accepted::current(&rec.accepted);
     o.update = true;
     Ok(o)
 }
@@ -514,7 +556,9 @@ pub fn read_only(
     st: &Stages,
     r: &Reporter,
 ) -> Result<()> {
+    folder::check_places(out, &work.dir, &[("work folder", &work.dir)], game)?;
     let _lock = build_core::lock::WorkLock::take(&work.dir)?;
+    let _game_lock = build_core::lock::GameLock::take(out)?;
     r.stage(Stage::Read, "Reading your game files");
     std::fs::create_dir_all(out).at(out)?;
     st.game.read_exefs(game, &work.exefs, out, r)?;
@@ -526,6 +570,8 @@ pub fn read_only(
 
 /// The romfs's index alone, into the game folder `out`.
 pub fn index_only(game: &GameSource, out: &Path, st: &Stages, r: &Reporter) -> Result<()> {
+    folder::check_places(out, out, &[], game)?;
+    let _game_lock = build_core::lock::GameLock::take(out)?;
     r.stage(Stage::Read, "Indexing the game's romfs");
     std::fs::create_dir_all(out).at(out)?;
     let placed = st.game.romfs(game, out, r)?;

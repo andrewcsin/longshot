@@ -66,7 +66,7 @@ impl Fx {
             .iter()
             .zip(words)
             .filter_map(|(&pc, &w)| match InsnKind::of(w, pc) {
-                InsnKind::B(t) | InsnKind::Bcond(t) | InsnKind::Cbz(t) | InsnKind::Tbz(t) => Some(t),
+                InsnKind::B(t) | InsnKind::BCond(t) | InsnKind::Cbz(t) | InsnKind::Tbz(t) => Some(t),
                 _ => None,
             })
             .filter(|t| pcs.contains(t))
@@ -502,7 +502,6 @@ fn after_an_instruction_and_at_an_entry() {
             "hooks: 2 site(s), each found exactly once and placed (2 by signature)",
         ]
     );
-    assert_eq!(p.keep_context, BTreeSet::from([F]), "a site inside the function keeps its registers in the context");
 }
 
 #[test]
@@ -534,18 +533,18 @@ fn a_point_in_a_loop_is_reported() {
     let mut body = straight(F, 6);
     body[3] = bcond(F + 0xc, F + 4); // (b.ne back over the point at +8)
     let p = placed(&[SITE], &Fx::new().func(F, &body), &found_at(&[("test.step", F)])).unwrap();
-    assert!(p.log[0].contains("in a loop") && p.sites[0].in_loop, "{}", p.log[0]);
+    assert!(p.log[0].contains("in a loop"), "{}", p.log[0]);
     body[3] = cbz(F + 0xc, F + 0x10); // (forward only)
     let p = placed(&[SITE], &Fx::new().func(F, &body), &found_at(&[("test.step", F)])).unwrap();
-    assert!(!p.sites[0].in_loop);
+    assert!(!p.log[0].contains("in a loop"), "{}", p.log[0]);
     body[3] = br(16); // (a jump table back to it)
     let mut fx = Fx::new().func(F, &body);
     fx.plan.jump_tables.insert(F + 0xc, vec![F + 4, F + 0x10]);
-    assert!(placed(&[SITE], &fx, &found_at(&[("test.step", F)])).unwrap().sites[0].in_loop);
+    assert!(placed(&[SITE], &fx, &found_at(&[("test.step", F)])).unwrap().log[0].contains("in a loop"));
     body[1] = b(F + 4, F + 0x10); // (a jump over the point: the table's way back never reaches it)
     let mut fx = Fx::new().func(F, &body);
     fx.plan.jump_tables.insert(F + 0xc, vec![F + 4, F + 0x10]);
-    assert!(!placed(&[SITE], &fx, &found_at(&[("test.step", F)])).unwrap().sites[0].in_loop);
+    assert!(!placed(&[SITE], &fx, &found_at(&[("test.step", F)])).unwrap().log[0].contains("in a loop"));
 }
 
 #[test]
@@ -617,11 +616,6 @@ fn each_form_is_placed() {
         p.sites[6].hook,
         Hook::Rule { rule: Rule::NoteU64, value: "frame.probe".into(), symbol: "hos_step_probe".into() }
     );
-    assert_eq!(p.keep_context, BTreeSet::from([F]));
-    let only_ends = [texts[3], texts[4]];
-    let s2 = sites(&only_ends);
-    let p = place(&s2, &Lift::new(&image, &fx.plan), &found, &HostList::default()).unwrap();
-    assert!(p.keep_context.is_empty(), "entry and return sites leave the function its locals");
 }
 
 #[test]
@@ -663,8 +657,6 @@ fn allow_jump_and_a_replaced_call() {
     assert_eq!(p.sites[2].point, Point::Replace { pc: F + 0x10, callee: Some(H) });
     assert!(p.labels[&F].contains(&(F + 0x14)), "the jump's target is a label of the function");
     assert!(p.labels[&0x8000_1100].contains(&(F + 0x14)), "and of the other function the code is lifted in");
-    assert_eq!(p.keep_flags, BTreeSet::from([F, 0x8000_1100]), "a function with a jump keeps its flags");
-    assert_eq!(p.keep_context, BTreeSet::from([F, 0x8000_1100]));
     let e =
         placed(&[&site(&[("at", Some("\"allow\"")), ("offset", Some("0x8"))])], &fx, &found_at(&[("test.step", F)]))
             .unwrap_err()
@@ -718,6 +710,16 @@ fn what_a_replaced_call_allow_and_jump_refuse() {
 }
 
 #[test]
+fn a_jump_to_another_function_s_entry_is_refused() {
+    // (f+0x14 is also an entry: the lifted code would tail-call it from the jump, not go to the instruction)
+    let fx = Fx::new().func(F, &straight(F, 8)).entry(F + 0x14);
+    let e = placed(&[&site(&[("at", Some("\"jump\"")), ("to", Some("0x14"))])], &fx, &found_at(&[("test.step", F)]))
+        .unwrap_err()
+        .to_string();
+    assert!(e.contains("is a function's entry"), "{e}");
+}
+
+#[test]
 fn a_jump_back_is_a_loop_and_a_label_after_a_call_warns() {
     let mut body = straight(F, 8);
     body[3] = bl(F + 0xc, 0x8000_2000);
@@ -728,35 +730,6 @@ fn a_jump_back_is_a_loop_and_a_label_after_a_call_warns() {
     let labelled = Fx::new().func(F, &body).label(F, F + 0x10); // (the instruction after the call is a label)
     assert!(placed(&[&before], &labelled, &found).unwrap().log[0].contains("WARNING: after a call, but a label"));
     assert!(!placed(&[&before], &Fx::new().func(F, &body), &found).unwrap().log[0].contains("WARNING"));
-}
-
-#[test]
-fn the_plan_record_of_each_form() {
-    let mut body = straight(F, 8);
-    body[4] = bl(F + 0x10, H);
-    let fx = Fx::new().func(F, &body).func(H, &[RET]);
-    let texts = [
-        site(&[("name", Some("\"t.call\"")), ("at", Some("\"replace\"")), ("offset", Some("0x10"))]),
-        site(&[("name", Some("\"t.jump\"")), ("at", Some("\"jump\"")), ("offset", Some("0x8")), ("to", Some("0x14"))]),
-        rule(&[("name", Some("\"t.rule\"")), ("offset", Some("0x14"))]),
-        site(&[
-            ("name", Some("\"t.enter\"")),
-            ("at", Some("\"entry\"")),
-            ("offset", None),
-            ("can_return", Some("true")),
-        ]),
-    ];
-    let texts: Vec<&str> = texts.iter().map(String::as_str).collect();
-    let found = found_at(&[("t.call", F), ("t.jump", F), ("t.rule", F), ("t.enter", F)]);
-    let p = placed(&texts, &fx, &found).unwrap();
-    let r: Vec<plan::SiteRecord> = p.sites.iter().map(Placed::record).collect();
-    assert_eq!((r[0].form.as_str(), r[0].pc, r[0].fields["callee"].as_str()), ("replace", F + 0x10, "80003000"));
-    assert_eq!((r[1].form.as_str(), r[1].fields["to"].as_str()), ("jump", "80001014"));
-    assert_eq!((r[2].fields["rule"].as_str(), r[2].fields["value"].as_str()), ("mul_f32", "frame.seconds"));
-    assert_eq!(r[2].fields["args"], "s8:f32:out;s1:f32:in");
-    assert_eq!((r[3].form.as_str(), r[3].pc, r[3].fields["can_return"].as_str()), ("entry", F, "1"));
-    assert_eq!(r[0].fields["can_return"], "0");
-    assert_eq!(r[0].ident, "t_call");
 }
 
 // ---- apply: the tables' folder, the host's list

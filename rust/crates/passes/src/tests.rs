@@ -1,7 +1,7 @@
 //! The passes on functions lowered from assembled instructions (none from the game).
 
 use super::*;
-use mir::{Function, Op, Term};
+use mir::{BinOp, Function, Loc, Op, Term, Type};
 
 const PC: u64 = 0x8000_0000;
 const STR_X1_X0: u32 = 0xf900_0001; // str x1, [x0]
@@ -58,6 +58,45 @@ fn the_register_written_between_ends_the_group() {
     share_marks(&mut f);
     f.verify().unwrap();
     assert_eq!(marks(&f), [8, 8], "{f}");
+}
+
+#[test]
+fn a_register_s_old_value_used_after_its_write_marks_from_itself() {
+    // (x0's value A stored through, x0 written, its new value B stored through, then A again (forwarded, as `mov x1,
+    // x0` before the write would leave it): A's stores share a mark from A, B's keeps its own; none from B covers A's)
+    let mut f = Function::new(PC);
+    let b = f.start;
+    let store = |f: &mut Function, addr: mir::Value| {
+        let x = f.push(b, Op::Get(Loc::X(1)));
+        f.push(b, Op::Store { addr, value: x, space: mir::Space::Guest, order: None });
+        f.push(b, Op::Mark { addr, bytes: 8 });
+    };
+    let a = f.push(b, Op::Get(Loc::X(0)));
+    store(&mut f, a);
+    let k = f.push(b, Op::Const { ty: Type::I64, value: 0x10_0000 });
+    let moved = f.push(b, Op::Bin(BinOp::Add, a, k));
+    f.push(b, Op::Set(Loc::X(0), moved));
+    let bb = f.push(b, Op::Get(Loc::X(0)));
+    store(&mut f, bb);
+    let eight = f.push(b, Op::Const { ty: Type::I64, value: 8 });
+    let a8 = f.push(b, Op::Bin(BinOp::Add, a, eight));
+    store(&mut f, a8);
+    f.terminate(b, Term::Return);
+    f.verify().unwrap();
+    share_marks(&mut f);
+    f.verify().unwrap();
+    let bases: Vec<(mir::Value, u32)> = f
+        .block(b)
+        .insts
+        .iter()
+        .filter_map(|&v| match f.inst(v).op {
+            Op::Mark { addr, bytes } => Some((addr, bytes)),
+            _ => None,
+        })
+        .collect();
+    assert!(bases.contains(&(a, 16)), "A's two stores share a mark from A: {f}");
+    assert!(bases.contains(&(bb, 8)), "B's keeps its own: {f}");
+    assert_eq!(bases.len(), 2, "{f}");
 }
 
 #[test]
@@ -222,6 +261,7 @@ fn a_split_function_is_a_trampoline_and_pieces_that_go_to_each_other() {
         assert_eq!(p.name(), format!("f_80000000.p{i}"));
         assert!(!p.entries.is_empty(), "every piece is entered: {p}");
     }
+    mir::verify_pieces(&pieces).unwrap();
     // (every block is in one piece, and the loop's back edge, a poll, keeps its poll across a cut)
     let blocks: usize = pieces[1..].iter().map(Function::block_count).sum();
     assert_eq!(blocks, 12);

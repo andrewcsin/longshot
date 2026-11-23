@@ -12,7 +12,7 @@ any PC is [getting started](getting-started.md).
 - The launcher's Linux AppImage: [Download for Linux](https://longshot.magicbean.dev/download/launcher/linux). The
   launcher needs no installing; its own Deck notes are in its [README](https://git.magicbean.dev/MagicBeanDev/LongshotLauncher/src/branch/main/README.md).
 - Your own copy of the game, at the supported version ([requirements](requirements.md)).
-- Room: about 10 GB free for the build (kept for quick updates), then a few GB for the game and its shader cache,
+- Room: about 5 GB free for the build, part of it kept for quick updates ([requirements](requirements.md)), then a few GB for the game and its shader cache,
   besides your copy of the game, which the game reads its files from: keep it where it was when you built. An SD card works for the
   finished game, but stutter when you arrive in an area is worse there: keep the game on the internal drive if you can.
 - Somewhere to build: the Deck itself, or any other x86-64 Linux PC

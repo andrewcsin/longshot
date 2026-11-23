@@ -63,8 +63,8 @@ _Static_assert(offsetof(GuestContext, vreg) == 272 && offsetof(GuestContext, fpc
 #define A64_PTR(a) (A64_MEM + (uint64_t)(a))
 
 /* The soft write watch: a store marks the 4 KB pages of its first and last byte (a release store, so a scan that
-   clears a mark has seen the data it marks). With A64_MARK_BITMAP only a store whose first byte is on a page the GPU
-   maps marks: host/mark_bitmap.c keeps that bitmap. The lifted code marks the same way (rust/crates/llvm `mark`). */
+   clears a mark has seen the data it marks). With A64_MARK_BITMAP only a store whose first or last byte is on a page the
+   GPU maps marks: host/mark_bitmap.c keeps that bitmap. The lifted code marks the same way (rust/crates/llvm `mark`). */
 extern uint8_t a64_dirty[A64_DIRTY_PAGES];
 #define A64_DIRTY_AT(a) (((uint64_t)(a) >> 12) & (A64_DIRTY_PAGES - 1))
 #if defined(A64_NO_MARKS)
@@ -72,7 +72,7 @@ extern uint8_t a64_dirty[A64_DIRTY_PAGES];
 #elif A64_MARK_BITMAP
 extern uint8_t a64_gpu_pages[A64_DIRTY_PAGES / 8];
 #define A64_GPU_PAGE(a) ((a64_gpu_pages[A64_DIRTY_AT(a) >> 3] >> (A64_DIRTY_AT(a) & 7)) & 1)
-#define A64_MARK(a, n) (A64_GPU_PAGE(a) ? \
+#define A64_MARK(a, n) ((A64_GPU_PAGE(a) | A64_GPU_PAGE((a) + (n) - 1)) ? \
                         (void)(__atomic_store_n(&a64_dirty[A64_DIRTY_AT(a)], 1, __ATOMIC_RELEASE), \
                                __atomic_store_n(&a64_dirty[A64_DIRTY_AT((a) + (n) - 1)], 1, __ATOMIC_RELEASE)) : (void)0)
 #else
@@ -94,10 +94,6 @@ A64_INLINE void recomp_store8(GuestContext *c, uint64_t a, uint64_t v) { recomp_
 A64_INLINE void recomp_store16(GuestContext *c, uint64_t a, uint64_t v) { recomp_store16_sp(c, a, v); A64_MARK(a, 2); }
 A64_INLINE void recomp_store32(GuestContext *c, uint64_t a, uint64_t v) { recomp_store32_sp(c, a, v); A64_MARK(a, 4); }
 A64_INLINE void recomp_store64(GuestContext *c, uint64_t a, uint64_t v) { recomp_store64_sp(c, a, v); A64_MARK(a, 8); }
-
-/* Every module is lifted at its final guest address: the old translator's module base, which host code still adds
-   to the addresses it names, is 0 */
-#define g_module_base ((uint64_t)0)
 
 /* A Q register's low 64 bits set and its high half cleared, as a scalar write does */
 A64_INLINE void a64_vset64(uint64_t *d, uint64_t v) { d[0] = v; d[1] = 0; }
@@ -147,11 +143,8 @@ uint64_t recomp_fpe_fma32(Ctx *A64_NOESC c, uint64_t a, uint64_t b, uint64_t add
 uint64_t recomp_fpe_div32(Ctx *A64_NOESC c, uint64_t a, uint64_t b);
 
 /* ---- interrupt polls: the lifted back edges' (the IR's `poll`), and the host's own long loops ------------------ */
-void a64_poll(Ctx *A64_NOESC c);   /* (the emulator-hosted DLL's form, with A64_POLL_CTX) */
 void a64_poll_cur(void);           /* the OS layer's: finds the thread's context itself (host/mkw_glue.c) */
-#if A64_POLLING && defined(A64_POLL_CTX)
-#define A64_POLL(c) do { if (__builtin_expect(__atomic_load_n(&(c)->poll, __ATOMIC_RELAXED) != 0, 0)) a64_poll(c); } while (0)
-#elif A64_POLLING
+#if A64_POLLING
 #define A64_POLL(c) do { if (__builtin_expect(__atomic_load_n(&(c)->poll, __ATOMIC_RELAXED) != 0, 0)) { \
     __atomic_store_n(&(c)->poll, 0, __ATOMIC_RELAXED); a64_poll_cur(); } } while (0)
 #else

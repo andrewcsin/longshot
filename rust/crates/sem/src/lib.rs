@@ -1,10 +1,9 @@
 //! The instructions' semantics: each decoded [`a64::Insn`] that is not a branch, as mid IR appended to a block.
 //!
 //! The semantics are the Arm ARM's (its pseudocode's AddWithCarry, DecodeBitMasks, ExtendReg, ShiftReg ...), written
-//! from the architecture, not from the old translator. Where the architecture leaves the choice to the system, they
-//! keep the old lifter's (a64-kit's) model, so that the two can run side by side: pointer authentication is the
-//! identity, the counter frequency and cache type are constants, a store through SP marks no page, CAS marks its page
-//! whether it swapped or not.
+//! from the architecture. Where the architecture leaves the choice to the system, they follow the host's model:
+//! pointer authentication is the identity, the counter frequency, cache type and ZVA block are constants, a store
+//! through SP marks no page, CAS marks its page whether it swapped or not.
 //!
 //! Branches, calls and supervisor calls are the function builder's (crate `lift`): it uses [`Sem::cond`] and the
 //! register reads here for their operands.
@@ -26,17 +25,15 @@ mod vreg;
 /// Why an instruction has no semantics here.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
 pub enum Fault {
-    /// The lifter does not cover it yet: its function stays with the old lifter. The text says which form.
+    /// The lifter does not cover it yet (the text says which form): the guest stops at it, as at an undefined one.
     Unsupported(&'static str),
-    /// The instruction is undefined here (the old lifter's traps: an unknown system register, an EL1 operation): the
-    /// guest stops at it.
+    /// The instruction is undefined here (an unknown system register, an EL1 operation): the guest stops at it.
     Undefined,
 }
 
 /// Lowers `insn`, the instruction at `pc`, into block `block` of `f`.
 pub fn lower(f: &mut Function, block: BlockId, pc: u64, insn: &a64::Insn) -> Result<(), Fault> {
-    let mut s = Sem { f, b: block, pc };
-    s.insn(insn)
+    Sem::new(f, block, pc).insn(insn)
 }
 
 /// The builder the semantics write with: a block of a function, and the address of the instruction being lowered.
@@ -144,11 +141,6 @@ impl<'f> Sem<'f> {
         self.konst(Type::I64, u128::from(value))
     }
 
-    /// A constant of `v`'s type (each element `value`, of a vector).
-    fn like(&mut self, v: Value, value: u128) -> Value {
-        self.k_like(v, value)
-    }
-
     fn ty(&self, v: Value) -> Type {
         self.f.ty(v).expect("an operand with a value")
     }
@@ -198,7 +190,7 @@ impl<'f> Sem<'f> {
         if n == 0 {
             return a;
         }
-        let k = self.like(a, u128::from(n));
+        let k = self.k_like(a, u128::from(n));
         self.bin(BinOp::Shl, a, k)
     }
 
@@ -207,7 +199,7 @@ impl<'f> Sem<'f> {
         if n == 0 {
             return a;
         }
-        let k = self.like(a, u128::from(n));
+        let k = self.k_like(a, u128::from(n));
         self.bin(BinOp::LShr, a, k)
     }
 
@@ -216,7 +208,7 @@ impl<'f> Sem<'f> {
         if n == 0 {
             return a;
         }
-        let k = self.like(a, u128::from(n));
+        let k = self.k_like(a, u128::from(n));
         self.bin(BinOp::AShr, a, k)
     }
 
@@ -234,7 +226,7 @@ impl<'f> Sem<'f> {
 
     /// `a & k`.
     fn and_k(&mut self, a: Value, k: u128) -> Value {
-        let k = self.like(a, k);
+        let k = self.k_like(a, k);
         self.bin(BinOp::And, a, k)
     }
 
@@ -246,13 +238,13 @@ impl<'f> Sem<'f> {
 
     /// Whether `a` is zero.
     fn is_zero(&mut self, a: Value) -> Value {
-        let zero = self.like(a, 0);
+        let zero = self.k_like(a, 0);
         self.cmp(Pred::Eq, a, zero)
     }
 
     /// Whether `a` is negative (its top bit).
     fn is_negative(&mut self, a: Value) -> Value {
-        let zero = self.like(a, 0);
+        let zero = self.k_like(a, 0);
         self.cmp(Pred::Slt, a, zero)
     }
 

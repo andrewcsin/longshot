@@ -158,6 +158,29 @@ pub enum Event {
         /// The filled template, to paste into the issue.
         template: String,
     },
+    /// The performance statistics' state, after `longshot-build perf-report` read, sent or ticked them.
+    PerfReport {
+        /// The tick (`send=1` in `longshot_perf.ini`).
+        tick: bool,
+        /// Whether a copy of each summary sent is kept in `perf_sent/`.
+        keep_sent: bool,
+        /// Summaries waiting in `perf_pending/`.
+        waiting: usize,
+        /// Copies in `perf_sent/`.
+        kept: usize,
+        /// Sent by this run.
+        sent: usize,
+        /// Dropped by this run (the relay refused them, or they did not read).
+        refused: usize,
+        /// The game folder's version.
+        version: String,
+        /// Whether that is a release's, built from its own sources.
+        release: bool,
+        /// Where summaries go (empty: nowhere).
+        relay: String,
+        /// While the relay asked to be left alone: until when (Unix seconds).
+        busy_until: Option<u64>,
+    },
     /// The build stopped.
     Error {
         /// Stable id (see [`crate::Error::code`]).
@@ -311,6 +334,21 @@ fn text_line(event: &Event, shown_percent: &mut i64, shown_eta: &mut u64) -> Opt
         Event::Stamps { stamps } => format!("compiler {}\ntranslator {}", stamps.compiler, stamps.translator),
         Event::Shared { zip, pipelines, issue, template } => {
             format!("{zip}: {pipelines} pipelines\nAttach it to {issue} and paste:\n\n{template}")
+        }
+        Event::PerfReport { tick, keep_sent, waiting, kept, sent, refused, version, release, relay, busy_until } => {
+            let on = |b: &bool| if *b { "on" } else { "off" };
+            let mut line = format!(
+                "tick: {}, waiting: {waiting}, sent now: {sent}, refused now: {refused}, version {}, release {release}, to {}; \
+                 {kept} sent ones kept (keep sent: {})",
+                on(tick),
+                if version.is_empty() { "?" } else { version },
+                if relay.is_empty() { "nowhere" } else { relay },
+                on(keep_sent)
+            );
+            if let Some(at) = busy_until {
+                line += &format!("; the relay was busy: not asked before {at} (Unix time)");
+            }
+            line
         }
         Event::Error { text, .. } => format!("error: {text}"),
         Event::Done { folder, seconds, .. } => format!("done in {:.0} min: {folder}", seconds / 60.0),

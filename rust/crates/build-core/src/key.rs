@@ -53,6 +53,32 @@ pub fn sha1_hex(bytes: &[u8]) -> String {
     Sha1::from(bytes).digest().to_string()
 }
 
+/// Bytes as lowercase hex digits (a SHA-256's 32 bytes as 64).
+pub fn to_hex(bytes: &[u8]) -> String {
+    use std::fmt::Write as _;
+    bytes.iter().fold(String::with_capacity(2 * bytes.len()), |mut s, b| {
+        let _ = write!(s, "{b:02x}");
+        s
+    })
+}
+
+/// The SHA-1 of a file's bytes, streamed (a compiler or a game's exe is hundreds of MB), 40 hex digits.
+pub fn file_sha1(path: &Path) -> crate::Result<String> {
+    use crate::error::IoContext;
+    use std::io::Read;
+    let mut f = std::fs::File::open(path).at(path)?;
+    let mut h = Sha1::new();
+    let mut buf = vec![0u8; 1 << 20];
+    loop {
+        let n = f.read(&mut buf).at(path)?;
+        if n == 0 {
+            break;
+        }
+        h.update(&buf[..n]);
+    }
+    Ok(h.digest().to_string())
+}
+
 /// A part's short fingerprint for the log: the first 10 hex digits of its SHA-1.
 pub fn fingerprint(bytes: &[u8]) -> String {
     sha1_hex(bytes)[..10].to_string()

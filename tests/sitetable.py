@@ -11,6 +11,10 @@ with no table. line(site): the C of the site's hook in a fake game's function (t
 its callback called, as its form asks (can_return: return when it answers non-zero; branch and jump: GOTO, where the
 fixture puts the transfer; allow: COND and THEN; replace: the opening of the if whose else is the instruction, closed by
 REPLACE_END). A rule: the value's store or load inline, as the lifter writes it.
+
+line() and RULES are the old C contract of each form, written by hand: the Python site tests check the host's callbacks
+against it, not against the IR the Rust lifter makes. The lifter's own code for each form is checked by running it,
+in rust/crates/lift/src/tests.rs (the_hooks_behave_as_the_old_c_did, more_sites_behave_as_their_contracts_say).
 """
 import os
 import re
@@ -159,16 +163,29 @@ def load(build_id, game=GAME, defs=DEFS):
     return out
 
 
+def site_lines(path=SITES_DEF):
+    """[(ident, name, engine callback or None)] of host/game/sites.def's HOS_SITE and HOS_SITE_ENGINE lines, in order:
+    the one reader of them"""
+    with open(path, encoding="utf-8") as f:
+        text = f.read()
+    return [(i, n, fn or None) for engine, i, n, fn in
+            re.findall(r'^HOS_SITE(_ENGINE)?\((\w+),\s*"([^"]+)"(?:,\s*(\w+))?\)', text, re.M)
+            if bool(engine) == bool(fn)]
+
+
 def host_sites(path=SITES_DEF):
     """{ident: name} of the sites the host gives a flag and a slot (host/game/sites.def's HOS_SITE lines)"""
-    with open(path, encoding="utf-8") as f:
-        return {i: n for i, n in re.findall(r'^HOS_SITE(?:_ENGINE)?\((\w+),\s*"([^"]+)"', f.read(), re.M)}
+    return {i: n for i, n, _ in site_lines(path)}
 
 
 def engine_sites(path=SITES_DEF):
     """The names of the sites the engine's own features own (host/game/sites.def's HOS_SITE_ENGINE lines)"""
-    with open(path, encoding="utf-8") as f:
-        return set(re.findall(r'^HOS_SITE_ENGINE\(\w+,\s*"([^"]+)"', f.read(), re.M))
+    return {n for _, n, fn in site_lines(path) if fn}
+
+
+def engine_callback(ident, path=SITES_DEF):
+    """The engine's callback sites.def names for the site of this identifier, or None"""
+    return next((fn for i, _, fn in site_lines(path) if i == ident and fn), None)
 
 
 def host_values(path=SITES_DEF):

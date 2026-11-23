@@ -97,7 +97,10 @@ A .nup already holds every romfs file whole, so the builder copies none of its 2
 `longshot_romfs.idx` ([format](../../../rust/crates/game-files/src/romfs.rs)): each file's name, its offset and size
 in the .nup, and whether the .nup stores it as it is (most files) or as one zstd frame (decoded when it is opened, at
 about 2 GB/s). The index names the .nup by its absolute path and identifies it by its size and its TOC's SHA-256 (in the
-.nup's header, so the check reads 128 bytes).
+.nup's header, so the check reads 128 bytes). `.longshot_romfs.json` beside it says the rules it was made by
+(`romfs::RECIPE`: the index's format version and a hash, made by game-files' build.rs, of the sources that decide
+what an index holds) and what it found: a build keeps an index of this very .nup made by these rules and reads none of the
+.nup's 186 000 file heads (6 s from a cold disk cache), so an update that changes nothing takes about 2 s.
 
 So **the .nup must stay where it was built from**. Moved, deleted or replaced, the game says `nup_moved` at its start,
 and building again from where the .nup is now writes a new index. The build reads the first bytes of each `.zs` file to
@@ -168,7 +171,7 @@ without the texts and 173 s with them written (one build each, within the runs' 
 compile's workers instead of before it). `LONGSHOT_KEEP_IR=1`, `longshot-lift lift` and an instrumented lift write
 the texts as before.
 
-On the game, a whole lift is 76 s on one core (about 5.7 GB of IR in 495 units; 6 s with every unit kept), and lifting
+On the game, a whole lift is 76 s on one core (about 5.7 GB of IR in 495 units, the lifted game's: a first build compiles about 1,000 with the host's, the renderer's and the third-party ones, [the build](build.md#build-times); 6 s with every unit kept), and lifting
 it twice gives the same bytes. One instruction of one function changed (as an ExeFS patch does): one unit lifted and
 written again, 11 MB. One site's table entry changed: the one unit of its function. A lowering detail changed in the IR
 writer: every unit lifted, only the units whose text changed written.
@@ -311,8 +314,9 @@ another clang made them stale, and they said only hot or not of a function.
   instruction's address. A function whose words changed (a game update, an ExeFS patch) no longer matches and its
   counts are left out, never put on other code. Runs add up (`longshot-lift profile --into`). The file holds addresses,
   hashes and counts only, nothing of the game's code, so it can be committed.
-- **Where it is**: `assets/profiles/guest.profile`. The driver uses it when it is there; without it every function is
-  built at the lifted units' level.
+- **Where it is**: `assets/profiles/guest.profile.xz`, xz-compressed, read as it is (`profile::Profile::load` takes
+  either) and keyed by its bytes. The driver uses it when it is there; without it every function is built at the
+  lifted units' level.
 - **Used**: branch weights and entry counts in the IR, so any clang reads them; the functions that never ran marked
   `cold` (laid out apart from the code that runs); the hottest, those that hold 95 % of the counted runs (at most
   4,000), in `lifted_hot_*.ll` units built at `RX_HOT_OPT`; the functions it saw never run in `lifted_cold_*.ll` units
@@ -332,8 +336,11 @@ checks too (CAS's and CASP's Rt2).
 The float and vector semantics (`crates/sem/src/fp.rs`, `simd.rs`) are the Arm ARM's, built from IEEE arithmetic
 rounded to nearest, in LLVM vector types, under this model: round to nearest (FPCR.RMode is not read), FPCR.FZ and
 FPCR.DN read at each instruction, Arm's NaNs (made explicitly: the host's are not), FPSR.QC set by the saturating
-operations and the other cumulative flags not raised. Half-precision values are converted and moved, not computed with
-(the game does no FP16 arithmetic). The differences from the architecture this leaves are listed in
+operations and the other cumulative flags not raised. FEAT_FP16's arithmetic on halves is computed through single
+precision and rounded back, which is exact for an add, subtract, multiply, divide or square root (a single's 24 bits are
+at least twice a half's 11 plus 2); its fused forms (FMADD, FMLA, FRECPS ...), estimates and fixed-point conversions
+are not covered, and stop the guest where it reaches one, as an undefined instruction does (the build goes on).
+FPCR.AHP and FZ16 are not modelled. The differences from the architecture this leaves are listed in
 `tests/test_lifter_semantics.py`, which checks every form against Unicorn.
 
 Each arithmetic operation, square root, rounding, min/max, conversion and FRECPS/FRSQRTS has a fast path
@@ -377,5 +384,6 @@ made from the game: no instruction words of it, no addresses beyond what a
 
 ## Still to come
 
+- The build tools' compiler built from the pinned LLVM source with only the targets the build needs, about half the
+  size of LLVM's release trimmed ([releases](releases.md#toolslock)).
 - Guest registers passed between functions in machine registers.
-- A guest profile recorded over the scenes the hot list covered, committed as `assets/profiles/guest.profile`.

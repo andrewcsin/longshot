@@ -1,18 +1,17 @@
-//! The discovery itself (a64-kit's `Lifter.discover` and `walk`, with nx2/walk.py's and nx2/discover.py's results):
-//! every entry walked in address order, the jump tables it missed tried again once every function's are known, the
+//! The discovery itself: every entry walked in address order, the jump tables it missed tried again once every function's are known, the
 //! PLT stubs, and the setjmp owners, whose calls' return addresses become entries of their own.
 //!
 //! A function is an entry and every instruction reachable from it without crossing another entry. The walks depend on
 //! each other in one way: a jump table found by the predecessors' search ([`Discovery::reaching_constants`]) sees the
-//! tables found so far in its function's unwind range. So the order is the kit's: entries in address order, each
+//! tables found so far in its function's unwind range. So the order is fixed: entries in address order, each
 //! function's instructions in its walk's order.
 
-use crate::classify::{Kind, adrp_page};
+use crate::classify::{Kind, adrp};
 use image::Image;
 use std::collections::{BTreeMap, BTreeSet, HashMap, HashSet};
 use std::rc::Rc;
 
-/// The symbols whose callers own a setjmp (the kit's SETJMP_NAMES).
+/// The symbols whose callers own a setjmp.
 const SETJMP_NAMES: [&str; 3] = ["__setjmp", "setjmp", "_setjmp"];
 
 /// What a discovery starts from: the entries, the host's functions, the unwind starts and the symbol names.
@@ -36,10 +35,10 @@ pub(crate) struct Walked {
     pub(crate) calls: Vec<(u64, u64)>,
 }
 
-/// Counters, as the kit's `stats` keeps them (what a report prints; nothing depends on them).
+/// Counters of what the search found and missed (what `longshot-lift discover` prints; nothing depends on them).
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
 pub struct Stats {
-    /// Counts by the kit's names (jt_bounded, jt_no_table ...).
+    /// Counts by name (jt_bounded, jt_no_table ...).
     pub counts: BTreeMap<&'static str, u64>,
 }
 
@@ -62,13 +61,13 @@ pub struct Discovery<'a> {
     names: HashMap<u64, String>,
     funcs: BTreeMap<u64, Walked>,
     pub(crate) jt: HashMap<u64, Vec<u64>>,
-    /// The BRs whose table was not found: (pc, register), in the order first missed (the kit's dict), with their places.
+    /// The BRs whose table was not found: (pc, register), in the order first missed, with their places.
     pub(crate) jt_missing: Vec<(u64, u32)>,
     pub(crate) jt_missing_at: HashMap<u64, usize>,
     pub(crate) preds: HashMap<u64, Rc<Preds>>,
     plt: BTreeMap<u64, plan::Plt>,
     setjmp_owners: BTreeMap<u64, Vec<u64>>,
-    /// The kit's counters.
+    /// The counters.
     pub stats: Stats,
 }
 
@@ -95,7 +94,7 @@ impl<'a> Discovery<'a> {
         }
     }
 
-    /// The kit's `discover`: every entry walked, the missed tables tried again, the PLT stubs and the setjmp owners.
+    /// The discovery: every entry walked, the missed tables tried again, the PLT stubs and the setjmp owners.
     pub fn run(&mut self) {
         let order: Vec<u64> = self.entry_order.iter().copied().filter(|e| !self.hooks.contains_key(e)).collect();
         for e in order {
@@ -103,7 +102,7 @@ impl<'a> Discovery<'a> {
             self.funcs.insert(e, w);
         }
         // A table found through another switch's edges needs those first: the misses tried once more with every
-        // function's tables known (the predecessors made again, and not kept current here, as the kit does), and the
+        // function's tables known (the predecessors made again, and not kept current here), and the
         // functions that hold a newly found one walked again.
         let missing = std::mem::take(&mut self.jt_missing);
         self.jt_missing_at.clear();
@@ -127,7 +126,7 @@ impl<'a> Discovery<'a> {
         self.find_setjmp_owners();
     }
 
-    /// The function at `entry`: its walk (the kit's `walk`).
+    /// The function at `entry`: its walk.
     pub(crate) fn walk(&mut self, entry: u64) -> Walked {
         let mut body: HashSet<u64> = HashSet::new();
         let mut order: Vec<u64> = Vec::new();
@@ -180,7 +179,7 @@ impl<'a> Discovery<'a> {
         }
     }
 
-    /// Keep a predecessor map current when a jump table of its extent is found (the kit's `add_jt_edges`).
+    /// Keep a predecessor map current when a jump table of its extent is found.
     fn add_jt_edges(&mut self, br_pc: u64, targets: &[u64]) {
         let (lo, _) = self.function_extent(br_pc);
         if let Some(preds) = self.preds.get_mut(&lo) {
@@ -191,7 +190,7 @@ impl<'a> Discovery<'a> {
         }
     }
 
-    /// The unwind range `pc` is in: [the start at or below it, the next start) (the kit's `function_extent`). Below the
+    /// The unwind range `pc` is in: [the start at or below it, the next start). Below the
     /// first start it begins at 0; past the last it has no end.
     pub(crate) fn function_extent(&self, pc: u64) -> (u64, u64) {
         let i = self.eh_starts.partition_point(|&s| s <= pc);
@@ -212,12 +211,12 @@ impl<'a> Discovery<'a> {
         {
             return None;
         }
-        let slot = adrp_page(w0, e).wrapping_add(u64::from((w1 >> 10) & 0xfff) * 8);
+        let slot = adrp(w0, e)?.wrapping_add(u64::from((w1 >> 10) & 0xfff) * 8);
         let target = self.image.u64(slot)?;
         self.entries.contains(&target).then_some(plan::Plt { target, slot })
     }
 
-    /// `t`, past up to four PLT stubs (the kit's `callee`).
+    /// `t`, past up to four PLT stubs.
     fn callee(&self, mut t: u64) -> u64 {
         for _ in 0..4 {
             match self.plt.get(&t) {

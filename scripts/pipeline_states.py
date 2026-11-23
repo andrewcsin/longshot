@@ -7,30 +7,30 @@ The repository keeps the list a release ships as separate sources in assets/pipe
     contrib/<name>.bin.xz       one per contributed list, added to and never edited by anyone else
     <source>.md                 beside each: where it comes from (who, GPU and driver, build, settings, route)
 
-nx2/make_game.py merges them (the tour's first, then the contributed ones by name; each pipeline once) into the game folder's
+longshot-build merges them (rust/crates/build-assets/src/pipelines.rs: the tour's first, then the contributed ones by name; each pipeline once) into the game folder's
 longshot_pipeline_states_shipped.bin, whose pipelines the first start's shader preparation builds before the title. The same
 sources always merge into the same bytes.
 
-    python -I nx2/pipeline_states.py <list>...                            what they hold
-    python -I nx2/pipeline_states.py add <name> <list>... --who ... --gpu ... --build ... --settings ... --route ...
+    python -I scripts/pipeline_states.py <list>...                            what they hold
+    python -I scripts/pipeline_states.py add <name> <list>... --who ... --gpu ... --build ... --settings ... --route ...
         a contributed list, contrib/<name>.bin.xz: the lists' pipelines that no other contributed list holds (to an existing
         <name>, its pipelines are kept and the new ones added), and its note contrib/<name>.md. The lists are someone else's
         files: each must be exactly a list (read_sent), or nothing is written
-    python -I nx2/pipeline_states.py tour <list>... --gpu ... --build ... --settings ... --route ...
+    python -I scripts/pipeline_states.py tour <list>... --gpu ... --build ... --settings ... --route ...
         tour.bin.xz and tour.md replaced by the lists' pipelines (the pipeline tour runs it)
-    python -I nx2/pipeline_states.py merge --out <file>                    the merged list (xz when <file> ends in .xz)
-    python -I nx2/pipeline_states.py check                                 each source whole, of this build's format, not empty,
+    python -I scripts/pipeline_states.py merge --out <file>                    the merged list (xz when <file> ends in .xz)
+    python -I scripts/pipeline_states.py check                                 each source whole, of this build's format, not empty,
                                                                           with its note; the merge the same twice (CI runs it)
-    python -I nx2/pipeline_states.py --out <file> <list>...               lists merged, each pipeline once (any lists)
-    python -I nx2/pipeline_states.py --v2 --out <file> <list>...          the same, version 1 lists converted to version 2
-    python -I nx2/pipeline_states.py --check <list>...                    each list exactly a list, as add takes one (a list
+    python -I scripts/pipeline_states.py --out <file> <list>...               lists merged, each pipeline once (any lists)
+    python -I scripts/pipeline_states.py --v2 --out <file> <list>...          the same, version 1 lists converted to version 2
+    python -I scripts/pipeline_states.py --check <list>...                    each list exactly a list, as add takes one (a list
                                                                           someone sent: read_sent), and what it holds
 
 add, tour, merge and check take --dir <sources folder> (default: the repository's assets/pipeline_states).
 
 A list may be xz-compressed (read by its magic; written so when its name ends in .xz, with fixed settings, so the same records
-always give the same bytes): the repository's are, so that its history stays small. xz, not zstd: the AppImage's Python (3.12)
-has lzma but not compression.zstd.
+always give the same bytes): the repository's are, so that its history stays small (xz, which Python's lzma reads
+everywhere).
 
 A list holds no game code: each record is a pipeline's stage code keys (hashes of the game's shaders, which the player's own
 longshot_shaders.bin turns back into the shaders), the program variant's hash, and the formats and draw state baked into the pipeline.
@@ -394,7 +394,7 @@ def sources(d):
 
 def merged(d, strict=True):
     """The shipped list's records: the sources', each pipeline once, in merge order. strict: stops on a source that does not
-    read; else it is left out with a line saying so (the build's way: nx2/make_game.py)"""
+    read; else it is left out with a line saying so (the build's way: build-assets' pipelines.rs)"""
     lists = []
     for path in sources(d):
         try:
@@ -480,7 +480,7 @@ def check_sources(d):
     if computes > COMPUTE_MOST:
         raise SystemExit("%s: the merged list names %d compute programs, more than COMPUTE_MOST (%d). The game keeps every one "
                          "of them ready at every start, about 1 MB each: measure what the list costs now and raise COMPUTE_MOST "
-                         "(nx2/pipeline_states.py has the last measurement), or prune the list. Nothing is dropped for you"
+                         "(scripts/pipeline_states.py has the last measurement), or prune the list. Nothing is dropped for you"
                          % (d, computes, COMPUTE_MOST))
     print("merged: %s" % describe(recs))
     return recs

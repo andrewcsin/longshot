@@ -167,19 +167,11 @@ pub struct Nso {
     pub eh_funcs: Vec<u64>,
 }
 
-fn u32_at(b: &[u8], at: usize) -> Option<u32> {
-    Some(u32::from_le_bytes(b.get(at..at.checked_add(4)?)?.try_into().ok()?))
-}
+use crate::le::{i32_at, u32_at, u64_at};
 
-fn u64_at(b: &[u8], at: u64) -> Option<u64> {
-    let at = usize::try_from(at).ok()?;
-    Some(u64::from_le_bytes(b.get(at..at.checked_add(8)?)?.try_into().ok()?))
-}
-
-fn i32_at(b: &[u8], at: u64) -> Option<i64> {
-    let at = usize::try_from(at).ok()?;
-    Some(i64::from(i32::from_le_bytes(b.get(at..at.checked_add(4)?)?.try_into().ok()?)))
-}
+/// The most a module's image (its segments and its bss) may take: the game's largest is about 100 MB. A header's
+/// sizes are u32s, so a damaged or crafted one could otherwise ask for gigabytes before anything is checked.
+pub const MAX_MODULE: usize = 1 << 30;
 
 /// A segment's header fields: file offset, memory offset, size, compressed size.
 fn segment_fields(raw: &[u8], i: usize) -> Option<(usize, usize, usize, usize)> {
@@ -194,7 +186,10 @@ fn segment_fields(raw: &[u8], i: usize) -> Option<(usize, usize, usize, usize)> 
 /// A segment's plain bytes: decompressed as its flags say, its hash checked when the header has one.
 fn segment_data(name: &str, raw: &[u8], flags: u32, i: usize) -> Result<Vec<u8>> {
     let bad = |detail: String| Error::format(name, format!("segment {i}: {detail}"));
-    let (foff, _, size, csize) = segment_fields(raw, i).ok_or_else(|| bad("the header is cut short".into()))?;
+    let (foff, moff, size, csize) = segment_fields(raw, i).ok_or_else(|| bad("the header is cut short".into()))?;
+    if moff.checked_add(size).is_none_or(|end| end > MAX_MODULE) {
+        return Err(bad(format!("{size} bytes at {moff:#x}: larger than any module")));
+    }
     // (a segment past the file's end is what is there of it, as the console's loader reads it: its size check fails)
     let stored = raw.get(foff..foff.saturating_add(csize).min(raw.len())).unwrap_or_default();
     let data = if flags & (1 << i) == 0 {
@@ -236,7 +231,7 @@ impl Nso {
         for (i, &seg_name) in SEGMENT_NAMES.iter().enumerate() {
             let data = segment_data(&name, raw, flags, i)?;
             let (_, moff, size, _) = segment_fields(raw, i).unwrap_or_default();
-            end = end.max(moff + size);
+            end = end.max(moff + size); // (each under MAX_MODULE: segment_data checked)
             segments.push(Segment { name: seg_name, offset: moff as u64, size: size as u64 });
             datas.push((moff, data));
         }
@@ -246,7 +241,7 @@ impl Nso {
         }
         let id = &raw[0x40..0x60];
         let kept = id.iter().rposition(|&b| b != 0).map_or(0, |p| p + 1);
-        let build_id = id[..kept].iter().map(|b| format!("{b:02x}")).collect();
+        let build_id = build_core::key::to_hex(&id[..kept]);
         let segments: [Segment; 3] = segments.try_into().map_err(|_| Error::format(&name, "three segments"))?;
         let mut nso = Nso {
             name,
@@ -296,8 +291,14 @@ impl Nso {
         if self.image.get(m as usize..m as usize + 4) != Some(b"MOD0") {
             return Err("no MOD0".into());
         }
-        let rel = |k: u64| i32_at(&self.image, m + 4 + 4 * k).map(|v| m.wrapping_add_signed(v)).ok_or("MOD0 cut short");
+        let rel = |k: u64| {
+            i32_at(&self.image, m + 4 + 4 * k).and_then(|v| m.checked_add_signed(v)).ok_or("MOD0 cut short or before 0")
+        };
         let (dynamic, bss_s, bss_e, eh_s, eh_e) = (rel(0)?, rel(1)?, rel(2)?, rel(3)?, rel(4)?);
+        // (a bss before its start, or past any module's size: a damaged MOD0, said, not a panic or a huge allocation)
+        if bss_s > bss_e || bss_e > MAX_MODULE as u64 {
+            return Err(format!("the bss {bss_s:#x}..{bss_e:#x} is not inside a module"));
+        }
         self.mod0 = m;
         self.bss = (bss_s, bss_e);
         if (self.image.len() as u64) < bss_e {
@@ -432,7 +433,7 @@ pub fn build_id(path: &Path) -> Result<Option<String>> {
     if n < head.len() || head[..4] != *b"NSO0" {
         return Ok(None);
     }
-    Ok(Some(head[0x40..0x60].iter().map(|b| format!("{b:02x}")).collect()))
+    Ok(Some(build_core::key::to_hex(&head[0x40..0x60])))
 }
 
 /// What [`unpack_in_place`] did.
@@ -579,6 +580,37 @@ pub(crate) mod tests {
         raw[0x40] = build_id;
         raw.extend_from_slice(&body);
         raw
+    }
+
+    #[test]
+    fn a_module_s_sizes_are_bounded_before_anything_is_allocated() {
+        let good = synthetic(1, false);
+        assert!(Nso::parse("m".into(), &good).is_ok());
+        // (the .data segment's size field as 4 GB, then its memory offset past any module)
+        for (at, v) in [(0x38usize, u32::MAX), (0x34, 0xF000_0000)] {
+            let mut raw = good.clone();
+            raw[at..at + 4].copy_from_slice(&v.to_le_bytes());
+            assert!(Nso::parse("m".into(), &raw).is_err(), "field {at:#x} = {v:#x}");
+        }
+    }
+
+    #[test]
+    fn a_bss_before_its_start_is_said_not_a_panic() {
+        // (MOD0 at 0x10: its bss end, field 2, made to point before address 0, and before the bss start)
+        for v in [i32::MIN, -0x10] {
+            let mut raw = synthetic(1, false);
+            let mut nso_img_field = None;
+            for i in 0..raw.len() - 4 {
+                if raw[i..i + 4] == *b"MOD0" {
+                    nso_img_field = Some(i + 4 + 4 * 2);
+                    break;
+                }
+            }
+            let at = nso_img_field.unwrap();
+            raw[at..at + 4].copy_from_slice(&v.to_le_bytes());
+            raw[0xC] &= !8; // (.text's hash not checked: the edit is to be read, not refused as damage)
+            assert!(Nso::parse("m".into(), &raw).is_err(), "bss end {v}");
+        }
     }
 
     #[test]

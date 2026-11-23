@@ -20,7 +20,7 @@ TESTS = sorted("tests/" + f for f in os.listdir(ROOT / "tests") if f.startswith(
 
 class ChangedTests(unittest.TestCase):
     def test_the_checks_that_name_a_changed_file(self):
-        picked, everything = run_all.reads_changed(TESTS, ["nx2/pipeline_states.py"])
+        picked, everything = run_all.reads_changed(TESTS, ["scripts/pipeline_states.py"])
         self.assertFalse(everything)
         self.assertIn("tests/test_pipeline_states.py", picked)
         self.assertIn("tests/test_pipeline_state_sources.py", picked)
@@ -46,7 +46,7 @@ class ChangedTests(unittest.TestCase):
         self.assertEqual(run_all.reads_changed(TESTS, [unnamed])[0], [])
 
     def test_a_module_a_test_imports_by_name(self):
-        self.assertIn("tests/test_perf_report.py", run_all.reads_changed(TESTS, ["nx2/addresses.py"])[0])   # (import addresses)
+        self.assertIn("tests/test_perf_report.py", run_all.reads_changed(TESTS, ["tests/test_perf_report.cpp"])[0])   # (named in it)
 
     def test_the_files_come_from_git_committed_or_not_and_untracked(self):
         answers = {("merge-base", "HEAD", "origin/main"): "abc123\n", ("diff", "--name-only", "abc123"): "nx2/a.py\nnx2/b.py\n",

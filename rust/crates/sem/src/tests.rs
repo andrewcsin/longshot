@@ -77,3 +77,50 @@ fn add_immediate_reads_and_writes_the_right_registers() {
     let text = f.to_string();
     assert!(text.contains("get sp") && text.contains("set x0"), "{text}");
 }
+
+/// `w` (which reads `what`) lowered into a function of its own, verified: its text, or the fault.
+fn lowered(w: u32, what: &str) -> Result<String, Fault> {
+    let insn = a64::decode(w).expect("a word that decodes");
+    assert_eq!(insn.to_string(), what);
+    let mut f = Function::new(0x8000_0000);
+    let b = f.start;
+    lower(&mut f, b, 0x8000_0000, &insn)?;
+    f.terminate(b, Term::Return);
+    f.verify().unwrap();
+    Ok(f.to_string())
+}
+
+#[test]
+fn fp16_arithmetic_is_computed_in_single_precision() {
+    for (w, what) in [
+        (0x1ee2_2820, "fadd h0, h1, h2"),
+        (0x1ee2_1820, "fdiv h0, h1, h2"),
+        (0x1ee1_c020, "fsqrt h0, h1"),
+        (0x4e42_1420, "fadd v0.8h, v1.8h, v2.8h"),
+        (0x6e42_1c20, "fmul v0.8h, v1.8h, v2.8h"),
+        (0x4e30_f820, "fmaxv h0, v1.8h"),
+    ] {
+        let text = lowered(w, what).unwrap_or_else(|e| panic!("{what}: {e:?}"));
+        assert!(text.contains("fext") && text.contains("ftrunc"), "{what}: no half through single\n{text}");
+    }
+    // (the fused, estimate and fixed-point forms of halves stay uncovered: the guest stops at them)
+    for (w, what) in [
+        (0x1fc2_0c20, "fmadd h0, h1, h2, h3"),
+        (0x4e42_0c20, "fmla v0.8h, v1.8h, v2.8h"),
+        (0x5ef9_d820, "frecpe h0, h1"),
+        (0x1ec2_fc20, "scvtf h0, w1, #1"),
+    ] {
+        assert!(matches!(lowered(w, what), Err(Fault::Unsupported(_))), "{what}");
+    }
+}
+
+#[test]
+fn dczid_el0_says_the_block_dc_zva_zeroes() {
+    // mrs x0, dczid_el0: BS 4 (16 words, 64 bytes), DZP clear
+    let text = lowered(0xd53b_00e0, "mrs x0, DCZID_EL0").unwrap();
+    assert!(text.contains("const i64 0x4") && text.contains("set x0"), "{text}");
+    // dc zva, x1: eight 8-byte stores from the 64-byte block's start
+    let text = lowered(0xd50b_7421, "sys #3, c7, c4, #1, x1").unwrap();
+    assert_eq!(text.matches("store").count(), 8, "{text}");
+    assert!(text.contains("0xffffffffffffffc0"), "{text}");
+}

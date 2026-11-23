@@ -207,9 +207,16 @@ next build a first build. The game folder must not be inside the work folder, th
 
 ## The guest profile
 
-The lifter places and optimises the game's code by the guest profile, `assets/profiles/guest.profile` ([the
-builder](builder.md#the-guest-profile)). It replaces the hot list and the hot pieces' clang profile. It holds
-addresses, hashes and counts, nothing of the game's code, so it is committed.
+The lifter places and optimises the game's code by the guest profile, `assets/profiles/guest.profile.xz` ([the
+builder](builder.md#the-guest-profile); what it was recorded on: [assets/profiles](../../../assets/profiles/README.md)).
+It replaces the hot list and the hot pieces' clang profile. It holds addresses, hashes and counts, nothing of the
+game's code, so it is committed, xz-compressed (2.8 MB; 13.8 MB of text), and read as it is.
+
+Every build uses it: branch weights and entry counts in the IR; the functions that ran most in `lifted_hot_*` units at
+`-O2` (`RX_HOT_OPT`); the functions it saw never run in `lifted_cold_*` units at `-O0` (`RX_COLD_OPT`; `longshot-lift
+lift --cold-unit-cost 0` keeps them in the regular units). A function whose code changed since the recording (a game
+update, an ExeFS patch) takes none of its counts: it is built as without a profile. `--guest-profile <file>` builds
+with another profile, `--guest-profile generate` an instrumented game to record one.
 
 ### Record the guest profile
 
@@ -218,31 +225,38 @@ addresses, hashes and counts, nothing of the game's code, so it is committed.
    `<work>/gen/profile_map.txt` says what each counter counts).
 2. Play the scenes the profile should cover with that folder's game and `HOS_GUEST_PROFILE=<raw>` set: `host/guest_profile.c` writes the counts every 10 s and at exit. Create
    `<raw>.reset` to clear the counters (after the loading), `<raw>.dump` to write them now.
-3. Make the profile, adding to the committed one: `longshot-lift profile --map <work>/gen/profile_map.txt --raw <raw>
-   --into assets/profiles/guest.profile --out assets/profiles/guest.profile`. Several `--raw` files add up.
-4. Build again: the profile is in the lift's key, so the next build lifts and compiles the game with it.
+3. Make the profile, adding to the committed one (read compressed as it is), and compress it: `longshot-lift profile
+   --map <work>/gen/profile_map.txt --raw <raw> --into assets/profiles/guest.profile.xz --out guest.profile`, then
+   `xz -9e -c guest.profile > assets/profiles/guest.profile.xz`. Several `--raw` files add up. The counts of the
+   same code add up; a function whose code changed keeps the new runs' alone. Leaving `--into` out starts afresh.
+4. Build again: the profile is in the lift's key, so the next build lifts and compiles the game with it. Note what it
+   was recorded on in assets/profiles/README.md.
 
 A profile changes the game's code layout and levels: measure it like any perf change (the
 [measure skill](../../../.claude/skills/measure/SKILL.md)), on this PC and another GPU.
 
-`--guest-profile <file>` builds with a profile not committed yet, to measure it first. No guest profile is committed
-yet, so every function is built at the lifted units' level. These steps were run on the game for the six scenes of the
-old hot list (`dev.py ab`'s hyrule-field, hyrule-field-adult, market, kakariko, deku-tree, fire-temple).
+`--guest-profile <file>` builds with a profile not committed yet, to measure it first.
 
 ## Build times
 
-Measured on a Ryzen 9 7900X (12 cores, 30 GB), NVMe SSD, Linux, `--jobs 6`, from `build_times.json` in the work
-folder: a **first build** of the game's 1,011 units took 7 minutes (421 s, the compile 419 s of it; its lift came from
-the store, and a cold lift adds about 15 s at 6 jobs), and an **update with nothing changed** 2.2 s (read 0.8 s, lift
-0.1, compile 0.3, finish 0.9). A rebuild that compiled two changed units and linked took 10.3 s. The shader preparation comes after and is not in
-these times: about 5 minutes on an RTX 3090 with `most`. These were measured before the giant-function split and the
-compile caps (above), which cut the compile's CPU time by 16 %. At 23 jobs (the default here: all 24 threads but one),
-with the split, the caps and no unit texts kept, a first build with a cold lift took 180 s (lift 5 s, compile 164 s,
-finish 9 s), and its work folder holds 1.7 GB; an update with nothing changed 10 s, nearly all of it the finish's
-assets. With a guest profile and its never-run functions at `-O0` (`RX_COLD_OPT`), 124 s against 183 s with them at
-`-O1` (the compilers' time summed 1,858 s against 3,233 s; the executable 774 MB against 590 MB).
+Measured on a Ryzen 9 7900X (12 cores, 24 threads, 30 GB), NVMe SSD, Linux, at the default jobs (23: every thread but
+one), from `build_times.json` in the work folder, with the giant-function split and the compile caps (above) and no unit
+texts kept. A **first build** with a cold lift took 180 s (lift 5 s, compile 164 s, finish 9 s). It compiles about
+1,000 units: the lifted game's 495 (the lift's units, [the builder](builder.md#the-units-texts)) and the host's, the
+renderer's and the third-party code's, which a release's prebuilt objects mostly spare. Its work folder then holds
+1.7 GB. An **update with nothing changed** took 10 s, nearly all of it the finish's assets. With a guest profile and its
+never-run functions at `-O0` (`RX_COLD_OPT`), a first build took 124 s against 183 s with them at `-O1` (the compilers'
+time summed 1,858 s against 3,233 s; the executable 774 MB against 590 MB). The shader preparation comes after and is
+not in these times: about 5 minutes on an RTX 3090 with `most`.
 
-These numbers are quoted in the player docs (`docs/user/`): change them together. How to measure them again:
+### Disk space
+
+A first build needs **about 5 GB free**: the work folder ends at 1.7 GB, the game folder about 1 GB, a release's
+longshot-build unpacks what it carries into its cache (about 0.6 GB: the sources and the build tools), and the builder
+warns (`low_disk_space`) below 3 GB free for a first build ([where things are](#where-things-are)). This is the one
+place the number is worked out: the player docs ([requirements](../../user/requirements.md)) link here.
+
+The player docs (`docs/user/`) quote the disk space ([above](#disk-space)) and link here: change them together. How to measure them again:
 [developing](../developing.md#measure-the-build-time).
 
 ## When a build stops

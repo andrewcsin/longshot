@@ -3,14 +3,14 @@
 //!
 //! 1. [`forward`]: in a block, a location read after it was written or read, with no call or SVC between, is the
 //!    value it has (a block's values are its own: a location's value reaches another block through the location).
-//! 1. [`share_pure`]: in a block, a pure op that an earlier one already computes (the same op of the same operands,
+//! 2. [`share_pure`]: in a block, a pure op that an earlier one already computes (the same op of the same operands,
 //!    once reads are forwarded: each instruction's FPCR bits, a register's bitcasts) is that op's value.
-//! 2. [`dead_writes`]: a write of a location that nothing reads before it is written again, on every path, goes
+//! 3. [`dead_writes`]: a write of a location that nothing reads before it is written again, on every path, goes
 //!    (most flag writes: an ADDS whose flags no branch reads). A location is read by every way the state leaves the
 //!    function or goes to the host: a call, an SVC, a return, a tail call, a trap, an indirect jump.
-//! 3. [`dead_values`]: an instruction that only makes a value nobody reads goes.
+//! 4. [`dead_values`]: an instruction that only makes a value nobody reads goes.
 
-use mir::{BlockId, Dest, Function, Loc, Op, Value};
+use mir::{BlockId, Function, Loc, Op, Value};
 use std::collections::HashMap;
 
 /// What [`simplify`] removed.
@@ -126,39 +126,12 @@ pub fn forward(f: &mut Function) -> usize {
     n
 }
 
-/// The locations as bits of a `u128` (there are fewer than 128).
-struct Locs(HashMap<Loc, u32>);
-
-impl Locs {
-    fn new() -> Locs {
-        let map: HashMap<Loc, u32> = Loc::all().enumerate().map(|(i, l)| (l, i as u32)).collect();
-        assert!(map.len() <= 128, "the locations fit a u128");
-        Locs(map)
-    }
-
-    fn bit(&self, l: Loc) -> u128 {
-        1 << self.0[&l]
-    }
-}
-
 const ALL: u128 = u128::MAX;
 
 /// The writes of a location that nothing reads before it is written again, removed. How many.
 pub fn dead_writes(f: &mut Function) -> usize {
-    let locs = Locs::new();
     let nb = f.block_count();
-    let succs: Vec<Vec<usize>> = (0..nb)
-        .map(|b| {
-            let term = f.block(BlockId(b as u32)).term.as_ref().expect("a finished function");
-            term.edges()
-                .iter()
-                .filter_map(|e| match e.to {
-                    Dest::Block(t) => Some(t.0 as usize),
-                    _ => None,
-                })
-                .collect()
-        })
-        .collect();
+    let succs = f.succs();
     let exits: Vec<bool> =
         (0..nb).map(|b| f.block(BlockId(b as u32)).term.as_ref().is_some_and(|t| t.exposes_state())).collect();
 
@@ -167,8 +140,8 @@ pub fn dead_writes(f: &mut Function) -> usize {
     let live_before = |f: &Function, b: usize, mut live: u128| -> u128 {
         for &v in f.block(BlockId(b as u32)).insts.iter().rev() {
             match f.inst(v).op {
-                Op::Set(loc, _) => live &= !locs.bit(loc),
-                Op::Get(loc) => live |= locs.bit(loc),
+                Op::Set(loc, _) => live &= !loc.bit(),
+                Op::Get(loc) => live |= loc.bit(),
                 ref op if op.exposes_state() => live = ALL,
                 _ => {}
             }
@@ -197,13 +170,13 @@ pub fn dead_writes(f: &mut Function) -> usize {
         for &v in insts.iter().rev() {
             match f.inst(v).op {
                 Op::Set(loc, _) => {
-                    if live & locs.bit(loc) == 0 {
+                    if live & loc.bit() == 0 {
                         removed += 1;
                         continue;
                     }
-                    live &= !locs.bit(loc);
+                    live &= !loc.bit();
                 }
-                Op::Get(loc) => live |= locs.bit(loc),
+                Op::Get(loc) => live |= loc.bit(),
                 ref op if op.exposes_state() => live = ALL,
                 _ => {}
             }

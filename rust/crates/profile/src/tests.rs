@@ -57,3 +57,24 @@ fn the_hash_follows_every_word() {
     assert_ne!(code_hash([1, 2]), code_hash([2, 1]));
     assert_eq!(code_hash([0xd65f_03c0]), code_hash([0xd65f_03c0]));
 }
+
+#[test]
+fn a_profile_reads_from_its_xz_file_and_a_changed_function_takes_none_of_its_counts() {
+    let p = sample();
+    let dir = std::env::temp_dir().join(format!("longshot-profile-xz-{}", std::process::id()));
+    std::fs::create_dir_all(&dir).unwrap();
+    let (plain, packed) = (dir.join("guest.profile"), dir.join("guest.profile.xz"));
+    std::fs::write(&plain, p.to_text()).unwrap();
+    let mut xz = Vec::new();
+    lzma_rs::xz_compress(&mut p.to_text().as_bytes(), &mut xz).unwrap();
+    std::fs::write(&packed, xz).unwrap();
+    assert_eq!(Profile::load(&packed).unwrap(), p);
+    assert_eq!(Profile::load(&plain).unwrap(), p);
+    std::fs::write(&packed, b"\xFD7zXZ\x00 damaged").unwrap();
+    assert!(Profile::load(&packed).is_err());
+    let _ = std::fs::remove_dir_all(&dir);
+    // (the function's words changed since the recording: no counts, not hot, not cold)
+    let read = p;
+    assert!(read.function(0x8000_0000, 0x4321).is_none());
+    assert!(!read.never_ran("abcd", 0x8000_0000, 0x4321));
+}

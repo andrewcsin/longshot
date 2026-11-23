@@ -4,14 +4,15 @@ use crate::{Fault, Sem};
 use a64::{Barrier, Insn, SysReg};
 use mir::{BinOp, Flag, Loc, Op, Type, UnOp};
 
-/// CNTFRQ_EL0 as the old lifter answers it: the Switch's 19.2 MHz.
+/// CNTFRQ_EL0: the Switch's 19.2 MHz (the runtime's counter, recomp_cntpct, counts at it).
 const COUNTER_FREQUENCY: u64 = 19_200_000;
-/// CTR_EL0 as the old lifter answers it: the Switch 2's cache type.
+/// CTR_EL0: the Switch 2's cache type.
 const CACHE_TYPE: u64 = 0x8444_c004;
-/// The host's bit kept above FPCR's 32 bits (the old lifter's RECOMP_FPX_INHIBIT): an MSR FPCR leaves it.
-const FPCR_HOST_BITS: u128 = 1 << 32;
 /// CNTPCT_EL0, read as the virtual counter is.
 const CNTPCT_EL0: SysReg = SysReg::new(3, 3, 14, 0, 1);
+/// DCZID_EL0: DC ZVA allowed (DZP clear), its block 2^BS words, BS 4: the 64 bytes DC ZVA zeroes here.
+const DCZID_EL0: SysReg = SysReg::new(3, 3, 0, 0, 7);
+const ZVA_BLOCK: u64 = 4;
 
 impl Sem<'_> {
     pub(crate) fn system(&mut self, insn: &Insn) -> Result<(), Fault> {
@@ -53,16 +54,14 @@ impl Sem<'_> {
             Insn::Mrs { reg, rt } => {
                 let v = match reg {
                     SysReg::NZCV => self.nzcv(),
-                    SysReg::FPCR => {
-                        let f = self.get(Loc::Fpcr);
-                        self.and_k(f, 0xffff_ffff)
-                    }
+                    SysReg::FPCR => self.get(Loc::Fpcr),
                     SysReg::FPSR => self.get(Loc::Fpsr),
                     SysReg::TPIDR_EL0 => self.get(Loc::Tpidr),
                     SysReg::TPIDRRO_EL0 => self.get(Loc::TpidrRo),
                     SysReg::CNTVCT_EL0 | CNTPCT_EL0 => self.op(Op::Counter),
                     SysReg::CNTFRQ_EL0 => self.k64(COUNTER_FREQUENCY),
                     r if r == SysReg::new(3, 3, 0, 0, 1) => self.k64(CACHE_TYPE),
+                    DCZID_EL0 => self.k64(ZVA_BLOCK),
                     _ => return Err(Fault::Undefined),
                 };
                 self.write(rt, v, false);
@@ -74,11 +73,9 @@ impl Sem<'_> {
                         let (n, z, c, v) = (self.bit(x, 31), self.bit(x, 30), self.bit(x, 29), self.bit(x, 28));
                         self.set_nzcv(n, z, c, v);
                     }
+                    // (its upper half is RES0)
                     SysReg::FPCR => {
-                        let low = self.and_k(x, 0xffff_ffff);
-                        let old = self.get(Loc::Fpcr);
-                        let host = self.and_k(old, FPCR_HOST_BITS);
-                        let v = self.bin(BinOp::Or, low, host);
+                        let v = self.and_k(x, 0xffff_ffff);
                         self.set(Loc::Fpcr, v);
                     }
                     SysReg::FPSR => self.set(Loc::Fpsr, x),

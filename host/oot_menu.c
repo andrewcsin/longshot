@@ -24,8 +24,8 @@ int hos_oot_menu_sprint_active(void) {
 static void sprint_menu_tick(uint64_t screen) {
     if (!screen || !hos_mem_region(screen, 8)) return;
     const uint64_t vt = G64(screen);
-    if (vt == g_module_base + 0x84c0baa8ULL || vt == g_module_base + 0x84c08aa0ULL ||
-        vt == g_module_base + 0x84c07798ULL || vt == g_module_base + 0x84c04a18ULL)
+    if (vt == 0x84c0baa8ULL || vt == 0x84c08aa0ULL ||
+        vt == 0x84c07798ULL || vt == 0x84c04a18ULL)
         __atomic_store_n(&sprint_menu_seen, 1, __ATOMIC_RELAXED);
 }
 #ifndef LONGSHOT_ENV_H   /* (env_on: the switches' one rule) */

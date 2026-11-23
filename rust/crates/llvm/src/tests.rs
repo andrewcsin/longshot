@@ -34,7 +34,7 @@ fn sample() -> Function {
 #[test]
 fn writes_the_abi_and_the_sync() {
     let mut m = Module::new(Options::default());
-    m.add(&sample());
+    m.add(&sample(), Runs::default());
     let text = m.finish();
     assert!(text.contains("define void @f_80001000(ptr noalias nocapture %c)"), "{text}");
     assert!(text.contains("declare void @f_80002000(ptr nocapture)"));
@@ -59,7 +59,7 @@ fn a_function_without_calls_reads_what_it_reads_and_writes_back_what_it_writes()
     f.push(b, Op::Set(Loc::X(2), x0));
     f.terminate(b, Term::Return);
     let mut m = Module::new(Options::default());
-    m.add(&f);
+    m.add(&f, Runs::default());
     let text = m.finish();
     let field = |offset: u64| text.matches(&format!("getelementptr inbounds i8, ptr %c, i64 {offset}\n")).count();
     assert_eq!((field(0), field(16)), (1, 1), "x0 read once, x2 written once:\n{text}");
@@ -68,16 +68,10 @@ fn a_function_without_calls_reads_what_it_reads_and_writes_back_what_it_writes()
 
 #[test]
 fn clang_accepts_it() {
-    let Some(clang) = ["clang", "clang-23"]
-        .into_iter()
-        .find(|c| std::process::Command::new(c).arg("--version").output().is_ok_and(|o| o.status.success()))
-    else {
-        eprintln!("llvm: clang not found, the IR's text checked only");
-        return;
-    };
+    let Some(clang) = clang() else { return };
     let mut m = Module::new(Options::default());
-    m.add(&sample());
-    m.add(&vector_sample());
+    m.add(&sample(), Runs::default());
+    m.add(&vector_sample(), Runs::default());
     let dir = std::env::temp_dir().join(format!("longshot-lift-llvm-{}", std::process::id()));
     std::fs::create_dir_all(&dir).unwrap();
     let ll = dir.join("t.ll");
@@ -96,7 +90,7 @@ fn clang_accepts_it() {
 #[test]
 fn an_instrumented_module_counts_each_block_and_branch_and_registers_them() {
     let mut m = Module::instrumented(Options::default(), "lifted_007");
-    m.add_with(&sample(), Runs { hash: 0xabc, ..Runs::default() });
+    m.add(&sample(), Runs { hash: 0xabc, ..Runs::default() });
     let counted = m.counted().to_vec();
     let text = m.finish();
     // (two blocks and b1's branch)
@@ -123,25 +117,35 @@ fn a_profile_gives_the_branch_its_weights_and_the_function_its_entries() {
     counts.blocks.insert(0x8000_1004, 100);
     counts.taken.insert(0x8000_1004, 90);
     let mut m = Module::new(Options::default());
-    m.add_with(&sample(), Runs { hash: 1, counts: Some(&counts), cold: false });
+    m.add(&sample(), Runs { hash: 1, counts: Some(&counts), cold: false });
     let text = m.finish();
     assert!(text.contains("!{!\"function_entry_count\", i64 40}"), "{text}");
     assert!(text.contains("!{!\"branch_weights\", i32 90, i32 10}"), "{text}");
     compiles(&text);
     let mut cold = Module::new(Options::default());
-    cold.add_with(&sample(), Runs { hash: 1, counts: None, cold: true });
+    cold.add(&sample(), Runs { hash: 1, counts: None, cold: true });
     assert!(cold.finish().contains("(ptr noalias nocapture %c) #1 {"));
 }
 
 /// Where clang is found, that it compiles `text` at -O1.
-fn compiles(text: &str) {
-    let Some(clang) = ["clang", "clang-23"]
+/// The clang the tests compile with; a test fails without one, unless `LONGSHOT_NO_CLANG=1` says to pass over what
+/// needs it.
+pub(crate) fn clang() -> Option<&'static str> {
+    let found = ["clang", "clang-23"]
         .into_iter()
-        .find(|c| std::process::Command::new(c).arg("--version").output().is_ok_and(|o| o.status.success()))
-    else {
-        return;
-    };
-    let dir = std::env::temp_dir().join(format!("longshot-lift-llvm-p{}-{}", std::process::id(), text.len()));
+        .find(|c| std::process::Command::new(c).arg("--version").output().is_ok_and(|o| o.status.success()));
+    if found.is_none() && std::env::var("LONGSHOT_NO_CLANG").as_deref() != Ok("1") {
+        panic!("no clang to compile the lifted IR with (LONGSHOT_NO_CLANG=1 passes over these checks)");
+    }
+    found
+}
+
+fn compiles(text: &str) {
+    let Some(clang) = clang() else { return };
+    // (a folder of each call's own: tests run at once)
+    static NEXT: std::sync::atomic::AtomicUsize = std::sync::atomic::AtomicUsize::new(0);
+    let n = NEXT.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+    let dir = std::env::temp_dir().join(format!("longshot-lift-llvm-p{}-{n}", std::process::id()));
     std::fs::create_dir_all(&dir).unwrap();
     let ll = dir.join("t.ll");
     std::fs::write(&ll, text).unwrap();
@@ -203,7 +207,7 @@ fn vector_sample() -> Function {
 #[test]
 fn writes_vectors() {
     let mut m = Module::new(Options::default());
-    m.add(&vector_sample());
+    m.add(&vector_sample(), Runs::default());
     let text = m.finish();
     assert!(text.contains("<float 0x4000000000000000, float 0x4000000000000000"), "{text}");
     assert!(text.contains("@llvm.fptosi.sat.v4i32.v4f32"), "{text}");
@@ -225,7 +229,7 @@ fn a_call_gives_back_the_callee_saved_registers() {
     let field =
         |text: &str, offset: u64| text.matches(&format!("getelementptr inbounds i8, ptr %c, i64 {offset}\n")).count();
     let mut m = Module::new(Options::default());
-    m.add(&f);
+    m.add(&f, Runs::default());
     let text = m.finish();
     let entry = text.split("call void @f_80002000").next().unwrap();
     assert_eq!(field(entry, 19 * 8), 1, "x19 read before the call, at entry:\n{text}");
@@ -233,7 +237,7 @@ fn a_call_gives_back_the_callee_saved_registers() {
     assert_eq!(field(entry, 0), 0, "x0 not read before the call:\n{text}");
     assert_eq!(field(&text, 0), 1, "x0 read after it:\n{text}");
     let mut all = Module::new(Options { callee_saved: false, ..Options::default() });
-    all.add(&f);
+    all.add(&f, Runs::default());
     let text = all.finish();
     assert_eq!(field(&text, 19 * 8), 1, "without the rule, x19 is read after the call alone:\n{text}");
     assert_eq!(field(text.split("call void @f_80002000").next().unwrap(), 19 * 8), 0);
@@ -281,8 +285,8 @@ fn checked_sample(entry: u64) -> Function {
 #[test]
 fn a_fast_path_branches_around_its_helper_written_once_per_module() {
     let mut m = Module::new(Options::default());
-    m.add(&checked_sample(0x8000_5000));
-    m.add(&checked_sample(0x8000_6000));
+    m.add(&checked_sample(0x8000_5000), Runs::default());
+    m.add(&checked_sample(0x8000_6000), Runs::default());
     let text = m.finish();
     assert_eq!(text.matches("define internal float @lifter.test.add(float %p0, float %p1) #2 {").count(), 1, "{text}");
     assert_eq!(text.matches("call float @lifter.test.add(float %v").count(), 2, "{text}");
@@ -292,8 +296,94 @@ fn a_fast_path_branches_around_its_helper_written_once_per_module() {
     assert!(text.contains("attributes #2 = { nounwind willreturn noinline cold optsize memory(none) }"), "{text}");
     compiles(&text);
     let mut counted = Module::new(Options { count_checks: true, ..Options::default() });
-    counted.add(&checked_sample(0x8000_5000));
+    counted.add(&checked_sample(0x8000_5000), Runs::default());
     let text = counted.finish();
     assert!(text.contains("load i64, ptr @lifter_slow_checks"), "{text}");
+    compiles(&text);
+}
+
+#[test]
+fn a_piece_edge_that_polls_polls() {
+    // (a piece whose back edge to its own loop head, in another piece, is a polled piece edge)
+    for poll in [true, false] {
+        let mut f = Function::new(0x8000_1000);
+        f.pieces = Some(mir::Pieces { base: "f_80001000".into(), index: 1 });
+        let b0 = f.start;
+        let x0 = f.push(b0, Op::Get(Loc::X(0)));
+        f.push(b0, Op::Set(Loc::X(1), x0));
+        f.terminate(b0, Term::Jump(Edge::new(Dest::Piece { piece: 2, entry: 0 }, poll)));
+        f.verify().unwrap();
+        let mut m = Module::new(Options::default());
+        m.add(&f, Runs::default());
+        // (the other piece, in the same module in a lift)
+        let text = m.finish() + "declare void @f_80001000.p2(ptr)\n";
+        let polls = text.contains("call void @a64_poll_cur()");
+        assert_eq!(polls, poll, "{text}");
+        assert!(text.contains("musttail call void @f_80001000.p2(ptr %c)"), "{text}");
+        compiles(&text);
+    }
+}
+
+#[test]
+fn a_mark_on_the_gpu_bitmap_asks_for_both_its_pages() {
+    // (a shared mark spans up to 4 KB: it may start on a page the GPU does not map and end on one it does)
+    let mut f = Function::new(0x8000_1000);
+    let b0 = f.start;
+    let a = f.push(b0, Op::Get(Loc::X(0)));
+    f.push(b0, Op::Mark { addr: a, bytes: 4096 });
+    f.terminate(b0, Term::Return);
+    f.verify().unwrap();
+    let mut m = Module::new(Options { mark_bitmap: true, ..Options::default() });
+    m.add(&f, Runs::default());
+    let text = m.finish();
+    assert_eq!(text.matches("getelementptr inbounds i8, ptr @a64_gpu_pages").count(), 2, "{text}");
+    assert_eq!(text.matches("ptr @a64_dirty, i64").count(), 2, "one mark of two pages: {text}");
+    compiles(&text);
+}
+
+#[test]
+fn a_thread_local_global_is_asked_for_at_each_access() {
+    // (two reads with a call between, where the fiber may move to another host thread: two asks of the accessor,
+    // which LLVM cannot see into)
+    let mut f = Function::new(0x8000_1000);
+    let b0 = f.start;
+    let g = mir::Global::thread_local("hos_tls_thing");
+    f.push(b0, Op::HostLoad { global: g.clone(), ty: Type::I32 });
+    f.push(b0, Op::Call { target: 0x8000_2000 });
+    f.push(b0, Op::HostLoad { global: g, ty: Type::I32 });
+    f.terminate(b0, Term::Return);
+    f.verify().unwrap();
+    let mut m = Module::new(Options::default());
+    m.add(&f, Runs::default());
+    let text = m.finish();
+    assert_eq!(text.matches("= call ptr @tls.hos_tls_thing()").count(), 2, "{text}");
+    assert!(text.contains("define weak hidden ptr @tls.hos_tls_thing() noinline"), "{text}");
+    let body = &text[text.find("define void @f_80001000").unwrap()..];
+    assert!(!body[..body.find("\n}").unwrap()].contains("llvm.threadlocal.address"), "{text}");
+    compiles(&text);
+}
+
+#[test]
+fn a_nan_constant_is_defined_with_its_payload() {
+    // (a float NaN with a payload, a bitcast of an integer constant, and a splat of it: each defined, the payload kept)
+    let mut f = Function::new(0x8000_1000);
+    let b0 = f.start;
+    let int = f.push(b0, Op::Const { ty: Type::I32, value: 0x7fc0_1234 });
+    let nan = f.push(b0, Op::Bitcast(Type::F32, int));
+    let lanes = f.push(b0, Op::Splat(Type::Vec(4, mir::Elem::F32), nan));
+    let v = f.push(b0, Op::Bitcast(mir::V128, lanes));
+    f.push(b0, Op::Set(Loc::V(0), v));
+    let back = f.push(b0, Op::Bitcast(Type::I32, nan));
+    let wide = f.push(b0, Op::Cast(mir::Cast::Zext, Type::I64, back));
+    f.push(b0, Op::Set(Loc::X(0), wide));
+    f.terminate(b0, Term::Return);
+    f.verify().unwrap();
+    let mut m = Module::new(Options::default());
+    m.add(&f, Runs::default());
+    let text = m.finish();
+    for x in [nan, lanes] {
+        assert!(text.contains(&format!("%v{} = ", x.0)), "%v{} defined: {text}", x.0);
+    }
+    assert!(text.contains(&format!("bitcast i32 {} to float", 0x7fc0_1234)), "{text}");
     compiles(&text);
 }

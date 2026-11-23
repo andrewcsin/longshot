@@ -1,5 +1,6 @@
 //! The Advanced SIMD structure loads and stores: LD1 ... LD4, LD1R ... LD4R, ST1 ... ST4.
 
+use crate::mem::space;
 use crate::vreg::{int_type, vector_of};
 use crate::{Fault, Sem};
 use a64::{Insn, PostIndex, Structure};
@@ -115,8 +116,4 @@ impl Sem<'_> {
             _ => unreachable!("1 to 4 vectors"),
         }
     }
-}
-
-fn space(stack: bool) -> mir::Space {
-    if stack { mir::Space::Stack } else { mir::Space::Guest }
 }

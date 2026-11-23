@@ -18,7 +18,7 @@ use mir::{
     BinOp, BlockId, Callee, Dest, Edge, FBinOp, FCast, FClass, FPred, FUnOp, Flag, Function, Global, HostArg, Loc, Op,
     Order, Pred, Reduce, Rmw, Space, Table, Term, Type, UnOp, Value,
 };
-use std::collections::{BTreeMap, BTreeSet};
+use std::collections::{BTreeMap, BTreeSet, HashMap};
 use std::fmt::Write;
 
 pub mod regs;
@@ -69,7 +69,8 @@ pub struct Options {
     pub count_checks: bool,
     /// Direct calls and tail calls of lifted functions pass guest registers in machine registers ([`regs`]): each
     /// function gets a body `f_<entry>.r` beside its context entry `f_<entry>`. Which entries are lifted functions
-    /// (have a body) the module is told ([`Module::set_lifted`]); the others are called through the context.
+    /// (have a body), and what each does to the state, the module is told ([`Module::set_summaries`]); the others are
+    /// called through the context.
     pub reg_calls: bool,
 }
 
@@ -98,8 +99,8 @@ pub struct Module {
     /// The bodies ([`regs`]) called, and those the module defines, by entry.
     called_bodies: BTreeSet<u64>,
     defined_bodies: BTreeSet<u64>,
-    /// The entries of the lifted functions (each has a body), with [`Options::reg_calls`].
-    lifted: std::sync::Arc<BTreeSet<u64>>,
+    /// The lifted functions (each has a body) and their summaries, by entry, with [`Options::reg_calls`].
+    summaries: std::sync::Arc<HashMap<u64, mir::Summary>>,
     runtime: BTreeSet<&'static str>,
     intrinsics: BTreeSet<String>,
     tables: BTreeSet<Table>,
@@ -169,7 +170,7 @@ impl Module {
             called: BTreeSet::new(),
             called_bodies: BTreeSet::new(),
             defined_bodies: BTreeSet::new(),
-            lifted: std::sync::Arc::new(BTreeSet::new()),
+            summaries: std::sync::Arc::new(HashMap::new()),
             runtime: BTreeSet::new(),
             intrinsics: BTreeSet::new(),
             tables: BTreeSet::new(),
@@ -192,15 +193,22 @@ impl Module {
         self.source_filename = Some(name.to_string());
     }
 
-    /// The entries of every lifted function of the program (each has a body, [`regs`]): with
-    /// [`Options::reg_calls`], a direct call of one of them passes registers; any other is called through the context.
-    pub fn set_lifted(&mut self, lifted: std::sync::Arc<BTreeSet<u64>>) {
-        self.lifted = lifted;
+    /// Every lifted function of the program by entry (each has a body, [`regs`]), with what it does to the guest
+    /// state through every function it calls: with [`Options::reg_calls`], a direct call of one of them passes the
+    /// registers it reads or writes, and keeps in the caller's slots what it does not write; any other is called
+    /// through the context.
+    pub fn set_summaries(&mut self, summaries: std::sync::Arc<HashMap<u64, mir::Summary>>) {
+        self.summaries = summaries;
+    }
+
+    /// A direct call of `entry`: its summary when it passes registers.
+    fn reg_summary(&self, entry: u64) -> Option<mir::Summary> {
+        if self.opts.reg_calls { self.summaries.get(&entry).copied() } else { None }
     }
 
     /// Whether a direct call of `entry` passes registers.
     fn reg_target(&self, entry: u64) -> bool {
-        self.opts.reg_calls && self.lifted.contains(&entry)
+        self.reg_summary(entry).is_some()
     }
 
     /// A module whose functions count their blocks' entries and their branches' taken edges, for a profile: `unit` is
@@ -514,7 +522,7 @@ impl<'m, 'f> FnWriter<'m, 'f> {
         if reg_body || has_reg_call {
             used.extend(regs::ARGS);
         }
-        let target = |t: u64| m.reg_target(t);
+        let target = |t: u64| m.reg_summary(t);
         let sync = sync::sync(f, m.opts.callee_saved, &sync::RegSync { body: reg_body, target: &target });
         FnWriter {
             m,
@@ -808,7 +816,9 @@ impl<'m, 'f> FnWriter<'m, 'f> {
         );
         self.m.defined_bodies.insert(self.f.entry);
         self.label("entry");
-        for l in regs::ARGS {
+        // (only those the function reads or writes: a caller passes no value for the others, which the context holds)
+        let s = self.m.reg_summary(self.f.entry).unwrap_or(mir::Summary::ALL);
+        for l in regs::ARGS.into_iter().filter(|l| (s.reads | s.writes) & l.bit() != 0) {
             let p = self.ctx_ptr(loc_offset(l));
             self.line(format!("store i64 %a.{l}, ptr {p}, align 8"));
         }
@@ -879,17 +889,28 @@ impl<'m, 'f> FnWriter<'m, 'f> {
         if self.reg_body { self.ret_ctx() } else { self.line("ret void") }
     }
 
-    /// A direct call of the body of `target` with the slots' registers: what it returns into the slots.
+    /// A direct call of the body of `target` with the slots' registers it reads or writes (poison for the others: it
+    /// neither reads them nor gives them back): of what it returns, those it may write into the slots.
     fn call_body(&mut self, target: u64) {
         self.m.called_bodies.insert(target);
-        let args = self.args_from_slots();
+        let s = self.m.reg_summary(target).expect("a register call's callee has a summary");
+        let mut args = String::new();
+        for l in regs::ARGS {
+            if (s.reads | s.writes) & l.bit() != 0 {
+                let t = self.temp();
+                self.line(format!("{t} = load i64, ptr {}", loc_name(l)));
+                let _ = write!(args, ", i64 {t}");
+            } else {
+                args.push_str(", i64 poison");
+            }
+        }
         let r = self.temp();
         self.line(format!(
             "{r} = call preserve_nonecc {} @{}(ptr %c{args})",
             regs::RET_TYPE,
             regs::body(&format!("f_{target:08x}"))
         ));
-        for (i, l) in regs::RETS.iter().enumerate() {
+        for (i, l) in regs::RETS.iter().enumerate().filter(|(_, l)| s.writes & l.bit() != 0) {
             let x = self.temp();
             self.line(format!("{x} = extractvalue {} {r}, {i}", regs::RET_TYPE));
             self.line(format!("store i64 {x}, ptr {}", loc_name(*l)));

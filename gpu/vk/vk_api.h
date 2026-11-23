@@ -14,7 +14,7 @@
 extern "C" {
 #endif
 
-#define MKWVK_API_VERSION 46   /* (44: binding_is_default; 45: Windows Vulkan loader resolver; 46: romfs_read) */
+#define MKWVK_API_VERSION 47   /* (45: Windows Vulkan loader resolver; 46: romfs_read; 47: no romfs_dir) */
 
 enum { OUTPUT_TRIAL_EXPIRED, OUTPUT_TRIAL_PREPARING, OUTPUT_TRIAL_READY, OUTPUT_TRIAL_ACTIVE, OUTPUT_TRIAL_SHOWN };
 enum { HOS_MONITOR_CURRENT = 1, HOS_MONITOR_PRIMARY = 2 };
@@ -285,9 +285,6 @@ typedef struct MkwVkHost {
     /* (longshot) the controller face of the button prompts the game was given at its start (host/prompts.c): HOS_PROMPT_*;
        -1 none (the game's own icons), or not chosen yet */
     int (*prompt_face)(void);
-    /* (longshot) the game's romfs folder (--romfs, or romfs beside the executable): the overlays read the game's own menu font
-       from it (gpu/vk/vk_imgui.cpp), in memory only */
-    const char *(*romfs_dir)(void);
     /* (longshot) ultrawide's menus (host/oot_wide_sites.c WIDE_KEEP_*): keep_mask sets which of those screens keep the whole picture
        (a bit each; HOS_WIDE_KEEP=<hex> over it); returns the margin of the middle 16:9 at either side, a fraction of the
        picture's width (0: the picture is 16:9) */
@@ -414,8 +411,8 @@ typedef struct MkwVkHost {
     /* (version 45) Resolve vkGetInstanceProcAddr through the executable on Windows. */
     uintptr_t (*vulkan_loader_proc)(void);
     /* (version 46, longshot) a whole file of the game's RomFS (host/romfs.h: the .nup's index, or a romfs folder), by its
-       path there: malloc'd, *n its size; NULL when there is none or it is larger than limit. Freed with romfs_free. In
-       place of romfs_dir's folder, which a game folder that reads its .nup has not */
+       path there: malloc'd, *n its size; NULL when there is none or it is larger than limit. Freed with romfs_free. The
+       renderer's only way to the game's files (the overlays' menu font: gpu/vk/vk_imgui.cpp) */
     uint8_t *(*romfs_read)(const char *rel, size_t *n, size_t limit);
     void (*romfs_free)(void *p);
 } MkwVkHost;

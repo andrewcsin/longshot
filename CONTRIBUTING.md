@@ -104,8 +104,9 @@ replacements for the console's functions are written from such facts; describe t
 public source when there is one.
 
 The third-party parts (Eden, suyu, Sirit, the Vulkan Memory Allocator, SDL, Opus, Dear ImGui, zstd, the Libertinus
-fonts, zbic, the a64-kit tools, AMD's FidelityFX headers and SDK, the CRT shaders, Kenney's input prompts and Tracy,
-among others) keep their own notices: preserve them, and don't relicense their code. NVIDIA's DLSS
+fonts, zbic, AMD's FidelityFX headers and SDK, the CRT shaders, Kenney's input prompts and Tracy, among
+others; and a64-kit, whose notice for host/ and rust/rt is host/NOTICE.TOTKPort.md) keep their own notices: preserve
+them, and don't relicense their code. NVIDIA's DLSS
 SDK is not one of them: it is never in the repository ([upscaler SDKs](docs/dev/setup.md#upscaler-sdks-optional)). Nor
 is Intel's `libxess.dll` (Intel's license): only XeSS's MIT API headers are (`third_party/xess`), and the player puts the
 DLL beside the game ([optional upscalers](docs/user/advanced.md#optional-upscalers)).

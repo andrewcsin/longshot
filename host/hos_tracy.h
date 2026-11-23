@@ -40,7 +40,6 @@
 #endif
 #define HT_COLOR_WAIT 0x8B3A3Au
 #define HT_COLOR_LOCK 0xD04040u
-#define HT_COLOR_GAME 0x2E6B8Au   /* (the lifted game code's own zones: host/hos_tracy_game.c) */
 
 /* (the client is started by the game's main alone, hos_tracy_start in host/hos_tracy_game.c: the crash window's helper,
    which is the same executable, has none, so it takes no port and a capture never connects to it. Until then, and in the
@@ -87,14 +86,6 @@ static inline void ht_zone_end_(TracyCZoneCtx *z) { ___tracy_emit_zone_end(*z); 
 #else
 #define HT_FIBER_ENTER(name) do {} while (0)
 #define HT_FIBER_LEAVE() do {} while (0)
-#endif
-/* (the lifted game code's zones, host/hos_tracy_game.c: off with HOS_TRACY_GAME=0, read at the start) */
-#ifndef TRACY_IMPORTS
-#ifdef __cplusplus
-extern "C" int hos_tracy_game_on;
-#else
-extern int hos_tracy_game_on;
-#endif
 #endif
 
 /* (the zones made once per draw, thousands a frame: on unless RX_VK_TRACY_DRAWS=0, read once per source file) */

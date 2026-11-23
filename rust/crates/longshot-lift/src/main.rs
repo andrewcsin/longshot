@@ -1,7 +1,7 @@
 //! `longshot-lift`: the lifter's command (rust/README.md).
 //!
 //! - `discover`: the image's functions, compared with the old lifter's plan (discover.rs);
-//! - `sites`: the build's hook sites, read, resolved and placed (sites_cmd.rs);
+//! - `sites`: the build's hook sites, read, resolved and placed over the image's own discovery (sites_cmd.rs);
 //! - `lift`: the whole lift, from the image to gen/ (lift_cmd.rs, the `lift` crate's `whole`);
 //! - `profile`: a run's counts as a guest profile (profile_cmd.rs);
 //! - `words`: single instructions as functions, for the semantics check (words.rs);
@@ -16,7 +16,7 @@ mod sites_cmd;
 mod words;
 
 const USAGE: &str = "usage: longshot-lift discover --image <dir> [--plan <file>] [--check] [--plan-inputs]
-       longshot-lift sites --image <dir> --plan <file> --tables <host/game> [--check]
+       longshot-lift sites --image <dir> --tables <host/game>
        longshot-lift lift (--work <dir> | --image <dir> --gen <dir>) [--repo <dir> | --host <dir> --tables <dir>]
                           [--exefs <dir> | --npdm <file>] [--entries <file>] [--devirt <file>]
                           [--profile-generate | --profile <file> [--hot-share F] [--hot-max N]]

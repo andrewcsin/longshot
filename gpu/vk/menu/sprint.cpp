@@ -1,8 +1,8 @@
-// The Insert menu's Sprint row, on the Controls tab (thegrandao's #196, as a module): Link runs, the game's own run after a
-// roll, while Sprint's key or gamepad input is held, without the roll (game/oot_sprint.c: the game's dash input,
-// HOS_OPT_SPRINT). Turning the row on gives Sprint Shift and the left stick's press, where they are still the defaults'; off
-// puts them back. Sprint's own controls are the Controls page's Sprint line (vk_menu.cpp's grid, pad_sprint and key_sprint
-// in the options file). The parts that ask the host are fenced from a layout-only build (MENU_LAYOUT_ONLY, MENU_HOOK).
+// Sprint's controls (thegrandao's #196): the Sprint row is the sprint-walk system mod's setting now (game/mods/sprint-walk,
+// drawn by gpu/vk/menu/game_rows.cpp), and turning it on gives Sprint Shift and the left stick's press, where they are still
+// the defaults'; off puts them back (game_rows.cpp calls apply_sprint_layout when the setting changes in the menu). Sprint's
+// own controls are the Controls page's Sprint line (vk_menu.cpp's grid, pad_sprint and key_sprint in the options file). The
+// parts that ask the host are fenced from a layout-only build (MENU_LAYOUT_ONLY).
 #include "menu_module.h"
 
 #include "menu/sprint.h"
@@ -71,25 +71,6 @@ void apply_sprint_layout(bool on) {
     host->bind(HOS_BIND_SPRINT_ON, 0, 0, 0);
 }
 
-namespace {
-/// (the row changed by the player: the bindings follow it)
-void sprint_chosen(int v) { apply_sprint_layout(v != 0); }
-} // namespace
 #endif
-
-MENU_MODULE(sprint) {
-    menu::tab("controls")
-        .row({.key = "sprint",
-              .label = "Sprint",
-              .help = "With Sprint On, by default hold Shift, or click and hold the left stick, while moving: Link runs without rolling, talking or "
-                      "picking things up, and moves as before once you let go. The Controls page's Sprint Toggle cell changes this to a press to start and stop. Turning Sprint on changes your controls: Shift moves from B to Sprint (B goes "
-                      "to V) and the left stick's press from LS to Sprint. Turning it off puts them back. Controls you rebound "
-                      "yourself are left alone; the Controls page's Sprint line rebinds it.",
-              .kind = menu::Kind::Toggle,
-              .value = &opts.sprint,
-              .lo = 0, .hi = 1,
-              .preset_exempt = true,
-              .on_change = MENU_HOOK(sprint_chosen)}, menu::before("@Controls").order(240));
-}
 
 } // namespace mkwvk

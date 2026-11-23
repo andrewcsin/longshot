@@ -40,7 +40,7 @@
 #include "vk_fps.h"    // (the FPS counter's levels and numbers)
 #include "vk_draw.h"   // (pipeline_cache_save: Restart now keeps what was built)
 #include "vk_texture.h"   // (the FPS counter's Dev level: texture_count, texture_bytes, texture_stats)
-#include "../../game/game.h"   // (the game's: the Debug tab's inventory items, OOT_CHEAT_ITEMS; its menu rows, GameMenuRow)
+#include "../../game/game.h"   // (the game's: the Debug tab's inventory items, OOT_CHEAT_ITEMS)
 #include "vk_progress.h"   // (StartupView, version_text: the start-up screen)
 #include "vk_imgui.h"   // (the renderer's side of the overlay: begin, fonts, logo, record)
 #include "vk_ui.h"
@@ -227,8 +227,7 @@ bool row_fixed(const int* value) {
         value == &opts.handheld || value == &opts.preset || value == &opts.vsync || value == &opts.framegen ||
         value == &opts.hdr || value == &opts.reflex || value == &opts.dlss || preview_locked(value))) return true;
     return module_locked(value) || (value == &opts.upscale && !filter_needed()) ||
-           (value == &opts.framegen_by && framegen_by_fixed()) ||   // (its line says why)
-           (value == &opts.hud_layout && getenv("HOS_WIDE_UI") && *getenv("HOS_WIDE_UI"));   // (game/hos_wide_ui.c's, first)
+           (value == &opts.framegen_by && framegen_by_fixed());   // (its line says why)
 }
 // (longshot) Walk mode: how the Walk key (the Controls page) makes Link walk with the movement keys (host/nn_hid.c walk_held)
 // (longshot) Menu size: how large the overlays are drawn (vk_ui.h unit), Medium unless the player chooses Small or Large. It
@@ -612,17 +611,21 @@ std::atomic<int> grass_distance_now{0};
 void sync_transition_autosave() {
     transition_autosave_enabled.store(opts.transition_autosave != 0, std::memory_order_relaxed);
 }
-std::atomic<int> protect_hearts{-1};
-// -1 disables the shortcut, 0 enables it on the ground, and 1 means flying.
-std::atomic<int> player_flight{-1};
-std::atomic<int> free_camera{0};
-std::atomic<int> cheat_action{0};
-std::atomic<int> link_age{-1};
-// (Movement speed: the choice, an index of link_speeds; the game side reads it in percent, HOS_OPT_CHEAT_SPEED)
-constexpr int link_speeds[] = {100, 125, 150, 200, 300};
+// (the debug tools' rows that are the cheats system mod's settings (game/mods/cheats): the panel shows and sets the game's
+// values by key, menu_game_setting and menu_game_set; their actions go to the game side as they are pressed, menu_game_action)
+const char* const kHeartProtection = "heart_protection";
+const char* const kNoClipFlight = "no-clip_flight";
+const char* const kFreeCamera = "free_camera";
+const char* const kMovementSpeed = "movement_speed";
+int cheat_setting(const char* key) {
+    int v = 0;
+    menu_game_setting(key, &v);
+    return v;
+}
+std::atomic<int> link_age{-1};   // (the game side's report, OOT_CHEAT_AGE_ID: 0 child, 1 adult, -1 no save loaded)
+// (Movement speed: the choice; the cheats mod reads it in percent)
 constexpr const char* link_speed_names[] = {"1x", "1.25x", "1.5x", "2x", "3x"};
-constexpr int kLinkSpeeds = sizeof link_speeds / sizeof link_speeds[0];
-std::atomic<int> link_speed{0};   // (the game side's report, OOT_CHEAT_AGE_ID: 0 child, 1 adult, -1 no save loaded)
+constexpr int kLinkSpeeds = sizeof link_speed_names / sizeof link_speed_names[0];
 int clock_hour = 12;
 int pouch_item = 0;
 int pouch_delta = 1;
@@ -749,13 +752,13 @@ constexpr int kCheatRows = 12;   // (the debug tools' rows: Row::cheat 0 to 11)
 std::string cheat_value(int i) {
     char t[16];
     switch (i) {
-    case 0: return tx_onoff(protect_hearts.load() == 1);
-    case 1: return tx_onoff(player_flight.load() >= 0);
+    case 0: return tx_onoff(cheat_setting(kHeartProtection));
+    case 1: return tx_onoff(cheat_setting(kNoClipFlight));
     case 4: return snprintf(t, sizeof t, "%02d:00", clock_hour), t;
     case 5: return pouch_items[pouch_item];
     case 6: return snprintf(t, sizeof t, "%+d", pouch_delta), t;
-    case 7: return tx_onoff(free_camera.load());
-    case 11: return link_speed_names[std::clamp(link_speed.load(), 0, kLinkSpeeds - 1)];
+    case 7: return tx_onoff(cheat_setting(kFreeCamera));
+    case 11: return link_speed_names[std::clamp(cheat_setting(kMovementSpeed), 0, kLinkSpeeds - 1)];
     default: return "";
     }
 }
@@ -891,7 +894,7 @@ std::mutex options_save_mu;
 /// and menu_tick brings back one past the end
 bool row_shown(int i) {
     const int* v = rows[i].value;
-    return ((rows[i].cheat < 0 && v != &opts.damage_taken) || cheats_on()) &&
+    return ((rows[i].cheat < 0 && v != menu_damage_taken_row()) || cheats_on()) &&
            // (longshot) who makes the frames only with Frame generation on; the CRT raster only with a CRT filter
            (v != &opts.framegen_by || opts.framegen != 0) &&
            // (#1633) a module's row: its own shown()
@@ -1077,7 +1080,7 @@ void save() {
             mine |= key == "gpu_device_id";   // (the GPU device row's card: written below)
             for (const Row& r : rows)
                 if (!mine && r.value && !(r.setting && r.setting->unsaved) && key == ini_key(r)) mine = true;
-            mine |= game_options_has(key.c_str()) != 0;   // (longshot: written from the game side below)
+            mine |= menu_game_options_has(key.c_str());   // (longshot: written from the game side below)
             if (!mine) others += line, others += others.back() == '\n' ? "" : "\n";
         }
         fclose(f);
@@ -1125,11 +1128,8 @@ void save() {
         // menu_init; 8: Plus is Tab alone, Enter no longer its second key, see host/nn_hid.c binds_load)
         fprintf(f, "options_version=8\n");
         fputs(others.c_str(), f);
-        for (int i = 0; const char* k = game_options_key(i); i++) {   // (longshot) the game side's lines
-            char v[4096];
-            game_options_value(k, v, sizeof v);
-            fprintf(f, "%s=%s\n", k, v);
-        }
+        for (int i = 0; const char* k = menu_game_options_key(i); i++)   // (longshot) the game side's lines
+            fprintf(f, "%s=%s\n", k, menu_game_options_value(k).c_str());
         if (!can_bind()) fputs(kept.c_str(), f);
         else if (const int sprint_auto = host->binding(HOS_BIND_SPRINT_AUTO, 0, 0))
             fprintf(f, "sprint_auto_bind=%d\n", sprint_auto);
@@ -2195,7 +2195,7 @@ int debug_rows(int* out, int* dev, int* dev_head) {
     for (int t = 0; t < kDebugTools; ++t)
         for (int k = 0; k < count; ++k) {
             const Row& r = rows[tab_row_to_global(TAB_DEBUG, k)];
-            if (debug_tools_order[t] == -1 ? r.value == &opts.damage_taken : r.cheat == debug_tools_order[t]) out[n++] = k;
+            if (debug_tools_order[t] == -1 ? r.value == menu_damage_taken_row() : r.cheat == debug_tools_order[t]) out[n++] = k;
         }
     *dev = n;
     debug_section_count = 0;
@@ -2383,10 +2383,9 @@ std::string changed_rows_text(std::string& pc_options) {
     for (const Row& r : rows) {
         const char* at = (const char*)r.value;
         if (!r.value || !r.text || r.heading) continue;
-        const ::GameMenuRow* game = menu_game_row(r.value);   // (a row of the game's, game/menu/: its default is its own)
-        if (!game && (at < (const char*)&opts || at >= (const char*)(&opts + 1))) continue;
-        const int was = report_default(r, game ? game->default_value
-                                               : *(const int*)((const char*)&defaults + (at - (const char*)&opts)));
+        // (a row of the game's settings keeps its value outside opts, and its default is the game side's: not listed here)
+        if (at < (const char*)&opts || at >= (const char*)(&opts + 1)) continue;
+        const int was = report_default(r, *(const int*)((const char*)&defaults + (at - (const char*)&opts)));
         const bool depends = report_default_depends_on_pc(r);
         if (!depends && *r.value == was) continue;
         std::string& to = depends ? pc_options : out;
@@ -2904,7 +2903,7 @@ void draw_controls(ui::Ctx& c) {
                                 {ui::kBack, "Back"}};
     const float bar_top = ui::prompt_bar_top(c);   // (the strip itself drawn last, over all: below)
     const Row* page_row = sel_i < 0 ? &rows[tab_row_to_global(TAB_PAGE, csel)] : nullptr;
-    const bool l3_sprints = opts.sprint && sel_i >= 0 && sel_i < kControls && controls[sel_i].button == HOS_SW_LS &&
+    const bool l3_sprints = cheat_setting("sprint") && sel_i >= 0 && sel_i < kControls && controls[sel_i].button == HOS_SW_LS &&
                             (host->binding(HOS_BIND_PAD, HOS_KEY_SPRINT, 0) == HOS_PAD_LSTICK ||
                              host->binding(HOS_BIND_PAD, HOS_KEY_SPRINT, 1) == HOS_PAD_LSTICK) &&
                             host->binding(HOS_BIND_PAD, HOS_KEY_TOGGLE_HUD, 0) != HOS_PAD_LSTICK &&
@@ -4088,7 +4087,6 @@ const char* hdr_sdr_hint(int v, int variant) { return hn_hdr(v, variant); }
 const char* display_vsync_env() { return vsync_env(); }
 bool display_filter_needed() { return filter_needed(); }
 const char* display_upscale_text(int v) { return tx_upscale(v); }
-bool crt_native_pq() { return present_native_pq.load(std::memory_order_relaxed); }
 const char* menu_dlss_why_text(int why) { return dlss_why_text(why); }
 void menu_row_top(const int* value, int hi) {
     for (Row& r : rows)
@@ -4233,10 +4231,6 @@ void menu_init() {
     bool has_memory_budget = false;   // (a file from before memory_budget: its preset's)
     const char* cheats = getenv("HOS_OOT_CHEATS");
     cheats_env = cheats && !strcmp(cheats, "1");
-    if (cheats_env) {
-        const char* hearts = getenv("HOS_OOT_PROTECT_HEARTS");
-        protect_hearts.store(hearts && !strcmp(hearts, "1"));
-    }
     if (FILE* f = fopen(ini_path().c_str(), "r")) {
         char line[4096]; // Endpoint IDs are opaque and must not be cut into multiple settings.
         bool has_resolution = false;
@@ -4254,7 +4248,7 @@ void menu_init() {
             char* eq = strchr(line, '=');
             if (!eq) continue;
             *eq = 0;
-            game_options_load(line, eq + 1);   // (longshot) the game side keeps what it reads of it (game/game.h)
+            menu_game_options_load(line, eq + 1);   // (longshot) the game side keeps what it reads of it (game/game.h)
             // (a file with only the builder's Compile shaders in it, compile_shaders=, which longshot-builder writes into a new
             // folder before the game ever started: still a first start, so Auto (this PC) chooses as it would with no file)
             has_options |= strcmp(line, "compile_shaders") != 0;
@@ -4340,8 +4334,6 @@ void menu_init() {
     toggle_set(HOS_KEY_SPRINT, opts.sprint_toggle != 0);   // (the host's as loaded: the default with no line)
     first_start = !has_options;
     sim_turf_settings_init();
-    menu_colour_vision_changed(opts.colour_vision);
-    menu_sync_hud_placement();
     sync_transition_autosave();
     grass_distance_now.store(opts.grass_distance, std::memory_order_relaxed);
     const char* handheld_env = getenv("HOS_HANDHELD");   // (host/nn_applet.c handheld(): the environment over the file's)
@@ -4376,8 +4368,6 @@ void menu_init() {
             if (r.value == &opts.upscale) env_override(r.value, std::min(std::max(atoi(e), r.lo), r.hi));
     if (const char* e = getenv("HOS_REALTIME_STEP")) env_override(&opts.realtime, !env_value_off(e));
     if (const char* e = getenv("HOS_DYNRES")) env_override(&opts.resolution, env_value_off(e) ? 1 : 0);
-    if (const char* e = getenv("HOS_SKIP_OPENING"); e && menu_game_value(HOS_OPT_SKIP_OPENING))   // (the game's row)
-        env_override(menu_game_value(HOS_OPT_SKIP_OPENING), !env_value_off(e));
     // (vk_texture.cpp reads RX_VK_ASTC_RGBA8 over the row: the row shows it, fixed (row_fixed), and the ini keeps the player's)
     if (const char* e = getenv("RX_VK_ASTC_RGBA8")) env_override(&opts.astc_rgba8, !env_value_off(e));
     // (vk_main.cpp create_device reads RX_VK_PRESENT_QUEUE over the Present queue row, an empty value not: the same here)
@@ -4515,31 +4505,12 @@ int menu_grass_distance() { return grass_distance_now.load(std::memory_order_rel
 double menu_target_ms() { return fps_target_ms(); }   // (the performance summary's: perf_report.cpp)
 int menu_fps_cap() { return fps_cap_now(); }          // (likewise: its fps_cap label)
 bool scene_tonemap_on() { return dev.hdr && opts.hdr == 2 && opts.hdr_tonemap == 1; }
-// (the tools off on the Debug tab: flight, the free camera and heart protection put away; -1, heart protection never set, is the
-// host's own HOS_OOT_PROTECT_HEARTS)
-int menu_heart_protection() {
-    const int v = protect_hearts.load(std::memory_order_relaxed);
-    return cheats_on() || v < 0 ? v : 0;
-}
-int menu_player_flight() { return cheats_on() ? player_flight.load(std::memory_order_relaxed) : -1; }
-int menu_free_camera() { return cheats_on() ? free_camera.load(std::memory_order_relaxed) : 0; }
-int menu_link_speed() { return cheats_on() ? link_speeds[std::clamp(link_speed.load(std::memory_order_relaxed), 0, kLinkSpeeds - 1)] : 100; }
 int menu_memory_tier() {
     if (opts.budget > 0) return opts.budget;
     if (opts.preset > 0 && opts.preset < kAutoPreset) return opts.preset;   // (a file with a preset and memory_budget=0)
     return auto_choice.tier;
 }
-/// The size the host draws the sun's cascades at (HOS_OPT_SHADOW_RES: 0 the game's 1600, 1 2200, 2 3072): the row's, or for
-/// Auto the one for the card's memory tier, the preset's (opts.budget) or else Auto's own for this PC (auto_choice): the
-/// game's on Minimum and Low (4 and 6 GB, where 113 MB is a lot), 2200 on Balanced (8 GB), 3072 from High (12 GB) up
-int menu_shadow_res() {
-    if (opts.shadow_res > 0) return std::min(opts.shadow_res, 3) - 1;
-    const int tier = opts.budget > 0 ? opts.budget : auto_choice.tier;
-    return tier == 1 || tier == 2 ? 0 : tier >= 4 ? 2 : 1;   // (an unknown tier: 2200, the middle)
-}
 int menu_transition_autosave() { return transition_autosave_enabled.load(std::memory_order_relaxed); }
-int menu_damage_taken() { return cheats_on() ? opts.damage_taken : 1; }   // (Normal while the tools are off; the choice is kept)
-int menu_take_cheat_action() { return cheat_action.exchange(0, std::memory_order_relaxed); }
 // (longshot) what plays the controller used last, as the host wrote it back (menu_option_set)
 int menu_vibration_status_option() { return vibration_status_cache.load(std::memory_order_relaxed); }
 
@@ -4684,13 +4655,6 @@ void menu_option_set(int id, int value) {
     if (id >= OOT_CHEAT_ITEM_BASE && id < OOT_CHEAT_ITEM_BASE + kItems) {   // (the game side's inventory counts)
         if (item_counts[id - OOT_CHEAT_ITEM_BASE].exchange(value, std::memory_order_relaxed) != value && page == 4)
             menu_refresh = true;
-        return;
-    }
-    if (id == HOS_OPT_CHEAT_FLIGHT) {
-        if (cheats_on()) {
-            int expected = value ? 0 : 1;
-            player_flight.compare_exchange_strong(expected, value != 0, std::memory_order_relaxed);
-        }
         return;
     }
     if (id == HOS_OPT_VIBRATION_STATUS) {   // (longshot: what plays the controller used last, host/pad_sdl.c)
@@ -4930,10 +4894,10 @@ void teleport_mouse(const MkwVkPointer& ptr, int mx, int my, bool* press, bool& 
 /// Inventory open their pages; back from them comes to the Debug tab, the row still selected
 void cheat_press(int i, const bool* press, bool& changed) {
     if (i < 2 && (press[3] || press[4] || press[7])) {   // (Left Off, Right On, confirm flips)
-        const bool was = i == 0 ? protect_hearts.load() == 1 : player_flight.load() >= 0;
+        const char* key = i == 0 ? kHeartProtection : kNoClipFlight;
+        const bool was = cheat_setting(key) != 0;
         const bool on = press[7] ? !was : press[4];
-        if (i == 0) protect_hearts.store(on ? 1 : 0);
-        else if (on != was) player_flight.store(on ? 0 : -1);
+        if (on != was) menu_game_set(key, on);
         changed = true;
     }
     if (i == 4 && (press[3] || press[4])) {
@@ -4945,7 +4909,7 @@ void cheat_press(int i, const bool* press, bool& changed) {
         changed = true;
     }
     if (i == 11 && (press[3] || press[4])) {   // (Movement speed: stops at 1x and 3x)
-        link_speed.store(std::clamp(link_speed.load() + (press[4] ? 1 : -1), 0, kLinkSpeeds - 1));
+        menu_game_set(kMovementSpeed, std::clamp(cheat_setting(kMovementSpeed) + (press[4] ? 1 : -1), 0, kLinkSpeeds - 1));
         changed = true;
     }
     if (i == 6 && (press[3] || press[4])) {
@@ -4954,10 +4918,11 @@ void cheat_press(int i, const bool* press, bool& changed) {
         if (!pouch_delta) pouch_delta = step;
         changed = true;
     }
-    if (press[7] && i >= 2 && i <= 4) cheat_action.store(i == 4 ? 100 + clock_hour : i);
-    if (press[7] && i == 6) cheat_action.store(200 + pouch_item * 32 + pouch_delta + 10);
+    if (press[7] && i >= 2 && i <= 4) menu_game_action(i == 4 ? 100 + clock_hour : i);
+    if (press[7] && i == 6) menu_game_action(200 + pouch_item * 32 + pouch_delta + 10);
     if ((press[3] || press[4] || press[7]) && i == 7) {   // (an On / Off as the first two: Left Off, Right On, confirm flips)
-        free_camera.store(press[7] ? !free_camera.load() : press[4] ? 1 : 0);
+        const bool on = press[7] ? !cheat_setting(kFreeCamera) : press[4];
+        if (on != (cheat_setting(kFreeCamera) != 0)) menu_game_set(kFreeCamera, on);
         changed = true;
     }
     if (press[7] && i == 8) page = 3, teleport_follow = true, changed = true;
@@ -4965,13 +4930,13 @@ void cheat_press(int i, const bool* press, bool& changed) {
     if (i == 9 && (press[3] || press[4])) {   // (Kid | Adult: Left Kid, Right Adult, a switch when Link is the other age)
         const int age = link_age.load(std::memory_order_relaxed);
         if (age >= 0 && age != (press[4] ? 1 : 0)) {
-            cheat_action.store(999);
+            menu_game_action(999);
             open_now = false;
             changed = true;
         }
     }
     if (press[7] && i == 9) {
-        cheat_action.store(999);   // (host/hos_main.c OOT_AGE_ACTION)
+        menu_game_action(999);   // (the cheats mod's age switch)
         open_now = false;
         changed = true;
     }
@@ -5334,6 +5299,7 @@ void menu_tick() {
         if (press[5] || press[7]) {
             if (!press[5] && debug_warning_choice != 0) {
                 opts.debug_tools = 1;
+                menu_game_set("debug_tools", 1);   // (the cheats system mod's setting, which the row shows)
                 opts.transition_autosave = 0;
                 sync_transition_autosave();
                 save();
@@ -5417,7 +5383,7 @@ void menu_tick() {
                         opts.pad_layout = 0;
                         opts.hold_toggle = 0;
                         toggle_set(HOS_KEY_SPRINT, toggle_default(HOS_KEY_SPRINT));
-                        if (opts.sprint) apply_sprint_layout(true);
+                        if (cheat_setting("sprint")) apply_sprint_layout(true);
                         save();
                     } else if (control_column_enabled(ask.row, kCtlReset)) {
                         const int button = controls[ask.row].button;
@@ -5527,7 +5493,7 @@ void menu_tick() {
             changed = true;
         } else if (inventory_amount) {
             if (press[7]) inventory_amount = false, changed = true;
-            else if (press[3] || press[4]) cheat_action.store(OOT_CHEAT_ITEM_ACTION + item_choice * 256 + 64 + (press[4] ? 1 : -1));
+            else if (press[3] || press[4]) menu_game_action(OOT_CHEAT_ITEM_ACTION + item_choice * 256 + 64 + (press[4] ? 1 : -1));
         } else {
             // (the cards as drawn, inventory_columns to a row: the arrows move, Page Up and Down a page, Home and End the ends)
             const int begin = inventory_begin(), end = inventory_end();
@@ -5538,7 +5504,7 @@ void menu_tick() {
                 changed = true;
             } else if (press[7] && item_counts[item_choice].load(std::memory_order_relaxed) >= 0) {
                 if (item_kinds[item_choice]) inventory_amount = true, changed = true;   // (an amount: Left and Right change it)
-                else cheat_action.store(OOT_CHEAT_ITEM_ACTION + item_choice * 256 + 200);   // (unlock or relock)
+                else menu_game_action(OOT_CHEAT_ITEM_ACTION + item_choice * 256 + 200);   // (unlock or relock)
             }
             if (item_choice != chosen) inventory_reveal();   // (a click on a card: its page)
         }
@@ -5546,7 +5512,7 @@ void menu_tick() {
         if (mouse) teleport_mouse(ptr, mx, my, press, changed);
         if (press[5]) page = 0, changed = true;   // (to the Debug tab, Teleport still selected)
         else if (press[7]) {
-            cheat_action.store(1000 + teleport_choice);
+            menu_game_action(1000 + teleport_choice);
             open_now = false, page = 0;   // (back to the game: the map change starts with an event)
             changed = true;
         } else if (tab_left || tab_right) {   // (the first map of the previous or next section)

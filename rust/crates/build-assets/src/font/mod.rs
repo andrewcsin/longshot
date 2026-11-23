@@ -14,11 +14,11 @@ use std::collections::{BTreeMap, BTreeSet};
 use std::path::Path;
 
 fn be16(d: &[u8], at: usize) -> Option<u16> {
-    Some(u16::from_be_bytes(d.get(at..at + 2)?.try_into().ok()?))
+    Some(u16::from_be_bytes(d.get(at..at.checked_add(2)?)?.try_into().ok()?))
 }
 
 fn be32(d: &[u8], at: usize) -> Option<u32> {
-    Some(u32::from_be_bytes(d.get(at..at + 4)?.try_into().ok()?))
+    Some(u32::from_be_bytes(d.get(at..at.checked_add(4)?)?.try_into().ok()?))
 }
 
 fn bad(detail: &str) -> Error {
@@ -32,6 +32,9 @@ fn index(d: &[u8], at: usize) -> Result<(Vec<std::ops::Range<usize>>, usize)> {
         return Ok((Vec::new(), at + 2));
     }
     let size = usize::from(*d.get(at + 2).ok_or_else(|| bad("an INDEX past the end"))?);
+    if !(1..=4).contains(&size) {
+        return Err(bad("an INDEX of offsets of no size this reads"));
+    }
     let off = |i: usize| -> Result<usize> {
         let p = at + 3 + i * size;
         let b = d.get(p..p + size).ok_or_else(|| bad("an INDEX past the end"))?;
@@ -180,6 +183,9 @@ pub struct FontEdit<'a> {
     nominal_width: i32,
 }
 
+/// The most glyphs a font may be given (the prompts add a few hundred): its glyphs and these fit 65,535.
+const MOST_ADDED: u16 = 4096;
+
 /// The standard strings of CFF: names below 391 are these, not in the String INDEX.
 const STANDARD_STRINGS: u16 = 391;
 
@@ -193,7 +199,20 @@ impl<'a> FontEdit<'a> {
             let rec = 12 + 16 * i;
             let tag: [u8; 4] = data.get(rec..rec + 4).ok_or_else(|| bad("cut short"))?.try_into().expect("4 bytes");
             let (off, len) = (be32(data, rec + 8).unwrap_or(0) as usize, be32(data, rec + 12).unwrap_or(0) as usize);
-            tables.insert(tag, data.get(off..off + len).ok_or_else(|| bad("a table past the end"))?);
+            let table = off.checked_add(len).and_then(|end| data.get(off..end));
+            // (two tables of one tag: which one ttf-parser read is not the one written)
+            if tables.insert(tag, table.ok_or_else(|| bad("a table past the end"))?).is_some() {
+                return Err(bad("two tables of one tag"));
+            }
+        }
+        // (the tables written into in place, each as long as what is written there)
+        for (tag, least) in [(b"hhea", 36), (b"maxp", 6), (b"head", 54)] {
+            if tables.get(tag).is_none_or(|t| t.len() < least) {
+                return Err(bad(&format!("no {} table, or one cut short", String::from_utf8_lossy(tag))));
+            }
+        }
+        if face.number_of_glyphs() > u16::MAX - MOST_ADDED {
+            return Err(bad("a font of too many glyphs to add to"));
         }
         let mut edit = FontEdit { data, face, tables, added: Vec::new(), default_width: 0, nominal_width: 0 };
         let cff = edit.cff()?;
@@ -209,7 +228,7 @@ impl<'a> FontEdit<'a> {
 
     /// Its glyphs, those added too.
     pub fn glyph_count(&self) -> u16 {
-        self.face.number_of_glyphs() + self.added.len() as u16
+        self.face.number_of_glyphs().saturating_add(u16::try_from(self.added.len()).unwrap_or(u16::MAX))
     }
 
     /// A glyph's advance (an added one's too).
@@ -260,6 +279,7 @@ impl<'a> FontEdit<'a> {
     }
 
     /// `outline` added as a glyph named `name`, `advance` wide: its id.
+    /// (no more than [`MOST_ADDED`]: one past them is refused when the font is written)
     pub fn add(&mut self, name: &str, outline: &Outline, advance: i32) -> u16 {
         let charstring = outline.charstring(advance, self.default_width, self.nominal_width);
         let bounds = outline
@@ -286,6 +306,9 @@ impl<'a> FontEdit<'a> {
     /// The font with the glyphs added and `mapping` (code point: glyph) as its cmap ([`cmap4`]; each code of
     /// `singles` a segment of its own).
     pub fn write(&self, mapping: &BTreeMap<u32, u16>, singles: &BTreeSet<u32>) -> Result<Vec<u8>> {
+        if self.added.len() > usize::from(MOST_ADDED) {
+            return Err(bad("too many glyphs added"));
+        }
         let n = self.glyph_count();
         let mut bbox: Option<(f64, f64, f64, f64)> = None;
         let mut metrics = Vec::with_capacity(usize::from(n));
@@ -459,6 +482,9 @@ impl<'a> Cff<'a> {
         let cs_at = num(17).and_then(|v| v.first().copied()).ok_or_else(|| bad("no CharStrings"))? as usize;
         let (charstrings, _) = index(d, cs_at)?;
         let n = charstrings.len();
+        if n == 0 {
+            return Err(bad("a CFF table of no glyphs"));
+        }
         let mut charset = vec![0u16];
         let set_at = num(15).and_then(|v| v.first().copied()).unwrap_or(0.0) as usize;
         if set_at > 2 {
@@ -479,7 +505,7 @@ impl<'a> Cff<'a> {
                         };
                         p += if format == Some(1) { 3 } else { 4 };
                         for k in 0..=left {
-                            charset.push(first + k);
+                            charset.push(first.checked_add(k).ok_or_else(|| bad("a charset past 65535"))?);
                         }
                     }
                     _ => return Err(bad("a charset of an unknown format")),
@@ -490,11 +516,19 @@ impl<'a> Cff<'a> {
             return Err(bad("a predefined charset"));
         }
         let pv = num(18).ok_or_else(|| bad("no Private DICT"))?;
-        let (psize, poff) = (pv[0] as usize, pv[1] as usize);
-        let private = parse_dict(d.get(poff..poff + psize).ok_or_else(|| bad("a Private DICT past the end"))?)?;
+        let (psize, poff) = match (pv.first(), pv.get(1)) {
+            (Some(&size), Some(&off)) => (size as usize, off as usize),
+            _ => return Err(bad("a Private DICT without its size and place")),
+        };
+        let private = parse_dict(
+            poff.checked_add(psize)
+                .and_then(|end| d.get(poff..end))
+                .ok_or_else(|| bad("a Private DICT past the end"))?,
+        )?;
         let subrs = match private.iter().find(|e| e.0 == 19) {
             Some(e) => {
-                let at = poff + e.2[0] as usize;
+                let rel = *e.2.first().ok_or_else(|| bad("Subrs without its place"))?;
+                let at = poff.checked_add(rel as usize).ok_or_else(|| bad("Subrs past the end"))?;
                 let (_, end) = index(d, at)?;
                 Some(&d[at..end])
             }
@@ -576,6 +610,69 @@ mod tests {
         let p =
             Path::new(env!("CARGO_MANIFEST_DIR")).join("../../../third_party/kenney_input/kenney_input_steam_deck.otf");
         std::fs::read(p).expect("Kenney's font in third_party")
+    }
+
+    /// A CFF table of `glyphs` charstrings, its Private DICT's operands `private` (its size and place, the place filled
+    /// in when one is given), its charset format 0.
+    fn cff(glyphs: usize, private: &[Option<i64>]) -> Vec<u8> {
+        let names = write_index(&[b"F"]);
+        let empty = write_index(&[]);
+        let dict_at = |charset: i64, strings_at: i64, private_at: i64| {
+            let mut d = int5(charset);
+            d.push(15);
+            d.extend(int5(strings_at));
+            d.push(17);
+            for v in private {
+                d.extend(int5(v.unwrap_or(private_at)));
+            }
+            d.push(18);
+            d
+        };
+        let top_len = write_index(&[&dict_at(0, 0, 0)]).len();
+        let charset_at = 4 + names.len() + top_len + 2 * empty.len();
+        let charset: Vec<u8> =
+            std::iter::once(0u8).chain((1..glyphs.max(1) as u16).flat_map(|g| g.to_be_bytes())).collect();
+        let cs_at = charset_at + charset.len();
+        let items: Vec<&[u8]> = (0..glyphs).map(|_| &[14u8][..]).collect();
+        let charstrings = write_index(&items);
+        let private_at = cs_at + charstrings.len();
+        let mut out = vec![1, 0, 4, 1];
+        out.extend(&names);
+        out.extend(write_index(&[&dict_at(charset_at as i64, cs_at as i64, private_at as i64)]));
+        out.extend(&empty);
+        out.extend(&empty);
+        out.extend(&charset);
+        out.extend(&charstrings);
+        out.extend([139, 20]); // (a Private DICT: defaultWidthX 0)
+        out
+    }
+
+    #[test]
+    fn a_crafted_cff_table_is_refused_not_read_past() {
+        assert!(Cff::parse(&cff(2, &[Some(2), None])).is_ok(), "the crafted table reads when it is whole");
+        // (a Private DICT with one operand of two: before, its second was taken past the end of the operands)
+        assert!(Cff::parse(&cff(2, &[Some(2)])).is_err());
+        // (no glyphs at all: none to add after)
+        assert!(Cff::parse(&cff(0, &[Some(2), None])).is_err());
+    }
+
+    #[test]
+    fn two_tables_of_one_tag_and_a_table_cut_short_are_refused() {
+        let data = kenney();
+        let n = usize::from(be16(&data, 4).unwrap());
+        let tag_of = |d: &[u8], i: usize| d[12 + 16 * i..16 + 16 * i].to_vec();
+        let find = |d: &[u8], t: &[u8; 4]| (0..n).find(|&i| tag_of(d, i) == t).unwrap();
+        // (hhea's length made 10)
+        let mut short = data.clone();
+        let h = find(&short, b"hhea");
+        short[12 + 16 * h + 12..12 + 16 * h + 16].copy_from_slice(&10u32.to_be_bytes());
+        assert!(FontEdit::new(&short).is_err());
+        // (the post table's record given the name table's tag: two of it)
+        let mut twice = data.clone();
+        let (post, name) = (find(&twice, b"post"), find(&twice, b"name"));
+        let tag = tag_of(&twice, name);
+        twice[12 + 16 * post..16 + 16 * post].copy_from_slice(&tag);
+        assert!(FontEdit::new(&twice).is_err());
     }
 
     #[test]

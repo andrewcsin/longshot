@@ -167,8 +167,9 @@ impl Outline {
     /// point rounded to a whole unit, then `endchar`.
     pub fn charstring(&self, width: i32, default: i32, nominal: i32) -> Vec<u8> {
         let mut out = Vec::new();
-        let mut width = (width != default).then_some(width - nominal);
+        let mut width = (width != default).then_some(width.saturating_sub(nominal));
         let mut at = (0i32, 0i32);
+        // (the differences saturate: a crafted outline of coordinates near i32's ends is cut there, not wrapped)
         let r = |(x, y): P| ((x + 0.5).floor() as i32, (y + 0.5).floor() as i32);
         let mut args: Vec<i32> = Vec::new();
         let mut op: Option<u8> = None;
@@ -187,8 +188,8 @@ impl Outline {
             if let Some(w) = width.take() {
                 number(&mut out, w);
             }
-            number(&mut out, p.0 - at.0);
-            number(&mut out, p.1 - at.1);
+            number(&mut out, p.0.saturating_sub(at.0));
+            number(&mut out, p.1.saturating_sub(at.1));
             out.push(21); // rmoveto
             at = p;
             for s in &c.segs {
@@ -205,7 +206,7 @@ impl Outline {
                 }
                 for p in pts {
                     let p = r(p);
-                    let d = (p.0 - at.0, p.1 - at.1);
+                    let d = (p.0.saturating_sub(at.0), p.1.saturating_sub(at.1));
                     at = p;
                     // (a level or upright line straight on from one the same way: one line, as fontTools writes it)
                     let n = args.len();
@@ -214,8 +215,8 @@ impl Outline {
                         if (px == 0 && d.0 == 0 && py.signum() == d.1.signum())
                             || (py == 0 && d.1 == 0 && px.signum() == d.0.signum())
                         {
-                            args[n - 2] += d.0;
-                            args[n - 1] += d.1;
+                            args[n - 2] = args[n - 2].saturating_add(d.0);
+                            args[n - 1] = args[n - 1].saturating_add(d.1);
                             continue;
                         }
                     }

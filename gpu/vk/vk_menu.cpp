@@ -1035,6 +1035,12 @@ const char* const bind_names[HOS_KEY_N] = {"a", "b", "x", "y", "ls", "rs", "l", 
                                            "note_l", "note_r", "note_a", "note_y", "note_x", "walk", "toggle_hud",
                                            "sprint"};
 bool toggle_on(int button);   // (the Controls page's Toggle column: below, with the page)
+// (longshot) the game side's lines of the options file (game/game.h; game/crates/longshot-game/src/options.rs): every line
+// is handed over as it is read, and the lines the game side read or set are written back from it, not kept from the file
+extern "C" void game_options_load(const char* key, const char* value);
+extern "C" const char* game_options_key(int i);
+extern "C" void game_options_value(const char* key, char* out, size_t cap);
+extern "C" int game_options_has(const char* key);
 void save() {
     // (one writer at a time: the present's thread, the game's (menu_option_set) and the control bridge's, menu_setting_set)
     std::lock_guard lk(options_save_mu);
@@ -1074,6 +1080,7 @@ void save() {
             mine |= key == "gpu_device_id";   // (the GPU device row's card: written below)
             for (const Row& r : rows)
                 if (!mine && r.value && !(r.setting && r.setting->unsaved) && key == ini_key(r)) mine = true;
+            mine |= game_options_has(key.c_str()) != 0;   // (longshot: written from the game side below)
             if (!mine) others += line, others += others.back() == '\n' ? "" : "\n";
         }
         fclose(f);
@@ -1121,6 +1128,11 @@ void save() {
         // menu_init; 8: Plus is Tab alone, Enter no longer its second key, see host/nn_hid.c binds_load)
         fprintf(f, "options_version=8\n");
         fputs(others.c_str(), f);
+        for (int i = 0; const char* k = game_options_key(i); i++) {   // (longshot) the game side's lines
+            char v[4096];
+            game_options_value(k, v, sizeof v);
+            fprintf(f, "%s=%s\n", k, v);
+        }
         if (!can_bind()) fputs(kept.c_str(), f);
         else if (const int sprint_auto = host->binding(HOS_BIND_SPRINT_AUTO, 0, 0))
             fprintf(f, "sprint_auto_bind=%d\n", sprint_auto);
@@ -4245,6 +4257,7 @@ void menu_init() {
             char* eq = strchr(line, '=');
             if (!eq) continue;
             *eq = 0;
+            game_options_load(line, eq + 1);   // (longshot) the game side keeps what it reads of it (game/game.h)
             // (a file with only the builder's Compile shaders in it, compile_shaders=, which longshot-builder writes into a new
             // folder before the game ever started: still a first start, so Auto (this PC) chooses as it would with no file)
             has_options |= strcmp(line, "compile_shaders") != 0;

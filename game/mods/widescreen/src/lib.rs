@@ -4,8 +4,13 @@
 //! menus, HUD layout and the HUD's Custom placement ([`settings`]).
 
 pub mod hud;
+pub mod log;
 pub mod names;
+pub mod panes;
 pub mod picture;
 pub mod settings;
+pub mod ui;
 
+pub use panes::{GameMem, PaneMem, Scope};
 pub use picture::{Picture, set_picture};
+pub use ui::{MapMode, Node, Shape, TickIn, TickOut, Ui};
